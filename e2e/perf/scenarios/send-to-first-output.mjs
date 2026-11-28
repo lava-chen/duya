@@ -253,13 +253,8 @@ export default {
         chunks: [{ text: OUTPUT_MARKER }],
       });
 
-      // The product rejects a chat when the machine's memory is nearly full
-      // (the agent server's own safety valve, 90% by default). That valve is
-      // not what this scenario measures, and a developer's machine is often
-      // above the line -- so it is raised here and the report says so.
       const measured = await launchPerfElectron({
         namespace,
-        env: { DUYA_MEMORY_THRESHOLD: '0.99' },
       });
       let observed = {};
       try {

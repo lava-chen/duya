@@ -13,11 +13,7 @@ import { resolveDataRoot } from '@duya/data/data-paths';
 
 const GB = 1024 * 1024 * 1024;
 
-/** Hard ceiling regardless of hardware (mirrors the former pool limit). */
-export const WORKER_CAP_HARD_MAX = 16;
-
 export interface WorkerPoolConfig {
-  readonly max_concurrent_workers?: number;
   readonly worker_idle_ttl_ms?: number;
   readonly worker_max_memory_mb?: number;
 }
@@ -32,31 +28,6 @@ function parsePositiveInt(value: string | undefined): number | null {
 export function isLowPowerEnv(): boolean {
   const value = process.env.DUYA_LOW_POWER;
   return value === '1' || value === 'true';
-}
-
-/**
- * Adaptive worker concurrency cap.
- *
- * CPU budget is one worker per two cores. Memory limits are two workers below
- * 8GB, four below 16GB, and the hard cap above that. Low-power mode caps at two.
- */
-export function calculateMaxConcurrentWorkers(lowPower = isLowPowerEnv()): number {
-  const envMax = parsePositiveInt(process.env.DUYA_MAX_CONCURRENT_WORKERS);
-  if (envMax !== null) return Math.min(envMax, WORKER_CAP_HARD_MAX);
-
-  const cpuLimit = Math.max(Math.floor(os.cpus().length / 2), 1);
-  const totalMemGB = os.totalmem() / GB;
-  const memoryLimit = totalMemGB < 8 ? 2 : totalMemGB < 16 ? 4 : WORKER_CAP_HARD_MAX;
-
-  let max = Math.min(cpuLimit, memoryLimit);
-  if (lowPower) max = Math.min(max, 2);
-  return Math.max(Math.min(max, WORKER_CAP_HARD_MAX), 1);
-}
-
-/** System memory usage ratio above which new chats are rejected. */
-export function getWorkerMemoryThreshold(): number {
-  const value = parseFloat(process.env.DUYA_MEMORY_THRESHOLD || '');
-  return Number.isFinite(value) && value > 0 && value <= 1 ? value : 0.9;
 }
 
 /** Per-worker `--max-old-space-size` in MB. */
@@ -74,8 +45,6 @@ function positiveIntFromValue(value: unknown): number | undefined {
 /** Map persisted worker settings to the environment consumed at Host startup. */
 export function workerLimitEnvFromConfig(config?: WorkerPoolConfig): NodeJS.ProcessEnv {
   const env: NodeJS.ProcessEnv = {};
-  const max = positiveIntFromValue(config?.max_concurrent_workers);
-  if (max !== undefined) env.DUYA_MAX_CONCURRENT_WORKERS = String(max);
   const ttl = positiveIntFromValue(config?.worker_idle_ttl_ms);
   if (ttl !== undefined) env.DUYA_WORKER_IDLE_TTL_MS = String(ttl);
   const memory = positiveIntFromValue(config?.worker_max_memory_mb);

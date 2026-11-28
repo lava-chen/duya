@@ -93,8 +93,6 @@ export interface IToolExecutionPipeline<TContext extends object = object> {
     onToolComplete?: ToolCompleteCallback;
     onToolError?: ToolErrorCallback;
   }): void;
-  setMemoryWarningCallback(callback: (currentMB: number, thresholdMB: number) => void): void;
-  getMemoryUsageMB(): number;
   discard(): void;
   dispose(): void;
 }
@@ -250,14 +248,6 @@ export class ToolExecutionPipeline<TContext extends object = object> implements 
     onToolError?: ToolErrorCallback;
   }): void {
     this.executor.setCallbacks(callbacks);
-  }
-
-  setMemoryWarningCallback(callback: (currentMB: number, thresholdMB: number) => void): void {
-    this.executor.setMemoryWarningCallback(callback);
-  }
-
-  getMemoryUsageMB(): number {
-    return this.executor.getMemoryUsageMB();
   }
 
   /**
