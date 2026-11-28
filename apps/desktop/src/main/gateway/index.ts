@@ -1,4 +1,20 @@
-export { registerGatewayIpcHandlers, startGateway, handleGatewayMessage, createOrResetGatewaySession, resetGatewaySession, resolveOrCreateGatewaySession, getSessionStates, getSessionState, forwardToGateway, isGatewaySession, sendToGatewayProcess, getOrBuildInitConfig } from './message-bus';
+export {
+  getDesktopGatewayService,
+  createDesktopGatewayControlDelegate,
+  registerGatewayIpcHandlers,
+  startGateway,
+  handleGatewayMessage,
+  createOrResetGatewaySession,
+  resetGatewaySession,
+  resolveOrCreateGatewaySession,
+  getSessionStates,
+  getSessionState,
+  forwardToGateway,
+  isGatewaySession,
+  sendToGatewayProcess,
+  getOrBuildInitConfig,
+  requestChannelSend,
+} from './message-bus';
 export { startGatewayProcess, stopGatewayProcess, waitForGatewayReady, isGatewayRunning, getGatewayProcess, reloadGatewayProcess, isGatewayReloading } from './lifecycle';
 export { dispatchGatewayDbAction } from './db-bridge';
 export { resolveGatewayWorkspace } from './config';
