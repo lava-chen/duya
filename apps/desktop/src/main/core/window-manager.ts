@@ -170,12 +170,13 @@ export async function createWindow(): Promise<void> {
 
   if (process.platform === 'darwin') {
     windowOptions.titleBarStyle = 'hiddenInset';
-  } else if (process.platform === 'win32') {
+  } else if (process.platform === 'win32' || process.platform === 'linux') {
+    windowOptions.autoHideMenuBar = process.platform === 'linux';
     windowOptions.titleBarStyle = 'hidden';
     windowOptions.titleBarOverlay = {
       color: '#00000000',
       symbolColor: '#888888',
-      height: 44,
+      height: process.platform === 'linux' ? 34 : 44,
     };
   }
 

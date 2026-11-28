@@ -525,3 +525,28 @@ html[data-backdrop] .app-content-column .app-main-inner {
   flex-direction: column;
   background: var(--main-bg);
 }
+
+/* Linux keeps menus and native window controls on one compact row. */
+.linux-window-bar {
+  height: 34px;
+  flex: 0 0 34px;
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  padding: 0 140px 0 10px;
+  color: var(--text-secondary);
+  background: var(--sidebar-bg);
+  -webkit-app-region: drag;
+}
+.linux-window-bar img { width: 16px; height: 16px; margin-right: 6px; }
+.linux-window-bar button {
+  -webkit-app-region: no-drag;
+  border: 0;
+  border-radius: 4px;
+  padding: 4px 8px;
+  color: inherit;
+  background: transparent;
+  cursor: pointer;
+}
+.linux-window-bar button:hover { background: var(--surface-hover); }
+.app-shell-root[data-platform="linux"] .titlebar.is-win .titlebar-actions { padding-right: 0; }

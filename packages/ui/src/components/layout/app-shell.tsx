@@ -1,7 +1,7 @@
 "use client";
 
 import { AppSidebar } from "@/components/layout/app-sidebar";
-import { AppRail, TitleBar } from "@/components/layout/TitleBar";
+import { AppRail, LinuxWindowBar, TitleBar } from "@/components/layout/TitleBar";
 import { UpdateBadge } from "@/components/update/UpdateBadge";
 import { lazy, Suspense, useState, useCallback, useRef, useEffect, type CSSProperties } from "react";
 import { useConversationStore } from "@/stores/conversation-store";
@@ -104,6 +104,8 @@ function AppShellInner({ children, capabilities }: AppShellProps) {
   const isMac =
     typeof window !== "undefined" &&
     window.electronAPI?.versions?.platform === "darwin";
+
+  const isLinux = typeof window !== "undefined" && window.electronAPI?.versions?.platform === "linux";
 
   const [sidebarWidth, setSidebarWidth] = useState(DEFAULT_SIDEBAR_WIDTH);
   const [isResizing, setIsResizing] = useState(false);
@@ -241,7 +243,7 @@ function AppShellInner({ children, capabilities }: AppShellProps) {
     <div
       className="app-shell-root"
       data-panel-expanded={workspaceExpanded ? "true" : undefined}
-      data-platform={isMac ? "mac" : "win"}
+      data-platform={isMac ? "mac" : isLinux ? "linux" : "win"}
       style={{ "--app-sidebar-width": `${effectiveSidebarWidth}px` } as CSSProperties}
     >
       {showOnboarding && (
@@ -256,6 +258,7 @@ function AppShellInner({ children, capabilities }: AppShellProps) {
         </Suspense>
       )}
       <div className="app-shell">
+        {isLinux && <LinuxWindowBar sidebarCollapsed={sidebarCollapsed} onToggleSidebar={toggleSidebarCollapsed} />}
         <div
           className="app-body"
           onMouseDown={handleBodyMouseDown}
