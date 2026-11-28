@@ -29,4 +29,4 @@ Web 适配器通过 whatsapp-web.js 引入 Puppeteer；Cloud 是独立适配器�
 
 ## 接续 / 结果
 
-现有 WhatsApp 凭据和会话数据不删除。新增范围：网关及窗口相关 Vitest 20 文件 / 170 项通过；typecheck:all、architecture:check、electron:build 和 bundle:verify 退出 0；独立依赖目录不设置跳过变量的 npm ci 退出 0。真实 Electron + 本地 Playwright 验证侧栏应用菜单可打开、Channel 设置导航不存在（1 项通过）；两次中间验收因测试选择器不唯一失败，修正后通过。侧栏拖动采用当前检出的 Vite 与真实 Electron：悬停及拖动时线宽均为 2px，拖动后侧栏宽度增加，截图检查通过；临时测试报告 1 passed，但关闭后进程未退出，手工中断（退出 130）。Playwright MCP 不可用；系统窗口控制覆盖层的拖动、最小化、最大化和关闭未验收。构建未找到 marketplace checkout。待 PR、CI 和窗口控制交互验收，保留 worktree。下一步：验收窗口控制，核对最新 PR head 的 CI/review 后集成。
+现有 WhatsApp 凭据和会话数据不删除。新增范围：网关及窗口相关 Vitest 20 文件 / 170 项通过；typecheck:all、architecture:check、electron:build 和 bundle:verify 退出 0；独立依赖目录不设置跳过变量的 npm ci 退出 0。真实 Electron + 本地 Playwright 验证侧栏应用菜单可打开、Channel 设置导航不存在（1 项通过）；两次中间验收因测试选择器不唯一失败，修正后通过。侧栏拖动采用当前检出的 Vite 与真实 Electron：悬停及拖动时线宽均为 2px，拖动后侧栏宽度增加，截图检查通过；临时测试报告 1 passed，但关闭后进程未退出，手工中断（退出 130）。Playwright MCP 不可用；系统窗口控制覆盖层的拖动、最小化、最大化和关闭未验收。构建未找到 marketplace checkout。成果提交 b197c379e 与 1246a3bfd；[draft PR #650](https://github.com/lava-chen/duya/pull/650) 已创建，CI 与窗口控制交互验收待完成；保留 worktree。下一步：验收窗口控制，核对最新 PR head 的 CI/review 后集成。
