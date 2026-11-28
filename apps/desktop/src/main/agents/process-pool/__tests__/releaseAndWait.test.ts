@@ -26,10 +26,6 @@ const mocks = vi.hoisted(() => ({
     getLlmProvider: vi.fn().mockReturnValue(undefined),
     getDefaultLlmProvider: vi.fn().mockReturnValue(null),
   },
-  performanceMonitor: {
-    recordProcessStart: vi.fn(),
-    recordProcessEnd: vi.fn(),
-  },
 }));
 
 vi.mock('../../../logging/logger', () => ({
@@ -56,10 +52,6 @@ vi.mock('../../../ipc/db-handlers', () => ({
 
 vi.mock('../../../lib/process-cleanup', () => ({
   killProcessTree: mocks.killProcessTree,
-}));
-
-vi.mock('../../../services/performance-monitor', () => ({
-  getPerformanceMonitor: () => mocks.performanceMonitor,
 }));
 
 vi.mock('electron', () => ({

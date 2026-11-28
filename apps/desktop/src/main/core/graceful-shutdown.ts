@@ -2,7 +2,6 @@ import { getLogger, LogComponent } from '../logging/logger';
 import { stopAgentServer } from '../agents/agent-server-lifecycle';
 import { getAgentProcessPool } from '../agents/process-pool/agent-process-pool';
 import { getChannelManager } from '../messaging/port-manager';
-import { getPerformanceMonitor } from '../services/performance-monitor';
 import { stopGatewayProcess } from '../gateway/index';
 import { getSessionManager } from '../agents/session-manager';
 import { getAutomationScheduler } from '../automation/Scheduler';
@@ -70,14 +69,7 @@ export async function performGracefulShutdown(): Promise<void> {
     logger.error('Error shutting down channel manager', err instanceof Error ? err : new Error(String(err)), undefined, LogComponent.Main);
   }
 
-  // 3. Stop performance monitor
-  try {
-    getPerformanceMonitor().shutdown();
-  } catch (err) {
-    logger.error('Error shutting down performance monitor', err instanceof Error ? err : new Error(String(err)), undefined, LogComponent.Main);
-  }
-
-  // 4. Stop gateway process
+  // 3. Stop gateway process
   try {
     await stopGatewayProcess();
   } catch (err) {

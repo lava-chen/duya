@@ -54,10 +54,6 @@ vi.mock('../../lib/process-cleanup', () => ({
   killProcessTree: vi.fn(),
 }));
 
-vi.mock('../../services/performance-monitor', () => ({
-  getPerformanceMonitor: () => ({ recordTurnMemory: vi.fn() }),
-}));
-
 vi.mock('./process-manager', () => ({
   calculateMaxConcurrent: () => 4,
   getAgentProcessPath: () => 'agent.js',

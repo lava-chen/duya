@@ -33,7 +33,6 @@ import { resolveConfigRoot, resolveConfigTomlPath } from './config/compass';
 import { defaultCronFilePath } from './automation/cron-file';
 import { initChannelManager, getChannelManager } from './messaging/index';
 import { subscribeMcpConfigHotReload } from './services/mcp-config';
-import { initPerformanceMonitor } from './services/performance-monitor';
 import { sweepUnreferencedSnapshots } from './services/snapshot-gc';
 import { resolveRolloutRoot } from './config/boot-config';
 import { initLowPower } from './services/low-power';
@@ -612,7 +611,6 @@ if (gotTheLock) {
     // process.env, and main services read isLowPowerEnabled() live.
     initLowPower();
 
-    initPerformanceMonitor();
     initSessionManager();
 
     // Recap service for session context recovery
