@@ -58,7 +58,7 @@
     "diff": "^8.0.4",
     "execa": "^9.6.1",
     "fast-xml-parser": "^4.5.0",
-    "jimp": "^1.6.1",
+    "jimp": "^1.7.0",
     "openai": "^6.33.0",
     "picomatch": "^4.0.4",
     "playwright": "^1.59.1",
