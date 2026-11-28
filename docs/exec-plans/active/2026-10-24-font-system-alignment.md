@@ -72,8 +72,8 @@
 - [ ] Electron 设置页目视验收；本环境只确认首页已打开，未操作到外观设置页。
 - [ ] Linux Wayland 的 Electron 窗口未接入 AT-SPI；按应用名截图返回 `no_accessibility_connection`，因此未能自动打开设置页核对最终视觉状态。
 
-当前跟进检出：`codex/system-ui-font`，base `b284514146c87b40d285116557371ff12ef7b265`，managed worktree `/home/lavachen/.codex/worktrees/desktop-preview/duya`。实现提交 `af048e6fad65c4a79dc3b04db25ffcba705d797e`，PR：https://github.com/lava-chen/duya/pull/648（draft）。PR 已关联当前任务。master ruleset 要求 PR，但必需 review 数和 required status checks 均为 0；当前 workflow 的 test、typecheck、build 尚在运行，architecture 与 test scope 已通过。尚未合并。
+实现提交 `fb1f2c0e5daf52ae0234aaa715c38cfc2bfe28fa` 已通过 PR #648 合并，merge commit：`02a29c32ca5d86af820ef1fe47e1037612ee66c5`。PR head 的 test、typecheck、architecture、test scope、build checks 全部通过；受影响 Electron E2E 因无匹配用例而跳过。master ruleset 要求 PR，必需 review 数和 required status checks 均为 0。当前计划收尾检出：`codex/system-ui-font-closure`，base `02a29c32ca5d86af820ef1fe47e1037612ee66c5`，managed worktree `/home/lavachen/.codex/worktrees/desktop-preview/duya`。
 
-验证：`npm run build --workspace=@duya/capabilities`、`npm run bundle:worker`、`npm run architecture:check` 成功；`npm run typecheck:all` 首次发现 `useSettings` 初始对象残留 `font` 字段，移除后退出码 0。该脚本包含 package build 和一个 agent-core recorder check。`git diff --check` 通过。Electron 开发进程保持运行，Vite HMR 已接收 renderer 更新。
+验证：合并前 `npm run build --workspace=@duya/capabilities`、`npm run bundle:worker`、`npm run architecture:check`、`npm run typecheck:all` 均通过；typecheck 包含 package build 和一个 agent-core recorder check。PR 检查运行 `46132158216` 的 test、typecheck、architecture、test scope、build 均通过，受影响 Electron E2E 跳过。合并后本地 `git merge --ff-only origin/master` 成功，`git diff --quiet HEAD origin/master` 退出码 0。Electron 开发进程保持运行，Vite HMR 已接收 renderer 更新；外观设置页未能通过 AT-SPI 自动打开，因此未完成自动目视核对。
 
-外部状态：开发 Electron 使用 `/home/lavachen/.duya/duya-main.db`；启动日志显示项目索引修复及 marketplace 同步的非致命 TLS / manifest 错误。预览可从系统托盘的 `Show DUYA` 打开。停止时先确认预览不再需要，再核对 generated bundle 与 ignored 依赖产物。
+外部状态：开发 Electron 使用 `/home/lavachen/.duya/duya-main.db`；启动日志显示项目索引修复及 marketplace 同步的非致命 TLS / manifest 错误。预览可从系统托盘的 `Show DUYA` 打开。当前仅计划文档收尾变更；合入后保留预览 worktree 供用户查看，待预览不再需要时再按 managed worktree 流程回收。
