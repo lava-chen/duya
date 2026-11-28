@@ -300,6 +300,9 @@ const REMOVED_WITH_THE_PLAN_TOOL =
 const RETIRED_WITH_THE_PROJECTION_COMPRESS_PASS =
   'deleted with the unwired projection-compress pass (plan 448 phase 4): the pass was never reachable from CompactionManager, so the legacy compact transforms and their mirrors under agent-runtime have no in-tree successor';
 const RECORDED_LOSSES: readonly RecordedLoss[] = [
+  // Resource/performance monitors were removed in PR #661.
+  { path: 'apps/desktop/src/main/services/performance-monitor.ts', from: 'capability-adapter', why: 'deleted in PR #661 (remove-resource-monitors)' },
+  { path: 'apps/desktop/src/main/services/__tests__/performance-monitor.test.ts', from: 'capability-adapter', why: 'deleted in PR #661 (remove-resource-monitors)' },
   // WhatsApp Web was removed together with its browser dependency.
   { path: 'packages/gateway/src/adapters/whatsapp/gating.ts', from: 'host-ui', why: 'deleted with the WhatsApp Web adapter' },
   { path: 'packages/gateway/src/adapters/whatsapp/index.ts', from: 'host-ui', why: 'deleted with the WhatsApp Web adapter' },

@@ -43787,7 +43787,7 @@
           "bytesInOutput": 30
         },
         "packages/agent-protocol/src/rollout-events.ts": {
-          "bytesInOutput": 604
+          "bytesInOutput": 591
         },
         "packages/agent-protocol/src/workflow-runs.ts": {
           "bytesInOutput": 30
@@ -45881,7 +45881,7 @@
           "bytesInOutput": 243
         },
         "packages/capabilities/src/ShellCommandTool/constants.ts": {
-          "bytesInOutput": 18
+          "bytesInOutput": 30
         },
         "packages/host/src/managed-shell/process-tree-kill.ts": {
           "bytesInOutput": 1916
@@ -45929,7 +45929,7 @@
           "bytesInOutput": 1627
         },
         "packages/host/src/worker-context/background-notification.ts": {
-          "bytesInOutput": 422
+          "bytesInOutput": 409
         },
         "packages/capabilities/src/SubagentTool/constants.ts": {
           "bytesInOutput": 45
@@ -47747,7 +47747,7 @@
           "bytesInOutput": 3028
         },
         "packages/host/src/agent-profile-config.ts": {
-          "bytesInOutput": 710
+          "bytesInOutput": 704
         },
         "packages/host/src/worker-prompts/bot/config-groups.ts": {
           "bytesInOutput": 696
@@ -49835,7 +49835,7 @@
           "bytesInOutput": 26
         }
       },
-      "bytes": 5828980
+      "bytes": 5828960
     }
   }
 }
