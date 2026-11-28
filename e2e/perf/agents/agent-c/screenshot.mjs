@@ -109,14 +109,14 @@ async function main() {
     const outPath = path.resolve(REPO_ROOT, outFile);
     fs.mkdirSync(path.dirname(outPath), { recursive: true });
 
-    // 1. The default view (Bots tab) — the sidebar as the user first sees it.
+    // 1. The expanded sidebar.
     const column = page.locator('.app-sidebar-column').first();
     await column.screenshot({ path: outPath });
 
-    // 2. The Work tab — the project/session list.
-    await clickInPage(page, '[data-testid="sidebar-tab-work"]');
+    // 2. The collapsed sidebar.
+    await clickInPage(page, '.app-rail-brand');
     await page.waitForTimeout(1200);
-    const workPath = outPath.replace(/\.png$/, '-work.png');
+    const workPath = outPath.replace(/\.png$/, '-rail.png');
     await column.screenshot({ path: workPath });
 
     console.log(JSON.stringify({ out: outPath, work: workPath }, null, 2));

@@ -1327,6 +1327,7 @@ const zh: Record<TranslationKey, string> = {
   'common.change': '更改...',
   'common.reset': '重置',
   'common.showAll': '展开显示 ({count} 个)',
+  'common.expand': '展开',
   'common.collapse': '收起',
   'common.more': '更多',
   'common.add': '添加',
@@ -1781,6 +1782,7 @@ const zh: Record<TranslationKey, string> = {
   // Plan 483 — sidebar Bots section
   'sidebar.section.bots': 'Bots',
   'sidebar.tab.work': '工作',
+  'sidebar.personalBot': '个人 Bot',
   'sidebar.tab.bots': 'Bots',
   'sidebar.search.placeholder': '搜索',
   'sidebar.create.title': '新建',

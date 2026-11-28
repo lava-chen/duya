@@ -3,7 +3,8 @@
 import React, { useCallback, useEffect } from "react";
 import { ArrowClockwiseIcon } from "@/components/icons";
 import { Button } from "@/components/ui/Button";
-import { ChatView } from "@/components/chat/ChatView";
+import { BotDirectChatView } from "@/components/chat/BotDirectChatView";
+import { composeReplyContent } from "@/components/chat/bot/reply";
 import { ProjectWorkPanel } from "@/components/projects/ProjectWorkPanel";
 import { useProjectWorkspaceStore } from "@/stores/project-workspace-store";
 import { useConversationStore } from "@/stores/conversation-store";
@@ -148,21 +149,15 @@ export function ProjectWorkspaceView({ chat }: ProjectWorkspaceViewProps) {
         )}
 
         <div className="min-h-0 flex-1">
-          <ChatView
+          <BotDirectChatView
             key={chat.sessionId}
             sessionId={chat.sessionId}
+            coordinatorName={snapshot?.project.name || t("project.workspace.coordinator")}
             messages={chat.messages}
-            onSendMessage={chat.onSendMessage}
-            onInterrupt={chat.onInterrupt}
-            isStreaming={chat.isStreaming}
-            isFinalizing={chat.isFinalizing}
-            hostRunActive={chat.hostRunActive}
-            hostSendError={chat.hostSendError}
-            hostPermission={chat.hostPermission}
-            onHostPermissionResponse={chat.onHostPermissionResponse}
-            allowPermissionModeChange={chat.allowPermissionModeChange}
-            hasQueuedMessages={chat.hasQueuedMessages}
-            onLivePermissionChange={chat.onLivePermissionChange}
+            onSend={(payload) => chat.onSendMessage(composeReplyContent(payload.text, payload.replyTo), payload.model, payload.files, "project-coordinator", undefined, payload.mode, payload.reasoning, payload.replyTo ? payload.text : undefined)}
+            onStop={() => chat.onInterrupt?.()}
+            isStreaming={Boolean(chat.isStreaming)}
+            isFinalizing={Boolean(chat.isFinalizing)}
           />
         </div>
       </div>

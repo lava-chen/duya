@@ -328,15 +328,6 @@ async function openTerminalPanel(page, title, namespace) {
   await page.waitForFunction(() => typeof window.electronAPI !== 'undefined', { timeout: 30_000 });
   await page.waitForFunction(() => !!document.querySelector('.app-sidebar'), { timeout: 60_000 });
 
-  // The sidebar has two tabs and comes up on Bots; the session list lives on
-  // the Work tab. Switch first, then wait for the row.
-  const workTab = page.getByTestId('sidebar-tab-work');
-  if (await workTab.count()) {
-    if ((await workTab.getAttribute('aria-selected')) !== 'true') {
-      await workTab.click();
-    }
-  }
-
   // Clicking the session row is the user path, and it is not always a
   // one-shot: the row can be clicked before the store has hydrated the
   // session, and the click then lands on nothing. The titlebar launchers are
