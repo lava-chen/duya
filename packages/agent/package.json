@@ -35,7 +35,7 @@
     "test:run": "vitest --config tests/vitest.config.ts run"
   },
   "dependencies": {
-    "@anthropic-ai/sdk": "^0.80.0",
+    "@anthropic-ai/sdk": "^1.14.0",
     "@commander-js/extra-typings": "^14.0.0",
     "@duya/ai": "0.1.0",
     "@duya/agent-core": "0.1.0",

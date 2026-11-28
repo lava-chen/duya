@@ -27,7 +27,7 @@
     "sync:models": "node scripts/sync-models.mjs"
   },
   "dependencies": {
-    "@anthropic-ai/sdk": "^0.80.0",
+    "@anthropic-ai/sdk": "^1.14.0",
     "@duya/agent-protocol": "0.1.0",
     "openai": "^6.33.0"
   },
