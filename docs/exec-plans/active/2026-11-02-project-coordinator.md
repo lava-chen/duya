@@ -345,3 +345,5 @@ Owner：当前 Codex；worktree：`desktop-sidebar-apps`；分支：`codex/deskt
 重试记录：首次桌面测试的输入框定位使用 contenteditable，与 Bot composer 的 textbox 不符；第二次暴露 Coordinator 消息被 Bot 来源过滤，修复后第三次通过。完整 PR 检查和真实模型验收待进行。
 
 最终检查：`npm run typecheck:all`、`npm run architecture:check`、`npm run electron:build`、`npm run bundle:verify` 均退出 0。最终 Electron 冒烟在独立 namespace 使用本检出 preview renderer 和 loopback provider，1/1 通过，额外验证新建菜单可点击。当前源码有未提交改动，准备提交和 draft PR；未授权合并。构建产生的 worker bundle 非本任务变更，已恢复基线。worktree 因 PR 尚未集成而保留。
+
+交付接续：实现提交 `a88faed98` 已推送分支，后续提交更新此记录。最新 PR、review 与 CI 状态以 GitHub 为准；授权集成前保留 worktree。下一步：核对 PR 的自动检查与审查。
