@@ -34,6 +34,7 @@ import { randomUUID } from 'node:crypto';
 import { stdin, stdout } from 'node:process';
 import { CliApiClient } from '../api/client.js';
 import { CliApiError } from '../api/errors.js';
+import { connectGatewayControlClient } from '../api/gateway-host-client.js';
 import { renderJson, type OutputFormat } from '../api/format.js';
 import type { CliSubcommandContext, ExitCode } from '../program/registry.js';
 
@@ -182,7 +183,7 @@ function reportError(err: unknown): ExitCode {
 
 async function statusGateway(format: OutputFormat): Promise<ExitCode> {
   try {
-    const client = await CliApiClient.connect();
+    const client = await connectGatewayControlClient();
     const body = await client.get<GatewayStatusDTO>('/v1/gateway');
     process.stdout.write(
       format === 'json' ? renderJson(body) + '\n' : renderStatusText(body) + '\n',
@@ -199,7 +200,7 @@ async function startGateway(ctx: CliSubcommandContext): Promise<ExitCode> {
 
   const correlationId = randomUUID();
   try {
-    const client = await CliApiClient.connect();
+    const client = await connectGatewayControlClient();
     const body = await client.post<GatewayStartResultDTO>(
       '/v1/gateway/start',
       {},
@@ -222,7 +223,7 @@ async function stopGateway(ctx: CliSubcommandContext): Promise<ExitCode> {
 
   const correlationId = randomUUID();
   try {
-    const client = await CliApiClient.connect();
+    const client = await connectGatewayControlClient();
     const body = await client.post<GatewayStopResultDTO>(
       '/v1/gateway/stop',
       {},
@@ -245,7 +246,7 @@ async function restartGateway(ctx: CliSubcommandContext): Promise<ExitCode> {
 
   const correlationId = randomUUID();
   try {
-    const client = await CliApiClient.connect();
+    const client = await connectGatewayControlClient();
     const body = await client.post<GatewayRestartResultDTO>(
       '/v1/gateway/restart',
       {},

@@ -30,6 +30,7 @@ import { runChatCommand, type ChatCommandOptions } from './chat.js';
 // hold `chat.ts` free of the execution engine.
 import { runTuiCommand, type TuiCommandOptions } from './tui-command.js';
 import { resolveHostWorkerPath } from './worker-path.js';
+import { resolveHostGatewayPath } from './gateway-path.js';
 
 export { CLI_DESCRIPTORS } from './program/descriptors.js';
 export type { CliCommandPath, ExitCode } from './program/registry.js';
@@ -79,10 +80,12 @@ export function buildProgram(): Command {
 
     try {
       const workerPath = resolveHostWorkerPath();
+      const gatewayPath = resolveHostGatewayPath();
       const host = await startLocalHost({
         port,
         clientScoped,
         ...(workerPath === undefined ? {} : { workerPath }),
+        ...(gatewayPath === undefined ? {} : { gatewayPath }),
       });
       process.stdout.write(`Duya Host listening at ${host.origin}\n`);
       process.stdout.write(`Runtime descriptor: ${host.runtimeFilePath}\n`);
@@ -90,6 +93,11 @@ export function buildProgram(): Command {
         workerPath === undefined
           ? 'Execution: LEDGER-ONLY (no worker entry found; set DUYA_HOST_WORKER_PATH)\n'
           : `Execution: enabled (worker: ${workerPath})\n`,
+      );
+      process.stdout.write(
+        gatewayPath === undefined
+          ? 'Gateway: disabled (no gateway entry found; set DUYA_GATEWAY_ENTRY)\n'
+          : `Gateway: enabled (entry: ${gatewayPath})\n`,
       );
       if (clientScoped) {
         process.stdout.write('Lifetime: client-scoped (stops when the last client disconnects)\n');
