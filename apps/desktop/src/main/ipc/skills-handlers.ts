@@ -11,7 +11,7 @@ import * as path from 'path';
 import * as fs from 'fs';
 import * as http from 'http';
 import { homedir, platform as getPlatform, tmpdir } from 'os';
-import extractZip from 'extract-zip';
+import { extractZipWithoutSymlinks } from '../utils/safe-zip';
 import { getLogger, LogComponent } from '../logging/logger';
 import { parseSkillFrontmatter, parseAllowedTools } from '../utils/skill-parser';
 import { scanSkillFile, type SkillFinding } from '@duya/agent-core/skills/skill-scanner';
@@ -612,7 +612,7 @@ export function registerSkillsHandlers(): void {
       } else if (ext === '.zip' || ext === '.skill') {
         tempDir = fs.mkdtempSync(path.join(tmpdir(), 'duya-skill-upload-'));
         const extractDir = tempDir;
-        await extractZip(resolvedPath, { dir: extractDir });
+        await extractZipWithoutSymlinks(resolvedPath, extractDir);
 
         const rootSkillMd = path.join(extractDir, 'SKILL.md');
         if (fs.existsSync(rootSkillMd)) {
