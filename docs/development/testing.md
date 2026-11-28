@@ -7,7 +7,7 @@
 | 纯逻辑、状态、适配器是否正确 | `npx vitest run <test-files>` | `vitest.config.ts`、包内 / colocated 测试 |
 | Electron main / preload / IPC 是否接通 | 先 `npm run electron:build`，再 `npm run test:e2e:ipc` 或 `test:e2e:smoke` | `e2e/playwright.config.ts`、`e2e/helpers.ts` |
 | 真实 worker turn 是否闭环 | `npm run test:e2e:turn`，核对所改生产链路 | `e2e/turn/` |
-| UI 行为、状态或样式是否正确 | Playwright MCP 操作受影响流程并保留结果 | 浏览器预览或真实 Electron，按能力选择 |
+| UI 行为、状态或样式是否正确 | 用可用工具操作受影响流程并保留结果 | 浏览器预览或真实 Electron，按能力选择 |
 
 ## 环境与隔离
 
