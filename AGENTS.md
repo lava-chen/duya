@@ -57,7 +57,7 @@ npm run electron:build       # required before test:e2e
   架构门禁只允许既有 baseline；不得加指纹掩盖新增违规，managed 模块零容忍。
 - 先记录相关测试的基线失败，再比较改动；失败按文件、用例、错误签名比较，不能只报数量。
 - 从当前检出根目录先跑相关测试；失败先定位，不吞退出码、不跳过用例或放宽断言换绿。
-- UI 改动用 Playwright MCP 真跑；MCP 连接器改动过 conformance L1–L9
+- UI 改动运行适当的实际界面验证并记录方式与覆盖范围；MCP 连接器改动过 conformance L1–L9
   （`packages/agent/tests/integration/mcp-conformance.test.ts`）。
 - main / preload 修改后重建 Electron；UI 服务与构建产物必须来自当前检出，mock 通过不能代替真实 IPC / worker 链路验收。
 - 打包或懒加载边界变化时，推送前跑 `npm run electron:build`；架构变化同步 [ARCHITECTURE.md](docs/architecture/ARCHITECTURE.md)。

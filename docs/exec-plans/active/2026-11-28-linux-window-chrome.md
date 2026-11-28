@@ -36,3 +36,10 @@ Linux 窗口采用紧凑的单行菜单与窗口控制，参照用户截图；�
 
 草稿 PR：https://github.com/lava-chen/duya/pull/647。已实现 Linux overlay 与菜单栏初版，未完成实际视觉和拖动、菜单、窗口按钮验收；Playwright MCP 不可用，agent-desktop 未识别测试窗口。第一次测试启动因错误的 namespace 参数尝试访问既有数据库，被 owner lock 拒绝；第二次隔离启动使用 /tmp/duya-linux-window-test，并在 ~/.duya/test-namespaces/linux-window-chrome 产生测试插件缓存，进程均已退出。未合并，保留检出与忽略产物。
 下一步：在可用的 Playwright MCP 和 Linux 桌面中验收真实窗口，检查 light/dark、窗口控制、拖动、菜单及不同窗口管理器的圆角阴影，再按结果修复。
+
+
+## 2026-11-28 规则调整与接续
+
+用户要求移除 UI 必须使用 Playwright MCP 的规定；根规则和测试指南改为使用可用工具进行实际界面验证。基于 661ba7d0，dirty 为 AGENTS.md、测试指南及本计划；Linux Node 26.13：`npm run architecture:check` 和 `npm run typecheck:all` 均退出 0。
+
+尝试本地 Playwright 启动隔离 Electron（`DUYA_TEST=1`、独立 userData 与数据根、preview 模式），超过一分钟没有取得窗口结果，终止测试进程及其孤儿 agent-server；无法判定窗口外观或交互通过。测试数据留在 `/tmp/duya-window-inspect`，并可能产生该 namespace 的插件缓存。PR 仍须真实窗口验收；下一步定位 Electron 启动失败并完成验证，之后核对最新 head 的 CI 和 review 再集成。
