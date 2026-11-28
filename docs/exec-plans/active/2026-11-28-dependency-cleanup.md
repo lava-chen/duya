@@ -15,7 +15,8 @@
 
 - [x] 分配独立检出并记录初始审计。
 - [x] 限定覆盖 concurrently 的 shell-quote 并验证安装及基本启动器行为。
-- [ ] 创建 draft PR；余下生产依赖、React peer 和安装脚本分别评估。
+- [x] 创建 [draft PR #659](https://github.com/lava-chen/duya/pull/659)。
+- [ ] 余下生产依赖、React peer 和安装脚本分别评估。
 
 ## 发现与决策
 
@@ -40,4 +41,4 @@
 
 ## 接续 / 结果
 
-已实现并局部验证首个开发依赖修复；未合并，保留 managed worktree。未批准安装脚本；未修改共享检出既有 bundle 改动。下一步创建 draft PR，检查 CI 与 review，再逐项处理生产依赖和安装策略。
+已实现并局部验证首个开发依赖修复；未合并，保留 managed worktree。未批准安装脚本；未修改共享检出既有 bundle 改动。PR #659 待 CI、review 和授权集成；下一步逐项处理生产依赖和安装策略。
