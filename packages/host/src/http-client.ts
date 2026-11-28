@@ -219,6 +219,23 @@ import type {
   HostLocalGatewayThreadApiV1,
 } from '@duya/agent-protocol/gateway-threads';
 import type {
+  GatewayChannelInfo,
+  GatewayChannelListItem,
+  GatewayChannelSendInput,
+  GatewayChannelSendResult,
+  GatewayFeishuQrBeginResult,
+  GatewayFeishuQrPollInput,
+  GatewayFeishuQrPollResult,
+  GatewayPlatformItem,
+  GatewayPlatformStatus,
+  GatewayRestartResult,
+  GatewayStartOptions,
+  GatewayStartResult,
+  GatewayStatusResult,
+  GatewayStopResult,
+  HostGatewayControlApiV1,
+} from '@duya/agent-protocol/gateway-control';
+import type {
   CreateSecretPendingInput,
   CreateWidgetPendingInput,
   CursorAgentRunInput,
@@ -445,7 +462,8 @@ export class HostSessionHttpClient implements
   HostSessionInputApiV1,
   HostHealthApiV1,
   HostLocalProviderManagementApiV1,
-  HostLocalPluginManagementApiV1 {
+  HostLocalPluginManagementApiV1,
+  HostGatewayControlApiV1 {
   constructor(
     private readonly origin: string,
     private readonly token: string,
@@ -2787,6 +2805,67 @@ export class HostSessionHttpClient implements
     sessionId: string,
   ): Promise<{ readonly skills: readonly HostSkillEntry[]; readonly workingDirectory: string }> {
     return this.request('GET', `/v1/skills?sessionId=${encodeURIComponent(sessionId)}`);
+  }
+
+  async getGatewayStatus(): Promise<GatewayStatusResult> {
+    return this.request('GET', '/v1/gateway');
+  }
+
+  async startGateway(options?: GatewayStartOptions): Promise<GatewayStartResult> {
+    const timeoutMs = options?.timeoutMs !== undefined ? Math.max(REQUEST_TIMEOUT_MS, options.timeoutMs + 5_000) : 40_000;
+    return this.request('POST', '/v1/gateway/start', options ?? {}, timeoutMs);
+  }
+
+  async stopGateway(): Promise<GatewayStopResult> {
+    return this.request('POST', '/v1/gateway/stop', {}, 20_000);
+  }
+
+  async restartGateway(options?: GatewayStartOptions): Promise<GatewayRestartResult> {
+    const timeoutMs = options?.timeoutMs !== undefined ? Math.max(REQUEST_TIMEOUT_MS, options.timeoutMs + 10_000) : 45_000;
+    return this.request('POST', '/v1/gateway/restart', options ?? {}, timeoutMs);
+  }
+
+  async listChannels(platform?: string): Promise<readonly GatewayChannelListItem[]> {
+    const suffix = platform ? `?platform=${encodeURIComponent(platform)}` : '';
+    const result = await this.request<{ readonly channels: readonly GatewayChannelListItem[] }>('GET', `/v1/channels${suffix}`);
+    return result.channels;
+  }
+
+  async getChannel(id: string): Promise<GatewayChannelInfo | null> {
+    try {
+      return await this.request<GatewayChannelInfo>('GET', `/v1/channels/${encodeURIComponent(id)}`);
+    } catch (error) {
+      if (error instanceof HostSessionHttpError && error.status === 404 && error.code === 'channel_not_found') {
+        return null;
+      }
+      throw error;
+    }
+  }
+
+  async listPlatforms(): Promise<readonly GatewayPlatformItem[]> {
+    const result = await this.request<{ readonly platforms: readonly GatewayPlatformItem[] }>('GET', '/v1/platforms');
+    return result.platforms;
+  }
+
+  async getPlatformStatus(platform: string): Promise<GatewayPlatformStatus> {
+    return this.request('GET', `/v1/platforms/${encodeURIComponent(platform)}/status`);
+  }
+
+  async listPlatformStatuses(): Promise<readonly GatewayPlatformStatus[]> {
+    const result = await this.request<{ readonly statuses: readonly GatewayPlatformStatus[] }>('GET', '/v1/platforms/status');
+    return result.statuses;
+  }
+
+  async sendChannelMessage(input: GatewayChannelSendInput): Promise<GatewayChannelSendResult> {
+    return this.request('POST', '/v1/channels/send', input, 25_000);
+  }
+
+  async beginFeishuQr(domain?: string): Promise<GatewayFeishuQrBeginResult> {
+    return this.request('POST', '/v1/gateway/feishu/qr/begin', domain ? { domain } : {}, 25_000);
+  }
+
+  async pollFeishuQr(begin: GatewayFeishuQrPollInput, domain?: string): Promise<GatewayFeishuQrPollResult> {
+    return this.request('POST', '/v1/gateway/feishu/qr/poll', { begin, ...(domain ? { domain } : {}) }, 310_000);
   }
 
   private async request<T>(

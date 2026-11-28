@@ -654,6 +654,14 @@
     "./plugins/*": {
       "types": "./dist/plugins/*.d.ts",
       "import": "./dist/plugins/*.js"
+    },
+    "./gateway": {
+      "types": "./dist/gateway/index.d.ts",
+      "import": "./dist/gateway/index.js"
+    },
+    "./gateway/*": {
+      "types": "./dist/gateway/*.d.ts",
+      "import": "./dist/gateway/*.js"
     }
   },
   "files": [

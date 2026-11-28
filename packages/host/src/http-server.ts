@@ -145,6 +145,12 @@ import type {
   HostLocalGatewayThreadApiV1,
 } from '@duya/agent-protocol/gateway-threads';
 import type {
+  GatewayChannelSendInput,
+  GatewayFeishuQrPollInput,
+  GatewayStartOptions,
+  HostGatewayControlApiV1,
+} from '@duya/agent-protocol/gateway-control';
+import type {
   CreateSecretPendingInput,
   CreateWidgetPendingInput,
   CursorAgentRunInput,
@@ -516,6 +522,8 @@ export interface HostSessionHttpServerOptions {
    * instead of pretending the projection is current.
    */
   readonly integrationSync?: IntegrationSync;
+  /** Host-owned Gateway & IM Channel control plane (`duya gateway`, `duya channel`, Desktop IPC). */
+  readonly gatewayControlApi?: HostGatewayControlApiV1;
   readonly token: string;
   readonly host?: string;
   readonly port?: number;
@@ -985,6 +993,17 @@ export class HostSessionHttpServer {
         return;
       }
       await this.#listSkills(url, res);
+      return;
+    }
+    if (
+      url.pathname === '/v1/gateway' ||
+      url.pathname.startsWith('/v1/gateway/') ||
+      url.pathname === '/v1/channels' ||
+      url.pathname.startsWith('/v1/channels/') ||
+      url.pathname === '/v1/platforms' ||
+      url.pathname.startsWith('/v1/platforms/')
+    ) {
+      await this.#routeGatewayControl(req, url, res);
       return;
     }
     if (url.pathname === '/v1/research/actions') {
@@ -4953,6 +4972,275 @@ export class HostSessionHttpServer {
       }
       return;
     }
+    this.#sendJson(res, 404, { error: { code: 'not_found' } });
+  }
+
+  async #routeGatewayControl(req: IncomingMessage, url: URL, res: ServerResponse): Promise<void> {
+    const api = this.#options.gatewayControlApi;
+    if (!api) {
+      this.#sendJson(res, 404, { error: { code: 'gateway_control_unavailable' } });
+      return;
+    }
+
+    if (url.pathname === '/v1/gateway') {
+      if (req.method !== 'GET') {
+        this.#sendJson(res, 405, { error: { code: 'method_not_allowed' } });
+        return;
+      }
+      try {
+        this.#sendJson(res, 200, await api.getGatewayStatus());
+      } catch (error) {
+        this.#sendApiError(res, error);
+      }
+      return;
+    }
+
+    if (url.pathname === '/v1/gateway/start' || url.pathname === '/v1/gateway/restart') {
+      if (req.method !== 'POST') {
+        this.#sendJson(res, 405, { error: { code: 'method_not_allowed' } });
+        return;
+      }
+      const body = await this.#readJson(req, res);
+      if (body === null) return;
+      const startOptions: GatewayStartOptions = {
+        ...(typeof body.wait === 'boolean' ? { wait: body.wait } : {}),
+        ...(typeof body.timeoutMs === 'number' && Number.isFinite(body.timeoutMs)
+          ? { timeoutMs: body.timeoutMs }
+          : {}),
+      };
+      try {
+        const result = url.pathname.endsWith('/restart')
+          ? await api.restartGateway(startOptions)
+          : await api.startGateway(startOptions);
+        this.#sendJson(res, 200, result);
+      } catch (error) {
+        this.#sendApiError(res, error);
+      }
+      return;
+    }
+
+    if (url.pathname === '/v1/gateway/stop') {
+      if (req.method !== 'POST') {
+        this.#sendJson(res, 405, { error: { code: 'method_not_allowed' } });
+        return;
+      }
+      try {
+        this.#sendJson(res, 200, await api.stopGateway());
+      } catch (error) {
+        this.#sendApiError(res, error);
+      }
+      return;
+    }
+
+    if (url.pathname === '/v1/gateway/feishu/qr/begin') {
+      if (req.method !== 'POST') {
+        this.#sendJson(res, 405, { error: { code: 'method_not_allowed' } });
+        return;
+      }
+      const body = await this.#readJson(req, res);
+      if (body === null) return;
+      const domain = typeof body.domain === 'string' && body.domain.length > 0 ? body.domain : undefined;
+      try {
+        this.#sendJson(res, 200, await api.beginFeishuQr(domain));
+      } catch (error) {
+        this.#sendApiError(res, error);
+      }
+      return;
+    }
+
+    if (url.pathname === '/v1/gateway/feishu/qr/poll') {
+      if (req.method !== 'POST') {
+        this.#sendJson(res, 405, { error: { code: 'method_not_allowed' } });
+        return;
+      }
+      const body = await this.#readJson(req, res);
+      if (body === null) return;
+      const begin = body.begin;
+      if (
+        !isRecord(begin) ||
+        typeof begin.device_code !== 'string' ||
+        typeof begin.interval !== 'number' ||
+        typeof begin.expire_in !== 'number'
+      ) {
+        this.#sendJson(res, 400, { error: { code: 'invalid_feishu_qr_poll' } });
+        return;
+      }
+      const domain = typeof body.domain === 'string' && body.domain.length > 0 ? body.domain : undefined;
+      try {
+        this.#sendJson(
+          res,
+          200,
+          await api.pollFeishuQr(begin as unknown as GatewayFeishuQrPollInput, domain),
+        );
+      } catch (error) {
+        this.#sendApiError(res, error);
+      }
+      return;
+    }
+
+    if (url.pathname === '/v1/channels') {
+      if (req.method !== 'GET') {
+        this.#sendJson(res, 405, { error: { code: 'method_not_allowed' } });
+        return;
+      }
+      const platform = url.searchParams.get('platform') ?? undefined;
+      try {
+        this.#sendJson(res, 200, { channels: await api.listChannels(platform) });
+      } catch (error) {
+        this.#sendApiError(res, error);
+      }
+      return;
+    }
+
+    if (url.pathname === '/v1/channels/send') {
+      if (req.method !== 'POST') {
+        this.#sendJson(res, 405, { error: { code: 'method_not_allowed' } });
+        return;
+      }
+      const body = await this.#readJson(req, res);
+      if (body === null) return;
+      const text = typeof body.text === 'string' ? body.text : undefined;
+      const filePath = typeof body.filePath === 'string'
+        ? body.filePath
+        : typeof body.file === 'string'
+          ? body.file
+          : undefined;
+      const platform = typeof body.platform === 'string' ? body.platform : undefined;
+      const chatId = typeof body.chatId === 'string'
+        ? body.chatId
+        : typeof body.platformChatId === 'string'
+          ? body.platformChatId
+          : undefined;
+      const channelId = typeof body.channelId === 'string'
+        ? body.channelId
+        : typeof body.id === 'string'
+          ? body.id
+          : undefined;
+      if (!text && !filePath) {
+        this.#sendJson(res, 400, { error: { code: 'missing_arg', message: 'text (or filePath) required' } });
+        return;
+      }
+      if (!(platform && chatId) && !channelId) {
+        this.#sendJson(res, 400, { error: { code: 'missing_arg', message: 'channelId (or platform + chatId) required' } });
+        return;
+      }
+      const sendInput: GatewayChannelSendInput = {
+        ...(text !== undefined ? { text } : {}),
+        ...(filePath !== undefined ? { filePath } : {}),
+        ...(platform !== undefined ? { platform } : {}),
+        ...(chatId !== undefined ? { chatId } : {}),
+        ...(channelId !== undefined ? { channelId } : {}),
+      };
+      try {
+        const result = await api.sendChannelMessage(sendInput);
+        if (!result.ok) {
+          this.#sendJson(res, 502, {
+            error: { code: 'channel_send_failed', message: result.error ?? 'Channel send failed' },
+            ...result,
+          });
+          return;
+        }
+        this.#sendJson(res, 200, result);
+      } catch (error) {
+        const code = (error as { code?: unknown })?.code;
+        if (code === 'path_not_found') {
+          this.#sendJson(res, 404, { error: { code: 'path_not_found', message: (error as Error).message } });
+          return;
+        }
+        const message = error instanceof Error ? error.message : String(error);
+        if (message.startsWith('Cannot resolve channel id')) {
+          this.#sendJson(res, 400, { error: { code: 'invalid_channel_id', message } });
+          return;
+        }
+        this.#sendJson(res, 502, {
+          error: { code: 'channel_send_failed', message },
+          ok: false,
+        });
+      }
+      return;
+    }
+
+    if (url.pathname.startsWith('/v1/channels/')) {
+      if (req.method !== 'GET') {
+        this.#sendJson(res, 405, { error: { code: 'method_not_allowed' } });
+        return;
+      }
+      const rawId = url.pathname.slice('/v1/channels/'.length);
+      if (!rawId || rawId.includes('/')) {
+        this.#sendJson(res, 404, { error: { code: 'not_found' } });
+        return;
+      }
+      let channelId: string;
+      try {
+        channelId = decodeURIComponent(rawId);
+      } catch {
+        this.#sendJson(res, 400, { error: { code: 'invalid_channel_id' } });
+        return;
+      }
+      try {
+        const info = await api.getChannel(channelId);
+        if (!info) {
+          this.#sendJson(res, 404, { error: { code: 'channel_not_found', message: channelId } });
+          return;
+        }
+        this.#sendJson(res, 200, info);
+      } catch (error) {
+        this.#sendApiError(res, error);
+      }
+      return;
+    }
+
+    if (url.pathname === '/v1/platforms') {
+      if (req.method !== 'GET') {
+        this.#sendJson(res, 405, { error: { code: 'method_not_allowed' } });
+        return;
+      }
+      try {
+        this.#sendJson(res, 200, { platforms: await api.listPlatforms() });
+      } catch (error) {
+        this.#sendApiError(res, error);
+      }
+      return;
+    }
+
+    if (url.pathname === '/v1/platforms/status') {
+      if (req.method !== 'GET') {
+        this.#sendJson(res, 405, { error: { code: 'method_not_allowed' } });
+        return;
+      }
+      try {
+        this.#sendJson(res, 200, { statuses: await api.listPlatformStatuses() });
+      } catch (error) {
+        this.#sendApiError(res, error);
+      }
+      return;
+    }
+
+    if (url.pathname.startsWith('/v1/platforms/') && url.pathname.endsWith('/status')) {
+      if (req.method !== 'GET') {
+        this.#sendJson(res, 405, { error: { code: 'method_not_allowed' } });
+        return;
+      }
+      const middle = url.pathname.slice('/v1/platforms/'.length, -'/status'.length);
+      if (!middle || middle.includes('/')) {
+        this.#sendJson(res, 404, { error: { code: 'not_found' } });
+        return;
+      }
+      let platform: string;
+      try {
+        platform = decodeURIComponent(middle);
+      } catch {
+        this.#sendJson(res, 400, { error: { code: 'invalid_platform' } });
+        return;
+      }
+      try {
+        this.#sendJson(res, 200, await api.getPlatformStatus(platform));
+      } catch (error) {
+        this.#sendApiError(res, error);
+      }
+      return;
+    }
+
     this.#sendJson(res, 404, { error: { code: 'not_found' } });
   }
 
