@@ -27,21 +27,6 @@ interface TitleBarProps {
   onToggleSidebar?: () => void;
 }
 
-/** Compact Linux window chrome, with native window controls in the overlay. */
-export function LinuxWindowBar({ sidebarCollapsed = false, onToggleSidebar }: TitleBarProps) {
-  const { t } = useTranslation();
-  const menus = useAppMenuItems({ sidebarCollapsed, onToggleSidebar });
-  return (
-    <nav className="linux-window-bar" aria-label={t("titlebar.menubarAria")}>
-      <img src={`${import.meta.env.BASE_URL}icon.png`} alt="" />
-      {menus.map((menu) => menu.kind === "submenu" ? (
-        <DropdownMenu key={menu.id} side="below" align="start" items={menu.items}
-          trigger={<button type="button">{menu.label}</button>} />
-      ) : null)}
-    </nav>
-  );
-}
-
 /**
  * The icon row at the top of the sidebar.
  *

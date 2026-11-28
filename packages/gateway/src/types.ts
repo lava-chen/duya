@@ -14,9 +14,7 @@ export type PlatformType =
   | 'feishu'
   | 'weixin'
   | 'qq'
-  | 'whatsapp'
   | 'discord'
-  | 'whatsapp_cloud'
   | 'signal'
   | 'bluebubbles'
   | 'webhook'
@@ -27,9 +25,7 @@ export const PLATFORM_TYPES: PlatformType[] = [
   'feishu',
   'weixin',
   'qq',
-  'whatsapp',
   'discord',
-  'whatsapp_cloud',
   'signal',
   'bluebubbles',
   'webhook',

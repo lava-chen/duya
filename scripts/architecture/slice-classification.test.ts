@@ -300,6 +300,11 @@ const REMOVED_WITH_THE_PLAN_TOOL =
 const RETIRED_WITH_THE_PROJECTION_COMPRESS_PASS =
   'deleted with the unwired projection-compress pass (plan 448 phase 4): the pass was never reachable from CompactionManager, so the legacy compact transforms and their mirrors under agent-runtime have no in-tree successor';
 const RECORDED_LOSSES: readonly RecordedLoss[] = [
+  // WhatsApp Web was removed together with its browser dependency.
+  { path: 'packages/gateway/src/adapters/whatsapp/gating.ts', from: 'host-ui', why: 'deleted with the WhatsApp Web adapter' },
+  { path: 'packages/gateway/src/adapters/whatsapp/index.ts', from: 'host-ui', why: 'deleted with the WhatsApp Web adapter' },
+  { path: 'packages/gateway/src/adapters/whatsapp/message-utils.ts', from: 'host-ui', why: 'deleted with the WhatsApp Web adapter' },
+  { path: 'packages/gateway/src/adapters/whatsapp/types.ts', from: 'host-ui', why: 'deleted with the WhatsApp Web adapter' },
   // packages/ui/src :: host-ui (765)
   { path: 'apps/desktop/src/main/ipc/__tests__/stream-session-manager-queue.test.ts', from: 'host-ui', why: MOVED_TO_UI },
   { path: 'apps/desktop/src/renderer/App.tsx', from: 'host-ui', why: MOVED_TO_UI },

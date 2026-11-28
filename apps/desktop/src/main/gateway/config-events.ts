@@ -70,6 +70,5 @@ export function isGatewayConfigKey(key: string): boolean {
   if (key.startsWith('weixin_')) return true;            // weixin_bot_token, weixin_account_id, weixin_base_url
   if (key.startsWith('feishu_') || key.startsWith('bridge_feishu_')) return true;
   if (key === 'bridge_proxy_url' || key === 'bridge_workspace') return true;
-  if (key.startsWith('whatsapp_') || key.startsWith('bridge_whatsapp_')) return true;
   return false;
 }

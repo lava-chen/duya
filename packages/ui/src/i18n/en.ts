@@ -2343,8 +2343,6 @@ const en = {
   'bridge.feishuAppIdDesc': 'Feishu Open Platform app ID',
   'bridge.feishuQrRegister': 'Scan QR to Create App',
   'bridge.feishuQrScanning': 'Scanning QR to create Feishu app',
-  'bridge.whatsapp': 'WhatsApp',
-  'bridge.whatsappDesc': 'Configure WhatsApp Bot integration',
   'bridge.test': 'Test',
 
   // Skills

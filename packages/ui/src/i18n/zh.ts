@@ -2318,8 +2318,6 @@ const zh: Record<TranslationKey, string> = {
   'bridge.feishuAppIdDesc': '飞书开放平台应用 ID',
   'bridge.feishuQrRegister': '扫码创建应用',
   'bridge.feishuQrScanning': '扫码创建飞书应用',
-  'bridge.whatsapp': 'WhatsApp',
-  'bridge.whatsappDesc': '配置 WhatsApp Bot 集成',
   'bridge.test': '测试',
 
   // Skills

@@ -39,7 +39,7 @@ export interface StreamingStrategy {
 
 /**
  * Non-streaming strategy: buffer all chunks, send complete message at the end.
- * Used by Telegram, WhatsApp, and platforms without message editing support.
+ * Used by Telegram and platforms without message editing support.
  */
 export class NonStreamingStrategy implements StreamingStrategy {
   readonly platform: PlatformType;
@@ -153,7 +153,6 @@ export class StreamingStrategyRegistry {
     // MarkdownV2 (bold/headers/code blocks render natively); the adapter
     // falls back to plain text if Telegram rejects the entities.
     new MarkdownStreamingStrategy('telegram'),
-    new NonStreamingStrategy('whatsapp'),
     new NonStreamingStrategy('discord'),
     new WeixinStreamingStrategy(),
     new MarkdownStreamingStrategy('qq'),

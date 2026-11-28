@@ -12,8 +12,6 @@ import './telegram/index.js';
 import './weixin/index.js';
 import './discord/index.js';
 import './qq/index.js';
-import './whatsapp/index.js';
-import './whatsapp-cloud/index.js';
 import './signal/index.js';
 import './bluebubbles/index.js';
 import './webhook/index.js';

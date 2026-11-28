@@ -176,7 +176,7 @@ export async function createWindow(): Promise<void> {
     windowOptions.titleBarOverlay = {
       color: '#00000000',
       symbolColor: '#888888',
-      height: process.platform === 'linux' ? 34 : 44,
+      height: 44,
     };
   }
 

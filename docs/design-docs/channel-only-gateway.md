@@ -1,5 +1,7 @@
 # Channel-Only Gateway 精简 RFC
 
+> 2026-11-28：WhatsApp Web 与 Cloud 接入已计划移除；下文为历史设计与当时的状态。
+
 > **状态**: 已确认设计 → 进入执行
 > **作者**: LavaChen
 > **关联**: [platform-gateway.md](./platform-gateway.md) · exec-plan 待建
