@@ -5,7 +5,6 @@ export { ProvidersSection } from "./ProvidersSection";
 export { SkillsSection } from "./SkillsSection";
 export { MCPSection } from "./MCPSection";
 export { AgentsSection } from "./AgentsSection";
-export { default as BridgeSection } from "./BridgeSection";
 export { default as BrowserExtensionSection } from "./BrowserExtensionSection";
 export { SupportSection } from "./SupportSection";
 export { CapabilitiesSection } from "./CapabilitiesSection";

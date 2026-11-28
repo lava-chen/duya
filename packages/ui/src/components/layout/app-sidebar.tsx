@@ -35,7 +35,6 @@ import {
   SquaresFourIcon,
   RobotIcon,
   QuestionIcon,
-  ChannelIcon,
   PlugIcon,
   EyeIcon,
   EyeSlashIcon,
@@ -141,7 +140,6 @@ const settingsNavGroups: {
       { id: 'hooks', labelKey: 'settings.hooks', icon: WebhookIcon },
       { id: 'memory', labelKey: 'settings.memory', icon: BrainIcon },
       { id: 'browser', labelKey: 'settings.browser', icon: ChromeIcon },
-      { id: 'channels', labelKey: 'settings.channels', icon: ChannelIcon },
     ],
   },
   {
@@ -1362,7 +1360,8 @@ const AppSidebarInner = memo(
                 </div>
                 {group.items.map((item) => {
                   const Icon = item.icon;
-                  const isActive = useConversationStore.getState().settingsTab === item.id;
+                  const selectedTab = useConversationStore.getState().settingsTab;
+                  const isActive = selectedTab === item.id || (selectedTab === 'channels' && item.id === 'general');
 
                   return (
                     <button

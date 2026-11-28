@@ -1,5 +1,7 @@
 # 623 — Gateway 通道能力补全（channel capability parity）
 
+> 2026-11-28：WhatsApp Web 与 Cloud 接入已计划移除；下文为历史设计与当时的状态。
+
 > **Status**: Phase 0–2 ✅（2026-10-26）· Phase 3（Host/Desktop 接线）pending · **Priority**: P1 · **Owner**: 本次会话 · **PR**: [#510](https://github.com/lava-chen/duya/pull/510)（分支 `codex/gateway-channel-parity`，base `master@e9391659`，提交 `2fd23a31`）
 >
 > **参考实现**：`E:/cloned-projects/hermes-agent`（`gateway/platforms/*`、`gateway/platforms/base.py`、`gateway/platforms/ADDING_A_PLATFORM.md`）

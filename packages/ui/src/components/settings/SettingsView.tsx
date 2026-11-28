@@ -5,7 +5,6 @@ import {
   GeneralSection,
   AppearanceSection,
   ProvidersSection,
-  BridgeSection,
   BrowserExtensionSection,
   SecuritySection,
   AgentsSection,
@@ -27,7 +26,7 @@ export function SettingsView() {
   // `extensions` is persisted UI state but was promoted to a top-level view
   // (rendered by App.tsx, not here). A session restored with the old value
   // would fall through every branch below and show an empty pane.
-  const tab = settingsTab === "extensions" ? "general" : settingsTab;
+  const tab = settingsTab === "extensions" || settingsTab === "channels" ? "general" : settingsTab;
 
   return (
     <div className="settings-page-content">
@@ -38,7 +37,6 @@ export function SettingsView() {
         {/* Plan 205: inline sub-views for adding / editing a provider. */}
         {tab === "provider-picker" && <ProviderPickerView />}
         {tab === "provider-edit" && <ProviderEditView />}
-        {tab === "channels" && <BridgeSection />}
         {tab === "browser" && <BrowserExtensionSection />}
         {tab === "security" && <SecuritySection />}
         {tab === "usage" && <UsageDashboard />}

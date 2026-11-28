@@ -1,7 +1,7 @@
 /**
  * Shared HTTP listener for webhook-based channels.
  *
- * WhatsApp Cloud, Microsoft Graph, the generic webhook channel and BlueBubbles
+ * Microsoft Graph, the generic webhook channel and BlueBubbles
  * all need the same plumbing and all get it wrong in the same way when written
  * separately: body limits applied after buffering, signature checks after JSON
  * parsing, sockets left half-open on shutdown, and bind failures that surface as

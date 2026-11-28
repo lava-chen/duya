@@ -1,7 +1,7 @@
 /**
  * Inbound webhook signature verification.
  *
- * Webhook-based channels (WhatsApp Cloud, Microsoft Graph, the generic webhook
+ * Webhook-based channels (Microsoft Graph, the generic webhook
  * channel, BlueBubbles) all verify a caller, but each vendor invented its own
  * scheme. The adapters share one implementation so the "difficult" part —
  * constant-time comparison over a raw body, ordering between body read and
@@ -38,7 +38,7 @@ function stripPrefix(value: string, prefix: string): string {
 }
 
 /**
- * `X-Hub-Signature-256: sha256=<hex>` — used by Meta (WhatsApp/Instagram) and
+ * `X-Hub-Signature-256: sha256=<hex>` — used by Meta (Instagram) and
  * GitHub. Meta omits the prefix on some legacy payloads, so both are accepted.
  */
 export function verifyHubSignature(

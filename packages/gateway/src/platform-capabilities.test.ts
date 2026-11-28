@@ -93,6 +93,10 @@ describe('capability lookup helpers', () => {
   it('reports unknown platforms as unknown instead of throwing', () => {
     expect(isKnownPlatform('telegram')).toBe(true);
     expect(isKnownPlatform('myspace')).toBe(false);
+    expect(isKnownPlatform('whatsapp')).toBe(false);
+    expect(isKnownPlatform('whatsapp_cloud')).toBe(false);
+    expect(getRegisteredPlatforms()).not.toContain('whatsapp');
+    expect(getRegisteredPlatforms()).not.toContain('whatsapp_cloud');
     expect(getPlatformCapabilities('myspace' as PlatformType)).toEqual([]);
     expect(supportsCapability('myspace' as PlatformType, 'text')).toBe(false);
   });
@@ -102,7 +106,7 @@ describe('capability lookup helpers', () => {
   });
 
   it('keeps the newly added channels in the matrix', () => {
-    for (const platform of ['whatsapp_cloud', 'signal', 'bluebubbles', 'webhook', 'msgraph'] as const) {
+    for (const platform of ['signal', 'bluebubbles', 'webhook', 'msgraph'] as const) {
       expect(isKnownPlatform(platform), platform).toBe(true);
       expect(supportsCapability(platform, 'text'), platform).toBe(true);
     }
