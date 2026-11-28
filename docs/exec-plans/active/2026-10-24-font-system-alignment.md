@@ -72,7 +72,7 @@
 - [ ] Electron 设置页目视验收；本环境只确认首页已打开，未操作到外观设置页。
 - [ ] Linux Wayland 的 Electron 窗口未接入 AT-SPI；按应用名截图返回 `no_accessibility_connection`，因此未能自动打开设置页核对最终视觉状态。
 
-当前跟进检出：`codex/system-ui-font`，base `b284514146c87b40d285116557371ff12ef7b265`，managed worktree `/home/lavachen/.codex/worktrees/desktop-preview/duya`。实现提交 `a3c3d7061d3438216d082171d4e8950854854d4f`，PR：https://github.com/lava-chen/duya/pull/648（draft）。PR 已关联当前任务。master ruleset 要求 PR，但必需 review 数和 required status checks 均为 0；当前 workflow 的 test、typecheck、build 尚在运行，architecture 与 test scope 已通过。尚未合并。
+当前跟进检出：`codex/system-ui-font`，base `b284514146c87b40d285116557371ff12ef7b265`，managed worktree `/home/lavachen/.codex/worktrees/desktop-preview/duya`。实现提交 `af048e6fad65c4a79dc3b04db25ffcba705d797e`，PR：https://github.com/lava-chen/duya/pull/648（draft）。PR 已关联当前任务。master ruleset 要求 PR，但必需 review 数和 required status checks 均为 0；当前 workflow 的 test、typecheck、build 尚在运行，architecture 与 test scope 已通过。尚未合并。
 
 验证：`npm run build --workspace=@duya/capabilities`、`npm run bundle:worker`、`npm run architecture:check` 成功；`npm run typecheck:all` 首次发现 `useSettings` 初始对象残留 `font` 字段，移除后退出码 0。该脚本包含 package build 和一个 agent-core recorder check。`git diff --check` 通过。Electron 开发进程保持运行，Vite HMR 已接收 renderer 更新。
 
