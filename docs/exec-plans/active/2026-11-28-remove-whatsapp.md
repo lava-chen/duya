@@ -25,7 +25,7 @@ Web 适配器通过 whatsapp-web.js 引入 Puppeteer；Cloud 是独立适配器�
 
 基线 SHA 65a004e2，Linux，Node v26.13.0：相关 Vitest 2 文件 / 35 项通过（退出 0）。
 
-修改后：gateway Vitest 19 文件 / 165 项通过；typecheck:all、architecture:check、electron:build、bundle:verify 均退出 0。Electron 构建未找到 marketplace checkout，未包含内置 marketplace 插件。使用本检出 Vite + 本地 Playwright/Chrome 模拟桌面接口验证设置页：四个剩余平台显示，WhatsApp 不显示；真实 Electron 验收首次失败：测试持久状态导航未进入设置页；Playwright MCP 不可用。锁文件已无 Puppeteer。
+修改后：gateway Vitest 19 文件 / 165 项通过；typecheck:all、architecture:check、electron:build、bundle:verify 均退出 0。Electron 构建未找到 marketplace checkout，未包含内置 marketplace 插件。使用本检出 Vite + 本地 Playwright/Chrome 模拟桌面接口验证设置页：四个剩余平台显示，WhatsApp 不显示；真实 Electron 验收首次失败：测试持久状态导航未进入设置页；Playwright MCP 不可用。锁文件已无 Puppeteer。分类测试最初因 4 个已删除 Web 适配器路径未登记而失败；补充逐路径退役记录后 30/30 通过，plan:sync 和 architecture:check 均退出 0。
 
 ## 接续 / 结果
 
