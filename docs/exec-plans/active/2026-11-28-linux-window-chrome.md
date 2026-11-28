@@ -43,3 +43,5 @@ Linux 窗口采用紧凑的单行菜单与窗口控制，参照用户截图；�
 用户要求移除 UI 必须使用 Playwright MCP 的规定；根规则和测试指南改为使用可用工具进行实际界面验证。基于 661ba7d0，dirty 为 AGENTS.md、测试指南及本计划；Linux Node 26.13：`npm run architecture:check` 和 `npm run typecheck:all` 均退出 0。
 
 尝试本地 Playwright 启动隔离 Electron（`DUYA_TEST=1`、独立 userData 与数据根、preview 模式），超过一分钟没有取得窗口结果，终止测试进程及其孤儿 agent-server；无法判定窗口外观或交互通过。测试数据留在 `/tmp/duya-window-inspect`，并可能产生该 namespace 的插件缓存。PR 仍须真实窗口验收；下一步定位 Electron 启动失败并完成验证，之后核对最新 head 的 CI 和 review 再集成。
+
+随后通过本地 Playwright 第二次启动隔离 Electron，成功看到 File / Edit / View / Help 并点击打开菜单，renderer 截图已检查（`/tmp/duya-window-check.png`）。桌面截图被其他窗口遮挡，未能验证原生按钮、拖动和窗口外框；因此真实窗口验收仍未完成。规则调整提交 `d78305ac0`，等待最新 CI。下一步验证系统窗口交互后再集成。
