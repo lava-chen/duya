@@ -815,10 +815,14 @@ html[data-glass-repair] .attachment-preview-overlay {
   color: var(--muted);
   opacity: 0.65;
   flex-shrink: 0;
+  border: 0;
+  background: transparent;
+  padding: 3px;
+  cursor: pointer;
 }
 
 .app-sidebar .project-group-caret.expanded {
-  opacity: 0;
+  opacity: 0.65;
 }
 
 .app-sidebar .project-group-header:hover .project-group-caret.expanded {
@@ -1967,4 +1971,17 @@ html[data-glass-repair] .attachment-preview-overlay {
   height: 1px;
   background: var(--border);
   margin: 0.25rem 0;
+}
+
+.app-sidebar-column:not([data-collapsed]) .sidebar-top {
+  position: absolute;
+  top: 9px;
+  right: 10px;
+  z-index: 2;
+}
+
+.sidebar-personal-bot .sidebar-tab-badge {
+  position: static;
+  margin-inline-start: auto;
+  box-shadow: none;
 }

@@ -327,3 +327,23 @@ PR #619（`fix/coordinator-session-allowlist`）：architecture / typecheck / bu
 两项都已在 master 上复现，与本次改动无因果关系，两条独立证据：其一，两个 PR 的 diff 都没碰过 `packages/ai` 与 `packages/cli`（`git diff --stat origin/master...HEAD -- packages/ai packages/cli` 为空）；其二，在 base 为原样 `origin/master` 的分支上跑同样两个测试，失败签名逐字相同；把 bundle 换回 master 提交的版本后仍然同样失败，故也不是 bundle 重建引入的。master 的 CI 用 `vitest --changed` 收窄范围，合并提交没把这两个文件拉进 scope，才一直没暴露。
 
 PR #613（`chore/remove-plan-tool`）的 `architecture` job 一度红在 `reference ratchet: FAIL — 775 current / 772 baseline / 3 new`：`agent-retirement-gate` 把「新增对 `packages/agent` 的字面量引用」视为新增退役依赖，而 census 的退休台账**必须**写出被退休的路径，两者对同一批记录要求相反。已按门禁自带的 `RETIREMENT_GATE_FIXTURE_CONTEXT_START/END` 有界豁免（`isBoundedFixtureContext` 把标记区排除出计数，同文件已有先例）修复，验证 `reference ratchet: PASS — 772 current / 772 baseline / 0 new`、退出码 0、census 30/30 通过。
+
+### 桌面侧栏接入 Coordinator（2026-11-28）
+
+Owner：当前 Codex；worktree：`desktop-sidebar-apps`；分支：`codex/desktop-sidebar-apps`；base：`e37742bbd`。
+
+目标：项目行的独立箭头折叠分组，点击项目进入其 Coordinator，复用 Bot 对话界面并保留项目任务与工作会话。沿用已有 Coordinator 会话和发送链路。
+
+基线：Fedora / Node v26.13.0，`npx vitest run packages/ui/src/stores/__tests__/project-workspace-store.test.ts packages/ui/src/components/chat/BotDirectChatView.test.tsx packages/ui/src/components/layout/sidebar/ProjectGroupItem.subscription.test.tsx` 退出 0，42 项通过。
+
+下一步：接线并验证旧路径项目、实际桌面交互及类型和架构门禁。
+
+本轮实现：项目行箭头单独控制展开，项目主体通过现有项目工作台建立或恢复 Coordinator 会话，旧路径项目先经项目注册接口登记。协调对话使用 Bot 对话呈现，发送显式携带 `project-coordinator` 身份，项目任务与工作会话面板保留。侧栏“新对话”下恢复 Personal Bot 入口，顶部新建和搜索按钮与应用图标对齐。
+
+验证：基于 `e37742bbd` 加本任务 dirty 路径，Fedora Linux / Node v26.13.0；相关四个 Vitest 文件 50 项通过；`npm run architecture:check` 退出 0，无新增违规；`npm run typecheck:all` 曾退出 0，最终修改后的结果见后续记录。Electron 生产构建及当前检出的 Vite renderer 构建通过。临时 preview 配置下运行 `coordinator-sidebar-smoke.spec.ts`，退出 0，实际验证项目点击、协调会话创建、顶部按钮对齐和搜索、Personal Bot 入口、loopback provider 发送、project 工具声明及回复显示；未使用真实外部模型。测试使用隔离 namespace，并产生本地测试配置和缓存。
+
+重试记录：首次桌面测试的输入框定位使用 contenteditable，与 Bot composer 的 textbox 不符；第二次暴露 Coordinator 消息被 Bot 来源过滤，修复后第三次通过。完整 PR 检查和真实模型验收待进行。
+
+最终检查：`npm run typecheck:all`、`npm run architecture:check`、`npm run electron:build`、`npm run bundle:verify` 均退出 0。最终 Electron 冒烟在独立 namespace 使用本检出 preview renderer 和 loopback provider，1/1 通过，额外验证新建菜单可点击。当前源码有未提交改动，准备提交和 draft PR；未授权合并。构建产生的 worker bundle 非本任务变更，已恢复基线。worktree 因 PR 尚未集成而保留。
+
+交付接续：实现提交 `a88faed98` 已推送分支，后续提交更新此记录。最新 PR、review 与 CI 状态以 GitHub 为准；授权集成前保留 worktree。下一步：核对 PR 的自动检查与审查。

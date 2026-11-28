@@ -183,8 +183,8 @@ const AppSidebarInner = memo(
     // dialog with `CreateProjectDialog` (project name + optional folder).
     const [isCreateProjectDialogOpen, setIsCreateProjectDialogOpen] = useState(false);
     const [editBotContact, setEditBotContact] = useState<BotContact | null>(null);
-    // Sidebar top tab switcher (work / bots) — defaults to bots.
-    const [sidebarTab, setSidebarTab] = useState<SidebarTab>(capabilities?.bots === false ? "work" : "bots");
+    // The work list is the initial sidebar view.
+    const [sidebarTab, setSidebarTab] = useState<SidebarTab>("work");
     const isUnavailable = (capability: keyof UiServices["capabilities"]) => capabilities?.[capability] === false;
     const unavailableTitle = (title: string) => `${title} · 仅桌面端可用`;
     const capabilityForView: Record<Extract<ViewType, 'apps' | 'automation' | 'workflow' | 'projects'>, keyof UiServices['capabilities']> = {
@@ -1387,43 +1387,9 @@ const AppSidebarInner = memo(
     // Normal mode sidebar
     return (
       <aside className="app-sidebar" ref={ref} style={style}>
-        {/* Sidebar top: segmented work/bots switcher + a single create "+"
-            + search icon button on the same row (search opens the Cmd/K
-            palette; the "+" behaves per tab: new chat on Work, chooser on
-            Bots). The primary nav (channels / automation /
-            extensions) only renders on the Work tab — the Bots view is a flat
-            contact list. */}
         <div className="sidebar-top">
           <div className="sidebar-top-tabs">
-            <div className="sidebar-tab-group" role="tablist" aria-label={t("sidebar.tab.bots")}>
-              <button
-                type="button"
-                role="tab"
-                aria-selected={sidebarTab === "work"}
-                data-testid="sidebar-tab-work"
-                className={`sidebar-tab${sidebarTab === "work" ? " active" : ""}`}
-                onClick={() => setSidebarTab("work")}
-              >
-                {t("sidebar.tab.work")}
-              </button>
-              <button
-                type="button"
-                role="tab"
-                aria-selected={sidebarTab === "bots"}
-                disabled={isUnavailable('bots')}
-                className={`sidebar-tab${sidebarTab === "bots" ? " active" : ""}${isUnavailable('bots') ? " opacity-50 cursor-not-allowed" : ""}`}
-                title={isUnavailable('bots') ? unavailableTitle(t("sidebar.tab.bots")) : undefined}
-                onClick={() => { if (!isUnavailable('bots')) setSidebarTab("bots"); }}
-              >
-                {t("sidebar.tab.bots")}
-                {unseenFinishedCount > 0 && (
-                  <span className="sidebar-tab-badge">
-                    {unseenFinishedCount > 99 ? "99+" : unseenFinishedCount}
-                  </span>
-                )}
-              </button>
-            </div>
-            {/* Keep create and search at the end of the row beside the tab group. */}
+            {/* Create and search actions share the title-bar row. */}
             <div className="sidebar-top-actions">
             {sidebarTab === "bots" ? (
               <DropdownMenu
@@ -1502,18 +1468,10 @@ const AppSidebarInner = memo(
             </div>
           </div>
         </div>
-        {sidebarTab === "work" && (
-          /* The "新对话" action and the primary nav are one visual list.
-             They share a single flex child (gap 0 internally) so the
-             sidebar's column gap applies only *above* the group; inside,
-             the buttons keep the same row pitch as the nav items, whose
-             padding (not a gap) provides the spacing. Without the wrapper
-             the column gap made 新对话 sit one gap further from 画布 than
-             the nav rows sit from each other. */
-          <div className="sidebar-primary-group">
+        <div className="sidebar-primary-group">
             <button
               type="button"
-              onClick={() => startNewChat()}
+              onClick={() => { setSidebarTab("work"); startNewChat(); }}
               disabled={newChatUnavailable}
               className={`sidebar-new-chat-btn${newChatUnavailable ? " opacity-50 cursor-not-allowed" : ""}`}
               title={newChatUnavailable ? unavailableTitle(t('nav.newChat')) : t('nav.newChat')}
@@ -1521,12 +1479,27 @@ const AppSidebarInner = memo(
               <ChatCirclePlusIcon size={16} />
               <span>{t('nav.newChat')}</span>
             </button>
+            <button
+              type="button"
+              className={`sidebar-primary-link sidebar-personal-bot${sidebarTab === "bots" ? " active" : ""}`}
+              disabled={isUnavailable('bots')}
+              onClick={() => setSidebarTab("bots")}
+            >
+              <RobotIcon size={16} />
+              <span>{t("sidebar.personalBot")}</span>
+              {unseenFinishedCount > 0 && (
+                <span className="sidebar-tab-badge">
+                  {unseenFinishedCount > 99 ? "99+" : unseenFinishedCount}
+                </span>
+              )}
+            </button>
             <nav className="sidebar-primary-nav" aria-label="Primary Navigation">
           {mainNavItems.map((item) => {
             const Icon = item.icon;
             const isActive = currentView === item.view;
 
             const handleNavClick = () => {
+              setSidebarTab("work");
               setCurrentView(item.view);
             };
 
@@ -1549,7 +1522,6 @@ const AppSidebarInner = memo(
           })}
         </nav>
           </div>
-        )}
 
         <div className="flex-1 min-h-0 overflow-y-auto scrollbar-thin">
           {sidebarTab === "bots" ? (

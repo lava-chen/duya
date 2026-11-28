@@ -1343,6 +1343,7 @@ const en = {
   'common.change': 'Change...',
   'common.reset': 'Reset',
   'common.showAll': 'Show all ({count})',
+  'common.expand': 'Expand',
   'common.collapse': 'Collapse',
   'common.more': 'More',
   'common.add': 'Add',
@@ -1805,6 +1806,7 @@ const en = {
   // Plan 483 — sidebar Bots section
   'sidebar.section.bots': 'Bots',
   'sidebar.tab.work': 'Work',
+  'sidebar.personalBot': 'Personal Bot',
   'sidebar.tab.bots': 'Bots',
   'sidebar.search.placeholder': 'Search',
   'sidebar.create.title': 'Create',

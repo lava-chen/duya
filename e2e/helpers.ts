@@ -180,24 +180,9 @@ export async function openConductorView(page: Page): Promise<void> {
   await page.getByTestId('nav-conductor').click({ timeout: 20_000 });
 }
 
-/**
- * Switch the app sidebar to its Work tab.
- *
- * The sidebar has two top tabs and comes up on Bots. The primary nav —
- * conductor, automation, workflow, projects — renders ONLY on the Work tab,
- * so `nav-conductor` is not in the DOM at all until the tab is switched.
- *
- * The tab is addressed by its test id rather than by its accessible name: the
- * name is the localised label, so a runner whose locale is not English would
- * not find a tab called "Work" at all.
- */
+/** Wait for the desktop sidebar navigation to mount. */
 export async function showWorkTab(page: Page): Promise<void> {
-  const workTab = page.getByTestId('sidebar-tab-work');
-  await expect(workTab).toBeVisible({ timeout: 20_000 });
-  if ((await workTab.getAttribute('aria-selected')) !== 'true') {
-    await workTab.click();
-  }
-  await expect(workTab).toHaveAttribute('aria-selected', 'true');
+  await expect(page.locator('.sidebar-new-chat-btn')).toBeVisible({ timeout: 20_000 });
 }
 
 /**

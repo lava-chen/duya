@@ -178,14 +178,10 @@ export function gpuMetrics(gpuStatus) {
   };
 }
 
-/** Switch the sidebar to its Work tab, where the session list lives. */
+/** Wait for the desktop sidebar navigation. */
 export async function showWorkTab(page) {
-  const workTab = page.getByTestId('sidebar-tab-work');
   try {
-    await workTab.waitFor({ state: 'visible', timeout: 30_000 });
-    const selected = await workTab.getAttribute('aria-selected');
-    if (selected !== 'true') await workTab.click();
-    await workTab.waitFor({ state: 'visible' });
+    await page.locator('.sidebar-new-chat-btn').waitFor({ state: 'visible', timeout: 30_000 });
     return true;
   } catch {
     // The sidebar is not the only way in: the welcome view lists the recent
