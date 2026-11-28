@@ -115,6 +115,10 @@
       "types": "./dist/gateway-threads.d.ts",
       "import": "./dist/gateway-threads.js"
     },
+    "./gateway-control": {
+      "types": "./dist/gateway-control.d.ts",
+      "import": "./dist/gateway-control.js"
+    },
     "./send-message-state": {
       "types": "./dist/send-message-state.d.ts",
       "import": "./dist/send-message-state.js"
