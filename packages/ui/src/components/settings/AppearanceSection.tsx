@@ -8,24 +8,8 @@ import {
   SettingsSection,
   SettingsCard,
   SettingsToggle,
-  SettingsSelectRow,
   SettingsSegmented,
 } from "@/components/settings/ui";
-import { type TranslationKey } from "@/i18n";
-
-// Interface font presets, mirroring Claude Code's Appearance settings:
-// the brand stack by default, the OS UI stack as the alternative.
-const FONT_KEYS = [
-  { value: "duya", key: 'settings.appearance.fontDuya' },
-  { value: "system", key: 'settings.appearance.fontSystem' },
-];
-
-// Normalize any persisted font value to a valid preset. Legacy values
-// ("geist"/"inter"/"jetbrains") were no-ops that fell back to Styrene, so
-// they map to "duya" here.
-function normalizeFont(value: string | undefined): string {
-  return value === "system" ? "system" : "duya";
-}
 
 export function AppearanceSection() {
   const { t } = useTranslation();
@@ -33,18 +17,12 @@ export function AppearanceSection() {
   const [isApplying, setIsApplying] = useState(false);
 
   const [theme, setTheme] = useState<"light" | "dark" | "system">("system");
-  const [font, setFont] = useState("system");
-
-  const fonts = FONT_KEYS.map(f => ({ value: f.value, label: t(f.key as TranslationKey) }));
   const [compactMode, setCompactMode] = useState(false);
   const [messageFontSize, setMessageFontSize] = useState<"small" | "medium" | "large">("medium");
 
   useEffect(() => {
     if (settings) {
       setTheme((settings.theme as "light" | "dark" | "system") || "system");
-      const normalizedFont = normalizeFont(settings.font);
-      setFont(normalizedFont);
-      document.documentElement.setAttribute("data-font", normalizedFont);
       setCompactMode(settings.compactMode ?? false);
       const size = (settings.messageFontSize as "small" | "medium" | "large") || "medium";
       setMessageFontSize(size);
@@ -79,19 +57,6 @@ export function AppearanceSection() {
 
     await save({ theme: newTheme });
     setIsApplying(false);
-  };
-
-  const applyFont = async (newFont: string) => {
-    const normalized = normalizeFont(newFont);
-    setFont(normalized);
-    const root = document.documentElement;
-    root.setAttribute("data-font", normalized);
-    try {
-      window.localStorage.setItem("duya-font", normalized);
-    } catch {
-      // localStorage may be unavailable; the boot script will fall back to Duya.
-    }
-    await save({ font: normalized });
   };
 
   const applyCompactMode = async (enabled: boolean) => {
@@ -150,13 +115,6 @@ export function AppearanceSection() {
       {/* Typography Section */}
       <SettingsSection title={t('settings.appearance.typographyTitle')} description={t('settings.appearance.typographyDesc')}>
         <SettingsCard>
-          <SettingsSelectRow
-            label={t('settings.appearance.fontFamily')}
-            description={t('settings.appearance.fontFamilyDesc')}
-            value={font}
-            onValueChange={applyFont}
-            options={fonts}
-          />
           <div className="-mx-4 px-4 py-3.5 border-t border-border">
             <label className="text-sm font-medium text-foreground block mb-3">
               {t('settings.appearance.fontSize')}

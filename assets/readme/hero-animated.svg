@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="1200" height="380" viewBox="0 0 1200 380" role="img" aria-labelledby="title desc">
   <title id="title">Duya — a local-first desktop AI agent</title>
-  <desc id="desc">Animated hero. Copernicus-style serif wordmark, Styrene-style sans tagline, Fira Mono metadata, and a Codex-style command palette popover with purple accent on selected row.</desc>
+  <desc id="desc">Animated hero. Copernicus-style serif wordmark, system sans tagline, Fira Mono metadata, and a Codex-style command palette popover with purple accent on selected row.</desc>
 
   <defs>
     <filter id="popoverShadow" x="-10%" y="-10%" width="120%" height="120%">

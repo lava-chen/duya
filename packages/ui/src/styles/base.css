@@ -29,45 +29,6 @@
   font-display: swap;
 }
 
-/* Styrene Font - Primary UI Font (Latin only; CJK falls through to
-   Microsoft YaHei / PingFang SC so the sidebar items use the same CJK
-   face the right pane already does). */
-@font-face {
-  font-family: 'Styrene';
-  src: url('/fonts/Styrene.woff2') format('woff2');
-  font-weight: 400;
-  font-style: normal;
-  font-display: swap;
-  unicode-range: U+0000-024F, U+0300-036F, U+2000-206F, U+20A0-20CF, U+2122, U+2190-21FF, U+2200-22FF;
-}
-
-@font-face {
-  font-family: 'Styrene';
-  src: url('/fonts/Styrene.woff2') format('woff2');
-  font-weight: 500;
-  font-style: normal;
-  font-display: swap;
-  unicode-range: U+0000-024F, U+0300-036F, U+2000-206F, U+20A0-20CF, U+2122, U+2190-21FF, U+2200-22FF;
-}
-
-@font-face {
-  font-family: 'Styrene';
-  src: url('/fonts/Styrene.woff2') format('woff2');
-  font-weight: 600;
-  font-style: normal;
-  font-display: swap;
-  unicode-range: U+0000-024F, U+0300-036F, U+2000-206F, U+20A0-20CF, U+2122, U+2190-21FF, U+2200-22FF;
-}
-
-@font-face {
-  font-family: 'Styrene';
-  src: url('/fonts/Styrene.woff2') format('woff2');
-  font-weight: 700;
-  font-style: normal;
-  font-display: swap;
-  unicode-range: U+0000-024F, U+0300-036F, U+2000-206F, U+20A0-20CF, U+2122, U+2190-21FF, U+2200-22FF;
-}
-
 /* Shimmer animation for loading states */
 @keyframes shimmer {
   0% {
@@ -424,22 +385,11 @@ body::before {
     radial-gradient(circle at 86% 0%, var(--bg-accent-2), transparent 44%);
 }
 
-/* Transcript text follows the interface font (same var(--font-sans) token
-   as body; the data-font="system" override below retargets both). */
+/* Transcript text follows the interface font used by the rest of the app. */
 .message-content,
 .message-content p,
 .message-content li {
   font-family: var(--font-sans);
-}
-
-/* Interface font preset ("system"): switch to the OS UI stack. When unset
-   or "duya", the var(--font-sans) token (brand stack) applies. Mirrors
-   Claude Code's Appearance > Interface font setting. */
-html[data-font="system"] body,
-html[data-font="system"] .message-content,
-html[data-font="system"] .message-content p,
-html[data-font="system"] .message-content li {
-  font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, "PingFang SC", "Microsoft YaHei", sans-serif;
 }
 
 /* Message content base styles for better readability */

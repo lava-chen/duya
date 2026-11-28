@@ -17,7 +17,7 @@ export const WIDGET_CSS_BRIDGE = /* css */ `
   /* Mirrors the --font-sans / --font-mono tokens in globals.css. Kept as
      literals: the sandbox is a separate document and cannot resolve the
      main document's custom properties. */
-  --font-sans: 'Styrene', ui-sans-serif, -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "PingFang TC", "Hiragino Sans", "Microsoft YaHei", sans-serif;
+  --font-sans: ui-sans-serif, -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "PingFang TC", "Hiragino Sans", "Microsoft YaHei", sans-serif;
   --font-mono: 'Fira Mono', ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", "Courier New", monospace;
   --border-radius-md: 8px;
   --border-radius-lg: 12px;

@@ -103,9 +103,6 @@ export interface AppSettings {
   // Title generation model
   titleGenerationModel?: string;
   // Appearance settings
-  // Interface font preset ("duya" brand stack | "system" OS stack), see
-  // AppearanceSection — mirrors Claude Code's Interface font setting.
-  font?: string;
   compactMode?: boolean;
   messageFontSize?: 'small' | 'medium' | 'large';
   // Built-in browser default home URL

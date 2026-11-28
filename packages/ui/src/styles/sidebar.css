@@ -373,8 +373,8 @@ html[data-glass-repair] .attachment-preview-overlay {
 
 .sidebar-section-label {
   color: var(--muted);
-  /* Inherit body font stack (Styrene → Segoe UI / PingFang SC / YaHei)
-     instead of the mono stack — the mono fallback (Cascadia / Consolas)
+  /* Inherit the body font stack instead of the mono stack —
+     the mono fallback (Cascadia / Consolas)
      has no CJK glyphs, so Chinese section headers used to land on a
      different system font and look visibly heavier than the items below. */
   font-family: inherit;
