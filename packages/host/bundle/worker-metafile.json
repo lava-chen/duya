@@ -36218,7 +36218,7 @@
       "format": "esm"
     },
     "packages/agent-runtime/src/tools/execution/ToolStreamBuffer.ts": {
-      "bytes": 13124,
+      "bytes": 13069,
       "imports": [
         {
           "path": "events",
@@ -36231,11 +36231,6 @@
           "original": "./stream-types.js"
         }
       ],
-      "format": "esm"
-    },
-    "packages/agent-runtime/src/tools/execution/TransferableBuffer.ts": {
-      "bytes": 3002,
-      "imports": [],
       "format": "esm"
     },
     "packages/agent-runtime/src/tools/execution/orchestration/types.ts": {
@@ -36260,7 +36255,7 @@
       "format": "esm"
     },
     "packages/agent-runtime/src/tools/execution/StreamingToolExecutor.ts": {
-      "bytes": 83903,
+      "bytes": 83676,
       "imports": [
         {
           "path": "packages/capabilities/src/BaseTool.ts",
@@ -36296,11 +36291,6 @@
           "path": "packages/agent-runtime/src/tools/execution/ToolStreamBuffer.ts",
           "kind": "import-statement",
           "original": "./ToolStreamBuffer.js"
-        },
-        {
-          "path": "packages/agent-runtime/src/tools/execution/TransferableBuffer.ts",
-          "kind": "import-statement",
-          "original": "./TransferableBuffer.js"
         },
         {
           "path": "packages/agent-runtime/src/tools/execution/orchestration/classify.ts",
@@ -36379,7 +36369,7 @@
       "format": "esm"
     },
     "packages/agent-runtime/src/tools/execution/index.ts": {
-      "bytes": 2215,
+      "bytes": 2153,
       "imports": [
         {
           "path": "packages/agent-runtime/src/tools/execution/StreamingToolExecutor.ts",
@@ -36430,11 +36420,6 @@
           "path": "packages/agent-runtime/src/tools/execution/ToolStreamBuffer.ts",
           "kind": "import-statement",
           "original": "./ToolStreamBuffer.js"
-        },
-        {
-          "path": "packages/agent-runtime/src/tools/execution/TransferableBuffer.ts",
-          "kind": "import-statement",
-          "original": "./TransferableBuffer.js"
         }
       ],
       "format": "esm"
@@ -36558,7 +36543,7 @@
       "format": "esm"
     },
     "packages/host/src/worker-config/cache-config.ts": {
-      "bytes": 2699,
+      "bytes": 2481,
       "imports": [],
       "format": "esm"
     },
@@ -43572,7 +43557,7 @@
           "bytesInOutput": 30
         },
         "packages/agent-protocol/src/rollout-events.ts": {
-          "bytesInOutput": 591
+          "bytesInOutput": 604
         },
         "packages/agent-protocol/src/workflow-runs.ts": {
           "bytesInOutput": 30
@@ -43755,7 +43740,7 @@
           "bytesInOutput": 30
         },
         "packages/agent-protocol/src/doctor.ts": {
-          "bytesInOutput": 84
+          "bytesInOutput": 97
         },
         "packages/agent-protocol/src/checkout-api.ts": {
           "bytesInOutput": 30
@@ -45165,7 +45150,7 @@
           "bytesInOutput": 348
         },
         "../../../node_modules/handlebars/dist/cjs/handlebars/helpers/lookup.js": {
-          "bytesInOutput": 180
+          "bytesInOutput": 176
         },
         "../../../node_modules/handlebars/dist/cjs/handlebars/helpers/with.js": {
           "bytesInOutput": 592
@@ -45492,7 +45477,7 @@
           "bytesInOutput": 889
         },
         "packages/memory/src/wakeup.ts": {
-          "bytesInOutput": 425
+          "bytesInOutput": 413
         },
         "packages/host/src/skills/paths.ts": {
           "bytesInOutput": 697
@@ -47094,7 +47079,7 @@
           "bytesInOutput": 3130
         },
         "packages/host/src/worker-tool-bindings/app-connection-tools.ts": {
-          "bytesInOutput": 1002
+          "bytesInOutput": 989
         },
         "packages/capabilities/src/shell/prepare-sandbox.ts": {
           "bytesInOutput": 117
@@ -47397,7 +47382,7 @@
           "bytesInOutput": 3018
         },
         "packages/host/src/worker-agents-md/nested-loader.ts": {
-          "bytesInOutput": 1874
+          "bytesInOutput": 1880
         },
         "packages/host/src/worker-prompts/modules/mappers/project.ts": {
           "bytesInOutput": 684
@@ -47439,7 +47424,7 @@
           "bytesInOutput": 708
         },
         "packages/memory/src/memory_paths.ts": {
-          "bytesInOutput": 616
+          "bytesInOutput": 610
         },
         "packages/host/src/worker-prompts/dynamic/environmentPreBuildHook.ts": {
           "bytesInOutput": 611
@@ -49125,7 +49110,7 @@
           "bytesInOutput": 967
         },
         "packages/agent-runtime/src/tools/execution/StreamingToolExecutor.ts": {
-          "bytesInOutput": 29241
+          "bytesInOutput": 29191
         },
         "packages/agent-runtime/src/tools/execution/retry/types.ts": {
           "bytesInOutput": 271
@@ -49141,9 +49126,6 @@
         },
         "packages/agent-runtime/src/tools/execution/stream-types.ts": {
           "bytesInOutput": 76
-        },
-        "packages/agent-runtime/src/tools/execution/TransferableBuffer.ts": {
-          "bytesInOutput": 562
         },
         "packages/agent-runtime/src/tools/execution/orchestration/types.ts": {
           "bytesInOutput": 121
@@ -49179,7 +49161,7 @@
           "bytesInOutput": 218
         },
         "packages/host/src/worker-config/cache-config.ts": {
-          "bytesInOutput": 572
+          "bytesInOutput": 488
         },
         "packages/agent-runtime/src/turns/TurnContext.ts": {
           "bytesInOutput": 698
@@ -49602,7 +49584,7 @@
           "bytesInOutput": 26
         }
       },
-      "bytes": 5777905
+      "bytes": 5777206
     }
   }
 }

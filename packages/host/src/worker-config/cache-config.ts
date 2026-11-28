@@ -5,7 +5,6 @@
  */
 
 import type { CacheRetention } from '@duya/ai'
-import type { CacheMonitorConfig } from '../worker-cache-monitor.js'
 
 /**
  * Configuration for L1: Agent instance cache
@@ -51,7 +50,6 @@ export interface CacheConfig {
   agent: AgentCacheConfig
   section: SectionCacheConfig
   prompt: PromptCacheConfig
-  monitor: CacheMonitorConfig
 }
 
 /**
@@ -77,12 +75,6 @@ export const defaultCacheConfig: CacheConfig = {
       google: { enabled: true, retention: 'short' },
       gemini: { enabled: true, retention: 'short' },
     },
-  },
-  monitor: {
-    maxTrackers: 512,
-    minTokenDrop: 1000,
-    stableRatioThreshold: 0.9,
-    warnThreshold: 0.7,
   },
 }
 

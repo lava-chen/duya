@@ -1987,7 +1987,15 @@ const RECORDED_LOSSES: readonly RecordedLoss[] = [
   { path: 'packages/agent/src/compact/transforms/offloadCompress.ts', from: 'runtime-coordination', why: RETIRED_WITH_THE_PROJECTION_COMPRESS_PASS },
   { path: 'packages/agent/src/compact/transforms/reformatCompress.ts', from: 'runtime-coordination', why: RETIRED_WITH_THE_PROJECTION_COMPRESS_PASS },
   { path: 'packages/agent/src/compact/transforms/shared.ts', from: 'runtime-coordination', why: RETIRED_WITH_THE_PROJECTION_COMPRESS_PASS },
+  // Dead code / unused fixture cleanup: CacheMonitor (zero callers),
+  // TransferableBuffer (instantiated only, never read/invoked), and
+  // unused legacy real-worker fixture (superseded by host agent-runtime-real-worker.mjs).
+  { path: 'packages/agent/src/observability/cache-monitor.ts', from: 'runtime-coordination', why: 'deleted unused CacheMonitor module and its legacy re-export' },
+  { path: 'packages/agent/src/tool/TransferableBuffer.ts', from: 'capability-adapter', why: 'deleted unused TransferableBuffer module and its legacy re-export' },
+  { path: 'packages/agent/tests/process/fixtures/real-worker.mjs', from: 'unclassified', why: 'deleted unused legacy real-worker fixture superseded by packages/host/tests/worker-product-runtime/agent-runtime-real-worker.mjs' },
   // RETIREMENT_GATE_FIXTURE_CONTEXT_END
+  { path: 'apps/desktop/src/main/services/performance-monitor.ts', from: 'capability-adapter', why: 'deleted unused PerformanceMonitor telemetry service (PR #661)' },
+  { path: 'apps/desktop/src/main/services/__tests__/performance-monitor.test.ts', from: 'capability-adapter', why: 'deleted PerformanceMonitor unit test (PR #661)' },
 ];
 
 /**
@@ -2011,7 +2019,7 @@ function ruleTableFingerprint(): string {
   return createHash('sha256').update(parts.join('\n')).digest('hex').slice(0, 16);
 }
 
-const RULE_TABLE_FINGERPRINT = '0ec192b679258cd2';
+const RULE_TABLE_FINGERPRINT = '0f5e8047682b9ac9';
 
 describe('the classification is a partition of the source tree', () => {
   it('classifies every source file except the deliberately unclassified ones', () => {

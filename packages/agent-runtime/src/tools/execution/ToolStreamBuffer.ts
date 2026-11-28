@@ -7,7 +7,6 @@
  * - Batch flushing at configurable intervals
  * - Pause/resume functionality
  * - Memory-efficient design
- * - Zero-copy transfer support via TransferableBuffer
  */
 
 import { EventEmitter } from 'events';

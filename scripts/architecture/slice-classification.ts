@@ -315,11 +315,6 @@ export const RULES: readonly ClassificationRule[] = [
     why: 'Run lifecycle transitions.',
   },
   {
-    prefix: 'packages/agent/src/observability',
-    category: 'runtime-coordination',
-    why: 'Run-scoped telemetry emission. The PORT is runtime; the sink is an adapter.',
-  },
-  {
     prefix: 'packages/agent/src/process',
     category: 'runtime-coordination',
     why: 'The child-process run loop and its workflow runtime. Coordination over a spawned child; the spawn itself is a capability adapter (see `utils/processTreeKill`).',
@@ -918,7 +913,7 @@ export const PORTS: readonly PortDeclaration[] = [
     name: 'Telemetry',
     method: 'interface',
     target: 'packages/agent-runtime/src (port); sink is a host adapter',
-    now: 'packages/agent/src/observability, no declared interface',
+    now: 'observability/cache-monitor retired as dead code; Telemetry port remains open',
   },
   {
     name: 'ProcessScope',

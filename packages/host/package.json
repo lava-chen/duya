@@ -595,10 +595,6 @@
       "types": "./dist/worker-config/cache-config.d.ts",
       "import": "./dist/worker-config/cache-config.js"
     },
-    "./worker-cache-monitor": {
-      "types": "./dist/worker-cache-monitor.d.ts",
-      "import": "./dist/worker-cache-monitor.js"
-    },
     "./worker-execution/stream-retry": {
       "types": "./dist/worker-execution/stream-retry.d.ts",
       "import": "./dist/worker-execution/stream-retry.js"
