@@ -6,9 +6,8 @@
     <meta name="theme-color" content="#fefdfb" />
     <title>DUYA</title>
     <script>
-      // Apply theme + font before React mounts to avoid a flash of wrong styles.
-      // Source of truth lives in the settings DB; these localStorage entries are
-      // boot-time hints written by AppearanceSection on every change.
+      // Apply the theme before React mounts to avoid a flash of wrong styles.
+      // The localStorage entry is a boot-time hint written by AppearanceSection.
       (function () {
         try {
           var stored = window.localStorage.getItem("duya-theme");
@@ -20,11 +19,6 @@
               ? "dark"
               : "light";
           document.documentElement.setAttribute("data-theme", resolved);
-
-          var storedFont = window.localStorage.getItem("duya-font");
-          if (storedFont === "system") {
-            document.documentElement.setAttribute("data-font", "system");
-          }
 
           // Native window backdrop (Mica / macOS vibrancy) — reported
           // synchronously by the preload through additionalArguments.

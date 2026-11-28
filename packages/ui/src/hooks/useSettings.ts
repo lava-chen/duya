@@ -36,7 +36,6 @@ function parseAppSettings(raw: Record<string, string>): AppSettings {
       // Title generation model
       titleGenerationModel: undefined,
     // Appearance settings
-    font: undefined,
     compactMode: false,
     messageFontSize: 'medium',
     // Built-in browser default home URL
@@ -137,7 +136,6 @@ function parseAppSettings(raw: Record<string, string>): AppSettings {
         return val;
       })(),
       // Appearance settings
-      font: raw.font ?? defaults.font,
       compactMode: raw.compactMode === "true",
       messageFontSize: (raw.messageFontSize as AppSettings['messageFontSize']) || defaults.messageFontSize,
       // Built-in browser default home URL
@@ -225,7 +223,6 @@ export function useSettings(): {
       // Title generation model
       titleGenerationModel: undefined,
     // Appearance settings
-    font: undefined,
     compactMode: false,
     messageFontSize: 'medium',
     // Built-in browser default home URL
