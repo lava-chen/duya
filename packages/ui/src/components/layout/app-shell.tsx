@@ -1,11 +1,10 @@
 "use client";
 
 import { AppSidebar } from "@/components/layout/app-sidebar";
-import { AppRail, LinuxWindowBar, TitleBar } from "@/components/layout/TitleBar";
+import { AppRail, TitleBar } from "@/components/layout/TitleBar";
 import { UpdateBadge } from "@/components/update/UpdateBadge";
 import { lazy, Suspense, useState, useCallback, useRef, useEffect, type CSSProperties } from "react";
 import { useConversationStore } from "@/stores/conversation-store";
-import { useTranslation } from "@/hooks/useTranslation";
 import { useNavHistoryStore, registerNavApplier, type NavHistoryEntry } from "@/stores/nav-history-store";
 import { PanelProvider, usePanel } from "@/hooks/usePanel";
 import { PanelZone } from "@/components/layout/PanelZone";
@@ -40,7 +39,6 @@ const SIDEBAR_COLLAPSED_KEY = "duya-sidebar-collapsed";
 const RESIZER_EDGE_PX = 4;
 
 function AppShellInner({ children, capabilities }: AppShellProps) {
-  const { t } = useTranslation();
   const [showOnboarding, setShowOnboarding] = useState(false);
   const [forceShowOnboarding, setForceShowOnboarding] = useState(false);
   const { currentView, isHydrated, activeThreadId, settingsTab, activeProjectId } = useConversationStore();
@@ -110,7 +108,7 @@ function AppShellInner({ children, capabilities }: AppShellProps) {
   const [sidebarWidth, setSidebarWidth] = useState(DEFAULT_SIDEBAR_WIDTH);
   const [isResizing, setIsResizing] = useState(false);
   // Whether the pointer is inside the invisible edge hit zone; drives the
-  // unified resize pill on the sidebar's edge.
+  // resize indicator on the sidebar edge.
   const [sidebarEdgeHover, setSidebarEdgeHover] = useState(false);
   // Sidebar collapse (icon rail). Renderer-local with a localStorage hint so
   // the choice survives restarts; plan 571 will move it into the tab shell.
@@ -258,7 +256,6 @@ function AppShellInner({ children, capabilities }: AppShellProps) {
         </Suspense>
       )}
       <div className="app-shell">
-        {isLinux && <LinuxWindowBar sidebarCollapsed={sidebarCollapsed} onToggleSidebar={toggleSidebarCollapsed} />}
         <div
           className="app-body"
           onMouseDown={handleBodyMouseDown}
@@ -284,17 +281,13 @@ function AppShellInner({ children, capabilities }: AppShellProps) {
                 maxWidth: effectiveSidebarWidth,
               }}
             />
-            {/* Purely visual: the edge's hit zone stays in the body-level
-                handlers; this marker only carries the unified pill. */}
+            {/* The edge hit zone is handled at the body level. */}
             <div
               className="sidebar-edge-resizer"
               data-hover={sidebarEdgeHover && !sidebarCollapsed ? "true" : undefined}
               data-resizing={isResizing ? "true" : undefined}
               aria-hidden="true"
-            >
-              <div className="resize-handle-bar" />
-              {isResizing && <div className="resize-handle-badge">{t("panel.resizeBadge")}</div>}
-            </div>
+            />
           </div>
           <div className="app-content-column">
             {!isMac && <TitleBar />}
