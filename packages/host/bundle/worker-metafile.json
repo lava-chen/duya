@@ -517,6 +517,11 @@
       "imports": [],
       "format": "esm"
     },
+    "packages/agent-protocol/src/gateway-control.ts": {
+      "bytes": 5328,
+      "imports": [],
+      "format": "esm"
+    },
     "packages/agent-protocol/src/send-message-state.ts": {
       "bytes": 1961,
       "imports": [],
@@ -645,7 +650,7 @@
       "format": "esm"
     },
     "packages/agent-protocol/src/index.ts": {
-      "bytes": 6108,
+      "bytes": 6146,
       "imports": [
         {
           "path": "packages/agent-protocol/src/version.ts",
@@ -921,6 +926,11 @@
           "path": "packages/agent-protocol/src/gateway-threads.ts",
           "kind": "import-statement",
           "original": "./gateway-threads.js"
+        },
+        {
+          "path": "packages/agent-protocol/src/gateway-control.ts",
+          "kind": "import-statement",
+          "original": "./gateway-control.js"
         },
         {
           "path": "packages/agent-protocol/src/send-message-state.ts",
@@ -30738,7 +30748,7 @@
       "format": "esm"
     },
     "packages/host/src/http-client.ts": {
-      "bytes": 113976,
+      "bytes": 117173,
       "imports": [],
       "format": "esm"
     },
@@ -32701,7 +32711,7 @@
       "format": "esm"
     },
     "packages/host/src/http-server.ts": {
-      "bytes": 278227,
+      "bytes": 287942,
       "imports": [
         {
           "path": "packages/host/src/plugins/http.ts",
@@ -32884,6 +32894,120 @@
     "packages/host/src/local-gateway-thread-api.ts": {
       "bytes": 813,
       "imports": [],
+      "format": "esm"
+    },
+    "packages/host/src/gateway/types.ts": {
+      "bytes": 1583,
+      "imports": [],
+      "format": "esm"
+    },
+    "packages/host/src/gateway/config.ts": {
+      "bytes": 11696,
+      "imports": [
+        {
+          "path": "node:fs",
+          "kind": "import-statement",
+          "external": true
+        },
+        {
+          "path": "node:os",
+          "kind": "import-statement",
+          "external": true
+        },
+        {
+          "path": "node:path",
+          "kind": "import-statement",
+          "external": true
+        },
+        {
+          "path": "../../../node_modules/@iarna/toml/toml.js",
+          "kind": "import-statement",
+          "original": "@iarna/toml"
+        }
+      ],
+      "format": "esm"
+    },
+    "packages/host/src/gateway/lifecycle.ts": {
+      "bytes": 12458,
+      "imports": [
+        {
+          "path": "node:child_process",
+          "kind": "import-statement",
+          "external": true
+        },
+        {
+          "path": "node:fs",
+          "kind": "import-statement",
+          "external": true
+        },
+        {
+          "path": "node:path",
+          "kind": "import-statement",
+          "external": true
+        },
+        {
+          "path": "node:url",
+          "kind": "import-statement",
+          "external": true
+        }
+      ],
+      "format": "esm"
+    },
+    "packages/host/src/gateway/service.ts": {
+      "bytes": 65964,
+      "imports": [
+        {
+          "path": "node:fs",
+          "kind": "import-statement",
+          "external": true
+        },
+        {
+          "path": "node:crypto",
+          "kind": "import-statement",
+          "external": true
+        },
+        {
+          "path": "node:path",
+          "kind": "import-statement",
+          "external": true
+        },
+        {
+          "path": "packages/host/src/gateway/config.ts",
+          "kind": "import-statement",
+          "original": "./config.js"
+        },
+        {
+          "path": "packages/host/src/gateway/lifecycle.ts",
+          "kind": "import-statement",
+          "original": "./lifecycle.js"
+        }
+      ],
+      "format": "esm"
+    },
+    "packages/host/src/gateway/index.ts": {
+      "bytes": 119,
+      "imports": [
+        {
+          "path": "packages/host/src/gateway/types.ts",
+          "kind": "import-statement",
+          "original": "./types.js"
+        },
+        {
+          "path": "packages/host/src/gateway/config.ts",
+          "kind": "import-statement",
+          "original": "./config.js"
+        },
+        {
+          "path": "packages/host/src/gateway/lifecycle.ts",
+          "kind": "import-statement",
+          "original": "./lifecycle.js"
+        },
+        {
+          "path": "packages/host/src/gateway/service.ts",
+          "kind": "import-statement",
+          "original": "./service.js"
+        }
+      ],
       "format": "esm"
     },
     "packages/host/src/local-send-message-state-api.ts": {
@@ -33924,7 +34048,7 @@
       "format": "esm"
     },
     "packages/host/src/local-host.ts": {
-      "bytes": 56710,
+      "bytes": 59568,
       "imports": [
         {
           "path": "packages/host/src/plugins/audit.ts",
@@ -34095,6 +34219,11 @@
           "path": "packages/host/src/local-gateway-thread-api.ts",
           "kind": "import-statement",
           "original": "./local-gateway-thread-api.js"
+        },
+        {
+          "path": "packages/host/src/gateway/index.ts",
+          "kind": "import-statement",
+          "original": "./gateway/index.js"
         },
         {
           "path": "packages/host/src/local-send-message-state-api.ts",
@@ -34753,8 +34882,34 @@
       ],
       "format": "esm"
     },
+    "packages/cli/src/api/gateway-host-client.ts": {
+      "bytes": 6121,
+      "imports": [
+        {
+          "path": "packages/data/src/data-paths.ts",
+          "kind": "import-statement",
+          "original": "@duya/data/data-paths"
+        },
+        {
+          "path": "packages/host/src/host-runtime.ts",
+          "kind": "import-statement",
+          "original": "@duya/host/host-runtime"
+        },
+        {
+          "path": "packages/cli/src/api/client.ts",
+          "kind": "import-statement",
+          "original": "./client.js"
+        },
+        {
+          "path": "packages/cli/src/api/errors.ts",
+          "kind": "import-statement",
+          "original": "./errors.js"
+        }
+      ],
+      "format": "esm"
+    },
     "packages/cli/src/commands/channel.ts": {
-      "bytes": 18346,
+      "bytes": 18458,
       "imports": [
         {
           "path": "packages/cli/src/api/client.ts",
@@ -34765,6 +34920,11 @@
           "path": "packages/cli/src/api/errors.ts",
           "kind": "import-statement",
           "original": "../api/errors.js"
+        },
+        {
+          "path": "packages/cli/src/api/gateway-host-client.ts",
+          "kind": "import-statement",
+          "original": "../api/gateway-host-client.js"
         },
         {
           "path": "packages/cli/src/api/format.ts",
@@ -34842,7 +35002,7 @@
       "format": "esm"
     },
     "packages/cli/src/commands/gateway.ts": {
-      "bytes": 8869,
+      "bytes": 8974,
       "imports": [
         {
           "path": "node:readline",
@@ -34860,14 +35020,19 @@
           "external": true
         },
         {
-          "path": "packages/cli/src/api/client.ts",
+          "path": "../api/client.js",
           "kind": "import-statement",
-          "original": "../api/client.js"
+          "external": true
         },
         {
           "path": "packages/cli/src/api/errors.ts",
           "kind": "import-statement",
           "original": "../api/errors.js"
+        },
+        {
+          "path": "packages/cli/src/api/gateway-host-client.ts",
+          "kind": "import-statement",
+          "original": "../api/gateway-host-client.js"
         },
         {
           "path": "packages/cli/src/api/format.ts",
@@ -42968,6 +43133,56 @@
           "external": true
         },
         {
+          "path": "node:fs",
+          "kind": "require-call",
+          "external": true
+        },
+        {
+          "path": "node:os",
+          "kind": "require-call",
+          "external": true
+        },
+        {
+          "path": "node:path",
+          "kind": "require-call",
+          "external": true
+        },
+        {
+          "path": "node:child_process",
+          "kind": "require-call",
+          "external": true
+        },
+        {
+          "path": "node:fs",
+          "kind": "require-call",
+          "external": true
+        },
+        {
+          "path": "node:path",
+          "kind": "require-call",
+          "external": true
+        },
+        {
+          "path": "node:url",
+          "kind": "require-call",
+          "external": true
+        },
+        {
+          "path": "node:fs",
+          "kind": "require-call",
+          "external": true
+        },
+        {
+          "path": "node:crypto",
+          "kind": "require-call",
+          "external": true
+        },
+        {
+          "path": "node:path",
+          "kind": "require-call",
+          "external": true
+        },
+        {
           "path": "fs",
           "kind": "require-call",
           "external": true
@@ -43706,6 +43921,9 @@
         "packages/agent-protocol/src/gateway-threads.ts": {
           "bytesInOutput": 30
         },
+        "packages/agent-protocol/src/gateway-control.ts": {
+          "bytesInOutput": 30
+        },
         "packages/agent-protocol/src/send-message-state.ts": {
           "bytesInOutput": 30
         },
@@ -43773,7 +43991,7 @@
           "bytesInOutput": 2980
         },
         "packages/agent-protocol/src/index.ts": {
-          "bytesInOutput": 479
+          "bytesInOutput": 485
         },
         "packages/data/src/bot-scheduler-store.ts": {
           "bytesInOutput": 3786
@@ -44643,7 +44861,7 @@
           "bytesInOutput": 825
         },
         "packages/ai/src/api/anthropic-messages.ts": {
-          "bytesInOutput": 27322
+          "bytesInOutput": 27328
         },
         "../../../node_modules/openai/internal/tslib.mjs": {
           "bytesInOutput": 679
@@ -44727,10 +44945,10 @@
           "bytesInOutput": 60
         },
         "../../../node_modules/openai/internal/utils/path.mjs": {
-          "bytesInOutput": 1152
+          "bytesInOutput": 1150
         },
         "../../../node_modules/openai/resources/chat/completions/messages.mjs": {
-          "bytesInOutput": 184
+          "bytesInOutput": 183
         },
         "../../../node_modules/openai/error.mjs": {
           "bytesInOutput": 21
@@ -44766,7 +44984,7 @@
           "bytesInOutput": 1155
         },
         "../../../node_modules/openai/resources/chat/completions/completions.mjs": {
-          "bytesInOutput": 1063
+          "bytesInOutput": 1060
         },
         "../../../node_modules/openai/resources/chat/chat.mjs": {
           "bytesInOutput": 147
@@ -44781,25 +44999,25 @@
           "bytesInOutput": 18
         },
         "../../../node_modules/openai/resources/admin/organization/admin-api-keys.mjs": {
-          "bytesInOutput": 531
+          "bytesInOutput": 529
         },
         "../../../node_modules/openai/resources/admin/organization/audit-logs.mjs": {
           "bytesInOutput": 174
         },
         "../../../node_modules/openai/resources/admin/organization/certificates.mjs": {
-          "bytesInOutput": 956
+          "bytesInOutput": 953
         },
         "../../../node_modules/openai/resources/admin/organization/data-retention.mjs": {
           "bytesInOutput": 269
         },
         "../../../node_modules/openai/resources/admin/organization/invites.mjs": {
-          "bytesInOutput": 503
+          "bytesInOutput": 501
         },
         "../../../node_modules/openai/resources/admin/organization/roles.mjs": {
-          "bytesInOutput": 610
+          "bytesInOutput": 607
         },
         "../../../node_modules/openai/resources/admin/organization/spend-alerts.mjs": {
-          "bytesInOutput": 645
+          "bytesInOutput": 642
         },
         "../../../node_modules/openai/resources/admin/organization/spend-limit.mjs": {
           "bytesInOutput": 368
@@ -44808,67 +45026,67 @@
           "bytesInOutput": 1439
         },
         "../../../node_modules/openai/resources/admin/organization/groups/roles.mjs": {
-          "bytesInOutput": 591
+          "bytesInOutput": 587
         },
         "../../../node_modules/openai/resources/admin/organization/groups/users.mjs": {
-          "bytesInOutput": 591
+          "bytesInOutput": 587
         },
         "../../../node_modules/openai/resources/admin/organization/groups/groups.mjs": {
-          "bytesInOutput": 761
+          "bytesInOutput": 758
         },
         "../../../node_modules/openai/resources/admin/organization/projects/api-keys.mjs": {
-          "bytesInOutput": 488
+          "bytesInOutput": 485
         },
         "../../../node_modules/openai/resources/admin/organization/projects/certificates.mjs": {
-          "bytesInOutput": 533
+          "bytesInOutput": 530
         },
         "../../../node_modules/openai/resources/admin/organization/projects/data-retention.mjs": {
-          "bytesInOutput": 310
+          "bytesInOutput": 308
         },
         "../../../node_modules/openai/resources/admin/organization/projects/hosted-tool-permissions.mjs": {
-          "bytesInOutput": 328
+          "bytesInOutput": 326
         },
         "../../../node_modules/openai/resources/admin/organization/projects/model-permissions.mjs": {
-          "bytesInOutput": 445
+          "bytesInOutput": 442
         },
         "../../../node_modules/openai/resources/admin/organization/projects/rate-limits.mjs": {
-          "bytesInOutput": 377
+          "bytesInOutput": 375
         },
         "../../../node_modules/openai/resources/admin/organization/projects/roles.mjs": {
-          "bytesInOutput": 692
+          "bytesInOutput": 687
         },
         "../../../node_modules/openai/resources/admin/organization/projects/spend-alerts.mjs": {
-          "bytesInOutput": 792
+          "bytesInOutput": 787
         },
         "../../../node_modules/openai/resources/admin/organization/projects/spend-limit.mjs": {
-          "bytesInOutput": 427
+          "bytesInOutput": 424
         },
         "../../../node_modules/openai/resources/admin/organization/projects/groups/roles.mjs": {
-          "bytesInOutput": 668
+          "bytesInOutput": 664
         },
         "../../../node_modules/openai/resources/admin/organization/projects/groups/groups.mjs": {
-          "bytesInOutput": 710
+          "bytesInOutput": 706
         },
         "../../../node_modules/openai/resources/admin/organization/projects/service-accounts/api-keys.mjs": {
-          "bytesInOutput": 226
+          "bytesInOutput": 225
         },
         "../../../node_modules/openai/resources/admin/organization/projects/service-accounts/service-accounts.mjs": {
-          "bytesInOutput": 906
+          "bytesInOutput": 901
         },
         "../../../node_modules/openai/resources/admin/organization/projects/users/roles.mjs": {
-          "bytesInOutput": 662
+          "bytesInOutput": 658
         },
         "../../../node_modules/openai/resources/admin/organization/projects/users/users.mjs": {
-          "bytesInOutput": 847
+          "bytesInOutput": 842
         },
         "../../../node_modules/openai/resources/admin/organization/projects/projects.mjs": {
-          "bytesInOutput": 1480
+          "bytesInOutput": 1477
         },
         "../../../node_modules/openai/resources/admin/organization/users/roles.mjs": {
-          "bytesInOutput": 585
+          "bytesInOutput": 581
         },
         "../../../node_modules/openai/resources/admin/organization/users/users.mjs": {
-          "bytesInOutput": 594
+          "bytesInOutput": 591
         },
         "../../../node_modules/openai/resources/admin/organization/organization.mjs": {
           "bytesInOutput": 839
@@ -44889,10 +45107,10 @@
           "bytesInOutput": 283
         },
         "../../../node_modules/openai/resources/batches.mjs": {
-          "bytesInOutput": 436
+          "bytesInOutput": 434
         },
         "../../../node_modules/openai/resources/beta/assistants.mjs": {
-          "bytesInOutput": 835
+          "bytesInOutput": 832
         },
         "../../../node_modules/openai/resources/beta/realtime/sessions.mjs": {
           "bytesInOutput": 209
@@ -44904,28 +45122,28 @@
           "bytesInOutput": 231
         },
         "../../../node_modules/openai/resources/beta/chatkit/sessions.mjs": {
-          "bytesInOutput": 380
+          "bytesInOutput": 379
         },
         "../../../node_modules/openai/resources/beta/chatkit/threads.mjs": {
-          "bytesInOutput": 735
+          "bytesInOutput": 732
         },
         "../../../node_modules/openai/resources/beta/chatkit/chatkit.mjs": {
           "bytesInOutput": 203
         },
         "../../../node_modules/openai/resources/beta/responses/input-items.mjs": {
-          "bytesInOutput": 307
+          "bytesInOutput": 306
         },
         "../../../node_modules/openai/resources/beta/responses/input-tokens.mjs": {
           "bytesInOutput": 280
         },
         "../../../node_modules/openai/resources/beta/responses/responses.mjs": {
-          "bytesInOutput": 1368
+          "bytesInOutput": 1365
         },
         "../../../node_modules/openai/resources/beta/threads/messages.mjs": {
-          "bytesInOutput": 964
+          "bytesInOutput": 959
         },
         "../../../node_modules/openai/resources/beta/threads/runs/steps.mjs": {
-          "bytesInOutput": 478
+          "bytesInOutput": 476
         },
         "../../../node_modules/openai/internal/utils/base64.mjs": {
           "bytesInOutput": 329
@@ -44940,10 +45158,10 @@
           "bytesInOutput": 10357
         },
         "../../../node_modules/openai/resources/beta/threads/runs/runs.mjs": {
-          "bytesInOutput": 2487
+          "bytesInOutput": 2481
         },
         "../../../node_modules/openai/resources/beta/threads/threads.mjs": {
-          "bytesInOutput": 1235
+          "bytesInOutput": 1232
         },
         "../../../node_modules/openai/resources/beta/beta.mjs": {
           "bytesInOutput": 393
@@ -44952,34 +45170,34 @@
           "bytesInOutput": 161
         },
         "../../../node_modules/openai/resources/containers/files/content.mjs": {
-          "bytesInOutput": 269
+          "bytesInOutput": 268
         },
         "../../../node_modules/openai/resources/containers/files/files.mjs": {
-          "bytesInOutput": 704
+          "bytesInOutput": 700
         },
         "../../../node_modules/openai/resources/containers/containers.mjs": {
-          "bytesInOutput": 578
+          "bytesInOutput": 576
         },
         "../../../node_modules/openai/resources/conversations/items.mjs": {
-          "bytesInOutput": 614
+          "bytesInOutput": 610
         },
         "../../../node_modules/openai/resources/conversations/conversations.mjs": {
-          "bytesInOutput": 541
+          "bytesInOutput": 538
         },
         "../../../node_modules/openai/resources/embeddings.mjs": {
           "bytesInOutput": 492
         },
         "../../../node_modules/openai/resources/evals/runs/output-items.mjs": {
-          "bytesInOutput": 352
+          "bytesInOutput": 350
         },
         "../../../node_modules/openai/resources/evals/runs/runs.mjs": {
-          "bytesInOutput": 728
+          "bytesInOutput": 723
         },
         "../../../node_modules/openai/resources/evals/evals.mjs": {
-          "bytesInOutput": 608
+          "bytesInOutput": 605
         },
         "../../../node_modules/openai/resources/files.mjs": {
-          "bytesInOutput": 991
+          "bytesInOutput": 988
         },
         "../../../node_modules/openai/resources/fine-tuning/methods.mjs": {
           "bytesInOutput": 47
@@ -44991,16 +45209,16 @@
           "bytesInOutput": 141
         },
         "../../../node_modules/openai/resources/fine-tuning/checkpoints/permissions.mjs": {
-          "bytesInOutput": 661
+          "bytesInOutput": 657
         },
         "../../../node_modules/openai/resources/fine-tuning/checkpoints/checkpoints.mjs": {
           "bytesInOutput": 149
         },
         "../../../node_modules/openai/resources/fine-tuning/jobs/checkpoints.mjs": {
-          "bytesInOutput": 188
+          "bytesInOutput": 187
         },
         "../../../node_modules/openai/resources/fine-tuning/jobs/jobs.mjs": {
-          "bytesInOutput": 916
+          "bytesInOutput": 911
         },
         "../../../node_modules/openai/resources/fine-tuning/fine-tuning.mjs": {
           "bytesInOutput": 319
@@ -45015,13 +45233,13 @@
           "bytesInOutput": 431
         },
         "../../../node_modules/openai/resources/models.mjs": {
-          "bytesInOutput": 325
+          "bytesInOutput": 323
         },
         "../../../node_modules/openai/resources/moderations.mjs": {
           "bytesInOutput": 141
         },
         "../../../node_modules/openai/resources/realtime/calls.mjs": {
-          "bytesInOutput": 661
+          "bytesInOutput": 657
         },
         "../../../node_modules/openai/resources/realtime/client-secrets.mjs": {
           "bytesInOutput": 153
@@ -45039,46 +45257,46 @@
           "bytesInOutput": 3210
         },
         "../../../node_modules/openai/resources/responses/input-items.mjs": {
-          "bytesInOutput": 181
+          "bytesInOutput": 180
         },
         "../../../node_modules/openai/resources/responses/input-tokens.mjs": {
           "bytesInOutput": 154
         },
         "../../../node_modules/openai/resources/responses/responses.mjs": {
-          "bytesInOutput": 1068
+          "bytesInOutput": 1065
         },
         "../../../node_modules/openai/resources/skills/content.mjs": {
-          "bytesInOutput": 230
+          "bytesInOutput": 229
         },
         "../../../node_modules/openai/resources/skills/versions/content.mjs": {
-          "bytesInOutput": 264
+          "bytesInOutput": 263
         },
         "../../../node_modules/openai/resources/skills/versions/versions.mjs": {
-          "bytesInOutput": 650
+          "bytesInOutput": 646
         },
         "../../../node_modules/openai/resources/skills/skills.mjs": {
-          "bytesInOutput": 706
+          "bytesInOutput": 703
         },
         "../../../node_modules/openai/resources/uploads/parts.mjs": {
-          "bytesInOutput": 179
+          "bytesInOutput": 178
         },
         "../../../node_modules/openai/resources/uploads/uploads.mjs": {
-          "bytesInOutput": 439
+          "bytesInOutput": 437
         },
         "../../../node_modules/openai/lib/Util.mjs": {
           "bytesInOutput": 304
         },
         "../../../node_modules/openai/resources/vector-stores/file-batches.mjs": {
-          "bytesInOutput": 1960
+          "bytesInOutput": 1956
         },
         "../../../node_modules/openai/resources/vector-stores/files.mjs": {
-          "bytesInOutput": 2012
+          "bytesInOutput": 2006
         },
         "../../../node_modules/openai/resources/vector-stores/vector-stores.mjs": {
-          "bytesInOutput": 1200
+          "bytesInOutput": 1196
         },
         "../../../node_modules/openai/resources/videos.mjs": {
-          "bytesInOutput": 1225
+          "bytesInOutput": 1220
         },
         "../../../node_modules/openai/resources/webhooks/webhooks.mjs": {
           "bytesInOutput": 1823
@@ -45135,7 +45353,7 @@
           "bytesInOutput": 3171
         },
         "../../../node_modules/picomatch/lib/parse.js": {
-          "bytesInOutput": 14738
+          "bytesInOutput": 14749
         },
         "../../../node_modules/picomatch/lib/picomatch.js": {
           "bytesInOutput": 2253
@@ -45147,22 +45365,22 @@
           "bytesInOutput": 1280
         },
         "../../../node_modules/handlebars/dist/cjs/handlebars/exception.js": {
-          "bytesInOutput": 773
+          "bytesInOutput": 777
         },
         "../../../node_modules/handlebars/dist/cjs/handlebars/helpers/block-helper-missing.js": {
-          "bytesInOutput": 475
+          "bytesInOutput": 479
         },
         "../../../node_modules/handlebars/dist/cjs/handlebars/helpers/each.js": {
-          "bytesInOutput": 1159
+          "bytesInOutput": 1163
         },
         "../../../node_modules/handlebars/dist/cjs/handlebars/helpers/helper-missing.js": {
-          "bytesInOutput": 331
+          "bytesInOutput": 335
         },
         "../../../node_modules/handlebars/dist/cjs/handlebars/helpers/if.js": {
-          "bytesInOutput": 619
+          "bytesInOutput": 623
         },
         "../../../node_modules/handlebars/dist/cjs/handlebars/helpers/log.js": {
-          "bytesInOutput": 348
+          "bytesInOutput": 352
         },
         "../../../node_modules/handlebars/dist/cjs/handlebars/helpers/lookup.js": {
           "bytesInOutput": 180
@@ -46047,7 +46265,7 @@
           "bytesInOutput": 581
         },
         "../../../node_modules/omggif/omggif.js": {
-          "bytesInOutput": 6512
+          "bytesInOutput": 6516
         },
         "../../../node_modules/gifwrap/src/bitmapimage.js": {
           "bytesInOutput": 2740
@@ -46074,10 +46292,10 @@
           "bytesInOutput": 412
         },
         "../../../node_modules/jpeg-js/lib/encoder.js": {
-          "bytesInOutput": 7815
+          "bytesInOutput": 7817
         },
         "../../../node_modules/jpeg-js/lib/decoder.js": {
-          "bytesInOutput": 13432
+          "bytesInOutput": 13469
         },
         "../../../node_modules/jpeg-js/index.js": {
           "bytesInOutput": 84
@@ -46206,7 +46424,7 @@
           "bytesInOutput": 131
         },
         "../../../node_modules/utif2/UTIF.js": {
-          "bytesInOutput": 62365
+          "bytesInOutput": 62440
         },
         "../../../node_modules/@jimp/js-tiff/dist/esm/index.js": {
           "bytesInOutput": 627
@@ -47049,7 +47267,7 @@
           "bytesInOutput": 1629
         },
         "../../../node_modules/sax/lib/sax.js": {
-          "bytesInOutput": 21586
+          "bytesInOutput": 21616
         },
         "../../../node_modules/xml2js/lib/bom.js": {
           "bytesInOutput": 121
@@ -47142,7 +47360,7 @@
           "bytesInOutput": 3079
         },
         "../../../node_modules/readdirp/node_modules/picomatch/lib/parse.js": {
-          "bytesInOutput": 14592
+          "bytesInOutput": 14619
         },
         "../../../node_modules/readdirp/node_modules/picomatch/lib/picomatch.js": {
           "bytesInOutput": 2273
@@ -47163,7 +47381,7 @@
           "bytesInOutput": 3079
         },
         "../../../node_modules/anymatch/node_modules/picomatch/lib/parse.js": {
-          "bytesInOutput": 14592
+          "bytesInOutput": 14619
         },
         "../../../node_modules/anymatch/node_modules/picomatch/lib/picomatch.js": {
           "bytesInOutput": 2273
@@ -47256,7 +47474,7 @@
           "bytesInOutput": 87
         },
         "packages/host/src/worker-process-entry.ts": {
-          "bytesInOutput": 63245
+          "bytesInOutput": 63252
         },
         "packages/host/src/worker-session/persistence.ts": {
           "bytesInOutput": 865
@@ -47394,7 +47612,7 @@
           "bytesInOutput": 6
         },
         "packages/host/src/worker-agents-md/manager.ts": {
-          "bytesInOutput": 3018
+          "bytesInOutput": 3020
         },
         "packages/host/src/worker-agents-md/nested-loader.ts": {
           "bytesInOutput": 1874
@@ -47406,7 +47624,7 @@
           "bytesInOutput": 25
         },
         "packages/host/src/worker-prompts/modules/mappers/systemCoding.ts": {
-          "bytesInOutput": 643
+          "bytesInOutput": 653
         },
         "packages/host/src/worker-prompts/modules/mappers/rules.ts": {
           "bytesInOutput": 430
@@ -47529,7 +47747,7 @@
           "bytesInOutput": 3028
         },
         "packages/host/src/agent-profile-config.ts": {
-          "bytesInOutput": 710
+          "bytesInOutput": 704
         },
         "packages/host/src/worker-prompts/bot/config-groups.ts": {
           "bytesInOutput": 696
@@ -47628,7 +47846,7 @@
           "bytesInOutput": 1611
         },
         "packages/host/src/worker-transport.ts": {
-          "bytesInOutput": 1454
+          "bytesInOutput": 1452
         },
         "packages/host/src/worker-modes/research-mode/research-events.ts": {
           "bytesInOutput": 330
@@ -47754,7 +47972,7 @@
           "bytesInOutput": 0
         },
         "packages/host/src/worker-subagents/service.ts": {
-          "bytesInOutput": 16136
+          "bytesInOutput": 16161
         },
         "packages/agent-core/src/subagents/agent-type-registry.ts": {
           "bytesInOutput": 854
@@ -48405,7 +48623,7 @@
           "bytesInOutput": 1286
         },
         "packages/host/src/http-client.ts": {
-          "bytesInOutput": 42786
+          "bytesInOutput": 44114
         },
         "packages/cli/src/tui/background-host.ts": {
           "bytesInOutput": 1665
@@ -48531,7 +48749,7 @@
           "bytesInOutput": 0
         },
         "packages/host/src/local-host.ts": {
-          "bytesInOutput": 16163
+          "bytesInOutput": 17186
         },
         "packages/host/src/session-api.ts": {
           "bytesInOutput": 13623
@@ -48561,7 +48779,7 @@
           "bytesInOutput": 2668
         },
         "packages/host/src/http-server.ts": {
-          "bytesInOutput": 127682
+          "bytesInOutput": 132672
         },
         "packages/host/src/checkout-api.ts": {
           "bytesInOutput": 1975
@@ -48703,6 +48921,18 @@
         },
         "packages/host/src/local-gateway-thread-api.ts": {
           "bytesInOutput": 249
+        },
+        "packages/host/src/gateway/index.ts": {
+          "bytesInOutput": 0
+        },
+        "packages/host/src/gateway/config.ts": {
+          "bytesInOutput": 4986
+        },
+        "packages/host/src/gateway/lifecycle.ts": {
+          "bytesInOutput": 5573
+        },
+        "packages/host/src/gateway/service.ts": {
+          "bytesInOutput": 31025
         },
         "packages/host/src/local-send-message-state-api.ts": {
           "bytesInOutput": 358
@@ -48944,8 +49174,11 @@
         "packages/cli/src/commands/extra2.ts": {
           "bytesInOutput": 2014
         },
+        "packages/cli/src/api/gateway-host-client.ts": {
+          "bytesInOutput": 2080
+        },
         "packages/cli/src/commands/channel.ts": {
-          "bytesInOutput": 7901
+          "bytesInOutput": 7861
         },
         "packages/cli/src/commands/cron.ts": {
           "bytesInOutput": 7094
@@ -48954,7 +49187,7 @@
           "bytesInOutput": 3211
         },
         "packages/cli/src/commands/gateway.ts": {
-          "bytesInOutput": 3223
+          "bytesInOutput": 3191
         },
         "packages/cli/src/worker-path.ts": {
           "bytesInOutput": 759
@@ -49023,7 +49256,7 @@
           "bytesInOutput": 0
         },
         "packages/host/src/worker-subagents/run-agent.ts": {
-          "bytesInOutput": 8444
+          "bytesInOutput": 8449
         },
         "packages/host/src/worker-subagents/tool-utils.ts": {
           "bytesInOutput": 793
@@ -49602,7 +49835,7 @@
           "bytesInOutput": 26
         }
       },
-      "bytes": 5777905
+      "bytes": 5828960
     }
   }
 }
