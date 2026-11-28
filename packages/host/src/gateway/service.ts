@@ -57,14 +57,12 @@ const QR_POLL_TIMEOUT_MS = 300_000;
 const MAX_GATEWAY_TITLE_LENGTH = 50;
 const TERMINAL_TEXT_BUDGET_BYTES = 32_768;
 
-const CN_STOP_WORDS = new Set([
-  '的', '了', '在', '是', '我', '有', '和', '就', '不', '人', '都', '一',
-  '上', '也', '很', '到', '说', '要', '去', '你', '会', '着', '看', '好',
-  '这', '他', '她', '它', '们', '那', '什么', '怎么', '如何', '哪个',
-  '这个', '那个', '这些', '那些', '可以', '需要', '应该', '能够', '可能',
-  '因为', '所以', '但是', '不过', '虽然', '如果', '的话', '而且', '或者',
-  '吧', '吗', '呢', '啊', '哦', '嗯', '哈', '呀', '嘛', '呗', '请',
-]);
+const CN_STOP_WORDS_LIST =
+  '的了在是我有和就不人都一上也很到说要去你会着看好看这他她它门那什么怎么如何哪个这个那个这些那些可以需要应该能够可能因为所以但是不过虽然如果的话而且或者吧吗呢啊哦嗯哈呀嘛呗请';
+
+function isCnStopWord(ch: string): boolean {
+  return CN_STOP_WORDS_LIST.includes(ch);
+}
 
 const GATEWAY_HELP_TEXT = [
   '*Available Commands:*\n',
@@ -175,7 +173,7 @@ export function generateGatewaySessionTitle(prompt: string, platform: string): s
     if (segments.length > 0) {
       const scored = segments.map((seg) => {
         const chars = [...seg];
-        const contentChars = chars.filter((c) => !CN_STOP_WORDS.has(c));
+        const contentChars = chars.filter((c) => !isCnStopWord(c));
         const ratio = chars.length > 0 ? contentChars.length / chars.length : 0;
         const startsWithContent = contentChars.length > 0 && chars[0] === contentChars[0];
         return { seg, score: ratio * seg.length + (startsWithContent ? 2 : 0) };

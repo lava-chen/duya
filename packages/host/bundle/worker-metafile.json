@@ -32954,7 +32954,7 @@
       "format": "esm"
     },
     "packages/host/src/gateway/service.ts": {
-      "bytes": 66143,
+      "bytes": 65964,
       "imports": [
         {
           "path": "node:fs",
@@ -45923,7 +45923,7 @@
           "bytesInOutput": 41
         },
         "packages/agent-core/src/task-notifications/tool-names.ts": {
-          "bytesInOutput": 36
+          "bytesInOutput": 23
         },
         "packages/agent-core/src/task-notifications/buildTaskNotification.ts": {
           "bytesInOutput": 1627
@@ -47312,7 +47312,7 @@
           "bytesInOutput": 3130
         },
         "packages/host/src/worker-tool-bindings/app-connection-tools.ts": {
-          "bytesInOutput": 989
+          "bytesInOutput": 1002
         },
         "packages/capabilities/src/shell/prepare-sandbox.ts": {
           "bytesInOutput": 117
@@ -47321,10 +47321,10 @@
           "bytesInOutput": 3315
         },
         "packages/host/src/authorization/connector-approval-cache.ts": {
-          "bytesInOutput": 411
+          "bytesInOutput": 424
         },
         "packages/host/src/worker-tool-pool.ts": {
-          "bytesInOutput": 9965
+          "bytesInOutput": 9982
         },
         "packages/host/src/worker-subagents/built-in/exploreAgent.ts": {
           "bytesInOutput": 1913
@@ -47756,7 +47756,7 @@
           "bytesInOutput": 660
         },
         "packages/memory/src/forget_ledger.ts": {
-          "bytesInOutput": 1552
+          "bytesInOutput": 1556
         },
         "packages/bot/src/domain/bot-id.ts": {
           "bytesInOutput": 244
@@ -47783,7 +47783,7 @@
           "bytesInOutput": 3265
         },
         "packages/memory/src/canonical_file.ts": {
-          "bytesInOutput": 667
+          "bytesInOutput": 669
         },
         "packages/host/src/worker-prompts/bot/memory/access.ts": {
           "bytesInOutput": 279
@@ -47846,7 +47846,7 @@
           "bytesInOutput": 1611
         },
         "packages/host/src/worker-transport.ts": {
-          "bytesInOutput": 1452
+          "bytesInOutput": 1454
         },
         "packages/host/src/worker-modes/research-mode/research-events.ts": {
           "bytesInOutput": 330
@@ -48932,7 +48932,7 @@
           "bytesInOutput": 5573
         },
         "packages/host/src/gateway/service.ts": {
-          "bytesInOutput": 31177
+          "bytesInOutput": 31025
         },
         "packages/host/src/local-send-message-state-api.ts": {
           "bytesInOutput": 358
@@ -49835,7 +49835,7 @@
           "bytesInOutput": 26
         }
       },
-      "bytes": 5829900
+      "bytes": 5829786
     }
   }
 }
