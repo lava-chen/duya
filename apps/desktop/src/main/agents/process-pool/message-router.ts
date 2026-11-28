@@ -4,7 +4,6 @@
 
 import { handleDbRequest } from '../db-bridge.js';
 import { getDesktopHostSessionApi } from '../../cli/desktop-host-api.js';
-import { getPerformanceMonitor } from '../../services/performance-monitor.js';
 import { getLogger, LogComponent } from '../../logging/logger.js';
 import type { RunningProcess } from './process-manager.js';
 
@@ -83,10 +82,6 @@ export class MessageRouter {
 
     // Forward to all registered handlers
     this.broadcast(sessionId, msg);
-
-    if (msg.type === 'chat:done' || msg.type === 'chat:error') {
-      getPerformanceMonitor().recordTurnMemory(sessionId);
-    }
   }
 
   private async handleDbRequest(

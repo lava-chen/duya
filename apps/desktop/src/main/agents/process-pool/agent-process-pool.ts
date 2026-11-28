@@ -15,7 +15,6 @@ import { getConfigStore } from '../../config/store-instance.js';
 import { toLegacyApiProvider } from '../../../renderer/lib/providers/legacy.js';
 import { toLLMProvider } from '../../config/provider-types.js';
 import { killProcessTree } from '../../lib/process-cleanup.js';
-import { getPerformanceMonitor } from '../../services/performance-monitor.js';
 import { registerSpawnedWorker, unregisterSpawnedWorker } from '../../control-plane/spawned-workers.js';
 
 interface ElectronApp {

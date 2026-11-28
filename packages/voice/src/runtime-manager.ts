@@ -15,6 +15,7 @@ import {
   createWriteStream,
   existsSync,
   mkdirSync,
+  lstatSync,
   readFileSync,
   readdirSync,
   rmSync,
@@ -22,7 +23,7 @@ import {
   symlinkSync,
   writeFileSync,
 } from 'node:fs';
-import { join, relative, dirname } from 'node:path';
+import { join, relative, dirname, isAbsolute, resolve, sep } from 'node:path';
 import { createGunzip } from 'node:zlib';
 import { Writable, Readable } from 'node:stream';
 import type { ReadableStream as NodeWebReadableStream } from 'node:stream/web';
@@ -161,8 +162,8 @@ export class RuntimeManager {
       onProgress?.({ phase: 'extracting' });
       mkdirSync(extractDir, { recursive: true });
       if (asset.format === 'zip') {
-        const { default: extractZip } = await import('extract-zip');
-        await extractZip(archivePath, { dir: extractDir });
+        const { extractZipWithoutSymlinks } = await import('./safe-zip');
+        await extractZipWithoutSymlinks(archivePath, extractDir);
       } else {
         await extractTarGz(archivePath, extractDir);
       }
@@ -280,11 +281,37 @@ export class RuntimeManager {
  * ignores everything else (hardlinks, pax headers, etc.).
  */
 export async function extractTarGz(archivePath: string, outDir: string): Promise<void> {
+  if (readdirSync(outDir).length !== 0) {
+    throw new Error('TAR extraction directory must be empty');
+  }
   await pipeline(
     createReadStream(archivePath),
     createGunzip(),
     new TarExtractor(outDir),
   );
+}
+
+function assertInside(root: string, target: string): void {
+  const rel = relative(root, target);
+  if (rel === '..' || rel.startsWith(`..${sep}`) || isAbsolute(rel)) {
+    throw new Error('TAR entry escapes the extraction directory');
+  }
+}
+
+function assertNoSymlinkPath(root: string, target: string): void {
+  const rel = relative(root, target);
+  let current = root;
+  for (const part of rel.split(sep).filter(Boolean)) {
+    current = join(current, part);
+    try {
+      if (lstatSync(current).isSymbolicLink()) {
+        throw new Error('TAR entry traverses a symbolic link');
+      }
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') return;
+      throw error;
+    }
+  }
 }
 
 const BLOCK = 512;
@@ -322,10 +349,20 @@ class TarExtractor extends Writable {
       const content = this.buffer.subarray(BLOCK, BLOCK + size);
       this.buffer = this.buffer.subarray(totalLen);
       if (!name || name === './') continue;
-      const target = join(this.outDir, name.replace(/^\.\//, ''));
+      const root = resolve(this.outDir);
+      if (isAbsolute(name) || name.includes('\\')) {
+        throw new Error('TAR entry has an invalid path');
+      }
+      const target = resolve(root, name);
+      assertInside(root, target);
+      assertNoSymlinkPath(root, target);
       if (type === '5') {
         mkdirSync(target, { recursive: true });
       } else if (type === '2') {
+        if (!linkname || isAbsolute(linkname) || linkname.includes('\\') || linkname.split('/').includes('..')) {
+          throw new Error('TAR symbolic link has an invalid target');
+        }
+        assertInside(root, resolve(dirname(target), linkname));
         try {
           symlinkSync(linkname, target);
         } catch {

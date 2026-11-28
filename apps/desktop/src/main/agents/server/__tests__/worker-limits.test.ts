@@ -1,8 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import * as os from 'os';
 import {
-  calculateMaxConcurrentWorkers,
-  getWorkerMemoryThreshold,
   getWorkerMaxMemoryMB,
   getWorkerIdleTtlMs,
   isLowPowerEnv,
@@ -27,8 +25,6 @@ const GB = 1024 * 1024 * 1024;
 
 const savedEnv: Record<string, string | undefined> = {};
 const ENV_KEYS = [
-  'DUYA_MAX_CONCURRENT_WORKERS',
-  'DUYA_MEMORY_THRESHOLD',
   'DUYA_WORKER_MAX_MEMORY_MB',
   'DUYA_WORKER_IDLE_TTL_MS',
   'DUYA_LOW_POWER',
@@ -58,65 +54,10 @@ afterEach(() => {
   vi.mocked(os.cpus).mockRestore();
 });
 
-describe('calculateMaxConcurrentWorkers', () => {
-  it('caps at 2 on low-spec machines (<8GB RAM)', () => {
-    mockHardware(4, 4);
-    expect(calculateMaxConcurrentWorkers(false)).toBe(2);
-  });
-
-  it('caps at 4 on mid-range machines (<16GB RAM)', () => {
-    mockHardware(8, 8);
-    expect(calculateMaxConcurrentWorkers(false)).toBe(4);
-  });
-
-  it('allows 8~16 on high-end machines bounded by CPU/2', () => {
-    mockHardware(32, 16);
-    expect(calculateMaxConcurrentWorkers(false)).toBe(8);
-
-    mockHardware(64, 32);
-    expect(calculateMaxConcurrentWorkers(false)).toBe(16);
-  });
-
-  it('never returns below 1 even on single-core machines', () => {
-    mockHardware(4, 1);
-    expect(calculateMaxConcurrentWorkers(false)).toBe(1);
-  });
-
-  it('lowPower mode caps the result at 2', () => {
-    mockHardware(32, 16);
-    expect(calculateMaxConcurrentWorkers(true)).toBe(2);
-  });
-
-  it('env override wins and is clamped to the hard cap', () => {
-    mockHardware(64, 32);
-    process.env.DUYA_MAX_CONCURRENT_WORKERS = '99';
-    expect(calculateMaxConcurrentWorkers()).toBe(16);
-
-    process.env.DUYA_MAX_CONCURRENT_WORKERS = '3';
-    expect(calculateMaxConcurrentWorkers()).toBe(3);
-  });
-
-  it('DUYA_LOW_POWER env is picked up by the default argument', () => {
-    mockHardware(32, 16);
+describe('isLowPowerEnv', () => {
+  it('picks up DUYA_LOW_POWER=1', () => {
     process.env.DUYA_LOW_POWER = '1';
-    expect(calculateMaxConcurrentWorkers()).toBe(2);
     expect(isLowPowerEnv()).toBe(true);
-  });
-});
-
-describe('getWorkerMemoryThreshold', () => {
-  it('defaults to 0.90', () => {
-    expect(getWorkerMemoryThreshold()).toBe(0.9);
-  });
-
-  it('env override wins', () => {
-    process.env.DUYA_MEMORY_THRESHOLD = '0.85';
-    expect(getWorkerMemoryThreshold()).toBe(0.85);
-  });
-
-  it('invalid env values fall back to the default', () => {
-    process.env.DUYA_MEMORY_THRESHOLD = '2.5';
-    expect(getWorkerMemoryThreshold()).toBe(0.9);
   });
 });
 
@@ -164,19 +105,16 @@ describe('workerLimitEnvFromConfig', () => {
   it('maps each worker-pool field to its DUYA_* env var', () => {
     expect(
       workerLimitEnvFromConfig({
-        max_concurrent_workers: 16,
         worker_idle_ttl_ms: 300000,
         worker_max_memory_mb: 4096,
       }),
     ).toEqual({
-      DUYA_MAX_CONCURRENT_WORKERS: '16',
       DUYA_WORKER_IDLE_TTL_MS: '300000',
       DUYA_WORKER_MAX_MEMORY_MB: '4096',
     });
   });
 
   it('treats 0 / negative / non-number values as unset', () => {
-    expect(workerLimitEnvFromConfig({ max_concurrent_workers: 0 })).toEqual({});
     expect(workerLimitEnvFromConfig({ worker_idle_ttl_ms: -5 })).toEqual({});
     expect(workerLimitEnvFromConfig({ worker_max_memory_mb: NaN })).toEqual({});
   });

@@ -171,8 +171,6 @@ export interface ExecutorConfig {
   enableRetry?: boolean
   /** Maximum output size per tool (bytes). 0 = no limit. Default: 5MB */
   maxOutputSizeBytes?: number
-  /** Memory warning threshold (MB). Default: 500 */
-  memoryWarningThresholdMB?: number
   /** Tools that should run in worker processes (for streaming) */
   workerTools?: string[]
   /** Minimum execution time (ms) before delegating to worker */
@@ -465,10 +463,6 @@ export class StreamingToolExecutor<TContext extends object = object> {
   private retryExecutor: ToolRetryExecutor
   private retryStrategies: RetryStrategy[]
 
-  // Memory protection
-  private totalOutputBytes = 0
-  private memoryWarningCallback?: (currentMB: number, thresholdMB: number) => void
-
   // Deferred second results. Populated by `executeTool` when a ToolResult
   // carries a `pendingExtraResult`; drained by `getRemainingResults` after
   // the main results have been yielded. Map keyed by tool_use_id.
@@ -485,9 +479,6 @@ export class StreamingToolExecutor<TContext extends object = object> {
     string,
     { toolName: string; promise: Promise<unknown> }
   >()
-
-  // WeakRef cleanup support
-  private readonly toolWeakRefs = new Set<WeakRef<TrackedTool>>()
 
   // Worker pool for long-running tools
   private workerPort?: ToolExecutionPorts<TContext>['worker']
@@ -522,7 +513,6 @@ export class StreamingToolExecutor<TContext extends object = object> {
       retryStrategies: config?.retryStrategies ?? DEFAULT_RETRY_STRATEGIES,
       enableRetry: config?.enableRetry ?? true,
       maxOutputSizeBytes: config?.maxOutputSizeBytes ?? 5 * 1024 * 1024, // 5MB default
-      memoryWarningThresholdMB: config?.memoryWarningThresholdMB ?? 500,
       // WorkerPool delegation disabled: bash/powershell now run via
       // BashTool.execute() directly (managed spawn per command — see
       // BashTool/managed-bash.ts). Background commands, including foreground
@@ -612,34 +602,6 @@ export class StreamingToolExecutor<TContext extends object = object> {
   }
 
   /**
-   * Set memory warning callback
-   */
-  setMemoryWarningCallback(callback: (currentMB: number, thresholdMB: number) => void): void {
-    this.memoryWarningCallback = callback
-  }
-
-  /**
-   * Get current memory usage in MB (approximate)
-   */
-  getMemoryUsageMB(): number {
-    if (typeof process !== 'undefined' && process.memoryUsage) {
-      const usage = process.memoryUsage()
-      return usage.heapUsed / 1024 / 1024
-    }
-    return 0
-  }
-
-  /**
-   * Check memory and emit warning if threshold exceeded
-   */
-  private checkMemoryWarning(): void {
-    const currentMB = this.getMemoryUsageMB()
-    if (currentMB > this.config.memoryWarningThresholdMB && this.memoryWarningCallback) {
-      this.memoryWarningCallback(currentMB, this.config.memoryWarningThresholdMB)
-    }
-  }
-
-  /**
    * Calculate output size in bytes
    */
   private calculateOutputSize(messages: ToolExecutionMessage[]): number {
@@ -685,18 +647,6 @@ export class StreamingToolExecutor<TContext extends object = object> {
     }
 
     return truncated
-  }
-
-  /**
-   * Clean up WeakRefs to allow garbage collection
-   */
-  private cleanupWeakRefs(): void {
-    for (const ref of this.toolWeakRefs) {
-      const tool = ref.deref()
-      if (tool === undefined) {
-        this.toolWeakRefs.delete(ref)
-      }
-    }
   }
 
   /**
@@ -1974,10 +1924,6 @@ export class StreamingToolExecutor<TContext extends object = object> {
 
     // Track output size
     const outputSize = this.calculateOutputSize(messages)
-    this.totalOutputBytes += outputSize
-
-    // Check memory warning
-    this.checkMemoryWarning()
 
     // Update stats
     tool.stats = {
@@ -1989,14 +1935,6 @@ export class StreamingToolExecutor<TContext extends object = object> {
     }
 
     this.allStats.push(tool.stats)
-
-    // Add WeakRef for cleanup tracking
-    this.toolWeakRefs.add(new WeakRef(tool))
-
-    // Periodic WeakRef cleanup (every 10 tools)
-    if (this.tools.length % 10 === 0) {
-      this.cleanupWeakRefs()
-    }
 
     // Emit final progress
     this.updateProgress(tool, {

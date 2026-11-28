@@ -30364,7 +30364,7 @@
       "format": "esm"
     },
     "packages/host/src/worker-limits.ts": {
-      "bytes": 9074,
+      "bytes": 7728,
       "imports": [
         {
           "path": "node:module",
@@ -36425,7 +36425,7 @@
       "format": "esm"
     },
     "packages/agent-runtime/src/tools/execution/StreamingToolExecutor.ts": {
-      "bytes": 85661,
+      "bytes": 83903,
       "imports": [
         {
           "path": "packages/capabilities/src/BaseTool.ts",
@@ -36523,7 +36523,7 @@
       "format": "esm"
     },
     "packages/agent-runtime/src/tools/execution/ToolExecutionPipeline.ts": {
-      "bytes": 15554,
+      "bytes": 15195,
       "imports": [
         {
           "path": "packages/agent-runtime/src/tools/execution/StreamingToolExecutor.ts",
@@ -45710,7 +45710,7 @@
           "bytesInOutput": 889
         },
         "packages/memory/src/wakeup.ts": {
-          "bytesInOutput": 413
+          "bytesInOutput": 425
         },
         "packages/host/src/skills/paths.ts": {
           "bytesInOutput": 697
@@ -45881,13 +45881,13 @@
           "bytesInOutput": 243
         },
         "packages/capabilities/src/ShellCommandTool/constants.ts": {
-          "bytesInOutput": 30
+          "bytesInOutput": 18
         },
         "packages/host/src/managed-shell/process-tree-kill.ts": {
           "bytesInOutput": 1916
         },
         "packages/host/src/managed-shell/paths.ts": {
-          "bytesInOutput": 308
+          "bytesInOutput": 321
         },
         "packages/host/src/managed-shell/output-stream.ts": {
           "bytesInOutput": 370
@@ -45929,7 +45929,7 @@
           "bytesInOutput": 1627
         },
         "packages/host/src/worker-context/background-notification.ts": {
-          "bytesInOutput": 409
+          "bytesInOutput": 422
         },
         "packages/capabilities/src/SubagentTool/constants.ts": {
           "bytesInOutput": 45
@@ -47657,7 +47657,7 @@
           "bytesInOutput": 708
         },
         "packages/memory/src/memory_paths.ts": {
-          "bytesInOutput": 610
+          "bytesInOutput": 616
         },
         "packages/host/src/worker-prompts/dynamic/environmentPreBuildHook.ts": {
           "bytesInOutput": 611
@@ -47846,7 +47846,7 @@
           "bytesInOutput": 1611
         },
         "packages/host/src/worker-transport.ts": {
-          "bytesInOutput": 1454
+          "bytesInOutput": 1452
         },
         "packages/host/src/worker-modes/research-mode/research-events.ts": {
           "bytesInOutput": 330
@@ -49358,7 +49358,7 @@
           "bytesInOutput": 967
         },
         "packages/agent-runtime/src/tools/execution/StreamingToolExecutor.ts": {
-          "bytesInOutput": 29948
+          "bytesInOutput": 29241
         },
         "packages/agent-runtime/src/tools/execution/retry/types.ts": {
           "bytesInOutput": 271
@@ -49397,7 +49397,7 @@
           "bytesInOutput": 1832
         },
         "packages/agent-runtime/src/tools/execution/ToolExecutionPipeline.ts": {
-          "bytesInOutput": 2684
+          "bytesInOutput": 2555
         },
         "packages/host/src/worker-execution/streaming-tool-executor.ts": {
           "bytesInOutput": 2320
@@ -49835,7 +49835,7 @@
           "bytesInOutput": 26
         }
       },
-      "bytes": 5829786
+      "bytes": 5828980
     }
   }
 }
