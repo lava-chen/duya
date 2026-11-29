@@ -74,9 +74,10 @@ test('installed MCP surface appears in Apps and loads its resource in the panel'
   await dismissOnboardingIfVisible(app.page);
   await showWorkTab(app.page);
   await app.page.getByRole('button', { name: 'Apps', exact: true }).click();
-  await expect(app.page.getByRole('heading', { name: 'Mini Apps', exact: true })).toBeVisible();
-  await expect(app.page.getByRole('heading', { name: 'Report Viewer', exact: true })).toBeVisible();
-  const launchSurface = app.page.getByRole('button', { name: 'Report overview', exact: true });
+  await expect(app.page.getByRole('heading', { name: 'Apps', exact: true })).toBeVisible();
+  await expect(app.page.getByRole('tab', { name: /Installed/ })).toHaveAttribute('aria-selected', 'true');
+  const pluginRow = app.page.getByRole('button', { name: /Report Viewer/ });
+  const launchSurface = pluginRow.getByRole('button', { name: 'Report overview', exact: true });
   await expect(launchSurface).toBeVisible();
   await launchSurface.click();
 

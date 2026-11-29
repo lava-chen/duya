@@ -10,7 +10,7 @@ import {
   defaultBotSessionCreator,
   _setBotSessionCreatorForTest,
 } from '../agent-dm-dispatcher'
-import { encodeEnvelope } from '@duya/agent-protocol'
+import { encodeEnvelope, type HostWorkspaceBinding } from '@duya/agent-protocol'
 import {
   _resetWakeDispatcherForTest,
   _setWakeDispatcherDeps,
@@ -21,7 +21,9 @@ const mailboxApi = vi.hoisted(() => ({
   getByClientMsgId: vi.fn(async () => null as { content: string } | null),
 }))
 const hostSessionApi = vi.hoisted(() => ({
-  get: vi.fn(async () => null as { id: string } | null),
+  get: vi.fn(async () => null as { id: string; workspace: HostWorkspaceBinding } | null),
+  registerLocalDirectory: vi.fn(async () => ({ state: 'bound', workspaceId: 'ws-bot', rootId: 'root-bot', relativePath: '' })),
+  update: vi.fn(async () => ({ updated: true })),
   create: vi.fn(async (input: Record<string, unknown>) => input),
   appendTimeline: vi.fn(async () => ({ writtenCount: 1 })),
 }))
@@ -34,6 +36,9 @@ vi.mock('../../cli/desktop-host-api', () => ({
   getDesktopHostSessionApi: () => hostSessionApi,
   getDesktopHostLocalSessionApi: () => localSessionApi,
 }))
+
+vi.mock('../../config/agents', () => ({ getLiveConfigAgent: () => undefined }))
+vi.mock('../../automation/workspace', () => ({ prepareAutomationWorkspace: () => '/workspace' }))
 
 const flush = (): Promise<void> => new Promise((resolve) => setTimeout(resolve, 0))
 
@@ -51,7 +56,8 @@ describe('defaultBotSessionCreator (Host session API)', () => {
   beforeEach(() => {
     hostSessionApi.get.mockReset()
     hostSessionApi.get.mockResolvedValue(null)
-    hostSessionApi.create.mockReset()
+    hostSessionApi.create.mockClear()
+    hostSessionApi.update.mockClear()
   })
 
   it('creates a bot session carrying its profile and source metadata', async () => {
@@ -60,6 +66,7 @@ describe('defaultBotSessionCreator (Host session API)', () => {
     expect(hostSessionApi.create).toHaveBeenCalledWith(expect.objectContaining({
       id: 'bot:target',
       title: 'target',
+      workspaceId: 'ws-bot',
       status: 'active',
       mode: 'chat',
       permissionMode: 'auto',
@@ -70,8 +77,17 @@ describe('defaultBotSessionCreator (Host session API)', () => {
     }))
   })
 
+  it('binds an existing unbound bot without replacing its session', async () => {
+    hostSessionApi.get.mockResolvedValue({ id: 'bot:target', workspace: { state: 'legacy_unbound' } })
+    await defaultBotSessionCreator.createIfMissing('bot:target', 'target')
+    expect(hostSessionApi.create).not.toHaveBeenCalled()
+    expect(hostSessionApi.update).toHaveBeenCalledWith('bot:target', undefined, {
+      workspace: { state: 'bound', workspaceId: 'ws-bot', rootId: 'root-bot', relativePath: '' },
+    })
+  })
+
   it('does not update an existing bot session', async () => {
-    hostSessionApi.get.mockResolvedValue({ id: 'bot:target' })
+    hostSessionApi.get.mockResolvedValue({ id: 'bot:target', workspace: { state: 'bound', workspaceId: 'ws-bot', rootId: 'root-bot', relativePath: '' } })
     await defaultBotSessionCreator.createIfMissing('bot:target', 'target')
     expect(hostSessionApi.create).not.toHaveBeenCalled()
   })

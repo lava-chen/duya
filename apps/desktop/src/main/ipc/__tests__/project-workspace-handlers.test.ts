@@ -173,7 +173,11 @@ describe('projects:coordinator:ensure', () => {
       paths: [{ path: '/projects/codex', description: null }],
     });
 
-    const first = await invoke('projects:coordinator:ensure', project.project_id);
+    const [first, concurrent] = await Promise.all([
+      invoke('projects:coordinator:ensure', project.project_id),
+      invoke('projects:coordinator:ensure', project.project_id),
+    ]);
+    expect(concurrent).toEqual({ success: true, sessionId: first.sessionId, created: false });
     expect(first.success).toBe(true);
     expect(first.created).toBe(true);
     expect(first.sessionId).toBe('session-1');

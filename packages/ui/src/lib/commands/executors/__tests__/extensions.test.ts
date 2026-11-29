@@ -105,18 +105,11 @@ afterEach(() => {
 });
 
 describe('/apps', () => {
-  it('opens the extensions surface and says where the connections live', async () => {
+  it('opens the installed tab of the Apps page', async () => {
     const result = await run(EXTENSION_EXECUTORS.apps, makeBridge());
 
     expect(result.type).toBe('dismiss');
-    expect(mocks.setCurrentView).toHaveBeenCalledWith('extensions');
-    // The page keeps its tab in component state, so the command states which
-    // tab it means.
-    expect(mocks.dispatchEvent).toHaveBeenCalledTimes(1);
-    const event = mocks.dispatchEvent.mock.calls[0]?.[0] as CustomEvent<{ tab: string }>;
-    expect(event.type).toBe('duya:open-extensions-tab');
-    expect(event.detail).toEqual({ tab: 'installed' });
-    expect(mocks.toast).toHaveBeenCalledTimes(1);
+    expect(mocks.setCurrentView).toHaveBeenCalledWith('apps');
   });
 
   it('refuses on a surface without extensions instead of opening nothing', async () => {

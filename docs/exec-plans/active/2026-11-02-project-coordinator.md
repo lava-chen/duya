@@ -347,3 +347,19 @@ Owner：当前 Codex；worktree：`desktop-sidebar-apps`；分支：`codex/deskt
 最终检查：`npm run typecheck:all`、`npm run architecture:check`、`npm run electron:build`、`npm run bundle:verify` 均退出 0。最终 Electron 冒烟在独立 namespace 使用本检出 preview renderer 和 loopback provider，1/1 通过，额外验证新建菜单可点击。当前源码有未提交改动，准备提交和 draft PR；未授权合并。构建产生的 worker bundle 非本任务变更，已恢复基线。worktree 因 PR 尚未集成而保留。
 
 交付接续：实现提交 `a88faed98` 已推送分支，后续提交更新此记录。最新 PR、review 与 CI 状态以 GitHub 为准；授权集成前保留 worktree。下一步：核对 PR 的自动检查与审查。
+
+### 修正桌面侧栏与个人 Bot（2026-11-29）
+
+Owner：当前 Codex · worktree：`desktop-sidebar-apps` · 分支：`codex/personal-bot-sidebar` · base：`46e692cee`。
+
+计划：移除独立的项目和工作流导航。保留会话列表中的项目分组和 Coordinator 入口。个人 Bot 直接打开固定对话，展开和折叠侧栏共用该入口。通过 Electron 冒烟验证侧栏与会话切换，再执行类型和架构门禁并提交 PR。
+
+追加验收：个人 Bot 与 Coordinator 各自复用长期会话。普通新对话使用主会话，避免与项目 Coordinator 混用。侧栏在项目、日期、置顶及归档分组中隐藏内部会话，项目入口依旧可用。
+
+追加验收：侧栏仅保留「应用」入口。应用启动按钮归到对应的已安装插件，插件市场与已安装管理共用页面。
+
+本检出 Fedora 45 / Node v26.13.0。基线：IPC 项目工作台 14/14，Bot dispatcher 与扩展/应用相关 24/24。以 `46e692cee` 加本轮源码验证：相关 Vitest 73 项通过，`typecheck:all`、`architecture:check`、`electron:build` 退出 0。Electron 侧栏冒烟通过，使用本地 loopback provider，覆盖长期会话 ID、上下文隔离、普通项目会话、侧栏隐藏和应用页标签切换。首轮暴露旧 Bot 记录没有工作目录，为原会话补绑；plain text fixture 通过实际请求历史验证 Bot 上下文，Bot 的可见回复使用 SendMessage 链路。
+
+远端 master 已前进至 `935388fe1`。下一步：在该基线上复验，并创建 PR。
+
+基于 `935388fe1` 重放后的源码 `d94cde746` 复验通过。八个 Vitest 文件 73 项通过，`npm run architecture:check`、`npm run typecheck:all`、`npm run electron:build` 均退出 0。Playwright smoke 2/2，覆盖侧栏工作台及安装插件后从应用页打开 MCP 资源。仅构建生成的两个 worker bundle 文件已恢复到 base。提交 PR 后保留 worktree，待 review、CI 和集成授权。

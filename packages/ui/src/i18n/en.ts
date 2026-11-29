@@ -1807,6 +1807,7 @@ const en = {
   'sidebar.section.bots': 'Bots',
   'sidebar.tab.work': 'Work',
   'sidebar.personalBot': 'Personal Bot',
+  'sidebar.personalBotOpenFailed': 'Could not open Personal Bot',
   'sidebar.tab.bots': 'Bots',
   'sidebar.search.placeholder': 'Search',
   'sidebar.create.title': 'Create',

@@ -25,6 +25,7 @@ export interface ProjectEntity {
   color: string | null;
   created_at: number;
   last_seen_at: number;
+  coordinator_session_id?: string | null;
 }
 
 interface ProjectsState {

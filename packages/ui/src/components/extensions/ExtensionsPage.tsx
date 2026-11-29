@@ -5,6 +5,7 @@ import { Button } from "@/components/ui/Button";
 import { Input } from "@/components/ui/Input";
 import { useTranslation } from "@/hooks/useTranslation";
 import { getPluginAPI } from "@/lib/plugin-ipc";
+import { getPluginAppAPI } from "@/lib/plugin-app-ipc";
 import { getAppConnectionAPI } from "@/lib/app-connection-ipc";
 import {
   fetchMCPInventorySnapshot,
@@ -28,6 +29,7 @@ import { useSettings } from "@/hooks/useSettings";
 import { useConversationStore } from "@/stores/conversation-store";
 import { PageFrame, PageHeader, PageTabs } from "@/components/ui/page";
 import { InstalledPage, type SkillSummary } from "./InstalledPage";
+import type { MiniAppSurfaces } from "@/components/plugin-apps/useMiniAppCatalog";
 
 /** Top-level tabs of the extensions page. */
 export type ExtensionTab = "marketplace" | "installed";
@@ -378,20 +380,21 @@ function SkillDetailPanel({
   );
 }
 
-export function ExtensionsPage() {
+export function ExtensionsPage({ initialTab = "marketplace" }: { initialTab?: ExtensionTab } = {}) {
   const { t } = useTranslation();
   const { settings, save } = useSettings();
   const createThread = useConversationStore((s) => s.createThread);
   const setActiveThread = useConversationStore((s) => s.setActiveThread);
   const setCurrentView = useConversationStore((s) => s.setCurrentView);
 
-  const [activeTab, setActiveTab] = useState<ExtensionTab>("marketplace");
+  const [activeTab, setActiveTab] = useState<ExtensionTab>(initialTab);
   const [installDialogPlugin, setInstallDialogPlugin] = useState<PluginCatalogEntry | null>(null);
   const [detailPluginId, setDetailPluginId] = useState<string | null>(null);
 
   // ── Data state ──
   const [catalog, setCatalog] = useState<PluginCatalogEntry[]>([]);
   const [installed, setInstalled] = useState<PluginRegistryEntry[]>([]);
+  const [appSurfaces, setAppSurfaces] = useState<MiniAppSurfaces>([]);
   const [pluginsLoading, setPluginsLoading] = useState(true);
   const [pluginsError, setPluginsError] = useState<string | null>(null);
   const [busyPluginId, setBusyPluginId] = useState<string | null>(null);
@@ -445,9 +448,10 @@ export function ExtensionsPage() {
     setPluginsLoading(true);
     setPluginsError(null);
     try {
-      const [catalogRes, installedRes] = await Promise.allSettled([
+      const [catalogRes, installedRes, appSurfacesRes] = await Promise.allSettled([
         pluginApi.catalog.list(),
         pluginApi.registry.list(),
+        pluginApi.uiSurfaces?.list(),
       ]);
       if (catalogRes.status === "fulfilled" && catalogRes.value.success) {
         setCatalog(catalogRes.value.data);
@@ -457,12 +461,19 @@ export function ExtensionsPage() {
       if (installedRes.status === "fulfilled" && installedRes.value.success) {
         setInstalled(installedRes.value.data);
       }
+      if (appSurfacesRes.status === "fulfilled" && appSurfacesRes.value?.success) {
+        setAppSurfaces(appSurfacesRes.value.data.surfaces);
+      } else {
+        setAppSurfaces([]);
+      }
     } catch (err) {
       setPluginsError(err instanceof Error ? err.message : String(err));
     } finally {
       setPluginsLoading(false);
     }
   }, [pluginApi, t]);
+
+  useEffect(() => getPluginAppAPI()?.onChanged(() => void reloadPlugins()), [reloadPlugins]);
 
   const reloadConnections = useCallback(async () => {
     if (!appConnectionApi) {
@@ -937,8 +948,7 @@ export function ExtensionsPage() {
   return (
     <PageFrame>
       <PageHeader
-        title={t("settings.extensions" as never)}
-        subtitle={t("settings.extensions.description" as never)}
+        title={t("nav.apps")}
         actions={
           <>
             {uploadSuccess && (
@@ -1091,6 +1101,7 @@ export function ExtensionsPage() {
         <InstalledPage
           searchQuery={searchByTab.installed}
           installed={installed}
+          appSurfaces={appSurfaces}
           catalog={catalog}
           busyPluginId={busyPluginId}
           onPluginClick={(id) => setDetailPluginId(id)}

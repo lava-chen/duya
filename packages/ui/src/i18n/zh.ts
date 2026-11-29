@@ -1783,6 +1783,7 @@ const zh: Record<TranslationKey, string> = {
   'sidebar.section.bots': 'Bots',
   'sidebar.tab.work': '工作',
   'sidebar.personalBot': '个人 Bot',
+  'sidebar.personalBotOpenFailed': '无法打开个人 Bot',
   'sidebar.tab.bots': 'Bots',
   'sidebar.search.placeholder': '搜索',
   'sidebar.create.title': '新建',
