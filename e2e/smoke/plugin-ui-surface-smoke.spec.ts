@@ -147,8 +147,7 @@ test('a real desktop agent worker sends select and highlight to its open surface
   await dismissOnboardingIfVisible(app.page);
   await showWorkTab(app.page);
   await app.page.locator('.sidebar-new-chat-btn').click();
-  await app.page.locator('.welcome-project-dropdown-trigger').last().click();
-  const newNoProjectSession = app.page.getByLabel('Dropdown menu').getByRole('button', {
+  const newNoProjectSession = app.page.getByRole('button', {
     name: /New No-Project Chat|新建无项目会话/,
   });
   await expect(newNoProjectSession).toBeVisible();
@@ -170,6 +169,7 @@ test('a real desktop agent worker sends select and highlight to its open surface
   // Plugin MCP tools need approval in Auto mode; keep this isolated test turn
   // on Full access so the real worker can execute the two read-only UI events.
   await app.page.getByRole('button', { name: 'Auto', exact: true }).click();
+  await app.page.getByRole('menuitemradio', { name: 'Full access', exact: true }).click();
   await expect(app.page.getByRole('button', { name: 'Full access', exact: true })).toBeVisible();
   const composer = app.page.locator('[contenteditable="true"][role="textbox"]').last();
   await composer.fill('@com.duya.examples.report-viewer select report-17 and highlight report-23');

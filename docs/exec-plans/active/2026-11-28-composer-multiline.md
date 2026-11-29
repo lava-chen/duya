@@ -55,3 +55,12 @@
 - `npm run typecheck:all` 退出 0（e37742bb + 本任务 dirty；Electron gate 既有 baseline 164 项，无新增类型错误）；后续权限选择器与返回图标的小调整另运行 UI 类型检查。`npm run architecture:check` 再次退出 0。实际 MCP 配置/worker 联动和完整桌面验收尚未执行。
 
 交付：实现提交 `392e00a16`，草稿 PR [#671](https://github.com/lava-chen/duya/pull/671)，目标 master；未授权合并。保留 managed worktree 与分支，待最新 head 的 CI/review、目标分支同步评估和真实 Electron / MCP worker 验收。工作树未回收；构建产物与依赖链接为 ignored 本地状态。下一步：在独立 userData 环境用真实桌面配置验证插件引用、开关及本地 MCP 状态，再处理结构化 MCP 引用需求。
+
+### Electron 验证补充（2026-11-29）
+
+- 基于实现提交 `392e00a16`，Linux、Electron SQLite ABI 只读探测可加载；为避免改写共享依赖，使用 `npm_config_ignore_scripts=true npm run electron:build`，退出 0。构建改写的两个已跟踪 Host bundle 已恢复到提交内容，构建产物留在本检出 ignored 目录。
+- `DUYA_TEST=1 npm_config_ignore_scripts=true npx playwright test --config=e2e/playwright.config.ts --project=ipc e2e/ipc/composer-context.spec.ts`：退出 0，1/1。真实 Electron、preload、隔离 namespace 验证插件注册表读取、开关关闭/开启、引用标签，以及 settings 来源 MCP 开关与配置写入。测试为 preview 模式；日志有 `Desktop Host task API is not running`，不能证明运行中 worker 热重连。
+- `--project=smoke e2e/smoke/plugin-ui-surface-smoke.spec.ts`：首次 1/2 通过；worker 用例在 `.welcome-project-dropdown-trigger` 不可见处超时。更新为现有可见的无项目会话入口及权限菜单后单跑 worker 用例，仍失败：`toolCallsSent` 预期 2、实际 0；请求含 `tool_catalog` / `tool_invoke`，没有 fixture 所期待的直接插件工具名。未在 base 单独复现，不断言是否既有；真实 worker 对该插件的工具调用未通过。
+- 草稿 PR #671 保留；最终提交前重新执行类型与架构门禁。下一步：在真实运行的 Host/worker 上核对本地 MCP 开关热重连，并调查 smoke 用例与延迟工具发现的契约；另行确定 MCP 是否需要结构化引用。
+
+补测：`composer-context.spec.ts` 第二轮退出 0，额外验证插件重新启用后通过真实 Electron UI 插入 plugin mention 标签；生产代码另修正空文本长占位符不应触发多行，并在选择模式后关闭菜单。相关测试与 UI 类型检查在此之后重跑；完整 worker 链路仍受上述未判因失败限制。
