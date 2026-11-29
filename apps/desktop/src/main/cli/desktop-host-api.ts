@@ -1,4 +1,5 @@
 import { createPluginAudit } from '@duya/host/plugins/audit';
+import { createDesktopGatewayControlDelegate, getDesktopGatewayService } from '../gateway/message-bus';
 import { createPluginManagementApi } from '@duya/host/plugins/management-api';
 import { getPluginManager } from '../plugins/PluginManager';
 import { getDesktopPluginServices } from '../plugins/shared-plugin-services';
@@ -646,6 +647,7 @@ async function startDesktopHostApiOnce(): Promise<DesktopHostApiHandle> {
     // "Open this session in the desktop app" — how a CLI's `/app` reaches
     // the running app through the Host it is attached to.
     sessionHandoffApi: createDesktopSessionHandoffApi(),
+    gatewayControlApi: createDesktopGatewayControlDelegate(),
   };
   const server = new HostSessionHttpServer(hostApiOptions);
 
@@ -692,6 +694,7 @@ async function startDesktopHostApiOnce(): Promise<DesktopHostApiHandle> {
       if (stopped) return;
       stopped = true;
       try {
+        await getDesktopGatewayService().close();
         await botDispatcher.close();
         await server.close();
       } finally {

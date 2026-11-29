@@ -65,7 +65,16 @@ vi.mock("@/lib/stream-session-manager", () => ({
   },
 }));
 
-import { MiniAppsView } from "./MiniAppsView";
+import { PluginAppActions } from "./PluginAppActions";
+import { useMiniAppCatalog } from "./useMiniAppCatalog";
+
+function PluginLaunchers() {
+  const { plugins, surfaces, error } = useMiniAppCatalog();
+  return <>
+    {error && <p role="alert">{error}</p>}
+    {plugins.map((plugin) => <PluginAppActions key={plugin.id} plugin={plugin} surfaces={surfaces} />)}
+  </>;
+}
 import { PluginAppHost } from "./PluginAppHost";
 import { pluginUiEventToolName } from "@/lib/plugin-app-ui-events";
 import { getPluginAppDocumentToken, isPluginAppEntryUrl } from "@/lib/plugin-app-ipc";
@@ -96,7 +105,7 @@ beforeEach(() => {
 
 describe("Mini Apps Plugin UI surface directory", () => {
   it("hides session surfaces without a chat and opens always surfaces in the existing panel tabs", async () => {
-    render(<MiniAppsView />);
+    render(<PluginLaunchers />);
     const overview = await screen.findByRole("button", { name: "Overview" });
     expect(screen.queryByRole("button", { name: "Activity" })).toBeNull();
     fireEvent.click(overview);
@@ -107,7 +116,7 @@ describe("Mini Apps Plugin UI surface directory", () => {
 
   it("shows session surfaces with an active chat and refreshes on plugin lifecycle changes", async () => {
     mocks.activeThreadId = "thread-1";
-    render(<MiniAppsView />);
+    render(<PluginLaunchers />);
     expect(await screen.findByRole("button", { name: "Activity" })).toBeTruthy();
     const refresh = mocks.onChanged;
     expect(refresh).toBeTypeOf("function");
@@ -288,7 +297,7 @@ describe("Mini Apps Plugin UI surface directory", () => {
   it("keeps static entry launchers available if the surface directory API is unavailable", async () => {
     mocks.includeStaticApp = true;
     mocks.listSurfaces.mockRejectedValue(new Error("surface directory unavailable"));
-    render(<MiniAppsView />);
+    render(<PluginLaunchers />);
     expect(await screen.findByRole("button", { name: "legacy-view" })).toBeTruthy();
     expect(await screen.findByRole("alert")).toHaveTextContent("surface directory unavailable");
   });
@@ -296,7 +305,7 @@ describe("Mini Apps Plugin UI surface directory", () => {
   it("opens a static entry App as a panel tab instead of a fullscreen overlay", async () => {
     mocks.includeStaticApp = true;
     mocks.activeThreadId = "thread-1";
-    render(<MiniAppsView />);
+    render(<PluginLaunchers />);
     fireEvent.click(await screen.findByRole("button", { name: "legacy-view" }));
     expect(mocks.openOrActivatePage).toHaveBeenCalledWith("plugin-app", expect.objectContaining({
       pluginId: "com.duya.viewer", appId: "legacy-view", title: "legacy-view", availability: "session",
@@ -305,7 +314,7 @@ describe("Mini Apps Plugin UI surface directory", () => {
 
   it("opens a standalone App as a session-independent panel without a chat", async () => {
     mocks.registryApps = [{ appId: "canvas", entry: "index.html", runtime: "standalone" }];
-    render(<MiniAppsView />);
+    render(<PluginLaunchers />);
     fireEvent.click(await screen.findByRole("button", { name: "canvas" }));
     expect(mocks.openOrActivatePage).toHaveBeenCalledWith("plugin-app", expect.objectContaining({
       pluginId: "com.duya.viewer", appId: "canvas", title: "canvas", availability: "always",
@@ -315,7 +324,7 @@ describe("Mini Apps Plugin UI surface directory", () => {
   it("refuses an agent-run App without a chat session instead of opening a panel", async () => {
     mocks.includeStaticApp = true;
     mocks.activeThreadId = null;
-    render(<MiniAppsView />);
+    render(<PluginLaunchers />);
     fireEvent.click(await screen.findByRole("button", { name: "legacy-view" }));
     expect(mocks.openOrActivatePage).not.toHaveBeenCalled();
     expect(await screen.findByRole("alert")).toHaveTextContent("apps.selectChat");

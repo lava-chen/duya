@@ -3,72 +3,82 @@
  * Do not edit the ordering of rules within this file; the entry file
  * imports domain files in cascade order.
  */
-/* Settings sidebar styles - Compact outline style */
+/* Settings sidebar styles - unified with home sidebar nav rows */
 .sidebar-back-link {
   display: flex;
   align-items: center;
-  gap: 0.5rem;
-  padding: 0.4rem 0.5rem;
-  margin: 0 0.5rem;
-  border-radius: 0.375rem;
-  color: var(--muted);
-  font-size: 0.8125rem;
-  transition: background-color 0.15s ease, color 0.15s ease;
+  gap: 8px;
+  height: 30px;
+  padding: 0 8px;
+  margin: 0;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--sidebar-muted, var(--muted));
+  font-size: 13px;
+  font-weight: 450;
+  cursor: pointer;
+  transition: background-color 0.12s ease, color 0.12s ease;
   text-decoration: none;
-  width: calc(100% - 1rem);
+  width: 100%;
   box-sizing: border-box;
 }
 
 .sidebar-back-link svg {
-  width: 16px !important;
-  height: 16px !important;
+  width: 15px;
+  height: 15px;
   flex-shrink: 0;
+  display: block;
 }
 
 .sidebar-back-link:hover {
-  background: var(--surface-hover);
-  color: var(--text);
+  background: var(--sidebar-row-hover, var(--surface-hover));
+  color: var(--sidebar-text, var(--text));
 }
 
 .sidebar-settings-nav {
   display: flex;
   flex-direction: column;
   gap: 0;
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
 }
 
 .sidebar-settings-link {
   display: flex;
   align-items: center;
-  gap: 0.5rem;
-  padding: 0.4rem 0.5rem;
-  margin: 0 0.5rem;
+  gap: 8px;
+  height: 30px;
+  padding: 0 8px;
+  margin: 0;
   border: 0;
-  border-radius: 0.375rem;
+  border-radius: 6px;
   background: transparent;
-  color: var(--muted);
-  font-size: 0.8125rem;
-  width: calc(100% - 1rem);
+  color: var(--sidebar-muted, var(--muted));
+  font-size: 13px;
+  font-weight: 450;
+  width: 100%;
   box-sizing: border-box;
   cursor: pointer;
-  transition: background-color 0.15s ease, color 0.15s ease;
+  transition: background-color 0.12s ease, color 0.12s ease;
   text-align: left;
-  line-height: 1.4;
+  line-height: 1.3;
 }
 
 .sidebar-settings-link svg {
-  width: 18px !important;
-  height: 18px !important;
+  width: 15px;
+  height: 15px;
   flex-shrink: 0;
   display: block;
-  stroke-width: 1.75;
 }
 
-/* Icon container for consistent alignment */
+/* Icon container aligned to the home sidebar 15px icon column */
 .sidebar-settings-link .nav-icon,
 .sidebar-back-link .nav-icon,
 .sidebar-settings .nav-icon {
-  width: 18px;
-  height: 18px;
+  width: 15px;
+  height: 15px;
   display: flex;
   align-items: center;
   justify-content: center;
@@ -76,13 +86,13 @@
 }
 
 .sidebar-settings-link:hover {
-  background: var(--surface-hover);
-  color: var(--text);
+  background: var(--sidebar-row-hover, var(--surface-hover));
+  color: var(--sidebar-text, var(--text));
 }
 
 .sidebar-settings-link.active {
-  background: var(--surface);
-  color: var(--text);
+  background: var(--sidebar-row-active, var(--surface));
+  color: var(--sidebar-text, var(--text));
   font-weight: 500;
 }
 
@@ -94,7 +104,7 @@
   min-height: 0;
   display: flex;
   flex-direction: column;
-  background: var(--sidebar-bg);
+  background: var(--sidebar-surface);
   overflow: hidden;
 }
 
@@ -103,7 +113,7 @@
   min-width: 0;
   min-height: 0;
   margin: 0;
-  background: var(--sidebar-bg);
+  background: var(--sidebar-surface);
   display: flex;
   flex-direction: column;
   border-radius: 0;
@@ -209,7 +219,7 @@
   flex: 0 0 auto;
   min-height: 0;
   position: relative;
-  background: color-mix(in srgb, var(--bg-canvas) 78%, transparent);
+  background: var(--sidebar-surface);
 }
 
 /* The sidebar fills the column under the icon row. The column already owns
@@ -244,31 +254,43 @@ html[data-backdrop] .app-sidebar-column > .app-sidebar {
   -webkit-app-region: no-drag;
 }
 
-/* Collapsed sidebar: the icon row becomes the narrow icon rail again. It
-   keeps the column's single surface (no border-right) and grows to the
-   sidebar rail's 34px icon boxes so the two stacks read as one rail. */
+/* Collapsed sidebar: keep the top-left app-rail row in its exact
+   horizontal position (matching Cursor / Claude Desktop) while the
+   sidebar panel itself collapses to zero width. */
 .app-sidebar-column[data-collapsed="true"] {
-  width: 56px;
+  width: 0;
+  overflow: visible;
+  background: transparent;
+  z-index: 50;
+}
+
+.app-sidebar-column[data-collapsed="true"] > .app-sidebar,
+.app-sidebar-column[data-collapsed="true"] > .sidebar-edge-resizer {
+  display: none;
 }
 
 .app-sidebar-column[data-collapsed="true"] .app-rail {
-  flex-direction: column;
-  width: 56px;
-  height: auto;
-  gap: 0.35rem;
-  padding: 0.6rem 0;
+  position: absolute;
+  top: 0;
+  left: 0;
+  z-index: 50;
+  flex-direction: row;
+  height: 44px;
+  padding: 0 12px;
+  gap: 4px;
+  background: transparent;
+  -webkit-app-region: no-drag;
+  pointer-events: auto;
 }
 
-.app-sidebar-column[data-collapsed="true"] .app-rail-btn,
-.app-sidebar-column[data-collapsed="true"] .app-rail-brand {
-  width: 34px;
-  height: 34px;
-  border-radius: 8px;
+/* Shift the content titlebar past the overlaid app-rail so its
+   -webkit-app-region: drag box never overlaps the 0..140px buttons. */
+.app-sidebar-column[data-collapsed="true"] + .app-content-column > .titlebar {
+  margin-left: 140px;
 }
 
-.app-sidebar-column[data-collapsed="true"] .app-rail-logo,
-.app-sidebar-column[data-collapsed="true"] .app-rail-brand-toggle {
-  border-radius: 8px;
+.app-sidebar-column[data-collapsed="true"] + .app-content-column .app-main {
+  border-top-left-radius: 0;
 }
 
 .app-rail-btn {

@@ -24,6 +24,7 @@
 
 import { CliApiClient } from '../api/client.js';
 import { CliApiError } from '../api/errors.js';
+import { connectGatewayControlClient } from '../api/gateway-host-client.js';
 import { renderJson, type OutputFormat } from '../api/format.js';
 import type { CliSubcommandContext, ExitCode } from '../program/registry.js';
 
@@ -180,7 +181,7 @@ async function listChannels(
   platform?: string,
 ): Promise<ExitCode> {
   try {
-    const client = await CliApiClient.connect();
+    const client = await connectGatewayControlClient();
     const path = platform
       ? `/v1/channels?platform=${encodeURIComponent(platform)}`
       : '/v1/channels';
@@ -200,7 +201,7 @@ async function infoChannel(id: string, format: OutputFormat): Promise<ExitCode> 
     return 64;
   }
   try {
-    const client = await CliApiClient.connect();
+    const client = await connectGatewayControlClient();
     const body = await client.get<ChannelInfoItemDTO>(
       `/v1/channels/${encodeURIComponent(id)}`,
     );
@@ -215,7 +216,7 @@ async function infoChannel(id: string, format: OutputFormat): Promise<ExitCode> 
 
 async function listPlatforms(format: OutputFormat): Promise<ExitCode> {
   try {
-    const client = await CliApiClient.connect();
+    const client = await connectGatewayControlClient();
     const body = await client.get<{ platforms: PlatformItemDTO[] }>('/v1/platforms');
     process.stdout.write(
       format === 'json' ? renderJson(body) + '\n' : renderPlatformsText(body.platforms) + '\n',
@@ -231,7 +232,7 @@ async function platformStatus(
   platform?: string,
 ): Promise<ExitCode> {
   try {
-    const client = await CliApiClient.connect();
+    const client = await connectGatewayControlClient();
     if (platform) {
       const body = await client.get<PlatformStatusItemDTO>(
         `/v1/platforms/${encodeURIComponent(platform)}/status`,
@@ -289,7 +290,7 @@ async function sendChannel(
     return 64;
   }
   try {
-    const client = await CliApiClient.connect();
+    const client = await connectGatewayControlClient();
     const result = await client.post<ChannelSendResultDTO>('/v1/channels/send', body);
     if (format === 'json') {
       process.stdout.write(renderJson(result) + '\n');

@@ -390,8 +390,6 @@ export function ProjectGroupItem({
         <div
           className={`project-group-header${sortableBindings ? " sortable" : ""}`}
           title={project.workingDirectory}
-          onClick={() => void handleOpenCoordinator()}
-          onKeyDown={(event) => { if (event.key === "Enter" || event.key === " ") { event.preventDefault(); void handleOpenCoordinator(); } }}
           onMouseEnter={() => setIsHovered(true)}
           onMouseLeave={() => setIsHovered(false)}
           // Same opt-in pattern as ThreadListItem: when the caller hands
@@ -400,8 +398,6 @@ export function ProjectGroupItem({
           // (toggle expand) and the drag (reorder) don't fight.
           {...(sortableBindings?.attributes ?? {})}
           {...(sortableBindings?.listeners ?? {})}
-          role="button"
-          tabIndex={0}
         >
           <button
             type="button"
@@ -417,7 +413,13 @@ export function ProjectGroupItem({
           ) : (
             <FolderIcon size={14} className="project-group-icon" />
           )}
-          <span className="project-group-name">{project.projectName}</span>
+          <button
+            type="button"
+            className="project-group-name"
+            onClick={(event) => { event.stopPropagation(); void handleOpenCoordinator(); }}
+          >
+            {project.projectName}
+          </button>
 
           {/* Plus button - visible on hover, for creating new thread */}
           <button
@@ -447,6 +449,7 @@ export function ProjectGroupItem({
               <button
                 type="button"
                 className="project-group-menu-btn"
+                onClick={(event) => event.stopPropagation()}
                 style={{ opacity: isHovered || menuOpen ? 1 : 0 }}
                 aria-label={t('project.optionsFor', { name: project.projectName })}
                 title={t('project.optionsFor', { name: project.projectName })}

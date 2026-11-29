@@ -302,6 +302,11 @@ export interface SessionAPI {
   archive: (sessionId: string) => Promise<ArchiveResult>
   unarchive: (sessionId: string) => Promise<boolean>
   listArchived: () => Promise<unknown[]>
+  markRead: (sessionId: string) => Promise<boolean>
+  markAllRead: () => Promise<{ cleared: number }>
+  archiveAll: () => Promise<{ archived: number; skipped: number }>
+  deleteAll: (options?: { includeArchived?: boolean }) => Promise<{ deleted: number }>
+  resetLocalData: () => Promise<{ sessionsDeleted: number; timelinesCleared: number }>
 }
 
 /** Plan 582 (G2): mirrors `ArchiveResult` in `apps/desktop/src/main/ipc/db-handlers.ts`. */
@@ -2379,6 +2384,11 @@ const electronAPI: ElectronAPI = {
     archive: (sessionId: string) => ipcRenderer.invoke('db:session:archive', sessionId),
     unarchive: (sessionId: string) => ipcRenderer.invoke('db:session:unarchive', sessionId),
     listArchived: () => ipcRenderer.invoke('db:session:listArchived'),
+    markRead: (sessionId: string) => ipcRenderer.invoke('db:session:markRead', sessionId),
+    markAllRead: () => ipcRenderer.invoke('db:session:markAllRead'),
+    archiveAll: () => ipcRenderer.invoke('db:session:archiveAll'),
+    deleteAll: (options?: { includeArchived?: boolean }) => ipcRenderer.invoke('db:session:deleteAll', options),
+    resetLocalData: () => ipcRenderer.invoke('db:session:resetLocalData'),
   },
   rollout: {
     // Plan 506 (A1): one file is one session — export the complete rollout.

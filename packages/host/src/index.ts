@@ -10,6 +10,7 @@ export * from './local-gateway-directory-api.js';
 export * from './local-gateway-allowlist-api.js';
 export * from './local-gateway-message-mirror-api.js';
 export * from './local-gateway-thread-api.js';
+export * from './gateway/index.js';
 export * from './local-send-message-state-api.js';
 export * from './local-model-capability-api.js';
 export * from './local-provider-model-capability-api.js';

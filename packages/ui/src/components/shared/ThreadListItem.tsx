@@ -1,8 +1,9 @@
 "use client";
 
 import { useState, useCallback, useEffect, useMemo, useRef } from "react";
+import { createPortal } from "react-dom";
 import { useConversationStore, type Thread } from "@/stores/conversation-store";
-import { ArchiveIcon, DotsThreeIcon, CopyIcon, NotePencilIcon, CircleNotchIcon, PinIcon, PinFilledIcon, TrashIcon, DownloadSimpleIcon, WarningIcon, FolderOpenIcon } from "@/components/icons";
+import { ArchiveIcon, DotsThreeIcon, CopyIcon, NotePencilIcon, CircleNotchIcon, PinIcon, PinFilledIcon, TrashIcon, DownloadSimpleIcon, WarningIcon, FolderOpenIcon, FolderIcon, MonitorIcon, CpuIcon, FileTextIcon } from "@/components/icons";
 import { SessionWorktreeBadges } from "@/components/shared/SessionWorktreeBadges";
 import { useSessionUnreadBadge } from "@/hooks/useSessionUnreadBadge";
 import { exportRolloutIPC } from "@/lib/ipc-client";
@@ -89,7 +90,34 @@ export function ThreadListItem({ thread, isActive }: ThreadListItemProps) {
   // runtime signal the renderer has.
   const [phase, setPhase] = useState<StreamPhase>("idle");
   const inputRef = useRef<HTMLInputElement>(null);
+  const rowRef = useRef<HTMLDivElement>(null);
+  const hoverTimerRef = useRef<number | null>(null);
+  const [hoverCardPos, setHoverCardPos] = useState<{ top: number; left: number } | null>(null);
   const displayTitle = thread.title || t('thread.newThread');
+
+  const clearHoverCard = useCallback(() => {
+    if (hoverTimerRef.current !== null) {
+      window.clearTimeout(hoverTimerRef.current);
+      hoverTimerRef.current = null;
+    }
+    setHoverCardPos(null);
+  }, []);
+
+  const handleRowMouseEnter = useCallback(() => {
+    if (isRenaming) return;
+    if (hoverTimerRef.current !== null) window.clearTimeout(hoverTimerRef.current);
+    hoverTimerRef.current = window.setTimeout(() => {
+      const el = rowRef.current;
+      if (!el || !el.closest(".app-sidebar")) return;
+      const rect = el.getBoundingClientRect();
+      setHoverCardPos({
+        top: Math.max(8, Math.min(rect.top - 4, window.innerHeight - 170)),
+        left: Math.min(rect.right + 10, window.innerWidth - 296),
+      });
+    }, 320);
+  }, [isRenaming]);
+
+  useEffect(() => clearHoverCard, [clearHoverCard]);
 
   // Subscribe to stream phase changes to derive the row's trailing state.
   useEffect(() => {
@@ -145,7 +173,11 @@ export function ThreadListItem({ thread, isActive }: ThreadListItemProps) {
           ? "running"
           : unread
             ? "unread"
-            : "idle";
+            : thread.runStatus === "error"
+              ? "error"
+              : thread.runStatus === "awaiting"
+                ? "awaiting"
+                : "idle";
   const statusLabel = {
     idle: t("thread.status.idle"),
     running: t("thread.status.running"),
@@ -363,15 +395,13 @@ export function ThreadListItem({ thread, isActive }: ThreadListItemProps) {
   return (
     <>
       <div
+        ref={rowRef}
         className={`thread-item${isActive ? " active" : ""}${isArchived ? " archived" : ""}`}
-        // The session id is the row's stable identity. The TITLE is not: a
-        // session's title is derived from its first message, so it changes
-        // under the user — and anything that addresses a row by its title
-        // breaks the moment a turn lands. A test that wants "that session"
-        // needs an attribute that does not move.
         data-session-id={thread.id}
         onClick={handleClick}
-        title={thread.title}
+        onMouseEnter={handleRowMouseEnter}
+        onMouseLeave={clearHoverCard}
+        onMouseDown={clearHoverCard}
         role="button"
         tabIndex={0}
         onKeyDown={(e) => {
@@ -425,7 +455,13 @@ export function ThreadListItem({ thread, isActive }: ThreadListItemProps) {
             onClick={(e) => e.stopPropagation()}
           />
         ) : (
-          <span className="thread-item-title">{displayTitle}</span>
+          <>
+            <span
+              className={`thread-item-leading-dot thread-item-leading-dot-${sessionStatus}${isActive ? " is-active" : ""}`}
+              aria-hidden="true"
+            />
+            <span className="thread-item-title">{displayTitle}</span>
+          </>
         )}
 
         {/* Default content (status / time / pinned / archived) stays in flow so
@@ -539,6 +575,55 @@ export function ThreadListItem({ thread, isActive }: ThreadListItemProps) {
           await handleArchive();
         }}
       />
+      {hoverCardPos &&
+        createPortal(
+          <div
+            className="thread-hover-card"
+            style={{ top: hoverCardPos.top, left: hoverCardPos.left }}
+            role="tooltip"
+          >
+            <div className="thread-hover-card-title">{displayTitle}</div>
+            <div className="thread-hover-card-meta">
+              {thread.projectName && (
+                <div className="thread-hover-card-row">
+                  <FolderIcon size={13} />
+                  <span>{thread.projectName}</span>
+                </div>
+              )}
+              {thread.workingDirectory && (
+                <div className="thread-hover-card-row">
+                  <MonitorIcon size={13} />
+                  <span className="thread-hover-card-path">{thread.workingDirectory}</span>
+                </div>
+              )}
+              {thread.model && (
+                <div className="thread-hover-card-row">
+                  <CpuIcon size={13} />
+                  <span>{thread.model}</span>
+                </div>
+              )}
+              <div className="thread-hover-card-row thread-hover-card-muted">
+                <FileTextIcon size={13} />
+                <span>{statusLabel} · {formatTimeAgo(t, thread.recencyAt ?? thread.updatedAt)}</span>
+              </div>
+              {(thread.source || thread.environment) && (
+                <div className="thread-hover-card-tags">
+                  {thread.source && (
+                    <span className="thread-hover-card-tag">
+                      {t(`sidebar.filter.source.${thread.source}` as never)}
+                    </span>
+                  )}
+                  {thread.environment && (
+                    <span className="thread-hover-card-tag">
+                      {t(`sidebar.filter.env.${thread.environment}` as never)}
+                    </span>
+                  )}
+                </div>
+              )}
+            </div>
+          </div>,
+          document.body,
+        )}
     </>
   );
 }

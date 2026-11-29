@@ -13,6 +13,7 @@ import {
   HooksSection,
   VoiceSection,
   PerformanceSection,
+  DataControlsSection,
   WorktreesSection,
   WakeAgentSection,
 } from "@/components/settings";
@@ -40,6 +41,7 @@ export function SettingsView() {
         {tab === "browser" && <BrowserExtensionSection />}
         {tab === "security" && <SecuritySection />}
         {tab === "usage" && <UsageDashboard />}
+        {tab === "data" && <DataControlsSection />}
         {tab === "agents" && <AgentsSection />}
         {tab === "support" && <SupportSection />}
         {tab === "memory" && <MemorySection />}

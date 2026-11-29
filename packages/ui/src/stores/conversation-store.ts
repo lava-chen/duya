@@ -80,6 +80,10 @@ export interface Thread {
   recencyAt?: number | null;
   /** Plan 582 (G4): start of the most recent turn. */
   lastTurnStartedAt?: number | null;
+  runStatus?: 'draft' | 'running' | 'awaiting' | 'error' | 'done';
+  source?: 'desktop' | 'cli' | 'web' | 'automations' | 'gateway' | 'wakeup' | 'subagent' | 'api';
+  environment?: 'local' | 'worktree' | 'cloud';
+  unreadAt?: number | null;
 }
 
 // Project group for sidebar display
@@ -119,7 +123,7 @@ export type SettingsTab =
   | 'general' | 'appearance' | 'providers'
   | 'provider-picker' | 'provider-edit'
   | 'extensions' | 'channels' | 'browser' | 'security'
-  | 'usage' | 'agents' | 'support' | 'memory' | 'hooks' | 'voice' | 'performance'
+  | 'usage' | 'data' | 'agents' | 'support' | 'memory' | 'hooks' | 'voice' | 'performance'
   | 'worktrees' | 'wake';
 
 /**

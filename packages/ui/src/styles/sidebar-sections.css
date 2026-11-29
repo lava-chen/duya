@@ -26,7 +26,7 @@
      a group to the next group caption is 28 CSS px there, versus 11 px
      here — duya's groups used to touch, which made a long session list
      read as one undifferentiated block. */
-  margin-top: 16px;
+  margin-top: 20px;
 }
 .sidebar-section-item.sidebar-section-soft {
   /* The "项目" default section uses a slightly dimmer label so it
@@ -44,18 +44,11 @@
   justify-content: flex-start;
   display: flex;
   align-items: center;
-  gap: 0.5rem;
-  /* Claude parity (2026-10-23): the group caption is a compact 21px line —
-     the height measured off a real Claude Code desktop capture — with a
-     2.3px gap under it before the group body starts. The previous 28px
-     caption pushed the first session a whole row down. */
-  height: 21px;
+  gap: 4px;
+  height: 24px;
   box-sizing: border-box;
-  padding: 0 10px;
-  margin: 0 0 2.3px;
-  /* Claude parity (2026-10-26, measured on Claude Code desktop 3.6556.2.0):
-     the group caption is a 12px glyph (ink band 15 physical px / 1.25 DPR)
-     and sits one step quieter than the 13px session titles below it. */
+  padding: 0 8px;
+  margin: 0 0 2px;
   font-size: 12px;
   font-weight: 500;
   color: var(--sidebar-muted, var(--muted));
@@ -63,6 +56,9 @@
   user-select: none;
   border-radius: 6px;
   transition: background-color 0.15s ease, color 0.15s ease;
+}
+.sidebar-section-item .sidebar-section-header:focus {
+  outline: none;
 }
 .sidebar-section-item .sidebar-section-header:hover {
   /* Claude parity (2026-10-27): Claude Code's group caption does NOT take a
@@ -152,24 +148,21 @@
   opacity: 1;
 }
 .sidebar-section-item .sidebar-section-header:hover .sidebar-section-trailing,
-.sidebar-section-item .sidebar-section-trailing:focus-within {
-  /* Stay visible while the user is interacting with the trailing
-     buttons themselves. The popup menu lives inside the trailing slot,
-     and CSS `:hover` covers it transitively (mouse over a descendant =
-     hover on the ancestor). */
+.sidebar-section-item .sidebar-section-trailing:focus-within,
+.sidebar-section-item .sidebar-section-trailing:has([aria-expanded="true"]),
+.sidebar-section-item[data-section-id="__system__:project"] .sidebar-section-trailing,
+.sidebar-section-item[data-section-id^="__system__:date-"] .sidebar-section-trailing {
+  /* Stay visible on the primary project/date header and while interacting
+     with the trailing buttons or open filter menu, matching Cursor. */
   opacity: 1;
 }
 .sidebar-section-item .sidebar-section-body {
   /* Children (ProjectGroupItem / ThreadListItem) manage their own
      padding; we only provide a small drop-shadow cue when open. */
   padding: 0;
-  /* Reference parity (2026-10-22): the group's session rows are direct
-     children of this container, so the 1px inter-row gap has to live here -
-     without it the rows stack at their bare height and come out tighter
-     than the measured 27.2 CSS px title pitch. */
   display: flex;
   flex-direction: column;
-  gap: 1px;
+  gap: 2px;
 }
 
 /* Claude parity (2026-10-23): the group header's trailing action group
@@ -339,4 +332,116 @@
 .sidebar-section-view-all:focus-visible {
   outline: 2px solid var(--focus, var(--accent));
   outline-offset: 2px;
+}
+
+.sidebar-section-action:focus {
+  outline: none;
+}
+
+.sidebar-section-action:focus-visible {
+  outline: 1.5px solid color-mix(in srgb, var(--text) 24%, transparent);
+  outline-offset: 1px;
+}
+
+/* Open Workspace popover (Cursor parity, local + remote SSH) */
+.workspace-popover-menu,
+.workspace-popover-submenu {
+  display: flex;
+  flex-direction: column;
+}
+
+.workspace-popover-search {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  padding: 5px 8px;
+}
+
+.workspace-popover-search-icon {
+  color: var(--muted);
+  flex-shrink: 0;
+}
+
+.workspace-popover-search-input {
+  flex: 1;
+  min-width: 0;
+  border: 0;
+  background: transparent;
+  color: var(--text);
+  font-size: 13px;
+  outline: none;
+  padding: 0;
+}
+
+.workspace-popover-search-input::placeholder {
+  color: var(--muted);
+}
+
+.workspace-popover-list {
+  display: flex;
+  flex-direction: column;
+  max-height: 220px;
+  overflow-y: auto;
+}
+
+.workspace-popover-empty {
+  padding: 8px 9px;
+  font-size: 12.5px;
+  color: var(--muted);
+}
+
+.workspace-popover-ssh-row {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+}
+
+.workspace-popover-ssh-row .sidebar-project-menu-item {
+  flex: 1;
+  min-width: 0;
+}
+
+.workspace-popover-ssh-remove {
+  border: 0;
+  background: transparent;
+  color: var(--muted);
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  border-radius: 5px;
+  opacity: 0;
+  flex-shrink: 0;
+  transition: opacity 0.12s ease, background-color 0.12s ease, color 0.12s ease;
+}
+
+.workspace-popover-ssh-row:hover .workspace-popover-ssh-remove {
+  opacity: 1;
+}
+
+.workspace-popover-ssh-remove:hover {
+  background: color-mix(in srgb, var(--text) 6%, transparent);
+  color: var(--text);
+}
+
+.workspace-popover-ssh-form {
+  padding: 4px 6px;
+}
+
+.workspace-popover-ssh-input {
+  width: 100%;
+  box-sizing: border-box;
+  border: 1px solid color-mix(in srgb, var(--text) 14%, transparent);
+  border-radius: 6px;
+  background: var(--bg-canvas, transparent);
+  color: var(--text);
+  font-size: 12.5px;
+  padding: 5px 8px;
+  outline: none;
+}
+
+.workspace-popover-ssh-input:focus {
+  border-color: color-mix(in srgb, var(--text) 32%, transparent);
 }

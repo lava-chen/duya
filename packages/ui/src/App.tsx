@@ -76,7 +76,6 @@ const ProjectsView = lazy(() => import("@/components/projects/ProjectsView").the
 const ProjectWorkspaceView = lazy(() => import("@/components/projects/ProjectWorkspaceView").then((m) => ({ default: m.ProjectWorkspaceView })));
 const ProjectSessionBanner = lazy(() => import("@/components/projects/ProjectSessionBanner").then((m) => ({ default: m.ProjectSessionBanner })));
 const ExtensionsPage = lazy(() => import("@/components/extensions/ExtensionsPage").then((m) => ({ default: m.ExtensionsPage })));
-const MiniAppsView = lazy(() => import("@/components/plugin-apps/MiniAppsView").then((m) => ({ default: m.MiniAppsView })));
 const SettingsView = lazy(() => import("@/components/settings/SettingsView").then((m) => ({ default: m.SettingsView })));
 
 /** Boot splash lifecycle. Re-exported from StartupLanding for convenience. */
@@ -1309,9 +1308,10 @@ function AppShellInner({ onReady, uiServices }: { onReady?: () => void; uiServic
             />
           )}
           {currentView === 'projects' && <ProjectsView />}
-          {currentView === 'apps' && <MiniAppsView />}
+          {(currentView === 'apps' || currentView === 'extensions') && (
+            <ExtensionsPage key={currentView} initialTab={currentView === 'apps' ? 'installed' : 'marketplace'} />
+          )}
           {currentView === 'settings' && <SettingsView />}
-          {currentView === 'extensions' && <ExtensionsPage />}
         </>
       );
     }
@@ -1339,11 +1339,11 @@ function AppShellInner({ onReady, uiServices }: { onReady?: () => void; uiServic
         // routes `projects`, so this only fires on first-launch paths.
         return <ProjectsView />;
       case 'apps':
-        return <MiniAppsView />;
+        return <ExtensionsPage key="apps" initialTab="installed" />;
       case 'settings':
         return <SettingsView />;
       case 'extensions':
-        return <ExtensionsPage />;
+        return <ExtensionsPage key="extensions" />;
       default:
         return <WelcomeView onSelectThread={setActiveThread} onSendMessage={handleSendMessage} />;
     }

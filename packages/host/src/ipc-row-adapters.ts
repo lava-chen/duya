@@ -68,7 +68,11 @@ export function coreSessionToIpcRow(session: CoreSession): Record<string, unknow
     plan_mode_enabled: ext.plan_mode_enabled ?? 0,
     goal_mode_enabled: ext.goal_mode_enabled ?? 0,
     draft_message: session.draft ?? '',
-    source: ext.source ?? 'local',
+    source: 'local',
+    session_source: session.source,
+    run_status: session.runStatus,
+    environment: session.environment,
+    unread_at: session.unreadAt,
     pinned: ext.pinned ? 1 : 0,
     created_at: session.createdAt,
     updated_at: session.updatedAt,
@@ -131,6 +135,12 @@ export function ipcSessionToCoreCreate(
     ...(data.mode !== undefined ? { mode: data.mode as string } : {}),
     ...(data.agent_type !== undefined ? { agentType: data.agent_type as string } : {}),
     ...(data.agent_name !== undefined ? { agentName: data.agent_name as string } : {}),
+    ...(data.run_status !== undefined ? { runStatus: data.run_status as NonNullable<SessionCreateInput['runStatus']> } : {}),
+    ...(data.source !== undefined && data.source !== 'local'
+      ? { source: data.source as NonNullable<SessionCreateInput['source']> }
+      : {}),
+    ...(data.environment !== undefined ? { environment: data.environment as NonNullable<SessionCreateInput['environment']> } : {}),
+    ...(data.unread_at !== undefined ? { unreadAt: data.unread_at as number | null } : {}),
     ...(data.created_at !== undefined ? { createdAt: data.created_at as number } : {}),
     ...(data.updated_at !== undefined ? { updatedAt: data.updated_at as number } : {}),
   };

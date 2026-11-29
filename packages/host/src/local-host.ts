@@ -74,6 +74,7 @@ import { createHostLocalGatewayDirectoryApi } from './local-gateway-directory-ap
 import { createHostLocalGatewayAllowlistApi } from './local-gateway-allowlist-api.js';
 import { createHostLocalGatewayMessageMirrorApi } from './local-gateway-message-mirror-api.js';
 import { createHostLocalGatewayThreadApi } from './local-gateway-thread-api.js';
+import { HostGatewayService, resolveGatewayEntryPath } from './gateway/index.js';
 import { createHostLocalSendMessageStateApi } from './local-send-message-state-api.js';
 import { createHostLocalModelCapabilityApi } from './local-model-capability-api.js';
 import { createHostLocalProviderModelCapabilityApi } from './local-provider-model-capability-api.js';
@@ -209,6 +210,17 @@ export interface StartLocalHostOptions {
    * Agent Server uses.
    */
   readonly workerPath?: string;
+  /**
+   * Gateway entry (`packages/gateway/bundle/gateway-process-entry.js` or `dist/index.js`)
+   * supervised directly by the Host without Electron. Defaults to `resolveGatewayEntryPath()`.
+   */
+  readonly gatewayPath?: string;
+  /**
+   * Whether the Host should auto-start the IM gateway on boot when `channels.auto_start`
+   * is enabled in `config.toml`. Defaults to `true` for non-ephemeral Hosts (`duya serve`)
+   * and `false` for ephemeral Hosts (`duya tui` / tests).
+   */
+  readonly gatewayAutoStart?: boolean;
   /** Trusted Desktop-owned installed-manifest and grant resolver; omitted fails Plugin App binding closed. */
   readonly pluginAppInvocationAuthority?: HostPluginAppInvocationAuthority;
   /**
@@ -266,6 +278,7 @@ export interface LocalHostHandle {
   /** Trusted in-process admission for verified inputs; no client-supplied policy. */
   readonly botInputs?: BotDispatcher;
   readonly botChannels?: BotChannels;
+  readonly gateway?: HostGatewayService;
   readonly origin: string;
   readonly port: number;
   /** Defined when the Host was started with a stable token; undefined in ephemeral mode. */
@@ -571,6 +584,13 @@ export async function startLocalHost(options: StartLocalHostOptions = {}): Promi
     const localTurnReviewApi = createHostLocalTurnReviewApi(turnReviews);
     const localTurnSuggestionApi = createHostLocalTurnSuggestionApi(turnSuggestions);
     const localSendMessageStateApi = createHostLocalSendMessageStateApi(new SendMessageStateStore(mainDatabase.db));
+    const localSettingsApi = createHostLocalSettingsApi(settings);
+    const localGatewayUserMapApi = createHostLocalGatewayUserMapApi(new GatewayUserMapStore(mainDatabase.db));
+    const localGatewayDirectoryApi = createHostLocalGatewayDirectoryApi(new GatewayChannelDirectoryStore(mainDatabase.db));
+    const localGatewayAllowlistApi = createHostLocalGatewayAllowlistApi(new GatewayAllowlistStore(mainDatabase.db));
+    const localGatewayMessageMirrorApi = createHostLocalGatewayMessageMirrorApi(new GatewayMessageMirrorStore(mainDatabase.db));
+    const localGatewayThreadApi = createHostLocalGatewayThreadApi(new GatewayThreadStore(mainDatabase.db));
+    let gatewayService: HostGatewayService | null = null;
     const workflowRunApi = createHostWorkflowRunApi(core.stores);
     const pluginAppInstanceApi = createHostPluginAppInstanceApi(core.stores.appInstances);
     // One authorization source for both Plugin App APIs. An injected
@@ -706,18 +726,33 @@ export async function startLocalHost(options: StartLocalHostOptions = {}): Promi
         },
         bridge: createHostWorkerDbBridge({
           channelDelivery: async (payload, caller) => {
-            if (!botChannels || !botDispatcher || !runExecution) throw new Error('bot_channel_runtime_unavailable');
+            if (!runExecution) throw new Error('bot_channel_runtime_unavailable');
             runExecution.validateSessionCaller(caller);
-            const entry = botDispatcher.options.store.outstanding(options.botRuntime!.ownerId).find((row) =>
-              row.source.startsWith('channel:') && `bot:${row.botId}` === caller.sessionId
-              && botDispatcher!.options.store.inbox.lookupReceipt(`bot-inbox:${row.id}`)?.runId === caller.runId);
             const outbound = payload.outbound as import('@duya/agent-protocol/channels').ChannelOutboundMessage | undefined;
-            if (!entry || typeof payload.channelAddress !== 'string' || !outbound || typeof outbound.content !== 'string') throw new Error('invalid_channel_delivery');
-            const row = botChannels.queueReply(entry, caller.runId, caller.epoch, payload.channelAddress,
-              { kind: outbound.url ? 'attachment' : 'text', content: outbound.content,
-                ...(outbound.url === undefined ? {} : { url: outbound.url }),
-                ...(outbound.caption === undefined ? {} : { caption: outbound.caption }) });
-            return { success: true, queued: true, deliveryId: row.id };
+            if (typeof payload.channelAddress !== 'string' || !outbound || typeof outbound.content !== 'string') {
+              throw new Error('invalid_channel_delivery');
+            }
+            if (botChannels && botDispatcher) {
+              const entry = botDispatcher.options.store.outstanding(options.botRuntime!.ownerId).find((row) =>
+                row.source.startsWith('channel:') && `bot:${row.botId}` === caller.sessionId
+                && botDispatcher!.options.store.inbox.lookupReceipt(`bot-inbox:${row.id}`)?.runId === caller.runId);
+              if (entry) {
+                const row = botChannels.queueReply(entry, caller.runId, caller.epoch, payload.channelAddress,
+                  { kind: outbound.url ? 'attachment' : 'text', content: outbound.content,
+                    ...(outbound.url === undefined ? {} : { url: outbound.url }),
+                    ...(outbound.caption === undefined ? {} : { caption: outbound.caption }) });
+                return { success: true, queued: true, deliveryId: row.id };
+              }
+            }
+            if (gatewayService && (gatewayService.isGatewaySession(caller.sessionId) || caller.sessionId.startsWith('gw-'))) {
+              return gatewayService.deliverAgentChannelMessage({
+                sessionId: caller.sessionId,
+                runId: caller.runId,
+                channelAddress: payload.channelAddress,
+                outbound,
+              });
+            }
+            throw new Error('bot_channel_runtime_unavailable');
           },
           checkoutService,
           sessionService,
@@ -750,7 +785,10 @@ export async function startLocalHost(options: StartLocalHostOptions = {}): Promi
           logger: executionLogger,
         }),
         logger: executionLogger,
-        onRunSettled: (runId) => projectRunSettlement.settleRun(runId),
+        onRunSettled: (runId) => {
+          projectRunSettlement.settleRun(runId);
+          void gatewayService?.onRunSettled(runId);
+        },
         worker: {
           resolveWorkerPath: () => options.workerPath as string,
           resolveBetterSqlite3Path: () =>
@@ -942,10 +980,28 @@ export async function startLocalHost(options: StartLocalHostOptions = {}): Promi
       sideQuestionApi = new SessionSideQuestioner(workerPort, { logger: executionLogger });
     }
 
-    // One settings surface, read by the HTTP route and by the skills
-    // inventory: the inventory needs the per-skill enable overrides, and two
-    // instances of the same store would be two readers of one table.
-    const localSettingsApi = createHostLocalSettingsApi(settings);
+    gatewayService = new HostGatewayService({
+      dataRoot,
+      attachmentsRoot,
+      resolveGatewayPath: () => options.gatewayPath ?? resolveGatewayEntryPath(),
+      logger: {
+        debug: (message, fields) => executionLogger.debug(message, fields),
+        info: (message, fields) => executionLogger.info(message, fields),
+        warn: (message, fields) => executionLogger.warn(message, fields),
+        error: (message, error, fields) => executionLogger.error(message, error, fields),
+      },
+      sessionApi: api,
+      workspaceApi,
+      localSessionApi,
+      settingsApi: localSettingsApi,
+      gatewayUserMapApi: localGatewayUserMapApi,
+      gatewayDirectoryApi: localGatewayDirectoryApi,
+      gatewayAllowlistApi: localGatewayAllowlistApi,
+      gatewayMessageMirrorApi: localGatewayMessageMirrorApi,
+      gatewayThreadApi: localGatewayThreadApi,
+      runs: core.stores.runs,
+      ...(runExecution ? { runExecution } : {}),
+    });
 
     // A client-scoped Host stops itself when its last lease is gone — but not
     // while a turn it was hosting is still running. Closing the HTTP server
@@ -977,13 +1033,14 @@ export async function startLocalHost(options: StartLocalHostOptions = {}): Promi
       localAttachmentApi,
       localSettingsApi,
       localTerminalHistoryApi: createHostLocalTerminalHistoryApi(new TerminalHistoryStore(mainDatabase.db)),
-      localGatewayUserMapApi: createHostLocalGatewayUserMapApi(new GatewayUserMapStore(mainDatabase.db)),
+      localGatewayUserMapApi,
       localChannelPersistenceApi: createHostLocalChannelPersistenceApi(new ChannelPersistenceStore(mainDatabase.db)),
       localAgentProfileApi: createHostLocalAgentProfileApi(new AgentProfileStore(mainDatabase.db)),
-      localGatewayDirectoryApi: createHostLocalGatewayDirectoryApi(new GatewayChannelDirectoryStore(mainDatabase.db)),
-      localGatewayAllowlistApi: createHostLocalGatewayAllowlistApi(new GatewayAllowlistStore(mainDatabase.db)),
-      localGatewayMessageMirrorApi: createHostLocalGatewayMessageMirrorApi(new GatewayMessageMirrorStore(mainDatabase.db)),
-      localGatewayThreadApi: createHostLocalGatewayThreadApi(new GatewayThreadStore(mainDatabase.db)),
+      localGatewayDirectoryApi,
+      localGatewayAllowlistApi,
+      localGatewayMessageMirrorApi,
+      localGatewayThreadApi,
+      gatewayControlApi: gatewayService,
       localSendMessageStateApi,
       localModelCapabilityApi: createHostLocalModelCapabilityApi(new ModelCapabilityStore(mainDatabase.db)),
       localProviderModelCapabilityApi: createHostLocalProviderModelCapabilityApi(
@@ -1103,6 +1160,15 @@ export async function startLocalHost(options: StartLocalHostOptions = {}): Promi
     });
     await server.listen();
     botDispatcher?.start();
+    const shouldAutoStartGateway = options.gatewayAutoStart ?? (options.ephemeral !== true);
+    if (shouldAutoStartGateway && gatewayService) {
+      void gatewayService.startIfAutoStartEnabled().catch((error: unknown) => {
+        executionLogger.error(
+          'Gateway auto-start failed in standalone Host',
+          error instanceof Error ? error : new Error(String(error)),
+        );
+      });
+    }
     runtime = {
       apiVersion: 1,
       host: HOST,
@@ -1118,8 +1184,10 @@ export async function startLocalHost(options: StartLocalHostOptions = {}): Promi
       if (closed) return;
       closed = true;
       try {
-        try { await botDispatcher?.close(); }
-        finally { await server?.close(); }
+        try { await gatewayService?.close(); } finally {
+          try { await botDispatcher?.close(); }
+          finally { await server?.close(); }
+        }
       } finally {
         // Stop supervised workers before the database handles they were
         // writing through the bridge disappear underneath them.
@@ -1156,6 +1224,7 @@ export async function startLocalHost(options: StartLocalHostOptions = {}): Promi
       close: shutdownHost,
       ...(botDispatcher ? { botInputs: botDispatcher } : {}),
       ...(botChannels ? { botChannels } : {}),
+      ...(gatewayService ? { gateway: gatewayService } : {}),
     };
   } catch (error) {
     try { await botDispatcher?.close(); await server?.close(); } finally {

@@ -94,6 +94,7 @@ export * from './gateway-directory.js';
 export * from './gateway-allowlist.js';
 export * from './gateway-message-mirror.js';
 export * from './gateway-threads.js';
+export * from './gateway-control.js';
 export * from './send-message-state.js';
 export * from './model-capabilities.js';
 export * from './provider-catalog.js';

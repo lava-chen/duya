@@ -1048,6 +1048,7 @@ async function handlePostChat(
     const prompt = parsed.prompt || '';
     let providerConfig = parsed.providerConfig;
     let workingDirectory = parsed.workingDirectory;
+    const botAgentIdEarly = parseAgentIdFromBotSession(sessionId);
     // Persisted checkout cursors override a client cache; workspace identity stays unchanged.
     try {
       if (dbRequest) {
@@ -1061,6 +1062,8 @@ async function handlePostChat(
         if (cursor.kind === 'pinned') {
           workingDirectory = cursor.workingDirectory;
           parsed.options = cursor.options;
+        } else if (botAgentIdEarly && cursorRow?.working_directory) {
+          workingDirectory = cursorRow.working_directory;
         }
       }
     } catch (error) {
@@ -1072,7 +1075,6 @@ async function handlePostChat(
     const defaultWorkspaceDirectory = parsed.defaultWorkspaceDirectory;
 
     // Plan 506 — see `resolveBotProviderConfigFallback` above.
-    const botAgentIdEarly = parseAgentIdFromBotSession(sessionId);
     if (botAgentIdEarly && (!providerConfig || !providerConfig.model)) {
       const fallback = await resolveBotProviderConfigFallback(
         botAgentIdEarly,
