@@ -528,4 +528,72 @@ describe('SessionStore', () => {
       expect(names).not.toContain('idx_sessions_updated');
     });
   });
+
+  describe('session metadata & unread state (migration 67)', () => {
+    it('persists runStatus, source, environment, unreadAt and supports filtering', () => {
+      store.create(createInput('s-desk', {
+        runStatus: 'done',
+        source: 'desktop',
+        environment: 'local',
+        unreadAt: 1000,
+      }));
+      store.create(createInput('s-wt', {
+        workingDirectory: '/tmp/worktrees/repo-1',
+        runStatus: 'error',
+        source: 'cli',
+        environment: 'worktree',
+        unreadAt: 2000,
+      }));
+      store.create(createInput('cron:daily', {
+        runStatus: 'draft',
+      }));
+
+      expect(store.get('cron:daily')!.source).toBe('automations');
+      expect(store.get('s-wt')!.environment).toBe('worktree');
+
+      expect(store.list({ runStatus: ['error'] }).map((s) => s.id)).toEqual(['s-wt']);
+      expect(store.list({ source: ['automations'] }).map((s) => s.id)).toEqual(['cron:daily']);
+      expect(store.list({ environment: ['worktree'] }).map((s) => s.id)).toEqual(['s-wt']);
+      expect(store.list({ unreadOnly: true }).map((s) => s.id).sort()).toEqual(['s-desk', 's-wt']);
+    });
+
+    it('markRead and markAllRead clear unreadAt without moving recencyAt', () => {
+      store.create(createInput('u-1', { recencyAt: 111, unreadAt: 500 }));
+      store.create(createInput('u-2', { recencyAt: 222, unreadAt: 600 }));
+      store.create(createInput('u-3', { recencyAt: 333, unreadAt: 700 }));
+
+      expect(store.markRead('u-1')).toBe(true);
+      expect(store.markRead('u-1')).toBe(false);
+      expect(store.get('u-1')!.unreadAt).toBeNull();
+      expect(store.get('u-1')!.recencyAt).toBe(111);
+
+      expect(store.markAllRead()).toBe(2);
+      expect(store.markAllRead()).toBe(0);
+      expect(store.get('u-2')!.unreadAt).toBeNull();
+      expect(store.get('u-3')!.unreadAt).toBeNull();
+      expect(store.get('u-2')!.recencyAt).toBe(222);
+    });
+
+    it('migration 67 is idempotent', () => {
+      const m = SessionStore.migrations.find((x) => x.id === 67)!;
+      expect(() => m.up(db)).not.toThrow();
+      expect(() => m.up(db)).not.toThrow();
+    });
+
+    it('softDeleteAll and hardDeleteAll clear sessions as requested', () => {
+      store.create(createInput('d-active', { status: 'active' }));
+      store.create(createInput('d-arch', { status: 'archived' }));
+
+      expect(store.softDeleteAll(false)).toBe(1);
+      expect(store.get('d-active')!.status).toBe('deleted');
+      expect(store.get('d-arch')!.status).toBe('archived');
+
+      expect(store.softDeleteAll(true)).toBe(1);
+      expect(store.get('d-arch')!.status).toBe('deleted');
+
+      const removed = store.hardDeleteAll();
+      expect(removed.sort()).toEqual(['d-active', 'd-arch']);
+      expect(store.list({ includeDeleted: true, includeArchived: true })).toHaveLength(0);
+    });
+  });
 });

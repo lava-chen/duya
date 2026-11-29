@@ -2989,6 +2989,68 @@ export class HostSessionHttpServer {
       await this.#createSession(req, res);
       return;
     }
+    if (url.pathname === '/v1/sessions/mark-all-read' && req.method === 'POST') {
+      try {
+        const result = this.#options.api.markAllRead
+          ? await this.#options.api.markAllRead()
+          : { cleared: 0 };
+        this.#sendJson(res, 200, result);
+      } catch (error) {
+        this.#sendApiError(res, error);
+      }
+      return;
+    }
+    if (url.pathname === '/v1/sessions/archive-all' && req.method === 'POST') {
+      try {
+        const result = this.#options.api.archiveAll
+          ? await this.#options.api.archiveAll()
+          : { archived: 0, skipped: 0 };
+        this.#sendJson(res, 200, result);
+      } catch (error) {
+        this.#sendApiError(res, error);
+      }
+      return;
+    }
+    if (url.pathname === '/v1/sessions/delete-all' && req.method === 'POST') {
+      const body = await this.#readJson(req, res);
+      if (body === null) return;
+      try {
+        const includeArchived = typeof body.includeArchived === 'boolean' ? body.includeArchived : true;
+        const result = this.#options.api.deleteAll
+          ? await this.#options.api.deleteAll({ includeArchived })
+          : { deleted: 0 };
+        this.#sendJson(res, 200, result);
+      } catch (error) {
+        this.#sendApiError(res, error);
+      }
+      return;
+    }
+    if (url.pathname === '/v1/sessions/reset-local-data' && req.method === 'POST') {
+      try {
+        const result = this.#options.api.resetLocalData
+          ? await this.#options.api.resetLocalData()
+          : { sessionsDeleted: 0, timelinesCleared: 0 };
+        this.#sendJson(res, 200, result);
+      } catch (error) {
+        this.#sendApiError(res, error);
+      }
+      return;
+    }
+
+    const sessionReadMatch = /^\/v1\/sessions\/([^/]+)\/read$/.exec(url.pathname);
+    if (req.method === 'POST' && sessionReadMatch) {
+      const sessionId = this.#decodePathPart(sessionReadMatch[1]!, res);
+      if (sessionId === null) return;
+      try {
+        const marked = this.#options.api.markRead
+          ? await this.#options.api.markRead(sessionId as SessionId)
+          : false;
+        this.#sendJson(res, 200, { marked });
+      } catch (error) {
+        this.#sendApiError(res, error);
+      }
+      return;
+    }
 
     const sessionChangeStatsMatch = /^\/v1\/sessions\/([^/]+)\/change-stats$/.exec(url.pathname);
     if (req.method === 'GET' && sessionChangeStatsMatch) {
@@ -3134,7 +3196,8 @@ export class HostSessionHttpServer {
     const includeArchivedRaw = url.searchParams.get('includeArchived');
     const includeAllSessionsRaw = url.searchParams.get('includeAllSessions');
     const includeDeletedRaw = url.searchParams.get('includeDeleted');
-    if ([includeArchivedRaw, includeAllSessionsRaw, includeDeletedRaw].some(
+    const unreadOnlyRaw = url.searchParams.get('unreadOnly');
+    if ([includeArchivedRaw, includeAllSessionsRaw, includeDeletedRaw, unreadOnlyRaw].some(
       (value) => value !== null && value !== 'true' && value !== 'false',
     )) {
       this.#sendJson(res, 400, { error: { code: 'invalid_session_filter' } });
@@ -3142,6 +3205,9 @@ export class HostSessionHttpServer {
     }
     const workspaceId = url.searchParams.get('workspaceId');
     const parentSessionId = url.searchParams.get('parentSessionId');
+    const runStatusList = url.searchParams.getAll('runStatus').filter(isSessionRunStatus);
+    const sourceList = url.searchParams.getAll('source').filter(isSessionSource);
+    const envList = url.searchParams.getAll('environment').filter(isSessionEnvironment);
     try {
       const query: HostSessionListQuery = {
         ...(limit === undefined ? {} : { limit }),
@@ -3152,6 +3218,10 @@ export class HostSessionHttpServer {
         ...(includeArchivedRaw === null ? {} : { includeArchived: includeArchivedRaw === 'true' }),
         ...(includeAllSessionsRaw === null ? {} : { includeAllSessions: includeAllSessionsRaw === 'true' }),
         ...(includeDeletedRaw === null ? {} : { includeDeleted: includeDeletedRaw === 'true' }),
+        ...(unreadOnlyRaw === null ? {} : { unreadOnly: unreadOnlyRaw === 'true' }),
+        ...(runStatusList.length > 0 ? { runStatus: runStatusList } : {}),
+        ...(sourceList.length > 0 ? { source: sourceList } : {}),
+        ...(envList.length > 0 ? { environment: envList } : {}),
       };
       const page = localProjection && localSessionApi
         ? await localSessionApi.listLocalSessions(query)
@@ -5966,6 +6036,10 @@ export class HostSessionHttpServer {
     if (body.parentSessionId !== undefined && body.parentSessionId !== null && typeof body.parentSessionId !== 'string') return null;
     if (body.spawn !== undefined && !isSpawnInput(body.spawn)) return null;
     if (body.createdAt !== undefined && (!Number.isSafeInteger(body.createdAt) || (body.createdAt as number) < 0)) return null;
+    if (body.runStatus !== undefined && !isSessionRunStatus(body.runStatus)) return null;
+    if (body.source !== undefined && !isSessionSource(body.source)) return null;
+    if (body.environment !== undefined && !isSessionEnvironment(body.environment)) return null;
+    if (body.unreadAt !== undefined && body.unreadAt !== null && (!Number.isSafeInteger(body.unreadAt) || (body.unreadAt as number) < 0)) return null;
     if (body.draft !== undefined && body.draft !== null && typeof body.draft !== 'string') return null;
     if (body.extensions !== undefined && !isRecord(body.extensions)) return null;
     return {
@@ -5993,6 +6067,10 @@ export class HostSessionHttpServer {
       ...(typeof body.agentName === 'string' ? { agentName: body.agentName } : {}),
       ...(body.draft === null || typeof body.draft === 'string' ? { draft: body.draft as string | null } : {}),
       ...(isRecord(body.extensions) ? { extensions: body.extensions as JsonObject } : {}),
+      ...(isSessionRunStatus(body.runStatus) ? { runStatus: body.runStatus } : {}),
+      ...(isSessionSource(body.source) ? { source: body.source } : {}),
+      ...(isSessionEnvironment(body.environment) ? { environment: body.environment } : {}),
+      ...(body.unreadAt === null || typeof body.unreadAt === 'number' ? { unreadAt: body.unreadAt as number | null } : {}),
       ...(typeof body.createdAt === 'number' ? { createdAt: body.createdAt } : {}),
     };
   }
@@ -6015,6 +6093,10 @@ export class HostSessionHttpServer {
       agentName?: string;
       draft?: string | null;
       extensions?: JsonObject;
+      runStatus?: HostSessionPatch['runStatus'];
+      source?: HostSessionPatch['source'];
+      environment?: HostSessionPatch['environment'];
+      unreadAt?: number | null;
     };
     for (const key of ['title', 'projectName', 'status', 'model', 'mode', 'agentType', 'agentName'] as const) {
       if (value[key] !== undefined && typeof value[key] !== 'string') return null;
@@ -6034,6 +6116,14 @@ export class HostSessionHttpServer {
     }
     if (value.draft !== undefined && value.draft !== null && typeof value.draft !== 'string') return null;
     if (value.draft === null || typeof value.draft === 'string') parsed.draft = value.draft as string | null;
+    if (value.runStatus !== undefined && !isSessionRunStatus(value.runStatus)) return null;
+    if (isSessionRunStatus(value.runStatus)) parsed.runStatus = value.runStatus;
+    if (value.source !== undefined && !isSessionSource(value.source)) return null;
+    if (isSessionSource(value.source)) parsed.source = value.source;
+    if (value.environment !== undefined && !isSessionEnvironment(value.environment)) return null;
+    if (isSessionEnvironment(value.environment)) parsed.environment = value.environment;
+    if (value.unreadAt !== undefined && value.unreadAt !== null && (!Number.isSafeInteger(value.unreadAt) || (value.unreadAt as number) < 0)) return null;
+    if (value.unreadAt === null || typeof value.unreadAt === 'number') parsed.unreadAt = value.unreadAt as number | null;
     if (value.workspace !== undefined) {
       if (!isRecord(value.workspace)) return null;
       if (value.workspace.state === 'legacy_unbound') {
@@ -6182,6 +6272,31 @@ export class HostSessionHttpServer {
 
 function isSessionPermissionProfile(value: unknown): value is NonNullable<HostSessionCreateInput['permissionMode']> {
   return typeof value === 'string' && SESSION_PERMISSION_PROFILES.has(value);
+}
+
+const SESSION_RUN_STATUSES = new Set(['draft', 'running', 'awaiting', 'error', 'done']);
+const SESSION_SOURCES = new Set([
+  'desktop',
+  'cli',
+  'web',
+  'automations',
+  'gateway',
+  'wakeup',
+  'subagent',
+  'api',
+]);
+const SESSION_ENVIRONMENTS = new Set(['local', 'worktree', 'cloud']);
+
+function isSessionRunStatus(value: unknown): value is NonNullable<HostSessionCreateInput['runStatus']> {
+  return typeof value === 'string' && SESSION_RUN_STATUSES.has(value);
+}
+
+function isSessionSource(value: unknown): value is NonNullable<HostSessionCreateInput['source']> {
+  return typeof value === 'string' && SESSION_SOURCES.has(value);
+}
+
+function isSessionEnvironment(value: unknown): value is NonNullable<HostSessionCreateInput['environment']> {
+  return typeof value === 'string' && SESSION_ENVIRONMENTS.has(value);
 }
 
 function parseCreateAgentRunInput(value: unknown): CreateAgentRunInput | null {
