@@ -363,3 +363,5 @@ Owner：当前 Codex · worktree：`desktop-sidebar-apps` · 分支：`codex/per
 远端 master 已前进至 `935388fe1`。下一步：在该基线上复验，并创建 PR。
 
 基于 `935388fe1` 重放后的源码 `d94cde746` 复验通过。八个 Vitest 文件 73 项通过，`npm run architecture:check`、`npm run typecheck:all`、`npm run electron:build` 均退出 0。Playwright smoke 2/2，覆盖侧栏工作台及安装插件后从应用页打开 MCP 资源。仅构建生成的两个 worker bundle 文件已恢复到 base。提交 PR 后保留 worktree，待 review、CI 和集成授权。
+
+交付：[Draft PR #672](https://github.com/lava-chen/duya/pull/672)，实现提交 `6da94092a`。下一步是在 PR 上核对最新 CI 与审查，再按授权集成。
