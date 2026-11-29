@@ -53,3 +53,5 @@
 - `npm run architecture:check` 退出 0，无新增违规。完整类型门禁与 PR 状态见本轮交付结果；尚未合并。工作检出依赖为主检出共享链接，未执行安装。远端 master 现为 935388fe1，较 base 前进 22 提交，相关输入框文件无差异；锁文件已变化，保留分支等待 CI 和后续同步。
 - 未提交范围：本计划、ChatView、MessageInput、MessageList、RichTextInput、ContextUsageRing、ComposerContextMenu 与相应测试；无发布或合并。下一步：完成类型检查、提交并创建 draft PR；评估结构化 MCP 引用及真实 IPC 验收。
 - `npm run typecheck:all` 退出 0（e37742bb + 本任务 dirty；Electron gate 既有 baseline 164 项，无新增类型错误）；后续权限选择器与返回图标的小调整另运行 UI 类型检查。`npm run architecture:check` 再次退出 0。实际 MCP 配置/worker 联动和完整桌面验收尚未执行。
+
+交付：实现提交 `392e00a16`，草稿 PR [#671](https://github.com/lava-chen/duya/pull/671)，目标 master；未授权合并。保留 managed worktree 与分支，待最新 head 的 CI/review、目标分支同步评估和真实 Electron / MCP worker 验收。工作树未回收；构建产物与依赖链接为 ignored 本地状态。下一步：在独立 userData 环境用真实桌面配置验证插件引用、开关及本地 MCP 状态，再处理结构化 MCP 引用需求。
