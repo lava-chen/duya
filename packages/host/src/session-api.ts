@@ -229,6 +229,10 @@ function sessionToRecord(
     updatedAt: session.updatedAt,
     recencyAt: session.recencyAt,
     lastTurnStartedAt: session.lastTurnStartedAt,
+    runStatus: session.runStatus,
+    source: session.source,
+    environment: session.environment,
+    unreadAt: session.unreadAt,
   };
 }
 
@@ -283,6 +287,10 @@ export function createHostSessionApi(options: HostSessionApiOptions): HostSessio
       includeArchived: query.includeArchived ?? false,
       includeDeleted: query.includeDeleted ?? false,
       includeAllSessions: query.includeAllSessions ?? false,
+      runStatus: query.runStatus ?? null,
+      source: query.source ?? null,
+      environment: query.environment ?? null,
+      unreadOnly: query.unreadOnly ?? false,
     });
     if (query.cursor !== undefined && query.offset !== undefined) {
       throw new HostSessionApiError('invalid_page', 'cursor and offset cannot be used together');
@@ -297,6 +305,10 @@ export function createHostSessionApi(options: HostSessionApiOptions): HostSessio
     const candidates = sessions.list({
       includeArchived: query.includeArchived ?? false,
       includeDeleted: query.includeDeleted ?? false,
+      ...(query.runStatus ? { runStatus: query.runStatus } : {}),
+      ...(query.source ? { source: query.source } : {}),
+      ...(query.environment ? { environment: query.environment } : {}),
+      ...(query.unreadOnly ? { unreadOnly: true } : {}),
     });
     const rowBindings: Array<{ session: CoreSession; workspace: HostWorkspaceBinding }> = [];
     for (const session of candidates) {
@@ -497,6 +509,10 @@ export function createHostSessionApi(options: HostSessionApiOptions): HostSessio
         ...(input.agentType !== undefined ? { agentType: input.agentType } : {}),
         ...(input.agentName !== undefined ? { agentName: input.agentName } : {}),
         ...(input.draft !== undefined ? { draft: input.draft } : {}),
+        ...(input.runStatus !== undefined ? { runStatus: input.runStatus } : {}),
+        ...(input.source !== undefined ? { source: input.source } : {}),
+        ...(input.environment !== undefined ? { environment: input.environment } : {}),
+        ...(input.unreadAt !== undefined ? { unreadAt: input.unreadAt } : {}),
       };
       if (Object.keys(patch).length > 0) sessions.update(id, patch);
       for (const [key, value] of Object.entries(input.extensions ?? {})) {
@@ -528,6 +544,10 @@ export function createHostSessionApi(options: HostSessionApiOptions): HostSessio
       ...(input.agentType !== undefined ? { agentType: input.agentType } : {}),
       ...(input.agentName !== undefined ? { agentName: input.agentName } : {}),
       ...(input.draft !== undefined ? { draft: input.draft } : {}),
+      ...(input.runStatus !== undefined ? { runStatus: input.runStatus } : {}),
+      ...(input.source !== undefined ? { source: input.source } : {}),
+      ...(input.environment !== undefined ? { environment: input.environment } : {}),
+      ...(input.unreadAt !== undefined ? { unreadAt: input.unreadAt } : {}),
       ...(input.createdAt !== undefined ? { createdAt: input.createdAt } : {}),
     });
     recordSpawnEdge(input, id);
@@ -576,6 +596,10 @@ export function createHostSessionApi(options: HostSessionApiOptions): HostSessio
       ...(patch.agentType !== undefined ? { agentType: patch.agentType } : {}),
       ...(patch.agentName !== undefined ? { agentName: patch.agentName } : {}),
       ...(patch.draft !== undefined ? { draft: patch.draft } : {}),
+      ...(patch.runStatus !== undefined ? { runStatus: patch.runStatus } : {}),
+      ...(patch.source !== undefined ? { source: patch.source } : {}),
+      ...(patch.environment !== undefined ? { environment: patch.environment } : {}),
+      ...(patch.unreadAt !== undefined ? { unreadAt: patch.unreadAt } : {}),
     };
 
     const persist = (): void => {
@@ -900,6 +924,59 @@ export function createHostSessionApi(options: HostSessionApiOptions): HostSessio
     };
   }
 
+  async function markRead(sessionId: string): Promise<boolean> {
+    return sessions.markRead(sessionId);
+  }
+
+  async function markAllRead(): Promise<{ readonly cleared: number }> {
+    return { cleared: sessions.markAllRead() };
+  }
+
+  async function archiveAll(): Promise<{ readonly archived: number; readonly skipped: number }> {
+    const active = visibleTopLevelSessions(sessions.list({ includeArchived: false, includeDeleted: false }));
+    let archived = 0;
+    let skipped = 0;
+    for (const session of active) {
+      const result = await archiveSession(session.id);
+      if (result.ok) {
+        archived += 1;
+      } else {
+        skipped += 1;
+      }
+    }
+    return { archived, skipped };
+  }
+
+  async function deleteAll(
+    deleteOptions: { readonly includeArchived?: boolean } = {},
+  ): Promise<{ readonly deleted: number }> {
+    const deleted = sessions.softDeleteAll(deleteOptions.includeArchived ?? true);
+    return { deleted };
+  }
+
+  async function resetLocalData(): Promise<{ readonly sessionsDeleted: number; readonly timelinesCleared: number }> {
+    const allIds = sessions.hardDeleteAll();
+    let timelinesCleared = 0;
+    for (const id of allIds) {
+      timelinesCleared += messageLog.getCount(id);
+      messageLog.deleteBySession(id);
+    }
+    const projectsStore = (options.stores as {
+      projects?: {
+        list: () => Array<{ project_id: string }>;
+        delete: (id: string) => boolean;
+        deleteBotsByProject?: (id: string) => number;
+      };
+    }).projects;
+    if (projectsStore) {
+      for (const project of projectsStore.list()) {
+        projectsStore.deleteBotsByProject?.(project.project_id);
+        projectsStore.delete(project.project_id);
+      }
+    }
+    return { sessionsDeleted: allIds.length, timelinesCleared };
+  }
+
   return {
     resolveSessionPermissionProfile,
     create,
@@ -912,6 +989,11 @@ export function createHostSessionApi(options: HostSessionApiOptions): HostSessio
     delete: deleteSession,
     archive: archiveSession,
     unarchive: unarchiveSession,
+    markRead,
+    markAllRead,
+    archiveAll,
+    deleteAll,
+    resetLocalData,
     forkAt,
     reconcileRollouts,
     countTimeline,

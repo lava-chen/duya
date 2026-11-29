@@ -491,6 +491,12 @@ export function registerDbHandlers(): void {
       ...(patch.agentType !== undefined ? { agentType: patch.agentType } : {}),
       ...(patch.agentName !== undefined ? { agentName: patch.agentName } : {}),
       ...(data.draft_message !== undefined ? { draft: data.draft_message as string | null } : {}),
+      ...(data.run_status !== undefined ? { runStatus: data.run_status as HostPatch['runStatus'] } : {}),
+      ...(data.source !== undefined && data.source !== 'local'
+        ? { source: data.source as HostPatch['source'] }
+        : {}),
+      ...(data.environment !== undefined ? { environment: data.environment as HostPatch['environment'] } : {}),
+      ...(data.unread_at !== undefined ? { unreadAt: data.unread_at as number | null } : {}),
       ...(Object.keys(extensions).length > 0
         ? { extensions: extensions as NonNullable<HostPatch['extensions']> }
         : {}),
@@ -657,6 +663,48 @@ export function registerDbHandlers(): void {
   ipcMain.handle('db:session:unarchive', async (_event, sessionId: string): Promise<boolean> => {
     return getDesktopHostSessionApi().unarchive(sessionId);
   });
+
+  ipcMain.handle('db:session:markRead', async (_event, sessionId: string): Promise<boolean> => {
+    const api = getDesktopHostSessionApi();
+    return api.markRead ? api.markRead(sessionId) : false;
+  });
+
+  ipcMain.handle('db:session:markAllRead', async (): Promise<{ cleared: number }> => {
+    const api = getDesktopHostSessionApi();
+    return api.markAllRead ? api.markAllRead() : { cleared: 0 };
+  });
+
+  ipcMain.handle('db:session:archiveAll', async (): Promise<{ archived: number; skipped: number }> => {
+    const api = getDesktopHostSessionApi();
+    return api.archiveAll ? api.archiveAll() : { archived: 0, skipped: 0 };
+  });
+
+  ipcMain.handle(
+    'db:session:deleteAll',
+    async (_event, options?: { includeArchived?: boolean }): Promise<{ deleted: number }> => {
+      const api = getDesktopHostSessionApi();
+      return api.deleteAll ? api.deleteAll(options) : { deleted: 0 };
+    },
+  );
+
+  ipcMain.handle(
+    'db:session:resetLocalData',
+    async (): Promise<{ sessionsDeleted: number; timelinesCleared: number }> => {
+      const api = getDesktopHostSessionApi();
+      const result = api.resetLocalData
+        ? await api.resetLocalData()
+        : { sessionsDeleted: 0, timelinesCleared: 0 };
+      try {
+        const recentFoldersPath = path.join(app.getPath('userData'), 'recent-folders.json');
+        if (fs.existsSync(recentFoldersPath)) {
+          fs.writeFileSync(recentFoldersPath, '[]', 'utf-8');
+        }
+      } catch {
+        // Best-effort cleanup of recent-folders cache.
+      }
+      return result;
+    },
+  );
   /** Keep the legacy IPC row shape while Host selects the archived sessions. */
   ipcMain.handle('db:session:listArchived', async () => {
     const rows = await listHostSessionRows({ includeArchived: true });

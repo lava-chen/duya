@@ -160,10 +160,8 @@ async function launch(namespace) {
 async function prepareScenario(page) {
   const step = (message) => console.error(`[agent-c] ${message}`);
   if (scenario === 'draft') {
-    // The "新对话" action lives on the Work tab as a plain button; the Bots
-    // tab hides it behind the "+" dropdown.
-    step('clicking the work tab');
-    await clickInPage(page, '[data-testid="sidebar-tab-work"]');
+    step('waiting for the sidebar');
+    await page.waitForSelector('.sidebar-new-chat-btn');
     step('waiting for the new-chat button');
     await page.waitForSelector('.sidebar-new-chat-btn', { timeout: 30_000 });
     step('clicking the new-chat button');
@@ -202,7 +200,7 @@ async function clickInPage(page, selector) {
 }
 
 /**
- * Positive control: switching the sidebar tab MUST re-render the sidebar.
+ * Positive control: collapsing the sidebar MUST re-render the sidebar.
  * If the probe cannot see that, it cannot see anything, and the typing
  * measurement below would silently report "no re-renders" for the wrong
  * reason. Fail loudly instead.
@@ -210,10 +208,11 @@ async function clickInPage(page, selector) {
 async function runControl(page) {
   console.error('[agent-c] control: resetting the probe');
   await page.evaluate(() => window.__duyaPerfReset());
-  console.error('[agent-c] control: switching the sidebar tab');
-  await clickInPage(page, '[data-testid="sidebar-tab-work"]');
+  console.error('[agent-c] control: collapsing the sidebar');
+  await clickInPage(page, '.app-rail-brand');
   await page.waitForTimeout(500);
   const raw = await page.evaluate(() => window.__duyaPerfRead());
+  await clickInPage(page, '.app-rail-brand');
   console.error(`[agent-c] control: ${raw.renders.sidebar} sidebar re-renders`);
   return raw.renders;
 }
@@ -301,7 +300,7 @@ async function main() {
     console.error('[agent-c] waiting for the app to settle');
     if (settle > 0) await page.waitForTimeout(settle);
 
-    // Positive control: switching the sidebar tab MUST re-render the
+    // Positive control: collapsing the sidebar MUST re-render the
     // sidebar. If the probe cannot see that, it cannot see anything, and the
     // typing measurement below would silently report "no re-renders" for the
     // wrong reason. Fail loudly instead.

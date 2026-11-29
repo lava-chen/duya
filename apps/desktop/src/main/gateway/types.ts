@@ -1,3 +1,9 @@
+export type {
+  GatewayInitConfig,
+  GatewayProxyConfig,
+  GatewaySessionState,
+} from '@duya/host/gateway';
+
 export interface PlatformConfig {
   type?: string;
   token?: string;
@@ -26,32 +32,6 @@ export interface WorkerSpawnConfig {
   envVars?: Record<string, string>;
 }
 
-export interface GatewayProxyConfig {
-  globalEnabled: boolean;
-  channels: Record<string, boolean>;
-}
-
-export interface GatewayInitConfig {
-  platforms: Array<{
-    platform: string;
-    enabled: boolean;
-    credentials: Record<string, string>;
-    options?: Record<string, unknown>;
-  }>;
-  autoStart: boolean;
-  proxyUrl?: string;
-  proxyConfig?: GatewayProxyConfig;
-  /** Profile routing rules ((platform, chatId, threadId) → profile), most-specific-first. */
-  profileRoutes?: unknown;
-  // Legacy fields (for backward compatibility with lifecycle.ts)
-  tempDir?: string;
-  gatewayWorkerTempDir?: string;
-  agentServerPort?: number;
-  platformConfig?: PlatformConfig;
-  workerSpawnConfig?: WorkerSpawnConfig;
-  workingDirectory?: string;
-}
-
 export interface GatewayMessage {
   type: 'request' | 'response' | 'event' | 'error' | 'db:request' | 'db:response';
   id?: string;
@@ -70,20 +50,4 @@ export interface GatewayDbAction {
   sessionId?: string;
   action?: string;
   payload?: Record<string, unknown>;
-}
-
-export interface GatewaySessionState {
-  sessionId: string;
-  state: 'starting' | 'running' | 'idle' | 'paused' | 'terminating' | 'error';
-  workerId?: string;
-  createdAt: number;
-  lastActivityAt: number;
-  error?: string;
-  bridgeChannel?: string;
-  /**
-   * Whether a meaningful title has already been generated from the first
-   * inbound message. Sessions start with the fallback "{platform} {timestamp}"
-   * title and are upgraded once the user sends the first message.
-   */
-  titleGenerated?: boolean;
 }

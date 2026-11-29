@@ -34,6 +34,8 @@ import {
   openProjectFolder,
   copyProjectPath,
 } from "@/lib/project-actions";
+import { toast } from "@/components/ui/toast";
+import { useProjectWorkspaceStore } from "@/stores/project-workspace-store";
 import { RemoveProjectConfirm } from "@/components/projects/RemoveProjectConfirm";
 
 /**
@@ -145,6 +147,32 @@ export function ProjectGroupItem({
     // continuing the previous reveal count.
     setVisibleCount(THREAD_COLLAPSE_THRESHOLD);
   }, [toggleProjectExpanded, project.workingDirectory]);
+
+  const handleOpenCoordinator = async () => {
+    try {
+      const projects = useProjectsStore.getState();
+      await projects.loadProjects();
+      let entity = useProjectsStore.getState().getByWorkingDirectory(project.workingDirectory);
+      if (!entity) {
+        const api = window.electronAPI?.projects;
+        if (!api) throw new Error(t("project.workspace.enterFailed"));
+        const result = await api.register({
+          name: project.projectName,
+          paths: [{ path: project.workingDirectory }],
+        });
+        if (!result.success) throw new Error(result.error);
+        entity = result.project;
+        projects.invalidate();
+        void useProjectsStore.getState().loadProjects();
+      }
+      const sessionId = await useProjectWorkspaceStore.getState().enterProject(entity.project_id);
+      if (!sessionId) throw new Error(useProjectWorkspaceStore.getState().error ?? t("project.workspace.enterFailed"));
+      await useConversationStore.getState().setActiveThread(sessionId);
+      useConversationStore.getState().setCurrentView("project");
+    } catch (error) {
+      toast({ title: t("project.workspace.enterFailed"), description: error instanceof Error ? error.message : String(error), variant: "error" });
+    }
+  };
 
   // ─── Section actions ───
   // The shared DropdownMenu already handles close-on-select, so these
@@ -362,7 +390,6 @@ export function ProjectGroupItem({
         <div
           className={`project-group-header${sortableBindings ? " sortable" : ""}`}
           title={project.workingDirectory}
-          onClick={handleToggle}
           onMouseEnter={() => setIsHovered(true)}
           onMouseLeave={() => setIsHovered(false)}
           // Same opt-in pattern as ThreadListItem: when the caller hands
@@ -372,15 +399,27 @@ export function ProjectGroupItem({
           {...(sortableBindings?.attributes ?? {})}
           {...(sortableBindings?.listeners ?? {})}
         >
+          <button
+            type="button"
+            className="project-group-caret"
+            aria-expanded={isExpanded}
+            aria-label={t(isExpanded ? "common.collapse" : "common.expand")}
+            onClick={(event) => { event.stopPropagation(); handleToggle(); }}
+          >
+            {isExpanded ? <CaretDownIcon size={12} /> : <CaretRightIcon size={12} />}
+          </button>
           {isExpanded ? (
             <FolderOpenIcon size={14} className="project-group-icon" />
           ) : (
             <FolderIcon size={14} className="project-group-icon" />
           )}
-          <span className="project-group-name">{project.projectName}</span>
-          <span className={`project-group-caret${isExpanded ? " expanded" : ""}`} aria-hidden="true">
-            {isExpanded ? <CaretDownIcon size={12} /> : <CaretRightIcon size={12} />}
-          </span>
+          <button
+            type="button"
+            className="project-group-name"
+            onClick={(event) => { event.stopPropagation(); void handleOpenCoordinator(); }}
+          >
+            {project.projectName}
+          </button>
 
           {/* Plus button - visible on hover, for creating new thread */}
           <button
@@ -410,6 +449,7 @@ export function ProjectGroupItem({
               <button
                 type="button"
                 className="project-group-menu-btn"
+                onClick={(event) => event.stopPropagation()}
                 style={{ opacity: isHovered || menuOpen ? 1 : 0 }}
                 aria-label={t('project.optionsFor', { name: project.projectName })}
                 title={t('project.optionsFor', { name: project.projectName })}

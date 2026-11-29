@@ -66,6 +66,9 @@
       "@duya/host/local-sidebar-sections-api": [
         "../../packages/host/dist/local-sidebar-sections-api.d.ts"
       ],
+      "@duya/host/gateway": [
+        "../../packages/host/dist/gateway/index.d.ts"
+      ],
       "@duya/host/*": [
         "../../packages/host/dist/*"
       ],
@@ -95,6 +98,21 @@
       ],
       "@duya/agent-protocol/gateway-user-map": [
         "../../packages/agent-protocol/dist/gateway-user-map.d.ts"
+      ],
+      "@duya/agent-protocol/gateway-directory": [
+        "../../packages/agent-protocol/dist/gateway-directory.d.ts"
+      ],
+      "@duya/agent-protocol/gateway-allowlist": [
+        "../../packages/agent-protocol/dist/gateway-allowlist.d.ts"
+      ],
+      "@duya/agent-protocol/gateway-message-mirror": [
+        "../../packages/agent-protocol/dist/gateway-message-mirror.d.ts"
+      ],
+      "@duya/agent-protocol/gateway-threads": [
+        "../../packages/agent-protocol/dist/gateway-threads.d.ts"
+      ],
+      "@duya/agent-protocol/gateway-control": [
+        "../../packages/agent-protocol/dist/gateway-control.d.ts"
       ],
       "@duya/agent-protocol/workflow-runs": [
         "../../packages/agent-protocol/dist/workflow-runs.d.ts"

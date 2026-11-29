@@ -76,7 +76,6 @@ export const LogComponent = {
   ChannelManager: 'ChannelManager',
   PortManager: 'PortManager',
   SessionManager: 'SessionManager',
-  PerformanceMonitor: 'PerformanceMonitor',
 
   // Database
   DB: 'DB',

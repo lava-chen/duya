@@ -12,8 +12,28 @@
  */
 
 import type { Migration, SqliteDatabase } from './core-database.js';
+import type {
+  SessionEnvironment,
+  SessionRunStatus,
+  SessionSource,
+} from '@duya/agent-protocol/session-api';
 
 // ─── Inline types ───
+
+export function inferSessionSource(id: string, parentSessionId?: string | null): SessionSource {
+  if (id.startsWith('cron:')) return 'automations';
+  if (id.startsWith('gw-')) return 'gateway';
+  if (id.startsWith('wakeless-')) return 'wakeup';
+  if (parentSessionId) return 'subagent';
+  return 'desktop';
+}
+
+export function inferSessionEnvironment(workingDirectory?: string | null): SessionEnvironment {
+  if (workingDirectory && (workingDirectory.includes('/worktrees/') || workingDirectory.includes('\\worktrees\\'))) {
+    return 'worktree';
+  }
+  return 'local';
+}
 
 export interface CoreSession {
   id: string;
@@ -67,6 +87,14 @@ export interface CoreSession {
    * without parsing the rollout file.
    */
   lastTurnStartedAt: number | null;
+  /** Persisted task/run status orthogonal to lifecycle `status`. */
+  runStatus: SessionRunStatus;
+  /** Creation surface/origin (desktop, cli, web, automations, gateway, etc.). */
+  source: SessionSource;
+  /** Execution environment (local, worktree, cloud). */
+  environment: SessionEnvironment;
+  /** Unix-ms timestamp of newest unseen output, or null when read. */
+  unreadAt: number | null;
   createdAt: number;
   updatedAt: number;
 }
@@ -98,6 +126,10 @@ export interface SessionCreateInput {
    */
   recencyAt?: number | null;
   lastTurnStartedAt?: number | null;
+  runStatus?: SessionRunStatus;
+  source?: SessionSource;
+  environment?: SessionEnvironment;
+  unreadAt?: number | null;
   createdAt?: number;
   updatedAt?: number;
 }
@@ -123,6 +155,10 @@ export interface SessionPatch {
   recencyAt?: number | null;
   /** Plan 582 (G4): opt-in only. See `SessionCreateInput.lastTurnStartedAt`. */
   lastTurnStartedAt?: number | null;
+  runStatus?: SessionRunStatus;
+  source?: SessionSource;
+  environment?: SessionEnvironment;
+  unreadAt?: number | null;
 }
 
 export interface SessionListFilter {
@@ -143,6 +179,10 @@ export interface SessionListFilter {
    * `listArchived` / `list({ status: 'archived' })` is the explicit view.
    */
   includeArchived?: boolean;
+  runStatus?: readonly SessionRunStatus[];
+  source?: readonly SessionSource[];
+  environment?: readonly SessionEnvironment[];
+  unreadOnly?: boolean;
 }
 
 // ─── SessionStore ───
@@ -246,6 +286,58 @@ export class SessionStore {
         );
       },
     },
+    {
+      // Persist orthogonal sidebar/session metadata so multi-dimension grouping,
+      // status filtering, and cross-client unread state are backed by SQLite
+      // instead of renderer-only heuristics.
+      id: 67,
+      name: 'add_session_metadata_columns_to_sessions',
+      up: (db) => {
+        const cols = db
+          .prepare('PRAGMA table_info(sessions)')
+          .all() as Array<{ name: string }>;
+        const colSet = new Set(cols.map((c) => c.name));
+        if (!colSet.has('run_status')) {
+          db.exec("ALTER TABLE sessions ADD COLUMN run_status TEXT NOT NULL DEFAULT 'draft'");
+        }
+        if (!colSet.has('source')) {
+          db.exec("ALTER TABLE sessions ADD COLUMN source TEXT NOT NULL DEFAULT 'desktop'");
+        }
+        if (!colSet.has('environment')) {
+          db.exec("ALTER TABLE sessions ADD COLUMN environment TEXT NOT NULL DEFAULT 'local'");
+        }
+        if (!colSet.has('unread_at')) {
+          db.exec('ALTER TABLE sessions ADD COLUMN unread_at INTEGER');
+        }
+        // Backfill pre-existing rows deterministically from durable columns.
+        db.exec(
+          "UPDATE sessions SET run_status = 'done' WHERE run_status = 'draft' AND last_turn_started_at IS NOT NULL",
+        );
+        db.exec(`
+          UPDATE sessions
+          SET source = CASE
+            WHEN id LIKE 'cron:%' THEN 'automations'
+            WHEN id LIKE 'gw-%' THEN 'gateway'
+            WHEN id LIKE 'wakeless-%' THEN 'wakeup'
+            WHEN parent_session_id IS NOT NULL THEN 'subagent'
+            ELSE 'desktop'
+          END
+          WHERE source = 'desktop'
+        `);
+        db.exec(`
+          UPDATE sessions
+          SET environment = 'worktree'
+          WHERE environment = 'local'
+            AND (working_directory LIKE '%/worktrees/%' OR working_directory LIKE '%\\worktrees\\%')
+        `);
+        db.exec(
+          'CREATE INDEX IF NOT EXISTS idx_sessions_run_status ON sessions(run_status, recency_at DESC)',
+        );
+        db.exec(
+          'CREATE INDEX IF NOT EXISTS idx_sessions_unread ON sessions(unread_at) WHERE unread_at IS NOT NULL',
+        );
+      },
+    },
   ];
 
   private readonly db: SqliteDatabase;
@@ -260,18 +352,23 @@ export class SessionStore {
     const now = Date.now();
     const createdAt = input.createdAt ?? now;
     const updatedAt = input.updatedAt ?? createdAt;
+    const runStatus = input.runStatus ?? (input.lastTurnStartedAt ? 'done' : 'draft');
+    const source = input.source ?? inferSessionSource(input.id, input.parentSessionId);
+    const environment = input.environment ?? inferSessionEnvironment(input.workingDirectory);
     this.db
       .prepare(
         `INSERT INTO sessions (
           id, title, working_directory, project_name, status, model, provider_id,
           mode, permission_mode, agent_profile_id, parent_session_id, agent_type,
           agent_name, draft, extensions, rollout_path, archived_at, archived_path,
-          recency_at, last_turn_started_at, created_at, updated_at
+          recency_at, last_turn_started_at, run_status, source, environment, unread_at,
+          created_at, updated_at
         ) VALUES (
           @id, @title, @working_directory, @project_name, @status, @model, @provider_id,
           @mode, @permission_mode, @agent_profile_id, @parent_session_id, @agent_type,
           @agent_name, @draft, @extensions, @rollout_path, @archived_at, @archived_path,
-          @recency_at, @last_turn_started_at, @created_at, @updated_at
+          @recency_at, @last_turn_started_at, @run_status, @source, @environment, @unread_at,
+          @created_at, @updated_at
         )`,
       )
       .run({
@@ -298,6 +395,10 @@ export class SessionStore {
         // until its first turn_started event lands.
         recency_at: input.recencyAt ?? updatedAt,
         last_turn_started_at: input.lastTurnStartedAt ?? null,
+        run_status: runStatus,
+        source,
+        environment,
+        unread_at: input.unreadAt ?? null,
         created_at: createdAt,
         updated_at: updatedAt,
       });
@@ -330,6 +431,10 @@ export class SessionStore {
     if (patch.archivedPath !== undefined) { sets.push('archived_path = @archived_path'); params.archived_path = patch.archivedPath; }
     if (patch.recencyAt !== undefined) { sets.push('recency_at = @recency_at'); params.recency_at = patch.recencyAt; }
     if (patch.lastTurnStartedAt !== undefined) { sets.push('last_turn_started_at = @last_turn_started_at'); params.last_turn_started_at = patch.lastTurnStartedAt; }
+    if (patch.runStatus !== undefined) { sets.push('run_status = @run_status'); params.run_status = patch.runStatus; }
+    if (patch.source !== undefined) { sets.push('source = @source'); params.source = patch.source; }
+    if (patch.environment !== undefined) { sets.push('environment = @environment'); params.environment = patch.environment; }
+    if (patch.unreadAt !== undefined) { sets.push('unread_at = @unread_at'); params.unread_at = patch.unreadAt; }
     if (sets.length === 0) return;
     // Plan 582 (G4): `updated_at` tracks "this row changed"; `recency_at`
     // tracks "the user was last here" and is written only by the explicit
@@ -371,6 +476,24 @@ export class SessionStore {
       conditions.push(`mode NOT IN (${placeholders})`);
       filter.excludeModes.forEach((m, i) => { params[`em${i}`] = m; });
     }
+    if (filter.runStatus && filter.runStatus.length > 0) {
+      const placeholders = filter.runStatus.map((_, i) => `@rs${i}`).join(',');
+      conditions.push(`run_status IN (${placeholders})`);
+      filter.runStatus.forEach((rs, i) => { params[`rs${i}`] = rs; });
+    }
+    if (filter.source && filter.source.length > 0) {
+      const placeholders = filter.source.map((_, i) => `@src${i}`).join(',');
+      conditions.push(`source IN (${placeholders})`);
+      filter.source.forEach((src, i) => { params[`src${i}`] = src; });
+    }
+    if (filter.environment && filter.environment.length > 0) {
+      const placeholders = filter.environment.map((_, i) => `@env${i}`).join(',');
+      conditions.push(`environment IN (${placeholders})`);
+      filter.environment.forEach((env, i) => { params[`env${i}`] = env; });
+    }
+    if (filter.unreadOnly) {
+      conditions.push('unread_at IS NOT NULL');
+    }
     const where = conditions.length > 0 ? `WHERE ${conditions.join(' AND ')}` : '';
     // Plan 582 (G4): sort by recency, not by "last time the row was written",
     // so housekeeping (archive/pin/rename) does not reorder the sidebar. The
@@ -380,6 +503,38 @@ export class SessionStore {
       .prepare(`SELECT * FROM sessions ${where} ORDER BY recency_at DESC, id DESC`)
       .all(params) as SessionRow[];
     return rows.map(rowToSession);
+  }
+
+  /** Clear unread stamp on a single session without bumping recency_at. */
+  markRead(id: string): boolean {
+    const result = this.db
+      .prepare('UPDATE sessions SET unread_at = NULL WHERE id = ? AND unread_at IS NOT NULL')
+      .run(id);
+    return result.changes > 0;
+  }
+
+  /** Clear unread stamps across all sessions without bumping recency_at. */
+  markAllRead(): number {
+    const result = this.db
+      .prepare('UPDATE sessions SET unread_at = NULL WHERE unread_at IS NOT NULL')
+      .run();
+    return result.changes;
+  }
+
+  /** Soft-delete all non-deleted sessions (optionally including archived). */
+  softDeleteAll(includeArchived = true): number {
+    const sql = includeArchived
+      ? "UPDATE sessions SET status = 'deleted', updated_at = ? WHERE status != 'deleted'"
+      : "UPDATE sessions SET status = 'deleted', updated_at = ? WHERE status NOT IN ('deleted', 'archived')";
+    const result = this.db.prepare(sql).run(Date.now());
+    return result.changes;
+  }
+
+  /** Hard-delete every session row and return the removed session IDs. */
+  hardDeleteAll(): string[] {
+    const rows = this.db.prepare('SELECT id FROM sessions').all() as Array<{ id: string }>;
+    this.db.prepare('DELETE FROM sessions').run();
+    return rows.map((r) => r.id);
   }
 
   /** Hard delete. Test/rollback only — runtime deletion uses `status='deleted'`. */
@@ -658,11 +813,66 @@ interface SessionRow {
   archived_path: string | null;
   recency_at: number | null;
   last_turn_started_at: number | null;
+  run_status?: string | null;
+  source?: string | null;
+  environment?: string | null;
+  unread_at?: number | null;
   created_at: number;
   updated_at: number;
 }
 
+function isValidRunStatus(value: string | null | undefined): value is SessionRunStatus {
+  switch (value) {
+    case 'draft':
+    case 'running':
+    case 'awaiting':
+    case 'error':
+    case 'done':
+      return true;
+    default:
+      return false;
+  }
+}
+
+function isValidSource(value: string | null | undefined): value is SessionSource {
+  switch (value) {
+    case 'desktop':
+    case 'cli':
+    case 'web':
+    case 'automations':
+    case 'gateway':
+    case 'wakeup':
+    case 'subagent':
+    case 'api':
+      return true;
+    default:
+      return false;
+  }
+}
+
+function isValidEnvironment(value: string | null | undefined): value is SessionEnvironment {
+  switch (value) {
+    case 'local':
+    case 'worktree':
+    case 'cloud':
+      return true;
+    default:
+      return false;
+  }
+}
+
 function rowToSession(row: SessionRow): CoreSession {
+  const runStatus: SessionRunStatus = isValidRunStatus(row.run_status)
+    ? row.run_status
+    : row.last_turn_started_at
+      ? 'done'
+      : 'draft';
+  const source: SessionSource = isValidSource(row.source)
+    ? row.source
+    : inferSessionSource(row.id, row.parent_session_id);
+  const environment: SessionEnvironment = isValidEnvironment(row.environment)
+    ? row.environment
+    : inferSessionEnvironment(row.working_directory);
   return {
     id: row.id,
     title: row.title,
@@ -684,6 +894,10 @@ function rowToSession(row: SessionRow): CoreSession {
     archivedPath: row.archived_path,
     recencyAt: row.recency_at,
     lastTurnStartedAt: row.last_turn_started_at,
+    runStatus,
+    source,
+    environment,
+    unreadAt: row.unread_at ?? null,
     createdAt: row.created_at,
     updatedAt: row.updated_at,
   };

@@ -145,6 +145,12 @@ import type {
   HostLocalGatewayThreadApiV1,
 } from '@duya/agent-protocol/gateway-threads';
 import type {
+  GatewayChannelSendInput,
+  GatewayFeishuQrPollInput,
+  GatewayStartOptions,
+  HostGatewayControlApiV1,
+} from '@duya/agent-protocol/gateway-control';
+import type {
   CreateSecretPendingInput,
   CreateWidgetPendingInput,
   CursorAgentRunInput,
@@ -516,6 +522,8 @@ export interface HostSessionHttpServerOptions {
    * instead of pretending the projection is current.
    */
   readonly integrationSync?: IntegrationSync;
+  /** Host-owned Gateway & IM Channel control plane (`duya gateway`, `duya channel`, Desktop IPC). */
+  readonly gatewayControlApi?: HostGatewayControlApiV1;
   readonly token: string;
   readonly host?: string;
   readonly port?: number;
@@ -985,6 +993,17 @@ export class HostSessionHttpServer {
         return;
       }
       await this.#listSkills(url, res);
+      return;
+    }
+    if (
+      url.pathname === '/v1/gateway' ||
+      url.pathname.startsWith('/v1/gateway/') ||
+      url.pathname === '/v1/channels' ||
+      url.pathname.startsWith('/v1/channels/') ||
+      url.pathname === '/v1/platforms' ||
+      url.pathname.startsWith('/v1/platforms/')
+    ) {
+      await this.#routeGatewayControl(req, url, res);
       return;
     }
     if (url.pathname === '/v1/research/actions') {
@@ -2970,6 +2989,68 @@ export class HostSessionHttpServer {
       await this.#createSession(req, res);
       return;
     }
+    if (url.pathname === '/v1/sessions/mark-all-read' && req.method === 'POST') {
+      try {
+        const result = this.#options.api.markAllRead
+          ? await this.#options.api.markAllRead()
+          : { cleared: 0 };
+        this.#sendJson(res, 200, result);
+      } catch (error) {
+        this.#sendApiError(res, error);
+      }
+      return;
+    }
+    if (url.pathname === '/v1/sessions/archive-all' && req.method === 'POST') {
+      try {
+        const result = this.#options.api.archiveAll
+          ? await this.#options.api.archiveAll()
+          : { archived: 0, skipped: 0 };
+        this.#sendJson(res, 200, result);
+      } catch (error) {
+        this.#sendApiError(res, error);
+      }
+      return;
+    }
+    if (url.pathname === '/v1/sessions/delete-all' && req.method === 'POST') {
+      const body = await this.#readJson(req, res);
+      if (body === null) return;
+      try {
+        const includeArchived = typeof body.includeArchived === 'boolean' ? body.includeArchived : true;
+        const result = this.#options.api.deleteAll
+          ? await this.#options.api.deleteAll({ includeArchived })
+          : { deleted: 0 };
+        this.#sendJson(res, 200, result);
+      } catch (error) {
+        this.#sendApiError(res, error);
+      }
+      return;
+    }
+    if (url.pathname === '/v1/sessions/reset-local-data' && req.method === 'POST') {
+      try {
+        const result = this.#options.api.resetLocalData
+          ? await this.#options.api.resetLocalData()
+          : { sessionsDeleted: 0, timelinesCleared: 0 };
+        this.#sendJson(res, 200, result);
+      } catch (error) {
+        this.#sendApiError(res, error);
+      }
+      return;
+    }
+
+    const sessionReadMatch = /^\/v1\/sessions\/([^/]+)\/read$/.exec(url.pathname);
+    if (req.method === 'POST' && sessionReadMatch) {
+      const sessionId = this.#decodePathPart(sessionReadMatch[1]!, res);
+      if (sessionId === null) return;
+      try {
+        const marked = this.#options.api.markRead
+          ? await this.#options.api.markRead(sessionId as SessionId)
+          : false;
+        this.#sendJson(res, 200, { marked });
+      } catch (error) {
+        this.#sendApiError(res, error);
+      }
+      return;
+    }
 
     const sessionChangeStatsMatch = /^\/v1\/sessions\/([^/]+)\/change-stats$/.exec(url.pathname);
     if (req.method === 'GET' && sessionChangeStatsMatch) {
@@ -3115,7 +3196,8 @@ export class HostSessionHttpServer {
     const includeArchivedRaw = url.searchParams.get('includeArchived');
     const includeAllSessionsRaw = url.searchParams.get('includeAllSessions');
     const includeDeletedRaw = url.searchParams.get('includeDeleted');
-    if ([includeArchivedRaw, includeAllSessionsRaw, includeDeletedRaw].some(
+    const unreadOnlyRaw = url.searchParams.get('unreadOnly');
+    if ([includeArchivedRaw, includeAllSessionsRaw, includeDeletedRaw, unreadOnlyRaw].some(
       (value) => value !== null && value !== 'true' && value !== 'false',
     )) {
       this.#sendJson(res, 400, { error: { code: 'invalid_session_filter' } });
@@ -3123,6 +3205,9 @@ export class HostSessionHttpServer {
     }
     const workspaceId = url.searchParams.get('workspaceId');
     const parentSessionId = url.searchParams.get('parentSessionId');
+    const runStatusList = url.searchParams.getAll('runStatus').filter(isSessionRunStatus);
+    const sourceList = url.searchParams.getAll('source').filter(isSessionSource);
+    const envList = url.searchParams.getAll('environment').filter(isSessionEnvironment);
     try {
       const query: HostSessionListQuery = {
         ...(limit === undefined ? {} : { limit }),
@@ -3133,6 +3218,10 @@ export class HostSessionHttpServer {
         ...(includeArchivedRaw === null ? {} : { includeArchived: includeArchivedRaw === 'true' }),
         ...(includeAllSessionsRaw === null ? {} : { includeAllSessions: includeAllSessionsRaw === 'true' }),
         ...(includeDeletedRaw === null ? {} : { includeDeleted: includeDeletedRaw === 'true' }),
+        ...(unreadOnlyRaw === null ? {} : { unreadOnly: unreadOnlyRaw === 'true' }),
+        ...(runStatusList.length > 0 ? { runStatus: runStatusList } : {}),
+        ...(sourceList.length > 0 ? { source: sourceList } : {}),
+        ...(envList.length > 0 ? { environment: envList } : {}),
       };
       const page = localProjection && localSessionApi
         ? await localSessionApi.listLocalSessions(query)
@@ -4956,6 +5045,275 @@ export class HostSessionHttpServer {
     this.#sendJson(res, 404, { error: { code: 'not_found' } });
   }
 
+  async #routeGatewayControl(req: IncomingMessage, url: URL, res: ServerResponse): Promise<void> {
+    const api = this.#options.gatewayControlApi;
+    if (!api) {
+      this.#sendJson(res, 404, { error: { code: 'gateway_control_unavailable' } });
+      return;
+    }
+
+    if (url.pathname === '/v1/gateway') {
+      if (req.method !== 'GET') {
+        this.#sendJson(res, 405, { error: { code: 'method_not_allowed' } });
+        return;
+      }
+      try {
+        this.#sendJson(res, 200, await api.getGatewayStatus());
+      } catch (error) {
+        this.#sendApiError(res, error);
+      }
+      return;
+    }
+
+    if (url.pathname === '/v1/gateway/start' || url.pathname === '/v1/gateway/restart') {
+      if (req.method !== 'POST') {
+        this.#sendJson(res, 405, { error: { code: 'method_not_allowed' } });
+        return;
+      }
+      const body = await this.#readJson(req, res);
+      if (body === null) return;
+      const startOptions: GatewayStartOptions = {
+        ...(typeof body.wait === 'boolean' ? { wait: body.wait } : {}),
+        ...(typeof body.timeoutMs === 'number' && Number.isFinite(body.timeoutMs)
+          ? { timeoutMs: body.timeoutMs }
+          : {}),
+      };
+      try {
+        const result = url.pathname.endsWith('/restart')
+          ? await api.restartGateway(startOptions)
+          : await api.startGateway(startOptions);
+        this.#sendJson(res, 200, result);
+      } catch (error) {
+        this.#sendApiError(res, error);
+      }
+      return;
+    }
+
+    if (url.pathname === '/v1/gateway/stop') {
+      if (req.method !== 'POST') {
+        this.#sendJson(res, 405, { error: { code: 'method_not_allowed' } });
+        return;
+      }
+      try {
+        this.#sendJson(res, 200, await api.stopGateway());
+      } catch (error) {
+        this.#sendApiError(res, error);
+      }
+      return;
+    }
+
+    if (url.pathname === '/v1/gateway/feishu/qr/begin') {
+      if (req.method !== 'POST') {
+        this.#sendJson(res, 405, { error: { code: 'method_not_allowed' } });
+        return;
+      }
+      const body = await this.#readJson(req, res);
+      if (body === null) return;
+      const domain = typeof body.domain === 'string' && body.domain.length > 0 ? body.domain : undefined;
+      try {
+        this.#sendJson(res, 200, await api.beginFeishuQr(domain));
+      } catch (error) {
+        this.#sendApiError(res, error);
+      }
+      return;
+    }
+
+    if (url.pathname === '/v1/gateway/feishu/qr/poll') {
+      if (req.method !== 'POST') {
+        this.#sendJson(res, 405, { error: { code: 'method_not_allowed' } });
+        return;
+      }
+      const body = await this.#readJson(req, res);
+      if (body === null) return;
+      const begin = body.begin;
+      if (
+        !isRecord(begin) ||
+        typeof begin.device_code !== 'string' ||
+        typeof begin.interval !== 'number' ||
+        typeof begin.expire_in !== 'number'
+      ) {
+        this.#sendJson(res, 400, { error: { code: 'invalid_feishu_qr_poll' } });
+        return;
+      }
+      const domain = typeof body.domain === 'string' && body.domain.length > 0 ? body.domain : undefined;
+      try {
+        this.#sendJson(
+          res,
+          200,
+          await api.pollFeishuQr(begin as unknown as GatewayFeishuQrPollInput, domain),
+        );
+      } catch (error) {
+        this.#sendApiError(res, error);
+      }
+      return;
+    }
+
+    if (url.pathname === '/v1/channels') {
+      if (req.method !== 'GET') {
+        this.#sendJson(res, 405, { error: { code: 'method_not_allowed' } });
+        return;
+      }
+      const platform = url.searchParams.get('platform') ?? undefined;
+      try {
+        this.#sendJson(res, 200, { channels: await api.listChannels(platform) });
+      } catch (error) {
+        this.#sendApiError(res, error);
+      }
+      return;
+    }
+
+    if (url.pathname === '/v1/channels/send') {
+      if (req.method !== 'POST') {
+        this.#sendJson(res, 405, { error: { code: 'method_not_allowed' } });
+        return;
+      }
+      const body = await this.#readJson(req, res);
+      if (body === null) return;
+      const text = typeof body.text === 'string' ? body.text : undefined;
+      const filePath = typeof body.filePath === 'string'
+        ? body.filePath
+        : typeof body.file === 'string'
+          ? body.file
+          : undefined;
+      const platform = typeof body.platform === 'string' ? body.platform : undefined;
+      const chatId = typeof body.chatId === 'string'
+        ? body.chatId
+        : typeof body.platformChatId === 'string'
+          ? body.platformChatId
+          : undefined;
+      const channelId = typeof body.channelId === 'string'
+        ? body.channelId
+        : typeof body.id === 'string'
+          ? body.id
+          : undefined;
+      if (!text && !filePath) {
+        this.#sendJson(res, 400, { error: { code: 'missing_arg', message: 'text (or filePath) required' } });
+        return;
+      }
+      if (!(platform && chatId) && !channelId) {
+        this.#sendJson(res, 400, { error: { code: 'missing_arg', message: 'channelId (or platform + chatId) required' } });
+        return;
+      }
+      const sendInput: GatewayChannelSendInput = {
+        ...(text !== undefined ? { text } : {}),
+        ...(filePath !== undefined ? { filePath } : {}),
+        ...(platform !== undefined ? { platform } : {}),
+        ...(chatId !== undefined ? { chatId } : {}),
+        ...(channelId !== undefined ? { channelId } : {}),
+      };
+      try {
+        const result = await api.sendChannelMessage(sendInput);
+        if (!result.ok) {
+          this.#sendJson(res, 502, {
+            error: { code: 'channel_send_failed', message: result.error ?? 'Channel send failed' },
+            ...result,
+          });
+          return;
+        }
+        this.#sendJson(res, 200, result);
+      } catch (error) {
+        const code = (error as { code?: unknown })?.code;
+        if (code === 'path_not_found') {
+          this.#sendJson(res, 404, { error: { code: 'path_not_found', message: (error as Error).message } });
+          return;
+        }
+        const message = error instanceof Error ? error.message : String(error);
+        if (message.startsWith('Cannot resolve channel id')) {
+          this.#sendJson(res, 400, { error: { code: 'invalid_channel_id', message } });
+          return;
+        }
+        this.#sendJson(res, 502, {
+          error: { code: 'channel_send_failed', message },
+          ok: false,
+        });
+      }
+      return;
+    }
+
+    if (url.pathname.startsWith('/v1/channels/')) {
+      if (req.method !== 'GET') {
+        this.#sendJson(res, 405, { error: { code: 'method_not_allowed' } });
+        return;
+      }
+      const rawId = url.pathname.slice('/v1/channels/'.length);
+      if (!rawId || rawId.includes('/')) {
+        this.#sendJson(res, 404, { error: { code: 'not_found' } });
+        return;
+      }
+      let channelId: string;
+      try {
+        channelId = decodeURIComponent(rawId);
+      } catch {
+        this.#sendJson(res, 400, { error: { code: 'invalid_channel_id' } });
+        return;
+      }
+      try {
+        const info = await api.getChannel(channelId);
+        if (!info) {
+          this.#sendJson(res, 404, { error: { code: 'channel_not_found', message: channelId } });
+          return;
+        }
+        this.#sendJson(res, 200, info);
+      } catch (error) {
+        this.#sendApiError(res, error);
+      }
+      return;
+    }
+
+    if (url.pathname === '/v1/platforms') {
+      if (req.method !== 'GET') {
+        this.#sendJson(res, 405, { error: { code: 'method_not_allowed' } });
+        return;
+      }
+      try {
+        this.#sendJson(res, 200, { platforms: await api.listPlatforms() });
+      } catch (error) {
+        this.#sendApiError(res, error);
+      }
+      return;
+    }
+
+    if (url.pathname === '/v1/platforms/status') {
+      if (req.method !== 'GET') {
+        this.#sendJson(res, 405, { error: { code: 'method_not_allowed' } });
+        return;
+      }
+      try {
+        this.#sendJson(res, 200, { statuses: await api.listPlatformStatuses() });
+      } catch (error) {
+        this.#sendApiError(res, error);
+      }
+      return;
+    }
+
+    if (url.pathname.startsWith('/v1/platforms/') && url.pathname.endsWith('/status')) {
+      if (req.method !== 'GET') {
+        this.#sendJson(res, 405, { error: { code: 'method_not_allowed' } });
+        return;
+      }
+      const middle = url.pathname.slice('/v1/platforms/'.length, -'/status'.length);
+      if (!middle || middle.includes('/')) {
+        this.#sendJson(res, 404, { error: { code: 'not_found' } });
+        return;
+      }
+      let platform: string;
+      try {
+        platform = decodeURIComponent(middle);
+      } catch {
+        this.#sendJson(res, 400, { error: { code: 'invalid_platform' } });
+        return;
+      }
+      try {
+        this.#sendJson(res, 200, await api.getPlatformStatus(platform));
+      } catch (error) {
+        this.#sendApiError(res, error);
+      }
+      return;
+    }
+
+    this.#sendJson(res, 404, { error: { code: 'not_found' } });
+  }
+
   async #routeLocalSidebarSections(req: IncomingMessage, url: URL, res: ServerResponse): Promise<void> {
     const api = this.#options.localSidebarSectionsApi;
     if (!api) {
@@ -5678,6 +6036,10 @@ export class HostSessionHttpServer {
     if (body.parentSessionId !== undefined && body.parentSessionId !== null && typeof body.parentSessionId !== 'string') return null;
     if (body.spawn !== undefined && !isSpawnInput(body.spawn)) return null;
     if (body.createdAt !== undefined && (!Number.isSafeInteger(body.createdAt) || (body.createdAt as number) < 0)) return null;
+    if (body.runStatus !== undefined && !isSessionRunStatus(body.runStatus)) return null;
+    if (body.source !== undefined && !isSessionSource(body.source)) return null;
+    if (body.environment !== undefined && !isSessionEnvironment(body.environment)) return null;
+    if (body.unreadAt !== undefined && body.unreadAt !== null && (!Number.isSafeInteger(body.unreadAt) || (body.unreadAt as number) < 0)) return null;
     if (body.draft !== undefined && body.draft !== null && typeof body.draft !== 'string') return null;
     if (body.extensions !== undefined && !isRecord(body.extensions)) return null;
     return {
@@ -5705,6 +6067,10 @@ export class HostSessionHttpServer {
       ...(typeof body.agentName === 'string' ? { agentName: body.agentName } : {}),
       ...(body.draft === null || typeof body.draft === 'string' ? { draft: body.draft as string | null } : {}),
       ...(isRecord(body.extensions) ? { extensions: body.extensions as JsonObject } : {}),
+      ...(isSessionRunStatus(body.runStatus) ? { runStatus: body.runStatus } : {}),
+      ...(isSessionSource(body.source) ? { source: body.source } : {}),
+      ...(isSessionEnvironment(body.environment) ? { environment: body.environment } : {}),
+      ...(body.unreadAt === null || typeof body.unreadAt === 'number' ? { unreadAt: body.unreadAt as number | null } : {}),
       ...(typeof body.createdAt === 'number' ? { createdAt: body.createdAt } : {}),
     };
   }
@@ -5727,6 +6093,10 @@ export class HostSessionHttpServer {
       agentName?: string;
       draft?: string | null;
       extensions?: JsonObject;
+      runStatus?: HostSessionPatch['runStatus'];
+      source?: HostSessionPatch['source'];
+      environment?: HostSessionPatch['environment'];
+      unreadAt?: number | null;
     };
     for (const key of ['title', 'projectName', 'status', 'model', 'mode', 'agentType', 'agentName'] as const) {
       if (value[key] !== undefined && typeof value[key] !== 'string') return null;
@@ -5746,6 +6116,14 @@ export class HostSessionHttpServer {
     }
     if (value.draft !== undefined && value.draft !== null && typeof value.draft !== 'string') return null;
     if (value.draft === null || typeof value.draft === 'string') parsed.draft = value.draft as string | null;
+    if (value.runStatus !== undefined && !isSessionRunStatus(value.runStatus)) return null;
+    if (isSessionRunStatus(value.runStatus)) parsed.runStatus = value.runStatus;
+    if (value.source !== undefined && !isSessionSource(value.source)) return null;
+    if (isSessionSource(value.source)) parsed.source = value.source;
+    if (value.environment !== undefined && !isSessionEnvironment(value.environment)) return null;
+    if (isSessionEnvironment(value.environment)) parsed.environment = value.environment;
+    if (value.unreadAt !== undefined && value.unreadAt !== null && (!Number.isSafeInteger(value.unreadAt) || (value.unreadAt as number) < 0)) return null;
+    if (value.unreadAt === null || typeof value.unreadAt === 'number') parsed.unreadAt = value.unreadAt as number | null;
     if (value.workspace !== undefined) {
       if (!isRecord(value.workspace)) return null;
       if (value.workspace.state === 'legacy_unbound') {
@@ -5894,6 +6272,46 @@ export class HostSessionHttpServer {
 
 function isSessionPermissionProfile(value: unknown): value is NonNullable<HostSessionCreateInput['permissionMode']> {
   return typeof value === 'string' && SESSION_PERMISSION_PROFILES.has(value);
+}
+
+function isSessionRunStatus(value: unknown): value is NonNullable<HostSessionCreateInput['runStatus']> {
+  switch (value) {
+    case 'draft':
+    case 'running':
+    case 'awaiting':
+    case 'error':
+    case 'done':
+      return true;
+    default:
+      return false;
+  }
+}
+
+function isSessionSource(value: unknown): value is NonNullable<HostSessionCreateInput['source']> {
+  switch (value) {
+    case 'desktop':
+    case 'cli':
+    case 'web':
+    case 'automations':
+    case 'gateway':
+    case 'wakeup':
+    case 'subagent':
+    case 'api':
+      return true;
+    default:
+      return false;
+  }
+}
+
+function isSessionEnvironment(value: unknown): value is NonNullable<HostSessionCreateInput['environment']> {
+  switch (value) {
+    case 'local':
+    case 'worktree':
+    case 'cloud':
+      return true;
+    default:
+      return false;
+  }
 }
 
 function parseCreateAgentRunInput(value: unknown): CreateAgentRunInput | null {

@@ -27,31 +27,27 @@ import {
   WifiHighIcon,
   LightningIcon,
   ClockCounterClockwiseIcon,
-  RepeatIcon,
   ChromeIcon,
   ShieldCheckIcon,
   ChartBarIcon as BarChartIcon,
   CpuIcon as CubeIcon,
-  SquaresFourIcon,
+  BlocksIcon,
   RobotIcon,
   QuestionIcon,
-  PlugIcon,
   EyeIcon,
   EyeSlashIcon,
-  FileIcon,
   FolderOpenIcon,
   BrainIcon,
   WebhookIcon,
   MicrophoneIcon,
   CaretRightIcon,
-  CaretDownIcon,
   ChatCirclePlusIcon,
-  NotePencilIcon,
   CircleNotchIcon,
   TrashIcon,
   SearchIcon,
+  DatabaseIcon,
 } from "@/components/icons";
-import { useConversationStore, type Thread, type ProjectGroup, type ViewType, type SettingsTab } from "@/stores/conversation-store";
+import { useConversationStore, type Thread, type ProjectGroup, type SettingsTab } from "@/stores/conversation-store";
 import { useSearchPaletteStore } from "@/stores/search-palette-store";
 import { ProjectGroupItem } from "./sidebar/ProjectGroupItem";
 import { SortableProjectGroupItem } from "./sidebar/SortableProjectGroupItem";
@@ -66,17 +62,18 @@ import {
   getThreadDateBucket,
   sortThreadsBy,
   SYSTEM_SECTIONS,
+  SESSION_KIND_PREFIXES,
   type ThreadDateBucket,
 } from "./sidebar/section-system";
 import { useSidebarSectionsStore } from "@/stores/sidebar-sections-store";
+import { useSidebarViewStore } from "@/stores/sidebar-view-store";
+import { useSessionSeenStore } from "@/stores/session-seen-store";
 import { useProjectsStore } from "@/stores/projects-store";
 import { useShallow } from "zustand/react/shallow";
 import { AppSidebarProps, areSidebarPropsEqual } from "./sidebar/sidebar-props";
 import { restrictVerticalDragWithinContainer } from "@/lib/sidebarDrag";
-import { useBotActivityStore } from "@/stores/bot-activity-store";
 import { useTranslation } from "@/hooks/useTranslation";
 import { Button } from "@/components/ui/Button";
-import { InputDialog } from "@/components/ui/InputDialog";
 import { DropdownMenu, type MenuAction } from "@/components/ui/DropdownMenu";
 import { useSettings } from "@/hooks/useSettings";
 import { useOptionalPanel } from "@/hooks/usePanel";
@@ -84,37 +81,20 @@ import { useMiniAppPlacements } from "@/components/plugin-apps/useMiniAppPlaceme
 import { getPluginUiSurfaceIcon } from "@/components/plugin-apps/plugin-ui-surface-icons";
 import { capturePluginAppBinding, openPluginApp } from "@/components/plugin-apps/open-plugin-app";
 import { CreateProjectDialog } from "@/components/ui/CreateProjectDialog";
-import { useBotContacts } from "./sidebar/use-bot-contacts";
-import { BotContactListItem } from "./sidebar/BotContactListItem";
-import { RoomContactListItem } from "./sidebar/RoomContactListItem";
-import { RailBotAvatar } from "./sidebar/RailBotAvatar";
-import {
-  resolveBotOpenThreadId,
-  deriveBotPlaceholderThreadId,
-  deriveRoomThreadId,
-  matchesBotThread,
-  type BotContact,
-  type BotSectionDef,
-  type BotSectionPartition,
-} from "./sidebar/bot-contacts";
-import { EditBotDialog } from "./EditBotDialog";
-import { createConfigAgent, deleteConfigAgent } from "@/lib/agent-profile-ipc";
+import { deriveBotPlaceholderThreadId } from "./sidebar/bot-contacts";
+import { createConfigAgent, listBots } from "@/lib/agent-profile-ipc";
+import { resolveBotAgentId } from "@/components/chat/bot/chat-mode";
 import type { UiServices } from "@/services/ui-services";
 
 type ThemeMode = "light" | "dark";
 
-/** Sidebar top-level partition (工作 / Bots). */
-type SidebarTab = "work" | "bots";
+const PERSONAL_BOT_ID = "personal-bot";
+const isPersonalBotId = (id: string) => /^personal-bot(?:-[0-9a-f]{6})?$/.test(id);
 
-// Type-safe label keys
-type NavLabelKey = 'nav.automation' | 'nav.workflow' | 'nav.apps' | 'nav.extensions' | 'nav.projects';
-
-const mainNavItems: { view: ViewType; labelKey: NavLabelKey; icon: React.ComponentType<{ size?: number; className?: string }> }[] = [
-  { view: 'apps', labelKey: 'nav.apps', icon: SquaresFourIcon },
-  { view: 'automation', labelKey: 'nav.automation', icon: ClockCounterClockwiseIcon },
-  { view: 'workflow', labelKey: 'nav.workflow', icon: RepeatIcon },
-  { view: 'projects', labelKey: 'nav.projects', icon: FolderIcon },
-];
+const mainNavItems = [
+  { view: 'apps', labelKey: 'nav.apps', icon: BlocksIcon, capability: 'extensions' },
+  { view: 'automation', labelKey: 'nav.automation', icon: ClockCounterClockwiseIcon, capability: 'automation' },
+] as const;
 
 const settingsNavGroups: {
   id: string;
@@ -147,6 +127,7 @@ const settingsNavGroups: {
     labelKey: 'settings.group.system',
     items: [
       { id: 'usage', labelKey: 'settings.usage', icon: BarChartIcon },
+      { id: 'data', labelKey: 'settings.data', icon: DatabaseIcon },
       { id: 'performance', labelKey: 'settings.performance', icon: LightningIcon },
       { id: 'support', labelKey: 'settings.support', icon: QuestionIcon },
     ],
@@ -168,7 +149,7 @@ const settingsNavGroups: {
  * The shell (`app-shell.tsx`) subscribes to the whole conversation store, so
  * it re-renders on every store write — and the new-chat composer persists
  * its draft to that store on every keystroke. Without this boundary the
- * whole sidebar (project groups, bot rows, session rows) re-renders on
+ * whole sidebar (project groups and session rows) re-renders on
  * every character the user types.
  *
  * The props the shell rebuilds on every render (`style`, `capabilities`)
@@ -178,129 +159,16 @@ const AppSidebarInner = memo(
   forwardRef<HTMLDivElement, AppSidebarProps>(function AppSidebarInner({ isSettingsPage = false, collapsed = false, onExpand, style, capabilities }, ref) {
     const { t, locale } = useTranslation();
     const { settings, loading, error, save } = useSettings();
+    const sidebarView = useSidebarViewStore();
+    const unreadAt = useSessionSeenStore((s) => s.unreadAt);
+    const markAllSeen = useSessionSeenStore((s) => s.markAllSeen);
+    const syncUnreadFromThreads = useSessionSeenStore((s) => s.syncFromThreads);
     const [isLoading, setIsLoading] = useState(true);
     // Plan 471 v7: replaced the old `isNameProjectDialogOpen` + name-only
     // dialog with `CreateProjectDialog` (project name + optional folder).
     const [isCreateProjectDialogOpen, setIsCreateProjectDialogOpen] = useState(false);
-    const [editBotContact, setEditBotContact] = useState<BotContact | null>(null);
-    // Sidebar top tab switcher (work / bots) — defaults to bots.
-    const [sidebarTab, setSidebarTab] = useState<SidebarTab>(capabilities?.bots === false ? "work" : "bots");
     const isUnavailable = (capability: keyof UiServices["capabilities"]) => capabilities?.[capability] === false;
     const unavailableTitle = (title: string) => `${title} · 仅桌面端可用`;
-    const capabilityForView: Record<Extract<ViewType, 'apps' | 'automation' | 'workflow' | 'projects'>, keyof UiServices['capabilities']> = {
-      apps: 'extensions', automation: 'automation', workflow: 'workflows', projects: 'localFileAccess',
-    };
-    const {
-      pinned: pinnedBots,
-      sections: botSectionGroups,
-      unassigned: unassignedBots,
-      hidden: hiddenBots,
-      allContacts: botContacts,
-      roomContacts,
-      reload: reloadBots,
-      togglePin,
-      movePinned,
-      hide,
-      unhide,
-      botSections,
-      createSection,
-      renameSection,
-      moveBotToSection,
-      reorderSectionBots,
-    } = useBotContacts();
-    // Blue notification bubble on the Bots tab: aggregate of bots whose
-    // session activity is newer than the user's last open (finished-but-
-    // unseen), plus errored runs. Reuses the row-level badge signal.
-    const lastSeenAt = useBotActivityStore((s) => s.lastSeenAt);
-    const erroredAt = useBotActivityStore((s) => s.erroredAt);
-    const unseenFinishedCount = useMemo(
-      () =>
-        botContacts.filter((contact) => {
-          if (erroredAt[contact.agentId]) return true;
-          const seen = lastSeenAt[contact.agentId] ?? 0;
-          return contact.status === "idle" && contact.lastActivity > seen;
-        }).length,
-      [botContacts, lastSeenAt, erroredAt],
-    );
-    // Sidebar bot groups: renderer-only collapse state (mirrors
-    // `collapsedSystemSections`; not persisted).
-    const [collapsedBotGroups, setCollapsedBotGroups] = useState<Set<string>>(
-      () => new Set(),
-    );
-    const toggleBotGroupCollapsed = useCallback((sectionId: string) => {
-      setCollapsedBotGroups((prev) => {
-        const next = new Set(prev);
-        if (next.has(sectionId)) next.delete(sectionId);
-        else next.add(sectionId);
-        return next;
-      });
-    }, []);
-    // Drag-to-reorder within a pinned/section rail.
-    const [draggedBotId, setDraggedBotId] = useState<string | null>(null);
-    const makeBotDragHandlers = useCallback(
-      (
-        listIds: readonly string[],
-        onReorder: (movedId: string, targetId: string, position: "before" | "after") => void,
-      ) => {
-        const onDragStart =
-          (agentId: string) => (e: React.DragEvent) => {
-            setDraggedBotId(agentId);
-            e.dataTransfer.effectAllowed = "move";
-            e.dataTransfer.setData("text/plain", agentId);
-          };
-        const onDragOver =
-          (agentId: string) => (e: React.DragEvent) => {
-            if (draggedBotId && draggedBotId !== agentId && listIds.includes(draggedBotId)) {
-              e.preventDefault();
-              e.dataTransfer.dropEffect = "move";
-            }
-          };
-        const onDrop =
-          (targetId: string) => (e: React.DragEvent) => {
-            e.preventDefault();
-            if (!draggedBotId || draggedBotId === targetId) return;
-            const fromIndex = listIds.indexOf(draggedBotId);
-            const toIndex = listIds.indexOf(targetId);
-            if (fromIndex < 0 || toIndex < 0) return;
-            onReorder(draggedBotId, targetId, fromIndex < toIndex ? "after" : "before");
-            setDraggedBotId(null);
-          };
-        return { onDragStart, onDragOver, onDrop, onDragEnd: () => setDraggedBotId(null) };
-      },
-      [draggedBotId],
-    );
-    // Section dialog state: create (optionally move a bot in) or rename.
-    const [botGroupDialog, setBotGroupDialog] = useState<
-      | { mode: "new"; agentId?: string }
-      | { mode: "rename"; sectionId: string; name: string }
-      | null
-    >(null);
-    // Unified create entry (grok-style): the single top "+" opens a chooser
-    // for a new bot vs. a new group chat on the Bots tab, and becomes a direct
-    // "new chat" trigger on the Work tab so the same button handles both
-    // views and there is only one place to create things from the sidebar top.
-    const [isCreateMenuOpen, setIsCreateMenuOpen] = useState(false);
-    const createMenuRef = useRef<HTMLDivElement>(null);
-    useEffect(() => {
-      if (!isCreateMenuOpen) return;
-      const handleClickOutside = (e: MouseEvent) => {
-        if (createMenuRef.current && !createMenuRef.current.contains(e.target as Node)) {
-          setIsCreateMenuOpen(false);
-        }
-      };
-      document.addEventListener("mousedown", handleClickOutside);
-      return () => document.removeEventListener("mousedown", handleClickOutside);
-    }, [isCreateMenuOpen]);
-    // Room settings panel dispatches `duya:rooms-changed` after create /
-    // update / delete; reload the contact list (rooms load through the same
-    // roster, so a new/renamed/deleted room appears in the sidebar).
-    useEffect(() => {
-      const handler = () => void reloadBots();
-      window.addEventListener("duya:rooms-changed", handler);
-      return () => window.removeEventListener("duya:rooms-changed", handler);
-    }, [reloadBots]);
-    // Plan 478: shared-room edit opens the settings panel (rooms live in the
-    // Bots section as their own "群聊" group).
     // P2 (Claude parity): a user section's "+" opens the create-project
     // dialog with the section as the filing target.
     const [createProjectTargetSection, setCreateProjectTargetSection] = useState<string | null>(null);
@@ -614,171 +482,82 @@ const AppSidebarInner = memo(
       void save({ theme: resolvedTheme === "dark" ? "light" : "dark" });
     };
 
-    const handleOpenExistingFolder = async () => {
-      // Plan 471 v7: the "open existing folder" entry point now also
-      // goes through the unified create-project dialog, so the user can
-      // pre-name the project before/after picking the folder. Direct
-      // folder-only flow is gone (was redundant once the dialog
-      // accepts a folder).
-      setIsCreateProjectDialogOpen(true);
-    };
-
     const handleNewBlankProject = () => {
       // Plan 471 v7: the "项目" + button opens the unified create-project
       // dialog. Name + optional folder, both editable inside one window.
       setIsCreateProjectDialogOpen(true);
     };
 
-    const handleNewNoProjectThread = useCallback(async () => {
-      const thread = await createThread({ noProject: true });
+    const handleOpenExistingWorkspaceFolder = useCallback(async () => {
+      if (!window.electronAPI?.dialog?.openFolder) {
+        setIsCreateProjectDialogOpen(true);
+        return;
+      }
+      const selected = await window.electronAPI.dialog.openFolder({
+        title: t("sidebar.workspace.openFolder"),
+      });
+      if (!selected) return;
+      const folderPath = typeof selected === "string" ? selected : (selected as { path?: string }).path;
+      if (!folderPath) return;
+      const folderName = folderPath.split(/[\\/]/).filter(Boolean).pop() || "Untitled";
+      try {
+        const register = window.electronAPI?.projects?.register;
+        if (register) {
+          await register({
+            name: folderName,
+            paths: [{ path: folderPath }],
+          });
+          useProjectsStore.getState().invalidate();
+          void useProjectsStore.getState().loadProjects();
+        }
+      } catch {
+        // Best-effort project registration; still open a chat in the folder.
+      }
+      const thread = await createThread({ workingDirectory: folderPath, projectName: folderName });
       if (thread) {
-        setCurrentView('chat');
+        setCurrentView("chat");
         setActiveThread(thread.id);
       }
-    }, [createThread, setCurrentView, setActiveThread]);
+    }, [createThread, setActiveThread, setCurrentView, t]);
 
-    // Plan 483 P1.2: opening a bot contact activates the bot's bound
-    // persistent session (falling back to the `bot:<agentId>` placeholder
-    // while no binding exists yet). The chat surface resolves its mode by
-    // the thread id prefix.
-    const handleOpenBot = useCallback(
-      (contact: BotContact) => {
-        const threadId = resolveBotOpenThreadId(contact, threads);
-        if (!threadId) return;
-        setActiveThread(threadId);
-        setCurrentView("chat");
-      },
-      [threads, setActiveThread, setCurrentView],
+    const workspaceProjectOptions = useMemo(
+      () =>
+        registeredProjects
+          .map((entity) => {
+            const dir = entity.canonical_root || entity.paths?.[0]?.path || "";
+            return {
+              id: entity.project_id,
+              name: entity.name || dir.split(/[\\/]/).filter(Boolean).pop() || "Untitled",
+              path: dir,
+            };
+          })
+          .filter((entry) => entry.path.length > 0),
+      [registeredProjects],
     );
 
-    // Plan 491 P2.5: open a bot by agent id without needing the current
-    // BotContact snapshot. Used by the post-create fast-path so we do
-    // not have to wait for `botContacts` to be re-fetched into the
-    // parent's render closure before navigating. Reads `threads` and
-    // the contacts store via `getState()` to bypass stale closures.
-    const handleOpenBotById = useCallback(
-      (agentId: string) => {
-        const liveThreads = useConversationStore.getState().threads;
-        const bound = liveThreads.find((t) => matchesBotThread(agentId, t.id));
-        const threadId = bound?.id ?? deriveBotPlaceholderThreadId(agentId);
-        setActiveThread(threadId);
-        setCurrentView("chat");
-      },
-      [setActiveThread, setCurrentView],
-    );
-
-    // Grok parity quick-create: the sidebar "+" mints a bot directly (no
-    // dialog), opens its chat shell, and kickstarts a hidden first-turn so
-    // the bot greets the user. The id is minted by the MAIN process — the
-    // actual id comes back from createConfigAgent, so navigation never
-    // guesses it.
-    const handleQuickCreateBot = useCallback(async () => {
+    const personalBotOpening = useRef(false);
+    const activeBotId = activeThreadId ? resolveBotAgentId(activeThreadId) : null;
+    const personalBotActive = currentView === "chat" && activeBotId !== null && isPersonalBotId(activeBotId);
+    const handleOpenPersonalBot = useCallback(async () => {
+      if (personalBotOpening.current) return;
+      personalBotOpening.current = true;
       try {
-        const { id: agentId } = await createConfigAgent("", {
-          name: t("bot.create.defaultName"),
-          description: "",
+        const bots = await listBots();
+        // The allocator may append a suffix when the canonical id is reserved.
+        const existing = bots.find(({ id }) => id === PERSONAL_BOT_ID)
+          ?? bots.find(({ id }) => isPersonalBotId(id));
+        const { id } = existing ?? await createConfigAgent(PERSONAL_BOT_ID, {
+          name: t("sidebar.personalBot"),
           avatarColor: "blue",
         });
-        handleOpenBotById(agentId);
-        // Refresh the contact list (NOT a gate for navigation — the chat
-        // shell resolves the bot by id; the contact row arrives with the
-        // reload and lets the header show name/avatar).
-        void reloadBots();
-        // Hidden first-turn wake: the bot opens the conversation with a
-        // greeting. Best-effort — a slow/absent agent server must not
-        // block navigation.
-        void window.electronAPI?.botTurn
-          ?.kickstart({ agentId })
-          .catch(() => undefined);
-      } catch (err) {
-        console.error("[AppSidebar] Failed to quick-create bot:", err);
-      }
-    }, [handleOpenBotById, reloadBots, t]);
-
-    // Plan 478: open a shared room's transcript view (`room:<roomId>`).
-    const handleOpenRoom = useCallback(
-      (roomId: string) => {
-        setActiveThread(deriveRoomThreadId(roomId));
+        await setActiveThread(deriveBotPlaceholderThreadId(id));
         setCurrentView("chat");
-      },
-      [setActiveThread, setCurrentView],
-    );
-
-    // Quick-create room parity: the create menu mints an empty room directly
-    // (no dialog), opens its transcript view, and lets the room settings
-    // panel add members later. The id comes back from `groups.create`, so
-    // navigation never guesses it.
-    const handleQuickCreateRoom = useCallback(async () => {
-      try {
-        const created = await window.electronAPI?.groups?.create({
-          name: t("room.create.defaultName"),
-          memberIds: [],
-        });
-        const roomId = created?.id;
-        if (!roomId) return;
-        handleOpenRoom(roomId);
-        // Refresh the contact list (rooms load through the same roster).
-        void reloadBots();
-      } catch (err) {
-        console.error("[AppSidebar] Failed to quick-create room:", err);
+      } catch {
+        toast.error(t("sidebar.personalBotOpenFailed"));
+      } finally {
+        personalBotOpening.current = false;
       }
-    }, [handleOpenRoom, reloadBots, t]);
-
-    // Plan 483 P2: open the edit dialog for a bot. The dialog writes the
-    // runtime identity (profile.json); on save we reload the contacts.
-    const handleEditBot = useCallback((contact: BotContact) => {
-      setEditBotContact(contact);
-    }, []);
-
-    // Plan 483 P2: delete a bot from config (bound sessions and profile
-    // history are left intact so a same-id re-create reconnects them).
-    const handleDeleteBot = useCallback(
-      async (contact: BotContact) => {
-        if (!window.confirm(t("bot.actions.deleteConfirm", { name: contact.name }))) {
-          return;
-        }
-        try {
-          await deleteConfigAgent(contact.agentId);
-          await reloadBots();
-        } catch (err) {
-          console.error("[AppSidebar] Failed to delete bot:", err);
-        }
-      },
-      [reloadBots, t],
-    );
-
-    // Shared BotContactListItem row with the section ("Move to") surface
-    // wired. `dragHandlers` is optional — hidden/read-only rows pass none.
-    const renderBotRow = (
-      contact: BotContact,
-      opts: {
-        currentSectionId?: string | null;
-        dragHandlers?: ReturnType<typeof makeBotDragHandlers>;
-        restoreView?: boolean;
-      } = {},
-    ) => (
-      <BotContactListItem
-        key={contact.agentId}
-        contact={contact}
-        isActive={resolveBotOpenThreadId(contact, threads) === activeThreadId}
-        onOpen={handleOpenBot}
-        onTogglePin={(id, pinned) => togglePin(id, pinned)}
-        onEdit={handleEditBot}
-        onDelete={handleDeleteBot}
-        onHide={(c) => hide(c.agentId)}
-        onUnhide={(c) => unhide(c.agentId)}
-        sections={botSections}
-        currentSectionId={opts.currentSectionId ?? null}
-        onMoveToSection={(agentId, sectionId) => moveBotToSection(agentId, sectionId)}
-        onCreateSection={(agentId) => setBotGroupDialog({ mode: "new", agentId })}
-        restoreView={opts.restoreView}
-        draggable={Boolean(opts.dragHandlers)}
-        onDragStart={opts.dragHandlers?.onDragStart(contact.agentId)}
-        onDragOver={opts.dragHandlers?.onDragOver(contact.agentId)}
-        onDrop={opts.dragHandlers?.onDrop(contact.agentId)}
-        onDragEnd={opts.dragHandlers?.onDragEnd}
-      />
-    );
+    }, [setActiveThread, setCurrentView, t]);
 
     /**
      * Plan 471 v7 submit path, reworked for Plan 525 (2026-09-13):
@@ -856,6 +635,93 @@ const AppSidebarInner = memo(
       }
     };
 
+    useEffect(() => {
+      syncUnreadFromThreads(threads);
+    }, [threads, syncUnreadFromThreads]);
+
+    const hasActiveFilters = useMemo(() => {
+      return (
+        !Object.values(sidebarView.statusFilter).every(Boolean)
+        || !Object.values(sidebarView.prFilter).every(Boolean)
+        || !Object.values(sidebarView.environmentFilter).every(Boolean)
+        || !Object.values(sidebarView.sourceFilter).every(Boolean)
+        || !sidebarView.showArchived
+      );
+    }, [
+      sidebarView.statusFilter,
+      sidebarView.prFilter,
+      sidebarView.environmentFilter,
+      sidebarView.sourceFilter,
+      sidebarView.showArchived,
+    ]);
+
+    const resolveThreadStatus = useCallback((thread: Thread) => {
+      if (thread.id in unreadAt || typeof thread.unreadAt === 'number') return 'unread' as const;
+      if (thread.runStatus) return thread.runStatus;
+      if (!thread.lastTurnStartedAt && thread.updatedAt === thread.createdAt) return 'draft' as const;
+      return 'done' as const;
+    }, [unreadAt]);
+
+    const resolveThreadSource = useCallback((thread: Thread) => {
+      if (thread.source) return thread.source;
+      if (thread.id.startsWith('cron:')) return 'automations' as const;
+      if (thread.id.startsWith('gw-')) return 'gateway' as const;
+      if (thread.id.startsWith('wakeless-')) return 'wakeup' as const;
+      if (thread.parentId != null) return 'subagent' as const;
+      return 'desktop' as const;
+    }, []);
+
+    const resolveThreadEnv = useCallback((thread: Thread) => {
+      if (thread.environment) return thread.environment;
+      if (thread.workingDirectory && (thread.workingDirectory.includes('/worktrees/') || thread.workingDirectory.includes('\\worktrees\\'))) {
+        return 'worktree' as const;
+      }
+      return 'local' as const;
+    }, []);
+
+    const sidebarThreads = useMemo(() => {
+      const coordinatorIds = new Set(registeredProjects.map((project) => project.coordinator_session_id));
+      const allStatusOn = Object.values(sidebarView.statusFilter).every(Boolean);
+      const allSourceOn = Object.values(sidebarView.sourceFilter).every(Boolean);
+      const allEnvOn = Object.values(sidebarView.environmentFilter).every(Boolean);
+      const isVisible = (thread: Thread) => {
+        if (
+          thread.id.startsWith(SESSION_KIND_PREFIXES.bot)
+          || coordinatorIds.has(thread.id)
+          || thread.agentProfileId === 'project-coordinator'
+        ) {
+          return false;
+        }
+        if (!allStatusOn) {
+          const statusKey = resolveThreadStatus(thread);
+          if (!sidebarView.statusFilter[statusKey]) return false;
+        }
+        if (!allSourceOn) {
+          const srcKey = resolveThreadSource(thread);
+          if (srcKey !== 'api' && !sidebarView.sourceFilter[srcKey]) return false;
+        }
+        if (!allEnvOn) {
+          const envKey = resolveThreadEnv(thread);
+          if (envKey !== 'cloud' && !sidebarView.environmentFilter[envKey]) return false;
+        }
+        return true;
+      };
+      return {
+        active: bucketThreadsByKind(threads.filter(isVisible)),
+        archived: archivedThreads.filter(isVisible),
+      };
+    }, [
+      threads,
+      archivedThreads,
+      registeredProjects,
+      sidebarView.statusFilter,
+      sidebarView.sourceFilter,
+      sidebarView.environmentFilter,
+      resolveThreadStatus,
+      resolveThreadSource,
+      resolveThreadEnv,
+    ]);
+
     // Plan 471: derive the unified sidebar structure from `threads[]` and
     // the user-sections store. The structure is an ordered array of section
     // descriptors; each descriptor can host either project groups (`kind:
@@ -871,8 +737,7 @@ const AppSidebarInner = memo(
       // drift apart — and so `lastActivity` picks up the G4 recency column.
       const sortThreads = (items: Thread[]) => sortThreadsBy(items, projectSortBy);
 
-      // Bucket threads by kind. Sub-agents are dropped in `bucketThreadsByKind`.
-      const buckets = bucketThreadsByKind(threads);
+      const { active: buckets, archived: visibleArchivedThreads } = sidebarThreads;
       const cronThreads = sortThreads(buckets.cron);
       const gatewayThreads = sortThreads(buckets.gateway);
       const wakeupThreads = sortThreads(buckets.wakeup);
@@ -920,26 +785,19 @@ const AppSidebarInner = memo(
         });
       }
 
-      // P2 (Claude parity): "显示空分组" — a registered project that has no
-      // session yet still shows up. A project group is otherwise derived
-      // purely from its threads, so an empty project would be invisible.
-      //
-      // This has to run BEFORE the user-section / unassigned split below:
-      // both of them read `allProjectGroups`, so filling the map afterwards
-      // would leave the empty projects with no section to land in.
-      if (showEmptyGroups) {
-        for (const entity of registeredProjects) {
-          const dir = entity.canonical_root || entity.paths?.[0]?.path;
-          if (!dir || allProjectGroups.has(dir)) continue;
-          allProjectGroups.set(dir, {
-            workingDirectory: dir,
-            projectName: entity.name || dir.split(/[\\/]/).pop() || "Unknown",
-            threadCount: 0,
-            lastActivity: entity.last_seen_at ?? entity.created_at ?? 0,
-            createdAt: entity.created_at ?? 0,
-            isExpanded: !collapsedProjects.has(dir),
-          });
-        }
+      // Keep the Coordinator entry reachable for projects with no working sessions.
+      for (const entity of registeredProjects) {
+        if (!showEmptyGroups && !entity.coordinator_session_id) continue;
+        const dir = entity.canonical_root || entity.paths?.[0]?.path;
+        if (!dir || allProjectGroups.has(dir)) continue;
+        allProjectGroups.set(dir, {
+          workingDirectory: dir,
+          projectName: entity.name || dir.split(/[\\/]/).pop() || "Unknown",
+          threadCount: 0,
+          lastActivity: entity.last_seen_at ?? entity.created_at ?? 0,
+          createdAt: entity.created_at ?? 0,
+          isExpanded: !collapsedProjects.has(dir),
+        });
       }
 
       // Build user-defined sections: for each user section, pick the
@@ -1024,7 +882,12 @@ const AppSidebarInner = memo(
       // Claude Code's sidebar is ALWAYS a list of groups, so the system
       // section always renders the project hierarchy and the user sections
       // are never suppressed.
-      const isDateGrouped = projectGroupBy === 'byDate';
+      const activeGroupingMode = sidebarView.groupingMode;
+      const isDateGrouped = activeGroupingMode === 'updated' || (activeGroupingMode !== 'status' && activeGroupingMode !== 'source' && activeGroupingMode !== 'environment' && projectGroupBy === 'byDate');
+      const isStatusGrouped = activeGroupingMode === 'status';
+      const isSourceGrouped = activeGroupingMode === 'source';
+      const isEnvGrouped = activeGroupingMode === 'environment';
+      const isProjectGrouped = !isDateGrouped && !isStatusGrouped && !isSourceGrouped && !isEnvGrouped;
       const projectSectionItems: SectionItem[] = projectItems(unassignedGroups);
       const projectSectionExtra: SectionThreadItem[] = threadItems(noProjectThreads);
 
@@ -1037,13 +900,7 @@ const AppSidebarInner = memo(
           dateBuckets.set(key, bucket);
         }
       }
-      // Claude renders four buckets in a fixed order and skips the empty
-      // ones — one header per calendar day turned the sidebar into a wall of
-      // near-identical rows.
       const dateKeys = DATE_BUCKET_ORDER.filter((key) => dateBuckets.has(key));
-      // Keep one header even in an empty workspace: it carries the
-      // "分组方式" switch, and without it the user could not switch back to
-      // 文件夹.
       if (isDateGrouped && dateKeys.length === 0) dateKeys.push('today');
       const dateSections = dateKeys.map((key, index) => {
         const dateThreads = dateBuckets.get(key) ?? [];
@@ -1053,35 +910,75 @@ const AppSidebarInner = memo(
           id,
           kind: 'project' as SectionKind,
           name: `__DATE__:${key}`,
-          // Carried into the render so "查看全部" can grow THIS bucket
-          // instead of the shared flat-list counter.
           dateBucket: key,
           collapsed: collapsedSystemSections.has(id),
           items: threadItems(dateThreads.slice(0, visible)),
           flatListHiddenCount: Math.max(0, dateThreads.length - visible),
         };
       });
+
+      const buildFacetSections = (
+        prefix: '__STATUS__' | '__SOURCE__' | '__ENV__',
+        order: readonly string[],
+        getKey: (thread: Thread) => string,
+      ) => {
+        const map = new Map<string, Thread[]>();
+        for (const thread of projectThreads) {
+          const key = getKey(thread);
+          const list = map.get(key) ?? [];
+          list.push(thread);
+          map.set(key, list);
+        }
+        const keys = order.filter((k) => map.has(k));
+        if (keys.length === 0 && order[0]) keys.push(order[0]);
+        return keys.map((key, index) => {
+          const groupThreads = map.get(key) ?? [];
+          const id = index === 0 ? '__system__:project' : `__system__:facet:${prefix}:${key}`;
+          return {
+            id,
+            kind: 'project' as SectionKind,
+            name: `${prefix}:${key}`,
+            collapsed: collapsedSystemSections.has(id),
+            items: threadItems(groupThreads),
+          };
+        });
+      };
+
+      const primarySections = isStatusGrouped
+        ? buildFacetSections(
+            '__STATUS__',
+            ['awaiting', 'running', 'unread', 'error', 'draft', 'done'],
+            resolveThreadStatus,
+          )
+        : isSourceGrouped
+          ? buildFacetSections(
+              '__SOURCE__',
+              ['desktop', 'cli', 'web', 'automations', 'gateway', 'wakeup', 'subagent', 'api'],
+              resolveThreadSource,
+            )
+          : isEnvGrouped
+            ? buildFacetSections(
+                '__ENV__',
+                ['local', 'worktree', 'cloud'],
+                resolveThreadEnv,
+              )
+            : isDateGrouped
+              ? dateSections
+              : [{
+                  id: '__system__:project',
+                  kind: 'project' as SectionKind,
+                  name: '__PROJECT_SECTION__',
+                  collapsed: collapsedSystemSections.has('__system__:project'),
+                  items: projectSectionItems,
+                  extraNoProjectThreads: projectSectionExtra,
+                }];
+
       return [
-        ...(projectGroupBy === 'byProject' ? userSectionDescriptors.map((us) => ({
+        ...(isProjectGrouped ? userSectionDescriptors.map((us) => ({
           ...us,
           items: projectItems(us.items as ProjectGroup[]),
         })) : []),
-        ...(isDateGrouped ? dateSections : [{
-          id: '__system__:project',
-          kind: 'project' as SectionKind,
-          name: '__PROJECT_SECTION__',
-          collapsed: collapsedSystemSections.has('__system__:project'),
-          items: projectSectionItems,
-          extraNoProjectThreads: projectSectionExtra,
-        }]),
-        {
-          id: '__system__:cron',
-          kind: 'cron' as SectionKind,
-          name: '__CRON_SECTION__',
-          collapsed: collapsedSystemSections.has('__system__:cron'),
-          items: threadItems(cronThreads.slice(0, CRON_SIDEBAR_VISIBLE)),
-          hiddenCount: Math.max(0, cronThreads.length - CRON_SIDEBAR_VISIBLE),
-        },
+        ...primarySections,
         {
           id: '__system__:gateway',
           kind: 'gateway' as SectionKind,
@@ -1121,11 +1018,11 @@ const AppSidebarInner = memo(
           kind: 'archived' as SectionKind,
           name: '__ARCHIVED_SECTION__',
           collapsed: collapsedSystemSections.has('__system__:archived'),
-          items: threadItems(sortThreads(archivedThreads).slice(0, archivedVisibleCount)),
-          archivedHiddenCount: Math.max(0, archivedThreads.length - archivedVisibleCount),
+          items: threadItems(sortThreads(visibleArchivedThreads).slice(0, archivedVisibleCount)),
+          archivedHiddenCount: Math.max(0, visibleArchivedThreads.length - archivedVisibleCount),
         },
       ];
-    }, [threads, archivedThreads, projectSortBy, projectGroupBy, collapsedProjects, noProjectWorkspace, userSections, sectionProjects, collapsedSystemSections, dateVisibleCounts, archivedVisibleCount, showEmptyGroups, registeredProjects]);
+    }, [sidebarThreads, projectSortBy, projectGroupBy, sidebarView.groupingMode, resolveThreadStatus, resolveThreadSource, resolveThreadEnv, collapsedProjects, noProjectWorkspace, userSections, sectionProjects, collapsedSystemSections, dateVisibleCounts, archivedVisibleCount, showEmptyGroups, registeredProjects]);
 
     // Plan 471: "all collapsed" controls the ↕ toggle in the sidebar header.
     // Treat every section (user or system) as collapsed only when there is
@@ -1153,25 +1050,8 @@ const AppSidebarInner = memo(
       enterSettings();
     };
 
-    // Collapsed sidebar: icon-only rail (toggled from the title bar). The
-    // rail mirrors the sidebar's own structure: the top bar's create "+"
-    // and search buttons first, then the CURRENT tab's content — work tab
-    // shows the primary nav, bots tab shows every bot's avatar (tap to open
-    // its chat; badges for errors/running, like the roster rows). Icons act
-    // in place — expansion stays with the brand-chip toggle. plan 571
-    // replaces this rail with the tab shell's dedicated narrow rail.
+    // The collapsed rail exposes the same navigation as the expanded sidebar.
     if (collapsed) {
-      const isBotsTab = sidebarTab === "bots";
-      const railNavClick = (view: ViewType) => {
-        setSidebarTab("work");
-        setCurrentView(view);
-      };
-      // Same roster order as the Bots tab: pinned → sectioned → unassigned.
-      const railBots = [
-        ...pinnedBots,
-        ...botSectionGroups.flatMap((group) => group.contacts),
-        ...unassignedBots,
-      ];
       return (
         <aside className="app-sidebar app-sidebar-rail" ref={ref} style={style}>
           <DropdownMenu
@@ -1180,49 +1060,32 @@ const AppSidebarInner = memo(
                 type="button"
                 className="rail-btn"
                 aria-label={t("sidebar.create.title")}
-                disabled={isBotsTab ? isUnavailable('bots') : newChatUnavailable}
+                disabled={newChatUnavailable}
                 title={newChatUnavailable ? unavailableTitle(t('nav.newChat')) : t("sidebar.create.title")}
               >
                 <PlusIcon size={17} />
               </button>
             }
-            items={isBotsTab
-              ? [
-                  {
-                    kind: "action" as const,
-                    id: "create-bot",
-                    label: t("bot.create.title"),
-                    iconLeft: <PlusIcon size={14} />,
-                    onSelect: () => void handleQuickCreateBot(),
-                  },
-                  {
-                    kind: "action" as const,
-                    id: "create-room",
-                    label: t("room.create.title"),
-                    iconLeft: <PlusIcon size={14} />,
-                    onSelect: () => void handleQuickCreateRoom(),
-                  },
-                ]
-              : [
-                  {
-                    kind: "action" as const,
-                    id: "create-chat",
-                    label: t("nav.newChat"),
-                    iconLeft: <ChatCirclePlusIcon size={14} />,
-                    onSelect: () => startNewChat(),
-                    disabled: newChatUnavailable,
-                    description: newChatUnavailable ? '需先选择一个已授权的工作区会话' : undefined,
-                  },
-                  {
-                    kind: "action" as const,
-                    id: "create-project",
-                    label: t("project.newProject"),
-                    iconLeft: <FolderIcon size={14} />,
-                    onSelect: () => handleNewBlankProject(),
-                    disabled: isUnavailable('localFileAccess'),
-                    description: isUnavailable('localFileAccess') ? '仅桌面端可选择本机目录' : undefined,
-                  },
-                ]}
+            items={[
+              {
+                kind: "action",
+                id: "create-chat",
+                label: t("nav.newChat"),
+                iconLeft: <ChatCirclePlusIcon size={14} />,
+                onSelect: () => startNewChat(),
+                disabled: newChatUnavailable,
+                description: newChatUnavailable ? '需先选择一个已授权的工作区会话' : undefined,
+              },
+              {
+                kind: "action",
+                id: "create-project",
+                label: t("project.newProject"),
+                iconLeft: <FolderIcon size={14} />,
+                onSelect: () => handleNewBlankProject(),
+                disabled: isUnavailable('localFileAccess'),
+                description: isUnavailable('localFileAccess') ? '仅桌面端可选择本机目录' : undefined,
+              },
+            ]}
           />
           <button
             type="button"
@@ -1234,42 +1097,33 @@ const AppSidebarInner = memo(
             <SearchIcon size={17} />
           </button>
           <div className="rail-divider" />
-          {isBotsTab ? (
-            <div className="rail-bot-list">
-              {railBots.map((contact) => {
-                const threadId = resolveBotOpenThreadId(contact, threads);
-                return (
-                  <RailBotAvatar
-                    key={contact.agentId}
-                    contact={contact}
-                    onOpen={() => {
-                      if (!threadId) return;
-                      setActiveThread(threadId);
-                      setCurrentView("chat");
-                    }}
-                  />
-                );
-              })}
-            </div>
-          ) : (
-            mainNavItems.map((item) => {
-              const Icon = item.icon;
-              const unavailable = isUnavailable(capabilityForView[item.view as keyof typeof capabilityForView]);
-              return (
-                <button
-                  key={item.view}
-                  type="button"
-                  disabled={unavailable}
-                  className={`rail-btn${currentView === item.view ? " active" : ""}${unavailable ? " opacity-50 cursor-not-allowed" : ""}`}
-                  title={unavailable ? unavailableTitle(t(item.labelKey)) : t(item.labelKey)}
-                  aria-label={t(item.labelKey)}
-                  onClick={() => { if (!unavailable) railNavClick(item.view); }}
-                >
-                  <Icon size={17} />
-                </button>
-              );
-            })
-          )}
+          <button
+            type="button"
+            className={`rail-btn${personalBotActive ? " active" : ""}`}
+            aria-label={t("sidebar.personalBot")}
+            title={t("sidebar.personalBot")}
+            disabled={isUnavailable('bots')}
+            onClick={() => void handleOpenPersonalBot()}
+          >
+            <RobotIcon size={17} />
+          </button>
+          {mainNavItems.map((item) => {
+            const Icon = item.icon;
+            const unavailable = isUnavailable(item.capability);
+            return (
+              <button
+                key={item.view}
+                type="button"
+                disabled={unavailable}
+                className={`rail-btn${(currentView === item.view || (item.view === "apps" && currentView === "extensions")) ? " active" : ""}${unavailable ? " opacity-50 cursor-not-allowed" : ""}`}
+                title={unavailable ? unavailableTitle(t(item.labelKey)) : t(item.labelKey)}
+                aria-label={t(item.labelKey)}
+                onClick={() => { if (!unavailable) setCurrentView(item.view); }}
+              >
+                <Icon size={17} />
+              </button>
+            );
+          })}
           {sidebarAppPlacements.map((entry) => {
             // The host owns the entry, the plugin owns the frame: clicking one
             // of these opens the App in its sandboxed panel page, exactly like
@@ -1284,7 +1138,6 @@ const AppSidebarInner = memo(
                 title={label}
                 aria-label={label}
                 onClick={() => {
-                  setSidebarTab("work");
                   setCurrentView("chat");
                   openPluginApp(panel, {
                     pluginId: entry.pluginId,
@@ -1303,16 +1156,6 @@ const AppSidebarInner = memo(
             );
           })}
           <div className="rail-spacer" />
-          <button
-            type="button"
-            disabled={isUnavailable('extensions')}
-            className={`rail-btn${currentView === 'extensions' ? " active" : ""}${isUnavailable('extensions') ? " opacity-50 cursor-not-allowed" : ""}`}
-            title={isUnavailable('extensions') ? unavailableTitle(t('nav.extensions')) : t('nav.extensions')}
-            aria-label={t('nav.extensions')}
-            onClick={() => { if (!isUnavailable('extensions')) setCurrentView('extensions'); }}
-          >
-            <PlugIcon size={17} />
-          </button>
           <button
             type="button"
             disabled={isUnavailable('settings')}
@@ -1345,7 +1188,7 @@ const AppSidebarInner = memo(
             onClick={exitSettings}
           >
             <span className="nav-icon">
-              <ArrowLeftIcon size={16} />
+              <ArrowLeftIcon size={15} />
             </span>
             <span>{t('common.backToApp')}</span>
           </button>
@@ -1371,7 +1214,7 @@ const AppSidebarInner = memo(
                       className={`sidebar-settings-link${isActive ? " active" : ""}`}
                     >
                       <span className="nav-icon">
-                        <Icon size={16} />
+                        <Icon size={15} />
                       </span>
                       <span>{t(item.labelKey as never)}</span>
                     </button>
@@ -1386,76 +1229,18 @@ const AppSidebarInner = memo(
 
     // Normal mode sidebar
     return (
-      <aside className="app-sidebar" ref={ref} style={style}>
-        {/* Sidebar top: segmented work/bots switcher + a single create "+"
-            + search icon button on the same row (search opens the Cmd/K
-            palette; the "+" behaves per tab: new chat on Work, chooser on
-            Bots). The primary nav (channels / automation /
-            extensions) only renders on the Work tab — the Bots view is a flat
-            contact list. */}
+      <aside
+        className="app-sidebar"
+        ref={ref}
+        style={style}
+        data-show-updated={sidebarView.show.updated ? "true" : "false"}
+        data-show-pr={sidebarView.show.pr ? "true" : "false"}
+        data-show-branch={sidebarView.show.branch ? "true" : "false"}
+      >
         <div className="sidebar-top">
           <div className="sidebar-top-tabs">
-            <div className="sidebar-tab-group" role="tablist" aria-label={t("sidebar.tab.bots")}>
-              <button
-                type="button"
-                role="tab"
-                aria-selected={sidebarTab === "work"}
-                data-testid="sidebar-tab-work"
-                className={`sidebar-tab${sidebarTab === "work" ? " active" : ""}`}
-                onClick={() => setSidebarTab("work")}
-              >
-                {t("sidebar.tab.work")}
-              </button>
-              <button
-                type="button"
-                role="tab"
-                aria-selected={sidebarTab === "bots"}
-                disabled={isUnavailable('bots')}
-                className={`sidebar-tab${sidebarTab === "bots" ? " active" : ""}${isUnavailable('bots') ? " opacity-50 cursor-not-allowed" : ""}`}
-                title={isUnavailable('bots') ? unavailableTitle(t("sidebar.tab.bots")) : undefined}
-                onClick={() => { if (!isUnavailable('bots')) setSidebarTab("bots"); }}
-              >
-                {t("sidebar.tab.bots")}
-                {unseenFinishedCount > 0 && (
-                  <span className="sidebar-tab-badge">
-                    {unseenFinishedCount > 99 ? "99+" : unseenFinishedCount}
-                  </span>
-                )}
-              </button>
-            </div>
-            {/* Keep create and search at the end of the row beside the tab group. */}
+            {/* Create and search actions share the title-bar row. */}
             <div className="sidebar-top-actions">
-            {sidebarTab === "bots" ? (
-              <DropdownMenu
-                trigger={
-                  <button
-                    type="button"
-                    className="sidebar-top-create-btn"
-                    aria-label={t("sidebar.create.title")}
-                    disabled={isUnavailable('bots')}
-                    title={isUnavailable('bots') ? unavailableTitle(t("sidebar.create.title")) : t("sidebar.create.title")}
-                  >
-                    <PlusIcon size={15} />
-                  </button>
-                }
-                items={[
-                  {
-                    kind: "action",
-                    id: "create-bot",
-                    label: t("bot.create.title"),
-                    iconLeft: <PlusIcon size={14} />,
-                    onSelect: () => void handleQuickCreateBot(),
-                  },
-                  {
-                    kind: "action",
-                    id: "create-room",
-                    label: t("room.create.title"),
-                    iconLeft: <PlusIcon size={14} />,
-                    onSelect: () => void handleQuickCreateRoom(),
-                  },
-                ]}
-              />
-            ) : (
               <DropdownMenu
                 trigger={
                   <button
@@ -1489,7 +1274,6 @@ const AppSidebarInner = memo(
                   },
                 ]}
               />
-            )}
             <button
               type="button"
               className="sidebar-top-search-btn"
@@ -1502,249 +1286,52 @@ const AppSidebarInner = memo(
             </div>
           </div>
         </div>
-        {sidebarTab === "work" && (
-          /* The "新对话" action and the primary nav are one visual list.
-             They share a single flex child (gap 0 internally) so the
-             sidebar's column gap applies only *above* the group; inside,
-             the buttons keep the same row pitch as the nav items, whose
-             padding (not a gap) provides the spacing. Without the wrapper
-             the column gap made 新对话 sit one gap further from 画布 than
-             the nav rows sit from each other. */
-          <div className="sidebar-primary-group">
-            <button
-              type="button"
-              onClick={() => startNewChat()}
-              disabled={newChatUnavailable}
-              className={`sidebar-new-chat-btn${newChatUnavailable ? " opacity-50 cursor-not-allowed" : ""}`}
-              title={newChatUnavailable ? unavailableTitle(t('nav.newChat')) : t('nav.newChat')}
-            >
-              <ChatCirclePlusIcon size={16} />
-              <span>{t('nav.newChat')}</span>
-            </button>
-            <nav className="sidebar-primary-nav" aria-label="Primary Navigation">
-          {mainNavItems.map((item) => {
-            const Icon = item.icon;
-            const isActive = currentView === item.view;
-
-            const handleNavClick = () => {
-              setCurrentView(item.view);
-            };
-
-            return (
+        <div className="sidebar-primary-group">
+          <button
+            type="button"
+            onClick={() => startNewChat()}
+            disabled={newChatUnavailable}
+            className={`sidebar-new-chat-btn${newChatUnavailable ? " opacity-50 cursor-not-allowed" : ""}`}
+            title={newChatUnavailable ? unavailableTitle(t('nav.newChat')) : t('nav.newChat')}
+          >
+            <ChatCirclePlusIcon size={16} />
+            <span>{t('nav.newChat')}</span>
+          </button>
+          <button
+            type="button"
+            className={`sidebar-primary-link sidebar-personal-bot${personalBotActive ? " active" : ""}`}
+            disabled={isUnavailable('bots')}
+            onClick={() => void handleOpenPersonalBot()}
+          >
+            <RobotIcon size={16} />
+            <span>{t("sidebar.personalBot")}</span>
+          </button>
+          <nav className="sidebar-primary-nav" aria-label="Primary Navigation">
+            {mainNavItems.map((item) => {
+              const Icon = item.icon;
+              const isActive = currentView === item.view || (item.view === "apps" && currentView === "extensions");
+              const unavailable = isUnavailable(item.capability);
+              return (
                 <button
-                key={item.view}
-                type="button"
-                  disabled={isUnavailable(capabilityForView[item.view as keyof typeof capabilityForView])}
-                  onClick={() => { if (!isUnavailable(capabilityForView[item.view as keyof typeof capabilityForView])) handleNavClick(); }}
-                data-testid={`nav-${item.view}`}
-                  className={`sidebar-primary-link${isActive ? " active" : ""}${isUnavailable(capabilityForView[item.view as keyof typeof capabilityForView]) ? " opacity-50 cursor-not-allowed" : ""}`}
-                  title={isUnavailable(capabilityForView[item.view as keyof typeof capabilityForView]) ? unavailableTitle(t(item.labelKey)) : undefined}
-              >
-                <span className="nav-icon">
-                  <Icon size={16} />
-                </span>
-                <span>{t(item.labelKey)}</span>
-              </button>
-            );
-          })}
-        </nav>
-          </div>
-        )}
+                  key={item.view}
+                  type="button"
+                  disabled={unavailable}
+                  onClick={() => setCurrentView(item.view)}
+                  data-testid={`nav-${item.view}`}
+                  className={`sidebar-primary-link${isActive ? " active" : ""}${unavailable ? " opacity-50 cursor-not-allowed" : ""}`}
+                  title={unavailable ? unavailableTitle(t(item.labelKey)) : undefined}
+                >
+                  <span className="nav-icon">
+                    <Icon size={16} />
+                  </span>
+                  <span>{t(item.labelKey)}</span>
+                </button>
+              );
+            })}
+          </nav>
+        </div>
 
         <div className="flex-1 min-h-0 overflow-y-auto scrollbar-thin">
-          {sidebarTab === "bots" ? (
-            <>
-              {botContacts.length > 0 && (
-                <>
-              {pinnedBots.length > 0 && (
-                <div className="sidebar-section-group">
-                  <button
-                    type="button"
-                    className="sidebar-section-group-header"
-                    aria-expanded={!collapsedBotGroups.has("pinned")}
-                    onClick={() => toggleBotGroupCollapsed("pinned")}
-                  >
-                    <span className="sidebar-section-group-name">
-                      {t("sidebar.section.pinned")}
-                    </span>
-                    <CaretDownIcon
-                      size={14}
-                      className={`sidebar-section-group-caret${
-                        collapsedBotGroups.has("pinned") ? " collapsed" : ""
-                      }`}
-                    />
-                  </button>
-                  {!collapsedBotGroups.has("pinned") && (
-                    <div className="sidebar-section-group-body">
-                      {(() => {
-                        const drag = makeBotDragHandlers(
-                          pinnedBots.map((c) => c.agentId),
-                          (movedId, targetId, position) =>
-                            movePinned(movedId, targetId, position),
-                        );
-                        return pinnedBots.map((contact) =>
-                          renderBotRow(contact, { dragHandlers: drag }),
-                        );
-                      })()}
-                    </div>
-                  )}
-                </div>
-              )}
-              {botSectionGroups.map((group) => {
-                const collapsed = collapsedBotGroups.has(group.section.id);
-                return (
-                  <div key={group.section.id} className="sidebar-section-group">
-                    <button
-                      type="button"
-                      className="sidebar-section-group-header"
-                      aria-expanded={!collapsed}
-                      onClick={() => toggleBotGroupCollapsed(group.section.id)}
-                    >
-                      <span className="sidebar-section-group-name">
-                        {group.section.name}
-                      </span>
-                      <CaretDownIcon
-                        size={14}
-                        className={`sidebar-section-group-caret${
-                          collapsed ? " collapsed" : ""
-                        }`}
-                      />
-                    </button>
-                    {!collapsed && (
-                      <div className="sidebar-section-group-body">
-                        {(() => {
-                          const ids = group.contacts.map((c) => c.agentId);
-                          const drag = makeBotDragHandlers(ids, (movedId, targetId, position) => {
-                            const without = ids.filter((id) => id !== movedId);
-                            const targetIndex = without.indexOf(targetId);
-                            if (targetIndex < 0) return;
-                            const insertAt =
-                              position === "before" ? targetIndex : targetIndex + 1;
-                            const next = [
-                              ...without.slice(0, insertAt),
-                              movedId,
-                              ...without.slice(insertAt),
-                            ];
-                            reorderSectionBots(group.section.id, next);
-                          });
-                          return group.contacts.map((contact) =>
-                            renderBotRow(contact, {
-                              currentSectionId: group.section.id,
-                              dragHandlers: drag,
-                            }),
-                          );
-                        })()}
-                      </div>
-                    )}
-                  </div>
-                );
-              })}
-              {unassignedBots.length > 0 && (
-                <div className="sidebar-section-group">
-                  {botSectionGroups.length > 0 && (
-                    <button
-                      type="button"
-                      className="sidebar-section-group-header"
-                      aria-expanded={!collapsedBotGroups.has("unassigned")}
-                      onClick={() => toggleBotGroupCollapsed("unassigned")}
-                    >
-                      <span className="sidebar-section-group-name">
-                        {t("bot.actions.unassigned")}
-                      </span>
-                      <CaretDownIcon
-                        size={14}
-                        className={`sidebar-section-group-caret${
-                          collapsedBotGroups.has("unassigned") ? " collapsed" : ""
-                        }`}
-                      />
-                    </button>
-                  )}
-                  {(!(botSectionGroups.length > 0) ||
-                    !collapsedBotGroups.has("unassigned")) && (
-                    <div className="sidebar-section-group-body">
-                      {unassignedBots.map((contact) => renderBotRow(contact))}
-                    </div>
-                  )}
-                </div>
-              )}
-              {/* Plan 478: shared rooms (群聊) — Telegram-style group rows
-                  under the same Bots section; creation lives in the unified
-                  top "+" menu. */}
-              <div className="sidebar-section-group">
-                <button
-                  type="button"
-                  className="sidebar-section-group-header"
-                  aria-expanded={!collapsedBotGroups.has("rooms")}
-                  onClick={() => toggleBotGroupCollapsed("rooms")}
-                >
-                  <span className="sidebar-section-group-name">
-                    {t("sidebar.section.rooms")}
-                  </span>
-                  <CaretDownIcon
-                    size={14}
-                    className={`sidebar-section-group-caret${
-                      collapsedBotGroups.has("rooms") ? " collapsed" : ""
-                    }`}
-                  />
-                </button>
-                {!collapsedBotGroups.has("rooms") && (
-                  <div className="sidebar-section-group-body">
-                    {roomContacts.length === 0 && (
-                      <div className="px-3 py-1.5 text-[12px] text-[var(--text-muted)]">
-                        {t("room.create.empty")}
-                      </div>
-                    )}
-                    {roomContacts.map((room) => (
-                      <RoomContactListItem
-                        key={room.roomId}
-                        room={room}
-                        isActive={room.threadId === activeThreadId}
-                        onOpen={() => handleOpenRoom(room.roomId)}
-                        onEdit={() =>
-                          openOrActivatePage("room-settings", {
-                            roomId: room.roomId,
-                            title: room.name,
-                          })
-                        }
-                      />
-                    ))}
-                  </div>
-                )}
-              </div>
-              {/* Always-present restorable hidden list, collapsible like the
-                  other groups; shown only when at least one bot is hidden. */}
-              {hiddenBots.length > 0 && (
-                <div className="sidebar-section-group">
-                  <button
-                    type="button"
-                    className="sidebar-section-group-header"
-                    aria-expanded={!collapsedBotGroups.has("hidden")}
-                    onClick={() => toggleBotGroupCollapsed("hidden")}
-                  >
-                    <span className="sidebar-section-group-name">
-                      {t("bot.actions.showHidden", { count: hiddenBots.length })}
-                    </span>
-                    <CaretDownIcon
-                      size={14}
-                      className={`sidebar-section-group-caret${
-                        collapsedBotGroups.has("hidden") ? " collapsed" : ""
-                      }`}
-                    />
-                  </button>
-                  {!collapsedBotGroups.has("hidden") && (
-                    <div className="sidebar-section-group-body">
-                      {hiddenBots.map((contact) =>
-                        renderBotRow(contact, { restoreView: true }),
-                      )}
-                    </div>
-                  )}
-                </div>
-              )}
-                </>
-              )}
-            </>
-          ) : (
-            <>
           {sidebarStructure.map((section) => {
             const isUser = section.kind === 'user';
             // Plan 471 v5: items are already discriminated at the data
@@ -1798,7 +1385,23 @@ const AppSidebarInner = memo(
                   return null;
               }
             })();
+            const facetLabel = (() => {
+              if (section.name.startsWith('__STATUS__:')) {
+                const key = section.name.slice('__STATUS__:'.length);
+                return t(`sidebar.filter.status.${key}` as never);
+              }
+              if (section.name.startsWith('__SOURCE__:')) {
+                const key = section.name.slice('__SOURCE__:'.length);
+                return t(`sidebar.filter.source.${key}` as never);
+              }
+              if (section.name.startsWith('__ENV__:')) {
+                const key = section.name.slice('__ENV__:'.length);
+                return t(`sidebar.filter.env.${key}` as never);
+              }
+              return null;
+            })();
             const sectionName = dateBucketLabel
+              ?? facetLabel
               ?? (sectionLabelKey
                 ? t(sectionLabelKey as never)
                 : section.name);
@@ -1814,6 +1417,9 @@ const AppSidebarInner = memo(
             }
             // Pinned system section: only show if there is at least one entry.
             if (section.id === '__system__:pinned' && items.length === 0) {
+              return null;
+            }
+            if (section.id === '__system__:archived' && !sidebarView.showArchived) {
               return null;
             }
             const sectionItemProps = {
@@ -1866,36 +1472,44 @@ const AppSidebarInner = memo(
             const trimmedQuery = sectionQuery.trim().toLowerCase();
             // Sections that can be created in / filtered.
             const sectionHoldsProjects = isProjectSection || isUser || isDateSection;
-            const sectionTrailing = (
+            const showHeaderActions = isGroupingHeader || isUser;
+            const sectionTrailing = showHeaderActions ? (
               <SectionActions
+                workspaceMenu={
+                  isGroupingHeader
+                    ? {
+                        projects: workspaceProjectOptions,
+                        onSelectProject: (project) => {
+                          void (async () => {
+                            const thread = await createThread({
+                              workingDirectory: project.path,
+                              projectName: project.name,
+                            });
+                            if (thread) {
+                              setCurrentView("chat");
+                              setActiveThread(thread.id);
+                            }
+                          })();
+                        },
+                        onOpenExistingFolder: () => {
+                          void handleOpenExistingWorkspaceFolder();
+                        },
+                        onNewFolder: handleNewBlankProject,
+                      }
+                    : undefined
+                }
                 onCreate={
-                  isDateSection
-                    ? () => startNewChat()
-                    : isProjectSection
-                      ? projectGroupBy === 'byProject'
-                        ? handleNewBlankProject
-                        : () => startNewChat()
-                      : isUser
-                        ? () => {
-                            setCreateProjectTargetSection(section.id);
-                            setIsCreateProjectDialogOpen(true);
-                          }
-                        : undefined
+                  isUser
+                    ? () => {
+                        setCreateProjectTargetSection(section.id);
+                        setIsCreateProjectDialogOpen(true);
+                      }
+                    : undefined
                 }
-                createLabel={
-                  isDateSection
-                    ? t('nav.newChat')
-                    : isProjectSection
-                      ? projectGroupBy === 'byProject'
-                        ? t('project.newProject')
-                        : t('nav.newChat')
-                      : isUser
-                        ? t('project.newProject')
-                        : undefined
-                }
-                onToggleSearch={() => toggleSectionSearch(section.id)}
+                createLabel={isUser ? t('project.newProject') : undefined}
+                onToggleSearch={isUser ? () => toggleSectionSearch(section.id) : undefined}
                 searchActive={searchActive}
-                filter={sectionHoldsProjects ? {
+                filter={isGroupingHeader && sectionHoldsProjects ? {
                   groupBy: isGroupingHeader ? projectGroupBy : undefined,
                   onGroupBy: isGroupingHeader ? (value) => {
                     setDateVisibleCounts({});
@@ -1906,13 +1520,32 @@ const AppSidebarInner = memo(
                     });
                     setProjectGroupBy(value);
                   } : undefined,
+                  groupingMode: isGroupingHeader ? sidebarView.groupingMode : undefined,
+                  onGroupingMode: isGroupingHeader ? (mode) => {
+                    sidebarView.setGroupingMode(mode);
+                  } : undefined,
                   sortBy: projectSortBy,
                   onSortBy: setProjectSortBy,
                   showEmptyGroups,
                   onShowEmptyGroups: setShowEmptyGroups,
+                  show: sidebarView.show,
+                  onToggleShow: sidebarView.toggleShow,
+                  statusFilter: sidebarView.statusFilter,
+                  onToggleStatusFilter: sidebarView.toggleStatusFilter,
+                  prFilter: sidebarView.prFilter,
+                  onTogglePrFilter: sidebarView.togglePrFilter,
+                  environmentFilter: sidebarView.environmentFilter,
+                  onToggleEnvironmentFilter: sidebarView.toggleEnvironmentFilter,
+                  sourceFilter: sidebarView.sourceFilter,
+                  onToggleSourceFilter: sidebarView.toggleSourceFilter,
+                  showArchived: sidebarView.showArchived,
+                  onToggleArchived: () => sidebarView.setShowArchived(!sidebarView.showArchived),
+                  hasActiveFilters,
+                  onResetFilters: sidebarView.resetFilters,
+                  onMarkAllRead: markAllSeen,
                 } : undefined}
               />
-            );
+            ) : undefined;
             const sectionSearch = searchActive ? (
               <input
                 className="sidebar-section-search-input"
@@ -1984,13 +1617,10 @@ const AppSidebarInner = memo(
                         {orderedEntries.map((entry) => {
                           if (entry.itemKind === 'project') {
                             const project = entry.group;
-                            const projectThreads = threads.filter(
-                              (t) => t.workingDirectory === project.workingDirectory
-                                && t.agentType !== 'sub-agent'
-                                && t.pinned !== 1
-                                && !t.id.startsWith('cron:')
-                                && !t.id.startsWith('gw-')
-                                && !t.id.startsWith('wakeless-'),
+                            const projectThreads = sidebarThreads.active.project_ungrouped.filter(
+                              (thread) => thread.workingDirectory === project.workingDirectory
+                                && thread.agentType !== 'sub-agent'
+                                && !thread.parentId,
                             );
                             // P2: group-scoped search. A project survives the
                             // filter when its name matches OR one of its
@@ -2042,13 +1672,10 @@ const AppSidebarInner = memo(
                             );
                             if (!dragged || dragged.itemKind !== 'project') return null;
                             const project = dragged.group;
-                            const projectThreads = threads.filter(
-                              (t) => t.workingDirectory === project.workingDirectory
-                                && t.agentType !== 'sub-agent'
-                                && t.pinned !== 1
-                                && !t.id.startsWith('cron:')
-                                && !t.id.startsWith('gw-')
-                                && !t.id.startsWith('wakeless-'),
+                            const projectThreads = sidebarThreads.active.project_ungrouped.filter(
+                              (thread) => thread.workingDirectory === project.workingDirectory
+                                && thread.agentType !== 'sub-agent'
+                                && !thread.parentId,
                             );
                             return (
                               <div style={{ opacity: 0.95 }}>
@@ -2139,7 +1766,7 @@ const AppSidebarInner = memo(
                   // "clear the archive" restores everything rather than
                   // deleting, because a label that reads as destructive
                   // should not be attached to a destructive default.
-                  if (section.id === '__system__:archived' && archivedThreads.length > 0) {
+                  if (section.id === '__system__:archived' && sidebarThreads.archived.length > 0) {
                     return (
                       <div className="flex items-center gap-1 px-1 pt-0.5">
                         <button
@@ -2155,7 +1782,7 @@ const AppSidebarInner = memo(
                           {t('thread.archiveRestoreAll')}
                         </button>
                         <span className="text-xs" style={{ color: 'var(--muted)' }}>
-                          {t('thread.archiveCount', { count: archivedThreads.length })}
+                          {t('thread.archiveCount', { count: sidebarThreads.archived.length })}
                         </span>
                       </div>
                     );
@@ -2165,62 +1792,9 @@ const AppSidebarInner = memo(
               </SidebarSectionItem>
             );
           })}
-
-          {sidebarStructure.every((s) => {
-            const items = (s as { items?: unknown[] }).items ?? [];
-            return items.length === 0
-              && ((s as { extraNoProjectThreads?: Thread[] }).extraNoProjectThreads ?? []).length === 0;
-          })
-            && userSections.length === 0
-            && (
-              <div className="empty-state">
-                <p>{t('common.noProjectsYet')}</p>
-                <div className="flex flex-col gap-2 mt-3">
-                  <button
-                    type="button"
-                    className="empty-state-action"
-                    onClick={handleNewBlankProject}
-                  >
-                    <FileIcon size={16} />
-                    <span>{t('project.newBlankProject')}</span>
-                  </button>
-                  <button
-                    type="button"
-                    className="empty-state-action"
-                    onClick={handleOpenExistingFolder}
-                  >
-                    <FolderOpenIcon size={16} />
-                    <span>{t('project.useExistingFolder')}</span>
-                  </button>
-                  <button
-                    type="button"
-                    className="empty-state-action"
-                    onClick={handleNewNoProjectThread}
-                  >
-                    <NotePencilIcon size={16} />
-                    <span>{t('project.newNoProjectSession')}</span>
-                  </button>
-                </div>
-              </div>
-            )}
-            </>
-          )}
         </div>
 
         <div className="sidebar-bottom">
-          <button
-            type="button"
-            disabled={isUnavailable('extensions')}
-            className={`sidebar-settings${isUnavailable('extensions') ? " opacity-50 cursor-not-allowed" : ""}`}
-            title={isUnavailable('extensions') ? unavailableTitle(t('nav.extensions')) : undefined}
-            onClick={() => { if (!isUnavailable('extensions')) setCurrentView('extensions'); }}
-          >
-            <span className="nav-icon">
-              <PlugIcon size={16} />
-            </span>
-            <span>{t('nav.extensions')}</span>
-          </button>
-
           <div className="sidebar-bottom-row">
             <button
               type="button"
@@ -2259,45 +1833,6 @@ const AppSidebarInner = memo(
           onConfirm={handleCreateProjectConfirm}
         />
 
-        {/* Plan 478: shared-room settings open from the chat header / row
-            edit; creation is one-click from the top "+" menu. */}
-        <EditBotDialog
-          isOpen={editBotContact !== null}
-          contact={editBotContact}
-          onCancel={() => setEditBotContact(null)}
-          onSaved={(agentId) => {
-            setEditBotContact(null);
-            void reloadBots();
-          }}
-        />
-        <InputDialog
-          isOpen={botGroupDialog?.mode === "new"}
-          title={t("bot.dialog.newGroup.title")}
-          description={t("bot.dialog.newGroup.description")}
-          placeholder={t("bot.dialog.newGroup.placeholder")}
-          onConfirm={(name) => {
-            const agentId = botGroupDialog?.mode === "new" ? botGroupDialog.agentId : undefined;
-            const section = createSection(name);
-            setBotGroupDialog(null);
-            if (section && agentId) {
-              moveBotToSection(agentId, section.id);
-            }
-          }}
-          onCancel={() => setBotGroupDialog(null)}
-        />
-        <InputDialog
-          isOpen={botGroupDialog?.mode === "rename"}
-          title={t("bot.dialog.renameGroup.title")}
-          placeholder={t("bot.dialog.renameGroup.placeholder")}
-          defaultValue={botGroupDialog?.mode === "rename" ? botGroupDialog.name : ""}
-          onConfirm={(name) => {
-            if (botGroupDialog?.mode === "rename") {
-              renameSection(botGroupDialog.sectionId, name);
-            }
-            setBotGroupDialog(null);
-          }}
-          onCancel={() => setBotGroupDialog(null)}
-        />
       </aside>
     );
   }),

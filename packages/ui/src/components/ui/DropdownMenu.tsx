@@ -347,17 +347,18 @@ export function DropdownMenu({
             onClick={() => handleItemClick(item)}
             disabled={item.disabled}
           >
+            <span className="sidebar-project-menu-item-label">{item.label}</span>
             <span
               style={{
-                marginRight: 8,
+                marginLeft: "auto",
                 width: 14,
                 textAlign: "center",
                 flexShrink: 0,
+                color: "var(--muted)",
               }}
             >
               {item.checked ? "✓" : ""}
             </span>
-            <span className="sidebar-project-menu-item-label">{item.label}</span>
           </button>
         );
       }
@@ -502,13 +503,13 @@ function SubmenuItem({
 }: SubmenuItemProps) {
   const placement = usePopoverPlacement<HTMLDivElement>({
     placement: "right-start",
-    offsetPx: 4,
+    offsetPx: 3,
   });
 
   return (
     <div
       ref={placement.ref}
-      className="sidebar-project-menu-item has-submenu"
+      className={`sidebar-project-menu-item has-submenu${open ? " is-open" : ""}`}
       onMouseEnter={onOpen}
       onMouseLeave={onScheduleClose}
     >
@@ -521,7 +522,7 @@ function SubmenuItem({
       )}
       <CaretRightIcon
         size={12}
-        style={{ marginLeft: item.value ? 6 : "auto", flexShrink: 0 }}
+        style={{ marginLeft: item.value ? 6 : "auto", flexShrink: 0, opacity: 0.65 }}
       />
       {open &&
         createPortal(
@@ -533,6 +534,7 @@ function SubmenuItem({
             className={item.className ?? "sidebar-project-submenu"}
             style={{
               ...placement.style,
+              marginTop: -6,
               minWidth,
               maxWidth,
             }}

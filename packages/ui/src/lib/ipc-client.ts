@@ -12,7 +12,14 @@ import type { ContentBlock } from '@/types/message'
 import type { SendMessageCardMeta } from '@/types/message'
 import type { MemoryEntry } from '@/types'
 import type { UsageSummary } from '@/types/usage'
-import type { HostMessageItem, HostSessionRecord, HostWorkspaceBinding } from '@duya/agent-protocol'
+import type {
+  HostMessageItem,
+  HostSessionRecord,
+  HostWorkspaceBinding,
+  SessionEnvironment,
+  SessionRunStatus,
+  SessionSource,
+} from '@duya/agent-protocol'
 import type { HostProviderCatalog, HostProviderCatalogProvider } from '@duya/agent-protocol'
 import { peekUiServices } from '@/services'
 
@@ -60,6 +67,10 @@ export interface Thread {
   recencyAt?: number | null
   /** Plan 582 (G4): start of the most recent turn. */
   lastTurnStartedAt?: number | null
+  runStatus?: SessionRunStatus
+  source?: SessionSource
+  environment?: SessionEnvironment
+  unreadAt?: number | null
 }
 
 export interface Message {
@@ -232,6 +243,11 @@ interface DbThread {
   recency_at?: number | null
   /** Plan 582 (G4): start of the most recent turn, for "last active" copy. */
   last_turn_started_at?: number | null
+  run_status?: SessionRunStatus | null
+  source?: SessionSource | string | null
+  session_source?: SessionSource | null
+  environment?: SessionEnvironment | null
+  unread_at?: number | null
 }
 
 export interface DbMessage {
@@ -370,6 +386,14 @@ function dbThreadToThread(db: DbThread | null | undefined): Thread | null {
     // rather than dropping every thread to the bottom.
     recencyAt: db.recency_at ?? db.updated_at,
     lastTurnStartedAt: db.last_turn_started_at ?? null,
+    ...(db.run_status ? { runStatus: db.run_status } : {}),
+    ...(db.session_source
+      ? { source: db.session_source }
+      : db.source && db.source !== 'local'
+        ? { source: db.source as SessionSource }
+        : {}),
+    ...(db.environment ? { environment: db.environment } : {}),
+    unreadAt: db.unread_at ?? null,
   }
 }
 
@@ -954,7 +978,132 @@ function hostSessionToThread(session: HostSessionRecord): Thread {
     archivedAt: session.status === 'archived' ? session.updatedAt : null,
     recencyAt: session.recencyAt ?? session.updatedAt,
     lastTurnStartedAt: session.lastTurnStartedAt,
+    ...(session.runStatus ? { runStatus: session.runStatus } : {}),
+    ...(session.source ? { source: session.source } : {}),
+    ...(session.environment ? { environment: session.environment } : {}),
+    unreadAt: session.unreadAt ?? null,
   }
+}
+
+export async function markSessionReadIPC(sessionId: string): Promise<boolean> {
+  const services = peekUiServices()
+  if (services?.sessions.markRead) {
+    try {
+      return await services.sessions.markRead(sessionId as HostSessionRecord['id'])
+    } catch {
+      return false
+    }
+  }
+  const api = (window as unknown as {
+    electronAPI?: { session?: { markRead?: (id: string) => Promise<boolean> } }
+  }).electronAPI
+  if (api?.session?.markRead) {
+    try {
+      return await api.session.markRead(sessionId)
+    } catch {
+      return false
+    }
+  }
+  return false
+}
+
+export async function markAllSessionsReadIPC(): Promise<{ cleared: number }> {
+  const services = peekUiServices()
+  if (services?.sessions.markAllRead) {
+    try {
+      return await services.sessions.markAllRead()
+    } catch {
+      return { cleared: 0 }
+    }
+  }
+  const api = (window as unknown as {
+    electronAPI?: { session?: { markAllRead?: () => Promise<{ cleared: number }> } }
+  }).electronAPI
+  if (api?.session?.markAllRead) {
+    try {
+      return await api.session.markAllRead()
+    } catch {
+      return { cleared: 0 }
+    }
+  }
+  return { cleared: 0 }
+}
+
+export async function archiveAllSessionsIPC(): Promise<{ archived: number; skipped: number }> {
+  const services = peekUiServices()
+  if (services?.sessions.archiveAll) {
+    return services.sessions.archiveAll()
+  }
+  const api = (window as unknown as {
+    electronAPI?: { session?: { archiveAll?: () => Promise<{ archived: number; skipped: number }> } }
+  }).electronAPI
+  if (api?.session?.archiveAll) {
+    return api.session.archiveAll()
+  }
+  throw new Error('Archive-all API is unavailable in this client (restart Electron if recently built)')
+}
+
+export async function deleteAllSessionsIPC(
+  options: { includeArchived?: boolean } = { includeArchived: true },
+): Promise<{ deleted: number }> {
+  const services = peekUiServices()
+  if (services?.sessions.deleteAll) {
+    return services.sessions.deleteAll(options)
+  }
+  const api = (window as unknown as {
+    electronAPI?: {
+      session?: {
+        deleteAll?: (opts?: { includeArchived?: boolean }) => Promise<{ deleted: number }>
+      }
+    }
+  }).electronAPI
+  if (api?.session?.deleteAll) {
+    return api.session.deleteAll(options)
+  }
+  throw new Error('Delete-all API is unavailable in this client (restart Electron if recently built)')
+}
+
+export async function resetLocalSessionDataIPC(): Promise<{
+  sessionsDeleted: number
+  timelinesCleared: number
+}> {
+  const services = peekUiServices()
+  if (services?.sessions.resetLocalData) {
+    return services.sessions.resetLocalData()
+  }
+  const api = (window as unknown as {
+    electronAPI?: {
+      session?: {
+        resetLocalData?: () => Promise<{ sessionsDeleted: number; timelinesCleared: number }>
+      }
+    }
+  }).electronAPI
+  if (api?.session?.resetLocalData) {
+    return api.session.resetLocalData()
+  }
+  throw new Error('Reset-local-data API is unavailable in this client (restart Electron if recently built)')
+}
+
+export async function importRolloutFileIPC(input: {
+  sourcePath: string
+  mode: 'restore' | 'continue'
+  targetSessionId?: string
+}): Promise<{ sessionId: string; linesImported: number; linesSkipped: number; remapped: boolean }> {
+  const api = (window as unknown as {
+    electronAPI?: {
+      rollout?: {
+        import?: (arg: {
+          sourcePath: string
+          mode: 'restore' | 'continue'
+          targetSessionId?: string
+        }) => Promise<{ sessionId: string; linesImported: number; linesSkipped: number; remapped: boolean }>
+      }
+    }
+  }).electronAPI
+  if (!api?.rollout?.import) {
+    throw new Error('Rollout import is only available in desktop mode')
+  }
+  return api.rollout.import(input)
 }
 
 /**

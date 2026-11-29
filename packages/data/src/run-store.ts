@@ -441,6 +441,7 @@ export class RunStore {
             now,
             now,
           );
+        this.syncSessionRunStatus(input.sessionId, 'running', false);
         return { state: 'created', runId: id };
       } catch (error) {
         if (!isUniqueViolation(error)) throw error;
@@ -632,7 +633,43 @@ export class RunStore {
         runId,
         ...(epoch === undefined ? [] : [epoch]),
       );
+    if (result.changes > 0) {
+      try {
+        const row = this.db
+          .prepare('SELECT session_id FROM runs WHERE id = ?')
+          .get(runId) as { session_id: string } | undefined;
+        if (row?.session_id) {
+          this.syncSessionRunStatus(
+            row.session_id,
+            terminal.status === 'failed' ? 'error' : 'done',
+            true,
+          );
+        }
+      } catch {
+        // Best-effort sync; isolated RunStore tests may not create `sessions`.
+      }
+    }
     return result.changes > 0;
+  }
+
+  private syncSessionRunStatus(
+    sessionId: string,
+    runStatus: 'running' | 'done' | 'error',
+    stampUnread: boolean,
+  ): void {
+    try {
+      if (stampUnread) {
+        this.db
+          .prepare('UPDATE sessions SET run_status = ?, unread_at = ? WHERE id = ?')
+          .run(runStatus, Date.now(), sessionId);
+      } else {
+        this.db
+          .prepare('UPDATE sessions SET run_status = ? WHERE id = ?')
+          .run(runStatus, sessionId);
+      }
+    } catch {
+      // Isolated RunStore tests or pre-migration DBs may lack the columns.
+    }
   }
 
   /**

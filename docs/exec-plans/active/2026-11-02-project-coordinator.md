@@ -327,3 +327,41 @@ PR #619（`fix/coordinator-session-allowlist`）：architecture / typecheck / bu
 两项都已在 master 上复现，与本次改动无因果关系，两条独立证据：其一，两个 PR 的 diff 都没碰过 `packages/ai` 与 `packages/cli`（`git diff --stat origin/master...HEAD -- packages/ai packages/cli` 为空）；其二，在 base 为原样 `origin/master` 的分支上跑同样两个测试，失败签名逐字相同；把 bundle 换回 master 提交的版本后仍然同样失败，故也不是 bundle 重建引入的。master 的 CI 用 `vitest --changed` 收窄范围，合并提交没把这两个文件拉进 scope，才一直没暴露。
 
 PR #613（`chore/remove-plan-tool`）的 `architecture` job 一度红在 `reference ratchet: FAIL — 775 current / 772 baseline / 3 new`：`agent-retirement-gate` 把「新增对 `packages/agent` 的字面量引用」视为新增退役依赖，而 census 的退休台账**必须**写出被退休的路径，两者对同一批记录要求相反。已按门禁自带的 `RETIREMENT_GATE_FIXTURE_CONTEXT_START/END` 有界豁免（`isBoundedFixtureContext` 把标记区排除出计数，同文件已有先例）修复，验证 `reference ratchet: PASS — 772 current / 772 baseline / 0 new`、退出码 0、census 30/30 通过。
+
+### 桌面侧栏接入 Coordinator（2026-11-28）
+
+Owner：当前 Codex；worktree：`desktop-sidebar-apps`；分支：`codex/desktop-sidebar-apps`；base：`e37742bbd`。
+
+目标：项目行的独立箭头折叠分组，点击项目进入其 Coordinator，复用 Bot 对话界面并保留项目任务与工作会话。沿用已有 Coordinator 会话和发送链路。
+
+基线：Fedora / Node v26.13.0，`npx vitest run packages/ui/src/stores/__tests__/project-workspace-store.test.ts packages/ui/src/components/chat/BotDirectChatView.test.tsx packages/ui/src/components/layout/sidebar/ProjectGroupItem.subscription.test.tsx` 退出 0，42 项通过。
+
+下一步：接线并验证旧路径项目、实际桌面交互及类型和架构门禁。
+
+本轮实现：项目行箭头单独控制展开，项目主体通过现有项目工作台建立或恢复 Coordinator 会话，旧路径项目先经项目注册接口登记。协调对话使用 Bot 对话呈现，发送显式携带 `project-coordinator` 身份，项目任务与工作会话面板保留。侧栏“新对话”下恢复 Personal Bot 入口，顶部新建和搜索按钮与应用图标对齐。
+
+验证：基于 `e37742bbd` 加本任务 dirty 路径，Fedora Linux / Node v26.13.0；相关四个 Vitest 文件 50 项通过；`npm run architecture:check` 退出 0，无新增违规；`npm run typecheck:all` 曾退出 0，最终修改后的结果见后续记录。Electron 生产构建及当前检出的 Vite renderer 构建通过。临时 preview 配置下运行 `coordinator-sidebar-smoke.spec.ts`，退出 0，实际验证项目点击、协调会话创建、顶部按钮对齐和搜索、Personal Bot 入口、loopback provider 发送、project 工具声明及回复显示；未使用真实外部模型。测试使用隔离 namespace，并产生本地测试配置和缓存。
+
+重试记录：首次桌面测试的输入框定位使用 contenteditable，与 Bot composer 的 textbox 不符；第二次暴露 Coordinator 消息被 Bot 来源过滤，修复后第三次通过。完整 PR 检查和真实模型验收待进行。
+
+最终检查：`npm run typecheck:all`、`npm run architecture:check`、`npm run electron:build`、`npm run bundle:verify` 均退出 0。最终 Electron 冒烟在独立 namespace 使用本检出 preview renderer 和 loopback provider，1/1 通过，额外验证新建菜单可点击。当前源码有未提交改动，准备提交和 draft PR；未授权合并。构建产生的 worker bundle 非本任务变更，已恢复基线。worktree 因 PR 尚未集成而保留。
+
+交付接续：实现提交 `a88faed98` 已推送分支，后续提交更新此记录。最新 PR、review 与 CI 状态以 GitHub 为准；授权集成前保留 worktree。下一步：核对 PR 的自动检查与审查。
+
+### 修正桌面侧栏与个人 Bot（2026-11-29）
+
+Owner：当前 Codex · worktree：`desktop-sidebar-apps` · 分支：`codex/personal-bot-sidebar` · base：`46e692cee`。
+
+计划：移除独立的项目和工作流导航。保留会话列表中的项目分组和 Coordinator 入口。个人 Bot 直接打开固定对话，展开和折叠侧栏共用该入口。通过 Electron 冒烟验证侧栏与会话切换，再执行类型和架构门禁并提交 PR。
+
+追加验收：个人 Bot 与 Coordinator 各自复用长期会话。普通新对话使用主会话，避免与项目 Coordinator 混用。侧栏在项目、日期、置顶及归档分组中隐藏内部会话，项目入口依旧可用。
+
+追加验收：侧栏仅保留「应用」入口。应用启动按钮归到对应的已安装插件，插件市场与已安装管理共用页面。
+
+本检出 Fedora 45 / Node v26.13.0。基线：IPC 项目工作台 14/14，Bot dispatcher 与扩展/应用相关 24/24。以 `46e692cee` 加本轮源码验证：相关 Vitest 73 项通过，`typecheck:all`、`architecture:check`、`electron:build` 退出 0。Electron 侧栏冒烟通过，使用本地 loopback provider，覆盖长期会话 ID、上下文隔离、普通项目会话、侧栏隐藏和应用页标签切换。首轮暴露旧 Bot 记录没有工作目录，为原会话补绑；plain text fixture 通过实际请求历史验证 Bot 上下文，Bot 的可见回复使用 SendMessage 链路。
+
+远端 master 已前进至 `935388fe1`。下一步：在该基线上复验，并创建 PR。
+
+基于 `935388fe1` 重放后的源码 `d94cde746` 复验通过。八个 Vitest 文件 73 项通过，`npm run architecture:check`、`npm run typecheck:all`、`npm run electron:build` 均退出 0。Playwright smoke 2/2，覆盖侧栏工作台及安装插件后从应用页打开 MCP 资源。仅构建生成的两个 worker bundle 文件已恢复到 base。提交 PR 后保留 worktree，待 review、CI 和集成授权。
+
+交付：[Draft PR #672](https://github.com/lava-chen/duya/pull/672)，实现提交 `6da94092a`。下一步是在 PR 上核对最新 CI 与审查，再按授权集成。

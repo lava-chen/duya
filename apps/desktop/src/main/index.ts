@@ -24,8 +24,7 @@ import { registerProviderIpcHandlers } from './services/providers/provider-ipc-h
 import { getProviderStore } from './services/providers/provider-store-electron';
 import { registerNetHandlers } from './ipc/net-handlers';
 import { registerDuyaLinkHandlers } from './ipc/duya-link-handlers';
-import { startGatewayProcess, stopGatewayProcess, registerGatewayIpcHandlers, forwardToGateway, isGatewaySession, waitForGatewayReady } from './gateway/index';
-import { getOrBuildInitConfig } from './gateway/message-bus';
+import { getDesktopGatewayService, stopGatewayProcess, registerGatewayIpcHandlers, forwardToGateway, isGatewaySession } from './gateway/index';
 import { resolveDatabasePath, updateDatabasePath } from './config/index';
 import { getConfigStore } from './config/store-instance';
 import { migrateConfig, migrateCronJobsToFile } from './config/migrate';
@@ -33,7 +32,6 @@ import { resolveConfigRoot, resolveConfigTomlPath } from './config/compass';
 import { defaultCronFilePath } from './automation/cron-file';
 import { initChannelManager, getChannelManager } from './messaging/index';
 import { subscribeMcpConfigHotReload } from './services/mcp-config';
-import { initPerformanceMonitor } from './services/performance-monitor';
 import { sweepUnreferencedSnapshots } from './services/snapshot-gc';
 import { resolveRolloutRoot } from './config/boot-config';
 import { initLowPower } from './services/low-power';
@@ -612,7 +610,6 @@ if (gotTheLock) {
     // process.env, and main services read isLowPowerEnabled() live.
     initLowPower();
 
-    initPerformanceMonitor();
     initSessionManager();
 
     // Recap service for session context recovery
@@ -702,24 +699,20 @@ if (gotTheLock) {
     // previous behaviour where gateway would never come up unless the
     // user toggled the Bridge section in Settings.
     try {
-      const gatewayConfig = getOrBuildInitConfig();
-      if (gatewayConfig.autoStart) {
-        logger.info('Gateway auto-start enabled, spawning gateway', undefined, 'Main');
-        const child = startGatewayProcess(gatewayConfig);
-        // Don't await waitForGatewayReady() — the renderer can show a
-        // "starting" state via gateway:status IPC while the handshake
-        // completes asynchronously (matches spawnAgentServer's pattern).
-        void waitForGatewayReady(gatewayConfig, child, 15_000).catch((error) => {
-          logger.error(
-            'Gateway failed to become ready during auto-start',
-            error instanceof Error ? error : new Error(String(error)),
-            undefined,
-            'Main',
-          );
-        });
-      } else {
-        logger.info('Gateway auto-start disabled, waiting for explicit IPC', undefined, 'Main');
-      }
+      void getDesktopGatewayService().startIfAutoStartEnabled().then((started) => {
+        if (started) {
+          logger.info('Gateway auto-start initiated through Host gateway service', undefined, 'Main');
+        } else {
+          logger.info('Gateway auto-start skipped (disabled or no enabled platforms)', undefined, 'Main');
+        }
+      }).catch((error) => {
+        logger.error(
+          'Gateway failed to become ready during auto-start',
+          error instanceof Error ? error : new Error(String(error)),
+          undefined,
+          'Main',
+        );
+      });
     } catch (error) {
       logger.error('Failed to auto-start gateway', error instanceof Error ? error : new Error(String(error)), undefined, 'Main');
     }

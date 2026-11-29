@@ -114,6 +114,7 @@ export interface BotDirectSendPayload {
 
 export interface BotDirectChatViewProps {
   sessionId: string;
+  coordinatorName?: string;
   messages: Message[];
   isStreaming: boolean;
   isFinalizing: boolean;
@@ -421,6 +422,7 @@ function AnsweredAskRow({
 
 export function BotDirectChatView({
   sessionId,
+  coordinatorName,
   messages: messagesProp,
   isStreaming,
   isFinalizing,
@@ -464,28 +466,28 @@ export function BotDirectChatView({
   // the shared logical-send dedupe (persisted rows win). When the IPC is
   // not wired (web build / jsdom tests) the hook bails out empty and the
   // prop transcript renders as-is.
-  const { messages: persistedTranscript, usageMessages, refresh: refreshTranscript } = useBotDirectTranscript(sessionId);
+  const { messages: persistedTranscript, usageMessages, refresh: refreshTranscript } = useBotDirectTranscript(coordinatorName ? null : sessionId);
   const ipcWired =
     typeof window !== "undefined" &&
     !!window.electronAPI?.message?.botDirectGetTranscript;
   const messages = useMemo(() => {
-    if (!ipcWired) return messagesProp;
+    if (coordinatorName || !ipcWired) return messagesProp;
     return mergeInFlightOptimisticMessages(persistedTranscript, messagesProp).merged;
-  }, [ipcWired, persistedTranscript, messagesProp]);
+  }, [coordinatorName, ipcWired, persistedTranscript, messagesProp]);
 
   const contact = useMemo(
     () => contacts.find((c) => c.agentId === agentId) ?? null,
     [contacts, agentId],
   );
 
-  const botName = contact?.name ?? agentId ?? sessionId;
+  const botName = coordinatorName ?? contact?.name ?? agentId ?? sessionId;
   const subtitle = contact?.title || contact?.description || "";
   // Plan 491 P1.2 / 477 P3.1: the persistent bot session is now lazily
   // created server-side on first send (`session:ensureBot`), so a 2-part
   // placeholder id (`bot:<agentId>`) is directly sendable — the old
   // boundThreadId (3-part) requirement permanently disabled the composer.
   // The bot only needs to exist in the configured roster.
-  const canSendToBot = contact != null;
+  const canSendToBot = Boolean(coordinatorName) || contact != null;
   const busy = isStreaming || isFinalizing;
 
   // Manual context compression (context-ring "compress" button): mirrors
@@ -718,7 +720,7 @@ export function BotDirectChatView({
       // cues) in one place. This row builder, the transcript hook, and the
       // realtime merge all branch on the same predicate — the earlier four
       // divergent filters are gone.
-      if (!isBotDirectDisplayable(message)) continue;
+      if (!coordinatorName && !isBotDirectDisplayable(message)) continue;
       // Plan 477 P4.4: DM marker rows render as their own card type — they
       // do not participate in bubble grouping (previousRole unchanged).
       if (isAgentDmMarkerMessage(message)) {
@@ -864,7 +866,7 @@ export function BotDirectChatView({
     }
     closeBubbleGroup();
     return result;
-  }, [messages]);
+  }, [messages, coordinatorName]);
 
   // Renders one transcript row (with date separator when the calendar day
   // changes). Extracted so answered-ask traces can splice between rows at

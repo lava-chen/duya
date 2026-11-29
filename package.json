@@ -232,6 +232,9 @@
     "node": ">=22"
   },
   "overrides": {
-    "node-abi": "^4.35.0"
+    "node-abi": "^4.35.0",
+    "concurrently": {
+      "shell-quote": "1.12.0"
+    }
   }
 }

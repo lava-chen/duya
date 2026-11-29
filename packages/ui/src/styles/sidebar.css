@@ -143,19 +143,8 @@
    sidebar's right edge (±4px) directly, so the layout stays seamless. */
 
 .app-sidebar {
-  /* Glassmorphism: a translucent frosted pane floating over the shell's
-     aurora gradient (and, on native platforms, the OS wallpaper). */
-  /* No backdrop-filter here: on native (data-backdrop) windows the OS Mica
-     material already blurs the backdrop cheaply, so a translucent fill alone
-     reads as glass. A CSS blur would re-sample the full-height surface on
-     every repaint (double-blur cost + fullscreen/repaint instability). */
-  background: color-mix(in srgb, var(--bg-canvas) 78%, transparent);
-  /* Codex parity (2026-10-22): the sidebar chrome is tight. The old
-     0.95rem padding + 0.95rem column gap gave every block a 15px cushion,
-     which is what made duya's sidebar read as "loose" next to Claude Code's.
-     Measured off a side-by-side capture: Claude Code's nav rows sit 33px
-     apart, duya's sat 40px. */
-  padding: 0.5rem 0.5rem 0.5rem 0.5rem;
+  background: var(--sidebar-surface);
+  padding: 0.5rem;
   display: flex;
   flex-direction: column;
   gap: 0.5rem;
@@ -266,31 +255,28 @@ html[data-glass-repair] .attachment-preview-overlay {
 .sidebar-primary-group {
   display: flex;
   flex-direction: column;
-  gap: 0;
+  gap: 2px;
 }
 
 .sidebar-primary-nav {
   display: flex;
   flex-direction: column;
-  gap: 0;
+  gap: 2px;
 }
 
 .sidebar-primary-link {
   display: flex;
   align-items: center;
-  gap: 6px;
-  /* Align the nav label with the section and project name columns. */
-  padding: 4.5px 9.5px;
+  gap: 8px;
+  height: 30px;
+  padding: 0 8px;
   margin: 0;
-  border-radius: 8px;
-  color: var(--sidebar-muted);
-  /* Claude parity (2026-10-26, measured on Claude Code desktop 3.6556.2.0):
-     the nav label is a 13px glyph — read off a pixel capture of the live
-     window (ink band 17 physical px / 1.25 DPR = 13.6 CSS px cap height on
-     a 13px font). */
+  border-radius: 6px;
+  color: var(--sidebar-text);
   font-size: 13px;
+  font-weight: 450;
   transition: background-color 0.15s ease, color 0.15s ease;
-  line-height: 1.4;
+  line-height: 1.2;
   width: 100%;
   box-sizing: border-box;
 }
@@ -301,6 +287,8 @@ html[data-glass-repair] .attachment-preview-overlay {
   flex-shrink: 0;
   display: block;
   stroke-width: 1.65;
+  color: var(--sidebar-muted);
+  transition: color 0.15s ease;
 }
 
 /* Icon container for consistent alignment */
@@ -311,45 +299,60 @@ html[data-glass-repair] .attachment-preview-overlay {
   align-items: center;
   justify-content: center;
   flex-shrink: 0;
+  color: var(--sidebar-muted);
 }
 
 .sidebar-new-chat-btn svg {
   width: 15px !important;
   height: 15px !important;
   stroke-width: 1.65;
+  color: var(--sidebar-muted);
+  transition: color 0.15s ease;
 }
 
 .sidebar-primary-link:hover {
-  background: var(--surface-hover);
-  color: var(--text);
+  background: var(--sidebar-row-hover);
+  color: var(--sidebar-text);
+}
+
+.sidebar-primary-link:hover svg,
+.sidebar-primary-link:hover .nav-icon,
+.sidebar-primary-link.active svg,
+.sidebar-primary-link.active .nav-icon {
+  color: var(--sidebar-text);
 }
 
 .sidebar-primary-link.active {
-  background: var(--surface);
-  color: var(--text);
+  background: var(--sidebar-row-active);
+  color: var(--sidebar-text);
   font-weight: 500;
 }
 
 .sidebar-new-chat-btn {
   display: flex;
   align-items: center;
-  gap: 6px;
-  /* The first nav row shares the same inset and type scale as the links below. */
-  padding: 4.5px 9.5px;
+  gap: 8px;
+  height: 30px;
+  padding: 0 8px;
   margin: 0;
-  border-radius: 8px;
+  border-radius: 6px;
+  background: transparent;
   color: var(--sidebar-text);
-  /* The first nav row shares the same inset and type scale as the links below. */
   font-size: 13px;
+  font-weight: 450;
   transition: background-color 0.15s ease, color 0.15s ease;
-  line-height: 1.4;
+  line-height: 1.2;
   width: 100%;
   box-sizing: border-box;
 }
 
 .sidebar-new-chat-btn:hover {
-  background: var(--surface-hover);
-  color: var(--text);
+  background: var(--sidebar-row-hover);
+  color: var(--sidebar-text);
+}
+
+.sidebar-new-chat-btn:hover svg {
+  color: var(--sidebar-text);
 }
 
 .sidebar-divider {
@@ -381,62 +384,103 @@ html[data-glass-repair] .attachment-preview-overlay {
 .sidebar-section-action {
   border: 0;
   background: transparent;
-  color: var(--muted);
+  color: var(--sidebar-muted, var(--muted));
   cursor: pointer;
-  /* Claude parity (2026-10-23): 20×20 so the button fits inside the 21px
-     group caption line instead of overflowing it. */
   padding: 0;
-  border-radius: 0.3rem;
+  border-radius: 6px;
   display: grid;
   place-items: center;
-  transition: background-color 0.2s ease, color 0.2s ease;
+  transition: background-color 0.15s ease, color 0.15s ease;
   box-sizing: border-box;
-  width: 20px;
-  height: 20px;
+  width: 22px;
+  height: 22px;
 }
 
 .sidebar-section-action:hover {
-  background: var(--surface-hover);
-  color: var(--text);
+  background: var(--sidebar-row-hover, var(--surface-hover));
+  color: var(--sidebar-text, var(--text));
 }
 
-.sidebar-section-action.active {
-  background: var(--surface);
-  color: var(--accent);
+.sidebar-section-action:focus {
+  outline: none;
+}
+
+.sidebar-section-action:focus-visible {
+  outline: 1.5px solid var(--focus, var(--accent));
+  outline-offset: 1px;
+}
+
+.sidebar-section-action.active,
+.sidebar-section-action[aria-expanded="true"] {
+  background: var(--sidebar-row-active, var(--surface));
+  color: var(--sidebar-text, var(--text));
+}
+
+.sidebar-section-action.has-active-filters {
+  position: relative;
+  color: var(--accent, #2a78d6);
+}
+
+.sidebar-section-action.has-active-filters::after {
+  content: "";
+  position: absolute;
+  top: 2px;
+  right: 2px;
+  width: 5px;
+  height: 5px;
+  border-radius: 999px;
+  background: var(--accent, #2a78d6);
 }
 
 .sidebar-project-menu {
   position: fixed;
-  padding: 4px;
+  padding: 5px;
   border-radius: 12px;
   background: var(--command-menu-bg);
-  border: 1px solid var(--command-menu-border);
-  min-width: 150px;
-  z-index: 100;
+  border: 1px solid var(--command-menu-border, color-mix(in srgb, var(--text) 8%, transparent));
+  box-shadow: 0 6px 24px rgba(0, 0, 0, 0.08), 0 1px 3px rgba(0, 0, 0, 0.04);
+  min-width: 180px;
+  z-index: 1000;
   overflow: visible;
 }
 
 .sidebar-project-menu-item {
   border: 0;
   background: transparent;
-  color: var(--text);
+  color: var(--sidebar-text, var(--text));
   cursor: pointer;
   display: flex;
   align-items: center;
-  gap: 0.45rem;
+  gap: 8px;
   width: 100%;
   min-width: 0;
+  min-height: 30px;
   margin: 0;
-  padding: 0.3rem 0.6rem;
-  border-radius: 0.3rem;
-  font-size: 0.78rem;
+  padding: 5px 9px;
+  border-radius: 7px;
+  font-size: 13px;
   text-align: left;
   justify-content: flex-start;
-  transition: background-color 0.15s ease, color 0.15s ease;
+  transition: background-color 0.1s ease, color 0.1s ease;
 }
 
-.sidebar-project-menu-item:hover:not(:disabled) {
-  background: var(--surface-hover);
+.sidebar-project-menu-item:hover:not(:disabled),
+.sidebar-project-menu-item.is-open:not(:disabled) {
+  background: color-mix(in srgb, var(--text) 5.5%, transparent);
+}
+
+.sidebar-project-menu-section-title {
+  display: block;
+  padding: 4px 8px 2px;
+  font-size: 11.5px;
+  font-weight: 500;
+  color: var(--muted);
+}
+
+.sidebar-project-menu-divider {
+  height: 1px;
+  background: var(--border);
+  margin: 4px 0;
 }
 
 /* Claude parity (2026-10-22): a filter row shows its current value on the
@@ -444,7 +488,7 @@ html[data-glass-repair] .attachment-preview-overlay {
    flyout. Muted and small — it is state, not an action. */
 .sidebar-project-menu-item-value {
   margin-left: auto;
-  font-size: 0.72rem;
+  font-size: 12px;
   color: var(--muted);
   white-space: nowrap;
   overflow: hidden;
@@ -498,6 +542,7 @@ html[data-glass-repair] .attachment-preview-overlay {
   display: inline-flex;
   align-items: center;
   justify-content: center;
+  color: var(--sidebar-muted, var(--muted));
 }
 
 .sidebar-project-menu-item-description {
@@ -511,28 +556,15 @@ html[data-glass-repair] .attachment-preview-overlay {
 }
 
 .sidebar-project-submenu {
-  /* The submenu is portaled to <body> by DropdownMenu.SubmenuItem so it
-     escapes the parent list's overflow clipping. Position comes from
-     floating-ui (usePopoverPlacement); width comes from the parent
-     DropdownMenu's `minWidth` / `maxWidth` props (passed through as
-     inline styles) so a fixed-width picker host stays consistent.
-     Visual chrome mirrors `.sidebar-project-menu` exactly — same
-     background, border, radius, padding — and deliberately has NO
-     box-shadow, so the submenu reads as a continuation of the parent
-     rather than a floating dialog. */
   display: flex;
   flex-direction: column;
-  padding: 4px;
+  padding: 5px;
   border-radius: 12px;
   background: var(--command-menu-bg);
-  border: 1px solid var(--command-menu-border);
+  border: 1px solid var(--command-menu-border, color-mix(in srgb, var(--text) 8%, transparent));
+  box-shadow: 0 6px 24px rgba(0, 0, 0, 0.08), 0 1px 3px rgba(0, 0, 0, 0.04);
+  min-width: 160px;
   z-index: 1100; /* above the parent menu's 1000 */
-}
-
-.sidebar-project-menu-divider {
-  height: 1px;
-  background: var(--border);
-  margin: 0.25rem 0.6rem;
 }
 
 .sidebar-project-menu-header {
@@ -582,31 +614,11 @@ html[data-glass-repair] .attachment-preview-overlay {
   flex-direction: column;
 }
 
-.sidebar-project-menu-section-title {
-  font-size: 0.7rem;
-  color: var(--text-secondary);
-  padding: 0.25rem 0.6rem 0.1rem;
-  user-select: none;
-}
-
 .sidebar-project-menu-check {
   display: inline-flex;
   width: 12px;
   height: 12px;
   flex-shrink: 0;
-}
-
-.sidebar-project-submenu {
-  position: absolute;
-  left: calc(100% - 4px);
-  top: -6px;
-  padding: 6px 0;
-  border-radius: 0.5rem;
-  background: var(--bg-canvas);
-  border: 1px solid var(--border);
-  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.25), 0 2px 8px rgba(0, 0, 0, 0.15);
-  min-width: 150px;
-  z-index: 101;
 }
 
 .empty-state {
@@ -648,28 +660,24 @@ html[data-glass-repair] .attachment-preview-overlay {
 .project-group-header {
   display: flex;
   align-items: center;
-  gap: 0.375rem;
-  /* Claude parity (2026-10-23): a project row is a compact 21px caption with
-     a 2.3px gap under it — measured off a real Claude Code desktop capture.
-     The previous 28px header was a whole session-row height, which pushed
-     every project's first session a full row down. */
-  height: 21px;
-  padding: 0 10px;
-  margin: 0 0 2.3px;
+  gap: 8px;
+  height: 30px;
+  padding: 0 8px;
+  margin: 0;
   width: 100%;
   box-sizing: border-box;
-  color: var(--sidebar-muted);
+  color: var(--sidebar-text);
   font-size: 13px;
   font-weight: 450;
   cursor: pointer;
   position: relative;
   border-radius: 6px;
-  transition: background-color 0.2s ease, color 0.2s ease;
+  transition: background-color 0.15s ease, color 0.15s ease;
 }
 
 .project-group-header:hover {
-  background: color-mix(in srgb, var(--text) 4.5%, transparent);
-  color: var(--text);
+  background: var(--sidebar-row-hover);
+  color: var(--sidebar-text);
 }
 
 /* Plus button in project group header */
@@ -792,7 +800,13 @@ html[data-glass-repair] .attachment-preview-overlay {
 }
 
 .app-sidebar .project-group-icon {
-  display: none;
+  display: block;
+  opacity: 1;
+  color: var(--sidebar-muted);
+  width: 15px !important;
+  height: 15px !important;
+  pointer-events: none;
+  transition: opacity 0.12s ease;
 }
 
 .project-group-name {
@@ -806,23 +820,48 @@ html[data-glass-repair] .attachment-preview-overlay {
 }
 
 .app-sidebar .project-group-name {
-  flex: 0 1 auto;
+  flex: 1;
+  min-width: 0;
+  border: 0;
+  background: transparent;
+  padding: 0;
+  margin: 0;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
 }
 
+/* Cursor parity: swap the leading folder glyph for the collapse caret in-place
+   on hover/focus so the project name aligns with the nav labels above. */
 .app-sidebar .project-group-caret {
+  position: absolute;
+  left: 8px;
+  top: 50%;
+  transform: translateY(-50%);
+  z-index: 2;
   display: inline-flex;
   align-items: center;
-  color: var(--muted);
-  opacity: 0.65;
+  justify-content: center;
+  color: var(--sidebar-muted);
+  opacity: 0;
+  width: 15px;
+  height: 15px;
   flex-shrink: 0;
+  border: 0;
+  background: transparent;
+  padding: 0;
+  cursor: pointer;
+  transition: opacity 0.12s ease;
 }
 
-.app-sidebar .project-group-caret.expanded {
+.app-sidebar .project-group-header:hover .project-group-icon,
+.app-sidebar .project-group-header:focus-within .project-group-icon {
   opacity: 0;
 }
 
-.app-sidebar .project-group-header:hover .project-group-caret.expanded {
-  opacity: 0.65;
+.app-sidebar .project-group-header:hover .project-group-caret,
+.app-sidebar .project-group-header:focus-within .project-group-caret {
+  opacity: 1;
 }
 
 .app-sidebar .project-group-add-btn {
@@ -844,14 +883,12 @@ html[data-glass-repair] .attachment-preview-overlay {
 
 .app-sidebar {
   --sidebar-name-column-x: 18px;
-  /* The sidebar's own text ramp. The dark values are sampled off a pixel
-     capture of the live Claude Code desktop window (2026-10-26, 3.6556.2.0):
-     session titles render at #DDDCDC and group captions at #8F8C8C — both a
-     shade off the global --text / --muted, which read too cold and too
-     bright against the warm sidebar surface. The light theme keeps the
-     global ramp until a light-mode capture gives it its own numbers. */
-  --sidebar-text: var(--text);
-  --sidebar-muted: var(--muted);
+  /* Neutral list ramp on the flat sidebar surface. Titles use a soft charcoal
+     (#3b3b3b) and hover/active pills stay airy (4.5% / 7%), matching Cursor. */
+  --sidebar-text: #3b3b3b;
+  --sidebar-muted: #717171;
+  --sidebar-row-hover: color-mix(in srgb, var(--sidebar-text) 4.5%, transparent);
+  --sidebar-row-active: color-mix(in srgb, var(--sidebar-text) 7%, transparent);
   /* Claude parity (2026-10-27): a hovered group caption brightens one step
      without a background wash. The step is taken from the two MEASURED
      sidebar values above (caption #8F8C8C → session title #DDDCDC) and
@@ -870,8 +907,10 @@ html[data-glass-repair] .attachment-preview-overlay {
 }
 
 :root[data-theme="dark"] .app-sidebar {
-  --sidebar-text: #dddcdc;
-  --sidebar-muted: #8f8c8c;
+  --sidebar-text: #e4e4e4;
+  --sidebar-muted: #8d8d8d;
+  --sidebar-row-hover: color-mix(in srgb, var(--sidebar-text) 8%, transparent);
+  --sidebar-row-active: color-mix(in srgb, var(--sidebar-text) 14%, transparent);
   --sidebar-status-awaiting: #fab219;
   --sidebar-status-unread: #2a78d6;
   --sidebar-badge-pr: #32d64b;
@@ -883,7 +922,7 @@ html[data-glass-repair] .attachment-preview-overlay {
   margin: 0;
   display: flex;
   flex-direction: column;
-  gap: 1px;
+  gap: 2px;
 }
 
 .project-group-expand-all {
@@ -940,10 +979,11 @@ html[data-glass-repair] .attachment-preview-overlay {
 }
 
 .app-sidebar .project-group-threads .thread-item {
-  /* Keep row surfaces full width while titles align with project names. */
+  /* Align the 15px leading status-dot slot directly under the 15px folder/nav
+     icon column (8px row pad + 15px icon slot + 8px gap = 31px title start). */
   width: 100%;
   margin: 0;
-  padding-left: 10px;
+  padding-left: 8px;
 }
 
 .thread-item {
@@ -1147,16 +1187,14 @@ html[data-glass-repair] .attachment-preview-overlay {
 
 /* Keep session row geometry scoped to the app sidebar; ThreadListItem is shared. */
 .app-sidebar .thread-item {
-  height: 28.5px;
-  min-height: 28.5px;
-  flex: 0 0 28.5px;
-  padding: 0 10px;
-  /* Claude parity (2026-10-23): 8px corners, as measured on Claude Code's
-     selected session row. */
-  border-radius: 8px;
+  height: 28px;
+  min-height: 28px;
+  flex: 0 0 28px;
+  padding: 0 8px;
+  border-radius: 6px;
   /* Match the nav rows and group captions. */
   font-size: 13px;
-  font-weight: 450;
+  font-weight: 400;
   /* The title inherits the row's colour, so the sidebar ramp applies here. */
   color: var(--sidebar-text);
   /* Claude parity (2026-10-23): the trailing slot sits 8px off the title. */
@@ -1165,16 +1203,14 @@ html[data-glass-repair] .attachment-preview-overlay {
 }
 
 .app-sidebar .thread-item:hover {
-  background: color-mix(in srgb, var(--text) 4.5%, transparent);
+  background: var(--sidebar-row-hover);
   color: var(--sidebar-text);
 }
 
 .app-sidebar .thread-item.active {
-  background: color-mix(in srgb, var(--text) 8%, transparent);
+  background: var(--sidebar-row-active);
   color: var(--sidebar-text);
-  /* Claude parity (2026-10-23): the selected session is set at 600 — the
-     weight measured on Claude Code's selected row. */
-  font-weight: 600;
+  font-weight: 450;
 }
 
 .app-sidebar .thread-item:hover .thread-item-title {
@@ -1190,8 +1226,10 @@ html[data-glass-repair] .attachment-preview-overlay {
 }
 
 .app-sidebar .thread-item-time {
-  font-size: 11px;
-  opacity: 0.42;
+  font-size: 12px;
+  color: var(--sidebar-muted);
+  font-variant-numeric: tabular-nums;
+  opacity: 1;
 }
 
 /* Plan 549 (Track B): archived rows dim the title text and use a
@@ -1967,4 +2005,179 @@ html[data-glass-repair] .attachment-preview-overlay {
   height: 1px;
   background: var(--border);
   margin: 0.25rem 0;
+}
+
+.app-sidebar-column:not([data-collapsed]) .sidebar-top {
+  position: absolute;
+  top: 9px;
+  right: 10px;
+  z-index: 10;
+  -webkit-app-region: no-drag;
+}
+
+.app-sidebar-column:not([data-collapsed]) .sidebar-top button {
+  -webkit-app-region: no-drag;
+}
+
+.sidebar-personal-bot .sidebar-tab-badge {
+  position: static;
+  margin-inline-start: auto;
+  box-shadow: none;
+}
+
+.app-sidebar .sidebar-bottom {
+  padding: 6px 0 0;
+  border-top: 1px solid color-mix(in srgb, var(--sidebar-text) 6%, transparent);
+  margin-top: auto;
+}
+
+.app-sidebar .sidebar-settings {
+  height: 30px;
+  padding: 0 8px;
+  border-radius: 6px;
+  color: var(--sidebar-muted);
+  font-size: 13px;
+  font-weight: 450;
+}
+
+.app-sidebar .sidebar-settings:hover {
+  background: var(--sidebar-row-hover);
+  color: var(--sidebar-text);
+}
+
+.app-sidebar .sidebar-settings svg {
+  width: 15px !important;
+  height: 15px !important;
+  stroke-width: 1.65;
+}
+
+.app-sidebar .theme-toggle {
+  width: 30px;
+  height: 30px;
+  border-radius: 6px;
+  color: var(--sidebar-muted);
+}
+
+.app-sidebar .theme-toggle:hover {
+  background: var(--sidebar-row-hover);
+  color: var(--sidebar-text);
+}
+
+.app-sidebar[data-show-updated="false"] .thread-item-time {
+  display: none;
+}
+
+.app-sidebar[data-show-pr="false"] .session-badge-pr,
+.app-sidebar[data-show-pr="false"] .session-badge-merge {
+  display: none;
+}
+
+.app-sidebar[data-show-branch="false"] .session-badge-branch {
+  display: none;
+}
+
+/* Leading status dot on sidebar session rows (Cursor parity).
+   Hidden outside `.app-sidebar` so shared ThreadListItem usages keep their layout. */
+.thread-item-leading-dot {
+  display: none;
+}
+
+.app-sidebar .thread-item-leading-dot {
+  display: inline-block;
+  width: 6px;
+  height: 6px;
+  margin-inline: 4.5px;
+  border-radius: 999px;
+  flex-shrink: 0;
+  background: color-mix(in srgb, var(--sidebar-text) 24%, transparent);
+}
+
+.app-sidebar .thread-item-leading-dot.is-active,
+.app-sidebar .thread-item-leading-dot-idle.is-active {
+  background: transparent;
+  box-shadow: inset 0 0 0 1.4px color-mix(in srgb, var(--sidebar-text) 42%, transparent);
+}
+
+.app-sidebar .thread-item-leading-dot-unread {
+  background: var(--sidebar-status-unread, #2a78d6);
+}
+
+.app-sidebar .thread-item-leading-dot-awaiting {
+  background: var(--sidebar-status-awaiting, #fab219);
+}
+
+.app-sidebar .thread-item-leading-dot-error {
+  background: var(--danger, #ef4444);
+}
+
+.app-sidebar .thread-item-leading-dot-running {
+  background: transparent;
+  box-shadow: inset 0 0 0 1.4px var(--sidebar-status-unread, #2a78d6);
+}
+
+.thread-hover-card {
+  position: fixed;
+  z-index: 1150;
+  width: 280px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: var(--command-menu-bg);
+  border: 1px solid color-mix(in srgb, var(--text) 9%, transparent);
+  box-shadow: 0 4px 18px rgba(0, 0, 0, 0.08), 0 1px 3px rgba(0, 0, 0, 0.04);
+  pointer-events: none;
+  color: var(--text);
+}
+
+.thread-hover-card-title {
+  font-size: 13px;
+  font-weight: 500;
+  line-height: 1.35;
+  margin-bottom: 8px;
+  word-break: break-word;
+}
+
+.thread-hover-card-meta {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.thread-hover-card-row {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 12px;
+  color: var(--sidebar-muted, var(--muted));
+  min-width: 0;
+}
+
+.thread-hover-card-row svg {
+  flex-shrink: 0;
+  opacity: 0.85;
+}
+
+.thread-hover-card-row > span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.thread-hover-card-muted {
+  opacity: 0.85;
+}
+
+.thread-hover-card-tags {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin-top: 2px;
+}
+
+.thread-hover-card-tag {
+  font-size: 11px;
+  line-height: 1.2;
+  padding: 2px 6px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--sidebar-text, var(--text)) 6%, transparent);
+  color: var(--sidebar-muted, var(--muted));
 }

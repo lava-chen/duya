@@ -97,7 +97,7 @@
       "format": "esm"
     },
     "packages/data/src/session-store.ts": {
-      "bytes": 27220,
+      "bytes": 35433,
       "imports": [],
       "format": "esm"
     },
@@ -181,7 +181,7 @@
       "format": "esm"
     },
     "packages/agent-protocol/src/session-api.ts": {
-      "bytes": 18774,
+      "bytes": 21131,
       "imports": [],
       "format": "esm"
     },
@@ -517,6 +517,11 @@
       "imports": [],
       "format": "esm"
     },
+    "packages/agent-protocol/src/gateway-control.ts": {
+      "bytes": 5328,
+      "imports": [],
+      "format": "esm"
+    },
     "packages/agent-protocol/src/send-message-state.ts": {
       "bytes": 1961,
       "imports": [],
@@ -645,7 +650,7 @@
       "format": "esm"
     },
     "packages/agent-protocol/src/index.ts": {
-      "bytes": 6108,
+      "bytes": 6146,
       "imports": [
         {
           "path": "packages/agent-protocol/src/version.ts",
@@ -923,6 +928,11 @@
           "original": "./gateway-threads.js"
         },
         {
+          "path": "packages/agent-protocol/src/gateway-control.ts",
+          "kind": "import-statement",
+          "original": "./gateway-control.js"
+        },
+        {
           "path": "packages/agent-protocol/src/send-message-state.ts",
           "kind": "import-statement",
           "original": "./send-message-state.js"
@@ -1079,7 +1089,7 @@
       "format": "esm"
     },
     "packages/data/src/run-store.ts": {
-      "bytes": 39461,
+      "bytes": 40605,
       "imports": [
         {
           "path": "node:crypto",
@@ -30354,7 +30364,7 @@
       "format": "esm"
     },
     "packages/host/src/worker-limits.ts": {
-      "bytes": 9074,
+      "bytes": 7728,
       "imports": [
         {
           "path": "node:module",
@@ -30738,7 +30748,7 @@
       "format": "esm"
     },
     "packages/host/src/http-client.ts": {
-      "bytes": 113976,
+      "bytes": 118385,
       "imports": [],
       "format": "esm"
     },
@@ -31704,7 +31714,7 @@
       "format": "esm"
     },
     "packages/host/src/session-api.ts": {
-      "bytes": 35423,
+      "bytes": 38804,
       "imports": [
         {
           "path": "node:crypto",
@@ -32701,7 +32711,7 @@
       "format": "esm"
     },
     "packages/host/src/http-server.ts": {
-      "bytes": 278227,
+      "bytes": 293398,
       "imports": [
         {
           "path": "packages/host/src/plugins/http.ts",
@@ -32884,6 +32894,120 @@
     "packages/host/src/local-gateway-thread-api.ts": {
       "bytes": 813,
       "imports": [],
+      "format": "esm"
+    },
+    "packages/host/src/gateway/types.ts": {
+      "bytes": 1583,
+      "imports": [],
+      "format": "esm"
+    },
+    "packages/host/src/gateway/config.ts": {
+      "bytes": 11696,
+      "imports": [
+        {
+          "path": "node:fs",
+          "kind": "import-statement",
+          "external": true
+        },
+        {
+          "path": "node:os",
+          "kind": "import-statement",
+          "external": true
+        },
+        {
+          "path": "node:path",
+          "kind": "import-statement",
+          "external": true
+        },
+        {
+          "path": "node_modules/@iarna/toml/toml.js",
+          "kind": "import-statement",
+          "original": "@iarna/toml"
+        }
+      ],
+      "format": "esm"
+    },
+    "packages/host/src/gateway/lifecycle.ts": {
+      "bytes": 12458,
+      "imports": [
+        {
+          "path": "node:child_process",
+          "kind": "import-statement",
+          "external": true
+        },
+        {
+          "path": "node:fs",
+          "kind": "import-statement",
+          "external": true
+        },
+        {
+          "path": "node:path",
+          "kind": "import-statement",
+          "external": true
+        },
+        {
+          "path": "node:url",
+          "kind": "import-statement",
+          "external": true
+        }
+      ],
+      "format": "esm"
+    },
+    "packages/host/src/gateway/service.ts": {
+      "bytes": 65964,
+      "imports": [
+        {
+          "path": "node:fs",
+          "kind": "import-statement",
+          "external": true
+        },
+        {
+          "path": "node:crypto",
+          "kind": "import-statement",
+          "external": true
+        },
+        {
+          "path": "node:path",
+          "kind": "import-statement",
+          "external": true
+        },
+        {
+          "path": "packages/host/src/gateway/config.ts",
+          "kind": "import-statement",
+          "original": "./config.js"
+        },
+        {
+          "path": "packages/host/src/gateway/lifecycle.ts",
+          "kind": "import-statement",
+          "original": "./lifecycle.js"
+        }
+      ],
+      "format": "esm"
+    },
+    "packages/host/src/gateway/index.ts": {
+      "bytes": 119,
+      "imports": [
+        {
+          "path": "packages/host/src/gateway/types.ts",
+          "kind": "import-statement",
+          "original": "./types.js"
+        },
+        {
+          "path": "packages/host/src/gateway/config.ts",
+          "kind": "import-statement",
+          "original": "./config.js"
+        },
+        {
+          "path": "packages/host/src/gateway/lifecycle.ts",
+          "kind": "import-statement",
+          "original": "./lifecycle.js"
+        },
+        {
+          "path": "packages/host/src/gateway/service.ts",
+          "kind": "import-statement",
+          "original": "./service.js"
+        }
+      ],
       "format": "esm"
     },
     "packages/host/src/local-send-message-state-api.ts": {
@@ -33836,7 +33960,7 @@
       "format": "esm"
     },
     "packages/host/src/ipc-row-adapters.ts": {
-      "bytes": 12365,
+      "bytes": 12994,
       "imports": [],
       "format": "esm"
     },
@@ -33924,7 +34048,7 @@
       "format": "esm"
     },
     "packages/host/src/local-host.ts": {
-      "bytes": 56710,
+      "bytes": 59568,
       "imports": [
         {
           "path": "packages/host/src/plugins/audit.ts",
@@ -34095,6 +34219,11 @@
           "path": "packages/host/src/local-gateway-thread-api.ts",
           "kind": "import-statement",
           "original": "./local-gateway-thread-api.js"
+        },
+        {
+          "path": "packages/host/src/gateway/index.ts",
+          "kind": "import-statement",
+          "original": "./gateway/index.js"
         },
         {
           "path": "packages/host/src/local-send-message-state-api.ts",
@@ -34753,8 +34882,34 @@
       ],
       "format": "esm"
     },
+    "packages/cli/src/api/gateway-host-client.ts": {
+      "bytes": 6121,
+      "imports": [
+        {
+          "path": "packages/data/src/data-paths.ts",
+          "kind": "import-statement",
+          "original": "@duya/data/data-paths"
+        },
+        {
+          "path": "packages/host/src/host-runtime.ts",
+          "kind": "import-statement",
+          "original": "@duya/host/host-runtime"
+        },
+        {
+          "path": "packages/cli/src/api/client.ts",
+          "kind": "import-statement",
+          "original": "./client.js"
+        },
+        {
+          "path": "packages/cli/src/api/errors.ts",
+          "kind": "import-statement",
+          "original": "./errors.js"
+        }
+      ],
+      "format": "esm"
+    },
     "packages/cli/src/commands/channel.ts": {
-      "bytes": 18346,
+      "bytes": 18458,
       "imports": [
         {
           "path": "packages/cli/src/api/client.ts",
@@ -34765,6 +34920,11 @@
           "path": "packages/cli/src/api/errors.ts",
           "kind": "import-statement",
           "original": "../api/errors.js"
+        },
+        {
+          "path": "packages/cli/src/api/gateway-host-client.ts",
+          "kind": "import-statement",
+          "original": "../api/gateway-host-client.js"
         },
         {
           "path": "packages/cli/src/api/format.ts",
@@ -34842,7 +35002,7 @@
       "format": "esm"
     },
     "packages/cli/src/commands/gateway.ts": {
-      "bytes": 8869,
+      "bytes": 8974,
       "imports": [
         {
           "path": "node:readline",
@@ -34860,14 +35020,19 @@
           "external": true
         },
         {
-          "path": "packages/cli/src/api/client.ts",
+          "path": "../api/client.js",
           "kind": "import-statement",
-          "original": "../api/client.js"
+          "external": true
         },
         {
           "path": "packages/cli/src/api/errors.ts",
           "kind": "import-statement",
           "original": "../api/errors.js"
+        },
+        {
+          "path": "packages/cli/src/api/gateway-host-client.ts",
+          "kind": "import-statement",
+          "original": "../api/gateway-host-client.js"
         },
         {
           "path": "packages/cli/src/api/format.ts",
@@ -36260,7 +36425,7 @@
       "format": "esm"
     },
     "packages/agent-runtime/src/tools/execution/StreamingToolExecutor.ts": {
-      "bytes": 85661,
+      "bytes": 83903,
       "imports": [
         {
           "path": "packages/capabilities/src/BaseTool.ts",
@@ -36358,7 +36523,7 @@
       "format": "esm"
     },
     "packages/agent-runtime/src/tools/execution/ToolExecutionPipeline.ts": {
-      "bytes": 15554,
+      "bytes": 15195,
       "imports": [
         {
           "path": "packages/agent-runtime/src/tools/execution/StreamingToolExecutor.ts",
@@ -42968,6 +43133,56 @@
           "external": true
         },
         {
+          "path": "node:fs",
+          "kind": "require-call",
+          "external": true
+        },
+        {
+          "path": "node:os",
+          "kind": "require-call",
+          "external": true
+        },
+        {
+          "path": "node:path",
+          "kind": "require-call",
+          "external": true
+        },
+        {
+          "path": "node:child_process",
+          "kind": "require-call",
+          "external": true
+        },
+        {
+          "path": "node:fs",
+          "kind": "require-call",
+          "external": true
+        },
+        {
+          "path": "node:path",
+          "kind": "require-call",
+          "external": true
+        },
+        {
+          "path": "node:url",
+          "kind": "require-call",
+          "external": true
+        },
+        {
+          "path": "node:fs",
+          "kind": "require-call",
+          "external": true
+        },
+        {
+          "path": "node:crypto",
+          "kind": "require-call",
+          "external": true
+        },
+        {
+          "path": "node:path",
+          "kind": "require-call",
+          "external": true
+        },
+        {
           "path": "fs",
           "kind": "require-call",
           "external": true
@@ -43518,7 +43733,7 @@
           "bytesInOutput": 6037
         },
         "packages/data/src/session-store.ts": {
-          "bytesInOutput": 11188
+          "bytesInOutput": 15314
         },
         "packages/data/src/mailbox.ts": {
           "bytesInOutput": 17179
@@ -43706,6 +43921,9 @@
         "packages/agent-protocol/src/gateway-threads.ts": {
           "bytesInOutput": 30
         },
+        "packages/agent-protocol/src/gateway-control.ts": {
+          "bytesInOutput": 30
+        },
         "packages/agent-protocol/src/send-message-state.ts": {
           "bytesInOutput": 30
         },
@@ -43755,7 +43973,7 @@
           "bytesInOutput": 30
         },
         "packages/agent-protocol/src/doctor.ts": {
-          "bytesInOutput": 84
+          "bytesInOutput": 97
         },
         "packages/agent-protocol/src/checkout-api.ts": {
           "bytesInOutput": 30
@@ -43773,7 +43991,7 @@
           "bytesInOutput": 2980
         },
         "packages/agent-protocol/src/index.ts": {
-          "bytesInOutput": 479
+          "bytesInOutput": 485
         },
         "packages/data/src/bot-scheduler-store.ts": {
           "bytesInOutput": 3786
@@ -43785,7 +44003,7 @@
           "bytesInOutput": 2310
         },
         "packages/data/src/run-store.ts": {
-          "bytesInOutput": 8506
+          "bytesInOutput": 8978
         },
         "packages/data/src/bot-outbox.ts": {
           "bytesInOutput": 6448
@@ -44643,7 +44861,7 @@
           "bytesInOutput": 825
         },
         "packages/ai/src/api/anthropic-messages.ts": {
-          "bytesInOutput": 27322
+          "bytesInOutput": 27325
         },
         "node_modules/openai/internal/tslib.mjs": {
           "bytesInOutput": 679
@@ -45132,10 +45350,10 @@
           "bytesInOutput": 1118
         },
         "node_modules/picomatch/lib/scan.js": {
-          "bytesInOutput": 3171
+          "bytesInOutput": 3172
         },
         "node_modules/picomatch/lib/parse.js": {
-          "bytesInOutput": 14738
+          "bytesInOutput": 14752
         },
         "node_modules/picomatch/lib/picomatch.js": {
           "bytesInOutput": 2253
@@ -45147,22 +45365,22 @@
           "bytesInOutput": 1280
         },
         "node_modules/handlebars/dist/cjs/handlebars/exception.js": {
-          "bytesInOutput": 773
+          "bytesInOutput": 777
         },
         "node_modules/handlebars/dist/cjs/handlebars/helpers/block-helper-missing.js": {
-          "bytesInOutput": 475
+          "bytesInOutput": 479
         },
         "node_modules/handlebars/dist/cjs/handlebars/helpers/each.js": {
-          "bytesInOutput": 1159
+          "bytesInOutput": 1163
         },
         "node_modules/handlebars/dist/cjs/handlebars/helpers/helper-missing.js": {
-          "bytesInOutput": 331
+          "bytesInOutput": 335
         },
         "node_modules/handlebars/dist/cjs/handlebars/helpers/if.js": {
-          "bytesInOutput": 619
+          "bytesInOutput": 623
         },
         "node_modules/handlebars/dist/cjs/handlebars/helpers/log.js": {
-          "bytesInOutput": 348
+          "bytesInOutput": 352
         },
         "node_modules/handlebars/dist/cjs/handlebars/helpers/lookup.js": {
           "bytesInOutput": 180
@@ -45492,7 +45710,7 @@
           "bytesInOutput": 889
         },
         "packages/memory/src/wakeup.ts": {
-          "bytesInOutput": 413
+          "bytesInOutput": 425
         },
         "packages/host/src/skills/paths.ts": {
           "bytesInOutput": 697
@@ -45501,7 +45719,7 @@
           "bytesInOutput": 4272
         },
         "packages/capabilities/src/utils/path.ts": {
-          "bytesInOutput": 1121
+          "bytesInOutput": 1134
         },
         "packages/agent-core/src/run-outcome.ts": {
           "bytesInOutput": 937
@@ -46047,7 +46265,7 @@
           "bytesInOutput": 581
         },
         "node_modules/omggif/omggif.js": {
-          "bytesInOutput": 6512
+          "bytesInOutput": 6510
         },
         "node_modules/gifwrap/src/bitmapimage.js": {
           "bytesInOutput": 2740
@@ -46077,7 +46295,7 @@
           "bytesInOutput": 7815
         },
         "node_modules/jpeg-js/lib/decoder.js": {
-          "bytesInOutput": 13432
+          "bytesInOutput": 13435
         },
         "node_modules/jpeg-js/index.js": {
           "bytesInOutput": 84
@@ -46206,7 +46424,7 @@
           "bytesInOutput": 131
         },
         "node_modules/utif2/UTIF.js": {
-          "bytesInOutput": 62365
+          "bytesInOutput": 62350
         },
         "node_modules/@jimp/js-tiff/dist/esm/index.js": {
           "bytesInOutput": 627
@@ -47049,7 +47267,7 @@
           "bytesInOutput": 1629
         },
         "node_modules/sax/lib/sax.js": {
-          "bytesInOutput": 21586
+          "bytesInOutput": 21614
         },
         "node_modules/xml2js/lib/bom.js": {
           "bytesInOutput": 121
@@ -47094,7 +47312,7 @@
           "bytesInOutput": 3130
         },
         "packages/host/src/worker-tool-bindings/app-connection-tools.ts": {
-          "bytesInOutput": 989
+          "bytesInOutput": 1002
         },
         "packages/capabilities/src/shell/prepare-sandbox.ts": {
           "bytesInOutput": 117
@@ -47142,7 +47360,7 @@
           "bytesInOutput": 3079
         },
         "node_modules/readdirp/node_modules/picomatch/lib/parse.js": {
-          "bytesInOutput": 14592
+          "bytesInOutput": 14614
         },
         "node_modules/readdirp/node_modules/picomatch/lib/picomatch.js": {
           "bytesInOutput": 2273
@@ -47163,7 +47381,7 @@
           "bytesInOutput": 3079
         },
         "node_modules/anymatch/node_modules/picomatch/lib/parse.js": {
-          "bytesInOutput": 14592
+          "bytesInOutput": 14614
         },
         "node_modules/anymatch/node_modules/picomatch/lib/picomatch.js": {
           "bytesInOutput": 2273
@@ -47256,7 +47474,7 @@
           "bytesInOutput": 87
         },
         "packages/host/src/worker-process-entry.ts": {
-          "bytesInOutput": 63245
+          "bytesInOutput": 63248
         },
         "packages/host/src/worker-session/persistence.ts": {
           "bytesInOutput": 865
@@ -47385,7 +47603,7 @@
           "bytesInOutput": 0
         },
         "packages/host/src/worker-agents-md/loader.ts": {
-          "bytesInOutput": 4952
+          "bytesInOutput": 4956
         },
         "node_modules/marked/lib/marked.esm.js": {
           "bytesInOutput": 41461
@@ -47394,7 +47612,7 @@
           "bytesInOutput": 6
         },
         "packages/host/src/worker-agents-md/manager.ts": {
-          "bytesInOutput": 3018
+          "bytesInOutput": 3020
         },
         "packages/host/src/worker-agents-md/nested-loader.ts": {
           "bytesInOutput": 1874
@@ -47406,7 +47624,7 @@
           "bytesInOutput": 25
         },
         "packages/host/src/worker-prompts/modules/mappers/systemCoding.ts": {
-          "bytesInOutput": 643
+          "bytesInOutput": 653
         },
         "packages/host/src/worker-prompts/modules/mappers/rules.ts": {
           "bytesInOutput": 430
@@ -47439,7 +47657,7 @@
           "bytesInOutput": 708
         },
         "packages/memory/src/memory_paths.ts": {
-          "bytesInOutput": 610
+          "bytesInOutput": 616
         },
         "packages/host/src/worker-prompts/dynamic/environmentPreBuildHook.ts": {
           "bytesInOutput": 611
@@ -47754,7 +47972,7 @@
           "bytesInOutput": 0
         },
         "packages/host/src/worker-subagents/service.ts": {
-          "bytesInOutput": 16136
+          "bytesInOutput": 16154
         },
         "packages/agent-core/src/subagents/agent-type-registry.ts": {
           "bytesInOutput": 854
@@ -48405,7 +48623,7 @@
           "bytesInOutput": 1286
         },
         "packages/host/src/http-client.ts": {
-          "bytesInOutput": 42786
+          "bytesInOutput": 44752
         },
         "packages/cli/src/tui/background-host.ts": {
           "bytesInOutput": 1665
@@ -48423,7 +48641,7 @@
           "bytesInOutput": 1144
         },
         "packages/host/src/plugins/catalog.ts": {
-          "bytesInOutput": 8670
+          "bytesInOutput": 8636
         },
         "packages/host/src/plugins/manifest.ts": {
           "bytesInOutput": 12758
@@ -48531,10 +48749,10 @@
           "bytesInOutput": 0
         },
         "packages/host/src/local-host.ts": {
-          "bytesInOutput": 16163
+          "bytesInOutput": 17182
         },
         "packages/host/src/session-api.ts": {
-          "bytesInOutput": 13623
+          "bytesInOutput": 15287
         },
         "packages/host/src/workspace-access.ts": {
           "bytesInOutput": 1428
@@ -48561,7 +48779,7 @@
           "bytesInOutput": 2668
         },
         "packages/host/src/http-server.ts": {
-          "bytesInOutput": 127682
+          "bytesInOutput": 135338
         },
         "packages/host/src/checkout-api.ts": {
           "bytesInOutput": 1975
@@ -48703,6 +48921,18 @@
         },
         "packages/host/src/local-gateway-thread-api.ts": {
           "bytesInOutput": 249
+        },
+        "packages/host/src/gateway/index.ts": {
+          "bytesInOutput": 0
+        },
+        "packages/host/src/gateway/config.ts": {
+          "bytesInOutput": 4981
+        },
+        "packages/host/src/gateway/lifecycle.ts": {
+          "bytesInOutput": 5573
+        },
+        "packages/host/src/gateway/service.ts": {
+          "bytesInOutput": 31025
         },
         "packages/host/src/local-send-message-state-api.ts": {
           "bytesInOutput": 358
@@ -48900,7 +49130,7 @@
           "bytesInOutput": 5575
         },
         "packages/host/src/ipc-row-adapters.ts": {
-          "bytesInOutput": 5015
+          "bytesInOutput": 5321
         },
         "packages/host/src/bot-dispatcher.ts": {
           "bytesInOutput": 6121
@@ -48944,8 +49174,11 @@
         "packages/cli/src/commands/extra2.ts": {
           "bytesInOutput": 2014
         },
+        "packages/cli/src/api/gateway-host-client.ts": {
+          "bytesInOutput": 2080
+        },
         "packages/cli/src/commands/channel.ts": {
-          "bytesInOutput": 7901
+          "bytesInOutput": 7861
         },
         "packages/cli/src/commands/cron.ts": {
           "bytesInOutput": 7094
@@ -48954,7 +49187,7 @@
           "bytesInOutput": 3211
         },
         "packages/cli/src/commands/gateway.ts": {
-          "bytesInOutput": 3223
+          "bytesInOutput": 3191
         },
         "packages/cli/src/worker-path.ts": {
           "bytesInOutput": 759
@@ -49023,7 +49256,7 @@
           "bytesInOutput": 0
         },
         "packages/host/src/worker-subagents/run-agent.ts": {
-          "bytesInOutput": 8444
+          "bytesInOutput": 8449
         },
         "packages/host/src/worker-subagents/tool-utils.ts": {
           "bytesInOutput": 793
@@ -49125,7 +49358,7 @@
           "bytesInOutput": 967
         },
         "packages/agent-runtime/src/tools/execution/StreamingToolExecutor.ts": {
-          "bytesInOutput": 29948
+          "bytesInOutput": 29241
         },
         "packages/agent-runtime/src/tools/execution/retry/types.ts": {
           "bytesInOutput": 271
@@ -49164,7 +49397,7 @@
           "bytesInOutput": 1832
         },
         "packages/agent-runtime/src/tools/execution/ToolExecutionPipeline.ts": {
-          "bytesInOutput": 2684
+          "bytesInOutput": 2555
         },
         "packages/host/src/worker-execution/streaming-tool-executor.ts": {
           "bytesInOutput": 2320
@@ -49602,7 +49835,7 @@
           "bytesInOutput": 26
         }
       },
-      "bytes": 5778708
+      "bytes": 5838869
     }
   }
 }

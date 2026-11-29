@@ -96,6 +96,18 @@ export function createUiServices(options: CreateUiServicesOptions): UiServices {
         bridge.readMessages(sessionId, query),
       readAllMessages: (sessionId: SessionId, query?: HostMessageReadAllQuery): Promise<HostMessagePage> =>
         bridge.readAllMessages(sessionId, query),
+      ...('markSessionRead' in bridge && typeof (bridge as { markSessionRead?: (id: SessionId) => Promise<boolean> }).markSessionRead === 'function'
+        ? {
+            markRead: (sessionId: SessionId): Promise<boolean> =>
+              (bridge as { markSessionRead: (id: SessionId) => Promise<boolean> }).markSessionRead(sessionId),
+          }
+        : {}),
+      ...('markAllSessionsRead' in bridge && typeof (bridge as { markAllSessionsRead?: () => Promise<{ readonly cleared: number }> }).markAllSessionsRead === 'function'
+        ? {
+            markAllRead: (): Promise<{ readonly cleared: number }> =>
+              (bridge as { markAllSessionsRead: () => Promise<{ readonly cleared: number }> }).markAllSessionsRead(),
+          }
+        : {}),
     },
     runs: {
       listBySession: async (

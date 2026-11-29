@@ -152,6 +152,23 @@ export interface HostLocalSettingsApiV1 {
   setSetting(key: string, value: string): Promise<void>;
 }
 
+/** Persisted task/execution status for sidebar filtering and grouping. */
+export type SessionRunStatus = 'draft' | 'running' | 'awaiting' | 'error' | 'done';
+
+/** Creation origin of a session. */
+export type SessionSource =
+  | 'desktop'
+  | 'cli'
+  | 'web'
+  | 'automations'
+  | 'gateway'
+  | 'wakeup'
+  | 'subagent'
+  | 'api';
+
+/** Execution environment of a session. */
+export type SessionEnvironment = 'local' | 'worktree' | 'cloud';
+
 /** Client-safe session identity and display metadata. */
 export interface HostSessionRecord {
   readonly id: SessionId;
@@ -174,6 +191,14 @@ export interface HostSessionRecord {
   readonly updatedAt: Millis;
   readonly recencyAt: Millis | null;
   readonly lastTurnStartedAt: Millis | null;
+  /** Persisted task status orthogonal to lifecycle `status` (active/archived/deleted). */
+  readonly runStatus?: SessionRunStatus;
+  /** Creation surface/origin (desktop/cli/web/automations/gateway/wakeup/subagent/api). */
+  readonly source?: SessionSource;
+  /** Execution environment (local/worktree/cloud). */
+  readonly environment?: SessionEnvironment;
+  /** Unix-ms timestamp of newest unseen output, or null when read. */
+  readonly unreadAt?: Millis | null;
 }
 
 /** Workspace selection is an ID; clients do not choose or persist raw paths. */
@@ -206,6 +231,10 @@ export interface HostSessionCreateInput {
   readonly draft?: string | null;
   readonly extensions?: JsonObject;
   readonly createdAt?: Millis;
+  readonly runStatus?: SessionRunStatus;
+  readonly source?: SessionSource;
+  readonly environment?: SessionEnvironment;
+  readonly unreadAt?: Millis | null;
 }
 
 export interface HostSessionPatch {
@@ -225,6 +254,10 @@ export interface HostSessionPatch {
   readonly draft?: string | null;
   /** Merge these keys into the Host-owned extension object. */
   readonly extensions?: JsonObject;
+  readonly runStatus?: SessionRunStatus;
+  readonly source?: SessionSource;
+  readonly environment?: SessionEnvironment;
+  readonly unreadAt?: Millis | null;
 }
 
 export interface HostSessionListQuery {
@@ -244,6 +277,14 @@ export interface HostSessionListQuery {
   readonly includeAllSessions?: boolean;
   /** Include soft-deleted rows for recovery and administrative views. */
   readonly includeDeleted?: boolean;
+  /** Filter by persisted run statuses. */
+  readonly runStatus?: readonly SessionRunStatus[];
+  /** Filter by session creation sources. */
+  readonly source?: readonly SessionSource[];
+  /** Filter by execution environments. */
+  readonly environment?: readonly SessionEnvironment[];
+  /** Return only sessions with unread output. */
+  readonly unreadOnly?: boolean;
 }
 
 export interface HostSessionListItem {
@@ -480,6 +521,16 @@ export interface HostSessionApiV1 {
   archive(sessionId: SessionId): Promise<HostSessionArchiveResult>;
   /** Restore one archived session; descendants are deliberately left archived. */
   unarchive(sessionId: SessionId): Promise<boolean>;
+  /** Mark a single session as read (clears unreadAt without moving recency). */
+  markRead?(sessionId: SessionId): Promise<boolean>;
+  /** Mark all unread sessions as read in one batch. */
+  markAllRead?(): Promise<{ readonly cleared: number }>;
+  /** Archive every active user-visible session; skips busy sessions cleanly. */
+  archiveAll?(): Promise<{ readonly archived: number; readonly skipped: number }>;
+  /** Soft-delete all active (and optionally archived) sessions. */
+  deleteAll?(options?: { readonly includeArchived?: boolean }): Promise<{ readonly deleted: number }>;
+  /** Hard-reset local session database tables (sessions + timeline indexes). */
+  resetLocalData?(): Promise<{ readonly sessionsDeleted: number; readonly timelinesCleared: number }>;
   /** Fork the repaired, projected source history through one message. */
   forkAt(sourceSessionId: SessionId, input: HostSessionForkInput): Promise<HostSessionForkResult>;
   /** Rebuild the message index from Host-owned rollout files. */
