@@ -11,6 +11,7 @@ import {
   XCircleIcon,
   PaperclipIcon,
   PlusIcon,
+  ArrowUpIcon,
   HandIcon,
   ShieldCheckIcon,
   ShieldWarningIcon,
@@ -48,7 +49,7 @@ import { InputDialog } from '@/components/ui/InputDialog';
 import type { ModelProviderSelectorHandle } from './ModelProviderSelector';
 import { ModelProviderSelector, type ModelOption, type ProviderModelGroup } from './ModelProviderSelector';
 import { BackgroundTasksIndicator } from './BackgroundTasksIndicator';
-import { ContextUsageRing, ContextUsagePanel } from './ContextUsageRing';
+import { ContextUsageRing } from './ContextUsageRing';
 import type { ModelPricing } from '@/lib/context-usage-utils';
 
 import {
@@ -79,8 +80,10 @@ import { isKeylessLocalProvider } from '@/lib/providers';
 import { modelCapabilityService } from '@/lib/providers/models/ModelCapabilityService';
 import { useSlashCommands } from '@/hooks/useSlashCommands';
 import { SlashCommandPopover } from './SlashCommandPopover';
+import { ComposerContextMenu } from './ComposerContextMenu';
 import { useFocusModeStore, selectFocusEnabled } from '@/stores/focus-mode-store';
 import { RichTextInput } from './RichTextInput';
+import { getCanonicalCaretOffset, setCanonicalCaret } from '@/lib/rich-text-canonical';
 import { VoiceButton, useVoiceConfigured } from './VoiceButton';
 import { applyDictation } from '@/lib/voice/dictation';
 import { InlineTaskRow } from './InlineTaskRow';
@@ -92,21 +95,6 @@ import { IconButton } from '@/components/ui/IconButton';
 import { getPluginAPI } from '@/lib/plugin-ipc';
 import { usePluginMentionStore } from '@/stores/plugin-mention-store';
 import { normalizeManifestComponents } from '@/lib/plugin-types';
-
-function getEditableCursorPosition(element: HTMLElement | null, fallback: number): number {
-  if (!element) return fallback;
-  if ('selectionStart' in element && typeof element.selectionStart === 'number') {
-    return element.selectionStart;
-  }
-  const selection = window.getSelection();
-  if (!selection || selection.rangeCount === 0) return fallback;
-  const range = selection.getRangeAt(0);
-  if (!element.contains(range.endContainer)) return fallback;
-  const preRange = document.createRange();
-  preRange.selectNodeContents(element);
-  preRange.setEnd(range.endContainer, range.endOffset);
-  return preRange.toString().length;
-}
 
 /**
  * Plugin brand icon for the @ popover. Uses the resolved `duya-file://` icon
@@ -153,24 +141,6 @@ function StopIcon({ size = 16, className }: { size?: number; className?: string 
   );
 }
 
-function SendKeyIcon({ size = 16 }: { size?: number }) {
-  return (
-    <svg
-      aria-hidden="true"
-      width={size}
-      height={size}
-      viewBox="0 0 24 24"
-      fill="none"
-      stroke="currentColor"
-      strokeWidth="1.8"
-      strokeLinecap="round"
-      strokeLinejoin="round"
-    >
-      <path d="M20 5v6a4 4 0 0 1-4 4H5" />
-      <path d="m9 11-4 4 4 4" />
-    </svg>
-  );
-}
 
 interface MessageInputProps {
   editDraft?: ComposerEditDraft | null;
@@ -442,29 +412,35 @@ const PERMISSION_MODES: Array<{
  * Exported for reuse outside the composer (cron editor bottom bar).
  */
 export function PermissionModeSelector({ value, onChange, compact = false }: PermissionModeSelectorProps) {
-  const { t } = useTranslation();
+  const { t, locale } = useTranslation();
+  const [open, setOpen] = useState(false);
+  const ref = useRef<HTMLDivElement>(null);
   const current = PERMISSION_MODES.find((m) => m.id === value) ?? PERMISSION_MODES[1];
   const Icon = current.icon;
-  const isBypass = value === 'bypass';
-  const handleClick = () => {
-    const idx = PERMISSION_MODES.findIndex((m) => m.id === current.id);
-    onChange(PERMISSION_MODES[(idx + 1) % PERMISSION_MODES.length].id);
-  };
-  return (
-    <button
-      type="button"
-      onClick={handleClick}
-      className={`permission-mode-toggle flex items-center gap-1 rounded-md px-1.5 py-1 text-[13px] transition-colors ${
-        isBypass ? 'text-[var(--warning)]' : compact ? 'text-[var(--accent)]' : 'text-muted-foreground'
-      } ${
-        compact ? 'hover:text-foreground' : 'hover:bg-accent/50 hover:text-foreground'
-      }`}
-      title={PERMISSION_MODES.map((m) => t(m.labelKey)).join(' / ')}
-    >
-      {!compact && <Icon size={14} />}
-      <span>{t(current.labelKey)}</span>
+  useEffect(() => {
+    if (!open) return;
+    const close = (event: MouseEvent) => { if (!ref.current?.contains(event.target as Node)) setOpen(false); };
+    document.addEventListener('mousedown', close);
+    return () => document.removeEventListener('mousedown', close);
+  }, [open]);
+  if (!compact) {
+    return <button type="button" onClick={() => {
+      const index = PERMISSION_MODES.findIndex(mode => mode.id === current.id);
+      onChange(PERMISSION_MODES[(index + 1) % PERMISSION_MODES.length].id);
+    }} className={`permission-mode-toggle flex items-center gap-1 rounded-md px-1.5 py-1 text-[13px] hover:bg-[var(--surface-hover)] ${value === 'bypass' ? 'text-[var(--warning)]' : 'text-muted-foreground'}`}>
+      <Icon size={14} /><span>{t(current.labelKey)}</span>
+    </button>;
+  }
+  return <div ref={ref} className="relative" onKeyDown={e => { if (e.key === 'Escape') setOpen(false); }}>
+    <button type="button" aria-haspopup="menu" aria-expanded={open} onClick={() => setOpen(!open)}
+      className={`permission-mode-toggle flex items-center gap-1 rounded-md px-1.5 py-1 text-xs hover:bg-[var(--surface-hover)] ${value === 'bypass' ? 'text-[var(--warning)]' : 'text-[var(--text)]'}`}>
+      {!compact && <Icon size={14} />}<span>{t(current.labelKey)}</span>
     </button>
-  );
+    {open && <div role="menu" className="absolute bottom-full right-0 z-50 mb-2 w-44 rounded-[10px] border p-1 shadow-lg" style={{ background: 'var(--composer-bg)', borderColor: 'var(--border-color)' }}>
+      <div className="px-2 py-1 text-[11px] text-[var(--muted)]">{locale === 'zh' ? '权限 · 当前会话' : 'Permissions · this session'}</div>
+      {PERMISSION_MODES.map(mode => <button key={mode.id} type="button" role="menuitemradio" aria-label={t(mode.labelKey)} aria-checked={mode.id === value} onClick={() => { onChange(mode.id); setOpen(false); }} className="flex h-7 w-full items-center justify-between rounded-md px-2 text-left text-xs hover:bg-[var(--surface-hover)]">{t(mode.labelKey)}{mode.id === value && <span className="text-[var(--accent)]">✓</span>}</button>)}
+    </div>}
+  </div>;
 }
 
 export function MessageInput({
@@ -560,8 +536,38 @@ export function MessageInput({
   const prevSessionIdRef = useRef<string | undefined>(sessionId);
   const draftLoadedRef = useRef(false);
   const prePasteValueRef = useRef<string>('');
-  // Embedded context-usage panel (toggled by the ring in the toolbar).
-  const [contextPanelOpen, setContextPanelOpen] = useState(false);
+  const composerRowRef = useRef<HTMLDivElement>(null);
+  const contextInsertPosition = useRef<number | null>(null);
+  const [multiline, setMultiline] = useState(false);
+
+  useEffect(() => {
+    const row = composerRowRef.current;
+    const editor = textareaRef.current;
+    if (!row || !editor) return;
+    const measure = () => {
+      const clone = editor.cloneNode(true) as HTMLDivElement;
+      clone.removeAttribute('id');
+      clone.removeAttribute('role');
+      clone.setAttribute('aria-hidden', 'true');
+      clone.contentEditable = 'false';
+      Object.assign(clone.style, {
+        position: 'fixed', visibility: 'hidden', pointerEvents: 'none',
+        width: `${Math.max(1, row.clientWidth - 72)}px`, height: 'auto',
+        maxHeight: 'none', overflow: 'hidden',
+      });
+      document.body.appendChild(clone);
+      setMultiline(clone.scrollHeight > 28);
+      clone.remove();
+    };
+    measure();
+    if (typeof ResizeObserver === 'undefined') {
+      window.addEventListener('resize', measure);
+      return () => window.removeEventListener('resize', measure);
+    }
+    const observer = new ResizeObserver(measure);
+    observer.observe(row);
+    return () => observer.disconnect();
+  }, [inputValue]);
 
   useEffect(() => {
     prePasteValueRef.current = inputValue;
@@ -571,6 +577,7 @@ export function MessageInput({
   const [cliBadge, setCliBadge] = useState<CliBadge | null>(null);
 
   // Slash command popover state
+  const [contextMenuOpen, setContextMenuOpen] = useState(false);
   const [popoverMode, setPopoverMode] = useState<PopoverMode>(null);
   const [popoverItems, setPopoverItems] = useState<PopoverItem[]>([]);
   const [popoverFilter, setPopoverFilter] = useState('');
@@ -838,15 +845,6 @@ export function MessageInput({
     if (sessionId) useFocusModeStore.getState().toggle(sessionId);
   }, [sessionId]);
 
-  // Open the `@` context popup (添加附件 + mode + MCP) — the plus button opens
-  // this directly. Populates items from the static `contextItems` builder.
-  const openContextPopover = useCallback(() => {
-    setPopoverMode('context');
-    setPopoverFilter('');
-    setTriggerPos(null);
-    setSelectedIndex(0);
-    setPopoverItems(contextItems);
-  }, [contextItems]);
 
   // Plan 220 Phase 4: unified attachment state. Single source of truth for
   // files, paste, terminal refs, browser refs, and file-tree refs. Replaces
@@ -1406,6 +1404,19 @@ export function MessageInput({
           tools: s.tools,
           lastIssue: s.lastIssue,
         }));
+      // Merge the writable settings list so disabled standalone servers remain
+      // available even when the runtime inventory does not expose them.
+      if (window.electronAPI?.settings?.getMcpServers) {
+        const configured = await window.electronAPI.settings.getMcpServers();
+        if (configured.success && Array.isArray(configured.data)) {
+          for (const entry of configured.data) {
+            if (!entry.name) continue;
+            const existing = servers.find(server => server.source === 'settings' && server.name === entry.name);
+            if (existing) existing.enabled = entry.enabled !== false;
+            else servers.push({ name: entry.name, description: entry.command, enabled: entry.enabled !== false, writable: true, source: 'settings', connectionStatus: 'unknown', toolCount: undefined, tools: undefined, lastIssue: undefined });
+          }
+        }
+      }
       setMcpServers(servers);
       return;
     } else if (window.electronAPI?.settings?.getMcpServers) {
@@ -1418,6 +1429,7 @@ export function MessageInput({
               name: item.name,
               description: item.command,
               enabled: item.enabled !== false,
+              source: 'settings' as const, writable: true,
             }))
         );
         return;
@@ -1445,6 +1457,36 @@ export function MessageInput({
       setMcpServers(servers);
     }
   }, []);
+
+  useEffect(() => {
+    if (!contextMenuOpen) return;
+    const subscribe = window.electronAPI?.sse?.onAgentServerEvent;
+    if (!subscribe) return;
+    return subscribe(event => {
+      if (!event || typeof event !== 'object' || !('type' in event)) return;
+      if (event.type === 'mcp:reloaded' || event.type === 'mcp:status:snapshot' || event.type === 'mcp:reload:error') {
+        void refreshMcpServers();
+      }
+    });
+  }, [contextMenuOpen, refreshMcpServers]);
+
+  const toggleMcpServer = async (serverName: string, enabled: boolean) => {
+    const target = mcpServers.find(server => server.name === serverName && server.source === 'settings');
+    const settings = window.electronAPI?.settings;
+    if (!target?.writable || !settings?.getMcpServers || !settings.setMcpServers) return;
+    try {
+      const current = await settings.getMcpServers();
+      if (!current.success || !Array.isArray(current.data)) throw new Error('Unable to read MCP settings');
+      if (!current.data.some(server => server.name === serverName)) throw new Error('MCP server no longer exists');
+      const updated = current.data.map(server => server.name === serverName ? { ...server, enabled } : server);
+      const result = await settings.setMcpServers(updated);
+      if (!result.success) throw new Error(result.error || 'Unable to update MCP server');
+      setMcpServers(prev => prev.map(server => server.name === serverName && server.source === 'settings' ? { ...server, enabled } : server));
+      await refreshMcpServers();
+    } catch (error) {
+      showToast({ title: 'MCP', description: error instanceof Error ? error.message : 'Unable to update MCP server', variant: 'error' });
+    }
+  };
 
   // Fetch skills, MCP servers, and output styles
   useEffect(() => {
@@ -2138,7 +2180,7 @@ export function MessageInput({
   // open for thread A never bleeds into thread B, and a dictation session
   // can never outlive its composer's session.
   useEffect(() => {
-    setContextPanelOpen(false);
+    setContextMenuOpen(false);
     setDictating(false);
   }, [sessionId]);
 
@@ -2194,6 +2236,34 @@ export function MessageInput({
 
       {/* Main Input Area */}
       <form onSubmit={handleSubmit} className="relative">
+        {contextMenuOpen && <ComposerContextMenu
+          items={contextItems}
+          activeModes={activeModes}
+          servers={mcpServers}
+          placement={popoverPlacement}
+          onPluginsChanged={refreshPluginItems}
+          onMode={handleToggleMode}
+          onFiles={() => { fileInputRef.current?.click(); setContextMenuOpen(false); }}
+          onPlugin={(id) => {
+            const position = contextInsertPosition.current ?? inputValue.length;
+            contextInsertPosition.current = null;
+            const token = `@${id} `;
+            setInputValue(inputValue.slice(0, position) + token + inputValue.slice(position));
+            setContextMenuOpen(false);
+            requestAnimationFrame(() => { if (textareaRef.current) { textareaRef.current.focus(); setCanonicalCaret(textareaRef.current, position + token.length); } });
+          }}
+          onServer={(name) => {
+            const position = contextInsertPosition.current ?? inputValue.length;
+            contextInsertPosition.current = null;
+            const token = `MCP server: ${name} `;
+            setInputValue(inputValue.slice(0, position) + token + inputValue.slice(position));
+            setContextMenuOpen(false);
+            requestAnimationFrame(() => { if (textareaRef.current) { textareaRef.current.focus(); setCanonicalCaret(textareaRef.current, position + token.length); } });
+          }}
+          onToggleServer={toggleMcpServer}
+          onManage={() => { useConversationStore.getState().setCurrentView('extensions'); setContextMenuOpen(false); }}
+          onClose={() => { contextInsertPosition.current = null; setContextMenuOpen(false); }}
+        />}
         {/* Slash Command Popover */}
         <SlashCommandPopover
           popoverMode={popoverMode}
@@ -2217,29 +2287,7 @@ export function MessageInput({
           selectedStyle={selectedStyleId}
           onSelectStyle={(styleId) => setSelectedStyleId(styleId)}
           mcpServers={mcpServers}
-          onToggleMcpServer={(serverName, enabled) => {
-            const target = mcpServers.find((server) => server.name === serverName);
-            if (!target?.writable || !window.electronAPI?.settings?.getMcpServers || !window.electronAPI.settings.setMcpServers) return;
-            void (async () => {
-              const current = await window.electronAPI.settings.getMcpServers();
-              if (!current.success || !Array.isArray(current.data)) return;
-              const updated = current.data.map((server: {
-                name: string;
-                command: string;
-                args?: string[];
-                env?: Record<string, string>;
-                enabled?: boolean;
-              }) =>
-                server.name === serverName ? { ...server, enabled } : server,
-              );
-              const result = await window.electronAPI.settings.setMcpServers(updated);
-              if (result.success) {
-                setMcpServers((prev) => prev.map((server) =>
-                  server.name === serverName ? { ...server, enabled } : server,
-                ));
-              }
-            })();
-          }}
+          onToggleMcpServer={toggleMcpServer}
           onReloadMcp={() => {
             // Force a worker-side MCP reload (reconnect), then re-pull the
             // snapshot so the status/tools reflect the reconnection.
@@ -2332,7 +2380,7 @@ export function MessageInput({
             />
           )}
 
-          <div className="flex min-w-0 items-center gap-1">
+          <div ref={composerRowRef} className="min-w-0" style={{ display: 'grid', gridTemplateColumns: '32px minmax(0, 1fr) 32px', alignItems: 'center', gap: 4 }}>
             {/* Plus Button — opens the `@` context popup (attachments / mode / MCP). */}
             <IconButton
               variant="ghost"
@@ -2340,15 +2388,11 @@ export function MessageInput({
               size="md"
               aria-label={t('common.settings') || 'Settings'}
               data-plus-trigger
-              onClick={() => {
-                if (popoverMode === 'context') {
-                  closePopover();
-                } else {
-                  openContextPopover();
-                }
-              }}
-              className={`shrink-0 border ${
-                popoverMode === 'context'
+              onMouseDown={() => { contextInsertPosition.current = textareaRef.current ? getCanonicalCaretOffset(textareaRef.current) : null; }}
+              onClick={() => { if (!contextMenuOpen && contextInsertPosition.current === null && textareaRef.current) contextInsertPosition.current = getCanonicalCaretOffset(textareaRef.current); closePopover(); setContextMenuOpen(open => !open); void refreshPluginItems(); void refreshMcpServers(); }}
+              style={{ gridColumn: 1, gridRow: multiline ? 2 : 1 }}
+              className={`shrink-0 border !rounded-full bg-[var(--surface-hover)] ${
+                contextMenuOpen
                   ? 'text-foreground bg-chip border-border'
                   : 'text-muted-foreground border-transparent hover:text-foreground hover:bg-accent/50'
               }`}
@@ -2356,6 +2400,7 @@ export function MessageInput({
             >
               <PlusIcon size={16} />
             </IconButton>
+            <div style={{ gridColumn: multiline ? '1 / -1' : 2, gridRow: 1, minWidth: 0 }}>
             <RichTextInput
               ref={textareaRef}
               value={inputValue}
@@ -2372,7 +2417,8 @@ export function MessageInput({
               disabled={disabled}
               mentionTargets={pluginMentionTargets}
             />
-            <div className="flex shrink-0 items-center">
+            </div>
+            <div className="flex shrink-0 items-center justify-end" style={{ gridColumn: 3, gridRow: multiline ? 2 : 1 }}>
               {/* Keep the empty composer clear; show an action only when it can be used. */}
               {!dictating && isStreaming && onStop ? (
                 <IconButton
@@ -2390,14 +2436,14 @@ export function MessageInput({
                 <IconButton
                   type="submit"
                   variant="ghost"
-                  shape="square"
-                  size="sm"
+                  shape="round"
+                  size="md"
                   aria-label="Send"
                   title="Send"
                   disabled={disabled || !hasTypedContent}
-                  className="text-muted-foreground hover:bg-[var(--surface-hover)] hover:text-foreground"
+                  className="bg-[var(--text)] text-[var(--composer-bg)] hover:opacity-90"
                 >
-                  <SendKeyIcon size={16} />
+                  <ArrowUpIcon size={16} />
                 </IconButton>
               ) : dictating || voiceConfigured ? (
                 <VoiceButton
@@ -2435,14 +2481,6 @@ export function MessageInput({
         {/* Bottom Toolbar */}
         <div className="mt-1 px-2 flex min-w-0 items-center gap-2">
             <div className="flex min-w-0 flex-1 items-center gap-1.5 overflow-visible">
-              {/* Permission mode toggle. */}
-              {permissionMode && onPermissionModeChange && (
-                <PermissionModeSelector
-                  value={permissionMode}
-                  onChange={onPermissionModeChange}
-                  compact
-                />
-              )}
               <input
                 ref={fileInputRef}
                 type="file"
@@ -2520,12 +2558,18 @@ export function MessageInput({
                   composerTrigger
                 />
               )}
+              {/* Permission mode toggle. */}
+              {permissionMode && onPermissionModeChange && (
+                <PermissionModeSelector
+                  value={permissionMode}
+                  onChange={onPermissionModeChange}
+                  compact
+                />
+              )}
               {/* Usage ring follows the model label, as in Claude's composer. */}
               {messages.length > 0 && (
                 <ContextUsageRing
-                  variant="panel"
-                  expanded={contextPanelOpen}
-                  onToggle={() => setContextPanelOpen((v) => !v)}
+                  variant="breakdown"
                   messages={messages}
                   sessionId={sessionId}
                   modelName={modelName}
@@ -2539,23 +2583,6 @@ export function MessageInput({
         </div>
 
       </form>
-
-      {/* Context-usage stats panel — rendered below the input box. The
-          composer column is bottom-anchored, so while it is open the input
-          box shifts up to make room and collapses back to zero height (no
-          reserved space) when the ring is clicked again. */}
-      {messages.length > 0 && (
-        <ContextUsagePanel
-          open={contextPanelOpen}
-          messages={messages}
-          sessionId={sessionId}
-          modelName={modelName}
-          contextWindow={contextWindow}
-          pricing={contextPricing}
-          onCompress={onCompact}
-          isCompacting={isCompacting}
-        />
-      )}
 
       {/* Slash-command / `!cmd` output surface — shared dialog so info-style
           commands don't each need their own UI. */}

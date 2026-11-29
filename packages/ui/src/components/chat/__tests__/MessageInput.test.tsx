@@ -131,7 +131,7 @@ vi.mock('@/lib/ipc-client', () => ({
   getDraftIPC: vi.fn().mockResolvedValue(''),
 }));
 
-import { MessageInput, pickMessageMode, clearMessageModes } from '../MessageInput';
+import { MessageInput, PermissionModeSelector, pickMessageMode, clearMessageModes } from '../MessageInput';
 
 describe('MessageInput mode helpers (plan 413e)', () => {
   it('pickMessageMode returns an active mode', () => {
@@ -242,5 +242,18 @@ describe('full composer message editing', () => {
     expect(screen.getByTestId('rich-text-input')).toHaveTextContent('compare');
     expect(screen.getByText('first.png')).toBeInTheDocument();
     expect(screen.getByText('second.png')).toBeInTheDocument();
+  });
+});
+
+
+describe('PermissionModeSelector', () => {
+  it('opens choices and sends only the selected permission mode', () => {
+    const onChange = vi.fn();
+    render(<PermissionModeSelector value="auto" onChange={onChange} compact />);
+    fireEvent.click(screen.getByRole('button', { name: 'messageInput.permissionAuto' }));
+    expect(screen.getByRole('menuitemradio', { name: 'messageInput.permissionAuto' })).toHaveAttribute('aria-checked', 'true');
+    fireEvent.click(screen.getByRole('menuitemradio', { name: 'messageInput.permissionAsk' }));
+    expect(onChange).toHaveBeenCalledWith('ask');
+    expect(screen.queryByRole('menu')).not.toBeInTheDocument();
   });
 });

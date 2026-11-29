@@ -19,7 +19,7 @@ import { usePermissions } from '@/hooks/usePermissions';
 import { useTurnSuggestion } from '@/hooks/useTurnSuggestion';
 import { subscribeToPermissions, subscribeToPhase, subscribeToModeChanged, subscribeToConnectorAuthRequired, clearConnectorAuthRequired, attachToExistingStream, getSnapshot, type ConnectorAuthRequiredData } from '@/lib/stream-session-manager';
 import { getAgentServerClient } from '@/lib/agent-http-client';
-import { InfoIcon, CaretDownIcon } from '@/components/icons';
+import { InfoIcon } from '@/components/icons';
 import { ChatHeader, hasCustomTitleBar } from './ChatHeader';
 import { DB_DEFAULT_MODEL } from '@/lib/constants';
 import { getThreadMetadataIPC, updateThreadIPC, getProviderIPC, getModelCapabilityIPC } from '@/lib/ipc-client';
@@ -1318,20 +1318,6 @@ export function ChatView({
           <div className="mx-auto w-full @min-[864px]:max-w-4xl @min-[1280px]:max-w-6xl chat-composer-inner">
             {/* Plan 420: live goal status chip */}
             <GoalStatusChip sessionId={sessionId} />
-            {/* Scroll to bottom button - shown when not near bottom, floats above content */}
-            {!isNearBottom && (
-              <div className="flex justify-center absolute left-1/2 -translate-x-1/2" style={{ top: '-48px' }}>
-                <button
-                  type="button"
-                  onClick={handleScrollToBottom}
-                  className="flex items-center justify-center w-9 h-9 rounded-full bg-[var(--surface-solid)] border border-[var(--border)] text-[var(--muted)] shadow-[0_4px_12px_rgba(0,0,0,0.15)] hover:bg-[var(--surface-hover)] hover:text-[var(--text)] transition-colors duration-200 animate-in fade-in slide-in-from-bottom-2"
-                  title="Scroll to bottom"
-                  aria-label="Scroll to bottom"
-                >
-                  <CaretDownIcon size={16} strokeWidth={2} />
-                </button>
-              </div>
-            )}
 
             {pendingAuthRequest && (
               <ConnectorAuthRequiredCard
@@ -1395,47 +1381,63 @@ export function ChatView({
                   onRetry={phase === 'error' ? handleRetry : undefined}
                 />
               )}
-              <MessageInput
-                onSend={handleSend}
-                editDraft={editDraft}
-                onCancelEdit={cancelComposerEdit}
-                onRecapRequest={requestRecap}
-                onStop={handleStop}
-                onClearMessages={handleClearMessages}
-                disabled={composerDisabled}
-                placeholder={
-                  isArchivedSession
-                    ? t('chat.archivedReadonlyPlaceholder')
-                    : readOnly
-                      ? t('project.workspace.readOnlyPlaceholder')
-                      : t('chat.typeMessage')
-                }
-                suggestion={turnSuggestion ?? undefined}
-                isStreaming={isStreaming}
-                hasQueuedMessages={hasQueuedMessages}
-                sessionId={sessionId}
-                modelName={sessionModel}
-                onModelChange={handleModelChange}
-                effort={effort}
-                onEffortChange={setEffort}
-                permissionMode={permissionMode}
-                onPermissionModeChange={allowPermissionModeChange ? handlePermissionModeChange : undefined}
-                messages={messages}
-                planModeEnabled={planModeEnabled}
-                onPlanModeChange={handlePlanModeChange}
-                goalModeEnabled={goalModeEnabled}
-                onGoalModeChange={handleGoalModeChange}
-                onCompact={handleCompact}
-                isCompacting={isCompacting}
-                tasks={floatingTasks}
-                gitStatus={gitStatus}
-                onToggleTaskStatus={handleToggleFloatingTask}
-                workingDirectory={activeThread?.workingDirectory ?? null}
-                showFileChanges={showFileChanges}
-                turnReview={isStreaming ? null : lastTurnReview}
-                contextWindow={capabilityContextWindow}
-                contextPricing={capabilityPricing}
-              />
+              <div className="relative">
+                {!isNearBottom && (
+                  <div className="absolute bottom-full left-0 z-40 mb-2 flex items-center gap-1">
+                    <button
+                      type="button"
+                      onClick={handleScrollToBottom}
+                      className="flex items-center justify-center w-8 h-8 rounded-full bg-[var(--surface-solid)] border border-[var(--border)] text-[var(--muted)] shadow-[0_4px_12px_rgba(0,0,0,0.15)] hover:bg-[var(--surface-hover)] hover:text-[var(--text)] transition-colors duration-200 animate-in fade-in slide-in-from-bottom-2"
+                      title="Scroll to bottom"
+                      aria-label="Scroll to bottom"
+                    >
+                      <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M12 4v15m-6-6 6 6 6-6" /></svg>
+                    </button>
+                  </div>
+                )}
+
+                <MessageInput
+                  onSend={handleSend}
+                  editDraft={editDraft}
+                  onCancelEdit={cancelComposerEdit}
+                  onRecapRequest={requestRecap}
+                  onStop={handleStop}
+                  onClearMessages={handleClearMessages}
+                  disabled={composerDisabled}
+                  placeholder={
+                    isArchivedSession
+                      ? t('chat.archivedReadonlyPlaceholder')
+                      : readOnly
+                        ? t('project.workspace.readOnlyPlaceholder')
+                        : t('chat.typeMessage')
+                  }
+                  suggestion={turnSuggestion ?? undefined}
+                  isStreaming={isStreaming}
+                  hasQueuedMessages={hasQueuedMessages}
+                  sessionId={sessionId}
+                  modelName={sessionModel}
+                  onModelChange={handleModelChange}
+                  effort={effort}
+                  onEffortChange={setEffort}
+                  permissionMode={permissionMode}
+                  onPermissionModeChange={allowPermissionModeChange ? handlePermissionModeChange : undefined}
+                  messages={messages}
+                  planModeEnabled={planModeEnabled}
+                  onPlanModeChange={handlePlanModeChange}
+                  goalModeEnabled={goalModeEnabled}
+                  onGoalModeChange={handleGoalModeChange}
+                  onCompact={handleCompact}
+                  isCompacting={isCompacting}
+                  tasks={floatingTasks}
+                  gitStatus={gitStatus}
+                  onToggleTaskStatus={handleToggleFloatingTask}
+                  workingDirectory={activeThread?.workingDirectory ?? null}
+                  showFileChanges={showFileChanges}
+                  turnReview={isStreaming ? null : lastTurnReview}
+                  contextWindow={capabilityContextWindow}
+                  contextPricing={capabilityPricing}
+                />
+              </div>
               </>
             )}
           </div>
