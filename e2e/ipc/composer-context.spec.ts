@@ -15,7 +15,7 @@ test('composer connects plugin and standalone MCP controls to their real registr
   try {
     const installed = await invokeApi<{ success: boolean }>(page, 'plugin.installLocal', { pluginPath: fixture, scope: 'user' });
     expect(installed.success).toBe(true);
-    const configured = await invokeApi<{ success: boolean }>(page, 'settings.setMcpServers', [{ name: 'composer-local', command: '/bin/true', args: [], env: {}, enabled: false }]);
+    const configured = await invokeApi<{ success: boolean }>(page, 'settings.setMcpServers', [{ name: 'composer-local', command: process.execPath, args: ['-e', 'process.exit(0)'], env: {}, enabled: false }]);
     expect(configured.success).toBe(true);
     await showWorkTab(page);
     await page.locator('.sidebar-new-chat-btn').click();
