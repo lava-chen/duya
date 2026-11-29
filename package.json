@@ -81,7 +81,7 @@
     "architecture:client-closure": "node scripts/architecture/client-closure-gate.mjs",
     "architecture:bot-boundary": "node scripts/architecture/bot-boundary-gate.mjs",
     "architecture:worker-module-state": "node scripts/architecture/worker-module-state-gate.mjs",
-    "verify:pr": "npm run architecture:check && npm run architecture:worker-module-state && npm run typecheck:all",
+    "verify:pr": "npm run architecture:check && npm run architecture:worker-module-state && npm run bundle:verify && npm run typecheck:all",
     "gate:pre-pr": "node scripts/architecture/pre-pr-gate.mjs",
     "architecture:ipc-census": "node scripts/architecture/ipc-channel-census.mjs",
     "pretest": "npm run build:packages && npm run bundle:worker && node scripts/ensure-sqlite-abi.mjs node",
