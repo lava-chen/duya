@@ -158,6 +158,7 @@ docs/*.md
 packages/agent/bundle/
 packages/gateway/bundle/
 packages/cli/bundle/
+packages/host/bundle/
 
 # Bundled output
 
@@ -234,4 +235,3 @@ resources/ax-helper/.build/
 # source: it names a HEAD, a wall clock and a machine. The eval TREE is tracked;
 # what a run produces is not. Regenerate with `npm run eval:agent:smoke`.
 evals/agent/reports/*.json
-

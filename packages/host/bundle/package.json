@@ -1,7 +1,0 @@
-{
-  "name": "@duya/host-worker-bundle",
-  "version": "0.1.0",
-  "private": true,
-  "type": "commonjs",
-  "description": "Host worker bundle - CommonJS format for Node.js subprocess"
-}
