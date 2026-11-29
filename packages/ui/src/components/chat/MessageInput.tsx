@@ -545,6 +545,7 @@ export function MessageInput({
     const editor = textareaRef.current;
     if (!row || !editor) return;
     const measure = () => {
+      if (!inputValue) { setMultiline(false); return; }
       const clone = editor.cloneNode(true) as HTMLDivElement;
       clone.removeAttribute('id');
       clone.removeAttribute('role');
@@ -2242,7 +2243,7 @@ export function MessageInput({
           servers={mcpServers}
           placement={popoverPlacement}
           onPluginsChanged={refreshPluginItems}
-          onMode={handleToggleMode}
+          onMode={(mode) => { handleToggleMode(mode); setContextMenuOpen(false); requestAnimationFrame(() => textareaRef.current?.focus()); }}
           onFiles={() => { fileInputRef.current?.click(); setContextMenuOpen(false); }}
           onPlugin={(id) => {
             const position = contextInsertPosition.current ?? inputValue.length;
