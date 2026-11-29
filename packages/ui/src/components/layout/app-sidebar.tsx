@@ -31,22 +31,21 @@ import {
   ShieldCheckIcon,
   ChartBarIcon as BarChartIcon,
   CpuIcon as CubeIcon,
-  SquaresFourIcon,
+  BlocksIcon,
   RobotIcon,
   QuestionIcon,
   EyeIcon,
   EyeSlashIcon,
-  FileIcon,
   FolderOpenIcon,
   BrainIcon,
   WebhookIcon,
   MicrophoneIcon,
   CaretRightIcon,
   ChatCirclePlusIcon,
-  NotePencilIcon,
   CircleNotchIcon,
   TrashIcon,
   SearchIcon,
+  DatabaseIcon,
 } from "@/components/icons";
 import { useConversationStore, type Thread, type ProjectGroup, type SettingsTab } from "@/stores/conversation-store";
 import { useSearchPaletteStore } from "@/stores/search-palette-store";
@@ -67,6 +66,8 @@ import {
   type ThreadDateBucket,
 } from "./sidebar/section-system";
 import { useSidebarSectionsStore } from "@/stores/sidebar-sections-store";
+import { useSidebarViewStore } from "@/stores/sidebar-view-store";
+import { useSessionSeenStore } from "@/stores/session-seen-store";
 import { useProjectsStore } from "@/stores/projects-store";
 import { useShallow } from "zustand/react/shallow";
 import { AppSidebarProps, areSidebarPropsEqual } from "./sidebar/sidebar-props";
@@ -91,7 +92,7 @@ const PERSONAL_BOT_ID = "personal-bot";
 const isPersonalBotId = (id: string) => /^personal-bot(?:-[0-9a-f]{6})?$/.test(id);
 
 const mainNavItems = [
-  { view: 'apps', labelKey: 'nav.apps', icon: SquaresFourIcon, capability: 'extensions' },
+  { view: 'apps', labelKey: 'nav.apps', icon: BlocksIcon, capability: 'extensions' },
   { view: 'automation', labelKey: 'nav.automation', icon: ClockCounterClockwiseIcon, capability: 'automation' },
 ] as const;
 
@@ -126,6 +127,7 @@ const settingsNavGroups: {
     labelKey: 'settings.group.system',
     items: [
       { id: 'usage', labelKey: 'settings.usage', icon: BarChartIcon },
+      { id: 'data', labelKey: 'settings.data', icon: DatabaseIcon },
       { id: 'performance', labelKey: 'settings.performance', icon: LightningIcon },
       { id: 'support', labelKey: 'settings.support', icon: QuestionIcon },
     ],
@@ -157,6 +159,10 @@ const AppSidebarInner = memo(
   forwardRef<HTMLDivElement, AppSidebarProps>(function AppSidebarInner({ isSettingsPage = false, collapsed = false, onExpand, style, capabilities }, ref) {
     const { t, locale } = useTranslation();
     const { settings, loading, error, save } = useSettings();
+    const sidebarView = useSidebarViewStore();
+    const unreadAt = useSessionSeenStore((s) => s.unreadAt);
+    const markAllSeen = useSessionSeenStore((s) => s.markAllSeen);
+    const syncUnreadFromThreads = useSessionSeenStore((s) => s.syncFromThreads);
     const [isLoading, setIsLoading] = useState(true);
     // Plan 471 v7: replaced the old `isNameProjectDialogOpen` + name-only
     // dialog with `CreateProjectDialog` (project name + optional folder).
@@ -476,28 +482,58 @@ const AppSidebarInner = memo(
       void save({ theme: resolvedTheme === "dark" ? "light" : "dark" });
     };
 
-    const handleOpenExistingFolder = async () => {
-      // Plan 471 v7: the "open existing folder" entry point now also
-      // goes through the unified create-project dialog, so the user can
-      // pre-name the project before/after picking the folder. Direct
-      // folder-only flow is gone (was redundant once the dialog
-      // accepts a folder).
-      setIsCreateProjectDialogOpen(true);
-    };
-
     const handleNewBlankProject = () => {
       // Plan 471 v7: the "项目" + button opens the unified create-project
       // dialog. Name + optional folder, both editable inside one window.
       setIsCreateProjectDialogOpen(true);
     };
 
-    const handleNewNoProjectThread = useCallback(async () => {
-      const thread = await createThread({ noProject: true });
+    const handleOpenExistingWorkspaceFolder = useCallback(async () => {
+      if (!window.electronAPI?.dialog?.openFolder) {
+        setIsCreateProjectDialogOpen(true);
+        return;
+      }
+      const selected = await window.electronAPI.dialog.openFolder({
+        title: t("sidebar.workspace.openFolder"),
+      });
+      if (!selected) return;
+      const folderPath = typeof selected === "string" ? selected : (selected as { path?: string }).path;
+      if (!folderPath) return;
+      const folderName = folderPath.split(/[\\/]/).filter(Boolean).pop() || "Untitled";
+      try {
+        const register = window.electronAPI?.projects?.register;
+        if (register) {
+          await register({
+            name: folderName,
+            paths: [{ path: folderPath }],
+          });
+          useProjectsStore.getState().invalidate();
+          void useProjectsStore.getState().loadProjects();
+        }
+      } catch {
+        // Best-effort project registration; still open a chat in the folder.
+      }
+      const thread = await createThread({ workingDirectory: folderPath, projectName: folderName });
       if (thread) {
-        setCurrentView('chat');
+        setCurrentView("chat");
         setActiveThread(thread.id);
       }
-    }, [createThread, setCurrentView, setActiveThread]);
+    }, [createThread, setActiveThread, setCurrentView, t]);
+
+    const workspaceProjectOptions = useMemo(
+      () =>
+        registeredProjects
+          .map((entity) => {
+            const dir = entity.canonical_root || entity.paths?.[0]?.path || "";
+            return {
+              id: entity.project_id,
+              name: entity.name || dir.split(/[\\/]/).filter(Boolean).pop() || "Untitled",
+              path: dir,
+            };
+          })
+          .filter((entry) => entry.path.length > 0),
+      [registeredProjects],
+    );
 
     const personalBotOpening = useRef(false);
     const activeBotId = activeThreadId ? resolveBotAgentId(activeThreadId) : null;
@@ -599,17 +635,92 @@ const AppSidebarInner = memo(
       }
     };
 
+    useEffect(() => {
+      syncUnreadFromThreads(threads);
+    }, [threads, syncUnreadFromThreads]);
+
+    const hasActiveFilters = useMemo(() => {
+      return (
+        !Object.values(sidebarView.statusFilter).every(Boolean)
+        || !Object.values(sidebarView.prFilter).every(Boolean)
+        || !Object.values(sidebarView.environmentFilter).every(Boolean)
+        || !Object.values(sidebarView.sourceFilter).every(Boolean)
+        || !sidebarView.showArchived
+      );
+    }, [
+      sidebarView.statusFilter,
+      sidebarView.prFilter,
+      sidebarView.environmentFilter,
+      sidebarView.sourceFilter,
+      sidebarView.showArchived,
+    ]);
+
+    const resolveThreadStatus = useCallback((thread: Thread) => {
+      if (thread.id in unreadAt || typeof thread.unreadAt === 'number') return 'unread' as const;
+      if (thread.runStatus) return thread.runStatus;
+      if (!thread.lastTurnStartedAt && thread.updatedAt === thread.createdAt) return 'draft' as const;
+      return 'done' as const;
+    }, [unreadAt]);
+
+    const resolveThreadSource = useCallback((thread: Thread) => {
+      if (thread.source) return thread.source;
+      if (thread.id.startsWith('cron:')) return 'automations' as const;
+      if (thread.id.startsWith('gw-')) return 'gateway' as const;
+      if (thread.id.startsWith('wakeless-')) return 'wakeup' as const;
+      if (thread.parentId != null) return 'subagent' as const;
+      return 'desktop' as const;
+    }, []);
+
+    const resolveThreadEnv = useCallback((thread: Thread) => {
+      if (thread.environment) return thread.environment;
+      if (thread.workingDirectory && (thread.workingDirectory.includes('/worktrees/') || thread.workingDirectory.includes('\\worktrees\\'))) {
+        return 'worktree' as const;
+      }
+      return 'local' as const;
+    }, []);
+
     const sidebarThreads = useMemo(() => {
       const coordinatorIds = new Set(registeredProjects.map((project) => project.coordinator_session_id));
-      const isVisible = (thread: Thread) =>
-        !thread.id.startsWith(SESSION_KIND_PREFIXES.bot)
-        && !coordinatorIds.has(thread.id)
-        && thread.agentProfileId !== 'project-coordinator';
+      const allStatusOn = Object.values(sidebarView.statusFilter).every(Boolean);
+      const allSourceOn = Object.values(sidebarView.sourceFilter).every(Boolean);
+      const allEnvOn = Object.values(sidebarView.environmentFilter).every(Boolean);
+      const isVisible = (thread: Thread) => {
+        if (
+          thread.id.startsWith(SESSION_KIND_PREFIXES.bot)
+          || coordinatorIds.has(thread.id)
+          || thread.agentProfileId === 'project-coordinator'
+        ) {
+          return false;
+        }
+        if (!allStatusOn) {
+          const statusKey = resolveThreadStatus(thread);
+          if (!sidebarView.statusFilter[statusKey]) return false;
+        }
+        if (!allSourceOn) {
+          const srcKey = resolveThreadSource(thread);
+          if (srcKey !== 'api' && !sidebarView.sourceFilter[srcKey]) return false;
+        }
+        if (!allEnvOn) {
+          const envKey = resolveThreadEnv(thread);
+          if (envKey !== 'cloud' && !sidebarView.environmentFilter[envKey]) return false;
+        }
+        return true;
+      };
       return {
         active: bucketThreadsByKind(threads.filter(isVisible)),
         archived: archivedThreads.filter(isVisible),
       };
-    }, [threads, archivedThreads, registeredProjects]);
+    }, [
+      threads,
+      archivedThreads,
+      registeredProjects,
+      sidebarView.statusFilter,
+      sidebarView.sourceFilter,
+      sidebarView.environmentFilter,
+      resolveThreadStatus,
+      resolveThreadSource,
+      resolveThreadEnv,
+    ]);
 
     // Plan 471: derive the unified sidebar structure from `threads[]` and
     // the user-sections store. The structure is an ordered array of section
@@ -771,7 +882,12 @@ const AppSidebarInner = memo(
       // Claude Code's sidebar is ALWAYS a list of groups, so the system
       // section always renders the project hierarchy and the user sections
       // are never suppressed.
-      const isDateGrouped = projectGroupBy === 'byDate';
+      const activeGroupingMode = sidebarView.groupingMode;
+      const isDateGrouped = activeGroupingMode === 'updated' || (activeGroupingMode !== 'status' && activeGroupingMode !== 'source' && activeGroupingMode !== 'environment' && projectGroupBy === 'byDate');
+      const isStatusGrouped = activeGroupingMode === 'status';
+      const isSourceGrouped = activeGroupingMode === 'source';
+      const isEnvGrouped = activeGroupingMode === 'environment';
+      const isProjectGrouped = !isDateGrouped && !isStatusGrouped && !isSourceGrouped && !isEnvGrouped;
       const projectSectionItems: SectionItem[] = projectItems(unassignedGroups);
       const projectSectionExtra: SectionThreadItem[] = threadItems(noProjectThreads);
 
@@ -784,13 +900,7 @@ const AppSidebarInner = memo(
           dateBuckets.set(key, bucket);
         }
       }
-      // Claude renders four buckets in a fixed order and skips the empty
-      // ones — one header per calendar day turned the sidebar into a wall of
-      // near-identical rows.
       const dateKeys = DATE_BUCKET_ORDER.filter((key) => dateBuckets.has(key));
-      // Keep one header even in an empty workspace: it carries the
-      // "分组方式" switch, and without it the user could not switch back to
-      // 文件夹.
       if (isDateGrouped && dateKeys.length === 0) dateKeys.push('today');
       const dateSections = dateKeys.map((key, index) => {
         const dateThreads = dateBuckets.get(key) ?? [];
@@ -800,35 +910,75 @@ const AppSidebarInner = memo(
           id,
           kind: 'project' as SectionKind,
           name: `__DATE__:${key}`,
-          // Carried into the render so "查看全部" can grow THIS bucket
-          // instead of the shared flat-list counter.
           dateBucket: key,
           collapsed: collapsedSystemSections.has(id),
           items: threadItems(dateThreads.slice(0, visible)),
           flatListHiddenCount: Math.max(0, dateThreads.length - visible),
         };
       });
+
+      const buildFacetSections = (
+        prefix: '__STATUS__' | '__SOURCE__' | '__ENV__',
+        order: readonly string[],
+        getKey: (thread: Thread) => string,
+      ) => {
+        const map = new Map<string, Thread[]>();
+        for (const thread of projectThreads) {
+          const key = getKey(thread);
+          const list = map.get(key) ?? [];
+          list.push(thread);
+          map.set(key, list);
+        }
+        const keys = order.filter((k) => map.has(k));
+        if (keys.length === 0 && order[0]) keys.push(order[0]);
+        return keys.map((key, index) => {
+          const groupThreads = map.get(key) ?? [];
+          const id = index === 0 ? '__system__:project' : `__system__:facet:${prefix}:${key}`;
+          return {
+            id,
+            kind: 'project' as SectionKind,
+            name: `${prefix}:${key}`,
+            collapsed: collapsedSystemSections.has(id),
+            items: threadItems(groupThreads),
+          };
+        });
+      };
+
+      const primarySections = isStatusGrouped
+        ? buildFacetSections(
+            '__STATUS__',
+            ['awaiting', 'running', 'unread', 'error', 'draft', 'done'],
+            resolveThreadStatus,
+          )
+        : isSourceGrouped
+          ? buildFacetSections(
+              '__SOURCE__',
+              ['desktop', 'cli', 'web', 'automations', 'gateway', 'wakeup', 'subagent', 'api'],
+              resolveThreadSource,
+            )
+          : isEnvGrouped
+            ? buildFacetSections(
+                '__ENV__',
+                ['local', 'worktree', 'cloud'],
+                resolveThreadEnv,
+              )
+            : isDateGrouped
+              ? dateSections
+              : [{
+                  id: '__system__:project',
+                  kind: 'project' as SectionKind,
+                  name: '__PROJECT_SECTION__',
+                  collapsed: collapsedSystemSections.has('__system__:project'),
+                  items: projectSectionItems,
+                  extraNoProjectThreads: projectSectionExtra,
+                }];
+
       return [
-        ...(projectGroupBy === 'byProject' ? userSectionDescriptors.map((us) => ({
+        ...(isProjectGrouped ? userSectionDescriptors.map((us) => ({
           ...us,
           items: projectItems(us.items as ProjectGroup[]),
         })) : []),
-        ...(isDateGrouped ? dateSections : [{
-          id: '__system__:project',
-          kind: 'project' as SectionKind,
-          name: '__PROJECT_SECTION__',
-          collapsed: collapsedSystemSections.has('__system__:project'),
-          items: projectSectionItems,
-          extraNoProjectThreads: projectSectionExtra,
-        }]),
-        {
-          id: '__system__:cron',
-          kind: 'cron' as SectionKind,
-          name: '__CRON_SECTION__',
-          collapsed: collapsedSystemSections.has('__system__:cron'),
-          items: threadItems(cronThreads.slice(0, CRON_SIDEBAR_VISIBLE)),
-          hiddenCount: Math.max(0, cronThreads.length - CRON_SIDEBAR_VISIBLE),
-        },
+        ...primarySections,
         {
           id: '__system__:gateway',
           kind: 'gateway' as SectionKind,
@@ -872,7 +1022,7 @@ const AppSidebarInner = memo(
           archivedHiddenCount: Math.max(0, visibleArchivedThreads.length - archivedVisibleCount),
         },
       ];
-    }, [sidebarThreads, projectSortBy, projectGroupBy, collapsedProjects, noProjectWorkspace, userSections, sectionProjects, collapsedSystemSections, dateVisibleCounts, archivedVisibleCount, showEmptyGroups, registeredProjects]);
+    }, [sidebarThreads, projectSortBy, projectGroupBy, sidebarView.groupingMode, resolveThreadStatus, resolveThreadSource, resolveThreadEnv, collapsedProjects, noProjectWorkspace, userSections, sectionProjects, collapsedSystemSections, dateVisibleCounts, archivedVisibleCount, showEmptyGroups, registeredProjects]);
 
     // Plan 471: "all collapsed" controls the ↕ toggle in the sidebar header.
     // Treat every section (user or system) as collapsed only when there is
@@ -1038,7 +1188,7 @@ const AppSidebarInner = memo(
             onClick={exitSettings}
           >
             <span className="nav-icon">
-              <ArrowLeftIcon size={16} />
+              <ArrowLeftIcon size={15} />
             </span>
             <span>{t('common.backToApp')}</span>
           </button>
@@ -1064,7 +1214,7 @@ const AppSidebarInner = memo(
                       className={`sidebar-settings-link${isActive ? " active" : ""}`}
                     >
                       <span className="nav-icon">
-                        <Icon size={16} />
+                        <Icon size={15} />
                       </span>
                       <span>{t(item.labelKey as never)}</span>
                     </button>
@@ -1079,7 +1229,14 @@ const AppSidebarInner = memo(
 
     // Normal mode sidebar
     return (
-      <aside className="app-sidebar" ref={ref} style={style}>
+      <aside
+        className="app-sidebar"
+        ref={ref}
+        style={style}
+        data-show-updated={sidebarView.show.updated ? "true" : "false"}
+        data-show-pr={sidebarView.show.pr ? "true" : "false"}
+        data-show-branch={sidebarView.show.branch ? "true" : "false"}
+      >
         <div className="sidebar-top">
           <div className="sidebar-top-tabs">
             {/* Create and search actions share the title-bar row. */}
@@ -1228,7 +1385,23 @@ const AppSidebarInner = memo(
                   return null;
               }
             })();
+            const facetLabel = (() => {
+              if (section.name.startsWith('__STATUS__:')) {
+                const key = section.name.slice('__STATUS__:'.length);
+                return t(`sidebar.filter.status.${key}` as never);
+              }
+              if (section.name.startsWith('__SOURCE__:')) {
+                const key = section.name.slice('__SOURCE__:'.length);
+                return t(`sidebar.filter.source.${key}` as never);
+              }
+              if (section.name.startsWith('__ENV__:')) {
+                const key = section.name.slice('__ENV__:'.length);
+                return t(`sidebar.filter.env.${key}` as never);
+              }
+              return null;
+            })();
             const sectionName = dateBucketLabel
+              ?? facetLabel
               ?? (sectionLabelKey
                 ? t(sectionLabelKey as never)
                 : section.name);
@@ -1244,6 +1417,9 @@ const AppSidebarInner = memo(
             }
             // Pinned system section: only show if there is at least one entry.
             if (section.id === '__system__:pinned' && items.length === 0) {
+              return null;
+            }
+            if (section.id === '__system__:archived' && !sidebarView.showArchived) {
               return null;
             }
             const sectionItemProps = {
@@ -1296,36 +1472,44 @@ const AppSidebarInner = memo(
             const trimmedQuery = sectionQuery.trim().toLowerCase();
             // Sections that can be created in / filtered.
             const sectionHoldsProjects = isProjectSection || isUser || isDateSection;
-            const sectionTrailing = (
+            const showHeaderActions = isGroupingHeader || isUser;
+            const sectionTrailing = showHeaderActions ? (
               <SectionActions
+                workspaceMenu={
+                  isGroupingHeader
+                    ? {
+                        projects: workspaceProjectOptions,
+                        onSelectProject: (project) => {
+                          void (async () => {
+                            const thread = await createThread({
+                              workingDirectory: project.path,
+                              projectName: project.name,
+                            });
+                            if (thread) {
+                              setCurrentView("chat");
+                              setActiveThread(thread.id);
+                            }
+                          })();
+                        },
+                        onOpenExistingFolder: () => {
+                          void handleOpenExistingWorkspaceFolder();
+                        },
+                        onNewFolder: handleNewBlankProject,
+                      }
+                    : undefined
+                }
                 onCreate={
-                  isDateSection
-                    ? () => startNewChat()
-                    : isProjectSection
-                      ? projectGroupBy === 'byProject'
-                        ? handleNewBlankProject
-                        : () => startNewChat()
-                      : isUser
-                        ? () => {
-                            setCreateProjectTargetSection(section.id);
-                            setIsCreateProjectDialogOpen(true);
-                          }
-                        : undefined
+                  isUser
+                    ? () => {
+                        setCreateProjectTargetSection(section.id);
+                        setIsCreateProjectDialogOpen(true);
+                      }
+                    : undefined
                 }
-                createLabel={
-                  isDateSection
-                    ? t('nav.newChat')
-                    : isProjectSection
-                      ? projectGroupBy === 'byProject'
-                        ? t('project.newProject')
-                        : t('nav.newChat')
-                      : isUser
-                        ? t('project.newProject')
-                        : undefined
-                }
-                onToggleSearch={() => toggleSectionSearch(section.id)}
+                createLabel={isUser ? t('project.newProject') : undefined}
+                onToggleSearch={isUser ? () => toggleSectionSearch(section.id) : undefined}
                 searchActive={searchActive}
-                filter={sectionHoldsProjects ? {
+                filter={isGroupingHeader && sectionHoldsProjects ? {
                   groupBy: isGroupingHeader ? projectGroupBy : undefined,
                   onGroupBy: isGroupingHeader ? (value) => {
                     setDateVisibleCounts({});
@@ -1336,13 +1520,32 @@ const AppSidebarInner = memo(
                     });
                     setProjectGroupBy(value);
                   } : undefined,
+                  groupingMode: isGroupingHeader ? sidebarView.groupingMode : undefined,
+                  onGroupingMode: isGroupingHeader ? (mode) => {
+                    sidebarView.setGroupingMode(mode);
+                  } : undefined,
                   sortBy: projectSortBy,
                   onSortBy: setProjectSortBy,
                   showEmptyGroups,
                   onShowEmptyGroups: setShowEmptyGroups,
+                  show: sidebarView.show,
+                  onToggleShow: sidebarView.toggleShow,
+                  statusFilter: sidebarView.statusFilter,
+                  onToggleStatusFilter: sidebarView.toggleStatusFilter,
+                  prFilter: sidebarView.prFilter,
+                  onTogglePrFilter: sidebarView.togglePrFilter,
+                  environmentFilter: sidebarView.environmentFilter,
+                  onToggleEnvironmentFilter: sidebarView.toggleEnvironmentFilter,
+                  sourceFilter: sidebarView.sourceFilter,
+                  onToggleSourceFilter: sidebarView.toggleSourceFilter,
+                  showArchived: sidebarView.showArchived,
+                  onToggleArchived: () => sidebarView.setShowArchived(!sidebarView.showArchived),
+                  hasActiveFilters,
+                  onResetFilters: sidebarView.resetFilters,
+                  onMarkAllRead: markAllSeen,
                 } : undefined}
               />
-            );
+            ) : undefined;
             const sectionSearch = searchActive ? (
               <input
                 className="sidebar-section-search-input"
@@ -1589,44 +1792,6 @@ const AppSidebarInner = memo(
               </SidebarSectionItem>
             );
           })}
-
-          {sidebarStructure.every((s) => {
-            const items = (s as { items?: unknown[] }).items ?? [];
-            return items.length === 0
-              && ((s as { extraNoProjectThreads?: Thread[] }).extraNoProjectThreads ?? []).length === 0;
-          })
-            && userSections.length === 0
-            && (
-              <div className="empty-state">
-                <p>{t('common.noProjectsYet')}</p>
-                <div className="flex flex-col gap-2 mt-3">
-                  <button
-                    type="button"
-                    className="empty-state-action"
-                    onClick={handleNewBlankProject}
-                  >
-                    <FileIcon size={16} />
-                    <span>{t('project.newBlankProject')}</span>
-                  </button>
-                  <button
-                    type="button"
-                    className="empty-state-action"
-                    onClick={handleOpenExistingFolder}
-                  >
-                    <FolderOpenIcon size={16} />
-                    <span>{t('project.useExistingFolder')}</span>
-                  </button>
-                  <button
-                    type="button"
-                    className="empty-state-action"
-                    onClick={handleNewNoProjectThread}
-                  >
-                    <NotePencilIcon size={16} />
-                    <span>{t('project.newNoProjectSession')}</span>
-                  </button>
-                </div>
-              </div>
-            )}
         </div>
 
         <div className="sidebar-bottom">

@@ -40,6 +40,16 @@ import {
   Globe,
   MoreHorizontal,
   Search,
+  ListFilter,
+  Blocks,
+  FolderGit2,
+  FolderPlus,
+  CircleDashed,
+  HardDrive,
+  LogIn,
+  CircleAlert,
+  Laptop,
+  AppWindow,
   Pencil,
   SquarePen,
   LayoutGrid,
@@ -612,6 +622,17 @@ export const ParallelogramIcon = forwardRef<SVGSVGElement, IconProps>(
 ) as WrappedIconComponent;
 export const SelectionAllIcon = wrapTabler(TablerIconSelectAll);
 export const SlidersHorizontalIcon = wrapTabler(TablerIconAdjustmentsHorizontal);
+export const ListFilterIcon = wrapLucide(ListFilter);
+export const BlocksIcon = wrapLucide(Blocks);
+export const FolderGitIcon = wrapLucide(FolderGit2);
+export const FolderPlusIcon = wrapLucide(FolderPlus);
+export const CircleDashedIcon = wrapLucide(CircleDashed);
+export const MachineIcon = wrapLucide(HardDrive);
+export const LogInIcon = wrapLucide(LogIn);
+export const CircleAlertIcon = wrapLucide(CircleAlert);
+export const LaptopIcon = wrapLucide(Laptop);
+export const AppWindowIcon = wrapLucide(AppWindow);
+export const SimpleClockIcon = wrapLucide(Clock);
 export const PathIcon = wrapTabler(TablerIconVector);
 export const FoldersIcon = wrapTabler(TablerIconFolders);
 export const SquareHalfIcon = wrapTabler(TablerIconSquareHalf);

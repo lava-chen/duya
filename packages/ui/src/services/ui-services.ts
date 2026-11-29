@@ -103,6 +103,11 @@ export interface UiServices {
      * once per page. A client that wants the whole transcript asks for it here.
      */
     readAllMessages(sessionId: SessionId, query?: HostMessageReadAllQuery): Promise<HostMessagePage>;
+    markRead?(sessionId: SessionId): Promise<boolean>;
+    markAllRead?(): Promise<{ readonly cleared: number }>;
+    archiveAll?(): Promise<{ readonly archived: number; readonly skipped: number }>;
+    deleteAll?(options?: { readonly includeArchived?: boolean }): Promise<{ readonly deleted: number }>;
+    resetLocalData?(): Promise<{ readonly sessionsDeleted: number; readonly timelinesCleared: number }>;
   };
   readonly runs: {
     listBySession(sessionId: SessionId, limit?: number, signal?: AbortSignal): Promise<readonly UiRunRecord[]>;
