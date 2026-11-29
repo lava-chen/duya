@@ -29,6 +29,35 @@
  */
 
 import { create } from "zustand";
+import { peekUiServices } from "@/services";
+
+function persistMarkRead(sessionId: string): void {
+  const services = peekUiServices();
+  if (services?.sessions.markRead) {
+    void services.sessions.markRead(sessionId).catch(() => undefined);
+    return;
+  }
+  const api = (typeof window !== "undefined"
+    ? (window as unknown as { electronAPI?: { session?: { markRead?: (id: string) => Promise<boolean> } } }).electronAPI
+    : undefined);
+  if (api?.session?.markRead) {
+    void api.session.markRead(sessionId).catch(() => undefined);
+  }
+}
+
+function persistMarkAllRead(): void {
+  const services = peekUiServices();
+  if (services?.sessions.markAllRead) {
+    void services.sessions.markAllRead().catch(() => undefined);
+    return;
+  }
+  const api = (typeof window !== "undefined"
+    ? (window as unknown as { electronAPI?: { session?: { markAllRead?: () => Promise<{ cleared: number }> } } }).electronAPI
+    : undefined);
+  if (api?.session?.markAllRead) {
+    void api.session.markAllRead().catch(() => undefined);
+  }
+}
 
 const UNREAD_KEY = "sidebar.sessionUnreadAt";
 
@@ -63,6 +92,10 @@ interface SessionSeenStore {
   notifyOutput: (sessionId: string) => void;
   /** The user opened the session — its pending output is seen now. */
   markSeen: (sessionId: string) => void;
+  /** Clear every pending unread stamp in the sidebar. */
+  markAllSeen: () => void;
+  /** Merge durable unreadAt stamps loaded from Host / SQLite sessions. */
+  syncFromThreads: (threads: ReadonlyArray<{ id: string; unreadAt?: number | null }>) => void;
 }
 
 export const useSessionSeenStore = create<SessionSeenStore>((set) => ({
@@ -75,11 +108,37 @@ export const useSessionSeenStore = create<SessionSeenStore>((set) => ({
       writeUnreadMap(unreadAt);
       return { unreadAt };
     }),
-  markSeen: (sessionId) =>
+  markSeen: (sessionId) => {
+    persistMarkRead(sessionId);
     set((state) => {
       if (!(sessionId in state.unreadAt)) return state;
       const { [sessionId]: _cleared, ...unreadAt } = state.unreadAt;
       writeUnreadMap(unreadAt);
       return { unreadAt };
+    });
+  },
+  markAllSeen: () => {
+    persistMarkAllRead();
+    set((state) => {
+      if (Object.keys(state.unreadAt).length === 0) return state;
+      writeUnreadMap({});
+      return { unreadAt: {} };
+    });
+  },
+  syncFromThreads: (threads) =>
+    set((state) => {
+      let changed = false;
+      const next = { ...state.unreadAt };
+      for (const thread of threads) {
+        if (typeof thread.unreadAt === "number" && Number.isFinite(thread.unreadAt)) {
+          if ((next[thread.id] ?? 0) < thread.unreadAt) {
+            next[thread.id] = thread.unreadAt;
+            changed = true;
+          }
+        }
+      }
+      if (!changed) return state;
+      writeUnreadMap(next);
+      return { unreadAt: next };
     }),
 }));

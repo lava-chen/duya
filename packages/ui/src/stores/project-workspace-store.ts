@@ -25,6 +25,7 @@
 
 import { create } from 'zustand';
 import { useConversationStore } from '@/stores/conversation-store';
+import { useProjectsStore } from '@/stores/projects-store';
 import type {
   HostProjectRecord,
   HostProjectState,
@@ -166,6 +167,11 @@ export const useProjectWorkspaceStore = create<ProjectWorkspaceState>((set, get)
         set({ error: result.error });
         return null;
       }
+      useProjectsStore.setState(({ projects }) => ({
+        projects: projects.map((project) => project.project_id === projectId
+          ? { ...project, coordinator_session_id: result.sessionId }
+          : project),
+      }));
       // The coordinator binding changed, so the state we hold is stale.
       await get().refresh();
       return result.sessionId;

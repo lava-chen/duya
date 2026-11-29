@@ -1163,6 +1163,10 @@ export class HostSessionHttpClient implements
     if (query.includeArchived !== undefined) params.set('includeArchived', String(query.includeArchived));
     if (query.includeAllSessions !== undefined) params.set('includeAllSessions', String(query.includeAllSessions));
     if (query.includeDeleted !== undefined) params.set('includeDeleted', String(query.includeDeleted));
+    if (query.unreadOnly !== undefined) params.set('unreadOnly', String(query.unreadOnly));
+    for (const rs of query.runStatus ?? []) params.append('runStatus', rs);
+    for (const src of query.source ?? []) params.append('source', src);
+    for (const env of query.environment ?? []) params.append('environment', env);
     const queryString = params.toString();
     const suffix = queryString ? `?${queryString}` : '';
     return this.request('GET', `/v1/sessions${suffix}`);
@@ -1254,6 +1258,32 @@ export class HostSessionHttpClient implements
       `/v1/sessions/${encodeURIComponent(sessionId)}/unarchive`,
     );
     return result.unarchived;
+  }
+
+  async markRead(sessionId: string): Promise<boolean> {
+    const result = await this.request<{ marked: boolean }>(
+      'POST',
+      `/v1/sessions/${encodeURIComponent(sessionId)}/read`,
+    );
+    return result.marked;
+  }
+
+  async markAllRead(): Promise<{ readonly cleared: number }> {
+    return this.request('POST', '/v1/sessions/mark-all-read');
+  }
+
+  async archiveAll(): Promise<{ readonly archived: number; readonly skipped: number }> {
+    return this.request('POST', '/v1/sessions/archive-all');
+  }
+
+  async deleteAll(
+    options: { readonly includeArchived?: boolean } = {},
+  ): Promise<{ readonly deleted: number }> {
+    return this.request('POST', '/v1/sessions/delete-all', options);
+  }
+
+  async resetLocalData(): Promise<{ readonly sessionsDeleted: number; readonly timelinesCleared: number }> {
+    return this.request('POST', '/v1/sessions/reset-local-data');
   }
 
   async forkAt(sourceSessionId: string, input: HostSessionForkInput): Promise<HostSessionForkResult> {

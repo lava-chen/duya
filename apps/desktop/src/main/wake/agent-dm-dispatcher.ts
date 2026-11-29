@@ -30,6 +30,8 @@ import { getLogger, LogComponent } from '../logging/logger'
 import type { NewEvent } from '../db/core'
 import { ipcMessageToNewEvent, newEventToIpcMessage } from '../ipc/core-db-adapters'
 import { getSessionManager } from '../agents/session-manager'
+import { getLiveConfigAgent } from '../config/agents'
+import { prepareAutomationWorkspace } from '../automation/workspace'
 import {
   getDesktopHostLocalMailboxApi,
   getDesktopHostLocalSessionApi,
@@ -69,9 +71,19 @@ export const defaultBotSessionCreator: BotSessionSpec = {
  */
 export async function createBotSessionIfMissing(sessionId: string, agentId: string): Promise<void> {
   const api = getDesktopHostSessionApi()
-  if (await api.get(sessionId, { includeAllSessions: true })) return
+  const existing = await api.get(sessionId, { includeAllSessions: true })
+  if (existing?.workspace.state === 'bound') return
+  const directory = prepareAutomationWorkspace(getLiveConfigAgent(agentId)?.workspace)
+  const workspace = await api.registerLocalDirectory(directory)
+  if (existing) {
+    await api.update(sessionId, undefined, { workspace })
+    return
+  }
   await api.create({
     id: sessionId,
+    workspaceId: workspace.workspaceId,
+    workspaceRootId: workspace.rootId,
+    workspaceRelativePath: workspace.relativePath,
     // The LLM provider/model for a wake run is resolved at request time by
     // wake-run.ts (same as cron); the row only needs the bot identity.
     title: agentId,

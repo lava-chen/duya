@@ -54,6 +54,7 @@ import { getLogger, LogComponent } from '../logging/logger';
 let registered = false;
 
 const logger = getLogger();
+const pendingCoordinatorSessions = new Map<string, ReturnType<typeof ensureCoordinatorSession>>();
 
 /** The lease the Desktop asks for when the user takes a session over. */
 const DEFAULT_LEASE_TTL_MS = 5 * 60_000;
@@ -123,6 +124,7 @@ async function ensureCoordinatorSession(projectId: string): Promise<{ sessionId:
       : {}),
     title: project.name ? `${project.name} 协调` : '项目协调',
     projectName: project.name,
+    agentProfileId: 'project-coordinator',
   });
   await projectApi.bindCoordinatorSession(projectId, created.id);
   return { sessionId: created.id, created: true };
@@ -151,7 +153,15 @@ export function registerProjectWorkspaceHandlers(): void {
       return { success: false, error: 'Invalid projectId: must be a non-empty string' };
     }
     try {
-      const { sessionId, created } = await ensureCoordinatorSession(rawProjectId);
+      const pending = pendingCoordinatorSessions.get(rawProjectId);
+      if (pending) {
+        return { success: true, sessionId: (await pending).sessionId, created: false };
+      }
+      const creation = ensureCoordinatorSession(rawProjectId).finally(() => {
+        pendingCoordinatorSessions.delete(rawProjectId);
+      });
+      pendingCoordinatorSessions.set(rawProjectId, creation);
+      const { sessionId, created } = await creation;
       return { success: true, sessionId, created };
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);

@@ -132,7 +132,7 @@ function AppShellInner({ children, capabilities }: AppShellProps) {
   const sidebarRef = useRef<HTMLDivElement>(null);
   const startXRef = useRef(0);
   const startWidthRef = useRef(DEFAULT_SIDEBAR_WIDTH);
-  const effectiveSidebarWidth = sidebarCollapsed ? SIDEBAR_RAIL_WIDTH : sidebarWidth;
+  const effectiveSidebarWidth = sidebarCollapsed ? 0 : sidebarWidth;
 
   // Windows/Mica: force the glass layers to re-composite when the window
   // leaves fullscreen, or they can render stuck on a stale backdrop.

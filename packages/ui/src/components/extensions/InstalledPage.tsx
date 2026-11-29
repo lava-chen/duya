@@ -28,6 +28,8 @@ import type { MCPServerConfig } from "@/types";
 import type { MCPPluginDeclaredServerDTO } from "@/lib/mcp-inventory-types";
 import { TrashIcon, AiGatewayIcon } from "@/components/icons";
 import { cn } from "@/lib/utils";
+import { PluginAppActions } from "@/components/plugin-apps/PluginAppActions";
+import type { MiniAppSurfaces } from "@/components/plugin-apps/useMiniAppCatalog";
 
 export interface SkillSummary {
   name: string;
@@ -42,6 +44,7 @@ interface InstalledPageProps {
   searchQuery: string;
   // ── Plugins ──
   installed: PluginRegistryEntry[];
+  appSurfaces: MiniAppSurfaces;
   catalog: PluginCatalogEntry[];
   busyPluginId: string | null;
   onPluginClick: (pluginId: string) => void;
@@ -249,6 +252,7 @@ function RowBadge({ children }: { children: React.ReactNode }) {
 export function InstalledPage({
   searchQuery,
   installed,
+  appSurfaces,
   catalog,
   busyPluginId,
   onPluginClick,
@@ -269,7 +273,7 @@ export function InstalledPage({
   onSkillClick,
   onSkillToggle,
 }: InstalledPageProps) {
-  const { t } = useTranslation();
+  const { t, locale } = useTranslation();
 
   const q = searchQuery.trim().toLowerCase();
   const matches = (...fields: (string | undefined)[]) =>
@@ -287,8 +291,13 @@ export function InstalledPage({
     return map;
   }, [providers]);
 
-  const filteredPlugins = installed.filter((p) =>
-    matches(p.name, p.description)
+  const filteredPlugins = installed.filter((plugin) =>
+    matches(
+      plugin.name,
+      plugin.description,
+      ...(plugin.apps?.map((app) => app.appId) ?? []),
+      ...appSurfaces.filter((surface) => surface.pluginId === plugin.id).map((surface) => surface.title[locale]),
+    )
   );
   const filteredConnections = connections.filter((c) => {
     const provider = providerById.get(c.provider);
@@ -360,16 +369,19 @@ export function InstalledPage({
                   </span>
                 }
                 actions={
-                  <Switch
-                    checked={plugin.enabled}
-                    disabled={busy}
-                    ariaLabel={
-                      plugin.enabled
-                        ? t("extensions.actions.disable")
-                        : t("extensions.actions.enable")
-                    }
-                    onCheckedChange={() => onPluginToggle(plugin, !plugin.enabled)}
-                  />
+                  <>
+                    <PluginAppActions plugin={plugin} surfaces={appSurfaces} />
+                    <Switch
+                      checked={plugin.enabled}
+                      disabled={busy}
+                      ariaLabel={
+                        plugin.enabled
+                          ? t("extensions.actions.disable")
+                          : t("extensions.actions.enable")
+                      }
+                      onCheckedChange={() => onPluginToggle(plugin, !plugin.enabled)}
+                    />
+                  </>
                 }
               />
             );
