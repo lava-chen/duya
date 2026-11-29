@@ -245,6 +245,7 @@ interface DbThread {
   last_turn_started_at?: number | null
   run_status?: SessionRunStatus | null
   source?: SessionSource | string | null
+  session_source?: SessionSource | null
   environment?: SessionEnvironment | null
   unread_at?: number | null
 }
@@ -386,7 +387,11 @@ function dbThreadToThread(db: DbThread | null | undefined): Thread | null {
     recencyAt: db.recency_at ?? db.updated_at,
     lastTurnStartedAt: db.last_turn_started_at ?? null,
     ...(db.run_status ? { runStatus: db.run_status } : {}),
-    ...(db.source && db.source !== 'local' ? { source: db.source as SessionSource } : {}),
+    ...(db.session_source
+      ? { source: db.session_source }
+      : db.source && db.source !== 'local'
+        ? { source: db.source as SessionSource }
+        : {}),
     ...(db.environment ? { environment: db.environment } : {}),
     unreadAt: db.unread_at ?? null,
   }

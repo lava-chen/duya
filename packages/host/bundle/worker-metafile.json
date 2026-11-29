@@ -97,7 +97,7 @@
       "format": "esm"
     },
     "packages/data/src/session-store.ts": {
-      "bytes": 35164,
+      "bytes": 35433,
       "imports": [],
       "format": "esm"
     },
@@ -32711,7 +32711,7 @@
       "format": "esm"
     },
     "packages/host/src/http-server.ts": {
-      "bytes": 293372,
+      "bytes": 293398,
       "imports": [
         {
           "path": "packages/host/src/plugins/http.ts",
@@ -33960,7 +33960,7 @@
       "format": "esm"
     },
     "packages/host/src/ipc-row-adapters.ts": {
-      "bytes": 12965,
+      "bytes": 12994,
       "imports": [],
       "format": "esm"
     },
@@ -43733,7 +43733,7 @@
           "bytesInOutput": 6037
         },
         "packages/data/src/session-store.ts": {
-          "bytesInOutput": 15199
+          "bytesInOutput": 15314
         },
         "packages/data/src/mailbox.ts": {
           "bytesInOutput": 17179
@@ -43787,7 +43787,7 @@
           "bytesInOutput": 30
         },
         "packages/agent-protocol/src/rollout-events.ts": {
-          "bytesInOutput": 591
+          "bytesInOutput": 604
         },
         "packages/agent-protocol/src/workflow-runs.ts": {
           "bytesInOutput": 30
@@ -48779,7 +48779,7 @@
           "bytesInOutput": 2668
         },
         "packages/host/src/http-server.ts": {
-          "bytesInOutput": 135326
+          "bytesInOutput": 135338
         },
         "packages/host/src/checkout-api.ts": {
           "bytesInOutput": 1975
@@ -49130,7 +49130,7 @@
           "bytesInOutput": 5575
         },
         "packages/host/src/ipc-row-adapters.ts": {
-          "bytesInOutput": 5298
+          "bytesInOutput": 5321
         },
         "packages/host/src/bot-dispatcher.ts": {
           "bytesInOutput": 6121
@@ -49835,7 +49835,7 @@
           "bytesInOutput": 26
         }
       },
-      "bytes": 5838706
+      "bytes": 5838869
     }
   }
 }

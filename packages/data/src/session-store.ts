@@ -821,46 +821,58 @@ interface SessionRow {
   updated_at: number;
 }
 
-const VALID_RUN_STATUSES: ReadonlySet<string> = new Set([
-  'draft',
-  'running',
-  'awaiting',
-  'error',
-  'done',
-]);
+function isValidRunStatus(value: string | null | undefined): value is SessionRunStatus {
+  switch (value) {
+    case 'draft':
+    case 'running':
+    case 'awaiting':
+    case 'error':
+    case 'done':
+      return true;
+    default:
+      return false;
+  }
+}
 
-const VALID_SOURCES: ReadonlySet<string> = new Set([
-  'desktop',
-  'cli',
-  'web',
-  'automations',
-  'gateway',
-  'wakeup',
-  'subagent',
-  'api',
-]);
+function isValidSource(value: string | null | undefined): value is SessionSource {
+  switch (value) {
+    case 'desktop':
+    case 'cli':
+    case 'web':
+    case 'automations':
+    case 'gateway':
+    case 'wakeup':
+    case 'subagent':
+    case 'api':
+      return true;
+    default:
+      return false;
+  }
+}
 
-const VALID_ENVIRONMENTS: ReadonlySet<string> = new Set([
-  'local',
-  'worktree',
-  'cloud',
-]);
+function isValidEnvironment(value: string | null | undefined): value is SessionEnvironment {
+  switch (value) {
+    case 'local':
+    case 'worktree':
+    case 'cloud':
+      return true;
+    default:
+      return false;
+  }
+}
 
 function rowToSession(row: SessionRow): CoreSession {
-  const runStatus: SessionRunStatus =
-    row.run_status && VALID_RUN_STATUSES.has(row.run_status)
-      ? (row.run_status as SessionRunStatus)
-      : row.last_turn_started_at
-        ? 'done'
-        : 'draft';
-  const source: SessionSource =
-    row.source && VALID_SOURCES.has(row.source)
-      ? (row.source as SessionSource)
-      : inferSessionSource(row.id, row.parent_session_id);
-  const environment: SessionEnvironment =
-    row.environment && VALID_ENVIRONMENTS.has(row.environment)
-      ? (row.environment as SessionEnvironment)
-      : inferSessionEnvironment(row.working_directory);
+  const runStatus: SessionRunStatus = isValidRunStatus(row.run_status)
+    ? row.run_status
+    : row.last_turn_started_at
+      ? 'done'
+      : 'draft';
+  const source: SessionSource = isValidSource(row.source)
+    ? row.source
+    : inferSessionSource(row.id, row.parent_session_id);
+  const environment: SessionEnvironment = isValidEnvironment(row.environment)
+    ? row.environment
+    : inferSessionEnvironment(row.working_directory);
   return {
     id: row.id,
     title: row.title,

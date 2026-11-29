@@ -6274,29 +6274,44 @@ function isSessionPermissionProfile(value: unknown): value is NonNullable<HostSe
   return typeof value === 'string' && SESSION_PERMISSION_PROFILES.has(value);
 }
 
-const SESSION_RUN_STATUSES = new Set(['draft', 'running', 'awaiting', 'error', 'done']);
-const SESSION_SOURCES = new Set([
-  'desktop',
-  'cli',
-  'web',
-  'automations',
-  'gateway',
-  'wakeup',
-  'subagent',
-  'api',
-]);
-const SESSION_ENVIRONMENTS = new Set(['local', 'worktree', 'cloud']);
-
 function isSessionRunStatus(value: unknown): value is NonNullable<HostSessionCreateInput['runStatus']> {
-  return typeof value === 'string' && SESSION_RUN_STATUSES.has(value);
+  switch (value) {
+    case 'draft':
+    case 'running':
+    case 'awaiting':
+    case 'error':
+    case 'done':
+      return true;
+    default:
+      return false;
+  }
 }
 
 function isSessionSource(value: unknown): value is NonNullable<HostSessionCreateInput['source']> {
-  return typeof value === 'string' && SESSION_SOURCES.has(value);
+  switch (value) {
+    case 'desktop':
+    case 'cli':
+    case 'web':
+    case 'automations':
+    case 'gateway':
+    case 'wakeup':
+    case 'subagent':
+    case 'api':
+      return true;
+    default:
+      return false;
+  }
 }
 
 function isSessionEnvironment(value: unknown): value is NonNullable<HostSessionCreateInput['environment']> {
-  return typeof value === 'string' && SESSION_ENVIRONMENTS.has(value);
+  switch (value) {
+    case 'local':
+    case 'worktree':
+    case 'cloud':
+      return true;
+    default:
+      return false;
+  }
 }
 
 function parseCreateAgentRunInput(value: unknown): CreateAgentRunInput | null {
