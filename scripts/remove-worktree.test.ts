@@ -326,4 +326,22 @@ describe.skipIf(!BASH)('remove-worktree.sh is fail-closed', () => {
     expect(result.status).toBe(0);
     expect(git(repo, ['branch', '--list', 'feature/x'])).not.toContain('feature/x');
   });
+
+  it.skipIf(process.platform === 'win32')('unlinks POSIX symlinks without touching their target in the primary repo', () => {
+    const { repo, worktree } = makeRepo();
+    const sharedTarget = join(repo, 'shared_deps');
+    mkdirSync(sharedTarget, { recursive: true });
+    writeFileSync(join(sharedTarget, 'keep.txt'), 'intact\n');
+    const nmDir = join(worktree, 'node_modules');
+    mkdirSync(nmDir, { recursive: true });
+    const linkPath = join(nmDir, '@duya-pkg');
+    const { symlinkSync } = require('node:fs') as typeof import('node:fs');
+    symlinkSync(sharedTarget, linkPath, 'dir');
+
+    const result = removeWt(repo, worktree);
+
+    expect(result.status).toBe(0);
+    expect(existsSync(worktree)).toBe(false);
+    expect(readFileSync(join(sharedTarget, 'keep.txt'), 'utf8')).toBe('intact\n');
+  });
 });

@@ -206,12 +206,22 @@ scan_reparse_points() {
     fi
   else
     # find does not follow symlinks unless explicitly asked to do so.
-    if ! output=$(find "$TARGET" -type l -print 2>&1); then
+    if ! output=$(find "$TARGET_ABS" -type l -print 2>&1); then
       [ -n "$output" ] && echo "$output" >&2
       return 1
     fi
   fi
   printf '%s' "$output"
+}
+
+unlink_reparse_point() {
+  local link_path="$1"
+  if is_windows; then
+    # link_path is a Windows absolute path — hand it straight back to cmd.
+    cmd //c rmdir "\\\\?\\""$link_path" >/dev/null 2>&1
+  else
+    unlink "$link_path" >/dev/null 2>&1
+  fi
 }
 
 echo "==> unlinking junctions/symlinks"
@@ -229,8 +239,7 @@ if [ -n "$JUNCTIONS" ]; then
       "$TARGET_NORM"/*) ;;
       *) fail "scanner returned a path outside the worktree; worktree retained: $j" ;;
     esac
-    # j is a Windows absolute path — hand it straight back to cmd.
-    if cmd //c rmdir "\\\\?\\""$j" >/dev/null 2>&1; then
+    if unlink_reparse_point "$j"; then
       echo "    unlinked: $j"
       UNLINKED=$((UNLINKED + 1))
     else
