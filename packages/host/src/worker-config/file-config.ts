@@ -66,8 +66,12 @@ export interface ResolvedProvider {
   providerType: string;
   /** `providerType` mapped onto the CLI's flag vocabulary. */
   protocol: CliProtocol;
+  /** Wire API format when more specific than `protocol` (e.g. `openai-responses` for Codex). */
+  apiFormat?: 'anthropic' | 'openai-chat' | 'openai-responses';
   baseUrl: string;
   apiKey: string;
+  /** Non-secret OAuth account id (e.g. `chatgpt_account_id` for OpenAI Codex). */
+  oauthAccountId?: string;
   /** Deterministic model pick; `model` is always set when this resolves. */
   model: ResolvedModel;
   /** Models declared by this provider, with its resolved model included. */
@@ -127,6 +131,8 @@ export function mapProviderType(providerType: string | undefined): CliProtocol |
       return 'anthropic';
     case 'openai':
     case 'openai-compatible':
+    case 'openai-responses':
+    case 'openai-codex':
     case 'openrouter':
       return 'openai';
     default:
@@ -398,6 +404,18 @@ export function resolveProvider(
 
   const providerBaseUrl = typeof entry.baseUrl === 'string' ? entry.baseUrl.trim() : '';
   const configBaseUrl = typeof doc.model?.base_url === 'string' ? doc.model.base_url.trim() : '';
+  const oauthAccountId =
+    getSecret(secrets.doc, `providers.${providerId}.oauthAccountId`) ??
+    (typeof options?.oauthAccountId === 'string' && options.oauthAccountId.trim() !== ''
+      ? options.oauthAccountId.trim()
+      : undefined);
+  const normalizedRawType = (rawType ?? '').trim().toLowerCase();
+  const apiFormat =
+    normalizedRawType === 'openai-codex' || normalizedRawType === 'openai-responses'
+      ? ('openai-responses' as const)
+      : protocol === 'anthropic'
+        ? ('anthropic' as const)
+        : ('openai-chat' as const);
 
   return {
     ok: true,
@@ -407,8 +425,10 @@ export function resolveProvider(
       name: typeof entry.name === 'string' && entry.name ? entry.name : providerId,
       providerType: rawType ?? protocol,
       protocol,
+      apiFormat,
       baseUrl: providerBaseUrl || configBaseUrl,
       apiKey,
+      ...(oauthAccountId ? { oauthAccountId } : {}),
       model,
       models: [...new Set([
         ...enabledModels,

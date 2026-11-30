@@ -12,6 +12,7 @@ Coordinator 的完整提示词设计见 [2026-11-06 提示词系统](active/2026
 
 | 范围 | 入口 | 下一动作 |
 | --- | --- | --- |
+| 多服务商与 OAuth 登录注入（Desktop / TUI） | [2026-11-30 多服务商与 OAuth 模型管理](active/2026-11-30-provider-oauth-and-model-ui.md) | 扩展 `@duya/ai` 目录与 Codex 协议、Host OAuth 服务、Desktop UI 与 TUI `/provider` |
 | Host 独立化：解耦 Desktop 与 Gateway | [2026-11-28 Host 与 Gateway 解耦](active/2026-11-28-host-gateway-decoupling.md) | 实施 Slice 1–5（协议契约、Host Gateway 服务、HTTP/CLI 路由、Desktop 委托）并提交 PR |
 | 移除 WhatsApp | [移除 WhatsApp 接入](active/2026-11-28-remove-whatsapp.md) | 移除 Web / Cloud 及依赖；待真实桌面验收和 PR 集成 |
 | CLI 后台会话工作台 | [2026-11-15 后台会话工作台](active/2026-11-15-background-sessions-dashboard.md) | 状态分组、可点击会话行与底部新建任务输入；review 修复（CI stub、full-screen 渲染、caret、命令路由）已推到 [draft PR #639](https://github.com/lava-chen/duya/pull/639)，待 CI 重跑 |

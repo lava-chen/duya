@@ -144,6 +144,54 @@ export interface HostProviderDetail {
   readonly maskedApiKey: string;
   /** True when `[model].provider` points at this provider. */
   readonly isDefault: boolean;
+  /** Authentication mode for this provider (`api-key`, `oauth`, or `none`). */
+  readonly authMode?: 'api-key' | 'oauth' | 'none';
+  /** OAuth provider identifier when configured via third-party login. */
+  readonly oauthProviderId?: HostProviderOAuthProviderId;
+  /** Non-secret account identifier for OAuth providers (e.g. ChatGPT account id). */
+  readonly oauthAccountId?: string;
+}
+
+/** Supported third-party OAuth providers managed by Host. */
+export type HostProviderOAuthProviderId = 'openai-codex' | 'openrouter';
+
+/** Login flow mechanism for third-party OAuth providers. */
+export type HostProviderOAuthMethod = 'browser' | 'device_code';
+
+export interface HostProviderOAuthStartInput {
+  readonly oauthProviderId: HostProviderOAuthProviderId;
+  readonly method?: HostProviderOAuthMethod;
+  /** When true, also sets the injected provider as the active default. */
+  readonly setAsDefault?: boolean;
+  /** When true (default), Host attempts to open the system browser for browser flows. */
+  readonly openBrowser?: boolean;
+}
+
+export interface HostProviderOAuthSubmitInput {
+  readonly sessionId: string;
+  /** Redirect URL or authorization code pasted by the user. */
+  readonly input: string;
+}
+
+export interface HostProviderOAuthSessionStatus {
+  readonly sessionId: string;
+  readonly oauthProviderId: HostProviderOAuthProviderId;
+  readonly method: HostProviderOAuthMethod;
+  readonly state: 'pending' | 'completed' | 'failed' | 'cancelled';
+  readonly authorizeUrl?: string;
+  readonly redirectUri?: string;
+  readonly userCode?: string;
+  readonly verificationUri?: string;
+  readonly message?: string;
+  readonly error?: string;
+  readonly providerId?: string;
+  readonly injectedModels?: readonly string[];
+  readonly accountId?: string;
+}
+
+export interface HostProviderOAuthLogoutResult {
+  readonly ok: true;
+  readonly providerId: string;
 }
 
 /** The whole provider table, as writable. */
@@ -246,6 +294,16 @@ export interface HostLocalProviderManagementApiV1 {
   ): Promise<HostProviderDefaultResult>;
   /** Probe a provider through its model-list route when that route is available. */
   testProvider(providerId: string): Promise<HostProviderTestResult>;
+  /** Start a third-party OAuth login flow (e.g. OpenAI Codex / OpenRouter). */
+  startProviderOAuth?(input: HostProviderOAuthStartInput): Promise<HostProviderOAuthSessionStatus>;
+  /** Poll the status of an in-flight OAuth login session. */
+  getProviderOAuthStatus?(sessionId: string): Promise<HostProviderOAuthSessionStatus>;
+  /** Submit a manually pasted redirect URL or authorization code for a pending OAuth session. */
+  submitProviderOAuthInput?(input: HostProviderOAuthSubmitInput): Promise<HostProviderOAuthSessionStatus>;
+  /** Cancel a pending OAuth login session and release its loopback listener. */
+  cancelProviderOAuth?(sessionId: string): Promise<HostProviderOAuthSessionStatus>;
+  /** Clear stored OAuth tokens for a provider. */
+  logoutProviderOAuth?(providerId: string): Promise<HostProviderOAuthLogoutResult>;
 }
 
 /** A provider row after a write, with the revision to echo back. */

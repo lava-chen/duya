@@ -493,6 +493,16 @@ export interface ProviderAPI {
     source: 'preset' | 'models-api' | 'user' | 'probe'
     updatedAt: number
   }>>
+  oauthStart?: (input: {
+    oauthProviderId: 'openai-codex' | 'openrouter'
+    method?: 'browser' | 'device_code'
+    setAsDefault?: boolean
+    openBrowser?: boolean
+  }) => Promise<Record<string, unknown>>
+  oauthStatus?: (payload: { sessionId: string }) => Promise<Record<string, unknown>>
+  oauthSubmit?: (input: { sessionId: string; input: string }) => Promise<Record<string, unknown>>
+  oauthCancel?: (payload: { sessionId: string }) => Promise<Record<string, unknown>>
+  oauthLogout?: (payload: { providerId: string }) => Promise<{ ok: true; providerId: string }>
   getModelCapability: (payload: { providerId: string; modelId: string }) => Promise<{
     providerId: string
     modelId: string
@@ -2494,6 +2504,20 @@ const electronAPI: ElectronAPI = {
       ipcRenderer.invoke('provider:getModelCapability', payload),
     deleteModelCapability: (payload: { providerId: string; modelId: string }) =>
       ipcRenderer.invoke('provider:deleteModelCapability', payload),
+    oauthStart: (input: {
+      oauthProviderId: 'openai-codex' | 'openrouter'
+      method?: 'browser' | 'device_code'
+      setAsDefault?: boolean
+      openBrowser?: boolean
+    }) => ipcRenderer.invoke('provider:oauthStart', input),
+    oauthStatus: (payload: { sessionId: string }) =>
+      ipcRenderer.invoke('provider:oauthStatus', payload),
+    oauthSubmit: (input: { sessionId: string; input: string }) =>
+      ipcRenderer.invoke('provider:oauthSubmit', input),
+    oauthCancel: (payload: { sessionId: string }) =>
+      ipcRenderer.invoke('provider:oauthCancel', payload),
+    oauthLogout: (payload: { providerId: string }) =>
+      ipcRenderer.invoke('provider:oauthLogout', payload),
   },
   outputStyle: {
     list: () => ipcRenderer.invoke('config:style:getAll'),

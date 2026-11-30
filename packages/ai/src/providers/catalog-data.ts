@@ -1,4 +1,5 @@
 import type { ProviderCatalogEntry } from './catalog.js';
+import { EXTENDED_CATALOG_ENTRIES } from './catalog-extended-presets.js';
 
 /**
  * Built-in provider catalog data.
@@ -94,9 +95,9 @@ export const BUILTIN_CATALOG_ENTRIES: ProviderCatalogEntry[] = [
   {
     id: 'openrouter',
     name: 'OpenRouter',
-    descriptionZh: '通过 OpenRouter 访问 100+ 模型',
+    descriptionZh: '通过 OpenRouter 访问 100+ 模型，支持登录一键授权',
     protocol: 'openrouter',
-    authTypes: ['auth_token'],
+    authTypes: ['oauth', 'auth_token'],
     baseUrl: 'https://openrouter.ai/api/v1',
     envOverrides: {},
     defaultModels: [
@@ -108,6 +109,9 @@ export const BUILTIN_CATALOG_ENTRIES: ProviderCatalogEntry[] = [
     ],
     fields: ['api_key'],
     iconKey: 'openrouter',
+    group: 'thirdparty',
+    oauthProviderId: 'openrouter',
+    aliases: ['openrouter', '路由', 'oauth'],
     meta: {
       apiKeyUrl: 'https://openrouter.ai/keys',
       billingModel: 'pay_as_you_go',
@@ -115,6 +119,7 @@ export const BUILTIN_CATALOG_ENTRIES: ProviderCatalogEntry[] = [
     providerCategory: 'aggregator',
     authFields: API_KEY_AUTH_FIELDS,
     modelsSource: { type: 'openai-compatible-models', path: '/models' },
+    iconColor: '#6467F2',
     websiteUrl: 'https://openrouter.ai',
     legacyProtocol: 'openrouter',
   },
@@ -160,6 +165,10 @@ export const BUILTIN_CATALOG_ENTRIES: ProviderCatalogEntry[] = [
   {
     id: 'glm-cn',
     name: 'GLM (CN)',
+    family: 'zhipu-anthropic',
+    region: 'cn',
+    group: 'vendor',
+    aliases: ['zhipu', 'bigmodel', 'glm', '智谱', '智谱清言'],
     descriptionZh: '智谱 GLM 编程套餐 — 中国区',
     protocol: 'anthropic',
     authTypes: ['auth_token'],
@@ -200,6 +209,10 @@ export const BUILTIN_CATALOG_ENTRIES: ProviderCatalogEntry[] = [
   {
     id: 'glm-global',
     name: 'GLM (Global)',
+    family: 'zhipu-anthropic',
+    region: 'intl',
+    group: 'vendor',
+    aliases: ['z.ai', 'zhipu', 'glm', '智谱国际站'],
     descriptionZh: '智谱 GLM 编程套餐 — 国际区',
     protocol: 'anthropic',
     authTypes: ['auth_token'],
@@ -301,6 +314,10 @@ export const BUILTIN_CATALOG_ENTRIES: ProviderCatalogEntry[] = [
   {
     id: 'stepfun',
     name: 'StepFun Step Plan',
+    family: 'stepfun',
+    region: 'cn',
+    group: 'vendor',
+    aliases: ['stepfun', 'step', '阶跃星辰', '跃问'],
     descriptionZh: '阶跃星辰 Step Plan — 快速推理与编程',
     protocol: 'anthropic',
     authTypes: ['auth_token'],
@@ -333,6 +350,10 @@ export const BUILTIN_CATALOG_ENTRIES: ProviderCatalogEntry[] = [
   {
     id: 'minimax-cn',
     name: 'MiniMax (CN)',
+    family: 'minimax',
+    region: 'cn',
+    group: 'vendor',
+    aliases: ['minimax', '稀宇', 'minimaxi'],
     descriptionZh: 'MiniMax 编程套餐 — 中国区',
     protocol: 'anthropic',
     authTypes: ['auth_token'],
@@ -370,6 +391,10 @@ export const BUILTIN_CATALOG_ENTRIES: ProviderCatalogEntry[] = [
   {
     id: 'minimax',
     name: 'MiniMax (Global)',
+    family: 'minimax',
+    region: 'intl',
+    group: 'vendor',
+    aliases: ['minimax', 'minimax.io', 'minimax global'],
     descriptionZh: 'MiniMax 编程套餐 — 国际区',
     protocol: 'anthropic',
     authTypes: ['auth_token'],
@@ -856,6 +881,10 @@ export const BUILTIN_CATALOG_ENTRIES: ProviderCatalogEntry[] = [
   {
     id: 'qwen-openai',
     name: 'Qwen (OpenAI)',
+    family: 'qwen',
+    region: 'cn',
+    group: 'vendor',
+    aliases: ['qwen', '通义', '通义千问', '阿里云百炼', 'dashscope'],
     descriptionZh: '通义千问 OpenAI 兼容 API',
     protocol: 'openai-chat',
     authTypes: ['api_key'],
@@ -919,6 +948,10 @@ export const BUILTIN_CATALOG_ENTRIES: ProviderCatalogEntry[] = [
   {
     id: 'kimi-openai',
     name: 'Kimi (OpenAI)',
+    family: 'kimi',
+    region: 'cn',
+    group: 'vendor',
+    aliases: ['kimi', 'moonshot', '月之暗面'],
     descriptionZh: 'Moonshot Kimi OpenAI 兼容 API',
     protocol: 'openai-chat',
     authTypes: ['api_key'],
@@ -1008,4 +1041,7 @@ export const BUILTIN_CATALOG_ENTRIES: ProviderCatalogEntry[] = [
     modelsSource: { type: 'openai-compatible-models', path: '/v1/models' },
     legacyProtocol: 'openai-compatible',
   },
+
+  // ── Extended multi-provider presets (including openai-codex OAuth) ──
+  ...EXTENDED_CATALOG_ENTRIES,
 ];

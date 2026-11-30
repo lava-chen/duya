@@ -30,6 +30,11 @@
  */
 
 import { ipcMain, BrowserWindow } from 'electron';
+import { createHostLocalProviderManagementApi } from '@duya/host/provider-management';
+import type {
+  HostProviderOAuthStartInput,
+  HostProviderOAuthSubmitInput,
+} from '@duya/agent-protocol';
 import { getLogger, LogComponent } from '../../logging/logger';
 import { getProviderStore } from './provider-store-electron';
 import { maskApiProvider, toLegacyApiProvider } from '../../../renderer/lib/providers/legacy';
@@ -217,6 +222,43 @@ export function registerProviderIpcHandlers(opts?: {
   // --- delete a capability record (Phase 3) ---
   ipcMain.handle('provider:deleteModelCapability', async (_event, payload: { providerId: string; modelId: string }) => {
     return await store.deleteModelCapability(payload?.providerId, payload?.modelId);
+  });
+
+  // --- third-party OAuth login & model injection (OpenAI Codex / OpenRouter) ---
+  const hostProviderApi = createHostLocalProviderManagementApi();
+
+  ipcMain.handle('provider:oauthStart', async (_event, input: HostProviderOAuthStartInput) => {
+    const status = await hostProviderApi.startProviderOAuth!(input);
+    if (status.state === 'completed') {
+      broadcastProviderChange('config:updated', { type: 'providers' });
+    }
+    return status;
+  });
+
+  ipcMain.handle('provider:oauthStatus', async (_event, payload: { sessionId: string }) => {
+    const status = await hostProviderApi.getProviderOAuthStatus!(payload?.sessionId ?? '');
+    if (status.state === 'completed') {
+      broadcastProviderChange('config:updated', { type: 'providers' });
+    }
+    return status;
+  });
+
+  ipcMain.handle('provider:oauthSubmit', async (_event, input: HostProviderOAuthSubmitInput) => {
+    const status = await hostProviderApi.submitProviderOAuthInput!(input);
+    if (status.state === 'completed') {
+      broadcastProviderChange('config:updated', { type: 'providers' });
+    }
+    return status;
+  });
+
+  ipcMain.handle('provider:oauthCancel', async (_event, payload: { sessionId: string }) => {
+    return await hostProviderApi.cancelProviderOAuth!(payload?.sessionId ?? '');
+  });
+
+  ipcMain.handle('provider:oauthLogout', async (_event, payload: { providerId: string }) => {
+    const res = await hostProviderApi.logoutProviderOAuth!(payload?.providerId ?? '');
+    broadcastProviderChange('config:updated', { type: 'providers' });
+    return res;
   });
 
   logger.info('Provider IPC handlers registered', undefined, LogComponent.AgentCommunicator);

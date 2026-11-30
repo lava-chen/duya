@@ -22,10 +22,19 @@
  * refusal instead of a silent overwrite.
  */
 
-import { BUILTIN_CATALOG, type ProviderCatalogEntry } from '@duya/ai';
+import {
+  BUILTIN_CATALOG,
+  PRESET_GROUP_ORDER,
+  presetDomain,
+  resolveCatalogGroup,
+  type ProviderCatalogEntry,
+  type ProviderOAuthId,
+} from '@duya/ai';
 import type {
   HostProviderDetail,
   HostProviderList,
+  HostProviderOAuthMethod,
+  HostProviderOAuthSessionStatus,
   HostProviderTestResult,
   HostProviderWriteInput,
 } from '@duya/agent-protocol';
@@ -60,10 +69,11 @@ const PROVIDER_TYPES: readonly TuiChoice[] = [
   },
 ];
 
-type ProviderType = 'openai-compatible' | 'anthropic' | 'openrouter';
+type ProviderType = 'openai-compatible' | 'openai-codex' | 'openai-responses' | 'anthropic' | 'openrouter';
 
 const PROVIDER_TYPE_BY_PROTOCOL: Partial<Record<ProviderCatalogEntry['protocol'], ProviderType>> = {
   'openai-chat': 'openai-compatible',
+  'openai-responses': 'openai-responses',
   anthropic: 'anthropic',
   openrouter: 'openrouter',
 };
@@ -75,11 +85,22 @@ interface ProviderSetupPreset {
 
 /** Presets whose wire protocol can be represented by the Host provider contract. */
 function providerSetupPresets(): readonly ProviderSetupPreset[] {
-  return BUILTIN_CATALOG.list().flatMap((entry) => {
+  const raw = BUILTIN_CATALOG.list().flatMap((entry) => {
     if (entry.category === 'media') return [];
-    const providerType = PROVIDER_TYPE_BY_PROTOCOL[entry.protocol];
+    if (entry.providerCategory === 'custom') return [];
+    const providerType: ProviderType | undefined =
+      entry.id === 'openai-codex'
+        ? 'openai-codex'
+        : PROVIDER_TYPE_BY_PROTOCOL[entry.protocol];
     return providerType === undefined ? [] : [{ entry, providerType }];
   });
+  const groupRank = (entry: ProviderCatalogEntry): number => {
+    const g = resolveCatalogGroup(entry);
+    if (!g) return PRESET_GROUP_ORDER.length;
+    const idx = PRESET_GROUP_ORDER.indexOf(g);
+    return idx === -1 ? PRESET_GROUP_ORDER.length : idx;
+  };
+  return [...raw].sort((a, b) => groupRank(a.entry) - groupRank(b.entry));
 }
 
 /** `[providers.<id>]` is a TOML table key, so an id has to survive as one. */
@@ -203,6 +224,135 @@ async function writeProvider(
   }
 }
 
+/** Wait for a Host OAuth session to reach a terminal state. */
+async function pollOAuthCompletion(
+  ctx: TuiSlashContext,
+  sessionId: string,
+  maxWaitMs = 180_000,
+): Promise<HostProviderOAuthSessionStatus> {
+  const deadline = Date.now() + maxWaitMs;
+  while (Date.now() < deadline) {
+    await new Promise((resolve) => setTimeout(resolve, 1000));
+    const status = await ctx.client.getProviderOAuthStatus(sessionId);
+    if (status.state !== 'pending') return status;
+  }
+  return await ctx.client.cancelProviderOAuth(sessionId);
+}
+
+/** Pi-style interactive OAuth login flow backed by Host OAuth service. */
+async function runOAuthLogin(
+  ctx: TuiSlashContext,
+  oauthProviderId: ProviderOAuthId,
+): Promise<boolean> {
+  let method: HostProviderOAuthMethod = 'browser';
+  if (oauthProviderId === 'openai-codex') {
+    const pickedMethod = await ctx.tui.choose('OpenAI Codex sign-in method', [
+      {
+        label: 'Browser sign-in (ChatGPT Plus / Pro)',
+        value: 'browser',
+        description: 'Open browser and capture local callback (or paste redirect URL)',
+      },
+      {
+        label: 'Device code (headless / SSH)',
+        value: 'device_code',
+        description: 'Display a one-time code to enter at auth.openai.com/codex/device',
+      },
+    ]);
+    if (pickedMethod === null) return false;
+    method = pickedMethod as HostProviderOAuthMethod;
+  }
+
+  let session: HostProviderOAuthSessionStatus;
+  try {
+    session = await ctx.client.startProviderOAuth({
+      oauthProviderId,
+      method,
+      setAsDefault: true,
+      openBrowser: method === 'browser',
+    });
+  } catch (error) {
+    ctx.tui.printError(describeError(error));
+    return false;
+  }
+
+  if (session.state === 'failed') {
+    ctx.tui.printError(session.error ?? 'OAuth sign-in failed.');
+    return false;
+  }
+
+  if (session.userCode && session.verificationUri) {
+    ctx.tui.printNotice(
+      `Open ${session.verificationUri} and enter code: ${session.userCode}`,
+    );
+  } else if (session.authorizeUrl) {
+    ctx.tui.printNotice(`Authorize URL: ${session.authorizeUrl}`);
+  }
+
+  let finalStatus = session;
+  if (session.state === 'pending') {
+    if (method === 'device_code') {
+      ctx.tui.printNotice('Waiting for device authorization…');
+      finalStatus = await pollOAuthCompletion(ctx, session.sessionId);
+    } else {
+      const mode = await ctx.tui.choose('Complete browser authorization', [
+        {
+          label: 'Wait for automatic browser callback',
+          value: 'wait',
+          description: 'Recommended when browser is on this machine',
+        },
+        {
+          label: 'Paste redirect URL or authorization code',
+          value: 'paste',
+          description: 'Use over SSH or when localhost callback cannot be reached',
+        },
+        {
+          label: 'Cancel sign-in',
+          value: 'cancel',
+          description: 'Abort and close the callback listener',
+        },
+      ]);
+      if (mode === null || mode === 'cancel') {
+        await ctx.client.cancelProviderOAuth(session.sessionId).catch(() => {});
+        ctx.tui.printNotice('OAuth sign-in cancelled.');
+        return false;
+      }
+      if (mode === 'paste') {
+        const pasted = await ctx.tui.promptText?.('Redirect URL or code', {
+          placeholder: session.redirectUri ?? 'http://localhost:1455/auth/callback?code=...',
+        });
+        if (!pasted || !pasted.trim()) {
+          await ctx.client.cancelProviderOAuth(session.sessionId).catch(() => {});
+          return false;
+        }
+        try {
+          finalStatus = await ctx.client.submitProviderOAuthInput({
+            sessionId: session.sessionId,
+            input: pasted.trim(),
+          });
+        } catch (error) {
+          ctx.tui.printError(describeError(error));
+          return false;
+        }
+      } else {
+        ctx.tui.printNotice('Waiting for browser sign-in callback…');
+        finalStatus = await pollOAuthCompletion(ctx, session.sessionId);
+      }
+    }
+  }
+
+  if (finalStatus.state === 'completed') {
+    const models = finalStatus.injectedModels ?? [];
+    const preview = models.slice(0, 4).join(', ');
+    ctx.tui.printNotice(
+      `✓ Signed in to ${finalStatus.providerId ?? oauthProviderId} · ${models.length} models injected${preview ? ` (${preview}${models.length > 4 ? ', …' : ''})` : ''}. Use /model to switch.`,
+    );
+    return true;
+  }
+
+  ctx.tui.printError(finalStatus.error ?? finalStatus.message ?? 'OAuth sign-in did not complete.');
+  return false;
+}
+
 /** Walk the questions a new provider needs, then save and probe it. */
 async function addProvider(ctx: TuiSlashContext, list: HostProviderList): Promise<void> {
   const promptText = ctx.tui.promptText?.bind(ctx.tui);
@@ -212,12 +362,24 @@ async function addProvider(ctx: TuiSlashContext, list: HostProviderList): Promis
   }
 
   const presets = providerSetupPresets();
+  const configuredIds = new Set(list.providers.map((p) => p.providerId));
   const selectedPresetId = await ctx.tui.choose('Provider', [
-    ...presets.map(({ entry }) => ({
-      label: entry.name,
-      value: entry.id,
-      description: [entry.protocol, entry.baseUrl].filter(Boolean).join(' · '),
-    })),
+    ...presets.map(({ entry }) => {
+      const authTag = entry.oauthProviderId
+        ? entry.authTypes.length === 1 && entry.authTypes[0] === 'oauth'
+          ? '[OAuth]'
+          : '[OAuth / API key]'
+        : entry.isLocal
+          ? '[local]'
+          : '[API key]';
+      const configuredTag = configuredIds.has(entry.id) ? ' ✓ configured' : '';
+      const domain = presetDomain(entry);
+      return {
+        label: `${entry.name} ${authTag}${configuredTag}`,
+        value: entry.id,
+        description: [domain || entry.baseUrl, entry.descriptionZh].filter(Boolean).join(' · '),
+      };
+    }),
     ...PROVIDER_TYPES.map((type) => ({
       label: `Custom ${type.label}`,
       value: type.value,
@@ -226,6 +388,34 @@ async function addProvider(ctx: TuiSlashContext, list: HostProviderList): Promis
   ]);
   if (selectedPresetId === null) return;
   const preset = presets.find(({ entry }) => entry.id === selectedPresetId);
+
+  // If the selected preset supports OAuth, offer OAuth sign-in directly (or immediately for OAuth-only presets).
+  if (preset?.entry.oauthProviderId) {
+    const isOAuthOnly =
+      preset.entry.authTypes.length === 1 && preset.entry.authTypes[0] === 'oauth';
+    if (isOAuthOnly) {
+      await runOAuthLogin(ctx, preset.entry.oauthProviderId);
+      return;
+    }
+    const authChoice = await ctx.tui.choose(`${preset.entry.name} authentication`, [
+      {
+        label: `Sign in with ${preset.entry.name} (OAuth)`,
+        value: 'oauth',
+        description: 'Open browser to authorize and automatically inject credentials',
+      },
+      {
+        label: 'Enter API key manually',
+        value: 'api_key',
+        description: 'Paste an existing API key',
+      },
+    ]);
+    if (authChoice === null) return;
+    if (authChoice === 'oauth') {
+      await runOAuthLogin(ctx, preset.entry.oauthProviderId);
+      return;
+    }
+  }
+
   const customProviderType = PROVIDER_TYPES.some((type) => type.value === selectedPresetId)
     ? selectedPresetId as ProviderType
     : undefined;
@@ -252,8 +442,11 @@ async function addProvider(ctx: TuiSlashContext, list: HostProviderList): Promis
   if (rawName === null) return;
   const name = rawName.trim() || providerId;
 
-  const rawBaseUrl = preset === undefined
-    ? await promptText('Base URL', { placeholder: 'https://api.example.com/v1' })
+  const rawBaseUrl = preset === undefined || !preset.entry.baseUrl || preset.entry.baseUrl.includes('<')
+    ? await promptText('Base URL', {
+        initialValue: preset?.entry.baseUrl ?? '',
+        placeholder: 'https://api.example.com/v1',
+      })
     : preset.entry.baseUrl;
   if (rawBaseUrl === null) return;
   const baseUrl = rawBaseUrl.trim();
@@ -262,9 +455,10 @@ async function addProvider(ctx: TuiSlashContext, list: HostProviderList): Promis
     return;
   }
 
-  const rawModels = preset === undefined
+  const presetModelDefault = preset?.entry.defaultModels.map((model) => model.modelId).join(', ') ?? '';
+  const rawModels = preset === undefined || presetModelDefault.length === 0
     ? await promptText('Models (comma separated)', { placeholder: 'gpt-4o, gpt-4o-mini' })
-    : preset.entry.defaultModels.map((model) => model.modelId).join(', ');
+    : presetModelDefault;
   if (rawModels === null) return;
   const models = splitModels(rawModels);
   if (models.length === 0) {
@@ -272,12 +466,15 @@ async function addProvider(ctx: TuiSlashContext, list: HostProviderList): Promis
     return;
   }
 
-  const rawApiKey = await promptText('API key', { secret: true, placeholder: 'sk-…' });
-  if (rawApiKey === null) return;
-  const apiKey = rawApiKey.trim();
-  if (apiKey.length === 0) {
-    ctx.tui.printError('An API key is required for a new provider.');
-    return;
+  let apiKey: string | undefined;
+  if (!preset?.entry.isLocal) {
+    const rawApiKey = await promptText('API key', { secret: true, placeholder: 'sk-…' });
+    if (rawApiKey === null) return;
+    apiKey = rawApiKey.trim();
+    if (apiKey.length === 0) {
+      ctx.tui.printError('An API key is required for a new provider.');
+      return;
+    }
   }
 
   await writeProvider(
@@ -289,7 +486,7 @@ async function addProvider(ctx: TuiSlashContext, list: HostProviderList): Promis
       baseUrl,
       models,
       defaultModel: models[0],
-      apiKey,
+      ...(apiKey !== undefined ? { apiKey } : {}),
     },
     undefined,
     'API key not verified; send a message to test it.',
@@ -310,6 +507,29 @@ async function changeProvider(
 
   const key = detail.hasApiKey ? `key ${detail.maskedApiKey}` : 'no key';
   const action = await ctx.tui.choose(`Edit ${detail.name}`, [
+    ...(detail.oauthProviderId
+      ? [
+          {
+            label: 'Re-authenticate (OAuth)',
+            value: 'oauth-login',
+            description: 'Refresh or re-authorize via third-party login',
+          },
+          {
+            label: 'Logout (clear OAuth tokens)',
+            value: 'oauth-logout',
+            description: 'Remove stored OAuth credentials for this provider',
+          },
+        ]
+      : []),
+    ...(!detail.isDefault
+      ? [
+          {
+            label: 'Set as default',
+            value: 'set-default',
+            description: 'Make this the active default provider',
+          },
+        ]
+      : []),
     {
       label: 'Model list',
       value: 'models',
@@ -329,6 +549,29 @@ async function changeProvider(
     },
   ]);
   if (action === null) return;
+
+  if (action === 'oauth-login' && detail.oauthProviderId) {
+    await runOAuthLogin(ctx, detail.oauthProviderId);
+    return;
+  }
+  if (action === 'oauth-logout') {
+    try {
+      await ctx.client.logoutProviderOAuth(detail.providerId);
+      ctx.tui.printNotice(`Logged out of ${detail.name}.`);
+    } catch (error) {
+      ctx.tui.printError(describeError(error));
+    }
+    return;
+  }
+  if (action === 'set-default') {
+    try {
+      await ctx.client.setDefaultProvider(detail.providerId, list.revision);
+      ctx.tui.printNotice(`Default provider set to ${detail.name}.`);
+    } catch (error) {
+      ctx.tui.printError(describeError(error));
+    }
+    return;
+  }
 
   if (action === 'test') {
     try {
@@ -430,6 +673,33 @@ async function runProvider(ctx: TuiSlashContext, args: string): Promise<TuiSlash
     await addProvider(ctx, list);
     return { kind: 'handled' };
   }
+  if (requested === 'login' || requested.startsWith('login ')) {
+    const target = requested.slice('login'.length).trim().toLowerCase();
+    if (target === 'codex' || target === 'openai-codex' || target === 'chatgpt') {
+      await runOAuthLogin(ctx, 'openai-codex');
+      return { kind: 'handled' };
+    }
+    if (target === 'openrouter') {
+      await runOAuthLogin(ctx, 'openrouter');
+      return { kind: 'handled' };
+    }
+    const pickedOAuth = await ctx.tui.choose('Sign in with OAuth', [
+      {
+        label: 'OpenAI Codex (ChatGPT Plus / Pro) [subscription]',
+        value: 'openai-codex',
+        description: 'Sign in with your ChatGPT account to inject Codex models',
+      },
+      {
+        label: 'OpenRouter [account]',
+        value: 'openrouter',
+        description: 'Authorize via PKCE and inject an OpenRouter API key',
+      },
+    ]);
+    if (pickedOAuth !== null) {
+      await runOAuthLogin(ctx, pickedOAuth as ProviderOAuthId);
+    }
+    return { kind: 'handled' };
+  }
   if (requested.length > 0) {
     const named = list.providers.find(
       (provider) => provider.providerId === requested || provider.name === requested,
@@ -452,7 +722,7 @@ async function runProvider(ctx: TuiSlashContext, args: string): Promise<TuiSlash
     'Model providers',
     [
       ...list.providers.map((provider) => ({
-        label: `${provider.name}${provider.isDefault ? ' (default)' : ''}`,
+        label: `${provider.name}${provider.authMode === 'oauth' ? ' [OAuth]' : ''}${provider.isDefault ? ' (default)' : ''}`,
         value: provider.providerId,
         description: [
           provider.providerId,
@@ -461,10 +731,33 @@ async function runProvider(ctx: TuiSlashContext, args: string): Promise<TuiSlash
           provider.hasApiKey ? provider.maskedApiKey : 'no key',
         ].join(' · '),
       })),
+      {
+        label: 'Sign in with OAuth (Codex / OpenRouter)…',
+        value: '\u0000login',
+        description: 'Log in via ChatGPT Codex or OpenRouter to inject models',
+      },
       { label: 'Add a provider…', value: '\u0000add', description: 'Name, endpoint, models and key' },
     ],
   );
   if (picked === null) return { kind: 'handled' };
+  if (picked === '\u0000login') {
+    const pickedOAuth = await ctx.tui.choose('Sign in with OAuth', [
+      {
+        label: 'OpenAI Codex (ChatGPT Plus / Pro) [subscription]',
+        value: 'openai-codex',
+        description: 'Sign in with your ChatGPT account to inject Codex models',
+      },
+      {
+        label: 'OpenRouter [account]',
+        value: 'openrouter',
+        description: 'Authorize via PKCE and inject an OpenRouter API key',
+      },
+    ]);
+    if (pickedOAuth !== null) {
+      await runOAuthLogin(ctx, pickedOAuth as ProviderOAuthId);
+    }
+    return { kind: 'handled' };
+  }
   if (picked === '\u0000add') {
     await addProvider(ctx, list);
     return { kind: 'handled' };
@@ -478,8 +771,8 @@ async function runProvider(ctx: TuiSlashContext, args: string): Promise<TuiSlash
 export const PROVIDER_COMMANDS: readonly TuiSlashCommandDef[] = [
   {
     name: 'provider',
-    argsHint: '[add|<id>]',
-    description: 'Add a model provider, or change one',
+    argsHint: '[add|login|<id>]',
+    description: 'Add a model provider, sign in via OAuth, or change one',
     group: 'Settings',
     run: runProvider,
   },

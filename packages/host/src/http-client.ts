@@ -259,6 +259,10 @@ import type {
   HostProviderList,
   HostProviderMutationResult,
   HostProviderTestResult,
+  HostProviderOAuthLogoutResult,
+  HostProviderOAuthSessionStatus,
+  HostProviderOAuthStartInput,
+  HostProviderOAuthSubmitInput,
   HostProviderWriteInput,
 } from '@duya/agent-protocol/provider-catalog';
 import type {
@@ -1673,6 +1677,55 @@ export class HostSessionHttpClient implements
    */
   async testProvider(providerId: string): Promise<HostProviderTestResult> {
     return this.request<HostProviderTestResult>('POST', '/v1/local/providers/test', { providerId });
+  }
+
+  /** Start a Host-managed third-party OAuth login session (e.g. OpenAI Codex / OpenRouter). */
+  async startProviderOAuth(
+    input: HostProviderOAuthStartInput,
+  ): Promise<HostProviderOAuthSessionStatus> {
+    return this.request<HostProviderOAuthSessionStatus>(
+      'POST',
+      '/v1/local/providers/oauth/start',
+      input,
+    );
+  }
+
+  /** Poll a pending Host OAuth login session. */
+  async getProviderOAuthStatus(sessionId: string): Promise<HostProviderOAuthSessionStatus> {
+    const query = new URLSearchParams({ sessionId });
+    return this.request<HostProviderOAuthSessionStatus>(
+      'GET',
+      `/v1/local/providers/oauth/status?${query.toString()}`,
+    );
+  }
+
+  /** Submit a manually pasted redirect URL or authorization code for a pending OAuth session. */
+  async submitProviderOAuthInput(
+    input: HostProviderOAuthSubmitInput,
+  ): Promise<HostProviderOAuthSessionStatus> {
+    return this.request<HostProviderOAuthSessionStatus>(
+      'POST',
+      '/v1/local/providers/oauth/submit',
+      input,
+    );
+  }
+
+  /** Cancel a pending OAuth login session. */
+  async cancelProviderOAuth(sessionId: string): Promise<HostProviderOAuthSessionStatus> {
+    return this.request<HostProviderOAuthSessionStatus>(
+      'POST',
+      '/v1/local/providers/oauth/cancel',
+      { sessionId },
+    );
+  }
+
+  /** Clear stored OAuth tokens for a provider. */
+  async logoutProviderOAuth(providerId: string): Promise<HostProviderOAuthLogoutResult> {
+    return this.request<HostProviderOAuthLogoutResult>(
+      'POST',
+      '/v1/local/providers/oauth/logout',
+      { providerId },
+    );
   }
 
   async listProviderModelCapabilities(providerId: string): Promise<readonly ProviderModelCapabilityRecord[]> {

@@ -57,6 +57,8 @@ import {
 } from '../../../renderer/lib/providers/legacy';
 import type { ApiProvider, LlmProvider, ModelCapability, ProviderRuntimeConfig, ProviderHealthStatus } from '../../../renderer/lib/providers/types';
 export type { ModelCapability };
+import { refreshCodexOAuthIfNeeded } from '@duya/host/provider-management';
+import { resolveDataRoot } from '@duya/data/data-paths';
 import {
   toRuntimeConfig,
   validateRuntimeConfig,
@@ -502,7 +504,30 @@ export class ProviderStore {
     // caller did not pass capabilities explicitly.
     const resolved =
       capabilities ?? await this.resolveRuntimeCapability(providerId, modelId);
-    const cfg = toRuntimeConfig(p, { modelId, capabilities: resolved });
+    let providerForRuntime = p;
+    if (
+      p.id === 'openai-codex' ||
+      p.auth.type === 'oauth' ||
+      /^https:\/\/chatgpt\.com\/backend-api(\/|$)/i.test(p.endpoints.baseUrl)
+    ) {
+      try {
+        const refreshed = await refreshCodexOAuthIfNeeded(resolveDataRoot(), providerId);
+        if (refreshed) {
+          providerForRuntime = {
+            ...p,
+            apiFormat: 'openai-responses',
+            auth: { ...p.auth, apiKey: refreshed.accessToken, accessToken: refreshed.accessToken },
+            headers: {
+              ...(p.headers ?? {}),
+              ...(refreshed.accountId ? { 'chatgpt-account-id': refreshed.accountId } : {}),
+            },
+          };
+        }
+      } catch {
+        // Refresh failed; fall back to stored token so the request can still surface the upstream error.
+      }
+    }
+    const cfg = toRuntimeConfig(providerForRuntime, { modelId, capabilities: resolved });
     const v = validateRuntimeConfig(cfg);
     if (!v.ok) {
       return {

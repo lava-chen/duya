@@ -34,3 +34,17 @@ export type {
 } from './provider-files.js';
 export { candidatePaths, parseModelList, probeProvider, redactBaseUrl } from './remote-probe.js';
 export type { ProbeOptions, ProbeOutcome, ProbeTarget } from './remote-probe.js';
+export {
+  createPkcePair,
+  createProviderOAuthManager,
+  extractChatGptAccountIdFromJwt,
+  parseOAuthAuthorizationInput,
+  providerOAuthAccountIdPath,
+  providerOAuthExpiresPath,
+  providerOAuthRefreshPath,
+  refreshCodexOAuthIfNeeded,
+} from './oauth-service.js';
+export type {
+  ProviderOAuthManager,
+  ProviderOAuthManagerOptions,
+} from './oauth-service.js';

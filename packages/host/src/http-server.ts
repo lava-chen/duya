@@ -1644,6 +1644,117 @@ export class HostSessionHttpServer {
       }
       return;
     }
+    if (url.pathname === '/v1/local/providers/oauth/start' && req.method === 'POST') {
+      const api = this.#options.localProviderManagementApi;
+      if (!api?.startProviderOAuth) {
+        this.#sendJson(res, 404, { error: { code: 'provider_oauth_unavailable' } });
+        return;
+      }
+      const body = await this.#readJson(req, res);
+      if (body === null) return;
+      if (!isRecord(body) || (body.oauthProviderId !== 'openai-codex' && body.oauthProviderId !== 'openrouter')) {
+        this.#sendJson(res, 400, { error: { code: 'invalid_oauth_provider' } });
+        return;
+      }
+      try {
+        const method = body.method === 'device_code' ? 'device_code' : 'browser';
+        this.#sendJson(
+          res,
+          200,
+          await api.startProviderOAuth({
+            oauthProviderId: body.oauthProviderId,
+            method,
+            setAsDefault: body.setAsDefault === true,
+            openBrowser: body.openBrowser !== false,
+          }),
+        );
+      } catch (error) {
+        this.#sendApiError(res, error);
+      }
+      return;
+    }
+    if (url.pathname === '/v1/local/providers/oauth/status' && req.method === 'GET') {
+      const api = this.#options.localProviderManagementApi;
+      if (!api?.getProviderOAuthStatus) {
+        this.#sendJson(res, 404, { error: { code: 'provider_oauth_unavailable' } });
+        return;
+      }
+      const sessionId = url.searchParams.get('sessionId') ?? '';
+      if (!isBoundedString(sessionId, 1, 200)) {
+        this.#sendJson(res, 400, { error: { code: 'invalid_oauth_session' } });
+        return;
+      }
+      try {
+        this.#sendJson(res, 200, await api.getProviderOAuthStatus(sessionId));
+      } catch (error) {
+        this.#sendApiError(res, error);
+      }
+      return;
+    }
+    if (url.pathname === '/v1/local/providers/oauth/submit' && req.method === 'POST') {
+      const api = this.#options.localProviderManagementApi;
+      if (!api?.submitProviderOAuthInput) {
+        this.#sendJson(res, 404, { error: { code: 'provider_oauth_unavailable' } });
+        return;
+      }
+      const body = await this.#readJson(req, res);
+      if (body === null) return;
+      if (!isRecord(body) || !isBoundedString(body.sessionId, 1, 200) || !isBoundedString(body.input, 1, 4000)) {
+        this.#sendJson(res, 400, { error: { code: 'invalid_oauth_input' } });
+        return;
+      }
+      try {
+        this.#sendJson(
+          res,
+          200,
+          await api.submitProviderOAuthInput({
+            sessionId: body.sessionId,
+            input: body.input,
+          }),
+        );
+      } catch (error) {
+        this.#sendApiError(res, error);
+      }
+      return;
+    }
+    if (url.pathname === '/v1/local/providers/oauth/cancel' && req.method === 'POST') {
+      const api = this.#options.localProviderManagementApi;
+      if (!api?.cancelProviderOAuth) {
+        this.#sendJson(res, 404, { error: { code: 'provider_oauth_unavailable' } });
+        return;
+      }
+      const body = await this.#readJson(req, res);
+      if (body === null) return;
+      if (!isRecord(body) || !isBoundedString(body.sessionId, 1, 200)) {
+        this.#sendJson(res, 400, { error: { code: 'invalid_oauth_session' } });
+        return;
+      }
+      try {
+        this.#sendJson(res, 200, await api.cancelProviderOAuth(body.sessionId));
+      } catch (error) {
+        this.#sendApiError(res, error);
+      }
+      return;
+    }
+    if (url.pathname === '/v1/local/providers/oauth/logout' && req.method === 'POST') {
+      const api = this.#options.localProviderManagementApi;
+      if (!api?.logoutProviderOAuth) {
+        this.#sendJson(res, 404, { error: { code: 'provider_oauth_unavailable' } });
+        return;
+      }
+      const body = await this.#readJson(req, res);
+      if (body === null) return;
+      if (!isRecord(body) || !isBoundedString(body.providerId, 1, 200)) {
+        this.#sendJson(res, 400, { error: { code: 'invalid_provider_id' } });
+        return;
+      }
+      try {
+        this.#sendJson(res, 200, await api.logoutProviderOAuth(body.providerId));
+      } catch (error) {
+        this.#sendApiError(res, error);
+      }
+      return;
+    }
     if (url.pathname === '/v1/local/provider-model-capability' && req.method === 'GET') {
       const api = this.#options.localProviderModelCapabilityApi;
       if (!api) {

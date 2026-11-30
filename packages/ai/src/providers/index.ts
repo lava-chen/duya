@@ -11,6 +11,7 @@ export { glmModels, glmAnthropicModels } from './glm.models.js';
 export { kimiModels } from './kimi.models.js';
 export { openAIModels } from './openai.models.js';
 export { openaiResponsesModels } from './openai-responses.models.js';
+export { openaiCodexModels } from './openai-codex.models.js';
 export { anthropicModels } from './anthropic.models.js';
 export { openrouterModels } from './openrouter.models.js';
 export { ollamaModels } from './ollama.models.js';
@@ -31,6 +32,7 @@ import { glmModels, glmAnthropicModels } from './glm.models.js';
 import { kimiModels } from './kimi.models.js';
 import { openAIModels } from './openai.models.js';
 import { openaiResponsesModels } from './openai-responses.models.js';
+import { openaiCodexModels } from './openai-codex.models.js';
 import { anthropicModels } from './anthropic.models.js';
 import { openrouterModels } from './openrouter.models.js';
 import { ollamaModels } from './ollama.models.js';
@@ -52,6 +54,7 @@ export const allProviderModels: Model[] = [
   ...kimiModels,
   ...openAIModels,
   ...openaiResponsesModels,
+  ...openaiCodexModels,
   ...anthropicModels,
   ...openrouterModels,
   ...ollamaModels,

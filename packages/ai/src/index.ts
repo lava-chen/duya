@@ -259,10 +259,19 @@ export {
   createProviderCatalog,
   BUILTIN_CATALOG,
   BUILTIN_CATALOG_ENTRIES,
+  PRESET_GROUP_ORDER,
+  resolveCatalogGroup,
+  presetDomain,
+  matchesCatalogQuery,
+  collapseCatalogFamilies,
+  catalogFamilyVersions,
   type ProviderCatalog,
   type ProviderCatalogEntry,
   type CatalogProtocol,
   type CatalogModel,
+  type ProviderPresetGroup,
+  type ProviderPresetRegion,
+  type ProviderOAuthId,
 } from './providers/catalog.js';
 
 // ─── System One decision client (plan 551 Phase 1) ───
