@@ -43,7 +43,7 @@ import { compactContext } from '@/lib/agent-sse-client';
 import { projectMessageTranscript } from '@/lib/project-message-transcript';
 import { getProfileIdForMode } from './AgentModeSelector';
 import { ArrowLeftIcon } from '@/components/icons';
-import { SessionSelector } from '@/components/home/SessionSelector';
+import { NewChatStage } from './NewChatStage';
 import { InputDialog } from '@/components/ui/InputDialog';
 import { Button } from '@/components/ui/Button';
 import { TaskDrawer } from '@/components/layout/TaskDrawer';
@@ -1233,67 +1233,63 @@ export function ChatView({
       {hostSendError && <div className="mx-4 mt-3 rounded-md border border-red-500/40 bg-red-500/10 px-3 py-2 text-sm text-red-700" role="alert">{hostSendError}</div>}
       <div className="flex-1 min-h-0">
         {messages.length === 0 && !isStreaming && !editDraft ? (
-          /* Empty state with SessionSelector and centered input */
-          <div className="h-full flex flex-col items-center justify-center px-4">
-            <div className="w-full @min-[864px]:max-w-4xl @min-[1280px]:max-w-6xl flex flex-col items-center">
-              <SessionSelector
-                selectedProject={selectedProject}
-                onSelectProject={handleSelectProject}
-                onNewBlankProject={handleNewBlankProject}
-                onUseExistingFolder={handleUseExistingFolder}
-              >
-                {/* Input between selector and recent threads */}
-                <WorkspaceComposerLayer expanded={workspaceExpanded}>
-                {(phase === 'error' || (streamingError && phase !== 'aborted')) && (
-                  <ChatErrorBanner
-                    error={streamingError}
-                    onRetry={phase === 'error' ? handleRetry : undefined}
-                    variant="compact"
-                  />
-                )}
-                <div className={`w-full welcome-message-input workspace-floating-composer${workspaceExpanded ? ' workspace-floating-composer-expanded' : ''}`}>
-                  <MessageInput
-                    onSend={handleSend}
-                    editDraft={editDraft}
-                    onCancelEdit={cancelComposerEdit}
-                    onRecapRequest={requestRecap}
-                    onStop={handleStop}
-                    onClearMessages={handleClearMessages}
-                    disabled={false}
-                    isStreaming={isStreaming}
-                    hasQueuedMessages={hasQueuedMessages}
-                    sessionId={sessionId}
-                    modelName={sessionModel}
-                    onModelChange={handleModelChange}
-                    effort={effort}
-                    onEffortChange={setEffort}
-                    permissionMode={permissionMode}
-                    onPermissionModeChange={allowPermissionModeChange ? handlePermissionModeChange : undefined}
-                    placeholder={t('chat.typeMessage')}
-                    suggestion={turnSuggestion ?? undefined}
-                    messages={messages}
-                    planModeEnabled={planModeEnabled}
-                    onPlanModeChange={handlePlanModeChange}
-                    agentPlanMode={agentPlanMode}
-                    onCompact={handleCompact}
-                    isCompacting={isCompacting}
-                    // Welcome page: input sits in the middle, popup must open
-                    // below so it doesn't cover the heading / selector above.
-                    popoverPlacement="bottom"
-                    tasks={floatingTasks}
-                    gitStatus={gitStatus}
-                    onToggleTaskStatus={handleToggleFloatingTask}
-                    workingDirectory={activeThread?.workingDirectory ?? null}
-                    showFileChanges={showFileChanges}
-                    turnReview={isStreaming ? null : lastTurnReview}
-                    contextWindow={capabilityContextWindow}
-                    contextPricing={capabilityPricing}
-                  />
-                </div>
-                </WorkspaceComposerLayer>
-              </SessionSelector>
-            </div>
-          </div>
+          /* Draft session uses the same unified new-chat stage as NewChatView */
+          <NewChatStage
+            selectedProject={selectedProject}
+            onSelectProject={handleSelectProject}
+            onNewBlankProject={handleNewBlankProject}
+            onUseExistingFolder={handleUseExistingFolder}
+            onSelectStarter={(prompt) => {
+              void handleSend(prompt);
+            }}
+          >
+            <WorkspaceComposerLayer expanded={workspaceExpanded}>
+              {(phase === 'error' || (streamingError && phase !== 'aborted')) && (
+                <ChatErrorBanner
+                  error={streamingError}
+                  onRetry={phase === 'error' ? handleRetry : undefined}
+                  variant="compact"
+                />
+              )}
+              <div className={`w-full workspace-floating-composer${workspaceExpanded ? ' workspace-floating-composer-expanded' : ''}`}>
+                <MessageInput
+                  onSend={handleSend}
+                  editDraft={editDraft}
+                  onCancelEdit={cancelComposerEdit}
+                  onRecapRequest={requestRecap}
+                  onStop={handleStop}
+                  onClearMessages={handleClearMessages}
+                  disabled={false}
+                  isStreaming={isStreaming}
+                  hasQueuedMessages={hasQueuedMessages}
+                  sessionId={sessionId}
+                  modelName={sessionModel}
+                  onModelChange={handleModelChange}
+                  effort={effort}
+                  onEffortChange={setEffort}
+                  permissionMode={permissionMode}
+                  onPermissionModeChange={allowPermissionModeChange ? handlePermissionModeChange : undefined}
+                  placeholder={t('chat.typeMessage')}
+                  suggestion={turnSuggestion ?? undefined}
+                  messages={messages}
+                  planModeEnabled={planModeEnabled}
+                  onPlanModeChange={handlePlanModeChange}
+                  agentPlanMode={agentPlanMode}
+                  onCompact={handleCompact}
+                  isCompacting={isCompacting}
+                  popoverPlacement="bottom"
+                  tasks={floatingTasks}
+                  gitStatus={gitStatus}
+                  onToggleTaskStatus={handleToggleFloatingTask}
+                  workingDirectory={activeThread?.workingDirectory ?? null}
+                  showFileChanges={showFileChanges}
+                  turnReview={isStreaming ? null : lastTurnReview}
+                  contextWindow={capabilityContextWindow}
+                  contextPricing={capabilityPricing}
+                />
+              </div>
+            </WorkspaceComposerLayer>
+          </NewChatStage>
         ) : (
           /* Normal message list - full width for scrollbar on right edge */
           <div className="h-full overflow-hidden">

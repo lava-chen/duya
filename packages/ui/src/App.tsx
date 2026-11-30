@@ -21,7 +21,6 @@ import {
 } from "@/components/chat/bot/send/scheduled-turns";
 import type { BotDirectSendPayload } from "@/components/chat/BotDirectChatView";
 import { composeReplyContent } from "@/components/chat/bot/reply";
-import { WelcomeView } from "@/components/home/WelcomeView";
 import { AppShell } from "@/components/layout/app-shell";
 import { I18nProvider } from "@/components/layout/I18nProvider";
 import { StartupLanding, type StartupLandingPhase } from "@/components/StartupLanding";
@@ -706,8 +705,13 @@ function AppShellInner({ onReady, uiServices }: { onReady?: () => void; uiServic
       displayContent?: string,
       queuedMailboxId?: string,
       permissionMode?: 'ask' | 'auto' | 'bypass',
+      targetSessionId?: string,
     ) => {
-      if (!activeThreadId) return;
+      // Read the live store activeThreadId as fallback so callers that unmount
+      // immediately after `setActiveThread(newId)` (such as NewChatView) never
+      // lose the first message or send it into a stale previous session.
+      const resolvedThreadId = targetSessionId ?? useConversationStore.getState().activeThreadId ?? activeThreadId;
+      if (!resolvedThreadId) return;
 
       // Plan 220 Phase 5: markers are gone from the write path, so
       // `content` is already plain. The legacy `stripPastedContentMarkers`
@@ -722,11 +726,11 @@ function AppShellInner({ onReady, uiServices }: { onReady?: () => void; uiServic
           return;
         }
         setHostSendError(null);
-        const thread = useConversationStore.getState().threads.find((item) => item.id === activeThreadId);
+        const thread = useConversationStore.getState().threads.find((item) => item.id === resolvedThreadId);
         const title = deriveProvisionalTitle(plainContent);
         if (thread && DEFAULT_THREAD_TITLES.has(thread.title) && title) {
-          updateThreadTitle(activeThreadId, title, { sync: false });
-          void uiServices.sessions.update(activeThreadId, thread.updatedAt, { title }).then((result) => {
+          updateThreadTitle(resolvedThreadId, title, { sync: false });
+          void uiServices.sessions.update(resolvedThreadId, thread.updatedAt, { title }).then((result) => {
             if (!result.updated) {
               setHostSendError('The Host session changed before its title could be saved.');
             }
@@ -746,7 +750,7 @@ function AppShellInner({ onReady, uiServices }: { onReady?: () => void; uiServic
         // first-message title sync would route it through createThreadIPC,
         // incorrectly requiring a source workspace binding and treating the
         // existing Host session as a new Web-created session.
-        addMessage(activeThreadId, userMessage, { persist: false, syncTitle: false, updateTitle: false });
+        addMessage(resolvedThreadId, userMessage, { persist: false, syncTitle: false, updateTitle: false });
         // A delayed listBySession restore for this same selection must never
         // replace the run this send is about to start.
         runAttachmentGateRef.current.invalidateRestores();
@@ -761,7 +765,7 @@ function AppShellInner({ onReady, uiServices }: { onReady?: () => void; uiServic
           : permissionMode === 'ask' ? 'default'
             : 'acceptEdits';
         void uiServices.runs.start({
-          sessionId: activeThreadId,
+          sessionId: resolvedThreadId,
           prompt: plainContent,
           ...(model ? { model } : {}),
           ...(effort ? { effort } : {}),
@@ -770,15 +774,15 @@ function AppShellInner({ onReady, uiServices }: { onReady?: () => void; uiServic
           ...(agentProfileId !== undefined ? { agentProfileId } : {}),
           ...(mode ? { modes: [mode] } : {}),
         }).then((result) => {
-          if (selectionLeaseRef.current !== sendLease || selectedThreadRef.current !== activeThreadId) return;
+          if (selectionLeaseRef.current !== sendLease || selectedThreadRef.current !== resolvedThreadId) return;
           if (!result.accepted) {
             setIsStreaming(false);
             setHostSendError(`The Host could not start this run: ${result.reason}`);
             return;
           }
-          bindHostRun(result.runId, activeThreadId, sendLease);
+          bindHostRun(result.runId, resolvedThreadId, sendLease);
         }).catch((error: unknown) => {
-          if (selectionLeaseRef.current !== sendLease || selectedThreadRef.current !== activeThreadId) return;
+          if (selectionLeaseRef.current !== sendLease || selectedThreadRef.current !== resolvedThreadId) return;
           setIsStreaming(false);
           setHostSendError(error instanceof Error ? error.message : 'The Host could not start this run.');
         });
@@ -789,19 +793,19 @@ function AppShellInner({ onReady, uiServices }: { onReady?: () => void; uiServic
       // API key/baseURL. Without this, picking a model from a
       // non-default provider still uses the active provider's config
       // and the user sees the active provider's rate-limit error.
-      const activeThread = useConversationStore.getState().threads.find((t) => t.id === activeThreadId);
+      const activeThread = useConversationStore.getState().threads.find((t) => t.id === resolvedThreadId);
       const provisionalTitle = deriveProvisionalTitle(plainContent);
       if (activeThread && DEFAULT_THREAD_TITLES.has(activeThread.title) && provisionalTitle) {
-        updateThreadTitle(activeThreadId, provisionalTitle);
+        updateThreadTitle(resolvedThreadId, provisionalTitle);
       }
       const sessionProviderId = activeThread?.providerId;
       const permissionModeOverride = permissionMode === 'bypass' ? 'bypassPermissions'
         : permissionMode === 'ask' ? 'default'
         : 'auto';
 
-      if (queuedMailboxId || !canSend(activeThreadId)) {
-        enqueueMessage(activeThreadId, {
-          sessionId: activeThreadId,
+      if (queuedMailboxId || !canSend(resolvedThreadId)) {
+        enqueueMessage(resolvedThreadId, {
+          sessionId: resolvedThreadId,
           content: plainContent,
           displayContent,
           permissionModeOverride,
@@ -844,12 +848,12 @@ function AppShellInner({ onReady, uiServices }: { onReady?: () => void; uiServic
         filesWithImageChunks: files?.filter(f => f.imageChunks)?.map(f => ({ name: f.name, chunks: f.imageChunks?.length })),
       });
 
-      addMessage(activeThreadId, userMsg, { persist: false });
+      addMessage(resolvedThreadId, userMsg, { persist: false });
 
       setIsStreaming(true);
 
       void startStream({
-        sessionId: activeThreadId,
+        sessionId: resolvedThreadId,
         content: plainContent,
         displayContent,
         language: settings.agentLanguage,
@@ -869,8 +873,8 @@ function AppShellInner({ onReady, uiServices }: { onReady?: () => void; uiServic
         effort,
       });
 
-      setToolTimeoutCallback(activeThreadId, (retryContent: string) => {
-        if (!activeThreadId || !canSend(activeThreadId)) return;
+      setToolTimeoutCallback(resolvedThreadId, (retryContent: string) => {
+        if (!resolvedThreadId || !canSend(resolvedThreadId)) return;
 
         const retryMsg: Message = {
           id: crypto.randomUUID(),
@@ -879,11 +883,11 @@ function AppShellInner({ onReady, uiServices }: { onReady?: () => void; uiServic
           timestamp: Date.now(),
         };
 
-        addMessage(activeThreadId, retryMsg, { persist: false });
+        addMessage(resolvedThreadId, retryMsg, { persist: false });
         // Strip markers before sending to API
         const plainRetryContent = stripPastedContentMarkers(retryContent);
         void startStream({
-          sessionId: activeThreadId,
+          sessionId: resolvedThreadId,
           content: plainRetryContent,
           language: settings.agentLanguage,
           permissionModeOverride,
@@ -1199,13 +1203,11 @@ function AppShellInner({ onReady, uiServices }: { onReady?: () => void; uiServic
       }
     }
 
+    const canPickWorkspace = uiServices === null || uiServices.registerWorkspace !== undefined;
+
     // Lazy new-chat composer: no backing thread yet. Shown before the user
     // sends anything, so an unsent draft never appears in the sidebar.
     if (isNewChatDrafting) {
-      // The folder picker needs a surface that can turn a directory into a
-      // workspace binding. A Host-backed surface that can register one may
-      // offer it; one that cannot would collect a path it could not use.
-      const canPickWorkspace = uiServices === null || uiServices.registerWorkspace !== undefined;
       return <NewChatView onSendMessage={handleSendMessage} workspaceSelectionEnabled={canPickWorkspace} />;
     }
 
@@ -1213,7 +1215,7 @@ function AppShellInner({ onReady, uiServices }: { onReady?: () => void; uiServic
       return (
         <>
           {currentView === 'home' && (
-            <WelcomeView onSelectThread={setActiveThread} onSendMessage={handleSendMessage} />
+            <NewChatView onSendMessage={handleSendMessage} workspaceSelectionEnabled={canPickWorkspace} />
           )}
           {currentView === 'chat' && resolveChatMode(activeThreadId) === 'bot-direct' && botDmPairPeer && activeBotAgentId && (
             <AgentDmPairView
@@ -1319,7 +1321,7 @@ function AppShellInner({ onReady, uiServices }: { onReady?: () => void; uiServic
     switch (currentView) {
       case 'chat':
       case 'home':
-        return <WelcomeView onSelectThread={setActiveThread} onSendMessage={handleSendMessage} />;
+        return <NewChatView onSendMessage={handleSendMessage} workspaceSelectionEnabled={canPickWorkspace} />;
       case 'skills':
         return <SkillsView />;
       case 'automation':
@@ -1345,7 +1347,7 @@ function AppShellInner({ onReady, uiServices }: { onReady?: () => void; uiServic
       case 'extensions':
         return <ExtensionsPage key="extensions" />;
       default:
-        return <WelcomeView onSelectThread={setActiveThread} onSendMessage={handleSendMessage} />;
+        return <NewChatView onSendMessage={handleSendMessage} workspaceSelectionEnabled={canPickWorkspace} />;
     }
   };
 

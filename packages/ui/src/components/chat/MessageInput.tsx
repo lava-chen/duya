@@ -436,7 +436,7 @@ export function PermissionModeSelector({ value, onChange, compact = false }: Per
       className={`permission-mode-toggle flex items-center gap-1 rounded-md px-1.5 py-1 text-xs hover:bg-[var(--surface-hover)] ${value === 'bypass' ? 'text-[var(--warning)]' : 'text-[var(--text)]'}`}>
       {!compact && <Icon size={14} />}<span>{t(current.labelKey)}</span>
     </button>
-    {open && <div role="menu" className="absolute bottom-full right-0 z-50 mb-2 w-44 rounded-[10px] border p-1 shadow-lg" style={{ background: 'var(--composer-bg)', borderColor: 'var(--border-color)' }}>
+    {open && <div role="menu" className="absolute bottom-full right-0 z-50 mb-2 w-44 rounded-[10px] border p-1 shadow-lg" style={{ background: 'var(--command-menu-bg)', borderColor: 'var(--command-menu-border)' }}>
       <div className="px-2 py-1 text-[11px] text-[var(--muted)]">{locale === 'zh' ? '权限 · 当前会话' : 'Permissions · this session'}</div>
       {PERMISSION_MODES.map(mode => <button key={mode.id} type="button" role="menuitemradio" aria-label={t(mode.labelKey)} aria-checked={mode.id === value} onClick={() => { onChange(mode.id); setOpen(false); }} className="flex h-7 w-full items-center justify-between rounded-md px-2 text-left text-xs hover:bg-[var(--surface-hover)]">{t(mode.labelKey)}{mode.id === value && <span className="text-[var(--accent)]">✓</span>}</button>)}
     </div>}
@@ -2385,14 +2385,14 @@ export function MessageInput({
             {/* Plus Button — opens the `@` context popup (attachments / mode / MCP). */}
             <IconButton
               variant="ghost"
-              shape="square"
+              shape="round"
               size="md"
               aria-label={t('common.settings') || 'Settings'}
               data-plus-trigger
               onMouseDown={() => { contextInsertPosition.current = textareaRef.current ? getCanonicalCaretOffset(textareaRef.current) : null; }}
               onClick={() => { if (!contextMenuOpen && contextInsertPosition.current === null && textareaRef.current) contextInsertPosition.current = getCanonicalCaretOffset(textareaRef.current); closePopover(); setContextMenuOpen(open => !open); void refreshPluginItems(); void refreshMcpServers(); }}
               style={{ gridColumn: 1, gridRow: multiline ? 2 : 1 }}
-              className={`shrink-0 border !rounded-full bg-[var(--surface-hover)] ${
+              className={`shrink-0 border bg-[var(--surface-hover)] ${
                 contextMenuOpen
                   ? 'text-foreground bg-chip border-border'
                   : 'text-muted-foreground border-transparent hover:text-foreground hover:bg-accent/50'
