@@ -14,23 +14,23 @@
  * ## `seq` ownership moved from the host to the runtime
  *
  * The id space is PER-SESSION but the counter is PER-TURN. Every POST reopens
- * the stream with `let seqNum = 0` (apps/desktop/src/main/agents/server/router.ts:1771)
+ * the stream with `let seqNum = 0` (apps/desktop/src/main/agents/server/router.ts:1773)
  * and increments from
- * there (apps/desktop/src/main/agents/server/router.ts:1909), writing that
+ * there (apps/desktop/src/main/agents/server/router.ts:1911), writing that
  * value as the SSE `id:` and pushing it into the session-wide ring via
- * `updateLastEventId` / `recordEvent` (apps/desktop/src/main/agents/server/router.ts:1910-1911).
+ * `updateLastEventId` / `recordEvent` (apps/desktop/src/main/agents/server/router.ts:1912-1913).
  *
  * `session.lastEventId` and the ring are never reset between turns, so **turn
  * two re-mints ids 1..M that turn one already used.**
  *
  * The reconnect path is NOT the broken part — it was already fixed. Replay
- * writes each record's original `eventId` (apps/desktop/src/main/agents/server/router.ts:3152-3164)
+ * writes each record's original `eventId` (apps/desktop/src/main/agents/server/router.ts:3154-3166)
  * and the live
- * counter resumes from `session.lastEventId` (apps/desktop/src/main/agents/server/router.ts:3178),
+ * counter resumes from `session.lastEventId` (apps/desktop/src/main/agents/server/router.ts:3180),
  * with the regression note
- * at apps/desktop/src/main/agents/server/router.ts:3175-3177 recording the
+ * at apps/desktop/src/main/agents/server/router.ts:3177-3179 recording the
  * `let seqNum = 0` bug that preceded it). What
- * breaks is the collision above: `getEventsSince(sessionId, lastEventId)` (apps/desktop/src/main/agents/server/router.ts:3152)
+ * breaks is the collision above: `getEventsSince(sessionId, lastEventId)` (apps/desktop/src/main/agents/server/router.ts:3154)
  * filters on
  * `eventId > lastEventId`, so after a second turn a
  * reconnecting client can be handed turn-one events, or be handed nothing at

@@ -1257,7 +1257,10 @@ export const MessageList = forwardRef<MessageListRef, MessageListProps>(function
     if (!container) return;
     container.scrollTop = container.scrollHeight;
     autoScrollRef.current = true;
-  }, []);
+    setIsScrolledUp(false);
+    setUnreadTurns(0);
+    onScrollStateChange?.(true);
+  }, [onScrollStateChange]);
 
   // Keep ref in sync so useLayoutEffect below always calls the latest
   useEffect(() => {
@@ -1502,7 +1505,7 @@ export const MessageList = forwardRef<MessageListRef, MessageListProps>(function
         the bottom. Mirrors BotDirectChatView's `.bot-chat-jump-to-latest`
         so the two transcript UIs feel identical. The optional unread badge
         shows how many user turns landed while the user was frozen. */}
-    {isScrolledUp && (
+    {isScrolledUp && !onScrollStateChange && (
       <button
         type="button"
         onClick={handleJumpToLatest}
