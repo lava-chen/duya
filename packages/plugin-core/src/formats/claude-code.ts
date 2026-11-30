@@ -47,6 +47,15 @@ const CATALOG_PATHS = ['.claude-plugin/marketplace.json'] as const;
 /** Git-shaped Claude catalog sources (all collapse to duya's `git`). */
 const CLAUDE_GIT_DISCRIMINATORS = new Set(['git-subdir', 'url', 'github', 'git']);
 
+function normalizeGithubRepoUrl(repo: string): string {
+  if (GIT_URL_LIKE.test(repo)) return repo;
+  const trimmed = repo.replace(/\.git$/, '');
+  if (/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(trimmed)) {
+    return `https://github.com/${trimmed}.git`;
+  }
+  return repo;
+}
+
 export function normalizeClaudeCatalogSource(raw: unknown): NormalizedPluginSource {
   if (typeof raw === 'string') {
     const s = raw.trim();
@@ -57,7 +66,9 @@ export function normalizeClaudeCatalogSource(raw: unknown): NormalizedPluginSour
   if (isPlainObject(raw)) {
     const disc = raw.source;
     if (typeof disc === 'string' && CLAUDE_GIT_DISCRIMINATORS.has(disc)) {
-      const url = asString(raw.url);
+      const rawUrl = asString(raw.url);
+      const rawRepo = disc === 'github' ? asString(raw.repo) : undefined;
+      const url = rawUrl ?? (rawRepo ? normalizeGithubRepoUrl(rawRepo) : undefined);
       if (!url) throw new Error('claude-code git source is missing "url"');
       const sub = asString(raw.path);
       const ref = asString(raw.ref_name) ?? asString(raw.ref);

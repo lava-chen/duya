@@ -779,9 +779,22 @@ export class HostSessionHttpServer {
     if (this.#server) return;
     this.#closing = false;
     const server = createServer((req, res) => {
-      void this.#route(req, res).catch(() => {
-        if (!res.headersSent) this.#sendJson(res, 500, { error: { code: 'internal_error' } });
-        else res.destroy();
+      void this.#route(req, res).catch((error) => {
+        logger.error(
+          'Unhandled error in HostSessionHttpServer route',
+          error instanceof Error ? error : new Error(String(error)),
+          { method: req.method, url: req.url },
+        );
+        if (!res.headersSent) {
+          this.#sendJson(res, 500, {
+            error: {
+              code: 'internal_error',
+              message: error instanceof Error ? error.message : String(error),
+            },
+          });
+        } else {
+          res.destroy();
+        }
       });
     });
     // The TUI drives 1s pollers over keep-alive connections. Node's default
@@ -6256,7 +6269,16 @@ export class HostSessionHttpServer {
       this.#sendJson(res, status, { error: { code: error.code, message: error.message } });
       return;
     }
-    this.#sendJson(res, 500, { error: { code: 'internal_error' } });
+    logger.error(
+      'HostSessionHttpServer API handler failed with unexpected error',
+      error instanceof Error ? error : new Error(String(error)),
+    );
+    this.#sendJson(res, 500, {
+      error: {
+        code: 'internal_error',
+        message: error instanceof Error ? error.message : String(error),
+      },
+    });
   }
 
   #sendJson(res: ServerResponse, status: number, body: unknown): void {

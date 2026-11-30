@@ -580,6 +580,20 @@ describe('SessionStore', () => {
       expect(() => m.up(db)).not.toThrow();
     });
 
+    it('SessionStore constructor repairs missing metadata columns when migration 67 was skipped', () => {
+      const pre67Db = new Database(':memory:') as unknown as SqliteDatabase;
+      for (const m of SessionStore.migrations) {
+        if (m.id < 67) m.up(pre67Db);
+      }
+      const repairedStore = new SessionStore(pre67Db);
+      const created = repairedStore.create(createInput('repaired-1', { unreadAt: 1234 }));
+      expect(created.id).toBe('repaired-1');
+      expect(created.unreadAt).toBe(1234);
+      expect(repairedStore.markRead('repaired-1')).toBe(true);
+      expect(repairedStore.get('repaired-1')!.unreadAt).toBeNull();
+      (pre67Db as unknown as InstanceType<typeof Database>).close();
+    });
+
     it('softDeleteAll and hardDeleteAll clear sessions as requested', () => {
       store.create(createInput('d-active', { status: 'active' }));
       store.create(createInput('d-arch', { status: 'archived' }));
