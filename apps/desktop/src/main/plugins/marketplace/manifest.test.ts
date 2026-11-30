@@ -228,6 +228,31 @@ describe('readMarketplaceManifest — Claude Code compatibility (plan 529 follow
     expect(plugins[1]?.source).toEqual({ source: 'git', url: 'github:acme/plugin' });
   });
 
+  it('normalizes github source with repo shorthand into a git source', () => {
+    const dir = makeMarketplace('claude-code-github-repo');
+    writeManifest(dir, '.claude-plugin/marketplace.json', {
+      name: 'claude-plugins-official',
+      plugins: [
+        {
+          name: 'example-github-plugin',
+          source: {
+            source: 'github',
+            repo: 'anthropics/example-plugin',
+            ref: 'main',
+            sha: 'deadbeef',
+          },
+        },
+      ],
+    });
+    const entry = readMarketplaceManifest(dir)?.plugins[0];
+    expect(entry?.source).toEqual({
+      source: 'git',
+      url: 'https://github.com/anthropics/example-plugin.git',
+      ref_name: 'main',
+      sha: 'deadbeef',
+    });
+  });
+
   it('still accepts duya-native source shapes unchanged', () => {
     const dir = makeMarketplace('duya-native');
     writeManifest(dir, 'marketplace.json', VALID_MANIFEST);

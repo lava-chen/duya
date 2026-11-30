@@ -127,6 +127,22 @@ describe('claude-code adapter — catalog source', () => {
     });
   });
 
+  it('maps a github source with repo shorthand to git', () => {
+    expect(
+      normalizeCatalogSource({
+        source: 'github',
+        repo: 'anthropics/claude-plugin-example',
+        ref: 'v1.0.0',
+        sha: 'abcdef1234567890',
+      }),
+    ).toEqual({
+      source: 'git',
+      url: 'https://github.com/anthropics/claude-plugin-example.git',
+      ref_name: 'v1.0.0',
+      sha: 'abcdef1234567890',
+    });
+  });
+
   it('reports the claude-code adapter as the detector', () => {
     expect(detectCatalogSourceFormat('./plugins/x')?.id).toBe('claude-code');
     expect(detectCatalogSourceFormat({ source: 'git-subdir', url: 'u' })?.id).toBe('claude-code');

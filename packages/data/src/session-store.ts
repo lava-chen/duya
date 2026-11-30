@@ -185,6 +185,64 @@ export interface SessionListFilter {
   unreadOnly?: boolean;
 }
 
+const SESSION_METADATA_COLUMNS = ['run_status', 'source', 'environment', 'unread_at'] as const;
+
+/**
+ * Idempotently ensure the Plan-582+ session metadata columns and indexes exist.
+ * Called both by migration 67 and defensively by `SessionStore` construction so
+ * databases whose `meta.schema_version` was already >= 67 before this column set
+ * landed are still repaired before `create` or `markRead` queries run.
+ */
+function ensureSessionMetadataColumns(db: SqliteDatabase): void {
+  if ((db as { readonly?: boolean }).readonly === true) return;
+  const cols = db
+    .prepare('PRAGMA table_info(sessions)')
+    .all() as Array<{ name: string }>;
+  if (cols.length === 0) return;
+  const colSet = new Set(cols.map((c) => c.name));
+  if (SESSION_METADATA_COLUMNS.every((col) => colSet.has(col))) return;
+
+  if (!colSet.has('run_status')) {
+    db.exec("ALTER TABLE sessions ADD COLUMN run_status TEXT NOT NULL DEFAULT 'draft'");
+  }
+  if (!colSet.has('source')) {
+    db.exec("ALTER TABLE sessions ADD COLUMN source TEXT NOT NULL DEFAULT 'desktop'");
+  }
+  if (!colSet.has('environment')) {
+    db.exec("ALTER TABLE sessions ADD COLUMN environment TEXT NOT NULL DEFAULT 'local'");
+  }
+  if (!colSet.has('unread_at')) {
+    db.exec('ALTER TABLE sessions ADD COLUMN unread_at INTEGER');
+  }
+  // Backfill pre-existing rows deterministically from durable columns.
+  db.exec(
+    "UPDATE sessions SET run_status = 'done' WHERE run_status = 'draft' AND last_turn_started_at IS NOT NULL",
+  );
+  db.exec(`
+    UPDATE sessions
+    SET source = CASE
+      WHEN id LIKE 'cron:%' THEN 'automations'
+      WHEN id LIKE 'gw-%' THEN 'gateway'
+      WHEN id LIKE 'wakeless-%' THEN 'wakeup'
+      WHEN parent_session_id IS NOT NULL THEN 'subagent'
+      ELSE 'desktop'
+    END
+    WHERE source = 'desktop'
+  `);
+  db.exec(`
+    UPDATE sessions
+    SET environment = 'worktree'
+    WHERE environment = 'local'
+      AND (working_directory LIKE '%/worktrees/%' OR working_directory LIKE '%\\worktrees\\%')
+  `);
+  db.exec(
+    'CREATE INDEX IF NOT EXISTS idx_sessions_run_status ON sessions(run_status, recency_at DESC)',
+  );
+  db.exec(
+    'CREATE INDEX IF NOT EXISTS idx_sessions_unread ON sessions(unread_at) WHERE unread_at IS NOT NULL',
+  );
+}
+
 // ─── SessionStore ───
 
 export class SessionStore {
@@ -293,49 +351,7 @@ export class SessionStore {
       id: 67,
       name: 'add_session_metadata_columns_to_sessions',
       up: (db) => {
-        const cols = db
-          .prepare('PRAGMA table_info(sessions)')
-          .all() as Array<{ name: string }>;
-        const colSet = new Set(cols.map((c) => c.name));
-        if (!colSet.has('run_status')) {
-          db.exec("ALTER TABLE sessions ADD COLUMN run_status TEXT NOT NULL DEFAULT 'draft'");
-        }
-        if (!colSet.has('source')) {
-          db.exec("ALTER TABLE sessions ADD COLUMN source TEXT NOT NULL DEFAULT 'desktop'");
-        }
-        if (!colSet.has('environment')) {
-          db.exec("ALTER TABLE sessions ADD COLUMN environment TEXT NOT NULL DEFAULT 'local'");
-        }
-        if (!colSet.has('unread_at')) {
-          db.exec('ALTER TABLE sessions ADD COLUMN unread_at INTEGER');
-        }
-        // Backfill pre-existing rows deterministically from durable columns.
-        db.exec(
-          "UPDATE sessions SET run_status = 'done' WHERE run_status = 'draft' AND last_turn_started_at IS NOT NULL",
-        );
-        db.exec(`
-          UPDATE sessions
-          SET source = CASE
-            WHEN id LIKE 'cron:%' THEN 'automations'
-            WHEN id LIKE 'gw-%' THEN 'gateway'
-            WHEN id LIKE 'wakeless-%' THEN 'wakeup'
-            WHEN parent_session_id IS NOT NULL THEN 'subagent'
-            ELSE 'desktop'
-          END
-          WHERE source = 'desktop'
-        `);
-        db.exec(`
-          UPDATE sessions
-          SET environment = 'worktree'
-          WHERE environment = 'local'
-            AND (working_directory LIKE '%/worktrees/%' OR working_directory LIKE '%\\worktrees\\%')
-        `);
-        db.exec(
-          'CREATE INDEX IF NOT EXISTS idx_sessions_run_status ON sessions(run_status, recency_at DESC)',
-        );
-        db.exec(
-          'CREATE INDEX IF NOT EXISTS idx_sessions_unread ON sessions(unread_at) WHERE unread_at IS NOT NULL',
-        );
+        ensureSessionMetadataColumns(db);
       },
     },
   ];
@@ -344,6 +360,7 @@ export class SessionStore {
 
   constructor(db: SqliteDatabase) {
     this.db = db;
+    ensureSessionMetadataColumns(db);
   }
 
   // ─── CRUD ───
