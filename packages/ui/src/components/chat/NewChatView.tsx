@@ -23,7 +23,7 @@ import { useSettings } from '@/hooks/useSettings';
 import { isKeylessLocalProvider } from '@/lib/providers';
 import { MessageInput } from './MessageInput';
 import { getProfileIdForMode } from './AgentModeSelector';
-import { EnvironmentCard } from '@/components/home/EnvironmentCard';
+import { NewChatStage } from './NewChatStage';
 import { InputDialog } from '@/components/ui/InputDialog';
 import { updateThreadIPC } from '@/lib/ipc-client';
 import type { FileAttachment } from '@/types/message';
@@ -44,6 +44,7 @@ interface NewChatViewProps {
     displayContent?: string,
     queuedMailboxId?: string,
     permissionMode?: 'ask' | 'auto' | 'bypass',
+    targetSessionId?: string,
   ) => void;
 }
 
@@ -85,18 +86,10 @@ export function NewChatView({ onSendMessage, workspaceSelectionEnabled = true }:
   // Permission mode picked in the composer; persisted to the session row on
   // creation and passed along on the first send as a per-turn override.
   const [permissionMode, setPermissionMode] = useState<PermissionModeUi>('auto');
+  const [composerSeedKey, setComposerSeedKey] = useState(0);
   const [selectedProject, setSelectedProject] = useState<{ workingDirectory: string; projectName: string } | null>(null);
+  const [explicitNoProject, setExplicitNoProject] = useState(false);
   const [isNameProjectDialogOpen, setIsNameProjectDialogOpen] = useState(false);
-  // Time-of-day greeting shown above the composer.
-  const hour = new Date().getHours();
-  const greeting =
-    hour >= 5 && hour < 12
-      ? t('chat.greeting.morning')
-      : hour >= 12 && hour < 18
-        ? t('chat.greeting.afternoon')
-        : hour >= 18 && hour < 23
-          ? t('chat.greeting.evening')
-          : t('chat.greeting.night');
 
   // Remember the last-used thinking effort so it carries over to new sessions.
   const [effort, setEffortState] = useState<string | undefined>(settings.defaultThinkingEffort ?? undefined);
@@ -129,15 +122,16 @@ export function NewChatView({ onSendMessage, workspaceSelectionEnabled = true }:
   // later manual selection in the same composer session.
   useEffect(() => {
     if (newChatPresetProject) {
+      setExplicitNoProject(false);
       setSelectedProject(newChatPresetProject);
       clearNewChatPresetProject();
-    } else if (projects.length > 0 && !selectedProject) {
+    } else if (!explicitNoProject && projects.length > 0 && !selectedProject) {
       setSelectedProject({
         workingDirectory: projects[0].workingDirectory,
         projectName: projects[0].projectName,
       });
     }
-  }, [projects, selectedProject, newChatPresetProject, clearNewChatPresetProject]);
+  }, [projects, selectedProject, explicitNoProject, newChatPresetProject, clearNewChatPresetProject]);
 
   const parseModelName = useCallback((model: string): { providerName: string | null; modelName: string } => {
     const match = model.match(/^\[([^\]]+)\]\s*(.+)$/);
@@ -248,6 +242,7 @@ export function NewChatView({ onSendMessage, workspaceSelectionEnabled = true }:
   );
 
   const handleSelectProject = useCallback((project: { workingDirectory: string; projectName: string }) => {
+    setExplicitNoProject(false);
     setSelectedProject(project);
   }, []);
 
@@ -297,13 +292,22 @@ export function NewChatView({ onSendMessage, workspaceSelectionEnabled = true }:
     [addProjectFolder],
   );
 
-  const handleNewNoProjectSession = useCallback(async () => {
-    const thread = await createThread({ noProject: true });
-    if (thread) {
-      clearNewChatDraft();
-      setActiveThread(thread.id);
-    }
-  }, [createThread, setActiveThread, clearNewChatDraft]);
+  const handleNewNoProjectSession = useCallback(() => {
+    setExplicitNoProject(true);
+    setSelectedProject(null);
+  }, []);
+
+  const handleSelectStarter = useCallback(
+    (prompt: string) => {
+      updateNewChatDraft({
+        text: prompt,
+        attachments: newChatDraft.attachments,
+        hasContent: prompt.trim().length > 0 || newChatDraft.attachments.length > 0,
+      });
+      setComposerSeedKey((k) => k + 1);
+    },
+    [updateNewChatDraft, newChatDraft.attachments],
+  );
 
   // Synchronous fallback: resolve the default provider model when the async
   // effect hasn't finished yet, so the first send never passes an empty model.
@@ -360,12 +364,12 @@ export function NewChatView({ onSendMessage, workspaceSelectionEnabled = true }:
         }
         const { modelName: actualModel } = parseModelName(effectiveModel || '');
 
-        // Prefer the project picked in the environment card; otherwise resolve
-        // a working directory so the new session is grouped under a project when
-        // possible (most recent folder, then default workspace, then no-project).
+        // Prefer the selected project; if the user explicitly chose "Start from
+        // scratch", keep it as a no-project session rather than hijacking into a
+        // recent folder.
         let workingDirectory = selectedProject?.workingDirectory;
         let projectName = selectedProject?.projectName;
-        if (!workingDirectory) {
+        if (!workingDirectory && !explicitNoProject) {
           try {
             const folders = await ((window.electronAPI?.projects?.getRecentFolders?.()) ?? Promise.resolve([]));
             if (Array.isArray(folders) && folders.length > 0) {
@@ -376,7 +380,7 @@ export function NewChatView({ onSendMessage, workspaceSelectionEnabled = true }:
             // ignore
           }
         }
-        if (!workingDirectory) {
+        if (!workingDirectory && !explicitNoProject) {
           try {
             const ws = await window.electronAPI?.app?.getDefaultWorkspace?.();
             if (ws) {
@@ -438,12 +442,13 @@ export function NewChatView({ onSendMessage, workspaceSelectionEnabled = true }:
         // brand-new session never renders until the turn finishes.
         await setActiveThread(thread.id);
 
-        // Wait for React to render ChatView, then send via ref to avoid a
-        // stale closure (mirrors WelcomeView's double-rAF handoff).
+        // Wait for React to render ChatView, then send with the explicit new
+        // thread id so an unmounted NewChatView closure can never drop or
+        // misroute the first message.
         requestAnimationFrame(() => {
           requestAnimationFrame(() => {
             const send = onSendMessageRef.current;
-            send?.(content, actualModel, files, profileId, outputStyleConfig, mode, effort, displayContent, undefined, permissionMode);
+            send?.(content, actualModel, files, profileId, outputStyleConfig, mode, effort, displayContent, undefined, permissionMode, thread.id);
           });
         });
       } catch (error) {
@@ -452,51 +457,38 @@ export function NewChatView({ onSendMessage, workspaceSelectionEnabled = true }:
         setIsSending(false);
       }
     },
-    [selectedProject, createThread, setActiveThread, clearNewChatDraft, parseModelName, resolveDefaultModelSync, isSending, effort, permissionMode],
+    [selectedProject, explicitNoProject, createThread, setActiveThread, clearNewChatDraft, parseModelName, resolveDefaultModelSync, isSending, effort, permissionMode],
   );
 
   return (
     <div className="new-chat-view">
-      <div className="new-chat-layout">
-        {/* Title — duya's greeting stands in for Claude Code's "New session". */}
-        <header className="new-chat-title">
-          <span className="new-chat-title-label">{greeting}</span>
-        </header>
-
-        {/* The working directory is the first decision of a new session, so it
-            is stated plainly in the middle of the page instead of hiding
-            behind a button. */}
-        <div className="new-chat-environment">
-          <EnvironmentCard
-            selectedProject={selectedProject}
-            onSelectProject={handleSelectProject}
-            onNewBlankProject={handleNewBlankProject}
-            onUseExistingFolder={handleUseExistingFolder}
-            onNewNoProjectSession={handleNewNoProjectSession}
-            workspaceSelectionEnabled={workspaceSelectionEnabled}
-          />
-        </div>
-
-        {/* Composer pinned to the bottom. */}
-        <div className="new-chat-composer">
-          <MessageInput
-            onSend={handleSend}
-            disabled={!isHydrated || isSending}
-            isStreaming={false}
-            modelName={sessionModel}
-            onModelChange={handleModelChange}
-            effort={effort}
-            onEffortChange={setEffort}
-            permissionMode={permissionMode}
-            onPermissionModeChange={setPermissionMode}
-            placeholder={t('chat.describeWhatToBuild')}
-            popoverPlacement="bottom"
-            draftMode
-            initialDraft={{ text: newChatDraft.text, attachments: newChatDraft.attachments }}
-            onDraftChange={handleDraftChange}
-          />
-        </div>
-      </div>
+      <NewChatStage
+        selectedProject={selectedProject}
+        onSelectProject={handleSelectProject}
+        onNewBlankProject={handleNewBlankProject}
+        onUseExistingFolder={handleUseExistingFolder}
+        onNewNoProjectSession={handleNewNoProjectSession}
+        workspaceSelectionEnabled={workspaceSelectionEnabled}
+        onSelectStarter={handleSelectStarter}
+      >
+        <MessageInput
+          key={composerSeedKey}
+          onSend={handleSend}
+          disabled={!isHydrated || isSending}
+          isStreaming={false}
+          modelName={sessionModel}
+          onModelChange={handleModelChange}
+          effort={effort}
+          onEffortChange={setEffort}
+          permissionMode={permissionMode}
+          onPermissionModeChange={setPermissionMode}
+          placeholder={t('chat.describeWhatToBuild')}
+          popoverPlacement="bottom"
+          draftMode
+          initialDraft={{ text: newChatDraft.text, attachments: newChatDraft.attachments }}
+          onDraftChange={handleDraftChange}
+        />
+      </NewChatStage>
 
       <InputDialog
         isOpen={isNameProjectDialogOpen}

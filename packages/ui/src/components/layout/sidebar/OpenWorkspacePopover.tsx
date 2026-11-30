@@ -6,9 +6,11 @@ import { toast } from "@/components/ui/toast";
 import { useTranslation } from "@/hooks/useTranslation";
 import { usePopoverPlacement } from "@/components/ui/usePopoverPlacement";
 import {
+  CheckIcon,
   FolderIcon,
   FolderPlusIcon,
   LaptopIcon,
+  PlusIcon,
   TerminalIcon,
   SearchIcon,
   CaretRightIcon,
@@ -26,6 +28,16 @@ export interface OpenWorkspacePopoverProps {
   onSelectProject: (project: WorkspaceProjectOption) => void;
   onOpenExistingFolder: () => void;
   onNewFolder: () => void;
+  /** Optional currently selected project path to show a checkmark. */
+  selectedProjectPath?: string | null;
+  /** Optional "Start from scratch" (no-project) entry at the top of Recents. */
+  onStartFromScratch?: () => void;
+  /** Optional custom trigger renderer (reuses the full workspace popover menu). */
+  renderTrigger?: (props: {
+    ref: React.RefObject<HTMLButtonElement | null>;
+    open: boolean;
+    toggle: () => void;
+  }) => React.ReactNode;
 }
 
 const SSH_HOSTS_STORAGE_KEY = "duya.sidebar.sshHosts.v1";
@@ -43,6 +55,13 @@ function loadSavedSshHosts(): string[] {
   }
 }
 
+function formatShortPath(rawPath: string): string {
+  return rawPath
+    .replace(/^\/home\/[^/]+/, "~")
+    .replace(/^\/Users\/[^/]+/, "~")
+    .replace(/^[A-Za-z]:\\Users\\[^\\]+/, "~");
+}
+
 function saveSshHosts(hosts: string[]): void {
   try {
     localStorage.setItem(SSH_HOSTS_STORAGE_KEY, JSON.stringify(hosts));
@@ -56,13 +75,16 @@ export function OpenWorkspacePopover({
   onSelectProject,
   onOpenExistingFolder,
   onNewFolder,
+  selectedProjectPath,
+  onStartFromScratch,
+  renderTrigger,
 }: OpenWorkspacePopoverProps) {
   const { t } = useTranslation();
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState("");
   const [localQuery, setLocalQuery] = useState("");
   const [sshQuery, setSshQuery] = useState("");
-  const [activeSubmenu, setActiveSubmenu] = useState<"local" | "ssh" | null>(null);
+  const [activeSubmenu, setActiveSubmenu] = useState<"local" | "ssh" | "existing" | null>(null);
   const [sshHosts, setSshHosts] = useState<string[]>(() => loadSavedSshHosts());
   const [addingSsh, setAddingSsh] = useState(false);
   const [newSshTarget, setNewSshTarget] = useState("");
@@ -79,6 +101,10 @@ export function OpenWorkspacePopover({
     offsetPx: 3,
   });
   const sshPlacement = usePopoverPlacement<HTMLDivElement>({
+    placement: "right-start",
+    offsetPx: 3,
+  });
+  const existingPlacement = usePopoverPlacement<HTMLDivElement>({
     placement: "right-start",
     offsetPx: 3,
   });
@@ -199,19 +225,32 @@ export function OpenWorkspacePopover({
     [closeAll, t],
   );
 
+  const showStartFromScratch = Boolean(
+    onStartFromScratch &&
+      (!query.trim() || t("chat.startFromScratch").toLowerCase().includes(query.trim().toLowerCase())),
+  );
+
   return (
     <>
-      <button
-        ref={triggerRef}
-        type="button"
-        className={`sidebar-section-action${open ? " active" : ""}`}
-        onClick={() => setOpen((prev) => !prev)}
-        title={t("sidebar.workspace.title")}
-        aria-label={t("sidebar.workspace.title")}
-        aria-expanded={open}
-      >
-        <FolderPlusIcon size={14} />
-      </button>
+      {renderTrigger ? (
+        renderTrigger({
+          ref: triggerRef,
+          open,
+          toggle: () => setOpen((prev) => !prev),
+        })
+      ) : (
+        <button
+          ref={triggerRef}
+          type="button"
+          className={`sidebar-section-action${open ? " active" : ""}`}
+          onClick={() => setOpen((prev) => !prev)}
+          title={t("sidebar.workspace.title")}
+          aria-label={t("sidebar.workspace.title")}
+          aria-expanded={open}
+        >
+          <FolderPlusIcon size={14} />
+        </button>
+      )}
 
       {open &&
         createPortal(
@@ -240,12 +279,32 @@ export function OpenWorkspacePopover({
               />
             </div>
 
-            {filteredRecents.length > 0 && (
+            {(showStartFromScratch || filteredRecents.length > 0) && (
               <>
                 <div className="sidebar-project-menu-divider" />
                 <span className="sidebar-project-menu-section-title">
                   {t("sidebar.workspace.recents")}
                 </span>
+                {showStartFromScratch && onStartFromScratch && (
+                  <button
+                    type="button"
+                    className="sidebar-project-menu-item"
+                    onClick={() => {
+                      onStartFromScratch();
+                      closeAll();
+                    }}
+                  >
+                    <span className="sidebar-project-menu-item-icon">
+                      <PlusIcon size={14} />
+                    </span>
+                    <span className="sidebar-project-menu-item-label">
+                      {t("chat.startFromScratch")}
+                    </span>
+                    {!selectedProjectPath && (
+                      <CheckIcon size={12} style={{ marginLeft: "auto", flexShrink: 0, opacity: 0.7 }} />
+                    )}
+                  </button>
+                )}
                 {filteredRecents.map((project) => (
                   <button
                     key={project.id}
@@ -260,6 +319,9 @@ export function OpenWorkspacePopover({
                       <FolderIcon size={14} />
                     </span>
                     <span className="sidebar-project-menu-item-label">{project.name}</span>
+                    {selectedProjectPath === project.path && (
+                      <CheckIcon size={12} style={{ marginLeft: "auto", flexShrink: 0, opacity: 0.7 }} />
+                    )}
                   </button>
                 ))}
               </>
@@ -331,6 +393,7 @@ export function OpenWorkspacePopover({
                             key={project.id}
                             type="button"
                             className="sidebar-project-menu-item"
+                            title={project.path}
                             onClick={() => {
                               onSelectProject(project);
                               closeAll();
@@ -339,7 +402,12 @@ export function OpenWorkspacePopover({
                             <span className="sidebar-project-menu-item-icon">
                               <FolderIcon size={14} />
                             </span>
-                            <span className="sidebar-project-menu-item-label">{project.name}</span>
+                            <span className="sidebar-project-menu-item-label">
+                              {formatShortPath(project.path)}
+                            </span>
+                            {selectedProjectPath === project.path && (
+                              <CheckIcon size={12} style={{ marginLeft: "auto", flexShrink: 0, opacity: 0.7 }} />
+                            )}
                           </button>
                         ))
                       )}
@@ -483,12 +551,17 @@ export function OpenWorkspacePopover({
 
             <div className="sidebar-project-menu-divider" />
 
-            <button
-              type="button"
-              className="sidebar-project-menu-item"
+            <div
+              ref={existingPlacement.ref}
+              className={`sidebar-project-menu-item has-submenu${activeSubmenu === "existing" ? " is-open" : ""}`}
+              onMouseEnter={() => {
+                cancelSubmenuClose();
+                setActiveSubmenu("existing");
+              }}
+              onMouseLeave={scheduleSubmenuClose}
               onClick={() => {
-                closeAll();
-                onOpenExistingFolder();
+                cancelSubmenuClose();
+                setActiveSubmenu((prev) => (prev === "existing" ? null : "existing"));
               }}
             >
               <span className="sidebar-project-menu-item-icon">
@@ -499,21 +572,84 @@ export function OpenWorkspacePopover({
                 size={12}
                 style={{ marginLeft: "auto", flexShrink: 0, opacity: 0.65 }}
               />
-            </button>
+              {activeSubmenu === "existing" &&
+                createPortal(
+                  <div
+                    ref={(el) => {
+                      existingPlacement.popoverRef(el);
+                      submenuElRef.current = el;
+                    }}
+                    className="sidebar-project-submenu workspace-popover-submenu"
+                    style={{
+                      ...existingPlacement.style,
+                      marginTop: -6,
+                      width: 220,
+                    }}
+                    onMouseEnter={cancelSubmenuClose}
+                    onMouseLeave={scheduleSubmenuClose}
+                    role="menu"
+                    aria-label={t("sidebar.workspace.useExisting")}
+                  >
+                    <button
+                      type="button"
+                      className="sidebar-project-menu-item"
+                      onClick={() => {
+                        closeAll();
+                        onOpenExistingFolder();
+                      }}
+                    >
+                      <span className="sidebar-project-menu-item-icon">
+                        <FolderIcon size={14} />
+                      </span>
+                      <span>{t("sidebar.workspace.openFolder")}</span>
+                    </button>
+                    <button
+                      type="button"
+                      className="sidebar-project-menu-item"
+                      onClick={() => {
+                        closeAll();
+                        onNewFolder();
+                      }}
+                    >
+                      <span className="sidebar-project-menu-item-icon">
+                        <FolderPlusIcon size={14} />
+                      </span>
+                      <span>{t("sidebar.workspace.newFolder")}</span>
+                    </button>
+                    <button
+                      type="button"
+                      className="sidebar-project-menu-item"
+                      onClick={() => {
+                        cancelSubmenuClose();
+                        setActiveSubmenu("ssh");
+                        setAddingSsh(true);
+                      }}
+                    >
+                      <span className="sidebar-project-menu-item-icon">
+                        <TerminalIcon size={14} />
+                      </span>
+                      <span>{t("sidebar.workspace.connectViaSsh")}</span>
+                    </button>
+                  </div>,
+                  document.body,
+                )}
+            </div>
 
-            <button
-              type="button"
-              className="sidebar-project-menu-item"
-              onClick={() => {
-                closeAll();
-                onNewFolder();
-              }}
-            >
-              <span className="sidebar-project-menu-item-icon">
-                <FolderPlusIcon size={14} />
-              </span>
-              <span>{t("sidebar.workspace.newFolder")}</span>
-            </button>
+            {!renderTrigger && (
+              <button
+                type="button"
+                className="sidebar-project-menu-item"
+                onClick={() => {
+                  closeAll();
+                  onNewFolder();
+                }}
+              >
+                <span className="sidebar-project-menu-item-icon">
+                  <FolderPlusIcon size={14} />
+                </span>
+                <span>{t("sidebar.workspace.newFolder")}</span>
+              </button>
+            )}
           </div>,
           document.body,
         )}

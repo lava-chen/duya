@@ -1,14 +1,12 @@
 // @vitest-environment jsdom
 /**
- * New-chat page layout (Claude parity, 2026-10-27).
+ * Unified new-chat stage layout tests.
  *
- * The page became a three-band column — greeting title, environment card in
- * the middle, composer pinned to the bottom — and the recent-threads list that
- * used to sit under the composer was removed outright.
- *
- * These tests pin the structure that the layout change introduced: the three
- * bands exist in the right order, the card shows the working directory and the
- * owning project, and the recent list is really gone.
+ * Verifies that NewChatView renders the unified NewChatStage layout:
+ *   - inline context bar above the composer: Project -> Git branch -> Workspace
+ *   - unchanged MessageInput composer in the center
+ *   - dismissible starter prompt rows and subtle footer tip below
+ *   - no standalone plan-mode pill, legacy greeting header, or recent-threads list
  */
 import React from 'react';
 import { describe, it, expect, vi, beforeEach } from 'vitest';
@@ -20,8 +18,6 @@ const storeMocks = vi.hoisted(() => ({
   addProjectFolder: vi.fn(),
   updateNewChatDraft: vi.fn(),
   clearNewChatDraft: vi.fn(),
-  // Mirrors the real store: the preset is consumed, so it must not re-assert
-  // itself over a later manual selection.
   clearNewChatPresetProject: vi.fn(() => {
     storeMocks.newChatPresetProject = null;
   }),
@@ -29,6 +25,11 @@ const storeMocks = vi.hoisted(() => ({
   isHydrated: true,
   newChatDraft: { text: '', attachments: [], hasContent: false },
   newChatPresetProject: null as { workingDirectory: string; projectName: string } | null,
+}));
+
+const gitMocks = vi.hoisted(() => ({
+  getGitRepoState: vi.fn(async () => ({ isGitRepo: false as boolean, branch: undefined as string | undefined })),
+  getGitBranches: vi.fn(async () => ({ isGitRepo: false as boolean, locals: [], remotes: [] })),
 }));
 
 vi.mock('@/stores/conversation-store', () => ({
@@ -57,135 +58,104 @@ vi.mock('@/lib/ipc-client', () => ({
   updateThreadIPC: vi.fn(async () => undefined),
 }));
 
+vi.mock('@/lib/git-ipc', () => ({
+  EMPTY_REPO_STATE: { isGitRepo: false },
+  getGitRepoState: gitMocks.getGitRepoState,
+  getGitBranches: gitMocks.getGitBranches,
+}));
+
 vi.mock('@/components/ui/InputDialog', () => ({ InputDialog: () => null }));
 
-// The composer is heavy and unrelated to this layout; stub it out.
+// The composer is heavy and unchanged; stub it out.
 vi.mock('../MessageInput', () => ({
   MessageInput: () => <div data-testid="message-input" />,
 }));
 
 import { NewChatView } from '../NewChatView';
 
-describe('NewChatView Claude parity layout', () => {
+describe('NewChatView unified stage layout', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    window.localStorage.removeItem('duya:new-chat-dismissed-starters');
+    window.localStorage.removeItem('duya:new-chat-tip-dismissed');
     storeMocks.projects = [];
     storeMocks.newChatPresetProject = null;
+    storeMocks.newChatDraft = { text: '', attachments: [], hasContent: false };
+    gitMocks.getGitRepoState.mockResolvedValue({ isGitRepo: false, branch: undefined });
+    gitMocks.getGitBranches.mockResolvedValue({ isGitRepo: false, locals: [], remotes: [] });
   });
 
-  it('lays out the title, the environment card and the composer in that order', async () => {
+  it('renders the inline context bar, composer, dismissible starters, and footer tip in order', () => {
     const { container } = render(<NewChatView onSendMessage={vi.fn()} />);
 
-    const layout = container.querySelector('.new-chat-layout');
-    expect(layout).toBeTruthy();
+    const inner = container.querySelector('.new-chat-stage-inner');
+    expect(inner).toBeTruthy();
 
-    const bands = Array.from(layout!.children).map((el) => el.className);
-    expect(bands[0]).toContain('new-chat-title');
-    expect(bands[1]).toContain('new-chat-environment');
-    expect(bands[2]).toContain('new-chat-composer');
+    const sections = Array.from(inner!.children).map((el) => el.className);
+    expect(sections[0]).toContain('new-chat-context-bar');
+    expect(sections[1]).toContain('new-chat-stage-composer');
+    expect(sections[2]).toContain('new-chat-starters-wrap');
+    expect(sections[3]).toContain('new-chat-stage-tip');
   });
 
-  it('keeps the greeting as the page title', async () => {
+  it('shows "start from scratch" when no project is selected and displays workspace trigger', () => {
     render(<NewChatView onSendMessage={vi.fn()} />);
-    // The greeting is time-of-day based; assert the title band carries one.
-    const title = document.querySelector('.new-chat-title-label');
-    expect(title).toBeTruthy();
-    expect(title!.textContent?.length).toBeGreaterThan(0);
+    expect(screen.getByTestId('new-chat-project-trigger').textContent).toContain('chat.startFromScratch');
+    expect(screen.getByTestId('new-chat-env-indicator').textContent).toContain('chat.envLocal');
   });
 
-  it('renders the environment card in the middle band', async () => {
-    render(<NewChatView onSendMessage={vi.fn()} />);
-    const card = screen.getByTestId('environment-card');
-    expect(card).toBeTruthy();
-    const environmentBand = document.querySelector('.new-chat-environment');
-    expect(environmentBand?.contains(card)).toBe(true);
-  });
-
-  it('shows the working directory and the project that owns it', async () => {
-    storeMocks.projects = [
-      { workingDirectory: 'E:/Projects/duya', projectName: 'duya' },
-    ];
-    storeMocks.newChatPresetProject = {
-      workingDirectory: 'E:/Projects/duya',
-      projectName: 'duya',
-    };
+  it('shows project, git branch, and workspace selectors in order when in a git repo', async () => {
+    storeMocks.projects = [{ workingDirectory: '/home/dev/duya', projectName: 'duya' }];
+    storeMocks.newChatPresetProject = { workingDirectory: '/home/dev/duya', projectName: 'duya' };
+    gitMocks.getGitRepoState.mockResolvedValueOnce({ isGitRepo: true, branch: 'master' });
 
     render(<NewChatView onSendMessage={vi.fn()} />);
 
     await waitFor(() => {
-      const input = document.querySelector('.environment-card-path-input') as HTMLInputElement | null;
-      expect(input?.value).toBe('E:/Projects/duya');
+      expect(screen.getByTestId('new-chat-project-trigger').textContent).toContain('duya');
+      expect(screen.getByTestId('new-chat-branch-indicator').textContent).toContain('master');
+      expect(screen.getByTestId('new-chat-env-indicator').textContent).toContain('chat.envLocal');
     });
-    expect(document.querySelector('.environment-card-project-name')?.textContent).toBe('duya');
   });
 
-  it('offers a "choose environment" disclosure that opens the project list', async () => {
-    render(<NewChatView onSendMessage={vi.fn()} />);
-    const choose = document.querySelector('.environment-card-choose');
-    expect(choose).toBeTruthy();
-    expect(choose!.textContent).toContain('chat.chooseEnvironment');
-  });
-
-  it('no longer renders the recent-threads list', async () => {
+  it('does not render standalone plan-mode pills, legacy greeting, or recent-threads list', () => {
     const { container } = render(<NewChatView onSendMessage={vi.fn()} />);
+    expect(container.querySelector('.new-chat-quick-pills')).toBeNull();
+    expect(container.querySelector('.new-chat-title')).toBeNull();
     expect(container.querySelector('.welcome-recent')).toBeNull();
     expect(container.querySelector('.recent-list')).toBeNull();
-    expect(container.querySelector('.recent-item')).toBeNull();
-    expect(screen.queryByText('chat.recentThreads')).toBeNull();
   });
 
-  it('switches to a known project when its path is committed with Enter', async () => {
-    storeMocks.projects = [
-      { workingDirectory: 'E:/Projects/duya', projectName: 'duya' },
-      { workingDirectory: 'E:/Projects/other', projectName: 'other' },
-    ];
-    storeMocks.newChatPresetProject = {
-      workingDirectory: 'E:/Projects/duya',
-      projectName: 'duya',
-    };
-
+  it('dismisses starter rows one by one and persists dismissed ids', () => {
     render(<NewChatView onSendMessage={vi.fn()} />);
+    expect(screen.getAllByRole('listitem')).toHaveLength(4);
 
-    const input = (await waitFor(() =>
-      document.querySelector('.environment-card-path-input'),
-    )) as HTMLInputElement;
-    await waitFor(() => expect(input.value).toBe('E:/Projects/duya'));
-
-    fireEvent.change(input, { target: { value: 'E:/Projects/other' } });
-    fireEvent.keyDown(input, { key: 'Enter' });
-
-    await waitFor(() => {
-      expect(document.querySelector('.environment-card-project-name')?.textContent).toBe('other');
-    });
-    // A path duya already knows must not be registered again.
-    expect(storeMocks.addProjectFolder).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByTestId('new-chat-starter-dismiss-plan'));
+    expect(screen.getAllByRole('listitem')).toHaveLength(3);
+    expect(JSON.parse(window.localStorage.getItem('duya:new-chat-dismissed-starters') || '[]')).toEqual(['plan']);
+    expect(storeMocks.updateNewChatDraft).not.toHaveBeenCalled();
   });
 
-  it('registers an unknown path as a new project when it is committed', async () => {
-    storeMocks.projects = [{ workingDirectory: 'E:/Projects/duya', projectName: 'duya' }];
-    storeMocks.newChatPresetProject = {
-      workingDirectory: 'E:/Projects/duya',
-      projectName: 'duya',
-    };
-    storeMocks.addProjectFolder.mockResolvedValueOnce({
-      workingDirectory: 'E:/Projects/fresh',
-      projectName: 'fresh',
-    });
-
+  it('dismisses the rotating bottom tip when its close button is clicked', () => {
     render(<NewChatView onSendMessage={vi.fn()} />);
+    expect(screen.getByTestId('new-chat-stage-tip')).toBeTruthy();
 
-    const input = (await waitFor(() =>
-      document.querySelector('.environment-card-path-input'),
-    )) as HTMLInputElement;
+    fireEvent.click(screen.getByTestId('new-chat-tip-dismiss'));
+    expect(screen.queryByTestId('new-chat-stage-tip')).toBeNull();
+    expect(window.localStorage.getItem('duya:new-chat-tip-dismissed')).toBe('1');
+  });
 
-    fireEvent.change(input, { target: { value: 'E:/Projects/fresh' } });
-    fireEvent.keyDown(input, { key: 'Enter' });
-
-    await waitFor(() => {
-      expect(storeMocks.addProjectFolder).toHaveBeenCalledWith('E:/Projects/fresh');
-    });
-    await waitFor(() => {
-      expect(document.querySelector('.environment-card-project-name')?.textContent).toBe('fresh');
-    });
+  it('populates the draft when a starter prompt row is clicked', () => {
+    render(<NewChatView onSendMessage={vi.fn()} />);
+    const starters = screen.getAllByRole('listitem');
+    expect(starters.length).toBeGreaterThanOrEqual(4);
+    const firstRowButton = starters[0]!.querySelector('.new-chat-starter-row')!;
+    fireEvent.click(firstRowButton);
+    expect(storeMocks.updateNewChatDraft).toHaveBeenCalledWith(
+      expect.objectContaining({
+        text: 'chat.starter.plan.prompt',
+        hasContent: true,
+      }),
+    );
   });
 });

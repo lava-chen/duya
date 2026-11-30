@@ -44,8 +44,15 @@ import type { HostLocalTurnReviewRecord } from '@duya/agent-protocol';
 
 function isGitRepoDir(cwd: string): boolean {
   try {
-    // `.git` can be a directory or a worktree/submodule pointer file.
-    return fs.existsSync(path.join(cwd, '.git'));
+    let dir = path.resolve(cwd);
+    for (let depth = 0; depth < 64; depth++) {
+      // `.git` can be a directory or a worktree/submodule pointer file.
+      if (fs.existsSync(path.join(dir, '.git'))) return true;
+      const parent = path.dirname(dir);
+      if (parent === dir) return false;
+      dir = parent;
+    }
+    return false;
   } catch {
     return false;
   }
