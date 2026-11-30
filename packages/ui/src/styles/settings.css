@@ -7,27 +7,27 @@
 .settings-page-content {
   overflow-y: auto !important;
   width: 100%;
-  padding: 2rem !important;
+  padding: 2rem 1.75rem !important;
   flex: 1;
   min-height: 0;
 }
 
 .settings-content {
   width: 100%;
-  max-width: 800px;
+  max-width: 680px;
   margin: 0 auto;
   display: flex;
   flex-direction: column;
 }
 
-/* Extensions page: full-bleed grid (no 800px reading-width constraint). */
+/* Extensions page: full-bleed grid (no reading-width constraint). */
 .settings-content.settings-content-full {
   max-width: none;
   margin: 0;
 }
 
 .settings-section {
-  padding: 1.5rem 2rem;
+  padding: 0;
   width: 100%;
 }
 
@@ -539,13 +539,13 @@
 
 /* antd v6: the root element is the visual trigger. */
 .settings-select-antd.ant-select {
-  background: var(--surface) !important;
-  background-color: var(--surface) !important;
+  background: transparent !important;
+  background-color: transparent !important;
   border: 1px solid var(--border) !important;
   border-color: var(--border) !important;
-  border-radius: 0.5rem !important;
-  height: 36px !important;
-  transition: border-color 0.2s ease, box-shadow 0.2s ease, background-color 0.2s ease;
+  border-radius: 0.45rem !important;
+  height: 30px !important;
+  transition: border-color 0.15s ease, box-shadow 0.15s ease, background-color 0.15s ease;
 }
 
 /* antd v5 fallback: keep the old `.ant-select-selector` rules in case
@@ -554,14 +554,16 @@
   background: transparent !important;
   background-color: transparent !important;
   border: 0 !important;
-  border-radius: 0.5rem !important;
+  border-radius: 0.45rem !important;
   box-shadow: none !important;
-  padding: 0 2.5rem 0 0.875rem !important;
-  height: 36px !important;
+  padding: 0 2rem 0 0.65rem !important;
+  height: 30px !important;
 }
 
 .settings-select-row.ant-select {
-  width: min(100%, 21rem);
+  width: auto;
+  min-width: 132px;
+  max-width: 220px;
   flex-shrink: 0;
 }
 
@@ -598,7 +600,7 @@
 .settings-select-antd .ant-select-content .ant-select-selection-item,
 .settings-select-antd .ant-select-selection-placeholder {
   color: var(--text) !important;
-  font-size: 0.875rem !important;
+  font-size: 0.8rem !important;
   line-height: 1.25 !important;
   display: block !important;
   overflow: hidden !important;
@@ -608,7 +610,7 @@
 
 .settings-select-antd .ant-select-arrow {
   color: var(--muted) !important;
-  inset-inline-end: 0.875rem !important;
+  inset-inline-end: 0.6rem !important;
   width: auto !important;
   height: auto !important;
   margin-top: 0 !important;
@@ -616,7 +618,9 @@
 }
 
 .settings-select-antd.ant-select:hover {
-  border-color: var(--accent) !important;
+  background: var(--surface-hover) !important;
+  background-color: var(--surface-hover) !important;
+  border-color: var(--border) !important;
 }
 
 .settings-select-antd.ant-select.ant-select-focused {

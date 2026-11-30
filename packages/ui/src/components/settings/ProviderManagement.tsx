@@ -208,10 +208,7 @@ export function ProviderManagement({ appId = 'duya' }: ProviderManagementProps) 
         </div>
       )}
 
-      <div className="flex items-center justify-between gap-3">
-        <h2 className="text-sm font-semibold text-foreground">
-          {t('settings.providers.connectedProviders')}
-        </h2>
+      <div className="flex items-center justify-end">
         <ProviderAddButton />
       </div>
 

@@ -31,7 +31,7 @@ export function ProviderAddButton({ onAdd }: ProviderAddButtonProps) {
 
   return (
     <Button
-      variant="primary"
+      variant="secondary"
       size="sm"
       onClick={handleClick}
       data-testid="provider-add-button"

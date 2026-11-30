@@ -267,7 +267,7 @@ export const ModelProviderSelector = React.forwardRef<ModelProviderSelectorHandl
     const panel = rootPanelRef.current;
     if (!panel) return;
     const panelRect = panel.getBoundingClientRect();
-    const top = anchor ? anchor.getBoundingClientRect().top - panelRect.top : 0;
+    const rawTop = anchor ? anchor.getBoundingClientRect().top - panelRect.top : 0;
 
     // Overlap the root panel edge so the two panels look connected (no gap).
     // Open to the right by default; flip to the left when it would overflow
@@ -276,13 +276,25 @@ export const ModelProviderSelector = React.forwardRef<ModelProviderSelectorHandl
     const openRight = panelRect.right + FLYOUT_WIDTH - overlap <= window.innerWidth - 8;
     const left = openRight ? panelRect.width - overlap : -(FLYOUT_WIDTH - overlap);
 
-    // Never extend past the viewport bottom: shrink the flyout height to the
-    // remaining space (it scrolls internally when there are many items).
+    // Estimate the flyout height from its items and shift upward when it would
+    // overflow the viewport bottom (e.g. composer anchored at bottom of screen).
+    const itemCount =
+      view === 'effort'
+        ? effortOptions.length
+        : (providerGroups.find((g) => g.id === providerId)?.models.length ?? 6);
+    const maxHeight = Math.min(320, Math.max(160, window.innerHeight - 16));
+    const estimatedHeight = Math.min(maxHeight, Math.max(44, itemCount * 34 + 10));
+
+    const viewportTop = 8;
     const viewportBottom = window.innerHeight - 8;
-    const maxHeight = Math.max(160, Math.min(320, viewportBottom - (panelRect.top + top)));
+    let absTop = panelRect.top + rawTop;
+    if (absTop + estimatedHeight > viewportBottom) {
+      absTop = Math.max(viewportTop, viewportBottom - estimatedHeight);
+    }
+    const top = absTop - panelRect.top;
 
     setFlyout({ view, providerId, top, left, maxHeight });
-  }, []);
+  }, [effortOptions.length, providerGroups]);
 
   const handleSelectModel = useCallback(
     (modelId: string) => {

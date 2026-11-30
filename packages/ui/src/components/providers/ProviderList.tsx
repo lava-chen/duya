@@ -52,7 +52,6 @@ import { findPresetByBaseUrl } from '@/lib/provider-presets';
 import type { AppId } from '@/lib/providers/hooks/queryKeys';
 import type { RendererLlmProviderDTO } from '@/lib/providers/ipc-types';
 import { SpinnerGapIcon } from '@/components/icons';
-import { Button } from '@/components/ui/Button';
 import { PresetIcon } from '@/components/settings/PresetIcon';
 import { useTranslation } from '@/hooks/useTranslation';
 
@@ -187,45 +186,35 @@ function ProviderRow(props: {
     <div
       data-testid={`provider-card-${p.id}`}
       className={
-        // Plan 205 Phase L4: the card now has a clearly tinted
-        // background (`bg-surface/50` matches the duya
-        // settings card), `rounded-2xl` for a softer feel, and
-        // `p-5` for breathing room. The current provider gets a
-        // stronger visual signal: a tinted background tint
-        // (`bg-accent/[0.04]`) AND a `ring` border.
-        'group relative overflow-hidden rounded-2xl border p-5 transition-all duration-200 ' +
+        'group relative px-4 py-3 transition-colors duration-150 ' +
         (card.isCurrent
-          ? 'bg-accent/[0.04] border-accent/40 ring-1 ring-accent/20 shadow-sm'
-          : 'bg-surface/40 border-border/50 hover:border-border-active hover:bg-surface/60 hover:shadow-sm')
+          ? 'bg-accent/[0.04]'
+          : 'hover:bg-[var(--surface-hover)]/40')
       }
     >
-      <div className="flex items-center gap-4">
-        <div className="h-11 w-11 shrink-0 rounded-xl bg-muted flex items-center justify-center border border-border/50 group-hover:scale-105 transition-transform duration-200">
-          <PresetIcon iconKey={iconKey} size={22} />
+      <div className="flex items-center gap-3">
+        <div className="h-8 w-8 shrink-0 rounded-lg bg-muted/70 flex items-center justify-center border border-border/40">
+          <PresetIcon iconKey={iconKey} size={17} />
         </div>
-        <div className="flex-1 min-w-0 space-y-1.5">
-          <div className="flex flex-wrap items-center gap-2 min-h-5">
-            <h3 className="text-[15px] font-semibold leading-none truncate text-foreground">
+        <div className="flex-1 min-w-0">
+          <div className="flex flex-wrap items-center gap-1.5">
+            <h3 className="text-[13px] font-medium leading-snug truncate text-foreground">
               {p.name}
             </h3>
             <span
               className={
-                'text-[10px] px-1.5 py-0.5 rounded-md font-semibold ' +
+                'text-[10.5px] px-1.5 py-0.5 rounded font-medium leading-none ' +
                 (p.hasApiKey
-                  ? 'bg-green-500/15 text-green-700 dark:text-green-300'
-                  : 'bg-yellow-500/15 text-yellow-700 dark:text-yellow-300')
+                  ? 'bg-green-500/12 text-green-700 dark:text-green-300'
+                  : 'bg-yellow-500/12 text-yellow-700 dark:text-yellow-300')
               }
             >
               {p.hasApiKey ? t('provider.configured') : t('provider.noKey')}
             </span>
-            {/* The "In use" state is communicated via the
-                main button (disabled, check icon) and the
-                card's tinted background / ring border. A
-                separate badge would be redundant. */}
           </div>
           {p.notes && (
             <p
-              className="text-xs text-muted-foreground/80 max-w-[280px] truncate"
+              className="text-[12px] text-muted-foreground/80 max-w-[300px] truncate mt-0.5"
               title={p.notes}
               data-testid={`provider-card-notes-${p.id}`}
             >
@@ -233,15 +222,14 @@ function ProviderRow(props: {
             </p>
           )}
           {website && (
-            <Button
-              variant="ghost"
-              size="sm"
+            <button
+              type="button"
               onClick={handleOpenWebsite}
-              className="max-w-[280px] hover:underline"
+              className="text-[12px] text-muted-foreground hover:text-foreground hover:underline max-w-[300px] truncate block mt-0.5 text-left"
               title={website}
             >
-              <span className="truncate">{website}</span>
-            </Button>
+              {website}
+            </button>
           )}
         </div>
         <ProviderActions
@@ -348,7 +336,10 @@ export function ProviderList({
   }
 
   return (
-    <div className="space-y-3" data-testid="provider-list">
+    <div
+      className="rounded-xl border border-border/60 bg-[var(--surface)] divide-y divide-border/40 overflow-hidden"
+      data-testid="provider-list"
+    >
       {sorted.map((p) => (
         <ProviderRow
           key={p.id}
