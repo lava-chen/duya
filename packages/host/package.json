@@ -693,7 +693,7 @@
     "jimp": "^1.6.0",
     "picomatch": "^4.0.4",
     "yaml": "^2.9.0",
-    "esbuild": "^0.27.7",
+    "esbuild": "^0.28.2",
     "playwright": "^1.59.1",
     "@duya/connectors": "0.1.0"
   },

@@ -166,7 +166,7 @@
     "cross-env": "^10.1.0",
     "electron": "^44.9.1",
     "electron-builder": "^26.0.12",
-    "esbuild": "^0.27.7",
+    "esbuild": "^0.28.2",
     "gifenc": "^1.0.3",
     "jsdom": "^26.1.0",
     "postcss": "^8.5.9",
@@ -174,7 +174,7 @@
     "tailwindcss": "^4.2.2",
     "terser": "^5.46.2",
     "typescript": "^5.3.3",
-    "vite": "^6.4.5",
+    "vite": "^8.4.0",
     "vitest": "^5.0.5",
     "wait-on": "^9.0.4"
   },
