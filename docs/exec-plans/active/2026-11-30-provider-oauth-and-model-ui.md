@@ -69,6 +69,7 @@
 | `005d19803` + 本次改动 | Linux / Node v26.13.0 | `npm run typecheck:all`（含全部 22 包构建 + electron/cli/web/voice/evals 门禁） | 0 | 0 新增类型错误 |
 | `005d19803` + 本次改动 | Linux / Node v26.13.0 | `npm run architecture:check` | 0 | 0 新增架构违规 |
 | `005d19803` + 本次改动 | Linux / Node v26.13.0 | `npm run build:cli-dev && npm run build:electron` | 0 | worker-entry.js / cli.cjs / dist-electron 构建成功 |
+| `3a440c471` + UI 统一打磨 | Linux / Node v26.13.0 | `npx vitest run ModelProviderSelector / ProviderList / ProviderAddButton / ProviderQuickConnect / ProviderManagement` + `@duya/ui build` + `architecture:check` | 0 (32/32 passed) | 聊天模型浮层防遮挡 + 全部设置页 P3–P5 统一布局 + 模型开关卡片全绿 |
 
 ## 接续 / 结果
 

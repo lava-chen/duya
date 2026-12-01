@@ -38,14 +38,14 @@ export function SettingsInput({
   const inputType = isPassword && showPassword ? "text" : type;
 
   return (
-    <div className={cn("py-3.5 space-y-2", className)}>
+    <div className={cn("py-3 space-y-1.5", className)}>
       {label && (
         <div>
-          <label htmlFor={id} className="text-sm font-medium text-foreground block">
+          <label htmlFor={id} className="text-[13px] font-medium text-foreground block leading-snug">
             {label}
           </label>
           {description && (
-            <span className="text-sm text-muted-foreground">{description}</span>
+            <span className="text-[12px] text-muted-foreground leading-snug">{description}</span>
           )}
         </div>
       )}
@@ -61,12 +61,12 @@ export function SettingsInput({
             onBlur={onBlur}
             onKeyDown={onKeyDown}
             className={cn(
-              "w-full px-3 py-1.5 rounded-md border text-sm bg-black/30 text-foreground",
-              "focus:outline-none focus:ring-1 focus:ring-accent/50 focus:border-accent/60",
+              "w-full h-8 px-2.5 rounded-md border text-[13px] bg-[var(--background)]/50 text-foreground",
+              "focus:outline-none focus:ring-1 focus:ring-accent/40 focus:border-accent/60",
               "placeholder:text-muted-foreground/60",
               "disabled:opacity-50 disabled:cursor-not-allowed",
-              "border-border/30",
-              isPassword && "pr-10"
+              "border-border/60",
+              isPassword && "pr-9"
             )}
           />
           {isPassword && (
@@ -75,16 +75,16 @@ export function SettingsInput({
               size="sm"
               aria-label={showPassword ? "Hide password" : "Show password"}
               onClick={() => setShowPassword(!showPassword)}
-              className="absolute right-3 top-1/2 -translate-y-1/2"
+              className="absolute right-1.5 top-1/2 -translate-y-1/2"
               tabIndex={-1}
             >
-              {showPassword ? <EyeSlashIcon size={16} /> : <EyeIcon size={16} />}
+              {showPassword ? <EyeSlashIcon size={15} /> : <EyeIcon size={15} />}
             </IconButton>
           )}
         </div>
         {action}
       </div>
-      {error && <p className="text-sm text-destructive">{error}</p>}
+      {error && <p className="text-[12px] text-destructive">{error}</p>}
     </div>
   );
 }
@@ -106,19 +106,19 @@ export function SettingsInputRow({
   return (
     <div
       className={cn(
-        "flex items-center justify-between py-3.5",
+        "flex items-center justify-between py-3",
         disabled && "opacity-50",
         className
       )}
     >
       <div className="flex-1 min-w-0 pr-4">
-        <label htmlFor={id} className="text-sm font-medium text-foreground block">
+        <label htmlFor={id} className="text-[13px] font-medium text-foreground block leading-snug">
           {label}
         </label>
         {description && (
-          <p className="text-sm text-muted-foreground">{description}</p>
+          <p className="text-[12px] text-muted-foreground leading-snug mt-0.5">{description}</p>
         )}
-        {error && <p className="text-sm text-destructive mt-1">{error}</p>}
+        {error && <p className="text-[12px] text-destructive mt-1">{error}</p>}
       </div>
       <div className={cn("shrink-0", error && "ring-1 ring-destructive rounded-lg")}>
         <input
@@ -130,11 +130,11 @@ export function SettingsInputRow({
           disabled={disabled}
           onBlur={onBlur}
           className={cn(
-            "w-[220px] px-3 py-1.5 rounded-md border text-sm bg-black/30 text-foreground",
-            "focus:outline-none focus:ring-1 focus:ring-accent/50 focus:border-accent/60",
+            "w-[200px] h-8 px-2.5 rounded-md border text-[13px] bg-[var(--background)]/50 text-foreground",
+            "focus:outline-none focus:ring-1 focus:ring-accent/40 focus:border-accent/60",
             "placeholder:text-muted-foreground/60",
             "disabled:opacity-50 disabled:cursor-not-allowed",
-            "border-border/30"
+            "border-border/60"
           )}
         />
       </div>
