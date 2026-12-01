@@ -113,7 +113,7 @@ export type ProjectGroupBy = 'byProject' | 'byDate';
 // conversation in the middle, with the project's tasks and working sessions
 // beside it. It is a view of its own and not a chat mode, because a project
 // is not a session — the coordinator is one session inside it.
-export type ViewType = 'home' | 'chat' | 'settings' | 'skills' | 'automation' | 'agents' | 'apps' | 'extensions' | 'projects' | 'project' | 'workflow';
+export type ViewType = 'home' | 'chat' | 'settings' | 'skills' | 'automation' | 'agents' | 'apps' | 'extensions' | 'project' | 'workflow';
 // Plan 205: sub-views inside the `providers` settings tab.
 // `provider-picker` lists the preset cards; `provider-edit` shows
 // the inline edit form for the chosen preset (create) or existing
@@ -475,6 +475,8 @@ export function normalizeHydratedConversationState(
 ): ConversationState {
   const next = { ...state } as unknown as ConversationState;
   next.isHydrated = true;
+  // Older snapshots may point at the removed project list page.
+  if ((state.currentView as unknown) === 'projects') next.currentView = 'home';
   next.collapsedProjects = toStringSet(next.collapsedProjects);
   next.expandedThreads = toStringSet(next.expandedThreads);
   next.lastSyncAt = typeof next.lastSyncAt === 'number' ? next.lastSyncAt : 0;

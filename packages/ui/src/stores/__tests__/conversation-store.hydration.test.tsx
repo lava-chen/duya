@@ -174,6 +174,11 @@ describe('normalizeHydratedConversationState', () => {
     expect(next.isHydrated).toBe(true);
   });
 
+  it('returns removed project-list snapshots to home', () => {
+    const next = normalizeHydratedConversationState({ ...base, currentView: 'projects' } as never);
+    expect(next.currentView).toBe('home');
+  });
+
   it('turns the persisted arrays back into Sets', () => {
     const next = normalizeHydratedConversationState({
       ...base,
