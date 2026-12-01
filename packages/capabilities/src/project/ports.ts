@@ -12,7 +12,8 @@ export type ProjectToolAction =
   | 'context'
   | 'update_state'
   | 'record_decision'
-  | 'record_memory';
+  | 'record_memory'
+  | 'update_task_status';
 
 export interface ProjectToolSource {
   readonly type: string;
@@ -94,6 +95,7 @@ export interface ProjectToolPayload {
   readonly state?: ProjectToolState;
   readonly decision?: ProjectToolDecision;
   readonly memory?: ProjectToolMemory;
+  readonly task?: ProjectToolTask;
 }
 
 export type ProjectToolOperation<T> =

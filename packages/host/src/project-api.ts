@@ -269,6 +269,7 @@ export function createHostProjectApi(
           subject: task?.subject ?? '',
           description: task?.description ?? '',
           status: task?.status ?? 'unknown',
+          acceptanceStatus: link.acceptance_status,
           activeForm: task?.activeForm ?? null,
           owner: task?.owner ?? null,
           blocks: task?.blocks ?? [],

@@ -136,7 +136,7 @@ export class InMemoryAgentProfileService implements AgentProfileService {
   }
 
   listUserVisible(): AgentProfile[] {
-    return this.listEnabled().filter(p => (p.kind ?? 'main') === 'main');
+    return this.listEnabled().filter(p => (p.kind ?? 'main') === 'main' && p.userVisible !== false);
   }
 
   update(id: string, patch: Partial<AgentProfile>): AgentProfile | undefined {

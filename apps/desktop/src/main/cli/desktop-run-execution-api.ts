@@ -71,6 +71,7 @@ export function buildAgentServerChatBody(input: StartAgentRunInput): Record<stri
   const options: Record<string, unknown> = { ...(input.options ?? {}) };
   if (input.effort !== undefined) options.effort = input.effort;
   if (input.agentProfileId !== undefined) options.agentProfileId = input.agentProfileId;
+  if (input.origin !== undefined && options.runOrigin === undefined) options.runOrigin = input.origin;
   if (input.attachments !== undefined) options.files = input.attachments;
 
   const body: Record<string, unknown> = { prompt: input.prompt, options };
@@ -198,13 +199,13 @@ export function createDesktopRunExecutionApi(
       if (sessionId === null) return false;
       const origin = await resolveOrigin();
       if (origin === null) return false;
-      return await readActiveRun(origin, sessionId) === runId;
+      return await probeActiveRun(origin, sessionId) === runId;
     },
 
     async isSessionBusy(sessionId) {
       const origin = await resolveOrigin();
       if (origin === null) return false;
-      return await readActiveRun(origin, sessionId) !== null;
+      return await probeActiveRun(origin, sessionId) !== null;
     },
 
     async cancelBotRun(runId) {
@@ -263,6 +264,18 @@ export function createDesktopRunExecutionApi(
   };
 }
 
+/** Single-shot active-run probe used by idle/liveness checks without retry penalty. */
+async function probeActiveRun(origin: string, sessionId: string): Promise<RunId | null> {
+  try {
+    const response = await fetch(`${origin}/sessions/${encodeURIComponent(sessionId)}/active-run`);
+    if (!response.ok) return null;
+    const payload = await response.json() as { runId?: unknown };
+    return typeof payload.runId === 'string' && payload.runId !== '' ? payload.runId : null;
+  } catch {
+    return null;
+  }
+}
+
 /**
  * The run the session is executing right now.
  *
@@ -272,15 +285,8 @@ export function createDesktopRunExecutionApi(
  */
 async function readActiveRun(origin: string, sessionId: string): Promise<RunId | null> {
   for (let attempt = 0; attempt < ACTIVE_RUN_ATTEMPTS; attempt += 1) {
-    try {
-      const response = await fetch(`${origin}/sessions/${encodeURIComponent(sessionId)}/active-run`);
-      if (response.ok) {
-        const payload = await response.json() as { runId?: unknown };
-        if (typeof payload.runId === 'string' && payload.runId !== '') return payload.runId;
-      }
-    } catch {
-      return null;
-    }
+    const runId = await probeActiveRun(origin, sessionId);
+    if (runId !== null) return runId;
     await new Promise((resolve) => setTimeout(resolve, ACTIVE_RUN_RETRY_MS));
   }
   return null;

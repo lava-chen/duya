@@ -219,6 +219,7 @@ async function createHarness(options: {
   } as unknown as Pick<HostRunExecutionApiV1, 'startAgentRun' | 'cancelAgentRun'>;
 
   const caller: SessionServiceCaller = { sessionId: parent.id, runId: 'parent-run', epoch: 7 };
+  const controlLeases = new Map<string, { holderKind: string; holderId: string }>();
   const service = createHostSessionService({
     sessions,
     runs,
@@ -226,6 +227,7 @@ async function createHarness(options: {
     readLocalSession: async (id) => id === parent.id || id === otherParent.id || childRecords.has(id)
       ? ({ id, workingDirectory, extensions: {} } as CoreSession)
       : null,
+    readControlLease: (id) => controlLeases.get(id) ?? null,
     validateCaller: (value) => {
       const parentAttempt = value.sessionId === caller.sessionId && value.runId === caller.runId && value.epoch === caller.epoch;
       const otherAttempt = value.sessionId === otherParent.id && value.runId === 'other-parent-run' && value.epoch === 4;
@@ -245,6 +247,7 @@ async function createHarness(options: {
     runEvents,
     starts,
     cancellations,
+    controlLeases,
     deferredStartEntered,
     releaseDeferredStart,
     setRunStatus(runId, status) {
@@ -497,5 +500,48 @@ describe('Host session service', () => {
 
     expect(result).toMatchObject({ ok: true, runId: 'run-1', output: 'x'.repeat(501) });
     expect(harness.getRunEventReadCount('run-1')).toBe(2);
+  });
+
+  it('refuses session:spawnReply and session:spawnCancel while a user holds the control lease', async () => {
+    const harness = await createHarness();
+    await harness.service.dispatch('session:spawn', {
+      workingDirectory: harness.workingDirectory,
+      prompt: 'initial work',
+    }, harness.caller);
+
+    harness.controlLeases.set('child-1', { holderKind: 'user', holderId: 'local-user' });
+
+    const cancelRes = await harness.service.dispatch('session:spawnCancel', {
+      sessionId: 'child-1',
+    }, harness.caller);
+    expect(cancelRes).toMatchObject({
+      ok: false,
+      sessionId: 'child-1',
+      reason: 'control_lease_held',
+      holderKind: 'user',
+    });
+    expect(harness.cancellations).toHaveLength(0);
+
+    harness.setRunStatus('run-1', 'completed');
+    const replyRes = await harness.service.dispatch('session:spawnReply', {
+      sessionId: 'child-1',
+      prompt: 'follow up while taken over',
+    }, harness.caller);
+    expect(replyRes).toMatchObject({
+      ok: false,
+      sessionId: 'child-1',
+      reason: 'control_lease_held',
+      holderKind: 'user',
+    });
+    expect(harness.starts).toHaveLength(1);
+
+    // Once released, coordinator reply succeeds again.
+    harness.controlLeases.delete('child-1');
+    const afterRelease = await harness.service.dispatch('session:spawnReply', {
+      sessionId: 'child-1',
+      prompt: 'continue after handback',
+    }, harness.caller);
+    expect(afterRelease).toMatchObject({ ok: true, sessionId: 'child-1' });
+    expect(harness.starts).toHaveLength(2);
   });
 });

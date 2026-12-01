@@ -868,23 +868,23 @@ export class HostRunExecutionController {
     const action = msg.action;
     try {
       if (worker !== this.#workerManager.getWorker(sessionId) &&
-          isWorkerTranscriptMutationAction(action)) {
+          (isWorkerTranscriptMutationAction(action) || action === 'project:tool')) {
         worker.send({
           type: 'db:response', id, success: false, code: 'superseded_worker',
-          error: 'Transcript mutation from a superseded worker is refused.',
+          error: 'Mutation from a superseded worker is refused.',
         });
         return;
       }
       let caller: SessionServiceCaller | undefined;
-      if (action.startsWith('session:spawn')) {
+      if (action.startsWith('session:spawn') || action === 'project:tool' || action === 'project:session-context') {
         const raw = msg.execution;
         if (raw === null || typeof raw !== 'object' || Array.isArray(raw)) {
-          throw new HostRunExecutionError(403, 'missing_execution_context', 'Session delegation requires an execution context.');
+          throw new HostRunExecutionError(403, 'missing_execution_context', 'Attempt-correlated action requires an execution context.');
         }
         const value = raw as Record<string, unknown>;
         if (value.sessionId !== sessionId || typeof value.runId !== 'string' ||
             !Number.isSafeInteger(value.epoch) || (value.epoch as number) < 0) {
-          throw new HostRunExecutionError(403, 'invalid_execution_context', 'Session delegation context does not match its worker.');
+          throw new HostRunExecutionError(403, 'invalid_execution_context', 'Execution context does not match its worker.');
         }
         caller = { sessionId, runId: value.runId, epoch: value.epoch as number };
         this.validateSessionCaller(caller);

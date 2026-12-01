@@ -21,6 +21,7 @@ import type {
   ProjectMemory,
 } from '@duya/agent-protocol/projects';
 import type { ProjectStore } from '@duya/data/project-store';
+import type { CoreDataHostStores } from '@duya/data/core-data-host';
 import type {
   ProjectToolAction,
   ProjectToolActivity,
@@ -31,6 +32,7 @@ import type {
   ProjectToolPayload,
   ProjectToolSnapshot,
   ProjectToolState,
+  ProjectToolTask,
 } from '@duya/capabilities/project';
 
 import type { ProjectSessionPromptContext } from './context.js';
@@ -41,7 +43,12 @@ const PROJECT_TOOL_ACTIONS: ReadonlySet<string> = new Set([
   'update_state',
   'record_decision',
   'record_memory',
+  'update_task_status',
 ]);
+
+function isAllowedTaskStatus(status: string): status is 'pending' | 'in_progress' | 'completed' {
+  return status === 'pending' || status === 'in_progress' || status === 'completed';
+}
 
 const DEFAULT_ACTIVITY_LIMIT = 50;
 const MAX_ACTIVITY_LIMIT = 100;
@@ -49,7 +56,9 @@ const DEFAULT_CONTEXT_CHARACTERS = 8_000;
 const MAX_CONTEXT_CHARACTERS = 16_000;
 
 export interface ProjectToolServiceStores {
-  readonly projects: Pick<ProjectStore, 'getByCoordinatorSession' | 'getTaskLinkByWorkSession'>;
+  readonly projects: Pick<ProjectStore, 'getByCoordinatorSession' | 'getTaskLinkByWorkSession'> &
+    Partial<Pick<ProjectStore, 'getTaskLink' | 'appendActivity'>>;
+  readonly tasks?: Pick<CoreDataHostStores['tasks'], 'get' | 'update'>;
 }
 
 export interface ProjectToolServiceOptions {
@@ -205,6 +214,48 @@ export function createProjectToolService(options: ProjectToolServiceOptions): Pr
           } catch (error) {
             return refuse(messageOf(error));
           }
+        }
+
+        case 'update_task_status': {
+          const taskId = readString(payload.taskId)?.trim() ?? '';
+          if (taskId === '') return refuse('invalid_taskId');
+          const status = readString(payload.status) ?? '';
+          if (status === 'accepted' || status === 'rejected') return refuse('user_action_required');
+          if (!isAllowedTaskStatus(status)) return refuse('invalid_status');
+          if (!stores.tasks || !stores.projects.getTaskLink) return refuse('task_store_unavailable');
+          const link = stores.projects.getTaskLink(taskId);
+          if (!link || link.project_id !== projectId) return refuse('task_not_in_project');
+          const existing = stores.tasks.get(taskId);
+          if (!existing) return refuse('task_not_found');
+          const updated = stores.tasks.update(taskId, {
+            status,
+          });
+          if (!updated) return refuse('task_not_found');
+          stores.projects.appendActivity?.({
+            project_id: projectId,
+            event_type: 'task.status_updated',
+            task_id: taskId,
+            session_id: link.work_session_id,
+            run_id: null,
+            source_type: 'session',
+            source_id: callerSessionId,
+            payload: JSON.stringify({
+              previous_status: existing.status,
+              status: updated.status,
+              acceptance_status: link.acceptance_status,
+            }),
+          });
+          const task: ProjectToolTask = {
+            taskId: link.task_id,
+            subject: updated.subject,
+            description: updated.description,
+            status: updated.status,
+            acceptanceStatus: link.acceptance_status,
+            workSessionId: link.work_session_id,
+            updatedAt: updated.updatedAt,
+            recordAvailable: true,
+          };
+          return { ok: true, task };
         }
       }
     },

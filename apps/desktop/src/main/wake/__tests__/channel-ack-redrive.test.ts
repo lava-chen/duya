@@ -44,7 +44,8 @@ afterEach(() => {
 });
 
 describe('runUsedChannelDelivery', () => {
-  it('detects a SendMessage tool call in the run events', () => {
+  it('detects both send_message and legacy SendMessage tool calls in the run events', () => {
+    expect(runUsedChannelDelivery([{ type: 'tool_use', data: { name: 'send_message' } }])).toBe(true);
     expect(runUsedChannelDelivery([{ type: 'tool_use', data: { name: 'SendMessage' } }])).toBe(true);
     expect(runUsedChannelDelivery([{ type: 'tool_use', data: { name: 'send_to_agent' } }])).toBe(false);
     expect(runUsedChannelDelivery([])).toBe(false);

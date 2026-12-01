@@ -139,4 +139,13 @@ describe('PRESET_AGENT_PROFILES', () => {
     expect(disabled).not.toContain('skills');
     expect(disabled).not.toContain('generalTaskGuidance');
   });
+
+  it('listUserVisible excludes hidden main presets like project-coordinator', async () => {
+    const { InMemoryAgentProfileService } = await import('../../src/worker-profiles/AgentProfileService.js');
+    const svc = new InMemoryAgentProfileService();
+    const visibleIds = svc.listUserVisible().map((p) => p.id);
+    expect(visibleIds).toContain('general-purpose');
+    expect(visibleIds).toContain('code-expert');
+    expect(visibleIds).not.toContain('project-coordinator');
+  });
 });
