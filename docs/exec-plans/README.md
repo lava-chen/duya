@@ -12,6 +12,7 @@ Coordinator 的完整提示词设计见 [2026-11-06 提示词系统](active/2026
 
 | 范围 | 入口 | 下一动作 |
 | --- | --- | --- |
+| Kernel 接管与 Package 收敛 | [2026-12-01 Kernel 收敛](active/2026-12-01-kernel-convergence.md) | 确定 Kernel 稳定快照，导入自包含子树并验证独立构建 |
 | 多服务商与 OAuth 登录注入（Desktop / TUI） | [2026-11-30 多服务商与 OAuth 模型管理](active/2026-11-30-provider-oauth-and-model-ui.md) | 扩展 `@duya/ai` 目录与 Codex 协议、Host OAuth 服务、Desktop UI 与 TUI `/provider` |
 | Host 独立化：解耦 Desktop 与 Gateway | [2026-11-28 Host 与 Gateway 解耦](active/2026-11-28-host-gateway-decoupling.md) | 实施 Slice 1–5（协议契约、Host Gateway 服务、HTTP/CLI 路由、Desktop 委托）并提交 PR |
 | 移除 WhatsApp | [移除 WhatsApp 接入](active/2026-11-28-remove-whatsapp.md) | 移除 Web / Cloud 及依赖；待真实桌面验收和 PR 集成 |
