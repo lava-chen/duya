@@ -662,6 +662,12 @@ const AppSidebarInner = memo(
       return 'done' as const;
     }, [unreadAt]);
 
+    const personalBotThread = useMemo(
+      () => threads.find((th) => th.id.startsWith("bot:") && isPersonalBotId(th.id.slice(4))) ?? null,
+      [threads],
+    );
+    const personalBotStatus = personalBotThread ? resolveThreadStatus(personalBotThread) : null;
+
     const resolveThreadSource = useCallback((thread: Thread) => {
       if (thread.source) return thread.source;
       if (thread.id.startsWith('cron:')) return 'automations' as const;
@@ -883,7 +889,7 @@ const AppSidebarInner = memo(
       // section always renders the project hierarchy and the user sections
       // are never suppressed.
       const activeGroupingMode = sidebarView.groupingMode;
-      const isDateGrouped = activeGroupingMode === 'updated' || (activeGroupingMode !== 'status' && activeGroupingMode !== 'source' && activeGroupingMode !== 'environment' && projectGroupBy === 'byDate');
+      const isDateGrouped = activeGroupingMode === 'updated';
       const isStatusGrouped = activeGroupingMode === 'status';
       const isSourceGrouped = activeGroupingMode === 'source';
       const isEnvGrouped = activeGroupingMode === 'environment';
@@ -1304,7 +1310,23 @@ const AppSidebarInner = memo(
             onClick={() => void handleOpenPersonalBot()}
           >
             <RobotIcon size={16} />
-            <span>{t("sidebar.personalBot")}</span>
+            <span className="flex-1 truncate text-left">{t("sidebar.personalBot")}</span>
+            {(personalBotStatus === 'running' || personalBotStatus === 'awaiting' || personalBotStatus === 'unread') && (
+              <span
+                className="shrink-0"
+                aria-label={personalBotStatus}
+                style={{
+                  display: 'inline-block',
+                  width: 7,
+                  height: 7,
+                  borderRadius: '9999px',
+                  backgroundColor:
+                    personalBotStatus === 'awaiting'
+                      ? 'var(--warning, #f59e0b)'
+                      : 'var(--accent)',
+                }}
+              />
+            )}
           </button>
           <nav className="sidebar-primary-nav" aria-label="Primary Navigation">
             {mainNavItems.map((item) => {
@@ -1356,7 +1378,7 @@ const AppSidebarInner = memo(
                   // import the section-name string at the store layer.
                   return 'sidebar.section.archived';
                 case '__system__:project':
-                  if (projectGroupBy === 'byDate') return null;
+                  if (sidebarView.groupingMode === 'updated') return null;
                   // A user section may already be named "项目" — two headers
                   // with the same name in one sidebar read as a rendering
                   // bug. This section holds everything that is NOT in a user
@@ -1519,10 +1541,12 @@ const AppSidebarInner = memo(
                       return next;
                     });
                     setProjectGroupBy(value);
+                    sidebarView.setGroupingMode(value === 'byDate' ? 'updated' : 'repository');
                   } : undefined,
                   groupingMode: isGroupingHeader ? sidebarView.groupingMode : undefined,
                   onGroupingMode: isGroupingHeader ? (mode) => {
                     sidebarView.setGroupingMode(mode);
+                    setProjectGroupBy(mode === 'updated' ? 'byDate' : 'byProject');
                   } : undefined,
                   sortBy: projectSortBy,
                   onSortBy: setProjectSortBy,

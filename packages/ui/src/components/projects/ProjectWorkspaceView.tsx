@@ -1,7 +1,7 @@
 "use client";
 
-import React, { useCallback, useEffect } from "react";
-import { ArrowClockwiseIcon } from "@/components/icons";
+import React, { useCallback, useEffect, useState } from "react";
+import { ArrowClockwiseIcon, SidebarRightIcon, XIcon } from "@/components/icons";
 import { Button } from "@/components/ui/Button";
 import { BotDirectChatView } from "@/components/chat/BotDirectChatView";
 import { composeReplyContent } from "@/components/chat/bot/reply";
@@ -16,26 +16,10 @@ import type { PermissionRequestEvent } from "@/types/stream";
 /**
  * ProjectWorkspaceView — the Project-first surface.
  *
- * ## The shape of it
- *
- * The coordinator conversation in the middle, the project's tasks and working
- * sessions beside it. That is the whole product claim of this view: a project
- * is somewhere you TALK (to its coordinator) and somewhere you can SEE what
- * the work is doing — not two separate places the user has to keep in sync.
- *
- * ## The coordinator is a normal conversation
- *
- * The coordinator is a session the project owns, and it is rendered with the
- * ordinary chat view. That is deliberate: the transcript, the composer, the
- * streaming and the permission prompts are all the ones the product already
- * has, so the project view inherits them instead of reimplementing a second
- * transcript that would drift from the first.
- *
- * ## Working sessions are read-only until asked for
- *
- * Opening a working session shows its transcript without taking it over. The
- * user asks for it explicitly, and gives it back explicitly — see
- * {@link ProjectWorkPanel}.
+ * Single clean header above the coordinator conversation, paired with the
+ * collapsible ProjectWorkPanel (Work / Activity / Memory & Decisions) beside it.
+ * Real-time project state pushes keep tasks, working sessions, leases and
+ * continuity in sync automatically without manual refreshes.
  */
 
 export interface ProjectCoordinatorChatProps {
@@ -75,14 +59,14 @@ export function ProjectWorkspaceView({ chat }: ProjectWorkspaceViewProps) {
   const snapshot = useProjectWorkspaceStore((s) => s.snapshot);
   const loading = useProjectWorkspaceStore((s) => s.loading);
   const error = useProjectWorkspaceStore((s) => s.error);
+  const clearError = useProjectWorkspaceStore((s) => s.clearError);
   const refresh = useProjectWorkspaceStore((s) => s.refresh);
   const acquireLease = useProjectWorkspaceStore((s) => s.acquireLease);
   const setActiveThread = useConversationStore((s) => s.setActiveThread);
   const setCurrentView = useConversationStore((s) => s.setCurrentView);
+  const [panelOpen, setPanelOpen] = useState(true);
 
-  // Keep the project's live session states fresh while the view is open: the
-  // progress column is the answer to "is anything running right now", and a
-  // column that only updates when the user clicks refresh is not an answer.
+  // Keep the project's live session states fresh while the view is open.
   useEffect(() => {
     const sessionIds = (useProjectWorkspaceStore.getState().snapshot?.workSessions ?? []).map((s) => s.sessionId);
     if (sessionIds.length === 0) return;
@@ -92,17 +76,25 @@ export function ProjectWorkspaceView({ chat }: ProjectWorkspaceViewProps) {
     return () => window.clearInterval(timer);
   }, [snapshot?.observedAt]);
 
-  // A restart lands the user back in the project they were in, with the
-  // coordinator conversation restored. The project's own state is in memory
-  // only, so it is read again by the app shell — otherwise the panel would be
-  // empty next to a conversation about work it cannot show.
+  // Subscribe to real-time project state pushes from Main (coordinator spawns,
+  // work run settlement, acceptance/decision/memory writes, lease changes).
+  useEffect(() => {
+    const projectId = snapshot?.project.project_id;
+    if (!projectId) return;
+    const unsub = window.electronAPI?.projectWorkspace?.onStateChanged?.((event) => {
+      if (event.projectId === projectId) {
+        void useProjectWorkspaceStore.getState().refresh();
+      }
+    });
+    return () => {
+      unsub?.();
+    };
+  }, [snapshot?.project.project_id]);
 
   const handleTakeOver = useCallback(
     async (sessionId: string) => {
       const taken = await acquireLease(sessionId);
       if (!taken) return;
-      // Taking a session over and opening it are one action: the user asked
-      // to work in it, so they land in it.
       await setActiveThread(sessionId);
       setCurrentView("chat");
     },
@@ -128,23 +120,46 @@ export function ProjectWorkspaceView({ chat }: ProjectWorkspaceViewProps) {
             <div className="truncate text-sm font-medium" style={{ color: "var(--text)" }}>
               {snapshot?.project.name || t("project.workspace.coordinator")}
             </div>
-            <div className="truncate text-xs" style={{ color: "var(--muted)" }} title={snapshot?.project.canonical_root}>
-              {snapshot?.project.canonical_root}
-            </div>
+            {snapshot?.project.canonical_root && (
+              <div className="truncate text-xs" style={{ color: "var(--muted)" }} title={snapshot.project.canonical_root}>
+                {snapshot.project.canonical_root}
+              </div>
+            )}
           </div>
-          <Button variant="ghost" size="sm" onClick={() => void refresh()} disabled={loading}>
-            <ArrowClockwiseIcon size={14} />
-            {t("project.workspace.refresh")}
-          </Button>
+          <div className="flex items-center gap-1 shrink-0">
+            <Button variant="ghost" size="sm" onClick={() => void refresh()} disabled={loading}>
+              <ArrowClockwiseIcon size={14} />
+              {t("project.workspace.refresh")}
+            </Button>
+            <Button
+              variant="ghost"
+              size="sm"
+              aria-label={t("project.workspace.togglePanel")}
+              title={t("project.workspace.togglePanel")}
+              aria-pressed={panelOpen}
+              onClick={() => setPanelOpen((prev) => !prev)}
+            >
+              <SidebarRightIcon size={15} />
+            </Button>
+          </div>
         </header>
 
         {error && (
           <div
             role="alert"
-            className="px-4 py-2 text-sm"
+            className="flex items-center gap-2 px-4 py-2 text-sm"
             style={{ backgroundColor: "var(--error-soft)", color: "var(--error)" }}
           >
-            {error}
+            <span className="min-w-0 flex-1">{error}</span>
+            <button
+              type="button"
+              onClick={clearError}
+              aria-label={t("common.close")}
+              className="shrink-0 rounded p-0.5 opacity-80 hover:opacity-100"
+              style={{ color: "inherit" }}
+            >
+              <XIcon size={14} />
+            </button>
           </div>
         )}
 
@@ -153,16 +168,33 @@ export function ProjectWorkspaceView({ chat }: ProjectWorkspaceViewProps) {
             key={chat.sessionId}
             sessionId={chat.sessionId}
             coordinatorName={snapshot?.project.name || t("project.workspace.coordinator")}
+            hideHeader
             messages={chat.messages}
-            onSend={(payload) => chat.onSendMessage(composeReplyContent(payload.text, payload.replyTo), payload.model, payload.files, "project-coordinator", undefined, payload.mode, payload.reasoning, payload.replyTo ? payload.text : undefined)}
+            hostSendError={chat.hostSendError}
+            hostPermission={chat.hostPermission}
+            onHostPermissionResponse={chat.onHostPermissionResponse}
+            onSend={(payload) =>
+              chat.onSendMessage(
+                composeReplyContent(payload.text, payload.replyTo),
+                payload.model,
+                payload.files,
+                "project-coordinator",
+                undefined,
+                payload.mode,
+                payload.reasoning,
+                payload.replyTo ? payload.text : undefined,
+              )
+            }
             onStop={() => chat.onInterrupt?.()}
-            isStreaming={Boolean(chat.isStreaming)}
+            isStreaming={Boolean(chat.isStreaming || chat.hostRunActive)}
             isFinalizing={Boolean(chat.isFinalizing)}
           />
         </div>
       </div>
 
-      <ProjectWorkPanel onOpenSession={handleOpenSession} onTakeOver={handleTakeOver} />
+      {panelOpen && (
+        <ProjectWorkPanel onOpenSession={handleOpenSession} onTakeOver={handleTakeOver} />
+      )}
     </div>
   );
 }

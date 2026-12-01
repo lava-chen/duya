@@ -81,13 +81,19 @@ export function ProjectGroupItem({
   // so a whole-store subscription multiplied the re-render cost by the
   // number of groups on every unrelated conversation-store write — and the
   // new-chat composer writes its draft to that store on every keystroke.
-  const { startNewChat, collapsedProjects, toggleProjectExpanded } = useConversationStore(
+  const { startNewChat, collapsedProjects, toggleProjectExpanded, currentView } = useConversationStore(
     useShallow((state) => ({
       startNewChat: state.startNewChat,
       collapsedProjects: state.collapsedProjects,
       toggleProjectExpanded: state.toggleProjectExpanded,
+      currentView: state.currentView,
     })),
   );
+  const activeWorkspaceRoot = useProjectWorkspaceStore((s) => s.snapshot?.project.canonical_root ?? null);
+  const isCoordinatorActive =
+    currentView === "project" &&
+    activeWorkspaceRoot !== null &&
+    activeWorkspaceRoot === project.workingDirectory;
   // Plan 471: project ↔ section assignment. The selector subscribes to the
   // store so the right-click menu label flips to "添加 / 移动" the moment a
   // project is assigned via the sidebar UI. Reading via getState() (the
@@ -388,7 +394,7 @@ export function ProjectGroupItem({
       <div className="project-group-item" onContextMenu={handleContextMenu}>
         {/* Project Header */}
         <div
-          className={`project-group-header${sortableBindings ? " sortable" : ""}`}
+          className={`project-group-header${sortableBindings ? " sortable" : ""}${isCoordinatorActive ? " active" : ""}`}
           title={project.workingDirectory}
           onMouseEnter={() => setIsHovered(true)}
           onMouseLeave={() => setIsHovered(false)}

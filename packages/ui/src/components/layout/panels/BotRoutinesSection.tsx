@@ -96,8 +96,8 @@ function StatusGlyph({ active }: { active: boolean }) {
     </svg>
   ) : (
     <svg width="15" height="15" viewBox="0 0 16 16" fill="none" aria-hidden="true">
-      <rect x="4.4" y="3.6" width="2.4" height="8.8" rx="1" fill="var(--text-muted)" />
-      <rect x="9.2" y="3.6" width="2.4" height="8.8" rx="1" fill="var(--text-muted)" />
+      <rect x="4.4" y="3.6" width="2.4" height="8.8" rx="1" fill="var(--muted)" />
+      <rect x="9.2" y="3.6" width="2.4" height="8.8" rx="1" fill="var(--muted)" />
     </svg>
   );
 }
@@ -129,7 +129,7 @@ function ActiveToggle({
           style={{ left: checked ? 18 : 2, background: "var(--bg-canvas, #fff)" }}
         />
       </span>
-      <span className="text-xs" style={{ color: "var(--text-muted)" }}>
+      <span className="text-xs" style={{ color: "var(--muted)" }}>
         {label}
       </span>
     </button>
@@ -248,7 +248,7 @@ export function BotRoutinesSection({ agentId }: { agentId: string }) {
               {t("panel.botSettings.routines.new")}
             </Button>
           </div>
-          <div className="text-xs mb-2" style={{ color: "var(--text-muted)" }}>
+          <div className="text-xs mb-2" style={{ color: "var(--muted)" }}>
             {t("panel.botSettings.routines.hint")}
           </div>
           {error && (
@@ -259,7 +259,7 @@ export function BotRoutinesSection({ agentId }: { agentId: string }) {
           {sorted.length === 0 ? (
             <div
               className="rounded-lg px-3 py-4 text-center text-xs"
-              style={{ border: "1px dashed var(--border)", color: "var(--text-muted)" }}
+              style={{ border: "1px dashed var(--border)", color: "var(--muted)" }}
             >
               {t("panel.botSettings.routines.empty")}
             </div>
@@ -283,7 +283,7 @@ export function BotRoutinesSection({ agentId }: { agentId: string }) {
                       </span>
                     )}
                   </div>
-                  <div className="truncate pl-[23px] text-xs" style={{ color: "var(--text-muted)" }}>
+                  <div className="truncate pl-[23px] text-xs" style={{ color: "var(--muted)" }}>
                     {describeCronWhen(cron)}
                     {cron.lastRunAt ? ` · ${t("panel.botSettings.routines.lastRun")} ${relativeTime(cron.lastRunAt)}` : ""}
                   </div>
@@ -333,7 +333,7 @@ export function BotRoutinesSection({ agentId }: { agentId: string }) {
           {editing !== "new" && editing.schedule == null ? (
             <div
               className="rounded-lg px-3 py-2.5 text-xs"
-              style={{ border: "1px dashed var(--border)", color: "var(--text-muted)" }}
+              style={{ border: "1px dashed var(--border)", color: "var(--muted)" }}
             >
               {describeCronWhen(editing)}
             </div>
@@ -343,7 +343,7 @@ export function BotRoutinesSection({ agentId }: { agentId: string }) {
                 value={draft.scheduleDraft}
                 onChange={(scheduleDraft) => setDraft((d) => ({ ...d, scheduleDraft }))}
               />
-              <div className="mt-2 mb-3 text-xs" style={{ color: "var(--text-muted)" }}>
+              <div className="mt-2 mb-3 text-xs" style={{ color: "var(--muted)" }}>
                 {describeScheduleDraft(draft.scheduleDraft)}
               </div>
             </>
@@ -374,7 +374,7 @@ export function BotRoutinesSection({ agentId }: { agentId: string }) {
           </div>
 
           {editing !== "new" && (
-            <div className="text-xs mt-2" style={{ color: "var(--text-muted)" }}>
+            <div className="text-xs mt-2" style={{ color: "var(--muted)" }}>
               {t("panel.botSettings.routines.runsHint")}
             </div>
           )}

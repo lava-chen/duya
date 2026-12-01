@@ -1182,6 +1182,7 @@ function AppShellInner({ onReady, uiServices }: { onReady?: () => void; uiServic
         skills: 'extensions',
         automation: 'automation',
         workflow: 'workflows',
+        project: 'localFileAccess',
         projects: 'localFileAccess',
         settings: 'settings',
         extensions: 'extensions',
@@ -1278,27 +1279,33 @@ function AppShellInner({ onReady, uiServices }: { onReady?: () => void; uiServic
               />
             </>
           )}
-          {currentView === 'project' && activeThreadId && (
-            <ProjectWorkspaceView
-              chat={{
-                sessionId: activeThreadId,
-                messages: threadMessages,
-                onSendMessage: handleSendMessage,
-                onInterrupt: handleInterrupt,
-                isStreaming: isStreaming || isFinalizing,
-                isFinalizing: isFinalizing,
-                hostRunActive: uiServices !== null && (hostRunSnapshot?.run.status === 'pending' || hostRunSnapshot?.run.status === 'running'),
-                hostSendError: hostSendError,
-                hostPermission: hostPermission,
-                onHostPermissionResponse: respondToHostPermission,
-                allowPermissionModeChange: uiServices?.capabilities.turnConfiguration !== false,
-                hasQueuedMessages: hasQueuedMessages(activeThreadId),
-                onLivePermissionChange: uiServices === null ? (mode) => {
-                  const agentMode = mode === 'bypass' ? 'bypassPermissions' : mode === 'ask' ? 'default' : 'auto';
-                  void window.electronAPI?.agent?.setAgentPermissionMode(activeThreadId, agentMode);
-                } : undefined,
-              }}
-            />
+          {currentView === 'project' && (
+            activeThreadId ? (
+              <ProjectWorkspaceView
+                chat={{
+                  sessionId: activeThreadId,
+                  messages: threadMessages,
+                  onSendMessage: handleSendMessage,
+                  onInterrupt: handleInterrupt,
+                  isStreaming: isStreaming || isFinalizing,
+                  isFinalizing: isFinalizing,
+                  hostRunActive: uiServices !== null && (hostRunSnapshot?.run.status === 'pending' || hostRunSnapshot?.run.status === 'running'),
+                  hostSendError: hostSendError,
+                  hostPermission: hostPermission,
+                  onHostPermissionResponse: respondToHostPermission,
+                  allowPermissionModeChange: uiServices?.capabilities.turnConfiguration !== false,
+                  hasQueuedMessages: hasQueuedMessages(activeThreadId),
+                  onLivePermissionChange: uiServices === null ? (mode) => {
+                    const agentMode = mode === 'bypass' ? 'bypassPermissions' : mode === 'ask' ? 'default' : 'auto';
+                    void window.electronAPI?.agent?.setAgentPermissionMode(activeThreadId, agentMode);
+                  } : undefined,
+                }}
+              />
+            ) : (
+              <div className="flex h-full items-center justify-center text-sm" style={{ color: 'var(--muted)' }}>
+                {t('project.workspace.opening')}
+              </div>
+            )
           )}
           {currentView === 'skills' && <SkillsView />}
           {currentView === 'automation' && <AutomationView />}
@@ -1333,6 +1340,12 @@ function AppShellInner({ onReady, uiServices }: { onReady?: () => void; uiServic
             runRequest={workflowRunRequest}
             onRunRequestConsumed={consumeWorkflowRunRequest}
           />
+        );
+      case 'project':
+        return (
+          <div className="flex h-full items-center justify-center text-sm" style={{ color: 'var(--muted)' }}>
+            {t('project.workspace.opening')}
+          </div>
         );
       case 'projects':
         // Plan 525 Phase 2: Projects page must be reachable even when no

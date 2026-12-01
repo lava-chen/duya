@@ -21,6 +21,7 @@
 
 import React, { useState } from 'react';
 import { MarkdownRenderer } from './MarkdownRenderer';
+import { useTheme } from '@/hooks/useTheme';
 import { rewriteMediaSrc } from '@/lib/rewrite-media-src';
 import { ImagePreview } from './preview/ImagePreview';
 import type { Message, SendMessageCardMeta } from '@/types/message';
@@ -185,13 +186,14 @@ export function BotSendImageView({
 }
 
 export function BotSendCard({ message, onOptionClick }: BotSendCardProps) {
+  const { theme } = useTheme();
   const meta = message.sendMessageMeta ?? {};
   const caption = typeof message.content === 'string' ? message.content : '';
 
   return (
     <div className="bot-send-card" data-card={message.msgType}>
       {caption && (
-        <MarkdownRenderer className="prose prose-sm dark:prose-invert max-w-none bot-bubble-markdown">
+        <MarkdownRenderer className={`prose prose-sm ${theme === 'dark' ? 'prose-invert ' : ''}max-w-none bot-bubble-markdown`}>
           {caption}
         </MarkdownRenderer>
       )}

@@ -809,6 +809,19 @@ html[data-glass-repair] .attachment-preview-overlay {
   transition: opacity 0.12s ease;
 }
 
+.app-sidebar .project-group-header.active {
+  background: var(--surface-hover);
+  color: var(--text);
+}
+
+.app-sidebar .project-group-header.active .project-group-icon {
+  color: var(--accent, var(--text));
+}
+
+.app-sidebar .project-group-header.active .project-group-name {
+  font-weight: 550;
+}
+
 .project-group-name {
   flex: 1;
   min-width: 0;
@@ -819,7 +832,20 @@ html[data-glass-repair] .attachment-preview-overlay {
   font-weight: 450;
 }
 
-.app-sidebar .project-group-name {
+.app-sidebar .app-sidebar .project-group-header.active {
+  background: var(--surface-hover);
+  color: var(--text);
+}
+
+.app-sidebar .project-group-header.active .project-group-icon {
+  color: var(--accent, var(--text));
+}
+
+.app-sidebar .project-group-header.active .project-group-name {
+  font-weight: 550;
+}
+
+.project-group-name {
   flex: 1;
   min-width: 0;
   border: 0;
@@ -1990,7 +2016,7 @@ html[data-glass-repair] .attachment-preview-overlay {
 }
 
 .bot-dropdown-item:hover {
-  background: rgba(255, 255, 255, 0.1);
+  background: var(--surface-hover);
 }
 
 .bot-dropdown-item.danger {
