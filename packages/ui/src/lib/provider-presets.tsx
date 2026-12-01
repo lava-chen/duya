@@ -11,13 +11,21 @@
 
 import type { ReactNode } from "react";
 import { GlobeIcon } from "@/components/icons";
-import { BUILTIN_CATALOG, type ProviderCatalogEntry, type AuthType } from "@duya/ai";
+import {
+  BUILTIN_CATALOG,
+  type ProviderCatalogEntry,
+  type AuthType,
+  type ProviderPresetGroup,
+  type ProviderPresetRegion,
+  type ProviderOAuthId,
+} from "@duya/ai";
 
 // ── Types ───────────────────────────────────────────────────────
 
 export type Protocol =
   | 'anthropic'
   | 'openai-compatible'
+  | 'openai-codex'
   | 'openrouter'
   | 'bedrock'
   | 'vertex'
@@ -28,6 +36,7 @@ export type Protocol =
 export type AuthStyle =
   | 'api_key'
   | 'auth_token'
+  | 'oauth'
   | 'env_only'
   | 'custom_header';
 
@@ -49,6 +58,14 @@ export interface VendorPreset {
   defaultModels: CatalogModel[];
   fields: ('name' | 'api_key' | 'base_url' | 'extra_env' | 'model_names' | 'model_mapping')[];
   category?: 'chat' | 'media';
+  group?: ProviderPresetGroup;
+  family?: string;
+  region?: ProviderPresetRegion;
+  aliases?: string[];
+  oauthProviderId?: ProviderOAuthId;
+  isLocal?: boolean;
+  iconColor?: string;
+  websiteUrl?: string;
   iconKey: string;
   sdkProxyOnly?: boolean;
   meta?: {
@@ -56,7 +73,7 @@ export interface VendorPreset {
     docsUrl?: string;
     pricingUrl?: string;
     statusPageUrl?: string;
-    billingModel?: 'pay_as_you_go' | 'coding_plan' | 'token_plan' | 'free' | 'self_hosted';
+    billingModel?: 'pay_as_you_go' | 'coding_plan' | 'token_plan' | 'free' | 'self_hosted' | 'subscription';
     notes?: string[];
   };
 }
@@ -70,8 +87,9 @@ export interface QuickPreset extends VendorPreset {
 // Derived from @duya/ai provider catalog (single source of truth).
 // Keeps the VendorPreset shape for zero-regression rendering.
 
-function mapCatalogProtocolToPresetProtocol(p: ProviderCatalogEntry['protocol']): Protocol {
-  switch (p) {
+function mapCatalogProtocolToPresetProtocol(e: ProviderCatalogEntry): Protocol {
+  if (e.id === 'openai-codex' || e.legacyProtocol === 'openai-codex') return 'openai-codex';
+  switch (e.protocol) {
     case 'openai-chat':
     case 'openai-responses':
       return 'openai-compatible';
@@ -93,6 +111,7 @@ function mapCatalogProtocolToPresetProtocol(p: ProviderCatalogEntry['protocol'])
 }
 
 function mapAuthTypesToAuthStyle(authTypes: AuthType[]): AuthStyle {
+  if (authTypes.length === 1 && authTypes[0] === 'oauth') return 'oauth';
   if (authTypes.includes('env_only')) return 'env_only';
   if (authTypes.includes('auth_token')) return 'auth_token';
   return 'api_key';
@@ -104,13 +123,21 @@ export const VENDOR_PRESETS: VendorPreset[] = BUILTIN_CATALOG.list().map(
     name: e.name,
     description: e.name,
     descriptionZh: e.descriptionZh,
-    protocol: mapCatalogProtocolToPresetProtocol(e.protocol),
+    protocol: mapCatalogProtocolToPresetProtocol(e),
     authStyle: mapAuthTypesToAuthStyle(e.authTypes),
     baseUrl: e.baseUrl,
     defaultEnvOverrides: e.envOverrides ?? {},
     defaultModels: e.defaultModels,
     fields: (e.fields ?? ['api_key']) as VendorPreset['fields'],
     category: e.category,
+    group: e.group,
+    family: e.family,
+    region: e.region,
+    aliases: e.aliases,
+    oauthProviderId: e.oauthProviderId,
+    isLocal: e.isLocal,
+    iconColor: e.iconColor,
+    websiteUrl: e.websiteUrl,
     iconKey: e.iconKey,
     sdkProxyOnly: e.sdkProxyOnly,
     meta: e.meta,
@@ -122,7 +149,8 @@ export const VENDOR_PRESETS: VendorPreset[] = BUILTIN_CATALOG.list().map(
 function toQuickPreset(vp: VendorPreset): QuickPreset {
   return {
     ...vp,
-    provider_type: vp.protocol === 'openrouter' ? 'openrouter'
+    provider_type: vp.protocol === 'openai-codex' ? 'openai-codex'
+      : vp.protocol === 'openrouter' ? 'openrouter'
       : vp.protocol === 'bedrock' ? 'bedrock'
       : vp.protocol === 'vertex' ? 'vertex'
       : vp.protocol === 'gemini-image' ? 'gemini-image'

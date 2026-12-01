@@ -29,20 +29,20 @@ export function SettingsRow({
       disabled={disabled}
       className={cn(
         "w-full flex items-center justify-between text-left",
-        "py-3.5",
-        onClick && "hover:bg-muted/50 transition-colors cursor-pointer",
+        "py-3",
+        onClick && "hover:bg-[var(--surface-hover)]/60 -mx-4 px-4 transition-colors cursor-pointer",
         disabled && "opacity-50 pointer-events-none",
         className
       )}
     >
       <div className="flex-1 min-w-0 pr-4">
-        <div className="text-sm font-medium text-foreground">{label}</div>
+        <div className="text-[13px] font-medium text-foreground leading-snug">{label}</div>
         {description && (
-          <div className="text-sm text-muted-foreground mt-0">{description}</div>
+          <div className="text-[12px] text-muted-foreground leading-snug mt-0.5">{description}</div>
         )}
       </div>
       {(children || action) && (
-        <div className="flex items-center gap-3 ml-4 shrink-0">
+        <div className="flex items-center gap-2.5 ml-4 shrink-0">
           {children}
           {action}
         </div>

@@ -25,7 +25,7 @@ export function SettingsSegmented({
   return (
     <div
       className={cn(
-        "inline-flex bg-[var(--surface)] rounded-lg p-1 gap-1",
+        "inline-flex items-center bg-[var(--background)]/60 border border-border/60 rounded-lg p-0.5 gap-0.5",
         disabled && "opacity-50 pointer-events-none",
         className
       )}
@@ -38,10 +38,10 @@ export function SettingsSegmented({
             type="button"
             onClick={() => onValueChange(option.value)}
             className={cn(
-              "flex items-center gap-1.5 px-3 py-1.5 rounded-md text-sm font-medium transition-all duration-200",
+              "flex items-center gap-1.5 px-2.5 py-1 rounded-md text-[12px] font-medium transition-all duration-150",
               isActive
-                ? "bg-accent text-white shadow-sm"
-                : "text-[var(--muted)] hover:text-foreground hover:bg-[var(--surface-hover)]"
+                ? "bg-[var(--surface-hover)] text-foreground shadow-xs"
+                : "text-muted-foreground hover:text-foreground"
             )}
           >
             {option.icon}

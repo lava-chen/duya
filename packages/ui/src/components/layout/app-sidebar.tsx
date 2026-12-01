@@ -365,6 +365,7 @@ const AppSidebarInner = memo(
     // P2: group-scoped search. One query per section id — the global ⌘K
     // palette stays global, this one only ever touches its own section.
     const [sectionQueries, setSectionQueries] = useState<Record<string, string>>({});
+    const [settingsNavQuery, setSettingsNavQuery] = useState('');
     const setSectionQuery = useCallback((id: string, query: string) => {
       setSectionQueries((prev) => ({ ...prev, [id]: query }));
     }, []);
@@ -1181,6 +1182,19 @@ const AppSidebarInner = memo(
 
     // Settings mode sidebar
     if (currentView === 'settings') {
+      const needle = settingsNavQuery.trim().toLowerCase();
+      const filteredGroups = settingsNavGroups
+        .map((group) => ({
+          ...group,
+          items: needle
+            ? group.items.filter((item) => {
+                const label = String(t(item.labelKey as never)).toLowerCase();
+                return label.includes(needle) || item.id.toLowerCase().includes(needle);
+              })
+            : group.items,
+        }))
+        .filter((group) => group.items.length > 0);
+
       return (
         <aside className="app-sidebar" ref={ref} style={style}>
           <button
@@ -1193,10 +1207,28 @@ const AppSidebarInner = memo(
             <span>{t('common.backToApp')}</span>
           </button>
 
-          <div className="sidebar-divider" />
+          <div className="px-2.5 pb-2">
+            <div className="flex items-center gap-2 h-8 px-2.5 rounded-lg border border-border/60 bg-[var(--surface)]/60 focus-within:border-border transition-colors">
+              <SearchIcon size={13} className="text-muted-foreground shrink-0" />
+              <input
+                type="text"
+                value={settingsNavQuery}
+                onChange={(e) => setSettingsNavQuery(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Escape' && settingsNavQuery) {
+                    e.preventDefault();
+                    setSettingsNavQuery('');
+                  }
+                }}
+                placeholder={t('sidebar.searchPlaceholder' as never) || 'Search Settings'}
+                aria-label="Search Settings"
+                className="w-full bg-transparent text-[12.5px] text-foreground placeholder:text-muted-foreground/75 focus:outline-none"
+              />
+            </div>
+          </div>
 
           <nav className="sidebar-settings-nav" aria-label="Settings Navigation">
-            {settingsNavGroups.map((group) => (
+            {filteredGroups.map((group) => (
               <div key={group.id} className="sidebar-settings-group">
                 <div className="sidebar-section-header">
                   <span className="sidebar-section-label">{t(group.labelKey as never)}</span>
@@ -1204,7 +1236,11 @@ const AppSidebarInner = memo(
                 {group.items.map((item) => {
                   const Icon = item.icon;
                   const selectedTab = useConversationStore.getState().settingsTab;
-                  const isActive = selectedTab === item.id || (selectedTab === 'channels' && item.id === 'general');
+                  const isActive =
+                    selectedTab === item.id ||
+                    (selectedTab === 'channels' && item.id === 'general') ||
+                    ((selectedTab === 'provider-picker' || selectedTab === 'provider-edit') &&
+                      item.id === 'providers');
 
                   return (
                     <button

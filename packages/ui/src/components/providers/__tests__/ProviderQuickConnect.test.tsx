@@ -50,6 +50,34 @@ vi.mock('@/lib/ipc-client', () => ({
     success: false,
     error: { code: 'NO_CREDENTIALS', message: 'no key', suggestion: '' },
   }),
+  fetchProviderModelsIPC: vi.fn().mockResolvedValue({ models: [] }),
+  startProviderOAuthIPC: vi.fn().mockResolvedValue({
+    sessionId: 'sess-1',
+    oauthProviderId: 'openai-codex',
+    method: 'browser',
+    state: 'pending',
+    authorizeUrl: 'https://auth.openai.com/oauth/authorize?state=abc',
+  }),
+  getProviderOAuthStatusIPC: vi.fn().mockResolvedValue({
+    sessionId: 'sess-1',
+    oauthProviderId: 'openai-codex',
+    method: 'browser',
+    state: 'pending',
+  }),
+  submitProviderOAuthInputIPC: vi.fn().mockResolvedValue({
+    sessionId: 'sess-1',
+    oauthProviderId: 'openai-codex',
+    method: 'browser',
+    state: 'completed',
+    providerId: 'openai-codex',
+    injectedModels: ['gpt-6.1-sol', 'gpt-5.3-codex'],
+  }),
+  cancelProviderOAuthIPC: vi.fn().mockResolvedValue({
+    sessionId: 'sess-1',
+    oauthProviderId: 'openai-codex',
+    method: 'browser',
+    state: 'cancelled',
+  }),
 }));
 
 vi.mock('@/hooks/useTranslation', () => ({
@@ -71,9 +99,14 @@ vi.mock('@/components/icons', () => {
     'CircleNotchIcon',
     'ArrowLeftIcon',
     'ArrowUpRightIcon',
+    'ArrowClockwiseIcon',
     'EyeIcon',
     'EyeSlashIcon',
     'PlusIcon',
+    'CopyIcon',
+    'KeyIcon',
+    'MagnifyingGlassIcon',
+    'XIcon',
   ];
   for (const n of names) out[n] = Stub;
   return out;

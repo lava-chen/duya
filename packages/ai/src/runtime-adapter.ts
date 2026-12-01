@@ -31,6 +31,8 @@ export type RuntimeAuthStyle = 'api_key' | 'auth_token' | 'bearer' | 'none';
 export type RuntimeLegacyProviderType =
   | 'anthropic'
   | 'openai'
+  | 'openai-responses'
+  | 'openai-codex'
   | 'ollama'
   | 'openai-compatible'
   | 'openrouter'
@@ -145,6 +147,9 @@ export function inferApiFormatFromLegacyProviderType(
     case 'openai-compatible':
     case 'openrouter':
       return 'openai-chat';
+    case 'openai-responses':
+    case 'openai-codex':
+      return 'openai-responses';
     case 'google':
     case 'gemini-image':
       return 'gemini';

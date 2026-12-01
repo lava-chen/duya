@@ -32,16 +32,16 @@ export function SettingsSelect({
   const id = React.useId();
 
   return (
-    <div className={cn("py-3.5", className)}>
+    <div className={cn("py-3", className)}>
       {(label || description) && (
-        <div className="mb-2">
+        <div className="mb-1.5">
           {label && (
-            <label htmlFor={id} className="text-sm font-medium text-foreground block">
+            <label htmlFor={id} className="text-[13px] font-medium text-foreground block leading-snug">
               {label}
             </label>
           )}
           {description && (
-            <span className="text-sm text-muted-foreground">{description}</span>
+            <span className="text-[12px] text-muted-foreground leading-snug">{description}</span>
           )}
         </div>
       )}
@@ -74,22 +74,22 @@ export function SettingsSelectRow({
   return (
     <div
       className={cn(
-        "flex flex-col gap-3 py-3.5 sm:flex-row sm:items-center sm:justify-between",
+        "flex flex-col gap-2 py-3 sm:flex-row sm:items-center sm:justify-between",
         disabled && "opacity-50",
         className
       )}
     >
       <div className="min-w-0 flex-1 sm:pr-4">
-        <div className="text-sm font-medium text-foreground">{label}</div>
+        <div className="text-[13px] font-medium text-foreground leading-snug">{label}</div>
         {description && (
-          <div className="text-sm text-muted-foreground mt-0">{description}</div>
+          <div className="text-[12px] text-muted-foreground leading-snug mt-0.5">{description}</div>
         )}
       </div>
       <Select
         value={value}
         onChange={onValueChange}
         disabled={disabled}
-        className="w-full settings-select-antd settings-select-row sm:w-[21rem]"
+        className="w-full settings-select-antd settings-select-row sm:w-auto sm:min-w-[136px] sm:max-w-[220px]"
         popupMatchSelectWidth={false}
         classNames={{ popup: { root: "settings-select-dropdown" } }}
         options={options.map((option) => ({

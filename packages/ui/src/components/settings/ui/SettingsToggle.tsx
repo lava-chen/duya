@@ -23,15 +23,15 @@ export function SettingsToggle({
   return (
     <div
       className={cn(
-        "flex items-center justify-between py-3.5",
+        "flex items-center justify-between py-3",
         disabled && "opacity-50",
         className
       )}
     >
       <label htmlFor={id} className="flex-1 min-w-0 cursor-pointer select-none pr-4">
-        <div className="text-sm font-medium text-foreground">{label}</div>
+        <div className="text-[13px] font-medium text-foreground leading-snug">{label}</div>
         {description && (
-          <div className="text-sm text-muted-foreground mt-0">{description}</div>
+          <div className="text-[12px] text-muted-foreground leading-snug mt-0.5">{description}</div>
         )}
       </label>
       <button
@@ -42,17 +42,17 @@ export function SettingsToggle({
         disabled={disabled}
         onClick={() => onCheckedChange(!checked)}
         className={cn(
-          "relative w-11 h-6 rounded-full transition-colors shrink-0",
+          "relative w-9 h-5 rounded-full transition-colors duration-150 shrink-0",
           checked
             ? "bg-accent"
-            : "bg-[rgba(0,0,0,0.15)] dark:bg-[rgba(255,255,255,0.15)]",
+            : "bg-[rgba(0,0,0,0.16)] dark:bg-[rgba(255,255,255,0.16)]",
           disabled && "cursor-not-allowed"
         )}
       >
         <span
           className={cn(
-            "absolute top-0.5 left-0.5 w-5 h-5 rounded-full bg-white shadow-sm transition-transform",
-            checked ? "translate-x-5" : "translate-x-0"
+            "absolute top-0.5 left-0.5 w-4 h-4 rounded-full bg-white shadow-sm transition-transform duration-150",
+            checked ? "translate-x-4" : "translate-x-0"
           )}
         />
       </button>

@@ -1455,6 +1455,56 @@ export async function getDefaultLlmProviderIPC(): Promise<Provider | null> {
   return (await window.electronAPI!.provider!.getDefault()) as Provider | null
 }
 
+export interface ProviderOAuthSessionDTO {
+  sessionId: string
+  oauthProviderId: 'openai-codex' | 'openrouter'
+  method: 'browser' | 'device_code'
+  state: 'pending' | 'completed' | 'failed' | 'cancelled'
+  authorizeUrl?: string
+  redirectUri?: string
+  userCode?: string
+  verificationUri?: string
+  message?: string
+  error?: string
+  providerId?: string
+  injectedModels?: string[]
+  accountId?: string
+}
+
+export async function startProviderOAuthIPC(input: {
+  oauthProviderId: 'openai-codex' | 'openrouter'
+  method?: 'browser' | 'device_code'
+  setAsDefault?: boolean
+  openBrowser?: boolean
+}): Promise<ProviderOAuthSessionDTO> {
+  return (await window.electronAPI!.provider!.oauthStart!(input)) as unknown as ProviderOAuthSessionDTO
+}
+
+export async function getProviderOAuthStatusIPC(
+  sessionId: string,
+): Promise<ProviderOAuthSessionDTO> {
+  return (await window.electronAPI!.provider!.oauthStatus!({ sessionId })) as unknown as ProviderOAuthSessionDTO
+}
+
+export async function submitProviderOAuthInputIPC(input: {
+  sessionId: string
+  input: string
+}): Promise<ProviderOAuthSessionDTO> {
+  return (await window.electronAPI!.provider!.oauthSubmit!(input)) as unknown as ProviderOAuthSessionDTO
+}
+
+export async function cancelProviderOAuthIPC(
+  sessionId: string,
+): Promise<ProviderOAuthSessionDTO> {
+  return (await window.electronAPI!.provider!.oauthCancel!({ sessionId })) as unknown as ProviderOAuthSessionDTO
+}
+
+export async function logoutProviderOAuthIPC(
+  providerId: string,
+): Promise<{ ok: true; providerId: string }> {
+  return await window.electronAPI!.provider!.oauthLogout!({ providerId })
+}
+
 /**
  * Set the memory worker provider and optional model override.
  * When provider id is null, the memory worker falls back to the default

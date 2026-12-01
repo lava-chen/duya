@@ -34,11 +34,13 @@ import { useSettings } from "@/hooks/useSettings";
 import { useProvidersQuery } from "@/lib/providers/hooks/useProvidersQuery";
 import type { RendererLlmProviderDTO } from "@/lib/providers/ipc-types";
 import {
+  SettingsPageHeader,
   SettingsSection,
   SettingsCard,
   SettingsSelectRow,
 } from "@/components/settings/ui";
 import { ProviderManagement } from "./ProviderManagement";
+import { ModelsToggleCard } from "./ModelsToggleCard";
 import {
   updateProviderIPC,
   getMemoryLlmProviderIPC,
@@ -48,7 +50,8 @@ import {
 type Provider = RendererLlmProviderDTO;
 
 export function ProvidersSection() {
-  const { t } = useTranslation();
+  const { t, locale } = useTranslation();
+  const isZh = locale !== "en";
   const {
     data: providers = [],
   } = useProvidersQuery();
@@ -59,17 +62,29 @@ export function ProvidersSection() {
   );
 
   return (
-    <div className="settings-section space-y-6">
-      <SettingsSection
-        title={t("settings.providers.connectedProviders")}
-        description={t("settings.providers.description")}
-      >
+    <div className="settings-section">
+      <SettingsPageHeader
+        title={isZh ? "模型" : "Models"}
+        description={
+          isZh
+            ? "管理已连接的服务商，并选择显示在模型选择器中的模型"
+            : "Choose which models appear in the model picker and manage providers"
+        }
+      />
+
+      <SettingsSection title={t("settings.providers.connectedProviders")}>
         <ProviderManagement appId="duya" />
       </SettingsSection>
 
       <MemoryProviderCard providers={sorted} />
 
       <ModelSelectionCard providers={sorted} />
+
+      {sorted.length > 0 && (
+        <SettingsSection title={isZh ? "可用模型" : "Available Models"}>
+          <ModelsToggleCard providers={sorted} />
+        </SettingsSection>
+      )}
     </div>
   );
 }

@@ -51,6 +51,10 @@ import {
   type ProviderFiles,
   type ProviderSnapshot,
 } from './provider-files.js';
+import {
+  createProviderOAuthManager,
+  type FetchLike as OAuthFetchLike,
+} from './oauth-service.js';
 import { probeProvider, type FetchLike } from './remote-probe.js';
 
 /** A provider id that survives a TOML table header and a flat secret path. */
@@ -98,6 +102,11 @@ export function createHostLocalProviderManagementApi(
     );
     return run;
   };
+  const oauthManager = createProviderOAuthManager({
+    files,
+    serialize,
+    fetchImpl: options.fetchImpl as OAuthFetchLike | undefined,
+  });
 
   return {
     async listProviders(): Promise<HostProviderList> {
@@ -235,6 +244,42 @@ export function createHostLocalProviderManagementApi(
         modelIds: outcome.modelIds,
         truncated: outcome.truncated,
       };
+    },
+
+    async startProviderOAuth(input) {
+      return oauthManager.start(input);
+    },
+
+    async getProviderOAuthStatus(sessionId) {
+      const status = oauthManager.getStatus(sessionId);
+      if (!status) {
+        throw new HostProviderApiError(404, 'oauth_session_not_found', `no oauth session "${sessionId}"`);
+      }
+      return status;
+    },
+
+    async submitProviderOAuthInput(input) {
+      try {
+        return await oauthManager.submitInput(input);
+      } catch (error) {
+        throw new HostProviderApiError(
+          400,
+          'invalid_oauth_input',
+          error instanceof Error ? error.message : String(error),
+        );
+      }
+    },
+
+    async cancelProviderOAuth(sessionId) {
+      const status = oauthManager.cancel(sessionId);
+      if (!status) {
+        throw new HostProviderApiError(404, 'oauth_session_not_found', `no oauth session "${sessionId}"`);
+      }
+      return status;
+    },
+
+    async logoutProviderOAuth(providerId) {
+      return oauthManager.logout(providerId);
     },
   };
 }
@@ -435,6 +480,21 @@ function detailOf(
     : [];
   const defaultModel = trimString(options.defaultModel);
   const alias = trimString(entry.alias);
+  const authModeRaw = trimString(options.authMode);
+  const authMode =
+    authModeRaw === 'oauth' || authModeRaw === 'api-key' || authModeRaw === 'none'
+      ? authModeRaw
+      : trimString(entry.providerType) === 'openai-codex'
+        ? 'oauth'
+        : undefined;
+  const oauthProviderRaw = trimString(options.oauthProviderId);
+  const oauthProviderId =
+    oauthProviderRaw === 'openai-codex' || oauthProviderRaw === 'openrouter'
+      ? oauthProviderRaw
+      : trimString(entry.providerType) === 'openai-codex'
+        ? 'openai-codex'
+        : undefined;
+  const oauthAccountId = trimString(options.oauthAccountId);
   return {
     providerId: key,
     name: trimString(entry.name) || key,
@@ -446,6 +506,9 @@ function detailOf(
     hasApiKey: stored !== undefined,
     maskedApiKey: maskProviderApiKey(stored ?? ''),
     isDefault: activeProviderId !== '' && activeProviderId === key,
+    ...(authMode === undefined ? {} : { authMode }),
+    ...(oauthProviderId === undefined ? {} : { oauthProviderId }),
+    ...(oauthAccountId === '' ? {} : { oauthAccountId }),
   };
 }
 

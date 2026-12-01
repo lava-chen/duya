@@ -634,7 +634,14 @@ export function parseResponsesEvent(
   }
 }
 
+/** Detect OpenAI Codex ChatGPT OAuth backend (`https://chatgpt.com/backend-api/...`). */
+export function isCodexBackendUrl(baseURL: string | undefined): boolean {
+  if (!baseURL) return false;
+  return /^https:\/\/chatgpt\.com\/backend-api(\/|$)/i.test(baseURL.trim());
+}
+
 export function createOpenAIResponsesClient(options: AIClientOptions): AIClient {
+  const isCodex = isCodexBackendUrl(options.baseURL);
   // Local-runtime compatibility shim: same rationale as
   // `openai-completions.ts#createOpenAICompletionsClient`. LM Studio
   // and Ollama don't authenticate clients, but the OpenAI Node SDK
@@ -642,10 +649,19 @@ export function createOpenAIResponsesClient(options: AIClientOptions): AIClient 
   // placeholder when the caller's `apiKey` is empty so the SDK doesn't
   // throw on first contact with a local install. The Bearer header is
   // ignored by LM Studio / Ollama so the placeholder is safe.
+  const defaultHeaders: Record<string, string> = {
+    ...(isCodex
+      ? {
+          'OpenAI-Beta': 'responses=experimental',
+          originator: 'codex_cli_rs',
+        }
+      : {}),
+    ...(options.headers ?? {}),
+  };
   const client = new OpenAI({
     apiKey: localRuntimeApiKeyOrPlaceholder(options.apiKey),
     baseURL: options.baseURL,
-    defaultHeaders: options.headers,
+    defaultHeaders: Object.keys(defaultHeaders).length > 0 ? defaultHeaders : undefined,
   });
 
   // Track previous_response_id for server-side conversation continuation.
@@ -673,7 +689,10 @@ export function createOpenAIResponsesClient(options: AIClientOptions): AIClient 
       const transformed = transformMessages(messages, model);
 
       // 3. When continuing a previous response, only send new messages.
-      const messagesToSend = extractNewMessages(transformed, !!previousResponseId);
+      //    Codex ChatGPT backend requires `store: false`, so server-side
+      //    continuation via `previous_response_id` is disabled.
+      const effectivePreviousResponseId = isCodex ? undefined : previousResponseId;
+      const messagesToSend = extractNewMessages(transformed, !!effectivePreviousResponseId);
       const input = toResponsesInput(messagesToSend);
 
       // 4. Resolve reasoning config from model + effort.
@@ -690,19 +709,20 @@ export function createOpenAIResponsesClient(options: AIClientOptions): AIClient 
         ?? chatOptions?.maxTokens
         ?? 16384;
 
+      const instructions = chatOptions?.systemPrompt
+        || (isCodex ? 'You are a helpful coding assistant.' : undefined);
+
       const params: OpenAI.Responses.ResponseCreateParamsStreaming = {
         model: options.model,
         input,
         stream: true,
-        max_output_tokens: maxOutputTokens,
-        ...(chatOptions?.systemPrompt
-          ? { instructions: chatOptions.systemPrompt }
-          : {}),
-        ...(getTemperature(model, chatOptions?.temperature) !== undefined
+        ...(isCodex ? { store: false, parallel_tool_calls: true } : { max_output_tokens: maxOutputTokens }),
+        ...(instructions ? { instructions } : {}),
+        ...(!isCodex && getTemperature(model, chatOptions?.temperature) !== undefined
           ? { temperature: getTemperature(model, chatOptions?.temperature) }
           : {}),
         ...(reasoning ? { reasoning } : {}),
-        ...(previousResponseId ? { previous_response_id: previousResponseId } : {}),
+        ...(effectivePreviousResponseId ? { previous_response_id: effectivePreviousResponseId } : {}),
         // Plan 624 E1: opt-in only. Absent unless the caller set it, because
         // OpenAI-compatible proxies may reject the unknown key.
         ...(options.promptCacheKey ? { prompt_cache_key: options.promptCacheKey } : {}),

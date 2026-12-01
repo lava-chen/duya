@@ -21,6 +21,8 @@ export interface WorkerSelfInitMessage {
     readonly baseURL?: string;
     readonly model: string;
     readonly provider: 'anthropic' | 'openai';
+    readonly apiFormat?: 'anthropic' | 'openai-chat' | 'openai-responses';
+    readonly headers?: Record<string, string>;
     readonly authStyle: 'api_key';
   };
   readonly workingDirectory: string;
@@ -73,6 +75,10 @@ export function createWorkerSelfInitMessage(
         ...(provider.baseUrl ? { baseURL: provider.baseUrl } : {}),
         model: provider.model.model,
         provider: provider.protocol,
+        ...(provider.apiFormat ? { apiFormat: provider.apiFormat } : {}),
+        ...(provider.oauthAccountId
+          ? { headers: { 'chatgpt-account-id': provider.oauthAccountId } }
+          : {}),
         authStyle: 'api_key',
       },
       workingDirectory,
