@@ -19,6 +19,7 @@
 
 ## 进度
 
+- [ ] 改进架构与契约审查：核对已有文档重构分支，先修复可复现的审查失效，再清点文档与自动化的真实依赖，重建精简文档入口并安全保留历史。
 - [ ] 优先退役 `packages/agent`：盘点并迁移有效的生产、构建和测试引用，保留仍有价值的测试与资源；验证 worker、打包与退役门禁后删除目录。
 - [x] 对照当前 Duya 架构和 Kernel 草稿，确定前置依赖与初始迁移顺序。
 - [ ] 确定 Kernel 源码的稳定快照及唯一写入位置，将完整子树导入 `kernel/`，验证独立构建。导入前记录来源和完整性；保留原目录，避免覆盖正在进行的工作。
@@ -32,6 +33,10 @@
 
 ## 发现与决策
 
+- 本地 `codex/docs-harness-overhaul` 的 `14d5ac69b` 是 2026-11-29 文档规则整理成果，基于 `935388fe1`，与当前主线已分叉；复用具体修复前须在当前检出重新验证。
+- 当前 `node scripts/ipc-contract-census.mjs` 退出 2：仍扫描不存在的 `electron/`；旧分支有 Desktop 新路径修复，可先移植并验证。现有 docs 有 465 个受跟踪文件，发布脚本、测试清单和计划检查有实际路径依赖，重置前先迁移这些依赖并保存历史。
+- 已将本次工作树的 `docs/` 归档到忽略路径 `docs-local/research/docs-reset/docs-before-reset-5e5d6ff3d.tar.gz`；SHA-256 `60c274460c32a11e5c2140d67711b2182b134307760e47944d1f2297b8b27f2b`，包含本次计划未提交的变更，归档留在该 worktree，回收前必须另行保存。
+- 已从旧分支移植 IPC census 新目录修复，排除测试目录、注释以及 `ipcMain.handle` 的变量参数；该静态扫描不解析动态频道或运行时接线，结果为候选，不是已验证缺陷。
 - 当前独立 Kernel 工作目录没有 Git 提交，文件均未跟踪；已有 protocol、core 与 SQLite 存储草稿，但尚无 `kernel-host`、daemon、SDK 或 P0 conformance。12 月 1 日复查时 SQLite 的 `store` 和 `tx` 已出现；源码仍在变化，这不是可接管运行时的发布版本。
 - 当前 Duya 会话 journal 与 workflow journal 有不同用途；迁移需分别定义事件与恢复语义，不能凭名称合并。`packages/bot` 和 `packages/workflow` 也须纳入清点。
 - Gateway 当前通过子进程 IPC 连接 Desktop 主进程，主进程又使用 Host 的消息镜像、会话映射等接口；保留 Gateway 包本身不等于这些接线可以原样保留，切换时要覆盖平台入站、授权、会话路由与出站回复。
@@ -52,9 +57,12 @@
 | `9977de919` / 迁移切片 | Linux、Node 26.13.0 | 三项 conformance、渠道、memory-search 测试迁移前后 | 迁移前后均 0，54/54 通过 | 当前 worktree |
 | `9977de919` / 迁移切片 | Linux、Node 26.13.0 | 五项架构历史与边界测试 | 迁址后初次 1/150 失败：census 未登记测试迁址；登记真实迁址后 150/150 通过 | 当前 worktree |
 | `9977de919` / 迁移切片 | Linux、Node 26.13.0 | `npm run typecheck:all`、`npm run architecture:check`、`npm run check:test-coverage` | 均为 0；无新增架构或类型门禁问题 | 当前 worktree |
+| `5e5d6ff3d` / IPC census 与计划 | Linux、Node 26.13.0 | `node scripts/ipc-contract-census.mjs` | 修改前退出 2：`electron/` 不存在；修改后退出 0，报告 42 条静态候选，尚未逐项验证 | 当前 worktree |
+| `5e5d6ff3d` / IPC census 与计划 | Linux、Node 26.13.0 | `npx vitest run scripts/__tests__/ipc-contract-census.test.ts` | 0，2/2；初次运行识别出注释误报，修复后通过 | 当前 worktree |
+| `5e5d6ff3d` / IPC census 与计划 | Linux、Node 26.13.0 | `npm run typecheck:all`、`npm run architecture:check`、`npm run check:test-coverage` | 均为 0 | 当前 worktree |
 
 ## 接续 / 结果
 
-已建立并按用户的重写方向修订迁移计划；[draft PR #680](https://github.com/lava-chen/duya/pull/680) 未合并。尚未导入 Kernel、变更运行时或迁移包管理器。原 Kernel 工作目录未修改。此切片仅为规划，不能视为替换已完成。
+已迁移部分旧 Agent 测试引用并修复 IPC 审查工具；[draft PR #680](https://github.com/lava-chen/duya/pull/680) 未合并。尚未删除旧 Agent 或重置 docs，也未导入 Kernel、变更运行时或迁移包管理器。原 Kernel 工作目录未修改。
 回收：PR 未集成，保留 managed worktree。
-下一步：继续迁移实际读取旧目录的架构审计、运行路径元数据及打包配置；确保生产 worker 与相关测试在旧目录不存在时工作后删除该包。
+下一步：迁移文档重置会影响的发布、测试清单、计划检查和根规则入口，建立精简可用的替代文档；随后继续旧 Agent 退役并验证 worker。
