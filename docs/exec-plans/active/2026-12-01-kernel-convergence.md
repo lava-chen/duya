@@ -19,6 +19,7 @@
 
 ## 进度
 
+- [ ] 优先退役 `packages/agent`：盘点并迁移有效的生产、构建和测试引用，保留仍有价值的测试与资源；验证 worker、打包与退役门禁后删除目录。
 - [x] 对照当前 Duya 架构和 Kernel 草稿，确定前置依赖与初始迁移顺序。
 - [ ] 确定 Kernel 源码的稳定快照及唯一写入位置，将完整子树导入 `kernel/`，验证独立构建。导入前记录来源和完整性；保留原目录，避免覆盖正在进行的工作。
 - [ ] 完成 Kernel P0 daemon、SDK 和真实 conformance；按需要完成 P1 隔离、进程和 provider 能力。先验证功能再迁移生产调用。
@@ -35,6 +36,8 @@
 - 当前 Duya 会话 journal 与 workflow journal 有不同用途；迁移需分别定义事件与恢复语义，不能凭名称合并。`packages/bot` 和 `packages/workflow` 也须纳入清点。
 - Gateway 当前通过子进程 IPC 连接 Desktop 主进程，主进程又使用 Host 的消息镜像、会话映射等接口；保留 Gateway 包本身不等于这些接线可以原样保留，切换时要覆盖平台入站、授权、会话路由与出站回复。
 - `tooling` 的 registry/assembly 未发现生产调用，但 `capabilities` 有 type-only 契约依赖；删除需清理出口、构建、架构规则及测试并核验实际调用，不能仅依据架构图。
+- `9977de919` 上退役门禁报告 OPEN：772 条活动命中、752 条标为阻塞、10 条未核验 selector；其中 654 条在测试范围，须区分历史静态字符串和真正文件依赖，不得用放宽门禁代替迁移。
+- MCP conformance L1–L9 已从旧包移至 Host 测试目录，直接引用 Host 和 Runtime；渠道测试及 memory-search 测试已转到实际所有者。旧目录中仍有元数据与测试依赖，尚不能删除。
 - 用户授权大幅删除和重写旧实现；保留旧生产路径只作为开发阶段的过渡，不是重用其架构的要求。替换路径验证通过并处理保留数据后再切换；P0 不提供 OS 强制隔离，不能据此声称具备隔离能力。
 
 ## 验证记录
@@ -46,9 +49,12 @@
 | `87bc2785d` / 计划与入口 | Linux、Node 26.13.0 | `npm run architecture:check` | 0；无新增违规 | 当前 worktree |
 | `87bc2785d` / 计划与入口 | Linux、Node 26.13.0 | `git diff --check`、`npm run check:encoding` | 均为 0 | 当前 worktree |
 | `ab4eae9fd` / 计划修订 | Linux、Node 26.13.0 | `npm run typecheck:all`、`npm run architecture:check`、`git diff --check` | 均为 0；无新增架构或类型门禁问题 | 当前 worktree |
+| `9977de919` / 迁移切片 | Linux、Node 26.13.0 | 三项 conformance、渠道、memory-search 测试迁移前后 | 迁移前后均 0，54/54 通过 | 当前 worktree |
+| `9977de919` / 迁移切片 | Linux、Node 26.13.0 | 五项架构历史与边界测试 | 迁址后初次 1/150 失败：census 未登记测试迁址；登记真实迁址后 150/150 通过 | 当前 worktree |
+| `9977de919` / 迁移切片 | Linux、Node 26.13.0 | `npm run typecheck:all`、`npm run architecture:check`、`npm run check:test-coverage` | 均为 0；无新增架构或类型门禁问题 | 当前 worktree |
 
 ## 接续 / 结果
 
 已建立并按用户的重写方向修订迁移计划；[draft PR #680](https://github.com/lava-chen/duya/pull/680) 未合并。尚未导入 Kernel、变更运行时或迁移包管理器。原 Kernel 工作目录未修改。此切片仅为规划，不能视为替换已完成。
 回收：PR 未集成，保留 managed worktree。
-下一步：在 Kernel 当前开发成果形成可识别的稳定快照后导入完整 `kernel/`，并在独立复制的子树执行构建和测试；记录缺失功能及结果。
+下一步：继续迁移实际读取旧目录的架构审计、运行路径元数据及打包配置；确保生产 worker 与相关测试在旧目录不存在时工作后删除该包。

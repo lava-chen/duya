@@ -32,8 +32,8 @@ import { listAllTools } from '@duya/plugin-core/mcp/core/list-tools';
 import { createDeadlineClock } from '@duya/plugin-core/mcp/core/deadline';
 import { allocateConnectionToolAlias, connectionNamespace } from '@duya/plugin-core/mcp/core/alias';
 import { classifyMcpError, breakerDisposition } from '@duya/plugin-core/mcp/core/error-taxonomy';
-import { ToolRegistry } from '../../src/tool/registry.js';
-import { ToolCatalogTool } from '../../src/tool/ToolCatalogTool/ToolCatalogTool.js';
+import { ToolRegistry } from '../../src/worker-tool-registry.js';
+import { ToolCatalogTool } from '@duya/agent-runtime/tools/discovery/ToolCatalogTool';
 
 // ─── Fixture: a real in-memory MCP server ─────────────────────────────
 
