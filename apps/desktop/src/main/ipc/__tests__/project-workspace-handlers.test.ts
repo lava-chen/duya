@@ -235,6 +235,56 @@ describe('the control lease', () => {
     expect(after.lease).toBeNull();
   });
 
+  it('serves continuity snapshot, task acceptance, decision approval, and memory activation with user provenance', async () => {
+    const project = await mocks.hostProjectApi.createProject({
+      name: 'continuity-proj',
+      paths: [{ path: '/projects/continuity-proj', description: null }],
+    });
+    const ensured = await invoke('projects:coordinator:ensure', project.project_id);
+    const task = dataHost!.stores.tasks.create({
+      id: 'task-accept-1',
+      sessionId: ensured.sessionId,
+      subject: 'Ship continuity UI',
+      description: 'Wire acceptance',
+      status: 'completed',
+    });
+    dataHost!.stores.projects.bindTask(project.project_id, task.id, ensured.sessionId);
+
+    const decisionRes = await invoke('projects:decisions:update', {
+      projectId: project.project_id,
+      key: 'ui-panel',
+      content: 'Use tabbed work panel',
+      status: 'accepted',
+      expectedRevision: 0,
+    });
+    expect(decisionRes.success).toBe(true);
+    expect(decisionRes.decision?.status).toBe('accepted');
+
+    const memoryRes = await invoke('projects:memory:update', {
+      projectId: project.project_id,
+      key: 'theme-tokens',
+      content: 'Use --muted instead of --text-muted',
+      status: 'active',
+      expectedRevision: 0,
+    });
+    expect(memoryRes.success).toBe(true);
+    expect(memoryRes.memory?.status).toBe('active');
+
+    const acceptRes = await invoke('projects:tasks:acceptance', {
+      projectId: project.project_id,
+      taskId: task.id,
+      status: 'accepted',
+    });
+    expect(acceptRes.success).toBe(true);
+    expect(acceptRes.link?.acceptanceStatus).toBe('accepted');
+
+    const continuityRes = await invoke('projects:continuity', project.project_id, { limit: 20 });
+    expect(continuityRes.success).toBe(true);
+    expect(continuityRes.continuity?.decisions).toHaveLength(1);
+    expect(continuityRes.continuity?.memories).toHaveLength(1);
+    expect(continuityRes.continuity?.tasks[0]?.link.acceptanceStatus).toBe('accepted');
+  });
+
   it('reports a refused takeover as an answer, not as an error', async () => {
     // The Host refuses the grant when the caller asks for a revision it does
     // not hold. That refusal must reach the renderer as "no lease" — not as a

@@ -428,9 +428,18 @@ export async function dispatchDbAction(
     if (isProjectCoordinatorProfile(caller?.agentProfileId)) {
       if (!trustedAttempt) return { ok: false, reason: 'caller_attempt_not_current' };
       const result = await getDesktopSessionManagementService().dispatch(action, p, trustedAttempt);
-      if (action === 'session:spawn' && typeof result === 'object' && result !== null && 'ok' in result && result.ok === true) {
-        for (const window of allBrowserWindows()) {
-          if (!window.isDestroyed()) window.webContents.send('sync:threads-changed');
+      if (typeof result === 'object' && result !== null && 'ok' in result && result.ok === true) {
+        if (action === 'session:spawn') {
+          for (const window of allBrowserWindows()) {
+            if (!window.isDestroyed()) window.webContents.send('sync:threads-changed');
+          }
+        }
+        if (action === 'session:spawn' || action === 'session:spawnReply' || action === 'session:spawnCancel' || action === 'session:spawnRename') {
+          const project = getCoreStoresOrNull()?.projects.getByCoordinatorSession(callerSessionId);
+          if (project) {
+            const { broadcastProjectStateChanged } = await import('../ipc/project-workspace-handlers');
+            broadcastProjectStateChanged(project.project_id, action);
+          }
         }
       }
       return result;
@@ -1429,6 +1438,18 @@ export async function dispatchDbAction(
           ...(outbound.url === undefined ? {} : { url: outbound.url }),
           ...(outbound.caption === undefined ? {} : { caption: outbound.caption }) }, trustedAttempt);
         if (queued) return { success: true, queued: true, deliveryId: queued.id };
+        if (sessionId.startsWith('gw-')) {
+          const { getDesktopGatewayService } = await import('../gateway/index');
+          const gw = getDesktopGatewayService();
+          if (gw.isGatewaySession(sessionId) || sessionId.startsWith('gw-')) {
+            return await gw.deliverAgentChannelMessage({
+              sessionId,
+              ...(trustedAttempt?.runId ? { runId: trustedAttempt.runId } : {}),
+              channelAddress,
+              outbound,
+            });
+          }
+        }
         // Strip the `bot:` prefix: channelDelivery keys the live-outbound
         // registry and the connector secret store by the bare agent id, so
         // passing the full `bot:<agentId>` session id misses both lookups.
@@ -1856,11 +1877,25 @@ export async function dispatchDbAction(
         && (typeof toolPayload !== 'object' || toolPayload === null || Array.isArray(toolPayload))) {
         return { ok: false, reason: 'invalid_payload' };
       }
-      return getDesktopProjectToolService().dispatch({
+      const toolResult = await getDesktopProjectToolService().dispatch({
         action: p.action,
         payload: (toolPayload ?? {}) as Record<string, unknown>,
         callerSessionId,
       });
+      if (
+        toolResult.ok &&
+        (p.action === 'update_state' ||
+          p.action === 'record_decision' ||
+          p.action === 'record_memory' ||
+          p.action === 'update_task_status')
+      ) {
+        const project = getCoreStoresOrNull()?.projects.getByCoordinatorSession(callerSessionId);
+        if (project) {
+          const { broadcastProjectStateChanged } = await import('../ipc/project-workspace-handlers');
+          broadcastProjectStateChanged(project.project_id, `project-tool:${p.action}`);
+        }
+      }
+      return toolResult;
     }
     case 'project:continuity-context': {
       const projectId = typeof p.projectId === 'string' ? p.projectId : '';

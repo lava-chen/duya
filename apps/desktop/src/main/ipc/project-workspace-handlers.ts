@@ -34,22 +34,67 @@
  * project's identity, its tasks or its memory.
  */
 
-import { ipcMain } from 'electron';
+import { randomUUID } from 'node:crypto';
+import { BrowserWindow, ipcMain } from 'electron';
 
 import type {
+  ProjectWorkspaceContinuityResult,
   ProjectWorkspaceCoordinatorResult,
+  ProjectWorkspaceDecisionUpdateResult,
   ProjectWorkspaceLeaseResult,
+  ProjectWorkspaceMemoryUpdateResult,
   ProjectWorkspaceReleaseResult,
+  ProjectWorkspaceStateChangedEvent,
   ProjectWorkspaceStateResult,
+  ProjectWorkspaceStateUpdateResult,
   ProjectWorkspaceStatusResult,
+  ProjectWorkspaceTaskAcceptanceResult,
 } from '../../contracts/project-workspace';
 import {
   getDesktopHostProjectApi,
   getDesktopHostSessionApi,
   getDesktopHostSessionInputApi,
 } from '../cli/desktop-host-api';
+import { getCoreStoresOrNull } from '../db/core-connection';
 import { getAgentServerPort } from '../agents/agent-server-lifecycle';
 import { getLogger, LogComponent } from '../logging/logger';
+
+/** Push a real-time project state change notification to all open renderer windows. */
+export function broadcastProjectStateChanged(
+  projectId: string,
+  reason: string,
+  sessionId?: string,
+): void {
+  if (!projectId) return;
+  const payload: ProjectWorkspaceStateChangedEvent = {
+    projectId,
+    reason,
+    ...(sessionId ? { sessionId } : {}),
+  };
+  try {
+    const windows = BrowserWindow?.getAllWindows?.() ?? [];
+    for (const win of windows) {
+      if (!win.isDestroyed()) {
+        win.webContents.send('project:state-changed', payload);
+      }
+    }
+  } catch {
+    // Headless / test environments without BrowserWindow ignore broadcasts.
+  }
+}
+
+function projectIdForSession(sessionId: string): string | null {
+  try {
+    const stores = getCoreStoresOrNull();
+    if (!stores) return null;
+    const coord = stores.projects.getByCoordinatorSession(sessionId);
+    if (coord) return coord.project_id;
+    const link = stores.projects.getTaskLinkByWorkSession(sessionId);
+    return link?.project_id ?? null;
+  } catch {
+    return null;
+  }
+}
 
 let registered = false;
 
@@ -147,6 +192,141 @@ export function registerProjectWorkspaceHandlers(): void {
       return { success: false, error: message };
     }
   });
+
+  ipcMain.handle(
+    'projects:continuity',
+    async (_event, rawProjectId: unknown, rawOptions: unknown): Promise<ProjectWorkspaceContinuityResult> => {
+      if (!isNonEmptyString(rawProjectId)) {
+        return { success: false, error: 'Invalid projectId: must be a non-empty string' };
+      }
+      const opts = rawOptions && typeof rawOptions === 'object' ? (rawOptions as Record<string, unknown>) : {};
+      const afterCursor = typeof opts.afterCursor === 'number' && Number.isSafeInteger(opts.afterCursor) && opts.afterCursor >= 0
+        ? opts.afterCursor
+        : undefined;
+      const limit = typeof opts.limit === 'number' && Number.isSafeInteger(opts.limit) && opts.limit >= 1 && opts.limit <= 100
+        ? opts.limit
+        : 50;
+      try {
+        const continuity = await getDesktopHostProjectApi().getProjectContinuity(rawProjectId, {
+          ...(afterCursor === undefined ? {} : { afterCursor }),
+          limit,
+        });
+        return { success: true, continuity };
+      } catch (error) {
+        const message = error instanceof Error ? error.message : String(error);
+        logger.error('projects:continuity failed', error instanceof Error ? error : new Error(message), undefined, LogComponent.DB);
+        return { success: false, error: message };
+      }
+    },
+  );
+
+  ipcMain.handle(
+    'projects:continuity:updateState',
+    async (_event, rawInput: unknown): Promise<ProjectWorkspaceStateUpdateResult> => {
+      const input = rawInput && typeof rawInput === 'object' ? (rawInput as Record<string, unknown>) : null;
+      if (!input || !isNonEmptyString(input.projectId) || !isNonEmptyString(input.currentState)
+          || typeof input.expectedRevision !== 'number' || !Number.isSafeInteger(input.expectedRevision) || input.expectedRevision < 0) {
+        return { success: false, error: 'Invalid project state update payload' };
+      }
+      const nextStep = typeof input.nextStep === 'string' ? input.nextStep : '';
+      try {
+        const state = await getDesktopHostProjectApi().updateProjectState({
+          projectId: input.projectId,
+          expectedRevision: input.expectedRevision,
+          currentState: input.currentState,
+          nextStep,
+          source: { type: 'user_message', id: `desktop-ui:${randomUUID()}` },
+        });
+        if (state) broadcastProjectStateChanged(input.projectId, 'state-updated');
+        return { success: true, state };
+      } catch (error) {
+        const message = error instanceof Error ? error.message : String(error);
+        logger.error('projects:continuity:updateState failed', error instanceof Error ? error : new Error(message), undefined, LogComponent.DB);
+        return { success: false, error: message };
+      }
+    },
+  );
+
+  ipcMain.handle(
+    'projects:tasks:acceptance',
+    async (_event, rawInput: unknown): Promise<ProjectWorkspaceTaskAcceptanceResult> => {
+      const input = rawInput && typeof rawInput === 'object' ? (rawInput as Record<string, unknown>) : null;
+      if (!input || !isNonEmptyString(input.projectId) || !isNonEmptyString(input.taskId)
+          || (input.status !== 'accepted' && input.status !== 'rejected')) {
+        return { success: false, error: 'Invalid task acceptance payload' };
+      }
+      try {
+        const link = await getDesktopHostProjectApi().updateProjectTaskAcceptance({
+          projectId: input.projectId,
+          taskId: input.taskId,
+          status: input.status,
+          source: { type: 'user_message', id: `desktop-ui:${randomUUID()}` },
+        });
+        if (link) broadcastProjectStateChanged(input.projectId, `task-${input.status}`);
+        return { success: true, link };
+      } catch (error) {
+        const message = error instanceof Error ? error.message : String(error);
+        logger.error('projects:tasks:acceptance failed', error instanceof Error ? error : new Error(message), undefined, LogComponent.DB);
+        return { success: false, error: message };
+      }
+    },
+  );
+
+  ipcMain.handle(
+    'projects:decisions:update',
+    async (_event, rawInput: unknown): Promise<ProjectWorkspaceDecisionUpdateResult> => {
+      const input = rawInput && typeof rawInput === 'object' ? (rawInput as Record<string, unknown>) : null;
+      if (!input || !isNonEmptyString(input.projectId) || !isNonEmptyString(input.key) || !isNonEmptyString(input.content)
+          || (input.status !== 'proposed' && input.status !== 'accepted' && input.status !== 'superseded')
+          || typeof input.expectedRevision !== 'number' || !Number.isSafeInteger(input.expectedRevision) || input.expectedRevision < 0) {
+        return { success: false, error: 'Invalid decision update payload' };
+      }
+      try {
+        const decision = await getDesktopHostProjectApi().updateProjectDecision({
+          projectId: input.projectId,
+          key: input.key,
+          content: input.content,
+          status: input.status,
+          expectedRevision: input.expectedRevision,
+          source: { type: 'user_message', id: `desktop-ui:${randomUUID()}` },
+        });
+        if (decision) broadcastProjectStateChanged(input.projectId, `decision-${input.status}`);
+        return { success: true, decision };
+      } catch (error) {
+        const message = error instanceof Error ? error.message : String(error);
+        logger.error('projects:decisions:update failed', error instanceof Error ? error : new Error(message), undefined, LogComponent.DB);
+        return { success: false, error: message };
+      }
+    },
+  );
+
+  ipcMain.handle(
+    'projects:memory:update',
+    async (_event, rawInput: unknown): Promise<ProjectWorkspaceMemoryUpdateResult> => {
+      const input = rawInput && typeof rawInput === 'object' ? (rawInput as Record<string, unknown>) : null;
+      if (!input || !isNonEmptyString(input.projectId) || !isNonEmptyString(input.key) || !isNonEmptyString(input.content)
+          || (input.status !== 'candidate' && input.status !== 'active' && input.status !== 'superseded' && input.status !== 'retired')
+          || typeof input.expectedRevision !== 'number' || !Number.isSafeInteger(input.expectedRevision) || input.expectedRevision < 0) {
+        return { success: false, error: 'Invalid memory update payload' };
+      }
+      try {
+        const memory = await getDesktopHostProjectApi().updateProjectMemory({
+          projectId: input.projectId,
+          key: input.key,
+          content: input.content,
+          status: input.status,
+          expectedRevision: input.expectedRevision,
+          source: { type: 'user_message', id: `desktop-ui:${randomUUID()}` },
+        });
+        if (memory) broadcastProjectStateChanged(input.projectId, `memory-${input.status}`);
+        return { success: true, memory };
+      } catch (error) {
+        const message = error instanceof Error ? error.message : String(error);
+        logger.error('projects:memory:update failed', error instanceof Error ? error : new Error(message), undefined, LogComponent.DB);
+        return { success: false, error: message };
+      }
+    },
+  );
 
   ipcMain.handle('projects:coordinator:ensure', async (_event, rawProjectId: unknown): Promise<ProjectWorkspaceCoordinatorResult> => {
     if (!isNonEmptyString(rawProjectId)) {
@@ -247,6 +427,10 @@ export function registerProjectWorkspaceHandlers(): void {
           requestId: rawRequestId,
           ttlMs,
         });
+        if (lease) {
+          const pid = projectIdForSession(rawSessionId);
+          if (pid) broadcastProjectStateChanged(pid, 'lease-acquired', rawSessionId);
+        }
         return { success: true, lease };
       } catch (error) {
         const message = error instanceof Error ? error.message : String(error);
@@ -272,6 +456,10 @@ export function registerProjectWorkspaceHandlers(): void {
       }
       try {
         const released = await getDesktopHostSessionInputApi().releaseControlLease(rawSessionId, rawRevision);
+        if (released) {
+          const pid = projectIdForSession(rawSessionId);
+          if (pid) broadcastProjectStateChanged(pid, 'lease-released', rawSessionId);
+        }
         return { success: true, released };
       } catch (error) {
         const message = error instanceof Error ? error.message : String(error);

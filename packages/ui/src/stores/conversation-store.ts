@@ -1909,31 +1909,38 @@ export const useConversationStore = create<ConversationState>()(
     }),
     {
       name: 'duya-conversations',
-      partialize: (state) => partializeConversationState({
-        // View state
-        currentView: state.currentView,
-        settingsTab: state.settingsTab,
-        // Threads are NOT persisted to localStorage anymore
-        // They are always loaded from SQLite database to ensure consistency
-        // across multiple browser tabs/windows
-        // Plan 491 P2.5: placeholder bot ids are stripped by
-        // partializeConversationState (see its docstring). Everything
-        // else round-trips verbatim.
-        activeThreadId: state.activeThreadId,
-        // The project the user was inside, so a restart lands them back in it.
-        activeProjectId: state.activeProjectId,
-        // Messages are NOT persisted here - they're stored in SQLite
-        // Persisting only UI state
-        collapsedProjects: Array.from(state.collapsedProjects),
-        expandedThreads: Array.from(state.expandedThreads),
-        projectSortBy: state.projectSortBy,
-        projectGroupBy: state.projectGroupBy,
-        lastSyncAt: state.lastSyncAt,
-        // Persist the new-chat draft so unsent text + attachments survive
-        // navigation and app restarts. `isNewChatDrafting` is intentionally
-        // NOT persisted — it's a session-scoped UI flag.
-        newChatDraft: state.newChatDraft,
-      }),
+      partialize: (state) => {
+        const persisted = {
+          // View state
+          currentView: state.currentView,
+          settingsTab: state.settingsTab,
+          // Threads are NOT persisted to localStorage anymore
+          // They are always loaded from SQLite database to ensure consistency
+          // across multiple browser tabs/windows
+          // Plan 491 P2.5: unsent placeholder bot ids are stripped by
+          // partializeConversationState; a bot:<id> session that already has a
+          // persisted row in `threads` survives restart cleanly.
+          activeThreadId: state.activeThreadId,
+          // The project the user was inside, so a restart lands them back in it.
+          activeProjectId: state.activeProjectId,
+          // Messages are NOT persisted here - they're stored in SQLite
+          // Persisting only UI state
+          collapsedProjects: Array.from(state.collapsedProjects),
+          expandedThreads: Array.from(state.expandedThreads),
+          projectSortBy: state.projectSortBy,
+          projectGroupBy: state.projectGroupBy,
+          lastSyncAt: state.lastSyncAt,
+          // Persist the new-chat draft so unsent text + attachments survive
+          // navigation and app restarts. `isNewChatDrafting` is intentionally
+          // NOT persisted — it's a session-scoped UI flag.
+          newChatDraft: state.newChatDraft,
+        };
+        const isPersistedBotThread =
+          typeof state.activeThreadId === 'string' &&
+          isPlaceholderBotThreadId(state.activeThreadId) &&
+          state.threads.some((thread) => thread.id === state.activeThreadId);
+        return isPersistedBotThread ? persisted : partializeConversationState(persisted);
+      },
       // The restored state is normalised INSIDE the merge, so the single
       // write persistence performs publishes `isHydrated: true` (and the
       // restored Sets) to every subscriber. The previous

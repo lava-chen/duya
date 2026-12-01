@@ -203,6 +203,34 @@ describe('project-workspace-store', () => {
 
     expect(bridge.workSessionStatus).toHaveBeenCalledWith(['session-work']);
     expect(useProjectWorkspaceStore.getState().sessionStatuses['session-work']).toBe('STREAMING');
+    // Leases for working sessions are refreshed automatically on open/refresh
+    // instead of remaining wiped empty.
+    expect(bridge.get).toHaveBeenCalledWith('session-work');
+  });
+
+  it('surfaces an explicit error when takeover is refused by another holder', async () => {
+    stubBridge({
+      lease: {
+        acquire: vi.fn().mockResolvedValue({ success: true, lease: null }),
+        get: vi.fn().mockResolvedValue({
+          success: true,
+          lease: {
+            sessionId: 'session-work',
+            leaseId: 'lease-other',
+            holder: { kind: 'bot', id: 'other-bot' },
+            revision: 3,
+            requestId: 'req-other',
+            expiresAt: Date.now() + 60_000,
+          },
+        }),
+        release: vi.fn().mockResolvedValue({ success: true, released: false }),
+      },
+    });
+
+    const taken = await useProjectWorkspaceStore.getState().acquireLease('session-work');
+
+    expect(taken).toBe(false);
+    expect(useProjectWorkspaceStore.getState().error).toContain('bot:other-bot');
   });
 });
 

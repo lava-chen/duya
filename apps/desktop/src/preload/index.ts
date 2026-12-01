@@ -817,7 +817,7 @@ export interface AgentProfileAPI {
 export interface BotChannelsAPI {
   manifests: () => Promise<{ manifests: Array<Record<string, unknown>> }>
   list: (agentId: string) => Promise<{ channels?: Array<Record<string, unknown>>; error?: string }>
-  connect: (agentId: string, input: { platform: string; label?: string; credential: string }) => Promise<{ ok: boolean; platform?: string; error?: string }>
+  connect: (agentId: string, input: { platform: string; label?: string; credential?: string; credentials?: Record<string, string> }) => Promise<{ ok: boolean; platform?: string; error?: string }>
   disconnect: (agentId: string, platform: string) => Promise<{ ok: boolean; platform?: string; error?: string }>
   qrBegin: (agentId: string, platform: string, opts?: { label?: string }) => Promise<{ ok: boolean; sessionId?: string; qrImage?: string; error?: string }>
   qrPoll: (sessionId: string) => Promise<{ ok: boolean; status?: string; error?: string }>
@@ -2181,6 +2181,45 @@ const electronAPI: ElectronAPI = {
   // the shared vocabulary.
   projectWorkspace: {
     state: (projectId: string) => ipcRenderer.invoke('projects:state', projectId),
+    continuity: (projectId: string, options?: { afterCursor?: number; limit?: number }) =>
+      ipcRenderer.invoke('projects:continuity', projectId, options),
+    updateState: (input: {
+      projectId: string;
+      expectedRevision: number;
+      currentState: string;
+      nextStep: string;
+    }) => ipcRenderer.invoke('projects:continuity:updateState', input),
+    setTaskAcceptance: (input: {
+      projectId: string;
+      taskId: string;
+      status: 'accepted' | 'rejected';
+    }) => ipcRenderer.invoke('projects:tasks:acceptance', input),
+    updateDecision: (input: {
+      projectId: string;
+      key: string;
+      content: string;
+      status: 'proposed' | 'accepted' | 'superseded';
+      expectedRevision: number;
+    }) => ipcRenderer.invoke('projects:decisions:update', input),
+    updateMemory: (input: {
+      projectId: string;
+      key: string;
+      content: string;
+      status: 'candidate' | 'active' | 'superseded' | 'retired';
+      expectedRevision: number;
+    }) => ipcRenderer.invoke('projects:memory:update', input),
+    onStateChanged: (callback: (event: import('../contracts/project-workspace').ProjectWorkspaceStateChangedEvent) => void) => {
+      const listener = (
+        _ipcEvent: Electron.IpcRendererEvent,
+        payload: import('../contracts/project-workspace').ProjectWorkspaceStateChangedEvent,
+      ) => {
+        callback(payload);
+      };
+      ipcRenderer.on('project:state-changed', listener);
+      return () => {
+        ipcRenderer.removeListener('project:state-changed', listener);
+      };
+    },
     ensureCoordinator: (projectId: string) =>
       ipcRenderer.invoke('projects:coordinator:ensure', projectId),
     workSessionStatus: (sessionIds: readonly string[]) =>
@@ -2763,7 +2802,7 @@ const electronAPI: ElectronAPI = {
   botChannels: {
     manifests: () => ipcRenderer.invoke('botChannels:manifests'),
     list: (agentId: string) => ipcRenderer.invoke('botChannels:list', agentId),
-    connect: (agentId: string, input: { platform: string; label?: string; credential: string }) =>
+    connect: (agentId: string, input: { platform: string; label?: string; credential?: string; credentials?: Record<string, string> }) =>
       ipcRenderer.invoke('botChannels:connect', agentId, input),
     disconnect: (agentId: string, platform: string) =>
       ipcRenderer.invoke('botChannels:disconnect', agentId, platform),
