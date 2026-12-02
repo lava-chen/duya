@@ -1,0 +1,9 @@
+{
+  "name": "@duya/mcp-bridge",
+  "version": "0.1.0",
+  "type": "module",
+  "description": "Standalone kernel-native user-space MCP stdio ResourceProvider bridge (/ext/mcp/<server>/*).",
+  "bin": {
+    "duya-mcp-bridge": "./server.mjs"
+  }
+}

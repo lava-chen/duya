@@ -1,0 +1,888 @@
+//! Multiplexed UTF-8 NDJSON Unix Domain Socket server (4 MiB frame cap).
+
+use std::collections::HashMap;
+use std::sync::Arc;
+
+use dashmap::DashMap;
+use futures_util::{SinkExt, StreamExt};
+use serde_json::json;
+use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+use tokio::net::{TcpListener, TcpStream, UnixListener, UnixStream};
+use tokio::sync::mpsc;
+use tokio_tungstenite::tungstenite::Message as WsMessage;
+use tokio_util::sync::CancellationToken;
+use tracing::{debug, info, warn};
+use ulid::Ulid;
+
+use kernel_core::ReconcileEffectParams;
+use kernel_protocol::{
+    ActorStatus, ClientForkActorRequest, ClientSendChannelRequest, ClientSignalActorRequest,
+    ClientSpawnActorRequest, CommitRequest, EffectResolution, EffectStatus, GrantSpec, HarnessSpec,
+    HelloRequest, InvokeRequest, JsonValue, KernelError, KernelErrorCode, LeaseEpoch,
+    MAX_FRAME_BYTES, ParkRequest, PushEvent, RegisterProviderRequest, ResolveEffectRequest,
+    ResolveTrapRequest, SetSecretRequest, SyscallSendRequest, SyscallSpawnRequest, TrapStatus,
+    UsageTotals, WatchJournalReply, WatchJournalRequest, WireFrame,
+};
+
+use crate::host::KernelHost;
+use crate::state::LiveBroadcastItem;
+
+/// Runs the UDS server until `shutdown` is cancelled.
+pub async fn run_uds_server(
+    host: Arc<KernelHost>,
+    shutdown: CancellationToken,
+) -> Result<(), KernelError> {
+    if host.config.socket_path.exists() {
+        let _ = std::fs::remove_file(&host.config.socket_path);
+    }
+    if let Some(parent) = host.config.socket_path.parent()
+        && !parent.as_os_str().is_empty()
+    {
+        std::fs::create_dir_all(parent).map_err(|e| {
+            KernelError::new(
+                KernelErrorCode::InternalError,
+                format!("create socket parent dir: {e}"),
+            )
+        })?;
+    }
+
+    let listener = UnixListener::bind(&host.config.socket_path).map_err(|e| {
+        KernelError::new(
+            KernelErrorCode::InternalError,
+            format!("bind UDS {}: {e}", host.config.socket_path.display()),
+        )
+    })?;
+    info!(socket = %host.config.socket_path.display(), "duya-kerneld listening on UDS");
+
+    host.spawn_scheduler_loop(shutdown.clone());
+
+    loop {
+        tokio::select! {
+            _ = shutdown.cancelled() => break,
+            accept_res = listener.accept() => {
+                match accept_res {
+                    Ok((stream, _)) => {
+                        let h = Arc::clone(&host);
+                        let sd = shutdown.clone();
+                        tokio::spawn(async move {
+                            handle_connection(h, stream, sd).await;
+                        });
+                    }
+                    Err(e) => {
+                        warn!(error = %e, "UDS accept error");
+                    }
+                }
+            }
+        }
+    }
+
+    let _ = std::fs::remove_file(&host.config.socket_path);
+    Ok(())
+}
+
+/// Runs the WebSocket control-plane server for Web/remote clients, serving the
+/// exact same `WireFrame` schema as the UDS transport (spec §3.1).
+pub async fn run_ws_server(
+    host: Arc<KernelHost>,
+    listen_addr: &str,
+    shutdown: CancellationToken,
+) -> Result<(), KernelError> {
+    let listener = TcpListener::bind(listen_addr).await.map_err(|e| {
+        KernelError::new(
+            KernelErrorCode::InternalError,
+            format!("bind WebSocket {listen_addr}: {e}"),
+        )
+    })?;
+    info!(addr = %listen_addr, "duya-kerneld listening on WebSocket");
+
+    loop {
+        tokio::select! {
+            _ = shutdown.cancelled() => break,
+            accept_res = listener.accept() => {
+                match accept_res {
+                    Ok((stream, _)) => {
+                        let h = Arc::clone(&host);
+                        let sd = shutdown.clone();
+                        tokio::spawn(async move {
+                            handle_ws_connection(h, stream, sd).await;
+                        });
+                    }
+                    Err(e) => warn!(error = %e, "WebSocket TCP accept error"),
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+async fn handle_ws_connection(
+    host: Arc<KernelHost>,
+    stream: TcpStream,
+    shutdown: CancellationToken,
+) {
+    let ws = match tokio_tungstenite::accept_async(stream).await {
+        Ok(ws) => ws,
+        Err(e) => {
+            debug!(error = %e, "WebSocket handshake failed");
+            return;
+        }
+    };
+
+    let client_id = format!("ws_{}", Ulid::new());
+    let (mut ws_sink, mut ws_stream) = ws.split();
+    let (out_tx, mut out_rx) = mpsc::unbounded_channel::<WireFrame>();
+    let watch_tokens: Arc<DashMap<String, CancellationToken>> = Arc::new(DashMap::new());
+
+    let writer_task = tokio::spawn(async move {
+        while let Some(frame) = out_rx.recv().await {
+            if let Ok(text) = serde_json::to_string(&frame)
+                && ws_sink.send(WsMessage::Text(text.into())).await.is_err()
+            {
+                break;
+            }
+        }
+    });
+
+    loop {
+        let msg = tokio::select! {
+            _ = shutdown.cancelled() => break,
+            m = ws_stream.next() => match m {
+                Some(Ok(m)) => m,
+                _ => break,
+            }
+        };
+
+        let text = match msg {
+            WsMessage::Text(t) => t,
+            WsMessage::Close(_) => break,
+            _ => continue,
+        };
+        if text.len() > MAX_FRAME_BYTES {
+            send_err(
+                &out_tx,
+                "frame_error".into(),
+                KernelError::new(
+                    KernelErrorCode::FrameTooLarge,
+                    "WebSocket frame exceeded 4 MiB hard limit",
+                ),
+            );
+            break;
+        }
+        let frame: WireFrame = match serde_json::from_str(&text) {
+            Ok(f) => f,
+            Err(e) => {
+                send_err(
+                    &out_tx,
+                    "frame_error".into(),
+                    KernelError::new(
+                        KernelErrorCode::InvalidFrame,
+                        format!("invalid JSON frame: {e}"),
+                    ),
+                );
+                continue;
+            }
+        };
+        let WireFrame::Call {
+            id, op, payload, ..
+        } = frame
+        else {
+            continue;
+        };
+        if !is_client_op(&op) {
+            send_err(
+                &out_tx,
+                id,
+                KernelError::new(
+                    KernelErrorCode::Unauthorized,
+                    "WebSocket endpoint accepts client control-plane operations only",
+                ),
+            );
+            continue;
+        }
+
+        let h = Arc::clone(&host);
+        let tx = out_tx.clone();
+        let cid = client_id.clone();
+        let watches = Arc::clone(&watch_tokens);
+        tokio::spawn(async move {
+            let res = dispatch_client_op(&h, &cid, &op, payload, tx.clone(), watches).await;
+            match res {
+                Ok(val) => send_ok(&tx, id, val),
+                Err(err) => send_err(&tx, id, err),
+            }
+        });
+    }
+
+    for entry in watch_tokens.iter() {
+        entry.value().cancel();
+    }
+    host.drivers
+        .providers
+        .unregister_by_connection(&client_id)
+        .await;
+    drop(out_tx);
+    let _ = writer_task.await;
+}
+
+#[derive(Clone)]
+enum ConnRole {
+    Unbound,
+    Harness { actor_id: String, epoch: LeaseEpoch },
+    Client,
+}
+
+async fn handle_connection(
+    host: Arc<KernelHost>,
+    stream: UnixStream,
+    shutdown: CancellationToken,
+) {
+    let conn_id = format!("conn_{}", Ulid::new());
+    let (read_half, mut write_half) = stream.into_split();
+    let (out_tx, mut out_rx) = mpsc::unbounded_channel::<WireFrame>();
+
+    let writer_task = tokio::spawn(async move {
+        while let Some(frame) = out_rx.recv().await {
+            if let Ok(mut line) = serde_json::to_string(&frame) {
+                line.push('\n');
+                if write_half.write_all(line.as_bytes()).await.is_err() {
+                    break;
+                }
+            }
+        }
+    });
+
+    let mut reader = BufReader::new(read_half);
+    let mut line_buf = Vec::new();
+    let mut role = ConnRole::Unbound;
+    let watch_tokens: Arc<DashMap<String, CancellationToken>> = Arc::new(DashMap::new());
+
+    loop {
+        line_buf.clear();
+        let n = tokio::select! {
+            _ = shutdown.cancelled() => break,
+            r = reader.read_until(b'\n', &mut line_buf) => match r {
+                Ok(n) => n,
+                Err(e) => {
+                    debug!(%conn_id, error = %e, "connection read error");
+                    break;
+                }
+            }
+        };
+        if n == 0 {
+            break;
+        }
+        if line_buf.len() > MAX_FRAME_BYTES {
+            let _ = out_tx.send(WireFrame::Reply {
+                id: "frame_error".into(),
+                ok: false,
+                result: None,
+                error: Some(KernelError::new(
+                    KernelErrorCode::FrameTooLarge,
+                    "frame exceeded 4 MiB hard limit",
+                )),
+            });
+            break;
+        }
+
+        let frame: WireFrame = match serde_json::from_slice(&line_buf) {
+            Ok(f) => f,
+            Err(e) => {
+                let _ = out_tx.send(WireFrame::Reply {
+                    id: "frame_error".into(),
+                    ok: false,
+                    result: None,
+                    error: Some(KernelError::new(
+                        KernelErrorCode::InvalidFrame,
+                        format!("invalid JSON frame: {e}"),
+                    )),
+                });
+                continue;
+            }
+        };
+
+        let WireFrame::Call {
+            id,
+            epoch,
+            op,
+            payload,
+        } = frame
+        else {
+            continue;
+        };
+
+        // Bind role on first frame.
+        if matches!(role, ConnRole::Unbound) {
+            if op == "hello" {
+                let parsed: Result<HelloRequest, _> = serde_json::from_value(payload);
+                match parsed {
+                    Ok(req) => {
+                        let aid = req.actor_id.clone();
+                        match host
+                            .handle_hello(req, conn_id.clone(), out_tx.clone())
+                            .await
+                        {
+                            Ok(reply) => {
+                                role = ConnRole::Harness {
+                                    actor_id: aid,
+                                    epoch: reply.epoch,
+                                };
+                                send_ok(&out_tx, id, serde_json::to_value(reply).unwrap());
+                            }
+                            Err(err) => {
+                                send_err(&out_tx, id, err);
+                                break;
+                            }
+                        }
+                    }
+                    Err(e) => {
+                        send_err(
+                            &out_tx,
+                            id,
+                            KernelError::new(
+                                KernelErrorCode::InvalidArgument,
+                                format!("invalid hello payload: {e}"),
+                            ),
+                        );
+                        break;
+                    }
+                }
+                continue;
+            } else if is_client_op(&op) {
+                role = ConnRole::Client;
+            } else {
+                send_err(
+                    &out_tx,
+                    id,
+                    KernelError::new(
+                        KernelErrorCode::Unauthorized,
+                        "first frame on harness connection must be 'hello'",
+                    ),
+                );
+                break;
+            }
+        }
+
+        // Dispatch concurrently so multiplexed calls (e.g. invoke + cancel_call + heartbeat) never block each other!
+        let h = Arc::clone(&host);
+        let tx = out_tx.clone();
+        let role_cloned = role.clone();
+        let cid = conn_id.clone();
+        let watches = Arc::clone(&watch_tokens);
+        tokio::spawn(async move {
+            let res = match role_cloned {
+                ConnRole::Harness {
+                    actor_id,
+                    epoch: bound_epoch,
+                } => {
+                    let req_epoch = epoch.unwrap_or(bound_epoch);
+                    dispatch_harness_op(&h, &actor_id, req_epoch, &cid, &id, &op, payload).await
+                }
+                ConnRole::Client => {
+                    dispatch_client_op(&h, &cid, &op, payload, tx.clone(), watches).await
+                }
+                ConnRole::Unbound => Err(KernelError::new(
+                    KernelErrorCode::Unauthorized,
+                    "unbound connection",
+                )),
+            };
+            match res {
+                Ok(val) => send_ok(&tx, id, val),
+                Err(err) => send_err(&tx, id, err),
+            }
+        });
+    }
+
+    // Connection closed: clean up watches, CurrentConnection providers, or active harness lease.
+    for entry in watch_tokens.iter() {
+        entry.value().cancel();
+    }
+    match role {
+        ConnRole::Harness { actor_id, epoch } => {
+            host.on_harness_disconnect(&actor_id, epoch, &conn_id).await;
+        }
+        ConnRole::Client => {
+            host.drivers
+                .providers
+                .unregister_by_connection(&conn_id)
+                .await;
+        }
+        ConnRole::Unbound => {}
+    }
+
+    drop(out_tx);
+    let _ = writer_task.await;
+}
+
+fn is_client_op(op: &str) -> bool {
+    op.starts_with("actors.")
+        || op.starts_with("channels.")
+        || op.starts_with("journal.")
+        || op.starts_with("harnesses.")
+        || op.starts_with("secrets.")
+        || op.starts_with("effects.")
+        || op.starts_with("traps.")
+        || op.starts_with("kernel.")
+        || matches!(
+            op,
+            "resources.register_provider"
+                | "resources.unregister_provider"
+                | "resources.grant"
+                | "resources.revoke"
+                | "resources.list"
+        )
+}
+
+fn send_ok(tx: &mpsc::UnboundedSender<WireFrame>, id: String, val: JsonValue) {
+    let _ = tx.send(WireFrame::Reply {
+        id,
+        ok: true,
+        result: Some(val),
+        error: None,
+    });
+}
+
+fn send_err(tx: &mpsc::UnboundedSender<WireFrame>, id: String, err: KernelError) {
+    let _ = tx.send(WireFrame::Reply {
+        id,
+        ok: false,
+        result: None,
+        error: Some(err),
+    });
+}
+
+fn parse<T: serde::de::DeserializeOwned>(v: JsonValue) -> Result<T, KernelError> {
+    serde_json::from_value(v).map_err(|e| {
+        KernelError::new(
+            KernelErrorCode::InvalidArgument,
+            format!("invalid payload: {e}"),
+        )
+    })
+}
+
+async fn dispatch_harness_op(
+    host: &Arc<KernelHost>,
+    actor_id: &str,
+    epoch: LeaseEpoch,
+    conn_id: &str,
+    call_id: &str,
+    op: &str,
+    payload: JsonValue,
+) -> Result<JsonValue, KernelError> {
+    match op {
+        "heartbeat" => Ok(serde_json::to_value(
+            host.handle_heartbeat(actor_id, epoch, conn_id).await?,
+        )
+        .unwrap()),
+        "bootstrap" => Ok(serde_json::to_value(
+            host.handle_bootstrap(actor_id, epoch, conn_id).await?,
+        )
+        .unwrap()),
+        "resources.list" => {
+            let prefix = payload.get("prefix").and_then(|v| v.as_str());
+            let resources = host
+                .handle_harness_resources_list(actor_id, epoch, conn_id, prefix)
+                .await?;
+            Ok(json!({ "resources": resources }))
+        }
+        "receive" => {
+            let timeout_ms = payload
+                .get("timeout_ms")
+                .and_then(|v| v.as_u64())
+                .unwrap_or(30_000);
+            host.handle_receive(actor_id, epoch, conn_id, timeout_ms)
+                .await
+        }
+        "poll_steer" => {
+            let limit = payload.get("limit").and_then(|v| v.as_u64()).unwrap_or(32) as u32;
+            host.handle_poll_steer(actor_id, epoch, conn_id, limit).await
+        }
+        "invoke" => {
+            let req: InvokeRequest = parse(payload)?;
+            let reply = host
+                .handle_invoke(actor_id, epoch, conn_id, call_id.to_string(), req)
+                .await?;
+            Ok(serde_json::to_value(reply).unwrap())
+        }
+        "cancel_call" => {
+            let target = payload
+                .get("target_call_id")
+                .and_then(|v| v.as_str())
+                .ok_or_else(|| {
+                    KernelError::new(KernelErrorCode::InvalidArgument, "missing target_call_id")
+                })?;
+            let cancelled = host.handle_cancel_call(actor_id, epoch, conn_id, target)?;
+            Ok(json!({ "cancelled": cancelled }))
+        }
+        "resolve_effect" => {
+            let req: ResolveEffectRequest = parse(payload)?;
+            let eff = host.handle_resolve_effect(actor_id, epoch, conn_id, req)?;
+            Ok(json!({ "effect": eff }))
+        }
+        "commit" => {
+            let req: CommitRequest = parse(payload)?;
+            let reply = host.handle_commit(actor_id, epoch, conn_id, req).await?;
+            Ok(serde_json::to_value(reply).unwrap())
+        }
+        "park" => {
+            let req: ParkRequest = parse(payload)?;
+            let reply = host.handle_park(actor_id, epoch, conn_id, req).await?;
+            Ok(serde_json::to_value(reply).unwrap())
+        }
+        "spawn" => {
+            let req: SyscallSpawnRequest = parse(payload)?;
+            host.handle_syscall_spawn(actor_id, epoch, conn_id, req)
+                .await
+        }
+        "send" => {
+            let req: SyscallSendRequest = parse(payload)?;
+            host.handle_syscall_send(actor_id, epoch, conn_id, req)
+                .await
+        }
+        other => Err(KernelError::new(
+            KernelErrorCode::InvalidArgument,
+            format!("unknown harness syscall: {other}"),
+        )),
+    }
+}
+
+async fn dispatch_client_op(
+    host: &Arc<KernelHost>,
+    client_id: &str,
+    op: &str,
+    payload: JsonValue,
+    out_tx: mpsc::UnboundedSender<WireFrame>,
+    watch_tokens: Arc<DashMap<String, CancellationToken>>,
+) -> Result<JsonValue, KernelError> {
+    match op {
+        "harnesses.register" => {
+            let name = payload
+                .get("name")
+                .and_then(|v| v.as_str())
+                .ok_or_else(|| KernelError::new(KernelErrorCode::InvalidArgument, "missing name"))?
+                .to_string();
+            let spec: HarnessSpec = parse(
+                payload
+                    .get("spec")
+                    .cloned()
+                    .ok_or_else(|| KernelError::new(KernelErrorCode::InvalidArgument, "missing spec"))?,
+            )?;
+            host.templates.register(name.clone(), spec).await;
+            Ok(json!({ "registered": true, "name": name }))
+        }
+        "harnesses.unregister" => {
+            let name = payload
+                .get("name")
+                .and_then(|v| v.as_str())
+                .ok_or_else(|| KernelError::new(KernelErrorCode::InvalidArgument, "missing name"))?;
+            let removed = host.templates.unregister(name).await;
+            Ok(json!({ "unregistered": removed }))
+        }
+        "actors.spawn" => {
+            let req: ClientSpawnActorRequest = parse(payload)?;
+            Ok(serde_json::to_value(host.handle_client_spawn(req).await?).unwrap())
+        }
+        "actors.fork" => {
+            let req: ClientForkActorRequest = parse(payload)?;
+            Ok(serde_json::to_value(host.handle_client_fork(req).await?).unwrap())
+        }
+        "actors.get" => {
+            let aid = payload
+                .get("actor_id")
+                .and_then(|v| v.as_str())
+                .ok_or_else(|| {
+                    KernelError::new(KernelErrorCode::InvalidArgument, "missing actor_id")
+                })?;
+            let actor = host.storage.get_actor(aid)?.ok_or_else(|| {
+                KernelError::new(KernelErrorCode::ActorNotFound, format!("actor not found: {aid}"))
+            })?;
+            Ok(json!({ "actor": actor }))
+        }
+        "actors.list" => {
+            let status: Option<ActorStatus> = payload
+                .get("status")
+                .cloned()
+                .map(serde_json::from_value)
+                .transpose()
+                .map_err(|e| KernelError::new(KernelErrorCode::InvalidArgument, e.to_string()))?;
+            let parent = payload.get("parent_actor_id").and_then(|v| v.as_str());
+            let limit = payload.get("limit").and_then(|v| v.as_u64()).unwrap_or(100) as u32;
+            let actors = host.storage.list_actors(status, parent, limit)?;
+            Ok(json!({ "actors": actors }))
+        }
+        "actors.signal" => {
+            let req: ClientSignalActorRequest = parse(payload)?;
+            host.handle_client_signal(req).await
+        }
+        "channels.send" => {
+            let req: ClientSendChannelRequest = parse(payload)?;
+            Ok(serde_json::to_value(host.handle_client_send_channel(client_id, req).await?).unwrap())
+        }
+        "journal.watch" => {
+            let req: WatchJournalRequest = parse(payload)?;
+            let sub_id = format!("sub_{}", Ulid::new());
+            let cancel = CancellationToken::new();
+            watch_tokens.insert(sub_id.clone(), cancel.clone());
+
+            // Transaction E step 1: subscribe to live broadcast BEFORE querying SQLite!
+            let mut rx = host.broadcaster.subscribe();
+            let h = Arc::clone(host);
+            let sid = sub_id.clone();
+            tokio::spawn(async move {
+                let mut last_sent: HashMap<String, u64> = HashMap::new();
+                // Step 2 & 3: backfill history from read pool.
+                if let Ok(history) =
+                    h.read_journal_backfill(&req.actor_id, req.from_seq, req.include_children)
+                {
+                    for ev in history {
+                        last_sent
+                            .entry(ev.actor_id.clone())
+                            .and_modify(|s| *s = (*s).max(ev.seq))
+                            .or_insert(ev.seq);
+                        if out_tx
+                            .send(WireFrame::Push {
+                                event: PushEvent::JournalEvent {
+                                    subscription_id: sid.clone(),
+                                    event: ev,
+                                },
+                            })
+                            .is_err()
+                        {
+                            return;
+                        }
+                    }
+                }
+                // Step 4: drain live stream with seq deduplication.
+                loop {
+                    tokio::select! {
+                        _ = cancel.cancelled() => break,
+                        item = rx.recv() => match item {
+                            Ok(LiveBroadcastItem::Journal(ev)) => {
+                                let matches = if req.include_children {
+                                    h.broadcaster.is_descendant_of(&req.actor_id, &ev.actor_id).await
+                                } else {
+                                    ev.actor_id == req.actor_id
+                                };
+                                if !matches {
+                                    continue;
+                                }
+                                let prev = last_sent.get(&ev.actor_id).copied().unwrap_or(0);
+                                if ev.seq <= prev {
+                                    continue;
+                                }
+                                last_sent.insert(ev.actor_id.clone(), ev.seq);
+                                if out_tx.send(WireFrame::Push {
+                                    event: PushEvent::JournalEvent {
+                                        subscription_id: sid.clone(),
+                                        event: ev,
+                                    }
+                                }).is_err() {
+                                    break;
+                                }
+                            }
+                            Ok(LiveBroadcastItem::Delta { actor_id, call_id, chunk_index, data }) => {
+                                if !req.include_ephemeral {
+                                    continue;
+                                }
+                                let matches = if req.include_children {
+                                    h.broadcaster.is_descendant_of(&req.actor_id, &actor_id).await
+                                } else {
+                                    actor_id == req.actor_id
+                                };
+                                if !matches {
+                                    continue;
+                                }
+                                if out_tx.send(WireFrame::Push {
+                                    event: PushEvent::Delta { actor_id, call_id, chunk_index, data }
+                                }).is_err() {
+                                    break;
+                                }
+                            }
+                            Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {
+                                // Re-backfill from SQLite on lag.
+                                let root_seq = last_sent.get(&req.actor_id).copied().unwrap_or(req.from_seq);
+                                if let Ok(backfill) = h.read_journal_backfill(&req.actor_id, root_seq, req.include_children) {
+                                    for ev in backfill {
+                                        let prev = last_sent.get(&ev.actor_id).copied().unwrap_or(0);
+                                        if ev.seq <= prev {
+                                            continue;
+                                        }
+                                        last_sent.insert(ev.actor_id.clone(), ev.seq);
+                                        let _ = out_tx.send(WireFrame::Push {
+                                            event: PushEvent::JournalEvent {
+                                                subscription_id: sid.clone(),
+                                                event: ev,
+                                            }
+                                        });
+                                    }
+                                }
+                            }
+                            Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
+                        }
+                    }
+                }
+            });
+
+            Ok(serde_json::to_value(WatchJournalReply {
+                subscription_id: sub_id,
+            })
+            .unwrap())
+        }
+        "journal.unwatch" => {
+            let sid = payload
+                .get("subscription_id")
+                .and_then(|v| v.as_str())
+                .ok_or_else(|| {
+                    KernelError::new(KernelErrorCode::InvalidArgument, "missing subscription_id")
+                })?;
+            if let Some((_, tok)) = watch_tokens.remove(sid) {
+                tok.cancel();
+            }
+            Ok(json!({ "ok": true }))
+        }
+        "resources.register_provider" => {
+            let req: RegisterProviderRequest = parse(payload)?;
+            host.handle_client_register_provider(req, Some(client_id.to_string()), None)
+                .await
+        }
+        "resources.unregister_provider" => {
+            let prefix = payload
+                .get("prefix")
+                .and_then(|v| v.as_str())
+                .ok_or_else(|| {
+                    KernelError::new(KernelErrorCode::InvalidArgument, "missing prefix")
+                })?;
+            let removed = host.drivers.providers.unregister(prefix).await?;
+            Ok(json!({ "unregistered": removed }))
+        }
+        "resources.list" => {
+            let prefix = payload.get("prefix").and_then(|v| v.as_str());
+            let all = host.drivers.list_all_descriptors().await;
+            let filtered: Vec<_> = all
+                .into_iter()
+                .filter(|d| prefix.is_none_or(|p| d.resource.starts_with(p)))
+                .collect();
+            Ok(json!({ "resources": filtered }))
+        }
+        "resources.grant" => {
+            let aid = payload
+                .get("actor_id")
+                .and_then(|v| v.as_str())
+                .ok_or_else(|| {
+                    KernelError::new(KernelErrorCode::InvalidArgument, "missing actor_id")
+                })?;
+            let grant: GrantSpec = parse(
+                payload
+                    .get("grant")
+                    .cloned()
+                    .ok_or_else(|| KernelError::new(KernelErrorCode::InvalidArgument, "missing grant"))?,
+            )?;
+            host.handle_client_add_grant(aid, grant).await
+        }
+        "resources.revoke" => {
+            let aid = payload
+                .get("actor_id")
+                .and_then(|v| v.as_str())
+                .ok_or_else(|| {
+                    KernelError::new(KernelErrorCode::InvalidArgument, "missing actor_id")
+                })?;
+            let gid = payload
+                .get("grant_id")
+                .and_then(|v| v.as_str())
+                .ok_or_else(|| {
+                    KernelError::new(KernelErrorCode::InvalidArgument, "missing grant_id")
+                })?;
+            host.handle_client_revoke_grant(aid, gid).await
+        }
+        "secrets.set" => {
+            let req: SetSecretRequest = parse(payload)?;
+            Ok(host.handle_client_set_secret(req).await)
+        }
+        "secrets.delete" => {
+            let name = payload
+                .get("name")
+                .and_then(|v| v.as_str())
+                .ok_or_else(|| KernelError::new(KernelErrorCode::InvalidArgument, "missing name"))?;
+            let deleted = host.drivers.secrets.delete(name);
+            Ok(json!({ "deleted": deleted }))
+        }
+        "effects.list" => {
+            let aid = payload
+                .get("actor_id")
+                .and_then(|v| v.as_str())
+                .ok_or_else(|| {
+                    KernelError::new(KernelErrorCode::InvalidArgument, "missing actor_id")
+                })?;
+            let status: Option<EffectStatus> = payload
+                .get("status")
+                .cloned()
+                .map(serde_json::from_value)
+                .transpose()
+                .map_err(|e| KernelError::new(KernelErrorCode::InvalidArgument, e.to_string()))?;
+            let effects = host.storage.list_effects(aid, status)?;
+            Ok(json!({ "effects": effects }))
+        }
+        "effects.resolve" => {
+            let aid = payload
+                .get("actor_id")
+                .and_then(|v| v.as_str())
+                .ok_or_else(|| {
+                    KernelError::new(KernelErrorCode::InvalidArgument, "missing actor_id")
+                })?
+                .to_string();
+            let key = payload
+                .get("idempotency_key")
+                .and_then(|v| v.as_str())
+                .ok_or_else(|| {
+                    KernelError::new(KernelErrorCode::InvalidArgument, "missing idempotency_key")
+                })?
+                .to_string();
+            let resolution: EffectResolution = parse(
+                payload
+                    .get("resolution")
+                    .cloned()
+                    .ok_or_else(|| {
+                        KernelError::new(KernelErrorCode::InvalidArgument, "missing resolution")
+                    })?,
+            )?;
+            let actual_usage: Option<UsageTotals> = payload
+                .get("actual_usage")
+                .cloned()
+                .map(serde_json::from_value)
+                .transpose()
+                .map_err(|e| KernelError::new(KernelErrorCode::InvalidArgument, e.to_string()))?;
+            let eff = host.storage.reconcile_effect(ReconcileEffectParams {
+                actor_id: aid.clone(),
+                fence: None,
+                idempotency_key: key,
+                resolution,
+                reconciled_by: format!("client:{client_id}"),
+                evidence: payload.get("evidence").cloned(),
+                result: payload.get("result").cloned(),
+                actual_usage,
+                now_ms: KernelHost::now_ms(),
+            })?;
+            host.publish_new_journal_events(&aid);
+            Ok(json!({ "effect": eff }))
+        }
+        "traps.list" => {
+            let aid = payload.get("actor_id").and_then(|v| v.as_str());
+            let status: Option<TrapStatus> = payload
+                .get("status")
+                .cloned()
+                .map(serde_json::from_value)
+                .transpose()
+                .map_err(|e| KernelError::new(KernelErrorCode::InvalidArgument, e.to_string()))?;
+            let traps = host.storage.list_traps(aid, status)?;
+            Ok(json!({ "traps": traps }))
+        }
+        "traps.resolve" => {
+            let req: ResolveTrapRequest = parse(payload)?;
+            Ok(serde_json::to_value(host.handle_client_resolve_trap(client_id, req).await?).unwrap())
+        }
+        "kernel.health" => Ok(serde_json::to_value(host.handle_health().await).unwrap()),
+        other => Err(KernelError::new(
+            KernelErrorCode::InvalidArgument,
+            format!("unknown client operation: {other}"),
+        )),
+    }
+}

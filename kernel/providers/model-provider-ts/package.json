@@ -1,0 +1,9 @@
+{
+  "name": "@duya/model-provider",
+  "version": "0.1.0",
+  "type": "module",
+  "description": "Standalone kernel-native user-space Model ResourceProvider (/models/*) supporting OpenAI and Anthropic streaming SSE.",
+  "bin": {
+    "duya-model-provider": "./server.mjs"
+  }
+}
