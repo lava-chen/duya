@@ -125,7 +125,14 @@ describe('E4.3 — the production build must not depend on eval code', () => {
     // It may EXTEND a production tsconfig (that is how it inherits `paths`), but
     // no production tsconfig may extend it — otherwise eval options would leak
     // into a shipped build.
-    for (const rel of ['tsconfig.json', 'apps/desktop/tsconfig.main.json', 'apps/desktop/tsconfig.renderer.json']) {
+    for (const rel of [
+      'apps/desktop/tsconfig.main.json',
+      'apps/desktop/tsconfig.preload.json',
+      'apps/desktop/tsconfig.recorder-worker.json',
+      'apps/desktop/tsconfig.renderer.json',
+      'apps/web/tsconfig.json',
+      'apps/web/tsconfig.browser.json',
+    ]) {
       const prod = readFileSync(path.join(REPO_ROOT, rel), 'utf8');
       expect(prod).not.toMatch(/evals[\\/]tsconfig/);
     }
