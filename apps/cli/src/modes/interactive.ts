@@ -1,15 +1,5 @@
-import type { LocalHostHandle } from "@duya/client/host";
-import { runTuiApp } from "../tui/app.js";
-import type { ThemeName } from "../tui/theme.js";
+import { runTuiApp, type RunTuiAppOptions } from "../tui/app.js";
 
-export interface InteractiveModeOptions {
-  host: LocalHostHandle;
-  cwd: string;
-  actorId?: string | null;
-  autoApproveProcess?: boolean;
-  theme?: ThemeName;
-}
-
-export async function runInteractiveMode(options: InteractiveModeOptions): Promise<void> {
+export async function runInteractiveMode(options: RunTuiAppOptions): Promise<void> {
   await runTuiApp(options);
 }

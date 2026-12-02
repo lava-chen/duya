@@ -18,6 +18,7 @@ interface ParsedCli {
   cwd: string;
   actorId: string | null;
   yolo: boolean;
+  inline: boolean;
   theme?: ThemeName;
 }
 
@@ -47,6 +48,7 @@ function parseCli(argv: string[]): ParsedCli {
   let cwd = process.cwd();
   let actorId: string | null = null;
   let yolo = false;
+  let inline = false;
   let theme: ThemeName | undefined;
   const rest: string[] = [];
 
@@ -62,6 +64,8 @@ function parseCli(argv: string[]): ParsedCli {
       actorId = args[++i] ?? null;
     } else if (a === "--yolo") {
       yolo = true;
+    } else if (a === "--inline" && command === "tui") {
+      inline = true;
     } else if (a === "--theme") {
       const val = args[++i];
       if (val === "dark" || val === "light") theme = val;
@@ -76,14 +80,14 @@ function parseCli(argv: string[]): ParsedCli {
     command = "run";
   }
 
-  return { command, rest, prompt, json, cwd, actorId, yolo, theme };
+  return { command, rest, prompt, json, cwd, actorId, yolo, inline, theme };
 }
 
 function printHelp(): void {
   process.stdout.write(
     [
       "Usage:",
-      "  duya [tui] [--actor <id>] [--cwd <dir>] [--theme dark|light] [--yolo]",
+      "  duya [tui] [--actor <id>] [--cwd <dir>] [--theme dark|light] [--yolo] [--inline]",
       "  duya run --prompt <text> [--json] [--actor <id>] [--cwd <dir>] [--yolo]",
       "  duya session <list|new|show|fork|cancel> [...]",
       "  duya agent list",
@@ -148,6 +152,7 @@ async function main(): Promise<void> {
           actorId: opts.actorId,
           autoApproveProcess: opts.yolo,
           theme: opts.theme,
+          inline: opts.inline,
         });
         return;
     }

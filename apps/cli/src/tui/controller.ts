@@ -14,6 +14,7 @@ import {
   type KeyPressLike,
   type KeybindingDef,
 } from "./keybindings.js";
+import { matchSlashCommands, resolveSlashCommand, type SlashMenuItem } from "./composer/slash-commands.js";
 import { resolveThemeName, type ThemeName } from "./theme.js";
 import { renderSessionView } from "./views/session.js";
 import { renderSessionsView } from "./views/sessions.js";
@@ -64,6 +65,9 @@ export class TuiController {
   private listeners = new Set<() => void>();
   private ui: TuiUiState;
   readonly editor = new EditorBuffer();
+  private slashIndex = 0;
+  private slashDismissed = false;
+  private scrollLimit = 0;
 
   constructor(options: TuiControllerOptions) {
     this.client = options.sessions;
@@ -212,6 +216,30 @@ export class TuiController {
     });
   }
 
+  getSlashMenu(): { items: readonly SlashMenuItem[]; selected: number } | undefined {
+    if (this.ui.view !== "session" || this.slashDismissed) return undefined;
+    const items = matchSlashCommands(this.editor.text);
+    return items && { items, selected: this.slashIndex };
+  }
+
+  async chooseSlashCommand(id: string, completeOnly = false): Promise<void> {
+    const item = this.getSlashMenu()?.items.find((command) => command.id === id);
+    if (!item) return;
+    if (completeOnly || item.required) {
+      this.editor.text = `/${item.id}${item.argument ? " " : ""}`;
+      this.editor.cursor = this.editor.text.length;
+      this.updateInput(true);
+      return;
+    }
+    this.resetInput();
+    await this.handleInputLine(`/${item.id}`);
+  }
+
+  setScrollLimit(limit: number): void {
+    this.scrollLimit = limit;
+    if (this.ui.scrollOffset > limit) this.ui = { ...this.ui, scrollOffset: limit };
+  }
+
   async handleInputLine(rawLine: string): Promise<void> {
     const trimmed = rawLine.trim();
     if (!trimmed) return;
@@ -220,11 +248,13 @@ export class TuiController {
 
     this.ui = { ...this.ui, notice: null };
 
-    if (trimmed === "/quit" || trimmed === "/exit") {
+    const slash = resolveSlashCommand(trimmed);
+    const command = slash?.command.id;
+    if (command === "quit") {
       this.onExit?.();
       return;
     }
-    if (trimmed === "/sessions") {
+    if (command === "sessions") {
       await this.refreshSessions();
       const idx = Math.max(
         0,
@@ -234,19 +264,23 @@ export class TuiController {
       this.notify();
       return;
     }
-    if (trimmed === "/settings") {
+    if (command === "settings") {
       this.ui = { ...this.ui, view: this.ui.view === "settings" ? "session" : "settings" };
       this.notify();
       return;
     }
-    if (trimmed === "/new") {
+    if (command === "new") {
       const id = await this.createAndSwitchSession();
       this.ui = { ...this.ui, notice: `Created session ${id.slice(0, 12)}` };
       this.notify();
       return;
     }
-    if (!trimmed.includes("\n") && trimmed.startsWith("/switch ")) {
-      const target = trimmed.slice("/switch ".length).trim();
+    if (slash && command === "switch") {
+      const target = slash.argument;
+      if (!target) {
+        this.showNotice("Usage: /switch <session ID>");
+        return;
+      }
       await this.refreshSessions();
       const match = this.sessionList.find(
         (s) => s.actorId === target || s.actorId.startsWith(target),
@@ -261,8 +295,8 @@ export class TuiController {
       this.notify();
       return;
     }
-    if (trimmed === "/fork" || (!trimmed.includes("\n") && trimmed.startsWith("/fork "))) {
-      const arg = trimmed.slice("/fork".length).trim();
+    if (slash && command === "fork") {
+      const arg = slash.argument;
       const parsed = arg ? Number(arg) : null;
       const atCpSeq = parsed !== null && Number.isInteger(parsed) && parsed > 0 ? parsed : null;
       const forked = await session.fork({ atCpSeq });
@@ -272,13 +306,13 @@ export class TuiController {
       this.notify();
       return;
     }
-    if (trimmed === "/cancel") {
+    if (command === "cancel") {
       await session.cancel("user_cancelled");
       this.ui = { ...this.ui, notice: "Cancel signal sent" };
       this.notify();
       return;
     }
-    if (trimmed === "/approve") {
+    if (command === "approve") {
       const trap = session.store.getSnapshot().pendingTraps[0];
       if (!trap) {
         this.ui = { ...this.ui, notice: "No pending trap" };
@@ -290,7 +324,7 @@ export class TuiController {
       this.notify();
       return;
     }
-    if (trimmed === "/deny") {
+    if (command === "deny") {
       const trap = session.store.getSnapshot().pendingTraps[0];
       if (!trap) {
         this.ui = { ...this.ui, notice: "No pending trap" };
@@ -302,13 +336,13 @@ export class TuiController {
       this.notify();
       return;
     }
-    if (trimmed === "/raw") {
+    if (command === "raw") {
       this.ui = { ...this.ui, rawMode: !this.ui.rawMode, scrollOffset: 0 };
       this.notify();
       return;
     }
-    if (trimmed === "/theme" || (!trimmed.includes("\n") && trimmed.startsWith("/theme "))) {
-      const arg = trimmed.slice("/theme".length).trim().toLowerCase();
+    if (slash && command === "theme") {
+      const arg = slash.argument.toLowerCase();
       const nextTheme: ThemeName =
         arg === "dark" || arg === "light"
           ? arg
@@ -335,9 +369,18 @@ export class TuiController {
     this.notify();
   }
 
-  private updateInput(): void {
+  private updateInput(dismissSlash = false): void {
+    this.slashIndex = 0;
+    this.slashDismissed = dismissSlash;
     this.ui = { ...this.ui, input: this.editor.text };
     this.notify();
+  }
+
+  private resetInput(): void {
+    this.editor.text = "";
+    this.editor.cursor = 0;
+    this.ui = { ...this.ui, scrollOffset: 0 };
+    this.updateInput();
   }
 
   insertText(text: string): void {
@@ -434,6 +477,33 @@ export class TuiController {
       return;
     }
 
+    const menu = this.getSlashMenu();
+    if (menu) {
+      if (action === "cancel" || key.name === "escape") {
+        this.slashDismissed = true;
+        this.notify();
+        return;
+      }
+      if (key.name === "up" || key.name === "down" || key.name === "tab") {
+        if (key.name === "tab") {
+          const choice = menu.items[menu.selected];
+          if (choice) await this.chooseSlashCommand(choice.id, true);
+        } else if (menu.items.length) {
+          const step = key.name === "up" ? -1 : 1;
+          this.slashIndex = (menu.selected + step + menu.items.length) % menu.items.length;
+          this.notify();
+        }
+        return;
+      }
+      if ((key.name === "return" || key.name === "enter") && !key.shift && !key.meta) {
+        const choice = menu.items[menu.selected];
+        if (choice) {
+          await this.chooseSlashCommand(choice.id);
+          return;
+        }
+      }
+    }
+
     const snap = this.activeSession?.store.getSnapshot();
 
     if (
@@ -452,7 +522,7 @@ export class TuiController {
     }
 
     if (action === "scroll-up" || key.name === "pageup") {
-      this.ui = { ...this.ui, scrollOffset: this.ui.scrollOffset + 5 };
+      this.ui = { ...this.ui, scrollOffset: Math.min(this.scrollLimit, this.ui.scrollOffset + 5) };
       this.notify();
       return;
     }
@@ -468,10 +538,7 @@ export class TuiController {
         return;
       }
       const line = this.ui.input;
-      this.editor.text = "";
-      this.editor.cursor = 0;
-      this.ui = { ...this.ui, input: "", scrollOffset: 0 };
-      this.notify();
+      this.resetInput();
       await this.handleInputLine(line);
       return;
     }

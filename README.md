@@ -161,7 +161,7 @@ npm run kernel:conformance
 ### Run a product locally
 
 - **Desktop:** `npm run -w @duya/desktop dev`
-- **CLI/TUI:** `npm run build:cli` followed by `npm run dev:tui`
+- **CLI/TUI:** `npm run build:cli` followed by `npm run dev:tui`. The TUI fills the terminal pane by default. Type `/` to browse commands, use ↑/↓ to select, and press Enter to run or Tab to complete. Use `npm run dev:tui -- --inline` for the terminal’s native scrollback.
 - **Web:** start a compatible local Host, then run `npm run -w @duya/web build` and `npm run -w @duya/web start`
 
 For release downloads, see [GitHub Releases](https://github.com/lava-chen/duya/releases). The CLI installers are [`install.sh`](install.sh) and [`install.ps1`](install.ps1).

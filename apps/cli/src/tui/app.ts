@@ -16,6 +16,7 @@ export interface RunTuiAppOptions {
   actorId?: string | null;
   autoApproveProcess?: boolean;
   theme?: ThemeName;
+  inline?: boolean;
 }
 
 export async function runTuiApp(options: RunTuiAppOptions): Promise<void> {
@@ -46,7 +47,7 @@ export async function runTuiApp(options: RunTuiAppOptions): Promise<void> {
     onExit: stop,
   });
   const shell = new SessionShell(controller);
-  const inline = new InlineSurface((text) => terminal.write(text));
+  const inline = options.inline ? new InlineSurface((text) => terminal.write(text)) : undefined;
   const overlay = new AltOverlaySurface((text) => terminal.write(text));
   let view: ReturnType<TuiController["getUiState"]>["view"] = "session";
   let leaveOverlay: (() => void) | undefined;
@@ -77,7 +78,8 @@ export async function runTuiApp(options: RunTuiAppOptions): Promise<void> {
     if (event.action === "wheel") {
       const name = event.button === 0 ? "up" : "down";
       enqueue(() => controller.handleKey({
-        name: controller.getUiState().view === "sessions" ? name : name === "up" ? "pageup" : "pagedown",
+        name: controller.getUiState().view === "sessions" || hit?.meta.id === "slash"
+          ? name : name === "up" ? "pageup" : "pagedown",
       }));
       return true;
     }
@@ -88,6 +90,7 @@ export async function runTuiApp(options: RunTuiAppOptions): Promise<void> {
       if (id === "session" && currentView === "sessions" && typeof data === "string") {
         await controller.switchSession(data);
       } else if (currentView === "session") {
+        if (id === "slash" && typeof data === "string") await controller.chooseSlashCommand(data);
         if (id === "mouse") toggleMouse();
         if (id === "cursor" && typeof data === "number") controller.moveCursor(data);
         if (id === "cancel") await controller.handleInputLine("/cancel");
@@ -111,16 +114,20 @@ export async function runTuiApp(options: RunTuiAppOptions): Promise<void> {
         leaveOverlay?.();
         leaveOverlay = undefined;
         if (nextView === "session") {
-          overlay.close();
-          inline.invalidate();
+          if (inline) {
+            overlay.close();
+            inline.invalidate();
+          }
         } else {
           leaveOverlay = focus.push((event, hit) => event.type !== "paste" && onEvent(event, hit));
         }
         view = nextView;
       }
       if (view === "session") {
-        const { lines, history } = shell.render(width, height, mouse);
-        inline.render({ width, height, lines, theme }, history);
+        const { lines, history } = shell.render(width, height, mouse, !inline);
+        const frame = { width, height, lines, theme };
+        if (inline) inline.render(frame, history);
+        else overlay.render(frame);
       } else {
         const lines = view === "sessions"
           ? shell.renderPicker(height)
@@ -141,13 +148,13 @@ export async function runTuiApp(options: RunTuiAppOptions): Promise<void> {
     },
     restoreSurface: () => {
       overlay.close();
-      inline.close();
+      inline?.close();
     },
     onEvent: (event) => {
-      if (event.type === "cursor") inline.setCursor(event.row, event.col);
+      if (event.type === "cursor") inline?.setCursor(event.row, event.col);
       else {
         const hit = event.type === "mouse"
-          ? (view === "session" ? inline : overlay).hit(event.row, event.col)
+          ? (view === "session" && inline ? inline : overlay).hit(event.row, event.col)
           : undefined;
         focus.dispatch(event, hit);
       }
@@ -157,7 +164,7 @@ export async function runTuiApp(options: RunTuiAppOptions): Promise<void> {
   const unsubscribe = controller.subscribe(() => scheduler.schedule());
   try {
     terminal.start();
-    inline.start();
+    inline?.start();
     terminal.setMouse(mouse);
     scheduler.schedule();
     await controller.init(options.actorId);

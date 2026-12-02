@@ -3,6 +3,7 @@ import { SessionStore, type DuyaSessionClient, type OpenSessionHandle, type Sess
 import { CODING_PROTOCOL_ID, CODING_TRAITS } from "@duya/harness/agents/coding/protocol";
 import { buildCodingGrants } from "../grants.js";
 import { TuiController } from "./controller.js";
+import { SessionShell } from "./shell/session-shell.js";
 
 function makeFakeSessionClient() {
   const calls: string[] = [];
@@ -112,6 +113,86 @@ function makeFakeSessionClient() {
 }
 
 describe("TuiController", () => {
+  it("filters slash commands, fills arguments, and only sends plain messages to the actor", async () => {
+    const fake = makeFakeSessionClient();
+    const controller = new TuiController({
+      sessions: fake.client, harnessName: "duya-coding", cwd: "/tmp/ws", grants: buildCodingGrants(),
+    });
+    await controller.init();
+
+    controller.insertText("/");
+    expect(controller.getSlashMenu()?.items[0]?.id).toBe("sessions");
+    await controller.handleKey({ name: "down" });
+    expect(controller.getSlashMenu()?.selected).toBe(1);
+    await controller.handleKey({ name: "escape" });
+    expect(controller.getSlashMenu()).toBeUndefined();
+    expect(controller.getUiState().input).toBe("/");
+
+    controller.insertText("set");
+    expect(controller.getSlashMenu()?.items.map((item) => item.id)).toEqual(["settings"]);
+    await controller.handleKey({ name: "return" });
+    expect(controller.getUiState().view).toBe("settings");
+    await controller.handleKey({ name: "escape" });
+    controller.insertText("/th");
+    await controller.handleKey({ name: "tab" });
+    expect(controller.getUiState().input).toBe("/theme ");
+    controller.insertText("light");
+    await controller.handleKey({ name: "return" });
+    expect(controller.getUiState().theme).toBe("light");
+
+    controller.insertText("/sw");
+    await controller.chooseSlashCommand("switch");
+    expect(controller.getUiState().input).toBe("/switch ");
+    controller.insertText("actor_main");
+    await controller.handleKey({ name: "return" });
+    expect(controller.getUiState().notice).toBe("Switched to actor_main");
+    expect(fake.calls.some((call) => call.startsWith("send:"))).toBe(false);
+
+    controller.insertText("/unknown");
+    expect(controller.getSlashMenu()?.items).toEqual([]);
+    await controller.handleKey({ name: "return" });
+    expect(fake.calls.some((call) => call.startsWith("send:") && call.includes("/unknown"))).toBe(true);
+    await controller.dispose();
+  });
+
+  it("fills the fullscreen viewport and puts the slash choices above the input", async () => {
+    const fake = makeFakeSessionClient();
+    const controller = new TuiController({
+      sessions: fake.client, harnessName: "duya-coding", cwd: "/tmp/ws", grants: buildCodingGrants(),
+    });
+    await controller.init();
+    fake.getStore("actor_main").dispatch({
+      type: "entries_synced",
+      reply: {
+        actor_id: "actor_main", cp_seq: 20, head_entry_id: "e20", base_entry_id: null, actor_last_entry_seq: 20,
+        entries: Array.from({ length: 20 }, (_, index) => ({
+          actor_id: "actor_main", entry_id: `e${index + 1}`, entry_seq: index + 1, parent_id: null,
+          kind: "conversation.user_msg",
+          data: { kind: "conversation.user_msg", content: [{ type: "text", text: `message-${index + 1}` }] },
+          created_at_ms: index,
+        })),
+      },
+    });
+    const shell = new SessionShell(controller);
+    const transcript = () => shell.render(80, 16, true, true).lines.flatMap((line) => line.spans.map((span) => span.text));
+    expect(transcript()).toContain(" message-20 ");
+    await controller.handleKey({ name: "pageup" });
+    expect(transcript()).toContain(" message-15 ");
+    expect(transcript()).not.toContain(" message-20 ");
+    await controller.handleKey({ name: "pagedown" });
+    expect(transcript()).toContain(" message-20 ");
+    controller.insertText("/se");
+    const { lines, history } = shell.render(80, 16, true, true);
+    expect(lines).toHaveLength(16);
+    expect(lines[0].spans.some((span) => span.text.includes("actor_main"))).toBe(true);
+    expect(lines[15].spans.some((span) => span.text.includes("Tab Complete"))).toBe(true);
+    expect(lines[14].spans.map((span) => span.text).join("")).toContain("/se");
+    expect(lines.find((line) => line.hit?.data === "settings")?.hit).toMatchObject({ id: "slash" });
+    expect(history).toEqual([]);
+    expect(new SessionShell(controller).render(80, 16, true, false).history.length).toBeGreaterThan(0);
+    await controller.dispose();
+  });
+
   it("handles send vs steer, cancel on Esc, trap y/n, session picker, and /fork", async () => {
     const fake = makeFakeSessionClient();
     const controller = new TuiController({
