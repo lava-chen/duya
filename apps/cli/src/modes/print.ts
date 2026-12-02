@@ -68,12 +68,20 @@ async function runSingleTurn(session: OpenSessionHandle, promptText: string): Pr
         return;
       }
 
-      const cancelled = newEntries.find((e) => {
+      const note = newEntries.find((e) => {
         if (e.kind !== "common.system_note") return false;
         const d = e.data as { reason?: string } | null;
-        return d?.reason === "cancelled";
+        return d?.reason === "cancelled" || d?.reason === "error";
       });
-      if (cancelled) {
+      if (note) {
+        const d = note.data as { reason?: string; detail?: { message?: unknown } };
+        if (d.reason === "error") {
+          const msg =
+            typeof d.detail?.message === "string" ? d.detail.message : "Model turn failed";
+          unsub();
+          reject(new Error(msg));
+          return;
+        }
         process.stdout.write("\n[cancelled]\n");
         unsub();
         resolve();

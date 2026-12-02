@@ -1,5 +1,9 @@
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
 import { describe, expect, it } from "vitest";
 import { SessionStore, type DuyaSessionClient, type OpenSessionHandle, type SessionSummary } from "@duya/client";
+import { HostModelRegistryService } from "@duya/client/host";
 import { CODING_PROTOCOL_ID, CODING_TRAITS } from "@duya/agent-coding/protocol";
 import { buildCodingGrants } from "../grants.js";
 import { TuiController } from "./controller.js";
@@ -109,7 +113,7 @@ function makeFakeSessionClient() {
     },
   } as unknown as DuyaSessionClient;
 
-  return { client, calls, getStore };
+  return { client, calls, summaries, getStore };
 }
 
 describe("TuiController", () => {
@@ -280,6 +284,129 @@ describe("TuiController", () => {
     expect(controller.getUiState().theme).toBe("light");
     await controller.handleKey({ name: "escape" });
     expect(controller.getUiState().view).toBe("session");
+    // 7. /model all opens full preloaded catalog, filters, and selects a model
+    await controller.handleInputLine("/model all anthropic:");
+    expect(controller.getUiState().view).toBe("models");
+    expect(controller.getUiState().modelScope).toBe("all");
+    expect(controller.getModels().length).toBeGreaterThan(5);
+    expect(controller.render(80, 24)).toContain("Models (");
+    await controller.handleKey({ name: "down" });
+    await controller.handleKey({ name: "return" });
+    expect(controller.getUiState().view).toBe("session");
+    expect(controller.getModels().some((model) => `${model.providerId}:${model.modelId}` === controller.getUiState().activeModel)).toBe(true);
+
+    await controller.dispose();
+  });
+
+  it("handles /login, /register, and /logout end-to-end in TUI", async () => {
+    const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), "duya-tui-reg-"));
+    try {
+      const fake = makeFakeSessionClient();
+      const registry = new HostModelRegistryService({ dataDir: tempDir });
+      const controller = new TuiController({
+        sessions: fake.client,
+        harnessName: "duya-coding",
+        cwd: "/tmp/ws",
+        grants: buildCodingGrants(),
+        registry,
+      });
+      await controller.init("actor_main");
+
+      // /model defaults to ready providers (empty before /login)
+      await controller.handleInputLine("/model");
+      expect(controller.getUiState().view).toBe("models");
+      expect(controller.getUiState().modelScope).toBe("ready");
+      expect(controller.getModels()).toHaveLength(0);
+      expect(controller.render(80, 24)).toContain("[ready]");
+
+      // Pressing 'f' toggles to 'all'
+      await controller.handleKey({ sequence: "f" });
+      expect(controller.getUiState().modelScope).toBe("all");
+      expect(controller.getModels().length).toBeGreaterThan(1000);
+      await controller.handleKey({ name: "escape" });
+
+      // /login without args opens interactive Providers view
+      await controller.handleInputLine("/login");
+      expect(controller.getUiState().view).toBe("providers");
+      expect(controller.getProviders().length).toBeGreaterThanOrEqual(40);
+      expect(controller.render(80, 24)).toContain("Providers & Auth");
+
+      // API key login -> /model ready now shows only anthropic models
+      await controller.handleInputLine("/login anthropic sk-ant-test-key");
+      expect(await registry.listAccounts()).toHaveLength(1);
+      await controller.handleInputLine("/model");
+      expect(controller.getUiState().modelScope).toBe("ready");
+      expect(controller.getModels().length).toBeGreaterThan(5);
+      expect(controller.getModels().every((m) => m.providerId === "anthropic")).toBe(true);
+
+      await controller.handleInputLine("/register anthropic:claude-sonnet-4-5-20250929 my-claude");
+      expect(controller.getUiState().view).toBe("session");
+      expect(controller.getUiState().activeModel).toBe("anthropic:claude-sonnet-4-5-20250929");
+      expect(registry.listRegisteredProfiles().map((p) => p.id)).toContain("my-claude");
+
+      // /logout clears stored credential and ready model list
+      await controller.handleInputLine("/logout anthropic");
+      expect(await registry.listAccounts()).toHaveLength(0);
+      await controller.handleInputLine("/model");
+      expect(controller.getModels()).toHaveLength(0);
+
+      await controller.dispose();
+    } finally {
+      fs.rmSync(tempDir, { recursive: true, force: true });
+    }
+  });
+
+  it("skips FAILED and TERMINATED sessions on init and starts a new session when sending on a terminal actor", async () => {
+    const fake = makeFakeSessionClient();
+    fake.summaries.splice(0, fake.summaries.length, {
+      actorId: "actor_failed",
+      protocol: CODING_PROTOCOL_ID,
+      traits: [...CODING_TRAITS],
+      status: "FAILED",
+      title: null,
+      workspace: "/tmp/ws",
+      cpSeq: 1,
+      parentActorId: null,
+      forkedFromActorId: null,
+      createdAtMs: 100,
+      updatedAtMs: 200,
+    });
+    fake.getStore("actor_failed").dispatch({
+      type: "journal_event",
+      event: {
+        actor_id: "actor_failed",
+        seq: 1,
+        epoch: 1,
+        event_type: "ACTOR_FAILED",
+        correlation_id: null,
+        causation_ref: null,
+        payload: {},
+        created_at_ms: 200,
+      },
+    });
+
+    const controller = new TuiController({
+      sessions: fake.client,
+      harnessName: "duya-coding",
+      cwd: "/tmp/ws",
+      grants: buildCodingGrants(),
+    });
+
+    // When only FAILED/TERMINATED sessions exist, init creates a fresh ready session
+    await controller.init();
+    const initialActor = controller.getActiveProjection().actorId;
+    expect(initialActor).not.toBe("actor_failed");
+
+    // If user switches to the old FAILED session and sends a prompt, TUI continues in a new session
+    await controller.switchSession("actor_failed");
+    expect(controller.getActiveProjection().status).toBe("FAILED");
+    await controller.handleInputLine("continue please");
+    const continuedActor = controller.getActiveProjection().actorId;
+    expect(continuedActor).not.toBe("actor_failed");
+    expect(fake.calls).toContain(
+      `send:${continuedActor}:{"kind":"user_msg","content":[{"type":"text","text":"continue please"}]}`,
+    );
+    expect(controller.getUiState().notice).toContain("Previous session failed; continued in");
 
     await controller.dispose();
   });

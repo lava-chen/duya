@@ -66,8 +66,13 @@ export async function runJsonMode(options: JsonModeOptions): Promise<void> {
           }
           if (entry.kind === "common.system_note") {
             const d = entry.data as { reason?: string } | null;
-            if (d?.reason === "cancelled") {
-              emitJson({ type: "done", actorId, stopReason: "cancelled", entryCount: snap.entries.length });
+            if (d?.reason === "cancelled" || d?.reason === "error") {
+              emitJson({
+                type: "done",
+                actorId,
+                stopReason: d.reason,
+                entryCount: snap.entries.length,
+              });
               unsub();
               resolve();
               return;

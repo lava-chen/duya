@@ -1,4 +1,6 @@
-import { EditorBuffer } from "@duya/tui";
+import { EditorBuffer } from "./engine/index.js";
+import type { AuthAccountMeta, ProviderDefinition, ResolvedModelSpec } from "@duya/ai";
+import type { OAuthInteractionDriver } from "@duya/ai/auth";
 import {
   isSessionRunning,
   type DuyaSessionClient,
@@ -6,8 +8,13 @@ import {
   type SessionProjection,
   type SessionSummary,
 } from "@duya/client";
+import {
+  createLoopbackOAuthDriver,
+  HostModelCatalogService,
+  HostModelRegistryService,
+} from "@duya/client/host";
 import { CODING_PROTOCOL_ID } from "@duya/agent-coding/protocol";
-import type { GrantSpec } from "@duya/protocol";
+import type { ActorStatus, GrantSpec } from "@duya/protocol";
 import {
   loadKeybindings,
   matchKeyAction,
@@ -16,6 +23,8 @@ import {
 } from "./keybindings.js";
 import { matchSlashCommands, resolveSlashCommand, type SlashMenuItem } from "./composer/slash-commands.js";
 import { resolveThemeName, type ThemeName } from "./theme.js";
+import { renderModelsView } from "./views/models.js";
+import { renderProvidersView } from "./views/providers.js";
 import { renderSessionView } from "./views/session.js";
 import { renderSessionsView } from "./views/sessions.js";
 import { renderSettingsView } from "./views/settings.js";
@@ -26,13 +35,29 @@ export interface TuiModelProfile {
   upstreamModel: string;
 }
 
+function isTerminalActorStatus(status: ActorStatus): boolean {
+  return status === "TERMINATED" || status === "FAILED";
+}
+
+function isTerminalActorError(err: unknown): boolean {
+  if (err && typeof err === "object" && (err as { code?: unknown }).code === "ACTOR_TERMINATED") {
+    return true;
+  }
+  return err instanceof Error && /\bis terminal\b/i.test(err.message);
+}
+
 export type TuiKeyEvent = KeyPressLike;
 
 export interface TuiUiState {
   input: string;
-  view: "session" | "sessions" | "settings";
+  view: "session" | "sessions" | "settings" | "models" | "providers";
   theme: ThemeName;
   selectedSessionIdx: number;
+  selectedModelIdx: number;
+  selectedProviderIdx: number;
+  activeModel: string | null;
+  modelFilter: string;
+  modelScope: "ready" | "all";
   scrollOffset: number;
   rawMode: boolean;
   notice: string | null;
@@ -44,6 +69,9 @@ export interface TuiControllerOptions {
   cwd: string;
   grants: GrantSpec[];
   profiles?: TuiModelProfile[];
+  catalog?: HostModelCatalogService;
+  registry?: HostModelRegistryService;
+  oauthDriverFactory?: (providerId: string) => OAuthInteractionDriver;
   theme?: ThemeName;
   keybindings?: KeybindingDef[];
   initialActorId?: string | null;
@@ -56,12 +84,18 @@ export class TuiController {
   private readonly cwd: string;
   private readonly grants: GrantSpec[];
   private readonly profiles: TuiModelProfile[];
+  private readonly catalog?: HostModelCatalogService;
+  private readonly registry: HostModelRegistryService;
+  private readonly oauthDriverFactory?: (providerId: string) => OAuthInteractionDriver;
   private readonly keybindings: KeybindingDef[];
   private readonly onExit?: () => void;
 
   private activeSession: OpenSessionHandle | null = null;
   private unsubStore: (() => void) | null = null;
   private sessionList: SessionSummary[] = [];
+  private modelList: ResolvedModelSpec[] = [];
+  private providerList: ProviderDefinition[] = [];
+  private accountList: AuthAccountMeta[] = [];
   private listeners = new Set<() => void>();
   private ui: TuiUiState;
   readonly editor = new EditorBuffer();
@@ -74,14 +108,23 @@ export class TuiController {
     this.harnessName = options.harnessName;
     this.cwd = options.cwd;
     this.grants = options.grants;
-    this.profiles = options.profiles ?? [];
+    this.profiles = [...(options.profiles ?? [])];
+    this.catalog = options.catalog;
+    this.registry = options.registry ?? new HostModelRegistryService();
+    this.oauthDriverFactory = options.oauthDriverFactory;
     this.keybindings = options.keybindings ?? loadKeybindings();
     this.onExit = options.onExit;
+    const defaultProfile = this.profiles[0];
     this.ui = {
       input: "",
       view: "session",
       theme: options.theme ?? resolveThemeName(),
       selectedSessionIdx: 0,
+      selectedModelIdx: 0,
+      selectedProviderIdx: 0,
+      activeModel: defaultProfile ? `${defaultProfile.protocol}:${defaultProfile.upstreamModel}` : null,
+      modelFilter: "",
+      modelScope: "ready",
       scrollOffset: 0,
       rawMode: false,
       notice: null,
@@ -118,6 +161,148 @@ export class TuiController {
     return this.activeSession;
   }
 
+  getModels(): readonly ResolvedModelSpec[] {
+    return this.modelList;
+  }
+
+  getProviders(): readonly ProviderDefinition[] {
+    return this.providerList;
+  }
+
+  getAccounts(): readonly AuthAccountMeta[] {
+    return this.accountList;
+  }
+
+  private catalogSource(): HostModelCatalogService | HostModelRegistryService {
+    return this.catalog ?? this.registry;
+  }
+
+  async loadProviders(): Promise<void> {
+    this.providerList = this.registry.listProviders();
+    this.accountList = await this.registry.listAccounts();
+    this.notify();
+  }
+
+  async loadModels(
+    filter = "",
+    scope: "ready" | "all" = this.ui.modelScope,
+  ): Promise<ResolvedModelSpec[]> {
+    const all =
+      scope === "ready"
+        ? await this.registry.listAvailableModels()
+        : await this.catalogSource().listModels();
+    const needle = filter.trim().toLowerCase();
+    this.modelList = needle
+      ? all.filter(
+          (m) =>
+            `${m.providerId}:${m.modelId}`.toLowerCase().includes(needle) ||
+            (m.displayName?.toLowerCase().includes(needle) ?? false),
+        )
+      : all;
+    this.modelList.sort((a, b) =>
+      `${a.providerId}:${a.modelId}`.localeCompare(`${b.providerId}:${b.modelId}`),
+    );
+    return this.modelList;
+  }
+
+  async refreshModels(providerId?: string): Promise<void> {
+    const result =
+      this.ui.modelScope === "ready" && !this.catalog
+        ? await this.registry.refreshAvailableModels({ providerId, force: true })
+        : await this.catalogSource().refreshModels({
+            providerIds: providerId ? [providerId] : undefined,
+            force: true,
+          });
+    await this.loadModels(this.ui.modelFilter, this.ui.modelScope);
+    const updated = result.refreshedScopes.length;
+    const cached = result.notModifiedScopes.length;
+    const errs = result.errors.size;
+    this.ui = {
+      ...this.ui,
+      selectedModelIdx: 0,
+      notice: `Catalog refreshed: ${updated} updated, ${cached} unchanged${errs ? `, ${errs} failed` : ""}`,
+    };
+    this.notify();
+  }
+
+  selectModel(model: ResolvedModelSpec): void {
+    const key = `${model.providerId}:${model.modelId}`;
+    this.ui = {
+      ...this.ui,
+      view: "session",
+      activeModel: key,
+      notice: `Model: ${key}`,
+    };
+    this.notify();
+  }
+
+  async loginProvider(providerId: string, apiKey?: string): Promise<void> {
+    try {
+      const result = apiKey
+        ? await this.registry.loginApiKey({ providerId, apiKey })
+        : await this.registry.loginOAuth({
+            providerId,
+            driver:
+              this.oauthDriverFactory?.(providerId) ??
+              createLoopbackOAuthDriver({
+                onAuthUrl: (url) => this.showNotice(`Open login URL: ${url}`),
+                onDeviceCode: (info) =>
+                  this.showNotice(`Enter code ${info.userCode} at ${info.verificationUri}`),
+              }),
+          });
+      await this.loadProviders();
+      await this.loadModels(this.ui.modelFilter);
+      const refreshedCount = result.refresh?.refreshedScopes.length ?? 0;
+      this.ui = {
+        ...this.ui,
+        notice: `Logged in ${result.meta.providerId} (${result.meta.authType})${refreshedCount > 0 ? ", models synced" : ""}`,
+      };
+      this.notify();
+    } catch (err) {
+      this.showNotice(err instanceof Error ? err.message : String(err));
+    }
+  }
+
+  async logoutAccount(accountId: string): Promise<void> {
+    await this.registry.logout(accountId);
+    await this.loadProviders();
+    await this.loadModels(this.ui.modelFilter);
+    this.showNotice(`Logged out ${accountId}`);
+  }
+
+  async registerModel(
+    providerId: string,
+    modelId: string,
+    profileId?: string,
+  ): Promise<void> {
+    try {
+      const registered = await this.registry.registerModel({
+        providerId,
+        modelId,
+        profileId,
+      });
+      const idx = this.profiles.findIndex((p) => p.id === registered.profile.id);
+      const summary: TuiModelProfile = {
+        id: registered.profile.id,
+        protocol: registered.profile.providerId,
+        upstreamModel: registered.profile.modelId,
+      };
+      if (idx >= 0) this.profiles[idx] = summary;
+      else this.profiles.push(summary);
+
+      const key = `${registered.profile.providerId}:${registered.profile.modelId}`;
+      this.ui = {
+        ...this.ui,
+        view: "session",
+        activeModel: key,
+        notice: `Registered profile "${registered.profile.id}" (${key})`,
+      };
+      this.notify();
+    } catch (err) {
+      this.showNotice(err instanceof Error ? err.message : String(err));
+    }
+  }
+
   async init(initialActorId?: string | null): Promise<void> {
     await this.refreshSessions();
     if (initialActorId) {
@@ -125,9 +310,11 @@ export class TuiController {
       return;
     }
     if (this.sessionList.length > 0) {
-      const latest = this.sessionList.find((s) => s.status !== "TERMINATED") ?? this.sessionList[0]!;
-      await this.switchSession(latest.actorId);
-      return;
+      const latest = this.sessionList.find((s) => !isTerminalActorStatus(s.status));
+      if (latest) {
+        await this.switchSession(latest.actorId);
+        return;
+      }
     }
     await this.createAndSwitchSession();
   }
@@ -203,6 +390,38 @@ export class TuiController {
         rows,
       });
     }
+    if (this.ui.view === "models") {
+      return renderModelsView({
+        projection,
+        sessions: this.sessionList,
+        models: this.modelList,
+        selectedModelIdx: this.ui.selectedModelIdx,
+        activeModel: this.ui.activeModel,
+        filter: this.ui.modelFilter,
+        scope: this.ui.modelScope,
+        input: this.ui.input,
+        rawMode: this.ui.rawMode,
+        theme: this.ui.theme,
+        notice: this.ui.notice,
+        cols,
+        rows,
+      });
+    }
+    if (this.ui.view === "providers") {
+      return renderProvidersView({
+        projection,
+        sessions: this.sessionList,
+        providers: this.providerList,
+        accounts: this.accountList,
+        selectedProviderIdx: this.ui.selectedProviderIdx,
+        input: this.ui.input,
+        rawMode: this.ui.rawMode,
+        theme: this.ui.theme,
+        notice: this.ui.notice,
+        cols,
+        rows,
+      });
+    }
     return renderSessionView({
       projection,
       sessions: this.sessionList,
@@ -266,6 +485,117 @@ export class TuiController {
     }
     if (command === "settings") {
       this.ui = { ...this.ui, view: this.ui.view === "settings" ? "session" : "settings" };
+      this.notify();
+      return;
+    }
+    if (slash && command === "login") {
+      const arg = slash.argument.trim();
+      if (!arg) {
+        await this.loadProviders();
+        this.ui = {
+          ...this.ui,
+          view: this.ui.view === "providers" ? "session" : "providers",
+          selectedProviderIdx: 0,
+        };
+        this.notify();
+        return;
+      }
+      const parts = arg.split(/\s+/);
+      const providerId = parts[0]!;
+      const apiKey = parts.slice(1).join(" ").trim() || undefined;
+      const provider = this.registry.listProviders().find((p) => p.id === providerId);
+      if (!provider) {
+        this.showNotice(`Unknown provider: ${providerId}`);
+        return;
+      }
+      if (!apiKey && !provider.oauth) {
+        this.showNotice(`Usage: /login ${providerId} <apiKey>`);
+        return;
+      }
+      await this.loginProvider(providerId, apiKey);
+      return;
+    }
+    if (slash && command === "logout") {
+      const target = slash.argument.trim();
+      if (!target) {
+        const accounts = await this.registry.listAccounts();
+        if (accounts.length === 0) {
+          this.showNotice("No stored provider accounts");
+          return;
+        }
+        await this.loadProviders();
+        this.ui = { ...this.ui, view: "providers", notice: "Press d to logout selected provider" };
+        this.notify();
+        return;
+      }
+      await this.logoutAccount(target);
+      return;
+    }
+    if (slash && command === "register") {
+      const arg = slash.argument.trim();
+      if (!arg) {
+        await this.loadModels("", "all");
+        this.ui = {
+          ...this.ui,
+          view: "models",
+          modelScope: "all",
+          modelFilter: "",
+          selectedModelIdx: 0,
+          notice: "Press 'a' on any model to register it as a profile",
+        };
+        this.notify();
+        return;
+      }
+      const [specArg, profileId] = arg.split(/\s+/, 2);
+      const colonIdx = specArg!.indexOf(":");
+      if (colonIdx <= 0 || colonIdx === specArg!.length - 1) {
+        this.showNotice("Usage: /register <providerId>:<modelId> [profileId]");
+        return;
+      }
+      const providerId = specArg!.slice(0, colonIdx);
+      const modelId = specArg!.slice(colonIdx + 1);
+      await this.registerModel(providerId, modelId, profileId);
+      return;
+    }
+    if (slash && command === "model") {
+      const arg = slash.argument.trim();
+      if (arg === "refresh" || arg.startsWith("refresh ")) {
+        const provider = arg.slice("refresh".length).trim() || undefined;
+        await this.refreshModels(provider);
+        this.ui = { ...this.ui, view: "models" };
+        this.notify();
+        return;
+      }
+      const showAll = arg === "all" || arg.startsWith("all ");
+      const scope: "ready" | "all" = showAll ? "all" : "ready";
+      const filter = showAll ? arg.slice("all".length).trim() : arg;
+      const list = await this.loadModels(filter, scope);
+      if (filter) {
+        const exact = list.find(
+          (m) =>
+            `${m.providerId}:${m.modelId}`.toLowerCase() === filter.toLowerCase() ||
+            m.modelId.toLowerCase() === filter.toLowerCase(),
+        );
+        if (exact) {
+          this.selectModel(exact);
+          return;
+        }
+      }
+      const activeIdx = this.ui.activeModel
+        ? list.findIndex((m) => `${m.providerId}:${m.modelId}` === this.ui.activeModel)
+        : -1;
+      const notice =
+        scope === "ready" && list.length === 0
+          ? "No ready providers. Run /login first, or /model all to browse"
+          : null;
+      this.ui = {
+        ...this.ui,
+        view: this.ui.view === "models" && !arg ? "session" : "models",
+        modelScope: scope,
+        modelFilter: filter,
+        selectedModelIdx: activeIdx >= 0 ? activeIdx : 0,
+        notice,
+      };
       this.notify();
       return;
     }
@@ -337,7 +667,8 @@ export class TuiController {
       return;
     }
     if (command === "raw") {
-      this.ui = { ...this.ui, rawMode: !this.ui.rawMode, scrollOffset: 0 };
+      const mode = slash?.argument.trim();
+      this.ui = { ...this.ui, rawMode: mode === "on" ? true : mode === "off" ? false : !this.ui.rawMode, scrollOffset: 0 };
       this.notify();
       return;
     }
@@ -354,12 +685,36 @@ export class TuiController {
       return;
     }
 
+    const continueInNewSession = async (prevStatus: ActorStatus) => {
+      const nextId = await this.createAndSwitchSession();
+      const nextSession = this.activeSession;
+      if (nextSession) {
+        await nextSession.send({ kind: "user_msg", content: [{ type: "text", text: trimmed }] });
+      }
+      this.ui = {
+        ...this.ui,
+        notice: `Previous session ${prevStatus.toLowerCase()}; continued in ${nextId.slice(0, 12)}`,
+      };
+    };
+
     const snap = session.store.getSnapshot();
-    if (isSessionRunning(snap)) {
-      await session.steer({ kind: "steer", content: [{ type: "text", text: trimmed }] });
-      this.ui = { ...this.ui, notice: "Steer queued" };
+    if (isTerminalActorStatus(snap.status)) {
+      await continueInNewSession(snap.status);
+    } else if (isSessionRunning(snap)) {
+      try {
+        await session.steer({ kind: "steer", content: [{ type: "text", text: trimmed }] });
+        this.ui = { ...this.ui, notice: "Steer queued" };
+      } catch (err) {
+        if (!isTerminalActorError(err)) throw err;
+        await continueInNewSession("TERMINATED");
+      }
     } else {
-      await session.send({ kind: "user_msg", content: [{ type: "text", text: trimmed }] });
+      try {
+        await session.send({ kind: "user_msg", content: [{ type: "text", text: trimmed }] });
+      } catch (err) {
+        if (!isTerminalActorError(err)) throw err;
+        await continueInNewSession("TERMINATED");
+      }
     }
     this.notify();
   }
@@ -472,6 +827,106 @@ export class TuiController {
       }
       if (key.sequence === "r") {
         await this.handleInputLine("/raw");
+        return;
+      }
+      return;
+    }
+
+    if (this.ui.view === "models") {
+      if (action === "cancel" || key.name === "escape") {
+        this.ui = { ...this.ui, view: "session" };
+        this.notify();
+        return;
+      }
+      if (key.name === "up" || key.sequence === "k") {
+        this.ui = {
+          ...this.ui,
+          selectedModelIdx: Math.max(0, this.ui.selectedModelIdx - 1),
+        };
+        this.notify();
+        return;
+      }
+      if (key.name === "down" || key.sequence === "j") {
+        this.ui = {
+          ...this.ui,
+          selectedModelIdx: Math.min(
+            Math.max(0, this.modelList.length - 1),
+            this.ui.selectedModelIdx + 1,
+          ),
+        };
+        this.notify();
+        return;
+      }
+      if (key.name === "return" || key.name === "enter") {
+        const chosen = this.modelList[this.ui.selectedModelIdx];
+        if (chosen) this.selectModel(chosen);
+        return;
+      }
+      if (key.sequence === "a") {
+        const chosen = this.modelList[this.ui.selectedModelIdx];
+        if (chosen) await this.registerModel(chosen.providerId, chosen.modelId);
+        return;
+      }
+      if (key.sequence === "f") {
+        const nextScope: "ready" | "all" = this.ui.modelScope === "ready" ? "all" : "ready";
+        await this.loadModels(this.ui.modelFilter, nextScope);
+        this.ui = {
+          ...this.ui,
+          modelScope: nextScope,
+          selectedModelIdx: 0,
+          notice: `Models scope: ${nextScope}`,
+        };
+        this.notify();
+        return;
+      }
+      if (key.sequence === "r") {
+        await this.refreshModels();
+        return;
+      }
+      return;
+    }
+
+    if (this.ui.view === "providers") {
+      if (action === "cancel" || key.name === "escape") {
+        this.ui = { ...this.ui, view: "session" };
+        this.notify();
+        return;
+      }
+      if (key.name === "up" || key.sequence === "k") {
+        this.ui = {
+          ...this.ui,
+          selectedProviderIdx: Math.max(0, this.ui.selectedProviderIdx - 1),
+        };
+        this.notify();
+        return;
+      }
+      if (key.name === "down" || key.sequence === "j") {
+        this.ui = {
+          ...this.ui,
+          selectedProviderIdx: Math.min(
+            Math.max(0, this.providerList.length - 1),
+            this.ui.selectedProviderIdx + 1,
+          ),
+        };
+        this.notify();
+        return;
+      }
+      if (key.name === "return" || key.name === "enter") {
+        const chosen = this.providerList[this.ui.selectedProviderIdx];
+        if (chosen) {
+          if (chosen.oauth) {
+            await this.loginProvider(chosen.id);
+          } else {
+            this.showNotice(`Run /login ${chosen.id} <apiKey> to configure API key`);
+          }
+        }
+        return;
+      }
+      if (key.sequence === "d") {
+        const chosen = this.providerList[this.ui.selectedProviderIdx];
+        const acc = chosen ? this.accountList.find((a) => a.providerId === chosen.id) : undefined;
+        if (acc) await this.logoutAccount(acc.accountId);
+        else this.showNotice("Selected provider has no stored account");
         return;
       }
       return;

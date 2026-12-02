@@ -17,6 +17,10 @@ const commands = [
   { id: "cancel", description: "Cancel the current turn" },
   { id: "approve", description: "Approve the pending request" },
   { id: "deny", description: "Deny the pending request" },
+  { id: "model", aliases: ["models"], argument: "[all|query|refresh [provider]]", description: "Browse ready models (or /model all)" },
+  { id: "login", argument: "[<providerId> [apiKey]]", description: "Sign in to a provider via OAuth or API key" },
+  { id: "logout", argument: "[<accountId>]", description: "Remove stored provider credentials" },
+  { id: "register", argument: "[<provider:modelId> [profileId]]", description: "Register a model profile for use" },
   { id: "quit", aliases: ["exit"], description: "Exit Duya" },
 ] as const satisfies readonly SlashCommand[];
 

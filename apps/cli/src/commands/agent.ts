@@ -1,4 +1,4 @@
-import type { LocalHostHandle } from "@duya/client/host";
+import { formatModelProfileLabel, type LocalHostHandle } from "@duya/client/host";
 
 export async function runAgentCommand(
   host: LocalHostHandle,
@@ -13,8 +13,9 @@ export async function runAgentCommand(
   process.stdout.write("Model profiles:\n");
   for (const p of host.profiles) {
     const mounted = resources.some((r) => r.resource === `/models/${p.id}`);
+    const label = formatModelProfileLabel(p);
     process.stdout.write(
-      `  - ${p.id}\t${p.protocol}:${p.upstreamModel}\t${mounted ? "mounted" : "unmounted"}\n`,
+      `  - ${p.id}\t${label.protocol}:${label.upstreamModel}\t${mounted ? "mounted" : "unmounted"}\n`,
     );
   }
 }

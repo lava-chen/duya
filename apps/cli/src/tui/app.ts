@@ -1,5 +1,9 @@
 import { constants } from "node:os";
-import type { LocalHostHandle } from "@duya/client/host";
+import {
+  formatModelProfileLabel,
+  HostModelRegistryService,
+  type LocalHostHandle,
+} from "@duya/client/host";
 import {
   AltOverlaySurface, FocusStack, InlineSurface, RenderScheduler, TerminalDriver,
   type Hit, type UiEvent,
@@ -42,7 +46,11 @@ export async function runTuiApp(options: RunTuiAppOptions): Promise<void> {
     harnessName: options.host.codingHarnessName,
     cwd: options.cwd,
     grants: buildCodingGrants({ autoApproveProcess: options.autoApproveProcess }),
-    profiles: options.host.profiles.map(({ id, protocol, upstreamModel }) => ({ id, protocol, upstreamModel })),
+    profiles: options.host.profiles.map((p) => ({
+      id: p.id,
+      ...formatModelProfileLabel(p),
+    })),
+    registry: new HostModelRegistryService({ dataDir: options.host.dataDir }),
     theme: options.theme,
     onExit: stop,
   });
@@ -77,8 +85,9 @@ export async function runTuiApp(options: RunTuiAppOptions): Promise<void> {
     if (event.type !== "mouse" || event.shift) return false;
     if (event.action === "wheel") {
       const name = event.button === 0 ? "up" : "down";
+      const current = controller.getUiState().view;
       enqueue(() => controller.handleKey({
-        name: controller.getUiState().view === "sessions" || hit?.meta.id === "slash"
+        name: current === "sessions" || current === "models" || current === "providers" || hit?.meta.id === "slash"
           ? name : name === "up" ? "pageup" : "pagedown",
       }));
       return true;
