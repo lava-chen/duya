@@ -386,7 +386,7 @@
     "@duya/agent-protocol": "0.1.0",
     "@duya/sandbox": "0.1.0",
     "@duya/tooling": "0.1.0",
-    "axios": "^1.14.0",
+    "axios": "^1.21.1",
     "diff": "^8.0.4",
     "picomatch": "^4.0.4",
     "playwright": "^1.59.1",

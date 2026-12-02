@@ -31,7 +31,7 @@
     "@duya/sandbox": "0.1.0",
     "@duya/voice": "0.1.0",
     "@iarna/toml": "^2.2.5",
-    "@larksuiteoapi/node-sdk": "^1.60.0",
+    "@larksuiteoapi/node-sdk": "^1.77.0",
     "@lobehub/icons": "^5.4.0",
     "@nut-tree-fork/nut-js": "^4.2.6",
     "@pierre/diffs": "^1.5.1",
