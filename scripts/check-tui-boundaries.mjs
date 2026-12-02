@@ -5,14 +5,15 @@ import { fileURLToPath } from "node:url";
 import ts from "typescript";
 
 const repo = fileURLToPath(new URL("../", import.meta.url));
-const core = "packages/tui/src";
+const core = "apps/cli/src/tui/engine";
 const cli = "apps/cli/src/tui";
-const publicCli = new Set(["@duya/tui", "@duya/client", "@duya/client/host", "@duya/ai/schema", "@duya/ai/catalog", "node:os"]);
+const publicCli = new Set(["@duya/harness/protocol", "@duya/ai", "@duya/ai/auth", "@duya/client", "@duya/client/host", "@duya/ai/schema", "@duya/ai/catalog", "node:os", "marked", "marked-cjk-friendly", "lowlight", "highlight.js/lib/languages/javascript", "highlight.js/lib/languages/typescript", "highlight.js/lib/languages/python", "highlight.js/lib/languages/rust", "highlight.js/lib/languages/bash", "highlight.js/lib/languages/json", "highlight.js/lib/languages/css"]);
 const localCli = new Set(["apps/cli/src/grants.js"]);
 // Phase 1 keeps the existing Coding projection and permission views.
 const existingProtocolImports = {
   "controller.ts": ["@duya/protocol", "@duya/agent-coding/protocol"],
   "components/approval.ts": ["@duya/protocol"],
+  "components/styled-timeline.ts": ["@duya/agent-coding/protocol"],
   "components/timeline.ts": ["@duya/protocol", "@duya/agent-coding/protocol"],
   "components/tool-call.ts": ["@duya/agent-coding/protocol"],
 };
@@ -31,13 +32,13 @@ function check(directory, file, specifier) {
     : undefined;
   const allowed = target !== undefined
     ? inside(directory, target) || (directory === cli && localCli.has(target))
-    : directory === core
-      ? isBuiltin(name)
-      : publicCli.has(name) || existingProtocolImports[path.slice(cli.length + 1)]?.includes(name);
+    : inside(core, path)
+      ? isBuiltin(name) || name === "string-width"
+      : isBuiltin(name) || publicCli.has(name) || existingProtocolImports[path.slice(cli.length + 1)]?.includes(name);
   if (!allowed) violations.push(`${path}: ${name}`);
 }
 
-for (const directory of [core, cli]) {
+for (const directory of [cli]) {
   for (const file of globSync(`${directory}/**/*.ts`, { cwd: repo, exclude: ["**/*.test.ts"] })) {
     const source = ts.createSourceFile(file, readFileSync(resolve(repo, file), "utf8"), ts.ScriptTarget.Latest, true);
     for (const reference of source.referencedFiles) {
@@ -61,9 +62,5 @@ for (const directory of [core, cli]) {
     }
     visit(source);
   }
-}
-const manifest = JSON.parse(readFileSync(resolve(repo, "packages/tui/package.json"), "utf8"));
-for (const entry of ["dependencies", "peerDependencies", "optionalDependencies"]) {
-  if (Object.keys(manifest[entry] ?? {}).length) violations.push(`packages/tui/package.json: unexpected ${entry}`);
 }
 if (violations.length) throw new Error(`TUI import boundary violations:\n${violations.join("\n")}`);

@@ -11,7 +11,6 @@ packages/
   ai/                       Model providers, protocol adapters, auth, and catalog (@duya/ai)
   harness/                  Pure agent harness framework: protocol, traits, runtime, kits (@duya/harness)
   client/                   Kernel-native client core and local host bootstrapper (@duya/client)
-  tui/                      Zero-dependency terminal UI rendering engine (@duya/tui)
   ui/                       Shared React interface (@duya/ui, private during Desktop Kernel migration)
 agents/
   coding/                   Official Coding Agent built exclusively on @duya/harness (@duya/agent-coding)
@@ -22,6 +21,9 @@ kernel/
 scripts/                    Workspace builds and development tooling
 tests/fixtures/legacy-agent/ Retired Agent source snapshot used by audits
 ```
+
+The CLI owns its terminal engine, Markdown layout, and timeline under
+`apps/cli/src/tui/`. These modules are internal to the application.
 
 The npm workspace declarations in the root `package.json` are authoritative.
 The shared TypeScript workspaces currently live under `packages/`; Kernel SDKs
@@ -39,7 +41,7 @@ product Host yet.
 The main npm package dependencies are declared in workspace manifests. Avoid
 documenting removed package directories as active workspaces: the current
 shared infrastructure packages are `@duya/ai`, `@duya/harness`, `@duya/client`,
-`@duya/tui`, and `@duya/ui` (still private pending Desktop Kernel migration);
+and `@duya/ui` (still private pending Desktop Kernel migration);
 official agents live under `agents/*` (currently `@duya/agent-coding`) and
 consume `@duya/harness` strictly via public exports with no private runtime
 privileges. `@duya/client` registers `@duya/agent-coding` as its default local

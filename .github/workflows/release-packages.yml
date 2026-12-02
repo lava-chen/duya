@@ -42,14 +42,12 @@ jobs:
           npm run -w @duya/harness build
           npm run -w @duya/agent-coding build
           npm run -w @duya/client build
-          npm run -w @duya/tui build
 
       - name: Run standalone package unit tests
         run: |
           npm run -w @duya/ai test
           npm run -w @duya/harness test
           npm run -w @duya/agent-coding test
-          npm run -w @duya/tui test
 
       - name: Verify standalone pack and public exports
         run: npm run verify:packages
@@ -67,8 +65,7 @@ jobs:
             @duya/ai \
             @duya/harness \
             @duya/agent-coding \
-            @duya/client \
-            @duya/tui; do
+            @duya/client; do
             echo "Publishing ${pkg} (tag=${DIST_TAG} ${DRY_RUN})..."
             npm publish -w "${pkg}" --access public --provenance --tag "${DIST_TAG}" ${DRY_RUN}
           done

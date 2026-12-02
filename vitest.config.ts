@@ -8,7 +8,6 @@ const WORKSPACE_SOURCE_ALIASES = [
   'packages/ai',
   'packages/harness',
   'packages/client',
-  'packages/tui',
   'agents/coding',
 ].flatMap((relDir) => {
   const directory = new URL(`./${relDir}/`, import.meta.url)
@@ -72,7 +71,6 @@ export default defineConfig({
       'packages/ai/src/**/*.test.ts',
       'packages/harness/src/**/*.test.ts',
       'packages/client/src/**/*.test.ts',
-      'packages/tui/src/**/*.test.ts',
       'agents/*/src/**/*.test.ts',
       'apps/cli/src/**/*.test.ts',
       'apps/cli/test/**/*.test.ts',

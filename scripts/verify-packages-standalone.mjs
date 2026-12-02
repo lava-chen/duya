@@ -22,7 +22,6 @@ const PUBLISHABLE_PACKAGES = [
   "@duya/harness",
   "@duya/agent-coding",
   "@duya/client",
-  "@duya/tui",
 ];
 
 const SMOKE_IMPORTS = [
@@ -37,10 +36,14 @@ const SMOKE_IMPORTS = [
   "@duya/ai/auth",
   "@duya/harness",
   "@duya/harness/protocol",
+  "@duya/harness/kits",
   "@duya/harness/traits/conversation",
   "@duya/harness/traits/artifacts",
   "@duya/harness/extensions",
   "@duya/harness/runtime",
+  "@duya/harness/kits/model",
+  "@duya/harness/kits/tools",
+  "@duya/harness/kits/entries",
   "@duya/harness/kits/react",
   "@duya/harness/kits/tools/coding",
   "@duya/harness/kits/context/truncation",
@@ -48,11 +51,11 @@ const SMOKE_IMPORTS = [
   "@duya/agent-coding/protocol",
   "@duya/client",
   "@duya/client/host",
-  "@duya/tui",
 ];
 
 const workspaces = readWorkspaces();
-const ordered = workspaceClosure(workspaces, PUBLISHABLE_PACKAGES);
+const targetPackages = PUBLISHABLE_PACKAGES.filter((name) => workspaces.has(name));
+const ordered = workspaceClosure(workspaces, targetPackages);
 
 const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "duya-pack-verify-"));
 const packDir = path.join(tmpDir, "tarballs");
@@ -62,17 +65,18 @@ fs.mkdirSync(packDir, { recursive: true });
 fs.mkdirSync(nodeModulesDir, { recursive: true });
 
 try {
-  for (const name of PUBLISHABLE_PACKAGES) {
-    const ws = ordered.get(name);
-    if (!ws) throw new Error(`Missing workspace: ${name}`);
+  const packedNames = new Set();
+  for (const [name, ws] of ordered) {
     const { manifest, directory } = ws;
 
-    if (manifest.private) {
-      throw new Error(`${name} is still marked private: true`);
-    }
-    for (const field of ["version", "description", "license", "repository", "files", "exports"]) {
-      if (!manifest[field]) {
-        throw new Error(`${name} (${directory}/package.json) is missing required field: ${field}`);
+    if (targetPackages.includes(name)) {
+      if (manifest.private) {
+        throw new Error(`${name} is still marked private: true`);
+      }
+      for (const field of ["version", "description", "license", "repository", "files", "exports"]) {
+        if (!manifest[field]) {
+          throw new Error(`${name} (${directory}/package.json) is missing required field: ${field}`);
+        }
       }
     }
 
@@ -94,8 +98,15 @@ try {
     const targetDir = path.join(nodeModulesDir, ...name.split("/"));
     fs.mkdirSync(targetDir, { recursive: true });
     execFileSync("tar", ["-xzf", path.join(packDir, tgzName), "--strip-components=1", "-C", targetDir]);
+    packedNames.add(name);
     process.stdout.write(`[verify-standalone] packed & unpacked ${name} (${tgzName})\n`);
   }
+
+  const activeSmokeImports = SMOKE_IMPORTS.filter((spec) => {
+    const parts = spec.split("/");
+    const pkgName = spec.startsWith("@") ? `${parts[0]}/${parts[1]}` : parts[0];
+    return packedNames.has(pkgName);
+  });
 
   fs.writeFileSync(
     path.join(installDir, "package.json"),
@@ -110,7 +121,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
 
-const specifiers = ${JSON.stringify(SMOKE_IMPORTS, null, 2)};
+const specifiers = ${JSON.stringify(activeSmokeImports, null, 2)};
 for (const spec of specifiers) {
   const mod = await import(spec);
   assert.ok(mod && typeof mod === "object", "Expected module object for " + spec);

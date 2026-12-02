@@ -86,7 +86,7 @@ jobs:
       - if: matrix.app == 'cli'
         run: |
           node scripts/check-tui-boundaries.mjs
-          npm run -w @duya/tui test
+          npx vitest run apps/cli/src/tui
 
   kernel:
     name: Kernel (Rust + conformance)
