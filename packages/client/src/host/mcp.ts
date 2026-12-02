@@ -1,0 +1,107 @@
+import path from "node:path";
+import type { KernelClient } from "@duya/client-sdk";
+import {
+  McpManager,
+  type McpDescriptorCache,
+  type McpLogger,
+  type McpRuntimeServerSpec,
+  type McpSecretResolver,
+  type McpServerSnapshot,
+  type McpTrustStore,
+} from "@duya/mcp";
+import {
+  McpKernelMountController,
+  startMcpProviderServer,
+  type McpProviderServerHandle,
+} from "@duya/mcp/kernel";
+
+export interface EnsureMcpProvidersOptions {
+  client: KernelClient;
+  dataDir: string;
+  servers?: ReadonlyArray<McpRuntimeServerSpec>;
+  socketPath?: string;
+  trustStore?: McpTrustStore;
+  descriptorCache?: McpDescriptorCache;
+  secretResolver?: McpSecretResolver;
+  fetchImpl?: typeof fetch;
+  logger?: McpLogger;
+}
+
+export interface McpHostHandle {
+  readonly socketPath: string;
+  readonly manager: McpManager;
+  readonly mountController: McpKernelMountController;
+  listServers(): McpServerSnapshot[];
+  replaceSource(sourceKey: string, specs: ReadonlyArray<McpRuntimeServerSpec>): Promise<void>;
+  removeSource(sourceKey: string): Promise<void>;
+  stop(): Promise<void>;
+}
+
+/**
+ * Starts the embedded Host MCP supervisor (`McpManager`), binds the single shared
+ * Kernel UDS ResourceProvider socket (`<dataDir>/mcp-provider.sock`), and mounts
+ * every enabled & trusted MCP server under `/ext/mcp/<serverId>/`.
+ *
+ * Designed for direct reuse by Desktop Main, ephemeral tests, and the future Plugin Host
+ * (including in-process `InMemoryTransport` plugins).
+ */
+export async function ensureMcpProviders(
+  options: EnsureMcpProvidersOptions,
+): Promise<McpHostHandle> {
+  const socketPath = options.socketPath ?? path.join(options.dataDir, "mcp-provider.sock");
+  const manager = new McpManager({
+    trustStore: options.trustStore,
+    descriptorCache: options.descriptorCache,
+    secretResolver: options.secretResolver,
+    fetchImpl: options.fetchImpl,
+    logger: options.logger,
+  });
+
+  const server: McpProviderServerHandle = await startMcpProviderServer({
+    socketPath,
+    manager,
+  });
+
+  const mountController = new McpKernelMountController({
+    client: options.client,
+    manager,
+    socketPath,
+    logger: options.logger,
+  });
+
+  try {
+    await mountController.start();
+    if (options.servers && options.servers.length > 0) {
+      await manager.replaceSource("user", options.servers);
+      await mountController.flush();
+    }
+  } catch (err) {
+    await mountController.stop().catch(() => {});
+    await server.close().catch(() => {});
+    await manager.close().catch(() => {});
+    throw err;
+  }
+
+  return {
+    socketPath,
+    manager,
+    mountController,
+    listServers: () => manager.getSnapshots(),
+    replaceSource: async (sourceKey, specs) => {
+      await manager.replaceSource(sourceKey, specs);
+      await mountController.flush();
+    },
+    removeSource: async (sourceKey) => {
+      await manager.removeSource(sourceKey);
+      await mountController.flush();
+    },
+    async stop(): Promise<void> {
+      try {
+        await mountController.stop();
+      } finally {
+        await server.close().catch(() => {});
+        await manager.close().catch(() => {});
+      }
+    },
+  };
+}

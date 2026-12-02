@@ -8,6 +8,7 @@ import {
   type ModelProtocol,
 } from "@duya/ai";
 import type { AuthAccount } from "@duya/ai/auth";
+import type { McpRuntimeServerSpec, McpServerConfig } from "@duya/mcp";
 
 export type RegisteredModelProfile = ModelProfileConfig | ModelProfile;
 
@@ -229,4 +230,29 @@ export function loadModelProfiles(dataDir: string): RegisteredModelProfile[] {
       ...(apiKey ? { apiKey } : {}),
     },
   ];
+}
+
+/**
+ * Loads user-level MCP server declarations from `<dataDir>/mcp.json` if present.
+ * Returns `[]` when no user MCP config exists.
+ */
+export function loadMcpServers(dataDir: string): McpRuntimeServerSpec[] {
+  const mcpPath = path.join(dataDir, "mcp.json");
+  if (!fs.existsSync(mcpPath)) return [];
+  try {
+    const raw = JSON.parse(fs.readFileSync(mcpPath, "utf8")) as
+      | McpServerConfig[]
+      | { servers?: McpServerConfig[] };
+    const list = Array.isArray(raw) ? raw : raw?.servers;
+    if (!Array.isArray(list)) return [];
+    return list
+      .filter((item): item is McpServerConfig => Boolean(item && typeof item.id === "string"))
+      .map((item) => ({
+        ...item,
+        origin: item.origin ?? { kind: "user", sourcePath: mcpPath },
+        enabled: item.enabled ?? true,
+      }));
+  } catch {
+    return [];
+  }
 }

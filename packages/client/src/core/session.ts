@@ -114,6 +114,7 @@ export interface OpenSessionHandle {
 }
 
 const DEFAULT_BUDGET: BudgetSpec = {
+  max_spawn_depth: null,
   max_input_tokens: null,
   max_output_tokens: null,
   max_cost_micros_usd: null,

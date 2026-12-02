@@ -5,13 +5,21 @@ import {
 } from "@duya/agent-coding";
 import type { ModelRuntime } from "@duya/ai";
 import { connectClient, type KernelClient } from "@duya/client-sdk";
+import type {
+  McpDescriptorCache,
+  McpRuntimeServerSpec,
+  McpSecretResolver,
+  McpTrustStore,
+} from "@duya/mcp";
 import { DuyaSessionClient } from "../core/session.js";
 import {
   defaultDataDir,
+  loadMcpServers,
   loadModelProfiles,
   type RegisteredModelProfile,
 } from "./config.js";
 import { ensureKernelDaemon } from "./daemon.js";
+import { ensureMcpProviders, type McpHostHandle } from "./mcp.js";
 import { ensureModelProviders } from "./providers.js";
 
 export interface HarnessCommandRegistration {
@@ -44,6 +52,13 @@ export interface EnsureLocalHostOptions {
   /** Isolated test mode: tears down spawned daemon & providers on `dispose()`. */
   ephemeral?: boolean;
   fetchImpl?: typeof fetch;
+  /** Optional MCP servers to mount under `/ext/mcp/<serverId>/` (overrides `<dataDir>/mcp.json`). */
+  mcpServers?: ReadonlyArray<McpRuntimeServerSpec>;
+  /** Start the embedded MCP provider even when no initial servers are configured (e.g. for dynamic plugins). */
+  enableMcp?: boolean;
+  mcpTrustStore?: McpTrustStore;
+  mcpDescriptorCache?: McpDescriptorCache;
+  mcpSecretResolver?: McpSecretResolver;
 }
 
 export interface LocalHostHandle {
@@ -54,6 +69,7 @@ export interface LocalHostHandle {
   readonly profiles: RegisteredModelProfile[];
   readonly codingHarnessName: string;
   readonly registeredHarnesses: readonly string[];
+  readonly mcp: McpHostHandle | null;
   dispose(): Promise<void>;
 }
 
@@ -93,6 +109,20 @@ export async function ensureLocalHost(
     fetchImpl: options.fetchImpl,
   });
 
+  const mcpServers = options.mcpServers ?? loadMcpServers(dataDir);
+  const shouldStartMcp = options.enableMcp === true || mcpServers.length > 0;
+  const mcp = shouldStartMcp
+    ? await ensureMcpProviders({
+        client,
+        dataDir,
+        servers: mcpServers,
+        trustStore: options.mcpTrustStore,
+        descriptorCache: options.mcpDescriptorCache,
+        secretResolver: options.mcpSecretResolver,
+        fetchImpl: options.fetchImpl,
+      })
+    : null;
+
   const registrations: HarnessCommandRegistration[] = [];
   if (options.registerDefaultHarness !== false) {
     registrations.push(
@@ -124,8 +154,12 @@ export async function ensureLocalHost(
     profiles,
     codingHarnessName,
     registeredHarnesses,
+    mcp,
     async dispose(): Promise<void> {
       try {
+        if (mcp) {
+          await mcp.stop();
+        }
         if (options.ephemeral) {
           await providers.stop();
         }

@@ -1,6 +1,6 @@
 import { isModelStreamDelta } from "@duya/ai/schema";
 import type { KernelDeltaPush } from "@duya/client-sdk/ws";
-import { extractSourceCallId } from "@duya/harness/protocol";
+import { AGENT_COMMAND_COMPLETED_EVENT, extractSourceCallId } from "@duya/harness/protocol";
 import { CONVERSATION_EVENTS } from "@duya/harness/traits/conversation";
 import type {
   ActorStatus,
@@ -273,6 +273,9 @@ function applyJournalEvent(
       event.event_type === CONVERSATION_EVENTS.TURN_FAILED
     ) {
       nextRunning = false;
+    } else if (event.event_type === AGENT_COMMAND_COMPLETED_EVENT) {
+      const payload = event.payload as { phase?: unknown } | null;
+      nextRunning = payload?.phase === "running";
     } else if (event.event_type === CONVERSATION_EVENTS.ASSISTANT_TURN_COMMITTED) {
       const payload = event.payload as { stop_reason?: unknown } | null;
       nextRunning = payload?.stop_reason === "tool_use";
