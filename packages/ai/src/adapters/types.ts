@@ -1,3 +1,4 @@
+import { AIError } from "../errors.js";
 import type { ModelProfileConfig } from "../registry.js";
 import type { ModelCompleteRequest, ModelCompleteResponse, ModelStreamDelta } from "../schema.js";
 
@@ -5,6 +6,8 @@ export interface ModelAdapterOptions {
   signal?: AbortSignal;
   onDelta?: (delta: ModelStreamDelta) => void;
   fetchImpl?: typeof fetch;
+  headers?: Record<string, string>;
+  transformBody?: (body: Record<string, unknown>, request: ModelCompleteRequest) => Record<string, unknown>;
 }
 
 export interface ModelAdapter {
@@ -15,15 +18,11 @@ export interface ModelAdapter {
   ): Promise<ModelCompleteResponse>;
 }
 
-export class ModelUpstreamError extends Error {
-  readonly status: number;
-  readonly retryable: boolean;
-
+/** Legacy constructor retained for callers while all HTTP paths use structured errors. */
+export class ModelUpstreamError extends AIError {
   constructor(message: string, status: number) {
-    super(message);
-    this.name = "ModelUpstreamError";
-    this.status = status;
-    this.retryable = status === 429 || status >= 500;
+    super(status === 429 ? "rate_limited" : status >= 500 ? "overloaded" : "invalid_request",
+      message, status === 429 || status >= 500, status);
   }
 }
 
@@ -35,8 +34,9 @@ export function safeJsonParseObject(raw: string): Record<string, unknown> {
     if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
       return parsed as Record<string, unknown>;
     }
-    return { value: parsed };
-  } catch {
-    return { _raw: raw };
+    throw new AIError("protocol_error", "Model tool arguments must be a JSON object");
+  } catch (error) {
+    if (error instanceof AIError) throw error;
+    throw new AIError("protocol_error", "Model tool arguments contain incomplete or invalid JSON");
   }
 }

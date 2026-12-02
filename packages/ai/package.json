@@ -17,6 +17,18 @@
     "./provider": {
       "types": "./dist/kernel-provider.d.ts",
       "import": "./dist/kernel-provider.js"
+    },
+    "./catalog": {
+      "types": "./dist/catalog.d.ts",
+      "import": "./dist/catalog.js"
+    },
+    "./auth": {
+      "types": "./dist/auth/index.d.ts",
+      "import": "./dist/auth/index.js"
+    },
+    "./kernel": {
+      "types": "./dist/kernel-provider.d.ts",
+      "import": "./dist/kernel-provider.js"
     }
   },
   "scripts": {

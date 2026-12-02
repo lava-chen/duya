@@ -7,7 +7,7 @@
 
 export type ContentBlock =
   | { type: "text"; text: string }
-  | { type: "thinking"; text: string; signature?: string }
+  | { type: "thinking"; text: string; signature?: string; redactedData?: string; providerMeta?: Record<string, unknown> }
   | { type: "tool_use"; id: string; name: string; input: Record<string, unknown> }
   | { type: "tool_result"; toolUseId: string; ok: boolean; content: string };
 
@@ -16,6 +16,7 @@ export interface TokenUsage {
   outputTokens: number;
   cacheReadTokens?: number;
   cacheWriteTokens?: number;
+  reasoningTokens?: number;
   /** Cost in USD micro-dollars ($1 = 1_000_000), aligned with Kernel UsageTotals.cost_micros_usd. */
   costMicrosUsd?: number;
 }
@@ -46,6 +47,29 @@ export interface ModelCompleteRequest {
 }
 
 export type ModelStopReason = "end_turn" | "tool_use" | "max_tokens";
+
+export type ApiFamily = "anthropic-messages" | "openai-chat" | "openai-responses";
+
+export type AIErrorCode = "auth_invalid" | "auth_expired" | "rate_limited" |
+  "context_overflow" | "overloaded" | "invalid_request" | "aborted" | "protocol_error";
+
+/** Public metadata only. Credentials are resolved inside the Host on each call. */
+export interface ModelProfile {
+  id: string;
+  providerId: string;
+  modelId: string;
+  accountId: string;
+  baseUrlOverride?: string;
+}
+
+export interface AuthAccountMeta {
+  accountId: string;
+  providerId: string;
+  authType: "api_key" | "oauth";
+  label: string;
+  status: "ready" | "expired" | "needs_reauth" | "error";
+  expiresAt?: number;
+}
 
 export interface ModelCompleteResponse {
   content: ContentBlock[];

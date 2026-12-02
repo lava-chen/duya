@@ -1,3 +1,4 @@
+import { AIError, httpError } from "../errors.js";
 import { estimateCostMicrosUsd, type ModelProfileConfig } from "../registry.js";
 import type {
   ContentBlock,
@@ -7,7 +8,6 @@ import type {
 } from "../schema.js";
 import { readSseEvents } from "./sse.js";
 import {
-  ModelUpstreamError,
   safeJsonParseObject,
   type ModelAdapter,
   type ModelAdapterOptions,
@@ -16,6 +16,7 @@ import {
 type AnthropicWireBlock =
   | { type: "text"; text: string }
   | { type: "thinking"; thinking: string; signature?: string }
+  | { type: "redacted_thinking"; data: string }
   | { type: "tool_use"; id: string; name: string; input: Record<string, unknown> }
   | { type: "tool_result"; tool_use_id: string; content: string; is_error?: boolean };
 
@@ -29,6 +30,7 @@ function buildAnthropicMessages(
         case "text":
           return { type: "text", text: block.text };
         case "thinking":
+          if (block.redactedData !== undefined) return { type: "redacted_thinking", data: block.redactedData };
           return {
             type: "thinking",
             thinking: block.text,
@@ -62,12 +64,15 @@ function resolveMessagesUrl(baseUrl?: string): string {
 type ActiveBlock =
   | { kind: "text"; text: string }
   | { kind: "thinking"; text: string; signature: string }
+  | { kind: "redacted"; data: string }
   | { kind: "tool_use"; id: string; name: string; inputJson: string; seededInput?: Record<string, unknown> };
 
 function finalizeBlock(block: ActiveBlock): ContentBlock {
   switch (block.kind) {
     case "text":
       return { type: "text", text: block.text };
+    case "redacted":
+      return { type: "thinking", text: "", redactedData: block.data };
     case "thinking":
       return {
         type: "thinking",
@@ -118,17 +123,13 @@ export const anthropicAdapter: ModelAdapter = {
 
     const resp = await fetchFn(url, {
       method: "POST",
-      headers,
-      body: JSON.stringify(body),
+      headers: { ...headers, ...opts?.headers },
+      body: JSON.stringify(opts?.transformBody ? opts.transformBody(body, req) : body),
       signal: opts?.signal,
     });
 
     if (!resp.ok) {
-      const errText = await resp.text().catch(() => "");
-      throw new ModelUpstreamError(
-        `Anthropic HTTP ${resp.status}: ${errText.slice(0, 500)}`,
-        resp.status,
-      );
+      throw httpError(resp.status, resp.headers.get("retry-after"));
     }
 
     const contentType = resp.headers.get("content-type") ?? "";
@@ -153,6 +154,8 @@ export const anthropicAdapter: ModelAdapter = {
             text: b.thinking,
             ...(b.signature ? { signature: b.signature } : {}),
           });
+        } else if (b.type === "redacted_thinking") {
+          blocks.push({ type: "thinking", text: "", redactedData: b.data });
         } else if (b.type === "tool_use") {
           blocks.push({ type: "tool_use", id: b.id, name: b.name, input: b.input });
         }
@@ -196,6 +199,7 @@ export const anthropicAdapter: ModelAdapter = {
         continue;
       }
 
+      if (parsed.type === "error") throw new AIError("protocol_error", "Anthropic stream reported an error");
       if (parsed.type === "message_start") {
         const msg = parsed.message as
           | {
@@ -220,6 +224,7 @@ export const anthropicAdapter: ModelAdapter = {
         const cb = parsed.content_block as
           | {
               type?: string;
+              data?: string;
               text?: string;
               thinking?: string;
               signature?: string;
@@ -237,6 +242,8 @@ export const anthropicAdapter: ModelAdapter = {
             text: cb.thinking ?? "",
             signature: cb.signature ?? "",
           });
+        } else if (cb.type === "redacted_thinking" && cb.data !== undefined) {
+          activeBlocks.set(idx, { kind: "redacted", data: cb.data });
         } else if (cb.type === "tool_use") {
           const id = cb.id ?? `tool_${idx}`;
           const name = cb.name ?? "";

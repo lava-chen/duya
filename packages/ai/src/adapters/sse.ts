@@ -33,11 +33,11 @@ export async function* readSseEvents(
     while (true) {
       const { value, done } = await reader.read();
       if (done) break;
-      buf += decoder.decode(value, { stream: true }).replace(/\r\n/g, "\n");
-      let sepIdx: number;
-      while ((sepIdx = buf.indexOf("\n\n")) !== -1) {
-        const rawBlock = buf.slice(0, sepIdx);
-        buf = buf.slice(sepIdx + 2);
+      buf += decoder.decode(value, { stream: true });
+      let boundary: RegExpExecArray | null;
+      while ((boundary = /\r?\n\r?\n/.exec(buf)) !== null) {
+        const rawBlock = buf.slice(0, boundary.index);
+        buf = buf.slice(boundary.index + boundary[0].length);
         const ev = parseBlock(rawBlock);
         if (ev) yield ev;
       }

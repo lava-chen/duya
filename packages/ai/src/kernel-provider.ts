@@ -3,13 +3,16 @@ import net from "node:net";
 import type { JsonValue, ResourceDescriptor, UsageTotals, WireFrame } from "@duya/protocol";
 import { anthropicAdapter } from "./adapters/anthropic.js";
 import { openAiAdapter } from "./adapters/openai.js";
-import { ModelUpstreamError } from "./adapters/types.js";
+import { AIError } from "./errors.js";
+import type { ModelRuntime } from "./runtime.js";
+import type { ModelProfile } from "./schema.js";
 import type { ModelProfileConfig } from "./registry.js";
 import type { ModelCompleteRequest, ModelStreamDelta } from "./schema.js";
 
 export interface StartModelProviderOptions {
   socketPath: string;
-  profiles: ModelProfileConfig[];
+  profiles: Array<ModelProfileConfig | ModelProfile>;
+  runtime?: ModelRuntime;
   prefix?: string;
   fetchImpl?: typeof fetch;
 }
@@ -54,7 +57,7 @@ export async function startModelProviderServer(
   options: StartModelProviderOptions,
 ): Promise<ModelProviderServerHandle> {
   const prefix = normalizePrefix(options.prefix);
-  const profileMap = new Map<string, ModelProfileConfig>();
+  const profileMap = new Map<string, ModelProfileConfig | ModelProfile>();
   for (const p of options.profiles) {
     profileMap.set(p.id, p);
   }
@@ -127,7 +130,7 @@ export async function startModelProviderServer(
         }
 
         const profileId = resource.startsWith(prefix) ? resource.slice(prefix.length) : resource;
-        const profile = profileMap.get(profileId) ?? profileMap.get("default");
+        const profile = profileMap.get(profileId);
         if (!profile) {
           writeFrame(sock, {
             frame: "reply",
@@ -162,14 +165,16 @@ export async function startModelProviderServer(
         };
 
         const req = parseCompleteRequest(payload.args);
-        const adapter = profile.protocol === "anthropic" ? anthropicAdapter : openAiAdapter;
-
-        adapter
-          .complete(profile, req, {
-            signal: ac.signal,
-            onDelta,
-            fetchImpl: options.fetchImpl,
-          })
+        const callOptions = { signal: ac.signal, onDelta, fetchImpl: options.fetchImpl };
+        const completion = Promise.resolve().then(() => {
+          if ("providerId" in profile) {
+            if (!options.runtime) throw new AIError("auth_invalid", "Account-backed profiles require a Host runtime");
+            return options.runtime.complete(profile, req, callOptions);
+          }
+          const adapter = profile.protocol === "anthropic" ? anthropicAdapter : openAiAdapter;
+          return adapter.complete(profile, req, callOptions);
+        });
+        completion
           .then((response) => {
             inflight.delete(frame.id);
             const usage: UsageTotals = {
@@ -195,7 +200,7 @@ export async function startModelProviderServer(
             const aborted =
               ac.signal.aborted || (err instanceof Error && err.name === "AbortError");
             const retryable =
-              !aborted && err instanceof ModelUpstreamError ? err.retryable : false;
+              !aborted && err instanceof AIError ? err.retryable : false;
             writeFrame(sock, {
               frame: "reply",
               id: frame.id,
@@ -203,9 +208,9 @@ export async function startModelProviderServer(
               result: null,
               error: {
                 code: aborted ? "CANCELLED" : "DRIVER_ERROR",
-                message: err instanceof Error ? err.message : String(err),
+                message: err instanceof AIError ? err.message : "Model request failed",
                 retryable,
-                details: null,
+                details: err instanceof AIError ? { aiCode: err.code, retryAfterMs: err.retryAfterMs ?? null } : null,
               },
             });
           });
@@ -233,7 +238,7 @@ export async function startModelProviderServer(
       return options.profiles.map((p) => ({
         resource: `${prefix}${p.id}`,
         action: "complete",
-        description: `${p.protocol} model completion (${p.upstreamModel})`,
+        description: "Model completion",
         args_schema: {
           type: "object",
           properties: {

@@ -4,6 +4,8 @@ import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { startModelProviderServer } from "./kernel-provider.js";
+import { ModelRuntime } from "./runtime.js";
+import type { AuthAccount } from "./auth/types.js";
 import type { WireFrame } from "@duya/protocol";
 
 function sendNdjsonAndCollect(
@@ -216,4 +218,49 @@ describe("startModelProviderServer", () => {
       await server.close();
     }
   });
+  it("resolves Host accounts over UDS without leaking credentials and preserves thinking replay", async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "duya-ai-account-"));
+    tempDirs.push(dir);
+    let account: AuthAccount | undefined = {
+      meta: { accountId: "a", providerId: "anthropic", label: "Personal", authType: "api_key", status: "ready" },
+      credential: { type: "api_key", key: "secret-key" },
+    };
+    const runtime = new ModelRuntime({
+      async read() { return account; },
+      async modify(_id, update) { account = await update(account); return account; },
+      async delete() { account = undefined; },
+    });
+    const server = await startModelProviderServer({
+      socketPath: path.join(dir, "model.sock"), runtime,
+      profiles: [{ id: "private", providerId: "anthropic", modelId: "claude-test", accountId: "a" }],
+      fetchImpl: async (_url, init) => {
+        expect(new Headers(init?.headers).get("x-api-key")).toBe("secret-key");
+        const body = JSON.parse(String(init?.body));
+        expect(body.messages[0].content).toEqual([
+          { type: "thinking", thinking: "reason", signature: "signature" },
+          { type: "redacted_thinking", data: "opaque-data" },
+        ]);
+        return Response.json({ content: [{ type: "redacted_thinking", data: "opaque-data" }],
+          stop_reason: "end_turn", usage: { input_tokens: 4, output_tokens: 2, cache_read_input_tokens: 3, cache_creation_input_tokens: 1 } });
+      },
+    });
+    try {
+      const frames = await sendNdjsonAndCollect(server.socketPath, [{ frame: "call", id: "a", epoch: null,
+        op: "provider.invoke", payload: { resource: "/models/private", action: "complete", args: {
+          messages: [{ role: "assistant", content: [{ type: "thinking", text: "reason", signature: "signature" },
+            { type: "thinking", text: "", redactedData: "opaque-data" }] }],
+        } } }], 1);
+      const reply = frames.find(f => f.frame === "reply");
+      expect(reply?.frame === "reply" && reply.result).toMatchObject({ output: {
+        content: [{ type: "thinking", text: "", redactedData: "opaque-data" }],
+        usage: { cacheReadTokens: 3, cacheWriteTokens: 1 },
+      } });
+      expect(JSON.stringify([frames, server.descriptors()])).not.toContain("secret-key");
+      await runtime.logout("a");
+      const errors = await sendNdjsonAndCollect(server.socketPath, [{ frame: "call", id: "b", epoch: null,
+        op: "provider.invoke", payload: { resource: "/models/private", action: "complete", args: { prompt: "hello" } } }], 1);
+      expect(errors[0]).toMatchObject({ frame: "reply", ok: false, error: { details: { aiCode: "auth_invalid" } } });
+    } finally { await server.close(); }
+  });
+
 });

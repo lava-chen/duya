@@ -1,3 +1,4 @@
+import { AIError, httpError } from "../errors.js";
 import { estimateCostMicrosUsd, type ModelProfileConfig } from "../registry.js";
 import type {
   ContentBlock,
@@ -7,7 +8,6 @@ import type {
 } from "../schema.js";
 import { readSseEvents } from "./sse.js";
 import {
-  ModelUpstreamError,
   safeJsonParseObject,
   type ModelAdapter,
   type ModelAdapterOptions,
@@ -126,17 +126,13 @@ export const openAiAdapter: ModelAdapter = {
 
     const resp = await fetchFn(url, {
       method: "POST",
-      headers,
-      body: JSON.stringify(body),
+      headers: { ...headers, ...opts?.headers },
+      body: JSON.stringify(opts?.transformBody ? opts.transformBody(body, req) : body),
       signal: opts?.signal,
     });
 
     if (!resp.ok) {
-      const errText = await resp.text().catch(() => "");
-      throw new ModelUpstreamError(
-        `OpenAI HTTP ${resp.status}: ${errText.slice(0, 500)}`,
-        resp.status,
-      );
+      throw httpError(resp.status, resp.headers.get("retry-after"));
     }
 
     const contentType = resp.headers.get("content-type") ?? "";
@@ -201,6 +197,7 @@ export const openAiAdapter: ModelAdapter = {
       } catch {
         continue;
       }
+      if (parsed.error) throw new AIError("protocol_error", "OpenAI stream reported an error");
       const usage = parsed.usage as
         | { prompt_tokens?: number; completion_tokens?: number }
         | undefined;
