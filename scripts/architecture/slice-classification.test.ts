@@ -1143,6 +1143,7 @@ const RECORDED_LOSSES: readonly RecordedLoss[] = [
   { path: 'packages/agent/tests/bash-task-store.test.ts', from: 'unclassified', why: MOVED_TO_HOST_TESTS },
   { path: 'packages/agent/tests/mcp/config.test.ts', from: 'unclassified', why: MOVED_TO_HOST_TESTS },
   { path: 'packages/agent/tests/mcp/loader.test.ts', from: 'unclassified', why: MOVED_TO_HOST_TESTS },
+  { path: 'packages/agent/tests/integration/mcp-conformance.test.ts', from: 'unclassified', why: MOVED_TO_HOST_TESTS },
   { path: 'packages/agent/tests/skills/skillService.test.ts', from: 'unclassified', why: MOVED_TO_HOST_TESTS },
   { path: 'packages/agent/tests/skills/sync-protection.test.ts', from: 'unclassified', why: MOVED_TO_HOST_TESTS },
   { path: 'packages/agent/tests/tool/approvals.test.ts', from: 'unclassified', why: MOVED_TO_HOST_TESTS },

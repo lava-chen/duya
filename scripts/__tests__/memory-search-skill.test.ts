@@ -25,7 +25,7 @@ const BetterSqlite3 = require('better-sqlite3') as new (file: string) => {
 const SCRIPT = path.resolve(
   process.cwd(),
   'packages',
-  'agent',
+  'host',
   'skills',
   '.system',
   'memory-search',

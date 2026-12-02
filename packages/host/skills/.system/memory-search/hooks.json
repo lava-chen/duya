@@ -7,7 +7,7 @@
           {
             "type": "process",
             "command": "node",
-            "args": ["E:/Projects/duya/packages/agent/skills/.system/memory-search/scripts/memory-search.mjs"],
+            "args": ["E:/Projects/duya/packages/host/skills/.system/memory-search/scripts/memory-search.mjs"],
             "timeoutMs": 5000
           }
         ]

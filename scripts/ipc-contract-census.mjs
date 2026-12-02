@@ -1,6 +1,7 @@
 #!/usr/bin/env node
-// ipc-contract-census.mjs — report every place the renderer↔main IPC
-// contract disagrees with itself (plan 583, ISS-06 / ISS-24 / ISS-25).
+// ipc-contract-census.mjs — report candidate renderer↔main IPC mismatches.
+// This literal-text census cannot resolve computed channels or prove that a
+// lazy handler is wired; investigate findings against the actual runtime.
 //
 // Why this is a tool and not a one-off grep: the audit's root cause RC-1 is
 // that the channel-name contract is hand-maintained in two places with no
@@ -20,6 +21,7 @@
 import { readdirSync, readFileSync, statSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { dirname, join, relative, resolve, sep } from 'node:path';
+import { stripComments } from './architecture/strip-comments.mjs';
 
 const scriptDir = dirname(fileURLToPath(import.meta.url));
 const repoRoot = resolve(scriptDir, '..');
@@ -32,7 +34,7 @@ function tsFiles(dir) {
     const full = join(dir, entry);
     const st = statSync(full);
     if (st.isDirectory()) {
-      if (entry === 'node_modules' || entry === 'dist') continue;
+      if (entry === 'node_modules' || entry === 'dist' || entry === '__tests__') continue;
       out.push(...tsFiles(full));
     } else if (entry.endsWith('.ts') && !entry.endsWith('.test.ts') && !entry.endsWith('.spec.ts')) {
       out.push(full);
@@ -42,7 +44,7 @@ function tsFiles(dir) {
 }
 
 // `ipcMain.handle('ch', ...)` and `ipcMain.handle(\n  'ch', ...`
-const REGISTER = /ipcMain\.handle\(\s*[`'"]?([A-Za-z0-9:_-]+)[`'"]?/g;
+const REGISTER = /ipcMain\.handle\(\s*([`'"])([A-Za-z0-9:_-]+)\1/g;
 // Lazy groups publish handlers through the IpcRegistrar sink, so
 // `register('ch', ...)` is a real registration that never touches ipcMain.
 const LAZY_REGISTER = /(?<![.\w])register\(\s*[`'"]([A-Za-z0-9:_-]+)[`'"]/g;
@@ -63,9 +65,9 @@ function rel(p) {
 
 let electronFiles;
 try {
-  electronFiles = tsFiles(join(repoRoot, 'electron'));
+  electronFiles = tsFiles(join(repoRoot, 'apps/desktop/src/main'));
 } catch (err) {
-  process.stderr.write(`ipc-contract-census: cannot read electron/: ${err.message}\n`);
+  process.stderr.write(`ipc-contract-census: cannot read apps/desktop/src/main: ${err.message}\n`);
   process.exit(2);
 }
 
@@ -76,12 +78,14 @@ function addRegistration(ch, where) {
 }
 
 for (const file of electronFiles) {
-  const text = readFileSync(file, 'utf8');
+  const raw = readFileSync(file, 'utf8');
+  const stripped = stripComments(raw);
+  const text = stripped.unterminated ? raw : stripped.text;
   const lineOf = (idx) => text.slice(0, idx).split('\n').length;
 
   let m;
   REGISTER.lastIndex = 0;
-  while ((m = REGISTER.exec(text)) !== null) addRegistration(m[1], `${rel(file)}:${lineOf(m.index)}`);
+  while ((m = REGISTER.exec(text)) !== null) addRegistration(m[2], `${rel(file)}:${lineOf(m.index)}`);
 
   LAZY_REGISTER.lastIndex = 0;
   while ((m = LAZY_REGISTER.exec(text)) !== null) {
@@ -99,10 +103,13 @@ for (const file of electronFiles) {
 }
 
 let preloadText;
+const preloadRel = 'apps/desktop/src/preload/index.ts';
 try {
-  preloadText = readFileSync(join(repoRoot, 'electron/preload.ts'), 'utf8');
+  const raw = readFileSync(join(repoRoot, preloadRel), 'utf8');
+  const stripped = stripComments(raw);
+  preloadText = stripped.unterminated ? raw : stripped.text;
 } catch (err) {
-  process.stderr.write(`ipc-contract-census: cannot read electron/preload.ts: ${err.message}\n`);
+  process.stderr.write(`ipc-contract-census: cannot read ${preloadRel}: ${err.message}\n`);
   process.exit(2);
 }
 
@@ -136,15 +143,16 @@ const unconsumed = [...registered.entries()]
   .sort((a, b) => a.ch.localeCompare(b.ch));
 
 process.stdout.write(
-  `ipc-contract-census: ${registered.size} registered, ${invoked.size} invoked from preload\n\n`,
+  `ipc-contract-census: ${registered.size} literal registrations, ${invoked.size} literal preload invocations\n` +
+    'Static candidates only; computed channels and runtime wiring require verification.\n\n',
 );
 
-process.stdout.write(`UNREACHABLE — exposed to the renderer, no handler (${unreachable.length})\n`);
+process.stdout.write(`NO LITERAL HANDLER FOUND (${unreachable.length})\n`);
 for (const ch of unreachable) {
-  process.stdout.write(`  ${ch}\n      invoked at electron/preload.ts:${invoked.get(ch).join(',')}\n`);
+  process.stdout.write(`  ${ch}\n      invoked at ${preloadRel}:${invoked.get(ch).join(',')}\n`);
 }
 
-process.stdout.write(`\nUNCONSUMED — handler registered, nothing in preload calls it (${unconsumed.length})\n`);
+process.stdout.write(`\nNO LITERAL PRELOAD CALL FOUND (${unconsumed.length})\n`);
 for (const { ch, locs } of unconsumed) {
   process.stdout.write(`  ${ch}\n      registered at ${locs.join(', ')}\n`);
 }
@@ -152,10 +160,9 @@ for (const { ch, locs } of unconsumed) {
 const drift = unreachable.length + unconsumed.length;
 if (strict && drift > 0) {
   process.stderr.write(
-    `\nipc-contract-census: ${drift} contract drift(s). Every unreachable channel is a ` +
-      `feature the renderer can call but the main process will never answer.\n`,
+    `\nipc-contract-census: ${drift} candidate mismatch(es); verify dynamic channels and runtime wiring.\n`,
   );
   process.exit(1);
 }
-process.stdout.write(`\nipc-contract-census: ${drift} drift(s) found.\n`);
+process.stdout.write(`\nipc-contract-census: ${drift} candidate mismatch(es) found.\n`);
 process.exit(0);
