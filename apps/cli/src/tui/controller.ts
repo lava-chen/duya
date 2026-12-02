@@ -1,4 +1,4 @@
-import type { ModelProfileConfig } from "@duya/ai";
+import { EditorBuffer } from "@duya/tui";
 import {
   isSessionRunning,
   type DuyaSessionClient,
@@ -19,6 +19,12 @@ import { renderSessionView } from "./views/session.js";
 import { renderSessionsView } from "./views/sessions.js";
 import { renderSettingsView } from "./views/settings.js";
 
+export interface TuiModelProfile {
+  id: string;
+  protocol: string;
+  upstreamModel: string;
+}
+
 export type TuiKeyEvent = KeyPressLike;
 
 export interface TuiUiState {
@@ -36,7 +42,7 @@ export interface TuiControllerOptions {
   harnessName: string;
   cwd: string;
   grants: GrantSpec[];
-  profiles?: ModelProfileConfig[];
+  profiles?: TuiModelProfile[];
   theme?: ThemeName;
   keybindings?: KeybindingDef[];
   initialActorId?: string | null;
@@ -48,7 +54,7 @@ export class TuiController {
   private readonly harnessName: string;
   private readonly cwd: string;
   private readonly grants: GrantSpec[];
-  private readonly profiles: ModelProfileConfig[];
+  private readonly profiles: TuiModelProfile[];
   private readonly keybindings: KeybindingDef[];
   private readonly onExit?: () => void;
 
@@ -57,6 +63,7 @@ export class TuiController {
   private sessionList: SessionSummary[] = [];
   private listeners = new Set<() => void>();
   private ui: TuiUiState;
+  readonly editor = new EditorBuffer();
 
   constructor(options: TuiControllerOptions) {
     this.client = options.sessions;
@@ -238,7 +245,7 @@ export class TuiController {
       this.notify();
       return;
     }
-    if (trimmed.startsWith("/switch ")) {
+    if (!trimmed.includes("\n") && trimmed.startsWith("/switch ")) {
       const target = trimmed.slice("/switch ".length).trim();
       await this.refreshSessions();
       const match = this.sessionList.find(
@@ -254,7 +261,7 @@ export class TuiController {
       this.notify();
       return;
     }
-    if (trimmed === "/fork" || trimmed.startsWith("/fork ")) {
+    if (trimmed === "/fork" || (!trimmed.includes("\n") && trimmed.startsWith("/fork "))) {
       const arg = trimmed.slice("/fork".length).trim();
       const parsed = arg ? Number(arg) : null;
       const atCpSeq = parsed !== null && Number.isInteger(parsed) && parsed > 0 ? parsed : null;
@@ -300,7 +307,7 @@ export class TuiController {
       this.notify();
       return;
     }
-    if (trimmed === "/theme" || trimmed.startsWith("/theme ")) {
+    if (trimmed === "/theme" || (!trimmed.includes("\n") && trimmed.startsWith("/theme "))) {
       const arg = trimmed.slice("/theme".length).trim().toLowerCase();
       const nextTheme: ThemeName =
         arg === "dark" || arg === "light"
@@ -320,6 +327,28 @@ export class TuiController {
     } else {
       await session.send({ kind: "user_msg", content: [{ type: "text", text: trimmed }] });
     }
+    this.notify();
+  }
+
+  showNotice(notice: string): void {
+    this.ui = { ...this.ui, notice };
+    this.notify();
+  }
+
+  private updateInput(): void {
+    this.ui = { ...this.ui, input: this.editor.text };
+    this.notify();
+  }
+
+  insertText(text: string): void {
+    if (this.ui.view !== "session") return;
+    this.editor.insert(text);
+    this.updateInput();
+  }
+
+  moveCursor(offset: number): void {
+    if (this.ui.view !== "session") return;
+    this.editor.cursor = Math.max(0, Math.min(this.editor.text.length, offset));
     this.notify();
   }
 
@@ -434,26 +463,40 @@ export class TuiController {
     }
 
     if (key.name === "return" || key.name === "enter") {
+      if (key.shift || key.meta) {
+        this.insertText("\n");
+        return;
+      }
       const line = this.ui.input;
+      this.editor.text = "";
+      this.editor.cursor = 0;
       this.ui = { ...this.ui, input: "", scrollOffset: 0 };
       this.notify();
       await this.handleInputLine(line);
       return;
     }
 
-    if (key.name === "backspace") {
-      if (this.ui.input.length > 0) {
-        const chars = Array.from(this.ui.input);
-        chars.pop();
-        this.ui = { ...this.ui, input: chars.join("") };
-        this.notify();
-      }
+    if (key.name === "backspace" || key.name === "delete") {
+      this.editor.remove(key.name === "backspace" ? -1 : 1);
+      this.updateInput();
       return;
     }
-
-    if (key.sequence && !key.ctrl && key.sequence >= " " && key.sequence !== "\x7f") {
-      this.ui = { ...this.ui, input: this.ui.input + key.sequence };
+    if (key.name === "left" || key.name === "right") {
+      this.editor.move(key.name === "left" ? -1 : 1);
       this.notify();
+      return;
+    }
+    if (key.name === "home" || (key.ctrl && key.name === "a")) {
+      this.moveCursor(this.editor.text.slice(0, this.editor.cursor).lastIndexOf("\n") + 1);
+      return;
+    }
+    if (key.name === "end" || (key.ctrl && key.name === "e")) {
+      const end = this.editor.text.indexOf("\n", this.editor.cursor);
+      this.moveCursor(end < 0 ? this.editor.text.length : end);
+      return;
+    }
+    if (key.sequence && !key.ctrl && !key.meta && key.sequence >= " " && key.sequence !== "\x7f") {
+      this.insertText(key.sequence);
     }
   }
 

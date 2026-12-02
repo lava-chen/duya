@@ -1,3 +1,5 @@
+import { graphemes, printable, wrapText } from "@duya/tui";
+
 export type ThemeName = "dark" | "light";
 
 export type ThemeToken =
@@ -98,89 +100,26 @@ export function stripAnsi(text: string): string {
   return text.replace(ANSI_RE, "");
 }
 
-function isWideCodePoint(cp: number): boolean {
-  if (cp < 0x1100) return false;
-  return (
-    (cp >= 0x1100 && cp <= 0x115f) ||
-    cp === 0x2329 ||
-    cp === 0x232a ||
-    (cp >= 0x2e80 && cp <= 0x303e) ||
-    (cp >= 0x3040 && cp <= 0xa4cf && cp !== 0x303f) ||
-    (cp >= 0xac00 && cp <= 0xd7a3) ||
-    (cp >= 0xf900 && cp <= 0xfaff) ||
-    (cp >= 0xfe10 && cp <= 0xfe19) ||
-    (cp >= 0xfe30 && cp <= 0xfe6f) ||
-    (cp >= 0xff00 && cp <= 0xff60) ||
-    (cp >= 0xffe0 && cp <= 0xffe6) ||
-    (cp >= 0x1f300 && cp <= 0x1faff) ||
-    (cp >= 0x20000 && cp <= 0x3fffd)
-  );
-}
-
-export function codePointWidth(cp: number): number {
-  if (cp === 0 || (cp >= 0x0300 && cp <= 0x036f) || (cp >= 0xfe00 && cp <= 0xfe0f)) {
-    return 0;
-  }
-  if (cp < 32 || (cp >= 0x7f && cp < 0xa0)) return 0;
-  return isWideCodePoint(cp) ? 2 : 1;
-}
-
-/** CJK-aware terminal cell width of plain text (without ANSI escapes). */
 export function visibleWidth(text: string): number {
   let width = 0;
-  for (const ch of text) {
-    const cp = ch.codePointAt(0);
-    if (cp !== undefined) width += codePointWidth(cp);
-  }
+  for (const glyph of graphemes(printable(text))) width += glyph.width;
   return width;
 }
 
-/** Truncates plain text so its visible cell width does not exceed `maxCols`. */
 export function truncateCols(text: string, maxCols: number): string {
   if (maxCols <= 0) return "";
-  if (visibleWidth(text) <= maxCols) return text;
-  if (maxCols === 1) return "…";
-
-  const limit = maxCols - 1;
-  let out = "";
-  let w = 0;
-  for (const ch of text) {
-    const cw = codePointWidth(ch.codePointAt(0) ?? 0);
-    if (w + cw > limit) break;
-    out += ch;
-    w += cw;
+  const safe = printable(text);
+  let cols = 0;
+  let ellipsis = 0;
+  for (const glyph of graphemes(safe)) {
+    cols += glyph.width;
+    if (cols > maxCols) return safe.slice(0, ellipsis) + "…";
+    if (cols < maxCols) ellipsis = glyph.index + glyph.text.length;
   }
-  return `${out}…`;
+  return safe;
 }
 
-/** Wraps plain text across lines by visible cell width (CJK & surrogate-pair safe). */
-export function wrapPlainText(text: string, maxCols: number): string[] {
-  const width = Math.max(1, maxCols);
-  const lines: string[] = [];
-  for (const rawLine of text.split("\n")) {
-    if (rawLine.length === 0) {
-      lines.push("");
-      continue;
-    }
-    let cur = "";
-    let curW = 0;
-    for (const ch of rawLine) {
-      const cw = codePointWidth(ch.codePointAt(0) ?? 0);
-      if (curW + cw > width && cur.length > 0) {
-        lines.push(cur);
-        cur = ch === " " ? "" : ch;
-        curW = ch === " " ? 0 : cw;
-      } else {
-        cur += ch;
-        curW += cw;
-      }
-    }
-    if (cur.length > 0 || lines.length === 0) {
-      lines.push(cur);
-    }
-  }
-  return lines;
-}
+export const wrapPlainText = wrapText;
 
 export function compactJson(value: unknown, maxCols: number): string {
   const str = typeof value === "string" ? value : JSON.stringify(value ?? null);

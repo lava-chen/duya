@@ -1,4 +1,4 @@
-import type { ModelProfileConfig } from "@duya/ai";
+import type { TuiModelProfile } from "../controller.js";
 import type { SessionProjection, SessionSummary } from "@duya/client";
 import { renderComposerLine } from "../components/composer.js";
 import { renderFooterLine, renderHeaderLines } from "../components/status.js";
@@ -9,7 +9,7 @@ export function renderSettingsView(params: {
   projection: SessionProjection;
   sessions: ReadonlyArray<SessionSummary>;
   keybindings: ReadonlyArray<KeybindingDef>;
-  profiles: ReadonlyArray<ModelProfileConfig>;
+  profiles: readonly TuiModelProfile[];
   input: string;
   rawMode: boolean;
   theme: ThemeName;

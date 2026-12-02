@@ -42,7 +42,7 @@ jobs:
             filters[app] = [
               ...Array.from(closure.values(), ({ directory }) => `${directory}/**`),
               'package.json', 'package-lock.json', 'scripts/build-packages.mjs',
-              'scripts/workspaces.mjs', 'scripts/workspace-public-sources.mjs',
+              'scripts/workspaces.mjs', 'scripts/workspace-public-sources.mjs', 'scripts/check-tui-boundaries.mjs',
               'vitest.config.ts', 'tests/setup.ts',
               '.github/workflows/ci.yml',
             ];
@@ -83,6 +83,10 @@ jobs:
           cache: npm
       - run: npm ci --ignore-scripts
       - run: npm run -w @duya/${{ matrix.app }} typecheck
+      - if: matrix.app == 'cli'
+        run: |
+          node scripts/check-tui-boundaries.mjs
+          npm run -w @duya/tui test
 
   kernel:
     name: Kernel (Rust + conformance)

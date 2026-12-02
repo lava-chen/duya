@@ -16,16 +16,18 @@
     }
   },
   "scripts": {
-    "build": "tsc -b",
-    "typecheck": "tsc --noEmit",
+    "build": "node ../../scripts/build-packages.mjs --target @duya/cli && tsc -b",
+    "typecheck": "node ../../scripts/build-packages.mjs --target @duya/cli && npm run typecheck:source",
     "test": "vitest run",
-    "dev": "npm run build && node dist/index.js tui"
+    "dev": "npm run build && node dist/index.js tui",
+    "typecheck:source": "tsc --noEmit"
   },
   "dependencies": {
     "@duya/ai": "0.1.0",
     "@duya/client": "0.1.0",
     "@duya/harness": "0.1.0",
-    "@duya/protocol": "0.1.0"
+    "@duya/protocol": "0.1.0",
+    "@duya/tui": "0.1.0"
   },
   "devDependencies": {
     "@types/node": "^22.10.0",

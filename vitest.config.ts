@@ -4,7 +4,7 @@ import { fileURLToPath } from 'url'
 import { existsSync, readFileSync, realpathSync } from 'node:fs'
 
 // Resolve workspace exports to source so tests use this checkout's files.
-const WORKSPACE_SOURCE_ALIASES = ['ai', 'harness', 'client'].flatMap((name) => {
+const WORKSPACE_SOURCE_ALIASES = ['ai', 'harness', 'client', 'tui'].flatMap((name) => {
   const directory = new URL(`./packages/${name}/`, import.meta.url)
   const manifestUrl = new URL('package.json', directory)
   if (!existsSync(manifestUrl)) return []
