@@ -1,0 +1,336 @@
+//! Dynamic FUSE-style Resource Provider registry and out-of-process UDS proxy
+//! for `/models/*` and `/ext/*` (spec §8.7).
+
+use std::collections::HashMap;
+use std::future::Future;
+use std::pin::Pin;
+use std::sync::Arc;
+
+use serde_json::json;
+use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+use tokio::net::UnixStream;
+use tokio::sync::RwLock;
+
+use kernel_protocol::{
+    JsonValue, KernelError, KernelErrorCode, MAX_FRAME_BYTES, ProviderEndpoint, PushEvent,
+    ResourceDescriptor, UsageTotals, WireFrame,
+};
+
+use crate::{DispatchContext, DriverOutcome};
+
+/// Callback invoked for `ProviderEndpoint::CurrentConnection` reverse-RPC calls.
+pub type ReverseInvokeFn = Arc<
+    dyn Fn(
+            String,
+            String,
+            JsonValue,
+            DispatchContext,
+        ) -> Pin<Box<dyn Future<Output = Result<DriverOutcome, KernelError>> + Send>>
+        + Send
+        + Sync,
+>;
+
+#[derive(Clone)]
+struct MountedProvider {
+    prefix: String,
+    endpoint: ProviderEndpoint,
+    owner_connection_id: Option<String>,
+    reverse_invoke: Option<ReverseInvokeFn>,
+    descriptors: Vec<ResourceDescriptor>,
+}
+
+#[derive(Default)]
+pub struct ProviderRegistry {
+    providers: RwLock<HashMap<String, MountedProvider>>,
+}
+
+impl ProviderRegistry {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub async fn count(&self) -> usize {
+        self.providers.read().await.len()
+    }
+
+    /// Registers a provider prefix under `/models/` or `/ext/` (no overlapping prefixes).
+    pub async fn register(
+        &self,
+        prefix: String,
+        endpoint: ProviderEndpoint,
+        descriptors: Vec<ResourceDescriptor>,
+        owner_connection_id: Option<String>,
+        reverse_invoke: Option<ReverseInvokeFn>,
+    ) -> Result<(), KernelError> {
+        let norm = normalize_prefix(&prefix)?;
+        let mut map = self.providers.write().await;
+        for existing in map.keys() {
+            if prefixes_overlap(existing, &norm) {
+                return Err(KernelError::new(
+                    KernelErrorCode::ProviderConflict,
+                    format!("provider prefix '{norm}' overlaps existing '{existing}'"),
+                ));
+            }
+        }
+        map.insert(
+            norm.clone(),
+            MountedProvider {
+                prefix: norm,
+                endpoint,
+                owner_connection_id,
+                reverse_invoke,
+                descriptors,
+            },
+        );
+        Ok(())
+    }
+
+    pub async fn unregister(&self, prefix: &str) -> Result<bool, KernelError> {
+        let norm = normalize_prefix(prefix)?;
+        Ok(self.providers.write().await.remove(&norm).is_some())
+    }
+
+    /// Auto-unmounts all `CurrentConnection` providers owned by a disconnected client.
+    pub async fn unregister_by_connection(&self, connection_id: &str) -> Vec<String> {
+        let mut map = self.providers.write().await;
+        let to_remove: Vec<String> = map
+            .iter()
+            .filter(|(_, p)| {
+                p.endpoint == ProviderEndpoint::CurrentConnection
+                    && p.owner_connection_id.as_deref() == Some(connection_id)
+            })
+            .map(|(k, _)| k.clone())
+            .collect();
+        for k in &to_remove {
+            map.remove(k);
+        }
+        to_remove
+    }
+
+    pub async fn has_provider_for(&self, resource: &str) -> bool {
+        self.find_provider(resource).await.is_some()
+    }
+
+    pub async fn find_descriptor(
+        &self,
+        resource: &str,
+        action: &str,
+    ) -> Option<ResourceDescriptor> {
+        let p = self.find_provider(resource).await?;
+        p.descriptors
+            .into_iter()
+            .find(|d| d.resource == resource && (d.action == action || d.action == "*"))
+    }
+
+    pub async fn list_all_descriptors(&self) -> Vec<ResourceDescriptor> {
+        let map = self.providers.read().await;
+        let mut out = Vec::new();
+        for p in map.values() {
+            out.extend(p.descriptors.clone());
+        }
+        out
+    }
+
+    async fn find_provider(&self, resource: &str) -> Option<MountedProvider> {
+        let map = self.providers.read().await;
+        let mut best: Option<(&MountedProvider, usize)> = None;
+        for p in map.values() {
+            if resource_matches_prefix(resource, &p.prefix)
+                && best
+                    .as_ref()
+                    .is_none_or(|(_, len)| p.prefix.len() > *len)
+            {
+                best = Some((p, p.prefix.len()));
+            }
+        }
+        best.map(|(p, _)| p.clone())
+    }
+
+    pub async fn invoke(
+        &self,
+        resource: &str,
+        action: &str,
+        args: JsonValue,
+        ctx: DispatchContext,
+    ) -> Result<DriverOutcome, KernelError> {
+        let provider = self.find_provider(resource).await.ok_or_else(|| {
+            KernelError::new(
+                KernelErrorCode::ResourceNotFound,
+                format!("no provider mounted for {resource}"),
+            )
+        })?;
+
+        match &provider.endpoint {
+            ProviderEndpoint::UnixSocket { path } => {
+                invoke_uds_provider(path, resource, action, args, ctx).await
+            }
+            ProviderEndpoint::CurrentConnection => {
+                let f = provider.reverse_invoke.ok_or_else(|| {
+                    KernelError::new(
+                        KernelErrorCode::DriverError,
+                        "CurrentConnection provider has no active reverse dispatcher",
+                    )
+                })?;
+                f(resource.to_string(), action.to_string(), args, ctx).await
+            }
+        }
+    }
+}
+
+async fn invoke_uds_provider(
+    socket_path: &str,
+    resource: &str,
+    action: &str,
+    args: JsonValue,
+    ctx: DispatchContext,
+) -> Result<DriverOutcome, KernelError> {
+    let stream = UnixStream::connect(socket_path).await.map_err(|e| {
+        KernelError::new(
+            KernelErrorCode::DriverError,
+            format!("failed to connect to provider socket {socket_path}: {e}"),
+        )
+        .retryable(true)
+    })?;
+
+    let (read_half, mut write_half) = stream.into_split();
+    let call_frame = WireFrame::Call {
+        id: ctx.call_id.clone(),
+        epoch: None,
+        op: "provider.invoke".into(),
+        payload: json!({
+            "resource": resource,
+            "action": action,
+            "args": args,
+            "stream": ctx.stream,
+        }),
+    };
+    let mut line = serde_json::to_string(&call_frame).map_err(|e| {
+        KernelError::new(
+            KernelErrorCode::InternalError,
+            format!("serialize provider call: {e}"),
+        )
+    })?;
+    line.push('\n');
+    write_half.write_all(line.as_bytes()).await.map_err(|e| {
+        KernelError::new(
+            KernelErrorCode::DriverError,
+            format!("write provider call: {e}"),
+        )
+    })?;
+    write_half.flush().await.ok();
+
+    let mut reader = BufReader::new(read_half);
+    let mut buf = Vec::new();
+    let timeout_ms = ctx.timeout_ms.unwrap_or(120_000);
+    let sleep = tokio::time::sleep(std::time::Duration::from_millis(timeout_ms));
+    tokio::pin!(sleep);
+
+    loop {
+        buf.clear();
+        let read_res = tokio::select! {
+            r = reader.read_until(b'\n', &mut buf) => r,
+            _ = ctx.cancel.cancelled() => {
+                // Best-effort cancel signal to provider before closing.
+                let cancel_frame = WireFrame::Call {
+                    id: format!("cancel-{}", ctx.call_id),
+                    epoch: None,
+                    op: "provider.cancel".into(),
+                    payload: json!({ "target_call_id": ctx.call_id }),
+                };
+                if let Ok(mut s) = serde_json::to_string(&cancel_frame) {
+                    s.push('\n');
+                    let _ = write_half.write_all(s.as_bytes()).await;
+                }
+                return Err(KernelError::new(KernelErrorCode::Cancelled, "provider invoke cancelled"));
+            }
+            _ = &mut sleep => {
+                return Err(KernelError::new(KernelErrorCode::DriverTimeout, "provider invoke timed out").retryable(true));
+            }
+        };
+
+        let n = read_res.map_err(|e| {
+            KernelError::new(
+                KernelErrorCode::DriverError,
+                format!("read provider frame: {e}"),
+            )
+        })?;
+        if n == 0 {
+            return Err(KernelError::new(
+                KernelErrorCode::DriverError,
+                "provider closed connection before replying",
+            ));
+        }
+        if buf.len() > MAX_FRAME_BYTES {
+            return Err(KernelError::new(
+                KernelErrorCode::FrameTooLarge,
+                "provider frame exceeded 4 MiB limit",
+            ));
+        }
+
+        let frame: WireFrame = serde_json::from_slice(&buf).map_err(|e| {
+            KernelError::new(
+                KernelErrorCode::InvalidFrame,
+                format!("invalid provider frame: {e}"),
+            )
+        })?;
+
+        match frame {
+            WireFrame::Push {
+                event: PushEvent::Delta { data, .. },
+            } => {
+                if let Some(tx) = &ctx.delta_tx {
+                    let _ = tx.send(data);
+                }
+            }
+            WireFrame::Reply {
+                id,
+                ok,
+                result,
+                error,
+            } if id == ctx.call_id => {
+                if !ok {
+                    return Err(error.unwrap_or_else(|| {
+                        KernelError::new(KernelErrorCode::DriverError, "provider returned error")
+                    }));
+                }
+                let val = result.unwrap_or(JsonValue::Null);
+                let output = val.get("output").cloned().unwrap_or_else(|| val.clone());
+                let usage: UsageTotals = val
+                    .get("usage")
+                    .cloned()
+                    .and_then(|u| serde_json::from_value(u).ok())
+                    .unwrap_or(UsageTotals {
+                        invocations: 1,
+                        ..Default::default()
+                    });
+                return Ok(DriverOutcome {
+                    output,
+                    usage,
+                    read_bytes: 0,
+                });
+            }
+            _ => {}
+        }
+    }
+}
+
+fn normalize_prefix(raw: &str) -> Result<String, KernelError> {
+    let trimmed = raw.trim().trim_end_matches('*').trim_end_matches('/');
+    if trimmed.starts_with("/models") || trimmed.starts_with("/ext") {
+        Ok(format!("{trimmed}/"))
+    } else {
+        Err(KernelError::new(
+            KernelErrorCode::InvalidArgument,
+            format!("provider prefix must start with /models/ or /ext/: {raw}"),
+        ))
+    }
+}
+
+fn prefixes_overlap(a: &str, b: &str) -> bool {
+    a.starts_with(b) || b.starts_with(a)
+}
+
+fn resource_matches_prefix(resource: &str, prefix: &str) -> bool {
+    let base = prefix.trim_end_matches('/');
+    resource == base || resource.starts_with(prefix)
+}

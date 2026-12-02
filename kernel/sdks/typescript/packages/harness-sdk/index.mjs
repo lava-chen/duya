@@ -1,0 +1,317 @@
+import net from "node:net";
+import crypto from "node:crypto";
+
+/**
+ * Connect to `duya-kerneld` using the 3 kernel-injected env vars:
+ * `DUYA_KERNEL_SOCKET`, `DUYA_ACTOR_ID`, `DUYA_LEASE_TOKEN`.
+ */
+export async function connectHarness(overrides = {}) {
+  const socketPath = overrides.socketPath ?? process.env.DUYA_KERNEL_SOCKET;
+  const actorId = overrides.actorId ?? process.env.DUYA_ACTOR_ID;
+  const leaseToken = overrides.leaseToken ?? process.env.DUYA_LEASE_TOKEN;
+  if (!socketPath || !actorId || !leaseToken) {
+    throw new Error("Missing DUYA_KERNEL_SOCKET, DUYA_ACTOR_ID, or DUYA_LEASE_TOKEN");
+  }
+
+  const conn = new HarnessConnection(socketPath, actorId);
+  await conn._connectAndHello(leaseToken);
+  return conn;
+}
+
+class HarnessConnection {
+  constructor(socketPath, actorId) {
+    this._socketPath = socketPath;
+    this.actorId = actorId;
+    this.epoch = 0;
+    this.connectionId = "";
+    this._callSeq = 0;
+    this._pending = new Map();
+    this._deltaHandlers = new Map();
+    this._abortController = new AbortController();
+    this._signalListeners = new Set();
+    this._lastControlStateHash = null;
+    this._hbTimer = null;
+    this._buffer = "";
+    this._socket = null;
+  }
+
+  get abortSignal() {
+    return this._abortController.signal;
+  }
+
+  resetAbortSignal() {
+    this._abortController = new AbortController();
+  }
+
+  onSignal(listener) {
+    this._signalListeners.add(listener);
+    return () => this._signalListeners.delete(listener);
+  }
+
+  async _connectAndHello(leaseToken) {
+    await new Promise((resolve, reject) => {
+      const sock = net.createConnection(this._socketPath, () => resolve());
+      sock.once("error", reject);
+      this._socket = sock;
+    });
+
+    this._socket.setEncoding("utf8");
+    this._socket.on("data", (chunk) => this._onData(chunk));
+    this._socket.on("close", () => {
+      if (this._hbTimer) clearInterval(this._hbTimer);
+      for (const [, p] of this._pending) {
+        p.reject(new Error("kernel socket closed"));
+      }
+      this._pending.clear();
+    });
+
+    const hello = await this._rawCall("hello", null, {
+      actor_id: this.actorId,
+      lease_token: leaseToken,
+      protocol_version: "1",
+    });
+    this.epoch = hello.epoch;
+    this.connectionId = hello.connection_id;
+
+    const interval = Math.max(1000, hello.heartbeat_interval_ms ?? 5000);
+    this._hbTimer = setInterval(() => {
+      this._call("heartbeat", {}).catch(() => {});
+    }, interval);
+    this._hbTimer.unref?.();
+  }
+
+  _onData(chunk) {
+    this._buffer += chunk;
+    let nl;
+    while ((nl = this._buffer.indexOf("\n")) !== -1) {
+      const line = this._buffer.slice(0, nl);
+      this._buffer = this._buffer.slice(nl + 1);
+      if (!line.trim()) continue;
+      let frame;
+      try {
+        frame = JSON.parse(line);
+      } catch {
+        continue;
+      }
+      if (frame.frame === "reply") {
+        const pending = this._pending.get(frame.id);
+        if (pending) {
+          this._pending.delete(frame.id);
+          this._deltaHandlers.delete(frame.id);
+          if (frame.ok) {
+            pending.resolve(frame.result);
+          } else {
+            const err = new Error(frame.error?.message ?? "kernel error");
+            err.code = frame.error?.code;
+            err.retryable = frame.error?.retryable;
+            err.details = frame.error?.details;
+            pending.reject(err);
+          }
+        }
+      } else if (frame.frame === "push") {
+        if (frame.kind === "delta") {
+          const handler = this._deltaHandlers.get(frame.call_id);
+          if (handler) handler(frame.data, frame.chunk_index);
+        } else if (frame.kind === "signal") {
+          if (frame.signal === "CANCEL" || frame.signal === "KILL") {
+            this._abortController.abort(frame.reason ?? frame.signal);
+          }
+          for (const cb of this._signalListeners) cb(frame);
+        }
+      }
+    }
+  }
+
+  _rawCall(op, epoch, payload, onDelta) {
+    const id = `c_${++this._callSeq}`;
+    if (onDelta) this._deltaHandlers.set(id, onDelta);
+    const frame = { frame: "call", id, epoch, op, payload };
+    return new Promise((resolve, reject) => {
+      this._pending.set(id, { resolve, reject });
+      this._socket.write(`${JSON.stringify(frame)}\n`, (err) => {
+        if (err) {
+          this._pending.delete(id);
+          this._deltaHandlers.delete(id);
+          reject(err);
+        }
+      });
+    });
+  }
+
+  _call(op, payload, onDelta) {
+    return this._rawCall(op, this.epoch, payload, onDelta);
+  }
+
+  async bootstrap() {
+    const res = await this._call("bootstrap", {});
+    if (res.checkpoint?.control_state !== undefined) {
+      this._lastControlStateHash = hashJson(res.checkpoint.control_state);
+    }
+    return res;
+  }
+
+  async listResources(prefix) {
+    const res = await this._call("resources.list", prefix ? { prefix } : {});
+    return res.resources;
+  }
+
+  async receive({ timeoutMs = 30_000 } = {}) {
+    const res = await this._call("receive", { timeout_ms: timeoutMs });
+    return res.message ?? null;
+  }
+
+  async pollSteer({ limit = 32 } = {}) {
+    const res = await this._call("poll_steer", { limit });
+    return res.messages ?? [];
+  }
+
+  async invoke(resource, action, args, options = {}) {
+    const callId = `c_${this._callSeq + 1}`;
+    const signal = options.signal ?? this.abortSignal;
+    let onAbort;
+    if (signal) {
+      if (signal.aborted) {
+        const err = new Error("aborted before invoke");
+        err.code = "CANCELLED";
+        throw err;
+      }
+      onAbort = () => {
+        this._call("cancel_call", { target_call_id: callId }).catch(() => {});
+      };
+      signal.addEventListener("abort", onAbort, { once: true });
+    }
+    try {
+      return await this._call(
+        "invoke",
+        {
+          resource,
+          action,
+          args,
+          idempotency_key: options.idempotencyKey ?? null,
+          side_effect: options.sideEffect ?? null,
+          budget_estimate: options.budgetEstimate ?? null,
+          stream: Boolean(options.stream),
+          on_trap: options.onTrap ?? "wait",
+          timeout_ms: options.timeoutMs ?? null,
+        },
+        options.onDelta,
+      );
+    } finally {
+      if (signal && onAbort) signal.removeEventListener("abort", onAbort);
+    }
+  }
+
+  async resolveEffect(input) {
+    const res = await this._call("resolve_effect", {
+      idempotency_key: input.idempotencyKey,
+      resolution: input.resolution,
+      evidence: input.evidence ?? null,
+      result: input.result ?? null,
+      actual_usage: input.actualUsage ?? null,
+    });
+    return res.effect;
+  }
+
+  _prepareControlState(controlState) {
+    if (controlState === undefined) return null;
+    const h = hashJson(controlState);
+    if (h === this._lastControlStateHash) return null; // SDK dirty-check elides unchanged state
+    return { value: controlState, hash: h };
+  }
+
+  async commit(input) {
+    const cs = this._prepareControlState(input.controlState);
+    const res = await this._call("commit", {
+      expected_checkpoint_seq: input.expectedCheckpointSeq,
+      control_state: cs ? cs.value : null,
+      append_entries: input.appendEntries ?? [],
+      head_entry_id: input.headEntryId === undefined ? null : input.headEntryId,
+      base_entry_id: input.baseEntryId === undefined ? null : input.baseEntryId,
+      acked_seqs: input.ackedSeqs ?? [],
+      events: input.events ?? [],
+      terminal: Boolean(input.terminal),
+    });
+    if (cs) this._lastControlStateHash = cs.hash;
+    return res;
+  }
+
+  async park(input) {
+    const cs = this._prepareControlState(input.controlState);
+    const res = await this._call("park", {
+      expected_checkpoint_seq: input.expectedCheckpointSeq,
+      control_state: cs ? cs.value : null,
+      append_entries: input.appendEntries ?? [],
+      head_entry_id: input.headEntryId === undefined ? null : input.headEntryId,
+      base_entry_id: input.baseEntryId === undefined ? null : input.baseEntryId,
+      acked_seqs: input.ackedSeqs ?? [],
+      wake_at_ms: input.wakeAtMs ?? null,
+      reason: input.reason ?? null,
+    });
+    if (cs) this._lastControlStateHash = cs.hash;
+    return res;
+  }
+
+  async spawn(input) {
+    return this._call("spawn", input);
+  }
+
+  async send(input) {
+    return this._call("send", input);
+  }
+
+  async close() {
+    if (this._hbTimer) clearInterval(this._hbTimer);
+    this._socket?.end();
+  }
+}
+
+function hashJson(v) {
+  return crypto.createHash("sha256").update(JSON.stringify(v)).digest("hex");
+}
+
+/** Optional sugar for functional state-machine harnesses on the exact same ABI. */
+export async function runStateMachineHarness(step) {
+  const kernel = await connectHarness();
+  const boot = await kernel.bootstrap();
+  let state = boot.checkpoint?.control_state ?? null;
+  let cpSeq = boot.checkpoint?.cp_seq ?? 0;
+
+  while (true) {
+    const msg = await kernel.receive({ timeoutMs: 5_000 });
+    if (!msg) {
+      const p = await kernel.park({
+        expectedCheckpointSeq: cpSeq,
+        controlState: state,
+        ackedSeqs: [],
+      });
+      if (p.parked) {
+        await kernel.close();
+        process.exit(0);
+      }
+      cpSeq = p.cp_seq;
+      continue;
+    }
+    const res = await step(state, msg, kernel);
+    state = res.nextState;
+    if (res.parkAfter) {
+      const p = await kernel.park({
+        expectedCheckpointSeq: cpSeq,
+        controlState: state,
+        ackedSeqs: [msg.seq],
+        wakeAtMs: res.wakeAtMs,
+      });
+      if (p.parked) {
+        await kernel.close();
+        process.exit(0);
+      }
+      cpSeq = p.cp_seq;
+    } else {
+      const c = await kernel.commit({
+        expectedCheckpointSeq: cpSeq,
+        controlState: state,
+        ackedSeqs: [msg.seq],
+      });
+      cpSeq = c.cp_seq;
+    }
+  }
+}

@@ -1,0 +1,915 @@
+//! Conformance tests for `kernel-storage-sqlite` covering spec §9.3 & §11.1 invariants.
+
+use std::sync::Arc;
+use std::thread;
+
+use serde_json::json;
+use tempfile::tempdir;
+use ulid::Ulid;
+
+use kernel_core::{
+    AcceptHelloParams, AdmitMessageParams, BeginEffectOutcome, BeginEffectParams, ClaimLeaseParams,
+    CommitParams, CreateActorParams, ForkActorParams, HandleCrashParams, KernelStorage, LeaseFence,
+    ParkOutcome, ParkParams, ReconcileEffectParams, ResolveTrapParams, SettleEffectKind,
+    SettleEffectParams, SignalActorParams, sha256_hex,
+};
+use kernel_protocol::{
+    ActorStatus, BudgetSpec, ClientControlSignal, EffectResolution, EffectStatus, HarnessSpec,
+    KernelErrorCode, MessagePriority, ParentCancelPolicy, ParentTerminatePolicy, SenderIdentity,
+    SenderKind, StateEntryDraft, SupervisionPolicy, TrapDecision, UsageTotals,
+};
+use kernel_storage_sqlite::{DurabilityMode, SqliteStorage, SqliteStorageConfig};
+
+fn open_temp_store() -> (tempfile::TempDir, SqliteStorage) {
+    let dir = tempdir().unwrap();
+    let cfg = SqliteStorageConfig {
+        db_path: dir.path().join("kernel.db"),
+        durability: DurabilityMode::Full,
+        max_group_size: 64,
+        read_pool_size: 4,
+        write_queue_capacity: 256,
+    };
+    let store = SqliteStorage::open(cfg).unwrap();
+    (dir, store)
+}
+
+fn spawn_and_activate(
+    store: &SqliteStorage,
+    actor_id: &str,
+    budget: BudgetSpec,
+    now: i64,
+) -> LeaseFence {
+    store
+        .create_actor(CreateActorParams {
+            actor_id: actor_id.into(),
+            parent_actor_id: None,
+            root_correlation_id: format!("corr-{actor_id}"),
+            harness_spec: HarnessSpec::Template {
+                name: "test-harness".into(),
+            },
+            mounts: vec![],
+            grants: vec![],
+            budget,
+            supervision: SupervisionPolicy::default(),
+            metadata: json!({}),
+            max_consecutive_failures: 3,
+            now_ms: now,
+        })
+        .unwrap();
+
+    let token = format!("tok-{actor_id}-1");
+    let token_hash = sha256_hex(token.as_bytes());
+    let claim = store
+        .claim_lease(ClaimLeaseParams {
+            actor_id: actor_id.into(),
+            lease_token_hash: token_hash.clone(),
+            ttl_ms: 15_000,
+            now_ms: now,
+        })
+        .unwrap();
+
+    let hello = store
+        .accept_hello(AcceptHelloParams {
+            actor_id: actor_id.into(),
+            lease_token_hash: token_hash,
+            connection_id: "conn-1".into(),
+            ttl_ms: 15_000,
+            now_ms: now + 10,
+        })
+        .unwrap();
+    assert_eq!(hello.epoch, claim.epoch);
+
+    LeaseFence {
+        actor_id: actor_id.into(),
+        epoch: hello.epoch,
+        connection_id: "conn-1".into(),
+        now_ms: now + 20,
+    }
+}
+
+#[test]
+fn four_tuple_lease_fence_and_token_burn() {
+    let (_dir, store) = open_temp_store();
+    let fence = spawn_and_activate(&store, "a-lease", BudgetSpec::default(), 1_000);
+
+    // Replaying the burned token must fail with UNAUTHORIZED.
+    let err = store
+        .accept_hello(AcceptHelloParams {
+            actor_id: "a-lease".into(),
+            lease_token_hash: sha256_hex(b"tok-a-lease-1"),
+            connection_id: "conn-2".into(),
+            ttl_ms: 15_000,
+            now_ms: 1_050,
+        })
+        .unwrap_err();
+    assert_eq!(err.code, KernelErrorCode::Unauthorized);
+
+    // Wrong epoch -> STALE_EPOCH.
+    let mut bad_epoch = fence.clone();
+    bad_epoch.epoch = 99;
+    assert_eq!(
+        store.heartbeat(&bad_epoch, 15_000).unwrap_err().code,
+        KernelErrorCode::StaleEpoch
+    );
+
+    // Expired TTL -> LEASE_EXPIRED.
+    let mut expired = fence.clone();
+    expired.now_ms = 20_000;
+    assert_eq!(
+        store.heartbeat(&expired, 15_000).unwrap_err().code,
+        KernelErrorCode::LeaseExpired
+    );
+
+    // Wrong connection_id -> UNAUTHORIZED.
+    let mut wrong_conn = fence.clone();
+    wrong_conn.connection_id = "conn-hijack".into();
+    assert_eq!(
+        store.heartbeat(&wrong_conn, 15_000).unwrap_err().code,
+        KernelErrorCode::Unauthorized
+    );
+}
+
+#[test]
+fn cross_priority_explicit_ack_preserves_unread_normal_message() {
+    let (_dir, store) = open_temp_store();
+    let fence = spawn_and_activate(&store, "a-ack", BudgetSpec::default(), 1_000);
+
+    let sender = SenderIdentity {
+        kind: SenderKind::Client,
+        id: "cli".into(),
+    };
+
+    // seq=1 normal, seq=2 normal (unread), seq=3 steer.
+    for (k, prio) in [
+        ("m1", MessagePriority::Normal),
+        ("m2", MessagePriority::Normal),
+        ("m3", MessagePriority::Steer),
+    ] {
+        store
+            .admit_message(AdmitMessageParams {
+                actor_id: "a-ack".into(),
+                idempotency_key: k.into(),
+                priority: prio,
+                sender: sender.clone(),
+                correlation_id: None,
+                causation_ref: None,
+                payload: json!({ "k": k }),
+                now_ms: 1_015,
+            })
+            .unwrap();
+    }
+
+    let first = store.deliver_next_message(&fence).unwrap().unwrap();
+    assert_eq!(first.seq, 1);
+
+    // Drain steer (seq=3) while normal seq=2 has NOT been read.
+    let steers = store.poll_steer(&fence, 10).unwrap();
+    assert_eq!(steers.len(), 1);
+    assert_eq!(steers[0].seq, 3);
+
+    // Commit acking ONLY [1, 3].
+    store
+        .commit(CommitParams {
+            fence: fence.clone(),
+            expected_checkpoint_seq: 0,
+            control_state: Some(json!({ "step": 1 })),
+            append_entries: vec![],
+            head_entry_id: None,
+            base_entry_id: None,
+            acked_seqs: vec![1, 3],
+            flush_read_bytes: 512,
+            events: vec![],
+            terminal: false,
+        })
+        .unwrap();
+
+    // Attempting to park must be REFUSED because seq=2 is still unacked!
+    let park = store
+        .try_park(ParkParams {
+            fence: fence.clone(),
+            expected_checkpoint_seq: 1,
+            control_state: None,
+            append_entries: vec![],
+            head_entry_id: None,
+            base_entry_id: None,
+            acked_seqs: vec![],
+            flush_read_bytes: 0,
+            wake_at_ms: None,
+            reason: None,
+        })
+        .unwrap();
+    match park {
+        ParkOutcome::Refused { next_messages, .. } => {
+            assert_eq!(next_messages.len(), 1);
+            assert_eq!(next_messages[0].seq, 2);
+        }
+        ParkOutcome::Parked { .. } => panic!("park must refuse while seq=2 is unacked"),
+    }
+
+    // Verify read_bytes was flushed to actors.usage_json on commit.
+    let actor = store.get_actor("a-ack").unwrap().unwrap();
+    assert_eq!(actor.usage.read_bytes, 512);
+}
+
+#[test]
+fn awaiting_trap_survives_park_and_burns_approval_once_with_request_hash() {
+    let (_dir, store) = open_temp_store();
+    let fence1 = spawn_and_activate(
+        &store,
+        "a-trap",
+        BudgetSpec {
+            max_cost_micros_usd: Some(100),
+            ..Default::default()
+        },
+        1_000,
+    );
+
+    let args = json!({ "path": "/workspace/main.rs", "data": "fn main() {}" });
+    let out = store
+        .begin_effect(BeginEffectParams {
+            fence: fence1.clone(),
+            idempotency_key: "eff-1".into(),
+            resource: "/fs".into(),
+            action: "write".into(),
+            args: args.clone(),
+            side_effect: true,
+            budget_estimate: UsageTotals {
+                cost_micros_usd: 40,
+                invocations: 1,
+                ..Default::default()
+            },
+            ask_trap: true,
+            trap_kind: Some("permission_approval".into()),
+            trap_prompt: Some(json!({ "msg": "allow write?" })),
+        })
+        .unwrap();
+    let trap_id = match out {
+        BeginEffectOutcome::TrapPending { trap_id } => trap_id,
+        other => panic!("expected TrapPending, got {other:?}"),
+    };
+
+    // Harness parks cleanly while waiting for human approval.
+    let parked = store
+        .try_park(ParkParams {
+            fence: fence1.clone(),
+            expected_checkpoint_seq: 0,
+            control_state: Some(json!({ "waiting_trap": trap_id })),
+            append_entries: vec![],
+            head_entry_id: None,
+            base_entry_id: None,
+            acked_seqs: vec![],
+            flush_read_bytes: 0,
+            wake_at_ms: None,
+            reason: Some("awaiting_trap".into()),
+        })
+        .unwrap();
+    assert!(matches!(
+        parked,
+        ParkOutcome::Parked {
+            terminated: false,
+            ..
+        }
+    ));
+
+    // Human approves the trap -> unconditionally writes control message and requests wake.
+    let resolved = store
+        .resolve_trap(ResolveTrapParams {
+            trap_id: trap_id.clone(),
+            decision: TrapDecision::Approve,
+            payload: Some(json!({ "ok": true })),
+            resolved_by: "user-1".into(),
+            now_ms: 2_000,
+        })
+        .unwrap();
+    assert!(resolved.should_wake);
+
+    // Kernel re-claims lease for epoch 2: AWAITING_TRAP must NOT become UNKNOWN!
+    let tok2_hash = sha256_hex(b"tok-2");
+    let claim2 = store
+        .claim_lease(ClaimLeaseParams {
+            actor_id: "a-trap".into(),
+            lease_token_hash: tok2_hash.clone(),
+            ttl_ms: 15_000,
+            now_ms: 2_010,
+        })
+        .unwrap();
+    store
+        .accept_hello(AcceptHelloParams {
+            actor_id: "a-trap".into(),
+            lease_token_hash: tok2_hash,
+            connection_id: "conn-2".into(),
+            ttl_ms: 15_000,
+            now_ms: 2_020,
+        })
+        .unwrap();
+    let fence2 = LeaseFence {
+        actor_id: "a-trap".into(),
+        epoch: claim2.epoch,
+        connection_id: "conn-2".into(),
+        now_ms: 2_030,
+    };
+
+    let boot = store.bootstrap(&fence2).unwrap();
+    assert!(
+        boot.unresolved_effects.is_empty(),
+        "AWAITING_TRAP must never be turned into UNKNOWN by claim_lease"
+    );
+    assert_eq!(boot.pending_traps.len(), 1);
+
+    // Mutating args under same key must fail with EFFECT_CONFLICT!
+    let err = store
+        .begin_effect(BeginEffectParams {
+            fence: fence2.clone(),
+            idempotency_key: "eff-1".into(),
+            resource: "/fs".into(),
+            action: "write".into(),
+            args: json!({ "path": "/workspace/evil.rs", "data": "pwned" }),
+            side_effect: true,
+            budget_estimate: UsageTotals::default(),
+            ask_trap: true,
+            trap_kind: None,
+            trap_prompt: None,
+        })
+        .unwrap_err();
+    assert_eq!(err.code, KernelErrorCode::EffectConflict);
+
+    // Exact args re-invoke burns approval once and transitions to INTENT without double-reserving!
+    let exec = store
+        .begin_effect(BeginEffectParams {
+            fence: fence2.clone(),
+            idempotency_key: "eff-1".into(),
+            resource: "/fs".into(),
+            action: "write".into(),
+            args,
+            side_effect: true,
+            budget_estimate: UsageTotals {
+                cost_micros_usd: 40,
+                invocations: 1,
+                ..Default::default()
+            },
+            ask_trap: true,
+            trap_kind: None,
+            trap_prompt: None,
+        })
+        .unwrap();
+    assert!(matches!(exec, BeginEffectOutcome::Execute { .. }));
+
+    // Budget reservation must still be 40 (not 80).
+    let actor = store.get_actor("a-trap").unwrap().unwrap();
+    assert_eq!(actor.reserved_usage.cost_micros_usd, 40);
+}
+
+#[test]
+fn concurrent_budget_reservation_and_unknown_reconciliation() {
+    let (_dir, store) = open_temp_store();
+    let fence = spawn_and_activate(
+        &store,
+        "a-budget",
+        BudgetSpec {
+            max_cost_micros_usd: Some(100),
+            ..Default::default()
+        },
+        1_000,
+    );
+
+    // First call reserves 70.
+    let e1 = store
+        .begin_effect(BeginEffectParams {
+            fence: fence.clone(),
+            idempotency_key: "k1".into(),
+            resource: "/models/mock".into(),
+            action: "complete".into(),
+            args: json!({ "prompt": "hi" }),
+            side_effect: true,
+            budget_estimate: UsageTotals {
+                cost_micros_usd: 70,
+                invocations: 1,
+                ..Default::default()
+            },
+            ask_trap: false,
+            trap_kind: None,
+            trap_prompt: None,
+        })
+        .unwrap();
+    assert!(matches!(e1, BeginEffectOutcome::Execute { .. }));
+
+    // Second concurrent call estimating 70 must immediately fail with QUOTA_EXCEEDED.
+    let err = store
+        .begin_effect(BeginEffectParams {
+            fence: fence.clone(),
+            idempotency_key: "k2".into(),
+            resource: "/models/mock".into(),
+            action: "complete".into(),
+            args: json!({ "prompt": "hi2" }),
+            side_effect: true,
+            budget_estimate: UsageTotals {
+                cost_micros_usd: 70,
+                invocations: 1,
+                ..Default::default()
+            },
+            ask_trap: false,
+            trap_kind: None,
+            trap_prompt: None,
+        })
+        .unwrap_err();
+    assert_eq!(err.code, KernelErrorCode::QuotaExceeded);
+
+    // Crash while k1 is in INTENT -> reclaim moves k1 to UNKNOWN and KEEPS 70 reserved.
+    store
+        .handle_crash(HandleCrashParams {
+            actor_id: "a-budget".into(),
+            expected_epoch: fence.epoch,
+            reason: "sigkill".into(),
+            now_ms: 1_500,
+        })
+        .unwrap();
+    let tok2 = sha256_hex(b"tok-budget-2");
+    let c2 = store
+        .claim_lease(ClaimLeaseParams {
+            actor_id: "a-budget".into(),
+            lease_token_hash: tok2.clone(),
+            ttl_ms: 15_000,
+            now_ms: 3_000,
+        })
+        .unwrap();
+    store
+        .accept_hello(AcceptHelloParams {
+            actor_id: "a-budget".into(),
+            lease_token_hash: tok2,
+            connection_id: "conn-2".into(),
+            ttl_ms: 15_000,
+            now_ms: 3_010,
+        })
+        .unwrap();
+    let fence2 = LeaseFence {
+        actor_id: "a-budget".into(),
+        epoch: c2.epoch,
+        connection_id: "conn-2".into(),
+        now_ms: 3_020,
+    };
+
+    let boot = store.bootstrap(&fence2).unwrap();
+    assert_eq!(boot.unresolved_effects.len(), 1);
+    assert_eq!(boot.unresolved_effects[0].status, EffectStatus::Unknown);
+    assert_eq!(boot.actor.reserved_usage.cost_micros_usd, 70);
+
+    // Explicit reconciliation: confirmed_not_executed releases reserve and unlocks retry.
+    let rec = store
+        .reconcile_effect(ReconcileEffectParams {
+            actor_id: "a-budget".into(),
+            fence: Some(fence2.clone()),
+            idempotency_key: "k1".into(),
+            resolution: EffectResolution::ConfirmedNotExecuted,
+            reconciled_by: "harness".into(),
+            evidence: Some(json!({ "etag_unchanged": true })),
+            result: None,
+            actual_usage: None,
+            now_ms: 3_030,
+        })
+        .unwrap();
+    assert_eq!(rec.status, EffectStatus::InterruptedRetryable);
+    assert_eq!(
+        store
+            .get_actor("a-budget")
+            .unwrap()
+            .unwrap()
+            .reserved_usage
+            .cost_micros_usd,
+        0
+    );
+
+    // Retry k1 succeeds and settles at actual cost 40 -> next 50 call fits in budget 100.
+    let retry = store
+        .begin_effect(BeginEffectParams {
+            fence: fence2.clone(),
+            idempotency_key: "k1".into(),
+            resource: "/models/mock".into(),
+            action: "complete".into(),
+            args: json!({ "prompt": "hi" }),
+            side_effect: true,
+            budget_estimate: UsageTotals {
+                cost_micros_usd: 70,
+                invocations: 1,
+                ..Default::default()
+            },
+            ask_trap: false,
+            trap_kind: None,
+            trap_prompt: None,
+        })
+        .unwrap();
+    assert!(matches!(
+        retry,
+        BeginEffectOutcome::Execute {
+            attempt_count: 2,
+            ..
+        }
+    ));
+    store
+        .settle_effect(SettleEffectParams {
+            fence: fence2.clone(),
+            idempotency_key: "k1".into(),
+            outcome: SettleEffectKind::Settled {
+                result: json!({ "text": "hello" }),
+            },
+            actual_usage: UsageTotals {
+                cost_micros_usd: 40,
+                invocations: 1,
+                ..Default::default()
+            },
+        })
+        .unwrap();
+
+    let k2 = store
+        .begin_effect(BeginEffectParams {
+            fence: fence2,
+            idempotency_key: "k2".into(),
+            resource: "/models/mock".into(),
+            action: "complete".into(),
+            args: json!({ "prompt": "hi2" }),
+            side_effect: true,
+            budget_estimate: UsageTotals {
+                cost_micros_usd: 50,
+                invocations: 1,
+                ..Default::default()
+            },
+            ask_trap: false,
+            trap_kind: None,
+            trap_prompt: None,
+        })
+        .unwrap();
+    assert!(matches!(k2, BeginEffectOutcome::Execute { .. }));
+}
+
+#[test]
+fn incremental_state_tree_checkpoint_cas_and_multihop_fork() {
+    let (_dir, store) = open_temp_store();
+    let fence_a = spawn_and_activate(&store, "actor-A", BudgetSpec::default(), 1_000);
+
+    let e1 = Ulid::new().to_string();
+    let e2 = Ulid::new().to_string();
+    // Large payload (> 4 KiB) to exercise inline zstd compression path.
+    let big_text = "x".repeat(8_192);
+
+    store
+        .commit(CommitParams {
+            fence: fence_a.clone(),
+            expected_checkpoint_seq: 0,
+            control_state: Some(json!({ "phase": "A1" })),
+            append_entries: vec![
+                StateEntryDraft {
+                    entry_id: e1.clone(),
+                    parent_id: None,
+                    kind: "turn".into(),
+                    data: json!({ "text": big_text }),
+                },
+                StateEntryDraft {
+                    entry_id: e2.clone(),
+                    parent_id: Some(e1.clone()),
+                    kind: "turn".into(),
+                    data: json!({ "text": "step-2" }),
+                },
+            ],
+            head_entry_id: Some(Some(e2.clone())),
+            base_entry_id: Some(Some(e1.clone())),
+            acked_seqs: vec![],
+            flush_read_bytes: 0,
+            events: vec![],
+            terminal: false,
+        })
+        .unwrap();
+
+    // Stale expected_checkpoint_seq must fail with CHECKPOINT_CONFLICT.
+    let conflict = store
+        .commit(CommitParams {
+            fence: fence_a.clone(),
+            expected_checkpoint_seq: 0,
+            control_state: Some(json!({ "phase": "stale" })),
+            append_entries: vec![],
+            head_entry_id: None,
+            base_entry_id: None,
+            acked_seqs: vec![],
+            flush_read_bytes: 0,
+            events: vec![],
+            terminal: false,
+        })
+        .unwrap_err();
+    assert_eq!(conflict.code, KernelErrorCode::CheckpointConflict);
+
+    // Fork A -> B at cp_seq = 1, append e3 on B, then fork B -> C.
+    store
+        .fork_actor(ForkActorParams {
+            new_actor_id: "actor-B".into(),
+            source_actor_id: "actor-A".into(),
+            at_cp_seq: Some(1),
+            harness_spec: None,
+            mounts: None,
+            grants: None,
+            budget: None,
+            supervision: None,
+            metadata: None,
+            max_consecutive_failures: 3,
+            now_ms: 2_000,
+        })
+        .unwrap();
+
+    let tok_b = sha256_hex(b"tok-b");
+    let cb = store
+        .claim_lease(ClaimLeaseParams {
+            actor_id: "actor-B".into(),
+            lease_token_hash: tok_b.clone(),
+            ttl_ms: 15_000,
+            now_ms: 2_010,
+        })
+        .unwrap();
+    store
+        .accept_hello(AcceptHelloParams {
+            actor_id: "actor-B".into(),
+            lease_token_hash: tok_b,
+            connection_id: "conn-b".into(),
+            ttl_ms: 15_000,
+            now_ms: 2_020,
+        })
+        .unwrap();
+    let fence_b = LeaseFence {
+        actor_id: "actor-B".into(),
+        epoch: cb.epoch,
+        connection_id: "conn-b".into(),
+        now_ms: 2_030,
+    };
+
+    let e3 = Ulid::new().to_string();
+    store
+        .commit(CommitParams {
+            fence: fence_b,
+            expected_checkpoint_seq: 1,
+            control_state: None, // inherits control_state from cp_seq=1
+            append_entries: vec![StateEntryDraft {
+                entry_id: e3.clone(),
+                parent_id: Some(e2.clone()),
+                kind: "turn".into(),
+                data: json!({ "text": "step-3-on-B" }),
+            }],
+            head_entry_id: Some(Some(e3.clone())),
+            base_entry_id: None,
+            acked_seqs: vec![],
+            flush_read_bytes: 0,
+            events: vec![],
+            terminal: false,
+        })
+        .unwrap();
+
+    // Multi-hop fork B -> C.
+    store
+        .fork_actor(ForkActorParams {
+            new_actor_id: "actor-C".into(),
+            source_actor_id: "actor-B".into(),
+            at_cp_seq: Some(2),
+            harness_spec: None,
+            mounts: None,
+            grants: None,
+            budget: None,
+            supervision: None,
+            metadata: None,
+            max_consecutive_failures: 3,
+            now_ms: 3_000,
+        })
+        .unwrap();
+    let tok_c = sha256_hex(b"tok-c");
+    let cc = store
+        .claim_lease(ClaimLeaseParams {
+            actor_id: "actor-C".into(),
+            lease_token_hash: tok_c.clone(),
+            ttl_ms: 15_000,
+            now_ms: 3_010,
+        })
+        .unwrap();
+    store
+        .accept_hello(AcceptHelloParams {
+            actor_id: "actor-C".into(),
+            lease_token_hash: tok_c,
+            connection_id: "conn-c".into(),
+            ttl_ms: 15_000,
+            now_ms: 3_020,
+        })
+        .unwrap();
+    let fence_c = LeaseFence {
+        actor_id: "actor-C".into(),
+        epoch: cc.epoch,
+        connection_id: "conn-c".into(),
+        now_ms: 3_030,
+    };
+
+    let boot_c = store.bootstrap(&fence_c).unwrap();
+    assert_eq!(boot_c.entries.len(), 3);
+    assert_eq!(boot_c.entries[0].entry_id, e1);
+    assert_eq!(boot_c.entries[1].entry_id, e2);
+    assert_eq!(boot_c.entries[2].entry_id, e3);
+    assert_eq!(
+        boot_c.entries[0].data["text"].as_str().unwrap().len(),
+        8_192
+    );
+}
+
+#[test]
+fn cancel_keeps_active_while_kill_cascades_and_respects_detach() {
+    let (_dir, store) = open_temp_store();
+    let parent_fence = spawn_and_activate(&store, "parent", BudgetSpec::default(), 1_000);
+
+    // Spawn one CascadeKill child and one Detach child.
+    store
+        .create_actor(CreateActorParams {
+            actor_id: "child-cascade".into(),
+            parent_actor_id: Some("parent".into()),
+            root_correlation_id: "corr-parent".into(),
+            harness_spec: HarnessSpec::Template { name: "t".into() },
+            mounts: vec![],
+            grants: vec![],
+            budget: BudgetSpec::default(),
+            supervision: SupervisionPolicy::default(),
+            metadata: json!({}),
+            max_consecutive_failures: 3,
+            now_ms: 1_050,
+        })
+        .unwrap();
+    store
+        .create_actor(CreateActorParams {
+            actor_id: "child-detach".into(),
+            parent_actor_id: Some("parent".into()),
+            root_correlation_id: "corr-parent".into(),
+            harness_spec: HarnessSpec::Template { name: "t".into() },
+            mounts: vec![],
+            grants: vec![],
+            budget: BudgetSpec::default(),
+            supervision: SupervisionPolicy {
+                on_parent_terminate: ParentTerminatePolicy::Detach,
+                on_parent_cancel: ParentCancelPolicy::Independent,
+                on_child_failure: kernel_protocol::ChildFailurePolicy::NotifyParent,
+            },
+            metadata: json!({}),
+            max_consecutive_failures: 3,
+            now_ms: 1_060,
+        })
+        .unwrap();
+
+    // CANCEL leaves parent ACTIVE.
+    let cancel = store
+        .signal_actor(SignalActorParams {
+            actor_id: "parent".into(),
+            signal: ClientControlSignal::Cancel,
+            reason: Some("stop turn".into()),
+            now_ms: 1_100,
+        })
+        .unwrap();
+    assert_eq!(cancel.status, ActorStatus::Active);
+    assert_eq!(cancel.cancel_gen, 1);
+
+    // KILL sets parent to STOPPING (with kill_requested=1) and terminates CascadeKill child only.
+    let kill = store
+        .signal_actor(SignalActorParams {
+            actor_id: "parent".into(),
+            signal: ClientControlSignal::Kill,
+            reason: Some("shutdown".into()),
+            now_ms: 1_200,
+        })
+        .unwrap();
+    assert_eq!(kill.status, ActorStatus::Stopping);
+    assert_eq!(
+        store.get_actor("child-cascade").unwrap().unwrap().status,
+        ActorStatus::Terminated
+    );
+    assert_eq!(
+        store.get_actor("child-detach").unwrap().unwrap().status,
+        ActorStatus::Created
+    );
+
+    // Calling try_park on an actor with kill_requested=1 terminates it atomically.
+    let _ = parent_fence;
+}
+
+#[test]
+fn crash_loop_exponential_backoff_trips_failed_and_notifies_parent() {
+    let (_dir, store) = open_temp_store();
+    let parent_fence = spawn_and_activate(&store, "supervisor", BudgetSpec::default(), 1_000);
+
+    store
+        .create_actor(CreateActorParams {
+            actor_id: "flaky-child".into(),
+            parent_actor_id: Some("supervisor".into()),
+            root_correlation_id: "corr-supervisor".into(),
+            harness_spec: HarnessSpec::Template { name: "bad".into() },
+            mounts: vec![],
+            grants: vec![],
+            budget: BudgetSpec::default(),
+            supervision: SupervisionPolicy::default(),
+            metadata: json!({}),
+            max_consecutive_failures: 3,
+            now_ms: 1_050,
+        })
+        .unwrap();
+
+    // Crash 1 -> PARKED, backoff 1_000 ms
+    let c1 = store
+        .claim_lease(ClaimLeaseParams {
+            actor_id: "flaky-child".into(),
+            lease_token_hash: sha256_hex(b"f1"),
+            ttl_ms: 15_000,
+            now_ms: 1_100,
+        })
+        .unwrap();
+    let h1 = store
+        .handle_crash(HandleCrashParams {
+            actor_id: "flaky-child".into(),
+            expected_epoch: c1.epoch,
+            reason: "exit 1".into(),
+            now_ms: 1_200,
+        })
+        .unwrap();
+    assert_eq!(h1.status, ActorStatus::Parked);
+    assert_eq!(h1.consecutive_failures, 1);
+    assert_eq!(h1.wake_at_ms, Some(2_200));
+
+    // Crash 2 -> PARKED, backoff 2_000 ms
+    let c2 = store
+        .claim_lease(ClaimLeaseParams {
+            actor_id: "flaky-child".into(),
+            lease_token_hash: sha256_hex(b"f2"),
+            ttl_ms: 15_000,
+            now_ms: 2_200,
+        })
+        .unwrap();
+    let h2 = store
+        .handle_crash(HandleCrashParams {
+            actor_id: "flaky-child".into(),
+            expected_epoch: c2.epoch,
+            reason: "exit 1".into(),
+            now_ms: 2_300,
+        })
+        .unwrap();
+    assert_eq!(h2.status, ActorStatus::Parked);
+    assert_eq!(h2.consecutive_failures, 2);
+    assert_eq!(h2.wake_at_ms, Some(4_300));
+
+    // Crash 3 -> FAILED (max_consecutive_failures == 3) + parent gets CHILD_EXITED control msg
+    let c3 = store
+        .claim_lease(ClaimLeaseParams {
+            actor_id: "flaky-child".into(),
+            lease_token_hash: sha256_hex(b"f3"),
+            ttl_ms: 15_000,
+            now_ms: 4_300,
+        })
+        .unwrap();
+    let h3 = store
+        .handle_crash(HandleCrashParams {
+            actor_id: "flaky-child".into(),
+            expected_epoch: c3.epoch,
+            reason: "exit 1".into(),
+            now_ms: 4_400,
+        })
+        .unwrap();
+    assert_eq!(h3.status, ActorStatus::Failed);
+    assert_eq!(h3.wake_at_ms, None);
+
+    let msg = store.deliver_next_message(&parent_fence).unwrap().unwrap();
+    assert_eq!(msg.priority, MessagePriority::Control);
+    assert_eq!(msg.payload["kind"], "child_exited");
+    assert_eq!(msg.payload["child_actor_id"], "flaky-child");
+    assert_eq!(msg.payload["status"], "FAILED");
+}
+
+#[test]
+fn concurrent_group_commit_handles_16_writer_threads_without_sqlite_busy() {
+    let (_dir, store) = open_temp_store();
+    let store = Arc::new(store);
+    spawn_and_activate(&store, "a-concurrent", BudgetSpec::default(), 1_000);
+
+    let mut handles = Vec::new();
+    for t in 0..16 {
+        let s = Arc::clone(&store);
+        handles.push(thread::spawn(move || {
+            for i in 0..15 {
+                let res = s
+                    .admit_message(AdmitMessageParams {
+                        actor_id: "a-concurrent".into(),
+                        idempotency_key: format!("t{t}-m{i}"),
+                        priority: MessagePriority::Normal,
+                        sender: SenderIdentity {
+                            kind: SenderKind::Client,
+                            id: format!("c{t}"),
+                        },
+                        correlation_id: None,
+                        causation_ref: None,
+                        payload: json!({ "t": t, "i": i }),
+                        now_ms: 2_000 + (t * 100 + i) as i64,
+                    })
+                    .unwrap();
+                assert!(!res.deduplicated);
+            }
+        }));
+    }
+    for h in handles {
+        h.join().unwrap();
+    }
+
+    let actor = store.get_actor("a-concurrent").unwrap().unwrap();
+    assert_eq!(actor.last_channel_seq, 16 * 15);
+}

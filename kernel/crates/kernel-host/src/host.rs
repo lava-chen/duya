@@ -1,0 +1,1454 @@
+//! Core Tokio runtime orchestration for `duya-kerneld`:
+//! scheduler, process supervisor, fast-path Resource Gateway, and API handlers.
+
+use std::path::PathBuf;
+use std::process::Stdio;
+use std::sync::Arc;
+use std::sync::atomic::Ordering;
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+use dashmap::DashMap;
+use serde_json::json;
+use tokio::io::{AsyncBufReadExt, BufReader};
+use tokio::process::Command;
+use tokio::sync::{Notify, RwLock, mpsc};
+use tokio_util::sync::CancellationToken;
+use tracing::{debug, info, warn};
+use ulid::Ulid;
+
+use kernel_core::{
+    AcceptHelloParams, AdmitMessageParams, BeginEffectOutcome, BeginEffectParams,
+    CapabilityDecision, ClaimLeaseParams, CommitParams, CreateActorParams, ForkActorParams,
+    HandleCrashParams, KernelStorage, LeaseFence, ParkOutcome, ParkParams, ReconcileEffectParams,
+    ResolveTrapParams, SettleEffectKind, SettleEffectParams, SignalActorParams,
+    capability::ConstraintCheckContext, evaluate_capability, sha256_hex, validate_child_budget,
+    validate_child_grants, validate_child_mounts,
+};
+use kernel_drivers::{DispatchContext, DriverDispatcher, ReverseInvokeFn};
+use kernel_protocol::{
+    ActorId, ActorSpawnReply, ActorStatus, BootstrapReply, CallId, ClientControlSignal,
+    ClientForkActorRequest, ClientSendChannelRequest, ClientSignalActorRequest,
+    ClientSpawnActorRequest, CommitReply, CommitRequest, ConnectionId,
+    DEFAULT_HEARTBEAT_INTERVAL_MS, DEFAULT_LEASE_TTL_MS, DEFAULT_MAX_CONSECUTIVE_FAILURES,
+    EffectIntentRecord, GrantSpec, HarnessSpec, HeartbeatReply, HelloReply, HelloRequest,
+    InvokeEffectStatus, InvokeReply, InvokeRequest, JournalEvent, JournalSeq, JsonValue,
+    KernelError, KernelErrorCode, KernelHealthReply, LeaseEpoch, MessagePriority, OnTrapMode,
+    OutOfBandSignal, PROTOCOL_VERSION, ParkReply, ParkRequest, PushEvent, RegisterProviderRequest,
+    ResolveEffectRequest, ResolveTrapReply, ResolveTrapRequest, ResourceDescriptor,
+    SendChannelReply, SenderIdentity, SenderKind, SetSecretRequest, SyscallSendRequest,
+    SyscallSpawnRequest, TimestampMs, TrapDecision, UsageTotals, VisibleMount, WireFrame,
+};
+
+use crate::state::{ActiveActorHandle, HarnessTemplateRegistry, WatchBroadcaster};
+
+#[derive(Debug, Clone)]
+pub struct KernelHostConfig {
+    pub socket_path: PathBuf,
+    pub durability_mode: String,
+    pub lease_ttl_ms: i64,
+    pub heartbeat_interval_ms: i64,
+}
+
+impl KernelHostConfig {
+    pub fn new(socket_path: impl Into<PathBuf>, durability_mode: impl Into<String>) -> Self {
+        Self {
+            socket_path: socket_path.into(),
+            durability_mode: durability_mode.into(),
+            lease_ttl_ms: DEFAULT_LEASE_TTL_MS,
+            heartbeat_interval_ms: DEFAULT_HEARTBEAT_INTERVAL_MS,
+        }
+    }
+}
+
+pub struct KernelHost {
+    pub config: KernelHostConfig,
+    pub storage: Arc<dyn KernelStorage>,
+    pub drivers: Arc<DriverDispatcher>,
+    pub active: DashMap<ActorId, Arc<ActiveActorHandle>>,
+    pub starting_pids: DashMap<ActorId, u32>,
+    pub templates: HarnessTemplateRegistry,
+    pub broadcaster: Arc<WatchBroadcaster>,
+    pub start_time: Instant,
+    /// Tracks last published journal seq per actor so new DB journal rows push live to watchers.
+    last_published_seq: DashMap<ActorId, JournalSeq>,
+}
+
+impl KernelHost {
+    pub fn new(
+        config: KernelHostConfig,
+        storage: Arc<dyn KernelStorage>,
+        drivers: Arc<DriverDispatcher>,
+    ) -> Arc<Self> {
+        Arc::new(Self {
+            config,
+            storage,
+            drivers,
+            active: DashMap::new(),
+            starting_pids: DashMap::new(),
+            templates: HarnessTemplateRegistry::default(),
+            broadcaster: Arc::new(WatchBroadcaster::new()),
+            start_time: Instant::now(),
+            last_published_seq: DashMap::new(),
+        })
+    }
+
+    pub fn now_ms() -> TimestampMs {
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_millis() as i64)
+            .unwrap_or(0)
+    }
+
+    /// Publishes any newly committed SQLite journal events for `actor_id` to live watchers.
+    pub fn publish_new_journal_events(&self, actor_id: &str) {
+        let from_seq = self
+            .last_published_seq
+            .get(actor_id)
+            .map(|r| *r.value())
+            .unwrap_or(0);
+        if let Ok(events) = self.storage.read_journal(actor_id, from_seq, false) {
+            let mut max_seq = from_seq;
+            for ev in events {
+                if ev.seq > max_seq {
+                    max_seq = ev.seq;
+                }
+                self.broadcaster.publish_journal(ev);
+            }
+            if max_seq > from_seq {
+                self.last_published_seq.insert(actor_id.to_string(), max_seq);
+            }
+        }
+    }
+
+    /// Spawns background scheduler tick loop for wake_at timers and expired leases.
+    pub fn spawn_scheduler_loop(self: &Arc<Self>, shutdown: CancellationToken) {
+        let host = Arc::clone(self);
+        tokio::spawn(async move {
+            let mut ticker = tokio::time::interval(Duration::from_millis(150));
+            loop {
+                tokio::select! {
+                    _ = shutdown.cancelled() => break,
+                    _ = ticker.tick() => {
+                        host.scheduler_tick().await;
+                    }
+                }
+            }
+        });
+    }
+
+    async fn scheduler_tick(self: &Arc<Self>) {
+        let now = Self::now_ms();
+        // 1. Reclaim expired leases.
+        if let Ok(expired) = self.storage.find_expired_lease_actors(now) {
+            for (actor_id, epoch) in expired {
+                warn!(%actor_id, epoch, "reclaiming expired lease");
+                if let Some((_, handle)) = self.active.remove(&actor_id) {
+                    handle.cancel_all_in_flight();
+                }
+                let _ = self.storage.handle_crash(HandleCrashParams {
+                    actor_id: actor_id.clone(),
+                    expected_epoch: epoch,
+                    reason: "lease_expired".into(),
+                    now_ms: now,
+                });
+                self.publish_new_journal_events(&actor_id);
+            }
+        }
+        // 2. Wake due CREATED/PARKED actors.
+        if let Ok(due) = self.storage.find_due_wake_actors(now) {
+            for actor_id in due {
+                self.try_wake_actor(&actor_id).await;
+            }
+        }
+    }
+
+    /// Attempts to claim a lease and spawn the local harness process for `actor_id`.
+    pub async fn try_wake_actor(self: &Arc<Self>, actor_id: &str) {
+        if self.active.contains_key(actor_id) || self.starting_pids.contains_key(actor_id) {
+            return;
+        }
+        let Ok(Some(actor)) = self.storage.get_actor(actor_id) else {
+            return;
+        };
+        if !matches!(actor.status, ActorStatus::Created | ActorStatus::Parked)
+            || actor.pause_requested
+            || actor.kill_requested
+        {
+            return;
+        }
+
+        let resolved_spec = match &actor.harness_spec {
+            HarnessSpec::Command { .. } => actor.harness_spec.clone(),
+            HarnessSpec::Template { name } => match self.templates.resolve(name).await {
+                Some(spec) => spec,
+                None => {
+                    warn!(%actor_id, template = %name, "harness template not registered; skipping wake");
+                    return;
+                }
+            },
+            HarnessSpec::RemoteWorker { .. } => return,
+        };
+
+        let HarnessSpec::Command {
+            program,
+            args,
+            cwd,
+            env,
+        } = resolved_spec
+        else {
+            return;
+        };
+
+        let raw_token = format!("lt_{}_{}", Ulid::new(), Ulid::new());
+        let token_hash = sha256_hex(raw_token.as_bytes());
+        let now = Self::now_ms();
+        let Ok(claim) = self.storage.claim_lease(ClaimLeaseParams {
+            actor_id: actor_id.to_string(),
+            lease_token_hash: token_hash,
+            ttl_ms: self.config.lease_ttl_ms,
+            now_ms: now,
+        }) else {
+            return;
+        };
+        self.publish_new_journal_events(actor_id);
+
+        let mut cmd = Command::new(&program);
+        cmd.args(&args)
+            .env("DUYA_KERNEL_SOCKET", &self.config.socket_path)
+            .env("DUYA_ACTOR_ID", actor_id)
+            .env("DUYA_LEASE_TOKEN", &raw_token)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .kill_on_drop(false);
+        if let Some(dir) = cwd {
+            cmd.current_dir(dir);
+        }
+        for (k, v) in env {
+            if !k.starts_with("DUYA_") {
+                cmd.env(k, v);
+            }
+        }
+
+        match cmd.spawn() {
+            Ok(mut child) => {
+                let pid = child.id().unwrap_or(0);
+                self.starting_pids.insert(actor_id.to_string(), pid);
+                info!(%actor_id, epoch = claim.epoch, pid, %program, "spawned harness process");
+
+                if let Some(stdout) = child.stdout.take() {
+                    let aid = actor_id.to_string();
+                    tokio::spawn(async move {
+                        let mut lines = BufReader::new(stdout).lines();
+                        while let Ok(Some(line)) = lines.next_line().await {
+                            debug!(actor_id = %aid, stream = "stdout", "{line}");
+                        }
+                    });
+                }
+                if let Some(stderr) = child.stderr.take() {
+                    let aid = actor_id.to_string();
+                    tokio::spawn(async move {
+                        let mut lines = BufReader::new(stderr).lines();
+                        while let Ok(Some(line)) = lines.next_line().await {
+                            debug!(actor_id = %aid, stream = "stderr", "{line}");
+                        }
+                    });
+                }
+
+                let host = Arc::clone(self);
+                let aid = actor_id.to_string();
+                let epoch = claim.epoch;
+                tokio::spawn(async move {
+                    let status = child.wait().await;
+                    host.starting_pids.remove(&aid);
+                    if let Some((_, handle)) = host.active.remove(&aid) {
+                        handle.cancel_all_in_flight();
+                    }
+                    let reason = match status {
+                        Ok(s) => format!("process exited ({s})"),
+                        Err(e) => format!("process wait error: {e}"),
+                    };
+                    // `handle_crash` is a no-op if actor already cleanly parked or terminated.
+                    let _ = host.storage.handle_crash(HandleCrashParams {
+                        actor_id: aid.clone(),
+                        expected_epoch: epoch,
+                        reason,
+                        now_ms: Self::now_ms(),
+                    });
+                    host.publish_new_journal_events(&aid);
+                });
+            }
+            Err(err) => {
+                warn!(%actor_id, %program, error = %err, "failed to spawn harness");
+                let _ = self.storage.handle_crash(HandleCrashParams {
+                    actor_id: actor_id.to_string(),
+                    expected_epoch: claim.epoch,
+                    reason: format!("spawn failed: {err}"),
+                    now_ms: Self::now_ms(),
+                });
+                self.publish_new_journal_events(actor_id);
+            }
+        }
+    }
+
+    // --- Harness Syscall Handlers ---
+
+    pub async fn handle_hello(
+        &self,
+        req: HelloRequest,
+        connection_id: ConnectionId,
+        push_tx: mpsc::UnboundedSender<WireFrame>,
+    ) -> Result<HelloReply, KernelError> {
+        if req.protocol_version != PROTOCOL_VERSION {
+            return Err(KernelError::new(
+                KernelErrorCode::InvalidArgument,
+                format!("unsupported protocol_version {}", req.protocol_version),
+            ));
+        }
+        let token_hash = sha256_hex(req.lease_token.as_bytes());
+        let now = Self::now_ms();
+        let accepted = self.storage.accept_hello(AcceptHelloParams {
+            actor_id: req.actor_id.clone(),
+            lease_token_hash: token_hash,
+            connection_id: connection_id.clone(),
+            ttl_ms: self.config.lease_ttl_ms,
+            now_ms: now,
+        })?;
+
+        let actor = self.storage.get_actor(&req.actor_id)?.ok_or_else(|| {
+            KernelError::new(KernelErrorCode::ActorNotFound, "actor disappeared after hello")
+        })?;
+        let grants = self.storage.list_grants(&req.actor_id)?;
+
+        let handle = Arc::new(ActiveActorHandle {
+            actor_id: req.actor_id.clone(),
+            epoch: accepted.epoch,
+            connection_id: connection_id.clone(),
+            lease_expires_at_ms: std::sync::atomic::AtomicI64::new(accepted.lease_expires_at_ms),
+            mounts: RwLock::new(actor.mounts),
+            grants: RwLock::new(grants),
+            budget: RwLock::new(actor.budget),
+            settled_usage: RwLock::new(actor.usage),
+            pending_read_bytes: std::sync::atomic::AtomicU64::new(0),
+            push_tx,
+            receive_notify: Arc::new(Notify::new()),
+            in_flight_calls: DashMap::new(),
+            trap_waiters: DashMap::new(),
+        });
+        self.active.insert(req.actor_id.clone(), handle);
+        self.publish_new_journal_events(&req.actor_id);
+
+        Ok(HelloReply {
+            epoch: accepted.epoch,
+            connection_id,
+            lease_ttl_ms: self.config.lease_ttl_ms,
+            heartbeat_interval_ms: self.config.heartbeat_interval_ms,
+            server_version: env!("CARGO_PKG_VERSION").to_string(),
+        })
+    }
+
+    pub async fn on_harness_disconnect(&self, actor_id: &str, epoch: LeaseEpoch, conn_id: &str) {
+        let should_remove = self
+            .active
+            .get(actor_id)
+            .is_some_and(|h| h.epoch == epoch && h.connection_id == conn_id);
+        if should_remove {
+            if let Some((_, handle)) = self.active.remove(actor_id) {
+                handle.cancel_all_in_flight();
+            }
+            let _ = self.storage.handle_crash(HandleCrashParams {
+                actor_id: actor_id.to_string(),
+                expected_epoch: epoch,
+                reason: "harness_socket_disconnected".into(),
+                now_ms: Self::now_ms(),
+            });
+            self.publish_new_journal_events(actor_id);
+        }
+    }
+
+    fn make_fence(actor_id: &str, epoch: LeaseEpoch, conn_id: &str) -> LeaseFence {
+        LeaseFence {
+            actor_id: actor_id.to_string(),
+            epoch,
+            connection_id: conn_id.to_string(),
+            now_ms: Self::now_ms(),
+        }
+    }
+
+    pub async fn handle_heartbeat(
+        &self,
+        actor_id: &str,
+        epoch: LeaseEpoch,
+        conn_id: &str,
+    ) -> Result<HeartbeatReply, KernelError> {
+        let fence = Self::make_fence(actor_id, epoch, conn_id);
+        let new_exp = self.storage.heartbeat(&fence, self.config.lease_ttl_ms)?;
+        if let Some(h) = self.active.get(actor_id) {
+            h.lease_expires_at_ms.store(new_exp, Ordering::Release);
+        }
+        Ok(HeartbeatReply {
+            lease_expires_at_ms: new_exp,
+        })
+    }
+
+    pub async fn handle_bootstrap(
+        &self,
+        actor_id: &str,
+        epoch: LeaseEpoch,
+        conn_id: &str,
+    ) -> Result<BootstrapReply, KernelError> {
+        let fence = Self::make_fence(actor_id, epoch, conn_id);
+        let snap = self.storage.bootstrap(&fence)?;
+        let visible_mounts: Vec<VisibleMount> =
+            snap.actor.mounts.iter().map(VisibleMount::from).collect();
+        Ok(BootstrapReply {
+            checkpoint: snap.checkpoint,
+            entries: snap.entries,
+            unacked_count: snap.unacked_count,
+            unresolved_effects: snap.unresolved_effects,
+            pending_traps: snap.pending_traps,
+            mounts: visible_mounts,
+            grants: snap.grants,
+            budget: snap.actor.budget,
+            usage: snap.actor.usage,
+        })
+    }
+
+    pub async fn handle_harness_resources_list(
+        &self,
+        actor_id: &str,
+        epoch: LeaseEpoch,
+        conn_id: &str,
+        prefix: Option<&str>,
+    ) -> Result<Vec<ResourceDescriptor>, KernelError> {
+        let handle = self.verify_fast_path_handle(actor_id, epoch, conn_id)?;
+        let grants = handle.grants.read().await.clone();
+        let all = self.drivers.list_all_descriptors().await;
+        let now = Self::now_ms();
+        let filtered = all
+            .into_iter()
+            .filter(|d| prefix.is_none_or(|p| d.resource.starts_with(p)))
+            .filter(|d| {
+                !matches!(
+                    evaluate_capability(
+                        &grants,
+                        &d.resource,
+                        &d.action,
+                        &ConstraintCheckContext::default(),
+                        now
+                    ),
+                    CapabilityDecision::Deny { .. }
+                )
+            })
+            .collect();
+        Ok(filtered)
+    }
+
+    pub async fn handle_receive(
+        &self,
+        actor_id: &str,
+        epoch: LeaseEpoch,
+        conn_id: &str,
+        timeout_ms: u64,
+    ) -> Result<JsonValue, KernelError> {
+        let handle = self.verify_fast_path_handle(actor_id, epoch, conn_id)?;
+        let deadline = tokio::time::Instant::now() + Duration::from_millis(timeout_ms);
+
+        let notified = handle.receive_notify.notified();
+        let fence = Self::make_fence(actor_id, epoch, conn_id);
+        if let Some(msg) = self.storage.deliver_next_message(&fence)? {
+            return Ok(json!({ "message": msg, "woke_by": "message" }));
+        }
+        if tokio::time::Instant::now() >= deadline {
+            return Ok(json!({ "message": null, "woke_by": "timeout" }));
+        }
+        tokio::select! {
+            _ = notified => {
+                let fence2 = Self::make_fence(actor_id, epoch, conn_id);
+                if let Some(msg) = self.storage.deliver_next_message(&fence2)? {
+                    Ok(json!({ "message": msg, "woke_by": "message" }))
+                } else {
+                    Ok(json!({ "message": null, "woke_by": "cancel" }))
+                }
+            }
+            _ = tokio::time::sleep_until(deadline) => {
+                Ok(json!({ "message": null, "woke_by": "timeout" }))
+            }
+        }
+    }
+
+    pub async fn handle_poll_steer(
+        &self,
+        actor_id: &str,
+        epoch: LeaseEpoch,
+        conn_id: &str,
+        limit: u32,
+    ) -> Result<JsonValue, KernelError> {
+        let fence = Self::make_fence(actor_id, epoch, conn_id);
+        let msgs = self.storage.poll_steer(&fence, limit)?;
+        Ok(json!({ "messages": msgs }))
+    }
+
+    fn verify_fast_path_handle(
+        &self,
+        actor_id: &str,
+        epoch: LeaseEpoch,
+        conn_id: &str,
+    ) -> Result<Arc<ActiveActorHandle>, KernelError> {
+        let handle = self
+            .active
+            .get(actor_id)
+            .map(|r| Arc::clone(r.value()))
+            .ok_or_else(|| {
+                KernelError::new(
+                    KernelErrorCode::StaleEpoch,
+                    "actor has no active in-memory lease",
+                )
+            })?;
+        if handle.epoch != epoch {
+            return Err(KernelError::new(
+                KernelErrorCode::StaleEpoch,
+                format!("stale epoch: expected {}, got {epoch}", handle.epoch),
+            ));
+        }
+        if handle.connection_id != conn_id {
+            return Err(KernelError::new(
+                KernelErrorCode::Unauthorized,
+                "connection_id mismatch on active handle",
+            ));
+        }
+        if handle.lease_expires_at_ms.load(Ordering::Acquire) <= Self::now_ms() {
+            return Err(KernelError::new(
+                KernelErrorCode::LeaseExpired,
+                "lease expired",
+            ));
+        }
+        Ok(handle)
+    }
+
+    pub async fn handle_invoke(
+        self: &Arc<Self>,
+        actor_id: &str,
+        epoch: LeaseEpoch,
+        conn_id: &str,
+        call_id: CallId,
+        req: InvokeRequest,
+    ) -> Result<InvokeReply, KernelError> {
+        let handle = self.verify_fast_path_handle(actor_id, epoch, conn_id)?;
+        let (driver_side_effect, driver_fast_path) =
+            self.drivers.classify_action(&req.resource, &req.action).await?;
+
+        // Caller may escalate side_effect false -> true, never downgrade driver's true.
+        let side_effect = driver_side_effect || req.side_effect.unwrap_or(false);
+        let fast_path = driver_fast_path && !side_effect;
+
+        let grants = handle.grants.read().await.clone();
+        let mounts = handle.mounts.read().await.clone();
+        let now = Self::now_ms();
+
+        // Extract constraint context from args for capability evaluation.
+        let vpath_arg = req
+            .args
+            .get("path")
+            .or_else(|| req.args.get("cwd"))
+            .or_else(|| req.args.get("from"))
+            .and_then(|v| v.as_str());
+        let prog_arg = req.args.get("program").and_then(|v| v.as_str());
+        let parsed_url = if req.resource == "/net" {
+            req.args
+                .get("url")
+                .and_then(|v| v.as_str())
+                .and_then(|u| url::Url::parse(u).ok())
+        } else {
+            None
+        };
+        let host_arg = parsed_url.as_ref().and_then(|u| u.host_str());
+        let method_arg = if req.resource == "/net" {
+            req.args.get("method").and_then(|v| v.as_str())
+        } else {
+            None
+        };
+        let secret_names = if req.resource == "/net" {
+            kernel_drivers::NetDriver::extract_secret_refs(&req.args)
+        } else {
+            Vec::new()
+        };
+        let secret_slices: Vec<&str> = secret_names.iter().map(|s| s.as_str()).collect();
+
+        let ctx_check = ConstraintCheckContext {
+            virtual_path: vpath_arg,
+            host: host_arg,
+            method: method_arg,
+            program: prog_arg,
+            timeout_ms: req.timeout_ms,
+            secret_refs: &secret_slices,
+            ..Default::default()
+        };
+
+        let decision = evaluate_capability(&grants, &req.resource, &req.action, &ctx_check, now);
+        let (ask_trap, matched_grant_id) = match decision {
+            CapabilityDecision::Allow { grant_id } => (false, grant_id),
+            CapabilityDecision::Ask { grant_id } => (true, grant_id),
+            CapabilityDecision::Deny { reason } => {
+                return Err(KernelError::new(KernelErrorCode::CapabilityDenied, reason));
+            }
+        };
+        let matched_grant = grants.iter().find(|g| g.grant_id == matched_grant_id);
+        let allow_private_ips = matched_grant
+            .and_then(|g| g.constraints.extra.get("allow_private_ips"))
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false);
+        let max_response_bytes = matched_grant.and_then(|g| g.constraints.max_bytes);
+
+        // Fast-path pure read: bypass SQLite writer completely!
+        if fast_path && !ask_trap {
+            let cancel = CancellationToken::new();
+            handle.in_flight_calls.insert(call_id.clone(), cancel.clone());
+            let dctx = DispatchContext {
+                actor_id: actor_id.to_string(),
+                call_id: call_id.clone(),
+                mounts,
+                stream: false,
+                timeout_ms: req.timeout_ms,
+                cancel,
+                delta_tx: None,
+                allow_private_ips,
+                max_response_bytes,
+            };
+            let outcome = self
+                .drivers
+                .dispatch(&req.resource, &req.action, req.args, dctx)
+                .await;
+            handle.in_flight_calls.remove(&call_id);
+            let outcome = outcome?;
+
+            if outcome.read_bytes > 0 {
+                let prev = handle
+                    .pending_read_bytes
+                    .fetch_add(outcome.read_bytes, Ordering::AcqRel);
+                let budget = handle.budget.read().await;
+                let settled = handle.settled_usage.read().await;
+                let total_read = settled
+                    .read_bytes
+                    .saturating_add(prev)
+                    .saturating_add(outcome.read_bytes);
+                if let Some(max_r) = budget.max_read_bytes
+                    && total_read > max_r
+                {
+                    return Err(KernelError::new(
+                        KernelErrorCode::QuotaExceeded,
+                        format!("max_read_bytes exceeded ({total_read} > {max_r})"),
+                    ));
+                }
+            }
+
+            return Ok(InvokeReply {
+                effect_status: InvokeEffectStatus::FastRead,
+                output: Some(outcome.output),
+                usage: Some(outcome.usage),
+                trap_id: None,
+            });
+        }
+
+        // Mutating / non-fast-path call: requires idempotency_key and two-phase ledger.
+        let idempotency_key = req.idempotency_key.clone().ok_or_else(|| {
+            KernelError::new(
+                KernelErrorCode::InvalidArgument,
+                "idempotency_key is required for mutating or trapped invoke()",
+            )
+        })?;
+
+        let estimate = req.budget_estimate.clone().unwrap_or(UsageTotals {
+            invocations: 1,
+            ..Default::default()
+        });
+
+        // Phase 1: ACID begin_effect.
+        let fence1 = Self::make_fence(actor_id, epoch, conn_id);
+        let begin = self.storage.begin_effect(BeginEffectParams {
+            fence: fence1,
+            idempotency_key: idempotency_key.clone(),
+            resource: req.resource.clone(),
+            action: req.action.clone(),
+            args: req.args.clone(),
+            side_effect,
+            budget_estimate: estimate.clone(),
+            ask_trap,
+            trap_kind: if ask_trap {
+                Some("permission_approval".into())
+            } else {
+                None
+            },
+            trap_prompt: if ask_trap {
+                Some(json!({ "resource": req.resource, "action": req.action, "args": req.args }))
+            } else {
+                None
+            },
+        })?;
+        self.publish_new_journal_events(actor_id);
+
+        match begin {
+            BeginEffectOutcome::CachedResult { result, usage } => {
+                return Ok(InvokeReply {
+                    effect_status: InvokeEffectStatus::Settled,
+                    output: Some(result),
+                    usage: Some(usage),
+                    trap_id: None,
+                });
+            }
+            BeginEffectOutcome::CachedError { error } => return Err(error),
+            BeginEffectOutcome::TrapPending { trap_id } => {
+                if req.on_trap == OnTrapMode::ReturnPending {
+                    return Ok(InvokeReply {
+                        effect_status: InvokeEffectStatus::TrapPending,
+                        output: None,
+                        usage: None,
+                        trap_id: Some(trap_id),
+                    });
+                }
+                // `on_trap == Wait`: suspend in memory awaiting `traps.resolve` or CANCEL.
+                let (tx, rx) = tokio::sync::oneshot::channel();
+                handle.trap_waiters.insert(trap_id.clone(), tx);
+                let cancel = CancellationToken::new();
+                handle.in_flight_calls.insert(call_id.clone(), cancel.clone());
+                let wait_res = tokio::select! {
+                    d = rx => d.ok(),
+                    _ = cancel.cancelled() => None,
+                };
+                handle.trap_waiters.remove(&trap_id);
+                handle.in_flight_calls.remove(&call_id);
+
+                match wait_res {
+                    Some(TrapDecision::Approve) => {
+                        // Re-enter Phase 1 to atomically burn `consumed_at_ms` & move AWAITING_TRAP -> INTENT.
+                        let fence_r = Self::make_fence(actor_id, epoch, conn_id);
+                        match self.storage.begin_effect(BeginEffectParams {
+                            fence: fence_r,
+                            idempotency_key: idempotency_key.clone(),
+                            resource: req.resource.clone(),
+                            action: req.action.clone(),
+                            args: req.args.clone(),
+                            side_effect,
+                            budget_estimate: estimate,
+                            ask_trap: true,
+                            trap_kind: None,
+                            trap_prompt: None,
+                        })? {
+                            BeginEffectOutcome::Execute { .. } => {}
+                            BeginEffectOutcome::CachedResult { result, usage } => {
+                                return Ok(InvokeReply {
+                                    effect_status: InvokeEffectStatus::Settled,
+                                    output: Some(result),
+                                    usage: Some(usage),
+                                    trap_id: None,
+                                });
+                            }
+                            BeginEffectOutcome::CachedError { error } => return Err(error),
+                            BeginEffectOutcome::TrapPending { trap_id } => {
+                                return Ok(InvokeReply {
+                                    effect_status: InvokeEffectStatus::TrapPending,
+                                    output: None,
+                                    usage: None,
+                                    trap_id: Some(trap_id),
+                                });
+                            }
+                        }
+                    }
+                    Some(TrapDecision::Deny) => {
+                        return Err(KernelError::new(
+                            KernelErrorCode::TrapDenied,
+                            "trap denied by resolver",
+                        ));
+                    }
+                    None => {
+                        return Err(KernelError::new(
+                            KernelErrorCode::Cancelled,
+                            "invoke cancelled while awaiting trap",
+                        ));
+                    }
+                }
+            }
+            BeginEffectOutcome::Execute { .. } => {}
+        }
+
+        // Phase 2: off-DB driver dispatch with Delta streaming & Cancel support.
+        let cancel = CancellationToken::new();
+        handle.in_flight_calls.insert(call_id.clone(), cancel.clone());
+
+        let (delta_tx, delta_task) = if req.stream {
+            let (tx, mut rx) = mpsc::unbounded_channel::<JsonValue>();
+            let push_tx = handle.push_tx.clone();
+            let broadcaster = Arc::clone(&self.broadcaster);
+            let aid = actor_id.to_string();
+            let cid = call_id.clone();
+            let jh = tokio::spawn(async move {
+                let mut chunk_index = 0_u64;
+                while let Some(data) = rx.recv().await {
+                    let frame = WireFrame::Push {
+                        event: PushEvent::Delta {
+                            actor_id: aid.clone(),
+                            call_id: cid.clone(),
+                            chunk_index,
+                            data: data.clone(),
+                        },
+                    };
+                    let _ = push_tx.send(frame);
+                    broadcaster.publish_delta(aid.clone(), cid.clone(), chunk_index, data);
+                    chunk_index += 1;
+                }
+            });
+            (Some(tx), Some(jh))
+        } else {
+            (None, None)
+        };
+
+        let dctx = DispatchContext {
+            actor_id: actor_id.to_string(),
+            call_id: call_id.clone(),
+            mounts,
+            stream: req.stream,
+            timeout_ms: req.timeout_ms,
+            cancel,
+            delta_tx,
+            allow_private_ips,
+            max_response_bytes,
+        };
+        let dispatch_res = self
+            .drivers
+            .dispatch(&req.resource, &req.action, req.args, dctx)
+            .await;
+        handle.in_flight_calls.remove(&call_id);
+        if let Some(jh) = delta_task {
+            let _ = jh.await;
+        }
+
+        // Phase 3: ACID settle_effect.
+        let fence2 = Self::make_fence(actor_id, epoch, conn_id);
+        match dispatch_res {
+            Ok(outcome) => {
+                self.storage.settle_effect(SettleEffectParams {
+                    fence: fence2,
+                    idempotency_key,
+                    outcome: SettleEffectKind::Settled {
+                        result: outcome.output.clone(),
+                    },
+                    actual_usage: outcome.usage.clone(),
+                })?;
+                self.publish_new_journal_events(actor_id);
+                Ok(InvokeReply {
+                    effect_status: InvokeEffectStatus::Settled,
+                    output: Some(outcome.output),
+                    usage: Some(outcome.usage),
+                    trap_id: None,
+                })
+            }
+            Err(err) => {
+                let settle_kind = if err.code == KernelErrorCode::Cancelled {
+                    if side_effect {
+                        SettleEffectKind::Unknown {
+                            reason: "cancelled_mid_side_effect".into(),
+                        }
+                    } else {
+                        SettleEffectKind::Cancelled { retryable: true }
+                    }
+                } else if side_effect && err.code == KernelErrorCode::DriverTimeout {
+                    SettleEffectKind::Unknown {
+                        reason: "timeout_mid_side_effect".into(),
+                    }
+                } else {
+                    SettleEffectKind::Failed {
+                        error: err.clone(),
+                        retryable: err.retryable && !side_effect,
+                    }
+                };
+                let _ = self.storage.settle_effect(SettleEffectParams {
+                    fence: fence2,
+                    idempotency_key,
+                    outcome: settle_kind,
+                    actual_usage: UsageTotals::default(),
+                });
+                self.publish_new_journal_events(actor_id);
+                Err(err)
+            }
+        }
+    }
+
+    pub fn handle_cancel_call(
+        &self,
+        actor_id: &str,
+        epoch: LeaseEpoch,
+        conn_id: &str,
+        target_call_id: &str,
+    ) -> Result<bool, KernelError> {
+        let handle = self.verify_fast_path_handle(actor_id, epoch, conn_id)?;
+        if let Some(tok) = handle.in_flight_calls.get(target_call_id) {
+            tok.cancel();
+            Ok(true)
+        } else {
+            Ok(false)
+        }
+    }
+
+    pub fn handle_resolve_effect(
+        &self,
+        actor_id: &str,
+        epoch: LeaseEpoch,
+        conn_id: &str,
+        req: ResolveEffectRequest,
+    ) -> Result<EffectIntentRecord, KernelError> {
+        let fence = Self::make_fence(actor_id, epoch, conn_id);
+        let rec = self.storage.reconcile_effect(ReconcileEffectParams {
+            actor_id: actor_id.to_string(),
+            fence: Some(fence),
+            idempotency_key: req.idempotency_key,
+            resolution: req.resolution,
+            reconciled_by: format!("actor:{actor_id}"),
+            evidence: req.evidence,
+            result: req.result,
+            actual_usage: req.actual_usage,
+            now_ms: Self::now_ms(),
+        })?;
+        self.publish_new_journal_events(actor_id);
+        Ok(rec)
+    }
+
+    pub async fn handle_commit(
+        &self,
+        actor_id: &str,
+        epoch: LeaseEpoch,
+        conn_id: &str,
+        req: CommitRequest,
+    ) -> Result<CommitReply, KernelError> {
+        let handle = self.verify_fast_path_handle(actor_id, epoch, conn_id)?;
+        let flush_read = handle.drain_pending_read_bytes();
+        let fence = Self::make_fence(actor_id, epoch, conn_id);
+        let out = self.storage.commit(CommitParams {
+            fence,
+            expected_checkpoint_seq: req.expected_checkpoint_seq,
+            control_state: req.control_state,
+            append_entries: req.append_entries,
+            head_entry_id: req.head_entry_id,
+            base_entry_id: req.base_entry_id,
+            acked_seqs: req.acked_seqs,
+            flush_read_bytes: flush_read,
+            events: req.events,
+            terminal: req.terminal,
+        })?;
+        self.publish_new_journal_events(actor_id);
+        for cid in &out.cascaded_actor_ids {
+            self.notify_killed_actor(cid);
+            self.publish_new_journal_events(cid);
+        }
+        if req.terminal {
+            self.active.remove(actor_id);
+        } else if let Ok(Some(a)) = self.storage.get_actor(actor_id) {
+            *handle.settled_usage.write().await = a.usage;
+        }
+        Ok(CommitReply {
+            journal_seq: out.journal_seq,
+            cp_seq: out.cp_seq,
+        })
+    }
+
+    pub async fn handle_park(
+        &self,
+        actor_id: &str,
+        epoch: LeaseEpoch,
+        conn_id: &str,
+        req: ParkRequest,
+    ) -> Result<ParkReply, KernelError> {
+        let handle = self.verify_fast_path_handle(actor_id, epoch, conn_id)?;
+        let flush_read = handle.drain_pending_read_bytes();
+        let fence = Self::make_fence(actor_id, epoch, conn_id);
+        let out = self.storage.try_park(ParkParams {
+            fence,
+            expected_checkpoint_seq: req.expected_checkpoint_seq,
+            control_state: req.control_state,
+            append_entries: req.append_entries,
+            head_entry_id: req.head_entry_id,
+            base_entry_id: req.base_entry_id,
+            acked_seqs: req.acked_seqs,
+            flush_read_bytes: flush_read,
+            wake_at_ms: req.wake_at_ms,
+            reason: req.reason,
+        })?;
+        self.publish_new_journal_events(actor_id);
+
+        match out {
+            ParkOutcome::Parked {
+                cp_seq,
+                terminated,
+                cascaded_actor_ids,
+            } => {
+                self.active.remove(actor_id);
+                for cid in &cascaded_actor_ids {
+                    self.notify_killed_actor(cid);
+                    self.publish_new_journal_events(cid);
+                }
+                Ok(ParkReply::Parked {
+                    parked: true,
+                    terminated,
+                    cp_seq,
+                })
+            }
+            ParkOutcome::Refused {
+                cp_seq,
+                next_messages,
+            } => Ok(ParkReply::Refused {
+                parked: false,
+                cp_seq,
+                next_messages,
+            }),
+        }
+    }
+
+    pub async fn handle_syscall_spawn(
+        self: &Arc<Self>,
+        actor_id: &str,
+        epoch: LeaseEpoch,
+        conn_id: &str,
+        req: SyscallSpawnRequest,
+    ) -> Result<JsonValue, KernelError> {
+        let handle = self.verify_fast_path_handle(actor_id, epoch, conn_id)?;
+        let parent = self.storage.get_actor(actor_id)?.ok_or_else(|| {
+            KernelError::new(KernelErrorCode::ActorNotFound, "parent actor not found")
+        })?;
+        let parent_grants = handle.grants.read().await.clone();
+        let now = Self::now_ms();
+
+        // Validate /actors:spawn capability AND allowed_harnesses template constraint!
+        let spawn_action = if req.supervision.on_parent_terminate
+            == kernel_protocol::ParentTerminatePolicy::Detach
+        {
+            "spawn_detached"
+        } else {
+            "spawn"
+        };
+        let ctx_check = ConstraintCheckContext {
+            harness_template: Some(&req.harness_template),
+            ..Default::default()
+        };
+        match evaluate_capability(&parent_grants, "/actors", spawn_action, &ctx_check, now) {
+            CapabilityDecision::Allow { .. } => {}
+            _ => {
+                return Err(KernelError::new(
+                    KernelErrorCode::CapabilityDenied,
+                    format!(
+                        "actor lacks /actors:{spawn_action} permission for harness template '{}'",
+                        req.harness_template
+                    ),
+                ));
+            }
+        }
+        if self.templates.resolve(&req.harness_template).await.is_none() {
+            return Err(KernelError::new(
+                KernelErrorCode::InvalidArgument,
+                format!("harness template '{}' is not registered", req.harness_template),
+            ));
+        }
+
+        // Strict Plan 9 mount + grant + budget attenuation.
+        let child_mounts = validate_child_mounts(&parent.mounts, &req.mounts)?;
+        validate_child_grants(&parent_grants, &req.grants, now)?;
+        let child_budget = req.budget.unwrap_or_else(|| parent.budget.clone());
+        validate_child_budget(
+            &parent.budget,
+            &parent.usage,
+            &parent.reserved_usage,
+            &child_budget,
+        )?;
+
+        let child_id = format!("act_{}", Ulid::new());
+        // Record lineage BEFORE creating child so `include_children` watches never miss seq=1.
+        self.broadcaster.record_lineage(actor_id, &child_id).await;
+
+        let created = self.storage.create_actor(CreateActorParams {
+            actor_id: child_id.clone(),
+            parent_actor_id: Some(actor_id.to_string()),
+            root_correlation_id: parent.root_correlation_id.clone(),
+            harness_spec: HarnessSpec::Template {
+                name: req.harness_template,
+            },
+            mounts: child_mounts,
+            grants: req.grants,
+            budget: child_budget,
+            supervision: req.supervision,
+            metadata: req.metadata,
+            max_consecutive_failures: DEFAULT_MAX_CONSECUTIVE_FAILURES,
+            now_ms: now,
+        })?;
+        self.publish_new_journal_events(actor_id);
+        self.publish_new_journal_events(&child_id);
+
+        if let Some(init_msg) = req.initial_message {
+            let _ = self.storage.admit_message(AdmitMessageParams {
+                actor_id: child_id.clone(),
+                idempotency_key: format!("init:{}", req.idempotency_key),
+                priority: MessagePriority::Normal,
+                sender: SenderIdentity {
+                    kind: SenderKind::Actor,
+                    id: actor_id.to_string(),
+                },
+                correlation_id: Some(parent.root_correlation_id),
+                causation_ref: Some(format!("{}:{}", actor_id, parent.last_journal_seq + 1)),
+                payload: init_msg,
+                now_ms: now,
+            })?;
+            self.publish_new_journal_events(&child_id);
+            self.try_wake_actor(&child_id).await;
+        }
+
+        Ok(json!({
+            "child_actor_id": created.actor_id,
+            "journal_seq": parent.last_journal_seq + 1
+        }))
+    }
+
+    pub async fn handle_syscall_send(
+        self: &Arc<Self>,
+        actor_id: &str,
+        epoch: LeaseEpoch,
+        conn_id: &str,
+        req: SyscallSendRequest,
+    ) -> Result<JsonValue, KernelError> {
+        let handle = self.verify_fast_path_handle(actor_id, epoch, conn_id)?;
+        let grants = handle.grants.read().await.clone();
+        let now = Self::now_ms();
+        let target_res = format!("/actors/{}", req.target_actor_id);
+        match evaluate_capability(
+            &grants,
+            &target_res,
+            "send",
+            &ConstraintCheckContext::default(),
+            now,
+        ) {
+            CapabilityDecision::Allow { .. } => {}
+            _ => {
+                return Err(KernelError::new(
+                    KernelErrorCode::CapabilityDenied,
+                    format!("actor lacks {target_res}:send permission"),
+                ));
+            }
+        }
+
+        let caller = self.storage.get_actor(actor_id)?.ok_or_else(|| {
+            KernelError::new(KernelErrorCode::ActorNotFound, "caller actor not found")
+        })?;
+        let out = self.storage.admit_message(AdmitMessageParams {
+            actor_id: req.target_actor_id.clone(),
+            idempotency_key: req.idempotency_key,
+            priority: req.priority.unwrap_or(MessagePriority::Normal),
+            sender: SenderIdentity {
+                kind: SenderKind::Actor,
+                id: actor_id.to_string(),
+            },
+            correlation_id: Some(caller.root_correlation_id),
+            causation_ref: Some(format!("{}:{}", actor_id, caller.last_journal_seq)),
+            payload: req.payload,
+            now_ms: now,
+        })?;
+        self.publish_new_journal_events(&req.target_actor_id);
+        self.post_admit_notify(&req.target_actor_id, out.should_wake, out.is_steer)
+            .await;
+
+        Ok(json!({ "seq": out.seq, "stage": out.stage }))
+    }
+
+    // --- Client Control-Plane Handlers ---
+
+    pub async fn handle_client_spawn(
+        self: &Arc<Self>,
+        req: ClientSpawnActorRequest,
+    ) -> Result<ActorSpawnReply, KernelError> {
+        let actor_id = format!("act_{}", Ulid::new());
+        let corr = req
+            .correlation_id
+            .unwrap_or_else(|| format!("corr_{}", Ulid::new()));
+        let created = self.storage.create_actor(CreateActorParams {
+            actor_id: actor_id.clone(),
+            parent_actor_id: None,
+            root_correlation_id: corr,
+            harness_spec: req.harness_spec,
+            mounts: req.mounts,
+            grants: req.grants,
+            budget: req.budget,
+            supervision: req.supervision,
+            metadata: req.metadata,
+            max_consecutive_failures: DEFAULT_MAX_CONSECUTIVE_FAILURES,
+            now_ms: Self::now_ms(),
+        })?;
+        self.publish_new_journal_events(&actor_id);
+        Ok(ActorSpawnReply {
+            actor_id: created.actor_id,
+            status: created.status,
+            cp_seq: created.latest_cp_seq,
+        })
+    }
+
+    pub async fn handle_client_fork(
+        self: &Arc<Self>,
+        req: ClientForkActorRequest,
+    ) -> Result<ActorSpawnReply, KernelError> {
+        let new_id = format!("act_{}", Ulid::new());
+        let created = self.storage.fork_actor(ForkActorParams {
+            new_actor_id: new_id.clone(),
+            source_actor_id: req.source_actor_id,
+            at_cp_seq: req.at_cp_seq,
+            harness_spec: req.harness_spec,
+            mounts: req.mounts,
+            grants: req.grants,
+            budget: req.budget,
+            supervision: req.supervision,
+            metadata: req.metadata,
+            max_consecutive_failures: DEFAULT_MAX_CONSECUTIVE_FAILURES,
+            now_ms: Self::now_ms(),
+        })?;
+        self.publish_new_journal_events(&new_id);
+        Ok(ActorSpawnReply {
+            actor_id: created.actor_id,
+            status: created.status,
+            cp_seq: created.latest_cp_seq,
+        })
+    }
+
+    pub async fn handle_client_send_channel(
+        self: &Arc<Self>,
+        client_id: &str,
+        req: ClientSendChannelRequest,
+    ) -> Result<SendChannelReply, KernelError> {
+        let out = self.storage.admit_message(AdmitMessageParams {
+            actor_id: req.actor_id.clone(),
+            idempotency_key: req.idempotency_key,
+            priority: req.priority,
+            sender: SenderIdentity {
+                kind: SenderKind::Client,
+                id: client_id.to_string(),
+            },
+            correlation_id: req.correlation_id,
+            causation_ref: None,
+            payload: req.payload,
+            now_ms: Self::now_ms(),
+        })?;
+        self.publish_new_journal_events(&req.actor_id);
+        self.post_admit_notify(&req.actor_id, out.should_wake, out.is_steer)
+            .await;
+
+        Ok(SendChannelReply {
+            seq: out.seq,
+            stage: out.stage,
+            actor_woken: out.should_wake,
+        })
+    }
+
+    async fn post_admit_notify(self: &Arc<Self>, actor_id: &str, should_wake: bool, is_steer: bool) {
+        if let Some(h) = self.active.get(actor_id) {
+            if is_steer {
+                let _ = h.push_tx.send(WireFrame::Push {
+                    event: PushEvent::Signal {
+                        signal: OutOfBandSignal::SteerReady,
+                        cancel_gen: None,
+                        reason: None,
+                    },
+                });
+            }
+            h.receive_notify.notify_waiters();
+        }
+        if should_wake {
+            self.try_wake_actor(actor_id).await;
+        }
+    }
+
+    fn notify_killed_actor(&self, actor_id: &str) {
+        if let Some((_, h)) = self.active.remove(actor_id) {
+            let _ = h.push_tx.send(WireFrame::Push {
+                event: PushEvent::Signal {
+                    signal: OutOfBandSignal::Kill,
+                    cancel_gen: None,
+                    reason: Some("killed".into()),
+                },
+            });
+            h.cancel_all_in_flight();
+        }
+    }
+
+    pub async fn handle_client_signal(
+        self: &Arc<Self>,
+        req: ClientSignalActorRequest,
+    ) -> Result<JsonValue, KernelError> {
+        let out = self.storage.signal_actor(SignalActorParams {
+            actor_id: req.actor_id.clone(),
+            signal: req.signal,
+            reason: req.reason.clone(),
+            now_ms: Self::now_ms(),
+        })?;
+        self.publish_new_journal_events(&req.actor_id);
+
+        match req.signal {
+            ClientControlSignal::Cancel => {
+                if let Some(h) = self.active.get(&req.actor_id) {
+                    let _ = h.push_tx.send(WireFrame::Push {
+                        event: PushEvent::Signal {
+                            signal: OutOfBandSignal::Cancel,
+                            cancel_gen: Some(out.cancel_gen),
+                            reason: req.reason.clone(),
+                        },
+                    });
+                    h.cancel_all_in_flight();
+                }
+                for cid in &out.propagated_actor_ids {
+                    if let Some(h) = self.active.get(cid) {
+                        let _ = h.push_tx.send(WireFrame::Push {
+                            event: PushEvent::Signal {
+                                signal: OutOfBandSignal::Cancel,
+                                cancel_gen: None,
+                                reason: Some("parent_cancel".into()),
+                            },
+                        });
+                        h.cancel_all_in_flight();
+                    }
+                }
+            }
+            ClientControlSignal::Pause => {
+                if let Some(h) = self.active.get(&req.actor_id) {
+                    let _ = h.push_tx.send(WireFrame::Push {
+                        event: PushEvent::Signal {
+                            signal: OutOfBandSignal::Pause,
+                            cancel_gen: None,
+                            reason: req.reason.clone(),
+                        },
+                    });
+                    h.receive_notify.notify_waiters();
+                }
+            }
+            ClientControlSignal::Resume => {
+                if out.should_wake {
+                    self.try_wake_actor(&req.actor_id).await;
+                }
+            }
+            ClientControlSignal::Kill => {
+                self.notify_killed_actor(&req.actor_id);
+                for cid in &out.propagated_actor_ids {
+                    self.notify_killed_actor(cid);
+                    self.publish_new_journal_events(cid);
+                }
+            }
+        }
+
+        Ok(json!({
+            "delivered": true,
+            "status": out.status,
+            "cancel_gen": out.cancel_gen
+        }))
+    }
+
+    pub async fn handle_client_add_grant(
+        &self,
+        actor_id: &str,
+        grant: GrantSpec,
+    ) -> Result<JsonValue, KernelError> {
+        let rec = self.storage.add_grant(actor_id, grant, Self::now_ms())?;
+        // Synchronously update in-memory fast-path handle (spec Invariant 5).
+        if let Some(h) = self.active.get(actor_id) {
+            h.grants.write().await.push(rec.clone());
+        }
+        self.publish_new_journal_events(actor_id);
+        Ok(json!({ "grant_id": rec.grant_id }))
+    }
+
+    pub async fn handle_client_revoke_grant(
+        &self,
+        actor_id: &str,
+        grant_id: &str,
+    ) -> Result<JsonValue, KernelError> {
+        let now = Self::now_ms();
+        let revoked = self
+            .storage
+            .revoke_grant(actor_id, &grant_id.to_string(), now)?;
+        // Synchronously invalidate in-memory fast-path handle BEFORE replying (spec Invariant 5).
+        if revoked && let Some(h) = self.active.get(actor_id) {
+            let mut grants = h.grants.write().await;
+            for g in grants.iter_mut() {
+                if g.grant_id == grant_id {
+                    g.revoked_at_ms = Some(now);
+                }
+            }
+        }
+        self.publish_new_journal_events(actor_id);
+        Ok(json!({ "revoked": revoked }))
+    }
+
+    pub async fn handle_client_resolve_trap(
+        self: &Arc<Self>,
+        client_id: &str,
+        req: ResolveTrapRequest,
+    ) -> Result<ResolveTrapReply, KernelError> {
+        let out = self.storage.resolve_trap(ResolveTrapParams {
+            trap_id: req.trap_id.clone(),
+            decision: req.decision,
+            payload: req.payload,
+            resolved_by: format!("client:{client_id}"),
+            now_ms: Self::now_ms(),
+        })?;
+        self.publish_new_journal_events(&out.trap.actor_id);
+
+        if let Some(h) = self.active.get(&out.trap.actor_id) {
+            if let Some((_, tx)) = h.trap_waiters.remove(&req.trap_id) {
+                let _ = tx.send(req.decision);
+            }
+            h.receive_notify.notify_waiters();
+        }
+        if out.should_wake {
+            self.try_wake_actor(&out.trap.actor_id).await;
+        }
+
+        Ok(ResolveTrapReply {
+            trap_status: out.trap.status,
+        })
+    }
+
+    pub async fn handle_client_register_provider(
+        &self,
+        req: RegisterProviderRequest,
+        owner_conn_id: Option<String>,
+        reverse_invoke: Option<ReverseInvokeFn>,
+    ) -> Result<JsonValue, KernelError> {
+        self.drivers
+            .providers
+            .register(
+                req.prefix.clone(),
+                req.endpoint,
+                req.descriptors,
+                owner_conn_id,
+                reverse_invoke,
+            )
+            .await?;
+        Ok(json!({ "registered": true, "prefix": req.prefix }))
+    }
+
+    pub async fn handle_client_set_secret(&self, req: SetSecretRequest) -> JsonValue {
+        self.drivers
+            .secrets
+            .set(req.name.clone(), req.value, req.allowed_targets);
+        json!({ "ok": true, "name": req.name })
+    }
+
+    pub async fn handle_health(&self) -> KernelHealthReply {
+        KernelHealthReply {
+            version: env!("CARGO_PKG_VERSION").to_string(),
+            durability_mode: self.config.durability_mode.clone(),
+            active_actors: self.active.len() as u64,
+            mounted_providers: self.drivers.providers.count().await as u64,
+            uptime_ms: self.start_time.elapsed().as_millis() as u64,
+        }
+    }
+
+    pub fn read_journal_backfill(
+        &self,
+        actor_id: &str,
+        from_seq: JournalSeq,
+        include_children: bool,
+    ) -> Result<Vec<JournalEvent>, KernelError> {
+        self.storage
+            .read_journal(actor_id, from_seq, include_children)
+    }
+}

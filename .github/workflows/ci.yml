@@ -1,0 +1,49 @@
+name: CI
+
+on:
+  push:
+    branches: [main, master]
+  pull_request:
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  kernel:
+    name: Kernel (Rust + E2E)
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: kernel
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install bubblewrap for OS sandbox verification
+        run: sudo apt-get update && sudo apt-get install -y bubblewrap
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: kernel -> target
+
+      - name: Clippy
+        run: cargo clippy --workspace --all-targets -- -D warnings
+
+      - name: Rust unit & storage conformance tests
+        run: cargo test --workspace
+
+      - name: Build duya-kerneld
+        run: cargo build -p kerneld --bin duya-kerneld
+
+      - name: Cross-process P0 + P1 E2E conformance
+        run: |
+          node scripts/run-p0-e2e.mjs
+          node scripts/run-p1-e2e.mjs

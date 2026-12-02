@@ -1,0 +1,209 @@
+//! SQLite schema version 1 DDL (spec §9.2 — 8 authoritative tables).
+
+use rusqlite::Connection;
+
+use kernel_protocol::{KernelError, KernelErrorCode};
+
+pub const SCHEMA_VERSION: i32 = 1;
+
+pub const SCHEMA_V1_DDL: &str = r#"
+CREATE TABLE IF NOT EXISTS actors (
+    actor_id                 TEXT PRIMARY KEY,
+    parent_actor_id          TEXT REFERENCES actors(actor_id),
+    fork_source_actor_id     TEXT REFERENCES actors(actor_id),
+    fork_source_cp_seq       INTEGER,
+    fork_source_entry_id     TEXT,
+    root_correlation_id      TEXT NOT NULL,
+    status                   TEXT NOT NULL CHECK (status IN ('CREATED','STARTING','ACTIVE','PARKED','STOPPING','TERMINATED','FAILED')),
+    harness_spec_json        TEXT NOT NULL,
+    mounts_json              TEXT NOT NULL DEFAULT '[]',
+    supervision_json         TEXT NOT NULL DEFAULT '{}',
+    metadata_json            TEXT NOT NULL DEFAULT '{}',
+    lease_epoch              INTEGER NOT NULL DEFAULT 0,
+    lease_token_hash         TEXT,
+    lease_connection_id      TEXT,
+    lease_expires_at_ms      INTEGER,
+    consecutive_failures     INTEGER NOT NULL DEFAULT 0,
+    max_consecutive_failures INTEGER NOT NULL DEFAULT 5,
+    committed_in_epoch       INTEGER NOT NULL DEFAULT 0 CHECK (committed_in_epoch IN (0, 1)),
+    last_channel_seq         INTEGER NOT NULL DEFAULT 0,
+    last_journal_seq         INTEGER NOT NULL DEFAULT 0,
+    last_entry_seq           INTEGER NOT NULL DEFAULT 0,
+    latest_cp_seq            INTEGER NOT NULL DEFAULT 0,
+    wake_at_ms               INTEGER,
+    pause_requested          INTEGER NOT NULL DEFAULT 0 CHECK (pause_requested IN (0, 1)),
+    kill_requested           INTEGER NOT NULL DEFAULT 0 CHECK (kill_requested IN (0, 1)),
+    cancel_gen               INTEGER NOT NULL DEFAULT 0,
+    budget_json              TEXT NOT NULL DEFAULT '{}',
+    usage_json               TEXT NOT NULL DEFAULT '{}',
+    reserved_usage_json      TEXT NOT NULL DEFAULT '{}',
+    created_at_ms            INTEGER NOT NULL,
+    updated_at_ms            INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_actors_sched
+    ON actors(status, wake_at_ms, lease_expires_at_ms)
+    WHERE status IN ('CREATED','PARKED','STARTING','ACTIVE');
+CREATE INDEX IF NOT EXISTS idx_actors_parent
+    ON actors(parent_actor_id)
+    WHERE parent_actor_id IS NOT NULL;
+CREATE INDEX IF NOT EXISTS idx_actors_fork_source
+    ON actors(fork_source_actor_id)
+    WHERE fork_source_actor_id IS NOT NULL;
+
+CREATE TABLE IF NOT EXISTS checkpoints (
+    actor_id                 TEXT NOT NULL REFERENCES actors(actor_id),
+    cp_seq                   INTEGER NOT NULL,
+    parent_cp_seq            INTEGER,
+    head_entry_id            TEXT,
+    base_entry_id            TEXT,
+    encoding                 TEXT NOT NULL DEFAULT 'raw' CHECK (encoding IN ('raw', 'zstd')),
+    control_state_bytes      BLOB NOT NULL,
+    created_at_ms            INTEGER NOT NULL,
+    PRIMARY KEY (actor_id, cp_seq)
+);
+
+CREATE TABLE IF NOT EXISTS state_entries (
+    entry_id                 TEXT PRIMARY KEY,
+    actor_id                 TEXT NOT NULL REFERENCES actors(actor_id),
+    entry_seq                INTEGER NOT NULL,
+    parent_id                TEXT REFERENCES state_entries(entry_id),
+    kind                     TEXT NOT NULL,
+    encoding                 TEXT NOT NULL DEFAULT 'raw' CHECK (encoding IN ('raw', 'zstd')),
+    data_bytes               BLOB NOT NULL,
+    created_at_ms            INTEGER NOT NULL,
+    UNIQUE (actor_id, entry_seq)
+);
+CREATE INDEX IF NOT EXISTS idx_state_entries_actor_parent
+    ON state_entries(actor_id, parent_id);
+
+CREATE TABLE IF NOT EXISTS channel_messages (
+    actor_id            TEXT NOT NULL REFERENCES actors(actor_id),
+    seq                 INTEGER NOT NULL,
+    idempotency_key     TEXT NOT NULL,
+    priority            TEXT NOT NULL CHECK (priority IN ('control', 'steer', 'normal')),
+    sender_kind         TEXT NOT NULL CHECK (sender_kind IN ('client', 'actor', 'system')),
+    sender_id           TEXT NOT NULL,
+    correlation_id      TEXT,
+    causation_ref       TEXT,
+    payload_json        TEXT NOT NULL,
+    stage               TEXT NOT NULL CHECK (stage IN ('persisted', 'delivered', 'acked', 'rejected')),
+    delivered_epoch     INTEGER,
+    created_at_ms       INTEGER NOT NULL,
+    acked_at_ms         INTEGER,
+    PRIMARY KEY (actor_id, seq),
+    UNIQUE (actor_id, idempotency_key)
+);
+CREATE INDEX IF NOT EXISTS idx_channel_unacked
+    ON channel_messages(actor_id, priority, seq)
+    WHERE stage IN ('persisted', 'delivered');
+
+CREATE TABLE IF NOT EXISTS journal_events (
+    actor_id            TEXT NOT NULL REFERENCES actors(actor_id),
+    seq                 INTEGER NOT NULL,
+    epoch               INTEGER NOT NULL,
+    event_type          TEXT NOT NULL,
+    correlation_id      TEXT,
+    causation_ref       TEXT,
+    payload_json        TEXT NOT NULL,
+    created_at_ms       INTEGER NOT NULL,
+    PRIMARY KEY (actor_id, seq)
+);
+CREATE INDEX IF NOT EXISTS idx_journal_correlation
+    ON journal_events(correlation_id, created_at_ms)
+    WHERE correlation_id IS NOT NULL;
+
+CREATE TABLE IF NOT EXISTS effect_intents (
+    actor_id            TEXT NOT NULL REFERENCES actors(actor_id),
+    idempotency_key     TEXT NOT NULL,
+    intent_epoch        INTEGER NOT NULL,
+    attempt_count       INTEGER NOT NULL DEFAULT 1,
+    resource            TEXT NOT NULL,
+    action              TEXT NOT NULL,
+    side_effect         INTEGER NOT NULL CHECK (side_effect IN (0, 1)),
+    request_hash        TEXT NOT NULL,
+    status              TEXT NOT NULL CHECK (status IN ('INTENT','AWAITING_TRAP','SETTLED','FAILED','CANCELLED','UNKNOWN','INTERRUPTED_RETRYABLE')),
+    retryable           INTEGER NOT NULL DEFAULT 0 CHECK (retryable IN (0, 1)),
+    reserved_json       TEXT NOT NULL DEFAULT '{}',
+    result_encoding     TEXT NOT NULL DEFAULT 'raw' CHECK (result_encoding IN ('raw', 'zstd')),
+    result_bytes        BLOB,
+    error_json          TEXT,
+    usage_json          TEXT,
+    reconciled_by       TEXT,
+    created_at_ms       INTEGER NOT NULL,
+    settled_at_ms       INTEGER,
+    reconciled_at_ms    INTEGER,
+    PRIMARY KEY (actor_id, idempotency_key)
+);
+CREATE INDEX IF NOT EXISTS idx_effects_unresolved
+    ON effect_intents(actor_id, status)
+    WHERE status IN ('INTENT', 'AWAITING_TRAP', 'UNKNOWN');
+
+CREATE TABLE IF NOT EXISTS capability_grants (
+    grant_id            TEXT PRIMARY KEY,
+    actor_id            TEXT NOT NULL REFERENCES actors(actor_id),
+    resource_pattern    TEXT NOT NULL,
+    actions_json        TEXT NOT NULL,
+    policy              TEXT NOT NULL CHECK (policy IN ('allow', 'ask', 'deny')),
+    constraints_json    TEXT NOT NULL DEFAULT '{}',
+    expires_at_ms       INTEGER,
+    revoked_at_ms       INTEGER,
+    created_at_ms       INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_grants_actor_active
+    ON capability_grants(actor_id)
+    WHERE revoked_at_ms IS NULL;
+
+CREATE TABLE IF NOT EXISTS traps (
+    trap_id             TEXT PRIMARY KEY,
+    actor_id            TEXT NOT NULL REFERENCES actors(actor_id),
+    epoch               INTEGER NOT NULL,
+    effect_key          TEXT NOT NULL,
+    request_hash        TEXT NOT NULL,
+    kind                TEXT NOT NULL,
+    resource            TEXT NOT NULL,
+    action              TEXT NOT NULL,
+    prompt_json         TEXT NOT NULL,
+    status              TEXT NOT NULL CHECK (status IN ('OPEN','APPROVED','DENIED','EXPIRED','CANCELLED')),
+    decision_json       TEXT,
+    resolved_by         TEXT,
+    created_at_ms       INTEGER NOT NULL,
+    resolved_at_ms      INTEGER,
+    consumed_at_ms      INTEGER
+);
+CREATE INDEX IF NOT EXISTS idx_traps_actor_open
+    ON traps(actor_id, status)
+    WHERE status IN ('OPEN', 'APPROVED');
+"#;
+
+pub fn migrate(conn: &Connection) -> Result<(), KernelError> {
+    let current: i32 = conn
+        .pragma_query_value(None, "user_version", |row| row.get(0))
+        .map_err(db_err)?;
+
+    if current > SCHEMA_VERSION {
+        return Err(KernelError::new(
+            KernelErrorCode::InternalError,
+            format!(
+                "database schema version {current} is newer than supported version {SCHEMA_VERSION}"
+            ),
+        ));
+    }
+
+    if current < SCHEMA_VERSION {
+        conn.execute_batch("BEGIN IMMEDIATE;").map_err(db_err)?;
+        let res = conn.execute_batch(SCHEMA_V1_DDL).and_then(|_| {
+            conn.pragma_update(None, "user_version", SCHEMA_VERSION)?;
+            conn.execute_batch("COMMIT;")
+        });
+        if let Err(err) = res {
+            let _ = conn.execute_batch("ROLLBACK;");
+            return Err(db_err(err));
+        }
+    }
+
+    Ok(())
+}
+
+pub(crate) fn db_err(err: rusqlite::Error) -> KernelError {
+    KernelError::new(KernelErrorCode::InternalError, format!("sqlite error: {err}"))
+}

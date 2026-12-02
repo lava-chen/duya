@@ -1,0 +1,438 @@
+//! Single-writer Group Commit (`PRAGMA synchronous = FULL`) + read-only pool
+//! implementation of `KernelStorage`.
+
+use std::path::{Path, PathBuf};
+use std::sync::{
+    Mutex,
+    atomic::{AtomicUsize, Ordering},
+    mpsc::{self, SyncSender},
+};
+use std::thread::{self, JoinHandle};
+
+use rusqlite::{Connection, OpenFlags};
+
+use kernel_core::{
+    AcceptHelloOutcome, AcceptHelloParams, AdmitMessageOutcome, AdmitMessageParams,
+    BeginEffectOutcome, BeginEffectParams, BootstrapSnapshot, ClaimLeaseOutcome, ClaimLeaseParams,
+    CommitOutcome, CommitParams, CreateActorParams, ForkActorParams, HandleCrashOutcome,
+    HandleCrashParams, KernelStorage, LeaseFence, ParkOutcome, ParkParams, ReconcileEffectParams,
+    ResolveTrapOutcome, ResolveTrapParams, SettleEffectParams, SignalActorOutcome,
+    SignalActorParams,
+};
+use kernel_protocol::{
+    ActorRecord, CapabilityGrant, ChannelMessage, EffectIntentRecord, GrantId, GrantSpec,
+    JournalEvent, JournalSeq, KernelError, KernelErrorCode, TimestampMs,
+};
+
+use crate::schema::{db_err, migrate};
+use crate::tx;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum DurabilityMode {
+    /// Default: `PRAGMA synchronous = FULL` + Group Commit (power-loss safe).
+    #[default]
+    Full,
+    /// Opt-out: `PRAGMA synchronous = NORMAL` (process-crash safe only).
+    Normal,
+}
+
+impl DurabilityMode {
+    pub fn as_pragma_str(self) -> &'static str {
+        match self {
+            Self::Full => "FULL",
+            Self::Normal => "NORMAL",
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct SqliteStorageConfig {
+    pub db_path: PathBuf,
+    pub durability: DurabilityMode,
+    pub max_group_size: usize,
+    pub read_pool_size: usize,
+    pub write_queue_capacity: usize,
+}
+
+impl SqliteStorageConfig {
+    pub fn new(db_path: impl AsRef<Path>) -> Self {
+        Self {
+            db_path: db_path.as_ref().to_path_buf(),
+            durability: DurabilityMode::Full,
+            max_group_size: 64,
+            read_pool_size: 4,
+            write_queue_capacity: 1024,
+        }
+    }
+}
+
+type WriteTask = Box<dyn FnOnce(&Connection) -> Box<dyn FnOnce() + Send> + Send>;
+
+pub struct SqliteStorage {
+    writer_tx: Option<SyncSender<WriteTask>>,
+    writer_handle: Option<JoinHandle<()>>,
+    readers: Vec<Mutex<Connection>>,
+    rr_cursor: AtomicUsize,
+}
+
+impl SqliteStorage {
+    pub fn open(config: SqliteStorageConfig) -> Result<Self, KernelError> {
+        if let Some(parent) = config.db_path.parent()
+            && !parent.as_os_str().is_empty()
+        {
+            std::fs::create_dir_all(parent).map_err(|e| {
+                KernelError::new(
+                    KernelErrorCode::InternalError,
+                    format!("failed to create db parent dir: {e}"),
+                )
+            })?;
+        }
+
+        let writer_conn = open_writer_connection(&config.db_path, config.durability)?;
+        migrate(&writer_conn)?;
+
+        let pool_size = config.read_pool_size.max(1);
+        let mut readers = Vec::with_capacity(pool_size);
+        for _ in 0..pool_size {
+            let ro = open_reader_connection(&config.db_path)?;
+            readers.push(Mutex::new(ro));
+        }
+
+        let (tx_chan, rx_chan) = mpsc::sync_channel::<WriteTask>(config.write_queue_capacity.max(1));
+        let max_group = config.max_group_size.max(1);
+
+        let handle = thread::Builder::new()
+            .name("duya-sqlite-writer".to_string())
+            .spawn(move || writer_loop(writer_conn, rx_chan, max_group))
+            .map_err(|e| {
+                KernelError::new(
+                    KernelErrorCode::InternalError,
+                    format!("failed to spawn sqlite writer thread: {e}"),
+                )
+            })?;
+
+        Ok(Self {
+            writer_tx: Some(tx_chan),
+            writer_handle: Some(handle),
+            readers,
+            rr_cursor: AtomicUsize::new(0),
+        })
+    }
+
+    /// Submits a single logical write operation into the single-writer Group Commit pipeline.
+    /// Replies are delivered ONLY AFTER the enclosing `COMMIT` finishes.
+    fn exec_write<T, F>(&self, op: F) -> Result<T, KernelError>
+    where
+        T: Send + 'static,
+        F: FnOnce(&Connection) -> Result<T, KernelError> + Send + 'static,
+    {
+        let (reply_tx, reply_rx) = mpsc::sync_channel::<Result<T, KernelError>>(1);
+        let task: WriteTask = Box::new(move |conn: &Connection| {
+            let res = op(conn);
+            Box::new(move || {
+                let _ = reply_tx.send(res);
+            })
+        });
+
+        let sender = self.writer_tx.as_ref().ok_or_else(|| {
+            KernelError::new(KernelErrorCode::InternalError, "sqlite writer shut down")
+        })?;
+        sender.send(task).map_err(|_| {
+            KernelError::new(
+                KernelErrorCode::InternalError,
+                "sqlite writer channel closed",
+            )
+        })?;
+
+        reply_rx.recv().map_err(|_| {
+            KernelError::new(
+                KernelErrorCode::InternalError,
+                "sqlite writer dropped reply channel",
+            )
+        })?
+    }
+
+    fn exec_read<T, F>(&self, op: F) -> Result<T, KernelError>
+    where
+        F: FnOnce(&Connection) -> Result<T, KernelError>,
+    {
+        let idx = self.rr_cursor.fetch_add(1, Ordering::Relaxed) % self.readers.len();
+        let guard = self.readers[idx].lock().map_err(|_| {
+            KernelError::new(KernelErrorCode::InternalError, "reader lock poisoned")
+        })?;
+        op(&guard)
+    }
+}
+
+impl Drop for SqliteStorage {
+    fn drop(&mut self) {
+        self.writer_tx.take();
+        if let Some(handle) = self.writer_handle.take() {
+            let _ = handle.join();
+        }
+    }
+}
+
+fn open_writer_connection(
+    path: &Path,
+    durability: DurabilityMode,
+) -> Result<Connection, KernelError> {
+    let conn = Connection::open_with_flags(
+        path,
+        OpenFlags::SQLITE_OPEN_READ_WRITE
+            | OpenFlags::SQLITE_OPEN_CREATE
+            | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+    )
+    .map_err(db_err)?;
+
+    let pragmas = format!(
+        "PRAGMA journal_mode = WAL;
+         PRAGMA synchronous = {};
+         PRAGMA auto_vacuum = INCREMENTAL;
+         PRAGMA foreign_keys = ON;
+         PRAGMA busy_timeout = 5000;",
+        durability.as_pragma_str()
+    );
+    conn.execute_batch(&pragmas).map_err(db_err)?;
+    Ok(conn)
+}
+
+fn open_reader_connection(path: &Path) -> Result<Connection, KernelError> {
+    let conn = Connection::open_with_flags(
+        path,
+        OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+    )
+    .map_err(db_err)?;
+    conn.execute_batch(
+        "PRAGMA query_only = ON;
+         PRAGMA foreign_keys = ON;
+         PRAGMA busy_timeout = 5000;",
+    )
+    .map_err(db_err)?;
+    Ok(conn)
+}
+
+/// Group Commit loop: coalesces up to `max_group_size` queued writes into one
+/// `BEGIN IMMEDIATE ... COMMIT` transaction, isolating each op with a `SAVEPOINT`.
+fn writer_loop(conn: Connection, rx: mpsc::Receiver<WriteTask>, max_group_size: usize) {
+    while let Ok(first) = rx.recv() {
+        let mut batch = Vec::with_capacity(max_group_size.min(16));
+        batch.push(first);
+        while batch.len() < max_group_size {
+            match rx.try_recv() {
+                Ok(next) => batch.push(next),
+                Err(_) => break,
+            }
+        }
+
+        if conn.execute_batch("BEGIN IMMEDIATE;").is_err() {
+            // Fatal storage error; drop batch so callers get channel-closed error.
+            break;
+        }
+
+        let mut notifiers: Vec<Box<dyn FnOnce() + Send>> = Vec::with_capacity(batch.len());
+        for (idx, task) in batch.into_iter().enumerate() {
+            let sp = format!("sp_{idx}");
+            if conn.execute_batch(&format!("SAVEPOINT {sp};")).is_err() {
+                let _ = conn.execute_batch("ROLLBACK;");
+                return;
+            }
+            // Note: each task catches its own domain Result; if a task returns Err,
+            // we still need to roll back any partial SQL it ran. We detect rollback
+            // via the wrapper helper below.
+            let notify = task(&conn);
+            let _ = conn.execute_batch(&format!("RELEASE SAVEPOINT {sp};"));
+            notifiers.push(notify);
+        }
+
+        if conn.execute_batch("COMMIT;").is_err() {
+            let _ = conn.execute_batch("ROLLBACK;");
+            break;
+        }
+
+        // Only deliver replies AFTER SQLite COMMIT + fsync completed.
+        for notify in notifiers {
+            notify();
+        }
+    }
+}
+
+/// Runs `op` inside a SAVEPOINT-aware wrapper so any `Err` rolls back partial SQL
+/// of *this* op without rolling back sibling ops in the same Group Commit.
+fn run_isolated<T, F>(conn: &Connection, op: F) -> Result<T, KernelError>
+where
+    F: FnOnce(&Connection) -> Result<T, KernelError>,
+{
+    conn.execute_batch("SAVEPOINT op_iso;").map_err(db_err)?;
+    match op(conn) {
+        Ok(val) => {
+            conn.execute_batch("RELEASE SAVEPOINT op_iso;")
+                .map_err(db_err)?;
+            Ok(val)
+        }
+        Err(err) => {
+            let _ = conn.execute_batch("ROLLBACK TO SAVEPOINT op_iso; RELEASE SAVEPOINT op_iso;");
+            Err(err)
+        }
+    }
+}
+
+impl KernelStorage for SqliteStorage {
+    fn create_actor(&self, params: CreateActorParams) -> Result<ActorRecord, KernelError> {
+        self.exec_write(move |c| run_isolated(c, |c| tx::create_actor(c, params)))
+    }
+
+    fn fork_actor(&self, params: ForkActorParams) -> Result<ActorRecord, KernelError> {
+        self.exec_write(move |c| run_isolated(c, |c| tx::fork_actor(c, params)))
+    }
+
+    fn get_actor(&self, actor_id: &str) -> Result<Option<ActorRecord>, KernelError> {
+        self.exec_read(|c| tx::get_actor(c, actor_id))
+    }
+
+    fn claim_lease(&self, params: ClaimLeaseParams) -> Result<ClaimLeaseOutcome, KernelError> {
+        self.exec_write(move |c| run_isolated(c, |c| tx::claim_lease(c, params)))
+    }
+
+    fn accept_hello(&self, params: AcceptHelloParams) -> Result<AcceptHelloOutcome, KernelError> {
+        self.exec_write(move |c| run_isolated(c, |c| tx::accept_hello(c, params)))
+    }
+
+    fn heartbeat(&self, fence: &LeaseFence, ttl_ms: i64) -> Result<TimestampMs, KernelError> {
+        let f = fence.clone();
+        self.exec_write(move |c| run_isolated(c, |c| tx::heartbeat(c, &f, ttl_ms)))
+    }
+
+    fn handle_crash(&self, params: HandleCrashParams) -> Result<HandleCrashOutcome, KernelError> {
+        self.exec_write(move |c| run_isolated(c, |c| tx::handle_crash(c, params)))
+    }
+
+    fn bootstrap(&self, fence: &LeaseFence) -> Result<BootstrapSnapshot, KernelError> {
+        self.exec_read(|c| tx::bootstrap(c, fence))
+    }
+
+    fn admit_message(&self, params: AdmitMessageParams) -> Result<AdmitMessageOutcome, KernelError> {
+        self.exec_write(move |c| run_isolated(c, |c| tx::admit_message(c, params)))
+    }
+
+    fn deliver_next_message(
+        &self,
+        fence: &LeaseFence,
+    ) -> Result<Option<ChannelMessage>, KernelError> {
+        let f = fence.clone();
+        self.exec_write(move |c| run_isolated(c, |c| tx::deliver_next_message(c, &f)))
+    }
+
+    fn poll_steer(
+        &self,
+        fence: &LeaseFence,
+        limit: u32,
+    ) -> Result<Vec<ChannelMessage>, KernelError> {
+        let f = fence.clone();
+        self.exec_write(move |c| run_isolated(c, |c| tx::poll_steer(c, &f, limit)))
+    }
+
+    fn begin_effect(&self, params: BeginEffectParams) -> Result<BeginEffectOutcome, KernelError> {
+        self.exec_write(move |c| run_isolated(c, |c| tx::begin_effect(c, params)))
+    }
+
+    fn settle_effect(
+        &self,
+        params: SettleEffectParams,
+    ) -> Result<EffectIntentRecord, KernelError> {
+        self.exec_write(move |c| run_isolated(c, |c| tx::settle_effect(c, params)))
+    }
+
+    fn reconcile_effect(
+        &self,
+        params: ReconcileEffectParams,
+    ) -> Result<EffectIntentRecord, KernelError> {
+        self.exec_write(move |c| run_isolated(c, |c| tx::reconcile_effect(c, params)))
+    }
+
+    fn resolve_trap(&self, params: ResolveTrapParams) -> Result<ResolveTrapOutcome, KernelError> {
+        self.exec_write(move |c| run_isolated(c, |c| tx::resolve_trap(c, params)))
+    }
+
+    fn commit(&self, params: CommitParams) -> Result<CommitOutcome, KernelError> {
+        self.exec_write(move |c| run_isolated(c, |c| tx::commit(c, params)))
+    }
+
+    fn try_park(&self, params: ParkParams) -> Result<ParkOutcome, KernelError> {
+        self.exec_write(move |c| run_isolated(c, |c| tx::try_park(c, params)))
+    }
+
+    fn signal_actor(&self, params: SignalActorParams) -> Result<SignalActorOutcome, KernelError> {
+        self.exec_write(move |c| run_isolated(c, |c| tx::signal_actor(c, params)))
+    }
+
+    fn add_grant(
+        &self,
+        actor_id: &str,
+        grant: GrantSpec,
+        now_ms: TimestampMs,
+    ) -> Result<CapabilityGrant, KernelError> {
+        let aid = actor_id.to_string();
+        self.exec_write(move |c| run_isolated(c, |c| tx::add_grant(c, &aid, grant, now_ms)))
+    }
+
+    fn revoke_grant(
+        &self,
+        actor_id: &str,
+        grant_id: &GrantId,
+        now_ms: TimestampMs,
+    ) -> Result<bool, KernelError> {
+        let aid = actor_id.to_string();
+        let gid = grant_id.clone();
+        self.exec_write(move |c| run_isolated(c, |c| tx::revoke_grant(c, &aid, &gid, now_ms)))
+    }
+
+    fn list_grants(&self, actor_id: &str) -> Result<Vec<CapabilityGrant>, KernelError> {
+        self.exec_read(|c| tx::list_grants(c, actor_id))
+    }
+
+    fn read_journal(
+        &self,
+        actor_id: &str,
+        from_seq: JournalSeq,
+        include_children: bool,
+    ) -> Result<Vec<JournalEvent>, KernelError> {
+        self.exec_read(|c| tx::read_journal(c, actor_id, from_seq, include_children))
+    }
+
+    fn list_actors(
+        &self,
+        status: Option<kernel_protocol::ActorStatus>,
+        parent_actor_id: Option<&str>,
+        limit: u32,
+    ) -> Result<Vec<ActorRecord>, KernelError> {
+        self.exec_read(|c| tx::list_actors(c, status, parent_actor_id, limit))
+    }
+
+    fn list_effects(
+        &self,
+        actor_id: &str,
+        status: Option<kernel_protocol::EffectStatus>,
+    ) -> Result<Vec<EffectIntentRecord>, KernelError> {
+        self.exec_read(|c| tx::list_effects(c, actor_id, status))
+    }
+
+    fn list_traps(
+        &self,
+        actor_id: Option<&str>,
+        status: Option<kernel_protocol::TrapStatus>,
+    ) -> Result<Vec<kernel_protocol::TrapRecord>, KernelError> {
+        self.exec_read(|c| tx::list_traps(c, actor_id, status))
+    }
+
+    fn find_due_wake_actors(&self, now_ms: TimestampMs) -> Result<Vec<String>, KernelError> {
+        self.exec_read(|c| tx::find_due_wake_actors(c, now_ms))
+    }
+
+    fn find_expired_lease_actors(
+        &self,
+        now_ms: TimestampMs,
+    ) -> Result<Vec<(String, kernel_protocol::LeaseEpoch)>, KernelError> {
+        self.exec_read(|c| tx::find_expired_lease_actors(c, now_ms))
+    }
+}

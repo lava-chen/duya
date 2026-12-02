@@ -1,0 +1,25 @@
+/target
+**/*.rs.bk
+*.pdb
+
+# Local runtime & SQLite artifacts
+*.db
+*.db-wal
+*.db-shm
+*.sock
+
+# Node / TypeScript SDKs
+node_modules/
+dist/
+.turbo/
+
+# Python SDK
+__pycache__/
+*.py[cod]
+.venv/
+*.egg-info/
+
+# OS / Editor
+.DS_Store
+.idea/
+.vscode/

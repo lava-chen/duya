@@ -1,0 +1,339 @@
+//! Mount-aligned `/process` driver with OS-enforced `bwrap` sandbox (spec §8.6.2 & §8.8).
+
+use std::collections::BTreeMap;
+use std::process::Stdio;
+use std::time::{Duration, Instant};
+
+use serde::{Deserialize, Serialize};
+use serde_json::json;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+use kernel_protocol::{
+    JsonValue, KernelError, KernelErrorCode, ResourceDescriptor, UsageTotals,
+};
+
+use crate::sandbox::{SandboxMode, build_command};
+use crate::{DispatchContext, DriverOutcome};
+
+const MAX_OUTPUT_BYTES: usize = 1024 * 1024;
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct ProcessRunArgs {
+    pub program: String,
+    #[serde(default)]
+    pub args: Vec<String>,
+    pub cwd: String,
+    #[serde(default)]
+    pub env: BTreeMap<String, String>,
+    pub stdin: Option<String>,
+    pub timeout_ms: Option<u64>,
+    #[serde(default)]
+    pub allow_network: bool,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct ProcessRunResult {
+    pub exit_code: Option<i32>,
+    pub stdout: String,
+    pub stderr: String,
+    pub timed_out: bool,
+    pub sandboxed: bool,
+    pub duration_ms: u64,
+}
+
+pub struct ProcessDriver {
+    sandbox_mode: SandboxMode,
+}
+
+impl Default for ProcessDriver {
+    fn default() -> Self {
+        Self::new(SandboxMode::BestEffort)
+    }
+}
+
+impl ProcessDriver {
+    pub fn new(sandbox_mode: SandboxMode) -> Self {
+        Self { sandbox_mode }
+    }
+
+    pub fn sandbox_mode(&self) -> SandboxMode {
+        self.sandbox_mode
+    }
+
+    pub fn descriptors() -> Vec<ResourceDescriptor> {
+        vec![ResourceDescriptor {
+            resource: "/process".into(),
+            action: "run".into(),
+            description: Some(
+                "Execute a command inside a MountSpec-confined OS sandbox (bwrap on Linux)".into(),
+            ),
+            args_schema: json!({ "type": "object" }),
+            result_schema: None,
+            side_effect: true,
+            fast_path: false,
+        }]
+    }
+
+    pub async fn invoke(
+        &self,
+        action: &str,
+        args: JsonValue,
+        ctx: &DispatchContext,
+    ) -> Result<DriverOutcome, KernelError> {
+        if action != "run" {
+            return Err(KernelError::new(
+                KernelErrorCode::ResourceNotFound,
+                format!("unknown /process action: {action}"),
+            ));
+        }
+        let req: ProcessRunArgs = serde_json::from_value(args).map_err(|e| {
+            KernelError::new(
+                KernelErrorCode::InvalidArgument,
+                format!("invalid /process.run args: {e}"),
+            )
+        })?;
+
+        let start = Instant::now();
+        let (mut cmd, sandboxed) = build_command(
+            &req.program,
+            &req.args,
+            &ctx.mounts,
+            &req.cwd,
+            &req.env,
+            req.allow_network,
+            self.sandbox_mode,
+        )?;
+        cmd.stdin(if req.stdin.is_some() {
+            Stdio::piped()
+        } else {
+            Stdio::null()
+        })
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true);
+
+        let mut child = cmd.spawn().map_err(|e| {
+            KernelError::new(
+                KernelErrorCode::DriverError,
+                format!("failed to spawn {}: {e}", req.program),
+            )
+        })?;
+
+        if let Some(input) = req.stdin
+            && let Some(mut stdin) = child.stdin.take()
+        {
+            let _ = stdin.write_all(input.as_bytes()).await;
+            drop(stdin);
+        }
+
+        let stdout_pipe = child.stdout.take().map(pipe_unify::ChildStdoutOrStderr::Out);
+        let stderr_pipe = child.stderr.take().map(pipe_unify::ChildStdoutOrStderr::Err);
+        let delta_tx_out = if ctx.stream { ctx.delta_tx.clone() } else { None };
+        let delta_tx_err = if ctx.stream { ctx.delta_tx.clone() } else { None };
+
+        let out_task = tokio::spawn(async move { read_pipe(stdout_pipe, "stdout", delta_tx_out).await });
+        let err_task = tokio::spawn(async move { read_pipe(stderr_pipe, "stderr", delta_tx_err).await });
+
+        let effective_timeout = req.timeout_ms.or(ctx.timeout_ms).unwrap_or(60_000);
+        let sleep = tokio::time::sleep(Duration::from_millis(effective_timeout));
+        tokio::pin!(sleep);
+
+        let (exit_code, timed_out) = tokio::select! {
+            status = child.wait() => {
+                let s = status.map_err(|e| KernelError::new(KernelErrorCode::DriverError, format!("wait failed: {e}")))?;
+                (s.code(), false)
+            }
+            _ = ctx.cancel.cancelled() => {
+                let _ = child.kill().await;
+                return Err(KernelError::new(KernelErrorCode::Cancelled, "process cancelled"));
+            }
+            _ = &mut sleep => {
+                let _ = child.kill().await;
+                (None, true)
+            }
+        };
+
+        let stdout = out_task.await.unwrap_or_default();
+        let stderr = err_task.await.unwrap_or_default();
+        let duration_ms = start.elapsed().as_millis() as u64;
+
+        let res = ProcessRunResult {
+            exit_code,
+            stdout,
+            stderr,
+            timed_out,
+            sandboxed,
+            duration_ms,
+        };
+        Ok(DriverOutcome {
+            output: serde_json::to_value(res).map_err(|e| {
+                KernelError::new(
+                    KernelErrorCode::InternalError,
+                    format!("serialize process result: {e}"),
+                )
+            })?,
+            usage: UsageTotals {
+                invocations: 1,
+                ..Default::default()
+            },
+            read_bytes: 0,
+        })
+    }
+}
+
+async fn read_pipe(
+    pipe: Option<pipe_unify::ChildStdoutOrStderr>,
+    stream_name: &'static str,
+    delta_tx: Option<crate::DeltaSender>,
+) -> String {
+    let Some(mut p) = pipe else {
+        return String::new();
+    };
+    let mut collected = Vec::new();
+    let mut buf = [0u8; 4096];
+    loop {
+        match p.read(&mut buf).await {
+            Ok(0) | Err(_) => break,
+            Ok(n) => {
+                let chunk = &buf[..n];
+                if let Some(tx) = &delta_tx {
+                    let text = String::from_utf8_lossy(chunk).to_string();
+                    let _ = tx.send(json!({ "stream": stream_name, "chunk": text }));
+                }
+                if collected.len() < MAX_OUTPUT_BYTES {
+                    let take = n.min(MAX_OUTPUT_BYTES - collected.len());
+                    collected.extend_from_slice(&chunk[..take]);
+                }
+            }
+        }
+    }
+    String::from_utf8_lossy(&collected).to_string()
+}
+
+mod pipe_unify {
+    use std::pin::Pin;
+    use std::task::{Context, Poll};
+    use tokio::io::{AsyncRead, ReadBuf};
+
+    pub enum ChildStdoutOrStderr {
+        Out(tokio::process::ChildStdout),
+        Err(tokio::process::ChildStderr),
+    }
+
+    impl AsyncRead for ChildStdoutOrStderr {
+        fn poll_read(
+            self: Pin<&mut Self>,
+            cx: &mut Context<'_>,
+            buf: &mut ReadBuf<'_>,
+        ) -> Poll<std::io::Result<()>> {
+            match self.get_mut() {
+                Self::Out(s) => Pin::new(s).poll_read(cx, buf),
+                Self::Err(s) => Pin::new(s).poll_read(cx, buf),
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use tempfile::tempdir;
+    use tokio_util::sync::CancellationToken;
+
+    use kernel_protocol::{MountMode, MountSpec};
+
+    use super::*;
+
+    #[tokio::test]
+    async fn bwrap_sandbox_enforces_ro_mount_and_hides_unmounted_host_files() {
+        if !cfg!(target_os = "linux") || crate::sandbox::find_bwrap_binary().is_none() {
+            return;
+        }
+        let rw_dir = tempdir().unwrap();
+        let ro_dir = tempdir().unwrap();
+        let secret_dir = tempdir().unwrap();
+        std::fs::write(ro_dir.path().join("doc.txt"), "readonly-content").unwrap();
+        std::fs::write(secret_dir.path().join("host_secret.txt"), "never-visible").unwrap();
+
+        let mounts = vec![
+            MountSpec {
+                virtual_path: "/workspace".into(),
+                host_path: rw_dir.path().to_string_lossy().into_owned(),
+                mode: MountMode::ReadWrite,
+            },
+            MountSpec {
+                virtual_path: "/docs".into(),
+                host_path: ro_dir.path().to_string_lossy().into_owned(),
+                mode: MountMode::ReadOnly,
+            },
+        ];
+        let driver = ProcessDriver::new(SandboxMode::Enforce);
+        let ctx = DispatchContext {
+            actor_id: "a1".into(),
+            call_id: "c1".into(),
+            mounts,
+            stream: false,
+            timeout_ms: Some(5000),
+            cancel: CancellationToken::new(),
+            delta_tx: None,
+            allow_private_ips: false,
+            max_response_bytes: None,
+        };
+
+        // 1. Writing inside /workspace (ReadWrite) succeeds & cwd is virtual `/workspace`!
+        let ok = driver
+            .invoke(
+                "run",
+                json!({
+                    "program": "/bin/sh",
+                    "args": ["-c", "pwd && echo ok > /workspace/created.txt && cat /docs/doc.txt"],
+                    "cwd": "/workspace"
+                }),
+                &ctx,
+            )
+            .await
+            .unwrap();
+        assert_eq!(ok.output["sandboxed"], true);
+        assert_eq!(ok.output["exit_code"], 0);
+        assert!(ok.output["stdout"].as_str().unwrap().contains("/workspace"));
+        assert!(ok.output["stdout"].as_str().unwrap().contains("readonly-content"));
+        assert_eq!(
+            std::fs::read_to_string(rw_dir.path().join("created.txt"))
+                .unwrap()
+                .trim(),
+            "ok"
+        );
+
+        // 2. Writing into /docs (ReadOnly) fails at OS kernel level!
+        let ro_fail = driver
+            .invoke(
+                "run",
+                json!({
+                    "program": "/bin/sh",
+                    "args": ["-c", "echo hack > /docs/hacked.txt"],
+                    "cwd": "/workspace"
+                }),
+                &ctx,
+            )
+            .await
+            .unwrap();
+        assert_ne!(ro_fail.output["exit_code"], 0);
+        assert!(!ro_dir.path().join("hacked.txt").exists());
+
+        // 3. Reading unmounted host directory fails (literally does not exist in mount namespace)!
+        let host_path = secret_dir.path().join("host_secret.txt");
+        let hide_fail = driver
+            .invoke(
+                "run",
+                json!({
+                    "program": "/bin/cat",
+                    "args": [host_path.to_string_lossy().to_string()],
+                    "cwd": "/workspace"
+                }),
+                &ctx,
+            )
+            .await
+            .unwrap();
+        assert_ne!(hide_fail.output["exit_code"], 0);
+        assert!(!hide_fail.output["stdout"].as_str().unwrap().contains("never-visible"));
+    }
+}
