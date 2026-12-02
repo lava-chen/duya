@@ -8,37 +8,67 @@ export class RefreshCoordinator {
   constructor(private readonly store: AccountStore, private readonly now = Date.now) {}
 
   async resolve(accountId: string, providerId: string, strategy?: OAuthStrategy,
-    rejectedToken?: string): Promise<AuthAccount> {
+    rejectedToken?: string, signal?: AbortSignal): Promise<AuthAccount> {
+    signal?.throwIfAborted();
+    const read = await waitFor(this.store.read(accountId), signal);
+    this.validate(read, providerId);
+    if (!this.needsRefresh(read, rejectedToken)) return read;
     const existing = this.flights.get(accountId);
     if (existing) {
-      const account = await existing;
-      if (account.meta.providerId !== providerId) throw new AIError("auth_invalid", "Model account belongs to another provider");
-      return account;
+      const account = await waitFor(existing, signal);
+      this.validate(account, providerId);
+      if (!this.needsRefresh(account, rejectedToken)) return account;
+      // An ordinary resolution must not swallow a forced refresh of the same token.
+      return this.resolve(accountId, providerId, strategy, rejectedToken, signal);
     }
     const operation = this.store.modify(accountId, async (account) => {
-      if (!account || account.meta.providerId !== providerId) {
-        throw new AIError("auth_invalid", "Model account is missing or belongs to another provider");
+      this.validate(account, providerId);
+      if (!this.needsRefresh(account, rejectedToken)) return account;
+      if (account.credential.type !== "oauth" || !strategy?.refresh) {
+        throw new AIError("auth_expired", "Model account requires login");
       }
-      if (account.meta.status === "needs_reauth") throw new AIError("auth_expired", "Model account requires login");
-      const credential = account.credential;
-      if (credential.type === "api_key") return account;
-      // A parallel request may already have replaced the rejected access token.
-      if (rejectedToken !== undefined && rejectedToken !== credential.accessToken) return account;
-      if (rejectedToken === undefined && credential.expiresAt > this.now() + 300_000) return account;
-      if (!strategy?.refresh) throw new AIError("auth_expired", "Model account requires login");
-      const refreshed = await strategy.refresh(credential);
+      // Shared refresh has its own deadline: cancelling one waiter must not cancel others.
+      const refreshSignal = AbortSignal.timeout(60_000);
+      const refreshed = await waitFor(strategy.refresh(account.credential, refreshSignal), refreshSignal);
       return { meta: { ...account.meta, status: "ready", authType: refreshed.type,
         expiresAt: refreshed.type === "oauth" ? refreshed.expiresAt : undefined }, credential: refreshed };
     }).then((account) => {
-      if (!account) throw new AIError("auth_invalid", "Model account is missing");
+      this.validate(account, providerId);
       return account;
     });
-    this.flights.set(accountId, operation);
-    try { return await operation; }
-    finally { if (this.flights.get(accountId) === operation) this.flights.delete(accountId); }
+    const flight = operation.finally(() => {
+      if (this.flights.get(accountId) === flight) this.flights.delete(accountId);
+    });
+    this.flights.set(accountId, flight);
+    return waitFor(flight, signal);
   }
+
+  private validate(account: AuthAccount | undefined, providerId: string): asserts account is AuthAccount {
+    if (!account || account.meta.providerId !== providerId) {
+      throw new AIError("auth_invalid", "Model account is missing or belongs to another provider");
+    }
+    if (account.meta.status === "needs_reauth") throw new AIError("auth_expired", "Model account requires login");
+  }
+
+  private needsRefresh(account: AuthAccount, rejectedToken?: string): boolean {
+    return account.credential.type === "oauth" && (rejectedToken === undefined
+      ? account.credential.expiresAt <= this.now() + 300_000
+      : account.credential.accessToken === rejectedToken);
+  }
+
 }
 
 export function credentialToken(credential: AuthCredential): string {
   return credential.type === "api_key" ? credential.key : credential.accessToken;
+}
+
+/** Abort one wait without cancelling or leaving an unhandled shared operation. */
+function waitFor<T>(operation: Promise<T>, signal?: AbortSignal): Promise<T> {
+  if (!signal) return operation;
+  return new Promise((resolve, reject) => {
+    const abort = () => reject(signal.reason);
+    signal.addEventListener("abort", abort, { once: true });
+    operation.then(resolve, reject).finally(() => signal.removeEventListener("abort", abort));
+    if (signal.aborted) abort();
+  });
 }

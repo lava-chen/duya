@@ -35,8 +35,8 @@
       "import": "./dist/kernel-provider.js"
     },
     "./catalog": {
-      "types": "./dist/catalog.d.ts",
-      "import": "./dist/catalog.js"
+      "types": "./dist/catalog/index.d.ts",
+      "import": "./dist/catalog/index.js"
     },
     "./auth": {
       "types": "./dist/auth/index.d.ts",
@@ -50,7 +50,8 @@
   "scripts": {
     "build": "tsc -b",
     "typecheck": "tsc --noEmit",
-    "test": "vitest run"
+    "test": "vitest run",
+    "sync-catalog": "node scripts/sync-catalog.mjs"
   },
   "dependencies": {
     "@duya/protocol": "^0.1.0"

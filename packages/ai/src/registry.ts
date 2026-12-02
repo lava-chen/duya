@@ -11,4 +11,12 @@ export interface ModelProfileConfig {
   contextWindow?: number;
 }
 
-export { resolveModelSpec, estimateCostMicrosUsd, type BuiltinModelSpec } from "./catalog.js";
+export {
+  buildModelKey,
+  estimateCost,
+  estimateCostMicrosUsd,
+  isNearContextLimit,
+  mergeModelSpec,
+  remainingContextTokens,
+  type BuiltinModelSpec,
+} from "./catalog/index.js";

@@ -1,14 +1,17 @@
-import { AIError, httpError } from "../errors.js";
+import { resolveLegacyBuiltinModelSpec } from "../catalog/builtin.js";
+import { fetchResponse, responseError, streamError } from "../errors.js";
 import { estimateCostMicrosUsd, type ModelProfileConfig } from "../registry.js";
 import type {
   ContentBlock,
   ModelCompleteRequest,
   ModelCompleteResponse,
   ModelStopReason,
+  TokenUsage,
 } from "../schema.js";
 import { readSseEvents } from "./sse.js";
 import {
   safeJsonParseObject,
+  requestHeaders,
   type ModelAdapter,
   type ModelAdapterOptions,
 } from "./types.js";
@@ -54,6 +57,33 @@ function mapStopReason(reason: string | null | undefined, hasToolUse: boolean): 
   if (reason === "tool_use" || (hasToolUse && !reason)) return "tool_use";
   if (reason === "max_tokens") return "max_tokens";
   return "end_turn";
+}
+
+function buildAnthropicUsage(
+  profile: ModelProfileConfig,
+  inputTokens: number,
+  outputTokens: number,
+  cacheReadTokens: number | undefined,
+  cacheWriteTokens: number | undefined,
+  estimateCostFlag: boolean,
+): TokenUsage {
+  const costMicrosUsd = estimateCostFlag
+    ? estimateCostMicrosUsd(
+        profile,
+        inputTokens,
+        outputTokens,
+        cacheReadTokens ?? 0,
+        cacheWriteTokens ?? 0,
+        resolveLegacyBuiltinModelSpec("anthropic", profile.upstreamModel).pricing,
+      )
+    : undefined;
+  return {
+    inputTokens,
+    outputTokens,
+    ...(cacheReadTokens !== undefined ? { cacheReadTokens } : {}),
+    ...(cacheWriteTokens !== undefined ? { cacheWriteTokens } : {}),
+    ...(costMicrosUsd !== undefined ? { costMicrosUsd } : {}),
+  };
 }
 
 function resolveMessagesUrl(baseUrl?: string): string {
@@ -121,15 +151,15 @@ export const anthropicAdapter: ModelAdapter = {
     };
     if (profile.apiKey) headers["x-api-key"] = profile.apiKey;
 
-    const resp = await fetchFn(url, {
+    const resp = await fetchResponse(fetchFn, url, {
       method: "POST",
-      headers: { ...headers, ...opts?.headers },
+      headers: requestHeaders(headers, opts?.headers),
       body: JSON.stringify(opts?.transformBody ? opts.transformBody(body, req) : body),
       signal: opts?.signal,
     });
 
     if (!resp.ok) {
-      throw httpError(resp.status, resp.headers.get("retry-after"));
+      throw await responseError(resp);
     }
 
     const contentType = resp.headers.get("content-type") ?? "";
@@ -168,17 +198,18 @@ export const anthropicAdapter: ModelAdapter = {
           json.stop_reason,
           blocks.some((b) => b.type === "tool_use"),
         ),
-        usage: {
+        usage: buildAnthropicUsage(
+          profile,
           inputTokens,
           outputTokens,
-          ...(json.usage?.cache_read_input_tokens != null
-            ? { cacheReadTokens: Number(json.usage.cache_read_input_tokens) }
-            : {}),
-          ...(json.usage?.cache_creation_input_tokens != null
-            ? { cacheWriteTokens: Number(json.usage.cache_creation_input_tokens) }
-            : {}),
-          costMicrosUsd: estimateCostMicrosUsd(profile, inputTokens, outputTokens),
-        },
+          json.usage?.cache_read_input_tokens != null
+            ? Number(json.usage.cache_read_input_tokens)
+            : undefined,
+          json.usage?.cache_creation_input_tokens != null
+            ? Number(json.usage.cache_creation_input_tokens)
+            : undefined,
+          opts?.estimateCost !== false,
+        ),
         model: profile.upstreamModel,
       };
     }
@@ -199,7 +230,7 @@ export const anthropicAdapter: ModelAdapter = {
         continue;
       }
 
-      if (parsed.type === "error") throw new AIError("protocol_error", "Anthropic stream reported an error");
+      if (parsed.type === "error") throw streamError(parsed.error);
       if (parsed.type === "message_start") {
         const msg = parsed.message as
           | {
@@ -336,13 +367,14 @@ export const anthropicAdapter: ModelAdapter = {
         finishReason,
         blocks.some((b) => b.type === "tool_use"),
       ),
-      usage: {
+      usage: buildAnthropicUsage(
+        profile,
         inputTokens,
         outputTokens,
-        ...(cacheReadTokens !== undefined ? { cacheReadTokens } : {}),
-        ...(cacheWriteTokens !== undefined ? { cacheWriteTokens } : {}),
-        costMicrosUsd: estimateCostMicrosUsd(profile, inputTokens, outputTokens),
-      },
+        cacheReadTokens,
+        cacheWriteTokens,
+        opts?.estimateCost !== false,
+      ),
       model: profile.upstreamModel,
     };
   },

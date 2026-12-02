@@ -4,10 +4,10 @@ Provider-aware model runtime and Kernel model bridge. Design and remaining produ
 
 | Import | Purpose |
 | --- | --- |
-| `@duya/ai/schema` | Browser-safe messages, profiles, account metadata and error codes |
-| `@duya/ai/catalog` | Browser-safe static model specifications and cost estimates |
-| `@duya/ai/auth` | Host credential-store contract, refresh coordination and OpenRouter PKCE |
-| `@duya/ai` | ModelRuntime, provider definitions, OpenAI Chat and Anthropic adapters |
+| `@duya/ai/schema` | Browser-safe messages, profiles, catalog specs/capabilities, account metadata and error codes |
+| `@duya/ai/catalog` | Browser-safe pure cost calculation, spec merge and index lookup helpers (`src/catalog/index.ts`) |
+| `@duya/ai/auth` | Host credential-store contract, refresh coordination, OpenRouter PKCE and OpenAI Codex OAuth |
+| `@duya/ai` | ModelRuntime, provider definitions, preloaded Host catalog (`src/catalog/`), discovery and adapters |
 | `@duya/ai/kernel` | Node UDS provider exposing `/models/<profile>` |
 | `@duya/ai/provider` | Existing alias of the Kernel bridge |
 

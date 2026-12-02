@@ -2,7 +2,8 @@
 
 Current design and acceptance boundaries: `docs/exec-plans/active/2026-12-02-ai-provider-auth.md`.
 
-- `schema.ts` and `catalog.ts` are browser-safe, with no Node, credential storage or runtime imports.
+- `schema.ts` and `catalog/index.ts` are browser-safe, with no Node, credential storage, full builtin catalog data or runtime imports.
+- Host-side preloaded catalog snapshots, discovery hooks and cache resolvers live under `catalog/` (`builtin.ts`, `data.generated.ts`, `cache.ts`, `discovery.ts`, `resolver.ts`) and are exported only from `@duya/ai`.
 - Protocol adapters own wire translation; provider differences belong in runtime provider hooks.
 - `auth/` defines provider login/refresh and the injected AccountStore interface. Persistent encryption and cross-process locks belong to Host.
 - New ModelProfile values contain account references only. ModelProfileConfig is an explicit legacy transport configuration during product migration.

@@ -118,7 +118,7 @@ describe("anthropicAdapter", () => {
       inputTokens: 2000,
       outputTokens: 100,
       cacheReadTokens: 400,
-      costMicrosUsd: 7500,
+      costMicrosUsd: 7620,
     });
   });
 });

@@ -48,6 +48,7 @@ export async function* readSseEvents(
       if (ev) yield ev;
     }
   } finally {
+    await reader.cancel().catch(() => {});
     reader.releaseLock();
   }
 }

@@ -1,14 +1,17 @@
-import { AIError, httpError } from "../errors.js";
+import { resolveLegacyBuiltinModelSpec } from "../catalog/builtin.js";
+import { fetchResponse, responseError, streamError } from "../errors.js";
 import { estimateCostMicrosUsd, type ModelProfileConfig } from "../registry.js";
 import type {
   ContentBlock,
   ModelCompleteRequest,
   ModelCompleteResponse,
   ModelStopReason,
+  TokenUsage,
 } from "../schema.js";
 import { readSseEvents } from "./sse.js";
 import {
   safeJsonParseObject,
+  requestHeaders,
   type ModelAdapter,
   type ModelAdapterOptions,
 } from "./types.js";
@@ -89,6 +92,56 @@ function mapStopReason(reason: string | null | undefined, hasToolUse: boolean): 
   return "end_turn";
 }
 
+interface OpenAiUsagePayload {
+  prompt_tokens?: number;
+  completion_tokens?: number;
+  prompt_tokens_details?: { cached_tokens?: number };
+  completion_tokens_details?: { reasoning_tokens?: number };
+  cost?: number;
+}
+
+function buildOpenAiUsage(
+  profile: ModelProfileConfig,
+  inputTokens: number,
+  outputTokens: number,
+  cacheReadTokens: number | undefined,
+  reasoningTokens: number | undefined,
+  upstreamCostUsd: number | undefined,
+  estimateCostFlag: boolean,
+): TokenUsage {
+  const upstreamCostMicros =
+    typeof upstreamCostUsd === "number" && Number.isFinite(upstreamCostUsd) && upstreamCostUsd >= 0
+      ? Math.round(upstreamCostUsd * 1_000_000)
+      : undefined;
+
+  let costMicrosUsd = upstreamCostMicros;
+  const costSource: TokenUsage["costSource"] =
+    upstreamCostMicros !== undefined ? "provider_discovered" : undefined;
+  const costApproximate: boolean | undefined =
+    upstreamCostMicros !== undefined ? false : undefined;
+
+  if (costMicrosUsd === undefined && estimateCostFlag) {
+    costMicrosUsd = estimateCostMicrosUsd(
+      profile,
+      inputTokens,
+      outputTokens,
+      cacheReadTokens ?? 0,
+      0,
+      resolveLegacyBuiltinModelSpec("openai", profile.upstreamModel).pricing,
+    );
+  }
+
+  return {
+    inputTokens,
+    outputTokens,
+    ...(cacheReadTokens !== undefined ? { cacheReadTokens } : {}),
+    ...(reasoningTokens !== undefined ? { reasoningTokens } : {}),
+    ...(costMicrosUsd !== undefined ? { costMicrosUsd } : {}),
+    ...(costSource !== undefined ? { costSource } : {}),
+    ...(costApproximate !== undefined ? { costApproximate } : {}),
+  };
+}
+
 function resolveChatCompletionsUrl(baseUrl?: string): string {
   const clean = (baseUrl ?? "https://api.openai.com").replace(/\/+$/, "");
   return clean.endsWith("/v1") ? `${clean}/chat/completions` : `${clean}/v1/chat/completions`;
@@ -124,15 +177,15 @@ export const openAiAdapter: ModelAdapter = {
     const headers: Record<string, string> = { "content-type": "application/json" };
     if (profile.apiKey) headers.authorization = `Bearer ${profile.apiKey}`;
 
-    const resp = await fetchFn(url, {
+    const resp = await fetchResponse(fetchFn, url, {
       method: "POST",
-      headers: { ...headers, ...opts?.headers },
+      headers: requestHeaders(headers, opts?.headers),
       body: JSON.stringify(opts?.transformBody ? opts.transformBody(body, req) : body),
       signal: opts?.signal,
     });
 
     if (!resp.ok) {
-      throw httpError(resp.status, resp.headers.get("retry-after"));
+      throw await responseError(resp);
     }
 
     const contentType = resp.headers.get("content-type") ?? "";
@@ -146,7 +199,7 @@ export const openAiAdapter: ModelAdapter = {
             tool_calls?: OpenAiToolCallPayload[];
           };
         }>;
-        usage?: { prompt_tokens?: number; completion_tokens?: number };
+        usage?: OpenAiUsagePayload;
       };
       const choice = json.choices?.[0];
       const blocks: ContentBlock[] = [];
@@ -170,11 +223,15 @@ export const openAiAdapter: ModelAdapter = {
       return {
         content: blocks,
         stopReason: mapStopReason(choice?.finish_reason, toolCalls.length > 0),
-        usage: {
+        usage: buildOpenAiUsage(
+          profile,
           inputTokens,
           outputTokens,
-          costMicrosUsd: estimateCostMicrosUsd(profile, inputTokens, outputTokens),
-        },
+          json.usage?.prompt_tokens_details?.cached_tokens,
+          json.usage?.completion_tokens_details?.reasoning_tokens,
+          json.usage?.cost,
+          opts?.estimateCost !== false,
+        ),
         model: profile.upstreamModel,
       };
     }
@@ -184,6 +241,9 @@ export const openAiAdapter: ModelAdapter = {
     let finishReason: string | null = null;
     let inputTokens = 0;
     let outputTokens = 0;
+    let cacheReadTokens: number | undefined;
+    let reasoningTokens: number | undefined;
+    let upstreamCostUsd: number | undefined;
     const toolCallsByIdx = new Map<
       number,
       { id: string; name: string; argsText: string }
@@ -197,13 +257,20 @@ export const openAiAdapter: ModelAdapter = {
       } catch {
         continue;
       }
-      if (parsed.error) throw new AIError("protocol_error", "OpenAI stream reported an error");
-      const usage = parsed.usage as
-        | { prompt_tokens?: number; completion_tokens?: number }
-        | undefined;
+      if (parsed.error) throw streamError(parsed.error);
+      const usage = parsed.usage as OpenAiUsagePayload | undefined;
       if (usage) {
         if (usage.prompt_tokens != null) inputTokens = Number(usage.prompt_tokens);
         if (usage.completion_tokens != null) outputTokens = Number(usage.completion_tokens);
+        if (usage.prompt_tokens_details?.cached_tokens != null) {
+          cacheReadTokens = Number(usage.prompt_tokens_details.cached_tokens);
+        }
+        if (usage.completion_tokens_details?.reasoning_tokens != null) {
+          reasoningTokens = Number(usage.completion_tokens_details.reasoning_tokens);
+        }
+        if (typeof usage.cost === "number") {
+          upstreamCostUsd = usage.cost;
+        }
       }
 
       const choices = parsed.choices as
@@ -281,11 +348,15 @@ export const openAiAdapter: ModelAdapter = {
     return {
       content: blocks,
       stopReason: mapStopReason(finishReason, sortedCalls.length > 0),
-      usage: {
+      usage: buildOpenAiUsage(
+        profile,
         inputTokens,
         outputTokens,
-        costMicrosUsd: estimateCostMicrosUsd(profile, inputTokens, outputTokens),
-      },
+        cacheReadTokens,
+        reasoningTokens,
+        upstreamCostUsd,
+        opts?.estimateCost !== false,
+      ),
       model: profile.upstreamModel,
     };
   },

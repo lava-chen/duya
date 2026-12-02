@@ -13,6 +13,8 @@ export interface StartModelProviderOptions {
   socketPath: string;
   profiles: Array<ModelProfileConfig | ModelProfile>;
   runtime?: ModelRuntime;
+  /** Optional dynamic lookup invoked per request (used by Host workers for live reload). */
+  resolveProfile?: (profileId: string) => ModelProfileConfig | ModelProfile | undefined;
   prefix?: string;
   fetchImpl?: typeof fetch;
 }
@@ -130,7 +132,7 @@ export async function startModelProviderServer(
         }
 
         const profileId = resource.startsWith(prefix) ? resource.slice(prefix.length) : resource;
-        const profile = profileMap.get(profileId);
+        const profile = options.resolveProfile?.(profileId) ?? profileMap.get(profileId);
         if (!profile) {
           writeFrame(sock, {
             frame: "reply",
