@@ -38,6 +38,10 @@
       "types": "./dist/runtime/index.d.ts",
       "import": "./dist/runtime/index.js"
     },
+    "./kits": {
+      "types": "./dist/kits/index.d.ts",
+      "import": "./dist/kits/index.js"
+    },
     "./kits/*": {
       "types": "./dist/kits/*.d.ts",
       "import": "./dist/kits/*.js"

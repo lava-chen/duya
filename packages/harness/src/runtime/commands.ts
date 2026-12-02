@@ -1,0 +1,45 @@
+import type { ChannelMessage, JsonValue } from "@duya/protocol";
+import { AGENT_COMMANDS_ENTRY, AGENT_COMMAND_RESULT_ENTRY, AGENT_COMMAND_COMPLETED_EVENT, AGENT_COMMAND_MESSAGE, parseAgentCommands, validateCommandArgument } from "../commands.js";
+import { isCancelledError, type AgentCommand, type RuntimeHandle } from "../extensions/types.js";
+import type { CommonControlState } from "../protocol.js";
+
+export async function publishCommands<T extends CommonControlState>(rt: RuntimeHandle<T>, commands: AgentCommand<T>[]): Promise<void> {
+  const descriptors = parseAgentCommands(commands);
+  const previous = [...rt.entries].reverse().find((e) => e.kind === AGENT_COMMANDS_ENTRY);
+  const data = { kind: AGENT_COMMANDS_ENTRY, commands: descriptors };
+  if (previous?.data && typeof previous.data === "object" && !Array.isArray(previous.data)) {
+    try {
+      if (JSON.stringify(parseAgentCommands(previous.data.commands)) === JSON.stringify(descriptors)) return;
+    } catch {
+      // Replace catalogs written by incompatible harness versions.
+    }
+  }
+  await rt.commit({ appendEntries: [{ kind: AGENT_COMMANDS_ENTRY, data }] });
+}
+
+/** Commands are handled by the harness, never interpreted as model input. */
+export async function dispatchCommand<T extends CommonControlState>(msg: ChannelMessage, rt: RuntimeHandle<T>, commands: AgentCommand<T>[]): Promise<boolean> {
+  if (!msg.payload || typeof msg.payload !== "object" || Array.isArray(msg.payload) || msg.payload.kind !== AGENT_COMMAND_MESSAGE) return false;
+  const payload = msg.payload;
+  const name = typeof payload.command === "string" ? payload.command : "";
+  let text: string;
+  let ok = false;
+  try {
+    const command = commands.find((c) => c.name === name || c.aliases?.includes(name));
+    if (!command) throw new Error(`Unknown agent command: /${name}`);
+    if (typeof payload.argument !== "string") throw new Error("Invalid command argument");
+    validateCommandArgument(command, payload.argument);
+    if (rt.state.phase !== "idle") throw new Error(`/${command.name} requires an idle agent`);
+    text = (await command.execute(payload.argument, rt)) ?? `/${command.name} completed`;
+    ok = true;
+  } catch (err) {
+    if (isCancelledError(err)) rt.kernel.resetAbortSignal();
+    text = err instanceof Error ? err.message : "Agent command failed";
+  }
+  await rt.commit({
+    appendEntries: [{ kind: AGENT_COMMAND_RESULT_ENTRY, data: { kind: AGENT_COMMAND_RESULT_ENTRY, command: name, ok, text } as JsonValue }],
+    ackedSeqs: [msg.seq],
+    events: [{ event_type: AGENT_COMMAND_COMPLETED_EVENT, payload: { command: name, phase: rt.state.phase, ok } }],
+  });
+  return true;
+}

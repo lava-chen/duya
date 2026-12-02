@@ -11,12 +11,33 @@ import {
 import type { CommonControlState } from "../../protocol.js";
 
 /**
+ * Deterministically orders extensions by `(order ?? 100, name)` so tool definitions
+ * and pinned system prefixes remain byte-identical across turns and restarts.
+ */
+export function sortExtensions<TControl extends CommonControlState>(
+  extensions: ReadonlyArray<HarnessExtension<TControl>>,
+): HarnessExtension<TControl>[] {
+  return [...extensions].sort((a, b) => {
+    const orderDiff = (a.order ?? 100) - (b.order ?? 100);
+    return orderDiff !== 0 ? orderDiff : a.name.localeCompare(b.name);
+  });
+}
+
+/**
  * Registry holding built-in, extension-provided, and resource-discovered tools.
+ * Supports freezing the static prefix and append-only deferred tool activation
+ * so mid-session tool discovery does not invalidate the KV-cache prefix.
  */
 export class ToolRegistry {
   private readonly tools = new Map<string, ToolDefinition>();
+  private staticCount: number | null = null;
 
   register(tool: ToolDefinition): void {
+    if (this.staticCount !== null) {
+      throw new Error(
+        `Cannot register static tool '${tool.definition.name}' after static prefix is frozen`,
+      );
+    }
     this.tools.set(tool.definition.name, tool);
   }
 
@@ -29,11 +50,45 @@ export class ToolRegistry {
   registerFromExtensions<TControl extends CommonControlState>(
     extensions: ReadonlyArray<HarnessExtension<TControl>>,
   ): void {
-    for (const ext of extensions) {
-      if (ext.tools) {
-        this.registerAll(ext.tools);
-      }
+    for (const ext of sortExtensions(extensions)) {
+      if (!ext.tools || ext.tools.length === 0) continue;
+      const sortedTools = [...ext.tools].sort((a, b) =>
+        a.definition.name.localeCompare(b.definition.name),
+      );
+      this.registerAll(sortedTools);
     }
+  }
+
+  /**
+   * Freezes the current ordered tools as the cacheable static prefix.
+   * Further static `register*` calls throw; use `activateDeferred` to append at the tail.
+   */
+  freezeStaticPrefix(): void {
+    if (this.staticCount === null) {
+      this.staticCount = this.tools.size;
+    }
+  }
+
+  /**
+   * Appends deferred tools at the end of the registry without mutating or reordering
+   * existing entries, preserving the frozen KV-cache prefix.
+   */
+  activateDeferred(tools: ReadonlyArray<ToolDefinition>): number {
+    let added = 0;
+    for (const tool of tools) {
+      if (this.tools.has(tool.definition.name)) continue;
+      this.tools.set(tool.definition.name, tool);
+      added++;
+    }
+    return added;
+  }
+
+  /**
+   * Index of the last tool belonging to the frozen static prefix, or `-1` when empty.
+   */
+  staticPrefixEndIndex(): number {
+    const count = this.staticCount ?? this.tools.size;
+    return count > 0 ? count - 1 : -1;
   }
 
   get(name: string): ToolDefinition | undefined {

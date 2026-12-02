@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import type { HarnessConnection } from "@duya/harness-sdk";
 import type { BootstrapReply, ChannelMessage, EffectIntentRecord } from "@duya/protocol";
 import type { ExecutionStrategy, HarnessExtension } from "../extensions/types.js";
@@ -120,6 +120,61 @@ function createFakeKernel(opts: {
 }
 
 describe("runHarnessShell, runAgent, recovery & retry", () => {
+  it("publishes commands and dispatches aliases, validation failures, and handler errors without model input", async () => {
+    const commandMessage = (seq: number, command: string, argument = "") => ({
+      ...makeMsg(seq, ""), payload: { kind: "agent_command", command, argument },
+    });
+    const fake = createFakeKernel({ receives: [
+      commandMessage(1, "short", "hello"), commandMessage(2, "custom"),
+      commandMessage(3, "missing"), commandMessage(4, "fail"), null,
+    ] });
+    const handled: string[] = [];
+    const onMessage = vi.fn();
+    await runAgent(async () => ({
+      protocol: "test/v1",
+      strategy: {
+        initialState: () => ({ protocol: "test/v1", schemaVersion: 1, phase: "idle", pendingTrap: null }),
+        onMessage,
+      },
+      commands: [{ name: "custom", aliases: ["short"], description: "Custom action", argument: "<text>", required: true,
+        async execute(argument) { handled.push(argument); return "done"; } }],
+      extensions: [{ name: "extra", commands: [{ name: "fail", description: "Fail", async execute() { throw new Error("handler failed"); } }] }],
+    }), { kernel: fake.kernel });
+    expect(handled).toEqual(["hello"]);
+    expect(onMessage).not.toHaveBeenCalled();
+    const entries = fake.commits.flatMap((c) => c.appendEntries ?? []);
+    expect(entries[0]?.kind).toBe("common.commands");
+    expect(entries[0]?.data).not.toHaveProperty("execute");
+    expect(entries.filter((e) => e.kind === "common.command_result").map((e) => e.data)).toEqual([
+      { kind: "common.command_result", command: "short", ok: true, text: "done" },
+      { kind: "common.command_result", command: "custom", ok: false, text: "Usage: /custom <text>" },
+      { kind: "common.command_result", command: "missing", ok: false, text: "Unknown agent command: /missing" },
+      { kind: "common.command_result", command: "fail", ok: false, text: "handler failed" },
+    ]);
+  });
+
+  it("reuses a persisted catalog after restart despite object key reordering", async () => {
+    const fake = createFakeKernel({ receives: [null] });
+    const boot = await fake.kernel.bootstrap();
+    fake.kernel.bootstrap = async () => ({ ...boot, entries: [{ actor_id: "a1", entry_id: "catalog", entry_seq: 1, parent_id: null,
+      kind: "common.commands", created_at_ms: 1, data: { commands: [{ description: "Custom", name: "custom" }], kind: "common.commands" } }] });
+    await runAgent(async () => ({ protocol: "test/v1", commands: [{ name: "custom", description: "Custom", async execute() {} }], strategy: {
+      initialState: () => ({ protocol: "test/v1", schemaVersion: 1, phase: "idle", pendingTrap: null }), async onMessage() {},
+    } }), { kernel: fake.kernel });
+    expect(fake.commits).toHaveLength(0);
+  });
+
+  it("rejects commands while a trap barrier is pending", async () => {
+    const execute = vi.fn();
+    const fake = createFakeKernel({ receives: [{ ...makeMsg(1, ""), payload: { kind: "agent_command", command: "custom", argument: "" } }, null] });
+    await runAgent(async () => ({ protocol: "test/v1", commands: [{ name: "custom", description: "Action", execute }], strategy: {
+      initialState: () => ({ protocol: "test/v1", schemaVersion: 1, phase: "awaiting_trap", pendingTrap: null }),
+      async onMessage() {},
+    } }), { kernel: fake.kernel });
+    expect(execute).not.toHaveBeenCalled();
+    expect(fake.commits.flatMap((c) => c.appendEntries ?? []).at(-1)?.data).toMatchObject({ ok: false, text: "/custom requires an idle agent" });
+  });
+
   it("re-queues park(false) next_messages, drains pollSteer, and runs beforeCommit hooks (R1)", async () => {
     const handled: number[] = [];
     const fake = createFakeKernel({

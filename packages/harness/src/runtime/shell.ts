@@ -9,17 +9,26 @@ import type {
   SyscallSpawnRequest,
 } from "@duya/protocol";
 import type {
+  AlarmClient,
+  AgentCommand,
+  AttenuatedSpawnSpec,
   CommitPatch,
   CommitTurnResult,
   DraftEntryInput,
+  EphemeralEvent,
   ExecutionStrategy,
   HarnessExtension,
+  ParkOptions,
+  ParkOutcome,
+  ReadEntriesQuery,
   ResourceDiscoveryClient,
   RuntimeHandle,
+  TrapBarrierOptions,
   VirtualFsClient,
 } from "../extensions/types.js";
-import type { CommonControlState } from "../protocol.js";
+import type { CommonControlState, CommonPendingTrapRef } from "../protocol.js";
 import { createResourceDiscoveryClient, createVirtualFsClient } from "./fs-client.js";
+import { dispatchCommand, publishCommands } from "./commands.js";
 import { reconcileUnresolvedEffects } from "./recovery.js";
 
 export interface RunHarnessShellOptions<TControl extends CommonControlState> {
@@ -27,13 +36,20 @@ export interface RunHarnessShellOptions<TControl extends CommonControlState> {
   idleTimeoutMs?: number;
   /** Optional pre-fetched bootstrap reply (used by `runAgent`). */
   boot?: BootstrapReply;
+  /** Immutable setup config exposed on `rt.config`. */
+  config?: Readonly<Record<string, unknown>>;
   /** Extensions active for this actor lifecycle (provides `beforeCommit` hooks). */
   extensions?: HarnessExtension<TControl>[];
+  commands?: AgentCommand<TControl>[];
   fs?: VirtualFsClient;
   resources?: ResourceDiscoveryClient;
+  /** Observer sink for best-effort ephemeral events (`rt.emit`); never writes to SQLite. */
+  onEphemeralEvent?: (event: EphemeralEvent) => void | Promise<void>;
+  /** Optional hook to revoke superseded/zombie traps (`rt.cancelTraps`). */
+  onCancelTraps?: (trapIds: ReadonlyArray<string>) => void | Promise<void>;
 }
 
-function buildChainedDrafts(
+function buildDagDrafts(
   inputs: DraftEntryInput[] | undefined,
   currentHead: string | null,
 ): { drafts: StateEntryDraft[]; nextHead: string | null } {
@@ -44,9 +60,10 @@ function buildChainedDrafts(
   const drafts: StateEntryDraft[] = [];
   for (const item of inputs) {
     const entryId = item.entryId ?? `e_${crypto.randomUUID()}`;
+    const parentId = item.parentId !== undefined ? item.parentId : head;
     drafts.push({
       entry_id: entryId,
-      parent_id: head,
+      parent_id: parentId,
       kind: item.kind,
       data: item.data as JsonValue,
     });
@@ -72,12 +89,66 @@ function toEntryRecords(
   }));
 }
 
+function isCasConflictError(err: unknown): boolean {
+  if (!err || typeof err !== "object") return false;
+  const code = (err as { code?: unknown }).code;
+  return (
+    code === "CAS_CONFLICT" ||
+    code === "CHECKPOINT_CONFLICT" ||
+    code === "CONFLICT"
+  );
+}
+
+/**
+ * Translates an ergonomic `AttenuatedSpawnSpec` into the Kernel Plan 9
+ * `SyscallSpawnRequest` with defensive path validation.
+ */
+export function toSyscallSpawnRequest(spec: AttenuatedSpawnSpec): SyscallSpawnRequest {
+  const mounts = spec.mounts.map((m) => {
+    if (!m.fromParentPath.startsWith("/") || !m.asChildPath.startsWith("/")) {
+      throw new Error(
+        `Attenuated mount paths must be absolute virtual paths: ${m.fromParentPath} -> ${m.asChildPath}`,
+      );
+    }
+    if (m.fromParentPath.includes("..") || m.asChildPath.includes("..")) {
+      throw new Error(
+        `Attenuated mount paths must not contain '..': ${m.fromParentPath} -> ${m.asChildPath}`,
+      );
+    }
+    return {
+      virtual_path: m.asChildPath,
+      from_parent_path: m.fromParentPath,
+      mode: m.mode,
+    };
+  });
+
+  return {
+    harness_template: spec.harnessTemplate,
+    mounts,
+    grants: [...spec.grants],
+    budget: spec.budget ?? null,
+    supervision: spec.supervision,
+    metadata: spec.metadata ?? {},
+    initial_message: spec.initialMessage ?? null,
+    idempotency_key: spec.idempotencyKey,
+  };
+}
+
+function sortShellExtensions<TControl extends CommonControlState>(
+  extensions: ReadonlyArray<HarnessExtension<TControl>>,
+): HarnessExtension<TControl>[] {
+  return [...extensions].sort((a, b) => {
+    const orderDiff = (a.order ?? 100) - (b.order ?? 100);
+    return orderDiff !== 0 ? orderDiff : a.name.localeCompare(b.name);
+  });
+}
+
 /**
  * Shared Lifecycle Shell for all Duya harnesses.
  *
- * Strictly zero conversation/ReAct assumptions: owns bootstrap, unresolved effect
- * reconciliation, crash resume, steer queue draining, `beforeCommit` hooks, and
- * cooperative `park(false)` `next_messages` re-queuing (R1).
+ * Strictly zero conversation/ReAct assumptions: owns bootstrap, causal DAG
+ * checkpointing, selective inbox draining, best-effort ephemeral emission,
+ * unresolved effect reconciliation, crash resume, and structured cooperative park.
  */
 export async function runHarnessShell<TControl extends CommonControlState>(
   kernel: HarnessConnection,
@@ -86,7 +157,8 @@ export async function runHarnessShell<TControl extends CommonControlState>(
 ): Promise<void> {
   const idleTimeoutMs = options.idleTimeoutMs ?? 30_000;
   const boot = options.boot ?? (await kernel.bootstrap());
-  const extensions = options.extensions ?? [];
+  const config: Readonly<Record<string, unknown>> = Object.freeze({ ...(options.config ?? {}) });
+  const extensions = sortShellExtensions(options.extensions ?? []);
   const fs = options.fs ?? createVirtualFsClient(kernel);
   const resources = options.resources ?? createResourceDiscoveryClient(kernel);
 
@@ -101,12 +173,28 @@ export async function runHarnessShell<TControl extends CommonControlState>(
       : strategy.initialState();
 
   const entries: StateEntryRecord[] = [...boot.entries];
+  const entriesById = new Map<string, StateEntryRecord>();
+  for (const entry of entries) {
+    entriesById.set(entry.entry_id, entry);
+  }
   let localEntrySeq = entries.reduce(
     (max, e) => (e.actor_id === kernel.actorId && e.entry_seq > max ? e.entry_seq : max),
     0,
   );
   const pendingQueue: ChannelMessage[] = [];
   let exited = false;
+
+  function appendLocalEntries(drafts: StateEntryDraft[], nextHead: string | null): void {
+    if (drafts.length > 0) {
+      const appended = toEntryRecords(kernel.actorId, drafts, localEntrySeq);
+      localEntrySeq += appended.length;
+      for (const rec of appended) {
+        entries.push(rec);
+        entriesById.set(rec.entry_id, rec);
+      }
+      headEntryId = nextHead;
+    }
+  }
 
   async function applyBeforeCommitHooks(
     inputs: DraftEntryInput[] | undefined,
@@ -122,13 +210,42 @@ export async function runHarnessShell<TControl extends CommonControlState>(
     return current;
   }
 
+  const alarms: AlarmClient = {
+    async schedule(key, trigger, payload = null) {
+      if (typeof kernel.scheduleAlarm !== "function") {
+        throw new Error("Kernel connection does not support alarm.schedule");
+      }
+      return kernel.scheduleAlarm({ key, trigger, payload });
+    },
+    async cancel(key) {
+      if (typeof kernel.cancelAlarm !== "function") {
+        throw new Error("Kernel connection does not support alarm.cancel");
+      }
+      return kernel.cancelAlarm(key);
+    },
+    async list() {
+      if (typeof kernel.listAlarms !== "function") {
+        throw new Error("Kernel connection does not support alarm.list");
+      }
+      return kernel.listAlarms();
+    },
+  };
+
   const rt: RuntimeHandle<TControl> = {
     actorId: kernel.actorId,
+    config,
     kernel,
+    get abortSignal() {
+      return kernel.abortSignal;
+    },
     fs,
     resources,
+    alarms,
     get state() {
       return state;
+    },
+    get checkpointSeq() {
+      return cpSeq;
     },
     get entries() {
       return entries;
@@ -142,31 +259,85 @@ export async function runHarnessShell<TControl extends CommonControlState>(
     mounts: boot.mounts,
     extensions,
 
-    async drainSteers(): Promise<ChannelMessage[]> {
-      const steers: ChannelMessage[] = [];
-      if (pendingQueue.length > 0) {
-        const remaining: ChannelMessage[] = [];
-        for (const item of pendingQueue) {
-          if (item.priority === "steer") steers.push(item);
-          else remaining.push(item);
+    async readEntries(query: ReadEntriesQuery = {}): Promise<ReadonlyArray<StateEntryRecord>> {
+      const startId = query.fromEntryId !== undefined ? query.fromEntryId : headEntryId;
+      const limit = query.limit !== undefined && query.limit >= 0 ? query.limit : Number.POSITIVE_INFINITY;
+      if (limit === 0) return [];
+
+      // If no head exists or startId is absent from the causal map, fall back to linear slice.
+      if (!startId || !entriesById.has(startId)) {
+        if (!query.stopAtEntryId) {
+          return Number.isFinite(limit) ? entries.slice(-limit) : [...entries];
         }
-        pendingQueue.length = 0;
-        pendingQueue.push(...remaining);
+        const stopIdx = entries.findIndex((e) => e.entry_id === query.stopAtEntryId);
+        const sliced = stopIdx >= 0 ? entries.slice(stopIdx) : [...entries];
+        return Number.isFinite(limit) ? sliced.slice(-limit) : sliced;
       }
-      const polled = await kernel.pollSteer();
-      if (polled.length > 0) steers.push(...polled);
-      return steers;
+
+      const chainReversed: StateEntryRecord[] = [];
+      const visited = new Set<string>();
+      let cursor: string | null = startId;
+      while (cursor && chainReversed.length < limit) {
+        if (visited.has(cursor)) break;
+        visited.add(cursor);
+        const rec = entriesById.get(cursor);
+        if (!rec) break;
+        chainReversed.push(rec);
+        if (query.stopAtEntryId && rec.entry_id === query.stopAtEntryId) {
+          break;
+        }
+        cursor = rec.parent_id;
+      }
+      chainReversed.reverse();
+      return chainReversed;
     },
 
-    async commitTurn(patch: CommitPatch<TControl>): Promise<CommitTurnResult> {
+    async drainInbox(predicate?: (msg: ChannelMessage) => boolean): Promise<ChannelMessage[]> {
+      // Pull any queued high-priority steers from Kernel into local buffer first.
+      const polled = await kernel.pollSteer();
+      if (polled.length > 0) {
+        pendingQueue.push(...polled);
+      }
+
+      if (!predicate) {
+        return pendingQueue.splice(0, pendingQueue.length);
+      }
+
+      const matched: ChannelMessage[] = [];
+      const remaining: ChannelMessage[] = [];
+      for (const item of pendingQueue) {
+        if (predicate(item)) matched.push(item);
+        else remaining.push(item);
+      }
+      pendingQueue.length = 0;
+      pendingQueue.push(...remaining);
+      return matched;
+    },
+
+    drainSteers(): Promise<ChannelMessage[]> {
+      return this.drainInbox((item) => item.priority === "steer");
+    },
+
+    async commit(patch: CommitPatch<TControl>): Promise<CommitTurnResult> {
+      if (patch.expectedHeadId !== undefined && patch.expectedHeadId !== headEntryId) {
+        throw Object.assign(
+          new Error(
+            `Optimistic head mismatch: expected ${String(patch.expectedHeadId)}, actual ${String(headEntryId)}`,
+          ),
+          { code: "CAS_CONFLICT" },
+        );
+      }
       const nextState = patch.controlState ?? state;
       const hookedDrafts = await applyBeforeCommitHooks(patch.appendEntries, rt);
-      const { drafts, nextHead } = buildChainedDrafts(hookedDrafts, headEntryId);
+      const { drafts, nextHead: chainedHead } = buildDagDrafts(hookedDrafts, headEntryId);
+      const resolvedHead = patch.headEntryId !== undefined ? patch.headEntryId : chainedHead;
+      const shouldSendHead = drafts.length > 0 || patch.headEntryId !== undefined;
+
       const res = await kernel.commit({
         expectedCheckpointSeq: cpSeq,
         controlState: nextState as unknown as JsonValue,
         appendEntries: drafts,
-        ...(drafts.length > 0 ? { headEntryId: nextHead } : {}),
+        ...(shouldSendHead ? { headEntryId: resolvedHead } : {}),
         ...(patch.baseEntryId !== undefined ? { baseEntryId: patch.baseEntryId } : {}),
         ackedSeqs: patch.ackedSeqs ?? [],
         events: patch.events ?? [],
@@ -177,11 +348,9 @@ export async function runHarnessShell<TControl extends CommonControlState>(
       if (patch.baseEntryId !== undefined) {
         baseEntryId = patch.baseEntryId;
       }
-      if (drafts.length > 0) {
-        const appended = toEntryRecords(kernel.actorId, drafts, localEntrySeq);
-        localEntrySeq += appended.length;
-        entries.push(...appended);
-        headEntryId = nextHead;
+      appendLocalEntries(drafts, resolvedHead);
+      if (drafts.length === 0 && patch.headEntryId !== undefined) {
+        headEntryId = resolvedHead;
       }
       if (patch.terminal) {
         exited = true;
@@ -196,43 +365,136 @@ export async function runHarnessShell<TControl extends CommonControlState>(
       };
     },
 
-    async park(reason: string, patch: CommitPatch<TControl> = {}): Promise<boolean> {
-      const nextState = patch.controlState ?? state;
-      const hookedDrafts = await applyBeforeCommitHooks(patch.appendEntries, rt);
-      const { drafts, nextHead } = buildChainedDrafts(hookedDrafts, headEntryId);
-      const res = await kernel.park({
-        expectedCheckpointSeq: cpSeq,
-        controlState: nextState as unknown as JsonValue,
-        appendEntries: drafts,
-        ...(drafts.length > 0 ? { headEntryId: nextHead } : {}),
-        ...(patch.baseEntryId !== undefined ? { baseEntryId: patch.baseEntryId } : {}),
-        ackedSeqs: patch.ackedSeqs ?? [],
-        reason,
-      });
-      cpSeq = res.cp_seq;
-      state = nextState;
-      if (patch.baseEntryId !== undefined) {
-        baseEntryId = patch.baseEntryId;
-      }
-      if (drafts.length > 0) {
-        const appended = toEntryRecords(kernel.actorId, drafts, localEntrySeq);
-        localEntrySeq += appended.length;
-        entries.push(...appended);
-        headEntryId = nextHead;
-      }
-      if (res.parked) {
-        exited = true;
-        await kernel.close();
-        return true;
-      }
-      if (res.next_messages && res.next_messages.length > 0) {
-        pendingQueue.push(...res.next_messages);
-      }
-      return false;
+    commitTurn(patch: CommitPatch<TControl>): Promise<CommitTurnResult> {
+      return this.commit(patch);
     },
 
-    parkForTrap(patch: CommitPatch<TControl>): Promise<boolean> {
-      return this.park("awaiting_trap", patch);
+    async emit(event: EphemeralEvent): Promise<void> {
+      if (typeof kernel.emit === "function") {
+        await kernel.emit({
+          topic: event.topic,
+          correlationId: event.correlationId ?? null,
+          coalesce: Boolean(event.coalesce),
+          payload: event.payload,
+        });
+      }
+      if (options.onEphemeralEvent) {
+        await options.onEphemeralEvent(event);
+      }
+    },
+
+    async parkWithOutcome(parkOptions: ParkOptions<TControl> = {}): Promise<ParkOutcome> {
+      const patch = parkOptions.patch ?? {};
+      if (patch.expectedHeadId !== undefined && patch.expectedHeadId !== headEntryId) {
+        return { status: "cas_conflict" };
+      }
+
+      const nextState = patch.controlState ?? state;
+      const hookedDrafts = await applyBeforeCommitHooks(patch.appendEntries, rt);
+      const { drafts, nextHead: chainedHead } = buildDagDrafts(hookedDrafts, headEntryId);
+      const resolvedHead = patch.headEntryId !== undefined ? patch.headEntryId : chainedHead;
+      const shouldSendHead = drafts.length > 0 || patch.headEntryId !== undefined;
+
+      try {
+        const res = await kernel.park({
+          expectedCheckpointSeq: cpSeq,
+          controlState: nextState as unknown as JsonValue,
+          appendEntries: drafts,
+          ...(shouldSendHead ? { headEntryId: resolvedHead } : {}),
+          ...(patch.baseEntryId !== undefined ? { baseEntryId: patch.baseEntryId } : {}),
+          ackedSeqs: patch.ackedSeqs ?? [],
+          ...(parkOptions.wakeAtMs !== undefined ? { wakeAtMs: parkOptions.wakeAtMs } : {}),
+          ...(parkOptions.waitTraps !== undefined ? { waitTraps: parkOptions.waitTraps } : {}),
+          reason: parkOptions.reason ?? "idle",
+        });
+
+        cpSeq = res.cp_seq;
+        state = nextState;
+        if (patch.baseEntryId !== undefined) {
+          baseEntryId = patch.baseEntryId;
+        }
+        appendLocalEntries(drafts, resolvedHead);
+        if (drafts.length === 0 && patch.headEntryId !== undefined) {
+          headEntryId = resolvedHead;
+        }
+        if (res.parked) {
+          exited = true;
+          await kernel.close();
+          return { status: "parked" };
+        }
+        const raced = res.next_messages ?? [];
+        if (raced.length > 0) {
+          pendingQueue.push(...raced);
+        }
+        return {
+          status: "inbox_non_empty",
+          unreadCount: raced.length,
+          messages: raced,
+        };
+      } catch (err) {
+        if (isCasConflictError(err)) {
+          return { status: "cas_conflict" };
+        }
+        throw err;
+      }
+    },
+
+    async parkForTraps(
+      traps: ReadonlyArray<CommonPendingTrapRef>,
+      trapOptions: TrapBarrierOptions<TControl>,
+    ): Promise<ParkOutcome> {
+      if (traps.length === 0) {
+        return { status: "traps_already_settled" };
+      }
+      const trapIds = traps.map((t) => t.trapId);
+      await this.emit({
+        topic: "traps.pending",
+        payload: {
+          mode: trapOptions.mode,
+          trapIds,
+        },
+      });
+      const outcome = await this.parkWithOutcome({
+        reason: trapOptions.reason ?? (traps.length === 1 ? "awaiting_trap" : "awaiting_traps"),
+        patch: trapOptions.patch,
+        waitTraps: { trap_ids: trapIds, mode: trapOptions.mode },
+      });
+      if (outcome.status === "inbox_non_empty" && outcome.unreadCount === 0) {
+        return { status: "traps_already_settled" };
+      }
+      return outcome;
+    },
+
+    async cancelTraps(trapIds: ReadonlyArray<string>): Promise<void> {
+      if (trapIds.length === 0) return;
+      if (typeof kernel.cancelTraps === "function") {
+        await kernel.cancelTraps([...trapIds]);
+      }
+      if (options.onCancelTraps) {
+        await options.onCancelTraps(trapIds);
+      }
+      await this.emit({
+        topic: "traps.cancelled",
+        payload: { trapIds: [...trapIds] },
+      });
+    },
+
+    async park(reason: string, patch: CommitPatch<TControl> = {}): Promise<boolean> {
+      const outcome = await this.parkWithOutcome({ reason, patch });
+      return outcome.status === "parked";
+    },
+
+    async parkForTrap(patch: CommitPatch<TControl>): Promise<boolean> {
+      const outcome = await this.parkWithOutcome({ reason: "awaiting_trap", patch });
+      return outcome.status === "parked";
+    },
+
+    async spawnAttenuated(spec: AttenuatedSpawnSpec): Promise<{ actorId: string }> {
+      const reply = (await kernel.spawn(toSyscallSpawnRequest(spec))) as {
+        actor_id?: string;
+        child_actor_id?: string;
+      };
+      return { actorId: reply.child_actor_id ?? reply.actor_id ?? "" };
     },
 
     spawn(input: SyscallSpawnRequest): Promise<{ actor_id: string }> {
@@ -248,33 +510,50 @@ export async function runHarnessShell<TControl extends CommonControlState>(
     },
   };
 
-  if (boot.unresolved_effects.length > 0) {
-    await reconcileUnresolvedEffects(boot.unresolved_effects, rt, strategy);
-  }
-  if (!exited && strategy.onResume) {
-    await strategy.onResume(rt);
-  }
+  const commands = options.commands ?? [];
+  const handleMessage = async (msg: ChannelMessage) => {
+    if (!(await dispatchCommand(msg, rt, commands))) await strategy.onMessage(msg, rt);
+  };
 
-  while (!exited) {
-    if (pendingQueue.length > 0) {
-      const nextMsg = pendingQueue.shift()!;
-      await strategy.onMessage(nextMsg, rt);
-      continue;
+  try {
+    if (boot.unresolved_effects.length > 0) {
+      await reconcileUnresolvedEffects(boot.unresolved_effects, rt, strategy);
+    }
+    if (!exited && options.commands !== undefined) await publishCommands(rt, commands);
+    if (!exited && strategy.onResume) {
+      await strategy.onResume(rt);
     }
 
-    const steers = await kernel.pollSteer();
-    if (steers.length > 0) {
-      pendingQueue.push(...steers);
-      continue;
-    }
+    while (!exited) {
+      if (pendingQueue.length > 0) {
+        const nextMsg = pendingQueue.shift()!;
+        await handleMessage(nextMsg);
+        continue;
+      }
 
-    const msg = await kernel.receive({ timeoutMs: idleTimeoutMs });
-    if (msg) {
-      await strategy.onMessage(msg, rt);
-      continue;
-    }
+      const steers = await kernel.pollSteer();
+      if (steers.length > 0) {
+        pendingQueue.push(...steers);
+        continue;
+      }
 
-    const parked = await rt.park("idle");
-    if (parked) return;
+      const msg = await kernel.receive({ timeoutMs: idleTimeoutMs });
+      if (msg) {
+        await handleMessage(msg);
+        continue;
+      }
+
+      const outcome = await rt.parkWithOutcome({ reason: "idle" });
+      if (outcome.status === "parked") return;
+    }
+  } finally {
+    for (const ext of extensions) {
+      if (!ext.dispose) continue;
+      try {
+        await ext.dispose();
+      } catch {
+        // Best-effort extension cleanup so all extensions get disposed.
+      }
+    }
   }
 }

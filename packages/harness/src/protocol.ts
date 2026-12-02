@@ -20,7 +20,7 @@ export interface CommonControlState {
   /** Standard composable trait identifiers matching ActorRecord.metadata.traits (e.g. ["duya.conversation/v1"]). */
   traits?: string[];
   schemaVersion: number;
-  phase: "idle" | "running" | "awaiting_trap";
+  phase: "idle" | "running" | "awaiting_trap" | "awaiting_input";
   pendingTrap: CommonPendingTrapRef | null;
 }
 
@@ -87,3 +87,9 @@ export function extractSourceCallId(data: unknown): string | undefined {
   const sc = (data as Record<string, unknown>).sourceCallId;
   return typeof sc === "string" && sc.length > 0 ? sc : undefined;
 }
+
+export * from "./traits/artifacts.js";
+export * from "./traits/conversation.js";
+export * from "./traits/interaction.js";
+
+export * from "./commands.js";

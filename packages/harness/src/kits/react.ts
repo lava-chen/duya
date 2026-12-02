@@ -280,17 +280,25 @@ export function createReAct<
         return parked ? "parked" : "yield";
       }
 
-      const hooked = await applyAfterToolHooks(
-        {
-          toolCallId: tc.toolCallId,
-          toolName: tc.toolName,
-          ...(outcome.callId ? { callId: outcome.callId } : {}),
-          ok: outcome.ok,
-          output: outcome.output,
-          ...(outcome.error ? { error: outcome.error } : {}),
-        },
-        rt,
-      );
+      const toolResult =
+        outcome.kind === "suspend"
+          ? {
+              toolCallId: tc.toolCallId,
+              toolName: tc.toolName,
+              ok: false,
+              output: null,
+              error: `Tool suspension (${outcome.reason}) is not supported in ReAct loop`,
+            }
+          : {
+              toolCallId: tc.toolCallId,
+              toolName: tc.toolName,
+              ...(outcome.callId ? { callId: outcome.callId } : {}),
+              ok: outcome.ok,
+              output: outcome.output,
+              ...(outcome.error ? { error: outcome.error } : {}),
+            };
+
+      const hooked = await applyAfterToolHooks(toolResult, rt);
 
       const remaining = rt.state.pendingToolCalls.slice(1);
       await rt.commitTurn({

@@ -87,7 +87,9 @@ export async function runAgent<TControl extends CommonControlState>(
   await runHarnessShell(kernel, def.strategy, {
     idleTimeoutMs: def.idleParkMs,
     boot,
+    config: ctx.config,
     extensions: def.extensions,
+    commands: [...(def.commands ?? []), ...(def.extensions ?? []).flatMap((ext) => ext.commands ?? [])],
     fs,
     resources,
   });
