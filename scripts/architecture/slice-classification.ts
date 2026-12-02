@@ -554,6 +554,16 @@ export const RULES: readonly ClassificationRule[] = [
 
   // ── host/UI ─────────────────────────────────────────────────────────────
   {
+    prefix: 'apps/desktop/orb',
+    category: 'host-ui',
+    why: 'Desktop entry point for the shared orb renderer.',
+  },
+  {
+    prefix: 'apps/desktop/vite.config.ts',
+    category: 'host-ui',
+    why: 'Build configuration for the Desktop renderer and orb.',
+  },
+  {
     prefix: 'apps/desktop/src/renderer',
     category: 'host-ui',
     why: 'React renderer: components, hooks, stores, orb, styles. UI, and the reason 53 main->renderer edges are a defect rather than a design.',

@@ -22,6 +22,13 @@ test('first window opens and reaches domcontentloaded', async () => {
   app = await launchDuya({ namespace: 'smoke-window' });
   const page = app.page;
   await expect(page).toHaveTitle(/.+/); // any non-empty title
+  await expect(page.locator('#root')).not.toBeEmpty();
+});
+
+test('built renderer mounts in preview mode', async () => {
+  app = await launchDuya({ namespace: 'smoke-built-renderer', previewMode: true });
+  await expect(app.page).toHaveURL(/^file:/);
+  await expect(app.page.locator('#root')).not.toBeEmpty();
 });
 
 test('window.electronAPI is exposed by preload contextBridge', async () => {

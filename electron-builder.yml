@@ -60,11 +60,12 @@ extraResources:
   - from: packages/host/bundle/
     to: harness-bundle/
     filter: ["**/*", "!worker-metafile.json"]
-  # Plan 453 Task F: Wake Agent orb renderer. Vite emits at
-  # `dist/packages/ui/src/orb/index.html` (the source path is
-  # preserved verbatim under dist/).
-  - from: dist/packages/ui/src/orb/
+  # The orb HTML references ../assets, so copy its Vite assets beside it.
+  - from: dist/orb/
     to: orb/
+    filter: ["**/*"]
+  - from: dist/assets/
+    to: assets/
     filter: ["**/*"]
   # Prebuilt ripgrep binary fetched by scripts/fetch-ripgrep.mjs (pinned
   # release, cached, non-fatal when offline). resolveBundledRipgrepPath()

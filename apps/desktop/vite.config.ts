@@ -2,7 +2,12 @@ import { defineConfig } from 'vite';
 import react from '@vitejs/plugin-react';
 import path from 'path';
 
+const repoRoot = path.resolve(__dirname, '../..');
+
 export default defineConfig({
+  root: process.env.DUYA_MOCK_UI === '1' ? repoRoot : __dirname,
+  publicDir: path.join(repoRoot, 'public'),
+  cacheDir: path.join(repoRoot, '.cache', process.env.DUYA_MOCK_UI === '1' ? 'vite-mock' : 'vite-desktop'),
   plugins: [react()],
   base: './',
   resolve: {
@@ -15,10 +20,10 @@ export default defineConfig({
     // browser until the `.js` artifacts are regenerated.
     extensions: ['.mjs', '.mts', '.ts', '.tsx', '.js', '.jsx', '.json'],
     alias: [
-      { find: '@', replacement: path.resolve(__dirname, './packages/ui/src') },
-      { find: '@duya/ui/styles.css', replacement: path.resolve(__dirname, './packages/ui/src/styles/globals.css') },
-      { find: /^@duya\/ui\/(.*)$/, replacement: path.resolve(__dirname, './packages/ui/src') + '/$1' },
-      { find: '@duya/ui', replacement: path.resolve(__dirname, './packages/ui/src/index.ts') },
+      { find: '@', replacement: path.resolve(repoRoot, './packages/ui/src') },
+      { find: '@duya/ui/styles.css', replacement: path.resolve(repoRoot, './packages/ui/src/styles/globals.css') },
+      { find: /^@duya\/ui\/(.*)$/, replacement: path.resolve(repoRoot, './packages/ui/src') + '/$1' },
+      { find: '@duya/ui', replacement: path.resolve(repoRoot, './packages/ui/src/index.ts') },
     ],
   },
   // Pre-bundle heavy UI / state libs up-front so the first browser
@@ -82,7 +87,7 @@ export default defineConfig({
     ],
   },
   build: {
-    outDir: 'dist',
+    outDir: path.join(repoRoot, 'dist'),
     emptyOutDir: true,
     chunkSizeWarningLimit: 500,
     minify: 'terser',
@@ -91,11 +96,8 @@ export default defineConfig({
       input: {
         // Main DUYA renderer entry.
         main: path.resolve(__dirname, 'index.html'),
-        // Plan 453 Task F: Wake Agent orb entry. Build output mirrors the
-        // source path under `dist/`, so it lands in
-        // `dist/packages/ui/src/orb/` and is packaged separately
-        // as a resource (referenced by electron-builder extraResources).
-        orb: path.resolve(__dirname, 'packages/ui/src/orb/index.html'),
+        // The Desktop orb shell is packaged separately from the main window.
+        orb: path.resolve(__dirname, 'orb/index.html'),
       },
       output: {
         manualChunks(id) {

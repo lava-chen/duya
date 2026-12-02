@@ -2014,7 +2014,8 @@ function ruleTableFingerprint(): string {
   return createHash('sha256').update(parts.join('\n')).digest('hex').slice(0, 16);
 }
 
-const RULE_TABLE_FINGERPRINT = '0ec192b679258cd2';
+// Desktop's orb entry and Vite configuration are classified as host-ui.
+const RULE_TABLE_FINGERPRINT = '3d4c93b49708b342';
 
 describe('the classification is a partition of the source tree', () => {
   it('classifies every source file except the deliberately unclassified ones', () => {
