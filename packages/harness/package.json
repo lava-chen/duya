@@ -1,0 +1,56 @@
+{
+  "name": "@duya/harness",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "main": "./dist/protocol.js",
+  "types": "./dist/protocol.d.ts",
+  "exports": {
+    "./protocol": {
+      "types": "./dist/protocol.d.ts",
+      "import": "./dist/protocol.js"
+    },
+    "./traits/*": {
+      "types": "./dist/traits/*.d.ts",
+      "import": "./dist/traits/*.js"
+    },
+    "./runtime": {
+      "types": "./dist/runtime/index.d.ts",
+      "import": "./dist/runtime/index.js"
+    },
+    "./kits/*": {
+      "types": "./dist/kits/*.d.ts",
+      "import": "./dist/kits/*.js"
+    },
+    "./extensions": {
+      "types": "./dist/extensions/types.d.ts",
+      "import": "./dist/extensions/types.js"
+    },
+    "./agents/coding/protocol": {
+      "types": "./dist/agents/coding/protocol.d.ts",
+      "import": "./dist/agents/coding/protocol.js"
+    },
+    "./agents/coding": {
+      "types": "./dist/agents/coding/index.d.ts",
+      "import": "./dist/agents/coding/index.js"
+    }
+  },
+  "bin": {
+    "duya-harness": "./dist/bin/duya-harness.js"
+  },
+  "scripts": {
+    "build": "tsc -b && node --input-type=module -e \"import fs from 'node:fs'; fs.mkdirSync('dist/agents/coding', { recursive: true }); fs.copyFileSync('src/agents/coding/agent.json', 'dist/agents/coding/agent.json');\"",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run"
+  },
+  "dependencies": {
+    "@duya/ai": "0.1.0",
+    "@duya/harness-sdk": "0.1.0",
+    "@duya/protocol": "0.1.0"
+  },
+  "devDependencies": {
+    "@types/node": "^22.10.0",
+    "typescript": "^5.3.3",
+    "vitest": "^5.0.5"
+  }
+}

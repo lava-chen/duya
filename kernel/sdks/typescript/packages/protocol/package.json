@@ -1,0 +1,13 @@
+{
+  "name": "@duya/protocol",
+  "version": "0.1.0",
+  "type": "module",
+  "description": "Canonical Duya Kernel v1 protocol schema, constants, and generated TypeScript bindings.",
+  "exports": {
+    ".": {
+      "types": "./index.d.ts",
+      "import": "./index.mjs"
+    },
+    "./schema.json": "./schema.json"
+  }
+}

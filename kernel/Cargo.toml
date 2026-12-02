@@ -1,0 +1,48 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/kernel-protocol",
+    "crates/kernel-core",
+    "crates/kernel-storage-sqlite",
+    "crates/kernel-drivers",
+    "crates/kernel-host",
+    "crates/kernel-sdk",
+    "crates/kerneld",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license = "Apache-2.0"
+rust-version = "1.85"
+
+[workspace.dependencies]
+base64 = "0.22"
+cap-std = "3"
+clap = { version = "4", features = ["derive"] }
+dashmap = "6"
+futures-util = "0.3"
+hex = "0.4"
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "stream"] }
+rusqlite = { version = "0.32", features = ["bundled"] }
+schemars = "0.8"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+tempfile = "3"
+thiserror = "2"
+tokio = { version = "1", features = ["full"] }
+tokio-tungstenite = "0.26"
+tokio-util = "0.7"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+ts-rs = { version = "10", features = ["serde-json-impl", "no-serde-warnings"] }
+ulid = "1"
+url = "2"
+zstd = "0.13"
+
+kernel-protocol = { path = "crates/kernel-protocol" }
+kernel-core = { path = "crates/kernel-core" }
+kernel-storage-sqlite = { path = "crates/kernel-storage-sqlite" }
+kernel-drivers = { path = "crates/kernel-drivers" }
+kernel-host = { path = "crates/kernel-host" }

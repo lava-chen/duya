@@ -1,0 +1,28 @@
+name: Release Web
+
+on:
+  push:
+    tags: ['web/v*']
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - name: Verify version
+        run: test "${GITHUB_REF_NAME#web/v}" = "$(node -p "require('./apps/web/package.json').version")"
+      - run: npm ci --ignore-scripts
+      - run: npm run -w @duya/web build
+      - name: Publish the standalone Web bundle
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          npm run -w @duya/web package -- --pack-destination "$RUNNER_TEMP"
+          gh release create "$GITHUB_REF_NAME" --generate-notes --latest=false "$RUNNER_TEMP"/duya-web-*.tgz

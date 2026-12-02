@@ -1,0 +1,108 @@
+/**
+ * Standard Conversation Trait (`@duya/harness/traits/conversation`).
+ *
+ * Strictly browser-safe: imports only `../protocol.js` and `@duya/ai/schema`.
+ * Defines `duya.conversation/v1` entry payloads, control state, and journal events
+ * shared by ReAct agents and protocol-agnostic UI/client projections.
+ */
+
+import type { ContentBlock, ModelStopReason, TokenUsage } from "@duya/ai/schema";
+import type {
+  CommonControlState,
+  CommonEntryEnvelope,
+  CommonPendingTrapRef,
+  CommonSystemNoteEntry,
+  CommonTrapResolvedPayload,
+} from "../protocol.js";
+
+export const CONVERSATION_TRAIT_ID = "duya.conversation/v1" as const;
+
+export const CONVERSATION_EVENTS = {
+  ASSISTANT_TURN_COMMITTED: "conversation.assistant_turn_committed",
+  TURN_CANCELLED: "conversation.turn_cancelled",
+} as const;
+
+export interface ConversationPendingToolCall {
+  toolCallId: string;
+  toolName: string;
+  input: Record<string, unknown>;
+}
+
+export interface ConversationPendingTrapRef extends CommonPendingTrapRef {
+  assistantEntryId: string;
+  toolCallId: string;
+  toolName: string;
+}
+
+export interface ConversationControlState extends CommonControlState {
+  modelProfile: string;
+  turnCount: number;
+  activeTurnId: string | null;
+  activeAssistantEntryId: string | null;
+  pendingToolCalls: ConversationPendingToolCall[];
+  pendingTrap: ConversationPendingTrapRef | null;
+}
+
+export interface ConversationUserMsgEntry extends CommonEntryEnvelope {
+  kind: "conversation.user_msg";
+  channelSeq: number;
+  content: ContentBlock[];
+  turnId?: string;
+  isSteer?: boolean;
+  expectedTurnId?: string;
+}
+
+export interface ConversationAssistantTurnEntry extends CommonEntryEnvelope {
+  kind: "conversation.assistant_turn";
+  sourceCallId: string;
+  modelProfile: string;
+  turnId?: string;
+  content: ContentBlock[];
+  stopReason: ModelStopReason | "cancelled";
+  usage?: TokenUsage;
+}
+
+export interface ConversationToolResultEntry extends CommonEntryEnvelope {
+  kind: "conversation.tool_result";
+  sourceCallId?: string;
+  toolCallId: string;
+  toolName: string;
+  ok: boolean;
+  output: unknown;
+  error?: string;
+  offloadedPath?: string;
+}
+
+export interface ConversationCompactionEntry extends CommonEntryEnvelope {
+  kind: "conversation.compaction";
+  summary: string;
+  compactedUpToEntryId: string;
+}
+
+export type ConversationStateEntryData =
+  | ConversationUserMsgEntry
+  | ConversationAssistantTurnEntry
+  | ConversationToolResultEntry
+  | ConversationCompactionEntry
+  | CommonSystemNoteEntry;
+
+export type ConversationChannelPayload =
+  | { kind: "user_msg"; content: ContentBlock[] }
+  | { kind: "steer"; content: ContentBlock[]; expectedTurnId?: string }
+  | CommonTrapResolvedPayload;
+
+const CONVERSATION_ENTRY_KINDS = new Set<string>([
+  "conversation.user_msg",
+  "conversation.assistant_turn",
+  "conversation.tool_result",
+  "conversation.compaction",
+  "common.system_note",
+]);
+
+export function isConversationEntryData(
+  data: unknown,
+): data is ConversationStateEntryData {
+  if (!data || typeof data !== "object") return false;
+  const kind = (data as Record<string, unknown>).kind;
+  return typeof kind === "string" && CONVERSATION_ENTRY_KINDS.has(kind);
+}

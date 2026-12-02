@@ -1,0 +1,35 @@
+{
+  "name": "@duya/cli",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Duya Kernel-native CLI and terminal TUI",
+  "type": "module",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "bin": {
+    "duya": "./dist/index.js"
+  },
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    }
+  },
+  "scripts": {
+    "build": "tsc -b",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run",
+    "dev": "npm run build && node dist/index.js tui"
+  },
+  "dependencies": {
+    "@duya/ai": "0.1.0",
+    "@duya/client": "0.1.0",
+    "@duya/harness": "0.1.0",
+    "@duya/protocol": "0.1.0"
+  },
+  "devDependencies": {
+    "@types/node": "^22.10.0",
+    "typescript": "^5.3.3",
+    "vitest": "^5.0.5"
+  }
+}

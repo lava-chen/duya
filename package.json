@@ -1,0 +1,61 @@
+{
+  "name": "duya",
+  "description": "Duya kernel and product workspaces",
+  "author": "lava-chen",
+  "private": true,
+  "workspaces": [
+    "apps/*",
+    "packages/*",
+    "kernel/sdks/typescript/packages/*",
+    "apps/desktop/voice"
+  ],
+  "scripts": {
+    "kernel:codegen": "cargo run --manifest-path kernel/Cargo.toml -p kernel-protocol --bin export_schema",
+    "kernel:check": "cargo clippy --manifest-path kernel/Cargo.toml --workspace --all-targets -- -D warnings",
+    "kernel:test": "cargo test --manifest-path kernel/Cargo.toml --workspace",
+    "kernel:build": "cargo build --manifest-path kernel/Cargo.toml -p kerneld --bin duya-kerneld",
+    "kernel:conformance": "npm run kernel:build && node kernel/scripts/run-p0-e2e.mjs && node kernel/scripts/run-p1-e2e.mjs",
+    "build:packages": "node scripts/build-packages.mjs",
+    "test": "vitest run",
+    "rebuild:node": "node scripts/ensure-sqlite-abi.mjs node",
+    "typecheck": "npm run build:packages && npm run -w @duya/desktop typecheck:source && npm run -w @duya/cli typecheck:source && npm run -w @duya/web typecheck:source",
+    "stage1:build": "npm run -w @duya/ai build && npm run -w @duya/harness build && npm run -w @duya/client build",
+    "stage1:typecheck": "npm run -w @duya/ai typecheck && npm run -w @duya/harness typecheck && npm run -w @duya/client typecheck",
+    "stage1:test": "vitest run packages/ai packages/harness packages/client",
+    "stage2:build": "npm run stage1:build && npm run -w @duya/cli build",
+    "stage2:typecheck": "npm run stage1:typecheck && npm run -w @duya/cli typecheck",
+    "stage2:test": "vitest run packages/ai packages/harness packages/client apps/cli",
+    "dev": "npm run -w @duya/desktop dev:renderer",
+    "dev:web": "npm run -w @duya/web dev",
+    "build": "npm run -w @duya/desktop build:renderer",
+    "build:desktop:deps": "node scripts/build-packages.mjs --target @duya/desktop",
+    "build:web": "npm run -w @duya/web build",
+    "web-app": "npm run -w @duya/web start",
+    "build:cli": "npm run -w @duya/cli build",
+    "build:cli-dev": "npm run -w @duya/cli build",
+    "dev:tui": "node apps/cli/dist/index.js tui",
+    "bundle:worker": "npm run -w @duya/cli bundle:worker",
+    "bundle:gateway": "npm run -w @duya/gateway bundle",
+    "build:cli-bundle": "npm run -w @duya/cli bundle:cli",
+    "build:electron": "npm run -w @duya/desktop build:electron",
+    "electron:dev": "npm run -w @duya/desktop dev",
+    "electron:build": "npm run -w @duya/desktop build",
+    "electron:pack": "npm run -w @duya/desktop package",
+    "test:e2e": "npm run -w @duya/desktop test:e2e"
+  },
+  "devDependencies": {
+    "@types/node": "^22.10.0",
+    "typescript": "^5.3.3",
+    "vitest": "^5.0.5"
+  },
+  "engines": {
+    "node": ">=22"
+  },
+  "overrides": {
+    "node-abi": "^4.35.0",
+    "concurrently": {
+      "shell-quote": "1.12.0"
+    }
+  },
+  "packageManager": "npm@10.9.8"
+}

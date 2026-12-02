@@ -1,0 +1,372 @@
+//! Typed request/response payloads for Harness Syscall ABI and Client Control API.
+
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+use ts_rs::TS;
+
+use crate::actor::{
+    ActorRecord, ActorStatus, BudgetSpec, CheckpointRecord, ChildMountSpec, HarnessSpec, MountSpec,
+    StateEntryDraft, StateEntryRecord, SupervisionPolicy, UsageTotals, VisibleMount,
+};
+use crate::channel::{ChannelMessage, MessagePriority, MessageStage};
+use crate::effect::{
+    CapabilityGrant, EffectIntentRecord, EffectResolution, GrantSpec, TrapDecision, TrapRecord,
+    TrapStatus,
+};
+use crate::ids::{
+    ActorId, CallId, ChannelSeq, CheckpointSeq, ConnectionId, CorrelationId, EntryId, GrantId,
+    JournalSeq, JsonValue, LeaseEpoch, SubscriptionId, TimestampMs, TrapId,
+};
+use crate::journal::UserJournalEventDraft;
+use crate::resource::{ProviderEndpoint, ResourceDescriptor};
+use crate::wire::{ClientControlSignal, WireFrame};
+
+// --- Harness Syscall ABI ---
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, TS)]
+pub struct HelloRequest {
+    pub actor_id: ActorId,
+    pub lease_token: String,
+    pub protocol_version: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, TS)]
+pub struct HelloReply {
+    #[ts(type = "number")]
+    pub epoch: LeaseEpoch,
+    pub connection_id: ConnectionId,
+    #[ts(type = "number")]
+    pub lease_ttl_ms: i64,
+    #[ts(type = "number")]
+    pub heartbeat_interval_ms: i64,
+    pub server_version: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, TS)]
+pub struct HeartbeatReply {
+    #[ts(type = "number")]
+    pub lease_expires_at_ms: TimestampMs,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, TS)]
+pub struct BootstrapReply {
+    pub checkpoint: Option<CheckpointRecord>,
+    pub entries: Vec<StateEntryRecord>,
+    #[ts(type = "number")]
+    pub unacked_count: u64,
+    pub unresolved_effects: Vec<EffectIntentRecord>,
+    pub pending_traps: Vec<TrapRecord>,
+    pub mounts: Vec<VisibleMount>,
+    pub grants: Vec<CapabilityGrant>,
+    pub budget: BudgetSpec,
+    pub usage: UsageTotals,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema, TS)]
+#[serde(rename_all = "snake_case")]
+pub enum OnTrapMode {
+    #[default]
+    Wait,
+    ReturnPending,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, TS)]
+pub struct InvokeRequest {
+    pub resource: String,
+    pub action: String,
+    pub args: JsonValue,
+    pub idempotency_key: Option<String>,
+    pub side_effect: Option<bool>,
+    pub budget_estimate: Option<UsageTotals>,
+    #[serde(default)]
+    pub stream: bool,
+    #[serde(default)]
+    pub on_trap: OnTrapMode,
+    #[ts(type = "number | null")]
+    pub timeout_ms: Option<u64>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema, TS)]
+#[serde(rename_all = "snake_case")]
+pub enum InvokeEffectStatus {
+    FastRead,
+    Settled,
+    TrapPending,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, TS)]
+pub struct InvokeReply {
+    pub effect_status: InvokeEffectStatus,
+    pub output: Option<JsonValue>,
+    pub usage: Option<UsageTotals>,
+    pub trap_id: Option<TrapId>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, TS)]
+pub struct ResolveEffectRequest {
+    pub idempotency_key: String,
+    pub resolution: EffectResolution,
+    pub evidence: Option<JsonValue>,
+    pub result: Option<JsonValue>,
+    pub actual_usage: Option<UsageTotals>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, TS)]
+pub struct CommitRequest {
+    #[ts(type = "number")]
+    pub expected_checkpoint_seq: CheckpointSeq,
+    pub control_state: Option<JsonValue>,
+    #[serde(default)]
+    pub append_entries: Vec<StateEntryDraft>,
+    pub head_entry_id: Option<Option<EntryId>>,
+    pub base_entry_id: Option<Option<EntryId>>,
+    #[serde(default)]
+    #[ts(type = "number[]")]
+    pub acked_seqs: Vec<ChannelSeq>,
+    #[serde(default)]
+    pub events: Vec<UserJournalEventDraft>,
+    #[serde(default)]
+    pub terminal: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, TS)]
+pub struct CommitReply {
+    #[ts(type = "number")]
+    pub journal_seq: JournalSeq,
+    #[ts(type = "number")]
+    pub cp_seq: CheckpointSeq,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, TS)]
+pub struct ParkRequest {
+    #[ts(type = "number")]
+    pub expected_checkpoint_seq: CheckpointSeq,
+    pub control_state: Option<JsonValue>,
+    #[serde(default)]
+    pub append_entries: Vec<StateEntryDraft>,
+    pub head_entry_id: Option<Option<EntryId>>,
+    pub base_entry_id: Option<Option<EntryId>>,
+    #[serde(default)]
+    #[ts(type = "number[]")]
+    pub acked_seqs: Vec<ChannelSeq>,
+    #[ts(type = "number | null")]
+    pub wake_at_ms: Option<TimestampMs>,
+    pub reason: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, TS)]
+#[serde(untagged)]
+pub enum ParkReply {
+    Parked {
+        parked: bool,
+        terminated: bool,
+        #[ts(type = "number")]
+        cp_seq: CheckpointSeq,
+    },
+    Refused {
+        parked: bool,
+        #[ts(type = "number")]
+        cp_seq: CheckpointSeq,
+        next_messages: Vec<ChannelMessage>,
+    },
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, TS)]
+pub struct SyscallSpawnRequest {
+    pub harness_template: String,
+    #[serde(default)]
+    pub mounts: Vec<ChildMountSpec>,
+    #[serde(default)]
+    pub grants: Vec<GrantSpec>,
+    pub budget: Option<BudgetSpec>,
+    #[serde(default)]
+    pub supervision: SupervisionPolicy,
+    #[serde(default)]
+    pub metadata: JsonValue,
+    pub initial_message: Option<JsonValue>,
+    pub idempotency_key: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, TS)]
+pub struct SyscallSendRequest {
+    pub target_actor_id: ActorId,
+    pub payload: JsonValue,
+    pub priority: Option<MessagePriority>,
+    pub idempotency_key: String,
+}
+
+// --- Client Control & Observation API ---
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, TS)]
+pub struct ClientSpawnActorRequest {
+    pub harness_spec: HarnessSpec,
+    #[serde(default)]
+    pub mounts: Vec<MountSpec>,
+    #[serde(default)]
+    pub grants: Vec<GrantSpec>,
+    #[serde(default)]
+    pub budget: BudgetSpec,
+    #[serde(default)]
+    pub supervision: SupervisionPolicy,
+    #[serde(default)]
+    pub metadata: JsonValue,
+    pub correlation_id: Option<CorrelationId>,
+    pub idempotency_key: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, TS)]
+pub struct ClientForkActorRequest {
+    pub source_actor_id: ActorId,
+    #[ts(type = "number | null")]
+    pub at_cp_seq: Option<CheckpointSeq>,
+    pub harness_spec: Option<HarnessSpec>,
+    pub mounts: Option<Vec<MountSpec>>,
+    pub grants: Option<Vec<GrantSpec>>,
+    pub budget: Option<BudgetSpec>,
+    pub supervision: Option<SupervisionPolicy>,
+    pub metadata: Option<JsonValue>,
+    pub idempotency_key: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, TS)]
+pub struct ClientSignalActorRequest {
+    pub actor_id: ActorId,
+    pub signal: ClientControlSignal,
+    pub reason: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, TS)]
+pub struct ClientSendChannelRequest {
+    pub actor_id: ActorId,
+    pub payload: JsonValue,
+    pub priority: MessagePriority,
+    pub correlation_id: Option<CorrelationId>,
+    pub idempotency_key: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, TS)]
+pub struct SendChannelReply {
+    #[ts(type = "number")]
+    pub seq: ChannelSeq,
+    pub stage: MessageStage,
+    pub actor_woken: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, TS)]
+pub struct WatchJournalRequest {
+    pub actor_id: ActorId,
+    #[ts(type = "number")]
+    pub from_seq: JournalSeq,
+    #[serde(default)]
+    pub include_ephemeral: bool,
+    #[serde(default)]
+    pub include_children: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, TS)]
+pub struct WatchJournalReply {
+    pub subscription_id: SubscriptionId,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, TS)]
+pub struct RegisterProviderRequest {
+    pub prefix: String,
+    pub endpoint: ProviderEndpoint,
+    #[serde(default)]
+    pub descriptors: Vec<ResourceDescriptor>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, TS)]
+pub struct SetSecretRequest {
+    pub name: String,
+    pub value: String,
+    pub allowed_targets: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, TS)]
+pub struct ResolveTrapRequest {
+    pub trap_id: TrapId,
+    pub decision: TrapDecision,
+    pub payload: Option<JsonValue>,
+    pub idempotency_key: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, TS)]
+pub struct ResolveTrapReply {
+    pub trap_status: TrapStatus,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, TS)]
+pub struct ActorSpawnReply {
+    pub actor_id: ActorId,
+    pub status: ActorStatus,
+    #[ts(type = "number")]
+    pub cp_seq: CheckpointSeq,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, TS)]
+pub struct KernelHealthReply {
+    pub version: String,
+    pub durability_mode: String,
+    #[ts(type = "number")]
+    pub active_actors: u64,
+    #[ts(type = "number")]
+    pub mounted_providers: u64,
+    #[ts(type = "number")]
+    pub uptime_ms: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, TS)]
+pub struct ClientListActorEntriesRequest {
+    pub actor_id: ActorId,
+    #[serde(default)]
+    pub head_entry_id: Option<EntryId>,
+    #[serde(default)]
+    #[ts(type = "number | null")]
+    pub after_seq: Option<u64>,
+    #[serde(default)]
+    pub limit: Option<u32>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, TS)]
+pub struct ClientListActorEntriesReply {
+    pub actor_id: ActorId,
+    #[ts(type = "number")]
+    pub cp_seq: CheckpointSeq,
+    pub head_entry_id: Option<EntryId>,
+    pub base_entry_id: Option<EntryId>,
+    #[ts(type = "number")]
+    pub actor_last_entry_seq: u64,
+    pub entries: Vec<StateEntryRecord>,
+}
+
+/// Root bundle used by schema export tooling to emit `protocol/v1/schema.json`
+/// and TypeScript bindings via `ts-rs`.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, TS)]
+pub struct ProtocolSchemaBundle {
+    pub wire_frame: WireFrame,
+    pub actor: ActorRecord,
+    pub checkpoint: CheckpointRecord,
+    pub state_entry: StateEntryRecord,
+    pub channel_message: ChannelMessage,
+    pub effect_intent: EffectIntentRecord,
+    pub grant: CapabilityGrant,
+    pub trap: TrapRecord,
+    pub hello_req: HelloRequest,
+    pub hello_reply: HelloReply,
+    pub bootstrap_reply: BootstrapReply,
+    pub invoke_req: InvokeRequest,
+    pub invoke_reply: InvokeReply,
+    pub commit_req: CommitRequest,
+    pub park_req: ParkRequest,
+    pub syscall_spawn_req: SyscallSpawnRequest,
+    pub client_spawn_req: ClientSpawnActorRequest,
+    pub client_fork_req: ClientForkActorRequest,
+    pub client_list_entries_req: ClientListActorEntriesRequest,
+    pub client_list_entries_reply: ClientListActorEntriesReply,
+    pub register_provider_req: RegisterProviderRequest,
+    pub resolve_trap_req: ResolveTrapRequest,
+    pub cancel_call_id: CallId,
+    pub grant_id: GrantId,
+    pub sub_id: SubscriptionId,
+}

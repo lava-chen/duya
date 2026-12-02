@@ -1,0 +1,470 @@
+import type { ModelProfileConfig } from "@duya/ai";
+import {
+  isSessionRunning,
+  type DuyaSessionClient,
+  type OpenSessionHandle,
+  type SessionProjection,
+  type SessionSummary,
+} from "@duya/client";
+import { CODING_PROTOCOL_ID } from "@duya/harness/agents/coding/protocol";
+import type { GrantSpec } from "@duya/protocol";
+import {
+  loadKeybindings,
+  matchKeyAction,
+  type KeyPressLike,
+  type KeybindingDef,
+} from "./keybindings.js";
+import { resolveThemeName, type ThemeName } from "./theme.js";
+import { renderSessionView } from "./views/session.js";
+import { renderSessionsView } from "./views/sessions.js";
+import { renderSettingsView } from "./views/settings.js";
+
+export type TuiKeyEvent = KeyPressLike;
+
+export interface TuiUiState {
+  input: string;
+  view: "session" | "sessions" | "settings";
+  theme: ThemeName;
+  selectedSessionIdx: number;
+  scrollOffset: number;
+  rawMode: boolean;
+  notice: string | null;
+}
+
+export interface TuiControllerOptions {
+  sessions: DuyaSessionClient;
+  harnessName: string;
+  cwd: string;
+  grants: GrantSpec[];
+  profiles?: ModelProfileConfig[];
+  theme?: ThemeName;
+  keybindings?: KeybindingDef[];
+  initialActorId?: string | null;
+  onExit?: () => void;
+}
+
+export class TuiController {
+  private readonly client: DuyaSessionClient;
+  private readonly harnessName: string;
+  private readonly cwd: string;
+  private readonly grants: GrantSpec[];
+  private readonly profiles: ModelProfileConfig[];
+  private readonly keybindings: KeybindingDef[];
+  private readonly onExit?: () => void;
+
+  private activeSession: OpenSessionHandle | null = null;
+  private unsubStore: (() => void) | null = null;
+  private sessionList: SessionSummary[] = [];
+  private listeners = new Set<() => void>();
+  private ui: TuiUiState;
+
+  constructor(options: TuiControllerOptions) {
+    this.client = options.sessions;
+    this.harnessName = options.harnessName;
+    this.cwd = options.cwd;
+    this.grants = options.grants;
+    this.profiles = options.profiles ?? [];
+    this.keybindings = options.keybindings ?? loadKeybindings();
+    this.onExit = options.onExit;
+    this.ui = {
+      input: "",
+      view: "session",
+      theme: options.theme ?? resolveThemeName(),
+      selectedSessionIdx: 0,
+      scrollOffset: 0,
+      rawMode: false,
+      notice: null,
+    };
+  }
+
+  subscribe(listener: () => void): () => void {
+    this.listeners.add(listener);
+    return () => {
+      this.listeners.delete(listener);
+    };
+  }
+
+  private notify(): void {
+    for (const l of this.listeners) l();
+  }
+
+  getUiState(): TuiUiState {
+    return this.ui;
+  }
+
+  getSessions(): SessionSummary[] {
+    return this.sessionList;
+  }
+
+  getActiveProjection(): SessionProjection {
+    if (!this.activeSession) {
+      throw new Error("TuiController not initialized");
+    }
+    return this.activeSession.store.getSnapshot();
+  }
+
+  getActiveSession(): OpenSessionHandle | null {
+    return this.activeSession;
+  }
+
+  async init(initialActorId?: string | null): Promise<void> {
+    await this.refreshSessions();
+    if (initialActorId) {
+      await this.switchSession(initialActorId);
+      return;
+    }
+    if (this.sessionList.length > 0) {
+      const latest = this.sessionList.find((s) => s.status !== "TERMINATED") ?? this.sessionList[0]!;
+      await this.switchSession(latest.actorId);
+      return;
+    }
+    await this.createAndSwitchSession();
+  }
+
+  async refreshSessions(): Promise<SessionSummary[]> {
+    this.sessionList = await this.client.listSessionSummaries();
+    this.notify();
+    return this.sessionList;
+  }
+
+  async createAndSwitchSession(): Promise<string> {
+    const spawned = await this.client.createSession({
+      harnessSpec: { type: "template", name: this.harnessName },
+      protocol: CODING_PROTOCOL_ID,
+      mounts: [{ virtual_path: "/workspace", host_path: this.cwd, mode: "read_write" }],
+      grants: this.grants,
+    });
+    await this.refreshSessions();
+    await this.switchSession(spawned.actor_id);
+    return spawned.actor_id;
+  }
+
+  async switchSession(actorId: string): Promise<void> {
+    if (this.unsubStore) {
+      this.unsubStore();
+      this.unsubStore = null;
+    }
+    if (this.activeSession) {
+      await this.activeSession.close().catch(() => {});
+      this.activeSession = null;
+    }
+
+    const handle = await this.client.openSession(actorId);
+    this.activeSession = handle;
+    this.unsubStore = handle.store.subscribe(() => {
+      this.notify();
+    });
+    this.ui = {
+      ...this.ui,
+      view: "session",
+      scrollOffset: 0,
+    };
+    this.notify();
+  }
+
+  render(cols: number, rows: number): string {
+    if (!this.activeSession) return "Initializing Duya...";
+    const projection = this.activeSession.store.getSnapshot();
+    if (this.ui.view === "sessions") {
+      return renderSessionsView({
+        projection,
+        sessions: this.sessionList,
+        selectedSessionIdx: this.ui.selectedSessionIdx,
+        input: this.ui.input,
+        rawMode: this.ui.rawMode,
+        theme: this.ui.theme,
+        notice: this.ui.notice,
+        cols,
+        rows,
+      });
+    }
+    if (this.ui.view === "settings") {
+      return renderSettingsView({
+        projection,
+        sessions: this.sessionList,
+        keybindings: this.keybindings,
+        profiles: this.profiles,
+        input: this.ui.input,
+        rawMode: this.ui.rawMode,
+        theme: this.ui.theme,
+        notice: this.ui.notice,
+        cols,
+        rows,
+      });
+    }
+    return renderSessionView({
+      projection,
+      sessions: this.sessionList,
+      input: this.ui.input,
+      scrollOffset: this.ui.scrollOffset,
+      rawMode: this.ui.rawMode,
+      theme: this.ui.theme,
+      notice: this.ui.notice,
+      cols,
+      rows,
+    });
+  }
+
+  async handleInputLine(rawLine: string): Promise<void> {
+    const trimmed = rawLine.trim();
+    if (!trimmed) return;
+    const session = this.activeSession;
+    if (!session) return;
+
+    this.ui = { ...this.ui, notice: null };
+
+    if (trimmed === "/quit" || trimmed === "/exit") {
+      this.onExit?.();
+      return;
+    }
+    if (trimmed === "/sessions") {
+      await this.refreshSessions();
+      const idx = Math.max(
+        0,
+        this.sessionList.findIndex((s) => s.actorId === session.actorId),
+      );
+      this.ui = { ...this.ui, view: "sessions", selectedSessionIdx: idx };
+      this.notify();
+      return;
+    }
+    if (trimmed === "/settings") {
+      this.ui = { ...this.ui, view: this.ui.view === "settings" ? "session" : "settings" };
+      this.notify();
+      return;
+    }
+    if (trimmed === "/new") {
+      const id = await this.createAndSwitchSession();
+      this.ui = { ...this.ui, notice: `Created session ${id.slice(0, 12)}` };
+      this.notify();
+      return;
+    }
+    if (trimmed.startsWith("/switch ")) {
+      const target = trimmed.slice("/switch ".length).trim();
+      await this.refreshSessions();
+      const match = this.sessionList.find(
+        (s) => s.actorId === target || s.actorId.startsWith(target),
+      );
+      if (!match) {
+        this.ui = { ...this.ui, notice: `No session matching "${target}"` };
+        this.notify();
+        return;
+      }
+      await this.switchSession(match.actorId);
+      this.ui = { ...this.ui, notice: `Switched to ${match.actorId.slice(0, 12)}` };
+      this.notify();
+      return;
+    }
+    if (trimmed === "/fork" || trimmed.startsWith("/fork ")) {
+      const arg = trimmed.slice("/fork".length).trim();
+      const parsed = arg ? Number(arg) : null;
+      const atCpSeq = parsed !== null && Number.isInteger(parsed) && parsed > 0 ? parsed : null;
+      const forked = await session.fork({ atCpSeq });
+      await this.refreshSessions();
+      await this.switchSession(forked.actor_id);
+      this.ui = { ...this.ui, notice: `Forked to ${forked.actor_id.slice(0, 12)}` };
+      this.notify();
+      return;
+    }
+    if (trimmed === "/cancel") {
+      await session.cancel("user_cancelled");
+      this.ui = { ...this.ui, notice: "Cancel signal sent" };
+      this.notify();
+      return;
+    }
+    if (trimmed === "/approve") {
+      const trap = session.store.getSnapshot().pendingTraps[0];
+      if (!trap) {
+        this.ui = { ...this.ui, notice: "No pending trap" };
+        this.notify();
+        return;
+      }
+      await session.approveTrap(trap.trap_id);
+      this.ui = { ...this.ui, notice: `Approved trap ${trap.trap_id.slice(0, 10)}` };
+      this.notify();
+      return;
+    }
+    if (trimmed === "/deny") {
+      const trap = session.store.getSnapshot().pendingTraps[0];
+      if (!trap) {
+        this.ui = { ...this.ui, notice: "No pending trap" };
+        this.notify();
+        return;
+      }
+      await session.denyTrap(trap.trap_id);
+      this.ui = { ...this.ui, notice: `Denied trap ${trap.trap_id.slice(0, 10)}` };
+      this.notify();
+      return;
+    }
+    if (trimmed === "/raw") {
+      this.ui = { ...this.ui, rawMode: !this.ui.rawMode, scrollOffset: 0 };
+      this.notify();
+      return;
+    }
+    if (trimmed === "/theme" || trimmed.startsWith("/theme ")) {
+      const arg = trimmed.slice("/theme".length).trim().toLowerCase();
+      const nextTheme: ThemeName =
+        arg === "dark" || arg === "light"
+          ? arg
+          : this.ui.theme === "dark"
+            ? "light"
+            : "dark";
+      this.ui = { ...this.ui, theme: nextTheme, notice: `Theme: ${nextTheme}` };
+      this.notify();
+      return;
+    }
+
+    const snap = session.store.getSnapshot();
+    if (isSessionRunning(snap)) {
+      await session.steer({ kind: "steer", content: [{ type: "text", text: trimmed }] });
+      this.ui = { ...this.ui, notice: "Steer queued" };
+    } else {
+      await session.send({ kind: "user_msg", content: [{ type: "text", text: trimmed }] });
+    }
+    this.notify();
+  }
+
+  async handleKey(key: TuiKeyEvent): Promise<void> {
+    const action = matchKeyAction(key, this.keybindings);
+
+    if (action === "quit") {
+      this.onExit?.();
+      return;
+    }
+    if (action === "sessions") {
+      await this.handleInputLine("/sessions");
+      return;
+    }
+    if (action === "settings") {
+      await this.handleInputLine("/settings");
+      return;
+    }
+    if (action === "new-session") {
+      await this.handleInputLine("/new");
+      return;
+    }
+    if (action === "toggle-raw") {
+      await this.handleInputLine("/raw");
+      return;
+    }
+    if (action === "toggle-theme") {
+      await this.handleInputLine("/theme");
+      return;
+    }
+
+    if (this.ui.view === "sessions") {
+      if (action === "cancel" || key.name === "escape") {
+        this.ui = { ...this.ui, view: "session" };
+        this.notify();
+        return;
+      }
+      if (key.name === "up" || key.sequence === "k") {
+        this.ui = {
+          ...this.ui,
+          selectedSessionIdx: Math.max(0, this.ui.selectedSessionIdx - 1),
+        };
+        this.notify();
+        return;
+      }
+      if (key.name === "down" || key.sequence === "j") {
+        this.ui = {
+          ...this.ui,
+          selectedSessionIdx: Math.min(
+            Math.max(0, this.sessionList.length - 1),
+            this.ui.selectedSessionIdx + 1,
+          ),
+        };
+        this.notify();
+        return;
+      }
+      if (key.name === "return" || key.name === "enter") {
+        const chosen = this.sessionList[this.ui.selectedSessionIdx];
+        if (chosen) await this.switchSession(chosen.actorId);
+        return;
+      }
+      if (key.sequence === "n") {
+        await this.createAndSwitchSession();
+        return;
+      }
+      return;
+    }
+
+    if (this.ui.view === "settings") {
+      if (action === "cancel" || key.name === "escape") {
+        this.ui = { ...this.ui, view: "session" };
+        this.notify();
+        return;
+      }
+      if (key.sequence === "t") {
+        await this.handleInputLine("/theme");
+        return;
+      }
+      if (key.sequence === "r") {
+        await this.handleInputLine("/raw");
+        return;
+      }
+      return;
+    }
+
+    const snap = this.activeSession?.store.getSnapshot();
+
+    if (
+      snap &&
+      snap.pendingTraps.length > 0 &&
+      this.ui.input.length === 0 &&
+      (key.sequence === "y" || key.sequence === "n")
+    ) {
+      await this.handleInputLine(key.sequence === "y" ? "/approve" : "/deny");
+      return;
+    }
+
+    if ((action === "cancel" || key.name === "escape") && snap && isSessionRunning(snap)) {
+      await this.handleInputLine("/cancel");
+      return;
+    }
+
+    if (action === "scroll-up" || key.name === "pageup") {
+      this.ui = { ...this.ui, scrollOffset: this.ui.scrollOffset + 5 };
+      this.notify();
+      return;
+    }
+    if (action === "scroll-down" || key.name === "pagedown") {
+      this.ui = { ...this.ui, scrollOffset: Math.max(0, this.ui.scrollOffset - 5) };
+      this.notify();
+      return;
+    }
+
+    if (key.name === "return" || key.name === "enter") {
+      const line = this.ui.input;
+      this.ui = { ...this.ui, input: "", scrollOffset: 0 };
+      this.notify();
+      await this.handleInputLine(line);
+      return;
+    }
+
+    if (key.name === "backspace") {
+      if (this.ui.input.length > 0) {
+        const chars = Array.from(this.ui.input);
+        chars.pop();
+        this.ui = { ...this.ui, input: chars.join("") };
+        this.notify();
+      }
+      return;
+    }
+
+    if (key.sequence && !key.ctrl && key.sequence >= " " && key.sequence !== "\x7f") {
+      this.ui = { ...this.ui, input: this.ui.input + key.sequence };
+      this.notify();
+    }
+  }
+
+  async dispose(): Promise<void> {
+    if (this.unsubStore) {
+      this.unsubStore();
+      this.unsubStore = null;
+    }
+    if (this.activeSession) {
+      await this.activeSession.close().catch(() => {});
+      this.activeSession = null;
+    }
+  }
+}

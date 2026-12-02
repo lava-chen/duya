@@ -1,0 +1,128 @@
+name: CI
+
+on:
+  push:
+    branches: [master]
+  pull_request:
+    branches: [master]
+  workflow_dispatch:
+    inputs:
+      run_full_tests:
+        description: Run full TypeScript unit test suite
+        type: boolean
+        default: false
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  changes:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: read
+    outputs:
+      kernel: ${{ steps.filter.outputs.kernel }}
+      products: ${{ steps.matrix.outputs.products }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - id: filters
+        run: |
+          node --input-type=module <<'JS'
+          import { readWorkspaces, workspaceClosure } from './scripts/workspaces.mjs';
+          import { appendFileSync } from 'node:fs';
+          const workspaces = readWorkspaces();
+          const filters = { kernel: ['kernel/**', '.github/workflows/ci.yml'] };
+          for (const app of ['desktop', 'cli', 'web']) {
+            const closure = workspaceClosure(workspaces, [`@duya/${app}`]);
+            filters[app] = [
+              ...Array.from(closure.values(), ({ directory }) => `${directory}/**`),
+              'package.json', 'package-lock.json', 'scripts/build-packages.mjs',
+              'scripts/workspaces.mjs', 'scripts/workspace-public-sources.mjs',
+              '.github/workflows/ci.yml',
+            ];
+          }
+          // JSON is a subset of the filter action's YAML input.
+          appendFileSync(process.env.GITHUB_OUTPUT, `filters=${JSON.stringify(filters)}\n`);
+          JS
+      - uses: dorny/paths-filter@v3
+        id: filter
+        with:
+          filters: ${{ steps.filters.outputs.filters }}
+      - id: matrix
+        env:
+          CHANGES: ${{ steps.filter.outputs.changes }}
+          MANUAL: ${{ github.event_name == 'workflow_dispatch' }}
+        run: |
+          node --input-type=module <<'JS'
+          import { appendFileSync } from 'node:fs';
+          const products = ['desktop', 'cli', 'web'].filter((app) =>
+            process.env.MANUAL === 'true' || JSON.parse(process.env.CHANGES).includes(app));
+          appendFileSync(process.env.GITHUB_OUTPUT, `products=${JSON.stringify(products)}\n`);
+          JS
+
+  product:
+    name: Typecheck ${{ matrix.app }}
+    needs: changes
+    if: needs.changes.outputs.products != '[]'
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        app: ${{ fromJSON(needs.changes.outputs.products) }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci --ignore-scripts
+      - run: npm run -w @duya/${{ matrix.app }} typecheck
+
+  kernel:
+    name: Kernel (Rust + conformance)
+    needs: changes
+    if: needs.changes.outputs.kernel == 'true' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: kernel
+    steps:
+      - uses: actions/checkout@v4
+      - run: sudo apt-get update && sudo apt-get install -y bubblewrap
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: kernel -> target
+      - run: cargo clippy --workspace --all-targets -- -D warnings
+      - run: cargo test --workspace
+      - run: cargo build -p kerneld --bin duya-kerneld
+      - run: |
+          node scripts/run-p0-e2e.mjs
+          node scripts/run-p1-e2e.mjs
+
+  full-test:
+    name: TypeScript (Full Test Suite)
+    if: github.event_name == 'workflow_dispatch' && inputs.run_full_tests == true
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci --ignore-scripts
+      - run: npm run build:packages
+      - run: npm run -w @duya/cli typecheck:emit
+      - run: npm run -w @duya/cli bundle:runtime
+      - run: npm run rebuild:node
+      - run: npm test

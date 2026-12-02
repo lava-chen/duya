@@ -1,0 +1,3207 @@
+//! Atomic SQLite transaction implementations (spec §9.3 Transactions A–G).
+//!
+//! Every function here runs inside an active SQLite transaction / SAVEPOINT on
+//! the dedicated writer thread (or on a read-only connection for pure queries).
+
+use rusqlite::{Connection, OptionalExtension, params};
+use serde_json::json;
+use ulid::Ulid;
+
+use kernel_core::{
+    AcceptHelloOutcome, AcceptHelloParams, AdmitMessageOutcome, AdmitMessageParams,
+    BeginEffectOutcome, BeginEffectParams, BootstrapSnapshot, ClaimLeaseOutcome, ClaimLeaseParams,
+    CommitOutcome, CommitParams, CreateActorParams, ForkActorParams, HandleCrashOutcome,
+    HandleCrashParams, LeaseFence, ParkOutcome, ParkParams, ReconcileEffectParams,
+    ResolveTrapOutcome, ResolveTrapParams, SettleEffectKind, SettleEffectParams,
+    SignalActorOutcome, SignalActorParams, compute_crash_backoff_ms, compute_request_hash,
+};
+use kernel_protocol::{
+    ActorId, ActorRecord, ActorStatus, CapabilityGrant, ChannelMessage, ChannelSeq,
+    CheckpointRecord, CheckpointSeq, ClientControlSignal, ClientListActorEntriesReply,
+    ClientListActorEntriesRequest, EffectIntentRecord, EffectResolution, EffectStatus, EntryId,
+    ForkSource, GrantConstraints, GrantId, GrantPolicy, GrantSpec, JournalEvent, JournalSeq,
+    JsonValue, KernelError, KernelErrorCode, LeaseEpoch, MessagePriority, MessageStage,
+    SenderIdentity, SenderKind, StateEntryDraft, StateEntryRecord, TimestampMs, TrapDecision,
+    TrapRecord, TrapStatus, UsageTotals, event_types,
+};
+
+use crate::codec::{decode_json_blob, encode_json_blob};
+use crate::schema::db_err;
+
+fn json_err(ctx: &str, err: serde_json::Error) -> KernelError {
+    KernelError::new(KernelErrorCode::InternalError, format!("{ctx}: {err}"))
+}
+
+fn to_json_str<T: serde::Serialize>(ctx: &str, v: &T) -> Result<String, KernelError> {
+    serde_json::to_string(v).map_err(|e| json_err(ctx, e))
+}
+
+fn from_json_str<T: serde::de::DeserializeOwned>(ctx: &str, s: &str) -> Result<T, KernelError> {
+    serde_json::from_str(s).map_err(|e| json_err(ctx, e))
+}
+
+struct FencedActor {
+    actor: ActorRecord,
+    committed_in_epoch: bool,
+    lease_connection_id: Option<String>,
+}
+
+fn load_actor_internal(
+    conn: &Connection,
+    actor_id: &str,
+) -> Result<Option<FencedActor>, KernelError> {
+    let mut stmt = conn
+        .prepare(
+            "SELECT actor_id, parent_actor_id, fork_source_actor_id, fork_source_cp_seq,
+                    fork_source_entry_id, root_correlation_id, status, harness_spec_json,
+                    mounts_json, supervision_json, metadata_json, lease_epoch,
+                    lease_connection_id, lease_expires_at_ms, consecutive_failures,
+                    max_consecutive_failures, committed_in_epoch, last_channel_seq,
+                    last_journal_seq, latest_cp_seq, wake_at_ms, pause_requested,
+                    kill_requested, cancel_gen, budget_json, usage_json,
+                    reserved_usage_json, created_at_ms, updated_at_ms
+             FROM actors WHERE actor_id = ?1",
+        )
+        .map_err(db_err)?;
+
+    let row = stmt
+        .query_row(params![actor_id], |r| {
+            let fork_actor: Option<String> = r.get(2)?;
+            let fork_cp: Option<i64> = r.get(3)?;
+            let fork_entry: Option<String> = r.get(4)?;
+            let status_str: String = r.get(6)?;
+            let harness_json: String = r.get(7)?;
+            let mounts_json: String = r.get(8)?;
+            let sup_json: String = r.get(9)?;
+            let meta_json: String = r.get(10)?;
+            let lease_epoch: i64 = r.get(11)?;
+            let lease_conn_id: Option<String> = r.get(12)?;
+            let lease_exp: Option<i64> = r.get(13)?;
+            let cons_fail: i64 = r.get(14)?;
+            let max_fail: i64 = r.get(15)?;
+            let committed_in_epoch: i64 = r.get(16)?;
+            let last_ch: i64 = r.get(17)?;
+            let last_j: i64 = r.get(18)?;
+            let latest_cp: i64 = r.get(19)?;
+            let wake_at: Option<i64> = r.get(20)?;
+            let pause_req: i64 = r.get(21)?;
+            let kill_req: i64 = r.get(22)?;
+            let cancel_gen: i64 = r.get(23)?;
+            let budget_json: String = r.get(24)?;
+            let usage_json: String = r.get(25)?;
+            let reserved_json: String = r.get(26)?;
+            let created_at: i64 = r.get(27)?;
+            let updated_at: i64 = r.get(28)?;
+
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, Option<String>>(1)?,
+                fork_actor,
+                fork_cp,
+                fork_entry,
+                r.get::<_, String>(5)?,
+                status_str,
+                harness_json,
+                mounts_json,
+                sup_json,
+                meta_json,
+                lease_epoch,
+                lease_conn_id,
+                lease_exp,
+                cons_fail,
+                max_fail,
+                committed_in_epoch,
+                last_ch,
+                last_j,
+                latest_cp,
+                wake_at,
+                pause_req,
+                kill_req,
+                cancel_gen,
+                budget_json,
+                usage_json,
+                reserved_json,
+                created_at,
+                updated_at,
+            ))
+        })
+        .optional()
+        .map_err(db_err)?;
+
+    let Some(t) = row else {
+        return Ok(None);
+    };
+
+    let status = ActorStatus::from_db_str(&t.6).ok_or_else(|| {
+        KernelError::new(
+            KernelErrorCode::InternalError,
+            format!("invalid actor status in db: {}", t.6),
+        )
+    })?;
+    let fork_source = match (t.2, t.3) {
+        (Some(actor_id), Some(cp_seq)) => Some(ForkSource {
+            actor_id,
+            cp_seq: cp_seq as CheckpointSeq,
+            entry_id: t.4,
+        }),
+        _ => None,
+    };
+
+    let actor = ActorRecord {
+        actor_id: t.0,
+        parent_actor_id: t.1,
+        fork_source,
+        root_correlation_id: t.5,
+        status,
+        harness_spec: from_json_str("harness_spec", &t.7)?,
+        mounts: from_json_str("mounts", &t.8)?,
+        supervision: from_json_str("supervision", &t.9)?,
+        metadata: from_json_str("metadata", &t.10)?,
+        lease_epoch: t.11 as LeaseEpoch,
+        lease_expires_at_ms: t.13,
+        consecutive_failures: t.14 as u32,
+        max_consecutive_failures: t.15 as u32,
+        last_channel_seq: t.17 as ChannelSeq,
+        last_journal_seq: t.18 as JournalSeq,
+        latest_cp_seq: t.19 as CheckpointSeq,
+        wake_at_ms: t.20,
+        pause_requested: t.21 != 0,
+        kill_requested: t.22 != 0,
+        cancel_gen: t.23 as u64,
+        budget: from_json_str("budget", &t.24)?,
+        usage: from_json_str("usage", &t.25)?,
+        reserved_usage: from_json_str("reserved_usage", &t.26)?,
+        created_at_ms: t.27,
+        updated_at_ms: t.28,
+    };
+
+    Ok(Some(FencedActor {
+        actor,
+        committed_in_epoch: t.16 != 0,
+        lease_connection_id: t.12,
+    }))
+}
+
+pub fn get_actor(conn: &Connection, actor_id: &str) -> Result<Option<ActorRecord>, KernelError> {
+    Ok(load_actor_internal(conn, actor_id)?.map(|f| f.actor))
+}
+
+/// Verifies the full 4-tuple lease fence (spec Invariant 2).
+fn verify_lease_fence(conn: &Connection, fence: &LeaseFence) -> Result<FencedActor, KernelError> {
+    let fenced = load_actor_internal(conn, &fence.actor_id)?.ok_or_else(|| {
+        KernelError::new(
+            KernelErrorCode::ActorNotFound,
+            format!("actor not found: {}", fence.actor_id),
+        )
+    })?;
+
+    if fenced.actor.status.is_terminal() {
+        return Err(KernelError::new(
+            KernelErrorCode::ActorTerminated,
+            format!("actor {} is terminal ({:?})", fence.actor_id, fenced.actor.status),
+        ));
+    }
+
+    if fenced.actor.status != ActorStatus::Active || fenced.actor.lease_epoch != fence.epoch {
+        return Err(KernelError::new(
+            KernelErrorCode::StaleEpoch,
+            format!(
+                "stale lease: expected epoch {} in ACTIVE, got epoch {} in {:?}",
+                fenced.actor.lease_epoch, fence.epoch, fenced.actor.status
+            ),
+        ));
+    }
+
+    match fenced.actor.lease_expires_at_ms {
+        Some(exp) if exp > fence.now_ms => {}
+        _ => {
+            return Err(KernelError::new(
+                KernelErrorCode::LeaseExpired,
+                format!("lease expired for actor {}", fence.actor_id),
+            ));
+        }
+    }
+
+    if fenced.lease_connection_id.as_deref() != Some(fence.connection_id.as_str()) {
+        return Err(KernelError::new(
+            KernelErrorCode::Unauthorized,
+            "connection_id does not match active lease holder",
+        ));
+    }
+
+    Ok(fenced)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn append_journal(
+    conn: &Connection,
+    actor_id: &str,
+    epoch: LeaseEpoch,
+    event_type: &str,
+    correlation_id: Option<&str>,
+    causation_ref: Option<&str>,
+    payload: &JsonValue,
+    now_ms: TimestampMs,
+) -> Result<JournalSeq, KernelError> {
+    let next_seq: i64 = conn
+        .query_row(
+            "UPDATE actors SET last_journal_seq = last_journal_seq + 1, updated_at_ms = ?2
+             WHERE actor_id = ?1 RETURNING last_journal_seq",
+            params![actor_id, now_ms],
+            |r| r.get(0),
+        )
+        .map_err(db_err)?;
+
+    let payload_json = to_json_str("journal payload", payload)?;
+    conn.execute(
+        "INSERT INTO journal_events
+            (actor_id, seq, epoch, event_type, correlation_id, causation_ref, payload_json, created_at_ms)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+        params![
+            actor_id,
+            next_seq,
+            epoch as i64,
+            event_type,
+            correlation_id,
+            causation_ref,
+            payload_json,
+            now_ms
+        ],
+    )
+    .map_err(db_err)?;
+
+    Ok(next_seq as JournalSeq)
+}
+
+fn insert_grant(
+    conn: &Connection,
+    actor_id: &str,
+    grant: &GrantSpec,
+    now_ms: TimestampMs,
+) -> Result<CapabilityGrant, KernelError> {
+    let grant_id = Ulid::new().to_string();
+    let actions_json = to_json_str("grant actions", &grant.actions)?;
+    let constraints_json = to_json_str("grant constraints", &grant.constraints)?;
+
+    conn.execute(
+        "INSERT INTO capability_grants
+            (grant_id, actor_id, resource_pattern, actions_json, policy, constraints_json, expires_at_ms, created_at_ms)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+        params![
+            grant_id,
+            actor_id,
+            grant.resource_pattern,
+            actions_json,
+            grant.policy.as_str(),
+            constraints_json,
+            grant.expires_at_ms,
+            now_ms
+        ],
+    )
+    .map_err(db_err)?;
+
+    Ok(CapabilityGrant {
+        grant_id,
+        actor_id: actor_id.to_string(),
+        resource_pattern: grant.resource_pattern.clone(),
+        actions: grant.actions.clone(),
+        policy: grant.policy,
+        constraints: grant.constraints.clone(),
+        expires_at_ms: grant.expires_at_ms,
+        revoked_at_ms: None,
+        created_at_ms: now_ms,
+    })
+}
+
+pub fn create_actor(conn: &Connection, p: CreateActorParams) -> Result<ActorRecord, KernelError> {
+    let harness_json = to_json_str("harness_spec", &p.harness_spec)?;
+    let mounts_json = to_json_str("mounts", &p.mounts)?;
+    let sup_json = to_json_str("supervision", &p.supervision)?;
+    let meta_json = to_json_str("metadata", &p.metadata)?;
+    let budget_json = to_json_str("budget", &p.budget)?;
+    let zero_usage = to_json_str("usage", &UsageTotals::default())?;
+
+    conn.execute(
+        "INSERT INTO actors (
+            actor_id, parent_actor_id, root_correlation_id, status,
+            harness_spec_json, mounts_json, supervision_json, metadata_json,
+            max_consecutive_failures, budget_json, usage_json, reserved_usage_json,
+            created_at_ms, updated_at_ms
+         ) VALUES (?1, ?2, ?3, 'CREATED', ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?10, ?11, ?11)",
+        params![
+            p.actor_id,
+            p.parent_actor_id,
+            p.root_correlation_id,
+            harness_json,
+            mounts_json,
+            sup_json,
+            meta_json,
+            p.max_consecutive_failures as i64,
+            budget_json,
+            zero_usage,
+            p.now_ms
+        ],
+    )
+    .map_err(db_err)?;
+
+    for grant in &p.grants {
+        insert_grant(conn, &p.actor_id, grant, p.now_ms)?;
+    }
+
+    if let Some(parent_id) = &p.parent_actor_id {
+        let parent = load_actor_internal(conn, parent_id)?.ok_or_else(|| {
+            KernelError::new(
+                KernelErrorCode::ActorNotFound,
+                format!("parent actor not found: {parent_id}"),
+            )
+        })?;
+        append_journal(
+            conn,
+            parent_id,
+            parent.actor.lease_epoch,
+            event_types::CHILD_SPAWNED,
+            Some(&p.root_correlation_id),
+            None,
+            &json!({ "child_actor_id": p.actor_id }),
+            p.now_ms,
+        )?;
+    }
+
+    append_journal(
+        conn,
+        &p.actor_id,
+        0,
+        event_types::ACTOR_CREATED,
+        Some(&p.root_correlation_id),
+        None,
+        &json!({ "parent_actor_id": p.parent_actor_id }),
+        p.now_ms,
+    )?;
+
+    get_actor(conn, &p.actor_id)?.ok_or_else(|| {
+        KernelError::new(
+            KernelErrorCode::InternalError,
+            "created actor vanished inside transaction",
+        )
+    })
+}
+
+/// Transaction G: O(1) zero-copy actor fork referencing ancestor `state_entries`.
+pub fn fork_actor(conn: &Connection, p: ForkActorParams) -> Result<ActorRecord, KernelError> {
+    let source = get_actor(conn, &p.source_actor_id)?.ok_or_else(|| {
+        KernelError::new(
+            KernelErrorCode::ActorNotFound,
+            format!("source actor not found: {}", p.source_actor_id),
+        )
+    })?;
+
+    let target_cp_seq = p.at_cp_seq.unwrap_or(source.latest_cp_seq);
+    let source_cp = if target_cp_seq > 0 {
+        load_checkpoint(conn, &p.source_actor_id, target_cp_seq)?.ok_or_else(|| {
+            KernelError::new(
+                KernelErrorCode::InvalidArgument,
+                format!(
+                    "checkpoint {target_cp_seq} not found on actor {}",
+                    p.source_actor_id
+                ),
+            )
+        })?
+    } else {
+        CheckpointRecord {
+            actor_id: p.source_actor_id.clone(),
+            cp_seq: 0,
+            parent_cp_seq: None,
+            head_entry_id: None,
+            base_entry_id: None,
+            control_state: json!({}),
+            created_at_ms: p.now_ms,
+        }
+    };
+
+    let harness_spec = p.harness_spec.unwrap_or(source.harness_spec);
+    let mounts = p.mounts.unwrap_or(source.mounts);
+    let budget = p.budget.unwrap_or(source.budget);
+    let supervision = p.supervision.unwrap_or(source.supervision);
+    let metadata = p.metadata.unwrap_or(source.metadata);
+    let grants = match p.grants {
+        Some(g) => g,
+        None => list_grants(conn, &p.source_actor_id)?
+            .into_iter()
+            .filter(|g| g.revoked_at_ms.is_none())
+            .map(|g| GrantSpec {
+                resource_pattern: g.resource_pattern,
+                actions: g.actions,
+                policy: g.policy,
+                constraints: g.constraints,
+                expires_at_ms: g.expires_at_ms,
+            })
+            .collect(),
+    };
+
+    let harness_json = to_json_str("harness_spec", &harness_spec)?;
+    let mounts_json = to_json_str("mounts", &mounts)?;
+    let sup_json = to_json_str("supervision", &supervision)?;
+    let meta_json = to_json_str("metadata", &metadata)?;
+    let budget_json = to_json_str("budget", &budget)?;
+    let zero_usage = to_json_str("usage", &UsageTotals::default())?;
+
+    let initial_cp_seq: i64 = if target_cp_seq > 0 { 1 } else { 0 };
+    conn.execute(
+        "INSERT INTO actors (
+            actor_id, fork_source_actor_id, fork_source_cp_seq, fork_source_entry_id,
+            root_correlation_id, status, harness_spec_json, mounts_json,
+            supervision_json, metadata_json, max_consecutive_failures,
+            latest_cp_seq, budget_json, usage_json, reserved_usage_json,
+            created_at_ms, updated_at_ms
+         ) VALUES (?1, ?2, ?3, ?4, ?5, 'CREATED', ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?13, ?14, ?14)",
+        params![
+            p.new_actor_id,
+            p.source_actor_id,
+            target_cp_seq as i64,
+            source_cp.head_entry_id,
+            source.root_correlation_id,
+            harness_json,
+            mounts_json,
+            sup_json,
+            meta_json,
+            p.max_consecutive_failures as i64,
+            initial_cp_seq,
+            budget_json,
+            zero_usage,
+            p.now_ms
+        ],
+    )
+    .map_err(db_err)?;
+
+    if target_cp_seq > 0 {
+        let (enc, bytes) = encode_json_blob(&source_cp.control_state)?;
+        conn.execute(
+            "INSERT INTO checkpoints
+                (actor_id, cp_seq, parent_cp_seq, head_entry_id, base_entry_id, encoding, control_state_bytes, created_at_ms)
+             VALUES (?1, 1, NULL, ?2, ?3, ?4, ?5, ?6)",
+            params![
+                p.new_actor_id,
+                source_cp.head_entry_id,
+                source_cp.base_entry_id,
+                enc,
+                bytes,
+                p.now_ms
+            ],
+        )
+        .map_err(db_err)?;
+    }
+
+    for grant in &grants {
+        insert_grant(conn, &p.new_actor_id, grant, p.now_ms)?;
+    }
+
+    append_journal(
+        conn,
+        &p.new_actor_id,
+        0,
+        event_types::ACTOR_FORKED,
+        Some(&source.root_correlation_id),
+        None,
+        &json!({
+            "source_actor_id": p.source_actor_id,
+            "at_cp_seq": target_cp_seq,
+            "entry_id": source_cp.head_entry_id,
+        }),
+        p.now_ms,
+    )?;
+
+    get_actor(conn, &p.new_actor_id)?.ok_or_else(|| {
+        KernelError::new(
+            KernelErrorCode::InternalError,
+            "forked actor vanished inside transaction",
+        )
+    })
+}
+
+/// Transaction A1: claim lease (ignores AWAITING_TRAP; converts dangling INTENT).
+pub fn claim_lease(conn: &Connection, p: ClaimLeaseParams) -> Result<ClaimLeaseOutcome, KernelError> {
+    let fenced = load_actor_internal(conn, &p.actor_id)?.ok_or_else(|| {
+        KernelError::new(
+            KernelErrorCode::ActorNotFound,
+            format!("actor not found: {}", p.actor_id),
+        )
+    })?;
+
+    if fenced.actor.kill_requested || fenced.actor.status.is_terminal() {
+        return Err(KernelError::new(
+            KernelErrorCode::ActorTerminated,
+            "cannot claim lease on terminal/killed actor",
+        ));
+    }
+    if fenced.actor.pause_requested {
+        return Err(KernelError::new(
+            KernelErrorCode::InvalidArgument,
+            "cannot claim lease while actor is paused",
+        ));
+    }
+    if !matches!(
+        fenced.actor.status,
+        ActorStatus::Created | ActorStatus::Parked
+    ) {
+        return Err(KernelError::new(
+            KernelErrorCode::StaleEpoch,
+            format!("actor status {:?} cannot claim lease", fenced.actor.status),
+        ));
+    }
+
+    // Reconcile dangling INTENT rows (explicitly leaves AWAITING_TRAP untouched).
+    let mut stmt = conn
+        .prepare(
+            "SELECT idempotency_key, side_effect, reserved_json
+             FROM effect_intents
+             WHERE actor_id = ?1 AND status = 'INTENT'",
+        )
+        .map_err(db_err)?;
+    let dangling: Vec<(String, i64, String)> = stmt
+        .query_map(params![p.actor_id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+        .map_err(db_err)?
+        .collect::<Result<_, _>>()
+        .map_err(db_err)?;
+    drop(stmt);
+
+    let mut reserved_usage = fenced.actor.reserved_usage.clone();
+    for (key, side_effect, res_json) in dangling {
+        if side_effect != 0 {
+            conn.execute(
+                "UPDATE effect_intents SET status = 'UNKNOWN', retryable = 0
+                 WHERE actor_id = ?1 AND idempotency_key = ?2",
+                params![p.actor_id, key],
+            )
+            .map_err(db_err)?;
+            append_journal(
+                conn,
+                &p.actor_id,
+                fenced.actor.lease_epoch,
+                event_types::EFFECT_UNKNOWN,
+                Some(&fenced.actor.root_correlation_id),
+                None,
+                &json!({ "idempotency_key": key, "reason": "lease_reclaimed_mid_intent" }),
+                p.now_ms,
+            )?;
+        } else {
+            let res: UsageTotals = from_json_str("effect reserved", &res_json)?;
+            reserved_usage = reserved_usage.saturating_sub(&res);
+            let zero_json = to_json_str("zero", &UsageTotals::default())?;
+            conn.execute(
+                "UPDATE effect_intents
+                 SET status = 'INTERRUPTED_RETRYABLE', retryable = 1, reserved_json = ?3
+                 WHERE actor_id = ?1 AND idempotency_key = ?2",
+                params![p.actor_id, key, zero_json],
+            )
+            .map_err(db_err)?;
+        }
+    }
+
+    let next_epoch = fenced.actor.lease_epoch + 1;
+    let expires_at = p.now_ms + p.ttl_ms;
+    let reserved_usage_json = to_json_str("reserved_usage", &reserved_usage)?;
+
+    conn.execute(
+        "UPDATE actors
+         SET status = 'STARTING',
+             lease_epoch = ?2,
+             lease_token_hash = ?3,
+             lease_connection_id = NULL,
+             lease_expires_at_ms = ?4,
+             committed_in_epoch = 0,
+             wake_at_ms = NULL,
+             reserved_usage_json = ?5,
+             updated_at_ms = ?6
+         WHERE actor_id = ?1",
+        params![
+            p.actor_id,
+            next_epoch as i64,
+            p.lease_token_hash,
+            expires_at,
+            reserved_usage_json,
+            p.now_ms
+        ],
+    )
+    .map_err(db_err)?;
+
+    append_journal(
+        conn,
+        &p.actor_id,
+        next_epoch,
+        event_types::ACTOR_LEASE_GRANTED,
+        Some(&fenced.actor.root_correlation_id),
+        None,
+        &json!({ "epoch": next_epoch, "lease_expires_at_ms": expires_at }),
+        p.now_ms,
+    )?;
+
+    Ok(ClaimLeaseOutcome {
+        epoch: next_epoch,
+        lease_expires_at_ms: expires_at,
+    })
+}
+
+/// Transaction A2: `hello()` handshake burns one-time `lease_token_hash` and binds `connection_id`.
+pub fn accept_hello(
+    conn: &Connection,
+    p: AcceptHelloParams,
+) -> Result<AcceptHelloOutcome, KernelError> {
+    struct HelloRow {
+        status: String,
+        epoch: i64,
+        token_hash: Option<String>,
+        expires_at: Option<i64>,
+        corr: String,
+    }
+    let row = conn
+        .query_row(
+            "SELECT status, lease_epoch, lease_token_hash, lease_expires_at_ms, root_correlation_id
+             FROM actors WHERE actor_id = ?1",
+            params![p.actor_id],
+            |r| {
+                Ok(HelloRow {
+                    status: r.get(0)?,
+                    epoch: r.get(1)?,
+                    token_hash: r.get(2)?,
+                    expires_at: r.get(3)?,
+                    corr: r.get(4)?,
+                })
+            },
+        )
+        .optional()
+        .map_err(db_err)?;
+
+    let HelloRow {
+        status: status_s,
+        epoch: epoch_i,
+        token_hash,
+        expires_at: exp_opt,
+        corr,
+    } = row.ok_or_else(|| {
+        KernelError::new(
+            KernelErrorCode::ActorNotFound,
+            format!("actor not found: {}", p.actor_id),
+        )
+    })?;
+
+    if status_s != "STARTING" {
+        return Err(KernelError::new(
+            KernelErrorCode::Unauthorized,
+            format!("actor is not STARTING (status={status_s})"),
+        ));
+    }
+    if token_hash.as_deref() != Some(p.lease_token_hash.as_str()) {
+        return Err(KernelError::new(
+            KernelErrorCode::Unauthorized,
+            "invalid or already-consumed lease_token",
+        ));
+    }
+    match exp_opt {
+        Some(exp) if exp > p.now_ms => {}
+        _ => {
+            return Err(KernelError::new(
+                KernelErrorCode::LeaseExpired,
+                "lease expired before hello handshake",
+            ));
+        }
+    }
+
+    let expires_at = p.now_ms + p.ttl_ms;
+    let epoch = epoch_i as LeaseEpoch;
+    conn.execute(
+        "UPDATE actors
+         SET status = 'ACTIVE',
+             lease_token_hash = NULL,
+             lease_connection_id = ?2,
+             lease_expires_at_ms = ?3,
+             updated_at_ms = ?4
+         WHERE actor_id = ?1",
+        params![p.actor_id, p.connection_id, expires_at, p.now_ms],
+    )
+    .map_err(db_err)?;
+
+    append_journal(
+        conn,
+        &p.actor_id,
+        epoch,
+        event_types::ACTOR_ACTIVE,
+        Some(&corr),
+        None,
+        &json!({ "connection_id": p.connection_id }),
+        p.now_ms,
+    )?;
+
+    Ok(AcceptHelloOutcome {
+        epoch,
+        lease_expires_at_ms: expires_at,
+    })
+}
+
+pub fn heartbeat(
+    conn: &Connection,
+    fence: &LeaseFence,
+    ttl_ms: i64,
+) -> Result<TimestampMs, KernelError> {
+    verify_lease_fence(conn, fence)?;
+    let new_exp = fence.now_ms + ttl_ms;
+    conn.execute(
+        "UPDATE actors SET lease_expires_at_ms = ?2, updated_at_ms = ?3 WHERE actor_id = ?1",
+        params![fence.actor_id, new_exp, fence.now_ms],
+    )
+    .map_err(db_err)?;
+    Ok(new_exp)
+}
+
+/// Cascades `KILL` across all non-terminal `CascadeKill` descendants atomically.
+fn cascade_kill_descendants(
+    conn: &Connection,
+    root_actor_id: &str,
+    now_ms: TimestampMs,
+) -> Result<Vec<ActorId>, KernelError> {
+    let mut stmt = conn
+        .prepare(
+            "WITH RECURSIVE sub(actor_id, status, epoch, corr) AS (
+                SELECT actor_id, status, lease_epoch, root_correlation_id
+                FROM actors
+                WHERE parent_actor_id = ?1
+                  AND status NOT IN ('TERMINATED', 'FAILED')
+                  AND json_extract(supervision_json, '$.on_parent_terminate') = 'cascade_kill'
+                UNION ALL
+                SELECT a.actor_id, a.status, a.lease_epoch, a.root_correlation_id
+                FROM actors a
+                JOIN sub s ON a.parent_actor_id = s.actor_id
+                WHERE a.status NOT IN ('TERMINATED', 'FAILED')
+                  AND json_extract(a.supervision_json, '$.on_parent_terminate') = 'cascade_kill'
+             )
+             SELECT actor_id, status, epoch, corr FROM sub",
+        )
+        .map_err(db_err)?;
+
+    let targets: Vec<(String, String, i64, String)> = stmt
+        .query_map(params![root_actor_id], |r| {
+            Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))
+        })
+        .map_err(db_err)?
+        .collect::<Result<_, _>>()
+        .map_err(db_err)?;
+    drop(stmt);
+
+    let mut affected = Vec::with_capacity(targets.len());
+    for (child_id, status_s, epoch_i, corr) in targets {
+        let next_status = if matches!(status_s.as_str(), "CREATED" | "PARKED") {
+            "TERMINATED"
+        } else {
+            "STOPPING"
+        };
+        let event_type = if next_status == "TERMINATED" {
+            event_types::ACTOR_TERMINATED
+        } else {
+            event_types::ACTOR_STOPPING
+        };
+        conn.execute(
+            "UPDATE actors
+             SET kill_requested = 1,
+                 status = ?2,
+                 lease_token_hash = CASE WHEN ?2 = 'TERMINATED' THEN NULL ELSE lease_token_hash END,
+                 lease_connection_id = CASE WHEN ?2 = 'TERMINATED' THEN NULL ELSE lease_connection_id END,
+                 lease_expires_at_ms = CASE WHEN ?2 = 'TERMINATED' THEN NULL ELSE lease_expires_at_ms END,
+                 updated_at_ms = ?3
+             WHERE actor_id = ?1",
+            params![child_id, next_status, now_ms],
+        )
+        .map_err(db_err)?;
+
+        append_journal(
+            conn,
+            &child_id,
+            epoch_i as LeaseEpoch,
+            event_type,
+            Some(&corr),
+            None,
+            &json!({ "reason": "parent_cascade_kill", "root_actor_id": root_actor_id }),
+            now_ms,
+        )?;
+        affected.push(child_id);
+    }
+
+    Ok(affected)
+}
+
+fn notify_parent_child_exited(
+    conn: &Connection,
+    child: &ActorRecord,
+    final_status: ActorStatus,
+    child_journal_seq: JournalSeq,
+    now_ms: TimestampMs,
+) -> Result<(), KernelError> {
+    let Some(parent_id) = &child.parent_actor_id else {
+        return Ok(());
+    };
+    let Some(parent) = get_actor(conn, parent_id)? else {
+        return Ok(());
+    };
+    if parent.status.is_terminal() || parent.kill_requested {
+        return Ok(());
+    }
+
+    let causation = format!("{}:{child_journal_seq}", child.actor_id);
+    let _ = admit_message(
+        conn,
+        AdmitMessageParams {
+            actor_id: parent_id.clone(),
+            idempotency_key: format!("child_exited:{}", child.actor_id),
+            priority: MessagePriority::Control,
+            sender: SenderIdentity {
+                kind: SenderKind::System,
+                id: "kernel".into(),
+            },
+            correlation_id: Some(child.root_correlation_id.clone()),
+            causation_ref: Some(causation),
+            payload: json!({
+                "kind": "child_exited",
+                "child_actor_id": child.actor_id,
+                "status": final_status,
+            }),
+            now_ms,
+        },
+    )?;
+
+    if final_status == ActorStatus::Failed
+        && child.supervision.on_child_failure == kernel_protocol::ChildFailurePolicy::FailParent
+    {
+        conn.execute(
+            "UPDATE actors
+             SET status = 'FAILED',
+                 lease_token_hash = NULL,
+                 lease_connection_id = NULL,
+                 lease_expires_at_ms = NULL,
+                 updated_at_ms = ?2
+             WHERE actor_id = ?1",
+            params![parent_id, now_ms],
+        )
+        .map_err(db_err)?;
+        append_journal(
+            conn,
+            parent_id,
+            parent.lease_epoch,
+            event_types::ACTOR_FAILED,
+            Some(&parent.root_correlation_id),
+            None,
+            &json!({ "reason": "child_failed", "child_actor_id": child.actor_id }),
+            now_ms,
+        )?;
+        cascade_kill_descendants(conn, parent_id, now_ms)?;
+    }
+
+    Ok(())
+}
+
+/// Transaction A3: crash/timeout/lease-expiry recovery with exponential backoff.
+pub fn handle_crash(
+    conn: &Connection,
+    p: HandleCrashParams,
+) -> Result<HandleCrashOutcome, KernelError> {
+    let fenced = load_actor_internal(conn, &p.actor_id)?.ok_or_else(|| {
+        KernelError::new(
+            KernelErrorCode::ActorNotFound,
+            format!("actor not found: {}", p.actor_id),
+        )
+    })?;
+
+    if fenced.actor.lease_epoch != p.expected_epoch
+        || !matches!(
+            fenced.actor.status,
+            ActorStatus::Starting | ActorStatus::Active
+        )
+    {
+        return Ok(HandleCrashOutcome {
+            status: fenced.actor.status,
+            consecutive_failures: fenced.actor.consecutive_failures,
+            wake_at_ms: fenced.actor.wake_at_ms,
+            cascaded_actor_ids: Vec::new(),
+        });
+    }
+
+    let failures = fenced.actor.consecutive_failures + 1;
+    if failures >= fenced.actor.max_consecutive_failures {
+        conn.execute(
+            "UPDATE actors
+             SET status = 'FAILED',
+                 consecutive_failures = ?2,
+                 lease_token_hash = NULL,
+                 lease_connection_id = NULL,
+                 lease_expires_at_ms = NULL,
+                 wake_at_ms = NULL,
+                 updated_at_ms = ?3
+             WHERE actor_id = ?1",
+            params![p.actor_id, failures as i64, p.now_ms],
+        )
+        .map_err(db_err)?;
+
+        let jseq = append_journal(
+            conn,
+            &p.actor_id,
+            p.expected_epoch,
+            event_types::ACTOR_FAILED,
+            Some(&fenced.actor.root_correlation_id),
+            None,
+            &json!({ "consecutive_failures": failures, "reason": p.reason }),
+            p.now_ms,
+        )?;
+        let cascaded = cascade_kill_descendants(conn, &p.actor_id, p.now_ms)?;
+        notify_parent_child_exited(conn, &fenced.actor, ActorStatus::Failed, jseq, p.now_ms)?;
+
+        Ok(HandleCrashOutcome {
+            status: ActorStatus::Failed,
+            consecutive_failures: failures,
+            wake_at_ms: None,
+            cascaded_actor_ids: cascaded,
+        })
+    } else {
+        let backoff = compute_crash_backoff_ms(failures);
+        let wake_at = p.now_ms + backoff;
+        conn.execute(
+            "UPDATE actors
+             SET status = 'PARKED',
+                 consecutive_failures = ?2,
+                 lease_token_hash = NULL,
+                 lease_connection_id = NULL,
+                 lease_expires_at_ms = NULL,
+                 wake_at_ms = ?3,
+                 updated_at_ms = ?4
+             WHERE actor_id = ?1",
+            params![p.actor_id, failures as i64, wake_at, p.now_ms],
+        )
+        .map_err(db_err)?;
+
+        append_journal(
+            conn,
+            &p.actor_id,
+            p.expected_epoch,
+            event_types::ACTOR_CRASH_BACKOFF,
+            Some(&fenced.actor.root_correlation_id),
+            None,
+            &json!({
+                "consecutive_failures": failures,
+                "backoff_ms": backoff,
+                "wake_at_ms": wake_at,
+                "reason": p.reason
+            }),
+            p.now_ms,
+        )?;
+
+        Ok(HandleCrashOutcome {
+            status: ActorStatus::Parked,
+            consecutive_failures: failures,
+            wake_at_ms: Some(wake_at),
+            cascaded_actor_ids: Vec::new(),
+        })
+    }
+}
+
+/// Transaction B1: unified idempotent channel admission.
+pub fn admit_message(
+    conn: &Connection,
+    p: AdmitMessageParams,
+) -> Result<AdmitMessageOutcome, KernelError> {
+    if let Some((seq_i, stage_s)) = conn
+        .query_row(
+            "SELECT seq, stage FROM channel_messages WHERE actor_id = ?1 AND idempotency_key = ?2",
+            params![p.actor_id, p.idempotency_key],
+            |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?)),
+        )
+        .optional()
+        .map_err(db_err)?
+    {
+        let stage = MessageStage::from_db_str(&stage_s).unwrap_or(MessageStage::Persisted);
+        return Ok(AdmitMessageOutcome {
+            seq: seq_i as ChannelSeq,
+            stage,
+            deduplicated: true,
+            should_wake: false,
+            is_steer: false,
+        });
+    }
+
+    let actor = get_actor(conn, &p.actor_id)?.ok_or_else(|| {
+        KernelError::new(
+            KernelErrorCode::ActorNotFound,
+            format!("actor not found: {}", p.actor_id),
+        )
+    })?;
+
+    if actor.status.is_terminal() || actor.kill_requested {
+        return Err(KernelError::new(
+            KernelErrorCode::ActorTerminated,
+            format!("actor {} is terminal", p.actor_id),
+        ));
+    }
+
+    let next_seq: i64 = conn
+        .query_row(
+            "UPDATE actors SET last_channel_seq = last_channel_seq + 1, updated_at_ms = ?2
+             WHERE actor_id = ?1 RETURNING last_channel_seq",
+            params![p.actor_id, p.now_ms],
+            |r| r.get(0),
+        )
+        .map_err(db_err)?;
+
+    let corr = p
+        .correlation_id
+        .unwrap_or_else(|| actor.root_correlation_id.clone());
+    let payload_json = to_json_str("channel payload", &p.payload)?;
+
+    conn.execute(
+        "INSERT INTO channel_messages
+            (actor_id, seq, idempotency_key, priority, sender_kind, sender_id,
+             correlation_id, causation_ref, payload_json, stage, delivered_epoch, created_at_ms)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, 'persisted', NULL, ?10)",
+        params![
+            p.actor_id,
+            next_seq,
+            p.idempotency_key,
+            p.priority.as_str(),
+            p.sender.kind.as_str(),
+            p.sender.id,
+            corr,
+            p.causation_ref,
+            payload_json,
+            p.now_ms
+        ],
+    )
+    .map_err(db_err)?;
+
+    append_journal(
+        conn,
+        &p.actor_id,
+        actor.lease_epoch,
+        event_types::MSG_ADMITTED,
+        Some(&corr),
+        p.causation_ref.as_deref(),
+        &json!({
+            "seq": next_seq,
+            "priority": p.priority,
+            "sender": p.sender,
+            "idempotency_key": p.idempotency_key,
+        }),
+        p.now_ms,
+    )?;
+
+    let should_wake =
+        matches!(actor.status, ActorStatus::Created | ActorStatus::Parked) && !actor.pause_requested;
+    Ok(AdmitMessageOutcome {
+        seq: next_seq as ChannelSeq,
+        stage: MessageStage::Persisted,
+        deduplicated: false,
+        should_wake,
+        is_steer: p.priority == MessagePriority::Steer,
+    })
+}
+
+fn row_to_channel_message(r: &rusqlite::Row<'_>) -> rusqlite::Result<ChannelMessage> {
+    let prio_s: String = r.get(3)?;
+    let skind_s: String = r.get(4)?;
+    let payload_s: String = r.get(8)?;
+    let stage_s: String = r.get(9)?;
+    let del_ep: Option<i64> = r.get(10)?;
+    Ok(ChannelMessage {
+        actor_id: r.get(0)?,
+        seq: r.get::<_, i64>(1)? as ChannelSeq,
+        idempotency_key: r.get(2)?,
+        priority: MessagePriority::from_db_str(&prio_s).unwrap_or(MessagePriority::Normal),
+        sender: SenderIdentity {
+            kind: SenderKind::from_db_str(&skind_s).unwrap_or(SenderKind::System),
+            id: r.get(5)?,
+        },
+        correlation_id: r.get(6)?,
+        causation_ref: r.get(7)?,
+        payload: serde_json::from_str(&payload_s).unwrap_or(JsonValue::Null),
+        stage: MessageStage::from_db_str(&stage_s).unwrap_or(MessageStage::Persisted),
+        delivered_epoch: del_ep.map(|v| v as LeaseEpoch),
+        created_at_ms: r.get(11)?,
+        acked_at_ms: r.get(12)?,
+    })
+}
+
+pub fn deliver_next_message(
+    conn: &Connection,
+    fence: &LeaseFence,
+) -> Result<Option<ChannelMessage>, KernelError> {
+    verify_lease_fence(conn, fence)?;
+
+    let msg = conn
+        .query_row(
+            "SELECT actor_id, seq, idempotency_key, priority, sender_kind, sender_id,
+                    correlation_id, causation_ref, payload_json, stage, delivered_epoch,
+                    created_at_ms, acked_at_ms
+             FROM channel_messages
+             WHERE actor_id = ?1
+               AND priority IN ('control', 'normal')
+               AND (stage = 'persisted' OR (stage = 'delivered' AND COALESCE(delivered_epoch, 0) < ?2))
+             ORDER BY CASE priority WHEN 'control' THEN 0 ELSE 1 END ASC, seq ASC
+             LIMIT 1",
+            params![fence.actor_id, fence.epoch as i64],
+            row_to_channel_message,
+        )
+        .optional()
+        .map_err(db_err)?;
+
+    let Some(mut msg) = msg else {
+        return Ok(None);
+    };
+
+    conn.execute(
+        "UPDATE channel_messages
+         SET stage = 'delivered', delivered_epoch = ?3
+         WHERE actor_id = ?1 AND seq = ?2",
+        params![fence.actor_id, msg.seq as i64, fence.epoch as i64],
+    )
+    .map_err(db_err)?;
+
+    msg.stage = MessageStage::Delivered;
+    msg.delivered_epoch = Some(fence.epoch);
+    Ok(Some(msg))
+}
+
+pub fn poll_steer(
+    conn: &Connection,
+    fence: &LeaseFence,
+    limit: u32,
+) -> Result<Vec<ChannelMessage>, KernelError> {
+    verify_lease_fence(conn, fence)?;
+
+    let mut stmt = conn
+        .prepare(
+            "SELECT actor_id, seq, idempotency_key, priority, sender_kind, sender_id,
+                    correlation_id, causation_ref, payload_json, stage, delivered_epoch,
+                    created_at_ms, acked_at_ms
+             FROM channel_messages
+             WHERE actor_id = ?1
+               AND priority = 'steer'
+               AND (stage = 'persisted' OR (stage = 'delivered' AND COALESCE(delivered_epoch, 0) < ?2))
+             ORDER BY seq ASC
+             LIMIT ?3",
+        )
+        .map_err(db_err)?;
+
+    let mut msgs: Vec<ChannelMessage> = stmt
+        .query_map(
+            params![fence.actor_id, fence.epoch as i64, limit as i64],
+            row_to_channel_message,
+        )
+        .map_err(db_err)?
+        .collect::<Result<_, _>>()
+        .map_err(db_err)?;
+    drop(stmt);
+
+    for m in &mut msgs {
+        conn.execute(
+            "UPDATE channel_messages
+             SET stage = 'delivered', delivered_epoch = ?3
+             WHERE actor_id = ?1 AND seq = ?2",
+            params![fence.actor_id, m.seq as i64, fence.epoch as i64],
+        )
+        .map_err(db_err)?;
+        m.stage = MessageStage::Delivered;
+        m.delivered_epoch = Some(fence.epoch);
+    }
+
+    Ok(msgs)
+}
+
+fn load_effect(
+    conn: &Connection,
+    actor_id: &str,
+    idempotency_key: &str,
+) -> Result<Option<EffectIntentRecord>, KernelError> {
+    let row = conn
+        .query_row(
+            "SELECT actor_id, idempotency_key, intent_epoch, attempt_count, resource, action,
+                    side_effect, request_hash, status, retryable, reserved_json,
+                    result_encoding, result_bytes, error_json, usage_json, reconciled_by,
+                    created_at_ms, settled_at_ms, reconciled_at_ms
+             FROM effect_intents WHERE actor_id = ?1 AND idempotency_key = ?2",
+            params![actor_id, idempotency_key],
+            |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, i64>(2)?,
+                    r.get::<_, i64>(3)?,
+                    r.get::<_, String>(4)?,
+                    r.get::<_, String>(5)?,
+                    r.get::<_, i64>(6)?,
+                    r.get::<_, String>(7)?,
+                    r.get::<_, String>(8)?,
+                    r.get::<_, i64>(9)?,
+                    r.get::<_, String>(10)?,
+                    r.get::<_, String>(11)?,
+                    r.get::<_, Option<Vec<u8>>>(12)?,
+                    r.get::<_, Option<String>>(13)?,
+                    r.get::<_, Option<String>>(14)?,
+                    r.get::<_, Option<String>>(15)?,
+                    r.get::<_, i64>(16)?,
+                    r.get::<_, Option<i64>>(17)?,
+                    r.get::<_, Option<i64>>(18)?,
+                ))
+            },
+        )
+        .optional()
+        .map_err(db_err)?;
+
+    let Some(t) = row else {
+        return Ok(None);
+    };
+
+    let result = match t.12 {
+        Some(bytes) => Some(decode_json_blob(&t.11, &bytes)?),
+        None => None,
+    };
+    let error = match t.13 {
+        Some(s) => Some(from_json_str("effect error", &s)?),
+        None => None,
+    };
+    let usage = match t.14 {
+        Some(s) => Some(from_json_str("effect usage", &s)?),
+        None => None,
+    };
+    let status = EffectStatus::from_db_str(&t.8).ok_or_else(|| {
+        KernelError::new(
+            KernelErrorCode::InternalError,
+            format!("invalid effect status: {}", t.8),
+        )
+    })?;
+
+    Ok(Some(EffectIntentRecord {
+        actor_id: t.0,
+        idempotency_key: t.1,
+        intent_epoch: t.2 as LeaseEpoch,
+        attempt_count: t.3 as u32,
+        resource: t.4,
+        action: t.5,
+        side_effect: t.6 != 0,
+        request_hash: t.7,
+        status,
+        retryable: t.9 != 0,
+        reserved: from_json_str("effect reserved", &t.10)?,
+        result,
+        error,
+        usage,
+        reconciled_by: t.15,
+        created_at_ms: t.16,
+        settled_at_ms: t.17,
+        reconciled_at_ms: t.18,
+    }))
+}
+
+fn load_trap(conn: &Connection, trap_id: &str) -> Result<Option<TrapRecord>, KernelError> {
+    let row = conn
+        .query_row(
+            "SELECT trap_id, actor_id, epoch, effect_key, request_hash, kind, resource, action,
+                    prompt_json, status, decision_json, resolved_by, created_at_ms,
+                    resolved_at_ms, consumed_at_ms
+             FROM traps WHERE trap_id = ?1",
+            params![trap_id],
+            |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, i64>(2)?,
+                    r.get::<_, String>(3)?,
+                    r.get::<_, String>(4)?,
+                    r.get::<_, String>(5)?,
+                    r.get::<_, String>(6)?,
+                    r.get::<_, String>(7)?,
+                    r.get::<_, String>(8)?,
+                    r.get::<_, String>(9)?,
+                    r.get::<_, Option<String>>(10)?,
+                    r.get::<_, Option<String>>(11)?,
+                    r.get::<_, i64>(12)?,
+                    r.get::<_, Option<i64>>(13)?,
+                    r.get::<_, Option<i64>>(14)?,
+                ))
+            },
+        )
+        .optional()
+        .map_err(db_err)?;
+
+    let Some(t) = row else {
+        return Ok(None);
+    };
+    let status = TrapStatus::from_db_str(&t.9).ok_or_else(|| {
+        KernelError::new(
+            KernelErrorCode::InternalError,
+            format!("invalid trap status: {}", t.9),
+        )
+    })?;
+    let decision = match t.10 {
+        Some(s) => Some(from_json_str("trap decision", &s)?),
+        None => None,
+    };
+
+    Ok(Some(TrapRecord {
+        trap_id: t.0,
+        actor_id: t.1,
+        epoch: t.2 as LeaseEpoch,
+        effect_key: t.3,
+        request_hash: t.4,
+        kind: t.5,
+        resource: t.6,
+        action: t.7,
+        prompt: from_json_str("trap prompt", &t.8)?,
+        status,
+        decision,
+        resolved_by: t.11,
+        created_at_ms: t.12,
+        resolved_at_ms: t.13,
+        consumed_at_ms: t.14,
+    }))
+}
+
+fn check_and_add_budget_reserve(
+    conn: &Connection,
+    actor: &ActorRecord,
+    estimate: &UsageTotals,
+    now_ms: TimestampMs,
+) -> Result<UsageTotals, KernelError> {
+    let projected = actor
+        .usage
+        .saturating_add(&actor.reserved_usage)
+        .saturating_add(estimate);
+    if let Some(field) = projected.exceeds(&actor.budget) {
+        return Err(KernelError::new(
+            KernelErrorCode::QuotaExceeded,
+            format!("budget exceeded on field {field}"),
+        ));
+    }
+    let new_reserved = actor.reserved_usage.saturating_add(estimate);
+    let new_reserved_json = to_json_str("reserved_usage", &new_reserved)?;
+    conn.execute(
+        "UPDATE actors SET reserved_usage_json = ?2, updated_at_ms = ?3 WHERE actor_id = ?1",
+        params![actor.actor_id, new_reserved_json, now_ms],
+    )
+    .map_err(db_err)?;
+    Ok(new_reserved)
+}
+
+/// Transaction C1: two-phase effect begin, budget reservation, and `AwaitingTrap` one-time burn.
+pub fn begin_effect(
+    conn: &Connection,
+    p: BeginEffectParams,
+) -> Result<BeginEffectOutcome, KernelError> {
+    let fenced = verify_lease_fence(conn, &p.fence)?;
+    let req_hash = compute_request_hash(&p.resource, &p.action, &p.args);
+
+    let mut estimate = p.budget_estimate.clone();
+    if estimate.invocations == 0 {
+        estimate.invocations = 1;
+    }
+
+    if let Some(existing) = load_effect(conn, &p.fence.actor_id, &p.idempotency_key)? {
+        if existing.request_hash != req_hash {
+            return Err(KernelError::new(
+                KernelErrorCode::EffectConflict,
+                "idempotency_key reused with mismatched resource/action/args",
+            ));
+        }
+
+        match existing.status {
+            EffectStatus::Settled => {
+                return Ok(BeginEffectOutcome::CachedResult {
+                    result: existing.result.unwrap_or(JsonValue::Null),
+                    usage: existing.usage.unwrap_or_default(),
+                });
+            }
+            EffectStatus::Failed if !existing.retryable => {
+                return Ok(BeginEffectOutcome::CachedError {
+                    error: existing.error.unwrap_or_else(|| {
+                        KernelError::new(KernelErrorCode::DriverError, "cached failure")
+                    }),
+                });
+            }
+            EffectStatus::Unknown => {
+                return Err(KernelError::new(
+                    KernelErrorCode::EffectUnknown,
+                    "effect is UNKNOWN and must be reconciled via resolve_effect",
+                ));
+            }
+            EffectStatus::Intent => {
+                return Err(KernelError::new(
+                    KernelErrorCode::EffectConflict,
+                    "effect is already in flight",
+                ));
+            }
+            EffectStatus::AwaitingTrap => {
+                // Find latest trap bound to this effect_key.
+                let trap_id_opt: Option<String> = conn
+                    .query_row(
+                        "SELECT trap_id FROM traps
+                         WHERE actor_id = ?1 AND effect_key = ?2
+                         ORDER BY created_at_ms DESC LIMIT 1",
+                        params![p.fence.actor_id, p.idempotency_key],
+                        |r| r.get(0),
+                    )
+                    .optional()
+                    .map_err(db_err)?;
+
+                let trap = trap_id_opt
+                    .and_then(|tid| load_trap(conn, &tid).ok().flatten())
+                    .ok_or_else(|| {
+                        KernelError::new(
+                            KernelErrorCode::TrapDenied,
+                            "missing trap record for AWAITING_TRAP effect",
+                        )
+                    })?;
+
+                match trap.status {
+                    TrapStatus::Open => {
+                        return Ok(BeginEffectOutcome::TrapPending {
+                            trap_id: trap.trap_id,
+                        });
+                    }
+                    TrapStatus::Approved
+                        if trap.request_hash == req_hash && trap.consumed_at_ms.is_none() =>
+                    {
+                        // Atomically burn approval once and transition AWAITING_TRAP -> INTENT,
+                        // reusing the already-held budget reservation.
+                        conn.execute(
+                            "UPDATE traps SET consumed_at_ms = ?2 WHERE trap_id = ?1",
+                            params![trap.trap_id, p.fence.now_ms],
+                        )
+                        .map_err(db_err)?;
+                        conn.execute(
+                            "UPDATE effect_intents
+                             SET status = 'INTENT', intent_epoch = ?3
+                             WHERE actor_id = ?1 AND idempotency_key = ?2",
+                            params![p.fence.actor_id, p.idempotency_key, p.fence.epoch as i64],
+                        )
+                        .map_err(db_err)?;
+                        if existing.side_effect {
+                            append_journal(
+                                conn,
+                                &p.fence.actor_id,
+                                p.fence.epoch,
+                                event_types::EFFECT_INTENT,
+                                Some(&fenced.actor.root_correlation_id),
+                                None,
+                                &json!({
+                                    "idempotency_key": p.idempotency_key,
+                                    "resource": p.resource,
+                                    "action": p.action,
+                                    "trap_id": trap.trap_id,
+                                }),
+                                p.fence.now_ms,
+                            )?;
+                        }
+                        return Ok(BeginEffectOutcome::Execute {
+                            request_hash: req_hash,
+                            attempt_count: existing.attempt_count,
+                            reserved: existing.reserved,
+                        });
+                    }
+                    _ => {
+                        return Err(KernelError::new(
+                            KernelErrorCode::TrapDenied,
+                            "trap is denied, expired, or already consumed",
+                        ));
+                    }
+                }
+            }
+            EffectStatus::Failed | EffectStatus::Cancelled | EffectStatus::InterruptedRetryable
+                if existing.retryable =>
+            {
+                check_and_add_budget_reserve(conn, &fenced.actor, &estimate, p.fence.now_ms)?;
+                let next_attempt = existing.attempt_count + 1;
+                let res_json = to_json_str("reserved", &estimate)?;
+                conn.execute(
+                    "UPDATE effect_intents
+                     SET status = 'INTENT',
+                         intent_epoch = ?3,
+                         attempt_count = ?4,
+                         retryable = 0,
+                         reserved_json = ?5,
+                         error_json = NULL
+                     WHERE actor_id = ?1 AND idempotency_key = ?2",
+                    params![
+                        p.fence.actor_id,
+                        p.idempotency_key,
+                        p.fence.epoch as i64,
+                        next_attempt as i64,
+                        res_json
+                    ],
+                )
+                .map_err(db_err)?;
+
+                if p.side_effect {
+                    append_journal(
+                        conn,
+                        &p.fence.actor_id,
+                        p.fence.epoch,
+                        event_types::EFFECT_INTENT,
+                        Some(&fenced.actor.root_correlation_id),
+                        None,
+                        &json!({
+                            "idempotency_key": p.idempotency_key,
+                            "resource": p.resource,
+                            "action": p.action,
+                            "attempt_count": next_attempt,
+                        }),
+                        p.fence.now_ms,
+                    )?;
+                }
+                return Ok(BeginEffectOutcome::Execute {
+                    request_hash: req_hash,
+                    attempt_count: next_attempt,
+                    reserved: estimate,
+                });
+            }
+            _ => {
+                return Err(KernelError::new(
+                    KernelErrorCode::EffectConflict,
+                    "effect cannot be retried",
+                ));
+            }
+        }
+    }
+
+    // Fresh invocation: reserve budget first.
+    check_and_add_budget_reserve(conn, &fenced.actor, &estimate, p.fence.now_ms)?;
+    let res_json = to_json_str("reserved", &estimate)?;
+    let initial_status = if p.ask_trap {
+        EffectStatus::AwaitingTrap
+    } else {
+        EffectStatus::Intent
+    };
+
+    conn.execute(
+        "INSERT INTO effect_intents (
+            actor_id, idempotency_key, intent_epoch, attempt_count, resource, action,
+            side_effect, request_hash, status, retryable, reserved_json, created_at_ms
+         ) VALUES (?1, ?2, ?3, 1, ?4, ?5, ?6, ?7, ?8, 0, ?9, ?10)",
+        params![
+            p.fence.actor_id,
+            p.idempotency_key,
+            p.fence.epoch as i64,
+            p.resource,
+            p.action,
+            if p.side_effect { 1_i64 } else { 0_i64 },
+            req_hash,
+            initial_status.as_str(),
+            res_json,
+            p.fence.now_ms
+        ],
+    )
+    .map_err(db_err)?;
+
+    if p.ask_trap {
+        let trap_id = Ulid::new().to_string();
+        let prompt_json = to_json_str(
+            "trap prompt",
+            &p.trap_prompt.unwrap_or_else(|| json!({ "args": p.args })),
+        )?;
+        let kind = p
+            .trap_kind
+            .unwrap_or_else(|| "permission_approval".to_string());
+        conn.execute(
+            "INSERT INTO traps (
+                trap_id, actor_id, epoch, effect_key, request_hash, kind,
+                resource, action, prompt_json, status, created_at_ms
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, 'OPEN', ?10)",
+            params![
+                trap_id,
+                p.fence.actor_id,
+                p.fence.epoch as i64,
+                p.idempotency_key,
+                req_hash,
+                kind,
+                p.resource,
+                p.action,
+                prompt_json,
+                p.fence.now_ms
+            ],
+        )
+        .map_err(db_err)?;
+
+        let jseq = append_journal(
+            conn,
+            &p.fence.actor_id,
+            p.fence.epoch,
+            event_types::TRAP_RAISED,
+            Some(&fenced.actor.root_correlation_id),
+            None,
+            &json!({
+                "trap_id": trap_id,
+                "effect_key": p.idempotency_key,
+                "resource": p.resource,
+                "action": p.action,
+            }),
+            p.fence.now_ms,
+        )?;
+
+        if let Some(parent_id) = &fenced.actor.parent_actor_id
+            && let Some(parent) = get_actor(conn, parent_id)?
+            && !parent.status.is_terminal()
+        {
+            let _ = admit_message(
+                conn,
+                AdmitMessageParams {
+                    actor_id: parent_id.clone(),
+                    idempotency_key: format!("child_trap:{trap_id}"),
+                    priority: MessagePriority::Control,
+                    sender: SenderIdentity {
+                        kind: SenderKind::System,
+                        id: "kernel".into(),
+                    },
+                    correlation_id: Some(fenced.actor.root_correlation_id.clone()),
+                    causation_ref: Some(format!("{}:{jseq}", p.fence.actor_id)),
+                    payload: json!({
+                        "kind": "child_trap",
+                        "child_actor_id": p.fence.actor_id,
+                        "trap_id": trap_id,
+                    }),
+                    now_ms: p.fence.now_ms,
+                },
+            )?;
+        }
+
+        return Ok(BeginEffectOutcome::TrapPending { trap_id });
+    }
+
+    if p.side_effect {
+        append_journal(
+            conn,
+            &p.fence.actor_id,
+            p.fence.epoch,
+            event_types::EFFECT_INTENT,
+            Some(&fenced.actor.root_correlation_id),
+            None,
+            &json!({
+                "idempotency_key": p.idempotency_key,
+                "resource": p.resource,
+                "action": p.action,
+            }),
+            p.fence.now_ms,
+        )?;
+    }
+
+    Ok(BeginEffectOutcome::Execute {
+        request_hash: req_hash,
+        attempt_count: 1,
+        reserved: estimate,
+    })
+}
+
+/// Transaction C2: settle an in-flight `INTENT`, releasing budget reserve (except on `Unknown`).
+pub fn settle_effect(
+    conn: &Connection,
+    p: SettleEffectParams,
+) -> Result<EffectIntentRecord, KernelError> {
+    let fenced = verify_lease_fence(conn, &p.fence)?;
+    let existing = load_effect(conn, &p.fence.actor_id, &p.idempotency_key)?.ok_or_else(|| {
+        KernelError::new(
+            KernelErrorCode::InvalidArgument,
+            format!("effect not found: {}", p.idempotency_key),
+        )
+    })?;
+
+    if existing.status != EffectStatus::Intent || existing.intent_epoch != p.fence.epoch {
+        return Err(KernelError::new(
+            KernelErrorCode::StaleEpoch,
+            "effect is no longer in INTENT for this epoch",
+        ));
+    }
+
+    let mut usage = fenced.actor.usage.clone();
+    let mut reserved = fenced.actor.reserved_usage.clone();
+    let zero_json = to_json_str("zero", &UsageTotals::default())?;
+
+    let (status, retryable, keep_reserve, enc, res_bytes, err_json, event_type, event_payload) =
+        match p.outcome {
+            SettleEffectKind::Settled { result } => {
+                let (enc, bytes) = encode_json_blob(&result)?;
+                (
+                    EffectStatus::Settled,
+                    false,
+                    false,
+                    enc,
+                    Some(bytes),
+                    None,
+                    event_types::EFFECT_SETTLED,
+                    json!({ "idempotency_key": p.idempotency_key, "usage": p.actual_usage }),
+                )
+            }
+            SettleEffectKind::Failed { error, retryable } => {
+                let err_s = to_json_str("effect error", &error)?;
+                (
+                    EffectStatus::Failed,
+                    retryable,
+                    false,
+                    "raw",
+                    None,
+                    Some(err_s),
+                    event_types::EFFECT_FAILED,
+                    json!({ "idempotency_key": p.idempotency_key, "retryable": retryable }),
+                )
+            }
+            SettleEffectKind::Cancelled { retryable } => (
+                EffectStatus::Cancelled,
+                retryable,
+                false,
+                "raw",
+                None,
+                None,
+                event_types::EFFECT_CANCELLED,
+                json!({ "idempotency_key": p.idempotency_key, "retryable": retryable }),
+            ),
+            SettleEffectKind::Unknown { reason } => (
+                EffectStatus::Unknown,
+                false,
+                true,
+                "raw",
+                None,
+                None,
+                event_types::EFFECT_UNKNOWN,
+                json!({ "idempotency_key": p.idempotency_key, "reason": reason }),
+            ),
+        };
+
+    let next_effect_reserved_json = if keep_reserve {
+        to_json_str("reserved", &existing.reserved)?
+    } else {
+        reserved = reserved.saturating_sub(&existing.reserved);
+        usage = usage.saturating_add(&p.actual_usage);
+        zero_json
+    };
+
+    let usage_json = to_json_str("usage", &usage)?;
+    let reserved_json = to_json_str("reserved_usage", &reserved)?;
+    let actual_usage_json = to_json_str("actual_usage", &p.actual_usage)?;
+
+    conn.execute(
+        "UPDATE actors SET usage_json = ?2, reserved_usage_json = ?3, updated_at_ms = ?4 WHERE actor_id = ?1",
+        params![p.fence.actor_id, usage_json, reserved_json, p.fence.now_ms],
+    )
+    .map_err(db_err)?;
+
+    conn.execute(
+        "UPDATE effect_intents
+         SET status = ?3,
+             retryable = ?4,
+             reserved_json = ?5,
+             result_encoding = ?6,
+             result_bytes = ?7,
+             error_json = ?8,
+             usage_json = ?9,
+             settled_at_ms = ?10
+         WHERE actor_id = ?1 AND idempotency_key = ?2",
+        params![
+            p.fence.actor_id,
+            p.idempotency_key,
+            status.as_str(),
+            if retryable { 1_i64 } else { 0_i64 },
+            next_effect_reserved_json,
+            enc,
+            res_bytes,
+            err_json,
+            actual_usage_json,
+            p.fence.now_ms
+        ],
+    )
+    .map_err(db_err)?;
+
+    append_journal(
+        conn,
+        &p.fence.actor_id,
+        p.fence.epoch,
+        event_type,
+        Some(&fenced.actor.root_correlation_id),
+        None,
+        &event_payload,
+        p.fence.now_ms,
+    )?;
+
+    load_effect(conn, &p.fence.actor_id, &p.idempotency_key)?.ok_or_else(|| {
+        KernelError::new(
+            KernelErrorCode::InternalError,
+            "settled effect disappeared",
+        )
+    })
+}
+
+/// Transaction C3: explicit reconciliation of an `UNKNOWN` effect.
+pub fn reconcile_effect(
+    conn: &Connection,
+    p: ReconcileEffectParams,
+) -> Result<EffectIntentRecord, KernelError> {
+    let actor = if let Some(fence) = &p.fence {
+        verify_lease_fence(conn, fence)?.actor
+    } else {
+        get_actor(conn, &p.actor_id)?.ok_or_else(|| {
+            KernelError::new(
+                KernelErrorCode::ActorNotFound,
+                format!("actor not found: {}", p.actor_id),
+            )
+        })?
+    };
+
+    let existing = load_effect(conn, &p.actor_id, &p.idempotency_key)?.ok_or_else(|| {
+        KernelError::new(
+            KernelErrorCode::InvalidArgument,
+            format!("effect not found: {}", p.idempotency_key),
+        )
+    })?;
+
+    if existing.status != EffectStatus::Unknown {
+        return Err(KernelError::new(
+            KernelErrorCode::EffectConflict,
+            format!("effect status is {:?}, expected UNKNOWN", existing.status),
+        ));
+    }
+
+    let released_reserved = actor.reserved_usage.saturating_sub(&existing.reserved);
+    let actual_usage = p.actual_usage.unwrap_or_default();
+    let new_usage = match p.resolution {
+        EffectResolution::ConfirmedNotExecuted => actor.usage.clone(),
+        EffectResolution::ConfirmedSettled | EffectResolution::Abandoned => {
+            actor.usage.saturating_add(&actual_usage)
+        }
+    };
+
+    let (new_status, retryable, enc, res_bytes, err_json) = match p.resolution {
+        EffectResolution::ConfirmedSettled => {
+            let val = p.result.unwrap_or(JsonValue::Null);
+            let (enc, bytes) = encode_json_blob(&val)?;
+            (EffectStatus::Settled, false, enc, Some(bytes), None)
+        }
+        EffectResolution::ConfirmedNotExecuted => {
+            (EffectStatus::InterruptedRetryable, true, "raw", None, None)
+        }
+        EffectResolution::Abandoned => {
+            let err = KernelError::new(
+                KernelErrorCode::EffectUnknown,
+                "abandoned by explicit reconciliation",
+            );
+            (
+                EffectStatus::Failed,
+                false,
+                "raw",
+                None,
+                Some(to_json_str("abandoned error", &err)?),
+            )
+        }
+    };
+
+    let zero_json = to_json_str("zero", &UsageTotals::default())?;
+    let usage_json = to_json_str("usage", &new_usage)?;
+    let reserved_json = to_json_str("reserved_usage", &released_reserved)?;
+    let actual_usage_json = to_json_str("actual_usage", &actual_usage)?;
+
+    conn.execute(
+        "UPDATE actors SET usage_json = ?2, reserved_usage_json = ?3, updated_at_ms = ?4 WHERE actor_id = ?1",
+        params![p.actor_id, usage_json, reserved_json, p.now_ms],
+    )
+    .map_err(db_err)?;
+
+    conn.execute(
+        "UPDATE effect_intents
+         SET status = ?3,
+             retryable = ?4,
+             reserved_json = ?5,
+             result_encoding = ?6,
+             result_bytes = ?7,
+             error_json = ?8,
+             usage_json = ?9,
+             reconciled_by = ?10,
+             reconciled_at_ms = ?11
+         WHERE actor_id = ?1 AND idempotency_key = ?2",
+        params![
+            p.actor_id,
+            p.idempotency_key,
+            new_status.as_str(),
+            if retryable { 1_i64 } else { 0_i64 },
+            zero_json,
+            enc,
+            res_bytes,
+            err_json,
+            actual_usage_json,
+            p.reconciled_by,
+            p.now_ms
+        ],
+    )
+    .map_err(db_err)?;
+
+    append_journal(
+        conn,
+        &p.actor_id,
+        actor.lease_epoch,
+        event_types::EFFECT_RECONCILED,
+        Some(&actor.root_correlation_id),
+        None,
+        &json!({
+            "idempotency_key": p.idempotency_key,
+            "resolution": p.resolution,
+            "reconciled_by": p.reconciled_by,
+            "evidence": p.evidence,
+        }),
+        p.now_ms,
+    )?;
+
+    load_effect(conn, &p.actor_id, &p.idempotency_key)?.ok_or_else(|| {
+        KernelError::new(
+            KernelErrorCode::InternalError,
+            "reconciled effect disappeared",
+        )
+    })
+}
+
+/// Transaction B2: resolve trap and unconditionally write `control` wakeup message.
+pub fn resolve_trap(
+    conn: &Connection,
+    p: ResolveTrapParams,
+) -> Result<ResolveTrapOutcome, KernelError> {
+    let trap = load_trap(conn, &p.trap_id)?.ok_or_else(|| {
+        KernelError::new(
+            KernelErrorCode::InvalidArgument,
+            format!("trap not found: {}", p.trap_id),
+        )
+    })?;
+
+    if trap.status != TrapStatus::Open {
+        return Err(KernelError::new(
+            KernelErrorCode::InvalidArgument,
+            format!("trap {} is already {:?}", p.trap_id, trap.status),
+        ));
+    }
+
+    let actor = get_actor(conn, &trap.actor_id)?.ok_or_else(|| {
+        KernelError::new(
+            KernelErrorCode::ActorNotFound,
+            format!("actor not found: {}", trap.actor_id),
+        )
+    })?;
+
+    let new_status = match p.decision {
+        TrapDecision::Approve => TrapStatus::Approved,
+        TrapDecision::Deny => TrapStatus::Denied,
+    };
+    let decision_json = p
+        .payload
+        .as_ref()
+        .map(|v| to_json_str("trap decision", v))
+        .transpose()?;
+
+    conn.execute(
+        "UPDATE traps
+         SET status = ?2, decision_json = ?3, resolved_by = ?4, resolved_at_ms = ?5
+         WHERE trap_id = ?1",
+        params![
+            p.trap_id,
+            new_status.as_str(),
+            decision_json,
+            p.resolved_by,
+            p.now_ms
+        ],
+    )
+    .map_err(db_err)?;
+
+    // On Deny, settle linked AWAITING_TRAP effect immediately and release budget reserve.
+    if new_status == TrapStatus::Denied
+        && let Some(effect) = load_effect(conn, &trap.actor_id, &trap.effect_key)?
+        && effect.status == EffectStatus::AwaitingTrap
+    {
+        let released = actor.reserved_usage.saturating_sub(&effect.reserved);
+        let released_json = to_json_str("reserved_usage", &released)?;
+        let zero_json = to_json_str("zero", &UsageTotals::default())?;
+        let err_json = to_json_str(
+            "trap denied",
+            &KernelError::new(KernelErrorCode::TrapDenied, "trap denied by resolver"),
+        )?;
+        conn.execute(
+            "UPDATE actors SET reserved_usage_json = ?2, updated_at_ms = ?3 WHERE actor_id = ?1",
+            params![trap.actor_id, released_json, p.now_ms],
+        )
+        .map_err(db_err)?;
+        conn.execute(
+            "UPDATE effect_intents
+             SET status = 'FAILED', retryable = 0, reserved_json = ?3, error_json = ?4, settled_at_ms = ?5
+             WHERE actor_id = ?1 AND idempotency_key = ?2",
+            params![trap.actor_id, trap.effect_key, zero_json, err_json, p.now_ms],
+        )
+        .map_err(db_err)?;
+    }
+
+    let jseq = append_journal(
+        conn,
+        &trap.actor_id,
+        actor.lease_epoch,
+        event_types::TRAP_RESOLVED,
+        Some(&actor.root_correlation_id),
+        None,
+        &json!({
+            "trap_id": p.trap_id,
+            "decision": p.decision,
+            "resolved_by": p.resolved_by,
+        }),
+        p.now_ms,
+    )?;
+
+    // Unconditionally admit a `control` message into channel_messages (zero lost wakeups).
+    let admit = admit_message(
+        conn,
+        AdmitMessageParams {
+            actor_id: trap.actor_id.clone(),
+            idempotency_key: format!("trap_resolved:{}", p.trap_id),
+            priority: MessagePriority::Control,
+            sender: SenderIdentity {
+                kind: SenderKind::System,
+                id: "kernel".into(),
+            },
+            correlation_id: Some(actor.root_correlation_id),
+            causation_ref: Some(format!("{}:{jseq}", trap.actor_id)),
+            payload: json!({
+                "kind": "trap_resolved",
+                "trap_id": p.trap_id,
+                "effect_key": trap.effect_key,
+                "decision": p.decision,
+                "payload": p.payload,
+            }),
+            now_ms: p.now_ms,
+        },
+    )?;
+
+    let updated_trap = load_trap(conn, &p.trap_id)?.ok_or_else(|| {
+        KernelError::new(KernelErrorCode::InternalError, "resolved trap disappeared")
+    })?;
+
+    Ok(ResolveTrapOutcome {
+        trap: updated_trap,
+        control_msg_seq: admit.seq,
+        should_wake: admit.should_wake,
+    })
+}
+
+fn load_checkpoint(
+    conn: &Connection,
+    actor_id: &str,
+    cp_seq: CheckpointSeq,
+) -> Result<Option<CheckpointRecord>, KernelError> {
+    let row = conn
+        .query_row(
+            "SELECT actor_id, cp_seq, parent_cp_seq, head_entry_id, base_entry_id,
+                    encoding, control_state_bytes, created_at_ms
+             FROM checkpoints WHERE actor_id = ?1 AND cp_seq = ?2",
+            params![actor_id, cp_seq as i64],
+            |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, i64>(1)?,
+                    r.get::<_, Option<i64>>(2)?,
+                    r.get::<_, Option<String>>(3)?,
+                    r.get::<_, Option<String>>(4)?,
+                    r.get::<_, String>(5)?,
+                    r.get::<_, Vec<u8>>(6)?,
+                    r.get::<_, i64>(7)?,
+                ))
+            },
+        )
+        .optional()
+        .map_err(db_err)?;
+
+    let Some(t) = row else {
+        return Ok(None);
+    };
+    let control_state = decode_json_blob(&t.5, &t.6)?;
+    Ok(Some(CheckpointRecord {
+        actor_id: t.0,
+        cp_seq: t.1 as CheckpointSeq,
+        parent_cp_seq: t.2.map(|v| v as CheckpointSeq),
+        head_entry_id: t.3,
+        base_entry_id: t.4,
+        control_state,
+        created_at_ms: t.7,
+    }))
+}
+
+fn entry_exists(conn: &Connection, entry_id: &str) -> Result<bool, KernelError> {
+    let found: Option<i64> = conn
+        .query_row(
+            "SELECT 1 FROM state_entries WHERE entry_id = ?1",
+            params![entry_id],
+            |r| r.get(0),
+        )
+        .optional()
+        .map_err(db_err)?;
+    Ok(found.is_some())
+}
+
+#[allow(clippy::too_many_arguments)]
+fn apply_commit_core(
+    conn: &Connection,
+    fenced: &FencedActor,
+    expected_checkpoint_seq: CheckpointSeq,
+    control_state: Option<JsonValue>,
+    append_entries: &[StateEntryDraft],
+    head_entry_id: Option<Option<EntryId>>,
+    base_entry_id: Option<Option<EntryId>>,
+    acked_seqs: &[ChannelSeq],
+    flush_read_bytes: u64,
+    now_ms: TimestampMs,
+) -> Result<CheckpointSeq, KernelError> {
+    if fenced.actor.latest_cp_seq != expected_checkpoint_seq {
+        return Err(KernelError::new(
+            KernelErrorCode::CheckpointConflict,
+            format!(
+                "checkpoint conflict: expected {}, actual {}",
+                expected_checkpoint_seq, fenced.actor.latest_cp_seq
+            ),
+        )
+        .with_details(json!({ "actual_cp_seq": fenced.actor.latest_cp_seq })));
+    }
+
+    // Validate and append incremental state_entries (globally unique entry_id + DAG parent check).
+    let mut batch_ids: Vec<&str> = Vec::with_capacity(append_entries.len());
+    for entry in append_entries {
+        if entry.entry_id.is_empty() {
+            return Err(KernelError::new(
+                KernelErrorCode::InvalidArgument,
+                "state entry_id cannot be empty",
+            ));
+        }
+        if batch_ids.contains(&entry.entry_id.as_str()) || entry_exists(conn, &entry.entry_id)? {
+            return Err(KernelError::new(
+                KernelErrorCode::EntryConflict,
+                format!("duplicate state entry_id: {}", entry.entry_id),
+            ));
+        }
+        if let Some(pid) = &entry.parent_id
+            && !batch_ids.contains(&pid.as_str())
+            && !entry_exists(conn, pid)?
+        {
+            return Err(KernelError::new(
+                KernelErrorCode::EntryConflict,
+                format!("parent entry_id not found: {pid}"),
+            ));
+        }
+        let next_entry_seq: i64 = conn
+            .query_row(
+                "UPDATE actors SET last_entry_seq = last_entry_seq + 1 WHERE actor_id = ?1 RETURNING last_entry_seq",
+                params![fenced.actor.actor_id],
+                |r| r.get(0),
+            )
+            .map_err(db_err)?;
+        let (enc, bytes) = encode_json_blob(&entry.data)?;
+        conn.execute(
+            "INSERT INTO state_entries (entry_id, actor_id, entry_seq, parent_id, kind, encoding, data_bytes, created_at_ms)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+            params![
+                entry.entry_id,
+                fenced.actor.actor_id,
+                next_entry_seq,
+                entry.parent_id,
+                entry.kind,
+                enc,
+                bytes,
+                now_ms
+            ],
+        )
+        .map_err(db_err)?;
+        batch_ids.push(&entry.entry_id);
+    }
+
+    let prev_cp = if fenced.actor.latest_cp_seq > 0 {
+        load_checkpoint(conn, &fenced.actor.actor_id, fenced.actor.latest_cp_seq)?
+    } else {
+        None
+    };
+
+    let next_cp_seq = fenced.actor.latest_cp_seq + 1;
+    let parent_cp_seq = if fenced.actor.latest_cp_seq > 0 {
+        Some(fenced.actor.latest_cp_seq as i64)
+    } else {
+        None
+    };
+    let next_head = match head_entry_id {
+        Some(v) => v,
+        None => prev_cp.as_ref().and_then(|c| c.head_entry_id.clone()),
+    };
+    let next_base = match base_entry_id {
+        Some(v) => v,
+        None => prev_cp.as_ref().and_then(|c| c.base_entry_id.clone()),
+    };
+    let next_control = match control_state {
+        Some(v) => v,
+        None => prev_cp
+            .as_ref()
+            .map(|c| c.control_state.clone())
+            .unwrap_or_else(|| json!({})),
+    };
+
+    let (cp_enc, cp_bytes) = encode_json_blob(&next_control)?;
+    conn.execute(
+        "INSERT INTO checkpoints
+            (actor_id, cp_seq, parent_cp_seq, head_entry_id, base_entry_id, encoding, control_state_bytes, created_at_ms)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+        params![
+            fenced.actor.actor_id,
+            next_cp_seq as i64,
+            parent_cp_seq,
+            next_head,
+            next_base,
+            cp_enc,
+            cp_bytes,
+            now_ms
+        ],
+    )
+    .map_err(db_err)?;
+
+    // Explicitly ack ONLY `seq IN acked_seqs` (never scalar <= high-watermark).
+    for seq in acked_seqs {
+        conn.execute(
+            "UPDATE channel_messages
+             SET stage = 'acked', acked_at_ms = ?3
+             WHERE actor_id = ?1 AND seq = ?2 AND stage != 'acked'",
+            params![fenced.actor.actor_id, *seq as i64, now_ms],
+        )
+        .map_err(db_err)?;
+    }
+
+    // Flush fast-path read_bytes and clear consecutive_failures on first commit of this epoch.
+    let mut usage = fenced.actor.usage.clone();
+    usage.read_bytes = usage.read_bytes.saturating_add(flush_read_bytes);
+    let usage_json = to_json_str("usage", &usage)?;
+    let next_failures = if !fenced.committed_in_epoch {
+        0_i64
+    } else {
+        fenced.actor.consecutive_failures as i64
+    };
+
+    conn.execute(
+        "UPDATE actors
+         SET latest_cp_seq = ?2,
+             committed_in_epoch = 1,
+             consecutive_failures = ?3,
+             usage_json = ?4,
+             updated_at_ms = ?5
+         WHERE actor_id = ?1",
+        params![
+            fenced.actor.actor_id,
+            next_cp_seq as i64,
+            next_failures,
+            usage_json,
+            now_ms
+        ],
+    )
+    .map_err(db_err)?;
+
+    Ok(next_cp_seq)
+}
+
+/// Transaction D1: incremental checkpoint commit.
+pub fn commit(conn: &Connection, p: CommitParams) -> Result<CommitOutcome, KernelError> {
+    let fenced = verify_lease_fence(conn, &p.fence)?;
+    let cp_seq = apply_commit_core(
+        conn,
+        &fenced,
+        p.expected_checkpoint_seq,
+        p.control_state,
+        &p.append_entries,
+        p.head_entry_id,
+        p.base_entry_id,
+        &p.acked_seqs,
+        p.flush_read_bytes,
+        p.fence.now_ms,
+    )?;
+
+    for ev in &p.events {
+        append_journal(
+            conn,
+            &p.fence.actor_id,
+            p.fence.epoch,
+            &ev.event_type,
+            Some(&fenced.actor.root_correlation_id),
+            None,
+            &ev.payload,
+            p.fence.now_ms,
+        )?;
+    }
+
+    let mut journal_seq = append_journal(
+        conn,
+        &p.fence.actor_id,
+        p.fence.epoch,
+        event_types::CHECKPOINT_COMMITTED,
+        Some(&fenced.actor.root_correlation_id),
+        None,
+        &json!({ "cp_seq": cp_seq, "acked_seqs": p.acked_seqs }),
+        p.fence.now_ms,
+    )?;
+
+    let mut cascaded = Vec::new();
+    if p.terminal {
+        conn.execute(
+            "UPDATE actors
+             SET status = 'TERMINATED',
+                 lease_token_hash = NULL,
+                 lease_connection_id = NULL,
+                 lease_expires_at_ms = NULL,
+                 updated_at_ms = ?2
+             WHERE actor_id = ?1",
+            params![p.fence.actor_id, p.fence.now_ms],
+        )
+        .map_err(db_err)?;
+        journal_seq = append_journal(
+            conn,
+            &p.fence.actor_id,
+            p.fence.epoch,
+            event_types::ACTOR_TERMINATED,
+            Some(&fenced.actor.root_correlation_id),
+            None,
+            &json!({ "reason": "terminal_commit" }),
+            p.fence.now_ms,
+        )?;
+        cascaded = cascade_kill_descendants(conn, &p.fence.actor_id, p.fence.now_ms)?;
+        notify_parent_child_exited(
+            conn,
+            &fenced.actor,
+            ActorStatus::Terminated,
+            journal_seq,
+            p.fence.now_ms,
+        )?;
+    }
+
+    Ok(CommitOutcome {
+        journal_seq,
+        cp_seq,
+        cascaded_actor_ids: cascaded,
+    })
+}
+
+/// Transaction D2: lost-wakeup-free atomic `park()` (checks `kill_requested` first, then unacked msgs).
+pub fn try_park(conn: &Connection, p: ParkParams) -> Result<ParkOutcome, KernelError> {
+    let fenced = verify_lease_fence(conn, &p.fence)?;
+    let cp_seq = apply_commit_core(
+        conn,
+        &fenced,
+        p.expected_checkpoint_seq,
+        p.control_state,
+        &p.append_entries,
+        p.head_entry_id,
+        p.base_entry_id,
+        &p.acked_seqs,
+        p.flush_read_bytes,
+        p.fence.now_ms,
+    )?;
+
+    // 1. Check `kill_requested` first -> atomic transition to TERMINATED + cascade.
+    if fenced.actor.kill_requested {
+        conn.execute(
+            "UPDATE actors
+             SET status = 'TERMINATED',
+                 lease_token_hash = NULL,
+                 lease_connection_id = NULL,
+                 lease_expires_at_ms = NULL,
+                 wake_at_ms = NULL,
+                 updated_at_ms = ?2
+             WHERE actor_id = ?1",
+            params![p.fence.actor_id, p.fence.now_ms],
+        )
+        .map_err(db_err)?;
+        let jseq = append_journal(
+            conn,
+            &p.fence.actor_id,
+            p.fence.epoch,
+            event_types::ACTOR_TERMINATED,
+            Some(&fenced.actor.root_correlation_id),
+            None,
+            &json!({ "reason": "kill_requested_at_park" }),
+            p.fence.now_ms,
+        )?;
+        let cascaded = cascade_kill_descendants(conn, &p.fence.actor_id, p.fence.now_ms)?;
+        notify_parent_child_exited(
+            conn,
+            &fenced.actor,
+            ActorStatus::Terminated,
+            jseq,
+            p.fence.now_ms,
+        )?;
+        return Ok(ParkOutcome::Parked {
+            cp_seq,
+            terminated: true,
+            cascaded_actor_ids: cascaded,
+        });
+    }
+
+    // 2. If not paused, check for ANY remaining unacked channel message (control/steer/normal).
+    if !fenced.actor.pause_requested {
+        let mut stmt = conn
+            .prepare(
+                "SELECT actor_id, seq, idempotency_key, priority, sender_kind, sender_id,
+                        correlation_id, causation_ref, payload_json, stage, delivered_epoch,
+                        created_at_ms, acked_at_ms
+                 FROM channel_messages
+                 WHERE actor_id = ?1 AND stage IN ('persisted', 'delivered')
+                 ORDER BY CASE priority WHEN 'control' THEN 0 WHEN 'steer' THEN 1 ELSE 2 END ASC, seq ASC",
+            )
+            .map_err(db_err)?;
+        let mut unacked: Vec<ChannelMessage> = stmt
+            .query_map(params![p.fence.actor_id], row_to_channel_message)
+            .map_err(db_err)?
+            .collect::<Result<_, _>>()
+            .map_err(db_err)?;
+        drop(stmt);
+
+        if !unacked.is_empty() {
+            for m in &mut unacked {
+                conn.execute(
+                    "UPDATE channel_messages
+                     SET stage = 'delivered', delivered_epoch = ?3
+                     WHERE actor_id = ?1 AND seq = ?2",
+                    params![p.fence.actor_id, m.seq as i64, p.fence.epoch as i64],
+                )
+                .map_err(db_err)?;
+                m.stage = MessageStage::Delivered;
+                m.delivered_epoch = Some(p.fence.epoch);
+            }
+            append_journal(
+                conn,
+                &p.fence.actor_id,
+                p.fence.epoch,
+                event_types::CHECKPOINT_COMMITTED,
+                Some(&fenced.actor.root_correlation_id),
+                None,
+                &json!({ "cp_seq": cp_seq, "park_refused": true }),
+                p.fence.now_ms,
+            )?;
+            return Ok(ParkOutcome::Refused {
+                cp_seq,
+                next_messages: unacked,
+            });
+        }
+    }
+
+    // 3. Truly idle (or paused): atomically transition to PARKED and release lease.
+    conn.execute(
+        "UPDATE actors
+         SET status = 'PARKED',
+             lease_token_hash = NULL,
+             lease_connection_id = NULL,
+             lease_expires_at_ms = NULL,
+             wake_at_ms = ?2,
+             updated_at_ms = ?3
+         WHERE actor_id = ?1",
+        params![p.fence.actor_id, p.wake_at_ms, p.fence.now_ms],
+    )
+    .map_err(db_err)?;
+
+    append_journal(
+        conn,
+        &p.fence.actor_id,
+        p.fence.epoch,
+        event_types::ACTOR_PARKED,
+        Some(&fenced.actor.root_correlation_id),
+        None,
+        &json!({ "cp_seq": cp_seq, "wake_at_ms": p.wake_at_ms, "reason": p.reason }),
+        p.fence.now_ms,
+    )?;
+
+    Ok(ParkOutcome::Parked {
+        cp_seq,
+        terminated: false,
+        cascaded_actor_ids: Vec::new(),
+    })
+}
+
+/// Transaction F: control signals (`CANCEL`, `PAUSE`, `RESUME`, `KILL`) without cross-interference.
+pub fn signal_actor(
+    conn: &Connection,
+    p: SignalActorParams,
+) -> Result<SignalActorOutcome, KernelError> {
+    let actor = get_actor(conn, &p.actor_id)?.ok_or_else(|| {
+        KernelError::new(
+            KernelErrorCode::ActorNotFound,
+            format!("actor not found: {}", p.actor_id),
+        )
+    })?;
+
+    if actor.status.is_terminal() {
+        return Err(KernelError::new(
+            KernelErrorCode::ActorTerminated,
+            format!("actor {} is already terminal", p.actor_id),
+        ));
+    }
+
+    match p.signal {
+        ClientControlSignal::Cancel => {
+            let next_gen = actor.cancel_gen + 1;
+            conn.execute(
+                "UPDATE actors SET cancel_gen = ?2, updated_at_ms = ?3 WHERE actor_id = ?1",
+                params![p.actor_id, next_gen as i64, p.now_ms],
+            )
+            .map_err(db_err)?;
+            append_journal(
+                conn,
+                &p.actor_id,
+                actor.lease_epoch,
+                event_types::ACTOR_CANCELLED,
+                Some(&actor.root_correlation_id),
+                None,
+                &json!({ "cancel_gen": next_gen, "reason": p.reason }),
+                p.now_ms,
+            )?;
+
+            // Propagate CANCEL to active children with on_parent_cancel == propagate_cancel.
+            let mut stmt = conn
+                .prepare(
+                    "WITH RECURSIVE sub(actor_id) AS (
+                        SELECT actor_id FROM actors
+                        WHERE parent_actor_id = ?1
+                          AND status = 'ACTIVE'
+                          AND json_extract(supervision_json, '$.on_parent_cancel') = 'propagate_cancel'
+                        UNION ALL
+                        SELECT a.actor_id FROM actors a
+                        JOIN sub s ON a.parent_actor_id = s.actor_id
+                        WHERE a.status = 'ACTIVE'
+                          AND json_extract(a.supervision_json, '$.on_parent_cancel') = 'propagate_cancel'
+                     )
+                     SELECT actor_id FROM sub",
+                )
+                .map_err(db_err)?;
+            let children: Vec<String> = stmt
+                .query_map(params![p.actor_id], |r| r.get(0))
+                .map_err(db_err)?
+                .collect::<Result<_, _>>()
+                .map_err(db_err)?;
+            drop(stmt);
+
+            for cid in &children {
+                conn.execute(
+                    "UPDATE actors SET cancel_gen = cancel_gen + 1, updated_at_ms = ?2 WHERE actor_id = ?1",
+                    params![cid, p.now_ms],
+                )
+                .map_err(db_err)?;
+            }
+
+            Ok(SignalActorOutcome {
+                status: actor.status,
+                cancel_gen: next_gen,
+                propagated_actor_ids: children,
+                should_wake: false,
+            })
+        }
+        ClientControlSignal::Pause => {
+            conn.execute(
+                "UPDATE actors SET pause_requested = 1, updated_at_ms = ?2 WHERE actor_id = ?1",
+                params![p.actor_id, p.now_ms],
+            )
+            .map_err(db_err)?;
+            append_journal(
+                conn,
+                &p.actor_id,
+                actor.lease_epoch,
+                event_types::ACTOR_PAUSED,
+                Some(&actor.root_correlation_id),
+                None,
+                &json!({ "reason": p.reason }),
+                p.now_ms,
+            )?;
+            Ok(SignalActorOutcome {
+                status: actor.status,
+                cancel_gen: actor.cancel_gen,
+                propagated_actor_ids: Vec::new(),
+                should_wake: false,
+            })
+        }
+        ClientControlSignal::Resume => {
+            conn.execute(
+                "UPDATE actors SET pause_requested = 0, updated_at_ms = ?2 WHERE actor_id = ?1",
+                params![p.actor_id, p.now_ms],
+            )
+            .map_err(db_err)?;
+            append_journal(
+                conn,
+                &p.actor_id,
+                actor.lease_epoch,
+                event_types::ACTOR_RESUMED,
+                Some(&actor.root_correlation_id),
+                None,
+                &json!({ "reason": p.reason }),
+                p.now_ms,
+            )?;
+            let unacked: i64 = conn
+                .query_row(
+                    "SELECT COUNT(1) FROM channel_messages WHERE actor_id = ?1 AND stage IN ('persisted', 'delivered')",
+                    params![p.actor_id],
+                    |r| r.get(0),
+                )
+                .map_err(db_err)?;
+            let should_wake = matches!(actor.status, ActorStatus::Created | ActorStatus::Parked)
+                && (unacked > 0 || actor.wake_at_ms.is_some_and(|w| w <= p.now_ms));
+            Ok(SignalActorOutcome {
+                status: actor.status,
+                cancel_gen: actor.cancel_gen,
+                propagated_actor_ids: Vec::new(),
+                should_wake,
+            })
+        }
+        ClientControlSignal::Kill => {
+            let next_status = if matches!(actor.status, ActorStatus::Created | ActorStatus::Parked)
+            {
+                ActorStatus::Terminated
+            } else {
+                ActorStatus::Stopping
+            };
+            conn.execute(
+                "UPDATE actors
+                 SET kill_requested = 1,
+                     status = ?2,
+                     lease_token_hash = CASE WHEN ?2 = 'TERMINATED' THEN NULL ELSE lease_token_hash END,
+                     lease_connection_id = CASE WHEN ?2 = 'TERMINATED' THEN NULL ELSE lease_connection_id END,
+                     lease_expires_at_ms = CASE WHEN ?2 = 'TERMINATED' THEN NULL ELSE lease_expires_at_ms END,
+                     updated_at_ms = ?3
+                 WHERE actor_id = ?1",
+                params![p.actor_id, next_status.as_str(), p.now_ms],
+            )
+            .map_err(db_err)?;
+            let ev = if next_status == ActorStatus::Terminated {
+                event_types::ACTOR_TERMINATED
+            } else {
+                event_types::ACTOR_STOPPING
+            };
+            let jseq = append_journal(
+                conn,
+                &p.actor_id,
+                actor.lease_epoch,
+                ev,
+                Some(&actor.root_correlation_id),
+                None,
+                &json!({ "reason": p.reason }),
+                p.now_ms,
+            )?;
+            let cascaded = cascade_kill_descendants(conn, &p.actor_id, p.now_ms)?;
+            if next_status == ActorStatus::Terminated {
+                notify_parent_child_exited(
+                    conn,
+                    &actor,
+                    ActorStatus::Terminated,
+                    jseq,
+                    p.now_ms,
+                )?;
+            }
+            Ok(SignalActorOutcome {
+                status: next_status,
+                cancel_gen: actor.cancel_gen,
+                propagated_actor_ids: cascaded,
+                should_wake: false,
+            })
+        }
+    }
+}
+
+fn walk_branch_entries(
+    conn: &Connection,
+    head_entry_id: &str,
+    base_entry_id: Option<&str>,
+) -> Result<Vec<StateEntryRecord>, KernelError> {
+    let mut entries = Vec::new();
+    let mut cursor = Some(head_entry_id.to_string());
+    while let Some(eid) = cursor {
+        let row = conn
+            .query_row(
+                "SELECT entry_id, actor_id, entry_seq, parent_id, kind, encoding, data_bytes, created_at_ms
+                 FROM state_entries WHERE entry_id = ?1",
+                params![eid],
+                |r| {
+                    Ok((
+                        r.get::<_, String>(0)?,
+                        r.get::<_, String>(1)?,
+                        r.get::<_, i64>(2)?,
+                        r.get::<_, Option<String>>(3)?,
+                        r.get::<_, String>(4)?,
+                        r.get::<_, String>(5)?,
+                        r.get::<_, Vec<u8>>(6)?,
+                        r.get::<_, i64>(7)?,
+                    ))
+                },
+            )
+            .optional()
+            .map_err(db_err)?;
+        let Some(t) = row else {
+            break;
+        };
+        let stop_here = base_entry_id == Some(t.0.as_str());
+        let parent = t.3.clone();
+        entries.push(StateEntryRecord {
+            entry_id: t.0,
+            actor_id: t.1,
+            entry_seq: t.2 as u64,
+            parent_id: t.3,
+            kind: t.4,
+            data: decode_json_blob(&t.5, &t.6)?,
+            created_at_ms: t.7,
+        });
+        if stop_here {
+            break;
+        }
+        cursor = parent;
+    }
+    entries.reverse();
+    Ok(entries)
+}
+
+pub fn list_actor_entries(
+    conn: &Connection,
+    req: &ClientListActorEntriesRequest,
+) -> Result<ClientListActorEntriesReply, KernelError> {
+    let actor = get_actor(conn, &req.actor_id)?.ok_or_else(|| {
+        KernelError::new(
+            KernelErrorCode::ActorNotFound,
+            format!("actor not found: {}", req.actor_id),
+        )
+    })?;
+    let checkpoint = if actor.latest_cp_seq > 0 {
+        load_checkpoint(conn, &req.actor_id, actor.latest_cp_seq)?
+    } else {
+        None
+    };
+
+    // Only track entries authored by req.actor_id so forked children with reset
+    // entry_seq values maintain a monotonic incremental sync cursor.
+    let actor_last_entry_seq: i64 = conn
+        .query_row(
+            "SELECT COALESCE(MAX(entry_seq), 0) FROM state_entries WHERE actor_id = ?1",
+            params![req.actor_id],
+            |r| r.get(0),
+        )
+        .map_err(db_err)?;
+
+    let resolved_head = req
+        .head_entry_id
+        .clone()
+        .or_else(|| checkpoint.as_ref().and_then(|c| c.head_entry_id.clone()));
+    let base_entry_id = checkpoint.as_ref().and_then(|c| c.base_entry_id.clone());
+
+    let mut entries = if let Some(head) = &resolved_head {
+        walk_branch_entries(conn, head, base_entry_id.as_deref())?
+    } else {
+        Vec::new()
+    };
+
+    if let Some(after_seq) = req.after_seq {
+        entries.retain(|e| e.actor_id == req.actor_id && e.entry_seq > after_seq);
+    }
+
+    let limit = req.limit.unwrap_or(500).clamp(1, 2000) as usize;
+    if entries.len() > limit {
+        if req.after_seq.is_some() {
+            entries.truncate(limit);
+        } else {
+            let drain_count = entries.len() - limit;
+            entries.drain(0..drain_count);
+        }
+    }
+
+    Ok(ClientListActorEntriesReply {
+        actor_id: actor.actor_id,
+        cp_seq: actor.latest_cp_seq,
+        head_entry_id: resolved_head,
+        base_entry_id,
+        actor_last_entry_seq: actor_last_entry_seq as u64,
+        entries,
+    })
+}
+
+pub fn bootstrap(conn: &Connection, fence: &LeaseFence) -> Result<BootstrapSnapshot, KernelError> {
+    let fenced = verify_lease_fence(conn, fence)?;
+    let checkpoint = if fenced.actor.latest_cp_seq > 0 {
+        load_checkpoint(conn, &fence.actor_id, fenced.actor.latest_cp_seq)?
+    } else {
+        None
+    };
+
+    // Walk active branch from head_entry_id backwards to base_entry_id (transparent across forks).
+    let entries = if let Some(cp) = &checkpoint
+        && let Some(head) = &cp.head_entry_id
+    {
+        walk_branch_entries(conn, head, cp.base_entry_id.as_deref())?
+    } else {
+        Vec::new()
+    };
+
+    let unacked_count: i64 = conn
+        .query_row(
+            "SELECT COUNT(1) FROM channel_messages WHERE actor_id = ?1 AND stage IN ('persisted', 'delivered')",
+            params![fence.actor_id],
+            |r| r.get(0),
+        )
+        .map_err(db_err)?;
+
+    let mut eff_stmt = conn
+        .prepare("SELECT idempotency_key FROM effect_intents WHERE actor_id = ?1 AND status = 'UNKNOWN'")
+        .map_err(db_err)?;
+    let eff_keys: Vec<String> = eff_stmt
+        .query_map(params![fence.actor_id], |r| r.get(0))
+        .map_err(db_err)?
+        .collect::<Result<_, _>>()
+        .map_err(db_err)?;
+    drop(eff_stmt);
+    let mut unresolved_effects = Vec::with_capacity(eff_keys.len());
+    for k in eff_keys {
+        if let Some(eff) = load_effect(conn, &fence.actor_id, &k)? {
+            unresolved_effects.push(eff);
+        }
+    }
+
+    let mut trap_stmt = conn
+        .prepare(
+            "SELECT trap_id FROM traps
+             WHERE actor_id = ?1 AND status IN ('OPEN', 'APPROVED') AND consumed_at_ms IS NULL",
+        )
+        .map_err(db_err)?;
+    let trap_ids: Vec<String> = trap_stmt
+        .query_map(params![fence.actor_id], |r| r.get(0))
+        .map_err(db_err)?
+        .collect::<Result<_, _>>()
+        .map_err(db_err)?;
+    drop(trap_stmt);
+    let mut pending_traps = Vec::with_capacity(trap_ids.len());
+    for tid in trap_ids {
+        if let Some(tr) = load_trap(conn, &tid)? {
+            pending_traps.push(tr);
+        }
+    }
+
+    let grants = list_grants(conn, &fence.actor_id)?;
+
+    Ok(BootstrapSnapshot {
+        actor: fenced.actor,
+        checkpoint,
+        entries,
+        unacked_count: unacked_count as u64,
+        unresolved_effects,
+        pending_traps,
+        grants,
+    })
+}
+
+pub fn add_grant(
+    conn: &Connection,
+    actor_id: &str,
+    grant: GrantSpec,
+    now_ms: TimestampMs,
+) -> Result<CapabilityGrant, KernelError> {
+    let actor = get_actor(conn, actor_id)?.ok_or_else(|| {
+        KernelError::new(
+            KernelErrorCode::ActorNotFound,
+            format!("actor not found: {actor_id}"),
+        )
+    })?;
+    let rec = insert_grant(conn, actor_id, &grant, now_ms)?;
+    append_journal(
+        conn,
+        actor_id,
+        actor.lease_epoch,
+        event_types::GRANT_ADDED,
+        Some(&actor.root_correlation_id),
+        None,
+        &json!({ "grant_id": rec.grant_id, "resource_pattern": rec.resource_pattern }),
+        now_ms,
+    )?;
+    Ok(rec)
+}
+
+pub fn revoke_grant(
+    conn: &Connection,
+    actor_id: &str,
+    grant_id: &GrantId,
+    now_ms: TimestampMs,
+) -> Result<bool, KernelError> {
+    let actor = get_actor(conn, actor_id)?.ok_or_else(|| {
+        KernelError::new(
+            KernelErrorCode::ActorNotFound,
+            format!("actor not found: {actor_id}"),
+        )
+    })?;
+    let changed = conn
+        .execute(
+            "UPDATE capability_grants SET revoked_at_ms = ?3
+             WHERE actor_id = ?1 AND grant_id = ?2 AND revoked_at_ms IS NULL",
+            params![actor_id, grant_id, now_ms],
+        )
+        .map_err(db_err)?;
+    if changed > 0 {
+        append_journal(
+            conn,
+            actor_id,
+            actor.lease_epoch,
+            event_types::GRANT_REVOKED,
+            Some(&actor.root_correlation_id),
+            None,
+            &json!({ "grant_id": grant_id }),
+            now_ms,
+        )?;
+    }
+    Ok(changed > 0)
+}
+
+pub fn list_grants(conn: &Connection, actor_id: &str) -> Result<Vec<CapabilityGrant>, KernelError> {
+    let mut stmt = conn
+        .prepare(
+            "SELECT grant_id, actor_id, resource_pattern, actions_json, policy,
+                    constraints_json, expires_at_ms, revoked_at_ms, created_at_ms
+             FROM capability_grants WHERE actor_id = ?1 ORDER BY created_at_ms ASC",
+        )
+        .map_err(db_err)?;
+
+    let rows = stmt
+        .query_map(params![actor_id], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, String>(2)?,
+                r.get::<_, String>(3)?,
+                r.get::<_, String>(4)?,
+                r.get::<_, String>(5)?,
+                r.get::<_, Option<i64>>(6)?,
+                r.get::<_, Option<i64>>(7)?,
+                r.get::<_, i64>(8)?,
+            ))
+        })
+        .map_err(db_err)?
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(db_err)?;
+
+    let mut out = Vec::with_capacity(rows.len());
+    for t in rows {
+        let policy = GrantPolicy::from_db_str(&t.4).ok_or_else(|| {
+            KernelError::new(
+                KernelErrorCode::InternalError,
+                format!("invalid grant policy: {}", t.4),
+            )
+        })?;
+        let constraints: GrantConstraints = from_json_str("grant constraints", &t.5)?;
+        out.push(CapabilityGrant {
+            grant_id: t.0,
+            actor_id: t.1,
+            resource_pattern: t.2,
+            actions: from_json_str("grant actions", &t.3)?,
+            policy,
+            constraints,
+            expires_at_ms: t.6,
+            revoked_at_ms: t.7,
+            created_at_ms: t.8,
+        });
+    }
+    Ok(out)
+}
+
+pub fn list_actors(
+    conn: &Connection,
+    status: Option<ActorStatus>,
+    parent_actor_id: Option<&str>,
+    limit: u32,
+) -> Result<Vec<ActorRecord>, KernelError> {
+    let mut stmt = conn
+        .prepare(
+            "SELECT actor_id FROM actors
+             WHERE (?1 IS NULL OR status = ?1)
+               AND (?2 IS NULL OR parent_actor_id = ?2)
+             ORDER BY created_at_ms DESC
+             LIMIT ?3",
+        )
+        .map_err(db_err)?;
+    let status_s = status.map(|s| s.as_str().to_string());
+    let ids: Vec<String> = stmt
+        .query_map(params![status_s, parent_actor_id, limit.clamp(1, 500) as i64], |r| {
+            r.get(0)
+        })
+        .map_err(db_err)?
+        .collect::<Result<_, _>>()
+        .map_err(db_err)?;
+    drop(stmt);
+
+    let mut out = Vec::with_capacity(ids.len());
+    for id in ids {
+        if let Some(a) = get_actor(conn, &id)? {
+            out.push(a);
+        }
+    }
+    Ok(out)
+}
+
+pub fn list_effects(
+    conn: &Connection,
+    actor_id: &str,
+    status: Option<EffectStatus>,
+) -> Result<Vec<EffectIntentRecord>, KernelError> {
+    let status_s = status.map(|s| s.as_str().to_string());
+    let mut stmt = conn
+        .prepare(
+            "SELECT idempotency_key FROM effect_intents
+             WHERE actor_id = ?1 AND (?2 IS NULL OR status = ?2)
+             ORDER BY created_at_ms ASC",
+        )
+        .map_err(db_err)?;
+    let keys: Vec<String> = stmt
+        .query_map(params![actor_id, status_s], |r| r.get(0))
+        .map_err(db_err)?
+        .collect::<Result<_, _>>()
+        .map_err(db_err)?;
+    drop(stmt);
+
+    let mut out = Vec::with_capacity(keys.len());
+    for k in keys {
+        if let Some(e) = load_effect(conn, actor_id, &k)? {
+            out.push(e);
+        }
+    }
+    Ok(out)
+}
+
+pub fn list_traps(
+    conn: &Connection,
+    actor_id: Option<&str>,
+    status: Option<TrapStatus>,
+) -> Result<Vec<TrapRecord>, KernelError> {
+    let status_s = status.map(|s| s.as_str().to_string());
+    let mut stmt = conn
+        .prepare(
+            "SELECT trap_id FROM traps
+             WHERE (?1 IS NULL OR actor_id = ?1)
+               AND (?2 IS NULL OR status = ?2)
+             ORDER BY created_at_ms ASC",
+        )
+        .map_err(db_err)?;
+    let ids: Vec<String> = stmt
+        .query_map(params![actor_id, status_s], |r| r.get(0))
+        .map_err(db_err)?
+        .collect::<Result<_, _>>()
+        .map_err(db_err)?;
+    drop(stmt);
+
+    let mut out = Vec::with_capacity(ids.len());
+    for tid in ids {
+        if let Some(t) = load_trap(conn, &tid)? {
+            out.push(t);
+        }
+    }
+    Ok(out)
+}
+
+pub fn find_due_wake_actors(
+    conn: &Connection,
+    now_ms: TimestampMs,
+) -> Result<Vec<ActorId>, KernelError> {
+    let mut stmt = conn
+        .prepare(
+            "SELECT actor_id FROM actors
+             WHERE status IN ('CREATED', 'PARKED')
+               AND pause_requested = 0
+               AND kill_requested = 0
+               AND (
+                   (wake_at_ms IS NOT NULL AND wake_at_ms <= ?1)
+                   OR (
+                       wake_at_ms IS NULL
+                       AND EXISTS (
+                           SELECT 1 FROM channel_messages c
+                           WHERE c.actor_id = actors.actor_id
+                             AND c.stage IN ('persisted', 'delivered')
+                       )
+                   )
+               )",
+        )
+        .map_err(db_err)?;
+    let ids = stmt
+        .query_map(params![now_ms], |r| r.get(0))
+        .map_err(db_err)?
+        .collect::<Result<Vec<String>, _>>()
+        .map_err(db_err)?;
+    Ok(ids)
+}
+
+pub fn find_expired_lease_actors(
+    conn: &Connection,
+    now_ms: TimestampMs,
+) -> Result<Vec<(ActorId, LeaseEpoch)>, KernelError> {
+    let mut stmt = conn
+        .prepare(
+            "SELECT actor_id, lease_epoch FROM actors
+             WHERE status IN ('STARTING', 'ACTIVE')
+               AND lease_expires_at_ms IS NOT NULL
+               AND lease_expires_at_ms <= ?1",
+        )
+        .map_err(db_err)?;
+    let rows = stmt
+        .query_map(params![now_ms], |r| {
+            Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)? as LeaseEpoch))
+        })
+        .map_err(db_err)?
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(db_err)?;
+    Ok(rows)
+}
+
+/// Transaction E read query: single-actor or recursive subtree journal backfill.
+pub fn read_journal(
+    conn: &Connection,
+    actor_id: &str,
+    from_seq: JournalSeq,
+    include_children: bool,
+) -> Result<Vec<JournalEvent>, KernelError> {
+    let mut out = Vec::new();
+    let map_row = |r: &rusqlite::Row<'_>| -> rusqlite::Result<JournalEvent> {
+        let payload_s: String = r.get(6)?;
+        Ok(JournalEvent {
+            actor_id: r.get(0)?,
+            seq: r.get::<_, i64>(1)? as JournalSeq,
+            epoch: r.get::<_, i64>(2)? as LeaseEpoch,
+            event_type: r.get(3)?,
+            correlation_id: r.get(4)?,
+            causation_ref: r.get(5)?,
+            payload: serde_json::from_str(&payload_s).unwrap_or(JsonValue::Null),
+            created_at_ms: r.get(7)?,
+        })
+    };
+
+    if !include_children {
+        let mut stmt = conn
+            .prepare(
+                "SELECT actor_id, seq, epoch, event_type, correlation_id, causation_ref, payload_json, created_at_ms
+                 FROM journal_events
+                 WHERE actor_id = ?1 AND seq > ?2
+                 ORDER BY seq ASC",
+            )
+            .map_err(db_err)?;
+        for ev in stmt
+            .query_map(params![actor_id, from_seq as i64], map_row)
+            .map_err(db_err)?
+        {
+            out.push(ev.map_err(db_err)?);
+        }
+    } else {
+        let mut stmt = conn
+            .prepare(
+                "WITH RECURSIVE tree(actor_id, is_root) AS (
+                    SELECT actor_id, 1 FROM actors WHERE actor_id = ?1
+                    UNION ALL
+                    SELECT a.actor_id, 0 FROM actors a
+                    JOIN tree t ON a.parent_actor_id = t.actor_id
+                 )
+                 SELECT j.actor_id, j.seq, j.epoch, j.event_type, j.correlation_id,
+                        j.causation_ref, j.payload_json, j.created_at_ms
+                 FROM journal_events j
+                 JOIN tree t ON j.actor_id = t.actor_id
+                 WHERE (t.is_root = 1 AND j.seq > ?2) OR (t.is_root = 0 AND j.seq > 0)
+                 ORDER BY j.created_at_ms ASC, j.actor_id ASC, j.seq ASC",
+            )
+            .map_err(db_err)?;
+        for ev in stmt
+            .query_map(params![actor_id, from_seq as i64], map_row)
+            .map_err(db_err)?
+        {
+            out.push(ev.map_err(db_err)?);
+        }
+    }
+
+    Ok(out)
+}
+

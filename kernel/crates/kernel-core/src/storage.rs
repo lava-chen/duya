@@ -1,0 +1,356 @@
+//! Storage trait and atomic transaction parameter/result contracts (spec §9.3).
+
+use kernel_protocol::{
+    ActorId, ActorRecord, ActorStatus, BudgetSpec, CapabilityGrant, CausationRef, ChannelMessage,
+    ChannelSeq, CheckpointRecord, CheckpointSeq, ClientControlSignal, ClientListActorEntriesReply,
+    ClientListActorEntriesRequest, ConnectionId, CorrelationId, EffectIntentRecord,
+    EffectResolution, EntryId, GrantId, GrantSpec, HarnessSpec, JournalEvent, JournalSeq,
+    JsonValue, KernelError, LeaseEpoch, MessagePriority, MessageStage, MountSpec, SenderIdentity,
+    StateEntryDraft, StateEntryRecord, SupervisionPolicy, TimestampMs, TrapDecision, TrapId,
+    TrapRecord, UsageTotals, UserJournalEventDraft,
+};
+
+/// 4-tuple lease validation input required on every fenced harness mutation.
+#[derive(Debug, Clone)]
+pub struct LeaseFence {
+    pub actor_id: ActorId,
+    pub epoch: LeaseEpoch,
+    pub connection_id: ConnectionId,
+    pub now_ms: TimestampMs,
+}
+
+#[derive(Debug, Clone)]
+pub struct CreateActorParams {
+    pub actor_id: ActorId,
+    pub parent_actor_id: Option<ActorId>,
+    pub root_correlation_id: CorrelationId,
+    pub harness_spec: HarnessSpec,
+    pub mounts: Vec<MountSpec>,
+    pub grants: Vec<GrantSpec>,
+    pub budget: BudgetSpec,
+    pub supervision: SupervisionPolicy,
+    pub metadata: JsonValue,
+    pub max_consecutive_failures: u32,
+    pub now_ms: TimestampMs,
+}
+
+#[derive(Debug, Clone)]
+pub struct ForkActorParams {
+    pub new_actor_id: ActorId,
+    pub source_actor_id: ActorId,
+    pub at_cp_seq: Option<CheckpointSeq>,
+    pub harness_spec: Option<HarnessSpec>,
+    pub mounts: Option<Vec<MountSpec>>,
+    pub grants: Option<Vec<GrantSpec>>,
+    pub budget: Option<BudgetSpec>,
+    pub supervision: Option<SupervisionPolicy>,
+    pub metadata: Option<JsonValue>,
+    pub max_consecutive_failures: u32,
+    pub now_ms: TimestampMs,
+}
+
+#[derive(Debug, Clone)]
+pub struct ClaimLeaseParams {
+    pub actor_id: ActorId,
+    pub lease_token_hash: String,
+    pub ttl_ms: i64,
+    pub now_ms: TimestampMs,
+}
+
+#[derive(Debug, Clone)]
+pub struct ClaimLeaseOutcome {
+    pub epoch: LeaseEpoch,
+    pub lease_expires_at_ms: TimestampMs,
+}
+
+#[derive(Debug, Clone)]
+pub struct AcceptHelloParams {
+    pub actor_id: ActorId,
+    pub lease_token_hash: String,
+    pub connection_id: ConnectionId,
+    pub ttl_ms: i64,
+    pub now_ms: TimestampMs,
+}
+
+#[derive(Debug, Clone)]
+pub struct AcceptHelloOutcome {
+    pub epoch: LeaseEpoch,
+    pub lease_expires_at_ms: TimestampMs,
+}
+
+#[derive(Debug, Clone)]
+pub struct HandleCrashParams {
+    pub actor_id: ActorId,
+    pub expected_epoch: LeaseEpoch,
+    pub reason: String,
+    pub now_ms: TimestampMs,
+}
+
+#[derive(Debug, Clone)]
+pub struct HandleCrashOutcome {
+    pub status: ActorStatus,
+    pub consecutive_failures: u32,
+    pub wake_at_ms: Option<TimestampMs>,
+    pub cascaded_actor_ids: Vec<ActorId>,
+}
+
+#[derive(Debug, Clone)]
+pub struct AdmitMessageParams {
+    pub actor_id: ActorId,
+    pub idempotency_key: String,
+    pub priority: MessagePriority,
+    pub sender: SenderIdentity,
+    pub correlation_id: Option<CorrelationId>,
+    pub causation_ref: Option<CausationRef>,
+    pub payload: JsonValue,
+    pub now_ms: TimestampMs,
+}
+
+#[derive(Debug, Clone)]
+pub struct AdmitMessageOutcome {
+    pub seq: ChannelSeq,
+    pub stage: MessageStage,
+    pub deduplicated: bool,
+    pub should_wake: bool,
+    pub is_steer: bool,
+}
+
+#[derive(Debug, Clone)]
+pub struct BeginEffectParams {
+    pub fence: LeaseFence,
+    pub idempotency_key: String,
+    pub resource: String,
+    pub action: String,
+    pub args: JsonValue,
+    pub side_effect: bool,
+    pub budget_estimate: UsageTotals,
+    pub ask_trap: bool,
+    pub trap_kind: Option<String>,
+    pub trap_prompt: Option<JsonValue>,
+}
+
+#[derive(Debug, Clone)]
+pub enum BeginEffectOutcome {
+    /// Ready to invoke driver off-DB.
+    Execute {
+        request_hash: String,
+        attempt_count: u32,
+        reserved: UsageTotals,
+    },
+    /// Hit `SETTLED` idempotency cache.
+    CachedResult {
+        result: JsonValue,
+        usage: UsageTotals,
+    },
+    /// Hit non-retryable `FAILED` idempotency cache.
+    CachedError { error: KernelError },
+    /// Hit `policy = ask` (new or still-open trap).
+    TrapPending { trap_id: TrapId },
+}
+
+#[derive(Debug, Clone)]
+pub struct SettleEffectParams {
+    pub fence: LeaseFence,
+    pub idempotency_key: String,
+    pub outcome: SettleEffectKind,
+    pub actual_usage: UsageTotals,
+}
+
+#[derive(Debug, Clone)]
+pub enum SettleEffectKind {
+    Settled { result: JsonValue },
+    Failed { error: KernelError, retryable: bool },
+    Cancelled { retryable: bool },
+    Unknown { reason: String },
+}
+
+#[derive(Debug, Clone)]
+pub struct ReconcileEffectParams {
+    pub actor_id: ActorId,
+    pub fence: Option<LeaseFence>,
+    pub idempotency_key: String,
+    pub resolution: EffectResolution,
+    pub reconciled_by: String,
+    pub evidence: Option<JsonValue>,
+    pub result: Option<JsonValue>,
+    pub actual_usage: Option<UsageTotals>,
+    pub now_ms: TimestampMs,
+}
+
+#[derive(Debug, Clone)]
+pub struct ResolveTrapParams {
+    pub trap_id: TrapId,
+    pub decision: TrapDecision,
+    pub payload: Option<JsonValue>,
+    pub resolved_by: String,
+    pub now_ms: TimestampMs,
+}
+
+#[derive(Debug, Clone)]
+pub struct ResolveTrapOutcome {
+    pub trap: TrapRecord,
+    pub control_msg_seq: ChannelSeq,
+    pub should_wake: bool,
+}
+
+#[derive(Debug, Clone)]
+pub struct CommitParams {
+    pub fence: LeaseFence,
+    pub expected_checkpoint_seq: CheckpointSeq,
+    pub control_state: Option<JsonValue>,
+    pub append_entries: Vec<StateEntryDraft>,
+    pub head_entry_id: Option<Option<EntryId>>,
+    pub base_entry_id: Option<Option<EntryId>>,
+    pub acked_seqs: Vec<ChannelSeq>,
+    pub flush_read_bytes: u64,
+    pub events: Vec<UserJournalEventDraft>,
+    pub terminal: bool,
+}
+
+#[derive(Debug, Clone)]
+pub struct CommitOutcome {
+    pub journal_seq: JournalSeq,
+    pub cp_seq: CheckpointSeq,
+    pub cascaded_actor_ids: Vec<ActorId>,
+}
+
+#[derive(Debug, Clone)]
+pub struct ParkParams {
+    pub fence: LeaseFence,
+    pub expected_checkpoint_seq: CheckpointSeq,
+    pub control_state: Option<JsonValue>,
+    pub append_entries: Vec<StateEntryDraft>,
+    pub head_entry_id: Option<Option<EntryId>>,
+    pub base_entry_id: Option<Option<EntryId>>,
+    pub acked_seqs: Vec<ChannelSeq>,
+    pub flush_read_bytes: u64,
+    pub wake_at_ms: Option<TimestampMs>,
+    pub reason: Option<String>,
+}
+
+#[derive(Debug, Clone)]
+pub enum ParkOutcome {
+    Parked {
+        cp_seq: CheckpointSeq,
+        terminated: bool,
+        cascaded_actor_ids: Vec<ActorId>,
+    },
+    Refused {
+        cp_seq: CheckpointSeq,
+        next_messages: Vec<ChannelMessage>,
+    },
+}
+
+#[derive(Debug, Clone)]
+pub struct SignalActorParams {
+    pub actor_id: ActorId,
+    pub signal: ClientControlSignal,
+    pub reason: Option<String>,
+    pub now_ms: TimestampMs,
+}
+
+#[derive(Debug, Clone)]
+pub struct SignalActorOutcome {
+    pub status: ActorStatus,
+    pub cancel_gen: u64,
+    pub propagated_actor_ids: Vec<ActorId>,
+    pub should_wake: bool,
+}
+
+#[derive(Debug, Clone)]
+pub struct BootstrapSnapshot {
+    pub actor: ActorRecord,
+    pub checkpoint: Option<CheckpointRecord>,
+    pub entries: Vec<StateEntryRecord>,
+    pub unacked_count: u64,
+    pub unresolved_effects: Vec<EffectIntentRecord>,
+    pub pending_traps: Vec<TrapRecord>,
+    pub grants: Vec<CapabilityGrant>,
+}
+
+/// Core storage contract implemented by `kernel-storage-sqlite`.
+pub trait KernelStorage: Send + Sync {
+    fn create_actor(&self, params: CreateActorParams) -> Result<ActorRecord, KernelError>;
+    fn fork_actor(&self, params: ForkActorParams) -> Result<ActorRecord, KernelError>;
+    fn get_actor(&self, actor_id: &str) -> Result<Option<ActorRecord>, KernelError>;
+
+    fn claim_lease(&self, params: ClaimLeaseParams) -> Result<ClaimLeaseOutcome, KernelError>;
+    fn accept_hello(&self, params: AcceptHelloParams) -> Result<AcceptHelloOutcome, KernelError>;
+    fn heartbeat(&self, fence: &LeaseFence, ttl_ms: i64) -> Result<TimestampMs, KernelError>;
+    fn handle_crash(&self, params: HandleCrashParams) -> Result<HandleCrashOutcome, KernelError>;
+
+    fn bootstrap(&self, fence: &LeaseFence) -> Result<BootstrapSnapshot, KernelError>;
+
+    fn admit_message(&self, params: AdmitMessageParams) -> Result<AdmitMessageOutcome, KernelError>;
+    fn deliver_next_message(
+        &self,
+        fence: &LeaseFence,
+    ) -> Result<Option<ChannelMessage>, KernelError>;
+    fn poll_steer(
+        &self,
+        fence: &LeaseFence,
+        limit: u32,
+    ) -> Result<Vec<ChannelMessage>, KernelError>;
+
+    fn begin_effect(&self, params: BeginEffectParams) -> Result<BeginEffectOutcome, KernelError>;
+    fn settle_effect(
+        &self,
+        params: SettleEffectParams,
+    ) -> Result<EffectIntentRecord, KernelError>;
+    fn reconcile_effect(
+        &self,
+        params: ReconcileEffectParams,
+    ) -> Result<EffectIntentRecord, KernelError>;
+    fn resolve_trap(&self, params: ResolveTrapParams) -> Result<ResolveTrapOutcome, KernelError>;
+
+    fn commit(&self, params: CommitParams) -> Result<CommitOutcome, KernelError>;
+    fn try_park(&self, params: ParkParams) -> Result<ParkOutcome, KernelError>;
+    fn signal_actor(&self, params: SignalActorParams) -> Result<SignalActorOutcome, KernelError>;
+
+    fn add_grant(
+        &self,
+        actor_id: &str,
+        grant: GrantSpec,
+        now_ms: TimestampMs,
+    ) -> Result<CapabilityGrant, KernelError>;
+    fn revoke_grant(
+        &self,
+        actor_id: &str,
+        grant_id: &GrantId,
+        now_ms: TimestampMs,
+    ) -> Result<bool, KernelError>;
+    fn list_grants(&self, actor_id: &str) -> Result<Vec<CapabilityGrant>, KernelError>;
+
+    fn read_journal(
+        &self,
+        actor_id: &str,
+        from_seq: JournalSeq,
+        include_children: bool,
+    ) -> Result<Vec<JournalEvent>, KernelError>;
+
+    fn list_actors(
+        &self,
+        status: Option<ActorStatus>,
+        parent_actor_id: Option<&str>,
+        limit: u32,
+    ) -> Result<Vec<ActorRecord>, KernelError>;
+    fn list_actor_entries(
+        &self,
+        req: &ClientListActorEntriesRequest,
+    ) -> Result<ClientListActorEntriesReply, KernelError>;
+    fn list_effects(
+        &self,
+        actor_id: &str,
+        status: Option<kernel_protocol::EffectStatus>,
+    ) -> Result<Vec<EffectIntentRecord>, KernelError>;
+    fn list_traps(
+        &self,
+        actor_id: Option<&str>,
+        status: Option<kernel_protocol::TrapStatus>,
+    ) -> Result<Vec<TrapRecord>, KernelError>;
+    fn find_due_wake_actors(&self, now_ms: TimestampMs) -> Result<Vec<ActorId>, KernelError>;
+    fn find_expired_lease_actors(
+        &self,
+        now_ms: TimestampMs,
+    ) -> Result<Vec<(ActorId, LeaseEpoch)>, KernelError>;
+}

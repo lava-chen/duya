@@ -1,0 +1,31 @@
+{
+  "name": "coding",
+  "version": "0.1.0",
+  "description": "Duya built-in local-first coding agent",
+  "entrypoint": {
+    "program": "node",
+    "args": ["./dist/bin/duya-harness.js", "--agent", "coding"]
+  },
+  "protocol": {
+    "id": "duya.coding/v1",
+    "traits": ["duya.conversation/v1", "duya.artifacts/v1"]
+  },
+  "assets": {
+    "skillsDir": "./skills"
+  },
+  "requires": {
+    "models": ["default"],
+    "resources": [
+      {
+        "resource": "/fs",
+        "actions": ["stat", "read", "readdir", "write"],
+        "reason": "Read, inspect, and atomically edit workspace files"
+      },
+      {
+        "resource": "/process",
+        "actions": ["run"],
+        "reason": "Run build, test, and verification commands inside the workspace sandbox"
+      }
+    ]
+  }
+}

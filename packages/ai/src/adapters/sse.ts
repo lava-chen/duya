@@ -1,0 +1,53 @@
+export interface SseEvent {
+  event: string;
+  data: string;
+}
+
+/**
+ * Parses an HTTP `text/event-stream` ReadableStream into discrete SSE events,
+ * supporting both `\n\n` and `\r\n\r\n` boundaries.
+ */
+export async function* readSseEvents(
+  body: ReadableStream<Uint8Array>,
+): AsyncGenerator<SseEvent, void, undefined> {
+  const reader = body.getReader();
+  const decoder = new TextDecoder("utf-8");
+  let buf = "";
+
+  const parseBlock = (rawBlock: string): SseEvent | null => {
+    let event = "message";
+    const dataLines: string[] = [];
+    for (const line of rawBlock.split(/\r?\n/)) {
+      if (!line || line.startsWith(":")) continue;
+      if (line.startsWith("event:")) {
+        event = line.slice(6).trim();
+      } else if (line.startsWith("data:")) {
+        dataLines.push(line.slice(5).trimStart());
+      }
+    }
+    if (dataLines.length === 0) return null;
+    return { event, data: dataLines.join("\n") };
+  };
+
+  try {
+    while (true) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      buf += decoder.decode(value, { stream: true }).replace(/\r\n/g, "\n");
+      let sepIdx: number;
+      while ((sepIdx = buf.indexOf("\n\n")) !== -1) {
+        const rawBlock = buf.slice(0, sepIdx);
+        buf = buf.slice(sepIdx + 2);
+        const ev = parseBlock(rawBlock);
+        if (ev) yield ev;
+      }
+    }
+    buf += decoder.decode().replace(/\r\n/g, "\n");
+    if (buf.trim()) {
+      const ev = parseBlock(buf);
+      if (ev) yield ev;
+    }
+  } finally {
+    reader.releaseLock();
+  }
+}

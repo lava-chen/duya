@@ -1,0 +1,28 @@
+# Duya Kernel task runner (self-contained inside `kernel/`).
+set shell := ["bash", "-euo", "pipefail", "-c"]
+
+default: check test
+
+# Regenerate canonical JSON Schema (`protocol/v1/schema.json`) and `@duya/protocol` TS types.
+codegen:
+    cargo run -p kernel-protocol --bin export_schema
+
+# Strict lint across all crates and targets.
+check:
+    cargo clippy --workspace --all-targets -- -D warnings
+
+# Run all Rust unit and SQLite storage conformance tests.
+test:
+    cargo test --workspace
+
+# Build the single-binary `duya-kerneld` daemon.
+build:
+    cargo build -p kerneld --bin duya-kerneld
+
+# Run full cross-process P0 + P1 conformance E2E suites against `duya-kerneld`.
+conformance: build
+    node scripts/run-p0-e2e.mjs
+    node scripts/run-p1-e2e.mjs
+
+# Run everything: codegen, lint, Rust tests, and cross-process conformance.
+all: codegen check test conformance

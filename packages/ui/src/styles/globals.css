@@ -1,0 +1,80 @@
+@import "tailwindcss";
+
+@import "./base.css";
+@import "./sidebar.css";
+@import "./chat.css";
+@import "./bot.css";
+@import "./titlebar.css";
+@import "./settings.css";
+@import "./welcome.css";
+@import "./skills.css";
+@import "./workspace.css";
+@import "./preview.css";
+@import "./mailbox.css";
+@import "./preview-drawer.css";
+@import "../components/diff/diff-styles.css";
+@import "./office-browser.css";
+@import "./code-review.css";
+@import "./code-review-v2.css";
+@import "./composer-panels.css";
+@import "./pages.css";
+@import "./file-workspace.css";
+@import "./sidebar-sections.css";
+@import "./workspace-lifecycle.css";
+@import "./background-tasks.css";
+
+@source "../";
+@plugin "@tailwindcss/typography";
+
+@theme {
+  --color-background: var(--main-bg);
+  --color-foreground: var(--foreground);
+  --color-muted-foreground: var(--muted);
+  --color-border: var(--border);
+  --color-accent: var(--accent);
+  --color-warning: var(--warning);
+  --color-warning-soft: var(--warning-soft);
+  --color-error: var(--error);
+  --color-error-soft: var(--error-soft);
+
+  /* Use the platform UI font stack throughout the interface. */
+  --font-sans: ui-sans-serif, -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "PingFang TC", "Hiragino Sans", "Microsoft YaHei", sans-serif;
+  --font-mono: 'Fira Mono', ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", "Courier New", monospace;
+  --font-serif: 'Copernicus', ui-serif, Georgia, Cambria, "Times New Roman", "Noto Serif CJK SC", "Source Han Serif SC", "PingFang SC", serif;
+}
+
+/* Context usage breakdown palette (slice D).
+   The light values are Claude Desktop's SAMPLED panel colours - do not
+   eyeball-adjust them. The dark set is a hand-picked twin: same hues,
+   lifted for the #1e1e1e surface, because the sampled ambers/greys drop
+   below 3:1 on a dark panel. */
+:root {
+  --usage-bucket-system: #eda100;
+  --usage-bucket-tools: #eb6834;
+  --usage-bucket-mcp: #2a78d6;
+  --usage-bucket-messages: #1baf7a;
+  --usage-bucket-files: #898781;
+  --usage-bucket-other: #c3c2b7;
+  --usage-bucket-free: #eeedec;
+}
+
+:root[data-theme="dark"] {
+  --usage-bucket-system: #f5b942;
+  --usage-bucket-tools: #ff8a5c;
+  --usage-bucket-mcp: #5aa2f0;
+  --usage-bucket-messages: #3fd39b;
+  --usage-bucket-files: #a8a6a0;
+  --usage-bucket-other: #7d7b73;
+  --usage-bucket-free: #45443f;
+}
+
+/* Running phase lamp pulse in the workflow timeline (WorkflowGraph). */
+@keyframes duya-pulse {
+  0%,
+  100% {
+    opacity: 1;
+  }
+  50% {
+    opacity: 0.4;
+  }
+}

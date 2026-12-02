@@ -1,0 +1,372 @@
+import { execFileSync } from "node:child_process";
+import fs from "node:fs";
+import http from "node:http";
+import os from "node:os";
+import path from "node:path";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import {
+  CODING_PROTOCOL_ID,
+  CODING_TRAITS,
+  type CodingStateEntryData,
+} from "@duya/harness/agents/coding/protocol";
+import type { GrantSpec } from "@duya/protocol";
+import { ensureLocalHost } from "./bootstrap.js";
+import { resolveKerneldBinary } from "./daemon.js";
+
+const ALLOW_ALL_CONSTRAINTS: GrantSpec["constraints"] = {
+  path_prefixes: null,
+  allowed_hosts: null,
+  allowed_methods: null,
+  allowed_programs: null,
+  allowed_harnesses: null,
+  max_timeout_ms: null,
+  max_bytes: null,
+  allowed_secrets: null,
+  extra: null,
+};
+
+function makeAllowGrant(resourcePattern: string): GrantSpec {
+  return {
+    resource_pattern: resourcePattern,
+    actions: ["*"],
+    policy: "allow",
+    constraints: ALLOW_ALL_CONSTRAINTS,
+    expires_at_ms: null,
+  };
+}
+
+async function waitFor<T>(
+  check: () => T | null | undefined | false,
+  label: string,
+  timeoutMs = 15_000,
+): Promise<T> {
+  const start = Date.now();
+  while (Date.now() - start < timeoutMs) {
+    const val = check();
+    if (val) return val;
+    await new Promise((r) => setTimeout(r, 40));
+  }
+  throw new Error(`Timed out waiting for: ${label}`);
+}
+
+const kerneldExists = fs.existsSync(resolveKerneldBinary());
+
+describe.skipIf(!kerneldExists)("Stage 1 Cross-Process E2E", () => {
+  let tmpDir: string;
+  let workspaceDir: string;
+  let dataDir: string;
+  let mockServer: http.Server;
+  let mockBaseUrl: string;
+  let crashInFlightHold: (() => void) | null = null;
+  let crashSignalHit = false;
+
+  beforeAll(async () => {
+    tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "duya-stage1-e2e-"));
+    workspaceDir = path.join(tmpDir, "workspace");
+    dataDir = path.join(tmpDir, "data");
+    fs.mkdirSync(workspaceDir, { recursive: true });
+    fs.mkdirSync(dataDir, { recursive: true });
+
+    mockServer = http.createServer(async (req, res) => {
+      if (req.method !== "POST" || req.url !== "/v1/chat/completions") {
+        res.statusCode = 404;
+        res.end();
+        return;
+      }
+      const chunks: Buffer[] = [];
+      for await (const chunk of req) chunks.push(chunk as Buffer);
+      const body = JSON.parse(Buffer.concat(chunks).toString("utf8")) as {
+        messages: Array<{ role: string; content: string | null; tool_calls?: unknown[] }>;
+      };
+
+      const messages = body.messages;
+      const lastUserIdx = messages.map((m) => m.role).lastIndexOf("user");
+      const lastUser = (lastUserIdx >= 0 ? messages[lastUserIdx]?.content : "") ?? "";
+      const toolCount =
+        lastUserIdx >= 0
+          ? messages.slice(lastUserIdx + 1).filter((m) => m.role === "tool").length
+          : 0;
+
+      res.writeHead(200, { "content-type": "text/event-stream" });
+
+      const sendChunk = (obj: unknown) => {
+        res.write(`data: ${JSON.stringify(obj)}\n\n`);
+      };
+
+      if (lastUser.includes("create_and_edit")) {
+        if (toolCount === 0) {
+          sendChunk({
+            choices: [
+              {
+                delta: {
+                  tool_calls: [
+                    {
+                      index: 0,
+                      id: "call_write",
+                      function: {
+                        name: "write",
+                        arguments: JSON.stringify({
+                          path: "/workspace/hello.txt",
+                          data: "hello world\n",
+                        }),
+                      },
+                    },
+                  ],
+                },
+              },
+            ],
+          });
+          sendChunk({
+            choices: [{ finish_reason: "tool_calls", delta: {} }],
+            usage: { prompt_tokens: 100, completion_tokens: 20 },
+          });
+        } else if (toolCount === 1) {
+          sendChunk({
+            choices: [
+              {
+                delta: {
+                  tool_calls: [
+                    {
+                      index: 0,
+                      id: "call_edit",
+                      function: {
+                        name: "edit",
+                        arguments: JSON.stringify({
+                          path: "/workspace/hello.txt",
+                          oldText: "world",
+                          newText: "duya",
+                        }),
+                      },
+                    },
+                  ],
+                },
+              },
+            ],
+          });
+          sendChunk({
+            choices: [{ finish_reason: "tool_calls", delta: {} }],
+            usage: { prompt_tokens: 120, completion_tokens: 25 },
+          });
+        } else {
+          sendChunk({ choices: [{ delta: { content: "Streamed " } }] });
+          await new Promise((r) => setTimeout(r, 20));
+          sendChunk({ choices: [{ delta: { content: "complete!" } }] });
+          sendChunk({
+            choices: [{ finish_reason: "stop", delta: {} }],
+            usage: { prompt_tokens: 150, completion_tokens: 10 },
+          });
+        }
+      } else if (lastUser.includes("crash_recovery")) {
+        if (toolCount === 0) {
+          sendChunk({
+            choices: [
+              {
+                delta: {
+                  tool_calls: [
+                    {
+                      index: 0,
+                      id: "call_crash_write",
+                      function: {
+                        name: "write",
+                        arguments: JSON.stringify({
+                          path: "/workspace/crash.txt",
+                          data: "persisted-before-kill",
+                        }),
+                      },
+                    },
+                  ],
+                },
+              },
+            ],
+          });
+          sendChunk({
+            choices: [{ finish_reason: "tool_calls", delta: {} }],
+            usage: { prompt_tokens: 50, completion_tokens: 15 },
+          });
+        } else if (!crashSignalHit) {
+          crashSignalHit = true;
+          // Hold this response open until the test SIGKILLs the harness process.
+          await new Promise<void>((resolve) => {
+            crashInFlightHold = resolve;
+            res.on("close", resolve);
+          });
+          return;
+        } else {
+          sendChunk({ choices: [{ delta: { content: "Recovered cleanly!" } }] });
+          sendChunk({
+            choices: [{ finish_reason: "stop", delta: {} }],
+            usage: { prompt_tokens: 80, completion_tokens: 8 },
+          });
+        }
+      } else if (lastUser.includes("follow_up_after_park")) {
+        const sawPrevious = messages.some(
+          (m) => typeof m.content === "string" && m.content.includes("Streamed complete!"),
+        );
+        sendChunk({
+          choices: [{ delta: { content: sawPrevious ? "Woke with full context!" : "Missing context!" } }],
+        });
+        sendChunk({
+          choices: [{ finish_reason: "stop", delta: {} }],
+          usage: { prompt_tokens: 90, completion_tokens: 8 },
+        });
+      } else {
+        sendChunk({ choices: [{ delta: { content: "ok" } }] });
+        sendChunk({
+          choices: [{ finish_reason: "stop", delta: {} }],
+          usage: { prompt_tokens: 10, completion_tokens: 2 },
+        });
+      }
+
+      res.write("data: [DONE]\n\n");
+      res.end();
+    });
+
+    await new Promise<void>((resolve) => {
+      mockServer.listen(0, "127.0.0.1", () => resolve());
+    });
+    const addr = mockServer.address() as { port: number };
+    mockBaseUrl = `http://127.0.0.1:${addr.port}`;
+  });
+
+  afterAll(async () => {
+    crashInFlightHold?.();
+    await new Promise<void>((resolve) => mockServer.close(() => resolve()));
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  });
+
+  it("runs streaming, /fs write+edit CAS, SIGKILL crash recovery, park+wake, and concurrent clients", async () => {
+    const host1 = await ensureLocalHost({
+      dataDir,
+      ephemeral: true,
+      harnessIdleMs: 700,
+      profiles: [
+        {
+          id: "default",
+          protocol: "openai",
+          upstreamModel: "gpt-4o",
+          baseUrl: mockBaseUrl,
+          apiKey: "test",
+        },
+      ],
+    });
+
+    // R6: Second concurrent client connecting to same kernel must reuse existing /models/default without PROVIDER_CONFLICT.
+    const host2 = await ensureLocalHost({
+      dataDir,
+      ephemeral: false,
+      harnessIdleMs: 700,
+      profiles: [
+        {
+          id: "default",
+          protocol: "openai",
+          upstreamModel: "gpt-4o",
+          baseUrl: mockBaseUrl,
+          apiKey: "test",
+        },
+      ],
+    });
+
+    try {
+      const spawned = await host1.sessions.createSession({
+        harnessSpec: { type: "template", name: host1.codingHarnessName },
+        protocol: CODING_PROTOCOL_ID,
+        traits: [...CODING_TRAITS],
+        mounts: [{ virtual_path: "/workspace", host_path: workspaceDir, mode: "read_write" }],
+        grants: [makeAllowGrant("/models/*"), makeAllowGrant("/fs"), makeAllowGrant("/process")],
+      });
+
+      const session = await host1.sessions.openSession(spawned.actor_id);
+      expect(session.protocol).toBe(CODING_PROTOCOL_ID);
+      expect(session.traits).toEqual([...CODING_TRAITS]);
+
+      let sawStreamingDelta = false;
+      const unsub = session.store.subscribe(() => {
+        const snap = session.store.getSnapshot();
+        for (const eph of Object.values(snap.ephemeralByCallId)) {
+          if (eph.kind === "model" && eph.text.includes("Streamed")) {
+            sawStreamingDelta = true;
+          }
+        }
+      });
+
+      // Gate 1 & 2: Streaming deltas -> atomic deduplication + real /fs write & edit (ETag CAS).
+      await session.send({
+        kind: "user_msg",
+        content: [{ type: "text", text: "create_and_edit" }],
+      });
+
+      await waitFor(() => {
+        const snap = session.store.getSnapshot();
+        return snap.entries.find(
+          (e) =>
+            e.kind === "conversation.assistant_turn" &&
+            (e.data as CodingStateEntryData & { stopReason?: string }).stopReason === "end_turn",
+        );
+      }, "turn 1 completion");
+
+      expect(sawStreamingDelta).toBe(true);
+      expect(session.store.getSnapshot().ephemeralByCallId).toEqual({});
+      expect(fs.readFileSync(path.join(workspaceDir, "hello.txt"), "utf8")).toBe("hello duya\n");
+
+      // Gate 4: Idle park -> ACTOR_PARKED -> follow-up wakes Harness with full context.
+      await waitFor(
+        () => session.store.getSnapshot().status === "PARKED",
+        "actor parked after idle timeout",
+      );
+
+      await session.send({
+        kind: "user_msg",
+        content: [{ type: "text", text: "follow_up_after_park" }],
+      });
+
+      const wakeReply = await waitFor(() => {
+        const snap = session.store.getSnapshot();
+        return snap.entries.find((e) => {
+          if (e.kind !== "conversation.assistant_turn") return false;
+          const d = e.data as Extract<CodingStateEntryData, { kind: "conversation.assistant_turn" }>;
+          return d.content.some(
+            (b) => b.type === "text" && b.text.includes("Woke with full context!"),
+          );
+        });
+      }, "wake after park with context");
+      expect(wakeReply).toBeDefined();
+
+      // Closing non-ephemeral host2 must NOT tear down shared daemon or providers.
+      await host2.dispose();
+      const healthAfterHost2 = await host1.client.health();
+      expect(healthAfterHost2.mounted_providers).toBeGreaterThanOrEqual(1);
+
+      // Gate 3: SIGKILL mid-model-call -> Kernel respawns -> reconciles EFFECT_UNKNOWN -> finishes turn!
+      await session.send({
+        kind: "user_msg",
+        content: [{ type: "text", text: "crash_recovery" }],
+      });
+
+      await waitFor(() => crashSignalHit, "mock server holding 2nd model request");
+      const pidsRaw = execFileSync("pgrep", ["-f", "duya-harness.js"], { encoding: "utf8" }).trim();
+      const harnessPid = Number(pidsRaw.split(/\s+/)[0]);
+      expect(Number.isInteger(harnessPid) && harnessPid > 0).toBe(true);
+      process.kill(harnessPid, "SIGKILL");
+
+      const recoveredTurn = await waitFor(() => {
+        const snap = session.store.getSnapshot();
+        return snap.entries.find((e) => {
+          if (e.kind !== "conversation.assistant_turn") return false;
+          const d = e.data as Extract<CodingStateEntryData, { kind: "conversation.assistant_turn" }>;
+          return d.content.some(
+            (b) => b.type === "text" && b.text.includes("Recovered cleanly!"),
+          );
+        });
+      }, "crash recovery turn", 20_000);
+      expect(recoveredTurn).toBeDefined();
+      expect(fs.readFileSync(path.join(workspaceDir, "crash.txt"), "utf8")).toBe(
+        "persisted-before-kill",
+      );
+
+      unsub();
+      await session.close();
+    } finally {
+      await host1.dispose();
+    }
+  }, 35_000);
+});

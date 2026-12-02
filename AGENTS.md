@@ -1,0 +1,67 @@
+# AGENTS.md
+
+Duya：本地优先的 AI Agent 工作台（Desktop / TUI / Web + Rust microkernel）。
+
+## 仓库结构
+
+| 路径 | 职责 |
+| --- | --- |
+| `kernel/` | 独立 Rust 工作区，包含 daemon、协议、存储、驱动、SDK 和跨进程验证 |
+| `apps/desktop/` | Electron 主进程、preload、渲染入口、语音、桌面资源和安装包 |
+| `apps/cli/` | CLI/TUI、独立 Host 与 worker 装配、发布打包和公开安装器 |
+| `apps/web/` | 浏览器入口和 loopback BFF，通过 HTTP 连接现行 Host |
+| `packages/` | 共享 UI、Host、Harness、协议、工具和基础库 |
+| `scripts/` | npm 工作区构建、ABI 检查和插件工具 |
+
+当前三端共用 TypeScript Host，Kernel 有独立的协议与发布生命周期。依赖方向、实际例外及退休代码见 [架构文档](docs/architecture.md)。
+
+## Git 工作流与多 Agent 协作
+
+默认直接在 `master` 上开发和提交，不强制创建 Feature Branch、PR 或 worktree。仅在确实需要隔离（如长期重构、高风险实验或外部贡献）时再建分支或 worktree。
+
+多个 Agent 或会话可能同时在同一工作区编辑不同文件。严禁覆盖或清理他人改动：
+
+- **精确暂存**：只提交本次会话中你自己修改的文件，使用显式路径 `git add <path1> <path2>`；禁止 `git add -A` 或 `git add .`。
+- **提交前核对**：执行 `git status` 确认暂存区只包含你的文件，不提交密钥、日志或临时产物。
+- **禁止破坏性操作**：禁止 `git reset --hard`、`git checkout .`、`git clean -fd`、`git stash`、`git push --force`。
+- **冲突处理**：遇到合并/变基冲突时，只解决你修改过的文件；若冲突涉及未修改文件，中止并询问用户。
+- **提交格式**：Conventional Commits，英文、祈使句、小写、无句号、标题不超过 72 字符，例如 `fix(host): handle worker exit cleanly`。
+- **发布**：打 tag（`kernel/v*`、`desktop/v*`、`cli/v*`、`web/v*`）或执行发布前须经用户明确确认；tag 版本须与对应 Cargo 或 npm 工作区清单一致。
+
+## 常用命令
+
+```bash
+# Kernel，在 kernel/ 下执行
+cargo clippy --workspace --all-targets -- -D warnings
+cargo test --workspace
+cargo build -p kerneld --bin duya-kerneld
+node scripts/run-p0-e2e.mjs && node scripts/run-p1-e2e.mjs
+
+# 产品，共用根目录 npm lockfile
+npm ci
+npm run -w @duya/desktop dev
+npm run -w @duya/desktop build
+npm run -w @duya/cli build
+npm run -w @duya/web build
+npm run -w @duya/web start
+npm run typecheck
+npx vitest run <test-file>
+```
+
+## 编码规范
+
+- TypeScript 启用 strict；外部输入用 `unknown` 窄化，在信任边界使用已有 schema helper 或 `zod` 校验。
+- 代码注释使用英文，解释“为什么”而非“做什么”。
+- 生产代码使用所属包的结构化 logger，禁止 `console.log/warn/error`，禁止记录密钥或消息正文。
+- UI 使用 `globals.css` 主题变量，同时适配 light / dark。
+- UI 文案遵循 *"Avoid unnecessary secondary labels and descriptions. Let the layout do the explaining."* —— 优先通过布局、间距与层级表达关系，避免冗余说明文字，同时保留必要的字段标识、状态/错误反馈和无障碍名称。
+- 修改 Electron `main` / `preload` 后，需重新构建（`npm run build:electron` 或 `npm run electron:build`）再做验证。
+
+## 针对性验证
+
+按改动范围选择验证，避免对无关模块重复跑全量测试：
+
+- **TS / UI / Host 改动**：运行受影响模块的针对性单测（`npx vitest run <path>`）和 `npm run typecheck`。
+- **Rust `kernel/` 改动**：运行 `npm run kernel:check` 与 `npm run kernel:test`；涉及协议、调度或驱动变更时加跑 `npm run kernel:conformance`。
+- **打包 / 构建脚本改动**：运行 `npm run electron:build` 验证产物。
+- 测试失败先定位根因，禁止吞掉退出码、跳过失败用例或放宽断言来换取通过。

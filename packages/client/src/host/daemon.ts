@@ -1,0 +1,139 @@
+import { spawn } from "node:child_process";
+import fs from "node:fs";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+import { connectClient } from "@duya/client-sdk";
+
+export interface EnsureKernelDaemonOptions {
+  dataDir: string;
+  socketPath?: string;
+  wsListen?: string;
+  sandbox?: "enforce" | "best-effort" | "disabled";
+  durability?: "full" | "normal";
+  logLevel?: string;
+  ephemeral?: boolean;
+  startupTimeoutMs?: number;
+}
+
+export interface KernelDaemonHandle {
+  readonly socketPath: string;
+  readonly spawned: boolean;
+  stop(): Promise<void>;
+}
+
+export function resolveKerneldBinary(): string {
+  if (process.env.DUYA_KERNELD_BIN) {
+    return process.env.DUYA_KERNELD_BIN;
+  }
+  const here = path.dirname(fileURLToPath(import.meta.url));
+  const candidates = [
+    path.resolve(here, "../../../../kernel/target/debug/duya-kerneld"),
+    path.resolve(here, "../../../../kernel/target/release/duya-kerneld"),
+    path.resolve(process.cwd(), "kernel/target/debug/duya-kerneld"),
+    path.resolve(process.cwd(), "kernel/target/release/duya-kerneld"),
+  ];
+  for (const candidate of candidates) {
+    if (fs.existsSync(candidate)) return candidate;
+  }
+  return "duya-kerneld";
+}
+
+async function probeKernel(socketPath: string): Promise<boolean> {
+  if (!fs.existsSync(socketPath)) return false;
+  try {
+    const client = await connectClient(socketPath);
+    try {
+      await client.health();
+      return true;
+    } finally {
+      client.close();
+    }
+  } catch {
+    return false;
+  }
+}
+
+export async function ensureKernelDaemon(
+  options: EnsureKernelDaemonOptions,
+): Promise<KernelDaemonHandle> {
+  fs.mkdirSync(options.dataDir, { recursive: true });
+  const socketPath = options.socketPath ?? path.join(options.dataDir, "kernel.sock");
+
+  if (await probeKernel(socketPath)) {
+    return {
+      socketPath,
+      spawned: false,
+      async stop() {},
+    };
+  }
+
+  const bin = resolveKerneldBinary();
+  const args = [
+    "serve",
+    "--data-dir",
+    options.dataDir,
+    "--socket",
+    socketPath,
+    "--sandbox",
+    options.sandbox ?? "best-effort",
+    "--durability",
+    options.durability ?? "full",
+    "--log-level",
+    options.logLevel ?? "warn",
+  ];
+  if (options.wsListen) {
+    args.push("--ws-listen", options.wsListen);
+  }
+
+  const ephemeral = Boolean(options.ephemeral);
+  const child = spawn(bin, args, {
+    detached: !ephemeral,
+    stdio: ephemeral ? ["ignore", "ignore", "pipe"] : "ignore",
+  });
+  let earlyExitError: Error | null = null;
+  let stderrTail = "";
+  if (ephemeral && child.stderr) {
+    child.stderr.on("data", (chunk: Buffer) => {
+      stderrTail = (stderrTail + chunk.toString("utf8")).slice(-2000);
+    });
+  }
+  child.once("exit", (code, signal) => {
+    earlyExitError = new Error(
+      `duya-kerneld exited early (code=${code}, signal=${signal})${stderrTail ? `: ${stderrTail}` : ""}`,
+    );
+  });
+  if (!ephemeral) {
+    child.unref();
+  }
+
+  const deadline = Date.now() + (options.startupTimeoutMs ?? 8000);
+  while (Date.now() < deadline) {
+    if (earlyExitError) throw earlyExitError;
+    if (await probeKernel(socketPath)) {
+      return {
+        socketPath,
+        spawned: true,
+        async stop() {
+          if (!ephemeral) return;
+          if (child.exitCode === null && child.signalCode === null) {
+            child.kill("SIGTERM");
+            await new Promise<void>((resolve) => {
+              const timer = setTimeout(() => {
+                if (child.exitCode === null) child.kill("SIGKILL");
+                resolve();
+              }, 2000);
+              child.once("exit", () => {
+                clearTimeout(timer);
+                resolve();
+              });
+            });
+          }
+        },
+      };
+    }
+    await new Promise((r) => setTimeout(r, 40));
+  }
+
+  if (ephemeral && child.exitCode === null) child.kill("SIGKILL");
+  throw new Error(`Timed out waiting for duya-kerneld at ${socketPath}`);
+}
