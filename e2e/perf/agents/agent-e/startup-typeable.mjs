@@ -37,7 +37,7 @@ const samples = Number(args[args.indexOf('--samples') + 1]) || 5;
 const jsonOut = args.includes('--json') ? args[args.indexOf('--json') + 1] : null;
 
 if (!fs.existsSync(path.join(repoRoot, 'dist', 'index.html'))) {
-  console.error('[agent-e] dist/index.html missing — run `npx vite build` first');
+  console.error('[agent-e] dist/index.html missing — run `npm run build` first');
   process.exit(2);
 }
 if (!fs.existsSync(path.join(repoRoot, 'dist-electron', 'main.js'))) {

@@ -50,7 +50,7 @@ export function assertProductionBuild() {
         + '\nBuild it first:\n'
         + '  npm run bundle:worker\n'
         + '  npm run build:electron\n'
-        + '  npx vite build\n',
+        + '  npm run build\n',
     );
   }
   const worker = path.join(REPO_ROOT, 'packages', 'host', 'bundle', 'worker-entry.js');

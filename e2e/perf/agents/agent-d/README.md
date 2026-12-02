@@ -37,7 +37,7 @@ The app must be built first (the harness drives the real main process):
 ```powershell
 npm run build:packages
 npm run build:electron
-npx vite build
+npm run build
 ```
 
 Then:
