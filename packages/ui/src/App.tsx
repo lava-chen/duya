@@ -71,7 +71,6 @@ const NewChatView = lazy(() => import("@/components/chat/NewChatView").then((m) 
 const SkillsView = lazy(() => import("@/components/skills/SkillsView").then((m) => ({ default: m.SkillsView })));
 const AutomationView = lazy(() => import("@/components/automation/AutomationView").then((m) => ({ default: m.AutomationView })));
 const WorkflowPage = lazy(() => import("@/components/workflow/WorkflowPage").then((m) => ({ default: m.WorkflowPage })));
-const ProjectsView = lazy(() => import("@/components/projects/ProjectsView").then((m) => ({ default: m.ProjectsView })));
 const ProjectWorkspaceView = lazy(() => import("@/components/projects/ProjectWorkspaceView").then((m) => ({ default: m.ProjectWorkspaceView })));
 const ProjectSessionBanner = lazy(() => import("@/components/projects/ProjectSessionBanner").then((m) => ({ default: m.ProjectSessionBanner })));
 const ExtensionsPage = lazy(() => import("@/components/extensions/ExtensionsPage").then((m) => ({ default: m.ExtensionsPage })));
@@ -1309,7 +1308,6 @@ function AppShellInner({ onReady, uiServices }: { onReady?: () => void; uiServic
               onRunRequestConsumed={consumeWorkflowRunRequest}
             />
           )}
-          {currentView === 'projects' && <ProjectsView />}
           {(currentView === 'apps' || currentView === 'extensions') && (
             <ExtensionsPage key={currentView} initialTab={currentView === 'apps' ? 'installed' : 'marketplace'} />
           )}
@@ -1334,12 +1332,6 @@ function AppShellInner({ onReady, uiServices }: { onReady?: () => void; uiServic
             onRunRequestConsumed={consumeWorkflowRunRequest}
           />
         );
-      case 'projects':
-        // Plan 525 Phase 2: Projects page must be reachable even when no
-        // session has ever been mounted (chatEverMountedRef stays false on
-        // a brand-new install). The `shouldRenderChat` branch above also
-        // routes `projects`, so this only fires on first-launch paths.
-        return <ProjectsView />;
       case 'apps':
         return <ExtensionsPage key="apps" initialTab="installed" />;
       case 'settings':

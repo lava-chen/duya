@@ -112,7 +112,7 @@ export interface CreateProjectDialogSubmit {
   color: string | null;
 }
 
-/** Prefill for edit mode (ProjectsView "编辑项目"). */
+/** Prefill for edit mode. */
 export interface CreateProjectDialogInitial {
   name?: string;
   paths?: string[];

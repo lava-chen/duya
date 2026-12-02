@@ -12,7 +12,7 @@
  *
  * This module is the only place that composes those primitives.  All callers
  * (sidebar `ProjectGroupItem`, sidebar `ThreadListItem`, projects page
- * `ProjectsView`, the new shared `RemoveProjectConfirm` modal) invoke these
+ * the shared `RemoveProjectConfirm` modal) invoke these
  * exports verbatim — no other file is allowed to call `archiveThreadIPC` /
  * `deleteThreadIPC` / `projects.delete` directly when the operation is
  * user-triggered from a menu.
