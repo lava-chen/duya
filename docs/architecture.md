@@ -8,7 +8,7 @@ apps/
   web/                  Browser shell, loopback Node BFF, local distribution
 packages/               Shared Host, Harness, UI, client and capability libraries
 plugins/                Example plugins
-docs/                   Architecture and contributor assets
+docs/                   Architecture and project documentation
 scripts/                Workspace builds, ABI tools and plugin tooling
 .github/workflows/      Change-based CI and version-tagged releases
 ```

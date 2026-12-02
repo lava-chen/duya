@@ -1,14 +1,8 @@
-<p align="center">
-  <img src="./docs/assets/hero.gif" width="100%" alt="Duya — open-source agent infrastructure with Desktop, TUI, and Web interfaces">
-</p>
+# Duya
 
-<h1 align="center">Duya</h1>
+**A local-first agent platform built around a Rust microkernel.** Durable actors, capability-scoped resources, and an open harness framework for Desktop, CLI/TUI, and Web.
 
-<p align="center">
-  Open-source, local-first agent infrastructure for Desktop, TUI, and Web — one runtime, multiple ways to work.
-</p>
-
-<p align="center">
+<p>
   <a href="https://github.com/lava-chen/duya/releases">
     <img src="https://img.shields.io/github/v/release/lava-chen/duya?style=flat-square" alt="Latest GitHub release">
   </a>
@@ -17,257 +11,171 @@
   </a>
 </p>
 
-> **Project status:** Desktop is in public beta. The terminal TUI is under active development, and the Web client is an early-stage, local-only interface. These surfaces share a foundation but do not yet have feature parity.
+> **Project status:** The Rust Kernel is independently buildable, and its core durability and capability mechanisms are in place. Desktop, CLI/TUI, and Web still use the TypeScript Host for their shipping product paths; the Kernel integration and product cutover are progressing in stages. Desktop is in public beta. Web is a local-only development surface.
 
-Duya is a local-first Agent foundation. This repository contains an independently buildable Rust microkernel and three product workspaces for Desktop, CLI/TUI, and Web. The products currently share the TypeScript Host and Harness.
+Duya separates durable execution infrastructure from agent behavior. The Rust microkernel owns scheduling, persistence, capability enforcement, message delivery, and side-effect safety. Replaceable user-space harnesses own model reasoning, prompts, context engineering, and domain tools.
 
-"Local-first" refers to local Host/workspace operation and state, not a guarantee of offline execution. Remote model providers receive the context needed for model requests; browser and connected tools make their own network calls. You can use local Ollama for local inference. The Web BFF listens only on loopback and normally connects to the local standalone Host; it is not a hosted multi-user service.
-
----
-
-## One task, end to end
-
-Start with one concrete task:
-
-```text
-Research how local-first AI agents differ from cloud agents.
-Use the browser to collect reliable sources, then create a cited Markdown note in this project.
-```
-
-During the run, Duya can:
-
-1. Open and navigate pages in its browser instead of relying only on search snippets.
-2. Show browser, file, and terminal activity as tool cards you can inspect.
-3. Pause for approval when the selected permission mode requires it.
-4. Write the finished note into the project so it remains useful after the chat ends.
-
-You can send a correction or new constraint while the task is still running. Duya will apply it at a safe checkpoint or queue it for the next turn rather than making you restart the session.
-
----
-
-## One agent foundation, three interfaces
-
-| Interface | Role | Current status |
-| --- | --- | --- |
-| **Desktop** (`apps/desktop`) | Electron workbench for chat, project files, tool activity, previews, and permissions | Public beta; the most complete user-facing path |
-| **TUI** (`apps/cli`) | Terminal chat and CLI control plane using the Host API | Active development; runnable from the repository |
-| **Web** (`apps/web`) | Browser client mounting the shared React UI through a local BFF | Early-stage, loopback-only; not a remote deployment |
-
-All three build on a shared set of packages: **Agent Protocol → Agent Core / Runtime → Host → clients**. The Host manages runs, workers, permissions, and event transport; client interfaces present and control that work. Each surface has different maturity and capabilities today.
-
-Duya also exposes extension points through tool capabilities, Skills, MCP, and its evolving plugin system. MCP and plugin configuration is available through the Desktop and CLI control paths; the Web client does not yet provide extension management. Plugin trust and permission controls are not a guarantee of a hardened operating-system sandbox. See [apps/web/README.md](./apps/web/README.md) for Web limitations.
-
----
-
-## What can Duya do?
-
-The following describes capabilities in the project, primarily exposed through the Desktop workbench. Not every feature is available in TUI and Web yet.
-
-<img src="./docs/assets/section-what.svg" width="100%" alt="What can Duya do? Browser, files, shell, canvas, and MCP capabilities">
-
-### Research with an interactive browser
-
-Open pages, click controls, type into forms, scroll, manage tabs, take screenshots, and inspect page or network output. This is useful when research requires interacting with a website rather than calling a search API once.
-
-### Read and change project files
-
-Search, read, create, and edit files in the selected workspace. File changes remain ordinary project files, and generated or modified files can be opened from their tool cards.
-
-### Run terminal workflows
-
-Execute shell commands, review their output, and use the result in the next step of a task. The default **Ask** permission mode separates routine reads from actions that require approval; **Auto** and **Bypass** are explicit opt-in modes with warnings.
-
-### Give the agent durable project context
-
-Pin the notes, specifications, agent instructions, and other reference files that should guide the work. Duya uses those references with the current project and session instead of guessing from unrelated files.
-
-### Create and inspect artifacts
-
-Render Markdown, diagrams, charts, dashboards, document previews, and interactive widgets inside the workspace. Keep the explanation in chat while opening the resulting file or visual beside it.
-
-### Extend the tool surface
-
-Install Skills, connect MCP servers, and use plugins to add specialized instructions and tools. These capabilities stay visible in the app rather than becoming an invisible global prompt.
-
-### Organize work on a canvas
-
-Conductor is an experimental project canvas for documents, shapes, tables, links, and agent-created diagrams. It is available for exploratory workflows, but it should not yet be treated as a fully stabilized core path.
-
----
-
-## Quick start
-
-### Desktop: install the public beta
-
-#### 1. Download a beta build
-
-Get the latest package from [GitHub Releases](https://github.com/lava-chen/duya/releases).
-
-| Platform | Package | Beta status |
-| --- | --- | --- |
-| Windows x64 | `.exe` installer | Primary packaged test path |
-| macOS Intel / Apple silicon | `.dmg` | Available, with less smoke-test coverage |
-| Linux | `.AppImage`, `.deb`, or `.rpm` | Available, with less smoke-test coverage |
-
-#### 2. Configure a model
-
-In the provider settings, choose one of these paths:
-
-- Connect a hosted provider or compatible API endpoint and enter its API key.
-- Connect local Ollama, which does not require a hosted-model API key.
-
-Duya includes presets for common providers and also accepts compatible custom endpoints. Provider availability, model access, pricing, and data handling remain subject to the provider you choose.
-
-#### 3. Open a project
-
-Choose the folder Duya should work in. This folder becomes the task's project context and default working directory for file search, edits, commands, references, and generated outputs.
-
-#### 4. Run the first task
-
-Use the end-to-end research prompt above. A successful first run should show browser activity in the conversation and produce a Markdown note inside the selected project.
-
-### CLI/TUI: official installation
-
-Use the official GitHub installer to download the latest stable CLI/TUI release. No separate Node.js installation is required.
-
-macOS or Linux:
-
-```bash
-curl -fsSL https://raw.githubusercontent.com/lava-chen/duya/master/install.sh | sh
-```
-
-Windows x64, from PowerShell:
-
-```powershell
-irm https://raw.githubusercontent.com/lava-chen/duya/master/install.ps1 | iex
-```
-
-The installers verify the release checksum and install for the current user. Run `duya upgrade` on macOS/Linux, or rerun the PowerShell installer on Windows, to update. The Windows installer becomes available with the first stable Windows CLI release.
-
-To run the TUI from a source checkout instead:
-
-```bash
-npm ci
-npm run -w @duya/cli build
-npm run dev:tui
-```
-
-The TUI starts an ephemeral local Host by default. For other CLI commands, see [`apps/cli`](./packages/cli). CLI releases use their own `cli/v*` tags and release workflow; Desktop remains on its independent release line.
-
-### Web: connect to a local Host
-
-The Web client is an early local development surface. The BFF listens on `127.0.0.1` and connects to a running standalone Host; it does not provide remote-user authentication or a hosted deployment. From a fresh checkout, start the Host in one terminal:
-
-```bash
-npm ci
-npm run -w @duya/cli build
-node apps/cli/bundle/cli.cjs serve
-```
-
-Then build and start the Web client in another terminal:
-
-```bash
-npm run -w @duya/web build
-npm run -w @duya/web start
-```
-
-Web releases bundle the local Node server and browser assets as a standalone archive. See [apps/web/README.md](./apps/web/README.md) for Host discovery, configuration, and current acceptance-test limitations.
-
----
-
-## Privacy and control
-
-<img src="./docs/assets/section-privacy.svg" width="100%" alt="Privacy and control with permission prompts enabled">
-
-Duya is designed around a local Host and local persistence, but local-first is not the same as offline or end-to-end encrypted. Exact storage and credential handling vary by surface; the details below primarily describe Desktop.
-
-### What stays on your computer
-
-- Conversation history, session state, tool results, and project references are persisted locally.
-- Project files are read and changed in the workspace you selected.
-- Provider configuration is stored in Duya's local app-data directory.
-- API keys are protected with Electron `safeStorage` when operating-system encryption is available, and Duya requests owner-only permissions for the configuration file on platforms that support them. If `safeStorage` is unavailable, the configuration remains local but should not be treated as encrypted at rest.
-
-### What can leave your computer
-
-- A remote model provider receives the prompts, conversation context, tool results, and file-derived context needed for each model request.
-- Browser research contacts the websites you ask Duya to visit.
-- Connected MCP servers, plugins, gateways, and other external services follow their own data paths and policies.
-
-Using local Ollama can keep model inference local, but browser requests and any external tools you enable still use the network. Duya's local database and ordinary project files are not end-to-end encrypted by Duya itself, so operating-system account and disk security still matter.
-
-### Permission modes
-
-- **Ask** is the safe default. Routine reads can proceed while writes, edits, commands, or other protected actions can pause for a decision according to the active permission rules.
-- **Auto** reduces prompts for approved categories of work.
-- **Bypass** grants broad execution authority and should only be enabled when you understand the workspace and task.
-
-Tool calls remain visible in the conversation, and switching to a less restrictive mode requires an explicit confirmation in the UI.
-
----
+“Local-first” describes where the Host, workspace, and state run; it does not promise offline use. Remote model providers receive the context required for requests, and browser or connected tools make their own network calls. The Web BFF listens on loopback and connects to a local Host; it is not a hosted multi-user service.
 
 ## Architecture
 
-<img src="./docs/assets/workflow.svg" width="100%" alt="Duya Desktop workflow and local agent execution" />
+```mermaid
+flowchart TB
+  subgraph surfaces["Product surfaces"]
+    desktop["Desktop · Electron"]
+    cli["CLI · TUI"]
+    web["Web · browser"]
+  end
 
-The [Kernel](./kernel/README.md) owns the daemon, actor scheduling, capability enforcement, durable storage and its wire protocol. The Kernel has its own build, SDKs and conformance suite. The shipping Desktop, CLI/TUI and Web products use the TypeScript Host and Harness for runs and tool execution. The [repository architecture](./docs/architecture.md) records the active dependency graph and the Kernel migration boundary.
+  subgraph current["Current shipping product path"]
+    bff["Loopback BFF"]
+    host["TypeScript Host"]
+    harness["TypeScript Harness"]
+    desktop --> host
+    cli --> host
+    web --> bff --> host
+    host --> harness
+  end
 
----
+  subgraph kernel["Rust microkernel · product cutover in progress"]
+    sdk["Client and Harness SDKs<br/>Rust · TypeScript · Python"]
+    daemon["duya-kerneld"]
+    actors["Actors · fenced leases · channels<br/>Journal · checkpoints · state entries"]
+    ledger["Two-phase Effect Ledger"]
+    gateway["Capability Resource Gateway"]
+    drivers["Built-in drivers<br/>/fs · /process · /net · /secrets"]
+    providers["Mounted providers<br/>/models · /ext/*"]
+    sdk -->|"UDS NDJSON / WebSocket"| daemon
+    daemon --> actors
+    daemon --> ledger
+    daemon --> gateway
+    gateway --> drivers
+    gateway --> providers
+  end
 
-## Maturity and known limits
-
-Duya is evolving rapidly. The Desktop app is a public beta, while TUI and Web are still being hardened:
-
-- Desktop onboarding, packaged upgrades, and macOS/Linux releases need broader smoke testing.
-- TUI runs against a local Host; command support and user experience continue to evolve.
-- Web currently binds to `127.0.0.1`, uses a local BFF, and has **no remote-access authentication**. Full worker/browser-chat and refresh-recovery acceptance still need verification.
-- Conductor and advanced workspace workflows remain experimental.
-- Process separation and permission gates are not equivalent to universal sandbox security.
-- Hosted model providers determine their own availability, pricing, and retention policies.
-
-Keep backups for sensitive work and review tool permissions before running an agent.
-
----
-
-## Development
-
-Kernel development uses Cargo from the Kernel directory.
-
-```bash
-cd kernel
-cargo clippy --workspace --all-targets -- -D warnings
-cargo test --workspace
-cargo build -p kerneld --bin duya-kerneld
-node scripts/run-p0-e2e.mjs
-node scripts/run-p1-e2e.mjs
+  model["@duya/ai Model Provider"] --> providers
+  host -. "staged migration" .-> sdk
 ```
 
-Product development uses npm workspaces from the repository root.
+The diagram distinguishes the current product runtime from the Kernel path. The Kernel is a separate Rust workspace with its own protocol, SDKs, providers, and conformance suite. The products are moving toward that runtime in stages; they have not all cut over yet. See [the repository architecture](docs/architecture.md) and the [Kernel specification](kernel/docs/spec.md).
+
+## Kernel design
+
+- **Mechanism, not policy.** `duya-kerneld` does not own user configuration, prompt construction, an MCP implementation, or an agent loop. It accepts daemon options through CLI flags. Control planes mount providers and grant capabilities dynamically.
+- **Durable actors.** Fenced leases (`lease_epoch`) prevent stale workers from committing. Channels use explicit acknowledgement, and immutable versioned checkpoints represent incremental state changes as O(1) entries. An idle actor can call `park()` and resume for a new message, resolved trap, or timer.
+- **Side-effect safety.** Mutations pass through an ACID Effect Ledger with request-scoped idempotency and upfront budget reservation. If a process crashes during an effect, the ledger records `UNKNOWN` for reconciliation instead of silently replaying an irreversible action.
+- **Capability-scoped resources.** Drivers expose resources such as `/fs`, `/process`, and `/net` through the same gateway used for mounted providers. Actors only receive the resource capabilities granted to them.
+- **One public harness surface.** Built-in and community agents use the same Harness interfaces and `agent.json` manifest. Official agents do not receive a privileged Kernel API.
+
+## Build an agent
+
+Choose the level of control that fits the task:
+
+1. **Configure an existing agent.** Customize prompts, Skills, tools, and memory without writing a new runtime.
+2. **Compose a TypeScript Harness.** Use the shared lifecycle shell with optional ReAct, context, Skills, and tool kits.
+3. **Implement the Kernel ABI directly.** Write a custom harness in Rust, TypeScript, Python, Go, or another language that can speak the UDS NDJSON syscall protocol.
+
+A small TypeScript Harness can load Skills through the capability-scoped filesystem and expose them as an extension:
+
+```ts
+import { runAgent } from "@duya/harness/runtime";
+import { createReAct } from "@duya/harness/kits/react";
+import {
+  createSkillsExtension,
+  loadSkills,
+} from "@duya/harness/kits/skills";
+
+await runAgent(async (ctx) => {
+  const protocol = "community.research/v1";
+  const traits = ["duya.conversation/v1", "duya.artifacts/v1"];
+  const skills = await loadSkills(ctx.fs, [
+    "/agent/skills",
+    "/workspace/.duya/skills",
+  ]);
+
+  return {
+    protocol,
+    traits,
+    strategy: createReAct({
+      protocol,
+      traits,
+      modelProfile: "default",
+      systemPrompt: "You are a research paper analysis assistant.",
+    }),
+    extensions: skills.length > 0 ? [createSkillsExtension(skills)] : [],
+  };
+});
+```
+
+For a lower-level harness, the Kernel ABI includes `hello`, `bootstrap`, `receive`, `poll_steer`, `invoke`, `commit`, `park`, `spawn`, and `send`. The normative request and response shapes are in [the protocol specification](kernel/docs/spec.md).
+
+## Repository layout
+
+```text
+duya/
+├── kernel/                     # Rust microkernel, protocol, SDKs, providers, conformance
+│   ├── crates/                  # Core, storage, drivers, host, SDK, daemon
+│   ├── sdks/                    # TypeScript and Python SDKs
+│   ├── providers/               # Model provider and MCP bridge
+│   ├── examples/                # Cross-language harnesses and mock providers
+│   └── docs/spec.md             # Normative Kernel and protocol specification
+├── packages/
+│   ├── ai/                      # Model schemas, adapters, Kernel Model Provider
+│   ├── harness/                 # Runtime, agent kits, extensions, built-in agents
+│   ├── client/                  # Client projection and local Host integration
+│   └── ui/                      # Shared React views
+├── apps/
+│   ├── desktop/                 # Electron app, voice, native resources, installers
+│   ├── cli/                     # CLI/TUI, Host assembly, worker and installers
+│   └── web/                     # Browser client and loopback BFF
+├── docs/                        # Architecture and project documentation
+└── scripts/                     # Workspace builds, ABI checks, and plugin tools
+```
+
+## Getting started
+
+### Prerequisites
+
+- Node.js 22 or newer and npm
+- Rust stable for Kernel development
+
+### Build and verify
+
+Run TypeScript workspace commands from the repository root:
 
 ```bash
 npm ci
-npm run -w @duya/desktop dev
-npm run -w @duya/cli dev
-npm run -w @duya/web build
-npm run -w @duya/web start
 npm run typecheck
+npm test
 ```
 
-```text
-kernel/          Rust daemon, protocol, SDKs and conformance
-apps/desktop/    Electron app, voice, packaging and native resources
-apps/cli/        CLI/TUI, standalone Host assembly and installers
-apps/web/        Browser client and local BFF
-packages/        Shared TypeScript libraries
-docs/            Repository architecture and contributor assets
-scripts/         Repository tools
-.github/         CI and release workflows
+Run Kernel commands from the repository root:
+
+```bash
+npm run kernel:check
+npm run kernel:test
+npm run kernel:build
+npm run kernel:conformance
 ```
 
-See [AGENTS.md](./AGENTS.md) and [CONTRIBUTING.md](./CONTRIBUTING.md) for verification and release commands.
+### Run a product locally
 
----
+- **Desktop:** `npm run -w @duya/desktop dev`
+- **CLI/TUI:** `npm run build:cli` followed by `npm run dev:tui`
+- **Web:** start a compatible local Host, then run `npm run -w @duya/web build` and `npm run -w @duya/web start`
+
+For release downloads, see [GitHub Releases](https://github.com/lava-chen/duya/releases). The CLI installers are [`install.sh`](install.sh) and [`install.ps1`](install.ps1).
+
+## Status and limits
+
+- **Kernel core:** Rust daemon, SQLite WAL storage, lease fencing, explicit-ack channels, incremental state entries, two-phase effects, capability-scoped resources, dynamic providers, and protocol code generation.
+- **Stage 1 — in progress:** Connect the model provider, Harness lifecycle and ReAct kit, Coding Agent, client projection/local Host, and headless CLI verification in one vertical slice.
+- **Stage 2 — planned:** Complete the CLI/TUI workflow for streaming, steering, cancellation, trap approval, session forks, instruction and Skill loading, auto-compaction, and interactive process sessions.
+- **Stage 3 — planned:** Move Desktop and Web onto the shared client and UI path, then add operating-system sandboxing through mount specifications.
+- **Stage 4 — planned:** Add the official MCP Resource Provider, multi-agent Coordinator, autonomous Bot, and Memory agents.
+
+The current Desktop app is a public beta; CLI/TUI and Web are still developing. The Web BFF binds to `127.0.0.1` and does not provide remote-user authentication. Plugin permissions and process separation are not a guarantee of hardened operating-system isolation. Remote model providers determine their own availability, pricing, and data-retention policies.
 
 ## License
 
-[MIT](./LICENSE)
+[MIT](LICENSE)
