@@ -2,6 +2,8 @@ import { EditorBuffer } from "./engine/index.js";
 import type { AuthAccountMeta, ProviderDefinition, ResolvedModelSpec } from "@duya/ai";
 import type { OAuthInteractionDriver } from "@duya/ai/auth";
 import {
+  getAgentCommands,
+  sendAgentCommand,
   isSessionRunning,
   type DuyaSessionClient,
   type OpenSessionHandle,
@@ -100,6 +102,7 @@ export class TuiController {
   private ui: TuiUiState;
   readonly editor = new EditorBuffer();
   private slashIndex = 0;
+  private slashPath: SlashMenuItem[] = [];
   private slashDismissed = false;
   private scrollLimit = 0;
 
@@ -435,23 +438,33 @@ export class TuiController {
     });
   }
 
-  getSlashMenu(): { items: readonly SlashMenuItem[]; selected: number } | undefined {
+  getSlashMenu(): { items: readonly SlashMenuItem[]; selected: number; path: readonly string[] } | undefined {
     if (this.ui.view !== "session" || this.slashDismissed) return undefined;
-    const items = matchSlashCommands(this.editor.text);
-    return items && { items, selected: this.slashIndex };
+    const items = this.slashPath.length
+      ? this.slashPath[this.slashPath.length - 1]?.children
+      : matchSlashCommands(this.editor.text, this.activeSession ? getAgentCommands(this.activeSession.store.getSnapshot()) : []);
+    return items && { items, selected: this.slashIndex, path: this.slashPath.map((item) => item.id) };
   }
 
   async chooseSlashCommand(id: string, completeOnly = false): Promise<void> {
     const item = this.getSlashMenu()?.items.find((command) => command.id === id);
     if (!item) return;
+    if (item.children) {
+      this.slashPath = [...this.slashPath, item];
+      this.slashIndex = 0;
+      this.notify();
+      return;
+    }
     if (completeOnly || item.required) {
-      this.editor.text = `/${item.id}${item.argument ? " " : ""}`;
+      this.editor.text = item.argument ? `/${item.id} ` : `/${item.id}`;
       this.editor.cursor = this.editor.text.length;
+      this.slashPath = [];
       this.updateInput(true);
       return;
     }
+    this.slashPath = [];
     this.resetInput();
-    await this.handleInputLine(`/${item.id}`);
+    await this.handleInputLine(item.value ?? `/${item.id}`);
   }
 
   setScrollLimit(limit: number): void {
@@ -467,7 +480,20 @@ export class TuiController {
 
     this.ui = { ...this.ui, notice: null };
 
-    const slash = resolveSlashCommand(trimmed);
+    const slash = resolveSlashCommand(trimmed, getAgentCommands(session.store.getSnapshot()));
+    if (slash?.command.owner === "agent") {
+      try {
+        await sendAgentCommand(session, slash.command.id, slash.argument);
+        this.showNotice(`/${slash.command.id} queued`);
+      } catch (err) {
+        this.showNotice(err instanceof Error ? err.message : "Agent command failed");
+      }
+      return;
+    }
+    if (/^\/[a-z-]+(?:[ \t]|$)/.test(trimmed) && !slash) {
+      this.showNotice(`Unknown command or invalid arguments: ${trimmed.split(/\s/)[0]}`);
+      return;
+    }
     const command = slash?.command.id;
     if (command === "quit") {
       this.onExit?.();
@@ -726,6 +752,7 @@ export class TuiController {
 
   private updateInput(dismissSlash = false): void {
     this.slashIndex = 0;
+    this.slashPath = [];
     this.slashDismissed = dismissSlash;
     this.ui = { ...this.ui, input: this.editor.text };
     this.notify();
@@ -935,7 +962,12 @@ export class TuiController {
     const menu = this.getSlashMenu();
     if (menu) {
       if (action === "cancel" || key.name === "escape") {
-        this.slashDismissed = true;
+        if (this.slashPath.length) {
+          this.slashPath = this.slashPath.slice(0, -1);
+          this.slashIndex = 0;
+        } else {
+          this.slashDismissed = true;
+        }
         this.notify();
         return;
       }

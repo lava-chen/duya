@@ -1,4 +1,4 @@
-import type { Style, StyledLine, StyledSpan, ThemeTokens } from "@duya/tui";
+import type { Style, StyledLine, StyledSpan, ThemeTokens } from "../engine/index.js";
 
 /** Translate existing timeline formatters while the CLI migrates to semantic spans. */
 export function legacyLines(lines: readonly string[]): StyledLine[] {

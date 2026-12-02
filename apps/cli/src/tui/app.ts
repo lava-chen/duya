@@ -1,4 +1,10 @@
-import { constants } from "node:os";
+import { constants, homedir } from "node:os";
+import { terminalCapabilities } from "./engine/terminal/capabilities.js";
+import { type LinkTarget } from "./links/target.js";
+import { LinkClick } from "./links/click.js";
+import { openTarget } from "./links/open.js";
+import { ImageResources } from "./images/resource.js";
+import { ImagePreview } from "./images/preview.js";
 import {
   formatModelProfileLabel,
   HostModelRegistryService,
@@ -7,7 +13,7 @@ import {
 import {
   AltOverlaySurface, FocusStack, InlineSurface, RenderScheduler, TerminalDriver,
   type Hit, type UiEvent,
-} from "@duya/tui";
+} from "./engine/index.js";
 import { buildCodingGrants } from "../grants.js";
 import { TuiController } from "./controller.js";
 import { legacyLines } from "./shell/legacy-lines.js";
@@ -54,12 +60,16 @@ export async function runTuiApp(options: RunTuiAppOptions): Promise<void> {
     theme: options.theme,
     onExit: stop,
   });
-  const shell = new SessionShell(controller);
+  const capabilities = terminalCapabilities(process.env);
+  const shell = new SessionShell(controller, () => scheduler.schedule(), { cwd: options.cwd, home: homedir(), hyperlinks: capabilities.hyperlinks });
+  const images = new ImageResources();
+  let preview: ImagePreview | undefined;
   const inline = options.inline ? new InlineSurface((text) => terminal.write(text)) : undefined;
   const overlay = new AltOverlaySurface((text) => terminal.write(text));
   let view: ReturnType<TuiController["getUiState"]>["view"] = "session";
   let leaveOverlay: (() => void) | undefined;
   let mouse = true;
+  const linkClick = new LinkClick();
   let keyChain = Promise.resolve();
   const toggleMouse = () => {
     mouse = !mouse;
@@ -72,17 +82,55 @@ export async function runTuiApp(options: RunTuiAppOptions): Promise<void> {
     }).catch((error: unknown) => controller.showNotice(error instanceof Error ? error.message : String(error)));
   };
 
+  const closePreview = () => {
+    if (!preview) return;
+    terminal.write(preview.close());
+    preview = undefined;
+    overlay.close();
+    inline?.invalidate();
+    scheduler.schedule();
+  };
+  const showImage = (target: LinkTarget) => {
+    if (!capabilities.images) { enqueue(() => openTarget(target)); return; }
+    closePreview();
+    const next = new ImagePreview(target, capabilities);
+    preview = next;
+    scheduler.schedule();
+    void images.load(target, next.abort.signal).then((resource) => {
+      if (!closed && preview === next) { next.resource = resource; scheduler.schedule(); }
+    }, (error: unknown) => {
+      if (!closed && preview === next) { next.error = error instanceof Error ? error.message : String(error); scheduler.schedule(); }
+    });
+  };
+
   const onEvent = (event: UiEvent, hit?: Hit): boolean => {
+    if (preview) {
+      if (event.type === "key" && (event.name === "escape" || event.ctrl && event.name === "c")) closePreview();
+      else if (event.type === "key" && event.name === "o" || event.type === "mouse" && event.action === "press" && event.button === 0 && hit?.meta.id === "image-open") {
+        const target = preview.target;
+        enqueue(() => openTarget(target));
+      } else if (event.type === "mouse" && event.action === "press" && event.button === 0 && hit?.meta.id === "image-close") closePreview();
+      return true;
+    }
     if (event.type === "key") {
+      linkClick.clear();
       if (event.ctrl && event.name === "g") toggleMouse();
       else enqueue(() => controller.handleKey(event));
       return true;
     }
     if (event.type === "paste") {
+      linkClick.clear();
       enqueue(() => controller.insertText(event.text));
       return true;
     }
-    if (event.type !== "mouse" || event.shift) return false;
+    if (event.type !== "mouse") return false;
+    const activation = linkClick.handle(event, hit);
+    if (activation) {
+      if (activation.id === "image") showImage(activation.target);
+      else enqueue(() => openTarget(activation.target));
+      return true;
+    }
+    if (event.shift || event.action === "move") return false;
     if (event.action === "wheel") {
       const name = event.button === 0 ? "up" : "down";
       const current = controller.getUiState().view;
@@ -118,6 +166,14 @@ export async function runTuiApp(options: RunTuiAppOptions): Promise<void> {
       const width = process.stdout.columns || 80;
       const height = process.stdout.rows || 24;
       const theme = shell.theme;
+      if (preview) {
+        const { frame, before, graphics, redraw } = preview.render(width, height, theme, process.env.NO_COLOR === undefined);
+        if (redraw) overlay.invalidate();
+        if (before) terminal.write(before);
+        overlay.render(frame);
+        if (graphics) terminal.write(graphics);
+        return;
+      }
       const nextView = controller.getUiState().view;
       if (view !== nextView) {
         leaveOverlay?.();
@@ -134,14 +190,14 @@ export async function runTuiApp(options: RunTuiAppOptions): Promise<void> {
       }
       if (view === "session") {
         const { lines, history } = shell.render(width, height, mouse, !inline);
-        const frame = { width, height, lines, theme };
+        const frame = { width, height, lines, theme, hyperlinks: capabilities.hyperlinks, color: process.env.NO_COLOR === undefined };
         if (inline) inline.render(frame, history);
         else overlay.render(frame);
       } else {
         const lines = view === "sessions"
           ? shell.renderPicker(height)
           : legacyLines(controller.render(width, height).split("\n"));
-        overlay.render({ width, height, lines, theme });
+        overlay.render({ width, height, lines, theme, hyperlinks: capabilities.hyperlinks, color: process.env.NO_COLOR === undefined });
       }
     } catch (error) {
       fail(error);
@@ -163,7 +219,7 @@ export async function runTuiApp(options: RunTuiAppOptions): Promise<void> {
       if (event.type === "cursor") inline?.setCursor(event.row, event.col);
       else {
         const hit = event.type === "mouse"
-          ? (view === "session" && inline ? inline : overlay).hit(event.row, event.col)
+          ? (view === "session" && inline && !preview ? inline : overlay).hit(event.row, event.col)
           : undefined;
         focus.dispatch(event, hit);
       }
@@ -180,6 +236,9 @@ export async function runTuiApp(options: RunTuiAppOptions): Promise<void> {
     await done;
     if (failure !== undefined) throw failure;
   } finally {
+    if (preview) terminal.write(preview.close());
+    images.clear();
+    shell.dispose();
     scheduler.cancel();
     unsubscribe();
     try {

@@ -1,4 +1,4 @@
-import { graphemes, printable, wrapText } from "@duya/tui";
+import { graphemes, printable, wrapText } from "./engine/index.js";
 
 export type ThemeName = "dark" | "light";
 

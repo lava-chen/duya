@@ -1,5 +1,6 @@
 import type { EphemeralCallState, SessionProjection } from "@duya/client";
 import { CODING_PROTOCOL_ID, type CodingStateEntryData } from "@duya/agent-coding/protocol";
+import { AGENT_COMMANDS_ENTRY, AGENT_COMMAND_RESULT_ENTRY } from "@duya/harness/protocol";
 import type { StateEntryRecord } from "@duya/protocol";
 import {
   ANSI,
@@ -146,13 +147,24 @@ export function renderTimelineLines(params: {
   palette: AnsiPalette;
 }): string[] {
   const { projection, rawMode, cols, palette } = params;
-  if (projection.protocol === CODING_PROTOCOL_ID && !rawMode) {
+  if (!rawMode) {
     const lines: string[] = [];
     for (const entry of projection.entries) {
-      lines.push(...renderCodingEntryLines(entry, cols, palette));
+      if (entry.kind === AGENT_COMMANDS_ENTRY) continue;
+      const data = entry.data;
+      if (entry.kind === AGENT_COMMAND_RESULT_ENTRY && data && typeof data === "object" && !Array.isArray(data) && typeof data.text === "string") {
+        for (const line of wrapPlainText(data.text, Math.max(16, cols - 4))) {
+          lines.push(paint(data.ok === true ? palette.muted : palette.warning, line));
+        }
+      } else if (projection.protocol === CODING_PROTOCOL_ID) {
+        lines.push(...renderCodingEntryLines(entry, cols, palette));
+      } else {
+        lines.push(...renderRawInspectorLines({ ...projection, entries: [entry], ephemeralByCallId: {} }, cols, palette));
+      }
     }
     for (const eph of Object.values(projection.ephemeralByCallId)) {
-      lines.push(...renderEphemeralLines(eph, cols, palette));
+      lines.push(...(projection.protocol === CODING_PROTOCOL_ID ? renderEphemeralLines(eph, cols, palette)
+        : renderRawInspectorLines({ ...projection, entries: [], ephemeralByCallId: { [eph.callId]: eph } }, cols, palette)));
     }
     if (lines.length === 0) {
       lines.push(paint(palette.muted, "Session ready. Type a prompt and press Enter."));

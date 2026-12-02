@@ -1,0 +1,65 @@
+import { expect, it, vi } from "vitest";
+import { createInitialProjection } from "@duya/client";
+import { CODING_PROTOCOL_ID } from "@duya/agent-coding/protocol";
+import { EditorBuffer, composeGrid, type StyledLine } from "../engine/index.js";
+import type { TuiController } from "../controller.js";
+import { SessionShell } from "./session-shell.js";
+
+const text = (lines: readonly StyledLine[]) => lines.flatMap((line) => line.spans.map((span) => span.text)).join('');
+
+it("renders semantic Markdown, resizes, commits once and clears a switched session", () => {
+  let snap = createInitialProjection('actor', CODING_PROTOCOL_ID, 'ACTIVE');
+  snap.entries = [{ actor_id: 'actor', entry_id: 'message', entry_seq: 1, parent_id: null, kind: 'conversation.assistant_turn', created_at_ms: 0,
+    data: { kind: 'conversation.assistant_turn', sourceCallId: 'call', modelProfile: 'test', stopReason: 'end_turn', content: [{ type: 'text', text: '# Title\n\n**bold** 与 中文\n\n> quote' }] } }];
+  const ui = { theme: 'dark', rawMode: false, scrollOffset: 0, view: 'session' };
+  const controller = { getUiState: () => ui, getActiveSession: () => ({ actorId: snap.actorId, store: { getSnapshot: () => snap } }), getSessions: () => [], getSlashMenu: () => undefined, setScrollLimit: vi.fn(), editor: new EditorBuffer() } as unknown as TuiController;
+  const shell = new SessionShell(controller);
+  try {
+    const first = shell.render(80, 24, true, true);
+    expect(text(first.lines)).toContain('Title'); expect(text(first.lines)).not.toContain('**bold**');
+    expect(first.lines.flatMap((line) => line.spans).some((span) => span.text === 'bold' && span.style?.bold)).toBe(true);
+    const resized = shell.render(40, 24, true, true);
+    expect(composeGrid(40, resized.lines, shell.theme).cells).toHaveLength(resized.lines.length);
+    snap = createInitialProjection('empty', CODING_PROTOCOL_ID, 'ACTIVE');
+    expect(text(shell.render(40, 24, true, true).lines)).not.toContain('Title');
+    snap = { ...snap, actorId: 'inline', entries: [{ actor_id: 'inline', entry_id: 'inline-message', entry_seq: 1, parent_id: null, kind: 'conversation.assistant_turn', created_at_ms: 0,
+      data: { kind: 'conversation.assistant_turn', sourceCallId: 'call', modelProfile: 'test', stopReason: 'end_turn', content: [{ type: 'text', text: '**committed once**' }] } }] };
+    expect(text(shell.render(40, 24, true, false).history)).toContain('committed once');
+    expect(shell.render(40, 24, true, false).history).toEqual([]);
+  } finally { shell.dispose(); }
+});
+
+it('updates immutable stream projections and drops cancelled stream content', () => {
+  let snap = createInitialProjection('actor', CODING_PROTOCOL_ID, 'ACTIVE');
+  const ui = { theme: 'dark', rawMode: false, scrollOffset: 0, view: 'session' };
+  const controller = { getUiState: () => ui, getActiveSession: () => ({ actorId: snap.actorId, store: { getSnapshot: () => snap } }), getSessions: () => [], getSlashMenu: () => undefined, setScrollLimit: vi.fn(), editor: new EditorBuffer() } as unknown as TuiController;
+  const shell = new SessionShell(controller);
+  const stream = (value: string, chunk: number) => {
+    snap = { ...snap, ephemeralByCallId: { call: { callId: 'call', actorId: 'actor', kind: 'model', text: value, thinking: '', toolCalls: {}, stdout: '', stderr: '', rawChunks: [], lastChunkIndex: chunk } } };
+  };
+  try {
+    stream('# heading\n\nfirst\n\nsecond\n\nlast', 0);
+    expect(text(shell.render(40, 24, true, true).lines)).toContain('last');
+    expect(text(shell.render(40, 24, true, true).lines)).toContain('last');
+    stream('# heading\n\nfirst\n\nsecond\n\nnext', 1);
+    const updated = text(shell.render(40, 24, true, true).lines);
+    expect(updated).toContain('next'); expect(updated).not.toContain('last');
+    snap = { ...snap, ephemeralByCallId: {} };
+    expect(text(shell.render(40, 24, true, true).lines)).not.toContain('heading');
+  } finally { shell.dispose(); }
+});
+
+it('resolves file links against the active session workspace when switching projects', () => {
+  let snap = createInitialProjection('actor', CODING_PROTOCOL_ID, 'ACTIVE');
+  snap.entries = [{ actor_id: 'actor', entry_id: 'entry', entry_seq: 1, parent_id: null, kind: 'conversation.assistant_turn', created_at_ms: 0,
+    data: { kind: 'conversation.assistant_turn', sourceCallId: 'call', modelProfile: 'test', stopReason: 'end_turn', content: [{ type: 'text', text: '[config](src/a.ts:12)' }] } }];
+  let workspace = '/tmp/first-project';
+  const controller = { getUiState: () => ({ theme: 'dark', rawMode: false, scrollOffset: 0, view: 'session' }), getActiveSession: () => ({ actorId: snap.actorId, store: { getSnapshot: () => snap } }), getSessions: () => [{ actorId: snap.actorId, workspace }], getSlashMenu: () => undefined, setScrollLimit: vi.fn(), editor: new EditorBuffer() } as unknown as TuiController;
+  const shell = new SessionShell(controller, undefined, { cwd: '/tmp/initial', hyperlinks: true });
+  try {
+    const links = () => shell.render(80, 24, true, true).lines.flatMap((line) => line.spans).filter((span) => span.href);
+    expect(links()[0].href).toBe('file:///tmp/first-project/src/a.ts#L12');
+    workspace = '/tmp/second-project';
+    expect(links()[0].href).toBe('file:///tmp/second-project/src/a.ts#L12');
+  } finally { shell.dispose(); }
+});

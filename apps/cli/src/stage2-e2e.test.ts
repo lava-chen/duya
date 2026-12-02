@@ -4,7 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { ensureLocalHost, resolveKerneldBinary } from "@duya/client/host";
-import { isSessionRunning } from "@duya/client";
+import { getAgentCommands, isSessionRunning } from "@duya/client";
 import type { CodingStateEntryData } from "@duya/agent-coding/protocol";
 import { buildCodingGrants } from "./grants.js";
 import { TuiController } from "./tui/controller.js";
@@ -50,6 +50,7 @@ describe.skipIf(!kerneldExists)("Stage 2 Cross-Process CLI/TUI E2E", () => {
       for await (const chunk of req) chunks.push(chunk as Buffer);
       const body = JSON.parse(Buffer.concat(chunks).toString("utf8")) as {
         messages: Array<{ role: string; content: string | null }>;
+        stream?: boolean;
       };
 
       const messages = body.messages;
@@ -60,6 +61,11 @@ describe.skipIf(!kerneldExists)("Stage 2 Cross-Process CLI/TUI E2E", () => {
           ? messages.slice(lastUserIdx + 1).filter((m) => m.role === "tool").length
           : 0;
 
+      if (body.stream === false) {
+        res.writeHead(200, { "content-type": "application/json" });
+        res.end(JSON.stringify({ model: "gpt-4o", choices: [{ message: { role: "assistant", content: "Coding session handoff summary." }, finish_reason: "stop" }], usage: { prompt_tokens: 30, completion_tokens: 6 } }));
+        return;
+      }
       res.writeHead(200, { "content-type": "text/event-stream" });
       const sendChunk = (obj: unknown) => {
         res.write(`data: ${JSON.stringify(obj)}\n\n`);
@@ -196,7 +202,10 @@ describe.skipIf(!kerneldExists)("Stage 2 Cross-Process CLI/TUI E2E", () => {
       const openTrap = await waitFor(
         () => controller.getActiveProjection().pendingTraps[0],
         "open /process trap",
-      );
+      ).catch(async (err: Error) => {
+        const snap = controller.getActiveProjection();
+        throw new Error(`${err.message}; status=${snap.status}; notice=${controller.getUiState().notice}; entries=${JSON.stringify(snap.entries)}; actor=${JSON.stringify(await host.client.actors.get(parentActorId))}`);
+      });
       expect(openTrap.resource).toBe("/process");
 
       await controller.handleKey({ sequence: "y" });
@@ -211,6 +220,16 @@ describe.skipIf(!kerneldExists)("Stage 2 Cross-Process CLI/TUI E2E", () => {
         });
       }, "bash trap approved completion");
       expect(fs.readFileSync(path.join(workspaceDir, "trap.txt"), "utf8").trim()).toBe("trap-ok");
+
+      // Harness-owned command discovery and execution through the real Kernel channel.
+      expect(getAgentCommands(controller.getActiveProjection()).map((c) => c.name)).toContain("compact");
+      const userCount = controller.getActiveProjection().entries.filter((e) => e.kind === "conversation.user_msg").length;
+      await controller.handleInputLine("/compact");
+      await waitFor(() => controller.getActiveProjection().entries.find((e) => e.kind === "common.command_result"), "compact command result");
+      const compactEntries = controller.getActiveProjection().entries;
+      expect(compactEntries.find((e) => e.kind === "common.command_result")?.data).toMatchObject({ command: "compact", ok: true });
+      expect(compactEntries.find((e) => e.kind === "conversation.compaction")?.data).toMatchObject({ summary: "Coding session handoff summary." });
+      expect(compactEntries.filter((e) => e.kind === "conversation.user_msg")).toHaveLength(userCount);
 
       // 2. /fork creates child session inheriting parent history & commits independently
       await controller.handleInputLine("/fork");

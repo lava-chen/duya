@@ -1,13 +1,17 @@
 import { isSessionRunning, type SessionProjection } from "@duya/client";
-import type { EditorBuffer, StyledLine, StyledSpan, ThemeTokens } from "@duya/tui";
-import { compactJson, themeFor, visibleWidth } from "../theme.js";
+import type { EditorBuffer, StyledLine, StyledSpan, ThemeTokens } from "../engine/index.js";
+import { compactJson, themeFor, visibleWidth, type ThemeName } from "../theme.js";
 import { renderHeaderLines } from "../components/status.js";
-import { renderTimelineLines } from "../components/timeline.js";
+import { renderStyledTimeline, timelineBlocks } from "../components/styled-timeline.js";
+import { MarkdownRenderer } from "../markdown/renderer.js";
+import type { LinkContext } from "../links/target.js";
+import { markdownTheme } from "../markdown/theme.js";
+import { LineDocument, type DocumentBlock } from "../rendering/document.js";
 import type { TuiController } from "../controller.js";
 import { legacyLines, shellColors } from "./legacy-lines.js";
 
-const dark: ThemeTokens = { ...shellColors, accent: 6, warning: 3, muted: 244, "menu.selected": 236 };
-const light: ThemeTokens = { ...shellColors, accent: 30, warning: 172, muted: 243, "menu.selected": 254 };
+const dark: ThemeTokens = { ...shellColors, ...markdownTheme(false), accent: 6, warning: 3, muted: 244, "menu.selected": 236 };
+const light: ThemeTokens = { ...shellColors, ...markdownTheme(true), accent: 30, warning: 172, muted: 243, "menu.selected": 254 };
 
 function button(text: string, id: string, data?: unknown): StyledSpan {
   return { text, style: { fg: "accent" }, hit: { id, data, cursor: "pointer" } };
@@ -50,9 +54,31 @@ export class SessionShell {
   private committed = 0;
   private rawMode = false;
   private transcriptKey?: string;
-  private transcript: StyledLine[] = [];
+  private transcript = new LineDocument();
+  private transcriptBlocks: DocumentBlock[] = [];
+  private live = new LineDocument();
+  private liveProjection?: SessionProjection["ephemeralByCallId"];
+  private liveTheme?: ThemeName;
+  private liveRawMode?: boolean;
+  private liveCwd?: string;
+  private currentLinkContext: LinkContext = {};
+  private idle?: ReturnType<typeof setTimeout>;
+  private markdownDirty = false;
+  private readonly markdown = new MarkdownRenderer(() => { this.markdownDirty = true; this.invalidate(); });
 
-  constructor(private readonly controller: TuiController) {}
+  constructor(private readonly controller: TuiController, private readonly invalidate: () => void = () => {}, private readonly linkContext: LinkContext = {}) { this.currentLinkContext = linkContext; }
+
+  dispose(): void { clearTimeout(this.idle); this.markdown.clearStreams(); }
+
+  private scheduleReflow(): void {
+    if (this.idle || (!this.transcript.pendingReflow && !this.live.pendingReflow)) return;
+    this.idle = setTimeout(() => {
+      this.idle = undefined;
+      const more = this.transcript.reflowIdle() || this.live.reflowIdle();
+      this.invalidate();
+      if (more) this.scheduleReflow();
+    }, 32);
+  }
 
   get theme(): ThemeTokens {
     return this.controller.getUiState().theme === "light" ? light : dark;
@@ -79,30 +105,29 @@ export class SessionShell {
   private renderEntries(snap: SessionProjection, from: number, width: number): StyledLine[] {
     if (from >= snap.entries.length) return [];
     const { theme, rawMode } = this.controller.getUiState();
-    return legacyLines(renderTimelineLines({
-      projection: { ...snap, entries: snap.entries.slice(from), ephemeralByCallId: {} },
-      rawMode, cols: width, palette: themeFor(theme).palette,
-    }));
+    return renderStyledTimeline({ ...snap, ephemeralByCallId: {} }, theme, rawMode, this.markdown, width, from, this.currentLinkContext);
   }
 
   private renderSlashMenu(width: number, height: number): StyledLine[] {
     const menu = this.controller.getSlashMenu();
     if (!menu || height <= 0) return [];
-    if (!menu.items.length) return [{ spans: [{ text: "No matching commands", style: { fg: "muted" } }] }];
+    if (!menu.items.length) return [{ spans: [{ text: "No choices here", style: { fg: "muted" } }] }];
     const start = Math.max(0, menu.selected - height + 1);
-    const labelWidth = Math.min(25, Math.floor(width / 2));
-    return menu.items.slice(start, start + height).map((command, index) => {
-      const selected = index + start === menu.selected;
-      const label = `/${command.id}${command.argument ? " " + command.argument : ""}`;
-      return {
-        bg: selected ? "menu.selected" : undefined,
-        spans: [
-          { text: `${selected ? "›" : " "} ${label}`, style: { fg: "accent", bold: selected } },
-          { text: " ".repeat(Math.max(2, labelWidth - visibleWidth(label))) + command.description, style: { fg: "muted" } },
-        ],
-        hit: { id: "slash", cursor: "pointer", data: command.id },
-      };
-    });
+    const labelWidth = Math.min(29, Math.floor(width / 2));
+    return [
+      ...(menu.path.length ? [{ spans: [{ text: menu.path.join("  ›  "), style: { fg: "muted" } }] }] : []),
+      ...menu.items.slice(start, start + height - Number(menu.path.length > 0)).map((command, index): StyledLine => {
+        const selected = index + start === menu.selected;
+        const label = `/${command.id}${command.argument ? " " + command.argument : ""}${command.children ? "  ›" : ""}`;
+        return {
+          bg: selected ? "menu.selected" : undefined,
+          spans: [
+            { text: `${selected ? "›" : " "} ${label}`, style: { fg: "accent", bold: selected } },
+            { text: " ".repeat(Math.max(2, labelWidth - visibleWidth(label))) + command.description, style: { fg: "muted" } },
+          ],
+          hit: { id: "slash", cursor: "pointer", data: command.id },
+        };
+      })];
   }
 
   render(width: number, height: number, mouse: boolean, fullscreen: boolean): { lines: StyledLine[]; history: StyledLine[] } {
@@ -110,35 +135,53 @@ export class SessionShell {
     const snap = this.controller.getActiveSession()?.store.getSnapshot();
     if (!snap) return { lines: [{ spans: [{ text: "Initializing Duya…" }] }], history: [] };
 
+    const workspace = this.controller.getSessions().find((session) => session.actorId === snap.actorId)?.workspace;
+    this.currentLinkContext = { ...this.linkContext, cwd: workspace ?? this.linkContext.cwd };
     const { palette } = themeFor(ui.theme);
     const history: StyledLine[] = [];
     const header = () => legacyLines(renderHeaderLines({
       projection: snap, sessions: this.controller.getSessions(), rawMode: ui.rawMode, theme: ui.theme, cols: width, palette,
     }));
     const switched = this.actorId !== snap.actorId;
+    if (switched) this.markdown.clearStreams();
+    this.markdown.retainStreams(new Set(Object.values(snap.ephemeralByCallId).filter((eph) => eph.kind === "model").map((eph) => eph.callId)));
+    const key = JSON.stringify([snap.actorId, snap.protocol, ui.rawMode, ui.theme, this.currentLinkContext.cwd]);
+    this.transcript.resize(width);
+    this.live.resize(width);
     if (fullscreen) {
-      const key = JSON.stringify([snap.actorId, snap.protocol, ui.rawMode, ui.theme, width]);
-      if (key !== this.transcriptKey || snap.entries.length < this.committed) {
+      if (key !== this.transcriptKey || snap.entries.length < this.committed || this.markdownDirty) {
         this.transcriptKey = key;
         this.committed = 0;
-        this.transcript = [];
+        this.transcriptBlocks = [];
+        this.transcript.setBlocks([]);
       }
-      for (const line of this.renderEntries(snap, this.committed, width)) this.transcript.push(line);
+      if (snap.entries.length > this.committed) {
+        this.transcriptBlocks.push(...timelineBlocks({ ...snap, ephemeralByCallId: {} }, ui.theme, ui.rawMode, this.markdown, this.committed, this.currentLinkContext));
+        this.transcript.setBlocks(this.transcriptBlocks);
+      }
     } else {
       if (switched || this.rawMode !== ui.rawMode) {
         if (switched || ui.rawMode) this.committed = 0;
         history.push(...header());
       }
-      for (const line of this.renderEntries(snap, this.committed, width)) history.push(line);
+      history.push(...this.renderEntries(snap, this.committed, width));
     }
     this.actorId = snap.actorId;
     this.rawMode = ui.rawMode;
     this.committed = snap.entries.length;
 
     const running = isSessionRunning(snap);
-    const live = Object.keys(snap.ephemeralByCallId).length ? legacyLines(renderTimelineLines({
-      projection: { ...snap, entries: [] }, rawMode: ui.rawMode, cols: width, palette,
-    })) : [];
+    // Projection reducers replace this map on every delta. Identity avoids
+    // serializing the complete model text and raw chunk history on each frame.
+    if (switched || snap.ephemeralByCallId !== this.liveProjection || ui.theme !== this.liveTheme || ui.rawMode !== this.liveRawMode || this.liveCwd !== this.currentLinkContext.cwd || this.markdownDirty) {
+      this.live.setBlocks(timelineBlocks({ ...snap, entries: [] }, ui.theme, ui.rawMode, this.markdown, 0, this.currentLinkContext));
+      this.liveProjection = snap.ephemeralByCallId;
+      this.liveTheme = ui.theme;
+      this.liveRawMode = ui.rawMode;
+      this.liveCwd = this.currentLinkContext.cwd;
+    }
+    this.markdownDirty = false;
+    this.scheduleReflow();
     const trap = snap.pendingTraps[0];
     const approvals: StyledLine[] = trap ? [
       { spans: [{ text: `${trap.resource}.${trap.action} ${compactJson(trap.prompt, Math.max(0, width - 20))}`, style: { fg: "warning" } }] },
@@ -149,27 +192,28 @@ export class SessionShell {
     const available = height - top.length - divider.length - approvals.length - 1;
     const input = composer(this.controller.editor, width, Math.max(1, Math.min(5, available)), running);
     const menu = this.renderSlashMenu(width, Math.min(7, available - input.length));
+    const slashMenu = this.controller.getSlashMenu();
     if (height === 1) return { lines: input, history };
     const status: StyledLine = { spans: [
       button(mouse ? "[Mouse: ON]" : "[Mouse: SELECT]", "mouse"),
       { text: "  " },
       ...(running ? [button("[Cancel]", "cancel"), { text: "  " }] : []),
-      { text: menu.length ? "↑↓ Select  Enter Run  Tab Complete  Esc Close" :
+      { text: menu.length ? `↑↓ Select  Enter Open  Esc ${slashMenu?.path.length ? "Back" : "Close"}` :
         ui.notice ?? "/ Commands  Ctrl+S Sessions  Ctrl+O Settings  Ctrl+G Mouse", style: { fg: "muted" } },
     ] };
     const bodyHeight = Math.max(0, available - input.length - menu.length);
-    const count = this.transcript.length + live.length;
+    const count = (fullscreen ? this.transcript.lineCount : 0) + this.live.lineCount;
     const scrollLimit = Math.max(0, count - bodyHeight);
     this.controller.setScrollLimit(scrollLimit);
-    const end = count - Math.min(ui.scrollOffset, scrollLimit);
-    const start = Math.max(0, end - bodyHeight);
-    const transcriptEnd = this.transcript.length;
-    const body = [
-      ...this.transcript.slice(start, Math.min(end, transcriptEnd)),
-      ...live.slice(Math.max(0, start - transcriptEnd), Math.max(0, end - transcriptEnd)),
-    ];
+    const offset = Math.min(ui.scrollOffset, scrollLimit);
+    const liveVisible = this.live.getLinesFromEnd(offset, bodyHeight);
+    const historyOffset = Math.max(0, offset - this.live.lineCount);
+    const body = fullscreen ? [
+      ...this.transcript.getLinesFromEnd(historyOffset, bodyHeight - liveVisible.length), ...liveVisible,
+    ] : liveVisible;
     if (fullscreen && !count && bodyHeight) body.push({ spans: [{ text: "Type a message or / for commands", style: { fg: "muted" } }] });
     if (fullscreen) while (body.length < bodyHeight) body.push({ spans: [] });
-    return { lines: [...top, ...body, ...approvals, ...menu, ...divider, ...input, status].slice(-height), history };
+    const lines = [...top, ...body, ...approvals, ...menu, ...divider, ...input, status].slice(-height);
+    return { lines, history };
   }
 }

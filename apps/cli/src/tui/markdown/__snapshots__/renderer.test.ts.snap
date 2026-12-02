@@ -1,0 +1,88 @@
+// Vitest Snapshot v1, https://vitest.dev/guide/snapshot.html
+
+exports[`Markdown layout > lays out semantic blocks at 40 columns 1`] = `
+[
+  "标题 Heading",
+  "这是“重要”内容，👩‍💻 emoji 与 é 组合。",
+  "",
+  "│ 引用里有 粗体 words 和 inline code。",
+  "",
+  "1. 列表内容 很长的一句话 mixed English ",
+  "   很长的一句话 mixed English 很长的一句",
+  "   话 mixed English 很长的一句话 mixed ",
+  "   English 很长的一句话 mixed English ",
+  "   • nested item",
+  "",
+  "\`\`\`python",
+  """"multiline",
+  "string"""",
+  "print("中文")",
+  "\`\`\`",
+  "",
+  "┌──────┬───────────────────────────────┐",
+  "│ Name │ Description                   │",
+  "├──────┼───────────────────────────────┤",
+  "│ Duya │ A long description 中文混排   │",
+  "│      │ more words more words more    │",
+  "│      │ words more words more words   │",
+  "│      │ more words                    │",
+  "└──────┴───────────────────────────────┘",
+  "后置链接 (https://example.com)",
+  "",
+]
+`;
+
+exports[`Markdown layout > lays out semantic blocks at 80 columns 1`] = `
+[
+  "标题 Heading",
+  "这是“重要”内容，👩‍💻 emoji 与 é 组合。",
+  "",
+  "│ 引用里有 粗体 words 和 inline code。",
+  "",
+  "1. 列表内容 很长的一句话 mixed English 很长的一句话 mixed English 很长的一句话 ",
+  "   mixed English 很长的一句话 mixed English 很长的一句话 mixed English ",
+  "   • nested item",
+  "",
+  "\`\`\`python",
+  """"multiline",
+  "string"""",
+  "print("中文")",
+  "\`\`\`",
+  "",
+  "┌──────┬───────────────────────────────────────────────────────────────────────┐",
+  "│ Name │ Description                                                           │",
+  "├──────┼───────────────────────────────────────────────────────────────────────┤",
+  "│ Duya │ A long description 中文混排 more words more words more words more     │",
+  "│      │ words more words more words                                           │",
+  "└──────┴───────────────────────────────────────────────────────────────────────┘",
+  "后置链接 (https://example.com)",
+  "",
+]
+`;
+
+exports[`Markdown layout > lays out semantic blocks at 120 columns 1`] = `
+[
+  "标题 Heading",
+  "这是“重要”内容，👩‍💻 emoji 与 é 组合。",
+  "",
+  "│ 引用里有 粗体 words 和 inline code。",
+  "",
+  "1. 列表内容 很长的一句话 mixed English 很长的一句话 mixed English 很长的一句话 mixed English 很长的一句话 mixed English ",
+  "   很长的一句话 mixed English ",
+  "   • nested item",
+  "",
+  "\`\`\`python",
+  """"multiline",
+  "string"""",
+  "print("中文")",
+  "\`\`\`",
+  "",
+  "┌──────┬───────────────────────────────────────────────────────────────────────────────────────────────┐",
+  "│ Name │ Description                                                                                   │",
+  "├──────┼───────────────────────────────────────────────────────────────────────────────────────────────┤",
+  "│ Duya │ A long description 中文混排 more words more words more words more words more words more words │",
+  "└──────┴───────────────────────────────────────────────────────────────────────────────────────────────┘",
+  "后置链接 (https://example.com)",
+  "",
+]
+`;

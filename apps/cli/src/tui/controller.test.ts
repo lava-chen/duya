@@ -1,7 +1,7 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it } from "vitest";
 import { SessionStore, type DuyaSessionClient, type OpenSessionHandle, type SessionSummary } from "@duya/client";
 import { HostModelRegistryService } from "@duya/client/host";
 import { CODING_PROTOCOL_ID, CODING_TRAITS } from "@duya/agent-coding/protocol";
@@ -117,6 +117,40 @@ function makeFakeSessionClient() {
 }
 
 describe("TuiController", () => {
+  it("discovers the active harness commands, completes aliases, and sends structured messages", async () => {
+    const fake = makeFakeSessionClient();
+    const controller = new TuiController({ sessions: fake.client, harnessName: "custom-harness", cwd: "/tmp/ws", grants: [] });
+    await controller.init();
+    const store = controller.getActiveSession()!.store;
+    const publish = (seq: number, commands: unknown[]) => store.dispatch({ type: "entries_synced", reply: {
+      cp_seq: seq, head_entry_id: `commands_${seq}`, actor_last_entry_seq: seq,
+      entries: [{ actor_id: "actor_main", entry_id: `commands_${seq}`, parent_id: null, entry_seq: seq,
+        kind: "common.commands", data: { kind: "common.commands", commands }, created_at_ms: seq }],
+    } } as Parameters<typeof store.dispatch>[0]);
+    publish(1, [
+      { name: "summarize", aliases: ["sum"], description: "Custom summary", argument: "<topic>", required: true },
+      { name: "quit", description: "Must not shadow UI" },
+    ]);
+    controller.insertText("/sum");
+    expect(controller.getSlashMenu()?.items.map((c) => c.id)).toEqual(["summarize"]);
+    await controller.chooseSlashCommand("summarize");
+    expect(controller.getUiState().input).toBe("/summarize ");
+    await controller.handleInputLine("/sum topic");
+    expect(fake.calls).toContain('send:actor_main:{"kind":"agent_command","command":"summarize","argument":"topic"}');
+    await controller.handleInputLine("/summarize");
+    expect(controller.getUiState().notice).toBe("Usage: /summarize <topic>");
+    await controller.handleInputLine("/new");
+    await controller.handleInputLine("/sum topic");
+    expect(controller.getUiState().notice).toContain("Unknown command");
+    await controller.handleInputLine("/switch actor_main");
+    await controller.handleInputLine("/sum again");
+    expect(fake.calls).toContain('send:actor_main:{"kind":"agent_command","command":"summarize","argument":"again"}');
+    publish(2, []);
+    await controller.handleInputLine("/sum topic");
+    expect(controller.getUiState().notice).toContain("Unknown command");
+    await controller.dispose();
+  });
+
   it("filters slash commands, fills arguments, and only sends plain messages to the actor", async () => {
     const fake = makeFakeSessionClient();
     const controller = new TuiController({
@@ -125,29 +159,28 @@ describe("TuiController", () => {
     await controller.init();
 
     controller.insertText("/");
-    expect(controller.getSlashMenu()?.items[0]?.id).toBe("sessions");
+    expect(controller.getSlashMenu()?.items[0]?.id).toBe("settings");
+    await controller.handleKey({ name: "return" });
+    expect(controller.getSlashMenu()?.path).toEqual(["settings"]);
+    expect(controller.getSlashMenu()?.items[0]?.id).toBe("theme");
+    await controller.handleKey({ name: "escape" });
+    expect(controller.getSlashMenu()?.path).toEqual([]);
+    await controller.handleKey({ name: "return" });
+    await controller.handleKey({ name: "return" });
+    expect(controller.getSlashMenu()?.path).toEqual(["settings", "theme"]);
+    expect(controller.getSlashMenu()?.items.map((item) => item.id)).toEqual(["dark", "light"]);
+    await controller.handleKey({ name: "down" });
+    await controller.handleKey({ name: "return" });
+    expect(controller.getUiState().theme).toBe("light");
+
+    controller.insertText("/");
     await controller.handleKey({ name: "down" });
     expect(controller.getSlashMenu()?.selected).toBe(1);
     await controller.handleKey({ name: "escape" });
     expect(controller.getSlashMenu()).toBeUndefined();
     expect(controller.getUiState().input).toBe("/");
 
-    controller.insertText("set");
-    expect(controller.getSlashMenu()?.items.map((item) => item.id)).toEqual(["settings"]);
-    await controller.handleKey({ name: "return" });
-    expect(controller.getUiState().view).toBe("settings");
-    await controller.handleKey({ name: "escape" });
-    controller.insertText("/th");
-    await controller.handleKey({ name: "tab" });
-    expect(controller.getUiState().input).toBe("/theme ");
-    controller.insertText("light");
-    await controller.handleKey({ name: "return" });
-    expect(controller.getUiState().theme).toBe("light");
-
-    controller.insertText("/sw");
-    await controller.chooseSlashCommand("switch");
-    expect(controller.getUiState().input).toBe("/switch ");
-    controller.insertText("actor_main");
+    controller.insertText("switch actor_main");
     await controller.handleKey({ name: "return" });
     expect(controller.getUiState().notice).toBe("Switched to actor_main");
     expect(fake.calls.some((call) => call.startsWith("send:"))).toBe(false);
@@ -155,7 +188,8 @@ describe("TuiController", () => {
     controller.insertText("/unknown");
     expect(controller.getSlashMenu()?.items).toEqual([]);
     await controller.handleKey({ name: "return" });
-    expect(fake.calls.some((call) => call.startsWith("send:") && call.includes("/unknown"))).toBe(true);
+    expect(fake.calls.some((call) => call.startsWith("send:") && call.includes("/unknown"))).toBe(false);
+    expect(controller.getUiState().notice).toContain("Unknown command");
     await controller.dispose();
   });
 
@@ -189,9 +223,9 @@ describe("TuiController", () => {
     const { lines, history } = shell.render(80, 16, true, true);
     expect(lines).toHaveLength(16);
     expect(lines[0].spans.some((span) => span.text.includes("actor_main"))).toBe(true);
-    expect(lines[15].spans.some((span) => span.text.includes("Tab Complete"))).toBe(true);
+    expect(lines[15].spans.some((span) => span.text.includes("Esc Close"))).toBe(true);
     expect(lines[14].spans.map((span) => span.text).join("")).toContain("/se");
-    expect(lines.find((line) => line.hit?.data === "settings")?.hit).toMatchObject({ id: "slash" });
+    expect(lines.find((line) => line.hit?.data === "sessions")?.hit).toMatchObject({ id: "slash" });
     expect(history).toEqual([]);
     expect(new SessionShell(controller).render(80, 16, true, false).history.length).toBeGreaterThan(0);
     await controller.dispose();
@@ -284,6 +318,7 @@ describe("TuiController", () => {
     expect(controller.getUiState().theme).toBe("light");
     await controller.handleKey({ name: "escape" });
     expect(controller.getUiState().view).toBe("session");
+
     // 7. /model all opens full preloaded catalog, filters, and selects a model
     await controller.handleInputLine("/model all anthropic:");
     expect(controller.getUiState().view).toBe("models");
