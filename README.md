@@ -57,7 +57,7 @@ You can send a correction or new constraint while the task is still running. Duy
 
 All three build on a shared set of packages: **Agent Protocol → Agent Core / Runtime → Host → clients**. The Host manages runs, workers, permissions, and event transport; client interfaces present and control that work. Each surface has different maturity and capabilities today.
 
-Duya also exposes extension points through tool capabilities, Skills, MCP, and its evolving plugin system. MCP and plugin configuration is available through the Desktop and CLI control paths; the Web client does not yet provide extension management. Plugin trust and permission controls are not a guarantee of a hardened operating-system sandbox. See [ARCHITECTURE_MAP.md](docs/architecture/ARCHITECTURE_MAP.md) for source-level ownership and [apps/web/README.md](./apps/web/README.md) for Web limitations.
+Duya also exposes extension points through tool capabilities, Skills, MCP, and its evolving plugin system. MCP and plugin configuration is available through the Desktop and CLI control paths; the Web client does not yet provide extension management. Plugin trust and permission controls are not a guarantee of a hardened operating-system sandbox. See [apps/web/README.md](./apps/web/README.md) for Web limitations.
 
 ---
 
@@ -154,7 +154,7 @@ npm run build:cli-dev
 npm run dev:tui
 ```
 
-The TUI starts an ephemeral local Host by default. For other CLI commands, see [`packages/cli`](./packages/cli) and the [development guide](./docs/development/README.md). CLI releases use their own `cli/v*` tags and release workflow; Desktop remains on its independent release line.
+The TUI starts an ephemeral local Host by default. For other CLI commands, see [`packages/cli`](./packages/cli). CLI releases use their own `cli/v*` tags and release workflow; Desktop remains on its independent release line.
 
 ### Web: connect to a local Host
 
@@ -223,7 +223,7 @@ Duya's **shared Agent foundation** is independent of any one interface:
 
 Agent execution can use child processes with event and permission boundaries. Plugin trust controls and command sandbox options do not provide a universal hardened OS sandbox for every plugin, tool, platform, or configuration.
 
-Core technologies include TypeScript, Node.js, React 19, Electron, SQLite / better-sqlite3, HTTP + SSE, and worker processes. See [ARCHITECTURE.md](docs/architecture/ARCHITECTURE.md) and [ARCHITECTURE_MAP.md](docs/architecture/ARCHITECTURE_MAP.md) for the authoritative package and data-flow details.
+Core technologies include TypeScript, Node.js, React 19, Electron, Rust (`kernel/`), SQLite / better-sqlite3, HTTP + SSE, and worker processes.
 
 ---
 
@@ -246,25 +246,27 @@ Keep backups for sensitive work and review tool permissions before running an ag
 
 ```bash
 npm install
-npm run electron:dev   # start Vite and Electron
-npm run dev:tui        # terminal UI (run build:cli-dev first)
-npm run build:web  # build the local Web client
-npm run electron:build # build the desktop application
-npm run typecheck:all  # type-check every workspace
-npm run test           # run unit tests
+npm run electron:dev       # start Vite and Electron
+npm run dev:tui            # terminal UI (run build:cli-dev first)
+npm run build:web          # build the local Web client
+npm run electron:build     # build the desktop application
+npm run typecheck          # build workspace packages & type-check
+npm run test               # run unit tests
+npm run kernel:check       # Rust kernel clippy
+npm run kernel:test        # Rust kernel tests
 ```
 
 Useful packaging and diagnostic commands:
 
 ```bash
 npm run electron:pack
-npm run electron:verify:packaged
-npm run diagnose:env
+node scripts/diagnose-env.mjs
 ```
 
 ### Repository structure
 
 ```text
+kernel/                Self-contained Rust microkernel, drivers, and TS/Python SDKs
 packages/ui/           Shared renderer (React 19): components, stores, hooks, styles
 packages/host/         Product worker: run orchestration, worker supervision, tool registry
 packages/agent-*/      Harness core: wire protocol, run reasoning, run engine
@@ -272,17 +274,12 @@ packages/capabilities/ Tool implementations: filesystem, shell, browser, MCP
 packages/agent/        Legacy shell (retirement in progress)
 apps/desktop/          Electron app: main process, preload, renderer shell
 apps/web/              Browser client for the standalone Host
-packages/cli/           CLI control plane and terminal TUI
-packages/client-core/   Shared surface state models
+packages/cli/          CLI control plane and terminal TUI
+packages/client-core/  Shared surface state models
 scripts/               Build, bundle, packaging, and diagnostics
-docs/                  Architecture, execution plans, and release notes
 ```
 
-The full package map is in [ARCHITECTURE.md](docs/architecture/ARCHITECTURE.md). For "which
-package do I open for this symptom?", see
-[ARCHITECTURE_MAP.md](docs/architecture/ARCHITECTURE_MAP.md).
-
-Before contributing, read [AGENTS.md](./AGENTS.md) and check the active work in [docs/exec-plans/README.md](./docs/exec-plans/README.md).
+Before contributing, read [AGENTS.md](./AGENTS.md) and [CONTRIBUTING.md](./CONTRIBUTING.md).
 
 ---
 

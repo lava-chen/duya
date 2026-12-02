@@ -2,16 +2,69 @@ name: CI
 
 on:
   push:
-    branches: [main, master]
+    branches: [master]
   pull_request:
+    branches: [master]
+  workflow_dispatch:
+    inputs:
+      run_full_tests:
+        description: Run full TypeScript unit test suite
+        type: boolean
+        default: false
 
 concurrency:
-  group: ci-${{ github.workflow }}-${{ github.ref }}
+  group: ci-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
+  changes:
+    name: Detect changes
+    runs-on: ubuntu-latest
+    outputs:
+      kernel: ${{ steps.filter.outputs.kernel }}
+      ts: ${{ steps.filter.outputs.ts }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dorny/paths-filter@v3
+        id: filter
+        with:
+          filters: |
+            kernel:
+              - 'kernel/**'
+              - '.github/workflows/ci.yml'
+            ts:
+              - 'apps/**'
+              - 'packages/**'
+              - 'scripts/**'
+              - 'package.json'
+              - 'package-lock.json'
+              - 'vitest.config.ts'
+              - 'test-setup.ts'
+              - '.github/workflows/ci.yml'
+
+  typecheck:
+    name: TypeScript (Build & Typecheck)
+    needs: changes
+    if: needs.changes.outputs.ts == 'true' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci --ignore-scripts
+
+      - name: Build packages & typecheck
+        run: npm run typecheck
+
   kernel:
     name: Kernel (Rust + E2E)
+    needs: changes
+    if: needs.changes.outputs.kernel == 'true' || github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
     defaults:
       run:
@@ -47,3 +100,27 @@ jobs:
         run: |
           node scripts/run-p0-e2e.mjs
           node scripts/run-p1-e2e.mjs
+
+  full-test:
+    name: TypeScript (Full Test Suite)
+    if: github.event_name == 'workflow_dispatch' && inputs.run_full_tests == true
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci --ignore-scripts
+
+      - name: Build packages
+        run: npm run build:packages
+
+      - name: Rebuild native sqlite for Node
+        run: npm run rebuild:node
+
+      - name: Run full test suite
+        run: npm test

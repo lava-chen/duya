@@ -26,7 +26,7 @@
 | 症状 | 先看这里 |
 | --- | --- |
 | `window.electronAPI` undefined | `apps/desktop/src/preload/index.ts` → `apps/desktop/src/main/ipc/index.ts:43` → `apps/desktop/src/main/ipc/lazy-ipc-registry.ts:1` |
-| IPC 契约整体对不上 | `scripts/ipc-contract-census.mjs:66` 仍读**已删除**的 `electron/` 目录 → `node scripts/ipc-contract-census.mjs` 现在直接 exit 2，要查只能人工比对 preload 与 `apps/desktop/src/main/ipc/*.ts` |
+| IPC 契约整体对不上 | 直接比对 `apps/desktop/src/preload/index.ts` 与 `apps/desktop/src/main/ipc/*.ts` |
 | 白屏 / 窗口没内容 | `apps/desktop/src/main/core/window-manager.ts`（`loadURL`）→ `apps/desktop/index.html`（挂载 `apps/desktop/src/renderer/main.tsx`） |
 | 查不到某个持久化 store | `apps/desktop/src/main/db/core/index.ts:1` 是 barrel，**真身在 `packages/data`**（`apps/desktop/src/main/db/core/session-store.ts:1` 等多为转发 shim） |
 | App Connector / bot 频道连接器不通 | `apps/desktop/src/main/services/app-connections/connector-service.ts:1`（App Connector）**或** `apps/desktop/src/main/channels/connector-runtime.ts:1`（bot 频道）—— 两套子系统 |

@@ -126,34 +126,8 @@ scripts/_scratch-*.js
 scripts/probe-*.cjs
 test-results/
 
-# Versioned documentation categories. See docs/README.md before adding one.
-docs/*/
-!docs/product-specs/
-!docs/release-notes/
-!docs/architecture/
-!docs/design-docs/
-!docs/references/
-!docs/development/
-# New completed plans go to exec-plans/archive/ and remain versioned.
-# completed/ mixes tracked legacy files and local history; do not bulk-add it.
-!docs/exec-plans/
-docs/exec-plans/completed/
-docs/exec-plans/*.json
-# Stale 2026-08 copy of the tech-debt ledger. The live one lives with plan 587
-# at active/587-agent-harness-monorepo/reference/10-tech-debt-tracker.md.
-docs/exec-plans/tech-debt-tracker.md
-docs/*.md
-!docs/README.md
-!docs/AGENTS.md
-!docs/README.zh-CN.md
-
-# Tests
-# Tests: the root-level `tests/` scratch directory is ignored, EXCEPT the
-# rules-compliance checker, which is tracked and wired to `npm run test:rules`.
-# `packages/agent/tests/` and `packages/plugin-core/tests/` are intentionally
-# tracked — they hold the project's unit-test source.
+# Tests (root-level scratch directory; package tests live under packages/*/tests)
 /tests/*
-!/tests/rules-compliance.test.mjs
 
 # Bundled output
 packages/agent/bundle/
