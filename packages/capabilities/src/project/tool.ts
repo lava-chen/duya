@@ -37,10 +37,10 @@ const PROJECT_SCHEMA: Record<string, unknown> = {
   properties: {
     action: {
       type: 'string',
-      enum: ['get', 'context', 'update_state', 'record_decision', 'record_memory'],
+      enum: ['get', 'context', 'update_state', 'record_decision', 'record_memory', 'update_task_status'],
       default: 'get',
       description:
-        'get: read state, tasks, decisions, memories and activity. context: build bounded prompt-ready context, optionally for one task. update_state: replace current state and next step with a revision check. record_decision: propose or supersede a durable decision. record_memory: record a memory candidate, or supersede/retire an existing memory.',
+        'get: read state, tasks, decisions, memories and activity. context: build bounded prompt-ready context, optionally for one task. update_state: replace current state and next step with a revision check. record_decision: propose or supersede a durable decision. record_memory: record a memory candidate, or supersede/retire an existing memory. update_task_status: transition a bound project task between pending, in_progress, and completed (never alters user acceptance).',
     },
     afterCursor: {
       type: 'integer',
@@ -55,7 +55,7 @@ const PROJECT_SCHEMA: Record<string, unknown> = {
     },
     taskId: {
       type: 'string',
-      description: 'For context: scope the context to one Project Task.',
+      description: 'For context/update_task_status: target Project Task ID.',
     },
     maxCharacters: {
       type: 'integer',
@@ -91,9 +91,9 @@ const PROJECT_SCHEMA: Record<string, unknown> = {
     },
     status: {
       type: 'string',
-      enum: ['proposed', 'accepted', 'superseded', 'candidate', 'active', 'retired'],
+      enum: ['proposed', 'accepted', 'superseded', 'candidate', 'active', 'retired', 'pending', 'in_progress', 'completed'],
       description:
-        'For record_decision: proposed or superseded. For record_memory: candidate, superseded or retired. accepted/active require an explicit user action and are refused here.',
+        'For record_decision: proposed or superseded. For record_memory: candidate, superseded or retired. For update_task_status: pending, in_progress, or completed (never changes acceptanceStatus). accepted/active require an explicit user action and are refused here.',
     },
   },
   required: [],
@@ -264,6 +264,27 @@ export class ProjectTool extends BaseTool {
               (result.memory.status === 'candidate'
                 ? ' It is a candidate, not active; only the user can activate it.'
                 : ''),
+          };
+        }
+
+        case 'update_task_status': {
+          const taskId = readOptionalString(input.taskId);
+          const status = readOptionalString(input.status);
+          if (taskId === undefined || taskId.trim() === '') return err('taskId is required.');
+          if (status !== 'pending' && status !== 'in_progress' && status !== 'completed') {
+            return err('status must be one of "pending", "in_progress", or "completed".');
+          }
+          const result = await this.port.dispatch({
+            action,
+            payload: { taskId: taskId.trim(), status },
+          });
+          if (!result.ok) return err(describeRefusal(result.reason));
+          if (result.task === undefined) return err('The Host returned no updated task.');
+          return {
+            id: randomUUID(),
+            name: this.name,
+            result: `Task ${result.task.taskId} ("${result.task.subject}") status updated to ${result.task.status}. ` +
+              `User acceptance remains ${result.task.acceptanceStatus}; only the user can accept or reject the task.`,
           };
         }
 

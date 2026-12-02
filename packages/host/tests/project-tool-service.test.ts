@@ -80,15 +80,45 @@ function harness(options: { coordinator?: string | null; updateState?: 'ok' | 'c
       source: { type: 'session', id: COORDINATOR_ID }, updatedAt: 13,
     })),
   };
+  const appendActivity = vi.fn();
+  const taskRecord = {
+    id: 'task-1',
+    sessionId: COORDINATOR_ID,
+    subject: 'Implement billing',
+    description: 'Ship it',
+    status: 'in_progress' as 'pending' | 'in_progress' | 'completed',
+    updatedAt: 2,
+  };
+  const tasks = {
+    get: vi.fn((id: string) => (id === 'task-1' ? { ...taskRecord } : null)),
+    update: vi.fn((id: string, patch: { status?: 'pending' | 'in_progress' | 'completed' }) => {
+      if (id !== 'task-1') return null;
+      if (patch.status) taskRecord.status = patch.status;
+      taskRecord.updatedAt = 20;
+      return { ...taskRecord };
+    }),
+  };
   const service = createProjectToolService({
     stores: {
       projects: {
         getTaskLinkByWorkSession: (sessionId: string) => sessionId === 'work-1' ? { project_id: PROJECT_ID, task_id: 'task-1' } : null,
+        getTaskLink: (taskId: string) => taskId === 'task-1'
+          ? {
+              project_id: PROJECT_ID,
+              task_id: 'task-1',
+              coordinator_session_id: COORDINATOR_ID,
+              work_session_id: 'work-1',
+              acceptance_status: 'pending',
+              updated_at: 2,
+            }
+          : null,
+        appendActivity,
         getByCoordinatorSession: (sessionId: string) =>
           sessionId === (options.coordinator === undefined ? COORDINATOR_ID : options.coordinator)
             ? { project_id: PROJECT_ID }
             : null,
       } as never,
+      tasks: tasks as never,
     },
     projectApi: projectApi as unknown as Pick<
       HostProjectApiV1,
@@ -99,7 +129,7 @@ function harness(options: { coordinator?: string | null; updateState?: 'ok' | 'c
       | 'updateProjectMemory'
     >,
   });
-  return { service, projectApi };
+  return { service, projectApi, tasks, appendActivity };
 }
 
 describe('project tool service', () => {
@@ -231,5 +261,52 @@ describe('project tool service', () => {
 
     expect(result).toEqual({ ok: false, reason: 'unsupported_action:accept_task' });
     expect(projectApi.getProjectContinuity).not.toHaveBeenCalled();
+  });
+
+  it('transitions a bound project task to completed while leaving acceptance pending', async () => {
+    const { service, tasks, appendActivity } = harness();
+
+    const result = await service.dispatch({
+      action: 'update_task_status',
+      payload: { taskId: 'task-1', status: 'completed' },
+      callerSessionId: COORDINATOR_ID,
+    });
+
+    expect(result).toMatchObject({
+      ok: true,
+      task: {
+        taskId: 'task-1',
+        status: 'completed',
+        acceptanceStatus: 'pending',
+        workSessionId: 'work-1',
+      },
+    });
+    expect(tasks.update).toHaveBeenCalledWith('task-1', { status: 'completed' });
+    expect(appendActivity).toHaveBeenCalledWith(expect.objectContaining({
+      project_id: PROJECT_ID,
+      event_type: 'task.status_updated',
+      task_id: 'task-1',
+      source_type: 'session',
+      source_id: COORDINATOR_ID,
+    }));
+  });
+
+  it('refuses accepted/rejected in update_task_status and rejects tasks outside the project', async () => {
+    const { service, tasks } = harness();
+
+    const accepted = await service.dispatch({
+      action: 'update_task_status',
+      payload: { taskId: 'task-1', status: 'accepted' },
+      callerSessionId: COORDINATOR_ID,
+    });
+    const foreign = await service.dispatch({
+      action: 'update_task_status',
+      payload: { taskId: 'task-other', status: 'completed' },
+      callerSessionId: COORDINATOR_ID,
+    });
+
+    expect(accepted).toEqual({ ok: false, reason: 'user_action_required' });
+    expect(foreign).toEqual({ ok: false, reason: 'task_not_in_project' });
+    expect(tasks.update).not.toHaveBeenCalled();
   });
 });

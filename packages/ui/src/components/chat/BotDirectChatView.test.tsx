@@ -117,6 +117,14 @@ vi.mock('@/components/icons', () => ({
   FileTextIcon: () => null,
   GitDiffIcon: () => null,
   GlobeIcon: () => null,
+  AlertIcon: () => null,
+  ArrowClockwiseIcon: () => null,
+  SidebarRightIcon: () => null,
+  BellIcon: () => null,
+  CheckCircleIcon: () => null,
+  ChevronUpIcon: () => null,
+  ListBulletsIcon: () => null,
+  PencilSimpleIcon: () => null,
 }));
 
 // Composer fetches providers via the preload IPC bridge, which is absent in
@@ -127,6 +135,7 @@ vi.mock('@/lib/ipc-client', async (importOriginal) => {
   return {
     ...actual,
     listProvidersIPC: () => Promise.resolve([]),
+    listMemoryIPC: () => Promise.resolve({ entries: [], enabled: true }),
   };
 });
 
@@ -631,6 +640,59 @@ describe('BotDirectChatView', () => {
       expect(rows.length).toBe(2);
       fireEvent.click(rows[1]);
       expect(onOpenDmPair).toHaveBeenCalledWith('peer-b', '研究员');
+    });
+  });
+
+  describe('coordinator & error-banner polish', () => {
+    it('omits its own header when hideHeader is set', () => {
+      const { container } = render(
+        <BotDirectChatView {...baseProps} messages={[]} coordinatorName="Duya" hideHeader />,
+      );
+      expect(container.querySelector('.bot-chat-header')).toBeNull();
+    });
+
+    it('filters internal compaction/runtime_context rows in coordinator mode', () => {
+      const messages: Message[] = [
+        { id: 'u1', role: 'user', content: 'Visible question', timestamp: 1000 },
+        { id: 'u2', role: 'user', content: 'Hidden context', source: 'runtime_context', timestamp: 1001 },
+        { id: 'u3', role: 'user', content: 'Summary text', isCompactSummary: true, timestamp: 1002 },
+        { id: 'a1', role: 'assistant', content: 'Coordinator reply', timestamp: 1003 },
+      ];
+      const { container } = render(
+        <BotDirectChatView {...baseProps} coordinatorName="Duya" hideHeader messages={messages} />,
+      );
+      expect(container.textContent).toContain('Visible question');
+      expect(container.textContent).toContain('Coordinator reply');
+      expect(container.textContent).not.toContain('Hidden context');
+      expect(container.textContent).not.toContain('Summary text');
+    });
+
+    it('renders hostSendError in the inline error banner', () => {
+      const { container } = render(
+        <BotDirectChatView {...baseProps} messages={[]} hostSendError="Provider rate limit exceeded" />,
+      );
+      expect(container.textContent).toContain('Provider rate limit exceeded');
+    });
+
+    it('renders the companion inspector panel in Personal Bot mode and hides it in coordinator mode', () => {
+      const { rerender, queryByTestId } = render(
+        <BotDirectChatView {...baseProps} messages={[]} />,
+      );
+      expect(queryByTestId('bot-companion-panel')).not.toBeNull();
+      // Switching tabs inside the companion panel updates aria-selected.
+      const channelsTab = screen.getByRole('tab', { name: 'bot.companion.tabChannels' });
+      fireEvent.click(channelsTab);
+      expect(channelsTab.getAttribute('aria-selected')).toBe('true');
+      // Closing the panel hides it.
+      const closeBtn = queryByTestId('bot-companion-panel')!.querySelector('.bot-companion-panel__close')!;
+      fireEvent.click(closeBtn);
+      expect(queryByTestId('bot-companion-panel')).toBeNull();
+
+      // Coordinator mode never renders the bot companion panel.
+      rerender(
+        <BotDirectChatView {...baseProps} messages={[]} coordinatorName="Duya" hideHeader />,
+      );
+      expect(queryByTestId('bot-companion-panel')).toBeNull();
     });
   });
 });

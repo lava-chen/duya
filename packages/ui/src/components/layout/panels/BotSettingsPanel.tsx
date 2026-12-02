@@ -61,6 +61,7 @@ function toContact(item: BotListItem): BotContact {
     description: item.description ?? "",
     model: item.model,
     provider: item.provider,
+    reasoning: item.reasoning,
     avatarColor: item.avatarColor,
     boundThreadId: null,
     lastActivity: 0,
@@ -70,7 +71,7 @@ function toContact(item: BotListItem): BotContact {
 function PanelNotice({ text }: { text: string }) {
   return (
     <div className="bot-settings-panel bot-settings-panel--notice">
-      <p style={{ color: "var(--text-muted)", fontSize: 13, margin: 0 }}>{text}</p>
+      <p style={{ color: "var(--muted)", fontSize: 13, margin: 0 }}>{text}</p>
     </div>
   );
 }
@@ -232,7 +233,7 @@ function BotChannelsSection({ agentId }: { agentId: string }) {
       <div className="text-sm font-medium mb-1.5" style={{ color: "var(--text)" }}>
         {t("panel.botSettings.channels")}
       </div>
-      <div className="text-xs mb-2" style={{ color: "var(--text-muted)" }}>
+      <div className="text-xs mb-2" style={{ color: "var(--muted)" }}>
         {t("panel.botSettings.channels.hint")}
       </div>
       {error && (
@@ -257,7 +258,7 @@ function BotChannelsSection({ agentId }: { agentId: string }) {
                     {m.displayName}
                     <span
                       className="ml-2 text-xs"
-                      style={{ color: isConnected ? "var(--accent)" : "var(--text-muted)" }}
+                      style={{ color: isConnected ? "var(--accent)" : "var(--muted)" }}
                     >
                       {isConnected
                         ? t("panel.botSettings.channels.connected")
@@ -267,30 +268,42 @@ function BotChannelsSection({ agentId }: { agentId: string }) {
                     </span>
                   </div>
                   {isConnected && (
-                    <div className="text-xs truncate" style={{ color: "var(--text-muted)" }}>
+                    <div className="text-xs truncate" style={{ color: "var(--muted)" }}>
                       {boundLabel}
                     </div>
                   )}
                 </div>
                 {m.availability === "available" && (
-                  <Button
-                    variant="secondary"
-                    size="sm"
-                    disabled={busy}
-                    onClick={() => {
-                      setCredential("");
-                      setLabel("");
-                      if (isQrPlatform(m)) {
-                        void handleQrBegin(m.platform);
-                      } else {
-                        setConnecting(isConnecting ? null : m.platform);
-                      }
-                    }}
-                  >
-                    {isConnected
-                      ? t("panel.botSettings.channels.reconnect")
-                      : t("panel.botSettings.channels.connect")}
-                  </Button>
+                  <div className="flex items-center gap-1.5 shrink-0">
+                    {isConnected && (
+                      <Button
+                        variant="ghost"
+                        size="sm"
+                        disabled={busy}
+                        onClick={() => void handleDisconnect(m.platform)}
+                      >
+                        {t("panel.botSettings.channels.disconnect")}
+                      </Button>
+                    )}
+                    <Button
+                      variant="secondary"
+                      size="sm"
+                      disabled={busy}
+                      onClick={() => {
+                        setCredential("");
+                        setLabel("");
+                        if (isQrPlatform(m)) {
+                          void handleQrBegin(m.platform);
+                        } else {
+                          setConnecting(isConnecting ? null : m.platform);
+                        }
+                      }}
+                    >
+                      {isConnected
+                        ? t("panel.botSettings.channels.reconnect")
+                        : t("panel.botSettings.channels.connect")}
+                    </Button>
+                  </div>
                 )}
               </div>
               {isConnecting &&
@@ -309,7 +322,7 @@ function BotChannelsSection({ agentId }: { agentId: string }) {
                         </div>
                         <div
                           className="text-xs text-center"
-                          style={{ color: "var(--text-muted)" }}
+                          style={{ color: "var(--muted)" }}
                         >
                           {qrStatus === "scanned"
                             ? t("panel.botSettings.channels.qr.scanned")
@@ -321,7 +334,7 @@ function BotChannelsSection({ agentId }: { agentId: string }) {
                         </div>
                       </>
                     ) : (
-                      <div className="text-xs" style={{ color: "var(--text-muted)" }}>
+                      <div className="text-xs" style={{ color: "var(--muted)" }}>
                         {t("panel.botSettings.channels.qr.waiting")}
                       </div>
                     )}
@@ -339,7 +352,7 @@ function BotChannelsSection({ agentId }: { agentId: string }) {
                 ) : (
                   <div className="mt-2 flex flex-col gap-2">
                     {m.connectGuide && (
-                      <div className="text-xs" style={{ color: "var(--text-muted)" }}>
+                      <div className="text-xs" style={{ color: "var(--muted)" }}>
                         {m.connectGuide}
                       </div>
                     )}
@@ -474,7 +487,8 @@ export function BotSettingsPanel({ tab }: { tab: PageTab; embedded: boolean }) {
       description === (contact.description ?? "") &&
       color === (contact.avatarColor ?? "blue") &&
       model === (contact.model ?? "") &&
-      provider === (contact.provider ?? "");
+      provider === (contact.provider ?? "") &&
+      reasoning === contact.reasoning;
     if (unchanged || !name.trim()) return;
     const timer = setTimeout(async () => {
       try {
@@ -489,6 +503,7 @@ export function BotSettingsPanel({ tab }: { tab: PageTab; embedded: boolean }) {
           description: description.trim() || undefined,
           model: model.trim() || undefined,
           provider: provider || undefined,
+          reasoning,
         });
         setLiveError(null);
         window.dispatchEvent(
@@ -499,7 +514,7 @@ export function BotSettingsPanel({ tab }: { tab: PageTab; embedded: boolean }) {
       }
     }, 600);
     return () => clearTimeout(timer);
-  }, [contact, name, title, description, color, model, provider]);
+  }, [contact, name, title, description, color, model, provider, reasoning]);
 
   if (!agentId) return <PanelNotice text={t("panel.botSettings.missing")} />;
   if (loading && !item) return <PanelNotice text={t("panel.botSettings.loading")} />;
@@ -515,7 +530,7 @@ export function BotSettingsPanel({ tab }: { tab: PageTab; embedded: boolean }) {
               {t("common.back")}
             </span>
           </Button>
-          <span className="text-xs" style={{ color: "var(--text-muted)" }}>
+          <span className="text-xs" style={{ color: "var(--muted)" }}>
             {t("panel.botSettings.identity.hint")}
           </span>
         </div>
@@ -530,7 +545,7 @@ export function BotSettingsPanel({ tab }: { tab: PageTab; embedded: boolean }) {
           />
         </div>
 
-        <div className="mb-1" style={{ color: "var(--text-muted)", fontSize: 13 }}>
+        <div className="mb-1" style={{ color: "var(--muted)", fontSize: 13 }}>
           {t("bot.create.name")}
         </div>
         <Input
@@ -541,7 +556,7 @@ export function BotSettingsPanel({ tab }: { tab: PageTab; embedded: boolean }) {
           className="w-full mb-3 h-11"
         />
 
-        <div className="mb-1" style={{ color: "var(--text-muted)", fontSize: 13 }}>
+        <div className="mb-1" style={{ color: "var(--muted)", fontSize: 13 }}>
           {t("bot.create.roleTitle")}
         </div>
         <Input
@@ -551,7 +566,7 @@ export function BotSettingsPanel({ tab }: { tab: PageTab; embedded: boolean }) {
           className="w-full mb-3 h-11"
         />
 
-        <div className="mb-1" style={{ color: "var(--text-muted)", fontSize: 13 }}>
+        <div className="mb-1" style={{ color: "var(--muted)", fontSize: 13 }}>
           {t("bot.create.description")}
         </div>
         <AutoResizeTextarea

@@ -1152,6 +1152,25 @@ async function handlePostChat(
           sendJson(res, 404, { error: `Session not found: ${sessionId}` });
           return;
         }
+        if (!botAgentId && typeof dbSession === 'object' && dbSession !== null) {
+          const row = dbSession as Record<string, unknown>;
+          const standingProfileId =
+            typeof row.agent_profile_id === 'string' && row.agent_profile_id.trim() !== ''
+              ? row.agent_profile_id.trim()
+              : typeof row.agentProfileId === 'string' && row.agentProfileId.trim() !== ''
+                ? row.agentProfileId.trim()
+                : null;
+          const requestedProfileId =
+            typeof parsed.options?.agentProfileId === 'string' && parsed.options.agentProfileId.trim() !== ''
+              ? parsed.options.agentProfileId.trim()
+              : null;
+          if (standingProfileId === 'project-coordinator' || (!requestedProfileId && standingProfileId)) {
+            parsed.options = {
+              ...(parsed.options ?? {}),
+              agentProfileId: standingProfileId,
+            };
+          }
+        }
       }
 
       // Reuse existing worker for this session if alive — avoids re-fork cost

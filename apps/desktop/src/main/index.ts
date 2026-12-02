@@ -493,16 +493,9 @@ if (gotTheLock) {
       logger.warn('Legacy agents root migration failed', err instanceof Error ? err : new Error(String(err)), 'Main');
     }
 
-    // Plan 488 P6 — start the per-bot inbound connectors (grok-form channel
-    // model). Bindings and credentials are file-based (agents/<id>/…) under
-    // the shared ~/.duya/agents root (plan 526); wakes lazily open the core
-    // store.
-    try {
-      const { getBotConnectorManager } = await import('./channels/connector-runtime');
-      getBotConnectorManager().start();
-    } catch (err) {
-      logger.warn('Bot connector runtime failed to start', err instanceof Error ? err : new Error(String(err)), 'Main');
-    }
+    // Plan 488 P6 — per-bot inbound connectors and pending-wake rearm are
+    // started after the Agent Server is listening (see spawnAgentServer().then)
+    // so startup IM backlog and persisted wakes never race an unready server.
 
     // Plan 429 #3 cleanup strategy: sweep pre-image snapshot blobs whose
     // referencing turns no longer exist in any rollout. Delayed + detached so
@@ -641,8 +634,30 @@ if (gotTheLock) {
     {
       const { spawnAgentServer, stopAgentServer } = await import('./agents/agent-server-lifecycle');
       void spawnAgentServer()
-        .then((port) => {
+        .then(async (port) => {
           logger.info('Agent Server started', { port }, 'Main');
+          // Start per-bot inbound connectors and re-arm persisted wakes only
+          // after the Agent Server is ready to accept runs.
+          try {
+            const { rearmPendingWakes } = await import('./wake/wake-rearm');
+            await rearmPendingWakes();
+          } catch (err) {
+            logger.warn(
+              'Pending wakes rearm failed',
+              { error: err instanceof Error ? err.message : String(err) },
+              'Main',
+            );
+          }
+          try {
+            const { getBotConnectorManager } = await import('./channels/connector-runtime');
+            getBotConnectorManager().start();
+          } catch (err) {
+            logger.warn(
+              'Bot connector runtime failed to start',
+              { error: err instanceof Error ? err.message : String(err) },
+              'Main',
+            );
+          }
         })
         .catch((error) => {
           logger.error('Failed to start Agent Server', error instanceof Error ? error : new Error(String(error)), undefined, 'Main');

@@ -51,6 +51,15 @@ export interface HostSessionServiceOptions {
     readonly startAgentRun: (input: StartAgentRunInput, caller: SessionServiceCaller) => Promise<StartAgentRunResult>;
   };
   readonly readLocalSession: (sessionId: string) => Promise<CoreSession | null>;
+  /**
+   * Optional control-lease lookup (R1.2). When provided, `session:spawnReply`
+   * and `session:spawnCancel` refuse to direct or cancel a child session while
+   * another holder (such as the local user taking over a work session) holds
+   * the lease.
+   */
+  readonly readControlLease?: (
+    sessionId: string,
+  ) => { readonly holderKind: string; readonly holderId: string } | null;
   readonly validateCaller: (caller: SessionServiceCaller) => void;
 }
 
@@ -552,6 +561,16 @@ export function createHostSessionService(options: HostSessionServiceOptions) {
             requireCurrentCaller(caller);
             const session = await ownedChild(sessionId, caller);
             if (!session) return { ok: false, reason: 'not_found_or_not_owned' };
+            const lease = options.readControlLease?.(session.id) ?? null;
+            if (lease !== null && !(lease.holderKind === 'session' && lease.holderId === caller.sessionId)) {
+              return {
+                ok: false,
+                sessionId,
+                reason: 'control_lease_held',
+                holderKind: lease.holderKind,
+                holderId: lease.holderId,
+              };
+            }
             const metadata = readSpawnMetadata(session);
             const currentRun = metadata?.runId ? await options.runs.getAgentRun(metadata.runId) : null;
             requireCurrentCaller(caller);
@@ -593,6 +612,16 @@ export function createHostSessionService(options: HostSessionServiceOptions) {
           if (!sessionId) return { ok: false, reason: 'missing_session_id' };
           const session = await ownedChild(sessionId, caller);
           if (!session) return { ok: false, reason: 'not_found_or_not_owned' };
+          const lease = options.readControlLease?.(session.id) ?? null;
+          if (lease !== null && !(lease.holderKind === 'session' && lease.holderId === caller.sessionId)) {
+            return {
+              ok: false,
+              sessionId,
+              reason: 'control_lease_held',
+              holderKind: lease.holderKind,
+              holderId: lease.holderId,
+            };
+          }
           const metadata = readSpawnMetadata(session);
           const capturedRunId = metadata?.runId;
           if (!capturedRunId) return { ok: false, reason: 'no_tracked_run' };

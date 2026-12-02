@@ -1232,7 +1232,7 @@ export function ChatView({
         <div className="chat-main-column">
       {hostSendError && <div className="mx-4 mt-3 rounded-md border border-red-500/40 bg-red-500/10 px-3 py-2 text-sm text-red-700" role="alert">{hostSendError}</div>}
       <div className="flex-1 min-h-0">
-        {messages.length === 0 && !isStreaming && !editDraft ? (
+        {messages.length === 0 && !isStreaming && !editDraft && !readOnly ? (
           /* Draft session uses the same unified new-chat stage as NewChatView */
           <NewChatStage
             selectedProject={selectedProject}

@@ -57,10 +57,14 @@ import {
 } from "./bot/channel-activity";
 import { ChannelActivityChip, ChannelActivityOverlay } from "./bot/ChannelActivityChip";
 import { BotDeliveryReceipts } from "./bot/BotDeliveryReceipts";
+import { BotCompanionPanel } from "./bot/BotCompanionPanel";
 import { isRoutineActivityMarker } from "./bot/routine-activity";
 import { RoutineActivityChip } from "./bot/RoutineActivityChip";
-import { ChevronDownIcon } from "@/components/icons";
+import { ChevronDownIcon, GearSixIcon, SidebarRightIcon } from "@/components/icons";
 import { useTranslation } from "@/hooks/useTranslation";
+import { useStreamingError } from "@/hooks/useStreamingError";
+import { useStreamingText } from "@/hooks/useStreamingText";
+import { ChatErrorBanner } from "./ChatErrorBanner";
 import type { Message } from "@/types/message";
 
 import { useBotContacts } from "@/components/layout/sidebar/use-bot-contacts";
@@ -68,7 +72,7 @@ import { useOptionalPanel } from "@/hooks/usePanel";
 import { BotCharacterAvatar } from "@/components/layout/sidebar/BotCharacterAvatar";
 import { resolveBotAgentId } from "./bot/chat-mode";
 import { useBotDirectTranscript } from "./bot/use-bot-direct-transcript";
-import { mergeInFlightOptimisticMessages } from "@/stores/conversation-store";
+import { mergeInFlightOptimisticMessages, useConversationStore } from "@/stores/conversation-store";
 import {
   BotMessageHoverBar,
   BotThumbsBadge,
@@ -115,9 +119,14 @@ export interface BotDirectSendPayload {
 export interface BotDirectChatViewProps {
   sessionId: string;
   coordinatorName?: string;
+  /** Hide the built-in identity header when embedded in a view that owns its own header (e.g. ProjectWorkspaceView). */
+  hideHeader?: boolean;
   messages: Message[];
   isStreaming: boolean;
   isFinalizing: boolean;
+  hostSendError?: string | null;
+  hostPermission?: PermissionRequestEvent | null;
+  onHostPermissionResponse?: (decision: "allow" | "allow_session" | "deny") => void;
   onSend: (payload: BotDirectSendPayload) => void;
   onStop: () => void;
   /** Plan 497: open a DM pair as a full sibling view (App owns the state;
@@ -138,7 +147,10 @@ const WITHIN_DAY_GAP_MS = 5 * 60 * 1000;
 /** Day separator label ("token-sand-transcript-time-separator"): relative
  *  "today"/"yesterday" for the nearest two calendar days, otherwise a locale
  *  date with the year omitted when it matches the current one. */
-function dateSeparatorLabel(timestamp: number): string {
+function dateSeparatorLabel(
+  timestamp: number,
+  t: (key: TranslationKey) => string,
+): string {
   const date = new Date(timestamp);
   const now = new Date();
   const startOfToday = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
@@ -148,8 +160,8 @@ function dateSeparatorLabel(timestamp: number): string {
     date.getDate(),
   ).getTime();
   const diffDays = Math.round((startOfToday - startOfDay) / 86_400_000);
-  if (diffDays === 0) return '今天';
-  if (diffDays === 1) return '昨天';
+  if (diffDays === 0) return t('bot.chat.today');
+  if (diffDays === 1) return t('bot.chat.yesterday');
   return date.getFullYear() === now.getFullYear()
     ? new Intl.DateTimeFormat(undefined, { month: 'short', day: 'numeric' }).format(date)
     : new Intl.DateTimeFormat(undefined, { year: 'numeric', month: 'short', day: 'numeric' }).format(date);
@@ -423,15 +435,26 @@ function AnsweredAskRow({
 export function BotDirectChatView({
   sessionId,
   coordinatorName,
+  hideHeader = false,
   messages: messagesProp,
   isStreaming,
   isFinalizing,
+  hostSendError,
+  hostPermission,
+  onHostPermissionResponse,
   onSend,
   onStop,
   onOpenDmPair,
 }: BotDirectChatViewProps) {
   const { t } = useTranslation();
   const { allContacts: contacts, reload: reloadContacts } = useBotContacts();
+  const streamingError = useStreamingError(sessionId);
+  const streamingText = useStreamingText(sessionId);
+  const messageDelivery = useConversationStore((s) => s.messageDelivery);
+  const [dismissedErrorKey, setDismissedErrorKey] = useState<string | null>(null);
+  useEffect(() => {
+    setDismissedErrorKey(null);
+  }, [sessionId]);
   // Mention-chip sources: `@Name` tokens in any bubble resolve against the
   // contact roster (grok sand-mention parity, see bot/mention-text.tsx).
   const contactNames = useMemo(() => contacts.map((c) => c.name), [contacts]);
@@ -717,10 +740,18 @@ export function BotDirectChatView({
       // Canonical bot-direct display predicate (agent-dm-pair): enforces the
       // visible-source allowlist AND drops every internal/system row (task
       // notifications, compaction summary/boundary markers, agent-DM wake
-      // cues) in one place. This row builder, the transcript hook, and the
-      // realtime merge all branch on the same predicate — the earlier four
-      // divergent filters are gone.
+      // cues) in one place. For Coordinator sessions, also strip internal
+      // compaction summaries, runtime context injections, and system wake rows.
       if (!coordinatorName && !isBotDirectDisplayable(message)) continue;
+      if (
+        coordinatorName &&
+        (message.isCompactSummary ||
+          message.source === "runtime_context" ||
+          message.source === "system" ||
+          message.role === "system")
+      ) {
+        continue;
+      }
       // Plan 477 P4.4: DM marker rows render as their own card type — they
       // do not participate in bubble grouping (previousRole unchanged).
       if (isAgentDmMarkerMessage(message)) {
@@ -944,6 +975,7 @@ export function BotDirectChatView({
           key={row.message.id}
           role={row.role}
           messageId={row.message.id}
+          delivery={row.role === "user" ? messageDelivery[sessionId]?.[row.message.id] : undefined}
           timestamp={row.message.timestamp}
           text={row.text}
           mentionNames={contactNames}
@@ -957,7 +989,7 @@ export function BotDirectChatView({
       );
       const separator = showSeparator ? (
         <div className="bot-chat-date-separator" role="separator">
-          {dateSeparatorLabel(row.message.timestamp)}
+          {dateSeparatorLabel(row.message.timestamp, t)}
         </div>
       ) : showTimeSeparator ? (
         <div className="bot-chat-time-separator" role="separator">
@@ -973,7 +1005,7 @@ export function BotDirectChatView({
         element
       );
     },
-    [rows, onSend, handleReply, jumpToMessage, contacts, contactNames],
+    [rows, onSend, handleReply, jumpToMessage, contacts, contactNames, messageDelivery, t],
   );
 
   // Pending card seam (permission/ask cards): the card joins the tail
@@ -1145,56 +1177,106 @@ export function BotDirectChatView({
 
 
 
+  const toggleBotSettingsPanel = useCallback(() => {
+    if (!contact || !panel) return;
+    const existing = panel.tabs.find(
+      (tab) => tab.pageId === "bot-settings" && tab.params?.agentId === contact.agentId,
+    );
+    if (existing && panel.panelOpen && panel.activeTabId === existing.id) {
+      panel.closePanel(existing.id);
+      return;
+    }
+    panel.openOrActivatePage("bot-settings", {
+      agentId: contact.agentId,
+      title: botName,
+    });
+  }, [contact, panel, botName]);
+
+  const effectivePermission = hostPermission ?? pendingPermission;
+  const effectiveIsAskPending =
+    effectivePermission != null &&
+    (effectivePermission.toolName === 'AskUserQuestion' ||
+      effectivePermission.mode === 'ask_user_question');
+
+  const activeError = useMemo(() => {
+    if (streamingError) return streamingError;
+    if (hostSendError) return { message: hostSendError, code: null };
+    return null;
+  }, [streamingError, hostSendError]);
+  const activeErrorKey = activeError ? `${activeError.code ?? ""}:${activeError.message}` : null;
+  const showErrorBanner = activeError !== null && activeErrorKey !== dismissedErrorKey;
+
+  const effectiveUsageMessages = coordinatorName ? messagesProp : usageMessages;
+  const showLiveCoordinatorText = Boolean(coordinatorName && busy && streamingText.trim().length > 0);
+  const supportsCompanionPanel = Boolean(!hideHeader && !coordinatorName && agentId);
+  const [companionOpen, setCompanionOpen] = useState(true);
+
   return (
-    <div className="bot-chat-view">
+    <div className={`bot-chat-view bot-chat-view--direct${supportsCompanionPanel && companionOpen ? " bot-chat-view--with-companion" : ""}`}>
+      <div className="bot-chat-main">
       {/* Manual-compression result toast (context-ring "compress" button). */}
       {compressionNotice && (
         <div className="absolute top-4 left-1/2 -translate-x-1/2 z-50 animate-in fade-in slide-in-from-top-2 duration-300 pointer-events-none">
-          <div className="flex items-center gap-2 px-4 py-2 bg-blue-500/90 text-white text-sm rounded-lg shadow-lg backdrop-blur-sm">
+          <div
+            className="flex items-center gap-2 px-4 py-2 text-sm rounded-lg shadow-lg backdrop-blur-sm"
+            style={{
+              backgroundColor: "var(--surface)",
+              border: "1px solid var(--border)",
+              color: "var(--text)",
+            }}
+          >
             <span>{compressionNotice}</span>
           </div>
         </div>
       )}
-      <header className="bot-chat-header">
-        <button
-          type="button"
-          className="bot-chat-header__identity"
-          title={subtitle || undefined}
-          onClick={() => {
-            if (!contact || !panel) return;
-            // Toggle: clicking the header closes the settings panel only when
-            // it is currently OPEN and the active tab; otherwise open/activate
-            // it. `panelOpen` matters: the panel can be collapsed (drawer
-            // toggle) while the bot-settings tab is still active — in that
-            // state clicking the header must re-OPEN, not "close" the remaining
-            // tab away. Closing goes through the same closePanel the tab's own
-            // X uses, so activeTabId is cleared and the next click opens cleanly.
-            const existing = panel.tabs.find(
-              (t) => t.pageId === "bot-settings" && t.params?.agentId === contact.agentId,
-            );
-            if (existing && panel.panelOpen && panel.activeTabId === existing.id) {
-              panel.closePanel(existing.id);
-              return;
-            }
-            panel.openOrActivatePage("bot-settings", {
-              agentId: contact.agentId,
-              title: botName,
-            });
-          }}
-          disabled={!contact}
-          aria-label={t("panel.botSettings")}
-        >
-          <span className="bot-chat-header__avatar">
-            <BotCharacterAvatar
-              name={botName}
-              agentId={agentId ?? sessionId}
-              avatarColor={contact?.avatarColor}
-              size={28}
-            />
-          </span>
-          <span className="bot-chat-header__name">{botName}</span>
-        </button>
-      </header>
+      {!hideHeader && (
+        <header className="bot-chat-header">
+          <button
+            type="button"
+            className="bot-chat-header__identity"
+            title={subtitle || undefined}
+            onClick={toggleBotSettingsPanel}
+            disabled={!contact}
+            aria-label={t("panel.botSettings")}
+          >
+            <span className="bot-chat-header__avatar">
+              <BotCharacterAvatar
+                name={botName}
+                agentId={agentId ?? sessionId}
+                avatarColor={contact?.avatarColor}
+                size={28}
+              />
+            </span>
+            <span className="bot-chat-header__name">{botName}</span>
+            {busy && <span className="bot-chat-header__working">{t("bot.companion.working")}</span>}
+          </button>
+          <div className="bot-chat-header__actions">
+            {contact && panel && (
+              <button
+                type="button"
+                className="bot-chat-header__settings-btn"
+                onClick={toggleBotSettingsPanel}
+                title={t("panel.botSettings")}
+                aria-label={t("panel.botSettings")}
+              >
+                <GearSixIcon size={15} />
+              </button>
+            )}
+            {supportsCompanionPanel && (
+              <button
+                type="button"
+                className={`bot-chat-header__settings-btn${companionOpen ? " is-active" : ""}`}
+                onClick={() => setCompanionOpen((v) => !v)}
+                title={t("bot.companion.togglePanel")}
+                aria-label={t("bot.companion.togglePanel")}
+                aria-pressed={companionOpen}
+              >
+                <SidebarRightIcon size={15} />
+              </button>
+            )}
+          </div>
+        </header>
+      )}
 
       {/* Scroll wrapper hosts the bottom fade overlay: the overlay must be
           a sibling of the scroll container (not a child) so it stays pinned
@@ -1223,23 +1305,27 @@ export function BotDirectChatView({
         )}
         <BotDeliveryReceipts botId={agentId} />
 
-        {/* Plan 494 — pending AskUserQuestion renders as an in-chat card
-            (assistant side); generic tool approvals render as a compact
-            permission card. Both ride respondToPermission. The ask card
-            hides once its id is in answeredAsks: the hook keeps the
-            pending entry ~2s after a decision, and during that window the
-            answered trace must not show next to the live card. The pending
-            card renders AFTER all spliced answered traces — it is always
-            the newest item in the flow. */}
-        {pendingPermission && !answeredAsks.some((a) => a.id === pendingPermission.id) &&
-          (isAskPending ? (
+        {/* Live streaming assistant text for Coordinator sessions so replies
+            render progressively instead of waiting for turn finalization. */}
+        {showLiveCoordinatorText && (
+          <BotBubbleRow
+            role="assistant"
+            text={streamingText}
+            isStreaming
+            groupPosition="single"
+          />
+        )}
+
+        {/* Pending AskUserQuestion / tool approval card (legacy stream or Host). */}
+        {effectivePermission && !answeredAsks.some((a) => a.id === effectivePermission.id) &&
+          (effectiveIsAskPending ? (
             <div
               className={`bot-chat-row${tailCardJoins ? " bot-chat-row--grouped" : ""} bot-chat-row--assistant`}
               data-role="assistant"
             >
               <BotAskCard
-                request={pendingPermission}
-                onSubmit={(updatedInput) => handleAskSubmit(pendingPermission, updatedInput)}
+                request={effectivePermission}
+                onSubmit={(updatedInput) => handleAskSubmit(effectivePermission, updatedInput)}
                 t={t}
                 className={tailCardJoins ? "bot-chat-bubble--group-end" : undefined}
               />
@@ -1250,8 +1336,16 @@ export function BotDirectChatView({
               data-role="assistant"
             >
               <BotPermissionCard
-                request={pendingPermission}
-                onRespond={(decision, updatedInput, denyMessage) => void respondToPermission(decision, updatedInput, denyMessage)}
+                request={effectivePermission}
+                onRespond={(decision, updatedInput, denyMessage) => {
+                  if (hostPermission && onHostPermissionResponse) {
+                    onHostPermissionResponse(
+                      decision === "deny" ? "deny" : decision === "allow_session" ? "allow_session" : "allow",
+                    );
+                    return;
+                  }
+                  void respondToPermission(decision, updatedInput, denyMessage);
+                }}
                 t={t}
                 className={tailCardJoins ? "bot-chat-bubble--group-end" : undefined}
               />
@@ -1297,12 +1391,22 @@ export function BotDirectChatView({
                 setIsScrolledUp(false);
               }
             }}
-            aria-label="Jump to latest"
+            aria-label={t("bot.chat.jumpToLatest")}
           >
             <ChevronDownIcon size={16} strokeWidth={2} />
           </button>
         )}
       </div>
+
+      {showErrorBanner && activeError && (
+        <div className="px-4 pb-1">
+          <ChatErrorBanner
+            error={activeError}
+            variant="compact"
+            onDismiss={() => setDismissedErrorKey(activeErrorKey)}
+          />
+        </div>
+      )}
 
       <Composer
         key={sessionId}
@@ -1316,10 +1420,10 @@ export function BotDirectChatView({
         replyPreview={replyTarget}
         onClearReply={() => setReplyTarget(null)}
         contextRing={
-          usageMessages.length > 0 ? (
+          effectiveUsageMessages.length > 0 ? (
             <ContextUsageRing
               variant="popup"
-              messages={usageMessages}
+              messages={effectiveUsageMessages}
               sessionId={sessionId}
               modelName={contact?.model}
               onCompress={handleCompact}
@@ -1341,6 +1445,19 @@ export function BotDirectChatView({
         <ChannelActivityOverlay
           group={channelOverlayGroup}
           onClose={() => setChannelOverlayGroup(null)}
+        />
+      )}
+      </div>
+
+      {supportsCompanionPanel && companionOpen && agentId && (
+        <BotCompanionPanel
+          agentId={agentId}
+          botName={botName}
+          contact={contact}
+          busy={busy}
+          refreshSignal={messages.length}
+          onClose={() => setCompanionOpen(false)}
+          onOpenSettings={toggleBotSettingsPanel}
         />
       )}
     </div>

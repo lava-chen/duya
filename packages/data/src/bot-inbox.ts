@@ -675,6 +675,37 @@ export class BotInboxStore {
   }
 
   /**
+   * Direct lookup by durable dedup identity — avoids scanning `listByBot()`
+   * with a fixed row limit when a bot accumulates > 100 historical entries.
+   */
+  findBySourceEvent(
+    ownerId: string,
+    botId: string,
+    source: string,
+    sourceEventId: string,
+    bindingId: string | null = null,
+  ): BotInboxEntry | null {
+    const dedupKey = composeBotInboxDedupKey(ownerId, botId, source, bindingId, sourceEventId);
+    return this.getByDedupKey(dedupKey);
+  }
+
+  /**
+   * True when the owner still has any non-terminal inbox work (`pending`,
+   * `claimed`, or `dispatched`) for this bot, regardless of total history size.
+   */
+  hasActiveForBot(ownerId: string, botId: string): boolean {
+    const row = this.db
+      .prepare(
+        `SELECT 1 FROM bot_inbox
+         WHERE owner_id = @owner_id AND bot_id = @bot_id
+           AND status IN ('pending', 'claimed', 'dispatched')
+         LIMIT 1`,
+      )
+      .get({ owner_id: ownerId, bot_id: botId });
+    return row !== undefined;
+  }
+
+  /**
    * A bot's inbox entries, oldest first. Filterable by status and lane for
    * the projections S3b and the surfaces need.
    */

@@ -419,6 +419,14 @@ async function startDesktopHostApiOnce(): Promise<DesktopHostApiHandle> {
     ownerId: LOCAL_BOT_OWNER,
     store: botDispatchStore,
     scheduler: botScheduler,
+    control: {
+      blockedBy: (sessionId, holder) => {
+        const lease = stores.sessionControlLeases.read(sessionId);
+        if (lease === null) return null;
+        if (lease.holderKind === holder.kind && lease.holderId === holder.id) return null;
+        return 'control_lease_held';
+      },
+    },
     settleInput: (entry, runId) => botChannels.complete(entry, runId),
     pollDeliveries: () => botChannels.poll(),
     hasDeliveries: () => botChannels.hasWork(),
@@ -497,8 +505,7 @@ async function startDesktopHostApiOnce(): Promise<DesktopHostApiHandle> {
       const botId = sessionId.slice(4);
       const eventId = item.payload.kind === 'user' ? item.payload.messageId ?? item.id.replace(/^user:/, '') : item.id;
       while (true) {
-        const entry = botDispatchStore.inbox.listByBot(botId).find((row) =>
-          row.ownerId === LOCAL_BOT_OWNER && row.source === item.source && row.sourceEventId === eventId);
+        const entry = botDispatchStore.inbox.findBySourceEvent(LOCAL_BOT_OWNER, botId, item.source, eventId);
         if (!entry || entry.status === 'dead_letter') return { output: '', events: [] };
         const receipt = entry.dispatchKey ? botDispatchStore.inbox.lookupReceipt(entry.dispatchKey) : null;
         const run = receipt ? stores.runs.getRun(receipt.runId) : null;
@@ -517,8 +524,7 @@ async function startDesktopHostApiOnce(): Promise<DesktopHostApiHandle> {
     cancel: (sessionId, messageId) => {
       const botId = sessionId.startsWith('bot:') ? sessionId.slice(4) : '';
       if (!botId) return false;
-      const entry = botDispatchStore.inbox.listByBot(botId).find((row) =>
-        row.ownerId === LOCAL_BOT_OWNER && row.source === 'user.message' && row.sourceEventId === messageId);
+      const entry = botDispatchStore.inbox.findBySourceEvent(LOCAL_BOT_OWNER, botId, 'user.message', messageId);
       return entry?.status === 'pending'
         ? botDispatchStore.inbox.deadLetter(entry.id, 'cancelled_by_user').state === 'applied'
         : false;
@@ -707,6 +713,8 @@ async function startDesktopHostApiOnce(): Promise<DesktopHostApiHandle> {
           sessionApiClient = null;
           desktopSessionManagement = null;
           desktopSessionManagementStores = null;
+          desktopProjectToolService = null;
+          desktopProjectToolServiceStores = null;
         }
         if (runningHandle === handle) runningHandle = null;
         if (pluginAppInvocationInternalApi === pluginAppInvocationApi) pluginAppInvocationInternalApi = null;
@@ -943,13 +951,16 @@ export function getDesktopHostProjectApi(): HostProjectApiV1 {
 }
 
 let desktopProjectToolService: ProjectToolService | null = null;
+let desktopProjectToolServiceStores: CoreStores | null = null;
 
 export function getDesktopProjectToolService(): ProjectToolService {
-  if (desktopProjectToolService === null) {
+  const stores = getCoreStores();
+  if (desktopProjectToolService === null || desktopProjectToolServiceStores !== stores) {
     desktopProjectToolService = createProjectToolService({
-      stores: { projects: getCoreStores().projects },
+      stores: { projects: stores.projects, tasks: stores.tasks },
       projectApi: getDesktopHostProjectApi(),
     });
+    desktopProjectToolServiceStores = stores;
   }
   return desktopProjectToolService;
 }
@@ -1043,8 +1054,7 @@ export function switchDesktopBotScheduler(botId: string, mode: 'legacy' | 'host'
         || getCoreStores().wakes.listForAgent(botId).length > 0) {
       throw new Error('bot_scheduler_busy: drain legacy wake work before migration');
     }
-    const existing = desktopBotDispatchStore.inbox.listByBot(botId);
-    if (existing.some((entry) => entry.ownerId === LOCAL_BOT_OWNER && ['pending', 'claimed', 'dispatched'].includes(entry.status))) {
+    if (desktopBotDispatchStore.inbox.hasActiveForBot(LOCAL_BOT_OWNER, botId)) {
       throw new Error('bot_scheduler_busy: settle or review existing inbox work before migration');
     }
   }
@@ -1053,8 +1063,12 @@ export function switchDesktopBotScheduler(botId: string, mode: 'legacy' | 'host'
 
 export function cancelDesktopBotInput(botId: string, sourceEventId: string): boolean {
   if (!desktopBotDispatchStore) return false;
-  const entry = desktopBotDispatchStore.inbox.listByBot(botId).find((item) =>
-    item.ownerId === LOCAL_BOT_OWNER && item.source === 'user.message' && item.sourceEventId === sourceEventId);
+  const entry = desktopBotDispatchStore.inbox.findBySourceEvent(
+    LOCAL_BOT_OWNER,
+    botId,
+    'user.message',
+    sourceEventId,
+  );
   if (!entry || entry.status !== 'pending') return false;
   return desktopBotDispatchStore.inbox.deadLetter(entry.id, 'cancelled_by_user').state === 'applied';
 }

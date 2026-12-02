@@ -11,28 +11,20 @@ import { useTranslation } from "@/hooks/useTranslation";
  * ProjectSessionBanner — the strip above a working session opened from a
  * project.
  *
- * ## What it says
- *
- * Two facts, and they are the whole contract of the takeover:
- *
- *   - **Read-only**: the session belongs to the project, and merely LOOKING
- *     at it does not take it away from the Coordinator. The composer is
- *     closed.
- *   - **Holding**: the user took the session over, so the Coordinator cannot
- *     send it a new instruction until the session is handed back.
- *
- * ## Why the lease is the authority
- *
- * The banner does not decide who may direct the session — the Host's lease
- * does. The banner asks the Host and renders the answer, so a session that
- * another client already holds is shown as held rather than silently taken.
+ * Read-only by default: opening a working session shows its transcript without
+ * taking it from the Coordinator. Taking over acquires a real Host control
+ * lease and renews it periodically while active so the 5-minute TTL does not
+ * silently lapse mid-collaboration.
  */
+const LEASE_RENEW_INTERVAL_MS = 2 * 60_000;
+
 export function ProjectSessionBanner({ sessionId }: { sessionId: string }) {
   const { t } = useTranslation();
   const snapshot = useProjectWorkspaceStore((s) => s.snapshot);
   const leases = useProjectWorkspaceStore((s) => s.leases);
   const readLease = useProjectWorkspaceStore((s) => s.readLease);
   const acquireLease = useProjectWorkspaceStore((s) => s.acquireLease);
+  const renewLease = useProjectWorkspaceStore((s) => s.renewLease);
   const releaseLease = useProjectWorkspaceStore((s) => s.releaseLease);
   const setActiveThread = useConversationStore((s) => s.setActiveThread);
   const setCurrentView = useConversationStore((s) => s.setCurrentView);
@@ -43,17 +35,31 @@ export function ProjectSessionBanner({ sessionId }: { sessionId: string }) {
   );
   const coordinatorSessionId = snapshot?.coordinatorSessionId ?? null;
   const lease = leases[sessionId];
-  // Only the LOCAL user's lease means the user holds the session. A lease held
-  // by another holder is somebody else's, and the banner must not report it
-  // as the user's own.
   const holding = isLocalUserLease(lease);
+  const heldByOther = lease != null && !holding;
 
-  // The lease can be held by another client, so the banner asks the Host
-  // rather than trusting what this renderer remembers.
+  // Read live lease from Host on mount and whenever Main broadcasts a change.
   useEffect(() => {
     if (!isProjectSession) return;
     void readLease(sessionId);
+    const unsub = window.electronAPI?.projectWorkspace?.onStateChanged?.((event) => {
+      if (!event.sessionId || event.sessionId === sessionId) {
+        void readLease(sessionId);
+      }
+    });
+    return () => {
+      unsub?.();
+    };
   }, [isProjectSession, readLease, sessionId]);
+
+  // Keep a held local user lease alive before its 5-minute Host TTL expires.
+  useEffect(() => {
+    if (!isProjectSession || !holding) return;
+    const timer = window.setInterval(() => {
+      void renewLease(sessionId);
+    }, LEASE_RENEW_INTERVAL_MS);
+    return () => window.clearInterval(timer);
+  }, [isProjectSession, holding, renewLease, sessionId]);
 
   const handleTakeOver = useCallback(async () => {
     await acquireLease(sessionId);
@@ -83,7 +89,11 @@ export function ProjectSessionBanner({ sessionId }: { sessionId: string }) {
       }}
     >
       <span className="min-w-0 flex-1">
-        {holding ? t("project.workspace.holdingHint") : t("project.workspace.readOnlyHint")}
+        {holding
+          ? t("project.workspace.holdingHint")
+          : heldByOther
+            ? t("project.workspace.heldByOther")
+            : t("project.workspace.readOnlyHint")}
       </span>
       {holding ? (
         <Button variant="ghost" size="sm" onClick={() => void handleHandBack()}>

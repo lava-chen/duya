@@ -94,6 +94,8 @@ export interface HostProjectTaskState {
   readonly description: string;
   /** Canonical task status. `unknown` when the task row is missing. */
   readonly status: string;
+  /** Explicit user acceptance status from the project task link. */
+  readonly acceptanceStatus?: 'pending' | 'accepted' | 'rejected';
   readonly activeForm: string | null;
   readonly owner: string | null;
   readonly blocks: readonly string[];

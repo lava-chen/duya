@@ -139,13 +139,13 @@ const ACK_REDRIVE_IDLE_DELAY_MS = 5_000;
 const ackRedriveCounts = new Map<string, number>();
 const ackRedriveTimers = new Map<string, ReturnType<typeof setTimeout>>();
 
-/** True when the run's SSE events contain at least one SendMessage call. */
+/** True when the run's SSE events contain at least one send_message / SendMessage call. */
 export function runUsedChannelDelivery(events: ReadonlyArray<{ type: string; data?: unknown }>): boolean {
-  return events.some(
-    (event) =>
-      event.type === 'tool_use' &&
-      (event.data as { name?: unknown } | undefined)?.name === 'SendMessage',
-  );
+  return events.some((event) => {
+    if (event.type !== 'tool_use') return false;
+    const name = (event.data as { name?: unknown } | undefined)?.name;
+    return name === 'send_message' || name === 'SendMessage';
+  });
 }
 
 /** Test seam — clear redrive bookkeeping between tests. */
@@ -649,7 +649,12 @@ export async function reviveForChannelFailuresWake(sessionId: string): Promise<v
     failureCount: failures.length,
   }, LogComponent.AgentProcess);
 
-  await runWakePromptInExistingSession(sessionId, prompt);
+  const botProfileId = parseAgentIdFromBotSession(sessionId) ?? undefined;
+  await runWakePromptInExistingSession(
+    sessionId,
+    prompt,
+    botProfileId ? { agentProfileId: botProfileId } : undefined,
+  );
 }
 
 // =============================================================================

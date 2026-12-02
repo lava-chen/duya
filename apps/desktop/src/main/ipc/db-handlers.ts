@@ -1828,9 +1828,9 @@ export function registerDbHandlers(): void {
   });
 
   // Plan 424: expose config-driven custom agent profiles to the renderer.
+  // Use listConfigAgents() so soft-deleted entries are filtered out.
   ipcMain.handle('config:agents:list', () => {
-    const store = getConfigStore();
-    return store.getByPath('agents') ?? {};
+    return listConfigAgents();
   });
   ipcMain.handle('config:agents:listBots', () => {
     return listBots();

@@ -664,6 +664,7 @@ export async function startLocalHost(options: StartLocalHostOptions = {}): Promi
           },
         },
         readLocalSession: async (id) => core.stores.sessions.get(id),
+        readControlLease: (sessionId) => core.stores.sessionControlLeases.read(sessionId),
         validateCaller: (caller) => {
           if (!runExecution) throw new Error('Host run execution is not ready.');
           runExecution.validateSessionCaller(caller);
@@ -771,7 +772,7 @@ export async function startLocalHost(options: StartLocalHostOptions = {}): Promi
           modeStateApi,
           taskApi,
           projectToolApi: createProjectToolService({
-            stores: { projects: core.stores.projects },
+            stores: { projects: core.stores.projects, tasks: core.stores.tasks },
             projectApi,
           }),
           pluginAppInvocationApi,

@@ -229,4 +229,38 @@ describe('cancelAgentRun', () => {
     expect(result).toMatchObject({ requested: false, runId: 'run-1' });
     expect(result.requested || (result.reason ?? '')).toBeTruthy();
   });
+
+  it('forwards input.origin into options.runOrigin when building chat body', () => {
+    const body = buildAgentServerChatBody({
+      sessionId: 'bot:helper',
+      prompt: 'hi',
+      origin: 'agent',
+      agentProfileId: 'helper',
+    });
+    expect((body.options as Record<string, unknown>).runOrigin).toBe('agent');
+    expect((body.options as Record<string, unknown>).agentProfileId).toBe('helper');
+  });
+
+  it('probes active run once without retry penalty in isSessionBusy', async () => {
+    let calls = 0;
+    const origFetch = globalThis.fetch;
+    globalThis.fetch = vi.fn(async () => {
+      calls += 1;
+      return new Response(JSON.stringify({ runId: null }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    }) as unknown as typeof fetch;
+    try {
+      const api = createDesktopRunExecutionApi({
+        resolveAgentServerOrigin: async () => 'http://127.0.0.1:9999',
+        getSessionForRun: async () => 'bot:helper',
+      });
+      const busy = await api.isSessionBusy('bot:helper');
+      expect(busy).toBe(false);
+      expect(calls).toBe(1);
+    } finally {
+      globalThis.fetch = origFetch;
+    }
+  });
 });

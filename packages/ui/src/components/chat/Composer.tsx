@@ -236,7 +236,7 @@ export function Composer({
               <button
                 key={member.id}
                 type="button"
-                className="flex w-full items-center gap-2 px-3 py-2 text-left hover:bg-[var(--bg-hover)]"
+                className="flex w-full items-center gap-2 px-3 py-2 text-left hover:bg-[var(--surface-hover)]"
                 onClick={() => insertMention(member)}
               >
                 <BotCharacterAvatar

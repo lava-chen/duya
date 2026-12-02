@@ -6,7 +6,8 @@ import { createDesktopRunExecutionApi } from './desktop-run-execution-api';
 
 /** Compose the shared Session management domain with Desktop's existing executor. */
 export function createDesktopSessionManagementService(options: {
-  stores: Pick<CoreDataStores, 'sessions' | 'runs' | 'projects' | 'tasks'>;
+  stores: Pick<CoreDataStores, 'sessions' | 'runs' | 'projects' | 'tasks'> &
+    Partial<Pick<CoreDataStores, 'sessionControlLeases'>>;
   sessions: HostSessionServiceOptions['sessions'];
   checkoutService: HostSessionServiceOptions['checkoutService'];
   execution?: HostSessionServiceOptions['execution'];
@@ -25,6 +26,11 @@ export function createDesktopSessionManagementService(options: {
       getSessionForRun: async (runId) => (await runs.getAgentRun(runId))?.sessionId ?? null,
     }),
     readLocalSession: async (id) => stores.sessions.get(id),
+    ...(stores.sessionControlLeases
+      ? {
+          readControlLease: (sessionId) => stores.sessionControlLeases!.read(sessionId),
+        }
+      : {}),
     validateCaller: (caller) => {
       const run = stores.runs.getRun(caller.runId);
       if (run?.session_id !== caller.sessionId || run.status !== 'running'

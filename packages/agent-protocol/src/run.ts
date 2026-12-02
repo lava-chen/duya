@@ -21,11 +21,11 @@
  *    A hard kill means the clean cancel path was not honoured, and reporting
  *    `cancelled` would be a lie.
  *
- * `applied` is the improvement over `handleDeleteChat` (apps/desktop/src/main/agents/server/router.ts:2244-2264),
+ * `applied` is the improvement over `handleDeleteChat` (apps/desktop/src/main/agents/server/router.ts:2263-2283),
  * which
  * transitions `STREAMING -> COMPLETED` in the DB before cancellation is
- * acknowledged (apps/desktop/src/main/agents/server/router.ts:2255-2257,
- * 2296) and returns `{ ok: true, interrupted: boolean }`. **A host today
+ * acknowledged (apps/desktop/src/main/agents/server/router.ts:2274-2276,
+ * 2315) and returns `{ ok: true, interrupted: boolean }`. **A host today
  * cannot distinguish "I cancelled this" from "it had already ended".**
  */
 

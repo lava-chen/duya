@@ -16,6 +16,8 @@ import { bootstrap, getDb } from './db';
 import { getDatabase } from '../db/connection';
 import { resolveDuyaRoot } from './duyaRoot';
 import { forgetTierFact, writeTierFact, type TierWriteInput, type TierWriteResult } from './tierWriter';
+import { parseAgentIdFromBotSession } from '../wake/bot-session-id';
+import { getLogger, LogComponent } from '../logging/logger';
 
 export interface MemoryTierRpcRequest {
   action: string;
@@ -93,6 +95,26 @@ export async function handleMemoryTierRpc(request: MemoryTierRpcRequest): Promis
   const parsed = parseTierWritePayload(request.payload);
   if ('error' in parsed) {
     return { success: false, error: { code: 'INVALID_PAYLOAD', message: parsed.error } };
+  }
+
+  // Enforce session-to-actor binding for bot sessions so a bot cannot spoof
+  // another agent's identity when writing or forgetting memory tiers.
+  if (request.sessionId) {
+    const sessionAgentId = parseAgentIdFromBotSession(request.sessionId);
+    if (sessionAgentId && parsed.actorAgentId !== sessionAgentId) {
+      getLogger().warn(
+        'memory-tier:rpc actor/session mismatch rejected',
+        { sessionId: request.sessionId, actorAgentId: parsed.actorAgentId },
+        LogComponent.AgentProcess,
+      );
+      return {
+        success: false,
+        error: {
+          code: 'IDENTITY_MISMATCH',
+          message: 'The calling identity does not match this session — you may only write memory as yourself.',
+        },
+      };
+    }
   }
 
   let db;

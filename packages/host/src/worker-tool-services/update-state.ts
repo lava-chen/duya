@@ -40,7 +40,11 @@ export function createWorkerUpdateStatePort(): UpdateStatePort {
       if (!request) return null;
       const response = await request(
         'memory-tier:rpc',
-        { action: payload.action, payload },
+        {
+          action: payload.action,
+          payload,
+          sessionId: context?.options?.sessionId,
+        },
         { timeout: 15_000 },
       );
       return toBridgeResponse(response);

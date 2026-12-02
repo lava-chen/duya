@@ -13,6 +13,11 @@
 
 import type {
   HostProjectState,
+  HostProjectTaskLink,
+  ProjectContinuitySnapshot,
+  ProjectContinuityState,
+  ProjectDecision,
+  ProjectMemory,
   SessionControlLease,
 } from '@duya/agent-protocol';
 
@@ -72,6 +77,33 @@ export type ProjectWorkspaceStatusResult =
   | { readonly success: true; readonly statuses: Readonly<Record<string, string>> }
   | ProjectWorkspaceError;
 
+/** Project continuity snapshot (state, tasks + acceptance, decisions, memories, activity). */
+export type ProjectWorkspaceContinuityResult =
+  | { readonly success: true; readonly continuity: ProjectContinuitySnapshot | null }
+  | ProjectWorkspaceError;
+
+export type ProjectWorkspaceStateUpdateResult =
+  | { readonly success: true; readonly state: ProjectContinuityState | null }
+  | ProjectWorkspaceError;
+
+export type ProjectWorkspaceTaskAcceptanceResult =
+  | { readonly success: true; readonly link: HostProjectTaskLink | null }
+  | ProjectWorkspaceError;
+
+export type ProjectWorkspaceDecisionUpdateResult =
+  | { readonly success: true; readonly decision: ProjectDecision | null }
+  | ProjectWorkspaceError;
+
+export type ProjectWorkspaceMemoryUpdateResult =
+  | { readonly success: true; readonly memory: ProjectMemory | null }
+  | ProjectWorkspaceError;
+
+export interface ProjectWorkspaceStateChangedEvent {
+  readonly projectId: string;
+  readonly reason: string;
+  readonly sessionId?: string;
+}
+
 /** The whole Project-first surface on the Electron bridge. */
 export interface ProjectWorkspaceAPI {
   /**
@@ -79,6 +111,51 @@ export interface ProjectWorkspaceAPI {
    * conversation, its tasks and its working sessions.
    */
   readonly state: (projectId: string) => Promise<ProjectWorkspaceStateResult>;
+  /**
+   * Project continuity snapshot: durable state, tasks with acceptance status,
+   * decisions, memory candidates/active items, and cursor-paged activity.
+   */
+  readonly continuity: (
+    projectId: string,
+    options?: { readonly afterCursor?: number; readonly limit?: number },
+  ) => Promise<ProjectWorkspaceContinuityResult>;
+  /** Update the project's durable state / next step (optimistic revision check). */
+  readonly updateState: (input: {
+    readonly projectId: string;
+    readonly expectedRevision: number;
+    readonly currentState: string;
+    readonly nextStep: string;
+  }) => Promise<ProjectWorkspaceStateUpdateResult>;
+  /** Explicit user acceptance or rejection of a project task. */
+  readonly setTaskAcceptance: (input: {
+    readonly projectId: string;
+    readonly taskId: string;
+    readonly status: 'accepted' | 'rejected';
+  }) => Promise<ProjectWorkspaceTaskAcceptanceResult>;
+  /** Explicit user review/update of a project decision (accept / supersede / propose). */
+  readonly updateDecision: (input: {
+    readonly projectId: string;
+    readonly key: string;
+    readonly content: string;
+    readonly status: ProjectDecision['status'];
+    readonly expectedRevision: number;
+  }) => Promise<ProjectWorkspaceDecisionUpdateResult>;
+  /** Explicit user review/update of a project memory entry (activate / retire / supersede / candidate). */
+  readonly updateMemory: (input: {
+    readonly projectId: string;
+    readonly key: string;
+    readonly content: string;
+    readonly status: ProjectMemory['status'];
+    readonly expectedRevision: number;
+  }) => Promise<ProjectWorkspaceMemoryUpdateResult>;
+  /**
+   * Subscribe to real-time project state change notifications pushed by Main
+   * (coordinator spawns, work run settlement, acceptance/decision/memory writes,
+   * or control lease transitions). Returns an unsubscribe function.
+   */
+  readonly onStateChanged: (
+    callback: (event: ProjectWorkspaceStateChangedEvent) => void,
+  ) => () => void;
   /**
    * The project's coordinator conversation, created on first use.
    *

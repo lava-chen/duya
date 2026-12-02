@@ -21,16 +21,26 @@ import { fireEvent, render, screen } from '@testing-library/react';
 
 const mocks = vi.hoisted(() => ({
   snapshot: null as unknown,
+  continuity: null as unknown,
   sessionStatuses: {} as Record<string, string>,
   leases: {} as Record<string, unknown>,
+  releaseLease: vi.fn(async () => true),
+  setTaskAcceptance: vi.fn(async () => true),
+  updateDecision: vi.fn(async () => true),
+  updateMemory: vi.fn(async () => true),
 }));
 
 vi.mock('@/stores/project-workspace-store', () => ({
   useProjectWorkspaceStore: (selector: (state: Record<string, unknown>) => unknown) =>
     selector({
       snapshot: mocks.snapshot,
+      continuity: mocks.continuity,
       sessionStatuses: mocks.sessionStatuses,
       leases: mocks.leases,
+      releaseLease: mocks.releaseLease,
+      setTaskAcceptance: mocks.setTaskAcceptance,
+      updateDecision: mocks.updateDecision,
+      updateMemory: mocks.updateMemory,
     }),
   // The same rule the store applies: a lease is the user's only when the user
   // holds it. The helper itself is covered by the store's own test.
@@ -183,5 +193,75 @@ describe('ProjectWorkPanel', () => {
 
     expect(screen.queryByText('project.workspace.holding')).toBeNull();
     expect(screen.getByText('project.workspace.takeOver')).toBeTruthy();
+  });
+
+  it('lets the user accept a completed task and hand back a held session inline', () => {
+    mocks.releaseLease.mockClear();
+    mocks.setTaskAcceptance.mockClear();
+    mocks.snapshot = {
+      ...SNAPSHOT,
+      tasks: [{ ...SNAPSHOT.tasks[0], status: 'completed', acceptanceStatus: 'pending' }],
+    };
+    mocks.leases = {
+      'session-work': {
+        sessionId: 'session-work',
+        leaseId: 'lease-1',
+        holder: { kind: 'user', id: 'local' },
+        revision: 3,
+        requestId: 'request-1',
+        expiresAt: 999,
+      },
+    };
+    render(<ProjectWorkPanel onOpenSession={vi.fn()} onTakeOver={vi.fn()} />);
+
+    fireEvent.click(screen.getByText('project.workspace.accept'));
+    expect(mocks.setTaskAcceptance).toHaveBeenCalledWith('task-1', 'accepted');
+
+    fireEvent.click(screen.getByText('project.workspace.handBack'));
+    expect(mocks.releaseLease).toHaveBeenCalledWith('session-work');
+  });
+
+  it('renders activity feed and lets the user approve decisions and activate memory candidates', () => {
+    mocks.updateDecision.mockClear();
+    mocks.updateMemory.mockClear();
+    mocks.continuity = {
+      project: SNAPSHOT.project,
+      state: { revision: 1, currentState: 'Auth ready', nextStep: 'Review PR', source: { type: 'session', id: 's1' }, updatedAt: 1 },
+      tasks: [],
+      decisions: [
+        { key: 'auth-mode', content: 'Use OAuth2 PKCE', status: 'proposed', revision: 1, source: { type: 'session', id: 's1' }, updatedAt: 1 },
+      ],
+      memories: [
+        { key: 'test-cmd', content: 'Use vitest run', status: 'candidate', revision: 1, source: { type: 'session', id: 's1' }, updatedAt: 1 },
+      ],
+      activity: [
+        { cursor: 1, type: 'run.terminal', taskId: 'task-1', sessionId: 'session-work', runId: 'run-1', source: { type: 'run', id: 'run-1' }, payload: { summary: 'Implemented login' }, createdAt: 1730000000000 },
+      ],
+      nextCursor: 1,
+      transcriptRefs: [],
+    };
+    render(<ProjectWorkPanel onOpenSession={vi.fn()} onTakeOver={vi.fn()} />);
+
+    expect(screen.getByText('Auth ready')).toBeTruthy();
+
+    fireEvent.click(screen.getByRole('tab', { name: /project\.workspace\.tabActivity/ }));
+    expect(screen.getByText('Implemented login')).toBeTruthy();
+
+    fireEvent.click(screen.getByRole('tab', { name: /project\.workspace\.tabMemory/ }));
+    fireEvent.click(screen.getByText('project.workspace.approve'));
+    expect(mocks.updateDecision).toHaveBeenCalledWith({
+      key: 'auth-mode',
+      content: 'Use OAuth2 PKCE',
+      status: 'accepted',
+      expectedRevision: 1,
+    });
+
+    fireEvent.click(screen.getByText('project.workspace.activate'));
+    expect(mocks.updateMemory).toHaveBeenCalledWith({
+      key: 'test-cmd',
+      content: 'Use vitest run',
+      status: 'active',
+      expectedRevision: 1,
+    });
   });
 });

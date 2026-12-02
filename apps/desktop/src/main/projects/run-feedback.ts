@@ -19,6 +19,7 @@ import {
 import { getCoreStores, type CoreStores } from '../db/core-connection';
 import { coreMailboxToIpcRow } from '../ipc/core-db-adapters';
 import { emitMailCreated } from '../messaging/mailbox-broadcaster';
+import { broadcastProjectStateChanged } from '../ipc/project-workspace-handlers';
 import { maybeDispatchIdleWake } from '../wake/idle-dispatcher';
 import { getLogger, LogComponent } from '../logging/logger';
 
@@ -57,7 +58,10 @@ function serviceFor(stores: CoreStores): ProjectRunSettlementService {
 /** Record a settled Run and wake the owning Coordinator. Never throws. */
 export function settleProjectRun(runId: string): void {
   try {
-    serviceFor(getCoreStores()).settleRun(runId);
+    const result = serviceFor(getCoreStores()).settleRun(runId);
+    if (result.state === 'recorded') {
+      broadcastProjectStateChanged(result.notice.projectId, 'run-settled', result.notice.workSessionId);
+    }
   } catch (error) {
     getLogger().error(
       'Project run settlement failed',
