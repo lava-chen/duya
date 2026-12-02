@@ -4,7 +4,7 @@ use rusqlite::Connection;
 
 use kernel_protocol::{KernelError, KernelErrorCode};
 
-pub const SCHEMA_VERSION: i32 = 1;
+pub const SCHEMA_VERSION: i32 = 2;
 
 pub const SCHEMA_V1_DDL: &str = r#"
 CREATE TABLE IF NOT EXISTS actors (
@@ -175,6 +175,23 @@ CREATE INDEX IF NOT EXISTS idx_traps_actor_open
     WHERE status IN ('OPEN', 'APPROVED');
 "#;
 
+pub const SCHEMA_V2_MIGRATION: &str = r#"
+ALTER TABLE actors ADD COLUMN wait_traps_json TEXT;
+
+CREATE TABLE IF NOT EXISTS actor_alarms (
+    actor_id          TEXT NOT NULL REFERENCES actors(actor_id),
+    alarm_key         TEXT NOT NULL,
+    trigger_json      TEXT NOT NULL,
+    payload_json      TEXT NOT NULL DEFAULT 'null',
+    next_fire_at_ms   INTEGER NOT NULL,
+    created_at_ms     INTEGER NOT NULL,
+    updated_at_ms     INTEGER NOT NULL,
+    PRIMARY KEY (actor_id, alarm_key)
+);
+CREATE INDEX IF NOT EXISTS idx_actor_alarms_due
+    ON actor_alarms(next_fire_at_ms);
+"#;
+
 pub fn migrate(conn: &Connection) -> Result<(), KernelError> {
     let current: i32 = conn
         .pragma_query_value(None, "user_version", |row| row.get(0))
@@ -191,10 +208,16 @@ pub fn migrate(conn: &Connection) -> Result<(), KernelError> {
 
     if current < SCHEMA_VERSION {
         conn.execute_batch("BEGIN IMMEDIATE;").map_err(db_err)?;
-        let res = conn.execute_batch(SCHEMA_V1_DDL).and_then(|_| {
+        let res = (|| -> rusqlite::Result<()> {
+            if current < 1 {
+                conn.execute_batch(SCHEMA_V1_DDL)?;
+            }
+            if current < 2 {
+                conn.execute_batch(SCHEMA_V2_MIGRATION)?;
+            }
             conn.pragma_update(None, "user_version", SCHEMA_VERSION)?;
             conn.execute_batch("COMMIT;")
-        });
+        })();
         if let Err(err) = res {
             let _ = conn.execute_batch("ROLLBACK;");
             return Err(db_err(err));

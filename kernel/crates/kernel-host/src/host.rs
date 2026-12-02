@@ -18,23 +18,25 @@ use ulid::Ulid;
 
 use kernel_core::{
     AcceptHelloParams, AdmitMessageParams, BeginEffectOutcome, BeginEffectParams,
-    CapabilityDecision, ClaimLeaseParams, CommitParams, CreateActorParams, ForkActorParams,
-    HandleCrashParams, KernelStorage, LeaseFence, ParkOutcome, ParkParams, ReconcileEffectParams,
-    ResolveTrapParams, SettleEffectKind, SettleEffectParams, SignalActorParams,
+    CancelAlarmParams, CancelTrapsParams, CapabilityDecision, ClaimLeaseParams, CommitParams,
+    CreateActorParams, ForkActorParams, HandleCrashParams, KernelStorage, LeaseFence, ParkOutcome,
+    ParkParams, ReconcileEffectParams, ResolveTrapParams, ScheduleAlarmParams, SettleEffectKind,
+    SettleEffectParams, SignalActorParams, attenuate_spawn_depth,
     capability::ConstraintCheckContext, evaluate_capability, sha256_hex, validate_child_budget,
     validate_child_grants, validate_child_mounts,
 };
 use kernel_drivers::{DispatchContext, DriverDispatcher, ReverseInvokeFn};
 use kernel_protocol::{
-    ActorId, ActorSpawnReply, ActorStatus, BootstrapReply, CallId, ClientControlSignal,
-    ClientForkActorRequest, ClientSendChannelRequest, ClientSignalActorRequest,
-    ClientSpawnActorRequest, CommitReply, CommitRequest, ConnectionId,
-    DEFAULT_HEARTBEAT_INTERVAL_MS, DEFAULT_LEASE_TTL_MS, DEFAULT_MAX_CONSECUTIVE_FAILURES,
-    EffectIntentRecord, GrantSpec, HarnessSpec, HeartbeatReply, HelloReply, HelloRequest,
-    InvokeEffectStatus, InvokeReply, InvokeRequest, JournalEvent, JournalSeq, JsonValue,
-    KernelError, KernelErrorCode, KernelHealthReply, LeaseEpoch, MessagePriority, OnTrapMode,
-    OutOfBandSignal, PROTOCOL_VERSION, ParkReply, ParkRequest, PushEvent, RegisterProviderRequest,
-    ResolveEffectRequest, ResolveTrapReply, ResolveTrapRequest, ResourceDescriptor,
+    ActorId, ActorSpawnReply, ActorStatus, AlarmRecord, BootstrapReply, CallId, CancelAlarmRequest,
+    CancelTrapsReply, CancelTrapsRequest, ClientControlSignal, ClientForkActorRequest,
+    ClientSendChannelRequest, ClientSignalActorRequest, ClientSpawnActorRequest, CommitReply,
+    CommitRequest, ConnectionId, DEFAULT_HEARTBEAT_INTERVAL_MS, DEFAULT_LEASE_TTL_MS,
+    DEFAULT_MAX_CONSECUTIVE_FAILURES, EffectIntentRecord, EmitRequest, GrantSpec, HarnessSpec,
+    HeartbeatReply, HelloReply, HelloRequest, InvokeEffectStatus, InvokeReply, InvokeRequest,
+    JournalEvent, JournalSeq, JsonValue, KernelError, KernelErrorCode, KernelHealthReply,
+    LeaseEpoch, ListAlarmsReply, MessagePriority, OnTrapMode, OutOfBandSignal, PROTOCOL_VERSION,
+    ParkReply, ParkRequest, PushEvent, RegisterProviderRequest, ResolveEffectRequest,
+    ResolveTrapReply, ResolveTrapRequest, ResourceDescriptor, ScheduleAlarmRequest,
     SendChannelReply, SenderIdentity, SenderKind, SetSecretRequest, SyscallSendRequest,
     SyscallSpawnRequest, TimestampMs, TrapDecision, UsageTotals, VisibleMount, WireFrame,
 };
@@ -154,7 +156,18 @@ impl KernelHost {
                 self.publish_new_journal_events(&actor_id);
             }
         }
-        // 2. Wake due CREATED/PARKED actors.
+        // 2. Fire due persistent alarms (unified clock including `__park_wake__`).
+        if let Ok(alarm_actors) = self.storage.fire_due_alarms(now) {
+            for actor_id in alarm_actors {
+                self.publish_new_journal_events(&actor_id);
+                if let Some(h) = self.active.get(&actor_id) {
+                    h.receive_notify.notify_waiters();
+                } else {
+                    self.try_wake_actor(&actor_id).await;
+                }
+            }
+        }
+        // 3. Wake due CREATED/PARKED actors.
         if let Ok(due) = self.storage.find_due_wake_actors(now) {
             for actor_id in due {
                 self.try_wake_actor(&actor_id).await;
@@ -970,6 +983,7 @@ impl KernelHost {
             acked_seqs: req.acked_seqs,
             flush_read_bytes: flush_read,
             wake_at_ms: req.wake_at_ms,
+            wait_traps: req.wait_traps,
             reason: req.reason,
         })?;
         self.publish_new_journal_events(actor_id);
@@ -1047,10 +1061,15 @@ impl KernelHost {
             ));
         }
 
-        // Strict Plan 9 mount + grant + budget attenuation.
+        // Strict Plan 9 mount + grant + budget + spawn depth attenuation.
         let child_mounts = validate_child_mounts(&parent.mounts, &req.mounts)?;
         validate_child_grants(&parent_grants, &req.grants, now)?;
-        let child_budget = req.budget.unwrap_or_else(|| parent.budget.clone());
+        let parent_depth = self.storage.actor_spawn_depth(actor_id)?;
+        let requested_child_depth = req.budget.as_ref().and_then(|b| b.max_spawn_depth);
+        let child_max_depth =
+            attenuate_spawn_depth(parent_depth, parent.budget.max_spawn_depth, requested_child_depth)?;
+        let mut child_budget = req.budget.unwrap_or_else(|| parent.budget.clone());
+        child_budget.max_spawn_depth = child_max_depth;
         validate_child_budget(
             &parent.budget,
             &parent.usage,
@@ -1102,6 +1121,101 @@ impl KernelHost {
             "child_actor_id": created.actor_id,
             "journal_seq": parent.last_journal_seq + 1
         }))
+    }
+
+    /// Best-effort ephemeral broadcast from an active actor to subscribed clients.
+    /// Zero SQLite writes and zero Effect Ledger entries.
+    pub fn handle_emit(
+        &self,
+        actor_id: &str,
+        epoch: LeaseEpoch,
+        conn_id: &str,
+        req: EmitRequest,
+    ) -> Result<JsonValue, KernelError> {
+        let _handle = self.verify_fast_path_handle(actor_id, epoch, conn_id)?;
+        if req.topic.trim().is_empty() {
+            return Err(KernelError::new(
+                KernelErrorCode::InvalidArgument,
+                "emit topic must be non-empty",
+            ));
+        }
+        self.broadcaster.publish_ephemeral(
+            actor_id.to_string(),
+            req.topic,
+            req.correlation_id,
+            req.coalesce,
+            req.payload,
+        );
+        Ok(json!({ "ok": true }))
+    }
+
+    /// Revokes OPEN traps owned by the calling actor and clears any in-memory waiters.
+    pub fn handle_cancel_traps(
+        &self,
+        actor_id: &str,
+        epoch: LeaseEpoch,
+        conn_id: &str,
+        req: CancelTrapsRequest,
+    ) -> Result<CancelTrapsReply, KernelError> {
+        let handle = self.verify_fast_path_handle(actor_id, epoch, conn_id)?;
+        let fence = Self::make_fence(actor_id, epoch, conn_id);
+        let cancelled_trap_ids = self.storage.cancel_traps(CancelTrapsParams {
+            fence,
+            trap_ids: req.trap_ids,
+        })?;
+        for tid in &cancelled_trap_ids {
+            handle.trap_waiters.remove(tid);
+        }
+        self.publish_new_journal_events(actor_id);
+        Ok(CancelTrapsReply { cancelled_trap_ids })
+    }
+
+    pub fn handle_alarm_schedule(
+        &self,
+        actor_id: &str,
+        epoch: LeaseEpoch,
+        conn_id: &str,
+        req: ScheduleAlarmRequest,
+    ) -> Result<AlarmRecord, KernelError> {
+        let _handle = self.verify_fast_path_handle(actor_id, epoch, conn_id)?;
+        let fence = Self::make_fence(actor_id, epoch, conn_id);
+        let alarm = self.storage.schedule_alarm(ScheduleAlarmParams {
+            fence,
+            key: req.key,
+            trigger: req.trigger,
+            payload: req.payload,
+        })?;
+        self.publish_new_journal_events(actor_id);
+        Ok(alarm)
+    }
+
+    pub fn handle_alarm_cancel(
+        &self,
+        actor_id: &str,
+        epoch: LeaseEpoch,
+        conn_id: &str,
+        req: CancelAlarmRequest,
+    ) -> Result<JsonValue, KernelError> {
+        let _handle = self.verify_fast_path_handle(actor_id, epoch, conn_id)?;
+        let fence = Self::make_fence(actor_id, epoch, conn_id);
+        let cancelled = self.storage.cancel_alarm(CancelAlarmParams {
+            fence,
+            key: req.key,
+        })?;
+        self.publish_new_journal_events(actor_id);
+        Ok(json!({ "cancelled": cancelled }))
+    }
+
+    pub fn handle_alarm_list(
+        &self,
+        actor_id: &str,
+        epoch: LeaseEpoch,
+        conn_id: &str,
+    ) -> Result<ListAlarmsReply, KernelError> {
+        let _handle = self.verify_fast_path_handle(actor_id, epoch, conn_id)?;
+        let fence = Self::make_fence(actor_id, epoch, conn_id);
+        let alarms = self.storage.list_alarms(&fence)?;
+        Ok(ListAlarmsReply { alarms })
     }
 
     pub async fn handle_syscall_send(
@@ -1306,6 +1420,9 @@ impl KernelHost {
                         });
                         h.cancel_all_in_flight();
                     }
+                }
+                if out.should_wake {
+                    self.try_wake_actor(&req.actor_id).await;
                 }
             }
             ClientControlSignal::Pause => {

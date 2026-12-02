@@ -161,6 +161,9 @@ pub struct BudgetSpec {
     pub max_invocations: Option<u64>,
     #[ts(type = "number | null")]
     pub max_read_bytes: Option<u64>,
+    #[serde(default)]
+    #[ts(type = "number | null")]
+    pub max_spawn_depth: Option<u32>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema, TS)]

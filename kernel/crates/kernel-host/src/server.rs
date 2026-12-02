@@ -16,11 +16,12 @@ use ulid::Ulid;
 
 use kernel_core::ReconcileEffectParams;
 use kernel_protocol::{
-    ActorStatus, ClientForkActorRequest, ClientListActorEntriesRequest, ClientSendChannelRequest,
-    ClientSignalActorRequest, ClientSpawnActorRequest, CommitRequest, EffectResolution,
-    EffectStatus, GrantSpec, HarnessSpec, HelloRequest, InvokeRequest, JsonValue, KernelError,
-    KernelErrorCode, LeaseEpoch, MAX_FRAME_BYTES, ParkRequest, PushEvent, RegisterProviderRequest,
-    ResolveEffectRequest, ResolveTrapRequest, SetSecretRequest, SyscallSendRequest,
+    ActorStatus, CancelAlarmRequest, CancelTrapsRequest, ClientForkActorRequest,
+    ClientListActorEntriesRequest, ClientSendChannelRequest, ClientSignalActorRequest,
+    ClientSpawnActorRequest, CommitRequest, EffectResolution, EffectStatus, EmitRequest, GrantSpec,
+    HarnessSpec, HelloRequest, InvokeRequest, JsonValue, KernelError, KernelErrorCode, LeaseEpoch,
+    MAX_FRAME_BYTES, ParkRequest, PushEvent, RegisterProviderRequest, ResolveEffectRequest,
+    ResolveTrapRequest, ScheduleAlarmRequest, SetSecretRequest, SyscallSendRequest,
     SyscallSpawnRequest, TrapStatus, UsageTotals, WatchJournalReply, WatchJournalRequest,
     WireFrame,
 };
@@ -529,6 +530,28 @@ async fn dispatch_harness_op(
             let reply = host.handle_park(actor_id, epoch, conn_id, req).await?;
             Ok(serde_json::to_value(reply).unwrap())
         }
+        "emit" => {
+            let req: EmitRequest = parse(payload)?;
+            host.handle_emit(actor_id, epoch, conn_id, req)
+        }
+        "cancel_traps" => {
+            let req: CancelTrapsRequest = parse(payload)?;
+            let reply = host.handle_cancel_traps(actor_id, epoch, conn_id, req)?;
+            Ok(serde_json::to_value(reply).unwrap())
+        }
+        "alarm.schedule" => {
+            let req: ScheduleAlarmRequest = parse(payload)?;
+            let reply = host.handle_alarm_schedule(actor_id, epoch, conn_id, req)?;
+            Ok(serde_json::to_value(reply).unwrap())
+        }
+        "alarm.cancel" => {
+            let req: CancelAlarmRequest = parse(payload)?;
+            host.handle_alarm_cancel(actor_id, epoch, conn_id, req)
+        }
+        "alarm.list" => {
+            let reply = host.handle_alarm_list(actor_id, epoch, conn_id)?;
+            Ok(serde_json::to_value(reply).unwrap())
+        }
         "spawn" => {
             let req: SyscallSpawnRequest = parse(payload)?;
             host.handle_syscall_spawn(actor_id, epoch, conn_id, req)
@@ -699,6 +722,30 @@ async fn dispatch_client_op(
                                 }
                                 if out_tx.send(WireFrame::Push {
                                     event: PushEvent::Delta { actor_id, call_id, chunk_index, data }
+                                }).is_err() {
+                                    break;
+                                }
+                            }
+                            Ok(LiveBroadcastItem::Ephemeral { actor_id, topic, correlation_id, coalesce, payload }) => {
+                                if !req.include_ephemeral {
+                                    continue;
+                                }
+                                let matches = if req.include_children {
+                                    h.broadcaster.is_descendant_of(&req.actor_id, &actor_id).await
+                                } else {
+                                    actor_id == req.actor_id
+                                };
+                                if !matches {
+                                    continue;
+                                }
+                                if out_tx.send(WireFrame::Push {
+                                    event: PushEvent::Ephemeral {
+                                        actor_id,
+                                        topic,
+                                        correlation_id,
+                                        coalesce,
+                                        payload,
+                                    }
                                 }).is_err() {
                                     break;
                                 }

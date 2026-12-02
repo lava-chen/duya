@@ -191,7 +191,11 @@ pub fn validate_child_grants(
     Ok(())
 }
 
-/// Validates that a child's budget does not exceed the parent's remaining budget.
+/// Global safety cap on recursive actor spawn depth when no explicit `max_spawn_depth` is set.
+pub const DEFAULT_MAX_SPAWN_DEPTH: u32 = 16;
+
+/// Validates that a child's budget and spawn depth do not exceed the parent's remaining authority.
+/// Returns the normalized child `BudgetSpec` (with strictly decremented `max_spawn_depth`).
 pub fn validate_child_budget(
     parent_budget: &BudgetSpec,
     parent_usage: &UsageTotals,
@@ -229,7 +233,72 @@ pub fn validate_child_budget(
         used.read_bytes,
         child_budget.max_read_bytes,
     )?;
+    if let Some(p_depth) = parent_budget.max_spawn_depth {
+        if p_depth == 0 {
+            return Err(KernelError::new(
+                KernelErrorCode::CapabilityDenied,
+                "parent actor max_spawn_depth is 0; cannot spawn child actors",
+            ));
+        }
+        let max_child_depth = p_depth - 1;
+        match child_budget.max_spawn_depth {
+            Some(c_depth) if c_depth <= max_child_depth => {}
+            _ => {
+                return Err(KernelError::new(
+                    KernelErrorCode::CapabilityDenied,
+                    format!(
+                        "child budget 'max_spawn_depth' exceeds parent remaining depth ({max_child_depth})"
+                    ),
+                ));
+            }
+        }
+    }
     Ok(())
+}
+
+/// Validates and computes the effective `max_spawn_depth` for a child actor given
+/// the parent's current ancestor depth and requested budget.
+pub fn attenuate_spawn_depth(
+    parent_depth: u32,
+    parent_max_depth: Option<u32>,
+    requested_child_depth: Option<u32>,
+) -> Result<Option<u32>, KernelError> {
+    if parent_depth >= DEFAULT_MAX_SPAWN_DEPTH {
+        return Err(KernelError::new(
+            KernelErrorCode::CapabilityDenied,
+            format!("actor spawn depth exceeds global maximum ({DEFAULT_MAX_SPAWN_DEPTH})"),
+        ));
+    }
+    match parent_max_depth {
+        Some(0) => Err(KernelError::new(
+            KernelErrorCode::CapabilityDenied,
+            "parent actor max_spawn_depth is 0; cannot spawn child actors",
+        )),
+        Some(p_max) => {
+            let allowed = p_max - 1;
+            match requested_child_depth {
+                None => Ok(Some(allowed)),
+                Some(req) if req <= allowed => Ok(Some(req)),
+                Some(req) => Err(KernelError::new(
+                    KernelErrorCode::CapabilityDenied,
+                    format!("child max_spawn_depth ({req}) exceeds parent remaining depth ({allowed})"),
+                )),
+            }
+        }
+        None => {
+            let global_remaining = DEFAULT_MAX_SPAWN_DEPTH - parent_depth - 1;
+            match requested_child_depth {
+                None => Ok(None),
+                Some(req) if req <= global_remaining => Ok(Some(req)),
+                Some(req) => Err(KernelError::new(
+                    KernelErrorCode::CapabilityDenied,
+                    format!(
+                        "child max_spawn_depth ({req}) exceeds global remaining depth ({global_remaining})"
+                    ),
+                )),
+            }
+        }
+    }
 }
 
 fn check_budget_cap(
@@ -476,6 +545,77 @@ mod tests {
         }];
         assert_eq!(
             validate_child_grants(&parent_grants, &child_wider, 100)
+                .unwrap_err()
+                .code,
+            KernelErrorCode::CapabilityDenied
+        );
+    }
+
+    #[test]
+    fn spawn_attenuation_blocks_budget_and_depth_escalation() {
+        let parent_budget = BudgetSpec {
+            max_input_tokens: Some(1000),
+            max_output_tokens: Some(500),
+            max_cost_micros_usd: Some(10_000),
+            max_invocations: Some(10),
+            max_read_bytes: Some(4096),
+            max_spawn_depth: Some(2),
+        };
+        let parent_usage = UsageTotals {
+            input_tokens: 600,
+            output_tokens: 0,
+            cost_micros_usd: 0,
+            invocations: 4,
+            read_bytes: 0,
+        };
+        let parent_reserved = UsageTotals {
+            input_tokens: 100,
+            ..Default::default()
+        };
+
+        // Remaining input tokens = 300; requesting 400 must fail.
+        let over_budget = BudgetSpec {
+            max_input_tokens: Some(400),
+            max_output_tokens: Some(100),
+            max_cost_micros_usd: Some(1000),
+            max_invocations: Some(2),
+            max_read_bytes: Some(1024),
+            max_spawn_depth: Some(1),
+        };
+        assert_eq!(
+            validate_child_budget(&parent_budget, &parent_usage, &parent_reserved, &over_budget)
+                .unwrap_err()
+                .code,
+            KernelErrorCode::CapabilityDenied
+        );
+
+        // Depth widening (child=2 when parent=2 -> allowed <= 1) must fail.
+        let over_depth = BudgetSpec {
+            max_input_tokens: Some(200),
+            max_output_tokens: Some(100),
+            max_cost_micros_usd: Some(1000),
+            max_invocations: Some(2),
+            max_read_bytes: Some(1024),
+            max_spawn_depth: Some(2),
+        };
+        assert_eq!(
+            validate_child_budget(&parent_budget, &parent_usage, &parent_reserved, &over_depth)
+                .unwrap_err()
+                .code,
+            KernelErrorCode::CapabilityDenied
+        );
+
+        // Parent max_spawn_depth = 0 cannot spawn at all.
+        assert_eq!(
+            attenuate_spawn_depth(0, Some(0), None).unwrap_err().code,
+            KernelErrorCode::CapabilityDenied
+        );
+        // Valid attenuation decrements remaining depth automatically.
+        assert_eq!(attenuate_spawn_depth(0, Some(2), None).unwrap(), Some(1));
+        assert_eq!(attenuate_spawn_depth(0, Some(2), Some(0)).unwrap(), Some(0));
+        // Exceeding global cap must fail.
+        assert_eq!(
+            attenuate_spawn_depth(DEFAULT_MAX_SPAWN_DEPTH, None, None)
                 .unwrap_err()
                 .code,
             KernelErrorCode::CapabilityDenied

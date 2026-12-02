@@ -137,6 +137,21 @@ pub struct CommitReply {
     pub cp_seq: CheckpointSeq,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema, TS)]
+#[serde(rename_all = "snake_case")]
+pub enum TrapBarrierMode {
+    #[default]
+    All,
+    Any,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema, TS)]
+pub struct WaitTrapsBarrier {
+    pub trap_ids: Vec<TrapId>,
+    #[serde(default)]
+    pub mode: TrapBarrierMode,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, TS)]
 pub struct ParkRequest {
     #[ts(type = "number")]
@@ -151,7 +166,81 @@ pub struct ParkRequest {
     pub acked_seqs: Vec<ChannelSeq>,
     #[ts(type = "number | null")]
     pub wake_at_ms: Option<TimestampMs>,
+    #[serde(default)]
+    pub wait_traps: Option<WaitTrapsBarrier>,
     pub reason: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, TS)]
+pub struct EmitRequest {
+    pub topic: String,
+    #[serde(default)]
+    pub correlation_id: Option<String>,
+    #[serde(default)]
+    pub coalesce: bool,
+    pub payload: JsonValue,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, TS)]
+pub struct CancelTrapsRequest {
+    pub trap_ids: Vec<TrapId>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, TS)]
+pub struct CancelTrapsReply {
+    pub cancelled_trap_ids: Vec<TrapId>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema, TS)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum AlarmTrigger {
+    At {
+        #[ts(type = "number")]
+        timestamp_ms: TimestampMs,
+    },
+    Delay {
+        #[ts(type = "number")]
+        delay_ms: u64,
+    },
+    Interval {
+        #[ts(type = "number")]
+        interval_ms: u64,
+    },
+    Cron {
+        expression: String,
+    },
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, TS)]
+pub struct AlarmRecord {
+    pub actor_id: ActorId,
+    pub key: String,
+    pub trigger: AlarmTrigger,
+    pub payload: JsonValue,
+    #[ts(type = "number")]
+    pub next_fire_at_ms: TimestampMs,
+    #[ts(type = "number")]
+    pub created_at_ms: TimestampMs,
+    #[ts(type = "number")]
+    pub updated_at_ms: TimestampMs,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, TS)]
+pub struct ScheduleAlarmRequest {
+    pub key: String,
+    pub trigger: AlarmTrigger,
+    #[serde(default)]
+    pub payload: JsonValue,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, TS)]
+pub struct CancelAlarmRequest {
+    pub key: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, TS)]
+pub struct ListAlarmsReply {
+    pub alarms: Vec<AlarmRecord>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, TS)]
@@ -359,6 +448,13 @@ pub struct ProtocolSchemaBundle {
     pub invoke_reply: InvokeReply,
     pub commit_req: CommitRequest,
     pub park_req: ParkRequest,
+    pub emit_req: EmitRequest,
+    pub cancel_traps_req: CancelTrapsRequest,
+    pub cancel_traps_reply: CancelTrapsReply,
+    pub alarm_record: AlarmRecord,
+    pub schedule_alarm_req: ScheduleAlarmRequest,
+    pub cancel_alarm_req: CancelAlarmRequest,
+    pub list_alarms_reply: ListAlarmsReply,
     pub syscall_spawn_req: SyscallSpawnRequest,
     pub client_spawn_req: ClientSpawnActorRequest,
     pub client_fork_req: ClientForkActorRequest,

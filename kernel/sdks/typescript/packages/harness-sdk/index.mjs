@@ -256,10 +256,45 @@ class HarnessConnection {
       base_entry_id: input.baseEntryId === undefined ? null : input.baseEntryId,
       acked_seqs: input.ackedSeqs ?? [],
       wake_at_ms: input.wakeAtMs ?? null,
+      wait_traps: input.waitTraps ?? null,
       reason: input.reason ?? null,
     });
     if (cs) this._lastControlStateHash = cs.hash;
     return res;
+  }
+
+  async emit(input) {
+    return this._call("emit", {
+      topic: input.topic,
+      correlation_id: input.correlationId ?? null,
+      coalesce: Boolean(input.coalesce),
+      payload: input.payload ?? null,
+    });
+  }
+
+  async cancelTraps(trapIds) {
+    const res = await this._call("cancel_traps", {
+      trap_ids: Array.isArray(trapIds) ? trapIds : [],
+    });
+    return res.cancelled_trap_ids ?? [];
+  }
+
+  async scheduleAlarm(input) {
+    return this._call("alarm.schedule", {
+      key: input.key,
+      trigger: input.trigger,
+      payload: input.payload ?? null,
+    });
+  }
+
+  async cancelAlarm(key) {
+    const res = await this._call("alarm.cancel", { key });
+    return Boolean(res.cancelled);
+  }
+
+  async listAlarms() {
+    const res = await this._call("alarm.list", {});
+    return res.alarms ?? [];
   }
 
   async spawn(input) {

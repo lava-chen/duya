@@ -78,6 +78,13 @@ pub enum LiveBroadcastItem {
         chunk_index: u64,
         data: JsonValue,
     },
+    Ephemeral {
+        actor_id: ActorId,
+        topic: String,
+        correlation_id: Option<String>,
+        coalesce: bool,
+        payload: JsonValue,
+    },
 }
 
 /// Lineage-aware live event broadcaster for `journal.watch` (spec Transaction E).
@@ -125,6 +132,23 @@ impl WatchBroadcaster {
             call_id,
             chunk_index,
             data,
+        });
+    }
+
+    pub fn publish_ephemeral(
+        &self,
+        actor_id: ActorId,
+        topic: String,
+        correlation_id: Option<String>,
+        coalesce: bool,
+        payload: JsonValue,
+    ) {
+        let _ = self.tx.send(LiveBroadcastItem::Ephemeral {
+            actor_id,
+            topic,
+            correlation_id,
+            coalesce,
+            payload,
         });
     }
 

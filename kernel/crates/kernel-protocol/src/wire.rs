@@ -49,6 +49,15 @@ pub enum PushEvent {
         chunk_index: u64,
         data: JsonValue,
     },
+    Ephemeral {
+        actor_id: ActorId,
+        topic: String,
+        #[serde(default)]
+        correlation_id: Option<String>,
+        #[serde(default)]
+        coalesce: bool,
+        payload: JsonValue,
+    },
     JournalEvent {
         subscription_id: SubscriptionId,
         event: JournalEvent,

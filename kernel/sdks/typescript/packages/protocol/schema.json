@@ -5,8 +5,12 @@
   "type": "object",
   "required": [
     "actor",
+    "alarm_record",
     "bootstrap_reply",
+    "cancel_alarm_req",
     "cancel_call_id",
+    "cancel_traps_reply",
+    "cancel_traps_req",
     "channel_message",
     "checkpoint",
     "client_fork_req",
@@ -15,15 +19,18 @@
     "client_spawn_req",
     "commit_req",
     "effect_intent",
+    "emit_req",
     "grant",
     "grant_id",
     "hello_reply",
     "hello_req",
     "invoke_reply",
     "invoke_req",
+    "list_alarms_reply",
     "park_req",
     "register_provider_req",
     "resolve_trap_req",
+    "schedule_alarm_req",
     "state_entry",
     "sub_id",
     "syscall_spawn_req",
@@ -34,11 +41,23 @@
     "actor": {
       "$ref": "#/definitions/ActorRecord"
     },
+    "alarm_record": {
+      "$ref": "#/definitions/AlarmRecord"
+    },
     "bootstrap_reply": {
       "$ref": "#/definitions/BootstrapReply"
     },
+    "cancel_alarm_req": {
+      "$ref": "#/definitions/CancelAlarmRequest"
+    },
     "cancel_call_id": {
       "type": "string"
+    },
+    "cancel_traps_reply": {
+      "$ref": "#/definitions/CancelTrapsReply"
+    },
+    "cancel_traps_req": {
+      "$ref": "#/definitions/CancelTrapsRequest"
     },
     "channel_message": {
       "$ref": "#/definitions/ChannelMessage"
@@ -64,6 +83,9 @@
     "effect_intent": {
       "$ref": "#/definitions/EffectIntentRecord"
     },
+    "emit_req": {
+      "$ref": "#/definitions/EmitRequest"
+    },
     "grant": {
       "$ref": "#/definitions/CapabilityGrant"
     },
@@ -82,6 +104,9 @@
     "invoke_req": {
       "$ref": "#/definitions/InvokeRequest"
     },
+    "list_alarms_reply": {
+      "$ref": "#/definitions/ListAlarmsReply"
+    },
     "park_req": {
       "$ref": "#/definitions/ParkRequest"
     },
@@ -90,6 +115,9 @@
     },
     "resolve_trap_req": {
       "$ref": "#/definitions/ResolveTrapRequest"
+    },
+    "schedule_alarm_req": {
+      "$ref": "#/definitions/ScheduleAlarmRequest"
     },
     "state_entry": {
       "$ref": "#/definitions/StateEntryRecord"
@@ -258,6 +286,123 @@
         "FAILED"
       ]
     },
+    "AlarmRecord": {
+      "type": "object",
+      "required": [
+        "actor_id",
+        "created_at_ms",
+        "key",
+        "next_fire_at_ms",
+        "payload",
+        "trigger",
+        "updated_at_ms"
+      ],
+      "properties": {
+        "actor_id": {
+          "type": "string"
+        },
+        "created_at_ms": {
+          "type": "integer",
+          "format": "int64"
+        },
+        "key": {
+          "type": "string"
+        },
+        "next_fire_at_ms": {
+          "type": "integer",
+          "format": "int64"
+        },
+        "payload": true,
+        "trigger": {
+          "$ref": "#/definitions/AlarmTrigger"
+        },
+        "updated_at_ms": {
+          "type": "integer",
+          "format": "int64"
+        }
+      }
+    },
+    "AlarmTrigger": {
+      "oneOf": [
+        {
+          "type": "object",
+          "required": [
+            "kind",
+            "timestamp_ms"
+          ],
+          "properties": {
+            "kind": {
+              "type": "string",
+              "enum": [
+                "at"
+              ]
+            },
+            "timestamp_ms": {
+              "type": "integer",
+              "format": "int64"
+            }
+          }
+        },
+        {
+          "type": "object",
+          "required": [
+            "delay_ms",
+            "kind"
+          ],
+          "properties": {
+            "delay_ms": {
+              "type": "integer",
+              "format": "uint64",
+              "minimum": 0.0
+            },
+            "kind": {
+              "type": "string",
+              "enum": [
+                "delay"
+              ]
+            }
+          }
+        },
+        {
+          "type": "object",
+          "required": [
+            "interval_ms",
+            "kind"
+          ],
+          "properties": {
+            "interval_ms": {
+              "type": "integer",
+              "format": "uint64",
+              "minimum": 0.0
+            },
+            "kind": {
+              "type": "string",
+              "enum": [
+                "interval"
+              ]
+            }
+          }
+        },
+        {
+          "type": "object",
+          "required": [
+            "expression",
+            "kind"
+          ],
+          "properties": {
+            "expression": {
+              "type": "string"
+            },
+            "kind": {
+              "type": "string",
+              "enum": [
+                "cron"
+              ]
+            }
+          }
+        }
+      ]
+    },
     "BootstrapReply": {
       "type": "object",
       "required": [
@@ -366,6 +511,54 @@
           ],
           "format": "uint64",
           "minimum": 0.0
+        },
+        "max_spawn_depth": {
+          "default": null,
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint32",
+          "minimum": 0.0
+        }
+      }
+    },
+    "CancelAlarmRequest": {
+      "type": "object",
+      "required": [
+        "key"
+      ],
+      "properties": {
+        "key": {
+          "type": "string"
+        }
+      }
+    },
+    "CancelTrapsReply": {
+      "type": "object",
+      "required": [
+        "cancelled_trap_ids"
+      ],
+      "properties": {
+        "cancelled_trap_ids": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    "CancelTrapsRequest": {
+      "type": "object",
+      "required": [
+        "trap_ids"
+      ],
+      "properties": {
+        "trap_ids": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
         }
       }
     },
@@ -723,7 +916,8 @@
             "max_input_tokens": null,
             "max_invocations": null,
             "max_output_tokens": null,
-            "max_read_bytes": null
+            "max_read_bytes": null,
+            "max_spawn_depth": null
           },
           "allOf": [
             {
@@ -939,6 +1133,30 @@
         "UNKNOWN",
         "INTERRUPTED_RETRYABLE"
       ]
+    },
+    "EmitRequest": {
+      "type": "object",
+      "required": [
+        "payload",
+        "topic"
+      ],
+      "properties": {
+        "coalesce": {
+          "default": false,
+          "type": "boolean"
+        },
+        "correlation_id": {
+          "default": null,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "payload": true,
+        "topic": {
+          "type": "string"
+        }
+      }
     },
     "ForkSource": {
       "type": "object",
@@ -1416,6 +1634,20 @@
         "INTERNAL_ERROR"
       ]
     },
+    "ListAlarmsReply": {
+      "type": "object",
+      "required": [
+        "alarms"
+      ],
+      "properties": {
+        "alarms": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/AlarmRecord"
+          }
+        }
+      }
+    },
     "MessagePriority": {
       "type": "string",
       "enum": [
@@ -1538,6 +1770,17 @@
             "null"
           ]
         },
+        "wait_traps": {
+          "default": null,
+          "anyOf": [
+            {
+              "$ref": "#/definitions/WaitTrapsBarrier"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "wake_at_ms": {
           "type": [
             "integer",
@@ -1656,6 +1899,24 @@
         "result_schema": true,
         "side_effect": {
           "type": "boolean"
+        }
+      }
+    },
+    "ScheduleAlarmRequest": {
+      "type": "object",
+      "required": [
+        "key",
+        "trigger"
+      ],
+      "properties": {
+        "key": {
+          "type": "string"
+        },
+        "payload": {
+          "default": null
+        },
+        "trigger": {
+          "$ref": "#/definitions/AlarmTrigger"
         }
       }
     },
@@ -1817,6 +2078,13 @@
         }
       }
     },
+    "TrapBarrierMode": {
+      "type": "string",
+      "enum": [
+        "all",
+        "any"
+      ]
+    },
     "TrapDecision": {
       "type": "string",
       "enum": [
@@ -1973,6 +2241,28 @@
         }
       }
     },
+    "WaitTrapsBarrier": {
+      "type": "object",
+      "required": [
+        "trap_ids"
+      ],
+      "properties": {
+        "mode": {
+          "default": "all",
+          "allOf": [
+            {
+              "$ref": "#/definitions/TrapBarrierMode"
+            }
+          ]
+        },
+        "trap_ids": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      }
+    },
     "WireFrame": {
       "oneOf": [
         {
@@ -2102,6 +2392,41 @@
                   "enum": [
                     "delta"
                   ]
+                }
+              }
+            },
+            {
+              "type": "object",
+              "required": [
+                "actor_id",
+                "kind",
+                "payload",
+                "topic"
+              ],
+              "properties": {
+                "actor_id": {
+                  "type": "string"
+                },
+                "coalesce": {
+                  "default": false,
+                  "type": "boolean"
+                },
+                "correlation_id": {
+                  "default": null,
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "kind": {
+                  "type": "string",
+                  "enum": [
+                    "ephemeral"
+                  ]
+                },
+                "payload": true,
+                "topic": {
+                  "type": "string"
                 }
               }
             },

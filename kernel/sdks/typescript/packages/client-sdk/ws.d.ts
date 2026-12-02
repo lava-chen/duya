@@ -35,6 +35,16 @@ export interface KernelDeltaPush {
   data: JsonValue;
 }
 
+export interface KernelEphemeralPush {
+  frame: "push";
+  kind: "ephemeral";
+  actor_id: string;
+  topic: string;
+  correlation_id: string | null;
+  coalesce: boolean;
+  payload: JsonValue;
+}
+
 export interface ListActorEntriesArgs {
   actor_id: string;
   head_entry_id?: string | null;
@@ -150,6 +160,7 @@ export declare class KernelClient {
       handlers?: {
         onEvent?: (event: JournalEvent) => void;
         onDelta?: (delta: KernelDeltaPush) => void;
+        onEphemeral?: (event: KernelEphemeralPush) => void;
       },
     ): Promise<WatchHandle>;
   };

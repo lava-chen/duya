@@ -62,6 +62,7 @@ export class KernelClient {
     this._pending = new Map();
     this._watchHandlers = new Map();
     this._deltaHandlers = new Set();
+    this._ephemeralHandlers = new Set();
   }
 
   async _connect() {
@@ -93,6 +94,8 @@ export class KernelClient {
         if (cb) cb(frame.event);
       } else if (frame.kind === "delta") {
         for (const cb of this._deltaHandlers) cb(frame);
+      } else if (frame.kind === "ephemeral") {
+        for (const cb of this._ephemeralHandlers) cb(frame);
       }
     }
   }
@@ -159,8 +162,9 @@ export class KernelClient {
   };
 
   journal = {
-    watch: async (req, { onEvent, onDelta } = {}) => {
+    watch: async (req, { onEvent, onDelta, onEphemeral } = {}) => {
       if (onDelta) this._deltaHandlers.add(onDelta);
+      if (onEphemeral) this._ephemeralHandlers.add(onEphemeral);
       const { subscription_id } = await this.call("journal.watch", req);
       if (onEvent) this._watchHandlers.set(subscription_id, onEvent);
       return {
@@ -168,6 +172,7 @@ export class KernelClient {
         unwatch: async () => {
           this._watchHandlers.delete(subscription_id);
           if (onDelta) this._deltaHandlers.delete(onDelta);
+          if (onEphemeral) this._ephemeralHandlers.delete(onEphemeral);
           await this.call("journal.unwatch", { subscription_id });
         },
       };

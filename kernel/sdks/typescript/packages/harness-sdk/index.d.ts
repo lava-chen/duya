@@ -1,4 +1,6 @@
 import type {
+  AlarmRecord,
+  AlarmTrigger,
   BootstrapReply,
   BudgetSpec,
   ChannelMessage,
@@ -12,6 +14,7 @@ import type {
   SyscallSpawnRequest,
   UsageTotals,
   UserJournalEventDraft,
+  WaitTrapsBarrier,
 } from "@duya/protocol";
 
 export interface HarnessError extends Error {
@@ -75,7 +78,21 @@ export interface ParkInput {
   baseEntryId?: string | null;
   ackedSeqs?: number[];
   wakeAtMs?: number | null;
+  waitTraps?: WaitTrapsBarrier | null;
   reason?: string | null;
+}
+
+export interface EmitInput {
+  topic: string;
+  correlationId?: string | null;
+  coalesce?: boolean;
+  payload: JsonValue;
+}
+
+export interface ScheduleAlarmInput {
+  key: string;
+  trigger: AlarmTrigger;
+  payload?: JsonValue;
 }
 
 export interface ParkResult {
@@ -112,6 +129,11 @@ export interface HarnessConnection {
   resolveEffect(input: ResolveEffectInput): Promise<EffectIntentRecord>;
   commit(input: CommitInput): Promise<CommitResult>;
   park(input: ParkInput): Promise<ParkResult>;
+  emit?(input: EmitInput): Promise<{ ok: boolean }>;
+  cancelTraps?(trapIds: string[]): Promise<string[]>;
+  scheduleAlarm?(input: ScheduleAlarmInput): Promise<AlarmRecord>;
+  cancelAlarm?(key: string): Promise<boolean>;
+  listAlarms?(): Promise<AlarmRecord[]>;
   spawn(input: SyscallSpawnRequest): Promise<{ actor_id: string }>;
   send(input: {
     target_actor_id: string;

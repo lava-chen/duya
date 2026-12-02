@@ -1,13 +1,13 @@
 //! Storage trait and atomic transaction parameter/result contracts (spec §9.3).
 
 use kernel_protocol::{
-    ActorId, ActorRecord, ActorStatus, BudgetSpec, CapabilityGrant, CausationRef, ChannelMessage,
-    ChannelSeq, CheckpointRecord, CheckpointSeq, ClientControlSignal, ClientListActorEntriesReply,
-    ClientListActorEntriesRequest, ConnectionId, CorrelationId, EffectIntentRecord,
-    EffectResolution, EntryId, GrantId, GrantSpec, HarnessSpec, JournalEvent, JournalSeq,
-    JsonValue, KernelError, LeaseEpoch, MessagePriority, MessageStage, MountSpec, SenderIdentity,
-    StateEntryDraft, StateEntryRecord, SupervisionPolicy, TimestampMs, TrapDecision, TrapId,
-    TrapRecord, UsageTotals, UserJournalEventDraft,
+    ActorId, ActorRecord, ActorStatus, AlarmRecord, AlarmTrigger, BudgetSpec, CapabilityGrant,
+    CausationRef, ChannelMessage, ChannelSeq, CheckpointRecord, CheckpointSeq, ClientControlSignal,
+    ClientListActorEntriesReply, ClientListActorEntriesRequest, ConnectionId, CorrelationId,
+    EffectIntentRecord, EffectResolution, EntryId, GrantId, GrantSpec, HarnessSpec, JournalEvent,
+    JournalSeq, JsonValue, KernelError, LeaseEpoch, MessagePriority, MessageStage, MountSpec,
+    SenderIdentity, StateEntryDraft, StateEntryRecord, SupervisionPolicy, TimestampMs,
+    TrapDecision, TrapId, TrapRecord, UsageTotals, UserJournalEventDraft, WaitTrapsBarrier,
 };
 
 /// 4-tuple lease validation input required on every fenced harness mutation.
@@ -215,6 +215,26 @@ pub struct CommitOutcome {
 }
 
 #[derive(Debug, Clone)]
+pub struct CancelTrapsParams {
+    pub fence: LeaseFence,
+    pub trap_ids: Vec<TrapId>,
+}
+
+#[derive(Debug, Clone)]
+pub struct ScheduleAlarmParams {
+    pub fence: LeaseFence,
+    pub key: String,
+    pub trigger: AlarmTrigger,
+    pub payload: JsonValue,
+}
+
+#[derive(Debug, Clone)]
+pub struct CancelAlarmParams {
+    pub fence: LeaseFence,
+    pub key: String,
+}
+
+#[derive(Debug, Clone)]
 pub struct ParkParams {
     pub fence: LeaseFence,
     pub expected_checkpoint_seq: CheckpointSeq,
@@ -225,6 +245,7 @@ pub struct ParkParams {
     pub acked_seqs: Vec<ChannelSeq>,
     pub flush_read_bytes: u64,
     pub wake_at_ms: Option<TimestampMs>,
+    pub wait_traps: Option<WaitTrapsBarrier>,
     pub reason: Option<String>,
 }
 
@@ -302,6 +323,13 @@ pub trait KernelStorage: Send + Sync {
         params: ReconcileEffectParams,
     ) -> Result<EffectIntentRecord, KernelError>;
     fn resolve_trap(&self, params: ResolveTrapParams) -> Result<ResolveTrapOutcome, KernelError>;
+    fn cancel_traps(&self, params: CancelTrapsParams) -> Result<Vec<TrapId>, KernelError>;
+
+    fn schedule_alarm(&self, params: ScheduleAlarmParams) -> Result<AlarmRecord, KernelError>;
+    fn cancel_alarm(&self, params: CancelAlarmParams) -> Result<bool, KernelError>;
+    fn list_alarms(&self, fence: &LeaseFence) -> Result<Vec<AlarmRecord>, KernelError>;
+    fn fire_due_alarms(&self, now_ms: TimestampMs) -> Result<Vec<ActorId>, KernelError>;
+    fn actor_spawn_depth(&self, actor_id: &str) -> Result<u32, KernelError>;
 
     fn commit(&self, params: CommitParams) -> Result<CommitOutcome, KernelError>;
     fn try_park(&self, params: ParkParams) -> Result<ParkOutcome, KernelError>;

@@ -13,15 +13,16 @@ use rusqlite::{Connection, OpenFlags};
 
 use kernel_core::{
     AcceptHelloOutcome, AcceptHelloParams, AdmitMessageOutcome, AdmitMessageParams,
-    BeginEffectOutcome, BeginEffectParams, BootstrapSnapshot, ClaimLeaseOutcome, ClaimLeaseParams,
-    CommitOutcome, CommitParams, CreateActorParams, ForkActorParams, HandleCrashOutcome,
-    HandleCrashParams, KernelStorage, LeaseFence, ParkOutcome, ParkParams, ReconcileEffectParams,
-    ResolveTrapOutcome, ResolveTrapParams, SettleEffectParams, SignalActorOutcome,
+    BeginEffectOutcome, BeginEffectParams, BootstrapSnapshot, CancelAlarmParams,
+    CancelTrapsParams, ClaimLeaseOutcome, ClaimLeaseParams, CommitOutcome, CommitParams,
+    CreateActorParams, ForkActorParams, HandleCrashOutcome, HandleCrashParams, KernelStorage,
+    LeaseFence, ParkOutcome, ParkParams, ReconcileEffectParams, ResolveTrapOutcome,
+    ResolveTrapParams, ScheduleAlarmParams, SettleEffectParams, SignalActorOutcome,
     SignalActorParams,
 };
 use kernel_protocol::{
-    ActorRecord, CapabilityGrant, ChannelMessage, EffectIntentRecord, GrantId, GrantSpec,
-    JournalEvent, JournalSeq, KernelError, KernelErrorCode, TimestampMs,
+    ActorRecord, AlarmRecord, CapabilityGrant, ChannelMessage, EffectIntentRecord, GrantId,
+    GrantSpec, JournalEvent, JournalSeq, KernelError, KernelErrorCode, TimestampMs, TrapId,
 };
 
 use crate::schema::{db_err, migrate};
@@ -352,6 +353,30 @@ impl KernelStorage for SqliteStorage {
 
     fn resolve_trap(&self, params: ResolveTrapParams) -> Result<ResolveTrapOutcome, KernelError> {
         self.exec_write(move |c| run_isolated(c, |c| tx::resolve_trap(c, params)))
+    }
+
+    fn cancel_traps(&self, params: CancelTrapsParams) -> Result<Vec<TrapId>, KernelError> {
+        self.exec_write(move |c| run_isolated(c, |c| tx::cancel_traps(c, params)))
+    }
+
+    fn schedule_alarm(&self, params: ScheduleAlarmParams) -> Result<AlarmRecord, KernelError> {
+        self.exec_write(move |c| run_isolated(c, |c| tx::schedule_alarm(c, params)))
+    }
+
+    fn cancel_alarm(&self, params: CancelAlarmParams) -> Result<bool, KernelError> {
+        self.exec_write(move |c| run_isolated(c, |c| tx::cancel_alarm(c, params)))
+    }
+
+    fn list_alarms(&self, fence: &LeaseFence) -> Result<Vec<AlarmRecord>, KernelError> {
+        self.exec_read(|c| tx::list_alarms(c, fence))
+    }
+
+    fn fire_due_alarms(&self, now_ms: TimestampMs) -> Result<Vec<String>, KernelError> {
+        self.exec_write(move |c| run_isolated(c, |c| tx::fire_due_alarms(c, now_ms)))
+    }
+
+    fn actor_spawn_depth(&self, actor_id: &str) -> Result<u32, KernelError> {
+        self.exec_read(|c| tx::actor_spawn_depth(c, actor_id))
     }
 
     fn commit(&self, params: CommitParams) -> Result<CommitOutcome, KernelError> {

@@ -196,6 +196,7 @@ fn cross_priority_explicit_ack_preserves_unread_normal_message() {
             acked_seqs: vec![],
             flush_read_bytes: 0,
             wake_at_ms: None,
+            wait_traps: None,
             reason: None,
         })
         .unwrap();
@@ -261,6 +262,7 @@ fn awaiting_trap_survives_park_and_burns_approval_once_with_request_hash() {
             acked_seqs: vec![],
             flush_read_bytes: 0,
             wake_at_ms: None,
+            wait_traps: None,
             reason: Some("awaiting_trap".into()),
         })
         .unwrap();
@@ -1095,4 +1097,304 @@ fn list_actor_entries_supports_full_load_and_fork_safe_after_seq() {
         .unwrap();
     assert!(child_empty.entries.is_empty());
     assert_eq!(child_empty.actor_last_entry_seq, 1);
+}
+
+#[test]
+fn wait_traps_all_barrier_holds_wake_until_settled_and_preempts_on_external_event() {
+    use kernel_protocol::{TrapBarrierMode, WaitTrapsBarrier};
+
+    let (_dir, store) = open_temp_store();
+    let fence1 = spawn_and_activate(&store, "a-barrier", BudgetSpec::default(), 1_000);
+
+    let open_trap = |fence: &LeaseFence, key: &str| -> String {
+        match store
+            .begin_effect(BeginEffectParams {
+                fence: fence.clone(),
+                idempotency_key: key.into(),
+                resource: "/process".into(),
+                action: "run".into(),
+                args: json!({ "cmd": key }),
+                side_effect: true,
+                budget_estimate: UsageTotals {
+                    invocations: 1,
+                    ..Default::default()
+                },
+                ask_trap: true,
+                trap_kind: Some("permission_approval".into()),
+                trap_prompt: Some(json!({ "cmd": key })),
+            })
+            .unwrap()
+        {
+            BeginEffectOutcome::TrapPending { trap_id } => trap_id,
+            other => panic!("expected TrapPending, got {other:?}"),
+        }
+    };
+
+    let t1 = open_trap(&fence1, "eff-b1");
+    let t2 = open_trap(&fence1, "eff-b2");
+
+    let parked = store
+        .try_park(ParkParams {
+            fence: fence1,
+            expected_checkpoint_seq: 0,
+            control_state: Some(json!({ "pendingTraps": [t1, t2] })),
+            append_entries: vec![],
+            head_entry_id: None,
+            base_entry_id: None,
+            acked_seqs: vec![],
+            flush_read_bytes: 0,
+            wake_at_ms: None,
+            wait_traps: Some(WaitTrapsBarrier {
+                trap_ids: vec![t1.clone(), t2.clone()],
+                mode: TrapBarrierMode::All,
+            }),
+            reason: Some("awaiting_traps".into()),
+        })
+        .unwrap();
+    assert!(matches!(parked, ParkOutcome::Parked { terminated: false, .. }));
+
+    // Resolving t1 alone must NOT wake the actor (t2 is still OPEN).
+    let r1 = store
+        .resolve_trap(ResolveTrapParams {
+            trap_id: t1.clone(),
+            decision: TrapDecision::Approve,
+            payload: None,
+            resolved_by: "user".into(),
+            now_ms: 1_100,
+        })
+        .unwrap();
+    assert!(!r1.should_wake, "All barrier must not wake while t2 is open");
+    assert!(
+        !store.find_due_wake_actors(1_200).unwrap().contains(&"a-barrier".to_string()),
+        "scheduler tick must not spuriously wake actor held on wait_traps barrier"
+    );
+
+    // Resolving t2 satisfies the All barrier and wakes the actor once.
+    let r2 = store
+        .resolve_trap(ResolveTrapParams {
+            trap_id: t2.clone(),
+            decision: TrapDecision::Deny,
+            payload: None,
+            resolved_by: "user".into(),
+            now_ms: 1_200,
+        })
+        .unwrap();
+    assert!(r2.should_wake, "All barrier must wake once all traps settle");
+
+    // Scenario 2: Re-activate, park on 2 new traps, and preempt via Cancel signal.
+    let claim = store
+        .claim_lease(ClaimLeaseParams {
+            actor_id: "a-barrier".into(),
+            lease_token_hash: "h2".into(),
+            ttl_ms: 15_000,
+            now_ms: 1_300,
+        })
+        .unwrap();
+    let acc = store
+        .accept_hello(AcceptHelloParams {
+            actor_id: "a-barrier".into(),
+            lease_token_hash: "h2".into(),
+            connection_id: "c2".into(),
+            ttl_ms: 15_000,
+            now_ms: 1_300,
+        })
+        .unwrap();
+    assert_eq!(claim.epoch, acc.epoch);
+    let fence2 = LeaseFence {
+        actor_id: "a-barrier".into(),
+        epoch: acc.epoch,
+        connection_id: "c2".into(),
+        now_ms: 1_300,
+    };
+
+    let t3 = open_trap(&fence2, "eff-b3");
+    let t4 = open_trap(&fence2, "eff-b4");
+    let parked2 = store
+        .try_park(ParkParams {
+            fence: fence2,
+            expected_checkpoint_seq: 1,
+            control_state: None,
+            append_entries: vec![],
+            head_entry_id: None,
+            base_entry_id: None,
+            acked_seqs: vec![r1.control_msg_seq, r2.control_msg_seq],
+            flush_read_bytes: 0,
+            wake_at_ms: None,
+            wait_traps: Some(WaitTrapsBarrier {
+                trap_ids: vec![t3, t4],
+                mode: TrapBarrierMode::All,
+            }),
+            reason: Some("awaiting_traps".into()),
+        })
+        .unwrap();
+    assert!(matches!(parked2, ParkOutcome::Parked { .. }));
+
+    let sig = store
+        .signal_actor(SignalActorParams {
+            actor_id: "a-barrier".into(),
+            signal: ClientControlSignal::Cancel,
+            reason: Some("user_cancelled".into()),
+            now_ms: 1_400,
+        })
+        .unwrap();
+    assert!(sig.should_wake, "Cancel must preempt parked wait_traps barrier");
+}
+
+#[test]
+fn cancel_traps_revokes_open_traps_and_releases_reserved_budget() {
+    use kernel_core::CancelTrapsParams;
+    use kernel_protocol::TrapStatus;
+
+    let (_dir, store) = open_temp_store();
+    let fence = spawn_and_activate(&store, "a-cancel-traps", BudgetSpec::default(), 2_000);
+
+    let t1 = match store
+        .begin_effect(BeginEffectParams {
+            fence: fence.clone(),
+            idempotency_key: "eff-ct1".into(),
+            resource: "/process".into(),
+            action: "run".into(),
+            args: json!({ "cmd": "a" }),
+            side_effect: true,
+            budget_estimate: UsageTotals {
+                invocations: 2,
+                cost_micros_usd: 50,
+                ..Default::default()
+            },
+            ask_trap: true,
+            trap_kind: Some("permission_approval".into()),
+            trap_prompt: Some(json!({})),
+        })
+        .unwrap()
+    {
+        BeginEffectOutcome::TrapPending { trap_id } => trap_id,
+        other => panic!("expected TrapPending, got {other:?}"),
+    };
+
+    let before = store.get_actor("a-cancel-traps").unwrap().unwrap();
+    assert_eq!(before.reserved_usage.invocations, 2);
+
+    let cancelled = store
+        .cancel_traps(CancelTrapsParams {
+            fence,
+            trap_ids: vec![t1.clone()],
+        })
+        .unwrap();
+    assert_eq!(cancelled, vec![t1]);
+
+    let after = store.get_actor("a-cancel-traps").unwrap().unwrap();
+    assert_eq!(after.reserved_usage.invocations, 0);
+    assert_eq!(after.reserved_usage.cost_micros_usd, 0);
+    let traps = store
+        .list_traps(Some("a-cancel-traps"), Some(TrapStatus::Cancelled))
+        .unwrap();
+    assert_eq!(traps.len(), 1);
+}
+
+#[test]
+fn unified_actor_alarms_and_park_wake_clock() {
+    use kernel_core::{CancelAlarmParams, ScheduleAlarmParams};
+    use kernel_protocol::AlarmTrigger;
+
+    let (_dir, store) = open_temp_store();
+    let fence = spawn_and_activate(&store, "a-alarm", BudgetSpec::default(), 10_000);
+    let base = fence.now_ms;
+
+    // Schedule one-shot Delay alarm (fires at base + 2_000) and recurring Interval alarm (fires at base + 5_000).
+    let a1 = store
+        .schedule_alarm(ScheduleAlarmParams {
+            fence: fence.clone(),
+            key: "remind_once".into(),
+            trigger: AlarmTrigger::Delay { delay_ms: 2_000 },
+            payload: json!({ "msg": "ping" }),
+        })
+        .unwrap();
+    assert_eq!(a1.next_fire_at_ms, base + 2_000);
+
+    let a2 = store
+        .schedule_alarm(ScheduleAlarmParams {
+            fence: fence.clone(),
+            key: "heartbeat_job".into(),
+            trigger: AlarmTrigger::Interval { interval_ms: 5_000 },
+            payload: json!({ "kind": "poll" }),
+        })
+        .unwrap();
+    assert_eq!(a2.next_fire_at_ms, base + 5_000);
+
+    let listed = store.list_alarms(&fence).unwrap();
+    assert_eq!(listed.len(), 2);
+
+    // Park with wake_at_ms = base + 1_000 (unified under `__park_wake__`).
+    let parked = store
+        .try_park(ParkParams {
+            fence: fence.clone(),
+            expected_checkpoint_seq: 0,
+            control_state: None,
+            append_entries: vec![],
+            head_entry_id: None,
+            base_entry_id: None,
+            acked_seqs: vec![],
+            flush_read_bytes: 0,
+            wake_at_ms: Some(base + 1_000),
+            wait_traps: None,
+            reason: Some("sleep".into()),
+        })
+        .unwrap();
+    assert!(matches!(parked, ParkOutcome::Parked { .. }));
+
+    // At base + 1_000: only __park_wake__ fires and clears actors.wake_at_ms without admitting spurious alarm_fired msg.
+    let woken1 = store.fire_due_alarms(base + 1_000).unwrap();
+    assert_eq!(woken1, vec!["a-alarm".to_string()]);
+    assert_eq!(store.get_actor("a-alarm").unwrap().unwrap().wake_at_ms, None);
+
+    // At base + 2_500: remind_once fires and admits `alarm_fired` message, then deletes itself.
+    let woken2 = store.fire_due_alarms(base + 2_500).unwrap();
+    assert_eq!(woken2, vec!["a-alarm".to_string()]);
+
+    // At base + 5_000: heartbeat_job fires and reschedules to base + 10_000.
+    let woken3 = store.fire_due_alarms(base + 5_000).unwrap();
+    assert_eq!(woken3, vec!["a-alarm".to_string()]);
+
+    // Re-activate actor and verify alarm list now only has heartbeat_job scheduled at base + 10_000, and cancel it.
+    let _ = store
+        .claim_lease(ClaimLeaseParams {
+            actor_id: "a-alarm".into(),
+            lease_token_hash: "h2".into(),
+            ttl_ms: 15_000,
+            now_ms: base + 5_100,
+        })
+        .unwrap();
+    let acc = store
+        .accept_hello(AcceptHelloParams {
+            actor_id: "a-alarm".into(),
+            lease_token_hash: "h2".into(),
+            connection_id: "c2".into(),
+            ttl_ms: 15_000,
+            now_ms: base + 5_100,
+        })
+        .unwrap();
+    let fence2 = LeaseFence {
+        actor_id: "a-alarm".into(),
+        epoch: acc.epoch,
+        connection_id: "c2".into(),
+        now_ms: base + 5_100,
+    };
+    let remaining = store.list_alarms(&fence2).unwrap();
+    assert_eq!(remaining.len(), 1);
+    assert_eq!(remaining[0].key, "heartbeat_job");
+    assert_eq!(remaining[0].next_fire_at_ms, base + 10_000);
+    assert!(
+        store
+            .cancel_alarm(CancelAlarmParams {
+                fence: fence2.clone(),
+                key: "heartbeat_job".into(),
+            })
+            .unwrap()
+    );
+    assert!(store.list_alarms(&fence2).unwrap().is_empty());
+
+    // First delivered message is the `remind_once` alarm_fired payload!
+    let msg = store.deliver_next_message(&fence2).unwrap().unwrap();
+    assert_eq!(msg.payload["kind"], "alarm_fired");
+    assert_eq!(msg.payload["key"], "remind_once");
 }

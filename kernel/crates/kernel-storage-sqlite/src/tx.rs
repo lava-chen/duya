@@ -9,20 +9,23 @@ use ulid::Ulid;
 
 use kernel_core::{
     AcceptHelloOutcome, AcceptHelloParams, AdmitMessageOutcome, AdmitMessageParams,
-    BeginEffectOutcome, BeginEffectParams, BootstrapSnapshot, ClaimLeaseOutcome, ClaimLeaseParams,
-    CommitOutcome, CommitParams, CreateActorParams, ForkActorParams, HandleCrashOutcome,
-    HandleCrashParams, LeaseFence, ParkOutcome, ParkParams, ReconcileEffectParams,
-    ResolveTrapOutcome, ResolveTrapParams, SettleEffectKind, SettleEffectParams,
-    SignalActorOutcome, SignalActorParams, compute_crash_backoff_ms, compute_request_hash,
+    BeginEffectOutcome, BeginEffectParams, BootstrapSnapshot, CancelAlarmParams,
+    CancelTrapsParams, ClaimLeaseOutcome, ClaimLeaseParams, CommitOutcome, CommitParams,
+    CreateActorParams, ForkActorParams, HandleCrashOutcome, HandleCrashParams, LeaseFence,
+    PARK_WAKE_ALARM_KEY, ParkOutcome, ParkParams, ReconcileEffectParams, ResolveTrapOutcome,
+    ResolveTrapParams, ScheduleAlarmParams, SettleEffectKind, SettleEffectParams,
+    SignalActorOutcome, SignalActorParams, compute_crash_backoff_ms, compute_initial_fire_ms,
+    compute_next_fire_ms, compute_request_hash,
 };
 use kernel_protocol::{
-    ActorId, ActorRecord, ActorStatus, CapabilityGrant, ChannelMessage, ChannelSeq,
-    CheckpointRecord, CheckpointSeq, ClientControlSignal, ClientListActorEntriesReply,
-    ClientListActorEntriesRequest, EffectIntentRecord, EffectResolution, EffectStatus, EntryId,
-    ForkSource, GrantConstraints, GrantId, GrantPolicy, GrantSpec, JournalEvent, JournalSeq,
-    JsonValue, KernelError, KernelErrorCode, LeaseEpoch, MessagePriority, MessageStage,
-    SenderIdentity, SenderKind, StateEntryDraft, StateEntryRecord, TimestampMs, TrapDecision,
-    TrapRecord, TrapStatus, UsageTotals, event_types,
+    ActorId, ActorRecord, ActorStatus, AlarmRecord, AlarmTrigger, CapabilityGrant, ChannelMessage,
+    ChannelSeq, CheckpointRecord, CheckpointSeq, ClientControlSignal,
+    ClientListActorEntriesReply, ClientListActorEntriesRequest, EffectIntentRecord,
+    EffectResolution, EffectStatus, EntryId, ForkSource, GrantConstraints, GrantId, GrantPolicy,
+    GrantSpec, JournalEvent, JournalSeq, JsonValue, KernelError, KernelErrorCode, LeaseEpoch,
+    MessagePriority, MessageStage, SenderIdentity, SenderKind, StateEntryDraft, StateEntryRecord,
+    TimestampMs, TrapBarrierMode, TrapDecision, TrapId, TrapRecord, TrapStatus, UsageTotals,
+    WaitTrapsBarrier, event_types,
 };
 
 use crate::codec::{decode_json_blob, encode_json_blob};
@@ -1087,6 +1090,15 @@ pub fn admit_message(
         p.now_ms,
     )?;
 
+    // Preempt any parked `wait_traps` barrier when an external Normal/Steer message arrives.
+    if p.priority != MessagePriority::Control {
+        conn.execute(
+            "UPDATE actors SET wait_traps_json = NULL WHERE actor_id = ?1 AND wait_traps_json IS NOT NULL",
+            params![p.actor_id],
+        )
+        .map_err(db_err)?;
+    }
+
     let should_wake =
         matches!(actor.status, ActorStatus::Created | ActorStatus::Parked) && !actor.pause_requested;
     Ok(AdmitMessageOutcome {
@@ -2069,6 +2081,48 @@ pub fn resolve_trap(
         },
     )?;
 
+    // Evaluate wait_traps barrier (if parked on a multi-trap barrier).
+    let wait_traps_raw: Option<String> = conn
+        .query_row(
+            "SELECT wait_traps_json FROM actors WHERE actor_id = ?1",
+            params![trap.actor_id],
+            |r| r.get(0),
+        )
+        .optional()
+        .map_err(db_err)?
+        .flatten();
+
+    let mut barrier_allows_wake = true;
+    if let Some(raw) = wait_traps_raw {
+        let barrier: WaitTrapsBarrier = from_json_str("wait_traps", &raw)?;
+        if barrier.mode == TrapBarrierMode::All {
+            let mut still_open = false;
+            for tid in &barrier.trap_ids {
+                if let Some(t) = load_trap(conn, tid)?
+                    && t.status == TrapStatus::Open
+                {
+                    still_open = true;
+                    break;
+                }
+            }
+            if still_open {
+                barrier_allows_wake = false;
+            } else {
+                conn.execute(
+                    "UPDATE actors SET wait_traps_json = NULL WHERE actor_id = ?1",
+                    params![trap.actor_id],
+                )
+                .map_err(db_err)?;
+            }
+        } else {
+            conn.execute(
+                "UPDATE actors SET wait_traps_json = NULL WHERE actor_id = ?1",
+                params![trap.actor_id],
+            )
+            .map_err(db_err)?;
+        }
+    }
+
     let updated_trap = load_trap(conn, &p.trap_id)?.ok_or_else(|| {
         KernelError::new(KernelErrorCode::InternalError, "resolved trap disappeared")
     })?;
@@ -2076,7 +2130,7 @@ pub fn resolve_trap(
     Ok(ResolveTrapOutcome {
         trap: updated_trap,
         control_msg_seq: admit.seq,
-        should_wake: admit.should_wake,
+        should_wake: admit.should_wake && barrier_allows_wake,
     })
 }
 
@@ -2477,7 +2531,39 @@ pub fn try_park(conn: &Connection, p: ParkParams) -> Result<ParkOutcome, KernelE
                 next_messages: unacked,
             });
         }
+
+        // 2b. If parking on a `wait_traps` barrier, refuse immediately if the barrier is already settled.
+        if let Some(ref barrier) = p.wait_traps
+            && !barrier.trap_ids.is_empty()
+        {
+            let mut open_count = 0usize;
+            for tid in &barrier.trap_ids {
+                if let Some(t) = load_trap(conn, tid)?
+                    && t.actor_id == p.fence.actor_id
+                    && t.status == TrapStatus::Open
+                {
+                    open_count += 1;
+                }
+            }
+            let already_settled = match barrier.mode {
+                TrapBarrierMode::All => open_count == 0,
+                TrapBarrierMode::Any => open_count < barrier.trap_ids.len(),
+            };
+            if already_settled {
+                return Ok(ParkOutcome::Refused {
+                    cp_seq,
+                    next_messages: Vec::new(),
+                });
+            }
+        }
     }
+
+    let wait_traps_json = p
+        .wait_traps
+        .as_ref()
+        .filter(|b| !b.trap_ids.is_empty())
+        .map(|b| to_json_str("wait_traps", b))
+        .transpose()?;
 
     // 3. Truly idle (or paused): atomically transition to PARKED and release lease.
     conn.execute(
@@ -2487,11 +2573,35 @@ pub fn try_park(conn: &Connection, p: ParkParams) -> Result<ParkOutcome, KernelE
              lease_connection_id = NULL,
              lease_expires_at_ms = NULL,
              wake_at_ms = ?2,
-             updated_at_ms = ?3
+             wait_traps_json = ?3,
+             updated_at_ms = ?4
          WHERE actor_id = ?1",
-        params![p.fence.actor_id, p.wake_at_ms, p.fence.now_ms],
+        params![p.fence.actor_id, p.wake_at_ms, wait_traps_json, p.fence.now_ms],
     )
     .map_err(db_err)?;
+
+    // Unify park(wake_at_ms) with the persistent `actor_alarms` table under reserved key `__park_wake__`.
+    if let Some(ts) = p.wake_at_ms {
+        let trigger = AlarmTrigger::At { timestamp_ms: ts };
+        let trigger_json = to_json_str("park_wake_trigger", &trigger)?;
+        conn.execute(
+            "INSERT INTO actor_alarms
+                (actor_id, alarm_key, trigger_json, payload_json, next_fire_at_ms, created_at_ms, updated_at_ms)
+             VALUES (?1, ?2, ?3, 'null', ?4, ?5, ?5)
+             ON CONFLICT(actor_id, alarm_key) DO UPDATE SET
+                trigger_json = excluded.trigger_json,
+                next_fire_at_ms = excluded.next_fire_at_ms,
+                updated_at_ms = excluded.updated_at_ms",
+            params![p.fence.actor_id, PARK_WAKE_ALARM_KEY, trigger_json, ts, p.fence.now_ms],
+        )
+        .map_err(db_err)?;
+    } else {
+        conn.execute(
+            "DELETE FROM actor_alarms WHERE actor_id = ?1 AND alarm_key = ?2",
+            params![p.fence.actor_id, PARK_WAKE_ALARM_KEY],
+        )
+        .map_err(db_err)?;
+    }
 
     append_journal(
         conn,
@@ -2581,11 +2691,52 @@ pub fn signal_actor(
                 .map_err(db_err)?;
             }
 
+            // If parked on a wait_traps barrier, preempt the barrier and wake the actor with a cancel control message.
+            let was_waiting_traps: bool = conn
+                .query_row(
+                    "SELECT wait_traps_json IS NOT NULL FROM actors WHERE actor_id = ?1",
+                    params![p.actor_id],
+                    |r| r.get(0),
+                )
+                .optional()
+                .map_err(db_err)?
+                .unwrap_or(false);
+
+            let mut should_wake = false;
+            if actor.status == ActorStatus::Parked && was_waiting_traps {
+                conn.execute(
+                    "UPDATE actors SET wait_traps_json = NULL, updated_at_ms = ?2 WHERE actor_id = ?1",
+                    params![p.actor_id, p.now_ms],
+                )
+                .map_err(db_err)?;
+                let admit = admit_message(
+                    conn,
+                    AdmitMessageParams {
+                        actor_id: p.actor_id.clone(),
+                        idempotency_key: format!("signal_cancel:{next_gen}"),
+                        priority: MessagePriority::Control,
+                        sender: SenderIdentity {
+                            kind: SenderKind::System,
+                            id: "kernel".into(),
+                        },
+                        correlation_id: Some(actor.root_correlation_id.clone()),
+                        causation_ref: None,
+                        payload: json!({
+                            "kind": "cancelled",
+                            "cancel_gen": next_gen,
+                            "reason": p.reason,
+                        }),
+                        now_ms: p.now_ms,
+                    },
+                )?;
+                should_wake = admit.should_wake;
+            }
+
             Ok(SignalActorOutcome {
                 status: actor.status,
                 cancel_gen: next_gen,
                 propagated_actor_ids: children,
-                should_wake: false,
+                should_wake,
             })
         }
         ClientControlSignal::Pause => {
@@ -3097,6 +3248,7 @@ pub fn find_due_wake_actors(
              WHERE status IN ('CREATED', 'PARKED')
                AND pause_requested = 0
                AND kill_requested = 0
+               AND wait_traps_json IS NULL
                AND (
                    (wake_at_ms IS NOT NULL AND wake_at_ms <= ?1)
                    OR (
@@ -3116,6 +3268,313 @@ pub fn find_due_wake_actors(
         .collect::<Result<Vec<String>, _>>()
         .map_err(db_err)?;
     Ok(ids)
+}
+
+/// Revokes OPEN traps owned by `fence.actor_id` (e.g. zombie traps after preemption/cancel),
+/// settles linked `AWAITING_TRAP` effects to `CANCELLED`, and releases reserved budget.
+pub fn cancel_traps(
+    conn: &Connection,
+    p: CancelTrapsParams,
+) -> Result<Vec<TrapId>, KernelError> {
+    let fenced = verify_lease_fence(conn, &p.fence)?;
+    let mut cancelled = Vec::new();
+    let mut current_reserved = fenced.actor.reserved_usage.clone();
+
+    for trap_id in &p.trap_ids {
+        let Some(trap) = load_trap(conn, trap_id)? else {
+            continue;
+        };
+        if trap.actor_id != p.fence.actor_id || trap.status != TrapStatus::Open {
+            continue;
+        }
+        conn.execute(
+            "UPDATE traps
+             SET status = 'CANCELLED', resolved_by = 'actor:cancel_traps', resolved_at_ms = ?2
+             WHERE trap_id = ?1",
+            params![trap_id, p.fence.now_ms],
+        )
+        .map_err(db_err)?;
+
+        if let Some(effect) = load_effect(conn, &trap.actor_id, &trap.effect_key)?
+            && effect.status == EffectStatus::AwaitingTrap
+        {
+            current_reserved = current_reserved.saturating_sub(&effect.reserved);
+            let zero_json = to_json_str("zero", &UsageTotals::default())?;
+            conn.execute(
+                "UPDATE effect_intents
+                 SET status = 'CANCELLED', retryable = 0, reserved_json = ?3, settled_at_ms = ?4
+                 WHERE actor_id = ?1 AND idempotency_key = ?2",
+                params![trap.actor_id, trap.effect_key, zero_json, p.fence.now_ms],
+            )
+            .map_err(db_err)?;
+        }
+
+        append_journal(
+            conn,
+            &p.fence.actor_id,
+            p.fence.epoch,
+            "trap.cancelled",
+            Some(&fenced.actor.root_correlation_id),
+            None,
+            &json!({ "trap_id": trap_id, "effect_key": trap.effect_key }),
+            p.fence.now_ms,
+        )?;
+        cancelled.push(trap_id.clone());
+    }
+
+    if !cancelled.is_empty() {
+        let reserved_json = to_json_str("reserved_usage", &current_reserved)?;
+        conn.execute(
+            "UPDATE actors
+             SET reserved_usage_json = ?2, wait_traps_json = NULL, updated_at_ms = ?3
+             WHERE actor_id = ?1",
+            params![p.fence.actor_id, reserved_json, p.fence.now_ms],
+        )
+        .map_err(db_err)?;
+    }
+
+    Ok(cancelled)
+}
+
+/// Schedules (or idempotently replaces) a persistent named alarm for the actor.
+pub fn schedule_alarm(
+    conn: &Connection,
+    p: ScheduleAlarmParams,
+) -> Result<AlarmRecord, KernelError> {
+    let fenced = verify_lease_fence(conn, &p.fence)?;
+    if p.key.trim().is_empty() || p.key == PARK_WAKE_ALARM_KEY {
+        return Err(KernelError::new(
+            KernelErrorCode::InvalidArgument,
+            format!("invalid alarm key '{}'", p.key),
+        ));
+    }
+    let next_fire_at_ms = compute_initial_fire_ms(&p.trigger, p.fence.now_ms)?;
+    let trigger_json = to_json_str("alarm_trigger", &p.trigger)?;
+    let payload_json = to_json_str("alarm_payload", &p.payload)?;
+
+    conn.execute(
+        "INSERT INTO actor_alarms
+            (actor_id, alarm_key, trigger_json, payload_json, next_fire_at_ms, created_at_ms, updated_at_ms)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?6)
+         ON CONFLICT(actor_id, alarm_key) DO UPDATE SET
+            trigger_json = excluded.trigger_json,
+            payload_json = excluded.payload_json,
+            next_fire_at_ms = excluded.next_fire_at_ms,
+            updated_at_ms = excluded.updated_at_ms",
+        params![
+            p.fence.actor_id,
+            p.key,
+            trigger_json,
+            payload_json,
+            next_fire_at_ms,
+            p.fence.now_ms
+        ],
+    )
+    .map_err(db_err)?;
+
+    append_journal(
+        conn,
+        &p.fence.actor_id,
+        p.fence.epoch,
+        "alarm.scheduled",
+        Some(&fenced.actor.root_correlation_id),
+        None,
+        &json!({ "key": p.key, "next_fire_at_ms": next_fire_at_ms }),
+        p.fence.now_ms,
+    )?;
+
+    Ok(AlarmRecord {
+        actor_id: p.fence.actor_id,
+        key: p.key,
+        trigger: p.trigger,
+        payload: p.payload,
+        next_fire_at_ms,
+        created_at_ms: p.fence.now_ms,
+        updated_at_ms: p.fence.now_ms,
+    })
+}
+
+pub fn cancel_alarm(conn: &Connection, p: CancelAlarmParams) -> Result<bool, KernelError> {
+    let fenced = verify_lease_fence(conn, &p.fence)?;
+    let changed = conn
+        .execute(
+            "DELETE FROM actor_alarms WHERE actor_id = ?1 AND alarm_key = ?2",
+            params![p.fence.actor_id, p.key],
+        )
+        .map_err(db_err)?;
+    if changed > 0 {
+        append_journal(
+            conn,
+            &p.fence.actor_id,
+            p.fence.epoch,
+            "alarm.cancelled",
+            Some(&fenced.actor.root_correlation_id),
+            None,
+            &json!({ "key": p.key }),
+            p.fence.now_ms,
+        )?;
+    }
+    Ok(changed > 0)
+}
+
+pub fn list_alarms(conn: &Connection, fence: &LeaseFence) -> Result<Vec<AlarmRecord>, KernelError> {
+    verify_lease_fence(conn, fence)?;
+    let mut stmt = conn
+        .prepare(
+            "SELECT actor_id, alarm_key, trigger_json, payload_json, next_fire_at_ms, created_at_ms, updated_at_ms
+             FROM actor_alarms
+             WHERE actor_id = ?1 AND alarm_key != ?2
+             ORDER BY next_fire_at_ms ASC, alarm_key ASC",
+        )
+        .map_err(db_err)?;
+    let rows = stmt
+        .query_map(params![fence.actor_id, PARK_WAKE_ALARM_KEY], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, String>(2)?,
+                r.get::<_, String>(3)?,
+                r.get::<_, i64>(4)?,
+                r.get::<_, i64>(5)?,
+                r.get::<_, i64>(6)?,
+            ))
+        })
+        .map_err(db_err)?
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(db_err)?;
+
+    let mut out = Vec::with_capacity(rows.len());
+    for (actor_id, key, trigger_s, payload_s, next_fire_at_ms, created_at_ms, updated_at_ms) in rows {
+        out.push(AlarmRecord {
+            actor_id,
+            key,
+            trigger: from_json_str("alarm_trigger", &trigger_s)?,
+            payload: from_json_str("alarm_payload", &payload_s)?,
+            next_fire_at_ms,
+            created_at_ms,
+            updated_at_ms,
+        });
+    }
+    Ok(out)
+}
+
+/// Atomically fires all due alarms across `actor_alarms` (including unified `__park_wake__`),
+/// admitting `alarm_fired` messages for named alarms and advancing recurring schedules.
+pub fn fire_due_alarms(
+    conn: &Connection,
+    now_ms: TimestampMs,
+) -> Result<Vec<ActorId>, KernelError> {
+    let mut stmt = conn
+        .prepare(
+            "SELECT a.actor_id, a.alarm_key, a.trigger_json, a.payload_json, a.next_fire_at_ms
+             FROM actor_alarms a
+             JOIN actors act ON act.actor_id = a.actor_id
+             WHERE a.next_fire_at_ms <= ?1
+               AND act.status NOT IN ('TERMINATED', 'FAILED')
+               AND act.kill_requested = 0
+             ORDER BY a.next_fire_at_ms ASC",
+        )
+        .map_err(db_err)?;
+    let due = stmt
+        .query_map(params![now_ms], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, String>(2)?,
+                r.get::<_, String>(3)?,
+                r.get::<_, i64>(4)?,
+            ))
+        })
+        .map_err(db_err)?
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(db_err)?;
+    drop(stmt);
+
+    let mut wake_actors = Vec::new();
+    for (actor_id, key, trigger_s, payload_s, scheduled_at_ms) in due {
+        if key == PARK_WAKE_ALARM_KEY {
+            conn.execute(
+                "DELETE FROM actor_alarms WHERE actor_id = ?1 AND alarm_key = ?2",
+                params![actor_id, key],
+            )
+            .map_err(db_err)?;
+            conn.execute(
+                "UPDATE actors SET wake_at_ms = NULL, updated_at_ms = ?2 WHERE actor_id = ?1",
+                params![actor_id, now_ms],
+            )
+            .map_err(db_err)?;
+            if !wake_actors.contains(&actor_id) {
+                wake_actors.push(actor_id);
+            }
+            continue;
+        }
+
+        let trigger: AlarmTrigger = from_json_str("alarm_trigger", &trigger_s)?;
+        let payload: JsonValue = from_json_str("alarm_payload", &payload_s)?;
+
+        if let Some(next_ms) = compute_next_fire_ms(&trigger, scheduled_at_ms, now_ms)? {
+            conn.execute(
+                "UPDATE actor_alarms SET next_fire_at_ms = ?3, updated_at_ms = ?4
+                 WHERE actor_id = ?1 AND alarm_key = ?2",
+                params![actor_id, key, next_ms, now_ms],
+            )
+            .map_err(db_err)?;
+        } else {
+            conn.execute(
+                "DELETE FROM actor_alarms WHERE actor_id = ?1 AND alarm_key = ?2",
+                params![actor_id, key],
+            )
+            .map_err(db_err)?;
+        }
+
+        let admit = admit_message(
+            conn,
+            AdmitMessageParams {
+                actor_id: actor_id.clone(),
+                idempotency_key: format!("alarm:{key}:{scheduled_at_ms}"),
+                priority: MessagePriority::Normal,
+                sender: SenderIdentity {
+                    kind: SenderKind::System,
+                    id: "kernel:alarm".into(),
+                },
+                correlation_id: None,
+                causation_ref: None,
+                payload: json!({
+                    "kind": "alarm_fired",
+                    "key": key,
+                    "scheduled_at_ms": scheduled_at_ms,
+                    "fired_at_ms": now_ms,
+                    "payload": payload,
+                }),
+                now_ms,
+            },
+        )?;
+        if admit.should_wake && !wake_actors.contains(&actor_id) {
+            wake_actors.push(actor_id);
+        }
+    }
+
+    Ok(wake_actors)
+}
+
+/// Computes an actor's recursion depth in the `parent_actor_id` lineage tree (root = 0).
+pub fn actor_spawn_depth(conn: &Connection, actor_id: &str) -> Result<u32, KernelError> {
+    let depth: i64 = conn
+        .query_row(
+            "WITH RECURSIVE anc(id, parent_id, d) AS (
+                SELECT actor_id, parent_actor_id, 0 FROM actors WHERE actor_id = ?1
+                UNION ALL
+                SELECT a.actor_id, a.parent_actor_id, anc.d + 1
+                FROM actors a
+                JOIN anc ON a.actor_id = anc.parent_id
+                WHERE anc.d < 64
+             )
+             SELECT COALESCE(MAX(d), 0) FROM anc",
+            params![actor_id],
+            |r| r.get(0),
+        )
+        .map_err(db_err)?;
+    Ok(depth.max(0) as u32)
 }
 
 pub fn find_expired_lease_actors(
