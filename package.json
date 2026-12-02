@@ -6,6 +6,7 @@
   "workspaces": [
     "apps/*",
     "packages/*",
+    "agents/*",
     "kernel/sdks/typescript/packages/*",
     "apps/desktop/voice"
   ],
@@ -16,6 +17,7 @@
     "kernel:build": "cargo build --manifest-path kernel/Cargo.toml -p kerneld --bin duya-kerneld",
     "kernel:conformance": "npm run kernel:build && node kernel/scripts/run-p0-e2e.mjs && node kernel/scripts/run-p1-e2e.mjs",
     "build:packages": "node scripts/build-packages.mjs",
+    "verify:packages": "node scripts/verify-packages-standalone.mjs",
     "test": "vitest run",
     "rebuild:node": "node scripts/ensure-sqlite-abi.mjs node",
     "typecheck": "npm run build:packages && npm run -w @duya/desktop typecheck:source && npm run -w @duya/cli typecheck:source && npm run -w @duya/web typecheck:source",

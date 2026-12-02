@@ -2,7 +2,6 @@ import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
-import type { AgentManifest } from "./protocol.js";
 
 const SRC_DIR = path.dirname(fileURLToPath(import.meta.url));
 
@@ -40,7 +39,6 @@ describe("Harness 4-layer architecture boundaries", () => {
     const browserSafeFiles = [
       path.join(SRC_DIR, "protocol.ts"),
       ...collectTsFiles(path.join(SRC_DIR, "traits")),
-      ...collectTsFiles(path.join(SRC_DIR, "agents")).filter((f) => f.endsWith("protocol.ts")),
     ];
 
     for (const file of browserSafeFiles) {
@@ -106,33 +104,7 @@ describe("Harness 4-layer architecture boundaries", () => {
     }
   });
 
-  it("enforces dogfooding in agents/coding/index.ts (no private runtime/* internals)", () => {
-    const file = path.join(SRC_DIR, "agents/coding/index.ts");
-    const specs = extractImportSpecifiers(fs.readFileSync(file, "utf8"));
-    for (const spec of specs) {
-      const resolved = resolveImportTarget(file, spec);
-      if (resolved) {
-        const rel = path.relative(SRC_DIR, resolved).replace(/\\/g, "/");
-        if (rel.startsWith("runtime/")) {
-          expect(rel).toBe("runtime/index.ts");
-        }
-      }
-    }
-  });
-
-  it("validates agents/coding/agent.json against AgentManifest contract", () => {
-    const raw = fs.readFileSync(path.join(SRC_DIR, "agents/coding/agent.json"), "utf8");
-    const manifest = JSON.parse(raw) as AgentManifest;
-    expect(manifest.name).toBe("coding");
-    expect(manifest.version).toMatch(/^\d+\.\d+\.\d+/);
-    expect(manifest.entrypoint.program).toBe("node");
-    expect(manifest.protocol.id).toBe("duya.coding/v1");
-    expect(manifest.protocol.traits).toEqual([
-      "duya.conversation/v1",
-      "duya.artifacts/v1",
-    ]);
-    expect(manifest.requires?.models).toContain("default");
-    expect(manifest.requires?.resources?.some((r) => r.resource === "/fs")).toBe(true);
-    expect(manifest.requires?.resources?.some((r) => r.resource === "/process")).toBe(true);
+  it("contains no built-in agents inside the harness framework package", () => {
+    expect(fs.existsSync(path.join(SRC_DIR, "agents"))).toBe(false);
   });
 });

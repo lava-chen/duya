@@ -1,7 +1,29 @@
 {
   "name": "@duya/client-sdk",
   "version": "0.1.0",
+  "description": "Low-level TypeScript client SDK for connecting to Duya Kernel over Unix socket or WebSocket.",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/lava-chen/duya.git",
+    "directory": "kernel/sdks/typescript/packages/client-sdk"
+  },
+  "publishConfig": {
+    "access": "public"
+  },
+  "engines": {
+    "node": ">=22"
+  },
   "type": "module",
+  "main": "./index.mjs",
+  "types": "./index.d.ts",
+  "files": [
+    "index.mjs",
+    "index.d.ts",
+    "ws.mjs",
+    "ws.d.ts",
+    "README.md"
+  ],
   "exports": {
     ".": {
       "types": "./index.d.ts",
@@ -11,5 +33,8 @@
       "types": "./ws.d.ts",
       "import": "./ws.mjs"
     }
+  },
+  "dependencies": {
+    "@duya/protocol": "^0.1.0"
   }
 }

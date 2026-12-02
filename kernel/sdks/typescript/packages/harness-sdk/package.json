@@ -1,11 +1,34 @@
 {
   "name": "@duya/harness-sdk",
   "version": "0.1.0",
+  "description": "Low-level TypeScript SDK for Duya Kernel harness processes.",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/lava-chen/duya.git",
+    "directory": "kernel/sdks/typescript/packages/harness-sdk"
+  },
+  "publishConfig": {
+    "access": "public"
+  },
+  "engines": {
+    "node": ">=22"
+  },
   "type": "module",
+  "main": "./index.mjs",
+  "types": "./index.d.ts",
+  "files": [
+    "index.mjs",
+    "index.d.ts",
+    "README.md"
+  ],
   "exports": {
     ".": {
       "types": "./index.d.ts",
       "import": "./index.mjs"
     }
+  },
+  "dependencies": {
+    "@duya/protocol": "^0.1.0"
   }
 }

@@ -1,0 +1,52 @@
+{
+  "name": "@duya/agent-coding",
+  "version": "0.1.0",
+  "description": "Duya built-in local-first coding agent built purely on the @duya/harness SDK",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/lava-chen/duya.git",
+    "directory": "agents/coding"
+  },
+  "publishConfig": {
+    "access": "public"
+  },
+  "engines": {
+    "node": ">=22"
+  },
+  "type": "module",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "files": [
+    "dist",
+    "agent.json",
+    "README.md"
+  ],
+  "bin": {
+    "duya-agent-coding": "./dist/duya-agent-coding.js"
+  },
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    },
+    "./protocol": {
+      "types": "./dist/protocol.d.ts",
+      "import": "./dist/protocol.js"
+    },
+    "./agent.json": "./agent.json"
+  },
+  "scripts": {
+    "build": "tsc -b",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run"
+  },
+  "dependencies": {
+    "@duya/harness": "^0.1.0"
+  },
+  "devDependencies": {
+    "@types/node": "^22.10.0",
+    "typescript": "^5.3.3",
+    "vitest": "^5.0.5"
+  }
+}

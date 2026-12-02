@@ -1,5 +1,5 @@
 import type { EphemeralCallState, SessionProjection } from "@duya/client";
-import { CODING_PROTOCOL_ID, type CodingStateEntryData } from "@duya/harness/agents/coding/protocol";
+import { CODING_PROTOCOL_ID, type CodingStateEntryData } from "@duya/agent-coding/protocol";
 import type { StateEntryRecord } from "@duya/protocol";
 import {
   ANSI,

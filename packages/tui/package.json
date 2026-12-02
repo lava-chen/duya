@@ -1,8 +1,26 @@
 {
   "name": "@duya/tui",
   "version": "0.1.0",
-  "private": true,
+  "description": "Zero-dependency terminal UI rendering engine for Duya",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/lava-chen/duya.git",
+    "directory": "packages/tui"
+  },
+  "publishConfig": {
+    "access": "public"
+  },
+  "engines": {
+    "node": ">=22"
+  },
   "type": "module",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "files": [
+    "dist",
+    "README.md"
+  ],
   "exports": {
     ".": {
       "types": "./dist/index.d.ts",

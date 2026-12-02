@@ -1,23 +1,29 @@
+import fs from "node:fs";
+import { fileURLToPath } from "node:url";
 import type {
   AgentDefinition,
   ExecutionStrategy,
   HarnessExtension,
   SetupContext,
-} from "../../extensions/types.js";
-import { createTruncationExtension } from "../../kits/context/truncation.js";
+} from "@duya/harness/extensions";
+import { createTruncationExtension } from "@duya/harness/kits/context/truncation";
 import {
   createInstructionsExtension,
   loadInstructions,
-} from "../../kits/instructions.js";
-import { createReAct } from "../../kits/react.js";
-import { createSkillsExtension, loadSkills } from "../../kits/skills.js";
-import { createCodingTools } from "../../kits/tools/coding.js";
-import { runAgent, type RunAgentOptions } from "../../runtime/index.js";
+} from "@duya/harness/kits/instructions";
+import { createReAct } from "@duya/harness/kits/react";
+import { createSkillsExtension, loadSkills } from "@duya/harness/kits/skills";
+import { createCodingTools } from "@duya/harness/kits/tools/coding";
+import { runAgent, type RunAgentOptions } from "@duya/harness/runtime";
 import {
   CODING_PROTOCOL_ID,
   CODING_TRAITS,
   type CodingControlState,
 } from "./protocol.js";
+
+export * from "./protocol.js";
+
+export const DEFAULT_CODING_HARNESS_NAME = "duya-coding" as const;
 
 export interface CodingAgentOptions {
   modelProfile?: string;
@@ -26,6 +32,24 @@ export interface CodingAgentOptions {
   maxSteps?: number;
   idleParkMs?: number;
   extraExtensions?: HarnessExtension<CodingControlState>[];
+}
+
+export interface CodingHarnessRegistration {
+  readonly name: string;
+  readonly spec: {
+    readonly type: "command";
+    readonly program: string;
+    readonly args: string[];
+    readonly cwd: null;
+    readonly env: Record<string, string>;
+  };
+}
+
+export interface ResolveCodingAgentHarnessOptions {
+  name?: string;
+  modelProfile?: string;
+  idleMs?: number;
+  program?: string;
 }
 
 const DEFAULT_CODING_SYSTEM_PROMPT = [
@@ -93,4 +117,44 @@ export function runCodingAgent(
     (ctx) => createCodingAgentDefinition(ctx, options),
     options,
   );
+}
+
+/**
+ * Resolves the built `duya-agent-coding` executable entrypoint relative to this package.
+ * Works identically when installed from npm (`dist/index.js` -> `dist/duya-agent-coding.js`) and
+ * when running tests against TypeScript source (`src/index.ts` -> `dist/duya-agent-coding.js`).
+ */
+export function resolveCodingAgentBin(): string {
+  const sibling = fileURLToPath(new URL("./duya-agent-coding.js", import.meta.url));
+  if (fs.existsSync(sibling)) return sibling;
+  const built = fileURLToPath(new URL("../dist/duya-agent-coding.js", import.meta.url));
+  if (fs.existsSync(built)) return built;
+  throw new Error(
+    `Could not locate built @duya/agent-coding duya-agent-coding.js; checked: ${sibling}, ${built}`,
+  );
+}
+
+/**
+ * Builds the Kernel harness registration spec for `@duya/agent-coding`.
+ */
+export function resolveCodingAgentHarness(
+  options: ResolveCodingAgentHarnessOptions = {},
+): CodingHarnessRegistration {
+  const args = [resolveCodingAgentBin()];
+  if (options.modelProfile) {
+    args.push("--model", options.modelProfile);
+  }
+  if (options.idleMs !== undefined) {
+    args.push("--idle-ms", String(options.idleMs));
+  }
+  return {
+    name: options.name ?? DEFAULT_CODING_HARNESS_NAME,
+    spec: {
+      type: "command",
+      program: options.program ?? process.execPath,
+      args,
+      cwd: null,
+      env: {},
+    },
+  };
 }

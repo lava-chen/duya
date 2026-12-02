@@ -1,14 +1,14 @@
 /**
- * Coding Agent co-located interaction protocol (`@duya/harness/agents/coding/protocol`).
+ * Coding Agent interaction protocol (`@duya/agent-coding/protocol`).
  *
- * Strictly browser-safe: imports only `../../protocol.js` and `../../traits/*`.
+ * Strictly browser-safe: imports only `@duya/harness/protocol` and `@duya/harness/traits/*`.
  */
 
-import type { CommonSystemNoteEntry } from "../../protocol.js";
+import type { CommonSystemNoteEntry } from "@duya/harness/protocol";
 import {
   ARTIFACTS_TRAIT_ID,
   type ArtifactEntry,
-} from "../../traits/artifacts.js";
+} from "@duya/harness/traits/artifacts";
 import {
   CONVERSATION_TRAIT_ID,
   type ConversationChannelPayload,
@@ -16,7 +16,7 @@ import {
   type ConversationPendingToolCall,
   type ConversationPendingTrapRef,
   type ConversationStateEntryData,
-} from "../../traits/conversation.js";
+} from "@duya/harness/traits/conversation";
 
 export const CODING_PROTOCOL_ID = "duya.coding/v1" as const;
 

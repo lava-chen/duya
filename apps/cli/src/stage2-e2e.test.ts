@@ -5,7 +5,7 @@ import path from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { ensureLocalHost, resolveKerneldBinary } from "@duya/client/host";
 import { isSessionRunning } from "@duya/client";
-import type { CodingStateEntryData } from "@duya/harness/agents/coding/protocol";
+import type { CodingStateEntryData } from "@duya/agent-coding/protocol";
 import { buildCodingGrants } from "./grants.js";
 import { TuiController } from "./tui/controller.js";
 

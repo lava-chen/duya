@@ -4,7 +4,7 @@
   "description": "Duya built-in local-first coding agent",
   "entrypoint": {
     "program": "node",
-    "args": ["./dist/bin/duya-harness.js", "--agent", "coding"]
+    "args": ["./dist/duya-agent-coding.js"]
   },
   "protocol": {
     "id": "duya.coding/v1",

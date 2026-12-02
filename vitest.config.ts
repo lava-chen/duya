@@ -4,8 +4,14 @@ import { fileURLToPath } from 'url'
 import { existsSync, readFileSync, realpathSync } from 'node:fs'
 
 // Resolve workspace exports to source so tests use this checkout's files.
-const WORKSPACE_SOURCE_ALIASES = ['ai', 'harness', 'client', 'tui'].flatMap((name) => {
-  const directory = new URL(`./packages/${name}/`, import.meta.url)
+const WORKSPACE_SOURCE_ALIASES = [
+  'packages/ai',
+  'packages/harness',
+  'packages/client',
+  'packages/tui',
+  'agents/coding',
+].flatMap((relDir) => {
+  const directory = new URL(`./${relDir}/`, import.meta.url)
   const manifestUrl = new URL('package.json', directory)
   if (!existsSync(manifestUrl)) return []
   const manifest = JSON.parse(readFileSync(manifestUrl, 'utf8')) as {
@@ -66,6 +72,8 @@ export default defineConfig({
       'packages/ai/src/**/*.test.ts',
       'packages/harness/src/**/*.test.ts',
       'packages/client/src/**/*.test.ts',
+      'packages/tui/src/**/*.test.ts',
+      'agents/*/src/**/*.test.ts',
       'apps/cli/src/**/*.test.ts',
       'apps/cli/test/**/*.test.ts',
       'apps/cli/tests/**/*.test.ts',

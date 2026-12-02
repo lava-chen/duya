@@ -1,0 +1,74 @@
+name: Release Packages
+
+on:
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: "Run build, standalone pack verification, and npm publish --dry-run without publishing"
+        required: true
+        type: boolean
+        default: true
+      tag:
+        description: "npm dist-tag (e.g. latest, next)"
+        required: true
+        type: string
+        default: latest
+  push:
+    tags:
+      - "packages/v*"
+
+permissions:
+  contents: read
+  id-token: write
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          registry-url: "https://registry.npmjs.org"
+          cache: "npm"
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Build publishable packages in topological order
+        run: |
+          npm run -w @duya/ai build
+          npm run -w @duya/harness build
+          npm run -w @duya/agent-coding build
+          npm run -w @duya/client build
+          npm run -w @duya/tui build
+
+      - name: Run standalone package unit tests
+        run: |
+          npm run -w @duya/ai test
+          npm run -w @duya/harness test
+          npm run -w @duya/agent-coding test
+          npm run -w @duya/tui test
+
+      - name: Verify standalone pack and public exports
+        run: npm run verify:packages
+
+      - name: Publish packages in topological order
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+        run: |
+          DRY_RUN="${{ inputs.dry_run == true && '--dry-run' || '' }}"
+          DIST_TAG="${{ inputs.tag || 'latest' }}"
+          for pkg in \
+            @duya/protocol \
+            @duya/harness-sdk \
+            @duya/client-sdk \
+            @duya/ai \
+            @duya/harness \
+            @duya/agent-coding \
+            @duya/client \
+            @duya/tui; do
+            echo "Publishing ${pkg} (tag=${DIST_TAG} ${DRY_RUN})..."
+            npm publish -w "${pkg}" --access public --provenance --tag "${DIST_TAG}" ${DRY_RUN}
+          done

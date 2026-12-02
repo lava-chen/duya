@@ -8,10 +8,13 @@ apps/
   cli/                      CLI and terminal interface
   web/                      Browser client and loopback BFF
 packages/
-  ai/                       Model providers and protocol adapters
-  harness/                  Shared agent harness and extensions
-  client/                   Product-side client and Host integration
-  ui/                       Shared React interface
+  ai/                       Model providers, protocol adapters, auth, and catalog (@duya/ai)
+  harness/                  Pure agent harness framework: protocol, traits, runtime, kits (@duya/harness)
+  client/                   Kernel-native client core and local host bootstrapper (@duya/client)
+  tui/                      Zero-dependency terminal UI rendering engine (@duya/tui)
+  ui/                       Shared React interface (@duya/ui, private during Desktop Kernel migration)
+agents/
+  coding/                   Official Coding Agent built exclusively on @duya/harness (@duya/agent-coding)
 kernel/
   crates/                   Rust microkernel and daemon
   sdks/                     TypeScript and Python SDKs
@@ -35,7 +38,12 @@ product Host yet.
 
 The main npm package dependencies are declared in workspace manifests. Avoid
 documenting removed package directories as active workspaces: the current
-shared packages are `@duya/ai`, `@duya/harness`, `@duya/client`, and `@duya/ui`.
+shared infrastructure packages are `@duya/ai`, `@duya/harness`, `@duya/client`,
+`@duya/tui`, and `@duya/ui` (still private pending Desktop Kernel migration);
+official agents live under `agents/*` (currently `@duya/agent-coding`) and
+consume `@duya/harness` strictly via public exports with no private runtime
+privileges. `@duya/client` registers `@duya/agent-coding` as its default local
+harness while allowing callers to register any `@duya/harness`-built agent.
 
 ## Retired source fixture
 

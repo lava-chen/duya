@@ -1,5 +1,5 @@
 import type { EphemeralCallState } from "@duya/client";
-import type { CodingStateEntryData } from "@duya/harness/agents/coding/protocol";
+import type { CodingStateEntryData } from "@duya/agent-coding/protocol";
 import { ANSI, compactJson, paint, truncateCols, type AnsiPalette } from "../theme.js";
 
 export function formatToolCallInvoke(

@@ -1,7 +1,7 @@
 import readline from "node:readline";
 import type { OpenSessionHandle } from "@duya/client";
 import type { LocalHostHandle } from "@duya/client/host";
-import { CODING_PROTOCOL_ID, type CodingStateEntryData } from "@duya/harness/agents/coding/protocol";
+import { CODING_PROTOCOL_ID, type CodingStateEntryData } from "@duya/agent-coding/protocol";
 import { buildCodingGrants } from "../grants.js";
 
 export interface PrintModeOptions {

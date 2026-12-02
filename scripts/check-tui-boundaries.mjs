@@ -11,10 +11,10 @@ const publicCli = new Set(["@duya/tui", "@duya/client", "@duya/client/host", "@d
 const localCli = new Set(["apps/cli/src/grants.js"]);
 // Phase 1 keeps the existing Coding projection and permission views.
 const existingProtocolImports = {
-  "controller.ts": ["@duya/protocol", "@duya/harness/agents/coding/protocol"],
+  "controller.ts": ["@duya/protocol", "@duya/agent-coding/protocol"],
   "components/approval.ts": ["@duya/protocol"],
-  "components/timeline.ts": ["@duya/protocol", "@duya/harness/agents/coding/protocol"],
-  "components/tool-call.ts": ["@duya/harness/agents/coding/protocol"],
+  "components/timeline.ts": ["@duya/protocol", "@duya/agent-coding/protocol"],
+  "components/tool-call.ts": ["@duya/agent-coding/protocol"],
 };
 const violations = [];
 const inside = (directory, file) => file === directory || file.startsWith(directory + "/");

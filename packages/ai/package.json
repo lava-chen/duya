@@ -1,10 +1,26 @@
 {
   "name": "@duya/ai",
   "version": "0.1.0",
-  "private": true,
+  "description": "Duya model providers, protocol adapters, auth coordinators, and model catalog",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/lava-chen/duya.git",
+    "directory": "packages/ai"
+  },
+  "publishConfig": {
+    "access": "public"
+  },
+  "engines": {
+    "node": ">=22"
+  },
   "type": "module",
   "main": "./dist/index.js",
   "types": "./dist/index.d.ts",
+  "files": [
+    "dist",
+    "README.md"
+  ],
   "exports": {
     ".": {
       "types": "./dist/index.d.ts",
@@ -37,7 +53,7 @@
     "test": "vitest run"
   },
   "dependencies": {
-    "@duya/protocol": "0.1.0"
+    "@duya/protocol": "^0.1.0"
   },
   "devDependencies": {
     "typescript": "^5.3.3",

@@ -8,7 +8,7 @@ import {
   CODING_PROTOCOL_ID,
   CODING_TRAITS,
   type CodingStateEntryData,
-} from "@duya/harness/agents/coding/protocol";
+} from "@duya/agent-coding/protocol";
 import type { GrantSpec } from "@duya/protocol";
 import { ensureLocalHost } from "./bootstrap.js";
 import { resolveKerneldBinary } from "./daemon.js";
@@ -343,7 +343,7 @@ describe.skipIf(!kerneldExists)("Stage 1 Cross-Process E2E", () => {
       });
 
       await waitFor(() => crashSignalHit, "mock server holding 2nd model request");
-      const pidsRaw = execFileSync("pgrep", ["-f", "duya-harness.js"], { encoding: "utf8" }).trim();
+      const pidsRaw = execFileSync("pgrep", ["-f", "duya-agent-coding.js"], { encoding: "utf8" }).trim();
       const harnessPid = Number(pidsRaw.split(/\s+/)[0]);
       expect(Number.isInteger(harnessPid) && harnessPid > 0).toBe(true);
       process.kill(harnessPid, "SIGKILL");

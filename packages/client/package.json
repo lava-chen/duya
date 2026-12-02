@@ -1,10 +1,26 @@
 {
   "name": "@duya/client",
   "version": "0.1.0",
-  "private": true,
+  "description": "Duya Kernel-native client core and local host bootstrapper",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/lava-chen/duya.git",
+    "directory": "packages/client"
+  },
+  "publishConfig": {
+    "access": "public"
+  },
+  "engines": {
+    "node": ">=22"
+  },
   "type": "module",
   "main": "./dist/core/index.js",
   "types": "./dist/core/index.d.ts",
+  "files": [
+    "dist",
+    "README.md"
+  ],
   "exports": {
     ".": {
       "types": "./dist/core/index.d.ts",
@@ -21,10 +37,11 @@
     "test": "vitest run"
   },
   "dependencies": {
-    "@duya/ai": "0.1.0",
-    "@duya/client-sdk": "0.1.0",
-    "@duya/harness": "0.1.0",
-    "@duya/protocol": "0.1.0"
+    "@duya/agent-coding": "^0.1.0",
+    "@duya/ai": "^0.1.0",
+    "@duya/client-sdk": "^0.1.0",
+    "@duya/harness": "^0.1.0",
+    "@duya/protocol": "^0.1.0"
   },
   "devDependencies": {
     "@types/node": "^22.10.0",

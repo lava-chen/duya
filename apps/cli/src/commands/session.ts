@@ -1,5 +1,5 @@
 import type { LocalHostHandle } from "@duya/client/host";
-import { CODING_PROTOCOL_ID } from "@duya/harness/agents/coding/protocol";
+import { CODING_PROTOCOL_ID } from "@duya/agent-coding/protocol";
 import { buildCodingGrants } from "../grants.js";
 
 export async function runSessionCommand(

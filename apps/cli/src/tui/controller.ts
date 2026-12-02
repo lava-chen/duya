@@ -6,7 +6,7 @@ import {
   type SessionProjection,
   type SessionSummary,
 } from "@duya/client";
-import { CODING_PROTOCOL_ID } from "@duya/harness/agents/coding/protocol";
+import { CODING_PROTOCOL_ID } from "@duya/agent-coding/protocol";
 import type { GrantSpec } from "@duya/protocol";
 import {
   loadKeybindings,

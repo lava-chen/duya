@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { SessionStore, type DuyaSessionClient, type OpenSessionHandle, type SessionSummary } from "@duya/client";
-import { CODING_PROTOCOL_ID, CODING_TRAITS } from "@duya/harness/agents/coding/protocol";
+import { CODING_PROTOCOL_ID, CODING_TRAITS } from "@duya/agent-coding/protocol";
 import { buildCodingGrants } from "../grants.js";
 import { TuiController } from "./controller.js";
 import { SessionShell } from "./shell/session-shell.js";
