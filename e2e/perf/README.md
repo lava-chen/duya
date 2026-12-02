@@ -17,7 +17,7 @@ Reports land in `docs-local/research/perf-harness/` (gitignored) as
 load **another worktree's** renderer. The harness always uses
 `DUYA_PREVIEW_MODE=true` + `dist/` (production build) and a per-namespace
 `--user-data-dir`. Required build: `npm run bundle:worker && npm run
-build:electron && npx vite build`.
+build:electron && npm run build`.
 
 ## The two modules other agents import
 

@@ -7,6 +7,7 @@ const repoRoot = path.resolve(__dirname, '../..');
 export default defineConfig({
   root: process.env.DUYA_MOCK_UI === '1' ? repoRoot : __dirname,
   publicDir: path.join(repoRoot, 'public'),
+  cacheDir: path.join(repoRoot, '.cache', process.env.DUYA_MOCK_UI === '1' ? 'vite-mock' : 'vite-desktop'),
   plugins: [react()],
   base: './',
   resolve: {
