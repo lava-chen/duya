@@ -1,0 +1,451 @@
+import { describe, expect, it } from "vitest";
+import type { ContentBlock } from "@duya/ai/schema";
+import type { CommitPatch, RuntimeHandle } from "@duya/harness";
+import type { StateEntryRecord } from "@duya/protocol";
+import { CODING_PROTOCOL_ID, CODING_TRAITS, type CodingCompactionEntry, type CodingControlState } from "../protocol.js";
+import { findSafeBoundary, listSafeCutPositions } from "./boundary.js";
+import {
+  applyObservationMask,
+  planCodingCompaction,
+  runEpochCompaction,
+  type CodingCompactionPolicy,
+} from "./compaction.js";
+import { projectCodingMessages } from "./projector.js";
+
+function makeEntry(
+  seq: number,
+  kind: StateEntryRecord["kind"],
+  data: StateEntryRecord["data"],
+  entryId = `e_${seq}`,
+): StateEntryRecord {
+  return {
+    actor_id: "actor_1",
+    entry_id: entryId,
+    parent_id: seq > 1 ? `e_${seq - 1}` : null,
+    entry_seq: seq,
+    kind,
+    data,
+    created_at_ms: seq * 1000,
+  };
+}
+
+function userEntry(seq: number, text: string, opts: { isSteer?: boolean } = {}): StateEntryRecord {
+  return makeEntry(seq, "conversation.user_msg", {
+    kind: "conversation.user_msg",
+    channelSeq: seq,
+    content: [{ type: "text", text }],
+    ...(opts.isSteer ? { isSteer: true } : {}),
+  });
+}
+
+function assistantEntry(
+  seq: number,
+  content: ContentBlock[],
+  usage?: { inputTokens: number; outputTokens: number; cacheReadTokens?: number },
+): StateEntryRecord {
+  return makeEntry(seq, "conversation.assistant_turn", {
+    kind: "conversation.assistant_turn",
+    sourceCallId: `m_${seq}`,
+    modelProfile: "default",
+    content,
+    stopReason: content.some((b) => b.type === "tool_use") ? "tool_use" : "end_turn",
+    ...(usage ? { usage } : {}),
+  });
+}
+
+function toolResultEntry(
+  seq: number,
+  toolCallId: string,
+  toolName: string,
+  output: unknown,
+  opts: { ok?: boolean; error?: string; offloadedPath?: string } = {},
+): StateEntryRecord {
+  return makeEntry(seq, "conversation.tool_result", {
+    kind: "conversation.tool_result",
+    toolCallId,
+    toolName,
+    ok: opts.ok ?? true,
+    output: output as never,
+    ...(opts.error ? { error: opts.error } : {}),
+    ...(opts.offloadedPath ? { offloadedPath: opts.offloadedPath } : {}),
+  });
+}
+
+function baseState(overrides: Partial<CodingControlState> = {}): CodingControlState {
+  return {
+    protocol: CODING_PROTOCOL_ID,
+    traits: [...CODING_TRAITS],
+    schemaVersion: 1,
+    modelProfile: "default",
+    phase: "running",
+    turnCount: 0,
+    activeTurnId: "t_1",
+    activeAssistantEntryId: null,
+    pendingToolCalls: [],
+    pendingTrap: null,
+    pendingTraps: [],
+    compactionAnchorId: null,
+    observationMaskBeforeEntryId: null,
+    compactionEpoch: 0,
+    lastModelCallAtMs: null,
+    lastViewRewriteEntryId: null,
+    ...overrides,
+  };
+}
+
+function buildConversation(steps: number, toolPayloadSize = 40): StateEntryRecord[] {
+  const entries: StateEntryRecord[] = [userEntry(1, "Refactor module A without breaking CLI")];
+  let seq = 2;
+  for (let i = 1; i <= steps; i++) {
+    const callId = `tc_${i}`;
+    entries.push(
+      assistantEntry(seq++, [
+        { type: "tool_use", id: callId, name: i % 2 === 0 ? "bash" : "read", input: { path: `/workspace/f${i}.ts`, command: `npm test ${i}` } },
+      ]),
+    );
+    entries.push(toolResultEntry(seq++, callId, i % 2 === 0 ? "bash" : "read", `step ${i}: ${"x".repeat(toolPayloadSize)}`));
+  }
+  return entries;
+}
+
+describe("boundary.ts", () => {
+  it("never places a cut between assistant(tool_use) and its tool_result(s), including parallel calls and steers", () => {
+    const entries: StateEntryRecord[] = [
+      userEntry(1, "start"),
+      assistantEntry(2, [
+        { type: "tool_use", id: "tc_a", name: "read", input: { path: "/workspace/a.ts" } },
+        { type: "tool_use", id: "tc_b", name: "bash", input: { command: "echo hi" } },
+      ]),
+      toolResultEntry(3, "tc_a", "read", "alpha"),
+      // A steer arrives mid-batch before tc_b resolves (e.g. trap pending): still open!
+      userEntry(4, "also check logs", { isSteer: true }),
+      toolResultEntry(5, "tc_b", "bash", "hi"),
+      assistantEntry(6, [{ type: "tool_use", id: "tc_c", name: "read", input: { path: "/workspace/c.ts" } }]),
+      toolResultEntry(7, "tc_c", "read", "gamma"),
+      assistantEntry(8, [{ type: "text", text: "done" }]),
+    ];
+    const indices = entries.map((_, i) => i);
+    const cuts = listSafeCutPositions(entries, indices);
+    // Cuts are only allowed at 0 (user_msg 1), 1 (assistant 2), 5 (assistant 6), 7 (assistant 8).
+    // Indices 2 (tool_result tc_a), 3 (steer while tc_b open), 4 (tool_result tc_b), 6 (tool_result tc_c) must NOT appear.
+    expect(cuts).toEqual([0, 1, 5, 7]);
+
+    const cutPos = findSafeBoundary(entries, indices, { keepRecentSteps: 2 });
+    expect(cutPos).toBe(5);
+    expect(entries[cutPos]!.entry_id).toBe("e_6");
+  });
+
+  it("resets open calls on a fresh non-steer user message so earlier partial traps do not block cuts", () => {
+    const entries: StateEntryRecord[] = [
+      userEntry(1, "first"),
+      assistantEntry(2, [{ type: "tool_use", id: "tc_orphan", name: "bash", input: { command: "rm" } }]),
+      // Preempted by a fresh user turn without tool_result for tc_orphan.
+      userEntry(3, "second"),
+      assistantEntry(4, [{ type: "text", text: "ok" }]),
+      userEntry(5, "third"),
+      assistantEntry(6, [{ type: "text", text: "done" }]),
+    ];
+    const indices = entries.map((_, i) => i);
+    expect(listSafeCutPositions(entries, indices)).toEqual([0, 1, 2, 3, 4, 5]);
+    expect(findSafeBoundary(entries, indices, { keepRecentSteps: 2 })).toBe(3);
+  });
+});
+
+describe("projector.ts", () => {
+  it("produces byte-identical projections for the same (entries, watermark) and masks only before watermark", () => {
+    const entries = [
+      userEntry(1, "inspect files"),
+      assistantEntry(2, [
+        { type: "tool_use", id: "tc_big_read", name: "read", input: { path: "/workspace/big.ts", startLine: 1, endLine: 400 } },
+        { type: "tool_use", id: "tc_small", name: "read", input: { path: "/workspace/small.ts" } },
+        { type: "tool_use", id: "tc_fail_bash", name: "bash", input: { command: "npm test" } },
+      ]),
+      toolResultEntry(3, "tc_big_read", "read", "line\n".repeat(400)),
+      toolResultEntry(4, "tc_small", "read", "const x = 1;"),
+      toolResultEntry(5, "tc_fail_bash", "bash", { stdout: "FAIL ".repeat(300) }, { ok: false, error: "exit code 1" }),
+      assistantEntry(6, [{ type: "tool_use", id: "tc_tail", name: "bash", input: { command: "echo tail" } }]),
+      toolResultEntry(7, "tc_tail", "bash", "tail ".repeat(300)),
+    ];
+
+    const opts = {
+      maskBeforeEntryId: "e_6",
+      minMaskTokens: 200,
+      artifactDir: "/workspace/.duya/artifacts",
+      actorId: "actor_1",
+    };
+    const first = projectCodingMessages(entries, opts);
+    const second = projectCodingMessages(entries, opts);
+    expect(JSON.stringify(first)).toBe(JSON.stringify(second));
+
+    const serialized = JSON.stringify(first);
+    // Big read before watermark: masked with re-run hint
+    expect(serialized).toContain("Output masked | tool=read | status=ok");
+    expect(serialized).toContain("re-run the tool to view current content");
+    // Small read below minMaskTokens: preserved verbatim
+    expect(serialized).toContain("const x = 1;");
+    // Failed bash before watermark: masked with artifact pointer AND keeps error prefix
+    expect(serialized).toContain("Output masked | tool=bash | status=error");
+    expect(serialized).toContain("/workspace/.duya/artifacts/actor_1/tc_fail_bash.log");
+    expect(serialized).toContain("exit code 1");
+    // Tail bash at/after watermark: preserved verbatim
+    expect(serialized).toContain("tail ".repeat(50));
+  });
+
+  it("renders Zone 1 snapshot (with prefix_boundary) before verbatim tail entries even when tail precedes snapshot in DAG", () => {
+    const entries: StateEntryRecord[] = [
+      userEntry(1, "old user"),
+      assistantEntry(2, [{ type: "text", text: "old reply" }]),
+      userEntry(3, "tail user"),
+      assistantEntry(4, [{ type: "text", text: "tail reply" }]),
+      makeEntry(
+        5,
+        "conversation.compaction",
+        {
+          kind: "conversation.compaction",
+          summary: "## 1. Goal and hard constraints\n- Keep tail",
+          compactedUpToEntryId: "e_2",
+          format: "structured/v1",
+          epoch: 1,
+          tailStartEntryId: "e_3",
+          pinnedUserMessages: ["old user"],
+        } satisfies CodingCompactionEntry,
+        "e_snap_1",
+      ),
+      userEntry(6, "new turn"),
+    ];
+
+    const messages = projectCodingMessages(entries);
+    expect(messages[0]!.role).toBe("user");
+    expect(messages[0]!.content[0]).toMatchObject({
+      type: "text",
+      cacheHint: "prefix_boundary",
+    });
+    const firstText = (messages[0]!.content[0] as { text: string }).text;
+    expect(firstText).toContain('<coding_context_summary epoch="1">');
+    expect(firstText).toContain("## User messages (verbatim, oldest first)");
+    expect(firstText).toContain("- old user");
+
+    const flat = JSON.stringify(messages);
+    expect(flat).not.toContain("old reply");
+    expect(flat).toContain("tail user");
+    expect(flat).toContain("tail reply");
+    expect(flat).toContain("new turn");
+  });
+});
+
+describe("planCodingCompaction", () => {
+  const policy: CodingCompactionPolicy = {
+    contextWindow: 10_000,
+    workingBudgetRatio: 0.5, // budget = 5,000
+    hardTriggerRatio: 0.75, // 3,750
+    postMaskTargetRatio: 0.65, // 3,250
+    opportunisticRatio: 0.45, // 2,250
+    cacheTtlMs: 300_000,
+    keepRecentSteps: 2,
+    minTailRatio: 0.1,
+    maxTailRatio: 0.3,
+    minMaskTokens: 100,
+  };
+
+  it("Scenario A: stays append-only below hard trigger when cache is fresh", () => {
+    const entries = buildConversation(4, 100);
+    const decision = planCodingCompaction({
+      entries,
+      state: baseState({ lastModelCallAtMs: 100_000 }),
+      nowMs: 110_000,
+      fixedTokens: 200,
+      policy,
+    });
+    expect(decision.action).toBe("none");
+    if (decision.action === "none") expect(decision.reason).toBe("below_watermark");
+  });
+
+  it("Scenario B: triggers opportunistically above 0.45 when prompt cache has expired", () => {
+    // Make early tool results large (~700 tokens each) so view exceeds 2,250 (0.45) but stays < 3,750 (0.75)
+    const entries = buildConversation(4, 2_200);
+    const decision = planCodingCompaction({
+      entries,
+      state: baseState({ lastModelCallAtMs: 10_000 }),
+      nowMs: 400_000, // 390s > 300s TTL
+      fixedTokens: 200,
+      policy,
+    });
+    expect(decision.action).toBe("mask");
+  });
+
+  it("Scenario C: L1 mask brings view below postMaskTargetRatio and avoids L2", () => {
+    // 2 huge early tool outputs (~2,000 tokens each -> > 3,750 total), small tail (~100 tokens)
+    const entries: StateEntryRecord[] = [
+      userEntry(1, "fix bug"),
+      assistantEntry(2, [{ type: "tool_use", id: "tc_1", name: "bash", input: { command: "npm test" } }]),
+      toolResultEntry(3, "tc_1", "bash", "err\n".repeat(1_800)),
+      assistantEntry(4, [{ type: "tool_use", id: "tc_2", name: "bash", input: { command: "npm lint" } }]),
+      toolResultEntry(5, "tc_2", "bash", "warn\n".repeat(1_800)),
+      assistantEntry(6, [{ type: "tool_use", id: "tc_3", name: "read", input: { path: "/workspace/a.ts" } }]),
+      toolResultEntry(7, "tc_3", "read", "ok"),
+      assistantEntry(8, [{ type: "text", text: "checking" }]),
+    ];
+
+    const decision = planCodingCompaction({
+      entries,
+      state: baseState({ lastModelCallAtMs: 100_000 }),
+      nowMs: 105_000,
+      fixedTokens: 200,
+      policy,
+    });
+    expect(decision.action).toBe("mask");
+    if (decision.action === "mask") {
+      expect(decision.maskBeforeEntryId).toBe("e_6");
+      expect(decision.projectedTokens).toBeLessThan(decision.budget * 0.65);
+    }
+  });
+
+  it("Scenario D: escalates to L2 fold when L1 masking cannot bring view below postMaskTargetRatio", () => {
+    // Many large assistant/user prose turns that L1 cannot mask
+    const entries: StateEntryRecord[] = [userEntry(1, "start")];
+    let seq = 2;
+    for (let i = 0; i < 8; i++) {
+      entries.push(assistantEntry(seq++, [{ type: "text", text: `reasoning ${i}: ${"word ".repeat(350)}` }]));
+      entries.push(userEntry(seq++, `follow up ${i}: ${"detail ".repeat(150)}`));
+    }
+    const decision = planCodingCompaction({
+      entries,
+      state: baseState({ lastModelCallAtMs: 100_000 }),
+      nowMs: 105_000,
+      fixedTokens: 200,
+      policy,
+    });
+    expect(decision.action).toBe("fold");
+    if (decision.action === "fold") {
+      expect(decision.cutIndex).toBeGreaterThan(0);
+      expect(decision.tailStartEntryId).toBe(entries[decision.cutIndex]!.entry_id);
+    }
+  });
+});
+
+function createMockRuntime(
+  initial: CodingControlState,
+  opts: { onInvoke?: (resource: string, action: string, args: unknown) => Promise<unknown> } = {},
+) {
+  let state = initial;
+  const commits: Array<CommitPatch<CodingControlState>> = [];
+  const writtenFiles = new Map<string, string>();
+
+  const rt = {
+    actorId: "actor_1",
+    headEntryId: "e_head",
+    baseEntryId: null,
+    mounts: [],
+    extensions: [],
+    get state() {
+      return state;
+    },
+    fs: {
+      async write(path: string, data: string) {
+        writtenFiles.set(path, data);
+      },
+    },
+    kernel: {
+      async invoke(resource: string, action: string, args: unknown) {
+        if (!opts.onInvoke) throw new Error(`unexpected invoke ${resource}:${action}`);
+        return opts.onInvoke(resource, action, args);
+      },
+    },
+    async emit() {},
+    async commit(patch: CommitPatch<CodingControlState>) {
+      commits.push(patch);
+      if (patch.controlState) state = patch.controlState;
+      return { cp_seq: commits.length, journal_seq: commits.length };
+    },
+  } as unknown as RuntimeHandle<CodingControlState>;
+
+  return { rt, commits, writtenFiles, getState: () => state };
+}
+
+describe("applyObservationMask & runEpochCompaction", () => {
+  it("backfills artifacts for non-rerunnable tools when L1 masks them", async () => {
+    const entries = [
+      userEntry(1, "run command"),
+      assistantEntry(2, [{ type: "tool_use", id: "tc_bash", name: "bash", input: { command: "cat log" } }]),
+      toolResultEntry(3, "tc_bash", "bash", { stdout: "line\n".repeat(300), exit_code: 0 }),
+      assistantEntry(4, [{ type: "tool_use", id: "tc_read", name: "read", input: { path: "/workspace/a.ts" } }]),
+      toolResultEntry(5, "tc_read", "read", "code\n".repeat(300)),
+      assistantEntry(6, [{ type: "text", text: "tail" }]),
+    ];
+    const mock = createMockRuntime(baseState());
+    await applyObservationMask(mock.rt, entries, "e_6", {
+      artifactDir: "/workspace/.duya/artifacts",
+      minMaskTokens: 100,
+    });
+
+    expect(mock.writtenFiles.has("/workspace/.duya/artifacts/actor_1/tc_bash.log")).toBe(true);
+    // Read tool is rerunnable, so L1 should NOT clutter artifacts with it
+    expect(mock.writtenFiles.has("/workspace/.duya/artifacts/actor_1/tc_read.log")).toBe(false);
+    expect(mock.getState().observationMaskBeforeEntryId).toBe("e_6");
+  });
+
+  it("commits an incremental structured snapshot anchored at tailStartEntryId and carries pinned user messages", async () => {
+    const entries = buildConversation(5, 80);
+    const seenPrompts: Array<{ system?: Array<{ text: string }>; messages?: unknown[] }> = [];
+    const mock = createMockRuntime(baseState(), {
+      async onInvoke(_res, _act, args) {
+        seenPrompts.push(args as { system?: Array<{ text: string }>; messages?: unknown[] });
+        return {
+          call_id: "sum_1",
+          output: {
+            content: [
+              {
+                type: "text",
+                text: "## 1. Goal and hard constraints\n- Refactor module A\n## 2. Completed milestones\n- Read f1.ts\n## 3. Key findings and exact references\n- /workspace/f1.ts\n## 4. Failed attempts (never drop)\n- none\n## 5. Blockers and open questions\n- none\n## 6. Immediate next step\n- Continue with f3.ts",
+              },
+            ],
+          },
+        };
+      },
+    });
+
+    const entryId = await runEpochCompaction(mock.rt, entries, { cutIndex: 5 });
+    expect(entryId).toBeTruthy();
+    expect(seenPrompts).toHaveLength(1);
+    expect(seenPrompts[0]!.system?.[0]?.text).toContain("## 4. Failed attempts (never drop)");
+
+    const committedEntry = mock.commits[0]!.appendEntries![0]!.data as CodingCompactionEntry;
+    expect(committedEntry.format).toBe("structured/v1");
+    expect(committedEntry.epoch).toBe(1);
+    expect(committedEntry.tailStartEntryId).toBe(entries[5]!.entry_id);
+    expect(committedEntry.pinnedUserMessages).toEqual(["Refactor module A without breaking CLI"]);
+    expect(mock.getState().compactionAnchorId).toBe(entries[5]!.entry_id);
+    expect(mock.getState().compactionEpoch).toBe(1);
+    expect(mock.getState().observationMaskBeforeEntryId).toBeNull();
+  });
+
+  it("degrades safely via circuit breaker when the summarizer call fails", async () => {
+    const entries: StateEntryRecord[] = [
+      userEntry(1, "fix failing build"),
+      assistantEntry(2, [{ type: "tool_use", id: "tc_1", name: "bash", input: { command: "npm test" } }]),
+      toolResultEntry(3, "tc_1", "bash", "stack trace", {
+        ok: false,
+        error: "exit code 1",
+        offloadedPath: "/workspace/.duya/artifacts/actor_1/tc_1.log",
+      }),
+      assistantEntry(4, [{ type: "text", text: "tail" }]),
+    ];
+
+    const mock = createMockRuntime(baseState(), {
+      async onInvoke() {
+        throw new Error("upstream 503 overloaded");
+      },
+    });
+
+    const entryId = await runEpochCompaction(mock.rt, entries, { cutIndex: 3 });
+    expect(entryId).toBeTruthy();
+    const data = mock.commits[0]!.appendEntries![0]!.data as CodingCompactionEntry;
+    expect(data.degraded).toBe(true);
+    expect(data.format).toBe("degraded/v1");
+    expect(data.summary).toContain("upstream 503 overloaded");
+    expect(data.summary).toContain("npm test");
+    expect(data.summary).toContain("/workspace/.duya/artifacts/actor_1/tc_1.log");
+    expect(data.summary).toContain("exit code 1");
+    expect(mock.getState().compactionAnchorId).toBe(entries[3]!.entry_id);
+  });
+});

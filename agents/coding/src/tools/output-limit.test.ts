@@ -1,0 +1,147 @@
+import { describe, expect, it } from "vitest";
+import type { RuntimeHandle, ToolInvokeContext } from "@duya/harness";
+import type { CodingControlState } from "../protocol.js";
+import { createGrepTool } from "./grep.js";
+import { applyCodingOutputLimit } from "./output-limit.js";
+import { ARTIFACT_READ_PAGE_LINES, createReadTool, DEFAULT_READ_PAGE_LINES } from "./read.js";
+
+function makeRuntime() {
+  const written = new Map<string, string>();
+  const rt = {
+    actorId: "actor/test:1",
+    fs: {
+      async write(path: string, data: string) {
+        written.set(path, data);
+      },
+    },
+  } as unknown as RuntimeHandle<CodingControlState>;
+  return { rt, written };
+}
+
+function makeToolCtx(files: Record<string, string>, dirs: Record<string, Array<{ name: string; kind: string }>> = {}): ToolInvokeContext {
+  return {
+    actorId: "actor_1",
+    idempotencyKey: "k_1",
+    kernel: {
+      async invoke(resource: string, action: string, args: Record<string, unknown>) {
+        if (resource !== "/fs") throw new Error(`unexpected resource ${resource}`);
+        const p = String(args.path ?? "");
+        if (action === "readdir") {
+          if (dirs[p]) return { call_id: "fs_dir", output: { entries: dirs[p] } };
+          throw new Error("ENOTDIR");
+        }
+        if (action === "read") {
+          if (files[p] !== undefined) return { call_id: "fs_read", output: { data: files[p], etag: "e1" } };
+          throw new Error("ENOENT");
+        }
+        throw new Error(`unexpected action ${action}`);
+      },
+    },
+  } as unknown as ToolInvokeContext;
+}
+
+describe("applyCodingOutputLimit (L0.5 admission)", () => {
+  it("truncates line-wise to head 25 + pointer + tail 45 and writes artifact + .gitignore", async () => {
+    const { rt, written } = makeRuntime();
+    const lines = Array.from({ length: 150 }, (_, i) => `line-${i + 1}`);
+    const out = await applyCodingOutputLimit(
+      {
+        toolCallId: "call_001",
+        toolName: "bash",
+        ok: true,
+        output: { stdout: lines.join("\n"), stderr: "", exit_code: 0 },
+      },
+      rt,
+    );
+
+    const obj = out.output as { stdout: string; exit_code: number };
+    expect(obj.exit_code).toBe(0);
+    expect(obj.stdout).toContain("line-1\n");
+    expect(obj.stdout).toContain("line-25\n");
+    expect(obj.stdout).toContain("80 lines omitted");
+    expect(obj.stdout).toContain("line-106\n");
+    expect(obj.stdout).toContain("line-150");
+    expect(obj.stdout).not.toContain("line-50\n");
+
+    expect(out.offloadedPath).toBe("/workspace/.duya/artifacts/actor_test_1/call_001.log");
+    expect(written.get("/workspace/.duya/artifacts/.gitignore")).toBe("*\n");
+    const artifact = written.get(out.offloadedPath!)!;
+    expect(artifact).toContain("=== stdout ===");
+    expect(artifact).toContain("line-50");
+  });
+
+  it("exempts read tool from head/tail truncation", async () => {
+    const { rt, written } = makeRuntime();
+    const longText = Array.from({ length: 200 }, (_, i) => `${i + 1}: const x${i} = ${i};`).join("\n");
+    const result = { toolCallId: "call_r1", toolName: "read", ok: true, output: { data: longText } };
+    const out = await applyCodingOutputLimit(result, rt);
+    expect(out).toBe(result);
+    expect(written.size).toBe(0);
+  });
+});
+
+describe("read & grep artifact inspection", () => {
+  it("paginates read to 400 lines by default and caps artifact logs to 150 lines", async () => {
+    const bigSource = Array.from({ length: 500 }, (_, i) => `src line ${i + 1}`).join("\n");
+    const bigArtifact = Array.from({ length: 300 }, (_, i) => `log line ${i + 1}`).join("\n");
+    const ctx = makeToolCtx({
+      "/workspace/big.ts": bigSource,
+      "/workspace/.duya/artifacts/actor_1/call_1.log": bigArtifact,
+    });
+    const readTool = createReadTool();
+
+    const page1 = await readTool.execute({ path: "/workspace/big.ts" }, ctx);
+    expect(page1.kind).toBe("done");
+    if (page1.kind === "done") {
+      const out = page1.output as { startLine: number; endLine: number; nextStartLine: number; totalLines: number; data: string };
+      expect(out.startLine).toBe(1);
+      expect(out.endLine).toBe(DEFAULT_READ_PAGE_LINES);
+      expect(out.nextStartLine).toBe(DEFAULT_READ_PAGE_LINES + 1);
+      expect(out.totalLines).toBe(500);
+      expect(out.data).toContain("1: src line 1");
+      expect(out.data).toContain("400: src line 400");
+    }
+
+    // Even with a wide explicit range, artifact reads cap at ARTIFACT_READ_PAGE_LINES (150)
+    const artPage = await readTool.execute(
+      { path: "/workspace/.duya/artifacts/actor_1/call_1.log", startLine: 10, endLine: 290 },
+      ctx,
+    );
+    if (artPage.kind === "done") {
+      const out = artPage.output as { startLine: number; endLine: number; nextStartLine: number };
+      expect(out.startLine).toBe(10);
+      expect(out.endLine).toBe(10 + ARTIFACT_READ_PAGE_LINES - 1);
+      expect(out.nextStartLine).toBe(10 + ARTIFACT_READ_PAGE_LINES);
+    }
+
+    // Explicit byte-offset read keeps raw output
+    const rawRead = await readTool.execute({ path: "/workspace/big.ts", offset: 0 }, ctx);
+    if (rawRead.kind === "done") {
+      const out = rawRead.output as { data: string; startLine?: number };
+      expect(out.startLine).toBeUndefined();
+      expect(out.data.startsWith("src line 1")).toBe(true);
+    }
+  });
+
+  it("greps a single artifact file path directly with line numbers", async () => {
+    const logBody = ["boot ok", "connecting...", "ERR_CONN_REFUSED at db:5432", "done"].join("\n");
+    const ctx = makeToolCtx({ "/workspace/.duya/artifacts/actor_1/c1.log": logBody });
+    const grepTool = createGrepTool();
+    const res = await grepTool.execute(
+      { path: "/workspace/.duya/artifacts/actor_1/c1.log", query: "ERR_CONN_REFUSED" },
+      ctx,
+    );
+    expect(res.kind).toBe("done");
+    if (res.kind === "done") {
+      expect(res.ok).toBe(true);
+      const out = res.output as { matches: Array<{ path: string; line: number; text: string }> };
+      expect(out.matches).toEqual([
+        {
+          path: "/workspace/.duya/artifacts/actor_1/c1.log",
+          line: 3,
+          text: "ERR_CONN_REFUSED at db:5432",
+        },
+      ]);
+    }
+  });
+});

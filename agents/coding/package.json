@@ -34,7 +34,11 @@
       "types": "./dist/protocol.d.ts",
       "import": "./dist/protocol.js"
     },
-    "./agent.json": "./agent.json"
+    "./agent.json": "./agent.json",
+    "./registration": {
+      "types": "./dist/registration.d.ts",
+      "import": "./dist/registration.js"
+    }
   },
   "scripts": {
     "build": "tsc -b",
@@ -42,7 +46,9 @@
     "test": "vitest run"
   },
   "dependencies": {
-    "@duya/harness": "^0.1.0"
+    "@duya/ai": "^0.1.0",
+    "@duya/harness": "^0.1.0",
+    "@duya/protocol": "^0.1.0"
   },
   "devDependencies": {
     "@types/node": "^22.10.0",

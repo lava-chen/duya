@@ -1,0 +1,44 @@
+import { expect, it } from "vitest";
+import type { HarnessConnection } from "@duya/harness-sdk";
+import type { BootstrapReply, ChannelMessage } from "@duya/protocol";
+import { runCodingAgent } from "./index.js";
+
+it("runs /compact through the shared command contract and persists a summary without a user turn", async () => {
+  const commits: Array<{ appendEntries?: Array<{ kind: string; data: unknown }>; ackedSeqs?: number[] }> = [];
+  const requests: unknown[] = [];
+  let received = false;
+  const boot = {
+    checkpoint: { cp_seq: 1, head_entry_id: "user_1", base_entry_id: null, control_state: null },
+    entries: [{ actor_id: "coding", entry_id: "user_1", parent_id: null, entry_seq: 1,
+      kind: "conversation.user_msg", data: { kind: "conversation.user_msg", channelSeq: 1, content: [{ type: "text", text: "fix the parser" }] }, created_at_ms: 1 }],
+    unresolved_effects: [], pending_traps: [], mounts: [], grants: [],
+  } as unknown as BootstrapReply;
+  const kernel = {
+    actorId: "coding", abortSignal: new AbortController().signal,
+    async bootstrap() { return boot; },
+    async pollSteer() { return []; },
+    async receive() {
+      if (received) return null;
+      received = true;
+      return { seq: 2, priority: "normal", payload: { kind: "agent_command", command: "compact", argument: "" } } as ChannelMessage;
+    },
+    async invoke(resource: string, action: string, args: unknown) {
+      if (resource === "/fs") throw new Error("missing");
+      expect(resource).toBe("/models/default");
+      expect(action).toBe("complete");
+      requests.push(args);
+      return { call_id: "summary_1", output: { content: [{ type: "text", text: "Goal: fix the parser." }] } };
+    },
+    async commit(input: typeof commits[number]) { commits.push(input); return { cp_seq: commits.length, journal_seq: commits.length }; },
+    async park() { return { parked: true, cp_seq: commits.length + 1 }; },
+    async close() {},
+  } as unknown as HarnessConnection;
+  await runCodingAgent({ kernel, enableMcp: false });
+  expect(requests).toHaveLength(1);
+  const entries = commits.flatMap((c) => c.appendEntries ?? []);
+  expect(entries.find((e) => e.kind === "common.commands")?.data).toMatchObject({ commands: [{ name: "compact" }] });
+  expect(entries.find((e) => e.kind === "conversation.compaction")?.data).toMatchObject({ summary: "Goal: fix the parser." });
+  expect(entries.find((e) => e.kind === "common.command_result")?.data).toMatchObject({ command: "compact", ok: true });
+  expect(entries.some((e) => e.kind === "conversation.user_msg")).toBe(false);
+  expect(commits.at(-1)?.ackedSeqs).toContain(2);
+});

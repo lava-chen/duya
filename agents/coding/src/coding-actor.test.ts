@@ -1,0 +1,934 @@
+import { describe, expect, it } from "vitest";
+import type { ModelCompleteRequest } from "@duya/ai/schema";
+import type { HarnessConnection } from "@duya/harness-sdk";
+import { runHarnessShell, type EphemeralEvent } from "@duya/harness";
+import type { BootstrapReply, ChannelMessage, EffectIntentRecord, JsonValue } from "@duya/protocol";
+import { createCodingActor, createCodingAgent, createCodingTools } from "./index.js";
+
+function makeMsg(
+  seq: number,
+  payload: JsonValue,
+  priority: "normal" | "steer" | "control" = "normal",
+): ChannelMessage {
+  return {
+    actor_id: "actor_coding_1",
+    seq,
+    idempotency_key: `msg_${seq}`,
+    priority,
+    sender: { kind: "client", id: "cli" },
+    correlation_id: null,
+    causation_ref: null,
+    payload,
+    stage: "delivered",
+    delivered_epoch: 1,
+    created_at_ms: 1000 + seq,
+    acked_at_ms: null,
+  };
+}
+
+function emptyBoot(overrides: Partial<BootstrapReply> = {}): BootstrapReply {
+  return {
+    checkpoint: null,
+    entries: [],
+    unacked_count: 0,
+    unresolved_effects: [],
+    pending_traps: [],
+    mounts: [],
+    grants: [],
+    budget: {
+      max_input_tokens: null,
+      max_output_tokens: null,
+      max_cost_micros_usd: null,
+      max_invocations: null,
+      max_read_bytes: null,
+    },
+    usage: { input_tokens: 0, output_tokens: 0, cost_micros_usd: 0, invocations: 0, read_bytes: 0 },
+    ...overrides,
+  };
+}
+
+describe("Sovereign @duya/agent-coding actor", () => {
+  it.each([
+    ["default actor", () => createCodingActor()],
+    ["legacy agent factory", () => createCodingAgent({ modelProfile: "default" })],
+  ] as const)("%s runs parallel tools and persists partial results before multi-trap park", async (_name, createActor) => {
+    const modelRequests: ModelCompleteRequest[] = [];
+    const emitted: EphemeralEvent[] = [];
+    const committed: Array<{ controlState?: unknown; appendEntries?: Array<{ kind: string; data: unknown }> }> = [];
+    let modelTurn = 0;
+
+    const receives: Array<ChannelMessage | null> = [
+      makeMsg(1, { kind: "user_msg", content: [{ type: "text", text: "inspect and run two commands" }] }),
+      // Next two messages simulate resolving both traps in the multi-trap barrier
+      makeMsg(2, { kind: "trap_resolved", trap_id: "trap_cmd_1", decision: "approve" }, "control"),
+      makeMsg(3, { kind: "trap_resolved", trap_id: "trap_cmd_2", decision: "deny" }, "control"),
+      null,
+    ];
+
+    let parkStep = 0;
+    const kernel = {
+      actorId: "actor_coding_1",
+      epoch: 1,
+      connectionId: "conn_1",
+      abortSignal: new AbortController().signal,
+      resetAbortSignal() {},
+      onSignal: () => () => {},
+      async bootstrap() {
+        return emptyBoot();
+      },
+      async listResources() {
+        return [];
+      },
+      async pollSteer() {
+        return [];
+      },
+      async receive() {
+        return receives.shift() ?? null;
+      },
+      async invoke(resource: string, action: string, args: Record<string, unknown>, opts?: { onStart?: (id: string) => void; onTrap?: string }) {
+        if (resource === "/models/default" && action === "complete") {
+          modelTurn++;
+          modelRequests.push(args as unknown as ModelCompleteRequest);
+          opts?.onStart?.(`m_call_${modelTurn}`);
+          if (modelTurn === 1) {
+            return {
+              call_id: "m_call_1",
+              effect_status: "confirmed",
+              trap_id: null,
+              output: {
+                content: [
+                  { type: "tool_use", id: "tc_read", name: "read", input: { path: "/workspace/a.ts" } },
+                  { type: "tool_use", id: "tc_b1", name: "bash", input: { command: "echo one" } },
+                  { type: "tool_use", id: "tc_b2", name: "bash", input: { command: "echo two" } },
+                ],
+                stopReason: "tool_use",
+                usage: { inputTokens: 10, outputTokens: 10 },
+                model: "test",
+              },
+            };
+          }
+          return {
+            call_id: "m_call_2",
+            effect_status: "confirmed",
+            trap_id: null,
+            output: {
+              content: [{ type: "text", text: "All settled cleanly." }],
+              stopReason: "end_turn",
+              usage: { inputTokens: 20, outputTokens: 5 },
+              model: "test",
+            },
+          };
+        }
+        if (resource === "/fs" && action === "read") {
+          return {
+            call_id: "fs_read_1",
+            effect_status: "confirmed",
+            trap_id: null,
+            output: { data: "export const a = 1;", etag: "etag_1" },
+          };
+        }
+        if (resource === "/process" && action === "run") {
+          const cmd = Array.isArray(args.args) ? String(args.args[1]) : "";
+          if (opts?.onTrap === "return_pending") {
+            return {
+              call_id: `proc_${cmd}`,
+              effect_status: "trap_pending",
+              trap_id: cmd.includes("one") ? "trap_cmd_1" : "trap_cmd_2",
+              output: null,
+            };
+          }
+          return {
+            call_id: `proc_resumed_${cmd}`,
+            effect_status: "confirmed",
+            trap_id: null,
+            output: { exit_code: 0, stdout: "one\n", timed_out: false },
+          };
+        }
+        throw new Error(`Unexpected invoke ${resource}:${action}`);
+      },
+      async resolveEffect() {
+        throw new Error("unused");
+      },
+      async commit(input: { controlState?: unknown; appendEntries?: Array<{ kind: string; data: unknown }> }) {
+        committed.push(input);
+        return { cp_seq: committed.length, journal_seq: committed.length };
+      },
+      async park(input: { controlState?: unknown; appendEntries?: Array<{ kind: string; data: unknown }> }) {
+        parkStep++;
+        committed.push(input);
+        // Simulate traps resolving via raced inbox messages until final idle park
+        if (parkStep <= 2) {
+          const nextMsg = receives.shift();
+          return { parked: false, cp_seq: committed.length, next_messages: nextMsg ? [nextMsg] : [] };
+        }
+        return { parked: true, cp_seq: committed.length };
+      },
+      async spawn() {
+        return { actor_id: "child_1" };
+      },
+      async send() {
+        return { seq: 1 };
+      },
+      async close() {},
+    } as unknown as HarnessConnection;
+
+    const actor = createActor();
+    await runHarnessShell(kernel, actor, {
+      idleTimeoutMs: 5,
+      onEphemeralEvent: (ev) => {
+        emitted.push(ev);
+      },
+    });
+
+    // 1. Prompt & tool cache boundaries set on first model call
+    expect(Array.isArray(modelRequests[0]?.system)).toBe(true);
+    const sysParts = modelRequests[0]!.system as Array<{ text: string; cacheHint?: string }>;
+    expect(sysParts[0]?.cacheHint).toBe("prefix_boundary");
+    const tools = modelRequests[0]!.tools!;
+    expect(tools.map((t) => t.name)).toEqual(["read", "write", "edit", "grep", "glob", "bash"]);
+    expect(tools[tools.length - 1]?.cacheHint).toBe("prefix_boundary");
+
+    // Static system prefix (L1+L2) must not contain runtime cwd/date/environment metadata.
+    const systemText = sysParts.map((p) => p.text).join("\n\n");
+    expect(systemText).not.toContain("<environment>");
+    expect(systemText).not.toContain("<runtime_context>");
+    expect(systemText).not.toMatch(/\d{4}-\d{2}-\d{2}/);
+
+    // L4 runtime context is appended to the dynamic tail only.
+    const tailText = JSON.stringify(modelRequests[0]!.messages.at(-1));
+    expect(tailText).toContain("<runtime_context>");
+    expect(tailText).toMatch(/- date: \d{4}-\d{2}-\d{2}/);
+
+    // 2. Partial batch: read result persisted atomically in the SAME park commit that recorded BOTH pendingTraps
+    const multiTrapPark = committed.find(
+      (c) => (c.controlState as { pendingTraps?: unknown[] } | undefined)?.pendingTraps?.length === 2,
+    );
+    expect(multiTrapPark).toBeDefined();
+    expect(multiTrapPark!.appendEntries).toHaveLength(1);
+    expect(multiTrapPark!.appendEntries![0]?.kind).toBe("conversation.tool_result");
+    expect((multiTrapPark!.appendEntries![0]?.data as { toolCallId?: string }).toolCallId).toBe("tc_read");
+
+    // 3. After trap_cmd_1 approved and trap_cmd_2 denied, model turn 2 finished cleanly
+    expect(modelRequests).toHaveLength(2);
+    expect(emitted.some((e) => e.topic === "traps.pending")).toBe(true);
+  });
+
+  it("revokes zombie traps via cancelTraps when preempted by a new user message", async () => {
+    const cancelledTraps: string[] = [];
+    const receives: Array<ChannelMessage | null> = [
+      makeMsg(2, { kind: "user_msg", content: [{ type: "text", text: "actually stop and do Y" }] }),
+      null,
+    ];
+
+    const boot = emptyBoot({
+      checkpoint: {
+        actor_id: "actor_coding_1",
+        cp_seq: 5,
+        head_entry_id: "e_asst_1",
+        base_entry_id: null,
+        control_state: {
+          protocol: "duya.coding/v1",
+          traits: ["duya.conversation/v1", "duya.artifacts/v1"],
+          schemaVersion: 1,
+          modelProfile: "default",
+          phase: "awaiting_trap",
+          turnCount: 1,
+          activeTurnId: "t1",
+          activeAssistantEntryId: "e_asst_1",
+          pendingToolCalls: [{ toolCallId: "tc_1", toolName: "bash", input: { command: "rm -rf /tmp/x" } }],
+          pendingTrap: {
+            trapId: "trap_zombie_1",
+            idempotencyKey: "tool:e_asst_1:tc_1",
+            assistantEntryId: "e_asst_1",
+            toolCallId: "tc_1",
+            toolName: "bash",
+            resource: "/process",
+            action: "run",
+            args: {},
+          },
+          pendingTraps: [
+            {
+              trapId: "trap_zombie_1",
+              idempotencyKey: "tool:e_asst_1:tc_1",
+              assistantEntryId: "e_asst_1",
+              toolCallId: "tc_1",
+              toolName: "bash",
+              resource: "/process",
+              action: "run",
+              args: {},
+            },
+          ],
+          trapBarrierMode: "all",
+        },
+        updated_at_ms: 1000,
+      },
+    });
+
+    const kernel = {
+      actorId: "actor_coding_1",
+      epoch: 1,
+      connectionId: "conn_1",
+      abortSignal: new AbortController().signal,
+      resetAbortSignal() {},
+      onSignal: () => () => {},
+      async bootstrap() {
+        return boot;
+      },
+      async listResources() {
+        return [];
+      },
+      async pollSteer() {
+        return [];
+      },
+      async receive() {
+        return receives.shift() ?? null;
+      },
+      async invoke(resource: string) {
+        if (resource === "/models/default") {
+          return {
+            call_id: "m_preempt",
+            effect_status: "confirmed",
+            trap_id: null,
+            output: {
+              content: [{ type: "text", text: "Doing Y instead." }],
+              stopReason: "end_turn",
+              usage: { inputTokens: 10, outputTokens: 5 },
+              model: "test",
+            },
+          };
+        }
+        throw new Error(`Unexpected invoke ${resource}`);
+      },
+      async resolveEffect() {
+        throw new Error("unused");
+      },
+      async commit() {
+        return { cp_seq: 6, journal_seq: 6 };
+      },
+      async park() {
+        return { parked: true, cp_seq: 7 };
+      },
+      async spawn() {
+        return { actor_id: "child_1" };
+      },
+      async send() {
+        return { seq: 1 };
+      },
+      async close() {},
+    } as unknown as HarnessConnection;
+
+    const actor = createCodingAgent({ modelProfile: "default" });
+    await runHarnessShell(kernel, actor, {
+      idleTimeoutMs: 5,
+      onCancelTraps: (ids) => {
+        cancelledTraps.push(...ids);
+      },
+    });
+
+    expect(cancelledTraps).toEqual(["trap_zombie_1"]);
+  });
+
+  it("reuses SETTLED unresolved effects on crash recovery without replaying side-effecting write tool", async () => {
+    let fsWriteCalls = 0;
+    const settledEffect: EffectIntentRecord = {
+      actor_id: "actor_coding_1",
+      idempotency_key: "tool:e_asst_crash:tc_write_1",
+      intent_epoch: 1,
+      attempt_count: 1,
+      resource: "/fs",
+      action: "write",
+      side_effect: true,
+      request_hash: "h",
+      status: "SETTLED",
+      retryable: false,
+      reserved: { input_tokens: 0, output_tokens: 0, cost_micros_usd: 0, invocations: 1, read_bytes: 0 },
+      result: { etag: "etag_persisted", bytes_written: 12 },
+      error: null,
+      usage: null,
+      reconciled_by: null,
+      created_at_ms: 100,
+      settled_at_ms: 120,
+      reconciled_at_ms: null,
+    };
+
+    const boot = emptyBoot({
+      unresolved_effects: [settledEffect],
+      checkpoint: {
+        actor_id: "actor_coding_1",
+        cp_seq: 2,
+        head_entry_id: "e_asst_crash",
+        base_entry_id: null,
+        control_state: {
+          protocol: "duya.coding/v1",
+          traits: ["duya.conversation/v1", "duya.artifacts/v1"],
+          schemaVersion: 1,
+          modelProfile: "default",
+          phase: "running",
+          turnCount: 1,
+          activeTurnId: "t_crash",
+          activeAssistantEntryId: "e_asst_crash",
+          pendingToolCalls: [
+            { toolCallId: "tc_write_1", toolName: "write", input: { path: "/workspace/x.txt", data: "hello" } },
+          ],
+          pendingTrap: null,
+          pendingTraps: [],
+        },
+        updated_at_ms: 1000,
+      },
+    });
+
+    const kernel = {
+      actorId: "actor_coding_1",
+      epoch: 2,
+      connectionId: "conn_2",
+      abortSignal: new AbortController().signal,
+      resetAbortSignal() {},
+      onSignal: () => () => {},
+      async bootstrap() {
+        return boot;
+      },
+      async listResources() {
+        return [];
+      },
+      async pollSteer() {
+        return [];
+      },
+      async receive() {
+        return null;
+      },
+      async invoke(resource: string, action: string) {
+        if (resource === "/fs" && action === "write") {
+          fsWriteCalls++;
+        }
+        if (resource === "/models/default") {
+          return {
+            call_id: "m_after_recovery",
+            effect_status: "confirmed",
+            trap_id: null,
+            output: {
+              content: [{ type: "text", text: "Recovered without replaying write." }],
+              stopReason: "end_turn",
+              usage: { inputTokens: 10, outputTokens: 5 },
+              model: "test",
+            },
+          };
+        }
+        throw new Error(`Unexpected invoke ${resource}:${action}`);
+      },
+      async resolveEffect() {
+        throw new Error("should not mark SETTLED effect as NOT_EXECUTED");
+      },
+      async commit() {
+        return { cp_seq: 3, journal_seq: 3 };
+      },
+      async park() {
+        return { parked: true, cp_seq: 4 };
+      },
+      async spawn() {
+        return { actor_id: "child_1" };
+      },
+      async send() {
+        return { seq: 1 };
+      },
+      async close() {},
+    } as unknown as HarnessConnection;
+
+    const actor = createCodingAgent({ modelProfile: "default" });
+    await runHarnessShell(kernel, actor, { idleTimeoutMs: 5 });
+    expect(fsWriteCalls).toBe(0);
+  });
+
+  it("applies L1 observation masking then escalates to L2 epoch snapshot while keeping verbatim tail", async () => {
+    const modelRequests: ModelCompleteRequest[] = [];
+    const committed: Array<{ controlState?: Record<string, unknown>; appendEntries?: Array<{ kind: string; data: unknown }> }> = [];
+    const receives: Array<ChannelMessage | null> = [
+      makeMsg(1, { kind: "user_msg", content: [{ type: "text", text: "audit parser files" }] }),
+      null,
+    ];
+    let turn = 0;
+
+    const kernel = {
+      actorId: "actor_coding_1",
+      epoch: 1,
+      connectionId: "conn_3",
+      abortSignal: new AbortController().signal,
+      resetAbortSignal() {},
+      onSignal: () => () => {},
+      async bootstrap() {
+        return emptyBoot();
+      },
+      async listResources() {
+        return [];
+      },
+      async pollSteer() {
+        return [];
+      },
+      async receive() {
+        return receives.shift() ?? null;
+      },
+      async invoke(resource: string, action: string, args: Record<string, unknown>, opts?: { onStart?: (id: string) => void }) {
+        if (resource === "/models/default" && action === "complete") {
+          const req = args as unknown as ModelCompleteRequest;
+          const sysText = req.system?.[0]?.text ?? "";
+          if (sysText.includes("structured working snapshot")) {
+            return {
+              call_id: "m_compact_1",
+              effect_status: "confirmed",
+              trap_id: null,
+              output: {
+                content: [
+                  {
+                    type: "text",
+                    text: "## 1. Goal and hard constraints\n- audit parser files\n## 2. Completed milestones\n- read f1.ts and f2.ts\n## 3. Key findings and exact references\n- /workspace/f1.ts\n## 4. Failed attempts (never drop)\n- none\n## 5. Blockers and open questions\n- none\n## 6. Immediate next step\n- finish f3.ts and f4.ts",
+                  },
+                ],
+                stopReason: "end_turn",
+                usage: { inputTokens: 100, outputTokens: 80 },
+                model: "test",
+              },
+            };
+          }
+
+          turn++;
+          modelRequests.push(req);
+          opts?.onStart?.(`m_turn_${turn}`);
+
+          if (turn === 1) {
+            return {
+              call_id: "m_turn_1",
+              effect_status: "confirmed",
+              trap_id: null,
+              output: {
+                content: [
+                  { type: "text", text: "reading f1 ".repeat(15) },
+                  { type: "tool_use", id: "tc_1", name: "read", input: { path: "/workspace/f1.ts" } },
+                ],
+                stopReason: "tool_use",
+                model: "test",
+              },
+            };
+          }
+          if (turn === 2) {
+            return {
+              call_id: "m_turn_2",
+              effect_status: "confirmed",
+              trap_id: null,
+              output: {
+                content: [
+                  { type: "text", text: "reading f2 ".repeat(15) },
+                  { type: "tool_use", id: "tc_2", name: "read", input: { path: "/workspace/f2.ts" } },
+                ],
+                stopReason: "tool_use",
+                model: "test",
+              },
+            };
+          }
+          if (turn === 3) {
+            return {
+              call_id: "m_turn_3",
+              effect_status: "confirmed",
+              trap_id: null,
+              output: {
+                content: [
+                  { type: "text", text: `TAIL_STEP_3 ${"note ".repeat(320)}` },
+                  { type: "tool_use", id: "tc_3", name: "read", input: { path: "/workspace/f3.ts" } },
+                ],
+                stopReason: "tool_use",
+                model: "test",
+              },
+            };
+          }
+          if (turn === 4) {
+            return {
+              call_id: "m_turn_4",
+              effect_status: "confirmed",
+              trap_id: null,
+              output: {
+                content: [
+                  { type: "text", text: `TAIL_STEP_4 ${"analysis ".repeat(360)}` },
+                  { type: "tool_use", id: "tc_4", name: "read", input: { path: "/workspace/f4.ts" } },
+                ],
+                stopReason: "tool_use",
+                model: "test",
+              },
+            };
+          }
+          return {
+            call_id: "m_turn_5",
+            effect_status: "confirmed",
+            trap_id: null,
+            output: {
+              content: [{ type: "text", text: "Audit complete." }],
+              stopReason: "end_turn",
+              model: "test",
+            },
+          };
+        }
+        if (resource === "/fs" && action === "read") {
+          const p = String(args.path ?? "");
+          const body =
+            p.endsWith("f1.ts")
+              ? Array.from({ length: 140 }, (_, i) => `F1_PAYLOAD_${i}`).join("\n")
+              : p.endsWith("f2.ts")
+                ? Array.from({ length: 110 }, (_, i) => `F2_PAYLOAD_${i}`).join("\n")
+                : p.endsWith("f3.ts")
+                  ? "TAIL_F3_CONTENT"
+                  : "TAIL_F4_CONTENT";
+          return {
+            call_id: `fs_${p}`,
+            effect_status: "confirmed",
+            trap_id: null,
+            output: { data: body, etag: "etag_1" },
+          };
+        }
+        throw new Error(`Unexpected invoke ${resource}:${action}`);
+      },
+      async commit(input: { controlState?: Record<string, unknown>; appendEntries?: Array<{ kind: string; data: unknown }> }) {
+        committed.push(input);
+        return { cp_seq: committed.length, journal_seq: committed.length };
+      },
+      async park(input: { controlState?: Record<string, unknown>; appendEntries?: Array<{ kind: string; data: unknown }> }) {
+        committed.push(input);
+        return { parked: true, cp_seq: committed.length };
+      },
+      async close() {},
+    } as unknown as HarnessConnection;
+
+    const readOnlyTool = createCodingTools({ includeSearchTools: false }).filter(
+      (t) => t.definition.name === "read",
+    );
+    const actor = createCodingActor({
+      systemPrompt: "Test coding agent.",
+      tools: readOnlyTool,
+      runtimeNotices: false,
+      compaction: {
+        contextWindow: 6_000,
+        workingBudgetRatio: 0.5, // budget = 3,000
+        hardTriggerRatio: 0.75, // 2,250
+        postMaskTargetRatio: 0.65, // 1,950
+        keepRecentSteps: 2,
+        minTailRatio: 0.05,
+        maxTailRatio: 0.5,
+        minMaskTokens: 100,
+      },
+    });
+
+    await runHarnessShell(kernel, actor, { idleTimeoutMs: 5 });
+
+    expect(turn).toBe(5);
+    // Turn 4 had L1 observation mask applied to f1.ts
+    const turn4Json = JSON.stringify(modelRequests[3]!.messages);
+    expect(turn4Json).toContain("Output masked | tool=read | status=ok");
+    expect(turn4Json).not.toContain("F1_PAYLOAD");
+    expect(turn4Json).toContain("F2_PAYLOAD");
+
+    // Turn 5 ran after L2 epoch fold: Zone 1 snapshot at messages[0], tail steps 3 & 4 preserved verbatim
+    const turn5FirstBlock = modelRequests[4]!.messages[0]!.content[0] as { text: string; cacheHint?: string };
+    expect(turn5FirstBlock.cacheHint).toBe("prefix_boundary");
+    expect(turn5FirstBlock.text).toContain('<coding_context_summary epoch="1">');
+    expect(turn5FirstBlock.text).toContain("- audit parser files");
+
+    const turn5Json = JSON.stringify(modelRequests[4]!.messages);
+    expect(turn5Json).toContain("TAIL_STEP_3");
+    expect(turn5Json).toContain("TAIL_F3_CONTENT");
+    expect(turn5Json).toContain("TAIL_STEP_4");
+    expect(turn5Json).toContain("TAIL_F4_CONTENT");
+    expect(turn5Json).not.toContain("F2_PAYLOAD");
+
+    const finalState = committed.at(-1)?.controlState;
+    expect(typeof finalState?.lastModelCallAtMs).toBe("number");
+    expect(finalState?.compactionEpoch).toBe(1);
+  });
+
+  it("supports Pi-style todo and question extensions via generic UI widgets and interaction suspend/resume", async () => {
+    const { createQuestionExtension, createTodoExtension } = await import("./index.js");
+    let turn = 0;
+    const emitted: EphemeralEvent[] = [];
+    const committed: Array<{ controlState?: Record<string, unknown>; appendEntries?: Array<{ kind: string; data: unknown }> }> = [];
+    const receives: Array<ChannelMessage | null> = [
+      makeMsg(1, { kind: "user_msg", content: [{ type: "text", text: "plan and clarify" }] }),
+      null,
+      makeMsg(2, {
+        kind: "interaction_response",
+        id: "q_tc_ask",
+        value: { q1: "PostgreSQL" },
+      }),
+      null,
+    ];
+    let parkCount = 0;
+
+    const kernel = {
+      actorId: "actor_coding_ask",
+      abortSignal: new AbortController().signal,
+      resetAbortSignal() {},
+      async bootstrap() {
+        return emptyBoot();
+      },
+      async pollSteer() {
+        return [];
+      },
+      async receive() {
+        return receives.shift() ?? null;
+      },
+      async invoke(resource: string, action: string) {
+        if (resource === "/models/default" && action === "complete") {
+          turn++;
+          if (turn === 1) {
+            return {
+              call_id: "m_1",
+              effect_status: "confirmed",
+              trap_id: null,
+              output: {
+                content: [
+                  {
+                    type: "tool_use",
+                    id: "tc_todo",
+                    name: "todo_write",
+                    input: {
+                      items: [{ id: "1", content: "Pick database", status: "in_progress" }],
+                    },
+                  },
+                  {
+                    type: "tool_use",
+                    id: "tc_ask",
+                    name: "ask_user",
+                    input: {
+                      questions: [
+                        {
+                          id: "q1",
+                          question: "Which database?",
+                          options: [{ label: "PostgreSQL" }, { label: "SQLite" }],
+                        },
+                      ],
+                    },
+                  },
+                ],
+                stopReason: "tool_use",
+                model: "test",
+              },
+            };
+          }
+          return {
+            call_id: "m_2",
+            effect_status: "confirmed",
+            trap_id: null,
+            output: {
+              content: [{ type: "text", text: "Using PostgreSQL." }],
+              stopReason: "end_turn",
+              model: "test",
+            },
+          };
+        }
+        throw new Error(`Unexpected invoke ${resource}:${action}`);
+      },
+      async commit(input: { controlState?: Record<string, unknown>; appendEntries?: Array<{ kind: string; data: unknown }> }) {
+        committed.push(input);
+        return { cp_seq: committed.length, journal_seq: committed.length };
+      },
+      async park(input: { controlState?: Record<string, unknown>; appendEntries?: Array<{ kind: string; data: unknown }> }) {
+        parkCount++;
+        committed.push(input);
+        if (parkCount === 1) {
+          const nextMsg = receives.shift();
+          return { parked: false, cp_seq: committed.length, next_messages: nextMsg ? [nextMsg] : [] };
+        }
+        return { parked: true, cp_seq: committed.length };
+      },
+      async close() {},
+    } as unknown as HarnessConnection;
+
+    const actor = createCodingActor({ systemPrompt: "Test", runtimeNotices: false });
+    await runHarnessShell(kernel, actor, {
+      idleTimeoutMs: 5,
+      extensions: [createTodoExtension(), createQuestionExtension()],
+      onEphemeralEvent: (ev) => emitted.push(ev),
+    });
+
+    const suspendPark = committed.find(
+      (c) => (c.controlState as { phase?: string } | undefined)?.phase === "awaiting_input",
+    );
+    expect(suspendPark).toBeDefined();
+    expect(suspendPark!.controlState).toMatchObject({
+      phase: "awaiting_input",
+      pendingInteraction: {
+        id: "q_tc_ask",
+        uiKind: "coding.question",
+        toolCallId: "tc_ask",
+        toolName: "ask_user",
+      },
+    });
+    expect(suspendPark!.appendEntries?.some((e) => e.kind === "conversation.tool_result")).toBe(true);
+    expect(suspendPark!.appendEntries?.some((e) => e.kind === "interaction.requested")).toBe(true);
+    expect(
+      emitted.some(
+        (e) =>
+          e.topic === "ui.widget" &&
+          (e.payload as { key?: string; content?: string[] }).key === "todo",
+      ),
+    ).toBe(true);
+    expect(emitted.some((e) => e.topic === "ui.interaction_requested")).toBe(true);
+    expect(turn).toBe(2);
+    expect(committed.at(-1)?.controlState?.pendingInteraction).toBeNull();
+  });
+
+  it("preempts pendingInteraction cleanly when a new user_msg arrives instead of interaction_response", async () => {
+    const committed: Array<{ controlState?: Record<string, unknown>; appendEntries?: Array<{ kind: string; data: unknown }> }> = [];
+    const receives: Array<ChannelMessage | null> = [
+      makeMsg(2, { kind: "user_msg", content: [{ type: "text", text: "never mind, do Z" }] }),
+      null,
+    ];
+
+    const boot = emptyBoot({
+      checkpoint: {
+        actor_id: "actor_coding_preempt",
+        cp_seq: 3,
+        head_entry_id: "e_asst_1",
+        base_entry_id: null,
+        control_state: {
+          protocol: "duya.coding/v1",
+          traits: ["duya.conversation/v1", "duya.artifacts/v1", "duya.interaction/v1"],
+          schemaVersion: 1,
+          modelProfile: "default",
+          phase: "awaiting_input",
+          turnCount: 1,
+          activeTurnId: "t1",
+          activeAssistantEntryId: "e_asst_1",
+          pendingToolCalls: [{ toolCallId: "tc_ask", toolName: "ask_user", input: {} }],
+          pendingTrap: null,
+          pendingTraps: [],
+          pendingInteraction: {
+            id: "q_tc_ask",
+            uiKind: "coding.question",
+            assistantEntryId: "e_asst_1",
+            toolCallId: "tc_ask",
+            toolName: "ask_user",
+            payload: { questions: [{ id: "q1", question: "Proceed?" }] },
+          },
+          compactionAnchorId: null,
+        },
+      },
+      entries: [
+        {
+          actor_id: "actor_coding_preempt",
+          entry_id: "e_asst_1",
+          entry_seq: 1,
+          parent_id: null,
+          kind: "conversation.assistant_turn",
+          data: {
+            kind: "conversation.assistant_turn",
+            sourceCallId: "c1",
+            modelProfile: "default",
+            content: [{ type: "tool_use", id: "tc_ask", name: "ask_user", input: {} }],
+            stopReason: "tool_use",
+          },
+          created_at_ms: 1000,
+        },
+      ],
+    });
+
+    const kernel = {
+      actorId: "actor_coding_preempt",
+      abortSignal: new AbortController().signal,
+      resetAbortSignal() {},
+      async bootstrap() {
+        return boot;
+      },
+      async pollSteer() {
+        return [];
+      },
+      async receive() {
+        return receives.shift() ?? null;
+      },
+      async invoke(resource: string, action: string) {
+        if (resource === "/models/default" && action === "complete") {
+          return {
+            call_id: "m_z",
+            effect_status: "confirmed",
+            trap_id: null,
+            output: { content: [{ type: "text", text: "Doing Z." }], stopReason: "end_turn", model: "test" },
+          };
+        }
+        throw new Error(`Unexpected invoke ${resource}:${action}`);
+      },
+      async commit(input: { controlState?: Record<string, unknown>; appendEntries?: Array<{ kind: string; data: unknown }> }) {
+        committed.push(input);
+        return { cp_seq: committed.length + 3, journal_seq: committed.length };
+      },
+      async park(input: { controlState?: Record<string, unknown>; appendEntries?: Array<{ kind: string; data: unknown }> }) {
+        committed.push(input);
+        return { parked: true, cp_seq: committed.length + 3 };
+      },
+      async close() {},
+    } as unknown as HarnessConnection;
+
+    const actor = createCodingActor({ systemPrompt: "Test", runtimeNotices: false });
+    await runHarnessShell(kernel, actor, { idleTimeoutMs: 5 });
+
+    const firstCommit = committed[0]!;
+    expect(firstCommit.controlState?.pendingInteraction).toBeNull();
+    expect(
+      firstCommit.appendEntries?.some(
+        (e) =>
+          e.kind === "conversation.tool_result" &&
+          (e.data as { toolCallId?: string; ok?: boolean }).toolCallId === "tc_ask" &&
+          (e.data as { ok?: boolean }).ok === false,
+      ),
+    ).toBe(true);
+  });
+
+  it("pins cacheHint prefix_boundary at staticToolPrefixEndIndex and spawns attenuated subagents", async () => {
+    const { buildCodingModelRequest, createSubagentExtension } = await import("./index.js");
+
+    const req = await buildCodingModelRequest({
+      baseSystemPrompt: "System",
+      rt: {
+        state: {
+          protocol: "duya.coding/v1",
+          schemaVersion: 1,
+          modelProfile: "default",
+          phase: "idle",
+          turnCount: 0,
+          activeTurnId: null,
+          activeAssistantEntryId: null,
+          pendingToolCalls: [],
+          pendingTrap: null,
+        },
+        mounts: [],
+      } as never,
+      entries: [],
+      tools: [
+        { name: "read", description: "read", inputSchema: { type: "object" } },
+        { name: "tool_search", description: "search", inputSchema: { type: "object" } },
+        { name: "mcp__gh__create_issue", description: "gh", inputSchema: { type: "object" } },
+      ],
+      staticToolPrefixEndIndex: 1,
+    });
+    expect(req.tools?.map((t) => t.cacheHint)).toEqual([undefined, "prefix_boundary", undefined]);
+
+    const subExt = createSubagentExtension();
+    const spawnTool = subExt.tools![0]!;
+    let capturedSpec: unknown;
+    const out = await spawnTool.execute(
+      { prompt: "audit tests", readOnlyWorkspace: true, role: "reviewer" },
+      {
+        kernel: {} as HarnessConnection,
+        idempotencyKey: "tool:e1:tc_sub",
+        mounts: [{ virtual_path: "/workspace", mode: "read_write", read_only_reason: null }],
+        async spawnAttenuated(spec) {
+          capturedSpec = spec;
+          return { actorId: "act_sub_1" };
+        },
+      },
+    );
+    expect(out).toEqual({
+      kind: "done",
+      ok: true,
+      output: { actorId: "act_sub_1", harnessTemplate: "coding" },
+    });
+    expect(capturedSpec).toMatchObject({
+      harnessTemplate: "coding",
+      mounts: [{ fromParentPath: "/workspace", asChildPath: "/workspace", mode: "read_only" }],
+      metadata: { role: "reviewer" },
+    });
+  });
+});

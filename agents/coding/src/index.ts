@@ -1,20 +1,35 @@
-import fs from "node:fs";
-import { fileURLToPath } from "node:url";
-import type {
-  AgentDefinition,
-  ExecutionStrategy,
-  HarnessExtension,
-  SetupContext,
-} from "@duya/harness/extensions";
-import { createTruncationExtension } from "@duya/harness/kits/context/truncation";
 import {
-  createInstructionsExtension,
-  loadInstructions,
-} from "@duya/harness/kits/instructions";
-import { createReAct } from "@duya/harness/kits/react";
-import { createSkillsExtension, loadSkills } from "@duya/harness/kits/skills";
-import { createCodingTools } from "@duya/harness/kits/tools/coding";
-import { runAgent, type RunAgentOptions } from "@duya/harness/runtime";
+  runAgent,
+  type ActorLifecycle,
+  type AgentDefinition,
+  type HarnessExtension,
+  type RunAgentOptions,
+  type SetupContext,
+} from "@duya/harness";
+import {
+  createMcpExtension,
+  loadSkills,
+  type McpExtensionOptions,
+} from "@duya/harness/kits";
+import { runCodingCompaction } from "./context/compaction.js";
+import {
+  createQuestionExtension,
+  type QuestionExtensionOptions,
+} from "./extensions/question.js";
+import {
+  createSubagentExtension,
+  type SubagentExtensionOptions,
+} from "./extensions/subagents.js";
+import {
+  createTodoExtension,
+  type TodoExtensionOptions,
+} from "./extensions/todo.js";
+import { createCodingActor, type CodingActorOptions } from "./loop/actor.js";
+import {
+  loadProjectRuleSnapshots,
+  type CodingPromptCapabilities,
+  type CodingPromptOptions,
+} from "./prompt/index.js";
 import {
   CODING_PROTOCOL_ID,
   CODING_TRAITS,
@@ -22,55 +37,99 @@ import {
 } from "./protocol.js";
 
 export * from "./protocol.js";
+export { createCodingTools, type CodingToolsOptions } from "./tools/index.js";
+export {
+  createQuestionExtension,
+  type QuestionExtensionOptions,
+  type QuestionOption,
+  type QuestionPromptItem,
+} from "./extensions/question.js";
+export {
+  createSubagentExtension,
+  type SubagentExtensionOptions,
+} from "./extensions/subagents.js";
+export {
+  createTodoExtension,
+  type TodoExtensionOptions,
+  type TodoItem,
+  type TodoItemStatus,
+} from "./extensions/todo.js";
+export {
+  createCodingActor,
+  type CodingActorOptions,
+  type CodingRuntimeNoticeProvider,
+} from "./loop/actor.js";
+export { buildCodingModelRequest } from "./context/prompt-builder.js";
+export {
+  buildCodingRuntimeEnv,
+  buildRuntimeReminder,
+  buildRuntimeReminders,
+  formatRuntimeNotice,
+  loadProjectRuleSnapshots,
+  renderCodingSystemPrompt,
+  renderCodingSystemPromptLayers,
+  type CodingMemoryPromptConfig,
+  type CodingMcpPromptConfig,
+  type CodingProjectRuleSnapshot,
+  type CodingPromptCapabilities,
+  type CodingPromptEnvironment,
+  type CodingPromptOptions,
+  type CodingPromptRenderOptions,
+  type CodingPromptSection,
+  type CodingRuntimeNoticeInput,
+  type CodingRuntimeReminderEvent,
+  type CodingSelfDocsPromptConfig,
+  type CodingSkillEntry,
+  type CodingSubagentsPromptConfig,
+  type CodingSurfaceModePromptConfig,
+  type CodingSystemPromptLayers,
+  type DuyaSurface,
+} from "./prompt/index.js";
+export {
+  projectCodingMessages,
+  type CodingProjectionOptions,
+} from "./context/projector.js";
+export {
+  applyObservationMask,
+  estimateViewTokens,
+  planCodingCompaction,
+  resolveCompactionPolicy,
+  runCodingCompaction,
+  runEpochCompaction,
+  shouldCompactCodingWindow,
+  type CodingCompactionDecision,
+  type CodingCompactionPolicy,
+} from "./context/compaction.js";
 
-export const DEFAULT_CODING_HARNESS_NAME = "duya-coding" as const;
+export {
+  DEFAULT_CODING_HARNESS_NAME,
+  resolveCodingAgentBin,
+  resolveCodingAgentHarness,
+  type CodingHarnessRegistration,
+  type ResolveCodingAgentHarnessOptions,
+} from "./registration.js";
 
-export interface CodingAgentOptions {
-  modelProfile?: string;
-  systemPrompt?: string;
-  defaultCwd?: string;
-  maxSteps?: number;
+export interface CodingAgentOptions extends CodingActorOptions {
   idleParkMs?: number;
+  /** Discover Kernel-granted MCP capabilities. Default true. */
+  enableMcp?: boolean;
+  mcpOptions?: McpExtensionOptions;
+  /** Mount `todo` extension (`todo_write`). Default true. */
+  enableTodo?: boolean;
+  todoOptions?: TodoExtensionOptions;
+  /** Mount `question` extension (`ask_user`). Default true. */
+  enableQuestion?: boolean;
+  questionOptions?: QuestionExtensionOptions;
+  /** Mount in-process subagent extension (`spawn_agent`). Default true. */
+  enableSubagents?: boolean;
+  subagentOptions?: SubagentExtensionOptions;
   extraExtensions?: HarnessExtension<CodingControlState>[];
 }
 
-export interface CodingHarnessRegistration {
-  readonly name: string;
-  readonly spec: {
-    readonly type: "command";
-    readonly program: string;
-    readonly args: string[];
-    readonly cwd: null;
-    readonly env: Record<string, string>;
-  };
-}
-
-export interface ResolveCodingAgentHarnessOptions {
-  name?: string;
-  modelProfile?: string;
-  idleMs?: number;
-  program?: string;
-}
-
-const DEFAULT_CODING_SYSTEM_PROMPT = [
-  "You are Duya, a local-first coding assistant running inside a capability-confined sandbox.",
-  "Your workspace is mounted at /workspace. Always use mounted paths (e.g. /workspace/...).",
-  "Prefer read and edit (atomic ETag CAS) for modifying existing files; use write for new files and bash for verification.",
-].join(" ");
-
-export function createCodingAgent(
-  options: CodingAgentOptions = {},
-): ExecutionStrategy<CodingControlState> {
-  const tools = createCodingTools({ defaultCwd: options.defaultCwd ?? "/workspace" });
-  return createReAct<CodingControlState>({
-    protocol: CODING_PROTOCOL_ID,
-    traits: [...CODING_TRAITS],
-    modelProfile: options.modelProfile ?? "default",
-    systemPrompt: options.systemPrompt ?? DEFAULT_CODING_SYSTEM_PROMPT,
-    tools,
-    maxSteps: options.maxSteps,
-  });
-}
+/** @deprecated Use createCodingActor for a lifecycle, or createCodingAgentDefinition for a complete agent. */
+export const createCodingAgent: (
+  options?: CodingAgentOptions,
+) => ActorLifecycle<CodingControlState> = createCodingActor;
 
 export async function createCodingAgentDefinition(
   ctx: SetupContext<CodingControlState>,
@@ -81,31 +140,94 @@ export async function createCodingAgentDefinition(
       ? ctx.config.modelProfile
       : undefined;
   const modelProfile = options.modelProfile ?? configModel ?? "default";
+  const configSystemPrompt =
+    typeof ctx.config.systemPrompt === "string" && ctx.config.systemPrompt.trim().length > 0
+      ? ctx.config.systemPrompt
+      : undefined;
 
-  const [instructions, skills] = await Promise.all([
-    loadInstructions(ctx.fs),
+  const resolvedMcpOptions: McpExtensionOptions = {
+    eagerServers: ["duya_app"],
+    ...options.mcpOptions,
+  };
+  const enableTodo = options.enableTodo !== false;
+  const enableQuestion = options.enableQuestion !== false;
+  const enableSubagents = options.enableSubagents !== false;
+
+  const [projectRules, skills, mcpExt] = await Promise.all([
+    loadProjectRuleSnapshots(ctx.fs),
     loadSkills(ctx.fs),
+    options.enableMcp !== false
+      ? createMcpExtension<CodingControlState>(ctx.resources, resolvedMcpOptions)
+      : Promise.resolve(null),
   ]);
 
+  const hasMcpTools = Boolean(
+    mcpExt && ((mcpExt.tools && mcpExt.tools.length > 0) || mcpExt.deferredCount > 0),
+  );
+  const baseCapabilities = options.prompt?.capabilities ?? {};
+  const capabilities: CodingPromptCapabilities = {
+    ...baseCapabilities,
+    ...(baseCapabilities.skills !== undefined
+      ? {}
+      : skills.length > 0
+        ? {
+            skills: skills.map((s) => ({
+              name: s.name,
+              description: s.description,
+              location: s.path,
+            })),
+          }
+        : {}),
+    ...(baseCapabilities.mcp !== undefined
+      ? {}
+      : hasMcpTools
+        ? { mcp: { enabled: true, toolSearch: mcpExt?.hasToolSearch ?? false } }
+        : {}),
+    ...(baseCapabilities.subagents !== undefined
+      ? {}
+      : enableSubagents
+        ? { subagents: { enabled: true, toolName: "spawn_agent" } }
+        : {}),
+  };
+
+  const resolvedPrompt: CodingPromptOptions = {
+    ...options.prompt,
+    capabilities,
+    ...(options.prompt?.projectRules !== undefined
+      ? {}
+      : projectRules.length > 0
+        ? { projectRules }
+        : {}),
+  };
+
   const extensions: HarnessExtension<CodingControlState>[] = [
-    createTruncationExtension<CodingControlState>(),
-    ...(instructions.length > 0
-      ? [createInstructionsExtension<CodingControlState>(instructions)]
-      : []),
-    ...(skills.length > 0
-      ? [createSkillsExtension<CodingControlState>(skills)]
-      : []),
+    ...(enableTodo ? [createTodoExtension<CodingControlState>(options.todoOptions)] : []),
+    ...(enableQuestion ? [createQuestionExtension<CodingControlState>(options.questionOptions)] : []),
+    ...(enableSubagents ? [createSubagentExtension<CodingControlState>(options.subagentOptions)] : []),
+    ...(hasMcpTools && mcpExt ? [mcpExt] : []),
     ...(options.extraExtensions ?? []),
   ];
 
   return {
     protocol: CODING_PROTOCOL_ID,
     traits: [...CODING_TRAITS],
-    strategy: createCodingAgent({
+    strategy: createCodingActor({
       ...options,
       modelProfile,
+      prompt: resolvedPrompt,
+      // Explicit caller input wins over host config; either disables `prompt`.
+      systemPrompt: options.systemPrompt ?? configSystemPrompt,
     }),
     extensions,
+    commands: [{
+      name: "compact",
+      description: "Summarize the active coding context",
+      async execute(_argument, rt) {
+        const entries = await rt.readEntries({ stopAtEntryId: rt.state.compactionAnchorId ?? rt.baseEntryId ?? null });
+        const anchor = await runCodingCompaction(rt, entries, { policy: options.compaction });
+        return anchor ? "Coding context compacted" : "No conversation to compact";
+      },
+    }],
     idleParkMs: options.idleParkMs,
   };
 }
@@ -117,44 +239,4 @@ export function runCodingAgent(
     (ctx) => createCodingAgentDefinition(ctx, options),
     options,
   );
-}
-
-/**
- * Resolves the built `duya-agent-coding` executable entrypoint relative to this package.
- * Works identically when installed from npm (`dist/index.js` -> `dist/duya-agent-coding.js`) and
- * when running tests against TypeScript source (`src/index.ts` -> `dist/duya-agent-coding.js`).
- */
-export function resolveCodingAgentBin(): string {
-  const sibling = fileURLToPath(new URL("./duya-agent-coding.js", import.meta.url));
-  if (fs.existsSync(sibling)) return sibling;
-  const built = fileURLToPath(new URL("../dist/duya-agent-coding.js", import.meta.url));
-  if (fs.existsSync(built)) return built;
-  throw new Error(
-    `Could not locate built @duya/agent-coding duya-agent-coding.js; checked: ${sibling}, ${built}`,
-  );
-}
-
-/**
- * Builds the Kernel harness registration spec for `@duya/agent-coding`.
- */
-export function resolveCodingAgentHarness(
-  options: ResolveCodingAgentHarnessOptions = {},
-): CodingHarnessRegistration {
-  const args = [resolveCodingAgentBin()];
-  if (options.modelProfile) {
-    args.push("--model", options.modelProfile);
-  }
-  if (options.idleMs !== undefined) {
-    args.push("--idle-ms", String(options.idleMs));
-  }
-  return {
-    name: options.name ?? DEFAULT_CODING_HARNESS_NAME,
-    spec: {
-      type: "command",
-      program: options.program ?? process.execPath,
-      args,
-      cwd: null,
-      env: {},
-    },
-  };
 }

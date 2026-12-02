@@ -30,13 +30,19 @@ describe("@duya/agent-coding architecture boundaries", () => {
     }
   });
 
-  it("consumes @duya/harness exclusively via public package exports (no private/relative escapes)", () => {
-    for (const filename of ["index.ts", "duya-agent-coding.ts"]) {
+  it("consumes @duya/harness exclusively via public package exports and owns its own loop (no createReAct)", () => {
+    for (const filename of ["index.ts", "duya-agent-coding.ts", "loop/actor.ts", "loop/scheduler.ts"]) {
       const file = path.join(SRC_DIR, filename);
       const specs = extractImportSpecifiers(fs.readFileSync(file, "utf8"));
       for (const spec of specs) {
-        expect(spec.startsWith(".."), `${filename} escapes package via ${spec}`).toBe(false);
         expect(spec, `${filename} bypasses harness SDK`).not.toBe("@duya/harness-sdk");
+        expect(spec, `${filename} depends on black-box createReAct starter`).not.toBe(
+          "@duya/harness/kits/react",
+        );
+        if (spec.startsWith("..")) {
+          const resolved = path.resolve(path.dirname(file), spec);
+          expect(resolved.startsWith(SRC_DIR), `${filename} escapes package via ${spec}`).toBe(true);
+        }
       }
     }
   });
