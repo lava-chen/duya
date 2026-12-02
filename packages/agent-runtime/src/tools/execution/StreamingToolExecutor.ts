@@ -31,7 +31,6 @@ import { ToolRetryExecutor } from './retry/ToolRetryExecutor.js'
 import { DEFAULT_RETRY_STRATEGIES } from './retry/BuiltInStrategies.js'
 import type { RetryStrategy } from './retry/types.js'
 import { ToolStreamBuffer } from './ToolStreamBuffer.js'
-import { TransferableBuffer } from './TransferableBuffer.js'
 import type { StreamChunk, BufferConfig } from './stream-types.js'
 import { classifyTool } from './orchestration/classify.js'
 import { ToolBatch, BATCH_STRATEGY } from './orchestration/types.js'
@@ -487,7 +486,6 @@ export class StreamingToolExecutor<TContext extends object = object> {
 
   // Tool stream buffer for high-frequency output
   private streamBuffer: ToolStreamBuffer
-  private transferableBuffer: TransferableBuffer
   private resolveToolKey: (name: string) => string;
 
   constructor(
@@ -544,9 +542,6 @@ export class StreamingToolExecutor<TContext extends object = object> {
       flushInterval: 50,         // 50ms
       maxChunkSize: 64 * 1024,  // 64KB
     }, (message) => this.log('warn', message))
-
-    // Initialize transferable buffer for zero-copy transfer
-    this.transferableBuffer = new TransferableBuffer()
 
     // Set up stream buffer flush handler
     this.streamBuffer.on('flush', (result: { toolUseId: string; items: StreamChunk[] }) => {

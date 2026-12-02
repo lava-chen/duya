@@ -63,5 +63,4 @@ export { ToolRetryExecutor } from './retry/ToolRetryExecutor.js';
 export { DEFAULT_RETRY_STRATEGIES } from './retry/BuiltInStrategies.js';
 export type { RetryAction, RetryDecision, RetryStrategy, ToolFailureContext } from './retry/types.js';
 export { ToolStreamBuffer } from './ToolStreamBuffer.js';
-export { TransferableBuffer } from './TransferableBuffer.js';
 export type { BufferConfig, BufferStats, StreamChunk, StreamType } from './stream-types.js';
