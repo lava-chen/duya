@@ -5,7 +5,7 @@
 ## 负责 / 不负责
 
 - **负责**：`src/server/**`（loopback BFF、Host 连接发现、静态托管）、`src/client/**`（浏览器 API 客户端、SSE、run 流、宿主适配器）、`src/main.tsx`（浏览器入口，挂 `@duya/ui` 的 `App`）。
-- **不负责**：Host 与 worker → `@duya/host`；任何 Electron 代码 → `@duya/desktop`；渲染器组件 → `@duya/ui`；本地文件系统访问 → 无（web 无此能力）。
+- **不负责**：Host 与 worker 的实现和生命周期（Web 只通过 HTTP 连接 Host）；任何 Electron 代码 → `@duya/desktop`；渲染器组件 → `@duya/ui`；本地文件系统访问 → 无（web 无此能力）。
 
 ## 关键文件
 

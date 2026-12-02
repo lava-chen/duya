@@ -8,12 +8,13 @@ Duya：本地优先的 AI Agent 工作台（Desktop / TUI / Web + Rust microkern
 | --- | --- |
 | `kernel/` | 独立 Rust 工作区，包含 daemon、协议、存储、驱动、SDK 和跨进程验证 |
 | `apps/desktop/` | Electron 主进程、preload、渲染入口、语音、桌面资源和安装包 |
-| `apps/cli/` | CLI/TUI、独立 Host 与 worker 装配、发布打包和公开安装器 |
+| `apps/cli/` | CLI/TUI、产品运行时接线、发布打包和公开安装器 |
 | `apps/web/` | 浏览器入口和 loopback BFF，通过 HTTP 连接现行 Host |
-| `packages/` | 共享 UI、Host、Harness、协议、工具和基础库 |
-| `scripts/` | npm 工作区构建、ABI 检查和插件工具 |
+| `packages/` | 当前共享 npm 包：AI、Harness、Client 和 UI |
+| `kernel/sdks/typescript/packages/` | Kernel 协议、Client SDK 和 Harness SDK |
+| `scripts/` | npm 工作区构建、ABI 检查和开发工具 |
 
-当前三端共用 TypeScript Host，Kernel 有独立的协议与发布生命周期。依赖方向、实际例外及退休代码见 [架构文档](docs/architecture.md)。
+当前产品路径仍使用 TypeScript Host；Rust Kernel 有独立的协议与发布生命周期，产品迁移尚未完成。工作区依赖和边界见 [架构文档](docs/architecture.md)。
 
 ## Git 工作流与多 Agent 协作
 

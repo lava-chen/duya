@@ -1,37 +1,14 @@
 # @duya/desktop
 
-> Electron 桌面外壳：拥有 main 进程、preload 桥、窗口、SQLite 启动、Agent Server 子进程、每 bot 频道管道，以及 app-connection 的桌面侧实现。
+Electron Desktop application. It owns the main process, preload bridge, desktop integrations, renderer entry, voice integration, and installer configuration. Shared React UI lives in `@duya/ui` and voice code in `@duya/voice`.
 
-## 负责 / 不负责
+Desktop's shipping product path still uses the TypeScript Host. The Rust Kernel is a separate runtime with product integration in progress. See [repository architecture](../../docs/architecture.md) for the current boundary.
 
-- **负责**：`src/main/**`（进程、IPC、DB、Agent Server、频道、连接器）、`src/preload/**`（contextBridge 全量表面）、`src/contracts/**`；`src/renderer/**` 只是 3 文件挂载壳（`main.tsx` / `global.d.ts` / `vite-env.d.ts`）+ 转发 shim。
-- **不负责**：React 组件 → `@duya/ui`（渲染器已整体搬走，`apps/desktop/src/renderer/main.tsx:3` 只 import `App`）；Host → `@duya/host`；agent 运行时 → `@duya/agent-runtime`；持久化真身 → `@duya/data`。
+## Commands
 
-## 关键文件
+- Development: `npm run -w @duya/desktop dev`
+- Build: `npm run -w @duya/desktop build`
+- Typecheck: `npm run -w @duya/desktop typecheck:source`
+- Tests: `npm run -w @duya/desktop test:source`
 
-| 文件 | 作用 |
-| --- | --- |
-| `apps/desktop/src/main/index.ts:210` | 主进程入口；`:292` 读 `boot.json` 解析数据库路径 |
-| `apps/desktop/src/preload/index.ts:1` | 整个 `contextBridge` 表面（3220 行）—— renderer 能调什么全看这里 |
-| `apps/desktop/src/main/ipc/index.ts:43` | 34 个 `register*Handlers` 的集中导出；`apps/desktop/src/main/ipc/lazy-ipc-registry.ts:1` 是懒注册表 |
-| `apps/desktop/src/main/ipc/contracts.ts:34` | 高风险通道的 zod 入参 schema |
-| `apps/desktop/src/main/agents/server/router.ts:1` | run 路由（4130 行）；`workflow-runtime-manager.ts` 同目录 |
-| `apps/desktop/src/main/agents/server/worker-manager.ts:20` | worker 路径解析：打包走 `resources/harness-bundle/worker-entry.js`（运行时路径，不在仓库内），开发走 `packages/host/bundle/worker-entry.js`（`:25`） |
-| `apps/desktop/src/main/memory-state/migrations/index.ts:42` | `memory-state.db` 的 schema 迁移（**不是** `packages/data` 那套） |
-
-公共面：无。`apps/desktop/package.json` 是 workspace app（`main` → `dist-electron/main.js`），**没有 `exports` map**，不要当库 import。
-
-## 排障入口
-
-| 症状 | 先看这里 |
-| --- | --- |
-| `window.electronAPI` undefined | `apps/desktop/src/preload/index.ts` → `apps/desktop/src/main/ipc/index.ts:43` → `apps/desktop/src/main/ipc/lazy-ipc-registry.ts:1` |
-| IPC 契约整体对不上 | 直接比对 `apps/desktop/src/preload/index.ts` 与 `apps/desktop/src/main/ipc/*.ts` |
-| 白屏 / 窗口没内容 | `apps/desktop/src/main/core/window-manager.ts`（`loadURL`）→ `apps/desktop/index.html`（挂载 `apps/desktop/src/renderer/main.tsx`） |
-| 查不到某个持久化 store | `apps/desktop/src/main/db/core/index.ts:1` 是 barrel，**真身在 `packages/data`**（`apps/desktop/src/main/db/core/session-store.ts:1` 等多为转发 shim） |
-| App Connector / bot 频道连接器不通 | `apps/desktop/src/main/services/app-connections/connector-service.ts:1`（App Connector）**或** `apps/desktop/src/main/channels/connector-runtime.ts:1`（bot 频道）—— 两套子系统 |
-| CI 的 `test` job 红了，但日志说 `Test Files N passed` + `Errors 1 error` | 有一个**未捕获异常**，不是用例失败。查 `Uncaught Exception:` 那行指向哪个文件——2026-10 修过一处：`apps/desktop/src/main/logging/logger.ts` 的写流错误处理曾把 `ENOENT` 抛成未捕获异常（`Logger extends EventEmitter` 而全仓无 `error` 监听器，Node 语义即抛）。回归测试在 `apps/desktop/src/main/__tests__/logger-write-stream-error.test.ts` |
-
-## 构建与发布
-
-运行 `npm run -w @duya/desktop build`。原生资源、Electron 主进程与打包配置由本目录管理。安装包消费 CLI bundle、Host worker 与 Gateway；目录关系及发布 tag 见 [架构文档](../../docs/architecture.md)。
+Check `apps/desktop/package.json` and the current source tree before changing runtime or packaging dependencies; older guides may refer to retired package directories.
