@@ -135,16 +135,6 @@ function diagnoseAgentServer() {
 }
 
 // =============================================================================
-// Gateway Bundle
-// =============================================================================
-
-function diagnoseGatewayBundle() {
-  const bundleGateway = path.join(REPO_ROOT, 'packages', 'gateway', 'bundle', 'gateway-process-entry.js');
-
-  addResult('Gateway Bundle', 'Bundle (esbuild)', '—', checkFile(bundleGateway, 'gateway-process-entry.js').detail, `resources/gateway-bundle/gateway-process-entry.js`, checkFile(bundleGateway, 'gateway-process-entry.js').status);
-}
-
-// =============================================================================
 // Frontend Build
 // =============================================================================
 
@@ -307,7 +297,6 @@ function main() {
   diagnoseEntryPoints();
   diagnoseHostWorkerBundle();
   diagnoseAgentServer();
-  diagnoseGatewayBundle();
   diagnoseFrontend();
   diagnoseNativeModules();
   diagnoseExtraResources();

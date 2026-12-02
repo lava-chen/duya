@@ -107,9 +107,6 @@ const CHECKS = {
   // Extension (extraResources)
   'extension/ directory': [path.join(RESOURCES, 'extension'), true],
 
-  // Gateway bundle (extraResources)
-  'gateway-bundle/ directory': [path.join(RESOURCES, 'gateway-bundle'), true],
-
   // app.asar payload
   'app.asar': [path.join(RESOURCES, 'app.asar'), false],
 };

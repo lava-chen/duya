@@ -78,9 +78,6 @@ extraResources:
   - from: ../cli/bundle/
     to: cli-bundle/
     filter: ["**/*"]
-  - from: ../../packages/gateway/bundle/
-    to: gateway-bundle/
-    filter: ["**/*"]
   # @duya/voice worker (tsc output, CommonJS). resolveSttWorkerPath() expects
   # resources/voice/worker.js in packaged builds.
   - from: voice/dist/

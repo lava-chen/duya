@@ -27,7 +27,6 @@
     "web-app": "npm run -w @duya/web start",
     "build:cli": "npm run -w @duya/cli build",
     "dev:tui": "node apps/cli/dist/index.js tui",
-    "bundle:worker": "npm run -w @duya/cli bundle:worker",
     "build:electron": "npm run -w @duya/desktop build:electron",
     "electron:dev": "npm run -w @duya/desktop dev",
     "electron:build": "npm run -w @duya/desktop build",

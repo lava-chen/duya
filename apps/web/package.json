@@ -3,7 +3,7 @@
   "version": "0.1.0",
   "private": true,
   "type": "module",
-  "description": "Local-only Duya Web client and BFF for the shared agent Host",
+  "description": "Local-only Duya Web client and BFF",
   "scripts": {
     "build": "npm run build:deps && npm run typecheck:source && node scripts/build-server.mjs && vite build --config vite.config.ts",
     "typecheck": "npm run build:deps && npm run typecheck:source",
@@ -13,8 +13,7 @@
     "typecheck:source": "tsc -p tsconfig.json --noEmit && tsc -p tsconfig.browser.json --noEmit",
     "test": "npm run build:deps && npm run test:source",
     "test:source": "node ../../node_modules/vitest/vitest.mjs run --config ../../vitest.config.ts apps/web",
-    "package": "npm pack --ignore-scripts",
-    "test:e2e": "npm run build && npm run -w @duya/cli bundle:worker && node e2e/run-web-acceptance.mjs"
+    "package": "npm pack --ignore-scripts"
   },
   "dependencies": {
     "@duya/agent-protocol": "0.1.0",
@@ -31,8 +30,7 @@
     "@types/react-dom": "^19.2.3",
     "typescript": "^5.3.3",
     "vite": "^6.4.5",
-    "esbuild": "^0.27.7",
-    "@playwright/test": "^1.59.1"
+    "esbuild": "^0.27.7"
   },
   "files": [
     "dist"

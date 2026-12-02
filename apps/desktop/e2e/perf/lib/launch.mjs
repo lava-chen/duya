@@ -48,14 +48,13 @@ export function assertProductionBuild() {
       'the production build is missing:\n'
         + missing.map((file) => `  - ${file}`).join('\n')
         + '\nBuild it first:\n'
-        + '  npm run bundle:worker\n'
         + '  npm run build:electron\n'
         + '  npm run build\n',
     );
   }
   const worker = path.join(REPO_ROOT, 'packages', 'host', 'bundle', 'worker-entry.js');
   if (!fs.existsSync(worker)) {
-    throw new Error(`the worker bundle is missing: ${worker} (run: npm run bundle:worker)`);
+    throw new Error(`the Host worker bundle is missing: ${worker}`);
   }
   return {
     rendererUrl: `file://${path.join(REPO_ROOT, 'apps/desktop/dist', 'index.html')}`,

@@ -9,7 +9,7 @@
     "build:deps": "node ../../scripts/build-packages.mjs --target @duya/desktop",
     "build:renderer": "vite build --config vite.config.ts",
     "build:electron": "node scripts/build-electron.mjs",
-    "prepare:runtime": "node scripts/stage-builtin-plugins.mjs && npm run -w @duya/cli bundle:runtime",
+    "prepare:runtime": "node scripts/stage-builtin-plugins.mjs",
     "dev": "npm run build:deps && npm run prepare:runtime && npm run build:electron && node scripts/build-recorder-worker.mjs && concurrently -k \"npm run dev:renderer -- --port 3000 --strictPort\" \"wait-on http://127.0.0.1:3000 && electron .\"",
     "dev:renderer": "vite --config vite.config.ts",
     "typecheck": "npm run build:deps && npm run typecheck:source",

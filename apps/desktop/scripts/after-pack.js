@@ -380,7 +380,7 @@ module.exports = async function afterPack(context) {
       `[afterPack] FATAL: worker-entry.js not found at ${workerBundlePath}.\n` +
       `  Source packages/host/bundle/worker-entry.js: ${sourceDiagnostic}\n` +
       `  ${packagedResourcesDir}: ${packagedResourcesDiagnostic}\n` +
-      'Run `npm run bundle:worker` before packaging. The host worker cannot start without this entry file.'
+      'The current Host worker cannot start without this entry file.'
     );
   }
   const workerBundleStats = fs.statSync(workerBundlePath);
@@ -404,7 +404,7 @@ module.exports = async function afterPack(context) {
     if (fs.existsSync(sourceWorker)) {
       workerDiagnostic = 'present in the workspace but NOT copied into resources';
     } else {
-      workerDiagnostic = 'not present — run `npm run bundle:worker` before packaging';
+      workerDiagnostic = 'not present';
     }
     throw new Error(
       `[afterPack] FATAL: BashWorker.js not found at ${bashWorkerPath}.\n` +

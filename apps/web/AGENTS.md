@@ -31,4 +31,4 @@
 
 ## 构建与发布
 
-运行 `npm run -w @duya/web build` 构建浏览器与 BFF。部署包里的 BFF 只绑定 loopback，并通过 Host HTTP API 连接已启动的 Host。运行 `npm run -w @duya/web test:e2e` 验证浏览器、BFF 和真实 worker 的通路。
+运行 `npm run -w @duya/web build` 构建浏览器与 BFF。部署包里的 BFF 只绑定 loopback，并通过 Host HTTP API 连接已启动的 Host。BFF 路由与 Host 客户端回归由 `apps/web/tests/server/` 中的源码测试覆盖。

@@ -16,8 +16,8 @@ Reports land in `docs-local/research/perf-harness/` (gitignored) as
 `detectDevServerPort()` only probes 3000–3005, so a dev-server launch can
 load **another worktree's** renderer. The harness always uses
 `DUYA_PREVIEW_MODE=true` + `dist/` (production build) and a per-namespace
-`--user-data-dir`. Required build: `npm run bundle:worker && npm run
-build:electron && npm run build`.
+`--user-data-dir`. Required build: `npm run build:electron && npm run build`.
+The Host worker bundle must already be available at its configured path.
 
 ## The two modules other agents import
 
