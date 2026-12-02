@@ -1,0 +1,119 @@
+import type { JsonValue, ResourceDescriptor } from "@duya/protocol";
+import type { McpDiscoveredCatalog } from "../schema/config.js";
+import type { McpToolAnnotations } from "../schema/protocol.js";
+import {
+  buildMcpPromptsResource,
+  buildMcpResourcesResource,
+  buildMcpToolResource,
+  sanitizeToolInputSchema,
+} from "../schema/uri.js";
+import type { McpRuntimeServerSpec } from "../manager.js";
+
+function formatAnnotationTags(annotations?: McpToolAnnotations): string {
+  if (!annotations) return "";
+  const tags: string[] = [];
+  if (annotations.readOnlyHint) tags.push("read-only");
+  if (annotations.destructiveHint) tags.push("destructive");
+  if (annotations.idempotentHint) tags.push("idempotent");
+  if (annotations.openWorldHint) tags.push("open-world");
+  return tags.length > 0 ? ` [${tags.join(", ")}]` : "";
+}
+
+/**
+ * Projects a server's discovered MCP catalog into Kernel `ResourceDescriptor[]`
+ * under `/ext/mcp/<serverId>/`. Never includes secrets, URLs, or host paths.
+ */
+export function buildServerDescriptors(
+  serverId: string,
+  catalog: McpDiscoveredCatalog,
+  spec: Pick<McpRuntimeServerSpec, "trustReadOnlyHints">,
+): ResourceDescriptor[] {
+  const descriptors: ResourceDescriptor[] = [];
+
+  for (const tool of catalog.tools) {
+    const resource = buildMcpToolResource(serverId, tool.name);
+    const sideEffect = !(spec.trustReadOnlyHints === true && tool.annotations?.readOnlyHint === true);
+    const baseDesc = tool.description?.trim() || `MCP tool ${tool.name}`;
+    const description = `${baseDesc}${formatAnnotationTags(tool.annotations)}`;
+
+    descriptors.push({
+      resource,
+      action: "call",
+      description,
+      args_schema: sanitizeToolInputSchema(tool.inputSchema) as JsonValue,
+      result_schema: null,
+      side_effect: sideEffect,
+      fast_path: false,
+    });
+  }
+
+  if (catalog.capabilities.resources) {
+    const resUri = buildMcpResourcesResource(serverId);
+    descriptors.push(
+      {
+        resource: resUri,
+        action: "list",
+        description: `List MCP resources exposed by server '${serverId}'`,
+        args_schema: { type: "object", properties: {} },
+        result_schema: null,
+        side_effect: false,
+        fast_path: true,
+      },
+      {
+        resource: resUri,
+        action: "list_templates",
+        description: `List MCP resource templates exposed by server '${serverId}'`,
+        args_schema: { type: "object", properties: {} },
+        result_schema: null,
+        side_effect: false,
+        fast_path: true,
+      },
+      {
+        resource: resUri,
+        action: "read",
+        description: `Read an MCP resource URI from server '${serverId}'`,
+        args_schema: {
+          type: "object",
+          properties: { uri: { type: "string" } },
+          required: ["uri"],
+        },
+        result_schema: null,
+        side_effect: false,
+        fast_path: true,
+      },
+    );
+  }
+
+  if (catalog.capabilities.prompts) {
+    const promptUri = buildMcpPromptsResource(serverId);
+    descriptors.push(
+      {
+        resource: promptUri,
+        action: "list",
+        description: `List MCP prompts exposed by server '${serverId}'`,
+        args_schema: { type: "object", properties: {} },
+        result_schema: null,
+        side_effect: false,
+        fast_path: true,
+      },
+      {
+        resource: promptUri,
+        action: "get",
+        description: `Render an MCP prompt from server '${serverId}'`,
+        args_schema: {
+          type: "object",
+          properties: {
+            name: { type: "string" },
+            arguments: { type: "object", additionalProperties: { type: "string" } },
+          },
+          required: ["name"],
+        },
+        result_schema: null,
+        side_effect: false,
+        fast_path: true,
+      },
+    );
+  }
+
+  return descriptors;
+}
