@@ -7,6 +7,8 @@ export * from "./catalog/resolver.js";
 export * from "./adapters/types.js";
 export { openAiAdapter } from "./adapters/openai.js";
 export { openAiResponsesAdapter } from "./adapters/openai-responses.js";
+export { googleVertexAdapter } from "./adapters/google-vertex.js";
+export { bedrockConverseAdapter } from "./adapters/bedrock-converse.js";
 export { anthropicAdapter } from "./adapters/anthropic.js";
 export * from "./errors.js";
 export * from "./runtime.js";

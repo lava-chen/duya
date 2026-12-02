@@ -23,6 +23,17 @@ export interface ModelAdapter {
   ): Promise<ModelCompleteResponse>;
 }
 
+/** Accept only image sources supported by the upstream APIs; never read local files here. */
+export function imageSource(url: string): { type: "url"; url: string } | { type: "base64"; media_type: string; data: string } {
+  const data = /^data:(image\/(?:jpeg|png|gif|webp));base64,([A-Za-z0-9+/]+={0,2})$/i.exec(url);
+  if (data) return { type: "base64", media_type: data[1].toLowerCase(), data: data[2] };
+  try {
+    const parsed = new URL(url);
+    if (parsed.protocol === "https:" && !parsed.username && !parsed.password) return { type: "url", url };
+  } catch { /* reported below */ }
+  throw new AIError("invalid_request", "Image must be an HTTPS URL or a supported base64 data URL");
+}
+
 /** Legacy constructor retained for callers while all HTTP paths use structured errors. */
 export class ModelUpstreamError extends AIError {
   constructor(message: string, status: number) {

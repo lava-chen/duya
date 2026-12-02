@@ -1,16 +1,18 @@
 import { resolveLegacyBuiltinModelSpec } from "../catalog/builtin.js";
-import { fetchResponse, responseError, streamError } from "../errors.js";
+import { AIError, fetchResponse, responseError, streamError } from "../errors.js";
 import { estimateCostMicrosUsd, type ModelProfileConfig } from "../registry.js";
-import type {
-  ContentBlock,
-  ModelCompleteRequest,
-  ModelCompleteResponse,
-  ModelStopReason,
-  TokenUsage,
+import {
+  flattenSystemPrompt,
+  type ContentBlock,
+  type ModelCompleteRequest,
+  type ModelCompleteResponse,
+  type ModelStopReason,
+  type TokenUsage,
 } from "../schema.js";
 import { readSseEvents } from "./sse.js";
 import {
   safeJsonParseObject,
+  imageSource,
   requestHeaders,
   type ModelAdapter,
   type ModelAdapterOptions,
@@ -23,23 +25,24 @@ interface OpenAiToolCallPayload {
 }
 
 type OpenAiWireMessage =
-  | { role: "system"; content: string }
-  | { role: "user"; content: string }
-  | { role: "assistant"; content: string | null; tool_calls?: OpenAiToolCallPayload[] }
+  | { role: "system" | "developer"; content: string }
+  | { role: "user"; content: string | Array<{ type: "text"; text: string } | { type: "image_url"; image_url: { url: string } }> }
+  | { role: "assistant"; content: string | null; reasoning_content?: string; tool_calls?: OpenAiToolCallPayload[] }
   | { role: "tool"; tool_call_id: string; content: string };
 
-function buildOpenAiMessages(req: ModelCompleteRequest): OpenAiWireMessage[] {
+function buildOpenAiMessages(req: ModelCompleteRequest, developerRole = false, replayDeepSeekThinking = false): OpenAiWireMessage[] {
   const out: OpenAiWireMessage[] = [];
-  if (req.system) {
-    out.push({ role: "system", content: req.system });
+  const systemText = flattenSystemPrompt(req.system);
+  if (systemText) {
+    out.push({ role: developerRole ? "developer" : "system", content: systemText });
   }
   for (const msg of req.messages) {
     if (msg.role === "user") {
-      const textParts: string[] = [];
+      const textParts: Array<{ type: "text"; text: string } | { type: "image_url"; image_url: { url: string } }> = [];
       for (const block of msg.content) {
         if (block.type === "tool_result") {
           if (textParts.length > 0) {
-            out.push({ role: "user", content: textParts.join("\n") });
+            out.push({ role: "user", content: textParts.splice(0) });
             textParts.length = 0;
           }
           out.push({
@@ -48,18 +51,28 @@ function buildOpenAiMessages(req: ModelCompleteRequest): OpenAiWireMessage[] {
             content: block.content,
           });
         } else if (block.type === "text") {
-          textParts.push(block.text);
+          textParts.push({ type: "text", text: block.text });
+        } else if (block.type === "image" || block.type === "blob_ref") {
+          const url = block.type === "image" ? block.url : block.uri;
+          if (block.type === "blob_ref" && !block.mimeType.startsWith("image/")) throw new AIError("invalid_request", "Unsupported blob input");
+          imageSource(url);
+          textParts.push({ type: "image_url", image_url: { url } });
         }
       }
       if (textParts.length > 0) {
-        out.push({ role: "user", content: textParts.join("\n") });
+        out.push({ role: "user", content: textParts });
       }
     } else {
       const textParts: string[] = [];
       const toolCalls: OpenAiToolCallPayload[] = [];
+      const reasoningParts: string[] = [];
       for (const block of msg.content) {
         if (block.type === "text") {
           textParts.push(block.text);
+        } else if (block.type === "image" || block.type === "blob_ref") {
+          throw new AIError("invalid_request", "Media input must be in a user message");
+        } else if (block.type === "thinking" && replayDeepSeekThinking && block.provider === "deepseek") {
+          reasoningParts.push(block.text);
         } else if (block.type === "tool_use") {
           toolCalls.push({
             id: block.id,
@@ -78,6 +91,7 @@ function buildOpenAiMessages(req: ModelCompleteRequest): OpenAiWireMessage[] {
       if (toolCalls.length > 0) {
         wireMsg.tool_calls = toolCalls;
       }
+      if (reasoningParts.length > 0) wireMsg.reasoning_content = reasoningParts.join("");
       out.push(wireMsg);
     }
   }
@@ -115,9 +129,9 @@ function buildOpenAiUsage(
       : undefined;
 
   let costMicrosUsd = upstreamCostMicros;
-  const costSource: TokenUsage["costSource"] =
+  let costSource: TokenUsage["costSource"] =
     upstreamCostMicros !== undefined ? "provider_discovered" : undefined;
-  const costApproximate: boolean | undefined =
+  let costApproximate: boolean | undefined =
     upstreamCostMicros !== undefined ? false : undefined;
 
   if (costMicrosUsd === undefined && estimateCostFlag) {
@@ -144,7 +158,8 @@ function buildOpenAiUsage(
 
 function resolveChatCompletionsUrl(baseUrl?: string): string {
   const clean = (baseUrl ?? "https://api.openai.com").replace(/\/+$/, "");
-  return clean.endsWith("/v1") ? `${clean}/chat/completions` : `${clean}/v1/chat/completions`;
+  if (clean.endsWith("/chat/completions")) return clean;
+  return /\/(?:v\d+(?:beta\d*)?|openai)$/i.test(clean) ? `${clean}/chat/completions` : `${clean}/v1/chat/completions`;
 }
 
 export const openAiAdapter: ModelAdapter = {
@@ -155,14 +170,21 @@ export const openAiAdapter: ModelAdapter = {
   ): Promise<ModelCompleteResponse> {
     const fetchFn = opts?.fetchImpl ?? globalThis.fetch;
     const url = resolveChatCompletionsUrl(profile.baseUrl);
+    const nativeOpenAi = new URL(url).hostname === "api.openai.com";
+    const deepSeek = profile.providerId === "deepseek" || new URL(url).hostname === "api.deepseek.com";
+    const reasoningModel = /^(o\d|gpt-5|gpt-6)/i.test(profile.upstreamModel);
     const body: Record<string, unknown> = {
       model: profile.upstreamModel,
-      messages: buildOpenAiMessages(req),
+      messages: buildOpenAiMessages(req, nativeOpenAi && reasoningModel, deepSeek && Boolean(req.tools?.length)),
       stream: true,
       stream_options: { include_usage: true },
     };
-    if (req.maxTokens != null) body.max_tokens = req.maxTokens;
+    if (req.maxTokens != null) body[nativeOpenAi ? "max_completion_tokens" : "max_tokens"] = req.maxTokens;
     if (req.temperature != null) body.temperature = req.temperature;
+    if (deepSeek && req.providerOptions?.thinking && typeof req.providerOptions.thinking === "object") body.thinking = req.providerOptions.thinking;
+    if (deepSeek && typeof req.providerOptions?.reasoningEffort === "string") body.reasoning_effort = req.providerOptions.reasoningEffort;
+    if (req.toolChoice != null) body.tool_choice = typeof req.toolChoice === "string" ? req.toolChoice : { type: "function", function: { name: req.toolChoice.name } };
+    if (req.parallelToolCalls != null) body.parallel_tool_calls = req.parallelToolCalls;
     if (req.tools && req.tools.length > 0) {
       body.tools = req.tools.map((t) => ({
         type: "function",
@@ -170,6 +192,7 @@ export const openAiAdapter: ModelAdapter = {
           name: t.name,
           description: t.description,
           parameters: t.inputSchema,
+          ...(t.strict !== undefined ? { strict: t.strict } : {}),
         },
       }));
     }
@@ -195,6 +218,7 @@ export const openAiAdapter: ModelAdapter = {
           finish_reason?: string | null;
           message?: {
             content?: string | null;
+            refusal?: string | null;
             reasoning_content?: string | null;
             tool_calls?: OpenAiToolCallPayload[];
           };
@@ -204,10 +228,13 @@ export const openAiAdapter: ModelAdapter = {
       const choice = json.choices?.[0];
       const blocks: ContentBlock[] = [];
       if (choice?.message?.reasoning_content) {
-        blocks.push({ type: "thinking", text: choice.message.reasoning_content });
+        blocks.push({ type: "thinking", text: choice.message.reasoning_content, provider: deepSeek ? "deepseek" : "openai" });
       }
       if (choice?.message?.content) {
         blocks.push({ type: "text", text: choice.message.content });
+      }
+      if (choice?.message?.refusal) {
+        blocks.push({ type: "text", text: choice.message.refusal });
       }
       const toolCalls = choice?.message?.tool_calls ?? [];
       for (const tc of toolCalls) {
@@ -220,15 +247,23 @@ export const openAiAdapter: ModelAdapter = {
       }
       const inputTokens = Number(json.usage?.prompt_tokens ?? 0);
       const outputTokens = Number(json.usage?.completion_tokens ?? 0);
+      const cacheReadTokens =
+        json.usage?.prompt_tokens_details?.cached_tokens != null
+          ? Number(json.usage.prompt_tokens_details.cached_tokens)
+          : undefined;
+      const reasoningTokens =
+        json.usage?.completion_tokens_details?.reasoning_tokens != null
+          ? Number(json.usage.completion_tokens_details.reasoning_tokens)
+          : undefined;
       return {
         content: blocks,
         stopReason: mapStopReason(choice?.finish_reason, toolCalls.length > 0),
         usage: buildOpenAiUsage(
           profile,
-          inputTokens,
+          Math.max(0, inputTokens - (cacheReadTokens ?? 0)),
           outputTokens,
-          json.usage?.prompt_tokens_details?.cached_tokens,
-          json.usage?.completion_tokens_details?.reasoning_tokens,
+          cacheReadTokens,
+          reasoningTokens,
           json.usage?.cost,
           opts?.estimateCost !== false,
         ),
@@ -239,6 +274,7 @@ export const openAiAdapter: ModelAdapter = {
     let text = "";
     let thinking = "";
     let finishReason: string | null = null;
+    let streamDone = false;
     let inputTokens = 0;
     let outputTokens = 0;
     let cacheReadTokens: number | undefined;
@@ -250,7 +286,7 @@ export const openAiAdapter: ModelAdapter = {
     >();
 
     for await (const ev of readSseEvents(resp.body)) {
-      if (ev.data === "[DONE]") break;
+      if (ev.data === "[DONE]") { streamDone = true; break; }
       let parsed: Record<string, unknown>;
       try {
         parsed = JSON.parse(ev.data) as Record<string, unknown>;
@@ -278,6 +314,7 @@ export const openAiAdapter: ModelAdapter = {
             finish_reason?: string | null;
             delta?: {
               content?: string | null;
+              refusal?: string | null;
               reasoning_content?: string | null;
               tool_calls?: Array<{
                 index?: number;
@@ -300,6 +337,10 @@ export const openAiAdapter: ModelAdapter = {
       if (typeof delta.content === "string" && delta.content.length > 0) {
         text += delta.content;
         opts?.onDelta?.({ type: "text_delta", text: delta.content });
+      }
+      if (typeof delta.refusal === "string" && delta.refusal.length > 0) {
+        text += delta.refusal;
+        opts?.onDelta?.({ type: "text_delta", text: delta.refusal });
       }
       if (Array.isArray(delta.tool_calls)) {
         for (const tc of delta.tool_calls) {
@@ -328,9 +369,10 @@ export const openAiAdapter: ModelAdapter = {
       }
     }
 
+    if (!streamDone && !finishReason) throw new AIError("protocol_error", "Model stream ended before the response completed", true);
     const blocks: ContentBlock[] = [];
     if (thinking.length > 0) {
-      blocks.push({ type: "thinking", text: thinking });
+      blocks.push({ type: "thinking", text: thinking, provider: deepSeek ? "deepseek" : "openai" });
     }
     if (text.length > 0) {
       blocks.push({ type: "text", text });
@@ -350,7 +392,7 @@ export const openAiAdapter: ModelAdapter = {
       stopReason: mapStopReason(finishReason, sortedCalls.length > 0),
       usage: buildOpenAiUsage(
         profile,
-        inputTokens,
+        Math.max(0, inputTokens - (cacheReadTokens ?? 0)),
         outputTokens,
         cacheReadTokens,
         reasoningTokens,

@@ -1,17 +1,19 @@
 import { resolveLegacyBuiltinModelSpec } from "../catalog/builtin.js";
 import { AIError, fetchResponse, responseError, streamError } from "../errors.js";
 import { estimateCostMicrosUsd, type ModelProfileConfig } from "../registry.js";
-import type {
-  ContentBlock,
-  ModelCompleteRequest,
-  ModelCompleteResponse,
-  ModelStopReason,
-  TokenUsage,
+import {
+  flattenSystemPrompt,
+  type ContentBlock,
+  type ModelCompleteRequest,
+  type ModelCompleteResponse,
+  type ModelStopReason,
+  type TokenUsage,
 } from "../schema.js";
 import { readSseEvents } from "./sse.js";
 import {
   requestHeaders,
   safeJsonParseObject,
+  imageSource,
   type ModelAdapter,
   type ModelAdapterOptions,
 } from "./types.js";
@@ -64,20 +66,21 @@ export function resolveResponsesUrl(baseUrl?: string): string {
 
 function buildResponsesInput(req: ModelCompleteRequest): Array<Record<string, unknown>> {
   const input: Array<Record<string, unknown>> = [];
-  if (req.system && req.system.length > 0) {
+  const systemText = flattenSystemPrompt(req.system);
+  if (systemText.length > 0) {
     // Keep system prompt as a leading developer item for Codex & reasoning models.
-    input.push({ role: "developer", content: req.system });
+    input.push({ role: "developer", content: systemText });
   }
 
   let msgIndex = 0;
   for (const msg of req.messages) {
     if (msg.role === "user") {
-      const textParts: string[] = [];
+      const textParts: Array<Record<string, unknown>> = [];
       const flushUserText = () => {
         if (textParts.length === 0) return;
         input.push({
           role: "user",
-          content: [{ type: "input_text", text: textParts.join("\n") }],
+          content: textParts.slice(),
         });
         textParts.length = 0;
       };
@@ -91,22 +94,41 @@ function buildResponsesInput(req: ModelCompleteRequest): Array<Record<string, un
             output: block.content.length > 0 ? block.content : "(no tool output)",
           });
         } else if (block.type === "text" && block.text.length > 0) {
-          textParts.push(block.text);
+          textParts.push({ type: "input_text", text: block.text });
+        } else if (block.type === "image" || block.type === "blob_ref") {
+          const url = block.type === "image" ? block.url : block.uri;
+          if (block.type === "blob_ref" && !block.mimeType.startsWith("image/")) throw new AIError("invalid_request", "Unsupported blob input");
+          imageSource(url);
+          textParts.push({ type: "input_image", image_url: url });
         }
       }
       flushUserText();
     } else {
       let textIndex = 0;
       for (const block of msg.content) {
-        if (block.type === "thinking") {
+        if (block.type === "image" || block.type === "blob_ref") {
+          throw new AIError("invalid_request", "Media input must be in a user message");
+        } else if (block.type === "thinking") {
+          if (block.provider && block.provider !== "openai" && block.provider !== "openai-responses") {
+            continue;
+          }
           const signatureObj = block.signature ? safeJsonParseObject(block.signature) : null;
           if (signatureObj && signatureObj.type === "reasoning") {
             input.push(signatureObj);
+          }
+        } else if (block.type === "opaque") {
+          if (
+            (block.provider === "openai" || block.provider === "openai-responses") &&
+            block.payload &&
+            typeof block.payload === "object"
+          ) {
+            input.push(block.payload as Record<string, unknown>);
           }
         } else if (block.type === "text" && block.text.length > 0) {
           input.push({
             type: "message",
             role: "assistant",
+            ...(block.phase ? { phase: block.phase } : {}),
             id: `msg_${msgIndex}_${textIndex++}`,
             status: "completed",
             content: [{ type: "output_text", text: block.text, annotations: [] }],
@@ -191,7 +213,8 @@ function mapStopReason(
 
 type StreamSlot =
   | { kind: "thinking"; text: string; signature?: string; itemId?: string }
-  | { kind: "text"; text: string }
+  | { kind: "text"; text: string; phase?: "commentary" | "final_answer" }
+  | { kind: "opaque"; payload: Record<string, unknown> }
   | { kind: "tool_use"; id: string; name: string; argsText: string; announcedName: boolean };
 
 function extractItemText(content: unknown): string {
@@ -235,13 +258,16 @@ function finalizeSlots(slots: Iterable<StreamSlot>): ContentBlock[] {
         blocks.push({
           type: "thinking",
           text: slot.text,
+          provider: "openai-responses",
           ...(slot.signature ? { signature: slot.signature } : {}),
         });
       }
     } else if (slot.kind === "text") {
       if (slot.text.length > 0) {
-        blocks.push({ type: "text", text: slot.text });
+        blocks.push({ type: "text", text: slot.text, ...(slot.phase ? { phase: slot.phase } : {}) });
       }
+    } else if (slot.kind === "opaque") {
+      blocks.push({ type: "opaque", provider: "openai-responses", payload: slot.payload });
     } else {
       blocks.push({
         type: "tool_use",
@@ -269,7 +295,7 @@ function blocksFromJsonResponse(outputItems: unknown): ContentBlock[] {
         ...(typeof item.id === "string" ? { itemId: item.id } : {}),
       });
     } else if (item.type === "message") {
-      slots.push({ kind: "text", text: extractItemText(item.content) });
+      slots.push({ kind: "text", text: extractItemText(item.content), ...(item.phase === "commentary" || item.phase === "final_answer" ? { phase: item.phase } : {}) });
     } else if (item.type === "function_call") {
       slots.push({
         kind: "tool_use",
@@ -282,6 +308,8 @@ function blocksFromJsonResponse(outputItems: unknown): ContentBlock[] {
         argsText: typeof item.arguments === "string" ? item.arguments : "{}",
         announcedName: true,
       });
+    } else if (typeof item.type === "string") {
+      slots.push({ kind: "opaque", payload: item });
     }
     idx++;
   }
@@ -301,10 +329,10 @@ export const openAiResponsesAdapter: ModelAdapter = {
     const body: Record<string, unknown> = {
       model: profile.upstreamModel,
       input: buildResponsesInput(req),
-      store: false,
+      store: req.providerOptions?.store === true,
       stream: true,
-      tool_choice: "auto",
-      parallel_tool_calls: true,
+      tool_choice: typeof req.toolChoice === "object" ? { type: "function", name: req.toolChoice.name } : (req.toolChoice ?? "auto"),
+      parallel_tool_calls: req.parallelToolCalls ?? true,
       include: ["reasoning.encrypted_content"],
     };
     if (codexBackend) {
@@ -316,15 +344,24 @@ export const openAiResponsesAdapter: ModelAdapter = {
     if (req.temperature != null) {
       body.temperature = req.temperature;
     }
-    if (req.tools && req.tools.length > 0) {
-      body.tools = req.tools.map((t) => ({
+    if (typeof req.providerOptions?.previousResponseId === "string" && req.providerOptions.previousResponseId) {
+      body.previous_response_id = req.providerOptions.previousResponseId;
+    }
+    if (req.providerOptions?.reasoning && typeof req.providerOptions.reasoning === "object") {
+      body.reasoning = req.providerOptions.reasoning;
+    }
+    const nativeTools = req.providerOptions?.responsesTools;
+    if (nativeTools !== undefined && (!Array.isArray(nativeTools) || nativeTools.some((tool) => !tool || typeof tool !== "object" || Array.isArray(tool) || typeof tool.type !== "string"))) {
+      throw new AIError("invalid_request", "responsesTools must be an array of tool objects with a type");
+    }
+    const tools = (req.tools ?? []).map((t) => ({
         type: "function",
         name: t.name,
         description: t.description,
         parameters: t.inputSchema,
-        strict: false,
+        strict: t.strict ?? false,
       }));
-    }
+    if (tools.length || (Array.isArray(nativeTools) && nativeTools.length)) body.tools = [...tools, ...(Array.isArray(nativeTools) ? nativeTools : [])];
 
     const headers: Record<string, string> = {
       "content-type": "application/json",
@@ -347,6 +384,7 @@ export const openAiResponsesAdapter: ModelAdapter = {
     const contentType = resp.headers.get("content-type")?.toLowerCase() ?? "";
     if (contentType.includes("application/json") && !contentType.includes("text/event-stream")) {
       const json = (await resp.json()) as {
+        id?: string;
         status?: string;
         incomplete_details?: { reason?: unknown } | null;
         error?: unknown;
@@ -363,6 +401,7 @@ export const openAiResponsesAdapter: ModelAdapter = {
         stopReason: mapStopReason(json.status, json.incomplete_details?.reason, hasToolUse),
         usage: buildResponsesUsage(profile, json.usage, opts?.estimateCost !== false),
         model: profile.upstreamModel,
+        ...(json.id ? { responseId: json.id } : {}),
       };
     }
 
@@ -375,6 +414,7 @@ export const openAiResponsesAdapter: ModelAdapter = {
     let terminalStatus: string | undefined;
     let incompleteReason: unknown;
     let usagePayload: ResponsesUsagePayload | undefined;
+    let responseId: string | undefined;
 
     const getOrCreateSlot = (outputIndex: number, item: Record<string, unknown>): StreamSlot | undefined => {
       const existing = slotsByOutputIndex.get(outputIndex);
@@ -388,7 +428,7 @@ export const openAiResponsesAdapter: ModelAdapter = {
           ...(typeof item.id === "string" ? { itemId: item.id } : {}),
         };
       } else if (item.type === "message") {
-        created = { kind: "text", text: "" };
+        created = { kind: "text", text: "", ...(item.phase === "commentary" || item.phase === "final_answer" ? { phase: item.phase } : {}) };
       } else if (item.type === "function_call") {
         const name = typeof item.name === "string" ? item.name : "";
         const argsText = typeof item.arguments === "string" ? item.arguments : "";
@@ -412,6 +452,8 @@ export const openAiResponsesAdapter: ModelAdapter = {
             argsDelta: argsText,
           });
         }
+      } else if (typeof item.type === "string") {
+        created = { kind: "opaque", payload: item };
       }
       if (created) {
         orderedKeys.push(outputIndex);
@@ -520,7 +562,9 @@ export const openAiResponsesAdapter: ModelAdapter = {
         const slot = getOrCreateSlot(idx, item);
         if (!slot) continue;
 
-        if (item.type === "reasoning" && slot.kind === "thinking") {
+        if (slot.kind === "opaque") {
+          slot.payload = item;
+        } else if (item.type === "reasoning" && slot.kind === "thinking") {
           const itemText = extractReasoningText(item);
           if (itemText && slot.text.length === 0) {
             slot.text = itemText;
@@ -530,6 +574,7 @@ export const openAiResponsesAdapter: ModelAdapter = {
           }
           slot.signature = JSON.stringify(item);
         } else if (item.type === "message" && slot.kind === "text") {
+          if (item.phase === "commentary" || item.phase === "final_answer") slot.phase = item.phase;
           const itemText = extractItemText(item.content);
           if (itemText && slot.text.length === 0) {
             slot.text = itemText;
@@ -565,6 +610,7 @@ export const openAiResponsesAdapter: ModelAdapter = {
       if (type === "response.completed" || type === "response.incomplete") {
         const response = parsed.response as
           | {
+              id?: string;
               status?: string;
               incomplete_details?: { reason?: unknown } | null;
               usage?: ResponsesUsagePayload;
@@ -572,6 +618,7 @@ export const openAiResponsesAdapter: ModelAdapter = {
             }
           | undefined;
         if (response) {
+          responseId = response.id;
           terminalStatus = response.status ?? (type === "response.incomplete" ? "incomplete" : "completed");
           incompleteReason = response.incomplete_details?.reason;
           if (response.usage) usagePayload = response.usage;
@@ -594,6 +641,7 @@ export const openAiResponsesAdapter: ModelAdapter = {
       }
     }
 
+    if (!terminalStatus) throw new AIError("protocol_error", "Model stream ended before the response completed", true);
     const orderedSlots: StreamSlot[] = [];
     for (const key of orderedKeys) {
       const slot = slotsByOutputIndex.get(key);
@@ -607,6 +655,7 @@ export const openAiResponsesAdapter: ModelAdapter = {
       stopReason: mapStopReason(terminalStatus, incompleteReason, hasToolUse),
       usage: buildResponsesUsage(profile, usagePayload, opts?.estimateCost !== false),
       model: profile.upstreamModel,
+      ...(responseId ? { responseId } : {}),
     };
   },
 };

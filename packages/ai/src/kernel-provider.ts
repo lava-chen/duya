@@ -39,7 +39,34 @@ function normalizePrefix(raw?: string): string {
 
 function parseCompleteRequest(args: unknown): ModelCompleteRequest {
   const obj = (args && typeof args === "object" ? args : {}) as Record<string, unknown>;
+  if (obj.messages !== undefined && !Array.isArray(obj.messages)) throw new AIError("invalid_request", "Invalid model messages");
   if (Array.isArray(obj.messages)) {
+    const record = (value: unknown): value is Record<string, unknown> => !!value && typeof value === "object" && !Array.isArray(value);
+    const validBlock = (value: unknown): boolean => {
+      if (!record(value) || typeof value.type !== "string") return false;
+      switch (value.type) {
+        case "text": return typeof value.text === "string";
+        case "image": return typeof value.url === "string";
+        case "blob_ref": return typeof value.uri === "string" && typeof value.mimeType === "string";
+        case "thinking": return typeof value.text === "string";
+        case "tool_use": return typeof value.id === "string" && typeof value.name === "string" && record(value.input);
+        case "tool_result": return typeof value.toolUseId === "string" && typeof value.ok === "boolean" && typeof value.content === "string";
+        case "opaque": return typeof value.provider === "string" && "payload" in value;
+        default: return false;
+      }
+    };
+    if (!obj.messages.every((message) => record(message) && (message.role === "user" || message.role === "assistant") && Array.isArray(message.content) && message.content.every(validBlock))) {
+      throw new AIError("invalid_request", "Invalid model messages");
+    }
+    if (obj.tools !== undefined && (!Array.isArray(obj.tools) || !obj.tools.every((tool) => record(tool) && typeof tool.name === "string" && typeof tool.description === "string" && record(tool.inputSchema) && (tool.strict === undefined || typeof tool.strict === "boolean")))) {
+      throw new AIError("invalid_request", "Invalid model tools");
+    }
+    if (obj.providerOptions !== undefined && !record(obj.providerOptions)) throw new AIError("invalid_request", "Invalid provider options");
+    if (obj.system !== undefined && typeof obj.system !== "string" && !(Array.isArray(obj.system) && obj.system.every((part) => record(part) && typeof part.text === "string"))) throw new AIError("invalid_request", "Invalid system prompt");
+    if (obj.maxTokens !== undefined && (typeof obj.maxTokens !== "number" || !Number.isInteger(obj.maxTokens) || obj.maxTokens < 0)) throw new AIError("invalid_request", "Invalid maxTokens");
+    if (obj.temperature !== undefined && (typeof obj.temperature !== "number" || !Number.isFinite(obj.temperature))) throw new AIError("invalid_request", "Invalid temperature");
+    if (obj.parallelToolCalls !== undefined && typeof obj.parallelToolCalls !== "boolean") throw new AIError("invalid_request", "Invalid parallelToolCalls");
+    if (obj.toolChoice !== undefined && !(["auto", "none", "required"].includes(String(obj.toolChoice)) || (record(obj.toolChoice) && typeof obj.toolChoice.name === "string"))) throw new AIError("invalid_request", "Invalid toolChoice");
     return obj as unknown as ModelCompleteRequest;
   }
   const prompt = typeof obj.prompt === "string" ? obj.prompt : "";
@@ -166,10 +193,11 @@ export async function startModelProviderServer(
           });
         };
 
-        const req = parseCompleteRequest(payload.args);
         const callOptions = { signal: ac.signal, onDelta, fetchImpl: options.fetchImpl };
         const completion = Promise.resolve().then(() => {
-          if ("providerId" in profile) {
+          const req = parseCompleteRequest(payload.args);
+          // ModelProfileConfig also declares an optional providerId, so discriminate on accountId.
+          if ("accountId" in profile) {
             if (!options.runtime) throw new AIError("auth_invalid", "Account-backed profiles require a Host runtime");
             return options.runtime.complete(profile, req, callOptions);
           }
@@ -180,7 +208,7 @@ export async function startModelProviderServer(
           .then((response) => {
             inflight.delete(frame.id);
             const usage: UsageTotals = {
-              input_tokens: response.usage.inputTokens,
+              input_tokens: response.usage.inputTokens + (response.usage.cacheReadTokens ?? 0) + (response.usage.cacheWriteTokens ?? 0),
               output_tokens: response.usage.outputTokens,
               cost_micros_usd: response.usage.costMicrosUsd ?? 0,
               invocations: 1,

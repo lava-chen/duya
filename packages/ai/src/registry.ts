@@ -2,6 +2,7 @@ export type ModelProtocol = "openai" | "anthropic";
 
 export interface ModelProfileConfig {
   id: string;
+  providerId?: string;
   protocol: ModelProtocol;
   upstreamModel: string;
   baseUrl?: string;

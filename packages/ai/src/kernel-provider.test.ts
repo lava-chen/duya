@@ -56,6 +56,43 @@ describe("startModelProviderServer", () => {
     }
   });
 
+  it("rejects malformed model messages without closing the provider", async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "duya-ai-invalid-"));
+    tempDirs.push(dir);
+    const socketPath = path.join(dir, "model.sock");
+    let calls = 0;
+    const server = await startModelProviderServer({
+      socketPath,
+      profiles: [{ id: "default", protocol: "openai", upstreamModel: "gpt-4o" }],
+      fetchImpl: async () => { calls++; return Response.json({ choices: [{ message: { content: "ok" }, finish_reason: "stop" }] }); },
+    });
+    const frame = (id: string, args: unknown): WireFrame => ({ frame: "call", id, epoch: null, op: "provider.invoke", payload: { resource: "/models/default", action: "complete", args: args as never } });
+    try {
+      const replies = await sendNdjsonAndCollect(socketPath, [
+        frame("bad", { messages: [{ role: "user", content: [{ type: "image" }] }] }),
+        frame("good", { messages: [{ role: "user", content: [{ type: "text", text: "hello" }] }] }),
+      ], 2);
+      expect(replies.find((reply) => reply.frame === "reply" && reply.id === "bad")).toMatchObject({ ok: false, error: { details: { aiCode: "invalid_request" } } });
+      expect(replies.find((reply) => reply.frame === "reply" && reply.id === "good")).toMatchObject({ ok: true });
+      expect(calls).toBe(1);
+    } finally { await server.close(); }
+  });
+
+  it("accounts for cached input in the Kernel usage total", async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "duya-ai-usage-"));
+    tempDirs.push(dir);
+    const socketPath = path.join(dir, "model.sock");
+    const server = await startModelProviderServer({
+      socketPath,
+      profiles: [{ id: "default", protocol: "openai", upstreamModel: "gpt-4o" }],
+      fetchImpl: async () => Response.json({ choices: [{ message: { content: "ok" }, finish_reason: "stop" }], usage: { prompt_tokens: 100, completion_tokens: 5, prompt_tokens_details: { cached_tokens: 40 } } }),
+    });
+    try {
+      const frames = await sendNdjsonAndCollect(socketPath, [{ frame: "call", id: "usage", epoch: null, op: "provider.invoke", payload: { resource: "/models/default", action: "complete", args: { prompt: "hello" } } }], 1);
+      expect(frames[0]).toMatchObject({ ok: true, result: { usage: { input_tokens: 100 }, output: { usage: { inputTokens: 60, cacheReadTokens: 40 } } } });
+    } finally { await server.close(); }
+  });
+
   it("streams push/delta frames and returns UsageTotals.cost_micros_usd over UDS", async () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), "duya-ai-prov-"));
     tempDirs.push(dir);

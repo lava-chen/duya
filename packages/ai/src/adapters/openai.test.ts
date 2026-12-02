@@ -81,7 +81,7 @@ describe("openAiAdapter", () => {
     ]);
     expect(res.stopReason).toBe("tool_use");
     expect(res.content).toEqual([
-      { type: "thinking", text: "think " },
+      { type: "thinking", text: "think ", provider: "openai" },
       { type: "text", text: "Hello" },
       { type: "tool_use", id: "call_1", name: "read", input: { path: "a.ts" } },
     ]);

@@ -261,7 +261,7 @@ describe("ModelCatalogResolver & ModelRuntime catalog integration", () => {
         }),
     });
     expect(res1.usage).toMatchObject({
-      inputTokens: 1000,
+      inputTokens: 800,
       outputTokens: 500,
       cacheReadTokens: 200,
       costMicrosUsd: 12_345,

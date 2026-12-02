@@ -88,6 +88,7 @@ describe("anthropicAdapter", () => {
           event: "message_delta",
           data: { type: "message_delta", delta: { stop_reason: "tool_use" }, usage: { output_tokens: 100 } },
         },
+        { event: "message_stop", data: { type: "message_stop" } },
       ]);
     };
 
@@ -110,7 +111,7 @@ describe("anthropicAdapter", () => {
     ]);
     expect(res.stopReason).toBe("tool_use");
     expect(res.content).toEqual([
-      { type: "thinking", text: "Step 1.", signature: "sig_abc_123" },
+      { type: "thinking", text: "Step 1.", provider: "anthropic", signature: "sig_abc_123" },
       { type: "text", text: "Reading file." },
       { type: "tool_use", id: "toolu_1", name: "read", input: { path: "/workspace/a.ts" } },
     ]);

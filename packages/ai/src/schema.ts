@@ -5,11 +5,45 @@
  * Strictly zero Node APIs and zero Harness-specific persistence concepts.
  */
 
+export type CacheHint = "prefix_boundary" | "ephemeral";
+
+export interface BlobRef {
+  uri: string;
+  mimeType: string;
+  sha256?: string;
+  bytes?: number;
+}
+
+export interface SystemPart {
+  text: string;
+  cacheHint?: CacheHint;
+}
+
 export type ContentBlock =
-  | { type: "text"; text: string }
-  | { type: "thinking"; text: string; signature?: string; redactedData?: string; providerMeta?: Record<string, unknown> }
-  | { type: "tool_use"; id: string; name: string; input: Record<string, unknown> }
-  | { type: "tool_result"; toolUseId: string; ok: boolean; content: string };
+  | { type: "text"; text: string; cacheHint?: CacheHint; phase?: "commentary" | "final_answer"; providerMeta?: Record<string, unknown> }
+  | { type: "image"; url: string; mimeType?: string; cacheHint?: CacheHint }
+  | {
+      type: "thinking";
+      text: string;
+      /** Originating provider id (e.g. "anthropic", "openai-responses") for safe cross-model replay. */
+      provider?: string;
+      signature?: string;
+      redactedData?: string;
+      providerMeta?: Record<string, unknown>;
+    }
+  | { type: "tool_use"; id: string; name: string; input: Record<string, unknown>; providerMeta?: Record<string, unknown> }
+  | { type: "tool_result"; toolUseId: string; ok: boolean; content: string; cacheHint?: CacheHint }
+  | { type: "blob_ref"; uri: string; mimeType: string; sha256?: string; bytes?: number; cacheHint?: CacheHint }
+  | { type: "opaque"; provider: string; payload: unknown };
+
+export function flattenSystemPrompt(system?: string | ReadonlyArray<SystemPart>): string {
+  if (!system) return "";
+  if (typeof system === "string") return system;
+  return system
+    .map((p) => p.text)
+    .filter((t) => t.length > 0)
+    .join("\n\n");
+}
 
 export type CatalogSource =
   | "user_override"
@@ -99,20 +133,27 @@ export type ModelStreamDelta =
 export interface ModelMessage {
   role: "user" | "assistant";
   content: ContentBlock[];
+  cacheHint?: CacheHint;
 }
 
 export interface ModelToolDef {
   name: string;
   description: string;
   inputSchema: Record<string, unknown>;
+  cacheHint?: CacheHint;
+  strict?: boolean;
 }
 
 export interface ModelCompleteRequest {
-  system?: string;
+  system?: string | SystemPart[];
   messages: ModelMessage[];
   tools?: ModelToolDef[];
   maxTokens?: number;
   temperature?: number;
+  toolChoice?: "auto" | "none" | "required" | { name: string };
+  parallelToolCalls?: boolean;
+  /** Provider-specific pass-through options (e.g. previousResponseId, cachedContent, reasoningEffort). */
+  providerOptions?: Record<string, unknown>;
 }
 
 export type ModelStopReason = "end_turn" | "tool_use" | "max_tokens";
@@ -134,6 +175,8 @@ export interface ModelProfile {
   modelId: string;
   accountId: string;
   baseUrlOverride?: string;
+  /** Non-secret provider configuration, overridden by per-request options. */
+  providerOptions?: Record<string, unknown>;
   contextWindow?: number;
   maxOutputTokens?: number;
   inputMicrosUsdPerMTok?: number;
@@ -157,6 +200,7 @@ export interface ModelCompleteResponse {
   stopReason: ModelStopReason;
   usage: TokenUsage;
   model: string;
+  responseId?: string;
 }
 
 export function isModelStreamDelta(value: unknown): value is ModelStreamDelta {

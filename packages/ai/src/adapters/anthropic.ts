@@ -1,89 +1,134 @@
 import { resolveLegacyBuiltinModelSpec } from "../catalog/builtin.js";
-import { fetchResponse, responseError, streamError } from "../errors.js";
+import { AIError, fetchResponse, responseError, streamError } from "../errors.js";
 import { estimateCostMicrosUsd, type ModelProfileConfig } from "../registry.js";
 import type {
   ContentBlock,
   ModelCompleteRequest,
   ModelCompleteResponse,
   ModelStopReason,
-  TokenUsage,
 } from "../schema.js";
 import { readSseEvents } from "./sse.js";
 import {
   safeJsonParseObject,
+  imageSource,
   requestHeaders,
   type ModelAdapter,
   type ModelAdapterOptions,
 } from "./types.js";
 
+type AnthropicCacheControl = { type: "ephemeral" };
+
 type AnthropicWireBlock =
-  | { type: "text"; text: string }
+  | { type: "text"; text: string; cache_control?: AnthropicCacheControl }
   | { type: "thinking"; thinking: string; signature?: string }
   | { type: "redacted_thinking"; data: string }
   | { type: "tool_use"; id: string; name: string; input: Record<string, unknown> }
-  | { type: "tool_result"; tool_use_id: string; content: string; is_error?: boolean };
+  | { type: "tool_result"; tool_use_id: string; content: string; is_error?: boolean; cache_control?: AnthropicCacheControl }
+  | Record<string, unknown>;
+
+function toCacheControl(hint?: string): AnthropicCacheControl | undefined {
+  return hint === "prefix_boundary" || hint === "ephemeral" ? { type: "ephemeral" } : undefined;
+}
+
+function isAnthropicThinkingBlock(provider?: string): boolean {
+  return !provider || provider === "anthropic";
+}
+
+function buildAnthropicSystem(
+  system: ModelCompleteRequest["system"],
+): string | Array<{ type: "text"; text: string; cache_control?: AnthropicCacheControl }> | undefined {
+  if (!system) return undefined;
+  if (typeof system === "string") return system;
+  const parts = system
+    .filter((p) => p.text.length > 0)
+    .map((p) => {
+      const cc = toCacheControl(p.cacheHint);
+      return {
+        type: "text" as const,
+        text: p.text,
+        ...(cc ? { cache_control: cc } : {}),
+      };
+    });
+  return parts.length > 0 ? parts : undefined;
+}
 
 function buildAnthropicMessages(
   req: ModelCompleteRequest,
 ): Array<{ role: "user" | "assistant"; content: AnthropicWireBlock[] }> {
-  return req.messages.map((msg) => ({
-    role: msg.role,
-    content: msg.content.map((block): AnthropicWireBlock => {
+  return req.messages.map((msg) => {
+    const wireBlocks: AnthropicWireBlock[] = [];
+    for (const block of msg.content) {
       switch (block.type) {
-        case "text":
-          return { type: "text", text: block.text };
+        case "text": {
+          const cc = toCacheControl(block.cacheHint);
+          wireBlocks.push({
+            type: "text",
+            text: block.text,
+            ...(cc ? { cache_control: cc } : {}),
+          });
+          break;
+        }
+        case "image": {
+          if (msg.role !== "user") throw new AIError("invalid_request", "Image input must be in a user message");
+          const cc = toCacheControl(block.cacheHint);
+          wireBlocks.push({ type: "image", source: imageSource(block.url), ...(cc ? { cache_control: cc } : {}) });
+          break;
+        }
         case "thinking":
-          if (block.redactedData !== undefined) return { type: "redacted_thinking", data: block.redactedData };
-          return {
-            type: "thinking",
-            thinking: block.text,
-            ...(block.signature !== undefined ? { signature: block.signature } : {}),
-          };
+          // Only replay Anthropic thinking signatures/redacted payloads to Anthropic to avoid cross-provider 400s.
+          if (!isAnthropicThinkingBlock(block.provider)) break;
+          if (block.redactedData !== undefined) {
+            wireBlocks.push({ type: "redacted_thinking", data: block.redactedData });
+          } else {
+            wireBlocks.push({
+              type: "thinking",
+              thinking: block.text,
+              ...(block.signature !== undefined ? { signature: block.signature } : {}),
+            });
+          }
+          break;
         case "tool_use":
-          return { type: "tool_use", id: block.id, name: block.name, input: block.input };
-        case "tool_result":
-          return {
+          wireBlocks.push({ type: "tool_use", id: block.id, name: block.name, input: block.input });
+          break;
+        case "tool_result": {
+          const cc = toCacheControl(block.cacheHint);
+          wireBlocks.push({
             type: "tool_result",
             tool_use_id: block.toolUseId,
             content: block.content,
             is_error: !block.ok,
-          };
+            ...(cc ? { cache_control: cc } : {}),
+          });
+          break;
+        }
+        case "opaque":
+          if (block.provider === "anthropic" && block.payload && typeof block.payload === "object") {
+            wireBlocks.push(block.payload as Record<string, unknown>);
+          }
+          break;
+        case "blob_ref": {
+          if (msg.role !== "user" || !block.mimeType.startsWith("image/")) throw new AIError("invalid_request", "Unsupported blob input");
+          const cc = toCacheControl(block.cacheHint);
+          wireBlocks.push({ type: "image", source: imageSource(block.uri), ...(cc ? { cache_control: cc } : {}) });
+          break;
+        }
       }
-    }),
-  }));
+    }
+    const msgCc = toCacheControl(msg.cacheHint);
+    if (msgCc && wireBlocks.length > 0) {
+      const last = wireBlocks[wireBlocks.length - 1] as Record<string, unknown>;
+      if (last && (last.type === "text" || last.type === "tool_result") && !last.cache_control) {
+        last.cache_control = msgCc;
+      }
+    }
+    return { role: msg.role, content: wireBlocks };
+  });
 }
 
 function mapStopReason(reason: string | null | undefined, hasToolUse: boolean): ModelStopReason {
   if (reason === "tool_use" || (hasToolUse && !reason)) return "tool_use";
   if (reason === "max_tokens") return "max_tokens";
   return "end_turn";
-}
-
-function buildAnthropicUsage(
-  profile: ModelProfileConfig,
-  inputTokens: number,
-  outputTokens: number,
-  cacheReadTokens: number | undefined,
-  cacheWriteTokens: number | undefined,
-  estimateCostFlag: boolean,
-): TokenUsage {
-  const costMicrosUsd = estimateCostFlag
-    ? estimateCostMicrosUsd(
-        profile,
-        inputTokens,
-        outputTokens,
-        cacheReadTokens ?? 0,
-        cacheWriteTokens ?? 0,
-        resolveLegacyBuiltinModelSpec("anthropic", profile.upstreamModel).pricing,
-      )
-    : undefined;
-  return {
-    inputTokens,
-    outputTokens,
-    ...(cacheReadTokens !== undefined ? { cacheReadTokens } : {}),
-    ...(cacheWriteTokens !== undefined ? { cacheWriteTokens } : {}),
-    ...(costMicrosUsd !== undefined ? { costMicrosUsd } : {}),
-  };
 }
 
 function resolveMessagesUrl(baseUrl?: string): string {
@@ -95,18 +140,20 @@ type ActiveBlock =
   | { kind: "text"; text: string }
   | { kind: "thinking"; text: string; signature: string }
   | { kind: "redacted"; data: string }
-  | { kind: "tool_use"; id: string; name: string; inputJson: string; seededInput?: Record<string, unknown> };
+  | { kind: "tool_use"; id: string; name: string; inputJson: string; seededInput?: Record<string, unknown> }
+  | { kind: "opaque"; payload: Record<string, unknown>; inputJson: string };
 
 function finalizeBlock(block: ActiveBlock): ContentBlock {
   switch (block.kind) {
     case "text":
       return { type: "text", text: block.text };
     case "redacted":
-      return { type: "thinking", text: "", redactedData: block.data };
+      return { type: "thinking", text: "", provider: "anthropic", redactedData: block.data };
     case "thinking":
       return {
         type: "thinking",
         text: block.text,
+        provider: "anthropic",
         ...(block.signature ? { signature: block.signature } : {}),
       };
     case "tool_use":
@@ -118,6 +165,8 @@ function finalizeBlock(block: ActiveBlock): ContentBlock {
           ? safeJsonParseObject(block.inputJson)
           : (block.seededInput ?? {}),
       };
+    case "opaque":
+      return { type: "opaque", provider: "anthropic", payload: { ...block.payload, ...(block.inputJson ? { input: safeJsonParseObject(block.inputJson) } : {}) } };
   }
 }
 
@@ -135,19 +184,41 @@ export const anthropicAdapter: ModelAdapter = {
       messages: buildAnthropicMessages(req),
       stream: true,
     };
-    if (req.system) body.system = req.system;
-    if (req.temperature != null) body.temperature = req.temperature;
+    const anthropicSystem = buildAnthropicSystem(req.system);
+    if (anthropicSystem !== undefined) body.system = anthropicSystem;
+    if (req.temperature != null) {
+      if (typeof req.providerOptions?.anthropicVersion === "string" && req.providerOptions.anthropicVersion >= "2026-10-21") {
+        throw new AIError("invalid_request", "temperature is unsupported by this Anthropic API version");
+      }
+      body.temperature = req.temperature;
+    }
+    if (req.toolChoice != null || req.parallelToolCalls === false) {
+      const choice = req.toolChoice ?? "auto";
+      const type = typeof choice === "object" ? "tool" : choice === "required" ? "any" : choice;
+      body.tool_choice = { type, ...(typeof choice === "object" ? { name: choice.name } : {}), ...(req.parallelToolCalls === false && type !== "none" ? { disable_parallel_tool_use: true } : {}) };
+    }
     if (req.tools && req.tools.length > 0) {
-      body.tools = req.tools.map((t) => ({
-        name: t.name,
-        description: t.description,
-        input_schema: t.inputSchema,
-      }));
+      body.tools = req.tools.map((t) => {
+        const cc = toCacheControl(t.cacheHint);
+        return {
+          name: t.name,
+          description: t.description,
+          input_schema: t.inputSchema,
+          ...(t.strict !== undefined ? { strict: t.strict } : {}),
+          ...(cc ? { cache_control: cc } : {}),
+        };
+      });
+    }
+    if (req.providerOptions?.thinking && typeof req.providerOptions.thinking === "object") {
+      body.thinking = req.providerOptions.thinking;
+    }
+    if (req.providerOptions?.outputConfig && typeof req.providerOptions.outputConfig === "object") {
+      body.output_config = req.providerOptions.outputConfig;
     }
 
     const headers: Record<string, string> = {
       "content-type": "application/json",
-      "anthropic-version": "2023-06-01",
+      "anthropic-version": typeof req.providerOptions?.anthropicVersion === "string" ? req.providerOptions.anthropicVersion : "2023-06-01",
     };
     if (profile.apiKey) headers["x-api-key"] = profile.apiKey;
 
@@ -176,40 +247,62 @@ export const anthropicAdapter: ModelAdapter = {
       };
       const blocks: ContentBlock[] = [];
       for (const b of json.content ?? []) {
-        if (b.type === "text") {
+        if (b.type === "text" && typeof b.text === "string") {
           blocks.push({ type: "text", text: b.text });
-        } else if (b.type === "thinking") {
+        } else if (b.type === "thinking" && typeof b.thinking === "string") {
           blocks.push({
             type: "thinking",
             text: b.thinking,
-            ...(b.signature ? { signature: b.signature } : {}),
+            provider: "anthropic",
+            ...(typeof b.signature === "string" && b.signature ? { signature: b.signature } : {}),
           });
-        } else if (b.type === "redacted_thinking") {
-          blocks.push({ type: "thinking", text: "", redactedData: b.data });
-        } else if (b.type === "tool_use") {
-          blocks.push({ type: "tool_use", id: b.id, name: b.name, input: b.input });
+        } else if (b.type === "redacted_thinking" && typeof b.data === "string") {
+          blocks.push({ type: "thinking", text: "", provider: "anthropic", redactedData: b.data });
+        } else if (b.type === "tool_use" && typeof b.id === "string" && typeof b.name === "string") {
+          blocks.push({
+            type: "tool_use",
+            id: b.id,
+            name: b.name,
+            input: (b.input && typeof b.input === "object" ? b.input : {}) as Record<string, unknown>,
+          });
+        } else if (typeof b.type === "string") {
+          blocks.push({ type: "opaque", provider: "anthropic", payload: b });
         }
       }
       const inputTokens = Number(json.usage?.input_tokens ?? 0);
       const outputTokens = Number(json.usage?.output_tokens ?? 0);
+      const cacheReadTokens =
+        json.usage?.cache_read_input_tokens != null
+          ? Number(json.usage.cache_read_input_tokens)
+          : undefined;
+      const cacheWriteTokens =
+        json.usage?.cache_creation_input_tokens != null
+          ? Number(json.usage.cache_creation_input_tokens)
+          : undefined;
+      const fallbackCost =
+        opts?.estimateCost === false
+          ? undefined
+          : estimateCostMicrosUsd(
+              profile,
+              inputTokens,
+              outputTokens,
+              cacheReadTokens ?? 0,
+              cacheWriteTokens ?? 0,
+              resolveLegacyBuiltinModelSpec("anthropic", profile.upstreamModel).pricing,
+            );
       return {
         content: blocks,
         stopReason: mapStopReason(
           json.stop_reason,
           blocks.some((b) => b.type === "tool_use"),
         ),
-        usage: buildAnthropicUsage(
-          profile,
+        usage: {
           inputTokens,
           outputTokens,
-          json.usage?.cache_read_input_tokens != null
-            ? Number(json.usage.cache_read_input_tokens)
-            : undefined,
-          json.usage?.cache_creation_input_tokens != null
-            ? Number(json.usage.cache_creation_input_tokens)
-            : undefined,
-          opts?.estimateCost !== false,
-        ),
+          ...(cacheReadTokens !== undefined ? { cacheReadTokens } : {}),
+          ...(cacheWriteTokens !== undefined ? { cacheWriteTokens } : {}),
+          ...(fallbackCost !== undefined ? { costMicrosUsd: fallbackCost } : {}),
+        },
         model: profile.upstreamModel,
       };
     }
@@ -217,6 +310,7 @@ export const anthropicAdapter: ModelAdapter = {
     const activeBlocks = new Map<number, ActiveBlock>();
     const finalizedBlocks = new Map<number, ContentBlock>();
     let finishReason: string | null = null;
+    let streamDone = false;
     let inputTokens = 0;
     let outputTokens = 0;
     let cacheReadTokens: number | undefined;
@@ -231,6 +325,7 @@ export const anthropicAdapter: ModelAdapter = {
       }
 
       if (parsed.type === "error") throw streamError(parsed.error);
+      if (parsed.type === "message_stop") streamDone = true;
       if (parsed.type === "message_start") {
         const msg = parsed.message as
           | {
@@ -293,6 +388,8 @@ export const anthropicAdapter: ModelAdapter = {
               argsDelta: "",
             });
           }
+        } else if (typeof cb.type === "string") {
+          activeBlocks.set(idx, { kind: "opaque", payload: cb, inputJson: "" });
         }
       } else if (parsed.type === "content_block_delta") {
         const idx = Number(parsed.index ?? 0);
@@ -311,6 +408,8 @@ export const anthropicAdapter: ModelAdapter = {
         if (delta.type === "text_delta" && active.kind === "text" && delta.text) {
           active.text += delta.text;
           opts?.onDelta?.({ type: "text_delta", text: delta.text });
+        } else if (delta.type === "input_json_delta" && active.kind === "opaque" && delta.partial_json != null) {
+          active.inputJson += delta.partial_json;
         } else if (
           delta.type === "thinking_delta" &&
           active.kind === "thinking" &&
@@ -353,6 +452,7 @@ export const anthropicAdapter: ModelAdapter = {
       }
     }
 
+    if (!streamDone) throw new AIError("protocol_error", "Model stream ended before the response completed", true);
     for (const [idx, active] of activeBlocks.entries()) {
       finalizedBlocks.set(idx, finalizeBlock(active));
     }
@@ -361,20 +461,31 @@ export const anthropicAdapter: ModelAdapter = {
       .sort((a, b) => a[0] - b[0])
       .map(([, block]) => block);
 
+    const streamFallbackCost =
+      opts?.estimateCost === false
+        ? undefined
+        : estimateCostMicrosUsd(
+            profile,
+            inputTokens,
+            outputTokens,
+            cacheReadTokens ?? 0,
+            cacheWriteTokens ?? 0,
+            resolveLegacyBuiltinModelSpec("anthropic", profile.upstreamModel).pricing,
+          );
+
     return {
       content: blocks,
       stopReason: mapStopReason(
         finishReason,
         blocks.some((b) => b.type === "tool_use"),
       ),
-      usage: buildAnthropicUsage(
-        profile,
+      usage: {
         inputTokens,
         outputTokens,
-        cacheReadTokens,
-        cacheWriteTokens,
-        opts?.estimateCost !== false,
-      ),
+        ...(cacheReadTokens !== undefined ? { cacheReadTokens } : {}),
+        ...(cacheWriteTokens !== undefined ? { cacheWriteTokens } : {}),
+        ...(streamFallbackCost !== undefined ? { costMicrosUsd: streamFallbackCost } : {}),
+      },
       model: profile.upstreamModel,
     };
   },

@@ -1,6 +1,8 @@
 import { anthropicAdapter } from "./adapters/anthropic.js";
 import { openAiAdapter } from "./adapters/openai.js";
 import { openAiResponsesAdapter } from "./adapters/openai-responses.js";
+import { googleVertexAdapter } from "./adapters/google-vertex.js";
+import { bedrockConverseAdapter } from "./adapters/bedrock-converse.js";
 import { mergeHeaders } from "./adapters/types.js";
 import type { ModelAdapter, ModelAdapterOptions } from "./adapters/types.js";
 import { anthropicOAuth } from "./auth/anthropic.js";
@@ -163,7 +165,7 @@ export const builtinProviders: readonly ProviderDefinition[] = [
   {
     id: "google-vertex",
     family: "google-vertex",
-    baseUrl: "https://us-central1-aiplatform.googleapis.com",
+    baseUrl: "",
   },
   {
     id: "groq",
@@ -410,6 +412,8 @@ export class ModelRuntime {
     ["anthropic-messages", anthropicAdapter],
     ["openai-chat", openAiAdapter],
     ["openai-responses", openAiResponsesAdapter],
+    ["google-vertex", googleVertexAdapter],
+    ["bedrock-converse", bedrockConverseAdapter],
   ]);
 
   constructor(
@@ -658,6 +662,7 @@ export class ModelRuntime {
     opts?: ModelRuntimeCompleteOptions,
   ): Promise<ModelCompleteResponse> {
     opts?.signal?.throwIfAborted();
+    if (profile.providerOptions) req = { ...req, providerOptions: { ...profile.providerOptions, ...req.providerOptions } };
     const provider = this.providers.get(profile.providerId);
     if (!provider) throw new AIError("invalid_request", "Unknown model provider");
     const adapter = this.adapters.get(provider.family);
@@ -689,6 +694,7 @@ export class ModelRuntime {
       return adapter.complete(
         {
           id: profile.id,
+          providerId: provider.id,
           protocol: provider.family === "anthropic-messages" ? "anthropic" : "openai",
           upstreamModel: profile.modelId,
           baseUrl: profile.baseUrlOverride ?? provider.baseUrl,

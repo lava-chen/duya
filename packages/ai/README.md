@@ -1,6 +1,6 @@
 # @duya/ai
 
-Provider-aware model runtime and Kernel model bridge. Design and remaining product work: [implementation plan](../../docs/exec-plans/active/2026-12-02-ai-provider-auth.md).
+Provider-aware model runtime and Kernel model bridge.
 
 | Import | Purpose |
 | --- | --- |
@@ -15,6 +15,10 @@ New model profiles reference an account; credentials live in a Host-supplied `Ac
 
 `ModelRuntime.login` runs provider OAuth using an injected browser/callback interaction driver and stores the result. `status` returns metadata; `logout` deletes the account credential. OpenRouter uses S256 PKCE to mint a user-controlled API key. A rotating OAuth strategy can supply `refresh`; the runtime coalesces refresh per account and retries a pre-stream 401 once. Desktop and CLI login UX and encrypted store wiring remain pending.
 
-Protocol adapters normalize content and usage, preserve Anthropic thinking signatures and redacted data, and stream text/thinking/tool argument deltas. Responses has a protocol identifier but no built-in adapter. Static pricing is incomplete and approximate. Image input, extended thinking request controls and complete refusal/overflow semantics remain planned work.
+The built-in adapters cover Anthropic Messages, OpenAI Chat Completions, OpenAI Responses, Vertex Gemini GenerateContent, and Bedrock Converse. They normalize usage, stream text and tool arguments, and retain provider reasoning needed for subsequent turns. Image inputs accept HTTPS URLs or base64 data URLs where the selected provider supports them; local files must be resolved by the caller. `toolChoice`, `parallelToolCalls`, and per-tool `strict` configure tool use where supported by the selected model.
+
+Responses accepts `providerOptions.reasoning`, `store`, `previousResponseId`, and `responsesTools` (native Responses tool definitions). Native output items are returned as `opaque` blocks for replay. Anthropic accepts `providerOptions.thinking`, `outputConfig`, and `anthropicVersion`; the default remains `2023-06-01`. Version `2026-10-21` rejects sampling parameters, so omit `temperature` when using it. Provider-specific options and native tools are subject to the upstream model's capabilities.
+
+Vertex profiles require `providerOptions.vertexProject` and `vertexLocation` and a Google Cloud OAuth access token as the account credential; the caller must refresh that token. These non-secret options can be supplied on a profile or request, with request options taking precedence. `vertexGenerationConfig` passes Gemini generation settings. The Vertex adapter targets Google publisher Gemini models. Bedrock Converse uses a Bedrock API key and a regional `baseUrlOverride`; the default region is `us-east-1`. Its `bedrockAdditionalModelRequestFields` option passes model-specific settings. AWS SigV4 credentials are not yet supported. Static pricing is incomplete and approximate. Refusal, citation, and other provider-specific events do not all have dedicated normalized types.
 
 The AI package owns model transport and authentication semantics. Harness owns tools and conversation state; Client/Host owns persistence and process lifecycle; Kernel owns routing and permission checks. Do not import runtime/auth/kernel entry points in renderers or Harness.

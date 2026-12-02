@@ -24,6 +24,17 @@ const success = () => Response.json({ choices: [{ message: { content: "hello" },
 const meta = { accountId: "account", providerId: "openrouter", authType: "api_key" as const, label: "Personal", status: "ready" as const };
 
 describe("Host model runtime", () => {
+  it("routes a Vertex profile with profile options and request overrides", async () => {
+    const accounts = store({ meta: { ...meta, providerId: "google-vertex" }, credential: { type: "api_key", key: "access-token" } });
+    const runtime = new ModelRuntime(accounts);
+    const vertex: ModelProfile = { id: "v", providerId: "google-vertex", modelId: "gemini-3-flash-preview", accountId: "account", providerOptions: { vertexProject: "project-a", vertexLocation: "us-central1" } };
+    const result = await runtime.complete(vertex, { ...req, providerOptions: { vertexLocation: "europe-west4" } }, { fetchImpl: async (url, init) => {
+      expect(String(url)).toContain("europe-west4-aiplatform.googleapis.com/v1beta1/projects/project-a/locations/europe-west4/");
+      expect(new Headers(init?.headers).get("authorization")).toBe("Bearer access-token");
+      return Response.json({ candidates: [{ finishReason: "STOP", content: { parts: [{ text: "hello" }] } }] });
+    } });
+    expect(result.content).toEqual([{ type: "text", text: "hello" }]);
+  });
   it("runs PKCE login, stores its key, resolves an account profile, calls the protocol and logs out", async () => {
     let authorizeUrl = "";
     const oauth = openRouterOAuth(async (_url, init) => {
