@@ -13,7 +13,7 @@ product packages — and they reuse the shared harness in `e2e/perf/lib/` and
 ```powershell
 npm run build:packages            # workspace package dists (tsc)
 node scripts/build-electron.mjs    # dist-electron/main.js + preload.js
-npx vite build                    # dist/ (production renderer bundle)
+npm run build                    # dist/ (production renderer bundle)
 ```
 
 `packages/host/bundle/worker-entry.js` must exist (tracked in the repo).
@@ -44,7 +44,7 @@ the measurement never adds a byte to the shipped bundle. Without it the
 graph is derived from the emitted chunks, and the two agree on the
 first-screen closure.
 
-Build with `npx vite build --sourcemap` to also get per-chunk source
+Build with `npm run build -- --sourcemap` to also get per-chunk source
 attribution.
 
 ## 2. Module-graph shape — `module-closure.mjs`

@@ -22,7 +22,7 @@ else's code).
 ```powershell
 npm run build:packages      # @duya/* dist, needed by the renderer
 npm run build:electron      # main + preload
-npx vite build              # renderer
+npm run build              # renderer
 ```
 
 ## Run

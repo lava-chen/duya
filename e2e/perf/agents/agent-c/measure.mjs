@@ -283,7 +283,7 @@ async function runOnce(page, index) {
 async function main() {
   if (!fs.existsSync(path.join(REPO_ROOT, 'dist', 'index.html'))) {
     throw new Error(
-      'dist/index.html is missing. Build the renderer first: `npx vite build` ' +
+      'dist/index.html is missing. Build the renderer first: `npm run build` ' +
         '(and `npm run build:electron` for the main/preload bundle).',
     );
   }
