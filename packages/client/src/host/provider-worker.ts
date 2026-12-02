@@ -1,10 +1,15 @@
+import fs from "node:fs";
+import path from "node:path";
 import { startModelProviderServer } from "@duya/ai/provider";
-import type { ModelProfileConfig } from "@duya/ai";
+import { resolvePersistedModelProfile, type RegisteredModelProfile } from "./config.js";
+import { createHostModelRuntime } from "./providers.js";
 
 interface WorkerConfig {
+  dataDir?: string;
   socketPath: string;
   prefix: string;
-  profiles: ModelProfileConfig[];
+  profiles: RegisteredModelProfile[];
+  workerMtimeMs?: number;
 }
 
 async function main(): Promise<void> {
@@ -13,22 +18,39 @@ async function main(): Promise<void> {
     throw new Error("Missing DUYA_PROVIDER_CONFIG_JSON");
   }
   const cfg = JSON.parse(raw) as WorkerConfig;
+  const runtime = cfg.dataDir ? createHostModelRuntime(cfg.dataDir) : undefined;
   const handle = await startModelProviderServer({
     socketPath: cfg.socketPath,
     prefix: cfg.prefix,
     profiles: cfg.profiles,
+    runtime,
+    resolveProfile: (id) =>
+      (cfg.dataDir ? resolvePersistedModelProfile(cfg.dataDir, id) : undefined) ??
+      cfg.profiles.find((p) => p.id === id),
   });
 
-  const shutdown = () => {
-    void handle.close().finally(() => process.exit(0));
+  const metaPath = cfg.dataDir ? path.join(cfg.dataDir, "model-provider.json") : null;
+  if (metaPath && cfg.dataDir) {
+    fs.mkdirSync(cfg.dataDir, { recursive: true });
+    fs.writeFileSync(
+      metaPath,
+      JSON.stringify({ pid: process.pid, workerMtimeMs: cfg.workerMtimeMs ?? 0 }),
+      "utf8",
+    );
+  }
+
+  const shutdown = async () => {
+    if (metaPath) {
+      fs.rmSync(metaPath, { force: true });
+    }
+    await handle.close();
+    process.exit(0);
   };
   process.on("SIGTERM", shutdown);
   process.on("SIGINT", shutdown);
 }
 
-main().catch((err) => {
-  process.stderr.write(
-    `duya-provider-worker fatal: ${err instanceof Error ? err.message : String(err)}\n`,
-  );
+main().catch((err: unknown) => {
+  process.stderr.write(`${err instanceof Error ? err.message : String(err)}\n`);
   process.exit(1);
 });

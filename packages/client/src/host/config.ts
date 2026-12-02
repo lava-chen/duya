@@ -1,7 +1,15 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import type { ModelProfileConfig, ModelProtocol } from "@duya/ai";
+import {
+  BUILTIN_MODEL_SPECS,
+  type ModelProfile,
+  type ModelProfileConfig,
+  type ModelProtocol,
+} from "@duya/ai";
+import type { AuthAccount } from "@duya/ai/auth";
+
+export type RegisteredModelProfile = ModelProfileConfig | ModelProfile;
 
 export function defaultDataDir(): string {
   return process.env.DUYA_DATA_DIR || path.join(os.homedir(), ".duya");
@@ -16,15 +24,188 @@ function inferProtocol(): ModelProtocol {
   return "openai";
 }
 
-export function loadModelProfiles(dataDir: string): ModelProfileConfig[] {
+export function loadRegisteredProfiles(dataDir: string): RegisteredModelProfile[] {
   const modelsPath = path.join(dataDir, "models.json");
-  if (fs.existsSync(modelsPath)) {
+  if (!fs.existsSync(modelsPath)) return [];
+  try {
     const raw = JSON.parse(fs.readFileSync(modelsPath, "utf8")) as
-      | ModelProfileConfig[]
-      | { profiles?: ModelProfileConfig[] };
+      | RegisteredModelProfile[]
+      | { profiles?: RegisteredModelProfile[] };
     const list = Array.isArray(raw) ? raw : raw.profiles;
-    if (Array.isArray(list) && list.length > 0) {
-      return list;
+    return Array.isArray(list) ? list : [];
+  } catch {
+    return [];
+  }
+}
+
+export function saveRegisteredProfiles(
+  dataDir: string,
+  profiles: readonly RegisteredModelProfile[],
+): void {
+  const modelsPath = path.join(dataDir, "models.json");
+  fs.mkdirSync(dataDir, { recursive: true });
+  const tmp = `${modelsPath}.${process.pid}.${Date.now()}.tmp`;
+  fs.writeFileSync(tmp, JSON.stringify({ profiles }, null, 2), "utf8");
+  fs.renameSync(tmp, modelsPath);
+}
+
+const PREFERRED_PROVIDER_ORDER = [
+  "openai-codex",
+  "anthropic",
+  "openai",
+  "openrouter",
+  "github-copilot",
+  "kimi-coding",
+  "xai",
+  "meta",
+] as const;
+
+const PREFERRED_DEFAULT_MODELS: Record<string, string> = {
+  "openai-codex": "gpt-6.2-sol",
+  openai: "gpt-4o",
+  anthropic: "claude-sonnet-4-5-20250929",
+  openrouter: "anthropic/claude-sonnet-4",
+  "github-copilot": "claude-sonnet-4",
+  "kimi-coding": "k2p5",
+  xai: "grok-4",
+  meta: "llama-4-maverick",
+};
+
+function isValidRegisteredProfile(value: unknown): value is RegisteredModelProfile {
+  if (!value || typeof value !== "object") return false;
+  const obj = value as Record<string, unknown>;
+  if (typeof obj.id !== "string" || obj.id.length === 0) return false;
+  const isLegacy = typeof obj.protocol === "string" && typeof obj.upstreamModel === "string";
+  const isAccountBacked = typeof obj.providerId === "string" && typeof obj.modelId === "string";
+  return isLegacy || isAccountBacked;
+}
+
+function hasExplicitEnvModelConfig(): boolean {
+  return Boolean(
+    process.env.DUYA_MODEL_API_KEY ||
+      process.env.ANTHROPIC_API_KEY ||
+      process.env.OPENAI_API_KEY ||
+      process.env.DUYA_MODEL_NAME ||
+      process.env.DUYA_MODEL_BASE_URL ||
+      process.env.DUYA_MODEL_PROTOCOL,
+  );
+}
+
+function pickDefaultModelIdForProvider(providerId: string): string | undefined {
+  const preferred = PREFERRED_DEFAULT_MODELS[providerId];
+  if (
+    preferred &&
+    BUILTIN_MODEL_SPECS.some(
+      (spec) => spec.providerId === providerId && spec.modelId === preferred,
+    )
+  ) {
+    return preferred;
+  }
+  return BUILTIN_MODEL_SPECS.find((spec) => spec.providerId === providerId)?.modelId;
+}
+
+function pickDefaultProfileFromAccounts(dataDir: string): ModelProfile | undefined {
+  const accountsPath = path.join(dataDir, "accounts.json");
+  if (!fs.existsSync(accountsPath)) return undefined;
+  let raw: unknown;
+  try {
+    raw = JSON.parse(fs.readFileSync(accountsPath, "utf8")) as unknown;
+  } catch {
+    return undefined;
+  }
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return undefined;
+
+  const accounts: AuthAccount[] = [];
+  for (const entry of Object.values(raw as Record<string, unknown>)) {
+    if (!entry || typeof entry !== "object") continue;
+    const candidate = entry as Partial<AuthAccount>;
+    if (
+      !candidate.meta ||
+      typeof candidate.meta.accountId !== "string" ||
+      typeof candidate.meta.providerId !== "string" ||
+      candidate.meta.status === "needs_reauth" ||
+      !candidate.credential
+    ) {
+      continue;
+    }
+    accounts.push(candidate as AuthAccount);
+  }
+  if (accounts.length === 0) return undefined;
+
+  accounts.sort((a, b) => {
+    const aReady = a.meta.status === "ready" ? 0 : 1;
+    const bReady = b.meta.status === "ready" ? 0 : 1;
+    if (aReady !== bReady) return aReady - bReady;
+    const aIdx = PREFERRED_PROVIDER_ORDER.indexOf(
+      a.meta.providerId as (typeof PREFERRED_PROVIDER_ORDER)[number],
+    );
+    const bIdx = PREFERRED_PROVIDER_ORDER.indexOf(
+      b.meta.providerId as (typeof PREFERRED_PROVIDER_ORDER)[number],
+    );
+    const aRank = aIdx >= 0 ? aIdx : PREFERRED_PROVIDER_ORDER.length;
+    const bRank = bIdx >= 0 ? bIdx : PREFERRED_PROVIDER_ORDER.length;
+    if (aRank !== bRank) return aRank - bRank;
+    return a.meta.accountId.localeCompare(b.meta.accountId);
+  });
+
+  for (const account of accounts) {
+    const modelId = pickDefaultModelIdForProvider(account.meta.providerId);
+    if (!modelId) continue;
+    return {
+      id: "default",
+      providerId: account.meta.providerId,
+      modelId,
+      accountId: account.meta.accountId,
+    };
+  }
+  return undefined;
+}
+
+/**
+ * Resolves a profile solely from user-persisted `<dataDir>/models.json` or `<dataDir>/accounts.json`
+ * without emitting the unauthenticated env/legacy fallback (used by provider-worker live reload).
+ */
+export function resolvePersistedModelProfile(
+  dataDir: string,
+  profileId: string,
+): RegisteredModelProfile | undefined {
+  const registered = loadRegisteredProfiles(dataDir).filter(isValidRegisteredProfile);
+  const direct = registered.find((p) => p.id === profileId);
+  if (direct) return direct;
+  if (profileId === "default") {
+    if (registered.length > 0) {
+      return { ...registered[0]!, id: "default" };
+    }
+    if (!hasExplicitEnvModelConfig()) {
+      return pickDefaultProfileFromAccounts(dataDir);
+    }
+  }
+  return undefined;
+}
+
+export function formatModelProfileLabel(profile: RegisteredModelProfile): {
+  protocol: string;
+  upstreamModel: string;
+} {
+  return "providerId" in profile
+    ? { protocol: profile.providerId, upstreamModel: profile.modelId }
+    : { protocol: profile.protocol, upstreamModel: profile.upstreamModel };
+}
+
+export function loadModelProfiles(dataDir: string): RegisteredModelProfile[] {
+  const registered = loadRegisteredProfiles(dataDir).filter(isValidRegisteredProfile);
+  if (registered.length > 0) {
+    if (registered.some((p) => p.id === "default")) {
+      return registered;
+    }
+    // Always keep `/models/default` mounted using the primary registered profile.
+    return [{ ...registered[0]!, id: "default" }, ...registered];
+  }
+
+  if (!hasExplicitEnvModelConfig()) {
+    const accountDefault = pickDefaultProfileFromAccounts(dataDir);
+    if (accountDefault) {
+      return [accountDefault];
     }
   }
 

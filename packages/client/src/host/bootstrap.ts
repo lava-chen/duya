@@ -3,10 +3,14 @@ import {
   resolveCodingAgentBin,
   resolveCodingAgentHarness,
 } from "@duya/agent-coding";
-import type { ModelProfileConfig } from "@duya/ai";
+import type { ModelRuntime } from "@duya/ai";
 import { connectClient, type KernelClient } from "@duya/client-sdk";
 import { DuyaSessionClient } from "../core/session.js";
-import { defaultDataDir, loadModelProfiles } from "./config.js";
+import {
+  defaultDataDir,
+  loadModelProfiles,
+  type RegisteredModelProfile,
+} from "./config.js";
 import { ensureKernelDaemon } from "./daemon.js";
 import { ensureModelProviders } from "./providers.js";
 
@@ -27,7 +31,8 @@ export interface EnsureLocalHostOptions {
   wsListen?: string;
   sandbox?: "enforce" | "best-effort" | "disabled";
   durability?: "full" | "normal";
-  profiles?: ModelProfileConfig[];
+  profiles?: RegisteredModelProfile[];
+  runtime?: ModelRuntime;
   harnessIdleMs?: number;
   /** Additional or custom harness registrations to mount on the local Kernel. */
   harnesses?: HarnessCommandRegistration[];
@@ -46,7 +51,7 @@ export interface LocalHostHandle {
   readonly socketPath: string;
   readonly client: KernelClient;
   readonly sessions: DuyaSessionClient;
-  readonly profiles: ModelProfileConfig[];
+  readonly profiles: RegisteredModelProfile[];
   readonly codingHarnessName: string;
   readonly registeredHarnesses: readonly string[];
   dispose(): Promise<void>;
@@ -83,6 +88,7 @@ export async function ensureLocalHost(
     client,
     dataDir,
     profiles,
+    runtime: options.runtime,
     ephemeral: options.ephemeral,
     fetchImpl: options.fetchImpl,
   });

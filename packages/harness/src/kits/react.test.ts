@@ -471,4 +471,110 @@ describe("createReAct (R2, R5, hooks & turnId)", () => {
     expect(committedEntries[0]?.kind).toBe("common.system_note");
     expect(committedEntries[0]?.data.reason).toBe("stale_steer");
   });
+
+  it("commits common.system_note(error) and resets phase to idle on model DRIVER_ERROR instead of crashing", async () => {
+    const committedEntries: Array<{ kind: string; data: Record<string, unknown> }> = [];
+    const committedStates: Array<Record<string, unknown>> = [];
+    const committedEvents: Array<Array<{ event_type: string; payload: unknown }>> = [];
+    let cpSeq = 0;
+    const receives: Array<ChannelMessage | null> = [userMsg(1, "hey"), null];
+
+    const kernel = {
+      actorId: "a1",
+      epoch: 1,
+      connectionId: "c1",
+      abortSignal: new AbortController().signal,
+      resetAbortSignal() {},
+      onSignal: () => () => {},
+      async bootstrap() {
+        return {
+          checkpoint: null,
+          entries: [],
+          unacked_count: 0,
+          unresolved_effects: [],
+          pending_traps: [],
+          mounts: [],
+          grants: [],
+          budget: {
+            max_input_tokens: null,
+            max_output_tokens: null,
+            max_cost_micros_usd: null,
+            max_invocations: null,
+            max_read_bytes: null,
+          },
+          usage: { input_tokens: 0, output_tokens: 0, cost_micros_usd: 0, invocations: 0, read_bytes: 0 },
+        };
+      },
+      async listResources() {
+        return [];
+      },
+      async pollSteer() {
+        return [];
+      },
+      async receive() {
+        return receives.shift() ?? null;
+      },
+      async invoke(
+        _resource: string,
+        _action: string,
+        _args: unknown,
+        opts?: { onStart?: (id: string) => void },
+      ) {
+        opts?.onStart?.("call_auth_err");
+        throw Object.assign(new Error("Model upstream HTTP 401"), {
+          code: "DRIVER_ERROR",
+          callId: "call_auth_err",
+          details: { aiCode: "auth_invalid", retryAfterMs: null },
+        });
+      },
+      async resolveEffect() {
+        throw new Error("unused");
+      },
+      async commit(input: {
+        controlState?: Record<string, unknown>;
+        appendEntries?: Array<{ kind: string; data: unknown }>;
+        events?: Array<{ event_type: string; payload: unknown }>;
+      }) {
+        cpSeq++;
+        if (input.controlState) committedStates.push(input.controlState);
+        if (input.events) committedEvents.push(input.events);
+        for (const d of input.appendEntries ?? []) {
+          committedEntries.push({ kind: d.kind, data: d.data as Record<string, unknown> });
+        }
+        return { cp_seq: cpSeq, journal_seq: cpSeq };
+      },
+      async park() {
+        return { parked: true, cp_seq: ++cpSeq };
+      },
+      async spawn() {
+        throw new Error("unused");
+      },
+      async send() {
+        throw new Error("unused");
+      },
+      async close() {},
+    } as unknown as HarnessConnection;
+
+    const strategy = createReAct({
+      modelProfile: "default",
+      systemPrompt: "sys",
+      tools: [],
+    });
+
+    await runHarnessShell(kernel, strategy, { idleTimeoutMs: 10 });
+
+    const errorNote = committedEntries.find((e) => e.kind === "common.system_note");
+    expect(errorNote?.data).toMatchObject({
+      kind: "common.system_note",
+      sourceCallId: "call_auth_err",
+      reason: "error",
+      detail: {
+        message: "Model upstream HTTP 401",
+        code: "DRIVER_ERROR",
+        aiCode: "auth_invalid",
+      },
+    });
+    expect(committedStates[committedStates.length - 1]?.phase).toBe("idle");
+    expect(committedEvents.flat().some((ev) => ev.event_type === "conversation.turn_failed")).toBe(true);
+  });
 });

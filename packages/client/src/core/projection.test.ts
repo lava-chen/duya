@@ -140,6 +140,36 @@ describe("reduceSessionProjection (R4, R5, C2)", () => {
       },
     });
     expect(state.running).toBe(false);
+
+    state = reduceSessionProjection(state, {
+      type: "journal_event",
+      event: {
+        actor_id: "child-1",
+        seq: 3,
+        epoch: 1,
+        event_type: "MSG_ADMITTED",
+        correlation_id: null,
+        causation_ref: null,
+        payload: {},
+        created_at_ms: 330,
+      },
+    });
+    expect(state.running).toBe(true);
+
+    state = reduceSessionProjection(state, {
+      type: "journal_event",
+      event: {
+        actor_id: "child-1",
+        seq: 4,
+        epoch: 1,
+        event_type: CONVERSATION_EVENTS.TURN_FAILED,
+        correlation_id: null,
+        causation_ref: null,
+        payload: { message: "Model upstream HTTP 401" },
+        created_at_ms: 340,
+      },
+    });
+    expect(state.running).toBe(false);
   });
 
   it("clears orphaned ephemeral streams on EFFECT_FAILED / ACTOR_CANCELLED and reconnect (R5)", () => {

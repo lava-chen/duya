@@ -75,6 +75,67 @@ function buildCancelCleanupEntries(
   return entries;
 }
 
+const KERNEL_FATAL_CODES = new Set([
+  "STALE_EPOCH",
+  "LEASE_EXPIRED",
+  "CHECKPOINT_CONFLICT",
+  "ENTRY_CONFLICT",
+  "ACTOR_TERMINATED",
+  "UNAUTHORIZED",
+]);
+
+function extractErrorMeta(err: unknown): {
+  code?: string;
+  aiCode?: string;
+  callId?: string;
+  message: string;
+} {
+  const obj = err && typeof err === "object" ? (err as Record<string, unknown>) : null;
+  const code = typeof obj?.code === "string" ? obj.code : undefined;
+  const callId = typeof obj?.callId === "string" ? obj.callId : undefined;
+  const details =
+    obj?.details && typeof obj.details === "object"
+      ? (obj.details as Record<string, unknown>)
+      : null;
+  const aiCode = typeof details?.aiCode === "string" ? details.aiCode : undefined;
+  const message = err instanceof Error ? err.message : String(err);
+  return {
+    ...(code ? { code } : {}),
+    ...(aiCode ? { aiCode } : {}),
+    ...(callId ? { callId } : {}),
+    message,
+  };
+}
+
+function buildErrorCleanupEntries(
+  pendingCalls: ConversationPendingToolCall[],
+  meta: ReturnType<typeof extractErrorMeta>,
+): DraftEntryInput[] {
+  const entries: DraftEntryInput[] = pendingCalls.map((tc) => ({
+    kind: "conversation.tool_result",
+    data: {
+      kind: "conversation.tool_result",
+      toolCallId: tc.toolCallId,
+      toolName: tc.toolName,
+      ok: false,
+      output: null,
+      error: meta.message,
+    },
+  }));
+  const note: CommonSystemNoteEntry = {
+    kind: "common.system_note",
+    ...(meta.callId ? { sourceCallId: meta.callId } : {}),
+    reason: "error",
+    detail: {
+      message: meta.message,
+      ...(meta.code ? { code: meta.code } : {}),
+      ...(meta.aiCode ? { aiCode: meta.aiCode } : {}),
+    },
+  };
+  entries.push({ kind: "common.system_note", data: note });
+  return entries;
+}
+
 /**
  * Standard ReAct Execution Strategy (`@duya/harness/kits/react`).
  *
@@ -402,7 +463,38 @@ export function createReAct<
         });
         return;
       }
-      throw err;
+
+      const meta = extractErrorMeta(err);
+      if (meta.code && KERNEL_FATAL_CODES.has(meta.code)) {
+        throw err;
+      }
+
+      const sourceCallId = meta.callId ?? activeCallId;
+      await rt.commitTurn({
+        controlState: {
+          ...rt.state,
+          phase: "idle",
+          activeTurnId: null,
+          activeAssistantEntryId: null,
+          pendingToolCalls: [],
+          pendingTrap: null,
+        },
+        appendEntries: buildErrorCleanupEntries(rt.state.pendingToolCalls, {
+          ...meta,
+          ...(sourceCallId ? { callId: sourceCallId } : {}),
+        }),
+        events: [
+          {
+            event_type: CONVERSATION_EVENTS.TURN_FAILED,
+            payload: {
+              source_call_id: sourceCallId ?? null,
+              message: meta.message,
+              ...(meta.code ? { code: meta.code } : {}),
+              ...(meta.aiCode ? { ai_code: meta.aiCode } : {}),
+            },
+          },
+        ],
+      });
     }
   }
 

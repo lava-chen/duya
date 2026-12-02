@@ -20,6 +20,7 @@ export const CONVERSATION_TRAIT_ID = "duya.conversation/v1" as const;
 export const CONVERSATION_EVENTS = {
   ASSISTANT_TURN_COMMITTED: "conversation.assistant_turn_committed",
   TURN_CANCELLED: "conversation.turn_cancelled",
+  TURN_FAILED: "conversation.turn_failed",
 } as const;
 
 export interface ConversationPendingToolCall {

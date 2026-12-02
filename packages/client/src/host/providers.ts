@@ -2,15 +2,23 @@ import { spawn } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import type { ModelProfileConfig } from "@duya/ai";
+import { builtinProviders, ModelRuntime } from "@duya/ai";
 import { startModelProviderServer } from "@duya/ai/provider";
 import type { KernelClient } from "@duya/client-sdk";
 import type { ResourceDescriptor } from "@duya/protocol";
+import { FileAccountStore } from "./account-store.js";
+import { FileCatalogCacheStore } from "./catalog-cache.js";
+import {
+  formatModelProfileLabel,
+  resolvePersistedModelProfile,
+  type RegisteredModelProfile,
+} from "./config.js";
 
 export interface EnsureModelProvidersOptions {
   client: KernelClient;
   dataDir: string;
-  profiles: ModelProfileConfig[];
+  profiles: RegisteredModelProfile[];
+  runtime?: ModelRuntime;
   prefix?: string;
   ephemeral?: boolean;
   fetchImpl?: typeof fetch;
@@ -22,35 +30,98 @@ export interface ModelProvidersHandle {
   stop(): Promise<void>;
 }
 
-function buildDescriptors(prefix: string, profiles: ModelProfileConfig[]): ResourceDescriptor[] {
-  return profiles.map((p) => ({
-    resource: `${prefix}${p.id}`,
-    action: "complete",
-    description: `${p.protocol} model completion (${p.upstreamModel})`,
-    args_schema: {
-      type: "object",
-      properties: {
-        system: { type: "string" },
-        messages: { type: "array" },
-        tools: { type: "array" },
-        maxTokens: { type: "integer" },
-        temperature: { type: "number" },
-      },
-    },
-    result_schema: null,
-    side_effect: false,
-    fast_path: false,
-  }));
+export function createHostModelRuntime(dataDir: string): ModelRuntime {
+  return new ModelRuntime(new FileAccountStore(dataDir), builtinProviders, {
+    catalogStore: new FileCatalogCacheStore(dataDir),
+  });
 }
 
-async function hasAllProfilesMounted(
+function buildDescriptors(prefix: string, profiles: RegisteredModelProfile[]): ResourceDescriptor[] {
+  return profiles.map((p) => {
+    const label = formatModelProfileLabel(p);
+    return {
+      resource: `${prefix}${p.id}`,
+      action: "complete",
+      description: `${label.protocol} model completion (${label.upstreamModel})`,
+      args_schema: {
+        type: "object",
+        properties: {
+          system: { type: "string" },
+          messages: { type: "array" },
+          tools: { type: "array" },
+          maxTokens: { type: "integer" },
+          temperature: { type: "number" },
+        },
+      },
+      result_schema: null,
+      side_effect: false,
+      fast_path: false,
+    };
+  });
+}
+
+async function inspectMountedProfiles(
   client: KernelClient,
   prefix: string,
-  profiles: ModelProfileConfig[],
-): Promise<boolean> {
+  profiles: RegisteredModelProfile[],
+): Promise<{ hasAny: boolean; matches: boolean }> {
   const { resources } = await client.resources.list(prefix);
-  const available = new Set(resources.map((r) => r.resource));
-  return profiles.every((p) => available.has(`${prefix}${p.id}`));
+  const byResource = new Map(resources.map((r) => [r.resource, r]));
+  const expected = buildDescriptors(prefix, profiles);
+  const matches = expected.every((desc) => {
+    const existing = byResource.get(desc.resource);
+    return existing !== undefined && existing.description === desc.description;
+  });
+  return { hasAny: resources.length > 0, matches };
+}
+
+function getWorkerMtimeMs(workerPath: string): number {
+  try {
+    return fs.statSync(workerPath).mtimeMs;
+  } catch {
+    return 0;
+  }
+}
+
+function isDetachedWorkerCurrent(dataDir: string, workerPath: string): boolean {
+  const metaPath = path.join(dataDir, "model-provider.json");
+  // When no pid metadata exists (e.g. an ephemeral in-process host in E2E), rely on descriptor match.
+  if (!fs.existsSync(metaPath)) return true;
+  try {
+    const raw = JSON.parse(fs.readFileSync(metaPath, "utf8")) as {
+      pid?: number;
+      workerMtimeMs?: number;
+    };
+    if (typeof raw.pid !== "number" || typeof raw.workerMtimeMs !== "number") {
+      return false;
+    }
+    if (Math.abs(raw.workerMtimeMs - getWorkerMtimeMs(workerPath)) > 1) {
+      return false;
+    }
+    process.kill(raw.pid, 0);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function stopStaleWorkerProcess(dataDir: string): void {
+  const metaPath = path.join(dataDir, "model-provider.json");
+  try {
+    if (fs.existsSync(metaPath)) {
+      const raw = JSON.parse(fs.readFileSync(metaPath, "utf8")) as { pid?: number };
+      if (typeof raw.pid === "number" && raw.pid !== process.pid) {
+        try {
+          process.kill(raw.pid, "SIGTERM");
+        } catch {
+          // Process already exited.
+        }
+      }
+      fs.rmSync(metaPath, { force: true });
+    }
+  } catch {
+    // Ignore stale metadata cleanup failure.
+  }
 }
 
 async function waitForFile(filePath: string, timeoutMs = 5000): Promise<void> {
@@ -72,8 +143,15 @@ export async function ensureModelProviders(
 ): Promise<ModelProvidersHandle> {
   const rawPrefix = options.prefix ?? "/models/";
   const prefix = rawPrefix.endsWith("/") ? rawPrefix : `${rawPrefix}/`;
+  const useLocal = Boolean(options.ephemeral || options.fetchImpl || options.runtime);
+  const workerPath = path.resolve(
+    path.dirname(fileURLToPath(import.meta.url)),
+    "provider-worker.js",
+  );
 
-  if (await hasAllProfilesMounted(options.client, prefix, options.profiles)) {
+  const mounted = await inspectMountedProfiles(options.client, prefix, options.profiles);
+  const workerCurrent = useLocal || isDetachedWorkerCurrent(options.dataDir, workerPath);
+  if (mounted.matches && workerCurrent) {
     return {
       prefix,
       socketPath: null,
@@ -81,31 +159,42 @@ export async function ensureModelProviders(
     };
   }
 
+  // Replace stale or mismatched `/models/` provider registration (e.g. old detached worker).
+  if (mounted.hasAny) {
+    await options.client.resources.unregisterProvider(prefix).catch(() => {});
+  }
+  if (!useLocal) {
+    stopStaleWorkerProcess(options.dataDir);
+  }
+
   const socketPath = path.join(options.dataDir, "model-provider.sock");
   let stopLocal: (() => Promise<void>) | null = null;
 
-  if (options.ephemeral || options.fetchImpl) {
+  if (useLocal) {
+    const runtime = options.runtime ?? createHostModelRuntime(options.dataDir);
     const server = await startModelProviderServer({
       socketPath,
       prefix,
       profiles: options.profiles,
+      runtime,
+      resolveProfile: (id) =>
+        options.profiles.find((p) => p.id === id) ??
+        resolvePersistedModelProfile(options.dataDir, id),
       fetchImpl: options.fetchImpl,
     });
     stopLocal = () => server.close();
   } else {
-    const workerPath = path.resolve(
-      path.dirname(fileURLToPath(import.meta.url)),
-      "provider-worker.js",
-    );
     const child = spawn(process.execPath, [workerPath], {
       detached: true,
       stdio: "ignore",
       env: {
         ...process.env,
         DUYA_PROVIDER_CONFIG_JSON: JSON.stringify({
+          dataDir: options.dataDir,
           socketPath,
           prefix,
           profiles: options.profiles,
+          workerMtimeMs: getWorkerMtimeMs(workerPath),
         }),
       },
     });
@@ -123,7 +212,8 @@ export async function ensureModelProviders(
     const code = (err as { code?: unknown })?.code;
     if (code === "PROVIDER_CONFLICT" || String(err).includes("PROVIDER_CONFLICT")) {
       if (stopLocal) await stopLocal().catch(() => {});
-      if (await hasAllProfilesMounted(options.client, prefix, options.profiles)) {
+      const retryMounted = await inspectMountedProfiles(options.client, prefix, options.profiles);
+      if (retryMounted.matches) {
         return {
           prefix,
           socketPath: null,

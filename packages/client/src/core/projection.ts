@@ -269,7 +269,8 @@ function applyJournalEvent(
       event.event_type === "ACTOR_TERMINATED" ||
       event.event_type === "ACTOR_CANCELLED" ||
       event.event_type === "TRAP_RAISED" ||
-      event.event_type === CONVERSATION_EVENTS.TURN_CANCELLED
+      event.event_type === CONVERSATION_EVENTS.TURN_CANCELLED ||
+      event.event_type === CONVERSATION_EVENTS.TURN_FAILED
     ) {
       nextRunning = false;
     } else if (event.event_type === CONVERSATION_EVENTS.ASSISTANT_TURN_COMMITTED) {
