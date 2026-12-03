@@ -1,6 +1,7 @@
 {
   "name": "@duya/mcp",
   "version": "0.1.0",
+  "private": true,
   "description": "Duya MCP framework: protocol schemas, transports, multi-source supervisor, and Kernel UDS ResourceProvider bridge",
   "license": "MIT",
   "repository": {

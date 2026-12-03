@@ -10,7 +10,7 @@
     "kernel/sdks/typescript/packages/*"
   ],
   "scripts": {
-    "kernel:codegen": "cargo run --manifest-path kernel/Cargo.toml -p kernel-protocol --bin export_schema",
+    "kernel:codegen": "cargo run --manifest-path kernel/Cargo.toml -p duya-protocol --bin export_schema",
     "kernel:check": "cargo clippy --manifest-path kernel/Cargo.toml --workspace --all-targets -- -D warnings",
     "kernel:test": "cargo test --manifest-path kernel/Cargo.toml --workspace",
     "kernel:build": "cargo build --manifest-path kernel/Cargo.toml -p kerneld --bin duya-kerneld",

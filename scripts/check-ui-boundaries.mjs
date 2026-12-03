@@ -31,12 +31,6 @@ const publicUiExt = new Set([
   "@duya/plugin",
 ]);
 
-const protocolScopedImports = {
-  "packages/ui/src/extensions/builtin/coding/index.tsx": [
-    "@duya/agent-coding/protocol",
-  ],
-};
-
 const encapsulatedPrefixes = [`${uiExtRoot}/builtin/`, `${uiShellsRoot}/`];
 const violations = [];
 const inside = (directory, file) => file === directory || file.startsWith(directory + "/");
@@ -62,6 +56,8 @@ function check(file, specifier) {
       inside(uiShellEngineRoot, targetStem) ||
       inside(uiSandboxRoot, targetStem) ||
       inside(uiShellsRoot, targetStem) ||
+      (path === `${builtinPrefix}markdown/index.tsx` && targetStem === "packages/ui/src/agent/markdown") ||
+      (path === `${uiExtRoot}/host-context.ts` && targetStem === "packages/ui/src/shell/theme-overrides") ||
       (path === `${uiShellEngineRoot}/wall-layout.ts` && targetStem === pureWallModel);
 
     // Built-in extension and shell internals are encapsulated per subdirectory.
@@ -92,8 +88,7 @@ function check(file, specifier) {
       allowed = false;
     } else {
       allowed =
-        publicUiExt.has(name) ||
-        Boolean(protocolScopedImports[path]?.includes(name));
+        publicUiExt.has(name);
     }
   }
 

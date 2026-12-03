@@ -24,6 +24,7 @@ jobs:
       pull-requests: read
     outputs:
       kernel: ${{ steps.filter.outputs.kernel }}
+      sdk: ${{ steps.filter.outputs.sdk }}
       products: ${{ steps.matrix.outputs.products }}
     steps:
       - uses: actions/checkout@v4
@@ -37,6 +38,13 @@ jobs:
           import { appendFileSync } from 'node:fs';
           const workspaces = readWorkspaces();
           const filters = { kernel: ['kernel/**', '.github/workflows/ci.yml'] };
+          const sdkClosure = workspaceClosure(workspaces, ['duya-sdk']);
+          filters.sdk = [
+            ...Array.from(sdkClosure.values(), ({ directory }) => `${directory}/**`),
+            'package.json', 'package-lock.json', 'scripts/build-packages.mjs',
+            'scripts/workspaces.mjs', 'scripts/verify-packages-standalone.mjs',
+            '.github/workflows/ci.yml',
+          ];
           for (const app of ['desktop', 'cli', 'web']) {
             const closure = workspaceClosure(workspaces, [`@duya/${app}`]);
             filters[app] = [
@@ -114,6 +122,24 @@ jobs:
       - run: |
           node scripts/run-p0-e2e.mjs
           node scripts/run-p1-e2e.mjs
+
+  sdk:
+    name: SDK standalone package
+    needs: changes
+    if: needs.changes.outputs.sdk == 'true' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci --ignore-scripts
+      # Builds the private workspace closure and bundles it into duya-sdk.
+      - run: node scripts/build-packages.mjs --target duya-sdk
+      - run: npm run -w duya-sdk typecheck
+      # Packs, unpacks, imports every public entry, and type-checks a consumer.
+      - run: npm run verify:packages
 
   full-test:
     name: TypeScript (Full Test Suite)

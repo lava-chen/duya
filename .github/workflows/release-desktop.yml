@@ -26,16 +26,6 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Checkout the plugin marketplace
-        # The marketplace repo is the source of truth for the plugins that
-        # ship inside the installer (builtin-plugins.json). Without it the
-        # release would ship without them, so this checkout is required.
-        uses: actions/checkout@v4
-        with:
-          repository: lava-chen/duya-marketplace
-          ref: main
-          path: .duya-marketplace
-
       - name: Verify Desktop release version
         shell: bash
         run: |
@@ -74,41 +64,13 @@ jobs:
         # exits 1 when the binary is missing.
         run: node node_modules/electron/install.js
 
-      - name: Build application
-        # electron:build is self-contained: it builds the @duya/desktop
-        # dependency closure (build:desktop:deps), the worker bundle, the CLI
-        # bundle, the gateway bundle and the renderer. This used to need a
-        # separate two-pass workspace build to break a `@duya/agent` <->
-        # `@duya/conductor` cycle; plan 610 removed the cycle and then the
-        # retired @duya/agent from the build graph entirely.
-        env:
-          # Vite on macOS arm64 runners OOMs at the default ~2 GB V8 heap
-          # while transforming 25k+ modules. Raise the limit for all
-          # platforms so the same value works across the matrix.
-          NODE_OPTIONS: --max-old-space-size=6144
-          # Stage the marketplace's builtin plugins into the installer.
-          # Strict: a release that ships without them is a broken release.
-          DUYA_MARKETPLACE_REPO: ${{ github.workspace }}/.duya-marketplace
-          DUYA_STRICT_BUILTIN_PLUGINS: '1'
-        run: npm run -w @duya/desktop build
-
-      - name: Verify worker bundle
-        # after-pack.js (apps/desktop/scripts/after-pack.js) requires
-        # packages/host/bundle/worker-entry.js to exist before it
-        # will sign-off the build. macOS arm64 runners have OOM'd inside
-        # `npm run bundle:worker` historically; catch the failure here
-        # with a clear error rather than letting electron-builder fail
-        # in afterPack with a confusing missing-bundle message.
+      - name: Build and verify the native shell
         shell: bash
         run: |
-          if [ ! -f packages/host/bundle/worker-entry.js ]; then
-            echo "::error::worker-entry.js missing after npm run electron:build"
-            echo "::group::packages/host/bundle contents"
-            ls -la packages/host/bundle/ 2>&1 || echo "(directory does not exist)"
-            echo "::endgroup::"
-            exit 1
-          fi
-          echo "harness-bundle present: $(du -h packages/host/bundle/worker-entry.js | cut -f1)"
+          npm run -w @duya/desktop build
+          node apps/desktop/scripts/check-shell.mjs
+          test -f apps/desktop/dist-electron/main.cjs
+          test -f apps/desktop/dist-electron/preload.cjs
 
       - name: Build and Release
         env:

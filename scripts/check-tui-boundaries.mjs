@@ -35,7 +35,6 @@ const publicCli = new Set([
   "highlight.js/lib/languages/json",
   "highlight.js/lib/languages/css",
 ]);
-const localCli = new Set(["apps/cli/src/grants.js"]);
 const violations = [];
 const inside = (directory, file) => file === directory || file.startsWith(directory + "/");
 
@@ -65,7 +64,7 @@ function check(directory, file, specifier) {
     : undefined;
   const targetStem = target?.replace(/\.(js|ts)$/, "");
   let allowed = target !== undefined
-    ? inside(directory, target) || (directory === cli && localCli.has(target))
+    ? inside(directory, target)
     : inside(core, path)
       ? isBuiltin(name) || name === "string-width" || name === "@duya/tui-sdk"
       : isBuiltin(name) || publicCli.has(name);
@@ -85,9 +84,6 @@ function check(directory, file, specifier) {
         }
         break;
       }
-    }
-    if (allowed && path === `${cli}/app.ts` && targetStem === "apps/cli/src/grants") {
-      allowed = false;
     }
   }
   if (!allowed) violations.push(`${path}: ${name}`);
