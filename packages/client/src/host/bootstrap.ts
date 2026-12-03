@@ -1,8 +1,3 @@
-import {
-  DEFAULT_CODING_HARNESS_NAME,
-  resolveCodingAgentBin,
-  resolveCodingAgentHarness,
-} from "@duya/agent-coding";
 import type { ModelRuntime } from "@duya/ai";
 import { connectClient, type KernelClient } from "@duya/client-sdk";
 import type {
@@ -41,14 +36,10 @@ export interface EnsureLocalHostOptions {
   durability?: "full" | "normal";
   profiles?: RegisteredModelProfile[];
   runtime?: ModelRuntime;
-  harnessIdleMs?: number;
-  /** Additional or custom harness registrations to mount on the local Kernel. */
+  /** Harness templates to register on the local Kernel (injected by the composition root). */
   harnesses?: HarnessCommandRegistration[];
-  /**
-   * Registers `@duya/agent-coding` as the default harness (`duya-coding`).
-   * Set to `false` to skip automatic registration when supplying custom harnesses only.
-   */
-  registerDefaultHarness?: boolean;
+  /** Preferred default harness name among `harnesses`; defaults to `registeredHarnesses[0] ?? null`. */
+  defaultHarnessName?: string | null;
   /** Isolated test mode: tears down spawned daemon & providers on `dispose()`. */
   ephemeral?: boolean;
   fetchImpl?: typeof fetch;
@@ -67,23 +58,15 @@ export interface LocalHostHandle {
   readonly client: KernelClient;
   readonly sessions: DuyaSessionClient;
   readonly profiles: RegisteredModelProfile[];
-  readonly codingHarnessName: string;
+  readonly defaultHarnessName: string | null;
   readonly registeredHarnesses: readonly string[];
   readonly mcp: McpHostHandle | null;
   dispose(): Promise<void>;
 }
 
 /**
- * Resolves the executable path of the default `@duya/agent-coding` harness.
- */
-export function resolveCodingHarnessBin(): string {
-  return resolveCodingAgentBin();
-}
-
-/**
- * Ensures the local `duya-kerneld` daemon, shared `@duya/ai/provider`, and
- * configured harness templates (defaulting to `@duya/agent-coding`) are running
- * and registered (R6).
+ * Ensures the local `duya-kerneld` daemon, shared `@duya/ai/provider`, optional MCP
+ * providers, and caller-supplied harness templates are running and registered (R6).
  */
 export async function ensureLocalHost(
   options: EnsureLocalHostOptions = {},
@@ -123,28 +106,16 @@ export async function ensureLocalHost(
       })
     : null;
 
-  const registrations: HarnessCommandRegistration[] = [];
-  if (options.registerDefaultHarness !== false) {
-    registrations.push(
-      resolveCodingAgentHarness({
-        name: DEFAULT_CODING_HARNESS_NAME,
-        idleMs: options.harnessIdleMs,
-      }),
-    );
-  }
-  if (options.harnesses) {
-    registrations.push(...options.harnesses);
-  }
-
+  const registrations: HarnessCommandRegistration[] = [...(options.harnesses ?? [])];
   for (const registration of registrations) {
     await client.harnesses.register(registration.name, registration.spec);
   }
 
   const registeredHarnesses = registrations.map((r) => r.name);
-  const codingHarnessName =
-    registeredHarnesses.includes(DEFAULT_CODING_HARNESS_NAME)
-      ? DEFAULT_CODING_HARNESS_NAME
-      : (registeredHarnesses[0] ?? DEFAULT_CODING_HARNESS_NAME);
+  const defaultHarnessName =
+    options.defaultHarnessName && registeredHarnesses.includes(options.defaultHarnessName)
+      ? options.defaultHarnessName
+      : (registeredHarnesses[0] ?? null);
 
   return {
     dataDir,
@@ -152,7 +123,7 @@ export async function ensureLocalHost(
     client,
     sessions: new DuyaSessionClient(client),
     profiles,
-    codingHarnessName,
+    defaultHarnessName,
     registeredHarnesses,
     mcp,
     async dispose(): Promise<void> {

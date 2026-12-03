@@ -134,6 +134,7 @@ export async function loadTuiExtensionsFromPlan(
 export interface LoadTuiPluginsFromDiskOptions {
   readonly dataDir?: string;
   readonly cwd?: string;
+  readonly bundledPluginDirs?: ReadonlyArray<string>;
   readonly pluginDirs?: ReadonlyArray<{ readonly dir: string; readonly source: string }>;
   readonly configPaths?: ReadonlyArray<string>;
   readonly configOverride?: PluginUserConfig;
@@ -148,6 +149,7 @@ export async function loadTuiPluginsFromDisk(
     target: "tui",
     dataDir: options.dataDir,
     cwd: options.cwd,
+    bundledPluginDirs: options.bundledPluginDirs,
     pluginDirs: options.pluginDirs,
     configPaths: options.configPaths,
     configOverride: options.configOverride,

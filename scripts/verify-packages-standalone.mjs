@@ -20,8 +20,11 @@ const PUBLISHABLE_PACKAGES = [
   "@duya/client-sdk",
   "@duya/ai",
   "@duya/harness",
+  "@duya/tui-sdk",
+  "@duya/mcp",
   "@duya/agent-coding",
   "@duya/client",
+  "duya-sdk",
 ];
 
 const SMOKE_IMPORTS = [
@@ -47,10 +50,14 @@ const SMOKE_IMPORTS = [
   "@duya/harness/kits/react",
   "@duya/harness/kits/tools/coding",
   "@duya/harness/kits/context/truncation",
+  "@duya/tui-sdk",
   "@duya/agent-coding",
   "@duya/agent-coding/protocol",
+  "@duya/agent-coding/tui-extension",
   "@duya/client",
   "@duya/client/host",
+  "duya-sdk",
+  "duya-sdk/kernel",
 ];
 
 const workspaces = readWorkspaces();
@@ -142,7 +149,7 @@ assert.equal(harness.spec.args[0], binPath);
 assert.deepEqual(harness.spec.args.slice(1), ["--idle-ms", "5000"]);
 
 const clientHost = await import("@duya/client/host");
-assert.equal(clientHost.resolveCodingHarnessBin(), binPath);
+assert.equal(typeof clientHost.ensureLocalHost, "function");
 
 console.log("[verify-standalone] verified " + specifiers.length + " public exports and standalone bin resolution.");
 `,

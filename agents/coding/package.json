@@ -20,6 +20,7 @@
   "files": [
     "dist",
     "agent.json",
+    "duya-plugin.json",
     "README.md"
   ],
   "bin": {
@@ -34,7 +35,13 @@
       "types": "./dist/protocol.d.ts",
       "import": "./dist/protocol.js"
     },
+    "./tui-extension": {
+      "types": "./dist/tui-extension.d.ts",
+      "import": "./dist/tui-extension.js"
+    },
     "./agent.json": "./agent.json",
+    "./duya-plugin.json": "./duya-plugin.json",
+    "./package.json": "./package.json",
     "./registration": {
       "types": "./dist/registration.d.ts",
       "import": "./dist/registration.js"
@@ -48,7 +55,8 @@
   "dependencies": {
     "@duya/ai": "^0.1.0",
     "@duya/harness": "^0.1.0",
-    "@duya/protocol": "^0.1.0"
+    "@duya/protocol": "^0.1.0",
+    "@duya/tui-sdk": "^0.1.0"
   },
   "devDependencies": {
     "@types/node": "^22.10.0",

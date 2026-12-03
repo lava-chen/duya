@@ -1,11 +1,16 @@
 import type { LocalHostHandle } from "@duya/client/host";
-import { CODING_PROTOCOL_ID } from "@duya/agent-coding/protocol";
-import { buildCodingGrants } from "../grants.js";
+import { buildSessionGrants } from "../grants.js";
 
 export async function runSessionCommand(
   host: LocalHostHandle,
   argv: string[],
-  opts: { cwd: string; yolo: boolean },
+  opts: {
+    cwd: string;
+    yolo: boolean;
+    harnessName?: string | null;
+    protocol?: string | null;
+    traits?: ReadonlyArray<string>;
+  },
 ): Promise<void> {
   const sub = argv[0] ?? "list";
 
@@ -25,11 +30,16 @@ export async function runSessionCommand(
   }
 
   if (sub === "new") {
+    const harnessName = opts.harnessName ?? host.defaultHarnessName;
+    if (!harnessName) {
+      throw new Error("No agent harness registered. Install or enable a harness plugin.");
+    }
     const spawned = await host.sessions.createSession({
-      harnessSpec: { type: "template", name: host.codingHarnessName },
-      protocol: CODING_PROTOCOL_ID,
+      harnessSpec: { type: "template", name: harnessName },
+      protocol: opts.protocol ?? null,
+      traits: opts.traits ? [...opts.traits] : [],
       mounts: [{ virtual_path: "/workspace", host_path: opts.cwd, mode: "read_write" }],
-      grants: buildCodingGrants({ autoApproveProcess: opts.yolo }),
+      grants: buildSessionGrants({ autoApproveProcess: opts.yolo }),
     });
     process.stdout.write(`${spawned.actor_id}\n`);
     return;

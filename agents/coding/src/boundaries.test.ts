@@ -3,6 +3,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import type { AgentManifest } from "@duya/harness/protocol";
 import { describe, expect, it } from "vitest";
+import { CODING_PROTOCOL_ID, CODING_TRAITS } from "./protocol.js";
 
 const SRC_DIR = path.dirname(fileURLToPath(import.meta.url));
 const PKG_DIR = path.resolve(SRC_DIR, "..");
@@ -54,13 +55,35 @@ describe("@duya/agent-coding architecture boundaries", () => {
     expect(manifest.version).toMatch(/^\d+\.\d+\.\d+/);
     expect(manifest.entrypoint.program).toBe("node");
     expect(manifest.entrypoint.args).toEqual(["./dist/duya-agent-coding.js"]);
-    expect(manifest.protocol.id).toBe("duya.coding/v1");
-    expect(manifest.protocol.traits).toEqual([
-      "duya.conversation/v1",
-      "duya.artifacts/v1",
-    ]);
+    expect(manifest.protocol.id).toBe(CODING_PROTOCOL_ID);
+    expect(manifest.protocol.traits).toEqual([...CODING_TRAITS]);
+    if (manifest.assets?.skillsDir) {
+      expect(fs.existsSync(path.resolve(PKG_DIR, manifest.assets.skillsDir))).toBe(true);
+    }
     expect(manifest.requires?.models).toContain("default");
     expect(manifest.requires?.resources?.some((r) => r.resource === "/fs")).toBe(true);
     expect(manifest.requires?.resources?.some((r) => r.resource === "/process")).toBe(true);
+  });
+
+  it("validates duya-plugin.json for bundled harness & TUI plugin discovery", () => {
+    const raw = fs.readFileSync(path.join(PKG_DIR, "duya-plugin.json"), "utf8");
+    const plugin = JSON.parse(raw) as {
+      schemaVersion: number;
+      id: string;
+      version: string;
+      contributes?: {
+        harness?: { entry: string; harnessIds?: string[]; protocol?: string; traits?: string[]; trustTier?: string };
+        tui?: { entry: string; trustTier?: string };
+      };
+    };
+    expect(plugin.schemaVersion).toBe(1);
+    expect(plugin.id).toBe("duya.agent-coding");
+    expect(plugin.version).toMatch(/^\d+\.\d+\.\d+/);
+    expect(plugin.contributes?.harness?.entry).toBe("./dist/duya-agent-coding.js");
+    expect(plugin.contributes?.harness?.harnessIds).toEqual(["duya-coding"]);
+    expect(plugin.contributes?.harness?.protocol).toBe(CODING_PROTOCOL_ID);
+    expect(plugin.contributes?.harness?.traits).toEqual([...CODING_TRAITS]);
+    expect(plugin.contributes?.tui?.entry).toBe("./dist/tui-extension.js");
+    expect(plugin.contributes?.tui?.trustTier).toBe("in-process-trusted");
   });
 });

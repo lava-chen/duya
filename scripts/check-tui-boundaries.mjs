@@ -1,4 +1,4 @@
-import { globSync, readFileSync } from "node:fs";
+import { existsSync, globSync, readFileSync } from "node:fs";
 import { isBuiltin } from "node:module";
 import { dirname, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -7,14 +7,43 @@ import ts from "typescript";
 const repo = fileURLToPath(new URL("../", import.meta.url));
 const core = "apps/cli/src/tui/engine";
 const cli = "apps/cli/src/tui";
-const publicCli = new Set(["@duya/protocol", "@duya/harness/protocol", "@duya/harness/traits/artifacts", "@duya/harness/traits/conversation", "@duya/harness/traits/interaction", "@duya/plugin", "@duya/plugin/node", "@duya/ai", "@duya/ai/auth", "@duya/client", "@duya/client/host", "@duya/ai/schema", "@duya/ai/catalog", "node:os", "marked", "marked-cjk-friendly", "lowlight", "highlight.js/lib/languages/javascript", "highlight.js/lib/languages/typescript", "highlight.js/lib/languages/python", "highlight.js/lib/languages/rust", "highlight.js/lib/languages/bash", "highlight.js/lib/languages/json", "highlight.js/lib/languages/css"]);
+const clientKernel = "packages/client/src";
+const publicCli = new Set([
+  "@duya/protocol",
+  "@duya/harness/protocol",
+  "@duya/harness/traits/artifacts",
+  "@duya/harness/traits/conversation",
+  "@duya/harness/traits/interaction",
+  "@duya/plugin",
+  "@duya/plugin/node",
+  "@duya/tui-sdk",
+  "@duya/ai",
+  "@duya/ai/auth",
+  "@duya/client",
+  "@duya/client/host",
+  "@duya/ai/schema",
+  "@duya/ai/catalog",
+  "node:os",
+  "marked",
+  "marked-cjk-friendly",
+  "lowlight",
+  "highlight.js/lib/languages/javascript",
+  "highlight.js/lib/languages/typescript",
+  "highlight.js/lib/languages/python",
+  "highlight.js/lib/languages/rust",
+  "highlight.js/lib/languages/bash",
+  "highlight.js/lib/languages/json",
+  "highlight.js/lib/languages/css",
+]);
 const localCli = new Set(["apps/cli/src/grants.js"]);
-// Coding protocol specialization is strictly confined to `extensions/builtin/coding/`.
-const existingProtocolImports = {
-  "extensions/builtin/coding/index.ts": ["@duya/agent-coding/protocol"],
-};
 const violations = [];
 const inside = (directory, file) => file === directory || file.startsWith(directory + "/");
+
+for (const forbiddenDir of [`${cli}/shells/coding`, `${cli}/extensions/builtin/coding`]) {
+  if (existsSync(resolve(repo, forbiddenDir))) {
+    violations.push(`Forbidden coding-coupled TUI directory exists: ${forbiddenDir}`);
+  }
+}
 
 function check(directory, file, specifier) {
   const path = file.replaceAll("\\", "/");
@@ -23,6 +52,14 @@ function check(directory, file, specifier) {
     return;
   }
   const name = specifier.text;
+
+  if (name.startsWith("@duya/agent-")) {
+    violations.push(`${path}: kernel layer must not import agent package (${name})`);
+    return;
+  }
+
+  if (directory === clientKernel) return;
+
   const target = name.startsWith(".")
     ? relative(repo, resolve(repo, dirname(path), name)).replaceAll("\\", "/")
     : undefined;
@@ -30,8 +67,8 @@ function check(directory, file, specifier) {
   let allowed = target !== undefined
     ? inside(directory, target) || (directory === cli && localCli.has(target))
     : inside(core, path)
-      ? isBuiltin(name) || name === "string-width"
-      : isBuiltin(name) || publicCli.has(name) || existingProtocolImports[path.slice(cli.length + 1)]?.includes(name);
+      ? isBuiltin(name) || name === "string-width" || name === "@duya/tui-sdk"
+      : isBuiltin(name) || publicCli.has(name);
 
   const encapsulatedPrefixes = [`${cli}/extensions/builtin/`, `${cli}/shells/`];
   if (allowed && targetStem !== undefined) {
@@ -56,7 +93,7 @@ function check(directory, file, specifier) {
   if (!allowed) violations.push(`${path}: ${name}`);
 }
 
-for (const directory of [cli]) {
+for (const directory of [cli, clientKernel]) {
   for (const file of globSync(`${directory}/**/*.ts`, { cwd: repo, exclude: ["**/*.test.ts"] })) {
     const source = ts.createSourceFile(file, readFileSync(resolve(repo, file), "utf8"), ts.ScriptTarget.Latest, true);
     for (const reference of source.referencedFiles) {
@@ -81,4 +118,4 @@ for (const directory of [cli]) {
     visit(source);
   }
 }
-if (violations.length) throw new Error(`TUI import boundary violations:\n${violations.join("\n")}`);
+if (violations.length) throw new Error(`TUI/Host import boundary violations:\n${violations.join("\n")}`);

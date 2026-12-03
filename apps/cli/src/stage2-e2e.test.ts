@@ -5,9 +5,10 @@ import path from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { ensureLocalHost, resolveKerneldBinary } from "@duya/client/host";
 import { getAgentCommands, isSessionRunning } from "@duya/client";
-import type { CodingStateEntryData } from "@duya/agent-coding/protocol";
-import { buildCodingGrants } from "./grants.js";
-import { TuiController } from "./tui/shells/coding/controller.js";
+import type { ConversationStateEntryData } from "@duya/harness/traits/conversation";
+import { resolveCliDistribution } from "./distribution.js";
+import { buildSessionGrants } from "./grants.js";
+import { TuiController } from "./tui/shells/session/controller.js";
 
 async function waitFor<T>(
   check: () => T | null | undefined | false,
@@ -179,10 +180,16 @@ describe.skipIf(!kerneldExists)("Stage 2 Cross-Process CLI/TUI E2E", () => {
   });
 
   it("exercises Trap approval, /fork branching, mid-turn Steer, and Esc Cancel via TuiController", async () => {
+    const dist = resolveCliDistribution({ dataDir, cwd: workspaceDir });
+    const harnesses = dist.harnesses.map((h) => ({
+      ...h,
+      spec: { ...h.spec, args: [...h.spec.args, "--idle-ms", "1500"] },
+    }));
     const host = await ensureLocalHost({
       dataDir,
       ephemeral: true,
-      harnessIdleMs: 1500,
+      harnesses,
+      defaultHarnessName: dist.defaultHarnessName,
       profiles: [
         {
           id: "default",
@@ -196,9 +203,11 @@ describe.skipIf(!kerneldExists)("Stage 2 Cross-Process CLI/TUI E2E", () => {
 
     const controller = new TuiController({
       sessions: host.sessions,
-      harnessName: host.codingHarnessName,
+      harnessName: host.defaultHarnessName!,
+      defaultProtocol: dist.defaultProtocol,
+      defaultTraits: dist.defaultTraits,
       cwd: workspaceDir,
-      grants: buildCodingGrants({ autoApproveProcess: false }),
+      grants: buildSessionGrants({ autoApproveProcess: false }),
     });
 
     try {
@@ -218,7 +227,7 @@ describe.skipIf(!kerneldExists)("Stage 2 Cross-Process CLI/TUI E2E", () => {
         const entries = controller.getActiveProjection().entries;
         return entries.find((e) => {
           if (e.kind !== "conversation.assistant_turn") return false;
-          const d = e.data as Extract<CodingStateEntryData, { kind: "conversation.assistant_turn" }>;
+          const d = e.data as Extract<ConversationStateEntryData, { kind: "conversation.assistant_turn" }>;
           return d.content.some(
             (b) => b.type === "text" && b.text.includes("Bash approved and completed!"),
           );
@@ -248,7 +257,7 @@ describe.skipIf(!kerneldExists)("Stage 2 Cross-Process CLI/TUI E2E", () => {
         const entries = controller.getActiveProjection().entries;
         return entries.find((e) => {
           if (e.kind !== "conversation.assistant_turn") return false;
-          const d = e.data as Extract<CodingStateEntryData, { kind: "conversation.assistant_turn" }>;
+          const d = e.data as Extract<ConversationStateEntryData, { kind: "conversation.assistant_turn" }>;
           return d.content.some(
             (b) => b.type === "text" && b.text.includes("Forked branch reply!"),
           );
@@ -270,7 +279,7 @@ describe.skipIf(!kerneldExists)("Stage 2 Cross-Process CLI/TUI E2E", () => {
         const entries = controller.getActiveProjection().entries;
         return entries.find((e) => {
           if (e.kind !== "conversation.assistant_turn") return false;
-          const d = e.data as Extract<CodingStateEntryData, { kind: "conversation.assistant_turn" }>;
+          const d = e.data as Extract<ConversationStateEntryData, { kind: "conversation.assistant_turn" }>;
           return d.content.some(
             (b) => b.type === "text" && b.text.includes("Saw your steer!"),
           );
@@ -280,7 +289,7 @@ describe.skipIf(!kerneldExists)("Stage 2 Cross-Process CLI/TUI E2E", () => {
         controller.getActiveProjection().entries.some(
           (e) =>
             e.kind === "conversation.user_msg" &&
-            (e.data as Extract<CodingStateEntryData, { kind: "conversation.user_msg" }>).isSteer === true,
+            (e.data as Extract<ConversationStateEntryData, { kind: "conversation.user_msg" }>).isSteer === true,
         ),
       ).toBe(true);
 

@@ -1,6 +1,6 @@
 import type { LocalHostHandle } from "@duya/client/host";
-import { CODING_PROTOCOL_ID, type CodingStateEntryData } from "@duya/agent-coding/protocol";
-import { buildCodingGrants } from "../grants.js";
+import type { ConversationStateEntryData } from "@duya/harness/traits/conversation";
+import { buildSessionGrants } from "../grants.js";
 
 export interface JsonModeOptions {
   host: LocalHostHandle;
@@ -8,6 +8,9 @@ export interface JsonModeOptions {
   prompt: string;
   actorId?: string | null;
   autoApproveProcess?: boolean;
+  harnessName?: string | null;
+  protocol?: string | null;
+  traits?: ReadonlyArray<string>;
 }
 
 function emitJson(obj: unknown): void {
@@ -17,11 +20,16 @@ function emitJson(obj: unknown): void {
 export async function runJsonMode(options: JsonModeOptions): Promise<void> {
   let actorId = options.actorId ?? null;
   if (!actorId) {
+    const harnessName = options.harnessName ?? options.host.defaultHarnessName;
+    if (!harnessName) {
+      throw new Error("No agent harness registered. Install or enable a harness plugin.");
+    }
     const spawned = await options.host.sessions.createSession({
-      harnessSpec: { type: "template", name: options.host.codingHarnessName },
-      protocol: CODING_PROTOCOL_ID,
+      harnessSpec: { type: "template", name: harnessName },
+      protocol: options.protocol ?? null,
+      traits: options.traits ? [...options.traits] : [],
       mounts: [{ virtual_path: "/workspace", host_path: options.cwd, mode: "read_write" }],
-      grants: buildCodingGrants({ autoApproveProcess: options.autoApproveProcess }),
+      grants: buildSessionGrants({ autoApproveProcess: options.autoApproveProcess }),
     });
     actorId = spawned.actor_id;
   }
@@ -56,7 +64,7 @@ export async function runJsonMode(options: JsonModeOptions): Promise<void> {
           const entry = snap.entries[emittedEntries++]!;
           emitJson({ type: "entry", actorId, entry });
           if (entry.kind === "conversation.assistant_turn") {
-            const d = entry.data as unknown as CodingStateEntryData;
+            const d = entry.data as unknown as ConversationStateEntryData;
             if (d.kind === "conversation.assistant_turn" && d.stopReason !== "tool_use") {
               emitJson({ type: "done", actorId, stopReason: d.stopReason, entryCount: snap.entries.length });
               unsub();

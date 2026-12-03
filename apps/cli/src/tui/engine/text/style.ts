@@ -1,41 +1,21 @@
+import type {
+  ColorToken,
+  RgbColor,
+  Style,
+  StyledLine,
+  ThemeTokens,
+} from "@duya/tui-sdk";
 import type { UiEvent } from "../terminal/input-parser.js";
 
-export type ColorToken = string;
-export type RgbColor = readonly [number, number, number];
-
-export interface Style {
-  readonly fg?: ColorToken | RgbColor;
-  readonly bg?: ColorToken | RgbColor;
-  readonly bold?: boolean;
-  readonly dim?: boolean;
-  readonly italic?: boolean;
-  readonly strikethrough?: boolean;
-  readonly underline?: boolean;
-  readonly inverse?: boolean;
-}
-
-export interface HitMeta {
-  readonly id: string;
-  readonly cursor?: "default" | "pointer" | "text";
-  readonly data?: unknown;
-}
-
-export interface StyledSpan {
-  readonly href?: string;
-  readonly text: string;
-  readonly style?: Style;
-  readonly hit?: HitMeta;
-}
-
-export interface StyledLine {
-  readonly gutter?: readonly StyledSpan[];
-  readonly blockId?: string;
-  readonly spans: readonly StyledSpan[];
-  readonly bg?: ColorToken | RgbColor;
-  readonly hit?: HitMeta;
-}
-
-export type ThemeTokens = Readonly<Record<ColorToken, number | RgbColor>>;
+export type {
+  ColorToken,
+  HitMeta,
+  RgbColor,
+  Style,
+  StyledLine,
+  StyledSpan,
+  ThemeTokens,
+} from "@duya/tui-sdk";
 
 export interface RenderContext {
   readonly theme: ThemeTokens;

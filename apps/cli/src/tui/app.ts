@@ -30,6 +30,10 @@ export interface RunTuiAppOptions {
   autoApproveProcess?: boolean;
   theme?: ThemeName;
   inline?: boolean;
+  bundledPluginDirs?: ReadonlyArray<string>;
+  defaultHarnessName?: string | null;
+  defaultProtocol?: string | null;
+  defaultTraits?: ReadonlyArray<string>;
   activationPlan?: Partial<ClientActivationPlan>;
   extensions?: ReadonlyArray<TuiExtension>;
 }
@@ -60,6 +64,7 @@ export async function runTuiApp(options: RunTuiAppOptions): Promise<void> {
   const diskPlugins = await loadTuiPluginsFromDisk({
     dataDir: options.host.dataDir,
     cwd: options.cwd,
+    bundledPluginDirs: options.bundledPluginDirs,
     planOverride: options.activationPlan,
   });
   const activated = activateTui({
@@ -73,12 +78,29 @@ export async function runTuiApp(options: RunTuiAppOptions): Promise<void> {
     );
   }
 
+  const preferredHarnessName =
+    options.defaultHarnessName ??
+    activated.plan.bindings?.harness ??
+    options.host.defaultHarnessName;
+  const activeHarnessPlugin =
+    activated.plan.harnesses?.find((h) => h.harnessId === preferredHarnessName) ??
+    activated.plan.harnesses?.[0];
+  const defaultProtocol =
+    options.defaultProtocol ?? activeHarnessPlugin?.protocol ?? null;
+  const defaultTraits =
+    options.defaultTraits ??
+    activeHarnessPlugin?.traits ??
+    (defaultProtocol ? activated.registry.resolveTraits(defaultProtocol, []) : []);
+
   const shell = activated.shell.create({
     host: options.host,
     cwd: options.cwd,
     home: homedir(),
     capabilities,
     autoApproveProcess: options.autoApproveProcess,
+    defaultHarnessName: preferredHarnessName ?? activeHarnessPlugin?.harnessId ?? null,
+    defaultProtocol,
+    defaultTraits,
     theme: options.theme,
     registry: activated.registry,
     markdownBinding: activated.markdownBinding,

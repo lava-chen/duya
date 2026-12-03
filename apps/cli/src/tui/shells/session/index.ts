@@ -2,26 +2,38 @@ import {
   formatModelProfileLabel,
   HostModelRegistryService,
 } from "@duya/client/host";
-import { buildCodingGrants } from "../../../grants.js";
-import { TuiController } from "./controller.js";
+import { buildSessionGrants } from "../../../grants.js";
 import type { TuiExtension, TuiShellContext, TuiShellInstance } from "../../extensions/types.js";
 import { legacyLines } from "../../rendering/legacy-lines.js";
+import { TuiController } from "./controller.js";
 import { SessionShell } from "./session-shell.js";
 
-export const CODING_SHELL_ID = "builtin.coding";
+export const SESSION_SHELL_ID = "builtin.session";
 
-function createCodingShellInstance(ctx: TuiShellContext): TuiShellInstance {
-  const controller = new TuiController({
+function createSessionShellInstance(ctx: TuiShellContext): TuiShellInstance {
+  let controller!: TuiController;
+  controller = new TuiController({
     sessions: ctx.host.sessions,
-    harnessName: ctx.host.codingHarnessName,
+    harnessName: ctx.defaultHarnessName ?? ctx.host.defaultHarnessName ?? "",
+    defaultProtocol: ctx.defaultProtocol ?? null,
+    defaultTraits: ctx.defaultTraits ? [...ctx.defaultTraits] : [],
     cwd: ctx.cwd,
-    grants: buildCodingGrants({ autoApproveProcess: ctx.autoApproveProcess }),
+    grants: buildSessionGrants({ autoApproveProcess: ctx.autoApproveProcess }),
     profiles: ctx.host.profiles.map((p) => ({
       id: p.id,
       ...formatModelProfileLabel(p),
     })),
     registry: new HostModelRegistryService({ dataDir: ctx.host.dataDir }),
     theme: ctx.theme,
+    formatInteractionResponse: (req, rawInput) => {
+      const snap = controller.getActiveSession()?.store.getSnapshot();
+      return ctx.registry.resolveInteractionResponse(
+        req,
+        snap?.protocol ?? ctx.defaultProtocol ?? null,
+        snap?.traits ?? ctx.defaultTraits ?? [],
+        rawInput,
+      );
+    },
     onExit: ctx.onExit,
   });
 
@@ -90,18 +102,18 @@ function createCodingShellInstance(ctx: TuiShellContext): TuiShellInstance {
 }
 
 /**
- * Built-in Coding TUI Shell extension wrapping `TuiController` + `SessionShell`.
+ * Built-in protocol-agnostic Session TUI Shell extension wrapping `TuiController` + `SessionShell`.
  */
-export function createCodingShellExtension(): TuiExtension {
+export function createSessionShellExtension(): TuiExtension {
   return {
-    name: "builtin.shell.coding",
+    name: "builtin.shell.session",
     order: 15,
     register(api) {
       api.registerShell?.({
-        id: CODING_SHELL_ID,
-        name: "Coding",
+        id: SESSION_SHELL_ID,
+        name: "Session",
         priority: 0,
-        create: createCodingShellInstance,
+        create: createSessionShellInstance,
       });
     },
   };

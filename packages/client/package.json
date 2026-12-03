@@ -37,7 +37,6 @@
     "test": "vitest run"
   },
   "dependencies": {
-    "@duya/agent-coding": "^0.1.0",
     "@duya/ai": "^0.1.0",
     "@duya/client-sdk": "^0.1.0",
     "@duya/harness": "^0.1.0",

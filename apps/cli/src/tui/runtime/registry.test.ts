@@ -20,6 +20,19 @@ describe("TuiExtensionRegistry", () => {
           });
         },
       },
+      {
+        name: "demo-protocol",
+        register(api) {
+          api.registerRenderer({
+            id: "demo.protocol.tool_call",
+            tier: "protocol",
+            protocol: "duya.demo/v1",
+            renderToolCall: (name) => [
+              { id: "proto", key: name, render: () => [{ spans: [{ text: `PROTO:${name}` }] }] },
+            ],
+          });
+        },
+      },
     ]);
 
     const { palette } = themeFor("dark");
@@ -31,7 +44,7 @@ describe("TuiExtensionRegistry", () => {
       rawMode: false,
       markdown,
       linkContext: {},
-      protocol: "duya.coding/v1",
+      protocol: "duya.demo/v1",
       traits: ["duya.conversation/v1"],
     });
 
@@ -40,7 +53,7 @@ describe("TuiExtensionRegistry", () => {
       .flatMap((b) => b.render(80))
       .flatMap((l) => l.spans.map((s) => s.text))
       .join("");
-    expect(protocolText).toContain("edit");
+    expect(protocolText).toContain("PROTO:edit");
     expect(protocolText).not.toContain("GREEDY_TRAIT");
 
     // A user-tier renderer overrides protocol-tier cleanly.
@@ -59,7 +72,23 @@ describe("TuiExtensionRegistry", () => {
   });
 
   it("renders non-coding Conversation agents via traits and supports interaction widgets/prompts", () => {
-    const registry = createBuiltinTuiRegistry();
+    const registry = createBuiltinTuiRegistry([
+      {
+        name: "research-interaction",
+        register(api) {
+          api.registerRenderer({
+            id: "research.prompt",
+            tier: "protocol",
+            protocol: "duya.research/v1",
+            uiKind: "research.confirm",
+            renderInteraction: (req) => [
+              { spans: [{ text: `CONFIRM:${String((req.payload as { prompt?: string }).prompt ?? "")}` }] },
+            ],
+            formatInteractionResponse: (_req, raw) => ({ approved: raw === "yes" }),
+          });
+        },
+      },
+    ]);
     const { palette } = themeFor("dark");
     const markdown = registry.resolveMarkdownService();
 
@@ -111,17 +140,32 @@ describe("TuiExtensionRegistry", () => {
       .join("");
     expect(widgetText).toContain("[~] 1: Check");
 
+    const customReq = {
+      id: "q_1",
+      uiKind: "research.confirm",
+      assistantEntryId: "e_1",
+      toolCallId: "tc_1",
+      toolName: "confirm_step",
+      payload: { prompt: "Proceed with scan?" },
+    };
     const interactionText = registry
+      .resolveInteractionLines(customReq, snap.protocol, snap.traits, 80, palette)
+      .flatMap((l) => l.spans.map((s) => s.text))
+      .join("\n");
+    expect(interactionText).toContain("CONFIRM:Proceed with scan?");
+    expect(registry.resolveInteractionResponse(customReq, snap.protocol, snap.traits, "yes")).toEqual({
+      approved: true,
+    });
+
+    const genericText = registry
       .resolveInteractionLines(
         {
-          id: "q_1",
-          uiKind: "coding.question",
+          id: "q_2",
+          uiKind: "unknown.prompt",
           assistantEntryId: "e_1",
-          toolCallId: "tc_1",
-          toolName: "ask_user",
-          payload: {
-            questions: [{ id: "q1", question: "Pick env?", options: [{ label: "Dev" }, { label: "Prod" }] }],
-          },
+          toolCallId: "tc_2",
+          toolName: "ask",
+          payload: { msg: "hi" },
         },
         snap.protocol,
         snap.traits,
@@ -130,7 +174,6 @@ describe("TuiExtensionRegistry", () => {
       )
       .flatMap((l) => l.spans.map((s) => s.text))
       .join("\n");
-    expect(interactionText).toContain("Pick env?");
-    expect(interactionText).toContain("1. Dev");
+    expect(genericText).toContain("[unknown.prompt]");
   });
 });

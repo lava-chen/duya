@@ -57,6 +57,9 @@ export function computeFileIntegrity(absPath: string): string {
 
 function listCandidatePluginDirs(pluginsDir: string): string[] {
   if (!existsSync(pluginsDir)) return [];
+  if (existsSync(join(pluginsDir, "duya-plugin.json"))) {
+    return [pluginsDir];
+  }
   const results: string[] = [];
   const entries = readdirSync(pluginsDir, { withFileTypes: true }).sort((a, b) =>
     a.name.localeCompare(b.name),
@@ -159,10 +162,12 @@ export interface BuildActivationPlanFromDiskOptions {
   readonly target: ClientTarget;
   readonly dataDir?: string;
   readonly cwd?: string;
+  readonly bundledPluginDirs?: ReadonlyArray<string>;
   readonly pluginDirs?: ReadonlyArray<{ readonly dir: string; readonly source: string }>;
   readonly configPaths?: ReadonlyArray<string>;
   readonly configOverride?: PluginUserConfig;
   readonly allowUntrustedInProcess?: boolean;
+  readonly trustedSources?: ReadonlyArray<string>;
 }
 
 /**
@@ -194,6 +199,7 @@ export function buildClientActivationPlanFromDisk(
   const pluginDirs =
     options.pluginDirs ??
     ([
+      ...(options.bundledPluginDirs ?? []).map((dir) => ({ dir, source: "bundled" })),
       options.dataDir ? { dir: join(options.dataDir, "plugins"), source: "user" } : undefined,
       options.cwd ? { dir: join(options.cwd, ".duya", "plugins"), source: "workspace" } : undefined,
     ].filter((d): d is { dir: string; source: string } => Boolean(d)));
@@ -212,6 +218,7 @@ export function buildClientActivationPlanFromDisk(
     resolveEntryPath: resolvePluginEntryPath,
     computeIntegrity: computeFileIntegrity,
     allowUntrustedInProcess: options.allowUntrustedInProcess,
+    trustedSources: options.trustedSources ?? ["bundled"],
   });
 
   return {

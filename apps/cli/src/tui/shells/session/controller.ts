@@ -14,12 +14,7 @@ import {
   HostModelCatalogService,
   HostModelRegistryService,
 } from "@duya/client/host";
-import {
-  ARTIFACTS_TRAIT_ID,
-  CONVERSATION_TRAIT_ID,
-  INTERACTION_TRAIT_ID,
-  type PendingInteraction,
-} from "@duya/harness/protocol";
+import type { PendingInteraction } from "@duya/harness/protocol";
 import type { ActorStatus, GrantSpec, JsonValue } from "@duya/protocol";
 import {
   loadKeybindings,
@@ -72,8 +67,8 @@ export interface TuiControllerOptions {
   harnessName: string;
   cwd: string;
   grants: GrantSpec[];
-  defaultProtocol?: string;
-  defaultTraits?: string[];
+  defaultProtocol?: string | null;
+  defaultTraits?: ReadonlyArray<string>;
   profiles?: TuiModelProfile[];
   catalog?: HostModelCatalogService;
   registry?: HostModelRegistryService;
@@ -81,16 +76,21 @@ export interface TuiControllerOptions {
   theme?: ThemeName;
   keybindings?: KeybindingDef[];
   initialActorId?: string | null;
+  formatInteractionResponse?: (pending: PendingInteraction, rawInput: string) => JsonValue;
   onExit?: () => void;
 }
 
 export class TuiController {
   private readonly harnessName: string;
-  private readonly defaultProtocol: string;
+  private readonly defaultProtocol: string | null;
   private readonly defaultTraits: string[];
   private readonly cwd: string;
   private readonly grants: GrantSpec[];
   private readonly keybindings: KeybindingDef[];
+  private readonly formatInteractionResponse: (
+    pending: PendingInteraction,
+    rawInput: string,
+  ) => JsonValue;
   private readonly onExit?: () => void;
 
   private readonly hub: SessionHub;
@@ -106,15 +106,13 @@ export class TuiController {
 
   constructor(options: TuiControllerOptions) {
     this.harnessName = options.harnessName;
-    this.defaultProtocol = options.defaultProtocol ?? "duya.coding/v1";
-    this.defaultTraits = options.defaultTraits ?? [
-      CONVERSATION_TRAIT_ID,
-      ARTIFACTS_TRAIT_ID,
-      INTERACTION_TRAIT_ID,
-    ];
+    this.defaultProtocol = options.defaultProtocol ?? null;
+    this.defaultTraits = options.defaultTraits ? [...options.defaultTraits] : [];
     this.cwd = options.cwd;
     this.grants = options.grants;
     this.keybindings = options.keybindings ?? loadKeybindings();
+    this.formatInteractionResponse =
+      options.formatInteractionResponse ?? ((_pending, rawInput) => rawInput);
     this.onExit = options.onExit;
     this.hub = new SessionHub({ client: options.sessions });
     this.unsubHub = this.hub.subscribe(() => this.notify());
@@ -287,6 +285,9 @@ export class TuiController {
   }
 
   async createAndSwitchSession(): Promise<string> {
+    if (!this.harnessName) {
+      throw new Error("No agent harness registered. Install or enable a harness plugin.");
+    }
     const actorId = await this.hub.createAndFocus({
       harnessSpec: { type: "template", name: this.harnessName },
       protocol: this.defaultProtocol,
@@ -687,7 +688,7 @@ export class TuiController {
     if (isTerminalActorStatus(snap.status)) {
       await continueInNewSession(snap.status);
     } else if (snap.pendingInteraction) {
-      const value = formatInteractionAnswer(snap.pendingInteraction, trimmed);
+      const value = this.formatInteractionResponse(snap.pendingInteraction, trimmed);
       await session.respondInteraction(snap.pendingInteraction.id, value);
       this.ui = { ...this.ui, notice: "Response sent" };
     } else if (isSessionRunning(snap)) {
@@ -1022,26 +1023,4 @@ export class TuiController {
     this.unsubHub();
     await this.hub.dispose();
   }
-}
-
-function formatInteractionAnswer(pending: PendingInteraction, raw: string): JsonValue {
-  if (pending.uiKind === "coding.question") {
-    const payload = pending.payload as {
-      questions?: Array<{
-        id?: string;
-        options?: Array<{ label?: string }>;
-      }>;
-    } | null;
-    const first = Array.isArray(payload?.questions) ? payload.questions[0] : undefined;
-    if (first?.id) {
-      let chosen = raw;
-      if (/^\d+$/.test(raw) && Array.isArray(first.options)) {
-        const idx = Number.parseInt(raw, 10) - 1;
-        const opt = first.options[idx];
-        if (opt?.label) chosen = opt.label;
-      }
-      return { [first.id]: chosen };
-    }
-  }
-  return raw;
 }

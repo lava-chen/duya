@@ -9,6 +9,7 @@ const WORKSPACE_SOURCE_ALIASES = [
   'packages/harness',
   'packages/client',
   'packages/plugin',
+  'packages/tui-sdk',
   'agents/coding',
 ].flatMap((relDir) => {
   const directory = new URL(`./${relDir}/`, import.meta.url)
@@ -106,6 +107,7 @@ export default defineConfig({
       ...WORKSPACE_SOURCE_ALIASES,
       { find: '@', replacement: path.resolve(__dirname, './packages/ui/src') },
       { find: '@duya/ui/styles.css', replacement: path.resolve(__dirname, './packages/ui/src/styles/globals.css') },
+      { find: '@duya/ui/workbench.css', replacement: path.resolve(__dirname, './packages/ui/src/styles/workbench.css') },
       { find: /^@duya\/ui\/(.*)$/, replacement: path.resolve(__dirname, './packages/ui/src') + '/$1' },
       { find: '@duya/ui', replacement: path.resolve(__dirname, './packages/ui/src/index.ts') },
       // Test the same native module copy used by the Host and CLI.

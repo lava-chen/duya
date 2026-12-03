@@ -6,18 +6,14 @@ import type {
   ToolInvokeContext,
 } from "@duya/harness";
 import type { JsonValue } from "@duya/protocol";
+import {
+  CODING_QUESTION_UI_KIND,
+  type CodingQuestionItem,
+  type CodingQuestionOption,
+} from "../protocol.js";
 
-export interface QuestionOption {
-  label: string;
-  description?: string;
-}
-
-export interface QuestionPromptItem {
-  id: string;
-  question: string;
-  options?: QuestionOption[];
-  multiSelect?: boolean;
-}
+export type QuestionOption = CodingQuestionOption;
+export type QuestionPromptItem = CodingQuestionItem;
 
 export interface QuestionExtensionOptions {
   /** Deterministic extension sort weight (default 15). */
@@ -142,7 +138,7 @@ export function createQuestionExtension<
       return {
         kind: "suspend",
         reason: "awaiting_user_input",
-        uiKind: "coding.question",
+        uiKind: CODING_QUESTION_UI_KIND,
         id: `q_${ctx.toolCallId ?? ctx.idempotencyKey}`,
         payload: {
           questions: questionsJson,

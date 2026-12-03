@@ -8,7 +8,8 @@ import {
   CODING_PROTOCOL_ID,
   CODING_TRAITS,
   type CodingStateEntryData,
-} from "@duya/agent-coding/protocol";
+} from "../../../../agents/coding/src/protocol.js";
+import { resolveCodingAgentHarness } from "../../../../agents/coding/src/registration.js";
 import type { GrantSpec } from "@duya/protocol";
 import { ensureLocalHost } from "./bootstrap.js";
 import { resolveKerneldBinary } from "./daemon.js";
@@ -235,10 +236,11 @@ describe.skipIf(!kerneldExists)("Stage 1 Cross-Process E2E", () => {
   });
 
   it("runs streaming, /fs write+edit CAS, SIGKILL crash recovery, park+wake, and concurrent clients", async () => {
+    const codingHarness = resolveCodingAgentHarness({ idleMs: 700 });
     const host1 = await ensureLocalHost({
       dataDir,
       ephemeral: true,
-      harnessIdleMs: 700,
+      harnesses: [codingHarness],
       profiles: [
         {
           id: "default",
@@ -254,7 +256,7 @@ describe.skipIf(!kerneldExists)("Stage 1 Cross-Process E2E", () => {
     const host2 = await ensureLocalHost({
       dataDir,
       ephemeral: false,
-      harnessIdleMs: 700,
+      harnesses: [codingHarness],
       profiles: [
         {
           id: "default",
@@ -268,7 +270,7 @@ describe.skipIf(!kerneldExists)("Stage 1 Cross-Process E2E", () => {
 
     try {
       const spawned = await host1.sessions.createSession({
-        harnessSpec: { type: "template", name: host1.codingHarnessName },
+        harnessSpec: { type: "template", name: host1.defaultHarnessName! },
         protocol: CODING_PROTOCOL_ID,
         traits: [...CODING_TRAITS],
         mounts: [{ virtual_path: "/workspace", host_path: workspaceDir, mode: "read_write" }],

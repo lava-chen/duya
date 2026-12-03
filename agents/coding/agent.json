@@ -8,10 +8,7 @@
   },
   "protocol": {
     "id": "duya.coding/v1",
-    "traits": ["duya.conversation/v1", "duya.artifacts/v1"]
-  },
-  "assets": {
-    "skillsDir": "./skills"
+    "traits": ["duya.conversation/v1", "duya.artifacts/v1", "duya.interaction/v1"]
   },
   "requires": {
     "models": ["default"],

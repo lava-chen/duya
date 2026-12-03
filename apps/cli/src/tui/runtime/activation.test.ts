@@ -39,7 +39,7 @@ function flattenBlockText(
 }
 
 describe("activateTui & service-slot pluginization", () => {
-  it("resolves default coding shell, built-in markdown service, and terminal image renderer", () => {
+  it("resolves default session shell, built-in markdown service, and terminal image renderer", () => {
     const activated = activateTui({
       capabilities: { images: "kitty", hyperlinks: true },
     });

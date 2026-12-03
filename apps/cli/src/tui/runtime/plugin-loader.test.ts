@@ -159,4 +159,69 @@ describe("TUI on-disk plugin loading end-to-end", () => {
     expect(tampered.extensions).toEqual([]);
     expect(tampered.diagnostics[0]).toMatch(/integrity mismatch/i);
   });
+
+  it("loads bundled plugins from generic bundledPluginDirs and respects user disabled config", async () => {
+    const root = makeTempDir("duya-tui-bundled-");
+    const bundledDir = join(root, "bundled", "demo-agent");
+    const dataDir = join(root, "data");
+    mkdirSync(bundledDir, { recursive: true });
+    mkdirSync(dataDir, { recursive: true });
+
+    writeFileSync(
+      join(bundledDir, "tui.mjs"),
+      `export default {
+  name: "bundled.demo",
+  order: 50,
+  register(api) {
+    api.registerProtocolTraits?.("demo.proto/v1", ["duya.conversation/v1"]);
+    api.registerRenderer({
+      id: "bundled.demo.tool",
+      tier: "protocol",
+      protocol: "demo.proto/v1",
+      renderToolCall: (name) => [{ id: "tc", key: name, render: () => [{ spans: [{ text: "BUNDLED_TOOL:" + name }] }] }],
+    });
+  },
+};
+`,
+    );
+    writeFileSync(
+      join(bundledDir, "duya-plugin.json"),
+      JSON.stringify({
+        schemaVersion: 1,
+        id: "demo.agent",
+        version: "1.0.0",
+        contributes: {
+          tui: { entry: "./tui.mjs", trustTier: "in-process-trusted" },
+        },
+      }),
+    );
+
+    const loaded = await loadTuiPluginsFromDisk({
+      dataDir,
+      bundledPluginDirs: [bundledDir],
+    });
+    expect(loaded.diagnostics).toEqual([]);
+    expect(loaded.extensions).toHaveLength(1);
+
+    const activated = activateTui({
+      plan: loaded.plan,
+      extraExtensions: loaded.extensions,
+      capabilities: { images: null, hyperlinks: false },
+    });
+    expect(activated.registry.resolveTraits("demo.proto/v1", [])).toEqual(["duya.conversation/v1"]);
+
+    // When disabled by the user, the bundled plugin is skipped and traits resolve to [].
+    writeFileSync(join(dataDir, "plugins.json"), JSON.stringify({ disabled: ["demo.agent"] }));
+    const disabled = await loadTuiPluginsFromDisk({
+      dataDir,
+      bundledPluginDirs: [bundledDir],
+    });
+    expect(disabled.extensions).toEqual([]);
+    const degraded = activateTui({
+      plan: disabled.plan,
+      extraExtensions: disabled.extensions,
+      capabilities: { images: null, hyperlinks: false },
+    });
+    expect(degraded.registry.resolveTraits("demo.proto/v1", [])).toEqual([]);
+  });
 });

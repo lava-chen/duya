@@ -25,7 +25,7 @@ export interface ActivatedTui {
   readonly markdownBinding?: string;
 }
 
-export const DEFAULT_TUI_SHELL_ID = "builtin.coding";
+export const DEFAULT_TUI_SHELL_ID = "builtin.session";
 
 /**
  * Two-phase TUI activation:

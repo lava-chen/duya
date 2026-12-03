@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { createInitialProjection, reduceSessionProjection } from "@duya/client";
-import { CODING_PROTOCOL_ID } from "@duya/agent-coding/protocol";
+import { CONVERSATION_TRAIT_ID } from "@duya/harness/protocol";
 import { DEFAULT_KEYBINDINGS } from "../../../keybindings.js";
 import { resolveThemeName, stripAnsi, visibleWidth, wrapPlainText } from "../../../theme.js";
 import { renderSessionView } from "./session.js";
@@ -16,8 +16,8 @@ describe("TUI views, theme, and CJK width", () => {
     expect(resolveThemeName({ DUYA_TUI_THEME: "dark", COLORFGBG: "0;15" })).toBe("dark");
   });
 
-  it("renders coding timeline, edit diff, streaming text, steer prompt, and inline trap bar", () => {
-    let proj = createInitialProjection("actor_12345678", CODING_PROTOCOL_ID, "ACTIVE");
+  it("renders conversation timeline, generic tool call, streaming text, steer prompt, and inline trap bar", () => {
+    let proj = createInitialProjection("actor_12345678", "duya.chat/v1", "ACTIVE", [CONVERSATION_TRAIT_ID]);
     proj = reduceSessionProjection(proj, {
       type: "entries_synced",
       reply: {
@@ -51,8 +51,8 @@ describe("TUI views, theme, and CJK width", () => {
                 {
                   type: "tool_use",
                   id: "t1",
-                  name: "edit",
-                  input: { path: "/workspace/a.ts", oldText: "oldVal", newText: "newVal" },
+                  name: "lookup",
+                  input: { path: "/workspace/a.ts" },
                 },
               ],
             },
@@ -109,12 +109,10 @@ describe("TUI views, theme, and CJK width", () => {
       }),
     );
 
-    expect(out).toContain("duya.coding/v1");
+    expect(out).toContain("duya.chat/v1");
     expect(out).toContain("light");
     expect(out).toContain("you  fix bug ");
-    expect(out).toContain("> edit /workspace/a.ts");
-    expect(out).toContain("- oldVal");
-    expect(out).toContain("+ newVal");
+    expect(out).toContain('> lookup {"path":"/workspace/a.ts"}');
     expect(out).toContain("Looking into it...");
     expect(out).toContain("TRAP APPROVAL (1): /process.run");
     expect(out).toContain("[y] Approve (/approve)");

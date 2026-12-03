@@ -1,10 +1,11 @@
 #!/usr/bin/env node
 import path from "node:path";
-import { ensureLocalHost } from "@duya/client/host";
+import { defaultDataDir, ensureLocalHost } from "@duya/client/host";
 import { runAgentCommand } from "./commands/agent.js";
 import { runKernelCommand } from "./commands/kernel.js";
 import { runPluginCommand } from "./commands/plugin.js";
 import { runSessionCommand } from "./commands/session.js";
+import { resolveCliDistribution } from "./distribution.js";
 import { runInteractiveMode } from "./modes/interactive.js";
 import { runJsonMode } from "./modes/json.js";
 import { runPrintMode } from "./modes/print.js";
@@ -105,14 +106,32 @@ async function main(): Promise<void> {
     return;
   }
 
-  const host = await ensureLocalHost();
+  const dataDir = defaultDataDir();
+  const dist = resolveCliDistribution({ dataDir, cwd: opts.cwd });
+  const host = await ensureLocalHost({
+    dataDir,
+    harnesses: dist.harnesses,
+    defaultHarnessName: dist.defaultHarnessName,
+  });
   try {
     switch (opts.command) {
       case "sessions":
-        await runSessionCommand(host, ["list"], { cwd: opts.cwd, yolo: opts.yolo });
+        await runSessionCommand(host, ["list"], {
+          cwd: opts.cwd,
+          yolo: opts.yolo,
+          harnessName: dist.defaultHarnessName,
+          protocol: dist.defaultProtocol,
+          traits: dist.defaultTraits,
+        });
         return;
       case "session":
-        await runSessionCommand(host, opts.rest, { cwd: opts.cwd, yolo: opts.yolo });
+        await runSessionCommand(host, opts.rest, {
+          cwd: opts.cwd,
+          yolo: opts.yolo,
+          harnessName: dist.defaultHarnessName,
+          protocol: dist.defaultProtocol,
+          traits: dist.defaultTraits,
+        });
         return;
       case "agent":
         await runAgentCommand(host, opts.rest);
@@ -134,6 +153,9 @@ async function main(): Promise<void> {
             prompt: opts.prompt,
             actorId: opts.actorId,
             autoApproveProcess: opts.yolo,
+            harnessName: dist.defaultHarnessName,
+            protocol: dist.defaultProtocol,
+            traits: dist.defaultTraits,
           });
         } else {
           await runPrintMode({
@@ -142,6 +164,9 @@ async function main(): Promise<void> {
             prompt: opts.prompt,
             actorId: opts.actorId,
             autoApproveProcess: opts.yolo,
+            harnessName: dist.defaultHarnessName,
+            protocol: dist.defaultProtocol,
+            traits: dist.defaultTraits,
           });
         }
         return;
@@ -153,6 +178,10 @@ async function main(): Promise<void> {
           autoApproveProcess: opts.yolo,
           theme: opts.theme,
           inline: opts.inline,
+          bundledPluginDirs: dist.bundledPluginDirs,
+          defaultHarnessName: dist.defaultHarnessName,
+          defaultProtocol: dist.defaultProtocol,
+          defaultTraits: dist.defaultTraits,
         });
         return;
     }

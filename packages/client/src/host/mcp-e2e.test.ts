@@ -6,7 +6,8 @@ import {
   CODING_PROTOCOL_ID,
   CODING_TRAITS,
   type CodingStateEntryData,
-} from "@duya/agent-coding/protocol";
+} from "../../../../agents/coding/src/protocol.js";
+import { resolveCodingAgentHarness } from "../../../../agents/coding/src/registration.js";
 import { createInMemoryTransportPair, type JsonRpcMessage } from "@duya/mcp";
 import type { GrantSpec } from "@duya/protocol";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
@@ -146,6 +147,7 @@ describe.skipIf(!kerneldExists)("Full Coding Agent <-> duya-kerneld <-> @duya/mc
       sandbox: "disabled",
       durability: "normal",
       ephemeral: true,
+      harnesses: [resolveCodingAgentHarness()],
       profiles: [
         {
           id: "default",
@@ -214,7 +216,7 @@ describe.skipIf(!kerneldExists)("Full Coding Agent <-> duya-kerneld <-> @duya/mc
 
       // Spawn a real @duya/agent-coding actor with `/ext/mcp/*` governed by Kernel Trap (`ask`).
       const spawned = await host.sessions.createSession({
-        harnessSpec: { type: "template", name: host.codingHarnessName },
+        harnessSpec: { type: "template", name: host.defaultHarnessName! },
         protocol: CODING_PROTOCOL_ID,
         traits: [...CODING_TRAITS],
         mounts: [{ virtual_path: "/workspace", host_path: workspaceDir, mode: "read_write" }],

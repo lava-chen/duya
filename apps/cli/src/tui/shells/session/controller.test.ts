@@ -4,10 +4,13 @@ import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { SessionStore, type DuyaSessionClient, type OpenSessionHandle, type SessionSummary } from "@duya/client";
 import { HostModelRegistryService } from "@duya/client/host";
-import { CODING_PROTOCOL_ID, CODING_TRAITS } from "@duya/agent-coding/protocol";
-import { buildCodingGrants } from "../../../grants.js";
+import { ARTIFACTS_TRAIT_ID, CONVERSATION_TRAIT_ID, INTERACTION_TRAIT_ID } from "@duya/harness/protocol";
+import { buildSessionGrants } from "../../../grants.js";
 import { TuiController } from "./controller.js";
 import { SessionShell } from "./session-shell.js";
+
+const TEST_PROTOCOL_ID = "duya.test-session/v1";
+const TEST_TRAITS = [CONVERSATION_TRAIT_ID, ARTIFACTS_TRAIT_ID, INTERACTION_TRAIT_ID] as const;
 
 function makeFakeSessionClient() {
   const calls: string[] = [];
@@ -15,8 +18,8 @@ function makeFakeSessionClient() {
   const summaries: SessionSummary[] = [
     {
       actorId: "actor_main",
-      protocol: CODING_PROTOCOL_ID,
-      traits: [...CODING_TRAITS],
+      protocol: TEST_PROTOCOL_ID,
+      traits: [...TEST_TRAITS],
       status: "PARKED",
       title: null,
       workspace: "/tmp/ws",
@@ -31,7 +34,7 @@ function makeFakeSessionClient() {
   const getStore = (id: string) => {
     let s = stores.get(id);
     if (!s) {
-      s = new SessionStore(id, CODING_PROTOCOL_ID, "ACTIVE", [...CODING_TRAITS]);
+      s = new SessionStore(id, TEST_PROTOCOL_ID, "ACTIVE", [...TEST_TRAITS]);
       stores.set(id, s);
     }
     return s;
@@ -45,8 +48,8 @@ function makeFakeSessionClient() {
       const id = `actor_new_${summaries.length + 1}`;
       summaries.unshift({
         actorId: id,
-        protocol: CODING_PROTOCOL_ID,
-        traits: [...CODING_TRAITS],
+        protocol: TEST_PROTOCOL_ID,
+        traits: [...TEST_TRAITS],
         status: "CREATED",
         title: null,
         workspace: "/tmp/ws",
@@ -62,8 +65,8 @@ function makeFakeSessionClient() {
       const store = getStore(actorId);
       return {
         actorId,
-        protocol: CODING_PROTOCOL_ID,
-        traits: [...CODING_TRAITS],
+        protocol: TEST_PROTOCOL_ID,
+        traits: [...TEST_TRAITS],
         store,
         async send(payload) {
           calls.push(`send:${actorId}:${JSON.stringify(payload)}`);
@@ -89,8 +92,8 @@ function makeFakeSessionClient() {
           const forkId = `${actorId}_fork`;
           summaries.unshift({
             actorId: forkId,
-            protocol: CODING_PROTOCOL_ID,
-            traits: [...CODING_TRAITS],
+            protocol: TEST_PROTOCOL_ID,
+            traits: [...TEST_TRAITS],
             status: "CREATED",
             title: null,
             workspace: "/tmp/ws",
@@ -154,7 +157,7 @@ describe("TuiController", () => {
   it("filters slash commands, fills arguments, and only sends plain messages to the actor", async () => {
     const fake = makeFakeSessionClient();
     const controller = new TuiController({
-      sessions: fake.client, harnessName: "duya-coding", cwd: "/tmp/ws", grants: buildCodingGrants(),
+      sessions: fake.client, harnessName: "test-harness", cwd: "/tmp/ws", grants: buildSessionGrants(),
     });
     await controller.init();
 
@@ -196,7 +199,7 @@ describe("TuiController", () => {
   it("fills the fullscreen viewport and puts the slash choices above the input", async () => {
     const fake = makeFakeSessionClient();
     const controller = new TuiController({
-      sessions: fake.client, harnessName: "duya-coding", cwd: "/tmp/ws", grants: buildCodingGrants(),
+      sessions: fake.client, harnessName: "test-harness", cwd: "/tmp/ws", grants: buildSessionGrants(),
     });
     await controller.init();
     fake.getStore("actor_main").dispatch({
@@ -235,9 +238,9 @@ describe("TuiController", () => {
     const fake = makeFakeSessionClient();
     const controller = new TuiController({
       sessions: fake.client,
-      harnessName: "duya-coding",
+      harnessName: "test-harness",
       cwd: "/tmp/ws",
-      grants: buildCodingGrants(),
+      grants: buildSessionGrants(),
       theme: "dark",
     });
 
@@ -340,9 +343,9 @@ describe("TuiController", () => {
       const registry = new HostModelRegistryService({ dataDir: tempDir });
       const controller = new TuiController({
         sessions: fake.client,
-        harnessName: "duya-coding",
+        harnessName: "test-harness",
         cwd: "/tmp/ws",
-        grants: buildCodingGrants(),
+        grants: buildSessionGrants(),
         registry,
       });
       await controller.init("actor_main");
@@ -395,8 +398,8 @@ describe("TuiController", () => {
     const fake = makeFakeSessionClient();
     fake.summaries.splice(0, fake.summaries.length, {
       actorId: "actor_failed",
-      protocol: CODING_PROTOCOL_ID,
-      traits: [...CODING_TRAITS],
+      protocol: TEST_PROTOCOL_ID,
+      traits: [...TEST_TRAITS],
       status: "FAILED",
       title: null,
       workspace: "/tmp/ws",
@@ -422,9 +425,9 @@ describe("TuiController", () => {
 
     const controller = new TuiController({
       sessions: fake.client,
-      harnessName: "duya-coding",
+      harnessName: "test-harness",
       cwd: "/tmp/ws",
-      grants: buildCodingGrants(),
+      grants: buildSessionGrants(),
     });
 
     // When only FAILED/TERMINATED sessions exist, init creates a fresh ready session

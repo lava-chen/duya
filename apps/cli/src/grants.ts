@@ -45,7 +45,7 @@ export function buildMcpGrants(opts: BuildMcpGrantsOptions = {}): GrantSpec[] {
   ];
 }
 
-export function buildCodingGrants(
+export function buildSessionGrants(
   opts: { autoApproveProcess?: boolean; mcpPolicy?: "allow" | "ask" | "deny" } = {},
 ): GrantSpec[] {
   return [

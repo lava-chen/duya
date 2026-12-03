@@ -2,14 +2,13 @@ import {
   INTERACTION_TRAIT_ID,
   isInteractionRequestedEntry,
 } from "@duya/harness/traits/interaction";
-import type { StyledLine } from "../../../engine/index.js";
 import type { TuiExtension } from "../../types.js";
 import { legacyLines } from "../../../rendering/legacy-lines.js";
 import { compactJson, paint, truncateCols } from "../../../theme.js";
 
 /**
  * Built-in TUI extension implementing generic `duya.interaction/v1` rendering
- * for `ui.widget` slots, `interaction.requested` entries, and suspended prompts.
+ * for `ui.widget` slots and `interaction.requested` entries.
  */
 export function createInteractionTuiExtension(): TuiExtension {
   return {
@@ -61,51 +60,6 @@ export function createInteractionTuiExtension(): TuiExtension {
               render: () => legacyLines(lines),
             },
           ];
-        },
-      });
-
-      api.registerRenderer({
-        id: "builtin.interaction.coding_question",
-        tier: "trait",
-        trait: INTERACTION_TRAIT_ID,
-        uiKind: "coding.question",
-        renderInteraction: (req, cols): StyledLine[] => {
-          const payload = req.payload as {
-            questions?: Array<{
-              id?: string;
-              question?: string;
-              options?: Array<{ label?: string }>;
-            }>;
-          } | null;
-          const questions = Array.isArray(payload?.questions) ? payload.questions : [];
-          const first = questions[0];
-          if (!first?.question) {
-            return [
-              {
-                spans: [{ text: "Input requested. Type your response or /cancel", style: { fg: "warning" } }],
-              },
-            ];
-          }
-          const lines: StyledLine[] = [
-            {
-              spans: [
-                { text: "[question] ", style: { fg: "warning", bold: true } },
-                { text: truncateCols(first.question, Math.max(20, cols - 12)), style: { fg: "text" } },
-              ],
-            },
-          ];
-          if (Array.isArray(first.options) && first.options.length > 0) {
-            const optsText = first.options
-              .map((o, i) => `${i + 1}. ${o.label ?? ""}`)
-              .join("  ");
-            lines.push({
-              spans: [{ text: `  ${truncateCols(optsText, Math.max(20, cols - 4))}`, style: { fg: "muted" } }],
-            });
-          }
-          lines.push({
-            spans: [{ text: "  Enter answer (or choice number) and press Enter, or /cancel", style: { fg: "muted" } }],
-          });
-          return lines;
         },
       });
     },

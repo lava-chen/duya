@@ -81,7 +81,7 @@ export function toSessionSummary(actor: ActorRecord): SessionSummary {
 
 export interface CreateSessionInput {
   harnessSpec: HarnessSpec;
-  protocol: string;
+  protocol?: string | null;
   traits?: string[];
   mounts?: MountSpec[];
   grants?: GrantSpec[];
@@ -141,7 +141,9 @@ export class DuyaSessionClient {
   ): Promise<{ actor_id: string; status: ActorStatus; cp_seq: number }> {
     const metadata: Record<string, JsonValue> = {
       ...(input.metadata ?? {}),
-      [ACTOR_PROTOCOL_METADATA_KEY]: input.protocol,
+      ...(typeof input.protocol === "string" && input.protocol.length > 0
+        ? { [ACTOR_PROTOCOL_METADATA_KEY]: input.protocol }
+        : {}),
       ...(input.traits && input.traits.length > 0
         ? { [ACTOR_TRAITS_METADATA_KEY]: input.traits }
         : {}),

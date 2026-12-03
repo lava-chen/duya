@@ -4,7 +4,7 @@ import type {
   PendingInteraction,
   UiWidgetPayload,
 } from "@duya/harness/protocol";
-import type { StateEntryRecord } from "@duya/protocol";
+import type { JsonValue, StateEntryRecord } from "@duya/protocol";
 import type { StyledLine } from "../engine/index.js";
 import type { TerminalCapabilities } from "../engine/terminal/capabilities.js";
 import type {
@@ -446,5 +446,24 @@ export class TuiExtensionRegistry {
         spans: [{ text: "Type your response and press Enter, or /cancel", style: { fg: "muted" } }],
       },
     ];
+  }
+
+  resolveInteractionResponse(
+    req: PendingInteraction,
+    protocol: string | null,
+    traits: ReadonlyArray<string>,
+    rawInput: string,
+  ): JsonValue {
+    const resolvedTraits = this.resolveTraits(protocol, traits);
+    const candidates = this.selectCandidates(protocol, resolvedTraits, (item) => {
+      if (!item.reg.formatInteractionResponse) return null;
+      if (item.reg.uiKind && item.reg.uiKind !== req.uiKind) return null;
+      return item.reg.uiKind ? 1 : 0;
+    });
+    for (const item of candidates) {
+      const out = item.reg.formatInteractionResponse?.(req, rawInput);
+      if (out !== undefined) return out;
+    }
+    return rawInput;
   }
 }

@@ -6,7 +6,7 @@ export function graphemeWidth(text: string): number {
 
 /** Control bytes are rendered visibly and never interpreted as terminal instructions. */
 export function printable(text: string): string {
-  return text.replace(/\t/g, "    ").replace(/[\x00-\x1f\x7f-\x9f]/g, "�");
+  return text.replace(/\t/g, "    ").replace(/[\x00-\x1f\x7f-\x9f]/g, "\ufffd");
 }
 
 export function* graphemes(text: string): IterableIterator<{ text: string; width: number; index: number }> {
@@ -27,7 +27,7 @@ export function wrapText(text: string, columns: number): string[] {
         row = "";
         used = 0;
       }
-      row += glyph.width > width ? "�" : glyph.text;
+      row += glyph.width > width ? "\ufffd" : glyph.text;
       used += Math.min(glyph.width, width);
     }
     rows.push(row);

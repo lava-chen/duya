@@ -81,3 +81,21 @@ export type CodingStateEntryData =
   | CommonSystemNoteEntry;
 
 export type CodingChannelPayload = ConversationChannelPayload | InteractionResponsePayload;
+
+export const CODING_QUESTION_UI_KIND = "coding.question" as const;
+
+export interface CodingQuestionOption {
+  label: string;
+  description?: string;
+}
+
+export interface CodingQuestionItem {
+  id: string;
+  question: string;
+  options?: CodingQuestionOption[];
+  multiSelect?: boolean;
+}
+
+export interface CodingQuestionPayload {
+  questions: CodingQuestionItem[];
+}

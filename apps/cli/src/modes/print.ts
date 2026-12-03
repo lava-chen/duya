@@ -1,8 +1,8 @@
 import readline from "node:readline";
 import type { OpenSessionHandle } from "@duya/client";
 import type { LocalHostHandle } from "@duya/client/host";
-import { CODING_PROTOCOL_ID, type CodingStateEntryData } from "@duya/agent-coding/protocol";
-import { buildCodingGrants } from "../grants.js";
+import type { ConversationStateEntryData } from "@duya/harness/traits/conversation";
+import { buildSessionGrants } from "../grants.js";
 
 export interface PrintModeOptions {
   host: LocalHostHandle;
@@ -10,6 +10,9 @@ export interface PrintModeOptions {
   prompt: string | null;
   actorId?: string | null;
   autoApproveProcess?: boolean;
+  harnessName?: string | null;
+  protocol?: string | null;
+  traits?: ReadonlyArray<string>;
 }
 
 async function runSingleTurn(session: OpenSessionHandle, promptText: string): Promise<void> {
@@ -45,7 +48,7 @@ async function runSingleTurn(session: OpenSessionHandle, promptText: string): Pr
       const newEntries = snap.entries.slice(baselineEntries);
       const doneTurn = newEntries.find((e) => {
         if (e.kind !== "conversation.assistant_turn") return false;
-        const data = e.data as CodingStateEntryData | null;
+        const data = e.data as ConversationStateEntryData | null;
         return Boolean(
           data &&
             data.kind === "conversation.assistant_turn" &&
@@ -54,7 +57,7 @@ async function runSingleTurn(session: OpenSessionHandle, promptText: string): Pr
       });
       if (doneTurn) {
         const data = doneTurn.data as unknown as Extract<
-          CodingStateEntryData,
+          ConversationStateEntryData,
           { kind: "conversation.assistant_turn" }
         >;
         if (printedCallId !== data.sourceCallId) {
@@ -100,11 +103,16 @@ async function runSingleTurn(session: OpenSessionHandle, promptText: string): Pr
 export async function runPrintMode(options: PrintModeOptions): Promise<void> {
   let actorId = options.actorId ?? null;
   if (!actorId) {
+    const harnessName = options.harnessName ?? options.host.defaultHarnessName;
+    if (!harnessName) {
+      throw new Error("No agent harness registered. Install or enable a harness plugin.");
+    }
     const spawned = await options.host.sessions.createSession({
-      harnessSpec: { type: "template", name: options.host.codingHarnessName },
-      protocol: CODING_PROTOCOL_ID,
+      harnessSpec: { type: "template", name: harnessName },
+      protocol: options.protocol ?? null,
+      traits: options.traits ? [...options.traits] : [],
       mounts: [{ virtual_path: "/workspace", host_path: options.cwd, mode: "read_write" }],
-      grants: buildCodingGrants({ autoApproveProcess: options.autoApproveProcess }),
+      grants: buildSessionGrants({ autoApproveProcess: options.autoApproveProcess }),
     });
     actorId = spawned.actor_id;
   }
