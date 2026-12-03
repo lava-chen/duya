@@ -16,6 +16,17 @@ Duya：本地优先的 AI Agent 工作台（Desktop / TUI / Web + Rust microkern
 
 当前产品路径仍使用 TypeScript Host；Rust Kernel 有独立的协议与发布生命周期，产品迁移尚未完成。工作区依赖和边界见 [架构文档](docs/architecture.md)。
 
+## Agent 与核心层的责任边界
+
+实现功能前，先判断行为属于调用核心的 Agent，还是提供通用能力的 Harness / SDK / Kernel：
+
+- Agent 自己负责 Agent 循环及其策略，包括何时调用模型、选择和编排工具、提示词与上下文构造、压缩、重试和停止条件。不要为了实现某个 Agent 的工作流或行为策略而把逻辑移入共享核心包或 Kernel。
+- Harness、SDK 和 Kernel 提供稳定、通用、可组合的接口与机制，例如生命周期、协议、能力、持久化、效果执行和扩展点；它们不替 Agent 决定具体工作流。
+- 扩展既有能力时，优先在 Agent 包中实现，并通过公开 SDK、Harness 扩展或 Plugin 接入底层能力。避免依赖私有实现或复制核心已有机制。
+- 只有当多个 Agent 或产品确实需要同一项通用机制、且现有公开接口无法表达时，才扩展共享核心；核心变更应保持策略无关，并通过最小接口供 Agent 或 Plugin 调用。
+
+设计或审查改动时，明确说明行为由谁负责、通过哪个公开接口接入；若改动触及核心层，说明为什么不能由 Agent 或 Plugin 实现。
+
 ## Git 工作流与多 Agent 协作
 
 默认直接在 `master` 上开发和提交，不强制创建 Feature Branch、PR 或 worktree。仅在确实需要隔离（如长期重构、高风险实验或外部贡献）时再建分支或 worktree。

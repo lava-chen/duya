@@ -15,7 +15,7 @@ packages/
   tui-sdk/                  Shared TUI extension contract and formatting helpers (@duya/tui-sdk)
   ui/                       Shared React interface (@duya/ui, private during Desktop Kernel migration)
 agents/
-  coding/                   Official Coding Agent plugin built on @duya/harness and @duya/tui-sdk (@duya/agent-coding)
+  coding/                   Official Coding Agent package built on @duya/harness (@duya/agent-coding)
 kernel/
   crates/                   Rust microkernel and daemon
   sdks/                     TypeScript and Python SDKs
@@ -46,10 +46,20 @@ shared infrastructure packages are `@duya/ai`, `@duya/harness`, `@duya/client`,
 and `@duya/ui` (still private pending Desktop Kernel migration);
 official agents live under `agents/*` (currently `@duya/agent-coding`) and
 consume `@duya/harness` strictly via public exports with no private runtime
-privileges. `@duya/client` and the CLI TUI kernel (`apps/cli/src/tui/`) have
-zero dependency on concrete agents; `@duya/cli` declares bundled agent plugins
-in `apps/cli/package.json` (`duya.bundledPlugins`) and discovers them via
-`duya-plugin.json`.
+privileges. The CLI distribution selects `@duya/agent-coding` as its default
+Agent. `@duya/client` and the CLI TUI runtime stay independent of concrete agents.
+
+An **Agent** is a runnable implementation built with the Harness SDK. Its
+package's `agent.json` describes the process entry, protocol, traits, and
+resource requirements. The product registers the command with the Kernel,
+which starts each Agent instance and controls its resource access. The CLI
+distribution loads Coding Agent's optional renderer when starting the TUI.
+
+A **Plugin** distributes optional capabilities such as extensions, MCP servers,
+or skills. An **Extension** is a module that plugs into a host. A Harness
+extension can add tools or hooks, and UI and TUI extensions can add renderers
+or interactions. The client plugin activation plan selects presentation
+contributions. The product selects its default Agent through its distribution.
 
 ## Retired source fixture
 

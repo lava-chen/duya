@@ -1,6 +1,6 @@
 # Duya
 
-**A local-first agent platform built around a Rust microkernel.** Durable actors, capability-scoped resources, and an open harness framework for Desktop, CLI/TUI, and Web.
+**A local-first agent workbench with Desktop, CLI/TUI, and Web clients, plus an independently buildable Rust microkernel.** The repository pairs TypeScript-hosted product clients with a separate Kernel runtime and an open agent Harness.
 
 <p>
   <a href="https://github.com/lava-chen/duya/releases">
@@ -11,7 +11,7 @@
   </a>
 </p>
 
-> **Project status:** The Rust Kernel is independently buildable, and its core durability and capability mechanisms are in place. Desktop, CLI/TUI, and Web still use the TypeScript Host for their shipping product paths; the Kernel integration and product cutover are progressing in stages. Desktop is in public beta. Web is a local-only development surface.
+> **Project status:** The repository includes an independently buildable Rust Kernel, TypeScript and Python SDKs, a shared Harness, an official Coding Agent, and an MCP framework with a Kernel bridge. Desktop, CLI/TUI, and Web still use the TypeScript Host on their shipping product paths; the product cutover to the Kernel is not complete. Desktop is in public beta. CLI/TUI and Web remain in development, and Web is local-only.
 
 Duya separates durable execution infrastructure from agent behavior. The Rust microkernel owns scheduling, persistence, capability enforcement, message delivery, and side-effect safety. Replaceable user-space harnesses own model reasoning, prompts, context engineering, and domain tools.
 
@@ -65,7 +65,7 @@ The diagram distinguishes the current product runtime from the Kernel path. The 
 - **Durable actors.** Fenced leases (`lease_epoch`) prevent stale workers from committing. Channels use explicit acknowledgement, and immutable versioned checkpoints represent incremental state changes as O(1) entries. An idle actor can call `park()` and resume for a new message, resolved trap, or timer.
 - **Side-effect safety.** Mutations pass through an ACID Effect Ledger with request-scoped idempotency and upfront budget reservation. If a process crashes during an effect, the ledger records `UNKNOWN` for reconciliation instead of silently replaying an irreversible action.
 - **Capability-scoped resources.** Drivers expose resources such as `/fs`, `/process`, and `/net` through the same gateway used for mounted providers. Actors only receive the resource capabilities granted to them.
-- **One public harness surface.** Built-in and community agents use the same Harness interfaces and `agent.json` manifest. Official agents do not receive a privileged Kernel API.
+- **One public harness surface.** Built-in and community agents use the same Harness SDK. Agent packages describe their process entry and protocol in `agent.json`. Plugins package optional capabilities, including extensions, MCP servers, and skills.
 
 ## Build an agent
 
@@ -121,11 +121,15 @@ duya/
 │   └── docs/spec.md             # Normative Kernel and protocol specification
 ├── packages/
 │   ├── ai/                      # Model schemas, adapters, Kernel Model Provider
-│   ├── harness/                 # Runtime, agent kits, extensions, built-in agents
-│   ├── client/                  # Client projection and local Host integration
+│   ├── harness/                 # Runtime, agent kits, extensions, ReAct starter
+│   ├── client/                  # Kernel-native client core and local Host bootstrap
+│   ├── mcp/                     # MCP schemas, transports, supervision, Kernel bridge
 │   └── ui/                      # Shared React views
+├── agents/
+│   └── coding/                  # Official Coding Agent built on @duya/harness
 ├── apps/
-│   ├── desktop/                 # Electron app, voice, native resources, installers
+│   ├── desktop/                 # Electron app, native resources, installers
+│   │   └── voice/               # Voice input workspace
 │   ├── cli/                     # CLI/TUI, Host assembly, worker and installers
 │   └── web/                     # Browser client and loopback BFF
 ├── docs/                        # Architecture and project documentation
@@ -168,13 +172,13 @@ For release downloads, see [GitHub Releases](https://github.com/lava-chen/duya/r
 
 ## Status and limits
 
-- **Kernel core:** Rust daemon, SQLite WAL storage, lease fencing, explicit-ack channels, incremental state entries, two-phase effects, capability-scoped resources, dynamic providers, and protocol code generation.
-- **Stage 1 — in progress:** Connect the model provider, Harness lifecycle and ReAct kit, Coding Agent, client projection/local Host, and headless CLI verification in one vertical slice.
-- **Stage 2 — planned:** Complete the CLI/TUI workflow for streaming, steering, cancellation, trap approval, session forks, instruction and Skill loading, auto-compaction, and interactive process sessions.
-- **Stage 3 — planned:** Move Desktop and Web onto the shared client and UI path, then add operating-system sandboxing through mount specifications.
-- **Stage 4 — planned:** Add the official MCP Resource Provider, multi-agent Coordinator, autonomous Bot, and Memory agents.
+- **Kernel:** Rust daemon, SQLite WAL storage, lease fencing, explicit-ack channels, incremental state entries, two-phase effects, capability-scoped resources, dynamic providers, and protocol code generation.
+- **Agent framework:** `@duya/harness` provides lifecycle primitives, agent commands, traits, and optional kits. `@duya/agent-coding` implements the official coding agent on that public framework.
+- **MCP:** `@duya/mcp` provides MCP schemas, transports, server supervision, and a Kernel Resource Provider bridge. Agents can use MCP resources granted to them by the Kernel.
+- **Product integration:** `@duya/client` and the Kernel SDKs provide the Kernel-side client path, while the shipping Desktop, CLI/TUI, and Web products still run through the TypeScript Host. Completing that cutover remains future work.
+- **Client status:** Desktop is the public-beta client. CLI/TUI and Web are under active development. The Web BFF connects to a local Host on loopback; it is not a hosted multi-user service and does not provide remote-user authentication.
 
-The current Desktop app is a public beta; CLI/TUI and Web are still developing. The Web BFF binds to `127.0.0.1` and does not provide remote-user authentication. Plugin permissions and process separation are not a guarantee of hardened operating-system isolation. Remote model providers determine their own availability, pricing, and data-retention policies.
+Plugin permissions and process separation do not guarantee hardened operating-system isolation. Remote model providers determine their own availability, pricing, and data-retention policies.
 
 ## License
 
