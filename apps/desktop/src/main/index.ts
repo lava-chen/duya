@@ -16,7 +16,7 @@ import { platform as getPlatform, tmpdir, homedir } from 'os';
 import * as path from 'path';
 import * as fs from 'fs';
 
-import { registerDbHandlers, registerSidebarSectionsHandlers, registerMailboxHandlers, registerMemoryListHandlers, registerMemorySystemLogHandlers, registerMemoryRagRebuildHandler, registerMemoryWakeupHandlers, registerBotChannelHandlers, registerGroupHandlers, registerBotHandlers, registerPanelWindowHandlers } from './ipc/index';
+import { registerDbHandlers, registerSidebarSectionsHandlers, registerMailboxHandlers, registerMemoryListHandlers, registerMemorySystemLogHandlers, registerMemoryRagRebuildHandler, registerMemoryWakeupHandlers, registerBotChannelHandlers, registerGroupHandlers, registerBotHandlers } from './ipc/index';
 import { initDatabaseFromBoot, getDatabase, getSqliteCtor, closeDatabase } from './db/connection';
 import { initCoreDatabase, closeCoreDatabase } from './db/core-connection';
 import { registerAgentHandlers } from './agents/agent-communicator';
@@ -57,6 +57,7 @@ import { registerIdeHandlers } from './ipc/ide-handlers';
 import { registerSettingsHandlers } from './ipc/settings-handlers';
 import { registerSkillsHandlers } from './ipc/skills-handlers';
 import { registerFilesHandlers } from './ipc/files-handlers';
+import { registerWorkbenchKernelHandlers } from './ipc/workbench-kernel-handlers';
 import { registerLoggerHandlers } from './ipc/logger-handlers';
 import { ensureOfficialMarketplace, syncAllMarketplaces } from './plugins/marketplace/manager';
 import { syncBuiltinPlugins } from './plugins/catalog';
@@ -76,12 +77,9 @@ import { registerProjectEntityHandlers } from './ipc/project-entity-handlers';
 import { registerProjectWorkspaceHandlers } from './ipc/project-workspace-handlers';
 import { registerGitHandlers } from './ipc/git-handlers';
 import { registerWorkspaceLifecycleHandlers } from './ipc/workspace-lifecycle-handlers';
-import { registerBashTaskHandlers } from './ipc/bash-task-handlers';
-import { registerBangHandlers } from './ipc/bang-handlers';
 import { registerWorkflowHandlers } from './ipc/workflow-handlers';
 // Plan 556 Phase 5: event recorder IPC + recording badge.
 import { registerRecorderHandlers } from './ipc/recorder-handlers';
-import { registerVoiceHandlers } from './ipc/voice-handlers';
 import { registerHooksHandlers } from './ipc/hooks-handlers';
 import { registerMcpReloadIpcHandler } from './ipc/mcp-handlers';
 import { registerLazyIpcHandlers } from './ipc/lazy-ipc-registry';
@@ -733,7 +731,7 @@ if (gotTheLock) {
     }
 
 
-    // Shared OS context producer used by Wake, Orb, and context consumers.
+    // Shared OS context producer, independent of the Desktop renderer.
     try {
       const { setRecorderProcessDaemonOptions, getRecorderProcessDaemon } =
         await import('./services/recorder/process-daemon');
@@ -768,79 +766,6 @@ if (gotTheLock) {
       );
     }
 
-
-    // ============================================================
-    // Step 0.9: Wake Agent hotkey + Orb (Plan 453 Task E)
-    // ============================================================
-    // Registers the global hotkey + IPC handlers + wires the orb
-    // window accessor so the orb IPC can send `main → orb` messages.
-    // The actual orb BrowserWindow is created lazily on first wake.
-    try {
-      const { initializeWakeService, defaultOrbPosition } =
-        await import('./services/wake');
-      const { registerOrbHandlers, setOrbWindowAccessor } =
-        await import('./ipc/orb');
-      const configStore = getConfigStore();
-      const wakeEnabled = (configStore.getByPath('wake.enabled') ?? true) !== false;
-      if (wakeEnabled) {
-        // Default trigger: Shift+= pressed twice within 600ms.
-        // Mirrors the daemon's own Shift++= trigger so the user
-        // only learns one combo. Ctrl+Shift+Space is the previous
-        // default and remains available via config.toml [wake]
-        // .shortcut override.
-        const shortcut = (configStore.getByPath('wake.shortcut') as string | undefined) ??
-          'Shift+=';
-        const wake = initializeWakeService({
-          defaultShortcut: shortcut,
-          doubleTap: true,
-          doubleTapWindowMs: 600,
-          // Dev: vite serves the orb entry at /orb/ (multi-input
-          // keeps the source-relative path). Vite runs on port 3000
-          // in this project (see package.json electron:dev).
-          orbDevUrl: !app.isPackaged
-            ? (process.env.DUYA_ORB_DEV_URL ?? 'http://localhost:3000/orb/')
-            : undefined,
-          orbResourcesPath: app.isPackaged
-            ? path.join(process.resourcesPath, 'orb')
-            : undefined,
-        });
-        // Restore persisted position if available.
-        const persisted = configStore.getByPath('wake.orb') as
-          | { x?: number; y?: number; displayId?: number }
-          | undefined;
-        if (persisted && typeof persisted.x === 'number' && typeof persisted.y === 'number') {
-          wake.setPosition({
-            x: persisted.x,
-            y: persisted.y,
-            displayId: typeof persisted.displayId === 'number' ? persisted.displayId : 0,
-          });
-        } else {
-          wake.setPosition(defaultOrbPosition());
-        }
-        // Phase F (Plan session-floater): restore the persisted session
-        // envelope so a reload (or just reopening the orb) shows the
-        // previous conversation. Best-effort; missing/corrupt entries
-        // fall back to an empty session inside wake.loadSession().
-        if (typeof wake.loadSession === 'function') {
-          wake.loadSession();
-        }
-        // Wire orb IPC handlers + accessor for `main → orb` sends.
-        registerOrbHandlers();
-        setOrbWindowAccessor(() => wake.getOrbWindow());
-        logger.info(
-          'Wake service initialized',
-          { shortcut },
-          'Main',
-        );
-      }
-    } catch (error) {
-      logger.error(
-        'Failed to initialize wake service',
-        error instanceof Error ? error : new Error(String(error)),
-        undefined,
-        'Main',
-      );
-    }
 
     // ============================================================
     // Memory worker (Plan 305, shadow mode)
@@ -1028,6 +953,7 @@ registerIdeHandlers();
 registerSettingsHandlers();
 registerSkillsHandlers();
 registerFilesHandlers();
+registerWorkbenchKernelHandlers();
 registerLoggerHandlers();
 registerUpdaterHandlers();
 registerAgentServerHandlers();
@@ -1142,19 +1068,8 @@ registerMemoryListHandlers();
 registerMemorySystemLogHandlers();
 registerMemoryRagRebuildHandler();
 registerMemoryWakeupHandlers();
-registerVoiceHandlers();
 registerHooksHandlers();
 registerMcpReloadIpcHandler();
-// Plan 566: background bash task output reads for the side panel viewer.
-registerBashTaskHandlers();
-// Composer `!cmd` bash-prefix mode (minimax/codex parity): the renderer sends
-// the raw command line, the main process runs it in a shell with a bounded
-// timeout and returns the captured output.
-registerBangHandlers();
-// Detached panel windows: a side panel can leave the column tree and
-// become its own OS window. The main window keeps the layout; this
-// registration only owns the window lifecycle.
-registerPanelWindowHandlers();
 // `/doctor` and `/init`: the desktop side of the two slash commands. The
 // diagnostics report is assembled in this process (the Desktop IS the Host),
 // and `/init` writes the repository-root AGENTS.md for a session.

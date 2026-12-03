@@ -159,6 +159,12 @@
       "@duya/capabilities/*": [
         "../../packages/capabilities/dist/*"
       ],
+      "@duya/plugin": [
+        "../../packages/plugin/dist/index.d.ts"
+      ],
+      "@duya/plugin/node": [
+        "../../packages/plugin/dist/node/index.d.ts"
+      ],
       "@duya/plugin-core": [
         "../../packages/plugin-core/dist/index.d.ts"
       ],

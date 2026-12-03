@@ -16,6 +16,7 @@
     "paths": {
       "@duya/ui": ["../../packages/ui/src/index.ts"],
       "@duya/ui/*": ["../../packages/ui/src/*"],
+      "@duya/plugin": ["../../packages/plugin/dist/index.d.ts"],
       "@duya/plugin-core": ["../../packages/plugin-core/dist/index.d.ts"],
       "@duya/plugin-core/*": ["../../packages/plugin-core/dist/*"],
       "@duya/agent-protocol/*": ["../../packages/agent-protocol/dist/*"],

@@ -1,10 +1,12 @@
 import { contextBridge, ipcRenderer } from 'electron'
+import type { ClientActivationPayload } from '@duya/plugin'
 import type {
   PluginAppDefinition,
   PluginUiSurfaceDirectory,
 } from '@duya/plugin-core/apps/declarations'
 import type { FileAttachment } from '@duya/agent-protocol'
 import type { ProjectWorkspaceAPI } from '../contracts/project-workspace'
+import type { WorkbenchKernelAPI } from '../contracts/workbench-kernel'
 
 // Sandboxed preloads can only require electron/events/timers/vm — node:crypto
 // is unavailable here. The preload runs in a Chromium context, so Web Crypto's
@@ -79,55 +81,6 @@ const duyaBackdropArg = process.argv.find((a) => a.startsWith('--duya-backdrop='
 export const windowBackdrop: '' | 'mica' | 'vibrancy' =
   (duyaBackdropArg?.split('=')[1] as '' | 'mica' | 'vibrancy') ?? '';
 
-// ── Detached panel windows ────────────────────────────────────────────────
-//
-// A side panel can leave the column tree and become its own OS window. The
-// main process owns that window; this bridge exposes the `panel-window:*`
-// channels and the identity of the pane THIS window hosts.
-//
-// The shapes below MIRROR the main-process ones — `PanelWindowEvent` from
-// `apps/desktop/src/main/core/panel-window-manager.ts`, the result
-// envelopes from `apps/desktop/src/main/ipc/panel-window-handlers.ts`. They
-// are mirrored rather than imported on purpose: the preload is a separate
-// bundle, and the two sides of a contextBridge are allowed to drift only as
-// far as the channel contract test can see.
-
-/** Which pane this window hosts. `null` in the main window. */
-export interface PanelWindowContext {
-  paneId: string | null
-  pageId: string | null
-  /** Page params the main process passed for this pane, or `null`. */
-  params: Record<string, unknown> | null
-}
-
-export interface PanelWindowOpenResult {
-  ok: boolean
-  paneId?: string
-  windowId?: number
-  alreadyOpen?: boolean
-  error?: string
-}
-
-export interface PanelWindowStateResult {
-  ok: boolean
-  paneId?: string
-  detached?: boolean
-  alwaysOnTop?: boolean
-  error?: string
-}
-
-export interface PanelWindowActionResult {
-  ok: boolean
-  paneId?: string
-  alwaysOnTop?: boolean
-  error?: string
-}
-
-export type PanelWindowEvent =
-  | { type: 'opened'; paneId: string; windowId: number }
-  | { type: 'returned'; paneId: string; reason: 'native-close' | 'requested' }
-  | { type: 'always-on-top-changed'; paneId: string; alwaysOnTop: boolean }
-
 // ── GPU compositing observability ───────────────────────────────────────────
 //
 // The main process observes the GPU (`getGPUFeatureStatus`, `getGPUInfo`,
@@ -179,60 +132,6 @@ export interface GPUAPI {
    */
   reportWebglContextLoss: (report: { surface: string; reason: string }) =>
     Promise<{ ok: boolean; webglContextLossCount: number }>
-}
-
-/** Value of a `--name=value` renderer argument, or null. */
-function readRendererArg(prefix: string): string | null {
-  const arg = process.argv.find((a) => a.startsWith(prefix));
-  if (!arg) return null;
-  const value = arg.slice(prefix.length);
-  return value.length > 0 ? value : null
-}
-
-/** Value of a query parameter of this window's URL, or null. */
-function readLocationParam(name: string): string | null {
-  try {
-    const value = new URLSearchParams(window.location.search).get(name);
-    return value && value.length > 0 ? value : null
-  } catch {
-    return null
-  }
-}
-
-/**
- * Decode the page params the main process attached to the detached window.
- *
- * Both transports carry the same raw JSON: the argv entry verbatim, the
- * query value decoded once by `URLSearchParams`. Invalid JSON degrades to
- * `null` — a broken payload must not take the window down.
- */
-function readPanelParams(): Record<string, unknown> | null {
-  const raw = readRendererArg('--duya-panel-params=') ?? readLocationParam('duyaPanelParams');
-  if (!raw) return null;
-  try {
-    const parsed: unknown = JSON.parse(raw);
-    if (parsed !== null && typeof parsed === 'object' && !Array.isArray(parsed)) {
-      return parsed as Record<string, unknown>;
-    }
-    return null
-  } catch {
-    return null
-  }
-}
-
-/**
- * The pane this window hosts, or `null` in the main window.
- *
- * The main process passes the pane id twice: as a renderer argument
- * (`--duya-panel-id=`) and as a URL query parameter (`?duyaPanel=`). The
- * argument is read first because it does not depend on how the renderer
- * entry point treats the URL; the query parameter is the fallback and the
- * one a human can read in a bug report.
- */
-export const panelWindowContext: PanelWindowContext = {
-  paneId: readRendererArg('--duya-panel-id=') ?? readLocationParam('duyaPanel'),
-  pageId: readRendererArg('--duya-panel-page=') ?? readLocationParam('duyaPanelPage'),
-  params: readPanelParams(),
 }
 
 // Preload script initialized
@@ -1156,6 +1055,7 @@ export interface PluginAPI {
   // the main process merges them on top of existing stored values.
   setupLoad: (pluginId: string) => Promise<{ success: boolean; data?: PluginSetupLoadResult | null; error?: string }>
   setupSave: (payload: { pluginId: string; values: Record<string, string> }) => Promise<{ success: boolean; data?: { ok: boolean }; error?: string }>
+  getActivationPayload: (options?: { cwd?: string }) => Promise<{ success: boolean; data?: ClientActivationPayload; error?: string }>
 }
 
 /**
@@ -1256,34 +1156,6 @@ export interface TerminalAPI {
   ) => Promise<{ ok: boolean; [key: string]: unknown }>
 }
 
-/** Plan 566: read the tail of a background bash task's output file (main-side bounded fs read). */
-export interface BashTaskAPI {
-  readOutput: (
-    outputFile: string,
-    maxBytes?: number
-  ) => Promise<{ ok: boolean; output?: string; size?: number; truncated?: boolean; error?: string }>
-}
-
-/**
- * Composer `!cmd` bash-prefix mode: run a shell command in the main process
- * (same trust model as the agent's BashTool — explicit user intent) and get
- * back the captured output. `cwd` defaults to the main process cwd, and the
- * timeout is clamped to [1s, 120s] main-side (default 30s).
- */
-export interface BangAPI {
-  run: (
-    command: string,
-    cwd?: string,
-    timeoutMs?: number
-  ) => Promise<{
-    ok: boolean
-    output?: string
-    error?: string
-    durationMs?: number
-    exitCode?: number
-  }>
-}
-
 export interface ElectronAPI {
   versions: {
     electron: string
@@ -1368,25 +1240,6 @@ export interface ElectronAPI {
     zoom: (action: 'in' | 'out' | 'reset') => Promise<void>
     toggleFullscreen: () => Promise<void>
   }
-  /** Detached panel windows — a side panel in its own OS window. */
-  panelWindow: {
-    /** The pane THIS window hosts; `null` in the main window. */
-    context: PanelWindowContext
-    /** Detach one pane into its own OS window (main window only). */
-    open: (paneId: string, pageId: string, title?: string, params?: Record<string, unknown>) => Promise<PanelWindowOpenResult>
-    /**
-     * Return one pane to the main window. Without an argument the pane this
-     * window hosts is returned, which is what the detached window's own
-     * "open in main window" button wants.
-     */
-    close: (paneId?: string) => Promise<PanelWindowActionResult>
-    /** Pin (or unpin) the detached window of one pane. */
-    setAlwaysOnTop: (paneId: string, alwaysOnTop: boolean) => Promise<PanelWindowActionResult>
-    /** Is this pane detached, and is its window pinned? */
-    getState: (paneId: string) => Promise<PanelWindowStateResult>
-    /** Listen for detached-panel events from the main process. */
-    onEvent: (callback: (event: PanelWindowEvent) => void) => () => void
-  }
   /**
    * GPU compositing observability. Read-only for the renderer except for the
    * context-loss report, which is how the terminal tells the main process
@@ -1451,26 +1304,6 @@ export interface ElectronAPI {
   projectWorkspace: ProjectWorkspaceAPI
   sync: SyncAPI
   settings: {
-    // Plan 453 Task H: Wake Agent config.
-    getWakeConfig: () => Promise<{
-      enabled: boolean
-      shortcut: string
-      injectOsContext: boolean
-      autoCollapseMs: number
-      orb: { x: number; y: number; displayId: number }
-    }>
-    setWakeConfig: (payload: {
-      enabled?: boolean
-      shortcut?: string
-      injectOsContext?: boolean
-      autoCollapseMs?: number
-      orb?: { x: number; y: number; displayId: number }
-    }) => Promise<{ ok: boolean }>
-    setOrbPosition: (payload: {
-      x: number
-      y: number
-      displayId: number
-    }) => Promise<{ ok: boolean }>
     setAutoStart: (enabled: boolean) => Promise<{ success: boolean; supported: boolean; error?: string }>
     getAutoStartStatus: () => Promise<{ enabled: boolean; canChange: boolean; supported: boolean; platform: string; error?: string }>
     getMcpServers: () => Promise<{ success: boolean; data: Array<{ name: string; command: string; args?: string[]; env?: Record<string, string>; enabled?: boolean }>; error?: string }>
@@ -1641,8 +1474,7 @@ export interface ElectronAPI {
   pluginApp: PluginAppAPI
   appConnection: AppConnectionAPI
   terminal: TerminalAPI
-  bashTasks: BashTaskAPI
-  bang: BangAPI
+  workbenchKernel: WorkbenchKernelAPI
   onTerminalOutput: (callback: (event: { id: string; data: string }) => void) => () => void
   onTerminalExit: (callback: (event: { id: string; code: number | null }) => void) => () => void
   recap: RecapAPI
@@ -1699,9 +1531,7 @@ export interface ElectronAPI {
     onAgentServerEvent?: (callback: (event: unknown) => void) => () => void;
   }
   import: ImportAPI
-  voice: VoiceAPI
   ide: IdeAPI
-  orb: OrbAPI
 }
 
 export interface IdeInfo {
@@ -1721,147 +1551,12 @@ export interface IdeAPI {
   open: (id: string, target: string) => Promise<string>
 }
 
-export interface VoiceAPI {
-  start: (opts?: { sessionId?: string }) => Promise<{ ok: boolean; error?: string; message?: string }>
-  transcribeChunk: (chunk: Int16Array) => Promise<{ ok: boolean; error?: string }>
-  stop: () => Promise<{ ok: boolean }>
-  cancel: () => Promise<{ ok: boolean }>
-  getConfig: () => Promise<{
-    enabled: boolean
-    inputDevice: string
-    engine: 'local' | 'cloud'
-    endSilenceMs: number
-    noSpeechTimeoutMs: number
-    chunkMs: number
-    language: string
-    model: string
-    modelReady: boolean
-    modelSizeMb: number
-    cloudProvider: string
-    cloudModel: string
-  }>
-  getModelStatus: () => Promise<{ model: string; ready: boolean; sizeMb: number; path?: string }>
-  getModelList: () => Promise<Array<{ model: string; ready: boolean; sizeMb: number; path?: string }>>
-  envDoctor: () => Promise<{
-    platform: string
-    binaryFound: boolean
-    binaryPath?: string
-    binarySource?: 'config' | 'managed' | 'path' | 'candidate'
-    runtimeInstallable: boolean
-    runtimeBaseUrl: string
-    installSteps: string[]
-    summary: string
-  }>
-  runtimeStatus: () => Promise<{
-    ready: boolean
-    path?: string
-    installable: boolean
-    message?: string
-  }>
-  runtimeDownload: () => Promise<{ ok: boolean; message?: string; path?: string }>
-  modelDownload: (model?: string) => Promise<{ ok: boolean; message?: string }>
-  cloudTest: () => Promise<{ ok: boolean; latencyMs: number; message?: string }>
-  onDownloadProgress: (callback: (d: {
-    target: 'runtime' | 'model'
-    phase: 'downloading' | 'extracting' | 'locating' | 'done'
-    model?: string
-    receivedBytes?: number
-    totalBytes?: number
-  }) => void) => () => void
-  onInterim: (callback: (d: { sessionId?: string; text: string }) => void) => () => void
-  onFinal: (callback: (d: { sessionId?: string; text: string }) => void) => () => void
-  onError: (callback: (d: { sessionId?: string; code: string; message: string }) => void) => () => void
-  onCancelled: (callback: (d: { sessionId?: string; reason: string }) => void) => () => void
-  onAutoStop: (callback: (d: { sessionId?: string; reason: 'finalize' | 'no_speech' }) => void) => () => void
-}
-
 interface ImportAPI {
   detect: () => Promise<{ claude: boolean; codex: boolean }>
   scan: (params: { source: string; projectPath?: string }) => Promise<unknown>
   apply: (params: unknown) => Promise<unknown>
   rollback: (params: { batchId: string }) => Promise<void>
   history: () => Promise<unknown[]>
-}
-
-// Plan 453 Task E: Orb client surface.
-export interface OrbAPI {
-  submit: (
-    prompt: string,
-    attachments?: string[],
-  ) => Promise<{ accepted: boolean; note?: string }>
-  /** Fire-and-forget: a turn is starting — arm the in-flight guard before the
-   *  focused textarea unmounts and can fire a spurious OS blur. */
-  markSubmitting: () => void
-  showInput: () => Promise<{ ok: boolean }>
-  chatConfig: () => Promise<{
-    model: string | null
-    options: Array<{ providerId: string; label: string; model: string }>
-  }>
-  setModel: (payload: { providerId: string; model: string }) => Promise<{ ok: boolean }>
-  insertTab: (text: string) => Promise<{
-    ok: boolean
-    reason?: string
-    note?: string
-  }>
-  setPosition: (position: {
-    x: number
-    y: number
-    displayId: number
-  }) => Promise<{ ok: boolean }>
-  state: () => Promise<{ state: string; messages?: Array<{
-    id: string;
-    role: 'user' | 'assistant';
-    text: string;
-    attachments?: string[];
-    createdAt: number;
-    finishedAt?: number;
-  }> }>
-  openResult: () => Promise<{ ok: boolean }>
-  pointer: () => Promise<{
-    dx: number
-    dy: number
-    inside: boolean
-    dist: number
-    ox: number
-    oy: number
-  } | null>
-  collapse: () => Promise<{ ok: boolean }>
-  onChunk: (
-    callback: (chunk: { delta: string; turnId: string }) => void,
-  ) => () => void
-  onShowInput: (callback: () => void) => () => void
-  onShowLoading: (
-    callback: (payload: { stage: string }) => void,
-  ) => () => void
-  onUpdateProgress: (
-    callback: (payload: { stage: string; label: string }) => void,
-  ) => () => void
-  onShowResult: (
-    callback: (payload: {
-      turnId: string
-      text: string
-      finishedAt: string
-    }) => void,
-  ) => () => void
-  onNotifyResult: (
-    callback: (payload: {
-      turnId: string
-      text: string
-      finishedAt: string
-    }) => void,
-  ) => () => void
-  onHide: (callback: () => void) => () => void
-  /** Hotkey 唤醒推送的自动注入上下文。Phase A 桥接,Phase D 由 wake 端填充。 */
-  onShowInputWithContext: (
-    callback: (payload: {
-      screenshotBase64: string | null
-      contextText: string
-      foreground: { pid: number; exeName: string; title: string } | null
-      redacted: boolean
-    }) => void,
-  ) => () => void
-  /** 显式重置会话：清空 messages,orb 窗口与 state 不变。 */
-  resetConversation: () => Promise<{ ok: boolean }>
 }
 
 // Callback registry for sync events
@@ -2114,29 +1809,6 @@ const electronAPI: ElectronAPI = {
     zoom: (action) => ipcRenderer.invoke('app-chrome:zoom', action),
     toggleFullscreen: () => ipcRenderer.invoke('app-chrome:toggle-fullscreen'),
   },
-  panelWindow: {
-    context: panelWindowContext,
-    open: (paneId: string, pageId: string, title?: string, params?: Record<string, unknown>) =>
-      ipcRenderer.invoke('panel-window:open', { paneId, pageId, title, params }) as Promise<PanelWindowOpenResult>,
-    close: (paneId?: string) => {
-      const target = paneId ?? panelWindowContext.paneId
-      if (!target) {
-        return Promise.resolve({ ok: false, error: 'no panel context' } as PanelWindowActionResult)
-      }
-      return ipcRenderer.invoke('panel-window:close', { paneId: target }) as Promise<PanelWindowActionResult>
-    },
-    setAlwaysOnTop: (paneId: string, alwaysOnTop: boolean) =>
-      ipcRenderer.invoke('panel-window:set-always-on-top', { paneId, alwaysOnTop }) as Promise<PanelWindowActionResult>,
-    getState: (paneId: string) =>
-      ipcRenderer.invoke('panel-window:get-state', { paneId }) as Promise<PanelWindowStateResult>,
-    onEvent: (callback: (event: PanelWindowEvent) => void) => {
-      const handler = (_event: Electron.IpcRendererEvent, data: PanelWindowEvent) => callback(data)
-      ipcRenderer.on('panel-window:event', handler)
-      return () => {
-        ipcRenderer.removeListener('panel-window:event', handler)
-      }
-    },
-  },
   gpu: {
     getStatus: () =>
       ipcRenderer.invoke('gpu:get-status') as Promise<GpuStatusSnapshot>,
@@ -2254,27 +1926,6 @@ const electronAPI: ElectronAPI = {
     },
   },
   settings: {
-    // Plan 453 Task H: Wake Agent config bridge.
-    getWakeConfig: () =>
-      ipcRenderer.invoke('settings:get-wake-config') as Promise<{
-        enabled: boolean;
-        shortcut: string;
-        injectOsContext: boolean;
-        autoCollapseMs: number;
-        orb: { x: number; y: number; displayId: number };
-      }>,
-    setWakeConfig: (payload: {
-      enabled?: boolean;
-      shortcut?: string;
-      injectOsContext?: boolean;
-      autoCollapseMs?: number;
-      orb?: { x: number; y: number; displayId: number };
-    }) => ipcRenderer.invoke('settings:set-wake-config', payload),
-    setOrbPosition: (payload: {
-      x: number;
-      y: number;
-      displayId: number;
-    }) => ipcRenderer.invoke('settings:set-orb-position', payload),
     setAutoStart: (enabled) => ipcRenderer.invoke('settings:set-auto-start', enabled),
     getAutoStartStatus: () => ipcRenderer.invoke('settings:get-auto-start-status'),
     // Plan 487: host-level standing permission switch.
@@ -3028,6 +2679,7 @@ const electronAPI: ElectronAPI = {
     workflowGet: (payload: { pluginId: string; workflowId: string }) => ipcRenderer.invoke('plugin:workflow:get', payload),
     setupLoad: (pluginId: string) => ipcRenderer.invoke('plugin:setup:load', pluginId),
     setupSave: (payload: { pluginId: string; values: Record<string, string> }) => ipcRenderer.invoke('plugin:setup:save', payload),
+    getActivationPayload: (options?: { cwd?: string }) => ipcRenderer.invoke('duya:plugins:get-activation-payload', options),
   },
   // Plugin App host — launches an installed App as an externally hosted
   // mini app. The guest itself never reaches this API: it has no preload
@@ -3084,13 +2736,17 @@ const electronAPI: ElectronAPI = {
     record: (command, shell, cwd, source = 'user') =>
       ipcRenderer.invoke('terminal:record', { command, shell, cwd, source }),
   },
-  bashTasks: {
-    readOutput: (outputFile: string, maxBytes?: number) =>
-      ipcRenderer.invoke('bash-task:read-output', { outputFile, maxBytes }),
-  },
-  bang: {
-    run: (command: string, cwd?: string, timeoutMs?: number) =>
-      ipcRenderer.invoke('bang:run', { command, cwd, timeoutMs }),
+  workbenchKernel: {
+    connect: () => ipcRenderer.invoke('workbench-kernel:connect'),
+    call: (id, operation, payload) => ipcRenderer.invoke('workbench-kernel:call', id, operation, payload),
+    watch: (id, key, request) => ipcRenderer.invoke('workbench-kernel:watch', id, key, request),
+    unwatch: (id, key) => ipcRenderer.invoke('workbench-kernel:unwatch', id, key),
+    close: (id) => ipcRenderer.invoke('workbench-kernel:close', id),
+    onEvent: (callback) => {
+      const handler = (_event: Electron.IpcRendererEvent, payload: unknown) => callback(payload)
+      ipcRenderer.on('workbench-kernel:event', handler)
+      return () => ipcRenderer.removeListener('workbench-kernel:event', handler)
+    },
   },
   onTerminalOutput: (callback) => {
     const handler = (_event: Electron.IpcRendererEvent, data: { id: string; data: string }) => {
@@ -3120,183 +2776,10 @@ const electronAPI: ElectronAPI = {
   capabilityManagement: {
     snapshot: () => ipcRenderer.invoke('capability-management:snapshot'),
   },
-  voice: {
-    start: (opts) => ipcRenderer.invoke('voice:start', opts),
-    transcribeChunk: (chunk) => ipcRenderer.invoke('voice:transcribe-chunk', chunk),
-    stop: () => ipcRenderer.invoke('voice:stop'),
-    cancel: () => ipcRenderer.invoke('voice:cancel'),
-    getConfig: () => ipcRenderer.invoke('voice:config'),
-    getModelStatus: () => ipcRenderer.invoke('voice:model-status'),
-    getModelList: () => ipcRenderer.invoke('voice:model-list'),
-    envDoctor: () => ipcRenderer.invoke('voice:env-doctor'),
-    runtimeStatus: () => ipcRenderer.invoke('voice:runtime-status'),
-    runtimeDownload: () => ipcRenderer.invoke('voice:runtime-download'),
-    modelDownload: (model) => ipcRenderer.invoke('voice:model-download', model),
-    cloudTest: () => ipcRenderer.invoke('voice:cloud-test'),
-    onDownloadProgress: (callback) => {
-      const handler = (
-        _e: Electron.IpcRendererEvent,
-        d: {
-          target: 'runtime' | 'model'
-          phase: 'downloading' | 'extracting' | 'locating' | 'done'
-          model?: string
-          receivedBytes?: number
-          totalBytes?: number
-        },
-      ) => callback(d)
-      ipcRenderer.on('voice:download-progress', handler)
-      return () => ipcRenderer.removeListener('voice:download-progress', handler)
-    },
-    onInterim: (callback) => {
-      const handler = (_e: Electron.IpcRendererEvent, d: { sessionId?: string; text: string }) => callback(d)
-      ipcRenderer.on('voice:interim', handler)
-      return () => ipcRenderer.removeListener('voice:interim', handler)
-    },
-    onFinal: (callback) => {
-      const handler = (_e: Electron.IpcRendererEvent, d: { sessionId?: string; text: string }) => callback(d)
-      ipcRenderer.on('voice:final', handler)
-      return () => ipcRenderer.removeListener('voice:final', handler)
-    },
-    onError: (callback) => {
-      const handler = (_e: Electron.IpcRendererEvent, d: { sessionId?: string; code: string; message: string }) => callback(d)
-      ipcRenderer.on('voice:error', handler)
-      return () => ipcRenderer.removeListener('voice:error', handler)
-    },
-    onCancelled: (callback) => {
-      const handler = (_e: Electron.IpcRendererEvent, d: { sessionId?: string; reason: string }) => callback(d)
-      ipcRenderer.on('voice:cancelled', handler)
-      return () => ipcRenderer.removeListener('voice:cancelled', handler)
-    },
-    onAutoStop: (callback) => {
-      const handler = (_e: Electron.IpcRendererEvent, d: { sessionId?: string; reason: 'finalize' | 'no_speech' }) => callback(d)
-      ipcRenderer.on('voice:auto-stop', handler)
-      return () => ipcRenderer.removeListener('voice:auto-stop', handler)
-    },
-  },
   ide: {
     list: () => ipcRenderer.invoke('ide:list'),
     getDefault: () => ipcRenderer.invoke('ide:get-default'),
     open: (id: string, target: string) => ipcRenderer.invoke('ide:open', id, target),
-  },
-  // Plan 453 Task E: orb client surface.
-  orb: {
-    submit: (prompt: string, attachments?: string[]) =>
-      ipcRenderer.invoke('automation:orb:submit', { prompt, attachments }),
-    markSubmitting: () => ipcRenderer.send('automation:orb:submitting'),
-    showInput: () => ipcRenderer.invoke('automation:orb:show-input'),
-    chatConfig: () => ipcRenderer.invoke('automation:orb:chat-config'),
-    setModel: (payload: { providerId: string; model: string }) =>
-      ipcRenderer.invoke('automation:orb:set-model', payload),
-    insertTab: (text: string) =>
-      ipcRenderer.invoke('automation:orb:insert-tab', { text }),
-    setPosition: (position: { x: number; y: number; displayId: number }) =>
-      ipcRenderer.invoke('automation:orb:set-position', position),
-    state: () =>
-      ipcRenderer.invoke('automation:orb:state') as Promise<{ state: string }>,
-    openResult: () => ipcRenderer.invoke('automation:orb:open-result'),
-    pointer: () =>
-      ipcRenderer.invoke('automation:orb:pointer'),
-    collapse: () => ipcRenderer.invoke('automation:orb:collapse'),
-    onChunk: (callback: (chunk: { delta: string; turnId: string }) => void) => {
-      const handler = (
-        _e: Electron.IpcRendererEvent,
-        chunk: { delta: string; turnId: string },
-      ) => callback(chunk);
-      ipcRenderer.on('automation:orb:chunk', handler);
-      return () => ipcRenderer.removeListener('automation:orb:chunk', handler);
-    },
-    onShowInput: (callback: () => void) => {
-      const handler = () => callback();
-      ipcRenderer.on('automation:orb:show-input', handler);
-      return () =>
-        ipcRenderer.removeListener('automation:orb:show-input', handler);
-    },
-    onShowLoading: (
-      callback: (payload: { stage: string }) => void,
-    ) => {
-      const handler = (
-        _e: Electron.IpcRendererEvent,
-        payload: { stage: string },
-      ) => callback(payload);
-      ipcRenderer.on('automation:orb:show-loading', handler);
-      return () =>
-        ipcRenderer.removeListener('automation:orb:show-loading', handler);
-    },
-    onUpdateProgress: (
-      callback: (payload: { stage: string; label: string }) => void,
-    ) => {
-      const handler = (
-        _e: Electron.IpcRendererEvent,
-        payload: { stage: string; label: string },
-      ) => callback(payload);
-      ipcRenderer.on('automation:orb:update-progress', handler);
-      return () =>
-        ipcRenderer.removeListener('automation:orb:update-progress', handler);
-    },
-    onShowResult: (
-      callback: (payload: {
-        turnId: string;
-        text: string;
-        finishedAt: string;
-      }) => void,
-    ) => {
-      const handler = (
-        _e: Electron.IpcRendererEvent,
-        payload: { turnId: string; text: string; finishedAt: string },
-      ) => callback(payload);
-      ipcRenderer.on('automation:orb:show-result', handler);
-      return () =>
-        ipcRenderer.removeListener('automation:orb:show-result', handler);
-    },
-    onNotifyResult: (
-      callback: (payload: {
-        turnId: string;
-        text: string;
-        finishedAt: string;
-      }) => void,
-    ) => {
-      const handler = (
-        _e: Electron.IpcRendererEvent,
-        payload: { turnId: string; text: string; finishedAt: string },
-      ) => callback(payload);
-      ipcRenderer.on('automation:orb:notify-result', handler);
-      return () =>
-        ipcRenderer.removeListener('automation:orb:notify-result', handler);
-    },
-    onHide: (callback: () => void) => {
-      const handler = () => callback();
-      ipcRenderer.on('automation:orb:hide', handler);
-      return () =>
-        ipcRenderer.removeListener('automation:orb:hide', handler);
-    },
-    onShowInputWithContext: (
-      callback: (payload: {
-        screenshotBase64: string | null
-        contextText: string
-        foreground: { pid: number; exeName: string; title: string } | null
-        redacted: boolean
-      }) => void,
-    ) => {
-      const handler = (
-        _e: Electron.IpcRendererEvent,
-        payload: {
-          screenshotBase64: string | null
-          contextText: string
-          foreground: { pid: number; exeName: string; title: string } | null
-          redacted: boolean
-        },
-      ) => callback(payload);
-      ipcRenderer.on('automation:orb:show-input-with-context', handler);
-      return () =>
-        ipcRenderer.removeListener(
-          'automation:orb:show-input-with-context',
-          handler,
-        );
-    },
-    resetConversation: () =>
-      ipcRenderer.invoke(
-        'automation:orb:reset-conversation',
-      ) as Promise<{ ok: boolean }>,
   },
 }
 

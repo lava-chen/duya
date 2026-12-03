@@ -7,8 +7,7 @@
     "apps/*",
     "packages/*",
     "agents/*",
-    "kernel/sdks/typescript/packages/*",
-    "apps/desktop/voice"
+    "kernel/sdks/typescript/packages/*"
   ],
   "scripts": {
     "kernel:codegen": "cargo run --manifest-path kernel/Cargo.toml -p kernel-protocol --bin export_schema",

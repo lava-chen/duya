@@ -30,9 +30,6 @@
       ],
       "@duya/ui/*": [
         "../../packages/ui/src/*"
-      ],
-      "@duya/ui/styles.css": [
-        "../../packages/ui/src/styles/globals.css"
       ]
     }
   },

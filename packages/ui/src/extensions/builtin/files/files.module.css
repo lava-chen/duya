@@ -1,0 +1,19 @@
+.list {
+  color: var(--text);
+  font-size: 0.75rem;
+}
+.list > * + * { margin-top: 0.25rem; }
+.entry {
+  display: block;
+  width: 100%;
+  border-radius: 0.25rem;
+  padding: 0.25rem 0.5rem;
+  text-align: left;
+}
+.entry:hover { background: var(--surface-hover); }
+.preview {
+  color: var(--text);
+  font-size: 0.75rem;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}

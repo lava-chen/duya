@@ -4,6 +4,7 @@ import * as path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { readLocalHostRuntimeFrom } from '@duya/host/host-runtime';
 import { createWebBff } from './web-bff.js';
+import { createKernelWorkspaceAccess } from './kernel-workspace-access.js';
 
 interface HostConnection {
   readonly origin: string;
@@ -73,9 +74,15 @@ export async function main(): Promise<void> {
   const connection = await resolveHostConnection();
   const port = resolveWebPort(process.env);
   const staticRoot = await resolveStaticRoot();
+  const pluginDataDir = process.env.DUYA_DATA_ROOT?.trim() || path.join(os.homedir(), '.duya');
+  const kernelSocketPath = process.env.DUYA_KERNEL_SOCKET?.trim() || path.join(pluginDataDir, 'kernel.sock');
   const bff = await createWebBff({
     hostOrigin: connection.origin,
     hostToken: connection.token,
+    pluginDataDir,
+    workbenchFiles: createKernelWorkspaceAccess(kernelSocketPath),
+    kernelSocketPath,
+    pluginCwd: process.cwd(),
     ...(port === undefined ? {} : { port }),
     ...(staticRoot === undefined ? {} : { staticRoot }),
   });

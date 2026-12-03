@@ -22,6 +22,9 @@ import {
 } from '@duya/agent-protocol';
 import type { HostLocalTurnSuggestionRecord } from '@duya/agent-protocol/turn-suggestion';
 import { HostSessionHttpClient, HostSessionHttpError } from '@duya/host/http-client';
+import { resolveActivationPayloadFromDisk } from '@duya/plugin/node';
+import { readWorkbenchFiles, WorkbenchFileError, type WorkbenchFilesAccess } from './workbench-files.js';
+import { attachKernelWorkbenchProxy } from './kernel-workbench-proxy.js';
 
 const LOOPBACK = '127.0.0.1';
 const MAX_JSON_BODY_BYTES = 64 * 1024;
@@ -43,6 +46,12 @@ export interface WebBffOptions {
   readonly port?: number;
   /** Built browser assets served from the same origin as the API. */
   readonly staticRoot?: string;
+  /** Optional plugin user data directory (`<dataDir>/plugins`, `<dataDir>/plugins.json`). */
+  readonly pluginDataDir?: string;
+  /** Optional workspace directory (`<cwd>/.duya/plugins`, `<cwd>/.duya/plugins.json`). */
+  readonly pluginCwd?: string;
+  readonly workbenchFiles?: WorkbenchFilesAccess;
+  readonly kernelSocketPath?: string;
 }
 
 export interface WebBffHandle {
@@ -63,9 +72,16 @@ export async function createWebBff(options: WebBffOptions): Promise<WebBffHandle
     void routeRequest({
       request, response, client, csrfToken, activeStreams, origin: currentOrigin(server),
       ...(options.staticRoot === undefined ? {} : { staticRoot: options.staticRoot }),
+      ...(options.pluginDataDir === undefined ? {} : { pluginDataDir: options.pluginDataDir }),
+      ...(options.pluginCwd === undefined ? {} : { pluginCwd: options.pluginCwd }),
+      ...(options.workbenchFiles === undefined ? {} : { workbenchFiles: options.workbenchFiles }),
     })
       .catch(() => sendJson(response, 500, { error: { code: 'internal_error' } }));
   });
+
+  const closeKernelProxy = options.kernelSocketPath
+    ? attachKernelWorkbenchProxy(server, options.kernelSocketPath, () => currentOrigin(server))
+    : undefined;
 
   await new Promise<void>((resolve, reject) => {
     const onError = (error: Error): void => reject(error);
@@ -75,6 +91,7 @@ export async function createWebBff(options: WebBffOptions): Promise<WebBffHandle
       resolve();
     });
   }).catch((error: unknown) => {
+    closeKernelProxy?.();
     server.close();
     throw error;
   });
@@ -86,6 +103,7 @@ export async function createWebBff(options: WebBffOptions): Promise<WebBffHandle
     close: async () => {
       if (closed) return;
       closed = true;
+      closeKernelProxy?.();
       for (const response of activeStreams) response.destroy();
       await new Promise<void>((resolve, reject) => {
         server.close((error) => error ? reject(error) : resolve());
@@ -102,6 +120,9 @@ interface RequestContext {
   readonly activeStreams: Set<ServerResponse>;
   readonly origin: string;
   readonly staticRoot?: string;
+  readonly pluginDataDir?: string;
+  readonly pluginCwd?: string;
+  readonly workbenchFiles?: WorkbenchFilesAccess;
 }
 
 async function routeRequest(context: RequestContext): Promise<void> {
@@ -157,6 +178,35 @@ async function routeRequest(context: RequestContext): Promise<void> {
   try {
     if (request.method === 'GET' && requestUrl.pathname === '/api/handshake') {
       await sendHandshake(context);
+      return;
+    }
+
+    if (request.method === 'GET' && (requestUrl.pathname === '/api/workbench/files' || requestUrl.pathname === '/api/workbench/file')) {
+      if (!context.workbenchFiles) { sendJson(response, 503, { error: { code: 'workspace_files_unavailable' } }); return; }
+      if (hasUnexpectedKeys(requestUrl.searchParams, ['workspace', 'path']) || requestUrl.searchParams.getAll('workspace').length !== 1 || requestUrl.searchParams.getAll('path').length !== 1) {
+        sendJson(response, 400, { error: { code: 'invalid_file_query' } }); return;
+      }
+      try {
+        const result = await readWorkbenchFiles(context.workbenchFiles, requestUrl.searchParams.get('workspace')!, requestUrl.searchParams.get('path')!, requestUrl.pathname.endsWith('/files') ? 'list' : 'read');
+        sendJson(response, 200, result);
+      } catch (error) {
+        if (error instanceof WorkbenchFileError) { sendJson(response, error.status, { error: { code: error.code } }); return; }
+        sendJson(response, 503, { error: { code: 'workspace_files_unavailable' } });
+      }
+      return;
+    }
+
+    if (request.method === 'GET' && requestUrl.pathname === '/api/activation-plan') {
+      if (requestUrl.searchParams.size > 0) {
+        sendJson(response, 400, { error: { code: 'invalid_activation_plan_query' } });
+        return;
+      }
+      const payload = resolveActivationPayloadFromDisk({
+        target: 'web',
+        ...(context.pluginDataDir === undefined ? {} : { dataDir: context.pluginDataDir }),
+        ...(context.pluginCwd === undefined ? {} : { cwd: context.pluginCwd }),
+      });
+      sendJson(response, 200, payload);
       return;
     }
 

@@ -28,8 +28,8 @@
       "@duya/ui/*": [
         "../../packages/ui/src/*"
       ],
-      "@duya/ui/styles.css": [
-        "../../packages/ui/src/styles/globals.css"
+      "@duya/plugin": [
+        "../../packages/plugin/dist/index.d.ts"
       ],
       "@duya/plugin-core": [
         "../../packages/plugin-core/dist/index.d.ts"
@@ -40,8 +40,6 @@
     }
   },
   "include": [
-    "orb/**/*.ts",
-    "orb/**/*.tsx",
     "src/contracts/**/*.ts",
     "src/renderer/**/*.ts",
     "src/renderer/**/*.tsx",

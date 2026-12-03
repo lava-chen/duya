@@ -12,6 +12,11 @@
  */
 
 import { ipcMain } from 'electron';
+import { resolveConfigRoot } from '../config/compass';
+import {
+  ActivationPayloadQuerySchema,
+  resolveDesktopActivationPayload,
+} from './activation-payload';
 import type { PluginScope } from '../plugins/types';
 import { existsSync } from 'fs';
 import { join } from 'path';
@@ -720,6 +725,25 @@ export function registerPluginHandlers(): void {
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err);
       logger.error('plugin:cache:cleanup failed', err instanceof Error ? err : new Error(message), undefined, COMPONENT);
+      return { success: false, error: message };
+    }
+  });
+
+  // --- duya:plugins:get-activation-payload ---
+  ipcMain.handle('duya:plugins:get-activation-payload', async (_event, rawOptions?: unknown) => {
+    try {
+      const parsed = ActivationPayloadQuerySchema.safeParse(rawOptions);
+      if (!parsed.success) {
+        return { success: false, error: 'Invalid activation payload query options' };
+      }
+      const data = resolveDesktopActivationPayload({
+        dataDir: resolveConfigRoot(),
+        cwd: parsed.data?.cwd ?? process.cwd(),
+      });
+      return { success: true, data };
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err);
+      logger.error('duya:plugins:get-activation-payload failed', err instanceof Error ? err : new Error(message), undefined, COMPONENT);
       return { success: false, error: message };
     }
   });

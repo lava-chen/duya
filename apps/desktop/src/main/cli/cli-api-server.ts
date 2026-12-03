@@ -99,7 +99,6 @@ import {
   handleBackupRestore,
 } from './handlers/backup.js';
 import { handleSecurityAudit, handleSecurityFix } from './handlers/security.js';
-import { handleVoiceEnvDoctor, handleVoiceSetup, handleVoiceConfig } from './handlers/voice.js';
 import { handleHookList, handleHookValidate, handleHookAdd, handleHookRemove } from './handlers/hooks.js';
 import {
   handleMemoryDoctor,
@@ -547,28 +546,6 @@ async function route(req: http.IncomingMessage, res: http.ServerResponse): Promi
   if (req.method === 'POST' && parts.length === 3 && parts[0] === 'v1' && parts[1] === 'security' && parts[2] === 'fix') {
     const correlationId = (req.headers['x-correlation-id'] as string | undefined) || undefined;
     void handleSecurityFix(req, res, correlationId);
-    return;
-  }
-
-  // ============================================================================
-  // `duya voice` — whisper environment diagnostics + first-use setup
-  // ============================================================================
-
-  // GET /v1/voice/env
-  if (req.method === 'GET' && parts.length === 3 && parts[0] === 'v1' && parts[1] === 'voice' && parts[2] === 'env') {
-    handleVoiceEnvDoctor(req, res);
-    return;
-  }
-
-  // POST /v1/voice/setup
-  if (req.method === 'POST' && parts.length === 3 && parts[0] === 'v1' && parts[1] === 'voice' && parts[2] === 'setup') {
-    void handleVoiceSetup(req, res);
-    return;
-  }
-
-  // POST /v1/voice/config
-  if (req.method === 'POST' && parts.length === 3 && parts[0] === 'v1' && parts[1] === 'voice' && parts[2] === 'config') {
-    void handleVoiceConfig(req, res);
     return;
   }
 

@@ -1,0 +1,23 @@
+/* Shared workbench foundation. Feature rules belong with their extension. */
+@import "tailwindcss" source(none);
+@import "./base.css";
+
+@source "../extensions";
+@source "../runtime";
+@source "../shell-engine";
+@source "../shells";
+@plugin "@tailwindcss/typography";
+
+@theme {
+  --color-background: var(--main-bg);
+  --color-foreground: var(--foreground);
+  --color-muted-foreground: var(--muted);
+  --color-border: var(--border);
+  --color-accent: var(--accent);
+  --color-warning: var(--warning);
+  --color-warning-soft: var(--warning-soft);
+  --color-error: var(--error);
+  --color-error-soft: var(--error-soft);
+  --font-sans: ui-sans-serif, system-ui, sans-serif;
+  --font-mono: 'Fira Mono', ui-monospace, monospace;
+}

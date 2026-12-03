@@ -16,7 +16,9 @@ export default defineConfig({
     extensions: ['.mjs', '.mts', '.ts', '.tsx', '.js', '.jsx', '.json'],
     alias: [
       { find: /^@\/(.*)$/, replacement: `${uiSource}/$1` },
-      { find: '@duya/ui/styles.css', replacement: path.join(uiSource, 'styles/globals.css') },
+      { find: '@duya/ui/workbench.css', replacement: path.join(uiSource, 'styles/workbench.css') },
+      { find: '@duya/ui/runtime', replacement: path.join(uiSource, 'runtime/index.ts') },
+      { find: '@duya/ui/extensions', replacement: path.join(uiSource, 'extensions/index.ts') },
       { find: '@duya/ui', replacement: path.join(uiSource, 'index.ts') },
     ],
   },

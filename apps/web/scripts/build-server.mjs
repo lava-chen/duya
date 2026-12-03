@@ -77,6 +77,8 @@ await build({
   platform: 'node',
   target: 'node18',
   format: 'esm',
+  // Bundled CommonJS dependencies such as ws need Node require for built-ins.
+  banner: { js: "import { createRequire } from 'node:module'; const require = createRequire(import.meta.url);" },
   sourcemap: false,
   minify: false,
   // The server's own module graph holds only Node builtins plus two Host

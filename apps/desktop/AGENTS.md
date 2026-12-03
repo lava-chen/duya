@@ -1,6 +1,6 @@
 # @duya/desktop
 
-Electron Desktop application. It owns the main process, preload bridge, desktop integrations, renderer entry, voice integration, and installer configuration. Shared React UI lives in `@duya/ui` and voice code in `@duya/voice`.
+Electron Desktop application. It owns the main process, preload bridge, desktop integrations, renderer entry, and installer configuration. Shared React UI lives in `@duya/ui`.
 
 Desktop's shipping product path still uses the TypeScript Host. The Rust Kernel is a separate runtime with product integration in progress. See [repository architecture](../../docs/architecture.md) for the current boundary.
 

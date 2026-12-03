@@ -22,70 +22,16 @@ export default defineConfig({
     extensions: ['.mjs', '.mts', '.ts', '.tsx', '.js', '.jsx', '.json'],
     alias: [
       { find: '@', replacement: path.resolve(repoRoot, './packages/ui/src') },
-      { find: '@duya/ui/styles.css', replacement: path.resolve(repoRoot, './packages/ui/src/styles/globals.css') },
+      { find: '@duya/ui/workbench.css', replacement: path.resolve(repoRoot, './packages/ui/src/styles/workbench.css') },
       { find: /^@duya\/ui\/(.*)$/, replacement: path.resolve(repoRoot, './packages/ui/src') + '/$1' },
       { find: '@duya/ui', replacement: path.resolve(repoRoot, './packages/ui/src/index.ts') },
     ],
   },
-  // Pre-bundle heavy UI / state libs up-front so the first browser
-  // request doesn't have to wait for esbuild to crawl them on demand.
-  // Heavy deps: antd, framer-motion, react-syntax-highlighter,
-  // react-grid-layout, xterm… (plus the SDK CommonJS entries listed below).
+  // Scan the Workbench entry rather than obsolete legacy UI/SDK imports.
   optimizeDeps: {
-    // `entries` restricts the dep crawler to the app entry's real import
-    // graph, so it never scans the generated html under release/ /
-    // storybook-static/ / build/ / docs/ as crawl entries (which starves the
-    // event loop on slow Windows disk IO and holds page requests forever).
-    // IMPORTANT: do NOT add noDiscovery here — it would disable automatic
-    // collection of transitive CommonJS deps (e.g. hoist-non-react-statics
-    // pulled in by @emotion/react), which then get served raw and fail their
-    // named/default ESM imports in the renderer.
     entries: ['index.html'],
-    include: [
-      'react',
-      'react-dom',
-      'react-dom/client',
-      'react/jsx-runtime',
-      // Pre-bundle the heavy UI / state libs and the SDK CommonJS entries
-      // explicitly so the first browser request doesn't wait for esbuild to
-      // crawl them on demand. The SDK deep paths ship CommonJS and are
-      // imported with named bindings (partialParse, _iterSSEMessages), so
-      // they must be pre-bundled with interop — see `needsInterop` below.
-      '@anthropic-ai/sdk',
-      '@anthropic-ai/sdk/_vendor/partial-json-parser/parser.js',
-      '@anthropic-ai/sdk/core/streaming.js',
-      'openai',
-      '@tanstack/react-query',
-      'zustand',
-      'zustand/middleware',
-      'clsx',
-      'tailwind-merge',
-      'framer-motion',
-      'antd',
-      '@tabler/icons-react',
-      'react-markdown',
-      'remark-gfm',
-      'react-syntax-highlighter',
-      'react-grid-layout',
-      '@xterm/xterm',
-      '@xterm/addon-fit',
-      '@xterm/addon-web-links',
-    ],
-    // `node-pty` and `better-sqlite3` are native and only used in the
-    // Electron main process — never scan them in the renderer graph.
+    include: ['react', 'react-dom', 'react-dom/client', 'react/jsx-runtime'],
     exclude: ['node-pty', 'better-sqlite3'],
-    // `@anthropic-ai/sdk` (and `openai`) ship CommonJS with named exports
-    // (`exports.partialParse`, `exports._iterSSEMessages`). When pre-bundled,
-    // esbuild must wrap them in a CommonJS interop so the renderer's
-    // `import { partialParse } from '@anthropic-ai/sdk/.../parser.js'` bind
-    // correctly. `needsInterop` forces that wrapper; without it the optimizer
-    // may emit them as-is and the named imports fail at runtime.
-    needsInterop: [
-      '@anthropic-ai/sdk',
-      '@anthropic-ai/sdk/_vendor/partial-json-parser/parser.js',
-      '@anthropic-ai/sdk/core/streaming.js',
-      'openai',
-    ],
   },
   build: {
     outDir: path.join(__dirname, 'dist'),
@@ -97,8 +43,6 @@ export default defineConfig({
       input: {
         // Main DUYA renderer entry.
         main: path.resolve(__dirname, 'index.html'),
-        // The Desktop orb shell is packaged separately from the main window.
-        orb: path.resolve(__dirname, 'orb/index.html'),
       },
       output: {
         manualChunks(id) {

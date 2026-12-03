@@ -60,10 +60,6 @@ extraResources:
   - from: ../../packages/host/bundle/
     to: harness-bundle/
     filter: ["**/*", "!worker-metafile.json"]
-  # The orb HTML references ../assets, so copy its Vite assets beside it.
-  - from: dist/orb/
-    to: orb/
-    filter: ["**/*"]
   - from: dist/assets/
     to: assets/
     filter: ["**/*"]
@@ -77,11 +73,6 @@ extraResources:
     filter: ["**/*"]
   - from: ../cli/bundle/
     to: cli-bundle/
-    filter: ["**/*"]
-  # @duya/voice worker (tsc output, CommonJS). resolveSttWorkerPath() expects
-  # resources/voice/worker.js in packaged builds.
-  - from: voice/dist/
-    to: voice/
     filter: ["**/*"]
   # Recorder hook worker: independently compiled ESM files plus its native
   # dependency, laid out together so the sibling node_modules/ resolves.

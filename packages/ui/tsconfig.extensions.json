@@ -1,0 +1,21 @@
+{
+  "extends": "./tsconfig.json",
+  "include": [
+    "src/extensions/**/*.ts",
+    "src/extensions/**/*.tsx",
+    "src/runtime/**/*.ts",
+    "src/runtime/**/*.tsx",
+    "src/shell-engine/**/*.ts",
+    "src/shell-engine/**/*.tsx",
+    "src/sandbox/**/*.ts",
+    "src/sandbox/**/*.tsx",
+    "src/shells/**/*.ts",
+    "src/shells/**/*.tsx"
+  ],
+  "exclude": [
+    "node_modules",
+    "dist",
+    "src/**/*.test.ts",
+    "src/**/*.test.tsx"
+  ]
+}
