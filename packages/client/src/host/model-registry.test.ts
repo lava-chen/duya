@@ -3,7 +3,7 @@ import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { openRouterOAuth } from "@duya/ai/auth";
-import { loadRegisteredProfiles } from "./config.js";
+import { formatModelProfileLabel, loadRegisteredProfiles, saveRegisteredProfiles } from "./config.js";
 import { HostModelRegistryService } from "./model-registry.js";
 
 describe("HostModelRegistryService & FileAccountStore", () => {
@@ -13,6 +13,18 @@ describe("HostModelRegistryService & FileAccountStore", () => {
     for (const dir of tempDirs.splice(0)) {
       fs.rmSync(dir, { recursive: true, force: true });
     }
+  });
+
+  it("keeps legacy profiles with providerId usable alongside account-backed profiles", async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "duya-registry-legacy-"));
+    tempDirs.push(dir);
+    const legacy = { id: "legacy", protocol: "openai" as const, providerId: "openai", upstreamModel: "gpt-4o", apiKey: "test-key" };
+    saveRegisteredProfiles(dir, [legacy]);
+    expect(formatModelProfileLabel(legacy)).toEqual({ protocol: "openai", upstreamModel: "gpt-4o" });
+    expect(formatModelProfileLabel({ id: "account", providerId: "openrouter", modelId: "custom/model", accountId: "account" }))
+      .toEqual({ protocol: "openrouter", upstreamModel: "custom/model" });
+    const service = new HostModelRegistryService({ dataDir: dir, providers: [] });
+    expect(await service.listReadyProviderIds()).toContain("openai");
   });
 
   it("persists OAuth login, auto-discovers models, registers profiles to models.json, and cleans up on logout", async () => {

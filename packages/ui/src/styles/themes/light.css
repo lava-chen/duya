@@ -1,0 +1,19 @@
+@layer duya.tokens {
+  :root, :root[data-theme="light"], [data-duya-shell][data-theme="light"] {
+    color-scheme: light;
+    --duya-bg-canvas: #fafafa;
+    --duya-bg-surface: #f0f0f0;
+    --duya-bg-elevated: #fff;
+    --duya-border-subtle: #d8d8d8;
+    --duya-text-primary: #262626;
+    --duya-text-secondary: #606060;
+    --duya-bg-selected: #ddd;
+    --duya-focus: #595959;
+    --duya-accent: #146dce;
+    --duya-on-accent: #fff;
+    --duya-control-off: #767676;
+    --duya-scrim: #0008;
+  }
+}
+
+

@@ -1,0 +1,32 @@
+@layer duya.tokens {
+  :root {
+    --duya-font-sans: system-ui, sans-serif;
+    --duya-font-heading: Georgia, "Noto Serif SC", serif;
+    --duya-font-mono: ui-monospace, monospace;
+    --duya-text-size: 15px;
+    --duya-radius-sm: var(--duya-radius-control);
+    --duya-radius-md: 12px;
+    --duya-space-1: 4px;
+    --duya-space-2: 8px;
+    --duya-space-3: 12px;
+    --duya-space-4: 16px;
+    --duya-radius-control: 6px;
+    --duya-radius-item: 8px;
+    --duya-popover-pad: 4px;
+    --duya-radius-popover: calc(var(--duya-radius-item) + var(--duya-popover-pad));
+    --duya-icon-size: 16px;
+    --duya-icon-size-sm: 14px;
+    --duya-btn-icon-size: 28px;
+    --duya-row-height: 32px;
+    --duya-row-pad-x: 8px;
+    --duya-action-cell-width: var(--duya-btn-icon-size);
+    --duya-action-gap: 4px;
+    --duya-rail-width: 48px;
+    --duya-compact-rail-width: 40px;
+    --duya-settings-nav-width: 216px;
+    --duya-settings-max-width: 820px;
+    --duya-hub-max-width: 880px;
+  }
+}
+
+

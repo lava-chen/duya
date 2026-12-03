@@ -1,0 +1,68 @@
+@layer duya.host {
+  [data-duya-shell] {
+    display: grid;
+    grid-template-columns: var(--duya-rail-width) minmax(0, 1fr);
+    block-size: 100vh;
+    background: var(--duya-bg-canvas);
+    color: var(--duya-text-primary);
+    font: var(--duya-text-size)/1.45 var(--duya-font-sans);
+  }
+  [data-duya-shell][data-shell-mode="compact"] { grid-template-columns: var(--duya-compact-rail-width) minmax(0, 1fr); }
+  [data-duya-shell][data-shell-mode="immersive"] { grid-template-columns: 0 minmax(0, 1fr); }
+  [data-duya-shell][data-shell-mode="immersive"] > [data-duya-slot="rail"] { visibility: hidden; }
+  [data-duya-shell][data-settings="true"] { grid-template-columns: var(--duya-settings-nav-width) minmax(0, 1fr); }
+  [data-duya-shell][data-settings="true"] > [data-duya-slot="rail"] { visibility: visible; }
+  [data-duya-slot="rail"] {
+    min-inline-size: 0;
+    display: flex;
+    flex-direction: column;
+    justify-content: space-between;
+    border-inline-end: 1px solid var(--duya-border-subtle);
+    background: var(--duya-bg-surface);
+  }
+  .duya-rail-top, .duya-rail-bottom { display: flex; flex-direction: column; align-items: center; gap: 4px; padding-block: 8px; }
+  .duya-rail-top { overflow: auto; }
+  .duya-shell-main { min-inline-size: 0; min-block-size: 0; overflow: auto; background: var(--duya-bg-canvas); }
+  [data-duya-slot="viewport"] { min-inline-size: 0; block-size: 100%; }
+  [data-duya-slot="viewport"] > iframe { display: block; inline-size: 100%; block-size: 100%; border: 0; }
+  [data-duya-slot="hub"] { box-sizing: border-box; max-inline-size: var(--duya-hub-max-width); margin-inline: auto; padding: 34px 28px; }
+  [data-duya-slot="hub"] > h1 { margin: 0 0 24px; font-size: 26px; }
+  .duya-hub-list { border: 1px solid var(--duya-border-subtle); border-radius: var(--duya-radius-md); overflow: hidden; }
+  .duya-hub-list:empty { display: none; }
+  .duya-hub-list > article + article { border-block-start: 1px solid var(--duya-border-subtle); }
+  .duya-hub-entry { display: flex; align-items: center; justify-content: space-between; gap: 16px; inline-size: 100%; padding: 14px 16px; border: 0; border-radius: 0; background: var(--duya-bg-surface); color: inherit; box-sizing: border-box; text-align: start; }
+  .duya-hub-entry:focus-visible { outline-offset: -2px; }
+  .duya-hub-copy { display: grid; min-inline-size: 0; gap: 3px; overflow-wrap: anywhere; }
+  .duya-hub-copy strong { font-weight: 550; }
+  .duya-hub-copy small, .duya-hub-state { color: var(--duya-text-secondary); }
+  .duya-hub-state { display: flex; align-items: center; gap: 8px; flex-shrink: 0; font-size: .875em; }
+  .duya-rail-button { display: grid; place-items: center; inline-size: var(--duya-btn-icon-size); block-size: var(--duya-btn-icon-size); flex: none; border-radius: var(--duya-radius-control); padding: 0; border: 0; background: transparent; color: var(--duya-text-secondary); }
+  .duya-rail-button[aria-current="page"], .duya-settings-nav-button[aria-current="page"] { background: var(--duya-bg-selected); color: var(--duya-text-primary); }
+  .duya-rail-button:focus-visible, .duya-settings-nav-button:focus-visible { outline-offset: -2px; }
+  .duya-settings-nav { padding: 28px 12px; overflow: auto; }
+  .duya-settings-nav nav { display: grid; gap: var(--duya-space-1); margin-block-start: var(--duya-space-3); }
+  .duya-settings-nav-button { display: flex; align-items: center; gap: var(--duya-space-2); inline-size: 100%; min-block-size: var(--duya-row-height); padding: 0 var(--duya-row-pad-x); border: 0; border-radius: var(--duya-radius-item); background: transparent; text-align: start; color: var(--duya-text-secondary); }
+  .duya-settings-nav-button:hover { background: var(--duya-bg-selected); }
+  .duya-settings-back { inline-size: fit-content; margin-block-end: var(--duya-space-2); }
+  .duya-settings-search { position: relative; display: block; }
+  .duya-settings-search > .duya-icon { position: absolute; inset-inline-start: var(--duya-row-pad-x); inset-block-start: 50%; translate: 0 -50%; color: var(--duya-text-secondary); pointer-events: none; }
+  .duya-settings-search > input { inline-size: 100%; min-block-size: var(--duya-row-height); padding-inline-start: calc(2 * var(--duya-row-pad-x) + var(--duya-icon-size)); }
+  .duya-settings-empty { margin: var(--duya-space-2); color: var(--duya-text-secondary); }
+  .duya-shell-exit { position: fixed; z-index: 1; inset: auto 12px 12px auto; }
+  .duya-shell-banner { padding: 10px 20px; margin: 0; border-block-end: 1px solid var(--duya-border-subtle); }
+}
+
+
+@layer duya.plugin {
+  [data-duya-shell][data-theme] [data-duya-workbench] {
+    --bg-canvas: var(--duya-bg-canvas);
+    --main-bg: var(--duya-bg-canvas);
+    --surface: var(--duya-bg-surface);
+    --panel-surface: var(--duya-bg-elevated);
+    --text: var(--duya-text-primary);
+    --foreground: var(--duya-text-primary);
+    --muted: var(--duya-text-secondary);
+    --border: var(--duya-border-subtle);
+    --accent: var(--duya-accent);
+  }
+}

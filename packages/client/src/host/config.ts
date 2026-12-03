@@ -188,7 +188,7 @@ export function formatModelProfileLabel(profile: RegisteredModelProfile): {
   protocol: string;
   upstreamModel: string;
 } {
-  return "providerId" in profile
+  return "accountId" in profile
     ? { protocol: profile.providerId, upstreamModel: profile.modelId }
     : { protocol: profile.protocol, upstreamModel: profile.upstreamModel };
 }

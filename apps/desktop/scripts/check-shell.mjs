@@ -1,0 +1,12 @@
+import assert from "node:assert/strict";
+import fs from "node:fs";
+const main = new URL("../src/main/", import.meta.url);
+const expected = ["index.ts", "ipc.ts", "kernel-host.ts", "menu.ts", "window.ts"];
+assert.deepEqual(fs.readdirSync(main).sort(), expected);
+const source = expected.map(name => fs.readFileSync(new URL(name, main), "utf8")).join("\n");
+assert.doesNotMatch(source, /from ["']@duya\/|better-sqlite3|node-pty|workbench-kernel|modelPreferences/);
+const bridge = fs.readFileSync(new URL("../src/shared/ipc-contract.ts", import.meta.url), "utf8");
+const channels = [...bridge.matchAll(/"(?:kernel|dialog|shell|app):[^"]+"/g)].map(m=>m[0]);
+assert.equal(channels.length, 6);
+assert.doesNotMatch(bridge, /stream|journal|workbench-kernel|file:|git:|pty:/);
+console.log("Verified 5 native files and 6 named control-plane IPC channels.");

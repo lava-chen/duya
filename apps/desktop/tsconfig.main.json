@@ -1,187 +1,29 @@
 {
   "compilerOptions": {
     "target": "ES2022",
-    "module": "CommonJS",
-    "moduleResolution": "node",
-    "outDir": "../../dist-electron",
-    "strict": true,
-    "esModuleInterop": true,
-    "skipLibCheck": true,
-    "forceConsistentCasingInFileNames": true,
-    "resolveJsonModule": true,
-    "typeRoots": [
-      "./src/main/types",
-      "../../node_modules/@types"
+    "module": "ESNext",
+    "moduleResolution": "Bundler",
+    "lib": [
+      "ES2022",
+      "DOM",
+      "DOM.Iterable"
     ],
-    "baseUrl": ".",
-    "paths": {
-      "@/*": [
-        "./src/main/*"
-      ],
-      "@duya/ui": [
-        "../../packages/ui/src/index.ts"
-      ],
-      "@duya/ui/*": [
-        "../../packages/ui/src/*"
-      ],
-      "@duya/data": [
-        "../../packages/data/dist/index.d.ts"
-      ],
-      "@duya/data/*": [
-        "../../packages/data/dist/*"
-      ],
-      "@duya/gateway": [
-        "../../packages/gateway/dist/index.d.ts"
-      ],
-      "@duya/gateway/adapters/feishu": [
-        "../../packages/gateway/dist/adapters/feishu/index.d.ts"
-      ],
-      "@duya/gateway/adapters/weixin": [
-        "../../packages/gateway/dist/adapters/weixin/index.d.ts"
-      ],
-      "@duya/gateway/*": [
-        "../../packages/gateway/dist/*"
-      ],
-      "@duya/client-core/input-completion": [
-        "../../packages/client-core/dist/input-completion/index.d.ts"
-      ],
-      "@duya/host": [
-        "../../packages/host/dist/index.d.ts"
-      ],
-      "@duya/host/control-plane-service": [
-        "../../packages/host/dist/control-plane-service.d.ts"
-      ],
-      "@duya/host/command-receipt": [
-        "../../packages/host/dist/command-receipt.d.ts"
-      ],
-      "@duya/host/run-receipt": [
-        "../../packages/host/dist/run-receipt.d.ts"
-      ],
-      "@duya/host/repository-port": [
-        "../../packages/host/dist/repository-port.d.ts"
-      ],
-      "@duya/host/trusted-sender-core": [
-        "../../packages/host/dist/trusted-sender-core.d.ts"
-      ],
-      "@duya/host/run-control-plane": [
-        "../../packages/host/dist/run-control-plane.d.ts"
-      ],
-      "@duya/host/session-admission": [
-        "../../packages/host/dist/session-admission.d.ts"
-      ],
-      "@duya/host/channel-prompts": [
-        "../../packages/host/dist/channel-prompts.d.ts"
-      ],
-      "@duya/host/local-sidebar-sections-api": [
-        "../../packages/host/dist/local-sidebar-sections-api.d.ts"
-      ],
-      "@duya/host/gateway": [
-        "../../packages/host/dist/gateway/index.d.ts"
-      ],
-      "@duya/host/memory": [
-        "../../packages/host/dist/memory/index.d.ts"
-      ],
-      "@duya/host/memory/testing": [
-        "../../packages/host/dist/memory/testing/index.d.ts"
-      ],
-      "@duya/host/*": [
-        "../../packages/host/dist/*"
-      ],
-      "@duya/agent-protocol/transcript": [
-        "../../packages/agent-protocol/dist/transcript/index.d.ts"
-      ],
-      "@duya/agent-protocol/doctor": [
-        "../../packages/agent-protocol/dist/doctor.d.ts"
-      ],
-      "@duya/agent-protocol/message-timeline": [
-        "../../packages/agent-protocol/dist/message-timeline.d.ts"
-      ],
-      "@duya/agent-protocol/channels": [
-        "../../packages/agent-protocol/dist/channels.d.ts"
-      ],
-      "@duya/agent-protocol/sidebar-sections": [
-        "../../packages/agent-protocol/dist/sidebar-sections.d.ts"
-      ],
-      "@duya/agent-protocol/session-fork": [
-        "../../packages/agent-protocol/dist/session-fork.d.ts"
-      ],
-      "@duya/agent-protocol/session-api": [
-        "../../packages/agent-protocol/dist/session-api.d.ts"
-      ],
-      "@duya/agent-protocol/gateway-user-map": [
-        "../../packages/agent-protocol/dist/gateway-user-map.d.ts"
-      ],
-      "@duya/agent-protocol/gateway-directory": [
-        "../../packages/agent-protocol/dist/gateway-directory.d.ts"
-      ],
-      "@duya/agent-protocol/gateway-allowlist": [
-        "../../packages/agent-protocol/dist/gateway-allowlist.d.ts"
-      ],
-      "@duya/agent-protocol/gateway-message-mirror": [
-        "../../packages/agent-protocol/dist/gateway-message-mirror.d.ts"
-      ],
-      "@duya/agent-protocol/gateway-threads": [
-        "../../packages/agent-protocol/dist/gateway-threads.d.ts"
-      ],
-      "@duya/agent-protocol/gateway-control": [
-        "../../packages/agent-protocol/dist/gateway-control.d.ts"
-      ],
-      "@duya/agent-protocol/workflow-runs": [
-        "../../packages/agent-protocol/dist/workflow-runs.d.ts"
-      ],
-      "@duya/agent-protocol/goals": [
-        "../../packages/agent-protocol/dist/goals.d.ts"
-      ],
-      "@duya/agent-protocol/mode-state": [
-        "../../packages/agent-protocol/dist/mode-state.d.ts"
-      ],
-      "@duya/agent-protocol/research-api": [
-        "../../packages/agent-protocol/dist/research-api.d.ts"
-      ],
-      "@duya/agent-protocol/turn-suggestion": [
-        "../../packages/agent-protocol/dist/turn-suggestion.d.ts"
-      ],
-      "@duya/agent-protocol/worker-protocol": [
-        "../../packages/agent-protocol/dist/worker-protocol.d.ts"
-      ],
-      "@duya/agent-runtime/core": [
-        "../../packages/agent-runtime/dist/core/index.d.ts"
-      ],
-      "@duya/agent-runtime/core/message": [
-        "../../packages/agent-runtime/dist/core/message/index.d.ts"
-      ],
-      "@duya/agent-runtime/core/wake": [
-        "../../packages/agent-runtime/dist/core/wake/index.d.ts"
-      ],
-      "@duya/agent-runtime/core/*": [
-        "../../packages/agent-runtime/dist/core/*"
-      ],
-      "@duya/capabilities/*": [
-        "../../packages/capabilities/dist/*"
-      ],
-      "@duya/plugin": [
-        "../../packages/plugin/dist/index.d.ts"
-      ],
-      "@duya/plugin/node": [
-        "../../packages/plugin/dist/node/index.d.ts"
-      ],
-      "@duya/plugin-core": [
-        "../../packages/plugin-core/dist/index.d.ts"
-      ],
-      "@duya/plugin-core/*": [
-        "../../packages/plugin-core/dist/*"
-      ],
-    }
+    "noEmit": true,
+    "strict": true,
+    "skipLibCheck": true,
+    "esModuleInterop": true,
+    "jsx": "react-jsx",
+    "types": [
+      "node",
+      "vite/client"
+    ]
   },
   "include": [
-    "src/contracts/**/*.ts",
-    "src/main/**/*.ts"
+    "src/main/**/*.ts",
+    "src/shared/**/*.ts"
   ],
   "exclude": [
-    "node_modules",
     "**/*.test.ts",
-    "**/*.spec.ts",
-    "**/__tests__/**",
-    "**/__mocks__/**"
+    "**/*.test.tsx"
   ]
 }

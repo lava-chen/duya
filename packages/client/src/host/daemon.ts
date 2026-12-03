@@ -1,3 +1,4 @@
+import { randomBytes } from "node:crypto";
 import { spawn } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
@@ -81,15 +82,21 @@ export async function ensureKernelDaemon(
     "--log-level",
     options.logLevel ?? "warn",
   ];
+  const ephemeral = Boolean(options.ephemeral);
+  const shareWithDesktop = !ephemeral && !options.wsListen;
   if (options.wsListen) {
     args.push("--ws-listen", options.wsListen);
+  } else if (shareWithDesktop) {
+    args.push("--ws-listen", "127.0.0.1:0", "--ws-token-stdin");
   }
-
-  const ephemeral = Boolean(options.ephemeral);
   const child = spawn(bin, args, {
     detached: !ephemeral,
-    stdio: ephemeral ? ["ignore", "ignore", "pipe"] : "ignore",
+    stdio: shareWithDesktop ? ["pipe", "ignore", "ignore"] : ephemeral ? ["ignore", "ignore", "pipe"] : "ignore",
   });
+  if (shareWithDesktop) {
+    child.stdin?.on("error", () => { /* The health check reports startup failure. */ });
+    child.stdin?.end(randomBytes(32).toString("hex"));
+  }
   let earlyExitError: Error | null = null;
   let stderrTail = "";
   if (ephemeral && child.stderr) {

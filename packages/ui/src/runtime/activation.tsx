@@ -25,7 +25,7 @@ import type {
 } from "../extensions/types";
 import { createSandboxPanelExtension } from "../sandbox/SandboxIframeHost";
 import { applyUiThemeVariables, UiExtensionRegistry } from "./registry";
-import type { UiSessionHub } from "./session-hub";
+import type { UiSessionHub } from "@duya/client";
 import { UiLocaleProvider } from "./locale";
 
 export type { ClientActivationPlan } from "@duya/plugin";

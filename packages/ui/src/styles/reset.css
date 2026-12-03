@@ -1,0 +1,9 @@
+@layer duya.reset {
+  body:has([data-duya-shell], [data-duya-product="web"]) { margin: 0; }
+  [data-duya-shell], [data-duya-slot="rail"], [data-duya-slot="settings"] {
+    scrollbar-width: thin;
+  }
+  [data-duya-slot="rail"] { user-select: none; }
+}
+
+

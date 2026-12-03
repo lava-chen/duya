@@ -6,13 +6,13 @@ import { workspacePublicSources } from "../../../scripts/workspace-public-source
 const appRoot = fileURLToPath(new URL("../", import.meta.url));
 const outdir = process.argv[2]
   ? path.resolve(process.argv[2])
-  : path.join(appRoot, "dist-electron/workbench");
+  : path.join(appRoot, "dist-electron");
 
 await build({
   absWorkingDir: appRoot,
   entryPoints: {
-    main: "src/main/workbench-main.ts",
-    preload: "src/preload/workbench-preload.ts",
+    main: "src/main/index.ts",
+    preload: "src/preload/index.ts",
   },
   outdir,
   outExtension: { ".js": ".cjs" },

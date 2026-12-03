@@ -3,7 +3,7 @@ import { createRequire } from "node:module";
 import { fileURLToPath } from "node:url";
 
 const require = createRequire(import.meta.url);
-const main = fileURLToPath(new URL("../dist-electron/workbench/main.cjs", import.meta.url));
+const main = fileURLToPath(new URL("../dist-electron/main.cjs", import.meta.url));
 const electron = spawn(require("electron"), [main, ...process.argv.slice(2)], {
   env: { ...process.env, DUYA_WORKBENCH_DEV: "1" },
   stdio: "inherit",

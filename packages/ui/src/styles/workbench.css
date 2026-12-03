@@ -21,3 +21,4 @@
   --font-sans: ui-sans-serif, system-ui, sans-serif;
   --font-mono: 'Fira Mono', ui-monospace, monospace;
 }
+@source "../../../../agents/coding/src/ui";

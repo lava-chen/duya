@@ -17,3 +17,9 @@ Define a browser-safe port in the feature and pass an implementation to its fact
 ## Session transport
 
 A host can supply a `UiSessionHub` to `UiWorkbenchLoader`. The Web workbench connects it to the local Kernel through a same-origin BFF WebSocket that permits only the operations needed by the session UI; the BFF connects to the configured Unix socket and never exposes that socket to browser code. The Desktop workbench has capability adapters but does not yet supply a Kernel session hub. Neither workbench currently starts the Kernel or creates an initial actor.
+
+For new UI, prefer `@duya/ui/primitives`, `@duya/ui/settings`,
+`@duya/ui/workspace`, and `@duya/ui/agent`. Prefer CSS Modules inside
+`@layer duya.plugin` and consume `--duya-*` semantic tokens. Legacy Workbench
+CSS is scoped to `WorkbenchSurface` by the UI PostCSS config; do not rely on
+it to style a plug-in's portals or other UI outside that boundary.

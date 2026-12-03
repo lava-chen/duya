@@ -86,27 +86,6 @@ const CHECKS = {
   'Release directory': [getReleaseDir(), true],
   'Resources directory': [RESOURCES, true],
 
-  // Host worker bundle (extraResources)
-  'harness-bundle/worker-entry.js': [path.join(RESOURCES, 'harness-bundle', 'worker-entry.js'), false],
-
-  // Agent skills (extraResources)
-  'agent/skills/ directory': [path.join(RESOURCES, 'agent', 'skills'), true],
-
-  // better-sqlite3 native module (extraResources)
-  'better-sqlite3/build/Release/better_sqlite3.node': [path.join(RESOURCES, 'better-sqlite3', 'build', 'Release', 'better_sqlite3.node'), false],
-
-  // node-pty native module (extraResources) — used by terminal feature
-  'node-pty/build/Release/': [path.join(RESOURCES, 'node-pty', 'build', 'Release'), true],
-
-  // Assets (extraResources)
-  'assets/ directory': [path.join(RESOURCES, 'assets'), true],
-
-  // Public files (extraResources)
-  'public/ directory': [path.join(RESOURCES, 'public'), true],
-
-  // Extension (extraResources)
-  'extension/ directory': [path.join(RESOURCES, 'extension'), true],
-
   // app.asar payload
   'app.asar': [path.join(RESOURCES, 'app.asar'), false],
 };

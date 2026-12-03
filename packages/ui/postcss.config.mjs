@@ -1,8 +1,5 @@
-/** @type {import('postcss-load-config').Config} */
-const config = {
-  plugins: {
-    "@tailwindcss/postcss": {},
-  },
-};
+import tailwind from "@tailwindcss/postcss";
+import { scopeWorkbench } from "./postcss-scope-workbench.mjs";
 
-export default config;
+/** @type {import("postcss-load-config").Config} */
+export default { plugins: [tailwind(), scopeWorkbench()] };

@@ -177,7 +177,7 @@ it("lets an extension replace the central workbench stage", () => {
 
 it("sends a conversation trait message through the session hub", async () => {
   const { SessionStore } = await import("@duya/client");
-  const { UiSessionHub } = await import("../runtime/session-hub");
+  const { UiSessionHub } = await import("@duya/client");
   const send = vi.fn(async () => ({ seq: 1, actor_woken: true }));
   const client = { openSession: async (actorId: string) => ({ actorId, store: new SessionStore(actorId, "test", "ACTIVE", ["duya.conversation/v1"]), send, close: async () => {} }) };
   const hub = new UiSessionHub({ client: client as unknown as import("@duya/client").DuyaSessionClient });
@@ -191,7 +191,7 @@ it("sends a conversation trait message through the session hub", async () => {
 
 it("sends a steer payload while the active session is running", async () => {
   const { SessionStore } = await import("@duya/client");
-  const { UiSessionHub } = await import("../runtime/session-hub");
+  const { UiSessionHub } = await import("@duya/client");
   const store = new SessionStore("actor", "test", "ACTIVE", ["duya.conversation/v1"]);
   store.getSnapshot().running = true;
   const steer = vi.fn(async () => ({ seq: 1, actor_woken: true }));

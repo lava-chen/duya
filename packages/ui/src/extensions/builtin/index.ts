@@ -4,7 +4,6 @@ import type { UiExtension } from "../types";
 import { createArtifactsUiExtension } from "./artifacts/index";
 import { createFilesUiExtension, type UiFilesPort } from "./files/index";
 import { createCodeReviewUiExtension, type UiReviewPort } from "./code-review/index";
-import { createCodingUiExtension } from "./coding/index";
 import { createConversationUiExtension } from "./conversation/index";
 import { createInteractionUiExtension } from "./interaction/index";
 import { createMarkdownUiExtension } from "./markdown/index";
@@ -17,7 +16,6 @@ export { createFilesUiExtension } from "./files/index";
 export type { UiFilesPort, UiFileEntry } from "./files/index";
 export { createCodeReviewUiExtension } from "./code-review/index";
 export type { UiReviewPort, UiReviewFile } from "./code-review/index";
-export { createCodingUiExtension } from "./coding/index";
 export { createConversationUiExtension } from "./conversation/index";
 export { createInteractionUiExtension } from "./interaction/index";
 export { createMarkdownUiExtension } from "./markdown/index";
@@ -44,7 +42,6 @@ export function createBuiltinUiExtensions(ports: BuiltinUiPorts = {}): UiExtensi
     createFilesUiExtension(ports.files),
     createCodeReviewUiExtension(ports.review),
     createTerminalUiExtension(ports.terminal),
-    createCodingUiExtension(),
     createWorkspaceShellExtension(),
   ];
 }

@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { SessionStore, type DuyaSessionClient, type OpenSessionHandle } from "@duya/client";
-import { UiSessionHub } from "./session-hub";
+import { UiSessionHub } from "@duya/client";
 
 function makeFakeClient() {
   const closed: string[] = [];

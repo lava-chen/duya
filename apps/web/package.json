@@ -16,6 +16,7 @@
     "package": "npm pack --ignore-scripts"
   },
   "dependencies": {
+    "@duya/agent-coding": "^0.1.0",
     "@duya/agent-protocol": "0.1.0",
     "@duya/client-core": "0.1.0",
     "@duya/client": "^0.1.0",

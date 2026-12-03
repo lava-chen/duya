@@ -97,7 +97,7 @@ export class HostModelRegistryService {
     const extra = new Set<string>();
     const registered = loadRegisteredProfiles(this.dataDir);
     for (const entry of registered) {
-      if ("providerId" in entry) {
+      if ("accountId" in entry) {
         if (KEYLESS_PROVIDERS.has(entry.providerId)) extra.add(entry.providerId);
       } else if (entry.apiKey) {
         extra.add(entry.protocol === "anthropic" ? "anthropic" : "openai");

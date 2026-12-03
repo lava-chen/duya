@@ -1,0 +1,58 @@
+@layer duya.primitives {
+  .duya-button, .duya-input:not([type="checkbox"]), .duya-select {
+    box-sizing: border-box;
+    max-inline-size: 100%;
+    font: inherit;
+    color: var(--duya-text-primary, CanvasText);
+    background: var(--duya-bg-surface, Canvas);
+    border: 1px solid var(--duya-border-subtle, GrayText);
+    border-radius: var(--duya-radius-sm, 6px);
+    padding: 7px 10px;
+  }
+  .duya-button, .duya-select { cursor: pointer; }
+  .duya-button:not(:disabled):hover { background: var(--duya-bg-selected, Canvas); }
+  :where(.duya-button, .duya-input, .duya-select, .duya-settings-switch):focus-visible {
+    outline: 2px solid var(--duya-focus, Highlight);
+    outline-offset: 2px;
+  }
+  :where(.duya-button, .duya-select, .duya-settings-switch):disabled { cursor: default; opacity: .55; }
+  .duya-settings-switch {
+    appearance: none;
+    box-sizing: border-box;
+    display: inline-grid;
+    place-items: center start;
+    inline-size: 36px;
+    block-size: 21px;
+    padding: 2px;
+    margin: 0;
+    border: 1px solid var(--duya-border-subtle, GrayText);
+    border-radius: 999px;
+    background: var(--duya-control-off, GrayText);
+    cursor: pointer;
+  }
+  .duya-settings-switch::before {
+    content: "";
+    inline-size: 15px;
+    block-size: 15px;
+    border-radius: 50%;
+    background: var(--duya-on-accent, Canvas);
+  }
+  .duya-settings-switch:checked { background: var(--duya-accent, Highlight); justify-items: end; }
+  .duya-dialog {
+    box-sizing: border-box;
+    inline-size: min(485px, calc(100% - 32px));
+    padding: 22px;
+    border: 1px solid var(--duya-border-subtle, GrayText);
+    border-radius: var(--duya-radius-md, 12px);
+    background: var(--duya-bg-surface, Canvas);
+    color: var(--duya-text-primary, CanvasText);
+  }
+  .duya-dialog::backdrop { background: var(--duya-scrim, #0008); }
+  .duya-dialog > h2 { margin: 0 0 12px; font-size: 1.125em; }
+}
+
+@layer duya.primitives {
+  .duya-workspace-panel > header { display: flex; align-items: center; justify-content: space-between; gap: var(--duya-space-2, 8px); }
+  .duya-workspace-panel > header h2 { font-size: 1em; }
+  .duya-agent-code { padding: var(--duya-space-3, 12px); overflow: auto; font-family: var(--duya-font-mono, monospace); }
+}

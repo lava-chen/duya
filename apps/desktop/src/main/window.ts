@@ -1,0 +1,46 @@
+import { app, BrowserWindow, screen } from "electron";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { pathToFileURL } from "node:url";
+
+const rendererFile = join(__dirname, "../dist/index.html");
+export const rendererUrl = process.env.DUYA_WORKBENCH_DEV === "1"
+  ? "http://127.0.0.1:3000/"
+  : pathToFileURL(rendererFile).href;
+
+export function openWindow(): BrowserWindow {
+  const stateDir = app.getPath("userData"), state = join(stateDir, "desktop-window.json");
+  let bounds: Partial<Electron.Rectangle> = {};
+  try {
+    const saved = JSON.parse(readFileSync(state, "utf8"));
+    if (["x", "y", "width", "height"].every(k => Number.isSafeInteger(saved[k]))) {
+      const display = screen.getDisplayMatching(saved);
+      const area = display.workArea;
+      if (saved.x >= area.x && saved.y >= area.y &&
+          saved.x + 80 < area.x + area.width && saved.y + 80 < area.y + area.height &&
+          saved.width >= 700 && saved.height >= 500) {
+        bounds = { x: saved.x, y: saved.y, width: Math.min(saved.width, area.width), height: Math.min(saved.height, area.height) };
+      }
+    }
+  } catch { /* Missing or malformed local preferences do not prevent launch. */ }
+  const window = new BrowserWindow({
+    width: 1120, height: 820, ...bounds, minWidth: 700, minHeight: 500, show: false, title: "Duya",
+    webPreferences: {
+      preload: join(__dirname, "preload.cjs"),
+      sandbox: true, contextIsolation: true, nodeIntegration: false, webviewTag: false,
+    },
+  });
+  window.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
+  const guard = (event: Electron.Event, url: string) => { if (url !== rendererUrl) event.preventDefault(); };
+  window.webContents.on("will-navigate", guard);
+  window.webContents.on("will-redirect", guard);
+  window.once("ready-to-show", () => window.show());
+  window.once("close", () => {
+    try {
+      mkdirSync(stateDir, { recursive: true });
+      writeFileSync(state, JSON.stringify(window.getNormalBounds()), { mode: 0o600 });
+    } catch { /* Window geometry is best-effort. */ }
+  });
+  void window.loadURL(rendererUrl).catch(error => { console.error("Could not load Duya:", error); app.exit(1); });
+  return window;
+}

@@ -1,12 +1,11 @@
 import React, { useMemo, useState } from "react";
-import { isSessionRunning } from "@duya/client";
 import type { UiShellRenderProps } from "../../types";
 import { UiSessionTimeline } from "../../../runtime/activation";
 
 /** The default central view is replaceable independently of the shell layout. */
 export function SessionStage({ projection, registry, markdown, theme, rawMode, onSend, onSteer, onCancel, onRespondInteraction }: UiShellRenderProps) {
   const [draft, setDraft] = useState("");
-  const running = projection ? isSessionRunning(projection) : false;
+  const running = Boolean(projection && (projection.running || Object.keys(projection.ephemeralByCallId).length));
   const activated = useMemo(() => ({
     plan: { target: "desktop" as const }, registry, shell: null, markdown,
     getThemeCssVariables: (mode: "light" | "dark") => registry.getThemeCssVariables(mode),

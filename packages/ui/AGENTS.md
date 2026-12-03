@@ -36,3 +36,7 @@
 - `architecture-policy.yaml:456` — 模块 `ui`，`managed: false`（带基线债务），`requires` 8 项。
 - **两套流式架构并存**：`apps/web/src/main.tsx:11` 配了宿主 → 走 `UiServices` + `RunSession`；`apps/desktop` 没配 → `packages/ui/src/App.tsx:143-154` 捕获 `getUiServices()` 抛错、`uiServices === null` → 回落到旧的 `packages/ui/src/lib/stream-session-manager.ts:3`（HTTP+SSE）。这是过渡态，别当 bug 猜。
 - 耦合泄漏到桌面端：`packages/ui/tsconfig.json:2` 继承 `apps/desktop/tsconfig.renderer.json`；`packages/ui/src/stores/conversation-store.ts:311` 直接摸 `window.electronAPI`。
+
+## 视觉基础
+
+改动共享控件样式前，先读 [DESIGN_SPEC.md](./DESIGN_SPEC.md)。

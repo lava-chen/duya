@@ -41,7 +41,7 @@ it("shows the descendant tree, completed tool input and output, and usage", () =
 
 it("navigates a child session through the session hub", async () => {
   const { SessionStore } = await import("@duya/client");
-  const { UiSessionHub } = await import("../../../runtime/session-hub");
+  const { UiSessionHub } = await import("@duya/client");
   const { waitFor } = await import("@testing-library/react");
   const summary = (actorId: string, parentActorId: string | null) => ({ actorId, parentActorId, title: actorId, protocol: null, traits: [], status: "ACTIVE" as const, workspace: "/repo", cpSeq: 0, forkedFromActorId: null, createdAtMs: 0, updatedAtMs: 0 });
   const client = {

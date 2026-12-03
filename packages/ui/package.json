@@ -5,6 +5,13 @@
   "type": "module",
   "exports": {
     ".": "./src/index.ts",
+    "./primitives": "./src/primitives/index.tsx",
+    "./settings": "./src/settings/index.tsx",
+    "./shell": "./src/shell/index.tsx",
+    "./workspace": "./src/workspace/index.tsx",
+    "./agent": "./src/agent/index.tsx",
+    "./styles.css": "./src/styles/index.css",
+    "./settings.css": "./src/settings.css",
     "./workbench.css": "./src/styles/workbench.css",
     "./runtime": "./src/runtime/index.ts",
     "./shell-engine": "./src/shell-engine/index.ts",
@@ -20,7 +27,6 @@
     "./lib/providers": "./src/lib/providers/index.ts"
   },
   "dependencies": {
-    "@duya/agent-coding": "^0.1.0",
     "@duya/agent-protocol": "0.1.0",
     "@duya/ai": "0.1.0",
     "@duya/client": "^0.1.0",
@@ -66,6 +72,7 @@
   "scripts": {
     "build": "tsc -p tsconfig.json --noEmit",
     "typecheck": "tsc -p tsconfig.json --noEmit",
+    "typecheck:foundation": "tsc -p tsconfig.foundation.json",
     "typecheck:extensions": "tsc -p tsconfig.extensions.json --noEmit"
   },
   "devDependencies": {
