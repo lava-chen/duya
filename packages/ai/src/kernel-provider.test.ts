@@ -93,6 +93,22 @@ describe("startModelProviderServer", () => {
     } finally { await server.close(); }
   });
 
+  it("preserves tool and provider options in prompt shorthand", async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "duya-ai-options-"));
+    tempDirs.push(dir);
+    const socketPath = path.join(dir, "model.sock");
+    let captured: Record<string, unknown> = {};
+    const server = await startModelProviderServer({ socketPath, profiles: [{ id: "default", protocol: "openai", upstreamModel: "deepseek-flash", baseUrl: "https://api.deepseek.com" }], fetchImpl: async (_url, init) => {
+      captured = JSON.parse(String(init?.body));
+      return Response.json({ choices: [{ message: { content: "ok" }, finish_reason: "stop" }] });
+    } });
+    try {
+      const frames = await sendNdjsonAndCollect(socketPath, [{ frame: "call", id: "opts", epoch: null, op: "provider.invoke", payload: { resource: "/models/default", action: "complete", args: { prompt: "hi", tools: [{ name: "read", description: "read", inputSchema: { type: "object" } }], providerOptions: { thinking: { type: "enabled" } } } } }], 1);
+      expect(frames[0]).toMatchObject({ ok: true });
+      expect(captured).toMatchObject({ thinking: { type: "enabled" }, tools: [{ function: { name: "read" } }] });
+    } finally { await server.close(); }
+  });
+
   it("streams push/delta frames and returns UsageTotals.cost_micros_usd over UDS", async () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), "duya-ai-prov-"));
     tempDirs.push(dir);

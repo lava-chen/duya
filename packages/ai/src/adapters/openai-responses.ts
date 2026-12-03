@@ -350,6 +350,10 @@ export const openAiResponsesAdapter: ModelAdapter = {
     if (req.providerOptions?.reasoning && typeof req.providerOptions.reasoning === "object") {
       body.reasoning = req.providerOptions.reasoning;
     }
+    if (req.reasoningEffort) {
+      if (!/^(o\d|gpt-5|gpt-6)/i.test(profile.upstreamModel)) throw new AIError("invalid_request", "Reasoning effort is not supported for this Responses model; use /effort default");
+      body.reasoning = { ...(body.reasoning as Record<string, unknown> | undefined), effort: req.reasoningEffort };
+    }
     const nativeTools = req.providerOptions?.responsesTools;
     if (nativeTools !== undefined && (!Array.isArray(nativeTools) || nativeTools.some((tool) => !tool || typeof tool !== "object" || Array.isArray(tool) || typeof tool.type !== "string"))) {
       throw new AIError("invalid_request", "responsesTools must be an array of tool objects with a type");

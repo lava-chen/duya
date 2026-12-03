@@ -62,6 +62,7 @@ function parseCompleteRequest(args: unknown): ModelCompleteRequest {
       throw new AIError("invalid_request", "Invalid model tools");
     }
     if (obj.providerOptions !== undefined && !record(obj.providerOptions)) throw new AIError("invalid_request", "Invalid provider options");
+    if (obj.reasoningEffort !== undefined && !["low", "medium", "high", "xhigh"].includes(String(obj.reasoningEffort))) throw new AIError("invalid_request", "Invalid reasoning effort");
     if (obj.system !== undefined && typeof obj.system !== "string" && !(Array.isArray(obj.system) && obj.system.every((part) => record(part) && typeof part.text === "string"))) throw new AIError("invalid_request", "Invalid system prompt");
     if (obj.maxTokens !== undefined && (typeof obj.maxTokens !== "number" || !Number.isInteger(obj.maxTokens) || obj.maxTokens < 0)) throw new AIError("invalid_request", "Invalid maxTokens");
     if (obj.temperature !== undefined && (typeof obj.temperature !== "number" || !Number.isFinite(obj.temperature))) throw new AIError("invalid_request", "Invalid temperature");
@@ -70,12 +71,7 @@ function parseCompleteRequest(args: unknown): ModelCompleteRequest {
     return obj as unknown as ModelCompleteRequest;
   }
   const prompt = typeof obj.prompt === "string" ? obj.prompt : "";
-  return {
-    ...(typeof obj.system === "string" ? { system: obj.system } : {}),
-    messages: [{ role: "user", content: [{ type: "text", text: prompt }] }],
-    ...(typeof obj.maxTokens === "number" ? { maxTokens: obj.maxTokens } : {}),
-    ...(typeof obj.temperature === "number" ? { temperature: obj.temperature } : {}),
-  };
+  return parseCompleteRequest({ ...obj, messages: [{ role: "user", content: [{ type: "text", text: prompt }] }] });
 }
 
 /**

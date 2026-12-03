@@ -1,6 +1,7 @@
 {
   "name": "@duya/ai",
   "version": "0.1.0",
+  "private": true,
   "description": "Duya model providers, protocol adapters, auth coordinators, and model catalog",
   "license": "MIT",
   "repository": {

@@ -152,6 +152,8 @@ export interface ModelCompleteRequest {
   temperature?: number;
   toolChoice?: "auto" | "none" | "required" | { name: string };
   parallelToolCalls?: boolean;
+  /** Requested reasoning effort; unsupported providers must reject it. */
+  reasoningEffort?: "low" | "medium" | "high" | "xhigh";
   /** Provider-specific pass-through options (e.g. previousResponseId, cachedContent, reasoningEffort). */
   providerOptions?: Record<string, unknown>;
 }

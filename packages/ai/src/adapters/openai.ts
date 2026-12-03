@@ -86,12 +86,12 @@ function buildOpenAiMessages(req: ModelCompleteRequest, developerRole = false, r
       }
       const wireMsg: OpenAiWireMessage = {
         role: "assistant",
-        content: textParts.length > 0 ? textParts.join("") : null,
+        content: textParts.length > 0 ? textParts.join("") : replayDeepSeekThinking && toolCalls.length > 0 ? "" : null,
       };
       if (toolCalls.length > 0) {
         wireMsg.tool_calls = toolCalls;
       }
-      if (reasoningParts.length > 0) wireMsg.reasoning_content = reasoningParts.join("");
+      if (reasoningParts.length > 0 || (replayDeepSeekThinking && toolCalls.length > 0)) wireMsg.reasoning_content = reasoningParts.join("");
       out.push(wireMsg);
     }
   }
@@ -183,6 +183,17 @@ export const openAiAdapter: ModelAdapter = {
     if (req.temperature != null) body.temperature = req.temperature;
     if (deepSeek && req.providerOptions?.thinking && typeof req.providerOptions.thinking === "object") body.thinking = req.providerOptions.thinking;
     if (deepSeek && typeof req.providerOptions?.reasoningEffort === "string") body.reasoning_effort = req.providerOptions.reasoningEffort;
+    if (req.reasoningEffort) {
+      if (deepSeek) {
+        if (!["high"].includes(req.reasoningEffort)) throw new AIError("invalid_request", "DeepSeek supports high effort in this interface; use /effort default for the model default");
+        body.thinking = { type: "enabled" };
+        body.reasoning_effort = req.reasoningEffort;
+      } else if (nativeOpenAi && reasoningModel) {
+        body.reasoning_effort = req.reasoningEffort;
+      } else {
+        throw new AIError("invalid_request", "Reasoning effort is not supported for this chat model or provider; use /effort default");
+      }
+    }
     if (req.toolChoice != null) body.tool_choice = typeof req.toolChoice === "string" ? req.toolChoice : { type: "function", function: { name: req.toolChoice.name } };
     if (req.parallelToolCalls != null) body.parallel_tool_calls = req.parallelToolCalls;
     if (req.tools && req.tools.length > 0) {

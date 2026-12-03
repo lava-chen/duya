@@ -176,6 +176,7 @@ export const anthropicAdapter: ModelAdapter = {
     req: ModelCompleteRequest,
     opts?: ModelAdapterOptions,
   ): Promise<ModelCompleteResponse> {
+    if (req.reasoningEffort && !/^claude-(?:opus|sonnet|haiku)-4/i.test(profile.upstreamModel) && !/^claude-3-7-sonnet/i.test(profile.upstreamModel)) throw new AIError("invalid_request", "Reasoning effort is not supported for this Anthropic model; use /effort default");
     const fetchFn = opts?.fetchImpl ?? globalThis.fetch;
     const url = resolveMessagesUrl(profile.baseUrl);
     const body: Record<string, unknown> = {
@@ -214,6 +215,19 @@ export const anthropicAdapter: ModelAdapter = {
     }
     if (req.providerOptions?.outputConfig && typeof req.providerOptions.outputConfig === "object") {
       body.output_config = req.providerOptions.outputConfig;
+    }
+    if (req.reasoningEffort) {
+      if (req.reasoningEffort === "xhigh") throw new AIError("invalid_request", "xhigh effort is not supported for Anthropic models; use low, medium, high, or default");
+      if (/^claude-(?:opus|sonnet)-4[.-][6-9]/i.test(profile.upstreamModel)) {
+        body.thinking = { type: "adaptive" };
+        body.output_config = { ...(body.output_config as Record<string, unknown> | undefined), effort: req.reasoningEffort };
+      } else {
+        const budget = { low: 2048, medium: 8192, high: 16384 }[req.reasoningEffort];
+        const maxTokens = req.maxTokens ?? budget + 4096;
+        if (maxTokens <= budget) throw new AIError("invalid_request", "maxTokens must exceed the selected thinking budget");
+        body.max_tokens = maxTokens;
+        body.thinking = { type: "enabled", budget_tokens: budget };
+      }
     }
 
     const headers: Record<string, string> = {

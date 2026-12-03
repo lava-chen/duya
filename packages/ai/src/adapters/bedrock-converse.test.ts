@@ -1,10 +1,18 @@
 import { describe, expect, it } from "vitest";
-import { crc32 } from "node:zlib";
 import { bedrockConverseAdapter } from "./bedrock-converse.js";
 import { ModelRuntime } from "../runtime.js";
 import type { ModelStreamDelta } from "../schema.js";
 
 const encoder = new TextEncoder();
+const crcTable = Array.from({ length: 256 }, (_, value) => {
+  for (let bit = 0; bit < 8; bit++) value = value & 1 ? 0xedb88320 ^ (value >>> 1) : value >>> 1;
+  return value >>> 0;
+});
+function crc32(bytes: Uint8Array): number {
+  let crc = 0xffffffff;
+  for (const byte of bytes) crc = crcTable[(crc ^ byte) & 0xff] ^ (crc >>> 8);
+  return (crc ^ 0xffffffff) >>> 0;
+}
 function event(type: string, payload: object, messageType = "event", extraHeader: number[] = []): Uint8Array {
   const header = (name: string, value: string) => {
     const n = encoder.encode(name); const v = encoder.encode(value);

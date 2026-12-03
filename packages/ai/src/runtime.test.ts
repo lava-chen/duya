@@ -24,6 +24,18 @@ const success = () => Response.json({ choices: [{ message: { content: "hello" },
 const meta = { accountId: "account", providerId: "openrouter", authType: "api_key" as const, label: "Personal", status: "ready" as const };
 
 describe("Host model runtime", () => {
+  it("retains DeepSeek protocol identity when a profile overrides the URL", async () => {
+    const accounts = store({ meta: { ...meta, providerId: "deepseek" }, credential: { type: "api_key", key: "key" } });
+    const runtime = new ModelRuntime(accounts);
+    await runtime.complete({ id: "d", providerId: "deepseek", modelId: "deepseek-flash", accountId: "account", baseUrlOverride: "https://example.com/v1" }, {
+      messages: [{ role: "assistant", content: [{ type: "thinking", provider: "deepseek", text: "plan" }, { type: "tool_use", id: "call1", name: "read", input: {} }] }],
+      tools: [{ name: "read", description: "read", inputSchema: { type: "object" } }],
+    }, { fetchImpl: async (_url, init) => {
+      const body = JSON.parse(String(init?.body));
+      expect(body.messages[0]).toMatchObject({ reasoning_content: "plan", content: "" });
+      return success();
+    } });
+  });
   it("routes a Vertex profile with profile options and request overrides", async () => {
     const accounts = store({ meta: { ...meta, providerId: "google-vertex" }, credential: { type: "api_key", key: "access-token" } });
     const runtime = new ModelRuntime(accounts);

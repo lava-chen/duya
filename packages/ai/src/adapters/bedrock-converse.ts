@@ -65,6 +65,7 @@ function buildBody(req: ModelCompleteRequest): Obj {
 type Slot = { kind: "text"; text: string } | { kind: "thinking"; text: string; signature: string; redacted: string } | { kind: "tool"; id: string; name: string; input: string };
 export const bedrockConverseAdapter: ModelAdapter = {
   async complete(profile: ModelProfileConfig, req: ModelCompleteRequest, opts?: ModelAdapterOptions): Promise<ModelCompleteResponse> {
+    if (req.reasoningEffort) throw new AIError("invalid_request", "Reasoning effort is not yet supported for Bedrock models; use /effort default");
     const body = buildBody(req);
     const base = (profile.baseUrl || "https://bedrock-runtime.us-east-1.amazonaws.com").replace(/\/+$/, "");
     const response = await fetchResponse(opts?.fetchImpl ?? fetch, `${base}/model/${encodeURIComponent(profile.upstreamModel)}/converse-stream`, {
