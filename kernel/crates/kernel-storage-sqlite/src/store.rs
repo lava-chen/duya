@@ -1,6 +1,7 @@
 //! Single-writer Group Commit (`PRAGMA synchronous = FULL`) + read-only pool
 //! implementation of `KernelStorage`.
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::{
     Mutex,
@@ -20,9 +21,10 @@ use kernel_core::{
     ResolveTrapParams, ScheduleAlarmParams, SettleEffectParams, SignalActorOutcome,
     SignalActorParams,
 };
-use kernel_protocol::{
+use duya_protocol::{
     ActorRecord, AlarmRecord, CapabilityGrant, ChannelMessage, EffectIntentRecord, GrantId,
-    GrantSpec, JournalEvent, JournalSeq, KernelError, KernelErrorCode, TimestampMs, TrapId,
+    GrantPolicy, GrantSpec, JournalEvent, JournalSeq, KernelError, KernelErrorCode, TimestampMs,
+    TrapId,
 };
 
 use crate::schema::{db_err, migrate};
@@ -416,6 +418,16 @@ impl KernelStorage for SqliteStorage {
         self.exec_read(|c| tx::list_grants(c, actor_id))
     }
 
+    fn set_grant_policies(
+        &self,
+        actor_id: &str,
+        policies: BTreeMap<GrantId, GrantPolicy>,
+        now_ms: TimestampMs,
+    ) -> Result<Vec<CapabilityGrant>, KernelError> {
+        let aid = actor_id.to_string();
+        self.exec_write(move |c| run_isolated(c, |c| tx::set_grant_policies(c, &aid, policies, now_ms)))
+    }
+
     fn read_journal(
         &self,
         actor_id: &str,
@@ -427,7 +439,7 @@ impl KernelStorage for SqliteStorage {
 
     fn list_actors(
         &self,
-        status: Option<kernel_protocol::ActorStatus>,
+        status: Option<duya_protocol::ActorStatus>,
         parent_actor_id: Option<&str>,
         limit: u32,
     ) -> Result<Vec<ActorRecord>, KernelError> {
@@ -436,15 +448,15 @@ impl KernelStorage for SqliteStorage {
 
     fn list_actor_entries(
         &self,
-        req: &kernel_protocol::ClientListActorEntriesRequest,
-    ) -> Result<kernel_protocol::ClientListActorEntriesReply, KernelError> {
+        req: &duya_protocol::ClientListActorEntriesRequest,
+    ) -> Result<duya_protocol::ClientListActorEntriesReply, KernelError> {
         self.exec_read(|c| tx::list_actor_entries(c, req))
     }
 
     fn list_effects(
         &self,
         actor_id: &str,
-        status: Option<kernel_protocol::EffectStatus>,
+        status: Option<duya_protocol::EffectStatus>,
     ) -> Result<Vec<EffectIntentRecord>, KernelError> {
         self.exec_read(|c| tx::list_effects(c, actor_id, status))
     }
@@ -452,8 +464,8 @@ impl KernelStorage for SqliteStorage {
     fn list_traps(
         &self,
         actor_id: Option<&str>,
-        status: Option<kernel_protocol::TrapStatus>,
-    ) -> Result<Vec<kernel_protocol::TrapRecord>, KernelError> {
+        status: Option<duya_protocol::TrapStatus>,
+    ) -> Result<Vec<duya_protocol::TrapRecord>, KernelError> {
         self.exec_read(|c| tx::list_traps(c, actor_id, status))
     }
 
@@ -464,7 +476,7 @@ impl KernelStorage for SqliteStorage {
     fn find_expired_lease_actors(
         &self,
         now_ms: TimestampMs,
-    ) -> Result<Vec<(String, kernel_protocol::LeaseEpoch)>, KernelError> {
+    ) -> Result<Vec<(String, duya_protocol::LeaseEpoch)>, KernelError> {
         self.exec_read(|c| tx::find_expired_lease_actors(c, now_ms))
     }
 }

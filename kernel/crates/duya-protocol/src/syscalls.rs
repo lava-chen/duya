@@ -13,6 +13,7 @@ use crate::effect::{
     CapabilityGrant, EffectIntentRecord, EffectResolution, GrantSpec, TrapDecision, TrapRecord,
     TrapStatus,
 };
+use crate::environment::{EnvironmentBinding, SecurityPolicy, VisibleWorkspace};
 use crate::ids::{
     ActorId, CallId, ChannelSeq, CheckpointSeq, ConnectionId, CorrelationId, EntryId, GrantId,
     JournalSeq, JsonValue, LeaseEpoch, SubscriptionId, TimestampMs, TrapId,
@@ -57,6 +58,9 @@ pub struct BootstrapReply {
     pub unresolved_effects: Vec<EffectIntentRecord>,
     pub pending_traps: Vec<TrapRecord>,
     pub mounts: Vec<VisibleMount>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub workspace: Option<VisibleWorkspace>,
     pub grants: Vec<CapabilityGrant>,
     pub budget: BudgetSpec,
     pub usage: UsageTotals,
@@ -292,6 +296,9 @@ pub struct ClientSpawnActorRequest {
     #[serde(default)]
     pub mounts: Vec<MountSpec>,
     #[serde(default)]
+    #[ts(optional)]
+    pub environment: Option<EnvironmentBinding>,
+    #[serde(default)]
     pub grants: Vec<GrantSpec>,
     #[serde(default)]
     pub budget: BudgetSpec,
@@ -310,6 +317,9 @@ pub struct ClientForkActorRequest {
     pub at_cp_seq: Option<CheckpointSeq>,
     pub harness_spec: Option<HarnessSpec>,
     pub mounts: Option<Vec<MountSpec>>,
+    #[serde(default)]
+    #[ts(optional)]
+    pub environment: Option<EnvironmentBinding>,
     pub grants: Option<Vec<GrantSpec>>,
     pub budget: Option<BudgetSpec>,
     pub supervision: Option<SupervisionPolicy>,
@@ -462,6 +472,9 @@ pub struct ProtocolSchemaBundle {
     pub client_list_entries_reply: ClientListActorEntriesReply,
     pub register_provider_req: RegisterProviderRequest,
     pub resolve_trap_req: ResolveTrapRequest,
+    pub environment_binding: EnvironmentBinding,
+    pub security_policy: SecurityPolicy,
+    pub visible_workspace: VisibleWorkspace,
     pub cancel_call_id: CallId,
     pub grant_id: GrantId,
     pub sub_id: SubscriptionId,

@@ -8,7 +8,7 @@ use std::sync::RwLock;
 
 use serde_json::json;
 
-use kernel_protocol::{KernelError, KernelErrorCode, ResourceDescriptor, SecretRefInfo};
+use duya_protocol::{KernelError, KernelErrorCode, ResourceDescriptor, SecretRefInfo};
 
 struct EphemeralSecret {
     value: Vec<u8>,

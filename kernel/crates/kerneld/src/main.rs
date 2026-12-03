@@ -1,6 +1,6 @@
 //! `duya-kerneld` single-binary microkernel daemon.
 //!
-//! Owns no user configuration file; accepts CLI startup flags only.
+//! Boot settings come from CLI flags; the protected local transport can edit user preferences.
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -13,8 +13,8 @@ use tracing::info;
 use tracing_subscriber::EnvFilter;
 
 use kernel_drivers::{DriverDispatcher, SandboxMode};
-use kernel_host::{KernelHost, KernelHostConfig, run_uds_server, run_ws_server};
-use kernel_protocol::WireFrame;
+use kernel_host::{KernelHost, KernelHostConfig, run_uds_server_with_ready, run_ws_server, run_ws_server_authenticated};
+use duya_protocol::WireFrame;
 use kernel_storage_sqlite::{DurabilityMode, SqliteStorage, SqliteStorageConfig};
 
 #[derive(Parser)]
@@ -50,9 +50,15 @@ enum Command {
         /// Optional WebSocket listen address (e.g. `127.0.0.1:8787`) for Web/remote clients.
         #[arg(long)]
         ws_listen: Option<String>,
-        /// OS sandbox mode for `/process` (`enforce` | `best-effort` | `disabled`).
+        /// Read the protected WebSocket token from stdin instead of inheritable environment.
+        #[arg(long, requires = "ws_listen")]
+        ws_token_stdin: bool,
+        /// OS sandbox mode for legacy (non-Environment) `/process` actors (`enforce` | `best-effort` | `disabled`).
         #[arg(long, value_enum, default_value_t = SandboxArg::BestEffort)]
         sandbox: SandboxArg,
+        /// Permit runtime grants with `environment.sandbox = "disabled"` to bypass OS sandboxing.
+        #[arg(long, default_value_t = false)]
+        allow_sandbox_bypass: bool,
         /// SQLite durability mode (`full` = Group Commit synchronous=FULL, `normal` = opt-out).
         #[arg(long, value_enum, default_value_t = DurabilityArg::Full)]
         durability: DurabilityArg,
@@ -67,6 +73,20 @@ enum Command {
     },
 }
 
+fn lock_data_dir(root: &std::path::Path) -> std::io::Result<std::fs::File> {
+    use std::os::{fd::AsRawFd, unix::fs::OpenOptionsExt};
+    std::fs::create_dir_all(root)?;
+    let file = std::fs::OpenOptions::new()
+        .read(true).write(true).create(true).truncate(false).mode(0o600)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC)
+        .open(root.join(".kernel.lock"))?;
+    // Keep the file and lock alive for the daemon's lifetime; the OS releases it on exit.
+    if unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } != 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    Ok(file)
+}
+
 #[tokio::main]
 async fn main() {
     let cli = Cli::parse();
@@ -75,7 +95,9 @@ async fn main() {
             data_dir,
             socket,
             ws_listen,
+            ws_token_stdin,
             sandbox,
+            allow_sandbox_bypass,
             durability,
             log_level,
         } => {
@@ -88,6 +110,22 @@ async fn main() {
                 .init();
 
             let socket_path = socket.unwrap_or_else(|| data_dir.join("kernel.sock"));
+            let _instance = lock_data_dir(&data_dir).unwrap_or_else(|error| {
+                eprintln!("Kernel data directory is occupied or cannot be locked: {error}");
+                std::process::exit(1);
+            });
+            // Older daemons do not hold the data-directory lock.
+            match UnixStream::connect(&socket_path).await {
+                Ok(_) => {
+                    eprintln!("Kernel socket is already listening.");
+                    std::process::exit(1);
+                }
+                Err(error) if matches!(error.kind(), std::io::ErrorKind::NotFound | std::io::ErrorKind::ConnectionRefused) => {}
+                Err(error) => {
+                    eprintln!("Kernel socket is unavailable: {error}");
+                    std::process::exit(1);
+                }
+            }
             let db_path = data_dir.join("kernel.db");
             let (dur_mode, dur_label) = match durability {
                 DurabilityArg::Full => (DurabilityMode::Full, "full"),
@@ -103,11 +141,9 @@ async fn main() {
             store_cfg.durability = dur_mode;
             let storage = Arc::new(SqliteStorage::open(store_cfg).expect("open sqlite storage"));
             let drivers = Arc::new(DriverDispatcher::with_sandbox_mode(sandbox_mode));
-            let host = KernelHost::new(
-                KernelHostConfig::new(&socket_path, dur_label),
-                storage,
-                drivers,
-            );
+            let mut host_cfg = KernelHostConfig::new(&socket_path, dur_label);
+            host_cfg.allow_sandbox_bypass = allow_sandbox_bypass;
+            let host = KernelHost::new(host_cfg, storage, drivers);
 
             let shutdown = CancellationToken::new();
             let sd = shutdown.clone();
@@ -117,17 +153,34 @@ async fn main() {
                 sd.cancel();
             });
 
+            let ws_token = if ws_token_stdin {
+                use std::io::Read;
+                let mut raw = String::new();
+                if std::io::stdin().take(66).read_to_string(&mut raw).is_err() || raw.trim().len() != 64 {
+                    eprintln!("invalid protected WebSocket token");
+                    std::process::exit(1);
+                }
+                Some(raw.trim().to_owned())
+            } else {
+                std::env::var("DUYA_KERNEL_WS_TOKEN").ok()
+            };
+            let (uds_ready, wait_for_uds) = tokio::sync::oneshot::channel();
             let ws_task = ws_listen.map(|addr| {
                 let h = Arc::clone(&host);
                 let sd = shutdown.clone();
                 tokio::spawn(async move {
-                    if let Err(err) = run_ws_server(h, &addr, sd).await {
+                    if wait_for_uds.await.is_err() { return; }
+                    let result = match ws_token {
+                        Some(token) => run_ws_server_authenticated(h, &addr, sd, token, data_dir).await,
+                        None => run_ws_server(h, &addr, sd).await,
+                    };
+                    if let Err(err) = result {
                         eprintln!("fatal ws server error: {err}");
                     }
                 })
             });
 
-            if let Err(err) = run_uds_server(host, shutdown).await {
+            if let Err(err) = run_uds_server_with_ready(host, shutdown, Some(uds_ready)).await {
                 eprintln!("fatal uds server error: {err}");
                 std::process::exit(1);
             }

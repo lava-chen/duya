@@ -6,7 +6,7 @@ import sys
 import uuid
 
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "../../sdks/python")))
-from duya_kernel import connect_harness  # noqa: E402
+from duya_sdk import connect_harness  # noqa: E402
 
 
 def main() -> None:

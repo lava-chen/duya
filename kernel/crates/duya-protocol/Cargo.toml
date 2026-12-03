@@ -1,9 +1,12 @@
 [package]
-name = "kernel-protocol"
+name = "duya-protocol"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
 rust-version.workspace = true
+description = "Wire protocol frames, payloads, and schemas for the Duya microkernel."
+repository.workspace = true
+homepage.workspace = true
 
 [dependencies]
 schemars.workspace = true

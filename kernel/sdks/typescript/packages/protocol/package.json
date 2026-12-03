@@ -1,6 +1,7 @@
 {
   "name": "@duya/protocol",
   "version": "0.1.0",
+  "private": true,
   "description": "Canonical Duya Kernel v1 protocol schema, constants, and generated TypeScript bindings.",
   "license": "MIT",
   "repository": {

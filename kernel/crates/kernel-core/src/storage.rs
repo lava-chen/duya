@@ -1,11 +1,14 @@
 //! Storage trait and atomic transaction parameter/result contracts (spec §9.3).
 
-use kernel_protocol::{
+use std::collections::BTreeMap;
+
+use duya_protocol::{
     ActorId, ActorRecord, ActorStatus, AlarmRecord, AlarmTrigger, BudgetSpec, CapabilityGrant,
     CausationRef, ChannelMessage, ChannelSeq, CheckpointRecord, CheckpointSeq, ClientControlSignal,
     ClientListActorEntriesReply, ClientListActorEntriesRequest, ConnectionId, CorrelationId,
-    EffectIntentRecord, EffectResolution, EntryId, GrantId, GrantSpec, HarnessSpec, JournalEvent,
-    JournalSeq, JsonValue, KernelError, LeaseEpoch, MessagePriority, MessageStage, MountSpec,
+    EffectIntentRecord, EffectResolution, EntryId, EnvironmentBinding, GrantId, GrantPolicy,
+    GrantSpec, HarnessSpec,
+    JournalEvent, JournalSeq, JsonValue, KernelError, LeaseEpoch, MessagePriority, MessageStage, MountSpec,
     SenderIdentity, StateEntryDraft, StateEntryRecord, SupervisionPolicy, TimestampMs,
     TrapDecision, TrapId, TrapRecord, UsageTotals, UserJournalEventDraft, WaitTrapsBarrier,
 };
@@ -26,6 +29,7 @@ pub struct CreateActorParams {
     pub root_correlation_id: CorrelationId,
     pub harness_spec: HarnessSpec,
     pub mounts: Vec<MountSpec>,
+    pub environment: Option<EnvironmentBinding>,
     pub grants: Vec<GrantSpec>,
     pub budget: BudgetSpec,
     pub supervision: SupervisionPolicy,
@@ -41,6 +45,7 @@ pub struct ForkActorParams {
     pub at_cp_seq: Option<CheckpointSeq>,
     pub harness_spec: Option<HarnessSpec>,
     pub mounts: Option<Vec<MountSpec>>,
+    pub environment: Option<EnvironmentBinding>,
     pub grants: Option<Vec<GrantSpec>>,
     pub budget: Option<BudgetSpec>,
     pub supervision: Option<SupervisionPolicy>,
@@ -348,6 +353,12 @@ pub trait KernelStorage: Send + Sync {
         now_ms: TimestampMs,
     ) -> Result<bool, KernelError>;
     fn list_grants(&self, actor_id: &str) -> Result<Vec<CapabilityGrant>, KernelError>;
+    fn set_grant_policies(
+        &self,
+        actor_id: &str,
+        policies: BTreeMap<GrantId, GrantPolicy>,
+        now_ms: TimestampMs,
+    ) -> Result<Vec<CapabilityGrant>, KernelError>;
 
     fn read_journal(
         &self,
@@ -369,12 +380,12 @@ pub trait KernelStorage: Send + Sync {
     fn list_effects(
         &self,
         actor_id: &str,
-        status: Option<kernel_protocol::EffectStatus>,
+        status: Option<duya_protocol::EffectStatus>,
     ) -> Result<Vec<EffectIntentRecord>, KernelError>;
     fn list_traps(
         &self,
         actor_id: Option<&str>,
-        status: Option<kernel_protocol::TrapStatus>,
+        status: Option<duya_protocol::TrapStatus>,
     ) -> Result<Vec<TrapRecord>, KernelError>;
     fn find_due_wake_actors(&self, now_ms: TimestampMs) -> Result<Vec<ActorId>, KernelError>;
     fn find_expired_lease_actors(

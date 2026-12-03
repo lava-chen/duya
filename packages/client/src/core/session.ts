@@ -7,11 +7,13 @@ import type {
   ActorRecord,
   ActorStatus,
   BudgetSpec,
+  EnvironmentBinding,
   GrantSpec,
   HarnessSpec,
   JournalEvent,
   JsonValue,
   MountSpec,
+  SecurityProfile,
   SupervisionPolicy,
   TrapStatus,
 } from "@duya/protocol";
@@ -62,7 +64,33 @@ export interface SessionSummary {
   updatedAtMs: number;
 }
 
+export function createLocalWorkspaceBinding(
+  cwd: string,
+  profile: SecurityProfile = "workspace",
+): EnvironmentBinding {
+  return {
+    environment: { kind: "local", id: "local:default" },
+    workspace: {
+      roots: [{ path: cwd, mode: "read_write" }],
+      cwd,
+      alias: "/workspace",
+    },
+    profile,
+    overrides: {
+      network: null,
+      read_roots: [],
+      write_roots: [],
+      deny_read: ["**/.env", "**/.env.*"],
+      env: null,
+      caches: null,
+      env_vars: {},
+    },
+  };
+}
+
 export function toSessionSummary(actor: ActorRecord): SessionSummary {
+  const envWs =
+    actor.environment?.workspace.cwd ?? actor.environment?.workspace.roots[0]?.path ?? null;
   const wsMount = actor.mounts.find((m) => m.virtual_path === "/workspace") ?? actor.mounts[0];
   return {
     actorId: actor.actor_id,
@@ -70,7 +98,7 @@ export function toSessionSummary(actor: ActorRecord): SessionSummary {
     traits: extractActorTraits(actor),
     status: actor.status,
     title: extractActorTitle(actor),
-    workspace: wsMount ? wsMount.host_path : null,
+    workspace: envWs ?? (wsMount ? wsMount.host_path : null),
     cpSeq: actor.latest_cp_seq,
     parentActorId: actor.parent_actor_id,
     forkedFromActorId: actor.fork_source?.actor_id ?? null,
@@ -84,6 +112,7 @@ export interface CreateSessionInput {
   protocol?: string | null;
   traits?: string[];
   mounts?: MountSpec[];
+  environment?: EnvironmentBinding | null;
   grants?: GrantSpec[];
   budget?: Partial<BudgetSpec>;
   supervision?: Partial<SupervisionPolicy>;
@@ -151,6 +180,7 @@ export class DuyaSessionClient {
     return this.kernel.actors.spawn({
       harness_spec: input.harnessSpec,
       mounts: input.mounts ?? [],
+      ...(input.environment ? { environment: input.environment } : {}),
       grants: input.grants ?? [],
       budget: { ...DEFAULT_BUDGET, ...(input.budget ?? {}) },
       supervision: { ...DEFAULT_SUPERVISION, ...(input.supervision ?? {}) },

@@ -106,6 +106,7 @@ pub enum KernelErrorCode {
     Cancelled,
     DriverTimeout,
     DriverError,
+    SandboxUnavailable,
     InvalidFrame,
     FrameTooLarge,
     InvalidArgument,

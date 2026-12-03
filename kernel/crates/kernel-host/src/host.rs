@@ -1,6 +1,7 @@
 //! Core Tokio runtime orchestration for `duya-kerneld`:
 //! scheduler, process supervisor, fast-path Resource Gateway, and API handlers.
 
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::process::Stdio;
 use std::sync::Arc;
@@ -11,7 +12,7 @@ use dashmap::DashMap;
 use serde_json::json;
 use tokio::io::{AsyncBufReadExt, BufReader};
 use tokio::process::Command;
-use tokio::sync::{Notify, RwLock, mpsc};
+use tokio::sync::{Mutex, Notify, RwLock, mpsc};
 use tokio_util::sync::CancellationToken;
 use tracing::{debug, info, warn};
 use ulid::Ulid;
@@ -26,14 +27,20 @@ use kernel_core::{
     validate_child_grants, validate_child_mounts,
 };
 use kernel_drivers::{DispatchContext, DriverDispatcher, ReverseInvokeFn};
-use kernel_protocol::{
+use kernel_env_local::LocalEnvironmentProvider;
+use kernel_environment::{
+    CompileOptions, EnvironmentProvider, EnvironmentRegistry, attenuate_child_binding,
+    compile_effective_policy, validate_binding, visible_workspace,
+};
+use duya_protocol::{
     ActorId, ActorSpawnReply, ActorStatus, AlarmRecord, BootstrapReply, CallId, CancelAlarmRequest,
     CancelTrapsReply, CancelTrapsRequest, ClientControlSignal, ClientForkActorRequest,
     ClientSendChannelRequest, ClientSignalActorRequest, ClientSpawnActorRequest, CommitReply,
     CommitRequest, ConnectionId, DEFAULT_HEARTBEAT_INTERVAL_MS, DEFAULT_LEASE_TTL_MS,
-    DEFAULT_MAX_CONSECUTIVE_FAILURES, EffectIntentRecord, EmitRequest, GrantSpec, HarnessSpec,
-    HeartbeatReply, HelloReply, HelloRequest, InvokeEffectStatus, InvokeReply, InvokeRequest,
-    JournalEvent, JournalSeq, JsonValue, KernelError, KernelErrorCode, KernelHealthReply,
+    DEFAULT_MAX_CONSECUTIVE_FAILURES, EffectIntentRecord, EmitRequest, GrantId, GrantPolicy,
+    GrantSpec, HarnessSpec, HeartbeatReply, HelloReply, HelloRequest, InvokeEffectStatus,
+    InvokeReply, InvokeRequest, JournalEvent, JournalSeq, JsonValue, KernelError, KernelErrorCode,
+    KernelHealthReply,
     LeaseEpoch, ListAlarmsReply, MessagePriority, OnTrapMode, OutOfBandSignal, PROTOCOL_VERSION,
     ParkReply, ParkRequest, PushEvent, RegisterProviderRequest, ResolveEffectRequest,
     ResolveTrapReply, ResolveTrapRequest, ResourceDescriptor, ScheduleAlarmRequest,
@@ -49,6 +56,7 @@ pub struct KernelHostConfig {
     pub durability_mode: String,
     pub lease_ttl_ms: i64,
     pub heartbeat_interval_ms: i64,
+    pub allow_sandbox_bypass: bool,
 }
 
 impl KernelHostConfig {
@@ -58,6 +66,7 @@ impl KernelHostConfig {
             durability_mode: durability_mode.into(),
             lease_ttl_ms: DEFAULT_LEASE_TTL_MS,
             heartbeat_interval_ms: DEFAULT_HEARTBEAT_INTERVAL_MS,
+            allow_sandbox_bypass: false,
         }
     }
 }
@@ -66,11 +75,15 @@ pub struct KernelHost {
     pub config: KernelHostConfig,
     pub storage: Arc<dyn KernelStorage>,
     pub drivers: Arc<DriverDispatcher>,
+    pub environments: Arc<EnvironmentRegistry>,
+    pub compile_opts: CompileOptions,
     pub active: DashMap<ActorId, Arc<ActiveActorHandle>>,
     pub starting_pids: DashMap<ActorId, u32>,
     pub templates: HarnessTemplateRegistry,
     pub broadcaster: Arc<WatchBroadcaster>,
     pub start_time: Instant,
+    /// Serializes policy changes with initializing active actor handles.
+    grant_updates: Mutex<()>,
     /// Tracks last published journal seq per actor so new DB journal rows push live to watchers.
     last_published_seq: DashMap<ActorId, JournalSeq>,
 }
@@ -81,15 +94,22 @@ impl KernelHost {
         storage: Arc<dyn KernelStorage>,
         drivers: Arc<DriverDispatcher>,
     ) -> Arc<Self> {
+        let compile_opts = CompileOptions::from_host_env(config.allow_sandbox_bypass);
+        let environments = Arc::new(EnvironmentRegistry::from_providers(vec![
+            Arc::new(LocalEnvironmentProvider::default()) as Arc<dyn EnvironmentProvider>,
+        ]));
         Arc::new(Self {
             config,
             storage,
             drivers,
+            environments,
+            compile_opts,
             active: DashMap::new(),
             starting_pids: DashMap::new(),
             templates: HarnessTemplateRegistry::default(),
             broadcaster: Arc::new(WatchBroadcaster::new()),
             start_time: Instant::now(),
+            grant_updates: Mutex::new(()),
             last_published_seq: DashMap::new(),
         })
     }
@@ -230,6 +250,7 @@ impl KernelHost {
             .env("DUYA_KERNEL_SOCKET", &self.config.socket_path)
             .env("DUYA_ACTOR_ID", actor_id)
             .env("DUYA_LEASE_TOKEN", &raw_token)
+            .env_remove("DUYA_KERNEL_WS_TOKEN")
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
@@ -319,6 +340,8 @@ impl KernelHost {
             ));
         }
         let token_hash = sha256_hex(req.lease_token.as_bytes());
+        // Loading the initial grants and publishing the handle must see the same policy.
+        let _grant_update = self.grant_updates.lock().await;
         let now = Self::now_ms();
         let accepted = self.storage.accept_hello(AcceptHelloParams {
             actor_id: req.actor_id.clone(),
@@ -339,6 +362,7 @@ impl KernelHost {
             connection_id: connection_id.clone(),
             lease_expires_at_ms: std::sync::atomic::AtomicI64::new(accepted.lease_expires_at_ms),
             mounts: RwLock::new(actor.mounts),
+            environment: RwLock::new(actor.environment),
             grants: RwLock::new(grants),
             budget: RwLock::new(actor.budget),
             settled_usage: RwLock::new(actor.usage),
@@ -414,6 +438,12 @@ impl KernelHost {
         let snap = self.storage.bootstrap(&fence)?;
         let visible_mounts: Vec<VisibleMount> =
             snap.actor.mounts.iter().map(VisibleMount::from).collect();
+        let workspace = snap
+            .actor
+            .environment
+            .as_ref()
+            .map(|b| visible_workspace(b, &self.compile_opts))
+            .transpose()?;
         Ok(BootstrapReply {
             checkpoint: snap.checkpoint,
             entries: snap.entries,
@@ -421,6 +451,7 @@ impl KernelHost {
             unresolved_effects: snap.unresolved_effects,
             pending_traps: snap.pending_traps,
             mounts: visible_mounts,
+            workspace,
             grants: snap.grants,
             budget: snap.actor.budget,
             usage: snap.actor.usage,
@@ -557,6 +588,7 @@ impl KernelHost {
 
         let grants = handle.grants.read().await.clone();
         let mounts = handle.mounts.read().await.clone();
+        let env_binding = handle.environment.read().await.clone();
         let now = Self::now_ms();
 
         // Extract constraint context from args for capability evaluation.
@@ -613,6 +645,15 @@ impl KernelHost {
             .unwrap_or(false);
         let max_response_bytes = matched_grant.and_then(|g| g.constraints.max_bytes);
 
+        let (resolved_env, effective_policy) = match &env_binding {
+            Some(binding) => {
+                let eff = compile_effective_policy(binding, matched_grant, &self.compile_opts)?;
+                let env = self.environments.resolve(&binding.environment).await?;
+                (Some(env), Some(eff))
+            }
+            None => (None, None),
+        };
+
         // Fast-path pure read: bypass SQLite writer completely!
         if fast_path && !ask_trap {
             let cancel = CancellationToken::new();
@@ -627,6 +668,8 @@ impl KernelHost {
                 delta_tx: None,
                 allow_private_ips,
                 max_response_bytes,
+                environment: resolved_env,
+                effective_policy,
             };
             let outcome = self
                 .drivers
@@ -825,6 +868,8 @@ impl KernelHost {
             delta_tx,
             allow_private_ips,
             max_response_bytes,
+            environment: resolved_env,
+            effective_policy,
         };
         let dispatch_res = self
             .drivers
@@ -1032,7 +1077,7 @@ impl KernelHost {
 
         // Validate /actors:spawn capability AND allowed_harnesses template constraint!
         let spawn_action = if req.supervision.on_parent_terminate
-            == kernel_protocol::ParentTerminatePolicy::Detach
+            == duya_protocol::ParentTerminatePolicy::Detach
         {
             "spawn_detached"
         } else {
@@ -1061,8 +1106,19 @@ impl KernelHost {
             ));
         }
 
-        // Strict Plan 9 mount + grant + budget + spawn depth attenuation.
-        let child_mounts = validate_child_mounts(&parent.mounts, &req.mounts)?;
+        // Strict Plan 9 mount + environment + grant + budget + spawn depth attenuation.
+        let (child_mounts, child_environment) = match &parent.environment {
+            Some(parent_env) => {
+                let child_env = attenuate_child_binding(parent_env, &req.mounts)?;
+                let child_mounts = if parent.mounts.is_empty() {
+                    Vec::new()
+                } else {
+                    validate_child_mounts(&parent.mounts, &req.mounts)?
+                };
+                (child_mounts, Some(child_env))
+            }
+            None => (validate_child_mounts(&parent.mounts, &req.mounts)?, None),
+        };
         validate_child_grants(&parent_grants, &req.grants, now)?;
         let parent_depth = self.storage.actor_spawn_depth(actor_id)?;
         let requested_child_depth = req.budget.as_ref().and_then(|b| b.max_spawn_depth);
@@ -1089,6 +1145,7 @@ impl KernelHost {
                 name: req.harness_template,
             },
             mounts: child_mounts,
+            environment: child_environment,
             grants: req.grants,
             budget: child_budget,
             supervision: req.supervision,
@@ -1274,6 +1331,9 @@ impl KernelHost {
         self: &Arc<Self>,
         req: ClientSpawnActorRequest,
     ) -> Result<ActorSpawnReply, KernelError> {
+        if let Some(binding) = &req.environment {
+            validate_binding(binding)?;
+        }
         let actor_id = format!("act_{}", Ulid::new());
         let corr = req
             .correlation_id
@@ -1284,6 +1344,7 @@ impl KernelHost {
             root_correlation_id: corr,
             harness_spec: req.harness_spec,
             mounts: req.mounts,
+            environment: req.environment,
             grants: req.grants,
             budget: req.budget,
             supervision: req.supervision,
@@ -1303,6 +1364,9 @@ impl KernelHost {
         self: &Arc<Self>,
         req: ClientForkActorRequest,
     ) -> Result<ActorSpawnReply, KernelError> {
+        if let Some(binding) = &req.environment {
+            validate_binding(binding)?;
+        }
         let new_id = format!("act_{}", Ulid::new());
         let created = self.storage.fork_actor(ForkActorParams {
             new_actor_id: new_id.clone(),
@@ -1310,6 +1374,7 @@ impl KernelHost {
             at_cp_seq: req.at_cp_seq,
             harness_spec: req.harness_spec,
             mounts: req.mounts,
+            environment: req.environment,
             grants: req.grants,
             budget: req.budget,
             supervision: req.supervision,
@@ -1463,6 +1528,7 @@ impl KernelHost {
         actor_id: &str,
         grant: GrantSpec,
     ) -> Result<JsonValue, KernelError> {
+        let _grant_update = self.grant_updates.lock().await;
         let rec = self.storage.add_grant(actor_id, grant, Self::now_ms())?;
         // Synchronously update in-memory fast-path handle (spec Invariant 5).
         if let Some(h) = self.active.get(actor_id) {
@@ -1477,6 +1543,7 @@ impl KernelHost {
         actor_id: &str,
         grant_id: &str,
     ) -> Result<JsonValue, KernelError> {
+        let _grant_update = self.grant_updates.lock().await;
         let now = Self::now_ms();
         let revoked = self
             .storage
@@ -1492,6 +1559,28 @@ impl KernelHost {
         }
         self.publish_new_journal_events(actor_id);
         Ok(json!({ "revoked": revoked }))
+    }
+
+    pub async fn handle_client_set_grant_policies(
+        &self,
+        actor_id: &str,
+        policies: BTreeMap<GrantId, GrantPolicy>,
+    ) -> Result<JsonValue, KernelError> {
+        let _grant_update = self.grant_updates.lock().await;
+        let handle = self
+            .active
+            .get(actor_id)
+            .map(|entry| Arc::clone(entry.value()));
+        let mut active_grants = match &handle {
+            Some(handle) => Some(handle.grants.write().await),
+            None => None,
+        };
+        let grants = self.storage.set_grant_policies(actor_id, policies, Self::now_ms())?;
+        if let Some(active_grants) = &mut active_grants {
+            **active_grants = grants;
+        }
+        self.publish_new_journal_events(actor_id);
+        Ok(json!({ "updated": true }))
     }
 
     pub async fn handle_client_resolve_trap(

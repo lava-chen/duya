@@ -312,6 +312,28 @@ dependencies = [
 ]
 
 [[package]]
+name = "duya-protocol"
+version = "0.1.0"
+dependencies = [
+ "schemars",
+ "serde",
+ "serde_json",
+ "ts-rs",
+]
+
+[[package]]
+name = "duya-sdk"
+version = "0.1.0"
+dependencies = [
+ "duya-protocol",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror",
+ "tokio",
+]
+
+[[package]]
 name = "dyn-clone"
 version = "1.0.20"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -771,8 +793,8 @@ dependencies = [
 name = "kernel-core"
 version = "0.1.0"
 dependencies = [
+ "duya-protocol",
  "hex",
- "kernel-protocol",
  "serde",
  "serde_json",
  "sha2",
@@ -785,9 +807,10 @@ version = "0.1.0"
 dependencies = [
  "base64 0.22.1",
  "cap-std",
+ "duya-protocol",
  "futures-util",
  "kernel-core",
- "kernel-protocol",
+ "kernel-environment",
  "reqwest",
  "serde",
  "serde_json",
@@ -799,14 +822,41 @@ dependencies = [
 ]
 
 [[package]]
+name = "kernel-env-local"
+version = "0.1.0"
+dependencies = [
+ "duya-protocol",
+ "kernel-core",
+ "kernel-environment",
+ "serde_json",
+ "tempfile",
+ "tokio",
+ "tokio-util",
+]
+
+[[package]]
+name = "kernel-environment"
+version = "0.1.0"
+dependencies = [
+ "duya-protocol",
+ "kernel-core",
+ "serde",
+ "serde_json",
+ "tokio",
+ "tokio-util",
+]
+
+[[package]]
 name = "kernel-host"
 version = "0.1.0"
 dependencies = [
  "dashmap",
+ "duya-protocol",
  "futures-util",
  "kernel-core",
  "kernel-drivers",
- "kernel-protocol",
+ "kernel-env-local",
+ "kernel-environment",
  "serde",
  "serde_json",
  "tempfile",
@@ -819,33 +869,11 @@ dependencies = [
 ]
 
 [[package]]
-name = "kernel-protocol"
-version = "0.1.0"
-dependencies = [
- "schemars",
- "serde",
- "serde_json",
- "ts-rs",
-]
-
-[[package]]
-name = "kernel-sdk"
-version = "0.1.0"
-dependencies = [
- "kernel-protocol",
- "serde",
- "serde_json",
- "tempfile",
- "thiserror",
- "tokio",
-]
-
-[[package]]
 name = "kernel-storage-sqlite"
 version = "0.1.0"
 dependencies = [
+ "duya-protocol",
  "kernel-core",
- "kernel-protocol",
  "rusqlite",
  "serde",
  "serde_json",
@@ -859,10 +887,11 @@ name = "kerneld"
 version = "0.1.0"
 dependencies = [
  "clap",
+ "duya-protocol",
  "kernel-drivers",
  "kernel-host",
- "kernel-protocol",
  "kernel-storage-sqlite",
+ "libc",
  "serde_json",
  "tokio",
  "tokio-util",

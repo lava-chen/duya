@@ -6,6 +6,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
+use crate::environment::EnvironmentBinding;
 use crate::ids::{
     ActorId, ChannelSeq, CheckpointSeq, CorrelationId, EntryId, JournalSeq, JsonValue, LeaseEpoch,
     TimestampMs,
@@ -248,6 +249,9 @@ pub struct ActorRecord {
     pub status: ActorStatus,
     pub harness_spec: HarnessSpec,
     pub mounts: Vec<MountSpec>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub environment: Option<EnvironmentBinding>,
     pub supervision: SupervisionPolicy,
     pub metadata: JsonValue,
     #[ts(type = "number")]

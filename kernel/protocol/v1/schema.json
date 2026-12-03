@@ -20,6 +20,7 @@
     "commit_req",
     "effect_intent",
     "emit_req",
+    "environment_binding",
     "grant",
     "grant_id",
     "hello_reply",
@@ -31,10 +32,12 @@
     "register_provider_req",
     "resolve_trap_req",
     "schedule_alarm_req",
+    "security_policy",
     "state_entry",
     "sub_id",
     "syscall_spawn_req",
     "trap",
+    "visible_workspace",
     "wire_frame"
   ],
   "properties": {
@@ -86,6 +89,9 @@
     "emit_req": {
       "$ref": "#/definitions/EmitRequest"
     },
+    "environment_binding": {
+      "$ref": "#/definitions/EnvironmentBinding"
+    },
     "grant": {
       "$ref": "#/definitions/CapabilityGrant"
     },
@@ -119,6 +125,9 @@
     "schedule_alarm_req": {
       "$ref": "#/definitions/ScheduleAlarmRequest"
     },
+    "security_policy": {
+      "$ref": "#/definitions/SecurityPolicy"
+    },
     "state_entry": {
       "$ref": "#/definitions/StateEntryRecord"
     },
@@ -130,6 +139,9 @@
     },
     "trap": {
       "$ref": "#/definitions/TrapRecord"
+    },
+    "visible_workspace": {
+      "$ref": "#/definitions/VisibleWorkspace"
     },
     "wire_frame": {
       "$ref": "#/definitions/WireFrame"
@@ -181,6 +193,16 @@
         "created_at_ms": {
           "type": "integer",
           "format": "int64"
+        },
+        "environment": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/EnvironmentBinding"
+            },
+            {
+              "type": "null"
+            }
+          ]
         },
         "fork_source": {
           "anyOf": [
@@ -466,6 +488,16 @@
         },
         "usage": {
           "$ref": "#/definitions/UsageTotals"
+        },
+        "workspace": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/VisibleWorkspace"
+            },
+            {
+              "type": "null"
+            }
+          ]
         }
       }
     },
@@ -522,6 +554,25 @@
           "minimum": 0.0
         }
       }
+    },
+    "CacheMode": {
+      "description": "How toolchain caches (`~/.cache`, `~/.npm`, `~/.cargo/registry`, ...) are handled.",
+      "oneOf": [
+        {
+          "description": "Existing host caches are writable.",
+          "type": "string",
+          "enum": [
+            "shared"
+          ]
+        },
+        {
+          "description": "Cache variables are redirected to per-actor scratch.",
+          "type": "string",
+          "enum": [
+            "isolated"
+          ]
+        }
+      ]
     },
     "CancelAlarmRequest": {
       "type": "object",
@@ -778,6 +829,17 @@
             }
           ]
         },
+        "environment": {
+          "default": null,
+          "anyOf": [
+            {
+              "$ref": "#/definitions/EnvironmentBinding"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "grants": {
           "type": [
             "array",
@@ -929,6 +991,17 @@
           "type": [
             "string",
             "null"
+          ]
+        },
+        "environment": {
+          "default": null,
+          "anyOf": [
+            {
+              "$ref": "#/definitions/EnvironmentBinding"
+            },
+            {
+              "type": "null"
+            }
           ]
         },
         "grants": {
@@ -1157,6 +1230,162 @@
           "type": "string"
         }
       }
+    },
+    "EnvPolicy": {
+      "description": "Which variables of the kernel's own environment reach child processes.",
+      "oneOf": [
+        {
+          "description": "Everything except credential-like variables.",
+          "type": "string",
+          "enum": [
+            "inherit"
+          ]
+        },
+        {
+          "description": "A curated toolchain/locale allowlist.",
+          "type": "string",
+          "enum": [
+            "core"
+          ]
+        },
+        {
+          "description": "Only `PATH`, `HOME`, and scratch redirections.",
+          "type": "string",
+          "enum": [
+            "clean"
+          ]
+        }
+      ]
+    },
+    "EnvironmentBinding": {
+      "description": "Persisted actor binding (`actors.environment_json`). Runtime handles are never persisted; the kernel re-opens the environment from this spec.",
+      "type": "object",
+      "required": [
+        "environment",
+        "workspace"
+      ],
+      "properties": {
+        "environment": {
+          "$ref": "#/definitions/EnvironmentSpec"
+        },
+        "overrides": {
+          "default": {
+            "caches": null,
+            "deny_read": [],
+            "env": null,
+            "env_vars": {},
+            "network": null,
+            "read_roots": [],
+            "write_roots": []
+          },
+          "allOf": [
+            {
+              "$ref": "#/definitions/PolicyOverrides"
+            }
+          ]
+        },
+        "profile": {
+          "default": "workspace",
+          "allOf": [
+            {
+              "$ref": "#/definitions/SecurityProfile"
+            }
+          ]
+        },
+        "workspace": {
+          "$ref": "#/definitions/WorkspaceSpec"
+        }
+      }
+    },
+    "EnvironmentSpec": {
+      "description": "Where an actor's `/fs` and `/process` resources physically live.",
+      "oneOf": [
+        {
+          "description": "The machine running `duya-kerneld`.",
+          "type": "object",
+          "required": [
+            "kind"
+          ],
+          "properties": {
+            "id": {
+              "default": "local:default",
+              "type": "string"
+            },
+            "kind": {
+              "type": "string",
+              "enum": [
+                "local"
+              ]
+            }
+          }
+        },
+        {
+          "description": "Remote host reached through a kernel-spawned environment worker (reserved).",
+          "type": "object",
+          "required": [
+            "host",
+            "id",
+            "kind"
+          ],
+          "properties": {
+            "host": {
+              "type": "string"
+            },
+            "id": {
+              "type": "string"
+            },
+            "kind": {
+              "type": "string",
+              "enum": [
+                "ssh"
+              ]
+            },
+            "port": {
+              "default": null,
+              "type": [
+                "integer",
+                "null"
+              ],
+              "format": "uint16",
+              "minimum": 0.0
+            },
+            "user": {
+              "default": null,
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          }
+        },
+        {
+          "description": "Container instance (`docker`, `podman`, ...) (reserved).",
+          "type": "object",
+          "required": [
+            "id",
+            "kind",
+            "runtime",
+            "target"
+          ],
+          "properties": {
+            "id": {
+              "type": "string"
+            },
+            "kind": {
+              "type": "string",
+              "enum": [
+                "container"
+              ]
+            },
+            "runtime": {
+              "type": "string"
+            },
+            "target": {
+              "type": "string"
+            }
+          }
+        }
+      ]
     },
     "ForkSource": {
       "type": "object",
@@ -1628,6 +1857,7 @@
         "CANCELLED",
         "DRIVER_TIMEOUT",
         "DRIVER_ERROR",
+        "SANDBOX_UNAVAILABLE",
         "INVALID_FRAME",
         "FRAME_TOO_LARGE",
         "INVALID_ARGUMENT",
@@ -1691,6 +1921,13 @@
           "type": "string"
         }
       }
+    },
+    "NetworkAccess": {
+      "type": "string",
+      "enum": [
+        "allow",
+        "deny"
+      ]
     },
     "OnTrapMode": {
       "type": "string",
@@ -1790,6 +2027,74 @@
         }
       }
     },
+    "PolicyOverrides": {
+      "description": "Session-level, control-plane adjustments layered over the base profile.",
+      "type": "object",
+      "properties": {
+        "caches": {
+          "default": null,
+          "anyOf": [
+            {
+              "$ref": "#/definitions/CacheMode"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "deny_read": {
+          "default": [],
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "env": {
+          "default": null,
+          "anyOf": [
+            {
+              "$ref": "#/definitions/EnvPolicy"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "env_vars": {
+          "description": "Extra variables injected into every child process.",
+          "default": {},
+          "type": "object",
+          "additionalProperties": {
+            "type": "string"
+          }
+        },
+        "network": {
+          "default": null,
+          "anyOf": [
+            {
+              "$ref": "#/definitions/NetworkAccess"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "read_roots": {
+          "default": [],
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "write_roots": {
+          "default": [],
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      }
+    },
     "ProviderEndpoint": {
       "oneOf": [
         {
@@ -1823,6 +2128,61 @@
               "enum": [
                 "current_connection"
               ]
+            }
+          }
+        }
+      ]
+    },
+    "ReadScope": {
+      "oneOf": [
+        {
+          "description": "Whole environment readable except `deny` paths/patterns.",
+          "type": "object",
+          "required": [
+            "mode"
+          ],
+          "properties": {
+            "deny": {
+              "default": [],
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            "mode": {
+              "type": "string",
+              "enum": [
+                "host"
+              ]
+            }
+          }
+        },
+        {
+          "description": "Only `roots` (plus the OS runtime needed to execute programs) readable.",
+          "type": "object",
+          "required": [
+            "mode",
+            "roots"
+          ],
+          "properties": {
+            "deny": {
+              "default": [],
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            "mode": {
+              "type": "string",
+              "enum": [
+                "roots"
+              ]
+            },
+            "roots": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
             }
           }
         }
@@ -1902,6 +2262,24 @@
         }
       }
     },
+    "SandboxRequirement": {
+      "oneOf": [
+        {
+          "description": "An OS sandbox must enforce the policy; fail closed when unavailable.",
+          "type": "string",
+          "enum": [
+            "required"
+          ]
+        },
+        {
+          "description": "Run with host user permissions.",
+          "type": "string",
+          "enum": [
+            "disabled"
+          ]
+        }
+      ]
+    },
     "ScheduleAlarmRequest": {
       "type": "object",
       "required": [
@@ -1919,6 +2297,74 @@
           "$ref": "#/definitions/AlarmTrigger"
         }
       }
+    },
+    "SecurityPolicy": {
+      "description": "Declarative, backend-neutral OS policy compiled by each sandbox backend.",
+      "type": "object",
+      "required": [
+        "caches",
+        "env",
+        "network",
+        "read",
+        "sandbox",
+        "write_roots"
+      ],
+      "properties": {
+        "caches": {
+          "$ref": "#/definitions/CacheMode"
+        },
+        "env": {
+          "$ref": "#/definitions/EnvPolicy"
+        },
+        "network": {
+          "$ref": "#/definitions/NetworkAccess"
+        },
+        "read": {
+          "$ref": "#/definitions/ReadScope"
+        },
+        "sandbox": {
+          "$ref": "#/definitions/SandboxRequirement"
+        },
+        "write_roots": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    "SecurityProfile": {
+      "description": "Base security profile; ordered from least to most restrictive.",
+      "oneOf": [
+        {
+          "description": "No OS sandbox; host user permissions. Approvals still apply.",
+          "type": "string",
+          "enum": [
+            "host"
+          ]
+        },
+        {
+          "description": "Broad read with sensitive paths masked; writes limited to workspace.",
+          "type": "string",
+          "enum": [
+            "workspace"
+          ]
+        },
+        {
+          "description": "Broad read with sensitive paths masked; writes limited to scratch.",
+          "type": "string",
+          "enum": [
+            "read_only"
+          ]
+        },
+        {
+          "description": "Read/write limited to the workspace plus OS runtime; network denied.",
+          "type": "string",
+          "enum": [
+            "strict"
+          ]
+        }
+      ]
     },
     "SenderIdentity": {
       "type": "object",
@@ -2241,6 +2687,47 @@
         }
       }
     },
+    "VisibleWorkspace": {
+      "description": "Harness-visible projection of the binding returned by `bootstrap()`.",
+      "type": "object",
+      "required": [
+        "cwd",
+        "environment_id",
+        "environment_kind",
+        "network",
+        "profile",
+        "roots"
+      ],
+      "properties": {
+        "alias": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "cwd": {
+          "type": "string"
+        },
+        "environment_id": {
+          "type": "string"
+        },
+        "environment_kind": {
+          "type": "string"
+        },
+        "network": {
+          "$ref": "#/definitions/NetworkAccess"
+        },
+        "profile": {
+          "$ref": "#/definitions/SecurityProfile"
+        },
+        "roots": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/WorkspaceRoot"
+          }
+        }
+      }
+    },
     "WaitTrapsBarrier": {
       "type": "object",
       "required": [
@@ -2466,6 +2953,57 @@
           }
         }
       ]
+    },
+    "WorkspaceRoot": {
+      "description": "One working directory inside the environment, addressed by its real path.",
+      "type": "object",
+      "required": [
+        "path"
+      ],
+      "properties": {
+        "mode": {
+          "default": "read_write",
+          "allOf": [
+            {
+              "$ref": "#/definitions/MountMode"
+            }
+          ]
+        },
+        "path": {
+          "type": "string"
+        }
+      }
+    },
+    "WorkspaceSpec": {
+      "type": "object",
+      "required": [
+        "roots"
+      ],
+      "properties": {
+        "alias": {
+          "description": "Legacy virtual alias (e.g. `\"/workspace\"`) for harnesses that still hard-code it. Bound to the first root; scheduled for removal.",
+          "default": null,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "cwd": {
+          "description": "Default working directory; falls back to the first root.",
+          "default": null,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "roots": {
+          "description": "Absolute environment paths, mapped by identity (no virtual remapping).",
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/WorkspaceRoot"
+          }
+        }
+      }
     }
   }
 }

@@ -8,9 +8,10 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
-use kernel_protocol::{
+use duya_protocol::{
     JsonValue, KernelError, KernelErrorCode, ResourceDescriptor, UsageTotals,
 };
+use kernel_environment::{ProcessIo, ProcessRequest, ProcessSandboxInfo};
 
 use crate::sandbox::{SandboxMode, build_command};
 use crate::{DispatchContext, DriverOutcome};
@@ -39,6 +40,8 @@ pub struct ProcessRunResult {
     pub timed_out: bool,
     pub sandboxed: bool,
     pub duration_ms: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub sandbox: Option<ProcessSandboxInfo>,
 }
 
 pub struct ProcessDriver {
@@ -92,6 +95,52 @@ impl ProcessDriver {
                 format!("invalid /process.run args: {e}"),
             )
         })?;
+
+        // Environment-first execution path (RFC 0001): route through the actor's
+        // resolved Environment with the per-invocation EffectivePolicy.
+        if let (Some(env), Some(policy)) = (&ctx.environment, &ctx.effective_policy) {
+            let outcome = env
+                .run_process(
+                    ProcessRequest {
+                        program: req.program,
+                        args: req.args,
+                        cwd: req.cwd,
+                        env: req.env,
+                        stdin: req.stdin,
+                        timeout_ms: req.timeout_ms.or(ctx.timeout_ms),
+                        stream: ctx.stream,
+                    },
+                    policy,
+                    ProcessIo {
+                        actor_id: ctx.actor_id.clone(),
+                        cancel: ctx.cancel.clone(),
+                        delta_tx: ctx.delta_tx.clone(),
+                    },
+                )
+                .await?;
+            let res = ProcessRunResult {
+                exit_code: outcome.exit_code,
+                stdout: outcome.stdout,
+                stderr: outcome.stderr,
+                timed_out: outcome.timed_out,
+                sandboxed: outcome.sandbox.sandboxed,
+                duration_ms: outcome.duration_ms,
+                sandbox: Some(outcome.sandbox),
+            };
+            return Ok(DriverOutcome {
+                output: serde_json::to_value(res).map_err(|e| {
+                    KernelError::new(
+                        KernelErrorCode::InternalError,
+                        format!("serialize process result: {e}"),
+                    )
+                })?,
+                usage: UsageTotals {
+                    invocations: 1,
+                    ..Default::default()
+                },
+                read_bytes: 0,
+            });
+        }
 
         let start = Instant::now();
         let (mut cmd, sandboxed) = build_command(
@@ -164,6 +213,7 @@ impl ProcessDriver {
             timed_out,
             sandboxed,
             duration_ms,
+            sandbox: None,
         };
         Ok(DriverOutcome {
             output: serde_json::to_value(res).map_err(|e| {
@@ -239,7 +289,7 @@ mod tests {
     use tempfile::tempdir;
     use tokio_util::sync::CancellationToken;
 
-    use kernel_protocol::{MountMode, MountSpec};
+    use duya_protocol::{MountMode, MountSpec};
 
     use super::*;
 
@@ -277,6 +327,8 @@ mod tests {
             delta_tx: None,
             allow_private_ips: false,
             max_response_bytes: None,
+            environment: None,
+            effective_policy: None,
         };
 
         // 1. Writing inside /workspace (ReadWrite) succeeds & cwd is virtual `/workspace`!
@@ -335,5 +387,45 @@ mod tests {
             .unwrap();
         assert_ne!(hide_fail.output["exit_code"], 0);
         assert!(!hide_fail.output["stdout"].as_str().unwrap().contains("never-visible"));
+    }
+
+    #[tokio::test]
+    async fn bwrap_sandbox_resolves_localhost_and_current_user() {
+        if !cfg!(target_os = "linux") || crate::sandbox::find_bwrap_binary().is_none() {
+            return;
+        }
+        let rw_dir = tempdir().unwrap();
+        let mounts = vec![MountSpec {
+            virtual_path: "/workspace".into(),
+            host_path: rw_dir.path().to_string_lossy().into_owned(),
+            mode: MountMode::ReadWrite,
+        }];
+        let driver = ProcessDriver::new(SandboxMode::Enforce);
+        let ctx = DispatchContext {
+            actor_id: "a1".into(),
+            call_id: "c1".into(),
+            mounts,
+            stream: false,
+            timeout_ms: Some(5000),
+            cancel: CancellationToken::new(),
+            delta_tx: None,
+            allow_private_ips: false,
+            max_response_bytes: None,
+            environment: None,
+            effective_policy: None,
+        };
+        let out = driver
+            .invoke(
+                "run",
+                json!({
+                    "program": "/bin/sh",
+                    "args": ["-c", "getent hosts localhost && id -un"],
+                    "cwd": "/workspace"
+                }),
+                &ctx,
+            )
+            .await
+            .unwrap();
+        assert_eq!(out.output["exit_code"], 0, "stderr: {}", out.output["stderr"]);
     }
 }

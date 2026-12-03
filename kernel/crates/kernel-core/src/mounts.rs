@@ -1,6 +1,6 @@
 //! Virtual path normalization and Mount Table resolution.
 
-use kernel_protocol::{KernelError, KernelErrorCode, MountMode, MountSpec};
+use duya_protocol::{KernelError, KernelErrorCode, MountMode, MountSpec};
 
 /// Normalizes a virtual path to a canonical absolute POSIX path (e.g. `"/workspace/src"`).
 /// Rejects relative paths, null bytes, backslashes, or any `..` traversal component.

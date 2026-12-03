@@ -1,6 +1,7 @@
 {
   "name": "@duya/harness-sdk",
   "version": "0.1.0",
+  "private": true,
   "description": "Low-level TypeScript SDK for Duya Kernel harness processes.",
   "license": "MIT",
   "repository": {

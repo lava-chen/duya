@@ -5,7 +5,7 @@ default: check test
 
 # Regenerate canonical JSON Schema (`protocol/v1/schema.json`) and `@duya/protocol` TS types.
 codegen:
-    cargo run -p kernel-protocol --bin export_schema
+    cargo run -p duya-protocol --bin export_schema
 
 # Strict lint across all crates and targets.
 check:

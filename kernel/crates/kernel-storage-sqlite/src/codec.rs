@@ -1,6 +1,6 @@
 //! Inline `zstd` compression for payloads exceeding 4 KiB (spec §9.1).
 
-use kernel_protocol::{DEFAULT_COMPRESSION_THRESHOLD_BYTES, JsonValue, KernelError, KernelErrorCode};
+use duya_protocol::{DEFAULT_COMPRESSION_THRESHOLD_BYTES, JsonValue, KernelError, KernelErrorCode};
 
 const ZSTD_LEVEL: i32 = 3;
 

@@ -10,9 +10,31 @@ use std::path::{Path, PathBuf};
 use tokio::process::Command;
 
 use kernel_core::{normalize_virtual_path, resolve_mount};
-use kernel_protocol::{KernelError, KernelErrorCode, MountMode, MountSpec};
+use duya_protocol::{KernelError, KernelErrorCode, MountMode, MountSpec};
 
 const DEFAULT_SAFE_PATH: &str = "/usr/local/bin:/usr/bin:/bin";
+
+/// Name-service and runtime files that libc, test runners (e.g. Vitest binding
+/// `localhost`), `git`, and `id` consult even when the network is isolated.
+/// Without `hosts`/`nsswitch.conf`, `localhost` lookups fail inside the sandbox.
+const LEGACY_ETC_FILES: &[&str] = &[
+    "/etc/ld.so.cache",
+    "/etc/ld.so.conf",
+    "/etc/ld.so.conf.d",
+    "/etc/alternatives",
+    "/etc/ssl",
+    "/etc/pki",
+    "/etc/ca-certificates",
+    "/etc/crypto-policies",
+    "/etc/hosts",
+    "/etc/host.conf",
+    "/etc/gai.conf",
+    "/etc/nsswitch.conf",
+    "/etc/passwd",
+    "/etc/group",
+    "/etc/localtime",
+    "/etc/mime.types",
+];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum SandboxMode {
@@ -89,6 +111,9 @@ pub fn build_command(
     if let Some(bwrap_path) = use_bwrap {
         let mut cmd = Command::new(bwrap_path);
         cmd.arg("--die-with-parent")
+            // Detach from the controlling terminal so sandboxed code cannot inject
+            // keystrokes into the parent TTY via TIOCSTI.
+            .arg("--new-session")
             .arg("--unshare-pid")
             .arg("--unshare-ipc")
             .arg("--unshare-uts")
@@ -110,7 +135,7 @@ pub fn build_command(
                 cmd.arg("--ro-bind").arg(sys_dir).arg(sys_dir);
             }
         }
-        for sys_file in ["/etc/ld.so.cache", "/etc/alternatives", "/etc/ssl/certs"] {
+        for sys_file in LEGACY_ETC_FILES {
             if Path::new(sys_file).exists() {
                 cmd.arg("--ro-bind").arg(sys_file).arg(sys_file);
             }

@@ -3,7 +3,7 @@
 
 use std::path::PathBuf;
 
-use kernel_protocol::ProtocolSchemaBundle;
+use duya_protocol::ProtocolSchemaBundle;
 use schemars::schema_for;
 use ts_rs::TS;
 

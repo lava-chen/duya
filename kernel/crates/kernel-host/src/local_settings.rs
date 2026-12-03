@@ -1,0 +1,373 @@
+//! Local product configuration, exposed only to authenticated loopback clients.
+use duya_protocol::{KernelError, KernelErrorCode};
+use serde_json::{Value, json};
+use std::os::unix::fs::OpenOptionsExt;
+use std::{
+    fs,
+    io::Write,
+    path::{Path, PathBuf},
+    sync::Mutex,
+};
+
+const CODING: &str = "builtin:duya-coding";
+
+pub(crate) struct LocalSettings {
+    token: String,
+    root: PathBuf,
+    writes: Mutex<()>,
+}
+
+fn invalid(message: &str) -> KernelError {
+    KernelError::new(KernelErrorCode::InvalidArgument, message)
+}
+
+fn read(path: &Path, fallback: Value) -> Result<Value, KernelError> {
+    match fs::metadata(path) {
+        Ok(meta) if meta.len() <= 4_194_304 => {}
+        Ok(_) => return Err(invalid("Configuration file is too large")),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(fallback),
+        Err(_) => return Err(invalid("Configuration could not be read")),
+    }
+    let body = fs::read_to_string(path).map_err(|_| invalid("Configuration could not be read"))?;
+    serde_json::from_str(&body).map_err(|_| invalid("Configuration is invalid and was not changed"))
+}
+
+fn write(path: &Path, value: &Value) -> Result<(), KernelError> {
+    let tmp = path.with_extension(format!("{}.tmp", ulid::Ulid::new()));
+    let res = (|| -> std::io::Result<()> {
+        let mut f = fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(&tmp)?;
+        f.write_all(serde_json::to_string_pretty(value)?.as_bytes())?;
+        f.sync_all()?;
+        fs::rename(&tmp, path)
+    })();
+    if res.is_err() {
+        let _ = fs::remove_file(tmp);
+    }
+    res.map_err(|_| invalid("Configuration could not be saved"))
+}
+
+fn field<'a>(payload: &'a Value, key: &str) -> Result<&'a str, KernelError> {
+    payload
+        .get(key)
+        .and_then(Value::as_str)
+        .filter(|s| !s.trim().is_empty() && s.len() <= 256)
+        .map(str::trim)
+        .ok_or_else(|| invalid("Required configuration field is invalid"))
+}
+
+fn ids(prefs: &Value, key: &str) -> Result<Vec<String>, KernelError> {
+    match prefs.get(key) {
+        None => Ok(Vec::new()),
+        Some(value) => value
+            .as_array()
+            .ok_or_else(|| invalid("Invalid plug-in preferences"))?
+            .iter()
+            .map(|v| {
+                v.as_str()
+                    .map(str::to_owned)
+                    .ok_or_else(|| invalid("Invalid plug-in ID"))
+            })
+            .collect(),
+    }
+}
+
+impl LocalSettings {
+    pub(crate) fn new(token: String, root: PathBuf) -> Self {
+        Self {
+            token,
+            root,
+            writes: Mutex::new(()),
+        }
+    }
+    pub(crate) fn write_endpoint(
+        &self, socket: &Path, addr: std::net::SocketAddr,
+    ) -> Result<PathBuf, KernelError> {
+        use std::os::unix::fs::MetadataExt;
+        let meta = fs::symlink_metadata(socket).map_err(|_| invalid("Could not identify the Kernel socket"))?;
+        let file = self.root.join("kernel-endpoint.json");
+        write(&file, &json!({
+            "version": 1,
+            "wsUrl": format!("ws://{addr}/"),
+            "token": self.token,
+            "socketDevice": meta.dev().to_string(),
+            "socketInode": meta.ino().to_string(),
+        }))?;
+        Ok(file)
+    }
+
+    pub(crate) fn accepts(&self, offered: Option<&str>) -> bool {
+        let Some(header) = offered else { return false };
+        let mut listed = false;
+        let mut auth = false;
+        for item in header.split(',').map(str::trim) {
+            if item == "duya.v1" {
+                listed = true;
+            }
+            if let Some(candidate) = item.strip_prefix("duya.auth.")
+                && candidate.len() == self.token.len()
+            {
+                auth |= candidate
+                    .bytes()
+                    .zip(self.token.bytes())
+                    .fold(0u8, |acc, (a, b)| acc | (a ^ b))
+                    == 0;
+            }
+        }
+        listed && auth
+    }
+
+    pub(crate) fn dispatch(&self, op: &str, payload: Value) -> Result<Value, KernelError> {
+        let _guard = self
+            .writes
+            .lock()
+            .map_err(|_| invalid("Configuration is busy"))?;
+        match op {
+            "config.models.list" => self.models(),
+            "config.models.save" => self.save_model(&payload),
+            "config.plugins.list" => self.plugins(),
+            "config.plugins.toggle" => self.toggle_plugin(&payload),
+            "config.plugins.open" => self.open_plugin(&payload),
+            _ => Err(invalid("Unknown configuration operation")),
+        }
+    }
+
+    fn accounts(&self) -> Result<Vec<Value>, KernelError> {
+        let raw = read(&self.root.join("accounts.json"), json!({}))?;
+        Ok(raw.as_object().into_iter().flat_map(|o| o.values()).filter_map(|entry| {
+            let meta = entry.get("meta")?;
+            if entry.get("credential").is_none_or(Value::is_null) || meta["status"] == "needs_reauth" { return None; }
+            let id = meta["accountId"].as_str()?;
+            Some(json!({"accountId":id,"providerId":meta["providerId"].as_str()?,"label":meta["label"].as_str().unwrap_or(id)}))
+        }).collect())
+    }
+
+    fn profile_file(&self) -> Result<(Value, Vec<Value>), KernelError> {
+        let value = read(&self.root.join("models.json"), json!({"profiles": []}))?;
+        if let Some(entries) = value.as_array() {
+            return Ok((json!({}), entries.clone()));
+        }
+        let entries = value
+            .get("profiles")
+            .and_then(Value::as_array)
+            .ok_or_else(|| invalid("Invalid model preferences"))?
+            .clone();
+        Ok((value, entries))
+    }
+
+    fn models(&self) -> Result<Value, KernelError> {
+        let (_, entries) = self.profile_file()?;
+        let profiles: Vec<_> = entries
+            .iter()
+            .filter_map(|m| {
+                Some(json!({
+                    "id":m["id"].as_str()?,
+                    "providerId":m["providerId"].as_str().or_else(|| m["protocol"].as_str())?,
+                    "modelId":m["modelId"].as_str().or_else(|| m["upstreamModel"].as_str())?,
+                    "accountId":m["accountId"].as_str(), "baseUrl":m["baseUrlOverride"].as_str(),
+                    "legacy":m["accountId"].as_str().is_none()
+                }))
+            })
+            .collect();
+        Ok(json!({"profiles":profiles,"accounts":self.accounts()?}))
+    }
+
+    fn save_model(&self, input: &Value) -> Result<Value, KernelError> {
+        let id = field(input, "id")?;
+        let model = field(input, "modelId")?;
+        let account = field(input, "accountId")?;
+        let provider = field(input, "providerId")?;
+        if id.len() > 80
+            || !id
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b"_.-".contains(&b))
+        {
+            return Err(invalid("Invalid model profile ID"));
+        }
+        if !self
+            .accounts()?
+            .iter()
+            .any(|p| p["accountId"] == account && p["providerId"] == provider)
+        {
+            return Err(invalid("Provider account is unavailable"));
+        }
+        let base = input["baseUrl"]
+            .as_str()
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+        if let Some(base) = base {
+            let u = url::Url::parse(base).map_err(|_| invalid("Enter a valid HTTP(S) endpoint"))?;
+            if base.len() > 2048
+                || !matches!(u.scheme(), "http" | "https")
+                || !u.username().is_empty()
+                || u.password().is_some()
+            {
+                return Err(invalid("Endpoint must be HTTP(S) without credentials"));
+            }
+        }
+        let (mut wrapper, mut models) = self.profile_file()?;
+        let pos = models.iter().position(|m| m["id"] == id);
+        let mut profile = match pos {
+            Some(i) if models[i]["accountId"].is_string() => models[i].clone(),
+            Some(_) => return Err(invalid("Legacy profile is read-only; choose a new ID")),
+            None => json!({}),
+        };
+        profile["id"] = json!(id);
+        profile["providerId"] = json!(provider);
+        profile["modelId"] = json!(model);
+        profile["accountId"] = json!(account);
+        if let Some(base) = base {
+            profile["baseUrlOverride"] = json!(base);
+        } else if let Some(m) = profile.as_object_mut() {
+            m.remove("baseUrlOverride");
+        }
+        if let Some(i) = pos {
+            models[i] = profile;
+        } else {
+            models.push(profile);
+        }
+        wrapper["profiles"] = json!(models);
+        write(&self.root.join("models.json"), &wrapper)?;
+        self.models()
+    }
+
+    fn plugin_file(&self) -> Result<Value, KernelError> {
+        let value = read(&self.root.join("plugins.json"), json!({}))?;
+        if !value.is_object() {
+            return Err(invalid("Invalid plug-in preferences"));
+        }
+        Ok(value)
+    }
+
+    fn sandbox_entry<'a>(manifest: &'a Value) -> Option<&'a str> {
+        let ui = manifest.get("contributes")?.get("ui")?;
+        if ui
+            .get("trustTier")
+            .and_then(Value::as_str)
+            .unwrap_or("sandbox-iframe")
+            != "sandbox-iframe"
+        {
+            return None;
+        }
+        if let Some(targets) = ui.get("targets") {
+            if !targets.as_array()?.iter().any(|t| t == "desktop") {
+                return None;
+            }
+        }
+        ui.get("entry")?
+            .as_str()
+            .filter(|entry| entry.ends_with(".html"))
+    }
+
+    fn open_plugin(&self, input: &Value) -> Result<Value, KernelError> {
+        let id = field(input, "id")?;
+        if !self
+            .plugins()?
+            .as_array()
+            .expect("list")
+            .iter()
+            .any(|p| p["id"] == id && p["enabled"] == true && p["view"] == true)
+        {
+            return Err(invalid("Plug-in view is not enabled"));
+        }
+        let plugins = self.root.join("plugins");
+        let dirs = fs::read_dir(&plugins).map_err(|_| invalid("Plug-in directory unavailable"))?;
+        for path in dirs
+            .filter_map(Result::ok)
+            .filter(|d| d.file_type().is_ok_and(|t| t.is_dir()))
+            .map(|d| d.path())
+        {
+            let Ok(manifest) = read(&path.join("duya-plugin.json"), Value::Null) else {
+                continue;
+            };
+            if manifest["id"] != id {
+                continue;
+            }
+            let entry = Self::sandbox_entry(&manifest)
+                .ok_or_else(|| invalid("Unsupported plug-in view"))?;
+            let root = path
+                .canonicalize()
+                .map_err(|_| invalid("Invalid plug-in directory"))?;
+            let resolved = root
+                .join(entry)
+                .canonicalize()
+                .map_err(|_| invalid("Plug-in view missing"))?;
+            if !resolved.starts_with(&root)
+                || !fs::metadata(&resolved).is_ok_and(|m| m.is_file() && m.len() <= 524_288)
+            {
+                return Err(invalid("Invalid plug-in view"));
+            }
+            let html = fs::read_to_string(resolved)
+                .map_err(|_| invalid("Plug-in view could not be read"))?;
+            return Ok(
+                json!({"id":id,"title":manifest["name"].as_str().unwrap_or(id),"html":html}),
+            );
+        }
+        Err(invalid("Plug-in view was not found"))
+    }
+
+    fn plugins(&self) -> Result<Value, KernelError> {
+        let prefs = self.plugin_file()?;
+        let enabled = ids(&prefs, "enabled")?;
+        let disabled = ids(&prefs, "disabled")?;
+        let mut items = vec![
+            json!({"id":CODING,"name":"Coding","enabled":!disabled.iter().any(|v| v == CODING),"builtin":true,"view":true}),
+        ];
+        let plugins = self.root.join("plugins");
+        if let Ok(dirs) = fs::read_dir(&plugins) {
+            for path in dirs
+                .filter_map(Result::ok)
+                .filter(|d| d.file_type().is_ok_and(|t| t.is_dir()))
+                .map(|d| d.path())
+            {
+                let Ok(m) = read(&path.join("duya-plugin.json"), Value::Null) else {
+                    continue;
+                };
+                let Some(id) = m["id"]
+                    .as_str()
+                    .filter(|s| !s.is_empty() && s.len() <= 256 && *s != CODING)
+                else {
+                    continue;
+                };
+                if items.iter().any(|v| v["id"] == id) {
+                    continue;
+                }
+                items.push(json!({"id":id,"name":m["name"].as_str().unwrap_or(id),"description":m["description"].as_str().map(|s| s.chars().take(200).collect::<String>()),"view":Self::sandbox_entry(&m).is_some(),"enabled":!disabled.iter().any(|p| p == id) && (enabled.is_empty() || enabled.iter().any(|p| p == id))}));
+            }
+        }
+        Ok(json!(items))
+    }
+
+    fn toggle_plugin(&self, input: &Value) -> Result<Value, KernelError> {
+        let id = field(input, "id")?;
+        let on = input["enabled"]
+            .as_bool()
+            .ok_or_else(|| invalid("Invalid plug-in preference"))?;
+        if !self
+            .plugins()?
+            .as_array()
+            .expect("list")
+            .iter()
+            .any(|p| p["id"] == id)
+        {
+            return Err(invalid("Unknown plug-in"));
+        }
+        let mut prefs = self.plugin_file()?;
+        let mut disabled = ids(&prefs, "disabled")?;
+        let mut enabled = ids(&prefs, "enabled")?;
+        disabled.retain(|p| p != id);
+        if !on {
+            disabled.push(id.into());
+        }
+        if on && id != CODING && !enabled.is_empty() && !enabled.iter().any(|p| p == id) {
+            enabled.push(id.into());
+            prefs["enabled"] = json!(enabled);
+        }
+        prefs["disabled"] = json!(disabled);
+        write(&self.root.join("plugins.json"), &prefs)?;
+        self.plugins()
+    }
+}

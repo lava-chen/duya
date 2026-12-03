@@ -13,9 +13,10 @@ use std::sync::Arc;
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 
-use kernel_protocol::{
+use duya_protocol::{
     JsonValue, KernelError, KernelErrorCode, MountSpec, ResourceDescriptor, UsageTotals,
 };
+use kernel_environment::{EffectivePolicy, Environment};
 
 pub use fs::LocalFsDriver;
 pub use net::NetDriver;
@@ -35,7 +36,7 @@ pub struct DriverOutcome {
     pub read_bytes: u64,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct DispatchContext {
     pub actor_id: String,
     pub call_id: String,
@@ -48,6 +49,10 @@ pub struct DispatchContext {
     pub allow_private_ips: bool,
     /// Derived from GrantConstraints.max_bytes.
     pub max_response_bytes: Option<u64>,
+    /// Resolved Environment handle when the actor has an `EnvironmentBinding`.
+    pub environment: Option<Arc<dyn Environment>>,
+    /// Per-invocation compiled security policy (RFC 0001).
+    pub effective_policy: Option<EffectivePolicy>,
 }
 
 /// Top-level dispatcher combining built-in drivers and dynamically mounted providers.

@@ -6,6 +6,7 @@
 pub mod actor;
 pub mod channel;
 pub mod effect;
+pub mod environment;
 pub mod ids;
 pub mod journal;
 pub mod resource;
@@ -15,6 +16,7 @@ pub mod wire;
 pub use actor::*;
 pub use channel::*;
 pub use effect::*;
+pub use environment::*;
 pub use ids::*;
 pub use journal::*;
 pub use resource::*;

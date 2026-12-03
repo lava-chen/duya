@@ -48,6 +48,7 @@ pub mod event_types {
 
     pub const GRANT_ADDED: &str = "GRANT_ADDED";
     pub const GRANT_REVOKED: &str = "GRANT_REVOKED";
+    pub const GRANT_POLICY_CHANGED: &str = "GRANT_POLICY_CHANGED";
     pub const TRAP_RAISED: &str = "TRAP_RAISED";
     pub const TRAP_RESOLVED: &str = "TRAP_RESOLVED";
 

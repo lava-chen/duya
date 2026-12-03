@@ -11,7 +11,7 @@ use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::net::UnixStream;
 use tokio::sync::RwLock;
 
-use kernel_protocol::{
+use duya_protocol::{
     JsonValue, KernelError, KernelErrorCode, MAX_FRAME_BYTES, ProviderEndpoint, PushEvent,
     ResourceDescriptor, UsageTotals, WireFrame,
 };

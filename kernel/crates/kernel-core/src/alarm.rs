@@ -1,6 +1,6 @@
 //! Pure Alarm trigger evaluation (At / Delay / Interval / 5-field UTC Cron).
 
-use kernel_protocol::{AlarmTrigger, KernelError, KernelErrorCode, TimestampMs};
+use duya_protocol::{AlarmTrigger, KernelError, KernelErrorCode, TimestampMs};
 
 /// Reserved alarm key representing an anonymous one-shot `park(wake_at_ms)` timer
 /// so `park(wake_at_ms)` and named alarms share a single unified scheduler table.

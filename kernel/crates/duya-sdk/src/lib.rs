@@ -1,7 +1,14 @@
-//! Rust Harness and Control-Plane Client SDK for `duya-kerneld`.
+//! Rust SDK for `duya-kerneld`.
 //!
-//! Speaks the canonical v1 UTF-8 NDJSON `WireFrame` protocol over Unix domain
-//! sockets without depending on any kernel runtime or storage internals.
+//! The crate is split into two layers:
+//!
+//! - [`protocol`] exposes the raw v1 wire frames, payloads, and schemas for
+//!   advanced integrations.
+//! - [`KernelClient`] is the control-plane client, while [`HarnessClient`] is
+//!   the actor-side syscall client. Both speak UTF-8 NDJSON over Unix domain
+//!   sockets without depending on kernel runtime or storage internals.
+
+pub use duya_protocol as protocol;
 
 use std::collections::HashMap;
 use std::path::Path;
@@ -16,7 +23,7 @@ use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::net::UnixStream;
 use tokio::sync::{Mutex, mpsc, oneshot};
 
-use kernel_protocol::{
+use duya_protocol::{
     ActorId, ActorSpawnReply, BootstrapReply, ChannelMessage, ClientControlSignal,
     ClientSendChannelRequest, ClientSpawnActorRequest, CommitReply, CommitRequest, HeartbeatReply,
     HelloReply, HelloRequest, InvokeReply, InvokeRequest, JsonValue, KernelError,
@@ -90,7 +97,7 @@ impl UdsWireSession {
                                         } else {
                                             let err = error.unwrap_or_else(|| {
                                                 KernelError::new(
-                                                    kernel_protocol::KernelErrorCode::InternalError,
+                                                    duya_protocol::KernelErrorCode::InternalError,
                                                     "kernel returned error reply without payload",
                                                 )
                                             });
@@ -110,7 +117,7 @@ impl UdsWireSession {
             let mut map = pending_reader.lock().await;
             for (_, tx) in map.drain() {
                 let _ = tx.send(Err(KernelError::new(
-                    kernel_protocol::KernelErrorCode::InternalError,
+                    duya_protocol::KernelErrorCode::InternalError,
                     "kernel socket closed",
                 )));
             }

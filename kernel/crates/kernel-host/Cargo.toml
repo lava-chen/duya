@@ -4,13 +4,18 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 rust-version.workspace = true
+description = "Host runtime serving the Duya microkernel protocol over UDS and WebSocket."
+repository.workspace = true
+homepage.workspace = true
 
 [dependencies]
 dashmap.workspace = true
 futures-util.workspace = true
 kernel-core.workspace = true
 kernel-drivers.workspace = true
-kernel-protocol.workspace = true
+kernel-environment.workspace = true
+kernel-env-local.workspace = true
+duya-protocol.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 tokio.workspace = true

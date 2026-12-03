@@ -18,7 +18,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 use url::Url;
 
-use kernel_protocol::{
+use duya_protocol::{
     FileEncoding, JsonValue, KernelError, KernelErrorCode, ResourceDescriptor, UsageTotals,
 };
 
@@ -373,6 +373,8 @@ mod tests {
             delta_tx: None,
             allow_private_ips: false,
             max_response_bytes: None,
+            environment: None,
+            effective_policy: None,
         };
         let ssrf_err = driver
             .invoke(

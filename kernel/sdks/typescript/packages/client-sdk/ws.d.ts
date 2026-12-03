@@ -8,6 +8,7 @@ import type {
   ClientSpawnActorRequest,
   EffectIntentRecord,
   EffectStatus,
+  GrantPolicy,
   GrantSpec,
   HarnessSpec,
   JournalEvent,
@@ -119,6 +120,8 @@ export declare class KernelClient {
     registerProvider(req: RegisterProviderRequest): Promise<{ registered: boolean }>;
     unregisterProvider(prefix: string): Promise<{ unregistered: boolean }>;
     list(prefix?: string | null): Promise<{ resources: ResourceDescriptor[] }>;
+    grants(actorId: string): Promise<{ grants: CapabilityGrant[] }>;
+    setGrantPolicies(actorId: string, policies: Readonly<Record<string, GrantPolicy>>): Promise<{ updated: boolean }>;
     grant(actorId: string, grant: GrantSpec): Promise<{ grant: CapabilityGrant }>;
     revoke(actorId: string, grantId: string): Promise<{ revoked: boolean }>;
   };
@@ -169,4 +172,4 @@ export declare class KernelClient {
   close(): void;
 }
 
-export declare function connectWsClient(wsUrl: string): Promise<KernelClient>;
+export declare function connectWsClient(wsUrl: string, options?: { token?: string }): Promise<KernelClient>;

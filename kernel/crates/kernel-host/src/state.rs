@@ -8,9 +8,9 @@ use dashmap::DashMap;
 use tokio::sync::{Notify, RwLock, broadcast, mpsc};
 use tokio_util::sync::CancellationToken;
 
-use kernel_protocol::{
-    ActorId, BudgetSpec, CallId, CapabilityGrant, ConnectionId, HarnessSpec, JournalEvent,
-    JsonValue, LeaseEpoch, MountSpec, TrapDecision, TrapId, UsageTotals, WireFrame,
+use duya_protocol::{
+    ActorId, BudgetSpec, CallId, CapabilityGrant, ConnectionId, EnvironmentBinding, HarnessSpec,
+    JournalEvent, JsonValue, LeaseEpoch, MountSpec, TrapDecision, TrapId, UsageTotals, WireFrame,
 };
 
 /// Live in-memory handle for an `ACTIVE` (or `STARTING`) actor.
@@ -21,6 +21,7 @@ pub struct ActiveActorHandle {
     pub connection_id: ConnectionId,
     pub lease_expires_at_ms: AtomicI64,
     pub mounts: RwLock<Vec<MountSpec>>,
+    pub environment: RwLock<Option<EnvironmentBinding>>,
     pub grants: RwLock<Vec<CapabilityGrant>>,
     pub budget: RwLock<BudgetSpec>,
     pub settled_usage: RwLock<UsageTotals>,

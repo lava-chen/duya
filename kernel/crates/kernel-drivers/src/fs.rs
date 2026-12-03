@@ -20,7 +20,8 @@ use tokio::sync::Mutex as AsyncMutex;
 use ulid::Ulid;
 
 use kernel_core::{resolve_mount, sha256_hex};
-use kernel_protocol::{
+use kernel_environment::{compile_fs_mounts, is_path_denied};
+use duya_protocol::{
     FileEncoding, FsDirEntry, FsEntryKind, FsMkdirArgs, FsMkdirResult, FsReadArgs, FsReadResult,
     FsReaddirArgs, FsReaddirResult, FsRemoveArgs, FsRemoveResult, FsRenameArgs, FsRenameResult,
     FsStatArgs, FsStatResult, FsWriteArgs, FsWriteResult, JsonValue, KernelError, KernelErrorCode,
@@ -84,6 +85,88 @@ impl LocalFsDriver {
         Arc::clone(&self.stripes[idx])
     }
 
+    fn canonicalize_with_existing_ancestor(path: &std::path::Path) -> Option<std::path::PathBuf> {
+        if let Ok(canon) = std::fs::canonicalize(path) {
+            return Some(canon);
+        }
+        let mut remainder: Vec<std::ffi::OsString> = Vec::new();
+        let mut cursor = path.to_path_buf();
+        while !cursor.exists() {
+            let name = cursor.file_name()?.to_os_string();
+            remainder.push(name);
+            cursor = cursor.parent()?.to_path_buf();
+        }
+        let mut canon = std::fs::canonicalize(&cursor).ok()?;
+        for part in remainder.into_iter().rev() {
+            canon.push(part);
+        }
+        Some(canon)
+    }
+
+    fn is_git_hooks_path(path: &std::path::Path, roots: &[duya_protocol::WorkspaceRoot]) -> bool {
+        roots.iter().any(|r| {
+            let hooks = std::path::Path::new(&r.path).join(".git/hooks");
+            if path == hooks || path.starts_with(&hooks) {
+                return true;
+            }
+            if let (Ok(p_canon), Ok(h_canon)) = (
+                Self::canonicalize_with_existing_ancestor(path).ok_or(()),
+                std::fs::canonicalize(&hooks),
+            ) {
+                return p_canon == h_canon || p_canon.starts_with(&h_canon);
+            }
+            false
+        })
+    }
+
+    fn resolve_for_ctx(
+        ctx: &DispatchContext,
+        path: &str,
+        require_write: bool,
+    ) -> Result<(MountSpec, String), KernelError> {
+        if let Some(policy) = &ctx.effective_policy {
+            let compiled = compile_fs_mounts(policy);
+            let (mount, rel) = resolve_mount(&compiled, path, require_write)?;
+            let mount = mount.clone();
+            let host_full = if rel.is_empty() {
+                mount.host_path.clone()
+            } else if mount.host_path == "/" {
+                format!("/{rel}")
+            } else {
+                format!("{}/{rel}", mount.host_path.trim_end_matches('/'))
+            };
+            let deny = policy.policy.read.deny();
+            if is_path_denied(&host_full, deny) {
+                return Err(KernelError::new(
+                    KernelErrorCode::CapabilityDenied,
+                    format!("path is denied by security policy: {path}"),
+                ));
+            }
+            if let Some(canon) = Self::canonicalize_with_existing_ancestor(std::path::Path::new(&host_full))
+                && let Some(canon_str) = canon.to_str()
+                && is_path_denied(canon_str, deny)
+            {
+                return Err(KernelError::new(
+                    KernelErrorCode::CapabilityDenied,
+                    format!("path target is denied by security policy: {path}"),
+                ));
+            }
+            if require_write
+                && policy.profile == duya_protocol::SecurityProfile::Workspace
+                && policy.policy.sandbox == duya_protocol::SandboxRequirement::Required
+                && Self::is_git_hooks_path(std::path::Path::new(&host_full), &policy.workspace_roots)
+            {
+                return Err(KernelError::new(
+                    KernelErrorCode::CapabilityDenied,
+                    format!("writing inside .git/hooks is denied in workspace profile: {path}"),
+                ));
+            }
+            return Ok((mount, rel));
+        }
+        let (mount, rel) = resolve_mount(&ctx.mounts, path, require_write)?;
+        Ok((mount.clone(), rel))
+    }
+
     pub async fn invoke(
         &self,
         action: &str,
@@ -93,8 +176,8 @@ impl LocalFsDriver {
         match action {
             "stat" => {
                 let req: FsStatArgs = parse_args(args)?;
-                let (mount, rel) = resolve_mount(&ctx.mounts, &req.path, false)?;
-                let res = self.do_stat(mount, &rel, req.compute_etag)?;
+                let (mount, rel) = Self::resolve_for_ctx(ctx, &req.path, false)?;
+                let res = self.do_stat(&mount, &rel, req.compute_etag)?;
                 Ok(DriverOutcome {
                     output: serde_json::to_value(res).map_err(ser_err)?,
                     usage: UsageTotals::default(),
@@ -103,8 +186,8 @@ impl LocalFsDriver {
             }
             "read" => {
                 let req: FsReadArgs = parse_args(args)?;
-                let (mount, rel) = resolve_mount(&ctx.mounts, &req.path, false)?;
-                let res = self.do_read(mount, &rel, &req)?;
+                let (mount, rel) = Self::resolve_for_ctx(ctx, &req.path, false)?;
+                let res = self.do_read(&mount, &rel, &req)?;
                 let read_bytes = res.bytes_read;
                 Ok(DriverOutcome {
                     output: serde_json::to_value(res).map_err(ser_err)?,
@@ -114,8 +197,8 @@ impl LocalFsDriver {
             }
             "readdir" => {
                 let req: FsReaddirArgs = parse_args(args)?;
-                let (mount, rel) = resolve_mount(&ctx.mounts, &req.path, false)?;
-                let res = self.do_readdir(mount, &rel, &req)?;
+                let (mount, rel) = Self::resolve_for_ctx(ctx, &req.path, false)?;
+                let res = self.do_readdir(&mount, &rel, &req)?;
                 Ok(DriverOutcome {
                     output: serde_json::to_value(res).map_err(ser_err)?,
                     usage: UsageTotals::default(),
@@ -124,10 +207,10 @@ impl LocalFsDriver {
             }
             "write" => {
                 let req: FsWriteArgs = parse_args(args)?;
-                let (mount, rel) = resolve_mount(&ctx.mounts, &req.path, true)?;
+                let (mount, rel) = Self::resolve_for_ctx(ctx, &req.path, true)?;
                 let stripe = self.stripe_for(&format!("{}:{}", mount.host_path, rel));
                 let _guard = stripe.lock().await;
-                let res = self.do_write(mount, &rel, &req)?;
+                let res = self.do_write(&mount, &rel, &req)?;
                 Ok(DriverOutcome {
                     output: serde_json::to_value(res).map_err(ser_err)?,
                     usage: UsageTotals {
@@ -139,8 +222,8 @@ impl LocalFsDriver {
             }
             "mkdir" => {
                 let req: FsMkdirArgs = parse_args(args)?;
-                let (mount, rel) = resolve_mount(&ctx.mounts, &req.path, true)?;
-                let res = self.do_mkdir(mount, &rel, req.recursive)?;
+                let (mount, rel) = Self::resolve_for_ctx(ctx, &req.path, true)?;
+                let res = self.do_mkdir(&mount, &rel, req.recursive)?;
                 Ok(DriverOutcome {
                     output: serde_json::to_value(res).map_err(ser_err)?,
                     usage: UsageTotals {
@@ -152,10 +235,10 @@ impl LocalFsDriver {
             }
             "remove" => {
                 let req: FsRemoveArgs = parse_args(args)?;
-                let (mount, rel) = resolve_mount(&ctx.mounts, &req.path, true)?;
+                let (mount, rel) = Self::resolve_for_ctx(ctx, &req.path, true)?;
                 let stripe = self.stripe_for(&format!("{}:{}", mount.host_path, rel));
                 let _guard = stripe.lock().await;
-                let res = self.do_remove(mount, &rel, &req)?;
+                let res = self.do_remove(&mount, &rel, &req)?;
                 Ok(DriverOutcome {
                     output: serde_json::to_value(res).map_err(ser_err)?,
                     usage: UsageTotals {
@@ -167,8 +250,8 @@ impl LocalFsDriver {
             }
             "rename" => {
                 let req: FsRenameArgs = parse_args(args)?;
-                let (from_m, from_rel) = resolve_mount(&ctx.mounts, &req.from, true)?;
-                let (to_m, to_rel) = resolve_mount(&ctx.mounts, &req.to, true)?;
+                let (from_m, from_rel) = Self::resolve_for_ctx(ctx, &req.from, true)?;
+                let (to_m, to_rel) = Self::resolve_for_ctx(ctx, &req.to, true)?;
                 if from_m.virtual_path != to_m.virtual_path || from_m.host_path != to_m.host_path {
                     return Err(KernelError::new(
                         KernelErrorCode::CrossMountRename,
@@ -189,7 +272,7 @@ impl LocalFsDriver {
                 } else {
                     Some(s2.lock().await)
                 };
-                let res = self.do_rename(from_m, &from_rel, &to_rel, req.overwrite)?;
+                let res = self.do_rename(&from_m, &from_rel, &to_rel, req.overwrite)?;
                 Ok(DriverOutcome {
                     output: serde_json::to_value(res).map_err(ser_err)?,
                     usage: UsageTotals {
@@ -706,7 +789,7 @@ mod tests {
     use tempfile::tempdir;
     use tokio_util::sync::CancellationToken;
 
-    use kernel_protocol::MountMode;
+    use duya_protocol::MountMode;
 
     use super::*;
 
@@ -721,6 +804,8 @@ mod tests {
             delta_tx: None,
             allow_private_ips: false,
             max_response_bytes: None,
+            environment: None,
+            effective_policy: None,
         }
     }
 
@@ -827,5 +912,139 @@ mod tests {
             .await
             .unwrap_err();
         assert_eq!(xdev.code, KernelErrorCode::CrossMountRename);
+    }
+
+    #[tokio::test]
+    async fn fs_enforces_effective_policy_broad_read_write_roots_and_deny_rules() {
+        use duya_protocol::{
+            EnvironmentBinding, EnvironmentSpec, PolicyOverrides, SecurityProfile, WorkspaceRoot,
+            WorkspaceSpec,
+        };
+        use kernel_environment::{CompileOptions, compile_effective_policy};
+
+        let base = tempdir().unwrap();
+        let fake_home = base.path().join("home");
+        let ws = base.path().join("ws");
+        let outside = base.path().join("outside");
+        std::fs::create_dir_all(fake_home.join(".ssh")).unwrap();
+        std::fs::create_dir_all(&ws).unwrap();
+        std::fs::create_dir_all(&outside).unwrap();
+
+        std::fs::write(fake_home.join(".ssh/id_ed25519"), "SECRET_KEY").unwrap();
+        std::fs::write(ws.join(".env"), "TOKEN=secret").unwrap();
+        std::fs::write(outside.join("doc.txt"), "readable").unwrap();
+
+        let binding = EnvironmentBinding {
+            environment: EnvironmentSpec::local(),
+            workspace: WorkspaceSpec {
+                roots: vec![WorkspaceRoot {
+                    path: ws.to_string_lossy().into_owned(),
+                    mode: MountMode::ReadWrite,
+                }],
+                cwd: None,
+                alias: Some("/workspace".into()),
+            },
+            profile: SecurityProfile::Workspace,
+            overrides: PolicyOverrides {
+                deny_read: vec!["**/.env".into()],
+                ..Default::default()
+            },
+        };
+        let opts = CompileOptions {
+            home_dir: Some(fake_home.to_string_lossy().into_owned()),
+            uid: None,
+            allow_sandbox_bypass: false,
+        };
+        let policy = compile_effective_policy(&binding, None, &opts).unwrap();
+
+        let mut ctx = test_ctx(vec![]);
+        ctx.effective_policy = Some(policy);
+        let driver = LocalFsDriver::new();
+
+        // 1. Broad read outside workspace succeeds.
+        let r = driver
+            .invoke(
+                "read",
+                json!({ "path": outside.join("doc.txt").to_string_lossy() }),
+                &ctx,
+            )
+            .await
+            .unwrap();
+        assert_eq!(r.output["data"], "readable");
+
+        // 2. Write inside workspace (via alias or real path) succeeds.
+        driver
+            .invoke(
+                "write",
+                json!({ "path": "/workspace/new.txt", "data": "ok" }),
+                &ctx,
+            )
+            .await
+            .unwrap();
+        assert_eq!(std::fs::read_to_string(ws.join("new.txt")).unwrap(), "ok");
+
+        // 3. Write outside workspace is denied.
+        let w_out = driver
+            .invoke(
+                "write",
+                json!({ "path": outside.join("hack.txt").to_string_lossy(), "data": "no" }),
+                &ctx,
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(w_out.code, KernelErrorCode::CapabilityDenied);
+
+        // 4. Denied sensitive paths (~/.ssh and **/.env) are rejected by /fs too.
+        let ssh_err = driver
+            .invoke(
+                "read",
+                json!({ "path": fake_home.join(".ssh/id_ed25519").to_string_lossy() }),
+                &ctx,
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(ssh_err.code, KernelErrorCode::CapabilityDenied);
+
+        let env_err = driver
+            .invoke(
+                "read",
+                json!({ "path": ws.join(".env").to_string_lossy() }),
+                &ctx,
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(env_err.code, KernelErrorCode::CapabilityDenied);
+
+        // 5. Creating a non-existent denied file (even through a symlinked parent) is rejected.
+        symlink(ws.as_path(), outside.join("ws_link")).unwrap();
+        let new_env_err = driver
+            .invoke(
+                "write",
+                json!({
+                    "path": outside.join("ws_link/.env.local").to_string_lossy(),
+                    "data": "SECRET=1"
+                }),
+                &ctx,
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(new_env_err.code, KernelErrorCode::CapabilityDenied);
+        assert!(!ws.join(".env.local").exists());
+
+        // 6. Writing inside <root>/.git/hooks is denied in Workspace profile.
+        std::fs::create_dir_all(ws.join(".git/hooks")).unwrap();
+        let hook_err = driver
+            .invoke(
+                "write",
+                json!({
+                    "path": "/workspace/.git/hooks/pre-commit",
+                    "data": "#!/bin/sh\necho pwned\n"
+                }),
+                &ctx,
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(hook_err.code, KernelErrorCode::CapabilityDenied);
+        assert!(!ws.join(".git/hooks/pre-commit").exists());
     }
 }

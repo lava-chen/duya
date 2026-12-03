@@ -1,6 +1,7 @@
 {
   "name": "@duya/client-sdk",
   "version": "0.1.0",
+  "private": true,
   "description": "Low-level TypeScript client SDK for connecting to Duya Kernel over Unix socket or WebSocket.",
   "license": "MIT",
   "repository": {

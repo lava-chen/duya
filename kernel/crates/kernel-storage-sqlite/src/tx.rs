@@ -3,6 +3,8 @@
 //! Every function here runs inside an active SQLite transaction / SAVEPOINT on
 //! the dedicated writer thread (or on a read-only connection for pure queries).
 
+use std::collections::BTreeMap;
+
 use rusqlite::{Connection, OptionalExtension, params};
 use serde_json::json;
 use ulid::Ulid;
@@ -17,7 +19,7 @@ use kernel_core::{
     SignalActorOutcome, SignalActorParams, compute_crash_backoff_ms, compute_initial_fire_ms,
     compute_next_fire_ms, compute_request_hash,
 };
-use kernel_protocol::{
+use duya_protocol::{
     ActorId, ActorRecord, ActorStatus, AlarmRecord, AlarmTrigger, CapabilityGrant, ChannelMessage,
     ChannelSeq, CheckpointRecord, CheckpointSeq, ClientControlSignal,
     ClientListActorEntriesReply, ClientListActorEntriesRequest, EffectIntentRecord,
@@ -62,7 +64,7 @@ fn load_actor_internal(
                     max_consecutive_failures, committed_in_epoch, last_channel_seq,
                     last_journal_seq, latest_cp_seq, wake_at_ms, pause_requested,
                     kill_requested, cancel_gen, budget_json, usage_json,
-                    reserved_usage_json, created_at_ms, updated_at_ms
+                    reserved_usage_json, created_at_ms, updated_at_ms, environment_json
              FROM actors WHERE actor_id = ?1",
         )
         .map_err(db_err)?;
@@ -95,6 +97,7 @@ fn load_actor_internal(
             let reserved_json: String = r.get(26)?;
             let created_at: i64 = r.get(27)?;
             let updated_at: i64 = r.get(28)?;
+            let environment_json: Option<String> = r.get(29)?;
 
             Ok((
                 r.get::<_, String>(0)?,
@@ -126,6 +129,7 @@ fn load_actor_internal(
                 reserved_json,
                 created_at,
                 updated_at,
+                environment_json,
             ))
         })
         .optional()
@@ -158,6 +162,11 @@ fn load_actor_internal(
         status,
         harness_spec: from_json_str("harness_spec", &t.7)?,
         mounts: from_json_str("mounts", &t.8)?,
+        environment: t
+            .29
+            .as_deref()
+            .map(|s| from_json_str("environment", s))
+            .transpose()?,
         supervision: from_json_str("supervision", &t.9)?,
         metadata: from_json_str("metadata", &t.10)?,
         lease_epoch: t.11 as LeaseEpoch,
@@ -319,6 +328,11 @@ fn insert_grant(
 pub fn create_actor(conn: &Connection, p: CreateActorParams) -> Result<ActorRecord, KernelError> {
     let harness_json = to_json_str("harness_spec", &p.harness_spec)?;
     let mounts_json = to_json_str("mounts", &p.mounts)?;
+    let environment_json = p
+        .environment
+        .as_ref()
+        .map(|e| to_json_str("environment", e))
+        .transpose()?;
     let sup_json = to_json_str("supervision", &p.supervision)?;
     let meta_json = to_json_str("metadata", &p.metadata)?;
     let budget_json = to_json_str("budget", &p.budget)?;
@@ -327,16 +341,17 @@ pub fn create_actor(conn: &Connection, p: CreateActorParams) -> Result<ActorReco
     conn.execute(
         "INSERT INTO actors (
             actor_id, parent_actor_id, root_correlation_id, status,
-            harness_spec_json, mounts_json, supervision_json, metadata_json,
+            harness_spec_json, mounts_json, environment_json, supervision_json, metadata_json,
             max_consecutive_failures, budget_json, usage_json, reserved_usage_json,
             created_at_ms, updated_at_ms
-         ) VALUES (?1, ?2, ?3, 'CREATED', ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?10, ?11, ?11)",
+         ) VALUES (?1, ?2, ?3, 'CREATED', ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?11, ?12, ?12)",
         params![
             p.actor_id,
             p.parent_actor_id,
             p.root_correlation_id,
             harness_json,
             mounts_json,
+            environment_json,
             sup_json,
             meta_json,
             p.max_consecutive_failures as i64,
@@ -443,6 +458,11 @@ pub fn fork_actor(conn: &Connection, p: ForkActorParams) -> Result<ActorRecord, 
 
     let harness_json = to_json_str("harness_spec", &harness_spec)?;
     let mounts_json = to_json_str("mounts", &mounts)?;
+    let environment = p.environment.or(source.environment);
+    let environment_json = environment
+        .as_ref()
+        .map(|e| to_json_str("environment", e))
+        .transpose()?;
     let sup_json = to_json_str("supervision", &supervision)?;
     let meta_json = to_json_str("metadata", &metadata)?;
     let budget_json = to_json_str("budget", &budget)?;
@@ -452,11 +472,11 @@ pub fn fork_actor(conn: &Connection, p: ForkActorParams) -> Result<ActorRecord, 
     conn.execute(
         "INSERT INTO actors (
             actor_id, fork_source_actor_id, fork_source_cp_seq, fork_source_entry_id,
-            root_correlation_id, status, harness_spec_json, mounts_json,
+            root_correlation_id, status, harness_spec_json, mounts_json, environment_json,
             supervision_json, metadata_json, max_consecutive_failures,
             latest_cp_seq, budget_json, usage_json, reserved_usage_json,
             created_at_ms, updated_at_ms
-         ) VALUES (?1, ?2, ?3, ?4, ?5, 'CREATED', ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?13, ?14, ?14)",
+         ) VALUES (?1, ?2, ?3, ?4, ?5, 'CREATED', ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?14, ?15, ?15)",
         params![
             p.new_actor_id,
             p.source_actor_id,
@@ -465,6 +485,7 @@ pub fn fork_actor(conn: &Connection, p: ForkActorParams) -> Result<ActorRecord, 
             source.root_correlation_id,
             harness_json,
             mounts_json,
+            environment_json,
             sup_json,
             meta_json,
             p.max_consecutive_failures as i64,
@@ -870,7 +891,7 @@ fn notify_parent_child_exited(
     )?;
 
     if final_status == ActorStatus::Failed
-        && child.supervision.on_child_failure == kernel_protocol::ChildFailurePolicy::FailParent
+        && child.supervision.on_child_failure == duya_protocol::ChildFailurePolicy::FailParent
     {
         conn.execute(
             "UPDATE actors
@@ -3092,6 +3113,68 @@ pub fn revoke_grant(
         )?;
     }
     Ok(changed > 0)
+}
+
+pub fn set_grant_policies(
+    conn: &Connection,
+    actor_id: &str,
+    policies: BTreeMap<GrantId, GrantPolicy>,
+    now_ms: TimestampMs,
+) -> Result<Vec<CapabilityGrant>, KernelError> {
+    let actor = get_actor(conn, actor_id)?.ok_or_else(|| {
+        KernelError::new(
+            KernelErrorCode::ActorNotFound,
+            format!("actor not found: {actor_id}"),
+        )
+    })?;
+    let mut grants = list_grants(conn, actor_id)?;
+    for (id, policy) in policies {
+        let grant = grants
+            .iter_mut()
+            .find(|grant| {
+                grant.grant_id == id
+                    && grant.revoked_at_ms.is_none()
+                    && grant.expires_at_ms.is_none_or(|expiry| expiry > now_ms)
+            })
+            .ok_or_else(|| {
+                KernelError::new(
+                    KernelErrorCode::InvalidArgument,
+                    format!("grant {id} is not active for this actor"),
+                )
+            })?;
+        let previous = grant.policy;
+        if previous == GrantPolicy::Deny || policy == GrantPolicy::Deny {
+            return Err(KernelError::new(
+                KernelErrorCode::InvalidArgument,
+                "only allow and ask grants can be switched",
+            ));
+        }
+        if previous == policy {
+            continue;
+        }
+        conn.execute(
+            "UPDATE capability_grants SET policy = ?3 WHERE actor_id = ?1 AND grant_id = ?2",
+            params![actor_id, id, policy.as_str()],
+        )
+        .map_err(db_err)?;
+        append_journal(
+            conn,
+            actor_id,
+            actor.lease_epoch,
+            event_types::GRANT_POLICY_CHANGED,
+            Some(&actor.root_correlation_id),
+            None,
+            &json!({
+                "grant_id": id,
+                "resource_pattern": grant.resource_pattern,
+                "previous_policy": previous,
+                "policy": policy,
+            }),
+            now_ms,
+        )?;
+        grant.policy = policy;
+    }
+    Ok(grants)
 }
 
 pub fn list_grants(conn: &Connection, actor_id: &str) -> Result<Vec<CapabilityGrant>, KernelError> {

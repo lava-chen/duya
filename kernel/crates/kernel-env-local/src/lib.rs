@@ -1,0 +1,539 @@
+//! Local machine `Environment` and `EnvironmentProvider` (RFC 0001).
+
+pub mod bwrap;
+pub mod scratch;
+
+use std::pin::Pin;
+use std::process::Stdio;
+use std::sync::Arc;
+use std::task::{Context, Poll};
+use std::time::{Duration, Instant};
+
+use serde_json::json;
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWriteExt, ReadBuf};
+use tokio::sync::mpsc;
+
+use duya_protocol::{EnvironmentSpec, JsonValue, KernelError, KernelErrorCode};
+use kernel_environment::{
+    BoxFuture, EffectivePolicy, Environment, EnvironmentCapabilities, EnvironmentProvider,
+    ProcessIo, ProcessOutcome, ProcessRequest, ProcessSandboxInfo, SandboxBackend,
+    resolve_workspace_path,
+};
+
+pub use bwrap::{BwrapBackend, find_bwrap_binary};
+pub use scratch::{ActorScratch, ScratchManager};
+
+const MAX_OUTPUT_BYTES: usize = 1024 * 1024;
+
+pub struct LocalEnvironment {
+    id: String,
+    backend: BwrapBackend,
+    scratch: ScratchManager,
+    home_dir: Option<String>,
+}
+
+impl LocalEnvironment {
+    pub fn new(id: String, backend: BwrapBackend, scratch: ScratchManager) -> Self {
+        let home_dir = std::env::var("HOME").ok().filter(|s| s.starts_with('/'));
+        Self {
+            id,
+            backend,
+            scratch,
+            home_dir,
+        }
+    }
+
+    pub fn with_home_dir(mut self, home_dir: Option<String>) -> Self {
+        self.home_dir = home_dir;
+        self
+    }
+}
+
+impl Environment for LocalEnvironment {
+    fn id(&self) -> &str {
+        &self.id
+    }
+
+    fn kind(&self) -> &'static str {
+        "local"
+    }
+
+    fn run_process<'a>(
+        &'a self,
+        req: ProcessRequest,
+        policy: &'a EffectivePolicy,
+        io: ProcessIo,
+    ) -> BoxFuture<'a, Result<ProcessOutcome, KernelError>> {
+        Box::pin(async move {
+            let resolved_cwd = resolve_workspace_path(
+                &req.cwd,
+                &policy.workspace_roots,
+                policy.alias.as_deref(),
+            )?;
+            let actor_scratch = self.scratch.ensure(&io.actor_id)?;
+
+            let start = Instant::now();
+            let (mut cmd, backend_name, sandboxed) = bwrap::build_local_command(
+                &self.backend,
+                &req,
+                policy,
+                &actor_scratch,
+                &resolved_cwd,
+                self.home_dir.as_deref(),
+            )?;
+
+            cmd.stdin(if req.stdin.is_some() {
+                Stdio::piped()
+            } else {
+                Stdio::null()
+            })
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .kill_on_drop(true);
+
+            let mut child = cmd.spawn().map_err(|e| {
+                KernelError::new(
+                    KernelErrorCode::DriverError,
+                    format!("failed to spawn {}: {e}", req.program),
+                )
+            })?;
+
+            if let Some(input) = req.stdin
+                && let Some(mut stdin) = child.stdin.take()
+            {
+                let _ = stdin.write_all(input.as_bytes()).await;
+                drop(stdin);
+            }
+
+            let stdout_pipe = child.stdout.take().map(ChildPipe::Out);
+            let stderr_pipe = child.stderr.take().map(ChildPipe::Err);
+            let delta_tx_out = if req.stream { io.delta_tx.clone() } else { None };
+            let delta_tx_err = if req.stream { io.delta_tx.clone() } else { None };
+
+            let out_task = tokio::spawn(async move { read_pipe(stdout_pipe, "stdout", delta_tx_out).await });
+            let err_task = tokio::spawn(async move { read_pipe(stderr_pipe, "stderr", delta_tx_err).await });
+
+            let effective_timeout = req.timeout_ms.unwrap_or(60_000);
+            let sleep = tokio::time::sleep(Duration::from_millis(effective_timeout));
+            tokio::pin!(sleep);
+
+            let (exit_code, timed_out) = tokio::select! {
+                status = child.wait() => {
+                    let s = status.map_err(|e| KernelError::new(KernelErrorCode::DriverError, format!("wait failed: {e}")))?;
+                    (s.code(), false)
+                }
+                _ = io.cancel.cancelled() => {
+                    let _ = child.kill().await;
+                    return Err(KernelError::new(KernelErrorCode::Cancelled, "process cancelled"));
+                }
+                _ = &mut sleep => {
+                    let _ = child.kill().await;
+                    (None, true)
+                }
+            };
+
+            let stdout = out_task.await.unwrap_or_default();
+            let stderr = err_task.await.unwrap_or_default();
+            let duration_ms = start.elapsed().as_millis() as u64;
+
+            Ok(ProcessOutcome {
+                exit_code,
+                stdout,
+                stderr,
+                timed_out,
+                duration_ms,
+                sandbox: ProcessSandboxInfo {
+                    backend: backend_name.to_string(),
+                    profile: policy.profile,
+                    rev: policy.rev.clone(),
+                    sandboxed,
+                },
+            })
+        })
+    }
+
+    fn cleanup_actor<'a>(&'a self, actor_id: &'a str) -> BoxFuture<'a, ()> {
+        let scratch = self.scratch.clone();
+        let aid = actor_id.to_string();
+        Box::pin(async move {
+            scratch.cleanup(&aid);
+        })
+    }
+}
+
+pub struct LocalEnvironmentProvider {
+    backend: BwrapBackend,
+    scratch: ScratchManager,
+}
+
+impl Default for LocalEnvironmentProvider {
+    fn default() -> Self {
+        Self::new(BwrapBackend::detect(), ScratchManager::from_host_env())
+    }
+}
+
+impl LocalEnvironmentProvider {
+    pub fn new(backend: BwrapBackend, scratch: ScratchManager) -> Self {
+        Self { backend, scratch }
+    }
+}
+
+impl EnvironmentProvider for LocalEnvironmentProvider {
+    fn kind(&self) -> &'static str {
+        "local"
+    }
+
+    fn capabilities(&self) -> EnvironmentCapabilities {
+        let mut backends = vec!["host".to_string()];
+        if self.backend.probe().available {
+            backends.push(self.backend.name().to_string());
+        }
+        EnvironmentCapabilities {
+            fs: true,
+            process: true,
+            remote: false,
+            sandbox_backends: backends,
+        }
+    }
+
+    fn open<'a>(
+        &'a self,
+        spec: &'a EnvironmentSpec,
+    ) -> BoxFuture<'a, Result<Arc<dyn Environment>, KernelError>> {
+        let backend = self.backend.clone();
+        let scratch = self.scratch.clone();
+        Box::pin(async move {
+            match spec {
+                EnvironmentSpec::Local { id } => Ok(Arc::new(LocalEnvironment::new(
+                    id.clone(),
+                    backend,
+                    scratch,
+                )) as Arc<dyn Environment>),
+                other => Err(KernelError::new(
+                    KernelErrorCode::InvalidArgument,
+                    format!(
+                        "LocalEnvironmentProvider cannot open environment kind '{}'",
+                        other.kind()
+                    ),
+                )),
+            }
+        })
+    }
+}
+
+async fn read_pipe(
+    pipe: Option<ChildPipe>,
+    stream_name: &'static str,
+    delta_tx: Option<mpsc::UnboundedSender<JsonValue>>,
+) -> String {
+    let Some(mut p) = pipe else {
+        return String::new();
+    };
+    let mut collected = Vec::new();
+    let mut buf = [0u8; 4096];
+    loop {
+        match p.read(&mut buf).await {
+            Ok(0) | Err(_) => break,
+            Ok(n) => {
+                let chunk = &buf[..n];
+                if let Some(tx) = &delta_tx {
+                    let text = String::from_utf8_lossy(chunk).to_string();
+                    let _ = tx.send(json!({ "stream": stream_name, "chunk": text }));
+                }
+                if collected.len() < MAX_OUTPUT_BYTES {
+                    let take = n.min(MAX_OUTPUT_BYTES - collected.len());
+                    collected.extend_from_slice(&chunk[..take]);
+                }
+            }
+        }
+    }
+    String::from_utf8_lossy(&collected).to_string()
+}
+
+enum ChildPipe {
+    Out(tokio::process::ChildStdout),
+    Err(tokio::process::ChildStderr),
+}
+
+impl AsyncRead for ChildPipe {
+    fn poll_read(
+        self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &mut ReadBuf<'_>,
+    ) -> Poll<std::io::Result<()>> {
+        match self.get_mut() {
+            Self::Out(s) => Pin::new(s).poll_read(cx, buf),
+            Self::Err(s) => Pin::new(s).poll_read(cx, buf),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeMap;
+    use std::path::Path;
+
+    use tempfile::tempdir;
+    use tokio_util::sync::CancellationToken;
+
+    use duya_protocol::{
+        EnvironmentBinding, MountMode, PolicyOverrides, SecurityProfile, WorkspaceRoot,
+        WorkspaceSpec,
+    };
+    use kernel_environment::{CompileOptions, compile_effective_policy};
+
+    use super::*;
+
+    fn req_sh(cwd: &str, script: &str) -> ProcessRequest {
+        ProcessRequest {
+            program: "/bin/sh".into(),
+            args: vec!["-c".into(), script.into()],
+            cwd: cwd.into(),
+            env: BTreeMap::new(),
+            stdin: None,
+            timeout_ms: Some(5000),
+            stream: false,
+        }
+    }
+
+    fn io(actor_id: &str) -> ProcessIo {
+        ProcessIo {
+            actor_id: actor_id.into(),
+            cancel: CancellationToken::new(),
+            delta_tx: None,
+        }
+    }
+
+    #[tokio::test]
+    async fn workspace_profile_broad_reads_masks_secrets_and_confines_writes() {
+        if !cfg!(target_os = "linux") || find_bwrap_binary().is_none() {
+            return;
+        }
+        // Place fixtures under /var/tmp so they are not shadowed by per-actor /tmp isolation.
+        let base = if Path::new("/var/tmp").is_dir() {
+            tempfile::tempdir_in("/var/tmp").unwrap()
+        } else {
+            tempdir().unwrap()
+        };
+        let fake_home = base.path().join("home");
+        let ws = base.path().join("ws");
+        let outside = base.path().join("outside");
+        let scratch_base = base.path().join("scratch");
+        std::fs::create_dir_all(fake_home.join(".ssh")).unwrap();
+        std::fs::create_dir_all(ws.join(".git/hooks")).unwrap();
+        std::fs::create_dir_all(&outside).unwrap();
+        std::fs::create_dir_all(&scratch_base).unwrap();
+
+        std::fs::write(fake_home.join(".ssh/id_ed25519"), "TOP_SECRET_KEY").unwrap();
+        std::fs::write(ws.join(".env"), "API_TOKEN=secret123").unwrap();
+        std::fs::write(outside.join("readme.txt"), "host-readable").unwrap();
+
+        let ws_str = ws.to_string_lossy().to_string();
+        let home_str = fake_home.to_string_lossy().to_string();
+        let outside_file = outside.join("readme.txt").to_string_lossy().to_string();
+        let outside_write = outside.join("hacked.txt").to_string_lossy().to_string();
+        let ssh_key = fake_home.join(".ssh/id_ed25519").to_string_lossy().to_string();
+        let dot_env = ws.join(".env").to_string_lossy().to_string();
+
+        let binding = EnvironmentBinding {
+            environment: EnvironmentSpec::local(),
+            workspace: WorkspaceSpec {
+                roots: vec![WorkspaceRoot {
+                    path: ws_str.clone(),
+                    mode: MountMode::ReadWrite,
+                }],
+                cwd: None,
+                alias: Some("/workspace".into()),
+            },
+            profile: SecurityProfile::Workspace,
+            overrides: PolicyOverrides {
+                deny_read: vec!["**/.env".into()],
+                ..Default::default()
+            },
+        };
+        let opts = CompileOptions {
+            home_dir: Some(home_str.clone()),
+            uid: None,
+            allow_sandbox_bypass: false,
+        };
+        let policy = compile_effective_policy(&binding, None, &opts).unwrap();
+        let env = LocalEnvironment::new(
+            "local:default".into(),
+            BwrapBackend::detect(),
+            ScratchManager::new(scratch_base.clone()),
+        )
+        .with_home_dir(Some(home_str));
+
+        // 1. Broad read outside workspace + write inside workspace + alias /workspace works.
+        let ok = env
+            .run_process(
+                req_sh(
+                    "/workspace",
+                    &format!("pwd && cat '{outside_file}' && echo ok > out.txt"),
+                ),
+                &policy,
+                io("a1"),
+            )
+            .await
+            .unwrap();
+        assert_eq!(ok.exit_code, Some(0), "stderr: {}", ok.stderr);
+        assert!(ok.sandbox.sandboxed);
+        assert_eq!(ok.sandbox.backend, "bwrap");
+        assert!(ok.stdout.contains("host-readable"));
+        assert_eq!(
+            std::fs::read_to_string(ws.join("out.txt")).unwrap().trim(),
+            "ok"
+        );
+
+        // 2. Writing outside workspace fails at OS level.
+        let ro = env
+            .run_process(
+                req_sh(&ws_str, &format!("echo hack > '{outside_write}'")),
+                &policy,
+                io("a1"),
+            )
+            .await
+            .unwrap();
+        assert_ne!(ro.exit_code, Some(0));
+        assert!(!outside.join("hacked.txt").exists());
+
+        // 3. Sensitive ~/.ssh directory is masked (empty ro tmpfs).
+        let ssh = env
+            .run_process(req_sh(&ws_str, &format!("cat '{ssh_key}'")), &policy, io("a1"))
+            .await
+            .unwrap();
+        assert_ne!(ssh.exit_code, Some(0));
+        assert!(!ssh.stdout.contains("TOP_SECRET_KEY"));
+
+        // 4. In-workspace **/.env file is masked with /dev/null.
+        let dotenv = env
+            .run_process(req_sh(&ws_str, &format!("cat '{dot_env}'")), &policy, io("a1"))
+            .await
+            .unwrap();
+        assert!(!dotenv.stdout.contains("secret123"));
+
+        // 4b. <root>/.git/hooks is read-only under Workspace profile.
+        let git_hook_write = env
+            .run_process(
+                req_sh(
+                    &ws_str,
+                    &format!("echo pwn > '{}/.git/hooks/pre-commit'", ws_str),
+                ),
+                &policy,
+                io("a1"),
+            )
+            .await
+            .unwrap();
+        assert_ne!(git_hook_write.exit_code, Some(0));
+        assert!(!ws.join(".git/hooks/pre-commit").exists());
+
+        // 5. ReadOnly profile blocks workspace writes while allowing /tmp scratch writes.
+        let mut ro_binding = binding.clone();
+        ro_binding.profile = SecurityProfile::ReadOnly;
+        let ro_policy = compile_effective_policy(&ro_binding, None, &opts).unwrap();
+        let ro_ws = env
+            .run_process(
+                req_sh(&ws_str, "echo nope > blocked.txt"),
+                &ro_policy,
+                io("a1"),
+            )
+            .await
+            .unwrap();
+        assert_ne!(ro_ws.exit_code, Some(0));
+        assert!(!ws.join("blocked.txt").exists());
+        let ro_tmp = env
+            .run_process(
+                req_sh(&ws_str, "echo scratch > /tmp/ok.txt && cat /tmp/ok.txt"),
+                &ro_policy,
+                io("a1"),
+            )
+            .await
+            .unwrap();
+        assert_eq!(ro_tmp.exit_code, Some(0), "stderr: {}", ro_tmp.stderr);
+        assert!(ro_tmp.stdout.contains("scratch"));
+
+        // 6. Strict profile hides unmounted host directories AND mirrors deny masks onto /workspace alias.
+        let mut strict_binding = binding;
+        strict_binding.profile = SecurityProfile::Strict;
+        let strict_policy = compile_effective_policy(&strict_binding, None, &opts).unwrap();
+        let strict_read = env
+            .run_process(
+                req_sh(&ws_str, &format!("cat '{outside_file}'")),
+                &strict_policy,
+                io("a1"),
+            )
+            .await
+            .unwrap();
+        assert_ne!(strict_read.exit_code, Some(0));
+        assert!(!strict_read.stdout.contains("host-readable"));
+
+        let alias_dotenv = env
+            .run_process(req_sh("/workspace", "cat /workspace/.env"), &strict_policy, io("a1"))
+            .await
+            .unwrap();
+        assert!(!alias_dotenv.stdout.contains("secret123"));
+
+        env.cleanup_actor("a1").await;
+        assert!(!scratch_base.join("a1").exists());
+    }
+
+    #[test]
+    fn core_env_strips_sensitive_host_variables() {
+        assert!(bwrap::is_sensitive_env_key("OPENAI_API_KEY"));
+        assert!(bwrap::is_sensitive_env_key("ANTHROPIC_API_KEY"));
+        assert!(bwrap::is_sensitive_env_key("SSH_AUTH_SOCK"));
+        assert!(bwrap::is_sensitive_env_key("AWS_SECRET_ACCESS_KEY"));
+        assert!(bwrap::is_sensitive_env_key("GITHUB_TOKEN"));
+        assert!(bwrap::is_sensitive_env_key("DUYA_AGENT_TOKEN"));
+        assert!(!bwrap::is_sensitive_env_key("PATH"));
+        assert!(!bwrap::is_sensitive_env_key("CARGO_HOME"));
+        assert!(!bwrap::is_sensitive_env_key("NVM_DIR"));
+    }
+
+    #[tokio::test]
+    async fn missing_bwrap_fails_closed_for_sandboxed_profile_and_allows_host_profile() {
+        let ws = tempdir().unwrap();
+        let scratch_base = tempdir().unwrap();
+        let ws_str = ws.path().to_string_lossy().to_string();
+
+        let make_binding = |profile| EnvironmentBinding {
+            environment: EnvironmentSpec::local(),
+            workspace: WorkspaceSpec {
+                roots: vec![WorkspaceRoot {
+                    path: ws_str.clone(),
+                    mode: MountMode::ReadWrite,
+                }],
+                cwd: None,
+                alias: None,
+            },
+            profile,
+            overrides: PolicyOverrides::default(),
+        };
+
+        let env = LocalEnvironment::new(
+            "local:default".into(),
+            BwrapBackend::with_binary(None),
+            ScratchManager::new(scratch_base.path().to_path_buf()),
+        );
+
+        let ws_policy =
+            compile_effective_policy(&make_binding(SecurityProfile::Workspace), None, &CompileOptions::default())
+                .unwrap();
+        let err = env
+            .run_process(req_sh(&ws_str, "echo hi"), &ws_policy, io("a2"))
+            .await
+            .unwrap_err();
+        assert_eq!(err.code, KernelErrorCode::SandboxUnavailable);
+
+        let host_policy =
+            compile_effective_policy(&make_binding(SecurityProfile::Host), None, &CompileOptions::default())
+                .unwrap();
+        let res = env
+            .run_process(req_sh(&ws_str, "echo hi"), &host_policy, io("a2"))
+            .await
+            .unwrap();
+        assert_eq!(res.exit_code, Some(0));
+        assert!(!res.sandbox.sandboxed);
+        assert_eq!(res.sandbox.backend, "host");
+    }
+}

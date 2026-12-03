@@ -3,7 +3,7 @@
 `duya-kernel` is a local-first, language-neutral microkernel for durable agent
 actors. This document is normative.
 
-Canonical wire types live in `crates/kernel-protocol` (Rust) and generate
+Canonical wire types live in `crates/duya-protocol` (Rust) and generate
 TypeScript and Python SDK types (section 10.3). `duya-kerneld` owns no user
 configuration file; it takes CLI flags only (`--data-dir`, `--socket`,
 `--durability`, `--log-level`), and upper-layer control planes mount providers,
@@ -1065,23 +1065,24 @@ duya-kernel/
 ├── Cargo.toml / justfile / docs/spec.md
 ├── protocol/v1/{schema.json, wire-spec.md}
 ├── crates/
-│   ├── kernel-protocol/        # serde + ts-rs + schemars only
+│   ├── duya-protocol/          # serde + ts-rs + schemars only
 │   ├── kernel-core/            # pure state machines, JCS hash, capability matcher, traits (zero I/O)
 │   ├── kernel-storage-sqlite/  # WAL Group Commit (FULL) + read pool + inline zstd
 │   ├── kernel-drivers/         # built-in /fs (cap-std), /process, /net, /secrets (RAM), provider proxy, mocks
 │   ├── kernel-host/            # tokio scheduler, lease mgr, supervisor, UDS/WS, lineage watch
-│   ├── kernel-sdk/             # Rust harness & client SDK
+│   ├── duya-sdk/               # Rust protocol re-export + control-plane and harness clients
 │   └── kerneld/                # duya-kerneld CLI (serve / inspect / doctor; flags only, no config file)
-├── sdks/{typescript, python}/  # @duya/protocol, @duya/harness-sdk, @duya/client-sdk, duya-kernel-sdk
+├── sdks/{typescript, python}/  # duya-sdk (npm / PyPI); internal TS layers stay private
 └── examples/{pi-minimal-ts, planner-loop-py, mock-provider-ts}/
 ```
 
 Acyclic crate DAG:
-`kernel-protocol <- kernel-core <- {kernel-storage-sqlite, kernel-drivers} <- kernel-host <- kerneld`.
+`duya-protocol <- kernel-core <- {kernel-storage-sqlite, kernel-drivers} <- kernel-host <- kerneld`;
+`duya-sdk` depends only on `duya-protocol`.
 
 ### 10.3 Codegen
 
-`crates/kernel-protocol` is the sole handwritten protocol source. `just codegen`
+`crates/duya-protocol` is the sole handwritten protocol source. `just codegen`
 generates TS types (`ts-rs`), `protocol/v1/schema.json` (`schemars`), and Python
 Pydantic models; CI gates on `just codegen --check`.
 

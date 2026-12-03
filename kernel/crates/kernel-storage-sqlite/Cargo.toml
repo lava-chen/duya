@@ -4,10 +4,13 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 rust-version.workspace = true
+description = "SQLite-backed durable storage for the Duya microkernel."
+repository.workspace = true
+homepage.workspace = true
 
 [dependencies]
 kernel-core.workspace = true
-kernel-protocol.workspace = true
+duya-protocol.workspace = true
 rusqlite.workspace = true
 serde.workspace = true
 serde_json.workspace = true

@@ -1,6 +1,6 @@
 //! Capability evaluation engine and strict `spawn` attenuation validators.
 
-use kernel_protocol::{
+use duya_protocol::{
     BudgetSpec, CapabilityGrant, ChildMountSpec, GrantConstraints, GrantPolicy, GrantSpec,
     KernelError, KernelErrorCode, MountMode, MountSpec, TimestampMs, UsageTotals,
 };

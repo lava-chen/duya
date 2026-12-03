@@ -1,14 +1,15 @@
 /** Browser-safe WebSocket client for `duya-kerneld` (`--ws-listen`). */
-export async function connectWsClient(wsUrl) {
-  const transport = new WsTransport(wsUrl);
+export async function connectWsClient(wsUrl, options = {}) {
+  const transport = new WsTransport(wsUrl, options.token);
   const client = new KernelClient(transport);
   await client._connect();
   return client;
 }
 
 class WsTransport {
-  constructor(wsUrl) {
+  constructor(wsUrl, token) {
     this._wsUrl = wsUrl;
+    this._token = token;
     this._ws = null;
   }
 
@@ -18,7 +19,9 @@ class WsTransport {
       throw new Error("global WebSocket is unavailable in this runtime");
     }
     await new Promise((resolve, reject) => {
-      const ws = new WebSocketCtor(this._wsUrl);
+      const ws = this._token
+        ? new WebSocketCtor(this._wsUrl, ["duya.v1", `duya.auth.${this._token}`])
+        : new WebSocketCtor(this._wsUrl);
       this._ws = ws;
       const onOpen = () => {
         ws.removeEventListener("error", onErr);
@@ -135,6 +138,9 @@ export class KernelClient {
     registerProvider: (req) => this.call("resources.register_provider", req),
     unregisterProvider: (prefix) => this.call("resources.unregister_provider", { prefix }),
     list: (prefix = null) => this.call("resources.list", prefix ? { prefix } : {}),
+    grants: (actorId) => this.call("resources.grants", { actor_id: actorId }),
+    setGrantPolicies: (actorId, policies) =>
+      this.call("resources.set_grant_policies", { actor_id: actorId, policies }),
     grant: (actorId, grant) => this.call("resources.grant", { actor_id: actorId, grant }),
     revoke: (actorId, grantId) =>
       this.call("resources.revoke", { actor_id: actorId, grant_id: grantId }),

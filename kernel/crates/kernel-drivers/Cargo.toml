@@ -4,13 +4,17 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 rust-version.workspace = true
+description = "Built-in resource drivers for the Duya microkernel."
+repository.workspace = true
+homepage.workspace = true
 
 [dependencies]
 base64.workspace = true
 cap-std.workspace = true
 futures-util.workspace = true
 kernel-core.workspace = true
-kernel-protocol.workspace = true
+kernel-environment.workspace = true
+duya-protocol.workspace = true
 reqwest.workspace = true
 serde.workspace = true
 serde_json.workspace = true

@@ -7,5 +7,6 @@ import type { StateEntryRecord } from "./StateEntryRecord.js";
 import type { TrapRecord } from "./TrapRecord.js";
 import type { UsageTotals } from "./UsageTotals.js";
 import type { VisibleMount } from "./VisibleMount.js";
+import type { VisibleWorkspace } from "./VisibleWorkspace.js";
 
-export type BootstrapReply = { checkpoint: CheckpointRecord | null, entries: Array<StateEntryRecord>, unacked_count: number, unresolved_effects: Array<EffectIntentRecord>, pending_traps: Array<TrapRecord>, mounts: Array<VisibleMount>, grants: Array<CapabilityGrant>, budget: BudgetSpec, usage: UsageTotals, };
+export type BootstrapReply = { checkpoint: CheckpointRecord | null, entries: Array<StateEntryRecord>, unacked_count: number, unresolved_effects: Array<EffectIntentRecord>, pending_traps: Array<TrapRecord>, mounts: Array<VisibleMount>, workspace?: VisibleWorkspace, grants: Array<CapabilityGrant>, budget: BudgetSpec, usage: UsageTotals, };

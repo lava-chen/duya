@@ -1,13 +1,15 @@
 [package]
-name = "kernel-sdk"
+name = "duya-sdk"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
 rust-version.workspace = true
-description = "Rust Harness and Client SDK for duya-kerneld over UDS NDJSON."
+description = "Rust SDK for duya-kerneld: wire protocol, control-plane client, and harness client."
+repository.workspace = true
+homepage.workspace = true
 
 [dependencies]
-kernel-protocol = { workspace = true }
+duya-protocol = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 thiserror = { workspace = true }

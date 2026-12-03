@@ -9,7 +9,7 @@ export const DEFAULT_HEARTBEAT_INTERVAL_MS = 5_000;
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
-/** Load the canonical v1 JSON Schema bundle exported from `kernel-protocol`. */
+/** Load the canonical v1 JSON Schema bundle exported from `duya-protocol`. */
 export function loadProtocolSchema() {
   return JSON.parse(fs.readFileSync(path.join(__dirname, "schema.json"), "utf8"));
 }

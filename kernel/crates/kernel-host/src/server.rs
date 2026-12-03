@@ -1,6 +1,6 @@
 //! Multiplexed UTF-8 NDJSON Unix Domain Socket server (4 MiB frame cap).
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 
 use dashmap::DashMap;
@@ -15,10 +15,11 @@ use tracing::{debug, info, warn};
 use ulid::Ulid;
 
 use kernel_core::ReconcileEffectParams;
-use kernel_protocol::{
+use duya_protocol::{
     ActorStatus, CancelAlarmRequest, CancelTrapsRequest, ClientForkActorRequest,
     ClientListActorEntriesRequest, ClientSendChannelRequest, ClientSignalActorRequest,
-    ClientSpawnActorRequest, CommitRequest, EffectResolution, EffectStatus, EmitRequest, GrantSpec,
+    ClientSpawnActorRequest, CommitRequest, EffectResolution, EffectStatus, EmitRequest, GrantId,
+    GrantPolicy, GrantSpec,
     HarnessSpec, HelloRequest, InvokeRequest, JsonValue, KernelError, KernelErrorCode, LeaseEpoch,
     MAX_FRAME_BYTES, ParkRequest, PushEvent, RegisterProviderRequest, ResolveEffectRequest,
     ResolveTrapRequest, ScheduleAlarmRequest, SetSecretRequest, SyscallSendRequest,
@@ -34,8 +35,38 @@ pub async fn run_uds_server(
     host: Arc<KernelHost>,
     shutdown: CancellationToken,
 ) -> Result<(), KernelError> {
-    if host.config.socket_path.exists() {
-        let _ = std::fs::remove_file(&host.config.socket_path);
+    run_uds_server_with_ready(host, shutdown, None).await
+}
+
+/// Optionally signal when the UDS is bound and will answer requests.
+pub async fn run_uds_server_with_ready(
+    host: Arc<KernelHost>,
+    shutdown: CancellationToken,
+    ready: Option<tokio::sync::oneshot::Sender<()>>,
+) -> Result<(), KernelError> {
+    use std::os::unix::fs::{FileTypeExt, MetadataExt};
+
+    let path = &host.config.socket_path;
+    let socket_error = |e| KernelError::new(KernelErrorCode::InternalError, format!("socket {}: {e}", path.display()));
+    match std::fs::symlink_metadata(path) {
+        Ok(before) => {
+            if !before.file_type().is_socket() {
+                return Err(KernelError::new(KernelErrorCode::InvalidArgument, "socket path is not a Unix socket"));
+            }
+            match UnixStream::connect(path).await {
+                Err(e) if e.kind() == std::io::ErrorKind::ConnectionRefused => {
+                    let after = std::fs::symlink_metadata(path).map_err(socket_error)?;
+                    if before.dev() != after.dev() || before.ino() != after.ino() {
+                        return Err(KernelError::new(KernelErrorCode::InternalError, "socket changed during discovery"));
+                    }
+                    std::fs::remove_file(path).map_err(socket_error)?;
+                }
+                Err(e) => return Err(socket_error(e)),
+                Ok(_) => return Err(KernelError::new(KernelErrorCode::InvalidArgument, "Kernel socket is already listening")),
+            }
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => return Err(socket_error(e)),
     }
     if let Some(parent) = host.config.socket_path.parent()
         && !parent.as_os_str().is_empty()
@@ -57,6 +88,9 @@ pub async fn run_uds_server(
     info!(socket = %host.config.socket_path.display(), "duya-kerneld listening on UDS");
 
     host.spawn_scheduler_loop(shutdown.clone());
+    if let Some(ready) = ready {
+        let _ = ready.send(());
+    }
 
     loop {
         tokio::select! {
@@ -89,13 +123,48 @@ pub async fn run_ws_server(
     listen_addr: &str,
     shutdown: CancellationToken,
 ) -> Result<(), KernelError> {
+    run_ws_server_inner(host, listen_addr, shutdown, None).await
+}
+
+/// Embedded GUI transport: exclusively loopback and authenticated before upgrading.
+pub async fn run_ws_server_authenticated(
+    host: Arc<KernelHost>,
+    listen_addr: &str,
+    shutdown: CancellationToken,
+    token: String,
+    data_dir: std::path::PathBuf,
+) -> Result<(), KernelError> {
+    let valid = token.len() == 64 && token.bytes().all(|b| b.is_ascii_hexdigit());
+    let loopback = listen_addr.parse::<std::net::SocketAddr>().is_ok_and(|a| a.ip().is_loopback());
+    if !valid || !loopback {
+        return Err(KernelError::new(KernelErrorCode::InvalidArgument, "protected WebSocket requires a loopback address and a 64-digit token"));
+    }
+    run_ws_server_inner(host, listen_addr, shutdown, Some(Arc::new(crate::local_settings::LocalSettings::new(token, data_dir)))).await
+}
+
+async fn run_ws_server_inner(
+    host: Arc<KernelHost>,
+    listen_addr: &str,
+    shutdown: CancellationToken,
+    auth: Option<Arc<crate::local_settings::LocalSettings>>,
+) -> Result<(), KernelError> {
     let listener = TcpListener::bind(listen_addr).await.map_err(|e| {
         KernelError::new(
             KernelErrorCode::InternalError,
             format!("bind WebSocket {listen_addr}: {e}"),
         )
     })?;
-    info!(addr = %listen_addr, "duya-kerneld listening on WebSocket");
+    let bound = listener.local_addr().map_err(|e| KernelError::new(KernelErrorCode::InternalError, e.to_string()))?;
+    info!(addr = %bound, "duya-kerneld listening on WebSocket");
+    let descriptor = if let Some(auth) = &auth {
+        let descriptor = auth.write_endpoint(&host.config.socket_path, bound)?;
+        println!("DUYA_WS_READY={bound}");
+        use std::io::Write;
+        let _ = std::io::stdout().flush();
+        Some(descriptor)
+    } else {
+        None
+    };
 
     loop {
         tokio::select! {
@@ -105,14 +174,18 @@ pub async fn run_ws_server(
                     Ok((stream, _)) => {
                         let h = Arc::clone(&host);
                         let sd = shutdown.clone();
+                        let auth = auth.clone();
                         tokio::spawn(async move {
-                            handle_ws_connection(h, stream, sd).await;
+                            handle_ws_connection(h, stream, sd, auth).await;
                         });
                     }
                     Err(e) => warn!(error = %e, "WebSocket TCP accept error"),
                 }
             }
         }
+    }
+    if let Some(path) = descriptor {
+        let _ = std::fs::remove_file(path);
     }
     Ok(())
 }
@@ -121,8 +194,24 @@ async fn handle_ws_connection(
     host: Arc<KernelHost>,
     stream: TcpStream,
     shutdown: CancellationToken,
+    auth: Option<Arc<crate::local_settings::LocalSettings>>,
 ) {
-    let ws = match tokio_tungstenite::accept_async(stream).await {
+    let upgrade = tokio_tungstenite::accept_hdr_async(stream, |request: &tokio_tungstenite::tungstenite::handshake::server::Request, mut reply: tokio_tungstenite::tungstenite::handshake::server::Response| {
+        if let Some(auth) = &auth {
+            if !auth.accepts(request.headers().get("sec-websocket-protocol").and_then(|h| h.to_str().ok())) {
+                let mut denied = tokio_tungstenite::tungstenite::handshake::server::ErrorResponse::new(None);
+                *denied.status_mut() = tokio_tungstenite::tungstenite::http::StatusCode::UNAUTHORIZED;
+                return Err(denied);
+            }
+            reply.headers_mut().insert("sec-websocket-protocol", "duya.v1".parse().expect("static protocol"));
+        }
+        Ok(reply)
+    });
+    let ws = match tokio::time::timeout(std::time::Duration::from_secs(5), upgrade).await {
+        Ok(result) => result,
+        Err(_) => return,
+    };
+    let ws = match ws {
         Ok(ws) => ws,
         Err(e) => {
             debug!(error = %e, "WebSocket handshake failed");
@@ -190,6 +279,15 @@ async fn handle_ws_connection(
         else {
             continue;
         };
+        if let Some(settings) = auth.as_ref().filter(|_| op.starts_with("config.")) {
+            let settings = settings.clone();
+            let tx = out_tx.clone();
+            tokio::task::spawn_blocking(move || match settings.dispatch(&op, payload) {
+                Ok(value) => send_ok(&tx, id, value),
+                Err(error) => send_err(&tx, id, error),
+            });
+            continue;
+        }
         if !is_client_op(&op) {
             send_err(
                 &out_tx,
@@ -430,6 +528,8 @@ fn is_client_op(op: &str) -> bool {
                 | "resources.unregister_provider"
                 | "resources.grant"
                 | "resources.revoke"
+                | "resources.grants"
+                | "resources.set_grant_policies"
                 | "resources.list"
         )
 }
@@ -815,6 +915,24 @@ async fn dispatch_client_op(
                 .filter(|d| prefix.is_none_or(|p| d.resource.starts_with(p)))
                 .collect();
             Ok(json!({ "resources": filtered }))
+        }
+        "resources.grants" => {
+            #[derive(serde::Deserialize)]
+            struct Request {
+                actor_id: String,
+            }
+            let req: Request = parse(payload)?;
+            Ok(json!({ "grants": host.storage.list_grants(&req.actor_id)? }))
+        }
+        "resources.set_grant_policies" => {
+            #[derive(serde::Deserialize)]
+            struct Request {
+                actor_id: String,
+                policies: BTreeMap<GrantId, GrantPolicy>,
+            }
+            let req: Request = parse(payload)?;
+            host.handle_client_set_grant_policies(&req.actor_id, req.policies)
+                .await
         }
         "resources.grant" => {
             let aid = payload

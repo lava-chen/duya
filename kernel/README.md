@@ -15,15 +15,15 @@ kernel/
 ├── docs/spec.md
 ├── protocol/v1/schema.json
 ├── crates/
-│   ├── kernel-protocol/        # canonical wire & domain types (serde + schemars + ts-rs)
+│   ├── duya-protocol/          # canonical wire & domain types (serde + schemars + ts-rs)
 │   ├── kernel-core/            # zero-I/O pure state machines, JCS hash, capability matcher, traits
 │   ├── kernel-storage-sqlite/  # single-writer Group Commit (FULL) + read pool WAL store
 │   ├── kernel-drivers/         # /fs (cap-std), /process (bwrap), /net (SSRF + secrets), /secrets, provider proxy
 │   ├── kernel-host/            # Tokio scheduler, supervisor, UDS NDJSON + WebSocket (--ws-listen)
-│   ├── kernel-sdk/             # Rust Harness & Client SDK over UDS NDJSON
+│   ├── duya-sdk/               # Rust protocol re-export, control-plane client, and harness client
 │   └── kerneld/                # single-binary duya-kerneld daemon (CLI flags only)
 ├── sdks/
-│   ├── typescript/packages/    # @duya/protocol, @duya/harness-sdk, @duya/client-sdk
+│   ├── typescript/packages/    # private monorepo layers bundled into duya-sdk
 │   └── python/                 # Python 3 Harness SDK
 ├── providers/
 │   ├── model-provider-ts/      # standalone OpenAI & Anthropic SSE Model ResourceProvider (/models/*)

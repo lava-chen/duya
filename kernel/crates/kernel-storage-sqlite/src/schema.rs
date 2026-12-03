@@ -2,9 +2,9 @@
 
 use rusqlite::Connection;
 
-use kernel_protocol::{KernelError, KernelErrorCode};
+use duya_protocol::{KernelError, KernelErrorCode};
 
-pub const SCHEMA_VERSION: i32 = 2;
+pub const SCHEMA_VERSION: i32 = 3;
 
 pub const SCHEMA_V1_DDL: &str = r#"
 CREATE TABLE IF NOT EXISTS actors (
@@ -192,6 +192,10 @@ CREATE INDEX IF NOT EXISTS idx_actor_alarms_due
     ON actor_alarms(next_fire_at_ms);
 "#;
 
+pub const SCHEMA_V3_MIGRATION: &str = r#"
+ALTER TABLE actors ADD COLUMN environment_json TEXT;
+"#;
+
 pub fn migrate(conn: &Connection) -> Result<(), KernelError> {
     let current: i32 = conn
         .pragma_query_value(None, "user_version", |row| row.get(0))
@@ -214,6 +218,9 @@ pub fn migrate(conn: &Connection) -> Result<(), KernelError> {
             }
             if current < 2 {
                 conn.execute_batch(SCHEMA_V2_MIGRATION)?;
+            }
+            if current < 3 {
+                conn.execute_batch(SCHEMA_V3_MIGRATION)?;
             }
             conn.pragma_update(None, "user_version", SCHEMA_VERSION)?;
             conn.execute_batch("COMMIT;")

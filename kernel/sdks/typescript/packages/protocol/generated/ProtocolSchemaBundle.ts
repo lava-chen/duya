@@ -15,6 +15,7 @@ import type { ClientSpawnActorRequest } from "./ClientSpawnActorRequest.js";
 import type { CommitRequest } from "./CommitRequest.js";
 import type { EffectIntentRecord } from "./EffectIntentRecord.js";
 import type { EmitRequest } from "./EmitRequest.js";
+import type { EnvironmentBinding } from "./EnvironmentBinding.js";
 import type { HelloReply } from "./HelloReply.js";
 import type { HelloRequest } from "./HelloRequest.js";
 import type { InvokeReply } from "./InvokeReply.js";
@@ -24,13 +25,15 @@ import type { ParkRequest } from "./ParkRequest.js";
 import type { RegisterProviderRequest } from "./RegisterProviderRequest.js";
 import type { ResolveTrapRequest } from "./ResolveTrapRequest.js";
 import type { ScheduleAlarmRequest } from "./ScheduleAlarmRequest.js";
+import type { SecurityPolicy } from "./SecurityPolicy.js";
 import type { StateEntryRecord } from "./StateEntryRecord.js";
 import type { SyscallSpawnRequest } from "./SyscallSpawnRequest.js";
 import type { TrapRecord } from "./TrapRecord.js";
+import type { VisibleWorkspace } from "./VisibleWorkspace.js";
 import type { WireFrame } from "./WireFrame.js";
 
 /**
  * Root bundle used by schema export tooling to emit `protocol/v1/schema.json`
  * and TypeScript bindings via `ts-rs`.
  */
-export type ProtocolSchemaBundle = { wire_frame: WireFrame, actor: ActorRecord, checkpoint: CheckpointRecord, state_entry: StateEntryRecord, channel_message: ChannelMessage, effect_intent: EffectIntentRecord, grant: CapabilityGrant, trap: TrapRecord, hello_req: HelloRequest, hello_reply: HelloReply, bootstrap_reply: BootstrapReply, invoke_req: InvokeRequest, invoke_reply: InvokeReply, commit_req: CommitRequest, park_req: ParkRequest, emit_req: EmitRequest, cancel_traps_req: CancelTrapsRequest, cancel_traps_reply: CancelTrapsReply, alarm_record: AlarmRecord, schedule_alarm_req: ScheduleAlarmRequest, cancel_alarm_req: CancelAlarmRequest, list_alarms_reply: ListAlarmsReply, syscall_spawn_req: SyscallSpawnRequest, client_spawn_req: ClientSpawnActorRequest, client_fork_req: ClientForkActorRequest, client_list_entries_req: ClientListActorEntriesRequest, client_list_entries_reply: ClientListActorEntriesReply, register_provider_req: RegisterProviderRequest, resolve_trap_req: ResolveTrapRequest, cancel_call_id: string, grant_id: string, sub_id: string, };
+export type ProtocolSchemaBundle = { wire_frame: WireFrame, actor: ActorRecord, checkpoint: CheckpointRecord, state_entry: StateEntryRecord, channel_message: ChannelMessage, effect_intent: EffectIntentRecord, grant: CapabilityGrant, trap: TrapRecord, hello_req: HelloRequest, hello_reply: HelloReply, bootstrap_reply: BootstrapReply, invoke_req: InvokeRequest, invoke_reply: InvokeReply, commit_req: CommitRequest, park_req: ParkRequest, emit_req: EmitRequest, cancel_traps_req: CancelTrapsRequest, cancel_traps_reply: CancelTrapsReply, alarm_record: AlarmRecord, schedule_alarm_req: ScheduleAlarmRequest, cancel_alarm_req: CancelAlarmRequest, list_alarms_reply: ListAlarmsReply, syscall_spawn_req: SyscallSpawnRequest, client_spawn_req: ClientSpawnActorRequest, client_fork_req: ClientForkActorRequest, client_list_entries_req: ClientListActorEntriesRequest, client_list_entries_reply: ClientListActorEntriesReply, register_provider_req: RegisterProviderRequest, resolve_trap_req: ResolveTrapRequest, environment_binding: EnvironmentBinding, security_policy: SecurityPolicy, visible_workspace: VisibleWorkspace, cancel_call_id: string, grant_id: string, sub_id: string, };

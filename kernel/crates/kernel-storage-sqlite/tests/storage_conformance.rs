@@ -13,7 +13,7 @@ use kernel_core::{
     ParkOutcome, ParkParams, ReconcileEffectParams, ResolveTrapParams, SettleEffectKind,
     SettleEffectParams, SignalActorParams, sha256_hex,
 };
-use kernel_protocol::{
+use duya_protocol::{
     ActorStatus, BudgetSpec, ClientControlSignal, ClientListActorEntriesRequest, EffectResolution,
     EffectStatus, HarnessSpec, KernelErrorCode, MessagePriority, ParentCancelPolicy,
     ParentTerminatePolicy, SenderIdentity, SenderKind, StateEntryDraft, SupervisionPolicy,
@@ -49,6 +49,7 @@ fn spawn_and_activate(
                 name: "test-harness".into(),
             },
             mounts: vec![],
+            environment: None,
             grants: vec![],
             budget,
             supervision: SupervisionPolicy::default(),
@@ -606,6 +607,7 @@ fn incremental_state_tree_checkpoint_cas_and_multihop_fork() {
             at_cp_seq: Some(1),
             harness_spec: None,
             mounts: None,
+            environment: None,
             grants: None,
             budget: None,
             supervision: None,
@@ -669,6 +671,7 @@ fn incremental_state_tree_checkpoint_cas_and_multihop_fork() {
             at_cp_seq: Some(2),
             harness_spec: None,
             mounts: None,
+            environment: None,
             grants: None,
             budget: None,
             supervision: None,
@@ -726,6 +729,7 @@ fn cancel_keeps_active_while_kill_cascades_and_respects_detach() {
             root_correlation_id: "corr-parent".into(),
             harness_spec: HarnessSpec::Template { name: "t".into() },
             mounts: vec![],
+            environment: None,
             grants: vec![],
             budget: BudgetSpec::default(),
             supervision: SupervisionPolicy::default(),
@@ -741,12 +745,13 @@ fn cancel_keeps_active_while_kill_cascades_and_respects_detach() {
             root_correlation_id: "corr-parent".into(),
             harness_spec: HarnessSpec::Template { name: "t".into() },
             mounts: vec![],
+            environment: None,
             grants: vec![],
             budget: BudgetSpec::default(),
             supervision: SupervisionPolicy {
                 on_parent_terminate: ParentTerminatePolicy::Detach,
                 on_parent_cancel: ParentCancelPolicy::Independent,
-                on_child_failure: kernel_protocol::ChildFailurePolicy::NotifyParent,
+                on_child_failure: duya_protocol::ChildFailurePolicy::NotifyParent,
             },
             metadata: json!({}),
             max_consecutive_failures: 3,
@@ -801,6 +806,7 @@ fn crash_loop_exponential_backoff_trips_failed_and_notifies_parent() {
             root_correlation_id: "corr-supervisor".into(),
             harness_spec: HarnessSpec::Template { name: "bad".into() },
             mounts: vec![],
+            environment: None,
             grants: vec![],
             budget: BudgetSpec::default(),
             supervision: SupervisionPolicy::default(),
@@ -991,6 +997,7 @@ fn list_actor_entries_supports_full_load_and_fork_safe_after_seq() {
             at_cp_seq: Some(1),
             harness_spec: None,
             mounts: None,
+            environment: None,
             grants: None,
             budget: None,
             supervision: None,
@@ -1101,7 +1108,7 @@ fn list_actor_entries_supports_full_load_and_fork_safe_after_seq() {
 
 #[test]
 fn wait_traps_all_barrier_holds_wake_until_settled_and_preempts_on_external_event() {
-    use kernel_protocol::{TrapBarrierMode, WaitTrapsBarrier};
+    use duya_protocol::{TrapBarrierMode, WaitTrapsBarrier};
 
     let (_dir, store) = open_temp_store();
     let fence1 = spawn_and_activate(&store, "a-barrier", BudgetSpec::default(), 1_000);
@@ -1243,7 +1250,7 @@ fn wait_traps_all_barrier_holds_wake_until_settled_and_preempts_on_external_even
 #[test]
 fn cancel_traps_revokes_open_traps_and_releases_reserved_budget() {
     use kernel_core::CancelTrapsParams;
-    use kernel_protocol::TrapStatus;
+    use duya_protocol::TrapStatus;
 
     let (_dir, store) = open_temp_store();
     let fence = spawn_and_activate(&store, "a-cancel-traps", BudgetSpec::default(), 2_000);
@@ -1294,7 +1301,7 @@ fn cancel_traps_revokes_open_traps_and_releases_reserved_budget() {
 #[test]
 fn unified_actor_alarms_and_park_wake_clock() {
     use kernel_core::{CancelAlarmParams, ScheduleAlarmParams};
-    use kernel_protocol::AlarmTrigger;
+    use duya_protocol::AlarmTrigger;
 
     let (_dir, store) = open_temp_store();
     let fence = spawn_and_activate(&store, "a-alarm", BudgetSpec::default(), 10_000);
