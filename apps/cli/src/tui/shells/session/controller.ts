@@ -1,3 +1,5 @@
+import path from "node:path";
+import { HOST_PROFILE_NOTICE, parseSecurityProfile } from "../../../environment.js";
 import { EditorBuffer } from "../../engine/index.js";
 import type { AuthAccountMeta, ProviderDefinition, ResolvedModelSpec } from "@duya/ai";
 import type { OAuthInteractionDriver } from "@duya/ai/auth";
@@ -16,7 +18,7 @@ import {
   HostModelRegistryService,
 } from "@duya/client/host";
 import { validateCommandArgument, type AgentCommandDescriptor, type PendingInteraction } from "@duya/harness/protocol";
-import type { ActorStatus, GrantSpec, JsonValue } from "@duya/protocol";
+import type { ActorStatus, EnvironmentBinding, GrantSpec, JsonValue, SecurityProfile } from "@duya/protocol";
 import type { TuiAgentClientAction } from "../../extensions/types.js";
 import {
   loadKeybindings,
@@ -68,6 +70,8 @@ export interface TuiControllerOptions {
   sessions: DuyaSessionClient;
   harnessName: string;
   cwd: string;
+  environment?: EnvironmentBinding;
+  startNewSession?: boolean;
   grants: GrantSpec[];
   agentClientCommands?: ReadonlyArray<AgentCommandDescriptor>;
   runAgentClientAction?: TuiAgentClientAction;
@@ -89,6 +93,9 @@ export class TuiController {
   private readonly defaultProtocol: string | null;
   private readonly defaultTraits: string[];
   private readonly cwd: string;
+  private readonly environment: EnvironmentBinding;
+  private readonly startNewSession: boolean;
+  private readonly extraRoots = new Set<string>();
   private readonly grants: GrantSpec[];
   private readonly agentClientCommands: ReadonlyArray<AgentCommandDescriptor>;
   private readonly runAgentClientAction?: TuiAgentClientAction;
@@ -115,6 +122,9 @@ export class TuiController {
     this.defaultProtocol = options.defaultProtocol ?? null;
     this.defaultTraits = options.defaultTraits ? [...options.defaultTraits] : [];
     this.cwd = options.cwd;
+    this.environment = options.environment ?? createLocalWorkspaceBinding(this.cwd);
+    this.startNewSession = options.startNewSession ?? false;
+    for (const root of this.environment.workspace.roots.slice(1)) this.extraRoots.add(root.path);
     this.grants = options.grants;
     this.agentClientCommands = options.agentClientCommands ?? [];
     this.runAgentClientAction = options.runAgentClientAction;
@@ -273,6 +283,10 @@ export class TuiController {
   }
 
   async init(initialActorId?: string | null): Promise<void> {
+    if (this.startNewSession && !initialActorId) {
+      await this.createAndSwitchSession();
+      return;
+    }
     const summaries = await this.refreshSessions();
     if (initialActorId) {
       await this.switchSession(initialActorId);
@@ -292,7 +306,7 @@ export class TuiController {
     return this.hub.refreshSummaries();
   }
 
-  async createAndSwitchSession(): Promise<string> {
+  async createAndSwitchSession(profile: SecurityProfile = this.environment.profile): Promise<string> {
     if (!this.harnessName) {
       throw new Error("No agent harness registered. Install or enable a harness plugin.");
     }
@@ -301,7 +315,7 @@ export class TuiController {
       protocol: this.defaultProtocol,
       traits: this.defaultTraits,
       mounts: [{ virtual_path: "/workspace", host_path: this.cwd, mode: "read_write" }],
-      environment: createLocalWorkspaceBinding(this.cwd, "workspace"),
+      environment: createLocalWorkspaceBinding(this.cwd, profile, [...this.extraRoots]),
       grants: this.grants,
     });
     this.ui = {
@@ -460,8 +474,12 @@ export class TuiController {
         const command = slash.command.agentCommand;
         if (command?.clientAction) {
           if (!this.runAgentClientAction) throw new Error(`/${command.name} is unavailable in this client`);
-          validateCommandArgument(command, slash.argument);
-          this.showNotice(await this.runAgentClientAction(command.clientAction, session, slash.argument.trim()));
+          const rawArgument = slash.argument.trim();
+          const argument = command.clientAction === "coding-permission" && rawArgument === "full-access"
+            ? "auto-approve"
+            : rawArgument;
+          validateCommandArgument(command, argument);
+          this.showNotice(await this.runAgentClientAction(command.clientAction, session, argument));
         } else {
           await sendAgentCommand(session, slash.command.id, slash.argument);
           this.showNotice(`/${slash.command.id} queued`);
@@ -639,9 +657,22 @@ export class TuiController {
       this.notify();
       return;
     }
+    if (command === "root") {
+      const directory = slash?.argument.trim();
+      if (!directory) {
+        this.showNotice("Usage: /root <directory> (for new sessions)");
+        return;
+      }
+      const root = path.resolve(this.cwd, directory);
+      this.extraRoots.add(root);
+      this.showNotice(`Added workspace root for new sessions: ${root}`);
+      return;
+    }
     if (command === "new") {
-      const id = await this.createAndSwitchSession();
-      this.ui = { ...this.ui, notice: `Created session ${id.slice(0, 12)}` };
+      const argument = slash?.argument.trim();
+      const profile = argument ? parseSecurityProfile(argument) : this.environment.profile;
+      const id = await this.createAndSwitchSession(profile);
+      this.ui = { ...this.ui, notice: profile === "host" ? HOST_PROFILE_NOTICE : `Created session ${id.slice(0, 12)}` };
       this.notify();
       return;
     }

@@ -1,3 +1,4 @@
+import type { EnvironmentBinding } from "@duya/protocol";
 import { createLocalWorkspaceBinding } from "@duya/client";
 import type { LocalHostHandle } from "@duya/client/host";
 import type { ConversationStateEntryData } from "@duya/harness/traits/conversation";
@@ -6,6 +7,7 @@ import type { GrantSpec } from "@duya/protocol";
 export interface JsonModeOptions {
   host: LocalHostHandle;
   cwd: string;
+  environment?: EnvironmentBinding;
   prompt: string;
   actorId?: string | null;
   grants: GrantSpec[];
@@ -30,7 +32,7 @@ export async function runJsonMode(options: JsonModeOptions): Promise<void> {
       protocol: options.protocol ?? null,
       traits: options.traits ? [...options.traits] : [],
       mounts: [{ virtual_path: "/workspace", host_path: options.cwd, mode: "read_write" }],
-      environment: createLocalWorkspaceBinding(options.cwd, "workspace"),
+      environment: options.environment ?? createLocalWorkspaceBinding(options.cwd),
       grants: options.grants,
     });
     actorId = spawned.actor_id;

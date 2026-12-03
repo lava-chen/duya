@@ -146,18 +146,15 @@ export async function createCodingAgentDefinition(
   const enableQuestion = options.enableQuestion !== false;
   const enableSubagents = options.enableSubagents !== false;
   const workspaceCwd = options.defaultCwd ?? ctx.workspace?.cwd ?? "/workspace";
+  const workspaceRoots = [...new Set([workspaceCwd, ...(ctx.workspace?.roots.map(({ path }) => path) ?? [])])];
   const projectRulePaths =
-    workspaceCwd !== "/workspace"
-      ? [
-          `${workspaceCwd}/DUYA.md`,
-          `${workspaceCwd}/AGENTS.md`,
-          `${workspaceCwd}/.duya/AGENTS.md`,
-          `${workspaceCwd}/CLAUDE.md`,
-        ]
+    ctx.workspace || workspaceCwd !== "/workspace"
+      ? workspaceRoots.flatMap((root) => ["DUYA.md", "AGENTS.md", ".duya/AGENTS.md", "CLAUDE.md"]
+        .map((file) => `${root.replace(/\/$/, "")}/${file}`))
       : undefined;
   const skillDirs =
-    workspaceCwd !== "/workspace"
-      ? ["/agent/skills", `${workspaceCwd}/.duya/skills`]
+    ctx.workspace || workspaceCwd !== "/workspace"
+      ? ["/agent/skills", ...workspaceRoots.map((root) => `${root.replace(/\/$/, "")}/.duya/skills`)]
       : undefined;
   const resolvedOutputLimit =
     options.outputLimit?.artifactDir || options.outputLimit?.offloadDir || workspaceCwd === "/workspace"

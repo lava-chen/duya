@@ -1,16 +1,16 @@
 import type { AgentCommandDescriptor } from "@duya/harness/protocol";
 import type { CapabilityGrant, GrantPolicy, GrantSpec } from "@duya/protocol";
 
-export type CodingPermissionMode = "ask" | "full-access";
+export type CodingPermissionMode = "ask" | "auto-approve";
 
 export const codingPermissionCommand = {
   name: "permission",
   description: "Change this session's permissions",
-  argument: "<ask|full-access>",
+  argument: "<ask|auto-approve>",
   required: true,
   choices: [
     { value: "ask", description: "Ask before running Shell or MCP tools" },
-    { value: "full-access", description: "Run Shell and MCP tools without approval" },
+    { value: "auto-approve", description: "Run Shell and MCP tools without approval" },
   ],
   clientAction: "coding-permission",
 } satisfies AgentCommandDescriptor;
@@ -36,7 +36,7 @@ function grant(resource: string, actions: string[], policy: GrantPolicy): GrantS
 }
 
 export function buildCodingGrants(mode: CodingPermissionMode = "ask"): GrantSpec[] {
-  const toolPolicy = mode === "full-access" ? "allow" : "ask";
+  const toolPolicy = mode === "auto-approve" ? "allow" : "ask";
   return [
     grant("/models/*", ["*"], "allow"),
     grant("/fs", ["*"], "allow"),

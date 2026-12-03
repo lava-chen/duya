@@ -1,3 +1,4 @@
+import type { EnvironmentBinding } from "@duya/protocol";
 import { createLocalWorkspaceBinding } from "@duya/client";
 import type { LocalHostHandle } from "@duya/client/host";
 import type { GrantSpec } from "@duya/protocol";
@@ -7,6 +8,7 @@ export async function runSessionCommand(
   argv: string[],
   opts: {
     cwd: string;
+  environment?: EnvironmentBinding;
     grants: GrantSpec[];
     harnessName?: string | null;
     protocol?: string | null;
@@ -40,7 +42,7 @@ export async function runSessionCommand(
       protocol: opts.protocol ?? null,
       traits: opts.traits ? [...opts.traits] : [],
       mounts: [{ virtual_path: "/workspace", host_path: opts.cwd, mode: "read_write" }],
-      environment: createLocalWorkspaceBinding(opts.cwd, "workspace"),
+      environment: opts.environment ?? createLocalWorkspaceBinding(opts.cwd),
       grants: opts.grants,
     });
     process.stdout.write(`${spawned.actor_id}\n`);

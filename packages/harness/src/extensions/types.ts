@@ -200,6 +200,7 @@ export interface RuntimeHandle<TControl extends CommonControlState = CommonContr
   readonly headEntryId: string | null;
   readonly baseEntryId: string | null;
   readonly mounts: ReadonlyArray<VisibleMount>;
+  readonly workspace?: VisibleWorkspace | null;
   readonly extensions: ReadonlyArray<HarnessExtension<TControl>>;
 
   /** Lazily walks the causal DAG from `fromEntryId ?? headEntryId` back to `stopAtEntryId`. */
@@ -318,6 +319,7 @@ export interface ToolInvokeContext {
   readonly resources?: ResourceDiscoveryClient;
   readonly abortSignal?: AbortSignal;
   readonly mounts?: ReadonlyArray<VisibleMount>;
+  readonly workspace?: VisibleWorkspace | null;
   readonly spawnAttenuated?: (spec: AttenuatedSpawnSpec) => Promise<{ actorId: string }>;
   readonly ui?: ToolUiContext;
   readonly onStart?: (callId: string) => void;

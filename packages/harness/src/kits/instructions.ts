@@ -1,10 +1,10 @@
+import type { VisibleWorkspace } from "@duya/protocol";
 import type { HarnessExtension, VirtualFsClient } from "../extensions/types.js";
 import type { CommonControlState } from "../protocol.js";
 
-export const DEFAULT_INSTRUCTION_PATHS = [
-  "/workspace/AGENTS.md",
-  "/workspace/.duya/AGENTS.md",
-] as const;
+const instructionFiles = ["AGENTS.md", ".duya/AGENTS.md"] as const;
+
+export const DEFAULT_INSTRUCTION_PATHS = instructionFiles.map((file) => `/workspace/${file}`);
 
 /**
  * Loads `AGENTS.md` instruction files strictly through Kernel `ctx.fs`.
@@ -12,8 +12,12 @@ export const DEFAULT_INSTRUCTION_PATHS = [
  */
 export async function loadInstructions(
   fs: VirtualFsClient,
-  paths: ReadonlyArray<string> = DEFAULT_INSTRUCTION_PATHS,
+  pathsOrWorkspace: ReadonlyArray<string> | VisibleWorkspace = DEFAULT_INSTRUCTION_PATHS,
 ): Promise<string[]> {
+  const paths = "roots" in pathsOrWorkspace
+    ? [...new Set([pathsOrWorkspace.cwd, ...pathsOrWorkspace.roots.map(({ path }) => path)])]
+      .flatMap((root) => instructionFiles.map((file) => `${root.replace(/\/$/, "")}/${file}`))
+    : pathsOrWorkspace;
   const sections: string[] = [];
   for (const filePath of paths) {
     try {

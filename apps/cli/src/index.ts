@@ -1,5 +1,7 @@
 #!/usr/bin/env node
 import path from "node:path";
+import { createLocalWorkspaceBinding } from "@duya/client";
+import { HOST_PROFILE_NOTICE, parseSecurityProfile } from "./environment.js";
 import type { CodingPermissionMode } from "@duya/agent-coding/permissions";
 import { defaultDataDir, ensureLocalHost } from "@duya/client/host";
 import { runAgentCommand } from "./commands/agent.js";
@@ -18,6 +20,8 @@ interface ParsedCli {
   prompt: string | null;
   json: boolean;
   cwd: string;
+  environment: ReturnType<typeof createLocalWorkspaceBinding>;
+  startNewSession: boolean;
   actorId: string | null;
   permissions: CodingPermissionMode;
   inline: boolean;
@@ -48,6 +52,8 @@ function parseCli(argv: string[]): ParsedCli {
   let prompt: string | null = null;
   let json = false;
   let cwd = process.cwd();
+  const roots: string[] = [];
+  let profile: ReturnType<typeof parseSecurityProfile> | undefined;
   let actorId: string | null = null;
   let permissions: CodingPermissionMode = "ask";
   let inline = false;
@@ -62,15 +68,21 @@ function parseCli(argv: string[]): ParsedCli {
       json = true;
     } else if (a === "--cwd") {
       cwd = path.resolve(args[++i] ?? process.cwd());
+    } else if (a === "--profile") {
+      profile = parseSecurityProfile(args[++i]);
+    } else if (a === "--root") {
+      const root = args[++i];
+      if (!root || root.startsWith("--")) throw new Error("--root requires a directory");
+      roots.push(path.resolve(root));
     } else if (a === "--actor") {
       actorId = args[++i] ?? null;
     } else if (a === "--permissions") {
       const value = args[++i];
       if (value === "ask") permissions = "ask";
-      else if (value === "full-access" || value === "fullacess") permissions = "full-access";
-      else throw new Error("Expected --permissions ask or --permissions full-access");
+      else if (value === "auto-approve" || value === "full-access" || value === "fullacess") permissions = "auto-approve";
+      else throw new Error("Expected --permissions ask or --permissions auto-approve");
     } else if (a === "--yolo") {
-      permissions = "full-access";
+      permissions = "auto-approve";
     } else if (a === "--inline" && command === "tui") {
       inline = true;
     } else if (a === "--theme") {
@@ -87,20 +99,24 @@ function parseCli(argv: string[]): ParsedCli {
     command = "run";
   }
 
-  return { command, rest, prompt, json, cwd, actorId, permissions, inline, theme };
+  const startNewSession = profile !== undefined || roots.length > 0;
+  if (startNewSession && actorId) throw new Error("--profile and --root require a new session. Remove --actor.");
+  return { command, rest, prompt, json, cwd, actorId, permissions, inline, theme,
+    environment: createLocalWorkspaceBinding(cwd, profile, roots), startNewSession };
 }
 
 function printHelp(): void {
   process.stdout.write(
     [
       "Usage:",
-      "  duya [tui] [--actor <id>] [--cwd <dir>] [--theme dark|light] [--permissions ask|full-access] [--inline]",
-      "  duya run --prompt <text> [--json] [--actor <id>] [--cwd <dir>] [--permissions ask|full-access]",
+      "  duya [tui] [--actor <id>] [--cwd <dir>] [--theme dark|light] [--permissions ask|auto-approve] [--inline]",
+      "  duya run --prompt <text> [--json] [--actor <id>] [--cwd <dir>] [--permissions ask|auto-approve]",
       "  duya session <list|new|show|fork|cancel> [...]",
+      "  New sessions: --profile workspace|host|read_only|strict --root <directory> (repeatable)",
       "  duya agent list",
       "  duya kernel <status|resources>",
       "  duya plugin list",
-      "  New sessions default to ask. --yolo is an alias for --permissions full-access.",
+      "  New sessions default to ask. --yolo is an alias for --permissions auto-approve.",
       "",
     ].join("\n"),
   );
@@ -113,6 +129,10 @@ async function main(): Promise<void> {
     return;
   }
 
+  if (opts.environment.profile === "host" &&
+      (opts.command === "tui" || opts.command === "run" || (opts.command === "session" && opts.rest[0] === "new"))) {
+    process.stderr.write(HOST_PROFILE_NOTICE + "\n");
+  }
   const dataDir = defaultDataDir();
   const dist = resolveCliDistribution(opts.permissions);
   const host = await ensureLocalHost({
@@ -125,6 +145,7 @@ async function main(): Promise<void> {
       case "sessions":
         await runSessionCommand(host, ["list"], {
           cwd: opts.cwd,
+          environment: opts.environment,
           grants: dist.grants,
           harnessName: dist.defaultHarnessName,
           protocol: dist.defaultProtocol,
@@ -134,6 +155,7 @@ async function main(): Promise<void> {
       case "session":
         await runSessionCommand(host, opts.rest, {
           cwd: opts.cwd,
+          environment: opts.environment,
           grants: dist.grants,
           harnessName: dist.defaultHarnessName,
           protocol: dist.defaultProtocol,
@@ -157,6 +179,7 @@ async function main(): Promise<void> {
           await runJsonMode({
             host,
             cwd: opts.cwd,
+            environment: opts.environment,
             prompt: opts.prompt,
             actorId: opts.actorId,
             grants: dist.grants,
@@ -168,6 +191,7 @@ async function main(): Promise<void> {
           await runPrintMode({
             host,
             cwd: opts.cwd,
+            environment: opts.environment,
             prompt: opts.prompt,
             actorId: opts.actorId,
             grants: dist.grants,
@@ -179,8 +203,10 @@ async function main(): Promise<void> {
         return;
       case "tui":
         await runInteractiveMode({
+          startNewSession: opts.startNewSession,
           host,
           cwd: opts.cwd,
+          environment: opts.environment,
           actorId: opts.actorId,
           grants: dist.grants,
           agentClientCommands: dist.agentClientCommands,

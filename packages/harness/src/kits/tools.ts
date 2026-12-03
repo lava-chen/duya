@@ -167,6 +167,7 @@ export async function executeTool<TControl extends CommonControlState>(
     resources: rt.resources,
     abortSignal: rt.abortSignal,
     mounts: rt.mounts,
+    workspace: rt.workspace,
     spawnAttenuated: (spec) => rt.spawnAttenuated(spec),
     ui,
     onStart: (callId) => {

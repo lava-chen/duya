@@ -17,6 +17,8 @@ function createSessionShellInstance(ctx: TuiShellContext): TuiShellInstance {
     defaultProtocol: ctx.defaultProtocol ?? null,
     defaultTraits: ctx.defaultTraits ? [...ctx.defaultTraits] : [],
     cwd: ctx.cwd,
+    environment: ctx.environment,
+    startNewSession: ctx.startNewSession,
     grants: ctx.grants,
     agentClientCommands: ctx.agentClientCommands,
     runAgentClientAction: ctx.runAgentClientAction,

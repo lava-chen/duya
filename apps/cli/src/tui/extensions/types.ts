@@ -1,3 +1,4 @@
+import type { EnvironmentBinding } from "@duya/protocol";
 import type { LocalHostHandle } from "@duya/client/host";
 import type { OpenSessionHandle } from "@duya/client";
 import type { AgentCommandDescriptor } from "@duya/harness/protocol";
@@ -39,6 +40,8 @@ export type TuiAgentClientAction = (action: string, session: OpenSessionHandle, 
 export interface TuiShellContext {
   readonly host: LocalHostHandle;
   readonly cwd: string;
+  environment?: EnvironmentBinding;
+  startNewSession?: boolean;
   readonly home: string;
   readonly capabilities: TerminalCapabilities;
   readonly grants: GrantSpec[];

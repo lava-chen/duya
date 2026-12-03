@@ -221,7 +221,7 @@ describe.skipIf(!kerneldExists)("Stage 2 Cross-Process CLI/TUI E2E", () => {
       const parentActorId = controller.getActiveProjection().actorId;
       controller.insertText("/permission");
       await controller.handleKey({ name: "return" });
-      expect(controller.getSlashMenu()?.items.map((item) => item.id)).toEqual(["ask", "full-access"]);
+      expect(controller.getSlashMenu()?.items.map((item) => item.id)).toEqual(["ask", "auto-approve"]);
       await controller.handleKey({ name: "return" });
       expect(controller.getUiState().notice).toBe("Permissions set to ask");
 
@@ -252,10 +252,10 @@ describe.skipIf(!kerneldExists)("Stage 2 Cross-Process CLI/TUI E2E", () => {
       controller.insertText("/permission");
       await controller.handleKey({ name: "return" });
       expect(controller.getSlashMenu()).toMatchObject({ path: ["permission"] });
-      expect(controller.getSlashMenu()?.items.map((item) => item.id)).toEqual(["ask", "full-access"]);
+      expect(controller.getSlashMenu()?.items.map((item) => item.id)).toEqual(["ask", "auto-approve"]);
       await controller.handleKey({ name: "down" });
       await controller.handleKey({ name: "return" });
-      expect(controller.getUiState().notice).toBe("Permissions set to full-access");
+      expect(controller.getUiState().notice).toBe("Permissions set to auto-approve");
       expect(controller.getActiveProjection().actorId).toBe(parentActorId);
 
       let { grants } = await host.client.resources.grants(parentActorId);
@@ -356,15 +356,23 @@ describe.skipIf(!kerneldExists)("Stage 2 Cross-Process CLI/TUI E2E", () => {
         );
       }, "cancelled system_note committed");
       expect(controller.getActiveProjection().ephemeralByCallId).toEqual({});
+      await controller.handleInputLine(`/root ${workspaceDir}/extra`);
+      await controller.handleInputLine("/new read_only");
+      const current = controller.getActiveSession();
+      expect(current?.environment?.profile).toBe("read_only");
+      expect(current?.environment?.workspace.roots.map((root) => root.path)).toEqual([
+        workspaceDir,
+        `${workspaceDir}/extra`,
+      ]);
     } finally {
       await controller.dispose();
       await host.dispose();
     }
   }, 35_000);
 
-  it("reports required approval in ask mode and completes the same command in full-access", async () => {
+  it("reports required approval in ask mode and completes the same command in auto-approve", async () => {
     const ask = resolveCliDistribution();
-    const fullAccess = resolveCliDistribution("full-access");
+    const fullAccess = resolveCliDistribution("auto-approve");
     const host = await startHost(ask);
     const cwd = fs.mkdtempSync(path.join(tmpDir, "permissions-"));
     const base = {

@@ -12,6 +12,21 @@ export interface SlashMenuItem {
   readonly children?: readonly SlashMenuItem[];
 }
 
+import { HOST_PROFILE_NOTICE, securityProfiles } from "../../../../environment.js";
+
+const newSessionMenu: SlashMenuItem = {
+  id: "new",
+  description: "Start a new session and choose its isolation profile",
+  children: [
+    { id: "default", description: "Use the configured profile", value: "/new" },
+    ...securityProfiles.map((profile) => ({
+      id: profile,
+      description: profile === "host" ? HOST_PROFILE_NOTICE : `Start a ${profile} session`,
+      value: `/new ${profile}`,
+    })),
+  ],
+};
+
 const catalog: readonly SlashMenuItem[] = [
   {
     id: "settings",
@@ -47,7 +62,7 @@ const catalog: readonly SlashMenuItem[] = [
     description: "Manage conversations",
     children: [
       { id: "browse", description: "Browse and switch sessions", value: "/sessions" },
-      { id: "new", description: "Start a new session", value: "/new" },
+      newSessionMenu,
       { id: "fork", description: "Fork at the current checkpoint", value: "/fork" },
       { id: "switch", description: "Choose a session to switch to", value: "/sessions" },
     ],
@@ -67,7 +82,8 @@ const catalog: readonly SlashMenuItem[] = [
     { id: "register", description: "Register a model profile", value: "/login register" },
   ] },
   { id: "logout", description: "Remove stored provider credentials", argument: "[<accountId>]", value: "/logout" },
-  { id: "new", description: "Start a new session", value: "/new" },
+  newSessionMenu,
+  { id: "root", argument: "<directory>", required: true, description: "Add a workspace root for new sessions" },
   { id: "cancel", description: "Cancel the current turn", value: "/cancel" },
   { id: "approve", description: "Approve the pending request", value: "/approve" },
   { id: "deny", description: "Deny the pending request", value: "/deny" },
@@ -77,7 +93,8 @@ const catalog: readonly SlashMenuItem[] = [
 const executableCommands: readonly SlashMenuItem[] = [
   { id: "sessions", description: "Browse and switch sessions" },
   { id: "settings", description: "Open settings and keybindings" },
-  { id: "new", description: "Start a new session" },
+  { id: "new", argument: "[workspace|read_only|strict|host]", description: "Start a new session" },
+  { id: "root", argument: "<directory>", required: true, description: "Add a workspace root for new sessions" },
   { id: "switch", argument: "<session ID>", required: true, description: "Switch by session ID or prefix" },
   { id: "theme", argument: "[dark|light]", description: "Change the terminal palette" },
   { id: "raw", argument: "[on|off]", description: "Toggle raw event inspection" },

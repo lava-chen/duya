@@ -1,3 +1,4 @@
+import type { EnvironmentBinding } from "@duya/protocol";
 import { constants, homedir } from "node:os";
 import type { LocalHostHandle } from "@duya/client/host";
 import type { GrantSpec } from "@duya/protocol";
@@ -29,6 +30,8 @@ import type { ThemeName } from "./theme.js";
 export interface RunTuiAppOptions {
   host: LocalHostHandle;
   cwd: string;
+  environment?: EnvironmentBinding;
+  startNewSession?: boolean;
   actorId?: string | null;
   grants: GrantSpec[];
   agentClientCommands?: ReadonlyArray<AgentCommandDescriptor>;
@@ -91,6 +94,8 @@ export async function runTuiApp(options: RunTuiAppOptions): Promise<void> {
   const shell = activated.shell.create({
     host: options.host,
     cwd: options.cwd,
+    environment: options.environment,
+    startNewSession: options.startNewSession,
     home: homedir(),
     capabilities,
     grants: options.grants,

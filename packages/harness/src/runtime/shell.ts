@@ -257,6 +257,7 @@ export async function runHarnessShell<TControl extends CommonControlState>(
       return baseEntryId;
     },
     mounts: boot.mounts,
+    workspace: boot.workspace ?? null,
     extensions,
 
     async readEntries(query: ReadEntriesQuery = {}): Promise<ReadonlyArray<StateEntryRecord>> {

@@ -30,16 +30,15 @@ function toFailure(err: unknown): ToolExecOutcome {
  * on top of Kernel `/fs` (ETag CAS) and `/process` drivers (R7).
  */
 export function createCodingTools(options: CodingToolsOptions = {}): ToolDefinition[] {
-  const defaultCwd = options.defaultCwd ?? "/workspace";
 
   const readTool: ToolDefinition = {
     definition: {
       name: "read",
-      description: "Read a UTF-8 text file slice from a mounted path (e.g. /workspace/foo.ts).",
+      description: "Read a UTF-8 text file slice from a mounted path (e.g. /project/foo.ts).",
       inputSchema: {
         type: "object",
         properties: {
-          path: { type: "string", description: "Mounted path, e.g. /workspace/src/index.ts" },
+          path: { type: "string", description: "Mounted path, e.g. /project/src/index.ts" },
           offset: { type: "integer", description: "Byte offset to start reading from" },
           maxBytes: { type: "integer", description: "Maximum bytes to read (default 262144)" },
         },
@@ -203,7 +202,7 @@ export function createCodingTools(options: CodingToolsOptions = {}): ToolDefinit
         type: "object",
         properties: {
           command: { type: "string" },
-          cwd: { type: "string", description: "Mounted working directory (default /workspace)" },
+          cwd: { type: "string", description: "Mounted working directory (defaults to the session working directory)" },
         },
         required: ["command"],
       },
@@ -220,7 +219,7 @@ export function createCodingTools(options: CodingToolsOptions = {}): ToolDefinit
     },
     async execute(input, ctx: ToolInvokeContext): Promise<ToolExecOutcome> {
       const command = String(input.command ?? "");
-      const cwd = typeof input.cwd === "string" && input.cwd ? input.cwd : defaultCwd;
+      const cwd = typeof input.cwd === "string" && input.cwd ? input.cwd : options.defaultCwd ?? ctx.workspace?.cwd ?? ctx.mounts?.[0]?.virtual_path ?? "/workspace";
       const args: Record<string, unknown> = {
         program: "/bin/sh",
         args: ["-lc", command],

@@ -115,7 +115,13 @@ export function createSubagentExtension<
       try {
         const { actorId } = await ctx.spawnAttenuated({
           harnessTemplate,
-          mounts: buildChildMounts(ctx.mounts, readOnlyWorkspace),
+          mounts: ctx.workspace
+            ? ctx.workspace.roots.map(({ path, mode }) => ({
+              fromParentPath: path,
+              asChildPath: path,
+              mode: readOnlyWorkspace ? "read_only" : mode,
+            }))
+            : buildChildMounts(ctx.mounts, readOnlyWorkspace),
           grants: options.defaultGrants ?? [],
           supervision,
           metadata: role ? { role } : {},

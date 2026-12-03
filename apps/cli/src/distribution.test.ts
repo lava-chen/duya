@@ -34,7 +34,7 @@ describe("CLI default Agent and TUI presentation", () => {
       "/process": "ask",
       "/ext/mcp/*": "ask",
     });
-    expect(policies(resolveCliDistribution("full-access").grants)).toEqual({
+    expect(policies(resolveCliDistribution("auto-approve").grants)).toEqual({
       "/models/*": "allow",
       "/fs": "allow",
       "/process": "allow",

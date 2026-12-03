@@ -237,16 +237,38 @@ export class SessionShell {
     const slashMenu = this.controller.getSlashMenu();
     if (height === 1) return { lines: input, history };
     const statusParts = Object.entries(snap.statusesByKey ?? {}).map(([k, v]) => `${k}: ${v}`);
+    const environment = this.controller.getActiveSession()?.environment;
+    const profile = environment?.profile;
+    let backend = "pending";
+    if (profile) {
+      for (let i = snap.entries.length - 1; i >= 0; i--) {
+        const entry = snap.entries[i];
+        if (entry?.kind !== "conversation.tool_result") continue;
+        const data = entry.data as { output?: { sandbox?: { backend?: unknown } } } | null;
+        if (typeof data?.output?.sandbox?.backend === "string") {
+          backend = data.output.sandbox.backend;
+          break;
+        }
+      }
+    }
+    const isolation = profile ? `[${profile} · ${backend}]` : "[Legacy Sandbox] /new";
     const statusText = menu.length
       ? `↑↓ Select  Enter Open  Esc ${slashMenu?.path.length ? "Back" : "Close"}`
       : ui.notice ?? (statusParts.length > 0 ? statusParts.join("  ") : "/ Commands  Ctrl+S Sessions  Ctrl+O Settings");
-    const leading = running ? [button("[Cancel]", "cancel"), { text: "  " }] : [];
+    const leading: Array<StyledLine["spans"][number]> = running ? [button("[Cancel]", "cancel"), { text: "  " }] : [];
     const effortLabel = `effort ${reasoningEffort(snap.entries)}`;
-    const metadataWidth = Math.min(Math.floor(width * 0.55), width);
+    const isolationLabel = truncateCols(isolation, Math.max(1, Math.floor(width * 0.4)));
+    const isolationWidth = visibleWidth(isolationLabel);
+    const minimumStatusWidth = menu.length ? visibleWidth(statusText) : 12;
+    const metadataWidth = Math.max(0, Math.min(
+      Math.floor(width * 0.55),
+      width - isolationWidth - minimumStatusWidth - (running ? 14 : 4),
+    ));
     const modelWidth = Math.max(0, metadataWidth - visibleWidth(effortLabel) - 3);
     const modelLabel = truncateCols(ui.activeModel ?? "default", modelWidth);
-    const metadata = modelLabel ? `${modelLabel} · ${effortLabel}` : effortLabel;
-    const leadingWidth = running ? 10 : 0;
+    const metadata = truncateCols(modelLabel ? `${modelLabel} · ${effortLabel}` : effortLabel, metadataWidth);
+    leading.push({ text: isolationLabel + "  ", style: { fg: profile ? "muted" : "yellow" } });
+    const leadingWidth = (running ? 10 : 0) + visibleWidth(isolationLabel) + 2;
     const leftText = truncateCols(statusText, Math.max(0, width - metadataWidth - 2 - leadingWidth));
     const gap = Math.max(1, width - visibleWidth(leftText) - visibleWidth(metadata) - leadingWidth);
     const status: StyledLine = { spans: [

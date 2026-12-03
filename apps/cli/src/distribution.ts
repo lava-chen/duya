@@ -99,8 +99,8 @@ export function bindCliAgentClientAction(host: LocalHostHandle): TuiAgentClientA
       session.store.getSnapshot().protocol !== codingAgentManifest.protocol.id) {
       throw new Error("This Agent client action is unavailable");
     }
-    if (argument !== "ask" && argument !== "full-access") {
-      throw new Error("Usage: /permission <ask|full-access>");
+    if (argument !== "ask" && argument !== "auto-approve") {
+      throw new Error("Usage: /permission <ask|auto-approve>");
     }
     const { grants } = await host.client.resources.grants(session.actorId);
     await host.client.resources.setGrantPolicies(session.actorId, codingGrantPolicyChanges(grants, argument));

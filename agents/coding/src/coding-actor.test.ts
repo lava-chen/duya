@@ -930,6 +930,15 @@ describe("Sovereign @duya/agent-coding actor", () => {
         kernel: {} as HarnessConnection,
         idempotencyKey: "tool:e1:tc_sub",
         mounts: [{ virtual_path: "/workspace", mode: "read_write", read_only_reason: null }],
+        workspace: {
+          environment_id: "local:default",
+          environment_kind: "local",
+          cwd: "/project/one",
+          roots: [{ path: "/project/one", mode: "read_write" }, { path: "/project/two", mode: "read_only" }],
+          alias: null,
+          profile: "workspace",
+          network: "allow",
+        },
         async spawnAttenuated(spec) {
           capturedSpec = spec;
           return { actorId: "act_sub_1" };
@@ -943,7 +952,10 @@ describe("Sovereign @duya/agent-coding actor", () => {
     });
     expect(capturedSpec).toMatchObject({
       harnessTemplate: "coding",
-      mounts: [{ fromParentPath: "/workspace", asChildPath: "/workspace", mode: "read_only" }],
+      mounts: [
+        { fromParentPath: "/project/one", asChildPath: "/project/one", mode: "read_only" },
+        { fromParentPath: "/project/two", asChildPath: "/project/two", mode: "read_only" },
+      ],
       metadata: { role: "reviewer" },
     });
   });
