@@ -174,6 +174,7 @@ export async function executeTool<TControl extends CommonControlState>(
       options.onStart?.(callId);
     },
     onDelta: (data: JsonValue) => {
+      // Best-effort ephemeral telemetry; never crash the actor on emit rejection.
       void rt.emit({
         topic: "tool.delta",
         ...(activeCallId ? { correlationId: activeCallId } : {}),
@@ -183,7 +184,7 @@ export async function executeTool<TControl extends CommonControlState>(
           toolName: call.toolName,
           data,
         },
-      });
+      }).catch(() => {});
     },
     emit: (event) => rt.emit(event),
   });

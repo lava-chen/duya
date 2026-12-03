@@ -1,5 +1,7 @@
 import { constants, homedir } from "node:os";
 import type { LocalHostHandle } from "@duya/client/host";
+import type { GrantSpec } from "@duya/protocol";
+import type { AgentCommandDescriptor } from "@duya/harness/protocol";
 import {
   AltOverlaySurface,
   FocusStack,
@@ -12,6 +14,7 @@ import {
 import { terminalCapabilities } from "./engine/terminal/capabilities.js";
 import type {
   ImageOverlayInstance,
+  TuiAgentClientAction,
   TuiExtension,
 } from "./extensions/types.js";
 import { LinkClick } from "./links/click.js";
@@ -27,7 +30,9 @@ export interface RunTuiAppOptions {
   host: LocalHostHandle;
   cwd: string;
   actorId?: string | null;
-  autoApproveProcess?: boolean;
+  grants: GrantSpec[];
+  agentClientCommands?: ReadonlyArray<AgentCommandDescriptor>;
+  runAgentClientAction?: TuiAgentClientAction;
   theme?: ThemeName;
   inline?: boolean;
   bundledPluginDirs?: ReadonlyArray<string>;
@@ -78,18 +83,9 @@ export async function runTuiApp(options: RunTuiAppOptions): Promise<void> {
     );
   }
 
-  const preferredHarnessName =
-    options.defaultHarnessName ??
-    activated.plan.bindings?.harness ??
-    options.host.defaultHarnessName;
-  const activeHarnessPlugin =
-    activated.plan.harnesses?.find((h) => h.harnessId === preferredHarnessName) ??
-    activated.plan.harnesses?.[0];
-  const defaultProtocol =
-    options.defaultProtocol ?? activeHarnessPlugin?.protocol ?? null;
+  const defaultProtocol = options.defaultProtocol ?? null;
   const defaultTraits =
     options.defaultTraits ??
-    activeHarnessPlugin?.traits ??
     (defaultProtocol ? activated.registry.resolveTraits(defaultProtocol, []) : []);
 
   const shell = activated.shell.create({
@@ -97,8 +93,10 @@ export async function runTuiApp(options: RunTuiAppOptions): Promise<void> {
     cwd: options.cwd,
     home: homedir(),
     capabilities,
-    autoApproveProcess: options.autoApproveProcess,
-    defaultHarnessName: preferredHarnessName ?? activeHarnessPlugin?.harnessId ?? null,
+    grants: options.grants,
+    agentClientCommands: options.agentClientCommands,
+    runAgentClientAction: options.runAgentClientAction,
+    defaultHarnessName: options.defaultHarnessName ?? options.host.defaultHarnessName,
     defaultProtocol,
     defaultTraits,
     theme: options.theme,
@@ -186,7 +184,7 @@ export async function runTuiApp(options: RunTuiAppOptions): Promise<void> {
     }
     if (event.type === "key") {
       linkClick.clear();
-      if (event.ctrl && event.name === "g") toggleMouse();
+      if ((event.ctrl && event.name === "g") || (shell.getView() === "settings" && event.sequence === "m")) toggleMouse();
       else enqueue(() => shell.handleKey(event));
       return true;
     }
@@ -273,7 +271,7 @@ export async function runTuiApp(options: RunTuiAppOptions): Promise<void> {
         if (inline) inline.render(frame, history);
         else overlay.render(frame);
       } else {
-        const lines = shell.renderOverlay(width, height);
+        const lines = shell.renderOverlay(width, height, mouse);
         overlay.render({
           width,
           height,

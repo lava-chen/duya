@@ -1,0 +1,71 @@
+import type { AgentCommandDescriptor } from "@duya/harness/protocol";
+import type { CapabilityGrant, GrantPolicy, GrantSpec } from "@duya/protocol";
+
+export type CodingPermissionMode = "ask" | "full-access";
+
+export const codingPermissionCommand = {
+  name: "permission",
+  description: "Change this session's permissions",
+  argument: "<ask|full-access>",
+  required: true,
+  choices: [
+    { value: "ask", description: "Ask before running Shell or MCP tools" },
+    { value: "full-access", description: "Run Shell and MCP tools without approval" },
+  ],
+  clientAction: "coding-permission",
+} satisfies AgentCommandDescriptor;
+
+function grant(resource: string, actions: string[], policy: GrantPolicy): GrantSpec {
+  return {
+    resource_pattern: resource,
+    actions,
+    policy,
+    constraints: {
+      path_prefixes: null,
+      allowed_hosts: null,
+      allowed_methods: null,
+      allowed_programs: null,
+      allowed_harnesses: null,
+      max_timeout_ms: null,
+      max_bytes: null,
+      allowed_secrets: null,
+      extra: null,
+    },
+    expires_at_ms: null,
+  };
+}
+
+export function buildCodingGrants(mode: CodingPermissionMode = "ask"): GrantSpec[] {
+  const toolPolicy = mode === "full-access" ? "allow" : "ask";
+  return [
+    grant("/models/*", ["*"], "allow"),
+    grant("/fs", ["*"], "allow"),
+    grant("/process", ["run"], toolPolicy),
+    grant("/ext/mcp/*", ["*"], toolPolicy),
+  ];
+}
+
+export function codingGrantPolicyChanges(
+  grants: ReadonlyArray<CapabilityGrant>,
+  mode: CodingPermissionMode,
+): Record<string, GrantPolicy> {
+  const approvalGrants = buildCodingGrants().filter((grant) => grant.policy === "ask");
+  const policy = mode === "ask" ? "ask" : "allow";
+  return Object.fromEntries(approvalGrants.map((rule) => {
+    const matches = grants.filter((grant) =>
+      grant.resource_pattern === rule.resource_pattern &&
+      grant.revoked_at_ms === null &&
+      grant.expires_at_ms === null &&
+      (grant.policy === "ask" || grant.policy === "allow") &&
+      Object.values(grant.constraints).every((constraint) => constraint === null) &&
+      grant.actions.length === 1 &&
+      (grant.actions[0] === rule.actions[0] ||
+        // Older Coding sessions use a wildcard for the sole /process action.
+        (rule.resource_pattern === "/process" && grant.actions[0] === "*"))
+    );
+    if (matches.length !== 1) {
+      throw new Error(`This session does not have a unique Coding Agent grant for ${rule.resource_pattern}`);
+    }
+    return [matches[0]!.grant_id, policy];
+  }));
+}

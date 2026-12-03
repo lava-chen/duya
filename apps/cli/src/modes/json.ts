@@ -1,13 +1,14 @@
+import { createLocalWorkspaceBinding } from "@duya/client";
 import type { LocalHostHandle } from "@duya/client/host";
 import type { ConversationStateEntryData } from "@duya/harness/traits/conversation";
-import { buildSessionGrants } from "../grants.js";
+import type { GrantSpec } from "@duya/protocol";
 
 export interface JsonModeOptions {
   host: LocalHostHandle;
   cwd: string;
   prompt: string;
   actorId?: string | null;
-  autoApproveProcess?: boolean;
+  grants: GrantSpec[];
   harnessName?: string | null;
   protocol?: string | null;
   traits?: ReadonlyArray<string>;
@@ -29,14 +30,16 @@ export async function runJsonMode(options: JsonModeOptions): Promise<void> {
       protocol: options.protocol ?? null,
       traits: options.traits ? [...options.traits] : [],
       mounts: [{ virtual_path: "/workspace", host_path: options.cwd, mode: "read_write" }],
-      grants: buildSessionGrants({ autoApproveProcess: options.autoApproveProcess }),
+      environment: createLocalWorkspaceBinding(options.cwd, "workspace"),
+      grants: options.grants,
     });
     actorId = spawned.actor_id;
   }
 
   const session = await options.host.sessions.openSession(actorId);
-  const baselineEntries = session.store.getSnapshot().entries.length;
-  let emittedEntries = baselineEntries;
+  const initial = session.store.getSnapshot();
+  const existingTraps = new Set(initial.pendingTraps.map((trap) => trap.trap_id));
+  let emittedEntries = initial.entries.length;
   const emittedDeltaLens = new Map<string, number>();
 
   try {
@@ -86,6 +89,13 @@ export async function runJsonMode(options: JsonModeOptions): Promise<void> {
               return;
             }
           }
+        }
+
+        const trap = snap.pendingTraps.find((item) => !existingTraps.has(item.trap_id));
+        if (trap) {
+          emitJson({ type: "approval_required", actorId, trapId: trap.trap_id, resource: trap.resource, action: trap.action });
+          unsub();
+          resolve();
         }
       });
 

@@ -5,6 +5,7 @@ import {
   type ToolExecOutcome,
   type ToolInvokeContext,
 } from "@duya/harness";
+import type { CodingBashInput, CodingBashOutput } from "../../protocol.js";
 
 function toFailure(err: unknown): ToolExecOutcome {
   if (isCancelledError(err)) throw err;
@@ -35,12 +36,12 @@ export function createBashTool(defaultCwd = "/workspace"): ToolDefinition {
           command: { type: "string", description: "Shell command passed to sh -c" },
           cwd: { type: "string", description: `Mounted cwd (default ${defaultCwd})` },
           timeoutMs: { type: "integer", description: "Optional timeout in ms" },
-        },
-        required: ["command"],
+        } satisfies Record<keyof CodingBashInput, { type: string; description: string }>,
+        required: ["command"] satisfies Array<keyof CodingBashInput>,
       },
     },
     normalizeTrapResult(reply) {
-      const out = (reply.output ?? {}) as { exit_code?: number; timed_out?: boolean };
+      const out = (reply.output ?? {}) as Partial<CodingBashOutput>;
       const ok = out.exit_code === 0 && !out.timed_out;
       return {
         ok,
@@ -78,12 +79,13 @@ export function createBashTool(defaultCwd = "/workspace"): ToolDefinition {
           onDelta: (data, chunkIndex) => {
             ctx.onDelta?.(data, chunkIndex);
             if (ctx.emit) {
+              // Best-effort ephemeral telemetry; never crash the actor on emit rejection.
               void ctx.emit({
                 topic: "tool.stdout",
                 ...(activeCallId ? { correlationId: activeCallId } : {}),
                 coalesce: true,
                 payload: data,
-              });
+              }).catch(() => {});
             }
           },
         });
@@ -98,7 +100,7 @@ export function createBashTool(defaultCwd = "/workspace"): ToolDefinition {
             args,
           };
         }
-        const out = (res.output ?? {}) as { exit_code?: number; timed_out?: boolean };
+        const out = (res.output ?? {}) as Partial<CodingBashOutput>;
         const ok = out.exit_code === 0 && !out.timed_out;
         return {
           kind: "done",

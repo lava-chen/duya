@@ -51,7 +51,7 @@ import {
   type CodingControlState,
   type CodingPendingToolCall,
   type CodingPendingTrapRef,
-} from "../protocol.js";
+} from "../../protocol.js";
 import { createCodingTools, type OutputLimitOptions } from "../tools/index.js";
 import { resolveOutputLimit } from "../tools/output-limit.js";
 import {
@@ -340,7 +340,10 @@ export function createCodingActor(
         });
 
         const modelIdempotencyKey = `model:${rt.headEntryId ?? "root"}:${rt.state.turnCount}`;
-        const { callId, response } = await invokeModel(rt, rt.state.modelProfile, modelReq, {
+        const { callId, response } = await invokeModel(rt, rt.state.modelProfile, {
+          ...modelReq,
+          ...(rt.state.reasoningEffort ? { reasoningEffort: rt.state.reasoningEffort } : {}),
+        }, {
           idempotencyKey: modelIdempotencyKey,
           stream: true,
           onStart: (id) => {
@@ -590,10 +593,14 @@ export function createCodingActor(
         return;
       }
 
-      // Control wakeup after `traps.resolve`.
-      if (msg.priority === "control" && payload.kind === "trap_resolved" && traps.length > 0) {
-        const trapId = typeof payload.trap_id === "string" ? payload.trap_id : "";
-        const target = traps.find((t) => t.trapId === trapId) ?? traps[0]!;
+      if (msg.priority === "control" && payload.kind === "trap_resolved") {
+        const target = traps.find((trap) => trap.trapId === payload.trap_id);
+        const decision = payload.decision;
+        if (!target || (decision !== "approve" && decision !== "deny")) {
+          // An in-flight tool can consume its approval before this wakeup arrives.
+          await rt.commit({ ackedSeqs: [msg.seq] });
+          return;
+        }
         const remainingTraps = traps.filter((t) => t.trapId !== target.trapId);
         const remainingCalls = rt.state.pendingToolCalls.filter(
           (tc) => tc.toolCallId !== target.toolCallId,
@@ -604,7 +611,7 @@ export function createCodingActor(
 
         const appendEntries: DraftEntryInput[] = [];
         try {
-          if (payload.decision === "approve") {
+          if (decision === "approve") {
             const res = await rt.kernel.invoke(target.resource, target.action, target.args as JsonValue, {
               idempotencyKey: target.idempotencyKey,
               stream: Boolean(tool?.streamOnTrapResume),
@@ -726,6 +733,11 @@ export function createCodingActor(
         });
 
         await runCodingLoop(rt, remainingCalls.length > 0);
+        return;
+      }
+
+      if (msg.priority === "control") {
+        await rt.commit({ ackedSeqs: [msg.seq] });
         return;
       }
 

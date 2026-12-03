@@ -1,7 +1,12 @@
 import fs from "node:fs";
 import { fileURLToPath } from "node:url";
+import type { AgentManifest } from "@duya/harness/protocol";
+import manifest from "../agent.json" with { type: "json" };
 
-export const DEFAULT_CODING_HARNESS_NAME = "duya-coding" as const;
+export const codingAgentManifest: AgentManifest = manifest;
+export const DEFAULT_CODING_HARNESS_NAME = codingAgentManifest.harnessName ?? manifest.name;
+
+const [entry, ...entryArgs] = manifest.entrypoint.args;
 
 export interface CodingHarnessRegistration {
   readonly name: string;
@@ -23,16 +28,14 @@ export interface ResolveCodingAgentHarnessOptions {
 
 /**
  * Resolves the built `duya-agent-coding` executable entrypoint relative to this package.
- * Works identically when installed from npm (`dist/registration.js` -> `dist/duya-agent-coding.js`) and
- * when running tests against TypeScript source (`src/registration.ts` -> `dist/duya-agent-coding.js`).
+ * Both the source and built registration modules sit one level below the manifest.
  */
 export function resolveCodingAgentBin(): string {
-  const sibling = fileURLToPath(new URL("./duya-agent-coding.js", import.meta.url));
-  if (fs.existsSync(sibling)) return sibling;
-  const built = fileURLToPath(new URL("../dist/duya-agent-coding.js", import.meta.url));
+  const packageRoot = new URL("../", import.meta.url);
+  const built = fileURLToPath(new URL(entry, packageRoot));
   if (fs.existsSync(built)) return built;
   throw new Error(
-    `Could not locate built @duya/agent-coding duya-agent-coding.js; checked: ${sibling}, ${built}`,
+    `Could not locate the built Coding Agent harness at ${built}`,
   );
 }
 
@@ -42,7 +45,7 @@ export function resolveCodingAgentBin(): string {
 export function resolveCodingAgentHarness(
   options: ResolveCodingAgentHarnessOptions = {},
 ): CodingHarnessRegistration {
-  const args = [resolveCodingAgentBin()];
+  const args = [resolveCodingAgentBin(), ...entryArgs];
   if (options.modelProfile) {
     args.push("--model", options.modelProfile);
   }
@@ -53,7 +56,9 @@ export function resolveCodingAgentHarness(
     name: options.name ?? DEFAULT_CODING_HARNESS_NAME,
     spec: {
       type: "command",
-      program: options.program ?? process.execPath,
+      program: options.program ?? (manifest.entrypoint.program === "node"
+        ? process.execPath
+        : manifest.entrypoint.program),
       args,
       cwd: null,
       env: {},

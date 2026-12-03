@@ -1,7 +1,7 @@
 import crypto from "node:crypto";
 import { invokeModel, isCancelledError, type RuntimeHandle } from "@duya/harness";
 import type { StateEntryRecord } from "@duya/protocol";
-import type { CodingCompactionEntry, CodingControlState, CodingStateEntryData } from "../protocol.js";
+import type { CodingCompactionEntry, CodingControlState, CodingStateEntryData } from "../../protocol.js";
 import { formatArtifactContent, writeToolArtifact } from "../tools/output-limit.js";
 import { findSafeBoundary, estimateEntryTokens } from "./boundary.js";
 import { renderToolResultText, shouldMaskToolResult } from "./observation-mask.js";

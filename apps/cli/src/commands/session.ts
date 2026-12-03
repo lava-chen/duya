@@ -1,12 +1,13 @@
+import { createLocalWorkspaceBinding } from "@duya/client";
 import type { LocalHostHandle } from "@duya/client/host";
-import { buildSessionGrants } from "../grants.js";
+import type { GrantSpec } from "@duya/protocol";
 
 export async function runSessionCommand(
   host: LocalHostHandle,
   argv: string[],
   opts: {
     cwd: string;
-    yolo: boolean;
+    grants: GrantSpec[];
     harnessName?: string | null;
     protocol?: string | null;
     traits?: ReadonlyArray<string>;
@@ -39,7 +40,8 @@ export async function runSessionCommand(
       protocol: opts.protocol ?? null,
       traits: opts.traits ? [...opts.traits] : [],
       mounts: [{ virtual_path: "/workspace", host_path: opts.cwd, mode: "read_write" }],
-      grants: buildSessionGrants({ autoApproveProcess: opts.yolo }),
+      environment: createLocalWorkspaceBinding(opts.cwd, "workspace"),
+      grants: opts.grants,
     });
     process.stdout.write(`${spawned.actor_id}\n`);
     return;

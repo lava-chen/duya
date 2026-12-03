@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { RuntimeHandle, ToolInvokeContext } from "@duya/harness";
-import type { CodingControlState } from "../protocol.js";
+import type { CodingControlState } from "../../protocol.js";
 import { createGrepTool } from "./grep.js";
 import { applyCodingOutputLimit } from "./output-limit.js";
 import { ARTIFACT_READ_PAGE_LINES, createReadTool, DEFAULT_READ_PAGE_LINES } from "./read.js";

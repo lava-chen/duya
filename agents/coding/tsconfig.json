@@ -17,10 +17,11 @@
     "allowSyntheticDefaultImports": true,
     "composite": true
   },
-  "include": ["src/**/*"],
+  "include": ["src/**/*", "agent.json"],
   "exclude": [
     "node_modules",
     "dist",
-    "src/**/*.test.ts"
+    "src/**/*.test.ts",
+    "src/ui"
   ]
 }

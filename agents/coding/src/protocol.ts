@@ -29,10 +29,38 @@ export const CODING_TRAITS = [
   INTERACTION_TRAIT_ID,
 ] as const;
 
+export interface CodingEditInput {
+  path: string;
+  oldText: string;
+  newText: string;
+  replaceAll?: boolean;
+}
+
+export interface CodingEditOutput {
+  etag: string;
+  bytes_written: number;
+}
+
+export interface CodingBashInput {
+  command: string;
+  cwd?: string;
+  timeoutMs?: number;
+}
+
+export interface CodingBashOutput {
+  exit_code: number | null;
+  stdout: string;
+  stderr: string;
+  timed_out: boolean;
+  sandboxed: boolean;
+  duration_ms: number;
+}
+
 export type CodingPendingToolCall = ConversationPendingToolCall;
 export type CodingPendingTrapRef = ConversationPendingTrapRef;
 
 export interface CodingControlState extends ConversationControlState {
+  reasoningEffort?: "low" | "medium" | "high" | "xhigh" | null;
   protocol: typeof CODING_PROTOCOL_ID;
   schemaVersion: 1;
   /** Multi-trap barrier state owned exclusively by Coding Agent (never in CommonControlState). */

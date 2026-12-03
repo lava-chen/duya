@@ -262,10 +262,9 @@ export function resolveActivationPayloadFromDisk(
     });
   }
 
-  const { harnesses: _harnesses, ...planWithoutHarnesses } = discovered.plan;
   return {
     plan: {
-      ...planWithoutHarnesses,
+      ...discovered.plan,
       themes: sanitizedThemes,
       uiExtensions: sanitizedUiExtensions,
     },

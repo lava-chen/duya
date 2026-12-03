@@ -9,6 +9,7 @@ export function renderSettingsView(params: {
   projection: SessionProjection;
   sessions: ReadonlyArray<SessionSummary>;
   keybindings: ReadonlyArray<KeybindingDef>;
+  mouse?: boolean;
   profiles: readonly TuiModelProfile[];
   input: string;
   rawMode: boolean;
@@ -31,10 +32,11 @@ export function renderSettingsView(params: {
   });
 
   const bodyLines: string[] = [
-    `${ANSI.bold}Settings & Keybindings${ANSI.reset} ${paint(palette.muted, "(t: toggle theme, r: toggle raw mode, Esc: close)")}`,
+    `${ANSI.bold}Settings & Keybindings${ANSI.reset} ${paint(palette.muted, "(t: theme, r: raw mode, m: mouse, Esc: close)")}`,
     sep,
     `  Theme:      ${paint(palette.accent, params.theme)}`,
     `  Inspector:  ${paint(palette.accent, params.rawMode ? "raw" : "auto")}`,
+    `  Mouse:      ${paint(palette.accent, params.mouse !== false ? "ON" : "OFF")}  ${paint(palette.muted, "(m: toggle)")}`,
     `  Models:     ${paint(palette.muted, params.profiles.map((p) => `${p.id} (${p.protocol}:${p.upstreamModel})`).join(", ") || "default")}`,
     "",
     `  ${ANSI.bold}Keybindings${ANSI.reset}`,

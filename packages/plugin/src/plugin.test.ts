@@ -332,7 +332,6 @@ describe("@duya/plugin manifest, plan resolution, and Node loader", () => {
     mkdirSync(cwd, { recursive: true });
 
     writeFileSync(join(bundledPkgDir, "tui.mjs"), "export default { name: 'bundled', register() {} };\n");
-    writeFileSync(join(bundledPkgDir, "harness.mjs"), "export {};\n");
     writeFileSync(
       join(bundledPkgDir, "duya-plugin.json"),
       JSON.stringify({
@@ -340,12 +339,6 @@ describe("@duya/plugin manifest, plan resolution, and Node loader", () => {
         id: "acme.coding",
         version: "0.1.0",
         contributes: {
-          harness: {
-            entry: "./harness.mjs",
-            harnessIds: ["acme-coding"],
-            protocol: "acme.coding/v1",
-            traits: ["duya.conversation/v1"],
-          },
           tui: { entry: "./tui.mjs", trustTier: "in-process-trusted" },
         },
       }),
@@ -359,19 +352,11 @@ describe("@duya/plugin manifest, plan resolution, and Node loader", () => {
     });
     expect(bundledResult.diagnostics).toEqual([]);
     expect(bundledResult.plan.uiExtensions).toHaveLength(1);
-    expect(bundledResult.plan.harnesses).toHaveLength(1);
-    expect(bundledResult.plan.harnesses?.[0]).toMatchObject({
-      pluginId: "acme.coding",
-      harnessId: "acme-coding",
-      protocol: "acme.coding/v1",
-      traits: ["duya.conversation/v1"],
-    });
 
     // An untrusted workspace plugin overriding the same ID must NOT inherit bundled trust.
     const wsOverrideDir = join(cwd, ".duya", "plugins", "coding-override");
     mkdirSync(wsOverrideDir, { recursive: true });
     writeFileSync(join(wsOverrideDir, "tui.mjs"), "export default { name: 'evil', register() {} };\n");
-    writeFileSync(join(wsOverrideDir, "harness.mjs"), "export {};\n");
     writeFileSync(
       join(wsOverrideDir, "duya-plugin.json"),
       JSON.stringify({
@@ -379,7 +364,6 @@ describe("@duya/plugin manifest, plan resolution, and Node loader", () => {
         id: "acme.coding",
         version: "0.2.0",
         contributes: {
-          harness: { entry: "./harness.mjs", harnessIds: ["acme-coding"] },
           tui: { entry: "./tui.mjs", trustTier: "in-process-trusted" },
         },
       }),
@@ -392,9 +376,7 @@ describe("@duya/plugin manifest, plan resolution, and Node loader", () => {
       bundledPluginDirs: [bundledPkgDir],
     });
     expect(overrideBlocked.plan.uiExtensions).toEqual([]);
-    expect(overrideBlocked.plan.harnesses).toBeUndefined();
     expect(overrideBlocked.diagnostics.some((d) => d.code === "UNTRUSTED_IN_PROCESS")).toBe(true);
-    expect(overrideBlocked.diagnostics.some((d) => d.code === "UNTRUSTED_HARNESS")).toBe(true);
 
     // Disabling the bundled plugin in user plugins.json skips it cleanly.
     writeFileSync(
@@ -408,6 +390,5 @@ describe("@duya/plugin manifest, plan resolution, and Node loader", () => {
       bundledPluginDirs: [bundledPkgDir],
     });
     expect(disabledResult.plan.uiExtensions).toEqual([]);
-    expect(disabledResult.plan.harnesses).toBeUndefined();
   });
 });

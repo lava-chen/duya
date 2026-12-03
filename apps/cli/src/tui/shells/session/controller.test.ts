@@ -5,7 +5,6 @@ import { afterEach, describe, expect, it } from "vitest";
 import { SessionStore, type DuyaSessionClient, type OpenSessionHandle, type SessionSummary } from "@duya/client";
 import { HostModelRegistryService } from "@duya/client/host";
 import { ARTIFACTS_TRAIT_ID, CONVERSATION_TRAIT_ID, INTERACTION_TRAIT_ID } from "@duya/harness/protocol";
-import { buildSessionGrants } from "../../../grants.js";
 import { TuiController } from "./controller.js";
 import { SessionShell } from "./session-shell.js";
 
@@ -157,7 +156,7 @@ describe("TuiController", () => {
   it("filters slash commands, fills arguments, and only sends plain messages to the actor", async () => {
     const fake = makeFakeSessionClient();
     const controller = new TuiController({
-      sessions: fake.client, harnessName: "test-harness", cwd: "/tmp/ws", grants: buildSessionGrants(),
+      sessions: fake.client, harnessName: "test-harness", cwd: "/tmp/ws", grants: [],
     });
     await controller.init();
 
@@ -199,7 +198,7 @@ describe("TuiController", () => {
   it("fills the fullscreen viewport and puts the slash choices above the input", async () => {
     const fake = makeFakeSessionClient();
     const controller = new TuiController({
-      sessions: fake.client, harnessName: "test-harness", cwd: "/tmp/ws", grants: buildSessionGrants(),
+      sessions: fake.client, harnessName: "test-harness", cwd: "/tmp/ws", grants: [],
     });
     await controller.init();
     fake.getStore("actor_main").dispatch({
@@ -240,7 +239,7 @@ describe("TuiController", () => {
       sessions: fake.client,
       harnessName: "test-harness",
       cwd: "/tmp/ws",
-      grants: buildSessionGrants(),
+      grants: [],
       theme: "dark",
     });
 
@@ -345,7 +344,7 @@ describe("TuiController", () => {
         sessions: fake.client,
         harnessName: "test-harness",
         cwd: "/tmp/ws",
-        grants: buildSessionGrants(),
+        grants: [],
         registry,
       });
       await controller.init("actor_main");
@@ -427,7 +426,7 @@ describe("TuiController", () => {
       sessions: fake.client,
       harnessName: "test-harness",
       cwd: "/tmp/ws",
-      grants: buildSessionGrants(),
+      grants: [],
     });
 
     // When only FAILED/TERMINATED sessions exist, init creates a fresh ready session

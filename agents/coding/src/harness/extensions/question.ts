@@ -10,7 +10,7 @@ import {
   CODING_QUESTION_UI_KIND,
   type CodingQuestionItem,
   type CodingQuestionOption,
-} from "../protocol.js";
+} from "../../protocol.js";
 
 export type QuestionOption = CodingQuestionOption;
 export type QuestionPromptItem = CodingQuestionItem;

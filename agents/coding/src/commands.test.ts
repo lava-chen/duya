@@ -36,9 +36,35 @@ it("runs /compact through the shared command contract and persists a summary wit
   await runCodingAgent({ kernel, enableMcp: false });
   expect(requests).toHaveLength(1);
   const entries = commits.flatMap((c) => c.appendEntries ?? []);
-  expect(entries.find((e) => e.kind === "common.commands")?.data).toMatchObject({ commands: [{ name: "compact" }] });
+  expect(entries.find((e) => e.kind === "common.commands")?.data).toMatchObject({ commands: expect.arrayContaining([expect.objectContaining({ name: "compact" }), expect.objectContaining({ name: "effort" })]) });
   expect(entries.find((e) => e.kind === "conversation.compaction")?.data).toMatchObject({ summary: "Goal: fix the parser." });
   expect(entries.find((e) => e.kind === "common.command_result")?.data).toMatchObject({ command: "compact", ok: true });
   expect(entries.some((e) => e.kind === "conversation.user_msg")).toBe(false);
   expect(commits.at(-1)?.ackedSeqs).toContain(2);
+});
+
+it("persists effort and includes it in the next model call", async () => {
+  const commits: Array<{ controlState?: Record<string, unknown>; appendEntries?: Array<{ kind: string; data: unknown }> }> = [];
+  const requests: Array<Record<string, unknown>> = [];
+  const messages = [
+    { seq: 1, priority: "normal", payload: { kind: "agent_command", command: "effort", argument: "high" } },
+    { seq: 2, priority: "normal", payload: { kind: "user_msg", content: [{ type: "text", text: "Hello" }] } },
+  ];
+  const kernel = {
+    actorId: "coding", abortSignal: new AbortController().signal,
+    async bootstrap() { return { checkpoint: null, entries: [], unresolved_effects: [], pending_traps: [], mounts: [], grants: [] }; },
+    async pollSteer() { return []; },
+    async receive() { return messages.shift() ?? null; },
+    async invoke(resource: string, _action: string, args: Record<string, unknown>) {
+      if (resource === "/fs") throw new Error("missing");
+      requests.push(args);
+      return { call_id: "model_1", output: { content: [{ type: "text", text: "Hello" }], stopReason: "end_turn", usage: { inputTokens: 1, outputTokens: 1 }, model: "test" } };
+    },
+    async commit(input: typeof commits[number]) { commits.push(input); return { cp_seq: commits.length, journal_seq: commits.length }; },
+    async park() { return { parked: true, cp_seq: commits.length + 1 }; },
+    async close() {},
+  } as unknown as HarnessConnection;
+  await runCodingAgent({ kernel, enableMcp: false, runtimeNotices: false });
+  expect(commits.some((commit) => commit.controlState?.reasoningEffort === "high")).toBe(true);
+  expect(requests).toEqual([expect.objectContaining({ reasoningEffort: "high" })]);
 });

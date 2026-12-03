@@ -80,6 +80,7 @@ export async function runAgent<TControl extends CommonControlState>(
     fs,
     resources,
     mounts: boot.mounts,
+    workspace: boot.workspace ?? null,
     initialState,
   };
 

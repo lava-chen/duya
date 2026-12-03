@@ -2,12 +2,13 @@ import fs from "node:fs";
 import http from "node:http";
 import os from "node:os";
 import path from "node:path";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { ensureLocalHost, resolveKerneldBinary } from "@duya/client/host";
 import { getAgentCommands, isSessionRunning } from "@duya/client";
 import type { ConversationStateEntryData } from "@duya/harness/traits/conversation";
-import { resolveCliDistribution } from "./distribution.js";
-import { buildSessionGrants } from "./grants.js";
+import { bindCliAgentClientAction, resolveCliDistribution } from "./distribution.js";
+import { runJsonMode } from "./modes/json.js";
+import { runPrintMode } from "./modes/print.js";
 import { TuiController } from "./tui/shells/session/controller.js";
 
 async function waitFor<T>(
@@ -179,13 +180,12 @@ describe.skipIf(!kerneldExists)("Stage 2 Cross-Process CLI/TUI E2E", () => {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   });
 
-  it("exercises Trap approval, /fork branching, mid-turn Steer, and Esc Cancel via TuiController", async () => {
-    const dist = resolveCliDistribution({ dataDir, cwd: workspaceDir });
+  async function startHost(dist: ReturnType<typeof resolveCliDistribution>) {
     const harnesses = dist.harnesses.map((h) => ({
       ...h,
       spec: { ...h.spec, args: [...h.spec.args, "--idle-ms", "1500"] },
     }));
-    const host = await ensureLocalHost({
+    return ensureLocalHost({
       dataDir,
       ephemeral: true,
       harnesses,
@@ -200,19 +200,30 @@ describe.skipIf(!kerneldExists)("Stage 2 Cross-Process CLI/TUI E2E", () => {
         },
       ],
     });
+  }
 
+  it("exercises Trap approval, /fork branching, mid-turn Steer, and Esc Cancel via TuiController", async () => {
+    const dist = resolveCliDistribution();
+    const host = await startHost(dist);
     const controller = new TuiController({
       sessions: host.sessions,
       harnessName: host.defaultHarnessName!,
       defaultProtocol: dist.defaultProtocol,
       defaultTraits: dist.defaultTraits,
       cwd: workspaceDir,
-      grants: buildSessionGrants({ autoApproveProcess: false }),
+      grants: dist.grants,
+      agentClientCommands: dist.agentClientCommands,
+      runAgentClientAction: bindCliAgentClientAction(host),
     });
 
     try {
       await controller.init();
       const parentActorId = controller.getActiveProjection().actorId;
+      controller.insertText("/permission");
+      await controller.handleKey({ name: "return" });
+      expect(controller.getSlashMenu()?.items.map((item) => item.id)).toEqual(["ask", "full-access"]);
+      await controller.handleKey({ name: "return" });
+      expect(controller.getUiState().notice).toBe("Permissions set to ask");
 
       // 1. Trap approval on /process (policy: "ask")
       await controller.handleInputLine("run_bash_trap");
@@ -234,6 +245,42 @@ describe.skipIf(!kerneldExists)("Stage 2 Cross-Process CLI/TUI E2E", () => {
         });
       }, "bash trap approved completion");
       expect(fs.readFileSync(path.join(workspaceDir, "trap.txt"), "utf8").trim()).toBe("trap-ok");
+
+      // Use the live Agent command catalog to switch the same actor.
+      expect(getAgentCommands(controller.getActiveProjection()).find((command) => command.name === "permission"))
+        .toMatchObject({ clientAction: "coding-permission" });
+      controller.insertText("/permission");
+      await controller.handleKey({ name: "return" });
+      expect(controller.getSlashMenu()).toMatchObject({ path: ["permission"] });
+      expect(controller.getSlashMenu()?.items.map((item) => item.id)).toEqual(["ask", "full-access"]);
+      await controller.handleKey({ name: "down" });
+      await controller.handleKey({ name: "return" });
+      expect(controller.getUiState().notice).toBe("Permissions set to full-access");
+      expect(controller.getActiveProjection().actorId).toBe(parentActorId);
+
+      let { grants } = await host.client.resources.grants(parentActorId);
+      const processGrant = grants.find((grant) => grant.resource_pattern === "/process")!;
+      expect(processGrant.policy).toBe("allow");
+      await expect(host.client.resources.setGrantPolicies(parentActorId, {
+        [processGrant.grant_id]: "ask",
+        zz_missing_grant: "ask",
+      })).rejects.toThrow("not active");
+      ({ grants } = await host.client.resources.grants(parentActorId));
+      expect(grants.find((grant) => grant.grant_id === processGrant.grant_id)?.policy).toBe("allow");
+
+      const previousEntries = controller.getActiveProjection().entries.length;
+      await controller.handleInputLine("run_bash_trap");
+      await waitFor(() => controller.getActiveProjection().entries.slice(previousEntries).find((entry) =>
+        entry.kind === "conversation.tool_result" &&
+        (entry.data as { toolName?: string; ok?: boolean }).toolName === "bash" &&
+        (entry.data as { ok?: boolean }).ok === true
+      ), "command executed without a new approval");
+      expect(controller.getActiveProjection().pendingTraps).toHaveLength(0);
+      await controller.handleInputLine("/permission ask");
+      expect(controller.getUiState().notice).toBe("Permissions set to ask");
+      ({ grants } = await host.client.resources.grants(parentActorId));
+      expect(grants.filter((grant) => ["/process", "/ext/mcp/*"].includes(grant.resource_pattern))
+        .map((grant) => grant.policy)).toEqual(["ask", "ask"]);
 
       // Harness-owned command discovery and execution through the real Kernel channel.
       expect(getAgentCommands(controller.getActiveProjection()).map((c) => c.name)).toContain("compact");
@@ -314,4 +361,39 @@ describe.skipIf(!kerneldExists)("Stage 2 Cross-Process CLI/TUI E2E", () => {
       await host.dispose();
     }
   }, 35_000);
+
+  it("reports required approval in ask mode and completes the same command in full-access", async () => {
+    const ask = resolveCliDistribution();
+    const fullAccess = resolveCliDistribution("full-access");
+    const host = await startHost(ask);
+    const cwd = fs.mkdtempSync(path.join(tmpDir, "permissions-"));
+    const base = {
+      host,
+      cwd,
+      prompt: "run_bash_trap",
+      harnessName: ask.defaultHarnessName,
+      protocol: ask.defaultProtocol,
+      traits: ask.defaultTraits,
+    };
+
+    const output = vi.spyOn(process.stdout, "write").mockImplementation(() => true);
+    try {
+      await expect(runPrintMode({ ...base, grants: ask.grants }))
+        .rejects.toThrow(/Approval required for \/process:run.*--actor/);
+      await runJsonMode({ ...base, grants: ask.grants });
+      const askEvents = output.mock.calls.map(([line]) => JSON.parse(String(line)));
+      expect(askEvents.at(-1)).toMatchObject({ type: "approval_required", resource: "/process", action: "run" });
+      expect(fs.existsSync(path.join(cwd, "trap.txt"))).toBe(false);
+
+      output.mockClear();
+      await runJsonMode({ ...base, grants: fullAccess.grants });
+      const fullEvents = output.mock.calls.map(([line]) => JSON.parse(String(line)));
+      expect(fullEvents.at(-1)).toMatchObject({ type: "done" });
+      expect(fullEvents.some((event) => event.type === "approval_required")).toBe(false);
+      expect(fs.readFileSync(path.join(cwd, "trap.txt"), "utf8").trim()).toBe("trap-ok");
+    } finally {
+      output.mockRestore();
+      await host.dispose();
+    }
+  });
 });

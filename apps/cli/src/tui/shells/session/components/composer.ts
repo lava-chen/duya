@@ -7,7 +7,7 @@ export function renderComposerLine(params: {
   palette: AnsiPalette;
 }): string {
   const { input, running, cols, palette } = params;
-  const label = running ? "STEER > " : "DUYA  > ";
+  const label = running ? "STEER > " : "> ";
   const prefix = running
     ? paint(palette.warning + ANSI.bold, label)
     : paint(palette.accent + ANSI.bold, label);

@@ -27,6 +27,7 @@ export async function dispatchCommand<T extends CommonControlState>(msg: Channel
   try {
     const command = commands.find((c) => c.name === name || c.aliases?.includes(name));
     if (!command) throw new Error(`Unknown agent command: /${name}`);
+    if (!command.execute) throw new Error(`/${command.name} must be handled by the client`);
     if (typeof payload.argument !== "string") throw new Error("Invalid command argument");
     validateCommandArgument(command, payload.argument);
     if (rt.state.phase !== "idle") throw new Error(`/${command.name} requires an idle agent`);

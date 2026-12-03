@@ -4,6 +4,7 @@ import {
   type ToolExecOutcome,
   type ToolInvokeContext,
 } from "@duya/harness";
+import type { CodingEditInput } from "../../protocol.js";
 
 function toFailure(err: unknown): ToolExecOutcome {
   if (isCancelledError(err)) throw err;
@@ -34,8 +35,8 @@ export function createEditTool(): ToolDefinition {
           oldText: { type: "string" },
           newText: { type: "string" },
           replaceAll: { type: "boolean" },
-        },
-        required: ["path", "oldText", "newText"],
+        } satisfies Record<keyof CodingEditInput, { type: string }>,
+        required: ["path", "oldText", "newText"] satisfies Array<keyof CodingEditInput>,
       },
     },
     async execute(input, ctx: ToolInvokeContext): Promise<ToolExecOutcome> {

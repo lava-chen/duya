@@ -1,11 +1,12 @@
 #!/usr/bin/env node
 import path from "node:path";
+import type { CodingPermissionMode } from "@duya/agent-coding/permissions";
 import { defaultDataDir, ensureLocalHost } from "@duya/client/host";
 import { runAgentCommand } from "./commands/agent.js";
 import { runKernelCommand } from "./commands/kernel.js";
 import { runPluginCommand } from "./commands/plugin.js";
 import { runSessionCommand } from "./commands/session.js";
-import { resolveCliDistribution } from "./distribution.js";
+import { bindCliAgentClientAction, loadBundledAgentTuiExtension, resolveCliDistribution } from "./distribution.js";
 import { runInteractiveMode } from "./modes/interactive.js";
 import { runJsonMode } from "./modes/json.js";
 import { runPrintMode } from "./modes/print.js";
@@ -18,7 +19,7 @@ interface ParsedCli {
   json: boolean;
   cwd: string;
   actorId: string | null;
-  yolo: boolean;
+  permissions: CodingPermissionMode;
   inline: boolean;
   theme?: ThemeName;
 }
@@ -48,7 +49,7 @@ function parseCli(argv: string[]): ParsedCli {
   let json = false;
   let cwd = process.cwd();
   let actorId: string | null = null;
-  let yolo = false;
+  let permissions: CodingPermissionMode = "ask";
   let inline = false;
   let theme: ThemeName | undefined;
   const rest: string[] = [];
@@ -63,8 +64,13 @@ function parseCli(argv: string[]): ParsedCli {
       cwd = path.resolve(args[++i] ?? process.cwd());
     } else if (a === "--actor") {
       actorId = args[++i] ?? null;
+    } else if (a === "--permissions") {
+      const value = args[++i];
+      if (value === "ask") permissions = "ask";
+      else if (value === "full-access" || value === "fullacess") permissions = "full-access";
+      else throw new Error("Expected --permissions ask or --permissions full-access");
     } else if (a === "--yolo") {
-      yolo = true;
+      permissions = "full-access";
     } else if (a === "--inline" && command === "tui") {
       inline = true;
     } else if (a === "--theme") {
@@ -81,19 +87,20 @@ function parseCli(argv: string[]): ParsedCli {
     command = "run";
   }
 
-  return { command, rest, prompt, json, cwd, actorId, yolo, inline, theme };
+  return { command, rest, prompt, json, cwd, actorId, permissions, inline, theme };
 }
 
 function printHelp(): void {
   process.stdout.write(
     [
       "Usage:",
-      "  duya [tui] [--actor <id>] [--cwd <dir>] [--theme dark|light] [--yolo] [--inline]",
-      "  duya run --prompt <text> [--json] [--actor <id>] [--cwd <dir>] [--yolo]",
+      "  duya [tui] [--actor <id>] [--cwd <dir>] [--theme dark|light] [--permissions ask|full-access] [--inline]",
+      "  duya run --prompt <text> [--json] [--actor <id>] [--cwd <dir>] [--permissions ask|full-access]",
       "  duya session <list|new|show|fork|cancel> [...]",
       "  duya agent list",
       "  duya kernel <status|resources>",
       "  duya plugin list",
+      "  New sessions default to ask. --yolo is an alias for --permissions full-access.",
       "",
     ].join("\n"),
   );
@@ -107,7 +114,7 @@ async function main(): Promise<void> {
   }
 
   const dataDir = defaultDataDir();
-  const dist = resolveCliDistribution({ dataDir, cwd: opts.cwd });
+  const dist = resolveCliDistribution(opts.permissions);
   const host = await ensureLocalHost({
     dataDir,
     harnesses: dist.harnesses,
@@ -118,7 +125,7 @@ async function main(): Promise<void> {
       case "sessions":
         await runSessionCommand(host, ["list"], {
           cwd: opts.cwd,
-          yolo: opts.yolo,
+          grants: dist.grants,
           harnessName: dist.defaultHarnessName,
           protocol: dist.defaultProtocol,
           traits: dist.defaultTraits,
@@ -127,7 +134,7 @@ async function main(): Promise<void> {
       case "session":
         await runSessionCommand(host, opts.rest, {
           cwd: opts.cwd,
-          yolo: opts.yolo,
+          grants: dist.grants,
           harnessName: dist.defaultHarnessName,
           protocol: dist.defaultProtocol,
           traits: dist.defaultTraits,
@@ -152,7 +159,7 @@ async function main(): Promise<void> {
             cwd: opts.cwd,
             prompt: opts.prompt,
             actorId: opts.actorId,
-            autoApproveProcess: opts.yolo,
+            grants: dist.grants,
             harnessName: dist.defaultHarnessName,
             protocol: dist.defaultProtocol,
             traits: dist.defaultTraits,
@@ -163,7 +170,7 @@ async function main(): Promise<void> {
             cwd: opts.cwd,
             prompt: opts.prompt,
             actorId: opts.actorId,
-            autoApproveProcess: opts.yolo,
+            grants: dist.grants,
             harnessName: dist.defaultHarnessName,
             protocol: dist.defaultProtocol,
             traits: dist.defaultTraits,
@@ -175,10 +182,13 @@ async function main(): Promise<void> {
           host,
           cwd: opts.cwd,
           actorId: opts.actorId,
-          autoApproveProcess: opts.yolo,
+          grants: dist.grants,
+          agentClientCommands: dist.agentClientCommands,
+          runAgentClientAction: bindCliAgentClientAction(host),
           theme: opts.theme,
           inline: opts.inline,
           bundledPluginDirs: dist.bundledPluginDirs,
+          extensions: [await loadBundledAgentTuiExtension()],
           defaultHarnessName: dist.defaultHarnessName,
           defaultProtocol: dist.defaultProtocol,
           defaultTraits: dist.defaultTraits,

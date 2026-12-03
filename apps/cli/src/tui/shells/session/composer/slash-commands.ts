@@ -8,6 +8,7 @@ export interface SlashMenuItem {
   readonly required?: boolean;
   readonly aliases?: readonly string[];
   readonly value?: string;
+  readonly agentCommand?: AgentCommandDescriptor;
   readonly children?: readonly SlashMenuItem[];
 }
 
@@ -20,9 +21,20 @@ const catalog: readonly SlashMenuItem[] = [
         { id: "dark", description: "Use the dark palette", value: "/theme dark" },
         { id: "light", description: "Use the light palette", value: "/theme light" },
       ] },
-      { id: "model", description: "Browse and select a model", value: "/model" },
-      { id: "login", description: "Sign in to a model provider", value: "/login" },
-      { id: "register", description: "Register a model profile", value: "/register" },
+      { id: "model", description: "Select a model or reasoning effort", children: [
+        { id: "select", description: "Browse and select a model", value: "/model" },
+        { id: "effort", description: "Choose model reasoning effort", children: [
+          { id: "default", description: "Use the model default", value: "/model effort default" },
+          { id: "low", description: "Low reasoning effort", value: "/model effort low" },
+          { id: "medium", description: "Medium reasoning effort", value: "/model effort medium" },
+          { id: "high", description: "High reasoning effort", value: "/model effort high" },
+          { id: "xhigh", description: "Extra high reasoning effort", value: "/model effort xhigh" },
+        ] },
+      ] },
+      { id: "login", description: "Sign in or register a model", children: [
+        { id: "provider", description: "Sign in to a model provider", value: "/login" },
+        { id: "register", description: "Register a model profile", value: "/login register" },
+      ] },
       { id: "keybindings", description: "View keyboard shortcuts", value: "/settings" },
       { id: "inspector", description: "Change timeline display", children: [
         { id: "auto", description: "Format known protocol entries", value: "/raw off" },
@@ -40,10 +52,21 @@ const catalog: readonly SlashMenuItem[] = [
       { id: "switch", description: "Choose a session to switch to", value: "/sessions" },
     ],
   },
-  { id: "model", aliases: ["models"], description: "Browse ready models (or /model all)", argument: "[all|query|refresh [provider]]", value: "/model" },
-  { id: "login", description: "Sign in to a provider via OAuth or API key", argument: "[<providerId> [apiKey]]", value: "/login" },
+  { id: "model", aliases: ["models"], description: "Select a model or reasoning effort", children: [
+    { id: "select", description: "Browse ready models", value: "/model" },
+    { id: "effort", description: "Choose model reasoning effort", children: [
+      { id: "default", description: "Use the model default", value: "/model effort default" },
+      { id: "low", description: "Low reasoning effort", value: "/model effort low" },
+      { id: "medium", description: "Medium reasoning effort", value: "/model effort medium" },
+      { id: "high", description: "High reasoning effort", value: "/model effort high" },
+      { id: "xhigh", description: "Extra high reasoning effort", value: "/model effort xhigh" },
+    ] },
+  ] },
+  { id: "login", description: "Sign in or register a model", children: [
+    { id: "provider", description: "Sign in to a model provider", value: "/login" },
+    { id: "register", description: "Register a model profile", value: "/login register" },
+  ] },
   { id: "logout", description: "Remove stored provider credentials", argument: "[<accountId>]", value: "/logout" },
-  { id: "register", description: "Register a model profile for use", argument: "[<provider:modelId> [profileId]]", value: "/register" },
   { id: "new", description: "Start a new session", value: "/new" },
   { id: "cancel", description: "Cancel the current turn", value: "/cancel" },
   { id: "approve", description: "Approve the pending request", value: "/approve" },
@@ -63,17 +86,19 @@ const executableCommands: readonly SlashMenuItem[] = [
   { id: "approve", description: "Approve the pending request" },
   { id: "deny", description: "Deny the pending request" },
   { id: "quit", aliases: ["exit"], description: "Exit Duya" },
-  { id: "model", aliases: ["models"], argument: "[all|query|refresh [provider]]", description: "Browse ready models (or /model all)" },
-  { id: "login", argument: "[<providerId> [apiKey]]", description: "Sign in to a provider via OAuth or API key" },
+  { id: "model", aliases: ["models"], argument: "[all|query|refresh [provider]|effort [default|low|medium|high|xhigh]]", description: "Select a model or reasoning effort" },
+  { id: "login", argument: "[<providerId> [apiKey]|register [<provider:modelId> [profileId]]]", description: "Sign in or register a model profile" },
   { id: "logout", argument: "[<accountId>]", description: "Remove stored provider credentials" },
   { id: "register", argument: "[<provider:modelId> [profileId]]", description: "Register a model profile for use" },
 ];
 
 function agentMenu(commands: readonly AgentCommandDescriptor[]): SlashMenuItem[] {
   const reserved = new Set([...catalog, ...executableCommands].flatMap((c) => [c.id, ...(c.aliases ?? [])]));
-  return commands.filter((c) => !reserved.has(c.name)).map((c) => ({
+  return commands.filter((c) => c.name !== "effort" && !reserved.has(c.name)).map((c) => ({
     id: c.name, description: c.description, argument: c.argument, required: c.required,
     aliases: c.aliases?.filter((a) => !reserved.has(a)), owner: "agent",
+    agentCommand: c,
+    ...(c.choices ? { children: c.choices.map((choice) => ({ id: choice.value, description: choice.description, value: `/${c.name} ${choice.value}` })) } : {}),
   }));
 }
 

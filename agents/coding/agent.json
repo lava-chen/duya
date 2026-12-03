@@ -1,10 +1,11 @@
 {
   "name": "coding",
+  "harnessName": "duya-coding",
   "version": "0.1.0",
   "description": "Duya built-in local-first coding agent",
   "entrypoint": {
     "program": "node",
-    "args": ["./dist/duya-agent-coding.js"]
+    "args": ["./dist/harness/cli.js"]
   },
   "protocol": {
     "id": "duya.coding/v1",

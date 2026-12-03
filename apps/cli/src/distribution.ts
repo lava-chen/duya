@@ -2,8 +2,17 @@ import { existsSync } from "node:fs";
 import { createRequire } from "node:module";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import type { HarnessCommandRegistration } from "@duya/client/host";
-import { buildClientActivationPlanFromDisk } from "@duya/plugin/node";
+import { codingAgentManifest, resolveCodingAgentHarness } from "@duya/agent-coding/registration";
+import {
+  buildCodingGrants,
+  codingGrantPolicyChanges,
+  codingPermissionCommand,
+  type CodingPermissionMode,
+} from "@duya/agent-coding/permissions";
+import type { HarnessCommandRegistration, LocalHostHandle } from "@duya/client/host";
+import type { AgentCommandDescriptor } from "@duya/harness/protocol";
+import type { GrantSpec } from "@duya/protocol";
+import type { TuiAgentClientAction } from "./tui/extensions/types.js";
 import pkg from "../package.json" with { type: "json" };
 
 const require = createRequire(import.meta.url);
@@ -11,15 +20,8 @@ const CLI_PACKAGE_ROOT = path.resolve(fileURLToPath(new URL("..", import.meta.ur
 
 interface CliDistributionManifest {
   readonly duya?: {
-    readonly defaultProtocol?: string;
     readonly bundledPlugins?: ReadonlyArray<string>;
   };
-}
-
-export function getDefaultProtocol(): string | null {
-  const manifest = pkg as CliDistributionManifest;
-  const proto = manifest.duya?.defaultProtocol;
-  return typeof proto === "string" && proto.length > 0 ? proto : null;
 }
 
 /**
@@ -66,49 +68,42 @@ export function resolveBundledPluginDirs(): string[] {
 export interface CliDistributionContext {
   readonly bundledPluginDirs: ReadonlyArray<string>;
   readonly harnesses: HarnessCommandRegistration[];
-  readonly defaultHarnessName: string | null;
-  readonly defaultProtocol: string | null;
+  readonly grants: GrantSpec[];
+  readonly agentClientCommands: ReadonlyArray<AgentCommandDescriptor>;
+  readonly defaultHarnessName: string;
+  readonly defaultProtocol: string;
   readonly defaultTraits: ReadonlyArray<string>;
 }
 
-/**
- * Composition root helper: discovers bundled + user + workspace harness plugins
- * without importing any concrete `@duya/agent-*` module in CLI/TUI/Host code.
- */
-export function resolveCliDistribution(options: {
-  dataDir?: string;
-  cwd?: string;
-}): CliDistributionContext {
-  const bundledPluginDirs = resolveBundledPluginDirs();
-  const discovered = buildClientActivationPlanFromDisk({
-    target: "tui",
-    dataDir: options.dataDir,
-    cwd: options.cwd,
-    bundledPluginDirs,
-  });
-
-  const planHarnesses = discovered.plan.harnesses ?? [];
-  const harnesses: HarnessCommandRegistration[] = planHarnesses.map((h) => ({
-    name: h.harnessId,
-    spec: {
-      type: "command",
-      program: h.program ?? process.execPath,
-      args: [h.entry, ...(h.args ?? [])],
-      cwd: null,
-      env: {},
-    },
-  }));
-
-  const preferredId = discovered.plan.bindings?.harness;
-  const selected =
-    (preferredId ? planHarnesses.find((h) => h.harnessId === preferredId) : undefined) ??
-    planHarnesses[0];
-
+export function resolveCliDistribution(permissionMode: CodingPermissionMode = "ask"): CliDistributionContext {
+  const defaultHarness = resolveCodingAgentHarness();
   return {
-    bundledPluginDirs,
-    harnesses,
-    defaultHarnessName: selected?.harnessId ?? null,
-    defaultProtocol: selected?.protocol ?? getDefaultProtocol(),
-    defaultTraits: selected?.traits ?? [],
+    bundledPluginDirs: resolveBundledPluginDirs(),
+    harnesses: [defaultHarness],
+    grants: buildCodingGrants(permissionMode),
+    agentClientCommands: [codingPermissionCommand],
+    defaultHarnessName: defaultHarness.name,
+    defaultProtocol: codingAgentManifest.protocol.id,
+    defaultTraits: codingAgentManifest.protocol.traits ?? [],
+  };
+}
+
+export async function loadBundledAgentTuiExtension() {
+  const { createCodingTuiExtension } = await import("@duya/agent-coding/tui-extension");
+  return createCodingTuiExtension();
+}
+
+export function bindCliAgentClientAction(host: LocalHostHandle): TuiAgentClientAction {
+  return async (action, session, argument) => {
+    if (action !== codingPermissionCommand.clientAction ||
+      session.store.getSnapshot().protocol !== codingAgentManifest.protocol.id) {
+      throw new Error("This Agent client action is unavailable");
+    }
+    if (argument !== "ask" && argument !== "full-access") {
+      throw new Error("Usage: /permission <ask|full-access>");
+    }
+    const { grants } = await host.client.resources.grants(session.actorId);
+    await host.client.resources.setGrantPolicies(session.actorId, codingGrantPolicyChanges(grants, argument));
+    return `Permissions set to ${argument}`;
   };
 }

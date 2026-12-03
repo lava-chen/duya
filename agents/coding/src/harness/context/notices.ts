@@ -1,5 +1,5 @@
 import type { CommonSystemNoteEntry, DraftEntryInput } from "@duya/harness";
-import type { CodingPendingToolCall } from "../protocol.js";
+import type { CodingPendingToolCall } from "../../protocol.js";
 
 /**
  * Coding Agent's own system notice builders (owned by `@duya/agent-coding`,

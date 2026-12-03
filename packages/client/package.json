@@ -1,6 +1,7 @@
 {
   "name": "@duya/client",
   "version": "0.1.0",
+  "private": true,
   "description": "Duya Kernel-native client core and local host bootstrapper",
   "license": "MIT",
   "repository": {

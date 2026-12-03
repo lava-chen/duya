@@ -1,6 +1,7 @@
 {
   "name": "@duya/tui-sdk",
   "version": "0.1.0",
+  "private": true,
   "description": "Duya TUI plugin SDK: extension API, render context, semantic lines, and ANSI helpers",
   "license": "MIT",
   "repository": {

@@ -33,17 +33,6 @@ export const PluginUiContributionSchema = z.object({
 });
 export type PluginUiContribution = z.infer<typeof PluginUiContributionSchema>;
 
-export const PluginHarnessContributionSchema = z.object({
-  entry: z.string().min(1),
-  program: z.string().min(1).optional(),
-  args: z.array(z.string()).optional(),
-  harnessIds: z.array(z.string().min(1)).optional(),
-  protocol: z.string().min(1).optional(),
-  traits: z.array(z.string().min(1)).optional(),
-  trustTier: z.literal("in-process-trusted").default("in-process-trusted"),
-});
-export type PluginHarnessContribution = z.infer<typeof PluginHarnessContributionSchema>;
-
 export const PluginProviderContributionSchema = z.object({
   resource: z.string().min(1),
   command: z.string().min(1),
@@ -63,7 +52,6 @@ export const PluginManifestSchema = z.object({
       themes: z.array(PluginThemeContributionSchema).optional(),
       tui: PluginTuiContributionSchema.optional(),
       ui: PluginUiContributionSchema.optional(),
-      harness: PluginHarnessContributionSchema.optional(),
       providers: z.array(PluginProviderContributionSchema).optional(),
     })
     .optional(),
@@ -72,7 +60,6 @@ export type PluginManifest = z.infer<typeof PluginManifestSchema>;
 
 export const PluginBindingsSchema = z.object({
   shell: z.string().min(1).optional(),
-  harness: z.string().min(1).optional(),
   theme: z.string().min(1).optional(),
   editor: z.string().min(1).optional(),
   markdown: z.string().min(1).optional(),

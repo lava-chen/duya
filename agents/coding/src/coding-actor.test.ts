@@ -15,7 +15,7 @@ function makeMsg(
     seq,
     idempotency_key: `msg_${seq}`,
     priority,
-    sender: { kind: "client", id: "cli" },
+    sender: priority === "control" ? { kind: "system", id: "kernel" } : { kind: "client", id: "cli" },
     correlation_id: null,
     causation_ref: null,
     payload,
@@ -51,17 +51,20 @@ describe("Sovereign @duya/agent-coding actor", () => {
   it.each([
     ["default actor", () => createCodingActor()],
     ["legacy agent factory", () => createCodingAgent({ modelProfile: "default" })],
-  ] as const)("%s runs parallel tools and persists partial results before multi-trap park", async (_name, createActor) => {
+  ] as const)("%s persists partial results and only resumes matching trap resolutions", async (_name, createActor) => {
     const modelRequests: ModelCompleteRequest[] = [];
     const emitted: EphemeralEvent[] = [];
-    const committed: Array<{ controlState?: unknown; appendEntries?: Array<{ kind: string; data: unknown }> }> = [];
+    type KernelCommit = Parameters<HarnessConnection["commit"]>[0];
+    const committed: KernelCommit[] = [];
+    const resumedCommands: string[] = [];
     let modelTurn = 0;
 
     const receives: Array<ChannelMessage | null> = [
       makeMsg(1, { kind: "user_msg", content: [{ type: "text", text: "inspect and run two commands" }] }),
-      // Next two messages simulate resolving both traps in the multi-trap barrier
-      makeMsg(2, { kind: "trap_resolved", trap_id: "trap_cmd_1", decision: "approve" }, "control"),
-      makeMsg(3, { kind: "trap_resolved", trap_id: "trap_cmd_2", decision: "deny" }, "control"),
+      makeMsg(2, { kind: "trap_resolved", trap_id: "trap_old", decision: "approve" }, "control"),
+      makeMsg(3, { kind: "trap_resolved", trap_id: "trap_cmd_1", decision: "approve" }, "control"),
+      makeMsg(4, { kind: "trap_resolved", trap_id: "trap_cmd_2", decision: "deny" }, "control"),
+      makeMsg(5, { kind: "trap_resolved", trap_id: "trap_cmd_1", decision: "approve" }, "control"),
       null,
     ];
 
@@ -137,6 +140,7 @@ describe("Sovereign @duya/agent-coding actor", () => {
               output: null,
             };
           }
+          resumedCommands.push(cmd);
           return {
             call_id: `proc_resumed_${cmd}`,
             effect_status: "confirmed",
@@ -149,11 +153,11 @@ describe("Sovereign @duya/agent-coding actor", () => {
       async resolveEffect() {
         throw new Error("unused");
       },
-      async commit(input: { controlState?: unknown; appendEntries?: Array<{ kind: string; data: unknown }> }) {
+      async commit(input: KernelCommit) {
         committed.push(input);
         return { cp_seq: committed.length, journal_seq: committed.length };
       },
-      async park(input: { controlState?: unknown; appendEntries?: Array<{ kind: string; data: unknown }> }) {
+      async park(input: Parameters<HarnessConnection["park"]>[0]) {
         parkStep++;
         committed.push(input);
         // Simulate traps resolving via raced inbox messages until final idle park
@@ -209,7 +213,19 @@ describe("Sovereign @duya/agent-coding actor", () => {
     expect((multiTrapPark!.appendEntries![0]?.data as { toolCallId?: string }).toolCallId).toBe("tc_read");
 
     // 3. After trap_cmd_1 approved and trap_cmd_2 denied, model turn 2 finished cleanly
+    expect(resumedCommands).toEqual(["echo one"]);
+    const entries = committed.flatMap((c) => c.appendEntries ?? []);
+    expect(entries.filter((entry) => entry.kind === "conversation.user_msg")).toHaveLength(1);
+    expect(entries.find((entry) => entry.kind === "conversation.tool_result"
+      && (entry.data as { toolCallId?: string }).toolCallId === "tc_b2")?.data)
+      .toMatchObject({ ok: false, error: "denied by user" });
+    for (const seq of [2, 5]) {
+      const ack = committed.find((c) => c.ackedSeqs?.includes(seq));
+      expect(ack?.ackedSeqs).toEqual([seq]);
+      expect(ack?.appendEntries).toEqual([]);
+    }
     expect(modelRequests).toHaveLength(2);
+    expect(JSON.stringify(modelRequests)).not.toContain("trap_resolved");
     expect(emitted.some((e) => e.topic === "traps.pending")).toBe(true);
   });
 
@@ -933,7 +949,7 @@ describe("Sovereign @duya/agent-coding actor", () => {
   });
 
   it("isolates afterToolResult hook failures while preserving prior extension transforms", async () => {
-    const { finalizeCodingToolResult } = await import("./loop/scheduler.js");
+    const { finalizeCodingToolResult } = await import("./harness/loop/scheduler.js");
     const fakeRt = {
       fs: {
         async write() {
@@ -974,5 +990,67 @@ describe("Sovereign @duya/agent-coding actor", () => {
     );
 
     expect(result.output).toBe("raw->A->C");
+  });
+
+  it("acks stale trap_resolved and unknown control messages silently without calling the model", async () => {
+    const acked: number[] = [];
+    const appended: unknown[] = [];
+    let modelCalls = 0;
+    let cpSeq = 0;
+    const receives: Array<ChannelMessage | null> = [
+      makeMsg(1, { kind: "trap_resolved", trap_id: "trap_already_consumed", decision: "approve" }, "control"),
+      makeMsg(2, { kind: "custom_control_ping" }, "control"),
+      null,
+    ];
+
+    const kernel = {
+      actorId: "actor_coding_1",
+      epoch: 1,
+      connectionId: "conn_1",
+      abortSignal: new AbortController().signal,
+      resetAbortSignal() {},
+      onSignal: () => () => {},
+      async bootstrap() {
+        return emptyBoot();
+      },
+      async listResources() {
+        return [];
+      },
+      async pollSteer() {
+        return [];
+      },
+      async receive() {
+        return receives.shift() ?? null;
+      },
+      async invoke() {
+        modelCalls++;
+        throw new Error("model should not be invoked for control messages");
+      },
+      async resolveEffect() {
+        throw new Error("unused");
+      },
+      async commit(input: { appendEntries?: unknown[]; ackedSeqs?: number[] }) {
+        cpSeq++;
+        if (input.ackedSeqs) acked.push(...input.ackedSeqs);
+        if (input.appendEntries) appended.push(...input.appendEntries);
+        return { cp_seq: cpSeq, journal_seq: cpSeq };
+      },
+      async park() {
+        return { parked: true, cp_seq: ++cpSeq };
+      },
+      async spawn() {
+        throw new Error("unused");
+      },
+      async send() {
+        throw new Error("unused");
+      },
+      async close() {},
+    } as unknown as HarnessConnection;
+
+    await runHarnessShell(kernel, createCodingActor({ modelProfile: "default" }), { idleTimeoutMs: 10 });
+
+    expect(modelCalls).toBe(0);
+    expect(appended).toHaveLength(0);
+    expect(acked).toEqual([1, 2]);
   });
 });

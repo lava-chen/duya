@@ -1,6 +1,7 @@
 {
   "name": "@duya/harness",
   "version": "0.1.0",
+  "private": true,
   "description": "Duya agent harness framework: protocol contracts, composable traits, runtime, extensions, and reusable kits",
   "license": "MIT",
   "repository": {

@@ -1,5 +1,5 @@
 import type { RuntimeHandle, ToolExecResult } from "@duya/harness";
-import type { CodingControlState } from "../protocol.js";
+import type { CodingControlState } from "../../protocol.js";
 import { artifactPathFor } from "../context/observation-mask.js";
 
 export interface OutputLimitOptions {

@@ -1,6 +1,6 @@
 import { isSessionRunning, type SessionProjection } from "@duya/client";
 import type { EditorBuffer, StyledLine, StyledSpan, ThemeTokens } from "../../engine/index.js";
-import { compactJson, themeFor, visibleWidth, type ThemeName } from "../../theme.js";
+import { compactJson, themeFor, truncateCols, visibleWidth, type ThemeName } from "../../theme.js";
 import { renderHeaderLines } from "./components/status.js";
 import { renderStyledTimeline, timelineBlocks } from "../../rendering/styled-timeline.js";
 import { createBuiltinTuiRegistry } from "../../extensions/builtin/index.js";
@@ -19,7 +19,7 @@ function button(text: string, id: string, data?: unknown): StyledSpan {
 }
 
 function composer(editor: EditorBuffer, width: number, height: number, running: boolean): StyledLine[] {
-  const prefix = width > 13 ? running ? "STEER > " : "DUYA  > " : width > 3 ? "> " : "";
+  const prefix = width > 13 ? running ? "STEER > " : "> " : width > 3 ? "> " : "";
   const rows = editor.rows(Math.max(1, width - prefix.length - 1));
   let cursorRow = rows.length - 1;
   while (rows[cursorRow].start > editor.cursor) cursorRow--;
@@ -48,6 +48,18 @@ function composer(editor: EditorBuffer, width: number, height: number, running: 
     });
     return { spans, hit: { id: "cursor", data: row.end, cursor: "text" } };
   });
+}
+
+function reasoningEffort(entries: SessionProjection["entries"]): string {
+  for (let i = entries.length - 1; i >= 0; i--) {
+    const entry = entries[i]!;
+    if (entry.kind !== "common.command_result" || !entry.data || typeof entry.data !== "object") continue;
+    const result = entry.data as Record<string, unknown>;
+    if (result.command !== "effort" || result.ok !== true || typeof result.text !== "string") continue;
+    const match = /Reasoning effort:\s*(default|low|medium|high|xhigh)/i.exec(result.text);
+    if (match) return match[1]!.toLowerCase();
+  }
+  return "default";
 }
 
 export class SessionShell {
@@ -227,12 +239,21 @@ export class SessionShell {
     const statusParts = Object.entries(snap.statusesByKey ?? {}).map(([k, v]) => `${k}: ${v}`);
     const statusText = menu.length
       ? `↑↓ Select  Enter Open  Esc ${slashMenu?.path.length ? "Back" : "Close"}`
-      : ui.notice ?? (statusParts.length > 0 ? statusParts.join("  ") : "/ Commands  Ctrl+S Sessions  Ctrl+O Settings  Ctrl+G Mouse");
+      : ui.notice ?? (statusParts.length > 0 ? statusParts.join("  ") : "/ Commands  Ctrl+S Sessions  Ctrl+O Settings");
+    const leading = running ? [button("[Cancel]", "cancel"), { text: "  " }] : [];
+    const effortLabel = `effort ${reasoningEffort(snap.entries)}`;
+    const metadataWidth = Math.min(Math.floor(width * 0.55), width);
+    const modelWidth = Math.max(0, metadataWidth - visibleWidth(effortLabel) - 3);
+    const modelLabel = truncateCols(ui.activeModel ?? "default", modelWidth);
+    const metadata = modelLabel ? `${modelLabel} · ${effortLabel}` : effortLabel;
+    const leadingWidth = running ? 10 : 0;
+    const leftText = truncateCols(statusText, Math.max(0, width - metadataWidth - 2 - leadingWidth));
+    const gap = Math.max(1, width - visibleWidth(leftText) - visibleWidth(metadata) - leadingWidth);
     const status: StyledLine = { spans: [
-      button(mouse ? "[Mouse: ON]" : "[Mouse: SELECT]", "mouse"),
-      { text: "  " },
-      ...(running ? [button("[Cancel]", "cancel"), { text: "  " }] : []),
-      { text: statusText, style: { fg: "muted" } },
+      ...leading,
+      { text: leftText, style: { fg: "muted" } },
+      { text: " ".repeat(gap) },
+      { text: truncateCols(metadata, metadataWidth), style: { fg: "muted" } },
     ] };
     const bodyHeight = Math.max(0, available - input.length - menu.length);
     const count = (fullscreen ? this.transcript.lineCount : 0) + this.live.lineCount;

@@ -7,12 +7,14 @@ Duya's official local-first coding agent, implemented exclusively on top of the 
 - `@duya/agent-coding`: Run with `runCodingAgent(options)`, or assemble a complete definition with `createCodingAgentDefinition(ctx, options)`.
 - `@duya/agent-coding/registration`: Resolve the executable and Kernel registration spec (`resolveCodingAgentBin`, `resolveCodingAgentHarness`).
 - `@duya/agent-coding/protocol`: Browser-safe interaction protocol (`CODING_PROTOCOL_ID`, `CODING_TRAITS`, state/entry types).
-- `@duya/agent-coding/agent.json`: Standard `AgentManifest` descriptor.
+- `@duya/agent-coding/permissions`: Build the Kernel grants for a new Coding Agent session.
+- `@duya/agent-coding/agent.json`: The Agent install manifest, with its process entry, protocol, and model and resource requirements.
+- `@duya/agent-coding/tui-extension`: Terminal renderers and interactions for hosts that provide `@duya/tui-sdk`.
 - `duya-agent-coding` CLI binary: Launches the coding agent harness process for `duya-kerneld`.
 
 ## Code structure
 
-`index.ts` assembles extensions and starts the agent. The execution path is:
+`src/harness/index.ts` assembles extensions and starts the agent. The execution path is:
 
 ```text
 runCodingAgent
@@ -21,13 +23,30 @@ runCodingAgent
   → createCodingActor (defaults + tools + coding loop)
 ```
 
-`loop/actor.ts` owns the lifecycle and default configuration; `loop/scheduler.ts` manages pending tool calls. `context/` builds KV-cache-friendly prompts, projects history, and runs the Epoch layered snapshot pipeline (L0.5 admission truncation + artifact offload, L1 observation masking, and L2 incremental structured snapshots with verbatim tail preservation). `tools/` implements coding tools. `registration.ts` supplies the process-launch spec used by a Host.
+`src/harness/loop/actor.ts` owns the lifecycle and default configuration. Its scheduler manages pending tool calls. The Harness owns context projection, compaction, and tool execution. `src/registration.ts` derives the Kernel process registration from `agent.json`.
+
+`src/protocol.ts` defines the browser-safe protocol, including the `edit` and `bash` contracts. The CLI loads the Agent's TUI renderer separately when starting the terminal interface and supplies the optional TUI SDK peer dependency.
 
 For a custom lifecycle, call `createCodingActor(options)` directly; it accepts custom tools and prompt configuration. The former `createCodingAgent` wrapper is now a deprecated compatibility alias of `createCodingActor`. Existing root exports, including registration helpers and context/tool primitives, remain available.
+
+## Session permissions
+
+| Mode | Workspace files | Shell and configured MCP tools |
+| --- | --- | --- |
+| `ask` (default) | Allow reads and writes on mounted paths | Require approval |
+| `full-access` | Allow reads and writes on mounted paths | Allow without approval |
+
+Choose a mode with `duya tui --permissions ask` or `duya tui --permissions full-access`. The flag also applies to `duya run` and `duya session new`. The Kernel enforces the session's mounts and process sandbox configuration in both modes. Existing sessions keep their grants. `--yolo` selects `full-access`.
+
+When a run needs approval, text output provides the session ID and JSON output emits an `approval_required` event. Open the session in the TUI to review the request.
+
+In the TUI, open `/permission` and choose `ask` or `full-access`. The command is available before the first prompt. The client updates the current session's shell and MCP grants in one Kernel transaction, and subsequent calls use the new policy. A command that is already running continues under its original decision. Pending approval requests can still be approved or denied in the TUI.
 
 ## Slash commands
 
 The Coding Agent declares `/compact` in its Harness definition. Clients discover it through the live session catalog and send a structured command; its handler summarizes the active coding context and records the new compaction anchor. It runs after the current turn finishes and reports an error while awaiting tool approval. An empty conversation returns a notice without calling the model.
+
+`/effort` selects the session's reasoning effort: `default`, `low`, `medium`, `high`, or `xhigh`. The choice is stored in the Agent checkpoint and sent with subsequent model requests; `/effort default` restores the model default. Provider adapters translate the request for supported models and reject unsupported combinations. OpenAI reasoning models, DeepSeek (high), Claude thinking models, and selected Gemini models on Vertex are supported; Bedrock and other compatible providers currently reject explicit effort settings.
 
 Additional commands can be supplied through `extraExtensions[].commands`, with the same public Harness interface. Terminal navigation, theme, provider login, model catalog browsing, and session/trap controls remain client or platform operations.
 

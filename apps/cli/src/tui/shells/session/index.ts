@@ -2,7 +2,6 @@ import {
   formatModelProfileLabel,
   HostModelRegistryService,
 } from "@duya/client/host";
-import { buildSessionGrants } from "../../../grants.js";
 import type { TuiExtension, TuiShellContext, TuiShellInstance } from "../../extensions/types.js";
 import { legacyLines } from "../../rendering/legacy-lines.js";
 import { TuiController } from "./controller.js";
@@ -18,7 +17,9 @@ function createSessionShellInstance(ctx: TuiShellContext): TuiShellInstance {
     defaultProtocol: ctx.defaultProtocol ?? null,
     defaultTraits: ctx.defaultTraits ? [...ctx.defaultTraits] : [],
     cwd: ctx.cwd,
-    grants: buildSessionGrants({ autoApproveProcess: ctx.autoApproveProcess }),
+    grants: ctx.grants,
+    agentClientCommands: ctx.agentClientCommands,
+    runAgentClientAction: ctx.runAgentClientAction,
     profiles: ctx.host.profiles.map((p) => ({
       id: p.id,
       ...formatModelProfileLabel(p),
@@ -55,10 +56,10 @@ function createSessionShellInstance(ctx: TuiShellContext): TuiShellInstance {
     isOverlayView: () => controller.getUiState().view !== "session",
     renderSession: (width, height, mouse, fullscreen) =>
       shell.render(width, height, mouse, fullscreen),
-    renderOverlay: (width, height) =>
+    renderOverlay: (width, height, mouse) =>
       controller.getUiState().view === "sessions"
         ? shell.renderPicker(height)
-        : legacyLines(controller.render(width, height).split("\n")),
+        : legacyLines(controller.render(width, height, mouse).split("\n")),
     handleKey: (event) => controller.handleKey(event),
     insertText: (text) => controller.insertText(text),
     async handleWheel(direction, hit) {
@@ -75,14 +76,13 @@ function createSessionShellInstance(ctx: TuiShellContext): TuiShellInstance {
               : "pagedown",
       });
     },
-    async handleClick(hit, { toggleMouse }) {
+    async handleClick(hit) {
       const { id, data } = hit.meta;
       const currentView = controller.getUiState().view;
       if (id === "session" && currentView === "sessions" && typeof data === "string") {
         await controller.switchSession(data);
       } else if (currentView === "session") {
         if (id === "slash" && typeof data === "string") await controller.chooseSlashCommand(data);
-        if (id === "mouse") toggleMouse();
         if (id === "cursor" && typeof data === "number") controller.moveCursor(data);
         if (id === "cancel") await controller.handleInputLine("/cancel");
         if (

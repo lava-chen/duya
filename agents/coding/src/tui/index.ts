@@ -12,7 +12,15 @@ import {
   type TuiExtension,
   type TuiRenderContext,
 } from "@duya/tui-sdk";
-import { CODING_PROTOCOL_ID, CODING_QUESTION_UI_KIND, CODING_TRAITS } from "./protocol.js";
+import {
+  CODING_PROTOCOL_ID,
+  CODING_QUESTION_UI_KIND,
+  CODING_TRAITS,
+  type CodingBashInput,
+  type CodingBashOutput,
+  type CodingEditInput,
+  type CodingEditOutput,
+} from "../protocol.js";
 
 function makeToolBlock(id: string, key: string, lines: string[]): DocumentBlock[] {
   return [{ id, key, render: () => legacyLines(lines) }];
@@ -37,18 +45,19 @@ function formatCodingToolCall(
     ];
   }
   if (name === "edit" && typeof input.path === "string") {
+    const edit: Partial<CodingEditInput> = input;
     const lines = [
       `  ${paint(palette.thinking, "> edit")} ${paint(palette.accent, truncateCols(input.path, width - 9))}`,
     ];
-    if (typeof input.oldText === "string") {
-      for (const l of input.oldText.split("\n").slice(0, 3)) {
+    if (typeof edit.oldText === "string") {
+      for (const l of edit.oldText.split("\n").slice(0, 3)) {
         lines.push(
           `    ${paint(palette.diffDelBg + palette.diffDel, truncateCols(`- ${l}`, width - 4))}`,
         );
       }
     }
-    if (typeof input.newText === "string") {
-      for (const l of input.newText.split("\n").slice(0, 3)) {
+    if (typeof edit.newText === "string") {
+      for (const l of edit.newText.split("\n").slice(0, 3)) {
         lines.push(
           `    ${paint(palette.diffAddBg + palette.diffAdd, truncateCols(`+ ${l}`, width - 4))}`,
         );
@@ -56,8 +65,9 @@ function formatCodingToolCall(
     }
     return lines;
   }
-  if (name === "bash" && typeof input.command === "string") {
-    return [`  ${paint(palette.thinking, `$ ${truncateCols(input.command, width - 4)}`)}`];
+  const bash: Partial<CodingBashInput> = input;
+  if (name === "bash" && typeof bash.command === "string") {
+    return [`  ${paint(palette.thinking, `$ ${truncateCols(bash.command, width - 4)}`)}`];
   }
   return null;
 }
@@ -75,16 +85,14 @@ function formatCodingToolResult(
   if (data.toolName === "read" && out && typeof out.bytes_read === "number") {
     return [`  ${icon} ${paint(palette.muted, `read ${out.bytes_read} bytes`)}`];
   }
-  if (
-    (data.toolName === "write" || data.toolName === "edit") &&
-    out &&
-    typeof out.bytes_written === "number"
-  ) {
-    return [`  ${icon} ${paint(palette.muted, `${data.toolName} ${out.bytes_written} bytes`)}`];
+  const fileWrite: Partial<CodingEditOutput> | null = out;
+  if ((data.toolName === "write" || data.toolName === "edit") && typeof fileWrite?.bytes_written === "number") {
+    return [`  ${icon} ${paint(palette.muted, `${data.toolName} ${fileWrite.bytes_written} bytes`)}`];
   }
-  if (data.toolName === "bash" && out && typeof out.exit_code === "number") {
-    const lines = [`  ${icon} ${paint(palette.muted, `bash exit=${out.exit_code}`)}`];
-    const stdout = typeof out.stdout === "string" ? out.stdout.trim() : "";
+  const processRun: Partial<CodingBashOutput> | null = out;
+  if (data.toolName === "bash" && typeof processRun?.exit_code === "number") {
+    const lines = [`  ${icon} ${paint(palette.muted, `bash exit=${processRun.exit_code}`)}`];
+    const stdout = typeof processRun.stdout === "string" ? processRun.stdout.trim() : "";
     if (stdout) {
       for (const l of stdout.split("\n").slice(-3)) {
         lines.push(`    ${paint(palette.muted, truncateCols(l, width - 2))}`);
@@ -172,8 +180,8 @@ function formatCodingQuestionResponse(
  * Coding Agent TUI extension (`duya.coding/v1`).
  *
  * Isolates all `@duya/agent-coding/protocol` presentation (edit diffs, bash process streaming,
- * file I/O summaries, and `coding.question` interaction prompts) inside `@duya/agent-coding`
- * and loads dynamically via `duya-plugin.json`.
+ * file I/O summaries, and `coding.question` interaction prompts) inside `@duya/agent-coding`.
+ * The CLI installs this presentation alongside its bundled Agent.
  */
 export function createCodingTuiExtension(): TuiExtension {
   return {

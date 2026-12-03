@@ -15,6 +15,7 @@ import type {
   SyscallSpawnRequest,
   UserJournalEventDraft,
   VisibleMount,
+  VisibleWorkspace,
   WaitTrapsBarrier,
 } from "@duya/protocol";
 import type { AgentCommandDescriptor } from "../commands.js";
@@ -260,6 +261,7 @@ export interface SetupContext<TControl extends CommonControlState = CommonContro
   readonly fs: VirtualFsClient;
   readonly resources: ResourceDiscoveryClient;
   readonly mounts: ReadonlyArray<VisibleMount>;
+  readonly workspace?: VisibleWorkspace | null;
   readonly initialState: TControl | null;
 }
 
@@ -279,9 +281,10 @@ export interface ExecutionStrategy<TControl extends CommonControlState = CommonC
 export type ActorLifecycle<TControl extends CommonControlState = CommonControlState> =
   ExecutionStrategy<TControl>;
 
-export interface AgentCommand<TControl extends CommonControlState = CommonControlState> extends AgentCommandDescriptor {
-  execute(argument: string, rt: RuntimeHandle<TControl>): Promise<string | void>;
-}
+export type AgentCommand<TControl extends CommonControlState = CommonControlState> = AgentCommandDescriptor & (
+  | { clientAction: string; execute?: never }
+  | { clientAction?: never; execute(argument: string, rt: RuntimeHandle<TControl>): Promise<string | void> }
+);
 
 export interface AgentDefinition<TControl extends CommonControlState = CommonControlState> {
   protocol: string;

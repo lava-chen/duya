@@ -356,4 +356,47 @@ describe("reduceSessionProjection (R4, R5, C2)", () => {
     });
     expect(state.pendingInteraction).toBeNull();
   });
+
+  it("clears stale ephemeral streams on ACTOR_CRASH_BACKOFF so retry epochs do not duplicate output", () => {
+    let state = createInitialProjection("a1", "duya.coding/v1", "ACTIVE");
+    state = reduceSessionProjection(state, {
+      type: "delta",
+      push: {
+        kind: "delta",
+        actor_id: "a1",
+        call_id: "call_epoch1",
+        chunk_index: 0,
+        data: { type: "text_delta", text: "Hey! What can I help" },
+      },
+    });
+    expect(Object.keys(state.ephemeralByCallId)).toEqual(["call_epoch1"]);
+
+    state = reduceSessionProjection(state, {
+      type: "journal_event",
+      event: {
+        actor_id: "a1",
+        seq: 7,
+        epoch: 1,
+        event_type: "ACTOR_CRASH_BACKOFF",
+        correlation_id: null,
+        causation_ref: null,
+        payload: { reason: "process exited (exit status: 1)" },
+        created_at_ms: 1000,
+      },
+    });
+    expect(state.ephemeralByCallId).toEqual({});
+
+    state = reduceSessionProjection(state, {
+      type: "delta",
+      push: {
+        kind: "delta",
+        actor_id: "a1",
+        call_id: "call_epoch2",
+        chunk_index: 0,
+        data: { type: "text_delta", text: "Hey! What can I help you with?" },
+      },
+    });
+    expect(Object.keys(state.ephemeralByCallId)).toEqual(["call_epoch2"]);
+    expect(state.ephemeralByCallId.call_epoch2?.text).toBe("Hey! What can I help you with?");
+  });
 });

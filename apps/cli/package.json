@@ -36,12 +36,6 @@
     "marked-cjk-friendly": "^0.1.3",
     "string-width": "^8.2.0"
   },
-  "duya": {
-    "defaultProtocol": "duya.coding/v1",
-    "bundledPlugins": [
-      "@duya/agent-coding"
-    ]
-  },
   "devDependencies": {
     "@types/node": "^22.10.0",
     "typescript": "^5.3.3",

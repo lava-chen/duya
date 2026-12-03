@@ -577,4 +577,106 @@ describe("createReAct (R2, R5, hooks & turnId)", () => {
     expect(committedStates[committedStates.length - 1]?.phase).toBe("idle");
     expect(committedEvents.flat().some((ev) => ev.event_type === "conversation.turn_failed")).toBe(true);
   });
+
+  it("acks stale trap_resolved and unknown control messages without invoking the model", async () => {
+    const committedEntries: Array<{ kind: string; data: Record<string, unknown> }> = [];
+    const acked: number[] = [];
+    let modelCalls = 0;
+    let cpSeq = 0;
+    const receives: Array<ChannelMessage | null> = [
+      trapResolvedMsg(1, "trap_stale", "approve"),
+      {
+        actor_id: "a1",
+        seq: 2,
+        idempotency_key: "ctrl_2",
+        priority: "control",
+        sender: { kind: "system", id: "kernel" },
+        correlation_id: null,
+        causation_ref: null,
+        payload: { kind: "unknown_control_event" },
+        stage: "delivered",
+        delivered_epoch: 1,
+        created_at_ms: 2,
+        acked_at_ms: null,
+      },
+      null,
+    ];
+
+    const kernel = {
+      actorId: "a1",
+      epoch: 1,
+      connectionId: "c1",
+      abortSignal: new AbortController().signal,
+      resetAbortSignal() {},
+      onSignal: () => () => {},
+      async bootstrap() {
+        return {
+          checkpoint: null,
+          entries: [],
+          unacked_count: 0,
+          unresolved_effects: [],
+          pending_traps: [],
+          mounts: [],
+          grants: [],
+          budget: {
+            max_input_tokens: null,
+            max_output_tokens: null,
+            max_cost_micros_usd: null,
+            max_invocations: null,
+            max_read_bytes: null,
+          },
+          usage: { input_tokens: 0, output_tokens: 0, cost_micros_usd: 0, invocations: 0, read_bytes: 0 },
+        };
+      },
+      async listResources() {
+        return [];
+      },
+      async pollSteer() {
+        return [];
+      },
+      async receive() {
+        return receives.shift() ?? null;
+      },
+      async invoke() {
+        modelCalls++;
+        throw new Error("model should not be called for control messages");
+      },
+      async resolveEffect() {
+        throw new Error("unused");
+      },
+      async commit(input: {
+        appendEntries?: Array<{ kind: string; data: unknown }>;
+        ackedSeqs?: number[];
+      }) {
+        cpSeq++;
+        if (input.ackedSeqs) acked.push(...input.ackedSeqs);
+        for (const d of input.appendEntries ?? []) {
+          committedEntries.push({ kind: d.kind, data: d.data as Record<string, unknown> });
+        }
+        return { cp_seq: cpSeq, journal_seq: cpSeq };
+      },
+      async park() {
+        return { parked: true, cp_seq: ++cpSeq };
+      },
+      async spawn() {
+        throw new Error("unused");
+      },
+      async send() {
+        throw new Error("unused");
+      },
+      async close() {},
+    } as unknown as HarnessConnection;
+
+    const strategy = createReAct({
+      modelProfile: "default",
+      systemPrompt: "sys",
+      tools: [],
+    });
+
+    await runHarnessShell(kernel, strategy, { idleTimeoutMs: 10 });
+
+    expect(modelCalls).toBe(0);
+    expect(committedEntries).toHaveLength(0);
+    expect(acked).toEqual([1, 2]);
+  });
 });

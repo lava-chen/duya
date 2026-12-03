@@ -16,6 +16,7 @@ export function getAgentCommands(projection: SessionProjection): AgentCommandDes
 export async function sendAgentCommand(session: Pick<OpenSessionHandle, "store" | "send">, name: string, argument = "") {
   const command = getAgentCommands(session.store.getSnapshot()).find((c) => c.name === name || c.aliases?.includes(name));
   if (!command) throw new Error(`Unknown agent command: /${name}`);
+  if (command.clientAction) throw new Error(`/${command.name} must be handled by the client`);
   validateCommandArgument(command, argument);
   return session.send({ kind: AGENT_COMMAND_MESSAGE, command: command.name, argument });
 }

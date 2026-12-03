@@ -1,7 +1,7 @@
 import type { ModelCompleteRequest, ModelToolDef, SystemPart } from "@duya/ai/schema";
 import type { HarnessExtension, RuntimeHandle } from "@duya/harness";
 import type { StateEntryRecord } from "@duya/protocol";
-import type { CodingControlState } from "../protocol.js";
+import type { CodingControlState } from "../../protocol.js";
 import { projectCodingMessages, type CodingProjectionOptions } from "./projector.js";
 
 export interface BuildCodingRequestParams {

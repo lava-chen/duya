@@ -1,6 +1,6 @@
 import type { ContentBlock, ModelMessage } from "@duya/ai/schema";
 import type { StateEntryRecord } from "@duya/protocol";
-import type { CodingCompactionEntry, CodingStateEntryData } from "../protocol.js";
+import type { CodingCompactionEntry, CodingStateEntryData } from "../../protocol.js";
 import {
   artifactPathFor,
   DEFAULT_MIN_MASK_TOKENS,

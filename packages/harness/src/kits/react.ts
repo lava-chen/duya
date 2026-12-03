@@ -565,12 +565,13 @@ export function createReAct<
       const payload = (msg.payload ?? {}) as Record<string, unknown>;
 
       // Control wakeup after `traps.resolve`.
-      if (
-        msg.priority === "control" &&
-        payload.kind === "trap_resolved" &&
-        rt.state.pendingTrap
-      ) {
+      if (msg.priority === "control" && payload.kind === "trap_resolved") {
         const pt = rt.state.pendingTrap;
+        if (!pt || (typeof payload.trap_id === "string" && payload.trap_id !== pt.trapId)) {
+          // Stale or already-consumed trap resolution: ack without turning it into a user message.
+          await rt.commitTurn({ ackedSeqs: [msg.seq] });
+          return;
+        }
         const registry = buildRegistry(rt);
         const tool = registry.get(pt.toolName);
         let activeCallId: string | undefined;
@@ -721,6 +722,11 @@ export function createReAct<
         }
 
         await runModelLoop(rt, true);
+        return;
+      }
+
+      if (msg.priority === "control") {
+        await rt.commitTurn({ ackedSeqs: [msg.seq] });
         return;
       }
 

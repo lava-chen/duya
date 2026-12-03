@@ -79,12 +79,13 @@ export async function invokeModel<TControl extends CommonControlState>(
           onDelta: (data, chunkIndex) => {
             options.onDelta?.(data, chunkIndex);
             if (emitDeltas) {
+              // Best-effort ephemeral telemetry; never crash the actor on emit rejection.
               void rt.emit({
                 topic: "model.delta",
                 ...(currentCallId ? { correlationId: currentCallId } : {}),
                 coalesce: true,
                 payload: data,
-              });
+              }).catch(() => {});
             }
           },
         },

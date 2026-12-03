@@ -12,13 +12,18 @@ const text = (lines: readonly StyledLine[]) => lines.flatMap((line) => line.span
 
 it("renders semantic Markdown, resizes, commits once and clears a switched session", () => {
   let snap = createInitialProjection('actor', TEST_PROTOCOL_ID, 'ACTIVE', TEST_TRAITS);
-  snap.entries = [{ actor_id: 'actor', entry_id: 'message', entry_seq: 1, parent_id: null, kind: 'conversation.assistant_turn', created_at_ms: 0,
-    data: { kind: 'conversation.assistant_turn', sourceCallId: 'call', modelProfile: 'test', stopReason: 'end_turn', content: [{ type: 'text', text: '# Title\n\n**bold** 与 中文\n\n> quote' }] } }];
-  const ui = { theme: 'dark', rawMode: false, scrollOffset: 0, view: 'session' };
+  snap.entries = [
+    { actor_id: 'actor', entry_id: 'message', entry_seq: 1, parent_id: null, kind: 'conversation.assistant_turn', created_at_ms: 0,
+      data: { kind: 'conversation.assistant_turn', sourceCallId: 'call', modelProfile: 'test', stopReason: 'end_turn', content: [{ type: 'text', text: '# Title\n\n**bold** 与 中文\n\n> quote' }] } },
+    { actor_id: 'actor', entry_id: 'effort', entry_seq: 2, parent_id: 'message', kind: 'common.command_result', created_at_ms: 1,
+      data: { kind: 'common.command_result', command: 'effort', ok: true, text: 'Reasoning effort: high.' } },
+  ];
+  const ui = { theme: 'dark', rawMode: false, scrollOffset: 0, view: 'session', activeModel: 'openai:gpt-5' };
   const controller = { getUiState: () => ui, getActiveSession: () => ({ actorId: snap.actorId, store: { getSnapshot: () => snap } }), getSessions: () => [], getSlashMenu: () => undefined, setScrollLimit: vi.fn(), editor: new EditorBuffer() } as unknown as TuiController;
   const shell = new SessionShell(controller);
   try {
     const first = shell.render(80, 24, true, true);
+    expect(text(first.lines)).toContain('openai:gpt-5 · effort high');
     expect(text(first.lines)).toContain('Title'); expect(text(first.lines)).not.toContain('**bold**');
     expect(first.lines.flatMap((line) => line.spans).some((span) => span.text === 'bold' && span.style?.bold)).toBe(true);
     const resized = shell.render(40, 24, true, true);

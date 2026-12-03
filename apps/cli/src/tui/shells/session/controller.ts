@@ -2,6 +2,7 @@ import { EditorBuffer } from "../../engine/index.js";
 import type { AuthAccountMeta, ProviderDefinition, ResolvedModelSpec } from "@duya/ai";
 import type { OAuthInteractionDriver } from "@duya/ai/auth";
 import {
+  createLocalWorkspaceBinding,
   getAgentCommands,
   sendAgentCommand,
   isSessionRunning,
@@ -14,8 +15,9 @@ import {
   HostModelCatalogService,
   HostModelRegistryService,
 } from "@duya/client/host";
-import type { PendingInteraction } from "@duya/harness/protocol";
+import { validateCommandArgument, type AgentCommandDescriptor, type PendingInteraction } from "@duya/harness/protocol";
 import type { ActorStatus, GrantSpec, JsonValue } from "@duya/protocol";
+import type { TuiAgentClientAction } from "../../extensions/types.js";
 import {
   loadKeybindings,
   matchKeyAction,
@@ -67,6 +69,8 @@ export interface TuiControllerOptions {
   harnessName: string;
   cwd: string;
   grants: GrantSpec[];
+  agentClientCommands?: ReadonlyArray<AgentCommandDescriptor>;
+  runAgentClientAction?: TuiAgentClientAction;
   defaultProtocol?: string | null;
   defaultTraits?: ReadonlyArray<string>;
   profiles?: TuiModelProfile[];
@@ -86,6 +90,8 @@ export class TuiController {
   private readonly defaultTraits: string[];
   private readonly cwd: string;
   private readonly grants: GrantSpec[];
+  private readonly agentClientCommands: ReadonlyArray<AgentCommandDescriptor>;
+  private readonly runAgentClientAction?: TuiAgentClientAction;
   private readonly keybindings: KeybindingDef[];
   private readonly formatInteractionResponse: (
     pending: PendingInteraction,
@@ -110,6 +116,8 @@ export class TuiController {
     this.defaultTraits = options.defaultTraits ? [...options.defaultTraits] : [];
     this.cwd = options.cwd;
     this.grants = options.grants;
+    this.agentClientCommands = options.agentClientCommands ?? [];
+    this.runAgentClientAction = options.runAgentClientAction;
     this.keybindings = options.keybindings ?? loadKeybindings();
     this.formatInteractionResponse =
       options.formatInteractionResponse ?? ((_pending, rawInput) => rawInput);
@@ -293,6 +301,7 @@ export class TuiController {
       protocol: this.defaultProtocol,
       traits: this.defaultTraits,
       mounts: [{ virtual_path: "/workspace", host_path: this.cwd, mode: "read_write" }],
+      environment: createLocalWorkspaceBinding(this.cwd, "workspace"),
       grants: this.grants,
     });
     this.ui = {
@@ -314,7 +323,7 @@ export class TuiController {
     this.notify();
   }
 
-  render(cols: number, rows: number): string {
+  render(cols: number, rows: number, mouse = true): string {
     const active = this.hub.getActive();
     if (!active) return "Initializing Duya...";
     const projection = active.store.getSnapshot();
@@ -337,6 +346,7 @@ export class TuiController {
         projection,
         sessions,
         keybindings: this.keybindings,
+        mouse,
         profiles: [...this.models.getProfiles()],
         input: this.ui.input,
         rawMode: this.ui.rawMode,
@@ -391,12 +401,22 @@ export class TuiController {
     });
   }
 
+  private getSessionCommands(projection: SessionProjection): AgentCommandDescriptor[] {
+    const commands = getAgentCommands(projection);
+    if (projection.protocol !== this.defaultProtocol) return commands;
+    // Installed client actions are available even before the Harness publishes its catalog.
+    const installed = this.agentClientCommands.filter((command) =>
+      !commands.some((published) => published.name === command.name)
+    );
+    return [...commands, ...installed];
+  }
+
   getSlashMenu(): { items: readonly SlashMenuItem[]; selected: number; path: readonly string[] } | undefined {
     if (this.ui.view !== "session" || this.slashDismissed) return undefined;
     const active = this.hub.getActive();
     const items = this.slashPath.length
       ? this.slashPath[this.slashPath.length - 1]?.children
-      : matchSlashCommands(this.editor.text, active ? getAgentCommands(active.store.getSnapshot()) : []);
+      : matchSlashCommands(this.editor.text, active ? this.getSessionCommands(active.store.getSnapshot()) : []);
     return items && { items, selected: this.slashIndex, path: this.slashPath.map((item) => item.id) };
   }
 
@@ -410,7 +430,7 @@ export class TuiController {
       return;
     }
     if (completeOnly || item.required) {
-      this.editor.text = item.argument ? `/${item.id} ` : `/${item.id}`;
+      this.editor.text = item.value ?? (item.argument ? `/${item.id} ` : `/${item.id}`);
       this.editor.cursor = this.editor.text.length;
       this.slashPath = [];
       this.updateInput(true);
@@ -434,11 +454,18 @@ export class TuiController {
 
     this.ui = { ...this.ui, notice: null };
 
-    const slash = resolveSlashCommand(trimmed, getAgentCommands(session.store.getSnapshot()));
+    const slash = resolveSlashCommand(trimmed, this.getSessionCommands(session.store.getSnapshot()));
     if (slash?.command.owner === "agent") {
       try {
-        await sendAgentCommand(session, slash.command.id, slash.argument);
-        this.showNotice(`/${slash.command.id} queued`);
+        const command = slash.command.agentCommand;
+        if (command?.clientAction) {
+          if (!this.runAgentClientAction) throw new Error(`/${command.name} is unavailable in this client`);
+          validateCommandArgument(command, slash.argument);
+          this.showNotice(await this.runAgentClientAction(command.clientAction, session, slash.argument.trim()));
+        } else {
+          await sendAgentCommand(session, slash.command.id, slash.argument);
+          this.showNotice(`/${slash.command.id} queued`);
+        }
       } catch (err) {
         this.showNotice(err instanceof Error ? err.message : "Agent command failed");
       }
@@ -466,6 +493,23 @@ export class TuiController {
     if (command === "settings") {
       this.ui = { ...this.ui, view: this.ui.view === "settings" ? "session" : "settings" };
       this.notify();
+      return;
+    }
+    if (slash && command === "login" && (slash.argument.trim() === "register" || slash.argument.trim().startsWith("register "))) {
+      const arg = slash.argument.trim().slice("register".length).trim();
+      if (!arg) {
+        await this.loadModels("", "all");
+        this.ui = { ...this.ui, view: "models", modelScope: "all", modelFilter: "", selectedModelIdx: 0, notice: "Press 'a' on any model to register it as a profile" };
+        this.notify();
+        return;
+      }
+      const [specArg, profileId] = arg.split(/\s+/, 2);
+      const colonIdx = specArg!.indexOf(":");
+      if (colonIdx <= 0 || colonIdx === specArg!.length - 1) {
+        this.showNotice("Usage: /login register <providerId>:<modelId> [profileId]");
+        return;
+      }
+      await this.registerModel(specArg!.slice(0, colonIdx), specArg!.slice(colonIdx + 1), profileId);
       return;
     }
     if (slash && command === "login") {
@@ -539,6 +583,22 @@ export class TuiController {
     }
     if (slash && command === "model") {
       const arg = slash.argument.trim();
+      if (arg === "effort" || arg.startsWith("effort ")) {
+        const effort = this.getSessionCommands(session.store.getSnapshot()).find((item) => item.name === "effort");
+        if (!effort) {
+          this.showNotice("Reasoning effort is not available for this agent");
+          return;
+        }
+        const value = arg.slice("effort".length).trim();
+        try {
+          validateCommandArgument(effort, value);
+          await sendAgentCommand(session, "effort", value);
+          this.showNotice(value ? `Reasoning effort set to ${value}` : "Reasoning effort requested");
+        } catch (err) {
+          this.showNotice(err instanceof Error ? err.message : "Unable to set reasoning effort");
+        }
+        return;
+      }
       if (arg === "refresh" || arg.startsWith("refresh ")) {
         const provider = arg.slice("refresh".length).trim() || undefined;
         await this.refreshModels(provider);

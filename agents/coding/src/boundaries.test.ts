@@ -1,9 +1,9 @@
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import type { AgentManifest } from "@duya/harness/protocol";
 import { describe, expect, it } from "vitest";
 import { CODING_PROTOCOL_ID, CODING_TRAITS } from "./protocol.js";
+import { codingAgentManifest, DEFAULT_CODING_HARNESS_NAME } from "./registration.js";
 
 const SRC_DIR = path.dirname(fileURLToPath(import.meta.url));
 const PKG_DIR = path.resolve(SRC_DIR, "..");
@@ -32,7 +32,8 @@ describe("@duya/agent-coding architecture boundaries", () => {
   });
 
   it("consumes @duya/harness exclusively via public package exports and owns its own loop (no createReAct)", () => {
-    for (const filename of ["index.ts", "duya-agent-coding.ts", "loop/actor.ts", "loop/scheduler.ts"]) {
+    for (const entry of ["index.ts", "cli.ts", "loop/actor.ts", "loop/scheduler.ts"]) {
+      const filename = `harness/${entry}`;
       const file = path.join(SRC_DIR, filename);
       const specs = extractImportSpecifiers(fs.readFileSync(file, "utf8"));
       for (const spec of specs) {
@@ -48,42 +49,36 @@ describe("@duya/agent-coding architecture boundaries", () => {
     }
   });
 
-  it("validates agent.json against AgentManifest contract", () => {
-    const raw = fs.readFileSync(path.join(PKG_DIR, "agent.json"), "utf8");
-    const manifest = JSON.parse(raw) as AgentManifest;
-    expect(manifest.name).toBe("coding");
-    expect(manifest.version).toMatch(/^\d+\.\d+\.\d+/);
-    expect(manifest.entrypoint.program).toBe("node");
-    expect(manifest.entrypoint.args).toEqual(["./dist/duya-agent-coding.js"]);
-    expect(manifest.protocol.id).toBe(CODING_PROTOCOL_ID);
-    expect(manifest.protocol.traits).toEqual([...CODING_TRAITS]);
-    if (manifest.assets?.skillsDir) {
-      expect(fs.existsSync(path.resolve(PKG_DIR, manifest.assets.skillsDir))).toBe(true);
-    }
-    expect(manifest.requires?.models).toContain("default");
-    expect(manifest.requires?.resources?.some((r) => r.resource === "/fs")).toBe(true);
-    expect(manifest.requires?.resources?.some((r) => r.resource === "/process")).toBe(true);
+  it("describes the Agent executable, protocol and requirements in its install manifest", () => {
+    const pkg = JSON.parse(fs.readFileSync(path.join(PKG_DIR, "package.json"), "utf8"));
+    expect(codingAgentManifest.name).toBe("coding");
+    expect(codingAgentManifest.version).toBe(pkg.version);
+    expect(codingAgentManifest.entrypoint.program).toBe("node");
+    expect(codingAgentManifest.entrypoint.args).toEqual([pkg.bin["duya-agent-coding"]]);
+    expect(DEFAULT_CODING_HARNESS_NAME).toBe("duya-coding");
+    expect(codingAgentManifest.protocol.id).toBe(CODING_PROTOCOL_ID);
+    expect(codingAgentManifest.protocol.traits).toEqual([...CODING_TRAITS]);
+    expect(codingAgentManifest.requires?.models).toEqual(["default"]);
+    expect(codingAgentManifest.requires?.resources?.map((r) => r.resource)).toEqual(["/fs", "/process"]);
+    expect(pkg.exports["./agent.json"]).toBe("./agent.json");
+    expect(fs.existsSync(path.join(PKG_DIR, "duya-plugin.json"))).toBe(false);
+    expect(pkg.exports["./tui-extension"].import).toBe("./dist/tui/index.js");
+    expect(pkg.dependencies["@duya/tui-sdk"]).toBeUndefined();
+    expect(pkg.peerDependenciesMeta["@duya/tui-sdk"].optional).toBe(true);
   });
 
-  it("validates duya-plugin.json for bundled harness & TUI plugin discovery", () => {
-    const raw = fs.readFileSync(path.join(PKG_DIR, "duya-plugin.json"), "utf8");
-    const plugin = JSON.parse(raw) as {
-      schemaVersion: number;
-      id: string;
-      version: string;
-      contributes?: {
-        harness?: { entry: string; harnessIds?: string[]; protocol?: string; traits?: string[]; trustTier?: string };
-        tui?: { entry: string; trustTier?: string };
-      };
-    };
-    expect(plugin.schemaVersion).toBe(1);
-    expect(plugin.id).toBe("duya.agent-coding");
-    expect(plugin.version).toMatch(/^\d+\.\d+\.\d+/);
-    expect(plugin.contributes?.harness?.entry).toBe("./dist/duya-agent-coding.js");
-    expect(plugin.contributes?.harness?.harnessIds).toEqual(["duya-coding"]);
-    expect(plugin.contributes?.harness?.protocol).toBe(CODING_PROTOCOL_ID);
-    expect(plugin.contributes?.harness?.traits).toEqual([...CODING_TRAITS]);
-    expect(plugin.contributes?.tui?.entry).toBe("./dist/tui-extension.js");
-    expect(plugin.contributes?.tui?.trustTier).toBe("in-process-trusted");
+  it("keeps the Coding TUI dependencies in the TUI entry", () => {
+    const tuiSource = fs.readFileSync(path.join(SRC_DIR, "tui", "index.ts"), "utf8");
+    expect(extractImportSpecifiers(tuiSource)).toEqual([
+      "@duya/harness/protocol",
+      "@duya/protocol",
+      "@duya/tui-sdk",
+      "../protocol.js",
+    ]);
+    for (const entry of fs.readdirSync(path.join(SRC_DIR, "harness"), { recursive: true })) {
+      if (!entry.endsWith(".ts") || entry.endsWith(".test.ts")) continue;
+      const source = fs.readFileSync(path.join(SRC_DIR, "harness", entry), "utf8");
+      expect(source).not.toMatch(/["'][^"']*(?:@duya\/tui-sdk|\/tui\/)/);
+    }
   });
 });

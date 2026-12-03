@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import type { ContentBlock } from "@duya/ai/schema";
 import type { CommitPatch, RuntimeHandle } from "@duya/harness";
 import type { StateEntryRecord } from "@duya/protocol";
-import { CODING_PROTOCOL_ID, CODING_TRAITS, type CodingCompactionEntry, type CodingControlState } from "../protocol.js";
+import { CODING_PROTOCOL_ID, CODING_TRAITS, type CodingCompactionEntry, type CodingControlState } from "../../protocol.js";
 import { findSafeBoundary, listSafeCutPositions } from "./boundary.js";
 import {
   applyObservationMask,

@@ -1,4 +1,7 @@
 import type { LocalHostHandle } from "@duya/client/host";
+import type { OpenSessionHandle } from "@duya/client";
+import type { AgentCommandDescriptor } from "@duya/harness/protocol";
+import type { GrantSpec } from "@duya/protocol";
 import type {
   TuiExtension as SdkTuiExtension,
   TuiExtensionApi as SdkTuiExtensionApi,
@@ -31,12 +34,16 @@ export type {
   TuiRenderContext,
 } from "@duya/tui-sdk";
 
+export type TuiAgentClientAction = (action: string, session: OpenSessionHandle, argument: string) => Promise<string>;
+
 export interface TuiShellContext {
   readonly host: LocalHostHandle;
   readonly cwd: string;
   readonly home: string;
   readonly capabilities: TerminalCapabilities;
-  readonly autoApproveProcess?: boolean;
+  readonly grants: GrantSpec[];
+  readonly agentClientCommands?: ReadonlyArray<AgentCommandDescriptor>;
+  readonly runAgentClientAction?: TuiAgentClientAction;
   readonly defaultHarnessName?: string | null;
   readonly defaultProtocol?: string | null;
   readonly defaultTraits?: ReadonlyArray<string>;
@@ -59,7 +66,7 @@ export interface TuiShellInstance {
     mouse: boolean,
     fullscreen: boolean,
   ): { lines: StyledLine[]; history: StyledLine[] };
-  renderOverlay(width: number, height: number): StyledLine[];
+  renderOverlay(width: number, height: number, mouse: boolean): StyledLine[];
   handleKey(event: KeyEvent): Promise<void> | void;
   insertText(text: string): Promise<void> | void;
   handleWheel(direction: "up" | "down", hit?: Hit): Promise<void> | void;

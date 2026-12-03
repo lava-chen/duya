@@ -1,15 +1,15 @@
 import readline from "node:readline";
-import type { OpenSessionHandle } from "@duya/client";
+import { createLocalWorkspaceBinding, type OpenSessionHandle } from "@duya/client";
 import type { LocalHostHandle } from "@duya/client/host";
 import type { ConversationStateEntryData } from "@duya/harness/traits/conversation";
-import { buildSessionGrants } from "../grants.js";
+import type { GrantSpec } from "@duya/protocol";
 
 export interface PrintModeOptions {
   host: LocalHostHandle;
   cwd: string;
   prompt: string | null;
   actorId?: string | null;
-  autoApproveProcess?: boolean;
+  grants: GrantSpec[];
   harnessName?: string | null;
   protocol?: string | null;
   traits?: ReadonlyArray<string>;
@@ -18,7 +18,9 @@ export interface PrintModeOptions {
 async function runSingleTurn(session: OpenSessionHandle, promptText: string): Promise<void> {
   let printedCallId: string | null = null;
   let printedLen = 0;
-  const baselineEntries = session.store.getSnapshot().entries.length;
+  const initial = session.store.getSnapshot();
+  const baselineEntries = initial.entries.length;
+  const existingTraps = new Set(initial.pendingTraps.map((trap) => trap.trap_id));
 
   await new Promise<void>((resolve, reject) => {
     const unsub = session.store.subscribe(() => {
@@ -88,6 +90,15 @@ async function runSingleTurn(session: OpenSessionHandle, promptText: string): Pr
         process.stdout.write("\n[cancelled]\n");
         unsub();
         resolve();
+        return;
+      }
+
+      const trap = snap.pendingTraps.find((item) => !existingTraps.has(item.trap_id));
+      if (trap) {
+        unsub();
+        reject(new Error(
+          `Approval required for ${trap.resource}:${trap.action}. Open the session with duya tui --actor ${session.actorId}`,
+        ));
       }
     });
 
@@ -112,7 +123,8 @@ export async function runPrintMode(options: PrintModeOptions): Promise<void> {
       protocol: options.protocol ?? null,
       traits: options.traits ? [...options.traits] : [],
       mounts: [{ virtual_path: "/workspace", host_path: options.cwd, mode: "read_write" }],
-      grants: buildSessionGrants({ autoApproveProcess: options.autoApproveProcess }),
+      environment: createLocalWorkspaceBinding(options.cwd, "workspace"),
+      grants: options.grants,
     });
     actorId = spawned.actor_id;
   }

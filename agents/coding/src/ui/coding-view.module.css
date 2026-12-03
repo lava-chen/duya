@@ -1,0 +1,9 @@
+@layer duya.plugin {
+  .toolbar {
+    display: flex;
+    align-items: center;
+    gap: var(--duya-space-2, 8px);
+    padding: var(--duya-space-2, 8px) var(--duya-space-4, 16px);
+    border-bottom: 1px solid var(--duya-border-subtle, currentColor);
+  }
+}

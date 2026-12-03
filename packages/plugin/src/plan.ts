@@ -26,25 +26,12 @@ export interface ClientActivationUiExtension {
   readonly integrity?: string;
 }
 
-export interface ClientActivationHarness {
-  readonly pluginId: string;
-  readonly version: string;
-  readonly harnessId: string;
-  readonly entry: string;
-  readonly program?: string;
-  readonly args?: ReadonlyArray<string>;
-  readonly protocol?: string;
-  readonly traits?: ReadonlyArray<string>;
-  readonly integrity?: string;
-}
-
 export interface ClientActivationPlan {
   readonly target: ClientTarget;
   readonly activeShell?: string;
   readonly bindings?: PluginBindings;
   readonly themes?: ReadonlyArray<ClientActivationTheme>;
   readonly uiExtensions?: ReadonlyArray<ClientActivationUiExtension>;
-  readonly harnesses?: ReadonlyArray<ClientActivationHarness>;
 }
 
 export interface ActivationDiagnostic {
@@ -108,7 +95,6 @@ export function resolveClientActivationPlan(
 
   const themes: ClientActivationTheme[] = [];
   const uiExtensions: ClientActivationUiExtension[] = [];
-  const harnesses: ClientActivationHarness[] = [];
 
   for (const plugin of deduped.values()) {
     const { manifest, pluginDir, source } = plugin;
@@ -133,52 +119,6 @@ export function resolveClientActivationPlan(
         themeId: theme.id,
         tokensPath,
       });
-    }
-
-    const harnessContrib = manifest.contributes?.harness;
-    if (harnessContrib) {
-      if (
-        harnessContrib.trustTier === "in-process-trusted" &&
-        !params.allowUntrustedInProcess &&
-        !isSourceTrusted &&
-        !trustedSet.has(manifest.id)
-      ) {
-        diagnostics.push({
-          level: "warn",
-          pluginId: manifest.id,
-          code: "UNTRUSTED_HARNESS",
-          message: `Skipped untrusted harness "${manifest.id}". Add its ID to plugins.json "trusted" to enable.`,
-        });
-      } else {
-        const harnessEntry = params.resolveEntryPath(pluginDir, harnessContrib.entry);
-        if (!harnessEntry) {
-          diagnostics.push({
-            level: "warn",
-            pluginId: manifest.id,
-            code: "INVALID_HARNESS_ENTRY",
-            message: `Harness "${manifest.id}" references invalid or missing entry "${harnessContrib.entry}".`,
-          });
-        } else {
-          const integrity = params.computeIntegrity?.(harnessEntry);
-          const ids =
-            harnessContrib.harnessIds && harnessContrib.harnessIds.length > 0
-              ? harnessContrib.harnessIds
-              : [manifest.id];
-          for (const harnessId of ids) {
-            harnesses.push({
-              pluginId: manifest.id,
-              version: manifest.version,
-              harnessId,
-              entry: harnessEntry,
-              ...(harnessContrib.program ? { program: harnessContrib.program } : {}),
-              ...(harnessContrib.args ? { args: harnessContrib.args } : {}),
-              ...(harnessContrib.protocol ? { protocol: harnessContrib.protocol } : {}),
-              ...(harnessContrib.traits ? { traits: harnessContrib.traits } : {}),
-              ...(integrity ? { integrity } : {}),
-            });
-          }
-        }
-      }
     }
 
     const contrib =
@@ -233,7 +173,6 @@ export function resolveClientActivationPlan(
       ...(config.bindings ? { bindings: config.bindings } : {}),
       themes,
       uiExtensions,
-      ...(harnesses.length > 0 ? { harnesses } : {}),
     },
     diagnostics,
   };
@@ -282,25 +221,12 @@ const ClientActivationUiExtensionSchema = z.object({
   integrity: z.string().min(1).optional(),
 });
 
-const ClientActivationHarnessSchema = z.object({
-  pluginId: z.string().min(1),
-  version: z.string().min(1),
-  harnessId: z.string().min(1),
-  entry: z.string().min(1),
-  program: z.string().min(1).optional(),
-  args: z.array(z.string()).optional(),
-  protocol: z.string().min(1).optional(),
-  traits: z.array(z.string().min(1)).optional(),
-  integrity: z.string().min(1).optional(),
-});
-
 export const ClientActivationPlanSchema = z.object({
   target: ClientTargetSchema,
   activeShell: z.string().min(1).optional(),
   bindings: PluginBindingsSchema.optional(),
   themes: z.array(ClientActivationThemeSchema).optional(),
   uiExtensions: z.array(ClientActivationUiExtensionSchema).optional(),
-  harnesses: z.array(ClientActivationHarnessSchema).optional(),
 });
 
 const ActivationDiagnosticSchema = z.object({

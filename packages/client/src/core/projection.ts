@@ -383,6 +383,7 @@ function applyJournalEvent(
   } else if (
     event.actor_id === state.actorId &&
     (event.event_type === "ACTOR_CANCELLED" ||
+      event.event_type === "ACTOR_CRASH_BACKOFF" ||
       event.event_type === "ACTOR_FAILED" ||
       event.event_type === "ACTOR_PARKED" ||
       event.event_type === "ACTOR_TERMINATED")

@@ -12,7 +12,7 @@ import {
   type ToolPendingTrap,
 } from "@duya/harness";
 import type { JsonValue } from "@duya/protocol";
-import type { CodingControlState, CodingPendingToolCall } from "../protocol.js";
+import type { CodingControlState, CodingPendingToolCall } from "../../protocol.js";
 import { applyCodingOutputLimit, type OutputLimitOptions } from "../tools/output-limit.js";
 
 export interface RunCodingToolBatchOptions {

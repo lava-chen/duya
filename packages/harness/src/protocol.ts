@@ -60,6 +60,8 @@ export interface AgentResourceRequirement {
 
 export interface AgentManifest {
   name: string;
+  /** Registration name used by the host when it differs from the Agent name. */
+  harnessName?: string;
   version: string;
   description?: string;
   entrypoint: {
