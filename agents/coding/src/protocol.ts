@@ -63,6 +63,8 @@ export interface CodingControlState extends ConversationControlState {
   reasoningEffort?: "low" | "medium" | "high" | "xhigh" | null;
   protocol: typeof CODING_PROTOCOL_ID;
   schemaVersion: 1;
+  /** Committed model calls in this turn, carried over across traps and restarts. */
+  activeTurnSteps?: number;
   /** Multi-trap barrier state owned exclusively by Coding Agent (never in CommonControlState). */
   pendingTraps?: CodingPendingTrapRef[];
   trapBarrierMode?: "all" | "any";

@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { MODEL_CONTEXT_SCHEMA_KEY } from "@duya/ai/catalog";
 import type { ModelCompleteRequest } from "@duya/ai/schema";
 import type { HarnessConnection } from "@duya/harness-sdk";
 import { runHarnessShell, type EphemeralEvent } from "@duya/harness";
@@ -48,10 +49,15 @@ function emptyBoot(overrides: Partial<BootstrapReply> = {}): BootstrapReply {
 }
 
 describe("Sovereign @duya/agent-coding actor", () => {
+  it.each([0, -1, 1.5, Infinity, NaN])("rejects an invalid step budget (%s)", (maxSteps) => {
+    expect(() => createCodingActor({ maxSteps })).toThrow(RangeError);
+  });
+
   it.each([
-    ["default actor", () => createCodingActor()],
-    ["legacy agent factory", () => createCodingAgent({ modelProfile: "default" })],
-  ] as const)("%s persists partial results and only resumes matching trap resolutions", async (_name, createActor) => {
+    ["default actor", () => createCodingActor(), false],
+    ["legacy agent factory", () => createCodingAgent({ modelProfile: "default" }), false],
+    ["one-step actor", () => createCodingActor({ maxSteps: 1 }), true],
+  ] as const)("%s persists partial results and only resumes matching trap resolutions", async (_name, createActor, exhausted) => {
     const modelRequests: ModelCompleteRequest[] = [];
     const emitted: EphemeralEvent[] = [];
     type KernelCommit = Parameters<HarnessConnection["commit"]>[0];
@@ -65,6 +71,7 @@ describe("Sovereign @duya/agent-coding actor", () => {
       makeMsg(3, { kind: "trap_resolved", trap_id: "trap_cmd_1", decision: "approve" }, "control"),
       makeMsg(4, { kind: "trap_resolved", trap_id: "trap_cmd_2", decision: "deny" }, "control"),
       makeMsg(5, { kind: "trap_resolved", trap_id: "trap_cmd_1", decision: "approve" }, "control"),
+      ...(exhausted ? [makeMsg(6, { kind: "user_msg", content: [{ type: "text", text: "Continue from saved results" }] })] : []),
       null,
     ];
 
@@ -80,7 +87,11 @@ describe("Sovereign @duya/agent-coding actor", () => {
         return emptyBoot();
       },
       async listResources() {
-        return [];
+        return [{
+          resource: "/models/default",
+          action: "complete",
+          args_schema: { [MODEL_CONTEXT_SCHEMA_KEY]: { contextWindow: 1_000_000, maxOutputTokens: 8192 } },
+        }];
       },
       async pollSteer() {
         return [];
@@ -185,6 +196,7 @@ describe("Sovereign @duya/agent-coding actor", () => {
     });
 
     // 1. Prompt & tool cache boundaries set on first model call
+    expect(modelRequests[0]?.maxTokens).toBe(8192);
     expect(Array.isArray(modelRequests[0]?.system)).toBe(true);
     const sysParts = modelRequests[0]!.system as Array<{ text: string; cacheHint?: string }>;
     expect(sysParts[0]?.cacheHint).toBe("prefix_boundary");
@@ -215,7 +227,18 @@ describe("Sovereign @duya/agent-coding actor", () => {
     // 3. After trap_cmd_1 approved and trap_cmd_2 denied, model turn 2 finished cleanly
     expect(resumedCommands).toEqual(["echo one"]);
     const entries = committed.flatMap((c) => c.appendEntries ?? []);
-    expect(entries.filter((entry) => entry.kind === "conversation.user_msg")).toHaveLength(1);
+    const userEntries = entries.filter((entry) => entry.kind === "conversation.user_msg");
+    expect(userEntries).toHaveLength(exhausted ? 2 : 1);
+    if (exhausted) {
+      const budgetNote = entries.findIndex((entry) => entry.kind === "common.system_note" &&
+        (entry.data as { detail?: { code?: string } }).detail?.code === "STEP_BUDGET_EXHAUSTED");
+      expect(budgetNote).toBeGreaterThan(entries.indexOf(userEntries[0]!));
+      expect(budgetNote).toBeLessThan(entries.indexOf(userEntries[1]!));
+      expect((userEntries[0]!.data as { turnId: string }).turnId).not.toBe(
+        (userEntries[1]!.data as { turnId: string }).turnId,
+      );
+      expect(JSON.stringify(modelRequests[1])).toContain("Continue from saved results");
+    }
     expect(entries.find((entry) => entry.kind === "conversation.tool_result"
       && (entry.data as { toolCallId?: string }).toolCallId === "tc_b2")?.data)
       .toMatchObject({ ok: false, error: "denied by user" });
@@ -344,8 +367,10 @@ describe("Sovereign @duya/agent-coding actor", () => {
     expect(cancelledTraps).toEqual(["trap_zombie_1"]);
   });
 
-  it("reuses SETTLED unresolved effects on crash recovery without replaying side-effecting write tool", async () => {
+  it.each([false, true])("reuses SETTLED effects on recovery (step budget exhausted: %s)", async (exhausted) => {
     let fsWriteCalls = 0;
+    let modelCalls = 0;
+    const commits: Array<Parameters<HarnessConnection["commit"]>[0]> = [];
     const settledEffect: EffectIntentRecord = {
       actor_id: "actor_coding_1",
       idempotency_key: "tool:e_asst_crash:tc_write_1",
@@ -382,6 +407,7 @@ describe("Sovereign @duya/agent-coding actor", () => {
           phase: "running",
           turnCount: 1,
           activeTurnId: "t_crash",
+          ...(exhausted ? { activeTurnSteps: 1 } : {}),
           activeAssistantEntryId: "e_asst_crash",
           pendingToolCalls: [
             { toolCallId: "tc_write_1", toolName: "write", input: { path: "/workspace/x.txt", data: "hello" } },
@@ -417,6 +443,7 @@ describe("Sovereign @duya/agent-coding actor", () => {
           fsWriteCalls++;
         }
         if (resource === "/models/default") {
+          modelCalls++;
           return {
             call_id: "m_after_recovery",
             effect_status: "confirmed",
@@ -434,7 +461,8 @@ describe("Sovereign @duya/agent-coding actor", () => {
       async resolveEffect() {
         throw new Error("should not mark SETTLED effect as NOT_EXECUTED");
       },
-      async commit() {
+      async commit(input: Parameters<HarnessConnection["commit"]>[0]) {
+        commits.push(input);
         return { cp_seq: 3, journal_seq: 3 };
       },
       async park() {
@@ -449,9 +477,29 @@ describe("Sovereign @duya/agent-coding actor", () => {
       async close() {},
     } as unknown as HarnessConnection;
 
-    const actor = createCodingAgent({ modelProfile: "default" });
+    const actor = createCodingAgent({ modelProfile: "default", maxSteps: 1 });
     await runHarnessShell(kernel, actor, { idleTimeoutMs: 5 });
     expect(fsWriteCalls).toBe(0);
+    expect(commits.flatMap((commit) => commit.appendEntries ?? [])).toContainEqual(
+      expect.objectContaining({
+        kind: "conversation.tool_result",
+        data: expect.objectContaining({ toolCallId: "tc_write_1", ok: true }),
+      }),
+    );
+    expect(modelCalls).toBe(exhausted ? 0 : 1);
+    if (exhausted) {
+      expect(commits.at(-1)?.controlState).toMatchObject({ phase: "idle", activeTurnId: null, activeTurnSteps: 0 });
+      expect(commits.flatMap((commit) => commit.appendEntries ?? [])).toContainEqual(
+        expect.objectContaining({
+          kind: "common.system_note",
+          data: expect.objectContaining({
+            detail: expect.objectContaining({
+              code: "STEP_BUDGET_EXHAUSTED", turnId: "t_crash", stepsUsed: 1, maxSteps: 1,
+            }),
+          }),
+        }),
+      );
+    }
   });
 
   it("applies L1 observation masking then escalates to L2 epoch snapshot while keeping verbatim tail", async () => {
@@ -680,6 +728,9 @@ describe("Sovereign @duya/agent-coding actor", () => {
       async bootstrap() {
         return emptyBoot();
       },
+      async listResources() {
+        return [];
+      },
       async pollSteer() {
         return [];
       },
@@ -848,6 +899,9 @@ describe("Sovereign @duya/agent-coding actor", () => {
       resetAbortSignal() {},
       async bootstrap() {
         return boot;
+      },
+      async listResources() {
+        return [];
       },
       async pollSteer() {
         return [];

@@ -3,6 +3,7 @@ import net from "node:net";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
+import { readModelContextLimits } from "@duya/ai/catalog";
 import { startModelProviderServer } from "@duya/ai/provider";
 import { FileAccountStore } from "./account-store.js";
 import {
@@ -213,7 +214,7 @@ describe("Host account-backed model profiles & provider runtime wiring", () => {
   it("unregisters and replaces stale mounted /models/ provider when descriptor descriptions mismatch", async () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), "duya-host-stale-"));
     tempDirs.push(dir);
-    let currentResources = [
+    let currentResources: Array<{ resource: string; description: string; args_schema?: unknown }> = [
       { resource: "/models/default", description: "openai model completion (gpt-4o)" },
     ];
     const events: string[] = [];
@@ -227,11 +228,12 @@ describe("Host account-backed model profiles & provider runtime wiring", () => {
           events.push(`unregister:${prefix}`);
           currentResources = [];
         },
-        async registerProvider(input: { prefix: string; descriptors: Array<{ resource: string; description: string }> }) {
+        async registerProvider(input: { prefix: string; descriptors: typeof currentResources }) {
           events.push(`register:${input.prefix}`);
           currentResources = input.descriptors.map((d) => ({
             resource: d.resource,
             description: d.description,
+            args_schema: d.args_schema,
           }));
         },
       },
@@ -254,6 +256,12 @@ describe("Host account-backed model profiles & provider runtime wiring", () => {
 
     expect(events).toEqual(["unregister:/models/", "register:/models/"]);
     expect(currentResources[0]?.description).toBe("openai-codex model completion (gpt-6.2-sol)");
+
+    expect(readModelContextLimits(currentResources[0]?.args_schema)).toMatchObject({
+      contextWindow: 500_000,
+      maxOutputTokens: 128_000,
+    });
+    expect(JSON.stringify(currentResources[0]?.args_schema)).not.toContain("accountId");
 
     // Second check with matching descriptors reuses existing registration without unregistering
     const reused = await ensureModelProviders({

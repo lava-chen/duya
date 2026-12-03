@@ -389,3 +389,13 @@ export function estimateCostMicrosUsd(
   if (!pricing) return 0;
   return estimateCost(pricing, { inputTokens, outputTokens, cacheReadTokens, cacheWriteTokens }).microsUsd ?? 0;
 }
+
+export {
+  estimateBlockTokens,
+  estimateMessagesTokens,
+  estimateRequestTokens,
+  estimateTextTokens,
+  MODEL_CONTEXT_SCHEMA_KEY,
+  readModelContextLimits,
+  type ModelContextLimits,
+} from "./context.js";

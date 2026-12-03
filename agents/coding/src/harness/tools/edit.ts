@@ -56,9 +56,28 @@ export function createEditTool(): ToolDefinition {
           { path: filePath, encoding: "utf8" },
           { idempotencyKey: `${ctx.idempotencyKey}:read`, onStart: ctx.onStart },
         );
-        const readOut = readRes.output as { data?: string; etag?: string | null };
-        const content = readOut.data ?? "";
-        const etag = readOut.etag ?? null;
+        const readOut = readRes.output && typeof readRes.output === "object" && !Array.isArray(readRes.output)
+          ? readRes.output
+          : {};
+        const readFailure = (error: string): ToolExecOutcome => ({
+          kind: "done",
+          callId: readRes.call_id,
+          ok: false,
+          output: null,
+          error,
+        });
+        // A partial read can still carry the full-file ETag. CAS alone cannot
+        // prevent replacing that intact file with an edited prefix.
+        if (readOut.eof !== true || typeof readOut.total_size !== "number" || readOut.bytes_read !== readOut.total_size) {
+          return readFailure(`Cannot edit ${filePath}: complete file content is unavailable`);
+        }
+        const { data: content, etag } = readOut;
+        if (readOut.encoding !== "utf8" || typeof content !== "string") {
+          return readFailure(`Cannot edit ${filePath}: file content is not UTF-8 text`);
+        }
+        if (typeof etag !== "string" || !etag.trim()) {
+          return readFailure(`Cannot edit ${filePath}: the file version (ETag) is unavailable`);
+        }
         if (!content.includes(oldText)) {
           return {
             kind: "done",
@@ -80,12 +99,12 @@ export function createEditTool(): ToolDefinition {
 
         const updated = replaceAll
           ? content.split(oldText).join(newText)
-          : content.replace(oldText, newText);
+          : content.replace(oldText, () => newText);
         const writeArgs = {
           path: filePath,
           data: updated,
           encoding: "utf8",
-          precondition: etag ? { mode: "if_match", etag } : { mode: "any" },
+          precondition: { mode: "if_match", etag },
           create_parents: false,
         };
         const writeRes = await ctx.kernel.invoke("/fs", "write", writeArgs, {

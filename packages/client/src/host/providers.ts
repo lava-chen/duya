@@ -3,6 +3,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { builtinProviders, ModelRuntime } from "@duya/ai";
+import { MODEL_CONTEXT_SCHEMA_KEY, readModelContextLimits } from "@duya/ai/catalog";
 import { startModelProviderServer } from "@duya/ai/provider";
 import type { KernelClient } from "@duya/client-sdk";
 import type { ResourceDescriptor } from "@duya/protocol";
@@ -36,15 +37,32 @@ export function createHostModelRuntime(dataDir: string): ModelRuntime {
   });
 }
 
-function buildDescriptors(prefix: string, profiles: RegisteredModelProfile[]): ResourceDescriptor[] {
-  return profiles.map((p) => {
+async function buildDescriptors(
+  prefix: string,
+  profiles: RegisteredModelProfile[],
+  runtime: ModelRuntime,
+): Promise<ResourceDescriptor[]> {
+  return Promise.all(profiles.map(async (p) => {
     const label = formatModelProfileLabel(p);
+    const spec = await runtime.resolveModelSpec("accountId" in p ? p : {
+      providerId: p.providerId ?? p.protocol,
+      modelId: p.upstreamModel,
+      baseUrlOverride: p.baseUrl,
+    });
+    const limits = {
+      contextWindow: ("accountId" in p ? undefined : p.contextWindow) ?? spec.capabilities?.contextWindow,
+      maxOutputTokens: spec.capabilities?.maxOutputTokens,
+    };
     return {
       resource: `${prefix}${p.id}`,
       action: "complete",
       description: `${label.protocol} model completion (${label.upstreamModel})`,
       args_schema: {
         type: "object",
+        [MODEL_CONTEXT_SCHEMA_KEY]: {
+          ...(limits.contextWindow !== undefined ? { contextWindow: limits.contextWindow } : {}),
+          ...(limits.maxOutputTokens !== undefined ? { maxOutputTokens: limits.maxOutputTokens } : {}),
+        },
         properties: {
           system: { type: "string" },
           messages: { type: "array" },
@@ -57,20 +75,23 @@ function buildDescriptors(prefix: string, profiles: RegisteredModelProfile[]): R
       side_effect: false,
       fast_path: false,
     };
-  });
+  }));
 }
 
 async function inspectMountedProfiles(
   client: KernelClient,
   prefix: string,
-  profiles: RegisteredModelProfile[],
+  expected: ResourceDescriptor[],
 ): Promise<{ hasAny: boolean; matches: boolean }> {
   const { resources } = await client.resources.list(prefix);
   const byResource = new Map(resources.map((r) => [r.resource, r]));
-  const expected = buildDescriptors(prefix, profiles);
   const matches = expected.every((desc) => {
     const existing = byResource.get(desc.resource);
-    return existing !== undefined && existing.description === desc.description;
+    if (!existing || existing.description !== desc.description) return false;
+    const currentLimits = readModelContextLimits(existing.args_schema);
+    const expectedLimits = readModelContextLimits(desc.args_schema);
+    return currentLimits.contextWindow === expectedLimits.contextWindow &&
+      currentLimits.maxOutputTokens === expectedLimits.maxOutputTokens;
   });
   return { hasAny: resources.length > 0, matches };
 }
@@ -149,7 +170,9 @@ export async function ensureModelProviders(
     "provider-worker.js",
   );
 
-  const mounted = await inspectMountedProfiles(options.client, prefix, options.profiles);
+  const runtime = options.runtime ?? createHostModelRuntime(options.dataDir);
+  const descriptors = await buildDescriptors(prefix, options.profiles, runtime);
+  const mounted = await inspectMountedProfiles(options.client, prefix, descriptors);
   const workerCurrent = useLocal || isDetachedWorkerCurrent(options.dataDir, workerPath);
   if (mounted.matches && workerCurrent) {
     return {
@@ -171,7 +194,6 @@ export async function ensureModelProviders(
   let stopLocal: (() => Promise<void>) | null = null;
 
   if (useLocal) {
-    const runtime = options.runtime ?? createHostModelRuntime(options.dataDir);
     const server = await startModelProviderServer({
       socketPath,
       prefix,
@@ -206,13 +228,13 @@ export async function ensureModelProviders(
     await options.client.resources.registerProvider({
       prefix,
       endpoint: { type: "unix_socket", path: socketPath },
-      descriptors: buildDescriptors(prefix, options.profiles),
+      descriptors,
     });
   } catch (err) {
     const code = (err as { code?: unknown })?.code;
     if (code === "PROVIDER_CONFLICT" || String(err).includes("PROVIDER_CONFLICT")) {
       if (stopLocal) await stopLocal().catch(() => {});
-      const retryMounted = await inspectMountedProfiles(options.client, prefix, options.profiles);
+      const retryMounted = await inspectMountedProfiles(options.client, prefix, descriptors);
       if (retryMounted.matches) {
         return {
           prefix,

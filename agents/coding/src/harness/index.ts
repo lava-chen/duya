@@ -11,6 +11,7 @@ import {
   loadSkills,
   type McpExtensionOptions,
 } from "@duya/harness/kits";
+import { resolveProfileBudget } from "./context/budget.js";
 import { runCodingCompaction } from "./context/compaction.js";
 import {
   createQuestionExtension,
@@ -35,6 +36,7 @@ import {
   CODING_TRAITS,
   type CodingControlState,
 } from "../protocol.js";
+import { projectRulePathsForWorkspace } from "./prompt/project-rules.js";
 import { codingPermissionCommand } from "../permissions.js";
 
 export * from "../protocol.js";
@@ -133,6 +135,7 @@ export async function createCodingAgentDefinition(
       ? ctx.config.modelProfile
       : undefined;
   const modelProfile = options.modelProfile ?? configModel ?? "default";
+  const configuredMaxSteps = typeof ctx.config.maxSteps === "number" ? ctx.config.maxSteps : undefined;
   const configSystemPrompt =
     typeof ctx.config.systemPrompt === "string" && ctx.config.systemPrompt.trim().length > 0
       ? ctx.config.systemPrompt
@@ -149,8 +152,7 @@ export async function createCodingAgentDefinition(
   const workspaceRoots = [...new Set([workspaceCwd, ...(ctx.workspace?.roots.map(({ path }) => path) ?? [])])];
   const projectRulePaths =
     ctx.workspace || workspaceCwd !== "/workspace"
-      ? workspaceRoots.flatMap((root) => ["DUYA.md", "AGENTS.md", ".duya/AGENTS.md", "CLAUDE.md"]
-        .map((file) => `${root.replace(/\/$/, "")}/${file}`))
+      ? projectRulePathsForWorkspace(workspaceCwd, workspaceRoots)
       : undefined;
   const skillDirs =
     ctx.workspace || workspaceCwd !== "/workspace"
@@ -224,6 +226,7 @@ export async function createCodingAgentDefinition(
       defaultCwd: workspaceCwd,
       ...(resolvedOutputLimit ? { outputLimit: resolvedOutputLimit } : {}),
       modelProfile,
+      maxSteps: options.maxSteps ?? configuredMaxSteps,
       prompt: resolvedPrompt,
       // Explicit caller input wins over host config; either disables `prompt`.
       systemPrompt: options.systemPrompt ?? configSystemPrompt,
@@ -246,7 +249,8 @@ export async function createCodingAgentDefinition(
       description: "Summarize the active coding context",
       async execute(_argument, rt) {
         const entries = await rt.readEntries({ stopAtEntryId: rt.state.compactionAnchorId ?? rt.baseEntryId ?? null });
-        const anchor = await runCodingCompaction(rt, entries, { policy: options.compaction });
+        const policy = await resolveProfileBudget(rt.resources, rt.state.modelProfile, options.compaction);
+        const anchor = await runCodingCompaction(rt, entries, { policy });
         return anchor ? "Coding context compacted" : "No conversation to compact";
       },
     }],

@@ -1,68 +1,66 @@
-import type { ContentBlock, ModelMessage, TokenUsage } from "@duya/ai/schema";
-import type { StateEntryRecord } from "@duya/protocol";
+import { readModelContextLimits, type ModelContextLimits } from "@duya/ai/catalog";
+import type { TokenUsage } from "@duya/ai/schema";
+import type { ResourceDescriptor, StateEntryRecord } from "@duya/protocol";
 
-/**
- * Conservative chars-per-token ratio. Code and JSON tokenize denser than prose,
- * so we under-count characters per token to trigger slightly early, never late.
- */
-export const CHARS_PER_TOKEN = 3.5;
+export { estimateBlockTokens, estimateMessagesTokens, estimateTextTokens } from "@duya/ai/catalog";
 
 export const DEFAULT_CONTEXT_WINDOW = 128_000;
-export const DEFAULT_MAX_WORKING_TOKENS = 100_000;
-export const DEFAULT_WORKING_BUDGET_RATIO = 0.65;
+export const DEFAULT_WORKING_BUDGET_RATIO = 1;
 
-export interface WorkingBudgetConfig {
-  contextWindow?: number;
+export interface WorkingBudgetConfig extends ModelContextLimits {
+  /** Optional Agent-side cap on the prompt budget, not a default model limit. */
   maxWorkingTokens?: number;
   workingBudgetRatio?: number;
+  /** Desired output allotment; clamped to the model and context window. */
+  outputReserveTokens?: number;
 }
 
-/**
- * Attention quality degrades well before the advertised window is full, so all
- * thresholds are relative to an effective working budget rather than the raw limit.
- */
+function positiveTokens(value: number | undefined): number | undefined {
+  return value !== undefined && Number.isSafeInteger(value) && value > 0 ? value : undefined;
+}
+
+export function resolveContextBudget(config: WorkingBudgetConfig = {}) {
+  const knownWindow = positiveTokens(config.contextWindow);
+  const window = knownWindow ?? DEFAULT_CONTEXT_WINDOW;
+  const safetyTokens = Math.min(16_384, Math.floor(window * 0.05));
+  const defaultOutput = Math.max(1, Math.min(32_768, Math.floor(window / 5)));
+  const outputReserve = Math.min(
+    positiveTokens(config.outputReserveTokens) ?? defaultOutput,
+    positiveTokens(config.maxOutputTokens) ?? Number.POSITIVE_INFINITY,
+    Math.max(1, window - safetyTokens - 1),
+  );
+  const inputLimit = Math.max(1, window - safetyTokens - outputReserve);
+  const configuredRatio = config.workingBudgetRatio;
+  const ratio = configuredRatio !== undefined && Number.isFinite(configuredRatio) && configuredRatio > 0
+    ? Math.min(configuredRatio, 1) : DEFAULT_WORKING_BUDGET_RATIO;
+  const budget = Math.max(1, Math.floor(Math.min(
+    window * ratio,
+    inputLimit,
+    positiveTokens(config.maxWorkingTokens) ?? Number.POSITIVE_INFINITY,
+  )));
+  return { window, knownWindow, safetyTokens, outputReserve, inputLimit, budget };
+}
+
 export function resolveWorkingBudget(config: WorkingBudgetConfig = {}): number {
-  const window = config.contextWindow ?? DEFAULT_CONTEXT_WINDOW;
-  const ratio = config.workingBudgetRatio ?? DEFAULT_WORKING_BUDGET_RATIO;
-  const cap = config.maxWorkingTokens ?? DEFAULT_MAX_WORKING_TOKENS;
-  return Math.max(1, Math.floor(Math.min(window * ratio, cap)));
+  return resolveContextBudget(config).budget;
 }
 
-export function estimateTextTokens(text: string): number {
-  return Math.ceil(text.length / CHARS_PER_TOKEN);
-}
-
-function safeJson(value: unknown): string {
+/** Look up the current profile through the actor's granted capabilities, not Host state. */
+export async function resolveProfileBudget<T extends WorkingBudgetConfig>(
+  resources: { list(prefix?: string): Promise<ResourceDescriptor[]> },
+  modelProfile: string,
+  overrides?: T,
+): Promise<T & ModelContextLimits> {
+  const resource = modelProfile.startsWith("/models/") ? modelProfile : `/models/${modelProfile}`;
+  let limits: ModelContextLimits = {};
   try {
-    return JSON.stringify(value) ?? "";
+    const descriptors = await resources.list(resource);
+    const match = descriptors.find((entry) => entry.resource === resource && entry.action === "complete");
+    limits = readModelContextLimits(match?.args_schema);
   } catch {
-    return "";
+    // Older or restricted providers may not expose discovery metadata.
   }
-}
-
-export function estimateBlockTokens(block: ContentBlock): number {
-  switch (block.type) {
-    case "text":
-      return estimateTextTokens(block.text);
-    case "tool_result":
-      return estimateTextTokens(block.content) + 8;
-    case "tool_use":
-      return estimateTextTokens(block.name) + estimateTextTokens(safeJson(block.input)) + 8;
-    case "image":
-      // Providers bill images at roughly a fixed tile cost; 1.5k is a safe upper bound.
-      return 1_500;
-    default:
-      return estimateTextTokens(safeJson(block));
-  }
-}
-
-export function estimateMessagesTokens(messages: ReadonlyArray<ModelMessage>): number {
-  let total = 0;
-  for (const message of messages) {
-    total += 4;
-    for (const block of message.content) total += estimateBlockTokens(block);
-  }
-  return total;
+  return { ...limits, ...overrides } as T & ModelContextLimits;
 }
 
 /** Total prompt-side tokens a provider reported for one call, cache reads included. */
@@ -88,16 +86,18 @@ export interface UsageBaseline {
 export function findUsageBaseline(
   entries: ReadonlyArray<StateEntryRecord>,
   lastViewRewriteEntryId: string | null | undefined,
+  modelProfile?: string,
 ): UsageBaseline | null {
   const rewriteIdx = lastViewRewriteEntryId
     ? entries.findIndex((e) => e.entry_id === lastViewRewriteEntryId)
     : -1;
   for (let i = entries.length - 1; i > rewriteIdx; i--) {
     const data = entries[i]?.data as
-      | { kind?: string; usage?: TokenUsage }
+      | { kind?: string; usage?: TokenUsage; modelProfile?: string }
       | null
       | undefined;
     if (data?.kind !== "conversation.assistant_turn") continue;
+    if (modelProfile !== undefined && data.modelProfile !== modelProfile) return null;
     const prompt = promptTokensFromUsage(data.usage);
     if (prompt === null) return null;
     return { entryIndex: i, tokens: prompt + (data.usage?.outputTokens ?? 0) };

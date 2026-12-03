@@ -121,7 +121,9 @@ describe("@duya/ai/catalog pure helpers and builtin index", () => {
     const catalogImports = importSpecs(fs.readFileSync(path.resolve(dir, "index.ts"), "utf8"));
 
     expect(schemaImports).toEqual([]);
-    expect(catalogImports.every((spec) => spec === "../schema.js")).toBe(true);
+    const contextImports = importSpecs(fs.readFileSync(path.resolve(dir, "context.ts"), "utf8"));
+    expect(catalogImports.every((spec) => spec === "../schema.js" || spec === "./context.js")).toBe(true);
+    expect(contextImports.every((spec) => spec === "../schema.js")).toBe(true);
   });
 
   it("preloads the full multi-provider catalog matching pi providers", () => {

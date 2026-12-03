@@ -1,3 +1,4 @@
+import { posix } from "node:path";
 import type { VirtualFsClient } from "@duya/harness";
 import type { CodingProjectRuleSnapshot } from "./types.js";
 
@@ -9,7 +10,24 @@ export const DEFAULT_PROJECT_RULE_PATHS = [
 ] as const;
 
 /**
- * Loads root project rule files once at session initialization via Kernel `ctx.fs`.
+ * Resolve rules only for the initial working directory's workspace ancestry.
+ * Parent rules come first so a closer directory can refine them.
+ */
+export function projectRulePathsForWorkspace(cwd: string, roots: ReadonlyArray<string>): string[] {
+  if (!posix.isAbsolute(cwd)) return [];
+  const normalize = (value: string) => posix.normalize(value).replace(/\/$/, "") || "/";
+  const current = normalize(cwd);
+  const outer = roots.filter(posix.isAbsolute).map(normalize)
+    .filter((root) => root === current || root === "/" || current.startsWith(`${root}/`))
+    .sort((a, b) => a.length - b.length)[0] ?? current;
+  const directories = [current];
+  while (directories.at(-1) !== outer) directories.push(posix.dirname(directories.at(-1)!));
+  return directories.reverse().flatMap((dir) =>
+    ["DUYA.md", "CLAUDE.md", "AGENTS.md", ".duya/AGENTS.md"].map((name) => posix.join(dir, name)));
+}
+
+/**
+ * Loads scoped project rule files once at session initialization via Kernel `ctx.fs`.
  * Missing or unreadable paths are ignored so agents start cleanly in any sandbox.
  */
 export async function loadProjectRuleSnapshots(
@@ -46,7 +64,7 @@ export function renderCodingProjectRules(
     if (content.length === 0) continue;
     blocks.push(
       [
-        `The following project instructions were loaded from \`${rule.path}\`. User instructions in the conversation take precedence if they conflict.`,
+        `The following project instructions were loaded from \`${rule.path}\`. These instructions apply only to the directory they describe. More specific subdirectory rules refine parent rules there; user instructions in the conversation take precedence if they conflict.`,
         `<project_instructions path="${rule.path}">\n${content}\n</project_instructions>`,
       ].join("\n\n"),
     );

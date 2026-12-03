@@ -79,22 +79,38 @@ export function renderHistorySegments(messages: ReadonlyArray<ModelMessage>): st
   return segments;
 }
 
-/** Groups segments into chunks so a single summarizer call never exceeds `maxTokens`. */
+/** Bound each L2 chunk using the same estimate as the user-facing request. */
 export function chunkSegments(segments: ReadonlyArray<string>, maxTokens: number): string[] {
   const chunks: string[] = [];
   let current: string[] = [];
   let currentTokens = 0;
-  const limit = Math.max(1_000, maxTokens);
+  const limit = Math.max(1, maxTokens);
+  const separatorTokens = estimateTextTokens("\n\n");
+
   for (const raw of segments) {
-    const segment = estimateTextTokens(raw) > limit ? capMiddle(raw, Math.floor(limit * 3)) : raw;
+    let segment = raw;
+    if (estimateTextTokens(segment) > limit) {
+      // ASCII character ratios do not bound CJK or other dense text.
+      let retained = Math.min(raw.length, limit * 3);
+      segment = "";
+      while (retained >= 1) {
+        const candidate = capMiddle(raw, retained);
+        if (estimateTextTokens(candidate) <= limit) {
+          segment = candidate;
+          break;
+        }
+        retained = Math.floor(retained / 2);
+      }
+      if (!segment) segment = "*";
+    }
     const tokens = estimateTextTokens(segment);
-    if (currentTokens + tokens > limit && current.length > 0) {
+    if (currentTokens + separatorTokens + tokens > limit && current.length > 0) {
       chunks.push(current.join("\n\n"));
       current = [];
       currentTokens = 0;
     }
+    currentTokens += (current.length ? separatorTokens : 0) + tokens;
     current.push(segment);
-    currentTokens += tokens;
   }
   if (current.length > 0) chunks.push(current.join("\n\n"));
   return chunks;

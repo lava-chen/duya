@@ -1,4 +1,5 @@
 import crypto from "node:crypto";
+import { estimateMessagesTokens, estimateRequestTokens } from "@duya/ai/catalog";
 import type { ContentBlock } from "@duya/ai/schema";
 import {
   buildPreResolvedEffectsMap,
@@ -20,7 +21,7 @@ import {
 } from "@duya/harness/kits";
 import { CONVERSATION_EVENTS } from "@duya/harness/protocol";
 import type { ChannelMessage, EffectIntentRecord, JsonValue } from "@duya/protocol";
-import { estimateTextTokens } from "../context/budget.js";
+import { resolveContextBudget, resolveProfileBudget } from "../context/budget.js";
 import {
   applyObservationMask,
   planCodingCompaction,
@@ -36,7 +37,8 @@ import {
   buildTrapDeniedNote,
   buildUnresolvedEffectNote,
 } from "../context/notices.js";
-import { buildCodingModelRequest } from "../context/prompt-builder.js";
+import { applyCodingModelHooks, buildCodingModelRequest } from "../context/prompt-builder.js";
+import { projectCodingMessages } from "../context/projector.js";
 import {
   buildCodingRuntimeNotices,
   detectDuyaSurface,
@@ -90,6 +92,7 @@ export interface CodingActorOptions {
   defaultCwd?: string;
   /** Include read-only workspace discovery tools. Default true. */
   includeSearchTools?: boolean;
+  /** Maximum committed model calls per turn. Must be a positive safe integer. Default 24. */
   maxSteps?: number;
   compaction?: CodingCompactionPolicy;
   outputLimit?: OutputLimitOptions;
@@ -180,6 +183,9 @@ export function createCodingActor(
   options: CodingActorOptions = {},
 ): ActorLifecycle<CodingControlState> {
   const maxSteps = options.maxSteps ?? 24;
+  if (!Number.isSafeInteger(maxSteps) || maxSteps < 1) {
+    throw new RangeError("Coding Agent maxSteps must be a positive safe integer");
+  }
   const modelProfile = options.modelProfile ?? "default";
   const promptEnv = resolvePromptEnvironment(options);
   const promptLayers: CodingSystemPromptLayers =
@@ -247,15 +253,10 @@ export function createCodingActor(
     startWithPendingTools: boolean,
   ): Promise<void> {
     const registry = buildToolRegistry(baseTools, rt.extensions);
-    const initialToolDefs = registry.modelToolDefs();
     const readOnlyTools = new Set(
       registry.list().filter((t) => t.readOnly).map((t) => t.definition.name),
     );
     const artifactDir = resolveOutputLimit(options.outputLimit).artifactDir;
-    const fixedTokens =
-      estimateTextTokens(promptLayers.staticPrefix) +
-      estimateTextTokens(promptLayers.projectRules) +
-      estimateTextTokens(JSON.stringify(initialToolDefs));
     const projectionOptions: ViewProjectionOptions = {
       minMaskTokens: resolveCompactionPolicy(options.compaction).minMaskTokens,
       readOnlyTools,
@@ -265,10 +266,9 @@ export function createCodingActor(
     let activeCallId: string | undefined;
 
     try {
-      let step = 0;
       let runToolsFirst = startWithPendingTools && rt.state.pendingToolCalls.length > 0;
 
-      while (step < maxSteps) {
+      for (;;) {
         if (runToolsFirst) {
           runToolsFirst = false;
           const queueStatus = await runCodingToolQueue(rt, {
@@ -287,20 +287,48 @@ export function createCodingActor(
           await drainAndCommitSteers(rt);
         }
 
-        step++;
+        // A response and its step are committed atomically. Resume pending tools
+        // first, including those from the last admitted model call.
+        const activeTurnSteps = rt.state.activeTurnSteps ?? 0;
+        if (activeTurnSteps >= maxSteps) break;
 
         // Lazy O(window) DAG read anchored at Coding Agent's own compactionAnchorId.
         let activeEntries = await rt.readEntries({
           stopAtEntryId: rt.state.compactionAnchorId ?? rt.baseEntryId ?? null,
         });
 
+        const profile = rt.state.modelProfile;
+        const policy = await resolveProfileBudget(rt.resources, profile, options.compaction);
+        const context = resolveContextBudget(policy);
+        for (const t of registry.list()) {
+          if (t.readOnly) readOnlyTools.add(t.definition.name);
+        }
+        const notices = await resolveRuntimeNotices(rt, runtimeNotices);
+        const assemble = () => buildCodingModelRequest({
+          baseSystemPrompt: promptLayers.staticPrefix,
+          projectRulesPrompt: promptLayers.projectRules,
+          rt,
+          entries: activeEntries,
+          tools: registry.modelToolDefs(),
+          staticToolPrefixEndIndex: registry.staticPrefixEndIndex(),
+          extensions: rt.extensions,
+          extraDynamicNotices: notices,
+          projection: projectionOptions,
+          deferHooks: true,
+        });
+        let draft = await assemble();
+        const conversationTokens = estimateMessagesTokens(projectCodingMessages(activeEntries, {
+          ...projectionOptions,
+          maskBeforeEntryId: rt.state.observationMaskBeforeEntryId ?? null,
+        }));
         const decision = planCodingCompaction({
           entries: activeEntries,
           state: rt.state,
           nowMs: Date.now(),
-          fixedTokens,
-          policy: options.compaction,
+          fixedTokens: Math.max(0, estimateRequestTokens(draft) - conversationTokens),
+          policy,
           projection: projectionOptions,
+          modelProfile: profile,
         });
 
         if (decision.action === "mask") {
@@ -308,40 +336,56 @@ export function createCodingActor(
             projection: projectionOptions,
             artifactDir,
           });
+          draft = await assemble();
         } else if (decision.action === "fold") {
           await runEpochCompaction(rt, activeEntries, {
             cutIndex: decision.cutIndex,
-            policy: options.compaction,
+            policy,
             projection: projectionOptions,
             reason: "auto",
           });
           activeEntries = await rt.readEntries({
             stopAtEntryId: rt.state.compactionAnchorId ?? null,
           });
+          draft = await assemble();
         }
 
-        const toolDefs = registry.modelToolDefs();
-        for (const t of registry.list()) {
-          if (t.readOnly) readOnlyTools.add(t.definition.name);
+        const modelReq = await applyCodingModelHooks(draft, rt, rt.extensions);
+        const outputLimit = context.knownWindow || policy.maxOutputTokens || policy.outputReserveTokens
+          ? Math.min(modelReq.maxTokens ?? context.outputReserve, context.outputReserve)
+          : modelReq.maxTokens;
+        const inputTokens = estimateRequestTokens(modelReq);
+        if (context.knownWindow && inputTokens > context.inputLimit) {
+          const message = `Coding context exceeds the estimated input limit (${context.inputLimit} tokens). Compact the session or start a new session with smaller attachments.`;
+          const turnId = rt.state.activeTurnId;
+          await rt.commit({
+            controlState: {
+              ...rt.state,
+              phase: "idle",
+              activeTurnId: null,
+              activeTurnSteps: 0,
+              activeAssistantEntryId: null,
+            },
+            appendEntries: [{
+              kind: "common.system_note",
+              data: {
+                kind: "common.system_note",
+                reason: "error",
+                detail: { code: "CONTEXT_BUDGET_EXCEEDED", message, turnId, inputTokens, inputLimit: context.inputLimit },
+              },
+            }],
+            events: [{
+              event_type: CONVERSATION_EVENTS.TURN_FAILED,
+              payload: { code: "CONTEXT_BUDGET_EXCEEDED", message, turn_id: turnId },
+            }],
+          });
+          return;
         }
-        const modelReq = await buildCodingModelRequest({
-          baseSystemPrompt: promptLayers.staticPrefix,
-          projectRulesPrompt: promptLayers.projectRules,
-          rt,
-          entries: activeEntries,
-          tools: toolDefs,
-          staticToolPrefixEndIndex: registry.staticPrefixEndIndex(),
-          extensions: rt.extensions,
-          extraDynamicNotices: await resolveRuntimeNotices(rt, runtimeNotices),
-          projection: {
-            ...projectionOptions,
-            maskBeforeEntryId: rt.state.observationMaskBeforeEntryId ?? null,
-          },
-        });
 
         const modelIdempotencyKey = `model:${rt.headEntryId ?? "root"}:${rt.state.turnCount}`;
-        const { callId, response } = await invokeModel(rt, rt.state.modelProfile, {
+        const { callId, response } = await invokeModel(rt, profile, {
           ...modelReq,
+          ...(outputLimit !== undefined ? { maxTokens: outputLimit } : {}),
           ...(rt.state.reasoningEffort ? { reasoningEffort: rt.state.reasoningEffort } : {}),
         }, {
           idempotencyKey: modelIdempotencyKey,
@@ -360,6 +404,7 @@ export function createCodingActor(
             ...rt.state,
             phase: toolCalls.length > 0 ? "running" : "idle",
             turnCount: rt.state.turnCount + 1,
+            activeTurnSteps: toolCalls.length > 0 ? activeTurnSteps + 1 : 0,
             activeTurnId: toolCalls.length > 0 ? turnId : null,
             activeAssistantEntryId: toolCalls.length > 0 ? assistantEntryId : null,
             pendingToolCalls: toolCalls,
@@ -415,18 +460,41 @@ export function createCodingActor(
         await drainAndCommitSteers(rt);
       }
 
-      // Max steps reached: cleanly return to idle.
+      const message =
+        `Coding Agent reached the ${maxSteps}-step limit. Send a new message to continue from the saved results.`;
+      const detail = {
+        code: "STEP_BUDGET_EXHAUSTED",
+        message,
+        turnId: rt.state.activeTurnId,
+        stepsUsed: rt.state.activeTurnSteps ?? 0,
+        maxSteps,
+      };
       await rt.commit({
         controlState: {
           ...rt.state,
           phase: "idle",
           activeTurnId: null,
+          activeTurnSteps: 0,
           activeAssistantEntryId: null,
           pendingToolCalls: [],
           pendingTrap: null,
           pendingTraps: [],
           pendingInteraction: null,
         },
+        appendEntries: [{
+          kind: "common.system_note",
+          data: { kind: "common.system_note", reason: "error", detail },
+        }],
+        events: [{
+          event_type: CONVERSATION_EVENTS.TURN_FAILED,
+          payload: {
+            code: detail.code,
+            message,
+            turn_id: detail.turnId,
+            steps_used: detail.stepsUsed,
+            max_steps: maxSteps,
+          },
+        }],
       });
     } catch (err) {
       if (isCancelledError(err)) {
@@ -445,6 +513,7 @@ export function createCodingActor(
             ...rt.state,
             phase: "idle",
             activeTurnId: null,
+            activeTurnSteps: 0,
             activeAssistantEntryId: null,
             pendingToolCalls: [],
             pendingTrap: null,
@@ -475,6 +544,7 @@ export function createCodingActor(
         phase: "idle",
         turnCount: 0,
         activeTurnId: null,
+        activeTurnSteps: 0,
         activeAssistantEntryId: null,
         pendingToolCalls: [],
         pendingTrap: null,
@@ -661,6 +731,7 @@ export function createCodingActor(
                 ...rt.state,
                 phase: "idle",
                 activeTurnId: null,
+                activeTurnSteps: 0,
                 activeAssistantEntryId: null,
                 pendingToolCalls: [],
                 pendingTrap: null,
@@ -779,7 +850,8 @@ export function createCodingActor(
         const activeEntries = await rt.readEntries({
           stopAtEntryId: rt.state.compactionAnchorId ?? rt.baseEntryId ?? null,
         });
-        await runCodingCompaction(rt, activeEntries, { policy: options.compaction });
+        const policy = await resolveProfileBudget(rt.resources, rt.state.modelProfile, options.compaction);
+        await runCodingCompaction(rt, activeEntries, { policy });
         await rt.commit({ ackedSeqs: [msg.seq] });
         return;
       }
@@ -796,6 +868,7 @@ export function createCodingActor(
           ...rt.state,
           phase: "running",
           activeTurnId: turnId,
+          activeTurnSteps: turnId === rt.state.activeTurnId ? rt.state.activeTurnSteps ?? 0 : 0,
           ...(wasPreempted
             ? {
                 activeAssistantEntryId: null,

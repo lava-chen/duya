@@ -16,6 +16,8 @@ export interface BuildCodingRequestParams {
   extensions?: ReadonlyArray<HarnessExtension<CodingControlState>>;
   extraDynamicNotices?: ReadonlyArray<string>;
   projection?: CodingProjectionOptions;
+  /** Prepare a draft for budget planning before running final-request hooks. */
+  deferHooks?: boolean;
 }
 
 /**
@@ -96,19 +98,24 @@ export async function buildCodingModelRequest(
       : { ...tool },
   );
 
-  let req: ModelCompleteRequest = {
+  const req: ModelCompleteRequest = {
     ...(systemParts.length > 0 ? { system: systemParts } : {}),
     messages,
     ...(tools.length > 0 ? { tools } : {}),
   };
 
-  for (const ext of params.extensions ?? []) {
-    if (ext.hooks?.beforeModelCall) {
-      req = await ext.hooks.beforeModelCall(req, params.rt);
-    }
-  }
+  return params.deferHooks ? req : applyCodingModelHooks(req, params.rt, params.extensions);
+}
 
-  return req;
+export async function applyCodingModelHooks(
+  request: ModelCompleteRequest,
+  rt: RuntimeHandle<CodingControlState>,
+  extensions: ReadonlyArray<HarnessExtension<CodingControlState>> = [],
+): Promise<ModelCompleteRequest> {
+  for (const ext of extensions) {
+    if (ext.hooks?.beforeModelCall) request = await ext.hooks.beforeModelCall(request, rt);
+  }
+  return request;
 }
 
 function toolsLengthBoundaryIndex(length: number, requested?: number): number {

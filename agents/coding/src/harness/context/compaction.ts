@@ -1,4 +1,6 @@
 import crypto from "node:crypto";
+import { estimateRequestTokens } from "@duya/ai/catalog";
+import type { ModelCompleteRequest } from "@duya/ai/schema";
 import { invokeModel, isCancelledError, type RuntimeHandle } from "@duya/harness";
 import type { StateEntryRecord } from "@duya/protocol";
 import type { CodingCompactionEntry, CodingControlState, CodingStateEntryData } from "../../protocol.js";
@@ -9,7 +11,7 @@ import {
   estimateMessagesTokens,
   estimateTextTokens,
   findUsageBaseline,
-  resolveWorkingBudget,
+  resolveContextBudget,
   type WorkingBudgetConfig,
 } from "./budget.js";
 import {
@@ -29,19 +31,19 @@ import {
 } from "./snapshot-template.js";
 
 /**
- * Epoch layered snapshot policy. All ratios are relative to the effective
- * working budget (`min(contextWindow × workingBudgetRatio, maxWorkingTokens)`).
+ * Epoch layered snapshot policy. Thresholds are relative to the model's
+ * working input budget after output and estimation headroom.
  */
 export interface CodingCompactionPolicy extends WorkingBudgetConfig {
   /** Set false to disable automatic compaction (manual `/compact` still works). */
   enabled?: boolean;
-  /** Hard watermark that forces L1/L2. Default 0.75; leaves room for output and parallel tool bursts. */
+  /** Hard watermark that forces L1/L2. Default 0.90. */
   hardTriggerRatio?: number;
-  /** If L1 masking cannot bring the view below this ratio, escalate to an L2 snapshot. Default 0.65. */
+  /** If L1 masking cannot bring the view below this ratio, escalate to an L2 snapshot. Default 0.80. */
   postMaskTargetRatio?: number;
   /** Provider prompt-cache TTL. Default 300_000 ms. */
   cacheTtlMs?: number;
-  /** Once the cache has expired anyway, compact opportunistically above this ratio. Default 0.45. */
+  /** Once the cache has expired anyway, compact opportunistically above this ratio. Default 0.70. */
   opportunisticRatio?: number;
   /** Complete assistant steps always kept verbatim at the tail. Default 4. */
   keepRecentSteps?: number;
@@ -64,10 +66,10 @@ export interface CodingCompactionPolicy extends WorkingBudgetConfig {
 }
 
 const DEFAULTS = {
-  hardTriggerRatio: 0.75,
-  postMaskTargetRatio: 0.65,
+  hardTriggerRatio: 0.90,
+  postMaskTargetRatio: 0.80,
   cacheTtlMs: 300_000,
-  opportunisticRatio: 0.45,
+  opportunisticRatio: 0.70,
   keepRecentSteps: 4,
   minTailRatio: 0.15,
   maxTailRatio: 0.35,
@@ -82,6 +84,7 @@ type ResolvedPolicy = Required<Omit<CodingCompactionPolicy, "maxWindowChars" | "
 };
 
 export function resolveCompactionPolicy(policy: CodingCompactionPolicy = {}): ResolvedPolicy {
+  const context = resolveContextBudget(policy);
   return {
     enabled: policy.enabled ?? true,
     hardTriggerRatio: policy.hardTriggerRatio ?? DEFAULTS.hardTriggerRatio,
@@ -92,10 +95,10 @@ export function resolveCompactionPolicy(policy: CodingCompactionPolicy = {}): Re
     minTailRatio: policy.minTailRatio ?? DEFAULTS.minTailRatio,
     maxTailRatio: policy.maxTailRatio ?? DEFAULTS.maxTailRatio,
     minMaskTokens: policy.minMaskTokens ?? DEFAULTS.minMaskTokens,
-    summaryMaxTokens: policy.summaryMaxTokens ?? DEFAULTS.summaryMaxTokens,
+    summaryMaxTokens: Math.min(policy.summaryMaxTokens ?? DEFAULTS.summaryMaxTokens, context.outputReserve),
     summaryChunkRatio: policy.summaryChunkRatio ?? DEFAULTS.summaryChunkRatio,
     pinnedUserMessageTokens: policy.pinnedUserMessageTokens ?? DEFAULTS.pinnedUserMessageTokens,
-    budget: resolveWorkingBudget(policy),
+    budget: context.budget,
   };
 }
 
@@ -108,7 +111,7 @@ export interface EstimateViewTokensInput {
   readonly maskBeforeEntryId?: string | null;
   readonly projection?: ViewProjectionOptions;
   /** When set, provider-reported usage after this rewrite point is used as a floor. */
-  readonly usage?: { readonly lastViewRewriteEntryId?: string | null };
+  readonly usage?: { readonly lastViewRewriteEntryId?: string | null; readonly modelProfile?: string };
 }
 
 /**
@@ -124,7 +127,7 @@ export function estimateViewTokens(input: EstimateViewTokensInput): number {
   const heuristic = input.fixedTokens + estimateMessagesTokens(messages);
   if (!input.usage) return heuristic;
 
-  const baseline = findUsageBaseline(input.entries, input.usage.lastViewRewriteEntryId);
+  const baseline = findUsageBaseline(input.entries, input.usage.lastViewRewriteEntryId, input.usage.modelProfile);
   if (!baseline) return heuristic;
   const { conversationIndices } = layoutActiveWindow(input.entries);
   if (!conversationIndices.includes(baseline.entryIndex)) return heuristic;
@@ -169,6 +172,7 @@ export interface PlanCodingCompactionInput {
   readonly fixedTokens: number;
   readonly policy?: CodingCompactionPolicy;
   readonly projection?: ViewProjectionOptions;
+  readonly modelProfile?: string;
 }
 
 /**
@@ -187,7 +191,7 @@ export function planCodingCompaction(input: PlanCodingCompactionInput): CodingCo
     fixedTokens: input.fixedTokens,
     maskBeforeEntryId: currentMask,
     projection,
-    usage: { lastViewRewriteEntryId: input.state.lastViewRewriteEntryId ?? null },
+    usage: { lastViewRewriteEntryId: input.state.lastViewRewriteEntryId ?? null, modelProfile: input.modelProfile },
   });
   if (!policy.enabled) return { action: "none", reason: "disabled", viewTokens, budget };
 
@@ -323,35 +327,39 @@ export async function runEpochCompaction(
   });
 
   const previousSummary = previous?.summary ?? "";
-  const chunkTokens = Math.max(
-    2_000,
-    Math.floor(policy.budget * policy.summaryChunkRatio) - estimateTextTokens(previousSummary),
+  const chunkRoom = Math.min(
+    Math.floor(policy.budget * policy.summaryChunkRatio),
+    policy.budget - estimateTextTokens(SNAPSHOT_SYSTEM_PROMPT) -
+      estimateTextTokens(buildSnapshotUserPrompt(previousSummary, "")) - 32,
   );
-  const chunks = segments.length > 0 ? chunkSegments(segments, chunkTokens) : [];
+  const chunks = segments.length > 0 && chunkRoom >= 64
+    ? chunkSegments(segments, chunkRoom) : [];
   const lastFoldedId = folded[folded.length - 1]!.entry_id;
 
   let summary = previousSummary;
-  let degradedReason: string | null = null;
+  let degradedReason: string | null = segments.length > 0 && chunks.length === 0
+    ? "insufficient snapshot input budget" : null;
   for (let index = 0; index < chunks.length; index++) {
+    const request: ModelCompleteRequest = {
+      system: [{ text: SNAPSHOT_SYSTEM_PROMPT }],
+      messages: [{
+        role: "user",
+        content: [{
+          type: "text",
+          text: buildSnapshotUserPrompt(summary, chunks[index]!, { index, total: chunks.length }),
+        }],
+      }],
+      maxTokens: policy.summaryMaxTokens,
+    };
+    if (estimateRequestTokens(request) > policy.budget) {
+      degradedReason = "snapshot input budget exceeded";
+      break;
+    }
     try {
       const { response } = await invokeModel(
         rt,
         rt.state.modelProfile,
-        {
-          system: [{ text: SNAPSHOT_SYSTEM_PROMPT }],
-          messages: [
-            {
-              role: "user",
-              content: [
-                {
-                  type: "text",
-                  text: buildSnapshotUserPrompt(summary, chunks[index]!, { index, total: chunks.length }),
-                },
-              ],
-            },
-          ],
-          maxTokens: policy.summaryMaxTokens,
-        },
+        request,
         {
           idempotencyKey: `compact:${lastFoldedId}:${index}`,
           stream: false,
