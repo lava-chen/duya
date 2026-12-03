@@ -1,9 +1,9 @@
 import { describe, expect, it } from "vitest";
 import { pathToFileURL } from "node:url";
 import { resolveLink, isLinkTarget } from "./target.js";
-import { openCommand } from "./open.js";
+import { openCommand } from "../extensions/builtin/links/open.js";
 import { LinkClick } from "./click.js";
-import { MarkdownRenderer } from "../markdown/renderer.js";
+import { MarkdownRenderer } from "../extensions/builtin/markdown/renderer.js";
 import { composeGrid, diffGrid, serializeCells, InputParser } from "../engine/index.js";
 import { terminalCapabilities } from "../engine/terminal/capabilities.js";
 

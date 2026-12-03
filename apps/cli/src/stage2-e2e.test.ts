@@ -7,7 +7,7 @@ import { ensureLocalHost, resolveKerneldBinary } from "@duya/client/host";
 import { getAgentCommands, isSessionRunning } from "@duya/client";
 import type { CodingStateEntryData } from "@duya/agent-coding/protocol";
 import { buildCodingGrants } from "./grants.js";
-import { TuiController } from "./tui/controller.js";
+import { TuiController } from "./tui/shells/coding/controller.js";
 
 async function waitFor<T>(
   check: () => T | null | undefined | false,
@@ -49,19 +49,27 @@ describe.skipIf(!kerneldExists)("Stage 2 Cross-Process CLI/TUI E2E", () => {
       const chunks: Buffer[] = [];
       for await (const chunk of req) chunks.push(chunk as Buffer);
       const body = JSON.parse(Buffer.concat(chunks).toString("utf8")) as {
-        messages: Array<{ role: string; content: string | null }>;
-        stream?: boolean;
+        messages: Array<{ role: string; content: string | Array<{ type: string; text?: string }> | null }>;
+        tools?: unknown[];
       };
 
       const messages = body.messages;
-      const lastUserIdx = messages.map((m) => m.role).lastIndexOf("user");
-      const lastUser = (lastUserIdx >= 0 ? messages[lastUserIdx]?.content : "") ?? "";
+      const textOf = (content: typeof messages[number]["content"]) => typeof content === "string" ? content
+        : (content ?? []).map((part) => part.type === "text" ? part.text ?? "" : "").join("\n");
+      // Runtime notices can append another user message after a tool result.
+      // Match the test scenario rather than assuming the final user message is the prompt.
+      const scenarios = ["run_bash_trap", "steer_during_tool", "my_steer_note", "after_fork_prompt", "slow_cancel_turn"];
+      const lastUserIdx = messages.findLastIndex((m) => m.role === "user" && scenarios.some((scenario) => textOf(m.content).includes(scenario)));
+      const lastUserText = lastUserIdx >= 0 ? textOf(messages[lastUserIdx]!.content) : "";
+      // Compaction snapshots pin earlier user text; the newest scenario appears last.
+      const lastUser = scenarios.filter((scenario) => lastUserText.includes(scenario))
+        .sort((a, b) => lastUserText.lastIndexOf(b) - lastUserText.lastIndexOf(a))[0] ?? "";
       const toolsAfterUser =
         lastUserIdx >= 0
           ? messages.slice(lastUserIdx + 1).filter((m) => m.role === "tool").length
           : 0;
 
-      if (body.stream === false) {
+      if (!body.tools?.length) {
         res.writeHead(200, { "content-type": "application/json" });
         res.end(JSON.stringify({ model: "gpt-4o", choices: [{ message: { role: "assistant", content: "Coding session handoff summary." }, finish_reason: "stop" }], usage: { prompt_tokens: 30, completion_tokens: 6 } }));
         return;
@@ -202,10 +210,7 @@ describe.skipIf(!kerneldExists)("Stage 2 Cross-Process CLI/TUI E2E", () => {
       const openTrap = await waitFor(
         () => controller.getActiveProjection().pendingTraps[0],
         "open /process trap",
-      ).catch(async (err: Error) => {
-        const snap = controller.getActiveProjection();
-        throw new Error(`${err.message}; status=${snap.status}; notice=${controller.getUiState().notice}; entries=${JSON.stringify(snap.entries)}; actor=${JSON.stringify(await host.client.actors.get(parentActorId))}`);
-      });
+      );
       expect(openTrap.resource).toBe("/process");
 
       await controller.handleKey({ sequence: "y" });

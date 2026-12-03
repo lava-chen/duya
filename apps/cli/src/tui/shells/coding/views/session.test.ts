@@ -1,0 +1,212 @@
+import { describe, expect, it } from "vitest";
+import { createInitialProjection, reduceSessionProjection } from "@duya/client";
+import { CODING_PROTOCOL_ID } from "@duya/agent-coding/protocol";
+import { DEFAULT_KEYBINDINGS } from "../../../keybindings.js";
+import { resolveThemeName, stripAnsi, visibleWidth, wrapPlainText } from "../../../theme.js";
+import { renderSessionView } from "./session.js";
+import { renderSessionsView } from "./sessions.js";
+import { renderSettingsView } from "./settings.js";
+
+describe("TUI views, theme, and CJK width", () => {
+  it("computes CJK cell widths and wraps Chinese text without splitting wide chars", () => {
+    expect(visibleWidth("你好a")).toBe(5);
+    const wrapped = wrapPlainText("你好世界test", 6);
+    expect(wrapped).toEqual(["你好世", "界test"]);
+    expect(resolveThemeName({ COLORFGBG: "0;15" })).toBe("light");
+    expect(resolveThemeName({ DUYA_TUI_THEME: "dark", COLORFGBG: "0;15" })).toBe("dark");
+  });
+
+  it("renders coding timeline, edit diff, streaming text, steer prompt, and inline trap bar", () => {
+    let proj = createInitialProjection("actor_12345678", CODING_PROTOCOL_ID, "ACTIVE");
+    proj = reduceSessionProjection(proj, {
+      type: "entries_synced",
+      reply: {
+        actor_id: "actor_12345678",
+        cp_seq: 2,
+        head_entry_id: "e2",
+        base_entry_id: null,
+        actor_last_entry_seq: 2,
+        entries: [
+          {
+            actor_id: "actor_12345678",
+            entry_id: "e1",
+            entry_seq: 1,
+            parent_id: null,
+            kind: "conversation.user_msg",
+            data: { kind: "conversation.user_msg", channelSeq: 1, content: [{ type: "text", text: "fix bug" }] },
+            created_at_ms: 100,
+          },
+          {
+            actor_id: "actor_12345678",
+            entry_id: "e2",
+            entry_seq: 2,
+            parent_id: "e1",
+            kind: "conversation.assistant_turn",
+            data: {
+              kind: "conversation.assistant_turn",
+              sourceCallId: "c_prev",
+              modelProfile: "default",
+              stopReason: "tool_use",
+              content: [
+                {
+                  type: "tool_use",
+                  id: "t1",
+                  name: "edit",
+                  input: { path: "/workspace/a.ts", oldText: "oldVal", newText: "newVal" },
+                },
+              ],
+            },
+            created_at_ms: 150,
+          },
+        ],
+      },
+    });
+    proj = reduceSessionProjection(proj, {
+      type: "delta",
+      push: {
+        frame: "push",
+        kind: "delta",
+        actor_id: "actor_12345678",
+        call_id: "c_1",
+        chunk_index: 0,
+        data: { type: "text_delta", text: "Looking into it..." },
+      },
+    });
+    proj = reduceSessionProjection(proj, {
+      type: "traps_synced",
+      traps: [
+        {
+          trap_id: "trap_99",
+          actor_id: "actor_12345678",
+          epoch: 1,
+          effect_key: "k",
+          request_hash: "h",
+          kind: "capability",
+          resource: "/process",
+          action: "run",
+          prompt: { command: "rm -rf /tmp/x" },
+          status: "OPEN",
+          decision: null,
+          resolved_by: null,
+          created_at_ms: 100,
+          resolved_at_ms: null,
+          consumed_at_ms: null,
+        },
+      ],
+    });
+
+    const out = stripAnsi(
+      renderSessionView({
+        projection: proj,
+        sessions: [],
+        input: "",
+        scrollOffset: 0,
+        rawMode: false,
+        theme: "light",
+        notice: null,
+        cols: 100,
+        rows: 24,
+      }),
+    );
+
+    expect(out).toContain("duya.coding/v1");
+    expect(out).toContain("light");
+    expect(out).toContain("you  fix bug ");
+    expect(out).toContain("> edit /workspace/a.ts");
+    expect(out).toContain("- oldVal");
+    expect(out).toContain("+ newVal");
+    expect(out).toContain("Looking into it...");
+    expect(out).toContain("TRAP APPROVAL (1): /process.run");
+    expect(out).toContain("[y] Approve (/approve)");
+    expect(out).toContain("STEER >");
+  });
+
+  it("renders session picker, settings view, and Raw Inspector fallback for unknown protocols", () => {
+    let proj = createInitialProjection("third_party_1", "custom.py/v1", "PARKED");
+    proj = reduceSessionProjection(proj, {
+      type: "entries_synced",
+      reply: {
+        actor_id: "third_party_1",
+        cp_seq: 1,
+        head_entry_id: "e_p",
+        base_entry_id: null,
+        actor_last_entry_seq: 1,
+        entries: [
+          {
+            actor_id: "third_party_1",
+            entry_id: "e_p",
+            entry_seq: 1,
+            parent_id: null,
+            kind: "py.plan",
+            data: { steps: ["a", "b"] },
+            created_at_ms: 100,
+          },
+        ],
+      },
+    });
+
+    const rawOut = stripAnsi(
+      renderSessionView({
+        projection: proj,
+        sessions: [],
+        input: "",
+        scrollOffset: 0,
+        rawMode: false,
+        theme: "dark",
+        notice: null,
+        cols: 90,
+        rows: 16,
+      }),
+    );
+    expect(rawOut).toContain("#1 py.plan");
+    expect(rawOut).toContain('{"steps":["a","b"]}');
+
+    const sessionsOut = stripAnsi(
+      renderSessionsView({
+        projection: proj,
+        sessions: [
+          {
+            actorId: "third_party_1",
+            protocol: "custom.py/v1",
+            status: "PARKED",
+            title: null,
+            workspace: "/tmp/ws",
+            cpSeq: 1,
+            parentActorId: null,
+            forkedFromActorId: null,
+            createdAtMs: 100,
+            updatedAtMs: 200,
+          },
+        ],
+        selectedSessionIdx: 0,
+        input: "",
+        rawMode: false,
+        theme: "dark",
+        notice: null,
+        cols: 90,
+        rows: 16,
+      }),
+    );
+    expect(sessionsOut).toContain("Sessions");
+    expect(sessionsOut).toContain("third_party_");
+    expect(sessionsOut).toContain("/tmp/ws");
+
+    const settingsOut = stripAnsi(
+      renderSettingsView({
+        projection: proj,
+        sessions: [],
+        keybindings: DEFAULT_KEYBINDINGS,
+        profiles: [{ id: "default", protocol: "openai", upstreamModel: "gpt-4o" }],
+        input: "",
+        rawMode: false,
+        theme: "dark",
+        notice: null,
+        cols: 90,
+        rows: 20,
+      }),
+    );
+    expect(settingsOut).toContain("Settings & Keybindings");
+    expect(settingsOut).toContain("openai:gpt-4o");
+    expect(settingsOut).toContain("Ctrl+S");
+  });
+});

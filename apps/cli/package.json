@@ -27,6 +27,7 @@
     "@duya/ai": "^0.1.0",
     "@duya/client": "^0.1.0",
     "@duya/harness": "^0.1.0",
+    "@duya/plugin": "^0.1.0",
     "@duya/protocol": "^0.1.0",
     "highlight.js": "^11.11.2",
     "lowlight": "^3.3.0",
