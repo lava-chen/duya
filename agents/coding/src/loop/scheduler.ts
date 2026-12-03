@@ -35,7 +35,11 @@ export async function finalizeCodingToolResult(
   let current = await applyCodingOutputLimit(initial, rt, outputLimit);
   for (const ext of extensions) {
     if (ext.hooks?.afterToolResult) {
-      current = await ext.hooks.afterToolResult(current, rt);
+      try {
+        current = await ext.hooks.afterToolResult(current, rt);
+      } catch {
+        // Isolate hook failures so subsequent extensions still see the latest valid result.
+      }
     }
   }
   return current;

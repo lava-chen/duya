@@ -931,4 +931,48 @@ describe("Sovereign @duya/agent-coding actor", () => {
       metadata: { role: "reviewer" },
     });
   });
+
+  it("isolates afterToolResult hook failures while preserving prior extension transforms", async () => {
+    const { finalizeCodingToolResult } = await import("./loop/scheduler.js");
+    const fakeRt = {
+      fs: {
+        async write() {
+          return { etag: "e1", bytesWritten: 0 };
+        },
+      },
+    } as never;
+
+    const result = await finalizeCodingToolResult(
+      { toolCallId: "tc_1", toolName: "read", ok: true, output: "raw" },
+      fakeRt,
+      [
+        {
+          name: "ext_a",
+          hooks: {
+            async afterToolResult(res) {
+              return { ...res, output: `${String(res.output)}->A` };
+            },
+          },
+        },
+        {
+          name: "ext_b_throws",
+          hooks: {
+            async afterToolResult() {
+              throw new Error("boom in B");
+            },
+          },
+        },
+        {
+          name: "ext_c",
+          hooks: {
+            async afterToolResult(res) {
+              return { ...res, output: `${String(res.output)}->C` };
+            },
+          },
+        },
+      ],
+    );
+
+    expect(result.output).toBe("raw->A->C");
+  });
 });

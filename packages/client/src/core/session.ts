@@ -99,6 +99,11 @@ export interface OpenSessionHandle {
   readonly store: SessionStore;
   send(payload: JsonValue, idempotencyKey?: string): Promise<{ seq: number; actor_woken: boolean }>;
   steer(payload: JsonValue, idempotencyKey?: string): Promise<{ seq: number; actor_woken: boolean }>;
+  respondInteraction(
+    id: string,
+    value: JsonValue,
+    cancelled?: boolean,
+  ): Promise<{ seq: number; actor_woken: boolean }>;
   cancel(reason?: string): Promise<{ status: ActorStatus; cancel_gen: number }>;
   approveTrap(trapId: string): Promise<{ trap_status: TrapStatus }>;
   denyTrap(trapId: string): Promise<{ trap_status: TrapStatus }>;
@@ -233,6 +238,10 @@ export class DuyaSessionClient {
             if (push.actor_id && push.actor_id !== actorId) return;
             store.dispatch({ type: "delta", push });
           },
+          onEphemeral: (push) => {
+            if (push.actor_id && push.actor_id !== actorId) return;
+            store.dispatch({ type: "ephemeral", push });
+          },
           onEvent: (event: JournalEvent) => {
             store.dispatch({ type: "journal_event", event });
             if (event.actor_id !== actorId) return;
@@ -270,6 +279,19 @@ export class DuyaSessionClient {
           priority: "steer",
           correlation_id: null,
           idempotency_key: idempotencyKey ?? makeIdempotencyKey("steer"),
+        }),
+      respondInteraction: (id: string, value: JsonValue, cancelled?: boolean) =>
+        activeClient.channels.send({
+          actor_id: actorId,
+          payload: {
+            kind: "interaction_response",
+            id,
+            value,
+            ...(cancelled ? { cancelled: true } : {}),
+          },
+          priority: "normal",
+          correlation_id: null,
+          idempotency_key: makeIdempotencyKey("interaction"),
         }),
       cancel: (reason?: string) =>
         activeClient.actors.signal(actorId, "CANCEL", reason ?? null),

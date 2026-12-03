@@ -232,4 +232,128 @@ describe("reduceSessionProjection (R4, R5, C2)", () => {
     expect(state.status).toBe("PARKED");
     expect(state.ephemeralByCallId).toEqual({});
   });
+
+  it("projects duya.interaction/v1 widgets, statuses, monotonic notifications, and interaction lifecycle", () => {
+    let state = createInitialProjection("a1", "duya.coding/v1", "ACTIVE", ["duya.interaction/v1"]);
+
+    state = reduceSessionProjection(state, {
+      type: "ephemeral",
+      push: {
+        frame: "push",
+        kind: "ephemeral",
+        actor_id: "a1",
+        topic: "ui.widget",
+        correlation_id: null,
+        coalesce: false,
+        payload: { key: "todo", placement: "aboveEditor", content: ["[~] 1: test"] },
+      },
+    });
+    expect(state.widgetsByKey["todo"]).toEqual({
+      key: "todo",
+      placement: "aboveEditor",
+      content: ["[~] 1: test"],
+    });
+
+    state = reduceSessionProjection(state, {
+      type: "ephemeral",
+      push: {
+        frame: "push",
+        kind: "ephemeral",
+        actor_id: "a1",
+        topic: "ui.widget",
+        correlation_id: null,
+        coalesce: false,
+        payload: { key: "todo", content: null },
+      },
+    });
+    expect(state.widgetsByKey["todo"]).toBeUndefined();
+
+    state = reduceSessionProjection(state, {
+      type: "ephemeral",
+      push: {
+        frame: "push",
+        kind: "ephemeral",
+        actor_id: "a1",
+        topic: "ui.status",
+        correlation_id: null,
+        coalesce: false,
+        payload: { key: "lint", text: "ok" },
+      },
+    });
+    expect(state.statusesByKey["lint"]).toBe("ok");
+
+    state = reduceSessionProjection(state, {
+      type: "ephemeral",
+      push: {
+        frame: "push",
+        kind: "ephemeral",
+        actor_id: "a1",
+        topic: "ui.notify",
+        correlation_id: null,
+        coalesce: false,
+        payload: { message: "saved", level: "info" },
+      },
+    });
+    expect(state.notifications).toEqual([{ seq: 1, message: "saved", level: "info" }]);
+    expect(state.nextNotifySeq).toBe(2);
+
+    // Durable interaction.requested sets pendingInteraction, and matching tool_result clears it.
+    state = reduceSessionProjection(state, {
+      type: "entries_synced",
+      reply: {
+        actor_id: "a1",
+        cp_seq: 1,
+        head_entry_id: "e_req",
+        actor_last_entry_seq: 1,
+        entries: [
+          {
+            actor_id: "a1",
+            entry_id: "e_req",
+            entry_seq: 1,
+            parent_id: null,
+            kind: "interaction.requested",
+            data: {
+              kind: "interaction.requested",
+              id: "q_tc1",
+              uiKind: "coding.question",
+              toolCallId: "tc1",
+              toolName: "ask_user",
+              payload: { questions: [] },
+            },
+            created_at_ms: 100,
+          },
+        ],
+      },
+    });
+    expect(state.pendingInteraction?.id).toBe("q_tc1");
+    expect(state.running).toBe(false);
+
+    state = reduceSessionProjection(state, {
+      type: "entries_synced",
+      reply: {
+        actor_id: "a1",
+        cp_seq: 2,
+        head_entry_id: "e_res",
+        actor_last_entry_seq: 2,
+        entries: [
+          {
+            actor_id: "a1",
+            entry_id: "e_res",
+            entry_seq: 2,
+            parent_id: "e_req",
+            kind: "conversation.tool_result",
+            data: {
+              kind: "conversation.tool_result",
+              toolCallId: "tc1",
+              toolName: "ask_user",
+              ok: true,
+              output: { q1: "yes" },
+            },
+            created_at_ms: 200,
+          },
+        ],
+      },
+    });
+    expect(state.pendingInteraction).toBeNull();
+  });
 });
