@@ -3,7 +3,7 @@ import { spawn } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { connectClient } from "@duya/client-sdk";
+import { connectClient, type KernelHealthReply } from "@duya/client-sdk";
 
 export interface EnsureKernelDaemonOptions {
   dataDir: string;
@@ -39,19 +39,29 @@ export function resolveKerneldBinary(): string {
   return "duya-kerneld";
 }
 
+const requiredKernelCapabilities = ["environment-first-v1", "grant-policy-update-v1"];
+
 async function probeKernel(socketPath: string): Promise<boolean> {
   if (!fs.existsSync(socketPath)) return false;
+
+  let health: KernelHealthReply;
   try {
     const client = await connectClient(socketPath);
     try {
-      await client.health();
-      return true;
+      health = await client.health();
     } finally {
       client.close();
     }
   } catch {
     return false;
   }
+
+  if (health.protocol_version !== "1" ||
+      !Array.isArray(health.capabilities) ||
+      !requiredKernelCapabilities.every((capability) => health.capabilities.includes(capability))) {
+    throw new Error(`The Duya Kernel at ${socketPath} is incompatible with this client. Restart it and try again.`);
+  }
+  return true;
 }
 
 export async function ensureKernelDaemon(

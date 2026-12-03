@@ -7,20 +7,26 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { expect, _electron } from "@playwright/test";
+import { prepareCodingDev } from "./prepare-coding-dev.mjs";
 
 const appDir = fileURLToPath(new URL("../", import.meta.url));
 const root = await fs.mkdtemp(path.join(os.tmpdir(), "duya-shell-smoke-"));
 const data = path.join(root, "kernel");
 const env = { ...process.env, DUYA_DATA_ROOT: data, DUYA_KERNEL_BIN: process.env.DUYA_KERNEL_BIN ?? path.resolve(appDir, "../../kernel/target/debug/duya-kerneld") };
-for (const key of ["DUYA_WORKBENCH_DEV", "DUYA_KERNEL_WS_URL", "DUYA_KERNEL_WS_TOKEN", "DUYA_KERNEL_SOCKET"]) delete env[key];
+for (const key of ["DUYA_WORKBENCH_DEV", "DUYA_KERNEL_WS_URL", "DUYA_KERNEL_WS_TOKEN", "DUYA_KERNEL_SOCKET", "DUYA_DEV_LOCAL_CODING"]) delete env[key];
 let app;
 let daemon;
+let codingHost;
+let fixtureRequests = 0;
+let daemonLog = "";
 const mode = process.env.DUYA_SMOKE_MODE ?? "embedded";
 const socketPath = path.join(data, "kernel.sock");
 async function boot(authenticated) {
   const args = ["serve", "--data-dir", data];
   if (authenticated) args.push("--ws-listen", "127.0.0.1:0", "--ws-token-stdin");
-  const running = spawn(env.DUYA_KERNEL_BIN, args, { env, stdio: ["pipe", "ignore", "ignore"] });
+  if (mode === "coding-dev") { args.push("--log-level", "debug"); env.RUST_LOG = "debug"; }
+  const running = spawn(env.DUYA_KERNEL_BIN, args, { env, stdio: ["pipe", "ignore", mode === "coding-dev" ? "pipe" : "ignore"] });
+  running.stderr?.on("data", chunk => { daemonLog = (daemonLog + chunk.toString()).slice(-14000); });
   daemon = running;
   running.stdin.on("error", () => {});
   running.stdin.end(authenticated ? randomBytes(32).toString("hex") : undefined);
@@ -36,13 +42,38 @@ async function stopDaemon(signal = "SIGINT") {
 try {
   await fs.mkdir(path.join(data, "plugins/notes"), { recursive: true });
   await fs.writeFile(path.join(data, "accounts.json"), JSON.stringify({
-    fixture: { meta: { accountId: "acct-local", providerId: "openai", label: "Test account", status: "ready" }, credential: { type: "api_key", key: "test-only" } },
+    "acct-local": { meta: { accountId: "acct-local", providerId: "openai", authType: "api_key", label: "Test account", status: "ready" }, credential: { type: "api_key", key: "test-only" } },
   }), { mode: 0o600 });
   await fs.writeFile(path.join(data, "plugins/notes/duya-plugin.json"), JSON.stringify({
     schemaVersion: 1, id: "notes", name: "Notes fixture", version: "0.1.0",
     contributes: { ui: { entry: "index.html", targets: ["desktop"], trustTier: "sandbox-iframe" } },
   }));
   await fs.writeFile(path.join(data, "plugins/notes/index.html"), "<h1>Sandbox note</h1>");
+  if (mode === "coding-dev") {
+    await boot(true);
+    env.DUYA_DEV_LOCAL_CODING = "1";
+    const profile = { id: "default", providerId: "openai", accountId: "acct-local", modelId: "fixture-model" };
+    await fs.writeFile(path.join(data, "models.json"), JSON.stringify({ profiles: [profile] }));
+    const modelText = "Desktop Coding harness response";
+    codingHost = await prepareCodingDev({
+      dataDir: data, socketPath, ephemeral: true,
+      fetchImpl: async (url) => {
+        fixtureRequests += 1;
+        const endpoint = new URL(String(url));
+        if (endpoint.pathname.endsWith("/chat/completions")) return new Response(
+          `data: ${JSON.stringify({ id: "fixture", object: "chat.completion.chunk", created: 1, model: "fixture-model", choices: [{ index: 0, delta: { role: "assistant", content: modelText }, finish_reason: null }] })}\n\n` +
+          `data: ${JSON.stringify({ id: "fixture", object: "chat.completion.chunk", created: 1, model: "fixture-model", choices: [{ index: 0, delta: {}, finish_reason: "stop" }] })}\n\n` +
+          "data: [DONE]\n\n", { headers: { "content-type": "text/event-stream" } });
+        return new Response([
+        { type: "response.output_item.added", output_index: 0, item: { type: "message", id: "msg_1" } },
+        { type: "response.output_text.delta", output_index: 0, delta: modelText },
+        { type: "response.output_item.done", output_index: 0, item: { type: "message", id: "msg_1", content: [{ type: "output_text", text: modelText }] } },
+        { type: "response.completed", response: { status: "completed", usage: { input_tokens: 1, output_tokens: 1 } } },
+      ].map(event => `data: ${JSON.stringify(event)}\n\n`).join(""), { headers: { "content-type": "text/event-stream" } });
+      },
+    });
+    assert.deepEqual(codingHost.registeredHarnesses, ["duya-coding"]);
+  }
   if (mode === "attached" || mode === "legacy") await boot(mode === "attached");
   if (mode === "stale") {
     await boot(true);
@@ -50,17 +81,18 @@ try {
     assert.equal((await fs.lstat(socketPath)).isSocket(), true);
   }
   app = await _electron.launch({
-    args: [path.join(appDir, "dist-electron/main.cjs"), `--user-data-dir=${root}/profile`, "--lang=en-US"],
+    args: [path.join(appDir, "dist-electron/main.cjs"), `--user-data-dir=${root}/profile`, "--lang=en-US",
+      ...(process.env.DUYA_SMOKE_HEADLESS === "1" ? ["--headless", "--ozone-platform=headless"] : [])],
     env, timeout: 20_000,
   });
   const win = await app.firstWindow();
   win.setDefaultTimeout(10_000);
   await win.getByRole("heading", { name: "Plugin Hub" }).waitFor();
-  const nav = win.getByRole("complementary", { name: "Desktop navigation" });
+  const nav = win.getByRole("complementary", { name: "Workbench navigation" });
   const settings = nav.getByRole("button", { name: "Settings" });
   const categories = nav.getByRole("navigation", { name: "Settings categories" });
   const category = name => categories.getByRole("button", { name, exact: true });
-  const workspace = nav.getByRole("button", { name: "Back to workspace" });
+  const workspace = nav.getByRole("button", { name: "Back", exact: true });
   const hub = nav.getByRole("button", { name: "Plugin Hub", exact: true });
   const goToHub = async () => {
     await hub.click();
@@ -70,7 +102,45 @@ try {
   const shell = win.locator("[data-duya-shell]");
   await expect(shell).toHaveAttribute("data-shell-mode", "default");
   await expect(win.locator('[data-duya-slot="hub"]')).toBeVisible();
-  if (mode === "legacy") {
+  if (codingHost) {
+    const workspaceDir = path.join(root, "coding-workspace");
+    await fs.mkdir(workspaceDir);
+    const readActors = () => codingHost.sessions.listSessionSummaries();
+    await win.getByRole("button", { name: "Open Coding" }).click();
+    const newSession = win.getByRole("button", { name: "New session" });
+    await expect(newSession).toBeVisible();
+    assert.equal((await readActors()).length, 0);
+    await app.evaluate(({ dialog }) => { dialog.showOpenDialog = async () => ({ canceled: true, filePaths: [] }); });
+    await newSession.click();
+    await expect(newSession).toBeEnabled();
+    assert.equal((await readActors()).length, 0);
+    await app.evaluate(({ dialog }, directory) => {
+      dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [directory] });
+    }, workspaceDir);
+    await newSession.click();
+    await expect.poll(async () => (await readActors()).length).toBe(1);
+    const [summary] = await readActors();
+    assert.equal(summary.protocol, "duya.coding/v1");
+    assert.equal(summary.workspace, workspaceDir);
+    const composer = win.getByRole("textbox", { name: "Message input" });
+    await composer.fill("Respond briefly.");
+    await win.getByRole("button", { name: "Send", exact: true }).click();
+    try {
+      await win.getByText("Desktop Coding harness response", { exact: true }).waitFor({ timeout: 18_000 });
+    } catch (error) {
+      console.error("Coding smoke renderer:", await win.locator("body").innerText());
+      console.error("Coding smoke fixture requests:", fixtureRequests);
+      console.error("Coding smoke actor:", JSON.stringify(await codingHost.client.actors.get(summary.actorId)));
+      console.error("Coding smoke daemon:", daemonLog);
+      console.error("Coding smoke entries:", JSON.stringify(await codingHost.client.actors.entries({ actor_id: summary.actorId })));
+      throw error;
+    }
+    await win.reload();
+    await win.getByRole("button", { name: "Open Coding" }).click();
+    await expect(composer).toBeVisible();
+    assert.equal((await readActors()).length, 1);
+    console.log("Verified Desktop dev registers Coding, creates one session after directory selection, completes a local fixture turn, and reuses it after reload.");
+  } else if (mode === "legacy") {
     await win.getByRole("alert").filter({ hasText: "without a discoverable protected WebSocket" }).waitFor();
     await app.close(); app = undefined;
     assert.equal(daemon.exitCode, null);
@@ -119,6 +189,7 @@ try {
   await expect(add).toBeVisible();
   await add.getByLabel("Provider account").selectOption("acct-local");
   await add.getByLabel("Model ID").fill("fixture-model");
+  await expect(add.getByLabel("Model ID")).toHaveValue("fixture-model");
   await add.getByRole("button", { name: "Save profile" }).click();
   await expect(add).toHaveCount(0);
   await win.getByRole("status").filter({ hasText: "Model profile saved." }).waitFor();
@@ -129,6 +200,18 @@ try {
   await expect(edit.getByLabel("Model ID")).toHaveValue("fixture-model");
   await edit.getByRole("button", { name: "Cancel" }).click();
   await expect(edit).toHaveCount(0);
+  await win.getByRole("button", { name: "Add profile" }).click();
+  await add.getByLabel("Profile ID").fill("alternative");
+  await add.getByLabel("Provider account").selectOption("acct-local");
+  await add.getByLabel("Model ID").fill("fixture-alternative");
+  await add.getByRole("button", { name: "Save profile" }).click();
+  await expect(add).toHaveCount(0);
+  await win.getByRole("combobox", { name: "Default model" }).selectOption("alternative");
+  await win.getByRole("status").filter({ hasText: "Default model saved." }).waitFor();
+  const updatedProfiles = JSON.parse(await fs.readFile(path.join(data, "models.json"), "utf8")).profiles;
+  assert.equal(updatedProfiles.find(profile => profile.id === "default").modelId, "fixture-alternative");
+  assert.equal(updatedProfiles.find(profile => profile.id === "alternative").modelId, "fixture-alternative");
+
   if (process.env.DUYA_SMOKE_SCREENSHOT) await win.screenshot({ path: process.env.DUYA_SMOKE_SCREENSHOT.replace(/\.png$/, "-settings.png") });
   await category("Plug-ins").click();
   const toggler = win.getByRole("switch", { name: "Coding" });
@@ -190,5 +273,5 @@ try {
   }
 } finally {
   try { await app?.close(); }
-  finally { await stopDaemon(); await fs.rm(root, { recursive: true, force: true }); }
+  finally { await codingHost?.dispose(); await stopDaemon(); await fs.rm(root, { recursive: true, force: true }); }
 }

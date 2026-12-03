@@ -1,5 +1,5 @@
 import React, { type ReactNode } from "react";
-import { Button } from "../primitives/foundation";
+import { Button } from "../primitives/button";
 
 export type ShellMode = "default" | "compact" | "immersive";
 export type ShellTheme = "light" | "dark";

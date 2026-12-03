@@ -77,12 +77,19 @@ describe.skipIf(!kerneldExists)("Stage 1 Cross-Process E2E", () => {
       const chunks: Buffer[] = [];
       for await (const chunk of req) chunks.push(chunk as Buffer);
       const body = JSON.parse(Buffer.concat(chunks).toString("utf8")) as {
-        messages: Array<{ role: string; content: string | null; tool_calls?: unknown[] }>;
+        messages: Array<{ role: string; content: string | Array<{ type: string; text?: string }> | null }>;
       };
 
+      const messageText = (message: (typeof body.messages)[number] | undefined): string => {
+        const content = message?.content;
+        if (typeof content === "string") return content;
+        return content?.filter(part => part.type === "text").map(part => part.text ?? "").join("") ?? "";
+      };
       const messages = body.messages;
-      const lastUserIdx = messages.map((m) => m.role).lastIndexOf("user");
-      const lastUser = (lastUserIdx >= 0 ? messages[lastUserIdx]?.content : "") ?? "";
+      // Coding may append a standalone runtime context after a tool result.
+      const lastUserIdx = messages.findLastIndex(message =>
+        message.role === "user" && !messageText(message).trimStart().startsWith("<runtime_context>"));
+      const lastUser = messageText(messages[lastUserIdx]);
       const toolCount =
         lastUserIdx >= 0
           ? messages.slice(lastUserIdx + 1).filter((m) => m.role === "tool").length
@@ -201,7 +208,7 @@ describe.skipIf(!kerneldExists)("Stage 1 Cross-Process E2E", () => {
         }
       } else if (lastUser.includes("follow_up_after_park")) {
         const sawPrevious = messages.some(
-          (m) => typeof m.content === "string" && m.content.includes("Streamed complete!"),
+          (message) => messageText(message).includes("Streamed complete!"),
         );
         sendChunk({
           choices: [{ delta: { content: sawPrevious ? "Woke with full context!" : "Missing context!" } }],
@@ -297,7 +304,7 @@ describe.skipIf(!kerneldExists)("Stage 1 Cross-Process E2E", () => {
         content: [{ type: "text", text: "create_and_edit" }],
       });
 
-      await waitFor(() => {
+      const completedTurn = await waitFor(() => {
         const snap = session.store.getSnapshot();
         return snap.entries.find(
           (e) =>
@@ -306,7 +313,7 @@ describe.skipIf(!kerneldExists)("Stage 1 Cross-Process E2E", () => {
         );
       }, "turn 1 completion");
 
-      expect(sawStreamingDelta).toBe(true);
+      expect(sawStreamingDelta, JSON.stringify(completedTurn.data)).toBe(true);
       expect(session.store.getSnapshot().ephemeralByCallId).toEqual({});
       expect(fs.readFileSync(path.join(workspaceDir, "hello.txt"), "utf8")).toBe("hello duya\n");
 
@@ -345,9 +352,13 @@ describe.skipIf(!kerneldExists)("Stage 1 Cross-Process E2E", () => {
       });
 
       await waitFor(() => crashSignalHit, "mock server holding 2nd model request");
-      const harnessPattern = resolveCodingAgentBin().replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-      const pidsRaw = execFileSync("pgrep", ["-f", harnessPattern], { encoding: "utf8" }).trim();
-      const harnessPid = Number(pidsRaw.split(/\s+/)[0]);
+      const literalPattern = (value: string) => value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+      // Other suites and local sessions can run the same Coding executable.
+      const kernelPattern = `duya-kerneld serve --data-dir ${literalPattern(dataDir)} `;
+      const kernelPid = execFileSync("pgrep", ["-f", kernelPattern], { encoding: "utf8" }).trim();
+      expect(kernelPid).toMatch(/^\d+$/);
+      const harnessPattern = literalPattern(resolveCodingAgentBin());
+      const harnessPid = Number(execFileSync("pgrep", ["-P", kernelPid, "-f", harnessPattern], { encoding: "utf8" }).trim());
       expect(Number.isInteger(harnessPid) && harnessPid > 0).toBe(true);
       process.kill(harnessPid, "SIGKILL");
 

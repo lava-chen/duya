@@ -6,14 +6,15 @@
 apps/
   desktop/                  Electron application, native integrations, installer
   cli/                      CLI and terminal interface
-  web/                      Browser client and loopback BFF
+  web/                      Browser client and loopback static server
 packages/
   ai/                       Model providers, protocol adapters, auth, and catalog (@duya/ai)
   harness/                  Pure agent harness framework: protocol, traits, runtime, kits (@duya/harness)
   client/                   Kernel-native client core and local host bootstrapper (@duya/client)
   plugin/                   Unified plugin manifest, activation plan, and Node loader (@duya/plugin)
   tui-sdk/                  Shared TUI extension contract and formatting helpers (@duya/tui-sdk)
-  ui/                       Shared React interface (@duya/ui, private during Desktop Kernel migration)
+  ui/                       React components and semantic styles (@duya/ui)
+  client/src/browser-host/    Shared Desktop/Web product shell and plugin runtime
 agents/
   coding/                   Official Coding Agent package built on @duya/harness (@duya/agent-coding)
 kernel/
@@ -33,17 +34,18 @@ have their own workspace under `kernel/sdks/typescript/packages/`.
 
 ## Product and Kernel boundary
 
-Desktop, CLI/TUI, and Web still use the TypeScript Host for their shipping
-product paths. The Web BFF listens on loopback and connects to a local Host.
-The Rust Kernel is independently buildable and owns its actor, capability,
-durability, and effect-ledger protocols. Product migration to the Kernel is in
-progress; the Kernel protocol and SDKs are not a replacement for the current
-product Host yet.
+Desktop and Web share the browser export of `@duya/client/host` and connect
+to Kernel over authenticated WebSocket. Web serves its browser bundle over
+loopback. Desktop uses Electron IPC for the native control plane. CLI/TUI
+keeps the Node export for local Kernel, model and MCP bootstrap.
+
+The Rust Kernel owns actors, capabilities, durability, and the effect ledger.
+Product and agent packages share the Kernel SDKs and client projections.
 
 The main npm package dependencies are declared in workspace manifests. Avoid
 documenting removed package directories as active workspaces: the current
 shared infrastructure packages are `@duya/ai`, `@duya/harness`, `@duya/client`,
-and `@duya/ui` (still private pending Desktop Kernel migration);
+and `@duya/ui` (private shared components);
 official agents live under `agents/*` (currently `@duya/agent-coding`) and
 consume `@duya/harness` strictly via public exports with no private runtime
 privileges. The CLI distribution selects `@duya/agent-coding` as its default

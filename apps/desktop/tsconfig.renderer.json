@@ -16,6 +16,9 @@
     "types": [
       "node",
       "vite/client"
+    ],
+    "customConditions": [
+      "browser"
     ]
   },
   "include": [

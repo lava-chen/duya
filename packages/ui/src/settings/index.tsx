@@ -1,7 +1,9 @@
 import React, { useId, useState, type ReactNode } from "react";
-import { Button, Dialog, Input } from "../primitives/foundation";
+import { Button } from "../primitives/button";
+import { Dialog } from "../primitives/dialog";
+import { Input } from "../primitives/input";
 
-import { Icon } from "../primitives/workbench";
+import { Icon } from "../primitives/icon";
 
 export { Dialog as SettingsDialog };
 

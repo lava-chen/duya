@@ -1,7 +1,0 @@
-/* Compatibility entry for applications that have not migrated to styles.css. */
-@import "./styles/layers.css";
-@import "./styles/tokens.css";
-@import "./styles/themes/light.css";
-@import "./styles/themes/dark.css";
-@import "./styles/primitives.css";
-@import "./styles/settings.css";

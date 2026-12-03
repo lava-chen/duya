@@ -3,7 +3,7 @@
     --duya-font-sans: system-ui, sans-serif;
     --duya-font-heading: Georgia, "Noto Serif SC", serif;
     --duya-font-mono: ui-monospace, monospace;
-    --duya-text-size: 15px;
+    --duya-text-size: 14px;
     --duya-radius-sm: var(--duya-radius-control);
     --duya-radius-md: 12px;
     --duya-space-1: 4px;
@@ -16,8 +16,11 @@
     --duya-radius-popover: calc(var(--duya-radius-item) + var(--duya-popover-pad));
     --duya-icon-size: 16px;
     --duya-icon-size-sm: 14px;
-    --duya-btn-icon-size: 28px;
-    --duya-row-height: 32px;
+    --duya-btn-icon-size: 24px;
+    --duya-row-height: 28px;
+    --duya-field-height: 28px;
+    --duya-field-line-height: 20px;
+    --duya-settings-row-height: 40px;
     --duya-row-pad-x: 8px;
     --duya-action-cell-width: var(--duya-btn-icon-size);
     --duya-action-gap: 4px;
@@ -25,6 +28,28 @@
     --duya-compact-rail-width: 40px;
     --duya-settings-nav-width: 216px;
     --duya-settings-max-width: 820px;
+    --duya-hub-pad-block: 34px;
+    --duya-hub-pad-inline: 28px;
+    --duya-hub-title-gap: 24px;
+    --duya-hub-title-size: 26px;
+    --duya-hub-entry-pad-block: 14px;
+    --duya-hub-copy-gap: 3px;
+    --duya-settings-nav-pad-block: 20px;
+    --duya-settings-nav-gap: 2px;
+    --duya-field-pad-block: 3px;
+    --duya-banner-pad-block: 10px;
+    --duya-banner-pad-inline: 20px;
+    --duya-control-pad-block: 7px;
+    --duya-control-pad-inline: 10px;
+    --duya-dialog-width: 485px;
+    --duya-dialog-pad: 22px;
+    --duya-dialog-title-size: 1.125em;
+    --duya-dialog-radius: calc(var(--duya-radius-control) + var(--duya-dialog-pad));
+    --duya-menu-width: 200px;
+    --duya-overlay-gutter: 12px;
+    --duya-menu-shadow: 0 8px 24px #0003;
+    --duya-tooltip-size: 13px;
+    --duya-tooltip-radius: calc(var(--duya-radius-control) + var(--duya-space-1));
     --duya-hub-max-width: 880px;
   }
 }

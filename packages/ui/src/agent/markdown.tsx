@@ -1,3 +1,4 @@
+import { CodeBlock } from "./blocks";
 import React from "react";
 import ReactMarkdown from "react-markdown";
 import rehypeKatex from "rehype-katex";
@@ -42,9 +43,7 @@ export function MarkdownView({
                       {lang}
                     </div>
                   ) : null}
-                  <pre className="overflow-x-auto p-3 font-mono text-xs leading-relaxed text-[var(--text)]">
-                    <code>{rawCode}</code>
-                  </pre>
+                  <CodeBlock className="text-xs leading-relaxed">{rawCode}</CodeBlock>
                 </div>
               );
             }

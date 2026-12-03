@@ -12,6 +12,10 @@
     --duya-accent: #146dce;
     --duya-on-accent: #fff;
     --duya-control-off: #767676;
+    --duya-danger: #f08080;
+    --duya-success: #82cc9d;
+    --duya-warning: #edc272;
+    --duya-violet: #d5a2e6;
     --duya-scrim: #0008;
   }
 }

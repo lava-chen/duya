@@ -27,7 +27,8 @@ export function registerHostIpc(current: () => BrowserWindow | undefined, kernel
     if (!["https:", "http:"].includes(url.protocol) || url.username || url.password) throw new Error("Only HTTP(S) links can be opened");
     await shell.openExternal(url.href);
   });
-  handle(ipc.meta, () => ({ version: app.getVersion(), platform: process.platform, isDev: !app.isPackaged }));
+  handle(ipc.meta, () => ({ version: app.getVersion(), platform: process.platform, isDev: !app.isPackaged,
+    localCodingDev: !app.isPackaged && process.env.DUYA_DEV_LOCAL_CODING === "1" && !process.env.DUYA_KERNEL_WS_URL }));
   handle(ipc.theme, (value) => {
     if (!["system", "light", "dark"].includes(String(value))) throw new Error("Invalid theme");
     nativeTheme.themeSource = value as Theme;

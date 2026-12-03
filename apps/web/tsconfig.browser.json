@@ -20,25 +20,13 @@
     "resolveJsonModule": true,
     "isolatedModules": true,
     "forceConsistentCasingInFileNames": true,
-    "baseUrl": ".",
-    "paths": {
-      "@/*": [
-        "../../packages/ui/src/*"
-      ],
-      "@duya/ui": [
-        "../../packages/ui/src/index.ts"
-      ],
-      "@duya/ui/*": [
-        "../../packages/ui/src/*"
-      ]
-    }
+    "customConditions": [
+      "browser"
+    ]
   },
   "include": [
     "src/main.tsx",
-    "src/client/**/*.ts",
-    "../../packages/ui/src/**/*.ts",
-    "../../packages/ui/src/**/*.tsx",
-    "../../apps/desktop/src/renderer/global.d.ts"
+    "src/client/**/*"
   ],
   "exclude": [
     "dist",

@@ -1,0 +1,7 @@
+/* Reuse empty rail space as a drag surface rather than adding a title bar. */
+[data-duya-shell] > [data-duya-slot="rail"] {
+  -webkit-app-region: drag;
+}
+[data-duya-shell] > [data-duya-slot="rail"] :is(button, a, input, select, textarea, nav, [role="button"]) {
+  -webkit-app-region: no-drag;
+}

@@ -1,0 +1,27 @@
+@layer duya.primitives {
+  .duya-message-list { display: grid; gap: var(--duya-space-3); }
+  .duya-thinking-block, .duya-tool-card { padding: 6px 12px; border: 1px solid var(--duya-border-subtle); border-radius: var(--duya-radius-item); background: var(--duya-bg-surface); font-size: .82em; }
+  .duya-thinking-block { color: var(--duya-text-secondary); }
+  .duya-thinking-block summary, details.duya-tool-card summary { cursor: pointer; }
+  .duya-thinking-block div { white-space: pre-wrap; overflow-wrap: anywhere; margin-block-start: 4px; }
+  .duya-tool-card { font-family: var(--duya-font-mono); }
+  .duya-tool-heading strong { color: var(--duya-accent); padding-inline-end: 8px; }
+  .duya-tool-heading span { color: var(--duya-text-secondary); overflow-wrap: anywhere; }
+  .duya-tool-card[data-status="error"] { border-color: var(--duya-danger, #b84242); }
+  .duya-diff { tab-size: 4; }
+  .duya-diff span[data-diff="add"] { color: var(--duya-success, #347e55); }
+  .duya-diff span[data-diff="remove"] { color: var(--duya-danger, #b84242); }
+  .duya-diff span:is([data-diff="hunk"],[data-diff="file"]) { color: var(--duya-accent); }
+  .duya-composer { display: flex; align-items: end; gap: var(--duya-space-2); border-block-start: 1px solid var(--duya-border-subtle); padding: var(--duya-space-3); }
+  .duya-composer textarea { flex: 1; min-inline-size: 0; min-block-size: 36px; max-block-size: 180px; resize: vertical; }
+  .duya-composer button[type="submit"]:not(:disabled) { background: var(--duya-accent); color: var(--duya-on-accent); }
+  .duya-agent-code [data-ansi-bold] { font-weight: 700; }
+  .duya-agent-code :is([data-ansi-tone="1"],[data-ansi-tone="9"]) { color: var(--duya-danger, #b84242); }
+  .duya-agent-code :is([data-ansi-tone="2"],[data-ansi-tone="10"]) { color: var(--duya-success, #347e55); }
+  .duya-agent-code :is([data-ansi-tone="3"],[data-ansi-tone="11"]) { color: var(--duya-warning, #9c6500); }
+  .duya-agent-code :is([data-ansi-tone="4"],[data-ansi-tone="12"],[data-ansi-tone="6"],[data-ansi-tone="14"]) { color: var(--duya-accent, #146dce); }
+  .duya-agent-code :is([data-ansi-tone="5"],[data-ansi-tone="13"]) { color: var(--duya-violet, #a353ad); }
+  .duya-agent-code :is([data-ansi-tone="0"],[data-ansi-tone="8"],[data-ansi-tone="7"],[data-ansi-tone="15"]) { color: var(--duya-text-secondary); }
+}
+
+@layer duya.primitives { .duya-plain-text { white-space: pre-wrap; overflow-wrap: anywhere; font: inherit; } }

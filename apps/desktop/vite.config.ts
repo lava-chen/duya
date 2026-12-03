@@ -6,10 +6,10 @@ const repoRoot = path.resolve(__dirname, '../..');
 
 export default defineConfig({
   root: process.env.DUYA_MOCK_UI === '1' ? repoRoot : __dirname,
-  publicDir: path.join(repoRoot, 'packages/ui/public'),
+  publicDir: false,
   cacheDir: path.join(repoRoot, '.cache', process.env.DUYA_MOCK_UI === '1' ? 'vite-mock' : 'vite-desktop'),
   plugins: [react()],
-  css: { postcss: path.join(repoRoot, 'packages/ui') },
+  css: { postcss: path.join(repoRoot, 'packages/client') },
   base: './',
   resolve: {
     // Resolve `.ts` before `.js` so the dev server always picks up the
@@ -23,7 +23,6 @@ export default defineConfig({
     alias: [
       { find: '@', replacement: path.resolve(repoRoot, './packages/ui/src') },
       { find: '@duya/ui/styles.css', replacement: path.resolve(repoRoot, './packages/ui/src/styles/index.css') },
-      { find: '@duya/ui/workbench.css', replacement: path.resolve(repoRoot, './packages/ui/src/styles/workbench.css') },
       { find: /^@duya\/ui\/(.*)$/, replacement: path.resolve(repoRoot, './packages/ui/src') + '/$1' },
       { find: '@duya/ui', replacement: path.resolve(repoRoot, './packages/ui/src/index.ts') },
     ],

@@ -3,6 +3,7 @@
 
 pub mod host;
 mod local_settings;
+mod workspace_files;
 pub mod server;
 pub mod state;
 

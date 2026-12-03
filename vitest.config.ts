@@ -61,6 +61,7 @@ export default defineConfig({
     environment: 'node',
     include: [
       'packages/ui/src/**/*.test.ts',
+      'packages/client/src/browser-host/**/*.test.tsx',
       'packages/ui/src/**/*.test.tsx',
       'packages/ui/src/**/*.spec.ts',
       'apps/desktop/src/main/**/*.test.ts',
@@ -103,10 +104,10 @@ export default defineConfig({
     // up the latest source instead of stale committed `.js` artifacts.
     extensions: ['.mjs', '.mts', '.ts', '.tsx', '.js', '.jsx', '.json'],
     alias: [
+      { find: '@duya/client/host/workbench.css', replacement: path.resolve(__dirname, 'packages/client/src/browser-host/styles/workbench.css') },
       ...WORKSPACE_SOURCE_ALIASES,
       { find: '@', replacement: path.resolve(__dirname, './packages/ui/src') },
       { find: '@duya/ui/styles.css', replacement: path.resolve(__dirname, './packages/ui/src/styles/index.css') },
-      { find: '@duya/ui/workbench.css', replacement: path.resolve(__dirname, './packages/ui/src/styles/workbench.css') },
       { find: /^@duya\/ui\/(.*)$/, replacement: path.resolve(__dirname, './packages/ui/src') + '/$1' },
       { find: '@duya/ui', replacement: path.resolve(__dirname, './packages/ui/src/index.ts') },
       // Test the same native module copy used by the Host and CLI.

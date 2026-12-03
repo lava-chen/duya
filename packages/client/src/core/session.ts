@@ -67,11 +67,12 @@ export interface SessionSummary {
 export function createLocalWorkspaceBinding(
   cwd: string,
   profile: SecurityProfile = "workspace",
+  extraRoots: readonly string[] = [],
 ): EnvironmentBinding {
   return {
     environment: { kind: "local", id: "local:default" },
     workspace: {
-      roots: [{ path: cwd, mode: "read_write" }],
+      roots: [...new Set([cwd, ...extraRoots])].map((path) => ({ path, mode: "read_write" })),
       cwd,
       alias: "/workspace",
     },
@@ -126,6 +127,7 @@ export interface OpenSessionHandle {
   readonly protocol: string | null;
   readonly traits: string[];
   readonly store: SessionStore;
+  readonly environment?: EnvironmentBinding | null;
   send(payload: JsonValue, idempotencyKey?: string): Promise<{ seq: number; actor_woken: boolean }>;
   steer(payload: JsonValue, idempotencyKey?: string): Promise<{ seq: number; actor_woken: boolean }>;
   respondInteraction(
@@ -164,6 +166,19 @@ const DEFAULT_SUPERVISION: SupervisionPolicy = {
 
 export class DuyaSessionClient {
   constructor(readonly kernel: KernelClient) {}
+
+  async listWorkspaceFiles(actorId: string, path: string, cursor?: string) {
+    return await this.kernel.call("workspace.files.list", { actor_id: actorId, path, cursor: cursor ?? null }) as {
+      entries: { name: string; kind: "file" | "dir" | "other" }[];
+      next_cursor: string | null;
+    };
+  }
+
+  async readWorkspaceFile(actorId: string, path: string): Promise<string> {
+    const result = await this.kernel.call("workspace.files.read", { actor_id: actorId, path }) as { content: string };
+    return result.content;
+  }
+
 
   async createSession(
     input: CreateSessionInput,
@@ -296,6 +311,7 @@ export class DuyaSessionClient {
       protocol,
       traits,
       store,
+      environment: actor.environment ?? null,
       send: (payload: JsonValue, idempotencyKey?: string) =>
         activeClient.channels.send({
           actor_id: actorId,

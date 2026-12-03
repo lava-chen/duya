@@ -3,9 +3,9 @@
   "version": "0.1.0",
   "private": true,
   "type": "module",
-  "description": "Local-only Duya Web client and BFF",
+  "description": "Local browser shell for Duya Kernel",
   "scripts": {
-    "build": "npm run build:deps && npm run typecheck:source && node scripts/build-server.mjs && vite build --config vite.config.ts",
+    "build": "npm run build:deps && npm run typecheck:source && tsc -p tsconfig.json && vite build --config vite.config.ts",
     "typecheck": "npm run build:deps && npm run typecheck:source",
     "dev": "vite --config vite.config.ts",
     "start": "node dist/server/main.js",
@@ -17,26 +17,19 @@
   },
   "dependencies": {
     "@duya/agent-coding": "^0.1.0",
-    "@duya/agent-protocol": "0.1.0",
-    "@duya/client-core": "0.1.0",
     "@duya/client": "^0.1.0",
     "@duya/client-sdk": "^0.1.0",
-    "@duya/host": "0.1.0",
-    "@duya/plugin": "^0.1.0",
-    "@duya/ui": "0.1.0",
     "react": "^19.2.6",
     "react-dom": "^19.2.6",
-    "ws": "^8.20.1"
+    "@duya/ui": "0.1.0"
   },
   "devDependencies": {
     "@vitejs/plugin-react": "^4.3.4",
     "@types/node": "^20.0.0",
     "@types/react": "^19.2.14",
     "@types/react-dom": "^19.2.3",
-    "@types/ws": "^8.18.1",
     "typescript": "^5.3.3",
-    "vite": "^6.4.5",
-    "esbuild": "^0.27.7"
+    "vite": "^6.4.5"
   },
   "files": [
     "dist"

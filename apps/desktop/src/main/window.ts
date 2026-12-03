@@ -25,11 +25,21 @@ export function openWindow(): BrowserWindow {
   } catch { /* Missing or malformed local preferences do not prevent launch. */ }
   const window = new BrowserWindow({
     width: 1120, height: 820, ...bounds, minWidth: 700, minHeight: 500, show: false, title: "Duya",
+    frame: false, autoHideMenuBar: true,
     webPreferences: {
       preload: join(__dirname, "preload.cjs"),
       sandbox: true, contextIsolation: true, nodeIntegration: false, webviewTag: false,
     },
   });
+  window.setMenuBarVisibility(false);
+  if (process.platform !== "darwin") {
+    window.webContents.on("before-input-event", (event, input) => {
+      if (input.type === "keyDown" && input.control && !input.alt && !input.shift && input.key.toLowerCase() === "w") {
+        event.preventDefault();
+        window.close();
+      }
+    });
+  }
   window.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
   const guard = (event: Electron.Event, url: string) => { if (url !== rendererUrl) event.preventDefault(); };
   window.webContents.on("will-navigate", guard);

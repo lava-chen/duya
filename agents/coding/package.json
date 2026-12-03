@@ -64,7 +64,9 @@
   "dependencies": {
     "@duya/ai": "^0.1.0",
     "@duya/harness": "^0.1.0",
-    "@duya/protocol": "^0.1.0"
+    "@duya/protocol": "^0.1.0",
+    "@duya/plugin": "^0.1.0",
+    "@duya/ui": "0.1.0"
   },
   "peerDependencies": {
     "@duya/tui-sdk": "^0.1.0"
@@ -78,6 +80,7 @@
     "@duya/tui-sdk": "^0.1.0",
     "@types/node": "^22.10.0",
     "typescript": "^5.3.3",
-    "vitest": "^5.0.5"
+    "vitest": "^5.0.5",
+    "@duya/client": "^0.1.0"
   }
 }

@@ -1,3 +1,4 @@
+import { AnsiOutput, ToolCallCard } from "@duya/ui/agent";
 import React, { useState } from "react";
 import {
   CODING_PROTOCOL_ID,
@@ -7,7 +8,7 @@ import {
   type CodingQuestionOption,
 } from "../protocol.js";
 import type { PendingInteraction } from "@duya/harness/traits/interaction";
-import type { UiExtension, UiRenderContext } from "@duya/ui/extensions";
+import type { UiExtension, UiRenderContext } from "@duya/client/host";
 
 function strField(input: Record<string, unknown>, ...keys: string[]): string | undefined {
   for (const key of keys) {
@@ -246,8 +247,7 @@ function CodingQuestionCard({
 /**
  * Built-in Coding Agent UI extension (`duya.coding/v1`).
  *
- * Strictly the ONLY file inside `packages/ui/src/extensions/` allowed to import
- * `@duya/agent-coding/protocol`.
+ * Coding owns its protocol-specific renderer registrations.
  */
 export function createCodingUiExtension(): UiExtension {
   return {
@@ -271,15 +271,8 @@ export function createCodingUiExtension(): UiExtension {
                 ? strField(input, "pattern", "path")
                 : strField(input, "path", "file_path", "filePath");
           return (
-            <div
-              key={toolCallId ?? `coding:${name}:${summary ?? ""}`}
-              data-duya-tool-call={name}
-              className="flex items-center gap-2 rounded-lg border border-[var(--border)] bg-[var(--surface)] px-3 py-1.5 text-xs"
-            >
-              <span className="font-mono font-semibold text-[var(--accent)]">{name}</span>
-              {summary ? (
-                <span className="truncate font-mono text-[var(--muted)]">{summary}</span>
-              ) : null}
+            <div key={toolCallId ?? `coding:${name}:${summary ?? ""}`} data-duya-tool-call={name}>
+              <ToolCallCard name={name} summary={summary} />
             </div>
           );
         },
@@ -293,26 +286,11 @@ export function createCodingUiExtension(): UiExtension {
               : JSON.stringify(entry.output ?? "");
           const preview = text.length > 240 ? `${text.slice(0, 237)}...` : text;
           return (
-            <div
-              key={`coding:tr:${entry.toolCallId}`}
-              data-duya-tool-result={entry.toolName}
-              className="rounded-lg border border-[var(--border)] bg-[var(--surface)] px-3 py-1.5 text-xs"
-            >
-              <div className="flex items-center gap-2 font-mono">
-                <span className={entry.ok ? "text-[var(--success)]" : "text-[var(--error)]"}>
-                  {entry.ok ? "✓" : "✗"}
-                </span>
-                <span className="font-medium text-[var(--text)]">{entry.toolName}</span>
-              </div>
-              {!entry.ok ? (
-                <div className="mt-1 font-mono text-[11px] text-[var(--error)]">
-                  {entry.error ?? "failed"}
-                </div>
-              ) : preview ? (
-                <div className="mt-1 truncate font-mono text-[11px] text-[var(--muted)]">
-                  {preview}
-                </div>
-              ) : null}
+            <div key={`coding:tr:${entry.toolCallId}`} data-duya-tool-result={entry.toolName}>
+              <ToolCallCard name={entry.toolName} status={entry.ok ? "success" : "error"}
+                summary={entry.ok ? "✓" : "✗"}>
+                <AnsiOutput text={entry.ok ? preview : entry.error ?? "failed"} />
+              </ToolCallCard>
             </div>
           );
         },

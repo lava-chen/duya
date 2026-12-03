@@ -1,0 +1,128 @@
+//! Read-only workspace browsing for clients on the authenticated local endpoint.
+
+use duya_protocol::{
+    FsReadResult, JsonValue, KernelError, KernelErrorCode, MountMode, MountSpec, ReadScope,
+};
+use kernel_drivers::DispatchContext;
+use kernel_environment::compile_effective_policy;
+use serde::Deserialize;
+use serde_json::json;
+use tokio_util::sync::CancellationToken;
+
+use crate::KernelHost;
+
+#[derive(Deserialize)]
+struct Request {
+    actor_id: String,
+    path: String,
+    cursor: Option<String>,
+}
+
+pub(crate) async fn read(
+    host: &KernelHost,
+    list: bool,
+    payload: JsonValue,
+) -> Result<JsonValue, KernelError> {
+    let invalid = |message| KernelError::new(KernelErrorCode::InvalidArgument, message);
+    let request: Request =
+        serde_json::from_value(payload).map_err(|_| invalid("Invalid workspace file request"))?;
+    if request.path.len() > 4096
+        || request.path.contains(['\\', '\0'])
+        || (!request.path.is_empty()
+            && request
+                .path
+                .split('/')
+                .any(|part| matches!(part, "" | "." | "..")))
+        || (!list && request.path.is_empty())
+        || request
+            .cursor
+            .as_ref()
+            .is_some_and(|cursor| cursor.len() > 4096)
+    {
+        return Err(invalid("Expected a relative workspace path"));
+    }
+
+    let actor = host.storage.get_actor(&request.actor_id)?.ok_or_else(|| {
+        KernelError::new(
+            KernelErrorCode::ActorNotFound,
+            "Workspace actor does not exist",
+        )
+    })?;
+    // Rebuild the scope on each request from the current actor, never from a browser path.
+    let (root, effective_policy) = if let Some(binding) = &actor.environment {
+        let mut policy = compile_effective_policy(binding, None, &host.compile_opts)?;
+        let root = policy.workspace_roots[0].path.clone();
+        policy.policy.read = ReadScope::Roots {
+            roots: vec![root.clone()],
+            deny: policy.policy.read.deny().to_vec(),
+        };
+        policy.policy.write_roots.clear();
+        policy.alias = None;
+        (root, Some(policy))
+    } else {
+        let mount = actor
+            .mounts
+            .iter()
+            .find(|mount| mount.virtual_path == "/workspace")
+            .or_else(|| actor.mounts.first())
+            .ok_or_else(|| invalid("Actor has no mounted workspace"))?;
+        (mount.host_path.clone(), None)
+    };
+    let path = if request.path.is_empty() {
+        root.clone()
+    } else {
+        format!("{}/{}", root.trim_end_matches('/'), request.path)
+    };
+    let context = DispatchContext {
+        actor_id: request.actor_id,
+        call_id: String::new(),
+        mounts: vec![MountSpec {
+            virtual_path: root.clone(),
+            host_path: root,
+            mode: MountMode::ReadOnly,
+        }],
+        stream: false,
+        timeout_ms: None,
+        cancel: CancellationToken::new(),
+        delta_tx: None,
+        allow_private_ips: false,
+        max_response_bytes: None,
+        environment: None,
+        effective_policy,
+    };
+    if list {
+        return Ok(host
+            .drivers
+            .fs
+            .invoke(
+                "readdir",
+                json!({
+                    "path": path, "cursor": request.cursor, "limit": 256,
+                }),
+                &context,
+            )
+            .await?
+            .output);
+    }
+    let result = host
+        .drivers
+        .fs
+        .invoke(
+            "read",
+            json!({ "path": path, "encoding": "utf8" }),
+            &context,
+        )
+        .await?;
+    let file: FsReadResult = serde_json::from_value(result.output).map_err(|_| {
+        KernelError::new(
+            KernelErrorCode::InternalError,
+            "Invalid workspace file response",
+        )
+    })?;
+    if !file.eof || file.encoding != duya_protocol::FileEncoding::Utf8 || file.data.contains('\0') {
+        return Err(invalid(
+            "Workspace preview requires a UTF-8 text file of at most 1 MiB",
+        ));
+    }
+    Ok(json!({ "content": file.data }))
+}

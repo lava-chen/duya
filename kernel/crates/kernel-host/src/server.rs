@@ -190,6 +190,8 @@ async fn run_ws_server_inner(
     Ok(())
 }
 
+// Tungstenite's handshake callback requires its unboxed HTTP error response.
+#[allow(clippy::result_large_err)]
 async fn handle_ws_connection(
     host: Arc<KernelHost>,
     stream: TcpStream,
@@ -279,6 +281,13 @@ async fn handle_ws_connection(
         else {
             continue;
         };
+        if auth.is_some() && matches!(op.as_str(), "workspace.files.list" | "workspace.files.read") {
+            match crate::workspace_files::read(&host, op == "workspace.files.list", payload).await {
+                Ok(value) => send_ok(&out_tx, id, value),
+                Err(error) => send_err(&out_tx, id, error),
+            }
+            continue;
+        }
         if let Some(settings) = auth.as_ref().filter(|_| op.starts_with("config.")) {
             let settings = settings.clone();
             let tx = out_tx.clone();

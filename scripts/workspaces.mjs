@@ -36,7 +36,8 @@ export function workspaceClosure(workspaces, targets) {
         if (directory.startsWith('kernel/') && !local.directory.startsWith('kernel/')) {
           throw new Error(`Kernel workspace ${name} depends on ${dependency} outside kernel/`);
         }
-        if (directory.startsWith('agents/') && local.directory === 'packages/client') {
+        // Agent runtime stays SDK-only. Its separately bundled browser UI can use the product host.
+        if (directory.startsWith('agents/') && local.directory === 'packages/client' && dependencies !== manifest.devDependencies) {
           throw new Error(`Agent workspace ${name} must not depend on ${dependency}`);
         }
         if (directory === 'packages/harness' && local.directory.startsWith('agents/')) {

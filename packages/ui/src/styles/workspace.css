@@ -1,0 +1,18 @@
+@layer duya.primitives {
+  .duya-split-pane { min-block-size: 0; min-inline-size: 0; flex: 1; display: grid; grid-template-columns: minmax(0,1fr); }
+  .duya-split-content { display: flex; min-block-size: 0; min-inline-size: 0; overflow: hidden; }
+  .duya-split-handle { cursor: col-resize; touch-action: none; inline-size: 8px; background: var(--duya-border-subtle); }
+  .duya-split-handle:is(:hover,:focus-visible) { background: var(--duya-accent); }
+  .duya-tree { list-style: none; margin: 0; padding: 0; }
+  .duya-tree .duya-tree { padding-inline-start: 16px; }
+  .duya-tree button, .duya-tab-bar button { font: inherit; color: inherit; border: 0; background: transparent; border-radius: var(--duya-radius-item); cursor: pointer; }
+  .duya-tree button { display: block; inline-size: 100%; text-align: start; min-block-size: var(--duya-row-height); padding: 2px var(--duya-row-pad-x); overflow-wrap: anywhere; }
+  .duya-tab-bar { display: flex; overflow: auto; gap: 4px; }
+  .duya-tab-bar button { white-space: nowrap; min-block-size: var(--duya-row-height); padding: 2px var(--duya-row-pad-x); }
+  .duya-tree button:is(:hover,[aria-current="true"]), .duya-tab-bar button:is(:hover,[aria-selected="true"]) { background: var(--duya-bg-selected); }
+  .duya-tree button:focus-visible, .duya-tab-bar button:focus-visible { outline: 2px solid var(--duya-focus); outline-offset: -2px; }
+  .duya-workspace-panel { display: flex; flex: 1; min-block-size: 0; min-inline-size: 0; flex-direction: column; overflow: hidden; background: var(--duya-bg-elevated); border: 1px solid var(--duya-border-subtle); border-radius: var(--duya-radius-md); }
+  .duya-workspace-panel > header { padding: 8px 12px; border-block-end: 1px solid var(--duya-border-subtle); font-size: .82em; }
+  .duya-workspace-panel > header h2 { display: flex; gap: 8px; align-items: center; min-inline-size: 0; margin: 0; }
+  .duya-workspace-panel-content { flex: 1; min-block-size: 0; overflow: auto; padding: 12px; }
+}

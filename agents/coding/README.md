@@ -34,13 +34,15 @@ For a custom lifecycle, call `createCodingActor(options)` directly; it accepts c
 | Mode | Workspace files | Shell and configured MCP tools |
 | --- | --- | --- |
 | `ask` (default) | Allow reads and writes on mounted paths | Require approval |
-| `full-access` | Allow reads and writes on mounted paths | Allow without approval |
+| `auto-approve` | Allow reads and writes on mounted paths | Allow without approval |
 
-Choose a mode with `duya tui --permissions ask` or `duya tui --permissions full-access`. The flag also applies to `duya run` and `duya session new`. The Kernel enforces the session's mounts and process sandbox configuration in both modes. Existing sessions keep their grants. `--yolo` selects `full-access`.
+Choose a mode with `duya tui --permissions ask` or `duya tui --permissions auto-approve`. The flag also applies to `duya run` and `duya session new`. The Kernel enforces the session's mounts and process sandbox configuration in both modes. Existing sessions keep their grants. `--yolo` selects `auto-approve`.
 
 When a run needs approval, text output provides the session ID and JSON output emits an `approval_required` event. Open the session in the TUI to review the request.
 
-In the TUI, open `/permission` and choose `ask` or `full-access`. The command is available before the first prompt. The client updates the current session's shell and MCP grants in one Kernel transaction, and subsequent calls use the new policy. A command that is already running continues under its original decision. Pending approval requests can still be approved or denied in the TUI.
+For new sessions, use `--profile workspace|read_only|strict|host` and repeat `--root <directory>` to add workspace roots. In the TUI, use `/root <directory>` before opening the `/new` profile menu. The status bar shows the session profile and the last reported process backend. Host profile runs commands with your OS user permissions. The approval policy still applies.
+
+In the TUI, open `/permission` and choose `ask` or `auto-approve`. The command is available before the first prompt. The client updates the current session's shell and MCP grants in one Kernel transaction, and subsequent calls use the new policy. A command that is already running continues under its original decision. Pending approval requests can still be approved or denied in the TUI.
 
 ## Slash commands
 

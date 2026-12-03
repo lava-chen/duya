@@ -11,7 +11,6 @@
     "build:electron": "node scripts/build-workbench-electron.mjs",
     "build:workbench-electron": "npm run build:electron",
     "dev": "npm run build:deps && npm run build:electron && concurrently -k \"npm run dev:renderer -- --host 127.0.0.1 --port 3000 --strictPort\" \"wait-on http://127.0.0.1:3000 && node scripts/launch-workbench-electron.mjs\"",
-    "dev:workbench": "npm run dev",
     "dev:renderer": "vite --config vite.config.ts",
     "typecheck": "npm run build:deps && npm run typecheck:source",
     "typecheck:source": "tsc -p tsconfig.main.json && tsc -p tsconfig.preload.json && tsc -p tsconfig.renderer.json",

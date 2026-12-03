@@ -5,13 +5,11 @@ import { fileURLToPath } from "node:url";
 import ts from "typescript";
 
 const repo = fileURLToPath(new URL("../", import.meta.url));
-const uiExtRoot = "packages/ui/src/extensions";
-const uiRuntimeRoot = "packages/ui/src/runtime";
-const uiShellEngineRoot = "packages/ui/src/shell-engine";
-const uiSandboxRoot = "packages/ui/src/sandbox";
-const uiShellsRoot = "packages/ui/src/shells";
+const uiExtRoot = "packages/client/src/browser-host/extensions";
+const uiRuntimeRoot = "packages/client/src/browser-host/runtime";
+const uiShellEngineRoot = "packages/client/src/browser-host/shell-engine";
+const uiSandboxRoot = "packages/client/src/browser-host/sandbox";
 const builtinPrefix = `${uiExtRoot}/builtin/`;
-const pureWallModel = "packages/ui/src/components/layout/panels/layout-model";
 
 const publicUiExt = new Set([
   "react",
@@ -23,7 +21,10 @@ const publicUiExt = new Set([
   "remark-math",
   "rehype-katex",
   "@duya/protocol",
-  "@duya/client",
+  "@duya/client-sdk/ws",
+  "@duya/ui/agent",
+  "@duya/ui/workspace",
+  "@duya/ui/shell",
   "@duya/harness/protocol",
   "@duya/harness/traits/artifacts",
   "@duya/harness/traits/conversation",
@@ -31,7 +32,7 @@ const publicUiExt = new Set([
   "@duya/plugin",
 ]);
 
-const encapsulatedPrefixes = [`${uiExtRoot}/builtin/`, `${uiShellsRoot}/`];
+const encapsulatedPrefixes = [`${uiExtRoot}/builtin/`];
 const violations = [];
 const inside = (directory, file) => file === directory || file.startsWith(directory + "/");
 
@@ -55,10 +56,7 @@ function check(file, specifier) {
       inside(uiRuntimeRoot, targetStem) ||
       inside(uiShellEngineRoot, targetStem) ||
       inside(uiSandboxRoot, targetStem) ||
-      inside(uiShellsRoot, targetStem) ||
-      (path === `${builtinPrefix}markdown/index.tsx` && targetStem === "packages/ui/src/agent/markdown") ||
-      (path === `${uiExtRoot}/host-context.ts` && targetStem === "packages/ui/src/shell/theme-overrides") ||
-      (path === `${uiShellEngineRoot}/wall-layout.ts` && targetStem === pureWallModel);
+      ["packages/client/src/core/index", "packages/client/src/browser-host/views"].includes(targetStem);
 
     // Built-in extension and shell internals are encapsulated per subdirectory.
     if (allowed) {
@@ -79,7 +77,7 @@ function check(file, specifier) {
 
     // Core shell-engine and sandbox never import concrete extensions or shells.
     if (allowed && (inside(uiShellEngineRoot, path) || inside(uiSandboxRoot, path))) {
-      if (inside(`${uiExtRoot}/builtin`, targetStem) || inside(uiShellsRoot, targetStem)) {
+      if (inside(`${uiExtRoot}/builtin`, targetStem)) {
         allowed = false;
       }
     }
@@ -95,7 +93,7 @@ function check(file, specifier) {
   if (!allowed) violations.push(`${path}: ${name}`);
 }
 
-for (const directory of [uiExtRoot, uiRuntimeRoot, uiShellEngineRoot, uiSandboxRoot, uiShellsRoot]) {
+for (const directory of [uiExtRoot, uiRuntimeRoot, uiShellEngineRoot, uiSandboxRoot]) {
   for (const file of globSync(`${directory}/**/*.{ts,tsx}`, {
     cwd: repo,
     exclude: ["**/*.test.ts", "**/*.test.tsx"],
@@ -117,6 +115,42 @@ for (const directory of [uiExtRoot, uiRuntimeRoot, uiShellEngineRoot, uiSandboxR
           (ts.isIdentifier(node.expression) && node.expression.text === "require"))
       ) {
         check(file, node.arguments[0]);
+      }
+      ts.forEachChild(node, visit);
+    }
+    visit(source);
+  }
+}
+
+// Portable views must stay independent of apps, runtime and the legacy tree.
+const componentRoots = ["primitives", "settings", "shell", "workspace", "agent"]
+  .map(directory => `packages/ui/src/${directory}`);
+const visualDependencies = new Set([
+  "react", "react-dom", "@floating-ui/react", "lucide-react", "react-markdown",
+  "remark-gfm", "remark-math", "rehype-katex",
+]);
+for (const directory of componentRoots) {
+  for (const file of globSync(`${directory}/**/*.{ts,tsx}`, { cwd: repo, exclude: ["**/*.test.ts", "**/*.test.tsx"] })) {
+    const source = ts.createSourceFile(file, readFileSync(resolve(repo, file), "utf8"), ts.ScriptTarget.Latest, true);
+    function checkComponentImport(specifier) {
+      if (!specifier || !ts.isStringLiteralLike(specifier)) {
+        violations.push(`${file}: dynamic component dependencies must be statically known`);
+        return;
+      }
+      const name = specifier.text;
+      const target = name.startsWith(".") ? relative(repo, resolve(repo, dirname(file), name)).replaceAll("\\", "/") : undefined;
+      if (target ? !componentRoots.some(root => inside(root, target)) : !visualDependencies.has(name)) {
+        violations.push(`${file}: non-visual dependency ${name}`);
+      }
+    }
+    function visit(node) {
+      if (ts.isImportDeclaration(node) || (ts.isExportDeclaration(node) && node.moduleSpecifier)) {
+        checkComponentImport(node.moduleSpecifier);
+      } else if (ts.isImportTypeNode(node) && ts.isLiteralTypeNode(node.argument)) {
+        checkComponentImport(node.argument.literal);
+      } else if (ts.isCallExpression(node) && (node.expression.kind === ts.SyntaxKind.ImportKeyword
+        || (ts.isIdentifier(node.expression) && node.expression.text === "require"))) {
+        checkComponentImport(node.arguments[0]);
       }
       ts.forEachChild(node, visit);
     }

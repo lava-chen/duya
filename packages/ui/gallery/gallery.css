@@ -1,0 +1,6 @@
+body { margin: 0; }
+.gallery [data-duya-shell]:not([data-settings="true"]) { grid-template-columns: 240px minmax(0, 1fr); }
+.gallery-rail { display: flex; flex-direction: column; height: 100%; padding: var(--duya-space-1); }
+.gallery-tools { display: flex; gap: var(--duya-space-1); padding: var(--duya-space-2); }
+.gallery-menu { margin-top: auto; }
+.gallery-workspace { padding: var(--duya-space-2); }

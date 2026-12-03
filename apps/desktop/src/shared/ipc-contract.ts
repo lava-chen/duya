@@ -9,7 +9,7 @@ export interface DuyaHostApi {
   dialog: { pickDirectory(): Promise<string | null> };
   shell: { openExternal(url: string): Promise<void> };
   app: {
-    getMeta(): Promise<{ version: string; platform: string; isDev: boolean }>;
+    getMeta(): Promise<{ version: string; platform: string; isDev: boolean; localCodingDev: boolean }>;
     setThemeSource(source: Theme): Promise<void>;
   };
 }

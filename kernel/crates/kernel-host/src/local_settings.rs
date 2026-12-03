@@ -128,7 +128,7 @@ impl LocalSettings {
         match op {
             "config.models.list" => self.models(),
             "config.models.save" => self.save_model(&payload),
-            "config.plugins.list" => self.plugins(),
+            "config.plugins.list" => self.plugins(Self::ui_target(&payload)?),
             "config.plugins.toggle" => self.toggle_plugin(&payload),
             "config.plugins.open" => self.open_plugin(&payload),
             _ => Err(invalid("Unknown configuration operation")),
@@ -242,7 +242,17 @@ impl LocalSettings {
         Ok(value)
     }
 
-    fn sandbox_entry<'a>(manifest: &'a Value) -> Option<&'a str> {
+    fn ui_target(input: &Value) -> Result<&str, KernelError> {
+        match input.get("target") {
+            None => Ok("desktop"),
+            Some(Value::String(target)) if matches!(target.as_str(), "desktop" | "web") => {
+                Ok(target.as_str())
+            }
+            _ => Err(invalid("Invalid plug-in UI target")),
+        }
+    }
+
+    fn sandbox_entry<'a>(manifest: &'a Value, target: &str) -> Option<&'a str> {
         let ui = manifest.get("contributes")?.get("ui")?;
         if ui
             .get("trustTier")
@@ -253,7 +263,7 @@ impl LocalSettings {
             return None;
         }
         if let Some(targets) = ui.get("targets") {
-            if !targets.as_array()?.iter().any(|t| t == "desktop") {
+            if !targets.as_array()?.iter().any(|t| t == target) {
                 return None;
             }
         }
@@ -264,8 +274,9 @@ impl LocalSettings {
 
     fn open_plugin(&self, input: &Value) -> Result<Value, KernelError> {
         let id = field(input, "id")?;
+        let target = Self::ui_target(input)?;
         if !self
-            .plugins()?
+            .plugins(target)?
             .as_array()
             .expect("list")
             .iter()
@@ -286,7 +297,7 @@ impl LocalSettings {
             if manifest["id"] != id {
                 continue;
             }
-            let entry = Self::sandbox_entry(&manifest)
+            let entry = Self::sandbox_entry(&manifest, target)
                 .ok_or_else(|| invalid("Unsupported plug-in view"))?;
             let root = path
                 .canonicalize()
@@ -309,7 +320,7 @@ impl LocalSettings {
         Err(invalid("Plug-in view was not found"))
     }
 
-    fn plugins(&self) -> Result<Value, KernelError> {
+    fn plugins(&self, target: &str) -> Result<Value, KernelError> {
         let prefs = self.plugin_file()?;
         let enabled = ids(&prefs, "enabled")?;
         let disabled = ids(&prefs, "disabled")?;
@@ -335,7 +346,7 @@ impl LocalSettings {
                 if items.iter().any(|v| v["id"] == id) {
                     continue;
                 }
-                items.push(json!({"id":id,"name":m["name"].as_str().unwrap_or(id),"description":m["description"].as_str().map(|s| s.chars().take(200).collect::<String>()),"view":Self::sandbox_entry(&m).is_some(),"enabled":!disabled.iter().any(|p| p == id) && (enabled.is_empty() || enabled.iter().any(|p| p == id))}));
+                items.push(json!({"id":id,"name":m["name"].as_str().unwrap_or(id),"description":m["description"].as_str().map(|s| s.chars().take(200).collect::<String>()),"view":Self::sandbox_entry(&m, target).is_some(),"enabled":!disabled.iter().any(|p| p == id) && (enabled.is_empty() || enabled.iter().any(|p| p == id))}));
             }
         }
         Ok(json!(items))
@@ -343,11 +354,12 @@ impl LocalSettings {
 
     fn toggle_plugin(&self, input: &Value) -> Result<Value, KernelError> {
         let id = field(input, "id")?;
+        let target = Self::ui_target(input)?;
         let on = input["enabled"]
             .as_bool()
             .ok_or_else(|| invalid("Invalid plug-in preference"))?;
         if !self
-            .plugins()?
+            .plugins(target)?
             .as_array()
             .expect("list")
             .iter()
@@ -368,6 +380,6 @@ impl LocalSettings {
         }
         prefs["disabled"] = json!(disabled);
         write(&self.root.join("plugins.json"), &prefs)?;
-        self.plugins()
+        self.plugins(target)
     }
 }

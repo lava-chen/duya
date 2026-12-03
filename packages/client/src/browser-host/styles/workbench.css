@@ -1,0 +1,50 @@
+/* Shared workbench foundation. Feature rules belong with their extension. */
+@import "tailwindcss" source(none);
+
+@source "../extensions";
+@source "../../../../ui/src/agent";
+@source "../runtime";
+@source "../shell-engine";
+@plugin "@tailwindcss/typography";
+
+@theme {
+  --color-background: var(--main-bg);
+  --color-foreground: var(--foreground);
+  --color-muted-foreground: var(--muted);
+  --color-border: var(--border);
+  --color-accent: var(--accent);
+  --color-warning: var(--warning);
+  --color-warning-soft: var(--warning-soft);
+  --color-error: var(--error);
+  --color-error-soft: var(--error-soft);
+  --font-sans: ui-sans-serif, system-ui, sans-serif;
+  --font-mono: var(--duya-font-mono, ui-monospace, monospace);
+}
+@source "../../../../../agents/coding/src/ui";
+
+
+/* The host's transitional Tailwind adapter. All selectors are scoped by PostCSS. */
+:root {
+  --bg-canvas: var(--duya-bg-canvas);
+  --shell-bg: var(--duya-bg-canvas);
+  --main-bg: var(--duya-bg-canvas);
+  --bg-surface-1: var(--duya-bg-canvas);
+  --sidebar-surface: var(--duya-bg-surface);
+  --panel-surface: var(--duya-bg-elevated);
+  --surface: var(--duya-bg-surface);
+  --surface-hover: var(--duya-bg-selected);
+  --text: var(--duya-text-primary);
+  --foreground: var(--duya-text-primary);
+  --muted: var(--duya-text-secondary);
+  --border: var(--duya-border-subtle);
+  --border-weak: color-mix(in srgb, var(--border), transparent 40%);
+  --border-strong: color-mix(in srgb, var(--text) 22%, var(--border));
+  --accent: var(--duya-accent);
+  --accent-soft: color-mix(in srgb, var(--accent) 16%, var(--surface));
+  --success: var(--duya-success);
+  --warning: var(--duya-warning);
+  --warning-soft: color-mix(in srgb, var(--warning) 16%, var(--surface));
+  --error: var(--duya-danger);
+  --error-soft: color-mix(in srgb, var(--error) 16%, var(--surface));
+  --command-menu-selected: var(--duya-bg-selected);
+}

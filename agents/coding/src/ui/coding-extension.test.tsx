@@ -3,7 +3,7 @@ import React from "react";
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createInitialProjection } from "@duya/client";
-import { activateUi, UiSessionTimeline } from "@duya/ui/runtime";
+import { activateUi, UiSessionTimeline } from "../../../../packages/client/src/browser-host/index";
 import { createCodingUiExtension } from "./coding-extension";
 afterEach(cleanup);
 

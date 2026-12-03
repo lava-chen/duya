@@ -3,7 +3,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 import { ActivityRail, PluginViewport, ShellFrame, resolveShellMode, shellThemeOverrideCss } from "./index";
 import { SettingsGroup, SettingsLayout, SettingsRow } from "../settings";
-import { Switch } from "../primitives/foundation";
+import { Switch } from "../primitives/switch";
 
 describe("portable UI foundation", () => {
   it("publishes stable slots and a safe immersive exit", () => {
