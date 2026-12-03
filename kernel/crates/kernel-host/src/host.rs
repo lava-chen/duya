@@ -1110,7 +1110,19 @@ impl KernelHost {
         let (child_mounts, child_environment) = match &parent.environment {
             Some(parent_env) => {
                 let child_env = attenuate_child_binding(parent_env, &req.mounts)?;
-                let child_mounts = if parent.mounts.is_empty() {
+                let child_mounts = if !req.mounts.is_empty()
+                    && req.mounts.iter().all(|mount| mount.from_parent_path == mount.virtual_path)
+                    && req.mounts.iter().zip(&child_env.workspace.roots)
+                        .all(|(mount, root)| mount.from_parent_path == root.path
+                            && parent_env.workspace.roots.iter().any(|parent_root| parent_root.path == root.path))
+                {
+                    // Environment roots were already attenuated against the parent binding.
+                    child_env.workspace.roots.iter().map(|root| duya_protocol::MountSpec {
+                        virtual_path: root.path.clone(),
+                        host_path: root.path.clone(),
+                        mode: root.mode,
+                    }).collect()
+                } else if parent.mounts.is_empty() {
                     Vec::new()
                 } else {
                     validate_child_mounts(&parent.mounts, &req.mounts)?
@@ -1641,6 +1653,8 @@ impl KernelHost {
     pub async fn handle_health(&self) -> KernelHealthReply {
         KernelHealthReply {
             version: env!("CARGO_PKG_VERSION").to_string(),
+            protocol_version: PROTOCOL_VERSION.to_string(),
+            capabilities: vec!["environment-first-v1".into(), "grant-policy-update-v1".into()],
             durability_mode: self.config.durability_mode.clone(),
             active_actors: self.active.len() as u64,
             mounted_providers: self.drivers.providers.count().await as u64,

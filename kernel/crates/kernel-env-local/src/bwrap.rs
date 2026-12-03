@@ -34,6 +34,8 @@ const GLOB_SKIP_DIRS: &[&str] = &[
 /// Host toolchain cache paths made writable when `caches == CacheMode::Shared`.
 /// Narrowed to explicit tool subdirectories instead of all of `~/.cache` so
 /// desktop/browser caches and fallback `~/.cache/duya` scratch dirs stay isolated.
+const CARGO_LOCK_FILES: &[&str] = &[".package-cache", ".package-cache-mutate", ".global-cache"];
+
 const SHARED_CACHE_RELATIVE_PATHS: &[&str] = &[
     ".cache/pip",
     ".cache/uv",
@@ -125,6 +127,7 @@ pub fn find_bwrap_binary() -> Option<PathBuf> {
 #[derive(Debug, Clone)]
 pub struct BwrapBackend {
     binary: Option<PathBuf>,
+    support: BackendSupport,
 }
 
 impl Default for BwrapBackend {
@@ -140,12 +143,36 @@ impl BwrapBackend {
         } else {
             None
         };
-        Self { binary }
+        Self::with_binary(binary)
     }
 
     /// Explicit constructor used by tests to simulate missing or custom `bwrap`.
     pub fn with_binary(binary: Option<PathBuf>) -> Self {
-        Self { binary }
+        let reason = match &binary {
+            None => Some("bwrap binary was not found; install bubblewrap or select the 'host' security profile".to_string()),
+            Some(path) => match std::process::Command::new(path)
+                .args(["--unshare-pid", "--unshare-ipc", "--unshare-uts", "--ro-bind", "/", "/", "--", "/bin/true"])
+                .stdin(std::process::Stdio::null())
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .status()
+            {
+                Ok(status) if status.success() => None,
+                Ok(status) => Some(format!("bwrap sandbox probe failed with {status}")),
+                Err(error) => Some(format!("bwrap sandbox probe failed: {error}")),
+            },
+        };
+        let available = reason.is_none();
+        Self {
+            binary,
+            support: BackendSupport {
+                available,
+                deny_read: available,
+                write_restrict: available,
+                net_isolate: available,
+                reason,
+            },
+        }
     }
 
     pub fn binary(&self) -> Option<&Path> {
@@ -159,34 +186,7 @@ impl SandboxBackend for BwrapBackend {
     }
 
     fn probe(&self) -> BackendSupport {
-        if !cfg!(target_os = "linux") {
-            return BackendSupport {
-                available: false,
-                deny_read: false,
-                write_restrict: false,
-                net_isolate: false,
-                reason: Some("bwrap sandbox backend is only supported on Linux".into()),
-            };
-        }
-        match &self.binary {
-            Some(_) => BackendSupport {
-                available: true,
-                deny_read: true,
-                write_restrict: true,
-                net_isolate: true,
-                reason: None,
-            },
-            None => BackendSupport {
-                available: false,
-                deny_read: false,
-                write_restrict: false,
-                net_isolate: false,
-                reason: Some(
-                    "bwrap binary was not found; install bubblewrap or select the 'host' security profile"
-                        .into(),
-                ),
-            },
-        }
+        self.support.clone()
     }
 }
 
@@ -212,7 +212,7 @@ pub fn build_local_command(
     }
 
     // Fail closed when sandbox is required and bwrap is unavailable.
-    let bwrap_bin = backend.binary().ok_or_else(|| {
+    let bwrap_bin = backend.binary().filter(|_| backend.probe().available).ok_or_else(|| {
         let support = backend.probe();
         KernelError::new(
             KernelErrorCode::SandboxUnavailable,
@@ -251,6 +251,16 @@ pub fn build_local_command(
                 && let Some(home) = home_dir
             {
                 let trimmed = home.trim_end_matches('/');
+                let cargo_home = Path::new(home).join(".cargo");
+                if cargo_home.is_dir() {
+                    // A missing lock file cannot be bind-mounted into the read-only home.
+                    for name in CARGO_LOCK_FILES {
+                        let _ = std::fs::OpenOptions::new()
+                            .write(true)
+                            .create_new(true)
+                            .open(cargo_home.join(name));
+                    }
+                }
                 for rel in SHARED_CACHE_RELATIVE_PATHS {
                     let candidate = format!("{trimmed}/{rel}");
                     if Path::new(&candidate).exists() {

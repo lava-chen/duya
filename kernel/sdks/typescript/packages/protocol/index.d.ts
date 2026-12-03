@@ -38,6 +38,7 @@ export * from "./generated/GrantSpec.js";
 export * from "./generated/HarnessSpec.js";
 export * from "./generated/HelloReply.js";
 export * from "./generated/HelloRequest.js";
+export * from "./generated/KernelHealthReply.js";
 export * from "./generated/InvokeEffectStatus.js";
 export * from "./generated/InvokeReply.js";
 export * from "./generated/InvokeRequest.js";

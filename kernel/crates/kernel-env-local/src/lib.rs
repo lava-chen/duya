@@ -320,6 +320,7 @@ mod tests {
         let outside = base.path().join("outside");
         let scratch_base = base.path().join("scratch");
         std::fs::create_dir_all(fake_home.join(".ssh")).unwrap();
+        std::fs::create_dir_all(fake_home.join(".cargo")).unwrap();
         std::fs::create_dir_all(ws.join(".git/hooks")).unwrap();
         std::fs::create_dir_all(&outside).unwrap();
         std::fs::create_dir_all(&scratch_base).unwrap();
@@ -334,6 +335,9 @@ mod tests {
         let outside_write = outside.join("hacked.txt").to_string_lossy().to_string();
         let ssh_key = fake_home.join(".ssh/id_ed25519").to_string_lossy().to_string();
         let dot_env = ws.join(".env").to_string_lossy().to_string();
+        let cargo_lock = fake_home.join(".cargo/.package-cache");
+        assert!(!cargo_lock.exists());
+        let cargo_lock = cargo_lock.to_string_lossy().into_owned();
 
         let binding = EnvironmentBinding {
             environment: EnvironmentSpec::local(),
@@ -369,7 +373,7 @@ mod tests {
             .run_process(
                 req_sh(
                     "/workspace",
-                    &format!("pwd && cat '{outside_file}' && echo ok > out.txt"),
+                    &format!("pwd && cat '{outside_file}' && echo ok > out.txt && test -w '{cargo_lock}'"),
                 ),
                 &policy,
                 io("a1"),
@@ -488,6 +492,32 @@ mod tests {
         assert!(!bwrap::is_sensitive_env_key("PATH"));
         assert!(!bwrap::is_sensitive_env_key("CARGO_HOME"));
         assert!(!bwrap::is_sensitive_env_key("NVM_DIR"));
+    }
+
+    #[tokio::test]
+    async fn unusable_bwrap_is_reported_as_sandbox_unavailable() {
+        let workspace = tempdir().unwrap();
+        let scratch = tempdir().unwrap();
+        let workspace_path = workspace.path().to_string_lossy().to_string();
+        let binding = EnvironmentBinding {
+            environment: EnvironmentSpec::local(),
+            workspace: WorkspaceSpec {
+                roots: vec![WorkspaceRoot { path: workspace_path.clone(), mode: MountMode::ReadWrite }],
+                cwd: None,
+                alias: None,
+            },
+            profile: SecurityProfile::Workspace,
+            overrides: PolicyOverrides::default(),
+        };
+        let policy = compile_effective_policy(&binding, None, &CompileOptions::default()).unwrap();
+        let env = LocalEnvironment::new(
+            "local:default".into(),
+            BwrapBackend::with_binary(Some("/bin/false".into())),
+            ScratchManager::new(scratch.path().to_path_buf()),
+        );
+        let err = env.run_process(req_sh(&workspace_path, "echo should-not-run"), &policy, io("probe"))
+            .await.unwrap_err();
+        assert_eq!(err.code, KernelErrorCode::SandboxUnavailable);
     }
 
     #[tokio::test]

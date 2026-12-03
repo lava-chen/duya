@@ -13,6 +13,7 @@ import type {
   HarnessSpec,
   JournalEvent,
   JsonValue,
+  KernelHealthReply,
   MessagePriority,
   MessageStage,
   RegisterProviderRequest,
@@ -65,13 +66,7 @@ export interface WatchHandle {
   unwatch(): Promise<void>;
 }
 
-export interface KernelHealthReply {
-  version: string;
-  durability_mode: string;
-  active_actors: number;
-  mounted_providers: number;
-  uptime_ms: number;
-}
+export type { KernelHealthReply } from "@duya/protocol";
 
 export declare class KernelClient {
   call<T = JsonValue>(op: string, payload?: JsonValue | Record<string, unknown>): Promise<T>;

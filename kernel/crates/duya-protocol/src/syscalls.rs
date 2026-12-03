@@ -406,6 +406,8 @@ pub struct ActorSpawnReply {
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, TS)]
 pub struct KernelHealthReply {
     pub version: String,
+    pub protocol_version: String,
+    pub capabilities: Vec<String>,
     pub durability_mode: String,
     #[ts(type = "number")]
     pub active_actors: u64,
@@ -453,6 +455,7 @@ pub struct ProtocolSchemaBundle {
     pub trap: TrapRecord,
     pub hello_req: HelloRequest,
     pub hello_reply: HelloReply,
+    pub kernel_health_reply: KernelHealthReply,
     pub bootstrap_reply: BootstrapReply,
     pub invoke_req: InvokeRequest,
     pub invoke_reply: InvokeReply,

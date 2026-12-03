@@ -27,6 +27,7 @@
     "hello_req",
     "invoke_reply",
     "invoke_req",
+    "kernel_health_reply",
     "list_alarms_reply",
     "park_req",
     "register_provider_req",
@@ -109,6 +110,9 @@
     },
     "invoke_req": {
       "$ref": "#/definitions/InvokeRequest"
+    },
+    "kernel_health_reply": {
+      "$ref": "#/definitions/KernelHealthReply"
     },
     "list_alarms_reply": {
       "$ref": "#/definitions/ListAlarmsReply"
@@ -1863,6 +1867,50 @@
         "INVALID_ARGUMENT",
         "INTERNAL_ERROR"
       ]
+    },
+    "KernelHealthReply": {
+      "type": "object",
+      "required": [
+        "active_actors",
+        "capabilities",
+        "durability_mode",
+        "mounted_providers",
+        "protocol_version",
+        "uptime_ms",
+        "version"
+      ],
+      "properties": {
+        "active_actors": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0.0
+        },
+        "capabilities": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "durability_mode": {
+          "type": "string"
+        },
+        "mounted_providers": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0.0
+        },
+        "protocol_version": {
+          "type": "string"
+        },
+        "uptime_ms": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0.0
+        },
+        "version": {
+          "type": "string"
+        }
+      }
     },
     "ListAlarmsReply": {
       "type": "object",
