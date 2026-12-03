@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 import path from "node:path";
 import { createLocalWorkspaceBinding } from "@duya/client";
-import { HOST_PROFILE_NOTICE, parseSecurityProfile } from "./environment.js";
+import { HOST_PROFILE_NOTICE, parseSecurityProfile } from "./tui/session-profile.js";
 import type { CodingPermissionMode } from "@duya/agent-coding/permissions";
 import { defaultDataDir, ensureLocalHost } from "@duya/client/host";
 import { runAgentCommand } from "./commands/agent.js";

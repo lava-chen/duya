@@ -12,7 +12,7 @@ export interface SlashMenuItem {
   readonly children?: readonly SlashMenuItem[];
 }
 
-import { HOST_PROFILE_NOTICE, securityProfiles } from "../../../../environment.js";
+import { HOST_PROFILE_NOTICE, securityProfiles } from "../../../session-profile.js";
 
 const newSessionMenu: SlashMenuItem = {
   id: "new",

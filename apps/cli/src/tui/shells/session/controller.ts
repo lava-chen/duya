@@ -1,5 +1,5 @@
 import path from "node:path";
-import { HOST_PROFILE_NOTICE, parseSecurityProfile } from "../../../environment.js";
+import { HOST_PROFILE_NOTICE, parseSecurityProfile } from "../../session-profile.js";
 import { EditorBuffer } from "../../engine/index.js";
 import type { AuthAccountMeta, ProviderDefinition, ResolvedModelSpec } from "@duya/ai";
 import type { OAuthInteractionDriver } from "@duya/ai/auth";

@@ -405,9 +405,9 @@ fn apply_deny_masks(
         let Ok(lmeta) = std::fs::symlink_metadata(path) else {
             continue;
         };
-        if lmeta.file_type().is_symlink() {
-            // Mask the canonical target so following the symlink (or opening the
-            // real path directly) cannot leak sensitive contents.
+        if is_host_read || lmeta.file_type().is_symlink() {
+            // The host tree is mounted at /; resolve symlinks in parent
+            // directories too (e.g. /var/run -> /run) and mount each target once.
             if let Ok(canon) = std::fs::canonicalize(path) {
                 targets.insert(canon);
             }
@@ -430,6 +430,9 @@ fn apply_deny_masks(
         }
     }
 
+    let canonical_primary = mounted_alias
+        .filter(|_| is_host_read)
+        .and_then(|(primary, _)| std::fs::canonicalize(primary).ok());
     let mut sorted: Vec<PathBuf> = targets.into_iter().collect();
     sorted.sort_by_key(|p| p.as_os_str().len());
 
@@ -446,17 +449,13 @@ fn apply_deny_masks(
         // Mirror any mask inside the primary workspace root onto the alias mountpoint
         // so `/workspace/.env` cannot bypass a mask placed on `<root>/.env`.
         if let Some((primary, alias)) = mounted_alias
-            && let Some(t_str) = target.to_str()
+            && let Ok(rel) = target.strip_prefix(primary).or_else(|err| {
+                canonical_primary
+                    .as_ref()
+                    .map_or(Err(err), |root| target.strip_prefix(root))
+            })
         {
-            let primary_trimmed = primary.trim_end_matches('/');
-            if t_str == primary_trimmed {
-                emit_deny_bind(cmd, Path::new(alias), meta.is_dir());
-            } else if let Some(rel) = t_str
-                .strip_prefix(primary_trimmed)
-                .and_then(|rest| rest.strip_prefix('/'))
-            {
-                emit_deny_bind(cmd, &Path::new(alias).join(rel), meta.is_dir());
-            }
+            emit_deny_bind(cmd, &Path::new(alias).join(rel), meta.is_dir());
         }
     }
 }

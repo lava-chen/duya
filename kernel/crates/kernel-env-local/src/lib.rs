@@ -304,9 +304,10 @@ mod tests {
         }
     }
 
+    #[cfg(target_os = "linux")]
     #[tokio::test]
     async fn workspace_profile_broad_reads_masks_secrets_and_confines_writes() {
-        if !cfg!(target_os = "linux") || find_bwrap_binary().is_none() {
+        if find_bwrap_binary().is_none() {
             return;
         }
         // Place fixtures under /var/tmp so they are not shadowed by per-actor /tmp isolation.
@@ -335,6 +336,12 @@ mod tests {
         let outside_write = outside.join("hacked.txt").to_string_lossy().to_string();
         let ssh_key = fake_home.join(".ssh/id_ed25519").to_string_lossy().to_string();
         let dot_env = ws.join(".env").to_string_lossy().to_string();
+        // Model the runner's /var/run -> /run layout without relying on Docker.
+        let socket = outside.join("service.sock");
+        let _socket_listener = std::os::unix::net::UnixListener::bind(&socket).unwrap();
+        let run_alias = base.path().join("run-alias");
+        std::os::unix::fs::symlink("outside", &run_alias).unwrap();
+        let aliased_socket = run_alias.join("service.sock");
         let cargo_lock = fake_home.join(".cargo/.package-cache");
         assert!(!cargo_lock.exists());
         let cargo_lock = cargo_lock.to_string_lossy().into_owned();
@@ -351,7 +358,11 @@ mod tests {
             },
             profile: SecurityProfile::Workspace,
             overrides: PolicyOverrides {
-                deny_read: vec!["**/.env".into()],
+                deny_read: vec![
+                    "**/.env".into(),
+                    socket.to_string_lossy().into_owned(),
+                    aliased_socket.to_string_lossy().into_owned(),
+                ],
                 ..Default::default()
             },
         };
@@ -373,7 +384,11 @@ mod tests {
             .run_process(
                 req_sh(
                     "/workspace",
-                    &format!("pwd && cat '{outside_file}' && echo ok > out.txt && test -w '{cargo_lock}'"),
+                    &format!(
+                        "pwd && cat '{outside_file}' && echo ok > out.txt && test -w '{cargo_lock}' && test ! -S '{}' && test ! -S '{}'",
+                        socket.display(),
+                        aliased_socket.display()
+                    ),
                 ),
                 &policy,
                 io("a1"),
