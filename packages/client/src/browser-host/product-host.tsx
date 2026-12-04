@@ -298,7 +298,7 @@ export function ProductHost({ connect, bridge, bundledPlugins = noBundledPlugins
         {t("Loading Harnesses…", "正在加载 Harness…")}
       </ShellBanner>}
       {settingsOpen && settingsSection === "plugins" && <>
-        <PluginHub key={needsHarness ? "setup" : "inventory"} initialCategory={needsHarness ? "harnesses" : "plugins"} zh={zh} connected={Boolean(connection)} connecting={connecting} refreshing={pluginsLoading}
+        <PluginHub initialCategory={needsHarness ? "harnesses" : "plugins"} zh={zh} connected={Boolean(connection)} connecting={connecting} refreshing={pluginsLoading}
           plugins={plugins} open={navigate} connect={() => openSettings("kernel")}
           refresh={() => setRefreshPlugins(value => value + 1)} toggle={toggle} loadMcp={config?.mcp}
           skills={skillInventory} loadPluginSkills={config?.pluginSkills} />

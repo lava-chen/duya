@@ -33,6 +33,9 @@ interface HubProps {
 
 export function PluginHub({ zh, connected, connecting, refreshing, plugins, open, connect, refresh, toggle, loadMcp, skills, loadPluginSkills, initialCategory = "plugins" }: HubProps) {
   const [category, setCategory] = useState<Category>(initialCategory);
+  useEffect(() => {
+    if (initialCategory === "harnesses") setCategory("harnesses");
+  }, [initialCategory]);
   const [query, setQuery] = useState("");
   const [scope, setScope] = useState<Scope>("all");
   const [mcpScope, setMcpScope] = useState<McpScope>("all");

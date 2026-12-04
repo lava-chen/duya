@@ -521,7 +521,7 @@ try {
 
   if (process.env.DUYA_SMOKE_SCREENSHOT) await win.screenshot({ path: process.env.DUYA_SMOKE_SCREENSHOT.replace(/\.png$/, "-settings.png") });
   await category("Plug-ins").click();
-  const coding = win.getByRole("article").filter({ hasText: "Coding" });
+  const coding = win.locator('[data-duya-slot="hub"] [data-duya-role="list-row"]').filter({ hasText: "Coding" });
   await coding.getByRole("button", { name: "Details for Coding", exact: true }).click();
   const details = win.getByRole("dialog", { name: "Coding" });
   const toggler = details.getByRole("switch", { name: "Enable plug-in" });
@@ -563,7 +563,7 @@ try {
   await openCoding();
   await win.getByRole("status").filter({ hasText: "No active session" }).waitFor();
   await goToHub();
-  await win.getByRole("article").filter({ hasText: "Notes fixture" }).getByRole("button", { name: "Open Notes fixture" }).click();
+  await win.getByRole("button", { name: "Open Notes fixture", exact: true }).click();
   await win.frameLocator('iframe[title="Notes fixture"]').getByRole("heading", { name: "Sandbox note" }).waitFor();
   assert.equal(await win.locator("iframe").getAttribute("sandbox"), "allow-scripts");
   await settings.click();
