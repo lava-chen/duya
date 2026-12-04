@@ -2,6 +2,7 @@ import type { HostSidebar } from "@duya/ui";
 import { encodeCodingInput, sendAgentCommand } from "../../../presentation/index.js";
 import { MessageList } from "@duya/ui/agent";
 import { CODING_PROTOCOL_ID } from "../../../protocol.js";
+import { markdownWorkspaceFile } from "../workspace-file-path";
 import { CodingToolGroup, groupCodingTools } from "./tool-groups";
 import React, {
   createContext,
@@ -116,10 +117,21 @@ export function UiSessionTimeline({
         rawMode,
         protocol: projection.protocol,
         traits: projection.traits,
-        markdown: active.markdown,
+        markdown: {
+          ...active.markdown,
+          render: props => active.markdown.render({
+            ...props,
+            resolveFileLink(href) {
+              const file = markdownWorkspaceFile(href, workspace ?? "");
+              if (file === undefined) return undefined;
+              if (!file || !workspace || !openFile) return null;
+              return () => openFile(file.path, file.line);
+            },
+          }),
+        },
         respondInteraction,
       }),
-    [active, theme, rawMode, projection.protocol, projection.traits, respondInteraction],
+    [active, theme, rawMode, projection.protocol, projection.traits, respondInteraction, workspace, openFile],
   );
 
   const segments = useMemo(

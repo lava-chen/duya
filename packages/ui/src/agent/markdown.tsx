@@ -1,12 +1,13 @@
 import { CodeBlock, FileBadge } from "./blocks";
 import React from "react";
-import ReactMarkdown from "react-markdown";
+import ReactMarkdown, { defaultUrlTransform } from "react-markdown";
 import rehypeKatex from "rehype-katex";
 import remarkGfm from "remark-gfm";
 import remarkMath from "remark-math";
 
 export interface MarkdownViewProps {
   source: string;
+  resolveFileLink?: (href: string) => (() => void) | null | undefined;
   renderCodeFence?: (lang: string, code: string) => React.ReactNode;
 }
 
@@ -22,6 +23,7 @@ function isFilePath(text: string) {
 export function MarkdownView({
   source,
   renderCodeFence,
+  resolveFileLink,
 }: MarkdownViewProps) {
   return (
     <div
@@ -29,6 +31,8 @@ export function MarkdownView({
       className="duya-markdown max-w-none break-words text-[var(--duya-text-primary)]"
     >
       <ReactMarkdown
+        urlTransform={(url, key) => key === "href" && resolveFileLink?.(url) !== undefined
+          ? url : defaultUrlTransform(url)}
         remarkPlugins={[remarkGfm, remarkMath]}
         rehypePlugins={[rehypeKatex]}
         components={{
@@ -69,12 +73,15 @@ export function MarkdownView({
             );
           },
           a({ href, children }) {
+            const open = href ? resolveFileLink?.(href) : undefined;
+            if (open) return <button type="button" className="duya-markdown-file-link" onClick={open}>{children}</button>;
+            if (!href || open === null) return <span>{children}</span>;
             return (
               <a
                 href={href}
                 target="_blank"
                 rel="noopener noreferrer"
-                className="text-[var(--duya-accent)] underline underline-offset-2"
+                className="underline"
               >
                 {children}
               </a>

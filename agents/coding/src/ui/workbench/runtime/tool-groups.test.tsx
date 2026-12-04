@@ -103,3 +103,17 @@ it("renders permission updates and cancellations as neutral status, keeping raw 
   view.rerender(<UiSessionTimeline projection={projection} activated={activated} rawMode />);
   expect(screen.getByText(/internal_test_tool/)).toBeTruthy();
 });
+
+it("routes Markdown file links to the file panel without changing external URLs", () => {
+  const projection = createInitialProjection("actor", CODING_PROTOCOL_ID, "ACTIVE", [...CODING_TRAITS]);
+  const entry = fixture()[0];
+  projection.entries = [{ ...entry, data: { kind: "conversation.assistant_turn", content: [{
+    type: "text", text: "[Source](/repo/src/a.ts#L12) [Readme](README.md:4) [File URL](file:///repo/docs/a%20b.md#L7) [External](https://example.com) [Outside](/elsewhere/a.ts) [Escape](src/%2E%2E/a.ts)",
+  }] } }];
+  const openFile = vi.fn();
+  render(<UiSessionTimeline projection={projection} activated={activateUi({})} workspace="/repo" openFile={openFile} />);
+  for (const name of ["Source", "Readme", "File URL"]) fireEvent.click(screen.getByRole("button", { name }));
+  expect(openFile.mock.calls).toEqual([["src/a.ts", 12], ["README.md", 4], ["docs/a b.md", 7]]);
+  expect(screen.getByRole("link", { name: "External" }).getAttribute("href")).toBe("https://example.com");
+  for (const name of ["Outside", "Escape"]) expect(screen.getByText(name).closest("a,button")).toBeNull();
+});

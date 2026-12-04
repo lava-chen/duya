@@ -109,7 +109,13 @@
   .duya-markdown :where(h2) { font-size: 1.2em; }
   .duya-markdown :where(h3) { font-size: 1.08em; }
   .duya-markdown :where(p, ul, ol, pre, blockquote, table) { margin-block: .6em; }
-  .duya-markdown :where(ul, ol) { padding-inline-start: 1.4em; }
+  /* Preflight resets list markers. Restore them only in prose, with a hanging indent. */
+  .duya-markdown :where(ul, ol) { padding-inline-start: 1.6em; list-style-position: outside; }
+  .duya-markdown :where(ul) { list-style-type: disc; }
+  .duya-markdown :where(ol) { list-style-type: decimal; }
+  .duya-markdown :where(li ul) { list-style-type: circle; }
+  .duya-markdown :where(li ul ul) { list-style-type: square; }
+  .duya-markdown :where(li.task-list-item) { list-style-type: none; }
   .duya-markdown :where(li) { margin-block: .1em; }
   /* A loose list wraps each item in a paragraph; without this the item spacing doubles. */
   .duya-markdown :where(li) > :where(p) { margin-block: .15em; }
@@ -119,5 +125,9 @@
   .duya-markdown :where(hr) { margin-block: 1em; border: 0; border-block-start: 1px solid var(--duya-border-subtle); }
   .duya-markdown :where(table) { inline-size: 100%; border-collapse: collapse; font-size: .92em; }
   .duya-markdown :where(th, td) { padding: 4px 8px; border: 1px solid var(--duya-border-subtle); text-align: start; }
-  .duya-markdown :where(a) { color: var(--duya-accent); text-underline-offset: 2px; }
+  .duya-markdown-file-link {
+    padding: 0; border: 0; background: transparent; font: inherit;
+    cursor: pointer; text-decoration: underline; text-underline-offset: 2px;
+  }
+  .duya-markdown :where(a, .duya-markdown-file-link) { color: var(--duya-link, var(--duya-accent)); text-underline-offset: 2px; }
 }
