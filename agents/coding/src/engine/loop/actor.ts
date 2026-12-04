@@ -22,6 +22,7 @@ import {
 } from "../kits/index.js";
 import { CONVERSATION_EVENTS } from "../../protocol.js";
 import type { ChannelMessage, EffectIntentRecord, JsonValue } from "@duya/protocol";
+import { captureRequestContext } from "../context/request-stats.js";
 import { resolveContextBudget, resolveProfileBudget } from "../context/budget.js";
 import {
   applyObservationMask,
@@ -396,6 +397,10 @@ export function createCodingActor(
           },
         });
 
+        const mcpNames = new Set(rt.extensions.filter(extension => extension.name === "mcp")
+          .flatMap(extension => (extension.tools ?? []).map(tool => tool.definition.name)));
+        const codingContext = captureRequestContext(modelReq, context, inputTokens, outputLimit,
+          name => mcpNames.has(name) || name.startsWith("mcp__"));
         const toolCalls = extractToolCalls(response.content);
         const assistantEntryId = `e_${crypto.randomUUID()}`;
         const turnId = rt.state.activeTurnId;
@@ -425,6 +430,7 @@ export function createCodingActor(
                 content: response.content,
                 stopReason: response.stopReason,
                 usage: response.usage,
+                codingContext,
               },
             },
           ],

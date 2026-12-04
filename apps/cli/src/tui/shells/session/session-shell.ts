@@ -1,4 +1,4 @@
-import { isSessionRunning, type SessionProjection } from "@duya/agent-coding/presentation";
+import { getReasoningEffort, isSessionRunning, type SessionProjection } from "@duya/agent-coding/presentation";
 import type { EditorBuffer, StyledLine, StyledSpan, ThemeTokens } from "../../engine/index.js";
 import { compactJson, themeFor, truncateCols, visibleWidth, type ThemeName } from "../../theme.js";
 import { renderHeaderLines } from "./components/status.js";
@@ -48,18 +48,6 @@ function composer(editor: EditorBuffer, width: number, height: number, running: 
     });
     return { spans, hit: { id: "cursor", data: row.end, cursor: "text" } };
   });
-}
-
-function reasoningEffort(entries: SessionProjection["entries"]): string {
-  for (let i = entries.length - 1; i >= 0; i--) {
-    const entry = entries[i]!;
-    if (entry.kind !== "common.command_result" || !entry.data || typeof entry.data !== "object") continue;
-    const result = entry.data as Record<string, unknown>;
-    if (result.command !== "effort" || result.ok !== true || typeof result.text !== "string") continue;
-    const match = /Reasoning effort:\s*(default|low|medium|high|xhigh)/i.exec(result.text);
-    if (match) return match[1]!.toLowerCase();
-  }
-  return "default";
 }
 
 export class SessionShell {
@@ -256,7 +244,7 @@ export class SessionShell {
       ? `↑↓ Select  Enter Open  Esc ${slashMenu?.path.length ? "Back" : "Close"}`
       : ui.notice ?? (statusParts.length > 0 ? statusParts.join("  ") : "/ Commands  Ctrl+S Sessions  Ctrl+O Settings");
     const leading: Array<StyledLine["spans"][number]> = running ? [button("[Cancel]", "cancel"), { text: "  " }] : [];
-    const effortLabel = `effort ${reasoningEffort(snap.entries)}`;
+    const effortLabel = `effort ${getReasoningEffort(snap)}`;
     const isolationLabel = truncateCols(isolation, Math.max(1, Math.floor(width * 0.4)));
     const isolationWidth = visibleWidth(isolationLabel);
     const minimumStatusWidth = menu.length ? visibleWidth(statusText) : 12;

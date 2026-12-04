@@ -1,4 +1,5 @@
 import { readModelContextLimits, type ModelContextLimits } from "@duya/ai/catalog";
+import { measurePromptCache } from "@duya/ai/usage";
 import type { TokenUsage } from "@duya/ai/schema";
 import type { ResourceDescriptor, StateEntryRecord } from "@duya/protocol";
 
@@ -65,10 +66,8 @@ export async function resolveProfileBudget<T extends WorkingBudgetConfig>(
 
 /** Total prompt-side tokens a provider reported for one call, cache reads included. */
 export function promptTokensFromUsage(usage: TokenUsage | undefined): number | null {
-  if (!usage || typeof usage.inputTokens !== "number") return null;
-  const total =
-    usage.inputTokens + (usage.cacheReadTokens ?? 0) + (usage.cacheWriteTokens ?? 0);
-  return total > 0 ? total : null;
+  const total = measurePromptCache(usage).totalInputTokens;
+  return total ? total : null;
 }
 
 export interface UsageBaseline {

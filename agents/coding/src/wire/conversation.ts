@@ -53,6 +53,18 @@ export interface ConversationUserMsgEntry extends CommonEntryEnvelope {
   expectedTurnId?: string;
 }
 
+/** Advisory estimates from the exact request sent by Coding, separate from provider usage. */
+export type CodingRequestContext = {
+  messages: number;
+  system: number;
+  tools: number;
+  mcpTools: number;
+  window?: number;
+  inputLimit?: number;
+  outputLimit?: number;
+  safetyTokens?: number;
+};
+
 export interface ConversationAssistantTurnEntry extends CommonEntryEnvelope {
   kind: "conversation.assistant_turn";
   sourceCallId: string;
@@ -61,6 +73,7 @@ export interface ConversationAssistantTurnEntry extends CommonEntryEnvelope {
   content: ContentBlock[];
   stopReason: ModelStopReason | "cancelled";
   usage?: TokenUsage;
+  codingContext?: CodingRequestContext;
 }
 
 export interface ConversationToolResultEntry extends CommonEntryEnvelope {
