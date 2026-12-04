@@ -70,3 +70,43 @@ it("selects local workspace in the draft without spawning until the first messag
   expect(send).toHaveBeenCalledWith({ kind: "user_msg", content: [{ type: "text", text: "First prompt" }] }, expect.stringMatching(/^new-chat-send:/));
   expect(hub.getActive()?.actorId).toBe("new");
 });
+
+it("binds all preset roots and variables only when sending the first prompt", async () => {
+  const send = vi.fn(async () => ({ seq: 1, actor_woken: true }));
+  const hub = fixtureSessionHub(actorId => ({ actorId, store: fixtureSessionStore(actorId, "duya.coding/v1"), send }), []);
+  const createSession = vi.fn(async (_input: CreateSessionInput) => ({ actor_id: "new" }));
+  const workspaceBinding = vi.fn((cwd: string): EnvironmentBinding => ({
+    environment: { kind: "local", id: "local:default" },
+    workspace: { roots: [{ path: cwd, mode: "read_write" }], cwd, alias: "/workspace" },
+    profile: "workspace",
+    overrides: { network: null, read_roots: [], write_roots: [], deny_read: ["**/.env"], env: null, caches: null, env_vars: {} },
+  }));
+  const host = {
+    canCreateLocalSessions: true, theme: "dark", locale: "en", notify: vi.fn(),
+    bridge: {},
+    sessions: { withPresentation: () => ({ createSession }), createHub: () => hub, workspaceBinding },
+    config: { models: async () => ({ profiles: [], accounts: [] }), localEnvironments: {
+      list: async () => [{
+        id: "research", name: "Research", cwd: "/notes",
+        roots: [{ path: "/code", mode: "read_write" }, { path: "/notes", mode: "read_only" }],
+        envVars: { BUILD_MODE: "preview" },
+      }],
+    } },
+  } as unknown as HostContext;
+  const View = codingUi.View;
+  render(<View host={host} />);
+  fireEvent.click(await screen.findByRole("button", { name: "Environment", exact: true }));
+  fireEvent.click(await screen.findByRole("menuitemcheckbox", { name: "Research" }));
+  expect(screen.getByRole("button", { name: "Workspace", exact: true }).textContent).toContain("notes");
+  expect(createSession).not.toHaveBeenCalled();
+  fireEvent.change(screen.getByRole("textbox", { name: "Message input" }), { target: { value: "First prompt" } });
+  fireEvent.click(screen.getByRole("button", { name: "Send", exact: true }));
+  await waitFor(() => expect(createSession).toHaveBeenCalledOnce());
+  expect(createSession).toHaveBeenCalledWith(expect.objectContaining({
+    environment: expect.objectContaining({
+      workspace: { roots: [{ path: "/notes", mode: "read_only" }, { path: "/code", mode: "read_write" }], cwd: "/notes", alias: "/workspace" },
+      overrides: expect.objectContaining({ env_vars: { BUILD_MODE: "preview" }, deny_read: ["**/.env"] }),
+    }),
+    mounts: [{ virtual_path: "/workspace", host_path: "/notes", mode: "read_only" }],
+  }));
+});

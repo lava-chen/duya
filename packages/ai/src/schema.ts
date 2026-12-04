@@ -196,6 +196,8 @@ export interface AuthAccountMeta {
   authType: "api_key" | "oauth";
   label: string;
   status: "ready" | "expired" | "needs_reauth" | "error";
+  /** Required for an API key registered to a custom compatible origin. */
+  endpointOrigin?: string;
   expiresAt?: number;
 }
 

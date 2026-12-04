@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { ModelRuntime } from "./runtime.js";
 import { RefreshCoordinator } from "./auth/coordinator.js";
 import { openRouterOAuth } from "./auth/openrouter.js";
@@ -24,6 +24,22 @@ const success = () => Response.json({ choices: [{ message: { content: "hello" },
 const meta = { accountId: "account", providerId: "openrouter", authType: "api_key" as const, label: "Personal", status: "ready" as const };
 
 describe("Host model runtime", () => {
+  it("uses a custom API key only for its registered origin and disables redirects", async () => {
+    const account = store({
+      meta: { ...meta, providerId: "openai-compatible", endpointOrigin: "https://model.example.invalid" },
+      credential: { type: "api_key", key: "fixture-key" },
+    });
+    const runtime = new ModelRuntime(account);
+    const custom = { ...profile, providerId: "openai-compatible", baseUrlOverride: "https://model.example.invalid/v1" };
+    const fetchImpl = vi.fn<typeof fetch>(async () => success());
+    await runtime.complete(custom, req, { fetchImpl });
+    expect(String(fetchImpl.mock.calls[0]?.[0])).toBe("https://model.example.invalid/v1/chat/completions");
+    expect(fetchImpl.mock.calls[0]?.[1]?.redirect).toBe("error");
+    await expect(runtime.complete({ ...custom, baseUrlOverride: "https://other.example.invalid" }, req, { fetchImpl }))
+      .rejects.toThrow(/match the account origin/);
+    expect(fetchImpl).toHaveBeenCalledOnce();
+  });
+
   it("retains DeepSeek protocol identity when a profile overrides the URL", async () => {
     const accounts = store({ meta: { ...meta, providerId: "deepseek" }, credential: { type: "api_key", key: "key" } });
     const runtime = new ModelRuntime(accounts);

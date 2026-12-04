@@ -56,7 +56,10 @@
     color: var(--duya-text-primary, CanvasText);
   }
   .duya-dialog::backdrop { background: var(--duya-scrim, #0008); }
-  .duya-dialog > h2 { margin: 0 0 var(--duya-space-3); font-size: var(--duya-dialog-title-size); }
+  .duya-dialog > h2, .duya-dialog-header h2 { font-size: var(--duya-dialog-title-size); font-weight: 600; }
+  .duya-dialog > h2 { margin: 0 0 var(--duya-space-3); }
+  .duya-dialog-header { display: flex; gap: var(--duya-space-2); align-items: center; margin-block-end: var(--duya-space-3); }
+  .duya-dialog-header h2 { flex: 1; min-inline-size: 0; margin: 0; }
 }
 
 @layer duya.primitives {

@@ -1,14 +1,51 @@
-import type { HostConfigPort, HostModels } from "@duya/ui";
+import type { HostConfigPort, HostLocalEnvironmentPreset, HostModels } from "@duya/ui";
 import type { KernelClient } from "@duya/client-sdk/ws";
 import type { KernelClientError } from "@duya/client-sdk/ws";
 import { sandboxScopes, type SandboxScope } from "./sandbox/permissioned-kernel-bridge";
 
-export type PluginItem = { id: string; name: string; description?: string; enabled: boolean; view?: boolean; builtin?: boolean; iconData?: string };
+export type PluginItem = { id: string; name: string; description?: string; enabled: boolean; view?: boolean; builtin?: boolean; iconData?: string; harness?: string };
 /** Keep icon transport local and inert at the privileged shell boundary. */
 export function pluginIconSrc(value: unknown): string | undefined {
   return typeof value === "string" && value.length <= 44_000
     && /^data:image\/png;base64,[A-Za-z0-9+/]+={0,2}$/.test(value) ? value : undefined;
 }
+
+export type MountedMcp = { id: string; tools: number; toolNames: string[] };
+export type ConfiguredMcp = { id: string; enabled: boolean };
+export type McpInventory = { id: string; mounted: boolean; enabled?: boolean; toolNames: string[] };
+export function mergeMcp(mounts: readonly MountedMcp[], configured: readonly ConfiguredMcp[]): McpInventory[] {
+  const inventory = new Map<string, McpInventory>(configured.map(item => [item.id, { ...item, mounted: false, toolNames: [] }]));
+  for (const item of mounts) {
+    inventory.set(item.id, { id: item.id, enabled: inventory.get(item.id)?.enabled, mounted: true, toolNames: item.toolNames });
+  }
+  return Array.from(inventory.values());
+}
+const mcpPrefix = "/ext/mcp/";
+
+/** Show mounted Kernel capabilities, not server credentials or private connection settings. */
+export function mountedMcp(resources: readonly { resource: string }[]): MountedMcp[] {
+  const servers = new Map<string, Set<string>>();
+  for (const { resource } of resources) {
+    if (!resource.startsWith(mcpPrefix)) continue;
+    const path = resource.slice(mcpPrefix.length);
+    const slash = path.indexOf("/");
+    if (slash <= 0) continue;
+    const id = path.slice(0, slash);
+    const capability = path.slice(slash + 1);
+    if (!capability) continue;
+    const tools = servers.get(id) ?? new Set<string>();
+    if (capability.startsWith("tools/") && capability.length > "tools/".length) tools.add(capability);
+    servers.set(id, tools);
+  }
+  return Array.from(servers, ([id, tools]) => ({
+    id, tools: tools.size, toolNames: Array.from(tools, path => {
+      const name = path.slice("tools/".length);
+      try { return decodeURIComponent(name); } catch { return name; }
+    }).sort(),
+  }));
+}
+
+export type PluginSkill = { id: string; name: string; description: string; plugin: string };
 
 export type SandboxView = {
   id: string;
@@ -18,7 +55,8 @@ export type SandboxView = {
   assets?: Record<string, string>;
   scopes?: SandboxScope[];
 };
-export type Models = HostModels;
+export type Models = HostModels & { apiKeyProviders?: readonly string[] };
+export type ModelKeyInput = { providerId: string; apiKey: string; baseUrl?: string };
 export type ModelInput = { id: string; modelId: string; providerId: string; accountId: string; baseUrl?: string };
 export type Connected = { kernel: KernelClient; mode: "embedded" | "external"; address: string };
 
@@ -40,8 +78,26 @@ export function configuration(kernel: KernelClient, target: "desktop" | "web") {
   const agentModels: HostConfigPort = {
     models: () => models().then(withModelCatalog),
     saveModel: input => saveModel(input).then(withModelCatalog),
+    localEnvironments: {
+      list: () => kernel.call<HostLocalEnvironmentPreset[]>("config.environments.list", {}),
+      save: input => kernel.call<HostLocalEnvironmentPreset>("config.environments.save", { ...input }),
+    },
   };
   return {
+    mcp: async () => {
+      const [{ resources }, configured] = await Promise.all([
+        kernel.call<{ resources: { resource: string }[] }>("resources.list", { prefix: mcpPrefix }),
+        kernel.call<ConfiguredMcp[]>("config.mcp.list", {}).catch((error: unknown) => {
+          if ((error as KernelClientError | undefined)?.message === "Unknown configuration operation") return [];
+          throw error;
+        }),
+      ]);
+      return mergeMcp(mountedMcp(resources), configured);
+    },
+    pluginSkills: () => kernel.call<PluginSkill[]>("config.skills.list", {}).catch((error: unknown) => {
+      if ((error as KernelClientError | undefined)?.message === "Unknown configuration operation") return [];
+      throw error;
+    }),
     plugins: () => kernel.call("config.plugins.list", { target }) as Promise<PluginItem[]>,
     toggle: (id: string, enabled: boolean, bundled = false) =>
       kernel.call("config.plugins.toggle", { id, enabled, target, bundled }) as Promise<PluginItem[]>,
@@ -62,5 +118,7 @@ export function configuration(kernel: KernelClient, target: "desktop" | "web") {
       return { ...view, scopes: sandboxScopes.filter(scope => Array.isArray(view.scopes) && view.scopes.includes(scope)) };
     },
     models, saveModel, agentModels,
+    testModelApiKey: (input: ModelKeyInput) => kernel.call<{ ok: true }>("config.models.test_api_key", input),
+    saveModelWithApiKey: (input: ModelInput & { apiKey: string }) => kernel.call<Models>("config.models.save_with_api_key", input),
   };
 }

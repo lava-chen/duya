@@ -235,6 +235,12 @@ export const builtinProviders: readonly ProviderDefinition[] = [
     discoverModels: discoverOpenAiModels,
   },
   {
+    // A custom account must always supply its own endpoint; it has no vendor fallback.
+    id: "openai-compatible",
+    family: "openai-chat",
+    baseUrl: "",
+  },
+  {
     id: "openai-codex",
     family: "openai-responses",
     baseUrl: "https://chatgpt.com/backend-api",
@@ -687,6 +693,18 @@ export class ModelRuntime {
       undefined,
       opts?.signal,
     );
+    const customEndpoint = provider.id === "openai-compatible";
+    const baseUrl = profile.baseUrlOverride ?? provider.baseUrl;
+    if (customEndpoint) {
+      let endpoint: URL;
+      try { endpoint = new URL(baseUrl); }
+      catch { throw new AIError("invalid_request", "The custom model needs an absolute endpoint URL"); }
+      if (endpoint.origin !== account.meta.endpointOrigin || endpoint.username || endpoint.password || endpoint.hash || endpoint.search ||
+        !["http:", "https:"].includes(endpoint.protocol) ||
+        (endpoint.protocol === "http:" && !["localhost", "127.0.0.1", "[::1]"].includes(endpoint.hostname))) {
+        throw new AIError("invalid_request", "The custom model endpoint must match the account origin");
+      }
+    }
     let emitted = false;
     const call = () => {
       opts?.signal?.throwIfAborted();
@@ -697,12 +715,14 @@ export class ModelRuntime {
           providerId: provider.id,
           protocol: provider.family === "anthropic-messages" ? "anthropic" : "openai",
           upstreamModel: profile.modelId,
-          baseUrl: profile.baseUrlOverride ?? provider.baseUrl,
+          baseUrl,
           apiKey: token,
         },
         req,
         {
           ...opts,
+          ...(customEndpoint ? { fetchImpl: ((input, init) =>
+            (opts?.fetchImpl ?? fetch)(input, { ...init, redirect: "error" })) as typeof fetch } : {}),
           estimateCost: false,
           headers: mergeHeaders(
             provider.buildHeaders?.(token, account.credential.type),

@@ -10,6 +10,9 @@ use std::{
     sync::Mutex,
 };
 
+#[path = "local_environment_presets.rs"]
+mod environment_presets;
+
 
 pub(crate) struct LocalSettings {
     token: String,
@@ -19,6 +22,104 @@ pub(crate) struct LocalSettings {
 
 fn invalid(message: &str) -> KernelError {
     KernelError::new(KernelErrorCode::InvalidArgument, message)
+}
+
+fn custom_model_url(base: &str) -> Result<url::Url, KernelError> {
+    let url = url::Url::parse(base).map_err(|_| invalid("Enter a valid model endpoint"))?;
+    let loopback = match url.host() {
+        Some(url::Host::Domain("localhost")) => true,
+        Some(url::Host::Ipv4(ip)) => ip == std::net::Ipv4Addr::LOCALHOST,
+        Some(url::Host::Ipv6(ip)) => ip.is_loopback(),
+        _ => false,
+    };
+    if base.len() > 2048
+        || !(url.scheme() == "https" || (url.scheme() == "http" && loopback))
+        || !url.username().is_empty()
+        || url.password().is_some()
+        || url.query().is_some()
+        || url.fragment().is_some()
+    {
+        return Err(invalid("Use an HTTPS endpoint or loopback HTTP without credentials, a query or a fragment"));
+    }
+    Ok(url)
+}
+
+const MODEL_API_KEY_PROBES: &[(&str, &str)] = &[
+    ("anthropic", "https://api.anthropic.com/v1/models"),
+    ("deepseek", "https://api.deepseek.com/v1/models"),
+    ("google", "https://generativelanguage.googleapis.com/v1beta/openai/models"),
+    ("groq", "https://api.groq.com/openai/v1/models"),
+    ("mistral", "https://api.mistral.ai/v1/models"),
+    ("moonshotai", "https://api.moonshot.ai/v1/models"),
+    ("moonshotai-cn", "https://api.moonshot.cn/v1/models"),
+    ("openai", "https://api.openai.com/v1/models"),
+    ("openrouter", "https://openrouter.ai/api/v1/key"),
+    ("xai", "https://api.x.ai/v1/models"),
+];
+
+fn model_api_key(input: &Value) -> Result<&str, KernelError> {
+    input["apiKey"]
+        .as_str()
+        .map(str::trim)
+        .filter(|key| !key.is_empty() && key.len() <= 4096 && key.bytes().all(|b| b.is_ascii_graphic()))
+        .ok_or_else(|| invalid("Enter a valid API key"))
+}
+
+fn named_key_provider(provider: &str) -> Option<&'static str> {
+    MODEL_API_KEY_PROBES.iter().find_map(|(id, url)| (*id == provider).then_some(*url))
+}
+
+pub(crate) async fn test_model_api_key(input: Value) -> Result<Value, KernelError> {
+    let provider = field(&input, "providerId")?;
+    let key = model_api_key(&input)?;
+    let url = if provider == "openai-compatible" {
+        let mut url = custom_model_url(input["baseUrl"].as_str().map(str::trim).unwrap_or(""))?;
+        url.path_segments_mut().map_err(|_| invalid("Invalid custom API endpoint"))?
+            .pop_if_empty().push("models");
+        url
+    } else {
+        let endpoint = named_key_provider(provider)
+            .ok_or_else(|| invalid("API key verification is not available for this provider"))?;
+        url::Url::parse(endpoint).map_err(|_| invalid("Invalid provider endpoint"))?
+    };
+    let client = reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .timeout(std::time::Duration::from_secs(8))
+        .build()
+        .map_err(|_| invalid("Could not initialize the connection test"))?;
+    let request = client.get(url).header("accept", "application/json");
+    let request = if provider == "anthropic" {
+        let mut header = reqwest::header::HeaderValue::from_str(key).map_err(|_| invalid("Enter a valid API key"))?;
+        header.set_sensitive(true);
+        request.header("x-api-key", header).header("anthropic-version", "2023-06-01")
+    } else {
+        request.bearer_auth(key)
+    };
+    let mut response = request.send().await.map_err(|error| if error.is_timeout() {
+        invalid("The provider timed out")
+    } else {
+        invalid("Could not connect to the provider")
+    })?;
+    match response.status().as_u16() {
+        200..=299 => {
+            let mut json_body = Vec::new();
+            while let Some(chunk) = response.chunk().await.map_err(|_| invalid("Could not read the provider response"))? {
+                if json_body.len().saturating_add(chunk.len()) > 1_048_576 {
+                    return Err(invalid("The provider response is too large"));
+                }
+                json_body.extend_from_slice(&chunk);
+            }
+            let body: Value = serde_json::from_slice(&json_body)
+                .map_err(|_| invalid("The provider did not return a valid API response"))?;
+            let valid = body.get("error").is_none()
+                && if provider == "openrouter" { body["data"].is_object() } else { body["data"].is_array() };
+            if !valid { return Err(invalid("The provider did not return a valid API response")); }
+            Ok(json!({"ok": true}))
+        }
+        401 | 403 => Err(invalid("The provider rejected the API key or its permissions")),
+        429 => Err(invalid("The provider is rate limiting connection tests")),
+        _ => Err(invalid("The provider did not return a successful API response")),
+    }
 }
 
 fn read(path: &Path, fallback: Value) -> Result<Value, KernelError> {
@@ -214,9 +315,14 @@ impl LocalSettings {
             .lock()
             .map_err(|_| invalid("Configuration is busy"))?;
         match op {
+            "config.environments.list" => environment_presets::list(&self.root),
+            "config.environments.save" => environment_presets::save(&self.root, payload),
             "config.models.list" => self.models(),
             "config.models.save" => self.save_model(&payload),
+            "config.models.save_with_api_key" => self.save_model_with_api_key(&payload),
             "config.plugins.list" => self.plugins(Self::ui_target(&payload)?),
+            "config.mcp.list" => self.mcp_preferences(),
+            "config.skills.list" => self.plugin_skills(),
             "config.plugins.preferences" => {
                 let prefs = self.plugin_file()?;
                 Ok(json!({"disabled": ids(&prefs, "disabled")?}))
@@ -264,10 +370,14 @@ impl LocalSettings {
                 }))
             })
             .collect();
-        Ok(json!({"profiles":profiles,"accounts":self.accounts()?}))
+        Ok(json!({
+            "profiles": profiles,
+            "accounts": self.accounts()?,
+            "apiKeyProviders": MODEL_API_KEY_PROBES.iter().map(|(id, _)| *id).collect::<Vec<_>>(),
+        }))
     }
 
-    fn save_model(&self, input: &Value) -> Result<Value, KernelError> {
+    fn model_preferences(&self, input: &Value, creating_custom: bool) -> Result<Value, KernelError> {
         let id = field(input, "id")?;
         let model = field(input, "modelId")?;
         let account = field(input, "accountId")?;
@@ -279,7 +389,7 @@ impl LocalSettings {
         {
             return Err(invalid("Invalid model profile ID"));
         }
-        if !self
+        if !creating_custom && !self
             .accounts()?
             .iter()
             .any(|p| p["accountId"] == account && p["providerId"] == provider)
@@ -300,9 +410,21 @@ impl LocalSettings {
                 return Err(invalid("Endpoint must be HTTP(S) without credentials"));
             }
         }
+        if provider == "openai-compatible" {
+            let base = base.ok_or_else(|| invalid("A custom model requires a base URL"))?;
+            let custom = custom_model_url(base)?;
+            if !creating_custom {
+                let accounts = read(&self.root.join("accounts.json"), json!({}))?;
+                let origin = accounts[account]["meta"]["endpointOrigin"].as_str();
+                if origin != Some(custom.origin().ascii_serialization().as_str()) {
+                    return Err(invalid("Use a new custom configuration to change the endpoint origin"));
+                }
+            }
+        }
         let (mut wrapper, mut models) = self.profile_file()?;
         let pos = models.iter().position(|m| m["id"] == id);
         let mut profile = match pos {
+            Some(_) if creating_custom => return Err(invalid("A model profile with this ID already exists")),
             Some(i) if models[i]["accountId"].is_string() => models[i].clone(),
             Some(_) => return Err(invalid("Legacy profile is read-only; choose a new ID")),
             None => json!({}),
@@ -322,7 +444,66 @@ impl LocalSettings {
             models.push(profile);
         }
         wrapper["profiles"] = json!(models);
-        write(&self.root.join("models.json"), &wrapper)?;
+        Ok(wrapper)
+    }
+
+    fn save_model(&self, input: &Value) -> Result<Value, KernelError> {
+        let preferences = self.model_preferences(input, false)?;
+        write(&self.root.join("models.json"), &preferences)?;
+        self.models()
+    }
+
+    fn save_model_with_api_key(&self, input: &Value) -> Result<Value, KernelError> {
+        let key = model_api_key(input)?;
+        let provider = match input.get("providerId") {
+            Some(_) => field(input, "providerId")?,
+            None => "openai-compatible",
+        };
+        let endpoint = if provider == "openai-compatible" {
+            Some(custom_model_url(input["baseUrl"].as_str().map(str::trim).unwrap_or(""))?)
+        } else if named_key_provider(provider).is_some() && input["baseUrl"].as_str().is_none_or(|url| url.trim().is_empty()) {
+            None
+        } else {
+            return Err(invalid("Use the default endpoint for a named API key provider"));
+        };
+        let account_id = if endpoint.is_some() { format!("custom-{}", ulid::Ulid::new()) } else { provider.to_owned() };
+        let profile_id = field(input, "id")?;
+        let preferences = self.model_preferences(&json!({
+            "id": profile_id, "modelId": field(input, "modelId")?, "accountId": account_id,
+            "providerId": provider, "baseUrl": endpoint.as_ref().map(url::Url::as_str),
+        }), true)?;
+        let account_path = self.root.join("accounts.json");
+        let mut accounts = read(&account_path, json!({}))?;
+        let map = accounts.as_object_mut().ok_or_else(|| invalid("Invalid provider accounts"))?;
+        if map.contains_key(&account_id) {
+            return Err(invalid("A provider account already exists; reopen settings and select it"));
+        }
+        if map.len() >= 250 {
+            return Err(invalid("The provider account limit has been reached"));
+        }
+        let mut meta = json!({
+            "accountId": account_id, "providerId": provider,
+            "label": if endpoint.is_some() { profile_id.to_owned() } else { format!("{provider} API Key") },
+            "authType": "api_key", "status": "ready",
+        });
+        if let Some(endpoint) = endpoint {
+            meta["endpointOrigin"] = json!(endpoint.origin().ascii_serialization());
+        }
+        map.insert(account_id.clone(), json!({
+            "meta": meta,
+            "credential": { "type": "api_key", "key": key },
+        }));
+        write(&account_path, &accounts)?;
+        if let Err(error) = write(&self.root.join("models.json"), &preferences) {
+            // Remove only the newly created account. Do not replace unrelated account edits.
+            if let Ok(mut latest) = read(&account_path, json!({}))
+                && let Some(map) = latest.as_object_mut()
+            {
+                map.remove(&account_id);
+                let _ = write(&account_path, &latest);
+            }
+            return Err(error);
+        }
         self.models()
     }
 
@@ -438,6 +619,100 @@ impl LocalSettings {
         Err(invalid("Plug-in view was not found"))
     }
 
+    // Only project safe identifiers and enabled state. Transports, commands and credentials stay private.
+    fn mcp_preferences(&self) -> Result<Value, KernelError> {
+        let config = read(&self.root.join("mcp.json"), json!([]))?;
+        let servers = config
+            .as_array()
+            .or_else(|| config.get("servers").and_then(Value::as_array))
+            .ok_or_else(|| invalid("Invalid MCP preferences"))?;
+        let mut entries = std::collections::BTreeMap::new();
+        for server in servers {
+            if let Some(id) = server["id"].as_str().filter(|s| !s.is_empty() && s.len() <= 256) {
+                let enabled = server["enabled"].as_bool().unwrap_or(true);
+                entries.insert(id, json!({ "id": id, "enabled": enabled }));
+            }
+        }
+        Ok(json!(entries.into_values().collect::<Vec<_>>()))
+    }
+
+    fn plugin_skills(&self) -> Result<Value, KernelError> {
+        let prefs = self.plugin_file()?;
+        let enabled = ids(&prefs, "enabled")?;
+        let disabled = ids(&prefs, "disabled")?;
+        let mut items = Vec::new();
+        let mut seen = std::collections::HashSet::new();
+        let mut examined = 0;
+        let Ok(dirs) = fs::read_dir(self.root.join("plugins")) else {
+            return Ok(json!(items));
+        };
+        for dir in dirs.take(256).filter_map(Result::ok) {
+            if !dir.file_type().is_ok_and(|kind| kind.is_dir()) {
+                continue;
+            }
+            let Ok(root) = dir.path().canonicalize() else { continue };
+            let Ok(manifest) = plugin_manifest(&root) else { continue };
+            let Some(id) = manifest["id"].as_str().filter(|id| !id.is_empty() && id.len() <= 256) else {
+                continue;
+            };
+            if disabled.iter().any(|key| key == id) || (!enabled.is_empty() && !enabled.iter().any(|key| key == id)) {
+                continue;
+            }
+            if !seen.insert(id.to_owned()) {
+                continue;
+            }
+            let Some(declaration) = manifest["assets"]["skillsDir"].as_str() else { continue };
+            let Ok(skill_root) = plugin_asset_path(&root, declaration) else { continue };
+            let Ok(skills) = fs::read_dir(&skill_root) else { continue };
+            for dir in skills.take(100).filter_map(Result::ok) {
+                if items.len() == 100 {
+                    return Ok(json!(items));
+                }
+                if !dir.file_type().is_ok_and(|kind| kind.is_dir()) {
+                    continue;
+                }
+                if examined == 256 {
+                    return Ok(json!(items));
+                }
+                examined += 1;
+                let name = dir.file_name();
+                let Some(name) = name.to_str() else { continue };
+                let path = format!("{name}/SKILL.md");
+                let mut budget = 64 * 1024;
+                let Ok(asset) = plugin_ui_file(&skill_root, &path, &mut budget) else { continue };
+                if asset.trim().is_empty() {
+                    continue;
+                }
+                // Only expose display metadata, not the instructions or filesystem location.
+                let mut lines = asset.lines();
+                let mut title = name;
+                let mut description = "";
+                if lines.next() == Some("---") {
+                    let header: Vec<_> = lines.by_ref().take(40).collect();
+                    if let Some(end) = header.iter().position(|line| *line == "---") {
+                        for line in &header[..end] {
+                            if let Some((key, value)) = line.split_once(':') {
+                                let value = value.trim().trim_matches(['"', '\'']);
+                                match key.trim() {
+                                    "name" if !value.is_empty() => title = value,
+                                    "description" => description = value,
+                                    _ => {}
+                                }
+                            }
+                        }
+                    }
+                }
+                items.push(json!({
+                    "id": format!("{id}/{name}"),
+                    "name": title.chars().take(160).collect::<String>(),
+                    "description": description.chars().take(280).collect::<String>(),
+                    "plugin": manifest["name"].as_str().unwrap_or(id),
+                }));
+            }
+        }
+        Ok(json!(items))
+    }
+
     fn plugins(&self, target: &str) -> Result<Value, KernelError> {
         let prefs = self.plugin_file()?;
         let enabled = ids(&prefs, "enabled")?;
@@ -469,6 +744,7 @@ impl LocalSettings {
                     "name": m["name"].as_str().unwrap_or(id),
                     "description": m["description"].as_str().map(|s| s.chars().take(200).collect::<String>()),
                     "view": has_view,
+                    "harness": m["agent"]["harnessName"].as_str().filter(|s| !s.trim().is_empty() && s.len() <= 256),
                     "enabled": !disabled.iter().any(|p| p == id) && (enabled.is_empty() || enabled.iter().any(|p| p == id)),
                 });
                 if has_view && icon_budget > 0
@@ -524,6 +800,86 @@ impl LocalSettings {
 #[cfg(test)]
 mod plugin_icon_tests {
     use super::*;
+
+    #[test]
+    fn named_model_uses_the_tui_account_id_and_does_not_expose_credentials() {
+        let dir = tempfile::tempdir().unwrap();
+        let settings = LocalSettings::new("token".into(), dir.path().to_path_buf());
+        let input = json!({"id": "default", "providerId": "openai", "modelId": "gpt-5", "apiKey": "fixture-key"});
+        let result = settings.dispatch("config.models.save_with_api_key", input.clone()).unwrap();
+        assert_eq!(result["profiles"][0]["accountId"], "openai");
+        assert_eq!(result["accounts"][0]["providerId"], "openai");
+        assert!(!result.to_string().contains("fixture-key"));
+        let file = read(&dir.path().join("accounts.json"), Value::Null).unwrap();
+        assert_eq!(file["openai"]["credential"]["key"], "fixture-key");
+        assert!(settings.dispatch("config.models.save_with_api_key", json!({
+            "id": "other", "providerId": "openai", "modelId": "gpt-5", "apiKey": "rejected",
+        })).is_err());
+        assert!(settings.dispatch("config.models.save_with_api_key", json!({
+            "id": "other", "providerId": "openai", "modelId": "gpt-5", "baseUrl": "https://example.invalid", "apiKey": "rejected",
+        })).is_err());
+    }
+
+    #[tokio::test]
+    async fn connection_test_sends_only_a_model_listing_request() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut request = Vec::new();
+            while !request.ends_with(b"\r\n\r\n") {
+                request.push(socket.read_u8().await.unwrap());
+            }
+            let request = String::from_utf8(request).unwrap().to_lowercase();
+            assert!(request.starts_with("get /v1/models http/1.1"));
+            assert!(request.contains("authorization: bearer fixture-key\r\n"));
+            socket.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 11\r\nConnection: close\r\n\r\n{\"data\":[]}").await.unwrap();
+        });
+        let result = test_model_api_key(json!({
+            "providerId": "openai-compatible", "baseUrl": format!("http://{address}/v1/"), "apiKey": "fixture-key",
+        })).await.unwrap();
+        assert_eq!(result["ok"], true);
+        server.await.unwrap();
+        assert!(test_model_api_key(json!({
+            "providerId": "openai-codex", "apiKey": "fixture-key",
+        })).await.is_err());
+    }
+
+    #[test]
+    fn custom_model_registers_a_separate_account_and_never_returns_the_key() {
+        let dir = tempfile::tempdir().unwrap();
+        let settings = LocalSettings::new(String::new(), dir.path().to_path_buf());
+        let input = json!({
+            "id": "personal-gateway", "modelId": "demo",
+            "baseUrl": "https://models.example.invalid/v1", "apiKey": "fixture-only-key",
+        });
+        let result = settings.dispatch("config.models.save_with_api_key", input.clone()).unwrap();
+        assert_eq!(result["profiles"][0]["providerId"], "openai-compatible");
+        assert_eq!(result["profiles"][0]["baseUrl"], "https://models.example.invalid/v1");
+        assert!(!result.to_string().contains("fixture-only-key"));
+        assert!(settings.dispatch("config.models.save_with_api_key", input).is_err());
+        let account_id = result["profiles"][0]["accountId"].as_str().unwrap();
+        assert!(settings.dispatch("config.models.save", json!({
+            "id": "personal-gateway", "modelId": "demo", "accountId": account_id,
+            "providerId": "openai-compatible", "baseUrl": "https://another.example.invalid/v1",
+        })).is_err());
+        assert!(!settings.dispatch("config.models.list", json!({})).unwrap().to_string().contains("fixture-only-key"));
+    }
+
+    #[test]
+    fn mcp_inventory_does_not_expose_connection_settings() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::write(dir.path().join("mcp.json"), json!({ "servers": [
+            {"id": "remote", "url": "https://example.invalid", "headers": {"Authorization": "secret"}},
+            {"id": "local", "enabled": false, "command": "command"}
+        ] }).to_string()).unwrap();
+        let settings = LocalSettings::new(String::new(), dir.path().to_path_buf());
+        assert_eq!(settings.dispatch("config.mcp.list", json!({})).unwrap(), json!([
+            {"id": "local", "enabled": false}, {"id": "remote", "enabled": true}
+        ]));
+    }
 
     #[test]
     fn list_exposes_only_small_rooted_png_icons_for_the_requested_target() {

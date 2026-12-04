@@ -4,6 +4,8 @@ import { AppMenu } from "./app-menu";
 import { createPortal } from "react-dom";
 import type { AgentUiPlugin, HostBridge, HostContext, HostSidebarNavigation, Theme } from "@duya/ui";
 import { configuration, pluginIconSrc, type Connected, type PluginItem, type SandboxView } from "./configuration";
+import { PluginHub, isLaunchablePlugin as isLaunchable } from "./plugin-hub";
+import { workspaceSkillInventory } from "./workspace-skills";
 import { Settings, settingsSections, type SettingsSection } from "./settings";
 import { SandboxPluginFrame, type SandboxSessionAdapter } from "./sandbox/frame";
 import { createSessionHost } from "./session-host";
@@ -12,12 +14,12 @@ import { DuyaSessionClient, UiSessionHub } from "../core/index.js";
 import type { PluginManifest } from "@duya/plugin";
 import { Button, Icon, IconButton } from "@duya/ui/primitives";
 import { SettingsNavigation } from "@duya/ui/settings";
-import { ActivityRail, HarnessSwitcher, PluginHubItem, PluginHubList, PluginViewport, ShellBanner, ShellFrame, WorkbenchTitleBar, shellThemeOverrideCss } from "@duya/ui/shell";
+import { ActivityRail, HarnessSwitcher, PluginViewport, ShellBanner, ShellFrame, WorkbenchTitleBar, shellThemeOverrideCss } from "@duya/ui/shell";
 
 type ConnectionRequest = { restart: boolean; external?: { address: string; token: string } };
 export type ConnectHost = (request: ConnectionRequest) => Promise<(Connected & { canCreateLocalSessions?: boolean }) | undefined>;
 export interface BundledUiPlugin {
-  manifest: Pick<PluginManifest, "id" | "name" | "description"> & { contributes?: { ui?: { icon?: string } } };
+  manifest: Pick<PluginManifest, "id" | "name" | "description"> & { contributes?: { ui?: { icon?: string } }; agent?: { harnessName: string } };
   load: () => Promise<AgentUiPlugin>;
   assets?: Readonly<Record<string, string>>;
 }
@@ -33,7 +35,8 @@ class PluginBoundary extends Component<{ children: ReactNode; message: string },
 type Visit = { id: string | null; sessionId?: string };
 type View = { id: string; builtin: AgentUiPlugin } | { id: string; sandbox: SandboxView };
 const rawRoute = "host:sessions";
-const isLaunchable = (item: PluginItem) => item.enabled && Boolean(item.view);
+const lastHarnessPreference = "duya.lastHarness";
+const isWorkbenchHarness = (item: PluginItem) => Boolean(item.harness) && isLaunchable(item);
 const noSandboxSessions: Readonly<Record<string, SandboxSessionAdapter>> = {};
 const noBundledPlugins: readonly BundledUiPlugin[] = [];
 
@@ -64,12 +67,14 @@ export function ProductHost({ connect, bridge, bundledPlugins = noBundledPlugins
   const [connection, setConnection] = useState<Awaited<ReturnType<ConnectHost>>>();
   const [connecting, setConnecting] = useState(true);
   const [request, setRequest] = useState<ConnectionRequest>({ restart: false });
+  const [refreshPlugins, setRefreshPlugins] = useState(0);
+  const [pluginsLoading, setPluginsLoading] = useState(false);
   const [discovered, setDiscovered] = useState<PluginItem[]>([]);
   const plugins: PluginItem[] = [
     ...bundledPlugins.map(({ manifest, assets }) => ({
       id: manifest.id, name: manifest.name ?? manifest.id, description: manifest.description,
       enabled: !bundledDisabled.includes(manifest.id),
-      builtin: true, view: true,
+      builtin: true, view: true, harness: manifest.agent?.harnessName,
       iconData: manifest.contributes?.ui?.icon ? assets?.[manifest.contributes.ui.icon] : undefined,
     })),
     ...discovered.filter(plugin => !builtins.has(plugin.id) && plugin.id !== rawRoute),
@@ -105,18 +110,28 @@ export function ProductHost({ connect, bridge, bundledPlugins = noBundledPlugins
     return () => { live = false; connected?.kernel.close(); };
   }, [connect, request]);
   const config = useMemo(() => connection ? configuration(connection.kernel, target) : undefined, [connection, target]);
+  const [inventorySource, setInventorySource] = useState<typeof config>();
+  const inventoryReady = !connecting && inventorySource === config;
   useEffect(() => {
     let live = true;
     if (config) {
+      setPluginsLoading(true);
       void Promise.all([config.plugins(), config.bundledDisabled()]).then(([discovered, disabled]) => {
         if (!live) return;
         setDiscovered(discovered);
         setBundledDisabled(disabled);
-      }, e => { if (live) showError(e); });
+      }, e => { if (live) showError(e); }).finally(() => {
+        if (live) { setPluginsLoading(false); setInventorySource(config); }
+      });
+    } else {
+      setDiscovered([]);
+      setPluginsLoading(false);
+      setInventorySource(undefined);
     }
     return () => { live = false; };
-  }, [config]);
+  }, [config, refreshPlugins]);
 
+  const skillInventory = useMemo(() => connection ? workspaceSkillInventory(new DuyaSessionClient(connection.kernel)) : undefined, [connection]);
   const sessionHost = useMemo(() => connection && createSessionHost(connection.kernel), [connection]);
   const viewingRaw = !settingsOpen && route === rawRoute;
   const rawHub = useMemo(() => connection && viewingRaw && new UiSessionHub({
@@ -155,6 +170,26 @@ export function ProductHost({ connect, bridge, bundledPlugins = noBundledPlugins
   } : undefined, [connection, sessionHost, locale, resolvedTheme, bridge, config, sidebarHost]);
 
   const pluginId = plugins.find(item => item.id === route && isLaunchable(item))?.id;
+  const currentHarness = plugins.find(item => item.id === route && isWorkbenchHarness(item))?.id;
+  const lastHarness = persisted(lastHarnessPreference, "");
+  const availableHarness = (plugins.find(item => item.id === lastHarness && isWorkbenchHarness(item))
+    ?? plugins.find(isWorkbenchHarness))?.id;
+  const needsHarness = inventoryReady && !availableHarness && !pluginId;
+  useEffect(() => {
+    if (!inventoryReady || route === rawRoute || pluginId) return;
+    if (availableHarness) {
+      setRoute(availableHarness);
+      setHistory(current => ({
+        ...current, routes: current.routes.map((visit, i) => i === current.index ? { id: availableHarness } : visit),
+      }));
+    } else {
+      setSettingsOpen(true);
+      setSettingsSection("plugins");
+    }
+  }, [inventoryReady, availableHarness, pluginId, route]);
+  useEffect(() => {
+    if (inventoryReady && currentHarness) localStorage.setItem(lastHarnessPreference, currentHarness);
+  }, [inventoryReady, currentHarness]);
   useEffect(() => {
     let live = true;
     setView(undefined); setFailedView("");
@@ -216,23 +251,27 @@ export function ProductHost({ connect, bridge, bundledPlugins = noBundledPlugins
     setSidebarCollapsed(false);
     setSettingsOpen(true);
   };
+  const closeSettings = () => {
+    if (needsHarness) setSettingsSection("plugins");
+    else setSettingsOpen(false);
+  };
   const toggleSidebar = () => setSidebarCollapsed(value => !value);
   const titleBar = <WorkbenchTitleBar
     actions={<div ref={setTitleActionsMount} className="duya-window-actions" data-duya-workbench="title-actions" hidden={settingsOpen || !active}
       data-duya-plugin={settingsOpen ? undefined : active?.id} />}
     title={settingsOpen ? t("Settings", "设置") : currentNavigation?.title ?? (route === rawRoute
-      ? t("Kernel diagnostics", "Kernel 诊断") : plugins.find(item => item.id === route)?.name ?? t("Harnesses", "Harness"))}
+      ? t("Kernel diagnostics", "Kernel 诊断") : plugins.find(item => item.id === route)?.name ?? t("Workbench", "工作台"))}
     sidebar={{ label: sidebarCollapsed ? t("Show sidebar", "展开侧栏") : t("Hide sidebar", "收起侧栏"),
       expanded: !sidebarCollapsed, scrolled: sidebarScrolled, onClick: toggleSidebar }}
     back={{ label: t("Back", "后退"), onClick: back }}
     forward={{ label: t("Forward", "前进"), onClick: forward }}
     menu={<AppMenu bridge={bridge} zh={zh} collapsed={sidebarCollapsed} toggleSidebar={toggleSidebar}
-      settings={() => openSettings()} home={() => navigate(null)} back={back} forward={forward} onError={showError} />} />;
+      settings={() => openSettings()} home={() => openSettings("plugins")} back={back} forward={forward} onError={showError} />} />;
   const rail = <ActivityRail label={t("Workbench navigation", "工作台导航")}>
     <div className="duya-sidebar-body" onScroll={event => setSidebarScrolled(event.currentTarget.scrollTop > 0.5)}>
       {settingsOpen && <SettingsNavigation<SettingsSection>
         label={t("Settings categories", "设置分类")} active={settingsSection} onSelect={setSettingsSection}
-        backLabel={t("Back", "返回")} onBack={() => setSettingsOpen(false)}
+        backLabel={t("Back", "返回")} onBack={closeSettings}
         searchLabel={t("Search settings", "搜索设置")} emptyLabel={t("No matching settings", "未找到匹配的设置")}
         items={settingsSections.map(([id, en, cn]) => ({ id, label: t(en, cn), icon: <Icon name={id === "plugins" ? "plugin" : id} /> }))} />}
       <div hidden={settingsOpen} data-duya-plugin={active?.id}>
@@ -241,9 +280,10 @@ export function ProductHost({ connect, bridge, bundledPlugins = noBundledPlugins
     </div>
     <footer className="duya-sidebar-footer">
       <HarnessSwitcher current={pluginId} label={t("Switch Harness", "切换 Harness")} fallback={t("Harnesses", "Harness")}
+        hub={{ label: t("Plugin Hub", "插件中心"), open: () => openSettings("plugins") }}
         configureLabel={t("Configure a new Harness…", "配置新 Harness…")} onConfigure={() => openSettings("plugins")}
-        options={plugins.filter(isLaunchable).map(item => ({
-          id: item.id, label: item.name, icon: "plugin", iconSrc: pluginIconSrc(item.iconData), disabled: !agentHost,
+        options={plugins.filter(isWorkbenchHarness).map(item => ({
+          id: item.id, label: item.name, icon: "plugin", iconSrc: pluginIconSrc(item.iconData),
         }))} onSelect={navigate} />
       <IconButton icon="settings" label={t("Settings", "设置")} onClick={() => openSettings()} />
     </footer>
@@ -254,18 +294,19 @@ export function ProductHost({ connect, bridge, bundledPlugins = noBundledPlugins
       {themeOverride && createPortal(<style id="duya-desktop-override">{themeOverride}</style>, document.head)}
       {error && <ShellBanner role="alert">{error}</ShellBanner>}
       {notice && <ShellBanner role="status">{notice} <Button onClick={() => setNotice("")}>{t("Dismiss", "关闭")}</Button></ShellBanner>}
-      {!settingsOpen && !pluginId && route !== rawRoute && <PluginHubList title={t("Plugin Hub", "插件中心")}
-        empty={!connecting && !connection
-          ? <Button onClick={() => openSettings("kernel")}>{t("Connect to Kernel", "连接 Kernel")}</Button>
-          : !plugins.length && !connecting ? <p>{t("No plug-ins available.", "暂无可用插件。")}</p> : undefined}>
-        {plugins.map(item => {
-          const launchable = isLaunchable(item);
-          return <PluginHubItem key={item.id} title={item.name} label={t(`Open ${item.name}`, `打开 ${item.name}`)}
-            description={item.description}
-            status={!item.enabled ? t("Disabled", "已停用") : !launchable ? t("No view", "未提供视图") : t("Enabled", "已启用")}
-            trailingIcon={launchable && <Icon name="forward" />} open={launchable ? () => navigate(item.id) : undefined} disabled={!agentHost} />;
-        })}
-      </PluginHubList>}
+      {!settingsOpen && !pluginId && route !== rawRoute && <ShellBanner role="status">
+        {t("Loading Harnesses…", "正在加载 Harness…")}
+      </ShellBanner>}
+      {settingsOpen && settingsSection === "plugins" && <>
+        <PluginHub key={needsHarness ? "setup" : "inventory"} initialCategory={needsHarness ? "harnesses" : "plugins"} zh={zh} connected={Boolean(connection)} connecting={connecting} refreshing={pluginsLoading}
+          plugins={plugins} open={navigate} connect={() => openSettings("kernel")}
+          refresh={() => setRefreshPlugins(value => value + 1)} toggle={toggle} loadMcp={config?.mcp}
+          skills={skillInventory} loadPluginSkills={config?.pluginSkills} />
+        {active?.SettingsView && agentHost && <div data-duya-plugin={active.id}><PluginBoundary key={active.id}
+          message={t("The plug-in settings failed to load.", "插件设置加载失败。")}>
+          <Suspense fallback={null}><active.SettingsView host={agentHost} /></Suspense>
+        </PluginBoundary></div>}
+      </>}
       {!settingsOpen && route === rawRoute && <>
         <ShellBanner role="status">
           {t("Kernel diagnostics", "Kernel 诊断")}{" "}
@@ -273,14 +314,14 @@ export function ProductHost({ connect, bridge, bundledPlugins = noBundledPlugins
         </ShellBanner>
         {rawHub && <RawSessionView hub={rawHub} zh={zh} />}
       </>}
-      {settingsOpen && <Settings section={settingsSection} zh={zh}
+      {settingsOpen && settingsSection !== "plugins" && <Settings section={settingsSection} zh={zh}
         safeUi={safeUi} setSafeUi={value=>{localStorage.setItem("duya.safeUi", String(value));setSafeUi(value);}} theme={theme} setTheme={value=>{localStorage.setItem("duya.theme",value);setThemeState(value);}}
         locale={lang} setLocale={value=>{localStorage.setItem("duya.locale",value);setLocaleState(value);}}
         address={connection?.address} connecting={connecting} embedded={connection?.mode === "embedded"} reconnect={restart=>setRequest(previous=>({restart, external: previous.external}))}
         connectExternal={(address, token)=>setRequest({restart:false,external:{address,token}})} useLocal={()=>setRequest({restart:false})}
         openDiagnostics={connection ? () => navigate(rawRoute) : undefined}
-        plugins={plugins} toggle={toggle} loadModels={config?.models} saveModel={config?.saveModel}
-        pluginSettings={active?.SettingsView && agentHost && <div data-duya-plugin={active.id}><PluginBoundary key={active.id} message={t("The plug-in settings failed to load.", "插件设置加载失败。")}><Suspense fallback={null}><active.SettingsView host={agentHost} /></Suspense></PluginBoundary></div>} />}
+        loadModels={config?.models} saveModel={config?.saveModel}
+        saveModelWithApiKey={config?.saveModelWithApiKey} testModelApiKey={config?.testModelApiKey} />}
       {pluginId && <PluginViewport id={pluginId} hidden={settingsOpen}>
       {agentHost && <PluginBoundary key={pluginId} message={t("The plug-in view failed to load.", "插件界面加载失败。")}>
         <Suspense fallback={<p>{t("Loading plug-in…", "正在加载插件…")}</p>}>{active ? <active.View host={agentHost} /> : sandbox && connection && <SandboxPluginFrame view={sandbox} kernel={connection.kernel}

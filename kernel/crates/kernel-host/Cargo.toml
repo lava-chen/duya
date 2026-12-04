@@ -17,6 +17,7 @@ kernel-drivers.workspace = true
 kernel-environment.workspace = true
 kernel-env-local.workspace = true
 duya-protocol.workspace = true
+reqwest.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 tokio.workspace = true
