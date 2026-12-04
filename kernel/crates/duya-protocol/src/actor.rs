@@ -144,6 +144,12 @@ pub enum HarnessSpec {
         #[serde(default)]
         env: BTreeMap<String, String>,
     },
+    /// Local packaged harness with an isolated OS runtime and harness-only IPC.
+    IsolatedCommand {
+        program: String,
+        #[serde(default)]
+        args: Vec<String>,
+    },
     /// Named template registered by control plane via `harnesses.register`.
     Template { name: String },
     /// Reserved for remote worker pools (post-P0).
@@ -152,6 +158,14 @@ pub enum HarnessSpec {
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema, TS)]
 pub struct BudgetSpec {
+    /// Maximum number of durable checkpoint advances.
+    #[serde(default)]
+    #[ts(optional = nullable, type = "number | null")]
+    pub max_steps: Option<u64>,
+    /// Elapsed wall time since creation, including parked time.
+    #[serde(default)]
+    #[ts(optional = nullable, type = "number | null")]
+    pub max_wall_time_ms: Option<u64>,
     #[ts(type = "number | null")]
     pub max_input_tokens: Option<u64>,
     #[ts(type = "number | null")]

@@ -175,7 +175,24 @@ pub fn validate_child_grants(
                 }
             }
             // Constraints must be equal or narrower.
+            let rank = pattern_rank(&parent.resource_pattern);
             constraints_attenuated(&parent.constraints, &child.constraints)
+                && !parent_grants.iter().any(|restriction| {
+                    restriction.revoked_at_ms.is_none()
+                        && restriction
+                            .expires_at_ms
+                            .is_none_or(|expiry| expiry > now_ms)
+                        && policy_precedence(restriction.policy) > policy_precedence(child.policy)
+                        && pattern_rank(&restriction.resource_pattern) >= rank
+                        && (pattern_covers(&restriction.resource_pattern, &child.resource_pattern)
+                            || pattern_covers(
+                                &child.resource_pattern,
+                                &restriction.resource_pattern,
+                            ))
+                        && child.actions.iter().any(|action| {
+                            action == "*" || action_matches(&restriction.actions, action)
+                        })
+                })
         });
 
         if !covered {
@@ -356,9 +373,22 @@ fn pattern_specificity(pattern: &str, resource: &str) -> Option<usize> {
     None
 }
 
+fn pattern_rank(pattern: &str) -> usize {
+    if pattern == "*" {
+        0
+    } else if let Some(prefix) = pattern.strip_suffix("/*") {
+        prefix.len() * 2 + 1
+    } else {
+        pattern.len() * 2 + 2
+    }
+}
+
 fn pattern_covers(parent_pattern: &str, child_pattern: &str) -> bool {
     if parent_pattern == "*" || parent_pattern == child_pattern {
         return true;
+    }
+    if child_pattern == "*" || (child_pattern.ends_with("/*") && !parent_pattern.ends_with("/*")) {
+        return false;
     }
     let child_base = child_pattern.strip_suffix("/*").unwrap_or(child_pattern);
     pattern_specificity(parent_pattern, child_base).is_some()
@@ -560,6 +590,7 @@ mod tests {
             max_invocations: Some(10),
             max_read_bytes: Some(4096),
             max_spawn_depth: Some(2),
+            ..Default::default()
         };
         let parent_usage = UsageTotals {
             input_tokens: 600,
@@ -581,6 +612,7 @@ mod tests {
             max_invocations: Some(2),
             max_read_bytes: Some(1024),
             max_spawn_depth: Some(1),
+            ..Default::default()
         };
         assert_eq!(
             validate_child_budget(&parent_budget, &parent_usage, &parent_reserved, &over_budget)
@@ -597,6 +629,7 @@ mod tests {
             max_invocations: Some(2),
             max_read_bytes: Some(1024),
             max_spawn_depth: Some(2),
+            ..Default::default()
         };
         assert_eq!(
             validate_child_budget(&parent_budget, &parent_usage, &parent_reserved, &over_depth)

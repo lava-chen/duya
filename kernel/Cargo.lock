@@ -322,18 +322,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "duya-sdk"
-version = "0.1.0"
-dependencies = [
- "duya-protocol",
- "serde",
- "serde_json",
- "tempfile",
- "thiserror",
- "tokio",
-]
-
-[[package]]
 name = "dyn-clone"
 version = "1.0.20"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -857,6 +845,7 @@ dependencies = [
  "kernel-drivers",
  "kernel-env-local",
  "kernel-environment",
+ "libc",
  "serde",
  "serde_json",
  "tempfile",
@@ -889,9 +878,12 @@ dependencies = [
  "clap",
  "duya-protocol",
  "kernel-drivers",
+ "kernel-env-local",
+ "kernel-environment",
  "kernel-host",
  "kernel-storage-sqlite",
  "libc",
+ "serde",
  "serde_json",
  "tokio",
  "tokio-util",

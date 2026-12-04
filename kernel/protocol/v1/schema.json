@@ -18,6 +18,7 @@
     "client_list_entries_req",
     "client_spawn_req",
     "commit_req",
+    "effect_failure_event",
     "effect_intent",
     "emit_req",
     "environment_binding",
@@ -36,7 +37,16 @@
     "security_policy",
     "state_entry",
     "sub_id",
+    "syscall_cancel_actor_reply",
+    "syscall_cancel_actor_req",
+    "syscall_capabilities_reply",
+    "syscall_list_actors_reply",
+    "syscall_list_actors_req",
+    "syscall_send_req",
+    "syscall_spawn_reply",
     "syscall_spawn_req",
+    "syscall_wait_actors_reply",
+    "syscall_wait_actors_req",
     "trap",
     "visible_workspace",
     "wire_frame"
@@ -83,6 +93,9 @@
     },
     "commit_req": {
       "$ref": "#/definitions/CommitRequest"
+    },
+    "effect_failure_event": {
+      "$ref": "#/definitions/EffectFailureEvent"
     },
     "effect_intent": {
       "$ref": "#/definitions/EffectIntentRecord"
@@ -138,8 +151,35 @@
     "sub_id": {
       "type": "string"
     },
+    "syscall_cancel_actor_reply": {
+      "$ref": "#/definitions/SyscallCancelActorReply"
+    },
+    "syscall_cancel_actor_req": {
+      "$ref": "#/definitions/SyscallCancelActorRequest"
+    },
+    "syscall_capabilities_reply": {
+      "$ref": "#/definitions/SyscallCapabilitiesReply"
+    },
+    "syscall_list_actors_reply": {
+      "$ref": "#/definitions/SyscallListActorsReply"
+    },
+    "syscall_list_actors_req": {
+      "$ref": "#/definitions/SyscallListActorsRequest"
+    },
+    "syscall_send_req": {
+      "$ref": "#/definitions/SyscallSendRequest"
+    },
+    "syscall_spawn_reply": {
+      "$ref": "#/definitions/SyscallSpawnReply"
+    },
     "syscall_spawn_req": {
       "$ref": "#/definitions/SyscallSpawnRequest"
+    },
+    "syscall_wait_actors_reply": {
+      "$ref": "#/definitions/SyscallWaitActorsReply"
+    },
+    "syscall_wait_actors_req": {
+      "$ref": "#/definitions/SyscallWaitActorsRequest"
     },
     "trap": {
       "$ref": "#/definitions/TrapRecord"
@@ -310,6 +350,36 @@
         "STOPPING",
         "TERMINATED",
         "FAILED"
+      ]
+    },
+    "ActorWaitBarrier": {
+      "type": "object",
+      "required": [
+        "child_actor_ids",
+        "correlation_id",
+        "mode"
+      ],
+      "properties": {
+        "child_actor_ids": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "correlation_id": {
+          "description": "Stable caller-supplied identifier for a wait across leases.",
+          "type": "string"
+        },
+        "mode": {
+          "$ref": "#/definitions/ActorWaitMode"
+        }
+      }
+    },
+    "ActorWaitMode": {
+      "type": "string",
+      "enum": [
+        "all",
+        "any"
       ]
     },
     "AlarmRecord": {
@@ -556,6 +626,26 @@
           ],
           "format": "uint32",
           "minimum": 0.0
+        },
+        "max_steps": {
+          "description": "Maximum number of durable checkpoint advances.",
+          "default": null,
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint64",
+          "minimum": 0.0
+        },
+        "max_wall_time_ms": {
+          "description": "Elapsed wall time since creation, including parked time.",
+          "default": null,
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint64",
+          "minimum": 0.0
         }
       }
     },
@@ -781,6 +871,27 @@
         }
       }
     },
+    "ChildActorInfo": {
+      "type": "object",
+      "required": [
+        "child_actor_id",
+        "cp_seq",
+        "status"
+      ],
+      "properties": {
+        "child_actor_id": {
+          "type": "string"
+        },
+        "cp_seq": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0.0
+        },
+        "status": {
+          "$ref": "#/definitions/ActorStatus"
+        }
+      }
+    },
     "ChildFailurePolicy": {
       "type": "string",
       "enum": [
@@ -983,7 +1094,9 @@
             "max_invocations": null,
             "max_output_tokens": null,
             "max_read_bytes": null,
-            "max_spawn_depth": null
+            "max_spawn_depth": null,
+            "max_steps": null,
+            "max_wall_time_ms": null
           },
           "allOf": [
             {
@@ -1094,6 +1207,26 @@
         },
         "terminal": {
           "default": false,
+          "type": "boolean"
+        }
+      }
+    },
+    "EffectFailureEvent": {
+      "description": "The wire request id identifies a single invocation attempt. The ledger key is stable across retries of the same effect.",
+      "type": "object",
+      "required": [
+        "call_id",
+        "idempotency_key",
+        "retryable"
+      ],
+      "properties": {
+        "call_id": {
+          "type": "string"
+        },
+        "idempotency_key": {
+          "type": "string"
+        },
+        "retryable": {
           "type": "boolean"
         }
       }
@@ -1584,6 +1717,32 @@
               "type": "string",
               "enum": [
                 "command"
+              ]
+            }
+          }
+        },
+        {
+          "description": "Local packaged harness with an isolated OS runtime and harness-only IPC.",
+          "type": "object",
+          "required": [
+            "program",
+            "type"
+          ],
+          "properties": {
+            "args": {
+              "default": [],
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            "program": {
+              "type": "string"
+            },
+            "type": {
+              "type": "string",
+              "enum": [
+                "isolated_command"
               ]
             }
           }
@@ -2127,6 +2286,15 @@
             }
           ]
         },
+        "network_hosts": {
+          "type": [
+            "array",
+            "null"
+          ],
+          "items": {
+            "type": "string"
+          }
+        },
         "read_roots": {
           "default": [],
           "type": "array",
@@ -2517,6 +2685,139 @@
         }
       }
     },
+    "SyscallCancelActorReply": {
+      "type": "object",
+      "required": [
+        "cancel_gen",
+        "status"
+      ],
+      "properties": {
+        "cancel_gen": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0.0
+        },
+        "status": {
+          "$ref": "#/definitions/ActorStatus"
+        }
+      }
+    },
+    "SyscallCancelActorRequest": {
+      "type": "object",
+      "required": [
+        "child_actor_id"
+      ],
+      "properties": {
+        "child_actor_id": {
+          "type": "string"
+        },
+        "force": {
+          "default": false,
+          "type": "boolean"
+        },
+        "reason": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      }
+    },
+    "SyscallCapabilitiesReply": {
+      "type": "object",
+      "required": [
+        "grants"
+      ],
+      "properties": {
+        "grants": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/CapabilityGrant"
+          }
+        }
+      }
+    },
+    "SyscallListActorsReply": {
+      "type": "object",
+      "required": [
+        "actors"
+      ],
+      "properties": {
+        "actors": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/ChildActorInfo"
+          }
+        }
+      }
+    },
+    "SyscallListActorsRequest": {
+      "type": "object",
+      "properties": {
+        "limit": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint32",
+          "minimum": 0.0
+        },
+        "status": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/ActorStatus"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      }
+    },
+    "SyscallSendRequest": {
+      "type": "object",
+      "required": [
+        "idempotency_key",
+        "payload",
+        "target_actor_id"
+      ],
+      "properties": {
+        "idempotency_key": {
+          "type": "string"
+        },
+        "payload": true,
+        "priority": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/MessagePriority"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "target_actor_id": {
+          "type": "string"
+        }
+      }
+    },
+    "SyscallSpawnReply": {
+      "type": "object",
+      "required": [
+        "child_actor_id",
+        "journal_seq"
+      ],
+      "properties": {
+        "child_actor_id": {
+          "type": "string"
+        },
+        "journal_seq": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0.0
+        }
+      }
+    },
     "SyscallSpawnRequest": {
       "type": "object",
       "required": [
@@ -2569,6 +2870,107 @@
               "$ref": "#/definitions/SupervisionPolicy"
             }
           ]
+        }
+      }
+    },
+    "SyscallWaitActorsReply": {
+      "oneOf": [
+        {
+          "type": "object",
+          "required": [
+            "correlation_id",
+            "cp_seq",
+            "results",
+            "status"
+          ],
+          "properties": {
+            "correlation_id": {
+              "type": "string"
+            },
+            "cp_seq": {
+              "type": "integer",
+              "format": "uint64",
+              "minimum": 0.0
+            },
+            "results": {
+              "type": "array",
+              "items": {
+                "$ref": "#/definitions/ChildActorInfo"
+              }
+            },
+            "status": {
+              "type": "string",
+              "enum": [
+                "ready"
+              ]
+            }
+          }
+        },
+        {
+          "type": "object",
+          "required": [
+            "cp_seq",
+            "status",
+            "terminated"
+          ],
+          "properties": {
+            "cp_seq": {
+              "type": "integer",
+              "format": "uint64",
+              "minimum": 0.0
+            },
+            "status": {
+              "type": "string",
+              "enum": [
+                "parked"
+              ]
+            },
+            "terminated": {
+              "type": "boolean"
+            }
+          }
+        },
+        {
+          "type": "object",
+          "required": [
+            "cp_seq",
+            "next_messages",
+            "status"
+          ],
+          "properties": {
+            "cp_seq": {
+              "type": "integer",
+              "format": "uint64",
+              "minimum": 0.0
+            },
+            "next_messages": {
+              "type": "array",
+              "items": {
+                "$ref": "#/definitions/ChannelMessage"
+              }
+            },
+            "status": {
+              "type": "string",
+              "enum": [
+                "interrupted"
+              ]
+            }
+          }
+        }
+      ]
+    },
+    "SyscallWaitActorsRequest": {
+      "type": "object",
+      "required": [
+        "barrier",
+        "park"
+      ],
+      "properties": {
+        "barrier": {
+          "$ref": "#/definitions/ActorWaitBarrier"
+        },
+        "park": {
+          "$ref": "#/definitions/ParkRequest"
         }
       }
     },

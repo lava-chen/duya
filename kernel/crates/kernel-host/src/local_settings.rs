@@ -9,7 +9,6 @@ use std::{
     sync::Mutex,
 };
 
-const CODING: &str = "builtin:duya-coding";
 
 pub(crate) struct LocalSettings {
     token: String,
@@ -75,6 +74,46 @@ fn ids(prefs: &Value, key: &str) -> Result<Vec<String>, KernelError> {
     }
 }
 
+const MAX_UI_ENTRY_BYTES: u64 = 512 * 1024;
+const MAX_UI_ASSETS_BYTES: u64 = 4 * 1024 * 1024;
+
+fn plugin_manifest(path: &Path) -> Result<Value, KernelError> {
+    let manifest = read(&path.join("duya-plugin.json"), Value::Null)?;
+    if manifest.is_null() {
+        read(&path.join("manifest.json"), Value::Null)
+    } else {
+        Ok(manifest)
+    }
+}
+
+fn plugin_ui_file(root: &Path, name: &str, remaining: &mut u64) -> Result<String, KernelError> {
+    if name.len() > 512
+        || name.contains(['\\', ':', '%', '?', '#'])
+        || name.split('/').any(|part| matches!(part, "" | "." | ".."))
+    {
+        return Err(invalid("Invalid plug-in asset path"));
+    }
+    let resolved = root
+        .join(name)
+        .canonicalize()
+        .map_err(|_| invalid("Plug-in asset missing"))?;
+    let length = fs::metadata(&resolved)
+        .ok()
+        .filter(|meta| resolved.starts_with(root) && meta.is_file() && meta.len() <= *remaining)
+        .map(|meta| meta.len())
+        .ok_or_else(|| invalid("Invalid plug-in asset"))?;
+    let mut content = String::new();
+    use std::io::Read;
+    fs::File::open(resolved)
+        .and_then(|file| file.take(length + 1).read_to_string(&mut content))
+        .map_err(|_| invalid("Plug-in asset could not be read"))?;
+    if content.len() as u64 > length {
+        return Err(invalid("Plug-in asset changed while reading"));
+    }
+    *remaining -= content.len() as u64;
+    Ok(content)
+}
+
 impl LocalSettings {
     pub(crate) fn new(token: String, root: PathBuf) -> Self {
         Self {
@@ -84,18 +123,24 @@ impl LocalSettings {
         }
     }
     pub(crate) fn write_endpoint(
-        &self, socket: &Path, addr: std::net::SocketAddr,
+        &self,
+        socket: &Path,
+        addr: std::net::SocketAddr,
     ) -> Result<PathBuf, KernelError> {
         use std::os::unix::fs::MetadataExt;
-        let meta = fs::symlink_metadata(socket).map_err(|_| invalid("Could not identify the Kernel socket"))?;
+        let meta = fs::symlink_metadata(socket)
+            .map_err(|_| invalid("Could not identify the Kernel socket"))?;
         let file = self.root.join("kernel-endpoint.json");
-        write(&file, &json!({
-            "version": 1,
-            "wsUrl": format!("ws://{addr}/"),
-            "token": self.token,
-            "socketDevice": meta.dev().to_string(),
-            "socketInode": meta.ino().to_string(),
-        }))?;
+        write(
+            &file,
+            &json!({
+                "version": 1,
+                "wsUrl": format!("ws://{addr}/"),
+                "token": self.token,
+                "socketDevice": meta.dev().to_string(),
+                "socketInode": meta.ino().to_string(),
+            }),
+        )?;
         Ok(file)
     }
 
@@ -129,6 +174,10 @@ impl LocalSettings {
             "config.models.list" => self.models(),
             "config.models.save" => self.save_model(&payload),
             "config.plugins.list" => self.plugins(Self::ui_target(&payload)?),
+            "config.plugins.preferences" => {
+                let prefs = self.plugin_file()?;
+                Ok(json!({"disabled": ids(&prefs, "disabled")?}))
+            }
             "config.plugins.toggle" => self.toggle_plugin(&payload),
             "config.plugins.open" => self.open_plugin(&payload),
             _ => Err(invalid("Unknown configuration operation")),
@@ -275,7 +324,8 @@ impl LocalSettings {
     fn open_plugin(&self, input: &Value) -> Result<Value, KernelError> {
         let id = field(input, "id")?;
         let target = Self::ui_target(input)?;
-        if !self
+        let bundled = input["bundled"].as_bool().unwrap_or(false);
+        if !bundled && !self
             .plugins(target)?
             .as_array()
             .expect("list")
@@ -291,7 +341,7 @@ impl LocalSettings {
             .filter(|d| d.file_type().is_ok_and(|t| t.is_dir()))
             .map(|d| d.path())
         {
-            let Ok(manifest) = read(&path.join("duya-plugin.json"), Value::Null) else {
+            let Ok(manifest) = plugin_manifest(&path) else {
                 continue;
             };
             if manifest["id"] != id {
@@ -302,20 +352,45 @@ impl LocalSettings {
             let root = path
                 .canonicalize()
                 .map_err(|_| invalid("Invalid plug-in directory"))?;
-            let resolved = root
-                .join(entry)
-                .canonicalize()
-                .map_err(|_| invalid("Plug-in view missing"))?;
-            if !resolved.starts_with(&root)
-                || !fs::metadata(&resolved).is_ok_and(|m| m.is_file() && m.len() <= 524_288)
-            {
-                return Err(invalid("Invalid plug-in view"));
+            let mut entry_bytes = MAX_UI_ENTRY_BYTES;
+            let html = plugin_ui_file(&root, entry, &mut entry_bytes)?;
+            let ui = &manifest["contributes"]["ui"];
+            let mut assets = serde_json::Map::new();
+            let mut remaining = MAX_UI_ASSETS_BYTES;
+            if let Some(declared) = ui.get("assets") {
+                let declared = declared
+                    .as_array()
+                    .filter(|list| list.len() <= 64)
+                    .ok_or_else(|| invalid("Invalid plug-in assets"))?;
+                for asset in declared {
+                    let name = asset
+                        .as_str()
+                        .ok_or_else(|| invalid("Invalid plug-in asset"))?;
+                    if !matches!(
+                        Path::new(name).extension().and_then(|ext| ext.to_str()),
+                        Some("js" | "mjs" | "css")
+                    ) {
+                        return Err(invalid("Plug-in assets must be JavaScript or CSS"));
+                    }
+                    if !assets.contains_key(name) {
+                        assets.insert(
+                            name.to_owned(),
+                            json!(plugin_ui_file(&root, name, &mut remaining)?),
+                        );
+                    }
+                }
             }
-            let html = fs::read_to_string(resolved)
-                .map_err(|_| invalid("Plug-in view could not be read"))?;
-            return Ok(
-                json!({"id":id,"title":manifest["name"].as_str().unwrap_or(id),"html":html}),
-            );
+            let scopes: Vec<&str> = ui["scopes"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(Value::as_str)
+                .filter(|scope| matches!(*scope, "session:own" | "agent:run" | "workspace:read"))
+                .collect();
+            return Ok(json!({
+                "id": id, "title": manifest["name"].as_str().unwrap_or(id),
+                "html": html, "entry": entry, "assets": assets, "scopes": scopes,
+            }));
         }
         Err(invalid("Plug-in view was not found"))
     }
@@ -324,9 +399,7 @@ impl LocalSettings {
         let prefs = self.plugin_file()?;
         let enabled = ids(&prefs, "enabled")?;
         let disabled = ids(&prefs, "disabled")?;
-        let mut items = vec![
-            json!({"id":CODING,"name":"Coding","enabled":!disabled.iter().any(|v| v == CODING),"builtin":true,"view":true}),
-        ];
+        let mut items: Vec<Value> = Vec::new();
         let plugins = self.root.join("plugins");
         if let Ok(dirs) = fs::read_dir(&plugins) {
             for path in dirs
@@ -334,12 +407,12 @@ impl LocalSettings {
                 .filter(|d| d.file_type().is_ok_and(|t| t.is_dir()))
                 .map(|d| d.path())
             {
-                let Ok(m) = read(&path.join("duya-plugin.json"), Value::Null) else {
+                let Ok(m) = plugin_manifest(&path) else {
                     continue;
                 };
                 let Some(id) = m["id"]
                     .as_str()
-                    .filter(|s| !s.is_empty() && s.len() <= 256 && *s != CODING)
+                    .filter(|s| !s.is_empty() && s.len() <= 256)
                 else {
                     continue;
                 };
@@ -354,11 +427,15 @@ impl LocalSettings {
 
     fn toggle_plugin(&self, input: &Value) -> Result<Value, KernelError> {
         let id = field(input, "id")?;
+        if id.len() > 256 {
+            return Err(invalid("Invalid plug-in ID"));
+        }
         let target = Self::ui_target(input)?;
         let on = input["enabled"]
             .as_bool()
             .ok_or_else(|| invalid("Invalid plug-in preference"))?;
-        if !self
+        let bundled = input["bundled"].as_bool().unwrap_or(false);
+        if !bundled && !self
             .plugins(target)?
             .as_array()
             .expect("list")
@@ -374,7 +451,7 @@ impl LocalSettings {
         if !on {
             disabled.push(id.into());
         }
-        if on && id != CODING && !enabled.is_empty() && !enabled.iter().any(|p| p == id) {
+        if on && !bundled && !enabled.is_empty() && !enabled.iter().any(|p| p == id) {
             enabled.push(id.into());
             prefs["enabled"] = json!(enabled);
         }

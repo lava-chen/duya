@@ -231,7 +231,7 @@ pub fn build_local_command(
         .arg("--unshare-uts")
         .arg("--clearenv");
 
-    if policy.policy.network == NetworkAccess::Deny {
+    if policy.policy.network == NetworkAccess::Deny || policy.network_hosts.is_some() {
         cmd.arg("--unshare-net");
     }
 

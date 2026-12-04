@@ -68,7 +68,7 @@ impl ScratchManager {
         Ok(ActorScratch { root, tmp, cache })
     }
 
-    pub fn cleanup(&self, actor_id: &str) {
+    pub fn cleanup(&self, actor_id: &str) -> std::io::Result<()> {
         let safe_id: String = actor_id
             .chars()
             .map(|c| {
@@ -80,11 +80,11 @@ impl ScratchManager {
             })
             .collect();
         if safe_id.is_empty() {
-            return;
+            return Ok(());
         }
-        let dir = self.base_dir.join(safe_id);
-        if dir.exists() {
-            let _ = std::fs::remove_dir_all(dir);
+        match std::fs::remove_dir_all(self.base_dir.join(safe_id)) {
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            result => result,
         }
     }
 }

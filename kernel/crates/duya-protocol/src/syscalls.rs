@@ -288,6 +288,103 @@ pub struct SyscallSendRequest {
     pub idempotency_key: String,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, TS)]
+pub struct SyscallSpawnReply {
+    pub child_actor_id: ActorId,
+    #[ts(type = "number")]
+    pub journal_seq: JournalSeq,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, TS)]
+pub struct SyscallListActorsRequest {
+    pub status: Option<ActorStatus>,
+    pub limit: Option<u32>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, TS)]
+pub struct ChildActorInfo {
+    pub child_actor_id: ActorId,
+    pub status: ActorStatus,
+    #[ts(type = "number")]
+    pub cp_seq: CheckpointSeq,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, TS)]
+pub struct SyscallListActorsReply {
+    pub actors: Vec<ChildActorInfo>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, TS)]
+pub struct SyscallCancelActorRequest {
+    pub child_actor_id: ActorId,
+    pub reason: Option<String>,
+    #[serde(default)]
+    pub force: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, TS)]
+pub struct SyscallCancelActorReply {
+    pub status: ActorStatus,
+    #[ts(type = "number")]
+    pub cancel_gen: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, TS)]
+pub struct SyscallCapabilitiesReply {
+    pub grants: Vec<CapabilityGrant>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema, TS)]
+#[serde(rename_all = "snake_case")]
+pub enum ActorWaitMode {
+    All,
+    Any,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, TS)]
+pub struct ActorWaitBarrier {
+    pub child_actor_ids: Vec<ActorId>,
+    pub mode: ActorWaitMode,
+    /// Stable caller-supplied identifier for a wait across leases.
+    pub correlation_id: CorrelationId,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, TS)]
+pub struct SyscallWaitActorsRequest {
+    pub barrier: ActorWaitBarrier,
+    pub park: ParkRequest,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, TS)]
+#[serde(tag = "status", rename_all = "snake_case")]
+pub enum SyscallWaitActorsReply {
+    Ready {
+        #[ts(type = "number")]
+        cp_seq: CheckpointSeq,
+        correlation_id: CorrelationId,
+        results: Vec<ChildActorInfo>,
+    },
+    Parked {
+        terminated: bool,
+        #[ts(type = "number")]
+        cp_seq: CheckpointSeq,
+    },
+    Interrupted {
+        #[ts(type = "number")]
+        cp_seq: CheckpointSeq,
+        next_messages: Vec<ChannelMessage>,
+    },
+}
+
+/// The wire request id identifies a single invocation attempt. The ledger key
+/// is stable across retries of the same effect.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, TS)]
+pub struct EffectFailureEvent {
+    pub call_id: CallId,
+    pub idempotency_key: String,
+    pub retryable: bool,
+}
+
 // --- Client Control & Observation API ---
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, TS)]
@@ -469,6 +566,16 @@ pub struct ProtocolSchemaBundle {
     pub cancel_alarm_req: CancelAlarmRequest,
     pub list_alarms_reply: ListAlarmsReply,
     pub syscall_spawn_req: SyscallSpawnRequest,
+    pub syscall_spawn_reply: SyscallSpawnReply,
+    pub syscall_send_req: SyscallSendRequest,
+    pub syscall_list_actors_req: SyscallListActorsRequest,
+    pub syscall_list_actors_reply: SyscallListActorsReply,
+    pub syscall_cancel_actor_req: SyscallCancelActorRequest,
+    pub syscall_cancel_actor_reply: SyscallCancelActorReply,
+    pub syscall_capabilities_reply: SyscallCapabilitiesReply,
+    pub syscall_wait_actors_req: SyscallWaitActorsRequest,
+    pub syscall_wait_actors_reply: SyscallWaitActorsReply,
+    pub effect_failure_event: EffectFailureEvent,
     pub client_spawn_req: ClientSpawnActorRequest,
     pub client_fork_req: ClientForkActorRequest,
     pub client_list_entries_req: ClientListActorEntriesRequest,

@@ -14,17 +14,17 @@ use rusqlite::{Connection, OpenFlags};
 
 use kernel_core::{
     AcceptHelloOutcome, AcceptHelloParams, AdmitMessageOutcome, AdmitMessageParams,
-    BeginEffectOutcome, BeginEffectParams, BootstrapSnapshot, CancelAlarmParams,
-    CancelTrapsParams, ClaimLeaseOutcome, ClaimLeaseParams, CommitOutcome, CommitParams,
-    CreateActorParams, ForkActorParams, HandleCrashOutcome, HandleCrashParams, KernelStorage,
-    LeaseFence, ParkOutcome, ParkParams, ReconcileEffectParams, ResolveTrapOutcome,
-    ResolveTrapParams, ScheduleAlarmParams, SettleEffectParams, SignalActorOutcome,
-    SignalActorParams,
+    BeginEffectOutcome, BeginEffectParams, BootstrapSnapshot, CancelAlarmParams, CancelTrapsParams,
+    ClaimLeaseOutcome, ClaimLeaseParams, CommitOutcome, CommitParams, CreateActorParams,
+    ForkActorParams, HandleCrashOutcome, HandleCrashParams, KernelStorage, LeaseFence, ParkOutcome,
+    ParkParams, ReconcileEffectParams, ResolveTrapOutcome, ResolveTrapParams, ScheduleAlarmParams,
+    SettleEffectParams, SignalActorOutcome, SignalActorParams,
 };
+
 use duya_protocol::{
-    ActorRecord, AlarmRecord, CapabilityGrant, ChannelMessage, EffectIntentRecord, GrantId,
-    GrantPolicy, GrantSpec, JournalEvent, JournalSeq, KernelError, KernelErrorCode, TimestampMs,
-    TrapId,
+    ActorId, ActorRecord, AlarmRecord, CapabilityGrant, ChannelMessage, EffectIntentRecord, GrantId,
+        GrantPolicy, GrantSpec, JournalEvent, JournalSeq, KernelError, KernelErrorCode, TimestampMs,
+        TrapId,
 };
 
 use crate::schema::{db_err, migrate};
@@ -285,6 +285,22 @@ impl KernelStorage for SqliteStorage {
         self.exec_write(move |c| run_isolated(c, |c| tx::create_actor(c, params)))
     }
 
+    fn spawn_child(
+        &self,
+        params: kernel_core::SpawnChildParams,
+    ) -> Result<duya_protocol::SyscallSpawnReply, KernelError> {
+        self.exec_write(move |c| run_isolated(c, |c| tx::spawn_child(c, params)))
+    }
+
+    fn child_spawn_reply(
+        &self,
+        fence: &LeaseFence,
+        key: &str,
+        hash: &str,
+    ) -> Result<Option<duya_protocol::SyscallSpawnReply>, KernelError> {
+        self.exec_read(|c| tx::child_spawn_reply(c, fence, key, hash))
+    }
+
     fn fork_actor(&self, params: ForkActorParams) -> Result<ActorRecord, KernelError> {
         self.exec_write(move |c| run_isolated(c, |c| tx::fork_actor(c, params)))
     }
@@ -314,6 +330,19 @@ impl KernelStorage for SqliteStorage {
         self.exec_read(|c| tx::bootstrap(c, fence))
     }
 
+    fn actor_grants(&self, fence: &LeaseFence) -> Result<Vec<CapabilityGrant>, KernelError> {
+        self.exec_read(|c| tx::actor_grants(c, fence))
+    }
+
+    fn send_actor_message(
+        &self,
+        fence: &LeaseFence,
+        request: duya_protocol::SyscallSendRequest,
+    ) -> Result<AdmitMessageOutcome, KernelError> {
+        let fence = fence.clone();
+        self.exec_write(move |c| run_isolated(c, |c| tx::send_actor_message(c, &fence, request)))
+    }
+
     fn admit_message(&self, params: AdmitMessageParams) -> Result<AdmitMessageOutcome, KernelError> {
         self.exec_write(move |c| run_isolated(c, |c| tx::admit_message(c, params)))
     }
@@ -333,6 +362,11 @@ impl KernelStorage for SqliteStorage {
     ) -> Result<Vec<ChannelMessage>, KernelError> {
         let f = fence.clone();
         self.exec_write(move |c| run_isolated(c, |c| tx::poll_steer(c, &f, limit)))
+    }
+
+    fn charge_read_bytes(&self, fence: &LeaseFence, bytes: u64) -> Result<bool, KernelError> {
+        let fence = fence.clone();
+        self.exec_write(move |c| run_isolated(c, |c| tx::charge_read_bytes(c, &fence, bytes)))
     }
 
     fn begin_effect(&self, params: BeginEffectParams) -> Result<BeginEffectOutcome, KernelError> {
@@ -387,6 +421,19 @@ impl KernelStorage for SqliteStorage {
 
     fn try_park(&self, params: ParkParams) -> Result<ParkOutcome, KernelError> {
         self.exec_write(move |c| run_isolated(c, |c| tx::try_park(c, params)))
+    }
+
+    fn signal_child(
+        &self,
+        fence: &LeaseFence,
+        child_id: ActorId,
+        reason: Option<String>,
+        force: bool,
+    ) -> Result<SignalActorOutcome, KernelError> {
+        let fence = fence.clone();
+        self.exec_write(move |c| {
+            run_isolated(c, |c| tx::signal_child(c, &fence, child_id, reason, force))
+        })
     }
 
     fn signal_actor(&self, params: SignalActorParams) -> Result<SignalActorOutcome, KernelError> {
@@ -467,6 +514,15 @@ impl KernelStorage for SqliteStorage {
         status: Option<duya_protocol::TrapStatus>,
     ) -> Result<Vec<duya_protocol::TrapRecord>, KernelError> {
         self.exec_read(|c| tx::list_traps(c, actor_id, status))
+    }
+
+    fn reap_actors(&self, now_ms: TimestampMs) -> Result<Vec<ActorId>, KernelError> {
+        self.exec_write(move |c| run_isolated(c, |c| tx::reap_actors(c, now_ms)))
+    }
+
+    fn complete_actor_cleanup(&self, actor_id: &str) -> Result<(), KernelError> {
+        let actor_id = actor_id.to_owned();
+        self.exec_write(move |c| tx::complete_actor_cleanup(c, &actor_id))
     }
 
     fn find_due_wake_actors(&self, now_ms: TimestampMs) -> Result<Vec<String>, KernelError> {

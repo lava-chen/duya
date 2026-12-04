@@ -2,15 +2,15 @@
 
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicI64, AtomicU64, Ordering};
+use std::sync::atomic::AtomicI64;
 
 use dashmap::DashMap;
 use tokio::sync::{Notify, RwLock, broadcast, mpsc};
 use tokio_util::sync::CancellationToken;
 
 use duya_protocol::{
-    ActorId, BudgetSpec, CallId, CapabilityGrant, ConnectionId, EnvironmentBinding, HarnessSpec,
-    JournalEvent, JsonValue, LeaseEpoch, MountSpec, TrapDecision, TrapId, UsageTotals, WireFrame,
+    ActorId, CallId, CapabilityGrant, ConnectionId, EnvironmentBinding, HarnessSpec, JournalEvent,
+    JsonValue, LeaseEpoch, MountSpec, TrapDecision, TrapId, WireFrame,
 };
 
 /// Live in-memory handle for an `ACTIVE` (or `STARTING`) actor.
@@ -23,14 +23,11 @@ pub struct ActiveActorHandle {
     pub mounts: RwLock<Vec<MountSpec>>,
     pub environment: RwLock<Option<EnvironmentBinding>>,
     pub grants: RwLock<Vec<CapabilityGrant>>,
-    pub budget: RwLock<BudgetSpec>,
-    pub settled_usage: RwLock<UsageTotals>,
-    /// Accumulated fast-path read bytes since last `commit()` / `park()`.
-    pub pending_read_bytes: AtomicU64,
     /// Out-of-band push channel to the harness UDS writer task.
     pub push_tx: mpsc::UnboundedSender<WireFrame>,
     /// Wakes a blocked `receive()` call immediately on new message or signal.
     pub receive_notify: Arc<Notify>,
+    pub shutdown: CancellationToken,
     /// Cancellation tokens for all currently in-flight `invoke()` calls.
     pub in_flight_calls: DashMap<CallId, CancellationToken>,
     /// Optional trap waiters for `on_trap = "wait"` invocations.
@@ -38,10 +35,6 @@ pub struct ActiveActorHandle {
 }
 
 impl ActiveActorHandle {
-    pub fn drain_pending_read_bytes(&self) -> u64 {
-        self.pending_read_bytes.swap(0, Ordering::AcqRel)
-    }
-
     pub fn cancel_all_in_flight(&self) {
         for entry in self.in_flight_calls.iter() {
             entry.value().cancel();

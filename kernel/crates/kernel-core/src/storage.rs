@@ -3,14 +3,15 @@
 use std::collections::BTreeMap;
 
 use duya_protocol::{
-    ActorId, ActorRecord, ActorStatus, AlarmRecord, AlarmTrigger, BudgetSpec, CapabilityGrant,
-    CausationRef, ChannelMessage, ChannelSeq, CheckpointRecord, CheckpointSeq, ClientControlSignal,
-    ClientListActorEntriesReply, ClientListActorEntriesRequest, ConnectionId, CorrelationId,
-    EffectIntentRecord, EffectResolution, EntryId, EnvironmentBinding, GrantId, GrantPolicy,
-    GrantSpec, HarnessSpec,
-    JournalEvent, JournalSeq, JsonValue, KernelError, LeaseEpoch, MessagePriority, MessageStage, MountSpec,
-    SenderIdentity, StateEntryDraft, StateEntryRecord, SupervisionPolicy, TimestampMs,
-    TrapDecision, TrapId, TrapRecord, UsageTotals, UserJournalEventDraft, WaitTrapsBarrier,
+    ActorId, ActorRecord, ActorStatus, ActorWaitBarrier, AlarmRecord, AlarmTrigger, BudgetSpec,
+    CallId, CapabilityGrant, CausationRef, ChannelMessage, ChannelSeq, CheckpointRecord,
+    CheckpointSeq, ChildActorInfo, ClientControlSignal, ClientListActorEntriesReply,
+    ClientListActorEntriesRequest, ConnectionId, CorrelationId, EffectIntentRecord,
+    EffectResolution, EntryId, EnvironmentBinding, GrantId, GrantPolicy, GrantSpec, HarnessSpec,
+    JournalEvent, JournalSeq, JsonValue, KernelError, LeaseEpoch, MessagePriority, MessageStage,
+    MountSpec, SenderIdentity, StateEntryDraft, StateEntryRecord, SupervisionPolicy,
+    SyscallSendRequest, SyscallSpawnReply, TimestampMs, TrapDecision, TrapId, TrapRecord,
+    UsageTotals, UserJournalEventDraft, WaitTrapsBarrier,
 };
 
 /// 4-tuple lease validation input required on every fenced harness mutation.
@@ -36,6 +37,15 @@ pub struct CreateActorParams {
     pub metadata: JsonValue,
     pub max_consecutive_failures: u32,
     pub now_ms: TimestampMs,
+}
+
+#[derive(Debug, Clone)]
+pub struct SpawnChildParams {
+    pub fence: LeaseFence,
+    pub actor: CreateActorParams,
+    pub idempotency_key: String,
+    pub request_hash: String,
+    pub initial_message: Option<JsonValue>,
 }
 
 #[derive(Debug, Clone)]
@@ -156,6 +166,7 @@ pub enum BeginEffectOutcome {
 #[derive(Debug, Clone)]
 pub struct SettleEffectParams {
     pub fence: LeaseFence,
+    pub call_id: CallId,
     pub idempotency_key: String,
     pub outcome: SettleEffectKind,
     pub actual_usage: UsageTotals,
@@ -251,11 +262,17 @@ pub struct ParkParams {
     pub flush_read_bytes: u64,
     pub wake_at_ms: Option<TimestampMs>,
     pub wait_traps: Option<WaitTrapsBarrier>,
+    pub wait_actors: Option<ActorWaitBarrier>,
     pub reason: Option<String>,
 }
 
 #[derive(Debug, Clone)]
 pub enum ParkOutcome {
+    ActorsReady {
+        cp_seq: CheckpointSeq,
+        correlation_id: CorrelationId,
+        results: Vec<ChildActorInfo>,
+    },
     Parked {
         cp_seq: CheckpointSeq,
         terminated: bool,
@@ -297,6 +314,13 @@ pub struct BootstrapSnapshot {
 /// Core storage contract implemented by `kernel-storage-sqlite`.
 pub trait KernelStorage: Send + Sync {
     fn create_actor(&self, params: CreateActorParams) -> Result<ActorRecord, KernelError>;
+    fn spawn_child(&self, params: SpawnChildParams) -> Result<SyscallSpawnReply, KernelError>;
+    fn child_spawn_reply(
+        &self,
+        fence: &LeaseFence,
+        key: &str,
+        hash: &str,
+    ) -> Result<Option<SyscallSpawnReply>, KernelError>;
     fn fork_actor(&self, params: ForkActorParams) -> Result<ActorRecord, KernelError>;
     fn get_actor(&self, actor_id: &str) -> Result<Option<ActorRecord>, KernelError>;
 
@@ -307,7 +331,14 @@ pub trait KernelStorage: Send + Sync {
 
     fn bootstrap(&self, fence: &LeaseFence) -> Result<BootstrapSnapshot, KernelError>;
 
-    fn admit_message(&self, params: AdmitMessageParams) -> Result<AdmitMessageOutcome, KernelError>;
+    fn actor_grants(&self, fence: &LeaseFence) -> Result<Vec<CapabilityGrant>, KernelError>;
+    fn send_actor_message(
+        &self,
+        fence: &LeaseFence,
+        request: SyscallSendRequest,
+    ) -> Result<AdmitMessageOutcome, KernelError>;
+    fn admit_message(&self, params: AdmitMessageParams)
+    -> Result<AdmitMessageOutcome, KernelError>;
     fn deliver_next_message(
         &self,
         fence: &LeaseFence,
@@ -318,6 +349,7 @@ pub trait KernelStorage: Send + Sync {
         limit: u32,
     ) -> Result<Vec<ChannelMessage>, KernelError>;
 
+    fn charge_read_bytes(&self, fence: &LeaseFence, bytes: u64) -> Result<bool, KernelError>;
     fn begin_effect(&self, params: BeginEffectParams) -> Result<BeginEffectOutcome, KernelError>;
     fn settle_effect(
         &self,
@@ -338,6 +370,13 @@ pub trait KernelStorage: Send + Sync {
 
     fn commit(&self, params: CommitParams) -> Result<CommitOutcome, KernelError>;
     fn try_park(&self, params: ParkParams) -> Result<ParkOutcome, KernelError>;
+    fn signal_child(
+        &self,
+        fence: &LeaseFence,
+        child_id: ActorId,
+        reason: Option<String>,
+        force: bool,
+    ) -> Result<SignalActorOutcome, KernelError>;
     fn signal_actor(&self, params: SignalActorParams) -> Result<SignalActorOutcome, KernelError>;
 
     fn add_grant(
@@ -387,6 +426,8 @@ pub trait KernelStorage: Send + Sync {
         actor_id: Option<&str>,
         status: Option<duya_protocol::TrapStatus>,
     ) -> Result<Vec<TrapRecord>, KernelError>;
+    fn reap_actors(&self, now_ms: TimestampMs) -> Result<Vec<ActorId>, KernelError>;
+    fn complete_actor_cleanup(&self, actor_id: &str) -> Result<(), KernelError>;
     fn find_due_wake_actors(&self, now_ms: TimestampMs) -> Result<Vec<ActorId>, KernelError>;
     fn find_expired_lease_actors(
         &self,

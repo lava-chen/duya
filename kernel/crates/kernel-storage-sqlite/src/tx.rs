@@ -11,23 +11,25 @@ use ulid::Ulid;
 
 use kernel_core::{
     AcceptHelloOutcome, AcceptHelloParams, AdmitMessageOutcome, AdmitMessageParams,
-    BeginEffectOutcome, BeginEffectParams, BootstrapSnapshot, CancelAlarmParams,
-    CancelTrapsParams, ClaimLeaseOutcome, ClaimLeaseParams, CommitOutcome, CommitParams,
-    CreateActorParams, ForkActorParams, HandleCrashOutcome, HandleCrashParams, LeaseFence,
-    PARK_WAKE_ALARM_KEY, ParkOutcome, ParkParams, ReconcileEffectParams, ResolveTrapOutcome,
-    ResolveTrapParams, ScheduleAlarmParams, SettleEffectKind, SettleEffectParams,
-    SignalActorOutcome, SignalActorParams, compute_crash_backoff_ms, compute_initial_fire_ms,
-    compute_next_fire_ms, compute_request_hash,
+    BeginEffectOutcome, BeginEffectParams, BootstrapSnapshot, CancelAlarmParams, CancelTrapsParams,
+    ClaimLeaseOutcome, ClaimLeaseParams, CommitOutcome, CommitParams, CreateActorParams,
+    ForkActorParams, HandleCrashOutcome, HandleCrashParams, LeaseFence, PARK_WAKE_ALARM_KEY,
+    ParkOutcome, ParkParams, ReconcileEffectParams, ResolveTrapOutcome, ResolveTrapParams,
+    ScheduleAlarmParams, SettleEffectKind, SettleEffectParams, SignalActorOutcome,
+    SignalActorParams, SpawnChildParams, attenuate_spawn_depth, compute_crash_backoff_ms,
+    compute_initial_fire_ms, compute_next_fire_ms, compute_request_hash, evaluate_capability,
+    validate_child_budget, validate_child_grants,
 };
+
 use duya_protocol::{
-    ActorId, ActorRecord, ActorStatus, AlarmRecord, AlarmTrigger, CapabilityGrant, ChannelMessage,
-    ChannelSeq, CheckpointRecord, CheckpointSeq, ClientControlSignal,
-    ClientListActorEntriesReply, ClientListActorEntriesRequest, EffectIntentRecord,
-    EffectResolution, EffectStatus, EntryId, ForkSource, GrantConstraints, GrantId, GrantPolicy,
-    GrantSpec, JournalEvent, JournalSeq, JsonValue, KernelError, KernelErrorCode, LeaseEpoch,
+    ActorId, ActorRecord, ActorStatus, ActorWaitBarrier, ActorWaitMode, AlarmRecord, AlarmTrigger,
+    CapabilityGrant, ChannelMessage, ChannelSeq, CheckpointRecord, CheckpointSeq, ChildActorInfo,
+    ClientControlSignal, ClientListActorEntriesReply, ClientListActorEntriesRequest, EffectFailureEvent,
+    EffectIntentRecord, EffectResolution, EffectStatus, EntryId, ForkSource, GrantConstraints, GrantId,
+    GrantPolicy, GrantSpec, JournalEvent, JournalSeq, JsonValue, KernelError, KernelErrorCode, LeaseEpoch,
     MessagePriority, MessageStage, SenderIdentity, SenderKind, StateEntryDraft, StateEntryRecord,
-    TimestampMs, TrapBarrierMode, TrapDecision, TrapId, TrapRecord, TrapStatus, UsageTotals,
-    WaitTrapsBarrier, event_types,
+    SyscallSendRequest, SyscallSpawnReply, TimestampMs, TrapBarrierMode, TrapDecision, TrapId, TrapRecord,
+    TrapStatus, UsageTotals, WaitTrapsBarrier, event_types,
 };
 
 use crate::codec::{decode_json_blob, encode_json_blob};
@@ -224,6 +226,13 @@ fn verify_lease_fence(conn: &Connection, fence: &LeaseFence) -> Result<FencedAct
         ));
     }
 
+    if wall_budget_elapsed(&fenced.actor, fence.now_ms) {
+        return Err(KernelError::new(
+            KernelErrorCode::QuotaExceeded,
+            "actor wall-time budget exhausted",
+        ));
+    }
+
     match fenced.actor.lease_expires_at_ms {
         Some(exp) if exp > fence.now_ms => {}
         _ => {
@@ -322,6 +331,177 @@ fn insert_grant(
         expires_at_ms: grant.expires_at_ms,
         revoked_at_ms: None,
         created_at_ms: now_ms,
+    })
+}
+
+pub fn child_spawn_reply(
+    conn: &Connection,
+    fence: &LeaseFence,
+    key: &str,
+    hash: &str,
+) -> Result<Option<SyscallSpawnReply>, KernelError> {
+    verify_lease_fence(conn, fence)?;
+    let previous = conn
+        .query_row(
+            "SELECT request_hash, child_actor_id, journal_seq FROM child_spawns
+         WHERE parent_actor_id = ?1 AND idempotency_key = ?2",
+            params![fence.actor_id, key],
+            |row| Ok((row.get::<_, String>(0)?, row.get(1)?, row.get::<_, u64>(2)?)),
+        )
+        .optional()
+        .map_err(db_err)?;
+    previous
+        .map(|(request_hash, child_actor_id, journal_seq)| {
+            if request_hash != hash {
+                return Err(KernelError::new(
+                    KernelErrorCode::InvalidArgument,
+                    "spawn key reused with different arguments",
+                ));
+            }
+            Ok(SyscallSpawnReply {
+                child_actor_id,
+                journal_seq,
+            })
+        })
+        .transpose()
+}
+
+pub fn spawn_child(
+    conn: &Connection,
+    mut p: SpawnChildParams,
+) -> Result<SyscallSpawnReply, KernelError> {
+    if let Some(reply) = child_spawn_reply(conn, &p.fence, &p.idempotency_key, &p.request_hash)? {
+        return Ok(reply);
+    }
+    let parent = verify_lease_fence(conn, &p.fence)?.actor;
+    let now = p.fence.now_ms;
+    if p.actor.supervision.on_parent_terminate == duya_protocol::ParentTerminatePolicy::Detach {
+        return Err(KernelError::new(
+            KernelErrorCode::CapabilityDenied,
+            "child actors inherit their parent's budget",
+        ));
+    }
+    let duya_protocol::HarnessSpec::Template { name } = &p.actor.harness_spec else {
+        return Err(KernelError::new(
+            KernelErrorCode::InvalidArgument,
+            "child actors require a harness template",
+        ));
+    };
+    let grants = list_grants(conn, &parent.actor_id)?;
+    let context = kernel_core::capability::ConstraintCheckContext {
+        harness_template: Some(name),
+        ..Default::default()
+    };
+    if !matches!(
+        evaluate_capability(&grants, "/actors", "spawn", &context, now),
+        kernel_core::CapabilityDecision::Allow { .. }
+    ) {
+        return Err(KernelError::new(
+            KernelErrorCode::CapabilityDenied,
+            "spawn capability denied",
+        ));
+    }
+    validate_child_grants(&grants, &p.actor.grants, now)?;
+    let depth = actor_spawn_depth(conn, &parent.actor_id)?;
+    p.actor.budget.max_spawn_depth = attenuate_spawn_depth(
+        depth,
+        parent.budget.max_spawn_depth,
+        p.actor.budget.max_spawn_depth,
+    )?;
+    let (usage, reserved, steps) = subtree_usage(conn, &parent.actor_id)?;
+    let used = usage.saturating_add(&reserved);
+    for (cap, child, consumed) in [
+        (
+            parent.budget.max_input_tokens,
+            &mut p.actor.budget.max_input_tokens,
+            used.input_tokens,
+        ),
+        (
+            parent.budget.max_output_tokens,
+            &mut p.actor.budget.max_output_tokens,
+            used.output_tokens,
+        ),
+        (
+            parent.budget.max_cost_micros_usd,
+            &mut p.actor.budget.max_cost_micros_usd,
+            used.cost_micros_usd,
+        ),
+        (
+            parent.budget.max_invocations,
+            &mut p.actor.budget.max_invocations,
+            used.invocations,
+        ),
+        (
+            parent.budget.max_read_bytes,
+            &mut p.actor.budget.max_read_bytes,
+            used.read_bytes,
+        ),
+    ] {
+        if let Some(cap) = cap {
+            child.get_or_insert_with(|| cap.saturating_sub(consumed));
+        }
+    }
+    validate_child_budget(&parent.budget, &usage, &reserved, &p.actor.budget)?;
+    let elapsed_ms = now.saturating_sub(parent.created_at_ms).max(0) as u64;
+    for (maximum, requested, consumed) in [
+        (
+            parent.budget.max_steps,
+            &mut p.actor.budget.max_steps,
+            steps,
+        ),
+        (
+            parent.budget.max_wall_time_ms,
+            &mut p.actor.budget.max_wall_time_ms,
+            elapsed_ms,
+        ),
+    ] {
+        if let Some(maximum) = maximum {
+            let remaining = maximum.saturating_sub(consumed);
+            if requested.is_some_and(|requested| requested > remaining) {
+                return Err(KernelError::new(
+                    KernelErrorCode::QuotaExceeded,
+                    "child budget exceeds parent remaining quota",
+                ));
+            }
+            *requested = Some(requested.unwrap_or(remaining));
+        }
+    }
+    p.actor.parent_actor_id = Some(parent.actor_id.clone());
+    p.actor.root_correlation_id = parent.root_correlation_id.clone();
+    let child = create_actor(conn, p.actor)?;
+    let journal_seq = parent.last_journal_seq + 1;
+    conn.execute(
+        "INSERT INTO child_spawns VALUES (?1, ?2, ?3, ?4, ?5)",
+        params![
+            parent.actor_id,
+            p.idempotency_key,
+            p.request_hash,
+            child.actor_id,
+            journal_seq
+        ],
+    )
+    .map_err(db_err)?;
+    if let Some(payload) = p.initial_message {
+        admit_message(
+            conn,
+            AdmitMessageParams {
+                actor_id: child.actor_id.clone(),
+                idempotency_key: format!("init:{}", p.idempotency_key),
+                priority: MessagePriority::Normal,
+                sender: SenderIdentity {
+                    kind: SenderKind::Actor,
+                    id: parent.actor_id.clone(),
+                },
+                correlation_id: Some(parent.root_correlation_id),
+                causation_ref: Some(format!("{}:{journal_seq}", parent.actor_id)),
+                payload,
+                now_ms: now,
+            },
+        )?;
+    }
+    Ok(SyscallSpawnReply {
+        child_actor_id: child.actor_id,
+        journal_seq,
     })
 }
 
@@ -573,6 +753,13 @@ pub fn claim_lease(conn: &Connection, p: ClaimLeaseParams) -> Result<ClaimLeaseO
         ));
     }
 
+    if wall_budget_elapsed(&fenced.actor, p.now_ms) {
+        return Err(KernelError::new(
+            KernelErrorCode::QuotaExceeded,
+            "actor wall-time budget exhausted",
+        ));
+    }
+
     // Reconcile dangling INTENT rows (explicitly leaves AWAITING_TRAP untouched).
     let mut stmt = conn
         .prepare(
@@ -777,6 +964,82 @@ pub fn heartbeat(
 }
 
 /// Cascades `KILL` across all non-terminal `CascadeKill` descendants atomically.
+fn terminalize(
+    conn: &Connection,
+    actor: &ActorRecord,
+    status: ActorStatus,
+    reason: &JsonValue,
+    now_ms: TimestampMs,
+) -> Result<JournalSeq, KernelError> {
+    conn.execute(
+        "UPDATE actors SET status = ?2, kill_requested = 1, lease_token_hash = NULL,
+            lease_connection_id = NULL, lease_expires_at_ms = NULL, wake_at_ms = NULL,
+            wait_traps_json = NULL, wait_actors_json = NULL, updated_at_ms = ?3
+         WHERE actor_id = ?1",
+        params![actor.actor_id, status.as_str(), now_ms],
+    )
+    .map_err(db_err)?;
+    conn.execute(
+        "DELETE FROM actor_alarms WHERE actor_id = ?1",
+        [&actor.actor_id],
+    )
+    .map_err(db_err)?;
+    conn.execute(
+        "UPDATE traps SET status = 'CANCELLED', resolved_at_ms = ?2, resolved_by = 'kernel'
+         WHERE actor_id = ?1 AND status IN ('OPEN', 'APPROVED') AND consumed_at_ms IS NULL",
+        params![actor.actor_id, now_ms],
+    )
+    .map_err(db_err)?;
+    let zero = to_json_str("empty usage", &UsageTotals::default())?;
+    conn.execute(
+        "UPDATE effect_intents
+         SET status = CASE WHEN status = 'INTENT' AND side_effect = 1 THEN 'UNKNOWN' ELSE 'CANCELLED' END,
+             reserved_json = CASE WHEN status = 'INTENT' AND side_effect = 1 THEN reserved_json ELSE ?2 END,
+             retryable = 0, settled_at_ms = ?3
+         WHERE actor_id = ?1 AND status IN ('INTENT', 'AWAITING_TRAP')",
+        params![actor.actor_id, zero, now_ms],
+    ).map_err(db_err)?;
+    let mut stmt = conn
+        .prepare(
+            "SELECT reserved_json FROM effect_intents WHERE actor_id = ?1 AND status = 'UNKNOWN'",
+        )
+        .map_err(db_err)?;
+    let mut reserved = UsageTotals::default();
+    for value in stmt
+        .query_map([&actor.actor_id], |r| r.get::<_, String>(0))
+        .map_err(db_err)?
+    {
+        reserved = reserved.saturating_add(&from_json_str(
+            "unknown effect reserve",
+            &value.map_err(db_err)?,
+        )?);
+    }
+    conn.execute(
+        "UPDATE actors SET reserved_usage_json = ?2 WHERE actor_id = ?1",
+        params![actor.actor_id, to_json_str("unresolved usage", &reserved)?],
+    )
+    .map_err(db_err)?;
+    conn.execute(
+        "INSERT OR IGNORE INTO actor_cleanup VALUES (?1)",
+        [&actor.actor_id],
+    )
+    .map_err(db_err)?;
+    append_journal(
+        conn,
+        &actor.actor_id,
+        actor.lease_epoch,
+        if status == ActorStatus::Failed {
+            event_types::ACTOR_FAILED
+        } else {
+            event_types::ACTOR_TERMINATED
+        },
+        Some(&actor.root_correlation_id),
+        None,
+        reason,
+        now_ms,
+    )
+}
+
 fn cascade_kill_descendants(
     conn: &Connection,
     root_actor_id: &str,
@@ -784,71 +1047,211 @@ fn cascade_kill_descendants(
 ) -> Result<Vec<ActorId>, KernelError> {
     let mut stmt = conn
         .prepare(
-            "WITH RECURSIVE sub(actor_id, status, epoch, corr) AS (
-                SELECT actor_id, status, lease_epoch, root_correlation_id
-                FROM actors
-                WHERE parent_actor_id = ?1
-                  AND status NOT IN ('TERMINATED', 'FAILED')
-                  AND json_extract(supervision_json, '$.on_parent_terminate') = 'cascade_kill'
-                UNION ALL
-                SELECT a.actor_id, a.status, a.lease_epoch, a.root_correlation_id
-                FROM actors a
-                JOIN sub s ON a.parent_actor_id = s.actor_id
-                WHERE a.status NOT IN ('TERMINATED', 'FAILED')
-                  AND json_extract(a.supervision_json, '$.on_parent_terminate') = 'cascade_kill'
-             )
-             SELECT actor_id, status, epoch, corr FROM sub",
+            "WITH RECURSIVE sub(actor_id) AS (
+            SELECT actor_id FROM actors WHERE parent_actor_id = ?1
+            UNION ALL SELECT a.actor_id FROM actors a JOIN sub s ON a.parent_actor_id = s.actor_id
+         ) SELECT sub.actor_id FROM sub JOIN actors a USING (actor_id)
+           WHERE a.status NOT IN ('TERMINATED', 'FAILED')",
         )
         .map_err(db_err)?;
-
-    let targets: Vec<(String, String, i64, String)> = stmt
-        .query_map(params![root_actor_id], |r| {
-            Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))
-        })
+    let targets = stmt
+        .query_map([root_actor_id], |r| r.get::<_, String>(0))
         .map_err(db_err)?
-        .collect::<Result<_, _>>()
+        .collect::<Result<Vec<_>, _>>()
         .map_err(db_err)?;
-    drop(stmt);
+    for id in &targets {
+        if let Some(actor) = get_actor(conn, id)? {
+            terminalize(
+                conn,
+                &actor,
+                ActorStatus::Terminated,
+                &json!({ "reason": "parent_cascade_kill", "root_actor_id": root_actor_id }),
+                now_ms,
+            )?;
+        }
+    }
+    Ok(targets)
+}
 
-    let mut affected = Vec::with_capacity(targets.len());
-    for (child_id, status_s, epoch_i, corr) in targets {
-        let next_status = if matches!(status_s.as_str(), "CREATED" | "PARKED") {
-            "TERMINATED"
-        } else {
-            "STOPPING"
+fn subtree_usage(
+    conn: &Connection,
+    root: &str,
+) -> Result<(UsageTotals, UsageTotals, u64), KernelError> {
+    let mut stmt = conn.prepare(
+        "WITH RECURSIVE tree(actor_id) AS (
+           SELECT ?1 UNION ALL SELECT a.actor_id FROM actors a JOIN tree t ON a.parent_actor_id = t.actor_id
+         ) SELECT usage_json, reserved_usage_json,
+             MAX(0, latest_cp_seq - (fork_source_actor_id IS NOT NULL))
+           FROM tree JOIN actors USING (actor_id)",
+    ).map_err(db_err)?;
+    let rows = stmt
+        .query_map([root], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, u64>(2)?,
+            ))
+        })
+        .map_err(db_err)?;
+    let mut usage = UsageTotals::default();
+    let mut reserved = UsageTotals::default();
+    let mut steps = 0_u64;
+    for row in rows {
+        let (u, r, cp) = row.map_err(db_err)?;
+        usage = usage.saturating_add(&from_json_str("subtree usage", &u)?);
+        reserved = reserved.saturating_add(&from_json_str("subtree reserve", &r)?);
+        steps = steps.saturating_add(cp);
+    }
+    Ok((usage, reserved, steps))
+}
+
+fn budget_ancestors(conn: &Connection, id: &str) -> Result<Vec<ActorRecord>, KernelError> {
+    let mut actors = Vec::new();
+    let mut current = get_actor(conn, id)?;
+    while let Some(actor) = current {
+        current = match &actor.parent_actor_id {
+            Some(parent) => get_actor(conn, parent)?,
+            None => None,
         };
-        let event_type = if next_status == "TERMINATED" {
-            event_types::ACTOR_TERMINATED
-        } else {
-            event_types::ACTOR_STOPPING
-        };
-        conn.execute(
-            "UPDATE actors
-             SET kill_requested = 1,
-                 status = ?2,
-                 lease_token_hash = CASE WHEN ?2 = 'TERMINATED' THEN NULL ELSE lease_token_hash END,
-                 lease_connection_id = CASE WHEN ?2 = 'TERMINATED' THEN NULL ELSE lease_connection_id END,
-                 lease_expires_at_ms = CASE WHEN ?2 = 'TERMINATED' THEN NULL ELSE lease_expires_at_ms END,
-                 updated_at_ms = ?3
-             WHERE actor_id = ?1",
-            params![child_id, next_status, now_ms],
+        actors.push(actor);
+    }
+    Ok(actors)
+}
+
+fn wall_budget_elapsed(actor: &ActorRecord, now_ms: TimestampMs) -> bool {
+    actor
+        .budget
+        .max_wall_time_ms
+        .is_some_and(|limit| now_ms.saturating_sub(actor.created_at_ms).max(0) as u64 >= limit)
+}
+
+fn exhausted_budget(
+    usage: &UsageTotals,
+    steps: u64,
+    elapsed_ms: u64,
+    budget: &duya_protocol::BudgetSpec,
+) -> Option<&'static str> {
+    [
+        ("max_steps", budget.max_steps, steps),
+        ("max_wall_time_ms", budget.max_wall_time_ms, elapsed_ms),
+        (
+            "max_input_tokens",
+            budget.max_input_tokens,
+            usage.input_tokens,
+        ),
+        (
+            "max_output_tokens",
+            budget.max_output_tokens,
+            usage.output_tokens,
+        ),
+        ("max_invocations", budget.max_invocations, usage.invocations),
+        ("max_read_bytes", budget.max_read_bytes, usage.read_bytes),
+        (
+            "max_cost_micros_usd",
+            budget.max_cost_micros_usd,
+            usage.cost_micros_usd,
+        ),
+    ]
+    .into_iter()
+    .find_map(|(field, max, used)| max.filter(|max| used >= *max).map(|_| field))
+}
+
+fn terminate_exhausted(
+    conn: &Connection,
+    actor: &ActorRecord,
+    field: &str,
+    now_ms: TimestampMs,
+) -> Result<(), KernelError> {
+    append_journal(
+        conn,
+        &actor.actor_id,
+        actor.lease_epoch,
+        event_types::BUDGET_EXHAUSTED,
+        Some(&actor.root_correlation_id),
+        None,
+        &json!({ "field": field }),
+        now_ms,
+    )?;
+    let seq = terminalize(
+        conn,
+        actor,
+        ActorStatus::Terminated,
+        &json!({ "reason": "budget_exhausted", "field": field }),
+        now_ms,
+    )?;
+    cascade_kill_descendants(conn, &actor.actor_id, now_ms)?;
+    notify_parent_child_exited(conn, actor, ActorStatus::Terminated, seq, now_ms)
+}
+
+fn enforce_actor_budgets(
+    conn: &Connection,
+    id: &str,
+    now_ms: TimestampMs,
+) -> Result<(), KernelError> {
+    let actors = budget_ancestors(conn, id)?;
+    for actor in actors.into_iter().rev() {
+        if actor.status.is_terminal() || actor.budget == duya_protocol::BudgetSpec::default() {
+            continue;
+        }
+        let (usage, _, steps) = subtree_usage(conn, &actor.actor_id)?;
+        let elapsed = now_ms.saturating_sub(actor.created_at_ms).max(0) as u64;
+        if let Some(field) = exhausted_budget(&usage, steps, elapsed, &actor.budget) {
+            // An exhausted ancestor has already covered this actor's subtree.
+            return terminate_exhausted(conn, &actor, field, now_ms);
+        }
+    }
+    Ok(())
+}
+
+pub fn reap_actors(conn: &Connection, now_ms: TimestampMs) -> Result<Vec<ActorId>, KernelError> {
+    let mut stmt = conn
+        .prepare(
+            "SELECT actor_id FROM actors WHERE status NOT IN ('TERMINATED', 'FAILED')
+         AND (kill_requested OR (
+            json_extract(budget_json, '$.max_wall_time_ms') IS NOT NULL
+            AND ?1 - created_at_ms >= json_extract(budget_json, '$.max_wall_time_ms')
+         )) ORDER BY created_at_ms, actor_id",
         )
         .map_err(db_err)?;
-
-        append_journal(
-            conn,
-            &child_id,
-            epoch_i as LeaseEpoch,
-            event_type,
-            Some(&corr),
-            None,
-            &json!({ "reason": "parent_cascade_kill", "root_actor_id": root_actor_id }),
-            now_ms,
-        )?;
-        affected.push(child_id);
+    let ids = stmt
+        .query_map([now_ms], |r| r.get::<_, String>(0))
+        .map_err(db_err)?
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(db_err)?;
+    for id in ids {
+        let Some(actor) = get_actor(conn, &id)? else {
+            continue;
+        };
+        if actor.status.is_terminal() {
+            continue;
+        }
+        if actor.kill_requested {
+            let seq = terminalize(
+                conn,
+                &actor,
+                ActorStatus::Terminated,
+                &json!({ "reason": "kill_requested" }),
+                now_ms,
+            )?;
+            cascade_kill_descendants(conn, &id, now_ms)?;
+            notify_parent_child_exited(conn, &actor, ActorStatus::Terminated, seq, now_ms)?;
+        } else {
+            enforce_actor_budgets(conn, &id, now_ms)?;
+        }
     }
+    let mut stmt = conn
+        .prepare("SELECT actor_id FROM actor_cleanup")
+        .map_err(db_err)?;
+    stmt.query_map([], |r| r.get(0))
+        .map_err(db_err)?
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(db_err)
+}
 
-    Ok(affected)
+pub fn complete_actor_cleanup(conn: &Connection, id: &str) -> Result<(), KernelError> {
+    conn.execute("DELETE FROM actor_cleanup WHERE actor_id = ?1", [id])
+        .map_err(db_err)?;
+    Ok(())
 }
 
 fn notify_parent_child_exited(
@@ -868,6 +1271,24 @@ fn notify_parent_child_exited(
         return Ok(());
     }
 
+    let waiting = conn
+        .query_row(
+            "SELECT wait_actors_json FROM actors WHERE actor_id = ?1",
+            [parent_id],
+            |r| r.get::<_, Option<String>>(0),
+        )
+        .map_err(db_err)?;
+    let correlation_id = waiting
+        .as_deref()
+        .map(|data| from_json_str::<ActorWaitBarrier>("actor wait barrier", data))
+        .transpose()?
+        .filter(|barrier| barrier.child_actor_ids.contains(&child.actor_id))
+        .map_or_else(
+            || child.root_correlation_id.clone(),
+            |barrier| barrier.correlation_id,
+        );
+    let checkpoint =
+        get_actor(conn, &child.actor_id)?.map_or(child.latest_cp_seq, |row| row.latest_cp_seq);
     let causation = format!("{}:{child_journal_seq}", child.actor_id);
     let _ = admit_message(
         conn,
@@ -879,12 +1300,13 @@ fn notify_parent_child_exited(
                 kind: SenderKind::System,
                 id: "kernel".into(),
             },
-            correlation_id: Some(child.root_correlation_id.clone()),
+            correlation_id: Some(correlation_id),
             causation_ref: Some(causation),
             payload: json!({
                 "kind": "child_exited",
                 "child_actor_id": child.actor_id,
                 "status": final_status,
+                "cp_seq": checkpoint,
             }),
             now_ms,
         },
@@ -893,28 +1315,15 @@ fn notify_parent_child_exited(
     if final_status == ActorStatus::Failed
         && child.supervision.on_child_failure == duya_protocol::ChildFailurePolicy::FailParent
     {
-        conn.execute(
-            "UPDATE actors
-             SET status = 'FAILED',
-                 lease_token_hash = NULL,
-                 lease_connection_id = NULL,
-                 lease_expires_at_ms = NULL,
-                 updated_at_ms = ?2
-             WHERE actor_id = ?1",
-            params![parent_id, now_ms],
-        )
-        .map_err(db_err)?;
-        append_journal(
+        let seq = terminalize(
             conn,
-            parent_id,
-            parent.lease_epoch,
-            event_types::ACTOR_FAILED,
-            Some(&parent.root_correlation_id),
-            None,
+            &parent,
+            ActorStatus::Failed,
             &json!({ "reason": "child_failed", "child_actor_id": child.actor_id }),
             now_ms,
         )?;
         cascade_kill_descendants(conn, parent_id, now_ms)?;
+        notify_parent_child_exited(conn, &parent, ActorStatus::Failed, seq, now_ms)?;
     }
 
     Ok(())
@@ -949,26 +1358,14 @@ pub fn handle_crash(
     let failures = fenced.actor.consecutive_failures + 1;
     if failures >= fenced.actor.max_consecutive_failures {
         conn.execute(
-            "UPDATE actors
-             SET status = 'FAILED',
-                 consecutive_failures = ?2,
-                 lease_token_hash = NULL,
-                 lease_connection_id = NULL,
-                 lease_expires_at_ms = NULL,
-                 wake_at_ms = NULL,
-                 updated_at_ms = ?3
-             WHERE actor_id = ?1",
-            params![p.actor_id, failures as i64, p.now_ms],
+            "UPDATE actors SET consecutive_failures = ?2 WHERE actor_id = ?1",
+            params![p.actor_id, failures],
         )
         .map_err(db_err)?;
-
-        let jseq = append_journal(
+        let jseq = terminalize(
             conn,
-            &p.actor_id,
-            p.expected_epoch,
-            event_types::ACTOR_FAILED,
-            Some(&fenced.actor.root_correlation_id),
-            None,
+            &fenced.actor,
+            ActorStatus::Failed,
             &json!({ "consecutive_failures": failures, "reason": p.reason }),
             p.now_ms,
         )?;
@@ -1023,11 +1420,74 @@ pub fn handle_crash(
     }
 }
 
+pub fn actor_grants(
+    conn: &Connection,
+    fence: &LeaseFence,
+) -> Result<Vec<CapabilityGrant>, KernelError> {
+    verify_lease_fence(conn, fence)?;
+    Ok(list_grants(conn, &fence.actor_id)?
+        .into_iter()
+        .filter(|grant| {
+            grant.revoked_at_ms.is_none()
+                && grant
+                    .expires_at_ms
+                    .is_none_or(|expiry| expiry > fence.now_ms)
+        })
+        .collect())
+}
+
+pub fn send_actor_message(
+    conn: &Connection,
+    fence: &LeaseFence,
+    request: SyscallSendRequest,
+) -> Result<AdmitMessageOutcome, KernelError> {
+    let caller = verify_lease_fence(conn, fence)?.actor;
+    let grants = list_grants(conn, &caller.actor_id)?;
+    let target = format!("/actors/{}", request.target_actor_id);
+    if !matches!(
+        evaluate_capability(
+            &grants,
+            &target,
+            "send",
+            &kernel_core::capability::ConstraintCheckContext::default(),
+            fence.now_ms
+        ),
+        kernel_core::CapabilityDecision::Allow { .. }
+    ) {
+        return Err(KernelError::new(
+            KernelErrorCode::CapabilityDenied,
+            format!("actor lacks {target}:send permission"),
+        ));
+    }
+    admit_message(
+        conn,
+        AdmitMessageParams {
+            actor_id: request.target_actor_id,
+            idempotency_key: request.idempotency_key,
+            priority: request.priority.unwrap_or(MessagePriority::Normal),
+            sender: SenderIdentity {
+                kind: SenderKind::Actor,
+                id: caller.actor_id.clone(),
+            },
+            correlation_id: Some(caller.root_correlation_id),
+            causation_ref: Some(format!("{}:{}", caller.actor_id, caller.last_journal_seq)),
+            payload: request.payload,
+            now_ms: fence.now_ms,
+        },
+    )
+}
+
 /// Transaction B1: unified idempotent channel admission.
 pub fn admit_message(
     conn: &Connection,
     p: AdmitMessageParams,
 ) -> Result<AdmitMessageOutcome, KernelError> {
+    if p.sender.kind != SenderKind::System && p.idempotency_key.starts_with("child_exited:") {
+        return Err(KernelError::new(
+            KernelErrorCode::InvalidArgument,
+            "reserved mailbox idempotency key",
+        ));
+    }
     if let Some((seq_i, stage_s)) = conn
         .query_row(
             "SELECT seq, stage FROM channel_messages WHERE actor_id = ?1 AND idempotency_key = ?2",
@@ -1114,7 +1574,7 @@ pub fn admit_message(
     // Preempt any parked `wait_traps` barrier when an external Normal/Steer message arrives.
     if p.priority != MessagePriority::Control {
         conn.execute(
-            "UPDATE actors SET wait_traps_json = NULL WHERE actor_id = ?1 AND wait_traps_json IS NOT NULL",
+            "UPDATE actors SET wait_traps_json = NULL, wait_actors_json = NULL WHERE actor_id = ?1",
             params![p.actor_id],
         )
         .map_err(db_err)?;
@@ -1391,21 +1851,53 @@ fn load_trap(conn: &Connection, trap_id: &str) -> Result<Option<TrapRecord>, Ker
     }))
 }
 
+pub fn charge_read_bytes(
+    conn: &Connection,
+    fence: &LeaseFence,
+    bytes: u64,
+) -> Result<bool, KernelError> {
+    let mut actor = verify_lease_fence(conn, fence)?.actor;
+    actor.usage.read_bytes = actor.usage.read_bytes.saturating_add(bytes);
+    conn.execute(
+        "UPDATE actors SET usage_json = ?2, updated_at_ms = ?3 WHERE actor_id = ?1",
+        params![
+            actor.actor_id,
+            to_json_str("read usage", &actor.usage)?,
+            fence.now_ms
+        ],
+    )
+    .map_err(db_err)?;
+    let mut allowed = true;
+    for owner in budget_ancestors(conn, &actor.actor_id)? {
+        if let Some(limit) = owner.budget.max_read_bytes {
+            let (usage, _, _) = subtree_usage(conn, &owner.actor_id)?;
+            allowed &= usage.read_bytes <= limit;
+        }
+    }
+    enforce_actor_budgets(conn, &actor.actor_id, fence.now_ms)?;
+    Ok(allowed)
+}
+
 fn check_and_add_budget_reserve(
     conn: &Connection,
     actor: &ActorRecord,
     estimate: &UsageTotals,
     now_ms: TimestampMs,
 ) -> Result<UsageTotals, KernelError> {
-    let projected = actor
-        .usage
-        .saturating_add(&actor.reserved_usage)
-        .saturating_add(estimate);
-    if let Some(field) = projected.exceeds(&actor.budget) {
-        return Err(KernelError::new(
-            KernelErrorCode::QuotaExceeded,
-            format!("budget exceeded on field {field}"),
-        ));
+    for owner in budget_ancestors(conn, &actor.actor_id)? {
+        if owner.budget == duya_protocol::BudgetSpec::default() {
+            continue;
+        }
+        let (usage, reserved, steps) = subtree_usage(conn, &owner.actor_id)?;
+        let elapsed = now_ms.saturating_sub(owner.created_at_ms).max(0) as u64;
+        let exhausted = exhausted_budget(&usage, steps, elapsed, &owner.budget);
+        let projected = usage.saturating_add(&reserved).saturating_add(estimate);
+        if let Some(field) = exhausted.or_else(|| projected.exceeds(&owner.budget)) {
+            return Err(KernelError::new(
+                KernelErrorCode::QuotaExceeded,
+                format!("budget exceeded on field {field}"),
+            ));
+        }
     }
     let new_reserved = actor.reserved_usage.saturating_add(estimate);
     let new_reserved_json = to_json_str("reserved_usage", &new_reserved)?;
@@ -1773,7 +2265,12 @@ pub fn settle_effect(
                     None,
                     Some(err_s),
                     event_types::EFFECT_FAILED,
-                    json!({ "idempotency_key": p.idempotency_key, "retryable": retryable }),
+                    serde_json::to_value(EffectFailureEvent {
+                        call_id: p.call_id.clone(),
+                        idempotency_key: p.idempotency_key.clone(),
+                        retryable,
+                    })
+                    .map_err(|error| json_err("effect failure event", error))?,
                 )
             }
             SettleEffectKind::Cancelled { retryable } => (
@@ -1784,7 +2281,12 @@ pub fn settle_effect(
                 None,
                 None,
                 event_types::EFFECT_CANCELLED,
-                json!({ "idempotency_key": p.idempotency_key, "retryable": retryable }),
+                serde_json::to_value(EffectFailureEvent {
+                    call_id: p.call_id.clone(),
+                    idempotency_key: p.idempotency_key.clone(),
+                    retryable,
+                })
+                .map_err(|error| json_err("effect failure event", error))?,
             ),
             SettleEffectKind::Unknown { reason } => (
                 EffectStatus::Unknown,
@@ -1794,7 +2296,7 @@ pub fn settle_effect(
                 None,
                 None,
                 event_types::EFFECT_UNKNOWN,
-                json!({ "idempotency_key": p.idempotency_key, "reason": reason }),
+                json!({ "call_id": p.call_id, "idempotency_key": p.idempotency_key, "reason": reason }),
             ),
         };
 
@@ -1853,6 +2355,7 @@ pub fn settle_effect(
         p.fence.now_ms,
     )?;
 
+    enforce_actor_budgets(conn, &p.fence.actor_id, p.fence.now_ms)?;
     load_effect(conn, &p.fence.actor_id, &p.idempotency_key)?.ok_or_else(|| {
         KernelError::new(
             KernelErrorCode::InternalError,
@@ -1979,6 +2482,7 @@ pub fn reconcile_effect(
         p.now_ms,
     )?;
 
+    enforce_actor_budgets(conn, &p.actor_id, p.now_ms)?;
     load_effect(conn, &p.actor_id, &p.idempotency_key)?.ok_or_else(|| {
         KernelError::new(
             KernelErrorCode::InternalError,
@@ -2412,25 +2916,14 @@ pub fn commit(conn: &Connection, p: CommitParams) -> Result<CommitOutcome, Kerne
     )?;
 
     let mut cascaded = Vec::new();
-    if p.terminal {
-        conn.execute(
-            "UPDATE actors
-             SET status = 'TERMINATED',
-                 lease_token_hash = NULL,
-                 lease_connection_id = NULL,
-                 lease_expires_at_ms = NULL,
-                 updated_at_ms = ?2
-             WHERE actor_id = ?1",
-            params![p.fence.actor_id, p.fence.now_ms],
-        )
-        .map_err(db_err)?;
-        journal_seq = append_journal(
+    enforce_actor_budgets(conn, &p.fence.actor_id, p.fence.now_ms)?;
+    if p.terminal
+        && !get_actor(conn, &p.fence.actor_id)?.is_some_and(|actor| actor.status.is_terminal())
+    {
+        journal_seq = terminalize(
             conn,
-            &p.fence.actor_id,
-            p.fence.epoch,
-            event_types::ACTOR_TERMINATED,
-            Some(&fenced.actor.root_correlation_id),
-            None,
+            &fenced.actor,
+            ActorStatus::Terminated,
             &json!({ "reason": "terminal_commit" }),
             p.fence.now_ms,
         )?;
@@ -2451,9 +2944,116 @@ pub fn commit(conn: &Connection, p: CommitParams) -> Result<CommitOutcome, Kerne
     })
 }
 
+fn supervised_child(
+    conn: &Connection,
+    parent_id: &str,
+    child_id: &str,
+    action: &str,
+    now_ms: TimestampMs,
+) -> Result<ActorRecord, KernelError> {
+    let denied = || {
+        KernelError::new(
+            KernelErrorCode::CapabilityDenied,
+            "actor is outside the permitted supervision scope",
+        )
+    };
+    let child = get_actor(conn, child_id)?
+        .filter(|actor| actor.parent_actor_id.as_deref() == Some(parent_id))
+        .ok_or_else(denied)?;
+    let grants = list_grants(conn, parent_id)?;
+    if !matches!(
+        evaluate_capability(
+            &grants,
+            &format!("/actors/{child_id}"),
+            action,
+            &kernel_core::capability::ConstraintCheckContext::default(),
+            now_ms
+        ),
+        kernel_core::CapabilityDecision::Allow { .. }
+    ) {
+        return Err(denied());
+    }
+    Ok(child)
+}
+
+pub fn signal_child(
+    conn: &Connection,
+    fence: &LeaseFence,
+    child_id: ActorId,
+    reason: Option<String>,
+    force: bool,
+) -> Result<SignalActorOutcome, KernelError> {
+    verify_lease_fence(conn, fence)?;
+    supervised_child(
+        conn,
+        &fence.actor_id,
+        &child_id,
+        if force { "kill" } else { "cancel" },
+        fence.now_ms,
+    )?;
+    signal_actor(
+        conn,
+        SignalActorParams {
+            actor_id: child_id,
+            signal: if force {
+                ClientControlSignal::Kill
+            } else {
+                ClientControlSignal::Cancel
+            },
+            reason,
+            now_ms: fence.now_ms,
+        },
+    )
+}
+
+fn child_wait_results(
+    conn: &Connection,
+    fence: &LeaseFence,
+    barrier: &ActorWaitBarrier,
+) -> Result<Option<Vec<ChildActorInfo>>, KernelError> {
+    let ids: std::collections::HashSet<_> = barrier.child_actor_ids.iter().collect();
+    if ids.is_empty()
+        || ids.len() > 256
+        || ids.len() != barrier.child_actor_ids.len()
+        || barrier.correlation_id.is_empty()
+        || barrier.correlation_id.len() > 256
+    {
+        return Err(KernelError::new(
+            KernelErrorCode::InvalidArgument,
+            "invalid actor wait barrier",
+        ));
+    }
+    let mut results = Vec::new();
+    for id in &barrier.child_actor_ids {
+        let child = supervised_child(conn, &fence.actor_id, id, "wait", fence.now_ms)?;
+        if child.status.is_terminal() {
+            results.push(ChildActorInfo {
+                child_actor_id: child.actor_id,
+                status: child.status,
+                cp_seq: child.latest_cp_seq,
+            });
+        }
+    }
+    let ready = match barrier.mode {
+        ActorWaitMode::All => results.len() == ids.len(),
+        ActorWaitMode::Any => !results.is_empty(),
+    };
+    Ok(ready.then_some(results))
+}
+
 /// Transaction D2: lost-wakeup-free atomic `park()` (checks `kill_requested` first, then unacked msgs).
 pub fn try_park(conn: &Connection, p: ParkParams) -> Result<ParkOutcome, KernelError> {
     let fenced = verify_lease_fence(conn, &p.fence)?;
+    let wait_results = match &p.wait_actors {
+        Some(_) if p.wait_traps.is_some() => {
+            return Err(KernelError::new(
+                KernelErrorCode::InvalidArgument,
+                "cannot combine actor and trap waits",
+            ));
+        }
+        Some(barrier) => child_wait_results(conn, &p.fence, barrier)?,
+        None => None,
+    };
     let cp_seq = apply_commit_core(
         conn,
         &fenced,
@@ -2467,42 +3067,35 @@ pub fn try_park(conn: &Connection, p: ParkParams) -> Result<ParkOutcome, KernelE
         p.fence.now_ms,
     )?;
 
-    // 1. Check `kill_requested` first -> atomic transition to TERMINATED + cascade.
-    if fenced.actor.kill_requested {
-        conn.execute(
-            "UPDATE actors
-             SET status = 'TERMINATED',
-                 lease_token_hash = NULL,
-                 lease_connection_id = NULL,
-                 lease_expires_at_ms = NULL,
-                 wake_at_ms = NULL,
-                 updated_at_ms = ?2
-             WHERE actor_id = ?1",
-            params![p.fence.actor_id, p.fence.now_ms],
-        )
-        .map_err(db_err)?;
-        let jseq = append_journal(
-            conn,
-            &p.fence.actor_id,
-            p.fence.epoch,
-            event_types::ACTOR_TERMINATED,
-            Some(&fenced.actor.root_correlation_id),
-            None,
-            &json!({ "reason": "kill_requested_at_park" }),
-            p.fence.now_ms,
-        )?;
-        let cascaded = cascade_kill_descendants(conn, &p.fence.actor_id, p.fence.now_ms)?;
-        notify_parent_child_exited(
-            conn,
-            &fenced.actor,
-            ActorStatus::Terminated,
-            jseq,
-            p.fence.now_ms,
-        )?;
+    enforce_actor_budgets(conn, &p.fence.actor_id, p.fence.now_ms)?;
+    if get_actor(conn, &p.fence.actor_id)?.is_some_and(|actor| actor.status.is_terminal()) {
         return Ok(ParkOutcome::Parked {
             cp_seq,
             terminated: true,
-            cascaded_actor_ids: cascaded,
+            cascaded_actor_ids: Vec::new(),
+        });
+    }
+
+    if let (Some(barrier), Some(results)) = (&p.wait_actors, wait_results) {
+        conn.execute(
+            "UPDATE actors SET wait_actors_json = NULL WHERE actor_id = ?1",
+            [&p.fence.actor_id],
+        )
+        .map_err(db_err)?;
+        append_journal(
+            conn,
+            &p.fence.actor_id,
+            p.fence.epoch,
+            event_types::CHECKPOINT_COMMITTED,
+            Some(&fenced.actor.root_correlation_id),
+            None,
+            &json!({ "cp_seq": cp_seq }),
+            p.fence.now_ms,
+        )?;
+        return Ok(ParkOutcome::ActorsReady {
+            cp_seq,
+            correlation_id: barrier.correlation_id.clone(),
+            results,
         });
     }
 
@@ -2524,6 +3117,17 @@ pub fn try_park(conn: &Connection, p: ParkParams) -> Result<ParkOutcome, KernelE
             .collect::<Result<_, _>>()
             .map_err(db_err)?;
         drop(stmt);
+
+        if let Some(barrier) = &p.wait_actors {
+            unacked.retain(|message| {
+                let expected_exit = message.sender.kind == SenderKind::System
+                    && barrier
+                        .child_actor_ids
+                        .iter()
+                        .any(|id| message.idempotency_key == format!("child_exited:{id}"));
+                !expected_exit
+            });
+        }
 
         if !unacked.is_empty() {
             for m in &mut unacked {
@@ -2586,6 +3190,12 @@ pub fn try_park(conn: &Connection, p: ParkParams) -> Result<ParkOutcome, KernelE
         .map(|b| to_json_str("wait_traps", b))
         .transpose()?;
 
+    let wait_actors_json = p
+        .wait_actors
+        .as_ref()
+        .map(|barrier| to_json_str("actor wait barrier", barrier))
+        .transpose()?;
+
     // 3. Truly idle (or paused): atomically transition to PARKED and release lease.
     conn.execute(
         "UPDATE actors
@@ -2595,9 +3205,16 @@ pub fn try_park(conn: &Connection, p: ParkParams) -> Result<ParkOutcome, KernelE
              lease_expires_at_ms = NULL,
              wake_at_ms = ?2,
              wait_traps_json = ?3,
+             wait_actors_json = ?5,
              updated_at_ms = ?4
          WHERE actor_id = ?1",
-        params![p.fence.actor_id, p.wake_at_ms, wait_traps_json, p.fence.now_ms],
+        params![
+            p.fence.actor_id,
+            p.wake_at_ms,
+            wait_traps_json,
+            p.fence.now_ms,
+            wait_actors_json
+        ],
     )
     .map_err(db_err)?;
 
@@ -2715,7 +3332,7 @@ pub fn signal_actor(
             // If parked on a wait_traps barrier, preempt the barrier and wake the actor with a cancel control message.
             let was_waiting_traps: bool = conn
                 .query_row(
-                    "SELECT wait_traps_json IS NOT NULL FROM actors WHERE actor_id = ?1",
+                    "SELECT wait_traps_json IS NOT NULL OR wait_actors_json IS NOT NULL FROM actors WHERE actor_id = ?1",
                     params![p.actor_id],
                     |r| r.get(0),
                 )
@@ -2726,7 +3343,7 @@ pub fn signal_actor(
             let mut should_wake = false;
             if actor.status == ActorStatus::Parked && was_waiting_traps {
                 conn.execute(
-                    "UPDATE actors SET wait_traps_json = NULL, updated_at_ms = ?2 WHERE actor_id = ?1",
+                    "UPDATE actors SET wait_traps_json = NULL, wait_actors_json = NULL, updated_at_ms = ?2 WHERE actor_id = ?1",
                     params![p.actor_id, p.now_ms],
                 )
                 .map_err(db_err)?;
@@ -2816,51 +3433,17 @@ pub fn signal_actor(
             })
         }
         ClientControlSignal::Kill => {
-            let next_status = if matches!(actor.status, ActorStatus::Created | ActorStatus::Parked)
-            {
-                ActorStatus::Terminated
-            } else {
-                ActorStatus::Stopping
-            };
-            conn.execute(
-                "UPDATE actors
-                 SET kill_requested = 1,
-                     status = ?2,
-                     lease_token_hash = CASE WHEN ?2 = 'TERMINATED' THEN NULL ELSE lease_token_hash END,
-                     lease_connection_id = CASE WHEN ?2 = 'TERMINATED' THEN NULL ELSE lease_connection_id END,
-                     lease_expires_at_ms = CASE WHEN ?2 = 'TERMINATED' THEN NULL ELSE lease_expires_at_ms END,
-                     updated_at_ms = ?3
-                 WHERE actor_id = ?1",
-                params![p.actor_id, next_status.as_str(), p.now_ms],
-            )
-            .map_err(db_err)?;
-            let ev = if next_status == ActorStatus::Terminated {
-                event_types::ACTOR_TERMINATED
-            } else {
-                event_types::ACTOR_STOPPING
-            };
-            let jseq = append_journal(
+            let seq = terminalize(
                 conn,
-                &p.actor_id,
-                actor.lease_epoch,
-                ev,
-                Some(&actor.root_correlation_id),
-                None,
+                &actor,
+                ActorStatus::Terminated,
                 &json!({ "reason": p.reason }),
                 p.now_ms,
             )?;
             let cascaded = cascade_kill_descendants(conn, &p.actor_id, p.now_ms)?;
-            if next_status == ActorStatus::Terminated {
-                notify_parent_child_exited(
-                    conn,
-                    &actor,
-                    ActorStatus::Terminated,
-                    jseq,
-                    p.now_ms,
-                )?;
-            }
+            notify_parent_child_exited(conn, &actor, ActorStatus::Terminated, seq, p.now_ms)?;
             Ok(SignalActorOutcome {
-                status: next_status,
+                status: ActorStatus::Terminated,
                 cancel_gen: actor.cancel_gen,
                 propagated_actor_ids: cascaded,
                 should_wake: false,
@@ -3340,7 +3923,28 @@ pub fn find_due_wake_actors(
                            SELECT 1 FROM channel_messages c
                            WHERE c.actor_id = actors.actor_id
                              AND c.stage IN ('persisted', 'delivered')
+                             AND (
+                                 wait_actors_json IS NULL OR NOT EXISTS (
+                                     SELECT 1 FROM json_each(actors.wait_actors_json, '$.child_actor_ids') waited
+                                     WHERE c.sender_kind = 'system' AND c.idempotency_key = 'child_exited:' || waited.value
+                                 )
+                             )
                        )
+                   )
+                   OR (
+                       wait_actors_json IS NOT NULL
+                       AND CASE json_extract(wait_actors_json, '$.mode')
+                           WHEN 'all' THEN NOT EXISTS (
+                               SELECT 1 FROM json_each(actors.wait_actors_json, '$.child_actor_ids') waited
+                               JOIN actors child ON child.actor_id = waited.value
+                               WHERE child.status NOT IN ('TERMINATED', 'FAILED')
+                           )
+                           ELSE EXISTS (
+                               SELECT 1 FROM json_each(actors.wait_actors_json, '$.child_actor_ids') waited
+                               JOIN actors child ON child.actor_id = waited.value
+                               WHERE child.status IN ('TERMINATED', 'FAILED')
+                           )
+                       END
                    )
                )",
         )

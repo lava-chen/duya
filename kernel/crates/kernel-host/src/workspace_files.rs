@@ -49,16 +49,29 @@ pub(crate) async fn read(
         )
     })?;
     // Rebuild the scope on each request from the current actor, never from a browser path.
+    let remote = actor
+        .environment
+        .as_ref()
+        .filter(|binding| binding.environment.kind() != "local");
     let (root, effective_policy) = if let Some(binding) = &actor.environment {
-        let mut policy = compile_effective_policy(binding, None, &host.compile_opts)?;
-        let root = policy.workspace_roots[0].path.clone();
-        policy.policy.read = ReadScope::Roots {
-            roots: vec![root.clone()],
-            deny: policy.policy.read.deny().to_vec(),
-        };
-        policy.policy.write_roots.clear();
-        policy.alias = None;
-        (root, Some(policy))
+        if remote.is_some() {
+            let root = binding
+                .workspace
+                .roots
+                .first()
+                .ok_or_else(|| invalid("Actor has no workspace root"))?;
+            (kernel_core::normalize_virtual_path(&root.path)?, None)
+        } else {
+            let mut policy = compile_effective_policy(binding, None, &host.compile_opts)?;
+            let root = policy.workspace_roots[0].path.clone();
+            policy.policy.read = ReadScope::Roots {
+                roots: vec![root.clone()],
+                deny: policy.policy.read.deny().to_vec(),
+            };
+            policy.policy.write_roots.clear();
+            policy.alias = None;
+            (root, Some(policy))
+        }
     } else {
         let mount = actor
             .mounts
@@ -90,29 +103,23 @@ pub(crate) async fn read(
         environment: None,
         effective_policy,
     };
-    if list {
-        return Ok(host
-            .drivers
-            .fs
-            .invoke(
-                "readdir",
-                json!({
-                    "path": path, "cursor": request.cursor, "limit": 256,
-                }),
-                &context,
-            )
-            .await?
-            .output);
-    }
-    let result = host
-        .drivers
-        .fs
-        .invoke(
-            "read",
-            json!({ "path": path, "encoding": "utf8" }),
-            &context,
+    let (action, args) = if list {
+        (
+            "readdir",
+            json!({ "path": path, "cursor": request.cursor, "limit": 256 }),
         )
-        .await?;
+    } else {
+        ("read", json!({ "path": path, "encoding": "utf8" }))
+    };
+    let result = if let Some(binding) = remote {
+        crate::remote_environment::invoke(binding, None, "/fs", action, args, &context, true)
+            .await?
+    } else {
+        host.drivers.fs.invoke(action, args, &context).await?
+    };
+    if list {
+        return Ok(result.output);
+    }
     let file: FsReadResult = serde_json::from_value(result.output).map_err(|_| {
         KernelError::new(
             KernelErrorCode::InternalError,

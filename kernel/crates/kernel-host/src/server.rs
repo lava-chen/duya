@@ -19,11 +19,11 @@ use duya_protocol::{
     ActorStatus, CancelAlarmRequest, CancelTrapsRequest, ClientForkActorRequest,
     ClientListActorEntriesRequest, ClientSendChannelRequest, ClientSignalActorRequest,
     ClientSpawnActorRequest, CommitRequest, EffectResolution, EffectStatus, EmitRequest, GrantId,
-    GrantPolicy, GrantSpec,
-    HarnessSpec, HelloRequest, InvokeRequest, JsonValue, KernelError, KernelErrorCode, LeaseEpoch,
-    MAX_FRAME_BYTES, ParkRequest, PushEvent, RegisterProviderRequest, ResolveEffectRequest,
-    ResolveTrapRequest, ScheduleAlarmRequest, SetSecretRequest, SyscallSendRequest,
-    SyscallSpawnRequest, TrapStatus, UsageTotals, WatchJournalReply, WatchJournalRequest,
+    GrantPolicy, GrantSpec, HarnessSpec, HelloRequest, InvokeRequest, JsonValue, KernelError,
+    KernelErrorCode, LeaseEpoch, MAX_FRAME_BYTES, ParkRequest, PushEvent, RegisterProviderRequest,
+    ResolveEffectRequest, ResolveTrapRequest, ScheduleAlarmRequest, SetSecretRequest,
+    SyscallCancelActorRequest, SyscallListActorsRequest, SyscallSendRequest, SyscallSpawnRequest,
+    SyscallWaitActorsRequest, TrapStatus, UsageTotals, WatchJournalReply, WatchJournalRequest,
     WireFrame,
 };
 
@@ -44,32 +44,10 @@ pub async fn run_uds_server_with_ready(
     shutdown: CancellationToken,
     ready: Option<tokio::sync::oneshot::Sender<()>>,
 ) -> Result<(), KernelError> {
-    use std::os::unix::fs::{FileTypeExt, MetadataExt};
-
     let path = &host.config.socket_path;
-    let socket_error = |e| KernelError::new(KernelErrorCode::InternalError, format!("socket {}: {e}", path.display()));
-    match std::fs::symlink_metadata(path) {
-        Ok(before) => {
-            if !before.file_type().is_socket() {
-                return Err(KernelError::new(KernelErrorCode::InvalidArgument, "socket path is not a Unix socket"));
-            }
-            match UnixStream::connect(path).await {
-                Err(e) if e.kind() == std::io::ErrorKind::ConnectionRefused => {
-                    let after = std::fs::symlink_metadata(path).map_err(socket_error)?;
-                    if before.dev() != after.dev() || before.ino() != after.ino() {
-                        return Err(KernelError::new(KernelErrorCode::InternalError, "socket changed during discovery"));
-                    }
-                    std::fs::remove_file(path).map_err(socket_error)?;
-                }
-                Err(e) => return Err(socket_error(e)),
-                Ok(_) => return Err(KernelError::new(KernelErrorCode::InvalidArgument, "Kernel socket is already listening")),
-            }
-        }
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-        Err(e) => return Err(socket_error(e)),
-    }
-    if let Some(parent) = host.config.socket_path.parent()
-        && !parent.as_os_str().is_empty()
+    if let Some(parent) = path
+        .parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
     {
         std::fs::create_dir_all(parent).map_err(|e| {
             KernelError::new(
@@ -79,12 +57,15 @@ pub async fn run_uds_server_with_ready(
         })?;
     }
 
-    let listener = UnixListener::bind(&host.config.socket_path).map_err(|e| {
-        KernelError::new(
-            KernelErrorCode::InternalError,
-            format!("bind UDS {}: {e}", host.config.socket_path.display()),
-        )
-    })?;
+    let harness_path = crate::harness_sandbox::socket_path(path);
+    let listener = bind_uds_listener(path).await?;
+    let harness_listener = match bind_uds_listener(&harness_path).await {
+        Ok(listener) => listener,
+        Err(error) => {
+            let _ = std::fs::remove_file(path);
+            return Err(error);
+        }
+    };
     info!(socket = %host.config.socket_path.display(), "duya-kerneld listening on UDS");
 
     host.spawn_scheduler_loop(shutdown.clone());
@@ -95,13 +76,23 @@ pub async fn run_uds_server_with_ready(
     loop {
         tokio::select! {
             _ = shutdown.cancelled() => break,
+            accept_res = harness_listener.accept() => {
+                match accept_res {
+                    Ok((stream, _)) => {
+                        let h = Arc::clone(&host);
+                        let sd = shutdown.clone();
+                        tokio::spawn(async move { handle_connection(h, stream, sd, true).await; });
+                    }
+                    Err(e) => warn!(error = %e, "Harness UDS accept error"),
+                }
+            }
             accept_res = listener.accept() => {
                 match accept_res {
                     Ok((stream, _)) => {
                         let h = Arc::clone(&host);
                         let sd = shutdown.clone();
                         tokio::spawn(async move {
-                            handle_connection(h, stream, sd).await;
+                            handle_connection(h, stream, sd, false).await;
                         });
                     }
                     Err(e) => {
@@ -113,7 +104,48 @@ pub async fn run_uds_server_with_ready(
     }
 
     let _ = std::fs::remove_file(&host.config.socket_path);
+    let _ = std::fs::remove_file(&harness_path);
     Ok(())
+}
+
+async fn bind_uds_listener(path: &std::path::Path) -> Result<UnixListener, KernelError> {
+    use std::os::unix::fs::{FileTypeExt, MetadataExt};
+    let socket_error = |e| {
+        KernelError::new(
+            KernelErrorCode::InternalError,
+            format!("socket {}: {e}", path.display()),
+        )
+    };
+    match std::fs::symlink_metadata(path) {
+        Ok(before) if before.file_type().is_socket() => match UnixStream::connect(path).await {
+            Err(e) if e.kind() == std::io::ErrorKind::ConnectionRefused => {
+                let after = std::fs::symlink_metadata(path).map_err(socket_error)?;
+                if before.dev() != after.dev() || before.ino() != after.ino() {
+                    return Err(KernelError::new(
+                        KernelErrorCode::InternalError,
+                        "socket changed during discovery",
+                    ));
+                }
+                std::fs::remove_file(path).map_err(socket_error)?;
+            }
+            Err(e) => return Err(socket_error(e)),
+            Ok(_) => {
+                return Err(KernelError::new(
+                    KernelErrorCode::InvalidArgument,
+                    "socket is already listening",
+                ));
+            }
+        },
+        Ok(_) => {
+            return Err(KernelError::new(
+                KernelErrorCode::InvalidArgument,
+                "socket path is not a Unix socket",
+            ));
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => return Err(socket_error(e)),
+    }
+    UnixListener::bind(path).map_err(socket_error)
 }
 
 /// Runs the WebSocket control-plane server for Web/remote clients, serving the
@@ -344,6 +376,7 @@ async fn handle_connection(
     host: Arc<KernelHost>,
     stream: UnixStream,
     shutdown: CancellationToken,
+    harness_only: bool,
 ) {
     let conn_id = format!("conn_{}", Ulid::new());
     let (read_half, mut write_half) = stream.into_split();
@@ -456,7 +489,7 @@ async fn handle_connection(
                     }
                 }
                 continue;
-            } else if is_client_op(&op) {
+            } else if !harness_only && is_client_op(&op) {
                 role = ConnRole::Client;
             } else {
                 send_err(
@@ -523,6 +556,15 @@ async fn handle_connection(
 }
 
 fn is_client_op(op: &str) -> bool {
+    if matches!(
+        op,
+        "actors.list_children"
+            | "actors.cancel_child"
+            | "actors.wait_children"
+            | "actors.capabilities_self"
+    ) {
+        return false;
+    }
     op.starts_with("actors.")
         || op.starts_with("channels.")
         || op.starts_with("journal.")
@@ -663,9 +705,38 @@ async fn dispatch_harness_op(
         }
         "spawn" => {
             let req: SyscallSpawnRequest = parse(payload)?;
-            host.handle_syscall_spawn(actor_id, epoch, conn_id, req)
-                .await
+            let reply = host
+                .handle_syscall_spawn(actor_id, epoch, conn_id, req)
+                .await?;
+            Ok(serde_json::to_value(reply).unwrap())
         }
+        "actors.list_children" => {
+            let req: SyscallListActorsRequest = parse(payload)?;
+            Ok(
+                serde_json::to_value(host.handle_syscall_list(actor_id, epoch, conn_id, req)?)
+                    .unwrap(),
+            )
+        }
+        "actors.cancel_child" => {
+            let req: SyscallCancelActorRequest = parse(payload)?;
+            Ok(serde_json::to_value(
+                host.handle_syscall_cancel(actor_id, epoch, conn_id, req)
+                    .await?,
+            )
+            .unwrap())
+        }
+        "actors.wait_children" => {
+            let req: SyscallWaitActorsRequest = parse(payload)?;
+            Ok(serde_json::to_value(
+                host.handle_syscall_wait(actor_id, epoch, conn_id, req)
+                    .await?,
+            )
+            .unwrap())
+        }
+        "actors.capabilities_self" => Ok(serde_json::to_value(
+            host.handle_syscall_capabilities(actor_id, epoch, conn_id)?,
+        )
+        .unwrap()),
         "send" => {
             let req: SyscallSendRequest = parse(payload)?;
             host.handle_syscall_send(actor_id, epoch, conn_id, req)

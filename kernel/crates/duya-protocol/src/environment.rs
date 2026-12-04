@@ -213,6 +213,10 @@ pub struct PolicyOverrides {
     /// Extra variables injected into every child process.
     #[serde(default)]
     pub env_vars: BTreeMap<String, String>,
+    // Direct process networking stays isolated when a destination list is present.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub network_hosts: Option<Vec<String>>,
 }
 
 /// Persisted actor binding (`actors.environment_json`). Runtime handles are

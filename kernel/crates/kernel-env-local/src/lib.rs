@@ -156,9 +156,14 @@ impl Environment for LocalEnvironment {
         let scratch = self.scratch.clone();
         let aid = actor_id.to_string();
         Box::pin(async move {
-            scratch.cleanup(&aid);
+            let _ = scratch.cleanup(&aid);
         })
     }
+}
+
+/// Removes local per-actor scratch even if the environment was never reopened after a daemon restart.
+pub fn cleanup_local_scratch(actor_id: &str) -> std::io::Result<()> {
+    ScratchManager::from_host_env().cleanup(actor_id)
 }
 
 pub struct LocalEnvironmentProvider {

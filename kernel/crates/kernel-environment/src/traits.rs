@@ -114,12 +114,29 @@ pub trait SandboxBackend: Send + Sync {
     fn probe(&self) -> BackendSupport;
 }
 
+struct CachedEnvironment {
+    spec: EnvironmentSpec,
+    handle: Arc<dyn Environment>,
+}
+
+impl CachedEnvironment {
+    fn get(&self, requested: &EnvironmentSpec) -> Result<Arc<dyn Environment>, KernelError> {
+        if requested != &self.spec {
+            return Err(KernelError::new(
+                KernelErrorCode::InvalidArgument,
+                format!("environment id '{}' is already bound to a different target", requested.id()),
+            ));
+        }
+        Ok(Arc::clone(&self.handle))
+    }
+}
+
 /// Runtime registry of providers and cached open `Environment` handles.
 /// Handles are ephemeral and rebuilt from persisted `EnvironmentSpec` after restart.
 #[derive(Default)]
 pub struct EnvironmentRegistry {
     providers: RwLock<HashMap<String, Arc<dyn EnvironmentProvider>>>,
-    handles: RwLock<HashMap<String, Arc<dyn Environment>>>,
+    handles: RwLock<HashMap<String, CachedEnvironment>>,
 }
 
 impl EnvironmentRegistry {
@@ -151,8 +168,8 @@ impl EnvironmentRegistry {
         &self,
         spec: &EnvironmentSpec,
     ) -> Result<Arc<dyn Environment>, KernelError> {
-        if let Some(existing) = self.handles.read().await.get(spec.id()).cloned() {
-            return Ok(existing);
+        if let Some(existing) = self.handles.read().await.get(spec.id()) {
+            return existing.get(spec);
         }
         let provider = self
             .providers
@@ -168,15 +185,14 @@ impl EnvironmentRegistry {
             })?;
         let env = provider.open(spec).await?;
         let mut handles = self.handles.write().await;
-        Ok(handles
-            .entry(spec.id().to_string())
-            .or_insert(env)
-            .clone())
+        handles.entry(spec.id().to_string())
+            .or_insert_with(|| CachedEnvironment { spec: spec.clone(), handle: env })
+            .get(spec)
     }
 
     /// Runs `cleanup_actor` across all currently open environments.
     pub async fn cleanup_actor(&self, actor_id: &str) {
-        let envs: Vec<Arc<dyn Environment>> = self.handles.read().await.values().cloned().collect();
+        let envs: Vec<Arc<dyn Environment>> = self.handles.read().await.values().map(|cached| Arc::clone(&cached.handle)).collect();
         for env in envs {
             env.cleanup_actor(actor_id).await;
         }

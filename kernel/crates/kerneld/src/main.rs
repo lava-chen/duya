@@ -2,6 +2,8 @@
 //!
 //! Boot settings come from CLI flags; the protected local transport can edit user preferences.
 
+mod environment_worker;
+
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -39,6 +41,8 @@ enum SandboxArg {
 
 #[derive(Subcommand)]
 enum Command {
+    /// Execute one environment request over standard I/O.
+    EnvironmentWorker,
     /// Start the `duya-kerneld` daemon listening on UDS (and optional WebSocket).
     Serve {
         /// Data directory holding `kernel.db` and default `kernel.sock`.
@@ -91,6 +95,12 @@ fn lock_data_dir(root: &std::path::Path) -> std::io::Result<std::fs::File> {
 async fn main() {
     let cli = Cli::parse();
     match cli.command {
+        Command::EnvironmentWorker => {
+            if let Err(error) = environment_worker::serve().await {
+                eprintln!("Environment worker I/O failed: {error}");
+                std::process::exit(1);
+            }
+        }
         Command::Serve {
             data_dir,
             socket,

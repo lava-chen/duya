@@ -21,6 +21,7 @@ pub type JsonValue = serde_json::Value;
 
 /// Built-in kernel `JournalEvent.event_type` constants.
 pub mod event_types {
+    pub const BUDGET_EXHAUSTED: &str = "BUDGET_EXHAUSTED";
     pub const ACTOR_CREATED: &str = "ACTOR_CREATED";
     pub const ACTOR_FORKED: &str = "ACTOR_FORKED";
     pub const ACTOR_LEASE_GRANTED: &str = "ACTOR_LEASE_GRANTED";

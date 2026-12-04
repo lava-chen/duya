@@ -8,7 +8,6 @@ members = [
     "crates/kernel-storage-sqlite",
     "crates/kernel-drivers",
     "crates/kernel-host",
-    "crates/duya-sdk",
     "crates/kerneld",
 ]
 

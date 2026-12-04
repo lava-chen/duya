@@ -197,6 +197,7 @@ fn cross_priority_explicit_ack_preserves_unread_normal_message() {
             acked_seqs: vec![],
             flush_read_bytes: 0,
             wake_at_ms: None,
+            wait_actors: None,
             wait_traps: None,
             reason: None,
         })
@@ -206,7 +207,7 @@ fn cross_priority_explicit_ack_preserves_unread_normal_message() {
             assert_eq!(next_messages.len(), 1);
             assert_eq!(next_messages[0].seq, 2);
         }
-        ParkOutcome::Parked { .. } => panic!("park must refuse while seq=2 is unacked"),
+        _ => panic!("park must refuse while seq=2 is unacked"),
     }
 
     // Verify read_bytes was flushed to actors.usage_json on commit.
@@ -263,6 +264,7 @@ fn awaiting_trap_survives_park_and_burns_approval_once_with_request_hash() {
             acked_seqs: vec![],
             flush_read_bytes: 0,
             wake_at_ms: None,
+            wait_actors: None,
             wait_traps: None,
             reason: Some("awaiting_trap".into()),
         })
@@ -510,6 +512,7 @@ fn concurrent_budget_reservation_and_unknown_reconciliation() {
     ));
     store
         .settle_effect(SettleEffectParams {
+            call_id: "budget-attempt".into(),
             fence: fence2.clone(),
             idempotency_key: "k1".into(),
             outcome: SettleEffectKind::Settled {
@@ -717,7 +720,7 @@ fn incremental_state_tree_checkpoint_cas_and_multihop_fork() {
 }
 
 #[test]
-fn cancel_keeps_active_while_kill_cascades_and_respects_detach() {
+fn cancel_keeps_active_while_kill_terminates_the_entire_inherited_subtree() {
     let (_dir, store) = open_temp_store();
     let parent_fence = spawn_and_activate(&store, "parent", BudgetSpec::default(), 1_000);
 
@@ -771,7 +774,7 @@ fn cancel_keeps_active_while_kill_cascades_and_respects_detach() {
     assert_eq!(cancel.status, ActorStatus::Active);
     assert_eq!(cancel.cancel_gen, 1);
 
-    // KILL sets parent to STOPPING (with kill_requested=1) and terminates CascadeKill child only.
+    // KILL atomically fences the entire inherited subtree, including legacy Detach records.
     let kill = store
         .signal_actor(SignalActorParams {
             actor_id: "parent".into(),
@@ -780,14 +783,14 @@ fn cancel_keeps_active_while_kill_cascades_and_respects_detach() {
             now_ms: 1_200,
         })
         .unwrap();
-    assert_eq!(kill.status, ActorStatus::Stopping);
+    assert_eq!(kill.status, ActorStatus::Terminated);
     assert_eq!(
         store.get_actor("child-cascade").unwrap().unwrap().status,
         ActorStatus::Terminated
     );
     assert_eq!(
         store.get_actor("child-detach").unwrap().unwrap().status,
-        ActorStatus::Created
+        ActorStatus::Terminated
     );
 
     // Calling try_park on an actor with kill_requested=1 terminates it atomically.
@@ -1151,6 +1154,7 @@ fn wait_traps_all_barrier_holds_wake_until_settled_and_preempts_on_external_even
             acked_seqs: vec![],
             flush_read_bytes: 0,
             wake_at_ms: None,
+            wait_actors: None,
             wait_traps: Some(WaitTrapsBarrier {
                 trap_ids: vec![t1.clone(), t2.clone()],
                 mode: TrapBarrierMode::All,
@@ -1227,6 +1231,7 @@ fn wait_traps_all_barrier_holds_wake_until_settled_and_preempts_on_external_even
             acked_seqs: vec![r1.control_msg_seq, r2.control_msg_seq],
             flush_read_bytes: 0,
             wake_at_ms: None,
+            wait_actors: None,
             wait_traps: Some(WaitTrapsBarrier {
                 trap_ids: vec![t3, t4],
                 mode: TrapBarrierMode::All,
@@ -1343,6 +1348,7 @@ fn unified_actor_alarms_and_park_wake_clock() {
             acked_seqs: vec![],
             flush_read_bytes: 0,
             wake_at_ms: Some(base + 1_000),
+            wait_actors: None,
             wait_traps: None,
             reason: Some("sleep".into()),
         })
@@ -1404,4 +1410,144 @@ fn unified_actor_alarms_and_park_wake_clock() {
     let msg = store.deliver_next_message(&fence2).unwrap().unwrap();
     assert_eq!(msg.payload["kind"], "alarm_fired");
     assert_eq!(msg.payload["key"], "remind_once");
+}
+
+#[test]
+fn actual_child_usage_exhausts_ancestor_budget_and_queues_subtree_cleanup() {
+    let (_dir, store) = open_temp_store();
+    let parent = spawn_and_activate(
+        &store,
+        "budget-parent",
+        BudgetSpec {
+            max_output_tokens: Some(10),
+            ..Default::default()
+        },
+        1_000,
+    );
+    store
+        .create_actor(CreateActorParams {
+            actor_id: "budget-child".into(),
+            parent_actor_id: Some(parent.actor_id.clone()),
+            root_correlation_id: "shared-trace".into(),
+            harness_spec: HarnessSpec::Template {
+                name: "child".into(),
+            },
+            mounts: vec![],
+            environment: None,
+            grants: vec![],
+            budget: BudgetSpec::default(),
+            supervision: SupervisionPolicy {
+                on_parent_terminate: ParentTerminatePolicy::Detach,
+                ..Default::default()
+            },
+            metadata: json!({}),
+            max_consecutive_failures: 3,
+            now_ms: 1_020,
+        })
+        .unwrap();
+    let token = sha256_hex(b"child-lease");
+    let lease = store
+        .claim_lease(ClaimLeaseParams {
+            actor_id: "budget-child".into(),
+            lease_token_hash: token.clone(),
+            ttl_ms: 15_000,
+            now_ms: 1_030,
+        })
+        .unwrap();
+    store
+        .accept_hello(AcceptHelloParams {
+            actor_id: "budget-child".into(),
+            lease_token_hash: token,
+            connection_id: "child-conn".into(),
+            ttl_ms: 15_000,
+            now_ms: 1_040,
+        })
+        .unwrap();
+    let child = LeaseFence {
+        actor_id: "budget-child".into(),
+        epoch: lease.epoch,
+        connection_id: "child-conn".into(),
+        now_ms: 1_050,
+    };
+    let begin = |key: &str| {
+        store
+            .begin_effect(BeginEffectParams {
+                fence: child.clone(),
+                idempotency_key: key.into(),
+                resource: "/test/example".into(),
+                action: "call".into(),
+                args: json!({}),
+                side_effect: false,
+                budget_estimate: UsageTotals {
+                    output_tokens: 5,
+                    ..Default::default()
+                },
+                ask_trap: false,
+                trap_kind: None,
+                trap_prompt: None,
+            })
+            .unwrap()
+    };
+    assert!(matches!(
+        begin("stable-failure-key"),
+        BeginEffectOutcome::Execute { .. }
+    ));
+    store
+        .settle_effect(SettleEffectParams {
+            fence: child.clone(),
+            call_id: "failure-call".into(),
+            idempotency_key: "stable-failure-key".into(),
+            outcome: SettleEffectKind::Cancelled { retryable: true },
+            actual_usage: UsageTotals::default(),
+        })
+        .unwrap();
+    let event = store
+        .read_journal(&child.actor_id, 0, false)
+        .unwrap()
+        .into_iter()
+        .find(|event| event.event_type == "EFFECT_CANCELLED")
+        .unwrap();
+    assert_eq!(
+        event.payload,
+        json!({
+            "call_id": "failure-call", "idempotency_key": "stable-failure-key", "retryable": true,
+        })
+    );
+    assert!(matches!(
+        begin("actual-overrun"),
+        BeginEffectOutcome::Execute { .. }
+    ));
+    store
+        .settle_effect(SettleEffectParams {
+            fence: child.clone(),
+            call_id: "effect-call".into(),
+            idempotency_key: "actual-overrun".into(),
+            outcome: SettleEffectKind::Settled {
+                result: json!(null),
+            },
+            actual_usage: UsageTotals {
+                output_tokens: 11,
+                invocations: 1,
+                ..Default::default()
+            },
+        })
+        .unwrap();
+    for id in [&parent.actor_id, &child.actor_id] {
+        assert_eq!(
+            store.get_actor(id).unwrap().unwrap().status,
+            ActorStatus::Terminated
+        );
+    }
+    let journal = store.read_journal(&parent.actor_id, 0, false).unwrap();
+    assert!(
+        journal
+            .iter()
+            .any(|event| event.event_type == "BUDGET_EXHAUSTED"
+                && event.payload == json!({ "field": "max_output_tokens" }))
+    );
+    let mut reap = store.reap_actors(1_060).unwrap();
+    reap.sort();
+    assert_eq!(reap, vec!["budget-child", "budget-parent"]);
+    store.complete_actor_cleanup("budget-child").unwrap();
+    assert_eq!(store.reap_actors(1_070).unwrap(), vec!["budget-parent"]);
 }

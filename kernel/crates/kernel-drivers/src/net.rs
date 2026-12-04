@@ -126,6 +126,16 @@ impl NetDriver {
         let host = parsed_url.host_str().ok_or_else(|| {
             KernelError::new(KernelErrorCode::InvalidArgument, "URL missing host")
         })?;
+        if let Some(policy) = &ctx.effective_policy {
+            if policy.policy.network == duya_protocol::NetworkAccess::Deny {
+                return Err(KernelError::new(KernelErrorCode::CapabilityDenied, "The environment disallows networking"));
+            }
+            if let Some(hosts) = &policy.network_hosts
+                && !hosts.iter().any(|allowed| allowed == host.trim_end_matches('.'))
+            {
+                return Err(KernelError::new(KernelErrorCode::CapabilityDenied, "The destination is outside the environment network allowlist"));
+            }
+        }
         let port = parsed_url.port_or_known_default().unwrap_or(80);
 
         // SSRF check: resolve DNS and block private/loopback/link-local IPs unless explicitly granted.
@@ -166,7 +176,24 @@ impl NetDriver {
             )
         })?;
 
-        let mut builder = self.client.request(method, parsed_url.clone());
+        // Use the checked DNS addresses for restricted requests and avoid ambient proxies.
+        let restricted = ctx.effective_policy.as_ref().is_some_and(|p| p.network_hosts.is_some());
+        if restricted && req.headers.keys().any(|name| name.eq_ignore_ascii_case("host")) {
+            return Err(KernelError::new(KernelErrorCode::CapabilityDenied, "The environment network allowlist requires the URL host header"));
+        }
+        let client;
+        let request_client = if restricted {
+            client = reqwest::Client::builder()
+                .redirect(reqwest::redirect::Policy::none())
+                .no_proxy()
+                .resolve_to_addrs(host, &addrs)
+                .build()
+                .map_err(|e| KernelError::new(KernelErrorCode::DriverError, e.to_string()))?;
+            &client
+        } else {
+            &self.client
+        };
+        let mut builder = request_client.request(method, parsed_url.clone());
 
         // Resolve out-of-band `secret://<name>` references in headers with anti-exfiltration domain binding.
         for (k, raw_v) in &req.headers {
@@ -408,6 +435,40 @@ mod tests {
                 .unwrap()
                 .contains("Bearer sk-live-secret")
         );
+
+        // The environment narrows the grant before outbound traffic or secret resolution.
+        let mut bound = ctx_allowed.clone();
+        let mut binding = duya_protocol::EnvironmentBinding {
+            environment: duya_protocol::EnvironmentSpec::local(),
+            workspace: duya_protocol::WorkspaceSpec {
+                roots: vec![duya_protocol::WorkspaceRoot {
+                    path: "/tmp".to_string(),
+                    mode: duya_protocol::MountMode::ReadWrite,
+                }],
+                cwd: None,
+                alias: None,
+            },
+            profile: duya_protocol::SecurityProfile::Strict,
+            overrides: duya_protocol::PolicyOverrides::default(),
+        };
+        for (network, hosts) in [
+            (None, None),
+            (Some(duya_protocol::NetworkAccess::Allow), Some(vec!["example.com".to_string()])),
+        ] {
+            binding.overrides.network = network;
+            binding.overrides.network_hosts = hosts;
+            bound.effective_policy = Some(kernel_environment::compile_effective_policy(
+                &binding,
+                None,
+                &kernel_environment::CompileOptions::default(),
+            ).unwrap());
+            let denied = driver.invoke(
+                "http",
+                json!({"method": "GET", "url": format!("http://127.0.0.1:{}/allowed/v1", addr.port())}),
+                &bound,
+            ).await.unwrap_err();
+            assert_eq!(denied.code, KernelErrorCode::CapabilityDenied);
+        }
 
         // 3. Attempting to send `secret://api_key` to a non-matching path/host is DENIED (anti-exfiltration)!
         let exfil = driver

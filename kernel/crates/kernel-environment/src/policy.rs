@@ -98,6 +98,7 @@ pub struct PolicyExpansion {
 /// Per-invocation compiled security policy passed to an `Environment` backend.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct EffectivePolicy {
+    pub network_hosts: Option<Vec<String>>,
     pub profile: SecurityProfile,
     pub policy: SecurityPolicy,
     pub workspace_roots: Vec<WorkspaceRoot>,
@@ -160,6 +161,25 @@ pub fn validate_binding(binding: &EnvironmentBinding) -> Result<(), KernelError>
             KernelErrorCode::InvalidArgument,
             "workspace.roots must contain at least one directory",
         ));
+    }
+    if binding.profile == SecurityProfile::Host
+        && (binding.overrides.network == Some(NetworkAccess::Deny) || binding.overrides.network_hosts.is_some())
+    {
+        return Err(KernelError::new(KernelErrorCode::InvalidArgument, "Restricted networking requires an OS sandbox"));
+    }
+    if let Some(hosts) = &binding.overrides.network_hosts {
+        for host in hosts {
+            let valid = host.len() <= 253 && host.contains('.')
+                && host.rsplit('.').next().is_some_and(|tail| tail.bytes().any(|c| c.is_ascii_alphabetic()))
+                && host.split('.').all(|label| {
+                    !label.is_empty() && label.len() <= 63
+                        && !label.starts_with('-') && !label.ends_with('-')
+                        && label.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'-')
+                });
+            if !valid {
+                return Err(KernelError::new(KernelErrorCode::InvalidArgument, "network_hosts requires exact DNS names"));
+            }
+        }
     }
     for root in &binding.workspace.roots {
         normalize_virtual_path(&root.path)?;
@@ -403,6 +423,19 @@ pub fn compile_effective_policy(
         }
     };
 
+    let network_hosts = binding.overrides.network_hosts.as_ref().map(|hosts| {
+        hosts.iter().map(|host| host.to_ascii_lowercase())
+            .collect::<BTreeSet<_>>().into_iter().collect::<Vec<_>>()
+    });
+    if sandbox == SandboxRequirement::Disabled
+        && (network == NetworkAccess::Deny || network_hosts.is_some())
+    {
+        return Err(KernelError::new(
+            KernelErrorCode::InvalidArgument,
+            "Restricted networking requires an OS sandbox",
+        ));
+    }
+
     let policy = SecurityPolicy {
         read,
         write_roots: write_set.into_iter().collect(),
@@ -418,11 +451,13 @@ pub fn compile_effective_policy(
         "policy": &policy,
         "workspace_roots": &workspace_roots,
         "env_vars": &env_vars,
+        "network_hosts": &network_hosts,
     });
     let canonical = canonicalize_json(&rev_input);
     let rev = sha256_hex(canonical.as_bytes())[..16].to_string();
 
     Ok(EffectivePolicy {
+        network_hosts,
         profile: binding.profile,
         policy,
         workspace_roots,
@@ -728,6 +763,12 @@ mod tests {
 
         let mut allow_opts = opts();
         allow_opts.allow_sandbox_bypass = true;
+        let err = compile_effective_policy(&binding, Some(&bypass_grant), &allow_opts).unwrap_err();
+        assert_eq!(err.code, KernelErrorCode::InvalidArgument);
+
+        bypass_grant.constraints.extra = serde_json::json!({
+            "environment": { "sandbox": "disabled", "network": "allow" }
+        });
         let bypassed =
             compile_effective_policy(&binding, Some(&bypass_grant), &allow_opts).unwrap();
         assert_eq!(bypassed.policy.sandbox, SandboxRequirement::Disabled);
