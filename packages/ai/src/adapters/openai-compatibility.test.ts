@@ -46,3 +46,48 @@ describe("OpenAI Chat compatibility", () => {
     expect(url).toBe("https://generativelanguage.googleapis.com/v1beta/openai/chat/completions");
   });
 });
+
+describe("Chat Completions cache telemetry", () => {
+  const profile = { id: "test", protocol: "openai" as const, upstreamModel: "deepseek-chat", baseUrl: "https://example.test/v1" };
+  const request = { messages: [{ role: "user" as const, content: [{ type: "text" as const, text: "test" }] }] };
+  const stopped = { finish_reason: "stop", message: { content: "ok" } };
+
+  it("reads DeepSeek cache hit counters and can reconstruct the total from native hit and miss fields", async () => {
+    for (const total of [100, undefined]) {
+      const reply = await openAiAdapter.complete(profile, request, { fetchImpl: async () => Response.json({
+        choices: [stopped],
+        usage: { prompt_tokens: total, prompt_cache_hit_tokens: 60, prompt_cache_miss_tokens: 40, completion_tokens: 4 },
+      }) });
+      expect(reply.usage).toMatchObject({ inputTokens: 40, cacheReadTokens: 60, outputTokens: 4 });
+      expect(reply.usage).not.toHaveProperty("cacheWriteTokens");
+    }
+  });
+
+  it("uses cumulative, sparse stream snapshots without summing repeated cache hits", async () => {
+    const events = [
+      { choices: [{ delta: { content: "ok" }, finish_reason: "stop" }] },
+      { choices: [], usage: { prompt_cache_hit_tokens: 40, prompt_cache_miss_tokens: 60 } },
+      { choices: [], usage: { prompt_tokens: 100, prompt_cache_hit_tokens: 40, completion_tokens: 6 } },
+    ];
+    const reply = await openAiAdapter.complete(profile, request, {
+      onDelta() {},
+      fetchImpl: async () => new Response(events.map(event => `data: ${JSON.stringify(event)}\n\n`).join("") + "data: [DONE]\n\n",
+        { headers: { "content-type": "text/event-stream" } }),
+    });
+    expect(reply.usage).toMatchObject({ inputTokens: 60, cacheReadTokens: 40, outputTokens: 6 });
+  });
+
+  it("does not pick whichever cache field produces a nicer rate when upstream fields conflict", async () => {
+    for (const fields of [
+      { prompt_tokens_details: { cached_tokens: 500 } },
+      { prompt_tokens_details: { cached_tokens: 40 }, prompt_cache_hit_tokens: 50, prompt_cache_miss_tokens: 50 },
+      { prompt_cache_hit_tokens: 90, prompt_cache_miss_tokens: 30 },
+    ]) {
+      const reply = await openAiAdapter.complete(profile, request, { fetchImpl: async () => Response.json({
+        choices: [stopped], usage: { prompt_tokens: 100, ...fields },
+      }) });
+      expect(reply.usage.inputTokens).toBe(100);
+      expect(reply.usage).not.toHaveProperty("cacheReadTokens");
+    }
+  });
+});

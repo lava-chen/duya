@@ -35,9 +35,17 @@
       "types": "./dist/kernel-provider.d.ts",
       "import": "./dist/kernel-provider.js"
     },
+    "./usage": {
+      "types": "./dist/usage.d.ts",
+      "import": "./dist/usage.js"
+    },
     "./catalog": {
       "types": "./dist/catalog/index.d.ts",
       "import": "./dist/catalog/index.js"
+    },
+    "./catalog/builtin": {
+      "types": "./dist/catalog/builtin.d.ts",
+      "import": "./dist/catalog/builtin.js"
     },
     "./auth": {
       "types": "./dist/auth/index.d.ts",

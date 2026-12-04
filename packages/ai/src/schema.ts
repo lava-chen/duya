@@ -112,9 +112,12 @@ export interface ModelCostEstimate {
 }
 
 export interface TokenUsage {
+  /** Input not included in cacheReadTokens or cacheWriteTokens. */
   inputTokens: number;
   outputTokens: number;
+  /** Input served from cache; omitted when the provider does not report it. */
   cacheReadTokens?: number;
+  /** Input used to create a cache entry, not a cache hit. */
   cacheWriteTokens?: number;
   reasoningTokens?: number;
   /** Cost in USD micro-dollars ($1 = 1_000_000), aligned with Kernel UsageTotals.cost_micros_usd. */

@@ -44,6 +44,17 @@ describe("Vertex Gemini adapter", () => {
     expect(body.contents[2].parts[0]).toEqual({ functionResponse: { name: "weather", response: { output: "sunny" } } });
   });
 
+  it("keeps an explicit zero cache counter without inventing omitted telemetry", async () => {
+    const response = (usageMetadata: object) => Response.json({
+      candidates: [{ finishReason: "STOP", content: { parts: [{ text: "ok" }] } }],
+      usageMetadata,
+    });
+    const invoke = (cache: object) => googleVertexAdapter.complete(profile, { messages: [], providerOptions },
+      { fetchImpl: async () => response({ promptTokenCount: 20, candidatesTokenCount: 3, ...cache }) });
+    expect((await invoke({ cachedContentTokenCount: 0 })).usage).toMatchObject({ inputTokens: 20, cacheReadTokens: 0 });
+    expect((await invoke({})).usage).not.toHaveProperty("cacheReadTokens");
+  });
+
   it("rejects an unfinished stream and missing project configuration", async () => {
     await expect(googleVertexAdapter.complete(profile, { messages: [], providerOptions }, { fetchImpl: async () => new Response('data: {"candidates":[]}\n\n', { headers: { "content-type": "text/event-stream" } }) })).rejects.toMatchObject({ code: "protocol_error" });
     await expect(googleVertexAdapter.complete(profile, { messages: [] })).rejects.toMatchObject({ code: "invalid_request" });

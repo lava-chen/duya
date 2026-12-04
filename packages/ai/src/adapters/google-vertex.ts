@@ -3,6 +3,7 @@ import { flattenSystemPrompt, type ContentBlock, type ModelCompleteRequest, type
 import type { ModelProfileConfig } from "../registry.js";
 import { imageSource, requestHeaders, type ModelAdapter, type ModelAdapterOptions } from "./types.js";
 import { readSseEvents } from "./sse.js";
+import { splitInclusivePromptUsage } from "./prompt-usage.js";
 
 type RecordValue = Record<string, unknown>;
 function object(value: unknown): value is RecordValue {
@@ -271,10 +272,9 @@ export const googleVertexAdapter: ModelAdapter = {
     }
     if (!finish || pendingCalls.size) throw new AIError("protocol_error", "Vertex stream ended before completion", true);
     if (!["STOP", "MAX_TOKENS"].includes(finish)) throw new AIError("invalid_request", `Vertex stopped generation: ${finish}`);
-    const cached = typeof usage.cachedContentTokenCount === "number" ? usage.cachedContentTokenCount : 0;
-    const input = typeof usage.promptTokenCount === "number" ? usage.promptTokenCount : 0;
+    const prompt = splitInclusivePromptUsage(usage.promptTokenCount, usage.cachedContentTokenCount);
     const output = typeof usage.candidatesTokenCount === "number" ? usage.candidatesTokenCount : 0;
     const thoughts = typeof usage.thoughtsTokenCount === "number" ? usage.thoughtsTokenCount : 0;
-    return { content: blocks, stopReason: finish === "MAX_TOKENS" ? "max_tokens" : blocks.some((block) => block.type === "tool_use") ? "tool_use" : "end_turn", usage: { inputTokens: Math.max(0, input - cached), outputTokens: output + thoughts, ...(cached ? { cacheReadTokens: cached } : {}), ...(thoughts ? { reasoningTokens: thoughts } : {}) }, model: profile.upstreamModel };
+    return { content: blocks, stopReason: finish === "MAX_TOKENS" ? "max_tokens" : blocks.some((block) => block.type === "tool_use") ? "tool_use" : "end_turn", usage: { ...prompt, outputTokens: output + thoughts, ...(thoughts ? { reasoningTokens: thoughts } : {}) }, model: profile.upstreamModel };
   },
 };

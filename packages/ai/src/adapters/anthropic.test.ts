@@ -123,3 +123,19 @@ describe("anthropicAdapter", () => {
     });
   });
 });
+
+it("updates cache counters from cumulative Anthropic message_delta usage and preserves explicit zeros", async () => {
+  const events = [
+    { type: "message_start", message: { usage: { input_tokens: 60, cache_read_input_tokens: 40, cache_creation_input_tokens: 5 } } },
+    { type: "message_delta", delta: { stop_reason: "end_turn" }, usage: { input_tokens: 100, cache_read_input_tokens: 0, cache_creation_input_tokens: 20 } },
+    { type: "message_delta", usage: { output_tokens: 7 } },
+    { type: "message_stop" },
+  ];
+  const reply = await anthropicAdapter.complete(
+    { id: "cache", protocol: "anthropic", upstreamModel: "claude-test", apiKey: "test-only" },
+    { messages: [] },
+    { onDelta() {}, fetchImpl: async () => new Response(events.map(event => `data: ${JSON.stringify(event)}\n\n`).join(""),
+      { headers: { "content-type": "text/event-stream" } }) },
+  );
+  expect(reply.usage).toMatchObject({ inputTokens: 100, cacheReadTokens: 0, cacheWriteTokens: 20, outputTokens: 7 });
+});

@@ -10,6 +10,7 @@ import {
   type TokenUsage,
 } from "../schema.js";
 import { readSseEvents } from "./sse.js";
+import { splitInclusivePromptUsage, tokenCounter } from "./prompt-usage.js";
 import {
   requestHeaders,
   safeJsonParseObject,
@@ -169,30 +170,27 @@ function buildResponsesUsage(
   usage: ResponsesUsagePayload | undefined,
   estimateCostFlag: boolean,
 ): TokenUsage {
-  const cachedTokens = usage?.input_tokens_details?.cached_tokens;
-  const cacheWriteTokens = usage?.input_tokens_details?.cache_write_tokens;
-  const rawInput = usage?.input_tokens ?? 0;
-  // OpenAI Responses includes cached and cache-write tokens inside input_tokens.
-  const inputTokens = Math.max(0, rawInput - (cachedTokens ?? 0) - (cacheWriteTokens ?? 0));
-  const outputTokens = usage?.output_tokens ?? 0;
-  const reasoningTokens = usage?.output_tokens_details?.reasoning_tokens;
+  const prompt = splitInclusivePromptUsage(
+    usage?.input_tokens, usage?.input_tokens_details?.cached_tokens, usage?.input_tokens_details?.cache_write_tokens,
+  );
+  const { inputTokens, cacheReadTokens, cacheWriteTokens } = prompt;
+  const outputTokens = tokenCounter(usage?.output_tokens) ?? 0;
+  const reasoningTokens = tokenCounter(usage?.output_tokens_details?.reasoning_tokens);
 
   const costMicrosUsd = estimateCostFlag
     ? estimateCostMicrosUsd(
         profile,
         inputTokens,
         outputTokens,
-        cachedTokens ?? 0,
+        cacheReadTokens ?? 0,
         cacheWriteTokens ?? 0,
         resolveLegacyBuiltinModelSpec("openai", profile.upstreamModel).pricing,
       )
     : undefined;
 
   return {
-    inputTokens,
+    ...prompt,
     outputTokens,
-    ...(cachedTokens !== undefined ? { cacheReadTokens: cachedTokens } : {}),
-    ...(cacheWriteTokens !== undefined ? { cacheWriteTokens: cacheWriteTokens } : {}),
     ...(reasoningTokens !== undefined ? { reasoningTokens } : {}),
     ...(costMicrosUsd !== undefined ? { costMicrosUsd } : {}),
   };

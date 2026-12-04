@@ -10,6 +10,7 @@ import {
   type TokenUsage,
 } from "../schema.js";
 import { readSseEvents } from "./sse.js";
+import { splitInclusivePromptUsage, tokenCounter } from "./prompt-usage.js";
 import {
   safeJsonParseObject,
   imageSource,
@@ -109,20 +110,34 @@ function mapStopReason(reason: string | null | undefined, hasToolUse: boolean): 
 interface OpenAiUsagePayload {
   prompt_tokens?: number;
   completion_tokens?: number;
-  prompt_tokens_details?: { cached_tokens?: number };
+  prompt_tokens_details?: { cached_tokens?: number; cache_write_tokens?: number };
+  prompt_cache_hit_tokens?: number;
+  prompt_cache_miss_tokens?: number;
   completion_tokens_details?: { reasoning_tokens?: number };
   cost?: number;
 }
 
 function buildOpenAiUsage(
   profile: ModelProfileConfig,
-  inputTokens: number,
-  outputTokens: number,
-  cacheReadTokens: number | undefined,
-  reasoningTokens: number | undefined,
-  upstreamCostUsd: number | undefined,
+  usage: OpenAiUsagePayload | undefined,
   estimateCostFlag: boolean,
 ): TokenUsage {
+  const details = usage?.prompt_tokens_details;
+  const standardRead = tokenCounter(details?.cached_tokens);
+  const nativeRead = tokenCounter(usage?.prompt_cache_hit_tokens);
+  const nativeMiss = tokenCounter(usage?.prompt_cache_miss_tokens);
+  const nativeTotal = nativeRead !== undefined && nativeMiss !== undefined
+    ? tokenCounter(nativeRead + nativeMiss) : undefined;
+  const total = tokenCounter(usage?.prompt_tokens) ?? nativeTotal;
+  const conflictingReads = standardRead !== undefined && nativeRead !== undefined && standardRead !== nativeRead;
+  const conflictingTotals = total !== undefined && nativeTotal !== undefined && total !== nativeTotal;
+  const prompt = conflictingReads || conflictingTotals
+    ? splitInclusivePromptUsage(total)
+    : splitInclusivePromptUsage(total, details?.cached_tokens ?? usage?.prompt_cache_hit_tokens, details?.cache_write_tokens);
+  const { inputTokens, cacheReadTokens, cacheWriteTokens } = prompt;
+  const outputTokens = tokenCounter(usage?.completion_tokens) ?? 0;
+  const reasoningTokens = tokenCounter(usage?.completion_tokens_details?.reasoning_tokens);
+  const upstreamCostUsd = usage?.cost;
   const upstreamCostMicros =
     typeof upstreamCostUsd === "number" && Number.isFinite(upstreamCostUsd) && upstreamCostUsd >= 0
       ? Math.round(upstreamCostUsd * 1_000_000)
@@ -140,15 +155,14 @@ function buildOpenAiUsage(
       inputTokens,
       outputTokens,
       cacheReadTokens ?? 0,
-      0,
+      cacheWriteTokens ?? 0,
       resolveLegacyBuiltinModelSpec("openai", profile.upstreamModel).pricing,
     );
   }
 
   return {
-    inputTokens,
+    ...prompt,
     outputTokens,
-    ...(cacheReadTokens !== undefined ? { cacheReadTokens } : {}),
     ...(reasoningTokens !== undefined ? { reasoningTokens } : {}),
     ...(costMicrosUsd !== undefined ? { costMicrosUsd } : {}),
     ...(costSource !== undefined ? { costSource } : {}),
@@ -256,28 +270,10 @@ export const openAiAdapter: ModelAdapter = {
           input: safeJsonParseObject(tc.function.arguments),
         });
       }
-      const inputTokens = Number(json.usage?.prompt_tokens ?? 0);
-      const outputTokens = Number(json.usage?.completion_tokens ?? 0);
-      const cacheReadTokens =
-        json.usage?.prompt_tokens_details?.cached_tokens != null
-          ? Number(json.usage.prompt_tokens_details.cached_tokens)
-          : undefined;
-      const reasoningTokens =
-        json.usage?.completion_tokens_details?.reasoning_tokens != null
-          ? Number(json.usage.completion_tokens_details.reasoning_tokens)
-          : undefined;
       return {
         content: blocks,
         stopReason: mapStopReason(choice?.finish_reason, toolCalls.length > 0),
-        usage: buildOpenAiUsage(
-          profile,
-          Math.max(0, inputTokens - (cacheReadTokens ?? 0)),
-          outputTokens,
-          cacheReadTokens,
-          reasoningTokens,
-          json.usage?.cost,
-          opts?.estimateCost !== false,
-        ),
+        usage: buildOpenAiUsage(profile, json.usage, opts?.estimateCost !== false),
         model: profile.upstreamModel,
       };
     }
@@ -286,11 +282,7 @@ export const openAiAdapter: ModelAdapter = {
     let thinking = "";
     let finishReason: string | null = null;
     let streamDone = false;
-    let inputTokens = 0;
-    let outputTokens = 0;
-    let cacheReadTokens: number | undefined;
-    let reasoningTokens: number | undefined;
-    let upstreamCostUsd: number | undefined;
+    let usageSnapshot: OpenAiUsagePayload | undefined;
     const toolCallsByIdx = new Map<
       number,
       { id: string; name: string; argsText: string }
@@ -307,16 +299,18 @@ export const openAiAdapter: ModelAdapter = {
       if (parsed.error) throw streamError(parsed.error);
       const usage = parsed.usage as OpenAiUsagePayload | undefined;
       if (usage) {
-        if (usage.prompt_tokens != null) inputTokens = Number(usage.prompt_tokens);
-        if (usage.completion_tokens != null) outputTokens = Number(usage.completion_tokens);
-        if (usage.prompt_tokens_details?.cached_tokens != null) {
-          cacheReadTokens = Number(usage.prompt_tokens_details.cached_tokens);
+        // Usage chunks are snapshots, not deltas. A sparse chunk must not erase
+        // fields received in earlier chunks; explicit zeros still take effect.
+        usageSnapshot ??= {};
+        for (const field of ["prompt_tokens", "completion_tokens", "prompt_cache_hit_tokens", "prompt_cache_miss_tokens", "cost"] as const) {
+          if (usage[field] != null) usageSnapshot[field] = usage[field];
         }
-        if (usage.completion_tokens_details?.reasoning_tokens != null) {
-          reasoningTokens = Number(usage.completion_tokens_details.reasoning_tokens);
-        }
-        if (typeof usage.cost === "number") {
-          upstreamCostUsd = usage.cost;
+        for (const field of ["prompt_tokens_details", "completion_tokens_details"] as const) {
+          const details = usage[field];
+          if (details && typeof details === "object") {
+            const present = Object.fromEntries(Object.entries(details).filter(([, value]) => value != null));
+            usageSnapshot[field] = { ...usageSnapshot[field], ...present };
+          }
         }
       }
 
@@ -401,15 +395,7 @@ export const openAiAdapter: ModelAdapter = {
     return {
       content: blocks,
       stopReason: mapStopReason(finishReason, sortedCalls.length > 0),
-      usage: buildOpenAiUsage(
-        profile,
-        Math.max(0, inputTokens - (cacheReadTokens ?? 0)),
-        outputTokens,
-        cacheReadTokens,
-        reasoningTokens,
-        upstreamCostUsd,
-        opts?.estimateCost !== false,
-      ),
+      usage: buildOpenAiUsage(profile, usageSnapshot, opts?.estimateCost !== false),
       model: profile.upstreamModel,
     };
   },

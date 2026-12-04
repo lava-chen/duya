@@ -8,6 +8,7 @@ import type {
   ModelStopReason,
 } from "../schema.js";
 import { readSseEvents } from "./sse.js";
+import { tokenCounter } from "./prompt-usage.js";
 import {
   safeJsonParseObject,
   imageSource,
@@ -283,16 +284,11 @@ export const anthropicAdapter: ModelAdapter = {
           blocks.push({ type: "opaque", provider: "anthropic", payload: b });
         }
       }
-      const inputTokens = Number(json.usage?.input_tokens ?? 0);
-      const outputTokens = Number(json.usage?.output_tokens ?? 0);
-      const cacheReadTokens =
-        json.usage?.cache_read_input_tokens != null
-          ? Number(json.usage.cache_read_input_tokens)
-          : undefined;
-      const cacheWriteTokens =
-        json.usage?.cache_creation_input_tokens != null
-          ? Number(json.usage.cache_creation_input_tokens)
-          : undefined;
+      const reportedInput = tokenCounter(json.usage?.input_tokens);
+      const inputTokens = reportedInput ?? 0;
+      const outputTokens = tokenCounter(json.usage?.output_tokens) ?? 0;
+      const cacheReadTokens = reportedInput !== undefined ? tokenCounter(json.usage?.cache_read_input_tokens) : undefined;
+      const cacheWriteTokens = reportedInput !== undefined ? tokenCounter(json.usage?.cache_creation_input_tokens) : undefined;
       const fallbackCost =
         opts?.estimateCost === false
           ? undefined
@@ -325,10 +321,18 @@ export const anthropicAdapter: ModelAdapter = {
     const finalizedBlocks = new Map<number, ContentBlock>();
     let finishReason: string | null = null;
     let streamDone = false;
-    let inputTokens = 0;
+    let inputTokens: number | undefined;
     let outputTokens = 0;
     let cacheReadTokens: number | undefined;
     let cacheWriteTokens: number | undefined;
+    function updateUsage(usage?: Record<string, unknown>) {
+      if (!usage) return;
+      // Claude's delta counters are cumulative and can update the message_start values.
+      inputTokens = tokenCounter(usage.input_tokens) ?? inputTokens;
+      outputTokens = tokenCounter(usage.output_tokens) ?? outputTokens;
+      cacheReadTokens = tokenCounter(usage.cache_read_input_tokens) ?? cacheReadTokens;
+      cacheWriteTokens = tokenCounter(usage.cache_creation_input_tokens) ?? cacheWriteTokens;
+    }
 
     for await (const ev of readSseEvents(resp.body)) {
       let parsed: Record<string, unknown>;
@@ -341,24 +345,7 @@ export const anthropicAdapter: ModelAdapter = {
       if (parsed.type === "error") throw streamError(parsed.error);
       if (parsed.type === "message_stop") streamDone = true;
       if (parsed.type === "message_start") {
-        const msg = parsed.message as
-          | {
-              usage?: {
-                input_tokens?: number;
-                cache_read_input_tokens?: number;
-                cache_creation_input_tokens?: number;
-              };
-            }
-          | undefined;
-        if (msg?.usage) {
-          if (msg.usage.input_tokens != null) inputTokens = Number(msg.usage.input_tokens);
-          if (msg.usage.cache_read_input_tokens != null) {
-            cacheReadTokens = Number(msg.usage.cache_read_input_tokens);
-          }
-          if (msg.usage.cache_creation_input_tokens != null) {
-            cacheWriteTokens = Number(msg.usage.cache_creation_input_tokens);
-          }
-        }
+        updateUsage((parsed.message as { usage?: Record<string, unknown> } | undefined)?.usage);
       } else if (parsed.type === "content_block_start") {
         const idx = Number(parsed.index ?? 0);
         const cb = parsed.content_block as
@@ -460,9 +447,8 @@ export const anthropicAdapter: ModelAdapter = {
         }
       } else if (parsed.type === "message_delta") {
         const delta = parsed.delta as { stop_reason?: string | null } | undefined;
-        const usage = parsed.usage as { output_tokens?: number } | undefined;
         if (delta?.stop_reason) finishReason = delta.stop_reason;
-        if (usage?.output_tokens != null) outputTokens = Number(usage.output_tokens);
+        updateUsage(parsed.usage as Record<string, unknown> | undefined);
       }
     }
 
@@ -480,10 +466,10 @@ export const anthropicAdapter: ModelAdapter = {
         ? undefined
         : estimateCostMicrosUsd(
             profile,
-            inputTokens,
+            inputTokens ?? 0,
             outputTokens,
-            cacheReadTokens ?? 0,
-            cacheWriteTokens ?? 0,
+            inputTokens !== undefined ? cacheReadTokens ?? 0 : 0,
+            inputTokens !== undefined ? cacheWriteTokens ?? 0 : 0,
             resolveLegacyBuiltinModelSpec("anthropic", profile.upstreamModel).pricing,
           );
 
@@ -494,10 +480,10 @@ export const anthropicAdapter: ModelAdapter = {
         blocks.some((b) => b.type === "tool_use"),
       ),
       usage: {
-        inputTokens,
+        inputTokens: inputTokens ?? 0,
         outputTokens,
-        ...(cacheReadTokens !== undefined ? { cacheReadTokens } : {}),
-        ...(cacheWriteTokens !== undefined ? { cacheWriteTokens } : {}),
+        ...(inputTokens !== undefined && cacheReadTokens !== undefined ? { cacheReadTokens } : {}),
+        ...(inputTokens !== undefined && cacheWriteTokens !== undefined ? { cacheWriteTokens } : {}),
         ...(streamFallbackCost !== undefined ? { costMicrosUsd: streamFallbackCost } : {}),
       },
       model: profile.upstreamModel,
