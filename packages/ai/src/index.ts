@@ -12,3 +12,4 @@ export { bedrockConverseAdapter } from "./adapters/bedrock-converse.js";
 export { anthropicAdapter } from "./adapters/anthropic.js";
 export * from "./errors.js";
 export * from "./runtime.js";
+export * from "./model-call.js";

@@ -1,6 +1,5 @@
 /**
- * Browser-safe unified model protocol types shared across `@duya/ai`,
- * `@duya/harness`, `@duya/client`, and `@duya/ui`.
+ * Browser-safe unified model protocol types used by model adapters and Agent presentation.
  *
  * Strictly zero Node APIs and zero Harness-specific persistence concepts.
  */

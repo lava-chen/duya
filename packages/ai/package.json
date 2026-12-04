@@ -46,6 +46,10 @@
     "./kernel": {
       "types": "./dist/kernel-provider.d.ts",
       "import": "./dist/kernel-provider.js"
+    },
+    "./model-call": {
+      "types": "./dist/model-call.d.ts",
+      "import": "./dist/model-call.js"
     }
   },
   "scripts": {
