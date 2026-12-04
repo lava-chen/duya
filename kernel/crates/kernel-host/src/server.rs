@@ -320,6 +320,13 @@ async fn handle_ws_connection(
             }
             continue;
         }
+        if auth.is_some() && matches!(op.as_str(), "workspace.review.list" | "workspace.review.diff") {
+            match crate::workspace_review::review(&host, op == "workspace.review.diff", payload).await {
+                Ok(value) => send_ok(&out_tx, id, value),
+                Err(error) => send_err(&out_tx, id, error),
+            }
+            continue;
+        }
         if let Some(settings) = auth.as_ref().filter(|_| op.starts_with("config.")) {
             let settings = settings.clone();
             let tx = out_tx.clone();

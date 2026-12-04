@@ -9,6 +9,7 @@ repository.workspace = true
 homepage.workspace = true
 
 [dependencies]
+base64.workspace = true
 dashmap.workspace = true
 futures-util.workspace = true
 kernel-core.workspace = true
@@ -24,6 +25,7 @@ tokio-util.workspace = true
 tracing.workspace = true
 ulid.workspace = true
 url.workspace = true
+git2 = { version = "0.20.4", default-features = false, features = ["vendored-libgit2"] }
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"

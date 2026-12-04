@@ -1,4 +1,5 @@
 //! Local product configuration, exposed only to authenticated loopback clients.
+use base64::{Engine as _, engine::general_purpose::STANDARD};
 use duya_protocol::{KernelError, KernelErrorCode};
 use serde_json::{Value, json};
 use std::os::unix::fs::OpenOptionsExt;
@@ -74,6 +75,9 @@ fn ids(prefs: &Value, key: &str) -> Result<Vec<String>, KernelError> {
     }
 }
 
+const MAX_PLUGIN_ICON_BYTES: u64 = 32 * 1024;
+const MAX_PLUGIN_LIST_ICON_BYTES: usize = 256 * 1024;
+
 const MAX_UI_ENTRY_BYTES: u64 = 512 * 1024;
 const MAX_UI_ASSETS_BYTES: u64 = 4 * 1024 * 1024;
 
@@ -86,7 +90,7 @@ fn plugin_manifest(path: &Path) -> Result<Value, KernelError> {
     }
 }
 
-fn plugin_ui_file(root: &Path, name: &str, remaining: &mut u64) -> Result<String, KernelError> {
+fn plugin_asset_path(root: &Path, name: &str) -> Result<PathBuf, KernelError> {
     if name.len() > 512
         || name.contains(['\\', ':', '%', '?', '#'])
         || name.split('/').any(|part| matches!(part, "" | "." | ".."))
@@ -97,9 +101,17 @@ fn plugin_ui_file(root: &Path, name: &str, remaining: &mut u64) -> Result<String
         .join(name)
         .canonicalize()
         .map_err(|_| invalid("Plug-in asset missing"))?;
+    if !resolved.starts_with(root) {
+        return Err(invalid("Plug-in asset is outside its plug-in directory"));
+    }
+    Ok(resolved)
+}
+
+fn plugin_ui_file(root: &Path, name: &str, remaining: &mut u64) -> Result<String, KernelError> {
+    let resolved = plugin_asset_path(root, name)?;
     let length = fs::metadata(&resolved)
         .ok()
-        .filter(|meta| resolved.starts_with(root) && meta.is_file() && meta.len() <= *remaining)
+        .filter(|meta| meta.is_file() && meta.len() <= *remaining)
         .map(|meta| meta.len())
         .ok_or_else(|| invalid("Invalid plug-in asset"))?;
     let mut content = String::new();
@@ -112,6 +124,37 @@ fn plugin_ui_file(root: &Path, name: &str, remaining: &mut u64) -> Result<String
     }
     *remaining -= content.len() as u64;
     Ok(content)
+}
+
+fn plugin_icon(root: &Path, name: &str) -> Option<String> {
+    use std::io::Read;
+    if !Path::new(name).extension()?.to_str()?.eq_ignore_ascii_case("png")
+        || !name.bytes().all(|b| b.is_ascii_alphanumeric() || b"_./-".contains(&b))
+    {
+        return None;
+    }
+    let resolved = plugin_asset_path(&root.canonicalize().ok()?, name).ok()?;
+    let file = fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open(resolved)
+        .ok()?;
+    let meta = file.metadata().ok()?;
+    if !meta.is_file() || meta.len() < 24 || meta.len() > MAX_PLUGIN_ICON_BYTES {
+        return None;
+    }
+    let mut bytes = Vec::new();
+    file.take(MAX_PLUGIN_ICON_BYTES + 1).read_to_end(&mut bytes).ok()?;
+    if bytes.len() as u64 > MAX_PLUGIN_ICON_BYTES
+        || !bytes.starts_with(b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR")
+        || ![16..20, 20..24].into_iter().all(|range| {
+            bytes.get(range).and_then(|slice| slice.try_into().ok())
+                .map(u32::from_be_bytes).is_some_and(|size| (1..=256).contains(&size))
+        })
+    {
+        return None;
+    }
+    Some(format!("data:image/png;base64,{}", STANDARD.encode(bytes)))
 }
 
 impl LocalSettings {
@@ -400,6 +443,7 @@ impl LocalSettings {
         let enabled = ids(&prefs, "enabled")?;
         let disabled = ids(&prefs, "disabled")?;
         let mut items: Vec<Value> = Vec::new();
+        let mut icon_budget = MAX_PLUGIN_LIST_ICON_BYTES;
         let plugins = self.root.join("plugins");
         if let Ok(dirs) = fs::read_dir(&plugins) {
             for path in dirs
@@ -419,7 +463,23 @@ impl LocalSettings {
                 if items.iter().any(|v| v["id"] == id) {
                     continue;
                 }
-                items.push(json!({"id":id,"name":m["name"].as_str().unwrap_or(id),"description":m["description"].as_str().map(|s| s.chars().take(200).collect::<String>()),"view":Self::sandbox_entry(&m, target).is_some(),"enabled":!disabled.iter().any(|p| p == id) && (enabled.is_empty() || enabled.iter().any(|p| p == id))}));
+                let has_view = Self::sandbox_entry(&m, target).is_some();
+                let mut item = json!({
+                    "id": id,
+                    "name": m["name"].as_str().unwrap_or(id),
+                    "description": m["description"].as_str().map(|s| s.chars().take(200).collect::<String>()),
+                    "view": has_view,
+                    "enabled": !disabled.iter().any(|p| p == id) && (enabled.is_empty() || enabled.iter().any(|p| p == id)),
+                });
+                if has_view && icon_budget > 0
+                    && let Some(src) = m["contributes"]["ui"]["icon"].as_str()
+                        .and_then(|name| plugin_icon(&path, name))
+                    && src.len() <= icon_budget
+                {
+                    icon_budget -= src.len();
+                    item["iconData"] = json!(src);
+                }
+                items.push(item);
             }
         }
         Ok(json!(items))
@@ -458,5 +518,39 @@ impl LocalSettings {
         prefs["disabled"] = json!(disabled);
         write(&self.root.join("plugins.json"), &prefs)?;
         self.plugins(target)
+    }
+}
+
+#[cfg(test)]
+mod plugin_icon_tests {
+    use super::*;
+
+    #[test]
+    fn list_exposes_only_small_rooted_png_icons_for_the_requested_target() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("plugins").join("fixture");
+        fs::create_dir_all(&root).unwrap();
+        let png = STANDARD.decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aY4sAAAAASUVORK5CYII=").unwrap();
+        fs::write(root.join("mark.png"), &png).unwrap();
+        fs::write(dir.path().join("outside.png"), &png).unwrap();
+        std::os::unix::fs::symlink(dir.path().join("outside.png"), root.join("escape.png")).unwrap();
+        fs::write(root.join("oversized.png"), vec![0u8; MAX_PLUGIN_ICON_BYTES as usize + 1]).unwrap();
+        fs::write(root.join("fake.png"), b"not png").unwrap();
+
+        let settings = LocalSettings::new(String::new(), dir.path().to_path_buf());
+        for (icon, valid) in [
+            ("mark.png", true), ("escape.png", false), ("../../outside.png", false),
+            ("oversized.png", false), ("fake.png", false),
+        ] {
+            fs::write(root.join("duya-plugin.json"), json!({
+                "id":"fixture","contributes":{"ui":{"entry":"index.html","icon":icon,"targets":["desktop"]}}
+            }).to_string()).unwrap();
+            let desktop = settings.plugins("desktop").unwrap();
+            assert_eq!(desktop[0]["iconData"].as_str().is_some(), valid, "{icon}");
+            if valid {
+                assert!(desktop[0]["iconData"].as_str().unwrap().starts_with("data:image/png;base64,"));
+            }
+            assert!(settings.plugins("web").unwrap()[0]["iconData"].is_null());
+        }
     }
 }

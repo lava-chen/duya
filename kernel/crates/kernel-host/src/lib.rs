@@ -6,6 +6,7 @@ pub mod host;
 mod local_settings;
 mod remote_environment;
 mod workspace_files;
+mod workspace_review;
 pub mod server;
 pub mod state;
 
