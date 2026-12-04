@@ -20,17 +20,11 @@ kernel/
 │   ├── kernel-storage-sqlite/  # single-writer Group Commit (FULL) + read pool WAL store
 │   ├── kernel-drivers/         # /fs (cap-std), /process (bwrap), /net (SSRF + secrets), /secrets, provider proxy
 │   ├── kernel-host/            # Tokio scheduler, supervisor, UDS NDJSON + WebSocket (--ws-listen)
-│   ├── duya-sdk/               # Rust protocol re-export, control-plane client, and harness client
 │   └── kerneld/                # single-binary duya-kerneld daemon (CLI flags only)
-├── sdks/
-│   ├── typescript/packages/    # private monorepo layers bundled into duya-sdk
-│   └── python/                 # Python 3 Harness SDK
 ├── providers/
-│   ├── model-provider-ts/      # standalone OpenAI & Anthropic SSE Model ResourceProvider (/models/*)
 │   └── mcp-bridge-ts/          # standalone stdio MCP JSON-RPC 2.0 Bridge (/ext/mcp/<server>/*)
 ├── examples/
 │   ├── pi-minimal-ts/
-│   ├── planner-loop-py/
 │   └── mock-provider-ts/
 └── scripts/
     ├── run-p0-e2e.mjs

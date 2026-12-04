@@ -9,18 +9,16 @@ apps/
   web/                      Browser client and loopback static server
 packages/
   ai/                       Model providers, protocol adapters, auth, and catalog (@duya/ai)
-  harness/                  Pure agent harness framework: protocol, traits, runtime, kits (@duya/harness)
   client/                   Kernel-native client core and local host bootstrapper (@duya/client)
   plugin/                   Unified plugin manifest, activation plan, and Node loader (@duya/plugin)
-  tui-sdk/                  Shared TUI extension contract and formatting helpers (@duya/tui-sdk)
-  ui/                       React components and semantic styles (@duya/ui)
-  client/src/browser-host/    Shared Desktop/Web product shell and plugin runtime
+  tui/                      Terminal interface SDK for agents and TUI extensions (@duya/tui)
+  ui/                       GUI SDK, React primitives, and semantic styles (@duya/ui)
+  client/src/browser-host/    Shared Desktop/Web product host shell and sandboxed plugin bridge
 agents/
-  coding/                   Official Coding Agent package built on @duya/harness (@duya/agent-coding)
+  coding/                   Official Coding Agent package built on the Harness SDK (@duya/agent-coding)
 kernel/
   crates/                   Rust microkernel and daemon
-  sdks/                     TypeScript and Python SDKs
-  providers/                Kernel-side model and tool providers
+  providers/                Kernel-side tool providers
 scripts/                    Workspace builds and development tooling
 tests/fixtures/legacy-agent/ Retired Agent source snapshot used by audits
 ```
@@ -30,7 +28,7 @@ The CLI owns its terminal engine, Markdown layout, and timeline under
 
 The npm workspace declarations in the root `package.json` are authoritative.
 The shared TypeScript workspaces currently live under `packages/`; Kernel SDKs
-have their own workspace under `kernel/sdks/typescript/packages/`.
+have their own workspace under `sdk/typescript/packages/`.
 
 ## Product and Kernel boundary
 
@@ -44,15 +42,14 @@ Product and agent packages share the Kernel SDKs and client projections.
 
 The main npm package dependencies are declared in workspace manifests. Avoid
 documenting removed package directories as active workspaces: the current
-shared infrastructure packages are `@duya/ai`, `@duya/harness`, `@duya/client`,
-and `@duya/ui` (private shared components);
+shared infrastructure packages are `@duya/ai`, `@duya/client`,
+`@duya/tui`, and `@duya/ui`;
 official agents live under `agents/*` (currently `@duya/agent-coding`) and
-consume `@duya/harness` strictly via public exports with no private runtime
-privileges. The CLI distribution selects `@duya/agent-coding` as its default
+use the SDK and own their runtime and presentation. The CLI distribution selects `@duya/agent-coding` as its default
 Agent. `@duya/client` and the CLI TUI runtime stay independent of concrete agents.
 
 An **Agent** is a runnable implementation built with the Harness SDK. Its
-package's `agent.json` describes the process entry, protocol, traits, and
+package's `duya-plugin.json` describes the process entry, protocol, traits, and
 resource requirements. The product registers the command with the Kernel,
 which starts each Agent instance and controls its resource access. The CLI
 distribution loads Coding Agent's optional renderer when starting the TUI.
@@ -92,3 +89,9 @@ specific.
 CI selects product checks from workspace dependency closures. Root package,
 lockfile, workspace-build, and Vitest configuration changes select the
 relevant product checks; Kernel changes select the Kernel job.
+
+### Environment、Workspace 与 Harness 的边界
+
+- **Execution Sandbox** 约束 Kernel 代为执行的工具子进程。当前本机后端使用会话绑定的策略。域名白名单约束 `/net` 的目标，进程保持网络隔离。Kernel 托管代理仍需设计进程到代理的受控通道、请求归属、DNS 校验和审计。
+- **Harness Sandbox（RFC 0002 议题）** 约束 Harness 程序自身，包括直接文件和网络访问。普通 `command` Harness 仍是受信任的本地进程。Linux 提供显式的 `isolated_command`，用于单文件 Harness 的独立 OS 隔离和受限 IPC。详见 [RFC 0002](../kernel/docs/rfc-0002-harness-isolation.md)。
+- **Workspace Provisioning** 属于产品层，负责创建 Git worktree、选择目录、准备依赖和管理生命周期。CLI 可以制备一个独立 worktree，再把其目录作为会话根。Environment 表示执行位置。SSH 与容器使用目标 worker 执行 `/fs` 和 `/process`，接入说明见 [RFC 0002](../kernel/docs/rfc-0002-harness-isolation.md#ssh-与容器-environment)。

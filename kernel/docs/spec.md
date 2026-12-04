@@ -501,13 +501,24 @@ the 4-tuple lease fence (invariant 2).
 | `resources.list` | `{ prefix? }` | `{ resources: ResourceDescriptor[] }` | Returns built-in + mounted providers filtered by caller's active grants; harness freely decides prompt injection |
 | `receive` | `{ timeout_ms }` | `{ message \| null, woke_by? }` | Earliest eligible `control` then `normal` (`stage='persisted'` or `delivered_epoch < epoch`); stamps `delivered_epoch`; wakes on `CANCEL`/`PAUSE`/`KILL` |
 | `poll_steer` | `{ limit? }` | `{ messages[] }` | Non-blocking drain of eligible `steer` messages; stamps `delivered_epoch` |
-| `invoke` | `{ resource, action, args, idempotency_key?, side_effect?, budget_estimate?, stream?, on_trap?, timeout_ms? }` | `{ effect_status: "fast_read"\|"settled"\|"trap_pending", output?, usage?, trap_id? }` | Fast-path reads skip SQLite; mutations require `idempotency_key` and run two-phase ledger + budget reserve + trap burn (section 8) |
+| `invoke` | `{ resource, action, args, idempotency_key?, side_effect?, budget_estimate?, stream?, on_trap?, timeout_ms? }` | `{ effect_status: "fast_read"\|"settled"\|"trap_pending", output?, usage?, trap_id? }` | Fast-path reads charge bytes without an effect intent; mutations require `idempotency_key` and run two-phase ledger + budget reserve + trap burn (section 8) |
 | `cancel_call` | `{ target_call_id }` | `{ cancelled }` | Aborts an in-flight `invoke` on this connection |
 | `resolve_effect` | `{ idempotency_key, resolution, evidence?, result?, actual_usage? }` | `{ effect }` | Explicitly resolves an `UNKNOWN` effect and releases budget reserve (section 8.3) |
-| `commit` | `{ expected_checkpoint_seq, control_state?, append_entries?, head_entry_id?, base_entry_id?, acked_seqs[], events?, terminal? }` | `{ journal_seq, cp_seq }` | Verifies `latest_cp_seq`, appends `state_entries` + immutable `checkpoints` row, flushes `read_bytes`, acks `seq IN acked_seqs`, clears `consecutive_failures` on first commit |
+| `commit` | `{ expected_checkpoint_seq, control_state?, append_entries?, head_entry_id?, base_entry_id?, acked_seqs[], events?, terminal? }` | `{ journal_seq, cp_seq }` | Verifies `latest_cp_seq`, appends `state_entries` + immutable `checkpoints` row, acks `seq IN acked_seqs`, clears `consecutive_failures` on first commit |
 | `park` | `{ expected_checkpoint_seq, control_state?, append_entries?, head_entry_id?, base_entry_id?, acked_seqs[], wake_at_ms?, reason? }` | `{ parked: true, terminated, cp_seq } \| { parked: false, cp_seq, next_messages[] }` | Atomic commit + `kill_requested` check + unacked check (section 9.3 D); harness exits `0` when `parked: true` |
-| `spawn` | `{ harness_template: String, mounts?: ChildMountSpec[], grants[], budget?, supervision?, metadata?, initial_message?, idempotency_key }` | `{ child_actor_id, journal_seq }` | Requires `/actors:spawn` with `harness_template` in `allowed_harnesses`; child mounts map strictly from parent virtual paths; strict attenuation (section 8.4) |
+| `spawn` | `{ harness_template: String, mounts?: ChildMountSpec[], grants[], budget?, supervision?, metadata?, initial_message?, idempotency_key }` | `{ child_actor_id, journal_seq }` | Requires `/actors:spawn` and an allowed template. Creation and the initial message share a transaction. A repeated parent-scoped key returns the original reply if the request matches. Mounts and authority are attenuated. |
 | `send` | `{ target_actor_id, payload, priority?, idempotency_key }` | `{ seq, stage }` | Requires `/actors/<target>:send`; derives `sender = actor` and propagates causal refs |
+| `actors.list_children` | `{ status?, limit? }` | `{ actors[] }` | Requires `/actors:list` and returns direct child IDs, statuses and checkpoint cursors. |
+| `actors.capabilities_self` | `{}` | `{ grants[] }` | Returns the caller's current grants. |
+| `actors.cancel_child` | `{ child_actor_id, reason?, force? }` | `{ status, cancel_gen }` | Requires direct lineage and the child's resource action `cancel` or `kill` when forced. |
+| `actors.wait_children` | `{ barrier: { child_actor_ids, mode, correlation_id }, park: ParkRequest }` | `SyscallWaitActorsReply` | Requires direct lineage and `wait` on each child. Atomically commits and returns terminal results, parks the actor, or returns interrupting mailbox messages. |
+
+A parked wait stores its requested set and mode. A child exit writes a durable
+control message before the Scheduler considers that exit for wakeup. A wait
+can return terminal results even when the child exited before the wait was
+registered. Result cursors identify the child's final checkpoint. For effect
+failure or cancellation, `call_id` identifies the invocation attempt and
+`idempotency_key` identifies the stable effect ledger record.
 
 ### 4.1 Reference TypeScript Harness SDK (`@duya/harness-sdk`)
 
@@ -532,9 +543,7 @@ export interface HarnessConnection {
   close(): Promise<void>;
 }
 
-export function runStateMachineHarness<TState>(
-  step: (state: TState | null, event: ChannelMessage, kernel: HarnessConnection) => Promise<StepResult<TState>>,
-): Promise<void>;
+
 ```
 
 ## 5. Client control and observation surface
@@ -570,8 +579,8 @@ ACTIVE   --[atomic park() ok]----------------------------> PARKED (0 RAM)
 ACTIVE   --[crash / lease expiry, failures < max]--------> PARKED (wake_at = now + backoff)
 ACTIVE   --[crash / lease expiry, failures >= max]-------> FAILED (+ parent notify/cascade)
 PARKED   --[msg / trap_resolved / RESUME / wake_at<=now]-> STARTING (claim_lease, epoch+1)
-ACTIVE   --[signal(KILL) / terminal commit]--------------> STOPPING -> TERMINATED (+ cascade)
-STARTING --[signal(KILL)]--------------------------------> STOPPING -> TERMINATED (+ cascade)
+ACTIVE   --[signal(KILL) / terminal commit]--------------> TERMINATED (+ cascade)
+STARTING --[signal(KILL)]--------------------------------> TERMINATED (+ cascade)
 PARKED   --[signal(KILL)]--------------------------------> TERMINATED (+ cascade)
 CREATED  --[signal(KILL)]--------------------------------> TERMINATED (+ cascade)
 ```
@@ -579,19 +588,25 @@ CREATED  --[signal(KILL)]--------------------------------> TERMINATED (+ cascade
 - **Signals do not overwrite each other**: stored as separate columns
   `cancel_gen` (monotonic), `pause_requested` (bool), and `kill_requested`
   (irreversible bool). `CANCEL` leaves the actor `ACTIVE`; `PAUSE` suppresses
-  auto-wake until `RESUME`; `KILL` terminates immediately (`CREATED`/`PARKED`)
-  or via `STOPPING` with a 3s grace window before `SIGKILL`.
+  auto-wake until `RESUME`. `KILL` records the terminal state and clears
+  leases in one transaction. Durable cleanup work lets the host cancel effects,
+  stop local harness processes and reclaim actor scratch after the commit.
 - **Crash backoff**: defaults `lease_ttl_ms = 15_000`, `heartbeat = 5_000`,
   `max_consecutive_failures = 5`. `ProcessSupervisor` triggers `handle_crash`
   immediately on unexpected child exit (TTL is only for hung/remote workers).
   Backoff is `min(1_000 * 2^(n-1), 60_000)` ms. `consecutive_failures` clears
   **only** on the first successful `commit()` or `park()` in the epoch.
-- **Supervision**: `CascadeKill` (default) atomically cascades `kill_requested`
-  across all non-terminal descendants via recursive CTE in the parent's
-  termination transaction (`Detach` requires `/actors:spawn_detached`).
-  `PropagateCancel` propagates `CANCEL` to active children. Child termination,
-  failure, or `TRAP_RAISED` atomically enqueues a `control` message into the
-  parent (`FailParent` fails the parent in the same transaction).
+- **Supervision**. Explicit kill, terminal commit, final failure and budget
+  exhaustion terminate the inherited subtree. This ABI has no independently
+  allocated child budgets, so child spawn rejects `Detach`. `PropagateCancel`
+  continues to signal active children cooperatively. A surviving parent receives
+  its child's terminal result in its Mailbox.
+- **Budget exhaustion**. Token, cost, invocation and read byte usage are charged
+  to the actor and checked against each ancestor's subtree budget. `max_steps`
+  counts durable checkpoint advances. `max_wall_time_ms` counts elapsed time
+  since actor creation, including parked time. Reaching a configured limit
+  persists `BUDGET_EXHAUSTED` and schedules the same forced cleanup as kill.
+  An estimate that cannot be reserved is rejected before dispatch.
 
 ## 7. Channel admission and explicit acknowledgement
 
@@ -615,7 +630,7 @@ CREATED  --[signal(KILL)]--------------------------------> TERMINATED (+ cascade
 ```text
 User Space (Product Control Plane / Plugin Manager — reads ~/.duya/ & .duya/)
   │  mount:    resources.register_provider("/models/" | "/ext/mcp/", UnixSocket)
-  │  template: harnesses.register("pi-coding", CommandSpec)
+  │  template: harnesses.register("pi-mock", CommandSpec)
   │  secret:   secrets.set(name, value, allowed_targets)   [in-memory only]
   │  grant:    resources.grant(actor_id, "/models/*", policy="allow")
   ▼
@@ -1040,8 +1055,8 @@ Commit and synchronously update/invalidate `ActiveActorHandle` post-`COMMIT`:
   `event.seq <= last_sent_seq[actor_id]`; re-backfills on broadcast `Lagged`.
 - **F (`signal_actor`)**: `CANCEL` bumps `cancel_gen` and propagates to
   `PropagateCancel` children (`ACTIVE` unchanged); `PAUSE`/`RESUME` toggle
-  `pause_requested`; `KILL` sets `kill_requested = 1` and cascades via recursive
-  CTE to all `CascadeKill` descendants.
+  `pause_requested`. `KILL` clears leases and writes terminal journal entries
+  and durable cleanup work for the entire inherited subtree.
 - **G (`fork_actor`)**: reads `source_cp` at `at_cp_seq`, creates a fresh
   `actor_id` with `fork_source` and seeds `checkpoints(cp_seq = 1)` without
   copying `state_entries` ($O(1)$), giving the fork clean `channel_messages`,
@@ -1070,15 +1085,14 @@ duya-kernel/
 │   ├── kernel-storage-sqlite/  # WAL Group Commit (FULL) + read pool + inline zstd
 │   ├── kernel-drivers/         # built-in /fs (cap-std), /process, /net, /secrets (RAM), provider proxy, mocks
 │   ├── kernel-host/            # tokio scheduler, lease mgr, supervisor, UDS/WS, lineage watch
-│   ├── duya-sdk/               # Rust protocol re-export + control-plane and harness clients
 │   └── kerneld/                # duya-kerneld CLI (serve / inspect / doctor; flags only, no config file)
-├── sdks/{typescript, python}/  # duya-sdk (npm / PyPI); internal TS layers stay private
-└── examples/{pi-minimal-ts, planner-loop-py, mock-provider-ts}/
+└── examples/{pi-minimal-ts, mock-actor-py, mock-provider-ts}/
 ```
+
+The TypeScript and Python SDKs live under `../sdk/`.
 
 Acyclic crate DAG:
 `duya-protocol <- kernel-core <- {kernel-storage-sqlite, kernel-drivers} <- kernel-host <- kerneld`;
-`duya-sdk` depends only on `duya-protocol`.
 
 ### 10.3 Codegen
 
@@ -1106,8 +1120,8 @@ Pydantic models; CI gates on `just codegen --check`.
 5. **Cross-priority explicit ack**: acking `steer(seq=3)` leaves unread
    `normal(seq=2)` intact for subsequent `receive()`.
 6. **`CANCEL` vs `KILL` & cascade**: `CANCEL` aborts a 10s tool in <200ms while
-   actor stays `ACTIVE`; parent `KILL` cascades to `CascadeKill` children while
-   `Detach` children survive.
+   actor stays `ACTIVE`. Parent `KILL` terminates all descendants with
+   inherited budgets.
 7. **`SIGKILL` mid-effect & `UNKNOWN` reconciliation**: `kill -9` mid-mutation
    -> `UNKNOWN` holds budget reserve -> `EFFECT_UNKNOWN` on duplicate key ->
    `resolve_effect(confirmed_not_executed)` frees reserve and unlocks retry.
@@ -1116,7 +1130,7 @@ Pydantic models; CI gates on `just codegen --check`.
    or `args` fails `EFFECT_CONFLICT`; `side_effect=false` `FAILED(retryable=1)`
    retries cleanly.
 9. **`/fs` fast path, ETag CAS, `host_path` hiding & `spawn` confinement**:
-   reads skip SQLite, flush `read_bytes` on `commit`/`park`, and honor immediate
+   reads skip the effect ledger, persist charged bytes before returning, and honor immediate
    `resources.revoke`; `MustNotExist` & `IfMatch` return `VERSION_CONFLICT`
    under contention; external symlinks fail `CAPABILITY_DENIED`; cross-mount
    `rename` fails `CROSS_MOUNT_RENAME`; `bootstrap()` exposes zero `host_path`;
@@ -1133,7 +1147,7 @@ Pydantic models; CI gates on `just codegen --check`.
     `TRAP_PENDING` + `park()` vs `traps.resolve`, and crash-loop exponential
     backoff to `FAILED`.
 12. **Language neutrality & subtree watch**: `pi-minimal-ts` (with custom tools)
-    and `planner-loop-py` run unmodified against one `duya-kerneld`;
+    and `mock-actor-py` run unmodified against one `duya-kerneld`;
     `journal.watch(parent, include_children = true)` captures child `seq = 1`
     with intact `correlation_id` and `causation_ref`.
 
@@ -1163,9 +1177,6 @@ Pydantic models; CI gates on `just codegen --check`.
 - **Mounting shared tools over `CurrentConnection`**: closing the UI client
   auto-unmounts `CurrentConnection` providers and breaks background actors; use
   `UnixSocket` for shared/background providers.
-- **`read_bytes` window on `SIGKILL`**: fast-path `read_bytes` flush to SQLite
-  on `commit()`/`park()`; an abrupt `SIGKILL` may lose the final uncommitted
-  read-byte window.
 - **Auto-retrying `EFFECT_UNKNOWN` with a fresh key**: risks duplicate side
   effects and leaks held budget reserve; reconcile via `resolve_effect` first.
 - **Mutating args under an approved trap or reused key**: rejected with

@@ -65,47 +65,11 @@ The diagram distinguishes the current product runtime from the Kernel path. The 
 - **Durable actors.** Fenced leases (`lease_epoch`) prevent stale workers from committing. Channels use explicit acknowledgement, and immutable versioned checkpoints represent incremental state changes as O(1) entries. An idle actor can call `park()` and resume for a new message, resolved trap, or timer.
 - **Side-effect safety.** Mutations pass through an ACID Effect Ledger with request-scoped idempotency and upfront budget reservation. If a process crashes during an effect, the ledger records `UNKNOWN` for reconciliation instead of silently replaying an irreversible action.
 - **Capability-scoped resources.** Drivers expose resources such as `/fs`, `/process`, and `/net` through the same gateway used for mounted providers. Actors only receive the resource capabilities granted to them.
-- **One public harness surface.** Built-in and community agents use the same Harness SDK. Agent packages describe their process entry and protocol in `agent.json`. Plugins package optional capabilities, including extensions, MCP servers, and skills.
+- **One public harness surface.** Built-in and community agents use the same Harness SDK. Agent packages describe their process entry and protocol in `duya-plugin.json`. Plugins package optional capabilities, including extensions, MCP servers, and skills.
 
 ## Build an agent
 
-Choose the level of control that fits the task:
-
-1. **Configure an existing agent.** Customize prompts, Skills, tools, and memory without writing a new runtime.
-2. **Compose a TypeScript Harness.** Use the shared lifecycle shell with optional ReAct, context, Skills, and tool kits.
-3. **Implement the Kernel ABI directly.** Write a custom harness in Rust, TypeScript, Python, Go, or another language that can speak the UDS NDJSON syscall protocol.
-
-A small TypeScript Harness can load Skills through the capability-scoped filesystem and expose them as an extension:
-
-```ts
-import { runAgent } from "@duya/harness/runtime";
-import { createReAct } from "@duya/harness/kits/react";
-import {
-  createSkillsExtension,
-  loadSkills,
-} from "@duya/harness/kits/skills";
-
-await runAgent(async (ctx) => {
-  const protocol = "community.research/v1";
-  const traits = ["duya.conversation/v1", "duya.artifacts/v1"];
-  const skills = await loadSkills(ctx.fs, [
-    "/agent/skills",
-    "/workspace/.duya/skills",
-  ]);
-
-  return {
-    protocol,
-    traits,
-    strategy: createReAct({
-      protocol,
-      traits,
-      modelProfile: "default",
-      systemPrompt: "You are a research paper analysis assistant.",
-    }),
-    extensions: skills.length > 0 ? [createSkillsExtension(skills)] : [],
-  };
-});
-```
+Implement an Agent with the TypeScript or Python Harness SDK and declare its entrypoint in `duya-plugin.json`. The Coding Agent provides a complete example under `agents/coding`.
 
 For a lower-level harness, the Kernel ABI includes `hello`, `bootstrap`, `receive`, `poll_steer`, `invoke`, `commit`, `park`, `spawn`, and `send`. The normative request and response shapes are in [the protocol specification](kernel/docs/spec.md).
 
@@ -113,20 +77,19 @@ For a lower-level harness, the Kernel ABI includes `hello`, `bootstrap`, `receiv
 
 ```text
 duya/
-├── kernel/                     # Rust microkernel, protocol, SDKs, providers, conformance
-│   ├── crates/                  # Core, storage, drivers, host, SDK, daemon
-│   ├── sdks/                    # TypeScript and Python SDKs
-│   ├── providers/               # Model provider and MCP bridge
+├── kernel/                     # Rust microkernel, protocol, providers, conformance
+│   ├── crates/                  # Core, storage, drivers, host, daemon
+│   ├── providers/               # MCP bridge
 │   ├── examples/                # Cross-language harnesses and mock providers
 │   └── docs/spec.md             # Normative Kernel and protocol specification
+├── sdk/                        # TypeScript and Python Kernel SDKs
 ├── packages/
 │   ├── ai/                      # Model schemas, adapters, Kernel Model Provider
-│   ├── harness/                 # Runtime, agent kits, extensions, ReAct starter
 │   ├── client/                  # Kernel-native client core and local Host bootstrap
 │   ├── mcp/                     # MCP schemas, transports, supervision, Kernel bridge
 │   └── ui/                      # Shared React views
 ├── agents/
-│   └── coding/                  # Official Coding Agent built on @duya/harness
+│   └── coding/                  # Official Coding Agent built on the Harness SDK
 ├── apps/
 │   ├── desktop/                 # Electron app, native resources, installers
 │   │   └── voice/               # Voice input workspace
@@ -173,7 +136,7 @@ For release downloads, see [GitHub Releases](https://github.com/lava-chen/duya/r
 ## Status and limits
 
 - **Kernel:** Rust daemon, SQLite WAL storage, lease fencing, explicit-ack channels, incremental state entries, two-phase effects, capability-scoped resources, dynamic providers, and protocol code generation.
-- **Agent framework:** `@duya/harness` provides lifecycle primitives, agent commands, traits, and optional kits. `@duya/agent-coding` implements the official coding agent on that public framework.
+- **Agent runtime:** `@duya/agent-coding` owns its lifecycle and presentation using the Kernel SDK.
 - **MCP:** `@duya/mcp` provides MCP schemas, transports, server supervision, and a Kernel Resource Provider bridge. Agents can use MCP resources granted to them by the Kernel.
 - **Product integration:** `@duya/client` and the Kernel SDKs provide the Kernel-side client path, while the shipping Desktop, CLI/TUI, and Web products still run through the TypeScript Host. Completing that cutover remains future work.
 - **Client status:** Desktop is the public-beta client. CLI/TUI and Web are under active development. The Web BFF connects to a local Host on loopback; it is not a hosted multi-user service and does not provide remote-user authentication.

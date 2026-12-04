@@ -21,13 +21,10 @@ duya-kernel/
 │   ├── kernel-storage-sqlite/  # WAL Group Commit (FULL) + read pool + >64KiB zstd blob GC + archival
 │   ├── kernel-drivers/         # built-in /fs (cap-std), /process, /net, /secrets (RAM), provider proxy, mocks
 │   ├── kernel-host/            # tokio scheduler, lease mgr, supervisor, UDS/WS, lineage watch
-│   ├── duya-sdk/               # Rust protocol re-export + control-plane and harness clients
 │   └── kerneld/                # duya-kerneld CLI (serve / inspect / doctor; flags only, no config file)
-├── sdks/{typescript, python}/  # duya-sdk (npm / PyPI); internal TS layers stay private
-└── examples/{pi-minimal-ts, planner-loop-py, mock-provider-ts}/
+└── examples/{pi-minimal-ts, mock-actor-py, mock-provider-ts}/
 ```
 
 Acyclic crate DAG:
 `duya-protocol <- kernel-core <- {kernel-storage-sqlite, kernel-drivers} <- kernel-host <- kerneld`;
-`duya-sdk` depends only on `duya-protocol`.
 

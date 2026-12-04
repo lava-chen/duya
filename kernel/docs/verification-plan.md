@@ -41,7 +41,7 @@
     50-round `TRAP_PENDING` vs `traps.resolve`, and crash-loop exponential
     backoff to `FAILED`.
 12. **Language neutrality & subtree watch**: `pi-minimal-ts` (with custom tools)
-    and `planner-loop-py` run unmodified against one `duya-kerneld`;
+    and `mock-actor-py` run unmodified against one `duya-kerneld`;
     `journal.watch(parent, include_children = true)` captures child `seq = 1`
     with intact `correlation_id` and `causation_ref`.
 

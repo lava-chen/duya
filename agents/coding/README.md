@@ -1,29 +1,29 @@
 # `@duya/agent-coding`
 
-Duya's official local-first coding agent, implemented exclusively on top of the public `@duya/harness` framework SDK without any private runtime access.
+Duya's official local-first coding agent, built on the protocol and transport primitives in `@duya/harness-sdk`.
 
 ## Entrypoints
 
 - `@duya/agent-coding`: Run with `runCodingAgent(options)`, or assemble a complete definition with `createCodingAgentDefinition(ctx, options)`.
 - `@duya/agent-coding/registration`: Resolve the executable and Kernel registration spec (`resolveCodingAgentBin`, `resolveCodingAgentHarness`).
-- `@duya/agent-coding/protocol`: Browser-safe interaction protocol (`CODING_PROTOCOL_ID`, `CODING_TRAITS`, state/entry types).
+- `@duya/agent-coding/presentation`: Session projection, command catalog, input encoding, and turn completion.
 - `@duya/agent-coding/permissions`: Build the Kernel grants for a new Coding Agent session.
-- `@duya/agent-coding/agent.json`: The Agent install manifest, with its process entry, protocol, and model and resource requirements.
-- `@duya/agent-coding/tui-extension`: Terminal renderers and interactions for hosts that provide `@duya/tui-sdk`.
+- `@duya/agent-coding/duya-plugin.json`: The Agent install manifest, with its process entry, protocol, and model and resource requirements.
+- `@duya/agent-coding/tui-extension`: Terminal renderers and interactions for hosts that provide `@duya/tui`.
 - `duya-agent-coding` CLI binary: Launches the coding agent harness process for `duya-kerneld`.
 
 ## Code structure
 
-`src/harness/index.ts` assembles extensions and starts the agent. The execution path is:
+`src/engine/index.ts` assembles extensions and starts the agent. The execution path is:
 
 ```text
 runCodingAgent
-  → Harness runAgent (connect + bootstrap)
+  → Coding runtime (connect + bootstrap)
   → createCodingAgentDefinition (instructions + Skills + MCP)
   → createCodingActor (defaults + tools + coding loop)
 ```
 
-`src/harness/loop/actor.ts` owns the lifecycle and default configuration. Its scheduler manages pending tool calls. The Harness owns context projection, compaction, and tool execution. `src/registration.ts` derives the Kernel process registration from `agent.json`.
+`src/engine/loop/actor.ts` owns the lifecycle and default configuration. Its scheduler manages pending tool calls. The Coding engine owns context projection, compaction, and tool execution. `src/registration.ts` derives the Kernel process registration from `duya-plugin.json`.
 
 `src/protocol.ts` defines the browser-safe protocol, including the `edit` and `bash` contracts. The CLI loads the Agent's TUI renderer separately when starting the terminal interface and supplies the optional TUI SDK peer dependency.
 
@@ -54,7 +54,7 @@ Additional commands can be supplied through `extraExtensions[].commands`, with t
 
 ## Harness integration
 
-The Coding Agent uses the public `@duya/harness` API for Kernel connection and lifecycle (`runAgent` / `runHarnessShell`), runtime context, extensions, model invocation, and tool-batch execution. It keeps control of coding behavior: its own actor loop builds prompts and context, projects the conversation DAG, decides when to compact, schedules tool calls, and handles trap barriers and recovery. It does not use the generic `createReAct` starter.
+The Coding runtime builds prompts and context, projects the conversation DAG, compacts history, schedules tool calls, and handles recovery policy. The Harness SDK provides the Kernel connection, effect evidence, trap barriers, and filesystem transport.
 
 Instructions and Skills are loaded from the virtual filesystem; optional MCP tools are discovered from Kernel-granted resources. Built-in coding tools (`read`, `write`, `edit`, `grep`, `glob`, `bash`) operate through the `/fs` and `/process` capabilities. Kernel owns durable actor state, checkpoints, effect tracking, and approval traps.
 
@@ -75,9 +75,9 @@ flowchart TB
     invoke -->|"final response"| results
   end
 
-  subgraph harness["@duya/harness · shared runtime"]
-    lifecycle["Bootstrap · resume · inbox · park"]
-    primitives["Model + tool primitives<br/>effect recovery · extension hooks"]
+  subgraph harness["@duya/harness-sdk · Kernel primitives"]
+    lifecycle["Bootstrap · inbox · park"]
+    primitives["Effect evidence · trap barriers · FS"]
   end
 
   subgraph kernel["duya-kerneld · durable execution + capabilities"]
@@ -109,3 +109,18 @@ flowchart TB
   traps -. "approve / deny, then resume" .-> lifecycle
   results --> actor_runtime
 ```
+
+### Custom isolation and worktrees
+
+Pass `--sandbox-config <file.json>` when creating a session. The JSON can set `network` (`allow` or `deny`), `network_hosts` (exact DNS names), `env`, `caches`, `read_roots`, `write_roots`, and `deny_read`. Relative read and write roots are resolved from the configuration file's directory. Additional denies are combined with the built-in sensitive-file patterns.
+
+With `network_hosts`, Kernel `/net` calls require both a matching domain and a capability grant. Shell commands remain network-isolated, including package managers. A process proxy is tracked separately. The `host` profile requires unrestricted networking.
+
+```shell
+duya workspace worktree ../proposal HEAD --cwd /path/to/repo
+duya tui --cwd /path/to/proposal --profile workspace
+```
+
+The worktree command checks out a detached commit. Use Git's normal worktree commands to list or remove it.
+
+For an SSH host or a running container, pass `--environment <target.json>` with an absolute target `--cwd` when creating a CLI/TUI session. Install the matching `duya-kerneld` executable on the target first. See the [remote environment setup](../../kernel/docs/rfc-0002-harness-isolation.md#ssh-与容器-environment).

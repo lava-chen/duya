@@ -249,7 +249,7 @@ SFTP 不经过远端沙箱，会让 `/fs` 与 `/process` 的视野和权限再�
 | --- | --- | --- |
 | Phase 0 | `bwrap` 补齐 `/etc/hosts`、`nsswitch.conf`、`passwd`、`group`、`localtime`、`host.conf`、`gai.conf`；`--new-session`；`trap_resolved` 作为 `control` 消息恢复挂起调用（工作区已实现） | 旧路径下 `getent hosts localhost`、`id -un` 在沙箱内成功 |
 | Phase 1 | 协议类型、`kernel-environment`（策略合成 + trait）、`kernel-env-local`（bwrap / host 后端、scratch、遮蔽）、Host 接线、`actors.environment_json`（schema v3）、bootstrap 暴露 workspace | 单测覆盖合成/扩权/遮蔽；沙箱内可读 `~/.cargo`、不可读 `~/.ssh`、不可写工作区外；缺 `bwrap` 时 fail-closed |
-| Phase 1b | 产品侧 10.1–10.2 | `npx vitest run` 与 `cargo test` 可在 `workspace` profile 下由 Coding Agent 执行 |
+| Phase 1b | 产品侧 10.1–10.2 | `npx vitest run` 与 `cargo test` 可在 `workspace` profile 下由 测试 Actor 执行 |
 | Phase 2 | `openat2` / Landlock、macOS Seatbelt、`extra.environment` 类型化、移除旧 best-effort | 跨平台一致性测试 |
 | Phase 3 | `duya-env-worker` + SSH、容器后端、Desktop 环境管理 | 远程 `/fs` 与 `/process` 视野一致 |
 

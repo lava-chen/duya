@@ -11,7 +11,7 @@ Duya：本地优先的 AI Agent 工作台（Desktop / TUI / Web + Rust microkern
 | `apps/cli/` | CLI/TUI、产品运行时接线、发布打包和公开安装器 |
 | `apps/web/` | 浏览器入口和 loopback BFF，通过 HTTP 连接现行 Host |
 | `packages/` | 当前共享 npm 包：AI、Harness、Client 和 UI |
-| `kernel/sdks/typescript/packages/` | Kernel 协议、Client SDK 和 Harness SDK |
+| `sdk/typescript/packages/` | Kernel 协议、Client SDK 和 Harness SDK |
 | `scripts/` | npm 工作区构建、ABI 检查和开发工具 |
 
 当前产品路径仍使用 TypeScript Host；Rust Kernel 有独立的协议与发布生命周期，产品迁移尚未完成。工作区依赖和边界见 [架构文档](docs/architecture.md)。

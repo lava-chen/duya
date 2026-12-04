@@ -59,13 +59,21 @@ require `wss://`.
 
 Desktop and Web load `@duya/ui/styles.css` before feature styles. The order is
 `duya.reset → duya.tokens → duya.primitives → duya.host → duya.plugin → duya.override`.
-The foundation is plain CSS. The scoped Tailwind adapter and iframe loader live
-in `@duya/client/host`, which Desktop and Web share. Its xterm selectors apply only within
-`WorkbenchSurface`. CSS Modules are preferred for a plug-in's own components.
+The foundation is plain CSS. `@duya/ui` exports the public GUI SDK contracts
+(`AgentUiPlugin`, `HostContext`, `HostBridge`, `UiExtension`, `UiRendererRegistration`,
+`UiRenderContext`, `Theme`) alongside portable components; Coding's scoped Tailwind
+adapter lives inside `agents/coding/src/ui/workbench/workbench.css`. Its xterm
+selectors apply only within `WorkbenchSurface`. CSS Modules are preferred for a plug-in's own components.
+In Electron, the host sets `user-select: none` by default for component
+labels and controls, including dialogs. Editable fields, Markdown, and code
+remain selectable. For other copyable content, mark only the text container
+with `data-duya-selectable`; do not opt in surrounding controls or layouts.
+The policy does not affect Web or documents in isolated plug-in iframes.
 For exceptional integration selectors, combine `@layer duya.plugin` with the
 nearest `[data-duya-plugin="<id>"]` boundary. CSS scoping prevents accidental
 leakage; untrusted plug-ins must still run in their sandboxed iframe.
 
+- `@duya/ui`: public Agent GUI contracts (`AgentUiPlugin`, `HostContext`, `HostBridge`, `UiExtension`, `UiRendererRegistration`) and component re-exports.
 - `@duya/ui/primitives`: Button, Input, Select, Switch and Dialog.
 - `@duya/ui/settings`: sidebar, layout, sections, groups and setting rows.
 - `@duya/ui/shell`: frame, activity rail, hub and plug-in viewport.
@@ -103,27 +111,9 @@ outside the repository; its legacy subpaths and check are no longer exported.
 `npm run electron:dev` uses the shared local Client bootstrap to register the
 bundled Coding harness and local model providers before Electron connects. It
 does not start a configured MCP server or create an Actor automatically.
-In Plugin Hub open Coding, then choose **New session** and select a workspace.
+Open **Coding** from the activity rail or Plugin Hub, then choose **New session**
+and select a workspace. The raw Actor view is under **Settings → Kernel →
+Open diagnostics**, not in the workbench navigation.
 Only the local development connection gets this action. The new session uses
 the same workspace binding and approval grants as the CLI. A valid model
 provider account is needed for real model responses.
-
-### Removing the standalone renderer host (handoff)
-
-`@duya/client/host/views` owns browser-safe view contracts, static loader lookup
-and opaque iframe props. The Node `@duya/client/host` entry re-exports them, but
-the browser uses the narrow subpath so Node drivers stay out of its bundle.
-Desktop uses this bridge; the Web file adapter uses its port types.
-
-Before removing the standalone workspace, replace the remaining
-`@duya/client/host` references rather than copying its implementation:
-- Coding: `agents/coding/src/ui/{index,coding-extension}.tsx` needs a direct
-  Coding view over `UiSessionHub` and existing `@duya/ui` components. Keep its
-  create/send/approval flow, without using the generic shell or registry.
-- Web: `apps/web/src/client/workbench-root.tsx` still boots the old renderer and
-  styles. Keep the Kernel connection and file adapter; replace the loader and
-  any required activation/sandbox UI at the Web composition layer.
-- After both callers are migrated, remove workspace/lock references, Vite
-  PostCSS path overrides, obsolete tests (or rewrite them against the new
-  entry points) and the package itself. Do not move its CSS or shell engine
-  into Client. The suite must still cover a real Coding dev turn.
