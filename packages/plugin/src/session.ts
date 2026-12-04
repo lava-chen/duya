@@ -1,6 +1,6 @@
 import type {
   ActorRecord, ActorStatus, BudgetSpec, ClientListActorEntriesReply, EnvironmentBinding,
-  GrantSpec, HarnessSpec, JournalEvent, JsonValue, MountSpec, PolicyOverrides,
+  CapabilityGrant, GrantPolicy, GrantSpec, HarnessSpec, JournalEvent, JsonValue, MountSpec, PolicyOverrides,
   SecurityProfile, StateEntryRecord, SupervisionPolicy, TrapRecord, TrapStatus, WireFrame,
 } from "@duya/protocol";
 
@@ -91,6 +91,9 @@ export interface OpenSessionHandle<S extends SessionProjection = SessionProjecti
   ): Promise<{ seq: number; actor_woken: boolean }>;
   cancel(reason?: string): Promise<{ status: ActorStatus; cancel_gen: number }>;
   kill(reason?: string): Promise<{ status: ActorStatus; cancel_gen: number }>;
+  /** The host may expose grant policy updates for existing grants on this session. */
+  readGrantPolicies?(): Promise<{ grants: CapabilityGrant[]; editable: boolean }>;
+  setGrantPolicies?(policies: Readonly<Record<string, GrantPolicy>>): Promise<{ updated: boolean }>;
   approveTrap(trapId: string): Promise<{ trap_status: TrapStatus }>;
   denyTrap(trapId: string): Promise<{ trap_status: TrapStatus }>;
   fork(opts?: { atCpSeq?: number | null }): Promise<{
@@ -104,6 +107,22 @@ export interface OpenSessionHandle<S extends SessionProjection = SessionProjecti
   close(): Promise<void>;
 }
 
+export type WorkspaceReviewQuery = { base?: string; ignoreWhitespace?: boolean };
+export type WorkspaceReviewFile = {
+  path: string;
+  status: string;
+  additions: number | null;
+  removals: number | null;
+};
+export type WorkspaceReviewList = {
+  isGitRepo: boolean;
+  branch?: string | null;
+  branches?: readonly string[];
+  files: readonly WorkspaceReviewFile[];
+  truncated?: boolean;
+};
+export type WorkspaceReviewPatch = { patch: string; binary?: boolean; truncated?: boolean };
+
 export interface SessionPort<S extends SessionProjection = SessionProjection> {
   createSession(input: CreateSessionInput): Promise<{ actor_id: string; status: ActorStatus; cp_seq: number }>;
   listSessionSummaries(opts?: { status?: ActorStatus; parentActorId?: string; limit?: number }): Promise<SessionSummary[]>;
@@ -113,6 +132,8 @@ export interface SessionPort<S extends SessionProjection = SessionProjection> {
     next_cursor: string | null;
   }>;
   readWorkspaceFile(actorId: string, path: string): Promise<string>;
+  listWorkspaceReview?(actorId: string, query?: WorkspaceReviewQuery): Promise<WorkspaceReviewList>;
+  readWorkspaceReview?(actorId: string, path: string, query?: WorkspaceReviewQuery): Promise<WorkspaceReviewPatch>;
 }
 
 export interface SessionHubPort<S extends SessionProjection = SessionProjection> {

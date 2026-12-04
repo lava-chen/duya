@@ -3,6 +3,7 @@ import {
   ACTOR_PROTOCOL_METADATA_KEY, ACTOR_TRAITS_METADATA_KEY,
   type CreateSessionInput, type OpenSessionHandle as SessionHandlePort,
   type SessionPort, type SessionPresentation, type SessionProjection, type SessionSummary,
+  type WorkspaceReviewList, type WorkspaceReviewPatch, type WorkspaceReviewQuery,
 } from "@duya/plugin/session";
 import { rawPresentation } from "./projection.js";
 import type {
@@ -136,6 +137,18 @@ export class DuyaSessionClient<S extends SessionProjection = SessionProjection> 
   }
 
 
+  async listWorkspaceReview(actorId: string, query: WorkspaceReviewQuery = {}): Promise<WorkspaceReviewList> {
+    return await this.kernel.call("workspace.review.list", {
+      actor_id: actorId, base: query.base ?? null, ignore_whitespace: query.ignoreWhitespace ?? false,
+    }) as WorkspaceReviewList;
+  }
+
+  async readWorkspaceReview(actorId: string, path: string, query: WorkspaceReviewQuery = {}): Promise<WorkspaceReviewPatch> {
+    return await this.kernel.call("workspace.review.diff", {
+      actor_id: actorId, path, base: query.base ?? null, ignore_whitespace: query.ignoreWhitespace ?? false,
+    }) as WorkspaceReviewPatch;
+  }
+
   async createSession(
     input: CreateSessionInput,
   ): Promise<{ actor_id: string; status: ActorStatus; cp_seq: number }> {
@@ -245,6 +258,12 @@ export class DuyaSessionClient<S extends SessionProjection = SessionProjection> 
       keepAlive: () => Boolean(this.presentation.keepAlive?.(store.getSnapshot())),
       cancel: observation.cancel,
       kill: observation.kill,
+      readGrantPolicies: async () => {
+        const client = observation.client;
+        const [{ grants }, health] = await Promise.all([client.resources.grants(actorId), client.health()]);
+        return { grants, editable: health.capabilities?.includes("grant-policy-update-v1") ?? false };
+      },
+      setGrantPolicies: policies => observation.client.resources.setGrantPolicies(actorId, policies),
       approveTrap: async (trapId: string) => {
         const res = await observation.approve(trapId);
         await observation.syncTraps();
@@ -276,6 +295,8 @@ export function sessionPort<S extends SessionProjection>(client: DuyaSessionClie
     listSessionSummaries: options => client.listSessionSummaries(options),
     listWorkspaceFiles: (id, path, cursor) => client.listWorkspaceFiles(id, path, cursor),
     readWorkspaceFile: (id, path) => client.readWorkspaceFile(id, path),
+    listWorkspaceReview: (id, query) => client.listWorkspaceReview(id, query),
+    readWorkspaceReview: (id, path, query) => client.readWorkspaceReview(id, path, query),
     async openSession(actorId) {
       const handle = await client.openSession(actorId);
       return {
