@@ -1,7 +1,23 @@
-/* Reuse empty rail space as a drag surface rather than adding a title bar. */
-[data-duya-shell] > [data-duya-slot="rail"] {
-  -webkit-app-region: drag;
-}
-[data-duya-shell] > [data-duya-slot="rail"] :is(button, a, input, select, textarea, nav, [role="button"]) {
-  -webkit-app-region: no-drag;
+@layer duya.host {
+  /* Desktop chrome and component labels should not highlight on drag.
+     Portals (such as settings dialogs) are covered by the document default. */
+  :where(:root, dialog, [popover], [role="dialog"]) { user-select: none; }
+
+  /* Selectable content is opt-in, not a property of the surrounding chrome. */
+  :where(
+    input:is(:not([type]), [type="text"], [type="search"], [type="email"], [type="password"], [type="url"], [type="tel"], [type="number"]),
+    textarea,
+    [contenteditable]:not([contenteditable="false"]),
+    [data-duya-markdown],
+    pre,
+    [data-duya-selectable]
+  ) { user-select: text; }
+
+  /* Reuse empty rail space as a drag surface rather than adding a title bar. */
+  [data-duya-shell] > [data-duya-slot="rail"] {
+    -webkit-app-region: drag;
+  }
+  [data-duya-shell] > [data-duya-slot="rail"] :is(button, a, input, select, textarea, nav, [role="button"]) {
+    -webkit-app-region: no-drag;
+  }
 }

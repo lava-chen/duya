@@ -87,7 +87,9 @@ try {
   });
   const win = await app.firstWindow();
   win.setDefaultTimeout(10_000);
-  await win.getByRole("heading", { name: "Plugin Hub" }).waitFor();
+  const hubTitle = win.getByRole("heading", { name: "Plugin Hub" });
+  await expect(hubTitle).toBeVisible();
+  await expect(hubTitle).toHaveCSS("user-select", "none");
   const nav = win.getByRole("complementary", { name: "Workbench navigation" });
   const settings = nav.getByRole("button", { name: "Settings" });
   const categories = nav.getByRole("navigation", { name: "Settings categories" });
@@ -111,6 +113,7 @@ try {
     await expect(win.getByRole("region", { name: "Coding workspace" })).toBeVisible();
     const newSession = win.getByRole("button", { name: "New session" });
     await expect(newSession).toBeVisible();
+    await expect(newSession).toHaveCSS("user-select", "none");
     assert.equal((await readActors()).length, 0);
     await app.evaluate(({ dialog }) => { dialog.showOpenDialog = async () => ({ canceled: true, filePaths: [] }); });
     await newSession.click();
@@ -133,7 +136,10 @@ try {
     const { actor } = await codingHost.client.actors.get(summary.actorId);
     assert.deepEqual(actor.environment?.overrides.network_hosts, ["example.com"]);
     const composer = win.getByRole("textbox", { name: "Message input" });
+    await expect(composer).toHaveCSS("user-select", "text");
     await composer.fill("Respond briefly.");
+    await composer.selectText();
+    assert.equal(await composer.evaluate(el => el.value.slice(el.selectionStart, el.selectionEnd)), "Respond briefly.");
     await win.getByRole("button", { name: "Send", exact: true }).click();
     try {
       await win.getByText("Desktop Coding harness response", { exact: true }).waitFor({ timeout: 18_000 });
@@ -145,6 +151,7 @@ try {
       console.error("Coding smoke entries:", JSON.stringify(await codingHost.client.actors.entries({ actor_id: summary.actorId })));
       throw error;
     }
+    await expect(win.locator("[data-duya-markdown]").filter({ hasText: "Desktop Coding harness response" })).toHaveCSS("user-select", "text");
     await win.reload();
     await win.getByRole("button", { name: "Open Coding" }).click();
     await expect(composer).toBeVisible();
@@ -178,6 +185,8 @@ try {
   await win.getByRole("button", { name: "Configure" }).click();
   const external = win.getByRole("dialog", { name: "External Kernel" });
   await expect(external.getByLabel("Connection token")).toHaveAttribute("type", "password");
+  await expect(external.getByLabel("Connection token")).toHaveCSS("user-select", "text");
+  await expect(external.getByRole("heading")).toHaveCSS("user-select", "none");
   await win.keyboard.press("Escape");
   await expect(external).toHaveCount(0);
   await category("Appearance").click();

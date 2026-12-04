@@ -1,5 +1,6 @@
 import codingManifest from "@duya/agent-coding/duya-plugin.json" with { type: "json" };
 import "@duya/ui/styles.css";
+import "./window-chrome.css";
 import React from "react";
 import { createRoot } from "react-dom/client";
 import { ProductHost } from "@duya/client/host";
