@@ -101,9 +101,8 @@ export function Composer({ value, onChange, onSubmit, onStop, label, submitLabel
         <div className="duya-composer-slot">{leading}</div>
         <div className="duya-composer-slot">
           {trailing}
-          {running
-            ? <button type="button" className="duya-composer-send" data-variant="stop" aria-label={stopLabel} onClick={onStop}><Icon name="stop" /></button>
-            : <button type="submit" className="duya-composer-send" aria-label={submitLabel} disabled={disabled || !value.trim()}><Icon name="send" /></button>}
+          {running && <button type="button" className="duya-composer-send" data-variant="stop" aria-label={stopLabel} onClick={onStop}><Icon name="stop" /></button>}
+          <button type="submit" className="duya-composer-send" aria-label={submitLabel} disabled={disabled || !value.trim()}><Icon name="send" /></button>
         </div>
       </div>
     </div>
