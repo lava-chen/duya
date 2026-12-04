@@ -331,7 +331,10 @@ export function WorkbenchShell(props: WorkbenchShellProps) {
             <div className={styles.toolActions}>
               {railActions.map((action) => (
                 <button key={action.id} type="button" className={styles.toolAction}
-                  onClick={() => void action.onSelect(workbenchCtx)}>
+                  onClick={() => {
+                    if (action.onSelect) void action.onSelect(workbenchCtx);
+                    else if (action.pageId) workbenchCtx.openPanel(action.pageId);
+                  }}>
                   {action.icon && <span aria-hidden="true" className={styles.toolIcon}>{action.icon}</span>}
                   <span>{action.localizeLabel?.(locale) ?? action.label}</span>
                 </button>

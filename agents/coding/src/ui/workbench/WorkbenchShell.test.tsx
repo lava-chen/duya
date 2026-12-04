@@ -99,7 +99,7 @@ describe("@duya/ui extension-driven WorkbenchShell & SandboxIframeHost", () => {
     // Send a message from composer.
     const input = screen.getByLabelText("Message input");
     fireEvent.change(input, { target: { value: "hello workbench" } });
-    fireEvent.click(screen.getByText("Send"));
+    fireEvent.click(screen.getByRole("button", { name: "Send", exact: true }));
     expect(onSend).toHaveBeenCalledWith("hello workbench");
 
     // Open command palette and filter custom command.
@@ -136,7 +136,7 @@ it("sends a conversation trait message through the session hub", async () => {
   await hub.openOrFocus("actor");
   const view = render(<UiShellHost activated={activateUi({})} hub={hub} />);
   fireEvent.change(screen.getByLabelText("Message input"), { target: { value: "hello" } });
-  fireEvent.click(screen.getByText("Send"));
+  fireEvent.click(screen.getByRole("button", { name: "Send", exact: true }));
   expect(send).toHaveBeenCalledWith({ kind: "user_msg", content: [{ type: "text", text: "hello" }] });
   view.unmount(); await hub.dispose();
 });
@@ -149,7 +149,7 @@ it("sends a steer payload while the active session is running", async () => {
   await hub.openOrFocus("actor");
   const view = render(<UiShellHost activated={activateUi({})} hub={hub} />);
   fireEvent.change(screen.getByLabelText("Message input"), { target: { value: "adjust" } });
-  fireEvent.click(screen.getByText("Steer"));
+  fireEvent.click(screen.getByRole("button", { name: "Steer", exact: true }));
   expect(steer).toHaveBeenCalledWith({ kind: "steer", content: [{ type: "text", text: "adjust" }] });
   view.unmount(); await hub.dispose();
 });

@@ -64,7 +64,7 @@ export interface UiWorkbenchContext {
     title?: string,
     params?: Readonly<Record<string, unknown>>,
   ): string;
-  closePanel(): void;
+  closePanel(tabId: string): void;
   selectSession?(actorId: string): Promise<void> | void;
   createSession?(prompt?: string): Promise<void> | void;
   toggleRawMode?(): void;
@@ -78,6 +78,7 @@ export interface UiPanelPageRegistration {
   readonly localizeTitle?: (locale: string) => string;
   readonly icon?: IconName;
   readonly priority?: number;
+  readonly multiInstance?: boolean;
   render(tab: UiPanelPageTab, ctx: UiWorkbenchContext): ReactNode;
 }
 
@@ -108,7 +109,7 @@ export interface UiRailActionRegistration {
   /** Drawer page opened by this row. */
   readonly pageId?: string;
   /** Trailing badge, e.g. the number of changed files. */
-  readonly badge?(ctx: UiWorkbenchContext): ReactNode;
+  readonly badge?: (ctx: UiWorkbenchContext) => ReactNode;
   onSelect?(ctx: UiWorkbenchContext): Promise<void> | void;
 }
 
