@@ -1,4 +1,5 @@
 import codingManifest from "@duya/agent-coding/duya-plugin.json" with { type: "json" };
+import codingIcon from "@duya/agent-coding/icon.png?inline";
 import "@duya/ui/styles.css";
 import React from "react";
 import { ProductHost, type ConnectHost } from "@duya/client/host";
@@ -32,7 +33,7 @@ const bridge: HostBridge = {
 
 const bundledPlugins = [{
   manifest: codingManifest,
-  icon: "coding" as const,
+  assets: { [codingManifest.contributes.ui.icon]: codingIcon },
   load: () => import("@duya/agent-coding/ui").then(module => module.codingUi),
 }];
 

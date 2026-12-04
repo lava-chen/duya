@@ -26,6 +26,7 @@
     "dist/protocol.*",
     "dist/registration.*",
     "duya-plugin.json",
+    "assets/icon.png",
     "README.md",
     "dist/presentation",
     "dist/wire"
@@ -35,6 +36,7 @@
   },
   "exports": {
     "./ui": "./src/ui/index.tsx",
+    "./icon.png": "./assets/icon.png",
     ".": {
       "types": "./dist/index.d.ts",
       "import": "./dist/index.js"
@@ -66,12 +68,13 @@
   "dependencies": {
     "@duya/ai": "^0.1.0",
     "@duya/harness-sdk": "^0.1.0",
+    "@duya/mcp": "^0.1.0",
     "@duya/plugin": "^0.1.0",
     "@duya/protocol": "^0.1.0",
     "@duya/ui": "0.1.0",
     "@xterm/addon-fit": "^0.11.0",
     "@xterm/xterm": "^6.0.0",
-    "@duya/mcp": "^0.1.0"
+    "lowlight": "^3.3.0"
   },
   "peerDependencies": {
     "@duya/tui": "^0.1.0"
@@ -83,11 +86,11 @@
   },
   "devDependencies": {
     "@duya/tui": "^0.1.0",
-    "@types/node": "^22.10.0",
-    "typescript": "^5.3.3",
-    "vitest": "^5.0.5",
     "@tailwindcss/postcss": "^4.2.2",
+    "@tailwindcss/typography": "^0.5.19",
+    "@types/node": "^22.10.0",
     "postcss": "^8.5.9",
-    "@tailwindcss/typography": "^0.5.19"
+    "typescript": "^5.3.3",
+    "vitest": "^5.0.5"
   }
 }

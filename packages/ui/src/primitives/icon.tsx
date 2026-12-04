@@ -1,17 +1,17 @@
 import React from "react";
 import {
-  Archive, ArrowDown, ArrowLeft, ArrowRight, ArrowUp, Box, ChevronDown, ChevronRight, ChevronsLeftRight, Cpu, FileCode,
-  FileText, Filter, Folder, FolderPlus, GitBranch, GitCompareArrows, LayoutGrid, MoreHorizontal, PanelLeft, PanelRight,
-  Paperclip, Pin, Plus, RefreshCw, Search, SearchCode, Server, Settings, Square, SunMoon, Terminal,
+  Archive, ArrowDown, ArrowLeft, ArrowRight, ArrowUp, Box, Check, ChevronDown, ChevronLeft, ChevronRight, ChevronsLeftRight, Copy, Cpu,
+  FileCode, FileText, Filter, Folder, FolderPlus, GitBranch, GitCompareArrows, Laptop, LayoutGrid, List, ListFilter, Maximize2, Menu, Minimize2, MoreHorizontal, PanelLeft,
+  PanelRight, Paperclip, Pin, Plus, RefreshCw, Search, SearchCode, Server, Settings, Square, SunMoon, Terminal, X,
 } from "lucide-react";
 
 const icons = {
   appearance: SunMoon, archive: Archive, arrowDown: ArrowDown, arrowRight: ArrowRight, attach: Paperclip, back: ArrowLeft,
-  branch: GitBranch, changes: GitCompareArrows, chevron: ChevronRight, chevronDown: ChevronDown, coding: ChevronsLeftRight,
-  file: FileCode, files: FileText, filter: Filter, folder: Folder, folderPlus: FolderPlus, forward: ChevronRight,
-  hub: LayoutGrid, inspector: SearchCode, kernel: Server, models: Cpu, more: MoreHorizontal, panel: PanelLeft,
-  panelRight: PanelRight, pin: Pin, plugin: Box, plus: Plus, refresh: RefreshCw, search: Search, send: ArrowUp,
-  settings: Settings, stop: Square, terminal: Terminal,
+  branch: GitBranch, changes: GitCompareArrows, check: Check, chevron: ChevronRight, chevronDown: ChevronDown, chevronLeft: ChevronLeft, close: X,
+  computer: Laptop, coding: ChevronsLeftRight, copy: Copy, file: FileCode, files: FileText, filter: Filter, folder: Folder,
+  folderPlus: FolderPlus, forward: ChevronRight, hub: LayoutGrid, inspector: SearchCode, kernel: Server, listFilter: ListFilter, maximize: Maximize2, minimize: Minimize2, models: Cpu,
+  menu: Menu, more: MoreHorizontal, panel: PanelLeft, panelRight: PanelRight, pin: Pin, plugin: Box, plus: Plus, refresh: RefreshCw,
+  sessionRail: List, search: Search, send: ArrowUp, settings: Settings, stop: Square, terminal: Terminal,
 };
 export type IconName = keyof typeof icons;
 export function Icon({ name, size = "md" }: { name: IconName; size?: "sm" | "md" }) {

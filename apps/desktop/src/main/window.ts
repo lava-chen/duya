@@ -1,4 +1,4 @@
-import { app, BrowserWindow, screen } from "electron";
+import { app, BrowserWindow, nativeTheme, screen } from "electron";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -23,15 +23,30 @@ export function openWindow(): BrowserWindow {
       }
     }
   } catch { /* Missing or malformed local preferences do not prevent launch. */ }
+  const mac = process.platform === "darwin";
+  // Native caption rendering requires a real window system, unlike CI headless smoke runs.
+  const useCaptionOverlay = !mac && !app.commandLine.hasSwitch("headless");
+
+  const overlay = () => ({
+    height: 40,
+    color: nativeTheme.shouldUseDarkColors ? "#1f1f1f" : "#fafafa",
+    symbolColor: nativeTheme.shouldUseDarkColors ? "#e6e6e6" : "#262626",
+  });
   const window = new BrowserWindow({
     width: 1120, height: 820, ...bounds, minWidth: 700, minHeight: 500, show: false, title: "Duya",
-    frame: false, autoHideMenuBar: true,
+    titleBarStyle: "hidden", autoHideMenuBar: true,
+    ...(mac ? { trafficLightPosition: { x: 12, y: 13 } } : useCaptionOverlay ? { titleBarOverlay: overlay() } : {}),
     webPreferences: {
       preload: join(__dirname, "preload.cjs"),
       sandbox: true, contextIsolation: true, nodeIntegration: false, webviewTag: false,
     },
   });
   window.setMenuBarVisibility(false);
+  if (useCaptionOverlay) {
+    const updateOverlay = () => { if (!window.isDestroyed()) window.setTitleBarOverlay(overlay()); };
+    nativeTheme.on("updated", updateOverlay);
+    window.once("closed", () => nativeTheme.removeListener("updated", updateOverlay));
+  }
   if (process.platform !== "darwin") {
     window.webContents.on("before-input-event", (event, input) => {
       if (input.type === "keyDown" && input.control && !input.alt && !input.shift && input.key.toLowerCase() === "w") {

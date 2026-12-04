@@ -1,4 +1,7 @@
+import type { HostMenuAction } from "@duya/ui";
+
 export type KernelEndpoint = { wsUrl: string; token: string; mode: "embedded" | "external" };
+export type DesktopMenuAction = HostMenuAction;
 export type Theme = "system" | "light" | "dark";
 
 export interface DuyaHostApi {
@@ -11,10 +14,11 @@ export interface DuyaHostApi {
   app: {
     getMeta(): Promise<{ version: string; platform: string; isDev: boolean; localCodingDev: boolean }>;
     setThemeSource(source: Theme): Promise<void>;
+    runMenuAction(action: DesktopMenuAction): Promise<void>;
   };
 }
 export const ipc = {
   endpoint: "kernel:getEndpoint", restart: "kernel:restart",
   pickDirectory: "dialog:pickDirectory", openExternal: "shell:openExternal",
-  meta: "app:getMeta", theme: "app:setThemeSource",
+  meta: "app:getMeta", theme: "app:setThemeSource", menuAction: "app:menuAction",
 } as const;

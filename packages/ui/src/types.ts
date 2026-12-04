@@ -5,19 +5,79 @@ import type { ShellThemeTokens } from "./shell/theme-overrides";
 export type Theme = "system" | "light" | "dark";
 export type UiThemeMode = "light" | "dark";
 
+export type HostMenuAction =
+  | "undo" | "redo" | "cut" | "copy" | "paste" | "selectAll"
+  | "zoomIn" | "zoomOut" | "resetZoom" | "closeWindow" | "about";
+
 export interface HostBridge {
+  readonly menu?: { readonly platform: string; run(action: HostMenuAction): Promise<void> };
   readonly chooseDirectory?: () => Promise<string | null>;
   readonly openExternal: (url: string) => Promise<void>;
   readonly setTheme?: (theme: Theme) => Promise<void> | undefined;
 }
 
+export interface HostModelProfile {
+  readonly id: string;
+  readonly modelId: string;
+  readonly providerId: string;
+  readonly accountId?: string;
+  readonly baseUrl?: string;
+  readonly legacy?: boolean;
+}
+
+export interface HostCatalogModel {
+  readonly providerId: string;
+  readonly modelId: string;
+  readonly displayName?: string;
+  readonly supportsTools?: boolean;
+}
+
+export interface HostModels {
+  readonly profiles: readonly HostModelProfile[];
+  readonly accounts: readonly { readonly accountId: string; readonly providerId: string; readonly label: string }[];
+  readonly catalog?: readonly HostCatalogModel[];
+}
+
+export interface HostModelInput {
+  readonly id: string;
+  readonly modelId: string;
+  readonly providerId: string;
+  readonly accountId: string;
+  readonly baseUrl?: string;
+}
+
+/**
+ * Host-owned configuration a plug-in view may read or write. Absent when the host
+ * has no Kernel connection, so views must degrade instead of assuming it exists.
+ */
+export interface HostConfigPort {
+  models(): Promise<HostModels>;
+  saveModel(input: HostModelInput): Promise<HostModels>;
+}
+
+export interface HostSidebarNavigation {
+  readonly title: string;
+  readonly sessionId?: string;
+  readonly openSession?: (sessionId: string) => Promise<void> | void;
+}
+
+export interface HostSidebar {
+  readonly mount: HTMLElement;
+  readonly titleActionsMount?: HTMLElement;
+  readonly initialSessionId?: string;
+  reportNavigation(navigation?: HostSidebarNavigation): void;
+}
+
 export interface HostContext {
+  /** Present only for trusted views mounted in a shared product sidebar. */
+  readonly sidebar?: HostSidebar;
   readonly sessions: SessionHostPort;
   readonly bridge: HostBridge;
   readonly locale: string;
   readonly theme: UiThemeMode;
   readonly canCreateLocalSessions: boolean;
   readonly notify: (text: string) => void;
+  readonly config?: HostConfigPort;
 }
 
 export interface AgentUiPlugin {

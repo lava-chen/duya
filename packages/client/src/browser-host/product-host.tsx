@@ -1,24 +1,25 @@
 import "@duya/ui/styles.css";
-import React, { Component, Suspense, useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
+import React, { Component, Suspense, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { AppMenu } from "./app-menu";
 import { createPortal } from "react-dom";
-import type { AgentUiPlugin, HostBridge, HostContext, Theme } from "@duya/ui";
-import { configuration, type Connected, type PluginItem, type SandboxView } from "./configuration";
+import type { AgentUiPlugin, HostBridge, HostContext, HostSidebarNavigation, Theme } from "@duya/ui";
+import { configuration, pluginIconSrc, type Connected, type PluginItem, type SandboxView } from "./configuration";
 import { Settings, settingsSections, type SettingsSection } from "./settings";
 import { SandboxPluginFrame, type SandboxSessionAdapter } from "./sandbox/frame";
 import { createSessionHost } from "./session-host";
 import { RawSessionView } from "./raw-session-view";
 import { DuyaSessionClient, UiSessionHub } from "../core/index.js";
 import type { PluginManifest } from "@duya/plugin";
-import { Button, Icon } from "@duya/ui/primitives";
+import { Button, Icon, IconButton } from "@duya/ui/primitives";
 import { SettingsNavigation } from "@duya/ui/settings";
-import { ActivityRail, PluginHubItem, PluginHubList, PluginViewport, RailButton, ShellBanner, ShellFrame, resolveShellMode, shellThemeOverrideCss } from "@duya/ui/shell";
+import { ActivityRail, HarnessSwitcher, PluginHubItem, PluginHubList, PluginViewport, ShellBanner, ShellFrame, WorkbenchTitleBar, shellThemeOverrideCss } from "@duya/ui/shell";
 
 type ConnectionRequest = { restart: boolean; external?: { address: string; token: string } };
 export type ConnectHost = (request: ConnectionRequest) => Promise<(Connected & { canCreateLocalSessions?: boolean }) | undefined>;
 export interface BundledUiPlugin {
-  manifest: Pick<PluginManifest, "id" | "name" | "description">;
+  manifest: Pick<PluginManifest, "id" | "name" | "description"> & { contributes?: { ui?: { icon?: string } } };
   load: () => Promise<AgentUiPlugin>;
-  icon?: React.ComponentProps<typeof Icon>["name"];
+  assets?: Readonly<Record<string, string>>;
 }
 
 const persisted = (key: string, fallback: string) => localStorage.getItem(key) ?? fallback;
@@ -29,6 +30,7 @@ class PluginBoundary extends Component<{ children: ReactNode; message: string },
   render() { return this.state.failed ? <p role="alert">{this.props.message}</p> : this.props.children; }
 }
 
+type Visit = { id: string | null; sessionId?: string };
 type View = { id: string; builtin: AgentUiPlugin } | { id: string; sandbox: SandboxView };
 const rawRoute = "host:sessions";
 const isLaunchable = (item: PluginItem) => item.enabled && Boolean(item.view);
@@ -42,7 +44,14 @@ export function ProductHost({ connect, bridge, bundledPlugins = noBundledPlugins
   const builtins = useMemo(() => new Map(bundledPlugins.map(plugin => [plugin.manifest.id, plugin])), [bundledPlugins]);
   const [bundledDisabled, setBundledDisabled] = useState<string[]>([]);
   const [route, setRoute] = useState<string | null>(null);
-  const [opened, setOpened] = useState<string[]>([]);
+  const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
+  const [sidebarScrolled, setSidebarScrolled] = useState(false);
+  const [sidebarMount, setSidebarMount] = useState<HTMLDivElement | null>(null);
+  const [titleActionsMount, setTitleActionsMount] = useState<HTMLDivElement | null>(null);
+  const [history, setHistory] = useState<{ routes: Visit[]; index: number }>({ routes: [{ id: null }], index: 0 });
+  const [reported, setReported] = useState<{ id: string; navigation: HostSidebarNavigation }>();
+  const lastSession = useRef(new Map<string, string>());
+  const replay = useRef<{ id: string; sessionId: string } | undefined>(undefined);
   const [safeUi, setSafeUi] = useState(() => persisted("duya.safeUi", "false") === "true");
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [settingsSection, setSettingsSection] = useState<SettingsSection>("models");
@@ -57,10 +66,11 @@ export function ProductHost({ connect, bridge, bundledPlugins = noBundledPlugins
   const [request, setRequest] = useState<ConnectionRequest>({ restart: false });
   const [discovered, setDiscovered] = useState<PluginItem[]>([]);
   const plugins: PluginItem[] = [
-    ...bundledPlugins.map(({ manifest }) => ({
+    ...bundledPlugins.map(({ manifest, assets }) => ({
       id: manifest.id, name: manifest.name ?? manifest.id, description: manifest.description,
       enabled: !bundledDisabled.includes(manifest.id),
       builtin: true, view: true,
+      iconData: manifest.contributes?.ui?.icon ? assets?.[manifest.contributes.ui.icon] : undefined,
     })),
     ...discovered.filter(plugin => !builtins.has(plugin.id) && plugin.id !== rawRoute),
   ];
@@ -112,11 +122,37 @@ export function ProductHost({ connect, bridge, bundledPlugins = noBundledPlugins
   const rawHub = useMemo(() => connection && viewingRaw && new UiSessionHub({
     client: new DuyaSessionClient(connection.kernel),
   }), [connection, viewingRaw]);
+  const reportNavigation = useCallback((navigation?: HostSidebarNavigation) => {
+    if (!route) return;
+    if (navigation?.sessionId) {
+      const sessionId = navigation.sessionId;
+      if (replay.current?.id === route && replay.current.sessionId !== sessionId) return;
+      if (replay.current?.id === route) replay.current = undefined;
+      lastSession.current.set(route, sessionId);
+      setHistory(current => {
+        const visit = current.routes[current.index];
+        if (visit.id !== route || visit.sessionId === sessionId) return current;
+        const routes = current.routes.slice(0, current.index + 1);
+        if (!visit.sessionId) {
+          return { ...current, routes: current.routes.map((value, index) => index === current.index ? { id: route, sessionId } : value) };
+        }
+        routes.push({ id: route, sessionId });
+        return { routes, index: routes.length - 1 };
+      });
+    }
+    setReported(current => navigation ? { id: route, navigation } : current?.id === route ? undefined : current);
+  }, [route]);
+  const sidebarHost = useMemo(() => sidebarMount && route && active ? {
+    mount: sidebarMount, titleActionsMount: titleActionsMount ?? undefined, initialSessionId: lastSession.current.get(route), reportNavigation,
+  } : undefined, [sidebarMount, titleActionsMount, route, active, reportNavigation]);
   const agentHost = useMemo<HostContext | undefined>(() => connection && sessionHost ? {
+    sidebar: sidebarHost,
     sessions: sessionHost, locale, theme: resolvedTheme, bridge,
     canCreateLocalSessions: connection.canCreateLocalSessions ?? false,
     notify: setNotice,
-  } : undefined, [connection, sessionHost, locale, resolvedTheme, bridge]);
+    // Plug-in views manage models through the host, never by reaching into the Kernel client.
+    config: config?.agentModels,
+  } : undefined, [connection, sessionHost, locale, resolvedTheme, bridge, config, sidebarHost]);
 
   const pluginId = plugins.find(item => item.id === route && isLaunchable(item))?.id;
   useEffect(() => {
@@ -134,8 +170,12 @@ export function ProductHost({ connect, bridge, bundledPlugins = noBundledPlugins
 
   function navigate(id: string | null) {
     setSettingsOpen(false);
+    replay.current = undefined;
     setRoute(id);
-    if (id && id !== rawRoute) setOpened(ids => ids.includes(id) ? ids : [...ids, id]);
+    setHistory(current => {
+      if (current.routes[current.index].id === id) return current;
+      return { routes: [...current.routes.slice(0, current.index + 1), { id }], index: current.index + 1 };
+    });
   }
   const toggle = useCallback(async (id: string, enabled: boolean) => {
     if (!config) return;
@@ -143,7 +183,6 @@ export function ProductHost({ connect, bridge, bundledPlugins = noBundledPlugins
     setDiscovered(await config.toggle(id, enabled, bundled));
     if (bundled) setBundledDisabled(await config.bundledDisabled());
     if (!enabled) {
-      setOpened(ids => ids.filter(openedId => openedId !== id));
       setRoute(current => current === id ? null : current);
     }
   }, [config, builtins]);
@@ -151,30 +190,73 @@ export function ProductHost({ connect, bridge, bundledPlugins = noBundledPlugins
   // Only bundled views can request host appearance; isolated HTML contributes no host styles.
   const themed = !settingsOpen && !safeUi ? active : undefined;
   const themeOverride = shellThemeOverrideCss(themed?.themeTokens);
-  const shortcuts = plugins.filter(item => isLaunchable(item) && (item.builtin || opened.includes(item.id)));
-  const rail = <ActivityRail label={t("Workbench navigation", "工作台导航")} toolsLabel={t("Plug-ins", "插件")}
-    tools={<>
-      <RailButton label={t("Plugin Hub", "插件中心")} current={!route} onClick={() => navigate(null)}><Icon name="hub" /></RailButton>
-      {shortcuts.map(item => <RailButton key={item.id} label={item.name} disabled={!agentHost} current={route === item.id} onClick={() => navigate(item.id)}>
-        <Icon name={builtins.get(item.id)?.icon ?? "plugin"} />
-      </RailButton>)}
-    </>}
-    footer={<RailButton label={t("Settings", "设置")} onClick={() => setSettingsOpen(true)}><Icon name="settings" /></RailButton>}>
-    {settingsOpen && <SettingsNavigation<SettingsSection>
-      label={t("Settings categories", "设置分类")} active={settingsSection} onSelect={setSettingsSection}
-      backLabel={t("Back", "返回")} onBack={() => setSettingsOpen(false)}
-      searchLabel={t("Search settings", "搜索设置")} emptyLabel={t("No matching settings", "未找到匹配的设置")}
-      items={settingsSections.map(([id, en, cn]) => ({ id, label: t(en, cn), icon: <Icon name={id === "plugins" ? "plugin" : id} /> }))} />}
+  const currentNavigation = !settingsOpen && reported?.id === pluginId ? reported?.navigation : undefined;
+  const routeStep = (direction: -1 | 1) => {
+    const index = history.index + direction;
+    if (index < 0 || index >= history.routes.length) return;
+    const visit = history.routes[index];
+    replay.current = undefined;
+    setSettingsOpen(false);
+    setHistory({ routes: history.routes, index });
+    if (visit.id && visit.sessionId) {
+      const sessionId = visit.sessionId;
+      lastSession.current.set(visit.id, sessionId);
+      if (visit.id === route && currentNavigation?.sessionId !== sessionId && currentNavigation?.openSession) {
+        replay.current = { id: visit.id, sessionId };
+        const failed = (error: unknown) => { replay.current = undefined; showError(error); };
+        void Promise.resolve(currentNavigation.openSession(sessionId)).catch(failed);
+      }
+    }
+    setRoute(visit.id);
+  };
+  const back = history.index > 0 ? () => routeStep(-1) : undefined;
+  const forward = history.index < history.routes.length - 1 ? () => routeStep(1) : undefined;
+  const openSettings = (section?: SettingsSection) => {
+    if (section) setSettingsSection(section);
+    setSidebarCollapsed(false);
+    setSettingsOpen(true);
+  };
+  const toggleSidebar = () => setSidebarCollapsed(value => !value);
+  const titleBar = <WorkbenchTitleBar
+    actions={<div ref={setTitleActionsMount} className="duya-window-actions" data-duya-workbench="title-actions" hidden={settingsOpen || !active}
+      data-duya-plugin={settingsOpen ? undefined : active?.id} />}
+    title={settingsOpen ? t("Settings", "设置") : currentNavigation?.title ?? (route === rawRoute
+      ? t("Kernel diagnostics", "Kernel 诊断") : plugins.find(item => item.id === route)?.name ?? t("Harnesses", "Harness"))}
+    sidebar={{ label: sidebarCollapsed ? t("Show sidebar", "展开侧栏") : t("Hide sidebar", "收起侧栏"),
+      expanded: !sidebarCollapsed, scrolled: sidebarScrolled, onClick: toggleSidebar }}
+    back={{ label: t("Back", "后退"), onClick: back }}
+    forward={{ label: t("Forward", "前进"), onClick: forward }}
+    menu={<AppMenu bridge={bridge} zh={zh} collapsed={sidebarCollapsed} toggleSidebar={toggleSidebar}
+      settings={() => openSettings()} home={() => navigate(null)} back={back} forward={forward} onError={showError} />} />;
+  const rail = <ActivityRail label={t("Workbench navigation", "工作台导航")}>
+    <div className="duya-sidebar-body" onScroll={event => setSidebarScrolled(event.currentTarget.scrollTop > 0.5)}>
+      {settingsOpen && <SettingsNavigation<SettingsSection>
+        label={t("Settings categories", "设置分类")} active={settingsSection} onSelect={setSettingsSection}
+        backLabel={t("Back", "返回")} onBack={() => setSettingsOpen(false)}
+        searchLabel={t("Search settings", "搜索设置")} emptyLabel={t("No matching settings", "未找到匹配的设置")}
+        items={settingsSections.map(([id, en, cn]) => ({ id, label: t(en, cn), icon: <Icon name={id === "plugins" ? "plugin" : id} /> }))} />}
+      <div hidden={settingsOpen} data-duya-plugin={active?.id}>
+        <div ref={setSidebarMount} data-duya-workbench="sidebar-slot" />
+      </div>
+    </div>
+    <footer className="duya-sidebar-footer">
+      <HarnessSwitcher current={pluginId} label={t("Switch Harness", "切换 Harness")} fallback={t("Harnesses", "Harness")}
+        configureLabel={t("Configure a new Harness…", "配置新 Harness…")} onConfigure={() => openSettings("plugins")}
+        options={plugins.filter(isLaunchable).map(item => ({
+          id: item.id, label: item.name, icon: "plugin", iconSrc: pluginIconSrc(item.iconData), disabled: !agentHost,
+        }))} onSelect={navigate} />
+      <IconButton icon="settings" label={t("Settings", "设置")} onClick={() => openSettings()} />
+    </footer>
   </ActivityRail>;
 
   return <ShellFrame theme={resolvedTheme} activePlugin={pluginId} settings={settingsOpen} rail={rail}
-    mode={resolveShellMode(themed?.shellMode)} escape={{ label: t("Return to Plugin Hub", "返回插件中心"), onClick: () => navigate(null) }}>
+    sidebarCollapsed={sidebarCollapsed} titleBar={titleBar}>
       {themeOverride && createPortal(<style id="duya-desktop-override">{themeOverride}</style>, document.head)}
       {error && <ShellBanner role="alert">{error}</ShellBanner>}
       {notice && <ShellBanner role="status">{notice} <Button onClick={() => setNotice("")}>{t("Dismiss", "关闭")}</Button></ShellBanner>}
       {!settingsOpen && !pluginId && route !== rawRoute && <PluginHubList title={t("Plugin Hub", "插件中心")}
         empty={!connecting && !connection
-          ? <Button onClick={() => { setSettingsSection("kernel"); setSettingsOpen(true); }}>{t("Connect to Kernel", "连接 Kernel")}</Button>
+          ? <Button onClick={() => openSettings("kernel")}>{t("Connect to Kernel", "连接 Kernel")}</Button>
           : !plugins.length && !connecting ? <p>{t("No plug-ins available.", "暂无可用插件。")}</p> : undefined}>
         {plugins.map(item => {
           const launchable = isLaunchable(item);
@@ -187,7 +269,7 @@ export function ProductHost({ connect, bridge, bundledPlugins = noBundledPlugins
       {!settingsOpen && route === rawRoute && <>
         <ShellBanner role="status">
           {t("Kernel diagnostics", "Kernel 诊断")}{" "}
-          <Button onClick={() => { setRoute(null); setSettingsSection("kernel"); setSettingsOpen(true); }}>{t("Back to Kernel settings", "返回 Kernel 设置")}</Button>
+          <Button onClick={() => { navigate(null); openSettings("kernel"); }}>{t("Back to Kernel settings", "返回 Kernel 设置")}</Button>
         </ShellBanner>
         {rawHub && <RawSessionView hub={rawHub} zh={zh} />}
       </>}

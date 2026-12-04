@@ -33,6 +33,10 @@ export const connect: ConnectHost = async ({ restart, external }) => {
 };
 
 export const bridge: HostBridge = {
+  menu: {
+    get platform() { return document.documentElement.dataset.duyaWindowPlatform ?? ""; },
+    run: action => osHost().app.runMenuAction(action),
+  },
   chooseDirectory: () => osHost().dialog.pickDirectory(),
   openExternal: (url: string) => osHost().shell.openExternal(url),
   setTheme: theme => window.duyaHost?.app.setThemeSource(theme),

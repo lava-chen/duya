@@ -55,6 +55,7 @@
     },
     "ui": {
       "entry": "./src/ui/index.tsx",
+      "icon": "assets/icon.png",
       "trustTier": "in-process-trusted",
       "targets": [
         "desktop",

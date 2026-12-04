@@ -4,7 +4,7 @@ import path from 'path';
 
 const repoRoot = path.resolve(__dirname, '../..');
 
-export default defineConfig({
+export default defineConfig(({ command }) => ({
   root: process.env.DUYA_MOCK_UI === '1' ? repoRoot : __dirname,
   publicDir: false,
   cacheDir: path.join(repoRoot, '.cache', process.env.DUYA_MOCK_UI === '1' ? 'vite-mock' : 'vite-desktop'),
@@ -21,6 +21,11 @@ export default defineConfig({
     // browser until the `.js` artifacts are regenerated.
     extensions: ['.mjs', '.mts', '.ts', '.tsx', '.js', '.jsx', '.json'],
     alias: [
+      // Reload the host along with Coding UI in dev. Its built dist modules are deliberately not watched.
+      ...(command === 'serve' ? [{
+        find: /^@duya\/client\/host$/,
+        replacement: path.resolve(repoRoot, './packages/client/src/browser-host/index.ts'),
+      }] : []),
       { find: '@', replacement: path.resolve(repoRoot, './packages/ui/src') },
       { find: '@duya/ui/styles.css', replacement: path.resolve(repoRoot, './packages/ui/src/styles/index.css') },
       { find: /^@duya\/ui\/(.*)$/, replacement: path.resolve(repoRoot, './packages/ui/src') + '/$1' },
@@ -146,4 +151,4 @@ export default defineConfig({
     //   ],
     // },
   },
-});
+}));

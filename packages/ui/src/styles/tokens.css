@@ -24,6 +24,8 @@
     --duya-row-pad-x: 8px;
     --duya-action-cell-width: var(--duya-btn-icon-size);
     --duya-action-gap: 4px;
+    --duya-sidebar-width: 16rem;
+    --duya-harness-visible-rows: 3;
     --duya-rail-width: 48px;
     --duya-compact-rail-width: 40px;
     --duya-settings-nav-width: 216px;

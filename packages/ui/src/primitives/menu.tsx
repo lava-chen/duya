@@ -1,12 +1,15 @@
-import React, { useState, type ComponentPropsWithoutRef, type KeyboardEvent, type ReactNode } from "react";
-import { autoUpdate, flip, FloatingFocusManager, FloatingPortal, offset, shift, useClick, useDismiss, useFloating, useFocus, useHover, useInteractions, useRole } from "@floating-ui/react";
+import React, { createContext, useContext, useLayoutEffect, useRef, useState, type ComponentPropsWithoutRef, type KeyboardEvent, type ReactNode } from "react";
+import { autoUpdate, flip, FloatingFocusManager, FloatingPortal, offset, safePolygon, shift, size, useClick, useDismiss, useFloating, useFocus, useHover, useInteractions, useRole, type Placement } from "@floating-ui/react";
 import { Icon, type IconName } from "./icon";
 import { overlayRoot } from "./overlay-root";
+
+/** Every menu row role, so arrow-key navigation also walks checkable items. */
+const ITEM_SELECTOR = '[role="menuitem"], [role="menuitemcheckbox"], [role="menuitemradio"]';
 
 function navigateMenu(event: KeyboardEvent<HTMLElement>) {
   const { key, currentTarget } = event;
   if (!["ArrowDown", "ArrowUp", "Home", "End"].includes(key)) return;
-  const items = Array.from(currentTarget.querySelectorAll<HTMLButtonElement>('[role="menuitem"]:not(:disabled)'));
+  const items = Array.from(currentTarget.querySelectorAll<HTMLButtonElement>(`:is(${ITEM_SELECTOR}):not(:disabled)`));
   if (!items.length) return;
 
   event.preventDefault();
@@ -21,16 +24,52 @@ function navigateMenu(event: KeyboardEvent<HTMLElement>) {
   }
 }
 
+/** True when a click inside a menu should leave it open (checkable rows, submenu triggers). */
+function keepsMenuOpen(target: EventTarget | null): boolean {
+  if (!(target instanceof Element)) return false;
+  const item = target.closest(ITEM_SELECTOR);
+  return Boolean(item?.hasAttribute("data-menu-keep-open"));
+}
+
+/** Lets a portaled submenu dismiss the menu that owns it. */
+const MenuCloseContext = createContext<() => void>(() => {});
+
 /** A menu of actions with collision-aware positioning and managed focus. */
-export function Menu({ label, icon = "more", children }: { label: string; icon?: IconName; children: ReactNode }) {
+export function Menu({ label, icon = "more", placement = "top-start", children, trigger, triggerClassName, panelClassName, anchor }: {
+  label: string; icon?: IconName; placement?: Placement; children: ReactNode;
+  /** Replaces the default icon trigger, e.g. a text button showing the current value. */
+  trigger?: ReactNode; triggerClassName?: string; panelClassName?: string;
+  /** Align the popup with a wider surface while keeping the trigger focusable. */
+  anchor?: HTMLElement | null;
+}) {
   const [open, setOpen] = useState(false);
-  const { refs, floatingStyles, context, elements } = useFloating({
+  const { refs, floatingStyles, context, elements, isPositioned } = useFloating({
     open,
     onOpenChange: setOpen,
-    placement: "top-start",
+    placement,
     whileElementsMounted: autoUpdate,
-    middleware: [offset(4), flip({ padding: 12 }), shift({ padding: 12 })],
+    middleware: [
+      offset(anchor ? 8 : 4), flip({ padding: 12 }), shift({ padding: 12 }),
+      size({ padding: 12, apply({ availableHeight, availableWidth, rects, elements }) {
+        Object.assign(elements.floating.style, {
+          maxHeight: `${Math.max(0, availableHeight)}px`,
+          width: anchor ? `${Math.min(availableWidth, rects.reference.width)}px` : "",
+        });
+      } }),
+    ],
   });
+  const hadAnchor = useRef(false);
+  const { setPositionReference, setReference, domReference } = refs;
+  useLayoutEffect(() => {
+    // Setting a null position reference clears Floating UI's measured trigger as well.
+    if (anchor) {
+      setPositionReference(anchor);
+    } else if (hadAnchor.current) {
+      setPositionReference(null);
+      setReference(domReference.current);
+    }
+    hadAnchor.current = Boolean(anchor);
+  }, [anchor, domReference, setPositionReference, setReference]);
   const click = useClick(context);
   const dismiss = useDismiss(context);
   const role = useRole(context, { role: "menu" });
@@ -38,18 +77,21 @@ export function Menu({ label, icon = "more", children }: { label: string; icon?:
   const menuProps = getFloatingProps({
     "aria-label": label,
     onKeyDown: navigateMenu,
-    onClick: event => {
-      if (event.target instanceof Element && event.target.closest('[role="menuitem"]')) setOpen(false);
+    onClick: (event: React.MouseEvent) => {
+      if (!keepsMenuOpen(event.target)) setOpen(false);
     },
   });
 
   return <>
-    <button {...getReferenceProps()} ref={refs.setReference} type="button" className="duya-icon-button"
-      data-duya-role="icon-button" aria-label={label} title={label}><Icon name={icon} /></button>
-    {open && <FloatingPortal root={overlayRoot(elements.reference) ?? undefined}>
+    <button {...getReferenceProps()} ref={refs.setReference} type="button"
+      className={triggerClassName ?? "duya-icon-button"}
+      data-duya-role="icon-button" aria-label={label} aria-expanded={open} title={trigger ? undefined : label}>
+      {trigger ?? <Icon name={icon} />}
+    </button>
+    {open && <FloatingPortal root={overlayRoot(elements.domReference) ?? undefined}>
       <FloatingFocusManager context={context} modal={false}>
-        <div {...menuProps} ref={refs.setFloating} style={floatingStyles} className="duya-menu" data-duya-role="menu">
-          {children}
+        <div {...menuProps} ref={refs.setFloating} style={{ ...floatingStyles, visibility: isPositioned ? undefined : "hidden" }} className={panelClassName ? `duya-menu ${panelClassName}` : "duya-menu"} data-duya-role="menu">
+          <MenuCloseContext.Provider value={() => setOpen(false)}>{children}</MenuCloseContext.Provider>
         </div>
       </FloatingFocusManager>
     </FloatingPortal>}
@@ -58,13 +100,121 @@ export function Menu({ label, icon = "more", children }: { label: string; icon?:
 
 type MenuItemProps = Omit<ComponentPropsWithoutRef<"button">, "className" | "style"> & {
   icon?: IconName;
+  leading?: ReactNode;
   shortcut?: string;
+  /** Renders a trailing check and exposes the row as a checkable menu item. */
+  checked?: boolean;
+  /** Keeps the owning menu open so multi-select filters can be toggled in place. */
+  keepOpen?: boolean;
 };
 
-export function MenuItem({ children, icon, shortcut, ...props }: MenuItemProps) {
-  return <button {...props} type={props.type ?? "button"} role="menuitem" className="duya-menu-item" data-duya-role="menu-item">
-    {icon && <Icon name={icon} />}
+export function MenuItem({ children, icon, leading, shortcut, checked, keepOpen, ...props }: MenuItemProps) {
+  const checkable = checked !== undefined;
+  return <button {...props} type={props.type ?? "button"}
+    role={checkable ? "menuitemcheckbox" : "menuitem"} aria-checked={checkable ? checked : undefined}
+    className="duya-menu-item" data-duya-role="menu-item" data-menu-keep-open={keepOpen || undefined}>
+    {leading ?? (icon && <Icon name={icon} />)}
     <span className="duya-menu-label">{children}</span>
     {shortcut && <kbd>{shortcut}</kbd>}
+    {checked && <Icon name="check" />}
   </button>;
+}
+
+/** A row that opens a nested menu on hover, click, or ArrowRight. */
+export function MenuSubmenu({ label, icon, value, placement = "right-start", children }: {
+  label: string; icon?: IconName; /** Current selection, shown muted before the chevron. */
+  value?: ReactNode; placement?: Placement; children: ReactNode;
+}) {
+  const [open, setOpen] = useState(false);
+  const focusOnOpen = useRef(false);
+  const { refs, floatingStyles, context, elements, isPositioned } = useFloating({
+    open,
+    onOpenChange: setOpen,
+    placement,
+    whileElementsMounted: autoUpdate,
+    middleware: [offset(4), flip({ padding: 12 }), shift({ padding: 12 })],
+  });
+  useLayoutEffect(() => {
+    if (isPositioned && focusOnOpen.current) {
+      focusOnOpen.current = false;
+      elements.floating?.querySelector<HTMLButtonElement>(`:is(${ITEM_SELECTOR}):not(:disabled)`)?.focus();
+    }
+  }, [isPositioned, elements.floating]);
+  const hover = useHover(context, { handleClose: safePolygon(), delay: { open: 120, close: 130 } });
+  const click = useClick(context);
+  const dismiss = useDismiss(context);
+  const role = useRole(context, { role: "menu" });
+  const { getReferenceProps, getFloatingProps } = useInteractions([hover, click, dismiss, role]);
+  const closeParent = useContext(MenuCloseContext);
+  const closeAll = () => {
+    setOpen(false);
+    closeParent();
+  };
+
+  return <>
+    <button {...getReferenceProps()} ref={refs.setReference} type="button" role="menuitem"
+      className="duya-menu-item" data-duya-role="menu-item" data-menu-keep-open
+      aria-haspopup="menu" aria-expanded={open}
+      onKeyDown={(event: KeyboardEvent<HTMLButtonElement>) => {
+        if (event.key === "ArrowRight") {
+          event.preventDefault();
+          if (isPositioned) {
+            elements.floating?.querySelector<HTMLButtonElement>(`:is(${ITEM_SELECTOR}):not(:disabled)`)?.focus();
+          } else {
+            focusOnOpen.current = true;
+            setOpen(true);
+          }
+        }
+      }}>
+      {icon && <Icon name={icon} />}
+      <span className="duya-menu-label">{label}</span>
+      {value && <span className="duya-menu-value">{value}</span>}
+      <Icon name="chevron" />
+    </button>
+    {open && <FloatingPortal root={overlayRoot(elements.domReference) ?? undefined}>
+      <div {...getFloatingProps({
+        "aria-label": label,
+        onKeyDown: (event: KeyboardEvent<HTMLElement>) => {
+          if (event.key === "ArrowLeft") {
+            event.preventDefault();
+            event.stopPropagation();
+            if (elements.domReference instanceof HTMLElement) elements.domReference.focus();
+            setOpen(false);
+            return;
+          }
+          event.stopPropagation();
+          navigateMenu(event);
+        },
+        onClick: (event: React.MouseEvent) => {
+          if (!keepsMenuOpen(event.target)) closeAll();
+        },
+      })}
+        ref={refs.setFloating} style={{ ...floatingStyles, visibility: isPositioned ? undefined : "hidden" }} className="duya-menu" data-duya-role="menu">
+        <MenuCloseContext.Provider value={closeAll}>{children}</MenuCloseContext.Provider>
+      </div>
+    </FloatingPortal>}
+  </>;
+}
+
+export function MenuSeparator() {
+  return <div className="duya-menu-separator" role="separator" />;
+}
+
+/** Non-interactive heading that groups the rows below it. */
+export function MenuSectionLabel({ children }: { children: ReactNode }) {
+  return <div className="duya-menu-section">{children}</div>;
+}
+
+/**
+ * Filter field for long menus. It stays a normal input: arrow keys still walk the
+ * rows below, and a click inside it must not dismiss the menu.
+ */
+export function MenuSearch({ value, onChange, placeholder, label }: {
+  value: string; onChange(value: string): void; placeholder?: string; label: string;
+}) {
+  return <div className="duya-menu-search">
+    <input type="search" value={value} autoFocus aria-label={label} placeholder={placeholder}
+      onChange={event => onChange(event.target.value)}
+      onClick={event => event.stopPropagation()} />
+  </div>;
 }

@@ -131,7 +131,8 @@ export function Settings(props: SettingsProps) {
           control={<Switch aria-label={t("Safe UI", "安全界面模式")} checked={props.safeUi} onChange={event => props.setSafeUi(event.target.checked)} />} />
       </SettingsGroup>
     </Section>}
-    {props.section === "plugins" && <Section title={t("Installed plug-ins", "已安装插件")}>
+    {props.section === "plugins" && <Section title={t("Harness configuration", "Harness 配置")}>
+      <p>{t("Place the plug-in directory under the connected Kernel’s plugins/ directory, then reconnect in Kernel settings. Enable the discovered plug-in below.", "将插件目录放入所连接 Kernel 数据目录的 plugins/ 下，然后到 Kernel 设置重新连接。在下方启用发现的插件。")}</p>
       {props.plugins.length ? <SettingsGroup>
         {props.plugins.map(item => <SettingsRow key={item.id} title={item.name} control={<Switch aria-label={item.name} checked={item.enabled} disabled={pendingPlugin !== undefined} onChange={event => {
             setPluginError(""); setPendingPlugin(item.id);

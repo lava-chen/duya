@@ -1,7 +1,7 @@
 import React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
-import { ActivityRail, PluginViewport, ShellFrame, resolveShellMode, shellThemeOverrideCss } from "./index";
+import { ActivityRail, WorkbenchTitleBar, PluginViewport, ShellFrame, resolveShellMode, shellThemeOverrideCss } from "./index";
 import { SettingsGroup, SettingsLayout, SettingsRow } from "../settings";
 import { Switch } from "../primitives/switch";
 
@@ -16,6 +16,19 @@ describe("portable UI foundation", () => {
     expect(markup).toContain("Return to Hub");
     expect(renderToStaticMarkup(<ShellFrame theme="dark" rail={rail} mode="immersive">View</ShellFrame>)).toContain('data-shell-mode="default"');
     expect(resolveShellMode("immersive", true)).toBe("default");
+  });
+
+  it("preserves the window controls outside the collapsed sidebar", () => {
+    const titleBar = <WorkbenchTitleBar menu={<button>App menu</button>}
+      sidebar={{ label: "Show sidebar", expanded: false, onClick() {} }}
+      back={{ label: "Back" }} forward={{ label: "Forward", onClick() {} }} title="Active session" />;
+    const markup = renderToStaticMarkup(<ShellFrame theme="dark" rail={<ActivityRail label="Navigation" />}
+      titleBar={titleBar} sidebarCollapsed>Workspace</ShellFrame>);
+    expect(markup).toContain('data-sidebar-collapsed="true"');
+    expect(markup).toContain('aria-label="Show sidebar"');
+    expect(markup).toContain('aria-label="Back"');
+    expect(markup).toContain('aria-label="Forward"');
+    expect(markup.indexOf("duya-window-titlebar")).toBeLessThan(markup.indexOf('data-duya-slot="rail"'));
   });
 
   it("keeps settings out of immersive mode and renders an accessible row", () => {

@@ -26,6 +26,9 @@ export type PluginTuiContribution = z.infer<typeof PluginTuiContributionSchema>;
 
 export const PluginUiContributionSchema = z.object({
   entry: z.string().min(1),
+  icon: z.string().max(512).regex(/^(?:[\w.-]+\/)*[\w.-]+\.png$/i)
+    .refine(value => !value.split("/").some(part => part === "." || part === ".."))
+    .optional(),
   assets: z.array(z.string().min(1)).max(64).optional(),
   scopes: z.array(z.enum(["session:own", "agent:run", "workspace:read"])).optional(),
   targets: z.array(z.enum(["web", "desktop"])).default(["web", "desktop"]),

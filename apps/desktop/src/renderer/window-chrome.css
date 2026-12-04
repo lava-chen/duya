@@ -13,11 +13,18 @@
     [data-duya-selectable]
   ) { user-select: text; }
 
-  /* Reuse empty rail space as a drag surface rather than adding a title bar. */
-  [data-duya-shell] > [data-duya-slot="rail"] {
+  /* Native caption controls reserve their own area; all business UI remains draggable only in the header. */
+  .duya-window-titlebar {
+    --duya-caption-inline-start: env(titlebar-area-x, 0px);
+    padding-inline-end: max(0px, calc(100% - env(titlebar-area-x, 0px) - env(titlebar-area-width, 100%)));
     -webkit-app-region: drag;
   }
-  [data-duya-shell] > [data-duya-slot="rail"] :is(button, a, input, select, textarea, nav, [role="button"]) {
+  :root[data-duya-window-platform="darwin"] .duya-window-titlebar { --duya-caption-inline-start: 80px; }
+  .duya-window-titlebar .duya-window-controls {
+    padding-inline-start: calc(var(--duya-space-2) + var(--duya-caption-inline-start));
+    -webkit-app-region: drag;
+  }
+  .duya-window-titlebar :is(button, a, input, select, [role="button"]) {
     -webkit-app-region: no-drag;
   }
 }

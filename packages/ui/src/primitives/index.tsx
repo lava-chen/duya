@@ -7,5 +7,5 @@ export { Dialog } from "./dialog";
 export { ActionCell, ListItemLabel, ListRow, ListSectionHeader } from "./list";
 export { Icon, type IconName } from "./icon";
 export { IconButton } from "./icon-button";
-export { Menu, MenuItem } from "./menu";
+export { Menu, MenuItem, MenuSearch, MenuSectionLabel, MenuSeparator, MenuSubmenu } from "./menu";
 export { Tooltip } from "./tooltip";

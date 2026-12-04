@@ -8,13 +8,15 @@ export function resolveShellMode(mode?: ShellMode, safe = false): ShellMode {
   return !safe && (mode === "compact" || mode === "immersive") ? mode : "default";
 }
 
-export function ShellFrame({ theme, activePlugin, mode = "default", settings = false, rail, escape, children }: {
+export function ShellFrame({ theme, activePlugin, mode = "default", settings = false, rail, escape, titleBar, sidebarCollapsed, children }: {
   theme: ShellTheme; activePlugin?: string | null; mode?: ShellMode; settings?: boolean; rail: ReactNode;
-  escape?: { label: string; onClick(): void }; children: ReactNode;
+  escape?: { label: string; onClick(): void }; titleBar?: ReactNode; sidebarCollapsed?: boolean; children: ReactNode;
 }) {
   const effectiveMode = resolveShellMode(mode === "immersive" && !escape ? "default" : mode);
   return <div data-duya-shell="" data-theme={theme} data-active-plugin={settings ? undefined : activePlugin ?? undefined}
-    data-shell-mode={settings ? "default" : effectiveMode} data-settings={settings}>
+    data-shell-mode={settings ? "default" : effectiveMode} data-settings={settings}
+    data-duya-workbench-layout={titleBar ? "" : undefined} data-sidebar-collapsed={titleBar ? Boolean(sidebarCollapsed) : undefined}>
+    {titleBar}
     {rail}
     <main className="duya-shell-main">{children}</main>
     {!settings && effectiveMode === "immersive" && escape &&
@@ -66,3 +68,5 @@ export function ShellBanner({ role, children }: { role: "alert" | "status"; chil
 }
 
 export { shellThemeOverrideCss, type ShellThemeTokens } from "./theme-overrides";
+
+export { HarnessSwitcher, WorkbenchTitleBar, type HarnessOption } from "./workbench-navigation";
