@@ -1,63 +1,25 @@
 # Duya
 
-**A local-first agent workbench with Desktop, CLI/TUI, and Web clients, plus an independently buildable Rust microkernel.** The repository pairs TypeScript-hosted product clients with a separate Kernel runtime and an open agent Harness.
+**Duya is a local-first agent workbench powered by a Rust microkernel.** Desktop, CLI/TUI, and Web are clients; the official Coding Agent is a replaceable Harness. [MIT license](LICENSE).
 
-<p>
-  <a href="https://github.com/lava-chen/duya/releases">
-    <img src="https://img.shields.io/github/v/release/lava-chen/duya?style=flat-square" alt="Latest GitHub release">
-  </a>
-  <a href="LICENSE">
-    <img src="https://img.shields.io/badge/License-MIT-blue.svg?style=flat-square" alt="MIT License">
-  </a>
-</p>
-
-> **Project status:** The repository includes an independently buildable Rust Kernel, TypeScript and Python SDKs, a shared Harness, an official Coding Agent, and an MCP framework with a Kernel bridge. Desktop, CLI/TUI, and Web still use the TypeScript Host on their shipping product paths; the product cutover to the Kernel is not complete. Desktop is in public beta. CLI/TUI and Web remain in development, and Web is local-only.
-
-Duya separates durable execution infrastructure from agent behavior. The Rust microkernel owns scheduling, persistence, capability enforcement, message delivery, and side-effect safety. Replaceable user-space harnesses own model reasoning, prompts, context engineering, and domain tools.
-
-“Local-first” describes where the Host, workspace, and state run; it does not promise offline use. Remote model providers receive the context required for requests, and browser or connected tools make their own network calls. The Web BFF listens on loopback and connects to a local Host; it is not a hosted multi-user service.
+> **Current source vs. downloads:** The source on `master` runs agents through `duya-kerneld`. The older `v0.x` GitHub downloads are from the previous TypeScript Host generation, including the release labeled “Latest.” They do not represent the current Kernel workbench. [Version history and archived downloads](docs/release-history.md).
 
 ## Architecture
 
 ```mermaid
 flowchart TB
-  subgraph surfaces["Product surfaces"]
-    desktop["Desktop · Electron"]
-    cli["CLI · TUI"]
-    web["Web · browser"]
-  end
-
-  subgraph current["Current shipping product path"]
-    bff["Loopback BFF"]
-    host["TypeScript Host"]
-    harness["TypeScript Harness"]
-    desktop --> host
-    cli --> host
-    web --> bff --> host
-    host --> harness
-  end
-
-  subgraph kernel["Rust microkernel · product cutover in progress"]
-    sdk["Client and Harness SDKs<br/>Rust · TypeScript · Python"]
-    daemon["duya-kerneld"]
-    actors["Actors · fenced leases · channels<br/>Journal · checkpoints · state entries"]
-    ledger["Two-phase Effect Ledger"]
-    gateway["Capability Resource Gateway"]
-    drivers["Built-in drivers<br/>/fs · /process · /net · /secrets"]
-    providers["Mounted providers<br/>/models · /ext/*"]
-    sdk -->|"UDS NDJSON / WebSocket"| daemon
-    daemon --> actors
-    daemon --> ledger
-    daemon --> gateway
-    gateway --> drivers
-    gateway --> providers
-  end
-
-  model["@duya/ai Model Provider"] --> providers
-  host -. "staged migration" .-> sdk
+  desktop["Desktop · Electron shell"] --> gui["Shared Desktop/Web workbench"]
+  web["Web · loopback static server"] --> gui
+  gui -->|"Authenticated loopback WebSocket"| kernel["duya-kerneld · Rust"]
+  cli["CLI / TUI · Node bootstrap"] -->|"Unix socket"| kernel
+  kernel <-->|"Harness SDK · actor lifecycle and capabilities"| agent["Coding Agent or third-party Harness"]
+  kernel --> state["SQLite · journal · checkpoints · effect ledger"]
+  kernel --> providers["Capability drivers and mounted providers"]
 ```
 
-The diagram distinguishes the current product runtime from the Kernel path. The Kernel is a separate Rust workspace with its own protocol, SDKs, providers, and conformance suite. The products are moving toward that runtime in stages; they have not all cut over yet. See [the repository architecture](docs/architecture.md) and the [Kernel specification](kernel/docs/spec.md).
+The TypeScript bootstrap starts or attaches to the daemon and configures local providers. It does not run a second actor scheduler or maintain a second session store. Desktop IPC handles native shell functions; browser-facing agent operations use the Kernel protocol. See [repository architecture](docs/architecture.md) and the [Kernel protocol specification](kernel/docs/spec.md).
+
+Local-first means the daemon and application state run locally; it does not mean offline. Remote models receive the context needed for requests.
 
 ## Kernel design
 
@@ -85,16 +47,17 @@ duya/
 ├── sdk/                        # TypeScript and Python Kernel SDKs
 ├── packages/
 │   ├── ai/                      # Model schemas, adapters, Kernel Model Provider
-│   ├── client/                  # Kernel-native client core and local Host bootstrap
+│   ├── client/                  # Kernel client, shared GUI host, local bootstrap
+│   ├── plugin/                  # Plugin manifest and activation
+│   ├── tui/                     # Terminal UI SDK
 │   ├── mcp/                     # MCP schemas, transports, supervision, Kernel bridge
 │   └── ui/                      # Shared React views
 ├── agents/
 │   └── coding/                  # Official Coding Agent built on the Harness SDK
 ├── apps/
 │   ├── desktop/                 # Electron app, native resources, installers
-│   │   └── voice/               # Voice input workspace
 │   ├── cli/                     # CLI/TUI, Host assembly, worker and installers
-│   └── web/                     # Browser client and loopback BFF
+│   └── web/                     # Browser client and loopback static server
 ├── docs/                        # Architecture and project documentation
 └── scripts/                     # Workspace builds, ABI checks, and plugin tools
 ```
@@ -127,21 +90,18 @@ npm run kernel:conformance
 
 ### Run a product locally
 
-- **Desktop:** `npm run -w @duya/desktop dev`
-- **CLI/TUI:** `npm run build:cli` followed by `npm run dev:tui`. The TUI fills the terminal pane by default. Type `/` to browse commands, use ↑/↓ to select, and press Enter to run or Tab to complete. Use `npm run dev:tui -- --inline` for the terminal’s native scrollback.
-- **Web:** start a compatible local Host, then run `npm run -w @duya/web build` and `npm run -w @duya/web start`
+Build `duya-kerneld` with `npm run kernel:build` before starting the local clients.
 
-For release downloads, see [GitHub Releases](https://github.com/lava-chen/duya/releases). The CLI installers are [`install.sh`](install.sh) and [`install.ps1`](install.ps1).
+- **Desktop:** from a clean checkout, install the Electron binary with `node node_modules/electron/install.js`, then run `npm run electron:dev`. The shell can attach to a protected local Kernel or launch one. A compatible binary can also be set via `DUYA_KERNEL_BIN`.
+- **CLI/TUI:** run `npm run build:cli` and `npm run dev:tui`. The CLI starts or reuses a local daemon via Unix socket. Type `/` to browse commands, or use `npm run dev:tui -- --inline` for native terminal scrollback.
+- **Web:** run `npm run build:web` and `npm run web-app` (default `127.0.0.1:5174`). In **Settings → Kernel**, connect to an already-running daemon using its authenticated loopback WebSocket URL and token. The static server does not start a daemon or proxy the Kernel connection. To use Coding, the daemon must also have the Coding Harness and a model provider configured.
 
 ## Status and limits
 
-- **Kernel:** Rust daemon, SQLite WAL storage, lease fencing, explicit-ack channels, incremental state entries, two-phase effects, capability-scoped resources, dynamic providers, and protocol code generation.
-- **Agent runtime:** `@duya/agent-coding` owns its lifecycle and presentation using the Kernel SDK.
-- **MCP:** `@duya/mcp` provides MCP schemas, transports, server supervision, and a Kernel Resource Provider bridge. Agents can use MCP resources granted to them by the Kernel.
-- **Product integration:** `@duya/client` and the Kernel SDKs provide the Kernel-side client path, while the shipping Desktop, CLI/TUI, and Web products still run through the TypeScript Host. Completing that cutover remains future work.
-- **Client status:** Desktop is the public-beta client. CLI/TUI and Web are under active development. The Web BFF connects to a local Host on loopback; it is not a hosted multi-user service and does not provide remote-user authentication.
-
-Plugin permissions and process separation do not guarantee hardened operating-system isolation. Remote model providers determine their own availability, pricing, and data-retention policies.
+- The source workflows and the published installers are separate. Product workflows use scoped tags such as `desktop/v*`, `cli/v*`, and `web/v*`; verify artifact startup and daemon availability before treating a packaging build as a usable release.
+- The Kernel supports durable actors and capability-scoped execution; this is not a blanket guarantee that every Harness is isolated by the OS. See the [isolation design](kernel/docs/rfc-0002-harness-isolation.md).
+- Web is local-only, not a remote, multi-user deployment. Do not expose the Kernel endpoint to the internet.
+- Legacy application data and plug-ins are not documented as an in-place upgrade path. Keep a backup and treat the current source workbench as a separate generation.
 
 ## License
 
