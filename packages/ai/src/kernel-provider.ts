@@ -8,6 +8,8 @@ import type { ModelRuntime } from "./runtime.js";
 import type { ModelProfile } from "./schema.js";
 import type { ModelProfileConfig } from "./registry.js";
 import type { ModelCompleteRequest, ModelStreamDelta } from "./schema.js";
+import { resolveLocalAttachments, type ModelAttachmentResolver } from "./local-attachment.js";
+export type { ModelAttachmentResolver } from "./local-attachment.js";
 
 export interface StartModelProviderOptions {
   socketPath: string;
@@ -17,6 +19,7 @@ export interface StartModelProviderOptions {
   resolveProfile?: (profileId: string) => ModelProfileConfig | ModelProfile | undefined;
   prefix?: string;
   fetchImpl?: typeof fetch;
+  resolveAttachment?: ModelAttachmentResolver;
 }
 
 export interface ModelProviderServerHandle {
@@ -130,6 +133,7 @@ export async function startModelProviderServer(
         if (frame.op !== "provider.invoke") continue;
 
         const payload = (frame.payload ?? {}) as {
+          actor_id?: string;
           resource?: string;
           action?: string;
           args?: unknown;
@@ -190,8 +194,8 @@ export async function startModelProviderServer(
         };
 
         const callOptions = { signal: ac.signal, onDelta, fetchImpl: options.fetchImpl };
-        const completion = Promise.resolve().then(() => {
-          const req = parseCompleteRequest(payload.args);
+        const completion = Promise.resolve().then(async () => {
+          const req = await resolveLocalAttachments(parseCompleteRequest(payload.args), payload.actor_id, options.resolveAttachment);
           // ModelProfileConfig also declares an optional providerId, so discriminate on accountId.
           if ("accountId" in profile) {
             if (!options.runtime) throw new AIError("auth_invalid", "Account-backed profiles require a Host runtime");

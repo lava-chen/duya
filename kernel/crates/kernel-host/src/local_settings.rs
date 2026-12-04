@@ -12,6 +12,8 @@ use std::{
 
 #[path = "local_environment_presets.rs"]
 mod environment_presets;
+#[path = "local_attachments.rs"]
+pub(crate) mod attachments;
 
 
 pub(crate) struct LocalSettings {
@@ -317,6 +319,8 @@ impl LocalSettings {
         match op {
             "config.environments.list" => environment_presets::list(&self.root),
             "config.environments.save" => environment_presets::save(&self.root, payload),
+            "config.attachments.put" => attachments::put(&self.root, &payload),
+            "config.attachments.get" => attachments::get(&self.root, &payload),
             "config.models.list" => self.models(),
             "config.models.save" => self.save_model(&payload),
             "config.models.save_with_api_key" => self.save_model_with_api_key(&payload),

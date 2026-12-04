@@ -1,4 +1,5 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { attachmentAccept, CodingAttachmentDrafts, CodingAttachments, DraftAttachments } from "../../coding-attachments";
+import React, { useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
 import { Icon, IconButton, Menu, MenuItem, MenuSearch, MenuSeparator, MenuSubmenu } from "@duya/ui/primitives";
 import { EmptyState } from "@duya/ui/workspace";
 import { getAgentCommands, getReasoningEffort, isSessionRunning } from "../../../presentation/index.js";
@@ -39,6 +40,22 @@ export function SessionStage({
   const locale = useUiLocale();
   const zh = locale.toLowerCase().startsWith("zh");
   const labels = shellMessages(zh ? "zh" : "en");
+  const attachmentPort = useContext(CodingAttachments);
+  const picker = useRef<HTMLInputElement>(null);
+  const attachmentScope = newChat ? "new" : projection?.actorId ?? "none";
+  const activeScope = useRef(attachmentScope);
+  activeScope.current = attachmentScope;
+  const draftPort = useContext(CodingAttachmentDrafts);
+  const attachmentDraft = draftPort?.byScope[attachmentScope];
+  const [attachmentError, setAttachmentError] = useState<{ scope: string; message: string }>();
+  const [sending, setSending] = useState(false);
+  const submitPending = useRef(false);
+  const drafts = attachmentDraft?.drafts ?? [];
+  const attach = attachmentPort && draftPort ? (files: readonly File[], origin: "local_file" | "clipboard" = "local_file") => {
+    if (sending || newChat?.pending) return;
+    setAttachmentError(undefined);
+    draftPort.add(attachmentScope, files, { kind: origin });
+  } : undefined;
   const models = useModelCatalog();
   const running = Boolean(projection && isSessionRunning(projection));
   const effort = useMemo(() => projection && onRunAgentCommand
@@ -176,8 +193,19 @@ export function SessionStage({
             </div>}
             {effortError && effortError.actorId === projection?.actorId
               && <div className={styles.menuStatus} role="alert">{effortError.message}</div>}
-            <CodingComposer cardRef={setComposerCard} value={newChat ? newDraft : draft} onChange={newChat ? setNewDraft : setDraft} expanded={expanded}
-              disabled={newChat?.pending}
+            {(attachmentError?.scope === attachmentScope || attachmentDraft?.error) && <p role="alert">
+              {attachmentError?.scope === attachmentScope ? attachmentError.message : attachmentDraft?.error}
+            </p>}
+            {attach && <input ref={picker} type="file" accept={attachmentAccept} multiple hidden
+              aria-label={zh ? "选择附件" : "Select attachments"} onChange={event => {
+                attach([...(event.currentTarget.files ?? [])]);
+                event.currentTarget.value = "";
+              }} />}
+            <CodingComposer attachments={<DraftAttachments drafts={drafts} disabled={sending || newChat?.pending} remove={key => {
+                draftPort?.remove(attachmentScope, key);
+                setAttachmentError(undefined);
+              }} />} hasAttachments={drafts.length > 0} onAttachFiles={attach} cardRef={setComposerCard} value={newChat ? newDraft : draft} onChange={newChat ? setNewDraft : setDraft} expanded={expanded}
+              disabled={newChat?.pending || sending}
               label={zh ? "消息输入" : "Message input"}
               placeholder={expanded ? labels.composerFirst : running ? labels.composerSteer : labels.composerContinue}
               submitLabel={running && onSteer ? (zh ? "补充指令" : "Steer") : (zh ? "发送" : "Send")}
@@ -192,6 +220,9 @@ export function SessionStage({
                   <MenuSearch value={addQuery} onChange={setAddQuery} label={labels.searchContext}
                     placeholder={labels.searchContext} />
                   <MenuSeparator />
+                  {attach && <MenuItem icon="attach" disabled={sending || newChat?.pending} onClick={() => picker.current?.click()}>
+                    {zh ? "添加附件" : "Add attachments"}
+                  </MenuItem>}
                   {contextActions.map(action => (
                     <MenuItem key={action.id} icon={action.icon} onClick={action.run}>{action.label}</MenuItem>
                   ))}
@@ -203,12 +234,23 @@ export function SessionStage({
               meta={meta}
               footer={newChat?.selectors ?? (expanded ? meta : undefined)}
               onSubmit={(text) => {
-                if (newChat) {
-                  void newChat.submit(text).then(sent => { if (sent) setNewDraft(""); });
-                  return;
-                }
-                setDraft("");
-                if (running && onSteer) void onSteer(text); else void onSend?.(text);
+                if (submitPending.current) return;
+                submitPending.current = true;
+                setSending(true);
+                setAttachmentError(undefined);
+                void Promise.resolve().then(async () => {
+                  if (newChat) {
+                    if (!await newChat.submit(text, drafts.length ? drafts : undefined)) return;
+                    setNewDraft("");
+                  } else {
+                    const send = running && onSteer ? onSteer : onSend;
+                    if (!send) return;
+                    if (drafts.length) await send(text, drafts); else await send(text);
+                    if (activeScope.current === attachmentScope) setDraft("");
+                  }
+                  for (const draft of drafts) draftPort?.remove(attachmentScope, draft.key);
+                }).catch(error => setAttachmentError({ scope: attachmentScope, message: error instanceof Error ? error.message : String(error) }))
+                  .finally(() => { submitPending.current = false; setSending(false); });
               }} />
           </div>
         </div>

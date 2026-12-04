@@ -1,3 +1,4 @@
+import type { ContentBlock } from "@duya/ai/schema";
 import type { JsonValue, StateEntryRecord } from "@duya/protocol";
 import type { SessionCodec } from "@duya/plugin/session";
 import { isConversationEntryData, validateCommandArgument } from "../protocol.js";
@@ -7,8 +8,10 @@ export * from "./commands.js";
 export { validateCommandArgument };
 export type { AgentCommandDescriptor, PendingInteraction } from "../protocol.js";
 
-export function encodeCodingInput(text: string, options?: { steer: boolean; expectedTurnId?: string }): JsonValue {
-  const content = [{ type: "text", text }];
+export function encodeCodingInput(text: string, options?: {
+  steer?: boolean; expectedTurnId?: string; attachments?: readonly Extract<ContentBlock, { type: "blob_ref" }>[];
+}): JsonValue {
+  const content = [...(text.length ? [{ type: "text" as const, text }] : []), ...(options?.attachments ?? [])];
   return options?.steer
     ? { kind: "steer", content, ...(options.expectedTurnId ? { expectedTurnId: options.expectedTurnId } : {}) }
     : { kind: "user_msg", content };

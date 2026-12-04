@@ -1,3 +1,4 @@
+import { AttachableSelection, ConversationAttachment, isLocalAttachment } from "../../coding-attachments";
 import { ThinkingBlock, ToolTimelineItem } from "@duya/ui/agent";
 import React, { type ReactNode } from "react";
 import {
@@ -90,7 +91,8 @@ export function createConversationUiExtension(): UiExtension {
         renderEntry: (entry) => {
           const data = entry.data as unknown as ConversationUserMsgEntry;
           if (!data || !Array.isArray(data.content)) return null;
-          const text = data.content
+          const attachments = data.content.filter(isLocalAttachment);
+          const text = data.content.filter(block => !isLocalAttachment(block))
             .map((block) => (block.type === "text" ? block.text : `[${block.type}]`))
             .join(" ");
           return (
@@ -106,6 +108,7 @@ export function createConversationUiExtension(): UiExtension {
                   </span>
                 ) : null}
                 <span className="whitespace-pre-wrap break-words">{text}</span>
+                {attachments.map((ref, index) => <ConversationAttachment key={ref.uri + ":" + index} actorId={entry.actor_id} reference={ref} />)}
               </div>
             </div>
           );
@@ -128,9 +131,10 @@ export function createConversationUiExtension(): UiExtension {
               );
             } else if (content.type === "text" && content.text) {
               parts.push(
-                <div key={`${entry.entry_id}:text:${index}`}>
+                <AttachableSelection key={`${entry.entry_id}:text:${index}`} actorId={entry.actor_id}
+                  name="Agent selection.txt" origin={{ kind: "agent_reply_selection", entryId: entry.entry_id }}>
                   {ctx.markdown.render({ source: content.text, streaming: false })}
-                </div>,
+                </AttachableSelection>,
               );
             } else if (content.type === "tool_use") {
               parts.push(

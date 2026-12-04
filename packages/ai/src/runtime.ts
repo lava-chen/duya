@@ -686,6 +686,11 @@ export class ModelRuntime {
       this.providers,
     );
 
+    if (resolvedSpec.capabilities?.inputModalities && !resolvedSpec.capabilities.inputModalities.includes("image")
+      && req.messages.some(message => message.content.some(block => block.type === "image"))) {
+      throw new AIError("invalid_request", "The current model does not support images. Choose a vision model or remove the image.");
+    }
+
     let account = await this.refresh.resolve(
       profile.accountId,
       provider.id,

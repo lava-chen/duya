@@ -1,4 +1,4 @@
-import type { HostConfigPort, HostLocalEnvironmentPreset, HostModels } from "@duya/ui";
+import type { HostAttachmentSnapshot, HostConfigPort, HostLocalEnvironmentPreset, HostModels } from "@duya/ui";
 import type { KernelClient } from "@duya/client-sdk/ws";
 import type { KernelClientError } from "@duya/client-sdk/ws";
 import { sandboxScopes, type SandboxScope } from "./sandbox/permissioned-kernel-bridge";
@@ -78,6 +78,10 @@ export function configuration(kernel: KernelClient, target: "desktop" | "web") {
   const agentModels: HostConfigPort = {
     models: () => models().then(withModelCatalog),
     saveModel: input => saveModel(input).then(withModelCatalog),
+    attachments: {
+      put: (actorId, mimeType, base64) => kernel.call<HostAttachmentSnapshot>("config.attachments.put", { actorId, mimeType, base64 }),
+      get: (actorId, id) => kernel.call<HostAttachmentSnapshot & { base64: string }>("config.attachments.get", { actorId, id }),
+    },
     localEnvironments: {
       list: () => kernel.call<HostLocalEnvironmentPreset[]>("config.environments.list", {}),
       save: input => kernel.call<HostLocalEnvironmentPreset>("config.environments.save", { ...input }),

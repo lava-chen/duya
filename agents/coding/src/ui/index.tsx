@@ -1,4 +1,5 @@
 import "./workbench/workbench.css";
+import { CodingAttachmentDraftProvider, CodingAttachments, uploadCodingAttachments, type CodingAttachmentDraft } from "./coding-attachments";
 import styles from "./coding-view.module.css";
 import { Dialog } from "@duya/ui/primitives";
 import { WorkbenchSurface } from "@duya/ui/workspace";
@@ -122,7 +123,17 @@ function CodingView({ host }: { host: HostContext }) {
     if (result) { setPresetId(undefined); setWorkspace(result); }
   }, [chooseDirectory]);
 
-  const create = useCallback(async (prompt: string): Promise<boolean> => {
+  const [attachmentReady, setAttachmentReady] = useState(false);
+  useEffect(() => {
+    let live = true;
+    setAttachmentReady(false);
+    if (host.config?.attachments) void host.sessions.hasCapability("attachments-v1")
+      .then(ready => { if (live) setAttachmentReady(ready); }).catch(() => {});
+    return () => { live = false; };
+  }, [host.config?.attachments, host.sessions]);
+  const attachmentPort = attachmentReady ? host.config?.attachments : undefined;
+
+  const create = useCallback(async (prompt: string, drafts: readonly CodingAttachmentDraft[] = []): Promise<boolean> => {
     if (!host.canCreateLocalSessions || !hub || creating.current || loadingConfig || (configFile && !sandboxConfig)) return false;
     creating.current = true;
     setPendingCreate(true);
@@ -152,7 +163,7 @@ function CodingView({ host }: { host: HostContext }) {
         };
       }
       // Retry the same submit without spawning a duplicate on a lost response.
-      const signature = JSON.stringify([environment, prompt]);
+      const signature = JSON.stringify([environment, prompt, drafts.map(draft => draft.key)]);
       if (launch.current?.signature !== signature) {
         launch.current = { signature, id: crypto.randomUUID() };
       }
@@ -168,7 +179,8 @@ function CodingView({ host }: { host: HostContext }) {
       });
       await hub.refreshSummaries();
       const handle = await hub.openOrFocus(created.actor_id);
-      await handle.send(encodeCodingInput(prompt), `new-chat-send:${requestId}`);
+      const attachments = await uploadCodingAttachments(attachmentPort, created.actor_id, drafts);
+      await handle.send(encodeCodingInput(prompt, { attachments }), `new-chat-send:${requestId}`);
       launch.current = undefined;
       setNewChatOpen(false);
       return true;
@@ -179,7 +191,7 @@ function CodingView({ host }: { host: HostContext }) {
       creating.current = false;
       setPendingCreate(false);
     }
-  }, [host, hub, client, workspace, selectedPreset, profile, sandboxConfig, loadingConfig, configFile, chooseDirectory, zh]);
+  }, [host, hub, client, workspace, selectedPreset, profile, sandboxConfig, loadingConfig, configFile, chooseDirectory, zh, attachmentPort]);
 
   const openNew = useCallback(() => {
     if (!creating.current) { setError(""); setNewChatOpen(true); }
@@ -236,7 +248,7 @@ function CodingView({ host }: { host: HostContext }) {
 
   return <WorkbenchSurface className={styles.surface} theme={host.theme} aria-label={zh ? "Coding 工作台" : "Coding workspace"}>
     {error && <p role="alert" className={styles.error}>{error}</p>}
-    {hub && <ModelCatalogProvider host={host}>
+    {hub && <CodingAttachments.Provider value={attachmentPort}><CodingAttachmentDraftProvider locale={host.locale}><ModelCatalogProvider host={host}>
       <UiExtensionProvider activated={activated} locale={host.locale}>
         <UiShellHost theme={host.theme} hub={hub} hostActions={hostActions} sidebarHost={host.sidebar}
           projection={drafting ? null : undefined} onSelectSession={selectSession}
@@ -252,7 +264,7 @@ function CodingView({ host }: { host: HostContext }) {
           onChooseWorkspace={chooseDirectory ? chooseWorkspace : undefined}
           onCreateSession={host.canCreateLocalSessions ? openNew : undefined} />
       </UiExtensionProvider>
-    </ModelCatalogProvider>}
+    </ModelCatalogProvider></CodingAttachmentDraftProvider></CodingAttachments.Provider>}
     {isolationOpen && <Dialog title={zh ? "新会话隔离" : "New session isolation"} onClose={() => setIsolationOpen(false)}>
       <div className={styles.isolationOptions}>
         <label>{zh ? "隔离模式" : "Isolation profile"} <select value={profile} onChange={event => setProfile(event.target.value as SecurityProfile)}>

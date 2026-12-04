@@ -1,0 +1,16 @@
+@layer duya.plugin {
+  .drafts { display: flex; flex-wrap: wrap; gap: var(--duya-space-1); padding-inline: var(--duya-space-1); }
+  .chip { display: inline-flex; align-items: center; gap: var(--duya-space-1); min-inline-size: 0; max-inline-size: 100%;
+    padding: var(--duya-space-1) var(--duya-space-2);
+    border: 1px solid var(--duya-border-subtle); border-radius: var(--duya-radius-item);
+    background: var(--duya-bg-surface); color: var(--duya-text-secondary); user-select: none; }
+  .chip > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .thumb { display: block; inline-size: 22px; block-size: 22px; object-fit: cover; border-radius: var(--duya-radius-control); }
+  .selectable { position: relative; min-inline-size: 0; user-select: text; }
+  .selectable > div { user-select: text; }
+  .selectionAction { position: absolute; z-index: 2; inset-inline-end: var(--duya-space-2); inset-block-start: var(--duya-space-1);
+    align-items: center; display: inline-flex; gap: var(--duya-space-1); user-select: none; }
+  .saved { display: grid; justify-items: start; gap: var(--duya-space-1); min-inline-size: 0; }
+  .saved > img { max-inline-size: min(100%, 28rem); max-block-size: 22rem; object-fit: contain; }
+  .saved > pre { white-space: pre-wrap; overflow-wrap: anywhere; max-inline-size: 100%; max-block-size: 15rem; overflow: auto; user-select: text; }
+}

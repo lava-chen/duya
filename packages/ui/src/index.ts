@@ -8,7 +8,7 @@ export {
   ModelPicker, AnsiOutput,
 } from "./agent";
 export type {
-  AgentUiPlugin, HostBridge, HostCatalogModel, HostConfigPort, HostContext, HostLocalEnvironmentInput, HostLocalEnvironmentPort, HostLocalEnvironmentPreset, HostMenuAction, HostModelInput, HostModelProfile, HostModels, Theme, UiThemeMode,
+  AgentUiPlugin, HostAttachmentPort, HostAttachmentSnapshot, HostBridge, HostCatalogModel, HostConfigPort, HostContext, HostLocalEnvironmentInput, HostLocalEnvironmentPort, HostLocalEnvironmentPreset, HostMenuAction, HostModelInput, HostModelProfile, HostModels, Theme, UiThemeMode,
 } from "./types";
 
 export type { HostSidebar, HostSidebarNavigation } from "./types";

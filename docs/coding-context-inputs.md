@@ -3,16 +3,28 @@
 这是 Coding 的输入设计，不是 Kernel 的 Prompt API。两类输入共享预算器，
 但必须走不同来源、权限和投影路径，不要统一塞成一条人造的用户消息。
 
-## 现状
+## 参考与现状
 
-- Coding 的 conversation.user_msg 已经接受 ContentBlock[]，上下文投影器能保留
-  image 和 blob_ref。但是产品入口 encodeCodingInput 和 GUI Composer 目前是
-  文本路径；能保留 blob_ref 不代表能解析 Duya 本地引用或上传图片。
-- @duya/ai 已有 provider-specific 的图像等数据块转换。适配器目前接受的是适配器
-  支持的媒体表示，不应直接收到本地 filepath 或挂载目录。
-- Coding 已有 common.system_note，处理取消、错误、拒绝等审计提示；
-  projector 明确不把这类记录放进模型历史。扩展已有 contextSlots，能提供动态 tail。
-  不应该推翻这两点来实现后台通知。
+- [Codex Composer](https://github.com/openai/codex/blob/main/codex-rs/tui/src/bottom_pane/chat_composer.rs)
+  在草稿独立跟踪图片，提交前剔除已删除占位符对应的附件。Duya 借鉴可预览、可撤销的草稿，
+  不把本机路径当作跨环境附件。
+- [Grok Build 的图片草稿](https://github.com/xai-org/grok-build/blob/main/crates/codegen/xai-grok-pager-render/src/prompt_images.rs)
+  和[文件引用](https://github.com/xai-org/grok-build/blob/main/crates/codegen/xai-grok-workspace/src/file_system/attach_file.rs)
+  分别处理图片准备和文件内容投影；Duya 同样把来源、显示和发给模型的表示分开。
+- Coding 已有 common.system_note 用于取消、错误、拒绝等审计状态，历史投影器明确不把
+  这类记录放进模型前缀。附件不是这些通知的一部分。
+
+**已接入的第一版**：Coding Web/Desktop 支持选择、拖放、粘贴 PNG/JPEG 与小文本；
+文件预览和 Agent 回复的选区也可加入草稿，保留来源标识。发送后经受保护的 Kernel 接口
+保存 actor 内的 SHA-256 快照，持久化消息只保留引用。模型 provider 从 Kernel 传来的
+actor ID 解析本地快照，不信任模型参数中的 actor 信息，也不读取附件指定的任意路径。
+历史里可点开附件。图片单个 1 MiB，文本单个 64 KiB，单条合计 2 MiB / 4 项。
+Actor 存储有上限；未引用快照的后台回收、TUI 输入、MCP 选择器还没接入。
+
+**MCP 后续**：从当前会话已授权的资源目录选择，不允许用 uri 绕过 grants。用户选中后，
+由会话按原有授权规则读取一次，得到快照和 serverId/resource URI 来源。先预览，再和
+普通附件一起确认发送；不在每次模型重试时重读 MCP，也不自动把整个资源目录串进上下文。
+MCP工具结果中选的一段和 MCP 资源本身应分别标记来源，前者不触发新调用。
 
 ## 附件：用户显式选择的不可变数据
 
@@ -25,9 +37,9 @@
    每个附件绑定到最终 Actor。建议请求中携带 draftId + 稳定 messageId，重试同一次
    发送不得复制附件或重复发消息。取消草稿后按期限回收未引用数据。
 3. **提交。** Coding 的用户输入编码器接受 text + attachment refs，持久化到同一条
-   conversation.user_msg，不把任意硬盘路径、base64 或临时 URL写进历史。
+   conversation.user_msg，不把 base64 或临时 URL 写进历史，文件选区只记录会话内的来源路径。
    版本化附件描述含 kind、id、显示名、source、mime、bytes、sha256。用户选择的文本
-   或代码选区默认按发送时内容快照，不随工作区修改而变。实时引用另做明确的类型。
+   或代码选区在加入草稿时就确定内容，不随工作区后续修改而变。实时引用另做明确的类型。
 4. **编译。** 在 Coding 的上下文预算前解析本轮附件；短文本做带来源的用户数据块，
    图片确认为模型支持后转换为 provider 需要的输入，原图只在明确发送时交给选中的
    模型。大文件给受控引用和小摘要，不按后缀猜 MIME，不静默联网拉取任意 URL，
@@ -37,7 +49,7 @@
    的模型不能当作“已看到图”。
 
 首版只做：选图/粘贴 PNG、JPEG，加小文本文件；桌面预览、删除、发送、重开后回放
-同一份内容。再加代码选区、PDF、大目录和工具产物。暂不做任意远程 URL、自动读取
+同一份内容。已有文件/回复选区；再加 MCP 资源选择、PDF、大目录和工具产物。暂不做任意远程 URL、自动读取
 目录以及全量跨模型转写。
 
 ## 后台系统提示：可信运行事件，不是第二条系统提示词

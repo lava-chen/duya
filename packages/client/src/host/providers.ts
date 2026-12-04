@@ -1,3 +1,4 @@
+import { attachmentResolver } from "./attachment-store.js";
 import { spawn } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
@@ -202,6 +203,7 @@ export async function ensureModelProviders(
       resolveProfile: (id) =>
         options.profiles.find((p) => p.id === id) ??
         resolvePersistedModelProfile(options.dataDir, id),
+      resolveAttachment: attachmentResolver(options.dataDir),
       fetchImpl: options.fetchImpl,
     });
     stopLocal = () => server.close();
