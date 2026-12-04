@@ -7,6 +7,12 @@ import type { McpLogger, McpTransport, McpTransportHandlers } from "./types.js";
 
 const DEFAULT_STDERR_RING_BYTES = 64 * 1024;
 const GRACEFUL_CLOSE_MS = 1500;
+/**
+ * Hard cap on a single newline-delimited message. A server that emits an unbounded line must not
+ * be able to grow the client heap without limit, so exceeding it closes the transport instead of
+ * silently truncating (truncation would desynchronise JSON-RPC framing).
+ */
+const MAX_STDIO_LINE_BYTES = 8 * 1024 * 1024;
 
 const SAFE_BASE_ENV_KEYS = [
   "PATH",
@@ -127,6 +133,7 @@ export class StdioTransport implements McpTransport {
   private child: ChildProcess | null = null;
   private handlers: McpTransportHandlers | null = null;
   private stdoutBuf = "";
+  private stdoutBytes = 0;
   private closed = false;
   private readonly stderrRing: BoundedRingBuffer;
 
@@ -202,11 +209,28 @@ export class StdioTransport implements McpTransport {
 
     child.stdout?.setEncoding("utf8");
     child.stdout?.on("data", (chunk: string) => {
-      this.stdoutBuf += chunk;
-      let nl: number;
-      while ((nl = this.stdoutBuf.indexOf("\n")) !== -1) {
-        const line = this.stdoutBuf.slice(0, nl).trim();
-        this.stdoutBuf = this.stdoutBuf.slice(nl + 1);
+      let offset = 0;
+      while (offset < chunk.length && !this.closed) {
+        const newline = chunk.indexOf("\n", offset);
+        const fragment = chunk.slice(offset, newline === -1 ? chunk.length : newline);
+        this.stdoutBytes += Buffer.byteLength(fragment, "utf8");
+        if (this.stdoutBytes > MAX_STDIO_LINE_BYTES) {
+          this.options.logger?.error?.("MCP stdio line exceeded size limit; closing transport", {
+            serverId: this.options.serverId,
+            limitBytes: MAX_STDIO_LINE_BYTES,
+          });
+          this.stdoutBuf = "";
+          this.stdoutBytes = 0;
+          void this.close();
+          return;
+        }
+
+        this.stdoutBuf += fragment;
+        if (newline === -1) break;
+        const line = this.stdoutBuf.trim();
+        this.stdoutBuf = "";
+        this.stdoutBytes = 0;
+        offset = newline + 1;
         if (!line) continue;
         let msg: unknown;
         try {
