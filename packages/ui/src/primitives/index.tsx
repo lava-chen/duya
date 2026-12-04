@@ -9,3 +9,4 @@ export { Icon, type IconName } from "./icon";
 export { IconButton } from "./icon-button";
 export { Menu, MenuItem, MenuSearch, MenuSectionLabel, MenuSeparator, MenuSubmenu } from "./menu";
 export { Tooltip } from "./tooltip";
+export { HoverCard, type HoverCardDetail } from "./hover-card";

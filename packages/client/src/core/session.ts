@@ -83,6 +83,7 @@ export function toSessionSummary(actor: ActorRecord): SessionSummary {
     status: actor.status,
     title: extractActorTitle(actor),
     workspace: envWs ?? (wsMount ? wsMount.host_path : null),
+    environmentKind: actor.environment?.environment.kind ?? (wsMount ? "local" : undefined),
     cpSeq: actor.latest_cp_seq,
     parentActorId: actor.parent_actor_id,
     forkedFromActorId: actor.fork_source?.actor_id ?? null,

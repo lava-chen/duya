@@ -55,6 +55,7 @@ export interface SessionSummary {
   status: ActorStatus;
   title: string | null;
   workspace: string | null;
+  environmentKind?: EnvironmentBinding["environment"]["kind"];
   cpSeq: number;
   parentActorId: string | null;
   forkedFromActorId: string | null;

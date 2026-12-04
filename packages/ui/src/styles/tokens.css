@@ -53,6 +53,7 @@
     --duya-menu-width: 200px;
     --duya-overlay-gutter: 12px;
     --duya-menu-shadow: 0 8px 24px #0003;
+    --duya-hover-card-width: 16rem;
     --duya-tooltip-size: 13px;
     --duya-tooltip-radius: calc(var(--duya-radius-control) + var(--duya-space-1));
     --duya-hub-max-width: 880px;

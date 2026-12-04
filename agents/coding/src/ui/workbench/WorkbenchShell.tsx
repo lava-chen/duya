@@ -22,6 +22,7 @@ import styles from "./workbench-layout.module.css";
 import { visibleSessionTitle } from "./session-title";
 import { shellMessages } from "./messages";
 import { SessionRail } from "./session-rail";
+import { CommandPalette, type PaletteItem } from "./command-palette";
 import { WorkbenchStore } from "./workbench-store";
 
 class PanelCardErrorBoundary extends Component<
@@ -82,7 +83,6 @@ export function WorkbenchShell(props: WorkbenchShellProps) {
   const hostedToolbar = Boolean(titleActions);
   const store = useMemo(() => externalStore ?? new WorkbenchStore(!hostedToolbar), [externalStore, hostedToolbar]);
   const state = useSyncExternalStore(store.subscribe, store.getState, store.getState);
-  const [paletteQuery, setPaletteQuery] = useState("");
   const [branch, setBranch] = useState<string | null>(null);
   const [widePaneExpanded, setWidePaneExpanded] = useState(false);
 
@@ -211,11 +211,21 @@ export function WorkbenchShell(props: WorkbenchShellProps) {
     else void action.onSelect?.(workbenchCtx);
   };
 
-  const paletteItems: Array<{ key: string; label: string; description: string; run: () => void }> = useMemo(() => {
-    const query = paletteQuery.trim().toLowerCase();
-    const list: Array<{ key: string; label: string; description: string; run: () => void }> = [];
+  const paletteItems = useMemo(() => {
+    const list: PaletteItem[] = [];
+    const seenSessions = [...sessions].sort((a, b) => b.updatedAtMs - a.updatedAtMs);
+    if (onSelectSession) for (const session of seenSessions) {
+      const title = visibleSessionTitle(session.title, session.actorId === projection?.actorId ? projection : null);
+      list.push({
+        key: `session:${session.actorId}`, label: title || labels.newSession, icon: "coding",
+        description: session.workspace?.split(/[\\/]/).filter(Boolean).at(-1) ?? "",
+        keywords: session.workspace ?? undefined,
+        run: () => { store.closeCommandPalette(); void onSelectSession(session.actorId); },
+      });
+    }
     for (const cmd of commands as readonly UiExtensionCommand[]) {
       list.push({
+        icon: "terminal",
         key: `cmd:${cmd.id}`,
         label: `/${cmd.id}`,
         description: cmd.localizeDescription?.(locale) ?? cmd.description,
@@ -227,6 +237,7 @@ export function WorkbenchShell(props: WorkbenchShellProps) {
     }
     for (const page of panelPages) {
       list.push({
+        icon: page.icon ?? "panel",
         key: `panel:${page.id}`,
         label: `${labels.panel}: ${page.localizeTitle?.(locale) ?? page.title}`,
         description: page.id,
@@ -238,6 +249,7 @@ export function WorkbenchShell(props: WorkbenchShellProps) {
     }
     for (const action of hostActions ?? []) {
       list.push({
+        icon: action.icon ?? "settings",
         key: `host:${action.id}`,
         label: action.label,
         description: action.id,
@@ -247,11 +259,8 @@ export function WorkbenchShell(props: WorkbenchShellProps) {
         },
       });
     }
-    if (!query) return list;
-    return list.filter(
-      (item) => item.label.toLowerCase().includes(query) || item.description.toLowerCase().includes(query),
-    );
-  }, [commands, panelPages, hostActions, paletteQuery, workbenchCtx, store, locale, labels]);
+    return list;
+  }, [commands, panelPages, hostActions, workbenchCtx, store, locale, labels, sessions, onSelectSession, projection]);
 
   const drawerTab: UiPanelPageTab | null = state.drawer
     ? { id: state.drawer.pageId, pageId: state.drawer.pageId, title: drawerTitle, params: state.drawer.params ?? undefined }
@@ -269,7 +278,7 @@ export function WorkbenchShell(props: WorkbenchShellProps) {
 
   const moreMenu = (
           <Menu label={labels.more} placement="bottom-end">
-            {hostedToolbar && <MenuItem icon="search" onClick={() => { setPaletteQuery(""); store.openCommandPalette(); }}>{labels.openCommands}</MenuItem>}
+            {hostedToolbar && <MenuItem icon="search" onClick={() => { store.openCommandPalette(); }}>{labels.openCommands}</MenuItem>}
             {onToggleRawMode && (
               <MenuItem icon="inspector" aria-pressed={rawMode} onClick={onToggleRawMode}>{labels.toggleRaw}</MenuItem>
             )}
@@ -326,7 +335,6 @@ export function WorkbenchShell(props: WorkbenchShellProps) {
             onClick={() => store.toggleSidebar()} />}
           <IconButton icon="search" label={labels.openCommands} shortcut={["⌘", "K"]}
             onClick={() => {
-              setPaletteQuery("");
               store.openCommandPalette();
             }} />
           {!sidebarHost && <>
@@ -426,50 +434,10 @@ export function WorkbenchShell(props: WorkbenchShellProps) {
         )}
       </div>
 
-      {state.commandPaletteOpen ? (
-        <div
-          role="dialog"
-          aria-label={labels.palette}
-          className="fixed inset-0 z-50 flex items-start justify-center bg-black/40 pt-20"
-          onClick={() => store.closeCommandPalette()}
-        >
-          <div
-            className="w-full max-w-md overflow-hidden rounded-xl border border-[var(--command-menu-border)] bg-[var(--command-menu-bg)] shadow-lg"
-            onClick={(e) => e.stopPropagation()}
-          >
-            <input
-              type="text"
-              autoFocus
-              value={paletteQuery}
-              onChange={(e) => setPaletteQuery(e.target.value)}
-              aria-label={labels.search}
-              placeholder={labels.search}
-              className="w-full border-b border-[var(--border-weak)] bg-transparent px-3.5 py-2.5 text-xs text-[var(--text)] outline-none"
-            />
-            <div className="max-h-64 overflow-y-auto p-1.5">
-              {paletteItems.length === 0 ? (
-                <div className="px-3 py-2 text-xs text-[var(--command-menu-muted)]">
-                  {labels.noCommands}
-                </div>
-              ) : (
-                paletteItems.map((item) => (
-                  <button
-                    key={item.key}
-                    type="button"
-                    onClick={item.run}
-                    className="flex w-full items-center justify-between rounded-lg px-3 py-2 text-left text-xs hover:bg-[var(--command-menu-selected)]"
-                  >
-                    <span className="font-medium text-[var(--text)]">{item.label}</span>
-                    <span className="text-[11px] text-[var(--command-menu-muted)]">
-                      {item.description}
-                    </span>
-                  </button>
-                ))
-              )}
-            </div>
-          </div>
-        </div>
-      ) : null}
+      {state.commandPaletteOpen && <CommandPalette items={paletteItems} title={labels.palette}
+        search={locale.toLowerCase().startsWith("zh") ? "搜索会话、工作区和命令…" : "Search sessions, workspaces and commands…"}
+        empty={locale.toLowerCase().startsWith("zh") ? "没有匹配结果" : "No matching results"}
+        closeLabel={labels.close} onClose={() => store.closeCommandPalette()} />}
     </div>
   );
 }

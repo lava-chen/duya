@@ -117,6 +117,18 @@
   .duya-menu-trigger > span { min-inline-size: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
   .duya-menu-trigger > .duya-icon { flex: none; }
   .duya-tooltip { z-index: 1001; display: flex; align-items: center; gap: var(--duya-space-2); pointer-events: none; padding: var(--duya-space-1) var(--duya-space-2); border: 1px solid var(--duya-border-subtle, #8885); border-radius: var(--duya-tooltip-radius); background: var(--duya-bg-elevated, Canvas); color: var(--duya-text-primary, CanvasText); font-size: var(--duya-tooltip-size); }
+  .duya-hover-card {
+    z-index: 1001; display: grid; gap: var(--duya-space-2); box-sizing: border-box;
+    inline-size: max-content; max-inline-size: min(var(--duya-hover-card-width), calc(100vw - 2 * var(--duya-space-2)));
+    overflow-wrap: anywhere; padding: var(--duya-space-3);
+    border: 1px solid var(--duya-border-subtle); border-radius: var(--duya-radius-md);
+    background: var(--duya-bg-elevated); color: var(--duya-text-primary);
+    font: var(--duya-tooltip-size)/1.4 var(--duya-font-sans); user-select: none;
+  }
+  .duya-hover-card > strong { font-weight: 550; }
+  .duya-hover-card-detail { display: flex; gap: var(--duya-space-2); align-items: start; color: var(--duya-text-secondary); }
+  .duya-hover-card-detail .duya-icon { margin-block-start: 2px; }
+  .duya-hover-card-detail small { display: block; font: inherit; }
   .duya-tooltip kbd { padding-inline: var(--duya-space-1); border-radius: var(--duya-radius-control); background: var(--duya-bg-selected, #8883); font: inherit; color: var(--duya-text-secondary, GrayText); }
   .duya-list-row[data-selected] .duya-icon-button:not(:disabled):hover { background: color-mix(in srgb, currentColor 10%, transparent); }
 }
