@@ -1,0 +1,114 @@
+import type { VirtualFsClient } from "@duya/harness-sdk";
+import type { HarnessExtension } from "../extensions/types.js";
+import type { CommonControlState } from "../../protocol.js";
+
+export const DEFAULT_SKILLS_DIRS = [
+  "/agent/skills",
+  "/workspace/.duya/skills",
+] as const;
+
+export interface SkillSummary {
+  name: string;
+  description: string;
+  path: string;
+  content: string;
+}
+
+function parseSkillFrontmatter(
+  fallbackName: string,
+  raw: string,
+): { name: string; description: string } {
+  const trimmed = raw.trim();
+  if (trimmed.startsWith("---")) {
+    const endIdx = trimmed.indexOf("\n---", 3);
+    if (endIdx !== -1) {
+      const fm = trimmed.slice(3, endIdx);
+      let name = fallbackName;
+      let description = "";
+      for (const line of fm.split("\n")) {
+        const colon = line.indexOf(":");
+        if (colon <= 0) continue;
+        const key = line.slice(0, colon).trim();
+        const val = line.slice(colon + 1).trim().replace(/^["']|["']$/g, "");
+        if (key === "name" && val) name = val;
+        if (key === "description" && val) description = val;
+      }
+      return { name, description };
+    }
+  }
+
+  const firstLine = trimmed
+    .split("\n")
+    .map((l) => l.trim())
+    .find((l) => l.length > 0 && !l.startsWith("#"));
+  return {
+    name: fallbackName,
+    description: firstLine ?? "",
+  };
+}
+
+/**
+ * Discovers `SKILL.md` assets strictly via Kernel `ctx.fs` (`readdir` + `readText`).
+ * Missing or unmounted skill directories are ignored safely.
+ */
+export async function loadSkills(
+  fs: VirtualFsClient,
+  dirs: ReadonlyArray<string> = DEFAULT_SKILLS_DIRS,
+): Promise<SkillSummary[]> {
+  const seen = new Set<string>();
+  const skills: SkillSummary[] = [];
+
+  for (const dir of dirs) {
+    const baseDir = dir.replace(/\/+$/, "");
+    let entries;
+    try {
+      entries = await fs.readdir(baseDir);
+    } catch {
+      continue;
+    }
+
+    for (const entry of entries) {
+      if (entry.kind !== "dir") continue;
+      const skillPath = `${baseDir}/${entry.name}/SKILL.md`;
+      try {
+        const content = await fs.readText(skillPath);
+        if (!content || !content.trim()) continue;
+        const meta = parseSkillFrontmatter(entry.name, content);
+        if (seen.has(meta.name)) continue;
+        seen.add(meta.name);
+        skills.push({
+          name: meta.name,
+          description: meta.description,
+          path: skillPath,
+          content,
+        });
+      } catch {
+        // Ignore unreadable skill entry.
+      }
+    }
+  }
+
+  return skills;
+}
+
+/**
+ * Injects discovered skill summaries into the `pinnedPrefix` context slot.
+ */
+export function createSkillsExtension<
+  TControl extends CommonControlState = CommonControlState,
+>(skills: ReadonlyArray<SkillSummary>): HarnessExtension<TControl> {
+  const lines = skills.map((s) =>
+    s.description
+      ? `- ${s.name} (${s.path}): ${s.description}`
+      : `- ${s.name} (${s.path})`,
+  );
+  const block =
+    lines.length > 0 ? `<available_skills>\n${lines.join("\n")}\n</available_skills>` : "";
+
+  return {
+    name: "skills",
+    async contextSlots() {
+      return block ? { pinnedPrefix: [block] } : {};
+    },
+  };
+}

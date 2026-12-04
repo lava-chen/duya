@@ -1,11 +1,14 @@
+import { execFile } from "node:child_process";
+import { promisify } from "node:util";
+import { UiSessionHub } from "@duya/client";
 import fs from "node:fs";
 import http from "node:http";
 import os from "node:os";
 import path from "node:path";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { ensureLocalHost, resolveKerneldBinary } from "@duya/client/host";
-import { getAgentCommands, isSessionRunning } from "@duya/client";
-import type { ConversationStateEntryData } from "@duya/harness/traits/conversation";
+import { encodeCodingInput, getAgentCommands, isSessionRunning } from "@duya/agent-coding/presentation";
+import type { ConversationStateEntryData } from "../../../agents/coding/src/protocol.js";
 import { bindCliAgentClientAction, resolveCliDistribution } from "./distribution.js";
 import { runJsonMode } from "./modes/json.js";
 import { runPrintMode } from "./modes/print.js";
@@ -33,6 +36,7 @@ describe.skipIf(!kerneldExists)("Stage 2 Cross-Process CLI/TUI E2E", () => {
   let dataDir: string;
   let mockServer: http.Server;
   let mockBaseUrl: string;
+  let releaseBackgroundHold: (() => void) | undefined;
   let releaseCancelHold: (() => void) | null = null;
 
   beforeAll(async () => {
@@ -60,7 +64,7 @@ describe.skipIf(!kerneldExists)("Stage 2 Cross-Process CLI/TUI E2E", () => {
         : (content ?? []).map((part) => part.type === "text" ? part.text ?? "" : "").join("\n");
       // Runtime notices can append another user message after a tool result.
       // Match the test scenario rather than assuming the final user message is the prompt.
-      const scenarios = ["run_bash_trap", "steer_during_tool", "my_steer_note", "after_fork_prompt", "slow_cancel_turn"];
+      const scenarios = ["hold_background_turn", "ask_coding_question", "run_bash_trap", "steer_during_tool", "my_steer_note", "after_fork_prompt", "slow_cancel_turn"];
       const lastUserIdx = messages.findLastIndex((m) => m.role === "user" && scenarios.some((scenario) => textOf(m.content).includes(scenario)));
       const lastUserText = lastUserIdx >= 0 ? textOf(messages[lastUserIdx]!.content) : "";
       // Compaction snapshots pin earlier user text; the newest scenario appears last.
@@ -81,7 +85,21 @@ describe.skipIf(!kerneldExists)("Stage 2 Cross-Process CLI/TUI E2E", () => {
         res.write(`data: ${JSON.stringify(obj)}\n\n`);
       };
 
-      if (lastUser.includes("run_bash_trap")) {
+      if (lastUser.includes("hold_background_turn")) {
+        sendChunk({ choices: [{ delta: { content: "Background " } }] });
+        await new Promise<void>(resolve => { releaseBackgroundHold = resolve; });
+        sendChunk({ choices: [{ delta: { content: "finished." }, finish_reason: "stop" }] });
+      } else if (lastUser.includes("ask_coding_question")) {
+        if (toolsAfterUser === 0) {
+          sendChunk({ choices: [{ delta: { tool_calls: [{ index: 0, id: "question_1", function: {
+            name: "ask_user", arguments: JSON.stringify({ questions: [{ id: "continue", question: "Continue?" }] }),
+          } }] } }] });
+          sendChunk({ choices: [{ finish_reason: "tool_calls", delta: {} }] });
+        } else {
+          sendChunk({ choices: [{ delta: { content: "Answer received." } }] });
+          sendChunk({ choices: [{ finish_reason: "stop", delta: {} }] });
+        }
+      } else if (lastUser.includes("run_bash_trap")) {
         if (toolsAfterUser === 0) {
           sendChunk({
             choices: [
@@ -206,7 +224,7 @@ describe.skipIf(!kerneldExists)("Stage 2 Cross-Process CLI/TUI E2E", () => {
     const dist = resolveCliDistribution();
     const host = await startHost(dist);
     const controller = new TuiController({
-      sessions: host.sessions,
+      sessions: host.sessions.withPresentation(dist.presentation),
       harnessName: host.defaultHarnessName!,
       defaultProtocol: dist.defaultProtocol,
       defaultTraits: dist.defaultTraits,
@@ -370,13 +388,103 @@ describe.skipIf(!kerneldExists)("Stage 2 Cross-Process CLI/TUI E2E", () => {
     }
   }, 35_000);
 
+  it("keeps a streaming Coding actor subscribed when another session takes focus", async () => {
+    const dist = resolveCliDistribution();
+    const host = await startHost(dist);
+    const hub = new UiSessionHub({
+      client: host.sessions.withPresentation(dist.presentation),
+      keepAlive: dist.presentation.keepAlive,
+      maxIdleHandles: 0,
+    });
+    const input = {
+      harnessSpec: { type: "template" as const, name: dist.defaultHarnessName },
+      protocol: dist.defaultProtocol, traits: [...dist.defaultTraits], grants: dist.grants,
+      mounts: [{ virtual_path: "/workspace", host_path: workspaceDir, mode: "read_write" as const }],
+    };
+    try {
+      const firstId = await hub.createAndFocus(input);
+      const first = hub.getActive()!;
+      await first.send(encodeCodingInput("hold_background_turn"));
+      await waitFor(() => Object.values(first.store.getSnapshot().ephemeralByCallId)
+        .some(call => call.text.includes("Background")), "first stream");
+      const secondId = await hub.createAndFocus(input);
+      expect(hub.getSnapshot().activeActorId).toBe(secondId);
+      expect(hub.getHandle(firstId)).toBe(first);
+      releaseBackgroundHold?.();
+      await waitFor(() => first.store.getSnapshot().entries.find(entry =>
+        entry.kind === "conversation.assistant_turn" && JSON.stringify(entry.data).includes("Background finished.")),
+        "background completion");
+      expect(first.store.getSnapshot().ephemeralByCallId).toEqual({});
+    } finally {
+      releaseBackgroundHold?.();
+      await hub.dispose();
+      await host.dispose();
+    }
+  });
+
+  it("runs the built CLI in --print and JSON modes and exits after the final assistant turn", async () => {
+    const run = promisify(execFile);
+    const cli = path.resolve(import.meta.dirname, "../dist/index.js");
+    if (!fs.existsSync(cli)) await run("npm", ["run", "-w", "@duya/cli", "build"]);
+    const dist = resolveCliDistribution();
+    const host = await startHost(dist);
+    fs.writeFileSync(path.join(dataDir, "models.json"), JSON.stringify({ profiles: host.profiles }));
+    const options = { env: { ...process.env, DUYA_DATA_DIR: dataDir }, timeout: 7_000 };
+    try {
+      const text = await run(process.execPath, [cli, "--print", "--prompt", "hello", "--cwd", workspaceDir], options);
+      expect(text.stdout).toBe("ok\n");
+      const json = await run(process.execPath, [cli, "run", "--json", "--prompt", "hello", "--cwd", workspaceDir], options);
+      const events = json.stdout.trim().split("\n").map(line => JSON.parse(line));
+      expect(events.some(event => event.type === "entry" && event.entry.kind === "conversation.assistant_turn")).toBe(true);
+      expect(events.at(-1)).toMatchObject({ type: "done", stopReason: "end_turn" });
+    } finally {
+      await host.dispose();
+    }
+  });
+
+  it("reopens a pending question, sends its answer, and completes the original turn", async () => {
+    const dist = resolveCliDistribution();
+    const host = await startHost(dist);
+    const sessions = host.sessions.withPresentation(dist.presentation);
+    try {
+      const { actor_id } = await sessions.createSession({
+        harnessSpec: { type: "template", name: dist.defaultHarnessName },
+        protocol: dist.defaultProtocol, traits: [...dist.defaultTraits], grants: dist.grants,
+        mounts: [{ virtual_path: "/workspace", host_path: workspaceDir, mode: "read_write" }],
+      });
+      const first = await sessions.openSession(actor_id);
+      await first.send(encodeCodingInput("ask_coding_question"));
+      await vi.waitFor(() => expect(first.store.getSnapshot().entries.map(entry => entry.data))
+        .toContainEqual(expect.objectContaining({ kind: "interaction.requested", toolCallId: "question_1" })), { timeout: 3000 });
+      const question = first.store.getSnapshot().pendingInteraction;
+      expect(question).toMatchObject({ toolCallId: "question_1" });
+      await first.close();
+
+      const next = await sessions.openSession(actor_id);
+      try {
+        expect(next.store.getSnapshot().pendingInteraction).toEqual(question);
+        expect(isSessionRunning(next.store.getSnapshot())).toBe(false);
+        await next.respondInteraction(question!.id, { answers: { continue: "Yes" } });
+        await waitFor(() => next.store.getSnapshot().entries.find(entry =>
+          entry.kind === "conversation.assistant_turn" && JSON.stringify(entry.data).includes("Answer received.")),
+          "assistant consumed the recovered answer");
+        expect(next.store.getSnapshot().pendingInteraction).toBeNull();
+      } finally {
+        await next.close();
+      }
+    } finally {
+      await host.dispose();
+    }
+  });
+
   it("reports required approval in ask mode and completes the same command in auto-approve", async () => {
     const ask = resolveCliDistribution();
     const fullAccess = resolveCliDistribution("auto-approve");
     const host = await startHost(ask);
     const cwd = fs.mkdtempSync(path.join(tmpDir, "permissions-"));
     const base = {
-      host,
+      host: { ...host, sessions: host.sessions.withPresentation(ask.presentation) },
+      codec: ask.codec,
       cwd,
       prompt: "run_bash_trap",
       harnessName: ask.defaultHarnessName,

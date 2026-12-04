@@ -1,21 +1,22 @@
-import { isSessionRunning, type SessionProjection } from "./projection.js";
-import type { CreateSessionInput, DuyaSessionClient, OpenSessionHandle, SessionSummary } from "./session.js";
+import type { SessionProjection, SessionPort } from "@duya/plugin/session";
+import type { CreateSessionInput, OpenSessionHandle, SessionSummary } from "@duya/plugin/session";
 
-export interface UiSessionHubOptions {
-  readonly client: DuyaSessionClient;
+export interface UiSessionHubOptions<S extends SessionProjection = SessionProjection> {
+  readonly client: Pick<SessionPort<S>, "createSession" | "openSession" | "listSessionSummaries">;
   readonly includeSession?: (session: SessionSummary) => boolean;
   /** Maximum number of idle, unpinned background session handles to retain (default 6). */
   readonly maxIdleHandles?: number;
+  readonly keepAlive?: (state: S) => boolean;
 }
 
-export interface UiSessionHubSnapshot {
+export interface UiSessionHubSnapshot<S extends SessionProjection = SessionProjection> {
   readonly activeActorId: string | null;
-  readonly activeProjection: SessionProjection | null;
+  readonly activeProjection: S | null;
   readonly summaries: ReadonlyArray<SessionSummary>;
 }
 
-interface ManagedSessionEntry {
-  readonly handle: OpenSessionHandle;
+interface ManagedSessionEntry<S extends SessionProjection = SessionProjection> {
+  readonly handle: OpenSessionHandle<S>;
   lastAccessedMs: number;
   readonly unsub: () => void;
 }
@@ -27,23 +28,26 @@ interface ManagedSessionEntry {
  * (active, pinned, streaming, or pending-interaction) while LRU-evicting idle
  * background handles and exposing a `useSyncExternalStore`-compatible snapshot.
  */
-export class UiSessionHub {
-  private readonly client: DuyaSessionClient;
+export class UiSessionHub<S extends SessionProjection = SessionProjection> {
+  private readonly client: Pick<SessionPort<S>, "createSession" | "openSession" | "listSessionSummaries">;
   private readonly maxIdleHandles: number;
+  private readonly keepAlive?: (state: S) => boolean;
   private readonly includeSession: UiSessionHubOptions["includeSession"];
-  private readonly entries = new Map<string, ManagedSessionEntry>();
+  private readonly entries = new Map<string, ManagedSessionEntry<S>>();
   private readonly pinned = new Set<string>();
   private readonly listeners = new Set<() => void>();
   private activeActorId: string | null = null;
+  private focusRequest = 0;
   private summaries: SessionSummary[] = [];
-  private snapshot: UiSessionHubSnapshot = {
+  private snapshot: UiSessionHubSnapshot<S> = {
     activeActorId: null,
     activeProjection: null,
     summaries: [],
   };
 
-  constructor(options: UiSessionHubOptions) {
+  constructor(options: UiSessionHubOptions<S>) {
     this.client = options.client;
+    this.keepAlive = options.keepAlive;
     this.includeSession = options.includeSession;
     this.maxIdleHandles = Math.max(0, options.maxIdleHandles ?? 6);
   }
@@ -55,7 +59,7 @@ export class UiSessionHub {
     };
   };
 
-  getSnapshot = (): UiSessionHubSnapshot => this.snapshot;
+  getSnapshot = (): UiSessionHubSnapshot<S> => this.snapshot;
 
   private emitChange(): void {
     const activeHandle = this.activeActorId
@@ -71,12 +75,12 @@ export class UiSessionHub {
     }
   }
 
-  getActive(): OpenSessionHandle | null {
+  getActive(): OpenSessionHandle<S> | null {
     if (!this.activeActorId) return null;
     return this.entries.get(this.activeActorId)?.handle ?? null;
   }
 
-  getHandle(actorId: string): OpenSessionHandle | null {
+  getHandle(actorId: string): OpenSessionHandle<S> | null {
     return this.entries.get(actorId)?.handle ?? null;
   }
 
@@ -100,10 +104,11 @@ export class UiSessionHub {
     return this.summaries;
   }
 
-  async openOrFocus(actorId: string): Promise<OpenSessionHandle> {
+  async openOrFocus(actorId: string): Promise<OpenSessionHandle<S>> {
     if (this.includeSession && !this.summaries.some(s => s.actorId === actorId)) {
       throw new Error("Session is not available in this view");
     }
+    const request = ++this.focusRequest;
     const existing = this.entries.get(actorId);
     if (existing) {
       existing.lastAccessedMs = Date.now();
@@ -114,6 +119,10 @@ export class UiSessionHub {
     }
 
     const handle = await this.client.openSession(actorId);
+    if (request !== this.focusRequest) {
+      await handle.close();
+      throw Object.assign(new Error("Session focus changed"), { name: "AbortError" });
+    }
     const unsub = handle.store.subscribe(() => {
       this.emitChange();
     });
@@ -135,17 +144,15 @@ export class UiSessionHub {
     return spawned.actor_id;
   }
 
-  private isKeepalive(actorId: string, entry: ManagedSessionEntry): boolean {
+  private isKeepalive(actorId: string, entry: ManagedSessionEntry<S>): boolean {
     if (actorId === this.activeActorId) return true;
     if (this.pinned.has(actorId)) return true;
     const snap = entry.handle.store.getSnapshot();
-    if (isSessionRunning(snap)) return true;
-    if (snap.pendingInteraction != null) return true;
-    return false;
+    return snap.pendingTraps.length > 0 || Boolean(this.keepAlive?.(snap));
   }
 
   private async evictIdleHandles(): Promise<void> {
-    const evictable: Array<{ actorId: string; entry: ManagedSessionEntry }> = [];
+    const evictable: Array<{ actorId: string; entry: ManagedSessionEntry<S> }> = [];
     for (const [actorId, entry] of this.entries) {
       if (!this.isKeepalive(actorId, entry)) {
         evictable.push({ actorId, entry });
@@ -163,6 +170,7 @@ export class UiSessionHub {
   }
 
   async dispose(): Promise<void> {
+    this.focusRequest++;
     this.activeActorId = null;
     this.pinned.clear();
     const all = [...this.entries.values()];

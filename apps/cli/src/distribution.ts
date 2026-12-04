@@ -1,3 +1,4 @@
+import { codingPresentation, encodeCodingInput, readTurnCompletion } from "@duya/agent-coding/presentation";
 import { existsSync } from "node:fs";
 import { createRequire } from "node:module";
 import path from "node:path";
@@ -10,7 +11,7 @@ import {
   type CodingPermissionMode,
 } from "@duya/agent-coding/permissions";
 import type { HarnessCommandRegistration, LocalHostHandle } from "@duya/client/host";
-import type { AgentCommandDescriptor } from "@duya/harness/protocol";
+import type { AgentCommandDescriptor } from "@duya/agent-coding/presentation";
 import type { GrantSpec } from "@duya/protocol";
 import type { TuiAgentClientAction } from "./tui/extensions/types.js";
 import pkg from "../package.json" with { type: "json" };
@@ -66,6 +67,9 @@ export function resolveBundledPluginDirs(): string[] {
 }
 
 export interface CliDistributionContext {
+  readonly defaultTuiExtension: typeof loadBundledAgentTuiExtension;
+  readonly presentation: typeof codingPresentation;
+  readonly codec: { encodeInput: typeof encodeCodingInput; turnCompletion: typeof readTurnCompletion };
   readonly bundledPluginDirs: ReadonlyArray<string>;
   readonly harnesses: HarnessCommandRegistration[];
   readonly grants: GrantSpec[];
@@ -78,6 +82,9 @@ export interface CliDistributionContext {
 export function resolveCliDistribution(permissionMode: CodingPermissionMode = "ask"): CliDistributionContext {
   const defaultHarness = resolveCodingAgentHarness();
   return {
+    defaultTuiExtension: loadBundledAgentTuiExtension,
+    presentation: codingPresentation,
+    codec: { encodeInput: encodeCodingInput, turnCompletion: readTurnCompletion },
     bundledPluginDirs: resolveBundledPluginDirs(),
     harnesses: [defaultHarness],
     grants: buildCodingGrants(permissionMode),

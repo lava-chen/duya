@@ -9,7 +9,7 @@ export default defineConfig({
   publicDir: false,
   cacheDir: path.join(repoRoot, '.cache', process.env.DUYA_MOCK_UI === '1' ? 'vite-mock' : 'vite-desktop'),
   plugins: [react()],
-  css: { postcss: path.join(repoRoot, 'packages/client') },
+  css: { postcss: path.join(repoRoot, 'agents/coding') },
   base: './',
   resolve: {
     // Resolve `.ts` before `.js` so the dev server always picks up the

@@ -1,11 +1,16 @@
-import type { KernelClient } from "@duya/client-sdk";
+import type { RegisterProviderRequest } from "@duya/protocol";
 import type { McpManager, McpManagerEvent } from "../manager.js";
 import { buildMcpServerPrefix } from "../schema/uri.js";
 import type { McpLogger } from "../transports/types.js";
 import { buildServerDescriptors } from "./descriptors.js";
 
 export interface McpKernelMountControllerOptions {
-  client: KernelClient;
+  client: {
+    resources: {
+      registerProvider(request: RegisterProviderRequest): Promise<unknown>;
+      unregisterProvider(prefix: string): Promise<unknown>;
+    };
+  };
   manager: McpManager;
   socketPath: string;
   logger?: McpLogger;

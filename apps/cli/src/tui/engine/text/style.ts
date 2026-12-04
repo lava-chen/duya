@@ -4,7 +4,7 @@ import type {
   Style,
   StyledLine,
   ThemeTokens,
-} from "@duya/tui-sdk";
+} from "@duya/tui";
 import type { UiEvent } from "../terminal/input-parser.js";
 
 export type {
@@ -15,7 +15,7 @@ export type {
   StyledLine,
   StyledSpan,
   ThemeTokens,
-} from "@duya/tui-sdk";
+} from "@duya/tui";
 
 export interface RenderContext {
   readonly theme: ThemeTokens;

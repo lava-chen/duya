@@ -2,9 +2,10 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
-import { SessionStore, type DuyaSessionClient, type OpenSessionHandle, type SessionSummary } from "@duya/client";
+import { SessionStore, type DuyaSessionClient, type OpenSessionHandle } from "../../../agent-session.js";
+import { type SessionSummary } from "@duya/client";
 import { HostModelRegistryService } from "@duya/client/host";
-import { ARTIFACTS_TRAIT_ID, CONVERSATION_TRAIT_ID, INTERACTION_TRAIT_ID } from "@duya/harness/protocol";
+import { ARTIFACTS_TRAIT_ID, CONVERSATION_TRAIT_ID, INTERACTION_TRAIT_ID } from "../../../../../../agents/coding/src/protocol.js";
 import { TuiController } from "./controller.js";
 import { SessionShell } from "./session-shell.js";
 
@@ -33,7 +34,7 @@ function makeFakeSessionClient() {
   const getStore = (id: string) => {
     let s = stores.get(id);
     if (!s) {
-      s = new SessionStore(id, TEST_PROTOCOL_ID, "ACTIVE", [...TEST_TRAITS]);
+      s = new SessionStore(id, TEST_PROTOCOL_ID, summaries.find(summary => summary.actorId === id)?.status ?? "ACTIVE", [...TEST_TRAITS]);
       stores.set(id, s);
     }
     return s;
@@ -408,20 +409,6 @@ describe("TuiController", () => {
       createdAtMs: 100,
       updatedAtMs: 200,
     });
-    fake.getStore("actor_failed").dispatch({
-      type: "journal_event",
-      event: {
-        actor_id: "actor_failed",
-        seq: 1,
-        epoch: 1,
-        event_type: "ACTOR_FAILED",
-        correlation_id: null,
-        causation_ref: null,
-        payload: {},
-        created_at_ms: 200,
-      },
-    });
-
     const controller = new TuiController({
       sessions: fake.client,
       harnessName: "test-harness",

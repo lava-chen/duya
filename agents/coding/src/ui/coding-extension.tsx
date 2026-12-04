@@ -7,8 +7,8 @@ import {
   type CodingQuestionItem,
   type CodingQuestionOption,
 } from "../protocol.js";
-import type { PendingInteraction } from "@duya/harness/traits/interaction";
-import type { UiExtension, UiRenderContext } from "@duya/client/host";
+import type { PendingInteraction } from "../protocol.js";
+import type { UiExtension, UiRenderContext } from "./extensions/rendering";
 
 function strField(input: Record<string, unknown>, ...keys: string[]): string | undefined {
   for (const key of keys) {

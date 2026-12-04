@@ -1,6 +1,9 @@
 #!/usr/bin/env node
 import path from "node:path";
-import { createLocalWorkspaceBinding } from "@duya/client";
+import { readEnvironmentTarget } from "./environment-target.js";
+import { loadSandboxConfig } from "./sandbox-config.js";
+import { provisionWorktree } from "./commands/workspace.js";
+import { createLocalWorkspaceBinding, sessionPort } from "@duya/client";
 import { HOST_PROFILE_NOTICE, parseSecurityProfile } from "./tui/session-profile.js";
 import type { CodingPermissionMode } from "@duya/agent-coding/permissions";
 import { defaultDataDir, ensureLocalHost } from "@duya/client/host";
@@ -8,14 +11,14 @@ import { runAgentCommand } from "./commands/agent.js";
 import { runKernelCommand } from "./commands/kernel.js";
 import { runPluginCommand } from "./commands/plugin.js";
 import { runSessionCommand } from "./commands/session.js";
-import { bindCliAgentClientAction, loadBundledAgentTuiExtension, resolveCliDistribution } from "./distribution.js";
+import { bindCliAgentClientAction, resolveCliDistribution } from "./distribution.js";
 import { runInteractiveMode } from "./modes/interactive.js";
 import { runJsonMode } from "./modes/json.js";
 import { runPrintMode } from "./modes/print.js";
 import type { ThemeName } from "./tui/theme.js";
 
 interface ParsedCli {
-  command: "tui" | "run" | "session" | "sessions" | "agent" | "kernel" | "plugin" | "help";
+  command: "tui" | "run" | "session" | "sessions" | "agent" | "kernel" | "plugin" | "workspace" | "help";
   rest: string[];
   prompt: string | null;
   json: boolean;
@@ -41,6 +44,7 @@ function parseCli(argv: string[]): ParsedCli {
       first === "agent" ||
       first === "kernel" ||
       first === "plugin" ||
+      first === "workspace" ||
       first === "help"
     ) {
       command = first;
@@ -51,8 +55,12 @@ function parseCli(argv: string[]): ParsedCli {
 
   let prompt: string | null = null;
   let json = false;
+  let print = false;
   let cwd = process.cwd();
   const roots: string[] = [];
+  let sandboxConfig: string | undefined;
+  let environmentTarget: string | undefined;
+  let rawCwd: string | undefined;
   let profile: ReturnType<typeof parseSecurityProfile> | undefined;
   let actorId: string | null = null;
   let permissions: CodingPermissionMode = "ask";
@@ -64,16 +72,29 @@ function parseCli(argv: string[]): ParsedCli {
     const a = args[i]!;
     if (a === "--prompt" || a === "-p") {
       prompt = args[++i] ?? "";
+    } else if (a === "--print") {
+      print = true;
+      if (prompt === null && args[i + 1] && !args[i + 1]!.startsWith("-")) prompt = args[++i]!;
     } else if (a === "--json") {
       json = true;
     } else if (a === "--cwd") {
-      cwd = path.resolve(args[++i] ?? process.cwd());
+      rawCwd = args[++i];
+      if (!rawCwd || rawCwd.startsWith("--")) throw new Error("--cwd requires a directory");
+      cwd = path.resolve(rawCwd);
+    } else if (a === "--environment") {
+      const file = args[++i];
+      if (!file || file.startsWith("--")) throw new Error("--environment requires a target JSON file");
+      environmentTarget = path.resolve(file);
+    } else if (a === "--sandbox-config") {
+      const file = args[++i];
+      if (!file || file.startsWith("--")) throw new Error("--sandbox-config requires a JSON file");
+      sandboxConfig = path.resolve(file);
     } else if (a === "--profile") {
       profile = parseSecurityProfile(args[++i]);
     } else if (a === "--root") {
       const root = args[++i];
       if (!root || root.startsWith("--")) throw new Error("--root requires a directory");
-      roots.push(path.resolve(root));
+      roots.push(root);
     } else if (a === "--actor") {
       actorId = args[++i] ?? null;
     } else if (a === "--permissions") {
@@ -95,14 +116,28 @@ function parseCli(argv: string[]): ParsedCli {
     }
   }
 
-  if (prompt !== null && command === "tui") {
+  if ((print || prompt !== null) && command === "tui") {
     command = "run";
   }
 
-  const startNewSession = profile !== undefined || roots.length > 0;
-  if (startNewSession && actorId) throw new Error("--profile and --root require a new session. Remove --actor.");
-  return { command, rest, prompt, json, cwd, actorId, permissions, inline, theme,
-    environment: createLocalWorkspaceBinding(cwd, profile, roots), startNewSession };
+  const startNewSession = profile !== undefined || roots.length > 0 || sandboxConfig !== undefined || environmentTarget !== undefined;
+  if (startNewSession && actorId) throw new Error("Session isolation options require a new session. Remove --actor.");
+  const environment = createLocalWorkspaceBinding(cwd, profile, roots.map((root) => path.resolve(root)));
+  if (environmentTarget) {
+    if (!rawCwd?.startsWith("/") || roots.some((root) => !root.startsWith("/"))) {
+      throw new Error("--environment requires an absolute target --cwd and absolute --root paths");
+    }
+    environment.environment = readEnvironmentTarget(environmentTarget);
+  }
+  if (sandboxConfig) {
+    const overrides = loadSandboxConfig(sandboxConfig, environmentTarget !== undefined);
+    environment.overrides = {
+      ...environment.overrides,
+      ...overrides,
+      deny_read: [...environment.overrides.deny_read, ...(overrides.deny_read ?? [])],
+    };
+  }
+  return { command, rest, prompt, json, cwd, actorId, permissions, inline, theme, environment, startNewSession };
 }
 
 function printHelp(): void {
@@ -110,12 +145,14 @@ function printHelp(): void {
     [
       "Usage:",
       "  duya [tui] [--actor <id>] [--cwd <dir>] [--theme dark|light] [--permissions ask|auto-approve] [--inline]",
-      "  duya run --prompt <text> [--json] [--actor <id>] [--cwd <dir>] [--permissions ask|auto-approve]",
+      "  duya run --prompt <text> [--print|--json] [--actor <id>] [--cwd <dir>] [--permissions ask|auto-approve]",
       "  duya session <list|new|show|fork|cancel> [...]",
       "  New sessions: --profile workspace|host|read_only|strict --root <directory> (repeatable)",
       "  duya agent list",
       "  duya kernel <status|resources>",
       "  duya plugin list",
+      "  duya workspace worktree <directory> [<commit-ish>] [--cwd <repository>]",
+      "  New sessions also accept --sandbox-config <file.json> and --environment <target.json>",
       "  New sessions default to ask. --yolo is an alias for --permissions auto-approve.",
       "",
     ].join("\n"),
@@ -126,6 +163,15 @@ async function main(): Promise<void> {
   const opts = parseCli(process.argv.slice(2));
   if (opts.command === "help") {
     printHelp();
+    return;
+  }
+
+  if (opts.command === "workspace") {
+    const [action, directory, revision, ...extra] = opts.rest;
+    if (action !== "worktree" || !directory || extra.length > 0) {
+      throw new Error("Usage: duya workspace worktree <directory> [<commit-ish>] [--cwd <repository>]");
+    }
+    process.stdout.write(await provisionWorktree(opts.cwd, directory, revision) + "\n");
     return;
   }
 
@@ -140,7 +186,14 @@ async function main(): Promise<void> {
     harnesses: dist.harnesses,
     defaultHarnessName: dist.defaultHarnessName,
   });
+  const presentedHost = { ...host, sessions: sessionPort(host.sessions.withPresentation(dist.presentation)) };
   try {
+    if (opts.environment.environment.kind !== "local") {
+      const health = await host.client.health();
+      if (!health.capabilities?.includes("remote-environment-v1")) {
+        throw new Error("Restart the shared Kernel to enable remote environments.");
+      }
+    }
     switch (opts.command) {
       case "sessions":
         await runSessionCommand(host, ["list"], {
@@ -177,7 +230,8 @@ async function main(): Promise<void> {
             throw new Error("`duya run --json` requires `--prompt <text>`");
           }
           await runJsonMode({
-            host,
+            host: presentedHost,
+            codec: dist.codec,
             cwd: opts.cwd,
             environment: opts.environment,
             prompt: opts.prompt,
@@ -189,7 +243,8 @@ async function main(): Promise<void> {
           });
         } else {
           await runPrintMode({
-            host,
+            host: presentedHost,
+            codec: dist.codec,
             cwd: opts.cwd,
             environment: opts.environment,
             prompt: opts.prompt,
@@ -204,7 +259,7 @@ async function main(): Promise<void> {
       case "tui":
         await runInteractiveMode({
           startNewSession: opts.startNewSession,
-          host,
+          host: presentedHost,
           cwd: opts.cwd,
           environment: opts.environment,
           actorId: opts.actorId,
@@ -214,7 +269,7 @@ async function main(): Promise<void> {
           theme: opts.theme,
           inline: opts.inline,
           bundledPluginDirs: dist.bundledPluginDirs,
-          extensions: [await loadBundledAgentTuiExtension()],
+          defaultExtension: dist.defaultTuiExtension,
           defaultHarnessName: dist.defaultHarnessName,
           defaultProtocol: dist.defaultProtocol,
           defaultTraits: dist.defaultTraits,

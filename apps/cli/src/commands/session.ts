@@ -41,7 +41,7 @@ export async function runSessionCommand(
       harnessSpec: { type: "template", name: harnessName },
       protocol: opts.protocol ?? null,
       traits: opts.traits ? [...opts.traits] : [],
-      mounts: [{ virtual_path: "/workspace", host_path: opts.cwd, mode: "read_write" }],
+      mounts: opts.environment && opts.environment.environment.kind !== "local" ? [] : [{ virtual_path: "/workspace", host_path: opts.cwd, mode: "read_write" }],
       environment: opts.environment ?? createLocalWorkspaceBinding(opts.cwd),
       grants: opts.grants,
     });

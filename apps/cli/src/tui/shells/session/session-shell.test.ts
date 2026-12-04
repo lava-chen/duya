@@ -1,6 +1,6 @@
 import { expect, it, vi } from "vitest";
-import { createInitialProjection } from "@duya/client";
-import { CONVERSATION_TRAIT_ID } from "@duya/harness/protocol";
+import { createInitialProjection } from "@duya/agent-coding/presentation";
+import { CONVERSATION_TRAIT_ID } from "../../../../../../agents/coding/src/protocol.js";
 import { EditorBuffer, composeGrid, type StyledLine } from "../../engine/index.js";
 import type { TuiController } from "./controller.js";
 import { SessionShell } from "./session-shell.js";

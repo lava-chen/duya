@@ -5,7 +5,7 @@
  * 1. OS-enforced `bwrap` sandbox for `/process` (`rw` mount ok, `ro` mount denied, unmounted host file hidden)
  * 2. Production `/net` driver: SSRF loopback block by default, opt-in private IP + `secret://` injection + anti-exfiltration
  * 3. WebSocket control-plane transport (`--ws-listen`) with live `journal.watch` streaming via `connectWsClient`
- * 4. Standalone `providers/model-provider-ts` OpenAI HTTP+SSE streaming + `Push(Delta)` + `UsageTotals` settlement
+ * 4. Mock provider effect streaming + `Push(Delta)` + `UsageTotals` settlement
  * 5. Standalone `providers/mcp-bridge-ts` wrapping stdio MCP server (`tools/list` auto-register + `tools/call`)
  */
 import assert from "node:assert/strict";
@@ -18,7 +18,7 @@ import { spawn } from "node:child_process";
 import {
   connectClient,
   connectWsClient,
-} from "../sdks/typescript/packages/client-sdk/index.mjs";
+} from "../../sdk/typescript/packages/client-sdk/index.mjs";
 
 const root = path.resolve(path.dirname(new URL(import.meta.url).pathname), "..");
 const kernelBin = path.join(root, "target/debug/duya-kerneld");
@@ -88,45 +88,6 @@ const netEchoServer = http.createServer((req, res) => {
 await new Promise((r) => netEchoServer.listen(0, "127.0.0.1", r));
 const netEchoPort = netEchoServer.address().port;
 
-// Local mock OpenAI SSE server for Gate 4 (`providers/model-provider-ts`)
-let openaiSeenAuth = null;
-const openaiMockServer = http.createServer((req, res) => {
-  openaiSeenAuth = req.headers.authorization ?? null;
-  let body = "";
-  req.on("data", (c) => (body += c));
-  req.on("end", () => {
-    assert.equal(req.url, "/v1/chat/completions");
-    const parsed = JSON.parse(body);
-    assert.equal(parsed.stream, true);
-    res.writeHead(200, {
-      "content-type": "text/event-stream",
-      "cache-control": "no-cache",
-    });
-    const tokens = ["Hello", " from", " P1!"];
-    for (const tok of tokens) {
-      res.write(
-        `data: ${JSON.stringify({
-          id: "chatcmpl-p1",
-          object: "chat.completion.chunk",
-          choices: [{ index: 0, delta: { content: tok }, finish_reason: null }],
-        })}\n\n`,
-      );
-    }
-    res.write(
-      `data: ${JSON.stringify({
-        id: "chatcmpl-p1",
-        object: "chat.completion.chunk",
-        choices: [{ index: 0, delta: {}, finish_reason: "stop" }],
-        usage: { prompt_tokens: 42, completion_tokens: 17, total_tokens: 59 },
-      })}\n\n`,
-    );
-    res.write("data: [DONE]\n\n");
-    res.end();
-  });
-});
-await new Promise((r) => openaiMockServer.listen(0, "127.0.0.1", r));
-const openaiPort = openaiMockServer.address().port;
-
 // Launch real `duya-kerneld` with `--sandbox enforce` and `--ws-listen`
 const kernelProc = spawn(
   kernelBin,
@@ -156,28 +117,9 @@ let mcpBridgeProc = null;
 try {
   await waitForFile(kernelSock);
 
-  // Launch standalone `model-provider-ts` (auto-registers `/models/`)
   modelProviderProc = spawn(
     process.execPath,
-    [
-      path.join(root, "providers/model-provider-ts/server.mjs"),
-      "--socket",
-      modelSock,
-      "--kernel-socket",
-      kernelSock,
-      "--protocol",
-      "openai",
-      "--base-url",
-      `http://127.0.0.1:${openaiPort}`,
-      "--api-key",
-      "sk-test-model-provider",
-      "--model-id",
-      "default",
-      "--input-micros-per-mtok",
-      "1000000",
-      "--output-micros-per-mtok",
-      "2000000",
-    ],
+    [path.join(root, "examples/mock-provider-ts/server.mjs"), modelSock],
     { stdio: ["ignore", "pipe", "pipe"] },
   );
 
@@ -205,12 +147,19 @@ try {
   const udsClient = await connectClient(kernelSock);
   const wsClient = await connectWsClient(`ws://127.0.0.1:${wsPort}`);
 
+  await udsClient.resources.registerProvider({
+    prefix: "/models/",
+    endpoint: { type: "unix_socket", path: modelSock },
+    descriptors: [{ resource: "/models/mock", action: "complete", description: "Streaming mock",
+      args_schema: { type: "object" }, result_schema: null, side_effect: false, fast_path: false }],
+  });
+
   // Wait for both user-space providers to finish self-registering with `duya-kerneld`
   await waitFor(async () => {
     const { resources } = await udsClient.resources.list();
     const names = resources.map((r) => r.resource);
-    return names.includes("/models/default") && names.includes("/ext/mcp/demo/math_add");
-  }, "model-provider-ts and mcp-bridge-ts auto-registration");
+    return names.includes("/models/mock") && names.includes("/ext/mcp/demo/math_add");
+  }, "mock and MCP provider registration");
 
   // Gate 3a: WebSocket health check
   const wsHealth = await wsClient.health();
@@ -437,36 +386,34 @@ try {
   );
   console.log("  [PASS] Gate 2: /net SSRF protection, secret injection, and anti-exfiltration verified");
 
-  // ---- GATE 4: Standalone `model-provider-ts` OpenAI SSE Streaming + Usage Settlement ----
+  // ---- GATE 4: Mock provider streaming + Usage Settlement ----
   const modelRes = await sendAndAwaitResult(
     wsClient,
     mainActorId,
     wsEvents,
     {
-      tag: "model-sse",
+      tag: "mock-stream",
       cmd: "model_stream",
-      resource: "/models/default",
+      resource: "/models/mock",
       prompt: "Say hello to P1",
     },
-    "p1-model-sse",
+    "p1-mock-stream",
   );
-  assert.equal(modelRes.ok, true, `model-sse failed: ${JSON.stringify(modelRes)}`);
-  assert.equal(modelRes.output.text, "Hello from P1!");
-  assert.equal(modelRes.output.finish_reason, "stop");
+  assert.equal(modelRes.ok, true, `mock-stream failed: ${JSON.stringify(modelRes)}`);
+  assert.equal(modelRes.output.text, "[mock:Say hello to P1:done]");
   assert.deepEqual(
     modelRes.deltas.map((d) => d.token),
-    ["Hello", " from", " P1!"],
+    ["[mock:", "Say hello to P1", ":done]"],
   );
-  assert.equal(openaiSeenAuth, "Bearer sk-test-model-provider");
   // Also confirm WebSocket watcher received live ephemeral Delta frames!
   assert.ok(wsDeltas.length >= 3, `expected >= 3 WS deltas, got ${wsDeltas.length}`);
 
   const { actor: actorAfterModel } = await wsClient.actors.get(mainActorId);
-  assert.equal(actorAfterModel.usage.input_tokens, 42);
-  assert.equal(actorAfterModel.usage.output_tokens, 17);
-  assert.equal(actorAfterModel.usage.cost_micros_usd, 42 + 34); // 42*1 + 17*2
+  assert.equal(actorAfterModel.usage.input_tokens, 10);
+  assert.equal(actorAfterModel.usage.output_tokens, 15);
+  assert.equal(actorAfterModel.usage.cost_micros_usd, 25);
   console.log("  [PASS] Gate 3: WebSocket (--ws-listen) control plane + live journal/delta streaming verified");
-  console.log("  [PASS] Gate 4: model-provider-ts OpenAI SSE streaming + usage/cost settlement verified");
+  console.log("  [PASS] Gate 4: mock provider streaming + usage/cost settlement verified");
 
   // ---- GATE 5: Standalone `mcp-bridge-ts` + stdio MCP Server ----
   const mcpRes = await sendAndAwaitResult(
@@ -503,7 +450,6 @@ try {
   modelProviderProc?.kill("SIGTERM");
   kernelProc.kill("SIGTERM");
   netEchoServer.close();
-  openaiMockServer.close();
   await new Promise((r) => setTimeout(r, 150));
   fs.rmSync(tmpDir, { recursive: true, force: true });
 }

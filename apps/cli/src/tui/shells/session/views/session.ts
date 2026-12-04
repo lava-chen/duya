@@ -1,4 +1,5 @@
-import { isSessionRunning, type SessionProjection, type SessionSummary } from "@duya/client";
+import { isSessionRunning, type SessionProjection } from "@duya/agent-coding/presentation";
+import { type SessionSummary } from "@duya/client";
 import { renderApprovalLines } from "../components/approval.js";
 import { renderComposerLine } from "../components/composer.js";
 import { renderFooterLine, renderHeaderLines } from "../components/status.js";

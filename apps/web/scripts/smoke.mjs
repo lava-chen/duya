@@ -11,7 +11,7 @@ import { chromium } from "playwright";
 import { createLocalWorkspaceBinding, DuyaSessionClient } from "@duya/client";
 import { connectWsClient } from "@duya/client-sdk/ws";
 import { createWebServer } from "../dist/server/main.js";
-import manifest from "@duya/agent-coding/agent.json" with { type: "json" };
+import manifest from "@duya/agent-coding/duya-plugin.json" with { type: "json" };
 
 const root = await mkdtemp(join(tmpdir(), "duya-web-smoke-"));
 const data = join(root, "data");
@@ -49,9 +49,9 @@ try {
   kernel = await connectWsClient(endpoint.wsUrl, { token });
   const session = new DuyaSessionClient(kernel);
   const actor = await session.createSession({
-    harnessSpec: { type: "template", name: manifest.harnessName },
-    protocol: manifest.protocol.id,
-    traits: manifest.protocol.traits,
+    harnessSpec: { type: "template", name: manifest.agent.harnessName },
+    protocol: manifest.agent.protocol.id,
+    traits: manifest.agent.protocol.traits,
     mounts: [{ virtual_path: "/workspace", host_path: workspace, mode: "read_only" }],
     environment: createLocalWorkspaceBinding(workspace),
   });

@@ -1,4 +1,7 @@
-import type { ConversationToolResultEntry, PendingInteraction } from "@duya/harness/protocol";
+export { createConversationTuiExtension } from "./conversation.js";
+export { createArtifactsTuiExtension } from "./artifacts.js";
+export { createInteractionTuiExtension } from "./interaction.js";
+import type { ConversationToolResultEntry, PendingInteraction } from "../protocol.js";
 import type { JsonValue } from "@duya/protocol";
 import {
   ANSI,
@@ -11,7 +14,7 @@ import {
   type StyledLine,
   type TuiExtension,
   type TuiRenderContext,
-} from "@duya/tui-sdk";
+} from "@duya/tui";
 import {
   CODING_PROTOCOL_ID,
   CODING_QUESTION_UI_KIND,
@@ -73,7 +76,7 @@ function formatCodingToolCall(
 }
 
 function formatCodingToolResult(
-  data: ConversationToolResultEntry,
+  data: Omit<ConversationToolResultEntry, "kind">,
   cols: number,
   palette: AnsiPalette,
 ): string[] | null {
@@ -179,7 +182,7 @@ function formatCodingQuestionResponse(
 /**
  * Coding Agent TUI extension (`duya.coding/v1`).
  *
- * Isolates all `@duya/agent-coding/protocol` presentation (edit diffs, bash process streaming,
+ * Isolates all Coding presentation (edit diffs, bash process streaming,
  * file I/O summaries, and `coding.question` interaction prompts) inside `@duya/agent-coding`.
  * The CLI installs this presentation alongside its bundled Agent.
  */

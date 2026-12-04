@@ -1,6 +1,8 @@
+import codingManifest from "@duya/agent-coding/duya-plugin.json" with { type: "json" };
 import "@duya/ui/styles.css";
 import React from "react";
-import { ProductHost, type ConnectHost, type HostBridge } from "@duya/client/host";
+import { ProductHost, type ConnectHost } from "@duya/client/host";
+import type { HostBridge } from "@duya/ui";
 import { connectWsClient } from "@duya/client-sdk/ws";
 
 const connect: ConnectHost = async ({ external }) => {
@@ -28,8 +30,12 @@ const bridge: HostBridge = {
   },
 };
 
-const loadCoding = () => import("@duya/agent-coding/ui").then(module => module.codingUi);
+const bundledPlugins = [{
+  manifest: codingManifest,
+  icon: "coding" as const,
+  load: () => import("@duya/agent-coding/ui").then(module => module.codingUi),
+}];
 
 export function WebWorkbenchRoot() {
-  return <ProductHost target="web" connect={connect} bridge={bridge} loadCoding={loadCoding} />;
+  return <ProductHost target="web" connect={connect} bridge={bridge} bundledPlugins={bundledPlugins} />;
 }

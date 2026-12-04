@@ -5,157 +5,192 @@ import { fileURLToPath } from "node:url";
 import ts from "typescript";
 
 const repo = fileURLToPath(new URL("../", import.meta.url));
-const uiExtRoot = "packages/client/src/browser-host/extensions";
-const uiRuntimeRoot = "packages/client/src/browser-host/runtime";
-const uiShellEngineRoot = "packages/client/src/browser-host/shell-engine";
-const uiSandboxRoot = "packages/client/src/browser-host/sandbox";
-const builtinPrefix = `${uiExtRoot}/builtin/`;
+const uiSdkRoot = "packages/ui/src";
+const browserHostRoot = "packages/client/src/browser-host";
+const codingUiRoot = "agents/coding/src/ui";
+const codingViewsPrefix = `${codingUiRoot}/views/`;
+const codingWorkbenchRoot = `${codingUiRoot}/workbench`;
 
-const publicUiExt = new Set([
+const visualDependencies = new Set([
   "react",
-  "@xterm/xterm",
-  "@xterm/addon-fit",
-  "@xterm/xterm/css/xterm.css",
+  "react-dom",
+  "@floating-ui/react",
+  "lucide-react",
   "react-markdown",
   "remark-gfm",
   "remark-math",
   "rehype-katex",
-  "@duya/protocol",
-  "@duya/client-sdk/ws",
-  "@duya/ui/agent",
-  "@duya/ui/workspace",
-  "@duya/ui/shell",
-  "@duya/harness/protocol",
-  "@duya/harness/traits/artifacts",
-  "@duya/harness/traits/conversation",
-  "@duya/harness/traits/interaction",
-  "@duya/plugin",
 ]);
 
-const encapsulatedPrefixes = [`${uiExtRoot}/builtin/`];
+const uiSdkContractDependencies = new Set([
+  ...visualDependencies,
+  "@duya/plugin/session",
+  "@duya/protocol",
+]);
+
+const browserHostDependencies = new Set([
+  "react",
+  "react-dom",
+  "@duya/ui",
+  "@duya/ui/primitives",
+  "@duya/ui/settings",
+  "@duya/ui/shell",
+  "@duya/ui/workspace",
+  "@duya/ui/agent",
+  "@duya/ui/styles.css",
+  "@duya/client-sdk/ws",
+  "@duya/plugin",
+  "@duya/plugin/session",
+  "@duya/protocol",
+]);
+
+const codingUiDependencies = new Set([
+  ...visualDependencies,
+  "@duya/plugin/session",
+  "@xterm/xterm",
+  "@xterm/addon-fit",
+  "@xterm/xterm/css/xterm.css",
+  "@duya/ui",
+  "@duya/ui/primitives",
+  "@duya/ui/settings",
+  "@duya/ui/shell",
+  "@duya/ui/workspace",
+  "@duya/ui/agent",
+  "@duya/protocol",
+]);
+
 const violations = [];
 const inside = (directory, file) => file === directory || file.startsWith(directory + "/");
 
-function check(file, specifier) {
-  const path = file.replaceAll("\\", "/");
-  if (!specifier || !ts.isStringLiteralLike(specifier)) {
-    violations.push(`${path}: import source is not statically known`);
-    return;
+function visitImports(file, onSpecifier) {
+  const source = ts.createSourceFile(
+    file,
+    readFileSync(resolve(repo, file), "utf8"),
+    ts.ScriptTarget.Latest,
+    true,
+  );
+  function visit(node) {
+    if (ts.isImportDeclaration(node) || (ts.isExportDeclaration(node) && node.moduleSpecifier)) {
+      onSpecifier(node.moduleSpecifier);
+    } else if (ts.isImportTypeNode(node) && ts.isLiteralTypeNode(node.argument)) {
+      onSpecifier(node.argument.literal);
+    } else if (
+      ts.isCallExpression(node) &&
+      (node.expression.kind === ts.SyntaxKind.ImportKeyword ||
+        (ts.isIdentifier(node.expression) && node.expression.text === "require"))
+    ) {
+      onSpecifier(node.arguments[0]);
+    }
+    ts.forEachChild(node, visit);
   }
-  const name = specifier.text;
-
-  const target = name.startsWith(".")
-    ? relative(repo, resolve(repo, dirname(path), name)).replaceAll("\\", "/")
-    : undefined;
-  const targetStem = target?.replace(/\.(js|ts|tsx)$/, "");
-
-  let allowed;
-  if (targetStem !== undefined) {
-    allowed =
-      inside(uiExtRoot, targetStem) ||
-      inside(uiRuntimeRoot, targetStem) ||
-      inside(uiShellEngineRoot, targetStem) ||
-      inside(uiSandboxRoot, targetStem) ||
-      ["packages/client/src/core/index", "packages/client/src/browser-host/views"].includes(targetStem);
-
-    // Built-in extension and shell internals are encapsulated per subdirectory.
-    if (allowed) {
-      for (const prefix of encapsulatedPrefixes) {
-        if (targetStem.startsWith(prefix)) {
-          const rest = targetStem.slice(prefix.length);
-          const slashIdx = rest.indexOf("/");
-          if (slashIdx !== -1) {
-            const pkgDir = `${prefix}${rest.slice(0, slashIdx)}`;
-            allowed =
-              inside(pkgDir, path) ||
-              (rest.slice(slashIdx + 1) === "index" && path === `${builtinPrefix}index.ts`);
-          }
-          break;
-        }
-      }
-    }
-
-    // Core shell-engine and sandbox never import concrete extensions or shells.
-    if (allowed && (inside(uiShellEngineRoot, path) || inside(uiSandboxRoot, path))) {
-      if (inside(`${uiExtRoot}/builtin`, targetStem)) {
-        allowed = false;
-      }
-    }
-  } else {
-    if (isBuiltin(name)) {
-      allowed = false;
-    } else {
-      allowed =
-        publicUiExt.has(name);
-    }
-  }
-
-  if (!allowed) violations.push(`${path}: ${name}`);
+  visit(source);
 }
 
-for (const directory of [uiExtRoot, uiRuntimeRoot, uiShellEngineRoot, uiSandboxRoot]) {
+function resolveRelative(file, specifierText) {
+  if (!specifierText.startsWith(".")) return undefined;
+  return relative(repo, resolve(repo, dirname(file), specifierText))
+    .replaceAll("\\", "/")
+    .replace(/\.(js|ts|tsx)$/, "");
+}
+
+// 1. Portable UI visual components must stay pure visual (no SDK/client/app deps).
+const componentRoots = ["primitives", "settings", "shell", "workspace", "agent"]
+  .map((directory) => `${uiSdkRoot}/${directory}`);
+
+for (const directory of componentRoots) {
   for (const file of globSync(`${directory}/**/*.{ts,tsx}`, {
     cwd: repo,
     exclude: ["**/*.test.ts", "**/*.test.tsx"],
   })) {
-    const source = ts.createSourceFile(
-      file,
-      readFileSync(resolve(repo, file), "utf8"),
-      ts.ScriptTarget.Latest,
-      true,
-    );
-    function visit(node) {
-      if (ts.isImportDeclaration(node) || (ts.isExportDeclaration(node) && node.moduleSpecifier)) {
-        check(file, node.moduleSpecifier);
-      } else if (ts.isImportTypeNode(node) && ts.isLiteralTypeNode(node.argument)) {
-        check(file, node.argument.literal);
-      } else if (
-        ts.isCallExpression(node) &&
-        (node.expression.kind === ts.SyntaxKind.ImportKeyword ||
-          (ts.isIdentifier(node.expression) && node.expression.text === "require"))
-      ) {
-        check(file, node.arguments[0]);
-      }
-      ts.forEachChild(node, visit);
-    }
-    visit(source);
-  }
-}
-
-// Portable views must stay independent of apps, runtime and the legacy tree.
-const componentRoots = ["primitives", "settings", "shell", "workspace", "agent"]
-  .map(directory => `packages/ui/src/${directory}`);
-const visualDependencies = new Set([
-  "react", "react-dom", "@floating-ui/react", "lucide-react", "react-markdown",
-  "remark-gfm", "remark-math", "rehype-katex",
-]);
-for (const directory of componentRoots) {
-  for (const file of globSync(`${directory}/**/*.{ts,tsx}`, { cwd: repo, exclude: ["**/*.test.ts", "**/*.test.tsx"] })) {
-    const source = ts.createSourceFile(file, readFileSync(resolve(repo, file), "utf8"), ts.ScriptTarget.Latest, true);
-    function checkComponentImport(specifier) {
+    visitImports(file, (specifier) => {
       if (!specifier || !ts.isStringLiteralLike(specifier)) {
         violations.push(`${file}: dynamic component dependencies must be statically known`);
         return;
       }
       const name = specifier.text;
-      const target = name.startsWith(".") ? relative(repo, resolve(repo, dirname(file), name)).replaceAll("\\", "/") : undefined;
-      if (target ? !componentRoots.some(root => inside(root, target)) : !visualDependencies.has(name)) {
+      const target = resolveRelative(file, name);
+      if (target ? !componentRoots.some((root) => inside(root, target)) : !visualDependencies.has(name)) {
         violations.push(`${file}: non-visual dependency ${name}`);
       }
-    }
-    function visit(node) {
-      if (ts.isImportDeclaration(node) || (ts.isExportDeclaration(node) && node.moduleSpecifier)) {
-        checkComponentImport(node.moduleSpecifier);
-      } else if (ts.isImportTypeNode(node) && ts.isLiteralTypeNode(node.argument)) {
-        checkComponentImport(node.argument.literal);
-      } else if (ts.isCallExpression(node) && (node.expression.kind === ts.SyntaxKind.ImportKeyword
-        || (ts.isIdentifier(node.expression) && node.expression.text === "require"))) {
-        checkComponentImport(node.arguments[0]);
-      }
-      ts.forEachChild(node, visit);
-    }
-    visit(source);
+    });
   }
+}
+
+// 2. @duya/ui SDK root & contracts must never import @duya/client, transport libraries, apps/*, or agents/*.
+for (const file of globSync(`${uiSdkRoot}/*.{ts,tsx}`, {
+  cwd: repo,
+  exclude: ["**/*.test.ts", "**/*.test.tsx"],
+})) {
+  visitImports(file, (specifier) => {
+    if (!specifier || !ts.isStringLiteralLike(specifier)) {
+      violations.push(`${file}: dynamic dependency must be statically known`);
+      return;
+    }
+    const name = specifier.text;
+    const target = resolveRelative(file, name);
+    const allowed = target !== undefined
+      ? inside(uiSdkRoot, target)
+      : !isBuiltin(name) && uiSdkContractDependencies.has(name);
+    if (!allowed) violations.push(`${file}: ${name}`);
+  });
+}
+
+// 3. @duya/client browser-host must never import agents/*, apps/*, @duya/tui, or Node builtins.
+for (const file of globSync(`${browserHostRoot}/**/*.{ts,tsx}`, {
+  cwd: repo,
+  exclude: ["**/*.test.ts", "**/*.test.tsx"],
+})) {
+  visitImports(file, (specifier) => {
+    if (!specifier || !ts.isStringLiteralLike(specifier)) {
+      violations.push(`${file}: dynamic dependency must be statically known`);
+      return;
+    }
+    const name = specifier.text;
+    const target = resolveRelative(file, name);
+    const allowed = target !== undefined
+      ? inside(browserHostRoot, target) || target === "packages/client/src/core/index"
+      : !isBuiltin(name) && browserHostDependencies.has(name);
+    if (!allowed) violations.push(`${file}: ${name}`);
+  });
+}
+
+// 4. Coding Agent UI must stay decoupled from @duya/client, @duya/tui, apps/*, and Node builtins.
+for (const file of globSync(`${codingUiRoot}/**/*.{ts,tsx}`, {
+  cwd: repo,
+  exclude: ["**/*.test.ts", "**/*.test.tsx"],
+})) {
+  const normalized = file.replaceAll("\\", "/");
+  visitImports(normalized, (specifier) => {
+    if (!specifier || !ts.isStringLiteralLike(specifier)) {
+      violations.push(`${normalized}: dynamic dependency must be statically known`);
+      return;
+    }
+    const name = specifier.text;
+    const target = resolveRelative(normalized, name);
+    let allowed;
+    if (target !== undefined) {
+      allowed =
+        inside(codingUiRoot, target) ||
+        inside("agents/coding/src/presentation", target) ||
+        ["agents/coding/src/protocol", "agents/coding/src/permissions", "agents/coding/duya-plugin.json"].includes(target);
+      if (allowed && target.startsWith(codingViewsPrefix)) {
+        const rest = target.slice(codingViewsPrefix.length);
+        const slashIdx = rest.indexOf("/");
+        if (slashIdx !== -1) {
+          const pkgDir = `${codingViewsPrefix}${rest.slice(0, slashIdx)}`;
+          allowed =
+            inside(pkgDir, normalized) ||
+            (rest.slice(slashIdx + 1) === "index" && normalized === `${codingViewsPrefix}index.ts`);
+        }
+      }
+      if (allowed && inside(codingWorkbenchRoot, normalized) && inside(`${codingUiRoot}/views`, target)) {
+        allowed = normalized === `${codingWorkbenchRoot}/runtime/activation.tsx` && target === `${codingViewsPrefix}index`;
+      }
+    } else {
+      allowed = !isBuiltin(name) && codingUiDependencies.has(name);
+    }
+    if (!allowed) violations.push(`${normalized}: ${name}`);
+  });
 }
 
 if (violations.length) {

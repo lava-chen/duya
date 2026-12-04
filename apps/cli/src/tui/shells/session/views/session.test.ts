@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { createInitialProjection, reduceSessionProjection } from "@duya/client";
-import { CONVERSATION_TRAIT_ID } from "@duya/harness/protocol";
+import { createInitialProjection, reduceSessionProjection } from "@duya/agent-coding/presentation";
+import { CONVERSATION_TRAIT_ID } from "../../../../../../../agents/coding/src/protocol.js";
 import { DEFAULT_KEYBINDINGS } from "../../../keybindings.js";
 import { resolveThemeName, stripAnsi, visibleWidth, wrapPlainText } from "../../../theme.js";
 import { renderSessionView } from "./session.js";

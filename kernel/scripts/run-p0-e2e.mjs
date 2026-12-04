@@ -7,7 +7,7 @@
  * 3. TypeScript `pi-minimal-ts` harness: streaming Delta + `/fs` write + budget settlement + journal.watch
  * 4. `AwaitingTrap` + `park()` + `traps.resolve(approve)` + auto-wake + one-time approval execution
  * 5. Mid-invoke `CANCEL` (<500ms abort, actor stays ACTIVE and processes follow-up turn!)
- * 6. Python `planner-loop-py` harness running unmodified on the exact same `duya-kerneld` binary
+ * 6. Python `mock-actor-py` harness running unmodified on the exact same `duya-kerneld` binary
  * 7. Dynamic provider unregister + ephemeral `/secrets` set/delete
  */
 import assert from "node:assert/strict";
@@ -15,7 +15,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { spawn } from "node:child_process";
-import { connectClient } from "../sdks/typescript/packages/client-sdk/index.mjs";
+import { connectClient } from "../../sdk/typescript/packages/client-sdk/index.mjs";
 
 const root = path.resolve(path.dirname(new URL(import.meta.url).pathname), "..");
 const kernelBin = path.join(root, "target/debug/duya-kerneld");
@@ -61,12 +61,18 @@ let kernelStderr = "";
 kernelProc.stderr.on("data", (d) => (kernelStderr += d.toString()));
 
 try {
-  await Promise.all([waitForFile(providerSock), waitForFile(kernelSock)]);
+  await Promise.all([waitForFile(providerSock), waitForFile(kernelSock), waitForFile(kernelSock + ".h")]);
   const client = await connectClient(kernelSock);
 
   // 1. Health & ephemeral secrets
   const h0 = await client.health();
   assert.equal(h0.durability_mode, "full");
+  const harnessOnly = await connectClient(kernelSock + ".h");
+  try {
+    await assert.rejects(harnessOnly.health(), { code: "UNAUTHORIZED" });
+  } finally {
+    harnessOnly.close();
+  }
   await client.secrets.set("github_pat", "ghp_super_secret", ["https://api.github.com/*"]);
 
   // 2. Dynamically mount `/models/` and `/ext/mock/` providers
@@ -109,10 +115,10 @@ try {
     cwd: null,
     env: {},
   });
-  await client.harnesses.register("planner-loop-py", {
+  await client.harnesses.register("mock-actor-py", {
     type: "command",
     program: "python3",
-    args: [path.join(root, "examples/planner-loop-py/main.py")],
+    args: [path.join(root, "scripts/fixtures/mock-actor.py")],
     cwd: null,
     env: {},
   });
@@ -229,9 +235,9 @@ try {
     "followup turn after CANCEL",
   );
 
-  // 4. Python harness (`planner-loop-py`) runs unmodified on the exact same `duya-kerneld`!
+  // 4. Python harness (`mock-actor-py`) runs unmodified on the exact same `duya-kerneld`!
   const pySpawn = await client.actors.spawn({
-    harness_spec: { type: "template", name: "planner-loop-py" },
+    harness_spec: { type: "template", name: "mock-actor-py" },
     mounts: [{ virtual_path: "/workspace", host_path: workspaceDir, mode: "read_write" }],
     grants: [
       { resource_pattern: "/models/*", actions: ["*"], policy: "allow", constraints: {}, expires_at_ms: null },
@@ -254,18 +260,18 @@ try {
   );
   await client.channels.send({
     actor_id: pySpawn.actor_id,
-    payload: { goal: "ship-p0", write_path: "/workspace/py-plan.txt" },
+    payload: { text: "ship-p0", write_path: "/workspace/py-result.txt" },
     priority: "normal",
     correlation_id: null,
     idempotency_key: "py-msg-1",
   });
   const pyStart = Date.now();
   while (Date.now() - pyStart < 5000) {
-    if (pyEvents.some((e) => e.event_type === "planner.completed")) break;
+    if (pyEvents.some((e) => e.event_type === "mock.completed")) break;
     await new Promise((r) => setTimeout(r, 30));
   }
-  assert.ok(pyEvents.some((e) => e.event_type === "planner.completed"), "python planner did not complete");
-  assert.equal(fs.readFileSync(path.join(workspaceDir, "py-plan.txt"), "utf8"), "[mock:plan:ship-p0:done]");
+  assert.ok(pyEvents.some((e) => e.event_type === "mock.completed"), "Python mock actor did not complete");
+  assert.equal(fs.readFileSync(path.join(workspaceDir, "py-result.txt"), "utf8"), "[mock:ship-p0:done]");
 
   // 5. Unregister provider & delete secret cleanly
   const unreg = await client.resources.unregisterProvider("/ext/mock/");

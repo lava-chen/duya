@@ -1,4 +1,4 @@
-import type { SessionProjection } from "@duya/client";
+import type { SessionProjection } from "@duya/agent-coding/presentation";
 import { createBuiltinTuiRegistry } from "../../../extensions/builtin/index.js";
 import { serializeLines } from "../../../rendering/ansi.js";
 import { shellColors } from "../../../rendering/legacy-lines.js";

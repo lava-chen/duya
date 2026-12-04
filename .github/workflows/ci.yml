@@ -37,12 +37,13 @@ jobs:
           import { readWorkspaces, workspaceClosure } from './scripts/workspaces.mjs';
           import { appendFileSync } from 'node:fs';
           const workspaces = readWorkspaces();
-          const filters = { kernel: ['kernel/**', '.github/workflows/ci.yml'] };
-          const sdkClosure = workspaceClosure(workspaces, ['duya-sdk']);
+          const filters = { kernel: ['kernel/**', 'sdk/typescript/**', 'scripts/kernel-codegen.mjs', '.github/workflows/ci.yml'] };
+          const sdkClosure = workspaceClosure(workspaces, ['@duya/protocol', '@duya/harness-sdk', '@duya/client-sdk']);
           filters.sdk = [
             ...Array.from(sdkClosure.values(), ({ directory }) => `${directory}/**`),
             'package.json', 'package-lock.json', 'scripts/build-packages.mjs',
             'scripts/workspaces.mjs', 'scripts/verify-packages-standalone.mjs',
+            'scripts/check-kernel-sdk-boundaries.mjs', 'sdk/python/**',
             '.github/workflows/ci.yml',
           ];
           for (const app of ['desktop', 'cli', 'web']) {
@@ -73,6 +74,18 @@ jobs:
             process.env.MANUAL === 'true' || JSON.parse(process.env.CHANGES).includes(app));
           appendFileSync(process.env.GITHUB_OUTPUT, `products=${JSON.stringify(products)}\n`);
           JS
+
+  architecture:
+    name: Architecture boundaries
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci --ignore-scripts
+      - run: npm run architecture:check
 
   product:
     name: Typecheck ${{ matrix.app }}
@@ -118,10 +131,12 @@ jobs:
           workspaces: kernel -> target
       - run: cargo clippy --workspace --all-targets -- -D warnings
       - run: cargo test --workspace
+      - run: node ../scripts/kernel-codegen.mjs --check
       - run: cargo build -p kerneld --bin duya-kerneld
       - run: |
           node scripts/run-p0-e2e.mjs
           node scripts/run-p1-e2e.mjs
+          node scripts/run-actor-lifecycle-e2e.mjs
 
   sdk:
     name: SDK standalone package
@@ -135,10 +150,18 @@ jobs:
           node-version: 22
           cache: npm
       - run: npm ci --ignore-scripts
-      # Builds the private workspace closure and bundles it into duya-sdk.
-      - run: node scripts/build-packages.mjs --target duya-sdk
-      - run: npm run -w duya-sdk typecheck
-      # Packs, unpacks, imports every public entry, and type-checks a consumer.
+      - run: |
+          for package in protocol harness-sdk client-sdk; do
+            npm run --prefix "sdk/typescript/packages/$package" build
+            npm run --prefix "sdk/typescript/packages/$package" typecheck
+          done
+          npm run sdk:check-boundaries
+          npm run -w @duya/harness-sdk test
+          npm run -w @duya/client-sdk test
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: python -m pip install build
       - run: npm run verify:packages
 
   full-test:

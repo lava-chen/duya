@@ -1,0 +1,146 @@
+import type {
+  ActorRecord, ActorStatus, BudgetSpec, ClientListActorEntriesReply, EnvironmentBinding,
+  GrantSpec, HarnessSpec, JournalEvent, JsonValue, MountSpec, PolicyOverrides,
+  SecurityProfile, StateEntryRecord, SupervisionPolicy, TrapRecord, TrapStatus, WireFrame,
+} from "@duya/protocol";
+
+export const ACTOR_PROTOCOL_METADATA_KEY = "protocol";
+export const ACTOR_TRAITS_METADATA_KEY = "traits";
+
+export type KernelDeltaPush = Extract<WireFrame, { frame: "push"; kind: "delta" }>;
+export type KernelEphemeralPush = Extract<WireFrame, { frame: "push"; kind: "ephemeral" }>;
+
+export interface SessionProjection {
+  actorId: string;
+  actor: ActorRecord | null;
+  protocol: string | null;
+  traits: string[];
+  status: ActorStatus;
+  pauseRequested?: boolean;
+  killRequested?: boolean;
+  actorSnapshotJournalSeq?: number;
+  cpSeq: number;
+  headEntryId: string | null;
+  actorLastEntrySeq: number;
+  lastJournalSeq: number;
+  entries: StateEntryRecord[];
+  pendingTraps: TrapRecord[];
+}
+
+export type ProjectionAction =
+  | { type: "actor_synced"; actor: ActorRecord }
+  | { type: "delta"; push: KernelDeltaPush }
+  | { type: "ephemeral"; push: KernelEphemeralPush }
+  | { type: "entries_synced"; reply: ClientListActorEntriesReply }
+  | { type: "journal_event"; event: JournalEvent }
+  | { type: "traps_synced"; traps: TrapRecord[] }
+  | { type: "reconnected" };
+
+export interface SnapshotStore<S> {
+  getSnapshot(): S;
+  subscribe(listener: () => void): () => void;
+}
+
+export interface SessionPresentation<S extends SessionProjection> {
+  initialize(actorId: string, protocol: string | null, status?: ActorStatus, traits?: string[]): S;
+  reduce(state: S, action: ProjectionAction): S;
+  keepAlive?(state: S): boolean;
+  interactionPayload?(id: string, value: JsonValue, cancelled?: boolean): JsonValue;
+}
+
+export interface SessionSummary {
+  actorId: string;
+  protocol: string | null;
+  traits: string[];
+  status: ActorStatus;
+  title: string | null;
+  workspace: string | null;
+  cpSeq: number;
+  parentActorId: string | null;
+  forkedFromActorId: string | null;
+  createdAtMs: number;
+  updatedAtMs: number;
+}
+
+export interface CreateSessionInput {
+  harnessSpec: HarnessSpec;
+  protocol?: string | null;
+  traits?: string[];
+  mounts?: MountSpec[];
+  environment?: EnvironmentBinding | null;
+  grants?: GrantSpec[];
+  budget?: Partial<BudgetSpec>;
+  supervision?: Partial<SupervisionPolicy>;
+  metadata?: Record<string, JsonValue>;
+  correlationId?: string | null;
+  idempotencyKey?: string;
+}
+
+export interface OpenSessionHandle<S extends SessionProjection = SessionProjection> {
+  readonly actorId: string;
+  readonly protocol: string | null;
+  readonly traits: string[];
+  readonly store: SnapshotStore<S>;
+  readonly environment?: EnvironmentBinding | null;
+  send(payload: JsonValue, idempotencyKey?: string): Promise<{ seq: number; actor_woken: boolean }>;
+  steer(payload: JsonValue, idempotencyKey?: string): Promise<{ seq: number; actor_woken: boolean }>;
+  respondInteraction(
+    id: string,
+    value: JsonValue,
+    cancelled?: boolean,
+  ): Promise<{ seq: number; actor_woken: boolean }>;
+  cancel(reason?: string): Promise<{ status: ActorStatus; cancel_gen: number }>;
+  kill(reason?: string): Promise<{ status: ActorStatus; cancel_gen: number }>;
+  approveTrap(trapId: string): Promise<{ trap_status: TrapStatus }>;
+  denyTrap(trapId: string): Promise<{ trap_status: TrapStatus }>;
+  fork(opts?: { atCpSeq?: number | null }): Promise<{
+    actor_id: string;
+    status: ActorStatus;
+    cp_seq: number;
+  }>;
+  resync(): Promise<void>;
+  syncEntries(): Promise<void>;
+  syncTraps(): Promise<void>;
+  close(): Promise<void>;
+}
+
+export interface SessionPort<S extends SessionProjection = SessionProjection> {
+  createSession(input: CreateSessionInput): Promise<{ actor_id: string; status: ActorStatus; cp_seq: number }>;
+  listSessionSummaries(opts?: { status?: ActorStatus; parentActorId?: string; limit?: number }): Promise<SessionSummary[]>;
+  openSession(actorId: string): Promise<OpenSessionHandle<S>>;
+  listWorkspaceFiles(actorId: string, path: string, cursor?: string): Promise<{
+    entries: { name: string; kind: "file" | "dir" | "other" }[];
+    next_cursor: string | null;
+  }>;
+  readWorkspaceFile(actorId: string, path: string): Promise<string>;
+}
+
+export interface SessionHubPort<S extends SessionProjection = SessionProjection> {
+  subscribe(listener: () => void): () => void;
+  getSnapshot(): { activeActorId: string | null; activeProjection: S | null; summaries: readonly SessionSummary[] };
+  getActive(): OpenSessionHandle<S> | null;
+  getHandle(actorId: string): OpenSessionHandle<S> | null;
+  listOpenActorIds(): string[];
+  pin(actorId: string): void;
+  unpin(actorId: string): void;
+  refreshSummaries(): Promise<SessionSummary[]>;
+  openOrFocus(actorId: string): Promise<OpenSessionHandle<S>>;
+  createAndFocus(input: CreateSessionInput): Promise<string>;
+  dispose(): Promise<void>;
+}
+
+export interface SessionHostPort {
+  withPresentation<S extends SessionProjection>(presentation: SessionPresentation<S>): SessionPort<S>;
+  createHub<S extends SessionProjection>(
+    presentation: SessionPresentation<S>,
+    options?: { includeSession?: (session: SessionSummary) => boolean; maxIdleHandles?: number },
+  ): SessionHubPort<S>;
+  workspaceBinding(cwd: string, profile?: SecurityProfile): EnvironmentBinding;
+  parseSandboxConfig(value: unknown, resolveRoot: (root: string) => string): Partial<PolicyOverrides>;
+  hasCapability(name: string): Promise<boolean>;
+}
+
+export interface SessionCodec {
+  encodeInput(text: string): JsonValue;
+  projectEntries(entries: readonly StateEntryRecord[]): JsonValue[];
+}

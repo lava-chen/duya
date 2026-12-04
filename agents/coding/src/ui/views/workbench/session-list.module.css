@@ -1,0 +1,26 @@
+@layer duya.plugin {
+  .sessions { display: grid; gap: var(--duya-space-1); min-inline-size: 0; }
+  .row {
+    inline-size: 100%;
+    min-inline-size: 0;
+    min-block-size: 32px;
+    padding: var(--duya-space-1) var(--duya-space-2);
+    overflow: hidden;
+    border: 0;
+    border-radius: var(--duya-radius-item);
+    background: transparent;
+    color: var(--duya-text-secondary);
+    font: inherit;
+    font-size: 0.8125rem;
+    text-align: start;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    cursor: pointer;
+  }
+  .row:is(:hover,[aria-current="true"]) {
+    background: var(--duya-bg-selected);
+    color: var(--duya-text-primary);
+  }
+  .row:focus-visible { outline: 2px solid var(--duya-focus); outline-offset: -2px; }
+  .empty { margin: 0; padding-inline: var(--duya-space-2); color: var(--duya-text-secondary); font-size: 0.75rem; }
+}

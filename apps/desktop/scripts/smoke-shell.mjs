@@ -106,7 +106,9 @@ try {
     const workspaceDir = path.join(root, "coding-workspace");
     await fs.mkdir(workspaceDir);
     const readActors = () => codingHost.sessions.listSessionSummaries();
-    await win.getByRole("button", { name: "Open Coding" }).click();
+    await expect(nav.getByRole("button", { name: "Sessions", exact: true })).toHaveCount(0);
+    await nav.getByRole("button", { name: "Coding", exact: true }).click();
+    await expect(win.getByRole("region", { name: "Coding workspace" })).toBeVisible();
     const newSession = win.getByRole("button", { name: "New session" });
     await expect(newSession).toBeVisible();
     assert.equal((await readActors()).length, 0);
@@ -117,11 +119,19 @@ try {
     await app.evaluate(({ dialog }, directory) => {
       dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [directory] });
     }, workspaceDir);
+    await win.getByText("New session isolation", { exact: true }).click();
+    await win.getByLabel("Isolation JSON (use absolute roots)").setInputFiles({
+      name: "isolation.json",
+      mimeType: "application/json",
+      buffer: Buffer.from(JSON.stringify({ network: "allow", network_hosts: ["example.com"] })),
+    });
     await newSession.click();
     await expect.poll(async () => (await readActors()).length).toBe(1);
     const [summary] = await readActors();
     assert.equal(summary.protocol, "duya.coding/v1");
     assert.equal(summary.workspace, workspaceDir);
+    const { actor } = await codingHost.client.actors.get(summary.actorId);
+    assert.deepEqual(actor.environment?.overrides.network_hosts, ["example.com"]);
     const composer = win.getByRole("textbox", { name: "Message input" });
     await composer.fill("Respond briefly.");
     await win.getByRole("button", { name: "Send", exact: true }).click();
@@ -137,6 +147,17 @@ try {
     }
     await win.reload();
     await win.getByRole("button", { name: "Open Coding" }).click();
+    await expect(composer).toBeVisible();
+    await settings.click();
+    await category("Kernel").click();
+    await win.getByRole("button", { name: "Open diagnostics" }).click();
+    await expect(win.getByRole("status").filter({ hasText: "Kernel diagnostics" })).toBeVisible();
+    await expect(win.getByRole("region", { name: "Kernel actors" })).toBeVisible();
+    await expect(composer).toHaveCount(0);
+    await win.getByRole("button", { name: "Back to Kernel settings" }).click();
+    await expect(category("Kernel")).toHaveAttribute("aria-current", "page");
+    await workspace.click();
+    await nav.getByRole("button", { name: "Coding", exact: true }).click();
     await expect(composer).toBeVisible();
     assert.equal((await readActors()).length, 1);
     console.log("Verified Desktop dev registers Coding, creates one session after directory selection, completes a local fixture turn, and reuses it after reload.");
@@ -227,7 +248,6 @@ try {
   await toggler.click(); await expect(toggler).toBeChecked();
   await workspace.click();
   if (process.env.DUYA_SMOKE_SCREENSHOT) await win.screenshot({ path: process.env.DUYA_SMOKE_SCREENSHOT });
-  await expect(nav.getByRole("button", { name: "Coding", exact: true })).toHaveCount(0);
   await coding.getByRole("button", { name: "Open Coding" }).click();
   await expect(nav.getByRole("button", { name: "Coding", exact: true })).toBeVisible();
   await expect(shell).toHaveAttribute("data-active-plugin", "builtin:duya-coding");

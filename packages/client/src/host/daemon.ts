@@ -39,7 +39,7 @@ export function resolveKerneldBinary(): string {
   return "duya-kerneld";
 }
 
-const requiredKernelCapabilities = ["environment-first-v1", "grant-policy-update-v1"];
+const requiredKernelCapabilities = ["environment-first-v1", "grant-policy-update-v1", "network-policy-v1"];
 
 async function probeKernel(socketPath: string): Promise<boolean> {
   if (!fs.existsSync(socketPath)) return false;

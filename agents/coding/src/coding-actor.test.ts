@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { MODEL_CONTEXT_SCHEMA_KEY } from "@duya/ai/catalog";
 import type { ModelCompleteRequest } from "@duya/ai/schema";
 import type { HarnessConnection } from "@duya/harness-sdk";
-import { runHarnessShell, type EphemeralEvent } from "@duya/harness";
+import { runHarnessShell, type EphemeralEvent } from "./engine/shared.js";
 import type { BootstrapReply, ChannelMessage, EffectIntentRecord, JsonValue } from "@duya/protocol";
 import { createCodingActor, createCodingAgent, createCodingTools } from "./index.js";
 
@@ -1015,7 +1015,7 @@ describe("Sovereign @duya/agent-coding actor", () => {
   });
 
   it("isolates afterToolResult hook failures while preserving prior extension transforms", async () => {
-    const { finalizeCodingToolResult } = await import("./harness/loop/scheduler.js");
+    const { finalizeCodingToolResult } = await import("./engine/loop/scheduler.js");
     const fakeRt = {
       fs: {
         async write() {

@@ -1,23 +1,17 @@
+import { encodeCodingInput } from "@duya/agent-coding/presentation";
 import path from "node:path";
 import { HOST_PROFILE_NOTICE, parseSecurityProfile } from "../../session-profile.js";
 import { EditorBuffer } from "../../engine/index.js";
 import type { AuthAccountMeta, ProviderDefinition, ResolvedModelSpec } from "@duya/ai";
 import type { OAuthInteractionDriver } from "@duya/ai/auth";
-import {
-  createLocalWorkspaceBinding,
-  getAgentCommands,
-  sendAgentCommand,
-  isSessionRunning,
-  type DuyaSessionClient,
-  type OpenSessionHandle,
-  type SessionProjection,
-  type SessionSummary,
-} from "@duya/client";
+import { createLocalWorkspaceBinding, type SessionSummary } from "@duya/client";
+import { getAgentCommands, sendAgentCommand, isSessionRunning, type SessionProjection } from "@duya/agent-coding/presentation";
+import { type DuyaSessionClient, type OpenSessionHandle } from "../../../agent-session.js";
 import {
   HostModelCatalogService,
   HostModelRegistryService,
 } from "@duya/client/host";
-import { validateCommandArgument, type AgentCommandDescriptor, type PendingInteraction } from "@duya/harness/protocol";
+import { validateCommandArgument, type AgentCommandDescriptor, type PendingInteraction } from "@duya/agent-coding/presentation";
 import type { ActorStatus, EnvironmentBinding, GrantSpec, JsonValue, SecurityProfile } from "@duya/protocol";
 import type { TuiAgentClientAction } from "../../extensions/types.js";
 import {
@@ -310,12 +304,15 @@ export class TuiController {
     if (!this.harnessName) {
       throw new Error("No agent harness registered. Install or enable a harness plugin.");
     }
+    const environment = createLocalWorkspaceBinding(this.cwd, profile, [...this.extraRoots]);
+    environment.environment = this.environment.environment;
+    environment.overrides = this.environment.overrides;
     const actorId = await this.hub.createAndFocus({
       harnessSpec: { type: "template", name: this.harnessName },
       protocol: this.defaultProtocol,
       traits: this.defaultTraits,
-      mounts: [{ virtual_path: "/workspace", host_path: this.cwd, mode: "read_write" }],
-      environment: createLocalWorkspaceBinding(this.cwd, profile, [...this.extraRoots]),
+      mounts: environment.environment.kind === "local" ? [{ virtual_path: "/workspace", host_path: this.cwd, mode: "read_write" }] : [],
+      environment,
       grants: this.grants,
     });
     this.ui = {
@@ -767,7 +764,7 @@ export class TuiController {
       const nextId = await this.createAndSwitchSession();
       const nextSession = this.hub.getActive();
       if (nextSession) {
-        await nextSession.send({ kind: "user_msg", content: [{ type: "text", text: trimmed }] });
+        await nextSession.send(encodeCodingInput(trimmed));
       }
       this.ui = {
         ...this.ui,
@@ -784,7 +781,7 @@ export class TuiController {
       this.ui = { ...this.ui, notice: "Response sent" };
     } else if (isSessionRunning(snap)) {
       try {
-        await session.steer({ kind: "steer", content: [{ type: "text", text: trimmed }] });
+        await session.steer(encodeCodingInput(trimmed, { steer: true }));
         this.ui = { ...this.ui, notice: "Steer queued" };
       } catch (err) {
         if (!isTerminalActorError(err)) throw err;
@@ -792,7 +789,7 @@ export class TuiController {
       }
     } else {
       try {
-        await session.send({ kind: "user_msg", content: [{ type: "text", text: trimmed }] });
+        await session.send(encodeCodingInput(trimmed));
       } catch (err) {
         if (!isTerminalActorError(err)) throw err;
         await continueInNewSession("TERMINATED");

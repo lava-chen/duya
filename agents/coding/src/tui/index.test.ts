@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { DARK_PALETTE, stripAnsi, type RendererRegistration, type TuiRenderContext } from "@duya/tui-sdk";
+import { DARK_PALETTE, stripAnsi, type RendererRegistration, type TuiRenderContext } from "@duya/tui";
 import { CODING_PROTOCOL_ID, CODING_QUESTION_UI_KIND, CODING_TRAITS } from "../protocol.js";
 import { createCodingTuiExtension } from "./index.js";
 

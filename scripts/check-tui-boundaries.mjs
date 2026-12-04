@@ -10,13 +10,12 @@ const cli = "apps/cli/src/tui";
 const clientKernel = "packages/client/src";
 const publicCli = new Set([
   "@duya/protocol",
-  "@duya/harness/protocol",
-  "@duya/harness/traits/artifacts",
-  "@duya/harness/traits/conversation",
-  "@duya/harness/traits/interaction",
+  "@duya/agent-coding/presentation",
+  "@duya/agent-coding/tui-extension",
+  "@duya/plugin/session",
   "@duya/plugin",
   "@duya/plugin/node",
-  "@duya/tui-sdk",
+  "@duya/tui",
   "@duya/ai",
   "@duya/ai/auth",
   "@duya/client",
@@ -52,7 +51,7 @@ function check(directory, file, specifier) {
   }
   const name = specifier.text;
 
-  if (name.startsWith("@duya/agent-")) {
+  if (directory === clientKernel && name.startsWith("@duya/agent-")) {
     violations.push(`${path}: kernel layer must not import agent package (${name})`);
     return;
   }
@@ -64,9 +63,9 @@ function check(directory, file, specifier) {
     : undefined;
   const targetStem = target?.replace(/\.(js|ts)$/, "");
   let allowed = target !== undefined
-    ? inside(directory, target)
+    ? inside(directory, target) || !inside(core, path) && ["apps/cli/src/agent-session", "apps/cli/src/distribution"].includes(targetStem)
     : inside(core, path)
-      ? isBuiltin(name) || name === "string-width" || name === "@duya/tui-sdk"
+      ? isBuiltin(name) || name === "string-width" || name === "@duya/tui"
       : isBuiltin(name) || publicCli.has(name);
 
   const encapsulatedPrefixes = [`${cli}/extensions/builtin/`, `${cli}/shells/`];

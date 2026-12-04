@@ -1,11 +1,12 @@
 import type { EnvironmentBinding } from "@duya/protocol";
 import { createLocalWorkspaceBinding } from "@duya/client";
-import type { LocalHostHandle } from "@duya/client/host";
-import type { ConversationStateEntryData } from "@duya/harness/traits/conversation";
+import type { PresentedHost } from "../agent-session.js";
+import type { CliDistributionContext } from "../distribution.js";
 import type { GrantSpec } from "@duya/protocol";
 
 export interface JsonModeOptions {
-  host: LocalHostHandle;
+  host: PresentedHost;
+  codec: CliDistributionContext["codec"];
   cwd: string;
   environment?: EnvironmentBinding;
   prompt: string;
@@ -31,7 +32,7 @@ export async function runJsonMode(options: JsonModeOptions): Promise<void> {
       harnessSpec: { type: "template", name: harnessName },
       protocol: options.protocol ?? null,
       traits: options.traits ? [...options.traits] : [],
-      mounts: [{ virtual_path: "/workspace", host_path: options.cwd, mode: "read_write" }],
+      mounts: options.environment && options.environment.environment.kind !== "local" ? [] : [{ virtual_path: "/workspace", host_path: options.cwd, mode: "read_write" }],
       environment: options.environment ?? createLocalWorkspaceBinding(options.cwd),
       grants: options.grants,
     });
@@ -68,28 +69,13 @@ export async function runJsonMode(options: JsonModeOptions): Promise<void> {
         while (emittedEntries < snap.entries.length) {
           const entry = snap.entries[emittedEntries++]!;
           emitJson({ type: "entry", actorId, entry });
-          if (entry.kind === "conversation.assistant_turn") {
-            const d = entry.data as unknown as ConversationStateEntryData;
-            if (d.kind === "conversation.assistant_turn" && d.stopReason !== "tool_use") {
-              emitJson({ type: "done", actorId, stopReason: d.stopReason, entryCount: snap.entries.length });
-              unsub();
-              resolve();
-              return;
-            }
-          }
-          if (entry.kind === "common.system_note") {
-            const d = entry.data as { reason?: string } | null;
-            if (d?.reason === "cancelled" || d?.reason === "error") {
-              emitJson({
-                type: "done",
-                actorId,
-                stopReason: d.reason,
-                entryCount: snap.entries.length,
-              });
-              unsub();
-              resolve();
-              return;
-            }
+          const completion = options.codec.turnCompletion(entry);
+          if (completion) {
+            const stopReason = completion.kind === "assistant" ? completion.data.stopReason : completion.reason;
+            emitJson({ type: "done", actorId, stopReason, entryCount: snap.entries.length });
+            unsub();
+            resolve();
+            return;
           }
         }
 
@@ -102,7 +88,7 @@ export async function runJsonMode(options: JsonModeOptions): Promise<void> {
       });
 
       session
-        .send({ kind: "user_msg", content: [{ type: "text", text: options.prompt }] })
+        .send(options.codec.encodeInput(options.prompt))
         .catch((err) => {
           unsub();
           reject(err);

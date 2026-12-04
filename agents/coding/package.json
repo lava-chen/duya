@@ -2,7 +2,7 @@
   "name": "@duya/agent-coding",
   "version": "0.1.0",
   "private": true,
-  "description": "Duya built-in local-first coding agent built purely on the @duya/harness SDK",
+  "description": "Duya built-in local-first Coding Agent",
   "license": "MIT",
   "repository": {
     "type": "git",
@@ -19,27 +19,25 @@
   "main": "./dist/index.js",
   "types": "./dist/index.d.ts",
   "files": [
-    "dist/harness",
+    "dist/engine",
     "dist/tui",
     "dist/index.*",
     "dist/permissions.*",
     "dist/protocol.*",
     "dist/registration.*",
-    "agent.json",
-    "README.md"
+    "duya-plugin.json",
+    "README.md",
+    "dist/presentation",
+    "dist/wire"
   ],
   "bin": {
-    "duya-agent-coding": "./dist/harness/cli.js"
+    "duya-agent-coding": "./dist/engine/cli.js"
   },
   "exports": {
     "./ui": "./src/ui/index.tsx",
     ".": {
       "types": "./dist/index.d.ts",
       "import": "./dist/index.js"
-    },
-    "./protocol": {
-      "types": "./dist/protocol.d.ts",
-      "import": "./dist/protocol.js"
     },
     "./permissions": {
       "types": "./dist/permissions.d.ts",
@@ -49,11 +47,15 @@
       "types": "./dist/tui/index.d.ts",
       "import": "./dist/tui/index.js"
     },
-    "./agent.json": "./agent.json",
     "./package.json": "./package.json",
     "./registration": {
       "types": "./dist/registration.d.ts",
       "import": "./dist/registration.js"
+    },
+    "./duya-plugin.json": "./duya-plugin.json",
+    "./presentation": {
+      "types": "./dist/presentation/index.d.ts",
+      "import": "./dist/presentation/index.js"
     }
   },
   "scripts": {
@@ -63,24 +65,29 @@
   },
   "dependencies": {
     "@duya/ai": "^0.1.0",
-    "@duya/harness": "^0.1.0",
-    "@duya/protocol": "^0.1.0",
+    "@duya/harness-sdk": "^0.1.0",
     "@duya/plugin": "^0.1.0",
-    "@duya/ui": "0.1.0"
+    "@duya/protocol": "^0.1.0",
+    "@duya/ui": "0.1.0",
+    "@xterm/addon-fit": "^0.11.0",
+    "@xterm/xterm": "^6.0.0",
+    "@duya/mcp": "^0.1.0"
   },
   "peerDependencies": {
-    "@duya/tui-sdk": "^0.1.0"
+    "@duya/tui": "^0.1.0"
   },
   "peerDependenciesMeta": {
-    "@duya/tui-sdk": {
+    "@duya/tui": {
       "optional": true
     }
   },
   "devDependencies": {
-    "@duya/tui-sdk": "^0.1.0",
+    "@duya/tui": "^0.1.0",
     "@types/node": "^22.10.0",
     "typescript": "^5.3.3",
     "vitest": "^5.0.5",
-    "@duya/client": "^0.1.0"
+    "@tailwindcss/postcss": "^4.2.2",
+    "postcss": "^8.5.9",
+    "@tailwindcss/typography": "^0.5.19"
   }
 }

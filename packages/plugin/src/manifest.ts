@@ -26,6 +26,8 @@ export type PluginTuiContribution = z.infer<typeof PluginTuiContributionSchema>;
 
 export const PluginUiContributionSchema = z.object({
   entry: z.string().min(1),
+  assets: z.array(z.string().min(1)).max(64).optional(),
+  scopes: z.array(z.enum(["session:own", "agent:run", "workspace:read"])).optional(),
   targets: z.array(z.enum(["web", "desktop"])).default(["web", "desktop"]),
   trustTier: z
     .enum(["declarative", "in-process-trusted", "sandbox-iframe"])
@@ -41,12 +43,36 @@ export const PluginProviderContributionSchema = z.object({
 });
 export type PluginProviderContribution = z.infer<typeof PluginProviderContributionSchema>;
 
+export const AgentResourceRequirementSchema = z.object({
+  resource: z.string().min(1),
+  actions: z.array(z.string().min(1)),
+  optional: z.boolean().optional(),
+  reason: z.string().optional(),
+});
+export type AgentResourceRequirement = z.infer<typeof AgentResourceRequirementSchema>;
+
+export const AgentManifestSchema = z.object({
+  name: z.string().min(1),
+  harnessName: z.string().min(1).optional(),
+  version: z.string().min(1),
+  description: z.string().optional(),
+  entrypoint: z.object({ program: z.string().min(1), args: z.array(z.string()) }),
+  protocol: z.object({ id: z.string().min(1), traits: z.array(z.string().min(1)).optional() }),
+  assets: z.object({ skillsDir: z.string().min(1).optional() }).optional(),
+  requires: z.object({
+    models: z.array(z.string().min(1)).optional(),
+    resources: z.array(AgentResourceRequirementSchema).optional(),
+  }).optional(),
+});
+export type AgentManifest = z.infer<typeof AgentManifestSchema>;
+
 export const PluginManifestSchema = z.object({
   schemaVersion: z.literal(1),
   id: z.string().min(1),
   version: z.string().min(1),
   name: z.string().min(1).optional(),
   description: z.string().optional(),
+  agent: AgentManifestSchema.optional(),
   contributes: z
     .object({
       themes: z.array(PluginThemeContributionSchema).optional(),

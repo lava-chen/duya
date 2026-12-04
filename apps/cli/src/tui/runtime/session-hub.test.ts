@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { SessionStore, type DuyaSessionClient, type OpenSessionHandle } from "@duya/client";
+import { SessionStore, type DuyaSessionClient, type OpenSessionHandle } from "../../agent-session.js";
 import { SessionHub } from "./session-hub.js";
 
 function makeFakeClient() {

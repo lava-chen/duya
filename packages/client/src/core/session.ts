@@ -1,24 +1,20 @@
-import type { KernelClient, WatchHandle } from "@duya/client-sdk/ws";
+import { observeActor, readActorSnapshot, type KernelClient } from "@duya/client-sdk/ws";
 import {
-  ACTOR_PROTOCOL_METADATA_KEY,
-  ACTOR_TRAITS_METADATA_KEY,
-} from "@duya/harness/protocol";
+  ACTOR_PROTOCOL_METADATA_KEY, ACTOR_TRAITS_METADATA_KEY,
+  type CreateSessionInput, type OpenSessionHandle as SessionHandlePort,
+  type SessionPort, type SessionPresentation, type SessionProjection, type SessionSummary,
+} from "@duya/plugin/session";
+import { rawPresentation } from "./projection.js";
 import type {
   ActorRecord,
   ActorStatus,
   BudgetSpec,
   EnvironmentBinding,
-  GrantSpec,
-  HarnessSpec,
-  JournalEvent,
   JsonValue,
-  MountSpec,
   SecurityProfile,
   SupervisionPolicy,
-  TrapStatus,
 } from "@duya/protocol";
 import { SessionStore } from "./store.js";
-import { approveTrap as resolveApproveTrap, denyTrap as resolveDenyTrap } from "./traps.js";
 
 function makeIdempotencyKey(prefix: string): string {
   const rand =
@@ -48,20 +44,6 @@ function extractActorTitle(actor: ActorRecord): string | null {
   if (!meta || typeof meta !== "object" || Array.isArray(meta)) return null;
   const val = (meta as Record<string, unknown>).title;
   return typeof val === "string" && val.length > 0 ? val : null;
-}
-
-export interface SessionSummary {
-  actorId: string;
-  protocol: string | null;
-  traits: string[];
-  status: ActorStatus;
-  title: string | null;
-  workspace: string | null;
-  cpSeq: number;
-  parentActorId: string | null;
-  forkedFromActorId: string | null;
-  createdAtMs: number;
-  updatedAtMs: number;
 }
 
 export function createLocalWorkspaceBinding(
@@ -108,46 +90,13 @@ export function toSessionSummary(actor: ActorRecord): SessionSummary {
   };
 }
 
-export interface CreateSessionInput {
-  harnessSpec: HarnessSpec;
-  protocol?: string | null;
-  traits?: string[];
-  mounts?: MountSpec[];
-  environment?: EnvironmentBinding | null;
-  grants?: GrantSpec[];
-  budget?: Partial<BudgetSpec>;
-  supervision?: Partial<SupervisionPolicy>;
-  metadata?: Record<string, JsonValue>;
-  correlationId?: string | null;
-  idempotencyKey?: string;
-}
-
-export interface OpenSessionHandle {
-  readonly actorId: string;
-  readonly protocol: string | null;
-  readonly traits: string[];
-  readonly store: SessionStore;
-  readonly environment?: EnvironmentBinding | null;
-  send(payload: JsonValue, idempotencyKey?: string): Promise<{ seq: number; actor_woken: boolean }>;
-  steer(payload: JsonValue, idempotencyKey?: string): Promise<{ seq: number; actor_woken: boolean }>;
-  respondInteraction(
-    id: string,
-    value: JsonValue,
-    cancelled?: boolean,
-  ): Promise<{ seq: number; actor_woken: boolean }>;
-  cancel(reason?: string): Promise<{ status: ActorStatus; cancel_gen: number }>;
-  approveTrap(trapId: string): Promise<{ trap_status: TrapStatus }>;
-  denyTrap(trapId: string): Promise<{ trap_status: TrapStatus }>;
-  fork(opts?: { atCpSeq?: number | null }): Promise<{
-    actor_id: string;
-    status: ActorStatus;
-    cp_seq: number;
-  }>;
-  resync(nextClient?: KernelClient): Promise<void>;
-  syncEntries(): Promise<void>;
-  syncTraps(): Promise<void>;
-  close(): Promise<void>;
-}
+export type { CreateSessionInput, SessionSummary } from "@duya/plugin/session";
+export type OpenSessionHandle<S extends SessionProjection = SessionProjection> =
+  Omit<SessionHandlePort<S>, "store" | "resync"> & {
+    readonly store: SessionStore<S>;
+    readonly keepAlive?: () => boolean;
+    resync(nextClient?: KernelClient): Promise<void>;
+  };
 
 const DEFAULT_BUDGET: BudgetSpec = {
   max_spawn_depth: null,
@@ -164,8 +113,15 @@ const DEFAULT_SUPERVISION: SupervisionPolicy = {
   on_child_failure: "notify_parent",
 };
 
-export class DuyaSessionClient {
-  constructor(readonly kernel: KernelClient) {}
+export class DuyaSessionClient<S extends SessionProjection = SessionProjection> {
+  constructor(
+    readonly kernel: KernelClient,
+    private readonly presentation = rawPresentation as SessionPresentation<S>,
+  ) {}
+
+  withPresentation<T extends SessionProjection>(presentation: SessionPresentation<T>): DuyaSessionClient<T> {
+    return new DuyaSessionClient(this.kernel, presentation);
+  }
 
   async listWorkspaceFiles(actorId: string, path: string, cursor?: string) {
     return await this.kernel.call("workspace.files.list", { actor_id: actorId, path, cursor: cursor ?? null }) as {
@@ -240,80 +196,30 @@ export class DuyaSessionClient {
     });
   }
 
-  async openSession(actorId: string): Promise<OpenSessionHandle> {
-    let activeClient: KernelClient = this.kernel;
-    const [{ actor }, entriesReply, trapsReply] = await Promise.all([
-      activeClient.actors.get(actorId),
-      activeClient.actors.entries({ actor_id: actorId }),
-      activeClient.traps.list(actorId, "OPEN"),
-    ]);
-
+  async openSession(actorId: string): Promise<OpenSessionHandle<S>> {
+    const initial = await readActorSnapshot(this.kernel, actorId);
+    const { actor } = initial;
     const protocol = extractActorProtocol(actor);
     const traits = extractActorTraits(actor);
-    const store = new SessionStore(actorId, protocol, actor.status, traits);
-    store.dispatch({ type: "entries_synced", reply: entriesReply });
-    store.dispatch({ type: "traps_synced", traps: trapsReply.traps });
-
-    let syncChain = Promise.resolve();
-    const syncEntries = (): Promise<void> => {
-      syncChain = syncChain.then(async () => {
-        const afterSeq = store.getSnapshot().actorLastEntrySeq;
-        const reply = await activeClient.actors.entries({
-          actor_id: actorId,
-          after_seq: afterSeq,
-        });
-        store.dispatch({ type: "entries_synced", reply });
-      });
-      return syncChain;
-    };
-
-    const syncTraps = async (): Promise<void> => {
-      const res = await activeClient.traps.list(actorId, "OPEN");
-      store.dispatch({ type: "traps_synced", traps: res.traps });
-    };
-
-    const startWatch = (fromSeq: number): Promise<WatchHandle> =>
-      activeClient.journal.watch(
-        {
-          actor_id: actorId,
-          from_seq: fromSeq,
-          include_ephemeral: true,
-          include_children: false,
-        },
-        {
-          onDelta: (push) => {
-            if (push.actor_id && push.actor_id !== actorId) return;
-            store.dispatch({ type: "delta", push });
-          },
-          onEphemeral: (push) => {
-            if (push.actor_id && push.actor_id !== actorId) return;
-            store.dispatch({ type: "ephemeral", push });
-          },
-          onEvent: (event: JournalEvent) => {
-            store.dispatch({ type: "journal_event", event });
-            if (event.actor_id !== actorId) return;
-            if (event.event_type === "CHECKPOINT_COMMITTED") {
-              void syncEntries().catch(() => {});
-            } else if (
-              event.event_type === "TRAP_RAISED" ||
-              event.event_type === "TRAP_RESOLVED"
-            ) {
-              void syncTraps().catch(() => {});
-            }
-          },
-        },
-      );
-
-    let watch = await startWatch(0);
+    const store = new SessionStore(actorId, protocol, actor.status, traits, this.presentation);
+    const observation = await observeActor(this.kernel, actorId, {
+      onActor: actor => store.dispatch({ type: "actor_synced", actor }),
+      onEntries: reply => store.dispatch({ type: "entries_synced", reply }),
+      onTraps: traps => store.dispatch({ type: "traps_synced", traps }),
+      onEvent: event => store.dispatch({ type: "journal_event", event }),
+      onDelta: push => store.dispatch({ type: "delta", push }),
+      onEphemeral: push => store.dispatch({ type: "ephemeral", push }),
+      onReconnect: () => store.dispatch({ type: "reconnected" }),
+    }, { initial, replayJournal: this.presentation !== rawPresentation });
 
     return {
       actorId,
       protocol,
       traits,
       store,
-      environment: actor.environment ?? null,
+      get environment() { return observation.actor.environment ?? null; },
       send: (payload: JsonValue, idempotencyKey?: string) =>
-        activeClient.channels.send({
+        observation.client.channels.send({
           actor_id: actorId,
           payload,
           priority: "normal",
@@ -321,66 +227,63 @@ export class DuyaSessionClient {
           idempotency_key: idempotencyKey ?? makeIdempotencyKey("msg"),
         }),
       steer: (payload: JsonValue, idempotencyKey?: string) =>
-        activeClient.channels.send({
+        observation.client.channels.send({
           actor_id: actorId,
           payload,
           priority: "steer",
           correlation_id: null,
           idempotency_key: idempotencyKey ?? makeIdempotencyKey("steer"),
         }),
-      respondInteraction: (id: string, value: JsonValue, cancelled?: boolean) =>
-        activeClient.channels.send({
-          actor_id: actorId,
-          payload: {
-            kind: "interaction_response",
-            id,
-            value,
-            ...(cancelled ? { cancelled: true } : {}),
-          },
-          priority: "normal",
-          correlation_id: null,
-          idempotency_key: makeIdempotencyKey("interaction"),
-        }),
-      cancel: (reason?: string) =>
-        activeClient.actors.signal(actorId, "CANCEL", reason ?? null),
+      respondInteraction: (id: string, value: JsonValue, cancelled?: boolean) => {
+        const encode = this.presentation.interactionPayload;
+        if (!encode) return Promise.reject(new Error("This session has no interaction codec"));
+        return observation.client.channels.send({
+          actor_id: actorId, payload: encode(id, value, cancelled), priority: "normal",
+          correlation_id: null, idempotency_key: makeIdempotencyKey("interaction"),
+        });
+      },
+      keepAlive: () => Boolean(this.presentation.keepAlive?.(store.getSnapshot())),
+      cancel: observation.cancel,
+      kill: observation.kill,
       approveTrap: async (trapId: string) => {
-        const res = await resolveApproveTrap(activeClient, trapId);
-        await syncTraps();
+        const res = await observation.approve(trapId);
+        await observation.syncTraps();
         return res;
       },
       denyTrap: async (trapId: string) => {
-        const res = await resolveDenyTrap(activeClient, trapId);
-        await syncTraps();
+        const res = await observation.deny(trapId);
+        await observation.syncTraps();
         return res;
       },
       fork: (opts?: { atCpSeq?: number | null }) =>
-        activeClient.actors.fork({
+        observation.client.actors.fork({
           source_actor_id: actorId,
           at_cp_seq: opts?.atCpSeq ?? null,
           idempotency_key: makeIdempotencyKey("fork"),
         }),
-      resync: async (nextClient?: KernelClient) => {
-        await watch.unwatch().catch(() => {});
-        if (nextClient) {
-          activeClient = nextClient;
-        }
-        store.dispatch({ type: "reconnected" });
-        const snap = store.getSnapshot();
-        const [, nextEntries, nextTraps] = await Promise.all([
-          activeClient.actors.get(actorId),
-          activeClient.actors.entries({
-            actor_id: actorId,
-            after_seq: snap.actorLastEntrySeq,
-          }),
-          activeClient.traps.list(actorId, "OPEN"),
-        ]);
-        store.dispatch({ type: "entries_synced", reply: nextEntries });
-        store.dispatch({ type: "traps_synced", traps: nextTraps.traps });
-        watch = await startWatch(store.getSnapshot().lastJournalSeq);
-      },
-      syncEntries,
-      syncTraps,
-      close: () => watch.unwatch(),
+      resync: observation.reconnect,
+      syncEntries: observation.syncEntries,
+      syncTraps: observation.syncTraps,
+      close: observation.close,
     };
   }
+}
+
+/** Expose session operations without the transport or writable projection store. */
+export function sessionPort<S extends SessionProjection>(client: DuyaSessionClient<S>): SessionPort<S> {
+  return {
+    createSession: input => client.createSession(input),
+    listSessionSummaries: options => client.listSessionSummaries(options),
+    listWorkspaceFiles: (id, path, cursor) => client.listWorkspaceFiles(id, path, cursor),
+    readWorkspaceFile: (id, path) => client.readWorkspaceFile(id, path),
+    async openSession(actorId) {
+      const handle = await client.openSession(actorId);
+      return {
+        ...handle,
+        get environment() { return handle.environment; },
+        store: { getSnapshot: handle.store.getSnapshot, subscribe: handle.store.subscribe },
+        resync: () => handle.resync(),
+      };
+    },
+  };
 }

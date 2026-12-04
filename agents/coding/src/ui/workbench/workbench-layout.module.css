@@ -1,0 +1,123 @@
+@layer duya.plugin {
+  .workbench {
+    display: flex;
+    flex: 1;
+    flex-direction: column;
+    min-inline-size: 0;
+    min-block-size: 0;
+    inline-size: 100%;
+    background: var(--duya-bg-canvas);
+    color: var(--duya-text-primary);
+    container: coding-workbench / inline-size;
+  }
+
+  .header {
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr) auto;
+    align-items: center;
+    gap: var(--duya-space-2);
+    padding: var(--duya-space-1) var(--duya-space-3);
+    border-block-end: 1px solid var(--duya-border-subtle);
+    font-size: 0.8125rem;
+  }
+
+  .sessionTitle {
+    justify-self: start;
+    max-inline-size: 100%;
+    margin: 0;
+    padding: var(--duya-space-1) var(--duya-space-2);
+    overflow: hidden;
+    border-radius: var(--duya-radius-control);
+    background: var(--duya-bg-surface);
+    font-size: inherit;
+    font-weight: 600;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .headerActions { display: flex; align-items: center; flex-wrap: wrap; justify-content: end; gap: var(--duya-space-1); }
+  .chromeButton, .toolAction {
+    min-block-size: 30px;
+    padding-inline: var(--duya-space-2);
+    border: 0;
+    border-radius: var(--duya-radius-control);
+    background: transparent;
+    color: var(--duya-text-secondary);
+    font: inherit;
+    cursor: pointer;
+  }
+  .chromeButton:hover, .toolAction:hover, .chromeButton[aria-pressed="true"] {
+    background: var(--duya-bg-selected);
+    color: var(--duya-text-primary);
+  }
+  .chromeButton:focus-visible, .toolAction:focus-visible { outline: 2px solid var(--duya-focus); outline-offset: -2px; }
+
+  .body {
+    display: grid;
+    grid-template-columns: var(--coding-sidebar-width, 0px) minmax(0, 1fr) var(--coding-tools-width, 0px);
+    grid-template-rows: minmax(0, 1fr);
+    flex: 1;
+    min-block-size: 0;
+    min-inline-size: 0;
+    overflow: hidden;
+  }
+  .body[data-coding-sidebar="true"] { --coding-sidebar-width: clamp(11rem, 20cqi, 13.5rem); }
+  .body[data-coding-tools="true"] { --coding-tools-width: clamp(7.5rem, 13cqi, 10rem); }
+  .body > :global(.duya-split-pane) { grid-column: 2; grid-row: 1; }
+  .stage { display: flex; flex: 1; flex-direction: column; min-inline-size: 0; min-block-size: 0; }
+
+  .sidebar {
+    display: flex;
+    grid-column: 1;
+    grid-row: 1;
+    flex-direction: column;
+    gap: var(--duya-space-4);
+    min-block-size: 0;
+    overflow: auto;
+    padding: var(--duya-space-3) var(--duya-space-2);
+    border-inline-end: 1px solid var(--duya-border-subtle);
+    background: var(--duya-bg-surface);
+  }
+  .sidebarSection { display: grid; gap: var(--duya-space-1); min-inline-size: 0; }
+  .auxHeading { margin: 0; padding-inline: var(--duya-space-2); color: var(--duya-text-secondary); font-size: 0.75rem; font-weight: 500; }
+
+  .toolsRail {
+    grid-column: 3;
+    grid-row: 1;
+    min-inline-size: 0;
+    overflow: auto;
+    padding: var(--duya-space-3) var(--duya-space-2);
+    border-inline-start: 1px solid var(--duya-border-subtle);
+  }
+  .workspaceLocation { display: grid; min-inline-size: 0; margin: 0 0 var(--duya-space-2); }
+  .workspaceName {
+    padding-inline: var(--duya-space-2);
+    overflow: hidden;
+    color: var(--duya-text-primary);
+    font-size: 0.8125rem;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .toolActions { display: grid; gap: var(--duya-space-1); }
+  .toolAction { display: flex; align-items: center; gap: var(--duya-space-2); text-align: start; font-size: 0.8125rem; }
+  .toolIcon { display: inline-flex; flex: none; }
+
+  @container coding-workbench (max-width: 760px) {
+    .header { grid-template-columns: auto minmax(0, 1fr); }
+    .headerActions { grid-column: 1 / -1; justify-content: start; }
+    .body { grid-template-columns: var(--coding-sidebar-width, 0px) minmax(0, 1fr); grid-template-rows: minmax(0, 1fr) auto; }
+    .body[data-coding-sidebar="true"] { --coding-sidebar-width: clamp(7rem, 29cqi, 11rem); }
+    .toolsRail {
+      grid-column: 1 / -1;
+      grid-row: 2;
+      display: flex;
+      align-items: center;
+      max-block-size: 5rem;
+      padding: var(--duya-space-1) var(--duya-space-2);
+      border-inline-start: none;
+      border-block-start: 1px solid var(--duya-border-subtle);
+    }
+    .workspaceLocation { display: none; }
+    .toolActions { display: flex; flex-wrap: wrap; }
+  }
+}

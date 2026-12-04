@@ -1,0 +1,164 @@
+import type { ReactNode } from "react";
+import type { SessionSummary } from "@duya/plugin/session";
+import type { IconName } from "@duya/ui/primitives";
+import type { SessionProjection } from "../../presentation/projection";
+import type { JsonValue } from "@duya/protocol";
+import type {
+  EphemeralCallState,
+  RendererTier,
+  UiCodeFenceRendererRegistration,
+  UiExtension as SdkUiExtension,
+  UiExtensionApi as SdkUiExtensionApi,
+  UiExtensionCommand as SdkUiExtensionCommand,
+  UiMarkdownRendererRegistration,
+  UiMarkdownRenderProps,
+  UiMarkdownService,
+  UiRenderContext,
+  UiRendererRegistration,
+  UiThemeMode,
+} from "./rendering";
+import type { UiExtensionRegistry } from "../workbench/runtime/registry";
+
+export type {
+  EphemeralCallState,
+  RendererTier,
+  UiCodeFenceRendererRegistration,
+  UiMarkdownRendererRegistration,
+  UiMarkdownRenderProps,
+  UiMarkdownService,
+  UiRenderContext,
+  UiRendererRegistration,
+  UiThemeMode,
+};
+
+export interface UiExtensionCommand extends SdkUiExtensionCommand {
+  run?(ctx: UiWorkbenchContext): Promise<void> | void;
+}
+
+export interface UiPanelPageTab {
+  readonly id: string;
+  readonly pageId: string;
+  readonly title: string;
+  readonly usePageTitle?: boolean;
+  readonly params?: Readonly<Record<string, unknown>>;
+}
+
+/** Host-level action surfaced in the workbench chrome instead of the permanent toolbar. */
+export interface UiHostAction {
+  readonly id: string;
+  readonly label: string;
+  readonly icon?: IconName;
+  readonly disabled?: boolean;
+  onSelect(): void;
+}
+
+export interface UiWorkbenchContext {
+  readonly theme: UiThemeMode;
+  readonly rawMode: boolean;
+  readonly activeActorId: string | null;
+  readonly activeProjection: SessionProjection | null;
+  readonly sessions: ReadonlyArray<SessionSummary>;
+  readonly markdown: UiMarkdownService;
+  openPanel(
+    pageId: string,
+    title?: string,
+    params?: Readonly<Record<string, unknown>>,
+  ): string;
+  closePanel(): void;
+  selectSession?(actorId: string): Promise<void> | void;
+  createSession?(prompt?: string): Promise<void> | void;
+  toggleRawMode?(): void;
+  /** Opens the host workspace picker; absent when the host owns workspace selection. */
+  chooseWorkspace?(): void;
+}
+
+export interface UiPanelPageRegistration {
+  readonly id: string;
+  readonly title: string;
+  readonly localizeTitle?: (locale: string) => string;
+  readonly icon?: IconName;
+  readonly priority?: number;
+  render(tab: UiPanelPageTab, ctx: UiWorkbenchContext): ReactNode;
+}
+
+/** Workspace-scoped metadata contributed by extensions, e.g. the current git branch. */
+export interface UiWorkspaceInfoRegistration {
+  readonly id: string;
+  readonly priority?: number;
+  info(
+    ctx: UiWorkbenchContext,
+  ): Promise<{ readonly branch?: string | null } | null> | { readonly branch?: string | null } | null;
+}
+
+export interface UiSidebarSectionRegistration {
+  readonly id: string;
+  readonly title: string;
+  readonly localizeTitle?: (locale: string) => string;
+  readonly order?: number;
+  readonly priority?: number;
+  render(ctx: UiWorkbenchContext): ReactNode;
+}
+
+export interface UiRailActionRegistration {
+  readonly id: string;
+  readonly label: string;
+  readonly localizeLabel?: (locale: string) => string;
+  readonly icon?: IconName;
+  readonly order?: number;
+  /** Drawer page opened by this row. */
+  readonly pageId?: string;
+  /** Trailing badge, e.g. the number of changed files. */
+  readonly badge?(ctx: UiWorkbenchContext): ReactNode;
+  onSelect?(ctx: UiWorkbenchContext): Promise<void> | void;
+}
+
+export interface UiShellRenderProps {
+  readonly projection: SessionProjection | null;
+  readonly sessions?: ReadonlyArray<SessionSummary>;
+  readonly registry: UiExtensionRegistry;
+  readonly theme: UiThemeMode;
+  readonly rawMode: boolean;
+  readonly markdown: UiMarkdownService;
+  readonly onSend?: (text: string) => Promise<void> | void;
+  readonly onSteer?: (text: string) => Promise<void> | void;
+  readonly onCancel?: () => Promise<void> | void;
+  readonly onSelectSession?: (actorId: string) => Promise<void> | void;
+  readonly onCreateSession?: (prompt?: string) => Promise<void> | void;
+  readonly onToggleRawMode?: () => void;
+  readonly onChooseWorkspace?: () => void;
+  /** Host actions rendered inside the header overflow menu. */
+  readonly hostActions?: ReadonlyArray<UiHostAction>;
+  readonly onRespondInteraction?: (
+    id: string,
+    value: JsonValue,
+    cancelled?: boolean,
+  ) => Promise<void> | void;
+}
+
+export interface UiWorkbenchStageRegistration {
+  readonly id: string;
+  readonly priority?: number;
+  render(props: UiShellRenderProps): ReactNode;
+}
+
+export interface UiShellRegistration {
+  readonly id: string;
+  readonly name: string;
+  readonly priority?: number;
+  render(props: UiShellRenderProps): ReactNode;
+}
+
+/** Coding-internal workbench extension API extending `@duya/ui`'s public extension API. */
+export interface UiExtensionApi extends SdkUiExtensionApi {
+  registerCommand?(cmd: UiExtensionCommand): void;
+  registerPanelPage?(reg: UiPanelPageRegistration): void;
+  registerSidebarSection?(reg: UiSidebarSectionRegistration): void;
+  registerRailAction?(reg: UiRailActionRegistration): void;
+  registerShell?(reg: UiShellRegistration): void;
+  registerWorkbenchStage?(reg: UiWorkbenchStageRegistration): void;
+  registerWorkspaceInfo?(reg: UiWorkspaceInfoRegistration): void;
+}
+
+export interface UiExtension extends Omit<SdkUiExtension, "register"> {
+  register(api: UiExtensionApi): void;
+}

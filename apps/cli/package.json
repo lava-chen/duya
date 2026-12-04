@@ -26,10 +26,9 @@
     "@duya/agent-coding": "^0.1.0",
     "@duya/ai": "^0.1.0",
     "@duya/client": "^0.1.0",
-    "@duya/harness": "^0.1.0",
     "@duya/plugin": "^0.1.0",
     "@duya/protocol": "^0.1.0",
-    "@duya/tui-sdk": "^0.1.0",
+    "@duya/tui": "^0.1.0",
     "highlight.js": "^11.11.2",
     "lowlight": "^3.3.0",
     "marked": "^17.0.6",
@@ -40,5 +39,10 @@
     "@types/node": "^22.10.0",
     "typescript": "^5.3.3",
     "vitest": "^5.0.5"
+  },
+  "duya": {
+    "bundledPlugins": [
+      "@duya/agent-coding"
+    ]
   }
 }

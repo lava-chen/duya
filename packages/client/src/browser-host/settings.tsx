@@ -3,7 +3,7 @@ import { Button, Input, Select, Switch } from "@duya/ui/primitives";
 import { SettingsDialog, SettingsGroup, SettingsLayout, SettingsRow, SettingsSection as Section } from "@duya/ui/settings";
 import React, { useEffect, useState } from "react";
 import type { ModelInput, Models, PluginItem } from "./configuration";
-import type { Theme } from "./extensions/host-context";
+import type { Theme } from "@duya/ui";
 
 export type SettingsSection = "models" | "kernel" | "appearance" | "plugins";
 
@@ -22,6 +22,7 @@ type SettingsProps = {
   address?: string; connecting: boolean; embedded?: boolean; reconnect(restart: boolean): void; plugins: PluginItem[];
   connectExternal(address: string, token: string): void;
   useLocal(): void;
+  openDiagnostics?: () => void;
   toggle(id: string, enabled: boolean): Promise<void>;
   loadModels?: () => Promise<Models>; saveModel?: (input: ModelInput) => Promise<Models>;
   pluginSettings?: React.ReactNode;
@@ -111,6 +112,9 @@ export function Settings(props: SettingsProps) {
         </span>} control={<Button disabled={props.connecting} onClick={() => props.reconnect(false)}>{t("Reconnect", "重新连接")}</Button>} />
         <SettingsRow title={t("External Kernel", "外部 Kernel")} control={<Button onClick={() => setExternalOpen(true)}>{t("Configure", "配置")}</Button>} />
         <SettingsRow title={t("Local defaults", "本机默认连接")} control={<Button disabled={props.connecting} onClick={props.useLocal}>{t("Use local defaults", "使用本机默认连接")}</Button>} />
+        <SettingsRow title={t("Actor diagnostics", "Actor 诊断")}
+          description={t("Inspect raw Kernel records, usage and limits.", "查看 Kernel 原始记录、用量和限额。")}
+          control={<Button disabled={!props.openDiagnostics} onClick={props.openDiagnostics}>{t("Open diagnostics", "打开诊断")}</Button>} />
         {props.embedded && <SettingsRow title={t("Local Kernel process", "本机 Kernel 进程")} control={<Button disabled={props.connecting} onClick={() => props.reconnect(true)}>{t("Restart", "重启")}</Button>} />}
       </SettingsGroup>
     </Section>}

@@ -1,9 +1,8 @@
-import type { EphemeralCallState } from "@duya/client";
 import type {
-  ConversationToolResultEntry,
-  PendingInteraction,
-  UiWidgetPayload,
-} from "@duya/harness/protocol";
+  EphemeralCallState,
+  InteractionPresentation,
+  WidgetPresentation,
+} from "@duya/tui";
 import type { JsonValue, StateEntryRecord } from "@duya/protocol";
 import type { StyledLine } from "../engine/index.js";
 import type { TerminalCapabilities } from "../engine/terminal/capabilities.js";
@@ -362,7 +361,7 @@ export class TuiExtensionRegistry {
   }
 
   resolveToolResultBlocks(
-    entry: ConversationToolResultEntry,
+    entry: Parameters<TuiRenderContext["renderToolResult"]>[0],
     ctx: TuiRenderContext,
   ): DocumentBlock[] {
     const candidates = this.selectCandidates(ctx.protocol, ctx.traits, (item) => {
@@ -403,7 +402,7 @@ export class TuiExtensionRegistry {
 
   resolveWidgetBlocks(
     key: string,
-    payload: UiWidgetPayload,
+    payload: WidgetPresentation,
     ctx: TuiRenderContext,
   ): DocumentBlock[] {
     const candidates = this.selectCandidates(ctx.protocol, ctx.traits, (item) => {
@@ -419,7 +418,7 @@ export class TuiExtensionRegistry {
   }
 
   resolveInteractionLines(
-    req: PendingInteraction,
+    req: InteractionPresentation,
     protocol: string | null,
     traits: ReadonlyArray<string>,
     cols: number,
@@ -449,7 +448,7 @@ export class TuiExtensionRegistry {
   }
 
   resolveInteractionResponse(
-    req: PendingInteraction,
+    req: InteractionPresentation,
     protocol: string | null,
     traits: ReadonlyArray<string>,
     rawInput: string,

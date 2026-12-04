@@ -1,1 +1,1 @@
-export { legacyLines, shellColors } from "@duya/tui-sdk";
+export { legacyLines, shellColors } from "@duya/tui";

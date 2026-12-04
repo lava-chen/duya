@@ -4,10 +4,10 @@
  * Executes commands sent via inbox and commits structured result events:
  * - `process_run`: invokes `/process` (`run`)
  * - `net_http`: invokes `/net` (`http`)
- * - `model_stream`: invokes `/models/default` (`complete`, `stream: true`)
+ * - `model_stream`: invokes `/models/mock` (`complete`, `stream: true`)
  * - `mcp_discover_and_call`: calls `listResources("/ext/mcp/")` and invokes `/ext/mcp/demo/math_add`
  */
-import { connectHarness } from "../sdks/typescript/packages/harness-sdk/index.mjs";
+import { connectHarness } from "../../sdk/typescript/packages/harness-sdk/index.mjs";
 
 const kernel = await connectHarness();
 const boot = await kernel.bootstrap();
@@ -61,7 +61,7 @@ while (true) {
     } else if (p.cmd === "model_stream") {
       const deltas = [];
       const res = await kernel.invoke(
-        p.resource ?? "/models/default",
+        p.resource ?? "/models/mock",
         "complete",
         { prompt: p.prompt ?? "hello" },
         {

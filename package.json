@@ -7,14 +7,16 @@
     "apps/*",
     "packages/*",
     "agents/*",
-    "kernel/sdks/typescript/packages/*"
+    "sdk/typescript/packages/*"
   ],
   "scripts": {
-    "kernel:codegen": "cargo run --manifest-path kernel/Cargo.toml -p duya-protocol --bin export_schema",
+    "kernel:codegen": "node scripts/kernel-codegen.mjs",
     "kernel:check": "cargo clippy --manifest-path kernel/Cargo.toml --workspace --all-targets -- -D warnings",
     "kernel:test": "cargo test --manifest-path kernel/Cargo.toml --workspace",
     "kernel:build": "cargo build --manifest-path kernel/Cargo.toml -p kerneld --bin duya-kerneld",
-    "kernel:conformance": "npm run kernel:build && node kernel/scripts/run-p0-e2e.mjs && node kernel/scripts/run-p1-e2e.mjs",
+    "kernel:conformance": "npm run kernel:build && node kernel/scripts/run-p0-e2e.mjs && node kernel/scripts/run-p1-e2e.mjs && node kernel/scripts/run-actor-lifecycle-e2e.mjs",
+    "architecture:check": "node scripts/check-agent-boundaries.mjs && node scripts/check-ui-boundaries.mjs && node scripts/check-tui-boundaries.mjs",
+    "sdk:check-boundaries": "node scripts/check-kernel-sdk-boundaries.mjs",
     "build:packages": "node scripts/build-packages.mjs",
     "verify:packages": "node scripts/verify-packages-standalone.mjs",
     "test": "vitest run",
@@ -32,10 +34,15 @@
     "electron:dev": "npm run -w @duya/desktop dev",
     "electron:build": "npm run -w @duya/desktop build",
     "electron:pack": "npm run -w @duya/desktop package",
-    "test:e2e": "npm run -w @duya/desktop test:e2e"
+    "test:e2e": "npm run -w @duya/desktop test:e2e",
+    "kernel:codegen:check": "node scripts/kernel-codegen.mjs --check",
+    "check": "npm run architecture:check && npm run sdk:check-boundaries"
   },
   "devDependencies": {
+    "@testing-library/jest-dom": "^6.9.1",
+    "@testing-library/react": "^16.3.3",
     "@types/node": "^22.10.0",
+    "jsdom": "^26.1.0",
     "typescript": "^5.3.3",
     "vitest": "^5.0.5"
   },

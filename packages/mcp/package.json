@@ -38,6 +38,10 @@
     "./kernel": {
       "types": "./dist/kernel/index.d.ts",
       "import": "./dist/kernel/index.js"
+    },
+    "./helpers": {
+      "types": "./dist/kernel/helpers.d.ts",
+      "import": "./dist/kernel/helpers.js"
     }
   },
   "scripts": {
@@ -46,12 +50,12 @@
     "test": "vitest run"
   },
   "dependencies": {
-    "@duya/client-sdk": "^0.1.0",
     "@duya/protocol": "^0.1.0"
   },
   "devDependencies": {
     "@types/node": "^22.10.0",
     "typescript": "^5.3.3",
-    "vitest": "^5.0.5"
+    "vitest": "^5.0.5",
+    "@duya/client-sdk": "^0.1.0"
   }
 }

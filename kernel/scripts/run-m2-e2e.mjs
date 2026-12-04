@@ -16,8 +16,8 @@ import { fileURLToPath } from "node:url";
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const kernelDir = path.resolve(__dirname, "..");
 const kerneldBin = path.join(kernelDir, "target/debug/duya-kerneld");
-const clientSdkUrl = new URL("../sdks/typescript/packages/client-sdk/index.mjs", import.meta.url).href;
-const harnessSdkUrl = new URL("../sdks/typescript/packages/harness-sdk/index.mjs", import.meta.url).href;
+const clientSdkUrl = new URL("../../sdk/typescript/packages/client-sdk/index.mjs", import.meta.url).href;
+const harnessSdkUrl = new URL("../../sdk/typescript/packages/harness-sdk/index.mjs", import.meta.url).href;
 
 const { connectClient } = await import(clientSdkUrl);
 
@@ -32,7 +32,7 @@ const harnessScript = path.join(tmpDir, "m2-harness.mjs");
 fs.writeFileSync(
   harnessScript,
   `
-import { connectHarness } from ${JSON.stringify(harnessSdkUrl)};
+import { connectHarness, createTrapBarrier, parkForTraps } from ${JSON.stringify(harnessSdkUrl)};
 
 const kernel = await connectHarness();
 const boot = await kernel.bootstrap();
@@ -104,13 +104,12 @@ while (true) {
       { path: "/workspace/t2.txt", data: "2", encoding: "utf8", precondition: { mode: "any" }, create_parents: true },
       { idempotencyKey: "m2:t2", onTrap: "return_pending" },
     );
-    const parked = await kernel.park({
+    const { result: parked } = await parkForTraps(kernel, {
       expectedCheckpointSeq: cpSeq,
       controlState: state,
       ackedSeqs: [msg.seq],
-      waitTraps: { trap_ids: [r1.trap_id, r2.trap_id], mode: "all" },
       reason: "awaiting_traps",
-    });
+    }, createTrapBarrier([r1.trap_id, r2.trap_id], "all"));
     if (parked.parked) {
       await kernel.close();
       process.exit(0);

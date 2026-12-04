@@ -36,8 +36,4 @@ export function wrapSpans(spans: readonly StyledSpan[], columns: number, wordWra
   return lines;
 }
 
-export function prefixLines(lines: readonly StyledLine[], first: string, rest = first): StyledLine[] {
-  return lines.map((line, index) => ({ ...line, gutter: [
-    { text: index ? rest : first, style: { fg: "quoteBar" } }, ...(line.gutter ?? []),
-  ] }));
-}
+export { prefixLines } from "@duya/tui";

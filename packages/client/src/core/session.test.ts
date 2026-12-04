@@ -1,5 +1,5 @@
-import { describe, expect, it } from "vitest";
-import type { KernelClient, KernelDeltaPush } from "@duya/client-sdk/ws";
+import { describe, expect, it, vi } from "vitest";
+import type { KernelClient } from "@duya/client-sdk/ws";
 import type { ActorRecord, JournalEvent } from "@duya/protocol";
 import { DuyaSessionClient } from "./session.js";
 
@@ -10,7 +10,7 @@ function makeActor(id: string, updatedAtMs: number): ActorRecord {
     fork_source: null,
     root_correlation_id: "corr",
     status: "ACTIVE",
-    harness_spec: { type: "template", name: "duya-coding" },
+    harness_spec: { type: "template", name: "mock-host-actor" },
     mounts: [{ virtual_path: "/workspace", host_path: "/tmp/proj", mode: "read_write" }],
     budget: {
       max_input_tokens: null,
@@ -38,7 +38,7 @@ function makeActor(id: string, updatedAtMs: number): ActorRecord {
       on_parent_cancel: "propagate_cancel",
       on_child_failure: "notify_parent",
     },
-    metadata: { protocol: "duya.coding/v1", traits: ["duya.conversation/v1"], title: "Demo" },
+    metadata: { protocol: "mock.session/v1", traits: ["mock.sample/v1"], title: "Demo" },
     lease_epoch: 1,
     lease_expires_at_ms: null,
     latest_cp_seq: 1,
@@ -59,18 +59,24 @@ describe("DuyaSessionClient", () => {
   it("lists summaries sorted by updatedAtMs and resyncs on reconnect with from_seq", async () => {
     const watchCalls: Array<{ from_seq: number }> = [];
     const entryCalls: Array<{ after_seq?: number | null }> = [];
-    let onDeltaCb: ((d: KernelDeltaPush) => void) | undefined;
-    let onEventCb: ((e: JournalEvent) => void) | undefined;
+      let onEventCb: ((e: JournalEvent) => void) | undefined;
     let unwatchCount = 0;
+    let entryError: Error | undefined;
+    let currentActor = makeActor("a_new", 500);
 
     const fakeKernel = {
       actors: {
         list: async () => ({
           actors: [makeActor("a_old", 100), makeActor("a_new", 500)],
         }),
-        get: async (id: string) => ({ actor: makeActor(id, 500) }),
+        get: async () => ({ actor: currentActor }),
         entries: async (req: { actor_id: string; after_seq?: number | null }) => {
           entryCalls.push({ after_seq: req.after_seq });
+          if (entryError) {
+            const error = entryError;
+            entryError = undefined;
+            throw error;
+          }
           if (req.after_seq == null) {
             return {
               actor_id: req.actor_id,
@@ -84,8 +90,8 @@ describe("DuyaSessionClient", () => {
                   entry_id: "e_1",
                   entry_seq: 1,
                   parent_id: null,
-                  kind: "conversation.user_msg",
-                  data: { kind: "conversation.user_msg", content: [{ type: "text", text: "hi" }] },
+                  kind: "mock.input",
+                  data: { kind: "mock.input", content: [{ type: "text", text: "hi" }] },
                   created_at_ms: 100,
                 },
               ],
@@ -103,8 +109,8 @@ describe("DuyaSessionClient", () => {
                 entry_id: "e_2",
                 entry_seq: 2,
                 parent_id: "e_1",
-                kind: "conversation.assistant_turn",
-                data: { kind: "conversation.assistant_turn", sourceCallId: "c_1", content: [] },
+                kind: "mock.output",
+                data: { kind: "mock.output", value: 42 },
                 created_at_ms: 200,
               },
             ],
@@ -131,8 +137,7 @@ describe("DuyaSessionClient", () => {
         ) => {
           watchCalls.push({ from_seq: req.from_seq });
           onEventCb = handlers.onEvent;
-          onDeltaCb = handlers.onDelta;
-          return {
+                return {
             subscriptionId: `sub_${watchCalls.length}`,
             unwatch: async () => {
               unwatchCount++;
@@ -145,18 +150,10 @@ describe("DuyaSessionClient", () => {
     const client = new DuyaSessionClient(fakeKernel);
     const summaries = await client.listSessionSummaries();
     expect(summaries.map((s) => s.actorId)).toEqual(["a_new", "a_old"]);
-    expect(summaries[0]?.traits).toEqual(["duya.conversation/v1"]);
+    expect(summaries[0]?.traits).toEqual(["mock.sample/v1"]);
 
     const handle = await client.openSession("a_new");
-    expect(handle.traits).toEqual(["duya.conversation/v1"]);
-    onDeltaCb?.({
-      frame: "push",
-      kind: "delta",
-      actor_id: "a_new",
-      call_id: "c_1",
-      chunk_index: 0,
-      data: { type: "text_delta", text: "partial" },
-    });
+    expect(handle.traits).toEqual(["mock.sample/v1"]);
     onEventCb?.({
       actor_id: "a_new",
       seq: 7,
@@ -167,16 +164,37 @@ describe("DuyaSessionClient", () => {
       payload: {},
       created_at_ms: 150,
     });
-    expect(handle.store.getSnapshot().ephemeralByCallId["c_1"]).toBeDefined();
     expect(handle.store.getSnapshot().lastJournalSeq).toBe(7);
 
-    // Reconnect resync clears ephemeralByCallId, syncs after_seq=1, and watches from_seq=7.
+    entryError = new Error("temporary entry failure");
+    await expect(handle.syncEntries()).rejects.toThrow("temporary entry failure");
+    await handle.syncEntries();
+    expect(handle.store.getSnapshot().actorLastEntrySeq).toBe(2);
+
+    currentActor = {
+      ...currentActor,
+      status: "PARKED",
+      pause_requested: true,
+      kill_requested: false,
+      last_journal_seq: 8,
+    };
+    // Reconnect reloads the authoritative Actor and resumes both cursors.
     await handle.resync();
     expect(unwatchCount).toBe(1);
-    expect(entryCalls[1]).toEqual({ after_seq: 1 });
+    expect(entryCalls).toEqual([{ after_seq: undefined }, { after_seq: 1 }, { after_seq: 1 }, { after_seq: 2 }]);
     expect(watchCalls).toEqual([{ from_seq: 0 }, { from_seq: 7 }]);
-    expect(handle.store.getSnapshot().ephemeralByCallId).toEqual({});
     expect(handle.store.getSnapshot().entries).toHaveLength(2);
+    expect(handle.store.getSnapshot().status).toBe("PARKED");
+    expect(handle.store.getSnapshot().pauseRequested).toBe(true);
+
+    const resumed: JournalEvent = {
+      actor_id: "a_new", seq: 9, epoch: 1, event_type: "ACTOR_RESUMED",
+      correlation_id: null, causation_ref: null, payload: {}, created_at_ms: 600,
+    };
+    currentActor = { ...currentActor, pause_requested: false, last_journal_seq: 9 };
+    onEventCb?.(resumed);
+    expect(handle.store.getSnapshot().status).toBe("PARKED");
+    await vi.waitFor(() => expect(handle.store.getSnapshot().pauseRequested).toBe(false));
 
     const forked = await handle.fork({ atCpSeq: 1 });
     expect(forked.actor_id).toBe("a_new_fork");

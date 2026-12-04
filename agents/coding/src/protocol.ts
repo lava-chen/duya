@@ -1,25 +1,80 @@
-/**
- * Coding Agent interaction protocol (`@duya/agent-coding/protocol`).
- *
- * Strictly browser-safe: imports only `@duya/harness/protocol`.
- */
-
+/** Coding Agent's private persisted records, messages and presentation events. */
+import { ARTIFACTS_TRAIT_ID, type ArtifactEntry } from "./wire/artifacts.js";
 import {
-  ARTIFACTS_TRAIT_ID,
   CONVERSATION_TRAIT_ID,
-  INTERACTION_TRAIT_ID,
-  type ArtifactEntry,
-  type CommonSystemNoteEntry,
   type ConversationChannelPayload,
   type ConversationCompactionEntry,
   type ConversationControlState,
   type ConversationPendingToolCall,
   type ConversationPendingTrapRef,
   type ConversationStateEntryData,
+} from "./wire/conversation.js";
+import {
+  INTERACTION_TRAIT_ID,
   type InteractionRequestedEntry,
   type InteractionResponsePayload,
   type PendingInteraction,
-} from "@duya/harness/protocol";
+} from "./wire/interaction.js";
+
+export interface CommonPendingTrapRef {
+  trapId: string;
+  idempotencyKey: string;
+  resource: string;
+  action: string;
+  args: Record<string, unknown>;
+}
+
+export interface CommonControlState {
+  /** Self-describing protocol identifier matching ActorRecord.metadata.protocol (e.g. "duya.coding/v1"). */
+  protocol: string;
+  /** Standard composable trait identifiers matching ActorRecord.metadata.traits (e.g. ["duya.conversation/v1"]). */
+  traits?: string[];
+  schemaVersion: number;
+  phase: "idle" | "running" | "awaiting_trap" | "awaiting_input";
+  pendingTrap: CommonPendingTrapRef | null;
+}
+
+export interface CommonEntryEnvelope {
+  kind: string;
+  /** Correlates persisted entries with Kernel Push(Delta).call_id for flicker-free projection deduplication. */
+  sourceCallId?: string;
+}
+
+export type CommonSystemNoteReason =
+  | "cancelled"
+  | "unknown_effect"
+  | "trap_denied"
+  | "error"
+  | "config_changed"
+  | "stale_steer";
+
+export interface CommonSystemNoteEntry extends CommonEntryEnvelope {
+  kind: "common.system_note";
+  sourceCallId?: string;
+  reason: CommonSystemNoteReason;
+  detail: unknown;
+}
+
+export interface CommonTrapResolvedPayload {
+  kind: "trap_resolved";
+  trap_id: string;
+  decision: "approve" | "deny";
+}
+
+export const ACTOR_PROTOCOL_METADATA_KEY = "protocol" as const;
+export const ACTOR_TRAITS_METADATA_KEY = "traits" as const;
+
+export function extractSourceCallId(data: unknown): string | undefined {
+  if (!data || typeof data !== "object") return undefined;
+  const sc = (data as Record<string, unknown>).sourceCallId;
+  return typeof sc === "string" && sc.length > 0 ? sc : undefined;
+}
+
+export * from "./wire/artifacts.js";
+export * from "./wire/conversation.js";
+export * from "./wire/interaction.js";
+
+export * from "./wire/commands.js";
 
 export const CODING_PROTOCOL_ID = "duya.coding/v1" as const;
 

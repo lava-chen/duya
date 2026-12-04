@@ -1,4 +1,4 @@
-import type { AgentCommandDescriptor } from "@duya/harness/protocol";
+import type { AgentCommandDescriptor } from "@duya/agent-coding/presentation";
 
 export interface SlashMenuItem {
   readonly owner?: "agent";

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { createInitialProjection } from "@duya/client";
+import { createInitialProjection } from "@duya/agent-coding/presentation";
 import { timelineBlocks } from "../rendering/styled-timeline.js";
 import type { TuiExtension } from "../extensions/types.js";
 import { activateTui, DEFAULT_TUI_SHELL_ID } from "./activation.js";

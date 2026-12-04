@@ -1,4 +1,4 @@
-import type { AgentCommandDescriptor } from "@duya/harness/protocol";
+import type { AgentCommandDescriptor } from "./protocol.js";
 import type { CapabilityGrant, GrantPolicy, GrantSpec } from "@duya/protocol";
 
 export type CodingPermissionMode = "ask" | "auto-approve";

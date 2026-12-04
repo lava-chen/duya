@@ -1,12 +1,12 @@
 import fs from "node:fs";
 import { fileURLToPath } from "node:url";
-import type { AgentManifest } from "@duya/harness/protocol";
-import manifest from "../agent.json" with { type: "json" };
+import type { AgentManifest } from "@duya/plugin";
+import manifest from "../duya-plugin.json" with { type: "json" };
 
-export const codingAgentManifest: AgentManifest = manifest;
-export const DEFAULT_CODING_HARNESS_NAME = codingAgentManifest.harnessName ?? manifest.name;
+export const codingAgentManifest: AgentManifest = manifest.agent;
+export const DEFAULT_CODING_HARNESS_NAME = codingAgentManifest.harnessName ?? manifest.agent.name;
 
-const [entry, ...entryArgs] = manifest.entrypoint.args;
+const [entry, ...entryArgs] = manifest.agent.entrypoint.args;
 
 export interface CodingHarnessRegistration {
   readonly name: string;
@@ -56,9 +56,9 @@ export function resolveCodingAgentHarness(
     name: options.name ?? DEFAULT_CODING_HARNESS_NAME,
     spec: {
       type: "command",
-      program: options.program ?? (manifest.entrypoint.program === "node"
+      program: options.program ?? (manifest.agent.entrypoint.program === "node"
         ? process.execPath
-        : manifest.entrypoint.program),
+        : manifest.agent.entrypoint.program),
       args,
       cwd: null,
       env: {},

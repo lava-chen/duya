@@ -13,4 +13,4 @@ export {
   type AnsiPalette,
   type ThemeName,
   type ThemeToken,
-} from "@duya/tui-sdk";
+} from "@duya/tui";

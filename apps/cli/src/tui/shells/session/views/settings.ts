@@ -1,5 +1,6 @@
 import type { TuiModelProfile } from "../controller.js";
-import type { SessionProjection, SessionSummary } from "@duya/client";
+import type { SessionProjection } from "@duya/agent-coding/presentation";
+import type { SessionSummary } from "@duya/client";
 import { renderComposerLine } from "../components/composer.js";
 import { renderFooterLine, renderHeaderLines } from "../components/status.js";
 import type { KeybindingDef } from "../../../keybindings.js";

@@ -6,10 +6,9 @@ import { existsSync, readFileSync, realpathSync } from 'node:fs'
 // Resolve workspace exports to source so tests use this checkout's files.
 const WORKSPACE_SOURCE_ALIASES = [
   'packages/ai',
-  'packages/harness',
   'packages/client',
   'packages/plugin',
-  'packages/tui-sdk',
+  'packages/tui',
   'agents/coding',
 ].flatMap((relDir) => {
   const directory = new URL(`./${relDir}/`, import.meta.url)
@@ -70,7 +69,7 @@ export default defineConfig({
       'packages/*/tests/**/*.test.ts',
       'packages/*/tests/**/*.spec.ts',
       'packages/ai/src/**/*.test.ts',
-      'packages/harness/src/**/*.test.ts',
+      'packages/mcp/src/**/*.test.ts',
       'packages/client/src/**/*.test.ts',
       'packages/plugin/src/**/*.test.ts',
       'agents/*/src/**/*.test.ts',
@@ -104,7 +103,6 @@ export default defineConfig({
     // up the latest source instead of stale committed `.js` artifacts.
     extensions: ['.mjs', '.mts', '.ts', '.tsx', '.js', '.jsx', '.json'],
     alias: [
-      { find: '@duya/client/host/workbench.css', replacement: path.resolve(__dirname, 'packages/client/src/browser-host/styles/workbench.css') },
       ...WORKSPACE_SOURCE_ALIASES,
       { find: '@', replacement: path.resolve(__dirname, './packages/ui/src') },
       { find: '@duya/ui/styles.css', replacement: path.resolve(__dirname, './packages/ui/src/styles/index.css') },

@@ -5,7 +5,7 @@ default: check test
 
 # Regenerate canonical JSON Schema (`protocol/v1/schema.json`) and `@duya/protocol` TS types.
 codegen:
-    cargo run -p duya-protocol --bin export_schema
+    node ../scripts/kernel-codegen.mjs
 
 # Strict lint across all crates and targets.
 check:
@@ -23,6 +23,7 @@ build:
 conformance: build
     node scripts/run-p0-e2e.mjs
     node scripts/run-p1-e2e.mjs
+    node scripts/run-actor-lifecycle-e2e.mjs
 
 # Run everything: codegen, lint, Rust tests, and cross-process conformance.
 all: codegen check test conformance

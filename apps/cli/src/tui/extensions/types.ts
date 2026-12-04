@@ -1,13 +1,14 @@
 import type { EnvironmentBinding } from "@duya/protocol";
-import type { LocalHostHandle } from "@duya/client/host";
-import type { OpenSessionHandle } from "@duya/client";
-import type { AgentCommandDescriptor } from "@duya/harness/protocol";
+import type { PresentedHost } from "../../agent-session.js";
+import type { HostModelRegistryService, formatModelProfileLabel } from "@duya/client/host";
+import type { OpenSessionHandle } from "../../agent-session.js";
+import type { AgentCommandDescriptor } from "@duya/agent-coding/presentation";
 import type { GrantSpec } from "@duya/protocol";
 import type {
   TuiExtension as SdkTuiExtension,
   TuiExtensionApi as SdkTuiExtensionApi,
   TuiRenderContext,
-} from "@duya/tui-sdk";
+} from "@duya/tui";
 import type {
   Hit,
   KeyEvent,
@@ -33,12 +34,14 @@ export type {
   TuiExtensionCommand,
   TuiKeybindingRegistration,
   TuiRenderContext,
-} from "@duya/tui-sdk";
+} from "@duya/tui";
 
 export type TuiAgentClientAction = (action: string, session: OpenSessionHandle, argument: string) => Promise<string>;
 
 export interface TuiShellContext {
-  readonly host: LocalHostHandle;
+  readonly sessions: PresentedHost["sessions"];
+  readonly modelProfiles: ReadonlyArray<{ id: string } & ReturnType<typeof formatModelProfileLabel>>;
+  readonly modelRegistry: HostModelRegistryService;
   readonly cwd: string;
   environment?: EnvironmentBinding;
   startNewSession?: boolean;
@@ -85,6 +88,12 @@ export interface TuiShellRegistration {
   create(ctx: TuiShellContext): TuiShellInstance;
 }
 
-export type TuiExtensionApi = SdkTuiExtensionApi<TuiShellRegistration>;
-export type TuiExtension = SdkTuiExtension<TuiShellRegistration>;
+/** CLI-internal extension API adding host shell registration on top of `@duya/tui`. */
+export interface TuiExtensionApi extends SdkTuiExtensionApi {
+  registerShell?(reg: TuiShellRegistration): void;
+}
+
+export interface TuiExtension extends Omit<SdkTuiExtension, "register"> {
+  register(api: TuiExtensionApi): void;
+}
 export type { TuiRenderContext as TuiSdkRenderContext };

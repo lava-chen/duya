@@ -34,8 +34,7 @@
       },
       "types": "./dist/host/index.d.ts",
       "import": "./dist/host/index.js"
-    },
-    "./host/workbench.css": "./dist/browser-host/styles/workbench.css"
+    }
   },
   "scripts": {
     "build": "tsc -b && node scripts/copy-browser-assets.mjs",
@@ -45,21 +44,15 @@
   "dependencies": {
     "@duya/ai": "^0.1.0",
     "@duya/client-sdk": "^0.1.0",
-    "@duya/harness": "^0.1.0",
     "@duya/mcp": "^0.1.0",
     "@duya/protocol": "^0.1.0",
     "@duya/ui": "0.1.0",
-    "@duya/plugin": "^0.1.0",
-    "@xterm/xterm": "^6.0.0",
-    "@xterm/addon-fit": "^0.11.0"
+    "@duya/plugin": "^0.1.0"
   },
   "devDependencies": {
     "@types/node": "^22.10.0",
     "typescript": "^5.3.3",
     "vitest": "^5.0.5",
-    "@tailwindcss/postcss": "^4.2.2",
-    "postcss": "^8.5.9",
-    "@tailwindcss/typography": "^0.5.19",
     "@types/react": "^19.2.14",
     "@types/react-dom": "^19.2.3"
   },

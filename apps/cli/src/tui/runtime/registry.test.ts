@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { createInitialProjection } from "@duya/client";
+import { createInitialProjection } from "@duya/agent-coding/presentation";
 import { timelineBlocks } from "../rendering/styled-timeline.js";
 import { createBuiltinTuiRegistry } from "../extensions/builtin/index.js";
 import { themeFor } from "../theme.js";

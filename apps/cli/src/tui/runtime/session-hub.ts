@@ -1,10 +1,6 @@
-import {
-  isSessionRunning,
-  type CreateSessionInput,
-  type DuyaSessionClient,
-  type OpenSessionHandle,
-  type SessionSummary,
-} from "@duya/client";
+import { isSessionRunning } from "@duya/agent-coding/presentation";
+import { type CreateSessionInput, type SessionSummary } from "@duya/client";
+import { type DuyaSessionClient, type OpenSessionHandle } from "../../agent-session.js";
 
 export interface SessionHubOptions {
   client: DuyaSessionClient;

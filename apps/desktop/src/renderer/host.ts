@@ -1,4 +1,5 @@
-import type { ConnectHost, HostBridge } from "@duya/client/host";
+import type { ConnectHost } from "@duya/client/host";
+import type { HostBridge } from "@duya/ui";
 import { connectWsClient } from "@duya/client-sdk/ws";
 import type { DuyaHostApi, KernelEndpoint } from "../shared/ipc-contract";
 

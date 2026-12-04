@@ -5,9 +5,10 @@
  * `on_trap = "return_pending"` + `park()`, and incremental `appendEntries`.
  */
 import crypto from "node:crypto";
-import { connectHarness } from "../../sdks/typescript/packages/harness-sdk/index.mjs";
+import { connectHarness, createVirtualFsClient } from "../../../sdk/typescript/packages/harness-sdk/index.mjs";
 
 const kernel = await connectHarness();
+const fs = createVirtualFsClient(kernel);
 const boot = await kernel.bootstrap();
 let cpSeq = boot.checkpoint?.cp_seq ?? 0;
 let state = boot.checkpoint?.control_state ?? { turns: 0, pendingTrap: null };
@@ -141,12 +142,7 @@ while (true) {
   );
 
   if (payload.writePath) {
-    await kernel.invoke(
-      "/fs",
-      "write",
-      { path: payload.writePath, data: modelReply.output.text },
-      { idempotencyKey: `write-${msg.seq}` },
-    );
+    await fs.write(payload.writePath, modelReply.output.text, { idempotencyKey: "write-" + msg.seq });
   }
 
   const steers = await kernel.pollSteer();

@@ -1,8 +1,9 @@
 import type { EnvironmentBinding } from "@duya/protocol";
 import { constants, homedir } from "node:os";
-import type { LocalHostHandle } from "@duya/client/host";
+import { formatModelProfileLabel, HostModelRegistryService } from "@duya/client/host";
+import type { PresentedHost } from "../agent-session.js";
 import type { GrantSpec } from "@duya/protocol";
-import type { AgentCommandDescriptor } from "@duya/harness/protocol";
+import type { AgentCommandDescriptor } from "@duya/agent-coding/presentation";
 import {
   AltOverlaySurface,
   FocusStack,
@@ -28,7 +29,7 @@ import { loadTuiPluginsFromDisk } from "./runtime/plugin-loader.js";
 import type { ThemeName } from "./theme.js";
 
 export interface RunTuiAppOptions {
-  host: LocalHostHandle;
+  host: PresentedHost;
   cwd: string;
   environment?: EnvironmentBinding;
   startNewSession?: boolean;
@@ -44,6 +45,7 @@ export interface RunTuiAppOptions {
   defaultTraits?: ReadonlyArray<string>;
   activationPlan?: Partial<ClientActivationPlan>;
   extensions?: ReadonlyArray<TuiExtension>;
+  defaultExtension?: () => Promise<TuiExtension>;
 }
 
 export async function runTuiApp(options: RunTuiAppOptions): Promise<void> {
@@ -75,9 +77,14 @@ export async function runTuiApp(options: RunTuiAppOptions): Promise<void> {
     bundledPluginDirs: options.bundledPluginDirs,
     planOverride: options.activationPlan,
   });
+  const extensions = [...diskPlugins.extensions, ...(options.extensions ?? [])];
+  if (options.defaultExtension) {
+    const extension = await options.defaultExtension();
+    if (!extensions.some(item => item.name === extension.name)) extensions.push(extension);
+  }
   const activated = activateTui({
     plan: diskPlugins.plan,
-    extraExtensions: [...diskPlugins.extensions, ...(options.extensions ?? [])],
+    extraExtensions: extensions,
     capabilities,
   });
   if (!activated.shell) {
@@ -92,7 +99,9 @@ export async function runTuiApp(options: RunTuiAppOptions): Promise<void> {
     (defaultProtocol ? activated.registry.resolveTraits(defaultProtocol, []) : []);
 
   const shell = activated.shell.create({
-    host: options.host,
+    sessions: options.host.sessions,
+    modelProfiles: options.host.profiles.map(profile => ({ id: profile.id, ...formatModelProfileLabel(profile) })),
+    modelRegistry: new HostModelRegistryService({ dataDir: options.host.dataDir }),
     cwd: options.cwd,
     environment: options.environment,
     startNewSession: options.startNewSession,

@@ -1,8 +1,5 @@
-import {
-  isSessionRunning,
-  type SessionProjection,
-  type SessionSummary,
-} from "@duya/client";
+import { isSessionRunning, type SessionProjection } from "@duya/agent-coding/presentation";
+import { type SessionSummary } from "@duya/client";
 import { ANSI, paint, truncateCols, type AnsiPalette, type ThemeName } from "../../../theme.js";
 
 export function renderHeaderLines(params: {

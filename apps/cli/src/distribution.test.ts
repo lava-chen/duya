@@ -2,7 +2,7 @@ import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { createInitialProjection } from "@duya/client";
+import { createInitialProjection } from "@duya/agent-coding/presentation";
 import { loadBundledAgentTuiExtension, resolveCliDistribution } from "./distribution.js";
 import { timelineBlocks } from "./tui/rendering/styled-timeline.js";
 import { activateTui } from "./tui/runtime/activation.js";
@@ -106,6 +106,13 @@ describe("CLI default Agent and TUI presentation", () => {
     expect(text).toContain("> edit /workspace/a.ts");
     expect(text).toContain("- oldVal");
     expect(text).toContain("+ newVal");
+  });
+
+  it("discovers the installed Agent's TUI extension from its plug-in manifest", async () => {
+    const dist = resolveCliDistribution();
+    const loaded = await loadTuiPluginsFromDisk({ bundledPluginDirs: dist.bundledPluginDirs });
+    expect(loaded.plan.uiExtensions?.map(entry => entry.pluginId)).toContain("builtin:duya-coding");
+    expect(loaded.extensions.map(extension => extension.name)).toContain("duya.agent-coding.tui");
   });
 
   it("keeps plugin toggles and former harness bindings away from the default Agent", async () => {

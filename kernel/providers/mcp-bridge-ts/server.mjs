@@ -10,7 +10,7 @@
 import { spawn } from "node:child_process";
 import fs from "node:fs";
 import net from "node:net";
-import { connectClient } from "../../sdks/typescript/packages/client-sdk/index.mjs";
+import { connectClient } from "../../../sdk/typescript/packages/client-sdk/index.mjs";
 
 function parseArgs(argv) {
   const sep = argv.indexOf("--");

@@ -1,12 +1,14 @@
 import type { EnvironmentBinding } from "@duya/protocol";
 import readline from "node:readline";
-import { createLocalWorkspaceBinding, type OpenSessionHandle } from "@duya/client";
-import type { LocalHostHandle } from "@duya/client/host";
-import type { ConversationStateEntryData } from "@duya/harness/traits/conversation";
+import { createLocalWorkspaceBinding } from "@duya/client";
+import { type OpenSessionHandle } from "../agent-session.js";
+import type { PresentedHost } from "../agent-session.js";
+import type { CliDistributionContext } from "../distribution.js";
 import type { GrantSpec } from "@duya/protocol";
 
 export interface PrintModeOptions {
-  host: LocalHostHandle;
+  host: PresentedHost;
+  codec: CliDistributionContext["codec"];
   cwd: string;
   environment?: EnvironmentBinding;
   prompt: string | null;
@@ -17,9 +19,8 @@ export interface PrintModeOptions {
   traits?: ReadonlyArray<string>;
 }
 
-async function runSingleTurn(session: OpenSessionHandle, promptText: string): Promise<void> {
-  let printedCallId: string | null = null;
-  let printedLen = 0;
+async function runSingleTurn(session: OpenSessionHandle, promptText: string, codec: PrintModeOptions["codec"]): Promise<void> {
+  const printedLengths = new Map<string, number>();
   const initial = session.store.getSnapshot();
   const baselineEntries = initial.entries.length;
   const existingTraps = new Set(initial.pendingTraps.map((trap) => trap.trap_id));
@@ -27,64 +28,34 @@ async function runSingleTurn(session: OpenSessionHandle, promptText: string): Pr
   await new Promise<void>((resolve, reject) => {
     const unsub = session.store.subscribe(() => {
       const snap = session.store.getSnapshot();
-      for (const eph of Object.values(snap.ephemeralByCallId)) {
-        if (eph.kind === "model" && eph.text.length > 0) {
-          if (printedCallId !== eph.callId) {
-            printedCallId = eph.callId;
-            printedLen = 0;
-          }
-          if (eph.text.length > printedLen) {
-            process.stdout.write(eph.text.slice(printedLen));
-            printedLen = eph.text.length;
-          }
-        } else if (eph.kind === "process" && eph.stdout.length > 0) {
-          if (printedCallId !== eph.callId) {
-            printedCallId = eph.callId;
-            printedLen = 0;
-          }
-          if (eph.stdout.length > printedLen) {
-            process.stdout.write(eph.stdout.slice(printedLen));
-            printedLen = eph.stdout.length;
-          }
+      for (const stream of Object.values(snap.ephemeralByCallId)) {
+        const text = stream.kind === "model" ? stream.text : stream.kind === "process" ? stream.stdout : "";
+        const printed = printedLengths.get(stream.callId) ?? 0;
+        if (text.length > printed) {
+          process.stdout.write(text.slice(printed));
+          printedLengths.set(stream.callId, text.length);
         }
       }
 
       const newEntries = snap.entries.slice(baselineEntries);
-      const doneTurn = newEntries.find((e) => {
-        if (e.kind !== "conversation.assistant_turn") return false;
-        const data = e.data as ConversationStateEntryData | null;
-        return Boolean(
-          data &&
-            data.kind === "conversation.assistant_turn" &&
-            data.stopReason !== "tool_use",
-        );
-      });
-      if (doneTurn) {
-        const data = doneTurn.data as unknown as Extract<
-          ConversationStateEntryData,
-          { kind: "conversation.assistant_turn" }
-        >;
-        if (printedCallId !== data.sourceCallId) {
-          for (const block of data.content ?? []) {
-            if (block.type === "text") process.stdout.write(block.text);
-          }
-        }
+      const completions = newEntries.map(codec.turnCompletion);
+      const doneTurn = completions.find(result => result?.kind === "assistant");
+      if (doneTurn?.kind === "assistant") {
+        const { data } = doneTurn;
+        const text = (data.content ?? []).flatMap(block => block.type === "text" ? [block.text] : []).join("");
+        process.stdout.write(text.slice(printedLengths.get(data.sourceCallId) ?? 0));
         process.stdout.write("\n");
         unsub();
         resolve();
         return;
       }
 
-      const note = newEntries.find((e) => {
-        if (e.kind !== "common.system_note") return false;
-        const d = e.data as { reason?: string } | null;
-        return d?.reason === "cancelled" || d?.reason === "error";
-      });
-      if (note) {
-        const d = note.data as { reason?: string; detail?: { message?: unknown } };
+      const note = completions.find(result => result?.kind === "note");
+      if (note?.kind === "note") {
+        const d = note;
         if (d.reason === "error") {
           const msg =
-            typeof d.detail?.message === "string" ? d.detail.message : "Model turn failed";
+            d.message ?? "Model turn failed";
           unsub();
           reject(new Error(msg));
           return;
@@ -105,7 +76,7 @@ async function runSingleTurn(session: OpenSessionHandle, promptText: string): Pr
     });
 
     session
-      .send({ kind: "user_msg", content: [{ type: "text", text: promptText }] })
+      .send(codec.encodeInput(promptText))
       .catch((err) => {
         unsub();
         reject(err);
@@ -124,7 +95,7 @@ export async function runPrintMode(options: PrintModeOptions): Promise<void> {
       harnessSpec: { type: "template", name: harnessName },
       protocol: options.protocol ?? null,
       traits: options.traits ? [...options.traits] : [],
-      mounts: [{ virtual_path: "/workspace", host_path: options.cwd, mode: "read_write" }],
+      mounts: options.environment && options.environment.environment.kind !== "local" ? [] : [{ virtual_path: "/workspace", host_path: options.cwd, mode: "read_write" }],
       environment: options.environment ?? createLocalWorkspaceBinding(options.cwd),
       grants: options.grants,
     });
@@ -134,7 +105,7 @@ export async function runPrintMode(options: PrintModeOptions): Promise<void> {
   const session = await options.host.sessions.openSession(actorId);
   try {
     if (options.prompt !== null) {
-      await runSingleTurn(session, options.prompt);
+      await runSingleTurn(session, options.prompt, options.codec);
     } else {
       process.stderr.write(`Duya CLI (actor=${actorId}, cwd=${options.cwd})\n`);
       const rl = readline.createInterface({ input: process.stdin, output: process.stdout });
@@ -142,7 +113,7 @@ export async function runPrintMode(options: PrintModeOptions): Promise<void> {
         const text = line.trim();
         if (!text) continue;
         if (text === "/exit" || text === "/quit") break;
-        await runSingleTurn(session, text);
+        await runSingleTurn(session, text, options.codec);
       }
     }
   } finally {

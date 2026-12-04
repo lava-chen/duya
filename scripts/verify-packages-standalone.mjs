@@ -1,160 +1,59 @@
-#!/usr/bin/env node
-/**
- * Verifies that the single publishable Duya SDK package is genuinely standalone:
- * 1. Validates required npm publish metadata and non-private status.
- * 2. Runs `npm pack` and extracts the tarball into an isolated `node_modules`.
- * 3. Imports every public entry point with plain Node.
- * 4. Type-checks a consumer against the packed declarations.
- * 5. Rejects any leftover `@duya/*` runtime or type dependency.
- */
 import { execFileSync } from "node:child_process";
-import fs from "node:fs";
-import os from "node:os";
-import path from "node:path";
-import { readWorkspaces, repoRoot } from "./workspaces.mjs";
+import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
 
-const PUBLISHABLE_PACKAGES = ["duya-sdk"];
-
-const workspaces = readWorkspaces();
-const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "duya-pack-verify-"));
-const packDir = path.join(tmpDir, "tarballs");
-const installDir = path.join(tmpDir, "consumer");
-const nodeModulesDir = path.join(installDir, "node_modules");
-fs.mkdirSync(packDir, { recursive: true });
-fs.mkdirSync(nodeModulesDir, { recursive: true });
-
-function* walk(dir) {
-  for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
-    const target = path.join(dir, entry.name);
-    if (entry.isDirectory()) yield* walk(target);
-    else yield target;
-  }
-}
-
+const root = fileURLToPath(new URL("../", import.meta.url));
+const temp = mkdtempSync(join(tmpdir(), "duya-package-verification-"));
+const names = ["protocol", "harness-sdk", "client-sdk"];
+const run = (program, args, cwd = root) => execFileSync(program, args, { cwd, stdio: "inherit" });
 try {
-  for (const name of PUBLISHABLE_PACKAGES) {
-    const workspace = workspaces.get(name);
-    if (!workspace) throw new Error(`Unknown workspace: ${name}`);
-    const { manifest, directory } = workspace;
-
-    if (manifest.private) {
-      throw new Error(`${name} is still marked private: true`);
-    }
-    for (const field of ["version", "description", "license", "repository", "files", "exports", "engines"]) {
-      if (!manifest[field]) {
-        throw new Error(`${name} (${directory}/package.json) is missing required field: ${field}`);
-      }
-    }
-    if (typeof manifest.engines?.node !== "string" || manifest.engines.node.trim() === "") {
-      throw new Error(`${name} (${directory}/package.json) must declare engines.node`);
-    }
-    if (Object.keys(manifest.dependencies ?? {}).length > 0) {
-      throw new Error(`${name} must not declare runtime dependencies: ${JSON.stringify(manifest.dependencies)}`);
-    }
-
-    const pkgDir = path.join(repoRoot, directory);
-    const tgzName = execFileSync(
-      "npm",
-      ["pack", "--silent", "--pack-destination", packDir],
-      {
-        cwd: pkgDir,
-        encoding: "utf8",
-        env: { ...process.env, npm_config_cache: path.join(tmpDir, "npm-cache") },
-      },
-    )
-      .trim()
-      .split(/\r?\n/)
-      .pop();
-    if (!tgzName) throw new Error(`npm pack produced no tarball for ${name}`);
-
-    const targetDir = path.join(nodeModulesDir, ...name.split("/"));
-    fs.mkdirSync(targetDir, { recursive: true });
-    execFileSync("tar", ["-xzf", path.join(packDir, tgzName), "--strip-components=1", "-C", targetDir]);
-
-    for (const entry of fs.readdirSync(targetDir)) {
-      if (entry !== "dist" && entry !== "package.json") {
-        throw new Error(`${name} tarball contains unexpected top-level entry: ${entry}`);
-      }
-    }
-    for (const file of walk(path.join(targetDir, "dist"))) {
-      if (!file.endsWith(".js") && !file.endsWith(".d.ts")) continue;
-      const content = fs.readFileSync(file, "utf8");
-      if (/(?:from|import)\s*\(?\s*["']@duya\//.test(content)) {
-        throw new Error(`${name} still references a private package from ${file}`);
-      }
-    }
-    process.stdout.write(`[verify-standalone] packed & unpacked ${name} (${tgzName})\n`);
+  const packs = join(temp, "packs");
+  const consumer = join(temp, "consumer");
+  mkdirSync(packs);
+  mkdirSync(consumer);
+  writeFileSync(join(consumer, "package.json"), JSON.stringify({ private: true, type: "module" }));
+  const archives = [];
+  for (const name of names) {
+    const directory = join(root, "sdk/typescript/packages", name);
+    run("npm", ["run", "build"], directory);
+    run("npm", ["run", "typecheck"], directory);
+    const archive = execFileSync("npm", ["pack", "--silent", "--pack-destination", packs], { cwd: directory, encoding: "utf8" }).trim().split("\n").at(-1);
+    archives.push(join(packs, archive));
+    console.log(`Packed @duya/${name}: ${archive}`);
   }
-
-  fs.writeFileSync(
-    path.join(installDir, "package.json"),
-    JSON.stringify({ name: "duya-standalone-smoke", private: true, type: "module" }, null, 2),
-  );
-
-  const smokeScript = path.join(installDir, "smoke.mjs");
-  fs.writeFileSync(
-    smokeScript,
-    `
-import assert from "node:assert/strict";
-
-const sdk = await import("duya-sdk");
-assert.equal(typeof sdk.connectHarness, "function");
-assert.equal(typeof sdk.runAgent, "function");
-
-const kernel = await import("duya-sdk/kernel");
-assert.equal(typeof kernel.protocol.PROTOCOL_VERSION, "string");
-assert.equal(typeof kernel.protocol.loadProtocolSchema, "function");
-assert.equal(kernel.protocol.loadProtocolSchema().title, "ProtocolSchemaBundle");
-assert.equal(typeof kernel.client.KernelClient, "function");
-assert.equal(typeof kernel.client.connectClient, "function");
-
-console.log("[verify-standalone] runtime exports ok");
-`,
-  );
-  execFileSync(process.execPath, [smokeScript], { cwd: installDir, stdio: "inherit" });
-
-  const consumerScript = path.join(installDir, "consumer.ts");
-  fs.writeFileSync(
-    consumerScript,
-    `
-import { connectHarness, runAgent, type HarnessConnection } from "duya-sdk";
-import { client, protocol } from "duya-sdk/kernel";
-
-const version: string = protocol.PROTOCOL_VERSION;
-const connect: typeof connectHarness = connectHarness;
-const run: typeof runAgent = runAgent;
-const kernelClient: typeof client.KernelClient = client.KernelClient;
-type Connection = HarnessConnection;
-void version;
-void connect;
-void run;
-void kernelClient;
-export type { Connection };
-`,
-  );
-  execFileSync(
-    process.execPath,
-    [
-      path.join(repoRoot, "node_modules/typescript/bin/tsc"),
-      "--noEmit",
-      "--strict",
-      "--skipLibCheck",
-      "--module",
-      "nodenext",
-      "--moduleResolution",
-      "nodenext",
-      "--target",
-      "es2022",
-      "--typeRoots",
-      path.join(repoRoot, "node_modules/@types"),
-      "--types",
-      "node",
-      consumerScript,
-    ],
-    { cwd: installDir, stdio: "inherit" },
-  );
-
-  console.log("[verify-standalone] package is self-contained at runtime and type level.");
+  run("npm", ["install", "--ignore-scripts", "--no-audit", "--no-fund", ...archives], consumer);
+  writeFileSync(join(consumer, "consumer.mjs"), `
+import { PROTOCOL_VERSION } from "@duya/protocol";
+import { connectHarness, createVirtualFsClient } from "@duya/harness-sdk";
+import { connectClient } from "@duya/client-sdk";
+import { connectWsClient } from "@duya/client-sdk/ws";
+if (!PROTOCOL_VERSION || ![connectHarness, createVirtualFsClient, connectClient, connectWsClient].every(value => typeof value === "function")) throw new Error("SDK exports missing");
+console.log("SDK tarball consumer imports passed");
+`);
+  writeFileSync(join(consumer, "consumer.ts"), `
+import { PROTOCOL_VERSION } from "@duya/protocol";
+import { connectHarness, type HarnessConnection } from "@duya/harness-sdk";
+import { connectClient } from "@duya/client-sdk";
+import { connectWsClient } from "@duya/client-sdk/ws";
+const version: string = PROTOCOL_VERSION;
+const connection: typeof connectHarness = connectHarness;
+const uds: typeof connectClient = connectClient;
+const ws: typeof connectWsClient = connectWsClient;
+export type { HarnessConnection };
+void [version, connection, uds, ws];
+`);
+  run(process.execPath, ["consumer.mjs"], consumer);
+  run(process.execPath, [resolve(root, "node_modules/typescript/bin/tsc"), "--noEmit", "--strict", "--skipLibCheck", "--target", "ES2022", "--module", "NodeNext", "consumer.ts"], consumer);
+  const pythonDist = join(temp, "python-dist");
+  run("python3", ["-m", "build", "--outdir", pythonDist], join(root, "sdk/python"));
+  run("python3", ["-m", "venv", join(temp, "venv")]);
+  const python = join(temp, "venv/bin/python");
+  const wheel = execFileSync("python3", ["-c", "import glob,sys; print(glob.glob(sys.argv[1]+'/*.whl')[0])", pythonDist], { encoding: "utf8" }).trim();
+  run(python, ["-m", "pip", "install", "--no-deps", wheel], consumer);
+  run(python, ["-c", "import duya_harness_sdk; print('Python wheel import passed:', duya_harness_sdk.__file__)"], consumer);
+  console.log("SDK tarball and Python wheel/sdist verification passed");
 } finally {
-  fs.rmSync(tmpDir, { recursive: true, force: true });
+  rmSync(temp, { recursive: true, force: true });
 }

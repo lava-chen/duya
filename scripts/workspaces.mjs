@@ -40,9 +40,6 @@ export function workspaceClosure(workspaces, targets) {
         if (directory.startsWith('agents/') && local.directory === 'packages/client' && dependencies !== manifest.devDependencies) {
           throw new Error(`Agent workspace ${name} must not depend on ${dependency}`);
         }
-        if (directory === 'packages/harness' && local.directory.startsWith('agents/')) {
-          throw new Error(`Harness framework ${name} must not depend on agent workspace ${dependency}`);
-        }
         visit(dependency);
       }
     }

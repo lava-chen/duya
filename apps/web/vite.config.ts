@@ -9,7 +9,7 @@ export default defineConfig({
   root: webRoot,
   publicDir: false,
   plugins: [react()],
-  css: { postcss: path.resolve(webRoot, '../../packages/client') },
+  css: { postcss: path.resolve(webRoot, '../../agents/coding') },
   base: '/',
   build: {
     outDir: path.resolve(webRoot, 'dist/client'),

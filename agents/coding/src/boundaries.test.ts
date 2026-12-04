@@ -1,3 +1,4 @@
+import { discoverPluginsInDir } from "@duya/plugin/node";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -19,28 +20,25 @@ function extractImportSpecifiers(source: string): string[] {
 }
 
 describe("@duya/agent-coding architecture boundaries", () => {
-  it("keeps protocol.ts strictly browser-safe (only @duya/harness/protocol and traits/*)", () => {
+  it("keeps the private protocol browser-safe", () => {
     const file = path.join(SRC_DIR, "protocol.ts");
     const specs = extractImportSpecifiers(fs.readFileSync(file, "utf8"));
     for (const spec of specs) {
       expect(spec.startsWith("node:"), `protocol.ts imports ${spec}`).toBe(false);
       expect(
-        spec === "@duya/harness/protocol" || spec.startsWith("@duya/harness/traits/"),
+        spec.startsWith("./wire/"),
         `protocol.ts imports disallowed specifier: ${spec}`,
       ).toBe(true);
     }
   });
 
-  it("consumes @duya/harness exclusively via public package exports and owns its own loop (no createReAct)", () => {
+  it("keeps Coding runtime on public Agent libraries and owns its own loop", () => {
     for (const entry of ["index.ts", "cli.ts", "loop/actor.ts", "loop/scheduler.ts"]) {
-      const filename = `harness/${entry}`;
+      const filename = `engine/${entry}`;
       const file = path.join(SRC_DIR, filename);
       const specs = extractImportSpecifiers(fs.readFileSync(file, "utf8"));
       for (const spec of specs) {
-        expect(spec, `${filename} bypasses harness SDK`).not.toBe("@duya/harness-sdk");
-        expect(spec, `${filename} depends on black-box createReAct starter`).not.toBe(
-          "@duya/harness/kits/react",
-        );
+        expect(spec, "Coding runtime imports a Host capability").not.toMatch(/^@duya\/client(?:-sdk)?(?:\/|$)/);
         if (spec.startsWith("..")) {
           const resolved = path.resolve(path.dirname(file), spec);
           expect(resolved.startsWith(SRC_DIR), `${filename} escapes package via ${spec}`).toBe(true);
@@ -60,25 +58,34 @@ describe("@duya/agent-coding architecture boundaries", () => {
     expect(codingAgentManifest.protocol.traits).toEqual([...CODING_TRAITS]);
     expect(codingAgentManifest.requires?.models).toEqual(["default"]);
     expect(codingAgentManifest.requires?.resources?.map((r) => r.resource)).toEqual(["/fs", "/process"]);
-    expect(pkg.exports["./agent.json"]).toBe("./agent.json");
-    expect(fs.existsSync(path.join(PKG_DIR, "duya-plugin.json"))).toBe(false);
+    const { plugins, diagnostics } = discoverPluginsInDir(PKG_DIR, "bundled");
+    expect(diagnostics).toEqual([]);
+    expect(plugins).toHaveLength(1);
+    expect(plugins[0].manifest.agent).toEqual(codingAgentManifest);
+    expect(plugins[0].manifest.contributes?.tui?.entry).toBe("./dist/tui/index.js");
+    expect(pkg.exports["./duya-plugin.json"]).toBe("./duya-plugin.json");
     expect(pkg.exports["./tui-extension"].import).toBe("./dist/tui/index.js");
-    expect(pkg.dependencies["@duya/tui-sdk"]).toBeUndefined();
-    expect(pkg.peerDependenciesMeta["@duya/tui-sdk"].optional).toBe(true);
+    expect(pkg.dependencies["@duya/tui"]).toBeUndefined();
+    expect(pkg.peerDependenciesMeta["@duya/tui"].optional).toBe(true);
   });
 
   it("keeps the Coding TUI dependencies in the TUI entry", () => {
     const tuiSource = fs.readFileSync(path.join(SRC_DIR, "tui", "index.ts"), "utf8");
-    expect(extractImportSpecifiers(tuiSource)).toEqual([
-      "@duya/harness/protocol",
-      "@duya/protocol",
-      "@duya/tui-sdk",
-      "../protocol.js",
-    ]);
-    for (const entry of fs.readdirSync(path.join(SRC_DIR, "harness"), { recursive: true })) {
+    for (const specifier of extractImportSpecifiers(tuiSource)) {
+      expect(specifier.startsWith("./") || ["@duya/protocol", "@duya/tui", "../protocol.js"].includes(specifier)).toBe(true);
+    }
+    for (const entry of fs.readdirSync(path.join(SRC_DIR, "engine"), { recursive: true })) {
       if (!entry.endsWith(".ts") || entry.endsWith(".test.ts")) continue;
-      const source = fs.readFileSync(path.join(SRC_DIR, "harness", entry), "utf8");
-      expect(source).not.toMatch(/["'][^"']*(?:@duya\/tui-sdk|\/tui\/)/);
+      const source = fs.readFileSync(path.join(SRC_DIR, "engine", entry), "utf8");
+      expect(source).not.toMatch(/["'][^"']*(?:@duya\/tui|\/tui\/)/);
+    }
+  });
+
+  it("keeps the Coding UI decoupled from product shells and host internals", () => {
+    for (const entry of fs.readdirSync(path.join(SRC_DIR, "ui"), { recursive: true })) {
+      if ((!entry.endsWith(".ts") && !entry.endsWith(".tsx")) || /\.test\.tsx?$/.test(entry)) continue;
+      const source = fs.readFileSync(path.join(SRC_DIR, "ui", entry), "utf8");
+      expect(source, `ui/${entry}`).not.toMatch(/["']@duya\/(?:client(?:-sdk)?|tui|cli|desktop|web)(?:\/|["'])/);
     }
   });
 });

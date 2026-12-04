@@ -1,7 +1,3 @@
-import {
-  formatModelProfileLabel,
-  HostModelRegistryService,
-} from "@duya/client/host";
 import type { TuiExtension, TuiShellContext, TuiShellInstance } from "../../extensions/types.js";
 import { legacyLines } from "../../rendering/legacy-lines.js";
 import { TuiController } from "./controller.js";
@@ -12,8 +8,8 @@ export const SESSION_SHELL_ID = "builtin.session";
 function createSessionShellInstance(ctx: TuiShellContext): TuiShellInstance {
   let controller!: TuiController;
   controller = new TuiController({
-    sessions: ctx.host.sessions,
-    harnessName: ctx.defaultHarnessName ?? ctx.host.defaultHarnessName ?? "",
+    sessions: ctx.sessions,
+    harnessName: ctx.defaultHarnessName ?? "",
     defaultProtocol: ctx.defaultProtocol ?? null,
     defaultTraits: ctx.defaultTraits ? [...ctx.defaultTraits] : [],
     cwd: ctx.cwd,
@@ -22,11 +18,8 @@ function createSessionShellInstance(ctx: TuiShellContext): TuiShellInstance {
     grants: ctx.grants,
     agentClientCommands: ctx.agentClientCommands,
     runAgentClientAction: ctx.runAgentClientAction,
-    profiles: ctx.host.profiles.map((p) => ({
-      id: p.id,
-      ...formatModelProfileLabel(p),
-    })),
-    registry: new HostModelRegistryService({ dataDir: ctx.host.dataDir }),
+    profiles: [...ctx.modelProfiles],
+    registry: ctx.modelRegistry,
     theme: ctx.theme,
     formatInteractionResponse: (req, rawInput) => {
       const snap = controller.getActiveSession()?.store.getSnapshot();

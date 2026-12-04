@@ -1,4 +1,4 @@
-import { isSessionRunning, type SessionProjection } from "@duya/client";
+import { isSessionRunning, type SessionProjection } from "@duya/agent-coding/presentation";
 import type { EditorBuffer, StyledLine, StyledSpan, ThemeTokens } from "../../engine/index.js";
 import { compactJson, themeFor, truncateCols, visibleWidth, type ThemeName } from "../../theme.js";
 import { renderHeaderLines } from "./components/status.js";

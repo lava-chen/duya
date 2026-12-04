@@ -17,7 +17,7 @@
     "allowSyntheticDefaultImports": true,
     "composite": true
   },
-  "include": ["src/**/*", "agent.json"],
+  "include": ["src/**/*", "duya-plugin.json"],
   "exclude": [
     "node_modules",
     "dist",
