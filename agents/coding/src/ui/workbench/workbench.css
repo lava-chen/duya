@@ -1,5 +1,12 @@
-/* Coding workbench foundation. Feature rules belong with their extension. */
-@import "tailwindcss" source(none);
+/* Coding workbench foundation. Feature rules belong with their extension.
+   Feature styles load after the duya foundation, so Tailwind's own layers would be
+   declared later and its preflight would win over `duya.primitives`, wiping the
+   foundation geometry (row padding, control radius, composer card, textarea
+   resize). Preflight therefore joins the lowest duya layer while utilities stay
+   on top. */
+@import "tailwindcss/theme.css" layer(theme) source(none);
+@import "tailwindcss/preflight.css" layer(duya.reset) source(none);
+@import "tailwindcss/utilities.css" layer(utilities) source(none);
 
 @source "../extensions";
 @source "../../../../../packages/ui/src/agent";
@@ -24,8 +31,10 @@
 @source "../coding-extension.tsx";
 
 
-/* The Coding Tailwind adapter. All selectors are scoped by PostCSS. */
-:root {
+/* The Coding Tailwind adapter. All selectors are scoped by PostCSS.
+   Aliases are redeclared on the themed shell so they resolve against the active
+   theme instead of the light tokens that `:root` always sees. */
+:root, [data-duya-shell], [data-duya-workbench] {
   --bg-canvas: var(--duya-bg-canvas);
   --shell-bg: var(--duya-bg-canvas);
   --main-bg: var(--duya-bg-canvas);

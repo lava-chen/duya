@@ -1,26 +1,133 @@
 @layer duya.plugin {
-  .sessions { display: grid; gap: var(--duya-space-1); min-inline-size: 0; }
-  .row {
+  /* Fixed tracks keep long session titles from widening the implicit auto column. */
+  .sessions, .group { display: grid; grid-template-columns: minmax(0, 1fr); min-inline-size: 0; }
+  .sessions { gap: 2px; }
+  .group { gap: 1px; }
+  .sessions > *, .group > * { min-inline-size: 0; }
+
+  .sessionActions {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    margin-block-end: var(--duya-space-4);
+  }
+
+  .topAction {
+    display: flex;
+    align-items: center;
     inline-size: 100%;
-    min-inline-size: 0;
-    min-block-size: 32px;
-    padding: var(--duya-space-1) var(--duya-space-2);
-    overflow: hidden;
+    min-block-size: calc(var(--duya-row-height) + var(--duya-space-1));
+    padding-inline: var(--duya-row-pad-x);
     border: 0;
     border-radius: var(--duya-radius-item);
     background: transparent;
-    color: var(--duya-text-secondary);
+    color: inherit;
     font: inherit;
-    font-size: 0.8125rem;
     text-align: start;
-    text-overflow: ellipsis;
-    white-space: nowrap;
     cursor: pointer;
   }
-  .row:is(:hover,[aria-current="true"]) {
+
+  .topAction:not(:disabled):is(:hover, [aria-expanded="true"], [data-current]) {
     background: var(--duya-bg-selected);
-    color: var(--duya-text-primary);
   }
-  .row:focus-visible { outline: 2px solid var(--duya-focus); outline-offset: -2px; }
-  .empty { margin: 0; padding-inline: var(--duya-space-2); color: var(--duya-text-secondary); font-size: 0.75rem; }
+
+  .topAction:disabled { color: var(--duya-text-secondary); cursor: default; }
+
+  .topAction:focus-visible, .groupToggle:focus-visible {
+    outline: 2px solid var(--duya-focus);
+    outline-offset: -2px;
+  }
+
+  .rowButton {
+    display: flex;
+    align-items: center;
+    gap: var(--duya-space-2);
+    inline-size: 100%;
+    min-inline-size: 0;
+    padding: 0;
+    border: 0;
+    background: transparent;
+    color: inherit;
+    font: inherit;
+    text-align: start;
+    cursor: pointer;
+  }
+
+  .sessionTitle {
+    min-inline-size: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .statusDot {
+    flex: none;
+    inline-size: 6px;
+    block-size: 6px;
+    border-radius: 50%;
+    background: var(--duya-text-secondary);
+    opacity: .45;
+  }
+  .statusDot[data-state="running"] { background: var(--duya-accent); opacity: 1; }
+  .statusDot[data-state="failed"] { background: var(--duya-danger, #b84242); opacity: 1; }
+  .statusDot[data-state="draft"] { background: transparent; box-shadow: inset 0 0 0 1px var(--duya-text-secondary); }
+  .statusDot[data-state="ended"] { opacity: .25; }
+  .sessionRow[data-active] .statusDot { opacity: 1; }
+  /* Unread rows read heavier than read ones without changing the row geometry. */
+  .sessionRow[data-unread] .sessionTitle { font-weight: 500; color: var(--duya-text-primary); }
+  .sessionRow[data-unread] .statusDot { opacity: 1; }
+
+  /* Rows keep the shared three-column trailing grid so controls line up with the header. */
+  .sessionRow { position: relative; min-inline-size: 0; }
+
+  .sessionTime {
+    color: var(--duya-text-secondary);
+    font-size: .6875rem;
+    font-variant-numeric: tabular-nums;
+  }
+
+  /* Quick actions own their own cells: hidden until hover, never shifting the title or the time. */
+  .quick { visibility: hidden; }
+  .sessionRow:hover .quick, .sessionRow:focus-within .quick { visibility: visible; }
+
+  .groupHeader { border-radius: var(--duya-radius-item); }
+  .groupHeader:is(:hover, :focus-within, :has(.groupFilter button[aria-expanded="true"])) {
+    background: var(--duya-bg-selected);
+  }
+  /* A fixed action cell leaves the title in place; opacity keeps the button
+     reachable by Tab even when the pointer isn't on the header. */
+  .groupFilter { opacity: 0; }
+  .groupHeader:is(:hover, :focus-within, :has(.groupFilter button[aria-expanded="true"])) .groupFilter { opacity: 1; }
+
+  .groupToggle {
+    display: flex;
+    align-items: center;
+    gap: var(--duya-space-1);
+    inline-size: 100%;
+    min-inline-size: 0;
+    padding: 0;
+    border: 0;
+    background: transparent;
+    color: inherit;
+    font: inherit;
+    text-align: start;
+    cursor: pointer;
+  }
+  .groupChevron {
+    display: inline-grid;
+    place-items: center;
+    flex: none;
+    color: var(--duya-text-secondary);
+    transition: transform .15s ease;
+  }
+  .groupChevron[data-collapsed] { transform: rotate(-90deg); }
+  .groupName {
+    min-inline-size: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    color: var(--duya-text-secondary);
+  }
+
+  .empty { margin: 0; padding: var(--duya-space-2); color: var(--duya-text-secondary); font-size: .78rem; }
 }

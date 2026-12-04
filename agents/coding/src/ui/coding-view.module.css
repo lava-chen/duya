@@ -6,44 +6,17 @@
     min-block-size: 0;
     min-inline-size: 0;
   }
-  .toolbar {
-    position: relative;
-    display: flex;
+
+  .error {
     flex: none;
-    flex-wrap: wrap;
-    align-items: center;
-    gap: var(--duya-space-2);
-    padding: var(--duya-space-1) var(--duya-space-3);
-    border-block-end: 1px solid var(--duya-border-subtle);
-    font-size: 0.8125rem;
+    margin: 0;
+    padding: var(--duya-space-2) var(--duya-space-3);
+    color: var(--duya-danger, #b84242);
+    font-size: .78rem;
   }
-  .toolbar > button { min-block-size: 30px; padding: var(--duya-space-1) var(--duya-space-2); white-space: nowrap; }
-  .toolbar > output {
-    min-inline-size: 0;
-    max-inline-size: 14rem;
-    overflow: hidden;
-    color: var(--duya-text-secondary);
-    text-overflow: ellipsis;
-    white-space: nowrap;
-  }
-  .toolbar summary {
-    padding: var(--duya-space-1) var(--duya-space-2);
-    cursor: pointer;
-  }
-  .toolbar summary:focus-visible { outline: 2px solid var(--duya-focus); }
-  .isolationOptions {
-    position: absolute;
-    z-index: 2;
-    inset-inline-start: var(--duya-space-3);
-    inset-block-start: calc(100% + var(--duya-space-1));
-    display: grid;
-    gap: var(--duya-space-2);
-    inline-size: min(26rem, calc(100% - var(--duya-space-3) * 2));
-    padding: var(--duya-space-3);
-    border: 1px solid var(--duya-border-subtle);
-    border-radius: var(--duya-radius-md);
-    background: var(--duya-bg-elevated);
-  }
+
+  .isolationOptions { display: grid; gap: var(--duya-space-3); font-size: .8125rem; }
   .isolationOptions label { display: grid; gap: var(--duya-space-1); }
+  .isolationOptions p { margin: 0; color: var(--duya-text-secondary); }
   .isolationOptions input { inline-size: 100%; }
 }

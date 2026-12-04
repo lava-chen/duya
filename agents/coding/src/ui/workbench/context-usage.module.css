@@ -1,0 +1,36 @@
+@layer duya.plugin {
+  .panel { --duya-menu-width: 21rem; }
+  .trigger .ring {
+    inline-size: var(--duya-icon-size-sm);
+    block-size: var(--duya-icon-size-sm);
+    border-radius: 50%;
+    display: grid;
+    place-items: center;
+    background: conic-gradient(var(--duya-accent) var(--context-progress, 0%), var(--duya-control-off) 0);
+  }
+  .ring::after {
+    content: "";
+    inline-size: calc(var(--duya-icon-size-sm) - 4px);
+    block-size: calc(var(--duya-icon-size-sm) - 4px);
+    border-radius: 50%;
+    background: var(--duya-bg-stage);
+  }
+  .details { padding: var(--duya-space-2); font-size: .8125rem; user-select: none; }
+  .details header, .details dl > div { display: flex; justify-content: space-between; gap: var(--duya-space-2); align-items: baseline; }
+  .details strong { font-weight: 500; }
+  .details p, .details dd, .details header span { margin: 0; color: var(--duya-text-secondary); }
+  .details p { margin-block-start: var(--duya-space-2); }
+  .details dd, .details header span { font-variant-numeric: tabular-nums; white-space: nowrap; }
+  .details dl { margin: var(--duya-space-2) 0 0; }
+  .details h3 { margin: var(--duya-space-3) 0 var(--duya-space-1); font-size: inherit; font-weight: 500; }
+  .details dl > div + div { margin-block-start: var(--duya-space-1); }
+  .details dl.limits { padding-block-start: var(--duya-space-2); border-block-start: 1px solid var(--duya-border-subtle); }
+  .bar { display: flex; gap: 2px; block-size: var(--duya-space-1); border-radius: var(--duya-radius-control); overflow: hidden; }
+  .bar > span, .details i { background: var(--category); }
+  .details i { display: inline-block; margin-inline-end: var(--duya-space-1); border-radius: 2px; inline-size: 8px; block-size: 8px; }
+  .details [data-category="messages"] { --category: var(--duya-accent); }
+  .details [data-category="system"] { --category: var(--duya-warning); }
+  .details [data-category="tools"] { --category: var(--duya-success); }
+  .details [data-category="mcpTools"] { --category: var(--duya-violet); }
+  .error { padding: var(--duya-space-2); color: var(--duya-danger); }
+}

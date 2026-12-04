@@ -26,7 +26,7 @@ export function MarkdownView({
   return (
     <div
       data-duya-markdown="builtin.react-markdown"
-      className="duya-markdown prose prose-sm max-w-none break-words text-[var(--text)] dark:prose-invert"
+      className="duya-markdown max-w-none break-words text-[var(--duya-text-primary)]"
     >
       <ReactMarkdown
         remarkPlugins={[remarkGfm, remarkMath]}
@@ -46,9 +46,9 @@ export function MarkdownView({
                 return <>{custom}</>;
               }
               return (
-                <div className="my-2 overflow-hidden rounded-lg border border-[var(--border)] bg-[var(--surface)]">
+                <div className="my-2 overflow-hidden rounded-lg border border-[var(--duya-border-subtle)] bg-[var(--duya-bg-surface)]">
                   {lang ? (
-                    <div className="border-b border-[var(--border-weak)] px-3 py-1 font-mono text-[11px] text-[var(--muted)]">
+                    <div className="border-b border-[var(--duya-border-subtle)] px-3 py-1 font-mono text-[11px] text-[var(--duya-text-secondary)]">
                       {lang}
                     </div>
                   ) : null}
@@ -62,7 +62,7 @@ export function MarkdownView({
             return (
               <code
                 {...rest}
-                className="rounded bg-[var(--surface)] px-1 py-0.5 font-mono text-[0.88em] text-[var(--text)]"
+                className="rounded bg-[var(--duya-bg-surface)] px-1 py-0.5 font-mono text-[0.88em] text-[var(--duya-text-primary)]"
               >
                 {children}
               </code>
@@ -74,7 +74,7 @@ export function MarkdownView({
                 href={href}
                 target="_blank"
                 rel="noopener noreferrer"
-                className="text-[var(--accent)] underline underline-offset-2"
+                className="text-[var(--duya-accent)] underline underline-offset-2"
               >
                 {children}
               </a>

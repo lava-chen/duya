@@ -76,8 +76,8 @@ function TerminalPanel({ port, workspace, theme }: { port?: UiTerminalPort; work
 
 export function createTerminalUiExtension(port?: UiTerminalPort): UiExtension {
   return { name: "builtin.ui.terminal", register(api) {
-    api.registerPanelPage?.({ id: "builtin.terminal", title: "Terminal", multiInstance: true, render: (_tab, ctx) => <TerminalPanel port={port} workspace={ctx.sessions.find((session) => session.actorId === ctx.activeActorId)?.workspace ?? null} theme={ctx.theme} /> });
-    api.registerRailAction?.({ id: "builtin.rail.terminal", label: "Terminal", onSelect: (ctx) => { ctx.openPanel("builtin.terminal"); } });
+    api.registerPanelPage?.({ id: "builtin.terminal", title: "终端", icon: "terminal", render: (_tab, ctx) => <TerminalPanel port={port} workspace={ctx.sessions.find((session) => session.actorId === ctx.activeActorId)?.workspace ?? null} theme={ctx.theme} /> });
+    api.registerRailAction?.({ id: "builtin.rail.terminal", label: "终端", icon: "terminal", pageId: "builtin.terminal", order: 30 });
     api.registerCommand?.({ id: "terminal", description: "Open terminal", run: (ctx) => { ctx.openPanel("builtin.terminal"); } });
   } };
 }

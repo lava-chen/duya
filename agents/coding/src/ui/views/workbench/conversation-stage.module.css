@@ -1,27 +1,120 @@
 @layer duya.plugin {
   .scrollRegion {
-    min-block-size: 0;
     flex: 1;
-    overflow: auto;
-    scrollbar-gutter: stable;
+    min-block-size: 0;
+    overflow-x: hidden;
+    overflow-y: auto;
   }
-  .timeline, .composerWidth {
-    box-sizing: border-box;
-    inline-size: min(100%, 54rem);
+
+  /* Centered reading column: the conversation never stretches to the window width. */
+  .timeline {
+    inline-size: 100%;
+    max-inline-size: calc(var(--duya-reading-width) + var(--duya-reading-pad) * 2);
     margin-inline: auto;
-    padding-inline: clamp(var(--duya-space-3), 4cqi, calc(var(--duya-space-4) * 2));
+    padding-inline: var(--duya-reading-pad);
+    padding-block: var(--duya-space-5, 24px);
   }
-  .timeline { min-block-size: 100%; padding-block: var(--duya-space-4); }
+
   .empty { color: var(--duya-text-secondary); }
+
   .composerDock {
     flex: none;
-    padding-block: var(--duya-space-2) var(--duya-space-3);
-    background: var(--duya-bg-canvas);
+    padding-inline: var(--duya-space-3);
+    padding-block-end: var(--duya-space-3);
   }
-  .composerWidth > :global(.duya-composer) {
-    border: 1px solid var(--duya-border-subtle);
-    border-radius: var(--duya-radius-md);
-    background: var(--duya-bg-elevated);
-    padding: var(--duya-space-2);
+
+  .newChatDock {
+    display: grid;
+    align-content: center;
+    flex: 1;
+    min-block-size: 0;
+    overflow-y: auto;
+    padding: var(--duya-space-3);
+  }
+
+  .composerWidth {
+    inline-size: 100%;
+    max-inline-size: var(--duya-reading-width);
+    margin-inline: auto;
+  }
+
+  .approvalDock {
+    display: grid;
+    gap: var(--duya-space-2);
+    max-block-size: min(35vh, 20rem);
+    overflow-y: auto;
+    margin-block-end: var(--duya-space-2);
+  }
+
+  .composerWidth .sessionControls {
+    margin-inline-start: auto;
+    flex: none;
+    overflow: visible;
+    gap: var(--duya-space-2);
+  }
+
+  .modelTrigger,
+  .modelChip {
+    min-inline-size: 0;
+    max-inline-size: 12rem;
+  }
+
+  .modelTrigger {
+    padding-block: 0;
+    padding-inline: var(--duya-space-1);
+    min-block-size: var(--duya-btn-icon-size);
+    font-size: .875rem;
+    color: var(--duya-text-secondary);
+  }
+
+  .contextPanel,
+  .modelPanel {
+    user-select: none;
+  }
+
+  .modelPanel { --duya-menu-width: 20rem; }
+  .contextPanel :global(.duya-menu-search),
+  .modelPanel :global(.duya-menu-search) {
+    position: sticky;
+    top: 0;
+    background: var(--duya-bg-surface);
+    z-index: 1;
+  }
+
+  .modelPanel :global(.duya-menu-label) {
+    display: flex;
+    align-items: baseline;
+    gap: var(--duya-space-2);
+  }
+
+  .optionName,
+  .optionAccount {
+    min-inline-size: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .optionAccount,
+  .menuStatus {
+    color: var(--duya-text-secondary);
+    font-size: .85em;
+  }
+
+  .optionAccount { margin-inline-start: auto; }
+
+  .menuStatus {
+    padding: var(--duya-space-2) var(--duya-row-pad-x);
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
+
+  .modelChip {
+    padding-inline: var(--duya-space-2);
+    overflow: hidden;
+    border-radius: var(--duya-radius-control);
+    color: var(--duya-text-secondary);
+    font-size: .78rem;
+    text-overflow: ellipsis;
+    white-space: nowrap;
   }
 }

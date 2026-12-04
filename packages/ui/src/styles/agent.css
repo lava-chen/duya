@@ -1,33 +1,53 @@
 @layer duya.primitives {
-  .duya-message-list { display: grid; gap: var(--duya-space-3); }
+  /* Fixed tracks keep long nowrap summaries from widening the implicit auto column. */
+  .duya-message-list { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--duya-space-3); }
+  .duya-message-list > * { min-inline-size: 0; }
   .duya-thinking-block { padding: 6px 12px; border: 1px solid var(--duya-border-subtle); border-radius: var(--duya-radius-item); background: var(--duya-bg-surface); font-size: .82em; color: var(--duya-text-secondary); }
   .duya-thinking-block summary { cursor: pointer; }
   .duya-thinking-block div { white-space: pre-wrap; overflow-wrap: anywhere; margin-block-start: 4px; }
 
   /* Silent tool timeline: rows carry no card chrome, details wrap instead of scrolling sideways. */
-  .duya-tool-item, .duya-tool-group { font-size: .82em; color: var(--duya-text-secondary); }
+  .duya-tool-item, .duya-tool-group { min-inline-size: 0; max-inline-size: 100%; font-size: .82em; color: var(--duya-text-secondary); }
   .duya-tool-item > summary, .duya-tool-group > summary {
-    display: flex; align-items: center; gap: var(--duya-space-2); min-block-size: 22px; cursor: pointer; list-style: none;
+    display: flex; align-items: center; gap: var(--duya-space-2); min-block-size: 22px; min-inline-size: 0; max-inline-size: 100%;
+    overflow: hidden; cursor: pointer; list-style: none;
   }
   .duya-tool-item > summary::-webkit-details-marker, .duya-tool-group > summary::-webkit-details-marker { display: none; }
   .duya-tool-item { padding-inline-start: 2px; }
+  /* A tool call without a body renders its head directly, so that row needs its own flex line. */
+  .duya-tool-item:not(:has(> summary)) { display: flex; align-items: center; gap: var(--duya-space-2); min-block-size: 20px; }
   .duya-tool-item-icon { display: inline-grid; place-items: center; flex: none; color: var(--duya-text-secondary); }
   .duya-tool-item-label { flex: none; color: var(--duya-text-primary); }
-  .duya-tool-item-summary { min-inline-size: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; opacity: .8; }
-  .duya-tool-item[data-status="error"] .duya-tool-item-label { color: var(--duya-danger, #b84242); }
+  /* `flex: 1 1 0` keeps a long command from widening the row: the label truncates instead of overflowing. */
+  .duya-tool-item-summary { flex: 1 1 0; min-inline-size: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; opacity: .8; }
+  .duya-tool-item-status { flex: none; }
+  .duya-tool-item[data-status="error"] .duya-tool-item-status { color: var(--duya-danger, #b84242); }
+  .duya-tool-item[data-status="error"]:not(:has(.duya-tool-item-status)) .duya-tool-item-label { color: var(--duya-danger, #b84242); }
   .duya-tool-item[data-status="pending"] .duya-tool-item-label { opacity: .7; }
+  /* Output stays a quiet indented column instead of a filled card, so a run of results never stacks grey blocks. */
   .duya-tool-item-body {
-    display: grid; gap: var(--duya-space-1); margin-block: 4px 8px; margin-inline-start: 22px; padding: var(--duya-space-2);
+    display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--duya-space-1); margin-block: 0 2px; margin-inline-start: 22px; padding: 0 0 0 var(--duya-space-2);
     max-block-size: var(--duya-tool-body-max-height); overflow-x: hidden; overflow-y: auto;
-    border-radius: var(--duya-radius-item); background: var(--duya-bg-surface);
+    border-inline-start: 1px solid var(--duya-border-subtle); border-radius: 0;
+    color: var(--duya-text-secondary);
     white-space: pre-wrap; overflow-wrap: anywhere;
   }
   .duya-tool-item-body > * { min-inline-size: 0; max-inline-size: 100%; }
+  /* A result rendered without its own row reuses the same quiet indented column. */
+  .duya-tool-result {
+    display: grid; grid-template-columns: minmax(0, 1fr); margin-block: 0; margin-inline-start: 22px; padding: 0 0 0 var(--duya-space-2);
+    max-block-size: var(--duya-tool-body-max-height); overflow-x: hidden; overflow-y: auto;
+    border-inline-start: 1px solid var(--duya-border-subtle);
+    color: var(--duya-text-secondary);
+    white-space: pre-wrap; overflow-wrap: anywhere;
+  }
+  .duya-tool-result > * { min-inline-size: 0; max-inline-size: 100%; margin: 0; }
   .duya-tool-group > summary { color: var(--duya-text-secondary); }
-  .duya-tool-group > summary > span { min-inline-size: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
-  .duya-tool-group > summary .duya-icon { margin-inline-start: auto; transition: transform .15s ease; }
+  .duya-tool-group > summary > span { flex: 0 1 auto; min-inline-size: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+  .duya-tool-group > summary .duya-icon { flex: none; margin-inline-start: auto; transition: transform .15s ease; }
   .duya-tool-group[open] > summary .duya-icon { transform: rotate(180deg); }
-  .duya-tool-group-body { display: grid; gap: 2px; padding-inline-start: var(--duya-space-2); border-inline-start: 1px solid var(--duya-border-subtle); }
+  .duya-tool-group-body { display: grid; grid-template-columns: minmax(0, 1fr); gap: 0; padding-inline-start: var(--duya-space-2); border-inline-start: 1px solid var(--duya-border-subtle); }
+  .duya-tool-group-body > * { min-inline-size: 0; }
 
   .duya-file-badge {
     display: inline-flex; align-items: center; gap: 4px; max-inline-size: 100%; padding: 1px 6px; vertical-align: baseline;
@@ -90,8 +110,9 @@
   .duya-markdown :where(h3) { font-size: 1.08em; }
   .duya-markdown :where(p, ul, ol, pre, blockquote, table) { margin-block: .6em; }
   .duya-markdown :where(ul, ol) { padding-inline-start: 1.4em; }
-  .duya-markdown :where(li) { margin-block: .2em; }
-  .duya-markdown :where(li) > :where(p) { margin-block: .2em; }
+  .duya-markdown :where(li) { margin-block: .1em; }
+  /* A loose list wraps each item in a paragraph; without this the item spacing doubles. */
+  .duya-markdown :where(li) > :where(p) { margin-block: .15em; }
   .duya-markdown > :first-child { margin-block-start: 0; }
   .duya-markdown > :last-child { margin-block-end: 0; }
   .duya-markdown :where(blockquote) { padding-inline-start: var(--duya-space-3); border-inline-start: 2px solid var(--duya-border-subtle); color: var(--duya-text-secondary); }

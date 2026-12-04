@@ -25,7 +25,12 @@ export function scopeWorkbench() {
       // Leave the original rule order intact for declarations inside the workbench.
       for (const node of [...root.nodes]) {
         if (node.type === "atrule" && globalAtRules.test(node.name)) layer.append(node);
-        else if (node.type === "atrule" && node.name === "layer" && node.params === "base" && node.nodes) {
+        // Preflight must stay in the lowest layer, otherwise it outranks `duya.primitives`
+        // and wipes the foundation geometry (menu padding, item radius, row height).
+        // Tailwind emits it as `base` for a bare import and as `duya.reset` when the
+        // stylesheet imports `tailwindcss/preflight.css` with an explicit `layer()`.
+        else if (node.type === "atrule" && node.name === "layer"
+          && (node.params === "base" || node.params === "duya.reset") && node.nodes) {
           resetScope.append(...node.nodes);
           node.remove();
         } else scope.append(node);

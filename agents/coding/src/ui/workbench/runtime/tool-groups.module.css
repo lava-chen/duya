@@ -1,0 +1,50 @@
+@layer duya.plugin {
+  .group :global(.duya-tool-group) { font-size: .9em; }
+  .group :global(.duya-tool-group > summary) { padding-inline: var(--duya-space-1); min-block-size: var(--duya-row-height); }
+  .group :global(.duya-tool-group > summary .duya-icon) { margin-inline-start: 0; rotate: -90deg; }
+  .group :global(.duya-tool-group[open] > summary .duya-icon) { transform: none; rotate: 0deg; }
+  .group[data-failed] :global(.duya-tool-group > summary .duya-icon) { color: var(--duya-danger); }
+
+  .group :global(.duya-tool-group-body) {
+    padding: 0;
+    margin-block-start: var(--duya-space-1);
+    border: 1px solid var(--duya-border-subtle);
+    border-radius: var(--duya-radius-md);
+  }
+  .group :global(.duya-tool-group-body > .duya-tool-item) { padding: 0; font-size: 1em; }
+  .group :global(.duya-tool-group-body > .duya-tool-item + .duya-tool-item) { border-block-start: 1px solid var(--duya-border-subtle); }
+  .group :global(.duya-tool-group-body > .duya-tool-item > summary) {
+    min-block-size: calc(var(--duya-row-height) + var(--duya-space-1));
+    padding-inline: var(--duya-space-3);
+  }
+  .group :global(.duya-tool-group-body > .duya-tool-item > summary)::after { content: "›"; flex: none; }
+  .group :global(.duya-tool-group-body > .duya-tool-item[open] > summary)::after { rotate: 90deg; }
+  .group :global(.duya-tool-group-body > .duya-tool-item .duya-tool-item-icon:empty) { display: none; }
+  .group :global(.duya-tool-group-body > .duya-tool-item > .duya-tool-item-body) {
+    margin: 0;
+    padding: var(--duya-space-1) var(--duya-space-3) var(--duya-space-3);
+    border: 0;
+  }
+  .command {
+    margin: 0 0 var(--duya-space-1);
+    padding: var(--duya-space-2);
+    border: 1px solid var(--duya-border-subtle);
+    border-radius: var(--duya-radius-item);
+    font-family: var(--duya-font-mono);
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+    user-select: text;
+  }
+  .fileLink {
+    display: block;
+    padding: var(--duya-space-1) 0;
+    border: 0;
+    background: transparent;
+    color: var(--duya-text-secondary);
+    font: inherit;
+    cursor: pointer;
+    text-align: start;
+  }
+  .fileLink:is(:hover, :focus-visible) { color: var(--duya-text-primary); text-decoration: underline; }
+  .error { color: var(--duya-danger); }
+}

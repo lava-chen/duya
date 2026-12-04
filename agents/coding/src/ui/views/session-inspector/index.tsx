@@ -83,8 +83,8 @@ function SessionDetails({ projection, ctx }: { projection: SessionProjection; ct
 
 export function createSessionInspectorUiExtension(): UiExtension {
   return { name: "builtin.ui.session-inspector", register(api) {
-    api.registerPanelPage?.({ id: "builtin.session-details", title: "Session details", render: (_tab, ctx) => ctx.activeProjection ? <SessionDetails projection={ctx.activeProjection} ctx={ctx} /> : <p className="text-[var(--muted)]">No active session</p> });
-    api.registerRailAction?.({ id: "builtin.rail.session-details", label: "Session details", onSelect: (ctx) => { ctx.openPanel("builtin.session-details"); } });
+    // Session details is a low-frequency view: it stays in the overflow menu and command palette.
+    api.registerPanelPage?.({ id: "builtin.session-details", title: "Session details", icon: "inspector", render: (_tab, ctx) => ctx.activeProjection ? <SessionDetails projection={ctx.activeProjection} ctx={ctx} /> : <p className="text-[var(--muted)]">No active session</p> });
     api.registerCommand?.({ id: "session-details", description: "Open session details", run: (ctx) => { ctx.openPanel("builtin.session-details"); } });
   } };
 }

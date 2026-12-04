@@ -1,0 +1,176 @@
+import React from "react";
+import { AnsiOutput, ToolTimelineGroup, ToolTimelineItem } from "@duya/ui/agent";
+import type { StateEntryRecord } from "@duya/protocol";
+import { isConversationEntryData, type ConversationToolResultEntry } from "../../../protocol.js";
+import type { UiRenderContext } from "../../extensions/rendering";
+import styles from "./tool-groups.module.css";
+import { workspaceFilePath } from "../workspace-file-path";
+
+type ToolRow = {
+  key: string;
+  name: string;
+  input?: Record<string, unknown>;
+  result?: ConversationToolResultEntry;
+};
+
+type Segment =
+  | { kind: "entry"; entry: StateEntryRecord; key: string }
+  | { kind: "tools"; key: string; rows: ToolRow[] };
+
+function record(value: unknown): Record<string, unknown> | undefined {
+  return value && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : undefined;
+}
+
+function text(data: Record<string, unknown> | undefined, ...keys: string[]): string | undefined {
+  return keys.map(key => data?.[key]).find((value): value is string => typeof value === "string" && value.length > 0);
+}
+
+// Pair each tool call with its committed result without moving the surrounding
+// prose. A call followed by a result stays one row even if the result arrives later.
+export function groupCodingTools(entries: readonly StateEntryRecord[]): Segment[] {
+  const segments: Segment[] = [];
+  let run: ToolRow[] = [];
+  const awaiting = new Map<string, ToolRow[]>();
+  const flush = () => {
+    if (run.length) segments.push({ kind: "tools", key: run[0].key, rows: run });
+    run = [];
+  };
+  const plain = (entry: StateEntryRecord, key = entry.entry_id) => {
+    flush();
+    segments.push({ kind: "entry", key, entry });
+  };
+  for (const entry of entries) {
+    const data = entry.data;
+    if (!isConversationEntryData(data) || entry.kind !== data.kind) {
+      // Internal metadata must not fragment consecutive operations or appear in chat.
+      if (entry.kind !== "common.commands" && entry.kind !== "coding.turn_state") plain(entry);
+      continue;
+    }
+    if (data.kind === "conversation.assistant_turn" && Array.isArray(data.content)
+      && data.content.some(block => block?.type === "tool_use")) {
+      const turn = record(entry.data) ?? {};
+      let blocks: typeof data.content = [];
+      let part = 0;
+      const renderBlocks = () => {
+        if (!blocks.length) return;
+        plain({ ...entry, data: { ...turn, content: blocks } as unknown as StateEntryRecord["data"] }, `${entry.entry_id}:text:${part++}`);
+        blocks = [];
+      };
+      for (const [index, block] of data.content.entries()) {
+        if (block?.type !== "tool_use" || typeof block.id !== "string" || typeof block.name !== "string") {
+          blocks.push(block);
+          continue;
+        }
+        renderBlocks();
+        const row = { key: `${entry.entry_id}:call:${index}`, name: block.name, input: record(block.input) };
+        run.push(row);
+        const queued = awaiting.get(block.id) ?? [];
+        queued.push(row);
+        awaiting.set(block.id, queued);
+      }
+      renderBlocks();
+    } else if (data.kind === "conversation.tool_result"
+      && typeof data.toolCallId === "string" && typeof data.toolName === "string") {
+      const queued = awaiting.get(data.toolCallId);
+      const match = queued?.shift();
+      if (queued && !queued.length) awaiting.delete(data.toolCallId);
+      if (match) match.result = data;
+      else run.push({ key: entry.entry_id, name: data.toolName, result: data });
+    } else {
+      if (data.kind === "conversation.user_msg" && !data.isSteer) awaiting.clear();
+      plain(entry);
+    }
+  }
+  flush();
+  return segments;
+}
+
+const tools: Readonly<Record<string, readonly [zh: string, en: string]>> = {
+  read: ["读取", "Read"], write: ["写入", "Wrote"], edit: ["编辑", "Edited"],
+  bash: ["运行命令", "Ran command"], grep: ["搜索", "Searched"], glob: ["查找", "Listed files"],
+};
+
+function inputLabel(row: ToolRow) {
+  return row.name === "bash" ? text(row.input, "description", "command", "cmd")
+    : row.name === "grep" || row.name === "glob" ? text(row.input, "pattern", "path")
+    : text(row.input, "path", "file_path", "filePath");
+}
+
+function labelFor(row: ToolRow, zh: boolean) {
+  const word = tools[row.name]?.[zh ? 0 : 1] ?? row.name;
+  const input = inputLabel(row);
+  const subject = input && ["read", "write", "edit"].includes(row.name)
+    ? input.split(/[\\/]/).filter(Boolean).at(-1) ?? input
+    : input;
+  return { word, subject };
+}
+
+function summaryFor(rows: ToolRow[], zh: boolean) {
+  const buckets = new Map<string, ToolRow[]>();
+  for (const row of rows) {
+    const category = Object.hasOwn(tools, row.name) ? row.name : "other";
+    const existing = buckets.get(category) ?? [];
+    existing.push(row);
+    buckets.set(category, existing);
+  }
+  const parts = Array.from(buckets, ([name, items]) => {
+    if (name === "other") return zh ? `其他 ${items.length} 项` : `${items.length} other ${items.length === 1 ? "tool" : "tools"}`;
+    const word = tools[name][zh ? 0 : 1];
+    if (name === "bash") return zh ? `运行了 ${items.length} 条命令` : `Ran ${items.length} ${items.length === 1 ? "command" : "commands"}`;
+    const subject = items.length === 1 && ["read", "write", "edit"].includes(name) ? labelFor(items[0], zh).subject : undefined;
+    return subject ? `${word} ${subject}`
+      : zh ? `${word} ${items.length} 项` : `${word} ${items.length} ${items.length === 1 ? "item" : "items"}`;
+  });
+  const failed = rows.filter(row => row.result?.ok === false).length;
+  const pending = rows.filter(row => !row.result).length;
+  if (failed) parts.push(zh ? `${failed} 项失败` : `${failed} failed`);
+  if (pending) parts.push(zh ? `${pending} 项待完成` : `${pending} pending`);
+  return parts.join(zh ? " · " : ", ");
+}
+
+function outputFor(result: ConversationToolResultEntry): string {
+  const output = result.output;
+  const value = record(output);
+  if (result.toolName === "bash") {
+    const streams = [text(value, "stdout"), text(value, "stderr")].filter(Boolean);
+    if (streams.length) return streams.join("\n");
+  }
+  if (result.toolName === "read" && typeof value?.data === "string") return value.data;
+  if (typeof output === "string") return output;
+  return output == null ? "" : JSON.stringify(output, null, 2);
+}
+
+export function CodingToolGroup({ rows, zh, ctx, workspace, openFile }: {
+  rows: ToolRow[]; zh: boolean; ctx: UiRenderContext; workspace?: string | null;
+  openFile?: (path: string, line?: number) => void;
+}) {
+  const summary = summaryFor(rows, zh);
+  return <div className={styles.group} data-duya-tool-run data-failed={rows.some(row => row.result?.ok === false) || undefined}>
+    <ToolTimelineGroup summary={summary}>
+      {rows.map(row => {
+        const result = row.result;
+        const failed = result?.ok === false;
+        const { word, subject } = labelFor(row, zh);
+        const command = row.name === "bash" ? text(row.input, "command", "cmd") : undefined;
+        const known = Object.hasOwn(tools, row.name);
+        const toolPath = ["read", "write", "edit"].includes(row.name) ? inputLabel(row) : undefined;
+        const file = workspace && toolPath ? workspaceFilePath(toolPath, workspace) : undefined;
+        const from = row.name === "read" ? row.input?.startLine : undefined;
+        const line = typeof from === "number" && Number.isSafeInteger(from) && from > 0 ? from : undefined;
+        return <ToolTimelineItem key={row.key} label={word} summary={subject}
+          status={failed ? "error" : result ? "success" : "pending"}
+          statusLabel={failed ? (zh ? "失败" : "Failed") : undefined} defaultOpen={false}>
+          {file && openFile && <button type="button" className={styles.fileLink} onClick={() => openFile(file, line)}
+            title={file}>{zh ? "打开文件" : "Open file"} · {subject}</button>}
+          {command && <pre className={styles.command}><code>{command}</code></pre>}
+          {failed && result.error && <div className={styles.error}>{result.error}</div>}
+          {result ? (
+            known ? <AnsiOutput text={outputFor(result) || (zh ? "无输出" : "No output")} />
+              : ctx.renderToolResult(result)
+          ) : <span>{zh ? "暂无结果" : "No result yet"}</span>}
+          {result?.offloadedPath && <code>{result.offloadedPath}</code>}
+        </ToolTimelineItem>;
+      })}
+    </ToolTimelineGroup>
+  </div>;
+}

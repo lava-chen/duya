@@ -124,3 +124,11 @@ duya tui --cwd /path/to/proposal --profile workspace
 The worktree command checks out a detached commit. Use Git's normal worktree commands to list or remove it.
 
 For an SSH host or a running container, pass `--environment <target.json>` with an absolute target `--cwd` when creating a CLI/TUI session. Install the matching `duya-kerneld` executable on the target first. See the [remote environment setup](../../kernel/docs/rfc-0002-harness-isolation.md#ssh-与容器-environment).
+
+### Harness icon
+
+The Coding plug-in registers its own `assets/icon.png` under
+`contributes.ui.icon` in `duya-plugin.json`. Desktop and Web show this icon next to
+the active Harness name and in the switcher. Installed UI plug-ins can declare a
+plug-in-relative PNG (up to 256 × 256 and 32 KiB). An omitted or unusable icon
+falls back to the generic plug-in glyph.

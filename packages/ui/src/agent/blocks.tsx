@@ -15,14 +15,15 @@ export function ThinkingBlock({ label, text, streaming }: { label: string; text:
 }
 
 /** A single silent tool-call row: icon, label, dimmed summary, no card chrome. */
-export function ToolTimelineItem({ icon, label, summary, status, children, defaultOpen }: {
+export function ToolTimelineItem({ icon, label, summary, status, statusLabel, children, defaultOpen }: {
   icon?: IconName; label: string; summary?: string; status?: "pending" | "success" | "error";
-  children?: ReactNode; defaultOpen?: boolean;
+  statusLabel?: string; children?: ReactNode; defaultOpen?: boolean;
 }) {
   const head = <>
     <span className="duya-tool-item-icon">{icon ? <Icon name={icon} size="sm" /> : null}</span>
     <span className="duya-tool-item-label">{label}</span>
     {summary ? <span className="duya-tool-item-summary" title={summary}>{summary}</span> : null}
+    {statusLabel && <span className="duya-tool-item-status">{statusLabel}</span>}
   </>;
   return children == null
     ? <div className="duya-tool-item" data-status={status}>{head}</div>

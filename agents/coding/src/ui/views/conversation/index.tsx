@@ -3,6 +3,7 @@ import React, { type ReactNode } from "react";
 import {
   AGENT_COMMANDS_ENTRY,
   AGENT_COMMAND_RESULT_ENTRY,
+  CODING_PROTOCOL_ID,
   type CommonSystemNoteEntry,
 } from "../../../protocol.js";
 import {
@@ -13,6 +14,8 @@ import {
   type ConversationUserMsgEntry,
 } from "../../../protocol.js";
 import type { UiExtension } from "../../extensions/types";
+import { useUiLocale } from "../../workbench/runtime/locale";
+import styles from "./system-note.module.css";
 
 function compactValue(value: unknown): string {
   if (typeof value === "string") return value;
@@ -21,6 +24,21 @@ function compactValue(value: unknown): string {
   } catch {
     return String(value);
   }
+}
+
+function KernelUpdateRequired() {
+  const zh = useUiLocale().toLowerCase().startsWith("zh");
+  return <>{zh
+    ? "当前连接的 Duya Kernel 版本过旧。更新并重启 Kernel 后，再重新发送消息。"
+    : "The connected Duya Kernel is out of date. Update and restart it, then resend your message."}</>;
+}
+
+function CodingLifecycleNote({ note }: { note: "permissions" | "cancelled" }) {
+  const zh = useUiLocale().toLowerCase().startsWith("zh");
+  const text = note === "permissions"
+    ? (zh ? "会话权限已更新" : "Session permissions updated")
+    : (zh ? "本轮已停止" : "Turn stopped");
+  return <div className={styles.lifecycle} data-duya-entry="common.system_note" data-duya-note={note}>{text}</div>;
 }
 
 /**
@@ -175,9 +193,18 @@ export function createConversationUiExtension(): UiExtension {
         tier: "trait",
         trait: CONVERSATION_TRAIT_ID,
         entryKind: "common.system_note",
-        renderEntry: (entry) => {
+        renderEntry: (entry, ctx) => {
           const data = entry.data as unknown as CommonSystemNoteEntry;
           if (!data || typeof data.reason !== "string") return null;
+          const detail = data.detail as { message?: unknown; type?: unknown } | null | undefined;
+          if (ctx.protocol === CODING_PROTOCOL_ID) {
+            if (data.reason === "config_changed" && detail?.type === "capabilities_changed") {
+              return <CodingLifecycleNote note="permissions" />;
+            }
+            if (data.reason === "cancelled") return <CodingLifecycleNote note="cancelled" />;
+          }
+          const kernelUpdateRequired = ctx.protocol === CODING_PROTOCOL_ID && data.reason === "error"
+            && detail?.message === "unknown harness syscall: actors.capabilities_self";
           return (
             <div
               key={entry.entry_id}
@@ -187,7 +214,7 @@ export function createConversationUiExtension(): UiExtension {
               <span className="font-mono font-medium text-[var(--warning)]">
                 [{data.reason}]
               </span>{" "}
-              <span className="text-[var(--muted)]">{compactValue(data.detail)}</span>
+              <span className="text-[var(--muted)]">{kernelUpdateRequired ? <KernelUpdateRequired /> : compactValue(data.detail)}</span>
             </div>
           );
         },

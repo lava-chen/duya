@@ -1,7 +1,11 @@
-import { encodeCodingInput } from "../../../presentation/index.js";
+import type { HostSidebar } from "@duya/ui";
+import { encodeCodingInput, sendAgentCommand } from "../../../presentation/index.js";
 import { MessageList } from "@duya/ui/agent";
+import { CODING_PROTOCOL_ID } from "../../../protocol.js";
+import { CodingToolGroup, groupCodingTools } from "./tool-groups";
 import React, {
   createContext,
+  Fragment,
   useContext,
   useMemo,
   useState,
@@ -10,17 +14,18 @@ import React, {
 } from "react";
 import type { CreateSessionInput, SessionSummary } from "@duya/plugin/session";
 import type { SessionProjection } from "../../../presentation/projection";
-import type { JsonValue } from "@duya/protocol";
+import type { JsonValue, StateEntryRecord } from "@duya/protocol";
 import { createBuiltinUiExtensions } from "../../views/index";
 import type {
   UiExtension,
+  UiHostAction,
   UiMarkdownService,
   UiShellRegistration,
   UiThemeMode,
 } from "../../extensions/types";
 import { UiExtensionRegistry } from "./registry";
 import type { SessionHubPort } from "@duya/plugin/session";
-import { UiLocaleProvider } from "./locale";
+import { UiLocaleProvider, useUiLocale } from "./locale";
 
 export const DEFAULT_UI_SHELL_ID = "builtin.workspace";
 
@@ -69,6 +74,8 @@ export function UiExtensionProvider({ activated, locale = "en", children }: {
 }
 
 export interface UiSessionTimelineProps {
+  readonly workspace?: string | null;
+  readonly openFile?: (path: string, line?: number) => void;
   readonly projection: SessionProjection;
   readonly activated?: ActivatedUi;
   readonly theme?: UiThemeMode;
@@ -91,6 +98,8 @@ export function UiSessionTimeline({
   theme = "dark",
   rawMode = false,
   respondInteraction,
+  workspace,
+  openFile,
 }: UiSessionTimelineProps) {
   const ctxActivated = useUiExtensionContext();
   const fallbackActivated = useMemo(
@@ -98,6 +107,7 @@ export function UiSessionTimeline({
     [propActivated, ctxActivated],
   );
   const active = propActivated ?? ctxActivated ?? fallbackActivated!;
+  const zh = useUiLocale().toLowerCase().startsWith("zh");
 
   const renderCtx = useMemo(
     () =>
@@ -112,6 +122,13 @@ export function UiSessionTimeline({
     [active, theme, rawMode, projection.protocol, projection.traits, respondInteraction],
   );
 
+  const segments = useMemo(
+    () => !rawMode && projection.protocol === CODING_PROTOCOL_ID
+      ? groupCodingTools(projection.entries)
+      : projection.entries.map(entry => ({ kind: "entry" as const, entry, key: entry.entry_id })),
+    [projection.entries, projection.protocol, rawMode],
+  );
+
   const aboveWidgets: ReactNode[] = [];
   const belowWidgets: ReactNode[] = [];
   for (const [key, payload] of Object.entries(projection.widgetsByKey ?? {})) {
@@ -123,9 +140,9 @@ export function UiSessionTimeline({
 
   return (
     <MessageList data-duya-timeline={projection.actorId}>
-      {projection.entries.map((entry) =>
-        active.registry.resolveEntryNode(entry, renderCtx),
-      )}
+      {segments.map(segment => segment.kind === "entry"
+        ? <Fragment key={segment.key}>{active.registry.resolveEntryNode(segment.entry, renderCtx)}</Fragment>
+        : <CodingToolGroup key={segment.key} rows={segment.rows} zh={zh} ctx={renderCtx} workspace={workspace} openFile={openFile} />)}
       {Object.values(projection.ephemeralByCallId).map((eph) =>
         active.registry.resolveEphemeralNode(eph, renderCtx),
       )}
@@ -139,6 +156,7 @@ export function UiSessionTimeline({
 }
 
 export interface UiShellHostProps {
+  readonly sidebarHost?: HostSidebar;
   readonly activated?: ActivatedUi;
   readonly hub?: SessionHubPort<SessionProjection>;
   readonly projection?: SessionProjection | null;
@@ -146,7 +164,11 @@ export interface UiShellHostProps {
   readonly theme?: UiThemeMode;
   readonly rawMode?: boolean;
   readonly defaultSessionInput?: CreateSessionInput;
+  readonly newChat?: import("../../extensions/types").UiShellRenderProps["newChat"];
+  readonly onSelectSession?: (actorId: string) => Promise<void>;
   readonly onCreateSession?: (prompt?: string) => Promise<void> | void;
+  readonly onChooseWorkspace?: () => void;
+  readonly hostActions?: ReadonlyArray<UiHostAction>;
   readonly onSend?: (text: string) => Promise<void> | void;
   readonly onSteer?: (text: string) => Promise<void> | void;
   readonly onCancel?: () => Promise<void> | void;
@@ -168,6 +190,7 @@ const EMPTY_HUB_SNAPSHOT = {
  * wiring either a live `UiSessionHub` or controlled session props.
  */
 export function UiShellHost({
+  sidebarHost,
   activated: propActivated,
   hub,
   projection: propProjection,
@@ -175,7 +198,11 @@ export function UiShellHost({
   theme = "dark",
   rawMode: propRawMode,
   defaultSessionInput,
+  newChat,
+  onSelectSession,
   onCreateSession,
+  onChooseWorkspace,
+  hostActions,
   onSend,
   onSteer,
   onCancel,
@@ -228,21 +255,29 @@ export function UiShellHost({
   return (
     <>
       {active.shell.render({
+        sidebarHost,
         projection,
+        newChat,
         sessions,
         registry: active.registry,
         theme,
         rawMode,
         markdown: active.markdown,
+        permissionSession: activeHandle?.actorId === projection?.actorId ? activeHandle ?? undefined : undefined,
+        onRunAgentCommand: activeHandle
+          ? async (name, argument) => { await sendAgentCommand(activeHandle, name, argument); }
+          : undefined,
         onSend: handleSend,
         onSteer: handleSteer,
         onCancel: handleCancel,
-        onSelectSession: hub ? (actorId) => hub.openOrFocus(actorId).then(() => {}) : undefined,
+        onSelectSession: onSelectSession ?? (hub ? (actorId) => hub.openOrFocus(actorId).then(() => {}) : undefined),
         onCreateSession:
           onCreateSession ??
           (hub && defaultSessionInput
             ? () => hub.createAndFocus(defaultSessionInput).then(() => {})
             : undefined),
+        onChooseWorkspace,
+        hostActions,
         onToggleRawMode: () => setLocalRawMode((v) => !v),
         onRespondInteraction: handleRespondInteraction,
       })}

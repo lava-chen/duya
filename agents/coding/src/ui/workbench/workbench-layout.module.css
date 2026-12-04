@@ -1,123 +1,268 @@
 @layer duya.plugin {
   .workbench {
+    --coding-sidebar-width: 0px;
+    --coding-drawer-width: 0px;
     display: flex;
     flex: 1;
     flex-direction: column;
+    inline-size: 100%;
     min-inline-size: 0;
     min-block-size: 0;
-    inline-size: 100%;
-    background: var(--duya-bg-canvas);
+    overflow: hidden;
+    background: var(--duya-bg-stage);
     color: var(--duya-text-primary);
     container: coding-workbench / inline-size;
   }
 
+  .workbench[data-sidebar="true"] { --coding-sidebar-width: 16rem; }
+  .workbench[data-rail="hidden"] { --coding-drawer-width: 0px; }
+  .workbench[data-drawer="nav"] { --coding-drawer-width: 12rem; }
+  .workbench[data-drawer="open"] { --coding-drawer-width: 24rem; }
+
   .header {
     display: grid;
-    grid-template-columns: auto minmax(0, 1fr) auto;
+    grid-template-columns: minmax(var(--coding-sidebar-width), auto) minmax(0, 1fr) auto;
     align-items: center;
     gap: var(--duya-space-2);
-    padding: var(--duya-space-1) var(--duya-space-3);
-    border-block-end: 1px solid var(--duya-border-subtle);
-    font-size: 0.8125rem;
+    flex: none;
+    block-size: var(--duya-header-height);
+    padding-inline: var(--duya-space-2);
   }
 
+  .headerLeft, .headerRight { display: flex; align-items: center; gap: 2px; min-inline-size: 0; }
+  .headerRight { justify-self: end; }
+
   .sessionTitle {
-    justify-self: start;
-    max-inline-size: 100%;
+    justify-self: center;
+    max-inline-size: min(100%, 30rem);
     margin: 0;
-    padding: var(--duya-space-1) var(--duya-space-2);
+    padding: 2px var(--duya-space-2);
     overflow: hidden;
     border-radius: var(--duya-radius-control);
-    background: var(--duya-bg-surface);
-    font-size: inherit;
-    font-weight: 600;
+    font-size: .8125rem;
+    font-weight: 500;
+    line-height: 1.4;
     text-overflow: ellipsis;
     white-space: nowrap;
   }
-
-  .headerActions { display: flex; align-items: center; flex-wrap: wrap; justify-content: end; gap: var(--duya-space-1); }
-  .chromeButton, .toolAction {
-    min-block-size: 30px;
-    padding-inline: var(--duya-space-2);
-    border: 0;
-    border-radius: var(--duya-radius-control);
-    background: transparent;
-    color: var(--duya-text-secondary);
-    font: inherit;
-    cursor: pointer;
-  }
-  .chromeButton:hover, .toolAction:hover, .chromeButton[aria-pressed="true"] {
-    background: var(--duya-bg-selected);
-    color: var(--duya-text-primary);
-  }
-  .chromeButton:focus-visible, .toolAction:focus-visible { outline: 2px solid var(--duya-focus); outline-offset: -2px; }
+  .sessionTitle:hover { background: var(--duya-bg-selected); }
 
   .body {
     display: grid;
-    grid-template-columns: var(--coding-sidebar-width, 0px) minmax(0, 1fr) var(--coding-tools-width, 0px);
-    grid-template-rows: minmax(0, 1fr);
+    grid-template-columns: var(--coding-sidebar-width) minmax(0, 1fr) var(--coding-drawer-width);
     flex: 1;
     min-block-size: 0;
-    min-inline-size: 0;
-    overflow: hidden;
   }
-  .body[data-coding-sidebar="true"] { --coding-sidebar-width: clamp(11rem, 20cqi, 13.5rem); }
-  .body[data-coding-tools="true"] { --coding-tools-width: clamp(7.5rem, 13cqi, 10rem); }
-  .body > :global(.duya-split-pane) { grid-column: 2; grid-row: 1; }
-  .stage { display: flex; flex: 1; flex-direction: column; min-inline-size: 0; min-block-size: 0; }
 
   .sidebar {
     display: flex;
-    grid-column: 1;
-    grid-row: 1;
     flex-direction: column;
-    gap: var(--duya-space-4);
-    min-block-size: 0;
-    overflow: auto;
-    padding: var(--duya-space-3) var(--duya-space-2);
-    border-inline-end: 1px solid var(--duya-border-subtle);
-    background: var(--duya-bg-surface);
-  }
-  .sidebarSection { display: grid; gap: var(--duya-space-1); min-inline-size: 0; }
-  .auxHeading { margin: 0; padding-inline: var(--duya-space-2); color: var(--duya-text-secondary); font-size: 0.75rem; font-weight: 500; }
-
-  .toolsRail {
-    grid-column: 3;
-    grid-row: 1;
+    gap: var(--duya-space-3);
     min-inline-size: 0;
-    overflow: auto;
-    padding: var(--duya-space-3) var(--duya-space-2);
-    border-inline-start: 1px solid var(--duya-border-subtle);
+    min-block-size: 0;
+    padding: var(--duya-space-2);
+    overflow-x: hidden;
+    overflow-y: auto;
+    background: var(--duya-bg-sidebar);
   }
-  .workspaceLocation { display: grid; min-inline-size: 0; margin: 0 0 var(--duya-space-2); }
-  .workspaceName {
-    padding-inline: var(--duya-space-2);
+
+  /* The host owns the scrollport and its header surface when the sidebar is portaled. */
+  [data-duya-workbench="sidebar-slot"] .sidebar {
+    background: transparent;
+    overflow: visible;
+  }
+
+  .sidebarSection { display: grid; gap: var(--duya-space-1); min-inline-size: 0; }
+
+  .stage {
+    display: flex;
+    flex-direction: column;
+    min-inline-size: 0;
+    min-block-size: 0;
+    background: var(--duya-bg-stage);
+  }
+
+  .drawer {
+    display: flex;
+    flex-direction: column;
+    min-inline-size: 0;
+    min-block-size: 0;
     overflow: hidden;
-    color: var(--duya-text-primary);
-    font-size: 0.8125rem;
+    background: var(--duya-bg-sidebar);
+  }
+
+  .drawerHeader {
+    display: flex;
+    align-items: center;
+    gap: var(--duya-space-1);
+    flex: none;
+    padding: var(--duya-space-2) var(--duya-space-2) var(--duya-space-1);
+  }
+
+  .drawerTitle {
+    flex: 1;
+    min-inline-size: 0;
+    overflow: hidden;
+    font-size: .8125rem;
+    font-weight: 500;
     text-overflow: ellipsis;
     white-space: nowrap;
   }
-  .toolActions { display: grid; gap: var(--duya-space-1); }
-  .toolAction { display: flex; align-items: center; gap: var(--duya-space-2); text-align: start; font-size: 0.8125rem; }
-  .toolIcon { display: inline-flex; flex: none; }
 
-  @container coding-workbench (max-width: 760px) {
-    .header { grid-template-columns: auto minmax(0, 1fr); }
-    .headerActions { grid-column: 1 / -1; justify-content: start; }
-    .body { grid-template-columns: var(--coding-sidebar-width, 0px) minmax(0, 1fr); grid-template-rows: minmax(0, 1fr) auto; }
-    .body[data-coding-sidebar="true"] { --coding-sidebar-width: clamp(7rem, 29cqi, 11rem); }
-    .toolsRail {
-      grid-column: 1 / -1;
-      grid-row: 2;
-      display: flex;
-      align-items: center;
-      max-block-size: 5rem;
-      padding: var(--duya-space-1) var(--duya-space-2);
-      border-inline-start: none;
-      border-block-start: 1px solid var(--duya-border-subtle);
+  .drawerTabs { display: flex; align-items: center; gap: 2px; flex: none; padding-inline: var(--duya-space-2); padding-block-end: var(--duya-space-1); }
+  .drawerTabs :global([aria-current="true"]) { background: var(--duya-bg-selected); }
+
+  .drawerBody {
+    flex: 1;
+    min-block-size: 0;
+    padding: var(--duya-space-2);
+    overflow-x: hidden;
+    overflow-y: auto;
+  }
+
+  .railHeader {
+    display: flex;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: var(--duya-space-1);
+    flex: none;
+    min-inline-size: 0;
+    padding: var(--duya-space-2) var(--duya-space-1) var(--duya-space-1) var(--duya-space-2);
+  }
+  .railHeaderSpacer { flex: 1; min-inline-size: 0; }
+
+  .railList { display: grid; gap: 2px; padding-inline: var(--duya-space-2); }
+
+  .rowButton {
+    display: flex;
+    align-items: center;
+    gap: var(--duya-space-2);
+    inline-size: 100%;
+    min-inline-size: 0;
+    padding: 0;
+    border: 0;
+    background: transparent;
+    color: inherit;
+    font: inherit;
+    text-align: start;
+    cursor: pointer;
+  }
+
+  .workspaceLocation {
+    display: grid;
+    gap: 2px;
+    flex: 1;
+    margin: 0;
+    padding-block: 2px;
+    min-inline-size: 0;
+  }
+
+  .auxHeading { font-size: .6875rem; color: var(--duya-text-secondary); }
+
+  .workspaceName {
+    min-inline-size: 0;
+    overflow: hidden;
+    font-size: .75rem;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+}
+
+@layer duya.plugin {
+  @container coding-workbench (max-width: 860px) {
+    .workbench[data-sidebar="true"] { --coding-sidebar-width: 13rem; }
+    .workbench[data-drawer="open"] { --coding-drawer-width: 0px; }
+    .body { grid-template-columns: var(--coding-sidebar-width) minmax(0, 1fr); }
+    .drawer { grid-column: 1 / -1; max-block-size: 45vh; }
+  }
+}
+
+@layer duya.plugin {
+  /* The shared window bar already displays the active Coding session title. */
+  .workbench[data-host-sidebar="true"] .sessionTitle {
+    position: absolute;
+    inline-size: 1px;
+    block-size: 1px;
+    padding: 0;
+    clip-path: inset(50%);
+    white-space: nowrap;
+  }
+  .workbench[data-host-sidebar="true"] .headerRight { grid-column: -2 / -1; }
+}
+
+@layer duya.plugin {
+  /* A portaled sidebar is no longer a grid child. Do not leave its empty column
+     in front of the conversation, or grid auto-placement will put it there. */
+  .workbench[data-host-sidebar="true"] .body {
+    grid-template-columns: minmax(0, 1fr) var(--coding-drawer-width);
+  }
+  @container coding-workbench (max-width: 860px) {
+    .workbench[data-host-sidebar="true"] .body { grid-template-columns: minmax(0, 1fr); }
+  }
+}
+
+
+@layer duya.plugin {
+  .header[data-hosted] {
+    position: absolute;
+    inline-size: 1px;
+    block-size: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    pointer-events: none;
+  }
+  .header[data-hosted] > :not(.sessionTitle) { display: none; }
+  .topActions { display: flex; align-items: center; gap: var(--duya-space-1); }
+  .topActions > :global(.duya-icon-button[aria-expanded="true"]) { background: var(--duya-bg-selected); }
+  .workbench[data-session-toolbar="true"][data-rail="shown"] { --coding-drawer-width: clamp(15rem, 31%, 22rem); }
+  .workbench[data-session-toolbar="true"] .body {
+    position: relative;
+    grid-template-columns: minmax(0, 1fr) var(--coding-drawer-width);
+  }
+  .workbench[data-session-toolbar="true"] .drawer {
+    grid-column: 2;
+    max-block-size: none;
+    border-inline-start: 1px solid var(--duya-border-subtle);
+  }
+  @container coding-workbench (max-width: 38rem) {
+    .workbench[data-session-toolbar="true"] .body { grid-template-columns: minmax(0, 1fr); }
+    .workbench[data-session-toolbar="true"] .drawer {
+      position: absolute;
+      grid-column: auto;
+      grid-row: auto;
+      z-index: 2;
+      inset: 0 0 0 auto;
+      inline-size: min(22rem, 84%);
     }
-    .workspaceLocation { display: none; }
-    .toolActions { display: flex; flex-wrap: wrap; }
+  }
+}
+
+@layer duya.plugin {
+  .workbench[data-wide-pane="split"][data-rail="shown"] { --coding-drawer-width: clamp(24rem, 51%, 64rem); }
+  .workbench[data-wide-pane] .drawer { background: var(--duya-bg-stage); }
+  .workbench[data-wide-pane] .drawerHeader { min-block-size: var(--duya-header-height); }
+  .workbench[data-wide-pane] .drawerBody { display: flex; padding: 0; overflow: hidden; }
+  .workbench[data-wide-pane="expanded"] .body { position: relative; }
+  .workbench[data-wide-pane="expanded"] .drawer {
+    position: absolute;
+    inset: 0;
+    inline-size: auto;
+    max-block-size: none;
+    grid-column: auto;
+    grid-row: auto;
+    z-index: 3;
+  }
+  @container coding-workbench (max-width: 48rem) {
+    .workbench[data-wide-pane="split"][data-rail="shown"] { --coding-drawer-width: 0px; }
+    .workbench[data-wide-pane="split"] .body { position: relative; }
+    .workbench[data-wide-pane="split"] .drawer {
+      position: absolute;
+      inset: 0 0 0 auto;
+      inline-size: min(100%, 36rem);
+      max-block-size: none;
+      grid-column: auto;
+      grid-row: auto;
+      z-index: 2;
+    }
   }
 }

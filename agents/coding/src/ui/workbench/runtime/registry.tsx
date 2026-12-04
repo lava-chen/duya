@@ -1,4 +1,5 @@
 import React, { type ReactNode } from "react";
+import { CodeBlock, ToolTimelineItem } from "@duya/ui/agent";
 import type { EphemeralCallState } from "../../../presentation/projection";
 import type {
   ConversationToolResultEntry,
@@ -20,6 +21,7 @@ import type {
   UiShellRegistration,
   UiWorkbenchStageRegistration,
   UiSidebarSectionRegistration,
+  UiWorkspaceInfoRegistration,
 } from "../../extensions/types";
 import {
   adaptUiMarkdownRegistration,
@@ -91,6 +93,15 @@ function safeJson(value: unknown): string {
   }
 }
 
+/** One-line digest for the collapsed row; the full payload stays in the expandable body. */
+function singleLine(value: unknown): string {
+  try {
+    return (JSON.stringify(value) ?? String(value)).replace(/\s+/g, " ");
+  } catch {
+    return String(value);
+  }
+}
+
 function renderRawEntryFallback(entry: StateEntryRecord): ReactNode {
   return (
     <div
@@ -103,7 +114,7 @@ function renderRawEntryFallback(entry: StateEntryRecord): ReactNode {
         <span className="font-semibold text-[var(--text)]">{entry.kind}</span>
         <span>{entry.entry_id.slice(0, 10)}</span>
       </div>
-      <pre className="mt-1 overflow-x-auto font-mono text-[11px] text-[var(--muted)]">
+      <pre className="mt-1 whitespace-pre-wrap break-words font-mono text-[11px] text-[var(--muted)]">
         {safeJson(entry.data)}
       </pre>
     </div>
@@ -138,6 +149,7 @@ export class UiExtensionRegistry {
   private readonly railActions: Array<RegisteredService<UiRailActionRegistration>> = [];
   private readonly shells: Array<RegisteredService<UiShellRegistration>> = [];
   private readonly stages: Array<RegisteredService<UiWorkbenchStageRegistration>> = [];
+  private readonly workspaceInfos: Array<RegisteredService<UiWorkspaceInfoRegistration>> = [];
   private readonly protocolTraits = new Map<string, string[]>();
   private readonly commands: UiExtensionCommand[] = [];
   private seq = 0;
@@ -157,6 +169,7 @@ export class UiExtensionRegistry {
       registerRailAction: (reg) => this.registerRailAction(reg),
       registerShell: (reg) => this.registerShell(reg),
       registerWorkbenchStage: (reg) => this.registerWorkbenchStage(reg),
+      registerWorkspaceInfo: (reg) => this.registerWorkspaceInfo(reg),
     });
   }
 
@@ -204,6 +217,14 @@ export class UiExtensionRegistry {
 
   registerWorkbenchStage(reg: UiWorkbenchStageRegistration): void {
     this.stages.push({ reg, registrationOrder: ++this.seq });
+  }
+
+  registerWorkspaceInfo(reg: UiWorkspaceInfoRegistration): void {
+    this.workspaceInfos.push({ reg, registrationOrder: ++this.seq });
+  }
+
+  getWorkspaceInfos(): readonly UiWorkspaceInfoRegistration[] {
+    return [...this.workspaceInfos].sort(compareServices).map((item) => item.reg);
   }
 
   resolveWorkbenchStage(): UiWorkbenchStageRegistration | null {
@@ -360,16 +381,14 @@ export class UiExtensionRegistry {
       if (out !== null && out !== undefined) return out;
     }
     return (
-      <div
+      <ToolTimelineItem
         key={toolCallId ?? `tc:${name}`}
-        data-duya-tool-call={name}
-        className="rounded-md border border-[var(--border)] bg-[var(--surface)] px-3 py-1.5 text-xs"
+        label={name}
+        summary={singleLine(input)}
+        status="pending"
       >
-        <div className="font-mono font-medium text-[var(--accent)]">{name}</div>
-        <pre className="mt-1 overflow-x-auto font-mono text-[11px] text-[var(--muted)]">
-          {safeJson(input)}
-        </pre>
-      </div>
+        <CodeBlock>{safeJson(input)}</CodeBlock>
+      </ToolTimelineItem>
     );
   }
 
@@ -386,22 +405,16 @@ export class UiExtensionRegistry {
       const out = item.reg.renderToolResult?.(entry, ctx);
       if (out !== null && out !== undefined) return out;
     }
+    const output = entry.ok ? safeJson(entry.output) : (entry.error ?? "failed");
     return (
-      <div
+      <ToolTimelineItem
         key={`tr:${entry.toolCallId}`}
-        data-duya-tool-result={entry.toolName}
-        className="rounded-md border border-[var(--border)] bg-[var(--surface)] px-3 py-1.5 text-xs"
+        label={entry.toolName}
+        summary={singleLine(entry.ok ? entry.output : output)}
+        status={entry.ok ? "success" : "error"}
       >
-        <div className="flex items-center gap-2 font-mono">
-          <span className={entry.ok ? "text-[var(--success)]" : "text-[var(--error)]"}>
-            {entry.ok ? "✓" : "✗"}
-          </span>
-          <span className="font-medium text-[var(--text)]">{entry.toolName}</span>
-        </div>
-        <pre className="mt-1 overflow-x-auto font-mono text-[11px] text-[var(--muted)]">
-          {entry.ok ? safeJson(entry.output) : (entry.error ?? "failed")}
-        </pre>
-      </div>
+        <CodeBlock>{output}</CodeBlock>
+      </ToolTimelineItem>
     );
   }
 
@@ -455,7 +468,7 @@ export class UiExtensionRegistry {
         className="rounded-lg border border-[var(--warning)] bg-[var(--warning-soft)] p-3 text-xs text-[var(--text)]"
       >
         <div className="font-mono font-semibold text-[var(--warning)]">{req.uiKind}</div>
-        <pre className="mt-1 overflow-x-auto font-mono text-[11px] text-[var(--muted)]">
+        <pre className="mt-1 whitespace-pre-wrap break-words font-mono text-[11px] text-[var(--muted)]">
           {safeJson(req.payload)}
         </pre>
       </div>

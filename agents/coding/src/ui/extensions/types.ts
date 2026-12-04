@@ -1,3 +1,5 @@
+import type { OpenSessionHandle } from "@duya/plugin/session";
+import type { HostSidebar } from "@duya/ui";
 import type { ReactNode } from "react";
 import type { SessionSummary } from "@duya/plugin/session";
 import type { IconName } from "@duya/ui/primitives";
@@ -93,8 +95,6 @@ export interface UiWorkspaceInfoRegistration {
 
 export interface UiSidebarSectionRegistration {
   readonly id: string;
-  readonly title: string;
-  readonly localizeTitle?: (locale: string) => string;
   readonly order?: number;
   readonly priority?: number;
   render(ctx: UiWorkbenchContext): ReactNode;
@@ -114,12 +114,16 @@ export interface UiRailActionRegistration {
 }
 
 export interface UiShellRenderProps {
+  readonly sidebarHost?: HostSidebar;
   readonly projection: SessionProjection | null;
   readonly sessions?: ReadonlyArray<SessionSummary>;
   readonly registry: UiExtensionRegistry;
   readonly theme: UiThemeMode;
   readonly rawMode: boolean;
   readonly markdown: UiMarkdownService;
+  readonly newChat?: { readonly selectors: ReactNode; readonly pending: boolean; submit(text: string): Promise<boolean> };
+  readonly permissionSession?: Pick<OpenSessionHandle<SessionProjection>, "actorId" | "approveTrap" | "denyTrap" | "readGrantPolicies" | "setGrantPolicies">;
+  readonly onRunAgentCommand?: (name: string, argument: string) => Promise<void>;
   readonly onSend?: (text: string) => Promise<void> | void;
   readonly onSteer?: (text: string) => Promise<void> | void;
   readonly onCancel?: () => Promise<void> | void;
@@ -127,8 +131,16 @@ export interface UiShellRenderProps {
   readonly onCreateSession?: (prompt?: string) => Promise<void> | void;
   readonly onToggleRawMode?: () => void;
   readonly onChooseWorkspace?: () => void;
+  /** Opens a workspace panel from inside the stage, e.g. the composer's context menu. */
+  readonly openPanel?: (pageId: string, params?: Readonly<Record<string, unknown>>) => void;
   /** Host actions rendered inside the header overflow menu. */
   readonly hostActions?: ReadonlyArray<UiHostAction>;
+  /** Workspace context for the composer meta row and the drawer header. */
+  readonly workspaceMeta?: {
+    readonly name?: string | null;
+    readonly branch?: string | null;
+    readonly environment?: string;
+  };
   readonly onRespondInteraction?: (
     id: string,
     value: JsonValue,

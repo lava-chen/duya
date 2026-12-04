@@ -25,11 +25,11 @@ it("opens a terminal, connects output and input, and closes the host handle", as
   expect(activated.registry.getCommands().some((command) => command.id === "terminal")).toBe(true);
   const session = { actorId: "a", protocol: null, traits: [], status: "ACTIVE" as const, title: null, workspace: "/repo", cpSeq: 0, parentActorId: null, forkedFromActorId: null, createdAtMs: 0, updatedAtMs: 0 };
   render(<UiShellHost activated={activated} projection={createInitialProjection("a", null)} sessions={[session]} />);
-  fireEvent.click(screen.getByText("Terminal"));
+  fireEvent.click(screen.getByRole("button", { name: "终端" }));
   await waitFor(() => expect(handle.resize).toHaveBeenCalled());
   output("prompt"); expect(mock.write).toHaveBeenCalledWith("prompt");
   mock.onData?.("ls\r"); await waitFor(() => expect(handle.write).toHaveBeenCalledWith("ls\r"));
-  fireEvent.click(screen.getByLabelText("Close Terminal"));
+  fireEvent.click(screen.getByLabelText("Close 终端"));
   await waitFor(() => expect(handle.close).toHaveBeenCalledOnce());
 });
 
@@ -40,9 +40,9 @@ it("closes a terminal that finishes opening after its panel is closed", async ()
   const open = vi.fn(() => new Promise<typeof handle>((resolve) => { finish = resolve; }));
   const session = { actorId: "a", protocol: null, traits: [], status: "ACTIVE" as const, title: null, workspace: "/repo", cpSeq: 0, parentActorId: null, forkedFromActorId: null, createdAtMs: 0, updatedAtMs: 0 };
   render(<UiShellHost activated={activateUi({ includeBuiltins: false, extraExtensions: createBuiltinUiExtensions({ terminal: { open } }) })} projection={createInitialProjection("a", null)} sessions={[session]} />);
-  fireEvent.click(screen.getByText("Terminal"));
+  fireEvent.click(screen.getByRole("button", { name: "终端" }));
   await waitFor(() => expect(open).toHaveBeenCalledOnce());
-  fireEvent.click(screen.getByLabelText("Close Terminal"));
+  fireEvent.click(screen.getByLabelText("Close 终端"));
   await act(async () => { finish(handle); });
   expect(handle.close).toHaveBeenCalledOnce();
 });

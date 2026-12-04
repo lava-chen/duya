@@ -39,6 +39,7 @@ const browserHostDependencies = new Set([
   "@duya/ui/agent",
   "@duya/ui/styles.css",
   "@duya/client-sdk/ws",
+  "@duya/ai/catalog/builtin", // Model metadata only; no adapters, auth, or Node runtime.
   "@duya/plugin",
   "@duya/plugin/session",
   "@duya/protocol",
@@ -50,6 +51,7 @@ const codingUiDependencies = new Set([
   "@xterm/xterm",
   "@xterm/addon-fit",
   "@xterm/xterm/css/xterm.css",
+  "lowlight", // Browser-safe syntax highlighting for read-only source previews.
   "@duya/ui",
   "@duya/ui/primitives",
   "@duya/ui/settings",

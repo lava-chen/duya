@@ -15,13 +15,12 @@ afterEach(() => {
 });
 
 describe("@duya/ui extension-driven WorkbenchShell & SandboxIframeHost", () => {
-  it("renders sidebar sections, opens multi-card panel wall from extensions, and runs command palette", () => {
+  it("renders sidebar sections, opens the workspace drawer from extensions, and runs command palette", () => {
     const customExt: UiExtension = {
       name: "ext.custom-workbench",
       register(api) {
         api.registerSidebarSection?.({
           id: "ext.custom-sidebar",
-          title: "Custom Links",
           order: 20,
           render: (ctx) => (
             <button
@@ -79,20 +78,18 @@ describe("@duya/ui extension-driven WorkbenchShell & SandboxIframeHost", () => {
     // Built-in sessions section + custom sidebar section both mount via registry.
     expect(screen.getByRole("heading", { name: "Main Coding" })).toBeTruthy();
     expect(screen.getByRole("button", { name: "Main Coding" }).getAttribute("aria-current")).toBe("true");
-    expect(screen.getByText("Custom Links")).toBeTruthy();
+    expect(screen.getByText("Open Git Graph")).toBeTruthy();
 
-    // Open Inspector panel from built-in rail action.
-    const toggleTools = screen.getByRole("button", { name: "Toggle workspace tools" });
-    const getTools = () => screen.getByRole("complementary", { name: "Workspace tools" });
-    expect(within(getTools()).getByText("repo")).toBeTruthy();
-    fireEvent.click(toggleTools);
-    expect(toggleTools.getAttribute("aria-expanded")).toBe("false");
-    expect(screen.queryByRole("complementary", { name: "Workspace tools" })).toBeNull();
-    fireEvent.click(toggleTools);
-    fireEvent.click(within(getTools()).getByRole("button", { name: "Inspector" }));
+    // The workspace rail starts collapsed and opens the inspector drawer on demand.
+    const togglePanels = screen.getByRole("button", { name: "Toggle workspace panel" });
+    const getPanels = () => screen.getByRole("complementary", { name: "Workspace panel" });
+    expect(togglePanels.getAttribute("aria-expanded")).toBe("false");
+    expect(within(getPanels()).getByText("repo")).toBeTruthy();
+    fireEvent.click(within(getPanels()).getByRole("button", { name: "检查器" }));
+    expect(togglePanels.getAttribute("aria-expanded")).toBe("true");
     expect(view.container.querySelector('[data-duya-inspector="actor_main"]')).toBeTruthy();
 
-    // Open second panel from custom sidebar extension -> coexists on multi-card wall.
+    // A second panel replaces the drawer content instead of stacking another card.
     fireEvent.click(screen.getByText("Open Git Graph"));
     expect(screen.getByTestId("git-graph-body").textContent).toBe("GRAPH_CONTENT");
 
@@ -104,7 +101,7 @@ describe("@duya/ui extension-driven WorkbenchShell & SandboxIframeHost", () => {
 
     // Open command palette and filter custom command.
     fireEvent.click(screen.getByLabelText("Open command palette"));
-    const filter = screen.getByLabelText("Filter commands");
+    const filter = screen.getByLabelText("Search commands & panels…");
     fireEvent.change(filter, { target: { value: "custom-ping" } });
     expect(screen.getByText("/custom-ping")).toBeTruthy();
     fireEvent.click(screen.getByText("/custom-ping"));
@@ -141,8 +138,8 @@ it("sends a conversation trait message through the session hub", async () => {
   view.unmount(); await hub.dispose();
 });
 
-it("sends a steer payload while the active session is running", async () => {
-  const store = fixtureSessionStore("actor", "test", "ACTIVE", ["duya.conversation/v1"]);
+it("sends a steer payload while the session is running", async () => {
+  const store = fixtureSessionStore("actor", "test", "PARKED", ["duya.conversation/v1"]);
   store.getSnapshot().running = true;
   const steer = vi.fn(async () => ({ seq: 1, actor_woken: true }));
   const hub = fixtureSessionHub(actorId => ({ actorId, store, steer, send: vi.fn() }));
@@ -152,4 +149,42 @@ it("sends a steer payload while the active session is running", async () => {
   fireEvent.click(screen.getByRole("button", { name: "Steer", exact: true }));
   expect(steer).toHaveBeenCalledWith({ kind: "steer", content: [{ type: "text", text: "adjust" }] });
   view.unmount(); await hub.dispose();
+});
+
+it("sends the published effort command and shows only the confirmed agent result", async () => {
+  const store = fixtureSessionStore("actor", "duya.coding/v1", "ACTIVE", ["duya.conversation/v1"]);
+  const snapshot = store.getSnapshot();
+  snapshot.entries.push({
+    actor_id: "actor", entry_id: "commands", parent_id: null, entry_seq: 1, created_at_ms: 0, kind: "common.commands",
+    data: { commands: [{
+      name: "effort", description: "Set reasoning effort", argument: "[default|high]",
+      choices: [{ value: "default", description: "Use the default" }, { value: "high", description: "Use high effort" }],
+    }] },
+  });
+  const send = vi.fn(async () => ({ seq: 2, actor_woken: true }));
+  const hub = fixtureSessionHub(actorId => ({ actorId, store, send }));
+  await hub.openOrFocus("actor");
+  const view = render(<UiShellHost activated={activateUi({})} hub={hub} />);
+  const openEffort = async () => {
+    fireEvent.click(screen.getByRole("button", { name: "Model", exact: true }));
+    const effort = await screen.findByRole("menuitem", { name: /Thinking level/ });
+    fireEvent.keyDown(effort, { key: "ArrowRight" });
+  };
+  await openEffort();
+  fireEvent.click(await screen.findByRole("menuitemcheckbox", { name: "High", exact: true }));
+  expect(send).toHaveBeenCalledExactlyOnceWith({ kind: "agent_command", command: "effort", argument: "high" });
+
+  await openEffort();
+  expect((await screen.findByRole("menuitemcheckbox", { name: "Model default", exact: true })).getAttribute("aria-checked")).toBe("true");
+  view.unmount();
+
+  snapshot.entries.push({
+    actor_id: "actor", entry_id: "confirmed", parent_id: "commands", entry_seq: 2, created_at_ms: 0, kind: "common.command_result",
+    data: { command: "effort", ok: true, text: "Reasoning effort: high." },
+  });
+  const restored = render(<UiShellHost activated={activateUi({})} hub={hub} />);
+  await openEffort();
+  expect((await screen.findByRole("menuitemcheckbox", { name: "High", exact: true })).getAttribute("aria-checked")).toBe("true");
+  restored.unmount();
+  await hub.dispose();
 });

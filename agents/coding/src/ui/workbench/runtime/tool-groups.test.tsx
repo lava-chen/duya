@@ -1,0 +1,105 @@
+/** @vitest-environment jsdom */
+import React from "react";
+import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { afterEach, expect, it, vi } from "vitest";
+import type { StateEntryRecord } from "@duya/protocol";
+import { CODING_PROTOCOL_ID, CODING_TRAITS } from "../../../protocol.js";
+import { createInitialProjection } from "../../../presentation/projection.js";
+import { activateUi, UiSessionTimeline } from "./activation";
+import { groupCodingTools } from "./tool-groups";
+
+afterEach(cleanup);
+
+function fixture(): StateEntryRecord[] {
+  function e(n: number, kind: string, payload: Record<string, unknown>): StateEntryRecord {
+    return { entry_id: `e${n}`, entry_seq: n, actor_id: "actor", parent_id: null, created_at_ms: 1,
+      kind, data: { kind, ...payload } as StateEntryRecord["data"] };
+  }
+  return [
+    e(1, "conversation.assistant_turn", { content: [
+      { type: "text", text: "Before the tools" },
+      { type: "tool_use", id: "run", name: "bash", input: { command: "pwd" } },
+      { type: "tool_use", id: "read", name: "read", input: { path: "/workspace/README.md" } },
+    ] }),
+    e(2, "conversation.tool_result", { toolCallId: "read", toolName: "read", ok: true, output: { data: "Read output" } }),
+    e(3, "conversation.tool_result", { toolCallId: "run", toolName: "bash", ok: false, output: { exit_code: 1, stderr: "One command error" }, error: "exit code 1" }),
+    e(4, "conversation.assistant_turn", { content: [{ type: "text", text: "After the tools" }] }),
+    e(5, "conversation.tool_result", { toolCallId: "orphan", toolName: "bash", ok: true, output: { stdout: "Orphan output" } }),
+  ];
+}
+
+it("pairs out-of-order results with their calls and keeps prose in order", () => {
+  const layout = groupCodingTools(fixture());
+  expect(layout.map(s => s.kind)).toEqual(["entry", "tools", "entry", "tools"]);
+  const run = layout[1];
+  if (run.kind !== "tools") throw new Error("No tool group");
+  expect(run.rows.map(row => [row.name, row.result?.toolCallId])).toEqual([["bash", "run"], ["read", "read"]]);
+});
+
+it("collapses each group and command output separately while exposing failures", () => {
+  const projection = createInitialProjection("actor", CODING_PROTOCOL_ID, "ACTIVE", [...CODING_TRAITS]);
+  projection.entries = fixture();
+  const view = render(<UiSessionTimeline projection={projection} activated={activateUi({})} />);
+  expect(screen.getByText("Before the tools")).toBeTruthy();
+  expect(screen.getByText("After the tools")).toBeTruthy();
+  const summary = screen.getByText("Ran 1 command, Read README.md, 1 failed").closest("summary")!;
+  const group = summary.closest("details")!;
+  expect(group.open).toBe(false);
+  fireEvent.click(summary);
+  expect(group.open).toBe(true);
+  const failed = screen.getByText("Failed", { exact: true }).closest("summary")!;
+  expect(failed.closest("details")?.open).toBe(false);
+  fireEvent.click(failed);
+  expect(failed.closest("details")?.open).toBe(true);
+  expect(screen.getByText("One command error")).toBeTruthy();
+  expect(screen.getByText("pwd", { selector: "code" })).toBeTruthy();
+  expect(view.container.querySelectorAll("[data-duya-tool-run]")).toHaveLength(2);
+});
+
+it("keeps turn states in the raw view and explains an outdated Kernel in chat", () => {
+  const projection = createInitialProjection("actor", CODING_PROTOCOL_ID, "ACTIVE", [...CODING_TRAITS]);
+  const [turn] = fixture();
+  const syscallError = "unknown harness syscall: actors.capabilities_self";
+  projection.entries = [
+    { ...turn, kind: "coding.turn_state", data: { kind: "coding.turn_state", turnId: "t1", status: "failed" } },
+    { ...turn, entry_id: "err", kind: "common.system_note",
+      data: { kind: "common.system_note", reason: "error", detail: { message: syscallError, turnId: "t1" } } },
+  ];
+  const activated = activateUi({});
+  const view = render(<UiSessionTimeline projection={projection} activated={activated} />);
+  expect(view.container.querySelector('[data-duya-entry="coding.turn_state"]')).toBeNull();
+  expect(screen.getByText(/The connected Duya Kernel is out of date/)).toBeTruthy();
+  expect(screen.queryByText(/unknown harness syscall/)).toBeNull();
+  view.rerender(<UiSessionTimeline projection={projection} activated={activated} rawMode />);
+  expect(view.container.querySelector('[data-duya-entry="coding.turn_state"]')).not.toBeNull();
+  expect(screen.getByText(/unknown harness syscall/)).toBeTruthy();
+});
+
+it("opens an in-workspace file from an expanded tool item", () => {
+  const projection = createInitialProjection("actor", CODING_PROTOCOL_ID, "ACTIVE", [...CODING_TRAITS]);
+  projection.entries = fixture();
+  const openFile = vi.fn();
+  render(<UiSessionTimeline projection={projection} activated={activateUi({})} workspace="/repo" openFile={openFile} />);
+  fireEvent.click(screen.getByText("Ran 1 command, Read README.md, 1 failed").closest("summary")!);
+  fireEvent.click(screen.getByText("README.md", { exact: true }).closest("summary")!);
+  fireEvent.click(screen.getByRole("button", { name: "Open file · README.md" }));
+  expect(openFile).toHaveBeenCalledWith("README.md", undefined);
+});
+
+it("renders permission updates and cancellations as neutral status, keeping raw details in diagnostics", () => {
+  const projection = createInitialProjection("actor", CODING_PROTOCOL_ID, "ACTIVE", [...CODING_TRAITS]);
+  const [first, second] = fixture();
+  projection.entries = [
+    { ...first, kind: "common.system_note",
+      data: { kind: "common.system_note", reason: "config_changed", detail: { type: "capabilities_changed", visibleTools: ["internal_test_tool"] } } },
+    { ...second, kind: "common.system_note",
+      data: { kind: "common.system_note", reason: "cancelled", detail: { reason: "cancelled" } } },
+  ];
+  const activated = activateUi({});
+  const view = render(<UiSessionTimeline projection={projection} activated={activated} />);
+  expect(screen.getByText("Session permissions updated")).toBeTruthy();
+  expect(screen.getByText("Turn stopped")).toBeTruthy();
+  expect(screen.queryByText(/internal_test_tool/)).toBeNull();
+  view.rerender(<UiSessionTimeline projection={projection} activated={activated} rawMode />);
+  expect(screen.getByText(/internal_test_tool/)).toBeTruthy();
+});

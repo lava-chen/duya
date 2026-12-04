@@ -1,0 +1,7 @@
+@layer duya.plugin {
+  .lifecycle {
+    padding-block: var(--duya-space-1);
+    color: var(--duya-text-secondary);
+    font-size: .75rem;
+  }
+}

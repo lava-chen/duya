@@ -1,0 +1,19 @@
+@layer duya.plugin {
+  .rail { padding-inline: var(--duya-space-3); }
+  .rail section { padding-block: var(--duya-space-3); }
+  .rail section + section { border-block-start: 1px solid var(--duya-border-subtle); }
+  .rail h2 { margin: 0 0 var(--duya-space-2); font-size: .86rem; font-weight: 550; }
+  .rail p, .usage > div {
+    display: flex;
+    align-items: center;
+    gap: var(--duya-space-2);
+    min-block-size: var(--duya-row-height);
+    margin: 0;
+    min-inline-size: 0;
+  }
+  .rail p span { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+  .rail p :global(.duya-icon), .muted, .usage dt { color: var(--duya-text-secondary); }
+  .usage { margin: 0 0 var(--duya-space-2); }
+  .usage > div { justify-content: space-between; }
+  .usage dd { margin: 0; white-space: nowrap; font-variant-numeric: tabular-nums; }
+}

@@ -1,31 +1,40 @@
-import type { UiPanelPageTab } from "../extensions/types";
-import {
-  layoutFromPanes,
-  placePane,
-  removePane,
-  setActivePane,
-  toggleExpandedPane,
-  type WorkspaceLayout,
-} from "./wall-layout";
+/**
+ * Coding workbench UI state. The host owns session data and lifecycle; this store
+ * only holds presentation state for the shell chrome and navigation history.
+ */
+export interface WorkbenchDrawer {
+  readonly pageId: string;
+  readonly title: string;
+  readonly params: Readonly<Record<string, unknown>> | null;
+}
 
 export interface WorkbenchState {
   readonly sidebarOpen: boolean;
-  readonly panelOpen: boolean;
-  readonly tabs: ReadonlyArray<UiPanelPageTab>;
-  readonly layout: WorkspaceLayout;
+  /** Whether the right-hand workspace rail is mounted at all (nav list or drawer). */
+  readonly railOpen: boolean;
+  readonly drawer: WorkbenchDrawer | null;
   readonly commandPaletteOpen: boolean;
+  /** Visited session ids, oldest first; `historyIndex` points at the active one. */
+  readonly history: ReadonlyArray<string>;
+  readonly historyIndex: number;
 }
 
 export class WorkbenchStore {
-  private seq = 0;
-  private readonly listeners = new Set<() => void>();
   private state: WorkbenchState = {
     sidebarOpen: true,
-    panelOpen: false,
-    tabs: [],
-    layout: layoutFromPanes([]),
+    railOpen: true,
+    drawer: null,
     commandPaletteOpen: false,
+    history: [],
+    historyIndex: -1,
   };
+  private readonly listeners = new Set<() => void>();
+
+  constructor(initialRailOpen = true) {
+    this.state = { ...this.state, railOpen: initialRailOpen };
+  }
+
+  getState = (): WorkbenchState => this.state;
 
   subscribe = (listener: () => void): (() => void) => {
     this.listeners.add(listener);
@@ -34,90 +43,73 @@ export class WorkbenchStore {
     };
   };
 
-  getSnapshot = (): WorkbenchState => this.state;
-
-  private update(next: Partial<WorkbenchState>): void {
-    this.state = { ...this.state, ...next };
-    for (const listener of this.listeners) {
-      listener();
-    }
+  private commit(next: WorkbenchState): void {
+    if (next === this.state) return;
+    this.state = next;
+    for (const listener of this.listeners) listener();
   }
 
   toggleSidebar(): void {
-    this.update({ sidebarOpen: !this.state.sidebarOpen });
+    this.commit({ ...this.state, sidebarOpen: !this.state.sidebarOpen });
   }
 
-  setSidebarOpen(open: boolean): void {
-    this.update({ sidebarOpen: open });
+  /** Collapses the rail entirely; the header toggle brings it back. */
+  hideRail(): void {
+    if (!this.state.railOpen) return;
+    this.commit({ ...this.state, railOpen: false, drawer: null });
   }
 
-  togglePanel(): void {
-    this.update({ panelOpen: !this.state.panelOpen });
+  showRail(): void {
+    if (this.state.railOpen) return;
+    this.commit({ ...this.state, railOpen: true });
   }
 
-  setPanelOpen(open: boolean): void {
-    this.update({ panelOpen: open });
+  toggleRail(): void {
+    if (this.state.railOpen) this.hideRail();
+    else this.showRail();
   }
 
-  setCommandPaletteOpen(open: boolean): void {
-    this.update({ commandPaletteOpen: open });
+  openDrawer(pageId: string, title: string, params?: Readonly<Record<string, unknown>>): void {
+    // Opening a panel always reveals the rail, even if the user had hidden it.
+    this.commit({ ...this.state, railOpen: true, drawer: { pageId, title, params: params ?? null } });
   }
 
-  openPanel(
-    pageId: string,
-    title?: string,
-    params?: Readonly<Record<string, unknown>>,
-    multiInstance = false,
-    usePageTitle = false,
-  ): string {
-    if (!multiInstance) {
-      const existing = this.state.tabs.find((tab) => tab.pageId === pageId);
-      if (existing) {
-        this.update({
-          panelOpen: true,
-          layout: setActivePane(this.state.layout, existing.id),
-        });
-        return existing.id;
-      }
-    }
-    const id = `pane:${pageId}:${++this.seq}`;
-    const tab: UiPanelPageTab = {
-      id,
-      pageId,
-      title: title ?? pageId,
-      ...(usePageTitle ? { usePageTitle: true } : {}),
-      ...(params ? { params } : {}),
-    };
-    const nextLayout = setActivePane(placePane(this.state.layout, id), id);
-    this.update({
-      panelOpen: true,
-      tabs: [...this.state.tabs, tab],
-      layout: nextLayout,
-    });
-    return id;
+  closeDrawer(): void {
+    if (!this.state.drawer) return;
+    this.commit({ ...this.state, drawer: null });
   }
 
-  closePanel(tabId: string): void {
-    const remaining = this.state.tabs.filter((t) => t.id !== tabId);
-    const nextLayout = removePane(this.state.layout, tabId);
-    this.update({
-      tabs: remaining,
-      layout: nextLayout,
-      panelOpen: remaining.length > 0 ? this.state.panelOpen : false,
-    });
+  openCommandPalette(): void {
+    this.commit({ ...this.state, commandPaletteOpen: true });
   }
 
-  activateTab(tabId: string): void {
-    if (!this.state.tabs.some((t) => t.id === tabId)) return;
-    this.update({
-      panelOpen: true,
-      layout: setActivePane(this.state.layout, tabId),
-    });
+  closeCommandPalette(): void {
+    if (!this.state.commandPaletteOpen) return;
+    this.commit({ ...this.state, commandPaletteOpen: false });
   }
 
-  togglePaneExpanded(paneId: string): void {
-    this.update({
-      layout: toggleExpandedPane(this.state.layout, paneId),
-    });
+  /** Records a session visit so back/forward can walk the navigation history. */
+  visit(actorId: string): void {
+    const { history, historyIndex } = this.state;
+    if (history[historyIndex] === actorId) return;
+    const kept = history.slice(0, historyIndex + 1);
+    this.commit({ ...this.state, history: [...kept, actorId], historyIndex: kept.length });
+  }
+
+  canGoBack(): boolean {
+    return this.state.historyIndex > 0;
+  }
+
+  canGoForward(): boolean {
+    return this.state.historyIndex >= 0 && this.state.historyIndex < this.state.history.length - 1;
+  }
+
+  /** Moves the history cursor and returns the session to select, or null at the edge. */
+  stepHistory(direction: -1 | 1): string | null {
+    const nextIndex = this.state.historyIndex + direction;
+    const actorId = this.state.history[nextIndex];
+    if (actorId === undefined) return null;
+    this.commit({ ...this.state, historyIndex: nextIndex });
+    return actorId;
   }
 }

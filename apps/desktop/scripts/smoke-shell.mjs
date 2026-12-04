@@ -1,4 +1,4 @@
-import { spawn } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { once } from "node:events";
 import assert from "node:assert/strict";
@@ -18,6 +18,7 @@ let app;
 let daemon;
 let codingHost;
 let fixtureRequests = 0;
+let nextToolCall;
 let daemonLog = "";
 const mode = process.env.DUYA_SMOKE_MODE ?? "embedded";
 const socketPath = path.join(data, "kernel.sock");
@@ -52,7 +53,7 @@ try {
   if (mode === "coding-dev") {
     await boot(true);
     env.DUYA_DEV_LOCAL_CODING = "1";
-    const profile = { id: "default", providerId: "openai", accountId: "acct-local", modelId: "fixture-model" };
+    const profile = { id: "default", providerId: "openai", accountId: "acct-local", modelId: "gpt-4.1-mini" };
     await fs.writeFile(path.join(data, "models.json"), JSON.stringify({ profiles: [profile] }));
     const modelText = "Desktop Coding harness response";
     codingHost = await prepareCodingDev({
@@ -60,15 +61,34 @@ try {
       fetchImpl: async (url) => {
         fixtureRequests += 1;
         const endpoint = new URL(String(url));
+        if (nextToolCall) {
+          const command = nextToolCall;
+          nextToolCall = undefined;
+          const id = "call_" + randomBytes(8).toString("hex");
+          const args = JSON.stringify({ command });
+          if (endpoint.pathname.endsWith("/chat/completions")) return new Response([
+            { id, object: "chat.completion.chunk", created: 1, model: "fixture-model", choices: [{
+              index: 0, delta: { role: "assistant", tool_calls: [{ index: 0, id, type: "function", function: { name: "bash", arguments: args } }] }, finish_reason: null,
+            }] },
+            { id, object: "chat.completion.chunk", created: 1, model: "fixture-model", choices: [{ index: 0, delta: {}, finish_reason: "tool_calls" }] },
+          ].map(event => `data: ${JSON.stringify(event)}\n\n`).join("") + "data: [DONE]\n\n", { headers: { "content-type": "text/event-stream" } });
+          const item = { type: "function_call", id, call_id: id, name: "bash", arguments: args };
+          return new Response([
+            { type: "response.output_item.added", output_index: 0, item: { ...item, arguments: "" } },
+            { type: "response.function_call_arguments.delta", item_id: id, output_index: 0, delta: args },
+            { type: "response.output_item.done", output_index: 0, item },
+            { type: "response.completed", response: { status: "completed", usage: { input_tokens: 1, output_tokens: 1 } } },
+          ].map(event => `data: ${JSON.stringify(event)}\n\n`).join(""), { headers: { "content-type": "text/event-stream" } });
+        }
         if (endpoint.pathname.endsWith("/chat/completions")) return new Response(
           `data: ${JSON.stringify({ id: "fixture", object: "chat.completion.chunk", created: 1, model: "fixture-model", choices: [{ index: 0, delta: { role: "assistant", content: modelText }, finish_reason: null }] })}\n\n` +
-          `data: ${JSON.stringify({ id: "fixture", object: "chat.completion.chunk", created: 1, model: "fixture-model", choices: [{ index: 0, delta: {}, finish_reason: "stop" }] })}\n\n` +
+          `data: ${JSON.stringify({ id: "fixture", object: "chat.completion.chunk", created: 1, model: "fixture-model", choices: [{ index: 0, delta: {}, finish_reason: "stop" }], usage: { prompt_tokens: 100, completion_tokens: 2, prompt_tokens_details: { cached_tokens: 40 } } })}\n\n` +
           "data: [DONE]\n\n", { headers: { "content-type": "text/event-stream" } });
         return new Response([
         { type: "response.output_item.added", output_index: 0, item: { type: "message", id: "msg_1" } },
         { type: "response.output_text.delta", output_index: 0, delta: modelText },
         { type: "response.output_item.done", output_index: 0, item: { type: "message", id: "msg_1", content: [{ type: "output_text", text: modelText }] } },
-        { type: "response.completed", response: { status: "completed", usage: { input_tokens: 1, output_tokens: 1 } } },
+        { type: "response.completed", response: { status: "completed", usage: { input_tokens: 100, output_tokens: 2, input_tokens_details: { cached_tokens: 40 } } } },
       ].map(event => `data: ${JSON.stringify(event)}\n\n`).join(""), { headers: { "content-type": "text/event-stream" } });
       },
     });
@@ -95,52 +115,178 @@ try {
   const categories = nav.getByRole("navigation", { name: "Settings categories" });
   const category = name => categories.getByRole("button", { name, exact: true });
   const workspace = nav.getByRole("button", { name: "Back", exact: true });
-  const hub = nav.getByRole("button", { name: "Plugin Hub", exact: true });
+  const toolbar = win.locator(".duya-window-titlebar");
+  const switcher = nav.getByRole("button", { name: "Switch Harness", exact: true });
+  const controls = toolbar.locator(".duya-window-controls");
+  const appMenu = toolbar.getByRole("button", { name: "App menu", exact: true });
+  await expect(controls).toHaveCSS("-webkit-app-region", "drag");
+  await expect(appMenu).toHaveCSS("-webkit-app-region", "no-drag");
+  const sidebarBody = nav.locator(".duya-sidebar-body");
+  await sidebarBody.evaluate(node => {
+    const spacer = document.createElement("div");
+    spacer.dataset.duyaScrollFixture = "";
+    spacer.style.minBlockSize = "200vh";
+    node.append(spacer);
+  });
+  const controlsBefore = await controls.boundingBox();
+  await sidebarBody.evaluate(node => { node.scrollTop = 100; });
+  await expect(controls).toHaveAttribute("data-sidebar-scrolled", "true");
+  assert.deepEqual(await controls.boundingBox(), controlsBefore);
+  await sidebarBody.evaluate(node => {
+    node.scrollTop = 0;
+    node.querySelector("[data-duya-scroll-fixture]").remove();
+  });
+  await expect(controls).not.toHaveAttribute("data-sidebar-scrolled");
   const goToHub = async () => {
-    await hub.click();
+    await toolbar.getByRole("button", { name: "App menu", exact: true }).click();
+    const go = win.getByRole("menuitem", { name: "Go", exact: true });
+    await go.focus();
+    await go.press("ArrowRight");
+    await win.getByRole("menuitem", { name: "Harness library", exact: true }).click();
     await win.getByRole("heading", { name: "Plugin Hub" }).waitFor();
   };
-  assert.equal((await nav.boundingBox()).width, 48);
+  await appMenu.click();
+  const mainMenu = win.getByRole("menu", { name: "App menu", exact: true });
+  await expect(mainMenu.getByRole("menuitem")).toHaveText(["File", "Edit", "View", "Go", "Help"]);
+  const help = mainMenu.getByRole("menuitem", { name: "Help", exact: true });
+  await help.focus();
+  await help.press("ArrowRight");
+  const docs = win.getByRole("menuitem", { name: "Duya Documentation", exact: true });
+  await expect(docs).toBeFocused();
+  await docs.press("ArrowLeft");
+  await expect(help).toBeFocused();
+  await expect(docs).toHaveCount(0);
+  await win.keyboard.press("Escape");
+  await appMenu.click();
+  await mainMenu.getByRole("menuitem", { name: "View", exact: true }).focus();
+  await win.keyboard.press("ArrowRight");
+  await win.getByRole("menuitem", { name: "Zoom In", exact: true }).click();
+  await expect.poll(() => app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].webContents.getZoomFactor())).toBeGreaterThan(1);
+  await appMenu.click();
+  await mainMenu.getByRole("menuitem", { name: "View", exact: true }).focus();
+  await win.keyboard.press("ArrowRight");
+  await win.getByRole("menuitem", { name: "Actual Size", exact: true }).click();
+  await expect.poll(() => app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].webContents.getZoomFactor())).toBe(1);
+  // Test the native editing target without reading or changing the system clipboard.
+  await win.evaluate(() => {
+    const input = document.createElement("input");
+    input.id = "app-menu-edit-fixture";
+    input.value = "Duya menu editing";
+    document.body.append(input);
+    input.focus();
+    input.setSelectionRange(0, 0);
+  });
+  const editFixture = win.locator("#app-menu-edit-fixture");
+  await appMenu.click();
+  await mainMenu.getByRole("menuitem", { name: "Edit", exact: true }).focus();
+  await win.keyboard.press("ArrowRight");
+  await win.getByRole("menuitem", { name: /Select All/ }).click();
+  await expect.poll(() => editFixture.evaluate(input => input.value.slice(input.selectionStart, input.selectionEnd))).toBe("Duya menu editing");
+  await editFixture.evaluate(input => input.remove());
+  const openCoding = async () => {
+    await switcher.click();
+    const menu = win.getByRole("menu", { name: "Switch Harness", exact: true });
+    await expect(menu).toBeVisible();
+    await expect.poll(async () => {
+      const [trigger, popup] = await Promise.all([switcher.boundingBox(), menu.boundingBox()]);
+      return Boolean(trigger && popup && Math.abs(trigger.y - (popup.y + popup.height) - 4) < 2);
+    }).toBe(true);
+    await win.getByRole("menuitemcheckbox", { name: "Coding", exact: true }).click();
+  };
+  const footer = nav.locator(".duya-sidebar-footer");
+  const [selectorBox, settingsBox] = await Promise.all([switcher.boundingBox(), settings.boundingBox()]);
+  assert.ok(selectorBox.x < settingsBox.x && Math.abs(selectorBox.y + selectorBox.height / 2 - settingsBox.y - settingsBox.height / 2) < 1);
+  await toolbar.getByRole("button", { name: "Hide sidebar" }).click();
+  await expect(footer).toBeHidden();
+  await expect(toolbar.getByRole("button", { name: "App menu" })).toBeVisible();
+  await expect(toolbar.getByRole("button", { name: "Back", exact: true })).toBeVisible();
+  await expect(toolbar.getByRole("button", { name: "Forward", exact: true })).toBeVisible();
+  await toolbar.getByRole("button", { name: "Show sidebar" }).click();
+  await expect(footer).toBeVisible();
+  await switcher.click();
+  await win.getByRole("menuitem", { name: "Configure a new Harness…" }).click();
+  await expect(category("Plug-ins")).toHaveAttribute("aria-current", "page");
+  await workspace.click();
   const shell = win.locator("[data-duya-shell]");
   await expect(shell).toHaveAttribute("data-shell-mode", "default");
   await expect(win.locator('[data-duya-slot="hub"]')).toBeVisible();
   if (codingHost) {
     const workspaceDir = path.join(root, "coding-workspace");
-    await fs.mkdir(workspaceDir);
+    await fs.mkdir(path.join(workspaceDir, "src"), { recursive: true });
+    await fs.writeFile(path.join(workspaceDir, "src", "preview.sh"),
+      "#!/bin/sh\nset -eu\n\n# Show the workspace name.\nworkspace=\"duya\"\nprintf 'isolated preview: %s\\n' \"$workspace\"\n");
+    await fs.writeFile(path.join(workspaceDir, "README.md"), "# Workspace preview\n");
+    await fs.writeFile(path.join(workspaceDir, "src", "config.json"), '{"preview":true}\n');
+    const runGit = (...args) => execFileSync("git", [
+      "-c", "user.name=Duya Test", "-c", "user.email=duya@example.test", "-c", "commit.gpgSign=false",
+      "-c", "core.hooksPath=" + path.join(root, "empty-hooks"), ...args,
+    ], { cwd: workspaceDir, env: { ...process.env, GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: path.join(root, "empty-gitconfig") }, stdio: "pipe" });
+    await fs.writeFile(path.join(workspaceDir, "review.txt"), "header\nbefore line\nfooter\n");
+    await fs.writeFile(path.join(workspaceDir, ".env"), "DENIED_FIXTURE=before\n");
+    runGit("init", "--initial-branch=work");
+    runGit("add", ".");
+    runGit("commit", "-m", "base");
+    runGit("branch", "review-base");
+    await fs.writeFile(path.join(workspaceDir, "committed.txt"), "Committed on the working branch\n");
+    runGit("add", "committed.txt");
+    runGit("commit", "-m", "work branch");
+    await fs.writeFile(path.join(workspaceDir, "review.txt"), "header\nafter line\nfooter\n");
+    await fs.writeFile(path.join(workspaceDir, "new-file.txt"), "New working tree file\n");
+    await fs.writeFile(path.join(workspaceDir, ".env"), "DENIED_FIXTURE=after\n");
     const readActors = () => codingHost.sessions.listSessionSummaries();
     await expect(nav.getByRole("button", { name: "Sessions", exact: true })).toHaveCount(0);
-    await nav.getByRole("button", { name: "Coding", exact: true }).click();
+    await openCoding();
     await expect(win.getByRole("region", { name: "Coding workspace" })).toBeVisible();
-    const newSession = win.getByRole("button", { name: "New session" });
+    const newSession = nav.getByRole("button", { name: "New chat" });
     await expect(newSession).toBeVisible();
+    const sidebarActions = nav.getByRole("navigation", { name: "Session actions", exact: true });
+    await expect(sidebarActions.getByRole("button")).toHaveText(["New chat"]);
     await expect(newSession).toHaveCSS("user-select", "none");
-    assert.equal((await readActors()).length, 0);
-    await app.evaluate(({ dialog }) => { dialog.showOpenDialog = async () => ({ canceled: true, filePaths: [] }); });
+    const composer = win.getByRole("textbox", { name: "Message input" });
+    const environment = win.getByRole("button", { name: "Environment", exact: true });
+    const workspaceTrigger = win.getByRole("button", { name: "Workspace", exact: true });
     await newSession.click();
-    await expect(newSession).toBeEnabled();
+    await expect(composer).toBeVisible();
+    assert.equal((await readActors()).length, 0);
+    await environment.click();
+    const environmentMenu = win.getByRole("menu", { name: "Environment", exact: true });
+    await expect(environmentMenu.getByRole("menuitemcheckbox", { name: "This computer" })).toHaveAttribute("aria-checked", "true");
+    await environmentMenu.getByRole("menuitemcheckbox", { name: "This computer" }).click();
+    const chooseFolder = async () => {
+      await workspaceTrigger.click();
+      await win.getByRole("menuitem", { name: "Open folder…" }).click();
+    };
+    await app.evaluate(({ dialog }) => { dialog.showOpenDialog = async () => ({ canceled: true, filePaths: [] }); });
+    await chooseFolder();
+    await expect(workspaceTrigger).toHaveText("Choose workspace");
     assert.equal((await readActors()).length, 0);
     await app.evaluate(({ dialog }, directory) => {
       dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [directory] });
     }, workspaceDir);
-    await win.getByText("New session isolation", { exact: true }).click();
+    await chooseFolder();
+    await expect(workspaceTrigger).toHaveText("coding-workspace");
+    assert.equal((await readActors()).length, 0);
+    await toolbar.getByRole("button", { name: "More actions", exact: true }).click();
+    await win.getByRole("menuitem", { name: /New session isolation/ }).click();
     await win.getByLabel("Isolation JSON (use absolute roots)").setInputFiles({
       name: "isolation.json",
       mimeType: "application/json",
       buffer: Buffer.from(JSON.stringify({ network: "allow", network_hosts: ["example.com"] })),
     });
-    await newSession.click();
-    await expect.poll(async () => (await readActors()).length).toBe(1);
-    const [summary] = await readActors();
-    assert.equal(summary.protocol, "duya.coding/v1");
-    assert.equal(summary.workspace, workspaceDir);
-    const { actor } = await codingHost.client.actors.get(summary.actorId);
-    assert.deepEqual(actor.environment?.overrides.network_hosts, ["example.com"]);
-    const composer = win.getByRole("textbox", { name: "Message input" });
+    await win.keyboard.press("Escape");
     await expect(composer).toHaveCSS("user-select", "text");
     await composer.fill("Respond briefly.");
     await composer.selectText();
     assert.equal(await composer.evaluate(el => el.value.slice(el.selectionStart, el.selectionEnd)), "Respond briefly.");
     await win.getByRole("button", { name: "Send", exact: true }).click();
+    await expect.poll(async () => (await readActors()).length).toBe(1);
+    const [summary] = await readActors();
+    assert.equal(summary.protocol, "duya.coding/v1");
+    assert.equal(summary.workspace, workspaceDir);
+    const { actor } = await codingHost.client.actors.get(summary.actorId);
+    assert.deepEqual(actor.environment?.environment, { kind: "local", id: "local:default" });
+    assert.deepEqual(actor.environment?.workspace.roots, [{ path: workspaceDir, mode: "read_write" }]);
+    assert.deepEqual(actor.environment?.overrides.network_hosts, ["example.com"]);
     try {
       await win.getByText("Desktop Coding harness response", { exact: true }).waitFor({ timeout: 18_000 });
     } catch (error) {
@@ -152,6 +298,128 @@ try {
       throw error;
     }
     await expect(win.locator("[data-duya-markdown]").filter({ hasText: "Desktop Coding harness response" })).toHaveCSS("user-select", "text");
+    await win.getByRole("button", { name: "Context window", exact: true }).click();
+    const contextMenu = win.getByRole("menu", { name: "Context window" });
+    await expect(contextMenu.getByText("Last model request")).toBeVisible();
+    const hitRate = contextMenu.locator("dl > div").filter({ hasText: "Prompt cache hit rate" });
+    await expect(hitRate.locator("dd")).toHaveText("40%");
+    await expect(contextMenu.locator("dl > div").filter({ hasText: "Cache reads" }).locator("dd")).toHaveText("40");
+    await expect(contextMenu.getByText("Estimated input breakdown")).toBeVisible();
+    await expect(contextMenu.getByText("System instructions", { exact: true })).toBeVisible();
+    await expect(contextMenu.getByText("Configured input ceiling")).toBeVisible();
+    await win.keyboard.press("Escape");
+    const railToggle = toolbar.getByRole("button", { name: "Session Rail", exact: true });
+    const sessionRail = win.getByRole("complementary", { name: "Session Rail", exact: true });
+    await expect(railToggle).toBeVisible();
+    await expect(sessionRail).toHaveCount(0);
+    await railToggle.click();
+    await expect(sessionRail.getByRole("heading", { name: "Environment", exact: true })).toBeVisible();
+    await expect(sessionRail.getByText("This computer", { exact: true })).toBeVisible();
+    await expect(sessionRail.getByText("coding-workspace", { exact: true })).toBeVisible();
+    await expect(railToggle).toHaveAttribute("aria-expanded", "true");
+    await railToggle.click();
+    await expect(sessionRail).toHaveCount(0);
+    await win.setViewportSize({ width: 1440, height: 900 });
+    await toolbar.getByRole("button", { name: "Files", exact: true }).click();
+    const filePane = win.getByRole("region", { name: "Files", exact: true });
+    await expect(filePane.getByText("Open files appear here")).toBeVisible();
+    await filePane.getByRole("button", { name: "src", exact: true }).click();
+    await filePane.getByRole("button", { name: "preview.sh", exact: true }).click();
+    const code = filePane.locator("pre");
+    await expect(code).toHaveText(/isolated preview/);
+    await expect(code.locator("span[aria-hidden=true]").first()).toHaveText("1");
+    await expect(code.locator(".hljs-built_in").first()).toBeVisible();
+    const treePane = filePane.getByRole("complementary", { name: "File tree" });
+    assert.ok((await treePane.boundingBox()).x > (await code.boundingBox()).x);
+    if (process.env.DUYA_FILES_SCREENSHOT) await win.screenshot({ path: process.env.DUYA_FILES_SCREENSHOT, animations: "disabled" });
+    await filePane.getByRole("button", { name: "Hide file tree" }).click();
+    await expect(filePane.getByRole("searchbox")).toHaveCount(0);
+    await expect(code).toBeVisible();
+    const beforeExpand = (await filePane.boundingBox()).width;
+    await win.getByRole("button", { name: "Expand file pane" }).click();
+    await expect.poll(async () => (await filePane.boundingBox()).width).toBeGreaterThan(beforeExpand);
+    await win.getByRole("button", { name: "Restore file pane" }).click();
+    await win.getByRole("button", { name: "Close Files" }).click();
+    await expect(filePane).toHaveCount(0);
+    await toolbar.getByRole("button", { name: "Changes", exact: true }).click();
+    const review = win.getByRole("region", { name: "Changes", exact: true });
+    const reviewList = review.getByRole("complementary", { name: "Changed files" });
+    await expect(reviewList.getByRole("button", { name: /new-file\.txt/ })).toBeVisible();
+    await expect(reviewList.getByRole("button", { name: /committed\.txt/ })).toHaveCount(0);
+    await expect(reviewList.getByRole("button", { name: /\.env/ })).toHaveCount(0);
+    await reviewList.getByRole("button", { name: /review\.txt/ }).click();
+    const diff = review.getByRole("region", { name: "review.txt", exact: true });
+    await expect(diff.locator('[data-kind="add"] code')).toHaveText("after line");
+    await expect(diff.locator('[data-kind="remove"] code')).toHaveText("before line");
+    await review.getByRole("button", { name: "Review options" }).click();
+    await win.getByRole("menuitemcheckbox", { name: "Side by side" }).click();
+    await expect(diff.locator("[data-layout=split]")).toBeVisible();
+    const compare = review.getByRole("button", { name: "Compare against" });
+    await compare.click();
+    const bases = win.getByRole("menu", { name: "Compare against", exact: true });
+    const baseMenu = bases.getByRole("menuitem", { name: "Compare against", exact: true });
+    await baseMenu.focus();
+    await win.keyboard.press("ArrowRight");
+    await win.getByRole("menuitemcheckbox", { name: "review-base", exact: true }).click();
+    await expect(reviewList.getByRole("button", { name: /committed\.txt/ })).toBeVisible();
+    if (process.env.DUYA_REVIEW_SCREENSHOT) {
+      await reviewList.getByRole("button", { name: /review\.txt/ }).click();
+      await expect(diff.locator('[data-kind="add"] code')).toHaveText("after line");
+      await win.mouse.move(810, 35);
+      await win.screenshot({ path: process.env.DUYA_REVIEW_SCREENSHOT, animations: "disabled" });
+    }
+    await win.getByRole("button", { name: "Close Changes" }).click();
+    await expect(review).toHaveCount(0);
+    const permissionMode = win.getByRole("button", { name: "Permission mode", exact: true });
+    await expect(permissionMode).toHaveText(/Ask for approval/);
+    const readProcessPolicy = async () => (await codingHost.client.resources.grants(summary.actorId)).grants.find(grant => grant.resource_pattern === "/process").policy;
+    await permissionMode.click();
+    await win.getByRole("menuitemcheckbox", { name: /^Auto-approve/ }).click();
+    const permissionDialog = win.getByRole("dialog", { name: "Enable auto-approval?" });
+    await expect(permissionDialog).toBeVisible();
+    await expect.poll(async () => permissionDialog.evaluate(node => {
+      const rect = node.getBoundingClientRect();
+      return Math.hypot(rect.x + rect.width / 2 - innerWidth / 2, rect.y + rect.height / 2 - innerHeight / 2);
+    })).toBeLessThan(2);
+    assert.equal(await readProcessPolicy(), "ask");
+    await permissionDialog.getByRole("button", { name: "Enable auto-approval" }).click();
+    await expect(permissionMode).toHaveText(/Auto-approve/);
+    assert.equal(await readProcessPolicy(), "allow");
+    await composer.fill("Verify new permission mode.");
+    await win.getByRole("button", { name: "Send", exact: true }).click();
+    await expect(win.getByText(/capabilities_changed/)).toHaveCount(0);
+    await expect(win.getByText("Desktop Coding harness response", { exact: true })).toHaveCount(2);
+    await expect(win.getByRole("button", { name: "Send", exact: true })).toBeVisible();
+    await permissionMode.click();
+    await win.getByRole("menuitemcheckbox", { name: /^Ask for approval/ }).click();
+    await expect(permissionMode).toHaveText(/Ask for approval/);
+    assert.equal(await readProcessPolicy(), "ask");
+
+    const approval = win.getByRole("region", { name: "Tool approval" });
+    for (const [button, status] of [["Deny", "DENIED"], ["Allow once", "APPROVED"]]) {
+      nextToolCall = `printf '%s' '${status.toLowerCase()} fixture'`;
+      await composer.fill(`Test ${status.toLowerCase()} via desktop.`);
+      await win.getByRole("button", { name: "Send", exact: true }).click();
+      await expect(approval).toBeVisible({ timeout: 15_000 });
+      await expect(approval.getByText(nextToolCall ?? `printf '%s' '${status.toLowerCase()} fixture'`, { exact: true })).toBeVisible();
+      const [trap] = (await codingHost.client.traps.list(summary.actorId, "OPEN")).traps;
+      assert.ok(trap);
+      await approval.getByRole("button", { name: button, exact: true }).click();
+      await expect(approval).toHaveCount(0);
+      await expect.poll(async () => (await codingHost.client.traps.list(summary.actorId)).traps
+        .find(item => item.trap_id === trap.trap_id)?.status).toBe(status);
+      // A ready Coding session can keep its actor lease; the UI becomes sendable after the turn finishes.
+      await expect(win.getByRole("button", { name: "Send", exact: true })).toBeVisible({ timeout: 15_000 });
+    }
+    const groupFilter = nav.getByRole("button", { name: "Filter coding-workspace", exact: true });
+    await expect(groupFilter.locator("svg.lucide-list-filter")).toHaveCount(1);
+    await groupFilter.focus();
+    await expect(groupFilter.locator("..")).toHaveCSS("opacity", "1");
+    await groupFilter.press("Enter");
+    await expect(win.getByRole("menu", { name: "Filter coding-workspace", exact: true }).getByRole("menuitem", { name: /^Group by/ })).toBeVisible();
+    await win.keyboard.press("Escape");
+
+
     await win.reload();
     await win.getByRole("button", { name: "Open Coding" }).click();
     await expect(composer).toBeVisible();
@@ -164,10 +432,10 @@ try {
     await win.getByRole("button", { name: "Back to Kernel settings" }).click();
     await expect(category("Kernel")).toHaveAttribute("aria-current", "page");
     await workspace.click();
-    await nav.getByRole("button", { name: "Coding", exact: true }).click();
+    await openCoding();
     await expect(composer).toBeVisible();
     assert.equal((await readActors()).length, 1);
-    console.log("Verified Desktop dev registers Coding, creates one session after directory selection, completes a local fixture turn, and reuses it after reload.");
+    console.log("Verified Coding session creation, file preview, permission mode and both trap decisions, context usage, and reload.");
   } else if (mode === "legacy") {
     await win.getByRole("alert").filter({ hasText: "without a discoverable protected WebSocket" }).waitFor();
     await app.close(); app = undefined;
@@ -176,6 +444,7 @@ try {
     console.log("Verified an existing UDS-only Kernel is left running and receives a clear diagnostic.");
   } else {
   await settings.click();
+  await category("Models & providers").click();
   await expect(category("Models & providers")).toHaveAttribute("aria-current", "page");
   await expect(win.getByRole("heading", { name: "Models & providers" })).toBeVisible();
   await expect(win.getByRole("heading", { name: "Appearance" })).toHaveCount(0);
@@ -251,37 +520,40 @@ try {
   const coding = win.getByRole("article").filter({ hasText: "Coding" });
   await coding.getByText("Disabled", { exact: true }).waitFor();
   await expect(coding.getByRole("button", { name: "Open Coding" })).toHaveCount(0);
-  await expect(nav.getByRole("button", { name: "Coding", exact: true })).toHaveCount(0);
+  await switcher.click();
+  await expect(win.getByRole("menuitemcheckbox", { name: "Coding", exact: true })).toHaveCount(0);
+  await win.keyboard.press("Escape");
   await settings.click();
   await category("Plug-ins").click();
   await toggler.click(); await expect(toggler).toBeChecked();
   await workspace.click();
   if (process.env.DUYA_SMOKE_SCREENSHOT) await win.screenshot({ path: process.env.DUYA_SMOKE_SCREENSHOT });
   await coding.getByRole("button", { name: "Open Coding" }).click();
-  await expect(nav.getByRole("button", { name: "Coding", exact: true })).toBeVisible();
+  await expect(switcher).toHaveText("Coding");
+  await expect(nav.locator('[data-duya-sidebar="extensions"]')).toBeVisible();
   await expect(shell).toHaveAttribute("data-active-plugin", "builtin:duya-coding");
   const codingViewport = win.locator('[data-duya-slot="viewport"][data-duya-plugin="builtin:duya-coding"]');
   await expect(codingViewport).toBeVisible();
-  await expect(codingViewport.locator("[data-duya-workbench]")).toBeVisible();
+  await expect(codingViewport.locator('[data-duya-workbench="extension-driven"]')).toBeVisible();
   // The lazy stylesheet remains cached after switching views, but its styles don't reach the host.
   const scopes = await win.evaluate(() => {
-    const view = document.querySelector("[data-duya-workbench]");
+    const view = document.querySelector('[data-duya-workbench="extension-driven"]');
     const legacyToken = node => getComputedStyle(node).getPropertyValue("--command-menu-selected").trim();
     return { workspace: legacyToken(view), host: legacyToken(document.body) };
   });
   assert.notEqual(scopes.workspace, "");
   assert.equal(scopes.host, "");
-  await expect(win.getByRole("button", { name: "Choose workspace" })).toHaveCSS("background-color", "rgb(36, 36, 36)");
-  await win.getByRole("status").filter({ hasText: "No Coding sessions." }).waitFor();
+  await expect(codingViewport.locator('[data-duya-sidebar="extensions"]')).toHaveCount(0);
+  await win.getByRole("status").filter({ hasText: "No active session" }).waitFor();
   await settings.click();
-  await expect(win.getByText("No Coding sessions.", { exact: false })).not.toBeVisible();
+  await expect(win.getByText("No active session", { exact: false })).not.toBeVisible();
   await workspace.click();
-  await win.getByRole("status").filter({ hasText: "No Coding sessions." }).waitFor();
+  await win.getByRole("status").filter({ hasText: "No active session" }).waitFor();
   await goToHub();
   await expect(shell).not.toHaveAttribute("data-active-plugin", /.+/);
   assert.equal(await win.evaluate(() => getComputedStyle(document.body).getPropertyValue("--command-menu-selected").trim()), "");
-  await nav.getByRole("button", { name: "Coding", exact: true }).click();
-  await win.getByRole("status").filter({ hasText: "No Coding sessions." }).waitFor();
+  await openCoding();
+  await win.getByRole("status").filter({ hasText: "No active session" }).waitFor();
   await goToHub();
   await win.getByRole("article").filter({ hasText: "Notes fixture" }).getByRole("button", { name: "Open Notes fixture" }).click();
   await win.frameLocator('iframe[title="Notes fixture"]').getByRole("heading", { name: "Sandbox note" }).waitFor();
@@ -298,7 +570,7 @@ try {
     assert.equal(daemon.signalCode, null);
     assert.equal((await fs.lstat(socketPath)).isSocket(), true);
   }
-  console.log(`Verified ${mode} Kernel, 48px rail, settings rows and dialogs, authenticated transport, and plug-in views.`);
+  console.log(`Verified ${mode} Kernel, single sidebar, settings rows and dialogs, authenticated transport, and plug-in views.`);
   }
 } finally {
   try { await app?.close(); }

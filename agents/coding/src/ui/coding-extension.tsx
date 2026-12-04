@@ -285,11 +285,20 @@ export function createCodingUiExtension(): UiExtension {
               ? entry.output
               : JSON.stringify(entry.output ?? "");
           const preview = text.length > 240 ? `${text.slice(0, 237)}...` : text;
+          // A successful result needs no headline: it is the indented output of the call above it.
+          // Only a failure earns its own labelled row, because that is what the reader must not miss.
+          if (entry.ok) {
+            return (
+              <div key={`coding:tr:${entry.toolCallId}`} data-duya-tool-result={entry.toolName}
+                className="duya-tool-result">
+                <AnsiOutput text={preview} />
+              </div>
+            );
+          }
           return (
             <div key={`coding:tr:${entry.toolCallId}`} data-duya-tool-result={entry.toolName}>
-              <ToolTimelineItem label={entry.toolName} status={entry.ok ? "success" : "error"}
-                summary={entry.ok ? "✓" : "✗"}>
-                <AnsiOutput text={entry.ok ? preview : entry.error ?? "failed"} />
+              <ToolTimelineItem label="错误" status="error" summary="✗">
+                <AnsiOutput text={entry.error ?? "failed"} />
               </ToolTimelineItem>
             </div>
           );
