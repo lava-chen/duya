@@ -72,6 +72,7 @@ export interface CommitInput {
   ackedSeqs?: number[];
   events?: UserJournalEventDraft[];
   terminal?: boolean;
+  terminalResult?: JsonValue;
 }
 
 export interface CommitResult {

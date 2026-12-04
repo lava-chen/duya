@@ -1208,7 +1208,8 @@
         "terminal": {
           "default": false,
           "type": "boolean"
-        }
+        },
+        "terminal_result": true
       }
     },
     "EffectFailureEvent": {

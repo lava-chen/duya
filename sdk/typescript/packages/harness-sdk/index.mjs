@@ -246,6 +246,7 @@ class HarnessConnection {
       acked_seqs: input.ackedSeqs ?? [],
       events: input.events ?? [],
       terminal: Boolean(input.terminal),
+      ...(input.terminalResult !== undefined ? { terminal_result: input.terminalResult } : {}),
     });
     if (cs) this._lastControlStateHash = cs.hash;
     return res;

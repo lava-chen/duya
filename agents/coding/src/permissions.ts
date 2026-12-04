@@ -37,8 +37,11 @@ function grant(resource: string, actions: string[], policy: GrantPolicy): GrantS
 
 export function buildCodingGrants(mode: CodingPermissionMode = "ask"): GrantSpec[] {
   const toolPolicy = mode === "auto-approve" ? "allow" : "ask";
+  const spawn = grant("/actors", ["spawn"], "allow");
   return [
     grant("/models/*", ["*"], "allow"),
+    { ...spawn, constraints: { ...spawn.constraints, allowed_harnesses: ["duya-coding"] } },
+    grant("/actors/*", ["wait"], "allow"),
     grant("/fs", ["*"], "allow"),
     grant("/process", ["run"], toolPolicy),
     grant("/ext/mcp/*", ["*"], toolPolicy),

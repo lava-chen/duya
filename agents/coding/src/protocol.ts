@@ -1,4 +1,5 @@
 /** Coding Agent's private persisted records, messages and presentation events. */
+export type { AttachmentOrigin, ContentBlock } from "@duya/ai/schema";
 import { ARTIFACTS_TRAIT_ID, type ArtifactEntry } from "./wire/artifacts.js";
 import {
   CONVERSATION_TRAIT_ID,
@@ -114,7 +115,20 @@ export interface CodingBashOutput {
 export type CodingPendingToolCall = ConversationPendingToolCall;
 export type CodingPendingTrapRef = ConversationPendingTrapRef;
 
+export interface CodingSubagentReceipt {
+  status: "completed" | "failed" | "stopped";
+  summary?: string;
+}
+
+export interface CodingSubagentInbox {
+  taskActorId?: string;
+  children?: Record<string, string>;
+  results?: Record<string, CodingSubagentReceipt>;
+  wait?: { actorId: string; turnId: string; toolCallId: string };
+}
+
 export interface CodingControlState extends ConversationControlState {
+  subagentInbox?: CodingSubagentInbox;
   reasoningEffort?: "low" | "medium" | "high" | "xhigh" | null;
   protocol: typeof CODING_PROTOCOL_ID;
   schemaVersion: 1;

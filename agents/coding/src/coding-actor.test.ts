@@ -981,7 +981,7 @@ describe("Sovereign @duya/agent-coding actor", () => {
     const out = await spawnTool.execute(
       { prompt: "audit tests", readOnlyWorkspace: true, role: "reviewer" },
       {
-        kernel: {} as HarnessConnection,
+        kernel: { actors: { async capabilities() { return []; } } } as unknown as HarnessConnection,
         idempotencyKey: "tool:e1:tc_sub",
         mounts: [{ virtual_path: "/workspace", mode: "read_write", read_only_reason: null }],
         workspace: {
@@ -1002,10 +1002,10 @@ describe("Sovereign @duya/agent-coding actor", () => {
     expect(out).toEqual({
       kind: "done",
       ok: true,
-      output: { actorId: "act_sub_1", harnessTemplate: "coding" },
+      output: { actorId: "act_sub_1", harnessTemplate: "duya-coding" },
     });
     expect(capturedSpec).toMatchObject({
-      harnessTemplate: "coding",
+      harnessTemplate: "duya-coding",
       mounts: [
         { fromParentPath: "/project/one", asChildPath: "/project/one", mode: "read_only" },
         { fromParentPath: "/project/two", asChildPath: "/project/two", mode: "read_only" },

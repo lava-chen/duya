@@ -3,4 +3,4 @@ import type { JsonValue } from "./serde_json/JsonValue.js";
 import type { StateEntryDraft } from "./StateEntryDraft.js";
 import type { UserJournalEventDraft } from "./UserJournalEventDraft.js";
 
-export type CommitRequest = { expected_checkpoint_seq: number, control_state: JsonValue | null, append_entries: Array<StateEntryDraft>, head_entry_id: string | null | null, base_entry_id: string | null | null, acked_seqs: number[], events: Array<UserJournalEventDraft>, terminal: boolean, };
+export type CommitRequest = { expected_checkpoint_seq: number, control_state: JsonValue | null, append_entries: Array<StateEntryDraft>, head_entry_id: string | null | null, base_entry_id: string | null | null, acked_seqs: number[], events: Array<UserJournalEventDraft>, terminal: boolean, terminal_result?: JsonValue, };

@@ -1130,6 +1130,7 @@ impl KernelHost {
             flush_read_bytes: 0,
             events: req.events,
             terminal: req.terminal,
+            terminal_result: req.terminal_result,
         })?;
         self.publish_new_journal_events(actor_id);
         for cid in &out.cascaded_actor_ids {

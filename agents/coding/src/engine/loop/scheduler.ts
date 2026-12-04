@@ -15,6 +15,8 @@ import type { JsonValue } from "@duya/protocol";
 import type { CodingControlState, CodingPendingToolCall } from "../../protocol.js";
 import { applyCodingOutputLimit, type OutputLimitOptions } from "../tools/output-limit.js";
 
+import { recordSpawns, SUBAGENT_WAIT_REASON, waitResult, waitTarget } from "./subagent-inbox.js";
+
 export interface RunCodingToolBatchOptions {
   readonly assistantEntryId: string;
   readonly registry: ToolLookup;
@@ -100,7 +102,33 @@ export async function runCodingToolQueue(
   const completedIds = new Set(finalizedResults.map((r) => r.toolCallId));
   const remainingCalls = pendingCalls.filter((tc) => !completedIds.has(tc.toolCallId));
 
+  const nextState = recordSpawns(rt.state, finalizedResults);
   if (batch.suspended.length > 0) {
+    const wait = batch.suspended[0]!;
+    if (wait.reason === SUBAGENT_WAIT_REASON) {
+      const actorId = waitTarget(wait.payload);
+      const inbox = nextState.subagentInbox;
+      const turnId = nextState.activeTurnId;
+      const known = actorId && turnId && inbox?.children?.[actorId] === turnId;
+      const receipt = known && actorId ? inbox?.results?.[actorId] : undefined;
+      if (!known || receipt) {
+        await rt.commit({
+          controlState: { ...nextState, pendingToolCalls: remainingCalls.filter(call => call.toolCallId !== wait.toolCallId) },
+          appendEntries: [...completedEntries, waitResult(wait.toolCallId, actorId, receipt)],
+        });
+        return rt.state.pendingToolCalls.length ? runCodingToolQueue(rt, options) : "done";
+      }
+      const outcome = await rt.parkWithOutcome({
+        reason: SUBAGENT_WAIT_REASON,
+        waitForChild: { actorId, correlationId: `coding.wait:${actorId}` },
+        patch: {
+          controlState: { ...nextState, pendingToolCalls: remainingCalls,
+            subagentInbox: { ...inbox, wait: { actorId, turnId, toolCallId: wait.toolCallId } } },
+          appendEntries: completedEntries,
+        },
+      });
+      return outcome.status === "parked" ? "parked" : "yield";
+    }
     const suspended = batch.suspended[0]!;
     const pendingInteraction: PendingInteraction = {
       id: suspended.id,
@@ -130,7 +158,7 @@ export async function runCodingToolQueue(
       reason: suspended.reason,
       patch: {
         controlState: {
-          ...rt.state,
+          ...nextState,
           phase: "awaiting_input",
           pendingToolCalls: remainingCalls,
           pendingTrap: null,
@@ -150,7 +178,7 @@ export async function runCodingToolQueue(
       mode,
       patch: {
         controlState: {
-          ...rt.state,
+          ...nextState,
           phase: "awaiting_trap",
           pendingToolCalls: remainingCalls,
           pendingTrap: traps[0]!,
@@ -166,7 +194,7 @@ export async function runCodingToolQueue(
   // All tool calls in this batch finished cleanly.
   await rt.commit({
     controlState: {
-      ...rt.state,
+      ...nextState,
       pendingToolCalls: remainingCalls,
       pendingTrap: null,
       pendingTraps: [],

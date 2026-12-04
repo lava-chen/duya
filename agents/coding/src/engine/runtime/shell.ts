@@ -342,6 +342,7 @@ export async function runHarnessShell<TControl extends CommonControlState>(
         ackedSeqs: patch.ackedSeqs ?? [],
         events: patch.events ?? [],
         terminal: Boolean(patch.terminal),
+        ...(patch.terminalResult !== undefined ? { terminalResult: patch.terminalResult } : {}),
       });
       cpSeq = res.cp_seq;
       state = nextState;
@@ -396,7 +397,7 @@ export async function runHarnessShell<TControl extends CommonControlState>(
       const shouldSendHead = drafts.length > 0 || patch.headEntryId !== undefined;
 
       try {
-        const res = await kernel.park({
+        const input = {
           expectedCheckpointSeq: cpSeq,
           controlState: nextState as unknown as JsonValue,
           appendEntries: drafts,
@@ -406,7 +407,15 @@ export async function runHarnessShell<TControl extends CommonControlState>(
           ...(parkOptions.wakeAtMs !== undefined ? { wakeAtMs: parkOptions.wakeAtMs } : {}),
           ...(parkOptions.waitTraps !== undefined ? { waitTraps: parkOptions.waitTraps } : {}),
           reason: parkOptions.reason ?? "idle",
-        });
+        };
+        const child = parkOptions.waitForChild;
+        const waited = child ? await kernel.actors.wait({
+          childActorIds: [child.actorId], mode: "all", correlationId: child.correlationId, park: input,
+        }) : undefined;
+        const res = waited ? {
+          cp_seq: waited.cp_seq, parked: waited.status === "parked",
+          next_messages: waited.status === "interrupted" ? waited.next_messages : [],
+        } : await kernel.park(input);
 
         cpSeq = res.cp_seq;
         state = nextState;

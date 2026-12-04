@@ -134,6 +134,9 @@ function buildSubagentsSection(
     id: "subagents",
     body: [
       `Use \`${toolName}\` to isolate high-noise codebase exploration or run an independent review without prior reasoning bias.`,
+      ...(toolName === "spawn_agent" ? [
+        "If the answer depends on a result from this turn's child, call wait_agent with the actorId returned by spawn_agent. Wait only when needed; do not poll or wrap it in a sleep.",
+      ] : []),
       "When the user explicitly asks to delegate or use subagents, launch those calls early in the turn—stating that you will delegate without launching does not satisfy the request. Fold subagent findings into a self-contained final response.",
     ].join("\n\n"),
   };
