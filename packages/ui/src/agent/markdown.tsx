@@ -1,4 +1,4 @@
-import { CodeBlock } from "./blocks";
+import { CodeBlock, FileBadge } from "./blocks";
 import React from "react";
 import ReactMarkdown from "react-markdown";
 import rehypeKatex from "rehype-katex";
@@ -10,6 +10,15 @@ export interface MarkdownViewProps {
   renderCodeFence?: (lang: string, code: string) => React.ReactNode;
 }
 
+const FILE_PATH = /^(?:\.{0,2}[\\/])?(?:[\w@.~-]+[\\/])*[\w@.~-]+(?:\.[A-Za-z][\w]{0,9})?$/;
+
+/** Inline code that reads as a path (a separator or a file extension) becomes a file badge. */
+function isFilePath(text: string) {
+  if (!text || text.length > 160 || /\s/.test(text)) return false;
+  if (!FILE_PATH.test(text)) return false;
+  return /[\\/]/.test(text) || /\.[A-Za-z][\w]{0,9}$/.test(text);
+}
+
 export function MarkdownView({
   source,
   renderCodeFence,
@@ -17,7 +26,7 @@ export function MarkdownView({
   return (
     <div
       data-duya-markdown="builtin.react-markdown"
-      className="prose prose-sm max-w-none break-words text-[var(--text)] dark:prose-invert"
+      className="duya-markdown prose prose-sm max-w-none break-words text-[var(--text)] dark:prose-invert"
     >
       <ReactMarkdown
         remarkPlugins={[remarkGfm, remarkMath]}
@@ -46,6 +55,9 @@ export function MarkdownView({
                   <CodeBlock className="text-xs leading-relaxed">{rawCode}</CodeBlock>
                 </div>
               );
+            }
+            if (isFilePath(rawCode)) {
+              return <FileBadge path={rawCode} />;
             }
             return (
               <code

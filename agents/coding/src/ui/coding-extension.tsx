@@ -1,4 +1,4 @@
-import { AnsiOutput, ToolCallCard } from "@duya/ui/agent";
+import { AnsiOutput, ToolTimelineItem } from "@duya/ui/agent";
 import React, { useState } from "react";
 import {
   CODING_PROTOCOL_ID,
@@ -272,7 +272,7 @@ export function createCodingUiExtension(): UiExtension {
                 : strField(input, "path", "file_path", "filePath");
           return (
             <div key={toolCallId ?? `coding:${name}:${summary ?? ""}`} data-duya-tool-call={name}>
-              <ToolCallCard name={name} summary={summary} />
+              <ToolTimelineItem label={name} summary={summary} />
             </div>
           );
         },
@@ -287,10 +287,10 @@ export function createCodingUiExtension(): UiExtension {
           const preview = text.length > 240 ? `${text.slice(0, 237)}...` : text;
           return (
             <div key={`coding:tr:${entry.toolCallId}`} data-duya-tool-result={entry.toolName}>
-              <ToolCallCard name={entry.toolName} status={entry.ok ? "success" : "error"}
+              <ToolTimelineItem label={entry.toolName} status={entry.ok ? "success" : "error"}
                 summary={entry.ok ? "✓" : "✗"}>
                 <AnsiOutput text={entry.ok ? preview : entry.error ?? "failed"} />
-              </ToolCallCard>
+              </ToolTimelineItem>
             </div>
           );
         },

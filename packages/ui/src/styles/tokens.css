@@ -51,6 +51,13 @@
     --duya-tooltip-size: 13px;
     --duya-tooltip-radius: calc(var(--duya-radius-control) + var(--duya-space-1));
     --duya-hub-max-width: 880px;
+    --duya-scroll-size: 6px;
+    --duya-header-height: 40px;
+    --duya-reading-width: 780px;
+    --duya-reading-pad: 24px;
+    --duya-radius-composer: 16px;
+    --duya-composer-send-size: 28px;
+    --duya-tool-body-max-height: 320px;
   }
 }
 

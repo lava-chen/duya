@@ -1,4 +1,4 @@
-import { ThinkingBlock, ToolCallCard } from "@duya/ui/agent";
+import { ThinkingBlock, ToolTimelineItem } from "@duya/ui/agent";
 import React, { type ReactNode } from "react";
 import {
   AGENT_COMMANDS_ENTRY,
@@ -210,7 +210,7 @@ export function createConversationUiExtension(): UiExtension {
                 <ThinkingBlock label="Thinking" text={eph.thinking} streaming />
               ) : null}
               {toolCalls.map((tc) => (
-                <ToolCallCard key={`${eph.callId}:${tc.id}`} name={tc.name || "tool"} summary={tc.argsText} status="pending" />
+                <ToolTimelineItem key={`${eph.callId}:${tc.id}`} label={tc.name || "tool"} summary={tc.argsText} status="pending" />
               ))}
               {eph.text
                 ? ctx.markdown.render({ source: eph.text, streaming: true })

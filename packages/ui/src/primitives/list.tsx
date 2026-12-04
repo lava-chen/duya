@@ -1,4 +1,5 @@
 import React, { type ReactNode } from "react";
+import { Icon, type IconName } from "./icon";
 
 type Actions = readonly [ReactNode?, ReactNode?, ReactNode?];
 
@@ -28,4 +29,12 @@ export function ListRow({ children, actions, selected = false }: ListLineProps &
     <span className="duya-list-label">{children}</span>
     <TrailingSlots actions={actions} />
   </div>;
+}
+
+/** Label with a leading icon, shared by every navigation row so glyph size and gap stay uniform. */
+export function ListItemLabel({ icon, children }: { icon?: IconName; children: ReactNode }) {
+  return <span className="duya-list-item-label">
+    {icon && <Icon name={icon} />}
+    <span className="duya-list-item-text">{children}</span>
+  </span>;
 }

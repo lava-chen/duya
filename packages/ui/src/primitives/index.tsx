@@ -4,7 +4,7 @@ export { Select } from "./select";
 export { Switch } from "./switch";
 export { Dialog } from "./dialog";
 
-export { ActionCell, ListRow, ListSectionHeader } from "./list";
+export { ActionCell, ListItemLabel, ListRow, ListSectionHeader } from "./list";
 export { Icon, type IconName } from "./icon";
 export { IconButton } from "./icon-button";
 export { Menu, MenuItem } from "./menu";

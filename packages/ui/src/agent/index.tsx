@@ -1,3 +1,6 @@
 export { AnsiOutput } from "./ansi";
-export { CodeBlock, Composer, DiffView, MessageList, PlainTextMessage, ModelPicker, ThinkingBlock, ToolCallCard } from "./blocks";
+export {
+  CodeBlock, Composer, type ComposerProps, DiffView, FileBadge, MessageList, PlainTextMessage, ModelPicker, ThinkingBlock,
+  ToolTimelineGroup, ToolTimelineItem,
+} from "./blocks";
 export { MarkdownView, type MarkdownViewProps } from "./markdown";

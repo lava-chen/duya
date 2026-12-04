@@ -1,9 +1,16 @@
 @layer duya.reset {
   body:has([data-duya-shell], [data-duya-product="web"]) { margin: 0; }
-  [data-duya-shell], [data-duya-slot="rail"], [data-duya-slot="settings"] {
-    scrollbar-width: thin;
-  }
   [data-duya-slot="rail"] { user-select: none; }
+
+  /* Hairline overlay scrollbars: the track and thumb stay invisible until the scroller is hovered. */
+  *::-webkit-scrollbar { width: var(--duya-scroll-size); height: var(--duya-scroll-size); }
+  *::-webkit-scrollbar-track, *::-webkit-scrollbar-corner { background: transparent; }
+  *::-webkit-scrollbar-thumb { border-radius: 999px; background: transparent; }
+  *:hover::-webkit-scrollbar-thumb { background: color-mix(in srgb, var(--duya-text-secondary, #8a8a8a) 30%, transparent); }
+  *::-webkit-scrollbar-thumb:hover { background: color-mix(in srgb, var(--duya-text-secondary, #8a8a8a) 50%, transparent); }
 }
 
-
+/* Firefox has no ::-webkit-scrollbar; `scrollbar-color` would disable the Chromium rules above, so it stays scoped. */
+@supports not selector(::-webkit-scrollbar) {
+  * { scrollbar-width: thin; scrollbar-color: transparent transparent; }
+}

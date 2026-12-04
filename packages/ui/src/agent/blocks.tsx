@@ -1,5 +1,5 @@
-import React, { type ComponentPropsWithoutRef, type ReactNode } from "react";
-import { Button } from "../primitives/button";
+import React, { useEffect, useRef, type ComponentPropsWithoutRef, type ReactNode } from "react";
+import { Icon, type IconName } from "../primitives/icon";
 import { Select } from "../primitives/select";
 
 export function CodeBlock({ children, className, ...props }: ComponentPropsWithoutRef<"pre">) {
@@ -13,16 +13,41 @@ export function ThinkingBlock({ label, text, streaming }: { label: string; text:
     <summary>{label}</summary><div>{text}</div>
   </details>;
 }
-export function ToolCallCard({ name, summary, status, children }: {
-  name: string; summary?: string; status?: "pending" | "success" | "error"; children?: ReactNode;
+
+/** A single silent tool-call row: icon, label, dimmed summary, no card chrome. */
+export function ToolTimelineItem({ icon, label, summary, status, children, defaultOpen }: {
+  icon?: IconName; label: string; summary?: string; status?: "pending" | "success" | "error";
+  children?: ReactNode; defaultOpen?: boolean;
 }) {
-  const heading = <><strong>{name}</strong>{summary && <span title={summary}>{summary}</span>}</>;
+  const head = <>
+    <span className="duya-tool-item-icon">{icon ? <Icon name={icon} size="sm" /> : null}</span>
+    <span className="duya-tool-item-label">{label}</span>
+    {summary ? <span className="duya-tool-item-summary" title={summary}>{summary}</span> : null}
+  </>;
   return children == null
-    ? <div className="duya-tool-card duya-tool-heading" data-status={status}>{heading}</div>
-    : <details className="duya-tool-card" data-status={status} open={status === "error" || undefined}>
-      <summary className="duya-tool-heading">{heading}</summary>{children}
+    ? <div className="duya-tool-item" data-status={status}>{head}</div>
+    : <details className="duya-tool-item" data-status={status} open={defaultOpen ?? (status === "error" || undefined)}>
+      <summary>{head}</summary>
+      <div className="duya-tool-item-body">{children}</div>
     </details>;
 }
+
+/** Collapsible run of tool-call rows, collapsed to a one-line digest by default. */
+export function ToolTimelineGroup({ summary, children, defaultOpen = false }: {
+  summary: string; children: ReactNode; defaultOpen?: boolean;
+}) {
+  return <details className="duya-tool-group" open={defaultOpen || undefined}>
+    <summary><span>{summary}</span><Icon name="chevronDown" size="sm" /></summary>
+    <div className="duya-tool-group-body">{children}</div>
+  </details>;
+}
+
+/** Inline file reference rendered as a lightweight rounded badge. */
+export function FileBadge({ path, label }: { path: string; label?: string }) {
+  const name = label ?? path.split(/[\\/]/).filter(Boolean).at(-1) ?? path;
+  return <span className="duya-file-badge" title={path}><Icon name="file" size="sm" />{name}</span>;
+}
+
 export function DiffView({ patch, label }: { patch: string; label?: string }) {
   return <pre className="duya-agent-code duya-diff" aria-label={label}><code>
     {patch.split("\n").map((line, index, lines) => <span key={index}
@@ -30,21 +55,59 @@ export function DiffView({ patch, label }: { patch: string; label?: string }) {
         : line.startsWith("+") ? "add" : line.startsWith("-") ? "remove" : undefined}>{line}{index + 1 < lines.length ? "\n" : ""}</span>)}
   </code></pre>;
 }
-export function Composer({ value, onChange, onSubmit, onStop, label, submitLabel, stopLabel, placeholder, trailing, disabled }: {
-  value: string; onChange(value: string): void; onSubmit(text: string): void; onStop?: () => void;
-  label: string; submitLabel: string; stopLabel?: string; placeholder?: string; trailing?: ReactNode; disabled?: boolean;
-}) {
+
+export interface ComposerProps {
+  value: string;
+  onChange(value: string): void;
+  onSubmit(text: string): void;
+  onStop?: () => void;
+  label: string;
+  submitLabel: string;
+  stopLabel?: string;
+  placeholder?: string;
+  /** Leading slot of the action bar, e.g. the attach button. */
+  leading?: ReactNode;
+  /** Trailing slot of the action bar, placed before the send/stop button. */
+  trailing?: ReactNode;
+  /** Floating pills rendered above the card. */
+  above?: ReactNode;
+  /** Meta row rendered below the card, e.g. branch and environment. */
+  below?: ReactNode;
+  disabled?: boolean;
+}
+
+/** Floating rounded composer card: borderless auto-growing textarea plus an action bar. */
+export function Composer({ value, onChange, onSubmit, onStop, label, submitLabel, stopLabel, placeholder, leading, trailing, above, below, disabled }: ComposerProps) {
+  const textarea = useRef<HTMLTextAreaElement>(null);
   const submit = () => { if (!disabled && value.trim()) onSubmit(value.trim()); };
+  // The textarea owns its height so the native resize handle never appears.
+  useEffect(() => {
+    const node = textarea.current;
+    if (!node) return;
+    node.style.blockSize = "auto";
+    node.style.blockSize = `${node.scrollHeight}px`;
+  }, [value]);
+  const running = Boolean(onStop && stopLabel);
   return <form className="duya-composer" onSubmit={event => { event.preventDefault(); submit(); }}>
-    <textarea rows={1} className="duya-input" aria-label={label} placeholder={placeholder} value={value} disabled={disabled}
-      onChange={event => onChange(event.target.value)} onKeyDown={event => {
-        if (event.key !== "Enter" || event.shiftKey || event.altKey || event.nativeEvent.isComposing) return;
-        event.preventDefault();
-        if (!event.repeat) submit();
-      }} />
-    {trailing}
-    {onStop && stopLabel && <Button onClick={onStop}>{stopLabel}</Button>}
-    <Button type="submit" disabled={disabled || !value.trim()}>{submitLabel}</Button>
+    {above ? <div className="duya-composer-above">{above}</div> : null}
+    <div className="duya-composer-card">
+      <textarea ref={textarea} rows={1} aria-label={label} placeholder={placeholder} value={value} disabled={disabled}
+        onChange={event => onChange(event.target.value)} onKeyDown={event => {
+          if (event.key !== "Enter" || event.shiftKey || event.altKey || event.nativeEvent.isComposing) return;
+          event.preventDefault();
+          if (!event.repeat) submit();
+        }} />
+      <div className="duya-composer-actions">
+        <div className="duya-composer-slot">{leading}</div>
+        <div className="duya-composer-slot">
+          {trailing}
+          {running
+            ? <button type="button" className="duya-composer-send" data-variant="stop" aria-label={stopLabel} onClick={onStop}><Icon name="stop" /></button>
+            : <button type="submit" className="duya-composer-send" aria-label={submitLabel} disabled={disabled || !value.trim()}><Icon name="send" /></button>}
+        </div>
+      </div>
+    </div>
+    {below ? <div className="duya-composer-meta">{below}</div> : null}
   </form>;
 }
 export function ModelPicker({ value, options, onChange, label, placeholder, disabled }: {
