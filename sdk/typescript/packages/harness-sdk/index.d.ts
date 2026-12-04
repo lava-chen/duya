@@ -1,0 +1,298 @@
+import type {
+  ActorWaitMode,
+  AlarmRecord,
+  AlarmTrigger,
+  BootstrapReply,
+  CapabilityGrant,
+  ChannelMessage,
+  EffectIntentRecord,
+  InvokeReply,
+  JsonValue,
+  MessageStage,
+  OnTrapMode,
+  OutOfBandSignal,
+  ResourceDescriptor,
+  StateEntryDraft,
+  SyscallSpawnRequest,
+  SyscallSpawnReply,
+  SyscallListActorsRequest,
+  SyscallListActorsReply,
+  SyscallCancelActorRequest,
+  SyscallCancelActorReply,
+  SyscallWaitActorsReply,
+  TrapBarrierMode,
+  UsageTotals,
+  UserJournalEventDraft,
+  WaitTrapsBarrier,
+} from "@duya/protocol";
+
+export interface HarnessError extends Error {
+  code?: string;
+  retryable?: boolean;
+  details?: JsonValue | null;
+  callId?: string;
+}
+
+export interface ConnectHarnessOptions {
+  socketPath?: string;
+  actorId?: string;
+  leaseToken?: string;
+}
+
+export interface InvokeOptions {
+  idempotencyKey?: string | null;
+  sideEffect?: boolean | null;
+  budgetEstimate?: UsageTotals | null;
+  stream?: boolean;
+  onTrap?: OnTrapMode;
+  timeoutMs?: number | null;
+  signal?: AbortSignal;
+  onStart?: (callId: string) => void;
+  onDelta?: (data: JsonValue, chunkIndex: number) => void;
+}
+
+export type InvokeResult = InvokeReply & {
+  call_id: string;
+};
+
+export interface ResolveEffectInput {
+  idempotencyKey: string;
+  resolution: "CONFIRMED" | "NOT_EXECUTED";
+  evidence?: JsonValue | null;
+  result?: JsonValue | null;
+  actualUsage?: UsageTotals | null;
+}
+
+export interface CommitInput {
+  expectedCheckpointSeq: number;
+  controlState?: JsonValue;
+  appendEntries?: StateEntryDraft[];
+  headEntryId?: string | null;
+  baseEntryId?: string | null;
+  ackedSeqs?: number[];
+  events?: UserJournalEventDraft[];
+  terminal?: boolean;
+}
+
+export interface CommitResult {
+  cp_seq: number;
+  journal_seq: number;
+}
+
+export interface ParkInput {
+  expectedCheckpointSeq: number;
+  controlState?: JsonValue;
+  appendEntries?: StateEntryDraft[];
+  headEntryId?: string | null;
+  baseEntryId?: string | null;
+  ackedSeqs?: number[];
+  wakeAtMs?: number | null;
+  waitTraps?: WaitTrapsBarrier | null;
+  reason?: string | null;
+}
+
+export interface EmitInput {
+  topic: string;
+  correlationId?: string | null;
+  coalesce?: boolean;
+  payload: JsonValue;
+}
+
+export interface ScheduleAlarmInput {
+  key: string;
+  trigger: AlarmTrigger;
+  payload?: JsonValue;
+}
+
+export interface ParkResult {
+  parked: boolean;
+  terminated?: boolean;
+  cp_seq: number;
+  next_messages?: ChannelMessage[];
+}
+
+export interface SignalPushFrame {
+  frame: "push";
+  kind: "signal";
+  signal: OutOfBandSignal;
+  cancel_gen: number | null;
+  reason: string | null;
+}
+
+export interface WaitActorsInput {
+  childActorIds: readonly string[];
+  mode: ActorWaitMode;
+  correlationId: string;
+  park: ParkInput;
+}
+
+export interface HarnessActors {
+  spawn(input: SyscallSpawnRequest, retry?: RetryOptions): Promise<SyscallSpawnReply>;
+  send(input: ActorSendInput, retry?: RetryOptions): Promise<ActorSendResult>;
+  wait(input: WaitActorsInput): Promise<SyscallWaitActorsReply>;
+  list(input?: Partial<SyscallListActorsRequest>, retry?: RetryOptions): Promise<SyscallListActorsReply["actors"]>;
+  cancel(input: Omit<SyscallCancelActorRequest, "force" | "reason"> & {
+    force?: boolean;
+    reason?: string | null;
+  }): Promise<SyscallCancelActorReply>;
+  capabilities(retry?: RetryOptions): Promise<CapabilityGrant[]>;
+}
+
+export interface ActorSendInput {
+  target_actor_id: string;
+  payload: JsonValue;
+  idempotency_key: string;
+  priority?: ChannelMessage["priority"] | null;
+}
+
+export interface ActorSendResult {
+  seq: number;
+  stage: MessageStage;
+}
+
+export interface HarnessConnection {
+  readonly actors: HarnessActors;
+  readonly actorId: string;
+  readonly epoch: number;
+  readonly connectionId: string;
+  readonly abortSignal: AbortSignal;
+  resetAbortSignal(): void;
+  onSignal(listener: (frame: SignalPushFrame) => void): () => void;
+  bootstrap(): Promise<BootstrapReply>;
+  listResources(prefix?: string): Promise<ResourceDescriptor[]>;
+  receive(options?: { timeoutMs?: number }): Promise<ChannelMessage | null>;
+  pollSteer(options?: { limit?: number }): Promise<ChannelMessage[]>;
+  invoke(
+    resource: string,
+    action: string,
+    args: JsonValue,
+    options?: InvokeOptions,
+  ): Promise<InvokeResult>;
+  resolveEffect(input: ResolveEffectInput): Promise<EffectIntentRecord>;
+  commit(input: CommitInput): Promise<CommitResult>;
+  park(input: ParkInput): Promise<ParkResult>;
+  emit?(input: EmitInput): Promise<{ ok: boolean }>;
+  cancelTraps?(trapIds: string[]): Promise<string[]>;
+  scheduleAlarm?(input: ScheduleAlarmInput): Promise<AlarmRecord>;
+  cancelAlarm?(key: string): Promise<boolean>;
+  listAlarms?(): Promise<AlarmRecord[]>;
+  spawn(input: SyscallSpawnRequest): Promise<SyscallSpawnReply>;
+  send(input: ActorSendInput): Promise<ActorSendResult>;
+  close(): Promise<void>;
+}
+
+export declare function connectHarness(
+  overrides?: ConnectHarnessOptions,
+): Promise<HarnessConnection>;
+
+export interface VirtualFsReadOptions {
+  offset?: number | null;
+  maxBytes?: number | null;
+  encoding?: "utf8" | "base64";
+}
+
+export interface VirtualFsReadResult {
+  data: string;
+  encoding: string;
+  bytesRead: number;
+  totalSize: number;
+  eof: boolean;
+  etag: string | null;
+}
+
+export interface VirtualFsWriteOptions {
+  idempotencyKey?: string;
+  encoding?: "utf8" | "base64";
+  precondition?:
+    | { mode: "any" }
+    | { mode: "if_match"; etag: string }
+    | { mode: "if_absent" };
+  createParents?: boolean;
+}
+
+export interface VirtualFsWriteResult {
+  etag: string;
+  bytesWritten: number;
+}
+
+export interface VirtualFsDirEntry {
+  name: string;
+  kind: "file" | "dir" | "symlink" | "other";
+  size: number | null;
+}
+
+export interface VirtualFsStatResult {
+  exists: boolean;
+  kind: "file" | "dir" | "symlink" | "other" | null;
+  size: number | null;
+  mtimeMs: number | null;
+  etag: string | null;
+}
+
+export interface VirtualFsClient {
+  read(path: string, options?: VirtualFsReadOptions): Promise<VirtualFsReadResult>;
+  readText(path: string, maxBytes?: number): Promise<string | null>;
+  write(
+    path: string,
+    data: string,
+    options?: VirtualFsWriteOptions,
+  ): Promise<VirtualFsWriteResult>;
+  readdir(path: string): Promise<VirtualFsDirEntry[]>;
+  stat(path: string, computeEtag?: boolean): Promise<VirtualFsStatResult>;
+}
+
+export interface ResourceDiscoveryClient {
+  list(prefix?: string): Promise<ResourceDescriptor[]>;
+}
+
+export function createVirtualFsClient(kernel: Pick<HarnessConnection, "invoke">): VirtualFsClient;
+
+export function createResourceDiscoveryClient(kernel: Pick<HarnessConnection, "listResources">): ResourceDiscoveryClient;
+
+export type ErrorClassification = "cancelled" | "retryable" | "fatal";
+
+export interface RetryOptions {
+  maxAttempts?: number;
+  baseDelayMs?: number;
+  maxDelayMs?: number;
+  signal?: AbortSignal;
+}
+
+export function classifyError(error: unknown): ErrorClassification;
+
+export function retryProtocolOperation<T>(
+  operation: () => Promise<T>,
+  replay: "read" | { idempotencyKey: string },
+  options?: RetryOptions,
+): Promise<T>;
+
+export function queryUnresolvedEffects(
+  kernel: Pick<HarnessConnection, "bootstrap">,
+): Promise<EffectIntentRecord[]>;
+
+export function recoverEffect(
+  kernel: Pick<HarnessConnection, "resolveEffect">,
+  input: ResolveEffectInput & { evidence: NonNullable<JsonValue> },
+): Promise<EffectIntentRecord>;
+
+export function createTrapBarrier(trapIds: readonly string[], mode: TrapBarrierMode): WaitTrapsBarrier;
+
+export function parkForTraps(
+  kernel: Pick<HarnessConnection, "park">,
+  input: Omit<ParkInput, "waitTraps">,
+  barrier: WaitTrapsBarrier,
+): Promise<{
+  status: "parked" | "traps_already_settled" | "inbox_non_empty";
+  result: ParkResult;
+}>;
+
+export interface ToolCapabilityDeclaration {
+  resource: string;
+  action: string;
+}
+
+export function filterGrantedTools<T extends ToolCapabilityDeclaration>(
+  declared: readonly T[],
+  grants: readonly CapabilityGrant[],
+  nowMs?: number,
+): T[];
