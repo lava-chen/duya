@@ -17,6 +17,7 @@ import { terminalCapabilities } from "./engine/terminal/capabilities.js";
 import type {
   ImageOverlayInstance,
   TuiAgentClientAction,
+  TuiHostInteraction,
   TuiExtension,
 } from "./extensions/types.js";
 import { LinkClick } from "./links/click.js";
@@ -37,6 +38,7 @@ export interface RunTuiAppOptions {
   grants: GrantSpec[];
   agentClientCommands?: ReadonlyArray<AgentCommandDescriptor>;
   runAgentClientAction?: TuiAgentClientAction;
+  runHostInteraction?: TuiHostInteraction;
   theme?: ThemeName;
   inline?: boolean;
   bundledPluginDirs?: ReadonlyArray<string>;
@@ -110,6 +112,7 @@ export async function runTuiApp(options: RunTuiAppOptions): Promise<void> {
     grants: options.grants,
     agentClientCommands: options.agentClientCommands,
     runAgentClientAction: options.runAgentClientAction,
+    runHostInteraction: options.runHostInteraction,
     defaultHarnessName: options.defaultHarnessName ?? options.host.defaultHarnessName,
     defaultProtocol,
     defaultTraits,

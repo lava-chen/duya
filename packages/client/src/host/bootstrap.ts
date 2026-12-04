@@ -14,7 +14,8 @@ import {
   type RegisteredModelProfile,
 } from "./config.js";
 import { ensureKernelDaemon } from "./daemon.js";
-import { ensureMcpProviders, type McpHostHandle } from "./mcp.js";
+import type { McpHostHandle } from "./mcp.js";
+import { startOwnedMcp } from "./mcp-owner.js";
 import { ensureModelProviders } from "./providers.js";
 
 export interface HarnessCommandRegistration {
@@ -61,6 +62,7 @@ export interface LocalHostHandle {
   readonly defaultHarnessName: string | null;
   readonly registeredHarnesses: readonly string[];
   readonly mcp: McpHostHandle | null;
+  refreshUserMcp?(id: string): Promise<boolean>;
   dispose(): Promise<void>;
 }
 
@@ -92,19 +94,29 @@ export async function ensureLocalHost(
     fetchImpl: options.fetchImpl,
   });
 
-  const mcpServers = options.mcpServers ?? loadMcpServers(dataDir);
-  const shouldStartMcp = options.enableMcp === true || mcpServers.length > 0;
-  const mcp = shouldStartMcp
-    ? await ensureMcpProviders({
-        client,
-        dataDir,
-        servers: mcpServers,
-        trustStore: options.mcpTrustStore,
-        descriptorCache: options.mcpDescriptorCache,
-        secretResolver: options.mcpSecretResolver,
-        fetchImpl: options.fetchImpl,
-      })
-    : null;
+  const currentMcpSpecs = () => options.mcpServers ?? loadMcpServers(dataDir);
+  const startMcp = (servers: ReadonlyArray<McpRuntimeServerSpec>) => startOwnedMcp({
+    client, dataDir, servers,
+    trustStore: options.mcpTrustStore,
+    descriptorCache: options.mcpDescriptorCache,
+    secretResolver: options.mcpSecretResolver,
+    fetchImpl: options.fetchImpl,
+  });
+  const mcpServers = currentMcpSpecs();
+  let mcp = (options.enableMcp === true || mcpServers.length > 0) ? await startMcp(mcpServers) : null;
+  let mcpOps: Promise<unknown> = Promise.resolve();
+  let disposed = false;
+  function refreshUserMcp(id: string): Promise<boolean> {
+    const operation = mcpOps.then(async () => {
+      if (disposed || options.mcpServers !== undefined) return false;
+      const servers = currentMcpSpecs();
+      if (mcp) await mcp.replaceSource("user", servers);
+      else mcp = await startMcp(servers);
+      return mcp?.mountController.getMountedPrefixes().has(id) ?? false;
+    });
+    mcpOps = operation.catch(() => {});
+    return operation;
+  }
 
   const registrations: HarnessCommandRegistration[] = [...(options.harnesses ?? [])];
   for (const registration of registrations) {
@@ -125,8 +137,11 @@ export async function ensureLocalHost(
     profiles,
     defaultHarnessName,
     registeredHarnesses,
-    mcp,
+    get mcp() { return mcp; },
+    refreshUserMcp,
     async dispose(): Promise<void> {
+      disposed = true;
+      await mcpOps;
       try {
         if (mcp) {
           await mcp.stop();

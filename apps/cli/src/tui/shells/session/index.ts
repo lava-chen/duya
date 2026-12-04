@@ -18,6 +18,7 @@ function createSessionShellInstance(ctx: TuiShellContext): TuiShellInstance {
     grants: ctx.grants,
     agentClientCommands: ctx.agentClientCommands,
     runAgentClientAction: ctx.runAgentClientAction,
+    runHostInteraction: ctx.runHostInteraction,
     profiles: [...ctx.modelProfiles],
     registry: ctx.modelRegistry,
     theme: ctx.theme,

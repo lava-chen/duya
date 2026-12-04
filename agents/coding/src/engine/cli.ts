@@ -27,6 +27,7 @@ async function main(): Promise<void> {
   const opts = parseCliArgs(process.argv.slice(2));
   await runCodingAgent({
     modelProfile: opts.model,
+    enableMcpInstall: process.env.DUYA_TUI_MCP_INSTALL === "1",
     idleParkMs: opts.idleMs,
   });
 }

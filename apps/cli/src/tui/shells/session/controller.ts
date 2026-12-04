@@ -13,7 +13,7 @@ import {
 } from "@duya/client/host";
 import { validateCommandArgument, type AgentCommandDescriptor, type PendingInteraction } from "@duya/agent-coding/presentation";
 import type { ActorStatus, EnvironmentBinding, GrantSpec, JsonValue, SecurityProfile } from "@duya/protocol";
-import type { TuiAgentClientAction } from "../../extensions/types.js";
+import type { TuiAgentClientAction, TuiHostInteraction } from "../../extensions/types.js";
 import {
   loadKeybindings,
   matchKeyAction,
@@ -69,6 +69,7 @@ export interface TuiControllerOptions {
   grants: GrantSpec[];
   agentClientCommands?: ReadonlyArray<AgentCommandDescriptor>;
   runAgentClientAction?: TuiAgentClientAction;
+  runHostInteraction?: TuiHostInteraction;
   defaultProtocol?: string | null;
   defaultTraits?: ReadonlyArray<string>;
   profiles?: TuiModelProfile[];
@@ -93,6 +94,7 @@ export class TuiController {
   private readonly grants: GrantSpec[];
   private readonly agentClientCommands: ReadonlyArray<AgentCommandDescriptor>;
   private readonly runAgentClientAction?: TuiAgentClientAction;
+  private readonly runHostInteraction?: TuiHostInteraction;
   private readonly keybindings: KeybindingDef[];
   private readonly formatInteractionResponse: (
     pending: PendingInteraction,
@@ -123,6 +125,7 @@ export class TuiController {
     this.agentClientCommands = options.agentClientCommands ?? [];
     this.runAgentClientAction = options.runAgentClientAction;
     this.keybindings = options.keybindings ?? loadKeybindings();
+    this.runHostInteraction = options.runHostInteraction;
     this.formatInteractionResponse =
       options.formatInteractionResponse ?? ((_pending, rawInput) => rawInput);
     this.onExit = options.onExit;
@@ -776,9 +779,14 @@ export class TuiController {
     if (isTerminalActorStatus(snap.status)) {
       await continueInNewSession(snap.status);
     } else if (snap.pendingInteraction) {
-      const value = this.formatInteractionResponse(snap.pendingInteraction, trimmed);
-      await session.respondInteraction(snap.pendingInteraction.id, value);
-      this.ui = { ...this.ui, notice: "Response sent" };
+      try {
+        const handled = await this.runHostInteraction?.(session, snap.pendingInteraction, trimmed);
+        const value = handled ? handled.value : this.formatInteractionResponse(snap.pendingInteraction, trimmed);
+        await session.respondInteraction(snap.pendingInteraction.id, value, handled?.cancelled);
+        this.ui = { ...this.ui, notice: handled?.notice ?? "Response sent" };
+      } catch (err) {
+        this.showNotice(err instanceof Error ? err.message : "The requested host action failed.");
+      }
     } else if (isSessionRunning(snap)) {
       try {
         await session.steer(encodeCodingInput(trimmed, { steer: true }));

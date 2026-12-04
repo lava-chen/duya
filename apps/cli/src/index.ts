@@ -8,6 +8,7 @@ import { HOST_PROFILE_NOTICE, parseSecurityProfile } from "./tui/session-profile
 import type { CodingPermissionMode } from "@duya/agent-coding/permissions";
 import { defaultDataDir, ensureLocalHost } from "@duya/client/host";
 import { runAgentCommand } from "./commands/agent.js";
+import { bindCliMcpInstallInteraction, runMcpCommand } from "./commands/mcp.js";
 import { runKernelCommand } from "./commands/kernel.js";
 import { runPluginCommand } from "./commands/plugin.js";
 import { runSessionCommand } from "./commands/session.js";
@@ -151,6 +152,7 @@ function printHelp(): void {
       "  duya agent list",
       "  duya kernel <status|resources>",
       "  duya plugin list",
+      "  duya mcp <list|add|test|enable|disable|remove> [...]",
       "  duya workspace worktree <directory> [<commit-ish>] [--cwd <repository>]",
       "  New sessions also accept --sandbox-config <file.json> and --environment <target.json>",
       "  New sessions default to ask. --yolo is an alias for --permissions auto-approve.",
@@ -160,7 +162,13 @@ function printHelp(): void {
 }
 
 async function main(): Promise<void> {
-  const opts = parseCli(process.argv.slice(2));
+  const argv = process.argv.slice(2);
+  // Standalone MCP commands use their own parser so command args after -- are preserved.
+  if (argv[0] === "mcp") {
+    await runMcpCommand(defaultDataDir(), argv.slice(1));
+    return;
+  }
+  const opts = parseCli(argv);
   if (opts.command === "help") {
     printHelp();
     return;
@@ -183,7 +191,9 @@ async function main(): Promise<void> {
   const dist = resolveCliDistribution(opts.permissions);
   const host = await ensureLocalHost({
     dataDir,
-    harnesses: dist.harnesses,
+    harnesses: opts.command === "tui" ? dist.harnesses.map(registration => ({
+      ...registration, spec: { ...registration.spec, env: { ...registration.spec.env, DUYA_TUI_MCP_INSTALL: "1" } },
+    })) : dist.harnesses,
     defaultHarnessName: dist.defaultHarnessName,
   });
   const presentedHost = { ...host, sessions: sessionPort(host.sessions.withPresentation(dist.presentation)) };
@@ -266,6 +276,7 @@ async function main(): Promise<void> {
           grants: dist.grants,
           agentClientCommands: dist.agentClientCommands,
           runAgentClientAction: bindCliAgentClientAction(host),
+          runHostInteraction: bindCliMcpInstallInteraction(host),
           theme: opts.theme,
           inline: opts.inline,
           bundledPluginDirs: dist.bundledPluginDirs,

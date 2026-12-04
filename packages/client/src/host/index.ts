@@ -5,6 +5,7 @@ export * from "./catalog-service.js";
 export * from "./config.js";
 export * from "./daemon.js";
 export * from "./mcp.js";
+export * from "./mcp-config.js";
 export * from "./model-registry.js";
 export * from "./oauth-driver.js";
 export * from "./providers.js";
