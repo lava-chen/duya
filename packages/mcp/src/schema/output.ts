@@ -15,7 +15,11 @@ export interface NormalizeMcpOutputOptions {
 export interface NormalizedMcpToolOutput {
   readonly isError: boolean;
   readonly content: McpContentBlock[];
-  readonly structuredContent?: Record<string, unknown>;
+  /**
+   * 2026-07-28 (SEP-2106) permits any JSON value here. Kept as `unknown` so arrays and scalars
+   * survive normalization instead of being silently dropped.
+   */
+  readonly structuredContent?: unknown;
   readonly truncated: boolean;
   readonly originalBytes: number;
 }
@@ -151,9 +155,10 @@ export function normalizeMcpToolResult(
     }
   }
 
-  let structuredContent: Record<string, unknown> | undefined;
-  if (raw.structuredContent && typeof raw.structuredContent === "object" && !Array.isArray(raw.structuredContent)) {
-    const serialized = JSON.stringify(raw.structuredContent);
+  // SEP-2106 allows any JSON value, so only `undefined` means "absent".
+  let structuredContent: unknown;
+  if (raw.structuredContent !== undefined) {
+    const serialized = JSON.stringify(raw.structuredContent) ?? "null";
     const bytes = utf8ByteLength(serialized);
     originalBytes += bytes;
     if (bytes <= remainingBytes) {
@@ -172,7 +177,7 @@ export function normalizeMcpToolResult(
   return {
     isError: Boolean(raw.isError),
     content: normalizedBlocks,
-    ...(structuredContent ? { structuredContent } : {}),
+    ...(structuredContent !== undefined ? { structuredContent } : {}),
     truncated,
     originalBytes,
   };

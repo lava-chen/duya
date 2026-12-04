@@ -242,8 +242,12 @@ export function buildCollisionFreeToolNames(
 }
 
 /**
- * Ensures an MCP tool's `inputSchema` is a valid JSON Schema object accepted by LLM providers
- * (guarantees `type: "object"` and `properties: {}`).
+ * Normalizes an MCP tool's `inputSchema` into a JSON Schema object LLM providers can accept.
+ *
+ * MCP 2026-07-28 (SEP-2106) allows any JSON Schema 2020-12 keyword, including `$ref` and the
+ * composition keywords, so those are preserved verbatim. Only genuinely malformed schemas are
+ * coerced: a non-object input, or an object that declares neither `type` nor any composition /
+ * reference keyword (such a schema would be rejected by function-calling APIs).
  */
 export function sanitizeToolInputSchema(schema: unknown): Record<string, unknown> {
   if (!schema || typeof schema !== "object" || Array.isArray(schema)) {
@@ -251,10 +255,15 @@ export function sanitizeToolInputSchema(schema: unknown): Record<string, unknown
   }
   const obj = schema as Record<string, unknown>;
   const out: Record<string, unknown> = { ...obj };
-  if (out.type !== "object") {
+
+  const hasComposition = ["$ref", "allOf", "anyOf", "oneOf", "not"].some((k) => k in obj);
+  if (out.type === undefined && !hasComposition) {
     out.type = "object";
   }
-  if (!out.properties || typeof out.properties !== "object" || Array.isArray(out.properties)) {
+  if (
+    out.type === "object" &&
+    (!out.properties || typeof out.properties !== "object" || Array.isArray(out.properties))
+  ) {
     out.properties = {};
   }
   return out;

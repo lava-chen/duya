@@ -883,6 +883,7 @@ export class McpManager {
       state: entry.state,
       trustFingerprint: entry.trustFingerprint,
       protocolVersion: entry.catalog?.protocolVersion ?? entry.session?.protocolVersion ?? null,
+      modern: entry.catalog?.modern ?? entry.session?.isModern ?? false,
       serverInfo: entry.catalog?.serverInfo ?? entry.session?.serverInfo ?? null,
       toolCount: entry.catalog?.tools.length ?? 0,
       resourceCount: entry.catalog?.resources.length ?? 0,

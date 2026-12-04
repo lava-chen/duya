@@ -76,6 +76,8 @@ export type McpServerState =
 
 export interface McpDiscoveredCatalog {
   protocolVersion: string;
+  /** True when `protocolVersion` is a modern (stateless, per-request `_meta`) revision. */
+  modern: boolean;
   serverInfo: McpImplementationInfo;
   capabilities: McpServerCapabilities;
   tools: McpTool[];
@@ -83,6 +85,11 @@ export interface McpDiscoveredCatalog {
   resourceTemplates: McpResourceTemplate[];
   prompts: McpPrompt[];
   fetchedAtMs: number;
+  /** 2026-07-28 cache hint from the server; `undefined` for legacy servers. */
+  ttlMs?: number;
+  cacheScope?: "public" | "private";
+  /** Versions the server advertised via `server/discover`; empty for legacy servers. */
+  supportedVersions?: string[];
 }
 
 /**
@@ -100,6 +107,8 @@ export interface McpServerSnapshot {
   readonly state: McpServerState;
   readonly trustFingerprint: string | null;
   readonly protocolVersion: string | null;
+  /** True when the negotiated revision is modern (stateless). */
+  readonly modern: boolean;
   readonly serverInfo: McpImplementationInfo | null;
   readonly toolCount: number;
   readonly resourceCount: number;

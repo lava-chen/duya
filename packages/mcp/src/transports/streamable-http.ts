@@ -2,8 +2,27 @@ import type { McpOAuthCoordinator } from "../auth/oauth.js";
 import type { McpOAuthClientConfig } from "../auth/types.js";
 import type { McpStreamableHttpTransportConfig } from "../schema/config.js";
 import { McpError } from "../schema/errors.js";
-import { LATEST_MCP_PROTOCOL_VERSION, type JsonRpcMessage } from "../schema/protocol.js";
-import type { McpTransport, McpTransportHandlers } from "./types.js";
+import {
+  LATEST_LEGACY_MCP_PROTOCOL_VERSION,
+  MCP_ERROR_HEADER_MISMATCH,
+  MCP_ERROR_MISSING_CLIENT_CAPABILITY,
+  MCP_ERROR_UNSUPPORTED_PROTOCOL_VERSION,
+  isModernProtocolVersion,
+  type JsonRpcMessage,
+} from "../schema/protocol.js";
+import type {
+  McpStreamHandle,
+  McpTransport,
+  McpTransportHandlers,
+} from "./types.js";
+
+/** Hard cap on a single JSON response body; a hostile server must not be able to OOM the host. */
+const MAX_JSON_BODY_BYTES = 8 * 1024 * 1024;
+/** Hard cap on one SSE event payload. */
+const MAX_SSE_EVENT_BYTES = 8 * 1024 * 1024;
+
+/** Methods whose `Mcp-Name` header mirrors `params.name` or `params.uri`. */
+const MCP_NAME_FROM_PARAMS = new Set(["tools/call", "resources/read", "prompts/get"]);
 
 export interface StreamableHttpTransportOptions {
   serverId: string;
@@ -63,12 +82,73 @@ async function cancelBodySafely(res: Response): Promise<void> {
 }
 
 /**
+ * RFC 9110 header values are limited to visible ASCII plus space/tab. Anything else — and any
+ * plain value that would collide with the sentinel itself — must be Base64-wrapped, otherwise
+ * a tool name could smuggle CR/LF into the header block.
+ */
+function needsSentinelEncoding(value: string): boolean {
+  if (value.startsWith("=?base64?") && value.endsWith("?=")) return true;
+  if (value !== value.trim()) return true;
+  for (let i = 0; i < value.length; i++) {
+    const code = value.charCodeAt(i);
+    const isVisibleAscii = code >= 0x21 && code <= 0x7e;
+    const isSpaceOrTab = code === 0x20 || code === 0x09;
+    if (!isVisibleAscii && !isSpaceOrTab) return true;
+  }
+  return false;
+}
+
+function encodeHeaderValue(value: string): string {
+  if (!needsSentinelEncoding(value)) return value;
+  const b64 = Buffer.from(value, "utf8").toString("base64");
+  return `=?base64?${b64}?=`;
+}
+
+/**
+ * Reads a response body with a hard byte ceiling so an unbounded body cannot exhaust memory.
+ */
+async function readBodyWithLimit(res: Response, maxBytes: number): Promise<string> {
+  const reader = res.body?.getReader();
+  if (!reader) return "";
+  const decoder = new TextDecoder();
+  let total = 0;
+  let out = "";
+  try {
+    while (true) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      total += value.byteLength;
+      if (total > maxBytes) {
+        await reader.cancel().catch(() => {});
+        throw new McpError({
+          code: "protocol_error",
+          message: `MCP response body exceeded ${maxBytes} bytes`,
+        });
+      }
+      out += decoder.decode(value, { stream: true });
+    }
+    out += decoder.decode();
+    return out;
+  } finally {
+    try {
+      await reader.cancel();
+    } catch {
+      // Ignore cancel errors on already-closed stream.
+    }
+  }
+}
+
+/**
  * CRLF-safe SSE stream parser that extracts JSON-RPC messages from `data:` events.
+ *
+ * 2026-07-28 removed SSE resumability, so `id:` / `event:` fields and `Last-Event-ID` are
+ * deliberately ignored; a broken stream simply loses the in-flight request.
  */
 async function readSseJsonRpcStream(
   res: Response,
   onMessage: (msg: JsonRpcMessage) => void,
   signal?: AbortSignal,
+  onStreamEnd?: () => void,
 ): Promise<void> {
   const reader = res.body?.getReader();
   if (!reader) return;
@@ -76,11 +156,13 @@ async function readSseJsonRpcStream(
   const decoder = new TextDecoder();
   let buffer = "";
   let dataLines: string[] = [];
+  let eventBytes = 0;
 
   const flushEvent = () => {
     if (dataLines.length === 0) return;
     const payload = dataLines.join("\n").trim();
     dataLines = [];
+    eventBytes = 0;
     if (!payload) return;
     try {
       const parsed = JSON.parse(payload) as unknown;
@@ -116,7 +198,16 @@ async function readSseJsonRpcStream(
         if (line.startsWith(":")) continue;
         if (line.startsWith("data:")) {
           const val = line.slice(5);
-          dataLines.push(val.startsWith(" ") ? val.slice(1) : val);
+          const payload = val.startsWith(" ") ? val.slice(1) : val;
+          eventBytes += Buffer.byteLength(payload, "utf8");
+          if (eventBytes > MAX_SSE_EVENT_BYTES) {
+            await reader.cancel().catch(() => {});
+            throw new McpError({
+              code: "protocol_error",
+              message: `MCP SSE event exceeded ${MAX_SSE_EVENT_BYTES} bytes`,
+            });
+          }
+          dataLines.push(payload);
         }
       }
     }
@@ -132,11 +223,26 @@ async function readSseJsonRpcStream(
     } catch {
       // Ignore cancel errors on already-closed stream.
     }
+    onStreamEnd?.();
+  }
+}
+
+function extractRpcErrorCode(body: string): number | null {
+  try {
+    const parsed = JSON.parse(body) as { error?: { code?: unknown } };
+    const code = parsed?.error?.code;
+    return typeof code === "number" ? code : null;
+  } catch {
+    return null;
   }
 }
 
 /**
- * MCP Streamable HTTP Transport (Phase 1: POST JSON + SSE response stream, Mcp-Session-Id, DELETE).
+ * MCP Streamable HTTP transport.
+ *
+ * Modern (2026-07-28) mode is stateless: no `Mcp-Session-Id`, no DELETE teardown, and every POST
+ * carries `MCP-Protocol-Version` / `Mcp-Method` / `Mcp-Name`. Legacy mode keeps the session
+ * lifecycle so pre-2026 servers keep working.
  */
 export class StreamableHttpTransport implements McpTransport {
   readonly type = "streamable-http" as const;
@@ -144,8 +250,14 @@ export class StreamableHttpTransport implements McpTransport {
   private readonly fetchImpl: typeof fetch;
   private handlers: McpTransportHandlers | null = null;
   private sessionId: string | null = null;
-  private protocolVersion: string = LATEST_MCP_PROTOCOL_VERSION;
+  /**
+   * Defaults to the newest legacy revision: until `server/discover` proves the server is modern,
+   * we must keep the session lifecycle and omit modern-only headers, otherwise a legacy server
+   * could reject the probe or we would drop its session id.
+   */
+  private protocolVersion: string = LATEST_LEGACY_MCP_PROTOCOL_VERSION;
   private closed = false;
+  private readonly openStreams = new Set<McpStreamHandle>();
 
   constructor(private readonly options: StreamableHttpTransportOptions) {
     this.endpointUrl = validateMcpHttpUrl(
@@ -164,6 +276,10 @@ export class StreamableHttpTransport implements McpTransport {
     return this.sessionId;
   }
 
+  private get isModern(): boolean {
+    return isModernProtocolVersion(this.protocolVersion);
+  }
+
   async start(handlers: McpTransportHandlers): Promise<void> {
     if (this.closed) {
       throw new McpError({
@@ -175,16 +291,35 @@ export class StreamableHttpTransport implements McpTransport {
     this.handlers = handlers;
   }
 
-  private async buildHeaders(overrideBearer?: string): Promise<Record<string, string>> {
+  private async buildHeaders(
+    overrideBearer?: string,
+    message?: JsonRpcMessage,
+  ): Promise<Record<string, string>> {
     const headers: Record<string, string> = {
       "content-type": "application/json",
       accept: "application/json, text/event-stream",
       "mcp-protocol-version": this.protocolVersion,
     };
+
+    if (this.isModern && message && "method" in message) {
+      headers["mcp-method"] = encodeHeaderValue(message.method);
+      if (MCP_NAME_FROM_PARAMS.has(message.method)) {
+        const params = message.params ?? {};
+        const rawName = typeof params.name === "string" ? params.name : params.uri;
+        if (typeof rawName === "string") {
+          headers["mcp-name"] = encodeHeaderValue(rawName);
+        }
+      }
+    }
+
     const baseHeaders = this.options.resolvedHeaders ?? this.options.config.headers;
     if (baseHeaders) {
       for (const [k, v] of Object.entries(baseHeaders)) {
-        headers[k.toLowerCase()] = v;
+        const key = k.toLowerCase();
+        // Protocol-owned headers must not be overridable by user config: a mismatch between the
+        // header and the body makes the server reject the request with -32020 HeaderMismatch.
+        if (key === "mcp-protocol-version" || key === "mcp-method" || key === "mcp-name") continue;
+        headers[key] = v;
       }
     }
     if (overrideBearer) {
@@ -223,7 +358,7 @@ export class StreamableHttpTransport implements McpTransport {
       );
     }
 
-    let res = await this.postOnce(message, await this.buildHeaders(usedToken), signal);
+    let res = await this.postOnce(message, await this.buildHeaders(usedToken, message), signal);
 
     // Bounded single 401 refresh + retry (strictly before any response body/delta is consumed).
     if (res.status === 401 && this.options.oauth && usedToken) {
@@ -232,12 +367,15 @@ export class StreamableHttpTransport implements McpTransport {
         this.options.oauth.config,
         { forceRefresh: true, rejectedToken: usedToken, signal },
       );
-      res = await this.postOnce(message, await this.buildHeaders(refreshedToken), signal);
+      res = await this.postOnce(message, await this.buildHeaders(refreshedToken, message), signal);
     }
 
-    const returnedSession = res.headers.get("mcp-session-id");
-    if (returnedSession) {
-      this.sessionId = returnedSession;
+    // Legacy only: 2026-07-28 removed protocol-level sessions entirely.
+    if (!this.isModern) {
+      const returnedSession = res.headers.get("mcp-session-id");
+      if (returnedSession) {
+        this.sessionId = returnedSession;
+      }
     }
 
     if (res.status === 401 || res.status === 403) {
@@ -256,7 +394,37 @@ export class StreamableHttpTransport implements McpTransport {
     }
 
     if (!res.ok) {
-      await cancelBodySafely(res);
+      // A 4xx body can carry a modern JSON-RPC error. Surface it as a typed error instead of a
+      // generic transport failure so session-level era detection can act on it.
+      const body = await readBodyWithLimit(res, MAX_JSON_BODY_BYTES).catch(() => "");
+      const rpcCode = extractRpcErrorCode(body);
+      if (rpcCode === MCP_ERROR_UNSUPPORTED_PROTOCOL_VERSION) {
+        throw new McpError({
+          code: "unsupported_protocol_version",
+          serverId: this.options.serverId,
+          rpcCode,
+          message: `MCP server '${this.options.serverId}' does not support protocol version '${this.protocolVersion}'`,
+          retryable: false,
+        });
+      }
+      if (rpcCode === MCP_ERROR_HEADER_MISMATCH) {
+        throw new McpError({
+          code: "header_mismatch",
+          serverId: this.options.serverId,
+          rpcCode,
+          message: `MCP server '${this.options.serverId}' rejected request headers (HTTP ${res.status})`,
+          retryable: false,
+        });
+      }
+      if (rpcCode === MCP_ERROR_MISSING_CLIENT_CAPABILITY) {
+        throw new McpError({
+          code: "missing_client_capability",
+          serverId: this.options.serverId,
+          rpcCode,
+          message: `MCP server '${this.options.serverId}' requires an unadvertised client capability`,
+          retryable: false,
+        });
+      }
       throw new McpError({
         code: "transport_error",
         serverId: this.options.serverId,
@@ -278,9 +446,23 @@ export class StreamableHttpTransport implements McpTransport {
     }
 
     if (contentType.includes("application/json")) {
+      let text: string;
+      try {
+        text = await readBodyWithLimit(res, MAX_JSON_BODY_BYTES);
+      } catch (err) {
+        if (err instanceof McpError) {
+          throw new McpError({
+            code: err.code,
+            serverId: this.options.serverId,
+            message: err.message,
+            cause: err,
+          });
+        }
+        throw err;
+      }
       let body: unknown;
       try {
-        body = await res.json();
+        body = JSON.parse(text);
       } catch (err) {
         throw new McpError({
           code: "protocol_error",
@@ -302,6 +484,92 @@ export class StreamableHttpTransport implements McpTransport {
     }
 
     await cancelBodySafely(res);
+  }
+
+  /**
+   * Opens a long-lived `subscriptions/listen` response stream. The POST is issued and the SSE
+   * body is pumped in the background so ordinary requests are never blocked behind it.
+   */
+  async openStream(
+    message: JsonRpcMessage,
+    onMessage: (msg: JsonRpcMessage) => void,
+    signal?: AbortSignal,
+  ): Promise<McpStreamHandle> {
+    if (this.closed) {
+      throw new McpError({
+        code: "transport_error",
+        serverId: this.options.serverId,
+        message: "StreamableHttpTransport is closed",
+      });
+    }
+
+    let usedToken: string | undefined;
+    if (this.options.oauth) {
+      usedToken = await this.options.oauth.coordinator.resolveAccessToken(
+        this.options.oauth.config,
+        { signal },
+      );
+    }
+    const res = await this.postOnce(message, await this.buildHeaders(usedToken, message), signal);
+    if (!res.ok) {
+      const body = await readBodyWithLimit(res, MAX_JSON_BODY_BYTES).catch(() => "");
+      throw new McpError({
+        code: "transport_error",
+        serverId: this.options.serverId,
+        message: `MCP subscriptions/listen failed with HTTP ${res.status}${body ? `: ${body.slice(0, 200)}` : ""}`,
+        retryable: res.status >= 500 || res.status === 429,
+      });
+    }
+
+    const controller = new AbortController();
+    const onAbort = () => controller.abort();
+    signal?.addEventListener("abort", onAbort, { once: true });
+
+    let resolveClosed!: () => void;
+    const closed = new Promise<void>((resolve) => {
+      resolveClosed = resolve;
+    });
+
+    const handle: McpStreamHandle = {
+      closed,
+      close: async () => {
+        signal?.removeEventListener("abort", onAbort);
+        controller.abort();
+        this.openStreams.delete(handle);
+        resolveClosed();
+      },
+    };
+    this.openStreams.add(handle);
+
+    const contentType = (res.headers.get("content-type") ?? "").toLowerCase();
+    if (!contentType.includes("text/event-stream")) {
+      // Server answered with a single JSON object: the subscription ended immediately.
+      const text = await readBodyWithLimit(res, MAX_JSON_BODY_BYTES).catch(() => "");
+      try {
+        const parsed = JSON.parse(text) as unknown;
+        if (parsed && typeof parsed === "object" && (parsed as { jsonrpc?: unknown }).jsonrpc === "2.0") {
+          onMessage(parsed as JsonRpcMessage);
+        }
+      } catch {
+        // Ignore non-JSON body.
+      }
+      this.openStreams.delete(handle);
+      resolveClosed();
+      return handle;
+    }
+
+    // Pump in the background: closing the SSE stream is the HTTP cancellation signal.
+    void readSseJsonRpcStream(res, onMessage, controller.signal, () => {
+      this.openStreams.delete(handle);
+      signal?.removeEventListener("abort", onAbort);
+      resolveClosed();
+    }).catch(() => {
+      this.openStreams.delete(handle);
+      signal?.removeEventListener("abort", onAbort);
+      resolveClosed();
+    });
+
+    return handle;
   }
 
   private async postOnce(
@@ -343,7 +611,14 @@ export class StreamableHttpTransport implements McpTransport {
     const handlers = this.handlers;
     this.handlers = null;
 
-    if (sid) {
+    for (const stream of [...this.openStreams]) {
+      await stream.close().catch(() => {});
+    }
+    this.openStreams.clear();
+
+    // Legacy only: modern servers hold no protocol-level session, and spec-compliant ones
+    // answer GET/DELETE with 405.
+    if (sid && !this.isModern) {
       try {
         const headers = await this.buildHeaders();
         headers["mcp-session-id"] = sid;
