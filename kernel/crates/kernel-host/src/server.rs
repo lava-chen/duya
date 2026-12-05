@@ -346,6 +346,25 @@ async fn handle_ws_connection(
             }
             continue;
         }
+        if auth.is_some() && op == "config.models.test_api_key" {
+            let tx = out_tx.clone();
+            tokio::spawn(async move {
+                match crate::local_settings::test_model_api_key(payload).await {
+                    Ok(value) => send_ok(&tx, id, value),
+                    Err(error) => send_err(&tx, id, error),
+                }
+            });
+            continue;
+        }
+        if auth.is_some() && matches!(op.as_str(), "config.attachments.put" | "config.attachments.get") {
+            let authorized_actor = payload["actorId"].as_str()
+                .filter(|actor| crate::local_settings::attachments::is_actor_id(actor))
+                .is_some_and(|actor| host.storage.get_actor(actor).is_ok_and(|record| record.is_some()));
+            if !authorized_actor {
+                send_err(&out_tx, id, KernelError::new(KernelErrorCode::ActorNotFound, "Attachment session not found"));
+                continue;
+            }
+        }
         if let Some(settings) = auth.as_ref().filter(|_| op.starts_with("config.")) {
             let settings = settings.clone();
             let tx = out_tx.clone();

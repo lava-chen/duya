@@ -1,6 +1,6 @@
 import React, { useCallback, useMemo } from "react";
 import {
-  Icon, IconButton, ListItemLabel, ListRow, ListSectionHeader,
+  HoverCard, Icon, IconButton, ListItemLabel, ListRow, ListSectionHeader, type HoverCardDetail,
   Menu, MenuItem, MenuSectionLabel, MenuSeparator, MenuSubmenu,
 } from "@duya/ui/primitives";
 import type { SessionSummary } from "@duya/plugin/session";
@@ -70,10 +70,14 @@ function SessionRow({ session, ctx, active, runningActorId, now, unread, archive
   const labels = shellMessages(useUiLocale());
   const title = sessionTitle(session, ctx, labels.newSession);
   const bucket = statusBucket(session, runningActorId);
+  const environment = session.environmentKind === "local" ? labels.environmentLocal
+    : session.environmentKind === "ssh" ? "SSH" : session.environmentKind === "container" ? labels.environmentContainer : undefined;
+  const details: HoverCardDetail[] = session.workspace
+    ? [{ icon: "folder", text: session.workspace, secondary: environment }]
+    : environment ? [{ icon: "computer", text: environment }] : [];
   return (
-    <div className={styles.sessionRow} data-active={active || undefined} data-unread={unread || undefined}>
-      {/* Three trailing cells keep the row controls aligned with the section header columns. */}
-      <ListRow selected={active} actions={[
+    <HoverCard className={styles.sessionRow} data-active={active || undefined} data-unread={unread || undefined} title={title} details={details}>
+      {descriptionId => <ListRow selected={active} actions={[
         <span key="copy" className={styles.quick}>
           <IconButton icon="copy" label={labels.copySessionId}
             onClick={() => { void navigator.clipboard?.writeText?.(session.actorId); }} />
@@ -84,7 +88,7 @@ function SessionRow({ session, ctx, active, runningActorId, now, unread, archive
         </span>,
         <span key="time" className={styles.sessionTime}>{relativeTime(session.updatedAtMs, now)}</span>,
       ]}>
-        <button type="button" className={styles.rowButton} title={title} aria-current={active ? "true" : undefined}
+        <button type="button" className={styles.rowButton} aria-describedby={descriptionId} aria-current={active ? "true" : undefined}
           onClick={() => {
             sessionViewStore.markRead(session.actorId);
             void ctx.selectSession?.(session.actorId);
@@ -92,8 +96,8 @@ function SessionRow({ session, ctx, active, runningActorId, now, unread, archive
           <span className={styles.statusDot} data-state={bucket} aria-hidden="true" />
           <span className={styles.sessionTitle}>{title}</span>
         </button>
-      </ListRow>
-    </div>
+      </ListRow>}
+    </HoverCard>
   );
 }
 

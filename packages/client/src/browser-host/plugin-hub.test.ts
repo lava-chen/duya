@@ -1,0 +1,38 @@
+import { describe, expect, it, vi } from "vitest";
+import { mergeMcp, mountedMcp } from "./configuration";
+import { skillMetadata, workspaceSkillInventory } from "./workspace-skills";
+
+describe("Plugin Hub MCP inventory", () => {
+  it("groups exact MCP mounts and counts unique tool descriptors per server", () => {
+    const paths = [
+      "/ext/mcp/docs/tools/search", "/ext/mcp/docs/tools/search", "/ext/mcp/docs/tools/list",
+      "/ext/mcp/docs/resources", "/ext/mcp/calendar/prompts", "/ext/mcp/calendar/tools/",
+      "/ext/mcpish/foo/tools/search", "/ext/other/tools/search", "/ext/mcp//tools/search", "/ext/mcp/incomplete",
+    ];
+    expect(mountedMcp(paths.map(resource => ({ resource })))).toEqual([
+      { id: "docs", tools: 2, toolNames: ["list", "search"] }, { id: "calendar", tools: 0, toolNames: [] },
+    ]);
+  });
+});
+
+it("keeps configured servers distinct from mounted servers", () => {
+  expect(mergeMcp([{ id: "on", tools: 1, toolNames: ["find"] }], [{ id: "off", enabled: false }, { id: "on", enabled: true }])).toEqual([
+    { id: "off", enabled: false, mounted: false, toolNames: [] },
+    { id: "on", enabled: true, mounted: true, toolNames: ["find"] },
+  ]);
+});
+
+it("reads only workspace skill entries and never returns the full body", async () => {
+  const readWorkspaceFile = vi.fn(async () => "---\r\nname: test skill\r\ndescription: Read me\r\n---\r\nprivate instruction body");
+  const inventory = workspaceSkillInventory({
+    listSessions: vi.fn(async () => []),
+    listWorkspaceFiles: vi.fn(async () => ({ entries: [
+      { name: "sample", kind: "dir" as const }, { name: "../outside", kind: "dir" as const },
+      { name: "link", kind: "other" as const },
+    ], next_cursor: null })),
+    readWorkspaceFile,
+  });
+  expect(await inventory.list("actor")).toEqual([{ id: ".duya/skills/sample/SKILL.md", name: "test skill", description: "Read me" }]);
+  expect(readWorkspaceFile).toHaveBeenCalledTimes(1);
+  expect(skillMetadata("# Title\nA short summary", "fallback")).toEqual({ name: "fallback", description: "A short summary" });
+});

@@ -1,3 +1,4 @@
+import { CODING_MCP_INSTALL_KIND, parseMcpInstallProposal } from "../wire/mcp-install.js";
 export { createConversationTuiExtension } from "./conversation.js";
 export { createArtifactsTuiExtension } from "./artifacts.js";
 export { createInteractionTuiExtension } from "./interaction.js";
@@ -240,6 +241,37 @@ export function createCodingTuiExtension(): TuiExtension {
             }
           }
           return makeToolBlock(eph.callId, `${eph.callId}:${eph.lastChunkIndex}:${ctx.theme}`, lines);
+        },
+      });
+
+      api.registerRenderer({
+        id: "duya.coding.mcp-install",
+        tier: "protocol",
+        protocol: CODING_PROTOCOL_ID,
+        uiKind: CODING_MCP_INSTALL_KIND,
+        renderInteraction: (req, cols) => {
+          const proposal = parseMcpInstallProposal(req.payload);
+          if (!proposal) return legacyLines(["Invalid MCP installation request. Press Esc to cancel."]);
+          const details = proposal.transport.kind === "http" ? proposal.transport.url
+            : JSON.stringify([proposal.transport.command, ...proposal.transport.args]);
+          // Do not allow confirmation of a command whose preview cannot be inspected in the TUI.
+          const width = Math.max(4, cols - 4);
+          const chunks: string[] = [];
+          let line = "";
+          for (const character of details) {
+            if (truncateCols(line + character, width) !== line + character) {
+              chunks.push(line);
+              line = "";
+            }
+            line += character;
+          }
+          chunks.push(line);
+          return legacyLines([
+            "Add MCP '" + proposal.id + "' to this user's Duya configuration?",
+            ...chunks,
+            proposal.transport.kind === "stdio" ? "This runs a local program as your user." : "This connects to the shown server.",
+            "Type INSTALL to confirm, or SKIP to decline. Existing session permissions are unchanged.",
+          ]);
         },
       });
 

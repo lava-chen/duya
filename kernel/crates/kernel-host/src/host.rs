@@ -1954,6 +1954,7 @@ impl KernelHost {
                 "grant-policy-update-v1".into(),
                 "network-policy-v1".into(),
                 "workspace-review-v1".into(),
+                "attachments-v1".into(),
                 "remote-environment-v1".into(),
                 "harness-sandbox-v1".into(),
             ],

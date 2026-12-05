@@ -2,8 +2,8 @@ import type { EnvironmentBinding } from "@duya/protocol";
 import type { PresentedHost } from "../../agent-session.js";
 import type { HostModelRegistryService, formatModelProfileLabel } from "@duya/client/host";
 import type { OpenSessionHandle } from "../../agent-session.js";
-import type { AgentCommandDescriptor } from "@duya/agent-coding/presentation";
-import type { GrantSpec } from "@duya/protocol";
+import type { AgentCommandDescriptor, PendingInteraction } from "@duya/agent-coding/presentation";
+import type { GrantSpec, JsonValue } from "@duya/protocol";
 import type {
   TuiExtension as SdkTuiExtension,
   TuiExtensionApi as SdkTuiExtensionApi,
@@ -38,6 +38,10 @@ export type {
 
 export type TuiAgentClientAction = (action: string, session: OpenSessionHandle, argument: string) => Promise<string>;
 
+export type TuiHostInteraction = (
+  session: OpenSessionHandle, pending: PendingInteraction, userInput: string,
+) => Promise<{ value: JsonValue; cancelled?: boolean; notice: string } | undefined>;
+
 export interface TuiShellContext {
   readonly sessions: PresentedHost["sessions"];
   readonly modelProfiles: ReadonlyArray<{ id: string } & ReturnType<typeof formatModelProfileLabel>>;
@@ -50,6 +54,7 @@ export interface TuiShellContext {
   readonly grants: GrantSpec[];
   readonly agentClientCommands?: ReadonlyArray<AgentCommandDescriptor>;
   readonly runAgentClientAction?: TuiAgentClientAction;
+  readonly runHostInteraction?: TuiHostInteraction;
   readonly defaultHarnessName?: string | null;
   readonly defaultProtocol?: string | null;
   readonly defaultTraits?: ReadonlyArray<string>;

@@ -17,12 +17,13 @@ function HarnessMark({ option }: { option: HarnessOption }) {
 }
 
 /** Shell-only footer; discovery and configuration remain host concerns. */
-export function HarnessSwitcher({ current, options, label, fallback, configureLabel, onSelect, onConfigure }: {
+export function HarnessSwitcher({ current, options, label, fallback, configureLabel, hub, onSelect, onConfigure }: {
   current?: string | null;
   options: readonly HarnessOption[];
   label: string;
   fallback: string;
   configureLabel: string;
+  hub?: { label: string; open(): void };
   onSelect(id: string): void;
   onConfigure(): void;
 }) {
@@ -39,6 +40,7 @@ export function HarnessSwitcher({ current, options, label, fallback, configureLa
       </div>
       <MenuSeparator />
     </>}
+    {hub && <MenuItem icon="hub" onClick={hub.open}>{hub.label}</MenuItem>}
     <MenuItem icon="plus" onClick={onConfigure}>{configureLabel}</MenuItem>
   </Menu>;
 }

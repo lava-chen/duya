@@ -1,3 +1,4 @@
+import { attachmentResolver } from "./attachment-store.js";
 import fs from "node:fs";
 import path from "node:path";
 import { startModelProviderServer } from "@duya/ai/provider";
@@ -24,6 +25,7 @@ async function main(): Promise<void> {
     prefix: cfg.prefix,
     profiles: cfg.profiles,
     runtime,
+    resolveAttachment: cfg.dataDir ? attachmentResolver(cfg.dataDir) : undefined,
     resolveProfile: (id) =>
       (cfg.dataDir ? resolvePersistedModelProfile(cfg.dataDir, id) : undefined) ??
       cfg.profiles.find((p) => p.id === id),

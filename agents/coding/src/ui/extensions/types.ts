@@ -1,3 +1,4 @@
+import type { CodingAttachmentDraft } from "../coding-attachments";
 import type { OpenSessionHandle } from "@duya/plugin/session";
 import type { HostSidebar } from "@duya/ui";
 import type { ReactNode } from "react";
@@ -121,11 +122,11 @@ export interface UiShellRenderProps {
   readonly theme: UiThemeMode;
   readonly rawMode: boolean;
   readonly markdown: UiMarkdownService;
-  readonly newChat?: { readonly selectors: ReactNode; readonly pending: boolean; submit(text: string): Promise<boolean> };
+  readonly newChat?: { readonly selectors: ReactNode; readonly pending: boolean; submit(text: string, attachments?: readonly CodingAttachmentDraft[]): Promise<boolean> };
   readonly permissionSession?: Pick<OpenSessionHandle<SessionProjection>, "actorId" | "approveTrap" | "denyTrap" | "readGrantPolicies" | "setGrantPolicies">;
   readonly onRunAgentCommand?: (name: string, argument: string) => Promise<void>;
-  readonly onSend?: (text: string) => Promise<void> | void;
-  readonly onSteer?: (text: string) => Promise<void> | void;
+  readonly onSend?: (text: string, attachments?: readonly CodingAttachmentDraft[]) => Promise<void> | void;
+  readonly onSteer?: (text: string, attachments?: readonly CodingAttachmentDraft[]) => Promise<void> | void;
   readonly onCancel?: () => Promise<void> | void;
   readonly onSelectSession?: (actorId: string) => Promise<void> | void;
   readonly onCreateSession?: (prompt?: string) => Promise<void> | void;

@@ -198,6 +198,7 @@ async fn invoke_uds_provider(
         epoch: None,
         op: "provider.invoke".into(),
         payload: json!({
+            "actor_id": ctx.actor_id,
             "resource": resource,
             "action": action,
             "args": args,

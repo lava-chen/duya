@@ -1,3 +1,4 @@
+import { createMcpInstallExtension } from "./extensions/mcp-install.js";
 import {
   runAgent,
   type ActorLifecycle,
@@ -108,6 +109,7 @@ export interface CodingAgentOptions extends CodingActorOptions {
   idleParkMs?: number;
   /** Discover Kernel-granted MCP capabilities. Default true. */
   enableMcp?: boolean;
+  enableMcpInstall?: boolean;
   mcpOptions?: McpExtensionOptions;
   /** Mount `todo` extension (`todo_write`). Default true. */
   enableTodo?: boolean;
@@ -215,6 +217,7 @@ export async function createCodingAgentDefinition(
     ...(enableQuestion ? [createQuestionExtension<CodingControlState>(options.questionOptions)] : []),
     ...(enableSubagents ? [createSubagentExtension<CodingControlState>(options.subagentOptions)] : []),
     ...(hasMcpTools && mcpExt ? [mcpExt] : []),
+    ...(options.enableMcp !== false && options.enableMcpInstall ? [createMcpInstallExtension()] : []),
     ...(options.extraExtensions ?? []),
   ];
 

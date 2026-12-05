@@ -27,17 +27,84 @@
   .duya-shell-main { min-inline-size: 0; min-block-size: 0; overflow: auto; background: var(--duya-bg-canvas); }
   [data-duya-slot="viewport"] { min-inline-size: 0; block-size: 100%; }
   [data-duya-slot="viewport"] > iframe { display: block; inline-size: 100%; block-size: 100%; border: 0; }
-  [data-duya-slot="hub"] { box-sizing: border-box; max-inline-size: var(--duya-hub-max-width); margin-inline: auto; padding: var(--duya-hub-pad-block) var(--duya-hub-pad-inline); }
-  [data-duya-slot="hub"] > h1 { margin: 0 0 var(--duya-hub-title-gap); font-size: var(--duya-hub-title-size); }
-  .duya-hub-list { border: 1px solid var(--duya-border-subtle); border-radius: var(--duya-radius-md); overflow: hidden; }
-  .duya-hub-list:empty { display: none; }
-  .duya-hub-list > article + article { border-block-start: 1px solid var(--duya-border-subtle); }
-  .duya-hub-entry { display: flex; align-items: center; justify-content: space-between; gap: var(--duya-space-4); inline-size: 100%; padding: var(--duya-hub-entry-pad-block) var(--duya-space-4); border: 0; border-radius: 0; background: var(--duya-bg-surface); color: inherit; box-sizing: border-box; text-align: start; }
+  [data-duya-slot="hub"] {
+    box-sizing: border-box; max-inline-size: var(--duya-hub-max-width); margin-inline: auto;
+    padding: var(--duya-hub-pad-block) clamp(var(--duya-space-3), 3vw, var(--duya-hub-pad-inline)); user-select: none;
+  }
+  [data-duya-slot="hub"] > h1 {
+    position: absolute; inline-size: 1px; block-size: 1px; padding: 0; margin: -1px; overflow: hidden;
+    clip-path: inset(50%); white-space: nowrap; user-select: none;
+  }
+  .duya-hub-toolbar, .duya-hub-filters, .duya-hub-filter-group { display: flex; align-items: center; gap: var(--duya-space-2); }
+  .duya-hub-toolbar { flex-wrap: wrap; }
+  .duya-hub-search { position: relative; display: flex; align-items: center; flex: 1 1 10rem; min-inline-size: 0; }
+  .duya-hub-search > .duya-icon { color: var(--duya-text-secondary); position: absolute; inset-inline-start: var(--duya-space-3); pointer-events: none; }
+  .duya-hub-search > input {
+    inline-size: 100%; min-block-size: var(--duya-hub-search-height); border-radius: var(--duya-radius-pill);
+    padding-inline-start: calc(var(--duya-icon-size) + var(--duya-space-3) + var(--duya-space-2)); user-select: text;
+  }
+  .duya-hub-primary {
+    display: inline-flex; align-items: center; gap: var(--duya-space-1); white-space: nowrap;
+    min-block-size: var(--duya-hub-search-height); border-radius: var(--duya-radius-pill);
+    padding: var(--duya-space-1) var(--duya-space-3);
+    background: var(--duya-text-primary); color: var(--duya-bg-canvas); font-weight: 550;
+  }
+  .duya-hub-primary:not(:disabled):hover { background: color-mix(in srgb, var(--duya-text-primary) 86%, var(--duya-bg-canvas)); }
+  .duya-hub-filters { justify-content: space-between; align-items: start; margin-block-start: var(--duya-space-3); }
+  .duya-hub-filter-group { flex-wrap: wrap; min-inline-size: 0; }
+  .duya-hub-chip {
+    display: inline-flex; align-items: center; gap: var(--duya-space-1); min-block-size: var(--duya-row-height);
+    border: 1px solid var(--duya-border-subtle); border-radius: var(--duya-radius-pill);
+    padding: 0 var(--duya-space-3); background: transparent; color: var(--duya-text-secondary);
+    font: inherit; font-size: .94em; cursor: pointer;
+  }
+  .duya-hub-chip:hover, .duya-hub-chip[aria-pressed="true"], .duya-hub-chip[aria-expanded="true"] {
+    background: var(--duya-bg-selected); color: var(--duya-text-primary);
+  }
+  .duya-hub-chip:focus-visible { outline: 2px solid var(--duya-focus); outline-offset: 2px; }
+  .duya-hub-source { margin-inline-end: var(--duya-space-1); }
+  .duya-hub-content { display: grid; gap: var(--duya-hub-section-gap); margin-block-start: var(--duya-hub-section-gap); }
+  .duya-hub-group h2 { margin: 0; color: var(--duya-text-primary); font-size: 1em; font-weight: 550; }
+  .duya-hub-group h2 span, .duya-hub-empty, .duya-hub-connection { color: var(--duya-text-secondary); }
+  .duya-hub-group h2 span { margin-inline-start: var(--duya-space-1); font-weight: 400; }
+  .duya-hub-list { border-radius: var(--duya-radius-md); background: var(--duya-bg-surface); overflow: hidden; margin-block-start: var(--duya-space-1); }
+  .duya-hub-list > * + * { border-block-start: 1px solid var(--duya-border-subtle); }
+  .duya-hub-list > .duya-list-row { min-block-size: var(--duya-hub-entry-height); }
+  .duya-hub-entry {
+    display: flex; align-items: center; gap: var(--duya-space-2); inline-size: 100%; text-align: start; border: 0;
+    border-radius: var(--duya-radius-item); color: inherit; box-sizing: border-box; padding: var(--duya-space-1); background: transparent;
+  }
+  .duya-hub-entry:not(:disabled):hover, .duya-hub-more:not(:disabled):hover { background: transparent; }
   .duya-hub-entry:focus-visible { outline-offset: -2px; }
-  .duya-hub-copy { display: grid; min-inline-size: 0; gap: var(--duya-hub-copy-gap); overflow-wrap: anywhere; }
+  .duya-hub-mark {
+    display: grid; place-items: center; flex: none; inline-size: var(--duya-hub-mark-size); block-size: var(--duya-hub-mark-size);
+    border-radius: var(--duya-radius-item); background: var(--duya-bg-elevated); overflow: hidden;
+  }
+  .duya-hub-mark > img { inline-size: 100%; block-size: 100%; object-fit: contain; }
+  .duya-hub-copy { display: grid; min-inline-size: 0; gap: var(--duya-hub-copy-gap); }
+  .duya-hub-name { display: flex; align-items: center; gap: var(--duya-space-2); min-inline-size: 0; }
+  .duya-hub-copy strong, .duya-hub-description { min-inline-size: 0; overflow: hidden; text-overflow: ellipsis; }
   .duya-hub-copy strong { font-weight: 550; }
-  .duya-hub-copy small, .duya-hub-state { color: var(--duya-text-secondary); }
-  .duya-hub-state { display: flex; align-items: center; gap: var(--duya-space-2); flex-shrink: 0; font-size: .875em; }
+  .duya-hub-description { color: var(--duya-text-secondary); }
+  .duya-hub-state { flex: none; color: var(--duya-text-secondary); background: var(--duya-bg-elevated); border-radius: var(--duya-radius-pill); padding-inline: var(--duya-space-2); }
+  .duya-hub-more { display: inline-flex; align-items: center; gap: var(--duya-space-1); border: 0; background: transparent; margin-block-start: var(--duya-space-1); color: var(--duya-text-secondary); }
+  .duya-hub-more[aria-expanded="true"] .duya-icon { rotate: 180deg; }
+  .duya-hub-empty { margin: 0; padding: var(--duya-space-3); border: 1px dashed var(--duya-border-subtle); border-radius: var(--duya-radius-md); }
+  .duya-hub-dialog-actions { display: flex; flex-wrap: wrap; gap: var(--duya-space-2); justify-content: end; margin-block-start: var(--duya-space-4); }
+  .duya-hub-empty-panel {
+    box-sizing: border-box; min-block-size: var(--duya-hub-empty-height); display: grid; align-content: center;
+    justify-items: center; text-align: center; padding: var(--duya-hub-section-gap) var(--duya-space-4);
+    border: 1px solid var(--duya-border-subtle); border-radius: var(--duya-radius-md);
+  }
+  .duya-hub-empty-panel > h2 { margin: 0; font-size: 1em; font-weight: 600; }
+  .duya-hub-empty-panel > p { color: var(--duya-text-secondary); max-inline-size: 46ch; margin: var(--duya-space-1) 0 0; }
+  .duya-hub-empty-actions { display: flex; flex-wrap: wrap; justify-content: center; gap: var(--duya-space-2); margin-block-start: var(--duya-space-3); }
+  .duya-hub-empty-actions .duya-button { padding: var(--duya-space-1) var(--duya-space-2); }
+  .duya-hub-workspace { display: grid; gap: var(--duya-space-2); min-inline-size: 0; }
+  .duya-hub-workspace select { min-inline-size: 0; text-overflow: ellipsis; }
+  .duya-hub-metadata { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); align-items: center; gap: var(--duya-space-2); }
+  .duya-hub-metadata > dt { color: var(--duya-text-secondary); }
+  .duya-hub-metadata > dd { margin: 0; text-align: end; overflow-wrap: anywhere; }
   .duya-rail-button { display: grid; place-items: center; inline-size: var(--duya-btn-icon-size); block-size: var(--duya-btn-icon-size); flex: none; border-radius: var(--duya-radius-control); padding: 0; border: 0; background: transparent; color: var(--duya-text-secondary); }
   .duya-rail-button[aria-current="page"], .duya-settings-nav-button[aria-current="page"] { background: var(--duya-bg-selected); color: var(--duya-text-primary); }
   .duya-rail-button:focus-visible, .duya-settings-nav-button:focus-visible { outline-offset: -2px; }

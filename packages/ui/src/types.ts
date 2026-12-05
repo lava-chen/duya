@@ -46,13 +46,36 @@ export interface HostModelInput {
   readonly baseUrl?: string;
 }
 
+export interface HostLocalEnvironmentInput {
+  id?: string;
+  name: string;
+  roots: readonly { path: string; mode: "read_only" | "read_write" }[];
+  cwd: string;
+  envVars: Record<string, string>;
+}
+
+export interface HostLocalEnvironmentPreset extends HostLocalEnvironmentInput { id: string }
+
+export interface HostLocalEnvironmentPort {
+  list(): Promise<readonly HostLocalEnvironmentPreset[]>;
+  save(input: HostLocalEnvironmentInput): Promise<HostLocalEnvironmentPreset>;
+}
+
 /**
  * Host-owned configuration a plug-in view may read or write. Absent when the host
  * has no Kernel connection, so views must degrade instead of assuming it exists.
  */
+export type HostAttachmentSnapshot = { id: string; mimeType: string; bytes: number };
+export interface HostAttachmentPort {
+  put(actorId: string, mimeType: string, base64: string): Promise<HostAttachmentSnapshot>;
+  get(actorId: string, id: string): Promise<HostAttachmentSnapshot & { base64: string }>;
+}
+
 export interface HostConfigPort {
   models(): Promise<HostModels>;
   saveModel(input: HostModelInput): Promise<HostModels>;
+  localEnvironments?: HostLocalEnvironmentPort;
+  attachments?: HostAttachmentPort;
 }
 
 export interface HostSidebarNavigation {

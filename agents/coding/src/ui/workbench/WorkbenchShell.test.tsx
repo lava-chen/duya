@@ -101,7 +101,7 @@ describe("@duya/ui extension-driven WorkbenchShell & SandboxIframeHost", () => {
 
     // Open command palette and filter custom command.
     fireEvent.click(screen.getByLabelText("Open command palette"));
-    const filter = screen.getByLabelText("Search commands & panels…");
+    const filter = screen.getByLabelText("Search sessions, workspaces and commands…");
     fireEvent.change(filter, { target: { value: "custom-ping" } });
     expect(screen.getByText("/custom-ping")).toBeTruthy();
     fireEvent.click(screen.getByText("/custom-ping"));

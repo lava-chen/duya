@@ -1,7 +1,9 @@
+import { CodingAttachments, uploadCodingAttachments, type CodingAttachmentDraft } from "../../coding-attachments";
 import type { HostSidebar } from "@duya/ui";
 import { encodeCodingInput, sendAgentCommand } from "../../../presentation/index.js";
 import { MessageList } from "@duya/ui/agent";
 import { CODING_PROTOCOL_ID } from "../../../protocol.js";
+import { markdownWorkspaceFile } from "../workspace-file-path";
 import { CodingToolGroup, groupCodingTools } from "./tool-groups";
 import React, {
   createContext,
@@ -116,10 +118,21 @@ export function UiSessionTimeline({
         rawMode,
         protocol: projection.protocol,
         traits: projection.traits,
-        markdown: active.markdown,
+        markdown: {
+          ...active.markdown,
+          render: props => active.markdown.render({
+            ...props,
+            resolveFileLink(href) {
+              const file = markdownWorkspaceFile(href, workspace ?? "");
+              if (file === undefined) return undefined;
+              if (!file || !workspace || !openFile) return null;
+              return () => openFile(file.path, file.line);
+            },
+          }),
+        },
         respondInteraction,
       }),
-    [active, theme, rawMode, projection.protocol, projection.traits, respondInteraction],
+    [active, theme, rawMode, projection.protocol, projection.traits, respondInteraction, workspace, openFile],
   );
 
   const segments = useMemo(
@@ -169,8 +182,8 @@ export interface UiShellHostProps {
   readonly onCreateSession?: (prompt?: string) => Promise<void> | void;
   readonly onChooseWorkspace?: () => void;
   readonly hostActions?: ReadonlyArray<UiHostAction>;
-  readonly onSend?: (text: string) => Promise<void> | void;
-  readonly onSteer?: (text: string) => Promise<void> | void;
+  readonly onSend?: (text: string, attachments?: readonly CodingAttachmentDraft[]) => Promise<void> | void;
+  readonly onSteer?: (text: string, attachments?: readonly CodingAttachmentDraft[]) => Promise<void> | void;
   readonly onCancel?: () => Promise<void> | void;
   readonly onRespondInteraction?: (
     id: string,
@@ -226,13 +239,22 @@ export function UiShellHost({
   const projection = propProjection !== undefined ? propProjection : hubSnapshot.activeProjection;
   const sessions = propSessions ?? hubSnapshot.summaries;
   const activeHandle = hub?.getActive() ?? null;
+  const attachmentPort = useContext(CodingAttachments);
 
   const handleSend =
     onSend ??
-    (activeHandle ? async (text: string) => { await activeHandle.send(encodeCodingInput(text)); } : undefined);
+    (activeHandle ? async (text: string, drafts: readonly CodingAttachmentDraft[] = []) => {
+      const attachments = await uploadCodingAttachments(attachmentPort, activeHandle.actorId, drafts);
+      await activeHandle.send(encodeCodingInput(text, { attachments }));
+    } : undefined);
   const handleSteer =
     onSteer ??
-    (activeHandle ? async (text: string) => { await activeHandle.steer(encodeCodingInput(text, { steer: true })); } : undefined);
+    (activeHandle ? async (text: string, drafts: readonly CodingAttachmentDraft[] = []) => {
+      const state = activeHandle.store.getSnapshot() as SessionProjection & { turnId?: string | null };
+      const expectedTurnId = state.turnId ?? undefined;
+      const attachments = await uploadCodingAttachments(attachmentPort, activeHandle.actorId, drafts);
+      await activeHandle.steer(encodeCodingInput(text, { steer: true, expectedTurnId, attachments }));
+    } : undefined);
   const handleCancel =
     onCancel ??
     (activeHandle ? async () => { await activeHandle.cancel("user_cancelled"); } : undefined);

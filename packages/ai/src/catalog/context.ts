@@ -53,7 +53,9 @@ export function estimateBlockTokens(block: ContentBlock): number {
     case "image":
       return 1_500;
     case "blob_ref":
-      return block.mimeType.startsWith("image/") ? 1_500 : estimateTextTokens(block.uri) + 8;
+      return block.mimeType.startsWith("image/") ? 1_500
+        : block.uri.startsWith("duya-attachment:") && block.bytes !== undefined ? block.bytes + 24
+        : estimateTextTokens(block.uri) + 8;
     case "opaque":
       return estimateJsonTokens(block.payload);
   }

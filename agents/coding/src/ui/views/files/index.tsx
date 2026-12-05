@@ -1,3 +1,4 @@
+import { AttachableSelection } from "../../coding-attachments";
 import { Icon, IconButton, Menu, MenuItem, MenuSeparator, MenuSubmenu } from "@duya/ui/primitives";
 import { TreeView, type TreeItem } from "@duya/ui/workspace";
 import { CodeBlock } from "@duya/ui/agent";
@@ -240,8 +241,7 @@ function FilePreview({ port, workspace, path, actorId, wrap, request }: {
   }, [syntax, content]);
   if (error) return <p className={styles.unavailable} role="alert">{labels.readError}</p>;
   if (content === null) return <p className={styles.unavailable} role="status">{labels.loading}</p>;
-  if (!lines) return <CodeBlock className={styles.code} data-wrap={wrap} data-plain tabIndex={0} aria-label={path}>{content}</CodeBlock>;
-  return <CodeBlock className={styles.code} data-wrap={wrap} tabIndex={0} aria-label={path}>
+  const preview = !lines ? <CodeBlock className={styles.code} data-wrap={wrap} data-plain tabIndex={0} aria-label={path}>{content}</CodeBlock> : <CodeBlock className={styles.code} data-wrap={wrap} tabIndex={0} aria-label={path}>
     {lines.map((tokens, index) => <React.Fragment key={index}>
       <span ref={requestedLine === index + 1 ? target : undefined} className={styles.line} data-active={line === index + 1 || undefined} onClick={() => setLine(index + 1)}>
         <span aria-hidden="true" className={styles.lineNumber}>{index + 1}</span>
@@ -249,6 +249,8 @@ function FilePreview({ port, workspace, path, actorId, wrap, request }: {
       </span>{index < lines.length - 1 ? "\n" : null}
     </React.Fragment>)}
   </CodeBlock>;
+  return <AttachableSelection key={path} actorId={actorId} name={path.split("/").at(-1) || "File selection"}
+    origin={{ kind: "workspace_selection", path }}>{preview}</AttachableSelection>;
 }
 
 export function createFilesUiExtension(port?: UiFilesPort): UiExtension {

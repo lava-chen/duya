@@ -55,6 +55,10 @@
       "import": "./dist/registration.js"
     },
     "./duya-plugin.json": "./duya-plugin.json",
+    "./mcp-install": {
+      "types": "./dist/wire/mcp-install.d.ts",
+      "import": "./dist/wire/mcp-install.js"
+    },
     "./presentation": {
       "types": "./dist/presentation/index.d.ts",
       "import": "./dist/presentation/index.js"

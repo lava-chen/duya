@@ -18,6 +18,12 @@ export interface SystemPart {
   cacheHint?: CacheHint;
 }
 
+export type AttachmentOrigin =
+  | { kind: "local_file" | "clipboard" }
+  | { kind: "workspace_selection"; path: string }
+  | { kind: "agent_reply_selection"; entryId: string }
+  | { kind: "mcp_resource"; serverId: string; uri: string };
+
 export type ContentBlock =
   | { type: "text"; text: string; cacheHint?: CacheHint; phase?: "commentary" | "final_answer"; providerMeta?: Record<string, unknown> }
   | { type: "image"; url: string; mimeType?: string; cacheHint?: CacheHint }
@@ -32,7 +38,7 @@ export type ContentBlock =
     }
   | { type: "tool_use"; id: string; name: string; input: Record<string, unknown>; providerMeta?: Record<string, unknown> }
   | { type: "tool_result"; toolUseId: string; ok: boolean; content: string; cacheHint?: CacheHint }
-  | { type: "blob_ref"; uri: string; mimeType: string; sha256?: string; bytes?: number; cacheHint?: CacheHint }
+  | { type: "blob_ref"; uri: string; mimeType: string; name?: string; attachmentOrigin?: AttachmentOrigin; sha256?: string; bytes?: number; cacheHint?: CacheHint }
   | { type: "opaque"; provider: string; payload: unknown };
 
 export function flattenSystemPrompt(system?: string | ReadonlyArray<SystemPart>): string {
@@ -196,6 +202,8 @@ export interface AuthAccountMeta {
   authType: "api_key" | "oauth";
   label: string;
   status: "ready" | "expired" | "needs_reauth" | "error";
+  /** Required for an API key registered to a custom compatible origin. */
+  endpointOrigin?: string;
   expiresAt?: number;
 }
 

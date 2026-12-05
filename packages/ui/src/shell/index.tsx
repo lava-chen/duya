@@ -42,24 +42,7 @@ export function RailButton({ label, current, disabled, onClick, children }: {
     disabled={disabled} onClick={onClick}>{children}</Button>;
 }
 
-export function PluginHubList({ title, children, empty }: { title: string; children: ReactNode; empty?: ReactNode }) {
-  return <section data-duya-slot="hub">
-    <h1>{title}</h1>
-    <div className="duya-hub-list">{children}</div>
-    {empty}
-  </section>;
-}
-export function PluginHubItem({ title, description, status, trailingIcon, open, label, disabled }: {
-  title: string; description?: string | null; status: string; trailingIcon?: ReactNode;
-  open?: () => void; label?: string; disabled?: boolean;
-}) {
-  const copy = <>
-    <span className="duya-hub-copy"><strong>{title}</strong>{description && <small>{description}</small>}</span>
-    <span className="duya-hub-state">{status}{trailingIcon}</span>
-  </>;
-  return <article>{open ? <Button className="duya-hub-entry" aria-label={label} onClick={open} disabled={disabled}>{copy}</Button>
-    : <div className="duya-hub-entry">{copy}</div>}</article>;
-}
+export { PluginHubEmpty, PluginHubGroup, PluginHubItem, PluginHubList, PluginHubSearch } from "./plugin-hub";
 export function PluginViewport({ id, hidden, children }: { id: string; hidden?: boolean; children: ReactNode }) {
   return <div data-duya-slot="viewport" data-duya-plugin={id} hidden={hidden}>{children}</div>;
 }

@@ -24,6 +24,7 @@
     line-height: var(--duya-field-line-height);
     padding: 3px var(--duya-row-pad-x);
   }
+  .duya-settings-choice { display: flex; align-items: center; justify-content: space-between; gap: var(--duya-space-2); }
   .duya-settings-control > * { min-inline-size: 0; max-inline-size: 100%; }
   .duya-settings-fields, .duya-settings-fields > label { display: grid; gap: 6px; }
   .duya-settings-fields { gap: 12px; }
@@ -31,3 +32,55 @@
   .duya-settings-actions { display: flex; justify-content: flex-end; gap: 8px; }
 }
 
+
+@layer duya.primitives {
+  .duya-dialog:has(.duya-model-browser, .duya-model-setup-heading) {
+    --duya-dialog-radius: var(--duya-radius-md);
+  }
+  .duya-dialog:has(.duya-model-browser) { --duya-dialog-width: 52rem; }
+  .duya-model-browser, .duya-model-browser-body { display: grid; gap: var(--duya-space-3); min-inline-size: 0; }
+  .duya-model-browser-search { position: relative; }
+  .duya-model-browser-search > .duya-icon {
+    position: absolute; inset-inline-start: var(--duya-space-3); inset-block-start: 50%;
+    translate: 0 -50%; color: var(--duya-text-secondary); pointer-events: none; z-index: 1;
+  }
+  .duya-model-browser-search > .duya-input:not([type="checkbox"]) {
+    inline-size: 100%; padding-inline-start: calc(2 * var(--duya-space-3) + var(--duya-icon-size));
+  }
+  .duya-model-browser-body { grid-template-columns: minmax(7rem, 20%) minmax(0, 1fr); align-items: start; }
+  .duya-model-browser-nav { display: grid; gap: var(--duya-space-1); }
+  .duya-model-browser-nav > .duya-button {
+    display: flex; align-items: center; justify-content: space-between; gap: var(--duya-space-2);
+    background: transparent; border-color: transparent; border-radius: var(--duya-radius-item); text-align: start;
+  }
+  .duya-model-browser-nav > .duya-button[aria-pressed="true"] { background: var(--duya-bg-selected); }
+  .duya-model-browser-nav small { color: var(--duya-text-secondary); font-variant-numeric: tabular-nums; }
+  .duya-model-browser-results {
+    display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 13rem), 1fr)); align-items: start; gap: var(--duya-space-2);
+    max-block-size: min(28rem, 52dvh); overflow: auto; padding: 2px;
+  }
+  .duya-model-provider-card {
+    display: flex; align-items: center; gap: var(--duya-space-2); text-align: start;
+    min-block-size: 50px; border-radius: var(--duya-radius-item); background: var(--duya-bg-elevated);
+  }
+  .duya-model-provider-icon {
+    display: grid; place-items: center; flex: none;
+    inline-size: var(--duya-btn-icon-size); block-size: var(--duya-btn-icon-size);
+    border-radius: var(--duya-radius-control);
+    background: var(--duya-bg-surface);
+  }
+  /* Fixed light tile preserves contrast for provider marks that ship with dark ink. */
+  .duya-model-provider-icon:has(> img) { background: #fff; }
+  .duya-model-provider-icon > img {
+    display: block; inline-size: var(--duya-icon-size); block-size: var(--duya-icon-size);
+    object-fit: contain; user-select: none; pointer-events: none;
+  }
+  .duya-model-provider-meta { display: grid; gap: var(--duya-space-1); min-inline-size: 0; }
+  .duya-model-provider-meta > :is(strong, small) { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .duya-model-provider-meta > small { color: var(--duya-text-secondary); }
+  .duya-model-setup-heading { display: flex; align-items: center; gap: var(--duya-space-3); margin-block-end: var(--duya-space-3); }
+  @media (max-width: 480px) {
+    .duya-model-browser-body { grid-template-columns: minmax(0, 1fr); }
+    .duya-model-browser-nav { display: flex; flex-wrap: wrap; }
+  }
+}

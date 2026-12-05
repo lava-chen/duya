@@ -9,7 +9,6 @@ export async function prepareCodingDev(options = {}) {
     socketPath: process.env.DUYA_KERNEL_SOCKET?.trim() || undefined,
     harnesses: [harness],
     defaultHarnessName: harness.name,
-    mcpServers: [],
     ...options,
   });
 }

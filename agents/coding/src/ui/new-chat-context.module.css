@@ -1,4 +1,44 @@
 @layer duya.plugin {
   .trigger { max-inline-size: min(17rem, 100%); }
   .panel { --duya-menu-width: 17rem; }
+  dialog.environmentDialog[open] {
+    display: block;
+    --duya-dialog-width: 440px;
+    --duya-dialog-pad: var(--duya-space-4);
+    --duya-dialog-radius: var(--duya-radius-md);
+  }
+  .environmentDialog > header { align-items: center; }
+  .environmentDialog > header h2 { font-size: var(--duya-text-size); }
+  .form .addFolder {
+    display: inline-flex; align-items: center; gap: var(--duya-space-1);
+    max-inline-size: 10rem; min-block-size: var(--duya-field-height);
+    padding-block: var(--duya-space-1);
+  }
+  .form p.folderEmpty {
+    margin-block-start: calc(-1 * var(--duya-space-1));
+    border: 1px dashed var(--duya-border-subtle); border-radius: var(--duya-radius-item);
+    padding: var(--duya-space-2) var(--duya-space-3);
+  }
+  .form .primary:not(:disabled) {
+    background: var(--duya-text-primary); color: var(--duya-bg-canvas); font-weight: 550;
+  }
+  .form { display: grid; gap: var(--duya-space-3); }
+  .form > label { display: grid; gap: var(--duya-space-1); }
+  .form p { margin: 0; color: var(--duya-text-secondary); }
+  .form .localLabel { padding-block-end: var(--duya-space-2); border-block-end: 1px solid var(--duya-border-subtle); }
+  .form :where(:global(.duya-input), :global(.duya-select)) { min-inline-size: 0; }
+  .localLabel, .sectionHeader, .folderRow, .footer, .variableRow {
+    display: flex; align-items: center; gap: var(--duya-space-2);
+  }
+  .sectionHeader, .variableRow { justify-content: space-between; }
+  .folderRow { min-inline-size: 0; }
+  .folderRow > span { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .footer { justify-content: end; }
+  .variableEditor {
+    box-sizing: border-box; min-block-size: 10rem; resize: vertical;
+    padding: var(--duya-space-2); border: 1px solid var(--duya-border-subtle);
+    border-radius: var(--duya-radius-control); color: var(--duya-text-primary); background: var(--duya-bg-canvas);
+    font: var(--duya-text-size)/1.4 var(--duya-font-mono); user-select: text;
+  }
+  .variableEditor:focus-visible { outline: 2px solid var(--duya-focus); outline-offset: 2px; }
 }

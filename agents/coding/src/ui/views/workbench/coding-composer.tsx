@@ -23,6 +23,9 @@ export interface CodingComposerProps {
   context?: ReactNode;
   /** Floating pill above the card, e.g. scroll to bottom. */
   above?: ReactNode;
+  attachments?: ReactNode;
+  hasAttachments?: boolean;
+  onAttachFiles?: (files: readonly File[], origin?: "local_file" | "clipboard") => void;
   /** Branch / environment row; rendered below the card when compact. */
   meta?: ReactNode;
   /** Launch-context selectors below an expanded draft. */
@@ -36,7 +39,7 @@ export interface CodingComposerProps {
  */
 export function CodingComposer({
   cardRef, value, onChange, onSubmit, onStop, label, submitLabel, stopLabel, placeholder,
-  expanded = false, leading, trailing, context, above, meta, footer, disabled,
+  expanded = false, leading, trailing, context, above, meta, footer, disabled, attachments, hasAttachments, onAttachFiles,
 }: CodingComposerProps) {
   const textarea = useRef<HTMLTextAreaElement>(null);
   const measureField = useRef<HTMLTextAreaElement>(null);
@@ -67,7 +70,8 @@ export function CodingComposer({
     for (const element of [card, start, end]) observer.observe(element);
     return () => observer.disconnect();
   }, [expanded, value]);
-  const submit = () => { if (!disabled && value.trim()) onSubmit(value.trim()); };
+  const canSend = Boolean(value.trim()) || Boolean(hasAttachments);
+  const submit = () => { if (!disabled && canSend) onSubmit(value.trim()); };
   // Older Chromium engines lack field-sizing; remeasure when text or wrapping changes.
   useLayoutEffect(() => {
     const node = textarea.current;
@@ -93,6 +97,13 @@ export function CodingComposer({
     <textarea ref={textarea} className={styles.field} rows={1} aria-label={label} placeholder={placeholder}
       value={value} disabled={disabled}
       onChange={event => onChange(event.target.value)}
+      onPaste={event => {
+        const files = [...event.clipboardData.files];
+        if (onAttachFiles && files.length) {
+          event.preventDefault();
+          if (!disabled) onAttachFiles(files, "clipboard");
+        }
+      }}
       onKeyDown={event => {
         if (event.key !== "Enter" || event.shiftKey || event.altKey || event.nativeEvent.isComposing) return;
         event.preventDefault();
@@ -102,7 +113,7 @@ export function CodingComposer({
   const controls = (
     <>
       {trailing}
-      {onStop && stopLabel && !value.trim() ? (
+      {onStop && stopLabel && !canSend ? (
         <button type="button" className={styles.send} data-variant="stop" aria-label={stopLabel} onClick={onStop}>
           <Icon name="stop" />
         </button>
@@ -113,7 +124,7 @@ export function CodingComposer({
               <Icon name="stop" />
             </button>
           )}
-          <button type="submit" className={styles.send} aria-label={submitLabel} disabled={disabled || !value.trim()}>
+          <button type="submit" className={styles.send} aria-label={submitLabel} disabled={disabled || !canSend}>
             <Icon name="send" />
           </button>
         </>
@@ -123,9 +134,16 @@ export function CodingComposer({
 
   return (
     <form className={styles.composer} data-variant={expanded ? "expanded" : multiLine ? "multiline" : "compact"}
-      onSubmit={event => { event.preventDefault(); submit(); }}>
+      onSubmit={event => { event.preventDefault(); submit(); }}
+      onDragOver={event => { if (onAttachFiles && event.dataTransfer.types.includes("Files")) event.preventDefault(); }}
+      onDrop={event => {
+        if (!onAttachFiles || !event.dataTransfer.files.length) return;
+        event.preventDefault();
+        if (!disabled) onAttachFiles([...event.dataTransfer.files]);
+      }}>
       {expanded && context ? <div className={styles.context}>{context}</div> : null}
       {above ? <div className={styles.above}>{above}</div> : null}
+      {attachments}
       <div className={styles.card} ref={cardRef}>
         <div className={styles.slot} data-slot="leading" ref={leadingSlot}>{leading}</div>
         {field}
