@@ -3,7 +3,7 @@ import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { SessionStore, type DuyaSessionClient, type OpenSessionHandle } from "../../../agent-session.js";
-import { type SessionSummary } from "@duya/client";
+import { createLocalWorkspaceBinding, type SessionSummary } from "@duya/client";
 import { HostModelRegistryService } from "@duya/client/host";
 import { ARTIFACTS_TRAIT_ID, CONVERSATION_TRAIT_ID, INTERACTION_TRAIT_ID } from "../../../../../../agents/coding/src/protocol.js";
 import { TuiController } from "./controller.js";
@@ -17,6 +17,8 @@ const TEST_TRAITS = [CONVERSATION_TRAIT_ID, ARTIFACTS_TRAIT_ID, INTERACTION_TRAI
 function makeFakeSessionClient(processJobs?: OpenSessionHandle["processJobs"]) {
   const calls: string[] = [];
   const stores = new Map<string, SessionStore>();
+  const created: Parameters<DuyaSessionClient["createSession"]>[0][] = [];
+  const environments = new Map<string, NonNullable<OpenSessionHandle["environment"]>>();
   const summaries: SessionSummary[] = [
     {
       actorId: "actor_main",
@@ -46,8 +48,10 @@ function makeFakeSessionClient(processJobs?: OpenSessionHandle["processJobs"]) {
     async listSessionSummaries() {
       return [...summaries];
     },
-    async createSession() {
+    async createSession(input: Parameters<DuyaSessionClient["createSession"]>[0]) {
       const id = `actor_new_${summaries.length + 1}`;
+      created.push(input);
+      if (input.environment) environments.set(id, input.environment);
       summaries.unshift({
         actorId: id,
         protocol: TEST_PROTOCOL_ID,
@@ -69,6 +73,7 @@ function makeFakeSessionClient(processJobs?: OpenSessionHandle["processJobs"]) {
         actorId,
         protocol: TEST_PROTOCOL_ID,
         traits: [...TEST_TRAITS],
+        get environment() { return environments.get(actorId) ?? null; },
         store,
         ...(processJobs ? { processJobs } : {}),
         async send(payload) {
@@ -119,7 +124,7 @@ function makeFakeSessionClient(processJobs?: OpenSessionHandle["processJobs"]) {
     },
   } as unknown as DuyaSessionClient;
 
-  return { client, calls, summaries, getStore };
+  return { client, calls, summaries, getStore, created, environments };
 }
 
 function bashJob(
@@ -154,6 +159,36 @@ function syncJobEntries(store: SessionStore, entries: StateEntryRecord[]): void 
 }
 
 describe("TuiController", () => {
+  it("creates a blank session on a single Enter and preserves the active workspace and isolation", async () => {
+    const fake = makeFakeSessionClient();
+    const inherited = createLocalWorkspaceBinding("/tmp/current", "read_only", ["/tmp/reference"]);
+    inherited.workspace.roots[1]!.mode = "read_only";
+    fake.environments.set("actor_main", inherited);
+    const controller = new TuiController({
+      sessions: fake.client, harnessName: "test-harness", cwd: "/tmp/launch", grants: [],
+    });
+    await controller.init("actor_main");
+    try {
+      controller.insertText("/new");
+      await controller.handleKey({ name: "return" });
+      expect(controller.getActiveSession()?.actorId).not.toBe("actor_main");
+      expect(controller.getUiState()).toMatchObject({ view: "session", input: "" });
+      expect(fake.created).toHaveLength(1);
+      expect(fake.created[0]?.environment).toEqual(inherited);
+      expect(fake.calls.some((call) => /^(send|cancel):/.test(call))).toBe(false);
+
+      await controller.handleInputLine("/new not-a-profile");
+      expect(controller.getUiState().notice).toContain("Expected a security profile");
+      expect(fake.created).toHaveLength(1);
+      await controller.handleInputLine("/new strict");
+      expect(fake.created[1]?.environment).toEqual({ ...inherited, profile: "strict" });
+      await controller.handleInputLine("/switch actor_main");
+      expect(controller.getActiveSession()?.actorId).toBe("actor_main");
+    } finally {
+      await controller.dispose();
+    }
+  });
+
   it("handles terminal Ctrl+B by detaching the current foreground Bash without cancelling or editing", async () => {
     const jobs: string[] = [];
     let detached = false;

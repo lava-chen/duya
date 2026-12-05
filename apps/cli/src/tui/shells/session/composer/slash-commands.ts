@@ -16,9 +16,14 @@ import { HOST_PROFILE_NOTICE, securityProfiles } from "../../../session-profile.
 
 const newSessionMenu: SlashMenuItem = {
   id: "new",
-  description: "Start a new session and choose its isolation profile",
+  description: "Start a new session in the current workspace",
+  value: "/new",
+};
+
+const newSessionProfileMenu: SlashMenuItem = {
+  id: "new-profile",
+  description: "Start a new session with a different isolation profile",
   children: [
-    { id: "default", description: "Use the configured profile", value: "/new" },
     ...securityProfiles.map((profile) => ({
       id: profile,
       description: profile === "host" ? HOST_PROFILE_NOTICE : `Start a ${profile} session`,
@@ -63,6 +68,7 @@ const catalog: readonly SlashMenuItem[] = [
     children: [
       { id: "browse", description: "Browse and switch sessions", value: "/sessions" },
       newSessionMenu,
+      newSessionProfileMenu,
       { id: "fork", description: "Fork at the current checkpoint", value: "/fork" },
       { id: "switch", description: "Choose a session to switch to", value: "/sessions" },
     ],

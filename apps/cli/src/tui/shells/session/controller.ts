@@ -93,7 +93,7 @@ export class TuiController {
   private readonly cwd: string;
   private readonly environment: EnvironmentBinding;
   private readonly startNewSession: boolean;
-  private readonly extraRoots = new Set<string>();
+  private readonly extraRoots = new Map<string, Set<string>>();
   private readonly grants: GrantSpec[];
   private readonly agentClientCommands: ReadonlyArray<AgentCommandDescriptor>;
   private readonly runAgentClientAction?: TuiAgentClientAction;
@@ -128,7 +128,6 @@ export class TuiController {
     this.cwd = options.cwd;
     this.environment = options.environment ?? createLocalWorkspaceBinding(this.cwd);
     this.startNewSession = options.startNewSession ?? false;
-    for (const root of this.environment.workspace.roots.slice(1)) this.extraRoots.add(root.path);
     this.grants = options.grants;
     this.agentClientCommands = options.agentClientCommands ?? [];
     this.runAgentClientAction = options.runAgentClientAction;
@@ -363,18 +362,34 @@ export class TuiController {
     return this.hub.refreshSummaries();
   }
 
-  async createAndSwitchSession(profile: SecurityProfile = this.environment.profile): Promise<string> {
+  private currentEnvironment(): EnvironmentBinding {
+    return this.hub.getActive()?.environment ?? this.environment;
+  }
+
+  async createAndSwitchSession(profile?: SecurityProfile): Promise<string> {
     if (!this.harnessName) {
       throw new Error("No agent harness registered. Install or enable a harness plugin.");
     }
-    const environment = createLocalWorkspaceBinding(this.cwd, profile, [...this.extraRoots]);
-    environment.environment = this.environment.environment;
-    environment.overrides = this.environment.overrides;
+    const current = this.currentEnvironment();
+    const roots = [...current.workspace.roots];
+    const existingPaths = new Set(roots.map((root) => root.path));
+    for (const root of this.extraRoots.get(current.environment.id) ?? []) {
+      if (!existingPaths.has(root)) roots.push({ path: root, mode: "read_write" });
+    }
+    const environment = {
+      ...current,
+      profile: profile ?? current.profile,
+      workspace: { ...current.workspace, roots },
+    };
+    const root = roots[0];
+    const alias = environment.workspace.alias;
     const actorId = await this.hub.createAndFocus({
       harnessSpec: { type: "template", name: this.harnessName },
       protocol: this.defaultProtocol,
       traits: this.defaultTraits,
-      mounts: environment.environment.kind === "local" ? [{ virtual_path: "/workspace", host_path: this.cwd, mode: "read_write" }] : [],
+      mounts: environment.environment.kind === "local" && root && alias
+        ? [{ virtual_path: alias, host_path: root.path, mode: root.mode }]
+        : [],
       environment,
       grants: this.grants,
     });
@@ -728,17 +743,23 @@ export class TuiController {
         this.showNotice("Usage: /root <directory> (for new sessions)");
         return;
       }
-      const root = path.resolve(this.cwd, directory);
-      this.extraRoots.add(root);
+      const current = this.currentEnvironment();
+      const root = path.resolve(current.workspace.cwd ?? current.workspace.roots[0]?.path ?? this.cwd, directory);
+      const roots = this.extraRoots.get(current.environment.id) ?? new Set<string>();
+      roots.add(root);
+      this.extraRoots.set(current.environment.id, roots);
       this.showNotice(`Added workspace root for new sessions: ${root}`);
       return;
     }
     if (command === "new") {
-      const argument = slash?.argument.trim();
-      const profile = argument ? parseSecurityProfile(argument) : this.environment.profile;
-      const id = await this.createAndSwitchSession(profile);
-      this.ui = { ...this.ui, notice: profile === "host" ? HOST_PROFILE_NOTICE : `Created session ${id.slice(0, 12)}` };
-      this.notify();
+      try {
+        const argument = slash?.argument.trim();
+        const profile = argument ? parseSecurityProfile(argument) : this.currentEnvironment().profile;
+        const id = await this.createAndSwitchSession(profile);
+        this.showNotice(profile === "host" ? HOST_PROFILE_NOTICE : `Created session ${id.slice(0, 12)}`);
+      } catch (error) {
+        this.showNotice(error instanceof Error ? error.message : String(error));
+      }
       return;
     }
     if (slash && command === "switch") {
@@ -1024,7 +1045,7 @@ export class TuiController {
         return;
       }
       if (key.sequence === "n") {
-        await this.createAndSwitchSession();
+        await this.handleInputLine("/new");
         return;
       }
       return;
