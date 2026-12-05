@@ -1,3 +1,4 @@
+import { getCodingTuiBashJobs } from "@duya/agent-coding/tui-extension";
 import { encodeCodingInput } from "@duya/agent-coding/presentation";
 import path from "node:path";
 import { HOST_PROFILE_NOTICE, parseSecurityProfile } from "../../session-profile.js";
@@ -494,6 +495,10 @@ export class TuiController {
       return;
     }
     const command = slash?.command.id;
+    if (command === "jobs") {
+      await this.showBashJobs(session);
+      return;
+    }
     if (command === "quit") {
       this.onExit?.();
       return;
@@ -838,6 +843,63 @@ export class TuiController {
     this.notify();
   }
 
+  private async showBashJobs(session: OpenSessionHandle): Promise<void> {
+    const jobs = getCodingTuiBashJobs(session.store.getSnapshot().entries, session.actorId);
+    if (!jobs.length) {
+      this.showNotice("No Bash jobs recorded in this session.");
+      return;
+    }
+    const recent = await Promise.all(jobs.slice(0, 3).map(async (job) => {
+      let current: { status: string; detached: boolean | undefined } = job;
+      let stale = !session.processJobs && job.status === "running";
+      if (session.processJobs && job.status === "running") {
+        try {
+          current = await session.processJobs.read(job.jobId);
+        } catch {
+          stale = true;
+        }
+      }
+      const label = job.jobId.replace(/[^a-zA-Z0-9_-]/g, "").slice(-10) || "job";
+      const background = current.detached && current.status === "running" ? " (background)" : "";
+      return `${label}: ${current.status}${background}${stale ? " (last known)" : ""}`;
+    }));
+    if (this.hub.getActive() === session) {
+      this.showNotice(`Bash jobs: ${recent.join(" · ")}${jobs.length > recent.length ? " · latest 3" : ""}`);
+    }
+  }
+
+  private async detachForegroundBash(): Promise<void> {
+    const session = this.hub.getActive();
+    if (!session) return;
+    const foreground = getCodingTuiBashJobs(session.store.getSnapshot().entries, session.actorId)
+      .find((job) => job.status === "running" && job.detached === false);
+    if (!foreground) return;
+    const processJobs = session.processJobs;
+    if (!processJobs) {
+      this.showNotice("This host cannot send Bash to the background. Use /jobs for the last known state.");
+      return;
+    }
+    const notice = (message: string) => {
+      if (this.hub.getActive() === session) this.showNotice(message);
+    };
+    try {
+      const snapshot = await processJobs.read(foreground.jobId);
+      if (snapshot.status !== "running") {
+        notice("Bash is no longer running. Use /jobs to check its result.");
+        return;
+      }
+      if (snapshot.detached) {
+        notice("Bash is already in the background. Use /jobs to check it.");
+        return;
+      }
+      await processJobs.detach(foreground.jobId);
+      notice("Bash moved to the background. Use /jobs to check it.");
+    } catch {
+      // The process can exit between the lookup and the detach request.
+      notice("Could not move Bash to the background. Use /jobs to check its state.");
+    }
+  }
+
   async handleKey(key: TuiKeyEvent): Promise<void> {
     const action = matchKeyAction(key, this.keybindings);
 
@@ -1017,6 +1079,11 @@ export class TuiController {
         else this.showNotice("Selected provider has no stored account");
         return;
       }
+      return;
+    }
+
+    if (action === "detach-bash") {
+      await this.detachForegroundBash();
       return;
     }
 
