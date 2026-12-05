@@ -79,6 +79,8 @@ try {
   assert.equal(all.actors.length,1);
   assert.equal(all.actors[0].status,"TERMINATED");
   assert.match(JSON.stringify(entries),/CHILD_FINALE_FIXTURE/);
+  assert.equal(entries.entries.filter(entry => entry.kind === "coding.inbox.item" &&
+    entry.data.source === "subagent" && entry.data.status === "succeeded").length, 1);
   console.log("Verified Coding parent parks, real Kernel receives child terminal result, and parent resumes once.");
 
   gate = new Promise(resolve => release = resolve);
@@ -87,12 +89,12 @@ try {
   await host.client.actors.cancel(cancelledParent, "test cancellation while waiting");
   await until(() => host.client.actors.entries({actor_id:cancelledParent,limit:50}),
     result => JSON.stringify(result).includes("cancelled"), "waiting parent records cancellation");
-  const cancelledCp = (await observe(cancelledParent)).latest_cp_seq;
   release();
   await until(() => host.client.actors.list({parent_actor_id:cancelledParent}),
     result => result.actors[0]?.status === "TERMINATED", "cancelled parent's child is terminal");
-  await until(() => observe(cancelledParent), row => row.latest_cp_seq > cancelledCp || row.status === "PARKED",
-    "parent consumes terminal notification without model work");
+  await until(() => host.client.actors.entries({actor_id:cancelledParent,limit:50}),
+    row => row.entries.some(entry => entry.kind === "coding.inbox.item"),
+    "parent projects terminal notification without model work");
   assert.equal(resumed, 1);
   const cancelledEntries = await host.client.actors.entries({actor_id:cancelledParent,limit:50});
   assert.doesNotMatch(JSON.stringify(cancelledEntries), /PARENT_RESUMED_FIXTURE/);

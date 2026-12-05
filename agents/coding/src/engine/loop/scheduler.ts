@@ -15,6 +15,7 @@ import type { JsonValue } from "@duya/protocol";
 import type { CodingControlState, CodingPendingToolCall } from "../../protocol.js";
 import { applyCodingOutputLimit, type OutputLimitOptions } from "../tools/output-limit.js";
 
+import { processStartedEntry } from "./process-inbox.js";
 import { recordSpawns, SUBAGENT_WAIT_REASON, waitResult, waitTarget } from "./subagent-inbox.js";
 
 export interface RunCodingToolBatchOptions {
@@ -98,7 +99,11 @@ export async function runCodingToolQueue(
       await finalizeCodingToolResult(raw, rt, extensions, options.outputLimit),
     );
   }
-  const completedEntries: DraftEntryInput[] = finalizedResults.map(toToolResultEntry);
+  const completedEntries: DraftEntryInput[] = finalizedResults.flatMap(result => {
+    const call = pendingCalls.find(candidate => candidate.toolCallId === result.toolCallId);
+    const started = result.ok ? processStartedEntry(result.toolName, result.output, call?.input, Date.now()) : undefined;
+    return started ? [toToolResultEntry(result), started] : [toToolResultEntry(result)];
+  });
   const completedIds = new Set(finalizedResults.map((r) => r.toolCallId));
   const remainingCalls = pendingCalls.filter((tc) => !completedIds.has(tc.toolCallId));
 

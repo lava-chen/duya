@@ -101,6 +101,7 @@ export interface CodingBashInput {
   command: string;
   cwd?: string;
   timeoutMs?: number;
+  background?: boolean;
 }
 
 export interface CodingBashOutput {
@@ -172,12 +173,25 @@ export interface CodingCompactionEntry extends ConversationCompactionEntry {
   degraded?: boolean;
 }
 
+export interface CodingInboxItem extends CommonEntryEnvelope {
+  kind: "coding.inbox.item";
+  id: string;
+  source: "bash" | "subagent";
+  status: "running" | "succeeded" | "failed" | "cancelled" | "unknown" | "timed_out";
+  label: string;
+  detail?: string;
+  command?: string;
+  durationMs?: number;
+  atMs: number;
+}
+
 export type CodingStateEntryData =
   | Exclude<ConversationStateEntryData, ConversationCompactionEntry>
   | CodingCompactionEntry
   | ArtifactEntry
   | InteractionRequestedEntry
-  | CommonSystemNoteEntry;
+  | CommonSystemNoteEntry
+  | CodingInboxItem;
 
 export type CodingChannelPayload = ConversationChannelPayload | InteractionResponsePayload;
 

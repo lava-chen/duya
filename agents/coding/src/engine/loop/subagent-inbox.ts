@@ -1,5 +1,5 @@
 import type { ChannelMessage, JsonValue } from "@duya/protocol";
-import type { CodingControlState, CodingSubagentReceipt as SubagentReceipt } from "../../protocol.js";
+import type { CodingControlState, CodingInboxItem, CodingSubagentReceipt as SubagentReceipt } from "../../protocol.js";
 import type { DraftEntryInput, ToolExecResult } from "../shared.js";
 
 export const SUBAGENT_WAIT_TOOL = "wait_agent";
@@ -43,6 +43,23 @@ export function readReceipt(msg: ChannelMessage): { actorId: string; receipt: Su
     return { actorId, receipt: { status: result.status, summary: result.summary.slice(0, 2000) } };
   }
   return { actorId, receipt: { status: p.status === "FAILED" ? "failed" : "stopped" } };
+}
+
+export function subagentInboxEntry(
+  actorId: string,
+  receipt: SubagentReceipt,
+  atMs: number,
+): DraftEntryInput {
+  const data = {
+    kind: "coding.inbox.item",
+    id: `subagent:${actorId}`,
+    source: "subagent",
+    status: receipt.status === "completed" ? "succeeded" : receipt.status === "failed" ? "failed" : "unknown",
+    label: `Sub-agent ${actorId.slice(-6)}`,
+    ...(receipt.summary ? { detail: receipt.summary } : {}),
+    atMs,
+  } satisfies CodingInboxItem;
+  return { kind: data.kind, data };
 }
 
 export function waitResult(toolCallId: string, actorId: string | undefined, receipt?: SubagentReceipt): DraftEntryInput {

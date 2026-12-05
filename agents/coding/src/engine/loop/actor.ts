@@ -1,4 +1,5 @@
-import { delegatedTask, readReceipt, terminalResult, waitResult } from "./subagent-inbox.js";
+import { processInboxEntry, processStartedEntry } from "./process-inbox.js";
+import { delegatedTask, readReceipt, subagentInboxEntry, terminalResult, waitResult } from "./subagent-inbox.js";
 import { recoverEffect } from "@duya/harness-sdk";
 import crypto from "node:crypto";
 import { estimateMessagesTokens, estimateRequestTokens } from "@duya/ai/catalog";
@@ -628,6 +629,12 @@ export function createCodingActor(
       const inbox = rt.state.subagentInbox;
       const wait = inbox?.wait;
       const isChildTask = inbox?.taskActorId === rt.actorId;
+      const processNotice = processInboxEntry(msg);
+      if (processNotice) {
+        await rt.commit({ appendEntries: [processNotice], ackedSeqs: [msg.seq] });
+        return;
+      }
+
       const notice = readReceipt(msg);
       if (notice) {
         const { actorId, receipt } = notice;
@@ -640,7 +647,10 @@ export function createCodingActor(
         await rt.commit({
           controlState: { ...rt.state, pendingToolCalls,
             subagentInbox: { ...inbox, results: { ...inbox.results, [actorId]: receipt }, ...(resume ? { wait: undefined } : {}) } },
-          appendEntries: resume ? [waitResult(wait.toolCallId, actorId, receipt)] : [],
+          appendEntries: [
+            subagentInboxEntry(actorId, receipt, msg.created_at_ms),
+            ...(resume ? [waitResult(wait.toolCallId, actorId, receipt)] : []),
+          ],
           ackedSeqs: [msg.seq],
         });
         if (resume) await runCodingLoop(rt, pendingToolCalls.length > 0);
@@ -757,6 +767,11 @@ export function createCodingActor(
               options.outputLimit,
             );
             appendEntries.push(toToolResultEntry(finalized));
+            const started = finalized.ok
+              ? processStartedEntry(target.toolName, finalized.output,
+                rt.state.pendingToolCalls.find(call => call.toolCallId === target.toolCallId)?.input, Date.now())
+              : undefined;
+            if (started) appendEntries.push(started);
           } else {
             appendEntries.push({
               kind: "conversation.tool_result",

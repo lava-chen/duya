@@ -22,6 +22,19 @@ function toFailure(err: unknown): ToolExecOutcome {
   };
 }
 
+function normalizeBashReply(output: unknown): { ok: boolean; output: unknown; error?: string } {
+  const out = (output ?? {}) as Partial<CodingBashOutput> & { job_id?: unknown; status?: unknown };
+  if (typeof out.job_id === "string" && out.status === "running") {
+    return { ok: true, output: { job_id: out.job_id, status: "running" } };
+  }
+  if (out.exit_code === 0 && !out.timed_out) return { ok: true, output };
+  return {
+    ok: false,
+    output,
+    error: out.timed_out ? "command timed out" : `exit code ${String(out.exit_code ?? "unknown")}`,
+  };
+}
+
 export function createBashTool(defaultCwd = "/workspace"): ToolDefinition {
   return {
     readOnly: false,
@@ -29,41 +42,32 @@ export function createBashTool(defaultCwd = "/workspace"): ToolDefinition {
     definition: {
       name: "bash",
       description:
-        "Execute a shell command inside the Kernel-confined workspace sandbox via /process.",
+        "Execute a shell command under the current Kernel workspace policy. Background execution returns a job ID, not command output; the user sees completion in the session inbox. Leave background off if you need the output in this turn.",
       inputSchema: {
         type: "object",
         properties: {
           command: { type: "string", description: "Shell command passed to sh -c" },
           cwd: { type: "string", description: `Mounted cwd (default ${defaultCwd})` },
           timeoutMs: { type: "integer", description: "Optional timeout in ms" },
+          background: { type: "boolean", description: "Run as a bounded background job without waiting for output (local Kernel only)" },
         } satisfies Record<keyof CodingBashInput, { type: string; description: string }>,
         required: ["command"] satisfies Array<keyof CodingBashInput>,
       },
     },
     normalizeTrapResult(reply) {
-      const out = (reply.output ?? {}) as Partial<CodingBashOutput>;
-      const ok = out.exit_code === 0 && !out.timed_out;
-      return {
-        ok,
-        output: reply.output,
-        ...(ok
-          ? {}
-          : {
-              error: out.timed_out
-                ? "command timed out"
-                : `exit code ${String(out.exit_code ?? "unknown")}`,
-            }),
-      };
+      return normalizeBashReply(reply.output);
     },
     async execute(input, ctx: ToolInvokeContext): Promise<ToolExecOutcome> {
       const command = String(input.command ?? "");
       const cwd = typeof input.cwd === "string" && input.cwd ? input.cwd : defaultCwd;
       const timeoutMs = input.timeoutMs != null ? Number(input.timeoutMs) : 60_000;
+      const background = input.background === true;
       const args: Record<string, unknown> = {
         program: "/bin/sh",
         args: ["-c", command],
         cwd,
         timeout_ms: timeoutMs,
+        ...(background ? { background: true } : {}),
       };
       let activeCallId: string | undefined;
 
@@ -71,7 +75,7 @@ export function createBashTool(defaultCwd = "/workspace"): ToolDefinition {
         const res = await ctx.kernel.invoke("/process", "run", args as JsonValue, {
           idempotencyKey: ctx.idempotencyKey,
           onTrap: "return_pending",
-          stream: true,
+          stream: !background,
           onStart: (callId) => {
             activeCallId = callId;
             ctx.onStart?.(callId);
@@ -100,21 +104,7 @@ export function createBashTool(defaultCwd = "/workspace"): ToolDefinition {
             args,
           };
         }
-        const out = (res.output ?? {}) as Partial<CodingBashOutput>;
-        const ok = out.exit_code === 0 && !out.timed_out;
-        return {
-          kind: "done",
-          callId: res.call_id,
-          ok,
-          output: res.output,
-          ...(ok
-            ? {}
-            : {
-                error: out.timed_out
-                  ? "command timed out"
-                  : `exit code ${String(out.exit_code ?? "unknown")}`,
-              }),
-        };
+        return { kind: "done", callId: res.call_id, ...normalizeBashReply(res.output) };
       } catch (err) {
         return toFailure(err);
       }
