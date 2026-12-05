@@ -76,9 +76,15 @@ try {
   const terminal = inbox(completed).filter(item => item.status === "succeeded");
   assert.equal(terminal.length, 1);
   assert.equal(terminal[0].id, started.id);
-  assert.match(terminal[0].detail, /DUYA_BACKGROUND_OUTPUT/);
+  assert.match(terminal[0].detail, /Exit code 0/);
+  assert.doesNotMatch(terminal[0].detail, /DUYA_BACKGROUND_OUTPUT/);
+  assert.equal(terminal[0].jobId, started.jobId);
   session = await host.sessions.openSession(actor.actor_id);
   await until(() => session.store.getSnapshot(), snapshot => inbox(snapshot).some(item => item.id === started.id && item.status === "succeeded"), "reconnected client replays inbox");
+  const logs = await session.processJobs.read(started.jobId, 0);
+  assert.equal(logs.status, "succeeded");
+  assert.ok(logs.chunks.some(chunk => chunk.text.includes("DUYA_BACKGROUND_OUTPUT")));
+  assert.equal((await session.processJobs.read(started.jobId, logs.next_seq)).chunks.length, 0);
   await delay(350);
   assert.equal(modelCalls, 2, "completion must not trigger another model call");
   console.log("Verified real Kernel: approval, nonblocking Bash, durable result after disconnect, no model wake.");
