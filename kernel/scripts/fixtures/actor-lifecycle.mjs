@@ -63,7 +63,20 @@ async function sendReceipt(parent, correlation, key) {
   });
 }
 
-if (!state) {
+if (state?.pendingApproval) {
+  const msg = await kernel.receive();
+  assert.equal(msg.sender.kind, "system");
+  assert.equal(msg.payload.kind, "trap_resolved");
+  assert.equal(msg.payload.decision, "approve");
+  const { args, key, trapId } = state.pendingApproval;
+  assert.equal(msg.payload.trap_id, trapId);
+  await kernel.invoke("/fs", "write", args, { idempotencyKey: key });
+  await assert.rejects(kernel.invoke("/process", "run", { program: "/bin/true", cwd: "/workspace" },
+    { idempotencyKey: "approval-does-not-grant-process" }), { code: "CAPABILITY_DENIED" });
+  await complete(msg, "mock.approved_after_restart", { trapId });
+  state = null;
+  await kernel.close();
+} else if (!state) {
   const msg = await kernel.receive();
   if (msg.payload.kind === "idle") {
     if (msg.payload.expectedCorrelation) {
@@ -72,6 +85,23 @@ if (!state) {
       assert.equal(msg.sender.id, msg.payload.expectedSender);
     }
     await hold(msg);
+  } else if (msg.payload.kind === "approval_restart") {
+    const key = "approval-write";
+    const args = {
+      path: "/workspace/approved.txt", data: "approved", encoding: "utf8",
+      precondition: { mode: "any" }, create_parents: false,
+    };
+    const result = await kernel.invoke("/fs", "write", args, {
+      idempotencyKey: key, onTrap: "return_pending",
+    });
+    assert.equal(result.effect_status, "trap_pending");
+    const parked = await kernel.park({
+      expectedCheckpointSeq: 0,
+      controlState: { pendingApproval: { args, key, trapId: result.trap_id } },
+      ackedSeqs: [msg.seq], reason: "awaiting_trap",
+    });
+    assert.equal(parked.parked, true);
+    await kernel.close();
   } else if (msg.payload.kind === "budget_tree") {
     const child = await actors.spawn(spawnInput("budget-child", { kind: "idle" }));
     await hold(msg, [child.child_actor_id]);

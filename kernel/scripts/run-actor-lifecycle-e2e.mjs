@@ -123,6 +123,37 @@ try {
     event.correlation_id === "wait-all").length, 2);
   console.log("[PASS] wait(all) survives daemon restart and wakes on both durable exits");
 
+  const approvalWorkspace = join(tmp, "approval");
+  const approvedFile = join(approvalWorkspace, "approved.txt");
+  await mkdir(approvalWorkspace);
+  const awaitingApproval = await start("approval-restart", { kind: "approval_restart" }, null, {
+    mounts: [{ virtual_path: "/workspace", host_path: approvalWorkspace, mode: "read_write" }],
+    grants: [{ resource_pattern: "/fs", actions: ["write"], policy: "ask", constraints: {}, expires_at_ms: null }],
+  });
+  await until(() => actor(awaitingApproval), row => row.status === "PARKED", "parked approval");
+  await assert.rejects(readFile(approvedFile), { code: "ENOENT" });
+  const { traps: [originalTrap] } = await client.traps.list(awaitingApproval, "OPEN");
+  assert.ok(originalTrap);
+  client.close();
+  daemon.child.kill("SIGTERM");
+  await daemon.exited;
+  daemon = startDaemon();
+  await reconnect();
+  assert.equal((await actor(awaitingApproval)).status, "PARKED");
+  const { traps: [restoredTrap] } = await client.traps.list(awaitingApproval, "OPEN");
+  assert.equal(restoredTrap?.trap_id, originalTrap.trap_id);
+  await assert.rejects(readFile(approvedFile), { code: "ENOENT" });
+  const approval = {
+    trap_id: restoredTrap.trap_id, decision: "approve", payload: null,
+    idempotency_key: "approval-after-restart",
+  };
+  await client.traps.resolve(approval);
+  await assert.rejects(client.traps.resolve(approval), { code: "INVALID_ARGUMENT", message: /already Approved/ });
+  await until(() => actor(awaitingApproval), row => row.status === "TERMINATED", "approved write after restart");
+  assert.equal(await readFile(approvedFile, "utf8"), "approved");
+  assert.equal((await events(awaitingApproval)).filter(e => e.event_type === "mock.approved_after_restart").length, 1);
+  console.log("[PASS] pending approval survives restart, resumes one exact operation, and rejects duplicate approval");
+
   const receiptAny = await start("receipt-any", { kind: "receipt_any" });
   await until(() => actor(receiptAny), row => row.status === "TERMINATED", "already-acknowledged receipt wait(any)");
   const receiptAnyResult = (await events(receiptAny)).find(event => event.event_type === "mock.wait.complete");
