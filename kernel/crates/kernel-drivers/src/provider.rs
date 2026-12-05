@@ -5,17 +5,20 @@ use std::collections::HashMap;
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::Arc;
+use std::time::Duration;
 
 use serde_json::json;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::net::UnixStream;
 use tokio::sync::RwLock;
+use tokio::time::{Instant, timeout_at};
 
 use duya_protocol::{
     JsonValue, KernelError, KernelErrorCode, MAX_FRAME_BYTES, ProviderEndpoint, PushEvent,
     ResourceDescriptor, UsageTotals, WireFrame,
 };
 
+use crate::model_service_routes::{Admission, ColdLoad, ModelServiceRoutes};
 use crate::{DispatchContext, DriverOutcome};
 
 /// Callback invoked for `ProviderEndpoint::CurrentConnection` reverse-RPC calls.
@@ -42,11 +45,19 @@ struct MountedProvider {
 #[derive(Default)]
 pub struct ProviderRegistry {
     providers: RwLock<HashMap<String, MountedProvider>>,
+    pub model_services: ModelServiceRoutes,
 }
 
 impl ProviderRegistry {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    pub fn with_model_services(model_services: ModelServiceRoutes) -> Self {
+        Self {
+            model_services,
+            ..Self::default()
+        }
     }
 
     pub async fn count(&self) -> usize {
@@ -136,9 +147,7 @@ impl ProviderRegistry {
         let mut best: Option<(&MountedProvider, usize)> = None;
         for p in map.values() {
             if resource_matches_prefix(resource, &p.prefix)
-                && best
-                    .as_ref()
-                    .is_none_or(|(_, len)| p.prefix.len() > *len)
+                && best.as_ref().is_none_or(|(_, len)| p.prefix.len() > *len)
             {
                 best = Some((p, p.prefix.len()));
             }
@@ -160,9 +169,64 @@ impl ProviderRegistry {
             )
         })?;
 
+        let managed = if action == "complete" {
+            self.model_services.route(resource).cloned()
+        } else {
+            None
+        };
+        if let Some(route) = managed {
+            let ProviderEndpoint::UnixSocket { path } = &provider.endpoint else {
+                return Err(KernelError::new(
+                    KernelErrorCode::DriverError,
+                    "configured local model requires an endpoint-bound Unix-socket provider",
+                ));
+            };
+            if !provider
+                .descriptors
+                .iter()
+                .any(|d| d.resource == resource && d.action == action)
+            {
+                return Err(KernelError::new(
+                    KernelErrorCode::ResourceNotFound,
+                    "configured local model profile is not mounted",
+                ));
+            }
+            let deadline =
+                Instant::now() + Duration::from_millis(ctx.timeout_ms.unwrap_or(120_000));
+            let future = async {
+                let Admission {
+                    route,
+                    cold,
+                    _permit,
+                } = self.model_services.admit(route, &ctx.cancel).await?;
+                let mut ctx = ctx;
+                let remaining = deadline
+                    .saturating_duration_since(Instant::now())
+                    .as_millis() as u64;
+                ctx.timeout_ms = Some(remaining.max(1));
+                invoke_uds_provider(
+                    path,
+                    resource,
+                    action,
+                    args,
+                    ctx,
+                    Some((route.endpoint(), route.load_timeout_ms())),
+                    cold,
+                )
+                .await
+            };
+            return timeout_at(deadline, future).await.unwrap_or_else(|_| {
+                Err(KernelError::new(
+                    KernelErrorCode::DriverTimeout,
+                    "local model request exceeded its deadline",
+                )
+                .retryable(true))
+            });
+        }
+
         match &provider.endpoint {
             ProviderEndpoint::UnixSocket { path } => {
-                invoke_uds_provider(path, resource, action, args, ctx).await
+                invoke_uds_provider(path, resource, action, args, ctx, None, None).await
             }
             ProviderEndpoint::CurrentConnection => {
                 let f = provider.reverse_invoke.ok_or_else(|| {
@@ -183,6 +247,8 @@ async fn invoke_uds_provider(
     action: &str,
     args: JsonValue,
     ctx: DispatchContext,
+    required_endpoint: Option<(&str, u64)>,
+    mut cold: Option<ColdLoad>,
 ) -> Result<DriverOutcome, KernelError> {
     let stream = UnixStream::connect(socket_path).await.map_err(|e| {
         KernelError::new(
@@ -193,17 +259,21 @@ async fn invoke_uds_provider(
     })?;
 
     let (read_half, mut write_half) = stream.into_split();
+    let mut payload = json!({
+        "actor_id": ctx.actor_id,
+        "resource": resource,
+        "action": action,
+        "args": args,
+        "stream": ctx.stream,
+    });
+    if let Some((endpoint, _)) = required_endpoint {
+        payload["required_model_endpoint"] = json!(endpoint);
+    }
     let call_frame = WireFrame::Call {
         id: ctx.call_id.clone(),
         epoch: None,
         op: "provider.invoke".into(),
-        payload: json!({
-            "actor_id": ctx.actor_id,
-            "resource": resource,
-            "action": action,
-            "args": args,
-            "stream": ctx.stream,
-        }),
+        payload,
     };
     let mut line = serde_json::to_string(&call_frame).map_err(|e| {
         KernelError::new(
@@ -225,6 +295,10 @@ async fn invoke_uds_provider(
     let timeout_ms = ctx.timeout_ms.unwrap_or(120_000);
     let sleep = tokio::time::sleep(std::time::Duration::from_millis(timeout_ms));
     tokio::pin!(sleep);
+    let cold_timeout = tokio::time::sleep(Duration::from_millis(
+        required_endpoint.map(|(_, ms)| ms).unwrap_or(0),
+    ));
+    tokio::pin!(cold_timeout);
 
     loop {
         buf.clear();
@@ -246,6 +320,9 @@ async fn invoke_uds_provider(
             }
             _ = &mut sleep => {
                 return Err(KernelError::new(KernelErrorCode::DriverTimeout, "provider invoke timed out").retryable(true));
+            }
+            _ = &mut cold_timeout, if cold.is_some() => {
+                return Err(KernelError::new(KernelErrorCode::DriverTimeout, "local model did not produce its first response before the load deadline").retryable(true));
             }
         };
 
@@ -277,8 +354,11 @@ async fn invoke_uds_provider(
 
         match frame {
             WireFrame::Push {
-                event: PushEvent::Delta { data, .. },
-            } => {
+                event: PushEvent::Delta { call_id, data, .. },
+            } if call_id == ctx.call_id => {
+                if let Some(load) = cold.take() {
+                    load.ready();
+                }
                 if let Some(tx) = &ctx.delta_tx {
                     let _ = tx.send(data);
                 }
@@ -293,6 +373,9 @@ async fn invoke_uds_provider(
                     return Err(error.unwrap_or_else(|| {
                         KernelError::new(KernelErrorCode::DriverError, "provider returned error")
                     }));
+                }
+                if let Some(load) = cold.take() {
+                    load.ready();
                 }
                 let val = result.unwrap_or(JsonValue::Null);
                 let output = val.get("output").cloned().unwrap_or_else(|| val.clone());

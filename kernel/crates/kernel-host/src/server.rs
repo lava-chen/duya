@@ -1356,6 +1356,7 @@ async fn dispatch_client_op(
                     .unwrap(),
             )
         }
+        "models.services.status" => Ok(json!({ "providers": host.drivers.providers.model_services.status() })),
         "kernel.health" => Ok(serde_json::to_value(host.handle_health().await).unwrap()),
         other => Err(KernelError::new(
             KernelErrorCode::InvalidArgument,

@@ -157,6 +157,73 @@ describe("startModelProviderServer", () => {
     } finally { await server.close(); }
   });
 
+  it("pins Kernel-managed model invocations to the configured base path without redirecting", async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "duya-ai-managed-"));
+    tempDirs.push(dir);
+    const socketPath = path.join(dir, "model.sock");
+    const account: AuthAccount = {
+      meta: { accountId: "local", providerId: "openai-compatible", label: "Fixture", authType: "api_key",
+        status: "ready", endpointOrigin: "http://localhost:19399" },
+      credential: { type: "api_key", key: "fixture-only" },
+    };
+    const runtime = new ModelRuntime({
+      async read() { return account; },
+      async modify() { return account; },
+      async delete() {},
+    });
+    let accountBase = "http://localhost:19399/runner/v1";
+    const calls: Array<{ url: string; redirect?: RequestRedirect }> = [];
+    const server = await startModelProviderServer({
+      socketPath, runtime,
+      profiles: [
+        { id: "legacy", protocol: "openai", upstreamModel: "llm", baseUrl: "http://localhost:19399/runner/v1" },
+        { id: "implicit", protocol: "openai", upstreamModel: "llm" },
+      ],
+      resolveProfile: id => id === "local"
+        ? { id, providerId: "openai-compatible", accountId: "local", modelId: "llm", baseUrlOverride: accountBase }
+        : undefined,
+      fetchImpl: async (url, init) => {
+        calls.push({ url: String(url), redirect: init?.redirect });
+        return Response.json({ choices: [{ message: { content: "ok" }, finish_reason: "stop" }] });
+      },
+    });
+    const invoke = async (id: string, profile: string, required?: string | null) => {
+      const [reply] = await sendNdjsonAndCollect(socketPath, [{
+        frame: "call", id, epoch: null, op: "provider.invoke",
+        payload: {
+          resource: `/models/${profile}`, action: "complete",
+          ...(required !== undefined ? { required_model_endpoint: required } : {}),
+          args: { prompt: "private fixture prompt", required_model_endpoint: "http://localhost:19399/untrusted" },
+        },
+      }], 1);
+      return reply;
+    };
+    const expected = "http://LOCALHOST:19399/runner/v1/";
+    try {
+      expect(await invoke("managed", "local", expected)).toMatchObject({ ok: true });
+      expect(await invoke("legacy-managed", "legacy", expected)).toMatchObject({ ok: true });
+      expect(calls).toEqual(Array.from({ length: 2 }, () => ({
+        url: "http://localhost:19399/runner/v1/chat/completions", redirect: "error",
+      })));
+      accountBase = "http://localhost:19399/runner/v1-other";
+      const mismatch = await invoke("changed", "local", expected);
+      expect(mismatch).toMatchObject({ ok: false, error: { details: { aiCode: "invalid_request" } } });
+      expect(JSON.stringify(mismatch)).not.toMatch(/fixture-only|private fixture prompt|19399/);
+      expect(await invoke("implicit", "implicit", expected)).toMatchObject({ ok: false });
+      for (const malformed of [
+        null, "http://user:secret@localhost:19399/runner/v1", "http://@localhost:19399/runner/v1",
+        "http://localhost:19399/runner/v1?", "http://localhost:19399/runner/v1#",
+      ]) {
+        expect(await invoke("malformed", "legacy", malformed)).toMatchObject({ ok: false });
+      }
+      expect(calls).toHaveLength(2);
+
+      // Request arguments cannot impose a route; unmanaged legacy calls keep existing behavior.
+      expect(await invoke("unmanaged", "legacy")).toMatchObject({ ok: true });
+      expect(calls.at(-1)?.redirect).toBeUndefined();
+    } finally { await server.close(); }
+  });
+
   it("rejects malformed model messages without closing the provider", async () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), "duya-ai-invalid-"));
     tempDirs.push(dir);

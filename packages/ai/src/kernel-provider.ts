@@ -1,3 +1,4 @@
+import { requireModelEndpoint } from "./required-model-endpoint.js";
 import { createHash } from "node:crypto";
 import fs from "node:fs";
 import net from "node:net";
@@ -141,6 +142,7 @@ export async function startModelProviderServer(
           resource?: string;
           action?: string;
           args?: unknown;
+          required_model_endpoint?: unknown;
           stream?: boolean;
         };
         const resource = String(payload.resource ?? "");
@@ -203,14 +205,20 @@ export async function startModelProviderServer(
           : undefined;
         const callOptions = { signal: ac.signal, onDelta, fetchImpl: options.fetchImpl, sessionAffinityKey, promptCacheDiagnostics: options.promptCacheDiagnostics };
         const completion = Promise.resolve().then(async () => {
+          const requiredModelEndpoint = payload.required_model_endpoint;
+          if (requiredModelEndpoint !== undefined && typeof requiredModelEndpoint !== "string") {
+            throw new AIError("invalid_request", "The required local model service endpoint is invalid");
+          }
           const req = await resolveLocalAttachments(parseCompleteRequest(payload.args), payload.actor_id, options.resolveAttachment);
           // ModelProfileConfig also declares an optional providerId, so discriminate on accountId.
           if ("accountId" in profile) {
             if (!options.runtime) throw new AIError("auth_invalid", "Account-backed profiles require a Host runtime");
-            return options.runtime.complete(profile, req, callOptions);
+            return options.runtime.complete(profile, req, { ...callOptions, requiredModelEndpoint });
           }
           const adapter = profile.protocol === "anthropic" ? anthropicAdapter : openAiAdapter;
-          return adapter.complete(profile, req, callOptions);
+          const fetchImpl = requiredModelEndpoint === undefined ? options.fetchImpl
+            : requireModelEndpoint(requiredModelEndpoint, profile.baseUrl, options.fetchImpl);
+          return adapter.complete(profile, req, { ...callOptions, fetchImpl });
         });
         completion
           .then((response) => {

@@ -1,3 +1,4 @@
+import { requireModelEndpoint } from "./required-model-endpoint.js";
 import { anthropicAdapter } from "./adapters/anthropic.js";
 import { openAiAdapter } from "./adapters/openai.js";
 import { openAiResponsesAdapter } from "./adapters/openai-responses.js";
@@ -68,6 +69,8 @@ export interface ModelRuntimeOptions {
 }
 
 export interface ModelRuntimeCompleteOptions extends ModelAdapterOptions {
+  /** A required base URL set by the Kernel provider envelope, never by model arguments. */
+  requiredModelEndpoint?: string;
   modelSpecOverride?: Partial<Omit<ModelSpec, "providerId" | "modelId">>;
 }
 
@@ -674,6 +677,10 @@ export class ModelRuntime {
     const adapter = this.adapters.get(provider.family);
     if (!adapter) throw new AIError("invalid_request", `Unsupported model API: ${provider.family}`);
 
+    const baseUrl = profile.baseUrlOverride ?? provider.baseUrl;
+    const requiredFetch = opts?.requiredModelEndpoint === undefined ? undefined
+      : requireModelEndpoint(opts.requiredModelEndpoint, baseUrl, opts.fetchImpl);
+
     const resolvedSpec = await this.catalog.resolveModelSpec(
       {
         providerId: profile.providerId,
@@ -699,7 +706,6 @@ export class ModelRuntime {
       opts?.signal,
     );
     const customEndpoint = provider.id === "openai-compatible";
-    const baseUrl = profile.baseUrlOverride ?? provider.baseUrl;
     if (customEndpoint) {
       let endpoint: URL;
       try { endpoint = new URL(baseUrl); }
@@ -726,7 +732,7 @@ export class ModelRuntime {
         req,
         {
           ...opts,
-          ...(customEndpoint ? { fetchImpl: ((input, init) =>
+          ...(requiredFetch ? { fetchImpl: requiredFetch } : customEndpoint ? { fetchImpl: ((input, init) =>
             (opts?.fetchImpl ?? fetch)(input, { ...init, redirect: "error" })) as typeof fetch } : {}),
           estimateCost: false,
           headers: mergeHeaders(

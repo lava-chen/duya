@@ -2,6 +2,8 @@
 //! and FUSE-style dynamic Resource Provider proxy (`/models/*`, `/ext/*`).
 
 pub mod fs;
+pub mod model_service;
+pub mod model_service_routes;
 pub mod net;
 pub mod process;
 pub mod provider;

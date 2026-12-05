@@ -150,17 +150,29 @@ async fn main() {
             let mut store_cfg = SqliteStorageConfig::new(&db_path);
             store_cfg.durability = dur_mode;
             let storage = Arc::new(SqliteStorage::open(store_cfg).expect("open sqlite storage"));
-            let drivers = Arc::new(DriverDispatcher::with_sandbox_mode(sandbox_mode));
+            let model_services = kernel_drivers::model_service_routes::ModelServiceRoutes::load(&data_dir)
+                .unwrap_or_else(|error| {
+                    eprintln!("Invalid model service configuration: {error}");
+                    std::process::exit(1);
+                });
+            let mut dispatcher = DriverDispatcher::with_sandbox_mode(sandbox_mode);
+            dispatcher.providers = Arc::new(kernel_drivers::ProviderRegistry::with_model_services(model_services));
+            let drivers = Arc::new(dispatcher);
             let mut host_cfg = KernelHostConfig::new(&socket_path, dur_label);
             host_cfg.allow_sandbox_bypass = allow_sandbox_bypass;
             host_cfg.process_job_log_dir = Some(data_dir.join("process-jobs"));
-            let host = KernelHost::new(host_cfg, storage, drivers);
+            let host = KernelHost::new(host_cfg, storage, Arc::clone(&drivers));
 
             let shutdown = CancellationToken::new();
             let sd = shutdown.clone();
             tokio::spawn(async move {
-                let _ = tokio::signal::ctrl_c().await;
-                info!("received ctrl-c, shutting down duya-kerneld");
+                use tokio::signal::unix::{SignalKind, signal};
+                if let Ok(mut term) = signal(SignalKind::terminate()) {
+                    tokio::select! { _ = tokio::signal::ctrl_c() => {}, _ = term.recv() => {} }
+                } else {
+                    let _ = tokio::signal::ctrl_c().await;
+                }
+                info!("received shutdown signal, shutting down duya-kerneld");
                 sd.cancel();
             });
 
@@ -191,7 +203,10 @@ async fn main() {
                 })
             });
 
-            if let Err(err) = run_uds_server_with_ready(host, shutdown, Some(uds_ready)).await {
+            let result = run_uds_server_with_ready(host, shutdown.clone(), Some(uds_ready)).await;
+            shutdown.cancel();
+            drivers.providers.model_services.shutdown().await;
+            if let Err(err) = result {
                 eprintln!("fatal uds server error: {err}");
                 std::process::exit(1);
             }

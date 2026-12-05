@@ -10,6 +10,11 @@ export async function runKernelCommand(
     process.stdout.write(`${JSON.stringify({ socketPath: host.socketPath, ...health }, null, 2)}\n`);
     return;
   }
+  if (sub === "model-services") {
+    const result = await host.client.call("models.services.status", {});
+    process.stdout.write(`${JSON.stringify(result, null, 2)}\n`);
+    return;
+  }
   if (sub === "resources") {
     const prefix = argv[1] ?? null;
     const res = await host.client.resources.list(prefix);

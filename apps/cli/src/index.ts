@@ -150,7 +150,7 @@ function printHelp(): void {
       "  duya session <list|new|show|fork|cancel> [...]",
       "  New sessions: --profile workspace|host|read_only|strict --root <directory> (repeatable)",
       "  duya agent list",
-      "  duya kernel <status|resources>",
+      "  duya kernel <status|resources|model-services>",
       "  duya plugin list",
       "  duya mcp <list|add|test|enable|disable|remove> [...]",
       "  duya workspace worktree <directory> [<commit-ish>] [--cwd <repository>]",
