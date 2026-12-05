@@ -77,7 +77,9 @@ it("refreshes grants between model calls and preserves the first system part", a
   expect(after).toEqual(before);
   expect(requests[0]!.system?.[0]).toEqual(requests[1]!.system?.[0]);
   expect(requests[0]!.system?.[0]).toEqual(requests[2]!.system?.[0]);
-  expect(JSON.stringify(requests[1]!.system)).toContain("capability_change");
+  expect(requests[1]!.system).toEqual(requests[0]!.system);
+  expect(JSON.stringify(requests[1]!.messages.at(-1))).toContain("capability_change");
+  expect(JSON.stringify(requests[1]!.messages.slice(0, -1))).not.toContain("capability_change");
   expect(commits.flatMap((commit) => commit.appendEntries ?? []).some((entry) =>
     entry.kind === "common.system_note" && JSON.stringify(entry.data).includes("capabilities_changed"))).toBe(true);
 });

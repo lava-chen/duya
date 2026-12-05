@@ -74,9 +74,9 @@ export async function buildCodingModelRequest(
       cacheHint: "prefix_boundary",
     });
   }
-  if (params.rt.state.capabilityNotice) {
-    systemParts.push({ text: params.rt.state.capabilityNotice });
-  }
+
+  // A mid-session grant change is a runtime delta, never a rewrite of the system prefix.
+  if (params.rt.state.capabilityNotice) dynamicTail.push(params.rt.state.capabilityNotice);
 
   const messages = projectCodingMessages(params.entries, {
     ...params.projection,
