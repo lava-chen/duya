@@ -1,6 +1,7 @@
 //! Built-in OS/security-boundary drivers (`/fs`, `/process`, `/net`, `/secrets`)
 //! and FUSE-style dynamic Resource Provider proxy (`/models/*`, `/ext/*`).
 
+pub mod egress;
 pub mod fs;
 pub mod model_service;
 pub mod model_service_routes;

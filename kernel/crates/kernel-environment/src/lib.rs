@@ -6,6 +6,7 @@
 //! expansions into per-invocation `EffectivePolicy` snapshots.
 
 pub mod policy;
+pub mod process_env;
 pub mod traits;
 
 pub use policy::{

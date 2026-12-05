@@ -1,0 +1,505 @@
+use std::io;
+use std::os::unix::fs::PermissionsExt;
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+use futures_util::StreamExt;
+use reqwest::header::{HeaderMap, HeaderName, HeaderValue};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::{TcpStream, UnixListener, UnixStream};
+use tokio::task::{JoinHandle, JoinSet};
+use url::Url;
+
+use super::{EgressPolicy, audit_denied};
+use duya_protocol::{KernelError, KernelErrorCode};
+
+const MAX_CONNECTIONS: usize = 24;
+const MAX_HEADER_BYTES: usize = 16 * 1024;
+const HEADER_TIMEOUT: Duration = Duration::from_secs(8);
+const CONNECTION_TIMEOUT: Duration = Duration::from_secs(120);
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// The listener and all connection tasks are scoped to one execution.
+pub struct EgressProxy {
+    socket_path: PathBuf,
+    task: JoinHandle<()>,
+}
+
+impl EgressProxy {
+    pub fn start(
+        socket_path: &Path,
+        hosts: &[String],
+        actor_id: &str,
+        call_id: &str,
+        token: [u8; 64],
+    ) -> Result<Self, KernelError> {
+        if hosts.is_empty() {
+            return Err(KernelError::new(
+                KernelErrorCode::InvalidArgument,
+                "Outbound proxy needs a nonempty hostname allowlist",
+            ));
+        }
+        let parent = socket_path.parent().ok_or_else(|| {
+            KernelError::new(
+                KernelErrorCode::InvalidArgument,
+                "Missing proxy socket directory",
+            )
+        })?;
+        let metadata = std::fs::symlink_metadata(parent).map_err(start_failed)?;
+        if !metadata.is_dir() || metadata.permissions().mode() & 0o077 != 0 {
+            return Err(KernelError::new(
+                KernelErrorCode::InvalidArgument,
+                "Outbound proxy requires a private socket directory",
+            ));
+        }
+        let listener = UnixListener::bind(socket_path).map_err(start_failed)?;
+        if let Err(error) =
+            std::fs::set_permissions(socket_path, std::fs::Permissions::from_mode(0o600))
+        {
+            let _ = std::fs::remove_file(socket_path);
+            return Err(start_failed(error));
+        }
+        let task = tokio::spawn(listen(
+            listener,
+            hosts.to_vec(),
+            actor_id.to_owned(),
+            call_id.to_owned(),
+            token,
+        ));
+        Ok(Self {
+            socket_path: socket_path.to_owned(),
+            task,
+        })
+    }
+}
+
+impl Drop for EgressProxy {
+    fn drop(&mut self) {
+        self.task.abort();
+        let _ = std::fs::remove_file(&self.socket_path);
+    }
+}
+
+fn start_failed(error: io::Error) -> KernelError {
+    KernelError::new(
+        KernelErrorCode::DriverError,
+        format!("Could not open outbound proxy: {error}"),
+    )
+}
+
+async fn listen(
+    listener: UnixListener,
+    hosts: Vec<String>,
+    actor_id: String,
+    call_id: String,
+    token: [u8; 64],
+) {
+    let mut active = JoinSet::new();
+    let hosts = std::sync::Arc::new(hosts);
+    loop {
+        tokio::select! {
+            Some(_) = active.join_next(), if !active.is_empty() => (),
+            accept = listener.accept(), if active.len() < MAX_CONNECTIONS => {
+                let Ok((mut socket, _)) = accept else { return; };
+                let hosts = hosts.clone();
+                let actor_id = actor_id.clone();
+                let call_id = call_id.clone();
+                active.spawn(async move {
+                    let _ = tokio::time::timeout(
+                        CONNECTION_TIMEOUT,
+                        authenticated_serve(&mut socket, &hosts, &actor_id, &call_id, &token),
+                    ).await;
+                });
+            }
+        }
+    }
+}
+
+async fn authenticated_serve(
+    socket: &mut UnixStream,
+    hosts: &[String],
+    actor_id: &str,
+    call_id: &str,
+    token: &[u8; 64],
+) -> io::Result<()> {
+    let mut received = [0; 64];
+    let matches = matches!(
+        tokio::time::timeout(HEADER_TIMEOUT, socket.read_exact(&mut received)).await,
+        Ok(Ok(_))
+    ) && received
+        .iter()
+        .zip(token)
+        .fold(0, |diff, (a, b)| diff | (a ^ b))
+        == 0;
+    if !matches {
+        audit_denied(actor_id, call_id, "", "unauthenticated broker connection");
+        return reply(socket, "403 Forbidden", "Invalid broker credentials").await;
+    }
+    serve(socket, hosts, actor_id, call_id).await
+}
+
+struct Request {
+    url: Url,
+    method: reqwest::Method,
+    headers: HeaderMap,
+    trailing: Vec<u8>,
+}
+
+async fn request(socket: &mut UnixStream) -> Result<Request, &'static str> {
+    let mut input = Vec::new();
+    let body_start = loop {
+        if let Some(end) = input.windows(4).position(|w| w == b"\r\n\r\n") {
+            break end + 4;
+        }
+        if input.len() == MAX_HEADER_BYTES {
+            return Err("Request headers exceed the proxy limit");
+        }
+        let mut chunk = [0; 1024];
+        let limit = chunk.len().min(MAX_HEADER_BYTES - input.len());
+        let n = socket
+            .read(&mut chunk[..limit])
+            .await
+            .map_err(|_| "Could not read proxy request")?;
+        if n == 0 {
+            return Err("Incomplete request headers");
+        }
+        input.extend_from_slice(&chunk[..n]);
+    };
+    let trailing = input.split_off(body_start);
+    let head =
+        std::str::from_utf8(&input[..body_start - 4]).map_err(|_| "Invalid request headers")?;
+    let mut lines = head.split("\r\n");
+    let mut parts = lines.next().unwrap_or_default().split(' ');
+    let (Some(method), Some(target), Some("HTTP/1.0" | "HTTP/1.1"), None) =
+        (parts.next(), parts.next(), parts.next(), parts.next())
+    else {
+        return Err("Invalid proxy request line");
+    };
+    let method = match method {
+        "CONNECT" => reqwest::Method::CONNECT,
+        "GET" => reqwest::Method::GET,
+        "HEAD" => reqwest::Method::HEAD,
+        _ => return Err("Only GET, HEAD and HTTPS CONNECT are supported"),
+    };
+    let url = if method == reqwest::Method::CONNECT {
+        if target
+            .bytes()
+            .any(|b| matches!(b, b'/' | b'\\' | b'?' | b'#' | b'@' | b'%'))
+            || !target.ends_with(":443")
+        {
+            return Err("CONNECT requires a hostname and port 443");
+        }
+        Url::parse(&format!("https://{target}")).map_err(|_| "Invalid CONNECT destination")?
+    } else {
+        if !trailing.is_empty() || !target.starts_with("http://") || target.contains('\\') {
+            return Err("GET and HEAD require an absolute HTTP URL without a request body");
+        }
+        let url = Url::parse(target).map_err(|_| "Invalid HTTP destination")?;
+        if url.port_or_known_default() != Some(80) || url.fragment().is_some() {
+            return Err("HTTP proxy requires port 80 and forbids fragments");
+        }
+        url
+    };
+
+    let mut headers = HeaderMap::new();
+    let mut seen_host = false;
+    let mut seen_length = false;
+    for line in lines {
+        let (key, val) = line.split_once(':').ok_or("Invalid proxy header")?;
+        let key = HeaderName::from_bytes(key.as_bytes()).map_err(|_| "Invalid proxy header")?;
+        let val = val.trim_matches([' ', '\t']);
+        match key.as_str() {
+            "host" => {
+                if seen_host {
+                    return Err("Duplicate Host header");
+                }
+                seen_host = true;
+                let host = url.host_str().ok_or("Missing destination host")?;
+                let port = url
+                    .port_or_known_default()
+                    .ok_or("Missing destination port")?;
+                if !val.eq_ignore_ascii_case(host)
+                    && !val.eq_ignore_ascii_case(&format!("{host}:{port}"))
+                {
+                    return Err("Host header differs from the proxy destination");
+                }
+            }
+            "content-length" => {
+                if seen_length || val != "0" {
+                    return Err("Proxy request bodies are not supported");
+                }
+                seen_length = true;
+            }
+            "transfer-encoding" | "upgrade" | "expect" => return Err("Unsupported proxy framing"),
+            // Forward only headers needed to fetch artifacts; never relay proxy credentials.
+            "accept" | "accept-encoding" | "user-agent" | "range" | "if-modified-since"
+            | "if-none-match" => {
+                headers.append(
+                    key,
+                    HeaderValue::from_str(val).map_err(|_| "Invalid proxy header")?,
+                );
+            }
+            _ => {}
+        }
+    }
+    Ok(Request {
+        url,
+        method,
+        headers,
+        trailing,
+    })
+}
+
+async fn serve(
+    socket: &mut UnixStream,
+    hosts: &[String],
+    actor_id: &str,
+    call_id: &str,
+) -> io::Result<()> {
+    let request = match tokio::time::timeout(HEADER_TIMEOUT, request(socket)).await {
+        Ok(Ok(request)) => request,
+        Ok(Err(message)) => return reply(socket, "400 Bad Request", message).await,
+        Err(_) => return reply(socket, "408 Request Timeout", "Proxy header timeout").await,
+    };
+    let host = request.url.host_str().unwrap_or_default();
+    let addresses = match EgressPolicy::proxy(hosts).resolve(&request.url).await {
+        Ok(addresses) => addresses,
+        Err(error) if error.code == KernelErrorCode::CapabilityDenied => {
+            audit_denied(actor_id, call_id, host, &error.message);
+            return reply(socket, "403 Forbidden", &error.message).await;
+        }
+        Err(_) => {
+            return reply(
+                socket,
+                "502 Bad Gateway",
+                "Could not resolve proxy destination",
+            )
+            .await;
+        }
+    };
+
+    if request.method == reqwest::Method::CONNECT {
+        let mut server =
+            match tokio::time::timeout(CONNECT_TIMEOUT, TcpStream::connect(addresses.as_slice()))
+                .await
+            {
+                Ok(Ok(server)) => server,
+                _ => {
+                    return reply(
+                        socket,
+                        "502 Bad Gateway",
+                        "Could not connect to proxy destination",
+                    )
+                    .await;
+                }
+            };
+        socket
+            .write_all(b"HTTP/1.1 200 Connection Established\r\n\r\n")
+            .await?;
+        server.write_all(&request.trailing).await?;
+        tokio::io::copy_bidirectional(socket, &mut server).await?;
+        return Ok(());
+    }
+
+    let client = reqwest::Client::builder()
+        .no_proxy()
+        .redirect(reqwest::redirect::Policy::none())
+        .connect_timeout(CONNECT_TIMEOUT)
+        .resolve_to_addrs(host, &addresses)
+        .build()
+        .map_err(io::Error::other)?;
+    let result = client
+        .request(request.method.clone(), request.url)
+        .headers(request.headers)
+        .send()
+        .await;
+    let Ok(response) = result else {
+        return reply(socket, "502 Bad Gateway", "HTTP proxy request failed").await;
+    };
+    let status = response.status();
+    let mut head = format!(
+        "HTTP/1.1 {} {}\r\nConnection: close\r\n",
+        status.as_u16(),
+        status.canonical_reason().unwrap_or_default()
+    )
+    .into_bytes();
+    // Missing lengths are framed by closing the connection. Redirects are returned
+    // to the caller, so a redirected request must independently pass the host policy.
+    for (name, value) in response.headers() {
+        if !matches!(
+            name.as_str(),
+            "content-type"
+                | "content-length"
+                | "content-encoding"
+                | "content-range"
+                | "location"
+                | "etag"
+                | "last-modified"
+                | "cache-control"
+                | "accept-ranges"
+        ) {
+            continue;
+        }
+        head.extend_from_slice(name.as_str().as_bytes());
+        head.extend_from_slice(b": ");
+        head.extend_from_slice(value.as_bytes());
+        head.extend_from_slice(b"\r\n");
+    }
+    head.extend_from_slice(b"\r\n");
+    socket.write_all(&head).await?;
+    if request.method != reqwest::Method::HEAD {
+        let mut chunks = response.bytes_stream();
+        while let Some(chunk) = chunks.next().await {
+            socket.write_all(&chunk.map_err(io::Error::other)?).await?;
+        }
+    }
+    Ok(())
+}
+
+async fn reply(socket: &mut UnixStream, status: &str, message: &str) -> io::Result<()> {
+    let response = format!(
+        "HTTP/1.1 {status}\r\nConnection: close\r\nContent-Type: text/plain\r\nContent-Length: {}\r\n\r\n{message}",
+        message.len()
+    );
+    socket.write_all(response.as_bytes()).await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const TOKEN: [u8; 64] = [b'a'; 64];
+
+    async fn exchange_with_token(path: &Path, bytes: &[u8], token: &[u8; 64]) -> String {
+        let mut stream = UnixStream::connect(path).await.unwrap();
+        stream.write_all(token).await.unwrap();
+        stream.write_all(bytes).await.unwrap();
+        let mut reply = String::new();
+        stream.read_to_string(&mut reply).await.unwrap();
+        reply
+    }
+
+    #[tokio::test]
+    async fn egress_denials_fail_closed_and_listener_lifetime_is_private() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
+        let path = dir.path().join("egress.sock");
+        let proxy = EgressProxy::start(
+            &path,
+            &["registry.npmjs.org".into()],
+            "actor",
+            "call",
+            TOKEN,
+        )
+        .unwrap();
+        let mode = std::fs::metadata(&path).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o600);
+        let denied = exchange_with_token(&path, b"", &[b'b'; 64]).await;
+        assert!(denied.contains("Invalid broker credentials"), "{denied}");
+
+        for (request, reason) in [
+            (
+                "CONNECT example.com:443 HTTP/1.1\r\nHost: example.com:443\r\n\r\n",
+                "outside",
+            ),
+            (
+                "CONNECT 1.1.1.1:443 HTTP/1.1\r\nHost: 1.1.1.1:443\r\n\r\n",
+                "IP-literal",
+            ),
+            (
+                "GET http://127.1/ HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n",
+                "IP-literal",
+            ),
+        ] {
+            let reply = exchange_with_token(&path, request.as_bytes(), &TOKEN).await;
+            assert!(reply.starts_with("HTTP/1.1 403"), "{reply}");
+            assert!(reply.contains(reason), "{reply}");
+        }
+
+        for request in [
+            "CONNECT registry.npmjs.org:22 HTTP/1.1\r\n\r\n",
+            "GET http://registry.npmjs.org/ HTTP/1.1\r\nHost: example.com\r\n\r\n",
+            "GET http://registry.npmjs.org/ HTTP/1.1\r\nTransfer-Encoding: chunked\r\n\r\n",
+            "GET http://registry.npmjs.org/ HTTP/1.1\r\nContent-Length: 0\r\nContent-Length: 0\r\n\r\n",
+        ] {
+            let reply = exchange_with_token(&path, request.as_bytes(), &TOKEN).await;
+            assert!(reply.starts_with("HTTP/1.1 400"), "{reply}");
+        }
+        drop(proxy);
+        assert!(!path.exists());
+        assert!(UnixStream::connect(&path).await.is_err());
+    }
+
+    #[tokio::test]
+    #[ignore = "requires curl and network access to the public npm registry"]
+    async fn live_registry_get_and_connect_over_the_unix_socket() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
+        let path = dir.path().join("egress.sock");
+        let _proxy = EgressProxy::start(
+            &path,
+            &["registry.npmjs.org".into()],
+            "actor",
+            "call",
+            TOKEN,
+        )
+        .unwrap();
+        let tcp = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let proxy_url = format!("http://{}", tcp.local_addr().unwrap());
+        let bridge = tokio::spawn(async move {
+            let mut tasks = JoinSet::new();
+            loop {
+                let (mut client, _) = tcp.accept().await.unwrap();
+                let mut outbound = UnixStream::connect(&path).await.unwrap();
+                tasks.spawn(async move {
+                    outbound.write_all(&TOKEN).await.unwrap();
+                    let _ = tokio::io::copy_bidirectional(&mut client, &mut outbound).await;
+                });
+            }
+        });
+        for scheme in ["http", "https"] {
+            let url = format!("{scheme}://registry.npmjs.org/is-number/latest");
+            let result = tokio::process::Command::new("curl")
+                .args([
+                    "--silent",
+                    "--show-error",
+                    "--fail",
+                    "--location",
+                    "--max-time",
+                    "15",
+                    "--proxy",
+                    &proxy_url,
+                    "--noproxy",
+                    "",
+                    &url,
+                ])
+                .output()
+                .await
+                .unwrap();
+            assert!(
+                result.status.success(),
+                "{scheme}: {}",
+                String::from_utf8_lossy(&result.stderr)
+            );
+            let data: serde_json::Value = serde_json::from_slice(&result.stdout).unwrap();
+            assert_eq!(data["name"], "is-number");
+        }
+        bridge.abort();
+    }
+
+    #[tokio::test]
+    async fn an_allowed_name_can_never_target_loopback() {
+        let url = Url::parse("https://localhost/").unwrap();
+        assert!(
+            EgressPolicy::proxy(&["localhost".into()])
+                .resolve(&url)
+                .await
+                .unwrap_err()
+                .code
+                == KernelErrorCode::CapabilityDenied
+        );
+        assert!(super::super::is_blocked_ssrf_ip(
+            "::ffff:127.0.0.1".parse().unwrap()
+        ));
+    }
+}

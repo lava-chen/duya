@@ -80,40 +80,6 @@ const STRICT_ETC_FILES: &[&str] = &[
     "/etc/mime.types",
 ];
 
-/// Curated host environment variables forwarded under `EnvPolicy::Core`.
-const CORE_ENV_ALLOWLIST: &[&str] = &[
-    "PATH",
-    "HOME",
-    "USER",
-    "LOGNAME",
-    "SHELL",
-    "LANG",
-    "TERM",
-    "COLORTERM",
-    "TZ",
-    "EDITOR",
-    "VISUAL",
-    "CARGO_HOME",
-    "RUSTUP_HOME",
-    "NVM_DIR",
-    "GOPATH",
-    "GOROOT",
-    "VIRTUAL_ENV",
-    "CONDA_PREFIX",
-    "PNPM_HOME",
-    "BUN_INSTALL",
-    "DENO_DIR",
-    "NODE_OPTIONS",
-    "HTTP_PROXY",
-    "HTTPS_PROXY",
-    "NO_PROXY",
-    "http_proxy",
-    "https_proxy",
-    "no_proxy",
-    "SSL_CERT_FILE",
-    "SSL_CERT_DIR",
-];
-
 pub fn find_bwrap_binary() -> Option<PathBuf> {
     for candidate in ["/usr/bin/bwrap", "/bin/bwrap", "/usr/local/bin/bwrap"] {
         let p = Path::new(candidate);
@@ -199,9 +165,18 @@ pub fn build_local_command(
     scratch: &ActorScratch,
     resolved_cwd: &str,
     home_dir: Option<&str>,
+    proxy_socket: Option<(&Path, &str)>,
 ) -> Result<(Command, &'static str, bool), KernelError> {
     let env_map = build_env_map(req, policy, scratch);
 
+    if policy.policy.network == NetworkAccess::Proxy
+        && (proxy_socket.is_none() || policy.policy.sandbox == SandboxRequirement::Disabled)
+    {
+        return Err(KernelError::new(
+            KernelErrorCode::SandboxUnavailable,
+            "Proxy networking requires a working Linux sandbox and an isolated broker socket",
+        ));
+    }
     if policy.policy.sandbox == SandboxRequirement::Disabled {
         let mut cmd = Command::new(&req.program);
         cmd.args(&req.args)
@@ -231,7 +206,7 @@ pub fn build_local_command(
         .arg("--unshare-uts")
         .arg("--clearenv");
 
-    if policy.policy.network == NetworkAccess::Deny || policy.network_hosts.is_some() {
+    if policy.policy.network != NetworkAccess::Allow || policy.network_hosts.is_some() {
         cmd.arg("--unshare-net");
     }
 
@@ -330,12 +305,25 @@ pub fn build_local_command(
         cmd.arg("--setenv").arg(k).arg(v);
     }
 
-    cmd.arg("--chdir")
-        .arg(resolved_cwd)
-        .arg("--")
-        .arg(&req.program)
-        .args(&req.args)
-        .env_clear();
+    if let Some((socket, token)) = proxy_socket {
+        let executable = std::env::current_exe().map_err(|error| KernelError::new(
+            KernelErrorCode::SandboxUnavailable,
+            format!("Could not locate the egress bridge executable: {error}"),
+        ))?;
+        cmd.args(["--tmpfs", "/run/duya-egress", "--ro-bind"])
+            .arg(socket)
+            .arg("/run/duya-egress/proxy.sock")
+            .arg("--ro-bind")
+            .arg(executable)
+            .arg("/run/duya-egress/bridge")
+            .args(["--setenv", "DUYA_INTERNAL_EGRESS_TOKEN", token]);
+        cmd.args(["--remount-ro", "/run/duya-egress", "--remount-ro", "/"]);
+    }
+    cmd.arg("--chdir").arg(resolved_cwd).arg("--");
+    if proxy_socket.is_some() {
+        cmd.args(["/run/duya-egress/bridge", "egress-bridge", "--"]);
+    }
+    cmd.arg(&req.program).args(&req.args).env_clear();
 
     Ok((cmd, "bwrap", true))
 }
@@ -531,67 +519,19 @@ fn walk_glob_denies(
     }
 }
 
-pub(crate) fn is_sensitive_env_key(key: &str) -> bool {
-    let upper = key.to_ascii_uppercase();
-    if upper.starts_with("DUYA_")
-        || upper.starts_with("AWS_")
-        || matches!(
-            upper.as_str(),
-            "SSH_AUTH_SOCK"
-                | "SSH_AGENT_PID"
-                | "GPG_AGENT_INFO"
-                | "GOOGLE_APPLICATION_CREDENTIALS"
-                | "GH_TOKEN"
-                | "GITHUB_TOKEN"
-                | "NPM_TOKEN"
-                | "CARGO_REGISTRY_TOKEN"
-                | "OPENAI_API_KEY"
-                | "ANTHROPIC_API_KEY"
-                | "GEMINI_API_KEY"
-        )
-    {
-        return true;
-    }
-    const SENSITIVE_SUFFIXES: &[&str] = &[
-        "_KEY",
-        "_API_KEY",
-        "_TOKEN",
-        "_SECRET",
-        "_PASSWORD",
-        "_PASSWD",
-        "_CREDENTIAL",
-        "_CREDENTIALS",
-        "_PRIVATE_KEY",
-    ];
-    SENSITIVE_SUFFIXES.iter().any(|s| upper.ends_with(s))
-}
-
 fn build_env_map(
     req: &ProcessRequest,
     policy: &EffectivePolicy,
     scratch: &ActorScratch,
 ) -> BTreeMap<String, String> {
     let mut env = BTreeMap::new();
-    let sandboxed = policy.policy.sandbox == SandboxRequirement::Required;
+    use kernel_environment::process_env::{baseline_env_name, explicit_env_name};
 
     match policy.policy.env {
-        EnvPolicy::Inherit => {
-            for (k, v) in std::env::vars() {
-                if k.starts_with("DUYA_") || (sandboxed && is_sensitive_env_key(&k)) {
-                    continue;
-                }
-                env.insert(k, v);
-            }
-        }
-        EnvPolicy::Core => {
-            for (k, v) in std::env::vars() {
-                if is_sensitive_env_key(&k) {
-                    continue;
-                }
-                if CORE_ENV_ALLOWLIST.contains(&k.as_str()) || k.starts_with("LC_") {
-                    env.insert(k, v);
-                }
-            }
+        EnvPolicy::Inherit | EnvPolicy::Core => {
+            // Inherit is retained for existing bindings but cannot import arbitrary
+            // host values. Secrets must travel through a structured capability instead.
+            env.extend(std::env::vars().filter(|(key, _)| baseline_env_name(key)));
             env.entry("PATH".into())
                 .or_insert_with(|| DEFAULT_SAFE_PATH.to_string());
         }
@@ -623,7 +563,7 @@ fn build_env_map(
     }
 
     for (k, v) in policy.env_vars.iter().chain(&req.env) {
-        if !k.starts_with("DUYA_") && !(sandboxed && is_sensitive_env_key(k)) {
+        if explicit_env_name(k, policy.process_env_allowlist.as_deref()) {
             env.insert(k.clone(), v.clone());
         }
     }

@@ -43,6 +43,12 @@ enum SandboxArg {
 enum Command {
     /// Execute one environment request over standard I/O.
     EnvironmentWorker,
+    #[cfg(target_os = "linux")]
+    #[command(hide = true)]
+    EgressBridge {
+        #[arg(last = true, required = true, num_args = 1..)]
+        command: Vec<std::ffi::OsString>,
+    },
     /// Start the `duya-kerneld` daemon listening on UDS (and optional WebSocket).
     Serve {
         /// Data directory holding `kernel.db` and default `kernel.sock`.
@@ -95,6 +101,14 @@ fn lock_data_dir(root: &std::path::Path) -> std::io::Result<std::fs::File> {
 async fn main() {
     let cli = Cli::parse();
     match cli.command {
+        #[cfg(target_os = "linux")]
+        Command::EgressBridge { command } => match kernel_env_local::proxy_bridge::run(&command).await {
+            Ok(code) => std::process::exit(code),
+            Err(error) => {
+                eprintln!("Duya egress bridge: {error}");
+                std::process::exit(126);
+            }
+        },
         Command::EnvironmentWorker => {
             if let Err(error) = environment_worker::serve().await {
                 eprintln!("Environment worker I/O failed: {error}");

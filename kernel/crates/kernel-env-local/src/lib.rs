@@ -2,6 +2,8 @@
 
 pub mod bwrap;
 pub mod scratch;
+#[cfg(target_os = "linux")]
+pub mod proxy_bridge;
 
 use std::pin::Pin;
 use std::process::Stdio;
@@ -13,7 +15,7 @@ use serde_json::json;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWriteExt, ReadBuf};
 use tokio::sync::mpsc;
 
-use duya_protocol::{EnvironmentSpec, JsonValue, KernelError, KernelErrorCode};
+use duya_protocol::{EnvironmentSpec, JsonValue, KernelError, KernelErrorCode, NetworkAccess};
 use kernel_environment::{
     BoxFuture, EffectivePolicy, Environment, EnvironmentCapabilities, EnvironmentProvider,
     ProcessIo, ProcessOutcome, ProcessRequest, ProcessSandboxInfo, SandboxBackend,
@@ -24,6 +26,11 @@ pub use bwrap::{BwrapBackend, find_bwrap_binary};
 pub use scratch::{ActorScratch, ScratchManager};
 
 const MAX_OUTPUT_BYTES: usize = 1024 * 1024;
+
+#[cfg(target_os = "linux")]
+fn egress_entropy_error(error: std::io::Error) -> KernelError {
+    KernelError::new(KernelErrorCode::DriverError, format!("Could not initialize egress authentication: {error}"))
+}
 
 pub struct LocalEnvironment {
     id: String,
@@ -69,6 +76,35 @@ impl Environment for LocalEnvironment {
                 resolve_workspace_path(&req.cwd, &policy.workspace_roots, policy.alias.as_deref())?;
             let actor_scratch = self.scratch.ensure(&io.actor_id)?;
 
+            #[cfg(target_os = "linux")]
+            let broker = if policy.policy.network == NetworkAccess::Proxy {
+                let hosts = policy.network_hosts.as_deref().filter(|hosts| !hosts.is_empty()).ok_or_else(|| {
+                    KernelError::new(KernelErrorCode::CapabilityDenied, "Egress proxy has no authorized destinations")
+                })?;
+                // A distinct endpoint for every execution gives it the exact grant
+                // snapshot and prevents one job from replacing another job's policy.
+                let dir = tempfile::Builder::new().prefix("duya-egress-")
+                    .permissions(std::os::unix::fs::PermissionsExt::from_mode(0o700)).tempdir_in("/tmp")
+                    .map_err(|err| KernelError::new(KernelErrorCode::DriverError, format!("Could not create egress endpoint: {err}")))?;
+                let socket = dir.path().join("proxy.sock");
+                let mut bytes = [0u8; 32];
+                std::io::Read::read_exact(
+                    &mut std::fs::File::open("/dev/urandom").map_err(egress_entropy_error)?,
+                    &mut bytes,
+                ).map_err(egress_entropy_error)?;
+                let token = kernel_core::sha256_hex(&bytes);
+                let proxy = kernel_drivers::egress::EgressProxy::start(
+                    &socket, hosts, &io.actor_id, &io.call_id,
+                    token.as_bytes().try_into().expect("sha256 hex length"),
+                )?;
+                Some((proxy, dir, socket, token))
+            } else {
+                None
+            };
+            #[cfg(target_os = "linux")]
+            let proxy_socket = broker.as_ref().map(|(_, _, socket, token)| (socket.as_path(), token.as_str()));
+            #[cfg(not(target_os = "linux"))]
+            let proxy_socket = None;
             let start = Instant::now();
             let (mut cmd, backend_name, sandboxed) = bwrap::build_local_command(
                 &self.backend,
@@ -77,6 +113,7 @@ impl Environment for LocalEnvironment {
                 &actor_scratch,
                 &resolved_cwd,
                 self.home_dir.as_deref(),
+                proxy_socket,
             )?;
 
             cmd.stdin(if req.stdin.is_some() {
@@ -326,6 +363,7 @@ mod tests {
     fn io(actor_id: &str) -> ProcessIo {
         ProcessIo {
             actor_id: actor_id.into(),
+            call_id: "test-call".into(),
             cancel: CancellationToken::new(),
             delta_tx: None,
             observe_output: None,
@@ -542,10 +580,11 @@ mod tests {
         let ro_policy = compile_effective_policy(&ro_binding, None, &opts).unwrap();
         let mut req = req_sh(
             &ws_str,
-            r#"test -z "${OPENAI_API_KEY+x}" && test -z "${GITHUB_TOKEN+x}" && test "$PLAIN_FLAG" = ok"#,
+            r#"test -z "${OPENAI_API_KEY+x}" && test -z "${GITHUB_TOKEN+x}" && test -z "${PLAIN_FLAG+x}" && test "$LANG" = C"#,
         );
         req.env.insert("GITHUB_TOKEN".into(), "fixture-secret".into());
         req.env.insert("PLAIN_FLAG".into(), "ok".into());
+        req.env.insert("LANG".into(), "C".into());
         let env_check = env.run_process(req, &ro_policy, io("a1")).await.unwrap();
         assert_eq!(env_check.exit_code, Some(0), "stderr: {}", env_check.stderr);
 
@@ -579,16 +618,16 @@ mod tests {
     }
 
     #[test]
-    fn core_env_strips_sensitive_host_variables() {
-        assert!(bwrap::is_sensitive_env_key("OPENAI_API_KEY"));
-        assert!(bwrap::is_sensitive_env_key("ANTHROPIC_API_KEY"));
-        assert!(bwrap::is_sensitive_env_key("SSH_AUTH_SOCK"));
-        assert!(bwrap::is_sensitive_env_key("AWS_SECRET_ACCESS_KEY"));
-        assert!(bwrap::is_sensitive_env_key("GITHUB_TOKEN"));
-        assert!(bwrap::is_sensitive_env_key("DUYA_AGENT_TOKEN"));
-        assert!(!bwrap::is_sensitive_env_key("PATH"));
-        assert!(!bwrap::is_sensitive_env_key("CARGO_HOME"));
-        assert!(!bwrap::is_sensitive_env_key("NVM_DIR"));
+    fn core_env_forwards_known_names_only() {
+        use kernel_environment::process_env::{baseline_env_name, explicit_env_name};
+        assert!(baseline_env_name("PATH"));
+        assert!(baseline_env_name("LC_MESSAGES"));
+        for name in ["INNOCENT_LOOKING", "LC_CUSTOM", "NODE_OPTIONS", "HTTPS_PROXY", "OPENAI_API_KEY", "SSH_AUTH_SOCK"] {
+            assert!(!baseline_env_name(name));
+            assert!(!explicit_env_name(name, None));
+        }
+        assert!(!explicit_env_name("OPENAI_API_KEY", Some(&["OPENAI_API_KEY".into()])));
+        assert!(explicit_env_name("BUILD_MODE", Some(&["BUILD_MODE".into()])));
     }
 
     #[tokio::test]

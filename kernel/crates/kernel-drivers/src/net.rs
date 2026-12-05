@@ -7,7 +7,6 @@
 //! - Disables automatic cross-host redirects and caps response size.
 
 use std::collections::BTreeMap;
-use std::net::IpAddr;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -22,6 +21,8 @@ use duya_protocol::{
     FileEncoding, JsonValue, KernelError, KernelErrorCode, ResourceDescriptor, UsageTotals,
 };
 
+use crate::egress::{EgressPolicy, audit_denied};
+pub use crate::egress::is_blocked_ssrf_ip;
 use crate::secrets::SecretStore;
 use crate::{DispatchContext, DriverOutcome};
 
@@ -49,17 +50,12 @@ pub struct NetHttpResult {
 }
 
 pub struct NetDriver {
-    client: reqwest::Client,
     secrets: Arc<SecretStore>,
 }
 
 impl NetDriver {
     pub fn new(secrets: Arc<SecretStore>) -> Self {
-        let client = reqwest::Client::builder()
-            .redirect(reqwest::redirect::Policy::none())
-            .build()
-            .expect("build reqwest client");
-        Self { client, secrets }
+        Self { secrets }
     }
 
     pub fn descriptors() -> Vec<ResourceDescriptor> {
@@ -113,61 +109,16 @@ impl NetDriver {
         let parsed_url = Url::parse(&req.url).map_err(|e| {
             KernelError::new(
                 KernelErrorCode::InvalidArgument,
-                format!("invalid url '{}': {e}", req.url),
+                format!("invalid outbound HTTP URL: {e}"),
             )
         })?;
-        if !matches!(parsed_url.scheme(), "http" | "https") {
-            return Err(KernelError::new(
-                KernelErrorCode::CapabilityDenied,
-                format!("disallowed URL scheme: {}", parsed_url.scheme()),
-            ));
-        }
-
-        let host = parsed_url.host_str().ok_or_else(|| {
-            KernelError::new(KernelErrorCode::InvalidArgument, "URL missing host")
+        let policy = EgressPolicy::structured(ctx.effective_policy.as_ref(), ctx.allow_private_ips);
+        let addrs = policy.resolve(&parsed_url).await.inspect_err(|error| {
+            if error.code == KernelErrorCode::CapabilityDenied {
+                audit_denied(&ctx.actor_id, &ctx.call_id, parsed_url.host_str().unwrap_or_default(), &error.message);
+            }
         })?;
-        if let Some(policy) = &ctx.effective_policy {
-            if policy.policy.network == duya_protocol::NetworkAccess::Deny {
-                return Err(KernelError::new(KernelErrorCode::CapabilityDenied, "The environment disallows networking"));
-            }
-            if let Some(hosts) = &policy.network_hosts
-                && !hosts.iter().any(|allowed| allowed == host.trim_end_matches('.'))
-            {
-                return Err(KernelError::new(KernelErrorCode::CapabilityDenied, "The destination is outside the environment network allowlist"));
-            }
-        }
-        let port = parsed_url.port_or_known_default().unwrap_or(80);
-
-        // SSRF check: resolve DNS and block private/loopback/link-local IPs unless explicitly granted.
-        let addrs: Vec<std::net::SocketAddr> = tokio::net::lookup_host((host, port))
-            .await
-            .map_err(|e| {
-                KernelError::new(
-                    KernelErrorCode::DriverError,
-                    format!("DNS resolution failed for {host}: {e}"),
-                )
-                .retryable(true)
-            })?
-            .collect();
-        if addrs.is_empty() {
-            return Err(KernelError::new(
-                KernelErrorCode::DriverError,
-                format!("DNS returned no addresses for {host}"),
-            ));
-        }
-        if !ctx.allow_private_ips {
-            for addr in &addrs {
-                if is_blocked_ssrf_ip(addr.ip()) {
-                    return Err(KernelError::new(
-                        KernelErrorCode::CapabilityDenied,
-                        format!(
-                            "SSRF blocked: host '{host}' resolved to private/loopback address {}",
-                            addr.ip()
-                        ),
-                    ));
-                }
-            }
-        }
+        let host = parsed_url.host_str().expect("checked by EgressPolicy");
 
         let method = Method::from_bytes(req.method.to_ascii_uppercase().as_bytes()).map_err(|_| {
             KernelError::new(
@@ -176,24 +127,17 @@ impl NetDriver {
             )
         })?;
 
-        // Use the checked DNS addresses for restricted requests and avoid ambient proxies.
-        let restricted = ctx.effective_policy.as_ref().is_some_and(|p| p.network_hosts.is_some());
-        if restricted && req.headers.keys().any(|name| name.eq_ignore_ascii_case("host")) {
+        // Always pin the resolved addresses; a second DNS lookup would bypass the policy.
+        if policy.restricts_hosts() && req.headers.keys().any(|name| name.eq_ignore_ascii_case("host")) {
             return Err(KernelError::new(KernelErrorCode::CapabilityDenied, "The environment network allowlist requires the URL host header"));
         }
-        let client;
-        let request_client = if restricted {
-            client = reqwest::Client::builder()
-                .redirect(reqwest::redirect::Policy::none())
-                .no_proxy()
-                .resolve_to_addrs(host, &addrs)
-                .build()
-                .map_err(|e| KernelError::new(KernelErrorCode::DriverError, e.to_string()))?;
-            &client
-        } else {
-            &self.client
-        };
-        let mut builder = request_client.request(method, parsed_url.clone());
+        let client = reqwest::Client::builder()
+            .redirect(reqwest::redirect::Policy::none())
+            .no_proxy()
+            .resolve_to_addrs(host, &addrs)
+            .build()
+            .map_err(|e| KernelError::new(KernelErrorCode::DriverError, e.to_string()))?;
+        let mut builder = client.request(method, parsed_url.clone());
 
         // Resolve out-of-band `secret://<name>` references in headers with anti-exfiltration domain binding.
         for (k, raw_v) in &req.headers {
@@ -329,30 +273,6 @@ fn collect_secret_names(s: &str, out: &mut Vec<String>) {
     }
 }
 
-pub fn is_blocked_ssrf_ip(ip: IpAddr) -> bool {
-    match ip {
-        IpAddr::V4(v4) => {
-            v4.is_loopback()
-                || v4.is_private()
-                || v4.is_link_local()
-                || v4.is_broadcast()
-                || v4.is_multicast()
-                || v4.is_unspecified()
-                // CGNAT 100.64.0.0/10
-                || (v4.octets()[0] == 100 && (v4.octets()[1] & 0b1100_0000) == 64)
-        }
-        IpAddr::V6(v6) => {
-            v6.is_loopback()
-                || v6.is_multicast()
-                || v6.is_unspecified()
-                // Unique local fc00::/7
-                || (v6.segments()[0] & 0xfe00) == 0xfc00
-                // Link-local fe80::/10
-                || (v6.segments()[0] & 0xffc0) == 0xfe80
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -470,6 +390,17 @@ mod tests {
             ).await.unwrap_err();
             assert_eq!(denied.code, KernelErrorCode::CapabilityDenied);
         }
+
+        // Even a malformed or legacy compiled Proxy policy with no hosts must fail closed.
+        let mut missing_hosts = bound.effective_policy.unwrap();
+        missing_hosts.policy.network = duya_protocol::NetworkAccess::Proxy;
+        missing_hosts.network_hosts = None;
+        assert_eq!(
+            EgressPolicy::structured(Some(&missing_hosts), true)
+                .authorize(&Url::parse("https://example.com").unwrap())
+                .unwrap_err().code,
+            KernelErrorCode::CapabilityDenied,
+        );
 
         // 3. Attempting to send `secret://api_key` to a non-matching path/host is DENIED (anti-exfiltration)!
         let exfil = driver

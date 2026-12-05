@@ -333,6 +333,7 @@ struct ProcessExecution {
     request: ProcessRequest,
     policy: EffectivePolicy,
     actor_id: ActorId,
+    call_id: String,
     cancel: CancellationToken,
     log: JobLog,
     deadline: Option<TimestampMs>,
@@ -605,6 +606,7 @@ impl KernelHost {
                 stream: false,
             },
             actor_id: actor_id.clone(),
+            call_id: launch.call_id.to_owned(),
             cancel: cancel.clone(),
             log: Arc::clone(&log),
             deadline,
@@ -710,6 +712,7 @@ impl KernelHost {
         });
         let io = ProcessIo {
             actor_id: execution.actor_id,
+            call_id: execution.call_id,
             cancel: execution.cancel,
             delta_tx: None,
             observe_output: Some(observe_output),

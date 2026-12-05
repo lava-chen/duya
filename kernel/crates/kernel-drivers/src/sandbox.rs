@@ -10,6 +10,7 @@ use std::path::{Path, PathBuf};
 use tokio::process::Command;
 
 use kernel_core::{normalize_virtual_path, resolve_mount};
+use kernel_environment::process_env::explicit_env_name;
 use duya_protocol::{KernelError, KernelErrorCode, MountMode, MountSpec};
 
 const DEFAULT_SAFE_PATH: &str = "/usr/local/bin:/usr/bin:/bin";
@@ -168,7 +169,7 @@ pub fn build_command(
         }
 
         for (k, v) in user_env {
-            if !k.starts_with("DUYA_") && env_allowlist.is_none_or(|allowed| allowed.contains(k)) {
+            if explicit_env_name(k, env_allowlist) {
                 cmd.arg("--setenv").arg(k).arg(v);
             }
         }
@@ -194,7 +195,7 @@ pub fn build_command(
             cmd.env("PATH", DEFAULT_SAFE_PATH);
         }
         for (k, v) in user_env {
-            if !k.starts_with("DUYA_") && env_allowlist.is_none_or(|allowed| allowed.contains(k)) {
+            if explicit_env_name(k, env_allowlist) {
                 cmd.env(k, v);
             }
         }

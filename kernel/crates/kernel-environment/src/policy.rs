@@ -164,8 +164,18 @@ pub fn validate_binding(binding: &EnvironmentBinding) -> Result<(), KernelError>
             "workspace.roots must contain at least one directory",
         ));
     }
+    if binding.overrides.network == Some(NetworkAccess::Proxy)
+        && (binding.environment.kind() != "local"
+            || binding.overrides.network_hosts.as_ref().is_none_or(Vec::is_empty))
+    {
+        return Err(KernelError::new(
+            KernelErrorCode::InvalidArgument,
+            "Proxy networking requires a local environment and a non-empty domain allowlist",
+        ));
+    }
     if binding.profile == SecurityProfile::Host
-        && (binding.overrides.network == Some(NetworkAccess::Deny) || binding.overrides.network_hosts.is_some())
+        && (binding.overrides.network.is_some_and(|mode| mode != NetworkAccess::Allow)
+            || binding.overrides.network_hosts.is_some())
     {
         return Err(KernelError::new(KernelErrorCode::InvalidArgument, "Restricted networking requires an OS sandbox"));
     }
@@ -406,6 +416,33 @@ pub fn compile_effective_policy(
         }
     }
 
+    if binding.overrides.network == Some(NetworkAccess::Proxy)
+        && (network == NetworkAccess::Allow || sandbox == SandboxRequirement::Disabled)
+    {
+        return Err(KernelError::new(
+            KernelErrorCode::CapabilityDenied,
+            "A grant cannot bypass the environment egress broker",
+        ));
+    }
+    if network == NetworkAccess::Proxy {
+        if binding.environment.kind() != "local"
+            || binding.overrides.network_hosts.as_ref().is_none_or(Vec::is_empty)
+        {
+            return Err(KernelError::new(
+                KernelErrorCode::CapabilityDenied,
+                "Proxy networking requires a local environment and a non-empty domain allowlist",
+            ));
+        }
+        // Filesystem sockets are outside a network namespace. Avoid exposing the
+        // rest of the host filesystem to commands running with brokered egress.
+        is_host_read = false;
+        deny_set.extend(default_sensitive_deny_paths(home, opts.uid));
+        read_roots_set.extend(workspace_roots.iter().map(|root| root.path.clone()));
+        read_roots_set.extend(write_set.iter().cloned());
+        env_policy = EnvPolicy::Clean;
+        caches = CacheMode::Isolated;
+    }
+
     // Ensure explicit write roots are never shadowed by default deny rules unless
     // the user explicitly listed them in overrides.deny_read.
     let explicit_denies: BTreeSet<String> = binding
@@ -414,7 +451,9 @@ pub fn compile_effective_policy(
         .iter()
         .map(|p| expand_tilde(p, home))
         .collect();
-    deny_set.retain(|d| explicit_denies.contains(d) || !write_set.contains(d));
+    if network != NetworkAccess::Proxy {
+        deny_set.retain(|d| explicit_denies.contains(d) || !write_set.contains(d));
+    }
 
     let deny: Vec<String> = deny_set.into_iter().collect();
     let read = if is_host_read {
@@ -431,7 +470,7 @@ pub fn compile_effective_policy(
             .collect::<BTreeSet<_>>().into_iter().collect::<Vec<_>>()
     });
     if sandbox == SandboxRequirement::Disabled
-        && (network == NetworkAccess::Deny || network_hosts.is_some())
+        && (network != NetworkAccess::Allow || network_hosts.is_some())
     {
         return Err(KernelError::new(
             KernelErrorCode::InvalidArgument,
@@ -743,6 +782,34 @@ mod tests {
             ReadScope::Roots { roots, .. } => assert_eq!(roots, &vec!["/home/dev/repo"]),
             _ => panic!("expected Roots read scope"),
         }
+    }
+
+    #[test]
+    fn proxy_requires_allowlist_and_cannot_become_direct_networking() {
+        let mut binding = sample_binding(SecurityProfile::Workspace);
+        binding.overrides.network = Some(NetworkAccess::Proxy);
+        assert!(compile_effective_policy(&binding, None, &opts()).is_err());
+
+        binding.overrides.network_hosts = Some(vec!["registry.npmjs.org".into()]);
+        let effective = compile_effective_policy(&binding, None, &opts()).unwrap();
+        assert_eq!(effective.policy.network, NetworkAccess::Proxy);
+        assert_eq!(effective.policy.env, EnvPolicy::Clean);
+        assert_eq!(effective.policy.caches, CacheMode::Isolated);
+        assert!(matches!(effective.policy.read, ReadScope::Roots { .. }));
+
+        let grant = CapabilityGrant {
+            grant_id: "g".into(), actor_id: "a".into(), resource_pattern: "/process".into(),
+            actions: vec!["run".into()], policy: GrantPolicy::Allow,
+            constraints: GrantConstraints {
+                extra: serde_json::json!({ "environment": { "network": "allow" } }),
+                ..Default::default()
+            },
+            expires_at_ms: None, revoked_at_ms: None, created_at_ms: 0,
+        };
+        assert_eq!(
+            compile_effective_policy(&binding, Some(&grant), &opts()).unwrap_err().code,
+            KernelErrorCode::CapabilityDenied
+        );
     }
 
     #[test]

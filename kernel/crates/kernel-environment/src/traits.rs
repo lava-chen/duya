@@ -64,6 +64,7 @@ pub type ProcessOutputObserver = Arc<dyn Fn(&'static str, &[u8]) + Send + Sync>;
 
 pub struct ProcessIo {
     pub actor_id: String,
+    pub call_id: String,
     pub cancel: CancellationToken,
     pub delta_tx: Option<mpsc::UnboundedSender<JsonValue>>,
     pub observe_output: Option<ProcessOutputObserver>,

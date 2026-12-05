@@ -127,6 +127,8 @@ impl SecurityProfile {
 pub enum NetworkAccess {
     Allow,
     Deny,
+    /// No direct network access; outbound HTTP uses an isolated broker.
+    Proxy,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema, TS)]

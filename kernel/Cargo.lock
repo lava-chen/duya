@@ -842,6 +842,7 @@ dependencies = [
  "tokio",
  "tokio-util",
  "toml",
+ "tracing",
  "ulid",
  "url",
 ]
@@ -852,6 +853,7 @@ version = "0.1.0"
 dependencies = [
  "duya-protocol",
  "kernel-core",
+ "kernel-drivers",
  "kernel-environment",
  "serde_json",
  "tempfile",

@@ -2236,10 +2236,21 @@
       }
     },
     "NetworkAccess": {
-      "type": "string",
-      "enum": [
-        "allow",
-        "deny"
+      "oneOf": [
+        {
+          "type": "string",
+          "enum": [
+            "allow",
+            "deny"
+          ]
+        },
+        {
+          "description": "No direct network access; outbound HTTP uses an isolated broker.",
+          "type": "string",
+          "enum": [
+            "proxy"
+          ]
+        }
       ]
     },
     "OnTrapMode": {

@@ -9,7 +9,7 @@ export function parseSandboxConfig(input: unknown, resolveRoot: (root: string) =
   for (const [key, value] of Object.entries(input as Record<string, unknown>)) {
     switch (key) {
       case "network":
-        if (value !== "allow" && value !== "deny") throw new Error("Expected network to be allow or deny");
+        if (value !== "allow" && value !== "deny" && value !== "proxy") throw new Error("Expected network to be allow, deny, or proxy");
         overrides.network = value;
         break;
       case "env":
