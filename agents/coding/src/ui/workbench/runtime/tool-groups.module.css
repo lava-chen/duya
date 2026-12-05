@@ -1,5 +1,4 @@
 @layer duya.plugin {
-  .group :global(.duya-tool-group) { font-size: .9em; }
   .group :global(.duya-tool-group > summary) { padding-inline: var(--duya-space-1); min-block-size: var(--duya-row-height); }
   .group :global(.duya-tool-group > summary .duya-icon) { margin-inline-start: 0; rotate: -90deg; }
   .group :global(.duya-tool-group[open] > summary .duya-icon) { transform: none; rotate: 0deg; }
@@ -11,7 +10,7 @@
     border: 1px solid var(--duya-border-subtle);
     border-radius: var(--duya-radius-md);
   }
-  .group :global(.duya-tool-group-body > .duya-tool-item) { padding: 0; font-size: 1em; }
+  .group :global(.duya-tool-group-body > .duya-tool-item) { padding: 0; }
   .group :global(.duya-tool-group-body > .duya-tool-item + .duya-tool-item) { border-block-start: 1px solid var(--duya-border-subtle); }
   .group :global(.duya-tool-group-body > .duya-tool-item > summary) {
     min-block-size: calc(var(--duya-row-height) + var(--duya-space-1));

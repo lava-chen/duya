@@ -13,7 +13,8 @@
     align-items: center;
     min-inline-size: 0;
     padding-inline: var(--duya-space-1);
-    font-size: 12px;
+    font-size: var(--duya-type-meta-size);
+    line-height: var(--duya-type-meta-leading);
     color: var(--duya-text-secondary);
   }
 
@@ -100,7 +101,7 @@
     background: transparent;
     color: inherit;
     font: inherit;
-    font-size: 1rem;
+    font-size: var(--duya-type-body-size);
     line-height: var(--duya-field-line-height);
     user-select: text;
   }
@@ -170,7 +171,8 @@
     gap: var(--duya-space-3);
     min-inline-size: 0;
     padding-inline: var(--duya-space-1);
-    font-size: 12px;
+    font-size: var(--duya-type-meta-size);
+    line-height: var(--duya-type-meta-leading);
     color: var(--duya-text-secondary);
   }
 

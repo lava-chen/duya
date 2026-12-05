@@ -302,6 +302,12 @@ try {
       throw error;
     }
     await expect(win.locator("[data-duya-markdown]").filter({ hasText: "Desktop Coding harness response" })).toHaveCSS("user-select", "text");
+    const typingSample = win.locator("[data-duya-markdown]").filter({ hasText: "Desktop Coding harness response" }).first();
+    await expect(typingSample).toHaveCSS("font-size", "14px");
+    await expect(typingSample).toHaveCSS("line-height", "22px");
+    await expect(composer).toHaveCSS("font-size", "14px");
+    const sessionTitle = nav.getByRole("button", { name: "Respond briefly.", exact: true }).getByText("Respond briefly.");
+    await expect(sessionTitle).toHaveCSS("font-size", "13px");
     await win.getByRole("button", { name: "Context window", exact: true }).click();
     const contextMenu = win.getByRole("menu", { name: "Context window" });
     await expect(contextMenu.getByText("Last model request")).toBeVisible();
@@ -376,6 +382,7 @@ try {
     await expect(review).toHaveCount(0);
     const permissionMode = win.getByRole("button", { name: "Permission mode", exact: true });
     await expect(permissionMode).toHaveText(/Ask for approval/);
+    await expect(permissionMode).toHaveCSS("font-size", "13px");
     const readProcessPolicy = async () => (await codingHost.client.resources.grants(summary.actorId)).grants.find(grant => grant.resource_pattern === "/process").policy;
     await permissionMode.click();
     await win.getByRole("menuitemcheckbox", { name: /^Auto-approve/ }).click();
@@ -406,6 +413,8 @@ try {
       await composer.fill(`Test ${status.toLowerCase()} via desktop.`);
       await win.getByRole("button", { name: "Send", exact: true }).click();
       await expect(approval).toBeVisible({ timeout: 15_000 });
+      const toolSummary = win.locator(".duya-tool-group > summary").last();
+      await expect(toolSummary).toHaveCSS("font-size", "13px");
       await expect(approval.getByText(nextToolCall ?? `printf '%s' '${status.toLowerCase()} fixture'`, { exact: true })).toBeVisible();
       const [trap] = (await codingHost.client.traps.list(summary.actorId, "OPEN")).traps;
       assert.ok(trap);

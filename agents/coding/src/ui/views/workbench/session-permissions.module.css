@@ -1,10 +1,11 @@
 @layer duya.plugin {
   .control { display: inline-flex; gap: var(--duya-space-1); align-items: center; }
-  .chip { min-block-size: var(--duya-btn-icon-size); font: inherit; color: var(--duya-text-secondary); }
+  .chip { min-block-size: var(--duya-btn-icon-size); font: inherit; font-size: var(--duya-type-control-size); line-height: var(--duya-type-control-leading); color: var(--duya-text-secondary); }
   .panel { --duya-menu-width: 18rem; }
   .modeText { display: grid; gap: 2px; white-space: normal; }
   .modeText small, .notice { color: var(--duya-text-secondary); }
-  .notice { padding: var(--duya-space-2); font-size: .8125rem; }
+  .modeText small { font-size: var(--duya-type-meta-size); line-height: var(--duya-type-meta-leading); }
+  .notice { padding: var(--duya-space-2); font-size: var(--duya-type-control-size); line-height: var(--duya-type-control-leading); }
   .approval {
     display: grid;
     gap: var(--duya-space-2);
@@ -12,12 +13,13 @@
     border: 1px solid var(--duya-border-subtle);
     border-radius: var(--duya-radius-md);
     background: var(--duya-bg-surface);
-    font-size: .875rem;
+    font-size: var(--duya-type-control-size);
+    line-height: var(--duya-type-control-leading);
   }
   .approval strong { color: var(--duya-warning); }
   .approval > span, .approval > small, .details { color: var(--duya-text-secondary); }
   .details summary { cursor: pointer; }
   .args { margin: 0; max-block-size: 12rem; background: var(--duya-bg-stage); user-select: text; }
   .actions { display: flex; justify-content: flex-end; gap: var(--duya-space-2); }
-  .error { color: var(--duya-danger); font-size: .8125rem; }
+  .error { color: var(--duya-danger); font-size: var(--duya-type-control-size); line-height: var(--duya-type-control-leading); }
 }

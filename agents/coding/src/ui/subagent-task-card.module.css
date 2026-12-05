@@ -1,17 +1,17 @@
 @layer duya.plugin {
   .tasks { margin-block: var(--duya-space-3); user-select: none; }
-  .tasks h2 { margin: 0 0 var(--duya-space-1); color: var(--duya-text-secondary); font-size: .75rem; font-weight: 500; }
+  .tasks h2 { margin: 0 0 var(--duya-space-1); color: var(--duya-text-secondary); font-size: var(--duya-type-meta-size); line-height: var(--duya-type-meta-leading); font-weight: var(--duya-weight-emphasis); }
   .tasks h2 small { margin-inline-start: var(--duya-space-1); }
   .list { display: grid; gap: var(--duya-space-1); list-style: none; padding: 0; margin: 0; }
   .card { min-inline-size: 0; border: 1px solid var(--duya-border-subtle); border-radius: var(--duya-radius-item); background: var(--duya-bg-surface); }
-  .row { min-block-size: var(--duya-row-height); padding-inline: var(--duya-space-2); display: flex; flex-wrap: wrap; align-items: center; gap: var(--duya-space-2); font-size: .8125rem; }
+  .row { min-block-size: var(--duya-row-height); padding-inline: var(--duya-space-2); display: flex; flex-wrap: wrap; align-items: center; gap: var(--duya-space-2); font-size: var(--duya-type-control-size); line-height: var(--duya-type-control-leading); }
   .row strong { overflow-wrap: anywhere; }
-  .mode, .status, .report summary { color: var(--duya-text-secondary); font-size: .75rem; }
+  .mode, .status, .report summary { color: var(--duya-text-secondary); font-size: var(--duya-type-meta-size); line-height: var(--duya-type-meta-leading); }
   .status { margin-inline-start: auto; }
   .status[data-state="failed"], .status[data-state="budget_exhausted"], .error { color: var(--duya-danger); }
-  .summary, .error { margin: 0; padding: var(--duya-space-2); white-space: pre-wrap; overflow-wrap: anywhere; font-size: .8125rem; }
+  .summary, .error { margin: 0; padding: var(--duya-space-2); white-space: pre-wrap; overflow-wrap: anywhere; font-size: var(--duya-type-control-size); line-height: var(--duya-type-control-leading); }
   .summary, .report dd { user-select: text; }
-  .report { padding: var(--duya-space-2); border-block-start: 1px solid var(--duya-border-subtle); font-size: .75rem; }
+  .report { padding: var(--duya-space-2); border-block-start: 1px solid var(--duya-border-subtle); font-size: var(--duya-type-meta-size); line-height: var(--duya-type-meta-leading); }
   .report summary { cursor: pointer; }
   .report dl { margin: var(--duya-space-2) 0 0; }
   .report dt { color: var(--duya-text-secondary); }

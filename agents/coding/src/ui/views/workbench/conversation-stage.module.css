@@ -63,7 +63,8 @@
     padding-block: 0;
     padding-inline: var(--duya-space-1);
     min-block-size: var(--duya-btn-icon-size);
-    font-size: .875rem;
+    font-size: var(--duya-type-control-size);
+    line-height: var(--duya-type-control-leading);
     color: var(--duya-text-secondary);
   }
 
@@ -97,7 +98,8 @@
   .optionAccount,
   .menuStatus {
     color: var(--duya-text-secondary);
-    font-size: .85em;
+    font-size: var(--duya-type-meta-size);
+    line-height: var(--duya-type-meta-leading);
   }
 
   .optionAccount { margin-inline-start: auto; }
@@ -113,7 +115,7 @@
     overflow: hidden;
     border-radius: var(--duya-radius-control);
     color: var(--duya-text-secondary);
-    font-size: .78rem;
+    font-size: var(--duya-type-control-size);
     text-overflow: ellipsis;
     white-space: nowrap;
   }

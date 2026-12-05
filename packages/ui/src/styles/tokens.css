@@ -1,9 +1,23 @@
 @layer duya.tokens {
   :root {
-    --duya-font-sans: system-ui, sans-serif;
+    --duya-font-sans: system-ui, "PingFang SC", "Microsoft YaHei", "Noto Sans CJK SC", sans-serif;
     --duya-font-heading: Georgia, "Noto Serif SC", serif;
-    --duya-font-mono: ui-monospace, monospace;
-    --duya-text-size: 14px;
+    --duya-font-mono: ui-monospace, "SFMono-Regular", Consolas, "Liberation Mono", monospace;
+    /* Product typography roles. Keep control geometry separate from reading rhythm. */
+    --duya-type-meta-size: 0.75rem;
+    --duya-type-meta-leading: 1rem;
+    --duya-type-control-size: 0.8125rem;
+    --duya-type-control-leading: 1.125rem;
+    --duya-type-body-size: 0.875rem;
+    --duya-type-body-leading: 1.375rem;
+    --duya-type-title-size: 1rem;
+    --duya-type-title-leading: 1.5rem;
+    --duya-type-code-size: var(--duya-type-control-size);
+    --duya-type-code-leading: var(--duya-type-control-leading);
+    --duya-weight-regular: 400;
+    --duya-weight-emphasis: 500;
+    --duya-weight-heading: 600;
+    --duya-text-size: var(--duya-type-body-size);
     --duya-radius-sm: var(--duya-radius-control);
     --duya-radius-md: 12px;
     --duya-radius-pill: 999px;

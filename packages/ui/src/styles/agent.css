@@ -2,12 +2,12 @@
   /* Fixed tracks keep long nowrap summaries from widening the implicit auto column. */
   .duya-message-list { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--duya-space-3); }
   .duya-message-list > * { min-inline-size: 0; }
-  .duya-thinking-block { padding: 6px 12px; border: 1px solid var(--duya-border-subtle); border-radius: var(--duya-radius-item); background: var(--duya-bg-surface); font-size: .82em; color: var(--duya-text-secondary); }
+  .duya-thinking-block { padding: 6px 12px; border: 1px solid var(--duya-border-subtle); border-radius: var(--duya-radius-item); background: var(--duya-bg-surface); font-size: var(--duya-type-control-size); line-height: var(--duya-type-control-leading); color: var(--duya-text-secondary); }
   .duya-thinking-block summary { cursor: pointer; }
   .duya-thinking-block div { white-space: pre-wrap; overflow-wrap: anywhere; margin-block-start: 4px; }
 
   /* Silent tool timeline: rows carry no card chrome, details wrap instead of scrolling sideways. */
-  .duya-tool-item, .duya-tool-group { min-inline-size: 0; max-inline-size: 100%; font-size: .82em; color: var(--duya-text-secondary); }
+  .duya-tool-item, .duya-tool-group { min-inline-size: 0; max-inline-size: 100%; font-size: var(--duya-type-control-size); line-height: var(--duya-type-control-leading); color: var(--duya-text-secondary); }
   .duya-tool-item > summary, .duya-tool-group > summary {
     display: flex; align-items: center; gap: var(--duya-space-2); min-block-size: 22px; min-inline-size: 0; max-inline-size: 100%;
     overflow: hidden; cursor: pointer; list-style: none;
@@ -52,7 +52,7 @@
   .duya-file-badge {
     display: inline-flex; align-items: center; gap: 4px; max-inline-size: 100%; padding: 1px 6px; vertical-align: baseline;
     border: 1px solid var(--duya-border-subtle); border-radius: var(--duya-radius-control);
-    background: var(--duya-bg-surface); color: var(--duya-text-secondary); font-family: var(--duya-font-mono); font-size: .85em;
+    background: var(--duya-bg-surface); color: var(--duya-text-secondary); font-family: var(--duya-font-mono); font-size: var(--duya-type-code-size); line-height: var(--duya-type-code-leading);
   }
   .duya-file-badge .duya-icon { width: 12px; height: 12px; }
 
@@ -103,8 +103,8 @@
 
 /* Reading typography for assistant and user markdown. */
 @layer duya.primitives {
-  .duya-markdown { line-height: 1.65; }
-  .duya-markdown :where(h1, h2, h3, h4, h5, h6) { margin-block: 1.2em .5em; line-height: 1.35; font-weight: 600; }
+  .duya-markdown { font-size: var(--duya-type-body-size); line-height: var(--duya-type-body-leading); }
+  .duya-markdown :where(h1, h2, h3, h4, h5, h6) { margin-block: 1.2em .5em; line-height: 1.35; font-weight: var(--duya-weight-heading); }
   .duya-markdown :where(h1) { font-size: 1.35em; }
   .duya-markdown :where(h2) { font-size: 1.2em; }
   .duya-markdown :where(h3) { font-size: 1.08em; }

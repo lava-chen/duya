@@ -54,6 +54,8 @@
   }
 
   .sessionTitle {
+    font-size: var(--duya-type-control-size);
+    line-height: var(--duya-type-control-leading);
     min-inline-size: 0;
     overflow: hidden;
     text-overflow: ellipsis;
@@ -74,7 +76,7 @@
   .statusDot[data-state="ended"] { opacity: .25; }
   .sessionRow[data-active] .statusDot { opacity: 1; }
   /* Unread rows read heavier than read ones without changing the row geometry. */
-  .sessionRow[data-unread] .sessionTitle { font-weight: 500; color: var(--duya-text-primary); }
+  .sessionRow[data-unread] .sessionTitle { font-weight: var(--duya-weight-emphasis); color: var(--duya-text-primary); }
   .sessionRow[data-unread] .statusDot { opacity: 1; }
 
   /* Rows keep the shared three-column trailing grid so controls line up with the header. */
@@ -82,7 +84,8 @@
 
   .sessionTime {
     color: var(--duya-text-secondary);
-    font-size: .6875rem;
+    font-size: var(--duya-type-meta-size);
+    line-height: var(--duya-type-meta-leading);
     font-variant-numeric: tabular-nums;
   }
 
@@ -129,5 +132,5 @@
     color: var(--duya-text-secondary);
   }
 
-  .empty { margin: 0; padding: var(--duya-space-2); color: var(--duya-text-secondary); font-size: .78rem; }
+  .empty { margin: 0; padding: var(--duya-space-2); color: var(--duya-text-secondary); font-size: var(--duya-type-meta-size); }
 }
