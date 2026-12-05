@@ -652,6 +652,66 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn upstream_http_redirect_is_returned_without_following_it() {
+        let dir = tempfile::Builder::new()
+            .permissions(std::fs::Permissions::from_mode(0o700))
+            .tempdir()
+            .unwrap();
+        let path = dir.path().join("egress.sock");
+        let tcp = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let upstream =
+            EgressUpstream::parse(&format!("http://{}", tcp.local_addr().unwrap())).unwrap();
+        let _proxy = EgressProxy::start_with_upstream(
+            &path,
+            &["packages.example.invalid".into()],
+            "actor",
+            "redirect",
+            TOKEN,
+            Some(&upstream),
+        )
+        .unwrap();
+
+        let server = tokio::spawn(async move {
+            let (mut conn, _) = tcp.accept().await.unwrap();
+            let mut head = Vec::new();
+            while !head.ends_with(b"\r\n\r\n") {
+                head.push(conn.read_u8().await.unwrap());
+            }
+            assert!(head.starts_with(b"GET http://packages.example.invalid/ HTTP/1.1"));
+            conn.write_all(b"HTTP/1.1 302 Found\r\nLocation: http://denied.example.invalid/\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").await.unwrap();
+            drop(conn);
+            assert!(
+                tokio::time::timeout(Duration::from_millis(500), tcp.accept())
+                    .await
+                    .is_err()
+            );
+        });
+        let original = tokio::time::timeout(
+            Duration::from_secs(2),
+            exchange_with_token(
+                &path,
+                b"GET http://packages.example.invalid/ HTTP/1.1\r\n\r\n",
+                &TOKEN,
+            ),
+        )
+        .await
+        .unwrap();
+        assert!(original.starts_with("HTTP/1.1 302"), "{original}");
+        assert!(
+            original.contains("location: http://denied.example.invalid/"),
+            "{original}"
+        );
+        let denied = exchange_with_token(
+            &path,
+            b"GET http://denied.example.invalid/ HTTP/1.1\r\n\r\n",
+            &TOKEN,
+        )
+        .await;
+        assert!(denied.starts_with("HTTP/1.1 403"), "{denied}");
+        server.await.unwrap();
+    }
+
+    #[tokio::test]
     #[ignore = "requires curl and network access to the public npm registry"]
     async fn live_registry_get_and_connect_over_the_unix_socket() {
         let dir = tempfile::tempdir().unwrap();

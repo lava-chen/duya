@@ -3,6 +3,7 @@
 //! Boot settings come from CLI flags; the protected local transport can edit user preferences.
 
 mod environment_worker;
+mod execution_config;
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -175,17 +176,20 @@ async fn main() {
             let mut host_cfg = KernelHostConfig::new(&socket_path, dur_label);
             host_cfg.allow_sandbox_bypass = allow_sandbox_bypass;
             host_cfg.process_job_log_dir = Some(data_dir.join("process-jobs"));
-            host_cfg.egress_upstream = match std::env::var("DUYA_EGRESS_UPSTREAM_PROXY") {
-                Ok(value) => Some(kernel_drivers::egress::EgressUpstream::parse(&value).unwrap_or_else(|error| {
-                    eprintln!("Invalid DUYA_EGRESS_UPSTREAM_PROXY: {}", error.message);
+            let security_config = execution_config::ExecutionConfig::load(&data_dir).unwrap_or_else(|error| {
+                eprintln!("{error}");
+                std::process::exit(1);
+            });
+            security_config.validate_auto_image(std::env::var("DUYA_AUTO_IMAGE")).unwrap_or_else(|error| {
+                eprintln!("{error}");
+                std::process::exit(1);
+            });
+            host_cfg.egress_upstream = security_config
+                .egress_upstream(std::env::var("DUYA_EGRESS_UPSTREAM_PROXY"))
+                .unwrap_or_else(|error| {
+                    eprintln!("{error}");
                     std::process::exit(1);
-                })),
-                Err(std::env::VarError::NotPresent) => None,
-                Err(std::env::VarError::NotUnicode(_)) => {
-                    eprintln!("Invalid DUYA_EGRESS_UPSTREAM_PROXY encoding");
-                    std::process::exit(1);
-                }
-            };
+                });
             let host = KernelHost::new(host_cfg, storage, Arc::clone(&drivers));
 
             let shutdown = CancellationToken::new();

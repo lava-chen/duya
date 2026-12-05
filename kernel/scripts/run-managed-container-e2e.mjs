@@ -18,13 +18,20 @@ const temp = await fs.mkdtemp(path.join(os.tmpdir(), "duya-managed-e2e-"));
 const base = path.join(os.homedir(), ".duya", "auto-workspaces");
 await fs.mkdir(base, { mode: 0o700, recursive: true });
 const socket = path.join(temp, "kernel.sock");
+const dataDir = path.join(temp, "data");
+await fs.mkdir(dataDir, { mode: 0o700 });
+const { DUYA_EGRESS_UPSTREAM_PROXY: upstreamProxy, DUYA_AUTO_IMAGE: _autoImage, ...daemonEnv } = process.env;
+await fs.writeFile(path.join(dataDir, "execution.json"), JSON.stringify({
+  egress: { upstreamProxy },
+  auto: { image },
+}), { mode: 0o600 });
 const hostOnly = path.join(temp, "host-only");
 await fs.writeFile(hostOnly, "outside");
 let logs = "";
 function startDaemon() {
   const process = spawn(fileURLToPath(new URL("../target/debug/duya-kerneld", import.meta.url)),
-    ["serve", "--data-dir", path.join(temp, "data"), "--socket", socket], {
-      env: { ...globalThis.process.env, OPENAI_API_KEY: "outside-credential", AMBIENT_PLAIN: "outside-value" },
+    ["serve", "--data-dir", dataDir, "--socket", socket], {
+      env: { ...daemonEnv, OPENAI_API_KEY: "outside-credential", AMBIENT_PLAIN: "outside-value" },
       stdio: ["ignore", "pipe", "pipe"],
     });
   process.stdout.on("data", data => { logs += String(data); });
@@ -100,6 +107,9 @@ try {
 
   const shell = [
     'test -z "${OPENAI_API_KEY+x}${AMBIENT_PLAIN+x}${DUYA_INTERNAL_EGRESS_TOKEN+x}"',
+    // /proc verifies the effective flags independently of CLI inspect formatting.
+    "test \"$(grep -Ec '^Cap(Bnd|Eff):[[:space:]]+0+$' /proc/self/status)\" = 2",
+    "grep -Eq '^NoNewPrivs:[[:space:]]+1$' /proc/self/status",
     "test ! -e /workspace/.git",
     `test ! -e '${hostOnly}'`,
     "test ! -S /run/podman/podman.sock",

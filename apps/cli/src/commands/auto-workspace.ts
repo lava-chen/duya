@@ -5,6 +5,8 @@ import { homedir } from "node:os";
 import path from "node:path";
 import { pipeline } from "node:stream/promises";
 import { promisify } from "node:util";
+import { defaultDataDir } from "@duya/client/host";
+import { resolveAutoImage } from "./auto-image.js";
 import type { EnvironmentBinding } from "@duya/protocol";
 import { applySessionProfile } from "../tui/session-profile.js";
 
@@ -25,17 +27,14 @@ async function ownedDirectory(dir: string): Promise<void> {
 
 export async function provisionAutoWorkspace(
   current: EnvironmentBinding,
-  options: { home?: string; runtime?: string; image?: string } = {},
+  options: { home?: string; dataDir?: string; runtime?: string; image?: string } = {},
 ): Promise<EnvironmentBinding> {
   if (process.platform !== "linux" || current.environment.kind !== "local") {
     throw new Error("Start /new auto from a local Git workspace on Linux.");
   }
   const runtime = options.runtime ?? process.env.DUYA_AUTO_RUNTIME ?? "podman";
   if (runtime !== "podman" && runtime !== "docker") throw new Error("DUYA_AUTO_RUNTIME must be podman or docker.");
-  const image = options.image ?? process.env.DUYA_AUTO_IMAGE ?? "";
-  if (!/^sha256:[0-9a-f]{64}$/.test(image)) {
-    throw new Error("Set DUYA_AUTO_IMAGE to a trusted local image's full sha256 ID. Duya does not pull an image automatically.");
-  }
+  const image = await resolveAutoImage(options.dataDir ?? defaultDataDir(), options.image ?? process.env.DUYA_AUTO_IMAGE);
   // Match the Kernel's local-only runtime environment. In particular, an
   // ambient DOCKER_HOST must not select a different image or daemon.
   const engineEnv = { PATH: toolPath, HOME: homedir(), XDG_RUNTIME_DIR: process.env.XDG_RUNTIME_DIR };
