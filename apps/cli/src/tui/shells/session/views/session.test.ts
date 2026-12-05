@@ -1,8 +1,11 @@
 import { describe, expect, it } from "vitest";
 import { createInitialProjection, reduceSessionProjection } from "@duya/agent-coding/presentation";
-import { CONVERSATION_TRAIT_ID } from "../../../../../../../agents/coding/src/protocol.js";
+import { CODING_PROTOCOL_ID, CODING_TRAITS, CONVERSATION_TRAIT_ID } from "../../../../../../../agents/coding/src/protocol.js";
 import { DEFAULT_KEYBINDINGS } from "../../../keybindings.js";
-import { resolveThemeName, stripAnsi, visibleWidth, wrapPlainText } from "../../../theme.js";
+import { createCodingTuiExtension } from "@duya/agent-coding/tui-extension";
+import { createBuiltinTuiRegistry } from "../../../extensions/builtin/index.js";
+import { renderTimelineLines } from "../components/timeline.js";
+import { themeFor, resolveThemeName, stripAnsi, visibleWidth, wrapPlainText } from "../../../theme.js";
 import { renderSessionView } from "./session.js";
 import { renderSessionsView } from "./sessions.js";
 import { renderSettingsView } from "./settings.js";
@@ -118,6 +121,31 @@ describe("TUI views, theme, and CJK width", () => {
     expect(out).toContain("TRAP APPROVAL (1): /process.run");
     expect(out).toContain("[y] Approve (/approve)");
     expect(out).toContain("STEER >");
+  });
+
+  it("keeps Coding turn records out of chat but exposes them in the raw inspector", () => {
+    const projection = createInitialProjection("coding", CODING_PROTOCOL_ID, "ACTIVE", [...CODING_TRAITS]);
+    projection.entries = [
+      {
+        actor_id: "coding", entry_id: "e-msg", entry_seq: 97, parent_id: null, created_at_ms: 100,
+        kind: "conversation.user_msg",
+        data: { kind: "conversation.user_msg", content: [{ type: "text", text: "Visible chat message" }] },
+      },
+      {
+        actor_id: "coding", entry_id: "e-status", entry_seq: 98, parent_id: "e-msg", created_at_ms: 101,
+        kind: "coding.turn_state",
+        data: { kind: "coding.turn_state", turnId: "t1", status: "waiting_for_actors" },
+      },
+    ];
+    const registry = createBuiltinTuiRegistry([createCodingTuiExtension()]);
+    const render = (rawMode: boolean) => stripAnsi(renderTimelineLines({
+      projection, registry, rawMode, cols: 120, palette: themeFor("dark").palette,
+    }).join("\n"));
+    expect(render(false)).toContain("Visible chat message");
+    expect(render(false)).not.toContain("coding.turn_state");
+    expect(render(false)).not.toContain("#98");
+    expect(render(true)).toContain("#98 coding.turn_state");
+    expect(render(true)).toContain("waiting_for_actors");
   });
 
   it("renders session picker, settings view, and Raw Inspector fallback for unknown protocols", () => {

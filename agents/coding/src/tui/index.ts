@@ -202,6 +202,14 @@ export function createCodingTuiExtension(): TuiExtension {
     register(api) {
       api.registerProtocolTraits?.(CODING_PROTOCOL_ID, CODING_TRAITS);
       api.registerRenderer({
+        id: "duya.coding.turn_state",
+        tier: "protocol",
+        protocol: CODING_PROTOCOL_ID,
+        entryKind: "coding.turn_state",
+        // The status projection consumes these entries; the raw inspector still shows them.
+        renderEntry: () => [],
+      });
+      api.registerRenderer({
         id: "duya.coding.tool_call",
         tier: "protocol",
         protocol: CODING_PROTOCOL_ID,
