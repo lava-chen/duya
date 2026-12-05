@@ -151,6 +151,18 @@ export interface ActorSendResult {
   stage: MessageStage;
 }
 
+export type ProcessJobStatus = "running" | "succeeded" | "failed" | "timed_out" | "cancelled" | "unknown";
+
+export interface ProcessJobSnapshot {
+  status: ProcessJobStatus;
+  detached: boolean;
+  next_seq: number;
+  chunks: { seq: number; stream: "stdout" | "stderr"; text: string }[];
+  output?: unknown;
+  error?: string;
+  truncated?: boolean;
+}
+
 export interface HarnessConnection {
   readonly actors: HarnessActors;
   readonly actorId: string;
@@ -173,6 +185,7 @@ export interface HarnessConnection {
   commit(input: CommitInput): Promise<CommitResult>;
   park(input: ParkInput): Promise<ParkResult>;
   emit?(input: EmitInput): Promise<{ ok: boolean }>;
+  readProcessJob?(jobId: string, afterSeq?: number): Promise<ProcessJobSnapshot>;
   cancelTraps?(trapIds: string[]): Promise<string[]>;
   scheduleAlarm?(input: ScheduleAlarmInput): Promise<AlarmRecord>;
   cancelAlarm?(key: string): Promise<boolean>;

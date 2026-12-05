@@ -317,6 +317,10 @@ class HarnessConnection {
     });
   }
 
+  async readProcessJob(jobId, afterSeq) {
+    return this._call("process.jobs.read_self", { job_id: jobId, ...(afterSeq === undefined ? {} : { after_seq: afterSeq }) });
+  }
+
   async cancelTraps(trapIds) {
     const res = await this._call("cancel_traps", {
       trap_ids: Array.isArray(trapIds) ? trapIds : [],

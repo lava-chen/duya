@@ -1,4 +1,4 @@
-import { processInboxEntry, processStartedEntry } from "./process-inbox.js";
+import { processInboxEntry, resolveCodingProcessResult } from "./process-inbox.js";
 import { delegatedTask, readReceipt, subagentInboxEntry, terminalResult, waitResult } from "./subagent-inbox.js";
 import { recoverEffect } from "@duya/harness-sdk";
 import crypto from "node:crypto";
@@ -753,25 +753,19 @@ export function createCodingActor(
             const normalized = tool?.normalizeTrapResult
               ? tool.normalizeTrapResult(res)
               : { ok: true, output: res.output };
-            const finalized = await finalizeCodingToolResult(
-              {
-                toolCallId: target.toolCallId,
-                toolName: target.toolName,
-                callId: res.call_id,
-                ok: normalized.ok,
-                output: normalized.output,
-                ...(normalized.error ? { error: normalized.error } : {}),
-              },
-              rt,
-              rt.extensions,
-              options.outputLimit,
-            );
-            appendEntries.push(toToolResultEntry(finalized));
-            const started = finalized.ok
-              ? processStartedEntry(target.toolName, finalized.output,
-                rt.state.pendingToolCalls.find(call => call.toolCallId === target.toolCallId)?.input, Date.now())
-              : undefined;
-            if (started) appendEntries.push(started);
+            const result = {
+              toolCallId: target.toolCallId,
+              toolName: target.toolName,
+              callId: res.call_id,
+              ok: normalized.ok,
+              output: normalized.output,
+              ...(normalized.error ? { error: normalized.error } : {}),
+            };
+            await resolveCodingProcessResult(rt, result,
+              rt.state.pendingToolCalls.find(call => call.toolCallId === target.toolCallId)?.input,
+              rt.state.activeAssistantEntryId);
+            appendEntries.push(toToolResultEntry(
+              await finalizeCodingToolResult(result, rt, rt.extensions, options.outputLimit)));
           } else {
             appendEntries.push({
               kind: "conversation.tool_result",

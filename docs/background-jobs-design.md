@@ -91,10 +91,27 @@ Coding 将真实启动或结束记录投影到 Web/Desktop 右侧「后台任务
 也在同一面板展示子 Agent 终态回报。Bash 完成只更新视图，不启动模型轮次，
 不会把输出当成用户消息。子 Agent 的既有显式等待仍能按原工具调用续跑。
 
-当前面板是会话视图，不是全局进程管理器；不包含逐任务停止、持久输出游标、
+首版面板是会话视图，不是全局进程管理器；当时尚不包含逐任务停止、持久输出游标、
 PTY、运行中前后台转换或进程跨 Kernel 重启附着。关闭 UI 只有在 Kernel
 仍存活时才保留运行中的后台进程。
 
 使用真实 Kernel、临时工作目录和本地假模型执行
 `node agents/coding/scripts/background-e2e.mjs`。该验证需要支持
 Bubblewrap 的本机 Kernel 和已构建的 Coding / Client 包。
+
+## 第二版：单任务停止、实时日志与前台解除等待
+
+本机沙箱支持时，Coding 的普通 Bash 也由同一个进程监督器启动，前台依旧
+等待真实退出结果。TUI 和 Web/Desktop 的 Ctrl+B 以及任务面板里的
+「转入后台」只解除该工具调用的前台等待，不改变 PID、沙箱、权限或超时，
+也不会重跑命令。已解除的旧工具调用不会重新挂起；可以继续通过任务面板
+跟踪同一个任务的输出。TUI 用 `/jobs` 快速查看最近任务。
+
+Web/Desktop 的后台任务面板能够增量读取 stdout/stderr，以及请求停止
+单个任务。状态以 Kernel 报告为准，点击停止不会取消会话或其它任务。
+实时输出只保留有界片段，重新连接同一活着的 Kernel 可按游标读取；
+Kernel 重启不恢复实时输出或进程，保留有界的终态记录，不确定的标记
+`unknown`。接入仍不包含 PTY 或写 stdin。远程、不带必需本机沙箱的
+普通前台 Bash 保持兼容，不提供 Ctrl+B 后台切换。
+
+真实 Kernel 验收用例：`node agents/coding/scripts/process-controls-e2e.mjs`。

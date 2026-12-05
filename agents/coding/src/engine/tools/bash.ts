@@ -23,9 +23,9 @@ function toFailure(err: unknown): ToolExecOutcome {
 }
 
 function normalizeBashReply(output: unknown): { ok: boolean; output: unknown; error?: string } {
-  const out = (output ?? {}) as Partial<CodingBashOutput> & { job_id?: unknown; status?: unknown };
+  const out = (output ?? {}) as Partial<CodingBashOutput> & { job_id?: unknown; status?: unknown; detached?: unknown };
   if (typeof out.job_id === "string" && out.status === "running") {
-    return { ok: true, output: { job_id: out.job_id, status: "running" } };
+    return { ok: true, output: { job_id: out.job_id, status: "running", ...(typeof out.detached === "boolean" ? { detached: out.detached } : {}) } };
   }
   if (out.exit_code === 0 && !out.timed_out) return { ok: true, output };
   return {
@@ -67,7 +67,7 @@ export function createBashTool(defaultCwd = "/workspace"): ToolDefinition {
         args: ["-c", command],
         cwd,
         timeout_ms: timeoutMs,
-        ...(background ? { background: true } : {}),
+        ...(background ? { background: true } : { detachable: true }),
       };
       let activeCallId: string | undefined;
 

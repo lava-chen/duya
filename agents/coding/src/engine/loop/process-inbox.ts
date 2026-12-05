@@ -1,6 +1,7 @@
+import { setTimeout as wait } from "node:timers/promises";
 import type { ChannelMessage } from "@duya/protocol";
-import type { CodingInboxItem } from "../../protocol.js";
-import type { DraftEntryInput } from "../shared.js";
+import type { CodingControlState, CodingInboxItem } from "../../protocol.js";
+import type { DraftEntryInput, RuntimeHandle, ToolExecResult } from "../shared.js";
 
 function object(value: unknown): Record<string, unknown> | undefined {
   return value && typeof value === "object" && !Array.isArray(value)
@@ -19,14 +20,16 @@ export function processStartedEntry(
 ): DraftEntryInput | undefined {
   const request = object(input);
   const reply = object(output);
-  if (toolName !== "bash" || request?.background !== true ||
-      reply?.status !== "running" || !validJobId(reply.job_id)) return;
-  const command = typeof request.command === "string" ? request.command.trim().slice(0, 1000) : "";
+  if (toolName !== "bash" || reply?.status !== "running" || !validJobId(reply.job_id) ||
+      !(request?.background === true || typeof reply.detached === "boolean")) return;
+  const command = typeof request?.command === "string" ? request.command.trim().slice(0, 1000) : "";
   const data = {
     kind: "coding.inbox.item",
     id: `bash:${reply.job_id}`,
     source: "bash",
     status: "running",
+    jobId: reply.job_id,
+    detached: reply.detached !== false,
     label: `Bash ${reply.job_id.slice(-8)}`,
     ...(command ? { command } : {}),
     atMs,
@@ -64,6 +67,7 @@ export function processInboxEntry(msg: ChannelMessage): DraftEntryInput | undefi
     id: `bash:${jobId}`,
     source: "bash",
     status,
+    jobId,
     label: `Bash ${jobId.slice(-8)}`,
     ...(detail ? { detail } : {}),
     ...(typeof result?.duration_ms === "number" && Number.isSafeInteger(result.duration_ms) && result.duration_ms >= 0
@@ -72,4 +76,57 @@ export function processInboxEntry(msg: ChannelMessage): DraftEntryInput | undefi
   } satisfies CodingInboxItem;
   // Persist the view with the mailbox ack, without creating a user or tool message.
   return { kind: data.kind, data };
+}
+
+/** Preserve one tool call while the worker yields only the wait, never the process. */
+export async function resolveCodingProcessResult(
+  rt: RuntimeHandle<CodingControlState>,
+  result: ToolExecResult,
+  input: unknown,
+  assistantEntryId?: string | null,
+): Promise<void> {
+  if (!result.ok) return;
+  const started = processStartedEntry(result.toolName, result.output, input, Date.now());
+  if (!started) return;
+  const job = started.data as unknown as CodingInboxItem;
+  if (!job.jobId) return;
+
+  const alreadyStarted = assistantEntryId
+    ? (await rt.readEntries({ stopAtEntryId: assistantEntryId })).some(entry =>
+      entry.kind === started.kind && object(entry.data)?.id === job.id && object(entry.data)?.status === "running")
+    : false;
+  if (!alreadyStarted) await rt.commit({ appendEntries: [started] });
+  if (job.detached) return;
+
+  const readJob = rt.kernel.readProcessJob;
+  if (!readJob) throw new Error("The connected Harness SDK cannot read process jobs.");
+  const signal = rt.abortSignal;
+  // Only the running status is needed here. The UI independently consumes logs.
+  let cursor: number | undefined;
+  for (;;) {
+    if (signal.aborted) throw Object.assign(new Error("Shell wait cancelled"), { code: "CANCELLED", callId: result.callId });
+    const snapshot = await readJob.call(rt.kernel, job.jobId, cursor);
+    if (signal.aborted) throw Object.assign(new Error("Shell wait cancelled"), { code: "CANCELLED", callId: result.callId });
+    if (snapshot.status !== "running") {
+      result.ok = snapshot.status === "succeeded";
+      result.output = snapshot.output ?? { job_id: job.jobId, status: snapshot.status };
+      if (!result.ok) result.error = snapshot.error ?? `Shell job ${snapshot.status.replace("_", " ")}.`;
+      return;
+    }
+    if (snapshot.detached) {
+      result.output = { job_id: job.jobId, status: "running", detached: true };
+      await rt.commit({ appendEntries: [{
+        kind: started.kind,
+        data: { ...job, detached: true, atMs: Date.now() },
+      }] });
+      return;
+    }
+    cursor = snapshot.next_seq;
+    try {
+      await wait(250, undefined, { signal });
+    } catch (error) {
+      if (!signal.aborted) throw error;
+      throw Object.assign(new Error("Shell wait cancelled"), { code: "CANCELLED", callId: result.callId });
+    }
+  }
 }

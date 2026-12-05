@@ -181,6 +181,8 @@ export interface CodingInboxItem extends CommonEntryEnvelope {
   label: string;
   detail?: string;
   command?: string;
+  jobId?: string;
+  detached?: boolean;
   durationMs?: number;
   atMs: number;
 }
