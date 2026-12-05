@@ -762,7 +762,15 @@ export class TuiController {
     if (command === "new") {
       try {
         const argument = slash?.argument.trim();
-        const profile = argument ? parseNewSessionProfile(argument) : undefined;
+        const hostConfirmed = argument === "host CONFIRM";
+        if (argument === "host" || (!argument && this.currentEnvironment().profile === "host")) {
+          this.showNotice(`${HOST_PROFILE_NOTICE} Type /new host CONFIRM to continue.`);
+          return;
+        }
+        if (hostConfirmed && this.currentEnvironment().environment.kind !== "local") {
+          throw new Error("Host profile requires a local environment. Open a local session first.");
+        }
+        const profile = hostConfirmed ? "host" : argument ? parseNewSessionProfile(argument) : undefined;
         const id = await this.createAndSwitchSession(profile);
         this.showNotice(this.currentEnvironment().profile === "host"
           ? HOST_PROFILE_NOTICE
@@ -867,6 +875,10 @@ export class TuiController {
     }
 
     const continueInNewSession = async (prevStatus: ActorStatus) => {
+      if (this.currentEnvironment().profile === "host") {
+        this.showNotice(`${HOST_PROFILE_NOTICE} Type /new host CONFIRM to start a new session.`);
+        return;
+      }
       const nextId = await this.createAndSwitchSession();
       const nextSession = this.hub.getActive();
       if (nextSession) {

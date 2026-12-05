@@ -865,6 +865,15 @@ mod tests {
     }
 
     #[test]
+    fn restricted_parents_cannot_delegate_an_unsandboxed_host_profile() {
+        for profile in [SecurityProfile::Workspace, SecurityProfile::ReadOnly, SecurityProfile::Strict] {
+            let parent = sample_binding(profile);
+            let error = attenuate_child_binding(&parent, &[], Some(SecurityProfile::Host)).unwrap_err();
+            assert_eq!(error.code, KernelErrorCode::CapabilityDenied);
+        }
+    }
+
+    #[test]
     fn strict_profile_limits_reads_and_denies_network() {
         let eff =
             compile_effective_policy(&sample_binding(SecurityProfile::Strict), None, &opts())

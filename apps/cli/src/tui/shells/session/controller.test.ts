@@ -189,6 +189,26 @@ describe("TuiController", () => {
     }
   });
 
+  it("warns before creating an unsandboxed Host session and never silently inherits Host", async () => {
+    const fake = makeFakeSessionClient();
+    const controller = new TuiController({
+      sessions: fake.client, harnessName: "test-harness", cwd: "/tmp/launch", grants: [],
+    });
+    await controller.init("actor_main");
+    try {
+      await controller.handleInputLine("/new host");
+      expect(controller.getUiState().notice).toContain("no OS sandbox");
+      expect(fake.created).toHaveLength(0);
+      await controller.handleInputLine("/new host CONFIRM");
+      expect(fake.created[0]?.environment?.profile).toBe("host");
+      await controller.handleInputLine("/new");
+      expect(fake.created).toHaveLength(1);
+      expect(controller.getUiState().notice).toContain("/new host CONFIRM");
+    } finally {
+      await controller.dispose();
+    }
+  });
+
   it("removes old network and write exceptions when explicitly choosing inspect", async () => {
     const fake = makeFakeSessionClient();
     const environment = createLocalWorkspaceBinding("/tmp/current", "workspace");

@@ -840,7 +840,10 @@ impl KernelHost {
             matches!(binding.environment, duya_protocol::EnvironmentSpec::ManagedContainer { .. })
         }) && !matches!(req.resource.as_str(), "/process" | "/fs" | "/actors" | "/models")
             && !req.resource.starts_with("/models/")
-            && !req.resource.starts_with("/actors/"));
+            && !req.resource.starts_with("/actors/"))
+            || env_binding.as_ref().is_some_and(|binding| {
+                requires_host_effect_approval(binding.profile, &req.resource, driver_side_effect)
+            });
         let matched_grant = grants.iter().find(|g| g.grant_id == matched_grant_id);
         let allow_private_ips = matched_grant
             .and_then(|g| g.constraints.extra.get("allow_private_ips"))
@@ -2151,4 +2154,33 @@ fn validate_execution_binding(
         }
     }
     crate::remote_environment::validate(&binding.environment)
+}
+
+// Host Exec runs with the OS user's authority. A permissive capability grant
+// authorizes requesting the effect, but not silently performing it.
+fn requires_host_effect_approval(
+    profile: duya_protocol::SecurityProfile,
+    resource: &str,
+    driver_side_effect: bool,
+) -> bool {
+    profile == duya_protocol::SecurityProfile::Host
+        && driver_side_effect
+        && resource != "/models"
+        && !resource.starts_with("/models/")
+}
+
+#[cfg(test)]
+mod host_profile_tests {
+    use super::requires_host_effect_approval;
+    use duya_protocol::SecurityProfile;
+
+    #[test]
+    fn host_effects_require_approval_even_with_an_allow_grant() {
+        for resource in ["/process", "/fs", "/net", "/mcp/example"] {
+            assert!(requires_host_effect_approval(SecurityProfile::Host, resource, true));
+            assert!(!requires_host_effect_approval(SecurityProfile::Workspace, resource, true));
+        }
+        assert!(!requires_host_effect_approval(SecurityProfile::Host, "/fs", false));
+        assert!(!requires_host_effect_approval(SecurityProfile::Host, "/models/default", true));
+    }
 }
