@@ -509,6 +509,9 @@ fn constraints_attenuated(parent: &GrantConstraints, child: &GrantConstraints) -
         && subset_opt_vec(&parent.allowed_secrets, &child.allowed_secrets)
         && cap_attenuated(parent.max_timeout_ms, child.max_timeout_ms)
         && cap_attenuated(parent.max_bytes, child.max_bytes)
+        // Extensions can constrain or expand authority. Without their own subset
+        // checker, inheriting them unchanged is the only safe default.
+        && parent.extra == child.extra
 }
 
 fn path_prefixes_attenuated(parent: &Option<Vec<String>>, child: &Option<Vec<String>>) -> bool {
@@ -732,6 +735,29 @@ mod tests {
                 .code,
             KernelErrorCode::CapabilityDenied
         );
+    }
+
+    #[test]
+    fn spawn_cannot_add_remove_or_change_grant_extension_constraints() {
+        let mut parent = mk_grant("g1", "/process", &["run"], GrantPolicy::Allow);
+        let mut child = GrantSpec {
+            resource_pattern: "/process".into(),
+            actions: vec!["run".into()],
+            policy: GrantPolicy::Allow,
+            constraints: GrantConstraints::default(),
+            expires_at_ms: None,
+        };
+        child.constraints.extra = serde_json::json!({"environment": {"network": "allow"}});
+        assert!(validate_child_grants(&[parent.clone()], &[child.clone()], 100).is_err());
+
+        parent.constraints.extra = serde_json::json!({"environment": {"network": "deny"}});
+        assert!(validate_child_grants(&[parent.clone()], &[child.clone()], 100).is_err());
+
+        child.constraints.extra = GrantConstraints::default().extra;
+        assert!(validate_child_grants(&[parent.clone()], &[child.clone()], 100).is_err());
+
+        child.constraints.extra = parent.constraints.extra.clone();
+        assert!(validate_child_grants(&[parent], &[child], 100).is_ok());
     }
 
     #[test]
