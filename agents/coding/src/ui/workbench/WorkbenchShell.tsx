@@ -25,6 +25,8 @@ import { shellMessages } from "./messages";
 import { SessionRail } from "./session-rail";
 import { CommandPalette, type PaletteItem } from "./command-palette";
 import { BACKGROUND_TASKS_PANEL } from "../extensions/panel-ids";
+import { inboxItems, processJobId } from "./runtime/inbox-items";
+import { jobRequest, requestJobAction } from "./runtime/process-job-actions";
 import { WorkbenchStore } from "./workbench-store";
 
 class PanelCardErrorBoundary extends Component<
@@ -66,6 +68,7 @@ export interface WorkbenchShellProps extends UiShellRenderProps {
 export function WorkbenchShell(props: WorkbenchShellProps) {
   const {
     projection,
+    processJobSession,
     sidebarHost,
     sessions = [],
     registry,
@@ -87,6 +90,50 @@ export function WorkbenchShell(props: WorkbenchShellProps) {
   const state = useSyncExternalStore(store.subscribe, store.getState, store.getState);
   const [branch, setBranch] = useState<string | null>(null);
   const [widePaneExpanded, setWidePaneExpanded] = useState(false);
+  const [shortcutNotice, setShortcutNotice] = useState<{ actorId: string; text: string; error?: boolean }>();
+  const shortcutScope = useRef(processJobSession);
+  shortcutScope.current = processJobSession;
+  const shortcutPending = useRef<string | undefined>(undefined);
+  const jobId = useMemo(() => {
+    const foreground = inboxItems(projection).find(item => item.source === "bash" && item.status === "running" && item.detached === false);
+    return foreground && processJobId(foreground);
+  }, [projection]);
+  useEffect(() => { setShortcutNotice(undefined); }, [processJobSession?.actorId]);
+  useEffect(() => {
+    if (!shortcutNotice) return;
+    const timeout = setTimeout(() => setShortcutNotice(undefined), shortcutNotice.error ? 8000 : 3500);
+    return () => clearTimeout(timeout);
+  }, [shortcutNotice]);
+
+  useEffect(() => {
+    const jobs = processJobSession?.processJobs;
+    const actorId = processJobSession?.actorId;
+    if (!jobs || !actorId || !jobId || actorId !== projection?.actorId) return;
+    const zh = locale.toLowerCase().startsWith("zh");
+    const onDetach = (event: KeyboardEvent) => {
+      if (!event.ctrlKey || event.metaKey || event.altKey || event.shiftKey || event.repeat
+        || event.isComposing || event.defaultPrevented || event.key.toLowerCase() !== "b"
+        || sidebarHost?.mount.closest("[hidden]")) return;
+      event.preventDefault();
+      const requestId = `${actorId}:${jobId}`;
+      if (shortcutPending.current === requestId) return;
+      shortcutPending.current = requestId;
+      setShortcutNotice(undefined);
+      const publish = (text: string, error?: boolean) => {
+        if (shortcutScope.current?.actorId === actorId) setShortcutNotice({ actorId, text, error });
+      };
+      void jobRequest(() => jobs.read(jobId), zh).then(async snapshot => {
+        if (shortcutScope.current?.actorId !== actorId || snapshot.status !== "running" || snapshot.detached) return;
+        await requestJobAction(jobs, jobId, "detach", zh);
+        publish(zh ? "已转入后台。" : "Sent to background.");
+      }).catch(error => publish(error instanceof Error ? error.message : String(error), true)).finally(() => {
+        if (shortcutPending.current === requestId) shortcutPending.current = undefined;
+      });
+    };
+    window.addEventListener("keydown", onDetach);
+    return () => window.removeEventListener("keydown", onDetach);
+  }, [jobId, processJobSession, projection?.actorId, sidebarHost?.mount, locale]);
+
 
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
@@ -107,6 +154,7 @@ export function WorkbenchShell(props: WorkbenchShellProps) {
       rawMode,
       activeActorId: projection?.actorId ?? null,
       activeProjection: projection,
+      processJobSession: processJobSession?.actorId === projection?.actorId ? processJobSession : undefined,
       sessions,
       markdown,
       openPanel: (pageId, title, params) => {
@@ -124,6 +172,7 @@ export function WorkbenchShell(props: WorkbenchShellProps) {
       theme,
       rawMode,
       projection,
+      processJobSession,
       sessions,
       markdown,
       registry,
@@ -344,6 +393,8 @@ export function WorkbenchShell(props: WorkbenchShellProps) {
       data-drawer={!railVisible ? "none" : state.drawer ? "open" : overviewVisible ? "session" : "nav"}
     >
       {attachedToolbar}
+      {shortcutNotice && shortcutNotice.actorId === projection?.actorId &&
+        <span className={styles.shortcutNotice} data-error={shortcutNotice.error} role={shortcutNotice.error ? "alert" : "status"}>{shortcutNotice.text}</span>}
       <header className={styles.header} data-hosted={hostedToolbar || undefined}>
         <div className={styles.headerLeft}>
           {!sidebarHost && <IconButton icon="panel" label={labels.toggleSidebar} aria-expanded={state.sidebarOpen}

@@ -1,7 +1,9 @@
 /** @vitest-environment jsdom */
 import React from "react";
-import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
-import { afterEach, expect, it } from "vitest";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { afterEach, expect, it, vi } from "vitest";
+import type { ProcessJobSnapshot, SessionProcessJobs } from "@duya/plugin/session";
+import { fixtureSessionHub, fixtureSessionStore } from "../../testing";
 import { createInitialProjection } from "../../../presentation/projection";
 import { activateUi, UiShellHost } from "../../workbench/runtime/activation";
 
@@ -52,4 +54,115 @@ it("moves a running task into Finished and retains its command", () => {
   fireEvent.click(row);
   expect(screen.getByText("npm run build", { selector: "pre" }).closest("details")?.open).toBe(true);
   expect(screen.getByText("Complete")).toBeTruthy();
+});
+
+function setupProcessJob(jobs: SessionProcessJobs, detached = false) {
+  const hub = fixtureSessionHub(actorId => {
+    const store = fixtureSessionStore(actorId, null);
+    if (actorId === "active") store.getSnapshot().entries.push({
+      actor_id: actorId, entry_id: "job", entry_seq: 1, parent_id: null, kind: "coding.inbox.item", created_at_ms: 1,
+      data: { kind: "coding.inbox.item", id: "bash:run-build", jobId: "run-build", source: "bash",
+        label: "Build", command: "npm run build", status: "running", detached, atMs: 1 },
+    });
+    return { actorId, store, processJobs: jobs };
+  });
+  return { hub, render: async () => {
+    await hub.openOrFocus("active");
+    return render(<UiShellHost activated={activateUi({})} hub={hub} />);
+  } };
+}
+
+const snapshot = (options: Partial<ProcessJobSnapshot> = {}): ProcessJobSnapshot => ({
+  status: "running", detached: false, next_seq: 0, chunks: [], ...options,
+});
+
+function openBuildTask() {
+  fireEvent.click(screen.getByRole("button", { name: "Background tasks", exact: true, expanded: false }));
+  const summaryLabel = screen.getByText("npm run build", { selector: "summary span" });
+  fireEvent.click(summaryLabel);
+  return summaryLabel;
+}
+
+it("reads incremental stdout and stderr and only stops after Kernel acknowledgement", async () => {
+  const read = vi.fn()
+    .mockResolvedValueOnce(snapshot({ next_seq: 1, chunks: [{ seq: 1, stream: "stdout", text: "Compiling\n" }] }))
+    .mockResolvedValueOnce(snapshot({ next_seq: 2, chunks: [{ seq: 1, stream: "stdout", text: "Compiling\n" }, { seq: 2, stream: "stderr", text: "Warning" }] }))
+    .mockResolvedValue(snapshot({ status: "cancelled", next_seq: 2 }));
+  let accept: () => void = () => {};
+  const cancel = vi.fn(() => new Promise<void>(resolve => { accept = resolve; }));
+  const { render } = setupProcessJob({ read, cancel, detach: vi.fn() });
+  await render();
+  openBuildTask();
+  await screen.findByText("Compiling", { selector: "pre" });
+  await screen.findByText("Compiling Warning", { selector: "pre" }, { timeout: 1800 });
+  expect(read.mock.calls.slice(0, 2)).toEqual([["run-build", undefined], ["run-build", 1]]);
+  fireEvent.click(screen.getByRole("button", { name: "Stop", exact: true }));
+  await waitFor(() => expect(cancel).toHaveBeenCalledWith("run-build"));
+  expect(screen.getByText("Waiting for Kernel confirmation…")).toBeTruthy();
+  expect(screen.queryByText("Stopped")).toBeNull();
+  await act(async () => accept());
+  expect(await screen.findByText("Stopped")).toBeTruthy();
+  expect(screen.queryByRole("button", { name: "Stop", exact: true })).toBeNull();
+});
+
+it("stops reads on collapse, reports failed cancellation, and detaches only the active foreground job", async () => {
+  let detached = false;
+  const read = vi.fn(async () => snapshot({ detached }));
+  const cancel = vi.fn().mockRejectedValue(new Error("Kernel rejected request"));
+  const detach = vi.fn(async () => { detached = true; });
+  const { hub, render } = setupProcessJob({ read, cancel, detach });
+  await render();
+  const label = openBuildTask();
+  fireEvent.click(await screen.findByRole("button", { name: "Stop", exact: true }));
+  expect(await screen.findByRole("alert")).toHaveTextContent("Kernel rejected request");
+  expect(screen.getByRole("button", { name: "Send to background", exact: true })).toBeEnabled();
+  fireEvent.click(label);
+  await waitFor(() => expect(screen.queryByRole("button", { name: "Stop", exact: true })).toBeNull());
+  const count = read.mock.calls.length;
+  await new Promise(resolve => setTimeout(resolve, 820));
+  expect(read).toHaveBeenCalledTimes(count);
+
+  fireEvent.keyDown(window, { ctrlKey: true, key: "b" });
+  expect(await screen.findByText("Sent to background.")).toBeTruthy();
+  expect(detach).toHaveBeenCalledExactlyOnceWith("run-build");
+  fireEvent.keyDown(window, { ctrlKey: true, key: "b" });
+  await waitFor(() => expect(read).toHaveBeenCalledTimes(count + 2));
+  expect(detach).toHaveBeenCalledTimes(1);
+
+  await act(async () => { await hub.openOrFocus("another"); });
+  fireEvent.keyDown(window, { ctrlKey: true, key: "b" });
+  expect(read).toHaveBeenCalledTimes(count + 2);
+});
+
+it("keeps a task expanded through Finished and drains retained terminal pages", async () => {
+  let finished = false;
+  const read = vi.fn(async (_jobId: string, afterSeq?: number): Promise<ProcessJobSnapshot> => {
+    if (afterSeq === undefined) return snapshot({
+      next_seq: 1, chunks: [{ seq: 1, stream: "stdout", text: "First\n" }],
+    });
+    if (finished && afterSeq === 1) return snapshot({
+      status: "succeeded", next_seq: 2, chunks: [{ seq: 2, stream: "stderr", text: "Second\n" }],
+    });
+    if (finished && afterSeq === 2) return snapshot({
+      status: "succeeded", next_seq: 3, chunks: [{ seq: 3, stream: "stdout", text: "Third" }],
+    });
+    return snapshot({ status: finished ? "succeeded" : "running", next_seq: afterSeq });
+  });
+  const { hub, render } = setupProcessJob({ read, cancel: vi.fn(), detach: vi.fn() });
+  const view = await render();
+  const label = openBuildTask();
+  const pre = await screen.findByText("First", { selector: "pre" });
+  const initial = hub.getSnapshot().activeProjection!;
+  finished = true;
+  view.rerender(<UiShellHost activated={activateUi({})} hub={hub} projection={{
+    ...initial, entries: [...initial.entries, {
+      ...initial.entries[0]!, entry_id: "finished", entry_seq: 2,
+      data: { kind: "coding.inbox.item", id: "bash:run-build", label: "Build", source: "bash",
+        status: "succeeded", atMs: 2, detail: "Historic summary (should not replace log)" },
+    }],
+  }} />);
+  expect(screen.getByRole("heading", { name: "Finished 1" })).toBeTruthy();
+  expect(label.closest("details")?.open).toBe(true);
+  expect(await screen.findByText("First Second Third", { selector: "pre" }, { timeout: 1800 })).toBe(pre);
+  expect(screen.queryByText("Historic summary (should not replace log)")).toBeNull();
 });

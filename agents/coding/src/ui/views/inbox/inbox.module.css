@@ -1,10 +1,10 @@
 @layer duya.plugin {
   .inbox { min-inline-size: 0; color: var(--duya-text-primary); font-size: .8125rem; }
-  .empty, .details time, .group h3, .group h3 small { color: var(--duya-text-secondary); }
+  .empty, .details time, .groupHeading h3, .groupHeading h3 small { color: var(--duya-text-secondary); }
   .empty { margin-block-start: var(--duya-space-4); text-align: center; }
-  .group + .group { margin-block-start: var(--duya-space-4); }
-  .group h3 { margin: 0 0 var(--duya-space-1); font-size: .75rem; font-weight: 500; }
-  .group h3 small { margin-inline-start: var(--duya-space-1); }
+  .groupHeading:not(:first-child) { margin-block-start: var(--duya-space-3); }
+  .groupHeading h3 { margin: 0 0 var(--duya-space-1); font-size: .75rem; font-weight: 500; }
+  .groupHeading h3 small { margin-inline-start: var(--duya-space-1); }
   .items { display: grid; gap: var(--duya-space-1); list-style: none; padding: 0; margin: 0; }
   .item { border-radius: var(--duya-radius-item); background: var(--duya-bg-surface); }
   .row {
@@ -24,4 +24,15 @@
   .detailHeader { display: flex; align-items: center; gap: var(--duya-space-2); border-block-start: 0; }
   .detailHeader strong { flex: 1; min-inline-size: 0; overflow-wrap: anywhere; }
   .details pre { white-space: pre-wrap; overflow-wrap: anywhere; user-select: text; }
+  .liveJob { padding: var(--duya-space-2); border-block-start: 1px solid var(--duya-border-subtle); }
+  .liveJob p { margin-block: var(--duya-space-1); color: var(--duya-text-secondary); overflow-wrap: anywhere; }
+  .jobActions { display: flex; flex-wrap: wrap; align-items: center; gap: var(--duya-space-1); font-size: .75rem; }
+  .jobActions > :first-child { flex: 1; }
+  .jobButton { min-block-size: 1.5rem; font-size: inherit; }
+  .liveJob .jobError { color: var(--duya-danger); }
+  .liveLog {
+    max-block-size: 15rem; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; user-select: text;
+    padding: var(--duya-space-2); margin: var(--duya-space-1) 0 0; border-radius: var(--duya-radius-item);
+    background: var(--duya-bg-selected); font-family: var(--duya-font-mono, monospace);
+  }
 }

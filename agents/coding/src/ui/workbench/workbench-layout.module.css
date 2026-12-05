@@ -287,4 +287,9 @@
   @container coding-workbench (min-width: 64rem) {
     .workbench:has(.drawer[data-inbox]) { --coding-drawer-width: clamp(23rem, 34%, 36rem); }
   }
+  .shortcutNotice {
+    padding: var(--duya-space-1) var(--duya-space-3);
+    font-size: .75rem; color: var(--duya-text-secondary); background: var(--duya-bg-surface);
+  }
+  .shortcutNotice[data-error="true"] { color: var(--duya-danger); }
 }
