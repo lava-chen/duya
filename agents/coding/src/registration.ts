@@ -23,6 +23,7 @@ export interface ResolveCodingAgentHarnessOptions {
   name?: string;
   modelProfile?: string;
   idleMs?: number;
+  enableMcpInstall?: boolean;
   program?: string;
 }
 
@@ -49,6 +50,7 @@ export function resolveCodingAgentHarness(
   if (options.modelProfile) {
     args.push("--model", options.modelProfile);
   }
+  if (options.enableMcpInstall) args.push("--enable-mcp-install");
   if (options.idleMs !== undefined) {
     args.push("--idle-ms", String(options.idleMs));
   }

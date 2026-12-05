@@ -4,18 +4,22 @@ import { runCodingAgent } from "./index.js";
 interface CliArgs {
   model: string;
   idleMs: number;
+  enableMcpInstall: boolean;
 }
 
 function parseCliArgs(argv: string[]): CliArgs {
   const args: CliArgs = {
     model: process.env.DUYA_MODEL_PROFILE ?? "default",
     idleMs: Number(process.env.DUYA_HARNESS_IDLE_MS ?? 30_000),
+    enableMcpInstall: false,
   };
 
   for (let i = 0; i < argv.length; i++) {
     const token = argv[i];
     if (token === "--model") {
       args.model = argv[++i] ?? args.model;
+    } else if (token === "--enable-mcp-install") {
+      args.enableMcpInstall = true;
     } else if (token === "--idle-ms") {
       args.idleMs = Number(argv[++i] ?? args.idleMs);
     }
@@ -27,7 +31,7 @@ async function main(): Promise<void> {
   const opts = parseCliArgs(process.argv.slice(2));
   await runCodingAgent({
     modelProfile: opts.model,
-    enableMcpInstall: process.env.DUYA_TUI_MCP_INSTALL === "1",
+    enableMcpInstall: opts.enableMcpInstall,
     idleParkMs: opts.idleMs,
   });
 }

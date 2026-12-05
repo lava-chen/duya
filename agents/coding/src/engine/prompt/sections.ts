@@ -98,6 +98,9 @@ function buildMcpSection(
       "Use `tool_search` to discover authorized namespaces and tools. For a search match, use `call_capability` with the returned tool_ref and schema. Search again if a reference expires or a tool changes.",
     );
   }
+  paragraphs.push(mcp.installApproval
+    ? "When the user asks to add an MCP server, use `request_mcp_install` to open the host approval prompt. Do not use shell commands or edit user-level MCP configuration. The host can save and start the approved server without changing session sandbox or tool permissions."
+    : "This surface cannot approve MCP installation. Do not try to edit user-level MCP configuration or run a host installation command through the shell.");
   paragraphs.push(
     "If a requested integration is missing, disconnected, or lacks authentication, state that briefly and continue with the best available fallback.",
   );

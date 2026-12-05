@@ -79,8 +79,11 @@ export interface CliDistributionContext {
   readonly defaultTraits: ReadonlyArray<string>;
 }
 
-export function resolveCliDistribution(permissionMode: CodingPermissionMode = "ask"): CliDistributionContext {
-  const defaultHarness = resolveCodingAgentHarness();
+export function resolveCliDistribution(
+  permissionMode: CodingPermissionMode = "ask",
+  options: { enableMcpInstall?: boolean } = {},
+): CliDistributionContext {
+  const defaultHarness = resolveCodingAgentHarness({ enableMcpInstall: options.enableMcpInstall });
   return {
     defaultTuiExtension: loadBundledAgentTuiExtension,
     presentation: codingPresentation,

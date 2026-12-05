@@ -116,6 +116,17 @@ describe("renderCodingSystemPrompt", () => {
     expect(text).not.toContain("tool_search");
   });
 
+  it("points installation to host approval only when the surface supports it", () => {
+    const approved = renderCodingSystemPrompt(ENV, {
+      capabilities: { mcp: { enabled: true, installApproval: true } },
+    });
+    expect(approved).toContain("use `request_mcp_install` to open the host approval prompt");
+    expect(approved).toContain("without changing session sandbox or tool permissions");
+    const unsupported = renderCodingSystemPrompt(ENV, { capabilities: { mcp: { enabled: true } } });
+    expect(unsupported).not.toContain("request_mcp_install");
+    expect(unsupported).toContain("This surface cannot approve MCP installation.");
+  });
+
   it("renders the identity for the launching surface", () => {
     const text = renderCodingSystemPrompt({ ...ENV, surface: "desktop" });
     expect(text).toContain("running in the desktop app");

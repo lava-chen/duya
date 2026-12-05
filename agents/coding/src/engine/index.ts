@@ -174,6 +174,7 @@ export async function createCodingAgentDefinition(
   ]);
 
   const baseCapabilities = options.prompt?.capabilities ?? {};
+  const enableMcpInstall = mcpExt !== null && options.enableMcpInstall === true;
   const capabilities: CodingPromptCapabilities = {
     ...baseCapabilities,
     ...(baseCapabilities.skills !== undefined
@@ -188,9 +189,9 @@ export async function createCodingAgentDefinition(
           }
         : {}),
     ...(baseCapabilities.mcp !== undefined
-      ? {}
+      ? { mcp: { ...baseCapabilities.mcp, installApproval: enableMcpInstall } }
       : mcpExt
-        ? { mcp: { enabled: true, toolSearch: mcpExt.hasToolSearch } }
+        ? { mcp: { enabled: true, toolSearch: mcpExt.hasToolSearch, installApproval: enableMcpInstall } }
         : {}),
     ...(baseCapabilities.subagents !== undefined
       ? {}
@@ -214,7 +215,7 @@ export async function createCodingAgentDefinition(
     ...(enableQuestion ? [createQuestionExtension<CodingControlState>(options.questionOptions)] : []),
     ...(enableSubagents ? [createSubagentExtension<CodingControlState>(options.subagentOptions)] : []),
     ...(mcpExt ? [mcpExt] : []),
-    ...(options.enableMcp !== false && options.enableMcpInstall ? [createMcpInstallExtension()] : []),
+    ...(enableMcpInstall ? [createMcpInstallExtension()] : []),
     ...(options.extraExtensions ?? []),
   ];
 

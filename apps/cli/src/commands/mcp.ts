@@ -71,12 +71,21 @@ export function bindCliMcpInstallInteraction(host: Pick<LocalHostHandle, "dataDi
   return async (session, pending, userInput) => {
     if (pending.uiKind !== CODING_MCP_INSTALL_KIND) return undefined;
     const state = session.store.getSnapshot();
-    if (state.protocol !== codingAgentManifest.protocol.id || pending.toolName !== CODING_MCP_INSTALL_TOOL
-      || state.pendingInteraction?.id !== pending.id) throw new Error("This MCP request is no longer active.");
+    const active = state.pendingInteraction;
+    if (state.protocol !== codingAgentManifest.protocol.id
+      || active?.uiKind !== CODING_MCP_INSTALL_KIND
+      || active.id !== pending.id || active.toolName !== CODING_MCP_INSTALL_TOOL
+      || active.toolCallId !== pending.toolCallId || active.assistantEntryId !== pending.assistantEntryId) {
+      throw new Error("This MCP request is no longer active.");
+    }
     if (userInput === "SKIP") return { value: { status: "declined" }, cancelled: true, notice: "MCP installation declined." };
     if (userInput !== "INSTALL") throw new Error("Type INSTALL to approve this user-level MCP configuration, or SKIP to decline.");
-    const spec = parseMcpInstallProposal(state.pendingInteraction.payload);
-    if (!spec) throw new Error("The MCP request is invalid.");
+    const spec = parseMcpInstallProposal(active.payload);
+    const displayed = parseMcpInstallProposal(pending.payload);
+    if (!spec || !displayed) throw new Error("The MCP request is invalid.");
+    if (JSON.stringify(spec) !== JSON.stringify(displayed)) {
+      throw new Error("The MCP request changed. Review the new proposal before approving.");
+    }
     const installed = installUserMcp(host.dataDir, spec);
     const mounted = await host.refreshUserMcp?.(installed.id).catch(() => false) ?? false;
     return {

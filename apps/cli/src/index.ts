@@ -188,12 +188,10 @@ async function main(): Promise<void> {
     process.stderr.write(HOST_PROFILE_NOTICE + "\n");
   }
   const dataDir = defaultDataDir();
-  const dist = resolveCliDistribution(opts.permissions);
+  const dist = resolveCliDistribution(opts.permissions, { enableMcpInstall: opts.command === "tui" });
   const host = await ensureLocalHost({
     dataDir,
-    harnesses: opts.command === "tui" ? dist.harnesses.map(registration => ({
-      ...registration, spec: { ...registration.spec, env: { ...registration.spec.env, DUYA_TUI_MCP_INSTALL: "1" } },
-    })) : dist.harnesses,
+    harnesses: dist.harnesses,
     defaultHarnessName: dist.defaultHarnessName,
   });
   const presentedHost = { ...host, sessions: sessionPort(host.sessions.withPresentation(dist.presentation)) };

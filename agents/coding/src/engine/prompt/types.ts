@@ -34,6 +34,8 @@ export interface CodingMcpPromptConfig {
   readonly enabled: boolean;
   /** True only when deferred tool discovery (`tool_search`) is active. */
   readonly toolSearch?: boolean;
+  /** True only for surfaces with a trusted MCP installation approval handler. */
+  readonly installApproval?: boolean;
 }
 
 export interface CodingMemoryPromptConfig {
