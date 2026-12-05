@@ -52,7 +52,7 @@ pub(crate) async fn read(
     let remote = actor
         .environment
         .as_ref()
-        .filter(|binding| binding.environment.kind() != "local");
+        .filter(|binding| !binding.environment.has_local_workspace());
     let (root, effective_policy) = if let Some(binding) = &actor.environment {
         if remote.is_some() {
             let root = binding
@@ -62,6 +62,10 @@ pub(crate) async fn read(
                 .ok_or_else(|| invalid("Actor has no workspace root"))?;
             (kernel_core::normalize_virtual_path(&root.path)?, None)
         } else {
+            #[cfg(target_os = "linux")]
+            if matches!(binding.environment, duya_protocol::EnvironmentSpec::ManagedContainer { .. }) {
+                kernel_env_local::managed_container::validate_workspace(&binding.workspace.roots[0].path)?;
+            }
             let mut policy = compile_effective_policy(binding, None, &host.compile_opts)?;
             let root = policy.workspace_roots[0].path.clone();
             policy.policy.read = ReadScope::Roots {

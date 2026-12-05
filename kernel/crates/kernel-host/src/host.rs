@@ -110,10 +110,14 @@ impl KernelHost {
         drivers: Arc<DriverDispatcher>,
     ) -> Arc<Self> {
         let compile_opts = CompileOptions::from_host_env(config.allow_sandbox_bypass);
-        let environments = Arc::new(EnvironmentRegistry::from_providers(vec![Arc::new(
+        let mut providers: Vec<Arc<dyn EnvironmentProvider>> = vec![Arc::new(
             LocalEnvironmentProvider::default().with_egress_upstream(config.egress_upstream.clone()),
-        )
-            as Arc<dyn EnvironmentProvider>]));
+        )];
+        #[cfg(target_os = "linux")]
+        providers.push(Arc::new(kernel_env_local::managed_container::ManagedContainerProvider::new(
+            config.egress_upstream.clone(),
+        )));
+        let environments = Arc::new(EnvironmentRegistry::from_providers(providers));
         Arc::new(Self {
             config,
             storage,
@@ -832,6 +836,11 @@ impl KernelHost {
                 return Err(KernelError::new(KernelErrorCode::CapabilityDenied, reason));
             }
         };
+        let ask_trap = ask_trap || (env_binding.as_ref().is_some_and(|binding| {
+            matches!(binding.environment, duya_protocol::EnvironmentSpec::ManagedContainer { .. })
+        }) && !matches!(req.resource.as_str(), "/process" | "/fs" | "/actors" | "/models")
+            && !req.resource.starts_with("/models/")
+            && !req.resource.starts_with("/actors/"));
         let matched_grant = grants.iter().find(|g| g.grant_id == matched_grant_id);
         let allow_private_ips = matched_grant
             .and_then(|g| g.constraints.extra.get("allow_private_ips"))
@@ -841,7 +850,7 @@ impl KernelHost {
 
         let remote_binding = env_binding
             .as_ref()
-            .filter(|binding| binding.environment.kind() != "local");
+            .filter(|binding| !binding.environment.has_local_workspace());
         if remote_binding.is_some() && req.resource == "/net" {
             return Err(KernelError::new(
                 KernelErrorCode::CapabilityDenied,
@@ -850,6 +859,10 @@ impl KernelHost {
         }
         let (resolved_env, effective_policy) = match &env_binding {
             Some(binding) if remote_binding.is_none() => {
+                #[cfg(target_os = "linux")]
+                if matches!(binding.environment, duya_protocol::EnvironmentSpec::ManagedContainer { .. }) {
+                    kernel_env_local::managed_container::validate_workspace(&binding.workspace.roots[0].path)?;
+                }
                 let eff = compile_effective_policy(binding, matched_grant, &self.compile_opts)?;
                 let env = self.environments.resolve(&binding.environment).await?;
                 (Some(env), Some(eff))
@@ -2125,5 +2138,17 @@ fn validate_execution_binding(
     binding: &duya_protocol::EnvironmentBinding,
 ) -> Result<(), KernelError> {
     validate_binding(binding)?;
+    if let duya_protocol::EnvironmentSpec::ManagedContainer { runtime, image, .. } = &binding.environment {
+        #[cfg(target_os = "linux")]
+        {
+            kernel_env_local::managed_container::validate_runtime_image(runtime, image)?;
+            return kernel_env_local::managed_container::validate_workspace(&binding.workspace.roots[0].path).map(|_| ());
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            let _ = (runtime, image);
+            return Err(KernelError::new(KernelErrorCode::SandboxUnavailable, "Managed containers currently require Linux"));
+        }
+    }
     crate::remote_environment::validate(&binding.environment)
 }

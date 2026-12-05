@@ -49,6 +49,12 @@ pub enum EnvironmentSpec {
         runtime: String,
         target: String,
     },
+    /// On-demand container confined to a dedicated local project snapshot.
+    ManagedContainer {
+        id: String,
+        runtime: String,
+        image: String,
+    },
 }
 
 impl EnvironmentSpec {
@@ -60,7 +66,8 @@ impl EnvironmentSpec {
 
     pub fn id(&self) -> &str {
         match self {
-            Self::Local { id } | Self::Ssh { id, .. } | Self::Container { id, .. } => id,
+            Self::Local { id } | Self::Ssh { id, .. } | Self::Container { id, .. }
+            | Self::ManagedContainer { id, .. } => id,
         }
     }
 
@@ -69,8 +76,15 @@ impl EnvironmentSpec {
             Self::Local { .. } => "local",
             Self::Ssh { .. } => "ssh",
             Self::Container { .. } => "container",
+            Self::ManagedContainer { .. } => "managed_container",
         }
     }
+
+    /// Whether the kernel itself can access this environment's workspace.
+    pub fn has_local_workspace(&self) -> bool {
+        matches!(self, Self::Local { .. } | Self::ManagedContainer { .. })
+    }
+
 }
 
 /// One working directory inside the environment, addressed by its real path.

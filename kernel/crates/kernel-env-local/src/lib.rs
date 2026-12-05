@@ -1,6 +1,8 @@
 //! Local machine `Environment` and `EnvironmentProvider` (RFC 0001).
 
 pub mod bwrap;
+#[cfg(target_os = "linux")]
+pub mod managed_container;
 pub mod scratch;
 #[cfg(target_os = "linux")]
 pub mod proxy_bridge;

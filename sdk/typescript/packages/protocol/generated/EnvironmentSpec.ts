@@ -3,4 +3,4 @@
 /**
  * Where an actor's `/fs` and `/process` resources physically live.
  */
-export type EnvironmentSpec = { "kind": "local", id: string, } | { "kind": "ssh", id: string, host: string, user: string | null, port: number | null, } | { "kind": "container", id: string, runtime: string, target: string, };
+export type EnvironmentSpec = { "kind": "local", id: string, } | { "kind": "ssh", id: string, host: string, user: string | null, port: number | null, } | { "kind": "container", id: string, runtime: string, target: string, } | { "kind": "managed_container", id: string, runtime: string, image: string, };

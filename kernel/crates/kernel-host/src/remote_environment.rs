@@ -42,7 +42,7 @@ fn safe_name(name: &str) -> bool {
 
 pub(crate) fn validate(spec: &EnvironmentSpec) -> Result<(), KernelError> {
     match spec {
-        EnvironmentSpec::Local { .. } => Ok(()),
+        EnvironmentSpec::Local { .. } | EnvironmentSpec::ManagedContainer { .. } => Ok(()),
         EnvironmentSpec::Ssh {
             host, user, port, ..
         } if safe_name(host) && user.as_deref().is_none_or(safe_name) && *port != Some(0) => Ok(()),
@@ -103,7 +103,7 @@ fn command(spec: &EnvironmentSpec) -> Result<Command, KernelError> {
             ]);
             Ok(cmd)
         }
-        EnvironmentSpec::Local { .. } => {
+        EnvironmentSpec::Local { .. } | EnvironmentSpec::ManagedContainer { .. } => {
             Err(invalid("local environment does not use a worker transport"))
         }
     }

@@ -1579,6 +1579,33 @@
               "type": "string"
             }
           }
+        },
+        {
+          "description": "On-demand container confined to a dedicated local project snapshot.",
+          "type": "object",
+          "required": [
+            "id",
+            "image",
+            "kind",
+            "runtime"
+          ],
+          "properties": {
+            "id": {
+              "type": "string"
+            },
+            "image": {
+              "type": "string"
+            },
+            "kind": {
+              "type": "string",
+              "enum": [
+                "managed_container"
+              ]
+            },
+            "runtime": {
+              "type": "string"
+            }
+          }
         }
       ]
     },

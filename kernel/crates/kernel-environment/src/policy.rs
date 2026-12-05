@@ -165,12 +165,26 @@ pub fn validate_binding(binding: &EnvironmentBinding) -> Result<(), KernelError>
         ));
     }
     if binding.overrides.network == Some(NetworkAccess::Proxy)
-        && (binding.environment.kind() != "local"
+        && (!binding.environment.has_local_workspace()
             || binding.overrides.network_hosts.as_ref().is_none_or(Vec::is_empty))
     {
         return Err(KernelError::new(
             KernelErrorCode::InvalidArgument,
-            "Proxy networking requires a local environment and a non-empty domain allowlist",
+            "Proxy networking requires a local workspace and a non-empty domain allowlist",
+        ));
+    }
+    if matches!(binding.environment, duya_protocol::EnvironmentSpec::ManagedContainer { .. })
+        && (binding.workspace.roots.len() != 1
+            || binding.workspace.alias.as_deref() != Some("/workspace")
+            || binding.profile == SecurityProfile::Host
+            || binding.overrides.network == Some(NetworkAccess::Allow)
+            || !binding.overrides.read_roots.is_empty()
+            || !binding.overrides.write_roots.is_empty()
+            || !binding.overrides.env_vars.is_empty())
+    {
+        return Err(KernelError::new(
+            KernelErrorCode::CapabilityDenied,
+            "Managed execution requires a single isolated workspace and restricted networking",
         ));
     }
     if binding.profile == SecurityProfile::Host
@@ -375,6 +389,22 @@ pub fn compile_effective_policy(
         }
     }
 
+    let managed = matches!(binding.environment, duya_protocol::EnvironmentSpec::ManagedContainer { .. });
+    if managed {
+        if matched_grant.is_some_and(|grant| grant.constraints.extra.get("environment").is_some()) {
+            return Err(KernelError::new(
+                KernelErrorCode::CapabilityDenied,
+                "Managed container grants cannot override the execution policy",
+            ));
+        }
+        is_host_read = false;
+        network = binding.overrides.network.unwrap_or(NetworkAccess::Deny);
+        env_policy = EnvPolicy::Clean;
+        caches = CacheMode::Isolated;
+        read_roots_set.extend(workspace_roots.iter().map(|root| root.path.clone()));
+        deny_set.extend(["**/.git".into(), "**/.git/**".into()]);
+    }
+
     // Apply runtime grant expansion if present on the matched grant.
     if let Some(grant) = matched_grant
         && grant.policy != GrantPolicy::Deny
@@ -425,12 +455,12 @@ pub fn compile_effective_policy(
         ));
     }
     if network == NetworkAccess::Proxy {
-        if binding.environment.kind() != "local"
+        if !binding.environment.has_local_workspace()
             || binding.overrides.network_hosts.as_ref().is_none_or(Vec::is_empty)
         {
             return Err(KernelError::new(
                 KernelErrorCode::CapabilityDenied,
-                "Proxy networking requires a local environment and a non-empty domain allowlist",
+                "Proxy networking requires a local workspace and a non-empty domain allowlist",
             ));
         }
         // Filesystem sockets are outside a network namespace. Avoid exposing the
@@ -451,6 +481,16 @@ pub fn compile_effective_policy(
         .iter()
         .map(|p| expand_tilde(p, home))
         .collect();
+    if managed
+        && let Some(home) = home
+    {
+        let default_private_root = format!("{}/.duya", home.trim_end_matches('/'));
+        if !explicit_denies.contains(&default_private_root) {
+            // Only the dedicated workspace is mounted; do not mask it with
+            // the parent directory's default host-wide exclusion.
+            deny_set.remove(&default_private_root);
+        }
+    }
     if network != NetworkAccess::Proxy {
         deny_set.retain(|d| explicit_denies.contains(d) || !write_set.contains(d));
     }
