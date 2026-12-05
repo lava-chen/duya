@@ -14,6 +14,12 @@ use duya_protocol::{
     UsageTotals, UserJournalEventDraft, WaitTrapsBarrier,
 };
 
+#[derive(Debug, Clone)]
+pub struct ProcessJobState {
+    pub detached: bool,
+    pub outcome: Option<JsonValue>,
+}
+
 /// 4-tuple lease validation input required on every fenced harness mutation.
 #[derive(Debug, Clone)]
 pub struct LeaseFence {
@@ -341,7 +347,18 @@ pub trait KernelStorage: Send + Sync {
     fn admit_message(&self, params: AdmitMessageParams)
     -> Result<AdmitMessageOutcome, KernelError>;
     /// Record the job and its idempotent launch reply in a single transaction.
-    fn start_process_job(&self, job_id: String, launch: SettleEffectParams) -> Result<(), KernelError>;
+    fn start_process_job(
+        &self,
+        job_id: String,
+        detached: bool,
+        launch: SettleEffectParams,
+    ) -> Result<(), KernelError>;
+    fn process_job(&self, actor_id: &str, job_id: &str) -> Result<Option<ProcessJobState>, KernelError>;
+    fn detach_process_job(
+        &self,
+        actor_id: &str,
+        job_id: &str,
+    ) -> Result<Option<ProcessJobState>, KernelError>;
     /// Persist one terminal event and remove the active recovery marker atomically.
     fn finish_process_job(
         &self,

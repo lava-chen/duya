@@ -1504,13 +1504,16 @@ pub fn send_actor_message(
 pub fn start_process_job(
     conn: &Connection,
     job_id: &str,
+    detached: bool,
     launch: SettleEffectParams,
 ) -> Result<(), KernelError> {
     const MAX_JOBS_PER_ACTOR: i64 = 4;
     const MAX_JOBS_PER_DAEMON: i64 = 32;
-    let total: i64 = conn.query_row("SELECT COUNT(*) FROM process_jobs", [], |r| r.get(0)).map_err(db_err)?;
+    let total: i64 = conn.query_row(
+        "SELECT COUNT(*) FROM process_jobs WHERE finished_at_ms IS NULL", [], |r| r.get(0),
+    ).map_err(db_err)?;
     let owned: i64 = conn.query_row(
-        "SELECT COUNT(*) FROM process_jobs WHERE actor_id = ?1",
+        "SELECT COUNT(*) FROM process_jobs WHERE actor_id = ?1 AND finished_at_ms IS NULL",
         [&launch.fence.actor_id],
         |r| r.get(0),
     ).map_err(db_err)?;
@@ -1518,11 +1521,44 @@ pub fn start_process_job(
         return Err(KernelError::new(KernelErrorCode::QuotaExceeded, "background process job limit reached"));
     }
     conn.execute(
-        "INSERT INTO process_jobs(job_id, actor_id) VALUES (?1, ?2)",
-        params![job_id, launch.fence.actor_id],
+        "INSERT INTO process_jobs(job_id, actor_id, detached) VALUES (?1, ?2, ?3)",
+        params![job_id, launch.fence.actor_id, detached],
     ).map_err(db_err)?;
     settle_effect(conn, launch)?;
     Ok(())
+}
+
+pub fn process_job(
+    conn: &Connection,
+    actor_id: &str,
+    job_id: &str,
+) -> Result<Option<kernel_core::ProcessJobState>, KernelError> {
+    let row = conn.query_row(
+        "SELECT detached, outcome_json FROM process_jobs WHERE actor_id = ?1 AND job_id = ?2",
+        params![actor_id, job_id],
+        |r| Ok((r.get::<_, bool>(0)?, r.get::<_, Option<String>>(1)?)),
+    ).optional().map_err(db_err)?;
+    row.map(|(detached, outcome)| {
+        Ok(kernel_core::ProcessJobState {
+            detached,
+            outcome: outcome
+                .as_deref()
+                .map(|text| from_json_str("process job outcome", text))
+                .transpose()?,
+        })
+    }).transpose()
+}
+
+pub fn detach_process_job(
+    conn: &Connection,
+    actor_id: &str,
+    job_id: &str,
+) -> Result<Option<kernel_core::ProcessJobState>, KernelError> {
+    conn.execute(
+        "UPDATE process_jobs SET detached = 1 WHERE actor_id = ?1 AND job_id = ?2 AND finished_at_ms IS NULL",
+        params![actor_id, job_id],
+    ).map_err(db_err)?;
+    process_job(conn, actor_id, job_id)
 }
 
 pub fn finish_process_job(
@@ -1531,13 +1567,22 @@ pub fn finish_process_job(
     outcome: JsonValue,
     now_ms: TimestampMs,
 ) -> Result<Option<(ActorId, AdmitMessageOutcome)>, KernelError> {
+    const MAX_FINISHED_JOBS: i64 = 256;
     let Some(actor_id): Option<String> = conn.query_row(
-        "DELETE FROM process_jobs WHERE job_id = ?1 RETURNING actor_id",
-        [job_id],
+        "UPDATE process_jobs SET finished_at_ms = ?2, outcome_json = ?3
+         WHERE job_id = ?1 AND finished_at_ms IS NULL RETURNING actor_id",
+        params![job_id, now_ms, to_json_str("process job outcome", &outcome)?],
         |r| r.get(0),
     ).optional().map_err(db_err)? else {
         return Ok(None);
     };
+    conn.execute(
+        "DELETE FROM process_jobs WHERE job_id IN (
+           SELECT job_id FROM process_jobs WHERE finished_at_ms IS NOT NULL
+           ORDER BY finished_at_ms DESC, job_id DESC LIMIT -1 OFFSET ?1
+         )",
+        [MAX_FINISHED_JOBS],
+    ).map_err(db_err)?;
     let Some(actor) = get_actor(conn, &actor_id)? else {
         return Ok(None);
     };
@@ -1562,7 +1607,7 @@ pub fn finish_process_job(
 
 pub fn recover_process_jobs(conn: &Connection, now_ms: TimestampMs) -> Result<(), KernelError> {
     let job_ids = {
-        let mut stmt = conn.prepare("SELECT job_id FROM process_jobs ORDER BY job_id").map_err(db_err)?;
+        let mut stmt = conn.prepare("SELECT job_id FROM process_jobs WHERE finished_at_ms IS NULL ORDER BY job_id").map_err(db_err)?;
         stmt.query_map([], |r| r.get::<_, String>(0)).map_err(db_err)?
             .collect::<Result<Vec<_>, _>>().map_err(db_err)?
     };
@@ -1570,6 +1615,7 @@ pub fn recover_process_jobs(conn: &Connection, now_ms: TimestampMs) -> Result<()
         finish_process_job(conn, &job_id, json!({
             "status": "unknown",
             "error": "Kernel restarted before recording the outcome; command was not restarted",
+            "truncated": true,
         }), now_ms)?;
     }
     Ok(())

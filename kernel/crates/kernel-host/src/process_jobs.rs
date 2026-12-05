@@ -2,17 +2,155 @@
 //! The intent ledger owns launch deduplication; a separate durable marker owns completion.
 use super::*;
 
+use std::collections::VecDeque;
+use std::sync::Mutex as SyncMutex;
+
 use duya_protocol::SandboxRequirement;
-use kernel_drivers::process::ProcessRunArgs;
+use kernel_core::ProcessJobState;
+use kernel_drivers::process::{ProcessRunArgs, ProcessRunResult};
+use kernel_environment::{EffectivePolicy, Environment, ProcessIo, ProcessRequest};
 
 const MAX_BACKGROUND_TIMEOUT_MS: u64 = 3_600_000;
 const DEFAULT_BACKGROUND_TIMEOUT_MS: u64 = 60_000;
 const MAX_MAILBOX_OUTPUT_BYTES: usize = 8 * 1024;
+const MAX_LOG_BYTES: usize = 64 * 1024;
+const MAX_LOG_CHUNKS: usize = 256;
+const CHUNKS_PER_PAGE: usize = 16;
+const MAX_FINISHED_LOGS: usize = 32;
+
+type JobLog = Arc<SyncMutex<LogState>>;
+
+#[derive(Default)]
+pub(super) struct FinishedJobLogs(SyncMutex<VecDeque<(String, JobLog)>>);
+
+impl FinishedJobLogs {
+    fn insert(&self, job_id: String, log: JobLog) {
+        let mut logs = self.0.lock().expect("job log cache lock");
+        logs.push_back((job_id, log));
+        if logs.len() > MAX_FINISHED_LOGS {
+            logs.pop_front();
+        }
+    }
+
+    fn get(&self, job_id: &str) -> Option<JobLog> {
+        self.0
+            .lock()
+            .expect("job log cache lock")
+            .iter()
+            .find_map(|(id, log)| (id == job_id).then(|| Arc::clone(log)))
+    }
+}
+
+#[derive(Clone, serde::Serialize)]
+struct LogChunk {
+    seq: u64,
+    stream: &'static str,
+    text: String,
+}
+
+#[derive(Default)]
+struct LogState {
+    chunks: VecDeque<LogChunk>,
+    stdout_pending: Vec<u8>,
+    stderr_pending: Vec<u8>,
+    bytes: usize,
+    last_seq: u64,
+    closed: bool,
+}
+
+impl LogState {
+    fn observe(&mut self, stream: &'static str, chunk: &[u8]) {
+        if self.closed {
+            return;
+        }
+        let pending = if stream == "stdout" {
+            &mut self.stdout_pending
+        } else {
+            &mut self.stderr_pending
+        };
+        let mut bytes = std::mem::take(pending);
+        bytes.extend_from_slice(chunk);
+        // Keep an unfinished UTF-8 scalar until the next observation, separately per pipe.
+        let mut remaining = bytes.as_slice();
+        let mut output = String::new();
+        loop {
+            match std::str::from_utf8(remaining) {
+                Ok(text) => {
+                    output.push_str(text);
+                    break;
+                }
+                Err(error) => {
+                    let valid_end = error.valid_up_to();
+                    // This prefix was just validated by from_utf8.
+                    output.push_str(
+                        std::str::from_utf8(&remaining[..valid_end]).expect("valid UTF-8 prefix"),
+                    );
+                    if let Some(skip) = error.error_len() {
+                        output.push('�');
+                        remaining = &remaining[valid_end + skip..];
+                    } else {
+                        pending.extend_from_slice(&remaining[valid_end..]);
+                        break;
+                    }
+                }
+            }
+        }
+        self.append(stream, output);
+    }
+
+    fn append(&mut self, stream: &'static str, text: String) {
+        if text.is_empty() {
+            return;
+        }
+        self.last_seq += 1;
+        self.bytes += text.len();
+        self.chunks.push_back(LogChunk {
+            seq: self.last_seq,
+            stream,
+            text,
+        });
+        while self.bytes > MAX_LOG_BYTES || self.chunks.len() > MAX_LOG_CHUNKS {
+            if let Some(old) = self.chunks.pop_front() {
+                self.bytes -= old.text.len();
+            }
+        }
+    }
+
+    fn close(&mut self) {
+        for (stream, incomplete) in [
+            ("stdout", std::mem::take(&mut self.stdout_pending)),
+            ("stderr", std::mem::take(&mut self.stderr_pending)),
+        ] {
+            self.append(stream, String::from_utf8_lossy(&incomplete).into_owned());
+        }
+        self.closed = true;
+    }
+
+    fn page(&self, after_seq: u64) -> (Vec<LogChunk>, u64, bool) {
+        let oldest = self
+            .chunks
+            .front()
+            .map_or(self.last_seq.saturating_add(1), |c| c.seq);
+        let gap = after_seq.saturating_add(1) < oldest;
+        let chunks = self
+            .chunks
+            .iter()
+            .filter(|c| c.seq > after_seq)
+            .take(CHUNKS_PER_PAGE)
+            .cloned()
+            .collect::<Vec<_>>();
+        let next = chunks
+            .last()
+            .map_or(self.last_seq.max(after_seq), |chunk| chunk.seq);
+        (chunks, next, gap)
+    }
+}
 
 pub(super) struct BackgroundProcess {
     actor_id: ActorId,
     grant_id: GrantId,
     cancel: CancellationToken,
+    log: JobLog,
 }
 
 pub(super) struct BackgroundLaunch<'a> {
@@ -23,21 +161,30 @@ pub(super) struct BackgroundLaunch<'a> {
     pub expected_grant_id: &'a str,
     pub approved: bool,
     pub timeout_ms: u64,
+    pub detached: bool,
+}
+
+/// Some(true) starts detached; Some(false) only asks for detachable foreground.
+pub(super) fn process_mode(args: &JsonValue) -> Result<Option<bool>, KernelError> {
+    let flag = |name: &'static str| match args.get(name) {
+        None => Ok(false),
+        Some(serde_json::Value::Bool(value)) => Ok(*value),
+        _ => Err(KernelError::new(
+            KernelErrorCode::InvalidArgument,
+            format!("/process.run {name} must be boolean"),
+        )),
+    };
+    let background = flag("background")?;
+    let detachable = flag("detachable")?;
+    Ok((background || detachable).then_some(background))
 }
 
 pub(super) fn background_timeout(
     args: &JsonValue,
     invoke_timeout: Option<u64>,
 ) -> Result<Option<u64>, KernelError> {
-    match args.get("background") {
-        None | Some(serde_json::Value::Bool(false)) => return Ok(None),
-        Some(serde_json::Value::Bool(true)) => {}
-        _ => {
-            return Err(KernelError::new(
-                KernelErrorCode::InvalidArgument,
-                "/process.run background must be boolean",
-            ));
-        }
+    if process_mode(args)?.is_none() {
+        return Ok(None);
     }
     let req: ProcessRunArgs = serde_json::from_value(args.clone()).map_err(|error| {
         KernelError::new(
@@ -92,7 +239,123 @@ fn remaining_ms(deadline: Option<TimestampMs>) -> u64 {
     })
 }
 
+fn job_not_found() -> KernelError {
+    KernelError::new(KernelErrorCode::ResourceNotFound, "process job not found")
+}
+
+fn job_status(state: &ProcessJobState) -> &str {
+    state
+        .outcome
+        .as_ref()
+        .and_then(|o| o["status"].as_str())
+        .unwrap_or("running")
+}
+
+struct ProcessExecution {
+    environment: Arc<dyn Environment>,
+    request: ProcessRequest,
+    policy: EffectivePolicy,
+    actor_id: ActorId,
+    cancel: CancellationToken,
+    log: JobLog,
+    deadline: Option<TimestampMs>,
+}
+
 impl KernelHost {
+    pub fn read_own_process_job(
+        &self,
+        actor_id: &str,
+        epoch: LeaseEpoch,
+        conn_id: &str,
+        job_id: &str,
+        after_seq: u64,
+    ) -> Result<JsonValue, KernelError> {
+        self.verify_fast_path_handle(actor_id, epoch, conn_id)?;
+        self.read_process_job(actor_id, job_id, after_seq)
+    }
+
+    pub fn read_process_job(
+        &self,
+        actor_id: &str,
+        job_id: &str,
+        after_seq: u64,
+    ) -> Result<JsonValue, KernelError> {
+        let state = self
+            .storage
+            .process_job(actor_id, job_id)?
+            .ok_or_else(job_not_found)?;
+        let log = self
+            .background_processes
+            .get(job_id)
+            .map(|entry| Arc::clone(&entry.log))
+            .or_else(|| self.finished_process_logs.get(job_id));
+        let stored_last_seq = state
+            .outcome
+            .as_ref()
+            .and_then(|o| o["last_seq"].as_u64())
+            .unwrap_or(0);
+        let (chunks, next_seq, gap) = log.as_ref().map_or_else(
+            || {
+                (
+                    Vec::new(),
+                    stored_last_seq.max(after_seq),
+                    stored_last_seq > after_seq,
+                )
+            },
+            |log| log.lock().expect("job output lock").page(after_seq),
+        );
+        let mut response = json!({
+            "status": job_status(&state),
+            "detached": state.detached,
+            "next_seq": next_seq,
+            "chunks": chunks,
+        });
+        if let Some(outcome) = state.outcome {
+            if let Some(output) = outcome.get("result") {
+                response["output"] = output.clone();
+            }
+            if let Some(error) = outcome.get("error") {
+                response["error"] = error.clone();
+            }
+            if outcome["truncated"] == json!(true) {
+                response["truncated"] = json!(true);
+            }
+        }
+        if gap {
+            response["truncated"] = json!(true);
+        }
+        Ok(response)
+    }
+
+    pub fn cancel_process_job(
+        &self,
+        actor_id: &str,
+        job_id: &str,
+    ) -> Result<JsonValue, KernelError> {
+        let state = self
+            .storage
+            .process_job(actor_id, job_id)?
+            .ok_or_else(job_not_found)?;
+        if state.outcome.is_none()
+            && let Some(job) = self.background_processes.get(job_id)
+        {
+            job.cancel.cancel();
+        }
+        Ok(json!({ "status": job_status(&state), "detached": state.detached }))
+    }
+
+    pub fn detach_process_job(
+        &self,
+        actor_id: &str,
+        job_id: &str,
+    ) -> Result<JsonValue, KernelError> {
+        let state = self
+            .storage
+            .detach_process_job(actor_id, job_id)?
+            .ok_or_else(job_not_found)?;
+        Ok(json!({ "status": job_status(&state), "detached": state.detached }))
+    }
+
     pub async fn stop_background_processes(&self) {
         self.background_shutdown.cancel();
         let _ = tokio::time::timeout(Duration::from_secs(3), async {
@@ -203,36 +466,48 @@ impl KernelHost {
                 "Kernel is shutting down",
             ));
         }
-        let mut args = launch.req.args.clone();
-        args["timeout_ms"] = json!(timeout_ms);
-        let ctx = DispatchContext {
+        let req: ProcessRunArgs =
+            serde_json::from_value(launch.req.args.clone()).map_err(|error| {
+                KernelError::new(
+                    KernelErrorCode::InvalidArgument,
+                    format!("invalid /process.run args: {error}"),
+                )
+            })?;
+        let log = Arc::new(SyncMutex::new(LogState::default()));
+        let execution = ProcessExecution {
+            environment,
+            policy,
+            request: ProcessRequest {
+                program: req.program,
+                args: req.args,
+                cwd: req.cwd,
+                env: req.env,
+                stdin: None,
+                timeout_ms: Some(timeout_ms),
+                stream: false,
+            },
             actor_id: actor_id.clone(),
-            call_id: launch.call_id.to_owned(),
-            mounts: handle.mounts.read().await.clone(),
-            stream: false,
-            timeout_ms: Some(timeout_ms),
             cancel: cancel.clone(),
-            delta_tx: None,
-            allow_private_ips: false,
-            max_response_bytes: grant.constraints.max_bytes,
-            environment: Some(environment),
-            effective_policy: Some(policy),
+            log: Arc::clone(&log),
+            deadline,
         };
         let usage = UsageTotals {
             invocations: 1,
             ..Default::default()
         };
-        let output = json!({ "job_id": job_id, "status": "running" });
+        let output = json!({ "job_id": job_id, "status": "running", "detached": launch.detached });
         self.background_processes.insert(
             job_id.clone(),
             BackgroundProcess {
                 actor_id: actor_id.clone(),
                 grant_id: grant.grant_id.clone(),
                 cancel,
+                log: Arc::clone(&log),
             },
         );
         if let Err(error) = self.storage.start_process_job(
             job_id.clone(),
+            launch.detached,
             SettleEffectParams {
                 fence: Self::make_fence(actor_id, launch.fence.epoch, &launch.fence.connection_id),
                 call_id: launch.call_id.to_owned(),
@@ -250,7 +525,14 @@ impl KernelHost {
 
         let host = Arc::clone(self);
         tokio::spawn(async move {
-            let outcome = host.run_background_process(ctx, args, deadline).await;
+            let mut outcome = Self::run_background_process(execution).await;
+            let last_seq = {
+                let mut log = log.lock().expect("job output lock");
+                log.close();
+                log.last_seq
+            };
+            outcome["last_seq"] = json!(last_seq);
+            host.finished_process_logs.insert(job_id.clone(), log);
             // Keep the marker if persistence fails. A restart can emit "unknown" without replaying it.
             let persisted = host
                 .storage
@@ -276,33 +558,55 @@ impl KernelHost {
         })
     }
 
-    async fn run_background_process(
-        &self,
-        ctx: DispatchContext,
-        mut args: JsonValue,
-        deadline: Option<TimestampMs>,
-    ) -> JsonValue {
-        if ctx.cancel.is_cancelled() {
+    async fn run_background_process(mut execution: ProcessExecution) -> JsonValue {
+        if execution.cancel.is_cancelled() {
             return json!({ "status": "cancelled" });
         }
-        let timeout_ms = ctx
+        let timeout_ms = execution
+            .request
             .timeout_ms
             .unwrap_or(DEFAULT_BACKGROUND_TIMEOUT_MS)
-            .min(remaining_ms(deadline));
+            .min(remaining_ms(execution.deadline));
         if timeout_ms == 0 {
             return json!({ "status": "cancelled", "error": "grant or owner wall-time budget expired before process start" });
         }
-        args["timeout_ms"] = json!(timeout_ms);
-        match self.drivers.dispatch("/process", "run", args, ctx).await {
+        execution.request.timeout_ms = Some(timeout_ms);
+        let observe_output = Arc::new(move |stream: &'static str, chunk: &[u8]| {
+            execution
+                .log
+                .lock()
+                .expect("job output lock")
+                .observe(stream, chunk);
+        });
+        let io = ProcessIo {
+            actor_id: execution.actor_id,
+            cancel: execution.cancel,
+            delta_tx: None,
+            observe_output: Some(observe_output),
+        };
+        match execution
+            .environment
+            .run_process(execution.request, &execution.policy, io)
+            .await
+        {
             Ok(outcome) => {
-                let status = if outcome.output["timed_out"] == json!(true) {
+                let status = if outcome.timed_out {
                     "timed_out"
-                } else if outcome.output["exit_code"] == json!(0) {
+                } else if outcome.exit_code == Some(0) {
                     "succeeded"
                 } else {
                     "failed"
                 };
-                json!({ "status": status, "result": bounded_result(outcome.output) })
+                let result = ProcessRunResult {
+                    exit_code: outcome.exit_code,
+                    stdout: outcome.stdout,
+                    stderr: outcome.stderr,
+                    timed_out: outcome.timed_out,
+                    sandboxed: outcome.sandbox.sandboxed,
+                    duration_ms: outcome.duration_ms,
+                    sandbox: Some(outcome.sandbox),
+                };
+                json!({ "status": status, "result": bounded_result(json!(result)) })
             }
             Err(error) if error.code == KernelErrorCode::Cancelled => {
                 json!({ "status": "cancelled" })
@@ -340,6 +644,46 @@ mod tests {
             background_timeout(&args, None).unwrap_err().code,
             KernelErrorCode::InvalidArgument
         );
+    }
+
+    #[test]
+    fn process_mode_preserves_foreground_and_rejects_non_boolean_hints() {
+        assert_eq!(process_mode(&json!({})).unwrap(), None);
+        assert_eq!(
+            process_mode(&json!({"detachable": true})).unwrap(),
+            Some(false)
+        );
+        assert_eq!(
+            process_mode(&json!({"detachable": true, "background": true})).unwrap(),
+            Some(true)
+        );
+        assert_eq!(
+            process_mode(&json!({"detachable": 1})).unwrap_err().code,
+            KernelErrorCode::InvalidArgument
+        );
+    }
+
+    #[test]
+    fn retained_output_resumes_by_cursor_and_reports_dropped_chunks() {
+        let mut log = LogState::default();
+        log.observe("stdout", &[0xE7, 0x95]);
+        log.observe("stderr", b"error");
+        log.observe("stdout", &[0x8C, b'\n']);
+        let (page, cursor, gap) = log.page(0);
+        assert_eq!((page.len(), cursor, gap), (2, 2, false));
+        assert_eq!(page[0].stream, "stderr");
+        assert_eq!(page[1].text, "界\n");
+
+        for _ in 0..MAX_LOG_CHUNKS + 5 {
+            log.observe("stdout", &[b'a'; 1024]);
+        }
+        let (page, cursor, gap) = log.page(0);
+        assert_eq!(page.len(), CHUNKS_PER_PAGE);
+        assert!(gap);
+        assert!(log.bytes <= MAX_LOG_BYTES);
+        let (second, _, gap) = log.page(cursor);
+        assert!(!gap);
+        assert_eq!(second[0].seq, cursor + 1);
     }
 
     #[test]

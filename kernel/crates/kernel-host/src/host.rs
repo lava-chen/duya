@@ -54,7 +54,7 @@ use crate::state::{ActiveActorHandle, HarnessTemplateRegistry, WatchBroadcaster}
 
 #[path = "process_jobs.rs"]
 mod process_jobs;
-use process_jobs::{BackgroundLaunch, BackgroundProcess};
+use process_jobs::{BackgroundLaunch, BackgroundProcess, FinishedJobLogs};
 
 #[derive(Debug, Clone)]
 pub struct KernelHostConfig {
@@ -87,6 +87,7 @@ pub struct KernelHost {
     actor_processes: DashMap<ActorId, CancellationToken>,
     background_processes: DashMap<String, BackgroundProcess>,
     background_shutdown: CancellationToken,
+    finished_process_logs: FinishedJobLogs,
     terminating: DashMap<ActorId, Arc<ActiveActorHandle>>,
     pub templates: HarnessTemplateRegistry,
     pub broadcaster: Arc<WatchBroadcaster>,
@@ -117,6 +118,7 @@ impl KernelHost {
             actor_processes: DashMap::new(),
             background_processes: DashMap::new(),
             background_shutdown: CancellationToken::new(),
+            finished_process_logs: FinishedJobLogs::default(),
             terminating: DashMap::new(),
             templates: HarnessTemplateRegistry::default(),
             broadcaster: Arc::new(WatchBroadcaster::new()),
@@ -213,7 +215,8 @@ impl KernelHost {
         if let Ok(expired) = self.storage.find_expired_lease_actors(now) {
             for (actor_id, epoch) in expired {
                 warn!(%actor_id, epoch, "reclaiming expired lease");
-                self.notify_killed_actor(&actor_id);
+                // The worker lease can be reclaimed without terminating its owning Actor.
+                self.stop_actor_harness(&actor_id);
                 let _ = self.storage.handle_crash(HandleCrashParams {
                     actor_id: actor_id.clone(),
                     expected_epoch: epoch,
@@ -721,23 +724,27 @@ impl KernelHost {
         let (driver_side_effect, driver_fast_path) =
             self.drivers.classify_action(&req.resource, &req.action).await?;
 
-        // Caller may escalate side_effect false -> true, never downgrade driver's true.
-        let background = if req.resource == "/process" && req.action == "run" {
-            process_jobs::background_timeout(&req.args, req.timeout_ms)?
+        let process_mode = if req.resource == "/process" && req.action == "run" {
+            process_jobs::process_mode(&req.args)?
         } else {
             None
         };
-        // Bind approval/replay to the effective timeout, even when the caller
-        // only supplied the outer InvokeRequest timeout rather than args.
-        if let Some(timeout_ms) = background {
-            req.args["timeout_ms"] = json!(timeout_ms);
-        }
+        // Caller may escalate side_effect false -> true, never downgrade driver's true.
         let side_effect = driver_side_effect || req.side_effect.unwrap_or(false);
         let fast_path = driver_fast_path && !side_effect;
 
         let grants = handle.grants.read().await.clone();
         let mounts = handle.mounts.read().await.clone();
         let env_binding = handle.environment.read().await.clone();
+        let mut background = match process_mode {
+            Some(true) => process_jobs::background_timeout(&req.args, req.timeout_ms)?,
+            Some(false) if env_binding.as_ref().is_some_and(|binding| {
+                binding.environment.kind() == "local"
+                    && binding.profile != duya_protocol::SecurityProfile::Host
+                    && req.args.get("stdin").is_none_or(JsonValue::is_null)
+            }) => process_jobs::background_timeout(&req.args, req.timeout_ms)?,
+            _ => None,
+        };
         let now = Self::now_ms();
 
         // Extract constraint context from args for capability evaluation.
@@ -811,6 +818,25 @@ impl KernelHost {
             }
             _ => (None, None),
         };
+
+        if background.is_some() && effective_policy.as_ref().is_none_or(|policy| {
+            policy.policy.sandbox != duya_protocol::SandboxRequirement::Required
+        }) {
+            if process_mode == Some(true) {
+                return Err(KernelError::new(
+                    KernelErrorCode::CapabilityDenied,
+                    "background processes require a local sandboxed execution environment",
+                ));
+            }
+            // Explicit foreground compatibility for legacy/remote/host or a policy
+            // that intentionally disables the sandbox. No managed job has started.
+            background = None;
+        }
+        // Bind managed launch approval/replay to the timeout, including the
+        // outer InvokeRequest field when it constrained the request.
+        if let Some(timeout_ms) = background {
+            req.args["timeout_ms"] = json!(timeout_ms);
+        }
 
         // Pure reads skip the effect ledger. Bytes still count against the durable subtree budget.
         if fast_path && !ask_trap {
@@ -985,6 +1011,7 @@ impl KernelHost {
                 expected_grant_id: &matched_grant_id,
                 approved: ask_trap,
                 timeout_ms,
+                detached: process_mode == Some(true),
             }).await {
                 Ok(reply) => return Ok(reply),
                 Err(err) => Err(err),
@@ -1683,6 +1710,10 @@ impl KernelHost {
 
     fn notify_killed_actor(&self, actor_id: &str) {
         self.cancel_background_processes(actor_id, None);
+        self.stop_actor_harness(actor_id);
+    }
+
+    fn stop_actor_harness(&self, actor_id: &str) {
         if let Some(process) = self.actor_processes.get(actor_id) {
             process.cancel();
         }
@@ -1917,6 +1948,7 @@ impl KernelHost {
             version: env!("CARGO_PKG_VERSION").to_string(),
             protocol_version: PROTOCOL_VERSION.to_string(),
             capabilities: vec![
+                "process-jobs-v1".into(),
                 "environment-first-v1".into(),
                 "grant-policy-update-v1".into(),
                 "network-policy-v1".into(),

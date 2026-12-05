@@ -15,6 +15,6 @@ pub use policy::{
 };
 pub use traits::{
     BackendSupport, BoxFuture, Environment, EnvironmentCapabilities, EnvironmentProvider,
-    EnvironmentRegistry, ProcessIo, ProcessOutcome, ProcessRequest, ProcessSandboxInfo,
+    EnvironmentRegistry, ProcessIo, ProcessOutcome, ProcessOutputObserver, ProcessRequest, ProcessSandboxInfo,
     SandboxBackend,
 };

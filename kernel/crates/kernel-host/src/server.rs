@@ -319,6 +319,19 @@ async fn handle_ws_connection(
         else {
             continue;
         };
+        if is_process_jobs_client_op(&op) {
+            if auth.is_some() {
+                match dispatch_process_jobs_client_op(&host, &op, payload) {
+                    Ok(value) => send_ok(&out_tx, id, value),
+                    Err(error) => send_err(&out_tx, id, error),
+                }
+            } else {
+                send_err(&out_tx, id, KernelError::new(
+                    KernelErrorCode::Unauthorized, "process jobs require a protected control plane",
+                ));
+            }
+            continue;
+        }
         if auth.is_some() && matches!(op.as_str(), "workspace.files.list" | "workspace.files.read") {
             match crate::workspace_files::read(&host, op == "workspace.files.list", payload).await {
                 Ok(value) => send_ok(&out_tx, id, value),
@@ -411,6 +424,11 @@ async fn handle_connection(
     harness_only: bool,
 ) {
     let conn_id = format!("conn_{}", Ulid::new());
+    // Job logs and controls are local to the daemon's OS identity, or to
+    // the protected loopback transport.
+    let jobs_authorized = !harness_only && stream.peer_cred().is_ok_and(|peer| {
+        peer.uid() == unsafe { libc::geteuid() }
+    });
     let (read_half, mut write_half) = stream.into_split();
     let (out_tx, mut out_rx) = mpsc::unbounded_channel::<WireFrame>();
 
@@ -483,6 +501,13 @@ async fn handle_connection(
         else {
             continue;
         };
+
+        if is_process_jobs_client_op(&op) && !jobs_authorized {
+            send_err(&out_tx, id, KernelError::new(
+                KernelErrorCode::Unauthorized, "process jobs require a protected control plane",
+            ));
+            continue;
+        }
 
         // Bind role on first frame.
         if matches!(role, ConnRole::Unbound) {
@@ -604,6 +629,7 @@ fn is_client_op(op: &str) -> bool {
         || op.starts_with("secrets.")
         || op.starts_with("effects.")
         || op.starts_with("traps.")
+        || is_process_jobs_client_op(op)
         || op.starts_with("kernel.")
         || matches!(
             op,
@@ -615,6 +641,41 @@ fn is_client_op(op: &str) -> bool {
                 | "resources.set_grant_policies"
                 | "resources.list"
         )
+}
+
+fn is_process_jobs_client_op(op: &str) -> bool {
+    matches!(op, "process.jobs.read" | "process.jobs.cancel" | "process.jobs.detach")
+}
+
+fn validate_job_id(job_id: &str) -> Result<(), KernelError> {
+    if job_id.is_empty() || job_id.len() > 128
+        || !job_id.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b':'))
+    {
+        return Err(KernelError::new(KernelErrorCode::InvalidArgument, "invalid process job id"));
+    }
+    Ok(())
+}
+
+fn dispatch_process_jobs_client_op(
+    host: &KernelHost,
+    op: &str,
+    payload: JsonValue,
+) -> Result<JsonValue, KernelError> {
+    #[derive(serde::Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Request {
+        actor_id: String,
+        job_id: String,
+        after_seq: Option<u64>,
+    }
+    let req: Request = parse(payload)?;
+    validate_job_id(&req.job_id)?;
+    match op {
+        "process.jobs.read" => host.read_process_job(&req.actor_id, &req.job_id, req.after_seq.unwrap_or(0)),
+        "process.jobs.cancel" => host.cancel_process_job(&req.actor_id, &req.job_id),
+        "process.jobs.detach" => host.detach_process_job(&req.actor_id, &req.job_id),
+        _ => unreachable!("only known job control-plane ops are dispatched"),
+    }
 }
 
 fn send_ok(tx: &mpsc::UnboundedSender<WireFrame>, id: String, val: JsonValue) {
@@ -680,6 +741,17 @@ async fn dispatch_harness_op(
         "poll_steer" => {
             let limit = payload.get("limit").and_then(|v| v.as_u64()).unwrap_or(32) as u32;
             host.handle_poll_steer(actor_id, epoch, conn_id, limit).await
+        }
+        "process.jobs.read_self" => {
+            #[derive(serde::Deserialize)]
+            #[serde(deny_unknown_fields)]
+            struct Request {
+                job_id: String,
+                after_seq: Option<u64>,
+            }
+            let req: Request = parse(payload)?;
+            validate_job_id(&req.job_id)?;
+            host.read_own_process_job(actor_id, epoch, conn_id, &req.job_id, req.after_seq.unwrap_or(0))
         }
         "invoke" => {
             let req: InvokeRequest = parse(payload)?;
@@ -790,6 +862,7 @@ async fn dispatch_client_op(
     watch_tokens: Arc<DashMap<String, CancellationToken>>,
 ) -> Result<JsonValue, KernelError> {
     match op {
+        op if is_process_jobs_client_op(op) => dispatch_process_jobs_client_op(host, op, payload),
         "harnesses.register" => {
             let name = payload
                 .get("name")

@@ -115,6 +115,7 @@ impl ProcessDriver {
                         actor_id: ctx.actor_id.clone(),
                         cancel: ctx.cancel.clone(),
                         delta_tx: ctx.delta_tx.clone(),
+                        observe_output: None,
                     },
                 )
                 .await?;

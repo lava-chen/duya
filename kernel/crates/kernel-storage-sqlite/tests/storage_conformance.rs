@@ -1658,7 +1658,7 @@ fn process_job_launch_replay_and_durable_owner_completion() {
     let (_dir, store) = open_temp_store();
     let owner = spawn_and_activate(&store, "job-owner", BudgetSpec::default(), 1_000);
     let other = spawn_and_activate(&store, "other-actor", BudgetSpec::default(), 1_000);
-    let prepare = |job_id: &str| {
+    let prepare = |job_id: &str, detached: bool| {
         let params = || BeginEffectParams {
             fence: owner.clone(),
             idempotency_key: job_id.into(),
@@ -1673,7 +1673,7 @@ fn process_job_launch_replay_and_durable_owner_completion() {
         };
         assert!(matches!(store.begin_effect(params()).unwrap(), BeginEffectOutcome::Execute { .. }));
         let output = json!({"job_id": job_id, "status": "running"});
-        store.start_process_job(job_id.into(), SettleEffectParams {
+        store.start_process_job(job_id.into(), detached, SettleEffectParams {
             fence: owner.clone(),
             call_id: "c_1".into(),
             idempotency_key: job_id.into(),
@@ -1684,7 +1684,11 @@ fn process_job_launch_replay_and_durable_owner_completion() {
             BeginEffectOutcome::CachedResult { result, .. } if result == output));
     };
 
-    prepare("job_finished");
+    prepare("job_finished", false);
+    assert!(!store.process_job(&owner.actor_id, "job_finished").unwrap().unwrap().detached);
+    assert!(store.process_job(&other.actor_id, "job_finished").unwrap().is_none());
+    assert!(store.detach_process_job(&other.actor_id, "job_finished").unwrap().is_none());
+    assert!(store.detach_process_job(&owner.actor_id, "job_finished").unwrap().unwrap().detached);
     let forged = store.admit_message(AdmitMessageParams {
         actor_id: owner.actor_id.clone(),
         idempotency_key: "process_job_exited:job_finished".into(),
@@ -1699,10 +1703,18 @@ fn process_job_launch_replay_and_durable_owner_completion() {
     assert!(store.finish_process_job("job_finished", json!({"status": "succeeded"}), 1_030).unwrap().is_some());
     assert!(store.finish_process_job("job_finished", json!({"status": "failed"}), 1_035).unwrap().is_none());
 
-    prepare("job_lost");
+    prepare("job_lost", false);
     // Recovery must be safe to run twice and must not rerun either process.
     store.recover_process_jobs(1_040).unwrap();
     store.recover_process_jobs(1_045).unwrap();
+    let recovered = store.process_job(&owner.actor_id, "job_lost").unwrap().unwrap();
+    assert!(!recovered.detached);
+    assert_eq!(recovered.outcome.unwrap()["status"], "unknown");
+    let completed = store.process_job(&owner.actor_id, "job_finished").unwrap().unwrap();
+    assert!(completed.detached);
+    assert_eq!(completed.outcome.unwrap()["status"], "succeeded");
+    assert!(!store.detach_process_job(&owner.actor_id, "job_lost").unwrap().unwrap().detached,
+        "terminal snapshots cannot be retroactively detached");
     assert!(store.deliver_next_message(&other).unwrap().is_none());
     let done = store.deliver_next_message(&owner).unwrap().unwrap();
     let lost = store.deliver_next_message(&owner).unwrap().unwrap();
