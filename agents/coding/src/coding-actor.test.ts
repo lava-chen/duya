@@ -61,6 +61,82 @@ describe("Sovereign @duya/agent-coding actor", () => {
     expect(() => createCodingActor({ maxSteps })).toThrow(RangeError);
   });
 
+  it.each([undefined, 24])("runs with configured maxSteps=%s", async (maxSteps) => {
+    const commits: Array<Parameters<HarnessConnection["commit"]>[0]> = [];
+    let modelCalls = 0;
+    let toolCalls = 0;
+    let message: ChannelMessage | null = makeMsg(1, {
+      kind: "user_msg", content: [{ type: "text", text: "Run the mock check thirty times, then report." }],
+    });
+    const kernel = {
+      actorId: "actor_coding_1",
+      abortSignal: new AbortController().signal,
+      actors: { async capabilities() { return [testGrant]; } },
+      async bootstrap() { return emptyBoot(); },
+      async listResources() { return []; },
+      async pollSteer() { return []; },
+      async receive() {
+        const next = message;
+        message = null;
+        return next;
+      },
+      async invoke(resource: string, action: string) {
+        expect([resource, action]).toEqual(["/models/default", "complete"]);
+        const step = ++modelCalls;
+        const final = step > 30;
+        return {
+          call_id: `model_${step}`,
+          effect_status: "confirmed",
+          trap_id: null,
+          output: {
+            content: final
+              ? [{ type: "text", text: "All thirty checks finished." }]
+              : [{ type: "tool_use", id: `check_${step}`, name: "mock_check", input: {} }],
+            stopReason: final ? "end_turn" : "tool_use",
+            usage: { inputTokens: 100, outputTokens: 10 },
+            model: "test",
+          },
+        };
+      },
+      async commit(input: Parameters<HarnessConnection["commit"]>[0]) {
+        commits.push(input);
+        return { cp_seq: commits.length, journal_seq: commits.length };
+      },
+      async park() { return { parked: true, cp_seq: commits.length + 1 }; },
+      async close() {},
+    } as unknown as HarnessConnection;
+
+    await runHarnessShell(kernel, createCodingActor({
+      ...(maxSteps !== undefined ? { maxSteps } : {}),
+      runtimeNotices: false,
+      tools: [{
+        definition: { name: "mock_check", description: "Record a mock check", inputSchema: { type: "object" } },
+        async execute() {
+          toolCalls++;
+          return { kind: "done", ok: true, output: "checked" };
+        },
+      }],
+    }), { idleTimeoutMs: 5 });
+
+    expect(modelCalls).toBe(maxSteps ?? 31);
+    expect(toolCalls).toBe(maxSteps ?? 30);
+    expect(commits.at(-1)?.controlState).toMatchObject({
+      activeTurnSteps: 0,
+      turnStatus: maxSteps === undefined ? "completed" : "failed",
+    });
+    const notes = commits.flatMap((commit) => commit.appendEntries ?? [])
+      .filter((entry) => entry.kind === "common.system_note");
+    if (maxSteps !== undefined) {
+      expect(notes).toContainEqual(expect.objectContaining({
+        data: expect.objectContaining({
+          detail: expect.objectContaining({ code: "STEP_BUDGET_EXHAUSTED", maxSteps, stepsUsed: maxSteps }),
+        }),
+      }));
+    } else {
+      expect(JSON.stringify(notes)).not.toContain("STEP_BUDGET_EXHAUSTED");
+    }
+  });
+
   it.each([
     ["default actor", () => createCodingActor(), false],
     ["legacy agent factory", () => createCodingAgent({ modelProfile: "default" }), false],

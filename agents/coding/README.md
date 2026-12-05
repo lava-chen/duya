@@ -29,6 +29,10 @@ runCodingAgent
 
 For a custom lifecycle, call `createCodingActor(options)` directly; it accepts custom tools and prompt configuration. The former `createCodingAgent` wrapper is now a deprecated compatibility alias of `createCodingActor`. Existing root exports, including registration helpers and context/tool primitives, remain available.
 
+## Turn step limit
+
+Coding does not impose a model-call count limit by default. The Kernel's configured quotas and the Agent's context budget and cancellation behavior still apply. Set `maxSteps` to a positive safe integer in the Coding harness configuration or in `createCodingActor(options)` to cap committed model calls per turn. The counter survives approval waits and actor restarts. When the limit is reached, admitted tools settle before the Agent stops; send a new message to continue from the saved results.
+
 ## Session permissions
 
 | Mode | Workspace files | Shell and configured MCP tools |

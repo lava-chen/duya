@@ -106,7 +106,7 @@ export interface CodingActorOptions {
   defaultCwd?: string;
   /** Include read-only workspace discovery tools. Default true. */
   includeSearchTools?: boolean;
-  /** Maximum committed model calls per turn. Must be a positive safe integer. Default 24. */
+  /** Optional maximum committed model calls per turn; otherwise no Coding-specific step limit. */
   maxSteps?: number;
   compaction?: CodingCompactionPolicy;
   outputLimit?: OutputLimitOptions;
@@ -196,8 +196,8 @@ function buildToolRegistry(
 export function createCodingActor(
   options: CodingActorOptions = {},
 ): ActorLifecycle<CodingControlState> {
-  const maxSteps = options.maxSteps ?? 24;
-  if (!Number.isSafeInteger(maxSteps) || maxSteps < 1) {
+  const maxSteps = options.maxSteps;
+  if (maxSteps !== undefined && (!Number.isSafeInteger(maxSteps) || maxSteps < 1)) {
     throw new RangeError("Coding Agent maxSteps must be a positive safe integer");
   }
   const modelProfile = options.modelProfile ?? "default";
@@ -407,7 +407,7 @@ export function createCodingActor(
         // A response and its step are committed atomically. Resume pending tools
         // first, including those from the last admitted model call.
         const activeTurnSteps = rt.state.activeTurnSteps ?? 0;
-        if (activeTurnSteps >= maxSteps) break;
+        if (maxSteps !== undefined && activeTurnSteps >= maxSteps) break;
 
         // Lazy O(window) DAG read anchored at Coding Agent's own compactionAnchorId.
         let activeEntries = await rt.readEntries({
