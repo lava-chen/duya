@@ -19,6 +19,62 @@ import {
 
 type AnthropicCacheControl = { type: "ephemeral" };
 
+const MAX_CACHE_BREAKPOINTS = 4;
+
+function asWireRecord(value: unknown): Record<string, unknown> | undefined {
+  return value && typeof value === "object" && !Array.isArray(value)
+    ? value as Record<string, unknown> : undefined;
+}
+
+/** Keep stable boundaries and the rolling tail when independent hints exceed the wire limit. */
+function limitCacheBreakpoints(body: Record<string, unknown>): Record<string, unknown> {
+  const toolHints: string[] = [];
+  const systemHints: string[] = [];
+  const messageHints: string[] = [];
+  const record = (group: string[], key: string, value: unknown) => {
+    if (asWireRecord(asWireRecord(value)?.cache_control)) group.push(key);
+  };
+  const tools = Array.isArray(body.tools) ? body.tools : undefined;
+  const system = Array.isArray(body.system) ? body.system : undefined;
+  const messages = Array.isArray(body.messages) ? body.messages : undefined;
+  tools?.forEach((block, index) => record(toolHints, `t:${index}`, block));
+  system?.forEach((block, index) => record(systemHints, `s:${index}`, block));
+  messages?.forEach((message, index) => {
+    const content = asWireRecord(message)?.content;
+    if (Array.isArray(content)) content.forEach((block, blockIndex) => record(messageHints, `m:${index}:${blockIndex}`, block));
+  });
+
+  // A transform may opt in to automatic caching, which consumes one of the four slots.
+  const limit = MAX_CACHE_BREAKPOINTS - Number(Boolean(asWireRecord(body.cache_control)));
+  if (toolHints.length + systemHints.length + messageHints.length <= limit) return body;
+
+  const keep = new Set<string>();
+  // Keep the system prefix and rolling history even when individual tool/schema hints
+  // are plentiful; the first message hint is the stable snapshot when one is present.
+  for (const key of [toolHints.at(-1), systemHints.at(-1), messageHints.at(-1), messageHints[0],
+    ...[...systemHints].reverse(), ...[...messageHints].reverse(), ...[...toolHints].reverse()]) {
+    if (key !== undefined && keep.size < limit) keep.add(key);
+  }
+  const trim = (key: string, value: unknown): unknown => {
+    const block = asWireRecord(value);
+    if (!block || !asWireRecord(block.cache_control) || keep.has(key)) return value;
+    const { cache_control: _omitted, ...rest } = block;
+    return rest;
+  };
+  return {
+    ...body,
+    ...(tools ? { tools: tools.map((value, index) => trim(`t:${index}`, value)) } : {}),
+    ...(system ? { system: system.map((value, index) => trim(`s:${index}`, value)) } : {}),
+    ...(messages ? { messages: messages.map((value, index) => {
+      const message = asWireRecord(value);
+      const content = message?.content;
+      return Array.isArray(content) ? {
+        ...message, content: content.map((block, blockIndex) => trim(`m:${index}:${blockIndex}`, block)),
+      } : value;
+    }) } : {}),
+  };
+}
+
 type AnthropicWireBlock =
   | { type: "text"; text: string; cache_control?: AnthropicCacheControl }
   | { type: "thinking"; thinking: string; signature?: string }
@@ -119,7 +175,7 @@ function buildAnthropicMessages(
     if (msgCc && wireBlocks.length > 0) {
       const last = wireBlocks[wireBlocks.length - 1] as Record<string, unknown>;
       if (last && (last.type === "text" || last.type === "tool_result") && !last.cache_control) {
-        last.cache_control = msgCc;
+        wireBlocks[wireBlocks.length - 1] = { ...last, cache_control: msgCc };
       }
     }
     return { role: msg.role, content: wireBlocks };
@@ -240,7 +296,7 @@ export const anthropicAdapter: ModelAdapter = {
     const resp = await fetchResponse(fetchFn, url, {
       method: "POST",
       headers: requestHeaders(headers, opts?.headers),
-      body: JSON.stringify(opts?.transformBody ? opts.transformBody(body, req) : body),
+      body: JSON.stringify(limitCacheBreakpoints(opts?.transformBody ? opts.transformBody(body, req) : body)),
       signal: opts?.signal,
     });
 

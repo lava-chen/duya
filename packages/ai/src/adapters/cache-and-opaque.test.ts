@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { anthropicAdapter } from "./anthropic.js";
+import type { ModelCompleteRequest } from "../schema.js";
 import { openAiAdapter } from "./openai.js";
 import { openAiResponsesAdapter } from "./openai-responses.js";
 
@@ -80,6 +81,76 @@ describe("@duya/ai cache hints, thinking.provider, and opaque escape hatches", (
       provider: "anthropic",
       signature: "sig_anthropic_1",
     });
+  });
+
+  it("caps five layered Anthropic breakpoints without losing the snapshot, rolling tail or static tools", async () => {
+    const req: ModelCompleteRequest = {
+      system: [
+        { text: "Static instructions", cacheHint: "prefix_boundary" },
+        { text: "Project rules", cacheHint: "prefix_boundary" },
+      ],
+      tools: [
+        { name: "read", description: "read file", inputSchema: { type: "object" }, cacheHint: "prefix_boundary" },
+      ],
+      messages: [
+        { role: "user", content: [{ type: "text", text: "Snapshot", cacheHint: "prefix_boundary" }] },
+        { role: "assistant", cacheHint: "ephemeral", content: [{ type: "text", text: "Cached history" }] },
+        { role: "user", content: [{ type: "text", text: "New task" }] },
+      ],
+    };
+    const original = structuredClone(req);
+    const bodies: Array<Record<string, unknown>> = [];
+    await anthropicAdapter.complete(
+      { id: "default", protocol: "anthropic", upstreamModel: "claude-sonnet-4-20250514" },
+      req,
+      { fetchImpl: async (_url, init) => {
+        bodies.push(JSON.parse(String(init?.body)));
+        return jsonResponse({ content: [] });
+      } },
+    );
+    expect(req).toEqual(original);
+    const control = { cache_control: { type: "ephemeral" } };
+    expect(bodies[0]).toMatchObject({
+      tools: [{ name: "read", ...control }],
+      system: [
+        { type: "text", text: "Static instructions" },
+        { type: "text", text: "Project rules", ...control },
+      ],
+      messages: [
+        { role: "user", content: [{ type: "text", text: "Snapshot", ...control }] },
+        { role: "assistant", content: [{ type: "text", text: "Cached history", ...control }] },
+        { role: "user", content: [{ type: "text", text: "New task" }] },
+      ],
+    });
+    expect((JSON.stringify(bodies[0]).match(/"cache_control":/g) ?? []).length).toBe(4);
+  });
+
+  it("honors the Anthropic limit after transforms while leaving frozen replay blocks intact", async () => {
+    const native = Object.freeze({ type: "text", text: "Wire replay" });
+    let sent = "";
+    await anthropicAdapter.complete(
+      { id: "default", protocol: "anthropic", upstreamModel: "claude-sonnet-4-20250514" },
+      {
+        system: [{ text: "System", cacheHint: "prefix_boundary" }],
+        tools: [
+          { name: "read", description: "read file", inputSchema: { type: "object" }, cacheHint: "prefix_boundary" },
+        ],
+        messages: [
+          { role: "user", content: [{ type: "text", text: "Snapshot", cacheHint: "prefix_boundary" }] },
+          { role: "assistant", cacheHint: "ephemeral", content: [{ type: "opaque", provider: "anthropic", payload: native }] },
+        ],
+      },
+      {
+        transformBody: (body) => Object.freeze({ ...body, cache_control: Object.freeze({ type: "ephemeral" }) }),
+        fetchImpl: async (_url, init) => {
+          sent = String(init?.body);
+          return jsonResponse({ content: [] });
+        },
+      },
+    );
+    expect(native).not.toHaveProperty("cache_control");
+    expect((sent.match(/"cache_control":/g) ?? []).length).toBe(4);
+    expect(JSON.parse(sent).cache_control).toEqual({ type: "ephemeral" });
   });
 
   it("drops foreign thinking signatures and opaque blocks cleanly in OpenAI & OpenAI Responses", async () => {
