@@ -23,7 +23,10 @@ let browser;
 let kernel;
 
 try {
-  await mkdir(workspace);
+  const skillDirectory = join(workspace, ".duya/skills/review");
+  await mkdir(skillDirectory, { recursive: true });
+  await writeFile(join(skillDirectory, "SKILL.md"), "---\nname: Review checklist\ndescription: Review workspace changes\n---\n# Checklist\n");
+  await mkdir(data, { recursive: true });
   await writeFile(join(workspace, "example.txt"), "browser workspace preview");
   await writeFile(join(root, "outside.txt"), "outside workspace");
   await symlink(join(root, "outside.txt"), join(workspace, "outside-link.txt"));
@@ -31,9 +34,14 @@ try {
     const dir = join(data, "plugins", target);
     await mkdir(dir, { recursive: true });
     await writeFile(join(dir, "duya-plugin.json"), JSON.stringify({
-      id: target, name: target + " fixture", contributes: { ui: { entry: "index.html", targets: [target] } },
+      id: target, name: target + " fixture", ...(target === "web" ? { assets: { skillsDir: "skills" } } : {}), contributes: { ui: { entry: "index.html", targets: [target] } },
     }));
     await writeFile(join(dir, "index.html"), "<h1>Isolated plugin</h1>");
+    if (target === "web") {
+      const skill = join(dir, "skills", "fixture");
+      await mkdir(skill, { recursive: true });
+      await writeFile(join(skill, "SKILL.md"), "---\nname: Packaged skill\ndescription: Available from an installed plug-in\n---\n");
+    }
   }
   const binary = process.env.DUYA_KERNEL_BIN ?? fileURLToPath(new URL("../../../kernel/target/debug/duya-kerneld", import.meta.url));
   daemon = spawn(binary, ["serve", "--data-dir", data, "--ws-listen", "127.0.0.1:0", "--ws-token-stdin"], {
@@ -61,25 +69,113 @@ try {
   server.listen(0, "127.0.0.1");
   await once(server, "listening");
   browser = await chromium.launch({ executablePath: process.env.DUYA_CHROME });
-  const page = await browser.newPage({ locale: "en-US" });
+  const page = await browser.newPage({ locale: "en-US", colorScheme: "dark", viewport: { width: 1440, height: 900 } });
   page.setDefaultTimeout(6000);
   const errors = [];
   page.on("pageerror", error => errors.push(error.message));
   await page.goto("http://127.0.0.1:" + server.address().port);
-  await page.getByRole("button", { name: "Connect to Kernel" }).click();
-  await page.getByRole("button", { name: "Configure" }).click();
-  await page.getByLabel("WebSocket address").fill(endpoint.wsUrl);
-  await page.getByLabel("Connection token").fill(token);
-  await page.getByRole("button", { name: "Connect", exact: true }).click();
+  await page.getByRole("button", { name: "Settings", exact: true }).click();
+  const categories = page.getByRole("navigation", { name: "Settings categories" });
+  await categories.getByRole("button", { name: "Kernel", exact: true }).click();
+  await page.getByRole("button", { name: "Configure", exact: true }).click();
+  const external = page.getByRole("dialog", { name: "External Kernel" });
+  await external.getByLabel("WebSocket address").fill(endpoint.wsUrl);
+  await external.getByLabel("Connection token").fill(token);
+  await external.getByRole("button", { name: "Connect", exact: true }).click();
   await page.getByText(/Kernel connected/).waitFor();
-  await page.getByRole("complementary", { name: "Workbench navigation" }).getByRole("button", { name: "Back", exact: true }).click();
+  await categories.getByRole("button", { name: "Plug-ins", exact: true }).click();
+  const hub = page.getByRole("region", { name: "Plugin Hub" });
+  const search = hub.getByRole("searchbox");
+  await hub.getByRole("button", { name: "Details for web fixture" }).waitFor();
+  if (process.env.DUYA_HUB_SCREENSHOT) await page.screenshot({ path: process.env.DUYA_HUB_SCREENSHOT });
+  const source = hub.getByRole("button", { name: "Filter by source" });
+  await source.click();
+  await page.getByRole("menuitemcheckbox", { name: "Built-in" }).click();
+  assert.equal(await hub.getByRole("button", { name: "Details for web fixture" }).count(), 0);
+  await source.click();
+  await page.getByRole("menuitemcheckbox", { name: "All sources" }).click();
+  await search.fill("does-not-exist");
+  await hub.getByText("No matching plug-ins.").waitFor();
+  await search.fill("web fixture");
+  assert.equal(await hub.getByRole("button", { name: "Details for Coding" }).count(), 0);
+  await hub.getByRole("button", { name: "Details for web fixture" }).click();
+  const details = page.getByRole("dialog", { name: "web fixture" });
+  await details.getByRole("switch", { name: "Enable plug-in" }).click();
+  await details.getByText("Disabled", { exact: true }).waitFor();
+  await details.getByRole("switch", { name: "Enable plug-in" }).click();
+  await details.getByText("Enabled", { exact: true }).waitFor();
+  await page.keyboard.press("Escape");
+  await details.waitFor({ state: "hidden" });
+  await search.clear();
+  await hub.getByRole("button", { name: "View options", exact: true }).click();
+  await page.getByRole("menuitem", { name: "Group by" }).press("ArrowRight");
+  await page.getByRole("menuitemcheckbox", { name: "No grouping" }).click();
+  await hub.getByRole("heading", { name: /^Available plug-ins/ }).waitFor();
+  await hub.getByRole("button", { name: "Details for web fixture" }).waitFor();
+  await hub.getByRole("button", { name: "Details for Coding" }).waitFor();
+  await hub.getByRole("button", { name: "Agent Harness", exact: true }).click();
+  await source.waitFor();
+  await hub.getByRole("button", { name: "Details for Coding" }).waitFor();
+  assert.equal(await hub.getByRole("button", { name: "Details for web fixture" }).count(), 0);
+  await hub.getByRole("button", { name: "MCP", exact: true }).click();
+  await hub.getByRole("heading", { name: "Connect tools with MCP" }).waitFor();
+  await hub.getByRole("button", { name: "How to configure" }).click();
+  await page.getByRole("dialog", { name: "Configure MCP" }).waitFor();
+  await page.keyboard.press("Escape");
+  await writeFile(join(data, "mcp.json"), JSON.stringify({ servers: [{ id: "configured-demo", enabled: true, token: "fixture-secret-never-render" }] }));
+  await kernel.resources.registerProvider({
+    prefix: "/ext/mcp/docs/",
+    endpoint: { type: "unix_socket", path: join(root, "unused-mcp-fixture.sock") },
+    descriptors: [{ resource: "/ext/mcp/docs/tools/search", action: "call", description: "Search", args_schema: null,
+      result_schema: null, side_effect: false, fast_path: false }],
+  });
+  await hub.getByRole("button", { name: "Refresh", exact: true }).click();
+  await hub.getByText("Configured · not mounted", { exact: true }).waitFor();
+  await source.click();
+  await page.getByRole("menuitemcheckbox", { name: "Configuration file" }).click();
+  assert.equal(await hub.getByRole("button", { name: "Details for docs" }).count(), 0);
+  await source.click();
+  await page.getByRole("menuitemcheckbox", { name: "All sources" }).click();
+  if (process.env.DUYA_HUB_MCP_SCREENSHOT) await page.screenshot({ path: process.env.DUYA_HUB_MCP_SCREENSHOT });
+  await hub.getByRole("button", { name: "Details for docs" }).click();
+  const mcpDetails = page.getByRole("dialog", { name: "docs" });
+  await mcpDetails.getByRole("list", { name: "Tools" }).getByText("search").waitFor();
+  await page.keyboard.press("Escape");
+  assert.equal(await hub.getByText("fixture-secret-never-render").count(), 0);
+  await hub.getByRole("button", { name: "Refresh", exact: true }).click();
+  await hub.getByText("Configured · not mounted", { exact: true }).waitFor();
+  await hub.getByRole("button", { name: "Skills", exact: true }).click();
+  await hub.getByRole("button", { name: "Details for Packaged skill" }).waitFor();
+  await hub.getByLabel("Workspace").selectOption(actor.actor_id);
+  const workspaceSkill = hub.getByRole("button", { name: "Details for Review checklist" });
+  await workspaceSkill.waitFor();
+  if (process.env.DUYA_HUB_SKILLS_SCREENSHOT) await page.screenshot({ path: process.env.DUYA_HUB_SKILLS_SCREENSHOT });
+  await source.click();
+  await page.getByRole("menuitemcheckbox", { name: "Workspace skills" }).click();
+  assert.equal(await hub.getByRole("button", { name: "Details for Packaged skill" }).count(), 0);
+  await workspaceSkill.waitFor();
+  await source.click();
+  await page.getByRole("menuitemcheckbox", { name: "Plug-in skills" }).click();
+  assert.equal(await hub.getByLabel("Workspace").count(), 0);
+  await hub.getByRole("button", { name: "Details for Packaged skill" }).waitFor();
+  await source.click();
+  await page.getByRole("menuitemcheckbox", { name: "All sources" }).click();
+  await workspaceSkill.click();
+  await page.getByRole("dialog", { name: "Review checklist" }).getByText("Review workspace changes").waitFor();
+  await page.keyboard.press("Escape");
+  await hub.getByRole("button", { name: "Plug-ins", exact: true }).click();
+  await hub.getByRole("button", { name: "Add plug-in" }).click();
+  await page.getByRole("dialog", { name: "Add a local plug-in" }).getByRole("button", { name: "Refresh plug-ins" }).click();
+  await hub.getByRole("button", { name: "Open web fixture" }).waitFor();
+  await page.setViewportSize({ width: 720, height: 720 });
+  assert.equal(await hub.evaluate(el => el.scrollWidth <= el.clientWidth), true);
+  await page.setViewportSize({ width: 1440, height: 900 });
   await page.getByRole("button", { name: "Open web fixture" }).click();
   await page.frameLocator('iframe[title="web fixture"]').getByRole("heading", { name: "Isolated plugin" }).waitFor();
-  await page.getByRole("button", { name: "App menu", exact: true }).click();
-  const go = page.getByRole("menuitem", { name: "Go", exact: true });
-  await go.focus();
-  await go.press("ArrowRight");
-  await page.getByRole("menuitem", { name: "Harness library", exact: true }).click();
+  const sidebar = page.getByRole("complementary", { name: "Workbench navigation" });
+  assert.equal(await sidebar.getByRole("button", { name: "Plugin Hub", exact: true }).count(), 0);
+  await sidebar.getByRole("button", { name: "Switch Harness", exact: true }).click();
+  await page.getByRole("menuitem", { name: "Plugin Hub", exact: true }).click();
   assert.equal(await page.getByRole("button", { name: "Open desktop fixture" }).count(), 0);
   await page.getByRole("button", { name: "Open Coding" }).click();
   await page.getByRole("region", { name: "Coding workspace" }).waitFor();
@@ -87,7 +183,7 @@ try {
   await page.getByRole("button", { name: "example.txt" }).click();
   await page.getByText("browser workspace preview").waitFor();
   assert.deepEqual(errors, []);
-  process.stdout.write("Web smoke passed: authenticated Kernel, plugin isolation and workspace preview.\n");
+  process.stdout.write("Web smoke passed: authenticated Kernel, plug-in management, plugin isolation and workspace preview.\n");
 } finally {
   kernel?.close();
   await browser?.close();

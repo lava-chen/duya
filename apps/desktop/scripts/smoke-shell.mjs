@@ -389,6 +389,7 @@ try {
     assert.equal(await readProcessPolicy(), "allow");
     await composer.fill("Verify new permission mode.");
     await win.getByRole("button", { name: "Send", exact: true }).click();
+    await expect(win.getByText("Session permissions updated", { exact: true })).toBeVisible();
     await expect(win.getByText(/capabilities_changed/)).toHaveCount(0);
     await expect(win.getByText("Desktop Coding harness response", { exact: true })).toHaveCount(2);
     await expect(win.getByRole("button", { name: "Send", exact: true })).toBeVisible();
@@ -423,8 +424,10 @@ try {
 
 
     await win.reload();
-    await win.getByRole("button", { name: "Open Coding" }).click();
+    // An installed last-used Harness restores directly; the Plugin Hub is not a landing page.
+    await expect(win.locator("[data-duya-shell]")).toHaveAttribute("data-active-plugin", "builtin:duya-coding");
     await expect(composer).toBeVisible();
+    await expect(win.getByText("Desktop Coding harness response", { exact: true }).first()).toBeVisible();
     await settings.click();
     await category("Kernel").click();
     await win.getByRole("button", { name: "Open diagnostics" }).click();
