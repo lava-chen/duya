@@ -226,7 +226,7 @@ fn read_review(
         else {
             return Ok(json!({ "patch": "" }));
         };
-        if !plain_modes(&delta) || !files_visible(&root, &denied, &diff, idx) {
+        if !plain_modes(&delta) || !files_visible(&root, denied, &diff, idx) {
             return Err(invalid("File is outside the review scope"));
         }
         return render_patch(&diff, idx);
@@ -243,7 +243,7 @@ fn read_review(
     let mut files = Vec::new();
     let mut truncated = false;
     for (idx, delta) in diff.deltas().enumerate() {
-        if !plain_modes(&delta) || !files_visible(&root, &denied, &diff, idx) {
+        if !plain_modes(&delta) || !files_visible(&root, denied, &diff, idx) {
             continue;
         }
         let Some(path) = path_of(&delta) else {
