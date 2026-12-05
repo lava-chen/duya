@@ -80,7 +80,6 @@ function createSessionShellInstance(ctx: TuiShellContext): TuiShellInstance {
       } else if (currentView === "session") {
         if (id === "slash" && typeof data === "string") await controller.chooseSlashCommand(data);
         if (id === "cursor" && typeof data === "number") controller.moveCursor(data);
-        if (id === "cancel") await controller.handleInputLine("/cancel");
         if (
           (id === "allow" || id === "deny") &&
           data === controller.getActiveSession()?.store.getSnapshot().pendingTraps[0]?.trap_id

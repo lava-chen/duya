@@ -243,20 +243,24 @@ export class SessionShell {
     const statusText = menu.length
       ? `↑↓ Select  Enter Open  Esc ${slashMenu?.path.length ? "Back" : "Close"}`
       : ui.notice ?? (statusParts.length > 0 ? statusParts.join("  ") : "/ Commands  Ctrl+S Sessions  Ctrl+O Settings");
-    const leading: Array<StyledLine["spans"][number]> = running ? [button("[Cancel]", "cancel"), { text: "  " }] : [];
+    const cancelHint = running && !menu.length ? "Esc to cancel  " : "";
+    const cancelHintWidth = visibleWidth(cancelHint);
+    const leading: Array<StyledLine["spans"][number]> = cancelHint
+      ? [{ text: cancelHint, style: { fg: "muted" } }]
+      : [];
     const effortLabel = `effort ${getReasoningEffort(snap)}`;
     const isolationLabel = truncateCols(isolation, Math.max(1, Math.floor(width * 0.4)));
     const isolationWidth = visibleWidth(isolationLabel);
     const minimumStatusWidth = menu.length ? visibleWidth(statusText) : 12;
     const metadataWidth = Math.max(0, Math.min(
       Math.floor(width * 0.55),
-      width - isolationWidth - minimumStatusWidth - (running ? 14 : 4),
+      width - isolationWidth - minimumStatusWidth - cancelHintWidth - 4,
     ));
     const modelWidth = Math.max(0, metadataWidth - visibleWidth(effortLabel) - 3);
     const modelLabel = truncateCols(ui.activeModel ?? "default", modelWidth);
     const metadata = truncateCols(modelLabel ? `${modelLabel} · ${effortLabel}` : effortLabel, metadataWidth);
     leading.push({ text: isolationLabel + "  ", style: { fg: profile ? "muted" : "yellow" } });
-    const leadingWidth = (running ? 10 : 0) + visibleWidth(isolationLabel) + 2;
+    const leadingWidth = cancelHintWidth + isolationWidth + 2;
     const leftText = truncateCols(statusText, Math.max(0, width - metadataWidth - 2 - leadingWidth));
     const gap = Math.max(1, width - visibleWidth(leftText) - visibleWidth(metadata) - leadingWidth);
     const status: StyledLine = { spans: [

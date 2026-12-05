@@ -410,8 +410,16 @@ describe("TuiController", () => {
     expect(fake.calls).toContain(
       'steer:actor_main:{"kind":"steer","content":[{"type":"text","text":"hurry up"}]}',
     );
+    const cancelCalls = () => fake.calls.filter(call => call === "cancel:actor_main:user_cancelled");
+    controller.insertText("/se");
+    expect(controller.getSlashMenu()).toBeTruthy();
     await controller.handleKey({ name: "escape" });
-    expect(fake.calls).toContain("cancel:actor_main:user_cancelled");
+    expect(controller.getSlashMenu()).toBeFalsy();
+    expect(cancelCalls()).toEqual([]);
+    await controller.handleKey({ name: "escape" });
+    expect(cancelCalls()).toHaveLength(1);
+    expect(controller.getUiState().input).toBe("/se");
+    for (let i = 0; i < 3; i++) await controller.handleKey({ name: "backspace" });
 
     // 3. Pending trap -> 'y' approves when input empty
     store.dispatch({

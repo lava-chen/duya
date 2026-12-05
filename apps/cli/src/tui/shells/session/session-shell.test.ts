@@ -84,3 +84,21 @@ it('degrades to raw rendering when no protocol plugin is loaded and traits is em
     expect(rendered).toContain('#1 conversation.assistant_turn');
   } finally { shell.dispose(); }
 });
+
+
+it("shows a keyboard-only cancel hint while the active turn is running", () => {
+  const snap = { ...createInitialProjection("actor", TEST_PROTOCOL_ID, "ACTIVE", TEST_TRAITS),
+    turnStatus: "waiting_for_actors" as const, durableTurnSeen: true, turnId: "t1" };
+  const controller = {
+    getUiState: () => ({ theme: "dark", rawMode: false, scrollOffset: 0, view: "session" }),
+    getActiveSession: () => ({ actorId: snap.actorId, store: { getSnapshot: () => snap } }),
+    getSessions: () => [], getSlashMenu: () => undefined, setScrollLimit: vi.fn(), editor: new EditorBuffer(),
+  } as unknown as TuiController;
+  const shell = new SessionShell(controller);
+  try {
+    const footer = shell.render(40, 24, true, true).lines.at(-1)!;
+    expect(text([footer])).toContain("Esc to cancel");
+    expect(footer.spans.some(span => span.hit?.id === "cancel")).toBe(false);
+    expect(text([footer])).not.toContain("[Cancel]");
+  } finally { shell.dispose(); }
+});
