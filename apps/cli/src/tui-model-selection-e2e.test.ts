@@ -13,7 +13,14 @@ describe.skipIf(!fs.existsSync(resolveKerneldBinary()))("TUI model selection thr
     const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), "duya-tui-model-"));
     const cwd = fs.mkdtempSync(path.join(os.tmpdir(), "duya-tui-model-workspace-"));
     const calls: { url?: string; model: string }[] = [];
+    let healthChecks = 0;
     const server = http.createServer(async (req, res) => {
+      if (req.method === "GET" && req.url === "/strata/v1/models") {
+        healthChecks += 1;
+        res.writeHead(200, { "content-type": "application/json" });
+        res.end(JSON.stringify({ data: [{ id: "qwen4-35b-a3b-compact", context_length: 32768 }] }));
+        return;
+      }
       if (req.method !== "POST" || !["/primary/v1/chat/completions", "/strata/v1/chat/completions"].includes(req.url ?? "")) {
         res.writeHead(404).end();
         return;
@@ -41,6 +48,11 @@ describe.skipIf(!fs.existsSync(resolveKerneldBinary()))("TUI model selection thr
         { id: "strata-qwen4", providerId: "openai-compatible", modelId: "qwen4-35b-a3b-compact",
           accountId: "strata-local", baseUrlOverride: origin + "/strata/v1", contextWindow: 32768 },
       ];
+      fs.writeFileSync(path.join(dataDir, "model-services.toml"), [
+        "[providers.strata]", 'type = "strata"', 'mode = "external"', 'profiles = ["strata-qwen4"]',
+        `endpoint = "${origin}/strata/v1"`, 'health_path = "/strata/v1/models"', 'on_exit = "stop"',
+        "startup_timeout_ms = 4000", "load_timeout_ms = 4000", "max_concurrency = 1",
+      ].join("\n"), { mode: 0o600 });
       const saved = JSON.stringify({ profiles });
       fs.writeFileSync(path.join(dataDir, "models.json"), saved);
       fs.writeFileSync(path.join(dataDir, "accounts.json"), JSON.stringify({
@@ -52,7 +64,9 @@ describe.skipIf(!fs.existsSync(resolveKerneldBinary()))("TUI model selection thr
       const dist = resolveCliDistribution();
       host = await ensureLocalHost({ dataDir, ephemeral: true, harnesses: dist.harnesses,
         defaultHarnessName: dist.defaultHarnessName });
+      const readModelServiceStatus = () => host!.client.call("models.services.status", {});
       const options = {
+        readModelServiceStatus,
         sessions: host.sessions.withPresentation(dist.presentation), cwd,
         harnessName: host.defaultHarnessName!, defaultProtocol: dist.defaultProtocol,
         defaultTraits: dist.defaultTraits, grants: dist.grants,
@@ -65,7 +79,9 @@ describe.skipIf(!fs.existsSync(resolveKerneldBinary()))("TUI model selection thr
       await controller.handleInputLine("/model");
       expect(controller.getModels().find(x => x.profileId === "strata-qwen4"))
         .toMatchObject({ modelId: "qwen4-35b-a3b-compact", capabilities: { contextWindow: 32768 } });
-      expect(controller.render(150, 24)).toContain("strata-qwen4");
+      await expect.poll(() => controller!.render(150, 24)).toContain("strata-qwen4 [local: standby]");
+      expect(controller.render(150, 24)).not.toContain("default [local:");
+      expect(healthChecks).toBe(0); // Reading state must not probe or load the backend.
       await controller.handleKey({ name: "down" });
       await controller.handleKey({ name: "return" });
       expect(controller.getUiState().notice).toContain("Model: strata-qwen4");
@@ -82,6 +98,11 @@ describe.skipIf(!fs.existsSync(resolveKerneldBinary()))("TUI model selection thr
         controller!.getActiveProjection().entries.some(e => e.kind === "conversation.assistant_turn")
       ), { timeout: 7000 }).toBe(true);
       expect(calls).toEqual([{ url: "/strata/v1/chat/completions", model: "qwen4-35b-a3b-compact" }]);
+
+      expect(healthChecks).toBeGreaterThan(0);
+      await controller.handleInputLine("/model");
+      await expect.poll(() => controller!.render(150, 24)).toContain("strata-qwen4 [local: ready]");
+      await controller.handleKey({ name: "escape" });
 
       const secondActorId = await controller.createAndSwitchSession();
       expect(secondActorId).not.toBe(actorId);

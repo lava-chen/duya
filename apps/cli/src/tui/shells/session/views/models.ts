@@ -26,6 +26,7 @@ export function renderModelsView(params: {
   projection: SessionProjection;
   sessions: ReadonlyArray<SessionSummary>;
   models: ReadonlyArray<TuiModelOption>;
+  modelServiceBadges?: ReadonlyMap<string, string>;
   selectedModelIdx: number;
   activeProfile: string;
   filter: string;
@@ -83,8 +84,9 @@ export function renderModelsView(params: {
       const curTag = isCurrent ? paint(palette.success, "*") : " ";
       const win = formatWindow(m.capabilities?.contextWindow);
       const price = formatPrice(m);
+      const status = m.profileId ? params.modelServiceBadges?.get(m.profileId) : undefined;
       const row = truncateCols(
-        `${m.profileId ? `${m.profileId} · ` : ""}${key}  ctx:${win}  ${price}  [${m.profileIssue ? "unavailable" : m.profileId ? "saved" : m.source}]`,
+        `${m.profileId ? `${m.profileId}${status ? ` [${status}]` : ""} · ` : ""}${key}  ctx:${win}  ${price}  [${m.profileIssue ? "unavailable" : m.profileId ? "saved" : m.source}]`,
         Math.max(16, cols - 4),
       );
       bodyLines.push(

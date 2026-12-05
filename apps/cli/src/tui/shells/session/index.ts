@@ -21,6 +21,7 @@ function createSessionShellInstance(ctx: TuiShellContext): TuiShellInstance {
     runHostInteraction: ctx.runHostInteraction,
     profiles: [...ctx.modelProfiles],
     registry: ctx.modelRegistry,
+    readModelServiceStatus: ctx.readModelServiceStatus,
     theme: ctx.theme,
     formatInteractionResponse: (req, rawInput) => {
       const snap = controller.getActiveSession()?.store.getSnapshot();

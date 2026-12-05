@@ -15,7 +15,10 @@ Desktop, and Web keep using the same model resources and grants.
    other users write it. The file is only read at Kernel startup.
 3. Restart the Kernel when no active work would be interrupted. In the CLI
    use `duya kernel model-services` to see the current status. In a Coding
-   TUI, `/model strata-qwen4` selects the saved profile.
+   TUI, `/model strata-qwen4` selects the saved profile. The `/model` picker
+   shows read-only `local:` state badges on bound profiles and refreshes them
+   while open. Browsing or selecting a profile does not probe or wake the
+   backend; the first model request does.
 
 ```toml
 [providers.strata]
@@ -67,8 +70,13 @@ cannot guarantee cleanup; an external supervisor is required if that matters.
   This does not affect ordinary, unbound profiles.
 - The status API is a snapshot of what the Driver last observed. P0 does not
   poll all idle backends, pre-load weights, auto-discover context size, or
-  schedule GPU eviction. GUI status and settings editing can be layered on
-  top of `models.services.status`.
+  schedule GPU eviction. Desktop/Web status and settings editing can be
+  layered on top of `models.services.status`.
+- Some Strata builds report context metadata in `GET /v1/models`. Compare the
+  exact model's advertised limit with the saved profile when available.
+  These fields are not standardized across OpenAI-compatible servers; Duya
+  does not use them to overwrite the saved context limit or infer support for
+  tool calls.
 
 ## Verify from source
 

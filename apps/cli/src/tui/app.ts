@@ -104,6 +104,7 @@ export async function runTuiApp(options: RunTuiAppOptions): Promise<void> {
     sessions: options.host.sessions,
     modelProfiles: options.host.profiles.map(profile => ({ id: profile.id, ...formatModelProfileLabel(profile) })),
     modelRegistry: new HostModelRegistryService({ dataDir: options.host.dataDir }),
+    readModelServiceStatus: () => options.host.client.call("models.services.status", {}),
     cwd: options.cwd,
     environment: options.environment,
     startNewSession: options.startNewSession,

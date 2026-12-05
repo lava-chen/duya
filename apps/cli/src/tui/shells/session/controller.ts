@@ -23,6 +23,7 @@ import {
 } from "../../keybindings.js";
 import { matchSlashCommands, resolveSlashCommand, type SlashMenuItem } from "./composer/slash-commands.js";
 import { ModelService, type TuiModelProfile, type TuiModelOption } from "../../runtime/model-service.js";
+import { readLocalModelBadges } from "../../runtime/local-model-status.js";
 import { SessionHub } from "../../runtime/session-hub.js";
 import { resolveThemeName, type ThemeName } from "../../theme.js";
 import { renderModelsView } from "./views/models.js";
@@ -76,6 +77,7 @@ export interface TuiControllerOptions {
   profiles?: TuiModelProfile[];
   catalog?: HostModelCatalogService;
   registry?: HostModelRegistryService;
+  readModelServiceStatus?: () => Promise<unknown>;
   oauthDriverFactory?: (providerId: string) => OAuthInteractionDriver;
   theme?: ThemeName;
   keybindings?: KeybindingDef[];
@@ -105,6 +107,11 @@ export class TuiController {
 
   private readonly hub: SessionHub;
   private readonly models: ModelService;
+  private readonly readModelServiceStatus?: () => Promise<unknown>;
+  private modelServiceBadges: ReadonlyMap<string, string> = new Map();
+  private modelStatusTimer?: ReturnType<typeof setTimeout>;
+  private modelStatusPending = false;
+  private disposed = false;
   private readonly unsubHub: () => void;
   private listeners = new Set<() => void>();
   private ui: TuiUiState;
@@ -132,6 +139,7 @@ export class TuiController {
     this.onExit = options.onExit;
     this.hub = new SessionHub({ client: options.sessions });
     this.unsubHub = this.hub.subscribe(() => this.notify());
+    this.readModelServiceStatus = options.readModelServiceStatus;
     this.models = new ModelService({
       profiles: options.profiles,
       catalog: options.catalog,
@@ -163,7 +171,43 @@ export class TuiController {
   }
 
   private notify(): void {
+    this.updateModelStatusPolling();
     for (const l of this.listeners) l();
+  }
+
+  private updateModelStatusPolling(): void {
+    if (this.disposed || this.ui.view !== "models") {
+      clearTimeout(this.modelStatusTimer);
+      this.modelStatusTimer = undefined;
+      this.modelServiceBadges = new Map();
+      return;
+    }
+    const readStatus = this.readModelServiceStatus;
+    if (!readStatus || this.modelStatusTimer || this.modelStatusPending) return;
+    void this.refreshModelServiceStatus(readStatus);
+  }
+
+  private async refreshModelServiceStatus(readStatus: () => Promise<unknown>): Promise<void> {
+    this.modelStatusPending = true;
+    let next: ReadonlyMap<string, string> = new Map();
+    try {
+      next = readLocalModelBadges(await readStatus());
+    } catch {
+      // Older Kernels and transient RPC errors must not block the model picker.
+    } finally {
+      this.modelStatusPending = false;
+    }
+    if (this.disposed || this.ui.view !== "models") return;
+    this.modelStatusTimer = setTimeout(() => {
+      this.modelStatusTimer = undefined;
+      this.updateModelStatusPolling();
+    }, 1000);
+    this.modelStatusTimer.unref();
+    if (next.size !== this.modelServiceBadges.size
+      || [...next].some(([id, label]) => this.modelServiceBadges.get(id) !== label)) {
+      this.modelServiceBadges = next;
+      this.notify();
+    }
   }
 
   getUiState(): TuiUiState {
@@ -391,6 +435,7 @@ export class TuiController {
         projection,
         sessions,
         models: this.models.getModels(),
+        modelServiceBadges: this.modelServiceBadges,
         selectedModelIdx: this.ui.selectedModelIdx,
         activeProfile: getSessionModelProfile(projection) ?? "default",
         filter: this.ui.modelFilter,
@@ -1204,6 +1249,8 @@ export class TuiController {
   }
 
   async dispose(): Promise<void> {
+    this.disposed = true;
+    this.updateModelStatusPolling();
     this.unsubHub();
     await this.hub.dispose();
   }

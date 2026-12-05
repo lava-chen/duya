@@ -46,6 +46,7 @@ export interface TuiShellContext {
   readonly sessions: PresentedHost["sessions"];
   readonly modelProfiles: ReadonlyArray<{ id: string } & ReturnType<typeof formatModelProfileLabel>>;
   readonly modelRegistry: HostModelRegistryService;
+  readonly readModelServiceStatus?: () => Promise<unknown>;
   readonly cwd: string;
   environment?: EnvironmentBinding;
   startNewSession?: boolean;

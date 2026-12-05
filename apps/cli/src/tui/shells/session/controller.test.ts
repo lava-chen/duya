@@ -1,7 +1,7 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { SessionStore, type DuyaSessionClient, type OpenSessionHandle } from "../../../agent-session.js";
 import { type SessionSummary } from "@duya/client";
 import { HostModelRegistryService } from "@duya/client/host";
@@ -580,4 +580,38 @@ describe("TuiController", () => {
 
     await controller.dispose();
   });
+});
+
+it("refreshes model service badges only while the picker is open", async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "duya-tui-status-"));
+  const readStatus = vi.fn<() => Promise<unknown>>()
+    .mockRejectedValueOnce(new Error("unknown RPC from older Kernel"))
+    .mockResolvedValueOnce({ providers: [{ profiles: { default: "loading_model", other: "ready" } }] })
+    .mockResolvedValue({ providers: [{ profiles: { default: "ready" } }] });
+  const { client } = makeFakeSessionClient();
+  const controller = new TuiController({
+    sessions: client, harnessName: "test-harness", cwd: root, grants: [],
+    profiles: [{ id: "default", protocol: "openai", upstreamModel: "gpt-4o" }],
+    registry: new HostModelRegistryService({ dataDir: root }),
+    readModelServiceStatus: readStatus,
+  });
+  try {
+    await controller.init("actor_main");
+    expect(readStatus).not.toHaveBeenCalled();
+    vi.useFakeTimers();
+    await controller.handleInputLine("/model");
+    expect(controller.render(100, 24)).not.toContain("local:");
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(controller.render(100, 24)).toContain("default [local: loading model]");
+    expect(controller.render(100, 24)).not.toContain("other [local:");
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(controller.render(100, 24)).toContain("default [local: ready]");
+    await controller.handleKey({ name: "escape" });
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(readStatus).toHaveBeenCalledTimes(3);
+  } finally {
+    await controller.dispose();
+    vi.useRealTimers();
+    fs.rmSync(root, { recursive: true, force: true });
+  }
 });
