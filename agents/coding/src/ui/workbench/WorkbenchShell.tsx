@@ -20,7 +20,7 @@ import type {
 } from "../extensions/types";
 import { useUiLocale } from "./runtime/locale";
 import styles from "./workbench-layout.module.css";
-import { visibleSessionTitle } from "./session-title";
+import { useSessionTitles, visibleSessionTitle } from "./session-title";
 import { shellMessages } from "./messages";
 import { SessionRail } from "./session-rail";
 import { CommandPalette, type PaletteItem } from "./command-palette";
@@ -54,6 +54,8 @@ class PanelCardErrorBoundary extends Component<
   }
 }
 
+const EMPTY_SESSIONS: NonNullable<UiShellRenderProps["sessions"]> = [];
+
 export interface WorkbenchShellProps extends UiShellRenderProps {
   readonly store?: WorkbenchStore;
 }
@@ -70,7 +72,7 @@ export function WorkbenchShell(props: WorkbenchShellProps) {
     projection,
     processJobSession,
     sidebarHost,
-    sessions = [],
+    sessions: rawSessions = EMPTY_SESSIONS,
     registry,
     theme,
     rawMode,
@@ -82,6 +84,7 @@ export function WorkbenchShell(props: WorkbenchShellProps) {
     hostActions,
     store: externalStore,
   } = props;
+  const sessions = useSessionTitles(rawSessions, projection);
   const locale = useUiLocale();
   const labels = shellMessages(locale);
   const titleActions = sidebarHost?.titleActionsMount;
@@ -269,7 +272,7 @@ export function WorkbenchShell(props: WorkbenchShellProps) {
     const list: PaletteItem[] = [];
     const seenSessions = [...sessions].sort((a, b) => b.updatedAtMs - a.updatedAtMs);
     if (onSelectSession) for (const session of seenSessions) {
-      const title = visibleSessionTitle(session.title, session.actorId === projection?.actorId ? projection : null);
+      const title = session.title?.trim();
       list.push({
         key: `session:${session.actorId}`, label: title || labels.newSession, icon: "coding",
         description: session.workspace?.split(/[\\/]/).filter(Boolean).at(-1) ?? "",
@@ -314,7 +317,7 @@ export function WorkbenchShell(props: WorkbenchShellProps) {
       });
     }
     return list;
-  }, [commands, panelPages, hostActions, workbenchCtx, store, locale, labels, sessions, onSelectSession, projection]);
+  }, [commands, panelPages, hostActions, workbenchCtx, store, locale, labels, sessions, onSelectSession]);
 
   const drawerTab: UiPanelPageTab | null = state.drawer
     ? { id: state.drawer.pageId, pageId: state.drawer.pageId, title: drawerTitle, params: state.drawer.params ?? undefined }

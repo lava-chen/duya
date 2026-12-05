@@ -1,6 +1,6 @@
 /** @vitest-environment jsdom */
 import React from "react";
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 import type { StateEntryRecord } from "@duya/protocol";
 import { CODING_PROTOCOL_ID, CODING_TRAITS } from "../../../protocol.js";
@@ -34,6 +34,39 @@ it("pairs out-of-order results with their calls and keeps prose in order", () =>
   const run = layout[1];
   if (run.kind !== "tools") throw new Error("No tool group");
   expect(run.rows.map(row => [row.name, row.result?.toolCallId])).toEqual([["bash", "run"], ["read", "read"]]);
+});
+
+it("does not split a tool group on reasoning or whitespace, only visible assistant text", () => {
+  const entries = fixture();
+  const before = entries[0];
+  if (!before.data || typeof before.data !== "object" || Array.isArray(before.data)) throw new Error("Invalid fixture");
+  const blocks = before.data.content;
+  if (!Array.isArray(blocks)) throw new Error("Invalid fixture content");
+  blocks.splice(2, 0, { type: "thinking", text: "Inspecting the workspace" }, { type: "text", text: "  \n" });
+  entries.splice(3, 0, {
+    ...before, entry_id: "reasoning-only", data: {
+      kind: "conversation.assistant_turn", content: [{ type: "thinking", text: "Preparing another command" }],
+    },
+  }, {
+    ...before, entry_id: "next-call", data: {
+      kind: "conversation.assistant_turn", content: [{ type: "tool_use", id: "more", name: "bash", input: { command: "pwd" } }],
+    },
+  }, {
+    ...entries[1], entry_id: "next-result", data: {
+      kind: "conversation.tool_result", toolCallId: "more", toolName: "bash", ok: true, output: { stdout: "More output" },
+    },
+  });
+  const projection = createInitialProjection("actor", CODING_PROTOCOL_ID, "ACTIVE", [...CODING_TRAITS]);
+  projection.entries = entries;
+  const view = render(<UiSessionTimeline projection={projection} activated={activateUi({})} />);
+  const groups = view.container.querySelectorAll("[data-duya-tool-run]");
+  expect(groups).toHaveLength(2);
+  expect(within(groups[0] as HTMLElement).getByText("Ran 2 commands, Read README.md, 1 failed")).toBeTruthy();
+  expect(screen.getByText("Inspecting the workspace")).toBeTruthy();
+  expect(screen.getByText("Preparing another command")).toBeTruthy();
+  expect(Array.from(view.container.firstElementChild!.children).filter(node =>
+    node.hasAttribute("data-duya-tool-run") || node.textContent === "After the tools").map(node =>
+    node.hasAttribute("data-duya-tool-run") ? "tools" : "text")).toEqual(["tools", "text", "tools"]);
 });
 
 it("does not expose inbox entries in chat or split a tool group", () => {

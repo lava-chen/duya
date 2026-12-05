@@ -440,7 +440,24 @@ try {
     await openCoding();
     await expect(composer).toBeVisible();
     assert.equal((await readActors()).length, 1);
-    console.log("Verified Coding session creation, file preview, permission mode and both trap decisions, context usage, and reload.");
+
+    const initialSessionRow = nav.getByRole("button", { name: "Respond briefly.", exact: true });
+    await expect(initialSessionRow).toBeVisible();
+    await newSession.click();
+    await composer.fill("Verify session navigation.");
+    await win.getByRole("button", { name: "Send", exact: true }).click();
+    const secondSessionRow = nav.getByRole("button", { name: "Verify session navigation.", exact: true });
+    await expect(secondSessionRow).toHaveAttribute("aria-current", "true", { timeout: 18_000 });
+    await expect(initialSessionRow).not.toHaveAttribute("aria-current", "true");
+    for (const row of [initialSessionRow, secondSessionRow, initialSessionRow]) {
+      await row.click();
+      await expect(row).toHaveAttribute("aria-current", "true");
+      await expect(initialSessionRow).toBeVisible();
+      await expect(secondSessionRow).toBeVisible();
+      await expect(permissionMode).toHaveCount(1);
+      await expect(win.getByRole("button", { name: "Context window", exact: true })).toHaveCount(1);
+    }
+    console.log("Verified Coding session creation and navigation, file preview, permission mode and both trap decisions, context usage, and reload.");
   } else if (mode === "legacy") {
     await win.getByRole("alert").filter({ hasText: "without a discoverable protected WebSocket" }).waitFor();
     await app.close(); app = undefined;

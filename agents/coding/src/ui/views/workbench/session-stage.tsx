@@ -140,9 +140,9 @@ export function SessionStage({
       {workspaceMeta?.branch ? <span><Icon name="branch" size="sm" />{workspaceMeta.branch}</span> : null}
       {workspaceMeta?.environment ? <span>{workspaceMeta.environment}</span> : null}
       {(permissionSession || projection) && <span className={styles.sessionControls}>
-        {permissionSession && <SessionPermissionMenu key={permissionSession.actorId} session={permissionSession} zh={zh}
+        {permissionSession && <SessionPermissionMenu key={`permissions:${permissionSession.actorId}`} session={permissionSession} zh={zh}
           blocked={running || approvals.length > 0} />}
-        {projection && <ContextUsageMenu key={projection.actorId} projection={projection} locale={locale} onRun={onRunAgentCommand} />}
+        {projection && <ContextUsageMenu key={`context:${projection.actorId}`} projection={projection} locale={locale} onRun={onRunAgentCommand} />}
       </span>}
     </>
   );
@@ -234,8 +234,7 @@ export function SessionStage({
               )}
               trailing={modelSelector}
               context={newChat ? undefined : context}
-              meta={meta}
-              footer={newChat?.selectors ?? (expanded ? meta : undefined)}
+              footer={newChat ? newChat.selectors : meta}
               onSubmit={(text) => {
                 if (submitPending.current) return;
                 submitPending.current = true;

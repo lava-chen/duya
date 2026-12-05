@@ -29,14 +29,17 @@ function text(data: Record<string, unknown> | undefined, ...keys: string[]): str
 // prose. A call followed by a result stays one row even if the result arrives later.
 export function groupCodingTools(entries: readonly StateEntryRecord[]): Segment[] {
   const segments: Segment[] = [];
-  let run: ToolRow[] = [];
+  let run: ToolRow[] | undefined;
   const awaiting = new Map<string, ToolRow[]>();
-  const flush = () => {
-    if (run.length) segments.push({ kind: "tools", key: run[0].key, rows: run });
-    run = [];
+  const appendTool = (row: ToolRow) => {
+    if (!run) {
+      run = [];
+      segments.push({ kind: "tools", key: row.key, rows: run });
+    }
+    run.push(row);
   };
   const plain = (entry: StateEntryRecord, key = entry.entry_id) => {
-    flush();
+    run = undefined;
     segments.push({ kind: "entry", key, entry });
   };
   for (const entry of entries) {
@@ -46,42 +49,35 @@ export function groupCodingTools(entries: readonly StateEntryRecord[]): Segment[
       if (entry.kind !== "common.commands" && entry.kind !== "coding.turn_state" && entry.kind !== "coding.inbox.item") plain(entry);
       continue;
     }
-    if (data.kind === "conversation.assistant_turn" && Array.isArray(data.content)
-      && data.content.some(block => block?.type === "tool_use")) {
-      const turn = record(entry.data) ?? {};
-      let blocks: typeof data.content = [];
-      let part = 0;
-      const renderBlocks = () => {
-        if (!blocks.length) return;
-        plain({ ...entry, data: { ...turn, content: blocks } as unknown as StateEntryRecord["data"] }, `${entry.entry_id}:text:${part++}`);
-        blocks = [];
-      };
+    if (data.kind === "conversation.assistant_turn" && Array.isArray(data.content)) {
+      const turn = record(entry.data);
       for (const [index, block] of data.content.entries()) {
-        if (block?.type !== "tool_use" || typeof block.id !== "string" || typeof block.name !== "string") {
-          blocks.push(block);
-          continue;
+        if (block?.type === "tool_use" && typeof block.id === "string" && typeof block.name === "string") {
+          const row = { key: `${entry.entry_id}:call:${index}`, name: block.name, input: record(block.input) };
+          appendTool(row);
+          const queued = awaiting.get(block.id) ?? [];
+          queued.push(row);
+          awaiting.set(block.id, queued);
+        } else if ((block?.type === "text" && typeof block.text === "string" && block.text.trim()) || (block?.type === "thinking" && typeof block.text === "string" && block.text)) {
+          const key = `${entry.entry_id}:block:${index}`;
+          const part = { ...entry, data: { ...turn, content: [block] } as unknown as StateEntryRecord["data"] };
+          // Keep reasoning inspectable, but only visible prose ends an assistant tool run.
+          if (block.type === "text") plain(part, key);
+          else segments.push({ kind: "entry", key, entry: part });
         }
-        renderBlocks();
-        const row = { key: `${entry.entry_id}:call:${index}`, name: block.name, input: record(block.input) };
-        run.push(row);
-        const queued = awaiting.get(block.id) ?? [];
-        queued.push(row);
-        awaiting.set(block.id, queued);
       }
-      renderBlocks();
     } else if (data.kind === "conversation.tool_result"
       && typeof data.toolCallId === "string" && typeof data.toolName === "string") {
       const queued = awaiting.get(data.toolCallId);
       const match = queued?.shift();
       if (queued && !queued.length) awaiting.delete(data.toolCallId);
       if (match) match.result = data;
-      else run.push({ key: entry.entry_id, name: data.toolName, result: data });
+      else appendTool({ key: entry.entry_id, name: data.toolName, result: data });
     } else {
       if (data.kind === "conversation.user_msg" && !data.isSteer) awaiting.clear();
       plain(entry);
     }
   }
-  flush();
   return segments;
 }
 

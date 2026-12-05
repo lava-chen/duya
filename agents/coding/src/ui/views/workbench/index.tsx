@@ -6,7 +6,6 @@ import {
 import type { SessionSummary } from "@duya/plugin/session";
 import type { UiExtension, UiWorkbenchContext } from "../../extensions/types";
 import styles from "./session-list.module.css";
-import { visibleSessionTitle } from "../../workbench/session-title";
 import { shellMessages } from "../../workbench/messages";
 import { useUiLocale } from "../../workbench/runtime/locale";
 import { SessionStage } from "./session-stage";
@@ -30,12 +29,6 @@ function relativeTime(timestampMs: number, now: number): string {
 
 function workspaceName(workspace: string | null): string {
   return workspace?.split(/[\\/]/).filter(Boolean).at(-1) || workspace || "";
-}
-
-/** Never surface raw actor ids: prefer the first user message, then a neutral placeholder. */
-function sessionTitle(session: SessionSummary, ctx: UiWorkbenchContext, fallback: string): string {
-  const projection = session.actorId === ctx.activeActorId ? ctx.activeProjection : null;
-  return visibleSessionTitle(session.title, projection) || fallback;
 }
 
 type Labels = ReturnType<typeof shellMessages>;
@@ -68,7 +61,7 @@ function SessionRow({ session, ctx, active, runningActorId, now, unread, archive
   runningActorId: string | null; now: number; unread: boolean; archived: boolean;
 }) {
   const labels = shellMessages(useUiLocale());
-  const title = sessionTitle(session, ctx, labels.newSession);
+  const title = session.title?.trim() || labels.newSession;
   const bucket = statusBucket(session, runningActorId);
   const environment = session.environmentKind === "local" ? labels.environmentLocal
     : session.environmentKind === "ssh" ? "SSH" : session.environmentKind === "container" ? labels.environmentContainer : undefined;
@@ -107,8 +100,8 @@ function SessionsSidebar({ ctx }: { ctx: UiWorkbenchContext }) {
   const now = Date.now();
   const runningActorId = ctx.activeProjection?.running ? ctx.activeActorId : null;
   const titleOf = useCallback(
-    (session: SessionSummary) => sessionTitle(session, ctx, labels.newSession),
-    [ctx, labels.newSession],
+    (session: SessionSummary) => session.title?.trim() || labels.newSession,
+    [labels.newSession],
   );
 
   const groups = useMemo(

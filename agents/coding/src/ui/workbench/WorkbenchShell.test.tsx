@@ -3,10 +3,11 @@
  */
 import { fixtureSessionHub, fixtureSessionStore } from "../testing";
 import React from "react";
-import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { type SessionSummary } from "@duya/plugin/session";
 import { createInitialProjection } from "../../presentation/projection";
+import { buildCodingGrants } from "../../permissions";
 import type { UiExtension } from "../extensions/types";
 import { activateUi, UiShellHost } from "./runtime/activation";
 
@@ -189,4 +190,67 @@ it("sends the published effort command and shows only the confirmed agent result
   expect((await screen.findByRole("menuitemcheckbox", { name: "High", exact: true })).getAttribute("aria-checked")).toBe("true");
   restored.unmount();
   await hub.dispose();
+});
+
+it("preserves derived titles by actor across navigation and uses explicit titles when available", () => {
+  const summaries: SessionSummary[] = ["a", "b", "empty"].map(actorId => ({
+    actorId, protocol: "duya.coding/v1", traits: ["duya.conversation/v1"], status: "ACTIVE", title: null,
+    workspace: "/repo", cpSeq: 0, parentActorId: null, forkedFromActorId: null, createdAtMs: 99, updatedAtMs: 100,
+  }));
+  function conversation(actorId: string, text?: string) {
+    const projection = createInitialProjection(actorId, "duya.coding/v1", "ACTIVE", ["duya.conversation/v1"]);
+    if (text) projection.entries = [{
+      entry_id: actorId, entry_seq: 1, actor_id: actorId, parent_id: null, created_at_ms: 1,
+      kind: "conversation.user_msg", data: { kind: "conversation.user_msg", content: [{ type: "text", text }] },
+    }];
+    return projection;
+  }
+  const activated = activateUi({});
+  const select = vi.fn();
+  const at = (projection: ReturnType<typeof conversation> | null, sessions = summaries) =>
+    <UiShellHost activated={activated} projection={projection} sessions={sessions} onSelectSession={select} />;
+  const view = render(at(conversation("a", "Inspect the renderer")));
+  const assertTitle = (name: string) => expect(screen.getByRole("button", { name, exact: true })).toBeTruthy();
+  assertTitle("Inspect the renderer");
+  view.rerender(at(null));
+  assertTitle("Inspect the renderer");
+  view.rerender(at(conversation("b", "Explain the SDK")));
+  assertTitle("Inspect the renderer");
+  assertTitle("Explain the SDK");
+  assertTitle("New session");
+  view.rerender(at(conversation("a")));
+  assertTitle("Inspect the renderer");
+  assertTitle("Explain the SDK");
+  view.rerender(at(conversation("b"), summaries.map(row => row.actorId === "a" ? { ...row, title: "Renamed session" } : row)));
+  assertTitle("Renamed session");
+  fireEvent.click(screen.getByRole("button", { name: "Open command palette" }));
+  expect(screen.getByText("Explain the SDK", { selector: "[role=option] *" })).toBeTruthy();
+});
+
+it("only renders one permission control when switching sessions and composer layouts", async () => {
+  const stores = new Map(["a", "b", "c"].map(actorId => [
+    actorId, fixtureSessionStore(actorId, "duya.coding/v1", "ACTIVE", ["duya.conversation/v1"]),
+  ]));
+  for (const actorId of ["a", "b"]) {
+    stores.get(actorId)!.getSnapshot().entries = [{
+      entry_id: actorId, entry_seq: 1, actor_id: actorId, parent_id: null, created_at_ms: 1,
+      kind: "conversation.user_msg", data: { kind: "conversation.user_msg", content: [{ type: "text", text: actorId }] },
+    }];
+  }
+  const hub = fixtureSessionHub(actorId => ({
+    actorId, store: stores.get(actorId)!, send: vi.fn(),
+    readGrantPolicies: async () => ({
+      editable: true, grants: buildCodingGrants(actorId === "b" ? "ask" : "auto-approve").map((grant, i) => ({
+        ...grant, actor_id: actorId, grant_id: String(i), revoked_at_ms: null, created_at_ms: 1,
+      })),
+    }),
+  }));
+  const activated = activateUi({});
+  const switchTo = async (actorId: string) => {
+    await act(async () => { await hub.openOrFocus(actorId); });
+    await waitFor(() => expect(screen.getByRole("button", { name: "Permission mode" }).textContent)
+      .toBe(actorId === "b" ? "Ask for approval" : "Auto-approve"));
+  };
+  render(<UiShellHost hub={hub} activated={activated} />);
+  for (const actorId of ["a", "b", "c", "a", "b"]) await switchTo(actorId);
 });

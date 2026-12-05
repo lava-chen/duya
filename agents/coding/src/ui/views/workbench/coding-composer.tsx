@@ -26,9 +26,7 @@ export interface CodingComposerProps {
   attachments?: ReactNode;
   hasAttachments?: boolean;
   onAttachFiles?: (files: readonly File[], origin?: "local_file" | "clipboard") => void;
-  /** Branch / environment row; rendered below the card when compact. */
-  meta?: ReactNode;
-  /** Launch-context selectors below an expanded draft. */
+  /** A single row of session controls or draft launch-context selectors. */
   footer?: ReactNode;
   disabled?: boolean;
 }
@@ -39,7 +37,7 @@ export interface CodingComposerProps {
  */
 export function CodingComposer({
   cardRef, value, onChange, onSubmit, onStop, label, submitLabel, stopLabel, placeholder,
-  expanded = false, leading, trailing, context, above, meta, footer, disabled, attachments, hasAttachments, onAttachFiles,
+  expanded = false, leading, trailing, context, above, footer, disabled, attachments, hasAttachments, onAttachFiles,
 }: CodingComposerProps) {
   const textarea = useRef<HTMLTextAreaElement>(null);
   const measureField = useRef<HTMLTextAreaElement>(null);
@@ -152,7 +150,6 @@ export function CodingComposer({
           aria-hidden="true" tabIndex={-1} readOnly rows={1} value={value} />}
       </div>
       {footer ? <div className={styles.meta}>{footer}</div> : null}
-      {!expanded && meta ? <div className={styles.meta}>{meta}</div> : null}
     </form>
   );
 }
