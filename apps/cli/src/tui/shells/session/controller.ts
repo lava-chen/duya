@@ -1,3 +1,4 @@
+import { safeReviewText, type TuiAutoReview, type TuiAutoReviewResult } from "../../auto-review.js";
 import { getCodingTuiBashJobs } from "@duya/agent-coding/tui-extension";
 import { encodeCodingInput, getSessionModelProfile, selectSessionModelProfile } from "@duya/agent-coding/presentation";
 import path from "node:path";
@@ -49,7 +50,7 @@ export type TuiKeyEvent = KeyPressLike;
 
 export interface TuiUiState {
   input: string;
-  view: "session" | "sessions" | "settings" | "models" | "providers";
+  view: "session" | "sessions" | "settings" | "models" | "providers" | "auto-review";
   theme: ThemeName;
   selectedSessionIdx: number;
   selectedModelIdx: number;
@@ -73,6 +74,7 @@ export interface TuiControllerOptions {
   runAgentClientAction?: TuiAgentClientAction;
   runHostInteraction?: TuiHostInteraction;
   provisionAutoWorkspace?: TuiAutoWorkspace;
+  autoReview?: TuiAutoReview;
   defaultProtocol?: string | null;
   defaultTraits?: ReadonlyArray<string>;
   profiles?: TuiModelProfile[];
@@ -100,6 +102,9 @@ export class TuiController {
   private readonly runAgentClientAction?: TuiAgentClientAction;
   private readonly runHostInteraction?: TuiHostInteraction;
   private readonly provisionAutoWorkspace?: TuiAutoWorkspace;
+  private readonly autoReview?: TuiAutoReview;
+  private reviewScreen?: { result?: TuiAutoReviewResult; lines: string[]; offset: number; pending?: { trapId: string; actorId: string } };
+  private reviewBusy = false;
   private readonly keybindings: KeybindingDef[];
   private readonly formatInteractionResponse: (
     pending: PendingInteraction,
@@ -136,6 +141,7 @@ export class TuiController {
     this.keybindings = options.keybindings ?? loadKeybindings();
     this.runHostInteraction = options.runHostInteraction;
     this.provisionAutoWorkspace = options.provisionAutoWorkspace;
+    this.autoReview = options.autoReview;
     this.formatInteractionResponse =
       options.formatInteractionResponse ?? ((_pending, rawInput) => rawInput);
     this.onExit = options.onExit;
@@ -544,6 +550,65 @@ export class TuiController {
     if (this.ui.scrollOffset > limit) this.ui = { ...this.ui, scrollOffset: limit };
   }
 
+  getAutoReviewScreen() { return this.reviewScreen; }
+
+  private async resolveAutoApproval(approve: boolean): Promise<void> {
+    const view = this.reviewScreen;
+    const pending = view?.pending;
+    const result = view?.result;
+    if (!pending || !result || !this.autoReview || !view) return;
+    if (this.hub.getActive()?.actorId !== pending.actorId) throw new Error("The active auto session changed. Review again.");
+    delete view.pending;
+    await this.autoReview.respond(pending.trapId, approve ? "approve" : "deny", result.id, result.digest);
+    if (!approve) { this.showNotice("Auto patch approval declined."); return; }
+    this.reviewScreen = undefined;
+    this.ui = { ...this.ui, view: "session" };
+    this.showNotice("Applied the approved patch to the source worktree and cleaned up the auto workspace.");
+  }
+
+  private async handleAutoCommand(argument: string): Promise<void> {
+    const actions = this.autoReview;
+    if (!actions) throw new Error("Auto review is available only in the local CLI host.");
+    if (this.reviewScreen?.pending) await this.resolveAutoApproval(false);
+    const [verb = "list", explicit, confirm, ...extra] = argument.trim().split(/\s+/).filter(Boolean);
+    const current = this.currentEnvironment().environment;
+    const id = explicit ?? (current.kind === "managed_container" ? current.id : undefined);
+    if (verb === "list" && !explicit) {
+      const entries = await actions.list();
+      this.reviewScreen = {
+        lines: entries.length ? entries.map(item => safeReviewText(`${item.id}  ${item.base_head?.slice(0, 12) ?? "no baseline"}  ${item.repository ?? "(discard only)"}`))
+          : ["No registered auto workspaces."], offset: 0,
+      };
+    } else if (id && !confirm && (verb === "review" || verb === "apply")) {
+      const same = this.reviewScreen?.result?.id === id ? this.reviewScreen.result : undefined;
+      const result = verb === "apply" && same ? same : await actions.inspect(id);
+      const lines = result.diff ? safeReviewText(result.summary + "\n" + result.diff).split("\n") : ["No changes."];
+      this.reviewScreen = { result, lines, offset: verb === "apply" && same ? this.reviewScreen?.offset ?? 0 : 0 };
+      this.ui = { ...this.ui, view: "auto-review" };
+      if (verb === "apply") {
+        if (!same) { this.showNotice("Review the exact patch, then press a to request approval."); return; }
+        if (current.kind !== "managed_container" || current.id !== id) throw new Error("Switch to the session for this auto workspace before applying.");
+        if (!result.diff) throw new Error("This auto workspace has no changes.");
+        const actorId = this.hub.getActive()!.actorId;
+        const trapId = await actions.prepare(actorId, id, result.digest);
+        this.reviewScreen.pending = { trapId, actorId };
+      }
+    } else if (id && verb === "patch" && !confirm) {
+      this.showNotice(safeReviewText(`Patch exported to ${await actions.patch(id)}`));
+      return;
+    } else if (id && verb === "discard" && explicit && confirm === "CONFIRM" && !extra.length) {
+      await actions.discard(id);
+      this.reviewScreen = undefined;
+      this.ui = { ...this.ui, view: "session" };
+      this.showNotice(`Discarded ${id}.`);
+      return;
+    } else {
+      throw new Error("Usage: /auto [list|review [id]|apply [id]|patch [id]|discard <id> CONFIRM]");
+    }
+    this.ui = { ...this.ui, view: "auto-review" };
+    this.notify();
+  }
+
   async handleInputLine(rawLine: string): Promise<void> {
     const trimmed = rawLine.trim();
     if (!trimmed) return;
@@ -578,6 +643,17 @@ export class TuiController {
       return;
     }
     const command = slash?.command.id;
+    if (command === "auto" || (this.reviewScreen?.pending && (command === "approve" || command === "deny"))) {
+      if (this.reviewBusy) return;
+      this.reviewBusy = true;
+      try {
+        if (command === "auto") await this.handleAutoCommand(slash!.argument);
+        else await this.resolveAutoApproval(command === "approve");
+      } catch (err) {
+        this.showNotice(err instanceof Error ? err.message : "Auto review failed.");
+      } finally { this.reviewBusy = false; }
+      return;
+    }
     if (command === "jobs") {
       await this.showBashJobs(session);
       return;
@@ -1015,6 +1091,26 @@ export class TuiController {
 
     if (action === "quit") {
       this.onExit?.();
+      return;
+    }
+    if (this.ui.view === "auto-review" && this.reviewScreen) {
+      if (this.reviewBusy) return;
+      const review = this.reviewScreen;
+      if (key.name === "escape") {
+        if (review.pending) await this.handleInputLine("/deny");
+        this.reviewScreen = undefined;
+        this.ui = { ...this.ui, view: "session" };
+      } else if (review.pending && (key.sequence === "y" || key.sequence === "n")) {
+        await this.handleInputLine(key.sequence === "y" ? "/approve" : "/deny");
+      } else if (!review.pending && review.result && key.sequence === "a") {
+        await this.handleInputLine(`/auto apply ${review.result.id}`);
+      } else if (!review.pending && review.result && key.sequence === "p") {
+        await this.handleInputLine(`/auto patch ${review.result.id}`);
+      } else {
+        const step = { up: -1, down: 1, pageup: -15, pagedown: 15 }[key.name ?? ""] ?? 0;
+        review.offset = Math.max(0, Math.min(review.lines.length - 1, review.offset + step));
+      }
+      this.notify();
       return;
     }
     if (action === "sessions") {

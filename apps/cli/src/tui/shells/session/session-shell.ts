@@ -1,3 +1,4 @@
+import { safeReviewText } from "../../auto-review.js";
 import { getReasoningEffort, isSessionRunning, type SessionProjection } from "@duya/agent-coding/presentation";
 import type { EditorBuffer, StyledLine, StyledSpan, ThemeTokens } from "../../engine/index.js";
 import { compactJson, themeFor, truncateCols, visibleWidth, type ThemeName } from "../../theme.js";
@@ -158,6 +159,24 @@ export class SessionShell {
 
   render(width: number, height: number, mouse: boolean, fullscreen: boolean): { lines: StyledLine[]; history: StyledLine[] } {
     const ui = this.controller.getUiState();
+    if (ui.view === "auto-review") {
+      const review = this.controller.getAutoReviewScreen();
+      if (review) {
+        const title = review.result ? `Auto review · ${review.result.id} · ${review.result.baseHead.slice(0, 12)}` : "Auto workspaces";
+        const hint = review.pending ? "Apply this exact patch to the source worktree? y Approve · n Deny"
+          : review.result ? "↑↓ Scroll · a Request approval · p Export patch · Esc Back"
+          : "Use /auto review <id> from the input · ↑↓ Scroll · Esc Back";
+        const label = (text: string, bold = false): StyledLine => ({ spans: [{ text: truncateCols(safeReviewText(text), width), style: { bold } }] });
+        const lines = [label(title, true), label(hint, true)];
+        if (review.result) lines.push(label(review.result.repository));
+        if (ui.notice) lines.push(label(ui.notice));
+        const visible = Math.max(0, height - lines.length);
+        for (const line of review.lines.slice(review.offset, review.offset + visible)) {
+          lines.push({ spans: [{ text: truncateCols(line, width), style: line.startsWith("+") ? { fg: "success" } : line.startsWith("-") ? { fg: "error" } : undefined }] });
+        }
+        return { lines, history: [] };
+      }
+    }
     const snap = this.controller.getActiveSession()?.store.getSnapshot();
     if (!snap) return { lines: [{ spans: [{ text: "Initializing Duya…" }] }], history: [] };
 

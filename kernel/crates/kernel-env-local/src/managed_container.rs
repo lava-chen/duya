@@ -91,6 +91,29 @@ pub fn validate_workspace(root: &str) -> Result<PathBuf, KernelError> {
     Ok(actual)
 }
 
+/// A host review or retirement takes the exclusive counterpart of this lease.
+pub fn lock_workspace(root: &str) -> Result<(PathBuf, std::fs::File), KernelError> {
+    use std::os::{fd::AsRawFd, unix::fs::MetadataExt};
+    let path = validate_workspace(root)?;
+    let lease =
+        std::fs::File::open(&path).map_err(|_| denied("Managed workspace no longer exists"))?;
+    // SAFETY: the live File owns this fd for the full duration of the call.
+    if unsafe { libc::flock(lease.as_raw_fd(), libc::LOCK_SH | libc::LOCK_NB) } != 0 {
+        return Err(denied("Managed workspace is being reviewed on the host"));
+    }
+    let current = std::fs::symlink_metadata(&path)
+        .map_err(|_| denied("Managed workspace no longer exists"))?;
+    let locked = lease
+        .metadata()
+        .map_err(|_| denied("Managed workspace lease is invalid"))?;
+    if !current.is_dir() || current.ino() != locked.ino() || current.dev() != locked.dev() {
+        return Err(denied(
+            "Managed workspace changed while acquiring its lease",
+        ));
+    }
+    Ok((path, lease))
+}
+
 fn runtime_executable(runtime: &str) -> Result<PathBuf, KernelError> {
     ["/usr/bin", "/usr/local/bin"]
         .iter()
@@ -212,6 +235,7 @@ fn watch_lease(
     engine: &Path,
     name: &str,
     broker: Option<&super::JobEgress>,
+    workspace_lease: &std::fs::File,
 ) -> Result<tokio::process::Child, KernelError> {
     use std::os::unix::fs::MetadataExt;
     let mut directory = Path::new("");
@@ -225,6 +249,11 @@ fn watch_lease(
             .map_err(|err| unavailable(format!("Could not secure broker cleanup: {err}")))?;
         inode = format!("{}:{}", metadata.dev(), metadata.ino());
     }
+    // This untrusted workload never inherits the fd. The host witness holds
+    // the same open file description through daemon death and OCI cleanup.
+    let lease_fd = workspace_lease
+        .try_clone()
+        .map_err(|err| unavailable(err.to_string()))?;
     let trusted_engine = engine_command(engine);
     let mut witness = Command::new("/bin/sh");
     witness
@@ -244,7 +273,7 @@ fn watch_lease(
                 .filter_map(|(key, value)| value.map(|value| (key, value))),
         )
         .stdin(Stdio::piped())
-        .stdout(Stdio::null())
+        .stdout(Stdio::from(lease_fd))
         .stderr(Stdio::null())
         .process_group(0);
     witness
@@ -369,7 +398,7 @@ impl ManagedContainer {
                 "Managed container cannot widen the execution policy",
             ));
         }
-        let root = validate_workspace(&policy.workspace_roots[0].path)?;
+        let (root, workspace_lease) = lock_workspace(&policy.workspace_roots[0].path)?;
         let root_str = root
             .to_str()
             .filter(|value| !value.contains([':', ',', '\n', '\r']))
@@ -435,7 +464,7 @@ impl ManagedContainer {
             .ok_or_else(|| unavailable("Invalid container launch name"))?
             .to_owned();
         drop(unique_dir);
-        let watcher = watch_lease(&self.engine, &name, broker.as_ref())?;
+        let watcher = watch_lease(&self.engine, &name, broker.as_ref(), &workspace_lease)?;
         let mut guard = ContainerGuard {
             engine: self.engine.clone(),
             name,

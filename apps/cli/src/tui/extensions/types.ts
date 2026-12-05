@@ -1,3 +1,4 @@
+import type { TuiAutoReview } from "../auto-review.js";
 import type { TuiAutoWorkspace } from "../session-profile.js";
 import type { EnvironmentBinding } from "@duya/protocol";
 import type { PresentedHost } from "../../agent-session.js";
@@ -58,6 +59,7 @@ export interface TuiShellContext {
   readonly runAgentClientAction?: TuiAgentClientAction;
   readonly runHostInteraction?: TuiHostInteraction;
   readonly provisionAutoWorkspace?: TuiAutoWorkspace;
+  readonly autoReview?: TuiAutoReview;
   readonly defaultHarnessName?: string | null;
   readonly defaultProtocol?: string | null;
   readonly defaultTraits?: ReadonlyArray<string>;

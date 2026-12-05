@@ -6,6 +6,7 @@ import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 import { DuyaSessionClient } from "@duya/client";
 import { connectClient } from "@duya/client-sdk";
+import { bindAutoReview } from "./commands/auto-review.js";
 import { provisionAutoWorkspace } from "./commands/auto-workspace.js";
 import { TuiController } from "./tui/shells/session/controller.js";
 
@@ -64,6 +65,7 @@ describe.skipIf(modes.length === 0)("TUI live egress", () => {
       });
       controller = new TuiController({
         sessions: new DuyaSessionClient(client), cwd, harnessName: "egress-test",
+        autoReview: bindAutoReview(client),
         provisionAutoWorkspace: async binding => {
           const result = await provisionAutoWorkspace(binding, { runtime });
           isolated = result.workspace.roots[0]?.path;
@@ -106,6 +108,7 @@ describe.skipIf(modes.length === 0)("TUI live egress", () => {
             'test ! -e /workspace/.git',
             `test ! -e '${cwd}/.git'`,
             "grep -qx committed /workspace/tracked.txt",
+            "echo reviewed-result > /workspace/tracked.txt",
           ] : []),
           'printf writable > /workspace/verified',
           "curl -fsS --max-time 12 https://registry.npmjs.org/is-number/latest > /tmp/package.json",
@@ -137,6 +140,49 @@ describe.skipIf(modes.length === 0)("TUI live egress", () => {
         expect(logs).toContain(actorId);
         expect(logs).not.toContain("fixture-credential");
         expect(tempSockets()).toEqual(alreadyPresent);
+        if (auto) {
+          const id = path.basename(isolated!);
+          await controller.handleInputLine("/auto list");
+          expect(controller.getAutoReviewScreen()?.lines.join("\n")).toContain(id);
+          await controller.handleInputLine("/auto review");
+          expect(controller.getAutoReviewScreen()?.result?.diff).toContain("+reviewed-result");
+          await controller.handleInputLine("/auto apply");
+          const first = controller.getAutoReviewScreen()?.pending;
+          expect(first, controller.getUiState().notice ?? "").toBeDefined();
+          const digest = controller.getAutoReviewScreen()!.result!.digest;
+          await expect(client.workspaceAuto.consumeApply({ trap_id: first!.trapId, workspace_id: id, digest })).rejects.toThrow();
+          expect(fs.readFileSync(path.join(cwd, "tracked.txt"), "utf8")).toBe("uncommitted\n");
+          await controller.handleInputLine("/approve");
+          expect(controller.getUiState().notice).toContain("uncommitted changes");
+          expect(fs.existsSync(isolated!)).toBe(true);
+          await expect(client.workspaceAuto.consumeApply({ trap_id: first!.trapId, workspace_id: id, digest })).rejects.toThrow();
+          await controller.handleInputLine("/auto patch");
+          expect(controller.getUiState().notice).toContain(digest + ".patch");
+          fs.writeFileSync(path.join(cwd, "tracked.txt"), "committed\n");
+          await controller.handleInputLine("/auto apply");
+          await controller.handleInputLine("/deny");
+          expect(controller.getUiState().notice).toContain("declined");
+          expect(fs.readFileSync(path.join(cwd, "tracked.txt"), "utf8")).toBe("committed\n");
+          fs.symlinkSync(path.join(cwd, "tracked.txt"), path.join(isolated!, "link-fixture"));
+          await controller.handleInputLine("/auto review");
+          expect(controller.getUiState().notice).toContain("refuses symlinks");
+          fs.rmSync(path.join(isolated!, "link-fixture"));
+          fs.mkdirSync(path.join(isolated!, ".git", "hooks"), { recursive: true });
+          fs.writeFileSync(path.join(isolated!, ".git", "hooks", "fixture"), "inert marker");
+          await controller.handleInputLine("/auto review");
+          expect(controller.getUiState().notice).toContain("protected or invalid pathname");
+          fs.rmSync(path.join(isolated!, ".git"), { recursive: true });
+          await controller.handleInputLine("/auto review");
+          await controller.handleKey({ name: "a", sequence: "a" });
+          expect(controller.getAutoReviewScreen()?.pending, controller.getUiState().notice ?? "").toBeDefined();
+          await controller.handleKey({ name: "y", sequence: "y" });
+          expect(controller.getUiState().notice).toContain("Applied the approved patch");
+          expect(fs.readFileSync(path.join(cwd, "tracked.txt"), "utf8")).toBe("reviewed-result\n");
+          expect(fs.readFileSync(path.join(cwd, "verified"), "utf8")).toBe("writable");
+          expect(fs.existsSync(isolated!)).toBe(false);
+          expect(managedContainers()).toEqual(containersBefore);
+          expect(tempSockets()).toEqual(alreadyPresent);
+        }
       } finally {
         await watcher.unwatch();
       }
@@ -145,7 +191,10 @@ describe.skipIf(modes.length === 0)("TUI live egress", () => {
       client?.close();
       daemon.kill("SIGTERM");
       await done;
-      if (isolated) fs.rmSync(isolated, { recursive: true, force: true });
+      if (isolated) {
+        fs.rmSync(isolated, { recursive: true, force: true });
+        fs.rmSync(path.join(path.dirname(path.dirname(isolated)), "auto-review", path.basename(isolated)), { recursive: true, force: true });
+      }
       fs.rmSync(root, { recursive: true, force: true });
     }
   }, 50_000);

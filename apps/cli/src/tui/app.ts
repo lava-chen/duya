@@ -1,3 +1,4 @@
+import type { TuiAutoReview } from "./auto-review.js";
 import type { TuiAutoWorkspace } from "./session-profile.js";
 import type { EnvironmentBinding } from "@duya/protocol";
 import { constants, homedir } from "node:os";
@@ -41,6 +42,7 @@ export interface RunTuiAppOptions {
   runAgentClientAction?: TuiAgentClientAction;
   runHostInteraction?: TuiHostInteraction;
   provisionAutoWorkspace?: TuiAutoWorkspace;
+  autoReview?: TuiAutoReview;
   theme?: ThemeName;
   inline?: boolean;
   bundledPluginDirs?: ReadonlyArray<string>;
@@ -117,6 +119,7 @@ export async function runTuiApp(options: RunTuiAppOptions): Promise<void> {
     runAgentClientAction: options.runAgentClientAction,
     runHostInteraction: options.runHostInteraction,
     provisionAutoWorkspace: options.provisionAutoWorkspace,
+    autoReview: options.autoReview,
     defaultHarnessName: options.defaultHarnessName ?? options.host.defaultHarnessName,
     defaultProtocol,
     defaultTraits,

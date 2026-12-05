@@ -11,7 +11,7 @@ Structured capabilities still need driver-side validation. A driver that runs an
 ## Implemented and checked
 
 - Linux inspection mode reads the workspace and system runtime, writes private scratch, and has no direct network by default. Exec inherits only a fixed baseline of environment variable names. Explicit custom inputs require a named grant; recognized credential variables are still rejected there. This does not prevent an authorized process from reading credentials stored in an otherwise readable file.
-- A plain TUI `/new` inherits its Environment and Workspace. `/new inspect` uses the same location, removes inherited write and network exceptions, and selects the read-only profile.
+- A plain TUI `/new` inherits its Environment and Workspace except that a host profile is never recreated without explicit confirmation. `/new inspect` uses the same location, removes inherited write and network exceptions, and selects the read-only profile.
 - Child Actors inherit the Environment binding by default. A workspace/dev Actor can explicitly create a read-only, offline child. Wider transitions and untyped extension-constraint bypasses are rejected.
 - The cross-process lifecycle test parks a pending write, restarts the daemon, verifies the same approval is still open, then completes the original write once. It verifies duplicate approval is rejected and that the approval does not confer a process grant.
 
@@ -39,33 +39,42 @@ allowlisted mode. Denials emit structured `duya::egress` logs with actor, call,
 destination and reason, without request bodies or credentials. CONNECT is
 opaque TLS, not a method-, path-, upload-, or content-level allowlist.
 
-Use a host resolver that returns public addresses for approved registries.
-For example, Clash/Mihomo Fake-IP answers in `198.18.0.0/15` are correctly
-rejected. To test on such a host without changing its settings, use an isolated
-test mount namespace with real DNS answers for the registry. Run the live
-`DUYA_LIVE_EGRESS_TEST=1 npx vitest run apps/cli/src/tui-dev-egress-e2e.test.ts`
-gate (requires a built kernel, Linux, bwrap, curl and registry connectivity).
+Without an upstream, use a host resolver that returns public addresses for
+approved registries; Fake-IP answers such as `198.18.0.0/15` are correctly
+rejected. To use Mihomo Fake-IP on your existing system DNS, configure an
+explicit trusted upstream.
 
-### Optional trusted upstream proxy
+### Persisted execution configuration
 
-Set `DUYA_EGRESS_UPSTREAM_PROXY=http://127.0.0.1:7890` in the environment
-of a freshly started Kernel to use a local Mihomo/Clash HTTP or mixed port.
-An explicit HTTPS upstream uses normal TLS certificate verification. Plain
-HTTP is accepted only for a loopback upstream. Credentials in this setting
-are not supported, and it is not added to job environments.
+Use `execution.json` in the Kernel data directory (the directory selected by
+`duya-kerneld serve --data-dir`, normally the host's `~/.duya` or
+`DUYA_DATA_DIR`). Keep it owner-controlled and not writable by others. For
+example, replace the image placeholder with the full local image ID:
 
-Kernel still authorizes the named HTTP or CONNECT destination before handing
-it to the configured upstream. It never hands the upstream bare IP requests
-or non-allowlisted names. Only the explicitly trusted upstream resolves
-allowed names in this mode; it must enforce its own address policy. There is
-no fallback to direct access. Without this setting, the original checked DNS
-answers and private/reserved-range denial still apply. Existing daemons do
-not pick up new boot settings when another TUI attaches.
+```json
+{
+  "egress": { "upstreamProxy": "http://127.0.0.1:7890" },
+  "auto": { "image": "sha256:<64 lowercase hex digits>" }
+}
+```
+
+Both keys are optional. `DUYA_EGRESS_UPSTREAM_PROXY` (Kernel startup) and
+`DUYA_AUTO_IMAGE` (TUI) override their respective file settings. Restart the
+daemon to change the upstream; attaching another TUI won't replace it.
+An HTTPS upstream uses normal TLS verification. Plain HTTP is accepted only
+on loopback. Do not put credentials in the URL; the setting isn't passed to
+jobs. A configured upstream is trusted to resolve and route approved domains.
+
+Kernel checks the exact HTTP/CONNECT destination before sending anything
+upstream. Bare IPs and non-allowlisted names are refused; no direct fallback
+is attempted. Plain HTTP redirects are returned to the client, not followed
+by the Kernel broker. If the client follows one, its next request must pass
+the allowlist again.
 
 ## Auto: isolated source and an OCI job
 
-Use `/new auto` from a local Git checkout on Linux. Set
-`DUYA_AUTO_IMAGE=sha256:<full-local-image-id>` before launching the TUI.
+Use `/new auto` from a local Git checkout on Linux. Set `auto.image` in
+`execution.json` or override it with `DUYA_AUTO_IMAGE`.
 Duya never pulls a tag on behalf of a job. The image must be trusted and
 contain a shell, `/usr/bin/env`, `/usr/bin/timeout`, and a runtime compatible
 with the Duya bridge binary. Set `DUYA_AUTO_RUNTIME=docker` to select the
@@ -82,7 +91,8 @@ endpoints are disposable.
 
 A managed job uses the same compiled Kernel policy as local dev: isolated
 workspace writes and allowlisted proxy egress. OCI jobs start with no network,
-a read-only root filesystem, no added capabilities, private scratch and one
+a read-only root filesystem, `--cap-drop=ALL`,
+`--security-opt=no-new-privileges`, private scratch and one
 dedicated workspace mount. Rootless Podman uses keep-id and applies SELinux
 mount labels only to disposable broker material and the isolated export,
 never to the main worktree. Fedora also confines the broker listener socket so the
@@ -97,6 +107,54 @@ Calls that cross the host boundary, including host MCP operations, keep their
 approval requirements. Do not copy an auto session's paths into a command
 running on the host unless you intend to review or apply that export.
 
+### Review, patch, and apply
+
+1. From the auto session, run `/auto review` to open the change summary and
+   unified diff. `/auto list` lists workspace IDs; `/auto review <id>` can
+   inspect another registered snapshot without entering its container.
+2. Press **p** or use `/auto patch <id>` to export a Git patch. Export does
+   not modify the checkout, and the private patch remains available even
+   after the snapshot is removed.
+3. In the matching auto session, press **a** after reviewing the diff,
+   then **y** to approve the exact patch or **n** to decline. The Kernel
+   approval is bound to the workspace, patch digest, and client connection;
+   it expires after five minutes and can be consumed only once. It does not
+   create a grant or resume the Agent.
+4. The host locks the isolated workspace and recomputes the patch. It refuses
+   if the reviewed bytes changed, the source identity or HEAD changed, or
+   the source has dirty tracked files or untracked files. If these checks
+   fail, export the patch instead; there is no force or auto-merge option.
+   Applying puts **unstaged changes in the original worktree**. It neither
+   commits nor switches branches, pushes, or rewrites the source index.
+   The isolated directory is then removed. The auto session no longer has
+   a runnable workspace; switch to a local session to continue.
+5. To explicitly discard a snapshot, use `/auto discard <id> CONFIRM`.
+   The equivalent standalone commands `duya auto list`,
+   `duya auto review <id>`, `duya auto patch <id>`, and
+   `duya auto discard <id> CONFIRM` don't require an active TUI.
+
+The baseline and origin are owned by the host and never mounted into OCI.
+Review scans the export without following links. Symlinks (including links
+already present in the export), hardlinks, special files and Git admin
+paths are not accepted. Review is bounded to 64 MiB and 10,000 filesystem
+entries per tree. Temporary containers and broker sockets are cleaned up
+independently on completion, cancellation or daemon crash; unfinished
+snapshots are not auto-applied or discarded. A live managed job holds a
+shared workspace lease, including during watchdog cleanup after a daemon
+crash. Old snapshots created before baseline registration have no trusted
+origin metadata. They are listed and can be explicitly discarded, but cannot
+be reviewed as a patch or automatically applied.
+
+### Explicit host sessions
+
+Enter `/new host` to see the warning and `/new host CONFIRM` to continue.
+**Host has no OS sandbox**: once an Exec is approved, the process runs with
+your OS user's access. Kernel requires operation approval for host
+side-effects even if the matching grant says Allow (including Exec, file
+writes and external side-effecting driver operations); a Deny is still a
+Deny. Child Actors can't upgrade a restricted session into Host. For ordinary
+work, prefer `/new dev` or `/new auto`.
+
 ### Real acceptance
 
 Run `DUYA_LIVE_AUTO_TEST=1 npx vitest run apps/cli/src/tui-dev-egress-e2e.test.ts`
@@ -104,6 +162,9 @@ with a built Kernel, an installed runtime, the configured image, and registry
 connectivity. The smoke uses real npm requests and checks that writes are
 isolated, no Git metadata or host credentials are visible, non-allowlisted
 and direct connections fail, and the job leaves no container or proxy socket.
+It also checks the host diff and patch, refuses unapproved, dirty-source,
+symlink and Git-admin cases, and validates approved apply and snapshot cleanup.
+Use `DUYA_LIVE_EGRESS_TEST=1` for the companion bwrap dev gate.
 A separate native gate (`kernel/scripts/run-managed-container-e2e.mjs`) checks
 host approval and cleanup on cancellation and after killing and restarting the
 daemon. A per-job lease watchdog removes only the owned container and private

@@ -723,6 +723,28 @@ impl KernelHost {
             )
             .await;
         }
+        #[cfg(target_os = "linux")]
+        let _workspace_lease = if resource == "/fs"
+            && ctx
+                .environment
+                .as_ref()
+                .is_some_and(|env| env.kind() == "managed_container")
+        {
+            let root = &ctx
+                .effective_policy
+                .as_ref()
+                .ok_or_else(|| {
+                    KernelError::new(
+                        KernelErrorCode::CapabilityDenied,
+                        "Missing managed workspace policy",
+                    )
+                })?
+                .workspace_roots[0]
+                .path;
+            Some(kernel_env_local::managed_container::lock_workspace(root)?.1)
+        } else {
+            None
+        };
         self.drivers.dispatch(resource, action, args, ctx).await
     }
 

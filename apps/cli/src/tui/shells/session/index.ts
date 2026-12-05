@@ -20,6 +20,7 @@ function createSessionShellInstance(ctx: TuiShellContext): TuiShellInstance {
     runAgentClientAction: ctx.runAgentClientAction,
     runHostInteraction: ctx.runHostInteraction,
     provisionAutoWorkspace: ctx.provisionAutoWorkspace,
+    autoReview: ctx.autoReview,
     profiles: [...ctx.modelProfiles],
     registry: ctx.modelRegistry,
     readModelServiceStatus: ctx.readModelServiceStatus,
@@ -57,7 +58,9 @@ function createSessionShellInstance(ctx: TuiShellContext): TuiShellInstance {
     renderOverlay: (width, height, mouse) =>
       controller.getUiState().view === "sessions"
         ? shell.renderPicker(height)
-        : legacyLines(controller.render(width, height, mouse).split("\n")),
+        : controller.getUiState().view === "auto-review"
+          ? shell.render(width, height, mouse, true).lines
+          : legacyLines(controller.render(width, height, mouse).split("\n")),
     handleKey: (event) => controller.handleKey(event),
     insertText: (text) => controller.insertText(text),
     async handleWheel(direction, hit) {
@@ -67,6 +70,7 @@ function createSessionShellInstance(ctx: TuiShellContext): TuiShellInstance {
           current === "sessions" ||
           current === "models" ||
           current === "providers" ||
+          current === "auto-review" ||
           hit?.meta.id === "slash"
             ? direction
             : direction === "up"

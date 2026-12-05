@@ -1,4 +1,6 @@
 #!/usr/bin/env node
+import { listAutoReviews, inspectAutoReview, exportAutoPatch, discardAutoReview, bindAutoReview } from "./commands/auto-review.js";
+import { safeReviewText } from "./tui/auto-review.js";
 import { provisionAutoWorkspace } from "./commands/auto-workspace.js";
 import path from "node:path";
 import { readEnvironmentTarget } from "./environment-target.js";
@@ -154,6 +156,7 @@ function printHelp(): void {
       "  duya kernel <status|resources|model-services>",
       "  duya plugin list",
       "  duya mcp <list|add|test|enable|disable|remove> [...]",
+      "  duya auto [list|review <id>|patch <id>|discard <id> CONFIRM]",
       "  duya workspace worktree <directory> [<commit-ish>] [--cwd <repository>]",
       "  New sessions also accept --sandbox-config <file.json> and --environment <target.json>",
       "  New sessions default to ask. --yolo is an alias for --permissions auto-approve.",
@@ -167,6 +170,24 @@ async function main(): Promise<void> {
   // Standalone MCP commands use their own parser so command args after -- are preserved.
   if (argv[0] === "mcp") {
     await runMcpCommand(defaultDataDir(), argv.slice(1));
+    return;
+  }
+  if (argv[0] === "auto") {
+    const [, action = "list", id, confirmation, ...extra] = argv;
+    if (action === "list" && !id) {
+      const reviews = await listAutoReviews();
+      process.stdout.write(reviews.length ? reviews.map(r => safeReviewText(`${r.id}  ${r.base_head?.slice(0, 12) ?? "no baseline"}  ${r.repository ?? "(discard only)"}`)).join("\n") + "\n" : "No registered auto workspaces.\n");
+    } else if (action === "review" && id && !confirmation) {
+      const review = await inspectAutoReview(id);
+      process.stdout.write(safeReviewText(review.summary + review.diff) || "No changes.\n");
+    } else if (action === "patch" && id && !confirmation) {
+      process.stdout.write(safeReviewText(await exportAutoPatch(id)) + "\n");
+    } else if (action === "discard" && id && confirmation === "CONFIRM" && !extra.length) {
+      await discardAutoReview(id);
+      process.stdout.write(`Discarded ${id}.\n`);
+    } else {
+      throw new Error("Usage: duya auto [list|review <id>|patch <id>|discard <id> CONFIRM]. Apply from the originating TUI session.");
+    }
     return;
   }
   const opts = parseCli(argv);
@@ -276,7 +297,8 @@ async function main(): Promise<void> {
           agentClientCommands: dist.agentClientCommands,
           runAgentClientAction: bindCliAgentClientAction(host),
           runHostInteraction: bindCliMcpInstallInteraction(host),
-          provisionAutoWorkspace,
+          provisionAutoWorkspace: binding => provisionAutoWorkspace(binding, { dataDir: host.dataDir }),
+          autoReview: bindAutoReview(host.client),
           theme: opts.theme,
           inline: opts.inline,
           bundledPluginDirs: dist.bundledPluginDirs,

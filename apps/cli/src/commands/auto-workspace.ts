@@ -8,6 +8,7 @@ import { promisify } from "node:util";
 import { defaultDataDir } from "@duya/client/host";
 import { resolveAutoImage } from "./auto-image.js";
 import type { EnvironmentBinding } from "@duya/protocol";
+import { registerAutoReview } from "./auto-review.js";
 import { applySessionProfile } from "../tui/session-profile.js";
 
 const exec = promisify(execFile);
@@ -79,6 +80,7 @@ export async function provisionAutoWorkspace(
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
     }
+    await registerAutoReview(options.home ?? homedir(), target, repository, revision);
   } catch (error) {
     archive.kill();
     extract.kill();

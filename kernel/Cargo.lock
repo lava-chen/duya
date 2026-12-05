@@ -857,6 +857,7 @@ dependencies = [
  "kernel-core",
  "kernel-drivers",
  "kernel-environment",
+ "libc",
  "serde_json",
  "tempfile",
  "tokio",
