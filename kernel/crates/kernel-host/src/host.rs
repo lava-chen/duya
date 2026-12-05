@@ -65,6 +65,7 @@ pub struct KernelHostConfig {
     pub heartbeat_interval_ms: i64,
     pub allow_sandbox_bypass: bool,
     pub process_job_log_dir: Option<PathBuf>,
+    pub egress_upstream: Option<kernel_drivers::egress::EgressUpstream>,
 }
 
 impl KernelHostConfig {
@@ -76,6 +77,7 @@ impl KernelHostConfig {
             heartbeat_interval_ms: DEFAULT_HEARTBEAT_INTERVAL_MS,
             allow_sandbox_bypass: false,
             process_job_log_dir: None,
+            egress_upstream: None,
         }
     }
 }
@@ -109,7 +111,7 @@ impl KernelHost {
     ) -> Arc<Self> {
         let compile_opts = CompileOptions::from_host_env(config.allow_sandbox_bypass);
         let environments = Arc::new(EnvironmentRegistry::from_providers(vec![Arc::new(
-            LocalEnvironmentProvider::default(),
+            LocalEnvironmentProvider::default().with_egress_upstream(config.egress_upstream.clone()),
         )
             as Arc<dyn EnvironmentProvider>]));
         Arc::new(Self {

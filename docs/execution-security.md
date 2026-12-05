@@ -46,6 +46,22 @@ test mount namespace with real DNS answers for the registry. Run the live
 `DUYA_LIVE_EGRESS_TEST=1 npx vitest run apps/cli/src/tui-dev-egress-e2e.test.ts`
 gate (requires a built kernel, Linux, bwrap, curl and registry connectivity).
 
+### Optional trusted upstream proxy
+
+Set `DUYA_EGRESS_UPSTREAM_PROXY=http://127.0.0.1:7890` in the environment
+of a freshly started Kernel to use a local Mihomo/Clash HTTP or mixed port.
+An explicit HTTPS upstream uses normal TLS certificate verification. Plain
+HTTP is accepted only for a loopback upstream. Credentials in this setting
+are not supported, and it is not added to job environments.
+
+Kernel still authorizes the named HTTP or CONNECT destination before handing
+it to the configured upstream. It never hands the upstream bare IP requests
+or non-allowlisted names. Only the explicitly trusted upstream resolves
+allowed names in this mode; it must enforce its own address policy. There is
+no fallback to direct access. Without this setting, the original checked DNS
+answers and private/reserved-range denial still apply. Existing daemons do
+not pick up new boot settings when another TUI attaches.
+
 ## Third batch: container acceptance gates
 
 - A container backend must reuse the same Kernel-owned policy and broker,

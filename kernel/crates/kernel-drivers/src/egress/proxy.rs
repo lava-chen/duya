@@ -5,12 +5,12 @@ use std::time::Duration;
 
 use futures_util::StreamExt;
 use reqwest::header::{HeaderMap, HeaderName, HeaderValue};
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::net::{TcpStream, UnixListener, UnixStream};
 use tokio::task::{JoinHandle, JoinSet};
 use url::Url;
 
-use super::{EgressPolicy, audit_denied};
+use super::{EgressPolicy, EgressUpstream, audit_denied};
 use duya_protocol::{KernelError, KernelErrorCode};
 
 const MAX_CONNECTIONS: usize = 24;
@@ -32,6 +32,17 @@ impl EgressProxy {
         actor_id: &str,
         call_id: &str,
         token: [u8; 64],
+    ) -> Result<Self, KernelError> {
+        Self::start_with_upstream(socket_path, hosts, actor_id, call_id, token, None)
+    }
+
+    pub fn start_with_upstream(
+        socket_path: &Path,
+        hosts: &[String],
+        actor_id: &str,
+        call_id: &str,
+        token: [u8; 64],
+        upstream: Option<&EgressUpstream>,
     ) -> Result<Self, KernelError> {
         if hosts.is_empty() {
             return Err(KernelError::new(
@@ -65,6 +76,7 @@ impl EgressProxy {
             actor_id.to_owned(),
             call_id.to_owned(),
             token,
+            upstream.cloned(),
         ));
         Ok(Self {
             socket_path: socket_path.to_owned(),
@@ -93,6 +105,7 @@ async fn listen(
     actor_id: String,
     call_id: String,
     token: [u8; 64],
+    upstream: Option<EgressUpstream>,
 ) {
     let mut active = JoinSet::new();
     let hosts = std::sync::Arc::new(hosts);
@@ -104,10 +117,11 @@ async fn listen(
                 let hosts = hosts.clone();
                 let actor_id = actor_id.clone();
                 let call_id = call_id.clone();
+                let upstream = upstream.clone();
                 active.spawn(async move {
                     let _ = tokio::time::timeout(
                         CONNECTION_TIMEOUT,
-                        authenticated_serve(&mut socket, &hosts, &actor_id, &call_id, &token),
+                        authenticated_serve(&mut socket, &hosts, &actor_id, &call_id, &token, upstream.as_ref()),
                     ).await;
                 });
             }
@@ -121,6 +135,7 @@ async fn authenticated_serve(
     actor_id: &str,
     call_id: &str,
     token: &[u8; 64],
+    upstream: Option<&EgressUpstream>,
 ) -> io::Result<()> {
     let mut received = [0; 64];
     let matches = matches!(
@@ -135,7 +150,7 @@ async fn authenticated_serve(
         audit_denied(actor_id, call_id, "", "unauthenticated broker connection");
         return reply(socket, "403 Forbidden", "Invalid broker credentials").await;
     }
-    serve(socket, hosts, actor_id, call_id).await
+    serve(socket, hosts, actor_id, call_id, upstream).await
 }
 
 struct Request {
@@ -255,44 +270,72 @@ async fn serve(
     hosts: &[String],
     actor_id: &str,
     call_id: &str,
+    upstream: Option<&EgressUpstream>,
 ) -> io::Result<()> {
-    let request = match tokio::time::timeout(HEADER_TIMEOUT, request(socket)).await {
+    let mut request = match tokio::time::timeout(HEADER_TIMEOUT, request(socket)).await {
         Ok(Ok(request)) => request,
         Ok(Err(message)) => return reply(socket, "400 Bad Request", message).await,
         Err(_) => return reply(socket, "408 Request Timeout", "Proxy header timeout").await,
     };
-    let host = request.url.host_str().unwrap_or_default();
-    let addresses = match EgressPolicy::proxy(hosts).resolve(&request.url).await {
-        Ok(addresses) => addresses,
-        Err(error) if error.code == KernelErrorCode::CapabilityDenied => {
-            audit_denied(actor_id, call_id, host, &error.message);
-            return reply(socket, "403 Forbidden", &error.message).await;
+    let policy = EgressPolicy::proxy(hosts);
+    if let Err(error) = policy.authorize(&request.url) {
+        audit_denied(
+            actor_id,
+            call_id,
+            request.url.host_str().unwrap_or_default(),
+            &error.message,
+        );
+        return reply(socket, "403 Forbidden", &error.message).await;
+    }
+    // Canonicalize the exact authority used on the next hop. In upstream mode the
+    // explicitly trusted proxy resolves this name; Fake-IP never enters the direct route.
+    let hostname = request
+        .url
+        .host_str()
+        .unwrap_or_default()
+        .trim_end_matches('.')
+        .to_owned();
+    if request.url.set_host(Some(&hostname)).is_err() {
+        return reply(socket, "400 Bad Request", "Invalid destination").await;
+    }
+
+    let addresses = if upstream.is_none() {
+        match policy.resolve(&request.url).await {
+            Ok(addresses) => addresses,
+            Err(error) if error.code == KernelErrorCode::CapabilityDenied => {
+                audit_denied(actor_id, call_id, &hostname, &error.message);
+                return reply(socket, "403 Forbidden", &error.message).await;
+            }
+            Err(_) => {
+                return reply(
+                    socket,
+                    "502 Bad Gateway",
+                    "Could not resolve proxy destination",
+                )
+                .await;
+            }
         }
-        Err(_) => {
-            return reply(
-                socket,
-                "502 Bad Gateway",
-                "Could not resolve proxy destination",
-            )
-            .await;
-        }
+    } else {
+        Vec::new()
     };
 
     if request.method == reqwest::Method::CONNECT {
-        let mut server =
-            match tokio::time::timeout(CONNECT_TIMEOUT, TcpStream::connect(addresses.as_slice()))
-                .await
-            {
-                Ok(Ok(server)) => server,
-                _ => {
-                    return reply(
-                        socket,
-                        "502 Bad Gateway",
-                        "Could not connect to proxy destination",
-                    )
-                    .await;
-                }
-            };
+        let server = tokio::time::timeout(CONNECT_TIMEOUT, async {
+            if let Some(upstream) = upstream {
+                connect_upstream(upstream, &hostname).await
+            } else {
+                Ok(Box::new(TcpStream::connect(addresses.as_slice()).await?) as Box<dyn Tunnel>)
+            }
+        })
+        .await;
+        let Ok(Ok(mut server)) = server else {
+            return reply(
+                socket,
+                "502 Bad Gateway",
+                "Could not connect to proxy destination",
+            )
+            .await;
+        };
         socket
             .write_all(b"HTTP/1.1 200 Connection Established\r\n\r\n")
             .await?;
@@ -301,13 +344,18 @@ async fn serve(
         return Ok(());
     }
 
-    let client = reqwest::Client::builder()
+    let builder = reqwest::Client::builder()
         .no_proxy()
         .redirect(reqwest::redirect::Policy::none())
-        .connect_timeout(CONNECT_TIMEOUT)
-        .resolve_to_addrs(host, &addresses)
-        .build()
-        .map_err(io::Error::other)?;
+        .connect_timeout(CONNECT_TIMEOUT);
+    let client = match upstream {
+        Some(upstream) => {
+            builder.proxy(reqwest::Proxy::all(upstream.url.as_str()).map_err(io::Error::other)?)
+        }
+        None => builder.resolve_to_addrs(&hostname, &addresses),
+    }
+    .build()
+    .map_err(io::Error::other)?;
     let result = client
         .request(request.method.clone(), request.url)
         .headers(request.headers)
@@ -354,6 +402,69 @@ async fn serve(
         }
     }
     Ok(())
+}
+
+trait Tunnel: AsyncRead + AsyncWrite + Unpin + Send {}
+impl<T: AsyncRead + AsyncWrite + Unpin + Send> Tunnel for T {}
+
+async fn connect_upstream(
+    upstream: &EgressUpstream,
+    hostname: &str,
+) -> io::Result<Box<dyn Tunnel>> {
+    let host = upstream.url.host().expect("validated upstream").to_string();
+    let host = host.trim_start_matches('[').trim_end_matches(']');
+    let port = upstream
+        .url
+        .port_or_known_default()
+        .expect("validated upstream");
+    let tcp = TcpStream::connect((host, port)).await?;
+    let mut stream: Box<dyn Tunnel> = if upstream.url.scheme() == "https" {
+        use std::sync::{Arc, OnceLock};
+        use tokio_rustls::rustls::{self, pki_types::ServerName};
+        static CONFIG: OnceLock<Arc<rustls::ClientConfig>> = OnceLock::new();
+        let config = CONFIG.get_or_init(|| {
+            Arc::new(
+                rustls::ClientConfig::builder()
+                    .with_root_certificates(rustls::RootCertStore::from_iter(
+                        webpki_roots::TLS_SERVER_ROOTS.iter().cloned(),
+                    ))
+                    .with_no_client_auth(),
+            )
+        });
+        let name = ServerName::try_from(host.to_owned()).map_err(io::Error::other)?;
+        Box::new(
+            tokio_rustls::TlsConnector::from(config.clone())
+                .connect(name, tcp)
+                .await?,
+        )
+    } else {
+        Box::new(tcp)
+    };
+    stream
+        .write_all(
+            format!("CONNECT {hostname}:443 HTTP/1.1\r\nHost: {hostname}:443\r\n\r\n").as_bytes(),
+        )
+        .await?;
+    // Do not acknowledge CONNECT to the sandbox before the upstream accepted it.
+    // Read only the headers; buffered tunnel bytes must stay in the stream.
+    let mut head = Vec::new();
+    while head.len() < MAX_HEADER_BYTES && !head.ends_with(b"\r\n\r\n") {
+        head.push(stream.read_u8().await?);
+    }
+    if !head.ends_with(b"\r\n\r\n") {
+        return Err(io::Error::other(
+            "Upstream CONNECT response headers exceeded limit",
+        ));
+    }
+    let line = head.split(|b| *b == b'\n').next().unwrap_or_default();
+    let mut fields = line
+        .strip_suffix(b"\r")
+        .unwrap_or(line)
+        .split(|b| *b == b' ');
+    if !matches!(fields.next(), Some(b"HTTP/1.0" | b"HTTP/1.1")) || fields.next() != Some(b"200") {
+        return Err(io::Error::other("Upstream rejected CONNECT"));
+    }
+    Ok(stream)
 }
 
 async fn reply(socket: &mut UnixStream, status: &str, message: &str) -> io::Result<()> {
@@ -430,18 +541,132 @@ mod tests {
         assert!(UnixStream::connect(&path).await.is_err());
     }
 
+    #[test]
+    fn upstream_configuration_is_explicit_and_validated() {
+        for value in [
+            "http://127.0.0.1:7890",
+            "http://[::1]:8080",
+            "https://proxy.example.org:8443",
+        ] {
+            assert!(EgressUpstream::parse(value).is_ok(), "{value}");
+        }
+        for value in [
+            "http://localhost:7890",
+            "http://10.0.0.1:7890",
+            "http://127.0.0.1:0",
+            "https://user:secret@proxy.example.org",
+            "https://proxy.example.org/path",
+            "https://proxy.example.org?key=secret",
+            "socks5://127.0.0.1:7890",
+        ] {
+            let Err(error) = EgressUpstream::parse(value) else {
+                panic!("accepted {value}");
+            };
+            assert!(!error.message.contains("secret"));
+        }
+    }
+
+    #[tokio::test]
+    async fn explicit_upstream_does_not_resolve_destination_locally_or_receive_denials() {
+        let dir = tempfile::Builder::new()
+            .permissions(std::fs::Permissions::from_mode(0o700))
+            .tempdir()
+            .unwrap();
+        let path = dir.path().join("egress.sock");
+        let tcp = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let upstream =
+            EgressUpstream::parse(&format!("http://{}", tcp.local_addr().unwrap())).unwrap();
+        let _proxy = EgressProxy::start_with_upstream(
+            &path,
+            &["packages.example.invalid".into()],
+            "actor",
+            "call",
+            TOKEN,
+            Some(&upstream),
+        )
+        .unwrap();
+
+        for request in [
+            "CONNECT elsewhere.example.invalid:443 HTTP/1.1\r\n\r\n",
+            "CONNECT 198.18.1.132:443 HTTP/1.1\r\n\r\n",
+            "GET http://elsewhere.example.invalid/ HTTP/1.1\r\n\r\n",
+        ] {
+            let response = exchange_with_token(&path, request.as_bytes(), &TOKEN).await;
+            assert!(response.starts_with("HTTP/1.1 403"), "{response}");
+        }
+        assert!(
+            tokio::time::timeout(Duration::from_millis(30), tcp.accept())
+                .await
+                .is_err()
+        );
+
+        let server = tokio::spawn(async move {
+            for (request, response) in [
+                (
+                    "GET http://packages.example.invalid/test HTTP/1.1",
+                    "HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok",
+                ),
+                (
+                    "CONNECT packages.example.invalid:443 HTTP/1.1",
+                    "HTTP/1.1 200 OK\r\n\r\ntunnel",
+                ),
+                (
+                    "CONNECT packages.example.invalid:443 HTTP/1.1",
+                    "HTTP/1.1 407 Proxy Authentication Required\r\n\r\n",
+                ),
+            ] {
+                let (mut conn, _) = tcp.accept().await.unwrap();
+                let mut head = Vec::new();
+                while !head.ends_with(b"\r\n\r\n") {
+                    head.push(conn.read_u8().await.unwrap());
+                }
+                let head = String::from_utf8(head).unwrap();
+                assert!(head.starts_with(request), "{head}");
+                assert!(!head.contains("do-not-forward"), "{head}");
+                conn.write_all(response.as_bytes()).await.unwrap();
+            }
+        });
+        for (request, expected) in [
+            (
+                "GET http://packages.example.invalid/test HTTP/1.1\r\nProxy-Authorization: do-not-forward\r\n\r\n",
+                "ok",
+            ),
+            (
+                "CONNECT packages.example.invalid:443 HTTP/1.1\r\nProxy-Authorization: do-not-forward\r\n\r\n",
+                "tunnel",
+            ),
+            (
+                "CONNECT packages.example.invalid:443 HTTP/1.1\r\n\r\n",
+                "Could not connect to proxy destination",
+            ),
+        ] {
+            let response = tokio::time::timeout(
+                Duration::from_secs(5),
+                exchange_with_token(&path, request.as_bytes(), &TOKEN),
+            )
+            .await
+            .unwrap();
+            assert!(response.ends_with(expected), "{response}");
+        }
+        server.await.unwrap();
+    }
+
     #[tokio::test]
     #[ignore = "requires curl and network access to the public npm registry"]
     async fn live_registry_get_and_connect_over_the_unix_socket() {
         let dir = tempfile::tempdir().unwrap();
         std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
         let path = dir.path().join("egress.sock");
-        let _proxy = EgressProxy::start(
+        let upstream = std::env::var("DUYA_EGRESS_TEST_UPSTREAM")
+            .ok()
+            .map(|value| EgressUpstream::parse(&value).unwrap());
+        let _proxy = EgressProxy::start_with_upstream(
             &path,
             &["registry.npmjs.org".into()],
             "actor",
             "call",
             TOKEN,
+            upstream.as_ref(),
         )
         .unwrap();
         let tcp = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -498,8 +723,8 @@ mod tests {
                 .code
                 == KernelErrorCode::CapabilityDenied
         );
-        assert!(super::super::is_blocked_ssrf_ip(
-            "::ffff:127.0.0.1".parse().unwrap()
-        ));
+        for ip in ["::ffff:127.0.0.1", "198.18.1.132", "198.19.255.254"] {
+            assert!(super::super::is_blocked_ssrf_ip(ip.parse().unwrap()));
+        }
     }
 }

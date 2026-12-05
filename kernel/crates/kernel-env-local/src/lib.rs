@@ -32,11 +32,52 @@ fn egress_entropy_error(error: std::io::Error) -> KernelError {
     KernelError::new(KernelErrorCode::DriverError, format!("Could not initialize egress authentication: {error}"))
 }
 
+#[cfg(target_os = "linux")]
+pub struct JobEgress {
+    _proxy: kernel_drivers::egress::EgressProxy,
+    _directory: tempfile::TempDir,
+    socket: std::path::PathBuf,
+    token: String,
+}
+
+#[cfg(target_os = "linux")]
+impl JobEgress {
+    pub fn socket(&self) -> &std::path::Path { &self.socket }
+    pub fn token(&self) -> &str { &self.token }
+}
+
+#[cfg(target_os = "linux")]
+pub fn start_job_egress(
+    policy: &EffectivePolicy,
+    actor_id: &str,
+    call_id: &str,
+    upstream: Option<&kernel_drivers::egress::EgressUpstream>,
+) -> Result<JobEgress, KernelError> {
+    let hosts = policy.network_hosts.as_deref().filter(|hosts| !hosts.is_empty()).ok_or_else(|| {
+        KernelError::new(KernelErrorCode::CapabilityDenied, "Egress proxy has no authorized destinations")
+    })?;
+    let directory = tempfile::Builder::new().prefix("duya-egress-")
+        .permissions(std::os::unix::fs::PermissionsExt::from_mode(0o700))
+        .tempdir_in("/tmp")
+        .map_err(|err| KernelError::new(KernelErrorCode::DriverError, format!("Could not create egress endpoint: {err}")))?;
+    let socket = directory.path().join("proxy.sock");
+    let mut bytes = [0u8; 32];
+    std::io::Read::read_exact(
+        &mut std::fs::File::open("/dev/urandom").map_err(egress_entropy_error)?, &mut bytes,
+    ).map_err(egress_entropy_error)?;
+    let token = kernel_core::sha256_hex(&bytes);
+    let proxy = kernel_drivers::egress::EgressProxy::start_with_upstream(
+        &socket, hosts, actor_id, call_id, token.as_bytes().try_into().expect("sha256 hex length"), upstream,
+    )?;
+    Ok(JobEgress { _proxy: proxy, _directory: directory, socket, token })
+}
+
 pub struct LocalEnvironment {
     id: String,
     backend: BwrapBackend,
     scratch: ScratchManager,
     home_dir: Option<String>,
+    egress_upstream: Option<kernel_drivers::egress::EgressUpstream>,
 }
 
 impl LocalEnvironment {
@@ -47,6 +88,7 @@ impl LocalEnvironment {
             backend,
             scratch,
             home_dir,
+            egress_upstream: None,
         }
     }
 
@@ -78,31 +120,12 @@ impl Environment for LocalEnvironment {
 
             #[cfg(target_os = "linux")]
             let broker = if policy.policy.network == NetworkAccess::Proxy {
-                let hosts = policy.network_hosts.as_deref().filter(|hosts| !hosts.is_empty()).ok_or_else(|| {
-                    KernelError::new(KernelErrorCode::CapabilityDenied, "Egress proxy has no authorized destinations")
-                })?;
-                // A distinct endpoint for every execution gives it the exact grant
-                // snapshot and prevents one job from replacing another job's policy.
-                let dir = tempfile::Builder::new().prefix("duya-egress-")
-                    .permissions(std::os::unix::fs::PermissionsExt::from_mode(0o700)).tempdir_in("/tmp")
-                    .map_err(|err| KernelError::new(KernelErrorCode::DriverError, format!("Could not create egress endpoint: {err}")))?;
-                let socket = dir.path().join("proxy.sock");
-                let mut bytes = [0u8; 32];
-                std::io::Read::read_exact(
-                    &mut std::fs::File::open("/dev/urandom").map_err(egress_entropy_error)?,
-                    &mut bytes,
-                ).map_err(egress_entropy_error)?;
-                let token = kernel_core::sha256_hex(&bytes);
-                let proxy = kernel_drivers::egress::EgressProxy::start(
-                    &socket, hosts, &io.actor_id, &io.call_id,
-                    token.as_bytes().try_into().expect("sha256 hex length"),
-                )?;
-                Some((proxy, dir, socket, token))
+                Some(start_job_egress(policy, &io.actor_id, &io.call_id, self.egress_upstream.as_ref())?)
             } else {
                 None
             };
             #[cfg(target_os = "linux")]
-            let proxy_socket = broker.as_ref().map(|(_, _, socket, token)| (socket.as_path(), token.as_str()));
+            let proxy_socket = broker.as_ref().map(|job| (job.socket(), job.token()));
             #[cfg(not(target_os = "linux"))]
             let proxy_socket = None;
             let start = Instant::now();
@@ -224,6 +247,7 @@ pub fn cleanup_local_scratch(actor_id: &str) -> std::io::Result<()> {
 pub struct LocalEnvironmentProvider {
     backend: BwrapBackend,
     scratch: ScratchManager,
+    egress_upstream: Option<kernel_drivers::egress::EgressUpstream>,
 }
 
 impl Default for LocalEnvironmentProvider {
@@ -234,7 +258,12 @@ impl Default for LocalEnvironmentProvider {
 
 impl LocalEnvironmentProvider {
     pub fn new(backend: BwrapBackend, scratch: ScratchManager) -> Self {
-        Self { backend, scratch }
+        Self { backend, scratch, egress_upstream: None }
+    }
+
+    pub fn with_egress_upstream(mut self, upstream: Option<kernel_drivers::egress::EgressUpstream>) -> Self {
+        self.egress_upstream = upstream;
+        self
     }
 }
 
@@ -262,13 +291,14 @@ impl EnvironmentProvider for LocalEnvironmentProvider {
     ) -> BoxFuture<'a, Result<Arc<dyn Environment>, KernelError>> {
         let backend = self.backend.clone();
         let scratch = self.scratch.clone();
+        let egress_upstream = self.egress_upstream.clone();
         Box::pin(async move {
             match spec {
-                EnvironmentSpec::Local { id } => Ok(Arc::new(LocalEnvironment::new(
-                    id.clone(),
-                    backend,
-                    scratch,
-                )) as Arc<dyn Environment>),
+                EnvironmentSpec::Local { id } => {
+                    let mut local = LocalEnvironment::new(id.clone(), backend, scratch);
+                    local.egress_upstream = egress_upstream;
+                    Ok(Arc::new(local) as Arc<dyn Environment>)
+                }
                 other => Err(KernelError::new(
                     KernelErrorCode::InvalidArgument,
                     format!(

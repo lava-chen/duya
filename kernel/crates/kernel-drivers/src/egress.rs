@@ -5,6 +5,48 @@ use duya_protocol::{KernelError, KernelErrorCode, NetworkAccess};
 use kernel_environment::EffectivePolicy;
 use url::{Host, Url};
 
+/// An operator-configured forward proxy. HTTP is confined to host loopback;
+/// remote upstreams must use authenticated TLS. No ambient proxy is consulted.
+#[derive(Clone)]
+pub struct EgressUpstream {
+    url: Url,
+}
+
+impl std::fmt::Debug for EgressUpstream {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("EgressUpstream(configured)")
+    }
+}
+
+impl EgressUpstream {
+    pub fn parse(value: &str) -> Result<Self, KernelError> {
+        let invalid = || {
+            KernelError::new(
+                KernelErrorCode::InvalidArgument,
+                "Egress upstream requires an HTTP loopback or HTTPS endpoint without credentials, path, query or fragment",
+            )
+        };
+        let url = Url::parse(value).map_err(|_| invalid())?;
+        let loopback = match url.host() {
+            Some(Host::Ipv4(addr)) => addr.is_loopback(),
+            Some(Host::Ipv6(addr)) => addr.is_loopback(),
+            _ => false,
+        };
+        if !(url.scheme() == "https" || (url.scheme() == "http" && loopback))
+            || url.host().is_none()
+            || url.port_or_known_default().is_none_or(|port| port == 0)
+            || !url.username().is_empty()
+            || url.password().is_some()
+            || url.path() != "/"
+            || url.query().is_some()
+            || url.fragment().is_some()
+        {
+            return Err(invalid());
+        }
+        Ok(Self { url })
+    }
+}
+
 pub struct EgressPolicy<'a> {
     enabled: bool,
     hosts: Option<&'a [String]>,

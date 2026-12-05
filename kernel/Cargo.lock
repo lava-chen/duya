@@ -840,11 +840,13 @@ dependencies = [
  "serde_json",
  "tempfile",
  "tokio",
+ "tokio-rustls",
  "tokio-util",
  "toml",
  "tracing",
  "ulid",
  "url",
+ "webpki-roots",
 ]
 
 [[package]]

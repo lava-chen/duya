@@ -175,6 +175,17 @@ async fn main() {
             let mut host_cfg = KernelHostConfig::new(&socket_path, dur_label);
             host_cfg.allow_sandbox_bypass = allow_sandbox_bypass;
             host_cfg.process_job_log_dir = Some(data_dir.join("process-jobs"));
+            host_cfg.egress_upstream = match std::env::var("DUYA_EGRESS_UPSTREAM_PROXY") {
+                Ok(value) => Some(kernel_drivers::egress::EgressUpstream::parse(&value).unwrap_or_else(|error| {
+                    eprintln!("Invalid DUYA_EGRESS_UPSTREAM_PROXY: {}", error.message);
+                    std::process::exit(1);
+                })),
+                Err(std::env::VarError::NotPresent) => None,
+                Err(std::env::VarError::NotUnicode(_)) => {
+                    eprintln!("Invalid DUYA_EGRESS_UPSTREAM_PROXY encoding");
+                    std::process::exit(1);
+                }
+            };
             let host = KernelHost::new(host_cfg, storage, Arc::clone(&drivers));
 
             let shutdown = CancellationToken::new();
