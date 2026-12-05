@@ -1,7 +1,7 @@
 import { getCodingTuiBashJobs } from "@duya/agent-coding/tui-extension";
 import { encodeCodingInput, getSessionModelProfile, selectSessionModelProfile } from "@duya/agent-coding/presentation";
 import path from "node:path";
-import { applySessionProfile, HOST_PROFILE_NOTICE, parseSecurityProfile } from "../../session-profile.js";
+import { applySessionProfile, HOST_PROFILE_NOTICE, parseNewSessionProfile, type NewSessionProfile } from "../../session-profile.js";
 import { EditorBuffer } from "../../engine/index.js";
 import type { AuthAccountMeta, ProviderDefinition } from "@duya/ai";
 import type { OAuthInteractionDriver } from "@duya/ai/auth";
@@ -13,7 +13,7 @@ import {
   HostModelRegistryService,
 } from "@duya/client/host";
 import { validateCommandArgument, type AgentCommandDescriptor, type PendingInteraction } from "@duya/agent-coding/presentation";
-import type { ActorStatus, EnvironmentBinding, GrantSpec, JsonValue, SecurityProfile } from "@duya/protocol";
+import type { ActorStatus, EnvironmentBinding, GrantSpec, JsonValue } from "@duya/protocol";
 import type { TuiAgentClientAction, TuiHostInteraction } from "../../extensions/types.js";
 import {
   loadKeybindings,
@@ -366,7 +366,7 @@ export class TuiController {
     return this.hub.getActive()?.environment ?? this.environment;
   }
 
-  async createAndSwitchSession(profile?: SecurityProfile): Promise<string> {
+  async createAndSwitchSession(profile?: NewSessionProfile): Promise<string> {
     if (!this.harnessName) {
       throw new Error("No agent harness registered. Install or enable a harness plugin.");
     }
@@ -753,9 +753,12 @@ export class TuiController {
     if (command === "new") {
       try {
         const argument = slash?.argument.trim();
-        const profile = argument ? parseSecurityProfile(argument) : undefined;
+        const profile = argument ? parseNewSessionProfile(argument) : undefined;
         const id = await this.createAndSwitchSession(profile);
-        this.showNotice(this.currentEnvironment().profile === "host" ? HOST_PROFILE_NOTICE : `Created session ${id.slice(0, 12)}`);
+        this.showNotice(this.currentEnvironment().profile === "host"
+          ? HOST_PROFILE_NOTICE
+          : profile === "dev" ? "Dev session created. Network access is limited to approved package registries."
+            : `Created session ${id.slice(0, 12)}`);
       } catch (error) {
         this.showNotice(error instanceof Error ? error.message : String(error));
       }

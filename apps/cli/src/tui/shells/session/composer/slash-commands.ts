@@ -12,7 +12,7 @@ export interface SlashMenuItem {
   readonly children?: readonly SlashMenuItem[];
 }
 
-import { HOST_PROFILE_NOTICE, securityProfiles } from "../../../session-profile.js";
+import { HOST_PROFILE_NOTICE, newSessionProfiles } from "../../../session-profile.js";
 
 const newSessionMenu: SlashMenuItem = {
   id: "new",
@@ -24,10 +24,11 @@ const newSessionProfileMenu: SlashMenuItem = {
   id: "new-profile",
   description: "Start a new session with a different isolation profile",
   children: [
-    ...securityProfiles.map((profile) => ({
+    ...newSessionProfiles.map((profile) => ({
       id: profile === "read_only" ? "inspect" : profile,
       description: profile === "host"
         ? HOST_PROFILE_NOTICE
+        : profile === "dev" ? "Write in the workspace; network via approved package registries"
         : profile === "read_only" ? "Read-only inspection, no network by default" : `Start a ${profile} session`,
       value: `/new ${profile === "read_only" ? "inspect" : profile}`,
     })),

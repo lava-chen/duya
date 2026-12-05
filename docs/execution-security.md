@@ -10,22 +10,52 @@ Structured capabilities still need driver-side validation. A driver that runs an
 
 ## Implemented and checked
 
-- Linux inspection mode reads the workspace and system runtime, writes private scratch, and has no direct network by default. Named credential variables are filtered even when passed through process or session inputs; this is not a guarantee that arbitrary variables or workspace files contain no secrets.
+- Linux inspection mode reads the workspace and system runtime, writes private scratch, and has no direct network by default. Exec inherits only a fixed baseline of environment variable names. Explicit custom inputs require a named grant; recognized credential variables are still rejected there. This does not prevent an authorized process from reading credentials stored in an otherwise readable file.
 - A plain TUI `/new` inherits its Environment and Workspace. `/new inspect` uses the same location, removes inherited write and network exceptions, and selects the read-only profile.
-- Child Actors inherit the Environment binding. Child grants cannot add, remove, or alter untyped extension constraints.
+- Child Actors inherit the Environment binding by default. A workspace/dev Actor can explicitly create a read-only, offline child. Wider transitions and untyped extension-constraint bypasses are rejected.
 - The cross-process lifecycle test parks a pending write, restarts the daemon, verifies the same approval is still open, then completes the original write once. It verifies duplicate approval is rejected and that the approval does not confer a process grant.
 
-## Remaining gates
+## Local dev egress
 
-| Stage | Acceptance gate |
-| --- | --- |
-| Backend parity | Verify the same policy against actual Local and Podman/Docker workers. A restrictive session must refuse execution when the backend cannot enforce it. An externally supplied container must not be advertised as isolated solely because it exists. |
-| Controlled egress | Verify shell has no direct route while a separately authorized package fetch can succeed. The broker must identify the actor and call, enforce DNS/IP/redirect boundaries and limits, and keep credentials out of process environment and responses. |
-| Product profiles | Expose a broker-backed `dev` only after package tooling works with the approved egress route. Expose `auto` only once Duya can provision and verify an isolated container and independent worktree. Keep `host` explicitly unconfined; do not claim a shell command can be reliably categorized as safe by inspecting its text. |
-| Platforms | Validate native backends and target enforcement independently. Local Linux results are not macOS, Windows, or SSH results. |
+Use `/new dev` in the Linux TUI. It starts in the current workspace, with
+workspace writes, a private scratch/cache, and filesystem reads limited to the
+workspace and system runtime. It uses a fixed list of public npm, PyPI, and
+Cargo registry hosts; an existing narrower hostname list is respected. The
+default `/new` still inherits the active binding and does not select dev.
 
-The existing `network_hosts` list restricts the structured `/net` driver and
-isolates direct process networking. It does **not** proxy package managers or
-generic shell HTTP. Allowing a domain alone is not a data-loss boundary: an
-otherwise allowed host may accept uploads. Use a narrower package-fetch policy
-before changing the everyday `workspace` experience.
+Each Exec gets an authenticated Unix socket scoped to the session Actor and
+invocation. Linux mounts only that socket into the sandbox. Bubblewrap leaves
+the sandbox in a private network namespace; the bridge listens on its loopback
+interface and supplies `HTTP_PROXY`, `HTTPS_PROXY`, and
+`NO_PROXY=localhost,127.0.0.1` (and lowercase variants). It does not export
+the broker credential to the executed command. The loopback listener, tunnel
+tasks, socket and temporary directory close on normal completion or cancellation.
+
+The proxy handles HTTP GET/HEAD on port 80 and HTTPS CONNECT on port 443.
+The proxy and structured `/net` share exact hostname and public-address
+checks, with DNS resolved by the host and the checked addresses used for the
+connection. Bare IPs and private or reserved DNS answers are rejected in
+allowlisted mode. Denials emit structured `duya::egress` logs with actor, call,
+destination and reason, without request bodies or credentials. CONNECT is
+opaque TLS, not a method-, path-, upload-, or content-level allowlist.
+
+Use a host resolver that returns public addresses for approved registries.
+For example, Clash/Mihomo Fake-IP answers in `198.18.0.0/15` are correctly
+rejected. To test on such a host without changing its settings, use an isolated
+test mount namespace with real DNS answers for the registry. Run the live
+`DUYA_LIVE_EGRESS_TEST=1 npx vitest run apps/cli/src/tui-dev-egress-e2e.test.ts`
+gate (requires a built kernel, Linux, bwrap, curl and registry connectivity).
+
+## Third batch: container acceptance gates
+
+- A container backend must reuse the same Kernel-owned policy and broker,
+  not open ordinary container networking or create its own policy. Mount only
+  the job's authenticated Unix socket, not its host directory, use an
+  in-container loopback bridge, and verify that no other route is reachable.
+- Check actual Podman/Docker workers with a separate worktree and isolated
+  storage. Socket lifecycle, cancellation, mount placement, and absent broker
+  must fail closed. Expose `/new auto` only after those acceptance tests pass.
+- Validate macOS, Windows, and SSH independently. Linux results do not imply
+  enforcement on those platforms. An existing container alone is not a
+  security guarantee, nor can a host-shell command be made safe by inspecting
+  its text.

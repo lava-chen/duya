@@ -10,11 +10,41 @@ export function parseSecurityProfile(value: string | undefined): SecurityProfile
   return profile;
 }
 
+export type NewSessionProfile = SecurityProfile | "dev";
+export const newSessionProfiles = ["dev", ...securityProfiles] as const;
+
+const DEV_REGISTRIES = [
+  "registry.npmjs.org", "pypi.org", "files.pythonhosted.org",
+  "index.crates.io", "static.crates.io", "crates.io",
+];
+
+export function parseNewSessionProfile(value: string): NewSessionProfile {
+  return value === "dev" ? "dev" : parseSecurityProfile(value);
+}
+
 export function applySessionProfile(
   binding: EnvironmentBinding,
-  profile: SecurityProfile,
+  profile: NewSessionProfile,
 ): EnvironmentBinding {
   const previous = binding.overrides;
+  if (profile === "dev") {
+    if (binding.environment.kind !== "local") {
+      throw new Error("Dev egress is only available in a local Linux environment.");
+    }
+    const hosts = previous.network_hosts
+      ? DEV_REGISTRIES.filter(host => previous.network_hosts?.some(value => value.toLowerCase() === host))
+      : [...DEV_REGISTRIES];
+    if (hosts.length === 0) throw new Error("No development registries are allowed by the current destination list.");
+    return {
+      ...binding,
+      profile: "workspace",
+      overrides: {
+        network: "proxy", network_hosts: hosts, read_roots: [], write_roots: [],
+        deny_read: [...new Set([...previous.deny_read, "**/.env", "**/.env.*"])],
+        env: "clean", caches: "isolated", env_vars: {},
+      },
+    };
+  }
   // Selecting a profile must not silently carry custom exceptions into it.
   const restricted = profile !== "host";
   return {
