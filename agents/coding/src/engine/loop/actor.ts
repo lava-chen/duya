@@ -36,6 +36,10 @@ import {
   type ViewProjectionOptions,
 } from "../context/compaction.js";
 import {
+  deferStagedCompaction, discardStagedCompaction, maybeStageCompaction,
+  settleStagedCompactionBeforePark, tryInstallStagedCompaction,
+} from "../context/staged-compaction.js";
+import {
   buildCancelCleanupEntries,
   buildStaleSteerNote,
   buildTrapDeniedNote,
@@ -432,14 +436,10 @@ export function createCodingActor(
           ...projectionOptions,
           maskBeforeEntryId: rt.state.observationMaskBeforeEntryId ?? null,
         }));
+        const fixedTokens = Math.max(0, estimateRequestTokens(draft) - conversationTokens);
+        const compactionView = { entries: activeEntries, fixedTokens, policy, projection: projectionOptions };
         const decision = planCodingCompaction({
-          entries: activeEntries,
-          state: rt.state,
-          nowMs: Date.now(),
-          fixedTokens: Math.max(0, estimateRequestTokens(draft) - conversationTokens),
-          policy,
-          projection: projectionOptions,
-          modelProfile: profile,
+          ...compactionView, state: rt.state, nowMs: Date.now(), modelProfile: profile,
         });
 
         if (decision.action === "mask") {
@@ -448,19 +448,21 @@ export function createCodingActor(
             artifactDir,
           });
           draft = await assemble();
-        } else if (decision.action === "fold") {
-          await runEpochCompaction(rt, activeEntries, {
-            cutIndex: decision.cutIndex,
-            policy,
-            projection: projectionOptions,
-            reason: "auto",
-          });
+        } else if (decision.action === "fold" && (
+          !rt.state.stagedCompaction || rt.state.stagedCompaction.state === "discarded" ||
+          decision.viewTokens >= decision.budget * resolveCompactionPolicy(policy).hardTriggerRatio
+        )) {
+          const fold = { cutIndex: decision.cutIndex, policy, projection: projectionOptions, reason: "auto" as const, blockingStartedAt: performance.now() };
+          if (!(await tryInstallStagedCompaction(rt, compactionView, fold))) {
+            await runEpochCompaction(rt, activeEntries, fold);
+          }
           activeEntries = await rt.readEntries({
             stopAtEntryId: rt.state.compactionAnchorId ?? null,
           });
           draft = await assemble();
         }
 
+        await deferStagedCompaction(rt);
         const modelReq = await applyCodingModelHooks(draft, rt, rt.extensions);
         const outputLimit = context.knownWindow || policy.maxOutputTokens || policy.outputReserveTokens
           ? Math.min(modelReq.maxTokens ?? context.outputReserve, context.outputReserve)
@@ -560,6 +562,14 @@ export function createCodingActor(
           ],
         });
 
+        // Prefetch only while the user is about to regain control or during a
+        // foreground shell call. Never launch it concurrently with a normal model request.
+        if (!rt.state.delegatedTask && (!toolCalls.length || toolCalls.some(call =>
+          call.toolName === "bash" && call.input.background !== true))) {
+          const entries = await rt.readEntries({ stopAtEntryId: rt.state.compactionAnchorId ?? rt.baseEntryId ?? null });
+          await maybeStageCompaction(rt, { ...compactionView, entries }).catch(() => {});
+        }
+
         if (toolCalls.length === 0) {
           await finishDelegatedTask(rt);
           return;
@@ -577,11 +587,15 @@ export function createCodingActor(
             activeCallId = id;
           },
         });
-        if (queueStatus !== "done") return;
+        if (queueStatus !== "done") {
+          await discardStagedCompaction(rt);
+          return;
+        }
 
         await drainAndCommitSteers(rt);
       }
 
+      await deferStagedCompaction(rt);
       const message =
         `Coding Agent reached the ${maxSteps}-step limit. Send a new message to continue from the saved results.`;
       const detail = {
@@ -621,6 +635,7 @@ export function createCodingActor(
       });
       await finishDelegatedTask(rt);
     } catch (err) {
+      await discardStagedCompaction(rt);
       if (isCancelledError(err)) {
         rt.kernel.resetAbortSignal();
         const zombieTrapIds = activePendingTraps(rt.state).map((t) => t.trapId);
@@ -742,7 +757,12 @@ export function createCodingActor(
       }
     },
 
+    async onBeforeIdlePark(rt) {
+      await settleStagedCompactionBeforePark(rt);
+    },
+
     async onResume(rt: RuntimeHandle<CodingControlState>): Promise<void> {
+      await discardStagedCompaction(rt);
       if (await finishDelegatedTask(rt)) return;
       const traps = activePendingTraps(rt.state);
       if (
@@ -1090,6 +1110,7 @@ export function createCodingActor(
 
       // Explicit manual compaction command (`/compact` payload).
       if (payload.kind === "compact") {
+        await discardStagedCompaction(rt);
         const activeEntries = await rt.readEntries({
           stopAtEntryId: rt.state.compactionAnchorId ?? rt.baseEntryId ?? null,
         });

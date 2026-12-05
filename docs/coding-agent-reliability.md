@@ -33,3 +33,29 @@ and local scripted model responses.
 - Managed Bash has bounded logs but no PTY, stdin, or process reattachment after Kernel restart.
 - Worktrees are an explicit workspace operation. Delegating to multiple Workers does not isolate their writes into separate worktrees.
 - Initial rule discovery uses workspace ancestry; deeper rule discovery as a task enters additional directories is a separate capability.
+
+### Staged context compaction
+
+Coding can precompute a candidate summary when a safe cut exists and the
+estimated input after an L1 masking preview reaches 80% of the hard watermark.
+It starts at most one attempt per epoch and model profile, while idle after a
+response or during a foreground Bash call. It is skipped without a known model
+window or an unambiguous model grant. The candidate reads the unmasked durable
+history and leaves both the conversation head and the official context epoch
+unchanged. A candidate body is written as a detached entry at a safe checkpoint;
+only its metadata lives in the control state.
+
+At the hard watermark, Coding validates the source range against the active
+branch and forecasts the remaining input with the full current tail. It installs
+a fitting candidate in one checkpoint, joins a fitting in-flight request, or
+falls back to synchronous compaction. Ordinary model requests preempt unresolved
+speculation. Manual compaction remains synchronous; a new actor lease discards an
+old candidate instead of trusting it. Speculative calls have an 18-second deadline
+and no retries; model quota is still shared even though the call does not consume
+a foreground step. Set `precompute: false` in the Coding compaction policy to
+disable staging without disabling regular compaction.
+
+`coding.compaction_installed` records ready/join/synchronous delivery and
+foreground blocking milliseconds; `coding.compaction_stage_discarded` records
+provider-reported tokens from completed unused chunks. Cancelled calls that do
+not report usage are not estimated in the discard metric.

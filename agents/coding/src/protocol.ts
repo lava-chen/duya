@@ -141,6 +141,21 @@ export interface CodingSubagentInbox {
   wait?: { actorId: string; turnId: string; toolCallId: string };
 }
 
+export interface CodingCompactionStage {
+  version: 1;
+  epoch: number;
+  modelProfile: string;
+  sourceHeadId: string;
+  startEntryId: string;
+  endEntryId: string;
+  tailStartEntryId: string;
+  sourceDigest: string;
+  estimatedSavedTokens: number;
+  generatedTokens?: number;
+  state: "running" | "ready" | "discarded";
+  entryId?: string;
+}
+
 export interface CodingControlState extends ConversationControlState {
   subagentInbox?: CodingSubagentInbox;
   /** Identity and lifecycle mode of the currently delegated child task. */
@@ -175,6 +190,8 @@ export interface CodingControlState extends ConversationControlState {
   observationMaskBeforeEntryId?: string | null;
   /** Monotonic epoch counter, incremented by every L2 snapshot. */
   compactionEpoch?: number;
+  /** Provisional summary metadata only; never read by the prompt projection. */
+  stagedCompaction?: CodingCompactionStage;
   /** Wall-clock time of the last committed model call; drives cache-expiry opportunistic compaction. */
   lastModelCallAtMs?: number | null;
   /**
@@ -189,6 +206,8 @@ export interface CodingControlState extends ConversationControlState {
  * with optional fields so generic conversation clients keep rendering `summary`.
  */
 export interface CodingCompactionEntry extends ConversationCompactionEntry {
+  delivery?: "staged_ready" | "staged_join" | "synchronous";
+  blockingMs?: number;
   format?: "structured/v1" | "degraded/v1";
   epoch?: number;
   /** First entry kept verbatim after this snapshot; `null` when everything was folded. */

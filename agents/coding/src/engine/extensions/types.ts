@@ -228,6 +228,8 @@ export interface ExecutionStrategy<TControl extends CommonControlState = CommonC
   ): Promise<void>;
   /** Invoked at startup after bootstrap/recovery when an in-flight turn should resume. */
   onResume?(rt: RuntimeHandle<TControl>): Promise<void>;
+  /** Finish optional, process-local work before the idle checkpoint releases the lease. */
+  onBeforeIdlePark?(rt: RuntimeHandle<TControl>): Promise<void>;
   /** Invoked on each channel message (`user_msg` / `steer` / `trap_resolved` / `child_exited` / custom). */
   onMessage(msg: ChannelMessage, rt: RuntimeHandle<TControl>): Promise<void>;
 }

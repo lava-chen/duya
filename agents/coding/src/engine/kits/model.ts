@@ -8,6 +8,7 @@ export interface InvokeModelOptions {
   idempotencyKey?: string | null;
   stream?: boolean;
   timeoutMs?: number | null;
+  signal?: AbortSignal;
   maxAttempts?: number;
   baseDelayMs?: number;
   maxDelayMs?: number;
@@ -50,7 +51,7 @@ export async function invokeModel<TControl extends CommonControlState>(
         idempotencyKey: options.idempotencyKey ?? null,
         stream: options.stream ?? true,
         timeoutMs: options.timeoutMs ?? null,
-        signal: rt.abortSignal,
+        signal: options.signal ? AbortSignal.any([rt.abortSignal, options.signal]) : rt.abortSignal,
         onStart: (callId) => {
           currentCallId = callId;
           options.onStart?.(callId);

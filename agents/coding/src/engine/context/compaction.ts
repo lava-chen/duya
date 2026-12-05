@@ -37,6 +37,8 @@ import {
 export interface CodingCompactionPolicy extends WorkingBudgetConfig {
   /** Set false to disable automatic compaction (manual `/compact` still works). */
   enabled?: boolean;
+  /** Precompute below the hard watermark when a known model window is available. */
+  precompute?: boolean;
   /** Hard watermark that forces L1/L2. Default 0.90. */
   hardTriggerRatio?: number;
   /** If L1 masking cannot bring the view below this ratio, escalate to an L2 snapshot. Default 0.80. */
@@ -87,6 +89,7 @@ export function resolveCompactionPolicy(policy: CodingCompactionPolicy = {}): Re
   const context = resolveContextBudget(policy);
   return {
     enabled: policy.enabled ?? true,
+    precompute: policy.precompute ?? true,
     hardTriggerRatio: policy.hardTriggerRatio ?? DEFAULTS.hardTriggerRatio,
     postMaskTargetRatio: policy.postMaskTargetRatio ?? DEFAULTS.postMaskTargetRatio,
     cacheTtlMs: policy.cacheTtlMs ?? DEFAULTS.cacheTtlMs,
@@ -284,6 +287,7 @@ export interface RunEpochCompactionOptions {
   readonly policy?: CodingCompactionPolicy;
   readonly projection?: ViewProjectionOptions;
   readonly reason?: "auto" | "manual";
+  readonly blockingStartedAt?: number;
 }
 
 function extractText(content: ReadonlyArray<{ type: string; text?: string }>): string {
@@ -294,38 +298,46 @@ function extractText(content: ReadonlyArray<{ type: string; text?: string }>): s
     .trim();
 }
 
-/**
- * L2: folds `entries[..cutIndex)` into an incremental structured snapshot and starts a
- * new epoch. The anchor moves to the first tail entry, so the verbatim tail (which
- * precedes the snapshot entry in the DAG) stays in the next lazy window read.
- *
- * Never throws for summarizer failures: it commits a degraded snapshot instead so a
- * compaction problem cannot take down the main loop. Cancellation still propagates.
- */
-export async function runEpochCompaction(
-  rt: RuntimeHandle<CodingControlState>,
+
+// Preparation freezes the source range and model; installing is a separate foreground decision.
+interface EpochPreparation {
+  folded: ReadonlyArray<StateEntryRecord>;
+  segments: ReturnType<typeof renderHistorySegments>;
+  previous: CodingCompactionEntry | null;
+  tailStartEntryId: string | null;
+  lastFoldedId: string;
+  pinnedUserMessages: string[];
+  epoch: number;
+  profile: string;
+  policy: ResolvedPolicy;
+}
+
+export function prepareEpochCompaction(
+  state: Pick<CodingControlState, "compactionEpoch" | "modelProfile">,
   entries: ReadonlyArray<StateEntryRecord>,
   options: RunEpochCompactionOptions = {},
-): Promise<string | null> {
+): EpochPreparation | null {
   const policy = resolveCompactionPolicy(options.policy);
   const { snapshotIndex, conversationIndices } = layoutActiveWindow(entries);
   const cutIndex = options.cutIndex;
-  const foldIndices =
-    cutIndex === undefined ? conversationIndices : conversationIndices.filter((i) => i < cutIndex);
-  if (foldIndices.length === 0) return null;
-  const folded = foldIndices.map((i) => entries[i]!);
-  const tailStartEntryId = cutIndex === undefined ? null : (entries[cutIndex]?.entry_id ?? null);
+  const foldIndices = cutIndex === undefined ? conversationIndices : conversationIndices.filter(i => i < cutIndex);
+  if (!foldIndices.length) return null;
+  const folded = foldIndices.map(i => entries[i]!);
   const previous = snapshotIndex >= 0 ? asCompactionEntry(entries[snapshotIndex]!.data) : null;
+  const segments = renderHistorySegments(projectCodingMessages(folded, { ...options.projection, historyOnly: true }));
+  if (!segments.length && !previous) return null;
+  return { folded, segments, previous, policy, epoch: (state.compactionEpoch ?? 0) + 1, profile: state.modelProfile,
+    tailStartEntryId: cutIndex === undefined ? null : (entries[cutIndex]?.entry_id ?? null),
+    lastFoldedId: folded[folded.length - 1]!.entry_id,
+    pinnedUserMessages: mergePinnedUserMessages(previous?.pinnedUserMessages ?? [], folded, policy.pinnedUserMessageTokens) };
+}
 
-  const history = projectCodingMessages(folded, { ...options.projection, historyOnly: true });
-  const segments = renderHistorySegments(history);
-  if (segments.length === 0 && !previous) return null;
-
-  await rt.emit({
-    topic: "agent.progress",
-    payload: { phase: "compacting", entryCount: folded.length, reason: options.reason ?? "auto" },
-  });
-
+export async function generateEpochCompaction(
+  rt: RuntimeHandle<CodingControlState>, prepared: EpochPreparation,
+  signal?: AbortSignal,
+  onUsage?: (tokens: number) => void,
+): Promise<CodingCompactionEntry | null> {
+  const { folded, segments, previous, policy, lastFoldedId, tailStartEntryId, epoch, profile } = prepared;
   const previousSummary = previous?.summary ?? "";
   const chunkRoom = Math.min(
     Math.floor(policy.budget * policy.summaryChunkRatio),
@@ -334,7 +346,6 @@ export async function runEpochCompaction(
   );
   const chunks = segments.length > 0 && chunkRoom >= 64
     ? chunkSegments(segments, chunkRoom) : [];
-  const lastFoldedId = folded[folded.length - 1]!.entry_id;
 
   let summary = previousSummary;
   let degradedReason: string | null = segments.length > 0 && chunks.length === 0
@@ -358,14 +369,18 @@ export async function runEpochCompaction(
     try {
       const { response } = await invokeModel(
         rt,
-        rt.state.modelProfile,
+        profile,
         request,
         {
-          idempotencyKey: `compact:${lastFoldedId}:${index}`,
+          idempotencyKey: signal ? `precompact:${epoch}:${lastFoldedId}:${index}` : `compact:${lastFoldedId}:${index}`,
+          ...(signal ? { signal, timeoutMs: 18_000, maxAttempts: 1 } : {}),
           stream: false,
           emitDeltas: false,
         },
       );
+      const usage = response.usage;
+      if (usage) onUsage?.((usage.inputTokens ?? 0) + (usage.cacheReadTokens ?? 0) +
+        (usage.cacheWriteTokens ?? 0) + (usage.outputTokens ?? 0));
       const text = extractText(response.content);
       if (!text) {
         degradedReason = "empty summary";
@@ -380,35 +395,60 @@ export async function runEpochCompaction(
   }
 
   const degraded = degradedReason !== null;
-  const epoch = (rt.state.compactionEpoch ?? 0) + 1;
-  const entryId = `e_${crypto.randomUUID()}`;
-  const data: CodingCompactionEntry = {
+  if (signal && (signal.aborted || degraded)) return null;
+  return {
     kind: "conversation.compaction",
     summary: degraded ? buildDegradedSnapshot(previousSummary, folded, degradedReason!) : summary,
     compactedUpToEntryId: lastFoldedId,
     format: degraded ? "degraded/v1" : "structured/v1",
     epoch,
     tailStartEntryId,
-    pinnedUserMessages: mergePinnedUserMessages(
-      previous?.pinnedUserMessages ?? [],
-      folded,
-      policy.pinnedUserMessageTokens,
-    ),
+    pinnedUserMessages: prepared.pinnedUserMessages,
     ...(degraded ? { degraded: true } : {}),
   };
+}
 
+/** One commit changes the effective history and its epoch, never during generation. */
+export async function installEpochCompaction(
+  rt: RuntimeHandle<CodingControlState>, data: CodingCompactionEntry,
+): Promise<string> {
+  const entryId = `e_${crypto.randomUUID()}`;
   await rt.commit({
+    expectedHeadId: rt.headEntryId,
     controlState: {
       ...rt.state,
-      compactionAnchorId: tailStartEntryId ?? entryId,
-      compactionEpoch: epoch,
+      stagedCompaction: undefined,
+      compactionAnchorId: data.tailStartEntryId ?? entryId,
+      compactionEpoch: data.epoch,
       observationMaskBeforeEntryId: null,
       lastViewRewriteEntryId: entryId,
     },
     appendEntries: [{ entryId, kind: "conversation.compaction", data }],
+    events: [{ event_type: "coding.compaction_installed", payload: {
+      delivery: data.delivery ?? "synchronous", blocking_ms: data.blockingMs ?? 0,
+      staged_tokens: data.delivery === "staged_ready" || data.delivery === "staged_join"
+        ? rt.state.stagedCompaction?.generatedTokens ?? 0 : 0,
+    } }],
   });
 
   return entryId;
+}
+
+/** Synchronous fallback retains degraded summaries on ordinary provider errors. */
+export async function runEpochCompaction(
+  rt: RuntimeHandle<CodingControlState>,
+  entries: ReadonlyArray<StateEntryRecord>,
+  options: RunEpochCompactionOptions = {},
+): Promise<string | null> {
+  const prepared = prepareEpochCompaction(rt.state, entries, options);
+  if (!prepared) return null;
+  await rt.emit({
+    topic: "agent.progress",
+    payload: { phase: "compacting", entryCount: prepared.folded.length, reason: options.reason ?? "auto" },
+  });
+  const started = options.blockingStartedAt ?? performance.now();
+  const data = await generateEpochCompaction(rt, prepared);
+  return data ? installEpochCompaction(rt, { ...data, delivery: "synchronous", blockingMs: Math.round(performance.now() - started) }) : null;
 }
 
 /** Manual `/compact`: folds the entire active window into a new epoch. */

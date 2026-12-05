@@ -1,3 +1,4 @@
+import { discardStagedCompaction } from "./context/staged-compaction.js";
 import { createMcpInstallExtension } from "./extensions/mcp-install.js";
 import {
   runAgent,
@@ -245,6 +246,7 @@ export async function createCodingAgentDefinition(
       name: "compact",
       description: "Summarize the active coding context",
       async execute(_argument, rt) {
+        await discardStagedCompaction(rt);
         const entries = await rt.readEntries({ stopAtEntryId: rt.state.compactionAnchorId ?? rt.baseEntryId ?? null });
         const policy = await resolveProfileBudget(rt.resources, rt.state.modelProfile, options.compaction);
         const anchor = await runCodingCompaction(rt, entries, { policy });

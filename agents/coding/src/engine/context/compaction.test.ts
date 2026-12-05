@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import type { ContentBlock } from "@duya/ai/schema";
 import type { CommitPatch, RuntimeHandle } from "../shared.js";
 import type { StateEntryRecord } from "@duya/protocol";
@@ -11,6 +11,9 @@ import {
   type CodingCompactionPolicy,
 } from "./compaction.js";
 import { buildCodingModelRequest } from "./prompt-builder.js";
+import {
+  discardStagedCompaction, maybeStageCompaction, tryInstallStagedCompaction,
+} from "./staged-compaction.js";
 import { projectCodingMessages } from "./projector.js";
 
 function makeEntry(
@@ -326,7 +329,7 @@ describe("planCodingCompaction", () => {
 
 function createMockRuntime(
   initial: CodingControlState,
-  opts: { onInvoke?: (resource: string, action: string, args: unknown) => Promise<unknown> } = {},
+  opts: { onInvoke?: (resource: string, action: string, args: unknown) => Promise<unknown>; headEntryId?: string; modelPolicy?: "allow" | "ask" } = {},
 ) {
   let state = initial;
   const commits: Array<CommitPatch<CodingControlState>> = [];
@@ -334,7 +337,8 @@ function createMockRuntime(
 
   const rt = {
     actorId: "actor_1",
-    headEntryId: "e_head",
+    headEntryId: opts.headEntryId ?? "e_head",
+    abortSignal: new AbortController().signal,
     baseEntryId: null,
     mounts: [{ virtual_path: "/workspace", mode: "read_write" }],
     extensions: [],
@@ -352,6 +356,9 @@ function createMockRuntime(
           return [{
             resource_pattern: "/fs", actions: ["write"], policy: "allow",
             revoked_at_ms: null, expires_at_ms: null, constraints: { path_prefixes: null },
+          }, {
+            resource_pattern: "/models/default", actions: ["complete"], policy: opts.modelPolicy ?? "allow",
+            revoked_at_ms: null, expires_at_ms: null, constraints: {},
           }];
         },
       },
@@ -488,5 +495,106 @@ describe("Coding model prompt stability", () => {
     expect(next.messages.at(-1)).toEqual({
       role: "user", content: [{ type: "text", text: "tool became unavailable" }],
     });
+  });
+});
+
+describe("two-phase compaction", () => {
+  const policy = { contextWindow: 8_000, maxWorkingTokens: 3_200, summaryMaxTokens: 250, summaryChunkRatio: 1, keepRecentSteps: 2, pinnedUserMessageTokens: 180 };
+  const verbose = (size: number) => "user context ".repeat(size);
+  const entries = Array.from({ length: 14 }, (_, i) => i % 2
+    ? assistantEntry(i + 1, [{ type: "text", text: verbose(63) }])
+    : userEntry(i + 1, verbose(55)));
+  const view = { entries, policy, fixedTokens: 200 };
+  const fold = { cutIndex: 12, policy };
+  const response = { call_id: "staged-call", output: {
+    content: [{ type: "text", text: "Compact candidate with test outcomes." }],
+    usage: { inputTokens: 100, outputTokens: 16 },
+  } };
+  function fixture(invoke: () => Promise<unknown>) {
+    const call = vi.fn(invoke);
+    return { ...createMockRuntime(baseState(), { headEntryId: "e_14", onInvoke: call }), call };
+  }
+
+  it("keeps the candidate outside the official DAG, adopts it once, and preserves newly appended work", async () => {
+    const mock = fixture(async () => response);
+    const prompt = JSON.stringify(projectCodingMessages(entries));
+    await maybeStageCompaction(mock.rt, view);
+    await vi.waitFor(() => expect(mock.call).toHaveBeenCalledOnce());
+    await new Promise(resolve => setImmediate(resolve));
+    expect(mock.getState()).toMatchObject({ compactionEpoch: 0, compactionAnchorId: null, stagedCompaction: { state: "running" } });
+    expect(mock.commits).toHaveLength(1);
+    expect(mock.commits[0]!.appendEntries).toBeUndefined();
+    expect(JSON.stringify(projectCodingMessages(entries))).toBe(prompt);
+    const next = [...entries, userEntry(15, "New user constraint that must remain verbatim")];
+    expect(await tryInstallStagedCompaction(mock.rt, { ...view, entries: next }, fold)).toBe(true);
+    expect(mock.call).toHaveBeenCalledOnce();
+    expect(mock.commits[1]).toMatchObject({ headEntryId: "e_14", appendEntries: [
+      { kind: "coding.compaction_candidate", parentId: null, data: { summary: "Compact candidate with test outcomes." } },
+    ] });
+    expect(mock.commits[2]!.appendEntries?.[0]?.data).toMatchObject({ delivery: "staged_ready", epoch: 1 });
+    const snapshot = mock.commits[2]!.appendEntries![0]!.data as unknown as StateEntryRecord["data"];
+    expect(JSON.stringify(projectCodingMessages([...next, makeEntry(16, "conversation.compaction", snapshot)])))
+      .toContain("New user constraint that must remain verbatim");
+    expect(mock.getState().stagedCompaction).toBeUndefined();
+  });
+
+  it("joins a single in-flight request and never launches a second speculative summary in the epoch", async () => {
+    let release!: (value: typeof response) => void;
+    const mock = fixture(() => new Promise(resolve => { release = resolve; }));
+    await maybeStageCompaction(mock.rt, view);
+    await maybeStageCompaction(mock.rt, view);
+    const install = tryInstallStagedCompaction(mock.rt, view, fold);
+    expect(mock.call).toHaveBeenCalledOnce();
+    release(response);
+    expect(await install).toBe(true);
+    expect(mock.commits.at(-1)!.appendEntries?.[0]?.data).toMatchObject({ delivery: "staged_join" });
+  });
+
+  it("rejects a stale prefix, oversized retained tail, and provider failure without installing a candidate", async () => {
+    for (const scenario of ["rewind", "oversized", "provider error"] as const) {
+      const mock = fixture(async () => {
+        if (scenario === "provider error") throw new Error("rate limit");
+        return response;
+      });
+      await maybeStageCompaction(mock.rt, view);
+      const changed = scenario === "rewind" ? [userEntry(1, "New branch", { isSteer: false }), ...entries.slice(1)]
+        .map((entry, index) => index === 0 ? { ...entry, entry_id: "new-root" } : entry)
+        : scenario === "oversized" ? [...entries, userEntry(15, verbose(2500))] : entries;
+      expect(await tryInstallStagedCompaction(mock.rt, { ...view, entries: changed }, fold)).toBe(false);
+      expect(mock.getState().compactionEpoch).toBe(0);
+      expect(mock.getState().stagedCompaction?.state).toBe("discarded");
+      expect(mock.commits.every(patch => !patch.appendEntries)).toBe(true);
+      await discardStagedCompaction(mock.rt);
+    }
+  });
+
+  it("does not speculate when the model requires approval", async () => {
+    const call = vi.fn(async () => response);
+    const mock = createMockRuntime(baseState(), { headEntryId: "e_14", modelPolicy: "ask", onInvoke: call });
+    await maybeStageCompaction(mock.rt, view);
+    expect(call).not.toHaveBeenCalled();
+    expect(mock.commits).toHaveLength(0);
+  });
+
+  it("invalidates a ready candidate when resuming in a fresh runtime", async () => {
+    const mock = fixture(async () => response);
+    await maybeStageCompaction(mock.rt, view);
+    await new Promise(resolve => setImmediate(resolve));
+    const readyState = { ...mock.getState(), stagedCompaction: {
+      ...mock.getState().stagedCompaction!, state: "ready" as const, entryId: "detached", generatedTokens: 116,
+    } };
+    const recovered = createMockRuntime(readyState, { headEntryId: "e_14" });
+    await discardStagedCompaction(recovered.rt);
+    expect(await tryInstallStagedCompaction(recovered.rt, view, fold)).toBe(false);
+    expect(recovered.getState().compactionEpoch).toBe(0);
+    expect(recovered.getState().stagedCompaction?.state).toBe("discarded");
+    expect(recovered.commits[0]!.events?.[0]?.payload).toEqual({ generated_tokens: 116 });
+  });
+
+  it("does not spend a model call when L1 masking alone brings the view below the precompute watermark", async () => {
+    const mock = fixture(async () => response);
+    await maybeStageCompaction(mock.rt, { ...view, entries: buildConversation(9, 1800) });
+    expect(mock.call).not.toHaveBeenCalled();
+    expect(mock.commits).toHaveLength(0);
   });
 });

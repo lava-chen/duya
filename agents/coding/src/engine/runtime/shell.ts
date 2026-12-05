@@ -595,6 +595,7 @@ export async function runHarnessShell<TControl extends CommonControlState>(
         continue;
       }
 
+      await strategy.onBeforeIdlePark?.(rt);
       const outcome = await rt.parkWithOutcome({ reason: "idle" });
       if (outcome.status === "parked") return;
     }
