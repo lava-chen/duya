@@ -49,11 +49,15 @@ when its profile points at the same endpoint.
 | `auto-start` | Reuse a healthy service, otherwise start the configured local command. | Apply `on_exit` only to an owned process. |
 | `managed` | Start a local foreground command and reject a healthy endpoint already served by an unowned process. | Apply `on_exit` to the owned process group. |
 
-`on_exit = "stop"` stops the process group on normal Kernel shutdown, including
-`SIGTERM`. `detach` intentionally leaves a successfully started service running.
-Failed starts are cleaned up even in detach mode. Use commands that run in
-the foreground and don't leave their process group. `SIGKILL` of the Kernel
-cannot guarantee cleanup; an external supervisor is required if that matters.
+`on_exit = "stop"` stops the owned service on normal Kernel shutdown, including
+`SIGTERM`. On Linux, the foreground supervisor gets up to eight seconds to
+shut down its children before the Kernel terminates the original process
+group. This lets Strata clean up its engine even when the engine has a
+separate process group. The fallback does not guarantee cleanup of a separate
+group if its supervisor crashes, ignores the signal, or the Kernel is
+killed with `SIGKILL`. Use a service supervisor if you need that guarantee.
+`detach` intentionally leaves a successfully started service running; failed
+starts are cleaned up even in detach mode.
 
 ## Readiness and routing
 
@@ -89,3 +93,19 @@ node apps/cli/scripts/local-model-service-e2e.mjs
 The test uses an isolated Kernel and a disposable HTTP model server. Set
 `DUYA_TEST_STRATA_URL=http://127.0.0.1:18876/v1` to also run one short
 request against an already running Strata service; the test never stops it.
+
+To test **managed** Strata instead of merely reusing it, omit
+`DUYA_TEST_STRATA_URL` and run:
+
+```sh
+DUYA_TEST_STRATA_BIN=/absolute/path/to/strata \
+DUYA_TEST_STRATA_PROFILE=/absolute/path/to/run.profile.json \
+node apps/cli/scripts/local-model-service-e2e.mjs
+```
+
+The test selects a separate loopback port and data directory. It verifies that
+the first inference starts Strata, a response arrives, and the Kernel's
+shutdown closes the listener and lets Strata remove its own readiness
+record. Only run against real weights if there is enough free memory for a
+separate instance. Add `DUYA_TEST_STRATA_MOCK=1` for the real Strata launcher
+with its scripted engine (no model weights or GPU).

@@ -21,6 +21,8 @@ use url::{Host, Url};
 
 const PROBE_TIMEOUT: Duration = Duration::from_secs(2);
 const PROBE_INTERVAL: Duration = Duration::from_millis(100);
+#[cfg(target_os = "linux")]
+const STOP_GRACE: Duration = Duration::from_secs(8);
 const RESTART_COOLDOWN: Duration = Duration::from_secs(1);
 const MAX_HEALTH_BODY: usize = 1024 * 1024;
 
@@ -185,6 +187,21 @@ impl OwnedProcess {
     }
 
     async fn stop(mut self) {
+        #[cfg(target_os = "linux")]
+        if matches!(self.exited(), Ok(false)) {
+            // Give the foreground supervisor time to close its engine, which may be
+            // in a different process group. Keep the leader unreaped until cleanup.
+            if let Ok(pid) = libc::pid_t::try_from(self.id) {
+                // SAFETY: the PID belongs to this unreaped child.
+                unsafe { libc::kill(pid, libc::SIGTERM) };
+            }
+            let _ = timeout(STOP_GRACE, async {
+                while matches!(self.exited(), Ok(false)) {
+                    sleep(Duration::from_millis(20)).await;
+                }
+            })
+            .await;
+        }
         self.kill();
         let _ = self.child.wait().await;
         // Never signal the numeric group twice after reaping its leader.
