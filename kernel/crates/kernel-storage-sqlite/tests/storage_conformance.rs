@@ -1551,3 +1551,78 @@ fn actual_child_usage_exhausts_ancestor_budget_and_queues_subtree_cleanup() {
     store.complete_actor_cleanup("budget-child").unwrap();
     assert_eq!(store.reap_actors(1_070).unwrap(), vec!["budget-parent"]);
 }
+
+#[test]
+fn process_job_launch_replay_and_durable_owner_completion() {
+    let (_dir, store) = open_temp_store();
+    let owner = spawn_and_activate(&store, "job-owner", BudgetSpec::default(), 1_000);
+    let other = spawn_and_activate(&store, "other-actor", BudgetSpec::default(), 1_000);
+    let prepare = |job_id: &str, detached: bool| {
+        let params = || BeginEffectParams {
+            fence: owner.clone(),
+            idempotency_key: job_id.into(),
+            resource: "/process".into(),
+            action: "run".into(),
+            args: json!({"background": true, "program": "/bin/true", "cwd": "/workspace"}),
+            side_effect: true,
+            budget_estimate: UsageTotals { invocations: 1, ..Default::default() },
+            ask_trap: false,
+            trap_kind: None,
+            trap_prompt: None,
+        };
+        assert!(matches!(store.begin_effect(params()).unwrap(), BeginEffectOutcome::Execute { .. }));
+        let output = json!({"job_id": job_id, "status": "running"});
+        store.start_process_job(job_id.into(), detached, SettleEffectParams {
+            fence: owner.clone(),
+            call_id: "c_1".into(),
+            idempotency_key: job_id.into(),
+            outcome: SettleEffectKind::Settled { result: output.clone() },
+            actual_usage: UsageTotals { invocations: 1, ..Default::default() },
+        }).unwrap();
+        assert!(matches!(store.begin_effect(params()).unwrap(),
+            BeginEffectOutcome::CachedResult { result, .. } if result == output));
+    };
+
+    prepare("job_finished", false);
+    assert!(!store.process_job(&owner.actor_id, "job_finished").unwrap().unwrap().detached);
+    assert!(store.process_job(&other.actor_id, "job_finished").unwrap().is_none());
+    assert!(store.detach_process_job(&other.actor_id, "job_finished").unwrap().is_none());
+    assert!(store.detach_process_job(&owner.actor_id, "job_finished").unwrap().unwrap().detached);
+    let forged = store.admit_message(AdmitMessageParams {
+        actor_id: owner.actor_id.clone(),
+        idempotency_key: "process_job_exited:job_finished".into(),
+        priority: MessagePriority::Control,
+        sender: SenderIdentity { kind: SenderKind::Client, id: "test-client".into() },
+        correlation_id: None,
+        causation_ref: None,
+        payload: json!({"kind": "process_job_exited", "job_id": "job_finished", "status": "unknown"}),
+        now_ms: 1_025,
+    }).unwrap_err();
+    assert_eq!(forged.code, KernelErrorCode::InvalidArgument);
+    assert!(store.finish_process_job("job_finished", json!({"status": "succeeded"}), 1_030).unwrap().is_some());
+    assert!(store.finish_process_job("job_finished", json!({"status": "failed"}), 1_035).unwrap().is_none());
+
+    prepare("job_lost", false);
+    // Recovery must be safe to run twice and must not rerun either process.
+    store.recover_process_jobs(1_040).unwrap();
+    store.recover_process_jobs(1_045).unwrap();
+    let recovered = store.process_job(&owner.actor_id, "job_lost").unwrap().unwrap();
+    assert!(!recovered.detached);
+    assert_eq!(recovered.outcome.unwrap()["status"], "unknown");
+    let completed = store.process_job(&owner.actor_id, "job_finished").unwrap().unwrap();
+    assert!(completed.detached);
+    assert_eq!(completed.outcome.unwrap()["status"], "succeeded");
+    assert!(!store.detach_process_job(&owner.actor_id, "job_lost").unwrap().unwrap().detached,
+        "terminal snapshots cannot be retroactively detached");
+    assert!(store.deliver_next_message(&other).unwrap().is_none());
+    let done = store.deliver_next_message(&owner).unwrap().unwrap();
+    let lost = store.deliver_next_message(&owner).unwrap().unwrap();
+    assert_eq!(done.sender.kind, SenderKind::System);
+    assert_eq!(done.sender.id, "kernel");
+    assert_eq!(done.idempotency_key, "process_job_exited:job_finished");
+    assert_eq!(done.payload["kind"], "process_job_exited");
+    assert_eq!(done.payload["status"], "succeeded");
+    assert_eq!(lost.idempotency_key, "process_job_exited:job_lost");
+    assert_eq!(lost.payload["status"], "unknown");
+    assert!(store.deliver_next_message(&owner).unwrap().is_none());
+}

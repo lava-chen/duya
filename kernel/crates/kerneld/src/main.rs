@@ -153,6 +153,7 @@ async fn main() {
             let drivers = Arc::new(DriverDispatcher::with_sandbox_mode(sandbox_mode));
             let mut host_cfg = KernelHostConfig::new(&socket_path, dur_label);
             host_cfg.allow_sandbox_bypass = allow_sandbox_bypass;
+            host_cfg.process_job_log_dir = Some(data_dir.join("process-jobs"));
             let host = KernelHost::new(host_cfg, storage, drivers);
 
             let shutdown = CancellationToken::new();

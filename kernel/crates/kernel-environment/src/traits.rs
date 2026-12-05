@@ -61,10 +61,14 @@ pub struct ProcessOutcome {
     pub sandbox: ProcessSandboxInfo,
 }
 
+/// In-process observer used by a local job supervisor; does not queue output.
+pub type ProcessOutputObserver = Arc<dyn Fn(&'static str, &[u8]) + Send + Sync>;
+
 pub struct ProcessIo {
     pub actor_id: String,
     pub cancel: CancellationToken,
     pub delta_tx: Option<mpsc::UnboundedSender<JsonValue>>,
+    pub observe_output: Option<ProcessOutputObserver>,
 }
 
 /// Long-lived handle to an execution environment (local machine, SSH worker, container).

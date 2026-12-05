@@ -347,6 +347,47 @@ impl KernelStorage for SqliteStorage {
         self.exec_write(move |c| run_isolated(c, |c| tx::admit_message(c, params)))
     }
 
+    fn start_process_job(
+        &self,
+        job_id: String,
+        detached: bool,
+        launch: SettleEffectParams,
+    ) -> Result<(), KernelError> {
+        self.exec_write(move |c| run_isolated(c, |c| tx::start_process_job(c, &job_id, detached, launch)))
+    }
+
+    fn process_job(
+        &self,
+        actor_id: &str,
+        job_id: &str,
+    ) -> Result<Option<kernel_core::ProcessJobState>, KernelError> {
+        self.exec_read(|c| tx::process_job(c, actor_id, job_id))
+    }
+
+    fn detach_process_job(
+        &self,
+        actor_id: &str,
+        job_id: &str,
+    ) -> Result<Option<kernel_core::ProcessJobState>, KernelError> {
+        let actor_id = actor_id.to_owned();
+        let job_id = job_id.to_owned();
+        self.exec_write(move |c| run_isolated(c, |c| tx::detach_process_job(c, &actor_id, &job_id)))
+    }
+
+    fn finish_process_job(
+        &self,
+        job_id: &str,
+        outcome: duya_protocol::JsonValue,
+        now_ms: TimestampMs,
+    ) -> Result<Option<(String, AdmitMessageOutcome)>, KernelError> {
+        let job_id = job_id.to_owned();
+        self.exec_write(move |c| run_isolated(c, |c| tx::finish_process_job(c, &job_id, outcome, now_ms)))
+    }
+
+    fn recover_process_jobs(&self, now_ms: TimestampMs) -> Result<(), KernelError> {
+        self.exec_write(move |c| run_isolated(c, |c| tx::recover_process_jobs(c, now_ms)))
+    }
+
     fn deliver_next_message(
         &self,
         fence: &LeaseFence,

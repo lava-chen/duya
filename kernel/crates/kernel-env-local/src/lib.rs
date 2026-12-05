@@ -110,8 +110,15 @@ impl Environment for LocalEnvironment {
             let delta_tx_out = if req.stream { io.delta_tx.clone() } else { None };
             let delta_tx_err = if req.stream { io.delta_tx.clone() } else { None };
 
-            let out_task = tokio::spawn(async move { read_pipe(stdout_pipe, "stdout", delta_tx_out).await });
-            let err_task = tokio::spawn(async move { read_pipe(stderr_pipe, "stderr", delta_tx_err).await });
+            let observes_job = io.observe_output.is_some();
+            let observe_stdout = io.observe_output.clone();
+            let observe_stderr = io.observe_output;
+            let out_task = tokio::spawn(async move {
+                read_pipe(stdout_pipe, "stdout", delta_tx_out, observe_stdout).await
+            });
+            let err_task = tokio::spawn(async move {
+                read_pipe(stderr_pipe, "stderr", delta_tx_err, observe_stderr).await
+            });
 
             let effective_timeout = req.timeout_ms.unwrap_or(60_000);
             let sleep = tokio::time::sleep(Duration::from_millis(effective_timeout));
@@ -124,6 +131,12 @@ impl Environment for LocalEnvironment {
                 }
                 _ = io.cancel.cancelled() => {
                     let _ = child.kill().await;
+                    if observes_job {
+                        out_task.abort();
+                        err_task.abort();
+                        let _ = out_task.await;
+                        let _ = err_task.await;
+                    }
                     return Err(KernelError::new(KernelErrorCode::Cancelled, "process cancelled"));
                 }
                 _ = &mut sleep => {
@@ -230,6 +243,7 @@ async fn read_pipe(
     pipe: Option<ChildPipe>,
     stream_name: &'static str,
     delta_tx: Option<mpsc::UnboundedSender<JsonValue>>,
+    observe_output: Option<kernel_environment::ProcessOutputObserver>,
 ) -> String {
     let Some(mut p) = pipe else {
         return String::new();
@@ -241,6 +255,9 @@ async fn read_pipe(
             Ok(0) | Err(_) => break,
             Ok(n) => {
                 let chunk = &buf[..n];
+                if let Some(observe) = &observe_output {
+                    observe(stream_name, chunk);
+                }
                 if let Some(tx) = &delta_tx {
                     let text = String::from_utf8_lossy(chunk).to_string();
                     let _ = tx.send(json!({ "stream": stream_name, "chunk": text }));
@@ -306,6 +323,7 @@ mod tests {
             actor_id: actor_id.into(),
             cancel: CancellationToken::new(),
             delta_tx: None,
+            observe_output: None,
         }
     }
 

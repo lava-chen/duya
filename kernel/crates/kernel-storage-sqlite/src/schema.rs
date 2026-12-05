@@ -4,7 +4,7 @@ use rusqlite::Connection;
 
 use duya_protocol::{KernelError, KernelErrorCode};
 
-pub const SCHEMA_VERSION: i32 = 4;
+pub const SCHEMA_VERSION: i32 = 6;
 
 pub const SCHEMA_V1_DDL: &str = r#"
 CREATE TABLE IF NOT EXISTS actors (
@@ -211,6 +211,21 @@ CREATE TABLE actor_cleanup (
 );
 "#;
 
+const SCHEMA_V5_MIGRATION: &str = r#"
+CREATE TABLE process_jobs (
+    job_id TEXT PRIMARY KEY,
+    actor_id TEXT NOT NULL REFERENCES actors(actor_id)
+);
+CREATE INDEX idx_process_jobs_actor ON process_jobs(actor_id);
+"#;
+
+const SCHEMA_V6_MIGRATION: &str = r#"
+ALTER TABLE process_jobs ADD COLUMN detached INTEGER NOT NULL DEFAULT 1 CHECK (detached IN (0, 1));
+ALTER TABLE process_jobs ADD COLUMN finished_at_ms INTEGER;
+ALTER TABLE process_jobs ADD COLUMN outcome_json TEXT;
+CREATE INDEX idx_process_jobs_finished ON process_jobs(finished_at_ms, job_id) WHERE finished_at_ms IS NOT NULL;
+"#;
+
 pub fn migrate(conn: &Connection) -> Result<(), KernelError> {
     let current: i32 = conn
         .pragma_query_value(None, "user_version", |row| row.get(0))
@@ -239,6 +254,12 @@ pub fn migrate(conn: &Connection) -> Result<(), KernelError> {
             }
             if current < 4 {
                 conn.execute_batch(SCHEMA_V4_MIGRATION)?;
+            }
+            if current < 5 {
+                conn.execute_batch(SCHEMA_V5_MIGRATION)?;
+            }
+            if current < 6 {
+                conn.execute_batch(SCHEMA_V6_MIGRATION)?;
             }
             conn.pragma_update(None, "user_version", SCHEMA_VERSION)?;
             conn.execute_batch("COMMIT;")

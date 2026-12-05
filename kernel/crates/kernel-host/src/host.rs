@@ -52,6 +52,10 @@ use duya_protocol::{
 
 use crate::state::{ActiveActorHandle, HarnessTemplateRegistry, WatchBroadcaster};
 
+#[path = "process_jobs.rs"]
+mod process_jobs;
+use process_jobs::{BackgroundLaunch, BackgroundProcess, FinishedJobLogs};
+
 #[derive(Debug, Clone)]
 pub struct KernelHostConfig {
     pub socket_path: PathBuf,
@@ -59,6 +63,7 @@ pub struct KernelHostConfig {
     pub lease_ttl_ms: i64,
     pub heartbeat_interval_ms: i64,
     pub allow_sandbox_bypass: bool,
+    pub process_job_log_dir: Option<PathBuf>,
 }
 
 impl KernelHostConfig {
@@ -69,6 +74,7 @@ impl KernelHostConfig {
             lease_ttl_ms: DEFAULT_LEASE_TTL_MS,
             heartbeat_interval_ms: DEFAULT_HEARTBEAT_INTERVAL_MS,
             allow_sandbox_bypass: false,
+            process_job_log_dir: None,
         }
     }
 }
@@ -81,6 +87,9 @@ pub struct KernelHost {
     pub compile_opts: CompileOptions,
     pub active: DashMap<ActorId, Arc<ActiveActorHandle>>,
     actor_processes: DashMap<ActorId, CancellationToken>,
+    background_processes: DashMap<String, BackgroundProcess>,
+    background_shutdown: CancellationToken,
+    finished_process_logs: FinishedJobLogs,
     terminating: DashMap<ActorId, Arc<ActiveActorHandle>>,
     pub templates: HarnessTemplateRegistry,
     pub broadcaster: Arc<WatchBroadcaster>,
@@ -109,6 +118,9 @@ impl KernelHost {
             compile_opts,
             active: DashMap::new(),
             actor_processes: DashMap::new(),
+            background_processes: DashMap::new(),
+            background_shutdown: CancellationToken::new(),
+            finished_process_logs: FinishedJobLogs::default(),
             terminating: DashMap::new(),
             templates: HarnessTemplateRegistry::default(),
             broadcaster: Arc::new(WatchBroadcaster::new()),
@@ -181,6 +193,7 @@ impl KernelHost {
                         }
                     }
                     if !self.actor_processes.contains_key(&actor_id)
+                        && !self.has_background_processes(&actor_id)
                         && !self
                             .terminating
                             .get(&actor_id)
@@ -204,7 +217,8 @@ impl KernelHost {
         if let Ok(expired) = self.storage.find_expired_lease_actors(now) {
             for (actor_id, epoch) in expired {
                 warn!(%actor_id, epoch, "reclaiming expired lease");
-                self.notify_killed_actor(&actor_id);
+                // The worker lease can be reclaimed without terminating its owning Actor.
+                self.stop_actor_harness(&actor_id);
                 let _ = self.storage.handle_crash(HandleCrashParams {
                     actor_id: actor_id.clone(),
                     expected_epoch: epoch,
@@ -706,12 +720,17 @@ impl KernelHost {
         epoch: LeaseEpoch,
         conn_id: &str,
         call_id: CallId,
-        req: InvokeRequest,
+        mut req: InvokeRequest,
     ) -> Result<InvokeReply, KernelError> {
         let handle = self.verify_fast_path_handle(actor_id, epoch, conn_id)?;
         let (driver_side_effect, driver_fast_path) =
             self.drivers.classify_action(&req.resource, &req.action).await?;
 
+        let process_mode = if req.resource == "/process" && req.action == "run" {
+            process_jobs::process_mode(&req.args)?
+        } else {
+            None
+        };
         // Caller may escalate side_effect false -> true, never downgrade driver's true.
         let side_effect = driver_side_effect || req.side_effect.unwrap_or(false);
         let fast_path = driver_fast_path && !side_effect;
@@ -719,6 +738,15 @@ impl KernelHost {
         let grants = handle.grants.read().await.clone();
         let mounts = handle.mounts.read().await.clone();
         let env_binding = handle.environment.read().await.clone();
+        let mut background = match process_mode {
+            Some(true) => process_jobs::background_timeout(&req.args, req.timeout_ms)?,
+            Some(false) if env_binding.as_ref().is_some_and(|binding| {
+                binding.environment.kind() == "local"
+                    && binding.profile != duya_protocol::SecurityProfile::Host
+                    && req.args.get("stdin").is_none_or(JsonValue::is_null)
+            }) => process_jobs::background_timeout(&req.args, req.timeout_ms)?,
+            _ => None,
+        };
         let now = Self::now_ms();
 
         // Extract constraint context from args for capability evaluation.
@@ -755,7 +783,7 @@ impl KernelHost {
             host: host_arg,
             method: method_arg,
             program: prog_arg,
-            timeout_ms: req.timeout_ms,
+            timeout_ms: background.or(req.timeout_ms),
             secret_refs: &secret_slices,
             ..Default::default()
         };
@@ -792,6 +820,25 @@ impl KernelHost {
             }
             _ => (None, None),
         };
+
+        if background.is_some() && effective_policy.as_ref().is_none_or(|policy| {
+            policy.policy.sandbox != duya_protocol::SandboxRequirement::Required
+        }) {
+            if process_mode == Some(true) {
+                return Err(KernelError::new(
+                    KernelErrorCode::CapabilityDenied,
+                    "background processes require a local sandboxed execution environment",
+                ));
+            }
+            // Explicit foreground compatibility for legacy/remote/host or a policy
+            // that intentionally disables the sandbox. No managed job has started.
+            background = None;
+        }
+        // Bind managed launch approval/replay to the timeout, including the
+        // outer InvokeRequest field when it constrained the request.
+        if let Some(timeout_ms) = background {
+            req.args["timeout_ms"] = json!(timeout_ms);
+        }
 
         // Pure reads skip the effect ledger. Bytes still count against the durable subtree budget.
         if fast_path && !ask_trap {
@@ -955,55 +1002,75 @@ impl KernelHost {
             BeginEffectOutcome::Execute { .. } => {}
         }
 
-        // Phase 2: off-DB driver dispatch with Delta streaming & Cancel support.
-        let cancel = handle.shutdown.child_token();
-        handle.in_flight_calls.insert(call_id.clone(), cancel.clone());
-
-        let (delta_tx, delta_task) = if req.stream {
-            let (tx, mut rx) = mpsc::unbounded_channel::<JsonValue>();
-            let push_tx = handle.push_tx.clone();
-            let broadcaster = Arc::clone(&self.broadcaster);
-            let aid = actor_id.to_string();
-            let cid = call_id.clone();
-            let jh = tokio::spawn(async move {
-                let mut chunk_index = 0_u64;
-                while let Some(data) = rx.recv().await {
-                    let frame = WireFrame::Push {
-                        event: PushEvent::Delta {
-                            actor_id: aid.clone(),
-                            call_id: cid.clone(),
-                            chunk_index,
-                            data: data.clone(),
-                        },
-                    };
-                    let _ = push_tx.send(frame);
-                    broadcaster.publish_delta(aid.clone(), cid.clone(), chunk_index, data);
-                    chunk_index += 1;
-                }
-            });
-            (Some(tx), Some(jh))
+        // A background launch commits its owner marker and idempotent reply
+        // before scheduling the command. Other invokes retain their wait semantics.
+        let dispatch_res = if let Some(timeout_ms) = background {
+            match self.start_background_process(BackgroundLaunch {
+                fence: Self::make_fence(actor_id, epoch, conn_id),
+                req: &req,
+                call_id: &call_id,
+                idempotency_key: &idempotency_key,
+                expected_grant_id: &matched_grant_id,
+                approved: ask_trap,
+                timeout_ms,
+                detached: process_mode == Some(true),
+            }).await {
+                Ok(reply) => return Ok(reply),
+                Err(err) => Err(err),
+            }
         } else {
-            (None, None)
-        };
+            // Phase 2: off-DB driver dispatch with Delta streaming & Cancel support.
+            let cancel = handle.shutdown.child_token();
+            handle.in_flight_calls.insert(call_id.clone(), cancel.clone());
 
-        let dctx = DispatchContext {
-            actor_id: actor_id.to_string(),
-            call_id: call_id.clone(),
-            mounts,
-            stream: req.stream,
-            timeout_ms: req.timeout_ms,
-            cancel,
-            delta_tx,
-            allow_private_ips,
-            max_response_bytes,
-            environment: resolved_env,
-            effective_policy,
+            let (delta_tx, delta_task) = if req.stream {
+                let (tx, mut rx) = mpsc::unbounded_channel::<JsonValue>();
+                let push_tx = handle.push_tx.clone();
+                let broadcaster = Arc::clone(&self.broadcaster);
+                let aid = actor_id.to_string();
+                let cid = call_id.clone();
+                let jh = tokio::spawn(async move {
+                    let mut chunk_index = 0_u64;
+                    while let Some(data) = rx.recv().await {
+                        let frame = WireFrame::Push {
+                            event: PushEvent::Delta {
+                                actor_id: aid.clone(),
+                                call_id: cid.clone(),
+                                chunk_index,
+                                data: data.clone(),
+                            },
+                        };
+                        let _ = push_tx.send(frame);
+                        broadcaster.publish_delta(aid.clone(), cid.clone(), chunk_index, data);
+                        chunk_index += 1;
+                    }
+                });
+                (Some(tx), Some(jh))
+            } else {
+                (None, None)
+            };
+
+            let dctx = DispatchContext {
+                actor_id: actor_id.to_string(),
+                call_id: call_id.clone(),
+                mounts,
+                stream: req.stream,
+                timeout_ms: req.timeout_ms,
+                cancel,
+                delta_tx,
+                allow_private_ips,
+                max_response_bytes,
+                environment: resolved_env,
+                effective_policy,
+            };
+            let dispatch_res = self.dispatch_environment(remote_binding, matched_grant, &req.resource, &req.action, req.args, dctx).await;
+            handle.in_flight_calls.remove(&call_id);
+            if let Some(jh) = delta_task {
+                let _ = jh.await;
+            }
+
+            dispatch_res
         };
-        let dispatch_res = self.dispatch_environment(remote_binding, matched_grant, &req.resource, &req.action, req.args, dctx).await;
-        handle.in_flight_calls.remove(&call_id);
-        if let Some(jh) = delta_task {
-            let _ = jh.await;
-        }
 
         // Phase 3: ACID settle_effect.
         let fence2 = Self::make_fence(actor_id, epoch, conn_id);
@@ -1643,6 +1710,11 @@ impl KernelHost {
     }
 
     fn notify_killed_actor(&self, actor_id: &str) {
+        self.cancel_background_processes(actor_id, None);
+        self.stop_actor_harness(actor_id);
+    }
+
+    fn stop_actor_harness(&self, actor_id: &str) {
         if let Some(process) = self.actor_processes.get(actor_id) {
             process.cancel();
         }
@@ -1693,6 +1765,7 @@ impl KernelHost {
 
         match signal {
             ClientControlSignal::Cancel => {
+                self.cancel_background_processes(actor_id, None);
                 if let Some(h) = self.active.get(actor_id) {
                     let _ = h.push_tx.send(WireFrame::Push {
                         event: PushEvent::Signal {
@@ -1704,6 +1777,7 @@ impl KernelHost {
                     h.cancel_all_in_flight();
                 }
                 for cid in &out.propagated_actor_ids {
+                    self.cancel_background_processes(cid, None);
                     if let Some(h) = self.active.get(cid) {
                         let _ = h.push_tx.send(WireFrame::Push {
                             event: PushEvent::Signal {
@@ -1772,6 +1846,9 @@ impl KernelHost {
         let revoked = self
             .storage
             .revoke_grant(actor_id, &grant_id.to_string(), now)?;
+        if revoked {
+            self.cancel_background_processes(actor_id, Some(grant_id));
+        }
         // Synchronously invalidate in-memory fast-path handle BEFORE replying (spec Invariant 5).
         if revoked && let Some(h) = self.active.get(actor_id) {
             let mut grants = h.grants.write().await;
@@ -1799,7 +1876,12 @@ impl KernelHost {
             Some(handle) => Some(handle.grants.write().await),
             None => None,
         };
-        let grants = self.storage.set_grant_policies(actor_id, policies, Self::now_ms())?;
+        let grants = self.storage.set_grant_policies(actor_id, policies.clone(), Self::now_ms())?;
+        for (grant_id, policy) in policies {
+            if policy != GrantPolicy::Allow {
+                self.cancel_background_processes(actor_id, Some(&grant_id));
+            }
+        }
         if let Some(active_grants) = &mut active_grants {
             **active_grants = grants;
         }
@@ -1867,6 +1949,7 @@ impl KernelHost {
             version: env!("CARGO_PKG_VERSION").to_string(),
             protocol_version: PROTOCOL_VERSION.to_string(),
             capabilities: vec![
+                "process-jobs-v1".into(),
                 "environment-first-v1".into(),
                 "grant-policy-update-v1".into(),
                 "network-policy-v1".into(),
