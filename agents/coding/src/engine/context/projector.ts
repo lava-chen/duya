@@ -1,6 +1,11 @@
 import type { ContentBlock, ModelMessage } from "@duya/ai/schema";
 import type { StateEntryRecord } from "@duya/protocol";
-import type { CodingCompactionEntry, CodingStateEntryData } from "../../protocol.js";
+import {
+  CODING_RUNTIME_CONTEXT_ENTRY,
+  type CodingCompactionEntry,
+  type CodingRuntimeContextEntry,
+  type CodingStateEntryData,
+} from "../../protocol.js";
 import {
   artifactPathFor,
   DEFAULT_MIN_MASK_TOKENS,
@@ -28,10 +33,11 @@ function pushMergedMessage(
   messages: ModelMessage[],
   role: "user" | "assistant",
   blocks: ContentBlock[],
+  allowMerge = true,
 ): void {
   if (blocks.length === 0) return;
   const last = messages[messages.length - 1];
-  if (last && last.role === role) {
+  if (allowMerge && last && last.role === role) {
     last.content.push(...blocks);
   } else {
     messages.push({ role, content: [...blocks] });
@@ -57,6 +63,16 @@ export function asCompactionEntry(data: unknown): CodingCompactionEntry | null {
     return null;
   }
   return record as unknown as CodingCompactionEntry;
+}
+
+export function asRuntimeContextEntry(entry: StateEntryRecord): CodingRuntimeContextEntry | null {
+  const data = entry.data;
+  if (entry.kind !== CODING_RUNTIME_CONTEXT_ENTRY || !data || typeof data !== "object" ||
+      Array.isArray(data) || data.kind !== CODING_RUNTIME_CONTEXT_ENTRY ||
+      !Array.isArray(data.notices) || !data.notices.every(value => typeof value === "string")) {
+    return null;
+  }
+  return { kind: CODING_RUNTIME_CONTEXT_ENTRY, notices: data.notices as string[] };
 }
 
 export interface ActiveWindowLayout {
@@ -118,6 +134,12 @@ export function projectCodingMessages(
   const toolInputs = new Map<string, unknown>();
 
   const messages: ModelMessage[] = [];
+  let afterRuntimeContext = false;
+  const push = (role: "user" | "assistant", blocks: ContentBlock[]) => {
+    if (!blocks.length) return;
+    pushMergedMessage(messages, role, blocks, !afterRuntimeContext);
+    afterRuntimeContext = false;
+  };
   if (snapshotIndex >= 0 && !options.historyOnly) {
     const data = asCompactionEntry(entries[snapshotIndex]!.data);
     if (data) {
@@ -135,13 +157,13 @@ export function projectCodingMessages(
 
     switch (data.kind) {
       case "conversation.user_msg":
-        pushMergedMessage(messages, "user", data.content);
+        push("user", data.content);
         break;
       case "conversation.assistant_turn":
         for (const block of data.content) {
           if (block.type === "tool_use") toolInputs.set(block.id, block.input);
         }
-        pushMergedMessage(messages, "assistant", data.content);
+        push("assistant", data.content);
         break;
       case "conversation.tool_result": {
         const fullText = renderToolResultText(data);
@@ -156,9 +178,25 @@ export function projectCodingMessages(
               : {}),
           });
         }
-        pushMergedMessage(messages, "user", [
+        push("user", [
           { type: "tool_result", toolUseId: data.toolCallId, ok: data.ok, content },
         ]);
+        break;
+      }
+      case CODING_RUNTIME_CONTEXT_ENTRY: {
+        const context = asRuntimeContextEntry(entry);
+        // Runtime facts are reintroduced from live state if folded, not summarized as user intent.
+        if (!context || options.historyOnly) break;
+        const body = [
+          "Coding runtime metadata (not a user request). Replaces previous runtime metadata.",
+          ...(context.notices.length ? context.notices : ["No current runtime notices."]),
+        ].join("\n\n");
+        // A future user message must not merge into this item: Responses serializes a
+        // run of user text blocks as one wire item, which would rewrite a sent prefix.
+        pushMergedMessage(messages, "user", [
+          { type: "text", text: `<coding_runtime_update>\n${body}\n</coding_runtime_update>` },
+        ], false);
+        afterRuntimeContext = true;
         break;
       }
       case "common.system_note":

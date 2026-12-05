@@ -1,8 +1,8 @@
 import type { ModelCompleteRequest, ModelToolDef, SystemPart } from "@duya/ai/schema";
-import type { HarnessExtension, RuntimeHandle } from "../shared.js";
+import type { DraftEntryInput, HarnessExtension, RuntimeHandle } from "../shared.js";
 import type { StateEntryRecord } from "@duya/protocol";
-import type { CodingControlState } from "../../protocol.js";
-import { projectCodingMessages, type CodingProjectionOptions } from "./projector.js";
+import { CODING_RUNTIME_CONTEXT_ENTRY, type CodingControlState, type CodingRuntimeContextEntry } from "../../protocol.js";
+import { asRuntimeContextEntry, layoutActiveWindow, projectCodingMessages, type CodingProjectionOptions } from "./projector.js";
 
 export interface BuildCodingRequestParams {
   baseSystemPrompt: string;
@@ -14,52 +14,66 @@ export interface BuildCodingRequestParams {
   /** Index of the last static tool in `tools` for KV-cache prefix boundary placement. */
   staticToolPrefixEndIndex?: number;
   extensions?: ReadonlyArray<HarnessExtension<CodingControlState>>;
-  extraDynamicNotices?: ReadonlyArray<string>;
+  /** Context collected and durably admitted by the loop before assembly. */
+  context?: Pick<PreparedCodingModelContext, "pinnedPrefix">;
   projection?: CodingProjectionOptions;
   /** Prepare a draft for budget planning before running final-request hooks. */
   deferHooks?: boolean;
 }
 
+export interface PreparedCodingModelContext {
+  pinnedPrefix: string[];
+  noticeEntry?: DraftEntryInput;
+}
+
+export async function prepareCodingModelContext({
+  rt, entries, extensions = [], extraDynamicNotices = [],
+}: Pick<BuildCodingRequestParams, "rt" | "entries" | "extensions"> & {
+  extraDynamicNotices?: ReadonlyArray<string>;
+}): Promise<PreparedCodingModelContext> {
+  const pinnedPrefix: string[] = [];
+  const dynamicTail: string[] = [];
+  const append = (to: string[], from: ReadonlyArray<string>) => {
+    for (const value of from) if (value.trim()) to.push(value.trim());
+  };
+  for (const extension of extensions) {
+    if (!extension.contextSlots) continue;
+    const patch = await extension.contextSlots({ state: rt.state, entries, mounts: rt.mounts });
+    append(pinnedPrefix, patch.pinnedPrefix ?? []);
+    append(dynamicTail, patch.dynamicTail ?? []);
+  }
+  append(dynamicTail, extraDynamicNotices);
+  if (rt.state.capabilityNotice) append(dynamicTail, [rt.state.capabilityNotice]);
+
+  // The loop calls this after draining tools/steers. Do not add model-visible text
+  // ahead of outstanding tool results if this helper is used at a suspended boundary.
+  if (rt.state.pendingToolCalls?.length) return { pinnedPrefix };
+  const notices = [...new Set(dynamicTail)];
+  const { conversationIndices } = layoutActiveWindow(entries);
+  let previous: string[] | undefined;
+  for (let i = conversationIndices.length - 1; i >= 0; i--) {
+    const entry = asRuntimeContextEntry(entries[conversationIndices[i]!]!);
+    if (entry) {
+      previous = entry.notices;
+      break;
+    }
+  }
+  if (notices.length === (previous?.length ?? 0) && notices.every((notice, index) => notice === previous?.[index])) {
+    return { pinnedPrefix };
+  }
+  const data: CodingRuntimeContextEntry = { kind: CODING_RUNTIME_CONTEXT_ENTRY, notices };
+  return { pinnedPrefix, noticeEntry: { kind: data.kind, data } };
+}
+
 /**
- * KV-Cache aware prompt assembly owned by `@duya/agent-coding`:
- * - Pinned system prefix (`baseSystemPrompt` + instructions + skills + MCP summary) gets `cacheHint: "prefix_boundary"`.
- * - Last tool definition gets `cacheHint: "prefix_boundary"` so the full tool JSON schema prefix hits cache.
- * - Dynamic tail (mounts + transient notices) is appended only at the end so it never invalidates the prefix cache.
+ * Assembles the static prefix and the admitted causal history. Volatile runtime
+ * slots are never injected directly: doing so would retract a previously sent item.
  */
 export async function buildCodingModelRequest(
   params: BuildCodingRequestParams,
 ): Promise<ModelCompleteRequest> {
-  const pinnedParts: string[] = [];
-  const dynamicTail: string[] = [];
-
-  if (params.baseSystemPrompt.trim().length > 0) {
-    pinnedParts.push(params.baseSystemPrompt.trim());
-  }
-
-  for (const ext of params.extensions ?? []) {
-    if (!ext.contextSlots) continue;
-    const patch = await ext.contextSlots({
-      state: params.rt.state,
-      entries: params.entries,
-      mounts: params.rt.mounts,
-    });
-    if (patch.pinnedPrefix) {
-      for (const s of patch.pinnedPrefix) {
-        if (s.trim().length > 0) pinnedParts.push(s.trim());
-      }
-    }
-    if (patch.dynamicTail) {
-      for (const s of patch.dynamicTail) {
-        if (s.trim().length > 0) dynamicTail.push(s.trim());
-      }
-    }
-  }
-
-  if (params.extraDynamicNotices) {
-    for (const notice of params.extraDynamicNotices) {
-      if (notice.trim().length > 0) dynamicTail.push(notice.trim());
-    }
-  }
+  const context = params.context ?? await prepareCodingModelContext(params);
+  const pinnedParts = [params.baseSystemPrompt.trim(), ...context.pinnedPrefix].filter(Boolean);
 
   const systemParts: SystemPart[] = [];
   if (pinnedParts.length > 0) {
@@ -75,18 +89,11 @@ export async function buildCodingModelRequest(
     });
   }
 
-  // A mid-session grant change is a runtime delta, never a rewrite of the system prefix.
-  if (params.rt.state.capabilityNotice) dynamicTail.push(params.rt.state.capabilityNotice);
-
   const messages = projectCodingMessages(params.entries, {
     ...params.projection,
     maskBeforeEntryId:
       params.projection?.maskBeforeEntryId ?? params.rt.state.observationMaskBeforeEntryId ?? null,
   });
-  if (dynamicTail.length > 0) {
-    // Do not rewrite an already projected user message or interleave parallel tool results.
-    messages.push({ role: "user", content: [{ type: "text", text: dynamicTail.join("\n\n") }] });
-  }
 
   const boundaryIdx =
     toolsLengthBoundaryIndex(params.tools.length, params.staticToolPrefixEndIndex);

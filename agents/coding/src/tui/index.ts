@@ -210,6 +210,13 @@ export function createCodingTuiExtension(): TuiExtension {
         renderEntry: () => [],
       });
       api.registerRenderer({
+        id: "duya.coding.runtime_context",
+        tier: "protocol",
+        protocol: CODING_PROTOCOL_ID,
+        entryKind: "coding.runtime_context",
+        renderEntry: () => [],
+      });
+      api.registerRenderer({
         id: "duya.coding.model_profile",
         tier: "protocol",
         protocol: CODING_PROTOCOL_ID,

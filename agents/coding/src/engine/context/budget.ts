@@ -103,3 +103,25 @@ export function findUsageBaseline(
   }
   return null;
 }
+
+
+/** Learn the tokenizer bias for this model from recent real requests, even across a view rewrite. */
+export function estimatePromptDensity(entries: readonly StateEntryRecord[], modelProfile?: string): number {
+  if (modelProfile === undefined) return 1;
+  let density = 1;
+  let samples = 0;
+  for (let i = entries.length - 1; i >= 0 && samples < 4; i--) {
+    const data = entries[i]?.data as { kind?: string; modelProfile?: string; usage?: TokenUsage;
+      codingContext?: { messages: number; system: number; tools: number; mcpTools: number } } | null;
+    if (data?.kind !== "conversation.assistant_turn") continue;
+    if (data.modelProfile !== modelProfile) break;
+    const actual = promptTokensFromUsage(data.usage);
+    const ctx = data.codingContext;
+    const estimate = ctx ? ctx.messages + ctx.system + ctx.tools + ctx.mcpTools : 0;
+    if (actual && Number.isFinite(estimate) && estimate >= 512) {
+      density = Math.max(density, actual / estimate);
+      samples++;
+    }
+  }
+  return density;
+}

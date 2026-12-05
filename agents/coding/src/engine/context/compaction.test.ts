@@ -6,14 +6,18 @@ import { CODING_PROTOCOL_ID, CODING_TRAITS, type CodingCompactionEntry, type Cod
 import { findSafeBoundary, listSafeCutPositions } from "./boundary.js";
 import {
   applyObservationMask,
+  chooseCompactionFit,
+  compactionInstallTarget,
+  estimateInstalledCompaction,
+  maskOversizedObservations,
   planCodingCompaction,
   runEpochCompaction,
   type CodingCompactionPolicy,
 } from "./compaction.js";
-import { buildCodingModelRequest } from "./prompt-builder.js";
 import {
   discardStagedCompaction, maybeStageCompaction, tryInstallStagedCompaction,
 } from "./staged-compaction.js";
+import { estimatePromptDensity } from "./budget.js";
 import { projectCodingMessages } from "./projector.js";
 
 function makeEntry(
@@ -423,7 +427,7 @@ describe("applyObservationMask & runEpochCompaction", () => {
     const entryId = await runEpochCompaction(mock.rt, entries, { cutIndex: 5 });
     expect(entryId).toBeTruthy();
     expect(seenPrompts).toHaveLength(1);
-    expect(seenPrompts[0]!.system?.[0]?.text).toContain("## 4. Failed attempts (never drop)");
+    expect(seenPrompts[0]!.system?.[0]?.text).toContain("## 4. Failed attempts");
 
     const committedEntry = mock.commits[0]!.appendEntries![0]!.data as CodingCompactionEntry;
     expect(committedEntry.format).toBe("structured/v1");
@@ -463,38 +467,6 @@ describe("applyObservationMask & runEpochCompaction", () => {
     expect(data.summary).toContain("/workspace/.duya/artifacts/actor_1/tc_1.log");
     expect(data.summary).toContain("exit code 1");
     expect(mock.getState().compactionAnchorId).toBe(entries[3]!.entry_id);
-  });
-});
-
-describe("Coding model prompt stability", () => {
-  it("puts transient notices after the full parallel tool batch without rewriting history", async () => {
-    const rt = { state: baseState() } as RuntimeHandle<CodingControlState>;
-    const tools = [{ name: "read", description: "Read files", inputSchema: { type: "object" } }];
-    const user = userEntry(1, "Read both files.");
-    const pref = { rt, tools, baseSystemPrompt: "stable coding policy", projectRulesPrompt: "stable project rules" };
-    const initial = await buildCodingModelRequest({
-      ...pref, entries: [user], extraDynamicNotices: ["initial availability"],
-    });
-    const entries = [
-      user,
-      assistantEntry(2, [
-        { type: "tool_use", id: "call_a", name: "read", input: { path: "a.txt" } },
-        { type: "tool_use", id: "call_b", name: "read", input: { path: "b.txt" } },
-      ]),
-      toolResultEntry(3, "call_a", "read", "a source"),
-      toolResultEntry(4, "call_b", "read", "b source"),
-    ];
-    const next = await buildCodingModelRequest({ ...pref, entries, extraDynamicNotices: ["tool became unavailable"] });
-    const unchanged = await buildCodingModelRequest({ ...pref, entries });
-    expect(next.system).toEqual(initial.system);
-    expect(next.tools).toEqual(initial.tools);
-    expect(next.messages[0]).toEqual(initial.messages[0]);
-    expect(next.messages.slice(0, -1)).toEqual(unchanged.messages);
-    expect(next.messages.at(-2)?.content.map(block => block.type === "tool_result" ? block.toolUseId : null))
-      .toEqual(["call_a", "call_b"]);
-    expect(next.messages.at(-1)).toEqual({
-      role: "user", content: [{ type: "text", text: "tool became unavailable" }],
-    });
   });
 });
 
@@ -591,10 +563,78 @@ describe("two-phase compaction", () => {
     expect(recovered.commits[0]!.events?.[0]?.payload).toEqual({ generated_tokens: 116 });
   });
 
+  it("uses bounded read-batch lookahead without moving the official epoch", async () => {
+    const mock = fixture(async () => response);
+    const smaller = { ...view, entries: entries.slice(0, 8) };
+    await maybeStageCompaction(mock.rt, smaller);
+    expect(mock.call).not.toHaveBeenCalled();
+    await maybeStageCompaction(mock.rt, smaller, 2_500);
+    await vi.waitFor(() => expect(mock.call).toHaveBeenCalledOnce());
+    expect(mock.getState().compactionEpoch).toBe(0);
+    expect(mock.getState().stagedCompaction?.attempt).toBe(1);
+    await discardStagedCompaction(mock.rt);
+    await maybeStageCompaction(mock.rt, smaller, 2_500);
+    expect(mock.call).toHaveBeenCalledOnce();
+  });
+
   it("does not spend a model call when L1 masking alone brings the view below the precompute watermark", async () => {
     const mock = fixture(async () => response);
     await maybeStageCompaction(mock.rt, { ...view, entries: buildConversation(9, 1800) });
     expect(mock.call).not.toHaveBeenCalled();
     expect(mock.commits).toHaveLength(0);
+  });
+});
+
+
+describe("provider-calibrated reassembly", () => {
+  const policy = { contextWindow: 32_768, maxWorkingTokens: 4_000 };
+  const result = "raw tool output with details\n".repeat(1_000);
+  const entries = [
+    userEntry(1, "Use the Codex repo alongside the current repo."),
+    assistantEntry(2, [{ type: "tool_use", id: "pair", name: "bash", input: { command: "inspect" } }]),
+    toolResultEntry(3, "pair", "bash", result),
+  ];
+  const fit = { fixedTokens: 200, density: 1.14 };
+  const projection = { artifactDir: "/workspace/.duya/artifacts", actorId: "actor_1" };
+
+  it("uses recent real tokenizer measurements without inheriting a different model's calibration", () => {
+    const raw = assistantEntry(4, [{ type: "text", text: "done" }], { inputTokens: 22_000, cacheReadTokens: 3_000, outputTokens: 30 });
+    const calibrated = { ...raw, data: { ...(raw.data as object), codingContext: { messages: 17_000, system: 2_843, tools: 2_544, mcpTools: 0 } } };
+    expect(estimatePromptDensity([calibrated], "default")).toBeCloseTo(25_000 / 22_387);
+    expect(estimatePromptDensity([calibrated], "other")).toBe(1);
+  });
+
+  it("assembles one snapshot and a well-formed retained tool pair under target", async () => {
+    const mock = createMockRuntime(baseState(), { onInvoke: async () => ({
+      call_id: "summary", output: { content: [{ type: "text", text: "Goal: inspect the sibling Codex repository." }] },
+    }) });
+    const chosen = chooseCompactionFit(mock.getState(), entries, { cutIndex: 1, policy, projection, fit });
+    expect(chosen).toMatchObject({ cutIndex: 1, maskRetained: true });
+    await runEpochCompaction(mock.rt, entries, chosen!);
+    const appended = mock.commits.at(-1)?.appendEntries?.[0];
+    expect(appended).toMatchObject({ kind: "conversation.compaction", data: { epoch: 1, groundedPaths: true } });
+    const view = [...entries, makeEntry(4, appended!.kind, appended!.data!, appended!.entryId!)];
+    const messages = projectCodingMessages(view, { ...projection, maskBeforeEntryId: mock.getState().observationMaskBeforeEntryId });
+    const blocks = messages.flatMap(message => message.content);
+    expect(blocks.filter(b => b.type === "tool_use" || b.type === "tool_result")).toMatchObject([
+      { type: "tool_use", id: "pair" }, { type: "tool_result", toolUseId: "pair", content: expect.stringContaining("full_output=") },
+    ]);
+    expect(JSON.stringify(messages)).not.toContain(result);
+    expect(mock.writtenFiles.size).toBe(1);
+    expect(estimateInstalledCompaction(entries, appended!.data as unknown as CodingCompactionEntry, chosen!))
+      .toBeLessThanOrEqual(compactionInstallTarget(policy));
+  });
+
+  it("does not install an oversized model response; masks settled observations without another model call", async () => {
+    const invoke = vi.fn(async () => ({ call_id: "oversized-summary",
+      output: { content: [{ type: "text", text: "oversized summary ".repeat(2_000) }] } }));
+    const mock = createMockRuntime(baseState(), { onInvoke: invoke });
+    const chosen = chooseCompactionFit(mock.getState(), entries, { cutIndex: 1, policy, projection, fit })!;
+    expect(await runEpochCompaction(mock.rt, entries, chosen)).toBeNull();
+    expect(mock.getState().compactionEpoch).toBe(0);
+    expect(mock.commits).toHaveLength(0);
+    expect(await maskOversizedObservations(mock.rt, { entries, fixedTokens: 200, policy, projection, modelProfile: "default" })).toBe(true);
+    expect(mock.getState().observationMaskBeforeEntryId).toBeTruthy();
+    expect(invoke).toHaveBeenCalledOnce();
   });
 });

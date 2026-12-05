@@ -2,13 +2,15 @@ import crypto from "node:crypto";
 import { estimateRequestTokens } from "@duya/ai/catalog";
 import type { ModelCompleteRequest } from "@duya/ai/schema";
 import { invokeModel, isCancelledError, type RuntimeHandle } from "../shared.js";
-import type { StateEntryRecord } from "@duya/protocol";
+import type { JsonValue, StateEntryRecord } from "@duya/protocol";
 import type { CodingCompactionEntry, CodingControlState, CodingStateEntryData } from "../../protocol.js";
 import { formatArtifactContent, writeToolArtifact } from "../tools/output-limit.js";
-import { findSafeBoundary, estimateEntryTokens } from "./boundary.js";
+import { findSafeBoundary, listSafeCutPositions, estimateEntryTokens } from "./boundary.js";
+import { groundSnapshotSummary } from "./snapshot-grounding.js";
 import { renderToolResultText, shouldMaskToolResult } from "./observation-mask.js";
 import {
   estimateMessagesTokens,
+  estimatePromptDensity,
   estimateTextTokens,
   findUsageBaseline,
   resolveContextBudget,
@@ -16,6 +18,7 @@ import {
 } from "./budget.js";
 import {
   asCompactionEntry,
+  asRuntimeContextEntry,
   layoutActiveWindow,
   projectCodingMessages,
   renderSnapshotText,
@@ -112,6 +115,7 @@ export interface EstimateViewTokensInput {
   /** Estimated tokens of the system prefix + tool schemas, which are not in `entries`. */
   readonly fixedTokens: number;
   readonly maskBeforeEntryId?: string | null;
+  readonly density?: number;
   readonly projection?: ViewProjectionOptions;
   /** When set, provider-reported usage after this rewrite point is used as a floor. */
   readonly usage?: { readonly lastViewRewriteEntryId?: string | null; readonly modelProfile?: string };
@@ -127,7 +131,8 @@ export function estimateViewTokens(input: EstimateViewTokensInput): number {
     ...input.projection,
     maskBeforeEntryId: input.maskBeforeEntryId ?? null,
   });
-  const heuristic = input.fixedTokens + estimateMessagesTokens(messages);
+  const density = input.density ?? estimatePromptDensity(input.entries, input.usage?.modelProfile);
+  const heuristic = Math.ceil((input.fixedTokens + estimateMessagesTokens(messages)) * density);
   if (!input.usage) return heuristic;
 
   const baseline = findUsageBaseline(input.entries, input.usage.lastViewRewriteEntryId, input.usage.modelProfile);
@@ -136,7 +141,7 @@ export function estimateViewTokens(input: EstimateViewTokensInput): number {
   if (!conversationIndices.includes(baseline.entryIndex)) return heuristic;
   let measured = baseline.tokens;
   for (const i of conversationIndices) {
-    if (i > baseline.entryIndex) measured += estimateEntryTokens(input.entries[i]!);
+    if (i > baseline.entryIndex) measured += Math.ceil(estimateEntryTokens(input.entries[i]!) * density);
   }
   return Math.max(heuristic, measured);
 }
@@ -206,11 +211,14 @@ export function planCodingCompaction(input: PlanCodingCompactionInput): CodingCo
   }
 
   const { conversationIndices } = layoutActiveWindow(input.entries);
-  const cutPos = findSafeBoundary(input.entries, conversationIndices, {
+  let cutPos = findSafeBoundary(input.entries, conversationIndices, {
     keepRecentSteps: policy.keepRecentSteps,
     minTailTokens: Math.floor(budget * policy.minTailRatio),
     maxTailTokens: Math.floor(budget * policy.maxTailRatio),
   });
+  if (cutPos <= 0 && ratio >= policy.hardTriggerRatio) {
+    cutPos = findSafeBoundary(input.entries, conversationIndices, { keepRecentSteps: 1 });
+  }
   if (cutPos <= 0) return { action: "none", reason: "no_safe_boundary", viewTokens, budget };
 
   const cutIndex = conversationIndices[cutPos]!;
@@ -223,9 +231,10 @@ export function planCodingCompaction(input: PlanCodingCompactionInput): CodingCo
     fixedTokens: input.fixedTokens,
     maskBeforeEntryId,
     projection,
+    density: estimatePromptDensity(input.entries, input.modelProfile),
   });
 
-  if (projectedTokens / budget < policy.postMaskTargetRatio) {
+  if (maskBeforeEntryId !== currentMask && projectedTokens / budget < policy.postMaskTargetRatio) {
     return { action: "mask", maskBeforeEntryId, viewTokens, projectedTokens, budget };
   }
   return {
@@ -251,34 +260,67 @@ export interface ApplyObservationMaskOptions {
  * (bash, MCP) that were never offloaded are saved, because unlike `read`/`grep` they
  * cannot be re-run to recover the observation.
  */
-export async function applyObservationMask(
+async function persistMaskedObservations(
   rt: RuntimeHandle<CodingControlState>,
   entries: ReadonlyArray<StateEntryRecord>,
-  maskBeforeEntryId: string,
-  options: ApplyObservationMaskOptions = {},
-): Promise<void> {
+  toIdx: number,
+  options: ApplyObservationMaskOptions,
+): Promise<boolean> {
   const artifactDir = options.artifactDir ?? options.projection?.artifactDir;
   const readOnly = options.projection?.readOnlyTools ?? new Set(["read", "grep", "glob"]);
   const minMask = options.minMaskTokens ?? options.projection?.minMaskTokens ?? DEFAULTS.minMaskTokens;
   const prev = rt.state.observationMaskBeforeEntryId;
   const fromIdx = prev ? Math.max(0, entries.findIndex((e) => e.entry_id === prev)) : 0;
-  const toIdx = entries.findIndex((e) => e.entry_id === maskBeforeEntryId);
   if (artifactDir && toIdx > 0) {
     for (let i = fromIdx; i < toIdx; i++) {
       const data = entries[i]?.data as CodingStateEntryData | null;
       if (data?.kind !== "conversation.tool_result") continue;
       if (data.offloadedPath || readOnly.has(data.toolName)) continue;
       if (!shouldMaskToolResult(renderToolResultText(data), minMask)) continue;
-      await writeToolArtifact(rt, artifactDir, data.toolCallId, formatArtifactContent(data.output, data.error));
+      if (!await writeToolArtifact(rt, artifactDir, data.toolCallId, formatArtifactContent(data.output, data.error))) return false;
     }
   }
+  return true;
+}
+
+export async function applyObservationMask(
+  rt: RuntimeHandle<CodingControlState>,
+  entries: ReadonlyArray<StateEntryRecord>,
+  maskBeforeEntryId: string,
+  options: ApplyObservationMaskOptions = {},
+): Promise<boolean> {
+  if (!await persistMaskedObservations(rt, entries, entries.findIndex(e => e.entry_id === maskBeforeEntryId), options)) return false;
   await rt.commit({
     controlState: {
       ...rt.state,
       observationMaskBeforeEntryId: maskBeforeEntryId,
       lastViewRewriteEntryId: rt.headEntryId ?? null,
     },
+    events: [{ event_type: "coding.observations_masked", payload: {} }],
   });
+  return true;
+}
+
+/** Pressure fallback when a safe fold cannot afford its own snapshot. No model call. */
+export async function maskOversizedObservations(
+  rt: RuntimeHandle<CodingControlState>,
+  view: Pick<PlanCodingCompactionInput, "entries" | "fixedTokens" | "policy" | "projection" | "modelProfile">,
+): Promise<boolean> {
+  if (!view.entries.length) return false;
+  const entryId = `e_${crypto.randomUUID()}`;
+  const marker: StateEntryRecord = { actor_id: rt.actorId, entry_id: entryId, parent_id: rt.headEntryId ?? null,
+    entry_seq: 0, kind: "common.system_note", data: { kind: "common.system_note", reason: "context_masked" }, created_at_ms: 0 };
+  const density = estimatePromptDensity(view.entries, view.modelProfile);
+  const projected = estimateViewTokens({ ...view, entries: [...view.entries, marker], density, maskBeforeEntryId: entryId });
+  if (projected > compactionInstallTarget(view.policy) ||
+      projected >= estimateViewTokens({ ...view, density, maskBeforeEntryId: rt.state.observationMaskBeforeEntryId })) return false;
+  if (!await persistMaskedObservations(rt, view.entries, view.entries.length, { projection: view.projection })) return false;
+  await rt.commit({ expectedHeadId: rt.headEntryId,
+    appendEntries: [{ entryId, kind: marker.kind, data: marker.data as JsonValue }],
+    controlState: { ...rt.state, observationMaskBeforeEntryId: entryId, lastViewRewriteEntryId: entryId },
+    events: [{ event_type: "coding.observations_masked", payload: { projected_input_tokens: projected } }],
+  });
+  return true;
 }
 
 export interface RunEpochCompactionOptions {
@@ -288,6 +330,16 @@ export interface RunEpochCompactionOptions {
   readonly projection?: ViewProjectionOptions;
   readonly reason?: "auto" | "manual";
   readonly blockingStartedAt?: number;
+  /** Fixed request cost and tokenizer density for admission before installation. */
+  readonly fit?: CompactionFitOptions;
+  readonly maskRetained?: boolean;
+  readonly summaryTokenLimit?: number;
+}
+
+export interface CompactionFitOptions {
+  readonly fixedTokens: number;
+  readonly density: number;
+  readonly currentMask?: string | null;
 }
 
 function extractText(content: ReadonlyArray<{ type: string; text?: string }>): string {
@@ -310,6 +362,7 @@ interface EpochPreparation {
   epoch: number;
   profile: string;
   policy: ResolvedPolicy;
+  summaryInputLimit: number;
 }
 
 export function prepareEpochCompaction(
@@ -317,7 +370,9 @@ export function prepareEpochCompaction(
   entries: ReadonlyArray<StateEntryRecord>,
   options: RunEpochCompactionOptions = {},
 ): EpochPreparation | null {
-  const policy = resolveCompactionPolicy(options.policy);
+  const resolved = resolveCompactionPolicy(options.policy);
+  const policy = options.summaryTokenLimit === undefined ? resolved
+    : { ...resolved, summaryMaxTokens: Math.min(resolved.summaryMaxTokens, options.summaryTokenLimit) };
   const { snapshotIndex, conversationIndices } = layoutActiveWindow(entries);
   const cutIndex = options.cutIndex;
   const foldIndices = cutIndex === undefined ? conversationIndices : conversationIndices.filter(i => i < cutIndex);
@@ -326,10 +381,86 @@ export function prepareEpochCompaction(
   const previous = snapshotIndex >= 0 ? asCompactionEntry(entries[snapshotIndex]!.data) : null;
   const segments = renderHistorySegments(projectCodingMessages(folded, { ...options.projection, historyOnly: true }));
   if (!segments.length && !previous) return null;
-  return { folded, segments, previous, policy, epoch: (state.compactionEpoch ?? 0) + 1, profile: state.modelProfile,
+  // The summary request has its own input envelope: no main system/tools,
+  // and no need to inherit a Coding Agent working-window cap.
+  const summaryWindow = resolveContextBudget(options.policy);
+  const summaryInputLimit = Math.floor((summaryWindow.window - summaryWindow.safetyTokens - policy.summaryMaxTokens) /
+    (options.fit?.density ?? 1));
+  return { folded, segments, previous, policy, summaryInputLimit, epoch: (state.compactionEpoch ?? 0) + 1, profile: state.modelProfile,
     tailStartEntryId: cutIndex === undefined ? null : (entries[cutIndex]?.entry_id ?? null),
     lastFoldedId: folded[folded.length - 1]!.entry_id,
     pinnedUserMessages: mergePinnedUserMessages(previous?.pinnedUserMessages ?? [], folded, policy.pinnedUserMessageTokens) };
+}
+
+export function estimateInstalledCompaction(
+  entries: readonly StateEntryRecord[],
+  data: CodingCompactionEntry,
+  options: Pick<RunEpochCompactionOptions, "fit" | "projection" | "maskRetained">,
+): number {
+  const previewId = "coding-compaction-preview";
+  const preview = [...entries, {
+    actor_id: "", entry_id: previewId, entry_seq: 0, parent_id: null, created_at_ms: 0,
+    kind: "conversation.compaction", data: data as unknown as StateEntryRecord["data"],
+  }];
+  // If the fold consumes the last runtime delta, admission writes its current
+  // value into the new epoch. Include that in the exact projected size.
+  const latestNotice = [...entries].reverse().find(e => asRuntimeContextEntry(e) !== null);
+  if (latestNotice && asRuntimeContextEntry(latestNotice)?.notices.length &&
+      !layoutActiveWindow(preview).conversationIndices.some(i => preview[i]?.entry_id === latestNotice.entry_id)) {
+    preview.push({ ...latestNotice, entry_id: "coding-compaction-preview-context" });
+  }
+  return estimateViewTokens({
+    entries: preview, fixedTokens: options.fit?.fixedTokens ?? 0,
+    density: options.fit?.density ?? 1,
+    maskBeforeEntryId: options.maskRetained ? previewId : options.fit?.currentMask,
+    projection: options.projection,
+  });
+}
+
+export function compactionInstallTarget(policy: CodingCompactionPolicy | undefined): number {
+  const p = resolveCompactionPolicy(policy);
+  return Math.floor(p.budget * Math.min(p.postMaskTargetRatio, p.hardTriggerRatio));
+}
+
+/**
+ * Four recent steps are a preference, not a reservation that can consume the whole request.
+ * Reserve the summary, retain the longest safe tail that fits, and only then shrink retained observations.
+ */
+export function chooseCompactionFit(
+  state: CodingControlState,
+  entries: readonly StateEntryRecord[],
+  options: RunEpochCompactionOptions,
+): RunEpochCompactionOptions | null {
+  if (!options.fit || options.cutIndex === undefined) return options;
+  const preferred = options.cutIndex;
+  const policy = resolveCompactionPolicy(options.policy);
+  const target = compactionInstallTarget(options.policy);
+  const maxSummary = Math.max(1, Math.min(policy.summaryMaxTokens, Math.floor(policy.budget * 0.08)));
+  const minSummary = Math.min(maxSummary, 512);
+  const { conversationIndices } = layoutActiveWindow(entries);
+  const cuts = listSafeCutPositions(entries, conversationIndices).map(pos => conversationIndices[pos]!)
+    .filter(index => index >= preferred);
+  // Bound whole-view assembly even on very long conversations. Always
+  // include the preferred and newest protocol-safe cuts.
+  const candidates = cuts.length > 12
+    ? Array.from({ length: 12 }, (_, i) => cuts[Math.floor(i * (cuts.length - 1) / 11)]!)
+    : cuts;
+  // Fall back to progressively shorter safe tails, then bounded excerpts for oversized retained tool results.
+  for (const maskRetained of [false, true]) {
+    for (const cutIndex of candidates) {
+      const next = { ...options, cutIndex, maskRetained };
+      const prepared = prepareEpochCompaction(state, entries, next);
+      if (!prepared) continue;
+      const shell: CodingCompactionEntry = {
+        kind: "conversation.compaction", summary: "", compactedUpToEntryId: prepared.lastFoldedId,
+        tailStartEntryId: prepared.tailStartEntryId, epoch: prepared.epoch, pinnedUserMessages: prepared.pinnedUserMessages,
+      };
+      const room = Math.floor((target - estimateInstalledCompaction(entries, shell, next)) /
+        options.fit.density);
+      if (room >= minSummary) return { ...next, summaryTokenLimit: Math.min(room, maxSummary) };
+    }
+  }
+  return null;
 }
 
 export async function generateEpochCompaction(
@@ -337,11 +468,11 @@ export async function generateEpochCompaction(
   signal?: AbortSignal,
   onUsage?: (tokens: number) => void,
 ): Promise<CodingCompactionEntry | null> {
-  const { folded, segments, previous, policy, lastFoldedId, tailStartEntryId, epoch, profile } = prepared;
+  const { folded, segments, previous, policy, lastFoldedId, tailStartEntryId, epoch, profile, summaryInputLimit } = prepared;
   const previousSummary = previous?.summary ?? "";
   const chunkRoom = Math.min(
-    Math.floor(policy.budget * policy.summaryChunkRatio),
-    policy.budget - estimateTextTokens(SNAPSHOT_SYSTEM_PROMPT) -
+    Math.floor(summaryInputLimit * policy.summaryChunkRatio),
+    summaryInputLimit - estimateTextTokens(SNAPSHOT_SYSTEM_PROMPT) -
       estimateTextTokens(buildSnapshotUserPrompt(previousSummary, "")) - 32,
   );
   const chunks = segments.length > 0 && chunkRoom >= 64
@@ -362,7 +493,7 @@ export async function generateEpochCompaction(
       }],
       maxTokens: policy.summaryMaxTokens,
     };
-    if (estimateRequestTokens(request) > policy.budget) {
+    if (estimateRequestTokens(request) > summaryInputLimit) {
       degradedReason = "snapshot input budget exceeded";
       break;
     }
@@ -382,11 +513,12 @@ export async function generateEpochCompaction(
       if (usage) onUsage?.((usage.inputTokens ?? 0) + (usage.cacheReadTokens ?? 0) +
         (usage.cacheWriteTokens ?? 0) + (usage.outputTokens ?? 0));
       const text = extractText(response.content);
-      if (!text) {
-        degradedReason = "empty summary";
+      if (!text || response.stopReason === "max_tokens" || response.stopReason === "tool_use") {
+        degradedReason = !text ? "empty summary" : `incomplete summary (${response.stopReason})`;
         break;
       }
-      summary = text;
+      summary = groundSnapshotSummary(text, { sourceSegments: segments,
+        previousSummary: previous?.groundedPaths ? previousSummary : undefined });
     } catch (err) {
       if (isCancelledError(err)) throw err;
       degradedReason = err instanceof Error ? err.message.slice(0, 160) : "summarizer failed";
@@ -398,7 +530,10 @@ export async function generateEpochCompaction(
   if (signal && (signal.aborted || degraded)) return null;
   return {
     kind: "conversation.compaction",
-    summary: degraded ? buildDegradedSnapshot(previousSummary, folded, degradedReason!) : summary,
+    summary: degraded ? groundSnapshotSummary(buildDegradedSnapshot(previousSummary, folded, degradedReason!), {
+      sourceSegments: segments, previousSummary: previous?.groundedPaths ? previousSummary : undefined,
+    }) : summary,
+    groundedPaths: true,
     compactedUpToEntryId: lastFoldedId,
     format: degraded ? "degraded/v1" : "structured/v1",
     epoch,
@@ -411,7 +546,13 @@ export async function generateEpochCompaction(
 /** One commit changes the effective history and its epoch, never during generation. */
 export async function installEpochCompaction(
   rt: RuntimeHandle<CodingControlState>, data: CodingCompactionEntry,
-): Promise<string> {
+  options: Pick<RunEpochCompactionOptions, "maskRetained" | "projection" | "fit" | "policy"> & { entries?: readonly StateEntryRecord[] } = {},
+): Promise<string | null> {
+  if (options.maskRetained && options.entries) {
+    const kept = data.tailStartEntryId ? options.entries.findIndex(e => e.entry_id === data.tailStartEntryId) : -1;
+    if (kept >= 0 && !await persistMaskedObservations(rt, options.entries.slice(kept), options.entries.length - kept,
+      { projection: options.projection })) return null;
+  }
   const entryId = `e_${crypto.randomUUID()}`;
   await rt.commit({
     expectedHeadId: rt.headEntryId,
@@ -420,12 +561,15 @@ export async function installEpochCompaction(
       stagedCompaction: undefined,
       compactionAnchorId: data.tailStartEntryId ?? entryId,
       compactionEpoch: data.epoch,
-      observationMaskBeforeEntryId: null,
+      observationMaskBeforeEntryId: options.maskRetained ? entryId : options.fit?.currentMask ?? null,
       lastViewRewriteEntryId: entryId,
     },
     appendEntries: [{ entryId, kind: "conversation.compaction", data }],
     events: [{ event_type: "coding.compaction_installed", payload: {
       delivery: data.delivery ?? "synchronous", blocking_ms: data.blockingMs ?? 0,
+      ...(options.fit && options.entries ? { projected_input_tokens: estimateInstalledCompaction(options.entries, data, options),
+        target_input_tokens: compactionInstallTarget(options.policy),
+        masked_retained: options.maskRetained === true } : {}),
       staged_tokens: data.delivery === "staged_ready" || data.delivery === "staged_join"
         ? rt.state.stagedCompaction?.generatedTokens ?? 0 : 0,
     } }],
@@ -448,7 +592,13 @@ export async function runEpochCompaction(
   });
   const started = options.blockingStartedAt ?? performance.now();
   const data = await generateEpochCompaction(rt, prepared);
-  return data ? installEpochCompaction(rt, { ...data, delivery: "synchronous", blockingMs: Math.round(performance.now() - started) }) : null;
+  if (!data) return null;
+  if (options.fit && estimateInstalledCompaction(entries, data, options) > compactionInstallTarget(options.policy)) {
+    // Keep the old view rather than installing a snapshot that would immediately trigger again.
+    await rt.emit({ topic: "agent.progress", payload: { phase: "compaction_rejected", reason: "installed_view_above_target" } });
+    return null;
+  }
+  return installEpochCompaction(rt, { ...data, delivery: "synchronous", blockingMs: Math.round(performance.now() - started) }, { ...options, entries });
 }
 
 /** Manual `/compact`: folds the entire active window into a new epoch. */
@@ -457,7 +607,16 @@ export async function runCodingCompaction(
   entries: ReadonlyArray<StateEntryRecord>,
   options: Omit<RunEpochCompactionOptions, "cutIndex" | "reason"> = {},
 ): Promise<string | null> {
-  return runEpochCompaction(rt, entries, { ...options, reason: "manual" });
+  const sample = [...entries].reverse().find(entry => entry.kind === "conversation.assistant_turn" &&
+    (entry.data as CodingStateEntryData | null)?.kind === "conversation.assistant_turn" &&
+    (entry.data as { modelProfile?: string }).modelProfile === rt.state.modelProfile)?.data as
+    { codingContext?: { system: number; tools: number; mcpTools: number } } | undefined;
+  const measured = sample?.codingContext;
+  const fit = options.fit ?? (measured ? { fixedTokens: measured.system + measured.tools + measured.mcpTools,
+    density: estimatePromptDensity(entries, rt.state.modelProfile) } : undefined);
+  const limit = resolveCompactionPolicy(options.policy);
+  return runEpochCompaction(rt, entries, { ...options, fit, reason: "manual",
+    summaryTokenLimit: options.summaryTokenLimit ?? Math.max(1, Math.min(limit.summaryMaxTokens, Math.floor(limit.budget * 0.08))) });
 }
 
 /** @deprecated Kept for API compatibility; the actor uses `planCodingCompaction`. */

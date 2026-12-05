@@ -2,9 +2,9 @@ import { createHash, randomUUID } from "node:crypto";
 import type { StateEntryRecord } from "@duya/protocol";
 import type { CodingCompactionEntry, CodingCompactionStage, CodingControlState } from "../../protocol.js";
 import type { RuntimeHandle } from "../extensions/types.js";
-import { resolveContextBudget } from "./budget.js";
+import { estimatePromptDensity, resolveContextBudget } from "./budget.js";
 import {
-  estimateViewTokens, generateEpochCompaction, installEpochCompaction, planCodingCompaction,
+  chooseCompactionFit, compactionInstallTarget, estimateInstalledCompaction, estimateViewTokens, generateEpochCompaction, installEpochCompaction, planCodingCompaction,
   prepareEpochCompaction, resolveCompactionPolicy, type PlanCodingCompactionInput, type RunEpochCompactionOptions,
 } from "./compaction.js";
 
@@ -16,6 +16,7 @@ type Flight = {
   result?: CodingCompactionEntry | null;
   generatedTokens: number;
   promise: Promise<CodingCompactionEntry | null>;
+  options: RunEpochCompactionOptions;
 };
 
 const flights = new WeakMap<Runtime, Flight>();
@@ -31,18 +32,14 @@ function sameEpoch(rt: Runtime, meta: CodingCompactionStage): boolean {
 }
 
 /** Preview the formal snapshot followed by the entire current verbatim tail. */
-function fits(view: View, candidate: CodingCompactionEntry, reserveSummary = false): boolean {
-  const policy = resolveCompactionPolicy(view.policy);
-  const projected = estimateViewTokens({
-    entries: [...view.entries, {
-      actor_id: "", entry_id: "staged-preview", entry_seq: 0, parent_id: null, created_at_ms: 0,
-      kind: "conversation.compaction", data: candidate as unknown as StateEntryRecord["data"],
-    }],
-    fixedTokens: view.fixedTokens,
-    projection: view.projection,
-  });
-  return projected + (reserveSummary ? policy.summaryMaxTokens : 0) <
-    policy.budget * Math.min(policy.postMaskTargetRatio, policy.hardTriggerRatio);
+function fits(view: View, candidate: CodingCompactionEntry, options: RunEpochCompactionOptions, reserve = 0): boolean {
+  return estimateInstalledCompaction(view.entries, candidate, options) +
+    Math.ceil(reserve * (options.fit?.density ?? 1)) <= compactionInstallTarget(view.policy);
+}
+
+function createFit(rt: Runtime, view: View) {
+  return { fixedTokens: view.fixedTokens, currentMask: rt.state.observationMaskBeforeEntryId,
+    density: estimatePromptDensity(view.entries, rt.state.modelProfile) };
 }
 
 function provisionalEntry(prepared: NonNullable<ReturnType<typeof prepareEpochCompaction>>): CodingCompactionEntry {
@@ -51,21 +48,28 @@ function provisionalEntry(prepared: NonNullable<ReturnType<typeof prepareEpochCo
     pinnedUserMessages: prepared.pinnedUserMessages };
 }
 
-export async function maybeStageCompaction(rt: Runtime, view: View): Promise<void> {
+export async function maybeStageCompaction(rt: Runtime, view: View, expectedGrowthTokens = 0): Promise<void> {
   const policy = resolveCompactionPolicy(view.policy);
   const epoch = rt.state.compactionEpoch ?? 0;
   const previous = rt.state.stagedCompaction;
   if (!policy.enabled || !policy.precompute || !resolveContextBudget(view.policy).knownWindow ||
-      rt.abortSignal.aborted || !rt.headEntryId || flights.has(rt) ||
-      (previous?.epoch === epoch && previous.modelProfile === rt.state.modelProfile)) return;
+      rt.abortSignal.aborted || !rt.headEntryId || flights.has(rt)) return;
+  const sameAttemptScope = previous?.epoch === epoch && previous.modelProfile === rt.state.modelProfile;
+  const attempt = sameAttemptScope ? (previous.attempt ?? 1) + 1 : 1;
+  if (sameAttemptScope && (previous.state !== "discarded" || attempt > 2 || previous.triggerTokens === undefined)) return;
 
   const input = { ...view, state: rt.state, modelProfile: rt.state.modelProfile, nowMs: Date.now() };
   // Ask the existing planner for its safe cut and L1 preview, without actually changing the view.
   const preview = planCodingCompaction({ ...input, policy: { ...view.policy, hardTriggerRatio: 0, postMaskTargetRatio: 0 } });
-  if (preview.action !== "fold" || preview.projectedTokens < policy.budget * policy.hardTriggerRatio * specConfig.triggerRatio) return;
-  const options = { cutIndex: preview.cutIndex, policy: view.policy, projection: view.projection };
+  if (preview.action !== "fold" ||
+      preview.projectedTokens + expectedGrowthTokens < policy.budget * policy.hardTriggerRatio * specConfig.triggerRatio) return;
+  if (sameAttemptScope && preview.projectedTokens < previous.triggerTokens! + Math.max(1_500, Math.round(policy.budget * 0.10))) return;
+  const options = chooseCompactionFit(rt.state, view.entries, {
+    cutIndex: preview.cutIndex, policy: view.policy, projection: view.projection, fit: createFit(rt, view),
+  });
+  if (!options) return;
   const prepared = prepareEpochCompaction(rt.state, view.entries, options);
-  if (!prepared || !prepared.tailStartEntryId || !fits(view, provisionalEntry(prepared), true)) return;
+  if (!prepared || !prepared.tailStartEntryId || !fits(view, provisionalEntry(prepared), options, prepared.policy.summaryMaxTokens)) return;
   // Speculation must never create an approval prompt. Be conservative: a
   // constrained or potentially expiring allow is insufficient to start.
   const resource = prepared.profile.startsWith("/models/") ? prepared.profile : `/models/${prepared.profile}`;
@@ -84,7 +88,7 @@ export async function maybeStageCompaction(rt: Runtime, view: View): Promise<voi
     estimatedSavedTokens: Math.max(0, preview.projectedTokens - estimateViewTokens({
       entries: view.entries.slice(preview.cutIndex), fixedTokens: view.fixedTokens, projection: view.projection,
     }) - policy.summaryMaxTokens),
-    state: "running" };
+    state: "running", attempt, triggerTokens: preview.projectedTokens };
 
   // This is a foreground CAS, with no entries and no prompt/history change. Generation never commits.
   try {
@@ -92,7 +96,7 @@ export async function maybeStageCompaction(rt: Runtime, view: View): Promise<voi
   } catch { return; }
   const controller = new AbortController();
   const signal = AbortSignal.any([controller.signal, rt.abortSignal, AbortSignal.timeout(specConfig.timeoutMs)]);
-  const flight: Flight = { meta, controller, generatedTokens: 0, promise: Promise.resolve(null) };
+  const flight: Flight = { meta, controller, generatedTokens: 0, promise: Promise.resolve(null), options };
   flights.set(rt, flight);
   flight.promise = generateEpochCompaction(rt, prepared, signal, tokens => { flight.generatedTokens += tokens; }).catch(() => null).then(result => {
     flight.result = signal.aborted ? null : result;
@@ -159,11 +163,13 @@ export async function tryInstallStagedCompaction(
   if (!flight || options.cutIndex === undefined) return false;
   const meta = flight.meta;
   const cut = view.entries.findIndex(entry => entry.entry_id === meta.tailStartEntryId);
+  const install = { ...options, cutIndex: cut, fit: createFit(rt, view),
+    maskRetained: flight.options.maskRetained, summaryTokenLimit: flight.options.summaryTokenLimit };
   const prepared = cut > 0 && cut <= options.cutIndex
-    ? prepareEpochCompaction(rt.state, view.entries, { ...options, cutIndex: cut }) : null;
+    ? prepareEpochCompaction(rt.state, view.entries, install) : null;
   if (!sameEpoch(rt, meta) || !view.entries.some(entry => entry.entry_id === meta.sourceHeadId) ||
       !prepared || prepared.folded[0]?.entry_id !== meta.startEntryId || prepared.lastFoldedId !== meta.endEntryId ||
-      digest(prepared.folded) !== meta.sourceDigest || (!flight.result && !fits(view, provisionalEntry(prepared), true))) {
+      digest(prepared.folded) !== meta.sourceDigest || (!flight.result && !fits(view, provisionalEntry(prepared), install, prepared.policy.summaryMaxTokens))) {
     await discardStagedCompaction(rt);
     return false;
   }
@@ -175,14 +181,15 @@ export async function tryInstallStagedCompaction(
     await discardStagedCompaction(rt);
     throw Object.assign(new Error("Compaction cancelled"), { code: "CANCELLED" });
   }
-  if (!candidate || !sameEpoch(rt, meta) || !fits(view, candidate) || !(await persistCandidate(rt, flight, candidate))) {
+  if (!candidate || !sameEpoch(rt, meta) || !fits(view, candidate, install) || !(await persistCandidate(rt, flight, candidate))) {
     await discardStagedCompaction(rt);
     return false;
   }
   try {
-    await installEpochCompaction(rt, { ...candidate, delivery, blockingMs: Math.round(now() - started) });
+    const installed = await installEpochCompaction(rt, { ...candidate, delivery, blockingMs: Math.round(now() - started) }, { ...install, entries: view.entries });
+    if (!installed) await discardStagedCompaction(rt);
+    return installed !== null;
   } finally {
     flights.delete(rt);
   }
-  return true;
 }

@@ -25,9 +25,11 @@ import {
 import { CONVERSATION_EVENTS } from "../../protocol.js";
 import type { ChannelMessage, EffectIntentRecord, JsonValue } from "@duya/protocol";
 import { captureRequestContext } from "../context/request-stats.js";
-import { resolveContextBudget, resolveProfileBudget } from "../context/budget.js";
+import { estimatePromptDensity, resolveContextBudget, resolveProfileBudget } from "../context/budget.js";
 import {
   applyObservationMask,
+  chooseCompactionFit,
+  maskOversizedObservations,
   planCodingCompaction,
   resolveCompactionPolicy,
   runCodingCompaction,
@@ -45,7 +47,7 @@ import {
   buildTrapDeniedNote,
   buildUnresolvedEffectNote,
 } from "../context/notices.js";
-import { applyCodingModelHooks, buildCodingModelRequest } from "../context/prompt-builder.js";
+import { applyCodingModelHooks, buildCodingModelRequest, prepareCodingModelContext } from "../context/prompt-builder.js";
 import { projectCodingMessages } from "../context/projector.js";
 import {
   buildCodingRuntimeNotices,
@@ -419,6 +421,17 @@ export function createCodingActor(
           if (t.readOnly) readOnlyTools.add(t.definition.name);
         }
         const notices = await resolveRuntimeNotices(rt, runtimeNotices);
+        const admitContext = async () => {
+          const context = await prepareCodingModelContext({
+            rt, entries: activeEntries, extensions: rt.extensions, extraDynamicNotices: notices,
+          });
+          if (context.noticeEntry) {
+            await rt.commit({ appendEntries: [context.noticeEntry] });
+            activeEntries = await rt.readEntries({ stopAtEntryId: rt.state.compactionAnchorId ?? rt.baseEntryId ?? null });
+          }
+          return context;
+        };
+        let admittedContext = await admitContext();
         const assemble = () => buildCodingModelRequest({
           baseSystemPrompt: promptLayers.staticPrefix,
           projectRulesPrompt: promptLayers.projectRules,
@@ -427,7 +440,7 @@ export function createCodingActor(
           tools: registry.modelToolDefs(),
           staticToolPrefixEndIndex: registry.staticPrefixEndIndex(),
           extensions: rt.extensions,
-          extraDynamicNotices: notices,
+          context: admittedContext,
           projection: projectionOptions,
           deferHooks: true,
         });
@@ -442,24 +455,36 @@ export function createCodingActor(
           ...compactionView, state: rt.state, nowMs: Date.now(), modelProfile: profile,
         });
 
+        let rejectedFold = false;
+        const hard = decision.viewTokens >= decision.budget * resolveCompactionPolicy(policy).hardTriggerRatio;
+        const reread = async () => {
+          activeEntries = await rt.readEntries({ stopAtEntryId: rt.state.compactionAnchorId ?? rt.baseEntryId ?? null });
+          admittedContext = await admitContext();
+          draft = await assemble();
+        };
         if (decision.action === "mask") {
-          await applyObservationMask(rt, activeEntries, decision.maskBeforeEntryId, {
-            projection: projectionOptions,
-            artifactDir,
+          const applied = await applyObservationMask(rt, activeEntries, decision.maskBeforeEntryId, {
+            projection: projectionOptions, artifactDir,
           });
-          draft = await assemble();
+          if (applied) draft = await assemble();
+          else rejectedFold = hard;
         } else if (decision.action === "fold" && (
-          !rt.state.stagedCompaction || rt.state.stagedCompaction.state === "discarded" ||
-          decision.viewTokens >= decision.budget * resolveCompactionPolicy(policy).hardTriggerRatio
+          !rt.state.stagedCompaction || rt.state.stagedCompaction.state === "discarded" || hard
         )) {
-          const fold = { cutIndex: decision.cutIndex, policy, projection: projectionOptions, reason: "auto" as const, blockingStartedAt: performance.now() };
-          if (!(await tryInstallStagedCompaction(rt, compactionView, fold))) {
-            await runEpochCompaction(rt, activeEntries, fold);
-          }
-          activeEntries = await rt.readEntries({
-            stopAtEntryId: rt.state.compactionAnchorId ?? null,
+          const fold = chooseCompactionFit(rt.state, activeEntries, {
+            cutIndex: decision.cutIndex, policy, projection: projectionOptions, reason: "auto", blockingStartedAt: performance.now(),
+            fit: { fixedTokens, currentMask: rt.state.observationMaskBeforeEntryId,
+              density: estimatePromptDensity(activeEntries, profile) },
           });
-          draft = await assemble();
+          const installed = fold && (await tryInstallStagedCompaction(rt, compactionView, fold) ||
+            await runEpochCompaction(rt, activeEntries, fold));
+          if (installed || (hard && await maskOversizedObservations(rt, { ...compactionView, modelProfile: profile }))) {
+            await reread();
+          } else {
+            rejectedFold = hard;
+          }
+        } else if (decision.action === "none" && decision.reason === "no_safe_boundary" && hard) {
+          if (await maskOversizedObservations(rt, { ...compactionView, modelProfile: profile })) await reread();
         }
 
         await deferStagedCompaction(rt);
@@ -468,8 +493,12 @@ export function createCodingActor(
           ? Math.min(modelReq.maxTokens ?? context.outputReserve, context.outputReserve)
           : modelReq.maxTokens;
         const inputTokens = estimateRequestTokens(modelReq);
-        if (context.knownWindow && inputTokens > context.inputLimit) {
-          const message = `Coding context exceeds the estimated input limit (${context.inputLimit} tokens). Compact the session or start a new session with smaller attachments.`;
+        // Keep raw counts for calibration, and use the calibrated value for admission.
+        const guardedInput = Math.ceil(inputTokens * estimatePromptDensity(activeEntries, profile));
+        if (context.knownWindow && (guardedInput > context.inputLimit || rejectedFold)) {
+          const message = rejectedFold
+            ? "Could not compact below the safe input watermark. Narrow the tool output or start a new session with smaller attachments."
+            : `Coding context exceeds the estimated input limit (${context.inputLimit} tokens). Compact the session or start a new session with smaller attachments.`;
           const turnId = rt.state.activeTurnId;
           const transition = turnId ? turnTransition(rt.state, turnId, "failed") : null;
           await rt.commit({
@@ -485,7 +514,7 @@ export function createCodingActor(
               data: {
                 kind: "common.system_note",
                 reason: "error",
-                detail: { code: "CONTEXT_BUDGET_EXCEEDED", message, turnId, inputTokens, inputLimit: context.inputLimit },
+                detail: { code: "CONTEXT_BUDGET_EXCEEDED", message, turnId, inputTokens: guardedInput, inputLimit: context.inputLimit },
               },
             }],
             events: [{
@@ -562,12 +591,13 @@ export function createCodingActor(
           ],
         });
 
-        // Prefetch only while the user is about to regain control or during a
-        // foreground shell call. Never launch it concurrently with a normal model request.
-        if (!rt.state.delegatedTask && (!toolCalls.length || toolCalls.some(call =>
+        // A parallel file-read batch can add several thousand tokens in one
+        // step. Stage before execution and overlap only with tool work or idle.
+        const fileReads = toolCalls.filter(call => call.toolName === "read").length;
+        if (!rt.state.delegatedTask && (!toolCalls.length || fileReads > 0 || toolCalls.some(call =>
           call.toolName === "bash" && call.input.background !== true))) {
           const entries = await rt.readEntries({ stopAtEntryId: rt.state.compactionAnchorId ?? rt.baseEntryId ?? null });
-          await maybeStageCompaction(rt, { ...compactionView, entries }).catch(() => {});
+          await maybeStageCompaction(rt, { ...compactionView, entries }, Math.min(7_500, fileReads * 2_500)).catch(() => {});
         }
 
         if (toolCalls.length === 0) {

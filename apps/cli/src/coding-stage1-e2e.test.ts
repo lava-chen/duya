@@ -89,7 +89,7 @@ describe.skipIf(!kerneldExists)("Stage 1 Cross-Process E2E", () => {
       const messages = body.messages;
       // Coding may append a standalone runtime context after a tool result.
       const lastUserIdx = messages.findLastIndex(message =>
-        message.role === "user" && !messageText(message).trimStart().startsWith("<runtime_context>"));
+        message.role === "user" && !/^<(?:runtime_context|coding_runtime_update)>/.test(messageText(message).trimStart()));
       const lastUser = messageText(messages[lastUserIdx]);
       const toolCount =
         lastUserIdx >= 0

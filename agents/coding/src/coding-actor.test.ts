@@ -514,8 +514,9 @@ describe("Sovereign @duya/agent-coding actor", () => {
     }
   });
 
-  it("applies L1 observation masking then escalates to L2 epoch snapshot while keeping verbatim tail", async () => {
+  it("masks first, then folds enough history and resumes with a complete tool step", async () => {
     const modelRequests: ModelCompleteRequest[] = [];
+    const summaryRequests: ModelCompleteRequest[] = [];
     const committed: Array<{ controlState?: Record<string, unknown>; appendEntries?: Array<{ kind: string; data: unknown }> }> = [];
     const receives: Array<ChannelMessage | null> = [
       makeMsg(1, { kind: "user_msg", content: [{ type: "text", text: "audit parser files" }] }),
@@ -547,7 +548,8 @@ describe("Sovereign @duya/agent-coding actor", () => {
         if (resource === "/models/default" && action === "complete") {
           const req = args as unknown as ModelCompleteRequest;
           const sysText = req.system?.[0]?.text ?? "";
-          if (sysText.includes("structured working snapshot")) {
+          if (sysText.includes("working snapshot")) {
+            summaryRequests.push(req);
             return {
               call_id: "m_compact_1",
               effect_status: "confirmed",
@@ -699,15 +701,24 @@ describe("Sovereign @duya/agent-coding actor", () => {
     expect(turn4Json).not.toContain("F1_PAYLOAD");
     expect(turn4Json).toContain("F2_PAYLOAD");
 
-    // Turn 5 ran after L2 epoch fold: Zone 1 snapshot at messages[0], tail steps 3 & 4 preserved verbatim
+    // The preferred two-step tail plus summary cannot fit. Step 3 is sent
+    // to the summarizer, while step 4 keeps the exact tool call and result.
     const turn5FirstBlock = modelRequests[4]!.messages[0]!.content[0] as { text: string; cacheHint?: string };
     expect(turn5FirstBlock.cacheHint).toBe("prefix_boundary");
     expect(turn5FirstBlock.text).toContain('<coding_context_summary epoch="1">');
     expect(turn5FirstBlock.text).toContain("- audit parser files");
 
     const turn5Json = JSON.stringify(modelRequests[4]!.messages);
-    expect(turn5Json).toContain("TAIL_STEP_3");
-    expect(turn5Json).toContain("TAIL_F3_CONTENT");
+    const evictedHistory = JSON.stringify(summaryRequests.flatMap(request => request.messages));
+    expect(evictedHistory).toContain("TAIL_STEP_3");
+    expect(evictedHistory).toContain("TAIL_F3_CONTENT");
+    expect(committed.flatMap(patch => patch.appendEntries ?? [])
+      .filter(entry => entry.kind === "conversation.compaction")).toHaveLength(1);
+    expect(turn5Json).not.toContain("TAIL_STEP_3");
+    expect(turn5Json).not.toContain("TAIL_F3_CONTENT");
+    expect(modelRequests[4]!.messages.flatMap(message => message.content).map(block =>
+      block.type === "tool_use" ? block.id : block.type === "tool_result" ? block.toolUseId : null
+    ).filter(Boolean)).toEqual(["tc_4", "tc_4"]);
     expect(turn5Json).toContain("TAIL_STEP_4");
     expect(turn5Json).toContain("TAIL_F4_CONTENT");
     expect(turn5Json).not.toContain("F2_PAYLOAD");

@@ -151,6 +151,8 @@ export interface CodingCompactionStage {
   tailStartEntryId: string;
   sourceDigest: string;
   estimatedSavedTokens: number;
+  attempt?: number;
+  triggerTokens?: number;
   generatedTokens?: number;
   state: "running" | "ready" | "discarded";
   entryId?: string;
@@ -206,6 +208,8 @@ export interface CodingControlState extends ConversationControlState {
  * with optional fields so generic conversation clients keep rendering `summary`.
  */
 export interface CodingCompactionEntry extends ConversationCompactionEntry {
+  /** Absolute path claims passed the source-history check. */
+  groundedPaths?: true;
   delivery?: "staged_ready" | "staged_join" | "synchronous";
   blockingMs?: number;
   format?: "structured/v1" | "degraded/v1";
@@ -231,6 +235,14 @@ export interface CodingInboxItem extends CommonEntryEnvelope {
   atMs: number;
 }
 
+export const CODING_RUNTIME_CONTEXT_ENTRY = "coding.runtime_context" as const;
+
+/** Immutable model input. Not a user message or a visible timeline event. */
+export interface CodingRuntimeContextEntry extends CommonEntryEnvelope {
+  kind: typeof CODING_RUNTIME_CONTEXT_ENTRY;
+  notices: string[];
+}
+
 export type CodingStateEntryData =
   | Exclude<ConversationStateEntryData, ConversationCompactionEntry>
   | CodingCompactionEntry
@@ -238,7 +250,8 @@ export type CodingStateEntryData =
   | InteractionRequestedEntry
   | CodingTurnStateEntry
   | CommonSystemNoteEntry
-  | CodingInboxItem;
+  | CodingInboxItem
+  | CodingRuntimeContextEntry;
 
 export type CodingChannelPayload = ConversationChannelPayload | InteractionResponsePayload;
 
