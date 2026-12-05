@@ -1,4 +1,7 @@
 import { describe, expect, it } from "vitest";
+import type { ActorRecord } from "@duya/protocol";
+import type { ActorTreeSnapshot } from "@duya/plugin/session";
+import { toSessionSummary } from "./session.js";
 import { SessionStore, type DuyaSessionClient, type OpenSessionHandle } from "./index.js";
 import { UiSessionHub } from "./index.js";
 
@@ -110,4 +113,46 @@ describe("UiSessionHub", () => {
     unsub();
     await hub.dispose();
   });
+});
+
+it("opens a newly observed child without trusting unrelated actors or a stale filtered list", async () => {
+  const { client, getStore } = makeFakeClient();
+  const root = {
+    actor_id: "root", parent_actor_id: null, metadata: { protocol: "mock.session/v1" }, mounts: [],
+    status: "ACTIVE",
+  } as ActorRecord;
+  const child = { ...root, actor_id: "child", parent_actor_id: "root", status: "TERMINATED" as const };
+  const excluded = { ...child, actor_id: "external", metadata: { protocol: "other/v1" } };
+  client.listSessionSummaries = async () => [toSessionSummary(root), toSessionSummary(excluded)];
+  const hub = new UiSessionHub({ client, includeSession: row => row.protocol === "mock.session/v1" });
+  await hub.refreshSummaries();
+  await hub.openOrFocus("root");
+  getStore("root").dispatch({ type: "actor_tree_synced", tree: {
+    rootId: "root", pendingTraps: [], nodes: {
+      root: { actor: root, children: ["child", "external"], traps: [] },
+      child: { actor: child, children: [], traps: [] },
+      external: { actor: excluded, children: [], traps: [] },
+    },
+  } as ActorTreeSnapshot });
+  await expect(hub.openOrFocus("external")).rejects.toThrow("Session is not available in this view");
+  expect(hub.getSnapshot().activeActorId).toBe("root");
+  await expect(hub.openOrFocus("child")).resolves.toMatchObject({ actorId: "child" });
+  expect(hub.getSnapshot().summaries).toContainEqual(expect.objectContaining({
+    actorId: "child", parentActorId: "root", status: "TERMINATED",
+  }));
+  await hub.openOrFocus("root");
+  expect(hub.getSnapshot().activeActorId).toBe("root");
+  await hub.dispose();
+});
+
+it("refreshes a stale filtered list before refusing to open a session", async () => {
+  const { client } = makeFakeClient();
+  const actor = { actor_id: "new", metadata: { protocol: "mock.session/v1" }, mounts: [] } as unknown as ActorRecord;
+  let published = false;
+  client.listSessionSummaries = async () => published ? [toSessionSummary(actor)] : [];
+  const hub = new UiSessionHub({ client, includeSession: row => row.protocol === "mock.session/v1" });
+  await hub.refreshSummaries();
+  published = true;
+  await expect(hub.openOrFocus("new")).resolves.toMatchObject({ actorId: "new" });
+  await hub.dispose();
 });

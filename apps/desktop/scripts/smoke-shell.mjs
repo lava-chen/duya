@@ -19,6 +19,7 @@ let daemon;
 let codingHost;
 let fixtureRequests = 0;
 let nextToolCall;
+let nextSpawn;
 let daemonLog = "";
 const mode = process.env.DUYA_SMOKE_MODE ?? "embedded";
 const socketPath = path.join(data, "kernel.sock");
@@ -61,18 +62,19 @@ try {
       fetchImpl: async (url) => {
         fixtureRequests += 1;
         const endpoint = new URL(String(url));
-        if (nextToolCall) {
-          const command = nextToolCall;
+        if (nextToolCall || nextSpawn) {
+          const toolName = nextSpawn ? "spawn_agent" : "bash";
+          const args = JSON.stringify(nextSpawn ?? { command: nextToolCall });
+          nextSpawn = undefined;
           nextToolCall = undefined;
           const id = "call_" + randomBytes(8).toString("hex");
-          const args = JSON.stringify({ command });
           if (endpoint.pathname.endsWith("/chat/completions")) return new Response([
             { id, object: "chat.completion.chunk", created: 1, model: "fixture-model", choices: [{
-              index: 0, delta: { role: "assistant", tool_calls: [{ index: 0, id, type: "function", function: { name: "bash", arguments: args } }] }, finish_reason: null,
+              index: 0, delta: { role: "assistant", tool_calls: [{ index: 0, id, type: "function", function: { name: toolName, arguments: args } }] }, finish_reason: null,
             }] },
             { id, object: "chat.completion.chunk", created: 1, model: "fixture-model", choices: [{ index: 0, delta: {}, finish_reason: "tool_calls" }] },
           ].map(event => `data: ${JSON.stringify(event)}\n\n`).join("") + "data: [DONE]\n\n", { headers: { "content-type": "text/event-stream" } });
-          const item = { type: "function_call", id, call_id: id, name: "bash", arguments: args };
+          const item = { type: "function_call", id, call_id: id, name: toolName, arguments: args };
           return new Response([
             { type: "response.output_item.added", output_index: 0, item: { ...item, arguments: "" } },
             { type: "response.function_call_arguments.delta", item_id: id, output_index: 0, delta: args },
@@ -457,7 +459,27 @@ try {
       await expect(permissionMode).toHaveCount(1);
       await expect(win.getByRole("button", { name: "Context window", exact: true })).toHaveCount(1);
     }
-    console.log("Verified Coding session creation and navigation, file preview, permission mode and both trap decisions, context usage, and reload.");
+    // Create a real Kernel child after the parent's sidebar summaries have already loaded.
+    nextSpawn = { prompt: "Read-only child transcript fixture", role: "explorer", mode: "one_shot" };
+    await composer.fill("Delegate a transcript check.");
+    await win.getByRole("button", { name: "Send", exact: true }).click();
+    const inlineTasks = win.getByRole("region", { name: "Subagent tasks", exact: true });
+    await expect(inlineTasks.getByRole("button", { name: "Open explorer child session" })).toBeVisible({ timeout: 18_000 });
+    await win.getByRole("button", { name: "Background tasks", exact: true }).click();
+    const background = win.getByRole("region", { name: "Background tasks", exact: true });
+    await background.getByRole("button", { name: "Open explorer child session" }).click();
+    const match = async () => (await readActors()).find(actor => actor.parentActorId === summary.actorId);
+    await expect.poll(async () => Boolean(await match())).toBe(true);
+    const child = await match();
+    const childTimeline = win.locator(`[data-duya-timeline="${child.actorId}"]`);
+    await expect(childTimeline.locator('[data-duya-entry="conversation.user_msg"]').filter({ hasText: "Read-only child transcript fixture" })).toBeVisible();
+    await expect(childTimeline.getByText("Desktop Coding harness response", { exact: true })).toBeVisible();
+    await toolbar.getByRole("button", { name: "Back", exact: true }).click();
+    await expect(initialSessionRow).toHaveAttribute("aria-current", "true");
+    await expect(childTimeline).toHaveCount(0);
+    await inlineTasks.getByRole("button", { name: "Open explorer child session" }).click();
+    await expect(childTimeline).toBeVisible();
+    console.log("Verified Coding navigation, child transcript from Background tasks, file preview, permission and trap decisions, context usage, and reload.");
   } else if (mode === "legacy") {
     await win.getByRole("alert").filter({ hasText: "without a discoverable protected WebSocket" }).waitFor();
     await app.close(); app = undefined;

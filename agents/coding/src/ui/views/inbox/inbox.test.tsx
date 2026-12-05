@@ -166,3 +166,47 @@ it("keeps a task expanded through Finished and drains retained terminal pages", 
   expect(await screen.findByText("First Second Third", { selector: "pre" }, { timeout: 1800 })).toBe(pre);
   expect(screen.queryByText("Historic summary (should not replace log)")).toBeNull();
 });
+
+it("opens running and finished child transcripts from Background tasks and returns to the parent", async () => {
+  const protocol = "duya.coding/v1";
+  const traits = ["duya.conversation/v1"];
+  const hub = fixtureSessionHub(actorId => {
+    const store = fixtureSessionStore(actorId, protocol, actorId === "finished" ? "TERMINATED" : "ACTIVE", traits);
+    const state = store.getSnapshot();
+    if (actorId === "parent") {
+      state.actorTree = { nodes: {
+        parent: { children: ["running", "finished"] },
+        running: { actor: { status: "ACTIVE", metadata: { role: "explorer", mode: "reusable" } } },
+        finished: { actor: { status: "TERMINATED", metadata: { role: "worker", mode: "one_shot" } } },
+      } } as typeof state.actorTree;
+      state.entries = [{
+        actor_id: actorId, entry_id: "finished-notice", entry_seq: 1, parent_id: null, kind: "coding.inbox.item", created_at_ms: 1,
+        data: { kind: "coding.inbox.item", id: "subagent:finished", label: "Redundant legacy notice", source: "subagent",
+          status: "succeeded", detail: "Stored result.", atMs: 1 },
+      }];
+    } else {
+      state.entries = [{
+        actor_id: actorId, entry_id: "msg", entry_seq: 1, parent_id: null, kind: "conversation.assistant_turn", created_at_ms: 1,
+        data: { kind: "conversation.assistant_turn", content: [{ type: "text", text: `Transcript from ${actorId}` }] },
+      }];
+    }
+    return { actorId, store };
+  });
+  await hub.openOrFocus("parent");
+  render(<UiShellHost activated={activateUi({})} hub={hub} />);
+  const tasksButton = screen.getByRole("button", { name: "Background tasks", exact: true, expanded: false });
+  expect(tasksButton.parentElement?.textContent).toBe("2");
+  fireEvent.click(tasksButton);
+  const inbox = () => within(screen.getByRole("region", { name: "Background tasks", exact: true }));
+  expect(inbox().getByRole("heading", { name: "Running 1" })).toBeTruthy();
+  expect(inbox().getByRole("heading", { name: "Finished 1" })).toBeTruthy();
+  expect(inbox().getByText("Stored result.")).toBeTruthy();
+  expect(inbox().queryByText("Redundant legacy notice")).toBeNull();
+  for (const [role, id] of [["explorer", "running"], ["worker", "finished"]]) {
+    fireEvent.click(inbox().getByRole("button", { name: `Open ${role} child session` }));
+    expect(await screen.findByText(`Transcript from ${id}`)).toBeTruthy();
+    expect(hub.getSnapshot().activeActorId).toBe(id);
+    fireEvent.click(screen.getByRole("button", { name: "Back", exact: true }));
+    await waitFor(() => expect(hub.getSnapshot().activeActorId).toBe("parent"));
+  }
+});

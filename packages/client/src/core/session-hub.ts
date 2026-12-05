@@ -1,5 +1,6 @@
 import type { SessionProjection, SessionPort } from "@duya/plugin/session";
 import type { CreateSessionInput, OpenSessionHandle, SessionSummary } from "@duya/plugin/session";
+import { toSessionSummary } from "./session.js";
 
 export interface UiSessionHubOptions<S extends SessionProjection = SessionProjection> {
   readonly client: Pick<SessionPort<S>, "createSession" | "openSession" | "listSessionSummaries">;
@@ -105,12 +106,27 @@ export class UiSessionHub<S extends SessionProjection = SessionProjection> {
   }
 
   async openOrFocus(actorId: string): Promise<OpenSessionHandle<S>> {
-    if (this.includeSession && !this.summaries.some(s => s.actorId === actorId)) {
-      throw new Error("Session is not available in this view");
-    }
     const request = ++this.focusRequest;
+    let discovered: SessionSummary | undefined;
+    if (this.includeSession && !this.summaries.some(s => s.actorId === actorId)) {
+      // A spawned child can be in the live tree before the paginated list sees it.
+      const parent = this.getActive()?.store.getSnapshot();
+      const tree = parent?.actorTree;
+      const child = parent && tree?.nodes[parent.actorId]?.children.includes(actorId)
+        ? tree.nodes[actorId]?.actor : undefined;
+      if (child && child.actor_id === actorId && child.parent_actor_id === parent?.actorId) {
+        const summary = toSessionSummary(child);
+        if (this.includeSession(summary)) discovered = summary;
+      }
+      if (!discovered) {
+        await this.refreshSummaries();
+        if (request !== this.focusRequest) throw Object.assign(new Error("Session focus changed"), { name: "AbortError" });
+        if (!this.summaries.some(s => s.actorId === actorId)) throw new Error("Session is not available in this view");
+      }
+    }
     const existing = this.entries.get(actorId);
     if (existing) {
+      if (discovered && !this.summaries.some(s => s.actorId === actorId)) this.summaries = [...this.summaries, discovered];
       existing.lastAccessedMs = Date.now();
       this.activeActorId = actorId;
       await this.evictIdleHandles();
@@ -123,6 +139,7 @@ export class UiSessionHub<S extends SessionProjection = SessionProjection> {
       await handle.close();
       throw Object.assign(new Error("Session focus changed"), { name: "AbortError" });
     }
+    if (discovered && !this.summaries.some(s => s.actorId === actorId)) this.summaries = [...this.summaries, discovered];
     const unsub = handle.store.subscribe(() => {
       this.emitChange();
     });

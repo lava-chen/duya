@@ -85,7 +85,8 @@ function CodingView({ host }: { host: HostContext }) {
     });
     void next.refreshSummaries().then(async sessions => {
       if (!active) return;
-      const target = sessions.find(session => session.actorId === host.sidebar?.initialSessionId) ?? sessions[0];
+      const target = sessions.find(session => session.actorId === host.sidebar?.initialSessionId)
+        ?? sessions.find(session => !session.parentActorId) ?? sessions[0];
       if (target) await next.openOrFocus(target.actorId);
       if (!active) { await next.dispose(); return; }
       setHub(next);

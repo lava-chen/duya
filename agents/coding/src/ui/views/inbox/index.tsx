@@ -1,5 +1,7 @@
 import React, { useId, useRef, useState } from "react";
 import { Icon, IconButton } from "@duya/ui/primitives";
+import { projectSubagentTasks } from "../../../presentation/subagents";
+import { SubagentTaskCard } from "../../subagent-task-card";
 import type { SessionProjection } from "../../../presentation/projection";
 import { BACKGROUND_TASKS_PANEL } from "../../extensions/panel-ids";
 import type { ProcessJobSession, UiExtension } from "../../extensions/types";
@@ -19,13 +21,30 @@ function formatDuration(ms: number): string {
     : `${Math.floor(seconds / 3600)}h ${Math.floor((seconds % 3600) / 60)}m`;
 }
 
-function InboxPanel({ projection, processJobSession }: { projection: SessionProjection | null; processJobSession?: ProcessJobSession }) {
+function backgroundTasks(projection: SessionProjection | null) {
+  const children = projection ? projectSubagentTasks(projection) : [];
+  const durable = inboxItems(projection);
+  const childIds = new Set(children.map(task => `subagent:${task.actorId}`));
+  const receipts = new Map(durable.filter(item => item.source === "subagent" && childIds.has(item.id)).map(item => [item.id, item]));
+  return { children, items: durable.filter(item => !receipts.has(item.id)), receipts };
+}
+
+function InboxPanel({ projection, processJobSession, openSession }: {
+  projection: SessionProjection | null;
+  processJobSession?: ProcessJobSession;
+  openSession?: (actorId: string) => Promise<void> | void;
+}) {
   const locale = useUiLocale();
   const zh = locale.toLowerCase().startsWith("zh");
   const [activeId, setActiveId] = useState<string>();
   const listId = useId();
   const listRef = useRef<HTMLElement>(null);
-  const items = inboxItems(projection);
+  const { children, items, receipts } = backgroundTasks(projection);
+  const isBusy = (task: (typeof children)[number]) => task.state === "running" || task.state === "waiting";
+  const busyChildren = children.filter(isBusy);
+  const doneChildren = children.filter(task => !isBusy(task));
+  const childRow = (task: (typeof children)[number]) => <SubagentTaskCard key={`subagent:${task.actorId}:${task.taskId ?? ""}`}
+    task={task} chinese={zh} openSession={openSession} legacySummary={receipts.get(`subagent:${task.actorId}`)?.detail} />;
   const running = items.filter(item => item.status === "running");
   const finished = items.filter(item => item.status !== "running");
   const selected = items.find(item => item.id === activeId);
@@ -63,13 +82,15 @@ function InboxPanel({ projection, processJobSession }: { projection: SessionProj
         }} /><strong>{selected.label}</strong><span className={styles.status} data-status={selected.status}>{meta(selected)}</span></div>
       {detail(selected)}
     </div> : <>
-      {items.length > 0 && <ul className={styles.items}>{[
-        groupTitle("group:running", zh ? "运行中" : "Running", running.length),
+      {(items.length > 0 || children.length > 0) && <ul className={styles.items}>{[
+        groupTitle("group:running", zh ? "运行中" : "Running", running.length + busyChildren.length),
         ...running.map(taskRow),
-        groupTitle("group:finished", zh ? "已结束" : "Finished", finished.length),
+        ...busyChildren.map(childRow),
+        groupTitle("group:finished", zh ? "已结束" : "Finished", finished.length + doneChildren.length),
         ...finished.map(taskRow),
+        ...doneChildren.map(childRow),
       ]}</ul>}
-      {!items.length && <p className={styles.empty} role="status">{zh ? "暂无后台任务" : "No background tasks yet."}</p>}
+      {!items.length && !children.length && <p className={styles.empty} role="status">{zh ? "暂无后台任务" : "No background tasks yet."}</p>}
     </>}
   </section>;
 }
@@ -77,10 +98,11 @@ function InboxPanel({ projection, processJobSession }: { projection: SessionProj
 export function createInboxUiExtension(): UiExtension {
   return { name: "builtin.ui.inbox", register(api) {
     api.registerPanelPage?.({ id: BACKGROUND_TASKS_PANEL, title: "Background tasks", localizeTitle: inboxTitle, icon: "backgroundTasks",
-      render: (_tab, ctx) => <InboxPanel key={ctx.activeActorId} projection={ctx.activeProjection} processJobSession={ctx.processJobSession} /> });
+      render: (_tab, ctx) => <InboxPanel key={ctx.activeActorId} projection={ctx.activeProjection} processJobSession={ctx.processJobSession} openSession={ctx.selectSession} /> });
     api.registerRailAction?.({ id: BACKGROUND_TASKS_PANEL, label: "Background tasks", localizeLabel: inboxTitle, pageId: BACKGROUND_TASKS_PANEL, icon: "backgroundTasks",
       badge: ctx => {
-        const count = inboxItems(ctx.activeProjection).length;
+        const { children, items } = backgroundTasks(ctx.activeProjection);
+        const count = children.length + items.length;
         return count ? <span>{count > 99 ? "99+" : count}</span> : null;
       } });
   } };
