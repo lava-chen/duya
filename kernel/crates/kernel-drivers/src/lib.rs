@@ -49,6 +49,8 @@ pub struct DispatchContext {
     pub allow_private_ips: bool,
     /// Derived from GrantConstraints.max_bytes.
     pub max_response_bytes: Option<u64>,
+    /// Restricts the complete environment visible to a process.
+    pub process_env_allowlist: Option<Vec<String>>,
     /// Resolved Environment handle when the actor has an `EnvironmentBinding`.
     pub environment: Option<Arc<dyn Environment>>,
     /// Per-invocation compiled security policy (RFC 0001).

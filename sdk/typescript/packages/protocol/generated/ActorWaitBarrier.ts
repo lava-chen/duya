@@ -5,4 +5,8 @@ export type ActorWaitBarrier = { child_actor_ids: Array<string>, mode: ActorWait
 /**
  * Stable caller-supplied identifier for a wait across leases.
  */
-correlation_id: string, };
+correlation_id: string,
+/**
+ * Optional per-child receipt correlation identifiers.
+ */
+message_correlations: { [key in string]?: string }, };

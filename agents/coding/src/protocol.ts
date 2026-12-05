@@ -73,6 +73,7 @@ export function extractSourceCallId(data: unknown): string | undefined {
 export * from "./wire/artifacts.js";
 export * from "./wire/conversation.js";
 export * from "./wire/interaction.js";
+export * from "./wire/mcp-install.js";
 
 export * from "./wire/commands.js";
 export { CODING_MCP_INSTALL_KIND, parseMcpInstallProposal } from "./wire/mcp-install.js";
@@ -116,11 +117,23 @@ export interface CodingBashOutput {
 export type CodingPendingToolCall = ConversationPendingToolCall;
 export type CodingPendingTrapRef = ConversationPendingTrapRef;
 
+/** Coding turn lifecycle, independent of the Kernel actor lifecycle. */
+export type TurnStatus =
+  | "idle" | "streaming" | "executing_tools" | "waiting_for_actors"
+  | "waiting_for_interaction" | "waiting_for_approval"
+  | "completed" | "cancelled" | "failed";
+
+export interface CodingTurnStateEntry extends CommonEntryEnvelope {
+  kind: "coding.turn_state";
+  turnId: string | null;
+  status: TurnStatus;
+}
+
+/** Persisted by the first inbox version; retained for existing session checkpoints. */
 export interface CodingSubagentReceipt {
   status: "completed" | "failed" | "stopped";
   summary?: string;
 }
-
 export interface CodingSubagentInbox {
   taskActorId?: string;
   children?: Record<string, string>;
@@ -130,6 +143,18 @@ export interface CodingSubagentInbox {
 
 export interface CodingControlState extends ConversationControlState {
   subagentInbox?: CodingSubagentInbox;
+  /** Identity and lifecycle mode of the currently delegated child task. */
+  delegatedTask?: { parentActorId: string; taskId: string; mode: "one_shot" | "reusable" } | null;
+  /** Direct children managed by each turn, retained until cancellation or completion. */
+  managedChildren?: Record<string, string[]>;
+  childAgents?: Record<string, { role: string; mode: "one_shot" | "reusable"; taskId: string }>;
+  /** Durable turn identity remains available after the turn terminates. */
+  turnId?: string | null;
+  turnStatus?: TurnStatus;
+  /** Fingerprint of the capability snapshot used for the last model request. */
+  capabilityFingerprint?: string;
+  /** Most recent change notice, retained across actor leases. */
+  capabilityNotice?: string;
   reasoningEffort?: "low" | "medium" | "high" | "xhigh" | null;
   protocol: typeof CODING_PROTOCOL_ID;
   schemaVersion: 1;
@@ -192,6 +217,7 @@ export type CodingStateEntryData =
   | CodingCompactionEntry
   | ArtifactEntry
   | InteractionRequestedEntry
+  | CodingTurnStateEntry
   | CommonSystemNoteEntry
   | CodingInboxItem;
 

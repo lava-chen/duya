@@ -52,6 +52,7 @@ pub struct SpawnChildParams {
     pub idempotency_key: String,
     pub request_hash: String,
     pub initial_message: Option<JsonValue>,
+    pub budget_ratio_bps: Option<u32>,
 }
 
 #[derive(Debug, Clone)]
@@ -353,7 +354,11 @@ pub trait KernelStorage: Send + Sync {
         detached: bool,
         launch: SettleEffectParams,
     ) -> Result<(), KernelError>;
-    fn process_job(&self, actor_id: &str, job_id: &str) -> Result<Option<ProcessJobState>, KernelError>;
+    fn process_job(
+        &self,
+        actor_id: &str,
+        job_id: &str,
+    ) -> Result<Option<ProcessJobState>, KernelError>;
     fn detach_process_job(
         &self,
         actor_id: &str,
@@ -381,10 +386,7 @@ pub trait KernelStorage: Send + Sync {
 
     fn charge_read_bytes(&self, fence: &LeaseFence, bytes: u64) -> Result<bool, KernelError>;
     fn begin_effect(&self, params: BeginEffectParams) -> Result<BeginEffectOutcome, KernelError>;
-    fn settle_effect(
-        &self,
-        params: SettleEffectParams,
-    ) -> Result<EffectIntentRecord, KernelError>;
+    fn settle_effect(&self, params: SettleEffectParams) -> Result<EffectIntentRecord, KernelError>;
     fn reconcile_effect(
         &self,
         params: ReconcileEffectParams,
@@ -399,6 +401,12 @@ pub trait KernelStorage: Send + Sync {
     fn actor_spawn_depth(&self, actor_id: &str) -> Result<u32, KernelError>;
 
     fn commit(&self, params: CommitParams) -> Result<CommitOutcome, KernelError>;
+    fn exit_actor(
+        &self,
+        fence: LeaseFence,
+        request: duya_protocol::ActorExitRequest,
+    ) -> Result<CommitOutcome, KernelError>;
+
     fn try_park(&self, params: ParkParams) -> Result<ParkOutcome, KernelError>;
     fn signal_child(
         &self,
@@ -441,9 +449,15 @@ pub trait KernelStorage: Send + Sync {
         status: Option<ActorStatus>,
         parent_actor_id: Option<&str>,
         limit: u32,
+        before: Option<(i64, &str)>,
     ) -> Result<Vec<ActorRecord>, KernelError>;
     fn list_actor_entries(
         &self,
+        req: &ClientListActorEntriesRequest,
+    ) -> Result<ClientListActorEntriesReply, KernelError>;
+    fn list_child_entries(
+        &self,
+        fence: &LeaseFence,
         req: &ClientListActorEntriesRequest,
     ) -> Result<ClientListActorEntriesReply, KernelError>;
     fn list_effects(

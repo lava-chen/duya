@@ -50,6 +50,8 @@ export interface ConversationUserMsgEntry extends CommonEntryEnvelope {
   channelSeq: number;
   content: ContentBlock[];
   turnId?: string;
+  /** Durable link from this child turn to its supervised task. */
+  delegationTaskId?: string;
   isSteer?: boolean;
   expectedTurnId?: string;
 }

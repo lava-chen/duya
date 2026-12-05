@@ -1,5 +1,5 @@
+import { delegatedTask as isLegacyDelegation, readReceipt, subagentInboxEntry, terminalResult, waitResult } from "./subagent-inbox.js";
 import { processInboxEntry, resolveCodingProcessResult } from "./process-inbox.js";
-import { delegatedTask, readReceipt, subagentInboxEntry, terminalResult, waitResult } from "./subagent-inbox.js";
 import { recoverEffect } from "@duya/harness-sdk";
 import crypto from "node:crypto";
 import { estimateMessagesTokens, estimateRequestTokens } from "@duya/ai/catalog";
@@ -60,6 +60,10 @@ import {
 } from "../../protocol.js";
 import { createCodingTools, type OutputLimitOptions } from "../tools/index.js";
 import { resolveOutputLimit } from "../tools/output-limit.js";
+import { codingToolVisible } from "../tools/registry.js";
+import { turnTransition } from "../../turn-state.js";
+import { publishDelegatedResult } from "../subagents/delegation.js";
+import { resultFromAssistant } from "../subagents/results.js";
 import {
   finalizeCodingToolResult,
   runCodingToolQueue,
@@ -160,6 +164,18 @@ function buildToolRegistry(
   registry.registerFromExtensions(extensions);
   registry.freezeStaticPrefix();
 
+  // Wire deferred tool activation (e.g. MCP tool_search) to append-only tail updates.
+  for (const ext of extensions) {
+    const maybeDeferred = ext as HarnessExtension<CodingControlState> & {
+      setOnActivateTools?: (cb: (tools: ReadonlyArray<ToolDefinition>) => void) => void;
+    };
+    if (typeof maybeDeferred.setOnActivateTools === "function") {
+      maybeDeferred.setOnActivateTools((tools) => {
+        registry.activateDeferred(tools);
+      });
+    }
+  }
+
   return registry;
 }
 
@@ -200,6 +216,59 @@ export function createCodingActor(
   });
   const trapBarrierMode = options.trapBarrierMode ?? "all";
   let preResolvedEffects = new Map<string, PreResolvedToolEffect>();
+
+  async function reclaimTurnChildren(rt: RuntimeHandle<CodingControlState>, turnId: string | null): Promise<CodingControlState> {
+    if (!turnId) return rt.state;
+    const children = rt.state.managedChildren?.[turnId] ?? [];
+    for (const childActorId of children) {
+      try {
+        await rt.kernel.actors.cancel({ child_actor_id: childActorId, force: true, reason: "parent turn cancelled" });
+      } catch (error) {
+        const code = error && typeof error === "object" ? (error as { code?: unknown }).code : undefined;
+        if (code !== "ACTOR_TERMINATED" && code !== "ACTOR_NOT_FOUND") throw error;
+      }
+    }
+    const managedChildren = { ...rt.state.managedChildren };
+    delete managedChildren[turnId];
+    return { ...rt.state, managedChildren };
+  }
+
+  async function finishDelegatedTask(rt: RuntimeHandle<CodingControlState>): Promise<boolean> {
+    const task = rt.state.delegatedTask;
+    const status = rt.state.turnStatus;
+    const legacy = !task && rt.state.subagentInbox?.taskActorId === rt.actorId;
+    if ((!task && !legacy) || (status !== "completed" && status !== "cancelled" && status !== "failed")) return false;
+    const entries = await rt.readEntries({ limit: 100 });
+    const failure = [...entries].reverse().find((entry) => entry.kind === "common.system_note" &&
+      entry.data && typeof entry.data === "object" && !Array.isArray(entry.data) &&
+      entry.data.detail && typeof entry.data.detail === "object" && !Array.isArray(entry.data.detail) &&
+      entry.data.detail.turnId === rt.state.turnId)?.data as { detail?: { code?: string; message?: string } } | undefined;
+    const resultStatus = status === "failed" &&
+      ["STEP_BUDGET_EXHAUSTED", "CONTEXT_BUDGET_EXCEEDED", "QUOTA_EXCEEDED"].includes(failure?.detail?.code ?? "")
+      ? "budget_exhausted" : status;
+    const last = [...entries].reverse().find((entry) => entry.kind === "conversation.assistant_turn" &&
+      entry.data && typeof entry.data === "object" && !Array.isArray(entry.data) && entry.data.turnId === rt.state.turnId);
+    const data = last?.data;
+    const blocks = data && typeof data === "object" && !Array.isArray(data) ? data.content : null;
+    const summary = Array.isArray(blocks) ? blocks.flatMap((block) => {
+      if (!block || typeof block !== "object" || Array.isArray(block)) return [];
+      return block.type === "text" && typeof block.text === "string" ? [block.text] : [];
+    }).join("\n") : "";
+    const failureMessage = typeof failure?.detail?.message === "string" ? failure.detail.message : undefined;
+    if (!task) {
+      await rt.commit({ terminal: true, terminalResult: terminalResult(
+        [{ type: "text", text: summary || failureMessage || "Task completed" }], status !== "completed",
+      ) });
+      return true;
+    }
+    const result = resultFromAssistant(task.taskId, status === "completed"
+      ? summary || "Task completed"
+      : [failureMessage ?? `Task ${resultStatus}`, summary].filter(Boolean).join("\n"));
+    await publishDelegatedResult(rt, task, { ...result, status: resultStatus });
+    if (task.mode === "one_shot") await rt.exitNormally(status === "cancelled" ? "cancelled" : "completed");
+    else await rt.parkWithOutcome({ reason: "subagent_idle" });
+    return true;
+  }
 
   async function drainAndCommitSteers(rt: RuntimeHandle<CodingControlState>): Promise<void> {
     const steers = await rt.drainInbox((msg) => msg.priority === "steer");
@@ -244,7 +313,8 @@ export function createCodingActor(
     rt: RuntimeHandle<CodingControlState>,
     startWithPendingTools: boolean,
   ): Promise<void> {
-    const registry = buildToolRegistry(baseTools, rt.extensions);
+    let registry = buildToolRegistry(baseTools, rt.extensions);
+    let loadedFingerprint: string | undefined;
     const readOnlyTools = new Set(
       registry.list().filter((t) => t.readOnly).map((t) => t.definition.name),
     );
@@ -261,8 +331,52 @@ export function createCodingActor(
       let runToolsFirst = startWithPendingTools && rt.state.pendingToolCalls.length > 0;
 
       for (;;) {
+        const grants = await rt.kernel.actors.capabilities();
+        const fingerprint = crypto.createHash("sha256").update(JSON.stringify(grants)).digest("hex");
+        if (fingerprint !== loadedFingerprint) {
+          for (const extension of rt.extensions) {
+            const refreshable = extension as HarnessExtension<CodingControlState> & { refresh?: (snapshot: typeof grants) => Promise<void> };
+            if (extension.name === "mcp" && refreshable.refresh) await refreshable.refresh(grants);
+          }
+          registry = buildToolRegistry(baseTools, rt.extensions);
+          loadedFingerprint = fingerprint;
+        }
+        registry.setVisibility((tool) => codingToolVisible(
+          tool.capability, grants, rt.mounts, rt.workspace, options.defaultCwd ?? "/workspace",
+        ));
+        if (rt.state.capabilityFingerprint !== fingerprint) {
+          const previous = rt.state.capabilityFingerprint;
+          const visibleTools = registry.list().map((tool) => tool.definition.name);
+          const permissions = grants.map((grant) => ({
+            resource: grant.resource_pattern,
+            actions: grant.actions,
+            policy: grant.policy,
+            constraints: grant.constraints,
+            expiresAtMs: grant.expires_at_ms,
+          }));
+          const notice = previous
+            ? `<capability_change>${JSON.stringify({ visibleTools, permissions })}</capability_change>`
+            : undefined;
+          await rt.commit({
+            controlState: {
+              ...rt.state,
+              capabilityFingerprint: fingerprint,
+              ...(notice ? { capabilityNotice: notice } : {}),
+            },
+            ...(notice ? { appendEntries: [{
+              kind: "common.system_note",
+              data: { kind: "common.system_note", reason: "config_changed", detail: {
+                type: "capabilities_changed", visibleTools, permissions,
+              } },
+            }] } : {}),
+          });
+        }
         if (runToolsFirst) {
           runToolsFirst = false;
+          if (rt.state.activeTurnId && rt.state.turnStatus !== "executing_tools") {
+            const transition = turnTransition(rt.state, rt.state.activeTurnId, "executing_tools");
+            await rt.commit({ controlState: transition.controlState, appendEntries: [transition.entry] });
+          }
           const queueStatus = await runCodingToolQueue(rt, {
             assistantEntryId: rt.state.activeAssistantEntryId ?? "unknown",
             registry,
@@ -277,6 +391,11 @@ export function createCodingActor(
           });
           if (queueStatus !== "done") return;
           await drainAndCommitSteers(rt);
+        }
+
+        if (rt.state.activeTurnId && rt.state.turnStatus !== "streaming") {
+          const transition = turnTransition(rt.state, rt.state.activeTurnId, "streaming");
+          await rt.commit({ controlState: transition.controlState, appendEntries: [transition.entry] });
         }
 
         // A response and its step are committed atomically. Resume pending tools
@@ -350,17 +469,16 @@ export function createCodingActor(
         if (context.knownWindow && inputTokens > context.inputLimit) {
           const message = `Coding context exceeds the estimated input limit (${context.inputLimit} tokens). Compact the session or start a new session with smaller attachments.`;
           const turnId = rt.state.activeTurnId;
+          const transition = turnId ? turnTransition(rt.state, turnId, "failed") : null;
           await rt.commit({
-            ...((rt.state.subagentInbox?.taskActorId === rt.actorId) ? { terminal: true,
-              terminalResult: terminalResult([{ type: "text", text: message }], true) } : {}),
             controlState: {
-              ...rt.state,
+              ...(transition?.controlState ?? rt.state),
               phase: "idle",
               activeTurnId: null,
               activeTurnSteps: 0,
               activeAssistantEntryId: null,
             },
-            appendEntries: [{
+            appendEntries: [...(transition ? [transition.entry] : []), {
               kind: "common.system_note",
               data: {
                 kind: "common.system_note",
@@ -373,6 +491,7 @@ export function createCodingActor(
               payload: { code: "CONTEXT_BUDGET_EXCEEDED", message, turn_id: turnId },
             }],
           });
+          await finishDelegatedTask(rt);
           return;
         }
 
@@ -389,19 +508,19 @@ export function createCodingActor(
           },
         });
 
-        const mcpNames = new Set(rt.extensions.filter(extension => extension.name === "mcp")
-          .flatMap(extension => (extension.tools ?? []).map(tool => tool.definition.name)));
-        const codingContext = captureRequestContext(modelReq, context, inputTokens, outputLimit,
-          name => mcpNames.has(name) || name.startsWith("mcp__"));
+        const codingContext = captureRequestContext(modelReq, context, inputTokens, outputLimit, name => {
+          const capability = registry.get(name)?.capability;
+          return capability?.kind === "resources" && capability.targets.length > 0
+            && capability.targets.every(target => target.resource.startsWith("/ext/mcp/"));
+        });
         const toolCalls = extractToolCalls(response.content);
         const assistantEntryId = `e_${crypto.randomUUID()}`;
         const turnId = rt.state.activeTurnId;
-        const shouldFinishChild = (rt.state.subagentInbox?.taskActorId === rt.actorId) && toolCalls.length === 0;
+        const transition = turnId ? turnTransition(rt.state, turnId, toolCalls.length > 0 ? "executing_tools" : "completed") : null;
 
         await rt.commit({
-          ...(shouldFinishChild ? { terminal: true, terminalResult: terminalResult(response.content, response.stopReason !== "end_turn") } : {}),
           controlState: {
-            ...rt.state,
+            ...(transition?.controlState ?? rt.state),
             phase: toolCalls.length > 0 ? "running" : "idle",
             turnCount: rt.state.turnCount + 1,
             activeTurnSteps: toolCalls.length > 0 ? activeTurnSteps + 1 : 0,
@@ -413,6 +532,7 @@ export function createCodingActor(
             lastModelCallAtMs: Date.now(),
           },
           appendEntries: [
+            ...(transition ? [transition.entry] : []),
             {
               entryId: assistantEntryId,
               kind: "conversation.assistant_turn",
@@ -441,6 +561,7 @@ export function createCodingActor(
         });
 
         if (toolCalls.length === 0) {
+          await finishDelegatedTask(rt);
           return;
         }
 
@@ -470,11 +591,10 @@ export function createCodingActor(
         stepsUsed: rt.state.activeTurnSteps ?? 0,
         maxSteps,
       };
+      const transition = rt.state.activeTurnId ? turnTransition(rt.state, rt.state.activeTurnId, "failed") : null;
       await rt.commit({
-        ...((rt.state.subagentInbox?.taskActorId === rt.actorId) ? { terminal: true,
-          terminalResult: terminalResult([{ type: "text", text: "Child reached its step limit." }], true) } : {}),
         controlState: {
-          ...rt.state,
+          ...(transition?.controlState ?? rt.state),
           phase: "idle",
           activeTurnId: null,
           activeTurnSteps: 0,
@@ -484,7 +604,7 @@ export function createCodingActor(
           pendingTraps: [],
           pendingInteraction: null,
         },
-        appendEntries: [{
+        appendEntries: [...(transition ? [transition.entry] : []), {
           kind: "common.system_note",
           data: { kind: "common.system_note", reason: "error", detail },
         }],
@@ -499,6 +619,7 @@ export function createCodingActor(
           },
         }],
       });
+      await finishDelegatedTask(rt);
     } catch (err) {
       if (isCancelledError(err)) {
         rt.kernel.resetAbortSignal();
@@ -511,9 +632,11 @@ export function createCodingActor(
           err.callId ?? activeCallId,
           { message: err.message },
         );
+        const cancelledState = await reclaimTurnChildren(rt, rt.state.activeTurnId);
+        const transition = rt.state.activeTurnId ? turnTransition(cancelledState, rt.state.activeTurnId, "cancelled") : null;
         await rt.commit({
           controlState: {
-            ...rt.state,
+            ...(transition?.controlState ?? rt.state),
             phase: "idle",
             activeTurnId: null,
             activeTurnSteps: 0,
@@ -523,8 +646,7 @@ export function createCodingActor(
             pendingTraps: [],
             pendingInteraction: null,
           },
-          ...((rt.state.subagentInbox?.taskActorId === rt.actorId) ? { terminal: true } : {}),
-          appendEntries: cleanupEntries,
+          appendEntries: [...cleanupEntries, ...(transition ? [transition.entry] : [])],
           events: [
             {
               event_type: CONVERSATION_EVENTS.TURN_CANCELLED,
@@ -532,9 +654,33 @@ export function createCodingActor(
             },
           ],
         });
+        await finishDelegatedTask(rt);
+        return;
+      }
+      if (rt.state.activeTurnId) {
+        const transition = turnTransition(rt.state, rt.state.activeTurnId, "failed");
+        const message = err instanceof Error ? err.message : String(err);
+        const code = err && typeof err === "object" ? (err as { code?: unknown }).code : undefined;
+        await rt.commit({
+          controlState: { ...transition.controlState, phase: "idle", activeTurnId: null, activeTurnSteps: 0,
+            activeAssistantEntryId: null, pendingToolCalls: [], pendingTrap: null, pendingTraps: [], pendingInteraction: null },
+          appendEntries: [transition.entry, { kind: "common.system_note", data: {
+            kind: "common.system_note", reason: "error", detail: { turnId: transition.controlState.turnId, message,
+              ...(typeof code === "string" ? { code } : {}) },
+          } }],
+          events: [{ event_type: CONVERSATION_EVENTS.TURN_FAILED, payload: { turn_id: transition.controlState.turnId, message } }],
+        });
+        await finishDelegatedTask(rt);
         return;
       }
       throw err;
+    }
+  }
+
+  async function resumeInterruptedWait(rt: RuntimeHandle<CodingControlState>): Promise<void> {
+    if (rt.state.turnStatus === "waiting_for_actors" &&
+        rt.state.pendingToolCalls.some((call) => call.toolName === "wait_agent")) {
+      await runCodingLoop(rt, true);
     }
   }
 
@@ -548,6 +694,8 @@ export function createCodingActor(
         phase: "idle",
         turnCount: 0,
         activeTurnId: null,
+        turnId: null,
+        turnStatus: "idle",
         activeTurnSteps: 0,
         activeAssistantEntryId: null,
         pendingToolCalls: [],
@@ -595,10 +743,13 @@ export function createCodingActor(
     },
 
     async onResume(rt: RuntimeHandle<CodingControlState>): Promise<void> {
+      if (await finishDelegatedTask(rt)) return;
       const traps = activePendingTraps(rt.state);
       if (
         rt.state.phase === "running" &&
         !rt.state.subagentInbox?.wait &&
+        (rt.state.turnStatus !== "waiting_for_actors" ||
+          rt.state.pendingToolCalls.some((call) => call.toolName === "wait_agent")) &&
         traps.length === 0 &&
         !rt.state.pendingInteraction
       ) {
@@ -614,47 +765,85 @@ export function createCodingActor(
       const traps = activePendingTraps(rt.state);
       const pendingInteraction = rt.state.pendingInteraction ?? null;
 
-      const inbox = rt.state.subagentInbox;
-      const wait = inbox?.wait;
-      const isChildTask = inbox?.taskActorId === rt.actorId;
       const processNotice = processInboxEntry(msg);
       if (processNotice) {
         await rt.commit({ appendEntries: [processNotice], ackedSeqs: [msg.seq] });
+        await resumeInterruptedWait(rt);
         return;
       }
 
-      const notice = readReceipt(msg);
-      if (notice) {
-        const { actorId, receipt } = notice;
-        if (!inbox?.children?.[actorId] || inbox.results?.[actorId]) {
+      const legacy = rt.state.subagentInbox;
+      const receipt = legacy ? readReceipt(msg) : undefined;
+      if (receipt && legacy?.children?.[receipt.actorId]) {
+        const { actorId, receipt: result } = receipt;
+        if (legacy.results?.[actorId]) {
           await rt.commit({ ackedSeqs: [msg.seq] });
           return;
         }
+        const wait = legacy.wait;
         const resume = wait?.actorId === actorId && wait.turnId === rt.state.activeTurnId;
-        const pendingToolCalls = resume ? rt.state.pendingToolCalls.filter(call => call.toolCallId !== wait.toolCallId) : rt.state.pendingToolCalls;
+        const pendingToolCalls = resume
+          ? rt.state.pendingToolCalls.filter(call => call.toolCallId !== wait.toolCallId) : rt.state.pendingToolCalls;
         await rt.commit({
-          controlState: { ...rt.state, pendingToolCalls,
-            subagentInbox: { ...inbox, results: { ...inbox.results, [actorId]: receipt }, ...(resume ? { wait: undefined } : {}) } },
-          appendEntries: [
-            subagentInboxEntry(actorId, receipt, msg.created_at_ms),
-            ...(resume ? [waitResult(wait.toolCallId, actorId, receipt)] : []),
-          ],
+          controlState: { ...rt.state, pendingToolCalls, subagentInbox: {
+            ...legacy, results: { ...legacy.results, [actorId]: result }, ...(resume ? { wait: undefined } : {}),
+          } },
+          appendEntries: [subagentInboxEntry(actorId, result, msg.created_at_ms),
+            ...(resume ? [waitResult(wait.toolCallId, actorId, result)] : [])],
           ackedSeqs: [msg.seq],
         });
         if (resume) await runCodingLoop(rt, pendingToolCalls.length > 0);
         return;
       }
 
-      if (msg.priority === "control" && msg.sender.kind === "system" &&
-          payload.kind === "cancelled" && (wait || isChildTask)) {
+      // Receipts are consumed by the actor barrier and must never start a user turn.
+      if (msg.sender?.kind === "actor" && payload.kind === "coding.subagent_result") {
+        await rt.commit({ ackedSeqs: [msg.seq] });
+        await resumeInterruptedWait(rt);
+        return;
+      }
+
+      let delegatedTask = rt.state.delegatedTask;
+      if (payload.kind === "user_msg" && msg.sender?.kind === "actor") {
+        const raw = payload.delegation;
+        const delegation = raw && typeof raw === "object" && !Array.isArray(raw)
+          ? raw as Record<string, unknown> : null;
+        if (delegation && typeof delegation.task_id === "string" && delegation.task_id.length > 0 &&
+            delegation.task_id.length <= 256 && (delegation.mode === "one_shot" || delegation.mode === "reusable")) {
+          // The Kernel reserves the init: namespace for the spawn transaction.
+          // A normal actor-to-actor message must not grant one-shot exit authority.
+          const initial = !delegatedTask && msg.seq === 1 && msg.priority === "normal" &&
+            msg.idempotency_key.startsWith("init:") &&
+            msg.causation_ref?.startsWith(`${msg.sender.id}:`) === true;
+          const followup = delegatedTask?.mode === "reusable" && delegation.mode === "reusable" &&
+            delegatedTask.parentActorId === msg.sender.id && msg.correlation_id === delegation.task_id;
+          if (initial || followup) delegatedTask = { parentActorId: msg.sender.id, taskId: delegation.task_id,
+            mode: delegation.mode };
+          else { await rt.commit({ ackedSeqs: [msg.seq] }); return; }
+        } else if (delegatedTask) { await rt.commit({ ackedSeqs: [msg.seq] }); return; }
+      } else if (delegatedTask && msg.priority !== "control") {
+        await rt.commit({ ackedSeqs: [msg.seq] });
+        return;
+      }
+
+      if (msg.priority === "control" && msg.sender?.kind === "system" && msg.sender.id === "kernel" &&
+          payload.kind === "cancelled" && rt.state.activeTurnId) {
+        await rt.cancelTraps(traps.map(trap => trap.trapId));
+        const cancelledState = await reclaimTurnChildren(rt, rt.state.activeTurnId);
+        const transition = turnTransition(cancelledState, rt.state.activeTurnId, "cancelled");
         await rt.commit({
-          ...(isChildTask ? { terminal: true } : {}),
-          controlState: { ...rt.state, phase: "idle", activeTurnId: null, activeAssistantEntryId: null,
-            activeTurnSteps: 0, pendingToolCalls: [], pendingTrap: null, pendingTraps: [], pendingInteraction: null,
-            subagentInbox: { ...inbox, wait: undefined } },
-          appendEntries: buildCancelCleanupEntries(rt.state.pendingToolCalls, undefined, { reason: "cancelled" }),
+          controlState: {
+            ...transition.controlState,
+            ...(legacy?.wait ? { subagentInbox: { ...legacy, wait: undefined } } : {}),
+            phase: "idle", activeTurnId: null, activeTurnSteps: 0,
+            activeAssistantEntryId: null, pendingToolCalls: [], pendingTrap: null,
+            pendingTraps: [], pendingInteraction: null,
+          },
+          appendEntries: [...buildCancelCleanupEntries(rt.state.pendingToolCalls, undefined, { reason: "cancelled" }), transition.entry],
+          events: [{ event_type: CONVERSATION_EVENTS.TURN_CANCELLED, payload: { turn_id: transition.controlState.turnId } }],
           ackedSeqs: [msg.seq],
         });
+        await finishDelegatedTask(rt);
         return;
       }
 
@@ -718,6 +907,7 @@ export function createCodingActor(
         if (!target || (decision !== "approve" && decision !== "deny")) {
           // An in-flight tool can consume its approval before this wakeup arrives.
           await rt.commit({ ackedSeqs: [msg.seq] });
+          await resumeInterruptedWait(rt);
           return;
         }
         const remainingTraps = traps.filter((t) => t.trapId !== target.trapId);
@@ -749,11 +939,12 @@ export function createCodingActor(
               output: normalized.output,
               ...(normalized.error ? { error: normalized.error } : {}),
             };
-            await resolveCodingProcessResult(rt, result,
-              rt.state.pendingToolCalls.find(call => call.toolCallId === target.toolCallId)?.input,
-              rt.state.activeAssistantEntryId);
-            appendEntries.push(toToolResultEntry(
-              await finalizeCodingToolResult(result, rt, rt.extensions, options.outputLimit)));
+            await resolveCodingProcessResult(
+              rt, result, rt.state.pendingToolCalls.find(call => call.toolCallId === target.toolCallId)?.input,
+              rt.state.activeAssistantEntryId,
+            );
+            const finalized = await finalizeCodingToolResult(result, rt, rt.extensions, options.outputLimit);
+            appendEntries.push(toToolResultEntry(finalized));
           } else {
             appendEntries.push({
               kind: "conversation.tool_result",
@@ -774,9 +965,11 @@ export function createCodingActor(
             if (remainingTraps.length > 0) {
               await rt.cancelTraps(remainingTraps.map((t) => t.trapId));
             }
+            const cancelledState = await reclaimTurnChildren(rt, rt.state.activeTurnId);
+            const transition = rt.state.activeTurnId ? turnTransition(cancelledState, rt.state.activeTurnId, "cancelled") : null;
             await rt.commit({
               controlState: {
-                ...rt.state,
+                ...(transition?.controlState ?? rt.state),
                 phase: "idle",
                 activeTurnId: null,
                 activeTurnSteps: 0,
@@ -785,11 +978,11 @@ export function createCodingActor(
                 pendingTrap: null,
                 pendingTraps: [],
               },
-              appendEntries: buildCancelCleanupEntries(
+              appendEntries: [...buildCancelCleanupEntries(
                 rt.state.pendingToolCalls,
                 err.callId ?? activeCallId,
                 { message: err.message },
-              ),
+              ), ...(transition ? [transition.entry] : [])],
               events: [
                 {
                   event_type: CONVERSATION_EVENTS.TURN_CANCELLED,
@@ -798,6 +991,7 @@ export function createCodingActor(
               ],
               ackedSeqs: [msg.seq],
             });
+            await finishDelegatedTask(rt);
             return;
           }
           const callId =
@@ -857,11 +1051,12 @@ export function createCodingActor(
 
       if (msg.priority === "control") {
         await rt.commit({ ackedSeqs: [msg.seq] });
+        await resumeInterruptedWait(rt);
         return;
       }
 
       // Preemption: if a new user message or steer arrives while awaiting traps or user input, clean up first.
-      const wasPreempted = traps.length > 0 || pendingInteraction !== null || Boolean(wait);
+      const wasPreempted = traps.length > 0 || pendingInteraction !== null || Boolean(legacy?.wait) || rt.state.turnStatus === "waiting_for_actors";
       const preemptionCleanup: DraftEntryInput[] = [];
       if (traps.length > 0) {
         await rt.cancelTraps(traps.map((t) => t.trapId));
@@ -905,6 +1100,10 @@ export function createCodingActor(
       }
 
       const turnId = wasPreempted ? createTurnId() : (rt.state.activeTurnId ?? createTurnId());
+      const preemptedState = wasPreempted ? await reclaimTurnChildren(rt, rt.state.activeTurnId) : rt.state;
+      const preemptedTurn = wasPreempted && rt.state.activeTurnId
+        ? turnTransition(preemptedState, rt.state.activeTurnId, "cancelled") : null;
+      const transition = turnTransition(preemptedTurn?.controlState ?? rt.state, turnId, "streaming");
       const content = parseConversationUserContent(msg.payload);
       const expectedTurnId =
         typeof payload.expectedTurnId === "string" && payload.expectedTurnId
@@ -913,11 +1112,13 @@ export function createCodingActor(
 
       await rt.commit({
         controlState: {
-          ...rt.state,
+          ...transition.controlState,
+          ...(delegatedTask ? { delegatedTask } : {}),
+          ...(!delegatedTask && isLegacyDelegation(msg, payload) && msg.causation_ref?.startsWith(`${msg.sender.id}:`)
+            ? { subagentInbox: { ...legacy, taskActorId: rt.actorId } }
+            : wasPreempted && legacy?.wait ? { subagentInbox: { ...legacy, wait: undefined } } : {}),
           phase: "running",
           activeTurnId: turnId,
-          ...(delegatedTask(msg, payload) ? { subagentInbox: { ...inbox, taskActorId: rt.actorId } } :
-            turnId !== rt.state.activeTurnId && inbox ? { subagentInbox: { taskActorId: isChildTask ? rt.actorId : undefined } } : {}),
           activeTurnSteps: turnId === rt.state.activeTurnId ? rt.state.activeTurnSteps ?? 0 : 0,
           ...(wasPreempted
             ? {
@@ -931,6 +1132,8 @@ export function createCodingActor(
         },
         appendEntries: [
           ...preemptionCleanup,
+          ...(preemptedTurn ? [preemptedTurn.entry] : []),
+          transition.entry,
           {
             kind: "conversation.user_msg",
             data: {
@@ -938,6 +1141,7 @@ export function createCodingActor(
               channelSeq: msg.seq,
               content,
               turnId,
+              ...(delegatedTask ? { delegationTaskId: delegatedTask.taskId } : {}),
               ...(msg.priority === "steer" ? { isSteer: true } : {}),
               ...(expectedTurnId ? { expectedTurnId } : {}),
             },

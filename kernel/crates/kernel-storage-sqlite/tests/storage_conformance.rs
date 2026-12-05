@@ -7,17 +7,17 @@ use serde_json::json;
 use tempfile::tempdir;
 use ulid::Ulid;
 
-use kernel_core::{
-    AcceptHelloParams, AdmitMessageParams, BeginEffectOutcome, BeginEffectParams, ClaimLeaseParams,
-    CommitParams, CreateActorParams, ForkActorParams, HandleCrashParams, KernelStorage, LeaseFence,
-    ParkOutcome, ParkParams, ReconcileEffectParams, ResolveTrapParams, SettleEffectKind,
-    SettleEffectParams, SignalActorParams, sha256_hex,
-};
 use duya_protocol::{
     ActorStatus, BudgetSpec, ClientControlSignal, ClientListActorEntriesRequest, EffectResolution,
     EffectStatus, HarnessSpec, KernelErrorCode, MessagePriority, ParentCancelPolicy,
     ParentTerminatePolicy, SenderIdentity, SenderKind, StateEntryDraft, SupervisionPolicy,
     TrapDecision, UsageTotals,
+};
+use kernel_core::{
+    AcceptHelloParams, AdmitMessageParams, BeginEffectOutcome, BeginEffectParams, ClaimLeaseParams,
+    CommitParams, CreateActorParams, ForkActorParams, HandleCrashParams, KernelStorage, LeaseFence,
+    ParkOutcome, ParkParams, ReconcileEffectParams, ResolveTrapParams, SettleEffectKind,
+    SettleEffectParams, SignalActorParams, sha256_hex,
 };
 use kernel_storage_sqlite::{DurabilityMode, SqliteStorage, SqliteStorageConfig};
 
@@ -87,6 +87,470 @@ fn spawn_and_activate(
         connection_id: "conn-1".into(),
         now_ms: now + 20,
     }
+}
+
+#[test]
+fn actor_list_cursor_handles_equal_creation_times() {
+    let (_dir, store) = open_temp_store();
+    for id in ["a", "b", "c"] {
+        spawn_and_activate(&store, id, BudgetSpec::default(), 1_000);
+    }
+    let first = store.list_actors(None, None, 2, None).unwrap();
+    assert_eq!(
+        first
+            .iter()
+            .map(|a| a.actor_id.as_str())
+            .collect::<Vec<_>>(),
+        ["c", "b"]
+    );
+    let last = first.last().unwrap();
+    let next = store
+        .list_actors(None, None, 2, Some((last.created_at_ms, &last.actor_id)))
+        .unwrap();
+    assert_eq!(
+        next.iter().map(|a| a.actor_id.as_str()).collect::<Vec<_>>(),
+        ["a"]
+    );
+}
+
+#[test]
+fn child_budget_ratio_uses_remaining_subtree_quota() {
+    use duya_protocol::{GrantConstraints, GrantPolicy, GrantSpec};
+    use kernel_core::SpawnChildParams;
+    let (_dir, store) = open_temp_store();
+    let parent = spawn_and_activate(
+        &store,
+        "ratio-parent",
+        BudgetSpec {
+            max_input_tokens: Some(1000),
+            max_read_bytes: Some(1000),
+            max_steps: Some(100),
+            max_wall_time_ms: Some(1000),
+            ..Default::default()
+        },
+        1_000,
+    );
+    store
+        .add_grant(
+            "ratio-parent",
+            GrantSpec {
+                resource_pattern: "/actors".into(),
+                actions: vec!["spawn".into()],
+                policy: GrantPolicy::Allow,
+                constraints: GrantConstraints::default(),
+                expires_at_ms: None,
+            },
+            1_010,
+        )
+        .unwrap();
+    store.charge_read_bytes(&parent, 100).unwrap();
+    let params = SpawnChildParams {
+        fence: parent.clone(),
+        actor: CreateActorParams {
+            actor_id: "ratio-child".into(),
+            parent_actor_id: Some("ratio-parent".into()),
+            root_correlation_id: "root".into(),
+            harness_spec: HarnessSpec::Template {
+                name: "test".into(),
+            },
+            mounts: vec![],
+            environment: None,
+            grants: vec![],
+            budget: BudgetSpec::default(),
+            supervision: SupervisionPolicy::default(),
+            metadata: json!({}),
+            max_consecutive_failures: 3,
+            now_ms: 1_020,
+        },
+        idempotency_key: "ratio".into(),
+        request_hash: "hash".into(),
+        initial_message: None,
+        budget_ratio_bps: Some(2500),
+    };
+    store.spawn_child(params.clone()).unwrap();
+    let child = store.get_actor("ratio-child").unwrap().unwrap();
+    assert_eq!(child.budget.max_input_tokens, Some(250));
+    assert_eq!(child.budget.max_read_bytes, Some(225));
+    assert_eq!(child.budget.max_steps, Some(25));
+    assert_eq!(child.budget.max_wall_time_ms, Some(245));
+    let mut invalid = params;
+    invalid.idempotency_key = "invalid".into();
+    invalid.budget_ratio_bps = Some(0);
+    assert_eq!(
+        store.spawn_child(invalid).unwrap_err().code,
+        KernelErrorCode::InvalidArgument
+    );
+}
+
+#[test]
+fn actor_send_preserves_correlation_and_trusted_sender() {
+    use duya_protocol::{GrantConstraints, GrantPolicy, GrantSpec, SyscallSendRequest};
+    let (_dir, store) = open_temp_store();
+    let sender = spawn_and_activate(&store, "sender", BudgetSpec::default(), 1_000);
+    let receiver = spawn_and_activate(&store, "receiver", BudgetSpec::default(), 1_000);
+    store
+        .add_grant(
+            "sender",
+            GrantSpec {
+                resource_pattern: "/actors/receiver".into(),
+                actions: vec!["send".into()],
+                policy: GrantPolicy::Allow,
+                constraints: GrantConstraints::default(),
+                expires_at_ms: None,
+            },
+            1_010,
+        )
+        .unwrap();
+    store
+        .send_actor_message(
+            &sender,
+            SyscallSendRequest {
+                target_actor_id: "receiver".into(),
+                payload: json!({"sender_actor_id": "forged"}),
+                priority: None,
+                idempotency_key: "task-1".into(),
+                correlation_id: Some("task-1".into()),
+            },
+        )
+        .unwrap();
+    let message = store.deliver_next_message(&receiver).unwrap().unwrap();
+    assert_eq!(message.correlation_id.as_deref(), Some("task-1"));
+    assert_eq!(message.sender.kind, SenderKind::Actor);
+    assert_eq!(message.sender.id, "sender");
+}
+
+#[test]
+fn actor_wait_accepts_matching_durable_child_receipt_before_park() {
+    use duya_protocol::{
+        ActorWaitBarrier, ActorWaitMode, GrantConstraints, GrantPolicy, GrantSpec,
+    };
+    let (_dir, store) = open_temp_store();
+    let parent = spawn_and_activate(&store, "parent-wait", BudgetSpec::default(), 1_000);
+    store
+        .create_actor(CreateActorParams {
+            actor_id: "child-wait".into(),
+            parent_actor_id: Some("parent-wait".into()),
+            root_correlation_id: "root".into(),
+            harness_spec: HarnessSpec::Template {
+                name: "test".into(),
+            },
+            mounts: vec![],
+            environment: None,
+            grants: vec![],
+            budget: BudgetSpec::default(),
+            supervision: SupervisionPolicy::default(),
+            metadata: json!({}),
+            max_consecutive_failures: 3,
+            now_ms: 1_001,
+        })
+        .unwrap();
+    store
+        .add_grant(
+            "parent-wait",
+            GrantSpec {
+                resource_pattern: "/actors/child-wait".into(),
+                actions: vec!["wait".into()],
+                policy: GrantPolicy::Allow,
+                constraints: GrantConstraints::default(),
+                expires_at_ms: None,
+            },
+            1_002,
+        )
+        .unwrap();
+    store
+        .admit_message(AdmitMessageParams {
+            actor_id: "parent-wait".into(),
+            idempotency_key: "receipt".into(),
+            priority: MessagePriority::Normal,
+            sender: SenderIdentity {
+                kind: SenderKind::Actor,
+                id: "child-wait".into(),
+            },
+            correlation_id: Some("task".into()),
+            causation_ref: None,
+            payload: json!({}),
+            now_ms: 1_003,
+        })
+        .unwrap();
+    let outcome = store
+        .try_park(ParkParams {
+            fence: parent,
+            expected_checkpoint_seq: 0,
+            control_state: None,
+            append_entries: vec![],
+            head_entry_id: None,
+            base_entry_id: None,
+            acked_seqs: vec![],
+            flush_read_bytes: 0,
+            wake_at_ms: None,
+            wait_traps: None,
+            wait_actors: Some(ActorWaitBarrier {
+                child_actor_ids: vec!["child-wait".into()],
+                mode: ActorWaitMode::Any,
+                correlation_id: "task".into(),
+                message_correlations: Default::default(),
+            }),
+            reason: None,
+        })
+        .unwrap();
+    assert!(matches!(outcome, ParkOutcome::ActorsReady { results, .. } if results.len() == 1));
+}
+
+#[test]
+fn child_entries_require_direct_parent_and_explicit_grant() {
+    use duya_protocol::{GrantConstraints, GrantPolicy, GrantSpec};
+    let (_dir, store) = open_temp_store();
+    let parent = spawn_and_activate(&store, "entries-parent", BudgetSpec::default(), 1_000);
+    let stranger = spawn_and_activate(&store, "entries-stranger", BudgetSpec::default(), 1_000);
+    store
+        .create_actor(CreateActorParams {
+            actor_id: "entries-child".into(),
+            parent_actor_id: Some("entries-parent".into()),
+            root_correlation_id: "root".into(),
+            harness_spec: HarnessSpec::Template {
+                name: "test".into(),
+            },
+            mounts: vec![],
+            environment: None,
+            grants: vec![],
+            budget: BudgetSpec::default(),
+            supervision: SupervisionPolicy::default(),
+            metadata: json!({}),
+            max_consecutive_failures: 3,
+            now_ms: 1_001,
+        })
+        .unwrap();
+    let req = ClientListActorEntriesRequest {
+        actor_id: "entries-child".into(),
+        head_entry_id: None,
+        after_seq: None,
+        limit: Some(1000),
+    };
+    assert_eq!(
+        store.list_child_entries(&parent, &req).unwrap_err().code,
+        KernelErrorCode::CapabilityDenied
+    );
+    for id in ["entries-parent", "entries-stranger"] {
+        store
+            .add_grant(
+                id,
+                GrantSpec {
+                    resource_pattern: "/actors/entries-child".into(),
+                    actions: vec!["read_entries".into()],
+                    policy: GrantPolicy::Allow,
+                    constraints: GrantConstraints::default(),
+                    expires_at_ms: None,
+                },
+                1_002,
+            )
+            .unwrap();
+    }
+    assert_eq!(
+        store.list_child_entries(&stranger, &req).unwrap_err().code,
+        KernelErrorCode::CapabilityDenied
+    );
+    assert!(
+        store
+            .list_child_entries(&parent, &req)
+            .unwrap()
+            .entries
+            .is_empty()
+    );
+    let token = sha256_hex(b"entries-child-token");
+    let claim = store
+        .claim_lease(ClaimLeaseParams {
+            actor_id: "entries-child".into(),
+            lease_token_hash: token.clone(),
+            ttl_ms: 15_000,
+            now_ms: 1_003,
+        })
+        .unwrap();
+    store
+        .accept_hello(AcceptHelloParams {
+            actor_id: "entries-child".into(),
+            lease_token_hash: token,
+            connection_id: "child-connection".into(),
+            ttl_ms: 15_000,
+            now_ms: 1_004,
+        })
+        .unwrap();
+    let child = LeaseFence {
+        actor_id: "entries-child".into(),
+        epoch: claim.epoch,
+        connection_id: "child-connection".into(),
+        now_ms: 1_005,
+    };
+    store
+        .commit(CommitParams {
+            fence: child,
+            expected_checkpoint_seq: 0,
+            control_state: None,
+            append_entries: vec![
+                StateEntryDraft {
+                    entry_id: "main-entry".into(),
+                    parent_id: None,
+                    kind: "test".into(),
+                    data: json!("main"),
+                },
+                StateEntryDraft {
+                    entry_id: "other-entry".into(),
+                    parent_id: None,
+                    kind: "test".into(),
+                    data: json!("other"),
+                },
+            ],
+            head_entry_id: Some(Some("main-entry".into())),
+            base_entry_id: None,
+            acked_seqs: vec![],
+            flush_read_bytes: 0,
+            events: vec![],
+            terminal: false,
+            terminal_result: None,
+        })
+        .unwrap();
+    let mut cursor = req.clone();
+    cursor.head_entry_id = Some("other-entry".into());
+    assert_eq!(
+        store.list_child_entries(&parent, &cursor).unwrap_err().code,
+        KernelErrorCode::CapabilityDenied
+    );
+    cursor.head_entry_id = Some("main-entry".into());
+    let page = store.list_child_entries(&parent, &cursor).unwrap();
+    assert_eq!(page.entries.len(), 1);
+    assert!(page.usage.is_some());
+}
+
+#[test]
+fn actor_wait_all_requires_each_matching_child_receipt() {
+    use duya_protocol::{
+        ActorWaitBarrier, ActorWaitMode, GrantConstraints, GrantPolicy, GrantSpec,
+    };
+    let (dir, store) = open_temp_store();
+    let parent = spawn_and_activate(&store, "wait-parent", BudgetSpec::default(), 1_000);
+    for id in ["wait-a", "wait-b"] {
+        store
+            .create_actor(CreateActorParams {
+                actor_id: id.into(),
+                parent_actor_id: Some("wait-parent".into()),
+                root_correlation_id: "root".into(),
+                harness_spec: HarnessSpec::Template {
+                    name: "test".into(),
+                },
+                mounts: vec![],
+                environment: None,
+                grants: vec![],
+                budget: BudgetSpec::default(),
+                supervision: SupervisionPolicy::default(),
+                metadata: json!({}),
+                max_consecutive_failures: 3,
+                now_ms: 1_001,
+            })
+            .unwrap();
+    }
+    store
+        .add_grant(
+            "wait-parent",
+            GrantSpec {
+                resource_pattern: "/actors/*".into(),
+                actions: vec!["wait".into()],
+                policy: GrantPolicy::Allow,
+                constraints: GrantConstraints::default(),
+                expires_at_ms: None,
+            },
+            1_002,
+        )
+        .unwrap();
+    let outcome = store
+        .try_park(ParkParams {
+            fence: parent,
+            expected_checkpoint_seq: 0,
+            control_state: None,
+            append_entries: vec![],
+            head_entry_id: None,
+            base_entry_id: None,
+            acked_seqs: vec![],
+            flush_read_bytes: 0,
+            wake_at_ms: None,
+            wait_traps: None,
+            wait_actors: Some(ActorWaitBarrier {
+                child_actor_ids: vec!["wait-a".into(), "wait-b".into()],
+                mode: ActorWaitMode::All,
+                correlation_id: "barrier".into(),
+                message_correlations: [
+                    ("wait-a".into(), "task-a".into()),
+                    ("wait-b".into(), "task-b".into()),
+                ]
+                .into_iter()
+                .collect(),
+            }),
+            reason: None,
+        })
+        .unwrap();
+    assert!(matches!(outcome, ParkOutcome::Parked { .. }));
+    let send = |id: &str, correlation: &str, key: &str| {
+        store
+            .admit_message(AdmitMessageParams {
+                actor_id: "wait-parent".into(),
+                idempotency_key: key.into(),
+                priority: MessagePriority::Normal,
+                sender: SenderIdentity {
+                    kind: SenderKind::Actor,
+                    id: id.into(),
+                },
+                correlation_id: Some(correlation.into()),
+                causation_ref: None,
+                payload: json!({}),
+                now_ms: 1_003,
+            })
+            .unwrap()
+    };
+    assert!(!send("wait-a", "wrong", "wrong").should_wake);
+    assert!(!send("wait-a", "task-a", "a").should_wake);
+    assert!(
+        !store
+            .find_due_wake_actors(1_004)
+            .unwrap()
+            .contains(&"wait-parent".into())
+    );
+    drop(store);
+    let store = SqliteStorage::open(SqliteStorageConfig {
+        db_path: dir.path().join("kernel.db"),
+        durability: DurabilityMode::Full,
+        max_group_size: 64,
+        read_pool_size: 4,
+        write_queue_capacity: 256,
+    })
+    .unwrap();
+    assert!(
+        !store
+            .find_due_wake_actors(1_004)
+            .unwrap()
+            .contains(&"wait-parent".into())
+    );
+    assert!(
+        store
+            .admit_message(AdmitMessageParams {
+                actor_id: "wait-parent".into(),
+                idempotency_key: "b".into(),
+                priority: MessagePriority::Normal,
+                sender: SenderIdentity {
+                    kind: SenderKind::Actor,
+                    id: "wait-b".into()
+                },
+                correlation_id: Some("task-b".into()),
+                causation_ref: None,
+                payload: json!({}),
+                now_ms: 1_005
+            })
+            .unwrap()
+            .should_wake
+    );
+    assert!(
+        store
+            .find_due_wake_actors(1_005)
+            .unwrap()
+            .contains(&"wait-parent".into())
+    );
 }
 
 #[test]
@@ -1084,7 +1548,11 @@ fn list_actor_entries_supports_full_load_and_fork_safe_after_seq() {
         })
         .unwrap();
     assert_eq!(
-        child_full.entries.iter().map(|e| e.entry_id.as_str()).collect::<Vec<_>>(),
+        child_full
+            .entries
+            .iter()
+            .map(|e| e.entry_id.as_str())
+            .collect::<Vec<_>>(),
         vec![p1.as_str(), p2.as_str(), p3.as_str(), c1.as_str()]
     );
     assert_eq!(child_full.actor_last_entry_seq, 1);
@@ -1168,7 +1636,13 @@ fn wait_traps_all_barrier_holds_wake_until_settled_and_preempts_on_external_even
             reason: Some("awaiting_traps".into()),
         })
         .unwrap();
-    assert!(matches!(parked, ParkOutcome::Parked { terminated: false, .. }));
+    assert!(matches!(
+        parked,
+        ParkOutcome::Parked {
+            terminated: false,
+            ..
+        }
+    ));
 
     // Resolving t1 alone must NOT wake the actor (t2 is still OPEN).
     let r1 = store
@@ -1180,9 +1654,15 @@ fn wait_traps_all_barrier_holds_wake_until_settled_and_preempts_on_external_even
             now_ms: 1_100,
         })
         .unwrap();
-    assert!(!r1.should_wake, "All barrier must not wake while t2 is open");
     assert!(
-        !store.find_due_wake_actors(1_200).unwrap().contains(&"a-barrier".to_string()),
+        !r1.should_wake,
+        "All barrier must not wake while t2 is open"
+    );
+    assert!(
+        !store
+            .find_due_wake_actors(1_200)
+            .unwrap()
+            .contains(&"a-barrier".to_string()),
         "scheduler tick must not spuriously wake actor held on wait_traps barrier"
     );
 
@@ -1196,7 +1676,10 @@ fn wait_traps_all_barrier_holds_wake_until_settled_and_preempts_on_external_even
             now_ms: 1_200,
         })
         .unwrap();
-    assert!(r2.should_wake, "All barrier must wake once all traps settle");
+    assert!(
+        r2.should_wake,
+        "All barrier must wake once all traps settle"
+    );
 
     // Scenario 2: Re-activate, park on 2 new traps, and preempt via Cancel signal.
     let claim = store
@@ -1255,13 +1738,16 @@ fn wait_traps_all_barrier_holds_wake_until_settled_and_preempts_on_external_even
             now_ms: 1_400,
         })
         .unwrap();
-    assert!(sig.should_wake, "Cancel must preempt parked wait_traps barrier");
+    assert!(
+        sig.should_wake,
+        "Cancel must preempt parked wait_traps barrier"
+    );
 }
 
 #[test]
 fn cancel_traps_revokes_open_traps_and_releases_reserved_budget() {
-    use kernel_core::CancelTrapsParams;
     use duya_protocol::TrapStatus;
+    use kernel_core::CancelTrapsParams;
 
     let (_dir, store) = open_temp_store();
     let fence = spawn_and_activate(&store, "a-cancel-traps", BudgetSpec::default(), 2_000);
@@ -1311,8 +1797,8 @@ fn cancel_traps_revokes_open_traps_and_releases_reserved_budget() {
 
 #[test]
 fn unified_actor_alarms_and_park_wake_clock() {
-    use kernel_core::{CancelAlarmParams, ScheduleAlarmParams};
     use duya_protocol::AlarmTrigger;
+    use kernel_core::{CancelAlarmParams, ScheduleAlarmParams};
 
     let (_dir, store) = open_temp_store();
     let fence = spawn_and_activate(&store, "a-alarm", BudgetSpec::default(), 10_000);
@@ -1364,7 +1850,10 @@ fn unified_actor_alarms_and_park_wake_clock() {
     // At base + 1_000: only __park_wake__ fires and clears actors.wake_at_ms without admitting spurious alarm_fired msg.
     let woken1 = store.fire_due_alarms(base + 1_000).unwrap();
     assert_eq!(woken1, vec!["a-alarm".to_string()]);
-    assert_eq!(store.get_actor("a-alarm").unwrap().unwrap().wake_at_ms, None);
+    assert_eq!(
+        store.get_actor("a-alarm").unwrap().unwrap().wake_at_ms,
+        None
+    );
 
     // At base + 2_500: remind_once fires and admits `alarm_fired` message, then deletes itself.
     let woken2 = store.fire_due_alarms(base + 2_500).unwrap();
@@ -1666,29 +2155,68 @@ fn process_job_launch_replay_and_durable_owner_completion() {
             action: "run".into(),
             args: json!({"background": true, "program": "/bin/true", "cwd": "/workspace"}),
             side_effect: true,
-            budget_estimate: UsageTotals { invocations: 1, ..Default::default() },
+            budget_estimate: UsageTotals {
+                invocations: 1,
+                ..Default::default()
+            },
             ask_trap: false,
             trap_kind: None,
             trap_prompt: None,
         };
-        assert!(matches!(store.begin_effect(params()).unwrap(), BeginEffectOutcome::Execute { .. }));
+        assert!(matches!(
+            store.begin_effect(params()).unwrap(),
+            BeginEffectOutcome::Execute { .. }
+        ));
         let output = json!({"job_id": job_id, "status": "running"});
-        store.start_process_job(job_id.into(), detached, SettleEffectParams {
-            fence: owner.clone(),
-            call_id: "c_1".into(),
-            idempotency_key: job_id.into(),
-            outcome: SettleEffectKind::Settled { result: output.clone() },
-            actual_usage: UsageTotals { invocations: 1, ..Default::default() },
-        }).unwrap();
+        store
+            .start_process_job(
+                job_id.into(),
+                detached,
+                SettleEffectParams {
+                    fence: owner.clone(),
+                    call_id: "c_1".into(),
+                    idempotency_key: job_id.into(),
+                    outcome: SettleEffectKind::Settled {
+                        result: output.clone(),
+                    },
+                    actual_usage: UsageTotals {
+                        invocations: 1,
+                        ..Default::default()
+                    },
+                },
+            )
+            .unwrap();
         assert!(matches!(store.begin_effect(params()).unwrap(),
             BeginEffectOutcome::CachedResult { result, .. } if result == output));
     };
 
     prepare("job_finished", false);
-    assert!(!store.process_job(&owner.actor_id, "job_finished").unwrap().unwrap().detached);
-    assert!(store.process_job(&other.actor_id, "job_finished").unwrap().is_none());
-    assert!(store.detach_process_job(&other.actor_id, "job_finished").unwrap().is_none());
-    assert!(store.detach_process_job(&owner.actor_id, "job_finished").unwrap().unwrap().detached);
+    assert!(
+        !store
+            .process_job(&owner.actor_id, "job_finished")
+            .unwrap()
+            .unwrap()
+            .detached
+    );
+    assert!(
+        store
+            .process_job(&other.actor_id, "job_finished")
+            .unwrap()
+            .is_none()
+    );
+    assert!(
+        store
+            .detach_process_job(&other.actor_id, "job_finished")
+            .unwrap()
+            .is_none()
+    );
+    assert!(
+        store
+            .detach_process_job(&owner.actor_id, "job_finished")
+            .unwrap()
+            .unwrap()
+            .detached
+    );
     let forged = store.admit_message(AdmitMessageParams {
         actor_id: owner.actor_id.clone(),
         idempotency_key: "process_job_exited:job_finished".into(),
@@ -1700,21 +2228,43 @@ fn process_job_launch_replay_and_durable_owner_completion() {
         now_ms: 1_025,
     }).unwrap_err();
     assert_eq!(forged.code, KernelErrorCode::InvalidArgument);
-    assert!(store.finish_process_job("job_finished", json!({"status": "succeeded"}), 1_030).unwrap().is_some());
-    assert!(store.finish_process_job("job_finished", json!({"status": "failed"}), 1_035).unwrap().is_none());
+    assert!(
+        store
+            .finish_process_job("job_finished", json!({"status": "succeeded"}), 1_030)
+            .unwrap()
+            .is_some()
+    );
+    assert!(
+        store
+            .finish_process_job("job_finished", json!({"status": "failed"}), 1_035)
+            .unwrap()
+            .is_none()
+    );
 
     prepare("job_lost", false);
     // Recovery must be safe to run twice and must not rerun either process.
     store.recover_process_jobs(1_040).unwrap();
     store.recover_process_jobs(1_045).unwrap();
-    let recovered = store.process_job(&owner.actor_id, "job_lost").unwrap().unwrap();
+    let recovered = store
+        .process_job(&owner.actor_id, "job_lost")
+        .unwrap()
+        .unwrap();
     assert!(!recovered.detached);
     assert_eq!(recovered.outcome.unwrap()["status"], "unknown");
-    let completed = store.process_job(&owner.actor_id, "job_finished").unwrap().unwrap();
+    let completed = store
+        .process_job(&owner.actor_id, "job_finished")
+        .unwrap()
+        .unwrap();
     assert!(completed.detached);
     assert_eq!(completed.outcome.unwrap()["status"], "succeeded");
-    assert!(!store.detach_process_job(&owner.actor_id, "job_lost").unwrap().unwrap().detached,
-        "terminal snapshots cannot be retroactively detached");
+    assert!(
+        !store
+            .detach_process_job(&owner.actor_id, "job_lost")
+            .unwrap()
+            .unwrap()
+            .detached,
+        "terminal snapshots cannot be retroactively detached"
+    );
     assert!(store.deliver_next_message(&other).unwrap().is_none());
     let done = store.deliver_next_message(&owner).unwrap().unwrap();
     let lost = store.deliver_next_message(&owner).unwrap().unwrap();

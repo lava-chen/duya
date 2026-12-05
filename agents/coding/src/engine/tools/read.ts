@@ -4,6 +4,7 @@ import {
   type ToolExecOutcome,
   type ToolInvokeContext,
 } from "../shared.js";
+import { readCapability } from "./filesystem.js";
 
 /** Default page size when no range is requested; keeps one read from flooding the context. */
 export const DEFAULT_READ_PAGE_LINES = 400;
@@ -68,6 +69,7 @@ export function formatLineSlice(
 
 export function createReadTool(): ToolDefinition {
   return {
+    capability: readCapability,
     readOnly: true,
     definition: {
       name: "read",

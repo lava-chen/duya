@@ -252,6 +252,10 @@ class HarnessConnection {
     return res;
   }
 
+  async exit({ expectedCheckpointSeq, reason }) {
+    return this._call("exit", { expected_checkpoint_seq: expectedCheckpointSeq, reason });
+  }
+
   _parkPayload(input, controlState) {
     return {
       expected_checkpoint_seq: input.expectedCheckpointSeq,
@@ -286,10 +290,12 @@ class HarnessConnection {
   actors = {
     spawn: (input, retry) => this._replayActorRequest(request => this.spawn(request), input, retry),
     send: (input, retry) => this._replayActorRequest(request => this.send(request), input, retry),
-    wait: async ({ childActorIds, mode, correlationId, park }) => {
+    entries: input => this._call("actors.child_entries", input),
+    wait: async ({ childActorIds, mode, correlationId, messageCorrelations, park }) => {
       const cs = this._prepareControlState(park.controlState);
       const res = await this._call("actors.wait_children", {
-        barrier: { child_actor_ids: [...childActorIds], mode, correlation_id: correlationId },
+        barrier: { child_actor_ids: [...childActorIds], mode, correlation_id: correlationId,
+          ...(messageCorrelations ? { message_correlations: messageCorrelations } : {}) },
         park: this._parkPayload(park, cs),
       });
       if (cs) this._lastControlStateHash = cs.hash;

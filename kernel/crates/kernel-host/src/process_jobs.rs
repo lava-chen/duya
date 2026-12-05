@@ -502,9 +502,18 @@ impl KernelHost {
         )?;
         let now = Self::now_ms();
         let grants = handle.grants.read().await;
+        let process_args: ProcessRunArgs = serde_json::from_value(launch.req.args.clone())
+            .map_err(|error| {
+                KernelError::new(
+                    KernelErrorCode::InvalidArgument,
+                    format!("invalid /process.run args: {error}"),
+                )
+            })?;
         let ctx_check = ConstraintCheckContext {
-            virtual_path: launch.req.args.get("cwd").and_then(JsonValue::as_str),
-            program: launch.req.args.get("program").and_then(JsonValue::as_str),
+            virtual_path: Some(&process_args.cwd),
+            program: Some(&process_args.program),
+            process_args: Some(process_args.args.as_slice()),
+            process_env: Some(&process_args.env),
             timeout_ms: Some(launch.timeout_ms),
             ..Default::default()
         };

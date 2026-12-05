@@ -98,6 +98,8 @@ pub struct PolicyExpansion {
 /// Per-invocation compiled security policy passed to an `Environment` backend.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct EffectivePolicy {
+    #[serde(default)]
+    pub process_env_allowlist: Option<Vec<String>>,
     pub network_hosts: Option<Vec<String>>,
     pub profile: SecurityProfile,
     pub policy: SecurityPolicy,
@@ -446,17 +448,20 @@ pub fn compile_effective_policy(
     };
 
     let env_vars = binding.overrides.env_vars.clone();
+    let process_env_allowlist = matched_grant.and_then(|grant| grant.constraints.allowed_env_vars.clone());
     let rev_input = serde_json::json!({
         "profile": binding.profile,
         "policy": &policy,
         "workspace_roots": &workspace_roots,
         "env_vars": &env_vars,
         "network_hosts": &network_hosts,
+        "process_env_allowlist": &process_env_allowlist,
     });
     let canonical = canonicalize_json(&rev_input);
     let rev = sha256_hex(canonical.as_bytes())[..16].to_string();
 
     Ok(EffectivePolicy {
+        process_env_allowlist,
         network_hosts,
         profile: binding.profile,
         policy,

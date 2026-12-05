@@ -74,6 +74,7 @@ pub fn build_command(
     mounts: &[MountSpec],
     virtual_cwd: &str,
     user_env: &BTreeMap<String, String>,
+    env_allowlist: Option<&[String]>,
     allow_network: bool,
     mode: SandboxMode,
 ) -> Result<(Command, bool), KernelError> {
@@ -117,13 +118,13 @@ pub fn build_command(
             .arg("--unshare-pid")
             .arg("--unshare-ipc")
             .arg("--unshare-uts")
-            .arg("--clearenv")
-            .arg("--setenv")
-            .arg("PATH")
-            .arg(DEFAULT_SAFE_PATH)
-            .arg("--setenv")
-            .arg("HOME")
-            .arg("/tmp");
+            .arg("--clearenv");
+        if env_allowlist.is_none_or(|allowed| allowed.iter().any(|name| name == "PATH")) {
+            cmd.arg("--setenv").arg("PATH").arg(DEFAULT_SAFE_PATH);
+        }
+        if env_allowlist.is_none_or(|allowed| allowed.iter().any(|name| name == "HOME")) {
+            cmd.arg("--setenv").arg("HOME").arg("/tmp");
+        }
 
         if !allow_network {
             cmd.arg("--unshare-net");
@@ -167,7 +168,7 @@ pub fn build_command(
         }
 
         for (k, v) in user_env {
-            if !k.starts_with("DUYA_") {
+            if !k.starts_with("DUYA_") && env_allowlist.is_none_or(|allowed| allowed.contains(k)) {
                 cmd.arg("--setenv").arg(k).arg(v);
             }
         }
@@ -188,12 +189,12 @@ pub fn build_command(
             PathBuf::from(&cwd_mount.host_path).join(cwd_rel)
         };
         let mut cmd = Command::new(program);
-        cmd.args(args)
-            .current_dir(&host_cwd)
-            .env_clear()
-            .env("PATH", DEFAULT_SAFE_PATH);
+        cmd.args(args).current_dir(&host_cwd).env_clear();
+        if env_allowlist.is_none_or(|allowed| allowed.iter().any(|name| name == "PATH")) {
+            cmd.env("PATH", DEFAULT_SAFE_PATH);
+        }
         for (k, v) in user_env {
-            if !k.starts_with("DUYA_") {
+            if !k.starts_with("DUYA_") && env_allowlist.is_none_or(|allowed| allowed.contains(k)) {
                 cmd.env(k, v);
             }
         }

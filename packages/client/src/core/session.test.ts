@@ -66,8 +66,8 @@ describe("DuyaSessionClient", () => {
 
     const fakeKernel = {
       actors: {
-        list: async () => ({
-          actors: [makeActor("a_old", 100), makeActor("a_new", 500)],
+        list: async (opts?: { parent_actor_id?: string }) => ({
+          actors: opts?.parent_actor_id ? [] : [makeActor("a_old", 100), makeActor("a_new", 500)],
         }),
         get: async () => ({ actor: currentActor }),
         entries: async (req: { actor_id: string; after_seq?: number | null }) => {
@@ -132,11 +132,11 @@ describe("DuyaSessionClient", () => {
       },
       journal: {
         watch: async (
-          req: { from_seq: number },
+          req: { from_seq: number; include_ephemeral?: boolean },
           handlers: { onEvent?: (e: JournalEvent) => void; onDelta?: (d: KernelDeltaPush) => void },
         ) => {
           watchCalls.push({ from_seq: req.from_seq });
-          onEventCb = handlers.onEvent;
+          if (req.include_ephemeral) onEventCb = handlers.onEvent;
                 return {
             subscriptionId: `sub_${watchCalls.length}`,
             unwatch: async () => {
@@ -180,9 +180,9 @@ describe("DuyaSessionClient", () => {
     };
     // Reconnect reloads the authoritative Actor and resumes both cursors.
     await handle.resync();
-    expect(unwatchCount).toBe(1);
+    expect(unwatchCount).toBe(2);
     expect(entryCalls).toEqual([{ after_seq: undefined }, { after_seq: 1 }, { after_seq: 1 }, { after_seq: 2 }]);
-    expect(watchCalls).toEqual([{ from_seq: 0 }, { from_seq: 7 }]);
+    expect(watchCalls).toEqual([{ from_seq: 0 }, { from_seq: 0 }, { from_seq: 7 }, { from_seq: 8 }]);
     expect(handle.store.getSnapshot().entries).toHaveLength(2);
     expect(handle.store.getSnapshot().status).toBe("PARKED");
     expect(handle.store.getSnapshot().pauseRequested).toBe(true);

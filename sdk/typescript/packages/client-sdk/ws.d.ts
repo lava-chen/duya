@@ -85,6 +85,35 @@ export interface ActorSnapshot {
   traps: TrapRecord[];
 }
 
+export interface ActorTreeNode {
+  actor: ActorRecord;
+  traps: TrapRecord[];
+  children: string[];
+}
+
+export interface ActorTreeSnapshot {
+  rootId: string;
+  nodes: Record<string, ActorTreeNode>;
+  budget: BudgetSpec;
+  usage: UsageTotals;
+  reservedUsage: UsageTotals;
+  pendingTraps: TrapRecord[];
+}
+
+export interface ActorTreeObservation {
+  readonly snapshot: ActorTreeSnapshot;
+  sync(): Promise<void>;
+  approve(trapId: string, opts?: TrapDecisionOptions): Promise<{ trap_status: TrapStatus }>;
+  deny(trapId: string, opts?: TrapDecisionOptions): Promise<{ trap_status: TrapStatus }>;
+  reconnect(client?: KernelClient): Promise<void>;
+  close(): Promise<void>;
+}
+
+export declare function observeActorTree(client: KernelClient, rootId: string, handlers?: {
+  onSnapshot?(snapshot: ActorTreeSnapshot): void;
+  onError?(error: unknown): void;
+}): Promise<ActorTreeObservation>;
+
 export interface ActorObservationHandlers {
   onActor?(actor: ActorRecord): void;
   onEntries?(entries: ClientListActorEntriesReply): void;
@@ -157,6 +186,8 @@ export declare class KernelClient {
       status?: ActorStatus;
       parent_actor_id?: string;
       limit?: number;
+      before_created_at_ms?: number;
+      before_actor_id?: string;
     }): Promise<{ actors: ActorRecord[] }>;
     signal(
       actorId: string,

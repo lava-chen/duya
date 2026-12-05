@@ -24,9 +24,10 @@ async function runSingleTurn(session: OpenSessionHandle, promptText: string, cod
   const initial = session.store.getSnapshot();
   const baselineEntries = initial.entries.length;
   const existingTraps = new Set(initial.pendingTraps.map((trap) => trap.trap_id));
+  let channelSeq: number | undefined;
 
   await new Promise<void>((resolve, reject) => {
-    const unsub = session.store.subscribe(() => {
+    const update = () => {
       const snap = session.store.getSnapshot();
       for (const stream of Object.values(snap.ephemeralByCallId)) {
         const text = stream.kind === "model" ? stream.text : stream.kind === "process" ? stream.stdout : "";
@@ -38,8 +39,8 @@ async function runSingleTurn(session: OpenSessionHandle, promptText: string, cod
       }
 
       const newEntries = snap.entries.slice(baselineEntries);
-      const completions = newEntries.map(codec.turnCompletion);
-      const doneTurn = completions.find(result => result?.kind === "assistant");
+      const turn = channelSeq === undefined ? undefined : codec.submittedTurn(newEntries, channelSeq);
+      const doneTurn = turn?.status === "completed" ? turn.assistant : undefined;
       if (doneTurn?.kind === "assistant") {
         const { data } = doneTurn;
         const text = (data.content ?? []).flatMap(block => block.type === "text" ? [block.text] : []).join("");
@@ -50,12 +51,11 @@ async function runSingleTurn(session: OpenSessionHandle, promptText: string, cod
         return;
       }
 
-      const note = completions.find(result => result?.kind === "note");
-      if (note?.kind === "note") {
-        const d = note;
-        if (d.reason === "error") {
+      if (turn && (turn.status === "cancelled" || turn.status === "failed")) {
+        const d = turn.note;
+        if (turn.status === "failed") {
           const msg =
-            d.message ?? "Model turn failed";
+            d?.kind === "note" ? d.message ?? "Model turn failed" : "Model turn failed";
           unsub();
           reject(new Error(msg));
           return;
@@ -66,17 +66,26 @@ async function runSingleTurn(session: OpenSessionHandle, promptText: string, cod
         return;
       }
 
-      const trap = snap.pendingTraps.find((item) => !existingTraps.has(item.trap_id));
-      if (trap) {
+      for (const trap of snap.pendingTraps) {
+        if (existingTraps.has(trap.trap_id)) continue;
+        existingTraps.add(trap.trap_id);
+        const hint = `Approval required for ${trap.resource}:${trap.action}. Open the session with duya tui --actor ${session.actorId}`;
+        if (trap.actor_id !== session.actorId) {
+          // The parent may be waiting for this child. Report the trap without
+          // treating it as the end of the submitted parent turn.
+          process.stderr.write(`\n${hint} (child ${trap.actor_id}).\n`);
+          continue;
+        }
         unsub();
-        reject(new Error(
-          `Approval required for ${trap.resource}:${trap.action}. Open the session with duya tui --actor ${session.actorId}`,
-        ));
+        reject(new Error(hint));
+        return;
       }
-    });
+    };
+    const unsub = session.store.subscribe(update);
 
     session
       .send(codec.encodeInput(promptText))
+      .then(result => { channelSeq = result.seq; update(); })
       .catch((err) => {
         unsub();
         reject(err);

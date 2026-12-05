@@ -45,6 +45,8 @@ export function buildCodingGrants(mode: CodingPermissionMode = "ask"): GrantSpec
     grant("/fs", ["*"], "allow"),
     grant("/process", ["run"], toolPolicy),
     grant("/ext/mcp/*", ["*"], toolPolicy),
+    grant("/actors", ["spawn", "list"], "allow"),
+    grant("/actors/*", ["send", "wait", "cancel", "kill", "read_entries"], "allow"),
   ];
 }
 

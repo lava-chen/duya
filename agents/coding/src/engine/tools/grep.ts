@@ -4,6 +4,8 @@ import {
   type ToolExecOutcome,
   type ToolInvokeContext,
 } from "../shared.js";
+import { subcallKey } from "./invoke-key.js";
+import { grepCapability } from "./filesystem.js";
 
 const IGNORED_DIRS = new Set([".git", "node_modules", "dist", "target", ".next"]);
 
@@ -13,6 +15,7 @@ function joinVirtualPath(dir: string, name: string): string {
 
 export function createGrepTool(defaultRoot = "/workspace"): ToolDefinition {
   return {
+    capability: grepCapability,
     readOnly: true,
     definition: {
       name: "grep",
@@ -82,7 +85,7 @@ export function createGrepTool(defaultRoot = "/workspace"): ToolDefinition {
               "/fs",
               "readdir",
               { path: current.dir },
-              { idempotencyKey: null, onStart: ctx.onStart },
+              { idempotencyKey: subcallKey(ctx.idempotencyKey, "readdir", current.dir), onStart: ctx.onStart },
             );
           } catch (err) {
             if (isCancelledError(err) || current.depth > 0) throw err;
@@ -91,7 +94,7 @@ export function createGrepTool(defaultRoot = "/workspace"): ToolDefinition {
               "/fs",
               "read",
               { path: current.dir, max_bytes: 4_194_304, encoding: "utf8" },
-              { idempotencyKey: null },
+              { idempotencyKey: subcallKey(ctx.idempotencyKey, "read-direct", current.dir) },
             );
             const text = (fileRes.output as { data?: string } | null)?.data;
             if (typeof text !== "string") throw err;
@@ -119,7 +122,7 @@ export function createGrepTool(defaultRoot = "/workspace"): ToolDefinition {
                 "/fs",
                 "read",
                 { path: fullPath, max_bytes: 262_144, encoding: "utf8" },
-                { idempotencyKey: null },
+                { idempotencyKey: subcallKey(ctx.idempotencyKey, "read", fullPath) },
               );
               const text = (fileRes.output as { data?: string } | null)?.data;
               if (typeof text !== "string" || text.includes("\0")) continue;

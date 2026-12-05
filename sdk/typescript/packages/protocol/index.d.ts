@@ -5,6 +5,8 @@ export declare const DEFAULT_LEASE_TTL_MS = 15000;
 export declare const DEFAULT_HEARTBEAT_INTERVAL_MS = 5000;
 export declare function loadProtocolSchema(): Record<string, unknown>;
 
+export * from "./generated/ActorExitReason.js";
+export * from "./generated/ActorExitRequest.js";
 export * from "./generated/ActorRecord.js";
 export * from "./generated/ActorStatus.js";
 export * from "./generated/ActorWaitBarrier.js";

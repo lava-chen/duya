@@ -282,6 +282,23 @@ describe("TuiController", () => {
     await controller.dispose();
   });
 
+  it("switches to a supervised Actor outside the current session-list page", async () => {
+    const fake = makeFakeSessionClient();
+    const controller = new TuiController({ sessions: fake.client, harnessName: "test-harness", cwd: "/tmp/ws", grants: [] });
+    await controller.init();
+    try {
+      const store = controller.getActiveSession()!.store;
+      store.dispatch({ type: "actor_tree_synced", tree: {
+        rootId: "actor_main", pendingTraps: [], nodes: { actor_child_finished: {}, actor_child_second: {} },
+      } } as unknown as Parameters<typeof store.dispatch>[0]);
+      await controller.handleInputLine("/switch actor_child");
+      expect(controller.getUiState().notice).toMatch(/More than one session/);
+      expect(controller.getActiveSession()?.actorId).toBe("actor_main");
+      await controller.handleInputLine("/switch actor_child_finished");
+      expect(controller.getActiveSession()?.actorId).toBe("actor_child_finished");
+    } finally { await controller.dispose(); }
+  });
+
   it("filters slash commands, fills arguments, and only sends plain messages to the actor", async () => {
     const fake = makeFakeSessionClient();
     const controller = new TuiController({
@@ -381,20 +398,13 @@ describe("TuiController", () => {
       'send:actor_main:{"kind":"user_msg","content":[{"type":"text","text":"hello"}]}',
     );
 
-    // 2. Running -> steer + Esc cancel
+    // 2. A parked turn waiting for actors still steers and can be cancelled.
     const store = fake.getStore("actor_main");
     store.dispatch({
-      type: "journal_event",
-      event: {
-        actor_id: "actor_main",
-        seq: 1,
-        epoch: 1,
-        event_type: "MSG_ADMITTED",
-        correlation_id: null,
-        causation_ref: null,
-        payload: {},
-        created_at_ms: 100,
-      },
+      type: "entries_synced",
+      reply: { actor_id: "actor_main", cp_seq: 1, head_entry_id: "turn", base_entry_id: null,
+        actor_last_entry_seq: 1, entries: [{ actor_id: "actor_main", entry_id: "turn", entry_seq: 1,
+          parent_id: null, kind: "coding.turn_state", data: { kind: "coding.turn_state", turnId: "t1", status: "waiting_for_actors" }, created_at_ms: 100 }] },
     });
     await controller.handleInputLine("hurry up");
     expect(fake.calls).toContain(

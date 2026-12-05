@@ -1,4 +1,4 @@
-import type { ResourceDescriptor } from "@duya/protocol";
+import type { CapabilityGrant, ResourceDescriptor } from "@duya/protocol";
 import type { ResourceDiscoveryClient } from "@duya/harness-sdk";
 import { MCP_BINDING_ARG, MCP_BINDING_SCHEMA_KEY } from "@duya/mcp/helpers";
 import { describe, expect, it, vi } from "vitest";
@@ -104,4 +104,28 @@ describe("Coding MCP namespace dispatch", () => {
     expect(await h.dispatch(hits[0]!.tool_ref)).toMatchObject({ ok: false, error: "CapabilityDenied" });
     expect(h.invoke.mock.calls[0]?.[0]).toBe("/ext/mcp/tracker/tools/get_issue");
   });
+});
+
+
+it("keeps the dispatcher but filters search and calls by the newest path grant", async () => {
+  const entry = descriptor("work", "d");
+  entry.args_schema = {
+    type: "object", properties: { path: { type: "string", const: "/workspace/a" } },
+    required: ["path"], [MCP_BINDING_SCHEMA_KEY]: "d".repeat(64),
+  };
+  const h = await setup([entry]);
+  const grant: CapabilityGrant = {
+    grant_id: "g", actor_id: "actor", resource_pattern: "/ext/mcp/*", actions: ["call"], policy: "ask",
+    constraints: {
+      path_prefixes: ["/workspace"], allowed_hosts: null, allowed_methods: null, allowed_programs: null,
+      allowed_harnesses: null, max_timeout_ms: null, max_bytes: null, allowed_secrets: null, extra: null,
+    },
+    created_at_ms: 0, expires_at_ms: null, revoked_at_ms: null,
+  };
+  await h.extension.refresh([grant]);
+  const ref = output(await h.search({ namespace: "work" })).matched[0]!.tool_ref;
+  await h.extension.refresh([{ ...grant, constraints: { ...grant.constraints, path_prefixes: ["/other"] } }]);
+  expect(output(await h.search({ namespace: "work" })).matched).toHaveLength(0);
+  expect(await h.dispatch(ref, { path: "/workspace/a" })).toMatchObject({ ok: false });
+  expect(h.invoke).not.toHaveBeenCalled();
 });

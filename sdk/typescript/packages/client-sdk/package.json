@@ -21,6 +21,7 @@
     "index.mjs",
     "index.d.ts",
     "observe.mjs",
+    "tree.mjs",
     "ws.mjs",
     "ws.d.ts",
     "README.md"

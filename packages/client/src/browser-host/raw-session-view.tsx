@@ -1,22 +1,33 @@
 import React, { useEffect, useState, useSyncExternalStore } from "react";
-import type { SessionHubPort, OpenSessionHandle } from "@duya/plugin/session";
+import type { ActorTreeSnapshot, SessionHubPort, OpenSessionHandle } from "@duya/plugin/session";
 import { Button } from "@duya/ui/primitives";
+
+function ActorNode({ tree, id }: { tree: ActorTreeSnapshot; id: string }) {
+  const node = tree.nodes[id];
+  if (!node) return null;
+  return <li><details><summary>{id} · {node.actor.status}</summary>
+    <pre>{JSON.stringify(node.actor, null, 2)}</pre>
+    {node.children.length > 0 && <ul>{node.children.map(child => <ActorNode key={child} tree={tree} id={child} />)}</ul>}
+  </details></li>;
+}
 
 function RawSession({ session, zh, onError }: {
   session: OpenSessionHandle; zh: boolean; onError: (error: unknown) => void;
 }) {
   const state = useSyncExternalStore(session.store.subscribe, session.store.getSnapshot);
-  const usage = state.actor?.usage;
-  const budget = state.actor?.budget;
+  const usage = state.actorTree?.usage ?? state.actor?.usage;
+  const budget = state.actorTree?.budget ?? state.actor?.budget;
   return <section aria-label={zh ? "Actor 记录" : "Actor records"}>
     <h2>{session.actorId}</h2>
     <p>{state.status}</p>
+    {state.actorTreeError && <p role="alert">{state.actorTreeError}</p>}
+    {state.actorTree && <ul aria-label={zh ? "Actor 树" : "Actor tree"}><ActorNode tree={state.actorTree} id={state.actorTree.rootId} /></ul>}
     {usage && budget && <dl aria-label={zh ? "预算" : "Budget"}>
       <dt>{zh ? "用量" : "Usage"}</dt><dd><pre>{JSON.stringify(usage, null, 2)}</pre></dd>
       <dt>{zh ? "限额" : "Limits"}</dt><dd><pre>{JSON.stringify(budget, null, 2)}</pre></dd>
     </dl>}
     {state.pendingTraps.map(trap => <section key={trap.trap_id} aria-label={zh ? "审批请求" : "Approval request"}>
-      <p>{trap.resource}:{trap.action}</p>
+      <p>{trap.actor_id} · {trap.resource}:{trap.action}</p>
       <Button onClick={() => void session.approveTrap(trap.trap_id).catch(onError)}>{zh ? "批准" : "Approve"}</Button>
       <Button onClick={() => void session.denyTrap(trap.trap_id).catch(onError)}>{zh ? "拒绝" : "Deny"}</Button>
     </section>)}

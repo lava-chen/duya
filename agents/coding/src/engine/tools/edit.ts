@@ -4,6 +4,7 @@ import {
   type ToolExecOutcome,
   type ToolInvokeContext,
 } from "../shared.js";
+import { editCapability } from "./filesystem.js";
 import type { CodingEditInput } from "../../protocol.js";
 
 function toFailure(err: unknown): ToolExecOutcome {
@@ -23,6 +24,7 @@ function toFailure(err: unknown): ToolExecOutcome {
 
 export function createEditTool(): ToolDefinition {
   return {
+    capability: editCapability,
     readOnly: false,
     definition: {
       name: "edit",

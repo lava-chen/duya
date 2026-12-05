@@ -100,6 +100,7 @@ pub(crate) async fn read(
         delta_tx: None,
         allow_private_ips: false,
         max_response_bytes: None,
+        process_env_allowlist: None,
         environment: None,
         effective_policy,
     };

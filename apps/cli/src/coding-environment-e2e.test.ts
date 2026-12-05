@@ -171,7 +171,9 @@ describe.skipIf(!kerneldExists || !bwrapExists)("Environment-first Workspace & T
           });
         } else if (toolResults.length === 1) {
           sendToolCall("call_cargo", "bash", {
-            command: `PATH="$HOME/.cargo/bin:$PATH" cargo test --manifest-path kernel/Cargo.toml -p duya-protocol`,
+            // Keep the compilation inside this sandbox even when the host has
+            // an out-of-workspace symlink for Cargo's default target directory.
+            command: `set -e; target=$(mktemp -d); trap 'rm -rf "$target"' EXIT; PATH="$HOME/.cargo/bin:$PATH" cargo test --locked -j1 --target-dir "$target" --manifest-path kernel/Cargo.toml -p duya-protocol`,
           });
         } else {
           sendChunk({ choices: [{ delta: { content: "gate1_repo_tests_done" } }] });

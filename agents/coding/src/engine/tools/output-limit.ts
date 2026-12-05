@@ -1,6 +1,7 @@
 import type { RuntimeHandle, ToolExecResult } from "../shared.js";
 import type { CodingControlState } from "../../protocol.js";
 import { artifactPathFor } from "../context/observation-mask.js";
+import { canWriteArtifact } from "./registry.js";
 
 export interface OutputLimitOptions {
   /** Inline token ceiling before head/tail truncation + offload. Default 1500. */
@@ -143,8 +144,13 @@ export async function writeToolArtifact(
 ): Promise<string | undefined> {
   const path = artifactPathFor(artifactDir, rt.actorId, toolCallId);
   try {
+    const grants = await rt.kernel.actors.capabilities();
+    if (!canWriteArtifact(grants, rt.mounts, rt.workspace, path)) return undefined;
     await rt.fs.write(path, content, { createParents: true });
-    await ensureArtifactDirIgnored(rt, artifactDir);
+    const ignorePath = `${artifactDir.replace(/\/+$/, "")}/.gitignore`;
+    if (canWriteArtifact(grants, rt.mounts, rt.workspace, ignorePath)) {
+      await ensureArtifactDirIgnored(rt, artifactDir);
+    }
     return path;
   } catch {
     // Best-effort offload: if /fs write is denied or unavailable, still truncate inline safely.

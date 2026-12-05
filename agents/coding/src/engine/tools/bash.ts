@@ -34,6 +34,7 @@ function normalizeBashReply(output: unknown): { ok: boolean; output: unknown; er
 
 export function createBashTool(defaultCwd = "/workspace"): ToolDefinition {
   return {
+    capability: { kind: "process", mode: "shell" },
     readOnly: false,
     streamOnTrapResume: true,
     definition: {

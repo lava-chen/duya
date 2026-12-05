@@ -13,7 +13,7 @@ export function waitTarget(input: unknown): string | undefined {
 }
 
 export function delegatedTask(msg: ChannelMessage, payload: Record<string, unknown>): boolean {
-  return msg.seq === 1 && msg.sender.kind === "actor" &&
+  return msg.seq === 1 && msg.sender?.kind === "actor" &&
     msg.idempotency_key.startsWith("init:") && payload.delegatedCodingTask === true;
 }
 

@@ -22,9 +22,9 @@ use kernel_core::{
 };
 
 use duya_protocol::{
-    ActorId, ActorRecord, AlarmRecord, CapabilityGrant, ChannelMessage, EffectIntentRecord, GrantId,
-        GrantPolicy, GrantSpec, JournalEvent, JournalSeq, KernelError, KernelErrorCode, TimestampMs,
-        TrapId,
+    ActorId, ActorRecord, AlarmRecord, CapabilityGrant, ChannelMessage, EffectIntentRecord,
+    GrantId, GrantPolicy, GrantSpec, JournalEvent, JournalSeq, KernelError, KernelErrorCode,
+    TimestampMs, TrapId,
 };
 
 use crate::schema::{db_err, migrate};
@@ -101,7 +101,8 @@ impl SqliteStorage {
             readers.push(Mutex::new(ro));
         }
 
-        let (tx_chan, rx_chan) = mpsc::sync_channel::<WriteTask>(config.write_queue_capacity.max(1));
+        let (tx_chan, rx_chan) =
+            mpsc::sync_channel::<WriteTask>(config.write_queue_capacity.max(1));
         let max_group = config.max_group_size.max(1);
 
         let handle = thread::Builder::new()
@@ -343,7 +344,10 @@ impl KernelStorage for SqliteStorage {
         self.exec_write(move |c| run_isolated(c, |c| tx::send_actor_message(c, &fence, request)))
     }
 
-    fn admit_message(&self, params: AdmitMessageParams) -> Result<AdmitMessageOutcome, KernelError> {
+    fn admit_message(
+        &self,
+        params: AdmitMessageParams,
+    ) -> Result<AdmitMessageOutcome, KernelError> {
         self.exec_write(move |c| run_isolated(c, |c| tx::admit_message(c, params)))
     }
 
@@ -353,7 +357,9 @@ impl KernelStorage for SqliteStorage {
         detached: bool,
         launch: SettleEffectParams,
     ) -> Result<(), KernelError> {
-        self.exec_write(move |c| run_isolated(c, |c| tx::start_process_job(c, &job_id, detached, launch)))
+        self.exec_write(move |c| {
+            run_isolated(c, |c| tx::start_process_job(c, &job_id, detached, launch))
+        })
     }
 
     fn process_job(
@@ -381,7 +387,9 @@ impl KernelStorage for SqliteStorage {
         now_ms: TimestampMs,
     ) -> Result<Option<(String, AdmitMessageOutcome)>, KernelError> {
         let job_id = job_id.to_owned();
-        self.exec_write(move |c| run_isolated(c, |c| tx::finish_process_job(c, &job_id, outcome, now_ms)))
+        self.exec_write(move |c| {
+            run_isolated(c, |c| tx::finish_process_job(c, &job_id, outcome, now_ms))
+        })
     }
 
     fn recover_process_jobs(&self, now_ms: TimestampMs) -> Result<(), KernelError> {
@@ -414,10 +422,7 @@ impl KernelStorage for SqliteStorage {
         self.exec_write(move |c| run_isolated(c, |c| tx::begin_effect(c, params)))
     }
 
-    fn settle_effect(
-        &self,
-        params: SettleEffectParams,
-    ) -> Result<EffectIntentRecord, KernelError> {
+    fn settle_effect(&self, params: SettleEffectParams) -> Result<EffectIntentRecord, KernelError> {
         self.exec_write(move |c| run_isolated(c, |c| tx::settle_effect(c, params)))
     }
 
@@ -458,6 +463,14 @@ impl KernelStorage for SqliteStorage {
 
     fn commit(&self, params: CommitParams) -> Result<CommitOutcome, KernelError> {
         self.exec_write(move |c| run_isolated(c, |c| tx::commit(c, params)))
+    }
+
+    fn exit_actor(
+        &self,
+        fence: LeaseFence,
+        request: duya_protocol::ActorExitRequest,
+    ) -> Result<CommitOutcome, KernelError> {
+        self.exec_write(move |c| run_isolated(c, |c| tx::exit_actor(c, fence, request)))
     }
 
     fn try_park(&self, params: ParkParams) -> Result<ParkOutcome, KernelError> {
@@ -513,7 +526,9 @@ impl KernelStorage for SqliteStorage {
         now_ms: TimestampMs,
     ) -> Result<Vec<CapabilityGrant>, KernelError> {
         let aid = actor_id.to_string();
-        self.exec_write(move |c| run_isolated(c, |c| tx::set_grant_policies(c, &aid, policies, now_ms)))
+        self.exec_write(move |c| {
+            run_isolated(c, |c| tx::set_grant_policies(c, &aid, policies, now_ms))
+        })
     }
 
     fn read_journal(
@@ -530,8 +545,9 @@ impl KernelStorage for SqliteStorage {
         status: Option<duya_protocol::ActorStatus>,
         parent_actor_id: Option<&str>,
         limit: u32,
+        before: Option<(i64, &str)>,
     ) -> Result<Vec<ActorRecord>, KernelError> {
-        self.exec_read(|c| tx::list_actors(c, status, parent_actor_id, limit))
+        self.exec_read(|c| tx::list_actors(c, status, parent_actor_id, limit, before))
     }
 
     fn list_actor_entries(
@@ -539,6 +555,14 @@ impl KernelStorage for SqliteStorage {
         req: &duya_protocol::ClientListActorEntriesRequest,
     ) -> Result<duya_protocol::ClientListActorEntriesReply, KernelError> {
         self.exec_read(|c| tx::list_actor_entries(c, req))
+    }
+
+    fn list_child_entries(
+        &self,
+        fence: &LeaseFence,
+        req: &duya_protocol::ClientListActorEntriesRequest,
+    ) -> Result<duya_protocol::ClientListActorEntriesReply, KernelError> {
+        self.exec_read(|c| tx::list_child_entries(c, fence, req))
     }
 
     fn list_effects(

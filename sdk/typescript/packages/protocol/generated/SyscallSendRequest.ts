@@ -2,4 +2,4 @@
 import type { JsonValue } from "./serde_json/JsonValue.js";
 import type { MessagePriority } from "./MessagePriority.js";
 
-export type SyscallSendRequest = { target_actor_id: string, payload: JsonValue, priority: MessagePriority | null, idempotency_key: string, };
+export type SyscallSendRequest = { target_actor_id: string, payload: JsonValue, priority: MessagePriority | null, idempotency_key: string, correlation_id?: string, };

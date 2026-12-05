@@ -34,20 +34,21 @@ use kernel_environment::{
 };
 
 use duya_protocol::{
-    ActorId, ActorSpawnReply, ActorStatus, ActorWaitBarrier, AlarmRecord, BootstrapReply,
-    CallId, CancelAlarmRequest, CancelTrapsReply, CancelTrapsRequest, ChildActorInfo,
-    ClientControlSignal, ClientForkActorRequest, ClientSendChannelRequest, ClientSignalActorRequest,
-    ClientSpawnActorRequest, CommitReply, CommitRequest, ConnectionId, DEFAULT_HEARTBEAT_INTERVAL_MS,
-    DEFAULT_LEASE_TTL_MS, DEFAULT_MAX_CONSECUTIVE_FAILURES, EffectIntentRecord, EmitRequest, GrantId,
-    GrantPolicy, GrantSpec, HarnessSpec, HeartbeatReply, HelloReply, HelloRequest, InvokeEffectStatus,
-    InvokeReply, InvokeRequest, JournalEvent, JournalSeq, JsonValue, KernelError, KernelErrorCode,
-    KernelHealthReply, LeaseEpoch, ListAlarmsReply, OnTrapMode, OutOfBandSignal,
-    PROTOCOL_VERSION, ParkReply, ParkRequest, PushEvent, RegisterProviderRequest, ResolveEffectRequest,
-    ResolveTrapReply, ResolveTrapRequest, ResourceDescriptor, ScheduleAlarmRequest, SendChannelReply,
-    SenderIdentity, SenderKind, SetSecretRequest, SyscallCancelActorReply, SyscallCancelActorRequest,
-    SyscallCapabilitiesReply, SyscallListActorsReply, SyscallListActorsRequest, SyscallSendRequest,
-    SyscallSpawnReply, SyscallSpawnRequest, SyscallWaitActorsReply, SyscallWaitActorsRequest,
-    TimestampMs, TrapDecision, UsageTotals, VisibleMount, WireFrame,
+    ActorId, ActorSpawnReply, ActorStatus, ActorWaitBarrier, AlarmRecord, BootstrapReply, CallId,
+    CancelAlarmRequest, CancelTrapsReply, CancelTrapsRequest, ChildActorInfo, ClientControlSignal,
+    ClientForkActorRequest, ClientSendChannelRequest, ClientSignalActorRequest,
+    ClientSpawnActorRequest, CommitReply, CommitRequest, ConnectionId,
+    DEFAULT_HEARTBEAT_INTERVAL_MS, DEFAULT_LEASE_TTL_MS, DEFAULT_MAX_CONSECUTIVE_FAILURES,
+    EffectIntentRecord, EmitRequest, GrantId, GrantPolicy, GrantSpec, HarnessSpec, HeartbeatReply,
+    HelloReply, HelloRequest, InvokeEffectStatus, InvokeReply, InvokeRequest, JournalEvent,
+    JournalSeq, JsonValue, KernelError, KernelErrorCode, KernelHealthReply, LeaseEpoch,
+    ListAlarmsReply, OnTrapMode, OutOfBandSignal, PROTOCOL_VERSION, ParkReply, ParkRequest,
+    PushEvent, RegisterProviderRequest, ResolveEffectRequest, ResolveTrapReply, ResolveTrapRequest,
+    ResourceDescriptor, ScheduleAlarmRequest, SendChannelReply, SenderIdentity, SenderKind,
+    SetSecretRequest, SyscallCancelActorReply, SyscallCancelActorRequest, SyscallCapabilitiesReply,
+    SyscallListActorsReply, SyscallListActorsRequest, SyscallSendRequest, SyscallSpawnReply,
+    SyscallSpawnRequest, SyscallWaitActorsReply, SyscallWaitActorsRequest, TimestampMs,
+    TrapDecision, UsageTotals, VisibleMount, WireFrame,
 };
 
 use crate::state::{ActiveActorHandle, HarnessTemplateRegistry, WatchBroadcaster};
@@ -107,9 +108,10 @@ impl KernelHost {
         drivers: Arc<DriverDispatcher>,
     ) -> Arc<Self> {
         let compile_opts = CompileOptions::from_host_env(config.allow_sandbox_bypass);
-        let environments = Arc::new(EnvironmentRegistry::from_providers(vec![
-            Arc::new(LocalEnvironmentProvider::default()) as Arc<dyn EnvironmentProvider>,
-        ]));
+        let environments = Arc::new(EnvironmentRegistry::from_providers(vec![Arc::new(
+            LocalEnvironmentProvider::default(),
+        )
+            as Arc<dyn EnvironmentProvider>]));
         Arc::new(Self {
             config,
             storage,
@@ -153,7 +155,8 @@ impl KernelHost {
                 self.broadcaster.publish_journal(ev);
             }
             if max_seq > from_seq {
-                self.last_published_seq.insert(actor_id.to_string(), max_seq);
+                self.last_published_seq
+                    .insert(actor_id.to_string(), max_seq);
             }
         }
     }
@@ -474,7 +477,10 @@ impl KernelHost {
         })?;
 
         let actor = self.storage.get_actor(&req.actor_id)?.ok_or_else(|| {
-            KernelError::new(KernelErrorCode::ActorNotFound, "actor disappeared after hello")
+            KernelError::new(
+                KernelErrorCode::ActorNotFound,
+                "actor disappeared after hello",
+            )
         })?;
         let grants = self.storage.list_grants(&req.actor_id)?;
 
@@ -723,8 +729,10 @@ impl KernelHost {
         mut req: InvokeRequest,
     ) -> Result<InvokeReply, KernelError> {
         let handle = self.verify_fast_path_handle(actor_id, epoch, conn_id)?;
-        let (driver_side_effect, driver_fast_path) =
-            self.drivers.classify_action(&req.resource, &req.action).await?;
+        let (driver_side_effect, driver_fast_path) = self
+            .drivers
+            .classify_action(&req.resource, &req.action)
+            .await?;
 
         let process_mode = if req.resource == "/process" && req.action == "run" {
             process_jobs::process_mode(&req.args)?
@@ -740,11 +748,15 @@ impl KernelHost {
         let env_binding = handle.environment.read().await.clone();
         let mut background = match process_mode {
             Some(true) => process_jobs::background_timeout(&req.args, req.timeout_ms)?,
-            Some(false) if env_binding.as_ref().is_some_and(|binding| {
-                binding.environment.kind() == "local"
-                    && binding.profile != duya_protocol::SecurityProfile::Host
-                    && req.args.get("stdin").is_none_or(JsonValue::is_null)
-            }) => process_jobs::background_timeout(&req.args, req.timeout_ms)?,
+            Some(false)
+                if env_binding.as_ref().is_some_and(|binding| {
+                    binding.environment.kind() == "local"
+                        && binding.profile != duya_protocol::SecurityProfile::Host
+                        && req.args.get("stdin").is_none_or(JsonValue::is_null)
+                }) =>
+            {
+                process_jobs::background_timeout(&req.args, req.timeout_ms)?
+            }
             _ => None,
         };
         let now = Self::now_ms();
@@ -778,12 +790,34 @@ impl KernelHost {
         };
         let secret_slices: Vec<&str> = secret_names.iter().map(|s| s.as_str()).collect();
 
+        let process_args = if req.resource == "/process" && req.action == "run" {
+            let args: kernel_drivers::process::ProcessRunArgs =
+                serde_json::from_value(req.args.clone()).map_err(|e| {
+                    KernelError::new(
+                        KernelErrorCode::InvalidArgument,
+                        format!("invalid /process.run args: {e}"),
+                    )
+                })?;
+            Some(args)
+        } else {
+            None
+        };
         let ctx_check = ConstraintCheckContext {
-            virtual_path: vpath_arg,
+            virtual_path: process_args
+                .as_ref()
+                .map(|args| args.cwd.as_str())
+                .or(vpath_arg),
             host: host_arg,
             method: method_arg,
             program: prog_arg,
-            timeout_ms: background.or(req.timeout_ms),
+            process_args: process_args.as_ref().map(|args| args.args.as_slice()),
+            process_env: process_args.as_ref().map(|args| &args.env),
+            timeout_ms: background.or_else(|| {
+                process_args
+                    .as_ref()
+                    .map(|args| args.effective_timeout_ms(req.timeout_ms))
+                    .or(req.timeout_ms)
+            }),
             secret_refs: &secret_slices,
             ..Default::default()
         };
@@ -821,9 +855,11 @@ impl KernelHost {
             _ => (None, None),
         };
 
-        if background.is_some() && effective_policy.as_ref().is_none_or(|policy| {
-            policy.policy.sandbox != duya_protocol::SandboxRequirement::Required
-        }) {
+        if background.is_some()
+            && effective_policy.as_ref().is_none_or(|policy| {
+                policy.policy.sandbox != duya_protocol::SandboxRequirement::Required
+            })
+        {
             if process_mode == Some(true) {
                 return Err(KernelError::new(
                     KernelErrorCode::CapabilityDenied,
@@ -843,7 +879,9 @@ impl KernelHost {
         // Pure reads skip the effect ledger. Bytes still count against the durable subtree budget.
         if fast_path && !ask_trap {
             let cancel = handle.shutdown.child_token();
-            handle.in_flight_calls.insert(call_id.clone(), cancel.clone());
+            handle
+                .in_flight_calls
+                .insert(call_id.clone(), cancel.clone());
             let dctx = DispatchContext {
                 actor_id: actor_id.to_string(),
                 call_id: call_id.clone(),
@@ -854,10 +892,21 @@ impl KernelHost {
                 delta_tx: None,
                 allow_private_ips,
                 max_response_bytes,
+                process_env_allowlist: matched_grant
+                    .and_then(|grant| grant.constraints.allowed_env_vars.clone()),
                 environment: resolved_env,
                 effective_policy,
             };
-            let outcome = self.dispatch_environment(remote_binding, matched_grant, &req.resource, &req.action, req.args, dctx).await;
+            let outcome = self
+                .dispatch_environment(
+                    remote_binding,
+                    matched_grant,
+                    &req.resource,
+                    &req.action,
+                    req.args,
+                    dctx,
+                )
+                .await;
             handle.in_flight_calls.remove(&call_id);
             let outcome = outcome?;
 
@@ -941,7 +990,9 @@ impl KernelHost {
                 let (tx, rx) = tokio::sync::oneshot::channel();
                 handle.trap_waiters.insert(trap_id.clone(), tx);
                 let cancel = handle.shutdown.child_token();
-                handle.in_flight_calls.insert(call_id.clone(), cancel.clone());
+                handle
+                    .in_flight_calls
+                    .insert(call_id.clone(), cancel.clone());
                 let wait_res = tokio::select! {
                     d = rx => d.ok(),
                     _ = cancel.cancelled() => None,
@@ -1005,23 +1056,28 @@ impl KernelHost {
         // A background launch commits its owner marker and idempotent reply
         // before scheduling the command. Other invokes retain their wait semantics.
         let dispatch_res = if let Some(timeout_ms) = background {
-            match self.start_background_process(BackgroundLaunch {
-                fence: Self::make_fence(actor_id, epoch, conn_id),
-                req: &req,
-                call_id: &call_id,
-                idempotency_key: &idempotency_key,
-                expected_grant_id: &matched_grant_id,
-                approved: ask_trap,
-                timeout_ms,
-                detached: process_mode == Some(true),
-            }).await {
+            match self
+                .start_background_process(BackgroundLaunch {
+                    fence: Self::make_fence(actor_id, epoch, conn_id),
+                    req: &req,
+                    call_id: &call_id,
+                    idempotency_key: &idempotency_key,
+                    expected_grant_id: &matched_grant_id,
+                    approved: ask_trap,
+                    timeout_ms,
+                    detached: process_mode == Some(true),
+                })
+                .await
+            {
                 Ok(reply) => return Ok(reply),
                 Err(err) => Err(err),
             }
         } else {
             // Phase 2: off-DB driver dispatch with Delta streaming & Cancel support.
             let cancel = handle.shutdown.child_token();
-            handle.in_flight_calls.insert(call_id.clone(), cancel.clone());
+            handle
+                .in_flight_calls
+                .insert(call_id.clone(), cancel.clone());
 
             let (delta_tx, delta_task) = if req.stream {
                 let (tx, mut rx) = mpsc::unbounded_channel::<JsonValue>();
@@ -1060,10 +1116,21 @@ impl KernelHost {
                 delta_tx,
                 allow_private_ips,
                 max_response_bytes,
+                process_env_allowlist: matched_grant
+                    .and_then(|grant| grant.constraints.allowed_env_vars.clone()),
                 environment: resolved_env,
                 effective_policy,
             };
-            let dispatch_res = self.dispatch_environment(remote_binding, matched_grant, &req.resource, &req.action, req.args, dctx).await;
+            let dispatch_res = self
+                .dispatch_environment(
+                    remote_binding,
+                    matched_grant,
+                    &req.resource,
+                    &req.action,
+                    req.args,
+                    dctx,
+                )
+                .await;
             handle.in_flight_calls.remove(&call_id);
             if let Some(jh) = delta_task {
                 let _ = jh.await;
@@ -1212,6 +1279,28 @@ impl KernelHost {
         })
     }
 
+    pub fn handle_exit_actor(
+        &self,
+        actor_id: &str,
+        epoch: LeaseEpoch,
+        conn_id: &str,
+        request: duya_protocol::ActorExitRequest,
+    ) -> Result<CommitReply, KernelError> {
+        self.verify_fast_path_handle(actor_id, epoch, conn_id)?;
+        let outcome = self
+            .storage
+            .exit_actor(Self::make_fence(actor_id, epoch, conn_id), request)?;
+        self.publish_new_journal_events(actor_id);
+        for child_id in outcome.cascaded_actor_ids {
+            self.notify_killed_actor(&child_id);
+            self.publish_new_journal_events(&child_id);
+        }
+        Ok(CommitReply {
+            journal_seq: outcome.journal_seq,
+            cp_seq: outcome.cp_seq,
+        })
+    }
+
     async fn park_actor(
         &self,
         actor_id: &str,
@@ -1318,6 +1407,17 @@ impl KernelHost {
         }
     }
 
+    pub fn handle_syscall_child_entries(
+        &self,
+        actor_id: &str,
+        epoch: LeaseEpoch,
+        conn_id: &str,
+        req: duya_protocol::ClientListActorEntriesRequest,
+    ) -> Result<duya_protocol::ClientListActorEntriesReply, KernelError> {
+        self.storage
+            .list_child_entries(&Self::make_fence(actor_id, epoch, conn_id), &req)
+    }
+
     pub fn handle_syscall_list(
         &self,
         actor_id: &str,
@@ -1347,6 +1447,7 @@ impl KernelHost {
                 req.status,
                 Some(actor_id),
                 req.limit.unwrap_or(50).clamp(1, 256),
+                None,
             )?
             .into_iter()
             .map(|actor| ChildActorInfo {
@@ -1433,17 +1534,33 @@ impl KernelHost {
             Some(parent_env) => {
                 let child_env = attenuate_child_binding(parent_env, &req.mounts)?;
                 let child_mounts = if !req.mounts.is_empty()
-                    && req.mounts.iter().all(|mount| mount.from_parent_path == mount.virtual_path)
-                    && req.mounts.iter().zip(&child_env.workspace.roots)
-                        .all(|(mount, root)| mount.from_parent_path == root.path
-                            && parent_env.workspace.roots.iter().any(|parent_root| parent_root.path == root.path))
-                {
+                    && req
+                        .mounts
+                        .iter()
+                        .all(|mount| mount.from_parent_path == mount.virtual_path)
+                    && req
+                        .mounts
+                        .iter()
+                        .zip(&child_env.workspace.roots)
+                        .all(|(mount, root)| {
+                            mount.from_parent_path == root.path
+                                && parent_env
+                                    .workspace
+                                    .roots
+                                    .iter()
+                                    .any(|parent_root| parent_root.path == root.path)
+                        }) {
                     // Environment roots were already attenuated against the parent binding.
-                    child_env.workspace.roots.iter().map(|root| duya_protocol::MountSpec {
-                        virtual_path: root.path.clone(),
-                        host_path: root.path.clone(),
-                        mode: root.mode,
-                    }).collect()
+                    child_env
+                        .workspace
+                        .roots
+                        .iter()
+                        .map(|root| duya_protocol::MountSpec {
+                            virtual_path: root.path.clone(),
+                            host_path: root.path.clone(),
+                            mode: root.mode,
+                        })
+                        .collect()
                 } else if parent.mounts.is_empty() {
                     Vec::new()
                 } else {
@@ -1477,6 +1594,7 @@ impl KernelHost {
             idempotency_key: req.idempotency_key,
             request_hash,
             initial_message: req.initial_message,
+            budget_ratio_bps: req.budget_ratio_bps,
         })?;
         self.publish_new_journal_events(actor_id);
         self.publish_new_journal_events(&reply.child_actor_id);
@@ -1692,7 +1810,12 @@ impl KernelHost {
         })
     }
 
-    async fn post_admit_notify(self: &Arc<Self>, actor_id: &str, should_wake: bool, is_steer: bool) {
+    async fn post_admit_notify(
+        self: &Arc<Self>,
+        actor_id: &str,
+        should_wake: bool,
+        is_steer: bool,
+    ) {
         if let Some(h) = self.active.get(actor_id) {
             if is_steer {
                 let _ = h.push_tx.send(WireFrame::Push {
@@ -1819,7 +1942,6 @@ impl KernelHost {
                 }
             }
         }
-
     }
 
     pub async fn handle_client_add_grant(
@@ -1877,7 +1999,9 @@ impl KernelHost {
             Some(handle) => Some(handle.grants.write().await),
             None => None,
         };
-        let grants = self.storage.set_grant_policies(actor_id, policies.clone(), Self::now_ms())?;
+        let grants = self
+            .storage
+            .set_grant_policies(actor_id, policies.clone(), Self::now_ms())?;
         for (grant_id, policy) in policies {
             if policy != GrantPolicy::Allow {
                 self.cancel_background_processes(actor_id, Some(&grant_id));
@@ -1977,8 +2101,9 @@ impl KernelHost {
     }
 }
 
-
-fn validate_execution_binding(binding: &duya_protocol::EnvironmentBinding) -> Result<(), KernelError> {
+fn validate_execution_binding(
+    binding: &duya_protocol::EnvironmentBinding,
+) -> Result<(), KernelError> {
     validate_binding(binding)?;
     crate::remote_environment::validate(&binding.environment)
 }

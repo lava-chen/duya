@@ -52,6 +52,7 @@ it("persists effort and includes it in the next model call", async () => {
   ];
   const kernel = {
     actorId: "coding", abortSignal: new AbortController().signal,
+    actors: { async capabilities() { return []; } },
     async bootstrap() { return { checkpoint: null, entries: [], unresolved_effects: [], pending_traps: [], mounts: [], grants: [] }; },
     async pollSteer() { return []; },
     async receive() { return messages.shift() ?? null; },

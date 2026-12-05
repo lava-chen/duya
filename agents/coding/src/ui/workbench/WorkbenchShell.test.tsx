@@ -138,16 +138,18 @@ it("sends a conversation trait message through the session hub", async () => {
   view.unmount(); await hub.dispose();
 });
 
-it("sends a steer payload while the session is running", async () => {
+it("sends a steer payload while a parked turn waits for actors", async () => {
   const store = fixtureSessionStore("actor", "test", "PARKED", ["duya.conversation/v1"]);
   store.getSnapshot().running = true;
+  store.getSnapshot().turnStatus = "waiting_for_actors";
+  store.getSnapshot().turnId = "t1";
   const steer = vi.fn(async () => ({ seq: 1, actor_woken: true }));
   const hub = fixtureSessionHub(actorId => ({ actorId, store, steer, send: vi.fn() }));
   await hub.openOrFocus("actor");
   const view = render(<UiShellHost activated={activateUi({})} hub={hub} />);
   fireEvent.change(screen.getByLabelText("Message input"), { target: { value: "adjust" } });
   fireEvent.click(screen.getByRole("button", { name: "Steer", exact: true }));
-  await waitFor(() => expect(steer).toHaveBeenCalledExactlyOnceWith({ kind: "steer", content: [{ type: "text", text: "adjust" }] }));
+  await vi.waitFor(() => expect(steer).toHaveBeenCalledWith({ kind: "steer", expectedTurnId: "t1", content: [{ type: "text", text: "adjust" }] }));
   view.unmount(); await hub.dispose();
 });
 

@@ -114,6 +114,21 @@ pub struct GrantConstraints {
     pub allowed_hosts: Option<Vec<String>>,
     pub allowed_methods: Option<Vec<String>>,
     pub allowed_programs: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub allowed_arg_prefixes: Option<Vec<Vec<String>>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub denied_args: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub denied_arg_prefixes: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub allowed_env_vars: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub required_env_vars: Option<std::collections::BTreeMap<String, String>>,
     pub allowed_harnesses: Option<Vec<String>>,
     #[ts(type = "number | null")]
     pub max_timeout_ms: Option<u64>,

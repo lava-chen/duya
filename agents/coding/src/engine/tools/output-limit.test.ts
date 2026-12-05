@@ -5,10 +5,25 @@ import { createGrepTool } from "./grep.js";
 import { applyCodingOutputLimit } from "./output-limit.js";
 import { ARTIFACT_READ_PAGE_LINES, createReadTool, DEFAULT_READ_PAGE_LINES } from "./read.js";
 
-function makeRuntime() {
+function makeRuntime(mode: "read_only" | "read_write" = "read_write") {
   const written = new Map<string, string>();
   const rt = {
     actorId: "actor/test:1",
+    mounts: [{ virtual_path: "/workspace", mode }],
+    kernel: {
+      actors: {
+        async capabilities() {
+          return [{
+            resource_pattern: "/fs",
+            actions: ["write"],
+            policy: "allow",
+            revoked_at_ms: null,
+            expires_at_ms: null,
+            constraints: { path_prefixes: null },
+          }];
+        },
+      },
+    },
     fs: {
       async write(path: string, data: string) {
         written.set(path, data);
@@ -41,6 +56,18 @@ function makeToolCtx(files: Record<string, string>, dirs: Record<string, Array<{
 }
 
 describe("applyCodingOutputLimit (L0.5 admission)", () => {
+  it("truncates without writing in a read-only workspace", async () => {
+    const { rt, written } = makeRuntime("read_only");
+    const out = await applyCodingOutputLimit({
+      toolCallId: "call_readonly",
+      toolName: "bash",
+      ok: true,
+      output: Array.from({ length: 150 }, (_, i) => `line-${i}`).join("\n"),
+    }, rt);
+    expect(out.offloadedPath).toBeUndefined();
+    expect(written.size).toBe(0);
+    expect(String(out.output)).toContain("lines omitted");
+  });
   it("truncates line-wise to head 25 + pointer + tail 45 and writes artifact + .gitignore", async () => {
     const { rt, written } = makeRuntime();
     const lines = Array.from({ length: 150 }, (_, i) => `line-${i + 1}`);

@@ -106,3 +106,28 @@ describe("@duya/agent-coding TUI extension", () => {
     expect(qRenderer?.formatInteractionResponse?.(req, "Jest")).toEqual({ framework: "Jest" });
   });
 });
+
+it("renders task start, wait and structured result with the full child switch target", () => {
+  const { renderers } = collectRegistrations();
+  const calls = renderers.find(r => r.renderToolCall);
+  const results = renderers.find(r => r.renderToolResult);
+  const actorId = "actor_0123456789abcdef0123456789abcdef";
+  const text = (blocks: ReturnType<NonNullable<RendererRegistration["renderToolResult"]>> | undefined) =>
+    stripAnsi((blocks ?? []).flatMap(b => b.render(100)).map(line => line.spans.map(span => span.text).join("")).join("\n"));
+  const started = text(results?.renderToolResult?.({
+    kind: "conversation.tool_result", toolCallId: "start", toolName: "spawn_agent", ok: true,
+    output: { child_actor_id: actorId, role: "explorer", mode: "reusable" },
+  }, makeCtx()));
+  expect(started).toContain("explorer · Reusable · Started");
+  expect(started).toContain(`/switch ${actorId}`);
+  expect(text(calls?.renderToolCall?.("wait_agent", { targets: [{}] }, makeCtx()))).toContain("Waiting for 1 task");
+  const done = text(results?.renderToolResult?.({
+    kind: "conversation.tool_result", toolCallId: "wait", toolName: "wait_agent", ok: true,
+    output: { results: [{ child_actor_id: actorId, task_id: "task",
+      status: "completed", summary: "Done with scan", verification: ["Checked main.ts"], open_questions: ["Coverage?"] }] },
+  }, makeCtx()));
+  expect(done).toContain("Done · Done with scan");
+  expect(done).toContain("Verification: Checked main.ts");
+  expect(done).toContain("Open questions: Coverage?");
+  expect(done).toContain(`/switch ${actorId}`);
+});

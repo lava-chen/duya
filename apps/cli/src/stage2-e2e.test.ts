@@ -38,6 +38,7 @@ describe.skipIf(!kerneldExists)("Stage 2 Cross-Process CLI/TUI E2E", () => {
   let mockBaseUrl: string;
   let releaseBackgroundHold: (() => void) | undefined;
   let releaseCancelHold: (() => void) | null = null;
+  const explorerToolNames: string[][] = [];
 
   beforeAll(async () => {
     tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "duya-stage2-e2e-"));
@@ -56,7 +57,7 @@ describe.skipIf(!kerneldExists)("Stage 2 Cross-Process CLI/TUI E2E", () => {
       for await (const chunk of req) chunks.push(chunk as Buffer);
       const body = JSON.parse(Buffer.concat(chunks).toString("utf8")) as {
         messages: Array<{ role: string; content: string | Array<{ type: string; text?: string }> | null }>;
-        tools?: unknown[];
+        tools?: Array<{ function?: { name?: string } }>;
       };
 
       const messages = body.messages;
@@ -64,7 +65,7 @@ describe.skipIf(!kerneldExists)("Stage 2 Cross-Process CLI/TUI E2E", () => {
         : (content ?? []).map((part) => part.type === "text" ? part.text ?? "" : "").join("\n");
       // Runtime notices can append another user message after a tool result.
       // Match the test scenario rather than assuming the final user message is the prompt.
-      const scenarios = ["hold_background_turn", "ask_coding_question", "run_bash_trap", "steer_during_tool", "my_steer_note", "after_fork_prompt", "slow_cancel_turn"];
+      const scenarios = ["hold_background_turn", "ask_coding_question", "run_bash_trap", "steer_during_tool", "my_steer_note", "after_fork_prompt", "slow_cancel_turn", "multi_parent", "multi_child", "multi_reusable", "multi_second", "multi_cancel", "multi_budget_parent", "multi_approval_parent", "multi_approval_child", "multi_any"];
       const lastUserIdx = messages.findLastIndex((m) => m.role === "user" && scenarios.some((scenario) => textOf(m.content).includes(scenario)));
       const lastUserText = lastUserIdx >= 0 ? textOf(messages[lastUserIdx]!.content) : "";
       // Compaction snapshots pin earlier user text; the newest scenario appears last.
@@ -85,7 +86,92 @@ describe.skipIf(!kerneldExists)("Stage 2 Cross-Process CLI/TUI E2E", () => {
         res.write(`data: ${JSON.stringify(obj)}\n\n`);
       };
 
-      if (lastUser.includes("hold_background_turn")) {
+      if (lastUser === "multi_any") {
+        const toolMessages = messages.slice(lastUserIdx + 1).filter((message) => message.role === "tool");
+        const tool = (index: number, id: string, name: string, args: unknown) => ({
+          index, id, function: { name, arguments: JSON.stringify(args) },
+        });
+        if (toolMessages.length === 0) {
+          sendChunk({ choices: [{ delta: { tool_calls: [
+            tool(0, "any_fast", "spawn_agent", { prompt: "multi_second", role: "explorer", mode: "one_shot" }),
+            tool(1, "any_slow", "spawn_agent", { prompt: "multi_child", role: "explorer", mode: "one_shot" }),
+          ] } }] });
+          sendChunk({ choices: [{ finish_reason: "tool_calls", delta: {} }] });
+        } else if (toolMessages.length === 2) {
+          const children = toolMessages.map((message) => JSON.parse(textOf(message.content)));
+          sendChunk({ choices: [{ delta: { tool_calls: [tool(0, "any_wait", "wait_agent", { mode: "any",
+            targets: children.map((child) => ({ child_actor_id: child.child_actor_id, task_id: child.task_id })) })] } }] });
+          sendChunk({ choices: [{ finish_reason: "tool_calls", delta: {} }] });
+        } else {
+          sendChunk({ choices: [{ delta: { content: "First child returned." }, finish_reason: "stop" }] });
+        }
+      } else if (lastUser === "multi_approval_child") {
+        if (toolsAfterUser === 0) {
+          sendChunk({ choices: [{ delta: { tool_calls: [{ index: 0, id: "child_bash", function: {
+            name: "bash", arguments: JSON.stringify({ command: "printf approved-child" }),
+          } }] } }] });
+          sendChunk({ choices: [{ finish_reason: "tool_calls", delta: {} }] });
+        } else sendChunk({ choices: [{ delta: { content: "Child approval completed." }, finish_reason: "stop" }] });
+      } else if (lastUser === "multi_second") {
+        sendChunk({ choices: [{ delta: { content: "Reusable second task complete." }, finish_reason: "stop" }] });
+      } else if (lastUser === "multi_reusable" || lastUser === "multi_cancel") {
+        const toolMessages = messages.slice(lastUserIdx + 1).filter((message) => message.role === "tool");
+        const call = (id: string, name: string, args: unknown) => {
+          sendChunk({ choices: [{ delta: { tool_calls: [{ index: 0, id, function: { name, arguments: JSON.stringify(args) } }] } }] });
+          sendChunk({ choices: [{ finish_reason: "tool_calls", delta: {} }] });
+        };
+        if (toolMessages.length === 0) {
+          call("reuse_spawn", "spawn_agent", { prompt: "multi_child", role: "explorer", mode: "reusable" });
+        } else {
+          const spawned = JSON.parse(textOf(toolMessages[0]!.content));
+          if (toolMessages.length === 1) call("reuse_wait_1", "wait_agent", { mode: "all", targets: [{
+            child_actor_id: spawned.child_actor_id, task_id: spawned.task_id,
+          }] });
+          else if (toolMessages.length === 2 && lastUser === "multi_cancel") {
+            sendChunk({ choices: [{ delta: { content: "Waiting for cancellation." } }] });
+            await new Promise<void>((resolve) => { releaseCancelHold = resolve; req.on("close", resolve); });
+            return;
+          } else if (toolMessages.length === 2) call("reuse_send", "send_input", {
+            child_actor_id: spawned.child_actor_id, prompt: "multi_second",
+          });
+          else if (toolMessages.length === 3) {
+            const followup = JSON.parse(textOf(toolMessages[2]!.content));
+            call("reuse_wait_2", "wait_agent", { mode: "all", targets: [{
+              child_actor_id: spawned.child_actor_id, task_id: followup.task_id,
+            }] });
+          } else if (toolMessages.length === 4) call("reuse_kill", "cancel_agent", {
+            child_actor_id: spawned.child_actor_id, force: true,
+          });
+          else sendChunk({ choices: [{ delta: { content: "Reusable tasks integrated." }, finish_reason: "stop" }] });
+        }
+      } else if (lastUser === "multi_child") {
+        explorerToolNames.push((body.tools ?? []).flatMap(tool => tool.function?.name ? [tool.function.name] : []));
+        await new Promise((resolve) => setTimeout(resolve, 900));
+        sendChunk({ choices: [{ delta: { content: JSON.stringify({
+          summary: "Child result integrated.", changed_files: [], verification: ["Read-only fixture"],
+          artifacts: [], open_questions: ["None"],
+        }) }, finish_reason: "stop" }] });
+      } else if (lastUser === "multi_parent" || lastUser === "multi_budget_parent" || lastUser === "multi_approval_parent") {
+        const toolMessages = messages.slice(lastUserIdx + 1).filter((message) => message.role === "tool");
+        if (toolMessages.length === 0) {
+          sendChunk({ choices: [{ delta: { tool_calls: [{ index: 0, id: "spawn_call", function: {
+            name: "spawn_agent", arguments: JSON.stringify({ prompt: lastUser === "multi_approval_parent" ? "multi_approval_child" : "multi_child",
+              role: lastUser === "multi_approval_parent" ? "worker" : "explorer", mode: "one_shot",
+              ...(lastUser === "multi_budget_parent" ? { budget_ratio: 0.02 } : {}) }),
+          } }] } }] });
+          sendChunk({ choices: [{ finish_reason: "tool_calls", delta: {} }] });
+        } else if (toolMessages.length === 1) {
+          const spawned = JSON.parse(textOf(toolMessages[0]!.content));
+          sendChunk({ choices: [{ delta: { tool_calls: [{ index: 0, id: "wait_call", function: {
+            name: "wait_agent", arguments: JSON.stringify({ mode: "all", targets: [{
+              child_actor_id: spawned.child_actor_id, task_id: spawned.task_id,
+            }] }),
+          } }] } }] });
+          sendChunk({ choices: [{ finish_reason: "tool_calls", delta: {} }] });
+        } else {
+          sendChunk({ choices: [{ delta: { content: "Parent integrated child result." }, finish_reason: "stop" }] });
+        }
+      } else if (lastUser.includes("hold_background_turn")) {
         sendChunk({ choices: [{ delta: { content: "Background " } }] });
         await new Promise<void>(resolve => { releaseBackgroundHold = resolve; });
         sendChunk({ choices: [{ delta: { content: "finished." }, finish_reason: "stop" }] });
@@ -442,6 +528,199 @@ describe.skipIf(!kerneldExists)("Stage 2 Cross-Process CLI/TUI E2E", () => {
     }
   });
 
+  it("waits for a real delegated child in both CLI output modes", async () => {
+    explorerToolNames.length = 0;
+    const run = promisify(execFile);
+    const cli = path.resolve(import.meta.dirname, "../dist/index.js");
+    const dist = resolveCliDistribution();
+    const host = await startHost(dist);
+    fs.writeFileSync(path.join(dataDir, "models.json"), JSON.stringify({ profiles: host.profiles }));
+    const options = { env: { ...process.env, DUYA_DATA_DIR: dataDir }, timeout: 15_000 };
+    try {
+      const before = new Set((await host.sessions.listSessions()).map(actor => actor.actor_id));
+      const printing = run(process.execPath, [cli, "--print", "--prompt", "multi_parent", "--cwd", workspaceDir], options);
+      await vi.waitFor(async () => {
+        const roots = (await host.sessions.listSessions()).filter(actor => !before.has(actor.actor_id) && !actor.parent_actor_id);
+        const root = roots.find(actor => actor.status === "PARKED");
+        expect(root).toBeDefined();
+        const children = await host.sessions.listSessions({ parentActorId: root!.actor_id });
+        expect(children.some(child => child.status === "ACTIVE" || child.status === "STARTING")).toBe(true);
+      }, { timeout: 8_000, interval: 20 });
+      const text = await printing;
+      expect(text.stdout).toContain("Parent integrated child result.");
+      const json = await run(process.execPath, [cli, "run", "--json", "--prompt", "multi_parent", "--cwd", workspaceDir], options);
+      const events = json.stdout.trim().split("\n").map(line => JSON.parse(line));
+      expect(events.at(-1)).toMatchObject({ type: "done", stopReason: "end_turn" });
+      expect(JSON.stringify(events)).toContain("Parent integrated child result.");
+      expect(JSON.stringify(events)).toContain("Child result integrated.");
+      expect(JSON.stringify(events)).toContain("waiting_for_actors");
+      expect(JSON.stringify(events)).toContain('"verification":["Read-only fixture"]');
+      expect(explorerToolNames).toHaveLength(2);
+      for (const exposed of explorerToolNames) {
+        expect(exposed).toContain("read");
+        expect(exposed.filter(name => ["bash", "write", "edit", "spawn_agent"].includes(name))).toEqual([]);
+      }
+    } finally {
+      await host.dispose();
+    }
+  }, 40_000);
+
+  it("keeps the built JSON CLI attached while a child awaits external approval", async () => {
+    const cli = path.resolve(import.meta.dirname, "../dist/index.js");
+    const dist = resolveCliDistribution();
+    const host = await startHost(dist);
+    const sessions = host.sessions.withPresentation(dist.presentation);
+    fs.writeFileSync(path.join(dataDir, "models.json"), JSON.stringify({ profiles: host.profiles }));
+    const before = new Set((await sessions.listSessions()).map(actor => actor.actor_id));
+    let stdout = "";
+    const child = execFile(process.execPath, [cli, "run", "--json", "--prompt", "multi_approval_parent", "--cwd", workspaceDir],
+      { env: { ...process.env, DUYA_DATA_DIR: dataDir }, timeout: 20_000 });
+    const finished = new Promise<number | null>((resolve, reject) => {
+      child.once("error", reject);
+      child.once("close", resolve);
+    });
+    child.stdout?.setEncoding("utf8").on("data", chunk => { stdout += chunk; });
+    let parentSession: Awaited<ReturnType<typeof sessions.openSession>> | undefined;
+    try {
+      const request = await waitFor(() => {
+        for (const line of stdout.split("\n")) {
+          try {
+            const item = JSON.parse(line);
+            if (item.type === "approval_required" && item.approvalActorId) return item as { actorId: string; trapId: string; approvalActorId: string };
+          } catch { /* wait for the rest of the line */ }
+        }
+      }, "JSON child approval event");
+      expect(before.has(request.actorId)).toBe(false);
+      expect(request.approvalActorId).not.toBe(request.actorId);
+      expect(child.exitCode).toBeNull();
+      parentSession = await sessions.openSession(request.actorId);
+      await parentSession.approveTrap(request.trapId);
+      expect(await finished).toBe(0);
+      const events = stdout.trim().split("\n").map(line => JSON.parse(line));
+      expect(events.filter(item => item.type === "approval_required")).toHaveLength(1);
+      expect(events.at(-1)).toMatchObject({ type: "done", stopReason: "end_turn" });
+      expect(stdout).toContain("Child approval completed.");
+    } finally {
+      if (child.exitCode === null) child.kill();
+      await finished.catch(() => {});
+      await parentSession?.close();
+      await host.dispose();
+    }
+  }, 35_000);
+
+  it("completes two tasks on a reusable child and kills it", async () => {
+    const dist = resolveCliDistribution();
+    const host = await startHost(dist);
+    const output = vi.spyOn(process.stdout, "write").mockImplementation(() => true);
+    try {
+      await runJsonMode({ host: { ...host, sessions: host.sessions.withPresentation(dist.presentation) },
+        codec: dist.codec, cwd: workspaceDir, prompt: "multi_reusable", harnessName: dist.defaultHarnessName,
+        protocol: dist.defaultProtocol, traits: dist.defaultTraits, grants: dist.grants });
+      const events = output.mock.calls.map(([line]) => JSON.parse(String(line)));
+      const serialized = JSON.stringify(events);
+      expect(serialized).toContain("Child result integrated.");
+      expect(serialized).toContain("Reusable second task complete.");
+      expect(serialized).toContain("Reusable tasks integrated.");
+      const kill = events.find((event) => event.type === "entry" && event.entry?.kind === "conversation.tool_result" &&
+        event.entry.data?.toolName === "cancel_agent");
+      expect(kill?.entry.data).toMatchObject({ ok: true, output: { status: "TERMINATED" } });
+      expect(events.at(-1)).toMatchObject({ type: "done" });
+    } finally {
+      output.mockRestore();
+      await host.dispose();
+    }
+  }, 30_000);
+
+  it("reclaims an idle reusable child when its parent turn is cancelled", async () => {
+    releaseCancelHold = null;
+    const dist = resolveCliDistribution();
+    const host = await startHost(dist);
+    const sessions = host.sessions.withPresentation(dist.presentation);
+    try {
+      const { actor_id } = await sessions.createSession({ harnessSpec: { type: "template", name: dist.defaultHarnessName },
+        protocol: dist.defaultProtocol, traits: [...dist.defaultTraits], grants: dist.grants,
+        mounts: [{ virtual_path: "/workspace", host_path: workspaceDir, mode: "read_write" }] });
+      const session = await sessions.openSession(actor_id);
+      try {
+        await session.send(encodeCodingInput("multi_cancel"));
+        const spawn = await waitFor(() => session.store.getSnapshot().entries.find(entry =>
+          entry.kind === "conversation.tool_result" && (entry.data as { toolName?: string }).toolName === "spawn_agent"), "spawn result");
+        const childId = (spawn.data as { output: { child_actor_id: string } }).output.child_actor_id;
+        await vi.waitFor(() => {
+          expect(session.store.getSnapshot().actorTree?.nodes[childId]?.actor.status).toBe("PARKED");
+          expect(releaseCancelHold).toBeTypeOf("function");
+        }, { timeout: 10_000 });
+        await session.cancel("test turn cancellation");
+        await vi.waitFor(() => {
+          expect(session.store.getSnapshot().turnStatus).toBe("cancelled");
+          expect(session.store.getSnapshot().actorTree?.nodes[childId]?.actor.status).toBe("TERMINATED");
+        }, { timeout: 10_000 });
+      } finally {
+        releaseCancelHold?.();
+        releaseCancelHold = null;
+        await session.close();
+      }
+    } finally { await host.dispose(); }
+  }, 30_000);
+
+  it("recovers a budget-exhausted child through authorized bounded entries", async () => {
+    const dist = resolveCliDistribution();
+    const host = await startHost(dist);
+    const sessions = host.sessions.withPresentation(dist.presentation);
+    try {
+      const { actor_id } = await sessions.createSession({ harnessSpec: { type: "template", name: dist.defaultHarnessName },
+        protocol: dist.defaultProtocol, traits: [...dist.defaultTraits], grants: dist.grants, budget: { max_steps: 100 },
+        mounts: [{ virtual_path: "/workspace", host_path: workspaceDir, mode: "read_write" }] });
+      const session = await sessions.openSession(actor_id);
+      try {
+        await session.send(encodeCodingInput("multi_budget_parent"));
+        const result = await waitFor(() => session.store.getSnapshot().entries.find(entry =>
+          entry.kind === "conversation.tool_result" && (entry.data as { toolName?: string }).toolName === "wait_agent"), "child failure result");
+        expect(result.data).toMatchObject({ ok: true, output: { results: [expect.objectContaining({
+          status: "budget_exhausted", usage: expect.objectContaining({ input_tokens: expect.any(Number) }),
+        })] } });
+      } finally { await session.close(); }
+    } finally { await host.dispose(); }
+  }, 30_000);
+
+  it("approves a child trap from the parent session and resumes the child", async () => {
+    const dist = resolveCliDistribution();
+    const host = await startHost(dist);
+    const sessions = host.sessions.withPresentation(dist.presentation);
+    try {
+      const { actor_id } = await sessions.createSession({ harnessSpec: { type: "template", name: dist.defaultHarnessName },
+        protocol: dist.defaultProtocol, traits: [...dist.defaultTraits], grants: dist.grants,
+        mounts: [{ virtual_path: "/workspace", host_path: workspaceDir, mode: "read_write" }] });
+      const session = await sessions.openSession(actor_id);
+      try {
+        await session.send(encodeCodingInput("multi_approval_parent"));
+        const trap = await waitFor(() => session.store.getSnapshot().actorTree?.pendingTraps.find(item => item.actor_id !== actor_id), "child trap");
+        await session.approveTrap(trap.trap_id);
+        const result = await waitFor(() => session.store.getSnapshot().entries.find(entry =>
+          entry.kind === "conversation.tool_result" && (entry.data as { toolName?: string }).toolName === "wait_agent"), "approved child result", 6_000)
+          .catch(error => { throw new Error(`${error.message}: ${JSON.stringify(session.store.getSnapshot())}`); });
+        expect(JSON.stringify(result.data)).toContain("Child approval completed.");
+      } finally { await session.close(); }
+    } finally { await host.dispose(); }
+  }, 30_000);
+
+  it("returns wait(any) when the first of two child tasks completes", async () => {
+    const dist = resolveCliDistribution();
+    const host = await startHost(dist);
+    const output = vi.spyOn(process.stdout, "write").mockImplementation(() => true);
+    try {
+      await runJsonMode({ host: { ...host, sessions: host.sessions.withPresentation(dist.presentation) },
+        codec: dist.codec, cwd: workspaceDir, prompt: "multi_any", harnessName: dist.defaultHarnessName,
+        protocol: dist.defaultProtocol, traits: dist.defaultTraits, grants: dist.grants });
+      const events = output.mock.calls.map(([line]) => JSON.parse(String(line)));
+      const result = events.find((event) => event.type === "entry" && event.entry?.kind === "conversation.tool_result" &&
+        event.entry.data?.toolName === "wait_agent");
+      expect(result?.entry.data.output.results).toHaveLength(1);
+      expect(result?.entry.data.output.results[0].summary).toBe("Reusable second task complete.");
+      expect(events.at(-1)).toMatchObject({ type: "done" });
+    } finally { output.mockRestore(); await host.dispose(); }
+  }, 30_000);
+
   it("reopens a pending question, sends its answer, and completes the original turn", async () => {
     const dist = resolveCliDistribution();
     const host = await startHost(dist);
@@ -463,7 +742,8 @@ describe.skipIf(!kerneldExists)("Stage 2 Cross-Process CLI/TUI E2E", () => {
       const next = await sessions.openSession(actor_id);
       try {
         expect(next.store.getSnapshot().pendingInteraction).toEqual(question);
-        expect(isSessionRunning(next.store.getSnapshot())).toBe(false);
+        expect(next.store.getSnapshot().turnStatus).toBe("waiting_for_interaction");
+        expect(isSessionRunning(next.store.getSnapshot())).toBe(true);
         await next.respondInteraction(question!.id, { answers: { continue: "Yes" } });
         await waitFor(() => next.store.getSnapshot().entries.find(entry =>
           entry.kind === "conversation.assistant_turn" && JSON.stringify(entry.data).includes("Answer received.")),

@@ -35,6 +35,10 @@ export function reduceSessionProjection(state: SessionProjection, action: Projec
       return { ...state, lastJournalSeq: Math.max(state.lastJournalSeq, action.event.seq) };
     case "traps_synced":
       return { ...state, pendingTraps: action.traps };
+    case "actor_tree_synced":
+      return { ...state, actorTree: action.tree, actorTreeError: undefined, pendingTraps: action.tree.pendingTraps };
+    case "actor_tree_error":
+      return { ...state, actorTreeError: action.error };
     default:
       return state;
   }

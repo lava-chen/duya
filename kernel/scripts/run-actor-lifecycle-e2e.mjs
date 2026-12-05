@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
@@ -36,7 +36,7 @@ async function until(read, predicate, description) {
 
 const grants = [
   { resource_pattern: "/actors", actions: ["spawn", "list"], policy: "allow", constraints: {}, expires_at_ms: null },
-  { resource_pattern: "/actors/*", actions: ["wait", "cancel", "kill", "send"], policy: "allow", constraints: {}, expires_at_ms: null },
+  { resource_pattern: "/actors/*", actions: ["wait", "cancel", "kill", "send", "read_entries"], policy: "allow", constraints: {}, expires_at_ms: null },
   { resource_pattern: "/ext/mock/*", actions: ["call"], policy: "allow", constraints: {}, expires_at_ms: null },
   { resource_pattern: "/ext/mock/private", actions: ["call"], policy: "deny", constraints: {}, expires_at_ms: null },
   { resource_pattern: "/ext/review", actions: ["call"], policy: "ask", constraints: {}, expires_at_ms: null },
@@ -60,10 +60,11 @@ async function reconnect() {
 
 try {
   await reconnect();
-  async function start(key, payload, maxWallTimeMs = null) {
+  async function start(key, payload, maxWallTimeMs = null, overrides = {}) {
     const { actor_id } = await client.actors.spawn({
       harness_spec: { type: "template", name: "fixture" }, grants, mounts: [],
       budget: { max_wall_time_ms: maxWallTimeMs }, idempotency_key: key,
+      ...overrides,
     });
     await client.channels.send({ actor_id, payload, priority: "normal", idempotency_key: "start" });
     return actor_id;
@@ -86,6 +87,9 @@ try {
   await until(() => actor(any), row => row.status === "TERMINATED", "fast child any wait");
   const anyEvent = (await events(any)).find(event => event.event_type === "mock.wait.complete");
   assert.equal(anyEvent.payload.results.length, 1);
+  const firstChildEvents = await events(anyEvent.payload.results[0].child_actor_id);
+  assert(firstChildEvents.some(event => event.event_type === "actor.exit" && event.payload.reason === "completed"));
+  assert(!firstChildEvents.some(event => event.event_type === "ACTOR_CRASH_BACKOFF"));
   console.log("[PASS] public SDK spawn/send replay, grant intersection and already-exited child wait(any)");
 
   const all = await start("all", { mode: "all" });
@@ -118,6 +122,90 @@ try {
   assert.equal(allEvents.filter(event => event.event_type === "MSG_ADMITTED" &&
     event.correlation_id === "wait-all").length, 2);
   console.log("[PASS] wait(all) survives daemon restart and wakes on both durable exits");
+
+  const receiptAny = await start("receipt-any", { kind: "receipt_any" });
+  await until(() => actor(receiptAny), row => row.status === "TERMINATED", "already-acknowledged receipt wait(any)");
+  const receiptAnyResult = (await events(receiptAny)).find(event => event.event_type === "mock.wait.complete");
+  assert.equal(receiptAnyResult.payload.results[0].status, "ACTIVE");
+  console.log("[PASS] acknowledged early receipt satisfies wait(any) with trusted sender");
+
+  const receiptAll = await start("receipt-all", { kind: "receipt_all" });
+  await until(() => actor(receiptAll), row => row.status === "PARKED", "receipt wait(all) to park");
+  const { actors: receiptChildren } = await client.actors.list({ parent_actor_id: receiptAll });
+  const receiptChild = receiptChildren.find(child => child.metadata.fixtureRole === "receipt");
+  const silentChild = receiptChildren.find(child => child.metadata.fixtureRole === "silent");
+  assert.ok(receiptChild && silentChild);
+  const originalLease = (await actor(receiptAll)).lease_epoch;
+  await client.channels.send({
+    actor_id: receiptChild.actor_id, payload: { kind: "receipt", parent: receiptAll, correlation: "task-a", persist: true },
+    priority: "normal", idempotency_key: "trigger-real-receipt",
+  });
+  await until(() => actor(receiptChild.actor_id), row => row.status === "PARKED", "reusable receipt child to park");
+  await delay(300);
+  assert.equal((await actor(receiptAll)).lease_epoch, originalLease, "wrong and one matching receipt cannot complete wait(all)");
+  client.close();
+  daemon.child.kill("SIGTERM");
+  await daemon.exited;
+  daemon = startDaemon();
+  await reconnect();
+  assert.equal((await actor(receiptAll)).status, "PARKED");
+  await client.actors.kill(silentChild.actor_id);
+  await until(() => actor(receiptAll), row => row.status === "TERMINATED", "matching receipt and terminal child after restart");
+  const receiptAllResult = (await events(receiptAll)).find(event => event.event_type === "mock.wait.complete");
+  assert.deepEqual(receiptAllResult.payload.results.map(child => child.status).sort(), ["PARKED", "TERMINATED"]);
+  console.log("[PASS] wait(all) combines durable matching receipt and terminal child across daemon restart");
+
+  const cancelWait = await start("wait-cancel", { kind: "wait_cancel" });
+  await until(() => actor(cancelWait), row => row.status === "PARKED", "cancel wait to park");
+  const { actors: [cancelChild] } = await client.actors.list({ parent_actor_id: cancelWait });
+  await until(() => events(cancelChild.actor_id), rows => rows.some(e => e.event_type === "mock.started"), "cooperative child ready");
+  await client.actors.cancel(cancelChild.actor_id, "cooperative test");
+  await until(() => actor(cancelWait), row => row.status === "TERMINATED", "graceful child cancellation wakes wait");
+  assert((await events(cancelChild.actor_id)).some(e => e.event_type === "ACTOR_TERMINATED" && e.payload.reason === "cancelled"));
+  assert(!(await events(cancelChild.actor_id)).some(e => e.event_type === "ACTOR_CRASH_BACKOFF"));
+  console.log("[PASS] cooperative child exit settles wait and preserves its canonical cancellation reason");
+
+  const cancelPrecedence = await start("cancel-precedence", { kind: "cancel_precedence" });
+  await until(() => actor(cancelPrecedence), row => row.status === "PARKED", "cancel race parent to park");
+  const { actors: [raceChild] } = await client.actors.list({ parent_actor_id: cancelPrecedence });
+  await client.actors.signal(cancelPrecedence, "PAUSE");
+  await assert.rejects(client.channels.send({
+    actor_id: cancelPrecedence, payload: { kind: "receipt" }, priority: "control",
+    idempotency_key: "init:spoof",
+  }), { code: "INVALID_ARGUMENT" });
+  await assert.rejects(client.channels.send({
+    actor_id: cancelPrecedence, payload: { kind: "cancelled" }, priority: "control",
+    idempotency_key: "signal_cancel:1",
+  }), { code: "INVALID_ARGUMENT" });
+  await client.actors.cancel(cancelPrecedence, "durable cancel wins");
+  await client.actors.kill(raceChild.actor_id);
+  assert.equal((await actor(cancelPrecedence)).status, "PARKED");
+  await client.actors.signal(cancelPrecedence, "RESUME");
+  await until(() => actor(cancelPrecedence), row => row.status === "TERMINATED", "durable cancellation beats ready child");
+  assert((await events(cancelPrecedence)).some(e => e.event_type === "mock.wait.cancel_precedence"));
+  console.log("[PASS] authenticated durable parent cancel interrupts a ready wait before any queued receipt");
+
+  const workspace = join(tmp, "workspace");
+  await mkdir(workspace);
+  await writeFile(join(workspace, "sentinel.txt"), "original");
+  const readonlyParent = await start("readonly", { kind: "readonly_parent" }, null, {
+    grants: [
+      ...grants.map(grant => ({ ...grant, actions: grant.actions.filter(action => action !== "read_entries") })),
+      { resource_pattern: "/fs", actions: ["read", "write"], policy: "allow", constraints: {} },
+      { resource_pattern: "/process", actions: ["run"], policy: "allow", constraints: {} },
+    ],
+    mounts: [{ virtual_path: "/workspace", host_path: workspace, mode: "read_write" }],
+  });
+  const spawnEntry = await until(() => events(readonlyParent), rows => rows.find(e => e.event_type === "mock.started"), "readonly child spawn");
+  const readonlyChild = spawnEntry.find(e => e.event_type === "mock.started").payload.children[0];
+  await until(() => actor(readonlyChild), row => row.status === "TERMINATED", "readonly child's direct Kernel checks");
+  assert((await events(readonlyChild)).some(e => e.event_type === "mock.readonly_check"));
+  assert.equal(await readFile(join(workspace, "sentinel.txt"), "utf8"), "original");
+  const outsider = await start("outsider", { kind: "cross_read", target: readonlyChild });
+  await until(() => actor(outsider), row => row.status === "TERMINATED", "unauthorized non-parent entries requester");
+  assert((await events(outsider)).some(e => e.event_type === "mock.cross_read_denied"));
+  await client.actors.kill(readonlyParent);
+  console.log("[PASS] readonly child can read but cannot directly write, launch a shell, or change Git config; direct-parent grant and ownership both enforced");
 
   const limited = await start("timed", { kind: "budget_tree" }, 3_000);
   async function started(id) {

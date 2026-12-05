@@ -76,6 +76,7 @@ async fn invoke(
         delta_tx: request.stream.then_some(deltas),
         allow_private_ips: false,
         max_response_bytes: None,
+        process_env_allowlist: request.grant.as_ref().and_then(|grant| grant.constraints.allowed_env_vars.clone()),
         environment: Some(environment.clone()),
         effective_policy: Some(policy),
     };

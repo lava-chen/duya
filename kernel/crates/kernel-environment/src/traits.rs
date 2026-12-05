@@ -13,9 +13,7 @@ use serde::{Deserialize, Serialize};
 use tokio::sync::{RwLock, mpsc};
 use tokio_util::sync::CancellationToken;
 
-use duya_protocol::{
-    EnvironmentSpec, JsonValue, KernelError, KernelErrorCode, SecurityProfile,
-};
+use duya_protocol::{EnvironmentSpec, JsonValue, KernelError, KernelErrorCode, SecurityProfile};
 
 use crate::policy::EffectivePolicy;
 
@@ -128,7 +126,10 @@ impl CachedEnvironment {
         if requested != &self.spec {
             return Err(KernelError::new(
                 KernelErrorCode::InvalidArgument,
-                format!("environment id '{}' is already bound to a different target", requested.id()),
+                format!(
+                    "environment id '{}' is already bound to a different target",
+                    requested.id()
+                ),
             ));
         }
         Ok(Arc::clone(&self.handle))
@@ -184,19 +185,32 @@ impl EnvironmentRegistry {
             .ok_or_else(|| {
                 KernelError::new(
                     KernelErrorCode::ResourceNotFound,
-                    format!("no environment provider registered for kind '{}'", spec.kind()),
+                    format!(
+                        "no environment provider registered for kind '{}'",
+                        spec.kind()
+                    ),
                 )
             })?;
         let env = provider.open(spec).await?;
         let mut handles = self.handles.write().await;
-        handles.entry(spec.id().to_string())
-            .or_insert_with(|| CachedEnvironment { spec: spec.clone(), handle: env })
+        handles
+            .entry(spec.id().to_string())
+            .or_insert_with(|| CachedEnvironment {
+                spec: spec.clone(),
+                handle: env,
+            })
             .get(spec)
     }
 
     /// Runs `cleanup_actor` across all currently open environments.
     pub async fn cleanup_actor(&self, actor_id: &str) {
-        let envs: Vec<Arc<dyn Environment>> = self.handles.read().await.values().map(|cached| Arc::clone(&cached.handle)).collect();
+        let envs: Vec<Arc<dyn Environment>> = self
+            .handles
+            .read()
+            .await
+            .values()
+            .map(|cached| Arc::clone(&cached.handle))
+            .collect();
         for env in envs {
             env.cleanup_actor(actor_id).await;
         }

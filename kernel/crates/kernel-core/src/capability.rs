@@ -21,6 +21,8 @@ pub struct ConstraintCheckContext<'a> {
     pub host: Option<&'a str>,
     pub method: Option<&'a str>,
     pub program: Option<&'a str>,
+    pub process_args: Option<&'a [String]>,
+    pub process_env: Option<&'a std::collections::BTreeMap<String, String>>,
     pub harness_template: Option<&'a str>,
     pub timeout_ms: Option<u64>,
     pub payload_bytes: Option<u64>,
@@ -426,6 +428,31 @@ fn constraints_satisfied(c: &GrantConstraints, ctx: &ConstraintCheckContext<'_>)
     {
         return false;
     }
+    if let Some(args) = ctx.process_args {
+        if let Some(prefixes) = &c.allowed_arg_prefixes
+            && !prefixes.iter().any(|prefix| args.starts_with(prefix))
+        {
+            return false;
+        }
+        if args.iter().any(|arg| {
+            c.denied_args.as_ref().is_some_and(|denied| denied.contains(arg))
+                || c.denied_arg_prefixes.as_ref().is_some_and(|denied| {
+                    denied.iter().any(|prefix| arg.starts_with(prefix))
+                })
+        }) {
+            return false;
+        }
+    }
+    if let (Some(allowed), Some(env)) = (&c.allowed_env_vars, ctx.process_env)
+        && env.keys().any(|key| !allowed.contains(key))
+    {
+        return false;
+    }
+    if let (Some(required), Some(env)) = (&c.required_env_vars, ctx.process_env)
+        && required.iter().any(|(key, value)| key.starts_with("DUYA_") || env.get(key) != Some(value))
+    {
+        return false;
+    }
     if let (Some(harnesses), Some(tmpl)) = (&c.allowed_harnesses, ctx.harness_template)
         && !harnesses.iter().any(|h| h == tmpl)
     {
@@ -469,14 +496,61 @@ fn host_matches(pattern: &str, host: &str) -> bool {
 }
 
 fn constraints_attenuated(parent: &GrantConstraints, child: &GrantConstraints) -> bool {
-    subset_opt_vec(&parent.path_prefixes, &child.path_prefixes)
+    path_prefixes_attenuated(&parent.path_prefixes, &child.path_prefixes)
         && subset_opt_vec(&parent.allowed_hosts, &child.allowed_hosts)
         && subset_opt_vec(&parent.allowed_methods, &child.allowed_methods)
         && subset_opt_vec(&parent.allowed_programs, &child.allowed_programs)
+        && arg_prefixes_attenuated(&parent.allowed_arg_prefixes, &child.allowed_arg_prefixes)
+        && subset_opt_vec(&parent.allowed_env_vars, &child.allowed_env_vars)
+        && required_env_attenuated(&parent.required_env_vars, &child.required_env_vars)
+        && denied_attenuated(&parent.denied_args, &child.denied_args)
+        && denied_attenuated(&parent.denied_arg_prefixes, &child.denied_arg_prefixes)
         && subset_opt_vec(&parent.allowed_harnesses, &child.allowed_harnesses)
         && subset_opt_vec(&parent.allowed_secrets, &child.allowed_secrets)
         && cap_attenuated(parent.max_timeout_ms, child.max_timeout_ms)
         && cap_attenuated(parent.max_bytes, child.max_bytes)
+}
+
+fn path_prefixes_attenuated(parent: &Option<Vec<String>>, child: &Option<Vec<String>>) -> bool {
+    match (parent, child) {
+        (None, _) => true,
+        (Some(_), None) => false,
+        (Some(parent), Some(child)) => child.iter().all(|path| {
+            normalize_virtual_path(path).is_ok_and(|path| parent.iter().any(|prefix| {
+                normalize_virtual_path(prefix).is_ok_and(|prefix| {
+                    prefix == "/" || path == prefix
+                        || path.strip_prefix(&prefix).is_some_and(|rest| rest.starts_with('/'))
+                })
+            }))
+        }),
+    }
+}
+
+fn required_env_attenuated(
+    parent: &Option<std::collections::BTreeMap<String, String>>,
+    child: &Option<std::collections::BTreeMap<String, String>>,
+) -> bool {
+    match (parent, child) {
+        (None, _) => true,
+        (Some(parent), Some(child)) => parent.iter().all(|(key, value)| child.get(key) == Some(value)),
+        (Some(parent), None) => parent.is_empty(),
+    }
+}
+
+fn arg_prefixes_attenuated(parent: &Option<Vec<Vec<String>>>, child: &Option<Vec<Vec<String>>>) -> bool {
+    match (parent, child) {
+        (None, _) => true,
+        (Some(_), None) => false,
+        (Some(parent), Some(child)) => child.iter().all(|c| parent.iter().any(|p| c.starts_with(p))),
+    }
+}
+
+fn denied_attenuated(parent: &Option<Vec<String>>, child: &Option<Vec<String>>) -> bool {
+    match (parent, child) {
+        (None, _) => true,
+        (Some(parent), Some(child)) => parent.iter().all(|item| child.contains(item)),
+        (Some(parent), None) => parent.is_empty(),
+    }
 }
 
 fn subset_opt_vec(parent: &Option<Vec<String>>, child: &Option<Vec<String>>) -> bool {
@@ -497,6 +571,85 @@ fn cap_attenuated(parent: Option<u64>, child: Option<u64>) -> bool {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn process_constraints_enforce_prefix_denials_environment_and_attenuation() {
+        use super::*;
+        let parent = GrantConstraints {
+            allowed_arg_prefixes: Some(vec![vec!["inspect".into()]]),
+            denied_args: Some(vec!["--unsafe".into()]),
+            denied_arg_prefixes: Some(vec!["--output".into()]),
+            allowed_env_vars: Some(vec!["TERM".into()]),
+            max_timeout_ms: Some(1000),
+            ..Default::default()
+        };
+        let mut args = vec!["inspect".into(), "--verbose".into()];
+        let mut env = std::collections::BTreeMap::new();
+        env.insert("TERM".into(), "dumb".into());
+        let check = |args: &[String], env: &std::collections::BTreeMap<String, String>, timeout| {
+            constraints_satisfied(&parent, &ConstraintCheckContext {
+                process_args: Some(args),
+                process_env: Some(env),
+                timeout_ms: Some(timeout),
+                ..Default::default()
+            })
+        };
+        assert!(check(&args, &env, 1000));
+        args.push("--output=file".into());
+        assert!(!check(&args, &env, 1000));
+        args.pop();
+        args[0] = "modify".into();
+        assert!(!check(&args, &env, 1000));
+        args[0] = "inspect".into();
+        env.insert("CONFIG".into(), "value".into());
+        assert!(!check(&args, &env, 1000));
+        env.clear();
+        assert!(!check(&args, &env, 1001));
+        let mut child = parent.clone();
+        child.allowed_arg_prefixes = Some(vec![vec!["inspect".into(), "--verbose".into()]]);
+        child.denied_args.as_mut().unwrap().push("--other".into());
+        assert!(constraints_attenuated(&parent, &child));
+        child.denied_args = None;
+        assert!(!constraints_attenuated(&parent, &child));
+        child.denied_args = parent.denied_args.clone();
+        child.allowed_arg_prefixes = Some(vec![vec![]]);
+        assert!(!constraints_attenuated(&parent, &child));
+    }
+
+    #[test]
+    fn required_environment_values_cannot_be_omitted_or_changed() {
+        use super::*;
+        let required = std::collections::BTreeMap::from([("MODE".to_string(), "safe".to_string())]);
+        let parent = GrantConstraints { required_env_vars: Some(required.clone()), ..Default::default() };
+        let mut env = required;
+        let check = |env: &std::collections::BTreeMap<String, String>| constraints_satisfied(
+            &parent, &ConstraintCheckContext { process_env: Some(env), ..Default::default() },
+        );
+        assert!(check(&env));
+        env.insert("MODE".into(), "unsafe".into());
+        assert!(!check(&env));
+        env.clear();
+        assert!(!check(&env));
+        let mut child = parent.clone();
+        child.required_env_vars.as_mut().unwrap().insert("MODE".into(), "unsafe".into());
+        assert!(!constraints_attenuated(&parent, &child));
+        child.required_env_vars = None;
+        assert!(!constraints_attenuated(&parent, &child));
+        child.required_env_vars = parent.required_env_vars.clone();
+        child.required_env_vars.as_mut().unwrap().insert("OTHER".into(), "safe".into());
+        assert!(constraints_attenuated(&parent, &child));
+    }
+
+    #[test]
+    fn child_path_prefix_must_stay_within_parent_boundary() {
+        let parent = GrantConstraints { path_prefixes: Some(vec!["/workspace".into()]), ..Default::default() };
+        let mut child = parent.clone();
+        child.path_prefixes = Some(vec!["/workspace/project".into()]);
+        assert!(constraints_attenuated(&parent, &child));
+        child.path_prefixes = Some(vec!["/workspace-other".into()]);
+        assert!(!constraints_attenuated(&parent, &child));
+        child.path_prefixes = Some(vec!["/workspace/../outside".into()]);
+        assert!(!constraints_attenuated(&parent, &child));
+    }
     use super::*;
 
     fn mk_grant(id: &str, pattern: &str, actions: &[&str], policy: GrantPolicy) -> CapabilityGrant {

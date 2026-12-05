@@ -14,7 +14,6 @@ use tokio_util::sync::CancellationToken;
 use tracing::{debug, info, warn};
 use ulid::Ulid;
 
-use kernel_core::ReconcileEffectParams;
 use duya_protocol::{
     ActorStatus, CancelAlarmRequest, CancelTrapsRequest, ClientForkActorRequest,
     ClientListActorEntriesRequest, ClientSendChannelRequest, ClientSignalActorRequest,
@@ -26,6 +25,7 @@ use duya_protocol::{
     SyscallWaitActorsRequest, TrapStatus, UsageTotals, WatchJournalReply, WatchJournalRequest,
     WireFrame,
 };
+use kernel_core::ReconcileEffectParams;
 
 use crate::host::KernelHost;
 use crate::state::LiveBroadcastItem;
@@ -173,11 +173,24 @@ pub async fn run_ws_server_authenticated(
     data_dir: std::path::PathBuf,
 ) -> Result<(), KernelError> {
     let valid = token.len() == 64 && token.bytes().all(|b| b.is_ascii_hexdigit());
-    let loopback = listen_addr.parse::<std::net::SocketAddr>().is_ok_and(|a| a.ip().is_loopback());
+    let loopback = listen_addr
+        .parse::<std::net::SocketAddr>()
+        .is_ok_and(|a| a.ip().is_loopback());
     if !valid || !loopback {
-        return Err(KernelError::new(KernelErrorCode::InvalidArgument, "protected WebSocket requires a loopback address and a 64-digit token"));
+        return Err(KernelError::new(
+            KernelErrorCode::InvalidArgument,
+            "protected WebSocket requires a loopback address and a 64-digit token",
+        ));
     }
-    run_ws_server_inner(host, listen_addr, shutdown, Some(Arc::new(crate::local_settings::LocalSettings::new(token, data_dir)))).await
+    run_ws_server_inner(
+        host,
+        listen_addr,
+        shutdown,
+        Some(Arc::new(crate::local_settings::LocalSettings::new(
+            token, data_dir,
+        ))),
+    )
+    .await
 }
 
 async fn run_ws_server_inner(
@@ -192,7 +205,9 @@ async fn run_ws_server_inner(
             format!("bind WebSocket {listen_addr}: {e}"),
         )
     })?;
-    let bound = listener.local_addr().map_err(|e| KernelError::new(KernelErrorCode::InternalError, e.to_string()))?;
+    let bound = listener
+        .local_addr()
+        .map_err(|e| KernelError::new(KernelErrorCode::InternalError, e.to_string()))?;
     info!(addr = %bound, "duya-kerneld listening on WebSocket");
     let descriptor = if let Some(auth) = &auth {
         let descriptor = auth.write_endpoint(&host.config.socket_path, bound)?;
@@ -236,17 +251,31 @@ async fn handle_ws_connection(
     shutdown: CancellationToken,
     auth: Option<Arc<crate::local_settings::LocalSettings>>,
 ) {
-    let upgrade = tokio_tungstenite::accept_hdr_async(stream, |request: &tokio_tungstenite::tungstenite::handshake::server::Request, mut reply: tokio_tungstenite::tungstenite::handshake::server::Response| {
-        if let Some(auth) = &auth {
-            if !auth.accepts(request.headers().get("sec-websocket-protocol").and_then(|h| h.to_str().ok())) {
-                let mut denied = tokio_tungstenite::tungstenite::handshake::server::ErrorResponse::new(None);
-                *denied.status_mut() = tokio_tungstenite::tungstenite::http::StatusCode::UNAUTHORIZED;
-                return Err(denied);
+    let upgrade = tokio_tungstenite::accept_hdr_async(
+        stream,
+        |request: &tokio_tungstenite::tungstenite::handshake::server::Request,
+         mut reply: tokio_tungstenite::tungstenite::handshake::server::Response| {
+            if let Some(auth) = &auth {
+                if !auth.accepts(
+                    request
+                        .headers()
+                        .get("sec-websocket-protocol")
+                        .and_then(|h| h.to_str().ok()),
+                ) {
+                    let mut denied =
+                        tokio_tungstenite::tungstenite::handshake::server::ErrorResponse::new(None);
+                    *denied.status_mut() =
+                        tokio_tungstenite::tungstenite::http::StatusCode::UNAUTHORIZED;
+                    return Err(denied);
+                }
+                reply.headers_mut().insert(
+                    "sec-websocket-protocol",
+                    "duya.v1".parse().expect("static protocol"),
+                );
             }
-            reply.headers_mut().insert("sec-websocket-protocol", "duya.v1".parse().expect("static protocol"));
-        }
-        Ok(reply)
-    });
+            Ok(reply)
+        },
+    );
     let ws = match tokio::time::timeout(std::time::Duration::from_secs(5), upgrade).await {
         Ok(result) => result,
         Err(_) => return,
@@ -326,21 +355,34 @@ async fn handle_ws_connection(
                     Err(error) => send_err(&out_tx, id, error),
                 }
             } else {
-                send_err(&out_tx, id, KernelError::new(
-                    KernelErrorCode::Unauthorized, "process jobs require a protected control plane",
-                ));
+                send_err(
+                    &out_tx,
+                    id,
+                    KernelError::new(
+                        KernelErrorCode::Unauthorized,
+                        "process jobs require a protected control plane",
+                    ),
+                );
             }
             continue;
         }
-        if auth.is_some() && matches!(op.as_str(), "workspace.files.list" | "workspace.files.read") {
+        if auth.is_some() && matches!(op.as_str(), "workspace.files.list" | "workspace.files.read")
+        {
             match crate::workspace_files::read(&host, op == "workspace.files.list", payload).await {
                 Ok(value) => send_ok(&out_tx, id, value),
                 Err(error) => send_err(&out_tx, id, error),
             }
             continue;
         }
-        if auth.is_some() && matches!(op.as_str(), "workspace.review.list" | "workspace.review.diff") {
-            match crate::workspace_review::review(&host, op == "workspace.review.diff", payload).await {
+        if auth.is_some()
+            && matches!(
+                op.as_str(),
+                "workspace.review.list" | "workspace.review.diff"
+            )
+        {
+            match crate::workspace_review::review(&host, op == "workspace.review.diff", payload)
+                .await
+            {
                 Ok(value) => send_ok(&out_tx, id, value),
                 Err(error) => send_err(&out_tx, id, error),
             }
@@ -356,12 +398,29 @@ async fn handle_ws_connection(
             });
             continue;
         }
-        if auth.is_some() && matches!(op.as_str(), "config.attachments.put" | "config.attachments.get") {
-            let authorized_actor = payload["actorId"].as_str()
+        if auth.is_some()
+            && matches!(
+                op.as_str(),
+                "config.attachments.put" | "config.attachments.get"
+            )
+        {
+            let authorized_actor = payload["actorId"]
+                .as_str()
                 .filter(|actor| crate::local_settings::attachments::is_actor_id(actor))
-                .is_some_and(|actor| host.storage.get_actor(actor).is_ok_and(|record| record.is_some()));
+                .is_some_and(|actor| {
+                    host.storage
+                        .get_actor(actor)
+                        .is_ok_and(|record| record.is_some())
+                });
             if !authorized_actor {
-                send_err(&out_tx, id, KernelError::new(KernelErrorCode::ActorNotFound, "Attachment session not found"));
+                send_err(
+                    &out_tx,
+                    id,
+                    KernelError::new(
+                        KernelErrorCode::ActorNotFound,
+                        "Attachment session not found",
+                    ),
+                );
                 continue;
             }
         }
@@ -426,9 +485,10 @@ async fn handle_connection(
     let conn_id = format!("conn_{}", Ulid::new());
     // Job logs and controls are local to the daemon's OS identity, or to
     // the protected loopback transport.
-    let jobs_authorized = !harness_only && stream.peer_cred().is_ok_and(|peer| {
-        peer.uid() == unsafe { libc::geteuid() }
-    });
+    let jobs_authorized = !harness_only
+        && stream
+            .peer_cred()
+            .is_ok_and(|peer| peer.uid() == unsafe { libc::geteuid() });
     let (read_half, mut write_half) = stream.into_split();
     let (out_tx, mut out_rx) = mpsc::unbounded_channel::<WireFrame>();
 
@@ -503,9 +563,14 @@ async fn handle_connection(
         };
 
         if is_process_jobs_client_op(&op) && !jobs_authorized {
-            send_err(&out_tx, id, KernelError::new(
-                KernelErrorCode::Unauthorized, "process jobs require a protected control plane",
-            ));
+            send_err(
+                &out_tx,
+                id,
+                KernelError::new(
+                    KernelErrorCode::Unauthorized,
+                    "process jobs require a protected control plane",
+                ),
+            );
             continue;
         }
 
@@ -616,6 +681,7 @@ fn is_client_op(op: &str) -> bool {
     if matches!(
         op,
         "actors.list_children"
+            | "actors.child_entries"
             | "actors.cancel_child"
             | "actors.wait_children"
             | "actors.capabilities_self"
@@ -644,14 +710,23 @@ fn is_client_op(op: &str) -> bool {
 }
 
 fn is_process_jobs_client_op(op: &str) -> bool {
-    matches!(op, "process.jobs.read" | "process.jobs.cancel" | "process.jobs.detach")
+    matches!(
+        op,
+        "process.jobs.read" | "process.jobs.cancel" | "process.jobs.detach"
+    )
 }
 
 fn validate_job_id(job_id: &str) -> Result<(), KernelError> {
-    if job_id.is_empty() || job_id.len() > 128
-        || !job_id.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b':'))
+    if job_id.is_empty()
+        || job_id.len() > 128
+        || !job_id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b':'))
     {
-        return Err(KernelError::new(KernelErrorCode::InvalidArgument, "invalid process job id"));
+        return Err(KernelError::new(
+            KernelErrorCode::InvalidArgument,
+            "invalid process job id",
+        ));
     }
     Ok(())
 }
@@ -671,7 +746,9 @@ fn dispatch_process_jobs_client_op(
     let req: Request = parse(payload)?;
     validate_job_id(&req.job_id)?;
     match op {
-        "process.jobs.read" => host.read_process_job(&req.actor_id, &req.job_id, req.after_seq.unwrap_or(0)),
+        "process.jobs.read" => {
+            host.read_process_job(&req.actor_id, &req.job_id, req.after_seq.unwrap_or(0))
+        }
         "process.jobs.cancel" => host.cancel_process_job(&req.actor_id, &req.job_id),
         "process.jobs.detach" => host.detach_process_job(&req.actor_id, &req.job_id),
         _ => unreachable!("only known job control-plane ops are dispatched"),
@@ -740,17 +817,8 @@ async fn dispatch_harness_op(
         }
         "poll_steer" => {
             let limit = payload.get("limit").and_then(|v| v.as_u64()).unwrap_or(32) as u32;
-            host.handle_poll_steer(actor_id, epoch, conn_id, limit).await
-        }
-        "process.jobs.cancel_self" => {
-            #[derive(serde::Deserialize)]
-            #[serde(deny_unknown_fields)]
-            struct Request {
-                job_id: String,
-            }
-            let req: Request = parse(payload)?;
-            validate_job_id(&req.job_id)?;
-            host.cancel_own_process_job(actor_id, epoch, conn_id, &req.job_id)
+            host.handle_poll_steer(actor_id, epoch, conn_id, limit)
+                .await
         }
         "process.jobs.read_self" => {
             #[derive(serde::Deserialize)]
@@ -761,7 +829,23 @@ async fn dispatch_harness_op(
             }
             let req: Request = parse(payload)?;
             validate_job_id(&req.job_id)?;
-            host.read_own_process_job(actor_id, epoch, conn_id, &req.job_id, req.after_seq.unwrap_or(0))
+            host.read_own_process_job(
+                actor_id,
+                epoch,
+                conn_id,
+                &req.job_id,
+                req.after_seq.unwrap_or(0),
+            )
+        }
+        "process.jobs.cancel_self" => {
+            #[derive(serde::Deserialize)]
+            #[serde(deny_unknown_fields)]
+            struct Request {
+                job_id: String,
+            }
+            let req: Request = parse(payload)?;
+            validate_job_id(&req.job_id)?;
+            host.cancel_own_process_job(actor_id, epoch, conn_id, &req.job_id)
         }
         "invoke" => {
             let req: InvokeRequest = parse(payload)?;
@@ -788,6 +872,11 @@ async fn dispatch_harness_op(
         "commit" => {
             let req: CommitRequest = parse(payload)?;
             let reply = host.handle_commit(actor_id, epoch, conn_id, req).await?;
+            Ok(serde_json::to_value(reply).unwrap())
+        }
+        "exit" => {
+            let req: duya_protocol::ActorExitRequest = parse(payload)?;
+            let reply = host.handle_exit_actor(actor_id, epoch, conn_id, req)?;
             Ok(serde_json::to_value(reply).unwrap())
         }
         "park" => {
@@ -823,6 +912,13 @@ async fn dispatch_harness_op(
                 .handle_syscall_spawn(actor_id, epoch, conn_id, req)
                 .await?;
             Ok(serde_json::to_value(reply).unwrap())
+        }
+        "actors.child_entries" => {
+            let req: ClientListActorEntriesRequest = parse(payload)?;
+            Ok(serde_json::to_value(
+                host.handle_syscall_child_entries(actor_id, epoch, conn_id, req)?,
+            )
+            .unwrap())
         }
         "actors.list_children" => {
             let req: SyscallListActorsRequest = parse(payload)?;
@@ -879,12 +975,9 @@ async fn dispatch_client_op(
                 .and_then(|v| v.as_str())
                 .ok_or_else(|| KernelError::new(KernelErrorCode::InvalidArgument, "missing name"))?
                 .to_string();
-            let spec: HarnessSpec = parse(
-                payload
-                    .get("spec")
-                    .cloned()
-                    .ok_or_else(|| KernelError::new(KernelErrorCode::InvalidArgument, "missing spec"))?,
-            )?;
+            let spec: HarnessSpec = parse(payload.get("spec").cloned().ok_or_else(|| {
+                KernelError::new(KernelErrorCode::InvalidArgument, "missing spec")
+            })?)?;
             host.templates.register(name.clone(), spec).await;
             Ok(json!({ "registered": true, "name": name }))
         }
@@ -892,7 +985,9 @@ async fn dispatch_client_op(
             let name = payload
                 .get("name")
                 .and_then(|v| v.as_str())
-                .ok_or_else(|| KernelError::new(KernelErrorCode::InvalidArgument, "missing name"))?;
+                .ok_or_else(|| {
+                    KernelError::new(KernelErrorCode::InvalidArgument, "missing name")
+                })?;
             let removed = host.templates.unregister(name).await;
             Ok(json!({ "unregistered": removed }))
         }
@@ -912,7 +1007,10 @@ async fn dispatch_client_op(
                     KernelError::new(KernelErrorCode::InvalidArgument, "missing actor_id")
                 })?;
             let actor = host.storage.get_actor(aid)?.ok_or_else(|| {
-                KernelError::new(KernelErrorCode::ActorNotFound, format!("actor not found: {aid}"))
+                KernelError::new(
+                    KernelErrorCode::ActorNotFound,
+                    format!("actor not found: {aid}"),
+                )
             })?;
             Ok(json!({ "actor": actor }))
         }
@@ -930,7 +1028,19 @@ async fn dispatch_client_op(
                 .map_err(|e| KernelError::new(KernelErrorCode::InvalidArgument, e.to_string()))?;
             let parent = payload.get("parent_actor_id").and_then(|v| v.as_str());
             let limit = payload.get("limit").and_then(|v| v.as_u64()).unwrap_or(100) as u32;
-            let actors = host.storage.list_actors(status, parent, limit)?;
+            let before_time = payload.get("before_created_at_ms").and_then(|v| v.as_i64());
+            let before_id = payload.get("before_actor_id").and_then(|v| v.as_str());
+            let before = match (before_time, before_id) {
+                (None, None) => None,
+                (Some(time), Some(id)) if !id.is_empty() => Some((time, id)),
+                _ => {
+                    return Err(KernelError::new(
+                        KernelErrorCode::InvalidArgument,
+                        "incomplete actor list cursor",
+                    ));
+                }
+            };
+            let actors = host.storage.list_actors(status, parent, limit, before)?;
             Ok(json!({ "actors": actors }))
         }
         "actors.signal" => {
@@ -939,7 +1049,10 @@ async fn dispatch_client_op(
         }
         "channels.send" => {
             let req: ClientSendChannelRequest = parse(payload)?;
-            Ok(serde_json::to_value(host.handle_client_send_channel(client_id, req).await?).unwrap())
+            Ok(
+                serde_json::to_value(host.handle_client_send_channel(client_id, req).await?)
+                    .unwrap(),
+            )
         }
         "journal.watch" => {
             let req: WatchJournalRequest = parse(payload)?;
@@ -1136,12 +1249,9 @@ async fn dispatch_client_op(
                 .ok_or_else(|| {
                     KernelError::new(KernelErrorCode::InvalidArgument, "missing actor_id")
                 })?;
-            let grant: GrantSpec = parse(
-                payload
-                    .get("grant")
-                    .cloned()
-                    .ok_or_else(|| KernelError::new(KernelErrorCode::InvalidArgument, "missing grant"))?,
-            )?;
+            let grant: GrantSpec = parse(payload.get("grant").cloned().ok_or_else(|| {
+                KernelError::new(KernelErrorCode::InvalidArgument, "missing grant")
+            })?)?;
             host.handle_client_add_grant(aid, grant).await
         }
         "resources.revoke" => {
@@ -1167,7 +1277,9 @@ async fn dispatch_client_op(
             let name = payload
                 .get("name")
                 .and_then(|v| v.as_str())
-                .ok_or_else(|| KernelError::new(KernelErrorCode::InvalidArgument, "missing name"))?;
+                .ok_or_else(|| {
+                    KernelError::new(KernelErrorCode::InvalidArgument, "missing name")
+                })?;
             let deleted = host.drivers.secrets.delete(name);
             Ok(json!({ "deleted": deleted }))
         }
@@ -1202,14 +1314,10 @@ async fn dispatch_client_op(
                     KernelError::new(KernelErrorCode::InvalidArgument, "missing idempotency_key")
                 })?
                 .to_string();
-            let resolution: EffectResolution = parse(
-                payload
-                    .get("resolution")
-                    .cloned()
-                    .ok_or_else(|| {
-                        KernelError::new(KernelErrorCode::InvalidArgument, "missing resolution")
-                    })?,
-            )?;
+            let resolution: EffectResolution =
+                parse(payload.get("resolution").cloned().ok_or_else(|| {
+                    KernelError::new(KernelErrorCode::InvalidArgument, "missing resolution")
+                })?)?;
             let actual_usage: Option<UsageTotals> = payload
                 .get("actual_usage")
                 .cloned()
@@ -1243,7 +1351,10 @@ async fn dispatch_client_op(
         }
         "traps.resolve" => {
             let req: ResolveTrapRequest = parse(payload)?;
-            Ok(serde_json::to_value(host.handle_client_resolve_trap(client_id, req).await?).unwrap())
+            Ok(
+                serde_json::to_value(host.handle_client_resolve_trap(client_id, req).await?)
+                    .unwrap(),
+            )
         }
         "kernel.health" => Ok(serde_json::to_value(host.handle_health().await).unwrap()),
         other => Err(KernelError::new(

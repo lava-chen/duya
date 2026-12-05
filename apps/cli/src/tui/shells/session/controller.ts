@@ -688,16 +688,21 @@ export class TuiController {
         return;
       }
       const summaries = await this.refreshSessions();
-      const match = summaries.find(
-        (s) => s.actorId === target || s.actorId.startsWith(target),
-      );
-      if (!match) {
-        this.ui = { ...this.ui, notice: `No session matching "${target}"` };
-        this.notify();
+      // A completed child may no longer be in the paged global session list.
+      const ids = new Set([
+        ...summaries.map(summary => summary.actorId),
+        ...Object.keys(session.store.getSnapshot().actorTree?.nodes ?? {}),
+      ]);
+      const prefixMatches = [...ids].filter(id => id.startsWith(target));
+      const actorId = ids.has(target) ? target : prefixMatches.length === 1 ? prefixMatches[0] : undefined;
+      if (!actorId) {
+        this.showNotice(prefixMatches.length > 1
+          ? `More than one session matches "${target}". Use the full Actor ID.`
+          : `No session matching "${target}"`);
         return;
       }
-      await this.switchSession(match.actorId);
-      this.ui = { ...this.ui, notice: `Switched to ${match.actorId.slice(0, 12)}` };
+      await this.switchSession(actorId);
+      this.ui = { ...this.ui, notice: `Switched to ${actorId.slice(0, 12)}` };
       this.notify();
       return;
     }

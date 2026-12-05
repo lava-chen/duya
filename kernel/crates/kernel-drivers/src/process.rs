@@ -8,9 +8,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
-use duya_protocol::{
-    JsonValue, KernelError, KernelErrorCode, ResourceDescriptor, UsageTotals,
-};
+use duya_protocol::{JsonValue, KernelError, KernelErrorCode, ResourceDescriptor, UsageTotals};
 use kernel_environment::{ProcessIo, ProcessRequest, ProcessSandboxInfo};
 
 use crate::sandbox::{SandboxMode, build_command};
@@ -30,6 +28,30 @@ pub struct ProcessRunArgs {
     pub timeout_ms: Option<u64>,
     #[serde(default)]
     pub allow_network: bool,
+}
+
+impl ProcessRunArgs {
+    pub fn effective_timeout_ms(&self, invoke_timeout_ms: Option<u64>) -> u64 {
+        self.timeout_ms.or(invoke_timeout_ms).unwrap_or(60_000)
+    }
+}
+
+#[cfg(test)]
+mod timeout_tests {
+    use super::ProcessRunArgs;
+
+    #[test]
+    fn effective_timeout_uses_process_then_invoke_then_default() {
+        let mut args: ProcessRunArgs = serde_json::from_value(serde_json::json!({
+            "program": "/bin/true",
+            "cwd": "/workspace"
+        }))
+        .unwrap();
+        assert_eq!(args.effective_timeout_ms(None), 60_000);
+        assert_eq!(args.effective_timeout_ms(Some(4_000)), 4_000);
+        args.timeout_ms = Some(8_000);
+        assert_eq!(args.effective_timeout_ms(Some(4_000)), 8_000);
+    }
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -95,6 +117,7 @@ impl ProcessDriver {
                 format!("invalid /process.run args: {e}"),
             )
         })?;
+        let effective_timeout = req.effective_timeout_ms(ctx.timeout_ms);
 
         // Environment-first execution path (RFC 0001): route through the actor's
         // resolved Environment with the per-invocation EffectivePolicy.
@@ -107,7 +130,7 @@ impl ProcessDriver {
                         cwd: req.cwd,
                         env: req.env,
                         stdin: req.stdin,
-                        timeout_ms: req.timeout_ms.or(ctx.timeout_ms),
+                        timeout_ms: Some(effective_timeout),
                         stream: ctx.stream,
                     },
                     policy,
@@ -150,6 +173,7 @@ impl ProcessDriver {
             &ctx.mounts,
             &req.cwd,
             &req.env,
+            ctx.process_env_allowlist.as_deref(),
             req.allow_network,
             self.sandbox_mode,
         )?;
@@ -176,15 +200,30 @@ impl ProcessDriver {
             drop(stdin);
         }
 
-        let stdout_pipe = child.stdout.take().map(pipe_unify::ChildStdoutOrStderr::Out);
-        let stderr_pipe = child.stderr.take().map(pipe_unify::ChildStdoutOrStderr::Err);
-        let delta_tx_out = if ctx.stream { ctx.delta_tx.clone() } else { None };
-        let delta_tx_err = if ctx.stream { ctx.delta_tx.clone() } else { None };
+        let stdout_pipe = child
+            .stdout
+            .take()
+            .map(pipe_unify::ChildStdoutOrStderr::Out);
+        let stderr_pipe = child
+            .stderr
+            .take()
+            .map(pipe_unify::ChildStdoutOrStderr::Err);
+        let delta_tx_out = if ctx.stream {
+            ctx.delta_tx.clone()
+        } else {
+            None
+        };
+        let delta_tx_err = if ctx.stream {
+            ctx.delta_tx.clone()
+        } else {
+            None
+        };
 
-        let out_task = tokio::spawn(async move { read_pipe(stdout_pipe, "stdout", delta_tx_out).await });
-        let err_task = tokio::spawn(async move { read_pipe(stderr_pipe, "stderr", delta_tx_err).await });
+        let out_task =
+            tokio::spawn(async move { read_pipe(stdout_pipe, "stdout", delta_tx_out).await });
+        let err_task =
+            tokio::spawn(async move { read_pipe(stderr_pipe, "stderr", delta_tx_err).await });
 
-        let effective_timeout = req.timeout_ms.or(ctx.timeout_ms).unwrap_or(60_000);
         let sleep = tokio::time::sleep(Duration::from_millis(effective_timeout));
         tokio::pin!(sleep);
 
@@ -328,6 +367,7 @@ mod tests {
             delta_tx: None,
             allow_private_ips: false,
             max_response_bytes: None,
+            process_env_allowlist: None,
             environment: None,
             effective_policy: None,
         };
@@ -348,7 +388,12 @@ mod tests {
         assert_eq!(ok.output["sandboxed"], true);
         assert_eq!(ok.output["exit_code"], 0);
         assert!(ok.output["stdout"].as_str().unwrap().contains("/workspace"));
-        assert!(ok.output["stdout"].as_str().unwrap().contains("readonly-content"));
+        assert!(
+            ok.output["stdout"]
+                .as_str()
+                .unwrap()
+                .contains("readonly-content")
+        );
         assert_eq!(
             std::fs::read_to_string(rw_dir.path().join("created.txt"))
                 .unwrap()
@@ -387,7 +432,12 @@ mod tests {
             .await
             .unwrap();
         assert_ne!(hide_fail.output["exit_code"], 0);
-        assert!(!hide_fail.output["stdout"].as_str().unwrap().contains("never-visible"));
+        assert!(
+            !hide_fail.output["stdout"]
+                .as_str()
+                .unwrap()
+                .contains("never-visible")
+        );
     }
 
     #[tokio::test]
@@ -412,6 +462,7 @@ mod tests {
             delta_tx: None,
             allow_private_ips: false,
             max_response_bytes: None,
+            process_env_allowlist: None,
             environment: None,
             effective_policy: None,
         };
@@ -427,6 +478,10 @@ mod tests {
             )
             .await
             .unwrap();
-        assert_eq!(out.output["exit_code"], 0, "stderr: {}", out.output["stderr"]);
+        assert_eq!(
+            out.output["exit_code"], 0,
+            "stderr: {}",
+            out.output["stderr"]
+        );
     }
 }

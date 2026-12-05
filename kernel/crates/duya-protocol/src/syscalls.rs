@@ -144,6 +144,20 @@ pub struct CommitReply {
     pub cp_seq: CheckpointSeq,
 }
 
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, JsonSchema, TS)]
+#[serde(rename_all = "snake_case")]
+pub enum ActorExitReason {
+    Completed,
+    Cancelled,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, TS)]
+pub struct ActorExitRequest {
+    #[ts(type = "number")]
+    pub expected_checkpoint_seq: CheckpointSeq,
+    pub reason: ActorExitReason,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema, TS)]
 #[serde(rename_all = "snake_case")]
 pub enum TrapBarrierMode {
@@ -275,6 +289,10 @@ pub struct SyscallSpawnRequest {
     #[serde(default)]
     pub grants: Vec<GrantSpec>,
     pub budget: Option<BudgetSpec>,
+    /// Optional fraction of remaining parent quota in basis points (1..=10000).
+    #[serde(default)]
+    #[ts(optional)]
+    pub budget_ratio_bps: Option<u32>,
     #[serde(default)]
     pub supervision: SupervisionPolicy,
     #[serde(default)]
@@ -289,6 +307,9 @@ pub struct SyscallSendRequest {
     pub payload: JsonValue,
     pub priority: Option<MessagePriority>,
     pub idempotency_key: String,
+    #[serde(default)]
+    #[ts(optional)]
+    pub correlation_id: Option<CorrelationId>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, TS)]
@@ -350,6 +371,9 @@ pub struct ActorWaitBarrier {
     pub mode: ActorWaitMode,
     /// Stable caller-supplied identifier for a wait across leases.
     pub correlation_id: CorrelationId,
+    /// Optional per-child receipt correlation identifiers.
+    #[serde(default)]
+    pub message_correlations: std::collections::BTreeMap<ActorId, CorrelationId>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, TS)]
@@ -539,6 +563,15 @@ pub struct ClientListActorEntriesReply {
     #[ts(type = "number")]
     pub actor_last_entry_seq: u64,
     pub entries: Vec<StateEntryRecord>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub status: Option<ActorStatus>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub terminal_reason: Option<JsonValue>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub usage: Option<UsageTotals>,
 }
 
 /// Root bundle used by schema export tooling to emit `protocol/v1/schema.json`
@@ -560,6 +593,7 @@ pub struct ProtocolSchemaBundle {
     pub invoke_req: InvokeRequest,
     pub invoke_reply: InvokeReply,
     pub commit_req: CommitRequest,
+    pub actor_exit_req: ActorExitRequest,
     pub park_req: ParkRequest,
     pub emit_req: EmitRequest,
     pub cancel_traps_req: CancelTrapsRequest,

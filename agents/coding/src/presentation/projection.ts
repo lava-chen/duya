@@ -13,6 +13,8 @@ import {
   type UiWidgetPayload,
 } from "../protocol.js";
 import { CONVERSATION_EVENTS } from "../wire/conversation.js";
+import { isCodingTurnState, isTurnActive } from "../turn-state.js";
+import type { TurnStatus } from "../protocol.js";
 import type {
   ActorRecord,
   ActorStatus,
@@ -50,6 +52,10 @@ export interface SessionNotification extends UiNotifyPayload {
 export interface SessionProjection extends KernelSessionProjection {
   /** True while the actor is actively processing a turn (used to switch Send -> Steer). */
   running: boolean;
+  turnId: string | null;
+  turnStatus: TurnStatus;
+  /** Legacy histories need journal projection until their first durable turn record. */
+  durableTurnSeen?: boolean;
   ephemeralByCallId: Record<string, EphemeralCallState>;
   widgetsByKey: Record<string, UiWidgetPayload>;
   statusesByKey: Record<string, string>;
@@ -59,7 +65,7 @@ export interface SessionProjection extends KernelSessionProjection {
 }
 
 export function isSessionRunning(proj: SessionProjection): boolean {
-  return proj.running || Object.keys(proj.ephemeralByCallId).length > 0;
+  return isTurnActive(proj.turnStatus);
 }
 
 export function createInitialProjection(
@@ -75,6 +81,8 @@ export function createInitialProjection(
     status,
     actor: null,
     running: false,
+    turnId: null,
+    turnStatus: "idle",
     cpSeq: 0,
     headEntryId: null,
     actorLastEntrySeq: 0,
@@ -201,6 +209,9 @@ function applyEntriesSynced(
   }
 
   let nextInteraction = state.pendingInteraction;
+  const turnEntry = merged.filter(entry => entry.actor_id === state.actorId).sort((a, b) => b.entry_seq - a.entry_seq)
+    .find(entry => entry.kind === "coding.turn_state" && isCodingTurnState(entry.data));
+  const turn = turnEntry && isCodingTurnState(turnEntry.data) ? turnEntry.data : undefined;
   for (const entry of reply.entries) {
     if (isInteractionRequestedEntry(entry.data)) {
       nextInteraction = {
@@ -232,6 +243,7 @@ function applyEntriesSynced(
     entries: merged,
     ephemeralByCallId: nextEphemeral,
     pendingInteraction: nextInteraction,
+    ...(turn ? { turnId: turn.turnId, turnStatus: turn.status, durableTurnSeen: true } : {}),
     ...(nextInteraction !== null ? { running: false } : {}),
   };
 }
@@ -390,7 +402,7 @@ function applyJournalEvent(
  * Coding presentation reducer for persisted and transient records.
  * Atomically deduplicates ephemeral deltas into authoritative entries via `sourceCallId`.
  */
-export function reduceSessionProjection(
+function reduceProjection(
   state: SessionProjection,
   action: ProjectionAction,
 ): SessionProjection {
@@ -419,11 +431,24 @@ export function reduceSessionProjection(
         pendingTraps: action.traps,
         ...(action.traps.length > 0 ? { running: false } : {}),
       };
+    case "actor_tree_synced":
+      return { ...state, actorTree: action.tree, actorTreeError: undefined, pendingTraps: action.tree.pendingTraps };
+    case "actor_tree_error":
+      return { ...state, actorTreeError: action.error };
     case "reconnected":
       return Object.keys(state.ephemeralByCallId).length === 0
         ? state
         : { ...state, ephemeralByCallId: {} };
   }
+}
+
+export function reduceSessionProjection(state: SessionProjection, action: ProjectionAction): SessionProjection {
+  let next = reduceProjection(state, action);
+  if (!next.durableTurnSeen && next.running !== state.running) {
+    next = { ...next, turnStatus: next.running ? "streaming" : "idle" };
+  }
+  const running = isTurnActive(next.turnStatus);
+  return next.running === running ? next : { ...next, running };
 }
 
 

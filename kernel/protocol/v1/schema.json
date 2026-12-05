@@ -5,6 +5,7 @@
   "type": "object",
   "required": [
     "actor",
+    "actor_exit_req",
     "alarm_record",
     "bootstrap_reply",
     "cancel_alarm_req",
@@ -54,6 +55,9 @@
   "properties": {
     "actor": {
       "$ref": "#/definitions/ActorRecord"
+    },
+    "actor_exit_req": {
+      "$ref": "#/definitions/ActorExitRequest"
     },
     "alarm_record": {
       "$ref": "#/definitions/AlarmRecord"
@@ -192,6 +196,30 @@
     }
   },
   "definitions": {
+    "ActorExitReason": {
+      "type": "string",
+      "enum": [
+        "completed",
+        "cancelled"
+      ]
+    },
+    "ActorExitRequest": {
+      "type": "object",
+      "required": [
+        "expected_checkpoint_seq",
+        "reason"
+      ],
+      "properties": {
+        "expected_checkpoint_seq": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0.0
+        },
+        "reason": {
+          "$ref": "#/definitions/ActorExitReason"
+        }
+      }
+    },
     "ActorRecord": {
       "type": "object",
       "required": [
@@ -369,6 +397,14 @@
         "correlation_id": {
           "description": "Stable caller-supplied identifier for a wait across leases.",
           "type": "string"
+        },
+        "message_correlations": {
+          "description": "Optional per-child receipt correlation identifiers.",
+          "default": {},
+          "type": "object",
+          "additionalProperties": {
+            "type": "string"
+          }
         },
         "mode": {
           "$ref": "#/definitions/ActorWaitMode"
@@ -1041,6 +1077,27 @@
             "string",
             "null"
           ]
+        },
+        "status": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/ActorStatus"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "terminal_reason": true,
+        "usage": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/UsageTotals"
+            },
+            {
+              "type": "null"
+            }
+          ]
         }
       }
     },
@@ -1551,6 +1608,27 @@
     "GrantConstraints": {
       "type": "object",
       "properties": {
+        "allowed_arg_prefixes": {
+          "type": [
+            "array",
+            "null"
+          ],
+          "items": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        },
+        "allowed_env_vars": {
+          "type": [
+            "array",
+            "null"
+          ],
+          "items": {
+            "type": "string"
+          }
+        },
         "allowed_harnesses": {
           "type": [
             "array",
@@ -1596,6 +1674,24 @@
             "type": "string"
           }
         },
+        "denied_arg_prefixes": {
+          "type": [
+            "array",
+            "null"
+          ],
+          "items": {
+            "type": "string"
+          }
+        },
+        "denied_args": {
+          "type": [
+            "array",
+            "null"
+          ],
+          "items": {
+            "type": "string"
+          }
+        },
         "extra": {
           "default": null
         },
@@ -1621,6 +1717,15 @@
             "null"
           ],
           "items": {
+            "type": "string"
+          }
+        },
+        "required_env_vars": {
+          "type": [
+            "object",
+            "null"
+          ],
+          "additionalProperties": {
             "type": "string"
           }
         }
@@ -2783,6 +2888,13 @@
         "target_actor_id"
       ],
       "properties": {
+        "correlation_id": {
+          "default": null,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "idempotency_key": {
           "type": "string"
         },
@@ -2835,6 +2947,16 @@
               "type": "null"
             }
           ]
+        },
+        "budget_ratio_bps": {
+          "description": "Optional fraction of remaining parent quota in basis points (1..=10000).",
+          "default": null,
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint32",
+          "minimum": 0.0
         },
         "grants": {
           "default": [],

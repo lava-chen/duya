@@ -1,6 +1,7 @@
 import { actorBudget, approveTrap, denyTrap } from "./observe.mjs";
 
 export { actorBudget, approveTrap, denyTrap, observeActor, readActorSnapshot } from "./observe.mjs";
+export { observeActorTree } from "./tree.mjs";
 
 /** Browser-safe WebSocket client for `duya-kerneld` (`--ws-listen`). */
 export async function connectWsClient(wsUrl, options = {}) {

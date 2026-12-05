@@ -13,7 +13,7 @@ import {
 } from "@duya/mcp/helpers";
 import type { InvokeResult } from "@duya/harness-sdk";
 import type { ResourceDiscoveryClient } from "@duya/harness-sdk";
-import type { JsonValue, ResourceDescriptor } from "@duya/protocol";
+import type { CapabilityGrant, JsonValue, ResourceDescriptor } from "@duya/protocol";
 import {
   isCancelledError,
   type HarnessExtension,
@@ -22,6 +22,8 @@ import {
   type ToolInvokeContext,
 } from "../extensions/types.js";
 import type { CommonControlState } from "../../protocol.js";
+import { resourceCapability, serverCapability } from "../tools/mcp.js";
+import { codingToolVisible } from "../tools/registry.js";
 
 export interface McpDiscoveredServerSummary {
   readonly serverId: string;
@@ -56,7 +58,7 @@ export interface McpHarnessExtension<
   readonly servers: ReadonlyArray<McpDiscoveredServerSummary>;
   readonly hasToolSearch: true;
   readonly deferredCount: number;
-  refresh(): Promise<void>;
+  refresh(grants?: readonly CapabilityGrant[]): Promise<void>;
 }
 
 function buildMcpToolDefinition(
@@ -67,6 +69,7 @@ function buildMcpToolDefinition(
   const inputSchema = sanitizeToolInputSchema(desc.args_schema);
   delete inputSchema[MCP_BINDING_SCHEMA_KEY];
   return {
+    capability: resourceCapability(desc.resource, desc.action, desc.args_schema),
     definition: {
       name: llmName,
       description: desc.description ?? `Invoke MCP tool ${desc.resource}`,
@@ -132,16 +135,19 @@ function buildMcpToolDefinition(
 }
 
 function buildMetaTools(
-  resourceServers: ReadonlySet<string>,
-  promptServers: ReadonlySet<string>,
+  resourceListServers: ReadonlySet<string>,
+  resourceReadServers: ReadonlySet<string>,
+  promptListServers: ReadonlySet<string>,
+  promptGetServers: ReadonlySet<string>,
   stableDefinitions = false,
 ): ToolDefinition[] {
   const tools: ToolDefinition[] = [];
 
-  if (stableDefinitions || resourceServers.size > 0) {
-    const serverEnum = [...resourceServers].sort();
+  if (stableDefinitions || resourceListServers.size > 0) {
+    const serverEnum = [...resourceListServers].sort();
     tools.push(
       {
+        capability: serverCapability(resourceListServers, "resources", "list"),
         definition: {
           name: "mcp_list_resources",
           description: "List MCP resources exposed by a connected MCP server.",
@@ -155,7 +161,7 @@ function buildMetaTools(
         },
         async execute(input, ctx): Promise<ToolExecOutcome> {
           const server = typeof input.server === "string" ? input.server : "";
-          if (!resourceServers.has(server)) {
+          if (!resourceListServers.has(server)) {
             return { kind: "done", ok: false, output: null, error: `Unknown MCP resource server '${server}'` };
           }
           try {
@@ -163,7 +169,7 @@ function buildMetaTools(
               `${MCP_KERNEL_ROOT_PREFIX}${server}/resources`,
               "list",
               {},
-              { idempotencyKey: null, onStart: ctx.onStart },
+              { idempotencyKey: ctx.idempotencyKey, onStart: ctx.onStart },
             );
             return { kind: "done", callId: res.call_id, ok: true, output: res.output };
           } catch (err) {
@@ -172,7 +178,13 @@ function buildMetaTools(
           }
         },
       },
+    );
+  }
+  if (stableDefinitions || resourceReadServers.size > 0) {
+    const serverEnum = [...resourceReadServers].sort();
+    tools.push(
       {
+        capability: serverCapability(resourceReadServers, "resources", "read"),
         definition: {
           name: "mcp_read_resource",
           description: "Read a specific MCP resource URI from a connected MCP server.",
@@ -188,7 +200,7 @@ function buildMetaTools(
         async execute(input, ctx): Promise<ToolExecOutcome> {
           const server = typeof input.server === "string" ? input.server : "";
           const uri = typeof input.uri === "string" ? input.uri : "";
-          if (!resourceServers.has(server)) {
+          if (!resourceReadServers.has(server)) {
             return { kind: "done", ok: false, output: null, error: `Unknown MCP resource server '${server}'` };
           }
           try {
@@ -196,7 +208,7 @@ function buildMetaTools(
               `${MCP_KERNEL_ROOT_PREFIX}${server}/resources`,
               "read",
               { uri },
-              { idempotencyKey: null, onStart: ctx.onStart },
+              { idempotencyKey: ctx.idempotencyKey, onStart: ctx.onStart },
             );
             return { kind: "done", callId: res.call_id, ok: true, output: res.output };
           } catch (err) {
@@ -208,10 +220,11 @@ function buildMetaTools(
     );
   }
 
-  if (stableDefinitions || promptServers.size > 0) {
-    const serverEnum = [...promptServers].sort();
+  if (stableDefinitions || promptListServers.size > 0) {
+    const serverEnum = [...promptListServers].sort();
     tools.push(
       {
+        capability: serverCapability(promptListServers, "prompts", "list"),
         definition: {
           name: "mcp_list_prompts",
           description: "List MCP prompts exposed by a connected MCP server.",
@@ -225,7 +238,7 @@ function buildMetaTools(
         },
         async execute(input, ctx): Promise<ToolExecOutcome> {
           const server = typeof input.server === "string" ? input.server : "";
-          if (!promptServers.has(server)) {
+          if (!promptListServers.has(server)) {
             return { kind: "done", ok: false, output: null, error: `Unknown MCP prompt server '${server}'` };
           }
           try {
@@ -233,7 +246,7 @@ function buildMetaTools(
               `${MCP_KERNEL_ROOT_PREFIX}${server}/prompts`,
               "list",
               {},
-              { idempotencyKey: null, onStart: ctx.onStart },
+              { idempotencyKey: ctx.idempotencyKey, onStart: ctx.onStart },
             );
             return { kind: "done", callId: res.call_id, ok: true, output: res.output };
           } catch (err) {
@@ -242,7 +255,13 @@ function buildMetaTools(
           }
         },
       },
+    );
+  }
+  if (stableDefinitions || promptGetServers.size > 0) {
+    const serverEnum = [...promptGetServers].sort();
+    tools.push(
       {
+        capability: serverCapability(promptGetServers, "prompts", "get"),
         definition: {
           name: "mcp_get_prompt",
           description: "Render a named MCP prompt from a connected MCP server.",
@@ -259,7 +278,7 @@ function buildMetaTools(
         async execute(input, ctx): Promise<ToolExecOutcome> {
           const server = typeof input.server === "string" ? input.server : "";
           const name = typeof input.name === "string" ? input.name : "";
-          if (!promptServers.has(server)) {
+          if (!promptGetServers.has(server)) {
             return { kind: "done", ok: false, output: null, error: `Unknown MCP prompt server '${server}'` };
           }
           try {
@@ -272,7 +291,7 @@ function buildMetaTools(
                   ? { arguments: input.arguments as JsonValue }
                   : {}),
               },
-              { idempotencyKey: null, onStart: ctx.onStart },
+              { idempotencyKey: ctx.idempotencyKey, onStart: ctx.onStart },
             );
             return { kind: "done", callId: res.call_id, ok: true, output: res.output };
           } catch (err) {
@@ -306,6 +325,7 @@ async function discoverMcpInternal(
   resources: ResourceDiscoveryClient,
   options: DiscoverMcpOptions = {},
   requireDiscovery = false,
+  grants?: readonly CapabilityGrant[],
 ): Promise<InternalMcpDiscovery> {
   const prefix = options.prefix ?? MCP_KERNEL_ROOT_PREFIX;
   const allowSet = options.allowServers ? new Set(options.allowServers) : null;
@@ -320,11 +340,14 @@ async function discoverMcpInternal(
   }
 
   const rawEntries: Array<{ serverId: string; toolName: string; desc: ResourceDescriptor }> = [];
-  const resourceServers = new Set<string>();
-  const promptServers = new Set<string>();
+  const resourceListServers = new Set<string>();
+  const resourceReadServers = new Set<string>();
+  const promptListServers = new Set<string>();
+  const promptGetServers = new Set<string>();
   const serverToolCounts = new Map<string, number>();
 
   for (const desc of descriptors) {
+    if (grants && !codingToolVisible(resourceCapability(desc.resource, desc.action, desc.args_schema), grants, [], null, "/workspace")) continue;
     const parsed = parseMcpResourceUri(desc.resource);
     if (!parsed) continue;
     if (allowSet && !allowSet.has(parsed.serverId)) continue;
@@ -333,10 +356,14 @@ async function discoverMcpInternal(
     if (parsed.kind === "tool" && desc.action === "call") {
       rawEntries.push({ serverId: parsed.serverId, toolName: parsed.toolName, desc });
       serverToolCounts.set(parsed.serverId, (serverToolCounts.get(parsed.serverId) ?? 0) + 1);
+    } else if (parsed.kind === "resources" && desc.action === "list") {
+      resourceListServers.add(parsed.serverId);
     } else if (parsed.kind === "resources" && desc.action === "read") {
-      resourceServers.add(parsed.serverId);
+      resourceReadServers.add(parsed.serverId);
+    } else if (parsed.kind === "prompts" && desc.action === "list") {
+      promptListServers.add(parsed.serverId);
     } else if (parsed.kind === "prompts" && desc.action === "get") {
-      promptServers.add(parsed.serverId);
+      promptGetServers.add(parsed.serverId);
     }
   }
 
@@ -360,7 +387,7 @@ async function discoverMcpInternal(
 
   const metaTools =
     options.includeResourceAndPromptTools !== false
-      ? buildMetaTools(resourceServers, promptServers)
+      ? buildMetaTools(resourceListServers, resourceReadServers, promptListServers, promptGetServers)
       : [];
   const tools: ToolDefinition[] = [
     ...toolEntries.map((e) => e.tool),
@@ -369,16 +396,18 @@ async function discoverMcpInternal(
 
   const allServerIds = new Set<string>([
     ...serverToolCounts.keys(),
-    ...resourceServers,
-    ...promptServers,
+    ...resourceListServers,
+    ...resourceReadServers,
+    ...promptListServers,
+    ...promptGetServers,
   ]);
   const servers: McpDiscoveredServerSummary[] = [...allServerIds]
     .sort()
     .map((serverId) => ({
       serverId,
       toolCount: serverToolCounts.get(serverId) ?? 0,
-      hasResources: resourceServers.has(serverId),
-      hasPrompts: promptServers.has(serverId),
+      hasResources: resourceListServers.has(serverId) || resourceReadServers.has(serverId),
+      hasPrompts: promptListServers.has(serverId) || promptGetServers.has(serverId),
     }));
 
   return { toolEntries, metaTools, tools, servers };
@@ -424,12 +453,13 @@ export async function createMcpExtension<
   options: McpExtensionOptions = {},
 ): Promise<McpHarnessExtension<TControl>> {
   let current = await discoverMcpInternal(resources, options);
+  let grantSnapshot: readonly CapabilityGrant[] | undefined;
   const issued = new Map<string, { resource: string; binding: string }>();
 
   async function refresh(): Promise<InternalMcpDiscovery | null> {
     // Do not route using old grants, even if discovery is temporarily unavailable.
     try {
-      const next = await discoverMcpInternal(resources, options, true);
+      const next = await discoverMcpInternal(resources, options, true, grantSnapshot);
       current = next;
       return next;
     } catch (error) {
@@ -586,7 +616,7 @@ export async function createMcpExtension<
 
   // Keep the existing Resource/Prompt verbs, but never bake changing server enums into model tools.
   const metaTools = options.includeResourceAndPromptTools === false ? [] :
-    buildMetaTools(new Set(), new Set(), true).map((prototype): ToolDefinition => ({
+    buildMetaTools(new Set(), new Set(), new Set(), new Set(), true).map((prototype): ToolDefinition => ({
       definition: prototype.definition,
       async execute(input, ctx) {
         const live = await refresh();
@@ -605,6 +635,9 @@ export async function createMcpExtension<
     get servers() { return current.servers; },
     hasToolSearch: true,
     get deferredCount() { return current.toolEntries.filter((item) => item.binding).length; },
-    async refresh() { await refresh(); },
+    async refresh(grants) {
+      if (grants) grantSnapshot = grants;
+      await refresh();
+    },
   };
 }

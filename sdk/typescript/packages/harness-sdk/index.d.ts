@@ -1,10 +1,13 @@
 import type {
   ActorWaitMode,
+  ActorExitReason,
   AlarmRecord,
   AlarmTrigger,
   BootstrapReply,
   CapabilityGrant,
   ChannelMessage,
+  ClientListActorEntriesRequest,
+  ClientListActorEntriesReply,
   EffectIntentRecord,
   InvokeReply,
   JsonValue,
@@ -124,6 +127,7 @@ export interface WaitActorsInput {
   childActorIds: readonly string[];
   mode: ActorWaitMode;
   correlationId: string;
+  messageCorrelations?: Readonly<Record<string, string>>;
   park: ParkInput;
 }
 
@@ -132,6 +136,7 @@ export interface HarnessActors {
   send(input: ActorSendInput, retry?: RetryOptions): Promise<ActorSendResult>;
   wait(input: WaitActorsInput): Promise<SyscallWaitActorsReply>;
   list(input?: Partial<SyscallListActorsRequest>, retry?: RetryOptions): Promise<SyscallListActorsReply["actors"]>;
+  entries(input: ClientListActorEntriesRequest): Promise<ClientListActorEntriesReply>;
   cancel(input: Omit<SyscallCancelActorRequest, "force" | "reason"> & {
     force?: boolean;
     reason?: string | null;
@@ -144,6 +149,7 @@ export interface ActorSendInput {
   payload: JsonValue;
   idempotency_key: string;
   priority?: ChannelMessage["priority"] | null;
+  correlation_id?: string | null;
 }
 
 export interface ActorSendResult {
@@ -185,9 +191,9 @@ export interface HarnessConnection {
   ): Promise<InvokeResult>;
   resolveEffect(input: ResolveEffectInput): Promise<EffectIntentRecord>;
   commit(input: CommitInput): Promise<CommitResult>;
+  exit(input: { expectedCheckpointSeq: number; reason: ActorExitReason }): Promise<CommitResult>;
   park(input: ParkInput): Promise<ParkResult>;
   emit?(input: EmitInput): Promise<{ ok: boolean }>;
-  readProcessJob?(jobId: string, afterSeq?: number): Promise<ProcessJobSnapshot>;
   cancelTraps?(trapIds: string[]): Promise<string[]>;
   readProcessJob?(jobId: string, afterSeq?: number): Promise<ProcessJobSnapshot>;
   cancelProcessJob?(jobId: string): Promise<Pick<ProcessJobSnapshot, "status" | "detached">>;

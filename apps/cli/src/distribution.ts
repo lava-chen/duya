@@ -1,4 +1,4 @@
-import { codingPresentation, encodeCodingInput, readTurnCompletion } from "@duya/agent-coding/presentation";
+import { codingPresentation, encodeCodingInput, readSubmittedTurn, readTurnCompletion } from "@duya/agent-coding/presentation";
 import { existsSync } from "node:fs";
 import { createRequire } from "node:module";
 import path from "node:path";
@@ -69,7 +69,7 @@ export function resolveBundledPluginDirs(): string[] {
 export interface CliDistributionContext {
   readonly defaultTuiExtension: typeof loadBundledAgentTuiExtension;
   readonly presentation: typeof codingPresentation;
-  readonly codec: { encodeInput: typeof encodeCodingInput; turnCompletion: typeof readTurnCompletion };
+  readonly codec: { encodeInput: typeof encodeCodingInput; turnCompletion: typeof readTurnCompletion; submittedTurn: typeof readSubmittedTurn };
   readonly bundledPluginDirs: ReadonlyArray<string>;
   readonly harnesses: HarnessCommandRegistration[];
   readonly grants: GrantSpec[];
@@ -84,7 +84,7 @@ export function resolveCliDistribution(permissionMode: CodingPermissionMode = "a
   return {
     defaultTuiExtension: loadBundledAgentTuiExtension,
     presentation: codingPresentation,
-    codec: { encodeInput: encodeCodingInput, turnCompletion: readTurnCompletion },
+    codec: { encodeInput: encodeCodingInput, turnCompletion: readTurnCompletion, submittedTurn: readSubmittedTurn },
     bundledPluginDirs: resolveBundledPluginDirs(),
     harnesses: [defaultHarness],
     grants: buildCodingGrants(permissionMode),

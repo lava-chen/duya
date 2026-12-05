@@ -2,12 +2,13 @@ import { attachmentAccept, CodingAttachmentDrafts, CodingAttachments, DraftAttac
 import React, { useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
 import { Icon, IconButton, Menu, MenuItem, MenuSearch, MenuSeparator, MenuSubmenu } from "@duya/ui/primitives";
 import { EmptyState } from "@duya/ui/workspace";
-import { getAgentCommands, getReasoningEffort, isSessionRunning } from "../../../presentation/index.js";
+import { getAgentCommands, getReasoningEffort, isSessionRunning, projectSubagentTasks } from "../../../presentation/index.js";
 import type { UiShellRenderProps } from "../../extensions/types";
 import { useUiLocale } from "../../workbench/runtime/locale";
 import { shellMessages } from "../../workbench/messages";
 import { useModelCatalog } from "../../workbench/runtime/models";
 import { SessionApproval, SessionPermissionMenu } from "./session-permissions";
+import { SubagentTasks } from "./subagent-tasks";
 import { CodingComposer } from "./coding-composer";
 import styles from "./conversation-stage.module.css";
 import { ContextUsageMenu } from "../../workbench/context-usage";
@@ -27,7 +28,7 @@ function activeModelProfile(projection: UiShellRenderProps["projection"]): strin
 
 /** The default central view is replaceable independently of the shell layout. */
 export function SessionStage({
-  projection, sessions, registry, markdown, theme, rawMode, workspaceMeta, newChat, permissionSession, onRunAgentCommand, onSend, onSteer, onCancel, onCreateSession, onChooseWorkspace, onRespondInteraction, openPanel,
+  projection, sessions, registry, markdown, theme, rawMode, workspaceMeta, newChat, permissionSession, onRunAgentCommand, onSend, onSteer, onCancel, onCreateSession, onChooseWorkspace, onRespondInteraction, onSelectSession, openPanel,
 }: UiShellRenderProps) {
   const [draft, setDraft] = useState("");
   const [newDraft, setNewDraft] = useState("");
@@ -58,6 +59,7 @@ export function SessionStage({
   } : undefined;
   const models = useModelCatalog();
   const running = Boolean(projection && isSessionRunning(projection));
+  const subagents = useMemo(() => projection ? projectSubagentTasks(projection) : [], [projection]);
   const effort = useMemo(() => projection && onRunAgentCommand
     ? getAgentCommands(projection).find(command => command.name === "effort" && !command.clientAction)
     : undefined, [projection, onRunAgentCommand]);
@@ -183,6 +185,7 @@ export function SessionStage({
             ? <UiSessionTimeline projection={projection} activated={activated} theme={theme} rawMode={rawMode} respondInteraction={onRespondInteraction} workspace={activeWorkspace}
                 openFile={openPanel ? (path, line) => openPanel("builtin.files", { path, line }) : undefined} />
             : <EmptyState className={styles.empty}>{zh ? "没有活动会话" : "No active session"}</EmptyState>}
+          <SubagentTasks tasks={subagents} chinese={zh} openSession={onSelectSession} />
         </div>
       </div>}
       {(onSend || newChat) && (

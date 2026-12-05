@@ -24,12 +24,13 @@ use kernel_core::{
 use duya_protocol::{
     ActorId, ActorRecord, ActorStatus, ActorWaitBarrier, ActorWaitMode, AlarmRecord, AlarmTrigger,
     CapabilityGrant, ChannelMessage, ChannelSeq, CheckpointRecord, CheckpointSeq, ChildActorInfo,
-    ClientControlSignal, ClientListActorEntriesReply, ClientListActorEntriesRequest, EffectFailureEvent,
-    EffectIntentRecord, EffectResolution, EffectStatus, EntryId, ForkSource, GrantConstraints, GrantId,
-    GrantPolicy, GrantSpec, JournalEvent, JournalSeq, JsonValue, KernelError, KernelErrorCode, LeaseEpoch,
-    MessagePriority, MessageStage, SenderIdentity, SenderKind, StateEntryDraft, StateEntryRecord,
-    SyscallSendRequest, SyscallSpawnReply, TimestampMs, TrapBarrierMode, TrapDecision, TrapId, TrapRecord,
-    TrapStatus, UsageTotals, WaitTrapsBarrier, event_types,
+    ClientControlSignal, ClientListActorEntriesReply, ClientListActorEntriesRequest,
+    EffectFailureEvent, EffectIntentRecord, EffectResolution, EffectStatus, EntryId, ForkSource,
+    GrantConstraints, GrantId, GrantPolicy, GrantSpec, JournalEvent, JournalSeq, JsonValue,
+    KernelError, KernelErrorCode, LeaseEpoch, MessagePriority, MessageStage, SenderIdentity,
+    SenderKind, StateEntryDraft, StateEntryRecord, SyscallSendRequest, SyscallSpawnReply,
+    TimestampMs, TrapBarrierMode, TrapDecision, TrapId, TrapRecord, TrapStatus, UsageTotals,
+    WaitTrapsBarrier, event_types,
 };
 
 use crate::codec::{decode_json_blob, encode_json_blob};
@@ -212,7 +213,10 @@ fn verify_lease_fence(conn: &Connection, fence: &LeaseFence) -> Result<FencedAct
     if fenced.actor.status.is_terminal() {
         return Err(KernelError::new(
             KernelErrorCode::ActorTerminated,
-            format!("actor {} is terminal ({:?})", fence.actor_id, fenced.actor.status),
+            format!(
+                "actor {} is terminal ({:?})",
+                fence.actor_id, fenced.actor.status
+            ),
         ));
     }
 
@@ -410,6 +414,27 @@ pub fn spawn_child(
     )?;
     let (usage, reserved, steps) = subtree_usage(conn, &parent.actor_id)?;
     let used = usage.saturating_add(&reserved);
+    if p.budget_ratio_bps
+        .is_some_and(|ratio| !(1..=10_000).contains(&ratio))
+    {
+        return Err(KernelError::new(
+            KernelErrorCode::InvalidArgument,
+            "invalid budget ratio",
+        ));
+    }
+    let portion = |remaining: u64| -> Result<u64, KernelError> {
+        let Some(ratio) = p.budget_ratio_bps else {
+            return Ok(remaining);
+        };
+        let value = ((remaining as u128 * ratio as u128) / 10_000) as u64;
+        if value == 0 {
+            return Err(KernelError::new(
+                KernelErrorCode::QuotaExceeded,
+                "insufficient remaining budget for ratio",
+            ));
+        }
+        Ok(value)
+    };
     for (cap, child, consumed) in [
         (
             parent.budget.max_input_tokens,
@@ -438,7 +463,12 @@ pub fn spawn_child(
         ),
     ] {
         if let Some(cap) = cap {
-            child.get_or_insert_with(|| cap.saturating_sub(consumed));
+            let remaining = portion(cap.saturating_sub(consumed))?;
+            if p.budget_ratio_bps.is_some() {
+                *child = Some(child.map_or(remaining, |requested| requested.min(remaining)));
+            } else {
+                child.get_or_insert(remaining);
+            }
         }
     }
     validate_child_budget(&parent.budget, &usage, &reserved, &p.actor.budget)?;
@@ -456,7 +486,7 @@ pub fn spawn_child(
         ),
     ] {
         if let Some(maximum) = maximum {
-            let remaining = maximum.saturating_sub(consumed);
+            let remaining = portion(maximum.saturating_sub(consumed))?;
             if requested.is_some_and(|requested| requested > remaining) {
                 return Err(KernelError::new(
                     KernelErrorCode::QuotaExceeded,
@@ -723,7 +753,10 @@ pub fn fork_actor(conn: &Connection, p: ForkActorParams) -> Result<ActorRecord, 
 }
 
 /// Transaction A1: claim lease (ignores AWAITING_TRAP; converts dangling INTENT).
-pub fn claim_lease(conn: &Connection, p: ClaimLeaseParams) -> Result<ClaimLeaseOutcome, KernelError> {
+pub fn claim_lease(
+    conn: &Connection,
+    p: ClaimLeaseParams,
+) -> Result<ClaimLeaseOutcome, KernelError> {
     let fenced = load_actor_internal(conn, &p.actor_id)?.ok_or_else(|| {
         KernelError::new(
             KernelErrorCode::ActorNotFound,
@@ -769,7 +802,9 @@ pub fn claim_lease(conn: &Connection, p: ClaimLeaseParams) -> Result<ClaimLeaseO
         )
         .map_err(db_err)?;
     let dangling: Vec<(String, i64, String)> = stmt
-        .query_map(params![p.actor_id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+        .query_map(params![p.actor_id], |r| {
+            Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+        })
         .map_err(db_err)?
         .collect::<Result<_, _>>()
         .map_err(db_err)?;
@@ -1457,11 +1492,20 @@ pub fn send_actor_message(
     request: SyscallSendRequest,
 ) -> Result<AdmitMessageOutcome, KernelError> {
     let caller = verify_lease_fence(conn, fence)?.actor;
-    // Spawn inserts this prefix directly. An ordinary Actor send must not impersonate a delegation.
     if request.idempotency_key.starts_with("init:") {
         return Err(KernelError::new(
             KernelErrorCode::InvalidArgument,
-            "reserved spawn message key",
+            "reserved child launch idempotency key",
+        ));
+    }
+    if request
+        .correlation_id
+        .as_ref()
+        .is_some_and(|id| id.is_empty() || id.len() > 256)
+    {
+        return Err(KernelError::new(
+            KernelErrorCode::InvalidArgument,
+            "invalid message correlation id",
         ));
     }
     let grants = list_grants(conn, &caller.actor_id)?;
@@ -1491,7 +1535,7 @@ pub fn send_actor_message(
                 kind: SenderKind::Actor,
                 id: caller.actor_id.clone(),
             },
-            correlation_id: Some(caller.root_correlation_id),
+            correlation_id: request.correlation_id.or(Some(caller.root_correlation_id)),
             causation_ref: Some(format!("{}:{}", caller.actor_id, caller.last_journal_seq)),
             payload: request.payload,
             now_ms: fence.now_ms,
@@ -1509,21 +1553,31 @@ pub fn start_process_job(
 ) -> Result<(), KernelError> {
     const MAX_JOBS_PER_ACTOR: i64 = 4;
     const MAX_JOBS_PER_DAEMON: i64 = 32;
-    let total: i64 = conn.query_row(
-        "SELECT COUNT(*) FROM process_jobs WHERE finished_at_ms IS NULL", [], |r| r.get(0),
-    ).map_err(db_err)?;
-    let owned: i64 = conn.query_row(
-        "SELECT COUNT(*) FROM process_jobs WHERE actor_id = ?1 AND finished_at_ms IS NULL",
-        [&launch.fence.actor_id],
-        |r| r.get(0),
-    ).map_err(db_err)?;
+    let total: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM process_jobs WHERE finished_at_ms IS NULL",
+            [],
+            |r| r.get(0),
+        )
+        .map_err(db_err)?;
+    let owned: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM process_jobs WHERE actor_id = ?1 AND finished_at_ms IS NULL",
+            [&launch.fence.actor_id],
+            |r| r.get(0),
+        )
+        .map_err(db_err)?;
     if owned >= MAX_JOBS_PER_ACTOR || total >= MAX_JOBS_PER_DAEMON {
-        return Err(KernelError::new(KernelErrorCode::QuotaExceeded, "background process job limit reached"));
+        return Err(KernelError::new(
+            KernelErrorCode::QuotaExceeded,
+            "background process job limit reached",
+        ));
     }
     conn.execute(
         "INSERT INTO process_jobs(job_id, actor_id, detached) VALUES (?1, ?2, ?3)",
         params![job_id, launch.fence.actor_id, detached],
-    ).map_err(db_err)?;
+    )
+    .map_err(db_err)?;
     settle_effect(conn, launch)?;
     Ok(())
 }
@@ -1533,11 +1587,14 @@ pub fn process_job(
     actor_id: &str,
     job_id: &str,
 ) -> Result<Option<kernel_core::ProcessJobState>, KernelError> {
-    let row = conn.query_row(
-        "SELECT detached, outcome_json FROM process_jobs WHERE actor_id = ?1 AND job_id = ?2",
-        params![actor_id, job_id],
-        |r| Ok((r.get::<_, bool>(0)?, r.get::<_, Option<String>>(1)?)),
-    ).optional().map_err(db_err)?;
+    let row = conn
+        .query_row(
+            "SELECT detached, outcome_json FROM process_jobs WHERE actor_id = ?1 AND job_id = ?2",
+            params![actor_id, job_id],
+            |r| Ok((r.get::<_, bool>(0)?, r.get::<_, Option<String>>(1)?)),
+        )
+        .optional()
+        .map_err(db_err)?;
     row.map(|(detached, outcome)| {
         Ok(kernel_core::ProcessJobState {
             detached,
@@ -1546,7 +1603,8 @@ pub fn process_job(
                 .map(|text| from_json_str("process job outcome", text))
                 .transpose()?,
         })
-    }).transpose()
+    })
+    .transpose()
 }
 
 pub fn detach_process_job(
@@ -1568,12 +1626,20 @@ pub fn finish_process_job(
     now_ms: TimestampMs,
 ) -> Result<Option<(ActorId, AdmitMessageOutcome)>, KernelError> {
     const MAX_FINISHED_JOBS: i64 = 256;
-    let Some(actor_id): Option<String> = conn.query_row(
-        "UPDATE process_jobs SET finished_at_ms = ?2, outcome_json = ?3
+    let Some(actor_id): Option<String> = conn
+        .query_row(
+            "UPDATE process_jobs SET finished_at_ms = ?2, outcome_json = ?3
          WHERE job_id = ?1 AND finished_at_ms IS NULL RETURNING actor_id",
-        params![job_id, now_ms, to_json_str("process job outcome", &outcome)?],
-        |r| r.get(0),
-    ).optional().map_err(db_err)? else {
+            params![
+                job_id,
+                now_ms,
+                to_json_str("process job outcome", &outcome)?
+            ],
+            |r| r.get(0),
+        )
+        .optional()
+        .map_err(db_err)?
+    else {
         return Ok(None);
     };
     conn.execute(
@@ -1582,7 +1648,8 @@ pub fn finish_process_job(
            ORDER BY finished_at_ms DESC, job_id DESC LIMIT -1 OFFSET ?1
          )",
         [MAX_FINISHED_JOBS],
-    ).map_err(db_err)?;
+    )
+    .map_err(db_err)?;
     let Some(actor) = get_actor(conn, &actor_id)? else {
         return Ok(None);
     };
@@ -1592,31 +1659,46 @@ pub fn finish_process_job(
     let mut payload = outcome;
     payload["kind"] = json!("process_job_exited");
     payload["job_id"] = json!(job_id);
-    let admitted = admit_message(conn, AdmitMessageParams {
-        actor_id: actor_id.clone(),
-        idempotency_key: format!("process_job_exited:{job_id}"),
-        priority: MessagePriority::Control,
-        sender: SenderIdentity { kind: SenderKind::System, id: "kernel".into() },
-        correlation_id: None,
-        causation_ref: None,
-        payload,
-        now_ms,
-    })?;
+    let admitted = admit_message(
+        conn,
+        AdmitMessageParams {
+            actor_id: actor_id.clone(),
+            idempotency_key: format!("process_job_exited:{job_id}"),
+            priority: MessagePriority::Control,
+            sender: SenderIdentity {
+                kind: SenderKind::System,
+                id: "kernel".into(),
+            },
+            correlation_id: None,
+            causation_ref: None,
+            payload,
+            now_ms,
+        },
+    )?;
     Ok(Some((actor_id, admitted)))
 }
 
 pub fn recover_process_jobs(conn: &Connection, now_ms: TimestampMs) -> Result<(), KernelError> {
     let job_ids = {
-        let mut stmt = conn.prepare("SELECT job_id FROM process_jobs WHERE finished_at_ms IS NULL ORDER BY job_id").map_err(db_err)?;
-        stmt.query_map([], |r| r.get::<_, String>(0)).map_err(db_err)?
-            .collect::<Result<Vec<_>, _>>().map_err(db_err)?
+        let mut stmt = conn
+            .prepare("SELECT job_id FROM process_jobs WHERE finished_at_ms IS NULL ORDER BY job_id")
+            .map_err(db_err)?;
+        stmt.query_map([], |r| r.get::<_, String>(0))
+            .map_err(db_err)?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(db_err)?
     };
     for job_id in job_ids {
-        finish_process_job(conn, &job_id, json!({
-            "status": "unknown",
-            "error": "Kernel restarted before recording the outcome; command was not restarted",
-            "truncated": true,
-        }), now_ms)?;
+        finish_process_job(
+            conn,
+            &job_id,
+            json!({
+                "status": "unknown",
+                "error": "Kernel restarted before recording the outcome; command was not restarted",
+                "truncated": true,
+            }),
+            now_ms,
+        )?;
     }
     Ok(())
 }
@@ -1626,9 +1708,11 @@ pub fn admit_message(
     conn: &Connection,
     p: AdmitMessageParams,
 ) -> Result<AdmitMessageOutcome, KernelError> {
-    if p.sender.kind != SenderKind::System
+    if (p.sender.kind != SenderKind::System
         && (p.idempotency_key.starts_with("child_exited:")
-            || p.idempotency_key.starts_with("process_job_exited:"))
+            || p.idempotency_key.starts_with("signal_cancel:")
+            || p.idempotency_key.starts_with("process_job_exited:")))
+        || (p.sender.kind == SenderKind::Client && p.idempotency_key.starts_with("init:"))
     {
         return Err(KernelError::new(
             KernelErrorCode::InvalidArgument,
@@ -1718,8 +1802,28 @@ pub fn admit_message(
         p.now_ms,
     )?;
 
-    // Preempt any parked `wait_traps` barrier when an external Normal/Steer message arrives.
-    if p.priority != MessagePriority::Control {
+    let wait_json: Option<String> = conn
+        .query_row(
+            "SELECT wait_actors_json FROM actors WHERE actor_id = ?1",
+            [&p.actor_id],
+            |row| row.get(0),
+        )
+        .map_err(db_err)?;
+    let awaited_child = wait_json
+        .as_deref()
+        .map(|json| from_json_str::<ActorWaitBarrier>("actor wait barrier", json))
+        .transpose()?
+        .is_some_and(|barrier| {
+            (p.sender.kind == SenderKind::Actor && barrier.child_actor_ids.contains(&p.sender.id))
+                || (p.sender.kind == SenderKind::System
+                    && barrier
+                        .child_actor_ids
+                        .iter()
+                        .any(|id| p.idempotency_key == format!("child_exited:{id}")))
+        });
+
+    // Expected child receipts belong to the barrier; unrelated user messages may preempt it.
+    if p.priority != MessagePriority::Control && !awaited_child {
         conn.execute(
             "UPDATE actors SET wait_traps_json = NULL, wait_actors_json = NULL WHERE actor_id = ?1",
             params![p.actor_id],
@@ -1727,8 +1831,9 @@ pub fn admit_message(
         .map_err(db_err)?;
     }
 
-    let should_wake =
-        matches!(actor.status, ActorStatus::Created | ActorStatus::Parked) && !actor.pause_requested;
+    let should_wake = matches!(actor.status, ActorStatus::Created | ActorStatus::Parked)
+        && !actor.pause_requested
+        && (!awaited_child || !due_wake_actors(conn, p.now_ms, Some(&p.actor_id))?.is_empty());
     Ok(AdmitMessageOutcome {
         seq: next_seq as ChannelSeq,
         stage: MessageStage::Persisted,
@@ -2504,10 +2609,7 @@ pub fn settle_effect(
 
     enforce_actor_budgets(conn, &p.fence.actor_id, p.fence.now_ms)?;
     load_effect(conn, &p.fence.actor_id, &p.idempotency_key)?.ok_or_else(|| {
-        KernelError::new(
-            KernelErrorCode::InternalError,
-            "settled effect disappeared",
-        )
+        KernelError::new(KernelErrorCode::InternalError, "settled effect disappeared")
     })
 }
 
@@ -3024,6 +3126,41 @@ fn apply_commit_core(
 
 /// Transaction D1: incremental checkpoint commit.
 pub fn commit(conn: &Connection, p: CommitParams) -> Result<CommitOutcome, KernelError> {
+    commit_with_exit_reason(conn, p, None)
+}
+
+pub fn exit_actor(
+    conn: &Connection,
+    fence: LeaseFence,
+    request: duya_protocol::ActorExitRequest,
+) -> Result<CommitOutcome, KernelError> {
+    commit_with_exit_reason(
+        conn,
+        CommitParams {
+            fence,
+            expected_checkpoint_seq: request.expected_checkpoint_seq,
+            control_state: None,
+            append_entries: vec![],
+            head_entry_id: None,
+            base_entry_id: None,
+            acked_seqs: vec![],
+            flush_read_bytes: 0,
+            events: vec![duya_protocol::UserJournalEventDraft {
+                event_type: "actor.exit".into(),
+                payload: json!({ "reason": request.reason }),
+            }],
+            terminal: true,
+            terminal_result: None,
+        },
+        Some(request.reason),
+    )
+}
+
+fn commit_with_exit_reason(
+    conn: &Connection,
+    p: CommitParams,
+    exit_reason: Option<duya_protocol::ActorExitReason>,
+) -> Result<CommitOutcome, KernelError> {
     let fenced = verify_lease_fence(conn, &p.fence)?;
     if let Some(result) = &p.terminal_result {
         if !p.terminal
@@ -3082,7 +3219,7 @@ pub fn commit(conn: &Connection, p: CommitParams) -> Result<CommitOutcome, Kerne
             conn,
             &fenced.actor,
             ActorStatus::Terminated,
-            &json!({ "reason": "terminal_commit" }),
+            &json!({ "reason": exit_reason.map_or_else(|| json!("terminal_commit"), |reason| json!(reason)) }),
             p.fence.now_ms,
         )?;
         cascaded = cascade_kill_descendants(conn, &p.fence.actor_id, p.fence.now_ms)?;
@@ -3167,6 +3304,22 @@ pub fn signal_child(
     )
 }
 
+// An acknowledged receipt is still durable evidence. Only messages stamped by
+// the owning direct child's lease can count, never client-supplied payloads.
+macro_rules! matching_child_receipt {
+    ($parent:literal, $child:literal, $correlation:literal) => {
+        concat!(
+            "EXISTS(SELECT 1 FROM channel_messages receipt WHERE receipt.actor_id = ",
+            $parent,
+            " AND receipt.sender_kind = 'actor' AND receipt.sender_id = ",
+            $child,
+            " AND receipt.correlation_id = ",
+            $correlation,
+            " AND receipt.stage IN ('persisted', 'delivered', 'acked'))"
+        )
+    };
+}
+
 fn child_wait_results(
     conn: &Connection,
     fence: &LeaseFence,
@@ -3178,6 +3331,12 @@ fn child_wait_results(
         || ids.len() != barrier.child_actor_ids.len()
         || barrier.correlation_id.is_empty()
         || barrier.correlation_id.len() > 256
+        || barrier
+            .message_correlations
+            .iter()
+            .any(|(id, correlation)| {
+                !ids.contains(id) || correlation.is_empty() || correlation.len() > 256
+            })
     {
         return Err(KernelError::new(
             KernelErrorCode::InvalidArgument,
@@ -3187,7 +3346,21 @@ fn child_wait_results(
     let mut results = Vec::new();
     for id in &barrier.child_actor_ids {
         let child = supervised_child(conn, &fence.actor_id, id, "wait", fence.now_ms)?;
-        if child.status.is_terminal() {
+        let has_receipt: bool = conn
+            .query_row(
+                concat!("SELECT ", matching_child_receipt!("?1", "?2", "?3")),
+                params![
+                    fence.actor_id,
+                    id,
+                    barrier
+                        .message_correlations
+                        .get(id)
+                        .unwrap_or(&barrier.correlation_id)
+                ],
+                |row| row.get(0),
+            )
+            .map_err(db_err)?;
+        if child.status.is_terminal() || has_receipt {
             results.push(ChildActorInfo {
                 child_actor_id: child.actor_id,
                 status: child.status,
@@ -3237,7 +3410,19 @@ pub fn try_park(conn: &Connection, p: ParkParams) -> Result<ParkOutcome, KernelE
         });
     }
 
-    if let (Some(barrier), Some(results)) = (&p.wait_actors, wait_results) {
+    if let (Some(barrier), Some(results)) = (&p.wait_actors, wait_results)
+        // A parked wait is retried after wake. If cancel already preempted
+        // that wait, a later receipt must not overtake the durable control.
+        && !conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM channel_messages
+             WHERE actor_id = ?1 AND stage IN ('persisted', 'delivered')
+               AND priority = 'control' AND sender_kind = 'system' AND sender_id = 'kernel'
+               AND idempotency_key GLOB 'signal_cancel:*'
+               AND json_extract(payload_json, '$.kind') = 'cancelled')",
+            [&p.fence.actor_id],
+            |row| row.get::<_, bool>(0),
+        ).map_err(db_err)?
+    {
         conn.execute(
             "UPDATE actors SET wait_actors_json = NULL WHERE actor_id = ?1",
             [&p.fence.actor_id],
@@ -3286,7 +3471,9 @@ pub fn try_park(conn: &Connection, p: ParkParams) -> Result<ParkOutcome, KernelE
                         .child_actor_ids
                         .iter()
                         .any(|id| message.idempotency_key == format!("child_exited:{id}"));
-                !expected_exit
+                let expected_receipt = message.sender.kind == SenderKind::Actor
+                    && barrier.child_actor_ids.contains(&message.sender.id);
+                !expected_exit && !expected_receipt
             });
         }
 
@@ -3664,6 +3851,135 @@ fn walk_branch_entries(
     Ok(entries)
 }
 
+pub fn list_child_entries(
+    conn: &Connection,
+    fence: &LeaseFence,
+    req: &ClientListActorEntriesRequest,
+) -> Result<ClientListActorEntriesReply, KernelError> {
+    verify_lease_fence(conn, fence)?;
+    supervised_child(
+        conn,
+        &fence.actor_id,
+        &req.actor_id,
+        "read_entries",
+        fence.now_ms,
+    )?;
+    let actor = get_actor(conn, &req.actor_id)?
+        .ok_or_else(|| KernelError::new(KernelErrorCode::ActorNotFound, "child not found"))?;
+    let checkpoint = if actor.latest_cp_seq > 0 {
+        load_checkpoint(conn, &req.actor_id, actor.latest_cp_seq)?
+    } else {
+        None
+    };
+    if let Some(cursor) = &req.head_entry_id {
+        let checkpoint_head = checkpoint
+            .as_ref()
+            .and_then(|cp| cp.head_entry_id.as_deref());
+        let checkpoint_base = checkpoint
+            .as_ref()
+            .and_then(|cp| cp.base_entry_id.as_deref());
+        let on_branch: bool = conn.query_row(
+            "WITH RECURSIVE branch(entry_id, parent_id) AS (
+                SELECT entry_id, parent_id FROM state_entries WHERE entry_id = ?1 AND actor_id = ?2
+                UNION ALL
+                SELECT parent.entry_id, parent.parent_id FROM state_entries parent JOIN branch child ON parent.entry_id = child.parent_id
+                WHERE parent.actor_id = ?2 AND (?3 IS NULL OR child.entry_id != ?3)
+             ) SELECT EXISTS(SELECT 1 FROM branch WHERE entry_id = ?4)",
+            params![checkpoint_head, req.actor_id, checkpoint_base, cursor], |row| row.get(0),
+        ).map_err(db_err)?;
+        if !on_branch {
+            return Err(KernelError::new(
+                KernelErrorCode::CapabilityDenied,
+                "entry cursor outside child checkpoint",
+            ));
+        }
+    }
+    let head = req
+        .head_entry_id
+        .clone()
+        .or_else(|| checkpoint.as_ref().and_then(|cp| cp.head_entry_id.clone()));
+    let base = checkpoint.as_ref().and_then(|cp| cp.base_entry_id.clone());
+    let last_seq: i64 = conn
+        .query_row(
+            "SELECT COALESCE(MAX(entry_seq), 0) FROM state_entries WHERE actor_id = ?1",
+            [&req.actor_id],
+            |row| row.get(0),
+        )
+        .map_err(db_err)?;
+    let mut cursor = head.clone();
+    let mut entries = Vec::new();
+    let limit = req.limit.unwrap_or(100).clamp(1, 100) as usize;
+    // Leave room for the envelope and terminal metadata. An older page can
+    // be read from the parent pointer of the first returned entry.
+    const ENTRY_PAGE_BUDGET: usize = duya_protocol::MAX_FRAME_BYTES - 128 * 1024;
+    let mut serialized_bytes = 0usize;
+    while let Some(id) = cursor {
+        if entries.len() >= limit {
+            break;
+        }
+        let row = conn.query_row(
+            "SELECT actor_id, entry_seq, parent_id, kind, encoding, data_bytes, created_at_ms FROM state_entries WHERE entry_id = ?1",
+            [&id], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?, r.get::<_, Option<String>>(2)?, r.get::<_, String>(3)?, r.get::<_, String>(4)?, r.get::<_, Vec<u8>>(5)?, r.get::<_, i64>(6)?)),
+        ).optional().map_err(db_err)?;
+        let Some((owner, seq, parent, kind, encoding, data, created_at_ms)) = row else {
+            break;
+        };
+        if owner != req.actor_id || req.after_seq.is_some_and(|after| (seq as u64) <= after) {
+            break;
+        }
+        let at_base = base.as_deref() == Some(id.as_str());
+        let record = StateEntryRecord {
+            actor_id: owner,
+            entry_id: id,
+            entry_seq: seq as u64,
+            parent_id: parent.clone(),
+            kind,
+            data: decode_json_blob(&encoding, &data)?,
+            created_at_ms,
+        };
+        let entry_bytes = serde_json::to_vec(&record)
+            .map_err(|err| json_err("child entry page", err))?
+            .len()
+            + 1;
+        if serialized_bytes.saturating_add(entry_bytes) > ENTRY_PAGE_BUDGET {
+            if entries.is_empty() {
+                return Err(KernelError::new(
+                    KernelErrorCode::FrameTooLarge,
+                    "child entry exceeds the supervision page limit",
+                ));
+            }
+            break;
+        }
+        serialized_bytes += entry_bytes;
+        entries.push(record);
+        if at_base {
+            break;
+        }
+        cursor = parent;
+    }
+    entries.reverse();
+    let terminal_reason = if actor.status.is_terminal() {
+        conn.query_row(
+            "SELECT payload_json FROM journal_events WHERE actor_id = ?1 AND event_type IN ('ACTOR_TERMINATED', 'ACTOR_FAILED') ORDER BY seq DESC LIMIT 1",
+            [&req.actor_id], |row| row.get::<_, String>(0),
+        ).optional().map_err(db_err)?.map(|value| from_json_str("terminal reason", &value)).transpose()?
+    } else {
+        None
+    };
+    let (usage, _, _) = subtree_usage(conn, &req.actor_id)?;
+    Ok(ClientListActorEntriesReply {
+        actor_id: req.actor_id.clone(),
+        cp_seq: actor.latest_cp_seq,
+        head_entry_id: head,
+        base_entry_id: base,
+        actor_last_entry_seq: last_seq as u64,
+        entries,
+        status: Some(actor.status),
+        terminal_reason,
+        usage: Some(usage),
+    })
+}
+
 pub fn list_actor_entries(
     conn: &Connection,
     req: &ClientListActorEntriesRequest,
@@ -3723,6 +4039,9 @@ pub fn list_actor_entries(
         base_entry_id,
         actor_last_entry_seq: actor_last_entry_seq as u64,
         entries,
+        status: None,
+        terminal_reason: None,
+        usage: None,
     })
 }
 
@@ -3752,7 +4071,9 @@ pub fn bootstrap(conn: &Connection, fence: &LeaseFence) -> Result<BootstrapSnaps
         .map_err(db_err)?;
 
     let mut eff_stmt = conn
-        .prepare("SELECT idempotency_key FROM effect_intents WHERE actor_id = ?1 AND status = 'UNKNOWN'")
+        .prepare(
+            "SELECT idempotency_key FROM effect_intents WHERE actor_id = ?1 AND status = 'UNKNOWN'",
+        )
         .map_err(db_err)?;
     let eff_keys: Vec<String> = eff_stmt
         .query_map(params![fence.actor_id], |r| r.get(0))
@@ -3977,21 +4298,30 @@ pub fn list_actors(
     status: Option<ActorStatus>,
     parent_actor_id: Option<&str>,
     limit: u32,
+    before: Option<(i64, &str)>,
 ) -> Result<Vec<ActorRecord>, KernelError> {
     let mut stmt = conn
         .prepare(
             "SELECT actor_id FROM actors
              WHERE (?1 IS NULL OR status = ?1)
                AND (?2 IS NULL OR parent_actor_id = ?2)
-             ORDER BY created_at_ms DESC
+               AND (?4 IS NULL OR created_at_ms < ?4 OR (created_at_ms = ?4 AND actor_id < ?5))
+             ORDER BY created_at_ms DESC, actor_id DESC
              LIMIT ?3",
         )
         .map_err(db_err)?;
     let status_s = status.map(|s| s.as_str().to_string());
     let ids: Vec<String> = stmt
-        .query_map(params![status_s, parent_actor_id, limit.clamp(1, 500) as i64], |r| {
-            r.get(0)
-        })
+        .query_map(
+            params![
+                status_s,
+                parent_actor_id,
+                limit.clamp(1, 500) as i64,
+                before.map(|v| v.0),
+                before.map(|v| v.1)
+            ],
+            |r| r.get(0),
+        )
         .map_err(db_err)?
         .collect::<Result<_, _>>()
         .map_err(db_err)?;
@@ -4069,10 +4399,19 @@ pub fn find_due_wake_actors(
     conn: &Connection,
     now_ms: TimestampMs,
 ) -> Result<Vec<ActorId>, KernelError> {
+    due_wake_actors(conn, now_ms, None)
+}
+
+fn due_wake_actors(
+    conn: &Connection,
+    now_ms: TimestampMs,
+    actor_id: Option<&str>,
+) -> Result<Vec<ActorId>, KernelError> {
     let mut stmt = conn
-        .prepare(
+        .prepare(concat!(
             "SELECT actor_id FROM actors
-             WHERE status IN ('CREATED', 'PARKED')
+             WHERE (?2 IS NULL OR actor_id = ?2)
+               AND status IN ('CREATED', 'PARKED')
                AND pause_requested = 0
                AND kill_requested = 0
                AND wait_traps_json IS NULL
@@ -4087,31 +4426,32 @@ pub fn find_due_wake_actors(
                              AND (
                                  wait_actors_json IS NULL OR NOT EXISTS (
                                      SELECT 1 FROM json_each(actors.wait_actors_json, '$.child_actor_ids') waited
-                                     WHERE c.sender_kind = 'system' AND c.idempotency_key = 'child_exited:' || waited.value
+                                     WHERE (c.sender_kind = 'system' AND c.idempotency_key = 'child_exited:' || waited.value)
+                                        OR (c.sender_kind = 'actor' AND c.sender_id = waited.value)
                                  )
                              )
                        )
                    )
                    OR (
                        wait_actors_json IS NOT NULL
-                       AND CASE json_extract(wait_actors_json, '$.mode')
-                           WHEN 'all' THEN NOT EXISTS (
-                               SELECT 1 FROM json_each(actors.wait_actors_json, '$.child_actor_ids') waited
-                               JOIN actors child ON child.actor_id = waited.value
-                               WHERE child.status NOT IN ('TERMINATED', 'FAILED')
-                           )
-                           ELSE EXISTS (
-                               SELECT 1 FROM json_each(actors.wait_actors_json, '$.child_actor_ids') waited
-                               JOIN actors child ON child.actor_id = waited.value
-                               WHERE child.status IN ('TERMINATED', 'FAILED')
-                           )
-                       END
+                       AND (
+                           SELECT COUNT(*) FROM json_each(actors.wait_actors_json, '$.child_actor_ids') waited
+                           JOIN actors child ON child.actor_id = waited.value AND child.parent_actor_id = actors.actor_id
+                           WHERE child.status IN ('TERMINATED', 'FAILED') OR ",
+                           matching_child_receipt!(
+                               "actors.actor_id",
+                               "child.actor_id",
+                               "COALESCE((SELECT value FROM json_each(actors.wait_actors_json, '$.message_correlations') WHERE key = child.actor_id), json_extract(actors.wait_actors_json, '$.correlation_id'))"
+                           ),
+                        ") >= CASE json_extract(wait_actors_json, '$.mode')
+                           WHEN 'all' THEN json_array_length(wait_actors_json, '$.child_actor_ids')
+                           ELSE 1 END
                    )
                )",
-        )
+        ))
         .map_err(db_err)?;
     let ids = stmt
-        .query_map(params![now_ms], |r| r.get(0))
+        .query_map(params![now_ms, actor_id], |r| r.get(0))
         .map_err(db_err)?
         .collect::<Result<Vec<String>, _>>()
         .map_err(db_err)?;
@@ -4120,10 +4460,7 @@ pub fn find_due_wake_actors(
 
 /// Revokes OPEN traps owned by `fence.actor_id` (e.g. zombie traps after preemption/cancel),
 /// settles linked `AWAITING_TRAP` effects to `CANCELLED`, and releases reserved budget.
-pub fn cancel_traps(
-    conn: &Connection,
-    p: CancelTrapsParams,
-) -> Result<Vec<TrapId>, KernelError> {
+pub fn cancel_traps(conn: &Connection, p: CancelTrapsParams) -> Result<Vec<TrapId>, KernelError> {
     let fenced = verify_lease_fence(conn, &p.fence)?;
     let mut cancelled = Vec::new();
     let mut current_reserved = fenced.actor.reserved_usage.clone();
@@ -4292,7 +4629,8 @@ pub fn list_alarms(conn: &Connection, fence: &LeaseFence) -> Result<Vec<AlarmRec
         .map_err(db_err)?;
 
     let mut out = Vec::with_capacity(rows.len());
-    for (actor_id, key, trigger_s, payload_s, next_fire_at_ms, created_at_ms, updated_at_ms) in rows {
+    for (actor_id, key, trigger_s, payload_s, next_fire_at_ms, created_at_ms, updated_at_ms) in rows
+    {
         out.push(AlarmRecord {
             actor_id,
             key,
@@ -4511,4 +4849,3 @@ pub fn read_journal(
 
     Ok(out)
 }
-

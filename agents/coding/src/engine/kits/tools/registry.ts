@@ -31,6 +31,11 @@ export function sortExtensions<TControl extends CommonControlState>(
 export class ToolRegistry {
   private readonly tools = new Map<string, ToolDefinition>();
   private staticCount: number | null = null;
+  private isVisible: (tool: ToolDefinition) => boolean = () => true;
+
+  setVisibility(predicate: (tool: ToolDefinition) => boolean): void {
+    this.isVisible = predicate;
+  }
 
   register(tool: ToolDefinition): void {
     if (this.staticCount !== null) {
@@ -87,20 +92,22 @@ export class ToolRegistry {
    * Index of the last tool belonging to the frozen static prefix, or `-1` when empty.
    */
   staticPrefixEndIndex(): number {
-    const count = this.staticCount ?? this.tools.size;
+    const count = [...this.tools.values()].slice(0, this.staticCount ?? this.tools.size)
+      .filter(this.isVisible).length;
     return count > 0 ? count - 1 : -1;
   }
 
   get(name: string): ToolDefinition | undefined {
-    return this.tools.get(name);
+    const tool = this.tools.get(name);
+    return tool && this.isVisible(tool) ? tool : undefined;
   }
 
   has(name: string): boolean {
-    return this.tools.has(name);
+    return this.get(name) !== undefined;
   }
 
   list(): ToolDefinition[] {
-    return [...this.tools.values()];
+    return [...this.tools.values()].filter(this.isVisible);
   }
 
   modelToolDefs(): ModelToolDef[] {

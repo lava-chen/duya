@@ -44,10 +44,12 @@ export async function runJsonMode(options: JsonModeOptions): Promise<void> {
   const existingTraps = new Set(initial.pendingTraps.map((trap) => trap.trap_id));
   let emittedEntries = initial.entries.length;
   const emittedDeltaLens = new Map<string, number>();
+  let channelSeq: number | undefined;
 
   try {
     await new Promise<void>((resolve, reject) => {
-      const unsub = session.store.subscribe(() => {
+      const baselineEntries = emittedEntries;
+      const update = () => {
         const snap = session.store.getSnapshot();
         for (const eph of Object.values(snap.ephemeralByCallId)) {
           const prevLen = emittedDeltaLens.get(eph.callId) ?? 0;
@@ -69,26 +71,35 @@ export async function runJsonMode(options: JsonModeOptions): Promise<void> {
         while (emittedEntries < snap.entries.length) {
           const entry = snap.entries[emittedEntries++]!;
           emitJson({ type: "entry", actorId, entry });
-          const completion = options.codec.turnCompletion(entry);
-          if (completion) {
-            const stopReason = completion.kind === "assistant" ? completion.data.stopReason : completion.reason;
-            emitJson({ type: "done", actorId, stopReason, entryCount: snap.entries.length });
-            unsub();
-            resolve();
-            return;
-          }
         }
 
-        const trap = snap.pendingTraps.find((item) => !existingTraps.has(item.trap_id));
-        if (trap) {
-          emitJson({ type: "approval_required", actorId, trapId: trap.trap_id, resource: trap.resource, action: trap.action });
+        const turn = channelSeq === undefined ? undefined : options.codec.submittedTurn(snap.entries.slice(baselineEntries), channelSeq);
+        if (turn) {
+          const stopReason = turn.assistant?.kind === "assistant" ? turn.assistant.data.stopReason : turn.status;
+          emitJson({ type: "done", actorId, turnId: turn.turnId, stopReason, entryCount: snap.entries.length });
           unsub();
           resolve();
+          return;
         }
-      });
+
+        for (const trap of snap.pendingTraps) {
+          if (existingTraps.has(trap.trap_id)) continue;
+          existingTraps.add(trap.trap_id);
+          emitJson({
+            type: "approval_required", actorId, trapId: trap.trap_id, resource: trap.resource, action: trap.action,
+            ...(trap.actor_id !== actorId ? { approvalActorId: trap.actor_id } : {}),
+          });
+          if (trap.actor_id !== actorId) continue;
+          unsub();
+          resolve();
+          return;
+        }
+      };
+      const unsub = session.store.subscribe(update);
 
       session
         .send(options.codec.encodeInput(options.prompt))
+        .then(result => { channelSeq = result.seq; update(); })
         .catch((err) => {
           unsub();
           reject(err);

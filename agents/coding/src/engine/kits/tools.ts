@@ -162,6 +162,7 @@ export async function executeTool<TControl extends CommonControlState>(
     kernel: rt.kernel,
     idempotencyKey: options.idempotencyKey,
     actorId: rt.actorId,
+    controlState: rt.state,
     toolCallId: call.toolCallId,
     fs: rt.fs,
     resources: rt.resources,

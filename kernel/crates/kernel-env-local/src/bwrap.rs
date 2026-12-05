@@ -632,6 +632,9 @@ fn build_env_map(
             env.insert(k.clone(), v.clone());
         }
     }
+    if let Some(allowed) = &policy.process_env_allowlist {
+        env.retain(|key, _| allowed.contains(key));
+    }
 
     env
 }

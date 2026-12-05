@@ -335,7 +335,7 @@ function createMockRuntime(
     actorId: "actor_1",
     headEntryId: "e_head",
     baseEntryId: null,
-    mounts: [],
+    mounts: [{ virtual_path: "/workspace", mode: "read_write" }],
     extensions: [],
     get state() {
       return state;
@@ -346,6 +346,14 @@ function createMockRuntime(
       },
     },
     kernel: {
+      actors: {
+        async capabilities() {
+          return [{
+            resource_pattern: "/fs", actions: ["write"], policy: "allow",
+            revoked_at_ms: null, expires_at_ms: null, constraints: { path_prefixes: null },
+          }];
+        },
+      },
       async invoke(resource: string, action: string, args: unknown) {
         if (!opts.onInvoke) throw new Error(`unexpected invoke ${resource}:${action}`);
         return opts.onInvoke(resource, action, args);

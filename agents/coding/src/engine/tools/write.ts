@@ -4,6 +4,7 @@ import {
   type ToolExecOutcome,
   type ToolInvokeContext,
 } from "../shared.js";
+import { writeCapability } from "./filesystem.js";
 
 function toFailure(err: unknown): ToolExecOutcome {
   if (isCancelledError(err)) throw err;
@@ -22,6 +23,7 @@ function toFailure(err: unknown): ToolExecOutcome {
 
 export function createWriteTool(): ToolDefinition {
   return {
+    capability: writeCapability,
     readOnly: false,
     definition: {
       name: "write",

@@ -35,6 +35,8 @@ describe("CLI default Agent and TUI presentation", () => {
       "/fs": "allow",
       "/process": "ask",
       "/ext/mcp/*": "ask",
+      "/actors": "allow",
+      "/actors/*": "allow",
     });
     expect(policies(resolveCliDistribution("auto-approve").grants)).toEqual({
       "/models/*": "allow",
@@ -43,6 +45,8 @@ describe("CLI default Agent and TUI presentation", () => {
       "/fs": "allow",
       "/process": "allow",
       "/ext/mcp/*": "allow",
+      "/actors": "allow",
+      "/actors/*": "allow",
     });
     for (const mode of ["ask", "auto-approve"] as const) {
       const grants = resolveCliDistribution(mode).grants;

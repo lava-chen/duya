@@ -126,6 +126,7 @@ export function toSyscallSpawnRequest(spec: AttenuatedSpawnSpec): SyscallSpawnRe
     mounts,
     grants: [...spec.grants],
     budget: spec.budget ?? null,
+    ...(spec.budgetRatioBps !== undefined ? { budget_ratio_bps: spec.budgetRatioBps } : {}),
     supervision: spec.supervision,
     metadata: spec.metadata ?? {},
     initial_message: spec.initialMessage ?? null,
@@ -370,6 +371,13 @@ export async function runHarnessShell<TControl extends CommonControlState>(
       return this.commit(patch);
     },
 
+    async exitNormally(reason) {
+      const result = await kernel.exit({ expectedCheckpointSeq: cpSeq, reason });
+      cpSeq = result.cp_seq;
+      exited = true;
+      await kernel.close();
+    },
+
     async emit(event: EphemeralEvent): Promise<void> {
       if (typeof kernel.emit === "function") {
         await kernel.emit({
@@ -446,6 +454,44 @@ export async function runHarnessShell<TControl extends CommonControlState>(
         }
         throw err;
       }
+    },
+
+    async parkForActors(actorOptions) {
+      const patch = actorOptions.patch ?? {};
+      if (patch.expectedHeadId !== undefined && patch.expectedHeadId !== headEntryId) {
+        throw Object.assign(new Error("Optimistic head mismatch"), { code: "CAS_CONFLICT" });
+      }
+      const nextState = patch.controlState ?? state;
+      const hookedDrafts = await applyBeforeCommitHooks(patch.appendEntries, rt);
+      const { drafts, nextHead: chainedHead } = buildDagDrafts(hookedDrafts, headEntryId);
+      const resolvedHead = patch.headEntryId !== undefined ? patch.headEntryId : chainedHead;
+      const res = await kernel.actors.wait({
+        childActorIds: actorOptions.childActorIds,
+        mode: actorOptions.mode,
+        correlationId: actorOptions.correlationId,
+        messageCorrelations: actorOptions.messageCorrelations,
+        park: {
+          expectedCheckpointSeq: cpSeq,
+          controlState: nextState as unknown as JsonValue,
+          appendEntries: drafts,
+          ...(drafts.length > 0 || patch.headEntryId !== undefined ? { headEntryId: resolvedHead } : {}),
+          ...(patch.baseEntryId !== undefined ? { baseEntryId: patch.baseEntryId } : {}),
+          ackedSeqs: patch.ackedSeqs ?? [],
+          reason: "waiting_for_actors",
+        },
+      });
+      cpSeq = res.cp_seq;
+      state = nextState;
+      if (patch.baseEntryId !== undefined) baseEntryId = patch.baseEntryId;
+      appendLocalEntries(drafts, resolvedHead);
+      if (drafts.length === 0 && patch.headEntryId !== undefined) headEntryId = resolvedHead;
+      if (res.status === "parked") {
+        exited = true;
+        await kernel.close();
+      } else if (res.status === "interrupted") {
+        pendingQueue.push(...res.next_messages);
+      }
+      return res;
     },
 
     async parkForTraps(

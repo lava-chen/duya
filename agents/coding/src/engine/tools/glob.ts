@@ -4,6 +4,8 @@ import {
   type ToolExecOutcome,
   type ToolInvokeContext,
 } from "../shared.js";
+import { subcallKey } from "./invoke-key.js";
+import { globCapability } from "./filesystem.js";
 
 const IGNORED_DIRS = new Set([".git", "node_modules", "dist", "target", ".next"]);
 
@@ -23,6 +25,7 @@ function joinVirtualPath(dir: string, name: string): string {
 
 export function createGlobTool(defaultRoot = "/workspace"): ToolDefinition {
   return {
+    capability: globCapability,
     readOnly: true,
     definition: {
       name: "glob",
@@ -58,7 +61,7 @@ export function createGlobTool(defaultRoot = "/workspace"): ToolDefinition {
             "/fs",
             "readdir",
             { path: current.dir },
-            { idempotencyKey: null, onStart: ctx.onStart },
+            { idempotencyKey: subcallKey(ctx.idempotencyKey, "readdir", current.dir), onStart: ctx.onStart },
           );
           const entries =
             (res.output as { entries?: Array<{ name: string; kind: string }> } | null)?.entries ?? [];

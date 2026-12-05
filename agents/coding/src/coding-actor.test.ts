@@ -6,6 +6,14 @@ import { runHarnessShell, type EphemeralEvent } from "./engine/shared.js";
 import type { BootstrapReply, ChannelMessage, EffectIntentRecord, JsonValue } from "@duya/protocol";
 import { createCodingActor, createCodingAgent, createCodingTools } from "./index.js";
 
+const testGrant = {
+  grant_id: "test", actor_id: "actor_coding_1", resource_pattern: "*", actions: ["*"],
+  policy: "allow" as const, constraints: {
+    path_prefixes: null, allowed_hosts: null, allowed_methods: null, allowed_programs: null,
+    allowed_harnesses: null, allowed_secrets: null, max_timeout_ms: null, max_bytes: null, extra: null,
+  }, created_at_ms: 0, expires_at_ms: null, revoked_at_ms: null,
+};
+
 function makeMsg(
   seq: number,
   payload: JsonValue,
@@ -34,7 +42,7 @@ function emptyBoot(overrides: Partial<BootstrapReply> = {}): BootstrapReply {
     unacked_count: 0,
     unresolved_effects: [],
     pending_traps: [],
-    mounts: [],
+    mounts: [{ virtual_path: "/workspace", mode: "read_write" }],
     grants: [],
     budget: {
       max_input_tokens: null,
@@ -77,6 +85,7 @@ describe("Sovereign @duya/agent-coding actor", () => {
 
     let parkStep = 0;
     const kernel = {
+      actors: { async capabilities() { return [testGrant]; } },
       actorId: "actor_coding_1",
       epoch: 1,
       connectionId: "conn_1",
@@ -201,7 +210,7 @@ describe("Sovereign @duya/agent-coding actor", () => {
     const sysParts = modelRequests[0]!.system as Array<{ text: string; cacheHint?: string }>;
     expect(sysParts[0]?.cacheHint).toBe("prefix_boundary");
     const tools = modelRequests[0]!.tools!;
-    expect(tools.map((t) => t.name)).toEqual(["read", "write", "edit", "grep", "glob", "bash", "bash_status", "bash_stop"]);
+    expect(tools.map((t) => t.name)).toEqual(["read", "write", "edit", "grep", "glob", "bash", "bash_status", "bash_stop", "process"]);
     expect(tools[tools.length - 1]?.cacheHint).toBe("prefix_boundary");
 
     // Static system prefix (L1+L2) must not contain runtime cwd/date/environment metadata.
@@ -220,7 +229,8 @@ describe("Sovereign @duya/agent-coding actor", () => {
       (c) => (c.controlState as { pendingTraps?: unknown[] } | undefined)?.pendingTraps?.length === 2,
     );
     expect(multiTrapPark).toBeDefined();
-    expect(multiTrapPark!.appendEntries).toHaveLength(1);
+    expect(multiTrapPark!.appendEntries).toHaveLength(2);
+    expect(multiTrapPark!.appendEntries![1]?.data).toMatchObject({ kind: "coding.turn_state", status: "waiting_for_approval" });
     expect(multiTrapPark!.appendEntries![0]?.kind).toBe("conversation.tool_result");
     expect((multiTrapPark!.appendEntries![0]?.data as { toolCallId?: string }).toolCallId).toBe("tc_read");
 
@@ -304,6 +314,7 @@ describe("Sovereign @duya/agent-coding actor", () => {
     });
 
     const kernel = {
+      actors: { async capabilities() { return [testGrant]; } },
       actorId: "actor_coding_1",
       epoch: 1,
       connectionId: "conn_1",
@@ -420,6 +431,7 @@ describe("Sovereign @duya/agent-coding actor", () => {
     });
 
     const kernel = {
+      actors: { async capabilities() { return [testGrant]; } },
       actorId: "actor_coding_1",
       epoch: 2,
       connectionId: "conn_2",
@@ -512,6 +524,7 @@ describe("Sovereign @duya/agent-coding actor", () => {
     let turn = 0;
 
     const kernel = {
+      actors: { async capabilities() { return [testGrant]; } },
       actorId: "actor_coding_1",
       epoch: 1,
       connectionId: "conn_3",
@@ -722,6 +735,7 @@ describe("Sovereign @duya/agent-coding actor", () => {
     let parkCount = 0;
 
     const kernel = {
+      actors: { async capabilities() { return [testGrant]; } },
       actorId: "actor_coding_ask",
       abortSignal: new AbortController().signal,
       resetAbortSignal() {},
@@ -894,6 +908,7 @@ describe("Sovereign @duya/agent-coding actor", () => {
     });
 
     const kernel = {
+      actors: { async capabilities() { return [testGrant]; } },
       actorId: "actor_coding_preempt",
       abortSignal: new AbortController().signal,
       resetAbortSignal() {},
@@ -981,7 +996,8 @@ describe("Sovereign @duya/agent-coding actor", () => {
     const out = await spawnTool.execute(
       { prompt: "audit tests", readOnlyWorkspace: true, role: "reviewer" },
       {
-        kernel: { actors: { async capabilities() { return []; } } } as unknown as HarnessConnection,
+        kernel: { actors: { async capabilities() { return [testGrant]; } } } as unknown as HarnessConnection,
+        actorId: "parent",
         idempotencyKey: "tool:e1:tc_sub",
         mounts: [{ virtual_path: "/workspace", mode: "read_write", read_only_reason: null }],
         workspace: {
@@ -1002,7 +1018,8 @@ describe("Sovereign @duya/agent-coding actor", () => {
     expect(out).toEqual({
       kind: "done",
       ok: true,
-      output: { actorId: "act_sub_1", harnessTemplate: "duya-coding" },
+      output: { child_actor_id: "act_sub_1", task_id: expect.stringMatching(/^task_/),
+        role: "reviewer", mode: "one_shot", harnessTemplate: "duya-coding" },
     });
     expect(capturedSpec).toMatchObject({
       harnessTemplate: "duya-coding",
@@ -1010,7 +1027,8 @@ describe("Sovereign @duya/agent-coding actor", () => {
         { fromParentPath: "/project/one", asChildPath: "/project/one", mode: "read_only" },
         { fromParentPath: "/project/two", asChildPath: "/project/two", mode: "read_only" },
       ],
-      metadata: { role: "reviewer" },
+      metadata: { role: "reviewer", mode: "one_shot", task_id: expect.stringMatching(/^task_/) },
+      budgetRatioBps: 2500,
     });
   });
 
@@ -1070,6 +1088,7 @@ describe("Sovereign @duya/agent-coding actor", () => {
     ];
 
     const kernel = {
+      actors: { async capabilities() { return [testGrant]; } },
       actorId: "actor_coding_1",
       epoch: 1,
       connectionId: "conn_1",

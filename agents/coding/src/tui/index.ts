@@ -3,6 +3,7 @@ export { createConversationTuiExtension } from "./conversation.js";
 export { createArtifactsTuiExtension } from "./artifacts.js";
 export { createInteractionTuiExtension } from "./interaction.js";
 import type { ConversationToolResultEntry, PendingInteraction } from "../protocol.js";
+import { formatSubagentToolCall, formatSubagentToolResult } from "./subagents.js";
 import type { JsonValue } from "@duya/protocol";
 import {
   ANSI,
@@ -39,6 +40,8 @@ function formatCodingToolCall(
   palette: AnsiPalette,
 ): string[] | null {
   const width = Math.max(20, cols - 4);
+  const subagent = formatSubagentToolCall(name, input, width, palette);
+  if (subagent) return subagent;
   if (name === "read" && typeof input.path === "string") {
     return [
       `  ${paint(palette.thinking, "> read")} ${paint(palette.muted, truncateCols(input.path, width - 8))}`,
@@ -87,6 +90,9 @@ function formatCodingToolResult(
   const icon = paint(palette.success, "✓");
   const width = Math.max(20, cols - 6);
   const out = data.output as Record<string, unknown> | null;
+
+  const subagent = formatSubagentToolResult(data.toolName, out, width, palette);
+  if (subagent) return subagent;
 
   if (data.toolName === "read" && out && typeof out.bytes_read === "number") {
     return [`  ${icon} ${paint(palette.muted, `read ${out.bytes_read} bytes`)}`];

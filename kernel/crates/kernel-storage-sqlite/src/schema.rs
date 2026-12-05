@@ -274,5 +274,8 @@ pub fn migrate(conn: &Connection) -> Result<(), KernelError> {
 }
 
 pub(crate) fn db_err(err: rusqlite::Error) -> KernelError {
-    KernelError::new(KernelErrorCode::InternalError, format!("sqlite error: {err}"))
+    KernelError::new(
+        KernelErrorCode::InternalError,
+        format!("sqlite error: {err}"),
+    )
 }

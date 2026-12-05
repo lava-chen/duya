@@ -1,4 +1,4 @@
-export { actorBudget, approveTrap, denyTrap, observeActor, readActorSnapshot } from "./ws.mjs";
+export { actorBudget, approveTrap, denyTrap, observeActor, observeActorTree, readActorSnapshot } from "./ws.mjs";
 import net from "node:net";
 import { KernelClient, connectWsClient } from "./ws.mjs";
 

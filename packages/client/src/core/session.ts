@@ -1,4 +1,4 @@
-import { observeActor, readActorSnapshot, type KernelClient } from "@duya/client-sdk/ws";
+import { observeActor, observeActorTree, readActorSnapshot, type KernelClient } from "@duya/client-sdk/ws";
 import {
   ACTOR_PROTOCOL_METADATA_KEY, ACTOR_TRAITS_METADATA_KEY,
   type CreateSessionInput, type OpenSessionHandle as SessionHandlePort,
@@ -219,12 +219,25 @@ export class DuyaSessionClient<S extends SessionProjection = SessionProjection> 
     const observation = await observeActor(this.kernel, actorId, {
       onActor: actor => store.dispatch({ type: "actor_synced", actor }),
       onEntries: reply => store.dispatch({ type: "entries_synced", reply }),
-      onTraps: traps => store.dispatch({ type: "traps_synced", traps }),
+      onTraps: traps => {
+        if (!store.getSnapshot().actorTree) store.dispatch({ type: "traps_synced", traps });
+      },
       onEvent: event => store.dispatch({ type: "journal_event", event }),
       onDelta: push => store.dispatch({ type: "delta", push }),
       onEphemeral: push => store.dispatch({ type: "ephemeral", push }),
       onReconnect: () => store.dispatch({ type: "reconnected" }),
     }, { initial, replayJournal: this.presentation !== rawPresentation });
+
+    let tree: Awaited<ReturnType<typeof observeActorTree>>;
+    try {
+      tree = await observeActorTree(this.kernel, actorId, {
+        onSnapshot: snapshot => store.dispatch({ type: "actor_tree_synced", tree: snapshot }),
+        onError: error => store.dispatch({ type: "actor_tree_error", error: error instanceof Error ? error.message : String(error) }),
+      });
+    } catch (error) {
+      await observation.close().catch(() => {});
+      throw error;
+    }
 
     return {
       actorId,
@@ -279,12 +292,12 @@ export class DuyaSessionClient<S extends SessionProjection = SessionProjection> 
       setGrantPolicies: policies => observation.client.resources.setGrantPolicies(actorId, policies),
       approveTrap: async (trapId: string) => {
         const res = await observation.approve(trapId);
-        await observation.syncTraps();
+        await tree.sync();
         return res;
       },
       denyTrap: async (trapId: string) => {
         const res = await observation.deny(trapId);
-        await observation.syncTraps();
+        await tree.sync();
         return res;
       },
       fork: (opts?: { atCpSeq?: number | null }) =>
@@ -293,10 +306,13 @@ export class DuyaSessionClient<S extends SessionProjection = SessionProjection> 
           at_cp_seq: opts?.atCpSeq ?? null,
           idempotency_key: makeIdempotencyKey("fork"),
         }),
-      resync: observation.reconnect,
+      resync: async nextClient => {
+        await observation.reconnect(nextClient);
+        await tree.reconnect(nextClient);
+      },
       syncEntries: observation.syncEntries,
-      syncTraps: observation.syncTraps,
-      close: observation.close,
+      syncTraps: tree.sync,
+      close: async () => { await Promise.all([observation.close(), tree.close()]); },
     };
   }
 }

@@ -65,11 +65,8 @@ impl Environment for LocalEnvironment {
         io: ProcessIo,
     ) -> BoxFuture<'a, Result<ProcessOutcome, KernelError>> {
         Box::pin(async move {
-            let resolved_cwd = resolve_workspace_path(
-                &req.cwd,
-                &policy.workspace_roots,
-                policy.alias.as_deref(),
-            )?;
+            let resolved_cwd =
+                resolve_workspace_path(&req.cwd, &policy.workspace_roots, policy.alias.as_deref())?;
             let actor_scratch = self.scratch.ensure(&io.actor_id)?;
 
             let start = Instant::now();
@@ -107,8 +104,16 @@ impl Environment for LocalEnvironment {
 
             let stdout_pipe = child.stdout.take().map(ChildPipe::Out);
             let stderr_pipe = child.stderr.take().map(ChildPipe::Err);
-            let delta_tx_out = if req.stream { io.delta_tx.clone() } else { None };
-            let delta_tx_err = if req.stream { io.delta_tx.clone() } else { None };
+            let delta_tx_out = if req.stream {
+                io.delta_tx.clone()
+            } else {
+                None
+            };
+            let delta_tx_err = if req.stream {
+                io.delta_tx.clone()
+            } else {
+                None
+            };
 
             let observes_job = io.observe_output.is_some();
             let observe_stdout = io.observe_output.clone();
@@ -357,7 +362,10 @@ mod tests {
         let home_str = fake_home.to_string_lossy().to_string();
         let outside_file = outside.join("readme.txt").to_string_lossy().to_string();
         let outside_write = outside.join("hacked.txt").to_string_lossy().to_string();
-        let ssh_key = fake_home.join(".ssh/id_ed25519").to_string_lossy().to_string();
+        let ssh_key = fake_home
+            .join(".ssh/id_ed25519")
+            .to_string_lossy()
+            .to_string();
         let dot_env = ws.join(".env").to_string_lossy().to_string();
         // Model the runner's /var/run -> /run layout without relying on Docker.
         let socket = outside.join("service.sock");
@@ -441,7 +449,11 @@ mod tests {
 
         // 3. Sensitive ~/.ssh directory is masked (empty ro tmpfs).
         let ssh = env
-            .run_process(req_sh(&ws_str, &format!("cat '{ssh_key}'")), &policy, io("a1"))
+            .run_process(
+                req_sh(&ws_str, &format!("cat '{ssh_key}'")),
+                &policy,
+                io("a1"),
+            )
             .await
             .unwrap();
         assert_ne!(ssh.exit_code, Some(0));
@@ -449,7 +461,11 @@ mod tests {
 
         // 4. In-workspace **/.env file is masked with /dev/null.
         let dotenv = env
-            .run_process(req_sh(&ws_str, &format!("cat '{dot_env}'")), &policy, io("a1"))
+            .run_process(
+                req_sh(&ws_str, &format!("cat '{dot_env}'")),
+                &policy,
+                io("a1"),
+            )
             .await
             .unwrap();
         assert!(!dotenv.stdout.contains("secret123"));
@@ -510,7 +526,11 @@ mod tests {
         assert!(!strict_read.stdout.contains("host-readable"));
 
         let alias_dotenv = env
-            .run_process(req_sh("/workspace", "cat /workspace/.env"), &strict_policy, io("a1"))
+            .run_process(
+                req_sh("/workspace", "cat /workspace/.env"),
+                &strict_policy,
+                io("a1"),
+            )
             .await
             .unwrap();
         assert!(!alias_dotenv.stdout.contains("secret123"));
@@ -533,6 +553,47 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn process_allowlist_filters_environment_policy_and_inherited_values() {
+        let workspace = tempdir().unwrap();
+        let scratch = tempdir().unwrap();
+        let path = workspace.path().to_string_lossy().to_string();
+        let binding = EnvironmentBinding {
+            environment: EnvironmentSpec::local(),
+            workspace: WorkspaceSpec {
+                roots: vec![WorkspaceRoot {
+                    path: path.clone(),
+                    mode: MountMode::ReadWrite,
+                }],
+                cwd: None,
+                alias: None,
+            },
+            profile: SecurityProfile::Host,
+            overrides: PolicyOverrides::default(),
+        };
+        let mut policy =
+            compile_effective_policy(&binding, None, &CompileOptions::default()).unwrap();
+        policy
+            .env_vars
+            .insert("BLOCKED".into(), "from-policy".into());
+        policy.process_env_allowlist = Some(vec!["ALLOWED".into()]);
+        let mut request = req_sh(
+            &path,
+            "printf '%s:%s:%s' \"${ALLOWED-unset}\" \"${BLOCKED-unset}\" \"${HOME-unset}\"",
+        );
+        request.env.insert("ALLOWED".into(), "yes".into());
+        let environment = LocalEnvironment::new(
+            "test".into(),
+            BwrapBackend::with_binary(None),
+            ScratchManager::new(scratch.path().to_path_buf()),
+        );
+        let result = environment
+            .run_process(request, &policy, io("env-test"))
+            .await
+            .unwrap();
+        assert_eq!(result.stdout, "yes:unset:unset");
+    }
+
+    #[tokio::test]
     async fn unusable_bwrap_is_reported_as_sandbox_unavailable() {
         let workspace = tempdir().unwrap();
         let scratch = tempdir().unwrap();
@@ -540,7 +601,10 @@ mod tests {
         let binding = EnvironmentBinding {
             environment: EnvironmentSpec::local(),
             workspace: WorkspaceSpec {
-                roots: vec![WorkspaceRoot { path: workspace_path.clone(), mode: MountMode::ReadWrite }],
+                roots: vec![WorkspaceRoot {
+                    path: workspace_path.clone(),
+                    mode: MountMode::ReadWrite,
+                }],
                 cwd: None,
                 alias: None,
             },
@@ -553,8 +617,14 @@ mod tests {
             BwrapBackend::with_binary(Some("/bin/false".into())),
             ScratchManager::new(scratch.path().to_path_buf()),
         );
-        let err = env.run_process(req_sh(&workspace_path, "echo should-not-run"), &policy, io("probe"))
-            .await.unwrap_err();
+        let err = env
+            .run_process(
+                req_sh(&workspace_path, "echo should-not-run"),
+                &policy,
+                io("probe"),
+            )
+            .await
+            .unwrap_err();
         assert_eq!(err.code, KernelErrorCode::SandboxUnavailable);
     }
 
@@ -584,18 +654,24 @@ mod tests {
             ScratchManager::new(scratch_base.path().to_path_buf()),
         );
 
-        let ws_policy =
-            compile_effective_policy(&make_binding(SecurityProfile::Workspace), None, &CompileOptions::default())
-                .unwrap();
+        let ws_policy = compile_effective_policy(
+            &make_binding(SecurityProfile::Workspace),
+            None,
+            &CompileOptions::default(),
+        )
+        .unwrap();
         let err = env
             .run_process(req_sh(&ws_str, "echo hi"), &ws_policy, io("a2"))
             .await
             .unwrap_err();
         assert_eq!(err.code, KernelErrorCode::SandboxUnavailable);
 
-        let host_policy =
-            compile_effective_policy(&make_binding(SecurityProfile::Host), None, &CompileOptions::default())
-                .unwrap();
+        let host_policy = compile_effective_policy(
+            &make_binding(SecurityProfile::Host),
+            None,
+            &CompileOptions::default(),
+        )
+        .unwrap();
         let res = env
             .run_process(req_sh(&ws_str, "echo hi"), &host_policy, io("a2"))
             .await

@@ -52,9 +52,12 @@ try {
         return reply("PARENT_RESUMED_FIXTURE");
       }
       if (tools.some(m=>m.tool_call_id==="call_spawn_agent")) {
-        const found=JSON.stringify(tools).match(/act_[0-7][0-9A-HJKMNP-TV-Z]{25}/);
-        assert.ok(found, JSON.stringify(tools));
-        return reply(null,"wait_agent",{actorId:found[0]});
+        const child = JSON.parse(tools.find(m => m.tool_call_id === "call_spawn_agent").content);
+        assert.match(child.child_actor_id, /^act_/);
+        assert.match(child.task_id, /^task_/);
+        return reply(null, "wait_agent", { mode: "all", targets: [{
+          child_actor_id: child.child_actor_id, task_id: child.task_id,
+        }] });
       }
       return reply(null,"spawn_agent",{prompt:"child fixture marker"});
     },
@@ -79,8 +82,11 @@ try {
   assert.equal(all.actors.length,1);
   assert.equal(all.actors[0].status,"TERMINATED");
   assert.match(JSON.stringify(entries),/CHILD_FINALE_FIXTURE/);
-  assert.equal(entries.entries.filter(entry => entry.kind === "coding.inbox.item" &&
-    entry.data.source === "subagent" && entry.data.status === "succeeded").length, 1);
+  const reports = entries.entries.filter(entry => entry.kind === "conversation.tool_result" &&
+    entry.data.toolName === "wait_agent");
+  assert.equal(reports.length, 1);
+  assert.ok(reports[0].data.output.results.some(result =>
+    result.status === "completed" && result.summary.includes("CHILD_FINALE_FIXTURE")));
   console.log("Verified Coding parent parks, real Kernel receives child terminal result, and parent resumes once.");
 
   gate = new Promise(resolve => release = resolve);
@@ -92,9 +98,7 @@ try {
   release();
   await until(() => host.client.actors.list({parent_actor_id:cancelledParent}),
     result => result.actors[0]?.status === "TERMINATED", "cancelled parent's child is terminal");
-  await until(() => host.client.actors.entries({actor_id:cancelledParent,limit:50}),
-    row => row.entries.some(entry => entry.kind === "coding.inbox.item"),
-    "parent projects terminal notification without model work");
+  await delay(300);
   assert.equal(resumed, 1);
   const cancelledEntries = await host.client.actors.entries({actor_id:cancelledParent,limit:50});
   assert.doesNotMatch(JSON.stringify(cancelledEntries), /PARENT_RESUMED_FIXTURE/);

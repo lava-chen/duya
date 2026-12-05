@@ -17,7 +17,7 @@ describe("TUI views, theme, and CJK width", () => {
   });
 
   it("renders conversation timeline, generic tool call, streaming text, steer prompt, and inline trap bar", () => {
-    let proj = createInitialProjection("actor_12345678", "duya.chat/v1", "ACTIVE", [CONVERSATION_TRAIT_ID]);
+    let proj = createInitialProjection("actor_12345678", "duya.chat/v1", "PARKED", [CONVERSATION_TRAIT_ID]);
     proj = reduceSessionProjection(proj, {
       type: "entries_synced",
       reply: {
@@ -72,6 +72,7 @@ describe("TUI views, theme, and CJK width", () => {
         data: { type: "text_delta", text: "Looking into it..." },
       },
     });
+    proj = { ...proj, turnId: "t1", turnStatus: "waiting_for_actors", durableTurnSeen: true };
     proj = reduceSessionProjection(proj, {
       type: "traps_synced",
       traps: [

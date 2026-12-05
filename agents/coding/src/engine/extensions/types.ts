@@ -1,4 +1,5 @@
 import type { ModelCompleteRequest, ModelToolDef } from "@duya/ai/schema";
+import type { ToolCapability } from "../tools/capability.js";
 import type { HarnessConnection, InvokeResult, ResourceDiscoveryClient, VirtualFsClient } from "@duya/harness-sdk";
 import type {
   AlarmRecord,
@@ -94,6 +95,7 @@ export interface AttenuatedSpawnSpec {
   mounts: ReadonlyArray<AttenuatedMountSpec>;
   grants: ReadonlyArray<GrantSpec>;
   budget?: BudgetSpec | null;
+  budgetRatioBps?: number;
   supervision: SupervisionPolicy;
   metadata?: JsonValue;
   initialMessage?: JsonValue | null;
@@ -160,6 +162,9 @@ export interface RuntimeHandle<TControl extends CommonControlState = CommonContr
   /** Backwards-compatible alias for `commit(patch)`. */
   commitTurn(patch: CommitPatch<TControl>): Promise<CommitTurnResult>;
 
+  /** End the actor normally after its final checkpoint has been committed. */
+  exitNormally(reason: "completed" | "cancelled"): Promise<void>;
+
   /** Best-effort ephemeral broadcast to observers/UI (never writes to SQLite or Effect Ledger). */
   emit(event: EphemeralEvent): Promise<void>;
 
@@ -171,6 +176,15 @@ export interface RuntimeHandle<TControl extends CommonControlState = CommonContr
     traps: ReadonlyArray<CommonPendingTrapRef>,
     options: TrapBarrierOptions<TControl>,
   ): Promise<ParkOutcome>;
+
+  /** Atomically persist a checkpoint and wait for supervised child actors. */
+  parkForActors(options: {
+    childActorIds: readonly string[];
+    mode: "all" | "any";
+    correlationId: string;
+    messageCorrelations?: Readonly<Record<string, string>>;
+    patch?: CommitPatch<TControl>;
+  }): Promise<import("@duya/protocol").SyscallWaitActorsReply>;
 
   /** Revokes superseded/zombie traps (e.g. after preemption or cancellation). */
   cancelTraps(trapIds: ReadonlyArray<string>): Promise<void>;
@@ -253,6 +267,7 @@ export interface ToolInvokeContext {
   readonly kernel: HarnessConnection;
   readonly idempotencyKey: string;
   readonly actorId?: string;
+  readonly controlState?: CommonControlState;
   readonly toolCallId?: string;
   readonly fs?: VirtualFsClient;
   readonly resources?: ResourceDiscoveryClient;
@@ -303,6 +318,7 @@ export interface ToolExecResult {
 
 export interface ToolDefinition {
   readonly definition: ModelToolDef;
+  readonly capability?: ToolCapability;
   /** Marks tools that have no side effects and can safely execute in parallel batches. */
   readonly readOnly?: boolean;
   /** Whether resuming an approved trap for this tool should request streaming deltas. */

@@ -42,6 +42,7 @@ import { codingPermissionCommand } from "../permissions.js";
 
 export * from "../protocol.js";
 export { createCodingTools, type CodingToolsOptions } from "./tools/index.js";
+export { RolePolicies, buildRoleGrants, defaultRolePolicies, type RolePolicy, type RoleRule } from "./subagents/roles.js";
 export {
   createQuestionExtension,
   type QuestionExtensionOptions,

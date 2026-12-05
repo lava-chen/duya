@@ -14,9 +14,10 @@ import {
 import type { JsonValue } from "@duya/protocol";
 import type { CodingControlState, CodingPendingToolCall } from "../../protocol.js";
 import { applyCodingOutputLimit, type OutputLimitOptions } from "../tools/output-limit.js";
-
+import { turnTransition } from "../../turn-state.js";
+import { parseAgentWait } from "../tools/agents.js";
 import { resolveCodingProcessResult } from "./process-inbox.js";
-import { recordSpawns, SUBAGENT_WAIT_REASON, waitResult, waitTarget } from "./subagent-inbox.js";
+import { recoverSubagentResult } from "../subagents/results.js";
 
 export interface RunCodingToolBatchOptions {
   readonly assistantEntryId: string;
@@ -104,35 +105,67 @@ export async function runCodingToolQueue(
   const completedEntries: DraftEntryInput[] = finalizedResults.map(toToolResultEntry);
   const completedIds = new Set(finalizedResults.map((r) => r.toolCallId));
   const remainingCalls = pendingCalls.filter((tc) => !completedIds.has(tc.toolCallId));
-
-  const nextState = recordSpawns(rt.state, finalizedResults);
-  if (batch.suspended.length > 0) {
-    const wait = batch.suspended[0]!;
-    if (wait.reason === SUBAGENT_WAIT_REASON) {
-      const actorId = waitTarget(wait.payload);
-      const inbox = nextState.subagentInbox;
-      const turnId = nextState.activeTurnId;
-      const known = actorId && turnId && inbox?.children?.[actorId] === turnId;
-      const receipt = known && actorId ? inbox?.results?.[actorId] : undefined;
-      if (!known || receipt) {
-        await rt.commit({
-          controlState: { ...nextState, pendingToolCalls: remainingCalls.filter(call => call.toolCallId !== wait.toolCallId) },
-          appendEntries: [...completedEntries, waitResult(wait.toolCallId, actorId, receipt)],
-        });
-        return rt.state.pendingToolCalls.length ? runCodingToolQueue(rt, options) : "done";
+  const turnId = rt.state.activeTurnId;
+  const managed = new Set(turnId ? rt.state.managedChildren?.[turnId] ?? [] : []);
+  const childAgents = { ...rt.state.childAgents };
+  for (const result of finalizedResults) {
+    if (!result.ok || !["spawn_agent", "send_input"].includes(result.toolName) ||
+        !result.output || typeof result.output !== "object" || Array.isArray(result.output)) continue;
+    const id = (result.output as Record<string, unknown>).child_actor_id;
+    if (typeof id === "string" && id) {
+      managed.add(id);
+      const output = result.output as Record<string, unknown>;
+      const taskId = output.task_id;
+      if (result.toolName === "spawn_agent" && typeof output.role === "string" &&
+          (output.mode === "one_shot" || output.mode === "reusable") && typeof taskId === "string") {
+        childAgents[id] = { role: output.role, mode: output.mode, taskId };
+      } else if (result.toolName === "send_input" && childAgents[id] && typeof taskId === "string") {
+        childAgents[id] = { ...childAgents[id]!, taskId };
       }
-      const outcome = await rt.parkWithOutcome({
-        reason: SUBAGENT_WAIT_REASON,
-        waitForChild: { actorId, correlationId: `coding.wait:${actorId}` },
+    }
+  }
+  const batchState = turnId && managed.size
+    ? { ...rt.state, managedChildren: { ...rt.state.managedChildren, [turnId]: [...managed] }, childAgents }
+    : rt.state;
+
+  // A multi-trap batch may also reach a waiting tool before it yields.
+  // Persist the issued approvals first; the not-yet-persisted wait can safely retry.
+  if (batch.suspended.length > 0 && batch.pendingTraps.length === 0) {
+    const suspended = batch.suspended[0]!;
+    if (suspended.uiKind === "coding.wait_agent") {
+      const request = parseAgentWait(suspended.payload);
+      if (!request) throw new Error("Invalid persisted agent wait");
+      const transition = turnTransition(batchState, rt.state.activeTurnId!, "waiting_for_actors");
+      const outcome = await rt.parkForActors({
+        childActorIds: request.targets.map((target) => target.child_actor_id),
+        mode: request.mode,
+        correlationId: suspended.id,
+        messageCorrelations: Object.fromEntries(request.targets.map((target) => [target.child_actor_id, target.task_id])),
         patch: {
-          controlState: { ...nextState, pendingToolCalls: remainingCalls,
-            subagentInbox: { ...inbox, wait: { actorId, turnId, toolCallId: wait.toolCallId } } },
-          appendEntries: completedEntries,
+          controlState: { ...transition.controlState, phase: "running", pendingToolCalls: remainingCalls },
+          appendEntries: [...completedEntries, transition.entry],
         },
       });
-      return outcome.status === "parked" ? "parked" : "yield";
+      if (outcome.status === "parked") return "parked";
+      if (outcome.status === "interrupted") return "yield";
+      const results = await Promise.all(outcome.results.map(async (child) => {
+        const target = request.targets.find((item) => item.child_actor_id === child.child_actor_id)!;
+        const result = await recoverSubagentResult(rt.kernel.actors, child.child_actor_id, target.task_id, {
+          status: "failed", reason: `Child actor reached ${child.status} without a committed task result`,
+        });
+        return { child_actor_id: child.child_actor_id, ...result };
+      }));
+      const resumed = turnTransition(rt.state, rt.state.activeTurnId!, "executing_tools");
+      await rt.commit({
+        controlState: { ...resumed.controlState, pendingToolCalls: remainingCalls.filter(
+          (call) => call.toolCallId !== suspended.toolCallId,
+        ) },
+        appendEntries: [toToolResultEntry({ toolCallId: suspended.toolCallId, toolName: suspended.toolName,
+          ok: true, output: { results } }), resumed.entry],
+      });
+      return rt.state.pendingToolCalls.length ? runCodingToolQueue(rt, options) : "done";
     }
-    const suspended = batch.suspended[0]!;
+    const transition = turnTransition(batchState, rt.state.activeTurnId!, "waiting_for_interaction");
     const pendingInteraction: PendingInteraction = {
       id: suspended.id,
       uiKind: suspended.uiKind,
@@ -161,34 +194,35 @@ export async function runCodingToolQueue(
       reason: suspended.reason,
       patch: {
         controlState: {
-          ...nextState,
+          ...transition.controlState,
           phase: "awaiting_input",
           pendingToolCalls: remainingCalls,
           pendingTrap: null,
           pendingTraps: [],
           pendingInteraction,
         },
-        appendEntries: [...completedEntries, interactionEntry],
+        appendEntries: [...completedEntries, interactionEntry, transition.entry],
       },
     });
     return outcome.status === "parked" ? "parked" : "yield";
   }
 
   if (batch.pendingTraps.length > 0) {
+    const transition = turnTransition(batchState, rt.state.activeTurnId!, "waiting_for_approval");
     const traps: ToolPendingTrap[] = batch.pendingTraps;
     const mode = options.trapBarrierMode ?? "all";
     const outcome = await rt.parkForTraps(traps, {
       mode,
       patch: {
         controlState: {
-          ...nextState,
+          ...transition.controlState,
           phase: "awaiting_trap",
           pendingToolCalls: remainingCalls,
           pendingTrap: traps[0]!,
           pendingTraps: traps,
           trapBarrierMode: mode,
         },
-        appendEntries: completedEntries,
+        appendEntries: [...completedEntries, transition.entry],
       },
     });
     return outcome.status === "parked" ? "parked" : "yield";
@@ -197,7 +231,7 @@ export async function runCodingToolQueue(
   // All tool calls in this batch finished cleanly.
   await rt.commit({
     controlState: {
-      ...nextState,
+      ...batchState,
       pendingToolCalls: remainingCalls,
       pendingTrap: null,
       pendingTraps: [],

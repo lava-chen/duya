@@ -5,4 +5,8 @@ import type { GrantSpec } from "./GrantSpec.js";
 import type { JsonValue } from "./serde_json/JsonValue.js";
 import type { SupervisionPolicy } from "./SupervisionPolicy.js";
 
-export type SyscallSpawnRequest = { harness_template: string, mounts: Array<ChildMountSpec>, grants: Array<GrantSpec>, budget: BudgetSpec | null, supervision: SupervisionPolicy, metadata: JsonValue, initial_message: JsonValue | null, idempotency_key: string, };
+export type SyscallSpawnRequest = { harness_template: string, mounts: Array<ChildMountSpec>, grants: Array<GrantSpec>, budget: BudgetSpec | null,
+/**
+ * Optional fraction of remaining parent quota in basis points (1..=10000).
+ */
+budget_ratio_bps?: number, supervision: SupervisionPolicy, metadata: JsonValue, initial_message: JsonValue | null, idempotency_key: string, };

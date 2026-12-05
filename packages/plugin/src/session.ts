@@ -1,7 +1,7 @@
 import type {
   ActorRecord, ActorStatus, BudgetSpec, ClientListActorEntriesReply, EnvironmentBinding,
   CapabilityGrant, GrantPolicy, GrantSpec, HarnessSpec, JournalEvent, JsonValue, MountSpec, PolicyOverrides,
-  SecurityProfile, StateEntryRecord, SupervisionPolicy, TrapRecord, TrapStatus, WireFrame,
+  SecurityProfile, StateEntryRecord, SupervisionPolicy, TrapRecord, TrapStatus, UsageTotals, WireFrame,
 } from "@duya/protocol";
 
 export const ACTOR_PROTOCOL_METADATA_KEY = "protocol";
@@ -9,6 +9,15 @@ export const ACTOR_TRAITS_METADATA_KEY = "traits";
 
 export type KernelDeltaPush = Extract<WireFrame, { frame: "push"; kind: "delta" }>;
 export type KernelEphemeralPush = Extract<WireFrame, { frame: "push"; kind: "ephemeral" }>;
+
+export interface ActorTreeSnapshot {
+  rootId: string;
+  nodes: Record<string, { actor: ActorRecord; traps: TrapRecord[]; children: string[] }>;
+  budget: BudgetSpec;
+  usage: UsageTotals;
+  reservedUsage: UsageTotals;
+  pendingTraps: TrapRecord[];
+}
 
 export interface SessionProjection {
   actorId: string;
@@ -25,6 +34,8 @@ export interface SessionProjection {
   lastJournalSeq: number;
   entries: StateEntryRecord[];
   pendingTraps: TrapRecord[];
+  actorTree?: ActorTreeSnapshot;
+  actorTreeError?: string;
 }
 
 export type ProjectionAction =
@@ -34,6 +45,8 @@ export type ProjectionAction =
   | { type: "entries_synced"; reply: ClientListActorEntriesReply }
   | { type: "journal_event"; event: JournalEvent }
   | { type: "traps_synced"; traps: TrapRecord[] }
+  | { type: "actor_tree_synced"; tree: ActorTreeSnapshot }
+  | { type: "actor_tree_error"; error: string }
   | { type: "reconnected" };
 
 export interface SnapshotStore<S> {

@@ -2,6 +2,7 @@ import type { ContentBlock } from "@duya/ai/schema";
 import type { JsonValue, StateEntryRecord } from "@duya/protocol";
 import type { SessionCodec } from "@duya/plugin/session";
 import { isConversationEntryData, validateCommandArgument } from "../protocol.js";
+import { isCodingTurnState } from "../turn-state.js";
 
 export * from "./projection.js";
 export * from "./commands.js";
@@ -32,6 +33,25 @@ export function readTurnCompletion(entry: StateEntryRecord) {
   return undefined;
 }
 
+/** Match the submitted channel message to its durable turn and terminal record. */
+export function readSubmittedTurn(entries: readonly StateEntryRecord[], channelSeq: number) {
+  const user = entries.find(entry => {
+    const data = entry.data;
+    return entry.kind === "conversation.user_msg" && isConversationEntryData(data) &&
+      data.kind === "conversation.user_msg" && data.channelSeq === channelSeq;
+  });
+  const userData = user?.data;
+  if (!user || !isConversationEntryData(userData) || userData.kind !== "conversation.user_msg" || !userData.turnId) return undefined;
+  const turnId = userData.turnId;
+  const terminal = entries.find(entry => entry.kind === "coding.turn_state" && isCodingTurnState(entry.data) &&
+    entry.data.turnId === turnId && ["completed", "cancelled", "failed"].includes(entry.data.status));
+  if (!terminal || !isCodingTurnState(terminal.data)) return undefined;
+  const assistant = entries.map(readTurnCompletion).reverse().find(completion =>
+    completion?.kind === "assistant" && completion.data.turnId === turnId);
+  const note = entries.slice(entries.indexOf(user) + 1).map(readTurnCompletion).find(completion => completion?.kind === "note");
+  return { turnId, status: terminal.data.status, assistant, note };
+}
+
 export const codingCodec: SessionCodec = {
   encodeInput: encodeCodingInput,
   projectEntries(entries) {
@@ -46,3 +66,4 @@ export const codingCodec: SessionCodec = {
     });
   },
 };
+export { projectSubagentTasks, type SubagentTaskView } from "./subagents.js";
