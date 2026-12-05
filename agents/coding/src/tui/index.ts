@@ -210,6 +210,14 @@ export function createCodingTuiExtension(): TuiExtension {
         renderEntry: () => [],
       });
       api.registerRenderer({
+        id: "duya.coding.inbox.item",
+        tier: "protocol",
+        protocol: CODING_PROTOCOL_ID,
+        entryKind: "coding.inbox.item",
+        // Task views consume these records independently of the conversation timeline.
+        renderEntry: () => [],
+      });
+      api.registerRenderer({
         id: "duya.coding.tool_call",
         tier: "protocol",
         protocol: CODING_PROTOCOL_ID,

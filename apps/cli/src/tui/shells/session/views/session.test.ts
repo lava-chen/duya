@@ -148,6 +148,37 @@ describe("TUI views, theme, and CJK width", () => {
     expect(render(true)).toContain("waiting_for_actors");
   });
 
+  it("shows Bash output without duplicating its inbox records in the conversation", () => {
+    const projection = createInitialProjection("coding", CODING_PROTOCOL_ID, "ACTIVE", [...CODING_TRAITS]);
+    projection.entries = [
+      {
+        actor_id: "coding", entry_id: "e-bash", entry_seq: 10, parent_id: null, created_at_ms: 100,
+        kind: "conversation.tool_result",
+        data: {
+          kind: "conversation.tool_result", toolCallId: "call-bash", toolName: "bash", ok: true,
+          output: { exit_code: 0, stdout: "Bash output is visible" },
+        },
+      },
+      {
+        actor_id: "coding", entry_id: "e-inbox", entry_seq: 11, parent_id: "e-bash", created_at_ms: 101,
+        kind: "coding.inbox.item",
+        data: {
+          kind: "coding.inbox.item", id: "bash:job-1", jobId: "job-1", source: "bash",
+          status: "succeeded", label: "Bash job", detail: "Exit code 0", atMs: 101,
+        },
+      },
+    ];
+    const registry = createBuiltinTuiRegistry([createCodingTuiExtension()]);
+    const render = (rawMode: boolean) => stripAnsi(renderTimelineLines({
+      projection, registry, rawMode, cols: 120, palette: themeFor("dark").palette,
+    }).join("\n"));
+
+    expect(render(false)).toContain("Bash output is visible");
+    expect(render(false)).not.toContain("coding.inbox.item");
+    expect(render(false)).not.toContain("#11");
+    expect(render(true)).toContain("#11 coding.inbox.item");
+  });
+
   it("renders session picker, settings view, and Raw Inspector fallback for unknown protocols", () => {
     let proj = createInitialProjection("third_party_1", "custom.py/v1", "PARKED");
     proj = reduceSessionProjection(proj, {
