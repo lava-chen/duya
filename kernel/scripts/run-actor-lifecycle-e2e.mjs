@@ -238,6 +238,29 @@ try {
   await client.actors.kill(readonlyParent);
   console.log("[PASS] readonly child can read but cannot directly write, launch a shell, or change Git config; direct-parent grant and ownership both enforced");
 
+  const inspectParent = await start("inspect-parent", { kind: "inspect_parent" }, null, {
+    environment: {
+      environment: { kind: "local", id: "local:default" },
+      workspace: { roots: [{ path: workspace, mode: "read_write" }], cwd: workspace, alias: "/workspace" },
+      profile: "workspace",
+      overrides: { network: "proxy", network_hosts: ["registry.npmjs.org"], write_roots: [workspace], deny_read: ["**/.env"] },
+    },
+    grants: [
+      ...grants,
+      { resource_pattern: "/fs", actions: ["read", "write"], policy: "allow", constraints: {} },
+      { resource_pattern: "/net", actions: ["http"], policy: "allow", constraints: {} },
+      { resource_pattern: "/process", actions: ["run"], policy: "allow",
+        constraints: { extra: { environment: { network: "allow" } } } },
+    ],
+  });
+  const inspectSpawn = await until(() => events(inspectParent), rows => rows.some(e => e.event_type === "mock.started"), "inspect child spawn");
+  const inspectChild = inspectSpawn.find(e => e.event_type === "mock.started").payload.children[0];
+  await until(() => actor(inspectChild), row => row.status === "TERMINATED", "inspect child enforces read-only and offline");
+  assert((await events(inspectChild)).some(e => e.event_type === "mock.inspect_attenuated"));
+  assert.equal(await readFile(join(workspace, "sentinel.txt"), "utf8"), "original");
+  await client.actors.kill(inspectParent);
+  console.log("[PASS] proxy-enabled dev parent narrows to an offline inspect child without write exceptions");
+
   const limited = await start("timed", { kind: "budget_tree" }, 3_000);
   async function started(id) {
     return await until(async () => {

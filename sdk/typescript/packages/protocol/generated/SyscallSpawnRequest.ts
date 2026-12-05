@@ -3,9 +3,14 @@ import type { BudgetSpec } from "./BudgetSpec.js";
 import type { ChildMountSpec } from "./ChildMountSpec.js";
 import type { GrantSpec } from "./GrantSpec.js";
 import type { JsonValue } from "./serde_json/JsonValue.js";
+import type { SecurityProfile } from "./SecurityProfile.js";
 import type { SupervisionPolicy } from "./SupervisionPolicy.js";
 
-export type SyscallSpawnRequest = { harness_template: string, mounts: Array<ChildMountSpec>, grants: Array<GrantSpec>, budget: BudgetSpec | null,
+export type SyscallSpawnRequest = { harness_template: string, mounts: Array<ChildMountSpec>, grants: Array<GrantSpec>,
+/**
+ * Optional request to narrow the inherited OS isolation profile.
+ */
+security_profile?: SecurityProfile, budget: BudgetSpec | null,
 /**
  * Optional fraction of remaining parent quota in basis points (1..=10000).
  */

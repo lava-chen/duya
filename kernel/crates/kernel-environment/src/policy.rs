@@ -649,16 +649,38 @@ fn wildcard_match(pat: &str, text: &str) -> bool {
     pi == p.len()
 }
 
-/// Attenuates a parent's `EnvironmentBinding` for a spawned child actor.
-/// If `child_mounts` is empty, the child inherits the parent's binding verbatim.
-/// Otherwise, every requested child mount must sit inside a parent root without
-/// widening `ReadOnly` to `ReadWrite`.
+/// Attenuates a parent's workspace mounts and optional isolation profile.
+/// Profile variants are not totally ordered: `Strict` can write the workspace,
+/// and `Workspace` can read beyond it. Only allow transitions known to narrow
+/// all physical dimensions.
 pub fn attenuate_child_binding(
     parent: &EnvironmentBinding,
     child_mounts: &[ChildMountSpec],
+    requested_profile: Option<SecurityProfile>,
 ) -> Result<EnvironmentBinding, KernelError> {
+    let mut child = parent.clone();
+    if let Some(profile) = requested_profile
+        && profile != parent.profile
+    {
+        if (parent.profile, profile) != (SecurityProfile::Workspace, SecurityProfile::ReadOnly) {
+            return Err(KernelError::new(
+                KernelErrorCode::CapabilityDenied,
+                "requested child security profile does not narrow the parent profile",
+            ));
+        }
+        // Do not carry over capabilities that would defeat the inspect profile.
+        // Keep explicit denials even when replacing the other overrides.
+        child.profile = profile;
+        child.overrides = duya_protocol::PolicyOverrides {
+            network: Some(NetworkAccess::Deny),
+            deny_read: parent.overrides.deny_read.clone(),
+            env: Some(EnvPolicy::Clean),
+            caches: Some(CacheMode::Isolated),
+            ..Default::default()
+        };
+    }
     if child_mounts.is_empty() {
-        return Ok(parent.clone());
+        return Ok(child);
     }
     let mut new_roots = Vec::with_capacity(child_mounts.len());
     for cm in child_mounts {
@@ -695,7 +717,6 @@ pub fn attenuate_child_binding(
         });
     }
 
-    let mut child = parent.clone();
     child.workspace.roots = new_roots;
     child.workspace.cwd = child.workspace.roots.first().map(|r| r.path.clone());
     Ok(child)
@@ -769,6 +790,38 @@ mod tests {
         assert_eq!(policy.policy.network, NetworkAccess::Allow);
         assert!(policy.policy.write_roots.is_empty());
         assert_eq!(policy.policy.sandbox, SandboxRequirement::Required);
+    }
+
+    #[test]
+    fn child_can_narrow_workspace_to_inspect_without_inherited_overrides() {
+        let mut parent = sample_binding(SecurityProfile::Workspace);
+        parent.overrides.network = Some(NetworkAccess::Allow);
+        parent.overrides.write_roots = vec!["/tmp/extra-write".into()];
+        parent.overrides.read_roots = vec!["/tmp/extra-read".into()];
+        parent.overrides.env_vars.insert("EXTRA".into(), "1".into());
+        parent.overrides.deny_read = vec!["**/.env".into()];
+        let child = attenuate_child_binding(&parent, &[], Some(SecurityProfile::ReadOnly))
+            .expect("workspace can narrow to read-only");
+        assert_eq!(child.environment, parent.environment);
+        assert_eq!(child.workspace, parent.workspace);
+        assert!(child.overrides.read_roots.is_empty());
+        assert!(child.overrides.env_vars.is_empty());
+        let effective = compile_effective_policy(&child, None, &opts()).unwrap();
+        assert_eq!(effective.policy.network, NetworkAccess::Deny);
+        assert!(effective.policy.write_roots.is_empty());
+        assert!(is_path_denied("/home/dev/repo/.env", effective.policy.read.deny()));
+        assert!(matches!(&effective.policy.read, ReadScope::Roots { roots, .. }
+            if roots == &["/home/dev/repo"]));
+        assert_eq!(
+            attenuate_child_binding(&child, &[], Some(SecurityProfile::Workspace))
+                .unwrap_err().code,
+            KernelErrorCode::CapabilityDenied
+        );
+        assert!(
+            attenuate_child_binding(&child, &[], Some(SecurityProfile::Strict)).is_err(),
+            "strict can write a workspace and is not a subset of inspect"
+        );
+        assert_eq!(attenuate_child_binding(&parent, &[], None).unwrap(), parent);
     }
 
     #[test]

@@ -180,12 +180,22 @@ pub fn validate_child_grants(
             let rank = pattern_rank(&parent.resource_pattern);
             constraints_attenuated(&parent.constraints, &child.constraints)
                 && !parent_grants.iter().any(|restriction| {
+                    let restriction_rank = pattern_rank(&restriction.resource_pattern);
+                    let restriction_precedence = policy_precedence(restriction.policy);
+                    // An overlapping rule that could win for the parent must not
+                    // have its extension constraints bypassed by selecting another
+                    // covering rule. Extensions have no generic subset relation.
+                    let may_replace_extensions = restriction.policy != GrantPolicy::Deny
+                        && restriction.constraints.extra != child.constraints.extra
+                        && (restriction_rank > rank
+                            || restriction_precedence >= policy_precedence(parent.policy));
                     restriction.revoked_at_ms.is_none()
                         && restriction
                             .expires_at_ms
                             .is_none_or(|expiry| expiry > now_ms)
-                        && policy_precedence(restriction.policy) > policy_precedence(child.policy)
-                        && pattern_rank(&restriction.resource_pattern) >= rank
+                        && (restriction_precedence > policy_precedence(child.policy)
+                            || may_replace_extensions)
+                        && restriction_rank >= rank
                         && (pattern_covers(&restriction.resource_pattern, &child.resource_pattern)
                             || pattern_covers(
                                 &child.resource_pattern,
@@ -748,16 +758,35 @@ mod tests {
             expires_at_ms: None,
         };
         child.constraints.extra = serde_json::json!({"environment": {"network": "allow"}});
-        assert!(validate_child_grants(&[parent.clone()], &[child.clone()], 100).is_err());
+        assert!(validate_child_grants(&[parent.clone()], std::slice::from_ref(&child), 100).is_err());
 
         parent.constraints.extra = serde_json::json!({"environment": {"network": "deny"}});
-        assert!(validate_child_grants(&[parent.clone()], &[child.clone()], 100).is_err());
+        assert!(validate_child_grants(&[parent.clone()], std::slice::from_ref(&child), 100).is_err());
 
         child.constraints.extra = GrantConstraints::default().extra;
-        assert!(validate_child_grants(&[parent.clone()], &[child.clone()], 100).is_err());
+        assert!(validate_child_grants(&[parent.clone()], std::slice::from_ref(&child), 100).is_err());
 
         child.constraints.extra = parent.constraints.extra.clone();
         assert!(validate_child_grants(&[parent], &[child], 100).is_ok());
+    }
+
+    #[test]
+    fn spawn_cannot_choose_a_covering_grant_to_bypass_a_winning_extension() {
+        let generic = mk_grant("g1", "*", &["run"], GrantPolicy::Allow);
+        let alternative = mk_grant("g2", "/process", &["run"], GrantPolicy::Allow);
+        let mut restriction = mk_grant("g3", "/process", &["run"], GrantPolicy::Allow);
+        restriction.constraints.extra = serde_json::json!({"environment": {"network": "deny"}});
+        let child = GrantSpec {
+            resource_pattern: "/process".into(),
+            actions: vec!["run".into()],
+            policy: GrantPolicy::Allow,
+            constraints: GrantConstraints::default(),
+            expires_at_ms: None,
+        };
+        assert!(
+            validate_child_grants(&[generic, restriction.clone()], std::slice::from_ref(&child), 100).is_err()
+        );
+        assert!(validate_child_grants(&[restriction, alternative], &[child], 100).is_err());
     }
 
     #[test]

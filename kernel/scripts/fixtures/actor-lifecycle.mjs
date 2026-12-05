@@ -122,6 +122,47 @@ if (state?.pendingApproval) {
       actor_id: msg.payload.target, head_entry_id: null, after_seq: null, limit: 1,
     }), { code: "CAPABILITY_DENIED" });
     await complete(msg, "mock.cross_read_denied", {});
+  } else if (msg.payload.kind === "inspect_parent") {
+    const childGrants = [
+      allow("/fs", ["read", "write"]),
+      allow("/net", ["http"]),
+      allow("/actors", ["spawn"]),
+    ];
+    const inspect = {
+      ...spawnInput("inspect-child", { kind: "inspect_child" }),
+      security_profile: "read_only",
+      grants: childGrants,
+    };
+    await assert.rejects(actors.spawn({
+      ...inspect,
+      idempotency_key: "inspect-bypass",
+      grants: [{
+        ...allow("/process", ["run"]),
+        constraints: { extra: { environment: { network: "allow" } } },
+      }],
+    }), { code: "CAPABILITY_DENIED", message: /environment grant overrides/ });
+    await assert.rejects(actors.spawn({
+      ...inspect, idempotency_key: "host-widen", security_profile: "host",
+    }), { code: "CAPABILITY_DENIED" });
+    const child = await actors.spawn(inspect);
+    await hold(msg, [child.child_actor_id]);
+  } else if (msg.payload.kind === "inspect_child") {
+    assert.equal(boot.workspace.profile, "read_only");
+    assert.equal(boot.workspace.network, "deny");
+    assert.equal((await kernel.invoke("/fs", "read", {
+      path: "/workspace/sentinel.txt", encoding: "utf8",
+    }, { idempotencyKey: "inspect-read" })).output.data, "original");
+    await assert.rejects(kernel.invoke("/fs", "write", {
+      path: "/workspace/sentinel.txt", data: "forbidden", encoding: "utf8",
+      precondition: { mode: "any" }, create_parents: false,
+    }, { idempotencyKey: "blocked-inspect-write" }), { code: "CAPABILITY_DENIED" });
+    await assert.rejects(kernel.invoke("/net", "http", {
+      url: "https://registry.npmjs.org/", method: "GET",
+    }, { idempotencyKey: "blocked-inspect-net" }), { code: "CAPABILITY_DENIED", message: /disallows networking/ });
+    await assert.rejects(actors.spawn({
+      ...spawnInput("wider-grandchild"), security_profile: "workspace",
+    }), { code: "CAPABILITY_DENIED" });
+    await complete(msg, "mock.inspect_attenuated", {});
   } else if (msg.payload.kind === "readonly_child") {
     assert.equal((await kernel.invoke("/fs", "read", {
       path: "/workspace/sentinel.txt", encoding: "utf8",

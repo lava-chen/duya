@@ -2993,6 +2993,17 @@
             "$ref": "#/definitions/ChildMountSpec"
           }
         },
+        "security_profile": {
+          "description": "Optional request to narrow the inherited OS isolation profile.",
+          "anyOf": [
+            {
+              "$ref": "#/definitions/SecurityProfile"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "supervision": {
           "default": {
             "on_child_failure": "notify_parent",

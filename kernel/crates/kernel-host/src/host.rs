@@ -1532,7 +1532,19 @@ impl KernelHost {
         })?;
         let (child_mounts, child_environment) = match &parent.environment {
             Some(parent_env) => {
-                let child_env = attenuate_child_binding(parent_env, &req.mounts)?;
+                let child_env =
+                    attenuate_child_binding(parent_env, &req.mounts, req.security_profile)?;
+                if child_env.profile != parent_env.profile
+                    && req.grants.iter().any(|grant| {
+                        grant.policy != GrantPolicy::Deny
+                            && grant.constraints.extra.get("environment").is_some()
+                    })
+                {
+                    return Err(KernelError::new(
+                        KernelErrorCode::CapabilityDenied,
+                        "a narrower child profile cannot inherit environment grant overrides",
+                    ));
+                }
                 let child_mounts = if !req.mounts.is_empty()
                     && req
                         .mounts
@@ -1567,6 +1579,12 @@ impl KernelHost {
                     validate_child_mounts(&parent.mounts, &req.mounts)?
                 };
                 (child_mounts, Some(child_env))
+            }
+            None if req.security_profile.is_some() => {
+                return Err(KernelError::new(
+                    KernelErrorCode::CapabilityDenied,
+                    "a child cannot select a security profile without a parent environment",
+                ));
             }
             None => (validate_child_mounts(&parent.mounts, &req.mounts)?, None),
         };

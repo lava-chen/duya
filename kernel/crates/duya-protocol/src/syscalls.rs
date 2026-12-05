@@ -13,7 +13,7 @@ use crate::effect::{
     CapabilityGrant, EffectIntentRecord, EffectResolution, GrantSpec, TrapDecision, TrapRecord,
     TrapStatus,
 };
-use crate::environment::{EnvironmentBinding, SecurityPolicy, VisibleWorkspace};
+use crate::environment::{EnvironmentBinding, SecurityPolicy, SecurityProfile, VisibleWorkspace};
 use crate::ids::{
     ActorId, CallId, ChannelSeq, CheckpointSeq, ConnectionId, CorrelationId, EntryId, GrantId,
     JournalSeq, JsonValue, LeaseEpoch, SubscriptionId, TimestampMs, TrapId,
@@ -288,6 +288,10 @@ pub struct SyscallSpawnRequest {
     pub mounts: Vec<ChildMountSpec>,
     #[serde(default)]
     pub grants: Vec<GrantSpec>,
+    /// Optional request to narrow the inherited OS isolation profile.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub security_profile: Option<SecurityProfile>,
     pub budget: Option<BudgetSpec>,
     /// Optional fraction of remaining parent quota in basis points (1..=10000).
     #[serde(default)]
