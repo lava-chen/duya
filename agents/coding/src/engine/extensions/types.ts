@@ -237,7 +237,7 @@ export interface ExecutionStrategy<TControl extends CommonControlState = CommonC
 export type ActorLifecycle<TControl extends CommonControlState = CommonControlState> =
   ExecutionStrategy<TControl>;
 
-export type AgentCommand<TControl extends CommonControlState = CommonControlState> = AgentCommandDescriptor & (
+export type AgentCommand<TControl extends CommonControlState = CommonControlState> = AgentCommandDescriptor & { readonly internal?: true } & (
   | { clientAction: string; execute?: never }
   | { clientAction?: never; execute(argument: string, rt: RuntimeHandle<TControl>, message: ChannelMessage): Promise<string | void> }
 );

@@ -37,6 +37,7 @@ it("runs /compact through the shared command contract and persists a summary wit
   expect(requests).toHaveLength(1);
   const entries = commits.flatMap((c) => c.appendEntries ?? []);
   expect(entries.find((e) => e.kind === "common.commands")?.data).toMatchObject({ commands: expect.arrayContaining([expect.objectContaining({ name: "compact" }), expect.objectContaining({ name: "effort" })]) });
+  expect(entries.find((e) => e.kind === "common.commands")?.data).not.toMatchObject({ commands: expect.arrayContaining([expect.objectContaining({ name: "select-model" })]) });
   expect(entries.find((e) => e.kind === "conversation.compaction")?.data).toMatchObject({ summary: "Goal: fix the parser." });
   expect(entries.find((e) => e.kind === "common.command_result")?.data).toMatchObject({ command: "compact", ok: true });
   expect(entries.some((e) => e.kind === "conversation.user_msg")).toBe(false);

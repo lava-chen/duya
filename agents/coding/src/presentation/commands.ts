@@ -7,7 +7,7 @@ export function getAgentCommands(projection: Pick<SessionProjection, "entries">)
   const entry = [...projection.entries].reverse().find((e) => e.kind === AGENT_COMMANDS_ENTRY);
   if (!entry?.data || typeof entry.data !== "object" || Array.isArray(entry.data)) return [];
   try {
-    return parseAgentCommands(entry.data.commands);
+    return parseAgentCommands(entry.data.commands).filter(command => command.name !== CODING_SELECT_MODEL_COMMAND);
   } catch {
     return [];
   }
@@ -54,8 +54,7 @@ export async function selectSessionModelProfile(
   timeoutMs = 8_000,
 ): Promise<void> {
   // Fresh Coding actors advertise their commands only on first activation.
-  if (session.protocol !== CODING_PROTOCOL_ID &&
-      !getAgentCommands(session.store.getSnapshot()).some(c => c.name === CODING_SELECT_MODEL_COMMAND)) {
+  if (session.protocol !== CODING_PROTOCOL_ID) {
     throw new Error("This session does not support switching model profiles");
   }
   const { seq } = await session.send({ kind: AGENT_COMMAND_MESSAGE, command: CODING_SELECT_MODEL_COMMAND, argument: profileId });

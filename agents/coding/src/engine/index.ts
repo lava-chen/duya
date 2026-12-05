@@ -234,6 +234,7 @@ export async function createCodingAgentDefinition(
     extensions,
     commands: [codingPermissionCommand, {
       name: CODING_SELECT_MODEL_COMMAND,
+      internal: true,
       description: "Use a saved model profile for this session",
       argument: "<profileId>",
       required: true,

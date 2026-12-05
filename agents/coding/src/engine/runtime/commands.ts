@@ -4,7 +4,7 @@ import { isCancelledError, type AgentCommand, type RuntimeHandle } from "../exte
 import type { CommonControlState } from "../../protocol.js";
 
 export async function publishCommands<T extends CommonControlState>(rt: RuntimeHandle<T>, commands: AgentCommand<T>[]): Promise<void> {
-  const descriptors = parseAgentCommands(commands);
+  const descriptors = parseAgentCommands(commands.filter(command => !command.internal));
   const previous = [...rt.entries].reverse().find((e) => e.kind === AGENT_COMMANDS_ENTRY);
   const data = { kind: AGENT_COMMANDS_ENTRY, commands: descriptors };
   if (previous?.data && typeof previous.data === "object" && !Array.isArray(previous.data)) {
