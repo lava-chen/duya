@@ -1,9 +1,9 @@
 # CLI terminal rendering
 
-The CLI owns the terminal interface under `apps/cli/src/tui/`. The former
-`@duya/tui` workspace has been folded into the application because it has a
-single runtime consumer. Its input parser, terminal lifecycle, grid compositor,
-surfaces, editor, and focus handling live in `engine/`.
+For commands and setup, see the [client guide](clients.md#tui). This page covers
+terminal rendering internals. The CLI owns the terminal engine under
+`apps/cli/src/tui/`; `@duya/tui` remains the shared extension SDK. The app
+engine owns terminal input, lifecycle, composition, and focus.
 
 ## Markdown Phase 1
 
@@ -206,8 +206,4 @@ or an HTML/offset ambiguity can keep a large suffix mutable. Phase 2 therefore
 does not guarantee O(delta) work for arbitrary Markdown or introduce a
 state-stack syntax highlighter.
 
-The repository-wide typecheck currently stops in `packages/ui`, with missing
-retired modules including `@duya/agent-protocol`, `@duya/client-core`, and
-`@duya/plugin-core`, plus AI export mismatches. The CLI's targeted build and
-source typecheck pass independently. No interactive terminal acceptance run was
-performed for this change.
+For current regression commands, see the [developer guide](developing.md#validate-a-change).

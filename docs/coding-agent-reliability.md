@@ -8,10 +8,28 @@ The working input budget reserves output and estimation headroom before applying
 
 `config.maxSteps` is a per-turn model-step budget (default 24). Explicit `createCodingAgentDefinition(..., { maxSteps })` options take precedence. A completed response and its step count are committed together. An approval or process restart does not reset it. The last admitted tool batch can finish; if an additional model call would exceed the budget, the agent records `STEP_BUDGET_EXHAUSTED` and waits for the next user message. The new turn uses the persisted conversation rather than rerunning the prior tool batch.
 
-## Boundaries still to verify or build
+## Background processes and delegated results
 
-- Add provider-specific token counting where supported, broader attachment ingestion and replay, and real benchmark fixtures for long conversations and model switching. Keep provider metering in AI and compaction strategy in Coding.
-- Confirm real-daemon recovery for unknown side effects before enabling unattended retries. An unknown effect is not proof that the command never ran. Use an end-to-end replay fixture covering interruption before execution, after side effect but before settlement, and after settlement.
-- Keep the PTY/job handle, stdin, attach, cancel, and isolation in Kernel. The current `/process.run` interface does not supply a reconnectable job. Coding should expose model tools over that kernel contract, not manage host processes directly.
-- Initial rule discovery uses the working directory's workspace ancestry. Discovering deeper rules as the agent starts working in additional directories remains a separate task.
-- Build Explorer and Worker from explicit permissions and result delivery first. Add waiting, stopping, and worktree handoff before parallel writes; a general swarm is not required.
+The Kernel owns bounded Bash jobs and records their terminal outcome. If a
+daemon restarts without a confirmed outcome, the job becomes `unknown`, not
+eligible for automatic replay. Coding records the job's state for client
+display without treating completion as a new user message or model turn.
+
+For a child task, Coding tracks the child Actor ID and current task ID and
+uses the Kernel's atomic wait. An explicit matching receipt or a terminal
+child can resolve a wait; an idle reusable child is not itself a completion.
+The Kernel prevents stale leases from committing, but it cannot guarantee
+that an upstream model request executes exactly once across a crash.
+
+The [joint regression](coding-tasks.md#verify-from-source) covers same-ID
+detach, log recovery after client reconnect, a single child receipt, and
+parent cancellation without an automatic model turn. It uses a real Kernel
+and local scripted model responses.
+
+## Limits and further work
+
+- Prefer provider-specific token counting when available. Context estimates are not upstream tokenizer results.
+- Confirm effects before rerunning an unknown command. A durable outcome notice is not a rollback mechanism.
+- Managed Bash has bounded logs but no PTY, stdin, or process reattachment after Kernel restart.
+- Worktrees are an explicit workspace operation. Delegating to multiple Workers does not isolate their writes into separate worktrees.
+- Initial rule discovery uses workspace ancestry; deeper rule discovery as a task enters additional directories is a separate capability.

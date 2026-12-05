@@ -10,6 +10,7 @@ apps/
 packages/
   ai/                       Model providers, protocol adapters, auth, and catalog (@duya/ai)
   client/                   Kernel-native client core and local host bootstrapper (@duya/client)
+  mcp/                      MCP transport, supervision, and provider adapters
   plugin/                   Unified plugin manifest, activation plan, and Node loader (@duya/plugin)
   tui/                      Terminal interface SDK for agents and TUI extensions (@duya/tui)
   ui/                       GUI SDK, React primitives, and semantic styles (@duya/ui)
@@ -43,7 +44,7 @@ Product and agent packages share the Kernel SDKs and client projections.
 The main npm package dependencies are declared in workspace manifests. Avoid
 documenting removed package directories as active workspaces: the current
 shared infrastructure packages are `@duya/ai`, `@duya/client`,
-`@duya/tui`, and `@duya/ui`;
+`@duya/mcp`, `@duya/plugin`, `@duya/tui`, and `@duya/ui`;
 official agents live under `agents/*` (currently `@duya/agent-coding`) and
 use the SDK and own their runtime and presentation. The CLI distribution selects `@duya/agent-coding` as its default
 Agent. `@duya/client` and the CLI TUI runtime stay independent of concrete agents.

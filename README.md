@@ -4,6 +4,18 @@
 
 > **Current source vs. downloads:** The source on `master` runs agents through `duya-kerneld`. The older `v0.x` GitHub downloads are from the previous TypeScript Host generation, including the release labeled “Latest.” They do not represent the current Kernel workbench. [Version history and archived downloads](docs/release-history.md).
 
+## Start here
+
+| Goal | Guide |
+| --- | --- |
+| Build from source and get a first reply | [Quickstart](docs/quickstart.md) |
+| Set up Desktop, TUI, or Web | [Client guide](docs/clients.md) |
+| Run a background Bash job or delegate to a child | [Coding task guide](docs/coding-tasks.md) |
+| Write a Harness, build a client, or contribute | [Developer guide](docs/developing.md) |
+| Diagnose a startup, model, or task error | [Troubleshooting](docs/troubleshooting.md) |
+
+[Browse all documentation](docs/README.md).
+
 ## Architecture
 
 ```mermaid
@@ -61,40 +73,6 @@ duya/
 ├── docs/                        # Architecture and project documentation
 └── scripts/                     # Workspace builds, ABI checks, and plugin tools
 ```
-
-## Getting started
-
-### Prerequisites
-
-- Node.js 22 or newer and npm
-- Rust stable for Kernel development
-
-### Build and verify
-
-Run TypeScript workspace commands from the repository root:
-
-```bash
-npm ci
-npm run typecheck
-npm test
-```
-
-Run Kernel commands from the repository root:
-
-```bash
-npm run kernel:check
-npm run kernel:test
-npm run kernel:build
-npm run kernel:conformance
-```
-
-### Run a product locally
-
-Build `duya-kerneld` with `npm run kernel:build` before starting the local clients.
-
-- **Desktop:** from a clean checkout, install the Electron binary with `node node_modules/electron/install.js`, then run `npm run electron:dev`. The shell can attach to a protected local Kernel or launch one. A compatible binary can also be set via `DUYA_KERNEL_BIN`.
-- **CLI/TUI:** run `npm run build:cli` and `npm run dev:tui`. The CLI starts or reuses a local daemon via Unix socket. Type `/` to browse commands, or use `npm run dev:tui -- --inline` for native terminal scrollback.
-- **Web:** run `npm run build:web` and `npm run web-app` (default `127.0.0.1:5174`). In **Settings → Kernel**, connect to an already-running daemon using its authenticated loopback WebSocket URL and token. The static server does not start a daemon or proxy the Kernel connection. To use Coding, the daemon must also have the Coding Harness and a model provider configured.
 
 ## Status and limits
 

@@ -1,0 +1,38 @@
+# Desktop, TUI, and Web
+
+All three clients use the Rust Kernel. They do not automatically see the same sessions if they point at different daemons or data directories. A Coding session needs a registered Coding Harness and a working model provider on the connected Kernel.
+
+| Client | Local start | Kernel connection |
+| --- | --- | --- |
+| TUI | `npm run build:cli`, then `npm run dev:tui` | Starts or reuses a local daemon through a Unix socket. |
+| Desktop | `npm run electron:dev` | Starts an embedded Kernel or attaches to a compatible protected endpoint. |
+| Web | `npm run build:web`, then `npm run web-app` | Serves the UI on loopback; connects to a separately running authenticated Kernel. |
+
+Build the daemon first with `npm run kernel:build`. The commands assume the [Quickstart](quickstart.md) prerequisites.
+
+## Desktop
+
+1. If the Electron binary is missing, run `node node_modules/electron/install.js` from the repository root.
+2. Run `npm run electron:dev`. If the binary cannot be found, set `DUYA_KERNEL_BIN` to the absolute path of the matching `duya-kerneld`.
+3. In **Settings → Models & providers**, choose **Add model** when supported by the current host. Select the provider and model. If the dialog offers **Test connection**, verify the key before saving. Configure provider sign-in in the TUI if the Desktop host cannot add the account.
+4. Open the Coding Harness and start a session for a workspace. Keep the default approval behavior until you have checked the session's scope.
+
+When Desktop launches a Kernel, it owns that process; quitting the app can stop its jobs. When Desktop attaches to an external Kernel, closing the app does not stop that external daemon. See [what survives a disconnect](coding-tasks.md#what-survives-a-disconnect).
+
+## TUI
+
+- Type `/` to browse actions. `/login` configures a provider; `/model` selects a profile or reasoning effort when supported.
+- `/switch <session ID>` switches to an existing session or known child. Use the full Actor ID when a prefix is ambiguous.
+- `npm run dev:tui -- --inline` starts the TUI with native terminal scrollback.
+- For one prompt without opening the TUI, use `node apps/cli/dist/index.js run --prompt "Reply with Ready." --print`; use `--json` instead for event output. These flags do not turn pending approvals into approvals.
+
+## Web
+
+For a local source preview, start the current CLI/TUI with a working model and leave it open. When the CLI starts a new shared daemon, it publishes an owner-only endpoint descriptor, `kernel-endpoint.json`, under `DUYA_DATA_DIR` (default `~/.duya`). Use a protected Kernel started by the same user. Reusing an existing Unix-socket-only daemon does not add a WebSocket endpoint to it.
+
+1. In another shell, run `npm run build:web` and `npm run web-app`.
+2. Open `http://127.0.0.1:5174` (`DUYA_WEB_PORT` overrides the port).
+3. Open **Settings → Kernel → External Kernel → Configure**. Enter the protected local WebSocket address and connection token. For a CLI-managed daemon, these are the `wsUrl` and `token` fields of the owner-only descriptor. Do not paste the token into prompts, logs, or issue reports.
+4. Verify that the app shows **Kernel connected**, then open Coding. If only the connection works, confirm that the target Kernel has the Coding Harness and a usable model profile.
+
+The static server is not a Kernel launcher, credential proxy, or remote multi-user gateway. Keep this workflow on loopback.

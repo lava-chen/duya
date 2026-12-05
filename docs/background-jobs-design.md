@@ -1,5 +1,8 @@
 # Duya 后台任务设计
 
+> Design history. For the current user workflow and verification commands, see
+> [Background tasks and sub-agents](coding-tasks.md).
+
 状态：已实现显式后台 Bash 和 Coding 收件箱的首版子集。下文保留完整设计目标，实际范围以文末实现进度为准。
 
 ## 参考实现
@@ -87,8 +90,8 @@ Coding。前台 Bash 不变；远程、无沙箱环境不支持后台模式。
 
 Kernel 在同一事务中提交启动记录和幂等启动回执；结束时把状态与有界输出
 投递给所属 Actor。Kernel 重启时把未确认的任务记为 `unknown`，不会重跑。
-Coding 将真实启动或结束记录投影到 Web/Desktop 右侧「后台任务」面板，
-也在同一面板展示子 Agent 终态回报。Bash 完成只更新视图，不启动模型轮次，
+Coding 将真实启动或结束记录投影到 Web/Desktop 右侧「后台任务」面板。
+子 Agent 的任务状态与结果可通过 Coding 时间线和子任务卡查看。Bash 完成只更新视图，不启动模型轮次，
 不会把输出当成用户消息。子 Agent 的既有显式等待仍能按原工具调用续跑。
 
 首版面板是会话视图，不是全局进程管理器；当时尚不包含逐任务停止、持久输出游标、

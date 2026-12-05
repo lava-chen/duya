@@ -1,0 +1,36 @@
+# Developer guide
+
+Choose the SDK by what your process owns. A Harness runs inside a Kernel-managed actor; a Client connects to the control plane. Neither needs to embed the Rust scheduler.
+
+| Goal | Start with | Source example |
+| --- | --- | --- |
+| Write a TypeScript Harness | [Harness SDK](../sdk/typescript/packages/harness-sdk/README.md) | [Minimal TypeScript harness](../kernel/examples/pi-minimal-ts/index.mjs) |
+| Write a Python Harness | [Python package](../sdk/python/pyproject.toml) | [Planner loop](../examples/planner-loop-py/main.py) |
+| Build a client that observes actors and handles approvals | [Client SDK](../sdk/typescript/packages/client-sdk/README.md) | [Actor tree observer tests](../sdk/typescript/packages/client-sdk/test/tree.test.mjs) |
+| Implement a model-capability provider | [Protocol specification](../kernel/docs/spec.md) | [TypeScript model provider](../examples/model-provider-ts/server.mjs) |
+| Ship a Coding-style Agent with UI/TUI contributions | [Repository architecture](architecture.md) | [Coding plugin manifest](../agents/coding/duya-plugin.json) |
+
+## Durable Harness loop
+
+1. Connect and bootstrap the current actor lease. Recover checkpoint state and reconcile unresolved effects; do not blindly rerun effects with unknown outcomes.
+2. Receive a message, then invoke only capabilities the actor has been granted. Use trap handling for approvals rather than treating an approval request as a tool failure or a success.
+3. Commit the state update, entries, and exact consumed message sequences together. Store small control state in the checkpoint and append growing history as entries.
+4. Park when you need new input or a condition. For child tasks, use the SDK's atomic wait primitive. A client disconnect is not an authority to start an extra model turn.
+
+Read the [Harness implementation notes](../kernel/docs/harness-implementation-notes.md) and [Kernel specification](../kernel/docs/spec.md) for recovery and conflict rules. A working low-level example is not a promise that a third-party Harness can bypass product registration, permissions, or model provisioning.
+
+## Validate a change
+
+Run from the repository root:
+
+| Scope | Command |
+| --- | --- |
+| Workspace imports and type boundaries | `npm run check` and `npm run typecheck` |
+| TypeScript behavior | `npm test`, or `npx vitest run <test-file>` for a targeted change |
+| Rust and protocol | `npm run kernel:check`, `npm run kernel:test`, `npm run kernel:codegen:check` |
+| Kernel behavior across processes | `npm run kernel:conformance` on a Linux environment with Bubblewrap for isolation gates |
+| SDK distribution | `npm run verify:packages` |
+| Coding Bash and sub-agent flow | [Joint regression](coding-tasks.md#verify-from-source) |
+| Desktop build and smoke | `npm run test:e2e` |
+
+If you change schema definitions, run `npm run kernel:codegen` and check the generated changes rather than editing generated TypeScript by hand.
