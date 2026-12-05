@@ -207,3 +207,24 @@ does not guarantee O(delta) work for arbitrary Markdown or introduce a
 state-stack syntax highlighter.
 
 For current regression commands, see the [developer guide](developing.md#validate-a-change).
+
+### Local Codex prompt-cache diagnostics
+
+For troubleshooting only, enable the opt-in marker in the Duya data directory
+(default: `~/.duya`):
+
+```sh
+touch ~/.duya/prompt-cache-diagnostics.enabled
+```
+
+The shared model provider must be running a build that includes this feature.
+With the marker present, completed requests to the official Codex endpoint append
+to `prompt-cache-diagnostics.jsonl`. It records input/cache token counts, the
+length of the common wire-input prefix, and which request sections changed.
+It compares input items, not server tokenization, and cannot observe upstream
+cache routing. The first request per session has no comparison.
+
+Only a process-local pseudonym and comparison metadata are written; no prompt
+text, tool output, response IDs, or credentials are recorded. The file is
+owner-only and stops accepting records at 256 KiB. Remove the marker to turn
+diagnostics off without restarting the provider.

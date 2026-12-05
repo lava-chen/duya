@@ -387,10 +387,17 @@ export const openAiResponsesAdapter: ModelAdapter = {
     };
     if (profile.apiKey) headers.authorization = `Bearer ${profile.apiKey}`;
 
+    const requestBody = JSON.stringify(opts?.transformBody ? opts.transformBody(body, req) : body);
+    const finalHeaders = requestHeaders(headers, opts?.headers);
+    const reportCache = codexAffinity && opts?.sessionAffinityKey
+      ? opts.promptCacheDiagnostics?.({
+        session: opts.sessionAffinityKey, url, body: requestBody, routingSessionId: finalHeaders.get("session-id"),
+      })
+      : undefined;
     const resp = await fetchResponse(fetchFn, url, {
       method: "POST",
-      headers: requestHeaders(headers, opts?.headers),
-      body: JSON.stringify(opts?.transformBody ? opts.transformBody(body, req) : body),
+      headers: finalHeaders,
+      body: requestBody,
       signal: opts?.signal,
     });
 
@@ -413,10 +420,12 @@ export const openAiResponsesAdapter: ModelAdapter = {
       }
       const content = blocksFromJsonResponse(json.output);
       const hasToolUse = content.some((b) => b.type === "tool_use");
+      const usage = buildResponsesUsage(profile, json.usage, opts?.estimateCost !== false);
+      reportCache?.(json.usage?.input_tokens === undefined ? undefined : usage);
       return {
         content,
         stopReason: mapStopReason(json.status, json.incomplete_details?.reason, hasToolUse),
-        usage: buildResponsesUsage(profile, json.usage, opts?.estimateCost !== false),
+        usage,
         model: profile.upstreamModel,
         ...(json.id ? { responseId: json.id } : {}),
       };
@@ -667,10 +676,12 @@ export const openAiResponsesAdapter: ModelAdapter = {
     const content = finalizeSlots(orderedSlots);
     const hasToolUse = content.some((b) => b.type === "tool_use");
 
+    const usage = buildResponsesUsage(profile, usagePayload, opts?.estimateCost !== false);
+    reportCache?.(usagePayload?.input_tokens === undefined ? undefined : usage);
     return {
       content,
       stopReason: mapStopReason(terminalStatus, incompleteReason, hasToolUse),
-      usage: buildResponsesUsage(profile, usagePayload, opts?.estimateCost !== false),
+      usage,
       model: profile.upstreamModel,
       ...(responseId ? { responseId } : {}),
     };

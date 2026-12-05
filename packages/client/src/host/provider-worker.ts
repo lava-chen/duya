@@ -1,7 +1,7 @@
 import { attachmentResolver } from "./attachment-store.js";
 import fs from "node:fs";
 import path from "node:path";
-import { startModelProviderServer } from "@duya/ai/provider";
+import { createPromptCacheDiagnostics, startModelProviderServer } from "@duya/ai/provider";
 import { resolvePersistedModelProfile, type RegisteredModelProfile } from "./config.js";
 import { createHostModelRuntime } from "./providers.js";
 
@@ -20,7 +20,10 @@ async function main(): Promise<void> {
   }
   const cfg = JSON.parse(raw) as WorkerConfig;
   const runtime = cfg.dataDir ? createHostModelRuntime(cfg.dataDir) : undefined;
+  const diagnosticsPath = cfg.dataDir ? path.join(cfg.dataDir, "prompt-cache-diagnostics") : undefined;
   const handle = await startModelProviderServer({
+    promptCacheDiagnostics: diagnosticsPath ? createPromptCacheDiagnostics(diagnosticsPath + ".jsonl",
+      () => fs.existsSync(diagnosticsPath + ".enabled")) : undefined,
     socketPath: cfg.socketPath,
     prefix: cfg.prefix,
     profiles: cfg.profiles,

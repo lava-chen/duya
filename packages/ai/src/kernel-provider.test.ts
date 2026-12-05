@@ -3,7 +3,7 @@ import net from "node:net";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
-import { startModelProviderServer } from "./kernel-provider.js";
+import { createPromptCacheDiagnostics, startModelProviderServer } from "./kernel-provider.js";
 import { ModelRuntime } from "./runtime.js";
 import type { AuthAccount } from "./auth/types.js";
 import type { ModelCompleteRequest } from "./schema.js";
@@ -70,7 +70,9 @@ describe("startModelProviderServer", () => {
       async delete() {},
     });
     const captured: { url: string; body: Record<string, unknown>; headers: Headers }[] = [];
+    const diagnosticsFile = path.join(dir, "diagnostics.jsonl");
     const server = await startModelProviderServer({
+      promptCacheDiagnostics: createPromptCacheDiagnostics(diagnosticsFile),
       socketPath: path.join(dir, "model.sock"),
       runtime,
       profiles: [
@@ -145,6 +147,13 @@ describe("startModelProviderServer", () => {
       expect(initial).not.toHaveProperty("cacheReadTokens");
       expect(resumed).toMatchObject({ inputTokens: 1500, cacheReadTokens: 0 });
       expect(fork).toMatchObject({ inputTokens: 500, cacheReadTokens: 1000 });
+      const lines = fs.readFileSync(diagnosticsFile, "utf8").trim().split("\n").map(line => JSON.parse(line));
+      expect(lines).toHaveLength(4);
+      expect(lines[0]).toMatchObject({ comparison: null, cachedTokens: null });
+      expect(lines[1]).toMatchObject({ comparison: { priorInputItems: 2, commonInputItems: 2, changedSections: [] }, cachedTokens: 0 });
+      expect(lines[2]).toMatchObject({ comparison: null, cachedTokens: 1000 });
+      expect(lines[2].session).not.toBe(lines[0].session);
+      expect(lines[3].comparison.changedSections).toContain("routing");
     } finally { await server.close(); }
   });
 

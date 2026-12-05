@@ -1,4 +1,5 @@
 import { AIError, httpError } from "../errors.js";
+import type { PromptCacheDiagnostics } from "../prompt-cache-diagnostics.js";
 import type { ModelProfileConfig } from "../registry.js";
 import type { ModelCompleteRequest, ModelCompleteResponse, ModelStreamDelta } from "../schema.js";
 
@@ -9,6 +10,7 @@ export interface ModelAdapterOptions {
   headers?: Record<string, string | null>;
   /** Opaque, stable affinity hint from the hosting runtime; never a model input. */
   sessionAffinityKey?: string;
+  promptCacheDiagnostics?: PromptCacheDiagnostics;
   transformBody?: (body: Record<string, unknown>, request: ModelCompleteRequest) => Record<string, unknown>;
   /**
    * When false (set by `ModelRuntime`), adapters return raw token usage and any

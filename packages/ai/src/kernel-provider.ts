@@ -5,11 +5,13 @@ import type { JsonValue, ResourceDescriptor, UsageTotals, WireFrame } from "@duy
 import { anthropicAdapter } from "./adapters/anthropic.js";
 import { openAiAdapter } from "./adapters/openai.js";
 import { AIError } from "./errors.js";
+import type { PromptCacheDiagnostics } from "./prompt-cache-diagnostics.js";
 import type { ModelRuntime } from "./runtime.js";
 import type { ModelProfile } from "./schema.js";
 import type { ModelProfileConfig } from "./registry.js";
 import type { ModelCompleteRequest, ModelStreamDelta } from "./schema.js";
 import { resolveLocalAttachments, type ModelAttachmentResolver } from "./local-attachment.js";
+export { createPromptCacheDiagnostics } from "./prompt-cache-diagnostics.js";
 export type { ModelAttachmentResolver } from "./local-attachment.js";
 
 export interface StartModelProviderOptions {
@@ -21,6 +23,7 @@ export interface StartModelProviderOptions {
   prefix?: string;
   fetchImpl?: typeof fetch;
   resolveAttachment?: ModelAttachmentResolver;
+  promptCacheDiagnostics?: PromptCacheDiagnostics;
 }
 
 export interface ModelProviderServerHandle {
@@ -198,7 +201,7 @@ export async function startModelProviderServer(
         const sessionAffinityKey = typeof payload.actor_id === "string" && payload.actor_id.length > 0
           ? createHash("sha256").update("duya:model-cache:v1\0").update(payload.actor_id).digest("hex")
           : undefined;
-        const callOptions = { signal: ac.signal, onDelta, fetchImpl: options.fetchImpl, sessionAffinityKey };
+        const callOptions = { signal: ac.signal, onDelta, fetchImpl: options.fetchImpl, sessionAffinityKey, promptCacheDiagnostics: options.promptCacheDiagnostics };
         const completion = Promise.resolve().then(async () => {
           const req = await resolveLocalAttachments(parseCompleteRequest(payload.args), payload.actor_id, options.resolveAttachment);
           // ModelProfileConfig also declares an optional providerId, so discriminate on accountId.
