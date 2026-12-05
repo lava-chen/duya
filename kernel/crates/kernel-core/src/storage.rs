@@ -340,6 +340,18 @@ pub trait KernelStorage: Send + Sync {
     ) -> Result<AdmitMessageOutcome, KernelError>;
     fn admit_message(&self, params: AdmitMessageParams)
     -> Result<AdmitMessageOutcome, KernelError>;
+    /// Record the job and its idempotent launch reply in a single transaction.
+    fn start_process_job(&self, job_id: String, launch: SettleEffectParams) -> Result<(), KernelError>;
+    /// Persist one terminal event and remove the active recovery marker atomically.
+    fn finish_process_job(
+        &self,
+        job_id: &str,
+        outcome: JsonValue,
+        now_ms: TimestampMs,
+    ) -> Result<Option<(ActorId, AdmitMessageOutcome)>, KernelError>;
+    /// This daemon is the sole owner of the data directory; these jobs belonged to its predecessor.
+    fn recover_process_jobs(&self, now_ms: TimestampMs) -> Result<(), KernelError>;
+
     fn deliver_next_message(
         &self,
         fence: &LeaseFence,

@@ -68,6 +68,11 @@ pub async fn run_uds_server_with_ready(
     };
     info!(socket = %host.config.socket_path.display(), "duya-kerneld listening on UDS");
 
+    if let Err(error) = host.storage.recover_process_jobs(KernelHost::now_ms()) {
+        let _ = std::fs::remove_file(path);
+        let _ = std::fs::remove_file(&harness_path);
+        return Err(error);
+    }
     host.spawn_scheduler_loop(shutdown.clone());
     if let Some(ready) = ready {
         let _ = ready.send(());
@@ -103,6 +108,7 @@ pub async fn run_uds_server_with_ready(
         }
     }
 
+    host.stop_background_processes().await;
     let _ = std::fs::remove_file(&host.config.socket_path);
     let _ = std::fs::remove_file(&harness_path);
     Ok(())

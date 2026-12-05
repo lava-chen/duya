@@ -1499,12 +1499,91 @@ pub fn send_actor_message(
     )
 }
 
+/// Keep the bounded durable marker and the launch reply inseparable. If the
+/// daemon goes away after this commit, recovery reports unknown, not a retry.
+pub fn start_process_job(
+    conn: &Connection,
+    job_id: &str,
+    launch: SettleEffectParams,
+) -> Result<(), KernelError> {
+    const MAX_JOBS_PER_ACTOR: i64 = 4;
+    const MAX_JOBS_PER_DAEMON: i64 = 32;
+    let total: i64 = conn.query_row("SELECT COUNT(*) FROM process_jobs", [], |r| r.get(0)).map_err(db_err)?;
+    let owned: i64 = conn.query_row(
+        "SELECT COUNT(*) FROM process_jobs WHERE actor_id = ?1",
+        [&launch.fence.actor_id],
+        |r| r.get(0),
+    ).map_err(db_err)?;
+    if owned >= MAX_JOBS_PER_ACTOR || total >= MAX_JOBS_PER_DAEMON {
+        return Err(KernelError::new(KernelErrorCode::QuotaExceeded, "background process job limit reached"));
+    }
+    conn.execute(
+        "INSERT INTO process_jobs(job_id, actor_id) VALUES (?1, ?2)",
+        params![job_id, launch.fence.actor_id],
+    ).map_err(db_err)?;
+    settle_effect(conn, launch)?;
+    Ok(())
+}
+
+pub fn finish_process_job(
+    conn: &Connection,
+    job_id: &str,
+    outcome: JsonValue,
+    now_ms: TimestampMs,
+) -> Result<Option<(ActorId, AdmitMessageOutcome)>, KernelError> {
+    let Some(actor_id): Option<String> = conn.query_row(
+        "DELETE FROM process_jobs WHERE job_id = ?1 RETURNING actor_id",
+        [job_id],
+        |r| r.get(0),
+    ).optional().map_err(db_err)? else {
+        return Ok(None);
+    };
+    let Some(actor) = get_actor(conn, &actor_id)? else {
+        return Ok(None);
+    };
+    if actor.status.is_terminal() || actor.kill_requested {
+        return Ok(None);
+    }
+    let mut payload = outcome;
+    payload["kind"] = json!("process_job_exited");
+    payload["job_id"] = json!(job_id);
+    let admitted = admit_message(conn, AdmitMessageParams {
+        actor_id: actor_id.clone(),
+        idempotency_key: format!("process_job_exited:{job_id}"),
+        priority: MessagePriority::Control,
+        sender: SenderIdentity { kind: SenderKind::System, id: "kernel".into() },
+        correlation_id: None,
+        causation_ref: None,
+        payload,
+        now_ms,
+    })?;
+    Ok(Some((actor_id, admitted)))
+}
+
+pub fn recover_process_jobs(conn: &Connection, now_ms: TimestampMs) -> Result<(), KernelError> {
+    let job_ids = {
+        let mut stmt = conn.prepare("SELECT job_id FROM process_jobs ORDER BY job_id").map_err(db_err)?;
+        stmt.query_map([], |r| r.get::<_, String>(0)).map_err(db_err)?
+            .collect::<Result<Vec<_>, _>>().map_err(db_err)?
+    };
+    for job_id in job_ids {
+        finish_process_job(conn, &job_id, json!({
+            "status": "unknown",
+            "error": "Kernel restarted before recording the outcome; command was not restarted",
+        }), now_ms)?;
+    }
+    Ok(())
+}
+
 /// Transaction B1: unified idempotent channel admission.
 pub fn admit_message(
     conn: &Connection,
     p: AdmitMessageParams,
 ) -> Result<AdmitMessageOutcome, KernelError> {
-    if p.sender.kind != SenderKind::System && p.idempotency_key.starts_with("child_exited:") {
+    if p.sender.kind != SenderKind::System
+        && (p.idempotency_key.starts_with("child_exited:")
+            || p.idempotency_key.starts_with("process_job_exited:"))
+    {
         return Err(KernelError::new(
             KernelErrorCode::InvalidArgument,
             "reserved mailbox idempotency key",
