@@ -3,7 +3,7 @@
  */
 import { fixtureSessionHub, fixtureSessionStore } from "../testing";
 import React from "react";
-import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { type SessionSummary } from "@duya/plugin/session";
 import { createInitialProjection } from "../../presentation/projection";
@@ -15,7 +15,7 @@ afterEach(() => {
 });
 
 describe("@duya/ui extension-driven WorkbenchShell & SandboxIframeHost", () => {
-  it("renders sidebar sections, opens the workspace drawer from extensions, and runs command palette", () => {
+  it("renders sidebar sections, opens the workspace drawer from extensions, and runs command palette", async () => {
     const customExt: UiExtension = {
       name: "ext.custom-workbench",
       register(api) {
@@ -97,7 +97,7 @@ describe("@duya/ui extension-driven WorkbenchShell & SandboxIframeHost", () => {
     const input = screen.getByLabelText("Message input");
     fireEvent.change(input, { target: { value: "hello workbench" } });
     fireEvent.click(screen.getByRole("button", { name: "Send", exact: true }));
-    expect(onSend).toHaveBeenCalledWith("hello workbench");
+    await waitFor(() => expect(onSend).toHaveBeenCalledExactlyOnceWith("hello workbench"));
 
     // Open command palette and filter custom command.
     fireEvent.click(screen.getByLabelText("Open command palette"));
@@ -134,7 +134,7 @@ it("sends a conversation trait message through the session hub", async () => {
   const view = render(<UiShellHost activated={activateUi({})} hub={hub} />);
   fireEvent.change(screen.getByLabelText("Message input"), { target: { value: "hello" } });
   fireEvent.click(screen.getByRole("button", { name: "Send", exact: true }));
-  expect(send).toHaveBeenCalledWith({ kind: "user_msg", content: [{ type: "text", text: "hello" }] });
+  await waitFor(() => expect(send).toHaveBeenCalledExactlyOnceWith({ kind: "user_msg", content: [{ type: "text", text: "hello" }] }));
   view.unmount(); await hub.dispose();
 });
 
@@ -147,7 +147,7 @@ it("sends a steer payload while the session is running", async () => {
   const view = render(<UiShellHost activated={activateUi({})} hub={hub} />);
   fireEvent.change(screen.getByLabelText("Message input"), { target: { value: "adjust" } });
   fireEvent.click(screen.getByRole("button", { name: "Steer", exact: true }));
-  expect(steer).toHaveBeenCalledWith({ kind: "steer", content: [{ type: "text", text: "adjust" }] });
+  await waitFor(() => expect(steer).toHaveBeenCalledExactlyOnceWith({ kind: "steer", content: [{ type: "text", text: "adjust" }] }));
   view.unmount(); await hub.dispose();
 });
 

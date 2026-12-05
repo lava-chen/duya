@@ -1,5 +1,4 @@
 export { getCodingTuiBashJobs } from "./process-jobs.js";
-import { CODING_MCP_INSTALL_KIND, parseMcpInstallProposal } from "../wire/mcp-install.js";
 export { createConversationTuiExtension } from "./conversation.js";
 export { createArtifactsTuiExtension } from "./artifacts.js";
 export { createInteractionTuiExtension } from "./interaction.js";
@@ -18,6 +17,8 @@ import {
   type TuiRenderContext,
 } from "@duya/tui";
 import {
+  CODING_MCP_INSTALL_KIND,
+  parseMcpInstallProposal,
   CODING_PROTOCOL_ID,
   CODING_QUESTION_UI_KIND,
   CODING_TRAITS,

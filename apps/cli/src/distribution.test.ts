@@ -30,16 +30,28 @@ describe("CLI default Agent and TUI presentation", () => {
 
     expect(policies(resolveCliDistribution().grants)).toEqual({
       "/models/*": "allow",
+      "/actors": "allow",
+      "/actors/*": "allow",
       "/fs": "allow",
       "/process": "ask",
       "/ext/mcp/*": "ask",
     });
     expect(policies(resolveCliDistribution("auto-approve").grants)).toEqual({
       "/models/*": "allow",
+      "/actors": "allow",
+      "/actors/*": "allow",
       "/fs": "allow",
       "/process": "allow",
       "/ext/mcp/*": "allow",
     });
+    for (const mode of ["ask", "auto-approve"] as const) {
+      const grants = resolveCliDistribution(mode).grants;
+      expect(grants.find(rule => rule.resource_pattern === "/actors")).toMatchObject({
+        actions: ["spawn"],
+        constraints: { allowed_harnesses: ["duya-coding"] },
+      });
+      expect(grants.find(rule => rule.resource_pattern === "/actors/*")?.actions).toEqual(["wait"]);
+    }
   });
 
   it("installs the Coding Agent and activates its terminal presentation with plugin discovery disabled", async () => {

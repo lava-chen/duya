@@ -1,5 +1,4 @@
 /** Coding Agent's private persisted records, messages and presentation events. */
-export type { AttachmentOrigin, ContentBlock } from "@duya/ai/schema";
 import { ARTIFACTS_TRAIT_ID, type ArtifactEntry } from "./wire/artifacts.js";
 import {
   CONVERSATION_TRAIT_ID,
@@ -76,6 +75,7 @@ export * from "./wire/conversation.js";
 export * from "./wire/interaction.js";
 
 export * from "./wire/commands.js";
+export { CODING_MCP_INSTALL_KIND, parseMcpInstallProposal } from "./wire/mcp-install.js";
 
 export const CODING_PROTOCOL_ID = "duya.coding/v1" as const;
 

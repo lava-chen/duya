@@ -7,6 +7,7 @@
  */
 
 import type { ContentBlock, ModelStopReason, TokenUsage } from "@duya/ai/schema";
+export type { AttachmentOrigin, ContentBlock } from "@duya/ai/schema";
 import type {
   CommonControlState,
   CommonEntryEnvelope,
