@@ -21,6 +21,9 @@ When Desktop launches a Kernel, it owns that process; quitting the app can stop 
 
 ## TUI
 
+- `/new` starts another session in the current environment and workspace, keeping its effective session configuration.
+- `/new inspect` keeps the current environment and workspace but selects the read-only profile. It drops inherited write and direct-network exceptions; the default process can read the workspace and system runtime, write scratch, and cannot connect to the network. Structured operations still follow their own Kernel authorization.
+
 - Type `/` to browse actions. `/login` configures a provider. In a Coding session, `/model` lists saved profiles first, or use `/model <profile-id>` to switch directly. Switch while idle. The selection belongs to the session and does not change the default for new sessions. Use `/model default` to return to the configured default.
 - A catalog entry must be registered before selection. Reopen the TUI to mount a newly added profile. Local endpoints such as Strata still need their inference server running. Use `/model effort` to adjust reasoning effort.
 - `/switch <session ID>` switches to an existing session or known child. Use the full Actor ID when a prefix is ambiguous.

@@ -1,7 +1,7 @@
 import { getCodingTuiBashJobs } from "@duya/agent-coding/tui-extension";
 import { encodeCodingInput, getSessionModelProfile, selectSessionModelProfile } from "@duya/agent-coding/presentation";
 import path from "node:path";
-import { HOST_PROFILE_NOTICE, parseSecurityProfile } from "../../session-profile.js";
+import { applySessionProfile, HOST_PROFILE_NOTICE, parseSecurityProfile } from "../../session-profile.js";
 import { EditorBuffer } from "../../engine/index.js";
 import type { AuthAccountMeta, ProviderDefinition } from "@duya/ai";
 import type { OAuthInteractionDriver } from "@duya/ai/auth";
@@ -377,8 +377,7 @@ export class TuiController {
       if (!existingPaths.has(root)) roots.push({ path: root, mode: "read_write" });
     }
     const environment = {
-      ...current,
-      profile: profile ?? current.profile,
+      ...(profile ? applySessionProfile(current, profile) : current),
       workspace: { ...current.workspace, roots },
     };
     const root = roots[0];
@@ -754,9 +753,9 @@ export class TuiController {
     if (command === "new") {
       try {
         const argument = slash?.argument.trim();
-        const profile = argument ? parseSecurityProfile(argument) : this.currentEnvironment().profile;
+        const profile = argument ? parseSecurityProfile(argument) : undefined;
         const id = await this.createAndSwitchSession(profile);
-        this.showNotice(profile === "host" ? HOST_PROFILE_NOTICE : `Created session ${id.slice(0, 12)}`);
+        this.showNotice(this.currentEnvironment().profile === "host" ? HOST_PROFILE_NOTICE : `Created session ${id.slice(0, 12)}`);
       } catch (error) {
         this.showNotice(error instanceof Error ? error.message : String(error));
       }

@@ -189,6 +189,30 @@ describe("TuiController", () => {
     }
   });
 
+  it("removes old network and write exceptions when explicitly choosing inspect", async () => {
+    const fake = makeFakeSessionClient();
+    const environment = createLocalWorkspaceBinding("/tmp/current", "workspace");
+    environment.overrides.network = "allow";
+    environment.overrides.write_roots = ["/tmp/extra-write"];
+    environment.overrides.deny_read = ["**/.env", "/private"];
+    fake.environments.set("actor_main", environment);
+    const controller = new TuiController({
+      sessions: fake.client, harnessName: "test-harness", cwd: "/tmp/launch", grants: [],
+    });
+    await controller.init("actor_main");
+    try {
+      await controller.handleInputLine("/new inspect");
+      expect(fake.created[0]?.environment).toMatchObject({
+        environment: environment.environment,
+        workspace: environment.workspace,
+        profile: "read_only",
+        overrides: { network: null, write_roots: [], deny_read: ["**/.env", "/private"] },
+      });
+    } finally {
+      await controller.dispose();
+    }
+  });
+
   it("handles terminal Ctrl+B by detaching the current foreground Bash without cancelling or editing", async () => {
     const jobs: string[] = [];
     let detached = false;

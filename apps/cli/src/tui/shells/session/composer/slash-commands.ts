@@ -25,9 +25,11 @@ const newSessionProfileMenu: SlashMenuItem = {
   description: "Start a new session with a different isolation profile",
   children: [
     ...securityProfiles.map((profile) => ({
-      id: profile,
-      description: profile === "host" ? HOST_PROFILE_NOTICE : `Start a ${profile} session`,
-      value: `/new ${profile}`,
+      id: profile === "read_only" ? "inspect" : profile,
+      description: profile === "host"
+        ? HOST_PROFILE_NOTICE
+        : profile === "read_only" ? "Read-only inspection, no network by default" : `Start a ${profile} session`,
+      value: `/new ${profile === "read_only" ? "inspect" : profile}`,
     })),
   ],
 };
