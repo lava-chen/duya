@@ -131,6 +131,9 @@ pub struct CommitRequest {
     pub events: Vec<UserJournalEventDraft>,
     #[serde(default)]
     pub terminal: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub terminal_result: Option<JsonValue>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, TS)]

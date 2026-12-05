@@ -7,12 +7,14 @@ import { type SessionSummary } from "@duya/client";
 import { HostModelRegistryService } from "@duya/client/host";
 import { ARTIFACTS_TRAIT_ID, CONVERSATION_TRAIT_ID, INTERACTION_TRAIT_ID } from "../../../../../../agents/coding/src/protocol.js";
 import { TuiController } from "./controller.js";
+import { InputParser } from "../../engine/terminal/input-parser.js";
+import type { StateEntryRecord } from "@duya/protocol";
 import { SessionShell } from "./session-shell.js";
 
 const TEST_PROTOCOL_ID = "duya.test-session/v1";
 const TEST_TRAITS = [CONVERSATION_TRAIT_ID, ARTIFACTS_TRAIT_ID, INTERACTION_TRAIT_ID] as const;
 
-function makeFakeSessionClient() {
+function makeFakeSessionClient(processJobs?: OpenSessionHandle["processJobs"]) {
   const calls: string[] = [];
   const stores = new Map<string, SessionStore>();
   const summaries: SessionSummary[] = [
@@ -68,6 +70,7 @@ function makeFakeSessionClient() {
         protocol: TEST_PROTOCOL_ID,
         traits: [...TEST_TRAITS],
         store,
+        ...(processJobs ? { processJobs } : {}),
         async send(payload) {
           calls.push(`send:${actorId}:${JSON.stringify(payload)}`);
           return { seq: 1, actor_woken: true };
@@ -119,7 +122,132 @@ function makeFakeSessionClient() {
   return { client, calls, summaries, getStore };
 }
 
+function bashJob(
+  entrySeq: number,
+  jobId: string,
+  status: string,
+  detached = false,
+  actorId = "actor_main",
+): StateEntryRecord {
+  return {
+    actor_id: actorId,
+    entry_id: `e_bash_${entrySeq}`,
+    parent_id: null,
+    entry_seq: entrySeq,
+    kind: "coding.inbox.item",
+    data: { source: "bash", id: `bash:${jobId}`, jobId, status, detached },
+    created_at_ms: entrySeq,
+  };
+}
+
+function syncJobEntries(store: SessionStore, entries: StateEntryRecord[]): void {
+  const last = entries.at(-1)!;
+  store.dispatch({
+    type: "entries_synced",
+    reply: {
+      cp_seq: last.entry_seq,
+      head_entry_id: last.entry_id,
+      actor_last_entry_seq: last.entry_seq,
+      entries,
+    },
+  });
+}
+
 describe("TuiController", () => {
+  it("handles terminal Ctrl+B by detaching the current foreground Bash without cancelling or editing", async () => {
+    const jobs: string[] = [];
+    let detached = false;
+    const processJobs: OpenSessionHandle["processJobs"] = {
+      async read(id) {
+        jobs.push(`read:${id}`);
+        return { status: "running", detached, next_seq: 0, chunks: [] };
+      },
+      async detach(id) {
+        jobs.push(`detach:${id}`);
+        detached = true;
+      },
+      async cancel(id) {
+        jobs.push(`cancel:${id}`);
+      },
+    };
+    const fake = makeFakeSessionClient(processJobs);
+    const controller = new TuiController({ sessions: fake.client, harnessName: "coding", cwd: "/tmp/ws", grants: [] });
+    await controller.init();
+    const store = fake.getStore("actor_main");
+    syncJobEntries(store, [
+      bashJob(1, "foreground", "running"),
+      bashJob(2, "done", "succeeded"),
+      bashJob(3, "background", "running", true),
+      bashJob(4, "other-actor", "running", false, "other_actor"),
+    ]);
+    controller.insertText("keep this draft");
+    const [event] = new InputParser().feed("\x02");
+    expect(event).toMatchObject({ type: "key", name: "b", ctrl: true });
+    if (!event || event.type !== "key") throw new Error("Expected Ctrl+B");
+    await controller.handleKey(event);
+    expect(jobs).toEqual(["read:foreground", "detach:foreground"]);
+    expect(fake.calls).toEqual([]);
+    expect(controller.getUiState()).toMatchObject({
+      input: "keep this draft",
+      notice: "Bash moved to the background. Use /jobs to check it.",
+    });
+
+    await controller.handleKey(event);
+    expect(jobs).toEqual(["read:foreground", "detach:foreground", "read:foreground"]);
+    expect(controller.getUiState().notice).toContain("already in the background");
+
+    await controller.handleInputLine("/jobs");
+    expect(controller.getUiState().notice).toContain("foreground: running (background)");
+    expect(controller.getUiState().notice).not.toContain("other-actor");
+    await controller.dispose();
+  });
+
+  it("does not detach superseded records or a foreground job that exited before the keypress", async () => {
+    const jobs: string[] = [];
+    const fake = makeFakeSessionClient({
+      async read(id) {
+        jobs.push(`read:${id}`);
+        return { status: "succeeded", detached: false, next_seq: 0, chunks: [] };
+      },
+      async detach(id) { jobs.push(`detach:${id}`); },
+      async cancel(id) { jobs.push(`cancel:${id}`); },
+    });
+    const controller = new TuiController({ sessions: fake.client, harnessName: "coding", cwd: "/tmp/ws", grants: [] });
+    await controller.init();
+    const store = fake.getStore("actor_main");
+    const key = { name: "b", sequence: "\x02", ctrl: true };
+    syncJobEntries(store, [bashJob(2, "done", "succeeded"), bashJob(1, "done", "running")]);
+    await controller.handleKey(key);
+    expect(jobs).toEqual([]);
+    syncJobEntries(store, [bashJob(3, "stale", "running")]);
+    await controller.handleKey(key);
+    expect(jobs).toEqual(["read:stale"]);
+    expect(controller.getUiState().notice).toContain("no longer running");
+    expect(fake.calls).toEqual([]);
+    await controller.dispose();
+  });
+
+  it("reports an unavailable or rejected detach without sending any other session action", async () => {
+    const key = { name: "b", sequence: "\x02", ctrl: true };
+    const detached: string[] = [];
+    const processJobs: OpenSessionHandle["processJobs"] = {
+      async read() { return { status: "running", detached: false, next_seq: 0, chunks: [] }; },
+      async detach(id) { detached.push(id); throw new Error("Process exited"); },
+      async cancel() { throw new Error("Detach must not cancel"); },
+    };
+    for (const jobs of [undefined, processJobs]) {
+      const fake = makeFakeSessionClient(jobs);
+      const controller = new TuiController({ sessions: fake.client, harnessName: "coding", cwd: "/tmp/ws", grants: [] });
+      await controller.init();
+      syncJobEntries(fake.getStore("actor_main"), [bashJob(1, "foreground", "running")]);
+      await controller.handleKey(key);
+      expect(controller.getUiState().notice).toContain("Use /jobs");
+      expect(fake.calls).toEqual([]);
+      await controller.dispose();
+    }
+    expect(detached).toEqual(["foreground"]);
+  });
+
   it("discovers the active harness commands, completes aliases, and sends structured messages", async () => {
     const fake = makeFakeSessionClient();
     const controller = new TuiController({ sessions: fake.client, harnessName: "custom-harness", cwd: "/tmp/ws", grants: [] });

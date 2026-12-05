@@ -1,3 +1,4 @@
+export { getCodingTuiBashJobs } from "./process-jobs.js";
 import { CODING_MCP_INSTALL_KIND, parseMcpInstallProposal } from "../wire/mcp-install.js";
 export { createConversationTuiExtension } from "./conversation.js";
 export { createArtifactsTuiExtension } from "./artifacts.js";

@@ -50,6 +50,7 @@ if (!state) {
     await kernel.commit({
       expectedCheckpointSeq: 0, ackedSeqs: [msg.seq],
       controlState: { finished: true }, terminal: true,
+      terminalResult: { summary: "child completed before the parent waited" },
     });
     await kernel.close();
   } else {
@@ -87,6 +88,7 @@ if (!state) {
         payload: { kind: "idle" },
         idempotency_key: "start-second",
       };
+      await assert.rejects(actors.send({ ...send, idempotency_key: "init:spoof" }), { code: "INVALID_ARGUMENT" });
       const sent = await actors.send(send, { maxAttempts: 2 });
       assert.equal((await actors.send(send)).seq, sent.seq);
       const deadline = Date.now() + 3000;
@@ -115,14 +117,20 @@ if (state) {
     park: { expectedCheckpointSeq: boot.checkpoint?.cp_seq ?? 0, controlState: state, ackedSeqs: acked },
   });
   if (wait.status === "ready") {
+    acked = [];
     assert.equal(wait.correlation_id, "wait-" + state.mode);
     if (state.mode === "any") {
       assert.equal(wait.results[0].cp_seq, 1);
+      const message = await kernel.receive();
+      assert.equal(message.sender.kind, "system");
+      assert.equal(message.payload.child_actor_id, state.children[0]);
+      assert.deepEqual(message.payload.result, { summary: "child completed before the parent waited" });
+      acked = [message.seq];
       const kill = await actors.cancel({ child_actor_id: state.children[1], force: true });
       assert.equal(kill.status, "TERMINATED");
     }
     await kernel.commit({
-      expectedCheckpointSeq: wait.cp_seq,
+      expectedCheckpointSeq: wait.cp_seq, ackedSeqs: acked,
       events: [{ event_type: "mock.wait.complete", payload: wait }],
       terminal: true,
     });

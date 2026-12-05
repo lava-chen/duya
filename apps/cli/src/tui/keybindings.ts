@@ -4,6 +4,7 @@ export type TuiActionId =
   | "new-session"
   | "toggle-raw"
   | "toggle-theme"
+  | "detach-bash"
   | "cancel"
   | "scroll-up"
   | "scroll-down"
@@ -29,6 +30,7 @@ export const DEFAULT_KEYBINDINGS: ReadonlyArray<KeybindingDef> = [
   { id: "new-session", description: "Create new Coding session", chord: "Ctrl+N" },
   { id: "toggle-raw", description: "Toggle Raw Inspector view", chord: "Ctrl+R" },
   { id: "toggle-theme", description: "Toggle Dark / Light palette", chord: "Ctrl+T" },
+  { id: "detach-bash", description: "Send foreground Bash to background", chord: "Ctrl+B" },
   { id: "cancel", description: "Cancel active turn / close overlay", chord: "Esc" },
   { id: "scroll-up", description: "Scroll timeline up", chord: "PageUp" },
   { id: "scroll-down", description: "Scroll timeline down", chord: "PageDown" },

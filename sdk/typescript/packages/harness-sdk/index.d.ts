@@ -72,6 +72,7 @@ export interface CommitInput {
   ackedSeqs?: number[];
   events?: UserJournalEventDraft[];
   terminal?: boolean;
+  terminalResult?: JsonValue;
 }
 
 export interface CommitResult {
@@ -150,15 +151,18 @@ export interface ActorSendResult {
   stage: MessageStage;
 }
 
+export type ProcessJobStatus = "running" | "succeeded" | "failed" | "timed_out" | "cancelled" | "unknown";
+
 export interface ProcessJobSnapshot {
-  status: string;
+  status: ProcessJobStatus;
   detached: boolean;
   next_seq: number;
   log_gap: boolean;
   earliest_seq: number;
-  chunks: ReadonlyArray<{ seq: number; stream: string; text: string }>;
+  chunks: ReadonlyArray<{ seq: number; stream: "stdout" | "stderr"; text: string }>;
   output?: JsonValue;
   error?: string;
+  truncated?: boolean;
 }
 
 export interface HarnessConnection {
@@ -183,6 +187,7 @@ export interface HarnessConnection {
   commit(input: CommitInput): Promise<CommitResult>;
   park(input: ParkInput): Promise<ParkResult>;
   emit?(input: EmitInput): Promise<{ ok: boolean }>;
+  readProcessJob?(jobId: string, afterSeq?: number): Promise<ProcessJobSnapshot>;
   cancelTraps?(trapIds: string[]): Promise<string[]>;
   readProcessJob?(jobId: string, afterSeq?: number): Promise<ProcessJobSnapshot>;
   cancelProcessJob?(jobId: string): Promise<Pick<ProcessJobSnapshot, "status" | "detached">>;

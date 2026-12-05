@@ -285,6 +285,7 @@ export function UiShellHost({
         theme,
         rawMode,
         markdown: active.markdown,
+        processJobSession: activeHandle?.actorId === projection?.actorId ? activeHandle ?? undefined : undefined,
         permissionSession: activeHandle?.actorId === projection?.actorId ? activeHandle ?? undefined : undefined,
         onRunAgentCommand: activeHandle
           ? async (name, argument) => { await sendAgentCommand(activeHandle, name, argument); }

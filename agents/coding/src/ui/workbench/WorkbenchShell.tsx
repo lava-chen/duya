@@ -4,6 +4,7 @@ import React, {
   Component,
   useCallback,
   useEffect,
+  useId,
   useMemo,
   useRef,
   useState,
@@ -23,6 +24,9 @@ import { visibleSessionTitle } from "./session-title";
 import { shellMessages } from "./messages";
 import { SessionRail } from "./session-rail";
 import { CommandPalette, type PaletteItem } from "./command-palette";
+import { BACKGROUND_TASKS_PANEL } from "../extensions/panel-ids";
+import { inboxItems, processJobId } from "./runtime/inbox-items";
+import { jobRequest, requestJobAction } from "./runtime/process-job-actions";
 import { WorkbenchStore } from "./workbench-store";
 
 class PanelCardErrorBoundary extends Component<
@@ -64,6 +68,7 @@ export interface WorkbenchShellProps extends UiShellRenderProps {
 export function WorkbenchShell(props: WorkbenchShellProps) {
   const {
     projection,
+    processJobSession,
     sidebarHost,
     sessions = [],
     registry,
@@ -85,6 +90,50 @@ export function WorkbenchShell(props: WorkbenchShellProps) {
   const state = useSyncExternalStore(store.subscribe, store.getState, store.getState);
   const [branch, setBranch] = useState<string | null>(null);
   const [widePaneExpanded, setWidePaneExpanded] = useState(false);
+  const [shortcutNotice, setShortcutNotice] = useState<{ actorId: string; text: string; error?: boolean }>();
+  const shortcutScope = useRef(processJobSession);
+  shortcutScope.current = processJobSession;
+  const shortcutPending = useRef<string | undefined>(undefined);
+  const jobId = useMemo(() => {
+    const foreground = inboxItems(projection).find(item => item.source === "bash" && item.status === "running" && item.detached === false);
+    return foreground && processJobId(foreground);
+  }, [projection]);
+  useEffect(() => { setShortcutNotice(undefined); }, [processJobSession?.actorId]);
+  useEffect(() => {
+    if (!shortcutNotice) return;
+    const timeout = setTimeout(() => setShortcutNotice(undefined), shortcutNotice.error ? 8000 : 3500);
+    return () => clearTimeout(timeout);
+  }, [shortcutNotice]);
+
+  useEffect(() => {
+    const jobs = processJobSession?.processJobs;
+    const actorId = processJobSession?.actorId;
+    if (!jobs || !actorId || !jobId || actorId !== projection?.actorId) return;
+    const zh = locale.toLowerCase().startsWith("zh");
+    const onDetach = (event: KeyboardEvent) => {
+      if (!event.ctrlKey || event.metaKey || event.altKey || event.shiftKey || event.repeat
+        || event.isComposing || event.defaultPrevented || event.key.toLowerCase() !== "b"
+        || sidebarHost?.mount.closest("[hidden]")) return;
+      event.preventDefault();
+      const requestId = `${actorId}:${jobId}`;
+      if (shortcutPending.current === requestId) return;
+      shortcutPending.current = requestId;
+      setShortcutNotice(undefined);
+      const publish = (text: string, error?: boolean) => {
+        if (shortcutScope.current?.actorId === actorId) setShortcutNotice({ actorId, text, error });
+      };
+      void jobRequest(() => jobs.read(jobId), zh).then(async snapshot => {
+        if (shortcutScope.current?.actorId !== actorId || snapshot.status !== "running" || snapshot.detached) return;
+        await requestJobAction(jobs, jobId, "detach", zh);
+        publish(zh ? "已转入后台。" : "Sent to background.");
+      }).catch(error => publish(error instanceof Error ? error.message : String(error), true)).finally(() => {
+        if (shortcutPending.current === requestId) shortcutPending.current = undefined;
+      });
+    };
+    window.addEventListener("keydown", onDetach);
+    return () => window.removeEventListener("keydown", onDetach);
+  }, [jobId, processJobSession, projection?.actorId, sidebarHost?.mount, locale]);
+
 
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
@@ -105,6 +154,7 @@ export function WorkbenchShell(props: WorkbenchShellProps) {
       rawMode,
       activeActorId: projection?.actorId ?? null,
       activeProjection: projection,
+      processJobSession: processJobSession?.actorId === projection?.actorId ? processJobSession : undefined,
       sessions,
       markdown,
       openPanel: (pageId, title, params) => {
@@ -122,6 +172,7 @@ export function WorkbenchShell(props: WorkbenchShellProps) {
       theme,
       rawMode,
       projection,
+      processJobSession,
       sessions,
       markdown,
       registry,
@@ -194,6 +245,9 @@ export function WorkbenchShell(props: WorkbenchShellProps) {
   const railVisible = !props.newChat && state.railOpen && (hostedToolbar ? Boolean(projection) : railActions.length > 0);
   const overviewVisible = hostedToolbar && railVisible && !state.drawer;
   const railTitle = locale.toLowerCase().startsWith("zh") ? "会话侧栏" : "Session Rail";
+  const inboxAction = railActions.find(action => action.pageId === BACKGROUND_TASKS_PANEL);
+  const inboxBadgeId = useId();
+  const inboxBadge = inboxAction?.badge?.(workbenchCtx);
   const toolActions = ["builtin.terminal", "builtin.code-review", "builtin.files"]
     .flatMap(pageId => railActions.filter(action => action.pageId === pageId));
   const drawerPage = state.drawer ? registry.resolvePanelPage(state.drawer.pageId) : null;
@@ -287,7 +341,7 @@ export function WorkbenchShell(props: WorkbenchShellProps) {
                 {action.label}
               </MenuItem>
             ))}
-            {hostedToolbar && railActions.filter(action => !toolActions.includes(action)).map(action => (
+            {hostedToolbar && railActions.filter(action => !toolActions.includes(action) && action !== inboxAction).map(action => (
               <MenuItem key={action.id} icon={action.icon} onClick={() => openRailAction(action)}>
                 {action.localizeLabel?.(locale) ?? action.label}
               </MenuItem>
@@ -299,6 +353,15 @@ export function WorkbenchShell(props: WorkbenchShellProps) {
             ))}
           </Menu>
   );
+  const inboxButton = projection && !props.newChat && inboxAction ? (() => {
+    const open = railVisible && state.drawer?.pageId === BACKGROUND_TASKS_PANEL;
+    return <span className={styles.inboxButton}>
+      <IconButton icon={inboxAction.icon ?? "archive"} label={inboxAction.localizeLabel?.(locale) ?? inboxAction.label}
+        aria-expanded={open} aria-describedby={inboxBadge ? inboxBadgeId : undefined}
+        onClick={() => { if (open) store.closeDrawer(); else openRailAction(inboxAction); }} />
+      {inboxBadge && <span id={inboxBadgeId} className={styles.inboxBadge}>{inboxBadge}</span>}
+    </span>;
+  })() : null;
   const attachedToolbar = titleActions && createPortal(
     <div className={styles.topActions} role="toolbar" aria-label={railTitle}>
       {projection && !props.newChat && <>
@@ -315,6 +378,7 @@ export function WorkbenchShell(props: WorkbenchShellProps) {
             onClick={() => { if (open) store.hideRail(); else openRailAction(action); }} />;
         })}
       </>}
+      {inboxButton}
       {moreMenu}
     </div>, titleActions);
   return (
@@ -329,6 +393,8 @@ export function WorkbenchShell(props: WorkbenchShellProps) {
       data-drawer={!railVisible ? "none" : state.drawer ? "open" : overviewVisible ? "session" : "nav"}
     >
       {attachedToolbar}
+      {shortcutNotice && shortcutNotice.actorId === projection?.actorId &&
+        <span className={styles.shortcutNotice} data-error={shortcutNotice.error} role={shortcutNotice.error ? "alert" : "status"}>{shortcutNotice.text}</span>}
       <header className={styles.header} data-hosted={hostedToolbar || undefined}>
         <div className={styles.headerLeft}>
           {!sidebarHost && <IconButton icon="panel" label={labels.toggleSidebar} aria-expanded={state.sidebarOpen}
@@ -346,6 +412,7 @@ export function WorkbenchShell(props: WorkbenchShellProps) {
         <h1 className={styles.sessionTitle} title={title}>{title}</h1>
 
         <div className={styles.headerRight}>
+          {inboxButton}
           {moreMenu}
           <IconButton icon="panelRight" label={state.railOpen ? labels.togglePanels : labels.showRail}
             aria-expanded={Boolean(state.drawer)}
@@ -375,17 +442,18 @@ export function WorkbenchShell(props: WorkbenchShellProps) {
 
         {railVisible && (
           <aside className={styles.drawer} data-duya-drawer={state.drawer ? "open" : overviewVisible ? "session" : "nav"}
+            data-inbox={state.drawer?.pageId === BACKGROUND_TASKS_PANEL || undefined}
             aria-label={overviewVisible ? railTitle : labels.panels}>
             {state.drawer && drawerTab ? (
               <>
                 <div className={styles.drawerHeader}>
-                  {!hostedToolbar && <IconButton icon="back" label={labels.back} onClick={() => store.closeDrawer()} />}
+                  {!hostedToolbar && state.drawer.pageId !== BACKGROUND_TASKS_PANEL && <IconButton icon="back" label={labels.back} onClick={() => store.closeDrawer()} />}
                   <span className={styles.drawerTitle} title={drawerTitle}>{drawerTitle}</span>
                   {isWidePane && <IconButton icon={widePaneExpanded ? "minimize" : "maximize"} label={expandedLabel}
                     aria-pressed={widePaneExpanded} onClick={() => setWidePaneExpanded(value => !value)} />}
                   <IconButton icon="close" label={`${labels.close} ${drawerTitle}`} onClick={() => hostedToolbar ? store.hideRail() : store.closeDrawer()} />
                 </div>
-                {!hostedToolbar && <div className={styles.drawerTabs} role="tablist" aria-label={labels.panels}>
+                {!hostedToolbar && state.drawer.pageId !== BACKGROUND_TASKS_PANEL && <div className={styles.drawerTabs} role="tablist" aria-label={labels.panels}>
                   {railActions.map((action) => (
                     <IconButton key={action.id} icon={action.icon ?? "panel"}
                       label={action.localizeLabel?.(locale) ?? action.label}

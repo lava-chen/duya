@@ -24,9 +24,9 @@ function toFailure(err: unknown): ToolExecOutcome {
 }
 
 function normalizeBashReply(output: unknown): { ok: boolean; output: unknown; error?: string } {
-  const out = (output ?? {}) as Partial<CodingBashOutput> & { job_id?: unknown; status?: unknown };
+  const out = (output ?? {}) as Partial<CodingBashOutput> & { job_id?: unknown; status?: unknown; detached?: unknown };
   if (typeof out.job_id === "string" && out.status === "running") {
-    return { ok: true, output: { job_id: out.job_id, status: "running", cursor: 0 } };
+    return { ok: true, output: { job_id: out.job_id, status: "running", cursor: 0, ...(typeof out.detached === "boolean" ? { detached: out.detached } : {}) } };
   }
   if (out.exit_code === 0 && !out.timed_out) return { ok: true, output };
   return { ok: false, output, error: out.timed_out ? "command timed out" : `exit code ${String(out.exit_code ?? "unknown")}` };
@@ -39,7 +39,7 @@ export function createBashTool(defaultCwd = "/workspace"): ToolDefinition {
     definition: {
       name: "bash",
       description:
-        "Execute a shell command inside the Kernel-confined workspace. With background=true, return a job ID immediately; use bash_status or bash_stop to manage that job.",
+        "Execute a shell command inside the Kernel-confined workspace. With background=true, return a job ID immediately; use bash_status or bash_stop to manage it. Completion is visible in the session inbox.",
       inputSchema: {
         type: "object",
         properties: {
@@ -64,7 +64,7 @@ export function createBashTool(defaultCwd = "/workspace"): ToolDefinition {
         args: ["-c", command],
         cwd,
         timeout_ms: timeoutMs,
-        ...(background ? { background: true } : {}),
+        ...(background ? { background: true } : { detachable: true }),
       };
       let activeCallId: string | undefined;
 

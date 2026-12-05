@@ -227,6 +227,7 @@ pub struct CommitParams {
     pub flush_read_bytes: u64,
     pub events: Vec<UserJournalEventDraft>,
     pub terminal: bool,
+    pub terminal_result: Option<JsonValue>,
 }
 
 #[derive(Debug, Clone)]

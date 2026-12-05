@@ -1,7 +1,7 @@
 import React, { createContext, useContext, useEffect, useId, useState, type ReactNode } from "react";
 import { Button, Icon, IconButton } from "@duya/ui/primitives";
 import type { HostAttachmentPort } from "@duya/ui";
-import type { AttachmentOrigin, ContentBlock } from "@duya/ai/schema";
+import type { AttachmentOrigin, ContentBlock } from "../protocol.js";
 import { useUiLocale } from "./workbench/runtime/locale";
 import styles from "./coding-attachments.module.css";
 

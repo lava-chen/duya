@@ -3,7 +3,7 @@ import {
   ACTOR_PROTOCOL_METADATA_KEY, ACTOR_TRAITS_METADATA_KEY,
   type CreateSessionInput, type OpenSessionHandle as SessionHandlePort,
   type SessionPort, type SessionPresentation, type SessionProjection, type SessionSummary,
-  type WorkspaceReviewList, type WorkspaceReviewPatch, type WorkspaceReviewQuery,
+  type ProcessJobSnapshot, type WorkspaceReviewList, type WorkspaceReviewPatch, type WorkspaceReviewQuery,
 } from "@duya/plugin/session";
 import { rawPresentation } from "./projection.js";
 import type {
@@ -232,6 +232,18 @@ export class DuyaSessionClient<S extends SessionProjection = SessionProjection> 
       traits,
       store,
       get environment() { return observation.actor.environment ?? null; },
+      processJobs: {
+        read: async (jobId, afterSeq) => await observation.client.call("process.jobs.read", {
+          actor_id: actorId, job_id: jobId, ...(afterSeq === undefined ? {} : { after_seq: afterSeq }),
+        }) as ProcessJobSnapshot,
+        cancel: async jobId => { await observation.client.call("process.jobs.cancel", { actor_id: actorId, job_id: jobId }); },
+        detach: async jobId => {
+          const state = await observation.client.call("process.jobs.detach", {
+            actor_id: actorId, job_id: jobId,
+          }) as { detached: boolean };
+          if (!state.detached) throw new Error("The process finished before it could be moved to the background.");
+        },
+      },
       send: (payload: JsonValue, idempotencyKey?: string) =>
         observation.client.channels.send({
           actor_id: actorId,

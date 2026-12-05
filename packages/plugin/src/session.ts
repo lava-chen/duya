@@ -77,12 +77,31 @@ export interface CreateSessionInput {
   idempotencyKey?: string;
 }
 
+export type ProcessJobStatus = "running" | "succeeded" | "failed" | "timed_out" | "cancelled" | "unknown";
+
+export interface ProcessJobSnapshot {
+  status: ProcessJobStatus;
+  detached: boolean;
+  next_seq: number;
+  chunks: { seq: number; stream: "stdout" | "stderr"; text: string }[];
+  output?: unknown;
+  error?: string;
+  truncated?: boolean;
+}
+
+export interface SessionProcessJobs {
+  read(jobId: string, afterSeq?: number): Promise<ProcessJobSnapshot>;
+  cancel(jobId: string): Promise<void>;
+  detach(jobId: string): Promise<void>;
+}
+
 export interface OpenSessionHandle<S extends SessionProjection = SessionProjection> {
   readonly actorId: string;
   readonly protocol: string | null;
   readonly traits: string[];
   readonly store: SnapshotStore<S>;
   readonly environment?: EnvironmentBinding | null;
+  readonly processJobs?: SessionProcessJobs;
   send(payload: JsonValue, idempotencyKey?: string): Promise<{ seq: number; actor_woken: boolean }>;
   steer(payload: JsonValue, idempotencyKey?: string): Promise<{ seq: number; actor_woken: boolean }>;
   respondInteraction(

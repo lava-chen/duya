@@ -55,11 +55,14 @@ export interface UiHostAction {
   onSelect(): void;
 }
 
+export type ProcessJobSession = Pick<OpenSessionHandle<SessionProjection>, "actorId" | "processJobs">;
+
 export interface UiWorkbenchContext {
   readonly theme: UiThemeMode;
   readonly rawMode: boolean;
   readonly activeActorId: string | null;
   readonly activeProjection: SessionProjection | null;
+  readonly processJobSession?: ProcessJobSession;
   readonly sessions: ReadonlyArray<SessionSummary>;
   readonly markdown: UiMarkdownService;
   openPanel(
@@ -123,6 +126,7 @@ export interface UiShellRenderProps {
   readonly rawMode: boolean;
   readonly markdown: UiMarkdownService;
   readonly newChat?: { readonly selectors: ReactNode; readonly pending: boolean; submit(text: string, attachments?: readonly CodingAttachmentDraft[]): Promise<boolean> };
+  readonly processJobSession?: ProcessJobSession;
   readonly permissionSession?: Pick<OpenSessionHandle<SessionProjection>, "actorId" | "approveTrap" | "denyTrap" | "readGrantPolicies" | "setGrantPolicies">;
   readonly onRunAgentCommand?: (name: string, argument: string) => Promise<void>;
   readonly onSend?: (text: string, attachments?: readonly CodingAttachmentDraft[]) => Promise<void> | void;

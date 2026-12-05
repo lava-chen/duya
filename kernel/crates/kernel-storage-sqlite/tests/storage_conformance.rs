@@ -182,6 +182,7 @@ fn cross_priority_explicit_ack_preserves_unread_normal_message() {
             flush_read_bytes: 512,
             events: vec![],
             terminal: false,
+            terminal_result: None,
         })
         .unwrap();
 
@@ -582,6 +583,7 @@ fn incremental_state_tree_checkpoint_cas_and_multihop_fork() {
             flush_read_bytes: 0,
             events: vec![],
             terminal: false,
+            terminal_result: None,
         })
         .unwrap();
 
@@ -598,6 +600,7 @@ fn incremental_state_tree_checkpoint_cas_and_multihop_fork() {
             flush_read_bytes: 0,
             events: vec![],
             terminal: false,
+            terminal_result: None,
         })
         .unwrap_err();
     assert_eq!(conflict.code, KernelErrorCode::CheckpointConflict);
@@ -663,6 +666,7 @@ fn incremental_state_tree_checkpoint_cas_and_multihop_fork() {
             flush_read_bytes: 0,
             events: vec![],
             terminal: false,
+            terminal_result: None,
         })
         .unwrap();
 
@@ -965,6 +969,7 @@ fn list_actor_entries_supports_full_load_and_fork_safe_after_seq() {
             flush_read_bytes: 0,
             events: vec![],
             terminal: false,
+            terminal_result: None,
         })
         .unwrap();
 
@@ -1065,6 +1070,7 @@ fn list_actor_entries_supports_full_load_and_fork_safe_after_seq() {
             flush_read_bytes: 0,
             events: vec![],
             terminal: false,
+            terminal_result: None,
         })
         .unwrap();
 
@@ -1550,6 +1556,101 @@ fn actual_child_usage_exhausts_ancestor_budget_and_queues_subtree_cleanup() {
     assert_eq!(reap, vec!["budget-child", "budget-parent"]);
     store.complete_actor_cleanup("budget-child").unwrap();
     assert_eq!(store.reap_actors(1_070).unwrap(), vec!["budget-parent"]);
+}
+
+#[test]
+fn terminal_result_is_atomic_with_child_exit_and_survives_reopen() {
+    let (dir, store) = open_temp_store();
+    let parent = spawn_and_activate(&store, "result-parent", BudgetSpec::default(), 1_000);
+    let child = "result-child";
+    store
+        .create_actor(CreateActorParams {
+            actor_id: child.into(),
+            parent_actor_id: Some(parent.actor_id.clone()),
+            root_correlation_id: "corr-result".into(),
+            harness_spec: HarnessSpec::Template {
+                name: "test-harness".into(),
+            },
+            mounts: vec![],
+            environment: None,
+            grants: vec![],
+            budget: BudgetSpec::default(),
+            supervision: SupervisionPolicy::default(),
+            metadata: json!({}),
+            max_consecutive_failures: 3,
+            now_ms: 1_030,
+        })
+        .unwrap();
+    let hash = sha256_hex(b"child-result-token");
+    store
+        .claim_lease(ClaimLeaseParams {
+            actor_id: child.into(),
+            lease_token_hash: hash.clone(),
+            ttl_ms: 15_000,
+            now_ms: 1_035,
+        })
+        .unwrap();
+    let hello = store
+        .accept_hello(AcceptHelloParams {
+            actor_id: child.into(),
+            lease_token_hash: hash,
+            connection_id: "child-conn".into(),
+            ttl_ms: 15_000,
+            now_ms: 1_040,
+        })
+        .unwrap();
+    let finish = |terminal, result| {
+        store.commit(CommitParams {
+            fence: LeaseFence {
+                actor_id: child.into(),
+                epoch: hello.epoch,
+                connection_id: "child-conn".into(),
+                now_ms: 1_050,
+            },
+            expected_checkpoint_seq: 0,
+            control_state: None,
+            append_entries: vec![],
+            head_entry_id: None,
+            base_entry_id: None,
+            acked_seqs: vec![],
+            flush_read_bytes: 0,
+            events: vec![],
+            terminal,
+            terminal_result: Some(result),
+        })
+    };
+    assert_eq!(
+        finish(false, json!({"summary": "premature"}))
+            .unwrap_err()
+            .code,
+        KernelErrorCode::InvalidArgument
+    );
+    assert_eq!(
+        finish(true, json!("a".repeat(17 * 1024))).unwrap_err().code,
+        KernelErrorCode::InvalidArgument
+    );
+    assert!(store.deliver_next_message(&parent).unwrap().is_none());
+    assert_eq!(finish(true, json!({"summary": "done"})).unwrap().cp_seq, 1);
+    assert!(finish(true, json!({"summary": "duplicate"})).is_err());
+
+    drop(store);
+    let reopened = SqliteStorage::open(SqliteStorageConfig {
+        db_path: dir.path().join("kernel.db"),
+        durability: DurabilityMode::Full,
+        max_group_size: 64,
+        read_pool_size: 4,
+        write_queue_capacity: 256,
+    })
+    .unwrap();
+    assert_eq!(
+        reopened.get_actor(child).unwrap().unwrap().status,
+        ActorStatus::Terminated
+    );
+    let message = reopened.deliver_next_message(&parent).unwrap().unwrap();
+    assert_eq!(message.payload["result"], json!({"summary": "done"}));
+    assert_eq!(message.payload["cp_seq"], 1);
+    assert_eq!(message.idempotency_key, "child_exited:result-child");
+    assert!(reopened.deliver_next_message(&parent).unwrap().is_none());
 }
 
 #[test]

@@ -64,6 +64,7 @@ export type ParkOutcome =
   | { status: "traps_already_settled" };
 
 export interface ParkOptions<TControl extends CommonControlState = CommonControlState> {
+  waitForChild?: { actorId: string; correlationId: string };
   reason?: string;
   patch?: CommitPatch<TControl>;
   wakeAtMs?: number | null;
@@ -112,6 +113,7 @@ export interface CommitPatch<TControl extends CommonControlState = CommonControl
   ackedSeqs?: number[];
   events?: UserJournalEventDraft[];
   terminal?: boolean;
+  terminalResult?: JsonValue;
 }
 
 export interface CommitTurnResult {

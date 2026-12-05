@@ -1261,6 +1261,17 @@ fn notify_parent_child_exited(
     child_journal_seq: JournalSeq,
     now_ms: TimestampMs,
 ) -> Result<(), KernelError> {
+    deliver_child_exit(conn, child, final_status, child_journal_seq, now_ms, None)
+}
+
+fn deliver_child_exit(
+    conn: &Connection,
+    child: &ActorRecord,
+    final_status: ActorStatus,
+    child_journal_seq: JournalSeq,
+    now_ms: TimestampMs,
+    result: Option<&JsonValue>,
+) -> Result<(), KernelError> {
     let Some(parent_id) = &child.parent_actor_id else {
         return Ok(());
     };
@@ -1290,6 +1301,15 @@ fn notify_parent_child_exited(
     let checkpoint =
         get_actor(conn, &child.actor_id)?.map_or(child.latest_cp_seq, |row| row.latest_cp_seq);
     let causation = format!("{}:{child_journal_seq}", child.actor_id);
+    let mut payload = json!({
+        "kind": "child_exited",
+        "child_actor_id": child.actor_id,
+        "status": final_status,
+        "cp_seq": checkpoint,
+    });
+    if let Some(result) = result {
+        payload["result"] = result.clone();
+    }
     let _ = admit_message(
         conn,
         AdmitMessageParams {
@@ -1302,12 +1322,7 @@ fn notify_parent_child_exited(
             },
             correlation_id: Some(correlation_id),
             causation_ref: Some(causation),
-            payload: json!({
-                "kind": "child_exited",
-                "child_actor_id": child.actor_id,
-                "status": final_status,
-                "cp_seq": checkpoint,
-            }),
+            payload,
             now_ms,
         },
     )?;
@@ -1442,6 +1457,13 @@ pub fn send_actor_message(
     request: SyscallSendRequest,
 ) -> Result<AdmitMessageOutcome, KernelError> {
     let caller = verify_lease_fence(conn, fence)?.actor;
+    // Spawn inserts this prefix directly. An ordinary Actor send must not impersonate a delegation.
+    if request.idempotency_key.starts_with("init:") {
+        return Err(KernelError::new(
+            KernelErrorCode::InvalidArgument,
+            "reserved spawn message key",
+        ));
+    }
     let grants = list_grants(conn, &caller.actor_id)?;
     let target = format!("/actors/{}", request.target_actor_id);
     if !matches!(
@@ -3003,6 +3025,17 @@ fn apply_commit_core(
 /// Transaction D1: incremental checkpoint commit.
 pub fn commit(conn: &Connection, p: CommitParams) -> Result<CommitOutcome, KernelError> {
     let fenced = verify_lease_fence(conn, &p.fence)?;
+    if let Some(result) = &p.terminal_result {
+        if !p.terminal
+            || fenced.actor.parent_actor_id.is_none()
+            || to_json_str("terminal result", result)?.len() > 16 * 1024
+        {
+            return Err(KernelError::new(
+                KernelErrorCode::InvalidArgument,
+                "terminal result requires a supervised actor terminal commit and must fit 16 KiB",
+            ));
+        }
+    }
     let cp_seq = apply_commit_core(
         conn,
         &fenced,
@@ -3053,12 +3086,15 @@ pub fn commit(conn: &Connection, p: CommitParams) -> Result<CommitOutcome, Kerne
             p.fence.now_ms,
         )?;
         cascaded = cascade_kill_descendants(conn, &p.fence.actor_id, p.fence.now_ms)?;
-        notify_parent_child_exited(
+        // The result and parent inbox admission commit together with the child's terminal state.
+        let result = if fenced.actor.kill_requested { None } else { p.terminal_result.as_ref() };
+        deliver_child_exit(
             conn,
             &fenced.actor,
             ActorStatus::Terminated,
             journal_seq,
             p.fence.now_ms,
+            result,
         )?;
     }
 

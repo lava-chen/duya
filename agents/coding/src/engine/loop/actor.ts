@@ -1,3 +1,5 @@
+import { processInboxEntry, resolveCodingProcessResult } from "./process-inbox.js";
+import { delegatedTask, readReceipt, subagentInboxEntry, terminalResult, waitResult } from "./subagent-inbox.js";
 import { recoverEffect } from "@duya/harness-sdk";
 import crypto from "node:crypto";
 import { estimateMessagesTokens, estimateRequestTokens } from "@duya/ai/catalog";
@@ -361,6 +363,8 @@ export function createCodingActor(
           const message = `Coding context exceeds the estimated input limit (${context.inputLimit} tokens). Compact the session or start a new session with smaller attachments.`;
           const turnId = rt.state.activeTurnId;
           await rt.commit({
+            ...((rt.state.subagentInbox?.taskActorId === rt.actorId) ? { terminal: true,
+              terminalResult: terminalResult([{ type: "text", text: message }], true) } : {}),
             controlState: {
               ...rt.state,
               phase: "idle",
@@ -404,8 +408,10 @@ export function createCodingActor(
         const toolCalls = extractToolCalls(response.content);
         const assistantEntryId = `e_${crypto.randomUUID()}`;
         const turnId = rt.state.activeTurnId;
+        const shouldFinishChild = (rt.state.subagentInbox?.taskActorId === rt.actorId) && toolCalls.length === 0;
 
         await rt.commit({
+          ...(shouldFinishChild ? { terminal: true, terminalResult: terminalResult(response.content, response.stopReason !== "end_turn") } : {}),
           controlState: {
             ...rt.state,
             phase: toolCalls.length > 0 ? "running" : "idle",
@@ -477,6 +483,8 @@ export function createCodingActor(
         maxSteps,
       };
       await rt.commit({
+        ...((rt.state.subagentInbox?.taskActorId === rt.actorId) ? { terminal: true,
+          terminalResult: terminalResult([{ type: "text", text: "Child reached its step limit." }], true) } : {}),
         controlState: {
           ...rt.state,
           phase: "idle",
@@ -527,6 +535,7 @@ export function createCodingActor(
             pendingTraps: [],
             pendingInteraction: null,
           },
+          ...((rt.state.subagentInbox?.taskActorId === rt.actorId) ? { terminal: true } : {}),
           appendEntries: cleanupEntries,
           events: [
             {
@@ -601,6 +610,7 @@ export function createCodingActor(
       const traps = activePendingTraps(rt.state);
       if (
         rt.state.phase === "running" &&
+        !rt.state.subagentInbox?.wait &&
         traps.length === 0 &&
         !rt.state.pendingInteraction
       ) {
@@ -615,6 +625,50 @@ export function createCodingActor(
       const payload = (msg.payload ?? {}) as Record<string, unknown>;
       const traps = activePendingTraps(rt.state);
       const pendingInteraction = rt.state.pendingInteraction ?? null;
+
+      const inbox = rt.state.subagentInbox;
+      const wait = inbox?.wait;
+      const isChildTask = inbox?.taskActorId === rt.actorId;
+      const processNotice = processInboxEntry(msg);
+      if (processNotice) {
+        await rt.commit({ appendEntries: [processNotice], ackedSeqs: [msg.seq] });
+        return;
+      }
+
+      const notice = readReceipt(msg);
+      if (notice) {
+        const { actorId, receipt } = notice;
+        if (!inbox?.children?.[actorId] || inbox.results?.[actorId]) {
+          await rt.commit({ ackedSeqs: [msg.seq] });
+          return;
+        }
+        const resume = wait?.actorId === actorId && wait.turnId === rt.state.activeTurnId;
+        const pendingToolCalls = resume ? rt.state.pendingToolCalls.filter(call => call.toolCallId !== wait.toolCallId) : rt.state.pendingToolCalls;
+        await rt.commit({
+          controlState: { ...rt.state, pendingToolCalls,
+            subagentInbox: { ...inbox, results: { ...inbox.results, [actorId]: receipt }, ...(resume ? { wait: undefined } : {}) } },
+          appendEntries: [
+            subagentInboxEntry(actorId, receipt, msg.created_at_ms),
+            ...(resume ? [waitResult(wait.toolCallId, actorId, receipt)] : []),
+          ],
+          ackedSeqs: [msg.seq],
+        });
+        if (resume) await runCodingLoop(rt, pendingToolCalls.length > 0);
+        return;
+      }
+
+      if (msg.priority === "control" && msg.sender.kind === "system" &&
+          payload.kind === "cancelled" && (wait || isChildTask)) {
+        await rt.commit({
+          ...(isChildTask ? { terminal: true } : {}),
+          controlState: { ...rt.state, phase: "idle", activeTurnId: null, activeAssistantEntryId: null,
+            activeTurnSteps: 0, pendingToolCalls: [], pendingTrap: null, pendingTraps: [], pendingInteraction: null,
+            subagentInbox: { ...inbox, wait: undefined } },
+          appendEntries: buildCancelCleanupEntries(rt.state.pendingToolCalls, undefined, { reason: "cancelled" }),
+          ackedSeqs: [msg.seq],
+        });
+        return;
+      }
 
       // Resume suspended tool interaction when client sends `interaction_response`.
       if (pendingInteraction && isInteractionResponsePayload(payload)) {
@@ -699,20 +753,19 @@ export function createCodingActor(
             const normalized = tool?.normalizeTrapResult
               ? tool.normalizeTrapResult(res)
               : { ok: true, output: res.output };
-            const finalized = await finalizeCodingToolResult(
-              {
-                toolCallId: target.toolCallId,
-                toolName: target.toolName,
-                callId: res.call_id,
-                ok: normalized.ok,
-                output: normalized.output,
-                ...(normalized.error ? { error: normalized.error } : {}),
-              },
-              rt,
-              rt.extensions,
-              options.outputLimit,
-            );
-            appendEntries.push(toToolResultEntry(finalized));
+            const result = {
+              toolCallId: target.toolCallId,
+              toolName: target.toolName,
+              callId: res.call_id,
+              ok: normalized.ok,
+              output: normalized.output,
+              ...(normalized.error ? { error: normalized.error } : {}),
+            };
+            await resolveCodingProcessResult(rt, result,
+              rt.state.pendingToolCalls.find(call => call.toolCallId === target.toolCallId)?.input,
+              rt.state.activeAssistantEntryId);
+            appendEntries.push(toToolResultEntry(
+              await finalizeCodingToolResult(result, rt, rt.extensions, options.outputLimit)));
           } else {
             appendEntries.push({
               kind: "conversation.tool_result",
@@ -820,7 +873,7 @@ export function createCodingActor(
       }
 
       // Preemption: if a new user message or steer arrives while awaiting traps or user input, clean up first.
-      const wasPreempted = traps.length > 0 || pendingInteraction !== null;
+      const wasPreempted = traps.length > 0 || pendingInteraction !== null || Boolean(wait);
       const preemptionCleanup: DraftEntryInput[] = [];
       if (traps.length > 0) {
         await rt.cancelTraps(traps.map((t) => t.trapId));
@@ -875,6 +928,8 @@ export function createCodingActor(
           ...rt.state,
           phase: "running",
           activeTurnId: turnId,
+          ...(delegatedTask(msg, payload) ? { subagentInbox: { ...inbox, taskActorId: rt.actorId } } :
+            turnId !== rt.state.activeTurnId && inbox ? { subagentInbox: { taskActorId: isChildTask ? rt.actorId : undefined } } : {}),
           activeTurnSteps: turnId === rt.state.activeTurnId ? rt.state.activeTurnSteps ?? 0 : 0,
           ...(wasPreempted
             ? {
