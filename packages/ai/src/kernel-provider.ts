@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import fs from "node:fs";
 import net from "node:net";
 import type { JsonValue, ResourceDescriptor, UsageTotals, WireFrame } from "@duya/protocol";
@@ -193,7 +194,11 @@ export async function startModelProviderServer(
           });
         };
 
-        const callOptions = { signal: ac.signal, onDelta, fetchImpl: options.fetchImpl };
+        // Use the authenticated invocation envelope, not caller-controlled model arguments.
+        const sessionAffinityKey = typeof payload.actor_id === "string" && payload.actor_id.length > 0
+          ? createHash("sha256").update("duya:model-cache:v1\0").update(payload.actor_id).digest("hex")
+          : undefined;
+        const callOptions = { signal: ac.signal, onDelta, fetchImpl: options.fetchImpl, sessionAffinityKey };
         const completion = Promise.resolve().then(async () => {
           const req = await resolveLocalAttachments(parseCompleteRequest(payload.args), payload.actor_id, options.resolveAttachment);
           // ModelProfileConfig also declares an optional providerId, so discriminate on accountId.

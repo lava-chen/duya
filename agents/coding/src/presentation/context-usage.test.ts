@@ -19,6 +19,17 @@ describe("latest request context", () => {
       ] });
   });
 
+  it("distinguishes a provider-reported 0% cache hit rate from no cache telemetry", () => {
+    const usage = { inputTokens: 1500, outputTokens: 40 };
+    const withUsage = (cacheReadTokens?: number) => latestRequestContext([entry({
+      kind: "conversation.assistant_turn",
+      usage: { ...usage, ...(cacheReadTokens !== undefined ? { cacheReadTokens } : {}) },
+    })]);
+    expect(withUsage()?.cache).not.toHaveProperty("hitRate");
+    expect(withUsage()?.cache).not.toHaveProperty("cacheReadTokens");
+    expect(withUsage(0)?.cache).toMatchObject({ hitRate: 0, cacheReadTokens: 0 });
+  });
+
   it("does not invent the model limit or reuse older stats for newer requests", () => {
     const older = entry({ kind: "conversation.assistant_turn", codingContext: { window: 900, system: 100 } });
     const latest = entry({ kind: "conversation.assistant_turn", codingContext: { messages: 75 },

@@ -6,6 +6,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import { startModelProviderServer } from "./kernel-provider.js";
 import { ModelRuntime } from "./runtime.js";
 import type { AuthAccount } from "./auth/types.js";
+import type { ModelCompleteRequest } from "./schema.js";
 import type { WireFrame } from "@duya/protocol";
 
 function sendNdjsonAndCollect(
@@ -54,6 +55,97 @@ describe("startModelProviderServer", () => {
     for (const dir of tempDirs.splice(0)) {
       fs.rmSync(dir, { recursive: true, force: true });
     }
+  });
+
+  it("routes Codex requests with an opaque session key and does not conflate missing cache data with zero", async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "duya-ai-affinity-"));
+    tempDirs.push(dir);
+    const account: AuthAccount = {
+      meta: { accountId: "a", providerId: "openai-codex", label: "Fixture", authType: "oauth", status: "ready" },
+      credential: { type: "oauth", accessToken: "fixture-token", refreshToken: "unused", expiresAt: Date.now() + 3_600_000 },
+    };
+    const runtime = new ModelRuntime({
+      async read() { return account; },
+      async modify() { return account; },
+      async delete() {},
+    });
+    const captured: { url: string; body: Record<string, unknown>; headers: Headers }[] = [];
+    const server = await startModelProviderServer({
+      socketPath: path.join(dir, "model.sock"),
+      runtime,
+      profiles: [
+        { id: "codex", providerId: "openai-codex", modelId: "gpt-5", accountId: "a", providerOptions: { store: false } },
+        { id: "mirror", providerId: "openai-codex", modelId: "gpt-5", accountId: "a", baseUrlOverride: "https://example.test/backend-api" },
+        { id: "chat", protocol: "openai", upstreamModel: "gpt-4o" },
+      ],
+      fetchImpl: async (url, init) => {
+        captured.push({ url: String(url), body: JSON.parse(String(init?.body)), headers: new Headers(init?.headers) });
+        if (String(url).endsWith("chat/completions")) {
+          return Response.json({ choices: [{ message: { content: "ok" }, finish_reason: "stop" }] });
+        }
+        return Response.json({ status: "completed", output: [], usage: {
+          input_tokens: 1500, output_tokens: 5,
+          ...(captured.length === 1 ? {} : { input_tokens_details: { cached_tokens: captured.length === 2 ? 0 : 1000 } }),
+        } });
+      },
+    });
+    const messages: ModelCompleteRequest["messages"] = [{ role: "user", content: [{ type: "text", text: "start here" }] }];
+    const invoke = async (id: string, actorId: string | undefined, profile: string, args: Partial<ModelCompleteRequest> = {}) => {
+      const [reply] = await sendNdjsonAndCollect(server.socketPath, [{
+        frame: "call", id, epoch: null, op: "provider.invoke", payload: {
+          ...(actorId ? { actor_id: actorId } : {}),
+          resource: `/models/${profile}`, action: "complete", args: {
+            system: "stable instructions", messages, ...args,
+          } as never,
+        },
+      }], 1);
+      expect(reply).toMatchObject({ frame: "reply", ok: true });
+      return (reply as { result: { output: { usage: unknown } } }).result.output.usage;
+    };
+    try {
+      const initial = await invoke("call_1", "first-private-actor", "codex");
+      const resumed = await invoke("call_2", "first-private-actor", "codex", { messages: [
+        ...messages, { role: "assistant", content: [
+          { type: "tool_use", id: "call_a", name: "read", input: { path: "a.txt" } },
+          { type: "tool_use", id: "call_b", name: "read", input: { path: "b.txt" } },
+        ] },
+        { role: "user", content: [
+          { type: "tool_result", toolUseId: "call_a", ok: true, content: "a" },
+          { type: "tool_result", toolUseId: "call_b", ok: true, content: "b" },
+        ] },
+        { role: "user", content: [{ type: "text", text: "runtime notice" }] },
+      ] });
+      const fork = await invoke("call_3", "fork-private-actor", "codex");
+      await invoke("call_4", "first-private-actor", "codex", { providerOptions: { promptCacheKey: "explicit-affinity", store: true } });
+      await invoke("call_5", "first-private-actor", "mirror", { providerOptions: { promptCacheKey: "explicit-affinity" } });
+      await invoke("call_6", "first-private-actor", "chat");
+      await invoke("call_7", undefined, "codex");
+      const [first, second, third, explicit, mirror, chat, noSession] = captured;
+      expect(first!.url).toBe("https://chatgpt.com/backend-api/codex/responses");
+      const key = first!.body.prompt_cache_key;
+      expect(key).toMatch(/^[a-f0-9]{64}$/);
+      expect(JSON.stringify(first)).not.toContain("first-private-actor");
+      expect(first!.headers.get("session-id")).toBe(key);
+      expect(second!.headers.get("session-id")).toBe(key);
+      expect(second!.body.prompt_cache_key).toBe(key);
+      expect((second!.body.input as unknown[]).slice(0, 2)).toEqual(first!.body.input);
+      expect((second!.body.input as unknown[]).slice(-3)).toEqual([
+        { type: "function_call_output", call_id: "call_a", output: "a" },
+        { type: "function_call_output", call_id: "call_b", output: "b" },
+        { role: "user", content: [{ type: "input_text", text: "runtime notice" }] },
+      ]);
+      expect(third!.body.prompt_cache_key).not.toBe(key);
+      expect(third!.headers.get("session-id")).toBe(third!.body.prompt_cache_key);
+      expect(explicit!.body).toMatchObject({ prompt_cache_key: "explicit-affinity", store: true });
+      expect(explicit!.headers.get("session-id")).toBe("explicit-affinity");
+      for (const request of [mirror!, chat!, noSession!]) {
+        expect(request.body).not.toHaveProperty("prompt_cache_key");
+        expect(request.headers.has("session-id")).toBe(false);
+      }
+      expect(initial).not.toHaveProperty("cacheReadTokens");
+      expect(resumed).toMatchObject({ inputTokens: 1500, cacheReadTokens: 0 });
+      expect(fork).toMatchObject({ inputTokens: 500, cacheReadTokens: 1000 });
+    } finally { await server.close(); }
   });
 
   it("rejects malformed model messages without closing the provider", async () => {

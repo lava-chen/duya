@@ -84,13 +84,8 @@ export async function buildCodingModelRequest(
       params.projection?.maskBeforeEntryId ?? params.rt.state.observationMaskBeforeEntryId ?? null,
   });
   if (dynamicTail.length > 0) {
-    const tailText = dynamicTail.join("\n\n");
-    const last = messages[messages.length - 1];
-    if (last && last.role === "user") {
-      last.content.push({ type: "text", text: tailText });
-    } else {
-      messages.push({ role: "user", content: [{ type: "text", text: tailText }] });
-    }
+    // Do not rewrite an already projected user message or interleave parallel tool results.
+    messages.push({ role: "user", content: [{ type: "text", text: dynamicTail.join("\n\n") }] });
   }
 
   const boundaryIdx =

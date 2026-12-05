@@ -48,6 +48,14 @@ function isCodexBackendUrl(baseUrl?: string): boolean {
   );
 }
 
+function isOfficialCodexEndpoint(url: string): boolean {
+  let target: URL;
+  try { target = new URL(url); } catch { return false; }
+  return target.origin === "https://chatgpt.com" &&
+    !target.username && !target.password && !target.search && !target.hash &&
+    target.pathname === "/backend-api/codex/responses";
+}
+
 export function resolveResponsesUrl(baseUrl?: string): string {
   const clean = (baseUrl ?? "https://api.openai.com/v1").replace(/\/+$/, "");
   if (clean.endsWith("/codex/responses") || clean.endsWith("/responses")) {
@@ -323,6 +331,10 @@ export const openAiResponsesAdapter: ModelAdapter = {
     const fetchFn = opts?.fetchImpl ?? globalThis.fetch;
     const url = resolveResponsesUrl(profile.baseUrl);
     const codexBackend = isCodexBackendUrl(profile.baseUrl);
+    const codexAffinity = profile.providerId === "openai-codex" && isOfficialCodexEndpoint(url);
+    const explicitCacheKey = req.providerOptions?.promptCacheKey;
+    const cacheKey = typeof explicitCacheKey === "string" && explicitCacheKey.length > 0
+      ? explicitCacheKey : opts?.sessionAffinityKey;
 
     const body: Record<string, unknown> = {
       model: profile.upstreamModel,
@@ -336,6 +348,7 @@ export const openAiResponsesAdapter: ModelAdapter = {
     if (codexBackend) {
       body.text = { verbosity: "low" };
     }
+    if (codexAffinity && cacheKey) body.prompt_cache_key = cacheKey;
     if (req.maxTokens != null) {
       body.max_output_tokens = codexBackend ? Math.max(req.maxTokens, 16) : req.maxTokens;
     }
@@ -369,6 +382,8 @@ export const openAiResponsesAdapter: ModelAdapter = {
       "content-type": "application/json",
       accept: "text/event-stream",
       ...(codexBackend ? { "openai-beta": "responses=experimental" } : {}),
+      // The cache lookup key and the routing-affinity header use the same identity by default.
+      ...(codexAffinity && cacheKey ? { "session-id": cacheKey } : {}),
     };
     if (profile.apiKey) headers.authorization = `Bearer ${profile.apiKey}`;
 

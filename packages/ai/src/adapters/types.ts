@@ -7,6 +7,8 @@ export interface ModelAdapterOptions {
   onDelta?: (delta: ModelStreamDelta) => void;
   fetchImpl?: typeof fetch;
   headers?: Record<string, string | null>;
+  /** Opaque, stable affinity hint from the hosting runtime; never a model input. */
+  sessionAffinityKey?: string;
   transformBody?: (body: Record<string, unknown>, request: ModelCompleteRequest) => Record<string, unknown>;
   /**
    * When false (set by `ModelRuntime`), adapters return raw token usage and any

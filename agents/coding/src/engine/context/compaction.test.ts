@@ -10,6 +10,7 @@ import {
   runEpochCompaction,
   type CodingCompactionPolicy,
 } from "./compaction.js";
+import { buildCodingModelRequest } from "./prompt-builder.js";
 import { projectCodingMessages } from "./projector.js";
 
 function makeEntry(
@@ -455,5 +456,37 @@ describe("applyObservationMask & runEpochCompaction", () => {
     expect(data.summary).toContain("/workspace/.duya/artifacts/actor_1/tc_1.log");
     expect(data.summary).toContain("exit code 1");
     expect(mock.getState().compactionAnchorId).toBe(entries[3]!.entry_id);
+  });
+});
+
+describe("Coding model prompt stability", () => {
+  it("puts transient notices after the full parallel tool batch without rewriting history", async () => {
+    const rt = { state: baseState() } as RuntimeHandle<CodingControlState>;
+    const tools = [{ name: "read", description: "Read files", inputSchema: { type: "object" } }];
+    const user = userEntry(1, "Read both files.");
+    const pref = { rt, tools, baseSystemPrompt: "stable coding policy", projectRulesPrompt: "stable project rules" };
+    const initial = await buildCodingModelRequest({
+      ...pref, entries: [user], extraDynamicNotices: ["initial availability"],
+    });
+    const entries = [
+      user,
+      assistantEntry(2, [
+        { type: "tool_use", id: "call_a", name: "read", input: { path: "a.txt" } },
+        { type: "tool_use", id: "call_b", name: "read", input: { path: "b.txt" } },
+      ]),
+      toolResultEntry(3, "call_a", "read", "a source"),
+      toolResultEntry(4, "call_b", "read", "b source"),
+    ];
+    const next = await buildCodingModelRequest({ ...pref, entries, extraDynamicNotices: ["tool became unavailable"] });
+    const unchanged = await buildCodingModelRequest({ ...pref, entries });
+    expect(next.system).toEqual(initial.system);
+    expect(next.tools).toEqual(initial.tools);
+    expect(next.messages[0]).toEqual(initial.messages[0]);
+    expect(next.messages.slice(0, -1)).toEqual(unchanged.messages);
+    expect(next.messages.at(-2)?.content.map(block => block.type === "tool_result" ? block.toolUseId : null))
+      .toEqual(["call_a", "call_b"]);
+    expect(next.messages.at(-1)).toEqual({
+      role: "user", content: [{ type: "text", text: "tool became unavailable" }],
+    });
   });
 });
