@@ -1,6 +1,8 @@
+import type { SessionRequestContext } from "@duya/plugin/session";
 import { isSessionRunning, type SessionProjection } from "@duya/agent-coding/presentation";
 import { type SessionSummary } from "@duya/client";
-import { ANSI, paint, truncateCols, type AnsiPalette, type ThemeName } from "../../../theme.js";
+import type { StyledLine } from "../../../engine/index.js";
+import { ANSI, paint, truncateCols, visibleWidth, type AnsiPalette, type ThemeName } from "../../../theme.js";
 
 export function renderHeaderLines(params: {
   projection: SessionProjection;
@@ -39,4 +41,49 @@ export function renderFooterLine(params: {
   }
   const hints = "Esc:cancel  Ctrl+S:/sessions  Ctrl+O:/settings  /fork [cp]  /new  /raw  /quit";
   return paint(palette.muted, truncateCols(hints, cols));
+}
+
+const compactTokens = new Intl.NumberFormat("en", { notation: "compact", maximumFractionDigits: 1 });
+
+export function renderSessionStatusLine(params: {
+  cols: number;
+  running: boolean;
+  menuHint?: string;
+  notice?: string | null;
+  context?: SessionRequestContext;
+  model?: string | null;
+  effort: string;
+}): StyledLine {
+  const { cols, running, menuHint, notice, context, model, effort } = params;
+  const value = context?.inputTokens;
+  const total = context?.windowTokens;
+  const percent = value !== undefined && total ? Math.round(value * 100 / total) : undefined;
+  const used = value === undefined ? undefined : (context?.estimated ? "~" : "") + compactTokens.format(value);
+  const compact = used === undefined ? "Ctx —" : percent === undefined ? `Ctx ${used}` : `Ctx ${context?.estimated ? "~" : ""}${percent}%`;
+  const full = total && used !== undefined ? `Ctx ${used}/${compactTokens.format(total)} ${percent}%` : compact;
+  const contextText = cols >= 55 ? full : compact;
+  const contextColor = percent !== undefined && percent >= 95 ? "error" : percent !== undefined && percent >= 80 ? "warning" : "muted";
+
+  const cancelHint = running && !menuHint ? "Esc to cancel" : "";
+  const hint = [cancelHint, menuHint || notice || (!cancelHint ? "/ Commands" : "")].filter(Boolean).join("  ");
+  const minimumHintWidth = menuHint ? Math.min(visibleWidth(menuHint), Math.floor(cols / 2)) : visibleWidth(cancelHint);
+  const contextWidth = visibleWidth(contextText);
+  const metadataWidth = Math.max(0, Math.min(Math.floor(cols * 0.5), cols - minimumHintWidth - contextWidth - 4));
+  const effortLabel = `effort ${effort}`;
+  const modelWidth = Math.max(0, metadataWidth - visibleWidth(effortLabel) - 3);
+  const metadata = metadataWidth >= 8
+    ? modelWidth >= 4 && model ? `${truncateCols(model, modelWidth)} · ${effortLabel}`
+      : truncateCols(model || effortLabel, metadataWidth)
+    : "";
+  const rightWidth = contextWidth + (metadata ? 2 + visibleWidth(metadata) : 0);
+
+  if (cols <= contextWidth + 1) return { spans: [{ text: truncateCols(cancelHint || menuHint || contextText, cols), style: { fg: "muted" } }] };
+  const leftText = truncateCols(hint, Math.max(0, cols - rightWidth - 2));
+  const gap = Math.max(0, cols - visibleWidth(leftText) - rightWidth);
+  return { spans: [
+    { text: leftText, style: { fg: "muted" } },
+    { text: " ".repeat(gap) },
+    { text: contextText, style: { fg: contextColor } },
+    ...(metadata ? [{ text: "  " + metadata, style: { fg: "muted" } }] : []),
+  ] };
 }

@@ -1,7 +1,7 @@
 import { getReasoningEffort, isSessionRunning, type SessionProjection } from "@duya/agent-coding/presentation";
 import type { EditorBuffer, StyledLine, StyledSpan, ThemeTokens } from "../../engine/index.js";
 import { compactJson, themeFor, truncateCols, visibleWidth, type ThemeName } from "../../theme.js";
-import { renderHeaderLines } from "./components/status.js";
+import { renderHeaderLines, renderSessionStatusLine } from "./components/status.js";
 import { renderStyledTimeline, timelineBlocks } from "../../rendering/styled-timeline.js";
 import { createBuiltinTuiRegistry } from "../../extensions/builtin/index.js";
 import type { MarkdownService } from "../../extensions/types.js";
@@ -225,50 +225,11 @@ export class SessionShell {
     const slashMenu = this.controller.getSlashMenu();
     if (height === 1) return { lines: input, history };
     const statusParts = Object.entries(snap.statusesByKey ?? {}).map(([k, v]) => `${k}: ${v}`);
-    const environment = this.controller.getActiveSession()?.environment;
-    const profile = environment?.profile;
-    let backend = "pending";
-    if (profile) {
-      for (let i = snap.entries.length - 1; i >= 0; i--) {
-        const entry = snap.entries[i];
-        if (entry?.kind !== "conversation.tool_result") continue;
-        const data = entry.data as { output?: { sandbox?: { backend?: unknown } } } | null;
-        if (typeof data?.output?.sandbox?.backend === "string") {
-          backend = data.output.sandbox.backend;
-          break;
-        }
-      }
-    }
-    const isolation = profile ? `[${profile} · ${backend}]` : "[Legacy Sandbox] /new";
-    const statusText = menu.length
-      ? `↑↓ Select  Enter Open  Esc ${slashMenu?.path.length ? "Back" : "Close"}`
-      : ui.notice ?? (statusParts.length > 0 ? statusParts.join("  ") : "/ Commands  Ctrl+S Sessions  Ctrl+O Settings");
-    const cancelHint = running && !menu.length ? "Esc to cancel  " : "";
-    const cancelHintWidth = visibleWidth(cancelHint);
-    const leading: Array<StyledLine["spans"][number]> = cancelHint
-      ? [{ text: cancelHint, style: { fg: "muted" } }]
-      : [];
-    const effortLabel = `effort ${getReasoningEffort(snap)}`;
-    const isolationLabel = truncateCols(isolation, Math.max(1, Math.floor(width * 0.4)));
-    const isolationWidth = visibleWidth(isolationLabel);
-    const minimumStatusWidth = menu.length ? visibleWidth(statusText) : 12;
-    const metadataWidth = Math.max(0, Math.min(
-      Math.floor(width * 0.55),
-      width - isolationWidth - minimumStatusWidth - cancelHintWidth - 4,
-    ));
-    const modelWidth = Math.max(0, metadataWidth - visibleWidth(effortLabel) - 3);
-    const modelLabel = truncateCols(ui.activeModel ?? "default", modelWidth);
-    const metadata = truncateCols(modelLabel ? `${modelLabel} · ${effortLabel}` : effortLabel, metadataWidth);
-    leading.push({ text: isolationLabel + "  ", style: { fg: profile ? "muted" : "yellow" } });
-    const leadingWidth = cancelHintWidth + isolationWidth + 2;
-    const leftText = truncateCols(statusText, Math.max(0, width - metadataWidth - 2 - leadingWidth));
-    const gap = Math.max(1, width - visibleWidth(leftText) - visibleWidth(metadata) - leadingWidth);
-    const status: StyledLine = { spans: [
-      ...leading,
-      { text: leftText, style: { fg: "muted" } },
-      { text: " ".repeat(gap) },
-      { text: truncateCols(metadata, metadataWidth), style: { fg: "muted" } },
-    ] };
+    const status = renderSessionStatusLine({
+      cols: width, running, context: snap.requestContext, model: ui.activeModel,
+      effort: getReasoningEffort(snap), notice: ui.notice ?? (statusParts.join("  ") || null),
+      menuHint: menu.length ? `↑↓ Select  Enter Open  Esc ${slashMenu?.path.length ? "Back" : "Close"}` : undefined,
+    });
     const bodyHeight = Math.max(0, available - input.length - menu.length);
     const count = (fullscreen ? this.transcript.lineCount : 0) + this.live.lineCount;
     const scrollLimit = Math.max(0, count - bodyHeight);

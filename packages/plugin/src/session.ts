@@ -19,6 +19,13 @@ export interface ActorTreeSnapshot {
   pendingTraps: TrapRecord[];
 }
 
+/** Optional input usage for the latest model request, independent of the UI. */
+export interface SessionRequestContext {
+  readonly inputTokens: number;
+  readonly windowTokens?: number;
+  readonly estimated: boolean;
+}
+
 export interface SessionProjection {
   actorId: string;
   actor: ActorRecord | null;
@@ -36,6 +43,7 @@ export interface SessionProjection {
   pendingTraps: TrapRecord[];
   actorTree?: ActorTreeSnapshot;
   actorTreeError?: string;
+  requestContext?: SessionRequestContext;
 }
 
 export type ProjectionAction =

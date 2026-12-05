@@ -1,5 +1,5 @@
 import { expect, it, vi } from "vitest";
-import { createInitialProjection } from "@duya/agent-coding/presentation";
+import { createInitialProjection, reduceSessionProjection } from "@duya/agent-coding/presentation";
 import { CONVERSATION_TRAIT_ID } from "../../../../../../agents/coding/src/protocol.js";
 import { EditorBuffer, composeGrid, type StyledLine } from "../../engine/index.js";
 import type { TuiController } from "./controller.js";
@@ -100,5 +100,40 @@ it("shows a keyboard-only cancel hint while the active turn is running", () => {
     expect(text([footer])).toContain("Esc to cancel");
     expect(footer.spans.some(span => span.hit?.id === "cancel")).toBe(false);
     expect(text([footer])).not.toContain("[Cancel]");
+  } finally { shell.dispose(); }
+});
+
+it("shows context from the session projection in the built-in footer, even without a UI extension", () => {
+  let snap = createInitialProjection("actor", TEST_PROTOCOL_ID, "ACTIVE", TEST_TRAITS);
+  const controller = {
+    getUiState: () => ({ theme: "dark", rawMode: false, scrollOffset: 0, view: "session", activeModel: "openai:gpt-5" }),
+    getActiveSession: () => ({ actorId: snap.actorId, store: { getSnapshot: () => snap }, environment: { profile: "workspace" } }),
+    getSessions: () => [], getSlashMenu: () => undefined, setScrollLimit: vi.fn(), editor: new EditorBuffer(),
+  } as unknown as TuiController;
+  const shell = new SessionShell(controller);
+  const footer = (width: number) => text([shell.render(width, 24, true, true).lines.at(-1)!]);
+  const append = (seq: number, payload: { usage?: { inputTokens: number }; codingContext?: { messages: number; window: number } }) => {
+    snap = reduceSessionProjection(snap, {
+      type: "entries_synced",
+      reply: { actor_id: "actor", head_entry_id: `e${seq}`, base_entry_id: null, cp_seq: seq, actor_last_entry_seq: seq,
+        entries: [{
+          actor_id: "actor", entry_id: `e${seq}`, entry_seq: seq, parent_id: null, created_at_ms: 1,
+          kind: "conversation.assistant_turn", data: { kind: "conversation.assistant_turn", content: [], ...payload },
+        }],
+      },
+    });
+  };
+  try {
+    expect(footer(80)).toContain("Ctx —");
+    expect(footer(80)).not.toMatch(/workspace|bwrap|Ctrl\+S|Ctrl\+O/);
+    append(1, { usage: { inputTokens: 16000 }, codingContext: { messages: 15000, window: 128000 } });
+    expect(footer(80)).toContain("Ctx 16K/128K 13%");
+    expect(footer(40)).toContain("Ctx 13%");
+    expect(footer(40).length).toBeLessThanOrEqual(40);
+    append(2, { codingContext: { messages: 32000, window: 128000 } });
+    expect(footer(80)).toContain("Ctx ~32K/128K 25%");
+    append(3, { usage: { inputTokens: 2500 } });
+    expect(footer(80)).toContain("Ctx 2.5K");
+    expect(footer(80)).not.toContain("%");
   } finally { shell.dispose(); }
 });

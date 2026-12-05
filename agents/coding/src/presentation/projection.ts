@@ -24,6 +24,8 @@ import type {
   TrapRecord,
 } from "@duya/protocol";
 
+import { latestRequestContext } from "./context-usage.js";
+
 const MAX_NOTIFICATIONS = 20;
 
 export interface EphemeralToolCall {
@@ -235,12 +237,16 @@ function applyEntriesSynced(
     }
   }
 
+  const context = latestRequestContext(merged);
   return {
     ...state,
     cpSeq: Math.max(state.cpSeq, reply.cp_seq),
     headEntryId: reply.head_entry_id ?? state.headEntryId,
     actorLastEntrySeq: Math.max(state.actorLastEntrySeq, reply.actor_last_entry_seq),
     entries: merged,
+    requestContext: context?.input === undefined ? undefined : {
+      inputTokens: context.input, windowTokens: context.window, estimated: context.reportedInput === undefined,
+    },
     ephemeralByCallId: nextEphemeral,
     pendingInteraction: nextInteraction,
     ...(turn ? { turnId: turn.turnId, turnStatus: turn.status, durableTurnSeen: true } : {}),
