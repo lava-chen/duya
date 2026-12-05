@@ -1,3 +1,4 @@
+import type { TuiAutoWorkspace } from "./session-profile.js";
 import type { EnvironmentBinding } from "@duya/protocol";
 import { constants, homedir } from "node:os";
 import { formatModelProfileLabel, HostModelRegistryService } from "@duya/client/host";
@@ -39,6 +40,7 @@ export interface RunTuiAppOptions {
   agentClientCommands?: ReadonlyArray<AgentCommandDescriptor>;
   runAgentClientAction?: TuiAgentClientAction;
   runHostInteraction?: TuiHostInteraction;
+  provisionAutoWorkspace?: TuiAutoWorkspace;
   theme?: ThemeName;
   inline?: boolean;
   bundledPluginDirs?: ReadonlyArray<string>;
@@ -114,6 +116,7 @@ export async function runTuiApp(options: RunTuiAppOptions): Promise<void> {
     agentClientCommands: options.agentClientCommands,
     runAgentClientAction: options.runAgentClientAction,
     runHostInteraction: options.runHostInteraction,
+    provisionAutoWorkspace: options.provisionAutoWorkspace,
     defaultHarnessName: options.defaultHarnessName ?? options.host.defaultHarnessName,
     defaultProtocol,
     defaultTraits,

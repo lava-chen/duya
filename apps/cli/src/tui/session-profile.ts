@@ -1,4 +1,4 @@
-import type { EnvironmentBinding, SecurityProfile } from "@duya/protocol";
+import type { EnvironmentBinding, GrantSpec, SecurityProfile } from "@duya/protocol";
 
 export const securityProfiles = ["workspace", "read_only", "strict", "host"] as const;
 export const HOST_PROFILE_NOTICE = "Host profile runs commands with your OS user permissions. Tool approvals follow the session approval policy.";
@@ -10,8 +10,8 @@ export function parseSecurityProfile(value: string | undefined): SecurityProfile
   return profile;
 }
 
-export type NewSessionProfile = SecurityProfile | "dev";
-export const newSessionProfiles = ["dev", ...securityProfiles] as const;
+export type NewSessionProfile = SecurityProfile | "dev" | "auto";
+export const newSessionProfiles = ["dev", "auto", ...securityProfiles] as const;
 
 const DEV_REGISTRIES = [
   "registry.npmjs.org", "pypi.org", "files.pythonhosted.org",
@@ -19,13 +19,14 @@ const DEV_REGISTRIES = [
 ];
 
 export function parseNewSessionProfile(value: string): NewSessionProfile {
-  return value === "dev" ? "dev" : parseSecurityProfile(value);
+  return value === "dev" || value === "auto" ? value : parseSecurityProfile(value);
 }
 
 export function applySessionProfile(
   binding: EnvironmentBinding,
   profile: NewSessionProfile,
 ): EnvironmentBinding {
+  if (profile === "auto") throw new Error("Auto requires an isolated workspace before starting the session.");
   const previous = binding.overrides;
   if (profile === "dev") {
     if (binding.environment.kind !== "local") {
@@ -61,4 +62,20 @@ export function applySessionProfile(
       env_vars: {},
     },
   };
+}
+
+export type TuiAutoWorkspace = (current: EnvironmentBinding) => Promise<EnvironmentBinding>;
+
+export function autoWorkspaceGrants(grants: readonly GrantSpec[]): GrantSpec[] {
+  return grants.map(grant => {
+    if (grant.policy === "deny") return grant;
+    const resource = grant.resource_pattern;
+    if (resource === "/process" || resource === "/fs" || resource === "/net") {
+      return { ...grant, policy: "allow" };
+    }
+    if (resource === "/actors" || resource === "/actors/*" || resource.startsWith("/models/")) {
+      return grant;
+    }
+    return { ...grant, policy: "ask" };
+  });
 }

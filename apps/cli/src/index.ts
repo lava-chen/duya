@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { provisionAutoWorkspace } from "./commands/auto-workspace.js";
 import path from "node:path";
 import { readEnvironmentTarget } from "./environment-target.js";
 import { loadSandboxConfig } from "./sandbox-config.js";
@@ -275,6 +276,7 @@ async function main(): Promise<void> {
           agentClientCommands: dist.agentClientCommands,
           runAgentClientAction: bindCliAgentClientAction(host),
           runHostInteraction: bindCliMcpInstallInteraction(host),
+          provisionAutoWorkspace,
           theme: opts.theme,
           inline: opts.inline,
           bundledPluginDirs: dist.bundledPluginDirs,

@@ -1,7 +1,7 @@
 import { getCodingTuiBashJobs } from "@duya/agent-coding/tui-extension";
 import { encodeCodingInput, getSessionModelProfile, selectSessionModelProfile } from "@duya/agent-coding/presentation";
 import path from "node:path";
-import { applySessionProfile, HOST_PROFILE_NOTICE, parseNewSessionProfile, type NewSessionProfile } from "../../session-profile.js";
+import { applySessionProfile, autoWorkspaceGrants, HOST_PROFILE_NOTICE, parseNewSessionProfile, type NewSessionProfile, type TuiAutoWorkspace } from "../../session-profile.js";
 import { EditorBuffer } from "../../engine/index.js";
 import type { AuthAccountMeta, ProviderDefinition } from "@duya/ai";
 import type { OAuthInteractionDriver } from "@duya/ai/auth";
@@ -72,6 +72,7 @@ export interface TuiControllerOptions {
   agentClientCommands?: ReadonlyArray<AgentCommandDescriptor>;
   runAgentClientAction?: TuiAgentClientAction;
   runHostInteraction?: TuiHostInteraction;
+  provisionAutoWorkspace?: TuiAutoWorkspace;
   defaultProtocol?: string | null;
   defaultTraits?: ReadonlyArray<string>;
   profiles?: TuiModelProfile[];
@@ -98,6 +99,7 @@ export class TuiController {
   private readonly agentClientCommands: ReadonlyArray<AgentCommandDescriptor>;
   private readonly runAgentClientAction?: TuiAgentClientAction;
   private readonly runHostInteraction?: TuiHostInteraction;
+  private readonly provisionAutoWorkspace?: TuiAutoWorkspace;
   private readonly keybindings: KeybindingDef[];
   private readonly formatInteractionResponse: (
     pending: PendingInteraction,
@@ -133,6 +135,7 @@ export class TuiController {
     this.runAgentClientAction = options.runAgentClientAction;
     this.keybindings = options.keybindings ?? loadKeybindings();
     this.runHostInteraction = options.runHostInteraction;
+    this.provisionAutoWorkspace = options.provisionAutoWorkspace;
     this.formatInteractionResponse =
       options.formatInteractionResponse ?? ((_pending, rawInput) => rawInput);
     this.onExit = options.onExit;
@@ -371,16 +374,22 @@ export class TuiController {
       throw new Error("No agent harness registered. Install or enable a harness plugin.");
     }
     const current = this.currentEnvironment();
-    const roots = [...current.workspace.roots];
-    const existingPaths = new Set(roots.map((root) => root.path));
-    for (const root of this.extraRoots.get(current.environment.id) ?? []) {
-      if (!existingPaths.has(root)) roots.push({ path: root, mode: "read_write" });
+    let environment: EnvironmentBinding;
+    if (profile === "auto") {
+      if (!this.provisionAutoWorkspace) throw new Error("Auto workspace provisioning is unavailable in this client.");
+      environment = await this.provisionAutoWorkspace(current);
+    } else {
+      const roots = [...current.workspace.roots];
+      const existingPaths = new Set(roots.map((root) => root.path));
+      for (const root of this.extraRoots.get(current.environment.id) ?? []) {
+        if (!existingPaths.has(root)) roots.push({ path: root, mode: "read_write" });
+      }
+      environment = {
+        ...(profile ? applySessionProfile(current, profile) : current),
+        workspace: { ...current.workspace, roots },
+      };
     }
-    const environment = {
-      ...(profile ? applySessionProfile(current, profile) : current),
-      workspace: { ...current.workspace, roots },
-    };
-    const root = roots[0];
+    const root = environment.workspace.roots[0];
     const alias = environment.workspace.alias;
     const actorId = await this.hub.createAndFocus({
       harnessSpec: { type: "template", name: this.harnessName },
@@ -390,7 +399,7 @@ export class TuiController {
         ? [{ virtual_path: alias, host_path: root.path, mode: root.mode }]
         : [],
       environment,
-      grants: this.grants,
+      grants: environment.environment.kind === "managed_container" ? autoWorkspaceGrants(this.grants) : this.grants,
     });
     this.ui = {
       ...this.ui,
@@ -757,6 +766,7 @@ export class TuiController {
         const id = await this.createAndSwitchSession(profile);
         this.showNotice(this.currentEnvironment().profile === "host"
           ? HOST_PROFILE_NOTICE
+          : profile === "auto" ? "Auto session created from committed HEAD in an isolated workspace."
           : profile === "dev" ? "Dev session created. Network access is limited to approved package registries."
             : `Created session ${id.slice(0, 12)}`);
       } catch (error) {

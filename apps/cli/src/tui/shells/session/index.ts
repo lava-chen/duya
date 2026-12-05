@@ -19,6 +19,7 @@ function createSessionShellInstance(ctx: TuiShellContext): TuiShellInstance {
     agentClientCommands: ctx.agentClientCommands,
     runAgentClientAction: ctx.runAgentClientAction,
     runHostInteraction: ctx.runHostInteraction,
+    provisionAutoWorkspace: ctx.provisionAutoWorkspace,
     profiles: [...ctx.modelProfiles],
     registry: ctx.modelRegistry,
     readModelServiceStatus: ctx.readModelServiceStatus,

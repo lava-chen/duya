@@ -112,6 +112,9 @@ export function bindCliAgentClientAction(host: LocalHostHandle): TuiAgentClientA
     if (argument !== "ask" && argument !== "auto-approve") {
       throw new Error("Usage: /permission <ask|auto-approve>");
     }
+    if (session.environment?.environment.kind === "managed_container") {
+      throw new Error("Auto sessions keep isolated workspace operations automatic and require separate approval for host operations.");
+    }
     const { grants } = await host.client.resources.grants(session.actorId);
     await host.client.resources.setGrantPolicies(session.actorId, codingGrantPolicyChanges(grants, argument));
     return `Permissions set to ${argument}`;

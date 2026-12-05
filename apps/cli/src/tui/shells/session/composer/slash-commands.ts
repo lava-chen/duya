@@ -28,6 +28,7 @@ const newSessionProfileMenu: SlashMenuItem = {
       id: profile === "read_only" ? "inspect" : profile,
       description: profile === "host"
         ? HOST_PROFILE_NOTICE
+        : profile === "auto" ? "Run in a container with an isolated copy of committed HEAD"
         : profile === "dev" ? "Write in the workspace; network via approved package registries"
         : profile === "read_only" ? "Read-only inspection, no network by default" : `Start a ${profile} session`,
       value: `/new ${profile === "read_only" ? "inspect" : profile}`,

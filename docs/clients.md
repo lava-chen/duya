@@ -22,6 +22,7 @@ When Desktop launches a Kernel, it owns that process; quitting the app can stop 
 ## TUI
 
 - `/new` starts another session in the current environment and workspace, keeping its effective session configuration.
+- On Linux, `/new auto` starts from a Git export of committed HEAD in a dedicated container workspace. Set the [trusted local image](execution-security.md#auto-isolated-source-and-an-oci-job) first.
 - On Linux, `/new dev` starts a writable workspace with brokered access to public npm, PyPI, and Cargo registries. See [local dev egress](execution-security.md#local-dev-egress) for the DNS requirements.
 - `/new inspect` keeps the current environment and workspace but selects the read-only profile. It drops inherited write and direct-network exceptions; the default process can read the workspace and system runtime, write scratch, and cannot connect to the network. Structured operations still follow their own Kernel authorization.
 

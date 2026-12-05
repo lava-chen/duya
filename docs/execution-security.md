@@ -62,16 +62,53 @@ no fallback to direct access. Without this setting, the original checked DNS
 answers and private/reserved-range denial still apply. Existing daemons do
 not pick up new boot settings when another TUI attaches.
 
-## Third batch: container acceptance gates
+## Auto: isolated source and an OCI job
 
-- A container backend must reuse the same Kernel-owned policy and broker,
-  not open ordinary container networking or create its own policy. Mount only
-  the job's authenticated Unix socket, not its host directory, use an
-  in-container loopback bridge, and verify that no other route is reachable.
-- Check actual Podman/Docker workers with a separate worktree and isolated
-  storage. Socket lifecycle, cancellation, mount placement, and absent broker
-  must fail closed. Expose `/new auto` only after those acceptance tests pass.
-- Validate macOS, Windows, and SSH independently. Linux results do not imply
-  enforcement on those platforms. An existing container alone is not a
-  security guarantee, nor can a host-shell command be made safe by inspecting
-  its text.
+Use `/new auto` from a local Git checkout on Linux. Set
+`DUYA_AUTO_IMAGE=sha256:<full-local-image-id>` before launching the TUI.
+Duya never pulls a tag on behalf of a job. The image must be trusted and
+contain a shell, `/usr/bin/env`, `/usr/bin/timeout`, and a runtime compatible
+with the Duya bridge binary. Set `DUYA_AUTO_RUNTIME=docker` to select the
+Docker CLI instead of the default Podman runtime.
+
+The TUI pins committed `HEAD` and exports it with Git into a fresh owner-only
+directory in `~/.duya/auto-workspaces/`. The source is never mounted. Staged,
+uncommitted and untracked changes, Git administrative files, and submodule
+worktrees are not copied. This is an export rather than a linked worktree:
+Git metadata can contain hooks, configuration and paths back to the main
+checkout. The job cannot commit or merge into the source repo. Auto retains
+the exported directory for host-side review; only its containers and network
+endpoints are disposable.
+
+A managed job uses the same compiled Kernel policy as local dev: isolated
+workspace writes and allowlisted proxy egress. OCI jobs start with no network,
+a read-only root filesystem, no added capabilities, private scratch and one
+dedicated workspace mount. Rootless Podman uses keep-id and applies SELinux
+mount labels only to disposable broker material and the isolated export,
+never to the main worktree. Fedora also confines the broker listener socket so the
+private SELinux-labelled UDS can be reached without disabling enforcement.
+The authenticated per-job UDS is the only upstream path. A failed proxy or
+container launch never falls back to host execution or direct networking.
+
+Workspace process and file operations use the scope of the isolated export.
+Before mounting, Duya checks the export against the read-deny policy and
+refuses a snapshot containing protected paths such as a committed `.env`.
+Calls that cross the host boundary, including host MCP operations, keep their
+approval requirements. Do not copy an auto session's paths into a command
+running on the host unless you intend to review or apply that export.
+
+### Real acceptance
+
+Run `DUYA_LIVE_AUTO_TEST=1 npx vitest run apps/cli/src/tui-dev-egress-e2e.test.ts`
+with a built Kernel, an installed runtime, the configured image, and registry
+connectivity. The smoke uses real npm requests and checks that writes are
+isolated, no Git metadata or host credentials are visible, non-allowlisted
+and direct connections fail, and the job leaves no container or proxy socket.
+A separate native gate (`kernel/scripts/run-managed-container-e2e.mjs`) checks
+host approval and cleanup on cancellation and after killing and restarting the
+daemon. A per-job lease watchdog removes only the owned container and private
+broker directory if the daemon dies; it does not prune the runtime.
+
+The native gate is validated with Fedora Rootless Podman and SELinux Enforcing.
+Docker CLI arguments are implemented, but Docker requires independent runtime
+acceptance. Linux results do not imply macOS, Windows, or SSH enforcement.
