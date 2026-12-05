@@ -100,7 +100,7 @@ pub struct SecurityPolicy {
 | --- | --- | --- | --- | --- | --- | --- |
 | `host` | 宿主机用户权限 | 宿主机用户权限 | 允许 | 无 | Inherit（仅剥离 `DUYA_*`） | — |
 | `workspace`（推荐默认） | 全盘读取，遮蔽敏感路径 | 工作区（`.git/hooks` 只读）+ scratch + 工具链缓存子目录 | 允许（可覆盖） | 必需 | Core（白名单 + 剥离密钥/Token/`SSH_AUTH_SOCK`） | Shared |
-| `read_only` | 全盘读取，遮蔽敏感路径 | 仅 scratch | 允许（可覆盖） | 必需 | Core（白名单 + 剥离密钥/Token/`SSH_AUTH_SOCK`） | Isolated |
+| `read_only` | 工作区 + 系统运行库，遮蔽敏感路径 | 仅 scratch | 默认拒绝 | 必需 | Clean | Isolated |
 | `strict` | 仅工作区 + 系统运行时 | 工作区 + scratch | 禁止 | 必需 | Clean | Isolated |
 
 `host` 必须在 UI 上明确：关闭 OS 沙箱后审批仍然有效，但已批准的命令具有宿主机用户的全部权限。
@@ -231,7 +231,7 @@ SFTP 不经过远端沙箱，会让 `/fs` 与 `/process` 的视野和权限再�
 ## 9. 委派与派生（spawn / fork）
 
 - 子 Actor 继承父 Binding；`syscall.spawn` 的 `ChildMountSpec` 只能收窄工作区根。
-- Profile 严格度格：`host < workspace < read_only < strict`，子 Actor 只能取更严格者；网络只能 `allow → deny`。
+- 子 Actor 继承父 Actor 档位和网络边界，挂载与授权只能收窄。不用档位枚举顺序推断权限：例如 `strict` 可写已授权工作区，`read_only` 不可写。
 - `client.fork` 可替换 Binding（控制面可信）。
 
 ## 10. 产品侧迁移

@@ -622,13 +622,8 @@ fn build_env_map(
         }
     }
 
-    for (k, v) in &policy.env_vars {
-        if !k.starts_with("DUYA_") {
-            env.insert(k.clone(), v.clone());
-        }
-    }
-    for (k, v) in &req.env {
-        if !k.starts_with("DUYA_") {
+    for (k, v) in policy.env_vars.iter().chain(&req.env) {
+        if !k.starts_with("DUYA_") && !(sandboxed && is_sensitive_env_key(k)) {
             env.insert(k.clone(), v.clone());
         }
     }

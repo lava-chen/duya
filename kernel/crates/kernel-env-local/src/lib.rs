@@ -510,6 +510,17 @@ mod tests {
         assert_eq!(ro_tmp.exit_code, Some(0), "stderr: {}", ro_tmp.stderr);
         assert!(ro_tmp.stdout.contains("scratch"));
 
+        let ro_read = env
+            .run_process(
+                req_sh(&ws_str, &format!("cat '{outside_file}'")),
+                &ro_policy,
+                io("a1"),
+            )
+            .await
+            .unwrap();
+        assert_ne!(ro_read.exit_code, Some(0));
+        assert!(!ro_read.stdout.contains("host-readable"));
+
         // Compare namespaces instead of depending on an external network service.
         let host_net = std::fs::read_link("/proc/self/ns/net").unwrap();
         let ro_net = env
@@ -522,6 +533,21 @@ mod tests {
             .unwrap();
         assert_eq!(ro_net.exit_code, Some(0), "stderr: {}", ro_net.stderr);
         assert_ne!(ro_net.stdout.trim(), host_net.to_str().unwrap());
+
+        // Sandboxed processes do not gain credential variables via either input layer.
+        ro_binding
+            .overrides
+            .env_vars
+            .insert("OPENAI_API_KEY".into(), "fixture-secret".into());
+        let ro_policy = compile_effective_policy(&ro_binding, None, &opts).unwrap();
+        let mut req = req_sh(
+            &ws_str,
+            r#"test -z "${OPENAI_API_KEY+x}" && test -z "${GITHUB_TOKEN+x}" && test "$PLAIN_FLAG" = ok"#,
+        );
+        req.env.insert("GITHUB_TOKEN".into(), "fixture-secret".into());
+        req.env.insert("PLAIN_FLAG".into(), "ok".into());
+        let env_check = env.run_process(req, &ro_policy, io("a1")).await.unwrap();
+        assert_eq!(env_check.exit_code, Some(0), "stderr: {}", env_check.stderr);
 
         // 6. Strict profile hides unmounted host directories AND mirrors deny masks onto /workspace alias.
         let mut strict_binding = binding;

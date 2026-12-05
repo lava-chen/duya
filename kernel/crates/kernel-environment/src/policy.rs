@@ -14,7 +14,7 @@ use duya_protocol::{
 };
 use kernel_core::{canonicalize_json, normalize_virtual_path, sha256_hex};
 
-/// Home-relative paths masked by default under broad-read profiles (`Workspace`, `ReadOnly`).
+/// Home-relative paths masked by default when using sensitive path exclusions.
 const HOME_SENSITIVE_PATHS: &[&str] = &[
     ".ssh",
     ".gnupg",
@@ -310,11 +310,12 @@ pub fn compile_effective_policy(
                 for p in default_sensitive_deny_paths(home, opts.uid) {
                     deny_set.insert(p);
                 }
+                read_roots_set.extend(workspace_roots.iter().map(|root| root.path.clone()));
                 (
-                    true,
+                    false,
                     NetworkAccess::Deny,
                     SandboxRequirement::Required,
-                    EnvPolicy::Core,
+                    EnvPolicy::Clean,
                     CacheMode::Isolated,
                 )
             }
@@ -718,6 +719,11 @@ mod tests {
         assert_eq!(policy.policy.network, NetworkAccess::Deny);
         assert!(policy.policy.write_roots.is_empty());
         assert_eq!(policy.policy.sandbox, SandboxRequirement::Required);
+        assert!(matches!(
+            &policy.policy.read,
+            ReadScope::Roots { roots, .. } if roots == &["/home/dev/repo"]
+        ));
+        assert_eq!(policy.policy.env, EnvPolicy::Clean);
 
         binding.overrides.network = Some(NetworkAccess::Allow);
         let policy = compile_effective_policy(&binding, None, &opts()).unwrap();
