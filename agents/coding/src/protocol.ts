@@ -100,6 +100,7 @@ export interface CodingBashInput {
   command: string;
   cwd?: string;
   timeoutMs?: number;
+  background?: boolean;
 }
 
 export interface CodingBashOutput {

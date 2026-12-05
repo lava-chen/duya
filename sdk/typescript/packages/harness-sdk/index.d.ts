@@ -150,6 +150,17 @@ export interface ActorSendResult {
   stage: MessageStage;
 }
 
+export interface ProcessJobSnapshot {
+  status: string;
+  detached: boolean;
+  next_seq: number;
+  log_gap: boolean;
+  earliest_seq: number;
+  chunks: ReadonlyArray<{ seq: number; stream: string; text: string }>;
+  output?: JsonValue;
+  error?: string;
+}
+
 export interface HarnessConnection {
   readonly actors: HarnessActors;
   readonly actorId: string;
@@ -173,6 +184,8 @@ export interface HarnessConnection {
   park(input: ParkInput): Promise<ParkResult>;
   emit?(input: EmitInput): Promise<{ ok: boolean }>;
   cancelTraps?(trapIds: string[]): Promise<string[]>;
+  readProcessJob?(jobId: string, afterSeq?: number): Promise<ProcessJobSnapshot>;
+  cancelProcessJob?(jobId: string): Promise<Pick<ProcessJobSnapshot, "status" | "detached">>;
   scheduleAlarm?(input: ScheduleAlarmInput): Promise<AlarmRecord>;
   cancelAlarm?(key: string): Promise<boolean>;
   listAlarms?(): Promise<AlarmRecord[]>;

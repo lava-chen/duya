@@ -44,6 +44,14 @@ For new sessions, use `--profile workspace|read_only|strict|host` and repeat `--
 
 In the TUI, open `/permission` and choose `ask` or `auto-approve`. The command is available before the first prompt. The client updates the current session's shell and MCP grants in one Kernel transaction, and subsequent calls use the new policy. A command that is already running continues under its original decision. Pending approval requests can still be approved or denied in the TUI.
 
+## Background Bash
+
+`bash` normally waits for the command and returns its output. With `background: true`, the same sandbox and approval rules apply, but the tool returns a Kernel job ID, status, and a starting log cursor instead of waiting for completion. Background jobs require a local sandbox.
+
+Use `bash_status({ job_id, cursor?, wait_ms? })` to read status and a page of output. Pass `next_seq` as the next cursor. A wait of up to two seconds only observes the job. If `log_gap` is true, older output is no longer available; `earliest_seq` marks the beginning of the retained range. `bash_stop({ job_id })` requests cancellation of just that job. IDs do not grant access across sessions.
+
+Live output is bounded. Completed output is kept for the most recent 32 jobs under the Kernel data directory, with a 64 KiB / 256-chunk cap per job. Reconnecting a client does not launch the command again. After a Kernel crash, an interrupted job can become `unknown`: the command is not replayed and live output that had not been saved may be unavailable.
+
 ## Slash commands
 
 The Coding Agent declares `/compact` in its Harness definition. Clients discover it through the live session catalog and send a structured command; its handler summarizes the active coding context and records the new compaction anchor. It runs after the current turn finishes and reports an error while awaiting tool approval. An empty conversation returns a notice without calling the model.

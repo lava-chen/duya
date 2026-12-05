@@ -1,5 +1,5 @@
 import type { ToolDefinition } from "../shared.js";
-import { createBashTool } from "./bash.js";
+import { createBashStatusTool, createBashStopTool, createBashTool } from "./bash.js";
 import { createEditTool } from "./edit.js";
 import { createGlobTool } from "./glob.js";
 import { createGrepTool } from "./grep.js";
@@ -26,6 +26,8 @@ export function createCodingTools(options: CodingToolsOptions = {}): ToolDefinit
       ? [createGrepTool(defaultCwd), createGlobTool(defaultCwd)]
       : []),
     createBashTool(defaultCwd),
+    createBashStatusTool(),
+    createBashStopTool(),
   ];
   return tools;
 }

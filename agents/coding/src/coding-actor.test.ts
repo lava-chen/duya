@@ -201,7 +201,7 @@ describe("Sovereign @duya/agent-coding actor", () => {
     const sysParts = modelRequests[0]!.system as Array<{ text: string; cacheHint?: string }>;
     expect(sysParts[0]?.cacheHint).toBe("prefix_boundary");
     const tools = modelRequests[0]!.tools!;
-    expect(tools.map((t) => t.name)).toEqual(["read", "write", "edit", "grep", "glob", "bash"]);
+    expect(tools.map((t) => t.name)).toEqual(["read", "write", "edit", "grep", "glob", "bash", "bash_status", "bash_stop"]);
     expect(tools[tools.length - 1]?.cacheHint).toBe("prefix_boundary");
 
     // Static system prefix (L1+L2) must not contain runtime cwd/date/environment metadata.
