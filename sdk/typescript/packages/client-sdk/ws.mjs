@@ -184,6 +184,11 @@ export class KernelClient {
     resolve: (req) => this.call("effects.resolve", req),
   };
 
+  workspaceAuto = {
+    prepareApply: (req) => this.call("workspace.auto.prepare_apply", req),
+    consumeApply: (req) => this.call("workspace.auto.consume_apply", req),
+  };
+
   traps = {
     list: (actorId = null, status = null) =>
       this.call("traps.list", {

@@ -14,11 +14,12 @@ use rusqlite::{Connection, OpenFlags};
 
 use kernel_core::{
     AcceptHelloOutcome, AcceptHelloParams, AdmitMessageOutcome, AdmitMessageParams,
-    BeginEffectOutcome, BeginEffectParams, BootstrapSnapshot, CancelAlarmParams, CancelTrapsParams,
-    ClaimLeaseOutcome, ClaimLeaseParams, CommitOutcome, CommitParams, CreateActorParams,
-    ForkActorParams, HandleCrashOutcome, HandleCrashParams, KernelStorage, LeaseFence, ParkOutcome,
-    ParkParams, ReconcileEffectParams, ResolveTrapOutcome, ResolveTrapParams, ScheduleAlarmParams,
-    SettleEffectParams, SignalActorOutcome, SignalActorParams,
+    AutoWorkspaceApplyApproval, BeginEffectOutcome, BeginEffectParams, BootstrapSnapshot,
+    CancelAlarmParams, CancelTrapsParams, ClaimLeaseOutcome, ClaimLeaseParams, CommitOutcome,
+    CommitParams, CreateActorParams, ForkActorParams, HandleCrashOutcome, HandleCrashParams,
+    KernelStorage, LeaseFence, ParkOutcome, ParkParams, ReconcileEffectParams, ResolveTrapOutcome,
+    ResolveTrapParams, ScheduleAlarmParams, SettleEffectParams, SignalActorOutcome,
+    SignalActorParams,
 };
 
 use duya_protocol::{
@@ -431,6 +432,30 @@ impl KernelStorage for SqliteStorage {
         params: ReconcileEffectParams,
     ) -> Result<EffectIntentRecord, KernelError> {
         self.exec_write(move |c| run_isolated(c, |c| tx::reconcile_effect(c, params)))
+    }
+
+    fn prepare_auto_workspace_apply(
+        &self,
+        actor_id: ActorId,
+        approval: AutoWorkspaceApplyApproval,
+    ) -> Result<TrapId, KernelError> {
+        self.exec_write(move |c| {
+            run_isolated(c, |c| {
+                tx::prepare_auto_workspace_apply(c, &actor_id, approval)
+            })
+        })
+    }
+
+    fn consume_auto_workspace_apply(
+        &self,
+        trap_id: TrapId,
+        approval: AutoWorkspaceApplyApproval,
+    ) -> Result<ActorId, KernelError> {
+        self.exec_write(move |c| {
+            run_isolated(c, |c| {
+                tx::consume_auto_workspace_apply(c, &trap_id, approval)
+            })
+        })
     }
 
     fn resolve_trap(&self, params: ResolveTrapParams) -> Result<ResolveTrapOutcome, KernelError> {

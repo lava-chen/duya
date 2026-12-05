@@ -25,7 +25,7 @@ use duya_protocol::{
     SyscallWaitActorsRequest, TrapStatus, UsageTotals, WatchJournalReply, WatchJournalRequest,
     WireFrame,
 };
-use kernel_core::ReconcileEffectParams;
+use kernel_core::{AutoWorkspaceApplyApproval, ReconcileEffectParams};
 
 use crate::host::KernelHost;
 use crate::state::LiveBroadcastItem;
@@ -699,7 +699,9 @@ fn is_client_op(op: &str) -> bool {
         || op.starts_with("kernel.")
         || matches!(
             op,
-            "resources.register_provider"
+            "workspace.auto.prepare_apply"
+                | "workspace.auto.consume_apply"
+                | "resources.register_provider"
                 | "resources.unregister_provider"
                 | "resources.grant"
                 | "resources.revoke"
@@ -1337,6 +1339,45 @@ async fn dispatch_client_op(
             })?;
             host.publish_new_journal_events(&aid);
             Ok(json!({ "effect": eff }))
+        }
+        "workspace.auto.prepare_apply" | "workspace.auto.consume_apply" => {
+            #[derive(serde::Deserialize)]
+            #[serde(deny_unknown_fields)]
+            struct PrepareApply {
+                actor_id: String,
+                workspace_id: String,
+                digest: String,
+            }
+            #[derive(serde::Deserialize)]
+            #[serde(deny_unknown_fields)]
+            struct ConsumeApply {
+                trap_id: String,
+                workspace_id: String,
+                digest: String,
+            }
+            let approval = |workspace_id, digest| AutoWorkspaceApplyApproval {
+                workspace_id,
+                digest,
+                connection_id: client_id.to_string(),
+                now_ms: KernelHost::now_ms(),
+            };
+            if op == "workspace.auto.prepare_apply" {
+                let req: PrepareApply = parse(payload)?;
+                let trap_id = host.storage.prepare_auto_workspace_apply(
+                    req.actor_id.clone(),
+                    approval(req.workspace_id, req.digest),
+                )?;
+                host.publish_new_journal_events(&req.actor_id);
+                Ok(json!({ "trap_id": trap_id }))
+            } else {
+                let req: ConsumeApply = parse(payload)?;
+                let actor_id = host.storage.consume_auto_workspace_apply(
+                    req.trap_id,
+                    approval(req.workspace_id, req.digest),
+                )?;
+                host.publish_new_journal_events(&actor_id);
+                Ok(json!({ "ok": true }))
+            }
         }
         "traps.list" => {
             let aid = payload.get("actor_id").and_then(|v| v.as_str());

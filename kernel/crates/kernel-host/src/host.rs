@@ -2063,6 +2063,11 @@ impl KernelHost {
             now_ms: Self::now_ms(),
         })?;
         self.publish_new_journal_events(&out.trap.actor_id);
+        if out.trap.kind == kernel_core::AUTO_WORKSPACE_APPLY_TRAP_KIND {
+            return Ok(ResolveTrapReply {
+                trap_status: out.trap.status,
+            });
+        }
 
         if let Some(h) = self.active.get(&out.trap.actor_id) {
             if let Some((_, tx)) = h.trap_waiters.remove(&req.trap_id) {

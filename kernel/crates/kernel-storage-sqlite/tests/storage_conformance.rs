@@ -2277,3 +2277,138 @@ fn process_job_launch_replay_and_durable_owner_completion() {
     assert_eq!(lost.payload["status"], "unknown");
     assert!(store.deliver_next_message(&owner).unwrap().is_none());
 }
+
+#[test]
+fn host_workspace_patch_approval_is_scoped_one_shot_and_does_not_wake_actor() {
+    use kernel_core::AutoWorkspaceApplyApproval;
+    let (_dir, store) = open_temp_store();
+    let workspace_id = "container:auto-fixture";
+    let actor_id = "workspace-owner";
+    let environment = serde_json::from_value(json!({
+        "environment": { "kind": "managed_container", "id": workspace_id, "runtime": "podman", "image": "fixture" },
+        "profile": "workspace",
+        "workspace": { "roots": [{ "path": "/tmp/auto-fixture", "mode": "read_write" }], "alias": "/workspace" },
+    })).unwrap();
+    store
+        .create_actor(CreateActorParams {
+            actor_id: actor_id.into(),
+            parent_actor_id: None,
+            root_correlation_id: "test-workspace-approval".into(),
+            harness_spec: HarnessSpec::Template {
+                name: "test".into(),
+            },
+            mounts: vec![],
+            environment: Some(environment),
+            grants: vec![],
+            budget: BudgetSpec::default(),
+            supervision: SupervisionPolicy::default(),
+            metadata: json!({}),
+            max_consecutive_failures: 3,
+            now_ms: 10,
+        })
+        .unwrap();
+    let request = AutoWorkspaceApplyApproval {
+        workspace_id: workspace_id.into(),
+        digest: "ab".repeat(32),
+        connection_id: "requester".into(),
+        now_ms: 20,
+    };
+    let mut altered = request.clone();
+    altered.workspace_id = "different-workspace".into();
+    assert_eq!(
+        store
+            .prepare_auto_workspace_apply(actor_id.into(), altered.clone())
+            .unwrap_err()
+            .code,
+        KernelErrorCode::CapabilityDenied
+    );
+    let id = store
+        .prepare_auto_workspace_apply(actor_id.into(), request.clone())
+        .unwrap();
+    assert!(
+        store
+            .consume_auto_workspace_apply(id.clone(), request.clone())
+            .is_err()
+    );
+    let resolve = |trap_id: &str, connection: &str, decision, now_ms| {
+        store.resolve_trap(ResolveTrapParams {
+            trap_id: trap_id.into(),
+            decision,
+            payload: None,
+            resolved_by: format!("client:{connection}"),
+            now_ms,
+        })
+    };
+    assert_eq!(
+        resolve(&id, "different-connection", TrapDecision::Approve, 22)
+            .unwrap_err()
+            .code,
+        KernelErrorCode::CapabilityDenied
+    );
+    let outcome = resolve(&id, "requester", TrapDecision::Approve, 22).unwrap();
+    assert!(!outcome.should_wake);
+    assert_eq!(outcome.control_msg_seq, 0);
+    assert_eq!(
+        store.get_actor(actor_id).unwrap().unwrap().last_channel_seq,
+        0
+    );
+    assert!(
+        store
+            .consume_auto_workspace_apply(id.clone(), altered)
+            .is_err()
+    );
+    let mut wrong_digest = request.clone();
+    wrong_digest.digest = "ba".repeat(32);
+    assert!(
+        store
+            .consume_auto_workspace_apply(id.clone(), wrong_digest)
+            .is_err()
+    );
+    let mut wrong_connection = request.clone();
+    wrong_connection.connection_id = "other".into();
+    assert!(
+        store
+            .consume_auto_workspace_apply(id.clone(), wrong_connection)
+            .is_err()
+    );
+    thread::scope(|scope| {
+        let a = scope.spawn(|| store.consume_auto_workspace_apply(id.clone(), request.clone()));
+        let b = scope.spawn(|| store.consume_auto_workspace_apply(id.clone(), request.clone()));
+        let results = [a.join().unwrap(), b.join().unwrap()];
+        assert_eq!(
+            results
+                .iter()
+                .filter(|result| result.as_deref().ok() == Some(actor_id))
+                .count(),
+            1
+        );
+        assert_eq!(results.iter().filter(|result| result.is_err()).count(), 1);
+    });
+    assert!(
+        store
+            .consume_auto_workspace_apply(id, request.clone())
+            .is_err()
+    );
+
+    let denied = store
+        .prepare_auto_workspace_apply(actor_id.into(), request.clone())
+        .unwrap();
+    resolve(&denied, "requester", TrapDecision::Deny, 22).unwrap();
+    assert!(
+        store
+            .consume_auto_workspace_apply(denied, request.clone())
+            .is_err()
+    );
+
+    let expired = store
+        .prepare_auto_workspace_apply(actor_id.into(), request.clone())
+        .unwrap();
+    assert!(resolve(&expired, "requester", TrapDecision::Approve, 320_000).is_err());
+    let expired = store
+        .prepare_auto_workspace_apply(actor_id.into(), request.clone())
+        .unwrap();
+    resolve(&expired, "requester", TrapDecision::Approve, 22).unwrap();
+    let mut late = request;
+    late.now_ms = 320_000;
+    assert!(store.consume_auto_workspace_apply(expired, late).is_err());
+}

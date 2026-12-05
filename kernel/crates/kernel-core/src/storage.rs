@@ -200,6 +200,18 @@ pub struct ReconcileEffectParams {
     pub now_ms: TimestampMs,
 }
 
+/// Control-plane-only approval. Host review applies the exact approved digest;
+/// the Kernel records authorization without running repository operations.
+pub const AUTO_WORKSPACE_APPLY_TRAP_KIND: &str = "workspace_auto_apply";
+
+#[derive(Debug, Clone)]
+pub struct AutoWorkspaceApplyApproval {
+    pub workspace_id: String,
+    pub digest: String,
+    pub connection_id: String,
+    pub now_ms: TimestampMs,
+}
+
 #[derive(Debug, Clone)]
 pub struct ResolveTrapParams {
     pub trap_id: TrapId,
@@ -391,6 +403,18 @@ pub trait KernelStorage: Send + Sync {
         &self,
         params: ReconcileEffectParams,
     ) -> Result<EffectIntentRecord, KernelError>;
+    fn prepare_auto_workspace_apply(
+        &self,
+        actor_id: ActorId,
+        approval: AutoWorkspaceApplyApproval,
+    ) -> Result<TrapId, KernelError>;
+
+    fn consume_auto_workspace_apply(
+        &self,
+        trap_id: TrapId,
+        approval: AutoWorkspaceApplyApproval,
+    ) -> Result<ActorId, KernelError>;
+
     fn resolve_trap(&self, params: ResolveTrapParams) -> Result<ResolveTrapOutcome, KernelError>;
     fn cancel_traps(&self, params: CancelTrapsParams) -> Result<Vec<TrapId>, KernelError>;
 

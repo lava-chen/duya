@@ -244,6 +244,19 @@ export declare class KernelClient {
     deny(trapId: string, opts?: TrapDecisionOptions): Promise<{ trap_status: TrapStatus }>;
   };
 
+  workspaceAuto: {
+    prepareApply(req: {
+      actor_id: string;
+      workspace_id: string;
+      digest: string;
+    }): Promise<{ trap_id: string }>;
+    consumeApply(req: {
+      trap_id: string;
+      workspace_id: string;
+      digest: string;
+    }): Promise<{ ok: true }>;
+  };
+
   traps: {
     list(
       actorId?: string | null,

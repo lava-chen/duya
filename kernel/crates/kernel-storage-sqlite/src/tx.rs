@@ -10,15 +10,15 @@ use serde_json::json;
 use ulid::Ulid;
 
 use kernel_core::{
-    AcceptHelloOutcome, AcceptHelloParams, AdmitMessageOutcome, AdmitMessageParams,
-    BeginEffectOutcome, BeginEffectParams, BootstrapSnapshot, CancelAlarmParams, CancelTrapsParams,
-    ClaimLeaseOutcome, ClaimLeaseParams, CommitOutcome, CommitParams, CreateActorParams,
-    ForkActorParams, HandleCrashOutcome, HandleCrashParams, LeaseFence, PARK_WAKE_ALARM_KEY,
-    ParkOutcome, ParkParams, ReconcileEffectParams, ResolveTrapOutcome, ResolveTrapParams,
-    ScheduleAlarmParams, SettleEffectKind, SettleEffectParams, SignalActorOutcome,
-    SignalActorParams, SpawnChildParams, attenuate_spawn_depth, compute_crash_backoff_ms,
-    compute_initial_fire_ms, compute_next_fire_ms, compute_request_hash, evaluate_capability,
-    validate_child_budget, validate_child_grants,
+    AUTO_WORKSPACE_APPLY_TRAP_KIND, AcceptHelloOutcome, AcceptHelloParams, AdmitMessageOutcome,
+    AdmitMessageParams, AutoWorkspaceApplyApproval, BeginEffectOutcome, BeginEffectParams,
+    BootstrapSnapshot, CancelAlarmParams, CancelTrapsParams, ClaimLeaseOutcome, ClaimLeaseParams,
+    CommitOutcome, CommitParams, CreateActorParams, ForkActorParams, HandleCrashOutcome,
+    HandleCrashParams, LeaseFence, PARK_WAKE_ALARM_KEY, ParkOutcome, ParkParams,
+    ReconcileEffectParams, ResolveTrapOutcome, ResolveTrapParams, ScheduleAlarmParams,
+    SettleEffectKind, SettleEffectParams, SignalActorOutcome, SignalActorParams, SpawnChildParams,
+    attenuate_spawn_depth, compute_crash_backoff_ms, compute_initial_fire_ms, compute_next_fire_ms,
+    compute_request_hash, evaluate_capability, validate_child_budget, validate_child_grants,
 };
 
 use duya_protocol::{
@@ -1021,8 +1021,9 @@ fn terminalize(
     .map_err(db_err)?;
     conn.execute(
         "UPDATE traps SET status = 'CANCELLED', resolved_at_ms = ?2, resolved_by = 'kernel'
-         WHERE actor_id = ?1 AND status IN ('OPEN', 'APPROVED') AND consumed_at_ms IS NULL",
-        params![actor.actor_id, now_ms],
+         WHERE actor_id = ?1 AND status IN ('OPEN', 'APPROVED') AND consumed_at_ms IS NULL
+           AND kind != ?3",
+        params![actor.actor_id, now_ms, AUTO_WORKSPACE_APPLY_TRAP_KIND],
     )
     .map_err(db_err)?;
     let zero = to_json_str("empty usage", &UsageTotals::default())?;
@@ -2213,9 +2214,13 @@ pub fn begin_effect(
                 let trap_id_opt: Option<String> = conn
                     .query_row(
                         "SELECT trap_id FROM traps
-                         WHERE actor_id = ?1 AND effect_key = ?2
+                         WHERE actor_id = ?1 AND effect_key = ?2 AND kind != ?3
                          ORDER BY created_at_ms DESC LIMIT 1",
-                        params![p.fence.actor_id, p.idempotency_key],
+                        params![
+                            p.fence.actor_id,
+                            p.idempotency_key,
+                            AUTO_WORKSPACE_APPLY_TRAP_KIND
+                        ],
                         |r| r.get(0),
                     )
                     .optional()
@@ -2740,7 +2745,158 @@ pub fn reconcile_effect(
     })
 }
 
-/// Transaction B2: resolve trap and unconditionally write `control` wakeup message.
+const AUTO_APPLY_MAX_AGE_MS: i64 = 5 * 60 * 1000;
+const AUTO_APPLY_RESOURCE: &str = "/workspace/auto";
+const AUTO_APPLY_ACTION: &str = "apply";
+
+fn workspace_apply_error(message: &str) -> KernelError {
+    KernelError::new(KernelErrorCode::CapabilityDenied, message)
+}
+
+fn check_auto_approval_scope(
+    trap: &TrapRecord,
+    connection_id: &str,
+    now_ms: TimestampMs,
+) -> Result<(), KernelError> {
+    if trap.kind != AUTO_WORKSPACE_APPLY_TRAP_KIND
+        || trap.effect_key != format!("client:{connection_id}")
+        || now_ms < trap.created_at_ms
+        || now_ms.saturating_sub(trap.created_at_ms) > AUTO_APPLY_MAX_AGE_MS
+    {
+        return Err(workspace_apply_error(
+            "workspace apply approval expired or belongs to a different connection",
+        ));
+    }
+    Ok(())
+}
+
+pub fn prepare_auto_workspace_apply(
+    conn: &Connection,
+    actor_id: &str,
+    approval: AutoWorkspaceApplyApproval,
+) -> Result<TrapId, KernelError> {
+    if approval.digest.len() != 64
+        || !approval
+            .digest
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+    {
+        return Err(KernelError::new(
+            KernelErrorCode::InvalidArgument,
+            "expected a lowercase SHA-256 digest",
+        ));
+    }
+    let actor = get_actor(conn, actor_id)?.ok_or_else(|| {
+        KernelError::new(
+            KernelErrorCode::ActorNotFound,
+            "workspace owner Actor not found",
+        )
+    })?;
+    let managed = actor.environment.as_ref().is_some_and(|binding| {
+        matches!(&binding.environment, duya_protocol::EnvironmentSpec::ManagedContainer { id, .. }
+            if id == &approval.workspace_id)
+    });
+    if !managed {
+        return Err(workspace_apply_error(
+            "Actor is not bound to this isolated workspace",
+        ));
+    }
+
+    // Host-only traps share durable authorization but have no effect intent,
+    // budget reservation or scheduler message.
+    conn.execute(
+        "UPDATE traps SET status = 'EXPIRED', resolved_at_ms = ?2
+         WHERE actor_id = ?1 AND kind = ?3 AND status IN ('OPEN','APPROVED')
+           AND consumed_at_ms IS NULL AND created_at_ms < ?4",
+        params![
+            actor_id,
+            approval.now_ms,
+            AUTO_WORKSPACE_APPLY_TRAP_KIND,
+            approval.now_ms.saturating_sub(AUTO_APPLY_MAX_AGE_MS)
+        ],
+    )
+    .map_err(db_err)?;
+    let trap_id = Ulid::new().to_string();
+    let prompt = json!({ "workspace_id": approval.workspace_id, "digest": approval.digest });
+    conn.execute(
+        "INSERT INTO traps (
+            trap_id, actor_id, epoch, effect_key, request_hash, kind,
+            resource, action, prompt_json, status, created_at_ms
+         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, 'OPEN', ?10)",
+        params![
+            trap_id,
+            actor_id,
+            actor.lease_epoch as i64,
+            format!("client:{}", approval.connection_id),
+            approval.digest,
+            AUTO_WORKSPACE_APPLY_TRAP_KIND,
+            AUTO_APPLY_RESOURCE,
+            AUTO_APPLY_ACTION,
+            to_json_str("workspace apply prompt", &prompt)?,
+            approval.now_ms
+        ],
+    )
+    .map_err(db_err)?;
+    append_journal(
+        conn,
+        actor_id,
+        actor.lease_epoch,
+        "workspace.auto.apply_approval_requested",
+        Some(&actor.root_correlation_id),
+        None,
+        &json!({ "trap_id": trap_id, "scope": prompt }),
+        approval.now_ms,
+    )?;
+    Ok(trap_id)
+}
+
+pub fn consume_auto_workspace_apply(
+    conn: &Connection,
+    trap_id: &str,
+    approval: AutoWorkspaceApplyApproval,
+) -> Result<ActorId, KernelError> {
+    let trap = load_trap(conn, trap_id)?
+        .ok_or_else(|| workspace_apply_error("workspace apply approval not found"))?;
+    check_auto_approval_scope(&trap, &approval.connection_id, approval.now_ms)?;
+    if trap.request_hash != approval.digest
+        || trap
+            .prompt
+            .get("workspace_id")
+            .and_then(|value| value.as_str())
+            != Some(approval.workspace_id.as_str())
+        || trap.status != TrapStatus::Approved
+        || trap.consumed_at_ms.is_some()
+    {
+        return Err(workspace_apply_error(
+            "workspace and patch must match an unused approved request",
+        ));
+    }
+    let updated = conn
+        .execute(
+            "UPDATE traps SET consumed_at_ms = ?2
+         WHERE trap_id = ?1 AND status = 'APPROVED' AND consumed_at_ms IS NULL",
+            params![trap_id, approval.now_ms],
+        )
+        .map_err(db_err)?;
+    if updated != 1 {
+        return Err(workspace_apply_error(
+            "workspace apply approval was already consumed",
+        ));
+    }
+    append_journal(
+        conn,
+        &trap.actor_id,
+        trap.epoch,
+        "workspace.auto.apply_approval_consumed",
+        None,
+        None,
+        &json!({ "trap_id": trap_id, "workspace_id": approval.workspace_id, "digest": approval.digest }),
+        approval.now_ms,
+    )?;
+    Ok(trap.actor_id)
+}
+
+/// Transaction B2: resolve a trap and write a scheduler message for Actor effects only.
 pub fn resolve_trap(
     conn: &Connection,
     p: ResolveTrapParams,
@@ -2770,6 +2926,43 @@ pub fn resolve_trap(
         TrapDecision::Approve => TrapStatus::Approved,
         TrapDecision::Deny => TrapStatus::Denied,
     };
+    if trap.kind == AUTO_WORKSPACE_APPLY_TRAP_KIND {
+        let connection = p.resolved_by.strip_prefix("client:").ok_or_else(|| {
+            workspace_apply_error("workspace apply must be resolved by its requesting client")
+        })?;
+        check_auto_approval_scope(&trap, connection, p.now_ms)?;
+        if p.payload.is_some() {
+            return Err(KernelError::new(
+                KernelErrorCode::InvalidArgument,
+                "workspace apply approval does not accept replacement arguments",
+            ));
+        }
+        conn.execute(
+            "UPDATE traps SET status = ?2, resolved_by = ?3, resolved_at_ms = ?4 WHERE trap_id = ?1",
+            params![p.trap_id, new_status.as_str(), p.resolved_by, p.now_ms],
+        ).map_err(db_err)?;
+        append_journal(
+            conn,
+            &trap.actor_id,
+            actor.lease_epoch,
+            "workspace.auto.apply_approval_resolved",
+            Some(&actor.root_correlation_id),
+            None,
+            &json!({ "trap_id": p.trap_id, "decision": p.decision }),
+            p.now_ms,
+        )?;
+        let resolved = load_trap(conn, &p.trap_id)?.ok_or_else(|| {
+            KernelError::new(
+                KernelErrorCode::InternalError,
+                "resolved workspace apply trap disappeared",
+            )
+        })?;
+        return Ok(ResolveTrapOutcome {
+            trap: resolved,
+            control_msg_seq: 0,
+            should_wake: false,
+        });
+    }
     let decision_json = p
         .payload
         .as_ref()
@@ -4091,11 +4284,15 @@ pub fn bootstrap(conn: &Connection, fence: &LeaseFence) -> Result<BootstrapSnaps
     let mut trap_stmt = conn
         .prepare(
             "SELECT trap_id FROM traps
-             WHERE actor_id = ?1 AND status IN ('OPEN', 'APPROVED') AND consumed_at_ms IS NULL",
+             WHERE actor_id = ?1 AND status IN ('OPEN', 'APPROVED') AND consumed_at_ms IS NULL
+               AND kind != ?2",
         )
         .map_err(db_err)?;
     let trap_ids: Vec<String> = trap_stmt
-        .query_map(params![fence.actor_id], |r| r.get(0))
+        .query_map(
+            params![fence.actor_id, AUTO_WORKSPACE_APPLY_TRAP_KIND],
+            |r| r.get(0),
+        )
         .map_err(db_err)?
         .collect::<Result<_, _>>()
         .map_err(db_err)?;
@@ -4469,7 +4666,10 @@ pub fn cancel_traps(conn: &Connection, p: CancelTrapsParams) -> Result<Vec<TrapI
         let Some(trap) = load_trap(conn, trap_id)? else {
             continue;
         };
-        if trap.actor_id != p.fence.actor_id || trap.status != TrapStatus::Open {
+        if trap.actor_id != p.fence.actor_id
+            || trap.status != TrapStatus::Open
+            || trap.kind == AUTO_WORKSPACE_APPLY_TRAP_KIND
+        {
             continue;
         }
         conn.execute(
