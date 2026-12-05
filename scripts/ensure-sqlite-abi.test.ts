@@ -68,9 +68,10 @@ function makeFixture(opts: { prebuild?: boolean; nodeGyp?: boolean } = {}): Fixt
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'abi-fixture-'));
   created.push(root);
   fs.mkdirSync(path.join(root, 'scripts'), { recursive: true });
-  fs.copyFileSync(path.join(scriptDir, 'ensure-sqlite-abi.mjs'), path.join(root, 'scripts', 'ensure-sqlite-abi.mjs'));
+  // Read + write instead of copyFileSync: copy_file_range returns EPERM on some btrfs mounts.
+  fs.writeFileSync(path.join(root, 'scripts', 'ensure-sqlite-abi.mjs'), fs.readFileSync(path.join(scriptDir, 'ensure-sqlite-abi.mjs')));
   fs.mkdirSync(path.join(root, 'apps/desktop/scripts'), { recursive: true });
-  fs.copyFileSync(path.join(scriptDir, '../apps/desktop/scripts/electron-binary.mjs'), path.join(root, 'apps/desktop/scripts/electron-binary.mjs'));
+  fs.writeFileSync(path.join(root, 'apps/desktop/scripts/electron-binary.mjs'), fs.readFileSync(path.join(scriptDir, '../apps/desktop/scripts/electron-binary.mjs')));
 
   const pkgDir = path.join(root, 'node_modules', 'better-sqlite3');
   fs.mkdirSync(pkgDir, { recursive: true });

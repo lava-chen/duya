@@ -274,7 +274,10 @@ if (target === 'electron') {
     if (!fs.existsSync(prebuilt)) continue;
     try {
       fs.mkdirSync(path.dirname(binPath), { recursive: true });
-      fs.copyFileSync(prebuilt, binPath);
+      // Read + write instead of copyFileSync: copy_file_range returns EPERM on some
+      // btrfs mounts, which would silently push us onto the download fallback.
+      fs.writeFileSync(binPath, fs.readFileSync(prebuilt));
+      fs.chmodSync(binPath, fs.statSync(prebuilt).mode);
       console.error(`[abi] copied the Electron prebuilt (${path.relative(root, prebuilt)}) into build/Release.`);
       healed = true;
       break;
