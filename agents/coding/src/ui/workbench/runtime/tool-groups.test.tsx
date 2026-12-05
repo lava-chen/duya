@@ -36,6 +36,20 @@ it("pairs out-of-order results with their calls and keeps prose in order", () =>
   expect(run.rows.map(row => [row.name, row.result?.toolCallId])).toEqual([["bash", "run"], ["read", "read"]]);
 });
 
+it("does not expose inbox entries in chat or split a tool group", () => {
+  const entries = fixture();
+  entries.splice(2, 0, {
+    ...entries[1], entry_id: "inbox", kind: "coding.inbox.item", data: {
+      kind: "coding.inbox.item", id: "job", source: "bash", status: "succeeded", label: "Inbox only", atMs: 1,
+    },
+  });
+  expect(groupCodingTools(entries).map(segment => segment.kind)).toEqual(["entry", "tools", "entry", "tools"]);
+  const projection = createInitialProjection("actor", CODING_PROTOCOL_ID, "ACTIVE", [...CODING_TRAITS]);
+  projection.entries = entries;
+  render(<UiSessionTimeline projection={projection} activated={activateUi({})} />);
+  expect(screen.queryByText("Inbox only")).toBeNull();
+});
+
 it("collapses each group and command output separately while exposing failures", () => {
   const projection = createInitialProjection("actor", CODING_PROTOCOL_ID, "ACTIVE", [...CODING_TRAITS]);
   projection.entries = fixture();

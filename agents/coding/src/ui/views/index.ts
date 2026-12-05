@@ -7,6 +7,7 @@ import { createCodeReviewUiExtension, type UiReviewPort } from "./code-review/in
 import { createConversationUiExtension } from "./conversation/index";
 import { createInteractionUiExtension } from "./interaction/index";
 import { createMarkdownUiExtension } from "./markdown/index";
+import { createInboxUiExtension } from "./inbox/index";
 import { createSessionInspectorUiExtension } from "./session-inspector/index";
 import { createTerminalUiExtension, type UiTerminalPort } from "./terminal/index";
 import { createWorkbenchUiExtension } from "./workbench/index";
@@ -39,6 +40,7 @@ export function createBuiltinUiExtensions(ports: BuiltinUiPorts = {}): UiExtensi
     createInteractionUiExtension(),
     createWorkbenchUiExtension(),
     createSessionInspectorUiExtension(),
+    createInboxUiExtension(),
     createFilesUiExtension(ports.files),
     createCodeReviewUiExtension(ports.review),
     createTerminalUiExtension(ports.terminal),

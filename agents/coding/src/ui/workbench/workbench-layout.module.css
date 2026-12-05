@@ -266,3 +266,25 @@
     }
   }
 }
+
+@layer duya.plugin {
+  .inboxButton { position: relative; display: inline-flex; }
+  .inboxBadge {
+    position: absolute; inset-block-start: -2px; inset-inline-end: -3px; pointer-events: none;
+    background: var(--duya-accent); color: var(--duya-text-primary); border-radius: var(--duya-radius-control);
+    padding-inline: 3px; min-inline-size: 1ch; text-align: center; font: 600 9px/12px var(--duya-font-sans);
+  }
+}
+
+@layer duya.plugin {
+  .drawer[data-inbox] .drawerHeader {
+    border-block-end: 1px solid var(--duya-border-subtle);
+    padding: var(--duya-space-2) var(--duya-space-3);
+  }
+  .drawer[data-inbox] .drawerBody {
+    padding: var(--duya-space-3);
+  }
+  @container coding-workbench (min-width: 64rem) {
+    .workbench:has(.drawer[data-inbox]) { --coding-drawer-width: clamp(23rem, 34%, 36rem); }
+  }
+}

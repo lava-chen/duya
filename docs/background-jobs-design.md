@@ -1,6 +1,6 @@
 # Duya 后台任务设计
 
-状态：设计提案，未实现。首版范围：本机 Kernel 托管的长命令；不是新的 Agent Runtime。
+状态：已实现显式后台 Bash 和 Coding 收件箱的首版子集。下文保留完整设计目标，实际范围以文末实现进度为准。
 
 ## 参考实现
 
@@ -77,3 +77,24 @@ Client 或 Harness 当前正在等待。Ctrl+B、打开另一会话、关闭窗�
 另一个任务；关闭 TUI，再用 Desktop 附着原 Kernel。必须能看到**同一个 JobId、
 同一次启动证据、连续的输出 cursor**。点击停止并确认子进程已回收。
 另做一次 Kernel 崩溃验证，确保状态清晰、不会偷偷重跑命令。
+
+## 实现进度：显式后台 Bash + Coding 收件箱
+
+已实现首版子集。Coding 的 `bash` 接受 `background: true`：经同一
+`/process.run` Grant 和审批，用本机必需沙箱启动有超时的任务，立即返回
+`job_id`。旧版 Kernel 不认识这个参数，验证时请同时更新 Kernel 和
+Coding。前台 Bash 不变；远程、无沙箱环境不支持后台模式。
+
+Kernel 在同一事务中提交启动记录和幂等启动回执；结束时把状态与有界输出
+投递给所属 Actor。Kernel 重启时把未确认的任务记为 `unknown`，不会重跑。
+Coding 将真实启动或结束记录投影到 Web/Desktop 右侧「后台任务」面板，
+也在同一面板展示子 Agent 终态回报。Bash 完成只更新视图，不启动模型轮次，
+不会把输出当成用户消息。子 Agent 的既有显式等待仍能按原工具调用续跑。
+
+当前面板是会话视图，不是全局进程管理器；不包含逐任务停止、持久输出游标、
+PTY、运行中前后台转换或进程跨 Kernel 重启附着。关闭 UI 只有在 Kernel
+仍存活时才保留运行中的后台进程。
+
+使用真实 Kernel、临时工作目录和本地假模型执行
+`node agents/coding/scripts/background-e2e.mjs`。该验证需要支持
+Bubblewrap 的本机 Kernel 和已构建的 Coding / Client 包。
