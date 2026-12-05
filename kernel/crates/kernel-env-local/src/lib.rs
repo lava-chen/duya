@@ -510,6 +510,19 @@ mod tests {
         assert_eq!(ro_tmp.exit_code, Some(0), "stderr: {}", ro_tmp.stderr);
         assert!(ro_tmp.stdout.contains("scratch"));
 
+        // Compare namespaces instead of depending on an external network service.
+        let host_net = std::fs::read_link("/proc/self/ns/net").unwrap();
+        let ro_net = env
+            .run_process(
+                req_sh(&ws_str, "readlink /proc/self/ns/net"),
+                &ro_policy,
+                io("a1"),
+            )
+            .await
+            .unwrap();
+        assert_eq!(ro_net.exit_code, Some(0), "stderr: {}", ro_net.stderr);
+        assert_ne!(ro_net.stdout.trim(), host_net.to_str().unwrap());
+
         // 6. Strict profile hides unmounted host directories AND mirrors deny masks onto /workspace alias.
         let mut strict_binding = binding;
         strict_binding.profile = SecurityProfile::Strict;

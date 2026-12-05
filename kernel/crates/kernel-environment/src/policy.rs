@@ -312,7 +312,7 @@ pub fn compile_effective_policy(
                 }
                 (
                     true,
-                    NetworkAccess::Allow,
+                    NetworkAccess::Deny,
                     SandboxRequirement::Required,
                     EnvPolicy::Core,
                     CacheMode::Isolated,
@@ -709,6 +709,21 @@ mod tests {
             }
             _ => panic!("expected Host read scope"),
         }
+    }
+
+    #[test]
+    fn read_only_network_denied_by_default_but_explicit_override_is_preserved() {
+        let mut binding = sample_binding(SecurityProfile::ReadOnly);
+        let policy = compile_effective_policy(&binding, None, &opts()).unwrap();
+        assert_eq!(policy.policy.network, NetworkAccess::Deny);
+        assert!(policy.policy.write_roots.is_empty());
+        assert_eq!(policy.policy.sandbox, SandboxRequirement::Required);
+
+        binding.overrides.network = Some(NetworkAccess::Allow);
+        let policy = compile_effective_policy(&binding, None, &opts()).unwrap();
+        assert_eq!(policy.policy.network, NetworkAccess::Allow);
+        assert!(policy.policy.write_roots.is_empty());
+        assert_eq!(policy.policy.sandbox, SandboxRequirement::Required);
     }
 
     #[test]
