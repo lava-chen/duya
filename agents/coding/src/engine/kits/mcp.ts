@@ -1,6 +1,11 @@
+import { randomUUID } from "node:crypto";
+import { Ajv } from "ajv";
+import { Ajv2019 } from "ajv/dist/2019.js";
+import { Ajv2020 } from "ajv/dist/2020.js";
 import {
   buildCollisionFreeToolNames,
-  formatMcpContentSummary,
+  MCP_BINDING_ARG,
+  MCP_BINDING_SCHEMA_KEY,
   MCP_KERNEL_ROOT_PREFIX,
   normalizeMcpInvokeReply,
   parseMcpResourceUri,
@@ -41,44 +46,31 @@ export interface DiscoverMcpOptions {
 }
 
 export interface McpExtensionOptions extends DiscoverMcpOptions {
-  /** Inject a compact `<mcp_servers>` pinnedPrefix summary when resources/prompts or deferred tools exist. Default true. */
-  injectContextSummary?: boolean;
   /** Deterministic extension sort weight (default 50). */
   order?: number;
-  /** MCP server IDs whose tools are always eagerly expanded (e.g. `["duya_app"]`). */
-  eagerServers?: ReadonlyArray<string>;
-  /** Defer non-eager MCP tools behind `tool_search` when their count exceeds this threshold (default 10). */
-  deferThreshold?: number;
-  /** Optional callback invoked when `tool_search` activates deferred tools for append-only registry updates. */
-  onActivateTools?: (tools: ReadonlyArray<ToolDefinition>) => void;
 }
 
 export interface McpHarnessExtension<
   TControl extends CommonControlState = CommonControlState,
 > extends HarnessExtension<TControl> {
   readonly servers: ReadonlyArray<McpDiscoveredServerSummary>;
-  readonly hasToolSearch: boolean;
+  readonly hasToolSearch: true;
   readonly deferredCount: number;
-  /**
-   * Registers or replaces the append-only activation callback used by `tool_search`.
-   */
-  setOnActivateTools(cb: (tools: ReadonlyArray<ToolDefinition>) => void): void;
-  /**
-   * Re-queries `resources.list("/ext/mcp/")` and updates the extension's tool list.
-   * Intended to be called at turn boundaries to preserve mid-turn KV-cache prefix stability.
-   */
   refresh(): Promise<void>;
 }
 
 function buildMcpToolDefinition(
   llmName: string,
   desc: ResourceDescriptor,
+  binding?: string,
 ): ToolDefinition {
+  const inputSchema = sanitizeToolInputSchema(desc.args_schema);
+  delete inputSchema[MCP_BINDING_SCHEMA_KEY];
   return {
     definition: {
       name: llmName,
       description: desc.description ?? `Invoke MCP tool ${desc.resource}`,
-      inputSchema: sanitizeToolInputSchema(desc.args_schema),
+      inputSchema,
     },
     streamOnTrapResume: true,
     async execute(
@@ -86,10 +78,11 @@ function buildMcpToolDefinition(
       ctx: ToolInvokeContext,
     ): Promise<ToolExecOutcome> {
       try {
+        const args = binding ? { ...input, [MCP_BINDING_ARG]: binding } : input;
         const res = await ctx.kernel.invoke(
           desc.resource,
           desc.action,
-          input as JsonValue,
+          args as JsonValue,
           {
             idempotencyKey: ctx.idempotencyKey,
             onTrap: "return_pending",
@@ -104,7 +97,7 @@ function buildMcpToolDefinition(
             idempotencyKey: ctx.idempotencyKey,
             resource: desc.resource,
             action: desc.action,
-            args: input,
+            args,
           };
         }
         const normalized = normalizeMcpInvokeReply(res);
@@ -141,10 +134,11 @@ function buildMcpToolDefinition(
 function buildMetaTools(
   resourceServers: ReadonlySet<string>,
   promptServers: ReadonlySet<string>,
+  stableDefinitions = false,
 ): ToolDefinition[] {
   const tools: ToolDefinition[] = [];
 
-  if (resourceServers.size > 0) {
+  if (stableDefinitions || resourceServers.size > 0) {
     const serverEnum = [...resourceServers].sort();
     tools.push(
       {
@@ -154,7 +148,7 @@ function buildMetaTools(
           inputSchema: {
             type: "object",
             properties: {
-              server: { type: "string", enum: serverEnum },
+              server: { type: "string", ...(stableDefinitions ? {} : { enum: serverEnum }) },
             },
             required: ["server"],
           },
@@ -185,7 +179,7 @@ function buildMetaTools(
           inputSchema: {
             type: "object",
             properties: {
-              server: { type: "string", enum: serverEnum },
+              server: { type: "string", ...(stableDefinitions ? {} : { enum: serverEnum }) },
               uri: { type: "string" },
             },
             required: ["server", "uri"],
@@ -214,7 +208,7 @@ function buildMetaTools(
     );
   }
 
-  if (promptServers.size > 0) {
+  if (stableDefinitions || promptServers.size > 0) {
     const serverEnum = [...promptServers].sort();
     tools.push(
       {
@@ -224,7 +218,7 @@ function buildMetaTools(
           inputSchema: {
             type: "object",
             properties: {
-              server: { type: "string", enum: serverEnum },
+              server: { type: "string", ...(stableDefinitions ? {} : { enum: serverEnum }) },
             },
             required: ["server"],
           },
@@ -255,7 +249,7 @@ function buildMetaTools(
           inputSchema: {
             type: "object",
             properties: {
-              server: { type: "string", enum: serverEnum },
+              server: { type: "string", ...(stableDefinitions ? {} : { enum: serverEnum }) },
               name: { type: "string" },
               arguments: { type: "object", additionalProperties: { type: "string" } },
             },
@@ -297,6 +291,8 @@ interface DiscoveredMcpToolEntry {
   readonly serverId: string;
   readonly toolName: string;
   readonly tool: ToolDefinition;
+  readonly resource: string;
+  readonly binding?: string;
 }
 
 interface InternalMcpDiscovery {
@@ -309,6 +305,7 @@ interface InternalMcpDiscovery {
 async function discoverMcpInternal(
   resources: ResourceDiscoveryClient,
   options: DiscoverMcpOptions = {},
+  requireDiscovery = false,
 ): Promise<InternalMcpDiscovery> {
   const prefix = options.prefix ?? MCP_KERNEL_ROOT_PREFIX;
   const allowSet = options.allowServers ? new Set(options.allowServers) : null;
@@ -317,7 +314,8 @@ async function discoverMcpInternal(
   let descriptors: ResourceDescriptor[];
   try {
     descriptors = await resources.list(prefix);
-  } catch {
+  } catch (error) {
+    if (isCancelledError(error) || requireDiscovery) throw error;
     return { toolEntries: [], metaTools: [], tools: [], servers: [] };
   }
 
@@ -348,10 +346,15 @@ async function discoverMcpInternal(
   });
   const toolEntries: DiscoveredMcpToolEntry[] = rawEntries.map((entry) => {
     const llmName = nameMap.get(`${entry.serverId}\0${entry.toolName}`)!;
+    const schema = sanitizeToolInputSchema(entry.desc.args_schema);
+    const value = schema[MCP_BINDING_SCHEMA_KEY];
+    const binding = typeof value === "string" && /^[a-f0-9]{64}$/.test(value) ? value : undefined;
     return {
       serverId: entry.serverId,
       toolName: entry.toolName,
-      tool: buildMcpToolDefinition(llmName, entry.desc),
+      resource: entry.desc.resource,
+      binding,
+      tool: buildMcpToolDefinition(llmName, entry.desc, binding),
     };
   });
 
@@ -407,238 +410,201 @@ export async function discoverMcpTools(
   return tools;
 }
 
-function sortToolsByName(tools: ReadonlyArray<ToolDefinition>): ToolDefinition[] {
-  return [...tools].sort((a, b) => a.definition.name.localeCompare(b.definition.name));
-}
+const MAX_SEARCH_BYTES = 8_000;
+const MAX_NAMESPACE_RESULTS = 50;
+const MAX_ISSUED_REFERENCES = 512;
 
-function buildToolSearchTool(
-  getDeferred: () => ReadonlyArray<DiscoveredMcpToolEntry>,
-  activatedNames: Set<string>,
-  getOnActivate: () => ((tools: ReadonlyArray<ToolDefinition>) => void) | undefined,
-): ToolDefinition {
-  return {
-    definition: {
-      name: "tool_search",
-      description:
-        "Search deferred MCP tools by keyword or server ID and activate matching tools for subsequent steps.",
-      inputSchema: {
-        type: "object",
-        properties: {
-          query: {
-            type: "string",
-            description: "Keywords or tool name fragments to search for.",
-          },
-          server: {
-            type: "string",
-            description: "Optional MCP server ID filter.",
-          },
-          limit: {
-            type: "integer",
-            minimum: 1,
-            maximum: 20,
-            description: "Maximum number of tools to activate (default 5).",
-          },
-        },
-        required: ["query"],
-      },
-    },
-    readOnly: true,
-    async execute(input: Record<string, unknown>): Promise<ToolExecOutcome> {
-      const rawQuery = typeof input.query === "string" ? input.query.trim() : "";
-      const serverFilter = typeof input.server === "string" ? input.server.trim() : "";
-      const rawLimit = typeof input.limit === "number" && Number.isFinite(input.limit) ? input.limit : 5;
-      const limit = Math.max(1, Math.min(20, Math.floor(rawLimit)));
+const invalid = (error: string): ToolExecOutcome => ({ kind: "done", ok: false, output: null, error });
 
-      if (!rawQuery && !serverFilter) {
-        return {
-          kind: "done",
-          ok: false,
-          output: null,
-          error: "tool_search requires a non-empty query or server filter",
-        };
-      }
-
-      const tokens = rawQuery
-        .toLowerCase()
-        .split(/\s+/)
-        .filter((t) => t.length > 0);
-
-      const pool = getDeferred().filter((entry) =>
-        serverFilter ? entry.serverId === serverFilter : true,
-      );
-
-      const scored: Array<{ entry: DiscoveredMcpToolEntry; score: number }> = [];
-      for (const entry of pool) {
-        if (tokens.length === 0) {
-          scored.push({ entry, score: 1 });
-          continue;
-        }
-        const haystack = [
-          entry.serverId,
-          entry.tool.definition.name,
-          entry.toolName,
-          entry.tool.definition.description ?? "",
-        ]
-          .join(" ")
-          .toLowerCase();
-
-        let hits = 0;
-        for (const tok of tokens) {
-          if (haystack.includes(tok)) hits++;
-        }
-        if (hits > 0) {
-          // Prefer entries matching all query tokens over partial matches.
-          const bonus = hits === tokens.length ? 100 : 0;
-          scored.push({ entry, score: bonus + hits });
-        }
-      }
-
-      scored.sort((a, b) => {
-        if (b.score !== a.score) return b.score - a.score;
-        return a.entry.tool.definition.name.localeCompare(b.entry.tool.definition.name);
-      });
-
-      const matches = scored.slice(0, limit).map((s) => s.entry);
-      const newlyActivated: ToolDefinition[] = [];
-      for (const match of matches) {
-        const name = match.tool.definition.name;
-        if (!activatedNames.has(name)) {
-          activatedNames.add(name);
-          newlyActivated.push(match.tool);
-        }
-      }
-
-      if (newlyActivated.length > 0) {
-        getOnActivate()?.(newlyActivated);
-      }
-
-      return {
-        kind: "done",
-        ok: true,
-        output: {
-          matched: matches.map((m) => ({
-            name: m.tool.definition.name,
-            server: m.serverId,
-            description: m.tool.definition.description ?? "",
-          })),
-          activated: newlyActivated.map((t) => t.definition.name),
-        },
-      };
-    },
-  };
-}
-
-/**
- * Creates a first-class `HarnessExtension` for MCP capabilities discovered via Kernel
- * `ctx.resources.list("/ext/mcp/")`.
- *
- * - Strictly sandbox-safe: performs zero direct I/O, spawns zero processes, holds zero secrets.
- * - Partitions tools into eager servers vs. deferred pool behind `tool_search` when over threshold.
- * - Exposes `.refresh()` so agent strategies can refresh tools cleanly at turn boundaries.
- */
+/** Search and dispatch are fixed model tools; no search result mutates the model tool list. */
 export async function createMcpExtension<
   TControl extends CommonControlState = CommonControlState,
 >(
   resources: ResourceDiscoveryClient,
   options: McpExtensionOptions = {},
 ): Promise<McpHarnessExtension<TControl>> {
-  const injectSummary = options.injectContextSummary ?? true;
-  const order = options.order ?? 50;
-  const eagerServerSet = new Set(options.eagerServers ?? []);
-  const deferThreshold = options.deferThreshold ?? 10;
-  let onActivateTools = options.onActivateTools;
-
   let current = await discoverMcpInternal(resources, options);
-  const activatedNames = new Set<string>();
-  let exposedTools: ToolDefinition[] = [];
-  let deferredEntries: DiscoveredMcpToolEntry[] = [];
-  let toolSearchActive = false;
+  const issued = new Map<string, { resource: string; binding: string }>();
 
-  const toolSearchTool = buildToolSearchTool(
-    () => deferredEntries,
-    activatedNames,
-    () => onActivateTools,
-  );
-
-  function rebuildPartition(discovery: InternalMcpDiscovery): void {
-    const eager: ToolDefinition[] = [...discovery.metaTools];
-    const nonEager: DiscoveredMcpToolEntry[] = [];
-
-    for (const entry of discovery.toolEntries) {
-      if (eagerServerSet.has(entry.serverId)) {
-        eager.push(entry.tool);
-      } else {
-        nonEager.push(entry);
-      }
-    }
-
-    const sortedEager = sortToolsByName(eager);
-    const sortedNonEager = [...nonEager].sort((a, b) =>
-      a.tool.definition.name.localeCompare(b.tool.definition.name),
-    );
-
-    if (sortedNonEager.length > deferThreshold) {
-      toolSearchActive = true;
-      deferredEntries = sortedNonEager;
-      exposedTools = [...sortedEager, toolSearchTool];
-    } else {
-      toolSearchActive = false;
-      deferredEntries = [];
-      exposedTools = [...sortedEager, ...sortedNonEager.map((e) => e.tool)];
+  async function refresh(): Promise<InternalMcpDiscovery | null> {
+    // Do not route using old grants, even if discovery is temporarily unavailable.
+    try {
+      const next = await discoverMcpInternal(resources, options, true);
+      current = next;
+      return next;
+    } catch (error) {
+      if (isCancelledError(error)) throw error;
+      return null;
     }
   }
 
-  rebuildPartition(current);
+  // Validators only receive trusted host-discovered schemas, never schemas supplied by the model.
+  const settings = { strict: false, ownProperties: true, addUsedSchema: false };
+  const draft7 = new Ajv(settings);
+  const draft2019 = new Ajv2019(settings);
+  const draft2020 = new Ajv2020(settings);
 
-  const ext: McpHarnessExtension<TControl> = {
-    name: "mcp",
-    order,
-    get tools(): ToolDefinition[] {
-      return exposedTools;
+  const search: ToolDefinition = {
+    definition: {
+      name: "tool_search",
+      description: "List authorized MCP namespaces or search tools in one namespace. Call a match using call_capability with its tool_ref and arguments.",
+      inputSchema: {
+        type: "object",
+        properties: {
+          query: { type: "string", description: "Tool name or keywords. Omit with namespace to browse its tools." },
+          namespace: { type: "string", description: "Exact MCP namespace ID. Omit to search all authorized namespaces." },
+          server: { type: "string", description: "Compatibility alias for namespace." },
+          limit: { type: "integer", minimum: 1, maximum: 20 },
+        },
+        additionalProperties: false,
+      },
     },
-    get servers(): ReadonlyArray<McpDiscoveredServerSummary> {
-      return current.servers;
-    },
-    get hasToolSearch(): boolean {
-      return toolSearchActive;
-    },
-    get deferredCount(): number {
-      return deferredEntries.length;
-    },
-    setOnActivateTools(cb: (tools: ReadonlyArray<ToolDefinition>) => void): void {
-      onActivateTools = cb;
-    },
-    async refresh(): Promise<void> {
-      current = await discoverMcpInternal(resources, options);
-      activatedNames.clear();
-      rebuildPartition(current);
-    },
-    async contextSlots() {
-      if (!injectSummary) return {};
-      const lines: string[] = [];
-      for (const s of current.servers) {
-        const isDeferredServer =
-          toolSearchActive && s.toolCount > 0 && !eagerServerSet.has(s.serverId);
-        if (!s.hasResources && !s.hasPrompts && !isDeferredServer) continue;
+    readOnly: true,
+    async execute(input) {
+      const query = typeof input.query === "string" ? input.query.trim().slice(0, 500) : "";
+      const namespace = typeof input.namespace === "string" ? input.namespace.trim() : "";
+      const server = typeof input.server === "string" ? input.server.trim() : "";
+      if (namespace && server && namespace !== server) return invalid("namespace and server must match");
+      const scope = namespace || server;
+      const requestedLimit = typeof input.limit === "number" && Number.isFinite(input.limit) ? input.limit : 5;
+      const limit = Math.max(1, Math.min(20, Math.floor(requestedLimit)));
+      const live = await refresh();
+      if (!live) return invalid("MCP discovery is temporarily unavailable; try again.");
 
-        const caps: string[] = [];
-        if (s.toolCount > 0) {
-          caps.push(
-            isDeferredServer
-              ? `${s.toolCount} deferred tools (use tool_search)`
-              : `${s.toolCount} tools`,
-          );
+      if (!query && !scope) {
+        const counts = new Map<string, number>();
+        for (const entry of live.toolEntries) {
+          if (entry.binding) counts.set(entry.serverId, (counts.get(entry.serverId) ?? 0) + 1);
         }
-        if (s.hasResources) caps.push("resources");
-        if (s.hasPrompts) caps.push("prompts");
-        lines.push(`- ${s.serverId}: ${caps.join(", ")}`);
+        const namespaces = live.servers.flatMap((s) => {
+          const count = counts.get(s.serverId) ?? 0;
+          return count || s.hasResources || s.hasPrompts
+            ? [{ namespace: s.serverId, toolCount: count, resources: s.hasResources, prompts: s.hasPrompts }]
+            : [];
+        });
+        return {
+          kind: "done", ok: true,
+          output: {
+            namespaces: namespaces.slice(0, MAX_NAMESPACE_RESULTS),
+            truncated: namespaces.length > MAX_NAMESPACE_RESULTS,
+          },
+        };
       }
-      if (lines.length === 0) return {};
-      return {
-        pinnedPrefix: [`<mcp_servers>\n${lines.join("\n")}\n</mcp_servers>`],
-      };
+
+      const words = query.toLowerCase().split(/\s+/).filter(Boolean);
+      const ranked = live.toolEntries.flatMap((entry) => {
+        if (!entry.binding || (scope && entry.serverId !== scope)) return [];
+        const def = entry.tool.definition;
+        const text = [entry.serverId, entry.toolName, def.name, def.description].join(" ").toLowerCase();
+        const hits = words.filter((word) => text.includes(word)).length;
+        if (words.length && hits === 0) return [];
+        const exact = query.toLowerCase() === entry.toolName.toLowerCase();
+        return [{ entry, score: (exact ? 1000 : 0) + (hits === words.length ? 100 : 0) + hits }];
+      }).sort((a, b) => b.score - a.score || a.entry.resource.localeCompare(b.entry.resource));
+
+      const matched = [];
+      let skipped = 0;
+      let usedBytes = 0;
+      for (const { entry } of ranked) {
+        if (matched.length >= limit || !entry.binding) break;
+        const spec = {
+          namespace: entry.serverId,
+          name: entry.toolName,
+          description: (entry.tool.definition.description ?? "").slice(0, 500),
+          inputSchema: entry.tool.definition.inputSchema,
+        };
+        const toolRef = randomUUID();
+        const match = { tool_ref: toolRef, ...spec };
+        const bytes = Buffer.byteLength(JSON.stringify(match)) + 1;
+        if (bytes + usedBytes > MAX_SEARCH_BYTES) { skipped++; continue; }
+        usedBytes += bytes;
+        issued.set(toolRef, { resource: entry.resource, binding: entry.binding });
+        if (issued.size > MAX_ISSUED_REFERENCES) {
+          const oldest = issued.keys().next();
+          if (!oldest.done) issued.delete(oldest.value);
+        }
+        matched.push(match);
+      }
+      return { kind: "done", ok: true, output: { matched, skippedBySchemaBudget: skipped } };
     },
   };
 
-  return ext;
+  const dispatch: ToolDefinition = {
+    definition: {
+      name: "call_capability",
+      description: "Call a discovered MCP tool using the tool_ref returned by tool_search. The Kernel still applies permissions and approvals.",
+      inputSchema: {
+        type: "object",
+        properties: {
+          tool_ref: { type: "string" },
+          arguments: { type: "object", additionalProperties: true },
+        },
+        required: ["tool_ref", "arguments"],
+        additionalProperties: false,
+      },
+    },
+    streamOnTrapResume: true,
+    normalizeTrapResult: normalizeMcpInvokeReply,
+    async execute(input, ctx) {
+      const args = input.arguments;
+      if (!args || typeof args !== "object" || Array.isArray(args) || Object.hasOwn(args, MCP_BINDING_ARG)) {
+        return invalid("call_capability requires an arguments object without reserved fields");
+      }
+      const ref = typeof input.tool_ref === "string" ? input.tool_ref : "";
+      const target = issued.get(ref);
+      if (!target) return invalid("Unknown or expired MCP tool_ref; call tool_search again.");
+      const live = await refresh();
+      if (!live) return invalid("MCP discovery is temporarily unavailable; try again.");
+      const entry = live.toolEntries.find((item) =>
+        item.resource === target.resource && item.binding === target.binding,
+      );
+      if (!entry) {
+        issued.delete(ref);
+        return invalid("MCP tool is no longer available or its binding changed; call tool_search again.");
+      }
+
+      const schema = entry.tool.definition.inputSchema;
+      try {
+        const dialect = schema.$schema;
+        const validator = typeof dialect === "string" && dialect.includes("draft/2019-09")
+          ? draft2019
+          : typeof dialect === "string" && dialect.includes("draft-07") ? draft7 : draft2020;
+        if (schema.$async === true) return invalid("Asynchronous MCP input schemas are not supported.");
+        try {
+          const validate = validator.compile(schema);
+          if (!validate(args)) return invalid("Arguments do not match MCP input schema: " +
+            validator.errorsText(validate.errors).slice(0, 400));
+        } finally {
+          validator.removeSchema(schema);
+        }
+      } catch {
+        return invalid("MCP input schema could not be validated.");
+      }
+      return entry.tool.execute(args as Record<string, unknown>, ctx);
+    },
+  };
+
+  // Keep the existing Resource/Prompt verbs, but never bake changing server enums into model tools.
+  const metaTools = options.includeResourceAndPromptTools === false ? [] :
+    buildMetaTools(new Set(), new Set(), true).map((prototype): ToolDefinition => ({
+      definition: prototype.definition,
+      async execute(input, ctx) {
+        const live = await refresh();
+        if (!live) return invalid("MCP discovery is temporarily unavailable; try again.");
+        const target = live.metaTools.find((item) => item.definition.name === prototype.definition.name);
+        if (!target) return invalid("No authorized MCP namespace offers this operation.");
+        return target.execute(input, ctx);
+      },
+    }));
+
+  const tools = [search, dispatch, ...metaTools];
+  return {
+    name: "mcp",
+    order: options.order ?? 50,
+    tools,
+    get servers() { return current.servers; },
+    hasToolSearch: true,
+    get deferredCount() { return current.toolEntries.filter((item) => item.binding).length; },
+    async refresh() { await refresh(); },
+  };
 }

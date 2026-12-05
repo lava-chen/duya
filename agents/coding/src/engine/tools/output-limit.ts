@@ -163,7 +163,8 @@ export async function applyCodingOutputLimit(
   options: OutputLimitOptions = {},
 ): Promise<ToolExecResult> {
   const limit = resolveOutputLimit(options);
-  if (limit.exemptTools.has(result.toolName)) return result;
+  // Tool search already bounds its own JSON; truncating a schema or reference makes it unusable.
+  if (result.toolName === "tool_search" || limit.exemptTools.has(result.toolName)) return result;
 
   const output = result.output;
   const measured = typeof output === "string" ? output : safeJson(output);

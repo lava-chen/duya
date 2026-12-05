@@ -91,11 +91,11 @@ function buildMcpSection(
 ): CodingPromptSection | null {
   if (!mcp.enabled) return null;
   const paragraphs = [
-    "External integrations are exposed as MCP tools (prefixed by server/plugin provenance). Treat external calls as outward-facing: confirm before mutating shared state or sending messages unless authorized.",
+    "External integrations are organized by MCP namespace. Treat external calls as outward-facing: confirm before mutating shared state or sending messages unless authorized.",
   ];
   if (mcp.toolSearch) {
     paragraphs.push(
-      "Some external tools are deferred. Use `tool_search` to discover and load relevant tools on demand instead of assuming they are unavailable.",
+      "Use `tool_search` to discover authorized namespaces and tools. For a search match, use `call_capability` with the returned tool_ref and schema. Search again if a reference expires or a tool changes.",
     );
   }
   paragraphs.push(

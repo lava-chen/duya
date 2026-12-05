@@ -1,3 +1,4 @@
+import { MCP_BINDING_SCHEMA_KEY } from "./helpers.js";
 import type { JsonValue, ResourceDescriptor } from "@duya/protocol";
 import type { McpDiscoveredCatalog } from "../schema/config.js";
 import type { McpToolAnnotations } from "../schema/protocol.js";
@@ -27,6 +28,7 @@ export function buildServerDescriptors(
   serverId: string,
   catalog: McpDiscoveredCatalog,
   spec: Pick<McpRuntimeServerSpec, "trustReadOnlyHints">,
+  getBinding?: (toolName: string) => string | null,
 ): ResourceDescriptor[] {
   const descriptors: ResourceDescriptor[] = [];
 
@@ -36,11 +38,16 @@ export function buildServerDescriptors(
     const baseDesc = tool.description?.trim() || `MCP tool ${tool.name}`;
     const description = `${baseDesc}${formatAnnotationTags(tool.annotations)}`;
 
+    const inputSchema = sanitizeToolInputSchema(tool.inputSchema);
+    delete inputSchema[MCP_BINDING_SCHEMA_KEY];
+    const binding = getBinding?.(tool.name);
+    if (binding) inputSchema[MCP_BINDING_SCHEMA_KEY] = binding;
+
     descriptors.push({
       resource,
       action: "call",
       description,
-      args_schema: sanitizeToolInputSchema(tool.inputSchema) as JsonValue,
+      args_schema: inputSchema as JsonValue,
       result_schema: null,
       side_effect: sideEffect,
       fast_path: false,

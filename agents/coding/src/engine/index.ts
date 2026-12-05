@@ -143,10 +143,6 @@ export async function createCodingAgentDefinition(
       ? ctx.config.systemPrompt
       : undefined;
 
-  const resolvedMcpOptions: McpExtensionOptions = {
-    eagerServers: ["duya_app"],
-    ...options.mcpOptions,
-  };
   const enableTodo = options.enableTodo !== false;
   const enableQuestion = options.enableQuestion !== false;
   const enableSubagents = options.enableSubagents !== false;
@@ -169,13 +165,10 @@ export async function createCodingAgentDefinition(
     loadProjectRuleSnapshots(ctx.fs, projectRulePaths),
     loadSkills(ctx.fs, skillDirs),
     options.enableMcp !== false
-      ? createMcpExtension<CodingControlState>(ctx.resources, resolvedMcpOptions)
+      ? createMcpExtension<CodingControlState>(ctx.resources, options.mcpOptions)
       : Promise.resolve(null),
   ]);
 
-  const hasMcpTools = Boolean(
-    mcpExt && ((mcpExt.tools && mcpExt.tools.length > 0) || mcpExt.deferredCount > 0),
-  );
   const baseCapabilities = options.prompt?.capabilities ?? {};
   const capabilities: CodingPromptCapabilities = {
     ...baseCapabilities,
@@ -192,8 +185,8 @@ export async function createCodingAgentDefinition(
         : {}),
     ...(baseCapabilities.mcp !== undefined
       ? {}
-      : hasMcpTools
-        ? { mcp: { enabled: true, toolSearch: mcpExt?.hasToolSearch ?? false } }
+      : mcpExt
+        ? { mcp: { enabled: true, toolSearch: mcpExt.hasToolSearch } }
         : {}),
     ...(baseCapabilities.subagents !== undefined
       ? {}
@@ -216,7 +209,7 @@ export async function createCodingAgentDefinition(
     ...(enableTodo ? [createTodoExtension<CodingControlState>(options.todoOptions)] : []),
     ...(enableQuestion ? [createQuestionExtension<CodingControlState>(options.questionOptions)] : []),
     ...(enableSubagents ? [createSubagentExtension<CodingControlState>(options.subagentOptions)] : []),
-    ...(hasMcpTools && mcpExt ? [mcpExt] : []),
+    ...(mcpExt ? [mcpExt] : []),
     ...(options.enableMcp !== false && options.enableMcpInstall ? [createMcpInstallExtension()] : []),
     ...(options.extraExtensions ?? []),
   ];

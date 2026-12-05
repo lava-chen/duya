@@ -1,3 +1,4 @@
+import { randomBytes } from "node:crypto";
 import {
   computeServerTrustFingerprint,
   originPrecedence,
@@ -119,6 +120,7 @@ function specsEqual(a: McpRuntimeServerSpec, b: McpRuntimeServerSpec): boolean {
 }
 
 interface ManagedServerEntry {
+  toolBindings: Map<string, { signature: string; binding: string }>;
   spec: McpRuntimeServerSpec;
   state: McpServerState;
   trustFingerprint: string | null;
@@ -274,6 +276,13 @@ export class McpManager {
     return this.servers.get(serverId)?.spec ?? null;
   }
 
+  /** Identifies the current mount instance and tool definition, without exposing configuration. */
+  getToolBinding(serverId: string, toolName: string): string | null {
+    const entry = this.servers.get(serverId);
+    if (!entry || entry.disposed || !entry.spec.enabled) return null;
+    return entry.toolBindings.get(toolName)?.binding ?? null;
+  }
+
   isToolSideEffect(serverId: string, toolName: string): boolean {
     const entry = this.servers.get(serverId);
     if (!entry) return true;
@@ -298,10 +307,25 @@ export class McpManager {
       signal?: AbortSignal;
       timeoutMs?: number;
       onProgress?: (progress: McpProgressNotification) => void;
+      expectedBinding?: string;
     } = {},
   ): Promise<McpCallToolResult> {
     const entry = this.requireEnabledEntry(serverId);
+    const assertBinding = () => {
+      if (opts.expectedBinding !== undefined && (
+        this.servers.get(serverId) !== entry || this.getToolBinding(serverId, toolName) !== opts.expectedBinding
+      )) {
+        throw new McpError({
+          code: "tool_not_found",
+          serverId, toolName,
+          message: "MCP tool binding changed; search again before calling it.",
+        });
+      }
+    };
+    assertBinding();
     const session = await this.ensureConnectedSession(entry, opts.signal);
+    // Lazy connection can refresh the catalog or race a server replacement.
+    assertBinding();
     const sideEffect = this.isToolSideEffect(serverId, toolName);
     const timeoutMs =
       opts.timeoutMs ??
@@ -495,6 +519,7 @@ export class McpManager {
       }
       const trustFingerprint = computeServerTrustFingerprint(id, spec.origin, spec.transport);
       const entry: ManagedServerEntry = {
+        toolBindings: new Map(),
         spec,
         state: "stopped",
         trustFingerprint,
@@ -547,7 +572,7 @@ export class McpManager {
     if (!forceConnect && startupPolicy === "on-demand" && this.options.descriptorCache) {
       const cached = await this.options.descriptorCache.get(entry.spec.id);
       if (cached) {
-        entry.catalog = cached;
+        this.setCatalog(entry, cached);
         this.setState(entry, "idle");
         this.emit({ type: "catalog_changed", serverId: entry.spec.id, catalog: cached });
         return;
@@ -622,7 +647,7 @@ export class McpManager {
 
       const catalog = await session.discoverCatalog(signal);
       entry.session = session;
-      entry.catalog = catalog;
+      this.setCatalog(entry, catalog);
       entry.lastError = null;
       entry.reconnectAttempts = 0;
       this.removeIssuesFor(entry.spec.id, "connect_failed");
@@ -724,6 +749,18 @@ export class McpManager {
     return { resolved, secretValues };
   }
 
+  private setCatalog(entry: ManagedServerEntry, catalog: McpDiscoveredCatalog): void {
+    const bindings = new Map<string, { signature: string; binding: string }>();
+    for (const tool of catalog.tools) {
+      const signature = JSON.stringify(tool);
+      const previous = entry.toolBindings.get(tool.name);
+      bindings.set(tool.name, previous?.signature === signature
+        ? previous : { signature, binding: randomBytes(32).toString("hex") });
+    }
+    entry.catalog = catalog;
+    entry.toolBindings = bindings;
+  }
+
   private scheduleCatalogRefresh(entry: ManagedServerEntry): void {
     if (entry.disposed || this.closed) return;
     if (entry.refreshTimer) clearTimeout(entry.refreshTimer);
@@ -738,7 +775,7 @@ export class McpManager {
     if (entry.disposed || this.closed || !entry.session?.isReady) return;
     try {
       const catalog = await entry.session.discoverCatalog();
-      entry.catalog = catalog;
+      this.setCatalog(entry, catalog);
       entry.updatedAtMs = Date.now();
       if (this.options.descriptorCache) {
         await this.options.descriptorCache.set(entry.spec.id, catalog);

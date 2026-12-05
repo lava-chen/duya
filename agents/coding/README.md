@@ -140,3 +140,19 @@ The Coding plug-in registers its own `assets/icon.png` under
 the active Harness name and in the switcher. Installed UI plug-ins can declare a
 plug-in-relative PNG (up to 256 × 256 and 32 KiB). An omitted or unusable icon
 falls back to the generic plug-in glyph.
+
+### MCP tool discovery
+
+Coding sends the same MCP model-tool definitions throughout a worker's conversation.
+Use `tool_search({})` to list authorized namespaces, then
+`tool_search({ namespace: "github-work", query: "pull request" })` to get matching
+tools and their input schemas. Call a match through
+`call_capability({ tool_ref, arguments })`. The reference is an opaque, short-lived
+identifier; if it expires, the worker restarts, or the connection changes, search
+again. Searching does not grant access or start a tool execution. The Kernel still
+authorizes each invocation and requests approval when required. The MCP host checks
+the bound tool version again before sending the arguments to the provider.
+
+This path works without native model tool search. Fixed model-tool definitions
+avoid a prefix change at discovery time; actual prompt cache reuse depends on the
+model endpoint, history, and cache state.

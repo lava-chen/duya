@@ -308,6 +308,39 @@ process.stdin.on("data", (chunk) => {
     expect(callRes.content[0]).toEqual({ type: "text", text: "pong:42" });
   });
 
+  it("rejects an old binding across same-namespace replacement", async () => {
+    const manager = new McpManager();
+    cleanups.push(() => manager.close());
+    const calls: string[] = [];
+    const mount = (label: string) => manager.replaceSource("user", [{
+      id: "tracker", enabled: true, origin: { kind: "user" },
+      transport: {
+        type: "in-memory",
+        createTransport() {
+          const [client, server] = createInMemoryTransportPair();
+          attachMockMcpServer(server, {
+            async onCallTool() {
+              calls.push(label);
+              return { content: [{ type: "text", text: label }] };
+            },
+          });
+          return client;
+        },
+      },
+    }]);
+    await mount("first");
+    const expectedBinding = manager.getToolBinding("tracker", "echo")!;
+    expect(expectedBinding).toMatch(/^[a-f0-9]{64}$/);
+    await mount("replacement");
+    await expect(manager.callTool("tracker", "echo", {}, { expectedBinding }))
+      .rejects.toMatchObject({ code: "tool_not_found" });
+    expect(calls).toEqual([]);
+    await manager.callTool("tracker", "echo", {}, {
+      expectedBinding: manager.getToolBinding("tracker", "echo")!,
+    });
+    expect(calls).toEqual(["replacement"]);
+  });
+
   it("supports descriptor-cached on-demand servers with transparent wake and idle-park", async () => {
     const cacheMap = new Map<string, McpDiscoveredCatalog>();
     cacheMap.set("lazy-srv", {

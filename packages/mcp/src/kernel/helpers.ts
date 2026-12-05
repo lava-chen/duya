@@ -7,6 +7,11 @@ export {
   sanitizeToolInputSchema,
 } from "../schema/uri.js";
 
+// These fields carry an opaque identity across the existing Kernel ABI. The
+// provider consumes the argument before forwarding the original tool payload.
+export const MCP_BINDING_SCHEMA_KEY = "x-duya-mcp-binding";
+export const MCP_BINDING_ARG = "__duya_mcp_expected_binding";
+
 export function formatMcpContentSummary(content: unknown): string {
   if (!Array.isArray(content)) {
     return typeof content === "string" ? content : JSON.stringify(content ?? "");

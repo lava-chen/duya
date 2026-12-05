@@ -1,3 +1,4 @@
+import { MCP_BINDING_ARG } from "./helpers.js";
 import fs from "node:fs";
 import net from "node:net";
 import type { JsonValue, KernelErrorCode, UsageTotals, WireFrame } from "@duya/protocol";
@@ -186,7 +187,17 @@ export async function startMcpProviderServer(
               });
             }
             const spec = options.manager.getServerSpec(parsed.serverId);
-            const raw = await options.manager.callTool(parsed.serverId, parsed.toolName, args, {
+            const { [MCP_BINDING_ARG]: expectedBinding, ...toolArgs } = args;
+            if (Object.hasOwn(args, MCP_BINDING_ARG) && (
+              typeof expectedBinding !== "string" || !/^[a-f0-9]{64}$/.test(expectedBinding)
+            )) {
+              throw new McpError({
+                code: "invalid_config", serverId: parsed.serverId, toolName: parsed.toolName,
+                message: "Invalid MCP tool binding.",
+              });
+            }
+            const raw = await options.manager.callTool(parsed.serverId, parsed.toolName, toolArgs, {
+              ...(typeof expectedBinding === "string" ? { expectedBinding } : {}),
               signal: ac.signal,
               onProgress: wantStream
                 ? (progress) => {

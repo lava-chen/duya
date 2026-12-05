@@ -117,7 +117,9 @@ export class McpKernelMountController {
     }
 
     const prefix = buildMcpServerPrefix(serverId);
-    const descriptors = buildServerDescriptors(serverId, catalog, spec);
+    const descriptors = buildServerDescriptors(serverId, catalog, spec, (name) =>
+      this.options.manager.getToolBinding(serverId, name),
+    );
 
     // Kernel's ProviderRegistry rejects overlapping prefixes without an atomic replace API yet;
     // unregistering does not kill in-flight UDS streams, so we unregister then immediately register.

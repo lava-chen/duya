@@ -99,7 +99,7 @@ describe("renderCodingSystemPrompt", () => {
     const alphaLine = "- alpha: First skill (/skills/alpha/SKILL.md)";
     const zetaLine = "- zeta: Last skill (/skills/zeta/SKILL.md)";
     expect(text.indexOf(alphaLine)).toBeLessThan(text.indexOf(zetaLine));
-    expect(text).toContain("Use `tool_search` to discover and load relevant tools on demand");
+    expect(text).toContain("Use `tool_search` to discover authorized namespaces and tools");
     expect(text).toContain("Use `subagent` to isolate high-noise codebase exploration");
     expect(text).toContain("Persistent memory is stored at `/home/user/.duya/memory`");
     expect(text).toContain("Duya documentation lives at `/usr/share/duya/docs`");

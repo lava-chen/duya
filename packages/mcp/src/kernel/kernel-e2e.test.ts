@@ -15,6 +15,7 @@ import {
   type McpTool,
 } from "../index.js";
 import { McpKernelMountController, startMcpProviderServer } from "./index.js";
+import { MCP_BINDING_ARG } from "./helpers.js";
 
 const REPO_ROOT = path.resolve(
   path.dirname(fileURLToPath(import.meta.url)),
@@ -190,6 +191,55 @@ function sendUdsCall(
     });
   });
 }
+
+it("rejects stale bindings at provider execution, without forwarding internal metadata", async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "mcp-binding-"));
+  const socketPath = path.join(dir, "provider.sock");
+  const manager = new McpManager();
+  const provider = await startMcpProviderServer({ manager, socketPath });
+  const calls: unknown[] = [];
+  const tool: McpTool = { name: "echo", inputSchema: { type: "object" } };
+  async function mount(label: string) {
+    await manager.replaceSource("user", [{
+      id: "tracker", origin: { kind: "user" }, enabled: true,
+      transport: {
+        type: "in-memory",
+        createTransport() {
+          const [client, server] = createInMemoryTransportPair();
+          attachSimpleServer(server, {
+            tools: [tool], cancelledIds: [],
+            async onCall(_name, args) {
+              calls.push({ label, args });
+              return { content: [{ type: "text", text: label }] };
+            },
+          });
+          return client;
+        },
+      },
+    }]);
+    const binding = manager.getToolBinding("tracker", "echo");
+    expect(binding).toMatch(/^[a-f0-9]{64}$/);
+    return binding!;
+  }
+  try {
+    const original = await mount("account A");
+    const replacement = await mount("account B");
+    expect(replacement).not.toBe(original);
+    const send = (id: string, binding: string) => sendUdsCall(socketPath, {
+      id, resource: buildMcpToolResource("tracker", "echo"), action: "call",
+      args: { value: 42, [MCP_BINDING_ARG]: binding },
+    });
+    expect((await send("stale", original)).reply)
+      .toMatchObject({ ok: false, error: { code: "RESOURCE_NOT_FOUND" } });
+    expect(calls).toEqual([]);
+    expect((await send("fresh", replacement)).reply).toMatchObject({ ok: true });
+    expect(calls).toEqual([{ label: "account B", args: { value: 42 } }]);
+  } finally {
+    await provider.close();
+    await manager.close();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
 
 describe("@duya/mcp/kernel UDS bridge & duya-kerneld E2E", () => {
   const cleanups: Array<() => Promise<void>> = [];

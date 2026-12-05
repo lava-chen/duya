@@ -58,7 +58,7 @@ describe.skipIf(!kerneldExists)("Full Coding Agent <-> duya-kerneld <-> @duya/mc
   let dataDir: string;
   let mockServer: http.Server;
   let mockBaseUrl: string;
-  let seenToolNames: string[] = [];
+  const seenToolDefinitions: string[] = [];
 
   beforeAll(async () => {
     tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "duya-mcp-fullstack-e2e-"));
@@ -80,9 +80,7 @@ describe.skipIf(!kerneldExists)("Full Coding Agent <-> duya-kerneld <-> @duya/mc
         tools?: Array<{ function?: { name?: string } }>;
       };
 
-      seenToolNames = (body.tools ?? [])
-        .map((t) => t.function?.name)
-        .filter((n): n is string => typeof n === "string");
+      seenToolDefinitions.push(JSON.stringify(body.tools ?? []));
 
       const toolMessages = body.messages.filter((m) => m.role === "tool");
 
@@ -96,25 +94,29 @@ describe.skipIf(!kerneldExists)("Full Coding Agent <-> duya-kerneld <-> @duya/mc
         );
       };
 
-      if (toolMessages.length === 0) {
-        // Turn 1: Call the discovered MCP tool!
+      if (toolMessages.length < 2) {
+        const matched = toolMessages.length === 1
+          ? (JSON.parse(toolMessages[0]!.content ?? "{}") as { matched: Array<{ tool_ref: string }> }).matched
+          : undefined;
         writeChunk({
           role: "assistant",
-          tool_calls: [
-            {
-              index: 0,
-              id: "call_mcp_1",
-              type: "function",
-              function: {
-                name: "mcp__tracker__issue_create",
-                arguments: JSON.stringify({ title: "Login bug" }),
-              },
-            },
-          ],
+          tool_calls: [{
+            index: 0,
+            id: `call_mcp_${toolMessages.length}`,
+            type: "function",
+            function: matched
+              ? {
+                  name: "call_capability",
+                  arguments: JSON.stringify({ tool_ref: matched[0]!.tool_ref, arguments: { title: "Login bug" } }),
+                }
+              : {
+                  name: "tool_search",
+                  arguments: JSON.stringify({ namespace: "tracker", query: "create issue" }),
+                },
+          }],
         });
         writeChunk({}, "tool_calls");
       } else {
-        // Turn 2: Summarize the MCP tool result.
         const toolOut = toolMessages[toolMessages.length - 1]?.content ?? "";
         writeChunk({ role: "assistant", content: `Done: ${toolOut}` });
         writeChunk({}, "stop");
@@ -238,7 +240,10 @@ describe.skipIf(!kerneldExists)("Full Coding Agent <-> duya-kerneld <-> @duya/mc
         );
         expect(trap.resource).toBe("/ext/mcp/tracker/tools/issue%2Ecreate");
         expect(trap.action).toBe("call");
-        expect(seenToolNames).toContain("mcp__tracker__issue_create");
+        expect(seenToolDefinitions).toHaveLength(2);
+        expect(seenToolDefinitions[0]).toContain("call_capability");
+        expect(seenToolDefinitions[0]).not.toContain("mcp__tracker__issue_create");
+        expect(seenToolDefinitions[1]).toBe(seenToolDefinitions[0]);
         expect(calledTools).toHaveLength(0);
 
         // 2. Approve the Trap -> MCP tool executes -> agent completes turn.
@@ -260,6 +265,8 @@ describe.skipIf(!kerneldExists)("Full Coding Agent <-> duya-kerneld <-> @duya/mc
 
         expect(calledTools).toEqual([{ name: "issue.create", args: { title: "Login bug" } }]);
         expect(finalEntry).toContain("Created LINEAR-101 (Login bug)");
+        expect(seenToolDefinitions).toHaveLength(3);
+        expect(seenToolDefinitions[2]).toBe(seenToolDefinitions[0]);
       } finally {
         await session.close();
       }

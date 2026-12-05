@@ -160,18 +160,6 @@ function buildToolRegistry(
   registry.registerFromExtensions(extensions);
   registry.freezeStaticPrefix();
 
-  // Wire deferred tool activation (e.g. MCP tool_search) to append-only tail updates.
-  for (const ext of extensions) {
-    const maybeDeferred = ext as HarnessExtension<CodingControlState> & {
-      setOnActivateTools?: (cb: (tools: ReadonlyArray<ToolDefinition>) => void) => void;
-    };
-    if (typeof maybeDeferred.setOnActivateTools === "function") {
-      maybeDeferred.setOnActivateTools((tools) => {
-        registry.activateDeferred(tools);
-      });
-    }
-  }
-
   return registry;
 }
 
