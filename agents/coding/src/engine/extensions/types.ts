@@ -239,7 +239,7 @@ export type ActorLifecycle<TControl extends CommonControlState = CommonControlSt
 
 export type AgentCommand<TControl extends CommonControlState = CommonControlState> = AgentCommandDescriptor & (
   | { clientAction: string; execute?: never }
-  | { clientAction?: never; execute(argument: string, rt: RuntimeHandle<TControl>): Promise<string | void> }
+  | { clientAction?: never; execute(argument: string, rt: RuntimeHandle<TControl>, message: ChannelMessage): Promise<string | void> }
 );
 
 export interface AgentDefinition<TControl extends CommonControlState = CommonControlState> {

@@ -19,6 +19,8 @@ export const AGENT_COMMANDS_ENTRY = "common.commands";
 export const AGENT_COMMAND_RESULT_ENTRY = "common.command_result";
 export const AGENT_COMMAND_COMPLETED_EVENT = "common.command_completed";
 export const AGENT_COMMAND_MESSAGE = "agent_command";
+export const CODING_SELECT_MODEL_COMMAND = "select-model";
+export const CODING_MODEL_PROFILE_ENTRY = "coding.model_profile";
 
 const commandName = /^[a-z][a-z-]*$/;
 

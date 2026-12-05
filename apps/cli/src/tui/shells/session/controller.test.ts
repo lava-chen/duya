@@ -468,7 +468,7 @@ describe("TuiController", () => {
     await controller.handleKey({ name: "escape" });
     expect(controller.getUiState().view).toBe("session");
 
-    // 7. /model all opens full preloaded catalog, filters, and selects a model
+    // 7. /model all browses the catalog without pretending an unregistered model was selected
     await controller.handleInputLine("/model all anthropic:");
     expect(controller.getUiState().view).toBe("models");
     expect(controller.getUiState().modelScope).toBe("all");
@@ -476,8 +476,8 @@ describe("TuiController", () => {
     expect(controller.render(80, 24)).toContain("Models (");
     await controller.handleKey({ name: "down" });
     await controller.handleKey({ name: "return" });
-    expect(controller.getUiState().view).toBe("session");
-    expect(controller.getModels().some((model) => `${model.providerId}:${model.modelId}` === controller.getUiState().activeModel)).toBe(true);
+    expect(controller.getUiState().view).toBe("models");
+    expect(controller.getUiState().notice).toContain("register it as a profile first");
 
     await controller.dispose();
   });
@@ -525,14 +525,14 @@ describe("TuiController", () => {
 
       await controller.handleInputLine("/register anthropic:claude-sonnet-4-5-20250929 my-claude");
       expect(controller.getUiState().view).toBe("session");
-      expect(controller.getUiState().activeModel).toBe("anthropic:claude-sonnet-4-5-20250929");
+      expect(controller.getUiState().activeModel).not.toBe("anthropic:claude-sonnet-4-5-20250929");
       expect(registry.listRegisteredProfiles().map((p) => p.id)).toContain("my-claude");
 
-      // /logout clears stored credential and ready model list
+      // /logout removes ready catalog entries but leaves saved profiles visible for reconfiguration
       await controller.handleInputLine("/logout anthropic");
       expect(await registry.listAccounts()).toHaveLength(0);
       await controller.handleInputLine("/model");
-      expect(controller.getModels()).toHaveLength(0);
+      expect(controller.getModels()).toMatchObject([{ profileId: "my-claude", profileIssue: expect.stringContaining("needs a configured") }]);
 
       await controller.dispose();
     } finally {

@@ -1,4 +1,4 @@
-import { AGENT_COMMANDS_ENTRY, AGENT_COMMAND_RESULT_ENTRY, AGENT_COMMAND_MESSAGE, parseAgentCommands, validateCommandArgument, type AgentCommandDescriptor } from "../protocol.js";
+import { AGENT_COMMANDS_ENTRY, AGENT_COMMAND_RESULT_ENTRY, AGENT_COMMAND_MESSAGE, CODING_MODEL_PROFILE_ENTRY, CODING_SELECT_MODEL_COMMAND, CODING_PROTOCOL_ID, parseAgentCommands, validateCommandArgument, type AgentCommandDescriptor } from "../protocol.js";
 import type { SessionProjection } from "./projection.js";
 import type { OpenSessionHandle } from "@duya/plugin/session";
 
@@ -26,11 +26,55 @@ export async function sendAgentCommand(session: Pick<OpenSessionHandle, "store" 
 export function getReasoningEffort(projection: Pick<SessionProjection, "entries">): string {
   for (let i = projection.entries.length - 1; i >= 0; i--) {
     const entry = projection.entries[i];
-    if (entry?.kind !== AGENT_COMMAND_RESULT_ENTRY || !entry.data || typeof entry.data !== "object" || Array.isArray(entry.data)) continue;
+    if (!entry?.data || typeof entry.data !== "object" || Array.isArray(entry.data)) continue;
+    if (entry.kind === CODING_MODEL_PROFILE_ENTRY && entry.data.reasoningReset === true) return "default";
+    if (entry.kind !== AGENT_COMMAND_RESULT_ENTRY) continue;
     const { command, ok, text } = entry.data;
     if (command !== "effort" || ok !== true || typeof text !== "string") continue;
     const match = /^Reasoning effort:\s*(default|low|medium|high|xhigh)\b/i.exec(text);
     if (match) return match[1]!.toLowerCase();
   }
   return "default";
+}
+
+export function getSessionModelProfile(projection: Pick<SessionProjection, "entries">): string | undefined {
+  for (let i = projection.entries.length - 1; i >= 0; i--) {
+    const entry = projection.entries[i];
+    if (!entry?.data || typeof entry.data !== "object" || Array.isArray(entry.data)) continue;
+    if (entry.kind === CODING_MODEL_PROFILE_ENTRY && typeof entry.data.profileId === "string") return entry.data.profileId;
+    if (entry.kind === "conversation.assistant_turn" && typeof entry.data.modelProfile === "string") return entry.data.modelProfile;
+  }
+  return undefined;
+}
+
+/** Wait for the exact command, not an optimistic picker update or an older result. */
+export async function selectSessionModelProfile(
+  session: Pick<OpenSessionHandle, "actorId" | "protocol" | "store" | "send">,
+  profileId: string,
+  timeoutMs = 8_000,
+): Promise<void> {
+  // Fresh Coding actors advertise their commands only on first activation.
+  if (session.protocol !== CODING_PROTOCOL_ID &&
+      !getAgentCommands(session.store.getSnapshot()).some(c => c.name === CODING_SELECT_MODEL_COMMAND)) {
+    throw new Error("This session does not support switching model profiles");
+  }
+  const { seq } = await session.send({ kind: AGENT_COMMAND_MESSAGE, command: CODING_SELECT_MODEL_COMMAND, argument: profileId });
+  await new Promise<void>((resolve, reject) => {
+    const timer = setTimeout(() => {
+      unsubscribe();
+      reject(new Error("Model switch was not confirmed. Check the session before sending another message."));
+    }, timeoutMs);
+    const check = () => {
+      const entry = session.store.getSnapshot().entries.find(e =>
+        e.actor_id === session.actorId && e.kind === AGENT_COMMAND_RESULT_ENTRY && e.data && typeof e.data === "object" &&
+        !Array.isArray(e.data) && e.data.command === CODING_SELECT_MODEL_COMMAND && e.data.channelSeq === seq);
+      if (!entry?.data || typeof entry.data !== "object" || Array.isArray(entry.data)) return;
+      clearTimeout(timer);
+      unsubscribe();
+      if (entry.data.ok === true) resolve();
+      else reject(new Error(typeof entry.data.text === "string" ? entry.data.text : "Model switch rejected"));
+    };
+    const unsubscribe = session.store.subscribe(check);
+    check();
+  });
 }

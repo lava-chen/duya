@@ -35,6 +35,8 @@ import {
 } from "./prompt/index.js";
 import {
   CODING_PROTOCOL_ID,
+  CODING_SELECT_MODEL_COMMAND,
+  CODING_MODEL_PROFILE_ENTRY,
   CODING_TRAITS,
   type CodingControlState,
 } from "../protocol.js";
@@ -231,6 +233,37 @@ export async function createCodingAgentDefinition(
     }),
     extensions,
     commands: [codingPermissionCommand, {
+      name: CODING_SELECT_MODEL_COMMAND,
+      description: "Use a saved model profile for this session",
+      argument: "<profileId>",
+      required: true,
+      async execute(argument, rt, message) {
+        if (message.sender.kind !== "client") throw new Error("Only a client can switch the session model");
+        if (rt.state.activeTurnId || rt.state.delegatedTask) throw new Error("Finish the active task before switching models");
+        const profileId = argument.trim();
+        const resource = `/models/${profileId}`;
+        if (!/^[a-z0-9_.:][a-z0-9_.:/-]{0,239}$/i.test(profileId) ||
+            profileId.split("/").some(part => !part || part === "." || part === "..")) {
+          throw new Error("Invalid model profile ID");
+        }
+        const available = await rt.resources.list(resource);
+        if (!available.some(item => item.resource === resource && item.action === "complete")) {
+          throw new Error(`Model profile "${profileId}" is not mounted or allowed for this session. If it was just saved, reopen TUI.`);
+        }
+        const changed = rt.state.modelProfile !== profileId;
+        if (changed) await discardStagedCompaction(rt);
+        await rt.commit({
+          controlState: {
+            ...rt.state,
+            modelProfile: profileId,
+            ...(changed ? { reasoningEffort: null } : {}),
+          },
+          appendEntries: [{ kind: CODING_MODEL_PROFILE_ENTRY,
+            data: { kind: CODING_MODEL_PROFILE_ENTRY, profileId, reasoningReset: changed } }],
+        });
+        return `Model profile: ${profileId}`;
+      },
+    }, {
       name: "effort",
       description: "Set reasoning effort for this session",
       argument: "[default|low|medium|high|xhigh]",

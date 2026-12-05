@@ -210,6 +210,14 @@ export function createCodingTuiExtension(): TuiExtension {
         renderEntry: () => [],
       });
       api.registerRenderer({
+        id: "duya.coding.model_profile",
+        tier: "protocol",
+        protocol: CODING_PROTOCOL_ID,
+        entryKind: "coding.model_profile",
+        // The footer projects the current profile; raw mode keeps the durable record.
+        renderEntry: () => [],
+      });
+      api.registerRenderer({
         id: "duya.coding.inbox.item",
         tier: "protocol",
         protocol: CODING_PROTOCOL_ID,

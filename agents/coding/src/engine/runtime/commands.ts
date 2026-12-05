@@ -31,14 +31,14 @@ export async function dispatchCommand<T extends CommonControlState>(msg: Channel
     if (typeof payload.argument !== "string") throw new Error("Invalid command argument");
     validateCommandArgument(command, payload.argument);
     if (rt.state.phase !== "idle") throw new Error(`/${command.name} requires an idle agent`);
-    text = (await command.execute(payload.argument, rt)) ?? `/${command.name} completed`;
+    text = (await command.execute(payload.argument, rt, msg)) ?? `/${command.name} completed`;
     ok = true;
   } catch (err) {
     if (isCancelledError(err)) rt.kernel.resetAbortSignal();
     text = err instanceof Error ? err.message : "Agent command failed";
   }
   await rt.commit({
-    appendEntries: [{ kind: AGENT_COMMAND_RESULT_ENTRY, data: { kind: AGENT_COMMAND_RESULT_ENTRY, command: name, ok, text } as JsonValue }],
+    appendEntries: [{ kind: AGENT_COMMAND_RESULT_ENTRY, data: { kind: AGENT_COMMAND_RESULT_ENTRY, command: name, channelSeq: msg.seq, ok, text } as JsonValue }],
     ackedSeqs: [msg.seq],
     events: [{ event_type: AGENT_COMMAND_COMPLETED_EVENT, payload: { command: name, phase: rt.state.phase, ok } }],
   });

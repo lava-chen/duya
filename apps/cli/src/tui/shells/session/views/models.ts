@@ -1,4 +1,4 @@
-import type { ResolvedModelSpec } from "@duya/ai";
+import type { TuiModelOption } from "../../../runtime/model-service.js";
 import type { SessionProjection } from "@duya/agent-coding/presentation";
 import type { SessionSummary } from "@duya/client";
 import { renderComposerLine } from "../components/composer.js";
@@ -14,7 +14,7 @@ function formatWindow(tokens?: number): string {
   return `${Math.round(tokens / 1000)}k`;
 }
 
-function formatPrice(spec: ResolvedModelSpec): string {
+function formatPrice(spec: TuiModelOption): string {
   const p = spec.pricing;
   if (!p) return "unknown";
   const inUsd = (p.inputMicrosUsdPerMTok / 1_000_000).toFixed(2).replace(/\.00$/, "");
@@ -25,9 +25,9 @@ function formatPrice(spec: ResolvedModelSpec): string {
 export function renderModelsView(params: {
   projection: SessionProjection;
   sessions: ReadonlyArray<SessionSummary>;
-  models: ReadonlyArray<ResolvedModelSpec>;
+  models: ReadonlyArray<TuiModelOption>;
   selectedModelIdx: number;
-  activeModel: string | null;
+  activeProfile: string;
   filter: string;
   scope?: "ready" | "all";
   input: string;
@@ -78,13 +78,13 @@ export function renderModelsView(params: {
       const idx = start + offset;
       const isSelected = idx === selected;
       const key = `${m.providerId}:${m.modelId}`;
-      const isCurrent = params.activeModel === key;
+      const isCurrent = m.profileId === params.activeProfile;
       const prefix = isSelected ? paint(palette.accent, ">") : " ";
       const curTag = isCurrent ? paint(palette.success, "*") : " ";
       const win = formatWindow(m.capabilities?.contextWindow);
       const price = formatPrice(m);
       const row = truncateCols(
-        `${key}  ctx:${win}  ${price}  [${m.source}]`,
+        `${m.profileId ? `${m.profileId} · ` : ""}${key}  ctx:${win}  ${price}  [${m.profileIssue ? "unavailable" : m.profileId ? "saved" : m.source}]`,
         Math.max(16, cols - 4),
       );
       bodyLines.push(

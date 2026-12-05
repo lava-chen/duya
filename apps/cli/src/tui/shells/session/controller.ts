@@ -1,9 +1,9 @@
 import { getCodingTuiBashJobs } from "@duya/agent-coding/tui-extension";
-import { encodeCodingInput } from "@duya/agent-coding/presentation";
+import { encodeCodingInput, getSessionModelProfile, selectSessionModelProfile } from "@duya/agent-coding/presentation";
 import path from "node:path";
 import { HOST_PROFILE_NOTICE, parseSecurityProfile } from "../../session-profile.js";
 import { EditorBuffer } from "../../engine/index.js";
-import type { AuthAccountMeta, ProviderDefinition, ResolvedModelSpec } from "@duya/ai";
+import type { AuthAccountMeta, ProviderDefinition } from "@duya/ai";
 import type { OAuthInteractionDriver } from "@duya/ai/auth";
 import { createLocalWorkspaceBinding, type SessionSummary } from "@duya/client";
 import { getAgentCommands, sendAgentCommand, isSessionRunning, type SessionProjection } from "@duya/agent-coding/presentation";
@@ -22,7 +22,7 @@ import {
   type KeybindingDef,
 } from "../../keybindings.js";
 import { matchSlashCommands, resolveSlashCommand, type SlashMenuItem } from "./composer/slash-commands.js";
-import { ModelService, type TuiModelProfile } from "../../runtime/model-service.js";
+import { ModelService, type TuiModelProfile, type TuiModelOption } from "../../runtime/model-service.js";
 import { SessionHub } from "../../runtime/session-hub.js";
 import { resolveThemeName, type ThemeName } from "../../theme.js";
 import { renderModelsView } from "./views/models.js";
@@ -167,7 +167,10 @@ export class TuiController {
   }
 
   getUiState(): TuiUiState {
-    return this.ui;
+    const session = this.hub.getActive();
+    const profileId = session ? getSessionModelProfile(session.store.getSnapshot()) ?? "default" : "default";
+    const profile = this.models.getProfiles().find(item => item.id === profileId);
+    return { ...this.ui, activeModel: profile ? `${profile.protocol}:${profile.upstreamModel}` : profileId === "default" ? null : profileId };
   }
 
   getSessions(): SessionSummary[] {
@@ -186,7 +189,7 @@ export class TuiController {
     return this.hub.getActive();
   }
 
-  getModels(): readonly ResolvedModelSpec[] {
+  getModels(): readonly TuiModelOption[] {
     return this.models.getModels();
   }
 
@@ -206,7 +209,7 @@ export class TuiController {
   async loadModels(
     filter = "",
     scope: "ready" | "all" = this.ui.modelScope,
-  ): Promise<ResolvedModelSpec[]> {
+  ): Promise<TuiModelOption[]> {
     return this.models.loadModels(filter, scope);
   }
 
@@ -224,15 +227,28 @@ export class TuiController {
     this.notify();
   }
 
-  selectModel(model: ResolvedModelSpec): void {
-    const key = `${model.providerId}:${model.modelId}`;
-    this.ui = {
-      ...this.ui,
-      view: "session",
-      activeModel: key,
-      notice: `Model: ${key}`,
-    };
-    this.notify();
+  async selectModel(model: TuiModelOption): Promise<void> {
+    const session = this.hub.getActive();
+    if (!session) return;
+    if (!model.profileId) {
+      this.showNotice("This is a catalog model. Press a to register it as a profile first.");
+      return;
+    }
+    if (model.profileIssue) {
+      this.showNotice(model.profileIssue);
+      return;
+    }
+    if (isSessionRunning(session.store.getSnapshot())) {
+      this.showNotice("Finish or cancel the current turn before switching models.");
+      return;
+    }
+    try {
+      await selectSessionModelProfile(session, model.profileId);
+      this.ui = { ...this.ui, view: "session", notice: `Model: ${model.profileId} (${model.modelId})` };
+      this.notify();
+    } catch (error) {
+      this.showNotice(error instanceof Error ? error.message : "Unable to switch models");
+    }
   }
 
   async loginProvider(providerId: string, apiKey?: string): Promise<void> {
@@ -271,8 +287,7 @@ export class TuiController {
       this.ui = {
         ...this.ui,
         view: "session",
-        activeModel: modelKey,
-        notice: `Registered profile "${id}" (${modelKey})`,
+        notice: `Registered profile "${id}" (${modelKey}). Reopen TUI to mount new profiles.`,
       };
       this.notify();
     } catch (err) {
@@ -377,7 +392,7 @@ export class TuiController {
         sessions,
         models: this.models.getModels(),
         selectedModelIdx: this.ui.selectedModelIdx,
-        activeModel: this.ui.activeModel,
+        activeProfile: getSessionModelProfile(projection) ?? "default",
         filter: this.ui.modelFilter,
         scope: this.ui.modelScope,
         input: this.ui.input,
@@ -514,6 +529,7 @@ export class TuiController {
       return;
     }
     if (command === "settings") {
+      this.models.refreshProfiles();
       this.ui = { ...this.ui, view: this.ui.view === "settings" ? "session" : "settings" };
       this.notify();
       return;
@@ -634,19 +650,18 @@ export class TuiController {
       const filter = showAll ? arg.slice("all".length).trim() : arg;
       const list = await this.loadModels(filter, scope);
       if (filter) {
-        const exact = list.find(
-          (m) =>
-            `${m.providerId}:${m.modelId}`.toLowerCase() === filter.toLowerCase() ||
-            m.modelId.toLowerCase() === filter.toLowerCase(),
-        );
+        const needle = filter.toLowerCase();
+        const byProfile = list.find(m => m.profileId?.toLowerCase() === needle);
+        const byModel = list.filter(m => m.profileId &&
+          (`${m.providerId}:${m.modelId}`.toLowerCase() === needle || m.modelId.toLowerCase() === needle));
+        const exact = byProfile ?? (byModel.length === 1 ? byModel[0] : undefined);
         if (exact) {
-          this.selectModel(exact);
+          await this.selectModel(exact);
           return;
         }
       }
-      const activeIdx = this.ui.activeModel
-        ? list.findIndex((m) => `${m.providerId}:${m.modelId}` === this.ui.activeModel)
-        : -1;
+      const activeProfile = getSessionModelProfile(session.store.getSnapshot()) ?? "default";
+      const activeIdx = list.findIndex(m => m.profileId === activeProfile);
       const notice =
         scope === "ready" && list.length === 0
           ? "No ready providers. Run /login first, or /model all to browse"
@@ -1014,12 +1029,13 @@ export class TuiController {
       }
       if (key.name === "return" || key.name === "enter") {
         const chosen = this.models.getModels()[this.ui.selectedModelIdx];
-        if (chosen) this.selectModel(chosen);
+        if (chosen) await this.selectModel(chosen);
         return;
       }
       if (key.sequence === "a") {
         const chosen = this.models.getModels()[this.ui.selectedModelIdx];
-        if (chosen) await this.registerModel(chosen.providerId, chosen.modelId);
+        if (chosen?.profileId) this.showNotice(`Profile "${chosen.profileId}" is already saved. Press Enter to select it.`);
+        else if (chosen) await this.registerModel(chosen.providerId, chosen.modelId);
         return;
       }
       if (key.sequence === "f") {

@@ -46,7 +46,7 @@ export function groupCodingTools(entries: readonly StateEntryRecord[]): Segment[
     const data = entry.data;
     if (!isConversationEntryData(data) || entry.kind !== data.kind) {
       // Internal metadata must not fragment consecutive operations or appear in chat.
-      if (entry.kind !== "common.commands" && entry.kind !== "coding.turn_state" && entry.kind !== "coding.inbox.item") plain(entry);
+      if (entry.kind !== "common.commands" && entry.kind !== "coding.turn_state" && entry.kind !== "coding.inbox.item" && entry.kind !== "coding.model_profile") plain(entry);
       continue;
     }
     if (data.kind === "conversation.assistant_turn" && Array.isArray(data.content)) {

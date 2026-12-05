@@ -4,7 +4,13 @@ import {
   createLoopbackOAuthDriver,
   HostModelCatalogService,
   HostModelRegistryService,
+  formatModelProfileLabel,
 } from "@duya/client/host";
+
+export interface TuiModelOption extends ResolvedModelSpec {
+  readonly profileId?: string;
+  readonly profileIssue?: string;
+}
 
 export interface TuiModelProfile {
   id: string;
@@ -23,27 +29,39 @@ export interface ModelServiceOptions {
  * Manages TUI provider/account auth state, model catalog queries, and profile registration.
  */
 export class ModelService {
-  private readonly profiles: TuiModelProfile[];
+  private profiles: TuiModelProfile[];
+  private readonly bootProfiles: TuiModelProfile[];
   private readonly catalog?: HostModelCatalogService;
   readonly registry: HostModelRegistryService;
   private readonly oauthDriverFactory?: (providerId: string) => OAuthInteractionDriver;
 
-  private modelList: ResolvedModelSpec[] = [];
+  private modelList: TuiModelOption[] = [];
   private providerList: ProviderDefinition[] = [];
   private accountList: AuthAccountMeta[] = [];
 
   constructor(options: ModelServiceOptions = {}) {
-    this.profiles = [...(options.profiles ?? [])];
+    this.bootProfiles = [...(options.profiles ?? [])];
+    this.profiles = this.bootProfiles;
     this.catalog = options.catalog;
     this.registry = options.registry ?? new HostModelRegistryService();
     this.oauthDriverFactory = options.oauthDriverFactory;
+    this.refreshProfiles();
   }
 
   getProfiles(): readonly TuiModelProfile[] {
     return this.profiles;
   }
 
-  getModels(): readonly ResolvedModelSpec[] {
+  refreshProfiles() {
+    const registered = this.registry.listRegisteredProfiles();
+    const disk = registered.map(profile => ({ id: profile.id, ...formatModelProfileLabel(profile) }));
+    const fallback = this.bootProfiles.find(profile => profile.id === "default");
+    this.profiles = disk.length === 0 ? this.bootProfiles
+      : fallback && !disk.some(profile => profile.id === "default") ? [fallback, ...disk] : disk;
+    return registered;
+  }
+
+  getModels(): readonly TuiModelOption[] {
     return this.modelList;
   }
 
@@ -67,22 +85,41 @@ export class ModelService {
   async loadModels(
     filter = "",
     scope: "ready" | "all" = "ready",
-  ): Promise<ResolvedModelSpec[]> {
-    const all =
+  ): Promise<TuiModelOption[]> {
+    const catalog =
       scope === "ready"
         ? await this.registry.listAvailableModels()
         : await this.catalogSource().listModels();
+    const registered = this.refreshProfiles();
+    const accounts = new Map((await this.registry.listAccounts()).map(account => [account.accountId, account]));
+    const saved = await Promise.all(this.getProfiles().map(async ({ id, protocol, upstreamModel }): Promise<TuiModelOption> => {
+      const profile = registered.find(item => item.id === id);
+      const query = profile && "accountId" in profile ? profile : { providerId: protocol, modelId: upstreamModel };
+      const account = profile && "accountId" in profile ? accounts.get(profile.accountId) : undefined;
+      const profileIssue = profile && "accountId" in profile && profile.providerId !== "ollama" &&
+        (!account || account.providerId !== profile.providerId || account.status === "needs_reauth" || account.status === "error")
+        ? `Profile "${id}" needs a configured provider account.` : undefined;
+      try {
+        const spec = await this.registry.resolveModelSpec(query);
+        const legacyWindow = profile && "protocol" in profile ? profile.contextWindow : undefined;
+        return {
+          ...spec, providerId: protocol, modelId: upstreamModel, profileId: id, profileIssue,
+          ...(legacyWindow ? { capabilities: { ...spec.capabilities, contextWindow: legacyWindow } } : {}),
+        };
+      } catch {
+        // Keep invalid/unavailable saved profiles visible so selection can report a useful error.
+        return { providerId: protocol, modelId: upstreamModel, profileId: id, source: "unknown", matchKind: "unknown",
+          profileIssue: profileIssue ?? `Profile "${id}" has an invalid provider configuration.` };
+      }
+    }));
+    const modelKey = (m: TuiModelOption) => `${m.providerId}:${m.modelId}`;
+    const savedKeys = new Set(saved.map(modelKey));
+    const all: TuiModelOption[] = [...saved, ...catalog.filter(m => !savedKeys.has(modelKey(m)))
+      .sort((a, b) => modelKey(a).localeCompare(modelKey(b)))];
     const needle = filter.trim().toLowerCase();
-    this.modelList = needle
-      ? all.filter(
-          (m) =>
-            `${m.providerId}:${m.modelId}`.toLowerCase().includes(needle) ||
-            (m.displayName?.toLowerCase().includes(needle) ?? false),
-        )
-      : all;
-    this.modelList.sort((a, b) =>
-      `${a.providerId}:${a.modelId}`.localeCompare(`${b.providerId}:${b.modelId}`),
-    );
+    this.modelList = needle ? all.filter(m =>
+      [modelKey(m), m.profileId, m.displayName].some(label => label?.toLowerCase().includes(needle))
+    ) : all;
     return this.modelList;
   }
 
@@ -152,9 +189,7 @@ export class ModelService {
       protocol: registered.profile.providerId,
       upstreamModel: registered.profile.modelId,
     };
-    const idx = this.profiles.findIndex((p) => p.id === summary.id);
-    if (idx >= 0) this.profiles[idx] = summary;
-    else this.profiles.push(summary);
+    this.refreshProfiles();
     return {
       profileId: summary.id,
       modelKey: `${summary.protocol}:${summary.upstreamModel}`,
