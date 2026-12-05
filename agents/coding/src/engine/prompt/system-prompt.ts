@@ -2,6 +2,7 @@ import { renderCodingProjectRules } from "./project-rules.js";
 import {
   buildCodingCapabilitySections,
   buildCodingPromptOpening,
+  buildCodingSurfaceLine,
   DEFAULT_CODING_PROMPT_SECTIONS,
 } from "./sections.js";
 import type {
@@ -17,9 +18,11 @@ function renderSection(section: CodingPromptSection): string {
 }
 
 /**
- * Renders L1+L2 (session-static prefix) and L3 (project rules snapshot) separately
- * so request assembly can place independent cache breakpoints without mixing
- * session-static instructions and per-workspace rule snapshots.
+ * Renders L1 (global prefix), L2 (session prefix) and L3 (project rules
+ * snapshot) separately so request assembly can place independent cache
+ * breakpoints: the global prefix is byte-identical across actors and can be
+ * reused by any of them, while the session prefix carries the surface
+ * identity and per-workspace capability configuration.
  *
  * Performs no I/O and never reads clock, `cwd`, or git state.
  */
@@ -27,26 +30,30 @@ export function renderCodingSystemPromptLayers(
   env: CodingPromptEnvironment,
   options: CodingPromptRenderOptions = {},
 ): CodingSystemPromptLayers {
-  const staticParts: string[] = [buildCodingPromptOpening(env)];
+  const globalParts: string[] = [buildCodingPromptOpening(env)];
 
   for (const section of DEFAULT_CODING_PROMPT_SECTIONS) {
     const rendered = renderSection(section);
-    if (rendered.length > 0) staticParts.push(rendered);
+    if (rendered.length > 0) globalParts.push(rendered);
   }
+
+  const sessionParts: string[] = [buildCodingSurfaceLine(env)];
 
   for (const section of buildCodingCapabilitySections(options.capabilities)) {
     const rendered = renderSection(section);
-    if (rendered.length > 0) staticParts.push(rendered);
+    if (rendered.length > 0) sessionParts.push(rendered);
   }
 
   for (const extra of options.extraSections ?? []) {
     const trimmed = extra.trim();
-    if (trimmed.length > 0) staticParts.push(trimmed);
+    if (trimmed.length > 0) sessionParts.push(trimmed);
   }
 
   const projectRules = renderCodingProjectRules(options.projectRules ?? []);
   return {
-    staticPrefix: staticParts.join("\n\n"),
+    globalPrefix: globalParts.join("\n\n"),
+    sessionPrefix: sessionParts.join("\n\n"),
+    staticPrefix: [...globalParts, ...sessionParts].join("\n\n"),
     projectRules,
   };
 }

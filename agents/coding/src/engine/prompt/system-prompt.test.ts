@@ -29,7 +29,8 @@ describe("renderCodingSystemPrompt", () => {
 
   it("renders L1 opening and all four static sections in order without runtime metadata", () => {
     const text = renderCodingSystemPrompt(ENV);
-    expect(text.startsWith("You are Duya, a coding agent running in the CLI.")).toBe(true);
+    expect(text.startsWith("You are Duya, a coding agent.")).toBe(true);
+    expect(text).toContain("Running in the CLI.");
     expect(text).toContain("Proceed with requested, reversible local work.");
     const workflowIdx = text.indexOf("<workflow>");
     const toolsIdx = text.indexOf("<tools>");
@@ -129,8 +130,8 @@ describe("renderCodingSystemPrompt", () => {
 
   it("renders the identity for the launching surface", () => {
     const text = renderCodingSystemPrompt({ ...ENV, surface: "desktop" });
-    expect(text).toContain("running in the desktop app");
-    expect(text).not.toContain("running in the CLI");
+    expect(text).toContain("Running in the desktop app.");
+    expect(text).not.toContain("CLI");
   });
 
   it("separates L1+L2 staticPrefix from L3 projectRules and places extraSections in staticPrefix", () => {
@@ -138,6 +139,9 @@ describe("renderCodingSystemPrompt", () => {
       extraSections: ["<alpha>\nA\n</alpha>", "   "],
       projectRules: [{ path: "/workspace/AGENTS.md", content: "Follow strict TS." }],
     });
+    expect(layers.globalPrefix).not.toContain("<alpha>\nA\n</alpha>");
+    expect(layers.sessionPrefix).toContain("<alpha>\nA\n</alpha>");
+    expect(layers.sessionPrefix).toContain("Running in the CLI.");
     expect(layers.staticPrefix).toContain("<alpha>\nA\n</alpha>");
     expect(layers.staticPrefix).not.toContain("<project_instructions");
     expect(layers.projectRules).toContain(
@@ -149,6 +153,37 @@ describe("renderCodingSystemPrompt", () => {
       projectRules: [{ path: "/workspace/AGENTS.md", content: "Follow strict TS." }],
     });
     expect(combined.indexOf("<alpha>")).toBeLessThan(combined.indexOf("<project_instructions"));
+  });
+
+  it("keeps the global prefix byte-identical across surfaces, workspaces and capability paths", () => {
+    const cli = renderCodingSystemPromptLayers(ENV, {
+      capabilities: {
+        skills: [{ name: "alpha", description: "First skill", location: "/skills/alpha/SKILL.md" }],
+        memory: { memoryDir: "/home/user/.duya/memory" },
+        selfDocs: { docsDir: "/usr/share/duya/docs" },
+      },
+    });
+    const desktop = renderCodingSystemPromptLayers(
+      { surface: "desktop", workspaceRoot: "/other/repo", shell: "zsh", platform: "darwin" },
+      {
+        capabilities: {
+          skills: [{ name: "beta", description: "Other skill", location: "/elsewhere/beta/SKILL.md" }],
+          memory: { memoryDir: "/tmp/other-memory" },
+          selfDocs: { docsDir: "/other/docs" },
+        },
+      },
+    );
+    expect(desktop.globalPrefix).toBe(cli.globalPrefix);
+    expect(desktop.globalPrefix).not.toContain("CLI");
+    expect(desktop.globalPrefix).not.toContain("desktop");
+    expect(desktop.globalPrefix).not.toContain("/skills/");
+    expect(desktop.globalPrefix).not.toContain(".duya/memory");
+    expect(desktop.sessionPrefix).not.toBe(cli.sessionPrefix);
+    expect(desktop.sessionPrefix).toContain("Running in the desktop app.");
+    expect(desktop.sessionPrefix).toContain("/elsewhere/beta/SKILL.md");
+    expect(cli.sessionPrefix).toContain("Running in the CLI.");
+    // The combined static prefix is still the concatenation of the two layers.
+    expect(cli.staticPrefix).toBe(`${cli.globalPrefix}\n\n${cli.sessionPrefix}`);
   });
 
   it("loads project rule snapshots while ignoring missing files", async () => {

@@ -204,7 +204,7 @@ export function createCodingActor(
   const promptEnv = resolvePromptEnvironment(options);
   const promptLayers: CodingSystemPromptLayers =
     options.systemPrompt !== undefined
-      ? { staticPrefix: options.systemPrompt, projectRules: "" }
+      ? { globalPrefix: options.systemPrompt, sessionPrefix: "", staticPrefix: options.systemPrompt, projectRules: "" }
       : renderCodingSystemPromptLayers(promptEnv, options.prompt);
   const runtimeNotices: false | CodingRuntimeNoticeProvider =
     options.runtimeNotices ??
@@ -319,7 +319,7 @@ export function createCodingActor(
     rt: RuntimeHandle<CodingControlState>,
     startWithPendingTools: boolean,
   ): Promise<void> {
-    let registry = buildToolRegistry(baseTools, rt.extensions);
+    const registry = buildToolRegistry(baseTools, rt.extensions);
     let loadedFingerprint: string | undefined;
     const readOnlyTools = new Set(
       registry.list().filter((t) => t.readOnly).map((t) => t.definition.name),
@@ -344,7 +344,15 @@ export function createCodingActor(
             const refreshable = extension as HarnessExtension<CodingControlState> & { refresh?: (snapshot: typeof grants) => Promise<void> };
             if (extension.name === "mcp" && refreshable.refresh) await refreshable.refresh(grants);
           }
-          registry = buildToolRegistry(baseTools, rt.extensions);
+          // Never rebuild the registry mid-session: a rebuild would rewrite the
+          // tools prefix sent to the model (invalidating the prompt cache) and
+          // drop deferred activations. Newly discovered extension tools append
+          // at the tail via the session-stable `modelToolDefs()` snapshot;
+          // tools that lost visibility stay in the sent schema and are refused
+          // at execution time by `registry.get()` and Kernel enforcement.
+          const discovered = rt.extensions.flatMap((ext) => ext.tools ?? [])
+            .sort((a, b) => a.definition.name.localeCompare(b.definition.name));
+          registry.activateDeferred(discovered);
           loadedFingerprint = fingerprint;
         }
         registry.setVisibility((tool) => codingToolVisible(
@@ -433,7 +441,8 @@ export function createCodingActor(
         };
         let admittedContext = await admitContext();
         const assemble = () => buildCodingModelRequest({
-          baseSystemPrompt: promptLayers.staticPrefix,
+          globalSystemPrompt: promptLayers.globalPrefix,
+          sessionSystemPrompt: promptLayers.sessionPrefix,
           projectRulesPrompt: promptLayers.projectRules,
           rt,
           entries: activeEntries,

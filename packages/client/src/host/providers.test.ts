@@ -280,4 +280,42 @@ describe("Host account-backed model profiles & provider runtime wiring", () => {
     expect(reused.socketPath).toBeNull();
     expect(events).toEqual(["unregister:/models/", "register:/models/"]);
   });
+
+  it("advertises the provider prompt-cache TTL on mounted DeepSeek descriptors", async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "duya-host-deepseek-ttl-"));
+    tempDirs.push(dir);
+    let currentResources: Array<{ resource: string; description: string; args_schema?: unknown }> = [];
+    const mockClient = {
+      resources: {
+        async list() {
+          return { resources: currentResources };
+        },
+        async unregisterProvider(_prefix: string) {
+          currentResources = [];
+        },
+        async registerProvider(input: { prefix: string; descriptors: typeof currentResources }) {
+          currentResources = input.descriptors.map((d) => ({
+            resource: d.resource,
+            description: d.description,
+            args_schema: d.args_schema,
+          }));
+        },
+      },
+    } as unknown as KernelClient;
+
+    const handle = await ensureModelProviders({
+      client: mockClient,
+      dataDir: dir,
+      ephemeral: true,
+      profiles: [
+        { id: "deepseek", providerId: "deepseek", protocol: "openai", upstreamModel: "deepseek-chat" },
+      ],
+    });
+    cleanups.push(() => handle.stop());
+
+    expect(currentResources).toHaveLength(1);
+    expect(readModelContextLimits(currentResources[0]?.args_schema)).toMatchObject({
+      cacheTtlMs: 6 * 60 * 60 * 1000,
+    });
+  });
 });

@@ -139,3 +139,96 @@ it("updates cache counters from cumulative Anthropic message_delta usage and pre
   );
   expect(reply.usage).toMatchObject({ inputTokens: 100, cacheReadTokens: 0, cacheWriteTokens: 20, outputTokens: 7 });
 });
+
+type SentAnthropicBody = {
+  system?: Array<Record<string, unknown>>;
+  tools?: Array<Record<string, unknown>>;
+  messages?: Array<{ content: Array<Record<string, unknown>> }>;
+};
+
+async function captureAnthropicBody(
+  params: Parameters<typeof anthropicAdapter.complete>[1],
+): Promise<SentAnthropicBody> {
+  let sentBody: SentAnthropicBody | undefined;
+  const fetchImpl: typeof fetch = async (_input, init) => {
+    sentBody = JSON.parse(String(init?.body ?? "{}")) as SentAnthropicBody;
+    return Response.json({
+      content: [{ type: "text", text: "ok" }],
+      stop_reason: "end_turn",
+      usage: { input_tokens: 10, output_tokens: 5 },
+    });
+  };
+  await anthropicAdapter.complete(profile, params, { fetchImpl });
+  return sentBody!;
+}
+
+it("writes a message-level cache breakpoint on a tool_use-ending message", async () => {
+  const body = await captureAnthropicBody({
+    messages: [
+      { role: "user", content: [{ type: "text", text: "hi" }] },
+      {
+        role: "assistant",
+        content: [
+          { type: "text", text: "working" },
+          { type: "tool_use", id: "toolu_1", name: "read", input: { path: "/a" } },
+        ],
+        cacheHint: "ephemeral",
+      },
+    ],
+  });
+  const assistant = body.messages![1]!;
+  const toolUse = assistant.content.find((b) => b.type === "tool_use")!;
+  expect(toolUse.cache_control).toEqual({ type: "ephemeral" });
+});
+
+it("falls back to the last cacheable block when a message ends in thinking", async () => {
+  const body = await captureAnthropicBody({
+    messages: [
+      {
+        role: "assistant",
+        content: [
+          { type: "text", text: "working" },
+          { type: "thinking", text: "Step 1.", provider: "anthropic", signature: "sig" },
+        ],
+        cacheHint: "ephemeral",
+      },
+    ],
+  });
+  const assistant = body.messages![0]!;
+  const text = assistant.content.find((b) => b.type === "text")!;
+  const thinking = assistant.content.find((b) => b.type === "thinking")!;
+  expect(text.cache_control).toEqual({ type: "ephemeral" });
+  // Thinking blocks cannot carry cache_control; never write one there.
+  expect(thinking.cache_control).toBeUndefined();
+});
+
+it("keeps the snapshot, rolling tail, last system and tool breakpoints when hints exceed the four-slot limit", async () => {
+  const body = await captureAnthropicBody({
+    system: [
+      { text: "global prefix", cacheHint: "prefix_boundary" },
+      { text: "session prefix", cacheHint: "prefix_boundary" },
+      { text: "project rules", cacheHint: "prefix_boundary" },
+    ],
+    tools: [
+      {
+        name: "read",
+        description: "read a file",
+        inputSchema: { type: "object", properties: { path: { type: "string" } } },
+        cacheHint: "prefix_boundary",
+      },
+    ],
+    messages: [
+      { role: "user", content: [{ type: "text", text: "start" }], cacheHint: "prefix_boundary" },
+      { role: "assistant", content: [{ type: "text", text: "working" }], cacheHint: "ephemeral" },
+    ],
+  });
+  // The first system breakpoints are dropped: a later system breakpoint covers
+  // the whole system prefix, while the snapshot entry is the one a later
+  // request can still hit after the middle of the history was masked.
+  expect(body.system![0]!.cache_control).toBeUndefined();
+  expect(body.system![1]!.cache_control).toBeUndefined();
+  expect(body.system![2]!.cache_control).toEqual({ type: "ephemeral" });
+  expect(body.tools![0]!.cache_control).toEqual({ type: "ephemeral" });
+  expect(body.messages![0]!.content[0]!.cache_control).toEqual({ type: "ephemeral" });
+  expect(body.messages![1]!.content[0]!.cache_control).toEqual({ type: "ephemeral" });
+});

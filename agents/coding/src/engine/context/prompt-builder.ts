@@ -5,7 +5,22 @@ import { CODING_RUNTIME_CONTEXT_ENTRY, type CodingControlState, type CodingRunti
 import { asRuntimeContextEntry, layoutActiveWindow, projectCodingMessages, type CodingProjectionOptions } from "./projector.js";
 
 export interface BuildCodingRequestParams {
-  baseSystemPrompt: string;
+  /**
+   * L1 global static prefix, byte-identical across actors. Sent as its own
+   * system part with a cache breakpoint so any actor can reuse the entry.
+   */
+  globalSystemPrompt?: string;
+  /**
+   * L2 session-static prefix: surface identity + capability sections. Sent as
+   * a second system part with its own breakpoint; extension `pinnedPrefix`
+   * slots join it because they are session-varying too.
+   */
+  sessionSystemPrompt?: string;
+  /**
+   * Unsplit session-static prefix, for callers that do not separate global
+   * and session layers. Ignored when either split layer is provided.
+   */
+  baseSystemPrompt?: string;
   /** Optional L3 project rules snapshot placed in a second cacheable prefix part. */
   projectRulesPrompt?: string;
   rt: RuntimeHandle<CodingControlState>;
@@ -73,14 +88,23 @@ export async function buildCodingModelRequest(
   params: BuildCodingRequestParams,
 ): Promise<ModelCompleteRequest> {
   const context = params.context ?? await prepareCodingModelContext(params);
-  const pinnedParts = [params.baseSystemPrompt.trim(), ...context.pinnedPrefix].filter(Boolean);
+  // Each layer gets its own system part and breakpoint. The pinnedPrefix slots
+  // join the session layer: they come from extensions and mounts, so they vary
+  // per session just like the surface and capability sections.
+  const globalText = params.globalSystemPrompt?.trim() ?? "";
+  const sessionText = [params.sessionSystemPrompt?.trim() ?? "", ...context.pinnedPrefix]
+    .filter(Boolean).join("\n\n");
+  const baseText = params.baseSystemPrompt?.trim() ?? "";
 
   const systemParts: SystemPart[] = [];
-  if (pinnedParts.length > 0) {
-    systemParts.push({
-      text: pinnedParts.join("\n\n"),
-      cacheHint: "prefix_boundary",
-    });
+  if (globalText) {
+    systemParts.push({ text: globalText, cacheHint: "prefix_boundary" });
+  }
+  if (sessionText) {
+    systemParts.push({ text: sessionText, cacheHint: "prefix_boundary" });
+  }
+  if (systemParts.length === 0 && baseText) {
+    systemParts.push({ text: baseText, cacheHint: "prefix_boundary" });
   }
   if (params.projectRulesPrompt && params.projectRulesPrompt.trim().length > 0) {
     systemParts.push({

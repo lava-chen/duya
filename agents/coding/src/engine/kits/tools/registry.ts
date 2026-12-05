@@ -32,6 +32,15 @@ export class ToolRegistry {
   private readonly tools = new Map<string, ToolDefinition>();
   private staticCount: number | null = null;
   private isVisible: (tool: ToolDefinition) => boolean = () => true;
+  /**
+   * Tool definitions sent to the model, snapshotted at the first call of the
+   * session. Execution is still gated per call by `get()` visibility plus
+   * Kernel enforcement, so the sent schema can stay stable while permissions
+   * change underneath it.
+   */
+  private sessionToolDefs: ModelToolDef[] | null = null;
+  /** Length of the initial session snapshot (the frozen static prefix). */
+  private sessionStaticCount = 0;
 
   setVisibility(predicate: (tool: ToolDefinition) => boolean): void {
     this.isVisible = predicate;
@@ -90,11 +99,14 @@ export class ToolRegistry {
 
   /**
    * Index of the last tool belonging to the frozen static prefix, or `-1` when empty.
+   * Measured in the session-stable list returned by `modelToolDefs()`, so the
+   * cache breakpoint on the tools prefix does not move when visibility changes.
    */
   staticPrefixEndIndex(): number {
-    const count = [...this.tools.values()].slice(0, this.staticCount ?? this.tools.size)
-      .filter(this.isVisible).length;
-    return count > 0 ? count - 1 : -1;
+    // Snapshot the session list first so the boundary is measured in the same
+    // coordinates as the tools actually sent to the model.
+    this.modelToolDefs();
+    return this.sessionStaticCount > 0 ? this.sessionStaticCount - 1 : -1;
   }
 
   get(name: string): ToolDefinition | undefined {
@@ -110,8 +122,31 @@ export class ToolRegistry {
     return [...this.tools.values()].filter(this.isVisible);
   }
 
+  /**
+   * Tool definitions sent to the model. The first call snapshots the currently
+   * visible tools; later calls only append tools that became visible since, at
+   * the tail. A tool that loses visibility stays in the sent schema (the model
+   * may still name it, but execution is refused by `get()` and the Kernel),
+   * and a redefined tool keeps the session-first definition. This keeps the
+   * tools prefix — which Anthropic places before system and messages — stable
+   * within a session, so an approval, permission or MCP change cannot rewrite
+   * the cached prefix mid-session.
+   */
   modelToolDefs(): ModelToolDef[] {
-    return this.list().map((t) => t.definition);
+    const visible = this.list().map((t) => t.definition);
+    if (this.sessionToolDefs === null) {
+      this.sessionToolDefs = visible;
+      this.sessionStaticCount = visible.length;
+      return [...this.sessionToolDefs];
+    }
+    const known = new Set(this.sessionToolDefs.map((d) => d.name));
+    for (const def of visible) {
+      if (!known.has(def.name)) {
+        this.sessionToolDefs.push(def);
+        known.add(def.name);
+      }
+    }
+    return [...this.sessionToolDefs];
   }
 }
 

@@ -148,12 +148,16 @@ describe("startModelProviderServer", () => {
       expect(resumed).toMatchObject({ inputTokens: 1500, cacheReadTokens: 0 });
       expect(fork).toMatchObject({ inputTokens: 500, cacheReadTokens: 1000 });
       const lines = fs.readFileSync(diagnosticsFile, "utf8").trim().split("\n").map(line => JSON.parse(line));
-      expect(lines).toHaveLength(4);
+      expect(lines).toHaveLength(6);
       expect(lines[0]).toMatchObject({ comparison: null, cachedTokens: null });
       expect(lines[1]).toMatchObject({ comparison: { priorInputItems: 2, commonInputItems: 2, changedSections: [] }, cachedTokens: 0 });
       expect(lines[2]).toMatchObject({ comparison: null, cachedTokens: 1000 });
       expect(lines[2].session).not.toBe(lines[0].session);
       expect(lines[3].comparison.changedSections).toContain("routing");
+      // Diagnostics are not Codex-only: the non-Codex endpoint (mirror) and the
+      // chat-completions profile are each diagnosed on their own chain.
+      expect(lines[4]).toMatchObject({ comparison: null, cachedTokens: 1000 });
+      expect(lines[5]).toMatchObject({ comparison: null, inputTokens: null, cachedTokens: null });
     } finally { await server.close(); }
   });
 

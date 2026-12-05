@@ -225,10 +225,16 @@ export const openAiAdapter: ModelAdapter = {
     const headers: Record<string, string> = { "content-type": "application/json" };
     if (profile.apiKey) headers.authorization = `Bearer ${profile.apiKey}`;
 
+    const requestBody = JSON.stringify(opts?.transformBody ? opts.transformBody(body, req) : body);
+    // Diagnostics are opt-in (the host enables them) and keyed by the session
+    // affinity key; they only observe the request and never change it.
+    const reportCache = opts?.sessionAffinityKey
+      ? opts.promptCacheDiagnostics?.({ session: opts.sessionAffinityKey, url, body: requestBody, routingSessionId: null })
+      : undefined;
     const resp = await fetchResponse(fetchFn, url, {
       method: "POST",
       headers: requestHeaders(headers, opts?.headers),
-      body: JSON.stringify(opts?.transformBody ? opts.transformBody(body, req) : body),
+      body: requestBody,
       signal: opts?.signal,
     });
 
@@ -270,10 +276,12 @@ export const openAiAdapter: ModelAdapter = {
           input: safeJsonParseObject(tc.function.arguments),
         });
       }
+      const usage = buildOpenAiUsage(profile, json.usage, opts?.estimateCost !== false);
+      reportCache?.(json.usage === undefined ? undefined : usage);
       return {
         content: blocks,
         stopReason: mapStopReason(choice?.finish_reason, toolCalls.length > 0),
-        usage: buildOpenAiUsage(profile, json.usage, opts?.estimateCost !== false),
+        usage,
         model: profile.upstreamModel,
       };
     }
@@ -392,10 +400,12 @@ export const openAiAdapter: ModelAdapter = {
       });
     }
 
+    const usage = buildOpenAiUsage(profile, usageSnapshot, opts?.estimateCost !== false);
+    reportCache?.(usageSnapshot === undefined ? undefined : usage);
     return {
       content: blocks,
       stopReason: mapStopReason(finishReason, sortedCalls.length > 0),
-      usage: buildOpenAiUsage(profile, usageSnapshot, opts?.estimateCost !== false),
+      usage,
       model: profile.upstreamModel,
     };
   },

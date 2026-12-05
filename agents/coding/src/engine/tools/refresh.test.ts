@@ -74,7 +74,13 @@ it("refreshes grants between model calls and preserves the first system part", a
   expect(mcpTools(requests[0]!)).toEqual(mcpTools(requests[2]!));
   expect(before).toContain("call_capability");
   expect(during).not.toContain("mcp__demo__echo");
-  expect(after).toEqual(before);
+  // The sent schema is session-stable (append-only): once "write" is granted
+  // it stays in the tools prefix so a later revoke does not rewrite the cached
+  // prefix. The revoke is communicated by the capability_change notice in the
+  // ledger tail instead, and execution is still refused by registry
+  // visibility + Kernel enforcement.
+  expect(after).toEqual(during);
+  expect(before.every((name) => after.includes(name))).toBe(true);
   expect(requests[0]!.system?.[0]).toEqual(requests[1]!.system?.[0]);
   expect(requests[0]!.system?.[0]).toEqual(requests[2]!.system?.[0]);
   expect(requests[1]!.system).toEqual(requests[0]!.system);

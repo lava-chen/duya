@@ -90,6 +90,13 @@ export interface ModelCapabilities {
   inputModalities: ReadonlyArray<ModelInputModality>;
   supportsTools: boolean;
   supportsPromptCache: boolean;
+  /**
+   * Provider prompt-cache retention in milliseconds, when the provider
+   * documents one. Agents use it to time opportunistic compaction: compressing
+   * while the cache is still valid throws away a reusable prefix. Undefined
+   * means "unknown, use the caller's default".
+   */
+  promptCacheTtlMs?: number;
   thinking?: ModelThinkingCapabilities;
 }
 

@@ -101,6 +101,17 @@ export interface CodingPromptOptions extends CodingPromptRenderOptions {
 }
 
 export interface CodingSystemPromptLayers {
+  /**
+   * L1 global static prefix: opening + default sections only. Byte-identical
+   * across actors, surfaces, workspaces and capability configuration, so a
+   * cache entry for it is reusable by any actor.
+   */
+  readonly globalPrefix: string;
+  /**
+   * L2 session-static prefix: surface identity + capability sections + extra
+   * sections. Stable within a session, but varies by surface and workspace.
+   */
+  readonly sessionPrefix: string;
   /** L1 + L2 session-static system prefix (byte-identical across cwd/date/git changes). */
   readonly staticPrefix: string;
   /** L3 project rules snapshot (empty string when no project rules exist). */

@@ -175,10 +175,17 @@ export const googleVertexAdapter: ModelAdapter = {
       req = { ...req, providerOptions: { ...req.providerOptions, vertexGenerationConfig: { ...(object(req.providerOptions?.vertexGenerationConfig) ? req.providerOptions.vertexGenerationConfig : {}), thinkingConfig } } };
     }
     const body = buildBody(req);
-    const response = await fetchResponse(opts?.fetchImpl ?? fetch, vertexUrl(profile, req), {
+    const url = vertexUrl(profile, req);
+    const requestBody = JSON.stringify(opts?.transformBody ? opts.transformBody(body, req) : body);
+    // Diagnostics are opt-in (the host enables them) and keyed by the session
+    // affinity key; they only observe the request and never change it.
+    const reportCache = opts?.sessionAffinityKey
+      ? opts.promptCacheDiagnostics?.({ session: opts.sessionAffinityKey, url, body: requestBody, routingSessionId: null })
+      : undefined;
+    const response = await fetchResponse(opts?.fetchImpl ?? fetch, url, {
       method: "POST",
       headers: requestHeaders({ "content-type": "application/json", ...(profile.apiKey ? { authorization: `Bearer ${profile.apiKey}` } : {}) }, opts?.headers),
-      body: JSON.stringify(opts?.transformBody ? opts.transformBody(body, req) : body),
+      body: requestBody,
       signal: opts?.signal,
     });
     if (!response.ok) throw await responseError(response);
@@ -275,6 +282,8 @@ export const googleVertexAdapter: ModelAdapter = {
     const prompt = splitInclusivePromptUsage(usage.promptTokenCount, usage.cachedContentTokenCount);
     const output = typeof usage.candidatesTokenCount === "number" ? usage.candidatesTokenCount : 0;
     const thoughts = typeof usage.thoughtsTokenCount === "number" ? usage.thoughtsTokenCount : 0;
-    return { content: blocks, stopReason: finish === "MAX_TOKENS" ? "max_tokens" : blocks.some((block) => block.type === "tool_use") ? "tool_use" : "end_turn", usage: { ...prompt, outputTokens: output + thoughts, ...(thoughts ? { reasoningTokens: thoughts } : {}) }, model: profile.upstreamModel };
+    const tokenUsage = { ...prompt, outputTokens: output + thoughts, ...(thoughts ? { reasoningTokens: thoughts } : {}) };
+    reportCache?.(tokenUsage);
+    return { content: blocks, stopReason: finish === "MAX_TOKENS" ? "max_tokens" : blocks.some((block) => block.type === "tool_use") ? "tool_use" : "end_turn", usage: tokenUsage, model: profile.upstreamModel };
   },
 };

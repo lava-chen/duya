@@ -6,6 +6,7 @@ export {
 export {
   buildCodingCapabilitySections,
   buildCodingPromptOpening,
+  buildCodingSurfaceLine,
   DEFAULT_CODING_PROMPT_SECTIONS,
 } from "./sections.js";
 export { detectDuyaSurface, surfaceLabel } from "./surface.js";
