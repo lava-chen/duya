@@ -688,6 +688,21 @@ describe("contract slot resolution", () => {
     expect(softCycle.plan.consumers["ext:a"]?.slots.b?.providerPluginId).toBe("ext:b");
     expect(softCycle.plan.consumers["ext:b"]?.slots.a).toBeUndefined();
     expect(softCycle.diagnostics.some((d) => d.code === "CONTRACT_DEPENDENCY_CYCLE" && d.level === "warn")).toBe(true);
+
+    // Purely optional peer-delegation cycles (e.g. Coding <-> Coordinator) keep both slots bound.
+    const peerA = contractPlugin("ext:peer-a", {
+      provides: [{ kind: "harness", id: "duya.a/v1", harnessName: "peer-a", trustTier: "in-process-trusted" }],
+      consumes: [{ slot: "b", capability: "duya.b/v1", optional: true }],
+    }, "peer-a");
+    const peerB = contractPlugin("ext:peer-b", {
+      provides: [{ kind: "harness", id: "duya.b/v1", harnessName: "peer-b", trustTier: "in-process-trusted" }],
+      consumes: [{ slot: "a", capability: "duya.a/v1", optional: true }],
+    }, "peer-b");
+    const peerMutual = resolveContractBindings({ plugins: [peerA, peerB] });
+    expect(peerMutual.plan.activePluginIds).toEqual(["ext:peer-a", "ext:peer-b"]);
+    expect(peerMutual.plan.consumers["ext:peer-a"]?.slots.b?.providerPluginId).toBe("ext:peer-b");
+    expect(peerMutual.plan.consumers["ext:peer-b"]?.slots.a?.providerPluginId).toBe("ext:peer-a");
+    expect(peerMutual.diagnostics).toEqual([]);
   });
 
   it("resolves non-harness resource contracts alongside harness slots and derives attenuated grants", () => {

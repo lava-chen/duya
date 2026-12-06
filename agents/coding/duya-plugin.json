@@ -71,6 +71,15 @@
         "capability": "duya.harness.worker/v1",
         "preferredPlugins": ["builtin:duya-coding"],
         "optional": true
+      },
+      {
+        "slot": "coordinator",
+        "capability": "duya.harness.coordinator/v1",
+        "preferredPlugins": ["builtin:duya-coordinator"],
+        "optional": true,
+        "authority": {
+          "maxSpawnDepth": 3
+        }
       }
     ]
   },

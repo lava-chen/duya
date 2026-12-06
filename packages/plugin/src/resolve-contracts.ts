@@ -1214,8 +1214,13 @@ function findNonTrivialSccs(
 
 /**
  * After required cycles have been deactivated, breaks any remaining multi-plugin
- * cycles that pass through optional slots by dropping the optional edges in each
- * cyclic SCC (emitting a structured warning).
+ * mixed cycles (containing at least one required edge plus optional back-edges)
+ * by dropping the optional edges in each such SCC with a structured warning.
+ *
+ * Purely optional SCCs (every intra-SCC edge is `optional: true`) represent
+ * mutual peer-delegation slots between independently activatable plugins (e.g.
+ * Coordinator <-> Coding) and are preserved without startup cycle errors;
+ * runtime recursion is bounded by Kernel actor supervision and budget attenuation.
  */
 function breakOptionalDependencyCycles(
   activeIds: ReadonlySet<string>,
@@ -1232,6 +1237,17 @@ function breakOptionalDependencyCycles(
     let droppedAny = false;
     for (const group of sccs) {
       const groupSet = new Set(group);
+      const hasRequiredEdge = group.some((consumerId) =>
+        (bindingsByConsumer.get(consumerId) ?? []).some(
+          (binding) =>
+            !binding.optional &&
+            binding.providerPluginId !== consumerId &&
+            groupSet.has(binding.providerPluginId),
+        ),
+      );
+      if (!hasRequiredEdge) {
+        continue;
+      }
       const chain = [...group, group[0]!].join(" -> ");
       for (const consumerId of group) {
         const current = bindingsByConsumer.get(consumerId) ?? [];

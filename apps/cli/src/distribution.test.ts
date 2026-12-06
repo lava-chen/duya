@@ -56,7 +56,7 @@ describe("CLI default Agent and TUI presentation", () => {
       expect(spawnGrants).toHaveLength(1);
       expect(spawnGrants[0]).toMatchObject({
         actions: ["spawn"],
-        constraints: { allowed_harnesses: ["duya-coding"] },
+        constraints: { allowed_harnesses: ["duya-coding", "duya-coordinator"] },
       });
       expect(grants.find(rule => rule.resource_pattern === "/actors/*")?.actions).toEqual(["wait"]);
     }
@@ -74,7 +74,12 @@ describe("CLI default Agent and TUI presentation", () => {
     expect(dist.defaultHarnessName).toBe("duya-coding");
     expect(dist.defaultProtocol).toBe("duya.coding/v1");
     expect(dist.defaultTraits).toContain("duya.conversation/v1");
-    expect(dist.harnesses).toHaveLength(1);
+    expect(dist.harnesses.map((h) => h.name)).toEqual([
+      "duya-coding",
+      "duya-coordinator",
+      "duya-coordinator-worker",
+      "duya-cli-worker",
+    ]);
     expect(dist.bundledPluginDirs).toEqual([]);
 
     const loaded = await loadTuiPluginsFromDisk({
@@ -163,7 +168,12 @@ describe("CLI default Agent and TUI presentation", () => {
     writeFileSync(path.join(plugin, "tui.mjs"), 'export default { name: "legacy-tui", register() {} };\n');
 
     const dist = resolveCliDistribution();
-    expect(dist.harnesses.map((harness) => harness.name)).toEqual(["duya-coding"]);
+    expect(dist.harnesses.map((harness) => harness.name)).toEqual([
+      "duya-coding",
+      "duya-coordinator",
+      "duya-coordinator-worker",
+      "duya-cli-worker",
+    ]);
     expect(dist.defaultHarnessName).toBe("duya-coding");
 
     const loaded = await loadTuiPluginsFromDisk({
@@ -178,6 +188,7 @@ describe("CLI default Agent and TUI presentation", () => {
 });
 
 const WORKER_CONTRACT = "duya.harness.worker/v1";
+const COORDINATOR_CONTRACT = "duya.harness.coordinator/v1";
 
 function writeAltWorker(
   dataDir: string,
@@ -224,16 +235,40 @@ describe("fixture:alt-worker contract binding", () => {
     return resolveCliDistribution("ask", { dataDir });
   }
 
-  it("self-binds the built-in worker contract when no external plugin is installed", () => {
+  it("mutually binds builtin:duya-coding and builtin:duya-coordinator via AGENT_CONTRACT_BINDINGS with zero diagnostics", () => {
     const dist = distribute(makeTempDir("duya-contract-self-"));
     expect(dist.contractResolution.diagnostics).toEqual([]);
-    expect(dist.contractResolution.bindings.find((binding) => binding.slot === "worker")).toMatchObject({
+    expect(dist.contractResolution.bindings.find((binding) => binding.consumerPluginId === "builtin:duya-coding" && binding.slot === "worker")).toMatchObject({
       capability: WORKER_CONTRACT,
       providerPluginId: "builtin:duya-coding",
       harnessName: "duya-coding",
     });
-    expect(dist.harnesses.map((harness) => harness.name)).toEqual(["duya-coding"]);
-    expect(spawnAllowList(dist)).toEqual(["duya-coding"]);
+    expect(dist.contractResolution.bindings.find((binding) => binding.consumerPluginId === "builtin:duya-coding" && binding.slot === "coordinator")).toMatchObject({
+      capability: COORDINATOR_CONTRACT,
+      providerPluginId: "builtin:duya-coordinator",
+      harnessName: "duya-coordinator",
+    });
+    expect(dist.contractResolution.bindings.find((binding) => binding.consumerPluginId === "builtin:duya-coordinator" && binding.slot === "coding_worker")).toMatchObject({
+      capability: WORKER_CONTRACT,
+      providerPluginId: "builtin:duya-coding",
+      harnessName: "duya-coding",
+    });
+    expect(dist.harnesses.map((harness) => harness.name)).toEqual([
+      "duya-coding",
+      "duya-coordinator",
+      "duya-coordinator-worker",
+      "duya-cli-worker",
+    ]);
+    const codingPlan = readConsumerBindingPlanFromEnv(
+      dist.harnesses.find((h) => h.name === "duya-coding")?.spec.env,
+    );
+    const coordinatorPlan = readConsumerBindingPlanFromEnv(
+      dist.harnesses.find((h) => h.name === "duya-coordinator")?.spec.env,
+    );
+    expect(codingPlan?.slots.coordinator?.harnessName).toBe("duya-coordinator");
+    expect(coordinatorPlan?.slots.coding_worker?.harnessName).toBe("duya-coding");
+    expect(coordinatorPlan?.slots.reviewer?.harnessName).toBe("duya-coding");
+    expect(spawnAllowList(dist)).toEqual(["duya-coding", "duya-coordinator"]);
     expect(dist.defaultHarnessName).toBe("duya-coding");
   });
 
@@ -251,7 +286,13 @@ describe("fixture:alt-worker contract binding", () => {
       providerPluginId: "fixture:alt-worker",
       harnessName: "alt-worker",
     });
-    expect(dist.harnesses.map((harness) => harness.name)).toEqual(["duya-coding", "alt-worker"]);
+    expect(dist.harnesses.map((harness) => harness.name)).toEqual([
+      "duya-coding",
+      "duya-coordinator",
+      "alt-worker",
+      "duya-coordinator-worker",
+      "duya-cli-worker",
+    ]);
     // Generic env injection replaces the legacy Coding-only `--delegate-harness` flag.
     expect(dist.harnesses[0]?.spec.args).not.toContain("--delegate-harness");
     const codingPlan = readConsumerBindingPlanFromEnv(dist.harnesses[0]?.spec.env);
@@ -260,7 +301,7 @@ describe("fixture:alt-worker contract binding", () => {
       providerPluginId: "fixture:alt-worker",
       harnessName: "alt-worker",
     });
-    expect(spawnAllowList(dist)).toEqual(["duya-coding", "alt-worker"]);
+    expect(spawnAllowList(dist)).toEqual(["duya-coding", "duya-coordinator", "alt-worker"]);
     expect(dist.defaultHarnessName).toBe("duya-coding");
   });
 
@@ -268,13 +309,19 @@ describe("fixture:alt-worker contract binding", () => {
     const dataDir = makeTempDir("duya-contract-v2-");
     writeAltWorker(dataDir, { capability: "duya.harness.worker/v2" });
     const dist = distribute(dataDir, { contractBindings: { [WORKER_CONTRACT]: "fixture:alt-worker" } });
-    expect(dist.contractResolution.diagnostics.map((diagnostic) => diagnostic.code)).toEqual([
-      "CONTRACT_BINDING_VERSION_MISMATCH",
-    ]);
+    expect(new Set(dist.contractResolution.diagnostics.map((diagnostic) => diagnostic.code))).toEqual(
+      new Set(["CONTRACT_BINDING_VERSION_MISMATCH"]),
+    );
     expect(dist.contractResolution.bindings.find((binding) => binding.slot === "worker")?.providerPluginId)
       .toBe("builtin:duya-coding");
-    expect(spawnAllowList(dist)).toEqual(["duya-coding"]);
-    expect(dist.harnesses.map((harness) => harness.name)).toEqual(["duya-coding", "alt-worker"]);
+    expect(spawnAllowList(dist)).toEqual(["duya-coding", "duya-coordinator"]);
+    expect(dist.harnesses.map((harness) => harness.name)).toEqual([
+      "duya-coding",
+      "duya-coordinator",
+      "alt-worker",
+      "duya-coordinator-worker",
+      "duya-cli-worker",
+    ]);
     const codingPlan = readConsumerBindingPlanFromEnv(dist.harnesses[0]?.spec.env);
     expect(codingPlan?.slots.worker?.harnessName).toBe("duya-coding");
   });
@@ -286,23 +333,33 @@ describe("fixture:alt-worker contract binding", () => {
     expect(dist.contractResolution.diagnostics.map((diagnostic) => diagnostic.code)).toEqual([
       "HARNESS_TRUST_REJECTED",
     ]);
-    expect(dist.harnesses.map((harness) => harness.name)).toEqual(["duya-coding"]);
+    expect(dist.harnesses.map((harness) => harness.name)).toEqual([
+      "duya-coding",
+      "duya-coordinator",
+      "duya-coordinator-worker",
+      "duya-cli-worker",
+    ]);
     expect(dist.contractResolution.bindings.find((binding) => binding.slot === "worker")?.providerPluginId)
       .toBe("builtin:duya-coding");
-    expect(spawnAllowList(dist)).toEqual(["duya-coding"]);
+    expect(spawnAllowList(dist)).toEqual(["duya-coding", "duya-coordinator"]);
   });
 
   it("falls back when contractBindings names a plugin that is not installed", () => {
     const dist = distribute(makeTempDir("duya-contract-dangling-"), {
       contractBindings: { [WORKER_CONTRACT]: "fixture:alt-worker" },
     });
-    expect(dist.contractResolution.diagnostics.map((diagnostic) => diagnostic.code)).toEqual([
-      "CONTRACT_BINDING_MISSING",
-    ]);
+    expect(new Set(dist.contractResolution.diagnostics.map((diagnostic) => diagnostic.code))).toEqual(
+      new Set(["CONTRACT_BINDING_MISSING"]),
+    );
     expect(dist.contractResolution.bindings.find((binding) => binding.slot === "worker")?.providerPluginId)
       .toBe("builtin:duya-coding");
-    expect(dist.harnesses.map((harness) => harness.name)).toEqual(["duya-coding"]);
-    expect(spawnAllowList(dist)).toEqual(["duya-coding"]);
+    expect(dist.harnesses.map((harness) => harness.name)).toEqual([
+      "duya-coding",
+      "duya-coordinator",
+      "duya-coordinator-worker",
+      "duya-cli-worker",
+    ]);
+    expect(spawnAllowList(dist)).toEqual(["duya-coding", "duya-coordinator"]);
   });
 
   it("keeps the pinned built-in binding when that plugin id is listed as disabled", () => {
@@ -312,7 +369,12 @@ describe("fixture:alt-worker contract binding", () => {
     expect(dist.contractResolution.diagnostics).toEqual([]);
     expect(dist.contractResolution.bindings.find((binding) => binding.slot === "worker")?.providerPluginId)
       .toBe("builtin:duya-coding");
-    expect(dist.harnesses.map((harness) => harness.name)).toEqual(["duya-coding"]);
+    expect(dist.harnesses.map((harness) => harness.name)).toEqual([
+      "duya-coding",
+      "duya-coordinator",
+      "duya-coordinator-worker",
+      "duya-cli-worker",
+    ]);
   });
 
   it("treats a disabled binding target as a fallback, not a startup failure", () => {
@@ -322,11 +384,16 @@ describe("fixture:alt-worker contract binding", () => {
       disabled: ["fixture:alt-worker"],
       contractBindings: { [WORKER_CONTRACT]: "fixture:alt-worker" },
     });
-    expect(dist.contractResolution.diagnostics.map((diagnostic) => diagnostic.code)).toEqual([
-      "CONTRACT_BINDING_DISABLED",
+    expect(new Set(dist.contractResolution.diagnostics.map((diagnostic) => diagnostic.code))).toEqual(
+      new Set(["CONTRACT_BINDING_DISABLED"]),
+    );
+    expect(dist.harnesses.map((harness) => harness.name)).toEqual([
+      "duya-coding",
+      "duya-coordinator",
+      "duya-coordinator-worker",
+      "duya-cli-worker",
     ]);
-    expect(dist.harnesses.map((harness) => harness.name)).toEqual(["duya-coding"]);
-    expect(spawnAllowList(dist)).toEqual(["duya-coding"]);
+    expect(spawnAllowList(dist)).toEqual(["duya-coding", "duya-coordinator"]);
   });
 
   it("injects consumer-scoped bindings into external harnesses and supports independent slotBindings", () => {
@@ -380,7 +447,14 @@ describe("fixture:alt-worker contract binding", () => {
     });
 
     expect(dist.contractResolution.diagnostics).toEqual([]);
-    expect(dist.harnesses.map((h) => h.name)).toEqual(["duya-coding", "alt-worker", "fixture-coordinator"]);
+    expect(dist.harnesses.map((h) => h.name)).toEqual([
+      "duya-coding",
+      "duya-coordinator",
+      "alt-worker",
+      "fixture-coordinator",
+      "duya-coordinator-worker",
+      "duya-cli-worker",
+    ]);
 
     const codingHarness = dist.harnesses.find((h) => h.name === "duya-coding")!;
     const coordHarness = dist.harnesses.find((h) => h.name === "fixture-coordinator")!;
@@ -443,7 +517,12 @@ describe("fixture:alt-worker contract binding", () => {
       contractBindings: { [WORKER_CONTRACT]: "fixture:missing-entry" },
     });
 
-    expect(dist.harnesses.map((h) => h.name)).toEqual(["duya-coding"]);
+    expect(dist.harnesses.map((h) => h.name)).toEqual([
+      "duya-coding",
+      "duya-coordinator",
+      "duya-coordinator-worker",
+      "duya-cli-worker",
+    ]);
     expect(dist.bindingPlan.inactivePlugins).toEqual([
       expect.objectContaining({ pluginId: "fixture:broken-coordinator", reason: "required_contract_missing" }),
       expect.objectContaining({ pluginId: "fixture:missing-entry", reason: "entrypoint_unresolved" }),

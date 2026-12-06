@@ -50,6 +50,16 @@ export const defaultRolePolicies: Readonly<Record<string, RolePolicy>> = {
     readOnlyWorkspace: false,
     rules: [modelRule, { resource: "/fs", actions: ["*"] }, { resource: "/process", actions: ["run"] }],
   },
+  coordinator: {
+    readOnlyWorkspace: false,
+    rules: [
+      modelRule,
+      { resource: "/fs", actions: ["*"] },
+      { resource: "/process", actions: ["run"] },
+      { resource: "/actors", actions: ["spawn", "list", "wait", "cancel", "send"] },
+      { resource: "/actors/*", actions: ["send", "wait", "cancel", "read_entries"] },
+    ],
+  },
 };
 
 export class RolePolicies {

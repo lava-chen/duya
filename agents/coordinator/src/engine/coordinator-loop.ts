@@ -3,6 +3,10 @@ import {
   createVirtualFsClient,
   type HarnessConnection,
 } from "@duya/harness-sdk";
+import {
+  readConsumerBindingPlanFromEnv,
+  type ConsumerBindingPlan,
+} from "@duya/plugin";
 import type {
   ChannelMessage,
   JsonValue,
@@ -14,8 +18,12 @@ import type { CoordinatorPolicy, PolicyAction } from "../policy/types.js";
 import { projectWorkspace } from "../projection.js";
 import {
   COORDINATOR_CONTEXT_PATH,
+  COORDINATOR_PLAN_PATH,
+  COORDINATOR_STATUS_PATH,
   parseCoordinatorInboundMessage,
   parseProjectControlState,
+  type CoordinatorInboundMessage,
+  type DelegationContext,
   type ProjectControlState,
   type TaskRecord,
 } from "../protocol.js";
@@ -169,11 +177,138 @@ function applyPolicyActions(
 export interface RunCoordinatorOptions {
   kernel?: HarnessConnection;
   policy?: CoordinatorPolicy;
+  /** Resolved consumer contract binding plan (defaults to reading `AGENT_CONTRACT_BINDINGS`). */
+  contractPlan?: ConsumerBindingPlan | null;
+}
+
+function extractDelegatedUserMessage(
+  msg: ChannelMessage,
+  existingState: ProjectControlState | null,
+): { inbound: CoordinatorInboundMessage; delegation: DelegationContext } | null {
+  if (msg.sender.kind !== "actor" || !msg.sender.id) return null;
+  if (!msg.payload || typeof msg.payload !== "object" || Array.isArray(msg.payload)) return null;
+  const payload = msg.payload as Record<string, unknown>;
+  if (payload.kind !== "user_msg") return null;
+
+  const rawDelegation =
+    payload.delegation && typeof payload.delegation === "object" && !Array.isArray(payload.delegation)
+      ? (payload.delegation as Record<string, unknown>)
+      : null;
+  const taskId =
+    typeof rawDelegation?.task_id === "string" && rawDelegation.task_id.trim()
+      ? rawDelegation.task_id.trim()
+      : msg.correlation_id ?? `delegated-${msg.seq}`;
+  const mode: "one_shot" | "reusable" =
+    rawDelegation?.mode === "reusable" ? "reusable" : "one_shot";
+
+  const content = Array.isArray(payload.content) ? payload.content : [];
+  const textParts: string[] = [];
+  for (const part of content) {
+    if (part && typeof part === "object" && !Array.isArray(part)) {
+      const rec = part as Record<string, unknown>;
+      if (rec.type === "text" && typeof rec.text === "string" && rec.text.trim()) {
+        textParts.push(rec.text.trim());
+      }
+    }
+  }
+  const text = textParts.join("\n\n").trim();
+  const delegation: DelegationContext = {
+    parent_actor_id: msg.sender.id,
+    task_id: taskId,
+    mode,
+    reported: false,
+  };
+
+  // Allow structured JSON `project.start` / `project.message` inside a delegated prompt
+  // for deterministic scripted orchestration alongside natural-language LlmPolicy prompts.
+  if (text.startsWith("{")) {
+    try {
+      const candidate = JSON.parse(text) as unknown;
+      const parsed = parseCoordinatorInboundMessage(candidate);
+      if (parsed.kind === "project.start" || parsed.kind === "project.message") {
+        return { inbound: parsed, delegation };
+      }
+    } catch {
+      // Fall through to natural-language goal / message handling.
+    }
+  }
+
+  if (!existingState) {
+    return {
+      inbound: {
+        kind: "project.start",
+        project_id: taskId,
+        goal: text || "Complete delegated project goal",
+        tasks: [],
+      },
+      delegation,
+    };
+  }
+  return {
+    inbound: {
+      kind: "project.message",
+      text: text || "Continue delegated project goal",
+    },
+    delegation,
+  };
+}
+
+function buildDelegatedSubagentResult(state: ProjectControlState, taskId: string): JsonValue {
+  const tasks = Object.values(state.tasks);
+  const failedTasks = tasks.filter(
+    (t) => t.status === "blocked" || t.status === "needs_human_reconcile",
+  );
+  const status = failedTasks.length === 0 && !state.pending_human_question ? "completed" : "failed";
+
+  const changedFiles = new Set<string>();
+  const verification: string[] = [];
+  const openQuestions: string[] = [];
+
+  for (const task of tasks) {
+    for (const f of task.last_receipt?.modified_paths ?? []) {
+      changedFiles.add(f);
+    }
+    for (const f of task.diff_summary?.changed_files ?? []) {
+      changedFiles.add(f);
+    }
+    verification.push(
+      `${task.id} (${task.title}): ${task.status}${task.last_receipt?.summary ? ` — ${task.last_receipt.summary}` : ""}`,
+    );
+    if (task.last_error) {
+      openQuestions.push(`${task.id}: ${task.last_error}`);
+    }
+  }
+  if (state.pending_human_question) {
+    openQuestions.push(state.pending_human_question.question);
+  }
+
+  const lastCoordinatorTurn = [...(state.recent_turns ?? [])]
+    .reverse()
+    .find((t) => t.role === "coordinator");
+  const doneCount = tasks.filter((t) => t.status === "done").length;
+  const summary =
+    lastCoordinatorTurn?.text ??
+    (tasks.length > 0
+      ? `Coordinator finished project ${state.project_id}: ${doneCount}/${tasks.length} task(s) done.`
+      : `Coordinator processed delegated goal for ${state.project_id}.`);
+
+  return {
+    kind: "coding.subagent_result",
+    task_id: taskId,
+    status,
+    summary,
+    changed_files: [...changedFiles].sort((a, b) => a.localeCompare(b)),
+    verification,
+    artifacts: [COORDINATOR_PLAN_PATH, COORDINATOR_STATUS_PATH],
+    open_questions: openQuestions,
+  };
 }
 
 export async function runCoordinator(options: RunCoordinatorOptions = {}): Promise<void> {
   const conn = options.kernel ?? (await connectHarness());
   const fs = createVirtualFsClient(conn);
+  const contractPlan =
+    options.contractPlan !== undefined ? options.contractPlan : readConsumerBindingPlanFromEnv();
 
   try {
     const boot = await conn.bootstrap();
@@ -194,6 +329,7 @@ export async function runCoordinator(options: RunCoordinatorOptions = {}): Promi
               phase: state?.phase ?? "idle",
               wave: state?.wave ?? 0,
               active_wait: state?.active_wait?.correlation_id ?? null,
+              contract_slots: contractPlan ? Object.keys(contractPlan.slots).sort() : [],
             },
           },
         ],
@@ -251,7 +387,9 @@ export async function runCoordinator(options: RunCoordinatorOptions = {}): Promi
       }
 
       const normalizedReceipt = state ? normalizeWorkerReceiptMessage(msg, state) : null;
-      const parsed = normalizedReceipt ?? parseCoordinatorInboundMessage(msg.payload);
+      const delegated = normalizedReceipt ? null : extractDelegatedUserMessage(msg, state);
+      const parsed =
+        normalizedReceipt ?? delegated?.inbound ?? parseCoordinatorInboundMessage(msg.payload);
       const events: Array<{ event_type: string; payload: JsonValue }> = [];
       let verifyTaskId: string | undefined;
 
@@ -272,6 +410,22 @@ export async function runCoordinator(options: RunCoordinatorOptions = {}): Promi
         const actions = await policy.decide(state, memory, parsed);
         const applied = applyPolicyActions(state, actions);
         state = applied.state;
+        if (!state && delegated) {
+          state = createProjectControlState(
+            delegated.delegation.task_id,
+            parsed.kind === "project.start" ? parsed.goal : (parsed.kind === "project.message" ? (parsed.text ?? "Delegated task") : "Delegated task"),
+            [],
+            [],
+          );
+          for (const reply of applied.replies) {
+            state = appendConversationTurn(state, "coordinator", reply);
+          }
+        }
+        if (state && delegated) {
+          const withDelegation = structuredClone(state);
+          withDelegation.delegation = delegated.delegation;
+          state = withDelegation;
+        }
         if (state && parsed.kind === "project.start") {
           state = appendConversationTurn(state, "human", parsed.goal);
         }
@@ -546,6 +700,7 @@ export async function runCoordinator(options: RunCoordinatorOptions = {}): Promi
           task,
           worktreePath,
           parentGrants,
+          contractPlan,
         });
         state = markTaskSpawning(state, task.id, req as unknown as JsonValue, worktreePath);
         const preCommit = await conn.commit({
@@ -633,6 +788,37 @@ export async function runCoordinator(options: RunCoordinatorOptions = {}): Promi
         });
         cpSeq = preWaitCommit.cp_seq;
 
+        // When invoked as a delegated subagent (e.g. from duya-coding's spawn_agent),
+        // stay ACTIVE while waiting on child workers so the supervising parent does not
+        // observe an intermediate PARKED state before `coding.subagent_result` is committed.
+        const isDelegatedInProgress = Boolean(state.delegation && !state.delegation.reported);
+        if (isDelegatedInProgress) {
+          const msg = await conn.receive({ timeoutMs: 30_000 });
+          if (msg) {
+            pendingMessages.push(msg);
+            continue;
+          }
+          const listed = await conn.actors.list({ limit: 256 });
+          let progressed = false;
+          for (const childId of wait.child_actor_ids) {
+            const found = listed.find((c) => c.child_actor_id === childId);
+            if (found && (found.status === "TERMINATED" || found.status === "FAILED")) {
+              state = handleUnexpectedChildTermination(state, childId, found.status);
+              progressed = true;
+            }
+          }
+          if (progressed) {
+            state = advanceWaveAfterWait(state);
+            const readyCommit = await conn.commit({
+              expectedCheckpointSeq: cpSeq,
+              controlState: state as unknown as JsonValue,
+            });
+            cpSeq = readyCommit.cp_seq;
+            await projectWorkspace(fs, state);
+          }
+          continue;
+        }
+
         const waitReply = await conn.actors.wait({
           childActorIds: wait.child_actor_ids,
           mode: "any",
@@ -681,9 +867,33 @@ export async function runCoordinator(options: RunCoordinatorOptions = {}): Promi
       state.phase = computeProjectPhase(state);
       await projectWorkspace(fs, state);
 
+      const pendingDelegation =
+        state.delegation && !state.delegation.reported ? state.delegation : null;
+      const delegatedResult = pendingDelegation
+        ? buildDelegatedSubagentResult(state, pendingDelegation.task_id)
+        : null;
+      if (pendingDelegation) {
+        const next = structuredClone(state);
+        next.delegation = { ...pendingDelegation, reported: true };
+        state = next;
+      }
+
       const settleCommit = await conn.commit({
         expectedCheckpointSeq: cpSeq,
         controlState: state as unknown as JsonValue,
+        ...(pendingDelegation && delegatedResult
+          ? {
+              headEntryId: `subagent-result:${pendingDelegation.task_id}`,
+              appendEntries: [
+                {
+                  entry_id: `subagent-result:${pendingDelegation.task_id}`,
+                  parent_id: null,
+                  kind: "coding.subagent_result",
+                  data: delegatedResult,
+                },
+              ],
+            }
+          : {}),
         events: [
           {
             event_type: "coordinator.phase",
@@ -698,10 +908,26 @@ export async function runCoordinator(options: RunCoordinatorOptions = {}): Promi
       });
       cpSeq = settleCommit.cp_seq;
 
+      if (pendingDelegation && delegatedResult) {
+        await conn.actors.send({
+          target_actor_id: pendingDelegation.parent_actor_id,
+          idempotency_key: `subagent-result:${pendingDelegation.task_id}`,
+          correlation_id: pendingDelegation.task_id,
+          payload: {
+            kind: "coding.subagent_result",
+            result: delegatedResult,
+          },
+        });
+      }
+
       const parked = await conn.park({
         expectedCheckpointSeq: cpSeq,
         controlState: state as unknown as JsonValue,
-        reason: state.phase === "waiting_human" ? "waiting_human" : "idle",
+        reason: pendingDelegation
+          ? "delegation_completed"
+          : state.phase === "waiting_human"
+            ? "waiting_human"
+            : "idle",
       });
       cpSeq = parked.cp_seq;
       if (parked.parked) {

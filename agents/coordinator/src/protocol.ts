@@ -170,6 +170,13 @@ export interface ActiveWaitState {
   message_correlations: Record<string, string>;
 }
 
+export interface DelegationContext {
+  parent_actor_id: string;
+  task_id: string;
+  mode: "one_shot" | "reusable";
+  reported?: boolean;
+}
+
 export interface ProjectControlState {
   protocol: typeof COORDINATOR_PROTOCOL_ID;
   project_id: string;
@@ -182,6 +189,7 @@ export interface ProjectControlState {
   recent_turns?: ConversationTurn[];
   memory_notes: string[];
   tasks: Record<string, TaskRecord>;
+  delegation?: DelegationContext | null;
 }
 
 export interface ProjectStartMessage {

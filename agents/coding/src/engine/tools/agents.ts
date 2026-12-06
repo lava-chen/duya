@@ -302,7 +302,12 @@ export function createSubagentExtension<
       }
 
       const harnessTemplate = resolvedSlot?.harnessName ?? explicitTemplate ?? defaultTemplate;
-      const role = typeof input.role === "string" && input.role.trim() ? input.role.trim() : "explorer";
+      const defaultRole =
+        (requestedSlot === "coordinator" || (resolvedSlot?.authority?.maxSpawnDepth ?? 0) >= 2) &&
+        roles.get("coordinator")
+          ? "coordinator"
+          : "explorer";
+      const role = typeof input.role === "string" && input.role.trim() ? input.role.trim() : defaultRole;
       const mode = input.mode === undefined ? "one_shot" : input.mode;
       const ratio = input.budget_ratio === undefined ? 0.25 : input.budget_ratio;
       const context = typeof input.context === "string" ? input.context.trim() : "";

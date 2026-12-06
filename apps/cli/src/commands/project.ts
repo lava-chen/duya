@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { createRequire } from "node:module";
 import readline from "node:readline";
 import path from "node:path";
 import codingPluginJson from "@duya/agent-coding/duya-plugin.json" with { type: "json" };
@@ -10,8 +11,20 @@ import {
   resolveCoordinatorWorkerHarness,
 } from "@duya/agent-coordinator/registration";
 import { ensureLocalHost, type HarnessCommandRegistration } from "@duya/client/host";
-import { parsePluginManifest, type PluginManifest } from "@duya/plugin";
+import {
+  buildContractSlotGrants,
+  parsePluginManifest,
+  resolveContractBindings,
+  type ContractBindingPlan,
+  type DiscoveredPlugin,
+} from "@duya/plugin";
+import {
+  resolveActiveHarnessRegistrations,
+  resolvePluginEntryPath,
+} from "@duya/plugin/node";
 import type { GrantSpec, JournalEvent, JsonValue } from "@duya/protocol";
+
+const require = createRequire(import.meta.url);
 
 const EMPTY_CONSTRAINTS: GrantSpec["constraints"] = {
   path_prefixes: null,
@@ -22,7 +35,7 @@ const EMPTY_CONSTRAINTS: GrantSpec["constraints"] = {
   max_timeout_ms: null,
   max_bytes: null,
   allowed_secrets: null,
-  extra: {},
+  extra: null,
 };
 
 export interface ProjectCommandOptions {
@@ -77,8 +90,26 @@ export function parseProjectCommandArgs(
 export function buildProjectCoordinatorGrants(
   derivedHarnesses: readonly string[],
   modelProfile: string,
+  contractPlan?: ContractBindingPlan,
 ): GrantSpec[] {
-  const allowedHarnesses = [...new Set(["duya-coordinator-worker", "duya-cli-worker", ...derivedHarnesses])];
+  const baseHarnesses = [...new Set(["duya-coordinator-worker", "duya-cli-worker", ...derivedHarnesses])];
+  const slotGrants = contractPlan
+    ? buildContractSlotGrants(contractPlan, "builtin:duya-coordinator", {
+        baseAllowedHarnesses: baseHarnesses,
+      })
+    : [
+        {
+          resource_pattern: "/actors",
+          actions: ["spawn"],
+          policy: "allow" as const,
+          constraints: { ...EMPTY_CONSTRAINTS, allowed_harnesses: baseHarnesses },
+          expires_at_ms: null,
+        },
+      ];
+  const spawnGrant = slotGrants.find(
+    (g) => g.resource_pattern === "/actors" && g.actions.includes("spawn"),
+  );
+  const extraServiceGrants = slotGrants.filter((g) => g !== spawnGrant);
   const modelResource = modelProfile.startsWith("/models/") ? modelProfile : `/models/${modelProfile}`;
   return [
     {
@@ -102,20 +133,32 @@ export function buildProjectCoordinatorGrants(
       constraints: EMPTY_CONSTRAINTS,
       expires_at_ms: null,
     },
+    ...(spawnGrant
+      ? [spawnGrant]
+      : [
+          {
+            resource_pattern: "/actors",
+            actions: ["spawn"],
+            policy: "allow" as const,
+            constraints: { ...EMPTY_CONSTRAINTS, allowed_harnesses: baseHarnesses },
+            expires_at_ms: null,
+          },
+        ]),
     {
       resource_pattern: "/actors",
-      actions: ["spawn", "list", "wait", "cancel", "send"],
-      policy: "allow",
-      constraints: { ...EMPTY_CONSTRAINTS, allowed_harnesses: allowedHarnesses },
-      expires_at_ms: null,
-    },
-    {
-      resource_pattern: "/actors/*",
-      actions: ["send", "wait", "cancel"],
+      actions: ["list", "wait", "cancel", "send"],
       policy: "allow",
       constraints: EMPTY_CONSTRAINTS,
       expires_at_ms: null,
     },
+    {
+      resource_pattern: "/actors/*",
+      actions: ["send", "wait", "cancel", "read_entries"],
+      policy: "allow",
+      constraints: EMPTY_CONSTRAINTS,
+      expires_at_ms: null,
+    },
+    ...extraServiceGrants,
   ];
 }
 
@@ -242,10 +285,20 @@ export function parseProjectReplCommand(
  */
 export async function runProjectCommand(options: ProjectCommandOptions): Promise<void> {
   const parsed = parseProjectCommandArgs(options.rest, options.prompt, options.cwd);
-  const plugins: PluginManifest[] = [
-    parsePluginManifest(coordinatorPluginJson),
-    parsePluginManifest(codingPluginJson),
+  const codingManifest = parsePluginManifest(codingPluginJson);
+  const coordinatorManifest = parsePluginManifest(coordinatorPluginJson);
+  const codingPluginDir = path.dirname(require.resolve("@duya/agent-coding/duya-plugin.json"));
+  const coordinatorPluginDir = path.dirname(require.resolve("@duya/agent-coordinator/duya-plugin.json"));
+
+  const discoveredPlugins: DiscoveredPlugin[] = [
+    { pluginDir: codingPluginDir, source: "builtin", manifest: codingManifest },
+    { pluginDir: coordinatorPluginDir, source: "builtin", manifest: coordinatorManifest },
   ];
+  const contractResolution = resolveContractBindings({
+    plugins: discoveredPlugins,
+    pinnedPluginIds: [codingManifest.id, coordinatorManifest.id],
+    resolveEntryPath: resolvePluginEntryPath,
+  });
 
   const codingReg = resolveCodingAgentHarness();
   const coordinatorReg = resolveCoordinatorHarness({
@@ -257,21 +310,27 @@ export async function runProjectCommand(options: ProjectCommandOptions): Promise
   const workerReg = resolveCoordinatorWorkerHarness();
   const cliWorkerReg = resolveCliWorkerHarness();
 
+  const resolvedHarnesses: HarnessCommandRegistration[] = resolveActiveHarnessRegistrations({
+    plugins: discoveredPlugins,
+    resolution: contractResolution,
+    baseRegistrations: {
+      [codingManifest.id]: codingReg,
+      [coordinatorManifest.id]: coordinatorReg,
+    },
+  }).map(({ name, spec }) => ({ name, spec }));
+
   const harnesses: HarnessCommandRegistration[] = [
-    { ...coordinatorReg, pluginId: "builtin:duya-coordinator" },
-    { ...codingReg, pluginId: "builtin:duya-coding" },
+    ...resolvedHarnesses,
     workerReg,
     cliWorkerReg,
   ];
 
   const host = await ensureLocalHost({
-    plugins,
     harnesses,
     defaultHarnessName: codingReg.name,
   });
 
   try {
-    const derived = host.allowedHarnessesByPlugin["builtin:duya-coordinator"] ?? [];
     let actorId = options.actorId;
     let isExisting = false;
 
@@ -291,10 +350,14 @@ export async function runProjectCommand(options: ProjectCommandOptions): Promise
     }
 
     if (!actorId) {
+      const coordinatorGrants = buildProjectCoordinatorGrants([], parsed.modelProfile, contractResolution.plan);
+      const allowedHarnesses =
+        coordinatorGrants.find((g) => g.resource_pattern === "/actors" && g.actions.includes("spawn"))
+          ?.constraints.allowed_harnesses ?? [];
       const spawned = await host.client.actors.spawn({
         harness_spec: { type: "template", name: coordinatorReg.name },
         mounts: [{ virtual_path: "/workspace", host_path: options.cwd, mode: "read_write" }],
-        grants: buildProjectCoordinatorGrants(derived, parsed.modelProfile),
+        grants: coordinatorGrants,
         budget: {
           max_input_tokens: null,
           max_output_tokens: null,
@@ -318,7 +381,7 @@ export async function runProjectCommand(options: ProjectCommandOptions): Promise
       });
       actorId = spawned.actor_id;
       process.stdout.write(
-        `Started project "${parsed.projectId}" (actor=${actorId}, allowed_harnesses=[${["duya-coordinator-worker", ...derived].join(", ")}])\n`,
+        `Started project "${parsed.projectId}" (actor=${actorId}, allowed_harnesses=[${allowedHarnesses.join(", ")}])\n`,
       );
     } else {
       process.stdout.write(`Resumed project "${parsed.projectId}" (actor=${actorId})\n`);

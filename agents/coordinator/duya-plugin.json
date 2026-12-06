@@ -18,6 +18,7 @@
     "harnessName": "duya-coordinator",
     "version": "0.1.0",
     "description": "Long-lived conversational Project Coordinator on top of duya-kerneld",
+    "trustTier": "in-process-trusted",
     "entrypoint": {
       "program": "node",
       "args": [
@@ -58,6 +59,42 @@
         }
       ]
     }
+  },
+  "contracts": {
+    "provides": [
+      {
+        "kind": "harness",
+        "id": "duya.harness.coordinator/v1",
+        "harnessName": "duya-coordinator",
+        "priority": 100,
+        "trustTier": "in-process-trusted"
+      }
+    ],
+    "consumes": [
+      {
+        "slot": "coding_worker",
+        "capability": "duya.harness.worker/v1",
+        "preferredPlugins": [
+          "builtin:duya-coding"
+        ],
+        "optional": true,
+        "authority": {
+          "maxSpawnDepth": 3
+        }
+      },
+      {
+        "slot": "reviewer",
+        "capability": "duya.harness.review/v1",
+        "preferredPlugins": [
+          "builtin:duya-coding"
+        ],
+        "optional": true,
+        "authority": {
+          "readOnlyWorkspace": true,
+          "maxSpawnDepth": 2
+        }
+      }
+    ]
   },
   "contributes": {
     "ui": {

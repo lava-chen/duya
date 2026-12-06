@@ -1,3 +1,4 @@
+import type { ConsumerBindingPlan } from "@duya/plugin";
 import type {
   CapabilityGrant,
   ChannelMessage,
@@ -34,7 +35,7 @@ export const EMPTY_GRANT_CONSTRAINTS: GrantSpec["constraints"] = {
   max_timeout_ms: null,
   max_bytes: null,
   allowed_secrets: null,
-  extra: {},
+  extra: null,
 };
 
 export interface WorkerSpawnContext {
@@ -43,6 +44,8 @@ export interface WorkerSpawnContext {
   task: TaskRecord;
   worktreePath?: string;
   parentGrants: readonly CapabilityGrant[];
+  /** Optional consumer-scoped contract binding plan injected via AGENT_CONTRACT_BINDINGS. */
+  contractPlan?: ConsumerBindingPlan | null;
 }
 
 export interface WorkerAdapter {
@@ -55,20 +58,43 @@ export interface WorkerAdapter {
   ): TaskResultPayload | null;
 }
 
-function buildBaseGrants(coordinatorActorId: string, task: TaskRecord): GrantSpec[] {
+function inheritConstraintsFor(
+  parentGrants: readonly CapabilityGrant[],
+  resource: string,
+): GrantSpec["constraints"] {
+  for (const grant of parentGrants) {
+    if (grant.revoked_at_ms != null || grant.policy === "deny") continue;
+    const covers =
+      grant.resource_pattern === "*" ||
+      grant.resource_pattern === resource ||
+      (grant.resource_pattern.endsWith("/*") &&
+        resource.startsWith(grant.resource_pattern.slice(0, -1)));
+    if (covers) {
+      return grant.constraints;
+    }
+  }
+  return EMPTY_GRANT_CONSTRAINTS;
+}
+
+function buildBaseGrants(
+  coordinatorActorId: string,
+  task: TaskRecord,
+  parentGrants: readonly CapabilityGrant[],
+): GrantSpec[] {
+  const actorResource = `/actors/${coordinatorActorId}`;
   return [
     {
       resource_pattern: "/fs",
       actions: ["stat", "read", "readdir", "write"],
       policy: "allow",
-      constraints: EMPTY_GRANT_CONSTRAINTS,
+      constraints: inheritConstraintsFor(parentGrants, "/fs"),
       expires_at_ms: null,
     },
     {
-      resource_pattern: `/actors/${coordinatorActorId}`,
+      resource_pattern: actorResource,
       actions: ["send"],
       policy: "allow",
-      constraints: EMPTY_GRANT_CONSTRAINTS,
+      constraints: inheritConstraintsFor(parentGrants, actorResource),
       expires_at_ms: null,
     },
     ...task.grants,
@@ -130,7 +156,7 @@ export class CoordinatorWorkerAdapter implements WorkerAdapter {
     return {
       harness_template: this.template,
       mounts: buildIsolatedChildMounts(ctx.worktreePath),
-      grants: buildBaseGrants(ctx.coordinatorActorId, ctx.task),
+      grants: buildBaseGrants(ctx.coordinatorActorId, ctx.task, ctx.parentGrants),
       budget: null,
       supervision: DEFAULT_WORKER_SUPERVISION,
       metadata: {
@@ -161,9 +187,15 @@ export class CodingAgentWorkerAdapter implements WorkerAdapter {
   readonly requiresWorktree = true;
 
   buildSpawnRequest(ctx: WorkerSpawnContext): SyscallSpawnRequest {
+    const boundSlot = ctx.contractPlan?.slots.coding_worker;
+    const resolvedHarnessTemplate =
+      boundSlot?.kind === "harness" && boundSlot.harnessName
+        ? boundSlot.harnessName
+        : this.template;
+    const readOnlyWorkspace = boundSlot?.authority?.readOnlyWorkspace === true;
     const delegationTaskId = taskCorrelationId(ctx.task.id, ctx.task.active_attempt);
     const grants: GrantSpec[] = [
-      ...buildBaseGrants(ctx.coordinatorActorId, ctx.task),
+      ...buildBaseGrants(ctx.coordinatorActorId, ctx.task, ctx.parentGrants),
       ...collectModelGrants(ctx.parentGrants),
     ];
     if (ctx.task.allow_process) {
@@ -171,7 +203,7 @@ export class CodingAgentWorkerAdapter implements WorkerAdapter {
         resource_pattern: "/process",
         actions: ["run"],
         policy: "allow",
-        constraints: EMPTY_GRANT_CONSTRAINTS,
+        constraints: inheritConstraintsFor(ctx.parentGrants, "/process"),
         expires_at_ms: null,
       });
     }
@@ -191,9 +223,15 @@ export class CodingAgentWorkerAdapter implements WorkerAdapter {
       "When finished, return a JSON object with summary, changed_files, verification, artifacts, and open_questions. The last four fields are arrays of strings.",
     ];
 
+    const mounts = buildIsolatedChildMounts(ctx.worktreePath).map((m) =>
+      readOnlyWorkspace && m.virtual_path === "/workspace"
+        ? { ...m, mode: "read_only" as const }
+        : m,
+    );
+
     return {
-      harness_template: this.template,
-      mounts: buildIsolatedChildMounts(ctx.worktreePath),
+      harness_template: resolvedHarnessTemplate,
+      mounts,
       grants,
       budget: null,
       supervision: DEFAULT_WORKER_SUPERVISION,
@@ -204,6 +242,7 @@ export class CodingAgentWorkerAdapter implements WorkerAdapter {
         attempt: ctx.task.active_attempt,
         mode: "one_shot",
         role: "worker",
+        ...(boundSlot ? { contract_slot: "coding_worker", provider_plugin_id: boundSlot.providerPluginId } : {}),
       },
       initial_message: {
         kind: "user_msg",
@@ -289,13 +328,13 @@ export class CliWorkerAdapter implements WorkerAdapter {
       correlation_id: correlationId,
       actions: ctx.task.actions,
     };
-    const grants: GrantSpec[] = [...buildBaseGrants(ctx.coordinatorActorId, ctx.task)];
+    const grants: GrantSpec[] = [...buildBaseGrants(ctx.coordinatorActorId, ctx.task, ctx.parentGrants)];
     if (!grants.some((g) => g.resource_pattern === "/process")) {
       grants.push({
         resource_pattern: "/process",
         actions: ["run"],
         policy: "allow",
-        constraints: EMPTY_GRANT_CONSTRAINTS,
+        constraints: inheritConstraintsFor(ctx.parentGrants, "/process"),
         expires_at_ms: null,
       });
     }

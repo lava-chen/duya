@@ -5,6 +5,12 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import codingPluginJson from "@duya/agent-coding/duya-plugin.json" with { type: "json" };
 import { codingAgentManifest, resolveCodingAgentHarness } from "@duya/agent-coding/registration";
+import coordinatorPluginJson from "@duya/agent-coordinator/duya-plugin.json" with { type: "json" };
+import {
+  resolveCliWorkerHarness,
+  resolveCoordinatorHarness,
+  resolveCoordinatorWorkerHarness,
+} from "@duya/agent-coordinator/registration";
 import {
   buildCodingGrants,
   codingGrantPolicyChanges,
@@ -109,6 +115,8 @@ export interface ResolveCliDistributionOptions {
 
 const codingPluginManifest = parsePluginManifest(codingPluginJson);
 const codingPluginDir = path.dirname(require.resolve("@duya/agent-coding/duya-plugin.json"));
+const coordinatorPluginManifest = parsePluginManifest(coordinatorPluginJson);
+const coordinatorPluginDir = path.dirname(require.resolve("@duya/agent-coordinator/duya-plugin.json"));
 
 export function resolveCliDistribution(
   permissionMode: CodingPermissionMode = "ask",
@@ -117,27 +125,35 @@ export function resolveCliDistribution(
   const loaded = loadContractPlugins(options);
   const plugins: DiscoveredPlugin[] = [
     { pluginDir: codingPluginDir, source: "builtin", manifest: codingPluginManifest },
+    { pluginDir: coordinatorPluginDir, source: "builtin", manifest: coordinatorPluginManifest },
     ...loaded.plugins,
   ];
   const contractResolution = resolveContractBindings({
     plugins,
     config: loaded.config,
-    pinnedPluginIds: [codingPluginManifest.id],
+    pinnedPluginIds: [codingPluginManifest.id, coordinatorPluginManifest.id],
     resolveEntryPath: resolvePluginEntryPath,
   });
   const diagnostics = [...loaded.diagnostics, ...contractResolution.diagnostics];
   const defaultHarness = resolveCodingAgentHarness({
     enableMcpInstall: options.enableMcpInstall,
   });
+  const coordinatorHarness = resolveCoordinatorHarness();
   // Inject consumer-scoped Binding Plans uniformly into every active harness
   // (built-in and external) via `AGENT_CONTRACT_BINDINGS`.
-  const harnesses: HarnessCommandRegistration[] = resolveActiveHarnessRegistrations({
+  const resolvedHarnesses: HarnessCommandRegistration[] = resolveActiveHarnessRegistrations({
     plugins,
     resolution: contractResolution,
     baseRegistrations: {
       [codingPluginManifest.id]: defaultHarness,
+      [coordinatorPluginManifest.id]: coordinatorHarness,
     },
   }).map(({ name, spec }) => ({ name, spec }));
+  const harnesses: HarnessCommandRegistration[] = [
+    ...resolvedHarnesses,
+    resolveCoordinatorWorkerHarness(),
+    resolveCliWorkerHarness(),
+  ];
   return {
     defaultTuiExtension: loadBundledAgentTuiExtension,
     presentation: codingPresentation,
@@ -189,7 +205,10 @@ function loadContractPlugins(options: ResolveCliDistributionOptions): {
     const discovered = discoverPluginsInDir(root.dir, root.source);
     diagnostics.push(...discovered.diagnostics);
     for (const plugin of discovered.plugins) {
-      if (plugin.manifest.id === codingPluginManifest.id) {
+      if (
+        plugin.manifest.id === codingPluginManifest.id ||
+        plugin.manifest.id === coordinatorPluginManifest.id
+      ) {
         diagnostics.push({
           level: "warn",
           code: "PINNED_PLUGIN_OVERRIDE_IGNORED",

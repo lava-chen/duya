@@ -125,6 +125,41 @@ describe("CodingAgentWorkerAdapter", () => {
     const text = ((init.content as Array<{ text: string }>)[0]).text;
     expect(text).toContain("/memory/context.md");
     expect(text).toContain("Create src/a.ts exporting a = 1");
+
+    // When a ConsumerBindingPlan binds `coding_worker` to a custom provider with readOnlyWorkspace,
+    // the adapter honors both the bound harnessName and authority ceiling.
+    const slotReq = adapter.buildSpawnRequest({
+      coordinatorActorId: "act_coord",
+      projectId: "proj-coding",
+      task: state.tasks["feat-a"],
+      worktreePath: wtPath,
+      parentGrants,
+      contractPlan: {
+        schemaVersion: 1,
+        consumerPluginId: "builtin:duya-coordinator",
+        harnessName: "duya-coordinator",
+        slots: {
+          coding_worker: {
+            slot: "coding_worker",
+            capability: "duya.harness.worker/v1",
+            resolvedCapability: "duya.harness.worker/v1",
+            kind: "harness",
+            providerPluginId: "fixture:alt-worker",
+            providerVersion: "1.0.0",
+            harnessName: "alt-worker",
+            optional: true,
+            authority: { readOnlyWorkspace: true },
+            source: "slot_binding",
+          },
+        },
+      },
+    });
+    expect(slotReq.harness_template).toBe("alt-worker");
+    expect(slotReq.mounts[0]).toEqual({
+      virtual_path: "/workspace",
+      from_parent_path: wtPath,
+      mode: "read_only",
+    });
   });
 
   it("normalizes coding.subagent_result into fenced task.result and renders diff summary in status.md", () => {
