@@ -62,6 +62,13 @@ describe("@duya/agent-coding architecture boundaries", () => {
     expect(diagnostics).toEqual([]);
     expect(plugins).toHaveLength(1);
     expect(plugins[0].manifest.agent).toEqual(codingAgentManifest);
+    expect(plugins[0].manifest.contracts?.provides?.map((provide) => provide.id)).toEqual([
+      "duya.harness.worker/v1",
+      "duya.harness.review/v1",
+    ]);
+    expect(new Set(plugins[0].manifest.contracts?.provides?.map((provide) => provide.harnessName))).toEqual(
+      new Set(["duya-coding"]),
+    );
     expect(plugins[0].manifest.contributes?.tui?.entry).toBe("./dist/tui/index.js");
     expect(pkg.exports["./duya-plugin.json"]).toBe("./duya-plugin.json");
     expect(pkg.exports["./tui-extension"].import).toBe("./dist/tui/index.js");

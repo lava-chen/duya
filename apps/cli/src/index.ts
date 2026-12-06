@@ -16,7 +16,7 @@ import { bindCliMcpInstallInteraction, runMcpCommand } from "./commands/mcp.js";
 import { runKernelCommand } from "./commands/kernel.js";
 import { runPluginCommand } from "./commands/plugin.js";
 import { runSessionCommand } from "./commands/session.js";
-import { bindCliAgentClientAction, resolveCliDistribution } from "./distribution.js";
+import { bindCliAgentClientAction, formatContractDiagnostic, resolveCliDistribution } from "./distribution.js";
 import { runInteractiveMode } from "./modes/interactive.js";
 import { runJsonMode } from "./modes/json.js";
 import { runPrintMode } from "./modes/print.js";
@@ -219,7 +219,14 @@ async function main(): Promise<void> {
     process.stderr.write(HOST_PROFILE_NOTICE + "\n");
   }
   const dataDir = defaultDataDir();
-  const dist = resolveCliDistribution(opts.permissions, { enableMcpInstall: opts.command === "tui" });
+  const dist = resolveCliDistribution(opts.permissions, {
+    enableMcpInstall: opts.command === "tui",
+    dataDir,
+    cwd: opts.cwd,
+  });
+  for (const diagnostic of dist.contractResolution.diagnostics) {
+    process.stderr.write(`${formatContractDiagnostic(diagnostic)}\n`);
+  }
   const host = await ensureLocalHost({
     dataDir,
     harnesses: dist.harnesses,
