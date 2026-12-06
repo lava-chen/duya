@@ -94,6 +94,7 @@ export interface CliDistributionContext {
   readonly grants: GrantSpec[];
   /** Per-harness Kernel session grants derived for every active registered harness (built-in and external). */
   readonly harnessGrants: Readonly<Record<string, GrantSpec[]>>;
+  readonly harnessProtocols: ReadonlyMap<string, { id: string; traits?: ReadonlyArray<string> }>;
   readonly agentClientCommands: ReadonlyArray<AgentCommandDescriptor>;
   readonly defaultHarnessName: string;
   readonly defaultProtocol: string;
@@ -154,14 +155,17 @@ export function resolveCliDistribution(
   });
   const pluginsById = new Map(plugins.map((plugin) => [plugin.manifest.id, plugin]));
   const defaultResourcePolicy = permissionMode === "auto-approve" ? "allow" : "ask";
-  const harnessGrants: Record<string, GrantSpec[]> = {};
+  const harnessGrants: Record<string, GrantSpec[]> = Object.create(null);
+  const harnessProtocols = new Map<string, { id: string; traits?: ReadonlyArray<string> }>();
   for (const reg of activeRegistrations) {
     if (reg.pluginId === codingPluginManifest.id) {
       harnessGrants[reg.name] = codingGrants;
+      harnessProtocols.set(reg.name, codingAgentManifest.protocol);
       continue;
     }
     const plugin = pluginsById.get(reg.pluginId);
-    if (!plugin) continue;
+    if (!plugin?.manifest.agent) continue;
+    harnessProtocols.set(reg.name, plugin.manifest.agent.protocol);
     harnessGrants[reg.name] = buildAgentSessionGrants(
       plugin.manifest,
       contractResolution.plan,
@@ -179,6 +183,7 @@ export function resolveCliDistribution(
     harnesses,
     grants: codingGrants,
     harnessGrants,
+    harnessProtocols,
     agentClientCommands: [codingPermissionCommand],
     defaultHarnessName: defaultHarness.name,
     defaultProtocol: codingAgentManifest.protocol.id,

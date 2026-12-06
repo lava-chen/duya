@@ -1,10 +1,11 @@
+import { execFile } from "node:child_process";
+import { promisify } from "node:util";
 import fs from "node:fs";
 import http from "node:http";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { createLocalWorkspaceBinding } from "@duya/client";
 import { ensureLocalHost, resolveKerneldBinary, type LocalHostHandle } from "@duya/client/host";
 import { resolveCliDistribution } from "./distribution.js";
 
@@ -14,6 +15,13 @@ const HARNESS_SDK_URL = pathToFileURL(
 ).href;
 
 const kerneldExists = fs.existsSync(resolveKerneldBinary());
+const cliPath = path.join(REPO_ROOT, "apps/cli/dist/index.js");
+const cliExists = fs.existsSync(cliPath);
+const mustRun = process.env.DUYA_REQUIRE_COORDINATOR_E2E === "1";
+if (mustRun && (!kerneldExists || !cliExists)) {
+  throw new Error("Coordinator E2E requires freshly built duya-kerneld and CLI binaries");
+}
+const execCli = promisify(execFile);
 
 async function waitFor<T>(
   check: () => Promise<T | null | undefined | false> | T | null | undefined | false,
@@ -345,7 +353,7 @@ main().catch((err) => {
   fs.writeFileSync(path.join(pluginDir, "coordinator.mjs"), coordinatorSource);
 }
 
-describe.skipIf(!kerneldExists)("Coordinator -> Coding cross-process contract delegation E2E", () => {
+describe.skipIf(!kerneldExists || !cliExists)("Coordinator -> Coding cross-process contract delegation E2E", () => {
   let tmpDir: string;
   let workspaceDir: string;
   let dataDir: string;
@@ -464,30 +472,31 @@ describe.skipIf(!kerneldExists)("Coordinator -> Coding cross-process contract de
       const coordGrants = dist.harnessGrants["fixture-coordinator"];
       expect(coordGrants).toBeDefined();
 
+      const profile = {
+        id: "default", protocol: "openai" as const,
+        upstreamModel: "gpt-4o", baseUrl: mockBaseUrl, apiKey: "test-key",
+      };
+      fs.writeFileSync(path.join(dataDir, "models.json"), JSON.stringify({ profiles: [profile] }));
       host = await ensureLocalHost({
         dataDir,
         ephemeral: true,
-        sandbox: "disabled",
+        sandbox: "enforce",
         harnesses: dist.harnesses,
         defaultHarnessName: dist.defaultHarnessName,
-        profiles: [
-          {
-            id: "default",
-            protocol: "openai",
-            upstreamModel: "gpt-4o",
-            baseUrl: mockBaseUrl,
-            apiKey: "test-key",
-          },
-        ],
+        profiles: [profile],
       });
 
-      const { actor_id: coordinatorId } = await host.client.actors.spawn({
-        harness_spec: { type: "template", name: "fixture-coordinator" },
-        environment: createLocalWorkspaceBinding(workspaceDir, "workspace"),
-        grants: coordGrants!,
-        metadata: { protocol: "fixture.coordinator/v1" },
-        idempotency_key: "spawn-coordinator-1",
-      });
+      const cliOpts = { env: { ...process.env, DUYA_DATA_DIR: dataDir }, timeout: 15_000 };
+      await expect(execCli(process.execPath, [cliPath, "session", "new", "--harness", "not-registered"], cliOpts))
+        .rejects.toThrow(/is not active/);
+      const { stdout } = await execCli(process.execPath, [
+        cliPath, "session", "new", "--harness", "fixture-coordinator",
+        "--profile", "workspace", "--cwd", workspaceDir, "--permissions", "auto-approve",
+      ], cliOpts);
+      const coordinatorId = stdout.trim();
+      const { actor: coordinator } = await host.client.actors.get(coordinatorId);
+      expect(coordinator.harness_spec).toEqual({ type: "template", name: "fixture-coordinator" });
+      expect(coordinator.metadata).toMatchObject({ protocol: "fixture.coordinator/v1" });
 
       // 1. Real delegation: Coordinator -> Coding Actor via `kernel.actors.delegate("coding", ...)`.
       await host.client.channels.send({

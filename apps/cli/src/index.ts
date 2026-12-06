@@ -31,6 +31,7 @@ interface ParsedCli {
   environment: ReturnType<typeof createLocalWorkspaceBinding>;
   startNewSession: boolean;
   actorId: string | null;
+  harness: string | null;
   permissions: CodingPermissionMode;
   inline: boolean;
   theme?: ThemeName;
@@ -68,6 +69,7 @@ function parseCli(argv: string[]): ParsedCli {
   let rawCwd: string | undefined;
   let profile: ReturnType<typeof parseSecurityProfile> | undefined;
   let actorId: string | null = null;
+  let harness: string | null = null;
   let permissions: CodingPermissionMode = "ask";
   let inline = false;
   let theme: ThemeName | undefined;
@@ -100,6 +102,10 @@ function parseCli(argv: string[]): ParsedCli {
       const root = args[++i];
       if (!root || root.startsWith("--")) throw new Error("--root requires a directory");
       roots.push(root);
+    } else if (a === "--harness") {
+      const name = args[++i];
+      if (!name?.trim() || name.startsWith("-") || harness !== null) throw new Error("Expected one --harness <registered-name>");
+      harness = name;
     } else if (a === "--actor") {
       actorId = args[++i] ?? null;
     } else if (a === "--permissions") {
@@ -125,6 +131,9 @@ function parseCli(argv: string[]): ParsedCli {
     command = "run";
   }
 
+  if (harness !== null && (command !== "session" || rest[0] !== "new" || actorId || print || prompt !== null || json)) {
+    throw new Error("--harness is only supported by duya session new");
+  }
   const startNewSession = profile !== undefined || roots.length > 0 || sandboxConfig !== undefined || environmentTarget !== undefined;
   if (startNewSession && actorId) throw new Error("Session isolation options require a new session. Remove --actor.");
   const environment = createLocalWorkspaceBinding(cwd, profile, roots.map((root) => path.resolve(root)));
@@ -142,7 +151,7 @@ function parseCli(argv: string[]): ParsedCli {
       deny_read: [...environment.overrides.deny_read, ...(overrides.deny_read ?? [])],
     };
   }
-  return { command, rest, prompt, json, cwd, actorId, permissions, inline, theme, environment, startNewSession };
+  return { command, rest, prompt, json, cwd, actorId, harness, permissions, inline, theme, environment, startNewSession };
 }
 
 function printHelp(): void {
@@ -152,6 +161,7 @@ function printHelp(): void {
       "  duya [tui] [--actor <id>] [--cwd <dir>] [--theme dark|light] [--permissions ask|auto-approve] [--inline]",
       "  duya run --prompt <text> [--print|--json] [--actor <id>] [--cwd <dir>] [--permissions ask|auto-approve]",
       "  duya session <list|new|show|fork|cancel> [...]",
+      "  duya session new --harness <registered-name> [--cwd <dir>]",
       "  New sessions: --profile workspace|host|read_only|strict --root <directory> (repeatable)",
       "  duya agent list",
       "  duya memory <run|review|apply|show|rule|revoke|rollback> [...]",
@@ -234,6 +244,10 @@ async function main(): Promise<void> {
   for (const diagnostic of dist.contractResolution.diagnostics) {
     process.stderr.write(`${formatContractDiagnostic(diagnostic)}\n`);
   }
+  const selectedHarness = opts.harness === null ? null : dist.harnessProtocols.get(opts.harness);
+  if (opts.harness !== null && (!selectedHarness || !Object.hasOwn(dist.harnessGrants, opts.harness))) {
+    throw new Error(`Harness "${opts.harness}" is not active. Check duya agent list and the plugin contract diagnostics.`);
+  }
   const host = await ensureLocalHost({
     dataDir,
     harnesses: dist.harnesses,
@@ -262,10 +276,10 @@ async function main(): Promise<void> {
         await runSessionCommand(host, opts.rest, {
           cwd: opts.cwd,
           environment: opts.environment,
-          grants: dist.grants,
-          harnessName: dist.defaultHarnessName,
-          protocol: dist.defaultProtocol,
-          traits: dist.defaultTraits,
+          grants: opts.harness === null ? dist.grants : dist.harnessGrants[opts.harness]!,
+          harnessName: opts.harness ?? dist.defaultHarnessName,
+          protocol: selectedHarness?.id ?? dist.defaultProtocol,
+          traits: selectedHarness ? selectedHarness.traits ?? [] : dist.defaultTraits,
         });
         return;
       case "agent":
