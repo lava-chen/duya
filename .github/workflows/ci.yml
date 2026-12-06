@@ -37,7 +37,7 @@ jobs:
           import { readWorkspaces, workspaceClosure } from './scripts/workspaces.mjs';
           import { appendFileSync } from 'node:fs';
           const workspaces = readWorkspaces();
-          const filters = { kernel: ['kernel/**', 'sdk/typescript/**', 'scripts/kernel-codegen.mjs', '.github/workflows/ci.yml'] };
+          const filters = { kernel: ['kernel/**', 'sdk/typescript/**', 'apps/cli/**', 'packages/client/**', 'packages/plugin/**', 'agents/coding/**', 'scripts/kernel-codegen.mjs', '.github/workflows/ci.yml'] };
           const sdkClosure = workspaceClosure(workspaces, ['@duya/protocol', '@duya/harness-sdk', '@duya/client-sdk']);
           filters.sdk = [
             ...Array.from(sdkClosure.values(), ({ directory }) => `${directory}/**`),
@@ -137,6 +137,15 @@ jobs:
           node scripts/run-p0-e2e.mjs
           node scripts/run-p1-e2e.mjs
           node scripts/run-actor-lifecycle-e2e.mjs
+      - name: Coordinator CLI delegation with sandbox enforced
+        working-directory: .
+        env:
+          DUYA_REQUIRE_COORDINATOR_E2E: "1"
+          DUYA_KERNELD_BIN: ${{ github.workspace }}/kernel/target/debug/duya-kerneld
+        run: |
+          npm ci --ignore-scripts
+          npm run -w @duya/cli build
+          npx vitest run apps/cli/src/contract-delegation-e2e.test.ts
 
   sdk:
     name: SDK standalone package
