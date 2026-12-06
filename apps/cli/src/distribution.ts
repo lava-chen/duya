@@ -3,6 +3,7 @@ import { existsSync } from "node:fs";
 import { createRequire } from "node:module";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import codingPluginJson from "@duya/agent-coding/duya-plugin.json" with { type: "json" };
 import { codingAgentManifest, resolveCodingAgentHarness } from "@duya/agent-coding/registration";
 import {
   buildCodingGrants,
@@ -13,6 +14,23 @@ import {
 import type { HarnessCommandRegistration, LocalHostHandle } from "@duya/client/host";
 import type { AgentCommandDescriptor } from "@duya/agent-coding/presentation";
 import type { GrantSpec } from "@duya/protocol";
+import {
+  formatContractDiagnostic,
+  parsePluginManifest,
+  resolveContractBindings,
+  type ContractBindingPlan,
+  type ContractDiagnostic,
+  type ContractResolution,
+  type DiscoveredPlugin,
+  type PluginUserConfig,
+} from "@duya/plugin";
+import {
+  discoverPluginsInDir,
+  loadPluginUserConfig,
+  mergePluginUserConfigs,
+  resolveActiveHarnessRegistrations,
+  resolvePluginEntryPath,
+} from "@duya/plugin/node";
 import type { TuiAgentClientAction } from "./tui/extensions/types.js";
 import pkg from "../package.json" with { type: "json" };
 
@@ -77,25 +95,113 @@ export interface CliDistributionContext {
   readonly defaultHarnessName: string;
   readonly defaultProtocol: string;
   readonly defaultTraits: ReadonlyArray<string>;
+  readonly bindingPlan: ContractBindingPlan;
+  readonly contractResolution: ContractResolution;
 }
+
+export interface ResolveCliDistributionOptions {
+  enableMcpInstall?: boolean;
+  /** When set, `<dataDir>/plugins` and `plugins.json` join contract resolution. */
+  dataDir?: string;
+  /** When set, `<cwd>/.duya/plugins` and `plugins.json` join contract resolution. */
+  cwd?: string;
+}
+
+const codingPluginManifest = parsePluginManifest(codingPluginJson);
+const codingPluginDir = path.dirname(require.resolve("@duya/agent-coding/duya-plugin.json"));
 
 export function resolveCliDistribution(
   permissionMode: CodingPermissionMode = "ask",
-  options: { enableMcpInstall?: boolean } = {},
+  options: ResolveCliDistributionOptions = {},
 ): CliDistributionContext {
-  const defaultHarness = resolveCodingAgentHarness({ enableMcpInstall: options.enableMcpInstall });
+  const loaded = loadContractPlugins(options);
+  const plugins: DiscoveredPlugin[] = [
+    { pluginDir: codingPluginDir, source: "builtin", manifest: codingPluginManifest },
+    ...loaded.plugins,
+  ];
+  const contractResolution = resolveContractBindings({
+    plugins,
+    config: loaded.config,
+    pinnedPluginIds: [codingPluginManifest.id],
+    resolveEntryPath: resolvePluginEntryPath,
+  });
+  const diagnostics = [...loaded.diagnostics, ...contractResolution.diagnostics];
+  const defaultHarness = resolveCodingAgentHarness({
+    enableMcpInstall: options.enableMcpInstall,
+  });
+  // Inject consumer-scoped Binding Plans uniformly into every active harness
+  // (built-in and external) via `AGENT_CONTRACT_BINDINGS`.
+  const harnesses: HarnessCommandRegistration[] = resolveActiveHarnessRegistrations({
+    plugins,
+    resolution: contractResolution,
+    baseRegistrations: {
+      [codingPluginManifest.id]: defaultHarness,
+    },
+  }).map(({ name, spec }) => ({ name, spec }));
   return {
     defaultTuiExtension: loadBundledAgentTuiExtension,
     presentation: codingPresentation,
     codec: { encodeInput: encodeCodingInput, turnCompletion: readTurnCompletion, submittedTurn: readSubmittedTurn },
     bundledPluginDirs: resolveBundledPluginDirs(),
-    harnesses: [defaultHarness],
-    grants: buildCodingGrants(permissionMode),
+    harnesses,
+    grants: buildCodingGrants(permissionMode, {
+      contractPlan: contractResolution.plan,
+      consumerPluginId: codingPluginManifest.id,
+    }),
     agentClientCommands: [codingPermissionCommand],
     defaultHarnessName: defaultHarness.name,
     defaultProtocol: codingAgentManifest.protocol.id,
     defaultTraits: codingAgentManifest.protocol.traits ?? [],
+    bindingPlan: contractResolution.plan,
+    contractResolution: { ...contractResolution, diagnostics },
   };
+}
+
+export { formatContractDiagnostic };
+
+function loadContractPlugins(options: ResolveCliDistributionOptions): {
+  plugins: DiscoveredPlugin[];
+  config: PluginUserConfig;
+  diagnostics: ContractDiagnostic[];
+} {
+  const diagnostics: ContractDiagnostic[] = [];
+  const plugins: DiscoveredPlugin[] = [];
+  let config: PluginUserConfig = {};
+  const roots: Array<{ dir: string; source: string; configPath: string }> = [];
+  if (options.dataDir) {
+    roots.push({
+      dir: path.join(options.dataDir, "plugins"),
+      source: "user",
+      configPath: path.join(options.dataDir, "plugins.json"),
+    });
+  }
+  if (options.cwd) {
+    roots.push({
+      dir: path.join(options.cwd, ".duya", "plugins"),
+      source: "workspace",
+      configPath: path.join(options.cwd, ".duya", "plugins.json"),
+    });
+  }
+  for (const root of roots) {
+    const loaded = loadPluginUserConfig(root.configPath);
+    diagnostics.push(...loaded.diagnostics);
+    config = mergePluginUserConfigs(config, loaded.config);
+    const discovered = discoverPluginsInDir(root.dir, root.source);
+    diagnostics.push(...discovered.diagnostics);
+    for (const plugin of discovered.plugins) {
+      if (plugin.manifest.id === codingPluginManifest.id) {
+        diagnostics.push({
+          level: "warn",
+          code: "PINNED_PLUGIN_OVERRIDE_IGNORED",
+          pluginId: plugin.manifest.id,
+          message: `Ignored "${plugin.manifest.id}" from ${plugin.source}; the built-in manifest stays pinned.`,
+        });
+        continue;
+      }
+      plugins.push(plugin);
+    }
+  }
+  return { plugins, config, diagnostics };
 }
 
 export async function loadBundledAgentTuiExtension() {

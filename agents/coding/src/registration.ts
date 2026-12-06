@@ -25,6 +25,8 @@ export interface ResolveCodingAgentHarnessOptions {
   idleMs?: number;
   enableMcpInstall?: boolean;
   program?: string;
+  /** Optional process environment variables attached to the harness command spec. */
+  env?: Readonly<Record<string, string>>;
 }
 
 /**
@@ -63,7 +65,7 @@ export function resolveCodingAgentHarness(
         : manifest.agent.entrypoint.program),
       args,
       cwd: null,
-      env: {},
+      env: { ...(options.env ?? {}) },
     },
   };
 }
