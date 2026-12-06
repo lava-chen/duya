@@ -5,8 +5,9 @@ use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
 use crate::actor::{
-    ActorRecord, ActorStatus, BudgetSpec, CheckpointRecord, ChildMountSpec, HarnessSpec, MountSpec,
-    StateEntryDraft, StateEntryRecord, SupervisionPolicy, UsageTotals, VisibleMount,
+    ActorRecord, ActorStatus, BudgetSpec, CheckpointRecord, ChildMountSpec,
+    ContractSlotBindingRecord, HarnessSpec, MountSpec, StateEntryDraft, StateEntryRecord,
+    SupervisionPolicy, UsageTotals, VisibleMount,
 };
 use crate::channel::{ChannelMessage, MessagePriority, MessageStage};
 use crate::effect::{
@@ -64,6 +65,10 @@ pub struct BootstrapReply {
     pub grants: Vec<CapabilityGrant>,
     pub budget: BudgetSpec,
     pub usage: UsageTotals,
+    /// Trusted contract slot bindings registered for this actor's harness template.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub contract_slots: Option<std::collections::BTreeMap<String, ContractSlotBindingRecord>>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema, TS)]
@@ -283,7 +288,14 @@ pub enum ParkReply {
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, TS)]
 pub struct SyscallSpawnRequest {
+    /// Target harness template name. May be empty when `slot` is provided so the
+    /// Kernel resolves the target from the parent's trusted contract binding table.
+    #[serde(default)]
     pub harness_template: String,
+    /// Optional contract slot name resolved against the parent's trusted binding table.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub slot: Option<String>,
     #[serde(default)]
     pub mounts: Vec<ChildMountSpec>,
     #[serde(default)]

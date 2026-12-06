@@ -15,6 +15,7 @@ pub use backoff::compute_crash_backoff_ms;
 pub use capability::{
     CapabilityDecision, DEFAULT_MAX_SPAWN_DEPTH, attenuate_spawn_depth, evaluate_capability,
     validate_child_budget, validate_child_grants, validate_child_mounts,
+    validate_slot_grants_ceiling,
 };
 pub use jcs::{canonicalize_json, compute_request_hash, sha256_hex};
 pub use mounts::{normalize_virtual_path, resolve_mount};

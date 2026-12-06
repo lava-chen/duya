@@ -323,6 +323,7 @@ export function createSubagentExtension<
         const taskId = `task_${createHash("sha256").update(ctx.idempotencyKey).digest("hex")}`;
         const { actorId } = await ctx.spawnAttenuated({
           harnessTemplate,
+          ...(requestedSlot ? { slot: requestedSlot } : {}),
           mounts: ctx.workspace
             ? ctx.workspace.roots.map(({ path, mode }) => ({
               fromParentPath: path,

@@ -1,7 +1,9 @@
+import type { ContractSlotBindingRecord } from "@duya/protocol";
 import type { PluginManifest } from "../manifest.js";
 import type { DiscoveredPlugin } from "../plan.js";
 import {
   buildHarnessContractEnv,
+  toKernelContractSlots,
   type ContractBindingPlan,
   type ContractResolution,
 } from "../resolve-contracts.js";
@@ -19,6 +21,8 @@ export interface ResolvedHarnessRegistration {
   readonly pluginId: string;
   readonly name: string;
   readonly spec: ResolvedHarnessCommandSpec;
+  /** Kernel-trusted contract slot bindings registered via `harnesses.register`. */
+  readonly contractSlots?: Readonly<Record<string, ContractSlotBindingRecord>>;
 }
 
 export interface BuildPluginHarnessCommandOptions {
@@ -70,17 +74,24 @@ export function buildPluginHarnessCommand(
 
 /**
  * Attaches a consumer plugin's resolved `ConsumerBindingPlan` to any harness
- * command registration via `AGENT_CONTRACT_BINDINGS`.
+ * command registration via both Kernel-trusted `contractSlots` and `AGENT_CONTRACT_BINDINGS`.
  */
 export function attachContractBindingsToHarness<
-  T extends { readonly name: string; readonly spec: ResolvedHarnessCommandSpec },
+  T extends {
+    readonly name: string;
+    readonly spec: ResolvedHarnessCommandSpec;
+    readonly contractSlots?: Readonly<Record<string, ContractSlotBindingRecord>>;
+  },
 >(
   registration: T,
   plan: ContractBindingPlan,
   consumerPluginId: string,
 ): T {
   const contractEnv = buildHarnessContractEnv(plan, consumerPluginId);
-  if (Object.keys(contractEnv).length === 0) return registration;
+  const kernelSlots = toKernelContractSlots(plan, consumerPluginId);
+  const hasEnv = Object.keys(contractEnv).length > 0;
+  const hasSlots = Object.keys(kernelSlots).length > 0;
+  if (!hasEnv && !hasSlots) return registration;
   return {
     ...registration,
     spec: {
@@ -90,6 +101,7 @@ export function attachContractBindingsToHarness<
         ...contractEnv,
       },
     },
+    ...(hasSlots ? { contractSlots: kernelSlots } : {}),
   };
 }
 

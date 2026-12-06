@@ -139,7 +139,12 @@ export class KernelClient {
   }
 
   harnesses = {
-    register: (name, spec) => this.call("harnesses.register", { name, spec }),
+    register: (name, spec, options = undefined) =>
+      this.call("harnesses.register", {
+        name,
+        spec,
+        ...(options?.contractSlots ? { contract_slots: options.contractSlots } : {}),
+      }),
     unregister: (name) => this.call("harnesses.unregister", { name }),
   };
 
