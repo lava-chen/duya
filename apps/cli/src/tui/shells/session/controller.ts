@@ -80,6 +80,7 @@ export interface TuiControllerOptions {
   profiles?: TuiModelProfile[];
   catalog?: HostModelCatalogService;
   registry?: HostModelRegistryService;
+  mountModelProfile?: (id: string) => Promise<void>;
   readModelServiceStatus?: () => Promise<unknown>;
   oauthDriverFactory?: (providerId: string) => OAuthInteractionDriver;
   theme?: ThemeName;
@@ -114,6 +115,8 @@ export class TuiController {
 
   private readonly hub: SessionHub;
   private readonly models: ModelService;
+  private readonly mountModelProfile?: (id: string) => Promise<void>;
+  private modelSwitchPending = false;
   private readonly readModelServiceStatus?: () => Promise<unknown>;
   private modelServiceBadges: ReadonlyMap<string, string> = new Map();
   private modelStatusTimer?: ReturnType<typeof setTimeout>;
@@ -147,6 +150,7 @@ export class TuiController {
     this.onExit = options.onExit;
     this.hub = new SessionHub({ client: options.sessions });
     this.unsubHub = this.hub.subscribe(() => this.notify());
+    this.mountModelProfile = options.mountModelProfile;
     this.readModelServiceStatus = options.readModelServiceStatus;
     this.models = new ModelService({
       profiles: options.profiles,
@@ -281,11 +285,7 @@ export class TuiController {
 
   async selectModel(model: TuiModelOption): Promise<void> {
     const session = this.hub.getActive();
-    if (!session) return;
-    if (!model.profileId) {
-      this.showNotice("This is a catalog model. Press a to register it as a profile first.");
-      return;
-    }
+    if (!session || this.modelSwitchPending) return;
     if (model.profileIssue) {
       this.showNotice(model.profileIssue);
       return;
@@ -294,12 +294,34 @@ export class TuiController {
       this.showNotice("Finish or cancel the current turn before switching models.");
       return;
     }
+    this.modelSwitchPending = true;
     try {
-      await selectSessionModelProfile(session, model.profileId);
-      this.ui = { ...this.ui, view: "session", notice: `Model: ${model.profileId} (${model.modelId})` };
+      let profileId = model.profileId;
+      if (!profileId || model.catalogSelection) {
+        if (!this.mountModelProfile) throw new Error("This client cannot activate catalog models.");
+        // Recheck credentials on selection, even if the picker was opened before logout.
+        const profile = await this.models.registry.saveCatalogSelection(model.providerId, model.modelId);
+        if (profileId && profileId !== profile.id) {
+          throw new Error("The account for this saved selection has changed. Reopen the model picker.");
+        }
+        profileId = profile.id;
+        await this.mountModelProfile(profileId);
+        this.models.refreshProfiles();
+      }
+      if (this.disposed || this.hub.getActive()?.actorId !== session.actorId) return;
+      if (isSessionRunning(session.store.getSnapshot())) {
+        this.showNotice("Finish or cancel the current turn before switching models.");
+        return;
+      }
+      await selectSessionModelProfile(session, profileId);
+      if (this.disposed || this.hub.getActive()?.actorId !== session.actorId) return;
+      const label = model.profileId && !model.catalogSelection ? `${profileId} (${model.modelId})` : `${model.providerId}:${model.modelId}`;
+      this.ui = { ...this.ui, view: "session", notice: `Model: ${label}` };
       this.notify();
     } catch (error) {
       this.showNotice(error instanceof Error ? error.message : "Unable to switch models");
+    } finally {
+      this.modelSwitchPending = false;
     }
   }
 
@@ -796,7 +818,7 @@ export class TuiController {
       if (filter) {
         const needle = filter.toLowerCase();
         const byProfile = list.find(m => m.profileId?.toLowerCase() === needle);
-        const byModel = list.filter(m => m.profileId &&
+        const byModel = list.filter(m => !m.profileIssue &&
           (`${m.providerId}:${m.modelId}`.toLowerCase() === needle || m.modelId.toLowerCase() === needle));
         const exact = byProfile ?? (byModel.length === 1 ? byModel[0] : undefined);
         if (exact) {

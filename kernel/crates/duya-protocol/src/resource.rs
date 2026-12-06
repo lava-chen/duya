@@ -15,7 +15,7 @@ pub enum ProviderEndpoint {
     CurrentConnection,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, TS)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema, TS)]
 pub struct ResourceDescriptor {
     pub resource: String,
     pub action: String,

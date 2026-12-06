@@ -54,7 +54,7 @@ export function renderModelsView(params: {
   const scope = params.scope ?? "ready";
   const filterTag = params.filter ? ` [filter: ${params.filter}]` : "";
   const bodyLines: string[] = [
-    `${ANSI.bold}Models (${params.models.length}) [${scope}]${filterTag}${ANSI.reset} ${paint(palette.muted, "(Up/Down: move, Enter: select, f: ready/all, a: register, r: refresh, Esc: close)")}`,
+    `${ANSI.bold}Models (${params.models.length}) [${scope}]${filterTag}${ANSI.reset} ${paint(palette.muted, "(Up/Down: move, Enter: select, f: ready/all, r: refresh, Esc: close)")}`,
     sep,
   ];
 
@@ -79,14 +79,14 @@ export function renderModelsView(params: {
       const idx = start + offset;
       const isSelected = idx === selected;
       const key = `${m.providerId}:${m.modelId}`;
-      const isCurrent = m.profileId === params.activeProfile;
+      const isCurrent = m.profileId !== undefined && m.profileId === params.activeProfile;
       const prefix = isSelected ? paint(palette.accent, ">") : " ";
       const curTag = isCurrent ? paint(palette.success, "*") : " ";
       const win = formatWindow(m.capabilities?.contextWindow);
       const price = formatPrice(m);
       const status = m.profileId ? params.modelServiceBadges?.get(m.profileId) : undefined;
       const row = truncateCols(
-        `${m.profileId ? `${m.profileId}${status ? ` [${status}]` : ""} · ` : ""}${key}  ctx:${win}  ${price}  [${m.profileIssue ? "unavailable" : m.profileId ? "saved" : m.source}]`,
+        `${m.profileId && !m.catalogSelection ? `${m.profileId}${status ? ` [${status}]` : ""} · ` : ""}${key}  ctx:${win}  ${price}  [${m.profileIssue ? "unavailable" : m.profileId && !m.catalogSelection ? "saved" : "ready"}]`,
         Math.max(16, cols - 4),
       );
       bodyLines.push(

@@ -5,7 +5,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { SessionStore, type DuyaSessionClient, type OpenSessionHandle } from "../../../agent-session.js";
 import { createLocalWorkspaceBinding, type SessionSummary } from "@duya/client";
 import { HostModelRegistryService } from "@duya/client/host";
-import { ARTIFACTS_TRAIT_ID, CONVERSATION_TRAIT_ID, INTERACTION_TRAIT_ID } from "../../../../../../agents/coding/src/protocol.js";
+import { AGENT_COMMAND_RESULT_ENTRY, CODING_MODEL_PROFILE_ENTRY, ARTIFACTS_TRAIT_ID, CONVERSATION_TRAIT_ID, INTERACTION_TRAIT_ID } from "../../../../../../agents/coding/src/protocol.js";
 import { TuiController } from "./controller.js";
 import { InputParser } from "../../engine/terminal/input-parser.js";
 import type { StateEntryRecord } from "@duya/protocol";
@@ -556,7 +556,7 @@ describe("TuiController", () => {
     await controller.handleKey({ name: "down" });
     await controller.handleKey({ name: "return" });
     expect(controller.getUiState().view).toBe("models");
-    expect(controller.getUiState().notice).toContain("register it as a profile first");
+    expect(controller.getUiState().notice).toContain("Configure a usable account");
 
     await controller.dispose();
   });
@@ -566,6 +566,10 @@ describe("TuiController", () => {
     try {
       const fake = makeFakeSessionClient();
       const registry = new HostModelRegistryService({ dataDir: tempDir });
+      const login = registry.loginApiKey.bind(registry);
+      vi.spyOn(registry, "loginApiKey").mockImplementation(options => login({
+        ...options, fetchImpl: async () => Response.json({ data: [] }),
+      }));
       const controller = new TuiController({
         sessions: fake.client,
         harnessName: "test-harness",
@@ -607,15 +611,71 @@ describe("TuiController", () => {
       expect(controller.getUiState().activeModel).not.toBe("anthropic:claude-sonnet-4-5-20250929");
       expect(registry.listRegisteredProfiles().map((p) => p.id)).toContain("my-claude");
 
-      // /logout removes ready catalog entries but leaves saved profiles visible for reconfiguration
+      // Invalid saved profiles remain discoverable only under the all filter.
       await controller.handleInputLine("/logout anthropic");
       expect(await registry.listAccounts()).toHaveLength(0);
       await controller.handleInputLine("/model");
-      expect(controller.getModels()).toMatchObject([{ profileId: "my-claude", profileIssue: expect.stringContaining("needs a configured") }]);
+      expect(controller.getModels()).toHaveLength(0);
+      await controller.handleKey({ sequence: "f" });
+      expect(controller.getModels().find(m => m.profileId === "my-claude"))
+        .toMatchObject({ profileIssue: expect.stringContaining("needs a configured") });
 
       await controller.dispose();
     } finally {
       fs.rmSync(tempDir, { recursive: true, force: true });
+    }
+  });
+
+  it("mounts a catalog model on Enter and waits for Coding to confirm the switch", async () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), "duya-tui-enter-"));
+    const fake = makeFakeSessionClient();
+    const registry = new HostModelRegistryService({ dataDir: root });
+    const mount = vi.fn<(id: string) => Promise<void>>().mockRejectedValueOnce(new Error("Mount unavailable"))
+      .mockResolvedValue(undefined);
+    const originalOpen = fake.client.openSession.bind(fake.client);
+    const send = vi.fn<OpenSessionHandle["send"]>();
+    fake.client.openSession = async actorId => {
+      const handle = await originalOpen(actorId);
+      let seq = 0;
+      send.mockImplementation(async payload => {
+        const request = payload as { command: string; argument: string };
+        const channelSeq = ++seq;
+        const entries = [
+          { kind: CODING_MODEL_PROFILE_ENTRY, data: { profileId: request.argument } },
+          { kind: AGENT_COMMAND_RESULT_ENTRY, data: { command: request.command, channelSeq, ok: true } },
+        ].map((entry, index) => ({
+          ...entry, actor_id: actorId, entry_id: `e-${channelSeq}-${index}`, entry_seq: channelSeq * 2 + index,
+          parent_id: null, created_at_ms: 0,
+        }));
+        handle.store.dispatch({ type: "entries_synced", reply: {
+          actor_id: actorId, cp_seq: channelSeq, head_entry_id: entries.at(-1)!.entry_id,
+          base_entry_id: null, actor_last_entry_seq: entries.at(-1)!.entry_seq, entries,
+        } });
+        return { seq: channelSeq, actor_woken: true };
+      });
+      return { ...handle, protocol: "duya.coding/v1", send };
+    };
+    const controller = new TuiController({
+      sessions: fake.client, harnessName: "coding", cwd: root, grants: [], registry, mountModelProfile: mount,
+      profiles: [{ id: "default", protocol: "openai", upstreamModel: "gpt-4o" }],
+    });
+    try {
+      await registry.loginApiKey({ providerId: "openai", apiKey: "mock", fetchImpl: async () => Response.json({ data: [] }) });
+      await controller.init("actor_main");
+      await controller.handleInputLine("/model openai:gpt-4o-mi");
+      expect(controller.getModels()[0]).toMatchObject({ modelId: "gpt-4o-mini" });
+      await controller.handleKey({ name: "return" });
+      expect(controller.getUiState()).toMatchObject({ view: "models", notice: "Mount unavailable", activeModel: "openai:gpt-4o" });
+      expect(send).not.toHaveBeenCalled();
+      await controller.handleKey({ name: "return" });
+      expect(controller.getUiState()).toMatchObject({ view: "session", activeModel: "openai:gpt-4o-mini" });
+      expect(send).toHaveBeenCalledTimes(1);
+      const [profile] = registry.listRegisteredProfiles();
+      expect(profile?.id).toMatch(/^catalog-/);
+      expect(mount.mock.calls).toEqual([[profile!.id], [profile!.id]]);
+    } finally {
+      await controller.dispose();
+      fs.rmSync(root, { recursive: true, force: true });
     }
   });
 

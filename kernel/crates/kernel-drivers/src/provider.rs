@@ -75,6 +75,45 @@ impl ProviderRegistry {
     ) -> Result<(), KernelError> {
         let norm = normalize_prefix(&prefix)?;
         let mut map = self.providers.write().await;
+        // Add routes to the same model worker without interrupting existing calls.
+        let mounted_model_worker = map.get_mut(&norm).filter(|mounted| {
+            norm == "/models/"
+                && matches!(&endpoint, ProviderEndpoint::UnixSocket { .. })
+                && mounted.endpoint == endpoint
+                && !descriptors.is_empty()
+        });
+        if let Some(mounted) = mounted_model_worker {
+            let mut additions = Vec::new();
+            for descriptor in descriptors {
+                if !descriptor.resource.starts_with("/models/")
+                    || descriptor.action != "complete"
+                    || descriptor.side_effect
+                    || descriptor.fast_path
+                {
+                    return Err(KernelError::new(
+                        KernelErrorCode::ProviderConflict,
+                        "invalid model descriptor",
+                    ));
+                }
+                let existing = mounted
+                    .descriptors
+                    .iter()
+                    .chain(additions.iter())
+                    .find(|d| d.resource == descriptor.resource && d.action == descriptor.action);
+                match existing {
+                    Some(d) if d == &descriptor => {}
+                    Some(_) => {
+                        return Err(KernelError::new(
+                            KernelErrorCode::ProviderConflict,
+                            "cannot replace a mounted model descriptor",
+                        ));
+                    }
+                    None => additions.push(descriptor),
+                }
+            }
+            mounted.descriptors.extend(additions);
+            return Ok(());
+        }
         for existing in map.keys() {
             if prefixes_overlap(existing, &norm) {
                 return Err(KernelError::new(
@@ -448,5 +487,42 @@ mod tests {
         assert!(!registry.has_provider_for("/ext/first/project").await);
         assert!(registry.has_provider_for("/ext/second/project").await);
         assert!(registry.has_provider_for("/ext/shared/project").await);
+    }
+}
+
+#[cfg(test)]
+mod model_registration_tests {
+    use super::*;
+
+    fn model(resource: &str) -> ResourceDescriptor {
+        ResourceDescriptor {
+            resource: resource.into(),
+            action: "complete".into(),
+            description: None,
+            args_schema: json!({}),
+            result_schema: None,
+            side_effect: false,
+            fast_path: false,
+        }
+    }
+
+    #[tokio::test]
+    async fn model_worker_extends_without_replacing_routes() {
+        let registry = ProviderRegistry::new();
+        let worker = ProviderEndpoint::UnixSocket { path: "/tmp/duya-model.sock".into() };
+        let default = model("/models/default");
+        let extra = model("/models/catalog-extra");
+        registry.register("/models/".into(), worker.clone(), vec![default.clone()], None, None).await.unwrap();
+        for _ in 0..2 {
+            registry.register("/models/".into(), worker.clone(), vec![extra.clone()], None, None).await.unwrap();
+        }
+        assert_eq!(registry.list_all_descriptors().await, vec![default.clone(), extra]);
+        let mut changed = default.clone();
+        changed.description = Some("different".into());
+        assert!(registry.register("/models/".into(), worker.clone(), vec![model("/models/uncommitted"), changed], None, None).await.is_err());
+        assert!(registry.find_descriptor("/models/uncommitted", "complete").await.is_none());
+        assert_eq!(registry.find_descriptor("/models/default", "complete").await, Some(default));
+        let another = ProviderEndpoint::UnixSocket { path: "/tmp/another.sock".into() };
+        assert!(registry.register("/models/".into(), another, vec![model("/models/other")], None, None).await.is_err());
     }
 }

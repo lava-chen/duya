@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import {
   builtinProviders,
   ModelRuntime,
@@ -253,6 +254,38 @@ export class HostModelRegistryService {
 
   logout(accountId: string): Promise<void> {
     return this.runtime.logout(accountId);
+  }
+
+  async saveCatalogSelection(providerId: string, modelId: string): Promise<ModelProfile> {
+    const provider = this.runtime.listProviders().find(item => item.id === providerId);
+    if (!provider?.baseUrl || providerId === "openai-compatible") {
+      throw new Error(`Select a saved profile with an endpoint for ${providerId}.`);
+    }
+    const ready = (await this.runtime.listReadyAccounts()).filter(account => account.providerId === providerId);
+    // Prefer the standard /login account. Do not silently pick between named accounts.
+    const account = ready.find(item => item.accountId === providerId) ?? (ready.length === 1 ? ready[0] : undefined);
+    if (!account) {
+      throw new Error(ready.length > 1
+        ? `Multiple accounts for ${providerId}. Select a saved profile for the account you want.`
+        : `No usable account for ${providerId}. Configure it through /login first.`);
+    }
+    const available = await this.runtime.listModels({ providerId, accountId: account.accountId });
+    if (!available.some(model => model.providerId === providerId && model.modelId === modelId)) {
+      throw new Error(`Model ${providerId}:${modelId} is no longer in this account's catalog. Refresh the picker.`);
+    }
+    const key = createHash("sha256").update(JSON.stringify([providerId, modelId, account.accountId])).digest("hex");
+    const profile = { id: `catalog-${key}`, providerId, modelId, accountId: account.accountId, selectionOnly: true as const };
+    const registered = this.listRegisteredProfiles();
+    const prior = registered.find(item => item.id === profile.id);
+    if (prior) {
+      if (!("selectionOnly" in prior) || !prior.selectionOnly || prior.accountId !== profile.accountId ||
+          prior.providerId !== providerId || prior.modelId !== modelId) {
+        throw new Error("Catalog profile ID conflicts with an existing profile");
+      }
+      return prior;
+    }
+    saveRegisteredProfiles(this.dataDir, [...registered, profile]);
+    return profile;
   }
 
   async registerModel(input: RegisterModelInput): Promise<RegisterModelResult> {

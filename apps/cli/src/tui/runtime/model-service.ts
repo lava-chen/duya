@@ -10,6 +10,7 @@ import {
 export interface TuiModelOption extends ResolvedModelSpec {
   readonly profileId?: string;
   readonly profileIssue?: string;
+  readonly catalogSelection?: boolean;
 }
 
 export interface TuiModelProfile {
@@ -91,19 +92,28 @@ export class ModelService {
         ? await this.registry.listAvailableModels()
         : await this.catalogSource().listModels();
     const registered = this.refreshProfiles();
-    const accounts = new Map((await this.registry.listAccounts()).map(account => [account.accountId, account]));
+    const readyAccounts = await this.registry.runtime.listReadyAccounts();
+    const accounts = new Map(readyAccounts.map(account => [account.accountId, account]));
+    const configuredEndpoints = new Set(this.registry.listProviders()
+      .filter(provider => provider.baseUrl && provider.id !== "openai-compatible").map(provider => provider.id));
+    const canSelect = (providerId: string) => {
+      if (!configuredEndpoints.has(providerId)) return false;
+      const matching = readyAccounts.filter(account => account.providerId === providerId);
+      return matching.length === 1 || matching.some(a => a.accountId === providerId);
+    };
     const saved = await Promise.all(this.getProfiles().map(async ({ id, protocol, upstreamModel }): Promise<TuiModelOption> => {
       const profile = registered.find(item => item.id === id);
       const query = profile && "accountId" in profile ? profile : { providerId: protocol, modelId: upstreamModel };
       const account = profile && "accountId" in profile ? accounts.get(profile.accountId) : undefined;
       const profileIssue = profile && "accountId" in profile && profile.providerId !== "ollama" &&
-        (!account || account.providerId !== profile.providerId || account.status === "needs_reauth" || account.status === "error")
+        (!account || account.providerId !== profile.providerId)
         ? `Profile "${id}" needs a configured provider account.` : undefined;
       try {
         const spec = await this.registry.resolveModelSpec(query);
         const legacyWindow = profile && "protocol" in profile ? profile.contextWindow : undefined;
         return {
           ...spec, providerId: protocol, modelId: upstreamModel, profileId: id, profileIssue,
+          catalogSelection: profile && "selectionOnly" in profile && profile.selectionOnly,
           ...(legacyWindow ? { capabilities: { ...spec.capabilities, contextWindow: legacyWindow } } : {}),
         };
       } catch {
@@ -113,8 +123,14 @@ export class ModelService {
       }
     }));
     const modelKey = (m: TuiModelOption) => `${m.providerId}:${m.modelId}`;
-    const savedKeys = new Set(saved.map(modelKey));
-    const all: TuiModelOption[] = [...saved, ...catalog.filter(m => !savedKeys.has(modelKey(m)))
+    const visibleSaved = scope === "ready" ? saved.filter(m => !m.profileIssue) : saved;
+    const savedKeys = new Set(saved.filter(m => !m.profileIssue).map(modelKey));
+    const catalogOptions = catalog.filter(m => !savedKeys.has(modelKey(m))).map(m => ({
+      ...m,
+      ...(!canSelect(m.providerId) ? { profileIssue: `Configure a usable account for ${m.providerId} via /login, or select a saved profile.` } : {}),
+    }));
+    const all: TuiModelOption[] = [...visibleSaved, ...catalogOptions
+      .filter(m => scope === "all" || !m.profileIssue)
       .sort((a, b) => modelKey(a).localeCompare(modelKey(b)))];
     const needle = filter.trim().toLowerCase();
     this.modelList = needle ? all.filter(m =>
