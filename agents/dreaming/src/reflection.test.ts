@@ -86,6 +86,12 @@ describe("evidence-based dreaming",()=>{
     const proposal={...refs[0],key:"build.restart",category:"status",value:"Restart was pending."};
     expect(()=>invoke("wrong","wiki",{query:"build"})).toThrow(/authorized/);
     expect(()=>invoke("a","trace",{project_id:"other",query:"restart"})).toThrow(/host-bound/);
+    const query="restart "+ "goal scope verification context after state ".repeat(4);
+    expect(Buffer.byteLength(query)).toBeGreaterThan(160);
+    expect(invoke("a","trace",{query})).toEqual(expect.arrayContaining([
+      expect.objectContaining({session_id:"old",entry_id:"checkpoint"}),
+    ]));
+    expect(()=>invoke("a","trace",{query:"测".repeat(172)})).toThrow(/trace query/);
     expect(()=>invoke("readonly","propose",proposal)).toThrow(/denied/);
     const staged=invoke("a","propose",proposal) as {candidate_id:string};
     expect(s.show().entries).toHaveLength(0);

@@ -4,7 +4,7 @@ import { chmod, lstat } from "node:fs/promises";
 import { dirname } from "node:path";
 import { openMemoryHierarchy } from "./hierarchy.mts";
 import { fields, identifier, prose, refKey, sourceRef } from "./model.mts";
-import { searchTrace } from "./trace-search.mts";
+import { searchTrace, TRACE_QUERY_MAX_BYTES } from "./trace-search.mts";
 import type { MemoryStore } from "./store.mts";
 
 export const MEMORY_RESOURCE="/ext/memory/project";
@@ -40,7 +40,7 @@ export function createMemoryProvider(bindings:ReadonlyMap<string,MemorySession>)
       case "note":return reader.get(identifier(args.entry_id,"entry ID"));
       case "trace":
         if(!session.readEvidence) throw new Error("No authorized evidence collection");
-        return searchTrace(store,session.readEvidence(),prose(args.query,"query",160),4);
+        return searchTrace(store,session.readEvidence(),prose(args.query,"trace query",TRACE_QUERY_MAX_BYTES),4);
       case "propose": {
         if(!session.readEvidence||!session.allowProposal) throw new Error("Memory proposals denied");
         const ref=sourceRef(args);

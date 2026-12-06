@@ -1,9 +1,11 @@
 import { compare, sourceRef } from "./model.mts";
 import type { MemoryStore } from "./store.mts";
 
+export const TRACE_QUERY_MAX_BYTES = 512;
+
 // Operator-supplied, already sanitized fixture only. Never attached by default.
 export function searchTrace(store:MemoryStore, sanitized:unknown, query:string, limit=6) {
-  if (typeof query!=="string"||Buffer.byteLength(query)>512||!Number.isSafeInteger(limit)||limit<1||limit>12) {
+  if (typeof query!=="string"||Buffer.byteLength(query)>TRACE_QUERY_MAX_BYTES||!Number.isSafeInteger(limit)||limit<1||limit>12) {
     throw new Error("Invalid trace query");
   }
   const tokenize=(s:string)=>new Set(s.toLowerCase().match(/[\p{L}\p{N}]+/gu)??[]);

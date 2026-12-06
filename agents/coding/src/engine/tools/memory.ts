@@ -8,7 +8,7 @@ export function createMemoryTools(): ToolDefinition[] {
     ["wiki","Search approved project Wiki topics.",["query"]],
     ["page","Read an approved Wiki topic and its linked notes.",["topic"]],
     ["note","Read an approved memory note and its evidence references.",["entry_id"]],
-    ["trace","Search authorized project evidence when memory is missing or needs verification.",["query"]],
+    ["trace","Search authorized project evidence when memory is missing or needs verification. Use focused keywords (up to 512 UTF-8 bytes).",["query"]],
     ["propose","Stage a useful new project lesson against a quoted source. Does not publish it. Category: convention, pitfall, or status.",
       ["key","category","value","session_id","entry_id","quote"]],
   ].map(([op,description,required])=>{
@@ -18,7 +18,7 @@ export function createMemoryTools(): ToolDefinition[] {
       capability:resourceCapability(resource,action),
       readOnly:action!=="propose",
       definition:{name:"memory_"+action,description:String(description),inputSchema:{type:"object",
-        properties:Object.fromEntries(keys.map(k=>[k,{type:"string"}])),required:keys,additionalProperties:false}},
+        properties:Object.fromEntries(keys.map(k=>[k,{type:"string",...(action==="trace"&&k==="query"?{maxLength:512}:{})}])),required:keys,additionalProperties:false}},
       async execute(args,ctx){
         try{
           const res=await ctx.kernel.invoke(resource,action,args as JsonValue,{idempotencyKey:ctx.idempotencyKey,
