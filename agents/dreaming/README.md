@@ -155,7 +155,11 @@ for hierarchy reads; a previously issued startup context cannot be remotely reca
   The actor searches and reads evidence, compares published notes and stages cited notes,
   conflicts, scoped corrections, or Wiki syntheses. Kernel state records a receipt rather
   than the generated note. A host validates exact quotes, inspected note digests, approval
-  epochs and scope. Citation validation does not prove truth: the operator makes the
+  epochs and scope. Revocation invalidates an active reflection session: live
+  provider reads check the current epoch and the worker checks again before
+  each model call. This cannot recall data already sent or cancel a model call
+  already in flight; a fresh reflection session is needed after revocation.
+  Citation validation does not prove truth: the operator makes the
   final semantic judgment. Keeping the provider process alive is required for this first
   reflective Actor; mid-round restartable reflection is not implemented.
 - `memory serve <operator-bindings.json>` registers the scoped UDS Provider. It accepts
@@ -202,3 +206,33 @@ operator-approval fixture assertions, a source withdrawal, Wiki linking, and a s
 startup budget. It includes three model-answer cases under no memory, raw transcript,
 and hierarchy, only as a smoke test. No real Coding data, human approval timing, or
 statistically significant quality claim is inferred from this run.
+
+### Follow-up: restartable reflection and Provider ownership
+
+Extractor checkpoint recovery does not imply reflective jobs can resume.
+The reflective controller owns input and observed evidence in memory; only
+terminal success or revocation receipts are committed by the reflective Actor.
+Do not put prompts, model output, quotes, or notes in durable Kernel checkpoints.
+
+A recovery protocol should persist an operator-owned opaque job handle, request
+digest, pinned memory version and revocation epoch, action sequence, citable IDs,
+and hashes of previously authorized projections. On reopen, the trusted host
+must rebind that job to an authorized Actor and reopen the evidence under the
+same scope. Only rehydrate needed projections through the Provider. Refuse
+resume when source scope or digest, head policy, or revocation epoch changes.
+Never infer authorization from persisted Actor input.
+
+Use stable step invocation keys and durable idempotent staging so restart after
+a staged candidate but before its receipt can't duplicate a draft or return
+newly revoked evidence. Test loss between model and tool, between tool and
+progress commit, and between staging and terminal receipt. Separately test
+host restart, missing evidence source, and source/note revocation while stopped.
+Track uncertain model replays rather than claiming exactly-once billing.
+Approval remains separate.
+
+The existing Provider contribution declares a process to mount. The Harness
+contract slot resolver chooses a provider identity but is not a supervisor.
+Reuse Host Provider registration with per-host ownership and trusted
+per-Actor authorization, not a new Kernel interface. Validate duplicate starts,
+disconnect cleanup, restart/registration, and revocation from the canonical
+CLI launch path with sandbox enforcement.

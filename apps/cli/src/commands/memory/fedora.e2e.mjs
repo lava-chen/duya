@@ -440,6 +440,7 @@ test("isolated Dreaming actor invokes a Kernel model profile, reads the shared p
     evidence:[{...evidenceRef,quote:text}],related_keys:[],checks:null
   }]}];
   const calls=[];
+  let revokeOnRequest=false;
   const server=createServer(conn=>{
     let buf="";
     conn.on("error",()=>{});
@@ -447,6 +448,7 @@ test("isolated Dreaming actor invokes a Kernel model profile, reads the shared p
       buf+=bytes.toString();
       if(!buf.includes("\n"))return;
       const f=JSON.parse(buf.split("\n")[0]);calls.push(f.payload);
+      if(revokeOnRequest) store.revokeSource(evidenceRef);
       const output={content:[{type:"text",text:JSON.stringify(steps.shift())}]};
       conn.end(JSON.stringify({frame:"reply",id:f.id,ok:true,result:{output}})+"\n");
     });
@@ -468,6 +470,17 @@ test("isolated Dreaming actor invokes a Kernel model profile, reads the shared p
     assert(!JSON.stringify(entries.entries).includes(text));
     store.publish(store.review(out.candidate_id));
     assert.equal(store.show().entries[0].key,"test.autonomous");
+
+    // Revocation commits while a model reply is in flight. The read must not
+    // return the stale text, and there must be no subsequent model request.
+    steps.push({action:"read",...evidenceRef});
+    calls.length=0;
+    revokeOnRequest=true;
+    await assert.rejects(runReflectionActor(client,store,evidence,{profile:"reflect-test",bundle,timeoutMs:6000}),
+      /Reflection evidence revoked/);
+    assert.equal(calls.length,1);
+    assert(!JSON.stringify(calls[0].args.messages).includes(text));
+    assert.deepEqual(store.show().entries,[]);
   }finally{
     await client.resources.unregisterProvider(model+"/").catch(()=>{});
     await new Promise(ok=>server.close(ok));

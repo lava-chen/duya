@@ -72,6 +72,8 @@ export class MemoryStore {
     return this.db.prepare("SELECT head_version, revocation_epoch FROM project WHERE singleton=1").get() as Stamp;
   }
 
+  currentRevocationEpoch(): number { return this.stamp().revocation_epoch; }
+
   private masks() {
     return {
       sources: new Set(this.db.prepare("SELECT ref FROM source_revocations").all().map(row => String(row.ref))),

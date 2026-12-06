@@ -2,7 +2,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { reflect } from "./reflection.mts";
+import { createReflectionSession, reflect } from "./reflection.mts";
 import { createMemoryProvider } from "./provider.mts";
 import { openMemoryHierarchy } from "./hierarchy.mts";
 import { digest, logicalId } from "./model.mts";
@@ -65,6 +65,21 @@ describe("evidence-based dreaming",()=>{
     let n=0;
     await expect(reflect(s,scenario,async()=>{if(n++===0)return read(0); s.revokeSource(refs[0]);return fin();})).rejects.toThrow(/base changed/);
     expect(s.show().entries[0]?.value).toBe("Explicit rule.");
+  }));
+  it.each(["source","entry"])("stops returning cached reflection evidence after %s revocation", (kind)=>setup(s=>{
+    s.setRule("build.restart","Explicit rule.");
+    const session=createReflectionSession(s,scenario);
+    const invoke=createMemoryProvider(new Map([["worker",{store:s,reflectionStep:session.step}]]));
+    expect(invoke("worker","reflect_read",{action:"check"})).toEqual({current:true});
+    expect(invoke("worker","reflect_read",read(0))).toMatchObject({text:refs[0]!.quote});
+    expect(invoke("worker","reflect_read",{action:"notes",query:"build"})).toHaveLength(1);
+    if(kind==="source") s.revokeSource(refs[0]);
+    else s.revokeEntry(s.show().entries[0]!.entry_id);
+    expect(invoke("worker","reflect_read",{action:"check"})).toEqual({current:false});
+    for(const action of [{action:"search",query:"restart"},read(0),{action:"notes",query:"build"}])
+      expect(()=>invoke("worker","reflect_read",action)).toThrow(/base changed/);
+    expect(()=>invoke("worker","reflect_stage",fin())).toThrow(/base changed/);
+    expect(session.result()).toBeUndefined();
   }));
   it("foreground Memory Provider enforces actor scope and stages claims without publishing",()=>setup(s=>{
     const invoke=createMemoryProvider(new Map([["a",{store:s,readEvidence:()=>scenario,allowProposal:true}],["readonly",{store:s}]]));

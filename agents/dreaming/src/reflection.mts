@@ -89,9 +89,18 @@ export function createReflectionSession(store:MemoryStore,input:unknown) {
   const seen=new Set<string>(), seenNotes=new Set<string>();
   let calls=0,done=false;
   let finished: ReturnType<MemoryStore["stageReflection"]>|undefined;
+  const isFresh=()=>store.currentRevocationEpoch()===plan.revocation_epoch;
+  const assertFresh=()=>{
+    if(!isFresh())
+      throw new Error("Reflection base changed; start a new session after revocation");
+  };
   const step=(raw:unknown)=>{
-    if(done||++calls>24) throw new Error("Reflection session is closed or exceeded its budget");
+    if(done) throw new Error("Reflection session is closed");
     const action=fields(raw,"reflection action");
+    // A runtime freshness probe does not spend the model's evidence budget.
+    if(action.action==="check") return {current:isFresh()};
+    assertFresh();
+    if(++calls>24) throw new Error("Reflection session exceeded its budget");
     if(action.action==="finish") done=true;
     if(action.action==="finish"){
       const r=store.stageReflection(plan,view.head_version,action.claims,seen,seenNotes);
@@ -117,9 +126,10 @@ export function createReflectionSession(store:MemoryStore,input:unknown) {
       data=view.entries.filter(e=>e.key.toLowerCase().includes(q)||e.value.toLowerCase().includes(q)).slice(0,5)
         .map(e=>{seenNotes.add(e.key);return {key:e.key,value:e.value,target_digest:digest(e)};});
     } else throw new Error("Unknown reflection action");
+    assertFresh();
     return data;
   };
-  return {step, sessions: [...new Set(rows.map(r=>r.session_id))], result:()=>finished};
+  return {step, assertFresh, sessions: [...new Set(rows.map(r=>r.session_id))], result:()=>finished};
 }
 
 export async function reflect(store:MemoryStore, input:unknown, call:ReflectionCall, goal="Find durable lessons and contradictions", budget=16) {
@@ -129,6 +139,7 @@ export async function reflect(store:MemoryStore, input:unknown, call:ReflectionC
   const messages:{role:"system"|"user"|"assistant";content:string}[]=[{role:"system",content:reflectionPrompt},
     {role:"user",content:JSON.stringify({goal,sessions:session.sessions})}];
   for(let i=0;i<budget;i++){
+    session.assertFresh();
     const action=fields(await call(messages),"reflection action");
     const data=session.step(action);
     if(action.action==="finish") return session.result()!;

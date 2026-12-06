@@ -50,6 +50,10 @@ export async function runReflectionActor(client:Client,store:MemoryStore,evidenc
       const event=await readTerminalEvent(client,actor);
       if(!isTerminalCommit(actor,event)) throw new Error("Reflection actor did not commit normally");
       const entries=await client.actors.entries({actor_id,limit:2,after_seq:0});
+      const first=entries.entries[0];
+      if(entries.entries.length===1&&first?.kind==="dreaming.reflection.failure"&&
+        fields(first.data,"reflection failure").code==="REVOKED")
+        throw new Error("Reflection evidence revoked; start a new session");
       const result=session.result();
       if(!result||entries.entries.length!==1||entries.entries[0]?.kind!=="dreaming.reflection.receipt"||
         fields(entries.entries[0].data,"reflection receipt").candidate_id!==result.candidate_id) throw new Error("Invalid reflection receipt");
