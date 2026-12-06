@@ -1,0 +1,43 @@
+{
+  "format": "duya.dreaming.synthetic/v1",
+  "project_id": "duya-fixture",
+  "sessions": [
+    {
+      "session_id": "pitfall",
+      "segments": [
+        {
+          "segment_id": "task",
+          "complete": true,
+          "turns": [
+            {
+              "turn_id": "turn-1",
+              "complete": true,
+              "entries": [
+                {
+                  "entry_id": "finding",
+                  "text": "The test runner must wait for socket readiness.",
+                  "observation": {
+                    "key": "podman.socket",
+                    "category": "pitfall",
+                    "value": "The test runner must wait for socket readiness.",
+                    "observed_at": "2026-12-01T00:00:00Z"
+                  }
+                }
+              ]
+            },
+            {
+              "turn_id": "turn-2",
+              "complete": true,
+              "entries": [
+                {
+                  "entry_id": "context",
+                  "text": "Synthetic intermediary. This is visible to the extractor, not cited by the finding."
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}

@@ -1,0 +1,33 @@
+{
+  "format": "duya.dreaming.synthetic/v1",
+  "project_id": "duya-fixture",
+  "sessions": [
+    {
+      "session_id": "convention",
+      "segments": [
+        {
+          "segment_id": "task",
+          "complete": true,
+          "turns": [
+            {
+              "turn_id": "turn-1",
+              "complete": true,
+              "entries": [
+                {
+                  "entry_id": "convention",
+                  "text": "Run the installer smoke test before release.",
+                  "observation": {
+                    "key": "releases.checks",
+                    "category": "convention",
+                    "value": "Run the installer smoke test before release.",
+                    "observed_at": "2026-12-01T00:00:00Z"
+                  }
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}
