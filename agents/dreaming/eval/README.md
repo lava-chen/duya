@@ -41,3 +41,53 @@ approved evidence, using the same constrained action protocol as the other arms.
 The report records how many calls actually used both, and retains provider errors and
 unsuccessful cases. A formal C1 bridge must expose scoped `wiki(query)` and `page(topic)`
 alongside its approved transcript and note interfaces; the bundled pilot remains synthetic.
+
+## Same Coding Harness comparison (opt-in; not a substitute for C1)
+
+```sh
+node agents/dreaming/eval/coding-eval.mjs suite.json approval.json /trusted/local/c1-bridge.mjs ./private-run
+node --test agents/dreaming/eval/coding-eval.test.mjs
+```
+
+This runner parses real `duya-coding` Actor journal receipts. It is separate
+from `run.mjs`, which controls a simplified HTTP evaluation loop. Real C1
+evaluation is blocked until an operator supplies the actual installed exporter,
+a reviewed memory version, and three to five explicitly authorized closed
+session IDs. The code does not scan any user's session directory or enable
+production import.
+
+Operator-owned `approval.json` pins `project_id`, `session_ids`,
+`manifest_digest`, `candidate_digest`, `version_id`, `workspace_digest`,
+`suite_digest` (SHA-256 of JSON.stringify of the parsed task suite), `profile`
+and `model`, and `config_digest` for the measured inference configuration. Record the same model parameters for all requests, with an
+explicit external-model decision bound to the manifest if using one. The
+runner is not a second approval authority: the operator's trusted local
+bridge must verify user approval, sanitization and exact C1 export provenance
+before launching any Actor. Never use an untrusted upload as a bridge.
+
+The bridge exports `open({approval})`, returning:
+
+- `evidence`: approved IDs and digests, `kind: "c1-approved"`, Unix socket
+  path of a separate Kernel, `offline_tokens` and `human_review_seconds`.
+- `launchActor({arm,actions,profile})`: a fresh real Coding Actor, with the same
+  read-only project snapshot in each arm and a read-only Provider bound to that
+  Actor by the trusted host. 0 has no history; A permits only `trace` over the
+  approved, sanitized C1 export; B permits only `wiki/page/note` over the pinned
+  approved view, with live revocation. No project override, write grants,
+  agent spawning or other remote tools. B reads a short index when it calls
+  `memory_wiki`; it does not receive preloaded note bodies or trace access.
+- `verifyRequests({actor,profile,model,configDigest})`: validate actual model identity and
+  inference parameters through the authorized gateway, with no raw prompt logs.
+  Fail closed if any request crossed the wrong route or the measured settings
+  differed. Use a controlled model endpoint and isolate cache where possible.
+- `releaseActor(id)` and `close()`: remove Actor binding, clean up temp daemon
+  and output. Keep the export private; only the aggregate evidence receipts
+  belong in eval output. This bridge is not bundled when no verified C1
+  checkout is present.
+
+All arms run the same held-out task text on new sessions in rotated order.
+Results record exact pass/fail, trap label, token counters, elapsed time, tool
+counts and repeated exact lookups; no answer body, tool arguments, or source
+text is copied to the result. Missing usage remains null. A formal report is
+not claimable from a mocked local receipt test. Keep the E2E runs and approved
+dataset provenance privately available for reviewers.
