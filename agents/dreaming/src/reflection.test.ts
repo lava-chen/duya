@@ -79,7 +79,7 @@ describe("evidence-based dreaming",()=>{
     for(const action of [{action:"search",query:"restart"},read(0),{action:"notes",query:"build"}])
       expect(()=>invoke("worker","reflect_read",action)).toThrow(/base changed/);
     expect(()=>invoke("worker","reflect_stage",fin())).toThrow(/base changed/);
-    expect(session.result()).toBeUndefined();
+    expect(() => session.result()).toThrow(/base changed/);
   }));
   it("foreground Memory Provider enforces actor scope and stages claims without publishing",()=>setup(s=>{
     const invoke=createMemoryProvider(new Map([["a",{store:s,readEvidence:()=>scenario,allowProposal:true}],["readonly",{store:s}]]));
