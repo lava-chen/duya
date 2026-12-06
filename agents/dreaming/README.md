@@ -165,6 +165,10 @@ for hierarchy reads; a previously issued startup context cannot be remotely reca
   the Provider rehydrates those projections from its authorized sources.
   The stage receipt is written atomically with its candidate, so a replacement
   worker can finish without asking the model to stage it again.
+- For a fresh foreground Coding session, [`duya run --memory-project`](../../apps/cli/src/commands/memory/host-project.md)
+  can mount approved memory from a host-owned project policy without manual Actor-ID setup.
+  It remains opt-in, read-only and scoped to the exact authorized workspace; do not treat this
+  foreground lifecycle as a background supervisor.
 - `memory serve <operator-bindings.json>` registers the scoped UDS Provider. It accepts
   explicit `actor_id`, optional `version`, and, for the experimental fixture lane,
   `evidence_path` and `allow_proposal`. This file is written by the operator, not by
