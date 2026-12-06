@@ -285,6 +285,13 @@ async function main(): Promise<void> {
     ...(project ? { sandbox: "enforce" as const } : {}),
   });
   const presentedHost = { ...host, sessions: sessionPort(host.sessions.withPresentation(dist.presentation)) };
+  let tuiNotice: ((message: string) => void) | undefined;
+  const dreaming = opts.command === "run" || opts.command === "tui"
+    ? import("./commands/memory/auto.js").then(module => module.startAutoDreamChecks(host, opts.cwd, message => {
+      if (opts.command === "tui") tuiNotice?.(message);
+      else process.stderr.write(message + "\n");
+    }))
+    : undefined;
   try {
     if (opts.environment.environment.kind !== "local") {
       const health = await host.client.health();
@@ -335,6 +342,7 @@ async function main(): Promise<void> {
         };
         if (memory && project) await memory.withHostMemoryProject(host, presentedHost, dist, project, run);
         else await run(presentedHost);
+        void dreaming?.then(checks => checks.trigger());
         return;
       }
       case "tui":
@@ -350,6 +358,10 @@ async function main(): Promise<void> {
           runHostInteraction: bindCliMcpInstallInteraction(host),
           provisionAutoWorkspace: binding => provisionAutoWorkspace(binding, { dataDir: host.dataDir }),
           autoReview: bindAutoReview(host.client),
+          subscribeHostNotices: listener => {
+            tuiNotice = listener;
+            return () => { tuiNotice = undefined; };
+          },
           theme: opts.theme,
           inline: opts.inline,
           bundledPluginDirs: dist.bundledPluginDirs,
@@ -361,7 +373,8 @@ async function main(): Promise<void> {
         return;
     }
   } finally {
-    await host.dispose();
+    try { await (await dreaming)?.close(); }
+    finally { await host.dispose(); }
   }
 }
 

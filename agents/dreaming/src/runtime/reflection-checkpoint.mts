@@ -5,9 +5,15 @@ type ProjectionValue =
   | {kind:"search"; hits:(SourceRef&{score:number})[]}
   | {kind:"notes"; keys:string[]};
 export type ReflectionProjection=ProjectionValue&{hash:string};
-export type ReflectionCheckpoint={v:1; key:string; profile:string; binding:string; resource:string; steps:ReflectionProjection[]};
+export type ReflectionCheckpoint={v:1; key:string; profile:string; binding:string; resource:string; modelResource?:string; steps:ReflectionProjection[]};
 export const reflectionJobPrefix=(key:string)=>"/ext/dream-reflect-"+digest(key).slice(0,32)+"/";
 export const reflectionJobResource=(key:string)=>reflectionJobPrefix(key)+"project";
+export const reflectionModelPrefix=(key:string)=>"/ext/dream-model-"+digest(key).slice(0,32)+"/";
+export function parseReflectionModelResource(raw:unknown,key:string,profile:string):string|undefined {
+  if(raw===undefined)return;
+  if(raw!==reflectionModelPrefix(key)+profile)throw new Error("Invalid reflection model binding");
+  return raw as string;
+}
 export function parseReflectionResource(raw:unknown,key:string):string {
   if(raw!=="/ext/memory/project"&&raw!==reflectionJobResource(key))throw new Error("Invalid reflection resource binding");
   return raw;
@@ -48,6 +54,7 @@ export function parseReflectionCheckpoint(raw:unknown):ReflectionCheckpoint{
   const row=fields(raw,"reflection checkpoint");
   if(row.v!==1)throw new Error("Unknown reflection checkpoint version");
   const key=identifier(row.key,"reflection job");
-  return {v:1,key,resource:parseReflectionResource(row.resource,key),profile:identifier(row.profile,"model profile"),
-    binding:hash(row.binding),steps:bounded(row.steps,16).map(parseProjection)};
+  const profile=identifier(row.profile,"model profile");
+  return {v:1,key,resource:parseReflectionResource(row.resource,key),profile,
+    modelResource:parseReflectionModelResource(row.modelResource,key,profile),binding:hash(row.binding),steps:bounded(row.steps,16).map(parseProjection)};
 }

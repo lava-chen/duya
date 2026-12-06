@@ -1,3 +1,4 @@
+import type { AutoLease } from "./auto/ledger.mts";
 import { parseProjection } from "./runtime/reflection-checkpoint.mts";
 import { inputRefs } from "./extract.mts";
 import { compare, digest, fields, identifier, logicalId, prose, refKey, sourceRef, type Change, type Memory, type SourceRef, type Window } from "./model.mts";
@@ -84,7 +85,8 @@ Search locates traces; read retrieves citable text. Notes supplies exact target 
 Finish claims: kind (note|wiki|correct|conflict), key, value, category (convention|status|pitfall), evidence [{session_id,entry_id,quote}], related_keys [], checks null or {target_key,target_digest}.
 Use wiki.* keys for cross-session synthesis; record uncertainty as conflict rather than guessing or relying on chronology. A correction requires fresh independent evidence. All changes remain proposals.`;
 
-export function createReflectionSession(store:MemoryStore,input:unknown, job?:{key:string;profile:string;goal:string}, approvedCodingPlan?: ExtractionPlan) {
+export function createReflectionSession(store:MemoryStore,input:unknown, job?:{key:string;profile:string;goal:string}, approvedCodingPlan?: ExtractionPlan,
+  auto?: { lease: AutoLease; authorized: () => boolean }, exportAuthorized?: () => boolean) {
   const plan=approvedCodingPlan ?? store.plan(input,"reflection/v1");
   const view=store.show();
   if(plan.revocation_epoch!==view.revocation_epoch) throw new Error("Reflection sources changed");
@@ -96,7 +98,16 @@ export function createReflectionSession(store:MemoryStore,input:unknown, job?:{k
   const stagedJob=job&&binding?{key:job.key,binding}:undefined;
   let calls=0,done=false;
   let finished: ReturnType<MemoryStore["stageReflection"]>|undefined;
-  const isFresh=()=>store.currentRevocationEpoch()===plan.revocation_epoch;
+  let acceptedClaims: unknown;
+  const isFresh=()=>store.currentRevocationEpoch()===plan.revocation_epoch &&
+    (!exportAuthorized || exportAuthorized()) &&
+    (!auto || (auto.authorized() && store.autoDream.current(auto.lease, Date.now())));
+  const commit = () => {
+    if (!auto || !finished) throw new Error("No automatic reflection result");
+    assertFresh();
+    return store.stageReflection(plan, view.head_version, acceptedClaims, seen, seenNotes, undefined,
+      { ...auto, commit: true });
+  };
   const assertFresh=()=>{
     if(!isFresh())throw new Error("Reflection base changed; start a new session after revocation");
   };
@@ -109,7 +120,7 @@ export function createReflectionSession(store:MemoryStore,input:unknown, job?:{k
   const note=(e:Memory)=>{
     seenNotes.add(e.key);return {key:e.key,value:e.value,target_digest:digest(e)};
   };
-  const result=()=>{assertFresh();return stagedJob?store.recoverReflectionStage(stagedJob):finished;};
+  const result=()=>{assertFresh();return stagedJob&&!auto?store.recoverReflectionStage(stagedJob):finished;};
   const step=(raw:unknown)=>{
     const action=fields(raw,"reflection action");
     if(action.action==="check")return {current:isFresh()};
@@ -146,7 +157,9 @@ export function createReflectionSession(store:MemoryStore,input:unknown, job?:{k
       if (approvedCodingPlan && redactCredentials(JSON.stringify(action.claims)).count) {
         throw new Error("Reflection proposed credential-like content");
       }
-      const r=store.stageReflection(plan,view.head_version,action.claims,seen,seenNotes,stagedJob);
+      const r=store.stageReflection(plan,view.head_version,action.claims,seen,seenNotes,stagedJob,
+        auto && { ...auto, commit: false });
+      if (auto) acceptedClaims = structuredClone(action.claims);
       finished=r;
       return {candidate_id:r.candidate_id};
     }
@@ -165,7 +178,7 @@ export function createReflectionSession(store:MemoryStore,input:unknown, job?:{k
     assertFresh();
     return data;
   };
-  return {step, assertFresh, sessions, result, binding};
+  return {step, assertFresh, sessions, result, binding, commit};
 }
 
 export async function reflect(store:MemoryStore, input:unknown, call:ReflectionCall, goal="Find durable lessons and contradictions", budget=16) {

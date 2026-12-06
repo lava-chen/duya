@@ -1,9 +1,13 @@
-import type { JsonValue } from "@duya/protocol";
+import type { CapabilityGrant, JsonValue } from "@duya/protocol";
 import { isCancelledError, type ToolDefinition } from "../shared.js";
 import { resourceCapability } from "./mcp.js";
 
-const resource = "/ext/memory/project";
-export function createMemoryTools(): ToolDefinition[] {
+export function memoryResource(grants: readonly CapabilityGrant[]): string | undefined {
+  return grants.find(grant => grant.policy !== "deny" &&
+    /^\/ext\/memory(?:-[a-f0-9]{32})?\/project$/.test(grant.resource_pattern))?.resource_pattern;
+}
+
+export function createMemoryTools(resource = "/ext/memory/project"): ToolDefinition[] {
   return [
     ["wiki","Search approved project Wiki topics.",["query"]],
     ["page","Read an approved Wiki topic and its linked notes.",["topic"]],

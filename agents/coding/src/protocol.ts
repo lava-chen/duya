@@ -172,6 +172,8 @@ export interface CodingControlState extends ConversationControlState {
   capabilityFingerprint?: string;
   /** Most recent change notice, retained across actor leases. */
   capabilityNotice?: string;
+  /** Startup guidance remains pinned across leases of the same provider binding. */
+  startupMemory?: { resource: string; prompt: string };
   reasoningEffort?: "low" | "medium" | "high" | "xhigh" | null;
   protocol: typeof CODING_PROTOCOL_ID;
   schemaVersion: 1;

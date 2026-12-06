@@ -25,16 +25,16 @@ call. A summary already given to the model stays in that Actor's prefix. Start
 a new Actor to see an updated map.
 
 The memory opt-in keeps the foreground run read-only, with project files,
-configured inference and approved memory lookups. The provider lease is exclusive.
-Normal exit and handled termination unmount the provider. If an unhandled kill
-leaves a stale registration, restart the owning Kernel before trying another
-foreground run.
+configured inference and approved memory lookups. Each foreground run has a
+separate read-only provider binding and pinned version. The owning connection
+releases its provider on exit, including a crash, on a current Kernel. Other
+clients and reflection jobs keep their own bindings.
 
 ## Reflect over explicitly selected sessions
 
 1. Run `duya session list` and select 3–5 `TERMINATED` Coding sessions for
-   the authorized workspace. A `PARKED` actor can still accept messages and
-   is rejected. A single export accepts up to 10 distinct IDs. Older sessions
+   the authorized workspace. The manual preview requires closed sessions.
+   Auto-Dreaming can also use eligible `PARKED` roots. A single export accepts up to 10 distinct IDs. Older sessions
    inherit scope only through the unique owner/project policy for the canonical
    workspace. A recorded memory scope must also match when present.
 2. Preview with a configured Kernel model profile. The preview reports the exact
@@ -77,3 +77,69 @@ duya memory --project duya revoke source '<session_id>' '<entry_id>'
 ```
 
 Use `${DUYA_DATA_DIR:-$HOME/.duya}` in place of `$DUYA_DATA_DIR` when it is unset.
+
+## Auto-Dreaming
+
+Add an `auto_dream` object to the existing owner-only project row. Auto-Dreaming
+starts disabled. Give it a dedicated profile explicitly registered in
+`$DUYA_DATA_DIR/models.json`. For local-only operation, configure the profile in
+an owner-controlled `model-services.toml` service with mode `managed` or
+`auto-start`, an endpoint that matches the registered profile, and
+`max_concurrency = 1`. The Kernel model driver enforces the service endpoint and
+serializes inference for its profiles. Resource checks cover foreground Actors
+across workspaces on the same Kernel. An independently managed service or a bare
+loopback address does not establish local-only authorization.
+
+```json
+{
+  "id": "duya",
+  "owner": "local-owner",
+  "workspace": "/home/lavachen/Projects/duya",
+  "auto_dream": {
+    "enabled": false,
+    "model_profile": "local-reflection",
+    "egress_policy": "local_only",
+    "min_idle_hours": 3,
+    "min_interval_hours": 24,
+    "min_new_sessions": 3,
+    "max_wait_days": 7,
+    "candidate_ttl_days": 30,
+    "publish_policy": "manual_review"
+  }
+}
+```
+
+```sh
+duya memory --project duya auto status
+duya memory --project duya auto enable
+duya memory --project duya auto check
+duya memory --project duya auto run
+duya memory --project duya auto disable
+duya memory --project duya auto reject '<candidate-id>'
+```
+
+`enable` and `disable` persist an override for the project. `check` reports
+eligibility and makes zero completion calls. `run` asks for a check and waits
+for the result under the same policy, backoff, resource and review gates.
+An authorized CLI or TUI in the workspace signals checks during startup and
+while it remains open. A ready candidate uses the TUI shell notice or a CLI
+status message. A short-lived CLI may exit before a run can complete.
+Closing the controller cancels its job. After a crash the next eligible
+controller retires the expired Actor, applies backoff and retries with
+unconsumed inputs. Desktop and Web mounting and status UI are pending.
+
+Automatic external inference requires `egress_policy: "approved_destination"`
+and the `destination_approval` value from
+`duya memory --project duya auto destination`. Inspect the actual provider,
+model, account and HTTPS endpoint before copying the digest into the private
+project policy. Approval is specific to the project and destination. A
+material profile or endpoint change requires a new approval. The dedicated
+completion mount pins the selected route and rejects HTTP redirects. The manual
+workflow continues to use per-export approval.
+
+A ready candidate appears in `auto status` and can be opened with `review`,
+applied with the review tuple, or rejected with `auto reject`. Rejection
+consumes that reviewed batch. An expired or stale candidate releases backpressure
+and leaves its evidence available to reconsider. A successful empty result
+consumes its batch without creating a review. Approved heads and their Markdown
+views change only through operator actions.

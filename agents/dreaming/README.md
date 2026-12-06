@@ -2,8 +2,8 @@
 
 Use Node 22.13+ with its built-in SQLite and type stripping. The
 standalone Batch A command and the file-based inputs to Batch B accept
-synthetic fixtures. See the [host project pilot](../../apps/cli/src/commands/memory/host-project.md)
-for the trusted export from explicitly selected closed Coding sessions.
+synthetic fixtures. See the [host project guide](../../apps/cli/src/commands/memory/host-project.md)
+for manual exports from closed Coding sessions and automatic exports from stable idle sessions.
 
 From the repository root:
 
@@ -236,10 +236,9 @@ startup budget. It includes three model-answer cases under no memory, raw transc
 and hierarchy, only as a smoke test. No real Coding data, human approval timing, or
 statistically significant quality claim is inferred from this run.
 
-The foreground pilot also has a Fedora integration test that creates three
-closed Coding sessions through the real CLI and Kernel, runs the preview and
-approval workflow with a local model fixture, and verifies cold-start and source
-revocation:
+The host integration test uses the real CLI and Kernel and a scripted model
+endpoint. It covers concurrent reader bindings, manual preview and reflection,
+revocation, automatic collection from a parked session and explicit publication.
 
 ```sh
 DUYA_KERNELD_BIN="$PWD/kernel/target/debug/duya-kerneld" DUYA_REQUIRE_MEMORY_HOST_E2E=1 \
@@ -266,7 +265,37 @@ worker failure. Progress checkpoints prevent re-running completed model steps,
 and stage retries return the same durable candidate rather than creating a new
 one. An already transmitted model request can't be recalled on revocation.
 
-The manifest's existing Provider contribution declares a process to mount.
-The Harness contract slot resolver chooses a provider identity but is not a
-supervisor. Reuse the Host Provider lifecycle and trusted per-Actor
-authorization for normal product startup, not a new Kernel interface.
+## Automatic reflection lifecycle
+
+`src/auto/scheduler.mts` owns the decision order and calls the existing
+Reflection Actor with a frozen Coding plan. The host supplies an actor reader,
+model authorization, dispatch credentials and lifecycle signals through a port.
+The Kernel supplies Actor execution, provider connection ownership and local
+model admission. The CLI host currently implements the adapter. The Reflection
+Actor uses the same evidence read, citation checks, revocation checks, and
+receipt format as manual reflection.
+
+For automatic runs, the Coding adapter authorizes a canonical workspace,
+excludes children and forks, and compares status, checkpoint and channel
+sequence before and after pagination. Each complete turn is a stable segment.
+A frozen cutoff records the largest included sequence and the segment IDs.
+Appending new turns does not change prior segment bytes or hashes. Exports
+respect the current checkpoint branch and existing record and byte budgets.
+
+`dream_runs` tracks the execution identity and Actor. `auto_dream_runs` tracks the
+lease, pinned head, revocation epoch, input digest, cutoff and review outcome.
+Claim and final staging use immediate SQLite transactions. The extraction
+index persists source and window fingerprints in the existing cache tables;
+the sanitized text lives in the controller. Cache hits cannot stand in for
+reflection. Candidate staging occurs only after the isolated Actor's
+terminal receipt has been validated. The transaction rechecks the lease,
+head, epoch, authorized route and input fingerprints. No completion call runs
+inside a SQLite transaction.
+
+Routine cancellation and process loss use different paths. Live controllers
+cancel and unmount their own connections. After a crash the lease times out,
+the provider mount follows its connection, and the next check retires any
+orphan Actor before retrying the outstanding evidence. An interrupted automatic
+batch starts a new Actor. Manual reflection still supports explicit checkpoint
+recovery. A completed Worker receipt with a lost controller is not a publish
+commit or an automatic consumption acknowledgment.

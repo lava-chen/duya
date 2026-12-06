@@ -2,7 +2,7 @@ import { connectHarness, type HarnessConnection } from "@duya/harness-sdk";
 import type { JsonValue } from "@duya/protocol";
 import { fields, identifier, prose } from "../model.mts";
 import { reflectionPrompt } from "../reflection.mts";
-import { parseReflectionCheckpoint, parseReflectionResource, projectReflectionStep, type ReflectionCheckpoint, type ReflectionProjection } from "./reflection-checkpoint.mts";
+import { parseReflectionCheckpoint, parseReflectionModelResource, parseReflectionResource, projectReflectionStep, type ReflectionCheckpoint, type ReflectionProjection } from "./reflection-checkpoint.mts";
 
 type Message={role:string;content:{type:"text";text:string}[]};
 const json=(v:unknown)=>JSON.parse(JSON.stringify(v)) as JsonValue;
@@ -17,6 +17,7 @@ async function run(k:HarnessConnection) {
   const key=identifier(job.key,"reflection job");
   const profile=identifier(job.profile,"model profile");
   const resource=parseReflectionResource(job.resource,key);
+  const modelResource=parseReflectionModelResource(job.modelResource,key,profile);
   const read=async(action:JsonValue,id:string)=>{
     const result=await k.invoke(resource,"reflect_read",action,
       {idempotencyKey:`${key}-${id}`,stream:false,timeoutMs:5000});
@@ -32,7 +33,7 @@ async function run(k:HarnessConnection) {
   const revoked=()=>commit("dreaming.reflection.failure",{code:"REVOKED"});
   if(!await fresh("fresh-boot"))return revoked();
   const start=fields(await read({action:"start",job_key:key},"start"),"reflection start");
-  const state=parseReflectionCheckpoint(saved??{v:1,key,profile,binding:start.binding,resource,steps:[]});
+  const state=parseReflectionCheckpoint(saved??{v:1,key,profile,binding:start.binding,resource,modelResource,steps:[]});
   if(state.binding!==start.binding)throw new Error("Reflection job no longer matches authorized context");
   if(!saved) {
     cp=(await k.commit({expectedCheckpointSeq:cp,controlState:json(state),ackedSeqs:[msg!.seq]})).cp_seq;
@@ -57,7 +58,7 @@ async function run(k:HarnessConnection) {
   for(let step=state.steps.length;step<16;step++){
     if(k.abortSignal.aborted)throw new Error("Reflection cancelled");
     if(!await fresh(`before-model-${step}`))return revoked();
-    const response=await k.invoke("/models/"+profile,"complete",{
+    const response=await k.invoke(modelResource ?? "/models/"+profile,"complete",{
       system:reflectionPrompt,messages,maxTokens:1024,temperature:0,
     },{idempotencyKey:`${key}-${step}-model`,stream:false,timeoutMs:30000});
     if(!await fresh(`after-model-${step}`))return revoked();

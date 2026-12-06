@@ -67,7 +67,7 @@ import {
 import { createCodingTools, type OutputLimitOptions } from "../tools/index.js";
 import { resolveOutputLimit } from "../tools/output-limit.js";
 import { renderProjectMemoryPrompt } from "../prompt/project-memory.js";
-import { createMemoryTools } from "../tools/memory.js";
+import { createMemoryTools, memoryResource } from "../tools/memory.js";
 import { codingToolVisible } from "../tools/registry.js";
 import { turnTransition } from "../../turn-state.js";
 import { publishDelegatedResult } from "../subagents/delegation.js";
@@ -223,7 +223,7 @@ export function createCodingActor(
     includeSearchTools: options.includeSearchTools,
   });
   const trapBarrierMode = options.trapBarrierMode ?? "all";
-  let startupMemoryPrompt: string | undefined;
+  let startupMemory: CodingControlState["startupMemory"];
   let preResolvedEffects = new Map<string, PreResolvedToolEffect>();
 
   async function reclaimTurnChildren(rt: RuntimeHandle<CodingControlState>, turnId: string | null): Promise<CodingControlState> {
@@ -357,14 +357,13 @@ export function createCodingActor(
             .sort((a, b) => a.definition.name.localeCompare(b.definition.name));
           registry.activateDeferred(discovered);
           // Require an explicit scoped memory grant; broad fallback grants do not opt in.
-          if (grants.some(g => g.resource_pattern === "/ext/memory/project" && g.policy !== "deny")) {
-            registry.activateDeferred(createMemoryTools());
-          }
+          const resource = memoryResource(grants);
+          if (resource) registry.activateDeferred(createMemoryTools(resource));
           loadedFingerprint = fingerprint;
         }
         registry.setVisibility((tool) => (!tool.definition.name.startsWith("memory_") ||
-          grants.some(g=>g.resource_pattern==="/ext/memory/project" && g.policy!=="deny" &&
-            tool.capability?.kind==="resources" && tool.capability.targets.some(t=>g.actions.includes(t.action)))) && codingToolVisible(
+          grants.some(g=>g.policy!=="deny" && tool.capability?.kind==="resources" &&
+            tool.capability.targets.some(t=>t.resource===g.resource_pattern && g.actions.includes(t.action)))) && codingToolVisible(
           tool.capability, grants, rt.mounts, rt.workspace, options.defaultCwd ?? "/workspace",
         ));
         if (rt.state.capabilityFingerprint !== fingerprint) {
@@ -450,24 +449,29 @@ export function createCodingActor(
         };
         let admittedContext = await admitContext();
         const visibleToolNames = new Set(registry.list().map(tool => tool.definition.name));
-        if (startupMemoryPrompt === undefined && grants.some(grant =>
-          grant.resource_pattern === "/ext/memory/project" && grant.policy === "allow" && grant.actions.includes("startup"),
+        const startupResource = memoryResource(grants);
+        if (startupMemory?.resource !== startupResource) startupMemory = undefined;
+        if (startupResource && rt.state.startupMemory?.resource === startupResource) {
+          startupMemory = rt.state.startupMemory;
+        }
+        if (startupMemory === undefined && startupResource && grants.some(grant =>
+          grant.resource_pattern === startupResource && grant.policy === "allow" && grant.actions.includes("startup"),
         )) {
           // The host freezes this map for the Actor lease. Keep the resulting
           // guidance in the static prefix across turns and tool visibility changes.
-          const reply = await rt.kernel.invoke("/ext/memory/project", "startup", {}, { onTrap: "return_pending" });
+          const reply = await rt.kernel.invoke(startupResource, "startup", {}, { onTrap: "return_pending" });
           const value = reply.output;
           const summary = value && typeof value === "object" && !Array.isArray(value) ? value.summary : undefined;
           if (typeof summary !== "string" || Buffer.byteLength(summary) > 4096 || summary.split("\n").length > 61) {
             throw new Error("Invalid project memory startup summary");
           }
-          startupMemoryPrompt = renderProjectMemoryPrompt(visibleToolNames, summary);
+          startupMemory = { resource: startupResource, prompt: renderProjectMemoryPrompt(visibleToolNames, summary) };
         }
         const assemble = () => buildCodingModelRequest({
           globalSystemPrompt: promptLayers.globalPrefix,
           sessionSystemPrompt: [
             promptLayers.sessionPrefix,
-            startupMemoryPrompt ?? renderProjectMemoryPrompt(visibleToolNames),
+            startupMemory?.prompt ?? renderProjectMemoryPrompt(visibleToolNames),
           ].filter(Boolean).join("\n\n"),
           projectRulesPrompt: promptLayers.projectRules,
           rt,
@@ -596,6 +600,7 @@ export function createCodingActor(
             pendingTrap: null,
             pendingTraps: [],
             lastModelCallAtMs: Date.now(),
+            ...(startupMemory ? { startupMemory } : {}),
           },
           appendEntries: [
             ...(transition ? [transition.entry] : []),

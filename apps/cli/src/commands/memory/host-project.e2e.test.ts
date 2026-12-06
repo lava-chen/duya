@@ -15,7 +15,7 @@ if (!suitable && process.env.DUYA_REQUIRE_MEMORY_HOST_E2E === "1") {
 }
 const execCli = promisify(execFile);
 
-it.skipIf(!suitable)("freezes the opt-in Coding prefix and reflects over three real closed Coding sessions", async () => {
+it.skipIf(!suitable)("isolates concurrent Coding readers and reflects over real closed and parked sessions", async () => {
   const root = await mkdtemp("/var/tmp/duya-memory-host-");
   const dataDir = path.join(root, "host");
   const workspace = path.join(root, "project");
@@ -27,6 +27,10 @@ it.skipIf(!suitable)("freezes the opt-in Coding prefix and reflects over three r
   let holdNext: (() => Promise<void>) | undefined;
   const server = createServer(async (req, res) => {
     try {
+      if (req.method === "GET" && req.url === "/v1/models") {
+        res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({ data: [{ id: "gpt-4o" }] }));
+        return;
+      }
       const parts: Buffer[] = [];
       for await (const part of req) parts.push(part);
       const body = JSON.parse(Buffer.concat(parts).toString()) as typeof requests[number];
@@ -71,18 +75,44 @@ it.skipIf(!suitable)("freezes the opt-in Coding prefix and reflects over three r
     await Promise.all([mkdir(workspace), mkdir(unrelated), mkdir(path.join(dataDir, "memory"), { recursive: true, mode: 0o700 })]);
     const database = path.join(dataDir, "memory", "alpha.sqlite");
     await writeFile(path.join(dataDir, "memory-projects.json"), JSON.stringify({
-      projects: [{ id: "alpha", owner: "test-owner", workspace }],
+      projects: [{ id: "alpha", owner: "test-owner", workspace }, {
+        id: "beta", owner: "test-owner", workspace: unrelated,
+        auto_dream: { model_profile: "dream-fixture", min_idle_hours: 0, min_interval_hours: 0, min_new_sessions: 1 },
+      }],
     }), { mode: 0o600 });
     await new Promise<void>(ok => server.listen(0, "127.0.0.1", ok));
     const addr = server.address();
     if (!addr || typeof addr === "string") throw new Error("mock model bind failed");
     const profile = { id: "default", protocol: "openai" as const, upstreamModel: "gpt-4o",
       baseUrl: `http://127.0.0.1:${addr.port}/v1`, apiKey: "test-fixture" };
-    await writeFile(path.join(dataDir, "models.json"), JSON.stringify({ profiles: [profile] }));
-    const boot = () => ensureLocalHost({ dataDir, ephemeral: true, sandbox: "enforce", profiles: [profile] });
-    const command = (cwd: string, ...args: string[]) => execCli(process.execPath, [cli, ...args], {
-      cwd, env: { ...process.env, DUYA_DATA_DIR: dataDir, TMPDIR: root }, timeout: 25_000,
-    });
+    const profiles = [profile, { ...profile, id: "dream-fixture" }];
+    await writeFile(path.join(dataDir, "models.json"), JSON.stringify({ profiles }));
+    await writeFile(path.join(dataDir, "model-services.toml"), `
+      [providers.fixture]
+      profiles = ["dream-fixture"]
+      mode = "auto-start"
+      endpoint = "${profile.baseUrl}"
+      health_path = "/v1/models"
+      command = ["/usr/bin/false"]
+      on_exit = "stop"
+      startup_timeout_ms = 5000
+      load_timeout_ms = 5000
+      max_concurrency = 1
+    `, { mode: 0o600 });
+    const boot = () => ensureLocalHost({ dataDir, ephemeral: true, sandbox: "enforce", profiles });
+    const command = async (cwd: string, ...args: string[]) => {
+      try {
+        return await execCli(process.execPath, [cli, ...args], {
+          cwd, env: { ...process.env, DUYA_DATA_DIR: dataDir, TMPDIR: root }, timeout: 25_000,
+        });
+      } catch (error) {
+        const failure = error as Error & { code?: number; signal?: string; stdout?: string; stderr?: string };
+        throw new Error(`${failure.message}
+Exit: ${failure.code ?? failure.signal}
+${failure.stdout ?? ""}
+${failure.stderr ?? ""}`);
+      }
+    };
     const coding = (cwd: string, prompt: string, ...flags: string[]) => command(cwd,
       "run", "--prompt", prompt, "--json", "--cwd", cwd, ...flags);
     const run = (cwd: string, ...flags: string[]) => coding(cwd, "Look up the team convention.", ...flags);
@@ -105,8 +135,8 @@ it.skipIf(!suitable)("freezes the opt-in Coding prefix and reflects over three r
       const { actor: record } = await host!.client.actors.get(actor);
       expect(record.environment?.workspace.roots).toEqual([{ path: workspace, mode: "read_only" }]);
       expect((await host!.client.resources.grants(actor)).grants
-        .map(g => g.resource_pattern).sort()).toEqual(["/ext/memory/project", "/fs", "/models/*"]);
-      expect((await host!.client.resources.list("/ext/memory/")).resources).toEqual([]);
+        .map(g => g.resource_pattern).sort()).toEqual([expect.stringMatching(/^\/ext\/memory-[a-f0-9]{32}\/project$/), "/fs", "/models/*"]);
+      expect((await host!.client.resources.list("/ext/memory")).resources).toEqual([]);
     }
     expect(await memory("init")).toMatchObject({ directory: publishDir, entry_count: 0 });
     await setRule("memory marker: purple canoe");
@@ -127,17 +157,17 @@ it.skipIf(!suitable)("freezes the opt-in Coding prefix and reflects over three r
     const first = run(workspace, "--memory-project", "alpha");
     try {
       await Promise.race([ready, first.then(() => { throw new Error("Model did not reach gate"); })]);
-      await expect(run(workspace, "--memory-project", "alpha")).rejects.toThrow(/overlaps existing|PROVIDER_CONFLICT/);
-      expect((await host.client.resources.list("/ext/memory/")).resources).toHaveLength(4);
       await setRule("memory marker: sea kayak");
+      await run(workspace, "--memory-project", "alpha");
+      expect((await host.client.resources.list("/ext/memory")).resources).toHaveLength(4);
     } finally { release(); }
     await first;
-    expect(requests).toHaveLength(2);
+    expect(requests).toHaveLength(4);
     const system = (request: typeof requests[number]) => request.messages.filter(m => m.role === "system" &&
       JSON.stringify(m.content).includes("<project_memory>")).map(m => m.content);
-    expect(system(requests[0]!)).toEqual(system(requests[1]!));
-    expect(JSON.stringify(system(requests[1]!))).toContain("purple canoe");
-    expect(JSON.stringify(system(requests[1]!))).not.toContain("sea kayak");
+    expect(system(requests[0]!)).toEqual(system(requests[3]!));
+    expect(JSON.stringify(system(requests[3]!))).toContain("purple canoe");
+    expect(JSON.stringify(system(requests[1]!))).toContain("sea kayak");
     await setRule("memory marker: purple canoe");
     await readFromNewActor(); // releases the previous lease instead of leaving a conflicting prefix
     await host.dispose();
@@ -240,6 +270,49 @@ it.skipIf(!suitable)("freezes the opt-in Coding prefix and reflects over three r
     requests.length = 0;
     await run(workspace, "--memory-project", "alpha");
     expect(JSON.stringify(system(requests[0]!))).not.toContain("wiki.acceptance");
+
+    const beta = async (...args: string[]) => JSON.parse((await command(unrelated,
+      "memory", "--project", "beta", "--json", ...args)).stdout);
+    await beta("init");
+    expect(await beta("auto", "status")).toMatchObject({ enabled: false });
+    expect(await beta("auto", "run")).toEqual({ decision: "skip", reason: "disabled" });
+    const deadline = Date.now() + 35_000;
+    while (Date.now() < deadline) {
+      const { actors } = await host.client.actors.list({ status: "ACTIVE" });
+      if (actors.length === 0) break;
+      await delay(100);
+    }
+    const parked = (await host.client.actors.get(foreign)).actor;
+    expect(parked.status).toBe("PARKED");
+    const foreignEntries = await host.client.actors.entries({ actor_id: foreign, after_seq: 0, limit: 50 });
+    const foreignUser = foreignEntries.entries.find(entry => entry.kind === "conversation.user_msg")!;
+    const foreignRef = { session_id: foreign, entry_id: foreignUser.entry_id };
+    const betaPublished = path.join(dataDir, "memory", "beta", "published", "summary.md");
+    const initial = await readFile(betaPublished, "utf8");
+    expect(await beta("auto", "destination")).toMatchObject({ profile: "dream-fixture", available: true, localService: "fixture" });
+    await beta("auto", "enable");
+    expect(await beta("auto", "check")).toMatchObject({ decision: "eligible", sessions: 1 });
+    reflectionRequests.length = 0;
+    reflectionActions.push({ action: "read", ...foreignRef }, {
+      action: "finish", claims: [{
+        kind: "note", key: "acceptance.auto", category: "convention", value: quote,
+        evidence: [{ ...foreignRef, quote }], related_keys: [], checks: null,
+      }],
+    });
+    const automatic = await beta("auto", "run");
+    expect(automatic).toMatchObject({ decision: "completed", candidate_id: expect.any(String) });
+    expect(reflectionRequests).toHaveLength(2);
+    expect(await readFile(betaPublished, "utf8")).toBe(initial);
+    expect(await beta("auto", "run")).toMatchObject({ decision: "skip", reason: "candidate_pending" });
+    const autoCandidate = await beta("review", automatic.candidate_id);
+    await beta("apply", autoCandidate.candidate_id, autoCandidate.candidate_digest,
+      String(autoCandidate.base_version), String(autoCandidate.revocation_epoch));
+    expect(await readFile(betaPublished, "utf8")).toContain("acceptance.auto");
+    expect(await beta("auto", "run")).toMatchObject({ decision: "skip", reason: "no_increment" });
+    expect(reflectionRequests).toHaveLength(2);
+    requests.length = 0;
+    await run(unrelated, "--memory-project", "beta");
+    expect(JSON.stringify(system(requests[0]!))).toContain("acceptance.auto");
   } finally {
     await host?.dispose();
     server.close();

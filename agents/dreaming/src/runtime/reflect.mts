@@ -10,17 +10,25 @@ import { createReflectionSession } from "../reflection.mts";
 import type { ExtractionPlan, MemoryStore } from "../store.mts";
 import { isolatedSpec, isTerminalCommit, readTerminalEvent } from "./dispatch.mts";
 
-import { reflectionJobPrefix, reflectionJobResource } from "./reflection-checkpoint.mts";
+import type { AutoLease } from "../auto/ledger.mts";
+import { parseReflectionModelResource, reflectionJobPrefix, reflectionJobResource } from "./reflection-checkpoint.mts";
 
 type Client=ReflectionClient;
+export { reflectionJobPrefix, reflectionModelPrefix } from "./reflection-checkpoint.mts";
 export async function runReflectionActor(client:Client,store:MemoryStore,evidence:unknown,
   options:{bundle:string;profile:string;goal?:string;timeoutMs?:number;
     /** Recover a known Actor using the same freshly authorized operator input; never spawn on resume. */
     resumeActorId?:string;
     approvedCodingPlan?:ExtractionPlan;
+    automatic?: { lease:AutoLease; authorized:()=>boolean; modelResource?:string };
+    signal?: AbortSignal;
+    exportAuthorized?: () => boolean;
     onAssignedActor?:(actorId:string)=>void;
     /** Reuse an already-registered provider in a long-lived host. */
     providerBindings?:Map<string,MemorySession>}) {
+  options.signal?.throwIfAborted();
+  if (options.automatic && (options.resumeActorId || options.providerBindings || !options.approvedCodingPlan))
+    throw new Error("Automatic reflection requires a new, privately bound Actor with a frozen plan");
   const profile=identifier(options.profile,"local model profile");
   const goal=prose(options.goal??"Capture useful durable lessons, resolve evidenced conflicts, or synthesize a wiki topic","goal",400);
   const spec=isolatedSpec(options.bundle);
@@ -30,10 +38,11 @@ export async function runReflectionActor(client:Client,store:MemoryStore,evidenc
   if(resumed&&(resumed.parent_actor_id!==null||resumed.fork_source!==null||
       resumed.harness_spec.type!=="template"||resumed.harness_spec.name!==name||resumed.mounts.length!==0))
     throw new Error("Actor does not belong to the requested reflection");
-  const key=resumed?identifier(resumed.root_correlation_id,"reflection job"):"reflect-"+randomUUID();
+  const key=resumed?identifier(resumed.root_correlation_id,"reflection job"):options.automatic?.lease.key ?? "reflect-"+randomUUID();
   const prefix=reflectionJobPrefix(key);
   const resource=options.providerBindings?MEMORY_RESOURCE:reflectionJobResource(key);
-  const session=createReflectionSession(store,evidence,{key,profile,goal},options.approvedCodingPlan);
+  const modelResource=parseReflectionModelResource(options.automatic?.modelResource,key,profile);
+  const session=createReflectionSession(store,evidence,{key,profile,goal},options.approvedCodingPlan,options.automatic,options.exportAuthorized);
   if(resumed){
     const meta=fields(resumed.metadata,"reflection Actor binding");
     if(meta.protocol!=="duya.dreaming.reflect/v1"||meta.reflection_binding!==session.binding||meta.reflection_resource!==resource)
@@ -54,22 +63,25 @@ export async function runReflectionActor(client:Client,store:MemoryStore,evidenc
 
       const socket=join(dir,"p.sock");
       provider=await startMemoryProvider(socket,bindings,resource);
-      await client.resources.registerProvider({prefix,endpoint:{type:"unix_socket",path:socket},descriptors:provider.descriptors});
+      await client.resources.registerProvider({prefix,disconnect_with_owner: !!options.automatic,endpoint:{type:"unix_socket",path:socket},descriptors:provider.descriptors});
       registered=true;
     }
     if(!resumed||!["TERMINATED","FAILED"].includes(resumed.status))await client.harnesses.register(name,spec);
     const allow=(resource_pattern:string,actions:string[])=>({resource_pattern,actions,policy:"allow" as const, constraints:{path_prefixes:null,allowed_hosts:null,allowed_methods:null,allowed_programs:null,allowed_harnesses:null,max_timeout_ms:null,max_bytes:null,allowed_secrets:null,extra:null},expires_at_ms:null});
     const actor_id=resumed?.actor_id??(await client.actors.spawn({harness_spec:{type:"template",name},mounts:[],
-      grants:[allow(resource,["reflect_read","reflect_stage"]),allow("/models/"+profile,["complete"])],
+      grants:[allow(resource,["reflect_read","reflect_stage"]),allow(modelResource ?? "/models/"+profile,["complete"])],
       correlation_id:key,idempotency_key:key,metadata:{protocol:"duya.dreaming.reflect/v1",reflection_binding:session.binding,reflection_resource:resource}})).actor_id;
     actorId=actor_id;
     if(bindings.has(actorId))throw new Error("Reflection Actor is already bound by this provider");
     bindings.set(actorId,{store,reflectionStep:session.step});bound=true;
+    options.automatic && store.autoDream.assign(options.automatic.lease, actorId, Date.now());
     options.onAssignedActor?.(actorId);
+    options.signal?.throwIfAborted();
     if(!resumed||resumed.latest_cp_seq===0&&resumed.last_channel_seq===0)
-      await client.channels.send({actor_id,priority:"normal",payload:{profile,key,resource},idempotency_key:key});
+      await client.channels.send({actor_id,priority:"normal",payload:{profile,key,resource,...(modelResource ? {modelResource} : {})},idempotency_key:key});
     const end=Date.now()+(options.timeoutMs??120000);
-    for(;Date.now()<end;await delay(75)){
+    for(;Date.now()<end;await delay(75, undefined, { signal: options.signal })){
+      options.signal?.throwIfAborted();
       const {actor}=await client.actors.get(actor_id);
       if(actor.status==="FAILED"){terminal=true;throw new Error("Reflection actor failed");}
       if(actor.status!=="TERMINATED")continue;
@@ -84,7 +96,9 @@ export async function runReflectionActor(client:Client,store:MemoryStore,evidenc
       const result=session.result();
       if(!result||entries.entries.length!==1||entries.entries[0]?.kind!=="dreaming.reflection.receipt"||
         fields(entries.entries[0].data,"reflection receipt").candidate_id!==result.candidate_id) throw new Error("Invalid reflection receipt");
-      return {...result,actor_id};
+      options.signal?.throwIfAborted();
+      const committed = options.automatic ? session.commit() : result;
+      return {...committed,actor_id};
     }
     throw new Error("Reflection timed out");
   }finally{

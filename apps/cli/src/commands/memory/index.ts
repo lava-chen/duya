@@ -2,6 +2,7 @@ import { readFileSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { parseArgs } from "node:util";
+import { parseAutoDreamPolicy } from "@duya/agent-dreaming/auto-policy";
 import { MemoryError, MemoryStore } from "@duya/agent-dreaming/store";
 import { openMemoryHierarchy, promotionFingerprint, type Promotion } from "@duya/agent-dreaming/hierarchy";
 import { searchTrace } from "@duya/agent-dreaming/trace-search";
@@ -9,7 +10,7 @@ import { scopedStoreId, type MemoryScope } from "@duya/agent-dreaming/scope";
 import { runReflectionActor } from "@duya/agent-dreaming/reflect-runtime";
 import { MEMORY_PREFIX, startMemoryProvider, type MemorySession } from "@duya/agent-dreaming/provider";
 import { connectClient } from "@duya/client-sdk";
-import { digest } from "@duya/agent-dreaming/model";
+import { digest, identifier } from "@duya/agent-dreaming/model";
 import { redactCredentials } from "@duya/agent-dreaming/redact";
 import { collectCodingEvidence } from "./coding-export.js";
 import { loadHostMemoryProject, openHostMemoryStore } from "./host-project.js";
@@ -18,6 +19,8 @@ import { faultPoint, runDreaming } from "./dispatch.js";
 const usage = `duya memory --project <id> [--db <standalone-sqlite-file>] [--json] <command>
   init (uses owner-only host project policy and current workspace)
   render
+  auto <status|enable|disable|destination|check|run>
+  auto reject <candidate-id>
   run <synthetic-input.json> [--kernel-socket <path>]
   reflect <synthetic-input.json> <kernel-model-profile> [goal] [--resume-reflection <actor-id>]
   reflect --from-sessions <id1,id2,...> <kernel-model-profile> [goal] --preview
@@ -73,6 +76,9 @@ export async function runMemoryCommand(argv: string[], dataDir: string): Promise
     op === "serve" && args.length === 1 || op === "reflect" && args.length >= (fromSessions === undefined ? 2 : 1) && args.length <= (fromSessions === undefined ? 3 : 2) || op === "trace" && args.length === 2 || op === "wiki" && args.length <= 1 || op === "page" && args.length >= 1 && args.length <= 2 ||
     (op === "note" || op === "promotion") && args.length === 1 || op === "context" && args.length >= 1 && args.length <= 2 ||
     op === "apply" && args.length === 4 || op === "show" && args.length <= 1 ||
+    op === "auto" && values.db === undefined && values["kernel-socket"] === undefined &&
+      (args.length === 1 && ["status", "enable", "disable", "destination", "check", "run"].includes(args[0]!) ||
+        args.length === 2 && args[0] === "reject") ||
     op === "rule" && args[0] === "set" && args.length === 3 ||
     op === "revoke" && (args[0] === "source" && args.length === 3 || args[0] === "entry" && args.length === 2);
   if (!valid) throw new Error("Invalid command or arguments. See duya memory --help.");
@@ -84,6 +90,41 @@ export async function runMemoryCommand(argv: string[], dataDir: string): Promise
     const version=values.version===undefined ? undefined : number(values.version);
     const hierarchy=()=>openMemoryHierarchy(store,store.projectId,version);
     switch (op) {
+      case "auto": {
+        const action = args[0]!;
+        const authorizedProject = project!;
+        const policy = authorizedProject.automatic?.policy ?? parseAutoDreamPolicy(undefined);
+        if (action === "enable" || action === "disable") {
+          if (action === "enable" && !policy.profile) throw new Error("Configure auto_dream.model_profile in the host policy first");
+          store.autoDream.setEnabled(action === "enable", Date.now());
+        }
+        if (action === "reject") store.autoDream.reject(args[1]!);
+        if (["destination", "check", "run"].includes(action)) {
+          if (action !== "destination" && !store.autoDream.enabled(policy)) {
+            store.autoDream.checked(Date.now(), "disabled");
+            out = { decision: "skip", reason: "disabled" };
+            break;
+          }
+          const socket = resolve(dataDir, "kernel.sock");
+          const { previewDreamDestination, runHostAutoDream } = await import("./auto.js");
+          const client = await connectClient(socket);
+          const stop = new AbortController();
+          const cancel = () => stop.abort();
+          process.once("SIGINT", cancel);
+          process.once("SIGTERM", cancel);
+          try {
+            out = action === "destination" ? await previewDreamDestination(client, dataDir, authorizedProject, store) :
+              await runHostAutoDream(client, dataDir, socket, authorizedProject, store, {
+                run: action === "run", explicit: true, signal: stop.signal,
+              });
+          } finally {
+            process.off("SIGINT", cancel);
+            process.off("SIGTERM", cancel);
+            client.close();
+          }
+        } else out = store.autoDream.status(Date.now(), policy);
+        break;
+      }
       case "init":
       case "render":
         out = store.renderPublished();
@@ -136,11 +177,16 @@ export async function runMemoryCommand(argv: string[], dataDir: string): Promise
         try {
           let evidence: unknown;
           let approvedCodingPlan: ReturnType<MemoryStore["planCodingEvidence"]> | undefined;
-          const [profile, goal] = fromSessions === undefined ? args.slice(1) : args;
+          const [rawProfile, goal] = fromSessions === undefined ? args.slice(1) : args;
+          const profile = identifier(rawProfile, "reflection model profile");
+          let exportAuthorized: (() => boolean) | undefined;
           if (fromSessions === undefined) {
             evidence = readSynthetic(args[0]!);
           } else {
             if (goal && redactCredentials(goal).count) throw new Error("Reflection goal contains credential-like text");
+            const { manualReflectionRoute } = await import("./model-route.js");
+            const route = await manualReflectionRoute(client, dataDir, profile);
+            exportAuthorized = () => project!.automatic?.current() === true && route.current();
             const exported = await collectCodingEvidence(client.actors, project!, store.projectId, fromSessions.split(","));
             approvedCodingPlan = store.planCodingEvidence(exported.evidence);
             if (!approvedCodingPlan.windows.length) throw new Error("No non-revoked Coding evidence to reflect");
@@ -148,7 +194,7 @@ export async function runMemoryCommand(argv: string[], dataDir: string): Promise
             const manifest = {
               project_id: values.project, model_profile: profile!, session_count: sessionCount,
               window_count: approvedCodingPlan.windows.length, redaction_count: exported.redactions,
-              manifest_digest: digest([exported.digest, socket, profile, goal ?? null, exported.redactions, approvedCodingPlan.revocation_epoch,
+              manifest_digest: digest([exported.digest, socket, profile, route.stamp, goal ?? null, exported.redactions, approvedCodingPlan.revocation_epoch,
                 approvedCodingPlan.windows.map(w => w.window_digest)]),
             };
             if (values.preview) { out = manifest; break; }
@@ -158,7 +204,7 @@ export async function runMemoryCommand(argv: string[], dataDir: string): Promise
             }
           }
           const bundle=readFileSync(new URL(import.meta.resolve("@duya/agent-dreaming/reflect-worker-bundle")),"utf8");
-          out=await runReflectionActor(client,store,evidence,{bundle,profile:profile!,goal,approvedCodingPlan,
+          out=await runReflectionActor(client,store,evidence,{bundle,profile,goal,approvedCodingPlan,exportAuthorized,
             resumeActorId:values["resume-reflection"],onAssignedActor:id=>{process.stderr.write(`Reflection Actor: ${id}\n`);}});
         } finally {client.close();}
         break;

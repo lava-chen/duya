@@ -43,6 +43,7 @@ export interface RunTuiAppOptions {
   runHostInteraction?: TuiHostInteraction;
   provisionAutoWorkspace?: TuiAutoWorkspace;
   autoReview?: TuiAutoReview;
+  subscribeHostNotices?: (listener: (message: string) => void) => () => void;
   theme?: ThemeName;
   inline?: boolean;
   bundledPluginDirs?: ReadonlyArray<string>;
@@ -338,6 +339,7 @@ export async function runTuiApp(options: RunTuiAppOptions): Promise<void> {
   });
 
   const unsubscribe = shell.subscribe(() => scheduler.schedule());
+  const unsubscribeHost = options.subscribeHostNotices?.(message => shell.showNotice(message));
   try {
     terminal.start();
     inline?.start();
@@ -351,6 +353,7 @@ export async function runTuiApp(options: RunTuiAppOptions): Promise<void> {
     activated.registry.disposeServices();
     scheduler.cancel();
     unsubscribe();
+    unsubscribeHost?.();
     try {
       terminal.close();
     } finally {

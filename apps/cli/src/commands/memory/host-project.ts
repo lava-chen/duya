@@ -1,10 +1,13 @@
-import { constants } from "node:fs";
+import { randomUUID } from "node:crypto";
+import { constants, openSync, closeSync, fstatSync, readSync } from "node:fs";
 import { lstat, mkdir, mkdtemp, open, realpath, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import {
-  MEMORY_PREFIX, MEMORY_RESOURCE, startMemoryProvider, type MemorySession,
+  startMemoryProvider, type MemorySession,
 } from "@duya/agent-dreaming/provider";
+import { digest } from "@duya/agent-dreaming/model";
+import { parseAutoDreamPolicy, type AutoDreamPolicy } from "@duya/agent-dreaming/auto-policy";
 import { scopedStoreId, type MemoryScope } from "@duya/agent-dreaming/scope";
 import { MemoryStore } from "@duya/agent-dreaming/store";
 import type { LocalHostHandle } from "@duya/client/host";
@@ -22,34 +25,62 @@ export type HostMemoryProject = {
   directory: string;
   database: string;
   scope: Extract<MemoryScope, { kind: "project" }>;
+  automatic?: { policy: AutoDreamPolicy; current: () => boolean };
+
 };
 
 function privateOwner(stats: { uid: number; mode: number }): boolean {
   return process.getuid !== undefined && stats.uid === process.getuid() && (stats.mode & 0o077) === 0;
 }
 
-/** The policy lives under the host data directory, never in the checkout. */
-export async function loadHostMemoryProject(dataDir: string, project: string, cwd: string, initialize = false): Promise<HostMemoryProject> {
-  if (!IDENTIFIER.test(project)) throw new Error("Invalid memory project identifier.");
-  const data = await realpath(dataDir);
-  const file = await open(path.join(data, "memory-projects.json"), constants.O_RDONLY | constants.O_NOFOLLOW);
-  let config: unknown;
+function readProjectPolicy(data: string) {
+  const fd = openSync(path.join(data, "memory-projects.json"),
+    constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
   try {
-    const stats = await file.stat();
+    const stats = fstatSync(fd);
     if (!stats.isFile() || !privateOwner(stats) || stats.size > 64 * 1024) {
       throw new Error("Memory project policy requires an owner-only regular file up to 64 KiB.");
     }
     const buffer = Buffer.alloc(64 * 1024 + 1);
-    const { bytesRead } = await file.read(buffer, 0, buffer.length, 0);
-    if (bytesRead > 64 * 1024) throw new Error("Memory project policy exceeds 64 KiB.");
-    config = JSON.parse(buffer.subarray(0, bytesRead).toString("utf8"));
+    let length = 0;
+    while (length < buffer.length) {
+      const count = readSync(fd, buffer, length, buffer.length - length, length);
+      if (!count) break;
+      length += count;
+    }
+    if (length > 64 * 1024) throw new Error("Memory project policy exceeds 64 KiB.");
+    const bytes = buffer.subarray(0, length).toString("utf8");
+    const config: unknown = JSON.parse(bytes);
+    if (!config || typeof config !== "object" || !("projects" in config) || !Array.isArray(config.projects)) {
+      throw new Error("Expected a memory project policy with a projects array.");
+    }
+    return { projects: config.projects, digest: digest(bytes) };
   } finally {
-    await file.close();
+    closeSync(fd);
   }
-  if (!config || typeof config !== "object" || !("projects" in config) || !Array.isArray(config.projects)) {
-    throw new Error("Expected a memory project policy with a projects array.");
+}
+
+export async function findHostMemoryProject(dataDir: string, cwd: string) {
+  try {
+    const data = await realpath(dataDir);
+    const workspace = await realpath(cwd);
+    for (const row of readProjectPolicy(data).projects) {
+      if (typeof row?.id !== "string" || typeof row.workspace !== "string" || !path.isAbsolute(row.workspace)) continue;
+      if (await realpath(row.workspace).catch(() => undefined) === workspace) {
+        return await loadHostMemoryProject(data, row.id, workspace);
+      }
+    }
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
   }
-  const rows = config.projects.filter((row): row is { id: string; owner: string; workspace: string } =>
+}
+
+/** The policy lives under the host data directory, never in the checkout. */
+export async function loadHostMemoryProject(dataDir: string, project: string, cwd: string, initialize = false): Promise<HostMemoryProject> {
+  if (!IDENTIFIER.test(project)) throw new Error("Invalid memory project identifier.");
+  const data = await realpath(dataDir);
+  const config = readProjectPolicy(data);
+  const rows = config.projects.filter((row): row is { id: string; owner: string; workspace: string; auto_dream?: unknown } =>
     !!row && typeof row === "object" && row.id === project);
   const row = rows.length === 1 ? rows[0] : undefined;
   if (!row || typeof row.owner !== "string" || !IDENTIFIER.test(row.owner) ||
@@ -97,7 +128,16 @@ export async function loadHostMemoryProject(dataDir: string, project: string, cw
       throw new Error("Memory database sidecar is not an owner-controlled regular file.");
     }
   }
-  return { workspace, directory, database, scope: { kind: "project", owner: row.owner, project } };
+  return {
+    workspace, directory, database, scope: { kind: "project", owner: row.owner, project },
+    automatic: {
+      policy: parseAutoDreamPolicy(row.auto_dream),
+      current: () => {
+        try { return readProjectPolicy(data).digest === config.digest; }
+        catch { return false; }
+      },
+    },
+  };
 }
 
 export function openHostMemoryStore(project: HostMemoryProject) {
@@ -106,8 +146,8 @@ export function openHostMemoryStore(project: HostMemoryProject) {
   });
 }
 
-const readGrant: GrantSpec = {
-  resource_pattern: MEMORY_RESOURCE,
+const readGrant = (resource: string): GrantSpec => ({
+  resource_pattern: resource,
   actions: READ_ACTIONS,
   policy: "allow",
   expires_at_ms: null,
@@ -115,12 +155,9 @@ const readGrant: GrantSpec = {
     path_prefixes: null, allowed_hosts: null, allowed_methods: null, allowed_programs: null,
     allowed_harnesses: null, max_timeout_ms: null, max_bytes: null, allowed_secrets: null, extra: null,
   },
-};
+});
 
-/**
- * Lease the existing UDS provider on a fresh foreground Coding session only.
- * The registry rejects overlapping providers; a conflict never evicts a mount.
- */
+/** Each invocation owns its endpoint and cannot unmount another client's reader. */
 export async function withHostMemoryProject<T>(
   host: LocalHostHandle,
   presented: PresentedHost,
@@ -129,16 +166,18 @@ export async function withHostMemoryProject<T>(
   run: (boundHost: PresentedHost) => Promise<T>,
 ): Promise<T> {
   const store = openHostMemoryStore(project);
+  const prefix = "/ext/memory-" + randomUUID().replaceAll("-", "") + "/";
+  const resource = prefix + "project";
+  const grant = readGrant(resource);
   const bindings = new Map<string, MemorySession>();
   let socketDir: string | undefined;
   let provider: Awaited<ReturnType<typeof startMemoryProvider>> | undefined;
   let registered = false;
-  let created = false;
   let pendingDispose: Promise<void> | undefined;
   const close = () => pendingDispose ??= (async () => {
     bindings.clear();
     try {
-      if (registered) await host.client.resources.unregisterProvider(MEMORY_PREFIX);
+      if (registered) await host.client.resources.unregisterProvider(prefix);
     } finally {
       try {
         await provider?.close();
@@ -151,9 +190,9 @@ export async function withHostMemoryProject<T>(
   try {
     socketDir = await mkdtemp(path.join(tmpdir(), "duya-mem-"));
     const socketPath = path.join(socketDir, "p.sock");
-    provider = await startMemoryProvider(socketPath, bindings);
+    provider = await startMemoryProvider(socketPath, bindings, resource);
     await host.client.resources.registerProvider({
-      prefix: MEMORY_PREFIX, endpoint: { type: "unix_socket", path: socketPath },
+      prefix, disconnect_with_owner: true, endpoint: { type: "unix_socket", path: socketPath },
       descriptors: provider.descriptors.filter(d => READ_ACTIONS.includes(d.action)),
     });
     registered = true;
@@ -162,7 +201,7 @@ export async function withHostMemoryProject<T>(
       sessions: {
         ...presented.sessions,
         createSession: async input => {
-          if (created || input.harnessSpec.type !== "template" ||
+          if (input.harnessSpec.type !== "template" ||
               input.harnessSpec.name !== distribution.defaultHarnessName ||
               input.protocol !== distribution.defaultProtocol ||
               input.environment?.environment.kind !== "local" ||
@@ -171,7 +210,6 @@ export async function withHostMemoryProject<T>(
               input.environment.workspace.roots[0]?.path !== project.workspace) {
             throw new Error("Memory Project only supports the authorized fresh, local Coding workspace.");
           }
-          created = true;
           const startup = store.readStartupSummary();
           const spawned = await presented.sessions.createSession({
             ...input,
@@ -181,9 +219,9 @@ export async function withHostMemoryProject<T>(
             grants: [
               ...(input.grants ?? []).filter(grant => grant.resource_pattern === "/models/*"),
               {
-                ...readGrant, resource_pattern: "/fs", actions: ["read", "stat", "readdir"],
+                ...grant, resource_pattern: "/fs", actions: ["read", "stat", "readdir"],
               },
-              readGrant,
+              grant,
             ],
             mounts: [{ virtual_path: "/workspace", host_path: project.workspace, mode: "read_only" }],
             environment: {

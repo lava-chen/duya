@@ -64,6 +64,28 @@ CREATE TABLE IF NOT EXISTS dream_runs (
   candidate_id TEXT REFERENCES candidates(candidate_id),
   failure TEXT
 ) STRICT;
+CREATE TABLE IF NOT EXISTS auto_dream_control (
+  singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
+  enabled INTEGER CHECK (enabled IN (0, 1)),
+  first_check_ms INTEGER NOT NULL,
+  checked_ms INTEGER NOT NULL,
+  reason TEXT NOT NULL,
+  next_check_ms INTEGER NOT NULL
+) STRICT;
+CREATE TABLE IF NOT EXISTS auto_dream_runs (
+  run_key TEXT PRIMARY KEY REFERENCES dream_runs(run_key),
+  base_version INTEGER NOT NULL REFERENCES versions(version_id),
+  revocation_epoch INTEGER NOT NULL,
+  policy_digest TEXT NOT NULL,
+  input_digest TEXT NOT NULL,
+  lease_until_ms INTEGER NOT NULL,
+  candidate_ttl_ms INTEGER NOT NULL,
+  finished_ms INTEGER,
+  outcome TEXT CHECK (outcome IN ('candidate', 'empty', 'rejected', 'failed', 'cancelled')),
+  cutoffs TEXT NOT NULL,
+  window_digests TEXT NOT NULL
+) STRICT;
+CREATE INDEX IF NOT EXISTS auto_dream_runs_finished ON auto_dream_runs(finished_ms);
 CREATE TABLE IF NOT EXISTS diff_cache (
   cache_key TEXT PRIMARY KEY,
   candidate_id TEXT NOT NULL REFERENCES candidates(candidate_id)

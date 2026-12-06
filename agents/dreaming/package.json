@@ -19,6 +19,8 @@
     "./reflect-worker-bundle": "./dist/reflect-worker.bundle.mjs",
     "./scope": "./dist/governance/scope.mjs",
     "./redact": "./dist/redact.mjs",
+    "./auto-scheduler": "./dist/auto/scheduler.mjs",
+    "./auto-policy": "./dist/auto/policy.mjs",
     "./reflect-runtime": "./dist/runtime/reflect.mjs"
   },
   "scripts": {

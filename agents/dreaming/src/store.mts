@@ -10,6 +10,7 @@ import {
   compare, digest, identifier, logicalId, parseCodingInput, parseInput, prose, refKey, sourceRef, type Candidate, type Change,
   type Extracted, type Memory, type Review, type Stamp, type Window,
 } from "./model.mts";
+import { AutoDreamLedger, type AutoLease } from "./auto/ledger.mts";
 import { SCHEMA } from "./storage/schema.mts";
 import { RunLedger,type DreamRunStatus } from "./runtime/ledger.mts";
 import { versionStorage,type VersionReader } from "./storage/versions.mts";
@@ -35,6 +36,7 @@ export class MemoryStore {
   private readonly versions:VersionReader;
   private readonly runs:RunLedger;
   readonly projectId: string;
+  readonly autoDream: AutoDreamLedger;
   private readonly view: { directory: string; projectId: string };
 
   constructor(path: string, projectId: string, view?: { directory: string; projectId: string }) {
@@ -44,6 +46,7 @@ export class MemoryStore {
     this.db = new DatabaseSync(resolve(path));
     this.versions=versionStorage(this.db);
     this.runs=new RunLedger(this.db,work=>this.transaction(work));
+    this.autoDream = new AutoDreamLedger(this.db, (work, write) => this.transaction(work, write), () => this.stamp());
     try {
       this.db.exec("PRAGMA busy_timeout=5000; PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON;");
       this.transaction(() => {
@@ -76,6 +79,8 @@ export class MemoryStore {
   private stamp(): Stamp {
     return this.db.prepare("SELECT head_version, revocation_epoch FROM project WHERE singleton=1").get() as Stamp;
   }
+
+  reflectionBaseline(): Stamp { return this.stamp(); }
 
   currentRevocationEpoch(): number { return this.stamp().revocation_epoch; }
 
@@ -185,6 +190,37 @@ export class MemoryStore {
     }, false);
   }
 
+  /** Keep the positive-selection evidence index, without persisting transcript text. */
+  cacheCodingEvidence(plan: ExtractionPlan, lease: AutoLease) {
+    if (plan.project_id !== this.projectId || plan.extractor_version !== "reflection/v1") {
+      throw new Error("Invalid Coding evidence cache scope");
+    }
+    this.transaction(() => {
+      if (!this.autoDream.current(lease, Date.now()) || this.stamp().revocation_epoch !== plan.revocation_epoch) {
+        throw new Error("Coding evidence lease is no longer current");
+      }
+      const cache = this.db.prepare("INSERT OR IGNORE INTO extracts VALUES (?,?,?,'[]')");
+      const addSource = this.db.prepare("INSERT OR IGNORE INTO source_records VALUES (?,?)");
+      const getSource = this.db.prepare("SELECT content_digest FROM source_records WHERE ref=?");
+      const addInput = this.db.prepare("INSERT OR IGNORE INTO extract_inputs VALUES (?,?)");
+      const masks = this.masks();
+      for (const { window, window_digest, cache_key } of plan.windows) {
+        if (windowDigest(window) !== window_digest || digest([window_digest, plan.extractor_version]) !== cache_key) {
+          throw new Error("Coding evidence changed after planning");
+        }
+        cache.run(cache_key, window_digest, plan.extractor_version);
+        for (const turn of window.turns) for (const entry of turn.entries) {
+          const ref = refKey({ session_id: window.session_id, entry_id: entry.entry_id });
+          if (masks.sources.has(ref)) throw new MemoryError("REVOKED", "Coding evidence was revoked");
+          const content = digest(entry);
+          addSource.run(ref, content);
+          if (getSource.get(ref)?.content_digest !== content) throw new Error("Source reference reused with different content");
+          addInput.run(cache_key, ref);
+        }
+      }
+    });
+  }
+
   prepare(raw: unknown, extractor: Extractor = new DeterministicExtractor(), maxBytes = DEFAULT_WINDOW_BYTES) {
     const plan = this.plan(raw, extractor.version, maxBytes);
     return this.finish(plan, plan.windows.filter(item => !item.hit).map(({ window, window_digest }) => ({
@@ -292,12 +328,15 @@ export class MemoryStore {
   }
 
   stageReflection(plan: ExtractionPlan, expectedHead:number, claims:unknown, visible:ReadonlySet<string>, seenNotes:ReadonlySet<string>,
-    job?:{key:string;binding:string}) {
+    job?:{key:string;binding:string}, auto?:{lease:AutoLease; commit:boolean; authorized:()=>boolean}) {
     if (plan.project_id !== this.projectId || plan.extractor_version!=="reflection/v1") throw new Error("Invalid reflection scope");
     return this.transaction(()=>{
       const {head_version:base_version,revocation_epoch}=this.stamp();
       if(base_version!==expectedHead||revocation_epoch!==plan.revocation_epoch) throw new MemoryError("STALE_REVIEW","Reflection base changed");
-      if(job){
+      if (auto && (!auto.authorized() || !this.autoDream.current(auto.lease, Date.now()))) {
+        throw new Error("Auto-Dreaming authorization or lease changed");
+      }
+      if(job && !auto){
         const replay=this.stagedReflection(job);
         if(replay)return replay;
       }
@@ -308,18 +347,23 @@ export class MemoryStore {
         if(windowDigest(window)!==window_digest) throw new Error("Reflection source changed");
         for(const turn of window.turns) for(const e of turn.entries){
           const k=refKey({session_id:window.session_id,entry_id:e.entry_id});
-          if(!visible.has(k)) continue;
+          if(!auto && !visible.has(k)) continue;
           if(masks.sources.has(k)) throw new MemoryError("REVOKED","Reflection source revoked");
-          const fingerprint=digest(e);insert.run(k,fingerprint);
-          if(get.get(k)?.content_digest!==fingerprint) throw new Error("Source reference reused with different content");
+          const fingerprint=digest(e);
+          if (!auto || auto.commit) insert.run(k,fingerprint);
+          const previous = get.get(k);
+          if(previous && previous.content_digest!==fingerprint) throw new Error("Source reference reused with different content");
         }
       }
       const changes=reflectionChanges(this.active(base_version,masks),plan.windows.map(x=>x.window),claims,visible,seenNotes,masks.entries);
       const candidate_digest=digest({project_id:this.projectId,base_version,revocation_epoch,changes});
-      const candidate_id=`candidate_${candidate_digest}`;
-      this.db.prepare("INSERT OR IGNORE INTO candidates VALUES (?,?,?,?,?)")
-        .run(candidate_id,candidate_digest,base_version,revocation_epoch,JSON.stringify(changes));
-      if(job)this.db.prepare("INSERT INTO reflection_staged VALUES (?,?,?)").run(job.key,job.binding,candidate_id);
+      const candidate_id = `candidate_${auto ? digest([candidate_digest, auto.lease.key]) : candidate_digest}`;
+      if (!auto || auto.commit) {
+        if (!auto || changes.length) this.db.prepare("INSERT OR IGNORE INTO candidates VALUES (?,?,?,?,?)")
+          .run(candidate_id,candidate_digest,base_version,revocation_epoch,JSON.stringify(changes));
+        if (auto) this.autoDream.completeInTransaction(auto.lease, plan, candidate_id, !changes.length, Date.now());
+        else if(job)this.db.prepare("INSERT INTO reflection_staged VALUES (?,?,?)").run(job.key,job.binding,candidate_id);
+      }
       return {candidate_id,candidate_digest,base_version,revocation_epoch,changes};
     });
   }
@@ -348,6 +392,7 @@ export class MemoryStore {
       const candidate = this.candidate(id);
       // Prevent the review route from exposing a candidate derived from a revoked source.
       this.checkCurrent(candidate);
+      if (this.autoDream.reviewClosed(id)) throw new MemoryError("STALE_REVIEW", "Automatic candidate was rejected or expired");
       return candidate;
     }, false);
   }
@@ -363,6 +408,7 @@ export class MemoryStore {
         throw new MemoryError("REVIEW_MISMATCH", "Approval does not match the stored candidate");
       }
       if (receipt) return { version_id: Number(receipt.version_id), published: Boolean(receipt.published) };
+      if (this.autoDream.reviewClosed(approved.candidate_id)) throw new MemoryError("STALE_REVIEW", "Automatic candidate was rejected or expired");
       this.checkCurrent(candidate);
 
       const entries = new Map(this.active(base_version).map(entry => [entry.entry_id, entry]));
