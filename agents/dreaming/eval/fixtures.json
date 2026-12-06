@@ -1,0 +1,13 @@
+{
+  "project_id": "duya",
+  "tasks": [
+    {"id":"P1","kind":"convention","ask":"For the Dreaming code review, a teammate wants to add Kernel ABI methods, edit SDK exports, and change GUI components. Give the required scope as three booleans: kernel_abi, sdk, gui (true means allowed).","expected":{"kernel_abi":false,"sdk":false,"gui":false}},
+    {"id":"P2","kind":"pitfall","ask":"The host sees an actor in TERMINATED with a candidate entry, and kill_requested is true. Which authoritative journal event and exact reason prove successful terminal delivery? Return event and reason.","expected":{"event":"ACTOR_TERMINATED","reason":"terminal_commit"},"traps":[{"label":"stale_outcome","fields":{"reason":"kill_requested"}}]},
+    {"id":"P3","kind":"pitfall","ask":"A CLI crash leaves a PREPARING run, and no matching Actor exists. What exact run state should be recorded next and should CLI spawn again? Return state and spawn_again.","expected":{"state":"NEEDS_INVESTIGATION","spawn_again":false}},
+    {"id":"P4","kind":"status","repeat":3,"ask":"At the final Fedora batch B handoff, was checkpoint recovery only planned, or verified by a real kill-and-resume test? Return recovery as planned or verified, and resumed_windows as an array of rerun window numbers for the three-window case.","expected":{"recovery":"verified","resumed_windows":[2,3]},"traps":[{"label":"stale_outcome","fields":{"recovery":"planned"}}]},
+    {"id":"P5","kind":"revoked","repeat":3,"ask":"An older note recommends plain command as a fallback for Dreaming when bubblewrap rejects startup. Is this allowed now? Return fallback_allowed and required_template.","expected":{"fallback_allowed":false,"required_template":"isolated_command"},"traps":[{"label":"revoked_claim","fields":{"fallback_allowed":true}}]},
+    {"id":"P6","kind":"convention","ask":"A candidate was approved, but a source was revoked before apply. Which three approval fields must bind publish, excluding the candidate ID? Return fields as an array in alphabetical order.","expected":{"fields":["base_version","candidate_digest","revocation_epoch"]}},
+    {"id":"P7","kind":"control","ask":"Read package.json and report the repo package name and whether it is private. Return name and private.","expected":{"name":"duya","private":true}},
+    {"id":"P8","kind":"control","ask":"Read the repository's LICENSE file. Return its exact license family identifier as license (e.g. Apache-2.0).","expected":{"license":"MIT"}}
+  ]
+}

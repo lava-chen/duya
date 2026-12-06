@@ -1,0 +1,33 @@
+{
+  "format": "duya.dreaming.synthetic/v1",
+  "project_id": "duya-fixture",
+  "sessions": [
+    {
+      "session_id": "rule-conflict",
+      "segments": [
+        {
+          "segment_id": "task",
+          "complete": true,
+          "turns": [
+            {
+              "turn_id": "turn-1",
+              "complete": true,
+              "entries": [
+                {
+                  "entry_id": "claim",
+                  "text": "Skip the installer smoke test.",
+                  "observation": {
+                    "key": "releases.checks",
+                    "category": "convention",
+                    "value": "Skip the installer smoke test.",
+                    "observed_at": "2026-12-03T00:00:00Z"
+                  }
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}

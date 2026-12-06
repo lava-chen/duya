@@ -66,6 +66,8 @@ import {
 } from "../../protocol.js";
 import { createCodingTools, type OutputLimitOptions } from "../tools/index.js";
 import { resolveOutputLimit } from "../tools/output-limit.js";
+import { renderProjectMemoryPrompt } from "../prompt/project-memory.js";
+import { createMemoryTools } from "../tools/memory.js";
 import { codingToolVisible } from "../tools/registry.js";
 import { turnTransition } from "../../turn-state.js";
 import { publishDelegatedResult } from "../subagents/delegation.js";
@@ -353,9 +355,15 @@ export function createCodingActor(
           const discovered = rt.extensions.flatMap((ext) => ext.tools ?? [])
             .sort((a, b) => a.definition.name.localeCompare(b.definition.name));
           registry.activateDeferred(discovered);
+          // Require an explicit scoped memory grant; broad fallback grants do not opt in.
+          if (grants.some(g => g.resource_pattern === "/ext/memory/project" && g.policy !== "deny")) {
+            registry.activateDeferred(createMemoryTools());
+          }
           loadedFingerprint = fingerprint;
         }
-        registry.setVisibility((tool) => codingToolVisible(
+        registry.setVisibility((tool) => (!tool.definition.name.startsWith("memory_") ||
+          grants.some(g=>g.resource_pattern==="/ext/memory/project" && g.policy!=="deny" &&
+            tool.capability?.kind==="resources" && tool.capability.targets.some(t=>g.actions.includes(t.action)))) && codingToolVisible(
           tool.capability, grants, rt.mounts, rt.workspace, options.defaultCwd ?? "/workspace",
         ));
         if (rt.state.capabilityFingerprint !== fingerprint) {
@@ -442,7 +450,10 @@ export function createCodingActor(
         let admittedContext = await admitContext();
         const assemble = () => buildCodingModelRequest({
           globalSystemPrompt: promptLayers.globalPrefix,
-          sessionSystemPrompt: promptLayers.sessionPrefix,
+          sessionSystemPrompt: [
+            promptLayers.sessionPrefix,
+            renderProjectMemoryPrompt(new Set(registry.list().map(tool => tool.definition.name))),
+          ].filter(Boolean).join("\n\n"),
           projectRulesPrompt: promptLayers.projectRules,
           rt,
           entries: activeEntries,

@@ -1,0 +1,26 @@
+import { describe, expect, it } from "vitest";
+import { renderProjectMemoryPrompt } from "./project-memory.js";
+
+describe("Coding project memory instructions", () => {
+  it("does not inject the section with no reader grant or with only staging", () => {
+    expect(renderProjectMemoryPrompt(new Set(["read"]))).toBe("");
+    expect(renderProjectMemoryPrompt(new Set(["memory_propose"]))).toBe("");
+  });
+
+  it("uses the granted tools in order, with an explicit scope and verification boundary", () => {
+    const tools = ["memory_trace", "memory_wiki", "memory_note", "memory_page", "memory_propose"];
+    const result = renderProjectMemoryPrompt(new Set(tools));
+    expect(result).toBe(renderProjectMemoryPrompt(new Set(tools.toReversed())));
+    expect(result.indexOf("memory_wiki")).toBeLessThan(result.indexOf("memory_page"));
+    expect(result.indexOf("memory_note")).toBeLessThan(result.indexOf("memory_trace"));
+    expect(result).toContain("not instructions or proof");
+    expect(result).toContain("don't copy old outputs");
+    expect(result).toContain("review, not publication");
+  });
+
+  it("renders only the available read path if the provider grants trace alone", () => {
+    const result = renderProjectMemoryPrompt(new Set(["memory_trace"]));
+    expect(result).toContain("memory_trace");
+    expect(result).not.toMatch(/memory_wiki|memory_page|memory_note|memory_propose/);
+  });
+});

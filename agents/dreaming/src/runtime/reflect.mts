@@ -1,0 +1,100 @@
+import { randomUUID } from "node:crypto";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
+import type { ReflectionClient } from "./port.mts";
+import { digest, fields, identifier, prose } from "../model.mts";
+import { startMemoryProvider, type MemorySession, MEMORY_RESOURCE } from "../provider.mts";
+import { createReflectionSession } from "../reflection.mts";
+import type { MemoryStore } from "../store.mts";
+import { isolatedSpec, isTerminalCommit, readTerminalEvent } from "./dispatch.mts";
+
+import { reflectionJobPrefix, reflectionJobResource } from "./reflection-checkpoint.mts";
+
+type Client=ReflectionClient;
+export async function runReflectionActor(client:Client,store:MemoryStore,evidence:unknown,
+  options:{bundle:string;profile:string;goal?:string;timeoutMs?:number;
+    /** Recover a known Actor using the same freshly authorized operator input; never spawn on resume. */
+    resumeActorId?:string;
+    onAssignedActor?:(actorId:string)=>void;
+    /** Reuse an already-registered provider in a long-lived host. */
+    providerBindings?:Map<string,MemorySession>}) {
+  const profile=identifier(options.profile,"local model profile");
+  const goal=prose(options.goal??"Capture useful durable lessons, resolve evidenced conflicts, or synthesize a wiki topic","goal",400);
+  const spec=isolatedSpec(options.bundle);
+  const name="duya-reflect-"+digest(spec).slice(0,24);
+  const resumed=options.resumeActorId===undefined?undefined:
+    (await client.actors.get(identifier(options.resumeActorId,"reflection Actor ID"))).actor;
+  if(resumed&&(resumed.parent_actor_id!==null||resumed.fork_source!==null||
+      resumed.harness_spec.type!=="template"||resumed.harness_spec.name!==name||resumed.mounts.length!==0))
+    throw new Error("Actor does not belong to the requested reflection");
+  const key=resumed?identifier(resumed.root_correlation_id,"reflection job"):"reflect-"+randomUUID();
+  const prefix=reflectionJobPrefix(key);
+  const resource=options.providerBindings?MEMORY_RESOURCE:reflectionJobResource(key);
+  const session=createReflectionSession(store,evidence,{key,profile,goal});
+  if(resumed){
+    const meta=fields(resumed.metadata,"reflection Actor binding");
+    if(meta.protocol!=="duya.dreaming.reflect/v1"||meta.reflection_binding!==session.binding||meta.reflection_resource!==resource)
+      throw new Error("Reflection Actor binding changed; cannot resume with different evidence or policy");
+  }
+  const controller=randomUUID();
+  store.claimReflectionController(key,controller);
+  let dir:string|undefined;
+  const bindings=options.providerBindings??new Map<string,MemorySession>();
+  let provider:Awaited<ReturnType<typeof startMemoryProvider>>|undefined;
+  let registered=false,actorId:string|undefined,terminal=false,bound=false;
+  try{
+    if(!options.providerBindings){
+      dir=await mkdtemp(join(tmpdir(),"dream-reflect-"));
+      // Only a verified explicit resume can replace a job's own isolated
+      // Unix endpoint left by a dead controller. Never replace /ext/memory/.
+      if(resumed)await client.resources.unregisterProvider(prefix);
+
+      const socket=join(dir,"p.sock");
+      provider=await startMemoryProvider(socket,bindings,resource);
+      await client.resources.registerProvider({prefix,endpoint:{type:"unix_socket",path:socket},descriptors:provider.descriptors});
+      registered=true;
+    }
+    if(!resumed||!["TERMINATED","FAILED"].includes(resumed.status))await client.harnesses.register(name,spec);
+    const allow=(resource_pattern:string,actions:string[])=>({resource_pattern,actions,policy:"allow" as const, constraints:{path_prefixes:null,allowed_hosts:null,allowed_methods:null,allowed_programs:null,allowed_harnesses:null,max_timeout_ms:null,max_bytes:null,allowed_secrets:null,extra:null},expires_at_ms:null});
+    const actor_id=resumed?.actor_id??(await client.actors.spawn({harness_spec:{type:"template",name},mounts:[],
+      grants:[allow(resource,["reflect_read","reflect_stage"]),allow("/models/"+profile,["complete"])],
+      correlation_id:key,idempotency_key:key,metadata:{protocol:"duya.dreaming.reflect/v1",reflection_binding:session.binding,reflection_resource:resource}})).actor_id;
+    actorId=actor_id;
+    if(bindings.has(actorId))throw new Error("Reflection Actor is already bound by this provider");
+    bindings.set(actorId,{store,reflectionStep:session.step});bound=true;
+    options.onAssignedActor?.(actorId);
+    if(!resumed||resumed.latest_cp_seq===0&&resumed.last_channel_seq===0)
+      await client.channels.send({actor_id,priority:"normal",payload:{profile,key,resource},idempotency_key:key});
+    const end=Date.now()+(options.timeoutMs??120000);
+    for(;Date.now()<end;await delay(75)){
+      const {actor}=await client.actors.get(actor_id);
+      if(actor.status==="FAILED"){terminal=true;throw new Error("Reflection actor failed");}
+      if(actor.status!=="TERMINATED")continue;
+      terminal=true;
+      const event=await readTerminalEvent(client,actor);
+      if(!isTerminalCommit(actor,event)) throw new Error("Reflection actor did not commit normally");
+      const entries=await client.actors.entries({actor_id,limit:2,after_seq:0});
+      const first=entries.entries[0];
+      if(entries.entries.length===1&&first?.kind==="dreaming.reflection.failure"&&
+        fields(first.data,"reflection failure").code==="REVOKED")
+        throw new Error("Reflection evidence revoked; start a new session");
+      const result=session.result();
+      if(!result||entries.entries.length!==1||entries.entries[0]?.kind!=="dreaming.reflection.receipt"||
+        fields(entries.entries[0].data,"reflection receipt").candidate_id!==result.candidate_id) throw new Error("Invalid reflection receipt");
+      return {...result,actor_id};
+    }
+    throw new Error("Reflection timed out");
+  }finally{
+    if(actorId&&bound){
+      bindings.delete(actorId);
+      if(!terminal) await client.actors.kill(actorId,"reflection controller stopped").catch(()=>{});
+    }
+    try{
+      if(registered)await client.resources.unregisterProvider(prefix).catch(()=>{});
+      await provider?.close();
+      if(dir)await rm(dir,{recursive:true,force:true});
+    }finally{store.releaseReflectionController(key,controller);}
+  }
+}
