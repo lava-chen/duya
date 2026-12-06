@@ -64,3 +64,45 @@ it.each([
     expect(entries).not.toHaveBeenCalled();
   },
 );
+
+it("freezes complete PARKED turns and preserves their window boundary after resume", async () => {
+  const first = [
+    entry(1, "coding.turn_state", { turnId: "one", status: "streaming" }),
+    entry(2, "conversation.user_msg", { turnId: "one", content: [{ type: "text", text: "original" }] }),
+    entry(3, "coding.turn_state", { turnId: "one", status: "completed" }),
+    entry(4, "conversation.assistant_turn", { turnId: "one", content: [{ type: "text", text: "done" }] }),
+  ];
+  const second = [
+    entry(5, "coding.turn_state", { turnId: "two", status: "streaming" }),
+    entry(6, "conversation.user_msg", { turnId: "two", content: [{ type: "text", text: "new" }] }),
+    entry(7, "coding.turn_state", { turnId: "two", status: "completed" }),
+    entry(8, "conversation.assistant_turn", { turnId: "two", content: [{ type: "text", text: "also done" }] }),
+  ];
+  let rows = first;
+  let fork = false;
+  const actors = {
+    get: async () => ({ actor: {
+      ...actor("session", "PARKED"), updated_at_ms: 0, latest_cp_seq: rows.length, last_channel_seq: rows.length,
+      parent_actor_id: null, fork_source: fork ? { actor_id: "parent" } as ActorRecord["fork_source"] : null,
+      wake_at_ms: null, kill_requested: false, pause_requested: false,
+    } }),
+    entries: vi.fn(async ({ after_seq, head_entry_id }: { after_seq?: number | null; head_entry_id?: string | null }) => ({
+      actor_id: "session", cp_seq: rows.length, head_entry_id: rows.at(-1)!.entry_id, actor_last_entry_seq: rows.length,
+      base_entry_id: null, entries: rows.filter(row => row.entry_seq > (after_seq ?? 0) &&
+        (!head_entry_id || row.entry_seq <= Number(head_entry_id.slice(1)))).slice(0, 2),
+    })),
+  };
+  const collect = (after = new Map<string, number>()) => collectCodingEvidence(actors, project, "scope", ["session"],
+    { now: 10_000, minIdleMs: 1000, after });
+  const original = await collect();
+  expect(original.cutoffs).toEqual([{ sessionId: "session", upToEntrySeq: 4, segmentIds: ["one"] }]);
+  expect(actors.entries.mock.calls[1]?.[0]).toMatchObject({ head_entry_id: "e4", after_seq: 2 });
+  rows = [...first, ...second.slice(0, 2)];
+  expect((await collect()).cutoffs).toEqual([]);
+  rows = [...first, ...second];
+  const resumed = await collect(new Map([["session", 4]]));
+  expect(resumed.cutoffs).toEqual([{ sessionId: "session", upToEntrySeq: 8, segmentIds: ["two"] }]);
+  expect((await collect()).evidence.sessions[0]?.segments[0]).toEqual(original.evidence.sessions[0]?.segments[0]);
+  fork = true;
+  expect((await collect()).cutoffs).toEqual([]);
+});
