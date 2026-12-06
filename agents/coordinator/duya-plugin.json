@@ -58,5 +58,15 @@
         }
       ]
     }
+  },
+  "contributes": {
+    "ui": {
+      "entry": "./src/ui/index.tsx",
+      "trustTier": "in-process-trusted",
+      "targets": [
+        "desktop",
+        "web"
+      ]
+    }
   }
 }

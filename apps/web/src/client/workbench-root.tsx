@@ -1,5 +1,6 @@
 import codingManifest from "@duya/agent-coding/duya-plugin.json" with { type: "json" };
 import codingIcon from "@duya/agent-coding/icon.png?inline";
+import coordinatorManifest from "@duya/agent-coordinator/duya-plugin.json" with { type: "json" };
 import "@duya/ui/styles.css";
 import React from "react";
 import { ProductHost, type ConnectHost } from "@duya/client/host";
@@ -31,11 +32,22 @@ const bridge: HostBridge = {
   },
 };
 
-const bundledPlugins = [{
-  manifest: codingManifest,
-  assets: { [codingManifest.contributes.ui.icon]: codingIcon },
-  load: () => import("@duya/agent-coding/ui").then(module => module.codingUi),
-}];
+const bundledPlugins = [
+  {
+    manifest: codingManifest,
+    assets: { [codingManifest.contributes.ui.icon]: codingIcon },
+    load: () => import("@duya/agent-coding/ui").then(module => module.codingUi),
+  },
+  {
+    manifest: {
+      id: coordinatorManifest.id,
+      name: coordinatorManifest.name,
+      description: coordinatorManifest.description,
+      agent: { harnessName: coordinatorManifest.agent.harnessName },
+    },
+    load: () => import("@duya/agent-coordinator/ui").then(module => module.coordinatorUi),
+  },
+];
 
 export function WebWorkbenchRoot() {
   return <ProductHost target="web" connect={connect} bridge={bridge} bundledPlugins={bundledPlugins} />;
