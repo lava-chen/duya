@@ -21,6 +21,23 @@ When Desktop launches a Kernel, it owns that process; quitting the app can stop 
 
 ## TUI
 
+### Release packages
+
+The Kernel-native CLI release workflow builds Linux x64 and arm64 archives.
+Once a stable `cli/v*` release is available, run the [CLI installer](../apps/cli/install.sh)
+from that release's checkout, then run `duya` from your project directory. The
+archive supplies Node.js, `duya-kerneld`, and the Coding Harness. It does not
+require npm, Cargo, or a source checkout at runtime. Configure a model with
+`/login` and `/model`; model credentials are not part of the package.
+
+To verify a candidate without publishing, run the **Release CLI** workflow
+manually or on a pull request. It installs the candidate using its checksum,
+runs one TUI turn against a local fixture, then checks that the committed turn
+survives a daemon restart. Only a version-matched `cli/v*` tag can publish.
+macOS and Windows are not built by this Kernel-native release workflow.
+
+### Commands
+
 - `/new` starts another session in the current environment and workspace, keeping its effective session configuration.
 - On Linux, `/new auto` starts from a Git export of committed HEAD in a dedicated container workspace. Set the [trusted local image](execution-security.md#auto-isolated-source-and-an-oci-job) first.
 - On Linux, `/new dev` starts a writable workspace with brokered access to public npm, PyPI, and Cargo registries. See [local dev egress](execution-security.md#local-dev-egress) for the DNS requirements.

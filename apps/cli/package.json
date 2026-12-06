@@ -17,6 +17,7 @@
   },
   "scripts": {
     "build": "node ../../scripts/build-packages.mjs --target @duya/cli && tsc -b",
+    "package": "node scripts/package.mjs",
     "typecheck": "node ../../scripts/build-packages.mjs --target @duya/cli && npm run typecheck:source",
     "test": "vitest run",
     "dev": "npm run build && node dist/index.js tui",

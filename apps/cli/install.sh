@@ -139,6 +139,9 @@ tar -xzf "$temporary/$asset" -C "$temporary/extracted"
 package=$temporary/extracted/duya-cli
 [ -f "$package/VERSION" ] || fail 'release package is missing VERSION'
 [ "$(cat "$package/VERSION")" = "$version" ] || fail 'release package version does not match its tag'
+[ -x "$package/runtime/node" ] && [ -x "$package/runtime/duya-kerneld" ] && \
+  [ -f "$package/app/cli.cjs" ] && [ -f "$package/install.sh" ] \
+  || fail 'release package is missing the Node runtime, Kernel, or CLI entry point'
 
 if [ -e "$BIN_DIR/duya" ] && [ ! -L "$BIN_DIR/duya" ]; then
   # The launcher is a generated script, not a symlink, so recognising it by its

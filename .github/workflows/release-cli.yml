@@ -5,30 +5,34 @@ on:
     tags:
       - 'cli/v*'
 
+  pull_request:
+    paths:
+      - .github/workflows/release-cli.yml
+      - apps/cli/**
+      - agents/coding/**
+      - kernel/**
+      - packages/**
+      - scripts/**
+      - sdk/typescript/**
+      - package*.json
+  workflow_dispatch:
+
 permissions:
-  contents: write
+  contents: read
 
 jobs:
   build:
+    timeout-minutes: 25
     strategy:
       fail-fast: false
       matrix:
         include:
-          - os: macos-15-intel
-            platform: darwin
-            arch: x64
-          - os: macos-latest
-            platform: darwin
-            arch: arm64
           - os: ubuntu-22.04
             platform: linux
             arch: x64
           - os: ubuntu-22.04-arm
             platform: linux
             arch: arm64
-          - os: windows-2022
-            platform: win
-            arch: x64
 
     runs-on: ${{ matrix.os }}
     steps:
@@ -43,11 +47,11 @@ jobs:
         with:
           python-version: '3.11'
 
-      - name: Setup MSVC toolchain (Windows native modules)
-        if: runner.os == 'Windows'
-        uses: ilammy/msvc-dev-cmd@v1
+      - name: Set up Rust
+        run: rustup toolchain install stable --profile minimal
 
       - name: Verify CLI release version
+        if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/cli/v')
         shell: bash
         run: |
           version="${GITHUB_REF_NAME#cli/v}"
@@ -56,13 +60,11 @@ jobs:
       - name: Install dependencies
         run: npm ci --ignore-scripts
 
-      - name: Build the CLI and Host worker
+      - name: Build the CLI and bundled Coding Agent
         run: npm run -w @duya/cli build
 
-      - name: Build Node runtime native dependencies
-        env:
-          MACOSX_DEPLOYMENT_TARGET: '12.0'
-        run: npm rebuild better-sqlite3 --build-from-source --runtime=node
+      - name: Build the Kernel
+        run: cargo +stable build --manifest-path kernel/Cargo.toml --release --locked -p kerneld --bin duya-kerneld
 
       - name: Package CLI runtime
         shell: bash
@@ -70,11 +72,9 @@ jobs:
           PACKAGE_PLATFORM: ${{ matrix.platform }}
           PACKAGE_ARCH: ${{ matrix.arch }}
         run: |
-          version="${GITHUB_REF_NAME#cli/v}"
-          export DUYA_CLI_VERSION="$version"
+          version="$(node -p 'require("./apps/cli/package.json").version')"
           npm run -w @duya/cli package -- --output "$RUNNER_TEMP/duya-cli"
           actual_platform="$(node -p 'process.platform')"
-          [ "$actual_platform" = "win32" ] && actual_platform=win
           if [ "$actual_platform" != "$PACKAGE_PLATFORM" ] || [ "$(node -p 'process.arch')" != "$PACKAGE_ARCH" ]; then
             echo "::error::Runner architecture does not match the release matrix entry"
             exit 1
@@ -84,6 +84,9 @@ jobs:
           echo "ASSET_PATH=$RUNNER_TEMP/$asset" >> "$GITHUB_ENV"
           echo "ASSET_NAME=$asset" >> "$GITHUB_ENV"
 
+      - name: Smoke-test installer, first turn and restart
+        run: python3 apps/cli/scripts/check-release.py "$ASSET_PATH" "$ASSET_NAME"
+
       - uses: actions/upload-artifact@v4
         with:
           name: cli-${{ matrix.platform }}-${{ matrix.arch }}
@@ -92,6 +95,9 @@ jobs:
           retention-days: 1
 
   publish:
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/cli/v')
+    permissions:
+      contents: write
     needs: build
     runs-on: ubuntu-latest
     steps:

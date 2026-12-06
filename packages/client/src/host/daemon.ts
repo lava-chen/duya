@@ -108,6 +108,12 @@ export async function ensureKernelDaemon(
     child.stdin?.end(randomBytes(32).toString("hex"));
   }
   let earlyExitError: Error | null = null;
+  child.once("error", (error: NodeJS.ErrnoException) => {
+    const hint = error.code === "ENOENT"
+      ? " Set DUYA_KERNELD_BIN to an installed duya-kerneld, or reinstall the self-contained Duya CLI package."
+      : "";
+    earlyExitError = new Error(`Could not start duya-kerneld (${bin}): ${error.message}.${hint}`, { cause: error });
+  });
   let stderrTail = "";
   if (ephemeral && child.stderr) {
     child.stderr.on("data", (chunk: Buffer) => {

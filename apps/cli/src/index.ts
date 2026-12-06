@@ -3,6 +3,7 @@ import { listAutoReviews, inspectAutoReview, exportAutoPatch, discardAutoReview,
 import { safeReviewText } from "./tui/auto-review.js";
 import { provisionAutoWorkspace } from "./commands/auto-workspace.js";
 import path from "node:path";
+import pkg from "../package.json" with { type: "json" };
 import { readEnvironmentTarget } from "./environment-target.js";
 import { loadSandboxConfig } from "./sandbox-config.js";
 import { provisionWorktree } from "./commands/workspace.js";
@@ -167,6 +168,14 @@ function printHelp(): void {
 
 async function main(): Promise<void> {
   const argv = process.argv.slice(2);
+  if (argv.length === 1 && argv[0] === "--version") {
+    process.stdout.write(`Duya ${pkg.version}\n`);
+    return;
+  }
+  if (argv.length === 1 && argv[0] === "--help") {
+    printHelp();
+    return;
+  }
   // Standalone MCP commands use their own parser so command args after -- are preserved.
   if (argv[0] === "mcp") {
     await runMcpCommand(defaultDataDir(), argv.slice(1));
