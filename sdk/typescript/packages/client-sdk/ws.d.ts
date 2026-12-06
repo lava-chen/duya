@@ -9,6 +9,7 @@ import type {
   ClientListActorEntriesRequest,
   ClientSpawnActorRequest,
   EffectIntentRecord,
+  EffectResolution,
   EffectStatus,
   GrantPolicy,
   GrantSpec,
@@ -236,7 +237,7 @@ export declare class KernelClient {
     resolve(req: {
       actor_id: string;
       idempotency_key: string;
-      resolution: "CONFIRMED" | "NOT_EXECUTED";
+      resolution: EffectResolution;
       evidence?: JsonValue | null;
       result?: JsonValue | null;
     }): Promise<{ effect: EffectIntentRecord }>;

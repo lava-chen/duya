@@ -57,7 +57,7 @@ export function buildUnresolvedEffectNote(detail: {
   idempotencyKey: string;
   resource: string;
   action: string;
-  resolution: "CONFIRMED" | "NOT_EXECUTED";
+  resolution: import("@duya/protocol").EffectResolution;
 }): DraftEntryInput {
   const note: CommonSystemNoteEntry = {
     kind: "common.system_note",

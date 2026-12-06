@@ -55,8 +55,9 @@ test("recovers only an explicit decision with evidence and maps a settled trap b
     },
   };
   assert.equal((await queryUnresolvedEffects(kernel))[0].idempotency_key, "one");
-  assert.throws(() => recoverEffect(kernel, { resolution: "NOT_EXECUTED" }), /evidence/);
-  const decision = { idempotencyKey: "one", resolution: "CONFIRMED", evidence: { record: "already written" } };
+  assert.throws(() => recoverEffect(kernel, { idempotencyKey: "one", resolution: "NOT_EXECUTED", evidence: {} }), /Invalid effect resolution/);
+  assert.throws(() => recoverEffect(kernel, { idempotencyKey: "one", resolution: "confirmed_not_executed" }), /evidence/);
+  const decision = { idempotencyKey: "one", resolution: "confirmed_settled", evidence: { record: "already written" } };
   await recoverEffect(kernel, decision);
   assert.deepEqual(decisions, [decision]);
   const result = await parkForTraps(kernel, { expectedCheckpointSeq: 1 }, createTrapBarrier(["t1", "t2"], "all"));

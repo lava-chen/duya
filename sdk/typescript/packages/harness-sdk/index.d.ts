@@ -9,6 +9,7 @@ import type {
   ClientListActorEntriesRequest,
   ClientListActorEntriesReply,
   EffectIntentRecord,
+  EffectResolution,
   InvokeReply,
   JsonValue,
   MessageStage,
@@ -60,7 +61,7 @@ export type InvokeResult = InvokeReply & {
 
 export interface ResolveEffectInput {
   idempotencyKey: string;
-  resolution: "CONFIRMED" | "NOT_EXECUTED";
+  resolution: EffectResolution;
   evidence?: JsonValue | null;
   result?: JsonValue | null;
   actualUsage?: UsageTotals | null;

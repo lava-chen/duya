@@ -21,6 +21,7 @@
     "commit_req",
     "effect_failure_event",
     "effect_intent",
+    "effect_resolution",
     "emit_req",
     "environment_binding",
     "grant",
@@ -103,6 +104,9 @@
     },
     "effect_intent": {
       "$ref": "#/definitions/EffectIntentRecord"
+    },
+    "effect_resolution": {
+      "$ref": "#/definitions/EffectResolution"
     },
     "emit_req": {
       "$ref": "#/definitions/EmitRequest"
@@ -1389,6 +1393,14 @@
           ]
         }
       }
+    },
+    "EffectResolution": {
+      "type": "string",
+      "enum": [
+        "confirmed_settled",
+        "confirmed_not_executed",
+        "abandoned"
+      ]
     },
     "EffectStatus": {
       "type": "string",

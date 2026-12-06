@@ -2,7 +2,18 @@ export async function queryUnresolvedEffects(kernel) {
   return (await kernel.bootstrap()).unresolved_effects;
 }
 
+const VALID_EFFECT_RESOLUTIONS = new Set([
+  "confirmed_settled",
+  "confirmed_not_executed",
+  "abandoned",
+]);
+
 export function recoverEffect(kernel, input) {
+  if (!VALID_EFFECT_RESOLUTIONS.has(input.resolution)) {
+    throw new TypeError(
+      `Invalid effect resolution: ${String(input.resolution)}. Expected one of: confirmed_settled, confirmed_not_executed, abandoned`,
+    );
+  }
   if (input.evidence == null) {
     throw new TypeError("Resolving an unknown effect requires evidence");
   }

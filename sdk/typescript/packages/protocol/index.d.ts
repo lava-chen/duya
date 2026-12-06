@@ -32,6 +32,7 @@ export * from "./generated/ClientSpawnActorRequest.js";
 export * from "./generated/CommitRequest.js";
 export * from "./generated/EffectFailureEvent.js";
 export * from "./generated/EffectIntentRecord.js";
+export * from "./generated/EffectResolution.js";
 export * from "./generated/EffectStatus.js";
 export * from "./generated/EmitRequest.js";
 export * from "./generated/EnvPolicy.js";

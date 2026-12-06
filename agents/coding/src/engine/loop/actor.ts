@@ -779,7 +779,7 @@ export function createCodingActor(
         }
         await recoverEffect(rt.kernel, {
           idempotencyKey: eff.idempotency_key,
-          resolution: "NOT_EXECUTED",
+          resolution: "confirmed_not_executed",
           evidence: { reason: "coding_agent_restart_reconcile" },
         });
         notes.push(
@@ -787,7 +787,7 @@ export function createCodingActor(
             idempotencyKey: eff.idempotency_key,
             resource: eff.resource,
             action: eff.action,
-            resolution: "NOT_EXECUTED",
+            resolution: "confirmed_not_executed",
           }),
         );
       }

@@ -588,6 +588,7 @@ pub struct ProtocolSchemaBundle {
     pub state_entry: StateEntryRecord,
     pub channel_message: ChannelMessage,
     pub effect_intent: EffectIntentRecord,
+    pub effect_resolution: EffectResolution,
     pub grant: CapabilityGrant,
     pub trap: TrapRecord,
     pub hello_req: HelloRequest,
