@@ -160,8 +160,14 @@ export async function withHostMemoryProject<T>(
               },
               readGrant,
             ],
+            mounts: [{ virtual_path: "/workspace", host_path: project.workspace, mode: "read_only" }],
             environment: {
               ...input.environment,
+              profile: "read_only",
+              workspace: {
+                ...input.environment.workspace,
+                roots: [{ path: project.workspace, mode: "read_only" }],
+              },
               overrides: {
                 ...input.environment.overrides,
                 deny_read: [

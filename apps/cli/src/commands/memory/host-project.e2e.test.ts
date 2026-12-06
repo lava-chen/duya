@@ -80,6 +80,8 @@ it.skipIf(!suitable)("mounts opted-in project memory in the actual CLI; fails cl
       expect(toolNames).not.toEqual(expect.arrayContaining(["memory_trace"]));
       expect(toolNames).not.toEqual(expect.arrayContaining(["memory_propose"]));
       const actor = stdout.trim().split("\n").map(line => JSON.parse(line)).find(row => row.actorId).actorId as string;
+      const { actor: record } = await host!.client.actors.get(actor);
+      expect(record.environment?.workspace.roots).toEqual([{ path: workspace, mode: "read_only" }]);
       expect((await host!.client.resources.grants(actor)).grants
         .map(g => g.resource_pattern).sort()).toEqual(["/ext/memory/project", "/fs", "/models/*"]);
       expect((await host!.client.resources.list("/ext/memory/")).resources).toEqual([]);
