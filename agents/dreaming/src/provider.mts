@@ -9,7 +9,7 @@ import type { MemoryStore } from "./store.mts";
 
 export const MEMORY_RESOURCE="/ext/memory/project";
 export const MEMORY_PREFIX="/ext/memory/";
-export const memoryActions=["wiki","page","note","trace","propose","reflect_read","reflect_stage"] as const;
+export const memoryActions=["wiki","page","note","trace","propose","reflect_read","reflect_stage","startup"] as const;
 export const memoryDescriptors=(resource=MEMORY_RESOURCE)=>memoryActions.map(action=>({
   resource,action,description:`Scoped project memory: ${action}`,
   args_schema:{type:"object"},result_schema:null,fast_path:action!=="propose"&&action!=="reflect_stage",side_effect:action==="propose"||action==="reflect_stage",
@@ -18,6 +18,7 @@ export type MemorySession = {
   store:MemoryStore; version?:number; scope?:MemoryScope; readEvidence?:()=>unknown;
   /** Host policy, never set by model-supplied arguments. */
   allowProposal?:boolean;
+  startup?: { summary: string; epoch: number; served?: boolean };
   reflectionStep?:(action:unknown)=>unknown;
 };
 export function createMemoryProvider(bindings:ReadonlyMap<string,MemorySession>){
@@ -30,6 +31,13 @@ export function createMemoryProvider(bindings:ReadonlyMap<string,MemorySession>)
     if (session.scope && store.projectId!==scopedStoreId(session.scope)) throw new Error("Memory scope binding mismatch");
     const reader=openMemoryHierarchy(store,store.projectId,version);
     switch(action){
+      case "startup": {
+        const startup = session.startup;
+        if (!startup) throw new Error("Memory startup is not authorized");
+        if (!startup.served && store.currentRevocationEpoch() !== startup.epoch) startup.summary = "";
+        startup.served = true;
+        return { summary: startup.summary };
+      }
       case "reflect_read":
       case "reflect_stage":
         if(!session.reflectionStep || (args.action==="finish")!==(action==="reflect_stage"))

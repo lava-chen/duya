@@ -41,7 +41,7 @@ async function run(k:HarnessConnection) {
   const receipt=(candidate:unknown)=>commit("dreaming.reflection.receipt",{candidate_id:identifier(candidate,"candidate receipt")});
   if(staged.candidate_id) return receipt(staged.candidate_id);
   const messages:Message[]=[{role:"user",content:[{type:"text",
-    text:prose(`${start.goal}\nAvailable session IDs: ${json(start.sessions)}`,"reflection goal",512)}]}];
+    text:prose(`${start.goal}\nAvailable session IDs: ${json(start.sessions)}`,"reflection goal",2048)}]}];
   function append(p:ReflectionProjection,data:unknown){
     // Search text supplied by a model can contain a quote. The canonical
     // conversation retains only the action kind, plus exact authorized refs.

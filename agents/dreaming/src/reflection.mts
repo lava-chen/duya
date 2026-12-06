@@ -1,7 +1,8 @@
 import { parseProjection } from "./runtime/reflection-checkpoint.mts";
 import { inputRefs } from "./extract.mts";
 import { compare, digest, fields, identifier, logicalId, prose, refKey, sourceRef, type Change, type Memory, type SourceRef, type Window } from "./model.mts";
-import type { MemoryStore } from "./store.mts";
+import { redactCredentials } from "./redact.mts";
+import type { ExtractionPlan, MemoryStore } from "./store.mts";
 
 export type ReflectionCall = (messages: {role:"system"|"user"|"assistant";content:string}[])=>Promise<unknown>;
 export type ReflectionClaim = {
@@ -37,7 +38,7 @@ export function reflectionChanges(entries:Memory[], windows:Window[], raw:unknow
                                   seenNotes:ReadonlySet<string>, tombstones:ReadonlySet<string>):Change[] {
   const claims=parseClaims(raw), current=new Map(entries.map(e=>[e.key,e]));
   const sources=new Map(windows.flatMap(w=>w.turns.flatMap(t=>t.entries.map(e=>
-    [refKey({session_id:w.session_id,entry_id:e.entry_id}),e.text] as const))));
+    [refKey({session_id:w.session_id,entry_id:e.entry_id}),e] as const))));
   const wholeRefs=windows.flatMap(inputRefs);
   const visible=wholeRefs.filter(r=>seen.has(refKey(r)));
   const inherited=entries.filter(e=>seenNotes.has(e.key)).flatMap(e=>e.input_refs);
@@ -47,7 +48,7 @@ export function reflectionChanges(entries:Memory[], windows:Window[], raw:unknow
   for(const c of claims){
     const refs=[...new Map(c.evidence.map(({session_id,entry_id,quote})=>{
       const ref={session_id,entry_id}, id=refKey(ref);
-      if(!seen.has(id)||!sources.get(id)?.includes(quote)||quote.trim().length<12) throw new Error("Claim cites unavailable or non-verbatim evidence");
+      if(!seen.has(id)||!sources.get(id)?.text.includes(quote)||quote.trim().length<12) throw new Error("Claim cites unavailable or non-verbatim evidence");
       return [id,ref];
     })).values()].sort((a,b)=>compare(refKey(a),refKey(b)));
     if(!refs.length) throw new Error("Claim has no evidence");
@@ -59,8 +60,9 @@ export function reflectionChanges(entries:Memory[], windows:Window[], raw:unknow
     const id=logicalId(key);
     if(tombstones.has(id)||edited.has(key)) throw new Error("Note revoked or repeated proposal");
     edited.add(key);
-    // Reflected observations are unordered; do not invent source timestamps.
-    const incoming:Memory={key,entry_id:id,author_kind:"dream",category:c.category,value:c.value,observed_at:null,
+    // Only the trusted Coding export supplies timestamps for citable records.
+    const observed = refs.map(ref => sources.get(refKey(ref))?.observed_at).filter((date): date is string => !!date).sort(compare);
+    const incoming:Memory={key,entry_id:id,author_kind:"dream",category:c.category,value:c.value,observed_at:observed.at(-1) ?? null,
       evidence_refs:refs,input_refs:allRefs,reflection:{kind:c.kind,related_keys:[...new Set(c.related_keys)].sort(compare),
         depends_on:[...new Set([...activeNotes.values()].filter(e=>e.entry_id!==id).flatMap(e=>[e.entry_id,...(e.reflection?.depends_on??[])]))].filter(x=>x!==id).sort(compare)}};
     if(previous?.value===c.value&&previous.key===key&&previous.category===c.category) continue;
@@ -82,8 +84,8 @@ Search locates traces; read retrieves citable text. Notes supplies exact target 
 Finish claims: kind (note|wiki|correct|conflict), key, value, category (convention|status|pitfall), evidence [{session_id,entry_id,quote}], related_keys [], checks null or {target_key,target_digest}.
 Use wiki.* keys for cross-session synthesis; record uncertainty as conflict rather than guessing or relying on chronology. A correction requires fresh independent evidence. All changes remain proposals.`;
 
-export function createReflectionSession(store:MemoryStore,input:unknown, job?:{key:string;profile:string;goal:string}) {
-  const plan=store.plan(input,"reflection/v1");
+export function createReflectionSession(store:MemoryStore,input:unknown, job?:{key:string;profile:string;goal:string}, approvedCodingPlan?: ExtractionPlan) {
+  const plan=approvedCodingPlan ?? store.plan(input,"reflection/v1");
   const view=store.show();
   if(plan.revocation_epoch!==view.revocation_epoch) throw new Error("Reflection sources changed");
   const rows=plan.windows.flatMap(({window:w})=>w.turns.flatMap(t=>t.entries.map(e=>({session_id:w.session_id,...e}))));
@@ -141,6 +143,9 @@ export function createReflectionSession(store:MemoryStore,input:unknown, job?:{k
       }
       if(done)throw new Error("Reflection session is closed");
       done=true;
+      if (approvedCodingPlan && redactCredentials(JSON.stringify(action.claims)).count) {
+        throw new Error("Reflection proposed credential-like content");
+      }
       const r=store.stageReflection(plan,view.head_version,action.claims,seen,seenNotes,stagedJob);
       finished=r;
       return {candidate_id:r.candidate_id};

@@ -35,6 +35,8 @@ describe("trusted project memory policy", () => {
     await expect(loadHostMemoryProject(data, "demo", other)).rejects.toThrow("not authorized for this workspace");
     await writeFile(policy, JSON.stringify({ projects: [rule, rule] }));
     await expect(loadHostMemoryProject(data, "demo", workspace)).rejects.toThrow("not uniquely authorized");
+    await writeFile(policy, JSON.stringify({ projects: [rule, { ...rule, id: "other-project" }] }));
+    await expect(loadHostMemoryProject(data, "demo", workspace)).rejects.toThrow("more than one project policy");
   });
 
   it("rejects weak permissions and database aliases", async () => {

@@ -7,7 +7,7 @@ import type { ReflectionClient } from "./port.mts";
 import { digest, fields, identifier, prose } from "../model.mts";
 import { startMemoryProvider, type MemorySession, MEMORY_RESOURCE } from "../provider.mts";
 import { createReflectionSession } from "../reflection.mts";
-import type { MemoryStore } from "../store.mts";
+import type { ExtractionPlan, MemoryStore } from "../store.mts";
 import { isolatedSpec, isTerminalCommit, readTerminalEvent } from "./dispatch.mts";
 
 import { reflectionJobPrefix, reflectionJobResource } from "./reflection-checkpoint.mts";
@@ -17,6 +17,7 @@ export async function runReflectionActor(client:Client,store:MemoryStore,evidenc
   options:{bundle:string;profile:string;goal?:string;timeoutMs?:number;
     /** Recover a known Actor using the same freshly authorized operator input; never spawn on resume. */
     resumeActorId?:string;
+    approvedCodingPlan?:ExtractionPlan;
     onAssignedActor?:(actorId:string)=>void;
     /** Reuse an already-registered provider in a long-lived host. */
     providerBindings?:Map<string,MemorySession>}) {
@@ -32,7 +33,7 @@ export async function runReflectionActor(client:Client,store:MemoryStore,evidenc
   const key=resumed?identifier(resumed.root_correlation_id,"reflection job"):"reflect-"+randomUUID();
   const prefix=reflectionJobPrefix(key);
   const resource=options.providerBindings?MEMORY_RESOURCE:reflectionJobResource(key);
-  const session=createReflectionSession(store,evidence,{key,profile,goal});
+  const session=createReflectionSession(store,evidence,{key,profile,goal},options.approvedCodingPlan);
   if(resumed){
     const meta=fields(resumed.metadata,"reflection Actor binding");
     if(meta.protocol!=="duya.dreaming.reflect/v1"||meta.reflection_binding!==session.binding||meta.reflection_resource!==resource)

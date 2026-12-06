@@ -1,13 +1,12 @@
-import { execFile } from "node:child_process";
-import { chmod, mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { execFile, spawn } from "node:child_process";
+import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import { existsSync } from "node:fs";
 import { createServer } from "node:http";
 import path from "node:path";
 import { promisify } from "node:util";
 import { expect, it } from "vitest";
 import { ensureLocalHost, resolveKerneldBinary, type LocalHostHandle } from "@duya/client/host";
-import { MemoryStore } from "@duya/agent-dreaming/store";
-import { scopedStoreId } from "@duya/agent-dreaming/scope";
+import { setTimeout as delay } from "node:timers/promises";
 
 const cli = path.resolve(import.meta.dirname, "../../../dist/index.js");
 const suitable = process.platform === "linux" && existsSync("/usr/bin/bwrap") && existsSync(cli) && existsSync(resolveKerneldBinary());
@@ -16,29 +15,47 @@ if (!suitable && process.env.DUYA_REQUIRE_MEMORY_HOST_E2E === "1") {
 }
 const execCli = promisify(execFile);
 
-it.skipIf(!suitable)("mounts opted-in project memory in the actual CLI; fails closed and remounts after restart", async () => {
+it.skipIf(!suitable)("freezes the opt-in Coding prefix and reflects over three real closed Coding sessions", async () => {
   const root = await mkdtemp("/var/tmp/duya-memory-host-");
   const dataDir = path.join(root, "host");
   const workspace = path.join(root, "project");
   const unrelated = path.join(root, "other");
   const requests: { tools?: { function?: { name: string } }[]; messages: { role: string; content?: string }[] }[] = [];
+  const reflectionActions: unknown[] = [];
+  const reflectionRequests: typeof requests = [];
+  let holdReflectionRead: (() => Promise<void>) | undefined;
   let holdNext: (() => Promise<void>) | undefined;
   const server = createServer(async (req, res) => {
     try {
       const parts: Buffer[] = [];
       for await (const part of req) parts.push(part);
       const body = JSON.parse(Buffer.concat(parts).toString()) as typeof requests[number];
-      requests.push(body);
+      const reflecting = body.messages.some(m => JSON.stringify(m.content).includes("Available session IDs:"));
+      if (reflecting) {
+        reflectionRequests.push(body);
+        if (JSON.stringify(body.messages).includes("[REDACTED]") && holdReflectionRead) {
+          const holdRead = holdReflectionRead;
+          holdReflectionRead = undefined;
+          await holdRead();
+        }
+      }
+      else requests.push(body);
       const hold = holdNext;
       holdNext = undefined;
       if (hold) await hold();
       const found = body.messages.some(m => m.role === "tool");
       const memoryVisible = body.tools?.some(t => t.function?.name === "memory_page") ?? false;
-      const tool = !found && memoryVisible;
+      const tool = !reflecting && !found && memoryVisible;
       const delta = tool
         ? { role: "assistant", tool_calls: [{ index: 0, id: "mem_read", type: "function",
             function: { name: "memory_page", arguments: JSON.stringify({ topic: "team" }) } }] }
-        : { role: "assistant", content: "checked" };
+        : { role: "assistant", content: reflecting ? JSON.stringify(reflectionActions.shift()) : "checked" };
+      if (reflecting && !(body as { stream?: boolean }).stream) {
+        res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({
+          id: "cmpl_reflect", object: "chat.completion", choices: [{ index: 0, message: delta, finish_reason: "stop" }],
+        }));
+        return;
+      }
       res.writeHead(200, { "content-type": "text/event-stream" });
       for (const choice of [{ index: 0, delta, finish_reason: null },
         { index: 0, delta: {}, finish_reason: tool ? "tool_calls" : "stop" }]) {
@@ -52,14 +69,9 @@ it.skipIf(!suitable)("mounts opted-in project memory in the actual CLI; fails cl
   let host: LocalHostHandle | undefined;
   try {
     await Promise.all([mkdir(workspace), mkdir(unrelated), mkdir(path.join(dataDir, "memory"), { recursive: true, mode: 0o700 })]);
-    const scope = { kind: "project" as const, owner: "test-owner", project: "alpha" };
     const database = path.join(dataDir, "memory", "alpha.sqlite");
-    const store = new MemoryStore(database, scopedStoreId(scope));
-    store.setRule("team.convention", "memory marker: purple canoe");
-    store.close();
-    await chmod(database, 0o600);
     await writeFile(path.join(dataDir, "memory-projects.json"), JSON.stringify({
-      projects: [{ id: "alpha", owner: scope.owner, workspace }],
+      projects: [{ id: "alpha", owner: "test-owner", workspace }],
     }), { mode: 0o600 });
     await new Promise<void>(ok => server.listen(0, "127.0.0.1", ok));
     const addr = server.address();
@@ -68,49 +80,169 @@ it.skipIf(!suitable)("mounts opted-in project memory in the actual CLI; fails cl
       baseUrl: `http://127.0.0.1:${addr.port}/v1`, apiKey: "test-fixture" };
     await writeFile(path.join(dataDir, "models.json"), JSON.stringify({ profiles: [profile] }));
     const boot = () => ensureLocalHost({ dataDir, ephemeral: true, sandbox: "enforce", profiles: [profile] });
-    const run = (cwd: string, ...flags: string[]) => execCli(process.execPath, [
-      cli, "run", "--prompt", "Look up the team convention.", "--json", "--cwd", cwd, ...flags,
-    ], { cwd, env: { ...process.env, DUYA_DATA_DIR: dataDir }, timeout: 12_000 });
+    const command = (cwd: string, ...args: string[]) => execCli(process.execPath, [cli, ...args], {
+      cwd, env: { ...process.env, DUYA_DATA_DIR: dataDir, TMPDIR: root }, timeout: 25_000,
+    });
+    const coding = (cwd: string, prompt: string, ...flags: string[]) => command(cwd,
+      "run", "--prompt", prompt, "--json", "--cwd", cwd, ...flags);
+    const run = (cwd: string, ...flags: string[]) => coding(cwd, "Look up the team convention.", ...flags);
+    const actorId = (stdout: string): string =>
+      stdout.trim().split("\n").map(line => JSON.parse(line)).find(row => row.actorId).actorId;
+    const memory = async (...args: string[]) => JSON.parse((await command(workspace,
+      "memory", "--project", "alpha", "--json", ...args)).stdout);
+    const publishDir = path.join(dataDir, "memory", "alpha", "published");
+    const setRule = (value: string) => memory("rule", "set", "team.convention", value);
     async function readFromNewActor() {
       requests.length = 0;
       const { stdout } = await run(workspace, "--memory-project", "alpha");
-      expect(JSON.stringify(requests)).toContain("purple canoe");
+      expect(JSON.stringify(requests[0]?.messages.filter(m => m.role === "system"))).toContain("purple canoe");
+      expect(JSON.stringify(requests[0]?.messages)).toContain("summary.md is a read-only project map");
       const toolNames = requests[0]?.tools?.map(t => t.function?.name);
       expect(toolNames).toEqual(expect.arrayContaining(["memory_wiki", "memory_page", "memory_note"]));
       expect(toolNames).not.toEqual(expect.arrayContaining(["memory_trace"]));
       expect(toolNames).not.toEqual(expect.arrayContaining(["memory_propose"]));
-      const actor = stdout.trim().split("\n").map(line => JSON.parse(line)).find(row => row.actorId).actorId as string;
+      const actor = actorId(stdout);
       const { actor: record } = await host!.client.actors.get(actor);
       expect(record.environment?.workspace.roots).toEqual([{ path: workspace, mode: "read_only" }]);
       expect((await host!.client.resources.grants(actor)).grants
         .map(g => g.resource_pattern).sort()).toEqual(["/ext/memory/project", "/fs", "/models/*"]);
       expect((await host!.client.resources.list("/ext/memory/")).resources).toEqual([]);
     }
+    expect(await memory("init")).toMatchObject({ directory: publishDir, entry_count: 0 });
+    await setRule("memory marker: purple canoe");
     host = await boot();
     await expect(run(unrelated, "--memory-project", "alpha")).rejects.toThrow("not authorized for this workspace");
+    await expect(run(workspace, "--memory-project", "unauthorized")).rejects.toThrow("not uniquely authorized");
     await readFromNewActor();
     requests.length = 0;
     await run(workspace);
     expect(requests[0]?.tools?.map(t => t.function?.name)).not.toContain("memory_page");
+    expect(JSON.stringify(requests[0]?.messages)).not.toContain("<project_memory>");
     let release!: () => void;
     const held = new Promise<void>(resolve => { release = resolve; });
     let entered!: () => void;
     const ready = new Promise<void>(resolve => { entered = resolve; });
     holdNext = async () => { entered(); await held; };
+    requests.length = 0;
     const first = run(workspace, "--memory-project", "alpha");
     try {
       await Promise.race([ready, first.then(() => { throw new Error("Model did not reach gate"); })]);
       await expect(run(workspace, "--memory-project", "alpha")).rejects.toThrow(/overlaps existing|PROVIDER_CONFLICT/);
-      expect((await host.client.resources.list("/ext/memory/")).resources).toHaveLength(3);
+      expect((await host.client.resources.list("/ext/memory/")).resources).toHaveLength(4);
+      await setRule("memory marker: sea kayak");
     } finally { release(); }
     await first;
+    expect(requests).toHaveLength(2);
+    const system = (request: typeof requests[number]) => request.messages.filter(m => m.role === "system" &&
+      JSON.stringify(m.content).includes("<project_memory>")).map(m => m.content);
+    expect(system(requests[0]!)).toEqual(system(requests[1]!));
+    expect(JSON.stringify(system(requests[1]!))).toContain("purple canoe");
+    expect(JSON.stringify(system(requests[1]!))).not.toContain("sea kayak");
+    await setRule("memory marker: purple canoe");
     await readFromNewActor(); // releases the previous lease instead of leaving a conflicting prefix
     await host.dispose();
     host = await boot();
     await readFromNewActor(); // re-registers after a real Kernel restart
+
+    // Create real closed Coding actors in the authorized workspace. Reflection
+    // uses the actual Kernel protocol, with only its upstream model mocked.
+    await memory("revoke", "entry", (await memory("show")).entries[0].entry_id);
+    requests.length = 0;
+    await run(workspace, "--memory-project", "alpha");
+    expect(JSON.stringify(requests[0]?.messages)).not.toContain("<project_memory>");
+    const secret = "sk-proj-private-fixture-1234567890";
+    const quote = "The isolated test suite completed successfully.";
+    const ids: string[] = [];
+    const refs: { session_id: string; entry_id: string }[] = [];
+    const preview = (sessionIds: string[]) => memory("reflect", "--from-sessions", sessionIds.join(","), "default", "--preview");
+    for (let i = 0; i < 3; i++) {
+      const spawned = actorId((await coding(workspace, `${quote} Run ${i}. OPENAI_API_KEY=${secret}`)).stdout);
+      if (i === 0) await expect(preview([spawned])).rejects.toThrow("is not closed");
+      const { entries } = await host.client.actors.entries({ actor_id: spawned, after_seq: 0, limit: 100 });
+      const user = entries.find(entry => entry.kind === "conversation.user_msg");
+      if (!user) throw new Error("Real Coding user message was not persisted");
+      refs.push({ session_id: spawned, entry_id: user.entry_id });
+      await host.client.actors.kill(spawned, "close acceptance fixture");
+      for (let attempts = 0; attempts < 100; attempts++) {
+        if ((await host.client.actors.get(spawned)).actor.status === "TERMINATED") break;
+        await delay(25);
+      }
+      ids.push(spawned);
+    }
+    const foreign = actorId((await coding(unrelated, quote)).stdout);
+    await expect(preview([foreign])).rejects.toThrow("outside the authorized Coding project workspace");
+    const manifest = await preview(ids);
+    expect(manifest).toMatchObject({ session_count: 3, window_count: 3, redaction_count: 3 });
+    expect(reflectionRequests).toHaveLength(0);
+    const reflectArgs = ["reflect", "--from-sessions", ids.join(","), "default", "--approve-export"];
+    await expect(memory(...reflectArgs, "wrong-digest")).rejects.toThrow("approval digest mismatched");
+    expect(reflectionRequests).toHaveLength(0);
+    // Kill the controller after one sanitized read has reached the model.
+    // No source snapshot may survive in the job or project directories.
+    let reachedRead!: () => void;
+    let releaseRead!: () => void;
+    const atRead = new Promise<void>(ok => { reachedRead = ok; });
+    const releaseModel = new Promise<void>(ok => { releaseRead = ok; });
+    holdReflectionRead = async () => { reachedRead(); await releaseModel; };
+    reflectionActions.push({ action: "read", ...refs[0] });
+    const exitedCli = spawn(process.execPath, [
+      cli, "memory", "--project", "alpha", "--json", ...reflectArgs, manifest.manifest_digest,
+    ], { cwd: workspace, env: { ...process.env, DUYA_DATA_DIR: dataDir, TMPDIR: root } });
+    let crashLog = "";
+    exitedCli.stdout.resume();
+    exitedCli.stderr.on("data", bytes => { crashLog += bytes.toString(); });
+    const crash = new Promise<{ code: number | null; signal: NodeJS.Signals | null }>(ok =>
+      exitedCli.once("close", (code, signal) => ok({ code, signal })));
+    try {
+      await Promise.race([atRead, crash.then(() => { throw new Error(crashLog); })]);
+      exitedCli.kill("SIGKILL");
+      expect((await crash).signal).toBe("SIGKILL");
+      const reflection = /Reflection Actor: (\S+)/.exec(crashLog)?.[1];
+      if (!reflection) throw new Error("Reflection Actor was not identified");
+      await host.client.actors.kill(reflection, "clean up crash fixture");
+    } finally {
+      releaseRead();
+      exitedCli.kill("SIGKILL");
+    }
+    expect(await preview(ids)).toEqual(manifest);
+    const jobDirs = (await readdir(root)).filter(name => name.startsWith("dream-reflect-"));
+    for (const jobDir of jobDirs) expect(await readdir(path.join(root, jobDir))).toEqual(["p.sock"]);
+    expect((await readdir(path.join(dataDir, "memory"), { recursive: true }))
+      .filter(name => /staging|rollout|snapshot/i.test(name))).toEqual([]);
+    reflectionRequests.length = 0;
+    reflectionActions.push(...refs.map(ref => ({ action: "read", ...ref })), {
+      action: "finish", claims: [{
+        kind: "wiki", key: "wiki.acceptance", category: "convention", value: quote,
+        evidence: refs.map(ref => ({ ...ref, quote })), related_keys: [], checks: null,
+      }],
+    });
+    const staged = await memory(...reflectArgs, manifest.manifest_digest);
+    expect(reflectionRequests).toHaveLength(4);
+    expect(JSON.stringify(reflectionRequests)).toContain("[REDACTED]");
+    expect(JSON.stringify(reflectionRequests)).not.toContain(secret);
+    expect(await readdir(path.join(publishDir, "wiki"))).toEqual([]);
+    const reviewed = await memory("review", staged.candidate_id);
+    expect(JSON.stringify(reviewed)).not.toContain(secret);
+    await memory("apply", reviewed.candidate_id, reviewed.candidate_digest,
+      String(reviewed.base_version), String(reviewed.revocation_epoch));
+    const [wiki] = await readdir(path.join(publishDir, "wiki"));
+    expect(await readFile(path.join(publishDir, "wiki", wiki!), "utf8")).toContain(refs[0]!.entry_id);
+    expect(await readFile(path.join(publishDir, "summary.md"), "utf8")).toContain("wiki.acceptance");
+    expect((await readFile(database)).includes(secret)).toBe(false);
+    expect((await readdir(path.join(dataDir, "memory", "alpha"))).sort()).toEqual([
+      expect.stringMatching(/^\.published-[A-Za-z0-9]{6}$/), "published",
+    ]);
+    requests.length = 0;
+    await run(workspace, "--memory-project", "alpha");
+    expect(JSON.stringify(system(requests[0]!))).toContain("wiki.acceptance");
+    await memory("revoke", "source", refs[0]!.session_id, refs[0]!.entry_id);
+    expect(await readdir(path.join(publishDir, "wiki"))).toEqual([]);
+    requests.length = 0;
+    await run(workspace, "--memory-project", "alpha");
+    expect(JSON.stringify(system(requests[0]!))).not.toContain("wiki.acceptance");
   } finally {
     await host?.dispose();
     server.close();
     await rm(root, { recursive: true, force: true });
   }
-}, 45_000);
+}, 95_000);

@@ -223,6 +223,7 @@ export function createCodingActor(
     includeSearchTools: options.includeSearchTools,
   });
   const trapBarrierMode = options.trapBarrierMode ?? "all";
+  let startupMemoryPrompt: string | undefined;
   let preResolvedEffects = new Map<string, PreResolvedToolEffect>();
 
   async function reclaimTurnChildren(rt: RuntimeHandle<CodingControlState>, turnId: string | null): Promise<CodingControlState> {
@@ -448,11 +449,25 @@ export function createCodingActor(
           return context;
         };
         let admittedContext = await admitContext();
+        const visibleToolNames = new Set(registry.list().map(tool => tool.definition.name));
+        if (startupMemoryPrompt === undefined && grants.some(grant =>
+          grant.resource_pattern === "/ext/memory/project" && grant.policy === "allow" && grant.actions.includes("startup"),
+        )) {
+          // The host freezes this map for the Actor lease. Keep the resulting
+          // guidance in the static prefix across turns and tool visibility changes.
+          const reply = await rt.kernel.invoke("/ext/memory/project", "startup", {}, { onTrap: "return_pending" });
+          const value = reply.output;
+          const summary = value && typeof value === "object" && !Array.isArray(value) ? value.summary : undefined;
+          if (typeof summary !== "string" || Buffer.byteLength(summary) > 4096 || summary.split("\n").length > 61) {
+            throw new Error("Invalid project memory startup summary");
+          }
+          startupMemoryPrompt = renderProjectMemoryPrompt(visibleToolNames, summary);
+        }
         const assemble = () => buildCodingModelRequest({
           globalSystemPrompt: promptLayers.globalPrefix,
           sessionSystemPrompt: [
             promptLayers.sessionPrefix,
-            renderProjectMemoryPrompt(new Set(registry.list().map(tool => tool.definition.name))),
+            startupMemoryPrompt ?? renderProjectMemoryPrompt(visibleToolNames),
           ].filter(Boolean).join("\n\n"),
           projectRulesPrompt: promptLayers.projectRules,
           rt,

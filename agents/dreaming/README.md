@@ -1,10 +1,9 @@
-# Dreaming: local rules and isolated Kernel batch
+# Dreaming: project memory and isolated reflection
 
-A pre-integration experiment. Run on Node 22.13+ with its built-in SQLite and
-type stripping. Batch B adds the CLI workspace dependency and a supported
-`duya memory` command. The standalone Batch A command only
-accepts inputs marked as synthetic v1. **Use manufactured examples, not real
-session logs or credentials.** The format marker does not sanitize data.
+Use Node 22.13+ with its built-in SQLite and type stripping. The
+standalone Batch A command and the file-based inputs to Batch B accept
+synthetic fixtures. See the [host project pilot](../../apps/cli/src/commands/memory/host-project.md)
+for the trusted export from explicitly selected closed Coding sessions.
 
 From the repository root:
 
@@ -51,6 +50,29 @@ npm run -w @duya/cli build
 ./node_modules/.bin/tsc -p agents/dreaming/tsconfig.json
 npm test -- agents/dreaming apps/cli/src/commands/memory
 ```
+
+## Published Markdown views
+
+SQLite is the source of truth. After committing `apply`, `rule set`, either
+`revoke` command or `rollback`, the CLI rebuilds the approved Markdown view.
+`duya memory --project <id> render` reports and regenerates the canonical
+`$DUYA_DATA_DIR/memory/<id>/published/` view. Standalone commands using an
+explicit `--db <file>` publish to `<file>.view/published/`.
+
+The renderer writes a private sibling directory, atomically switches the
+`published` symlink and removes old generations. `MANIFEST.json` records the head,
+revocation epoch, summary truncation, approved entry count and SHA-256 for every
+Markdown file. Readers crossing a concurrent publication can retry using the new
+manifest. If a process dies between the SQLite commit and the filesystem switch,
+run `render` to refresh the view. A new opted-in Coding session also refreshes
+from SQLite before reading `summary.md`.
+
+`MEMORY.md` links to user rules, Wiki pages and notes. The 60-line, 4096-byte
+`summary.md` reserves space first for user rules, then lists Wiki, pitfalls and
+conventions, and scoped statuses. It references approved entry IDs for on-demand
+reads and always reports omissions. Pages stamp the active version and epoch.
+Do not edit generated files to update memory. Use the review and approval
+workflow or the explicit user rule command.
 
 ## Batch B: real Kernel, Linux only
 
@@ -137,7 +159,7 @@ or access to real sessions on an A+B checkout.
 | Evidence / searchable traces | `memory trace <sanitized-synthetic.json> <query>` | Operator-supplied fixture only. Existing revocations mask entries. No copy of the transcript is stored. |
 | Notes | `memory run` or `memory reflect`, then `review` / `apply` | Existing versioned SQLite review workflow; later evidence can supersede a stale note, and an explicit user rule cannot be overwritten. |
 | Wiki | `memory wiki [query]`, `memory page <topic> [offset]`, `memory note <entry-id>` | Topic navigation plus reviewed cross-session summaries under `wiki.*`; model-proposed semantic links are grounded in inspected notes. |
-| Startup context | `memory promotion <entry-id>`, `memory context <approved-promotions.json> [byte-budget]` | Reviewed content fingerprints only. Omits status notes, ignores missing/changed/revoked notes, defaults to 768 UTF-8 bytes and 3 notes. A consumer must explicitly opt in and pass this as context data, never as system policy. |
+| Startup context | `duya run --memory-project <id>` | Frozen, bounded `summary.md` from the approved head. The older manual selector remains available through `memory promotion` and `memory context`. |
 
 The library exports `openMemoryHierarchy(approvedViewSource, project, version?)` for a
 consumer that already has authorization to read a project’s approved notes. It pins the
@@ -192,10 +214,10 @@ for hierarchy reads; a previously issued startup context cannot be remotely reca
 Revocation is immediate for subsequent reads of current and older versions, not
 guaranteed physical deletion. Completed and confirmed failed jobs' disposable synthetic
 snapshots are removed; ambiguous or resumable snapshots remain for diagnosis or recovery.
-No production import is enabled in this branch. It would require the trusted C1 adapter,
-a lifecycle for retained snapshots/backups, and verification of physical deletion across
-SQLite/WAL, Kernel journals, exports, backups, and model-host retention. Deleting a
-memory entry or unlinking a staging file does not satisfy a physical-erasure promise.
+Real Coding reflection reconstructs its sanitized evidence in memory. Source
+revocation filters subsequent reads and invalidates pending review. Physical
+erasure across SQLite/WAL, Kernel journals, original sessions and model-host
+retention is outside this workflow.
 Startup context remains opt-in and already returned context cannot be recalled.
 
 ### Reproduce the layered smoke test
@@ -213,6 +235,16 @@ operator-approval fixture assertions, a source withdrawal, Wiki linking, and a s
 startup budget. It includes three model-answer cases under no memory, raw transcript,
 and hierarchy, only as a smoke test. No real Coding data, human approval timing, or
 statistically significant quality claim is inferred from this run.
+
+The foreground pilot also has a Fedora integration test that creates three
+closed Coding sessions through the real CLI and Kernel, runs the preview and
+approval workflow with a local model fixture, and verifies cold-start and source
+revocation:
+
+```sh
+DUYA_KERNELD_BIN="$PWD/kernel/target/debug/duya-kerneld" DUYA_REQUIRE_MEMORY_HOST_E2E=1 \
+  npm test -- apps/cli/src/commands/memory/host-project.e2e.test.ts
+```
 
 ### Reflection recovery and Provider ownership
 
