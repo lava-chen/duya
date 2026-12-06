@@ -66,6 +66,7 @@ import {
 } from "../../protocol.js";
 import { createCodingTools, type OutputLimitOptions } from "../tools/index.js";
 import { resolveOutputLimit } from "../tools/output-limit.js";
+import { renderProjectMemoryPrompt } from "../prompt/project-memory.js";
 import { createMemoryTools } from "../tools/memory.js";
 import { codingToolVisible } from "../tools/registry.js";
 import { turnTransition } from "../../turn-state.js";
@@ -449,7 +450,10 @@ export function createCodingActor(
         let admittedContext = await admitContext();
         const assemble = () => buildCodingModelRequest({
           globalSystemPrompt: promptLayers.globalPrefix,
-          sessionSystemPrompt: promptLayers.sessionPrefix,
+          sessionSystemPrompt: [
+            promptLayers.sessionPrefix,
+            renderProjectMemoryPrompt(new Set(registry.list().map(tool => tool.definition.name))),
+          ].filter(Boolean).join("\n\n"),
           projectRulesPrompt: promptLayers.projectRules,
           rt,
           entries: activeEntries,

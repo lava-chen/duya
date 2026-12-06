@@ -285,6 +285,7 @@ describe("Sovereign @duya/agent-coding actor", () => {
     expect(Array.isArray(modelRequests[0]?.system)).toBe(true);
     const sysParts = modelRequests[0]!.system as Array<{ text: string; cacheHint?: string }>;
     expect(sysParts[0]?.cacheHint).toBe("prefix_boundary");
+    expect(JSON.stringify(modelRequests[0]!.system)).not.toContain("<project_memory>");
     const tools = modelRequests[0]!.tools!;
     expect(tools.map((t) => t.name)).toEqual(["read", "write", "edit", "grep", "glob", "bash", "bash_status", "bash_stop", "process"]);
     expect(tools[tools.length - 1]?.cacheHint).toBe("prefix_boundary");
@@ -1232,6 +1233,7 @@ it("advertises and runs only explicitly granted Memory Provider actions in a Cod
   let message:ChannelMessage|null=makeMsg(1,{kind:"user_msg",content:[{type:"text",text:"Check project memory for checkpoint."}]});
   const invocations:string[]=[];
   let modelCalls=0;
+  const memorySystems: ModelCompleteRequest["system"][]=[];
   const kernel={
     actorId:"actor_coding_1",abortSignal:new AbortController().signal,
     actors:{async capabilities(){return [testGrant,memoryGrant];}},
@@ -1245,6 +1247,14 @@ it("advertises and runs only explicitly granted Memory Provider actions in a Cod
       }
       const request=args as unknown as ModelCompleteRequest;
       expect(request.tools?.filter(t=>t.name.startsWith("memory_")).map(t=>t.name)).toEqual(["memory_wiki"]);
+      memorySystems.push(request.system);
+      const system=JSON.stringify(request.system);
+      expect(system).toContain("<project_memory>");
+      expect(system).toContain("previous decisions");
+      expect(system).toContain("Skip it for self-contained work");
+      expect(system).toContain("memory_wiki");
+      expect(system).not.toContain("memory_trace");
+      expect(system).not.toContain("memory_propose");
       const first=++modelCalls===1;
       return {call_id:"model_"+modelCalls,effect_status:"confirmed",trap_id:null,output:{
         content:first?[{type:"tool_use",id:"m",name:"memory_wiki",input:{query:"checkpoint"}}]:[{type:"text",text:"Checkpoint topic found."}],
@@ -1255,4 +1265,6 @@ it("advertises and runs only explicitly granted Memory Provider actions in a Cod
   } as unknown as HarnessConnection;
   await runHarnessShell(kernel,createCodingActor({runtimeNotices:false}),{idleTimeoutMs:5});
   expect(invocations).toEqual(["/models/default:complete","/ext/memory/project:wiki","/models/default:complete"]);
+  expect(memorySystems).toHaveLength(2);
+  expect(memorySystems[0]).toEqual(memorySystems[1]);
 });
