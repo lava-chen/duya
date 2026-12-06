@@ -18,6 +18,7 @@
     "./runtime": "./dist/runtime/dispatch.mjs",
     "./reflect-worker-bundle": "./dist/reflect-worker.bundle.mjs",
     "./scope": "./dist/governance/scope.mjs",
+    "./redact": "./dist/redact.mjs",
     "./reflect-runtime": "./dist/runtime/reflect.mjs"
   },
   "scripts": {

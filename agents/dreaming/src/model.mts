@@ -3,7 +3,7 @@ import { createHash } from "node:crypto";
 export type SourceRef = { session_id: string; entry_id: string };
 export type Category = "convention" | "pitfall" | "status";
 export type Observation = { key: string; category: Category; value: string; observed_at: string };
-export type Entry = { entry_id: string; text: string; observation?: Observation };
+export type Entry = { entry_id: string; text: string; observed_at?: string; observation?: Observation };
 export type Turn = { turn_id: string; entries: Entry[] };
 export type Window = { session_id: string; segment_id: string; turns: Turn[] };
 export type Session = { session_id: string; segments: { segment_id: string; turns: Turn[] }[] };
@@ -57,17 +57,20 @@ function unique(seen: Set<string>, id: string, label: string): string {
   seen.add(id);
   return id;
 }
+function observedAt(value: unknown): string {
+  if (typeof value !== "string" || !/^\d{4}-\d{2}-\d{2}T\d\d:\d\d:\d\d(?:\.\d{3})?Z$/.test(value)) {
+    throw new Error("Invalid observed_at (expected UTC timestamp)");
+  }
+  const date = new Date(value);
+  const source = value.replace(/Z$/, value.includes(".") ? "Z" : ".000Z");
+  if (!Number.isFinite(date.getTime()) || date.toISOString() !== source) throw new Error("Invalid observed_at");
+  return date.toISOString();
+}
 export function observation(value: unknown): Observation {
   const row = fields(value, "observation");
   const category = row.category;
   if (category !== "convention" && category !== "pitfall" && category !== "status") throw new Error("Invalid category");
-  if (typeof row.observed_at !== "string" || !/^\d{4}-\d{2}-\d{2}T\d\d:\d\d:\d\d(?:\.\d{3})?Z$/.test(row.observed_at)) {
-    throw new Error("Invalid observed_at (expected UTC timestamp)");
-  }
-  const date = new Date(row.observed_at);
-  const source = row.observed_at.replace(/Z$/, row.observed_at.includes(".") ? "Z" : ".000Z");
-  if (!Number.isFinite(date.getTime()) || date.toISOString() !== source) throw new Error("Invalid observed_at");
-  return { key: identifier(row.key, "memory key"), category, value: prose(row.value, "observation value"), observed_at: date.toISOString() };
+  return { key: identifier(row.key, "memory key"), category, value: prose(row.value, "observation value"), observed_at: observedAt(row.observed_at) };
 }
 export function sourceRef(value: unknown): SourceRef {
   const row = fields(value, "source reference");
@@ -75,8 +78,18 @@ export function sourceRef(value: unknown): SourceRef {
 }
 
 export function parseInput(value: unknown): SyntheticInput {
+  return { format: "duya.dreaming.synthetic/v1", ...parseSessions(value, false) };
+}
+
+export function parseCodingInput(value: unknown) {
+  return parseSessions(value, true);
+}
+
+function parseSessions(value: unknown, trustedCoding: boolean) {
   const root = fields(value, "input");
-  if (root.format !== "duya.dreaming.synthetic/v1") throw new Error("Only synthetic v1 inputs are supported");
+  if (root.format !== (trustedCoding ? "duya.dreaming.coding-export/v1" : "duya.dreaming.synthetic/v1")) {
+    throw new Error(trustedCoding ? "Expected a trusted Coding export" : "Only synthetic v1 inputs are supported");
+  }
   const sessionIds = new Set<string>();
   const sessions = list(root.sessions, "sessions").map(raw => {
     const session = fields(raw, "session");
@@ -92,7 +105,8 @@ export function parseInput(value: unknown): SyntheticInput {
           return {
             entry_id: unique(entryIds, identifier(entry.entry_id, "entry_id"), "entry_id"),
             text: prose(entry.text, "entry text", 64 * 1024),
-            ...(entry.observation === undefined ? {} : { observation: observation(entry.observation) }),
+            ...(!trustedCoding && entry.observation !== undefined ? { observation: observation(entry.observation) } : {}),
+            ...(trustedCoding ? { observed_at: observedAt(entry.observed_at) } : {}),
           };
         });
         return { turn_id: unique(turnIds, identifier(turn.turn_id, "turn_id"), "turn_id"), entries };
@@ -101,5 +115,5 @@ export function parseInput(value: unknown): SyntheticInput {
     });
     return { session_id: unique(sessionIds, identifier(session.session_id, "session_id"), "session_id"), segments };
   });
-  return { format: root.format, project_id: identifier(root.project_id, "project_id"), sessions };
+  return { project_id: identifier(root.project_id, "project_id"), sessions };
 }

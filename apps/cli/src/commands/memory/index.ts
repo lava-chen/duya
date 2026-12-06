@@ -9,11 +9,19 @@ import { scopedStoreId, type MemoryScope } from "@duya/agent-dreaming/scope";
 import { runReflectionActor } from "@duya/agent-dreaming/reflect-runtime";
 import { MEMORY_PREFIX, startMemoryProvider, type MemorySession } from "@duya/agent-dreaming/provider";
 import { connectClient } from "@duya/client-sdk";
+import { digest } from "@duya/agent-dreaming/model";
+import { redactCredentials } from "@duya/agent-dreaming/redact";
+import { collectCodingEvidence } from "./coding-export.js";
+import { loadHostMemoryProject, openHostMemoryStore } from "./host-project.js";
 import { faultPoint, runDreaming } from "./dispatch.js";
 
-const usage = `duya memory --db <sqlite-file> --project <id> [--json] <command>
+const usage = `duya memory --project <id> [--db <standalone-sqlite-file>] [--json] <command>
+  init (uses owner-only host project policy and current workspace)
+  render
   run <synthetic-input.json> [--kernel-socket <path>]
   reflect <synthetic-input.json> <kernel-model-profile> [goal] [--resume-reflection <actor-id>]
+  reflect --from-sessions <id1,id2,...> <kernel-model-profile> [goal] --preview
+  reflect --from-sessions <id1,id2,...> <kernel-model-profile> [goal] --approve-export <manifest-digest>
   serve <operator-bindings.json> [--kernel-socket <path>]
   review <candidate-id>
   apply <candidate-id> <candidate-digest> <base-version> <revocation-epoch>
@@ -45,26 +53,41 @@ export async function runMemoryCommand(argv: string[], dataDir: string): Promise
   const { values, positionals } = parseArgs({ args: argv, allowPositionals: true, options: {
     db: { type: "string" }, project: { type: "string" }, json: { type: "boolean" }, version: { type: "string" },
     help: { type: "boolean", short: "h" }, "kernel-socket": { type: "string" },
-    "resume-reflection": { type: "string" },
+    "resume-reflection": { type: "string" }, "from-sessions": { type: "string" },
+    preview: { type: "boolean" }, "approve-export": { type: "string" },
   } });
   if (values.help) { process.stdout.write(usage); return; }
-  if (!values.db || !values.project) throw new Error("Both --db and --project are required. See duya memory --help.");
+  if (!values.project) throw new Error("--project is required. See duya memory --help.");
   const [op, ...args] = positionals;
   if(values["resume-reflection"]!==undefined&&op!=="reflect") throw new Error("--resume-reflection is only valid with reflect.");
-  const valid = (op === "run" || op === "review" || op === "rollback") && args.length === 1 ||
-    op === "serve" && args.length === 1 || op === "reflect" && args.length >= 2 && args.length <= 3 || op === "trace" && args.length === 2 || op === "wiki" && args.length <= 1 || op === "page" && args.length >= 1 && args.length <= 2 ||
+  const fromSessions = values["from-sessions"];
+  if (fromSessions !== undefined) {
+    if (op !== "reflect" || values.db !== undefined || Boolean(values.preview) === Boolean(values["approve-export"]) ||
+        (values.preview && values["resume-reflection"])) {
+      throw new Error("Session reflection requires host project policy and either --preview or --approve-export");
+    }
+  } else if (values.preview || values["approve-export"] !== undefined) {
+    throw new Error("Export flags require --from-sessions");
+  }
+  const valid = (op === "render" || op === "init" && values.db === undefined) && args.length === 0 || (op === "run" || op === "review" || op === "rollback") && args.length === 1 ||
+    op === "serve" && args.length === 1 || op === "reflect" && args.length >= (fromSessions === undefined ? 2 : 1) && args.length <= (fromSessions === undefined ? 3 : 2) || op === "trace" && args.length === 2 || op === "wiki" && args.length <= 1 || op === "page" && args.length >= 1 && args.length <= 2 ||
     (op === "note" || op === "promotion") && args.length === 1 || op === "context" && args.length >= 1 && args.length <= 2 ||
     op === "apply" && args.length === 4 || op === "show" && args.length <= 1 ||
     op === "rule" && args[0] === "set" && args.length === 3 ||
     op === "revoke" && (args[0] === "source" && args.length === 3 || args[0] === "entry" && args.length === 2);
   if (!valid) throw new Error("Invalid command or arguments. See duya memory --help.");
-  const db = resolve(values.db);
-  const store = new MemoryStore(db, values.project);
+  const project = values.db === undefined ? await loadHostMemoryProject(dataDir, values.project, process.cwd(), op === "init") : undefined;
+  const db = project?.database ?? resolve(values.db!);
+  const store = project ? openHostMemoryStore(project) : new MemoryStore(db, values.project);
   let out: unknown;
   try {
     const version=values.version===undefined ? undefined : number(values.version);
     const hierarchy=()=>openMemoryHierarchy(store,store.projectId,version);
     switch (op) {
+      case "init":
+      case "render":
+        out = store.renderPublished();
+        break;
       case "serve": {
         const config:unknown=readSynthetic(args[0]!);
         if(!Array.isArray(config)||!config.length||config.length>100) throw new Error("Expected a list of operator-owned actor bindings");
@@ -111,8 +134,31 @@ export async function runMemoryCommand(argv: string[], dataDir: string): Promise
         const socket=resolve(values["kernel-socket"]??process.env.DUYA_KERNEL_SOCKET??join(dataDir,"kernel.sock"));
         const client=await connectClient(socket);
         try {
+          let evidence: unknown;
+          let approvedCodingPlan: ReturnType<MemoryStore["planCodingEvidence"]> | undefined;
+          const [profile, goal] = fromSessions === undefined ? args.slice(1) : args;
+          if (fromSessions === undefined) {
+            evidence = readSynthetic(args[0]!);
+          } else {
+            if (goal && redactCredentials(goal).count) throw new Error("Reflection goal contains credential-like text");
+            const exported = await collectCodingEvidence(client.actors, project!, store.projectId, fromSessions.split(","));
+            approvedCodingPlan = store.planCodingEvidence(exported.evidence);
+            if (!approvedCodingPlan.windows.length) throw new Error("No non-revoked Coding evidence to reflect");
+            const sessionCount = new Set(approvedCodingPlan.windows.map(w => w.window.session_id)).size;
+            const manifest = {
+              project_id: values.project, model_profile: profile!, session_count: sessionCount,
+              window_count: approvedCodingPlan.windows.length, redaction_count: exported.redactions,
+              manifest_digest: digest([exported.digest, socket, profile, goal ?? null, exported.redactions, approvedCodingPlan.revocation_epoch,
+                approvedCodingPlan.windows.map(w => w.window_digest)]),
+            };
+            if (values.preview) { out = manifest; break; }
+            process.stderr.write(JSON.stringify(manifest) + "\n");
+            if (values["approve-export"] !== manifest.manifest_digest) {
+              throw new Error("Export changed or approval digest mismatched. Preview again before reflection.");
+            }
+          }
           const bundle=readFileSync(new URL(import.meta.resolve("@duya/agent-dreaming/reflect-worker-bundle")),"utf8");
-          out=await runReflectionActor(client,store,readSynthetic(args[0]!),{bundle,profile:args[1]!,goal:args[2],
+          out=await runReflectionActor(client,store,evidence,{bundle,profile:profile!,goal,approvedCodingPlan,
             resumeActorId:values["resume-reflection"],onAssignedActor:id=>{process.stderr.write(`Reflection Actor: ${id}\n`);}});
         } finally {client.close();}
         break;

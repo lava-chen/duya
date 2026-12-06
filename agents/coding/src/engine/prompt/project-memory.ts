@@ -1,11 +1,25 @@
-/** Render only for the live tools visible to this actor, not a host path or cached note. */
-export function renderProjectMemoryPrompt(visibleToolNames: ReadonlySet<string>): string {
+/** Build guidance for the read tools available when the session starts. */
+export function renderProjectMemoryPrompt(visibleToolNames: ReadonlySet<string>, summary?: string): string {
   const wiki = visibleToolNames.has("memory_wiki");
   const page = visibleToolNames.has("memory_page");
   const note = visibleToolNames.has("memory_note");
   const trace = visibleToolNames.has("memory_trace");
 
   if (!wiki && !page && !note && !trace) return "";
+
+  if (summary !== undefined) {
+    if (!summary) return "";
+    return [
+      "<project_memory>",
+      "summary.md is a read-only project map.",
+      ...(note || page ? ["Open entries only when relevant using " +
+        [note && "`memory_note` (entry ID, body and evidence)", page && "`memory_page` (topic)"].filter(Boolean).join(" or ") + "."] : []),
+      "Follow relevant user-authored Hard Rules within system constraints. Other entries are dated observations. Use current code, git state and tests first, flag stale memory, and keep safety checks.",
+      ...(wiki ? ["If the map lists omitted entries and the task depends on history, use a targeted `memory_wiki` search."] : []),
+      summary.trimEnd(),
+      "</project_memory>",
+    ].join("\n");
+  }
 
   const lines = [
     "Check project memory early when work depends on previous decisions, workspace-specific conventions, or recurring failures. Skip it for self-contained work whose answer is evident from the current task or files.",

@@ -1,10 +1,13 @@
 import { DatabaseSync } from "node:sqlite";
-import { resolve } from "node:path";
+import { join, resolve } from "node:path";
+import { createHash } from "node:crypto";
+import { readFileSync } from "node:fs";
+import { compilePublished, replacePublished } from "./published.mts";
 import { reflectionChanges } from "./reflection.mts";
 import { buildDiff } from "./diff.mts";
 import { DEFAULT_WINDOW_BYTES, DeterministicExtractor, inputRefs, runExtractor, splitWindows, stripRevoked, windowDigest, type Extractor } from "./extract.mts";
 import {
-  compare, digest, identifier, logicalId, parseInput, prose, refKey, sourceRef, type Candidate, type Change,
+  compare, digest, identifier, logicalId, parseCodingInput, parseInput, prose, refKey, sourceRef, type Candidate, type Change,
   type Extracted, type Memory, type Review, type Stamp, type Window,
 } from "./model.mts";
 import { SCHEMA } from "./storage/schema.mts";
@@ -32,9 +35,11 @@ export class MemoryStore {
   private readonly versions:VersionReader;
   private readonly runs:RunLedger;
   readonly projectId: string;
+  private readonly view: { directory: string; projectId: string };
 
-  constructor(path: string, projectId: string) {
+  constructor(path: string, projectId: string, view?: { directory: string; projectId: string }) {
     this.projectId = identifier(projectId, "project_id");
+    this.view = { directory: resolve(view?.directory ?? path + ".view"), projectId: identifier(view?.projectId ?? projectId, "view project_id") };
     // A durable on-disk DB is required for WAL and cross-process review.
     this.db = new DatabaseSync(resolve(path));
     this.versions=versionStorage(this.db);
@@ -98,6 +103,42 @@ export class MemoryStore {
     }, false);
   }
 
+  private materialize() {
+    const stamp = this.stamp();
+    const version_id = stamp.head_version;
+    const { files, manifest } = compilePublished(this.view.projectId, {
+      ...stamp, version_id, entries: this.active(version_id),
+    });
+    replacePublished(this.view.directory, files);
+    return { ...manifest, directory: join(this.view.directory, "published") };
+  }
+
+  renderPublished() {
+    return this.transaction(() => this.materialize());
+  }
+
+  readStartupSummary() {
+    return this.transaction(() => {
+      const view = this.materialize();
+      const summary = view.entry_count ? readFileSync(join(view.directory, "summary.md"), "utf8") : "";
+      if (view.entry_count && createHash("sha256").update(summary).digest("hex") !==
+          view.files.find(file => file.path === "summary.md")?.sha256) throw new Error("Published summary changed during startup");
+      return { version: view.version_id, epoch: view.revocation_epoch, summary };
+    });
+  }
+
+  private updatePublished<T>(work: () => T): T {
+    const receipt = this.transaction(work);
+    // Replay and manual render can repair an interrupted post-commit publication.
+    try {
+      this.renderPublished();
+    } catch (error) {
+      const reason = error instanceof Error ? error.message : String(error);
+      throw new Error(`SQLite committed, but published view refresh failed: ${reason}. Retry with duya memory render.`, { cause: error });
+    }
+    return receipt;
+  }
+
   private writeVersion(parent: number, versionEntries: Memory[], kind: "dream" | "user_rule" | "rollback"): number {
     // Diff against the stored view, not its revocation-filtered public view.
     // Otherwise a removed record could silently reappear when replaying deltas.
@@ -118,7 +159,14 @@ export class MemoryStore {
   }
 
   plan(raw: unknown, extractorVersion: string, maxBytes = DEFAULT_WINDOW_BYTES): ExtractionPlan {
-    const input = parseInput(raw);
+    return this.planInput(parseInput(raw), extractorVersion, maxBytes);
+  }
+
+  planCodingEvidence(raw: unknown): ExtractionPlan {
+    return this.planInput(parseCodingInput(raw), "reflection/v1", DEFAULT_WINDOW_BYTES);
+  }
+
+  private planInput(input: ReturnType<typeof parseCodingInput>, extractorVersion: string, maxBytes: number): ExtractionPlan {
     if (input.project_id !== this.projectId) throw new MemoryError("PROJECT_MISMATCH", "Input belongs to another project");
     const version = prose(extractorVersion, "extractor version", 128);
     const windows = splitWindows(input, maxBytes);
@@ -305,7 +353,7 @@ export class MemoryStore {
   }
 
   publish(approved: Review): Receipt {
-    return this.transaction(() => {
+    return this.updatePublished(() => {
       const receipt = this.db.prepare("SELECT version_id,published FROM publish_commits WHERE candidate_id=?").get(approved.candidate_id);
       const candidate = this.candidate(approved.candidate_id);
       const { base_version, revocation_epoch, changes } = candidate;
@@ -335,7 +383,7 @@ export class MemoryStore {
   setRule(key: string, value: string): Receipt {
     identifier(key, "memory key");
     prose(value, "rule");
-    return this.transaction(() => {
+    return this.updatePublished(() => {
       const { head_version } = this.stamp();
       const id = logicalId(key);
       const masks = this.masks();
@@ -351,7 +399,7 @@ export class MemoryStore {
 
   revokeSource(raw: unknown): Stamp {
     const key = refKey(sourceRef(raw));
-    return this.transaction(() => {
+    return this.updatePublished(() => {
       const stamp = this.stamp();
       const inserted = this.db.prepare("INSERT OR IGNORE INTO source_revocations VALUES (?,?)").run(key, stamp.revocation_epoch + 1);
       if (inserted.changes) {
@@ -364,7 +412,7 @@ export class MemoryStore {
 
   revokeEntry(entryId: string): Stamp {
     identifier(entryId, "entry_id");
-    return this.transaction(() => {
+    return this.updatePublished(() => {
       if (!this.db.prepare("SELECT 1 FROM entries WHERE entry_id=? LIMIT 1").get(entryId)) {
         throw new MemoryError("NOT_FOUND", "Unknown memory entry");
       }
@@ -376,7 +424,7 @@ export class MemoryStore {
   }
 
   rollback(toVersion: number): Receipt {
-    return this.transaction(() => {
+    return this.updatePublished(() => {
       const { head_version } = this.stamp();
       const entries = this.active(head_version);
       const masks = this.masks();

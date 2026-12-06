@@ -18,7 +18,7 @@ export const DEFAULT_WINDOW_BYTES = 32 * 1024;
 export const inputRefs = (window: Window): SourceRef[] => window.turns.flatMap(turn =>
   turn.entries.map(entry => ({ session_id: window.session_id, entry_id: entry.entry_id })));
 
-export function splitWindows(input: SyntheticInput, maxBytes = DEFAULT_WINDOW_BYTES): Window[] {
+export function splitWindows(input: Pick<SyntheticInput, "sessions">, maxBytes = DEFAULT_WINDOW_BYTES): Window[] {
   if (!Number.isSafeInteger(maxBytes) || maxBytes < 1) throw new Error("Invalid window byte limit");
   const result: Window[] = [];
   for (const session of [...input.sessions].sort((a, b) => compare(a.session_id, b.session_id))) {

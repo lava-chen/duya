@@ -11,6 +11,7 @@ const usage = `node --experimental-strip-types apps/cli/src/commands/memory/loca
   rule set <key> <text>
   revoke source <session-id> <entry-id>
   revoke entry <entry-id>
+  render
   show [version]
   rollback <version>
 `;
@@ -39,7 +40,7 @@ export function runMemoryCommand(argv, write = text => process.stdout.write(text
   if (values.help) { write(usage); return; }
   if (!values.db || !values.project) throw new Error("Both --db and --project are required. See --help.");
   const [op, ...args] = positionals;
-  const valid = (op === "run" || op === "review" || op === "rollback") && args.length === 1 ||
+  const valid = op === "render" && args.length === 0 || (op === "run" || op === "review" || op === "rollback") && args.length === 1 ||
     op === "apply" && args.length === 4 ||
     op === "show" && args.length <= 1 ||
     op === "rule" && args[0] === "set" && args.length === 3 ||
@@ -59,6 +60,7 @@ export function runMemoryCommand(argv, write = text => process.stdout.write(text
         ? store.revokeSource({ session_id: args[1], entry_id: args[2] })
         : store.revokeEntry(args[1]); break;
       case "rollback": out = store.rollback(number(args[0])); break;
+      case "render": out = store.renderPublished(); break;
       case "show": out = store.show(args.length ? number(args[0]) : undefined); break;
       default: throw new Error("Unknown memory command");
     }
