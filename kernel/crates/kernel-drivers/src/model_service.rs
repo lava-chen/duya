@@ -300,6 +300,10 @@ impl ModelService {
         })
     }
 
+    pub(crate) fn max_concurrency(&self) -> usize {
+        self.config.max_concurrency
+    }
+
     pub fn endpoint(&self) -> &str {
         &self.config.endpoint
     }

@@ -101,15 +101,12 @@ impl ProviderRegistry {
         Ok(self.providers.write().await.remove(&norm).is_some())
     }
 
-    /// Auto-unmounts all `CurrentConnection` providers owned by a disconnected client.
+    /// Unmounts connection-scoped providers owned by a disconnected client.
     pub async fn unregister_by_connection(&self, connection_id: &str) -> Vec<String> {
         let mut map = self.providers.write().await;
         let to_remove: Vec<String> = map
             .iter()
-            .filter(|(_, p)| {
-                p.endpoint == ProviderEndpoint::CurrentConnection
-                    && p.owner_connection_id.as_deref() == Some(connection_id)
-            })
+            .filter(|(_, p)| p.owner_connection_id.as_deref() == Some(connection_id))
             .map(|(k, _)| k.clone())
             .collect();
         for k in &to_remove {
@@ -417,4 +414,39 @@ fn prefixes_overlap(a: &str, b: &str) -> bool {
 fn resource_matches_prefix(resource: &str, prefix: &str) -> bool {
     let base = prefix.trim_end_matches('/');
     resource == base || resource.starts_with(prefix)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn disconnect_releases_only_the_owners_provider() {
+        let registry = ProviderRegistry::new();
+        for (name, owner) in [
+            ("first", Some("first-connection")),
+            ("second", Some("second-connection")),
+            ("shared", None),
+        ] {
+            registry
+                .register(
+                    format!("/ext/{name}/"),
+                    ProviderEndpoint::UnixSocket {
+                        path: format!("/tmp/{name}.sock"),
+                    },
+                    vec![],
+                    owner.map(str::to_owned),
+                    None,
+                )
+                .await
+                .unwrap();
+        }
+        assert_eq!(
+            registry.unregister_by_connection("first-connection").await,
+            vec!["/ext/first/".to_string()]
+        );
+        assert!(!registry.has_provider_for("/ext/first/project").await);
+        assert!(registry.has_provider_for("/ext/second/project").await);
+        assert!(registry.has_provider_for("/ext/shared/project").await);
+    }
 }

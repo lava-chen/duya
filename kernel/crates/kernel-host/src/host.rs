@@ -2245,13 +2245,15 @@ impl KernelHost {
         owner_conn_id: Option<String>,
         reverse_invoke: Option<ReverseInvokeFn>,
     ) -> Result<JsonValue, KernelError> {
+        let connection_scoped = req.disconnect_with_owner.unwrap_or(false)
+            || matches!(&req.endpoint, duya_protocol::ProviderEndpoint::CurrentConnection);
         self.drivers
             .providers
             .register(
                 req.prefix.clone(),
                 req.endpoint,
                 req.descriptors,
-                owner_conn_id,
+                owner_conn_id.filter(|_| connection_scoped),
                 reverse_invoke,
             )
             .await?;
@@ -2271,6 +2273,7 @@ impl KernelHost {
             protocol_version: PROTOCOL_VERSION.to_string(),
             capabilities: vec![
                 "process-jobs-v1".into(),
+                "connection-scoped-providers-v1".into(),
                 "environment-first-v1".into(),
                 "grant-policy-update-v1".into(),
                 "network-policy-v1".into(),

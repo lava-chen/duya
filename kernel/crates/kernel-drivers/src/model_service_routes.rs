@@ -270,6 +270,16 @@ impl ModelServiceRoutes {
         }
     }
 
+    /// Confirm a route without disclosing service endpoints or launch commands.
+    pub fn matches_serial_local_route(&self, profile: &str, endpoint: &str) -> bool {
+        self.providers.values().any(|provider| {
+            provider.mode != ServiceMode::External
+                && provider.service.max_concurrency() == 1
+                && provider.profiles.contains_key(profile)
+                && provider.service.endpoint().trim_end_matches('/') == endpoint.trim_end_matches('/')
+        })
+    }
+
     pub fn status(&self) -> Vec<ProviderStatus<'_>> {
         self.providers
             .iter()

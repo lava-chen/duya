@@ -445,6 +445,23 @@ async fn handle_ws_connection(
             continue;
         }
 
+        if op == "resources.register_provider" {
+            match dispatch_client_op(
+                &host,
+                &client_id,
+                &op,
+                payload,
+                out_tx.clone(),
+                Arc::clone(&watch_tokens),
+            )
+            .await
+            {
+                Ok(value) => send_ok(&out_tx, id, value),
+                Err(error) => send_err(&out_tx, id, error),
+            }
+            continue;
+        }
+
         let h = Arc::clone(&host);
         let tx = out_tx.clone();
         let cid = client_id.clone();
@@ -626,6 +643,23 @@ async fn handle_connection(
             }
         }
 
+        if matches!(role, ConnRole::Client) && op == "resources.register_provider" {
+            match dispatch_client_op(
+                &host,
+                &conn_id,
+                &op,
+                payload,
+                out_tx.clone(),
+                Arc::clone(&watch_tokens),
+            )
+            .await
+            {
+                Ok(value) => send_ok(&out_tx, id, value),
+                Err(error) => send_err(&out_tx, id, error),
+            }
+            continue;
+        }
+
         // Dispatch concurrently so multiplexed calls (e.g. invoke + cancel_call + heartbeat) never block each other!
         let h = Arc::clone(&host);
         let tx = out_tx.clone();
@@ -656,7 +690,7 @@ async fn handle_connection(
         });
     }
 
-    // Connection closed: clean up watches, CurrentConnection providers, or active harness lease.
+    // Connection closed: clean up watches, connection-scoped providers, or active harness lease.
     for entry in watch_tokens.iter() {
         entry.value().cancel();
     }
@@ -708,6 +742,8 @@ fn is_client_op(op: &str) -> bool {
                 | "resources.grants"
                 | "resources.set_grant_policies"
                 | "resources.list"
+                | "models.services.status"
+                | "models.services.matches_serial_local_route"
         )
 }
 
@@ -1405,6 +1441,17 @@ async fn dispatch_client_op(
                 serde_json::to_value(host.handle_client_resolve_trap(client_id, req).await?)
                     .unwrap(),
             )
+        }
+        "models.services.matches_serial_local_route" => {
+            let profile = payload
+                .get("profile")
+                .and_then(JsonValue::as_str)
+                .unwrap_or_default();
+            let endpoint = payload
+                .get("endpoint")
+                .and_then(JsonValue::as_str)
+                .unwrap_or_default();
+            Ok(json!({ "matches": host.drivers.providers.model_services.matches_serial_local_route(profile, endpoint) }))
         }
         "models.services.status" => Ok(json!({ "providers": host.drivers.providers.model_services.status() })),
         "kernel.health" => Ok(serde_json::to_value(host.handle_health().await).unwrap()),

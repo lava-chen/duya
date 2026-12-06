@@ -2647,6 +2647,14 @@
             "$ref": "#/definitions/ResourceDescriptor"
           }
         },
+        "disconnect_with_owner": {
+          "description": "Release this mount when the registering client disconnects, including Unix endpoints.",
+          "default": null,
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
         "endpoint": {
           "$ref": "#/definitions/ProviderEndpoint"
         },

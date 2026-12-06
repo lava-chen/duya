@@ -513,6 +513,10 @@ pub struct RegisterProviderRequest {
     pub endpoint: ProviderEndpoint,
     #[serde(default)]
     pub descriptors: Vec<ResourceDescriptor>,
+    /// Release this mount when the registering client disconnects, including Unix endpoints.
+    #[serde(default)]
+    #[ts(optional)]
+    pub disconnect_with_owner: Option<bool>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, TS)]

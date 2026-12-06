@@ -2,4 +2,8 @@
 import type { ProviderEndpoint } from "./ProviderEndpoint.js";
 import type { ResourceDescriptor } from "./ResourceDescriptor.js";
 
-export type RegisterProviderRequest = { prefix: string, endpoint: ProviderEndpoint, descriptors: Array<ResourceDescriptor>, };
+export type RegisterProviderRequest = { prefix: string, endpoint: ProviderEndpoint, descriptors: Array<ResourceDescriptor>,
+/**
+ * Release this mount when the registering client disconnects, including Unix endpoints.
+ */
+disconnect_with_owner?: boolean, };
