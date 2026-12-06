@@ -1,0 +1,33 @@
+{
+  "name": "@duya/agent-dreaming",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    "./model": "./dist/model.mjs",
+    "./store": "./dist/store.mjs",
+    "./extract": "./dist/extract.mjs",
+    "./kernel-contract": "./dist/kernel-contract.mjs",
+    "./worker-bundle": "./dist/kernel-worker.bundle.mjs",
+    "./hierarchy": "./dist/hierarchy.mjs",
+    "./consolidate": "./dist/consolidate.mjs",
+    "./local-selector": "./dist/local-selector.mjs",
+    "./trace-search": "./dist/trace-search.mjs",
+    "./reflection": "./dist/reflection.mjs",
+    "./provider": "./dist/provider.mjs",
+    "./runtime": "./dist/runtime/dispatch.mjs",
+    "./reflect-worker-bundle": "./dist/reflect-worker.bundle.mjs",
+    "./scope": "./dist/governance/scope.mjs",
+    "./reflect-runtime": "./dist/runtime/reflect.mjs"
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.build.json && esbuild src/kernel-worker.mts --bundle --platform=node --target=node22 --format=esm --minify --outfile=dist/kernel-worker.bundle.mjs && esbuild src/runtime/reflect-worker.mts --bundle --platform=node --target=node22 --format=esm --minify --outfile=dist/reflect-worker.bundle.mjs"
+  },
+  "dependencies": {
+    "@duya/harness-sdk": "^0.1.0",
+    "@duya/protocol": "^0.1.0"
+  },
+  "devDependencies": {
+    "esbuild": "^0.27.0"
+  }
+}

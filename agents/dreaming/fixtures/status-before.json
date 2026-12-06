@@ -1,0 +1,33 @@
+{
+  "format": "duya.dreaming.synthetic/v1",
+  "project_id": "duya-fixture",
+  "sessions": [
+    {
+      "session_id": "status-before",
+      "segments": [
+        {
+          "segment_id": "task",
+          "complete": true,
+          "turns": [
+            {
+              "turn_id": "turn-1",
+              "complete": true,
+              "entries": [
+                {
+                  "entry_id": "status",
+                  "text": "Docker not tested yet.",
+                  "observation": {
+                    "key": "docker.acceptance",
+                    "category": "status",
+                    "value": "Docker not tested yet.",
+                    "observed_at": "2026-12-01T00:00:00Z"
+                  }
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}

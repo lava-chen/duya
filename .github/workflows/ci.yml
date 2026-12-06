@@ -108,6 +108,8 @@ jobs:
         run: |
           node scripts/check-tui-boundaries.mjs
           npx vitest run apps/cli/src/tui
+          npx vitest run agents/dreaming/src apps/cli/src/commands/memory/host-project.test.ts
+          node --test agents/dreaming/eval/eval.test.mjs scripts/dreaming-coding-eval.test.mjs
 
   kernel:
     name: Kernel (Rust + conformance)

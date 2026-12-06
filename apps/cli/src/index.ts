@@ -33,6 +33,7 @@ interface ParsedCli {
   startNewSession: boolean;
   actorId: string | null;
   harness: string | null;
+  memoryProject: string | null;
   permissions: CodingPermissionMode;
   inline: boolean;
   theme?: ThemeName;
@@ -72,6 +73,7 @@ function parseCli(argv: string[]): ParsedCli {
   let profile: ReturnType<typeof parseSecurityProfile> | undefined;
   let actorId: string | null = null;
   let harness: string | null = null;
+  let memoryProject: string | null = null;
   let permissions: CodingPermissionMode = "ask";
   let inline = false;
   let theme: ThemeName | undefined;
@@ -108,6 +110,10 @@ function parseCli(argv: string[]): ParsedCli {
       const name = args[++i];
       if (!name?.trim() || name.startsWith("-") || harness !== null) throw new Error("Expected one --harness <registered-name>");
       harness = name;
+    } else if (a === "--memory-project") {
+      const id = args[++i];
+      if (!id || id.startsWith("-") || memoryProject !== null) throw new Error("Expected one --memory-project <id>");
+      memoryProject = id;
     } else if (a === "--actor") {
       actorId = args[++i] ?? null;
     } else if (a === "--permissions") {
@@ -136,6 +142,10 @@ function parseCli(argv: string[]): ParsedCli {
   if (harness !== null && (command !== "session" || rest[0] !== "new" || actorId || print || prompt !== null || json)) {
     throw new Error("--harness is only supported by duya session new");
   }
+  if (memoryProject !== null && (command !== "run" || !prompt || actorId || roots.length ||
+      sandboxConfig || environmentTarget || (profile !== undefined && profile !== "read_only"))) {
+    throw new Error("--memory-project requires a fresh local read-only Coding run --prompt with no extra roots, actor, or sandbox overrides.");
+  }
   const startNewSession = profile !== undefined || roots.length > 0 || sandboxConfig !== undefined || environmentTarget !== undefined;
   if (startNewSession && actorId) throw new Error("Session isolation options require a new session. Remove --actor.");
   const environment = createLocalWorkspaceBinding(cwd, profile, roots.map((root) => path.resolve(root)));
@@ -153,7 +163,7 @@ function parseCli(argv: string[]): ParsedCli {
       deny_read: [...environment.overrides.deny_read, ...(overrides.deny_read ?? [])],
     };
   }
-  return { command, rest, prompt, json, cwd, actorId, harness, permissions, inline, theme, environment, startNewSession };
+  return { command, rest, prompt, json, cwd, actorId, harness, memoryProject, permissions, inline, theme, environment, startNewSession };
 }
 
 function printHelp(): void {
@@ -163,10 +173,12 @@ function printHelp(): void {
       "  duya [tui] [--actor <id>] [--cwd <dir>] [--theme dark|light] [--permissions ask|auto-approve] [--inline]",
       "  duya run --prompt <text> [--print|--json] [--actor <id>] [--cwd <dir>] [--permissions ask|auto-approve]",
       "  duya project [--id <project_id>] [--actor <id>] [--cwd <dir>] [--prompt <text>] [--model <profile>] [--policy auto|llm|scripted]",
+      "  duya run --prompt <text> --memory-project <authorized-id> [--cwd <dir>]",
       "  duya session <list|new|show|fork|cancel> [...]",
       "  duya session new --harness <registered-name> [--cwd <dir>]",
       "  New sessions: --profile workspace|host|read_only|strict --root <directory> (repeatable)",
       "  duya agent list",
+      "  duya memory <run|review|apply|show|rule|revoke|rollback> [...]",
       "  duya kernel <status|resources|model-services>",
       "  duya plugin list",
       "  duya mcp <list|add|test|enable|disable|remove> [...]",
@@ -187,6 +199,12 @@ async function main(): Promise<void> {
   }
   if (argv.length === 1 && argv[0] === "--help") {
     printHelp();
+    return;
+  }
+  // Memory operations do not bootstrap the Coding runtime or its providers.
+  if (argv[0] === "memory") {
+    const { runMemoryCommand } = await import("./commands/memory/index.js");
+    await runMemoryCommand(argv.slice(1), defaultDataDir());
     return;
   }
   // Standalone MCP commands use their own parser so command args after -- are preserved.
@@ -242,6 +260,12 @@ async function main(): Promise<void> {
     process.stderr.write(HOST_PROFILE_NOTICE + "\n");
   }
   const dataDir = defaultDataDir();
+  const memory = opts.memoryProject === null ? null : await import("./commands/memory/host-project.js");
+  const project = memory && opts.memoryProject !== null ? await memory.loadHostMemoryProject(dataDir, opts.memoryProject, opts.cwd) : null;
+  if (project) {
+    opts.cwd = project.workspace;
+    opts.environment = createLocalWorkspaceBinding(project.workspace, "read_only");
+  }
   const dist = resolveCliDistribution(opts.permissions, {
     enableMcpInstall: opts.command === "tui",
     dataDir,
@@ -258,6 +282,7 @@ async function main(): Promise<void> {
     dataDir,
     harnesses: dist.harnesses,
     defaultHarnessName: dist.defaultHarnessName,
+    ...(project ? { sandbox: "enforce" as const } : {}),
   });
   const presentedHost = { ...host, sessions: sessionPort(host.sessions.withPresentation(dist.presentation)) };
   try {
@@ -297,38 +322,21 @@ async function main(): Promise<void> {
       case "plugin":
         await runPluginCommand(host, opts.rest);
         return;
-      case "run":
-        if (opts.json) {
-          if (opts.prompt === null) {
-            throw new Error("`duya run --json` requires `--prompt <text>`");
-          }
-          await runJsonMode({
-            host: presentedHost,
-            codec: dist.codec,
-            cwd: opts.cwd,
-            environment: opts.environment,
-            prompt: opts.prompt,
-            actorId: opts.actorId,
-            grants: dist.grants,
-            harnessName: dist.defaultHarnessName,
-            protocol: dist.defaultProtocol,
-            traits: dist.defaultTraits,
-          });
-        } else {
-          await runPrintMode({
-            host: presentedHost,
-            codec: dist.codec,
-            cwd: opts.cwd,
-            environment: opts.environment,
-            prompt: opts.prompt,
-            actorId: opts.actorId,
-            grants: dist.grants,
-            harnessName: dist.defaultHarnessName,
-            protocol: dist.defaultProtocol,
-            traits: dist.defaultTraits,
-          });
-        }
+      case "run": {
+        const run = async (foregroundHost: typeof presentedHost) => {
+          if (opts.json && opts.prompt === null) throw new Error("`duya run --json` requires `--prompt <text>`");
+          const options = {
+            host: foregroundHost, codec: dist.codec, cwd: opts.cwd, environment: opts.environment,
+            prompt: opts.prompt, actorId: opts.actorId, grants: dist.grants,
+            harnessName: dist.defaultHarnessName, protocol: dist.defaultProtocol, traits: dist.defaultTraits,
+          };
+          if (opts.json && opts.prompt !== null) await runJsonMode({ ...options, prompt: opts.prompt });
+          else await runPrintMode(options);
+        };
+        if (memory && project) await memory.withHostMemoryProject(host, presentedHost, dist, project, run);
+        else await run(presentedHost);
         return;
+      }
       case "tui":
         await runInteractiveMode({
           startNewSession: opts.startNewSession,

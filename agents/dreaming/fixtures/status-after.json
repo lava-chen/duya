@@ -1,0 +1,33 @@
+{
+  "format": "duya.dreaming.synthetic/v1",
+  "project_id": "duya-fixture",
+  "sessions": [
+    {
+      "session_id": "status-after",
+      "segments": [
+        {
+          "segment_id": "task",
+          "complete": true,
+          "turns": [
+            {
+              "turn_id": "turn-1",
+              "complete": true,
+              "entries": [
+                {
+                  "entry_id": "status",
+                  "text": "Docker integration acceptance passed.",
+                  "observation": {
+                    "key": "docker.acceptance",
+                    "category": "status",
+                    "value": "Docker integration acceptance passed.",
+                    "observed_at": "2026-12-02T00:00:00Z"
+                  }
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}
