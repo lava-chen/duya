@@ -396,6 +396,27 @@ describe("fixture:alt-worker contract binding", () => {
       providerPluginId: "fixture:dreaming",
       resource: "/ext/memory/dreaming",
     });
+
+    // Kernel-trusted contractSlots and per-harness default grants are generated for external harnesses too.
+    expect(coordHarness.contractSlots?.coding).toMatchObject({
+      slot: "coding",
+      harness_template: "alt-worker",
+      provider_plugin_id: "fixture:alt-worker",
+    });
+    expect(coordHarness.contractSlots?.memory).toMatchObject({
+      slot: "memory",
+      kind: "resource",
+      resource: "/ext/memory/dreaming",
+    });
+    const coordGrants = dist.harnessGrants["fixture-coordinator"];
+    expect(coordGrants).toBeDefined();
+    expect(coordGrants?.find((g) => g.resource_pattern === "/actors" && g.actions.includes("spawn")))
+      .toMatchObject({
+        actions: ["spawn"],
+        constraints: { allowed_harnesses: ["alt-worker"] },
+      });
+    expect(coordGrants?.find((g) => g.resource_pattern === "/ext/memory/dreaming"))
+      .toMatchObject({ actions: ["query"], policy: "allow" });
   });
 
   it("blocks activation of harnesses with missing required dependencies or unresolvable entrypoints", () => {

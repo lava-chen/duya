@@ -35,6 +35,10 @@ class HarnessConnection {
     this._abortController = new AbortController();
     this._signalListeners = new Set();
     this._lastControlStateHash = null;
+    this._contractSlots = {};
+    this._bootstrapMounts = [];
+    this._bootstrapWorkspace = null;
+    this._bootstrapGrants = [];
     this._hbTimer = null;
     this._buffer = "";
     this._socket = null;
@@ -152,6 +156,12 @@ class HarnessConnection {
     if (res.checkpoint?.control_state !== undefined) {
       this._lastControlStateHash = hashJson(res.checkpoint.control_state);
     }
+    this._contractSlots = res.contract_slots && typeof res.contract_slots === "object"
+      ? { ...res.contract_slots }
+      : {};
+    this._bootstrapMounts = Array.isArray(res.mounts) ? [...res.mounts] : [];
+    this._bootstrapWorkspace = res.workspace ?? null;
+    this._bootstrapGrants = Array.isArray(res.grants) ? [...res.grants] : [];
     return res;
   }
 
@@ -287,8 +297,88 @@ class HarnessConnection {
     );
   }
 
+  contracts = {
+    list: () => ({ ...this._contractSlots }),
+    get: (slot) => this._contractSlots[slot] ?? null,
+    invoke: async (slot, action, args, options = {}) => {
+      const binding = this._contractSlots[slot];
+      if (!binding) {
+        throw makeHarnessError(`Contract slot "${slot}" is not bound`, "CAPABILITY_DENIED");
+      }
+      if (binding.kind === "harness" || !binding.resource) {
+        throw makeHarnessError(
+          `Contract slot "${slot}" is not a callable resource/service contract`,
+          "INVALID_ARGUMENT",
+        );
+      }
+      const allowed = binding.authority?.allowed_actions;
+      if (Array.isArray(allowed) && allowed.length > 0 && !allowed.includes(action)) {
+        throw makeHarnessError(
+          `Action "${action}" exceeds contract slot "${slot}" allowed_actions ceiling`,
+          "CAPABILITY_DENIED",
+        );
+      }
+      return this.invoke(binding.resource, action, args, options);
+    },
+  };
+
   actors = {
     spawn: (input, retry) => this._replayActorRequest(request => this.spawn(request), input, retry),
+    delegate: async (slot, input = {}, retry) => {
+      const binding = this._contractSlots[slot];
+      if (!binding) {
+        throw makeHarnessError(`Contract slot "${slot}" is not bound`, "CAPABILITY_DENIED");
+      }
+      if (binding.kind !== "harness" || !binding.harness_template) {
+        throw makeHarnessError(
+          `Contract slot "${slot}" is not a harness delegation target`,
+          "INVALID_ARGUMENT",
+        );
+      }
+      const effectiveReadOnly = Boolean(
+        input.readOnlyWorkspace || binding.authority?.read_only_workspace,
+      );
+      const mounts = input.mounts ?? deriveDelegatedMounts(
+        this._bootstrapWorkspace,
+        this._bootstrapMounts,
+        effectiveReadOnly,
+      );
+      const parentGrants = input.grants === undefined
+        ? (this._bootstrapGrants.length > 0 ? this._bootstrapGrants : await this.actors.capabilities())
+        : [];
+      const grants = input.grants ?? deriveDelegatedGrants(
+        parentGrants,
+        this.actorId,
+        binding.authority?.max_grants,
+        input.includeReceiptGrant !== false,
+      );
+      const supervision = input.supervision ?? {
+        on_parent_terminate: "cascade_kill",
+        on_parent_cancel: "propagate_cancel",
+        on_child_failure: "notify_parent",
+      };
+      const idempotencyKey = input.idempotencyKey ?? `delegate:${slot}:${crypto.randomUUID()}`;
+      const request = {
+        slot,
+        harness_template: binding.harness_template,
+        mounts,
+        grants,
+        ...(input.securityProfile !== undefined ? { security_profile: input.securityProfile } : {}),
+        budget: input.budget ?? null,
+        ...(input.budgetRatioBps !== undefined ? { budget_ratio_bps: input.budgetRatioBps } : {}),
+        supervision,
+        metadata: input.metadata ?? { slot, capability: binding.resolved_capability },
+        initial_message: input.initialMessage ?? null,
+        idempotency_key: idempotencyKey,
+      };
+      const reply = await this.actors.spawn(request, retry);
+      return {
+        ...reply,
+        slot,
+        harness_template: binding.harness_template,
+        capability: binding.resolved_capability,
+      };
+    },
     send: (input, retry) => this._replayActorRequest(request => this.send(request), input, retry),
     entries: input => this._call("actors.child_entries", input),
     wait: async ({ childActorIds, mode, correlationId, messageCorrelations, park }) => {
@@ -368,6 +458,123 @@ class HarnessConnection {
     if (this._hbTimer) clearInterval(this._hbTimer);
     this._socket?.end();
   }
+}
+
+function makeHarnessError(message, code) {
+  const err = new Error(message);
+  err.code = code;
+  return err;
+}
+
+function deriveDelegatedMounts(workspace, mounts, readOnly) {
+  if (workspace && Array.isArray(workspace.roots) && workspace.roots.length > 0) {
+    return workspace.roots.map((root) => ({
+      from_parent_path: root.path,
+      virtual_path: root.path,
+      mode: readOnly ? "read_only" : root.mode,
+    }));
+  }
+  if (Array.isArray(mounts) && mounts.length > 0) {
+    return mounts.map((mount) => ({
+      from_parent_path: mount.virtual_path,
+      virtual_path: mount.virtual_path,
+      mode: readOnly ? "read_only" : mount.mode,
+    }));
+  }
+  return [];
+}
+
+function patternCovers(parentPattern, childPattern) {
+  if (parentPattern === "*" || parentPattern === childPattern) return true;
+  if (parentPattern.endsWith("/*")) {
+    const prefix = parentPattern.slice(0, -1);
+    return childPattern.startsWith(prefix);
+  }
+  return false;
+}
+
+function actionMatches(allowedActions, action) {
+  return allowedActions.includes("*") || allowedActions.includes(action);
+}
+
+function intersectActions(parentActions, ceilingActions) {
+  if (ceilingActions.includes("*")) return [...parentActions];
+  if (parentActions.includes("*")) return [...ceilingActions];
+  return ceilingActions.filter((action) => parentActions.includes(action));
+}
+
+function deriveDelegatedGrants(parentGrants, parentActorId, maxGrants, includeReceiptGrant) {
+  const now = Date.now();
+  const active = parentGrants.filter(
+    (grant) =>
+      grant.policy !== "deny" &&
+      grant.revoked_at_ms === null &&
+      (grant.expires_at_ms === null || grant.expires_at_ms > now),
+  );
+  const derived = [];
+
+  if (Array.isArray(maxGrants)) {
+    for (const rule of maxGrants) {
+      for (const parent of active) {
+        const resourcePattern = patternCovers(parent.resource_pattern, rule.resource_pattern)
+          ? rule.resource_pattern
+          : patternCovers(rule.resource_pattern, parent.resource_pattern)
+            ? parent.resource_pattern
+            : null;
+        if (!resourcePattern) continue;
+        const actions = intersectActions(parent.actions, rule.actions);
+        if (actions.length === 0) continue;
+        derived.push({
+          resource_pattern: resourcePattern,
+          actions,
+          policy: parent.policy,
+          constraints: parent.constraints,
+          expires_at_ms: parent.expires_at_ms,
+        });
+      }
+    }
+  } else {
+    for (const parent of active) {
+      if (parent.resource_pattern === "/actors" || parent.resource_pattern.startsWith("/actors/")) {
+        continue;
+      }
+      derived.push({
+        resource_pattern: parent.resource_pattern,
+        actions: [...parent.actions],
+        policy: parent.policy,
+        constraints: parent.constraints,
+        expires_at_ms: parent.expires_at_ms,
+      });
+    }
+  }
+
+  if (includeReceiptGrant && parentActorId && !parentActorId.includes("/")) {
+    const receiptResource = `/actors/${parentActorId}`;
+    const alreadyCovered = derived.some(
+      (grant) =>
+        grant.resource_pattern === receiptResource &&
+        actionMatches(grant.actions, "send") &&
+        grant.policy === "allow",
+    );
+    if (!alreadyCovered) {
+      const receiptParent = active.find(
+        (parent) =>
+          patternCovers(parent.resource_pattern, receiptResource) &&
+          actionMatches(parent.actions, "send"),
+      );
+      if (receiptParent) {
+        derived.push({
+          resource_pattern: receiptResource,
+          actions: ["send"],
+          policy: receiptParent.policy,
+          constraints: receiptParent.constraints,
+          expires_at_ms: receiptParent.expires_at_ms,
+        });
+      }
+    }
+  }
+
+  return derived;
 }
 
 function hashJson(v) {

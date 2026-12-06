@@ -15,6 +15,7 @@ import type { HarnessCommandRegistration, LocalHostHandle } from "@duya/client/h
 import type { AgentCommandDescriptor } from "@duya/agent-coding/presentation";
 import type { GrantSpec } from "@duya/protocol";
 import {
+  buildAgentSessionGrants,
   formatContractDiagnostic,
   parsePluginManifest,
   resolveContractBindings,
@@ -91,6 +92,8 @@ export interface CliDistributionContext {
   readonly bundledPluginDirs: ReadonlyArray<string>;
   readonly harnesses: HarnessCommandRegistration[];
   readonly grants: GrantSpec[];
+  /** Per-harness Kernel session grants derived for every active registered harness (built-in and external). */
+  readonly harnessGrants: Readonly<Record<string, GrantSpec[]>>;
   readonly agentClientCommands: ReadonlyArray<AgentCommandDescriptor>;
   readonly defaultHarnessName: string;
   readonly defaultProtocol: string;
@@ -129,25 +132,53 @@ export function resolveCliDistribution(
   const defaultHarness = resolveCodingAgentHarness({
     enableMcpInstall: options.enableMcpInstall,
   });
-  // Inject consumer-scoped Binding Plans uniformly into every active harness
-  // (built-in and external) via `AGENT_CONTRACT_BINDINGS`.
-  const harnesses: HarnessCommandRegistration[] = resolveActiveHarnessRegistrations({
+  // Register every active harness with both Kernel-trusted `contractSlots` and
+  // consumer-scoped `AGENT_CONTRACT_BINDINGS` env injection.
+  const activeRegistrations = resolveActiveHarnessRegistrations({
     plugins,
     resolution: contractResolution,
     baseRegistrations: {
       [codingPluginManifest.id]: defaultHarness,
     },
-  }).map(({ name, spec }) => ({ name, spec }));
+  });
+  const harnesses: HarnessCommandRegistration[] = activeRegistrations.map(
+    ({ name, spec, contractSlots }) => ({
+      name,
+      spec,
+      ...(contractSlots ? { contractSlots } : {}),
+    }),
+  );
+  const codingGrants = buildCodingGrants(permissionMode, {
+    contractPlan: contractResolution.plan,
+    consumerPluginId: codingPluginManifest.id,
+  });
+  const pluginsById = new Map(plugins.map((plugin) => [plugin.manifest.id, plugin]));
+  const defaultResourcePolicy = permissionMode === "auto-approve" ? "allow" : "ask";
+  const harnessGrants: Record<string, GrantSpec[]> = {};
+  for (const reg of activeRegistrations) {
+    if (reg.pluginId === codingPluginManifest.id) {
+      harnessGrants[reg.name] = codingGrants;
+      continue;
+    }
+    const plugin = pluginsById.get(reg.pluginId);
+    if (!plugin) continue;
+    harnessGrants[reg.name] = buildAgentSessionGrants(
+      plugin.manifest,
+      contractResolution.plan,
+      {
+        defaultResourcePolicy,
+        resourcePolicies: { "/fs": "allow" },
+      },
+    );
+  }
   return {
     defaultTuiExtension: loadBundledAgentTuiExtension,
     presentation: codingPresentation,
     codec: { encodeInput: encodeCodingInput, turnCompletion: readTurnCompletion, submittedTurn: readSubmittedTurn },
     bundledPluginDirs: resolveBundledPluginDirs(),
     harnesses,
-    grants: buildCodingGrants(permissionMode, {
-      contractPlan: contractResolution.plan,
-      consumerPluginId: codingPluginManifest.id,
-    }),
+    grants: codingGrants,
+    harnessGrants,
     agentClientCommands: [codingPermissionCommand],
     defaultHarnessName: defaultHarness.name,
     defaultProtocol: codingAgentManifest.protocol.id,

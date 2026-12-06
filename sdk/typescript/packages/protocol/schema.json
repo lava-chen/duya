@@ -561,6 +561,16 @@
             }
           ]
         },
+        "contract_slots": {
+          "description": "Trusted contract slot bindings registered for this actor's harness template.",
+          "type": [
+            "object",
+            "null"
+          ],
+          "additionalProperties": {
+            "$ref": "#/definitions/ContractSlotBindingRecord"
+          }
+        },
         "entries": {
           "type": "array",
           "items": {
@@ -1267,6 +1277,69 @@
           "type": "boolean"
         },
         "terminal_result": true
+      }
+    },
+    "ContractSlotBindingRecord": {
+      "description": "Trusted contract slot binding owned by a registered harness template.",
+      "type": "object",
+      "required": [
+        "capability",
+        "kind",
+        "provider_plugin_id",
+        "resolved_capability",
+        "slot"
+      ],
+      "properties": {
+        "actions": {
+          "type": [
+            "array",
+            "null"
+          ],
+          "items": {
+            "type": "string"
+          }
+        },
+        "authority": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/SlotAuthorityCeiling"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "capability": {
+          "type": "string"
+        },
+        "harness_template": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "kind": {
+          "type": "string"
+        },
+        "optional": {
+          "default": false,
+          "type": "boolean"
+        },
+        "provider_plugin_id": {
+          "type": "string"
+        },
+        "resolved_capability": {
+          "type": "string"
+        },
+        "resource": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "slot": {
+          "type": "string"
+        }
       }
     },
     "EffectFailureEvent": {
@@ -2749,6 +2822,65 @@
         "system"
       ]
     },
+    "SlotAuthorityCeiling": {
+      "description": "Trusted slot-level authority ceiling registered by the host control plane and enforced by the Kernel during slot-targeted delegation.",
+      "type": "object",
+      "properties": {
+        "allowed_actions": {
+          "description": "Optional action ceiling for non-harness resource/service contract slots.",
+          "type": [
+            "array",
+            "null"
+          ],
+          "items": {
+            "type": "string"
+          }
+        },
+        "max_grants": {
+          "description": "When present, every non-deny child grant (aside from the exact parent receipt channel `/actors/<parent_id>` `send`) must be covered by at least one ceiling rule.",
+          "type": [
+            "array",
+            "null"
+          ],
+          "items": {
+            "$ref": "#/definitions/SlotGrantCeiling"
+          }
+        },
+        "max_spawn_depth": {
+          "description": "Optional cap on child `budget.max_spawn_depth`.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint32",
+          "minimum": 0.0
+        },
+        "read_only_workspace": {
+          "description": "When true, delegated children on this slot are restricted to read-only mounts/workspace.",
+          "default": false,
+          "type": "boolean"
+        }
+      }
+    },
+    "SlotGrantCeiling": {
+      "description": "One resource/action ceiling rule declared for a contract slot.",
+      "type": "object",
+      "required": [
+        "actions",
+        "resource_pattern"
+      ],
+      "properties": {
+        "actions": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "resource_pattern": {
+          "type": "string"
+        }
+      }
+    },
     "StateEntryDraft": {
       "type": "object",
       "required": [
@@ -2972,7 +3104,6 @@
     "SyscallSpawnRequest": {
       "type": "object",
       "required": [
-        "harness_template",
         "idempotency_key"
       ],
       "properties": {
@@ -3004,6 +3135,8 @@
           }
         },
         "harness_template": {
+          "description": "Target harness template name. May be empty when `slot` is provided so the Kernel resolves the target from the parent's trusted contract binding table.",
+          "default": "",
           "type": "string"
         },
         "idempotency_key": {
@@ -3029,6 +3162,13 @@
             {
               "type": "null"
             }
+          ]
+        },
+        "slot": {
+          "description": "Optional contract slot name resolved against the parent's trusted binding table.",
+          "type": [
+            "string",
+            "null"
           ]
         },
         "supervision": {

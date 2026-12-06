@@ -156,6 +156,60 @@ pub enum HarnessSpec {
     RemoteWorker { pool: String },
 }
 
+/// One resource/action ceiling rule declared for a contract slot.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema, TS)]
+pub struct SlotGrantCeiling {
+    pub resource_pattern: String,
+    pub actions: Vec<String>,
+}
+
+/// Trusted slot-level authority ceiling registered by the host control plane
+/// and enforced by the Kernel during slot-targeted delegation.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema, TS)]
+pub struct SlotAuthorityCeiling {
+    /// When present, every non-deny child grant (aside from the exact parent
+    /// receipt channel `/actors/<parent_id>` `send`) must be covered by at least
+    /// one ceiling rule.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub max_grants: Option<Vec<SlotGrantCeiling>>,
+    /// When true, delegated children on this slot are restricted to read-only mounts/workspace.
+    #[serde(default)]
+    pub read_only_workspace: bool,
+    /// Optional cap on child `budget.max_spawn_depth`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub max_spawn_depth: Option<u32>,
+    /// Optional action ceiling for non-harness resource/service contract slots.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub allowed_actions: Option<Vec<String>>,
+}
+
+/// Trusted contract slot binding owned by a registered harness template.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema, TS)]
+pub struct ContractSlotBindingRecord {
+    pub slot: String,
+    pub capability: String,
+    pub resolved_capability: String,
+    pub kind: String,
+    pub provider_plugin_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub harness_template: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub resource: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub actions: Option<Vec<String>>,
+    #[serde(default)]
+    pub optional: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub authority: Option<SlotAuthorityCeiling>,
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema, TS)]
 pub struct BudgetSpec {
     /// Maximum number of durable checkpoint advances.

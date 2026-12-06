@@ -2,7 +2,7 @@
 
 use duya_protocol::{
     BudgetSpec, CapabilityGrant, ChildMountSpec, GrantConstraints, GrantPolicy, GrantSpec,
-    KernelError, KernelErrorCode, MountMode, MountSpec, TimestampMs, UsageTotals,
+    KernelError, KernelErrorCode, MountMode, MountSpec, SlotGrantCeiling, TimestampMs, UsageTotals,
 };
 
 use crate::mounts::{normalize_virtual_path, resolve_mount};
@@ -213,6 +213,50 @@ pub fn validate_child_grants(
                 format!(
                     "child grant for '{}' exceeds parent authority",
                     child.resource_pattern
+                ),
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// Validates that every non-deny child grant requested for a contract slot stays
+/// within the slot's trusted `max_grants` ceiling.
+///
+/// The exact supervising parent receipt channel (`/actors/<parent_actor_id>` with
+/// action `["send"]`) is implicitly permitted so a delegated child can always return
+/// results to its parent without embedding dynamic actor IDs in static manifests.
+pub fn validate_slot_grants_ceiling(
+    slot: &str,
+    ceiling: &[SlotGrantCeiling],
+    child_grants: &[GrantSpec],
+    parent_actor_id: &str,
+) -> Result<(), KernelError> {
+    let parent_receipt_resource = format!("/actors/{parent_actor_id}");
+    for child in child_grants {
+        if child.policy == GrantPolicy::Deny {
+            continue;
+        }
+        if child.resource_pattern == parent_receipt_resource
+            && child.actions.len() == 1
+            && child.actions[0] == "send"
+        {
+            continue;
+        }
+        let covered = ceiling.iter().any(|rule| {
+            pattern_covers(&rule.resource_pattern, &child.resource_pattern)
+                && !child.actions.is_empty()
+                && child
+                    .actions
+                    .iter()
+                    .all(|action| action_matches(&rule.actions, action))
+        });
+        if !covered {
+            return Err(KernelError::new(
+                KernelErrorCode::CapabilityDenied,
+                format!(
+                    "child grant for '{}' exceeds contract slot '{}' max_grants ceiling",
+                    child.resource_pattern, slot
                 ),
             ));
         }
@@ -857,6 +901,91 @@ mod tests {
         // Exceeding global cap must fail.
         assert_eq!(
             attenuate_spawn_depth(DEFAULT_MAX_SPAWN_DEPTH, None, None)
+                .unwrap_err()
+                .code,
+            KernelErrorCode::CapabilityDenied
+        );
+    }
+
+    #[test]
+    fn test_slot_grant_ceiling_enforcement() {
+        let ceiling = vec![
+            SlotGrantCeiling {
+                resource_pattern: "/models/*".into(),
+                actions: vec!["*".into()],
+            },
+            SlotGrantCeiling {
+                resource_pattern: "/fs".into(),
+                actions: vec!["stat".into(), "read".into(), "readdir".into()],
+            },
+        ];
+
+        // Grants within ceiling + exact parent receipt channel succeed.
+        let allowed = vec![
+            GrantSpec {
+                resource_pattern: "/models/default".into(),
+                actions: vec!["complete".into()],
+                policy: GrantPolicy::Allow,
+                constraints: GrantConstraints::default(),
+                expires_at_ms: None,
+            },
+            GrantSpec {
+                resource_pattern: "/fs".into(),
+                actions: vec!["read".into()],
+                policy: GrantPolicy::Allow,
+                constraints: GrantConstraints::default(),
+                expires_at_ms: None,
+            },
+            GrantSpec {
+                resource_pattern: "/actors/act_parent".into(),
+                actions: vec!["send".into()],
+                policy: GrantPolicy::Allow,
+                constraints: GrantConstraints::default(),
+                expires_at_ms: None,
+            },
+        ];
+        assert!(validate_slot_grants_ceiling("worker", &ceiling, &allowed, "act_parent").is_ok());
+
+        // Action outside ceiling (`/fs` `write`) must fail.
+        let write_fs = vec![GrantSpec {
+            resource_pattern: "/fs".into(),
+            actions: vec!["write".into()],
+            policy: GrantPolicy::Allow,
+            constraints: GrantConstraints::default(),
+            expires_at_ms: None,
+        }];
+        assert_eq!(
+            validate_slot_grants_ceiling("worker", &ceiling, &write_fs, "act_parent")
+                .unwrap_err()
+                .code,
+            KernelErrorCode::CapabilityDenied
+        );
+
+        // Unlisted resource (`/process`) must fail.
+        let process_grant = vec![GrantSpec {
+            resource_pattern: "/process".into(),
+            actions: vec!["run".into()],
+            policy: GrantPolicy::Allow,
+            constraints: GrantConstraints::default(),
+            expires_at_ms: None,
+        }];
+        assert_eq!(
+            validate_slot_grants_ceiling("worker", &ceiling, &process_grant, "act_parent")
+                .unwrap_err()
+                .code,
+            KernelErrorCode::CapabilityDenied
+        );
+
+        // Receipt exemption only applies to exact parent `/actors/<parent_id>` `send`, never wildcard or other actor.
+        let other_actor = vec![GrantSpec {
+            resource_pattern: "/actors/act_other".into(),
+            actions: vec!["send".into()],
+            policy: GrantPolicy::Allow,
+            constraints: GrantConstraints::default(),
+            expires_at_ms: None,
+        }];
+        assert_eq!(
+            validate_slot_grants_ceiling("worker", &ceiling, &other_actor, "act_parent")
                 .unwrap_err()
                 .code,
             KernelErrorCode::CapabilityDenied

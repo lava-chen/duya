@@ -1,6 +1,6 @@
 //! In-memory active actor handles, harness template registry, and watch broadcaster.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
 use std::sync::atomic::AtomicI64;
 
@@ -9,8 +9,8 @@ use tokio::sync::{Notify, RwLock, broadcast, mpsc};
 use tokio_util::sync::CancellationToken;
 
 use duya_protocol::{
-    ActorId, CallId, CapabilityGrant, ConnectionId, EnvironmentBinding, HarnessSpec, JournalEvent,
-    JsonValue, LeaseEpoch, MountSpec, TrapDecision, TrapId, WireFrame,
+    ActorId, CallId, CapabilityGrant, ConnectionId, ContractSlotBindingRecord, EnvironmentBinding,
+    HarnessSpec, JournalEvent, JsonValue, LeaseEpoch, MountSpec, TrapDecision, TrapId, WireFrame,
 };
 
 /// Live in-memory handle for an `ACTIVE` (or `STARTING`) actor.
@@ -43,15 +43,37 @@ impl ActiveActorHandle {
     }
 }
 
+/// Control-plane registered harness template and its trusted contract slot bindings.
+#[derive(Debug, Clone)]
+pub struct RegisteredHarnessTemplate {
+    pub spec: HarnessSpec,
+    pub contract_slots: BTreeMap<String, ContractSlotBindingRecord>,
+}
+
 /// Control-plane registered named harness templates (`harnesses.register`).
 #[derive(Default)]
 pub struct HarnessTemplateRegistry {
-    templates: RwLock<HashMap<String, HarnessSpec>>,
+    templates: RwLock<HashMap<String, RegisteredHarnessTemplate>>,
 }
 
 impl HarnessTemplateRegistry {
     pub async fn register(&self, name: String, spec: HarnessSpec) {
-        self.templates.write().await.insert(name, spec);
+        self.register_with_slots(name, spec, BTreeMap::new()).await;
+    }
+
+    pub async fn register_with_slots(
+        &self,
+        name: String,
+        spec: HarnessSpec,
+        contract_slots: BTreeMap<String, ContractSlotBindingRecord>,
+    ) {
+        self.templates.write().await.insert(
+            name,
+            RegisteredHarnessTemplate {
+                spec,
+                contract_slots,
+            },
+        );
     }
 
     pub async fn unregister(&self, name: &str) -> bool {
@@ -59,6 +81,14 @@ impl HarnessTemplateRegistry {
     }
 
     pub async fn resolve(&self, name: &str) -> Option<HarnessSpec> {
+        self.templates
+            .read()
+            .await
+            .get(name)
+            .map(|entry| entry.spec.clone())
+    }
+
+    pub async fn resolve_entry(&self, name: &str) -> Option<RegisteredHarnessTemplate> {
         self.templates.read().await.get(name).cloned()
     }
 }

@@ -24,7 +24,7 @@ use kernel_core::{
     ParkParams, ReconcileEffectParams, ResolveTrapParams, ScheduleAlarmParams, SettleEffectKind,
     SettleEffectParams, SignalActorOutcome, SignalActorParams, SpawnChildParams,
     capability::ConstraintCheckContext, compute_request_hash, evaluate_capability, sha256_hex,
-    validate_child_mounts,
+    validate_child_mounts, validate_slot_grants_ceiling,
 };
 use kernel_drivers::{DispatchContext, DriverDispatcher, ReverseInvokeFn};
 use kernel_env_local::LocalEnvironmentProvider;
@@ -42,13 +42,14 @@ use duya_protocol::{
     EffectIntentRecord, EmitRequest, GrantId, GrantPolicy, GrantSpec, HarnessSpec, HeartbeatReply,
     HelloReply, HelloRequest, InvokeEffectStatus, InvokeReply, InvokeRequest, JournalEvent,
     JournalSeq, JsonValue, KernelError, KernelErrorCode, KernelHealthReply, LeaseEpoch,
-    ListAlarmsReply, OnTrapMode, OutOfBandSignal, PROTOCOL_VERSION, ParkReply, ParkRequest,
-    PushEvent, RegisterProviderRequest, ResolveEffectRequest, ResolveTrapReply, ResolveTrapRequest,
-    ResourceDescriptor, ScheduleAlarmRequest, SendChannelReply, SenderIdentity, SenderKind,
-    SetSecretRequest, SyscallCancelActorReply, SyscallCancelActorRequest, SyscallCapabilitiesReply,
-    SyscallListActorsReply, SyscallListActorsRequest, SyscallSendRequest, SyscallSpawnReply,
-    SyscallSpawnRequest, SyscallWaitActorsReply, SyscallWaitActorsRequest, TimestampMs,
-    TrapDecision, UsageTotals, VisibleMount, WireFrame,
+    ListAlarmsReply, MountMode, OnTrapMode, OutOfBandSignal, PROTOCOL_VERSION, ParkReply,
+    ParkRequest, PushEvent, RegisterProviderRequest, ResolveEffectRequest, ResolveTrapReply,
+    ResolveTrapRequest, ResourceDescriptor, ScheduleAlarmRequest, SendChannelReply,
+    SenderIdentity, SenderKind, SetSecretRequest, SyscallCancelActorReply,
+    SyscallCancelActorRequest, SyscallCapabilitiesReply, SyscallListActorsReply,
+    SyscallListActorsRequest, SyscallSendRequest, SyscallSpawnReply, SyscallSpawnRequest,
+    SyscallWaitActorsReply, SyscallWaitActorsRequest, TimestampMs, TrapDecision, UsageTotals,
+    VisibleMount, WireFrame,
 };
 
 use crate::state::{ActiveActorHandle, HarnessTemplateRegistry, WatchBroadcaster};
@@ -580,6 +581,15 @@ impl KernelHost {
             .as_ref()
             .map(|b| visible_workspace(b, &self.compile_opts))
             .transpose()?;
+        let contract_slots = match &snap.actor.harness_spec {
+            HarnessSpec::Template { name } => self
+                .templates
+                .resolve_entry(name)
+                .await
+                .map(|entry| entry.contract_slots)
+                .filter(|slots| !slots.is_empty()),
+            _ => None,
+        };
         Ok(BootstrapReply {
             checkpoint: snap.checkpoint,
             entries: snap.entries,
@@ -591,6 +601,7 @@ impl KernelHost {
             grants: snap.grants,
             budget: snap.actor.budget,
             usage: snap.actor.usage,
+            contract_slots,
         })
     }
 
@@ -1556,21 +1567,133 @@ impl KernelHost {
         {
             return Ok(reply);
         }
-        if self
-            .templates
-            .resolve(&req.harness_template)
-            .await
-            .is_none()
-        {
+        let parent = self.storage.get_actor(actor_id)?.ok_or_else(|| {
+            KernelError::new(KernelErrorCode::ActorNotFound, "parent actor not found")
+        })?;
+
+        // Look up trusted contract slot bindings owned by the parent actor's harness template.
+        let (parent_template_name, parent_slots) = match &parent.harness_spec {
+            HarnessSpec::Template { name } => (
+                Some(name.as_str()),
+                self.templates
+                    .resolve_entry(name)
+                    .await
+                    .map(|entry| entry.contract_slots)
+                    .unwrap_or_default(),
+            ),
+            _ => (None, BTreeMap::new()),
+        };
+
+        let mut child_budget = req.budget.unwrap_or_default();
+        let mut slot_read_only_workspace = false;
+
+        let target_template = if let Some(slot_name) = req.slot.as_deref() {
+            let trimmed_slot = slot_name.trim();
+            if trimmed_slot.is_empty() {
+                return Err(KernelError::new(
+                    KernelErrorCode::InvalidArgument,
+                    "contract slot name must be non-empty",
+                ));
+            }
+            let binding = parent_slots.get(trimmed_slot).ok_or_else(|| {
+                KernelError::new(
+                    KernelErrorCode::CapabilityDenied,
+                    format!("contract slot '{trimmed_slot}' is not bound for this harness"),
+                )
+            })?;
+            if binding.kind != "harness" {
+                return Err(KernelError::new(
+                    KernelErrorCode::InvalidArgument,
+                    format!("contract slot '{trimmed_slot}' is not a harness delegation target"),
+                ));
+            }
+            let bound_template = binding.harness_template.as_deref().ok_or_else(|| {
+                KernelError::new(
+                    KernelErrorCode::InvalidArgument,
+                    format!("contract slot '{trimmed_slot}' has no target harness template"),
+                )
+            })?;
+            if !req.harness_template.is_empty() && req.harness_template != bound_template {
+                return Err(KernelError::new(
+                    KernelErrorCode::CapabilityDenied,
+                    format!(
+                        "harness_template '{}' does not match contract slot '{trimmed_slot}' target '{bound_template}'",
+                        req.harness_template
+                    ),
+                ));
+            }
+            if let Some(authority) = &binding.authority {
+                if let Some(ceiling) = &authority.max_grants {
+                    validate_slot_grants_ceiling(trimmed_slot, ceiling, &req.grants, actor_id)?;
+                }
+                if authority.read_only_workspace {
+                    if req.mounts.iter().any(|m| m.mode == MountMode::ReadWrite) {
+                        return Err(KernelError::new(
+                            KernelErrorCode::CapabilityDenied,
+                            format!(
+                                "contract slot '{trimmed_slot}' requires read-only workspace mounts"
+                            ),
+                        ));
+                    }
+                    slot_read_only_workspace = true;
+                }
+                if let Some(slot_max_depth) = authority.max_spawn_depth {
+                    if let Some(requested_depth) = child_budget.max_spawn_depth {
+                        if requested_depth > slot_max_depth {
+                            return Err(KernelError::new(
+                                KernelErrorCode::CapabilityDenied,
+                                format!(
+                                    "child max_spawn_depth ({requested_depth}) exceeds contract slot '{trimmed_slot}' ceiling ({slot_max_depth})"
+                                ),
+                            ));
+                        }
+                    } else {
+                        let effective_cap = match parent.budget.max_spawn_depth {
+                            Some(parent_depth) if parent_depth > 0 => {
+                                slot_max_depth.min(parent_depth - 1)
+                            }
+                            _ => slot_max_depth,
+                        };
+                        child_budget.max_spawn_depth = Some(effective_cap);
+                    }
+                }
+            }
+            bound_template.to_string()
+        } else {
+            let trimmed_template = req.harness_template.trim();
+            if trimmed_template.is_empty() {
+                return Err(KernelError::new(
+                    KernelErrorCode::InvalidArgument,
+                    "either slot or harness_template is required",
+                ));
+            }
+            // Anti-bypass: any external harness bound to a contract slot (or any
+            // slot with an authority ceiling) must be delegated via `slot`.
+            let bypasses_slot = parent_slots.values().any(|binding| {
+                binding.kind == "harness"
+                    && binding.harness_template.as_deref() == Some(trimmed_template)
+                    && (parent_template_name != Some(trimmed_template)
+                        || binding.authority.is_some())
+            });
+            if bypasses_slot {
+                return Err(KernelError::new(
+                    KernelErrorCode::CapabilityDenied,
+                    format!(
+                        "harness template '{trimmed_template}' is bound to a contract slot and must be delegated via `slot`"
+                    ),
+                ));
+            }
+            trimmed_template.to_string()
+        };
+
+        if self.templates.resolve(&target_template).await.is_none() {
             return Err(KernelError::new(
                 KernelErrorCode::InvalidArgument,
                 "child harness template is not registered",
             ));
         }
-        let parent = self.storage.get_actor(actor_id)?.ok_or_else(|| {
-            KernelError::new(KernelErrorCode::ActorNotFound, "parent actor not found")
-        })?;
-        let (child_mounts, child_environment) = match &parent.environment {
+
+        let (mut child_mounts, mut child_environment) = match &parent.environment {
             Some(parent_env) => {
                 let child_env =
                     attenuate_child_binding(parent_env, &req.mounts, req.security_profile)?;
@@ -1628,6 +1751,16 @@ impl KernelHost {
             }
             None => (validate_child_mounts(&parent.mounts, &req.mounts)?, None),
         };
+        if slot_read_only_workspace {
+            for mount in &mut child_mounts {
+                mount.mode = MountMode::ReadOnly;
+            }
+            if let Some(env) = &mut child_environment {
+                for root in &mut env.workspace.roots {
+                    root.mode = MountMode::ReadOnly;
+                }
+            }
+        }
         let child_id = format!("act_{}", Ulid::new());
         self.broadcaster.record_lineage(actor_id, &child_id).await;
         let has_initial_message = req.initial_message.is_some();
@@ -1637,12 +1770,12 @@ impl KernelHost {
                 parent_actor_id: Some(actor_id.to_string()),
                 root_correlation_id: parent.root_correlation_id,
                 harness_spec: HarnessSpec::Template {
-                    name: req.harness_template,
+                    name: target_template,
                 },
                 mounts: child_mounts,
                 environment: child_environment,
                 grants: req.grants,
-                budget: req.budget.unwrap_or_default(),
+                budget: child_budget,
                 supervision: req.supervision,
                 metadata: req.metadata,
                 max_consecutive_failures: DEFAULT_MAX_CONSECUTIVE_FAILURES,
