@@ -85,7 +85,9 @@ incompatible Node/bwrap installation fails the job rather than broadening access
 **Durability.** Preparation is a short read transaction; cache misses are sent
 to the Actor outside SQLite and completed windows are checkpointed. A root
 Actor returns exactly one bounded, versioned entry in its terminal commit, not
-`terminal_result`. The CLI verifies terminal state, ownership, entry count,
+`terminal_result`. The CLI requires a final `ACTOR_TERMINATED` journal event with reason
+`terminal_commit`. Kernel also sets `kill_requested` during normal cleanup,
+so that flag alone does not identify a failed run. The CLI verifies ownership, entry count,
 run key, byte/item limits and full provenance before staging. The staging
 transaction rechecks the revocation epoch and records the completed intent
 with the cached extraction and candidate. User review/publish is separate.
@@ -114,9 +116,11 @@ DUYA_KERNELD_BIN="$PWD/kernel/target/debug/duya-kerneld" \
 
 The runner creates its own temporary daemon and synthetic data; it does not
 attach to the user's running Kernel or send remote network traffic. No sudo
-and no production state are needed. The four cases exercise spawn/replay and
+and no production state are needed. The core cases exercise spawn/replay and
 uncertain-intent recovery, publication replay after process death, same-policy
-isolated fixture denial checks, and size/count rejection at worker and Host.
+isolated fixture denial checks, and size/count rejection at worker and Host. Regression cases additionally
+reject a candidate committed before an external kill and inject a SIGKILL
+after window 1 to prove a new lease only processes windows 2 and 3.
 Failure is nonzero; the runner does not skip unavailable facilities. The
 explicit test variable `DUYA_DREAMING_TEST_FAULT` can kill only the CLI process
 under test at `after-preparing`, `after-spawn-before-ledger`, `after-spawned`,

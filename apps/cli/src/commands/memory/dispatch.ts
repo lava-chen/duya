@@ -6,10 +6,10 @@ import { acceptEntries, runKey, SNAPSHOT_LIMIT, SNAPSHOT_PATH, snapshotFor, type
 import { digest } from "@duya/agent-dreaming/model";
 import { DeterministicExtractor } from "@duya/agent-dreaming/extract";
 import type { MemoryStore } from "@duya/agent-dreaming/store";
-import type { ActorRecord, GrantSpec, HarnessSpec } from "@duya/protocol";
+import type { ActorRecord, GrantSpec, HarnessSpec, JournalEvent } from "@duya/protocol";
 import type { KernelClient } from "@duya/client-sdk";
 
-export type DreamingClient = Pick<KernelClient, "harnesses" | "actors" | "channels">;
+export type DreamingClient = Pick<KernelClient, "harnesses" | "actors" | "channels" | "journal">;
 export type Fault = "after-preparing" | "after-spawn-before-ledger" | "after-spawned" | "after-commit";
 export const SNAPSHOT_MOUNT = "/dream-input";
 const MAX_BUNDLE_BYTES = 96 * 1024;
@@ -77,6 +77,39 @@ function processAlive(pid: number): boolean {
   catch (error) { return (error as NodeJS.ErrnoException).code !== "ESRCH"; }
 }
 
+export function isTerminalCommit(actor: Pick<ActorRecord, "actor_id" | "last_journal_seq">, event: JournalEvent): boolean {
+  const payload = event.payload;
+  return event.actor_id === actor.actor_id && event.seq === actor.last_journal_seq &&
+    event.event_type === "ACTOR_TERMINATED" && payload !== null && typeof payload === "object" &&
+    !Array.isArray(payload) && payload.reason === "terminal_commit";
+}
+
+async function readTerminalEvent(client: DreamingClient, actor: ActorRecord): Promise<JournalEvent> {
+  // Kernel sets kill_requested for cleanup even on success. Only the final authoritative
+  // event distinguishes a terminal commit from an external kill or another exit.
+  let resolveEvent!: (event: JournalEvent) => void;
+  const event = new Promise<JournalEvent>(resolve => { resolveEvent = resolve; });
+  const watch = await client.journal.watch({
+    actor_id: actor.actor_id, from_seq: Math.max(0, actor.last_journal_seq - 1), include_ephemeral: false,
+  }, {
+    onEvent: item => {
+      if (item.actor_id === actor.actor_id && item.seq === actor.last_journal_seq) resolveEvent(item);
+    },
+  });
+  const timeout = new AbortController();
+  try {
+    return await Promise.race([
+      event,
+      sleep(2_000, undefined, { signal: timeout.signal }).then(() => {
+        throw new Error("Dreaming terminal journal event unavailable; retry collection");
+      }),
+    ]);
+  } finally {
+    timeout.abort();
+    await watch.unwatch().catch(() => {});
+  }
+}
+
 export async function runDreaming(
   store: MemoryStore, raw: unknown, clientFactory: () => Promise<DreamingClient & { close(): void }>,
   options: { db: string; socket: string; bundle: string; timeoutMs?: number },
@@ -123,7 +156,7 @@ export async function runDreaming(
     // Template registration is volatile across daemon restarts; the content-addressed name pins the executable and bundle.
     if (!reserved.fresh && actor.status !== "TERMINATED" && actor.status !== "FAILED") await client.harnesses.register(template, spec);
     if (run.status === "SPAWNED") {
-      if (actor.status === "FAILED" || actor.kill_requested) {
+      if (actor.status === "FAILED" || (actor.status !== "TERMINATED" && actor.kill_requested)) {
         store.advanceRun(key, "SPAWNED", "FAILED", { failure: "Known actor failed before dispatch" });
         throw new Error("Known Dreaming actor failed before dispatch");
       }
@@ -137,14 +170,16 @@ export async function runDreaming(
     }
     if (actor.status !== "TERMINATED" && actor.status !== "FAILED") throw new Error("Dreaming still in progress; rerun to resume collection");
 
-    if (actor.kill_requested || actor.status !== "TERMINATED") {
+    if (actor.status !== "TERMINATED") {
       store.advanceRun(key, "DISPATCHED", "FAILED", { failure: "Dreaming actor failed" });
       throw new Error("Dreaming actor failed");
     }
     // A lost RPC is not evidence of an invalid result. Leave DISPATCHED so collection can retry.
+    const terminal = await readTerminalEvent(client, actor);
     const packet = await client.actors.entries({ actor_id: actorId, after_seq: 0, limit: 2 });
     let results;
     try {
+      if (!isTerminalCommit(actor, terminal)) throw new Error("Dreaming actor did not finish with a terminal commit");
       if (packet.actor_id !== actorId || packet.cp_seq !== actor.latest_cp_seq || packet.actor_last_entry_seq !== 1 ||
           packet.entries.length !== 1 || packet.entries[0]?.actor_id !== actorId || packet.entries[0].entry_id !== packet.head_entry_id) {
         throw new Error("Dreaming requires exactly one committed terminal result entry");

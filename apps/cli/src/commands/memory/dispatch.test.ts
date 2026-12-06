@@ -5,7 +5,7 @@ import { expect, it } from "vitest";
 import { DeterministicExtractor } from "@duya/agent-dreaming/extract";
 import { runKey, snapshotFor } from "@duya/agent-dreaming/kernel-contract";
 import { MemoryStore } from "@duya/agent-dreaming/store";
-import { dreamingGrant, isolatedSpec, persistSnapshot, runDreaming, type DreamingClient } from "./dispatch.js";
+import { dreamingGrant, isTerminalCommit, isolatedSpec, persistSnapshot, runDreaming, type DreamingClient } from "./dispatch.js";
 
 const input = JSON.parse(readFileSync(new URL("../../../../../agents/dreaming/fixtures/pitfall.json", import.meta.url), "utf8"));
 
@@ -34,4 +34,15 @@ it("fails closed on a PREPARING intent that cannot be reconciled; never spawns a
     expect(polls).toBe(1);
     expect(store.lookupRun(key)?.status).toBe("NEEDS_INVESTIGATION");
   } finally { store.close(); rmSync(dir, { recursive: true, force: true }); }
+});
+
+
+it("trusts only the last terminal commit event of this actor, not an older or killed event", () => {
+  const actor = { actor_id: "test", last_journal_seq: 9 };
+  const completion = { actor_id: "test", seq: 9, epoch: 2, event_type: "ACTOR_TERMINATED",
+    correlation_id: null, causation_ref: null, created_at_ms: 0, payload: { reason: "terminal_commit" } };
+  expect(isTerminalCommit(actor, completion)).toBe(true);
+  expect(isTerminalCommit(actor, { ...completion, seq: 8 })).toBe(false);
+  expect(isTerminalCommit(actor, { ...completion, actor_id: "another" })).toBe(false);
+  expect(isTerminalCommit(actor, { ...completion, payload: { reason: "killed" } })).toBe(false);
 });

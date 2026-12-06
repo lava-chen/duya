@@ -3,15 +3,15 @@ import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readlinkSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { after, before, test } from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { build } from "esbuild";
 import { connectClient } from "@duya/client-sdk";
-import { DeterministicExtractor } from "@duya/agent-dreaming/extract";
-import { CANDIDATE_KIND, FAILURE_KIND, RESULT_ENTRIES, runKey, snapshotFor } from "@duya/agent-dreaming/kernel-contract";
+import { DeterministicExtractor, runExtractor, windowDigest } from "@duya/agent-dreaming/extract";
+import { acceptEntries, CANDIDATE_KIND, FAILURE_KIND, RESULT_ENTRIES, runKey, sealResult, snapshotFor } from "@duya/agent-dreaming/kernel-contract";
 import { digest } from "@duya/agent-dreaming/model";
 import { MemoryStore } from "@duya/agent-dreaming/store";
 import { dreamingGrant, isolatedSpec, persistSnapshot, SNAPSHOT_MOUNT } from "../../../dist/commands/memory/dispatch.js";
@@ -137,8 +137,8 @@ test("fault 2: kill after SQLite commit, then replay the same version through th
   assert.equal(sql(db, "SELECT COUNT(*) AS n FROM versions WHERE version_id > 0")[0].n, 1);
 });
 
-async function compile(body) {
-  const output = await build({ stdin: { contents: body, resolveDir: root },
+async function compile(body, resolveDir = root) {
+  const output = await build({ stdin: { contents: body, resolveDir, loader: "ts" },
     bundle: true, platform: "node", target: "node22", format: "esm", minify: true, write: false });
   return output.outputFiles[0].text;
 }
@@ -205,8 +205,10 @@ test("isolated_command denies cross-job reads, DB writes, host network/Bash, MCP
   await client.resources.registerProvider({ prefix: "/ext/mcp/dream-test/", endpoint: { type: "unix_socket", path: join(dir, "never-connect.sock") },
     descriptors: [{ resource: "/ext/mcp/dream-test/probe", action: "call", args_schema: { type: "object" }, result_schema: null, side_effect: false, fast_path: false, description: "inert local test" }] });
   const { entry } = await spawnFixture("dream-isolation-probe", source, mountA, "dream-isolation-probe");
-  for (const [name, ok] of Object.entries(entry.data)) assert.equal(ok, true, name);
-  assert.equal(Object.keys(entry.data).length, 12);
+  const required = ["onlyReadGrant", "onlyReadMount", "ownSnapshot", "foreignHostRead", "foreignVfsRead",
+    "dbWrite", "writeOwnMount", "isolatedNetwork", "directBash", "processDenied", "networkDenied", "mcpDenied", "spawnDenied"];
+  assert.deepEqual(Object.keys(entry.data).sort(), required.sort());
+  for (const name of required) assert.equal(entry.data[name], true, name);
 });
 
 function oversizedFixture(kind) {
@@ -269,4 +271,87 @@ test("oversized count and byte packets fail at the real worker and independently
     assert.equal(sql(db, "SELECT COUNT(*) AS n FROM candidates")[0].n, 0);
     assert.equal(good(db, "show").head_version, 1);
   }
+});
+
+test("external kill rejects a valid-looking candidate that was committed before termination", { timeout: 30_000 }, async () => {
+  const db = join(dir, "forced-kill.sqlite");
+  const inputPath = fixture("status-before");
+  const store = new MemoryStore(db, project);
+  const extractor = new DeterministicExtractor();
+  const snapshot = snapshotFor(store.plan(JSON.parse(readFileSync(inputPath, "utf8")), extractor.version));
+  const key = runKey(snapshot);
+  const mount = persistSnapshot(db, key, snapshot);
+  const template = `duya-dreaming-v1-${digest(isolatedSpec(worker)).slice(0, 24)}`;
+  const data = sealResult(key, snapshot.windows.map(window => ({
+    window_digest: windowDigest(window), drafts: runExtractor(extractor, window),
+  })));
+  const premature = await compile(`
+    import {connectHarness} from "@duya/harness-sdk";
+    const k = await connectHarness();
+    try {
+      const b = await k.bootstrap(); const m = await k.receive({timeoutMs:5000});
+      await k.commit({expectedCheckpointSeq:b.checkpoint?.cp_seq??0,ackedSeqs:[m.seq],headEntryId:"e_dream_premature",
+        appendEntries:[{entry_id:"e_dream_premature",kind:${JSON.stringify(CANDIDATE_KIND)},data:${JSON.stringify(data)}}]});
+      await k.receive({timeoutMs:20000});
+    } finally { await k.close(); }
+  `);
+  try {
+    store.reserveRun(key, socket, process.pid);
+    await client.harnesses.register(template, isolatedSpec(premature));
+    const { actor_id } = await client.actors.spawn({
+      harness_spec: { type: "template", name: template }, grants: [dreamingGrant()],
+      mounts: [{ virtual_path: SNAPSHOT_MOUNT, host_path: mount, mode: "read_only" }],
+      correlation_id: key, idempotency_key: key, metadata: { dream_run_key: key },
+    });
+    store.advanceRun(key, "PREPARING", "SPAWNED", { actorId: actor_id });
+    await client.channels.send({ actor_id, idempotency_key: key, priority: "normal", payload: { run_key: key } });
+    store.advanceRun(key, "SPAWNED", "DISPATCHED");
+    await until(() => client.actors.entries({ actor_id }), packet => packet.entries.length === 1, "premature candidate");
+    await client.actors.kill(actor_id, "test: external cancellation");
+    await until(() => client.actors.get(actor_id), r => r.actor.status === "TERMINATED", "externally killed worker");
+    const result = invoke(db, ["run", inputPath]);
+    assert.equal(result.status, 1);
+    assert.match(result.stderr, /did not finish with a terminal commit/);
+    assert.equal(sql(db, "SELECT COUNT(*) AS n FROM candidates")[0].n, 0);
+    assert.equal(store.show().head_version, 0);
+  } finally { store.close(); }
+});
+
+test("isolated worker resumes at the next window after SIGKILL following a durable checkpoint", { timeout: 30_000 }, async () => {
+  const db = join(dir, "mid-window.sqlite");
+  const extractor = new DeterministicExtractor();
+  const store = new MemoryStore(db, project);
+  const input = JSON.parse(readFileSync(fixture("pitfall"), "utf8"));
+  for (const name of ["convention", "status-after"]) {
+    input.sessions.push(...JSON.parse(readFileSync(fixture(name), "utf8")).sessions);
+  }
+  try {
+    const snapshot = snapshotFor(store.plan(input, extractor.version));
+    assert.equal(snapshot.windows.length, 3);
+    const key = runKey(snapshot);
+    const mount = persistSnapshot(db, key, snapshot);
+    // Instrument the actual worker source only in this test bundle. No production fault switch.
+    const workerPath = join(root, "agents/dreaming/src/kernel-worker.mts");
+    const source = readFileSync(workerPath, "utf8");
+    const hook = 'events: [{ event_type: "dreaming.window_done", payload: { next: state.next } }] })).cp_seq;';
+    assert.equal(source.split(hook).length, 2, "checkpoint hook found exactly once");
+    const faulted = await compile(source.replace(hook, hook + '\n      if (state.next === 1) process.kill(process.pid, "SIGKILL");'), dirname(workerPath));
+    const { actor_id, entry } = await spawnFixture("dream-mid-window-probe", faulted, mount, key);
+    const actor = (await client.actors.get(actor_id)).actor;
+    assert.ok(actor.lease_epoch >= 2, "a replacement process acquired a new lease");
+    const progress = [];
+    const watch = await client.journal.watch({ actor_id, from_seq: 0, include_ephemeral: false }, {
+      onEvent: event => progress.push(event),
+    });
+    try {
+      await until(() => progress, events => events.some(event => event.event_type === "ACTOR_TERMINATED"), "completed worker journal");
+      const windows = progress.filter(event => event.event_type === "dreaming.window_done");
+      assert.deepEqual(windows.map(event => event.payload.next), [1, 2, 3]);
+      assert.ok(windows[0].epoch < windows[1].epoch, "window 1 committed before the worker restarted");
+      assert.equal(windows[1].epoch, windows[2].epoch);
+      assert.deepEqual(acceptEntries(actor.status, [entry], key, snapshot.windows), snapshot.windows.map(window => ({
+        window_digest: windowDigest(window), drafts: runExtractor(extractor, window),
+      })));
+    } finally { await watch.unwatch(); }
+  } finally { store.close(); }
 });
