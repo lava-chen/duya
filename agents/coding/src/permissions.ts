@@ -35,12 +35,31 @@ function grant(resource: string, actions: string[], policy: GrantPolicy): GrantS
   };
 }
 
-export function buildCodingGrants(mode: CodingPermissionMode = "ask"): GrantSpec[] {
+/**
+ * Built-in template shared by explorer, reviewer, and worker.
+ * External contract bindings are appended; they never replace this name.
+ * Dropping it would make those roles fail the Kernel spawn check.
+ */
+export const CODING_SPAWN_TEMPLATE = "duya-coding";
+
+export function codingAllowedHarnesses(extraHarnesses: readonly string[] = []): string[] {
+  const names: string[] = [];
+  for (const name of [CODING_SPAWN_TEMPLATE, ...extraHarnesses]) {
+    const trimmed = name.trim();
+    if (trimmed.length > 0 && !names.includes(trimmed)) names.push(trimmed);
+  }
+  return names;
+}
+
+export function buildCodingGrants(
+  mode: CodingPermissionMode = "ask",
+  options: { extraHarnesses?: readonly string[] } = {},
+): GrantSpec[] {
   const toolPolicy = mode === "auto-approve" ? "allow" : "ask";
   const spawn = grant("/actors", ["spawn"], "allow");
   return [
     grant("/models/*", ["*"], "allow"),
-    { ...spawn, constraints: { ...spawn.constraints, allowed_harnesses: ["duya-coding"] } },
+    { ...spawn, constraints: { ...spawn.constraints, allowed_harnesses: codingAllowedHarnesses(options.extraHarnesses) } },
     grant("/actors/*", ["wait"], "allow"),
     grant("/fs", ["*"], "allow"),
     grant("/process", ["run"], toolPolicy),

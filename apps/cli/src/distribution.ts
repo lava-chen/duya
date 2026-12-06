@@ -3,6 +3,7 @@ import { existsSync } from "node:fs";
 import { createRequire } from "node:module";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import codingPluginJson from "@duya/agent-coding/duya-plugin.json" with { type: "json" };
 import { codingAgentManifest, resolveCodingAgentHarness } from "@duya/agent-coding/registration";
 import {
   buildCodingGrants,
@@ -13,6 +14,22 @@ import {
 import type { HarnessCommandRegistration, LocalHostHandle } from "@duya/client/host";
 import type { AgentCommandDescriptor } from "@duya/agent-coding/presentation";
 import type { GrantSpec } from "@duya/protocol";
+import {
+  formatContractDiagnostic,
+  parsePluginManifest,
+  resolveContractBindings,
+  type ContractDiagnostic,
+  type ContractResolution,
+  type DiscoveredPlugin,
+  type PluginManifest,
+  type PluginUserConfig,
+} from "@duya/plugin";
+import {
+  discoverPluginsInDir,
+  loadPluginUserConfig,
+  mergePluginUserConfigs,
+  resolvePluginEntryPath,
+} from "@duya/plugin/node";
 import type { TuiAgentClientAction } from "./tui/extensions/types.js";
 import pkg from "../package.json" with { type: "json" };
 
@@ -77,25 +94,179 @@ export interface CliDistributionContext {
   readonly defaultHarnessName: string;
   readonly defaultProtocol: string;
   readonly defaultTraits: ReadonlyArray<string>;
+  readonly contractResolution: ContractResolution;
 }
+
+export interface ResolveCliDistributionOptions {
+  enableMcpInstall?: boolean;
+  /** When set, `<dataDir>/plugins` and `plugins.json` join contract resolution. */
+  dataDir?: string;
+  /** When set, `<cwd>/.duya/plugins` and `plugins.json` join contract resolution. */
+  cwd?: string;
+}
+
+const codingPluginManifest = parsePluginManifest(codingPluginJson);
+const codingPluginDir = path.dirname(require.resolve("@duya/agent-coding/duya-plugin.json"));
 
 export function resolveCliDistribution(
   permissionMode: CodingPermissionMode = "ask",
-  options: { enableMcpInstall?: boolean } = {},
+  options: ResolveCliDistributionOptions = {},
 ): CliDistributionContext {
-  const defaultHarness = resolveCodingAgentHarness({ enableMcpInstall: options.enableMcpInstall });
+  const loaded = loadContractPlugins(options);
+  const contractResolution = resolveContractBindings({
+    plugins: [
+      { pluginDir: codingPluginDir, source: "builtin", manifest: codingPluginManifest },
+      ...loaded.plugins,
+    ],
+    config: loaded.config,
+    pinnedPluginIds: [codingPluginManifest.id],
+  });
+  const diagnostics = [...loaded.diagnostics, ...contractResolution.diagnostics];
+  const external = registerExternalHarnesses(loaded.plugins, contractResolution, diagnostics);
+  // Bound external templates are appended. The built-in name stays in the
+  // spawn grant so explorer, reviewer, and worker can still target it.
+  const delegateHarnesses = delegateHarnessNames(codingPluginManifest.id, contractResolution, external);
+  const defaultHarness = resolveCodingAgentHarness({
+    enableMcpInstall: options.enableMcpInstall,
+    delegateHarnesses,
+  });
   return {
     defaultTuiExtension: loadBundledAgentTuiExtension,
     presentation: codingPresentation,
     codec: { encodeInput: encodeCodingInput, turnCompletion: readTurnCompletion, submittedTurn: readSubmittedTurn },
     bundledPluginDirs: resolveBundledPluginDirs(),
-    harnesses: [defaultHarness],
-    grants: buildCodingGrants(permissionMode),
+    harnesses: [defaultHarness, ...external],
+    grants: buildCodingGrants(permissionMode, { extraHarnesses: delegateHarnesses }),
     agentClientCommands: [codingPermissionCommand],
     defaultHarnessName: defaultHarness.name,
     defaultProtocol: codingAgentManifest.protocol.id,
     defaultTraits: codingAgentManifest.protocol.traits ?? [],
+    contractResolution: { ...contractResolution, diagnostics },
   };
+}
+
+export { formatContractDiagnostic };
+
+function loadContractPlugins(options: ResolveCliDistributionOptions): {
+  plugins: DiscoveredPlugin[];
+  config: PluginUserConfig;
+  diagnostics: ContractDiagnostic[];
+} {
+  const diagnostics: ContractDiagnostic[] = [];
+  const plugins: DiscoveredPlugin[] = [];
+  let config: PluginUserConfig = {};
+  const roots: Array<{ dir: string; source: string; configPath: string }> = [];
+  if (options.dataDir) {
+    roots.push({
+      dir: path.join(options.dataDir, "plugins"),
+      source: "user",
+      configPath: path.join(options.dataDir, "plugins.json"),
+    });
+  }
+  if (options.cwd) {
+    roots.push({
+      dir: path.join(options.cwd, ".duya", "plugins"),
+      source: "workspace",
+      configPath: path.join(options.cwd, ".duya", "plugins.json"),
+    });
+  }
+  for (const root of roots) {
+    const loaded = loadPluginUserConfig(root.configPath);
+    diagnostics.push(...loaded.diagnostics);
+    config = mergePluginUserConfigs(config, loaded.config);
+    const discovered = discoverPluginsInDir(root.dir, root.source);
+    diagnostics.push(...discovered.diagnostics);
+    for (const plugin of discovered.plugins) {
+      if (plugin.manifest.id === codingPluginManifest.id) {
+        diagnostics.push({
+          level: "warn",
+          code: "PINNED_PLUGIN_OVERRIDE_IGNORED",
+          pluginId: plugin.manifest.id,
+          message: `Ignored "${plugin.manifest.id}" from ${plugin.source}; the built-in manifest stays pinned.`,
+        });
+        continue;
+      }
+      plugins.push(plugin);
+    }
+  }
+  return { plugins, config, diagnostics };
+}
+
+/**
+ * Registration follows the trust allowlist, not the selected binding.
+ * A trusted `/v2` provider is still registered; Coding's spawn grant only
+ * gains templates that won a `/v1` slot. Sandbox and iframe tiers never
+ * reach this list.
+ */
+function registerExternalHarnesses(
+  plugins: readonly DiscoveredPlugin[],
+  resolution: ContractResolution,
+  diagnostics: ContractDiagnostic[],
+): HarnessCommandRegistration[] {
+  const byId = new Map(plugins.map((plugin) => [plugin.manifest.id, plugin]));
+  const registered: HarnessCommandRegistration[] = [];
+  for (const candidate of resolution.externalHarnesses) {
+    const plugin = byId.get(candidate.pluginId);
+    const command = plugin
+      ? externalHarnessCommand(plugin.pluginDir, plugin.manifest, candidate.harnessName)
+      : null;
+    if (!command) {
+      diagnostics.push({
+        level: "warn",
+        code: "HARNESS_ENTRY_UNRESOLVED",
+        pluginId: candidate.pluginId,
+        message: `Plugin "${candidate.pluginId}" was not registered as harness "${candidate.harnessName}" because its entrypoint is missing or leaves the plugin directory.`,
+      });
+      continue;
+    }
+    registered.push(command);
+  }
+  return registered;
+}
+
+function externalHarnessCommand(
+  pluginDir: string,
+  manifest: PluginManifest,
+  harnessName: string,
+): HarnessCommandRegistration | null {
+  const entry = manifest.agent?.entrypoint;
+  if (!entry || entry.args.length === 0) return null;
+  const args: string[] = [];
+  for (const arg of entry.args) {
+    if (arg.startsWith("./") || arg.startsWith("../")) {
+      const resolved = resolvePluginEntryPath(pluginDir, arg);
+      if (!resolved) return null;
+      args.push(resolved);
+    } else {
+      args.push(arg);
+    }
+  }
+  return {
+    name: harnessName,
+    spec: {
+      type: "command",
+      program: entry.program === "node" ? process.execPath : entry.program,
+      args,
+      cwd: null,
+      env: {},
+    },
+  };
+}
+
+function delegateHarnessNames(
+  consumerPluginId: string,
+  resolution: ContractResolution,
+  registered: readonly HarnessCommandRegistration[],
+): string[] {
+  const names = new Set(registered.map((entry) => entry.name));
+  const extras: string[] = [];
+  for (const binding of resolution.bindings) {
+    if (binding.consumerPluginId !== consumerPluginId) continue;
+    if (binding.harnessName === codingPluginManifest.agent?.harnessName) continue;
+    if (!names.has(binding.harnessName) || extras.includes(binding.harnessName)) continue;
+    extras.push(binding.harnessName);
+  }
+  return extras;
 }
 
 export async function loadBundledAgentTuiExtension() {

@@ -147,6 +147,10 @@ export function mergePluginUserConfigs(
     base.bindings || override.bindings
       ? { ...base.bindings, ...override.bindings }
       : undefined;
+  const contractBindings =
+    base.contractBindings || override.contractBindings
+      ? { ...base.contractBindings, ...override.contractBindings }
+      : undefined;
   return {
     ...(override.enabled ?? base.enabled ? { enabled: override.enabled ?? base.enabled } : {}),
     ...(disabled.length > 0 ? { disabled } : {}),
@@ -155,6 +159,7 @@ export function mergePluginUserConfigs(
       ? { activeShell: override.activeShell ?? base.activeShell }
       : {}),
     ...(bindings ? { bindings } : {}),
+    ...(contractBindings ? { contractBindings } : {}),
   };
 }
 

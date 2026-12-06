@@ -25,6 +25,8 @@ export interface ResolveCodingAgentHarnessOptions {
   idleMs?: number;
   enableMcpInstall?: boolean;
   program?: string;
+  /** Bound external templates. Appended as flags; does not change the role default. */
+  delegateHarnesses?: readonly string[];
 }
 
 /**
@@ -53,6 +55,10 @@ export function resolveCodingAgentHarness(
   if (options.enableMcpInstall) args.push("--enable-mcp-install");
   if (options.idleMs !== undefined) {
     args.push("--idle-ms", String(options.idleMs));
+  }
+  for (const name of options.delegateHarnesses ?? []) {
+    const trimmed = name.trim();
+    if (trimmed) args.push("--delegate-harness", trimmed);
   }
   return {
     name: options.name ?? DEFAULT_CODING_HARNESS_NAME,

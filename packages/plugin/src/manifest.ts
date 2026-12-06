@@ -8,6 +8,18 @@ export const TrustTierSchema = z.enum([
 ]);
 export type TrustTier = z.infer<typeof TrustTierSchema>;
 
+/**
+ * External harness processes may be registered only for these trust tiers.
+ * `sandbox-iframe` and `declarative` contributions must not become spawnable
+ * command templates. A missing tier is not on this list.
+ */
+export const HARNESS_TEMPLATE_TRUST_ALLOWLIST = ["in-process-trusted", "kernel-provider"] as const;
+export type HarnessTemplateTrustTier = (typeof HARNESS_TEMPLATE_TRUST_ALLOWLIST)[number];
+
+export function isHarnessTemplateTrustTier(value: string | undefined): value is HarnessTemplateTrustTier {
+  return value === "in-process-trusted" || value === "kernel-provider";
+}
+
 export const ClientTargetSchema = z.enum(["tui", "web", "desktop"]);
 export type ClientTarget = z.infer<typeof ClientTargetSchema>;
 
@@ -54,6 +66,34 @@ export const AgentResourceRequirementSchema = z.object({
 });
 export type AgentResourceRequirement = z.infer<typeof AgentResourceRequirementSchema>;
 
+/**
+ * One provided contract. `kind` is open so a harness can advertise several
+ * ids today and a later non-harness contract can use another kind without a
+ * schema break. Harness entries name the spawn template in `harnessName`.
+ */
+export const ContractProvideSchema = z.object({
+  kind: z.string().min(1),
+  id: z.string().min(1),
+  harnessName: z.string().min(1).optional(),
+  priority: z.number().int().optional(),
+  trustTier: TrustTierSchema.optional(),
+});
+export type ContractProvide = z.infer<typeof ContractProvideSchema>;
+
+export const ContractConsumeSchema = z.object({
+  slot: z.string().min(1),
+  capability: z.string().min(1),
+  preferredPlugins: z.array(z.string().min(1)).optional(),
+  optional: z.boolean().optional(),
+});
+export type ContractConsume = z.infer<typeof ContractConsumeSchema>;
+
+export const PluginContractsSchema = z.object({
+  provides: z.array(ContractProvideSchema).optional(),
+  consumes: z.array(ContractConsumeSchema).optional(),
+});
+export type PluginContracts = z.infer<typeof PluginContractsSchema>;
+
 export const AgentManifestSchema = z.object({
   name: z.string().min(1),
   harnessName: z.string().min(1).optional(),
@@ -76,6 +116,7 @@ export const PluginManifestSchema = z.object({
   name: z.string().min(1).optional(),
   description: z.string().optional(),
   agent: AgentManifestSchema.optional(),
+  contracts: PluginContractsSchema.optional(),
   contributes: z
     .object({
       themes: z.array(PluginThemeContributionSchema).optional(),
@@ -102,6 +143,12 @@ export const PluginUserConfigSchema = z.object({
   trusted: z.array(z.string().min(1)).optional(),
   activeShell: z.string().min(1).optional(),
   bindings: PluginBindingsSchema.optional(),
+  /**
+   * Capability id -> plugin id. A binding that names a missing, disabled, or
+   * version-mismatched plugin is skipped at resolve time; it does not reject
+   * the rest of the config.
+   */
+  contractBindings: z.record(z.string().min(1), z.string().min(1)).optional(),
 });
 export type PluginUserConfig = z.infer<typeof PluginUserConfigSchema>;
 

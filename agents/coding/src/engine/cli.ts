@@ -5,6 +5,7 @@ interface CliArgs {
   model: string;
   idleMs: number;
   enableMcpInstall: boolean;
+  delegateHarnesses: string[];
 }
 
 function parseCliArgs(argv: string[]): CliArgs {
@@ -12,6 +13,7 @@ function parseCliArgs(argv: string[]): CliArgs {
     model: process.env.DUYA_MODEL_PROFILE ?? "default",
     idleMs: Number(process.env.DUYA_HARNESS_IDLE_MS ?? 30_000),
     enableMcpInstall: false,
+    delegateHarnesses: [],
   };
 
   for (let i = 0; i < argv.length; i++) {
@@ -22,6 +24,9 @@ function parseCliArgs(argv: string[]): CliArgs {
       args.enableMcpInstall = true;
     } else if (token === "--idle-ms") {
       args.idleMs = Number(argv[++i] ?? args.idleMs);
+    } else if (token === "--delegate-harness") {
+      const name = argv[++i];
+      if (name && !name.startsWith("-")) args.delegateHarnesses.push(name);
     }
   }
   return args;
@@ -33,6 +38,9 @@ async function main(): Promise<void> {
     modelProfile: opts.model,
     enableMcpInstall: opts.enableMcpInstall,
     idleParkMs: opts.idleMs,
+    ...(opts.delegateHarnesses.length > 0
+      ? { subagentOptions: { additionalHarnessTemplates: opts.delegateHarnesses } }
+      : {}),
   });
 }
 

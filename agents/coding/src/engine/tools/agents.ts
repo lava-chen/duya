@@ -137,8 +137,17 @@ import { buildDelegatedGrants } from "../subagents/delegation.js";
 export interface SubagentExtensionOptions {
   /** Deterministic extension sort weight (default 30). */
   order?: number;
-  /** Default harness template when `harnessTemplate` is omitted (default `"coding"`). */
+  /**
+   * Default harness template when `harnessTemplate` is omitted.
+   * Stays on the built-in Coding template so explorer, reviewer, and worker
+   * do not follow an external contract binding.
+   */
   defaultHarnessTemplate?: string;
+  /**
+   * Extra templates the session grant already allows. Advertised on
+   * `spawn_agent` and not used as the default.
+   */
+  additionalHarnessTemplates?: readonly string[];
   /** Optional Kernel capability grants passed to spawned child actors. */
   defaultGrants?: ReadonlyArray<GrantSpec>;
   /** Supervision policy for spawned subagents. */
@@ -173,7 +182,18 @@ export function createSubagentExtension<
   TControl extends CommonControlState = CommonControlState,
 >(options: SubagentExtensionOptions = {}): HarnessExtension<TControl> {
   const order = options.order ?? 30;
+  // Roles share this default. Contract resolution may add templates to the
+  // spawn grant, but replacing the default would send explorer, reviewer,
+  // and worker at whichever external program won the worker slot.
   const defaultTemplate = options.defaultHarnessTemplate ?? "duya-coding";
+  const additionalTemplates = [...new Set(
+    (options.additionalHarnessTemplates ?? [])
+      .map((name) => name.trim())
+      .filter((name) => name.length > 0 && name !== defaultTemplate),
+  )];
+  const harnessTemplateDescription = additionalTemplates.length === 0
+    ? `Optional harness template name (default "${defaultTemplate}").`
+    : `Optional harness template name (default "${defaultTemplate}"). Also granted: ${additionalTemplates.join(", ")}. Explorer, reviewer, and worker keep the default template.`;
   const supervision = options.supervision ?? DEFAULT_SUBAGENT_SUPERVISION;
   const roles = options.roles ?? new RolePolicies();
 
@@ -193,7 +213,7 @@ export function createSubagentExtension<
           },
           harnessTemplate: {
             type: "string",
-            description: `Optional harness template name (default "${defaultTemplate}").`,
+            description: harnessTemplateDescription,
           },
           readOnlyWorkspace: {
             type: "boolean",

@@ -3,15 +3,19 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import {
+  formatContractDiagnostic,
   parseClientActivationPayload,
   parsePluginManifest,
   parsePluginUserConfig,
   resolveClientActivationPlan,
+  resolveContractBindings,
+  type DiscoveredPlugin,
 } from "./index.js";
 import {
   buildClientActivationPlanFromDisk,
   computeFileIntegrity,
   loadTrustedModule,
+  mergePluginUserConfigs,
   resolveActivationPayloadFromDisk,
   resolvePluginEntryPath,
 } from "./node/index.js";
@@ -390,5 +394,119 @@ describe("@duya/plugin manifest, plan resolution, and Node loader", () => {
       bundledPluginDirs: [bundledPkgDir],
     });
     expect(disabledResult.plan.uiExtensions).toEqual([]);
+  });
+});
+
+function contractPlugin(
+  id: string,
+  contracts: unknown,
+  harnessName = id,
+): DiscoveredPlugin {
+  return {
+    pluginDir: `/plugins/${id}`,
+    source: "test",
+    manifest: parsePluginManifest({
+      schemaVersion: 1,
+      id,
+      version: "1.0.0",
+      agent: {
+        name: harnessName,
+        harnessName,
+        version: "1.0.0",
+        entrypoint: { program: "node", args: ["./worker.mjs"] },
+        protocol: { id: `${id}/v1` },
+      },
+      contracts,
+    }),
+  };
+}
+
+describe("contract slot resolution", () => {
+  const worker = "duya.harness.worker/v1";
+  const coding = contractPlugin("builtin:duya-coding", {
+    provides: [
+      { kind: "harness", id: worker, harnessName: "duya-coding", priority: 100, trustTier: "in-process-trusted" },
+      { kind: "harness", id: "duya.harness.review/v1", harnessName: "duya-coding", priority: 90, trustTier: "in-process-trusted" },
+      { kind: "resource", id: "duya.memory.store/v1" },
+    ],
+    consumes: [{ slot: "worker", capability: worker, preferredPlugins: ["builtin:duya-coding"], optional: true }],
+  }, "duya-coding");
+  const alt = contractPlugin("fixture:alt-worker", {
+    provides: [
+      { kind: "harness", id: worker, harnessName: "alt-worker", priority: 200, trustTier: "in-process-trusted" },
+    ],
+  }, "alt-worker");
+
+  function workerBinding(plugins: DiscoveredPlugin[], config?: Parameters<typeof resolveContractBindings>[0]["config"]) {
+    const resolved = resolveContractBindings({
+      plugins,
+      config,
+      pinnedPluginIds: ["builtin:duya-coding"],
+    });
+    return { resolved, binding: resolved.bindings.find((entry) => entry.slot === "worker") };
+  }
+
+  it("keeps several contract ids on one harness and prefers the declared plugin over priority", () => {
+    const { resolved, binding } = workerBinding([coding, alt]);
+    expect(binding).toMatchObject({ providerPluginId: "builtin:duya-coding", harnessName: "duya-coding" });
+    expect(resolved.externalHarnesses.map((entry) => entry.harnessName)).toEqual(["alt-worker"]);
+    expect(resolved.diagnostics).toEqual([]);
+  });
+
+  it("lets contractBindings override the preferred provider", () => {
+    const { binding } = workerBinding([coding, alt], { contractBindings: { [worker]: "fixture:alt-worker" } });
+    expect(binding).toMatchObject({ providerPluginId: "fixture:alt-worker", harnessName: "alt-worker" });
+  });
+
+  it("falls back when the binding is missing, disabled, or a different major version", () => {
+    const missing = workerBinding([coding, alt], { contractBindings: { [worker]: "fixture:missing" } });
+    expect(missing.resolved.diagnostics.map((entry) => entry.code)).toEqual(["CONTRACT_BINDING_MISSING"]);
+    expect(missing.binding?.providerPluginId).toBe("builtin:duya-coding");
+
+    const disabled = workerBinding([coding, alt], {
+      disabled: ["fixture:alt-worker"],
+      contractBindings: { [worker]: "fixture:alt-worker" },
+    });
+    expect(disabled.resolved.diagnostics.map((entry) => entry.code)).toEqual(["CONTRACT_BINDING_DISABLED"]);
+    expect(disabled.binding?.providerPluginId).toBe("builtin:duya-coding");
+    expect(disabled.resolved.externalHarnesses).toEqual([]);
+
+    const mismatched = contractPlugin("fixture:alt-worker", {
+      provides: [{ kind: "harness", id: "duya.harness.worker/v2", harnessName: "alt-worker", priority: 200, trustTier: "kernel-provider" }],
+    }, "alt-worker");
+    const version = workerBinding([coding, mismatched], { contractBindings: { [worker]: "fixture:alt-worker" } });
+    expect(version.resolved.diagnostics.map((entry) => entry.code)).toEqual(["CONTRACT_BINDING_VERSION_MISMATCH"]);
+    expect(version.binding?.providerPluginId).toBe("builtin:duya-coding");
+    expect(version.resolved.externalHarnesses.map((entry) => entry.trustTier)).toEqual(["kernel-provider"]);
+  });
+
+  it("rejects sandbox and iframe trust tiers without dropping the host binding", () => {
+    const sandbox = contractPlugin("fixture:alt-worker", {
+      provides: [{ kind: "harness", id: worker, harnessName: "alt-worker", priority: 200, trustTier: "sandbox-iframe" }],
+    }, "alt-worker");
+    const resolved = workerBinding([coding, sandbox], { contractBindings: { [worker]: "fixture:alt-worker" } });
+    expect(resolved.resolved.diagnostics.map((entry) => entry.code)).toEqual(["HARNESS_TRUST_REJECTED"]);
+    expect(resolved.binding?.providerPluginId).toBe("builtin:duya-coding");
+    expect(resolved.resolved.externalHarnesses).toEqual([]);
+    expect(formatContractDiagnostic(resolved.resolved.diagnostics[0]!)).toContain("\"code\":\"HARNESS_TRUST_REJECTED\"");
+  });
+
+  it("uses provider priority when no preferred plugin is eligible", () => {
+    const consumer = contractPlugin("builtin:duya-coding", {
+      provides: [{ kind: "harness", id: worker, harnessName: "duya-coding", priority: 10, trustTier: "in-process-trusted" }],
+      consumes: [{ slot: "worker", capability: worker, preferredPlugins: ["fixture:missing"], optional: true }],
+    }, "duya-coding");
+    const { binding } = workerBinding([consumer, alt], { contractBindings: { [worker]: "fixture:gone" } });
+    expect(binding).toMatchObject({ providerPluginId: "fixture:alt-worker", harnessName: "alt-worker" });
+  });
+
+  it("merges contractBindings without dropping earlier capability keys", () => {
+    expect(mergePluginUserConfigs(
+      { contractBindings: { [worker]: "builtin:duya-coding" } },
+      { contractBindings: { "duya.harness.review/v1": "fixture:alt-worker" } },
+    ).contractBindings).toEqual({
+      [worker]: "builtin:duya-coding",
+      "duya.harness.review/v1": "fixture:alt-worker",
+    });
   });
 });
