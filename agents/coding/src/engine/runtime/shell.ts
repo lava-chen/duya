@@ -123,6 +123,7 @@ export function toSyscallSpawnRequest(spec: AttenuatedSpawnSpec): SyscallSpawnRe
 
   return {
     harness_template: spec.harnessTemplate,
+    ...(spec.slot ? { slot: spec.slot } : {}),
     mounts,
     grants: [...spec.grants],
     budget: spec.budget ?? null,

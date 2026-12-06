@@ -29,6 +29,25 @@ it("writes stdio as argv, preserves wrapper fields, and supports state changes",
   expect(JSON.parse(fs.readFileSync(file, "utf8")).servers).toEqual([]);
 });
 
+it("distinguishes an existing lock from filesystem failures", async () => {
+  const lock = path.join(root, "mcp.json.lock");
+  fs.mkdirSync(lock);
+  await expect(runMcpCommand(root, ["add", "docs", "--", "node"], output)).rejects.toThrow("MCP configuration is locked");
+  fs.rmdirSync(lock);
+
+  const originalMkdirSync = fs.mkdirSync;
+  const filesystemError = Object.assign(new Error("read-only file system"), { code: "EROFS" });
+  const mkdirSpy = vi.spyOn(fs, "mkdirSync").mockImplementation((...args) => {
+    if (String(args[0]).endsWith("mcp.json.lock")) throw filesystemError;
+    return Reflect.apply(originalMkdirSync, fs, args);
+  });
+  try {
+    await expect(runMcpCommand(root, ["add", "docs", "--", "node"], output)).rejects.toBe(filesystemError);
+  } finally {
+    mkdirSpy.mockRestore();
+  }
+});
+
 it("rejects ambiguous or credential-bearing endpoints and preserves malformed configuration", async () => {
   for (const argv of [
     ["add", "x", "--url", "https://endpoint.example/x?token=secret"],

@@ -1,5 +1,6 @@
 import type { ModelRuntime } from "@duya/ai";
 import { connectClient, type KernelClient } from "@duya/client-sdk";
+import type { ContractSlotBindingRecord } from "@duya/protocol";
 import type {
   McpDescriptorCache,
   McpRuntimeServerSpec,
@@ -33,6 +34,8 @@ export interface HarnessCommandRegistration {
     readonly cwd: string | null;
     readonly env: Record<string, string>;
   };
+  /** Optional Kernel-trusted contract slot bindings registered alongside this harness template. */
+  readonly contractSlots?: Readonly<Record<string, ContractSlotBindingRecord>>;
 }
 
 export interface EnsureLocalHostOptions {
@@ -177,7 +180,11 @@ export async function ensureLocalHost(
   }
 
   for (const registration of orderedHarnesses) {
-    await client.harnesses.register(registration.name, registration.spec);
+    await client.harnesses.register(
+      registration.name,
+      registration.spec,
+      registration.contractSlots ? { contractSlots: registration.contractSlots } : undefined,
+    );
   }
 
   const registeredHarnesses = orderedHarnesses.map((r) => r.name);

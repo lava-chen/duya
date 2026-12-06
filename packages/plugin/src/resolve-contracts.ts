@@ -1,11 +1,12 @@
 import { z } from "zod";
-import type { GrantPolicy, GrantSpec } from "@duya/protocol";
+import type { ContractSlotBindingRecord, GrantPolicy, GrantSpec } from "@duya/protocol";
 import {
   ContractSlotAuthoritySchema,
   isHarnessTemplateTrustTier,
   type ContractConsume,
   type ContractSlotAuthority,
   type HarnessTemplateTrustTier,
+  type PluginManifest,
   type PluginUserConfig,
 } from "./manifest.js";
 import type { DiscoveredPlugin } from "./plan.js";
@@ -376,6 +377,145 @@ export function buildContractSlotGrants(
         expires_at_ms: null,
       });
     }
+  }
+
+  return grants;
+}
+
+/**
+ * Converts a consumer's resolved `ConsumerBindingPlan` into the Kernel wire
+ * representation passed to `harnesses.register(..., { contractSlots })`.
+ */
+export function toKernelContractSlots(
+  plan: ContractBindingPlan,
+  consumerPluginId: string,
+): Record<string, ContractSlotBindingRecord> {
+  const consumerPlan = plan.consumers[consumerPluginId];
+  if (!consumerPlan) return {};
+  const result: Record<string, ContractSlotBindingRecord> = {};
+  for (const slotKey of Object.keys(consumerPlan.slots).sort((a, b) => a.localeCompare(b))) {
+    const slot = consumerPlan.slots[slotKey]!;
+    result[slotKey] = {
+      slot: slot.slot,
+      capability: slot.capability,
+      resolved_capability: slot.resolvedCapability,
+      kind: slot.kind,
+      provider_plugin_id: slot.providerPluginId,
+      ...(slot.harnessName ? { harness_template: slot.harnessName } : {}),
+      ...(slot.resource ? { resource: slot.resource } : {}),
+      ...(slot.actions ? { actions: [...slot.actions] } : {}),
+      optional: slot.optional,
+      ...(slot.authority
+        ? {
+            authority: {
+              ...(slot.authority.maxGrants
+                ? {
+                    max_grants: slot.authority.maxGrants.map((rule) => ({
+                      resource_pattern: rule.resource,
+                      actions: [...rule.actions],
+                    })),
+                  }
+                : {}),
+              read_only_workspace: slot.authority.readOnlyWorkspace === true,
+              ...(slot.authority.maxSpawnDepth !== undefined
+                ? { max_spawn_depth: slot.authority.maxSpawnDepth }
+                : {}),
+              ...(slot.authority.allowedActions
+                ? { allowed_actions: [...slot.authority.allowedActions] }
+                : {}),
+            },
+          }
+        : {}),
+    };
+  }
+  return result;
+}
+
+export interface BuildAgentSessionGrantsOptions {
+  /** Default policy for `agent.requires.resources` entries (default `"allow"`). */
+  readonly defaultResourcePolicy?: GrantPolicy;
+  /** Optional per-resource policy overrides keyed by resource pattern (e.g. `"/process": "ask"`). */
+  readonly resourcePolicies?: Readonly<Record<string, GrantPolicy>>;
+  /** Policy for non-harness resource/service contract slot grants (default `"allow"`). */
+  readonly serviceGrantPolicy?: GrantPolicy;
+  /** Optional built-in harness templates kept allowed alongside bound contract slots. */
+  readonly baseAllowedHarnesses?: readonly string[];
+}
+
+/**
+ * Generic Kernel session grant builder for any Agent plugin manifest + resolved
+ * `ContractBindingPlan`. Derives model grants, declared resource grants, slot-scoped
+ * harness spawn allowlists, actor supervision grants, and attenuated service grants.
+ */
+export function buildAgentSessionGrants(
+  manifest: PluginManifest,
+  plan: ContractBindingPlan,
+  options: BuildAgentSessionGrantsOptions = {},
+): GrantSpec[] {
+  const grants: GrantSpec[] = [];
+  const defaultPolicy = options.defaultResourcePolicy ?? "allow";
+
+  const models = manifest.agent?.requires?.models ?? [];
+  if (models.includes("*")) {
+    grants.push({
+      resource_pattern: "/models/*",
+      actions: ["*"],
+      policy: "allow",
+      constraints: emptyGrantConstraints(),
+      expires_at_ms: null,
+    });
+  } else {
+    for (const profile of new Set(models)) {
+      const trimmed = profile.trim();
+      if (!trimmed) continue;
+      grants.push({
+        resource_pattern: `/models/${trimmed}`,
+        actions: ["*"],
+        policy: "allow",
+        constraints: emptyGrantConstraints(),
+        expires_at_ms: null,
+      });
+    }
+  }
+
+  for (const requirement of manifest.agent?.requires?.resources ?? []) {
+    const actions = [...new Set(requirement.actions.map((a) => a.trim()).filter(Boolean))];
+    if (actions.length === 0) continue;
+    grants.push({
+      resource_pattern: requirement.resource,
+      actions,
+      policy: options.resourcePolicies?.[requirement.resource] ?? defaultPolicy,
+      constraints: emptyGrantConstraints(),
+      expires_at_ms: null,
+    });
+  }
+
+  const slotGrants = buildContractSlotGrants(plan, manifest.id, {
+    baseAllowedHarnesses: options.baseAllowedHarnesses,
+    serviceGrantPolicy: options.serviceGrantPolicy,
+  });
+  const hasSpawnGrant = slotGrants.some(
+    (rule) => rule.resource_pattern === "/actors" && rule.actions.includes("spawn"),
+  );
+  grants.push(...slotGrants);
+
+  if (hasSpawnGrant) {
+    grants.push(
+      {
+        resource_pattern: "/actors",
+        actions: ["list"],
+        policy: "allow",
+        constraints: emptyGrantConstraints(),
+        expires_at_ms: null,
+      },
+      {
+        resource_pattern: "/actors/*",
+        actions: ["send", "wait", "cancel", "kill", "read_entries"],
+        policy: "allow",
+        constraints: emptyGrantConstraints(),
+        expires_at_ms: null,
+      },
+    );
   }
 
   return grants;

@@ -8,6 +8,7 @@ import type {
   ClientListActorEntriesReply,
   ClientListActorEntriesRequest,
   ClientSpawnActorRequest,
+  ContractSlotBindingRecord,
   EffectIntentRecord,
   EffectResolution,
   EffectStatus,
@@ -166,7 +167,11 @@ export declare class KernelClient {
   call<T = JsonValue>(op: string, payload?: JsonValue | Record<string, unknown>): Promise<T>;
 
   harnesses: {
-    register(name: string, spec: HarnessSpec): Promise<{ registered: boolean }>;
+    register(
+      name: string,
+      spec: HarnessSpec,
+      options?: { contractSlots?: Readonly<Record<string, ContractSlotBindingRecord>> },
+    ): Promise<{ registered: boolean }>;
     unregister(name: string): Promise<{ unregistered: boolean }>;
   };
 

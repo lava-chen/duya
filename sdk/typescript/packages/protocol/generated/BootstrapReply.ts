@@ -2,6 +2,7 @@
 import type { BudgetSpec } from "./BudgetSpec.js";
 import type { CapabilityGrant } from "./CapabilityGrant.js";
 import type { CheckpointRecord } from "./CheckpointRecord.js";
+import type { ContractSlotBindingRecord } from "./ContractSlotBindingRecord.js";
 import type { EffectIntentRecord } from "./EffectIntentRecord.js";
 import type { StateEntryRecord } from "./StateEntryRecord.js";
 import type { TrapRecord } from "./TrapRecord.js";
@@ -9,4 +10,8 @@ import type { UsageTotals } from "./UsageTotals.js";
 import type { VisibleMount } from "./VisibleMount.js";
 import type { VisibleWorkspace } from "./VisibleWorkspace.js";
 
-export type BootstrapReply = { checkpoint: CheckpointRecord | null, entries: Array<StateEntryRecord>, unacked_count: number, unresolved_effects: Array<EffectIntentRecord>, pending_traps: Array<TrapRecord>, mounts: Array<VisibleMount>, workspace?: VisibleWorkspace, grants: Array<CapabilityGrant>, budget: BudgetSpec, usage: UsageTotals, };
+export type BootstrapReply = { checkpoint: CheckpointRecord | null, entries: Array<StateEntryRecord>, unacked_count: number, unresolved_effects: Array<EffectIntentRecord>, pending_traps: Array<TrapRecord>, mounts: Array<VisibleMount>, workspace?: VisibleWorkspace, grants: Array<CapabilityGrant>, budget: BudgetSpec, usage: UsageTotals,
+/**
+ * Trusted contract slot bindings registered for this actor's harness template.
+ */
+contract_slots?: { [key in string]?: ContractSlotBindingRecord }, };

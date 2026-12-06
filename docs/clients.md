@@ -49,6 +49,23 @@ macOS and Windows are not built by this Kernel-native release workflow.
 - `npm run dev:tui -- --inline` starts the TUI with native terminal scrollback.
 - For one prompt without opening the TUI, use `node apps/cli/dist/index.js run --prompt "Reply with Ready." --print`; use `--json` instead for event output. These flags do not turn pending approvals into approvals.
 
+### Third-party Harness session
+
+Use `duya agent list` to see registered Harness names. Start a session for an
+active Harness with:
+
+```sh
+duya session new --harness <registered-name> --cwd <workspace>
+duya session show <actor-id>
+```
+
+The session uses that Harness's own protocol and granted capabilities. An
+inactive or unknown name fails instead of falling back to Coding. This command
+creates the session and returns its Actor ID; `duya run` and the default TUI
+still use the Coding presentation and are not generic input clients for every
+Harness. After changing contract bindings, open a fresh session before
+continuing a delegated task.
+
 ## Web
 
 For a local source preview, start the current CLI/TUI with a working model and leave it open. When the CLI starts a new shared daemon, it publishes an owner-only endpoint descriptor, `kernel-endpoint.json`, under `DUYA_DATA_DIR` (default `~/.duya`). Use a protected Kernel started by the same user. Reusing an existing Unix-socket-only daemon does not add a WebSocket endpoint to it.

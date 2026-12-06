@@ -4,19 +4,25 @@ import type {
   AlarmRecord,
   AlarmTrigger,
   BootstrapReply,
+  BudgetSpec,
   CapabilityGrant,
   ChannelMessage,
+  ChildMountSpec,
   ClientListActorEntriesRequest,
   ClientListActorEntriesReply,
+  ContractSlotBindingRecord,
   EffectIntentRecord,
   EffectResolution,
+  GrantSpec,
   InvokeReply,
   JsonValue,
   MessageStage,
   OnTrapMode,
   OutOfBandSignal,
   ResourceDescriptor,
+  SecurityProfile,
   StateEntryDraft,
+  SupervisionPolicy,
   SyscallSpawnRequest,
   SyscallSpawnReply,
   SyscallListActorsRequest,
@@ -132,8 +138,61 @@ export interface WaitActorsInput {
   park: ParkInput;
 }
 
+export interface DelegateActorInput {
+  /** Initial message delivered to the delegated child actor. */
+  initialMessage?: JsonValue | null;
+  /** Optional explicit child mounts; defaults to attenuated copies of the parent's workspace/mounts. */
+  mounts?: ChildMountSpec[];
+  /** When true (or required by the slot's authority ceiling), attenuates default mounts to `read_only`. */
+  readOnlyWorkspace?: boolean;
+  /**
+   * Optional explicit grants for the child. When omitted, derives attenuated child grants
+   * from active parent grants intersected with the slot's `authority.max_grants` ceiling,
+   * plus the supervising parent receipt channel `/actors/<parent_actor_id>` (`send`).
+   */
+  grants?: GrantSpec[];
+  /** Whether to automatically include `/actors/<parent_actor_id>` `send` receipt grant (default true). */
+  includeReceiptGrant?: boolean;
+  securityProfile?: SecurityProfile;
+  budget?: BudgetSpec | null;
+  budgetRatioBps?: number;
+  supervision?: SupervisionPolicy;
+  metadata?: JsonValue;
+  /** Stable idempotency key; auto-generated when omitted. */
+  idempotencyKey?: string;
+}
+
+export interface DelegateActorResult extends SyscallSpawnReply {
+  readonly slot: string;
+  readonly harness_template: string;
+  readonly capability: string;
+}
+
+export interface HarnessContracts {
+  /** Returns all Kernel-trusted contract slot bindings populated by `bootstrap()`. */
+  list(): Readonly<Record<string, ContractSlotBindingRecord>>;
+  /** Looks up one trusted contract slot binding by slot name. */
+  get(slot: string): ContractSlotBindingRecord | null;
+  /** Invokes a bound non-harness resource/service contract slot through Kernel `invoke`. */
+  invoke(
+    slot: string,
+    action: string,
+    args: JsonValue,
+    options?: InvokeOptions,
+  ): Promise<InvokeResult>;
+}
+
 export interface HarnessActors {
   spawn(input: SyscallSpawnRequest, retry?: RetryOptions): Promise<SyscallSpawnReply>;
+  /**
+   * Delegates work to a bound harness contract slot resolved from Kernel-trusted
+   * `bootstrap().contract_slots`, automatically attenuating mounts and grants.
+   */
+  delegate(
+    slot: string,
+    input?: DelegateActorInput,
+    retry?: RetryOptions,
+  ): Promise<DelegateActorResult>;
   send(input: ActorSendInput, retry?: RetryOptions): Promise<ActorSendResult>;
   wait(input: WaitActorsInput): Promise<SyscallWaitActorsReply>;
   list(input?: Partial<SyscallListActorsRequest>, retry?: RetryOptions): Promise<SyscallListActorsReply["actors"]>;
@@ -174,6 +233,7 @@ export interface ProcessJobSnapshot {
 
 export interface HarnessConnection {
   readonly actors: HarnessActors;
+  readonly contracts: HarnessContracts;
   readonly actorId: string;
   readonly epoch: number;
   readonly connectionId: string;

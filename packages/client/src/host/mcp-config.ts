@@ -42,7 +42,12 @@ function changeUserFile<T>(dataDir: string, change: (servers: unknown[]) => T): 
   const lock = file + ".lock";
   fs.mkdirSync(dataDir, { recursive: true, mode: 0o700 });
   try { fs.mkdirSync(lock, { mode: 0o700 }); }
-  catch { throw new Error("MCP configuration is locked. Retry after the other editor has finished."); }
+  catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "EEXIST") {
+      throw new Error("MCP configuration is locked. Retry after the other editor has finished.", { cause: error });
+    }
+    throw error;
+  }
   const temp = file + "." + randomUUID() + ".tmp";
   try {
     const { wrapper, servers } = readUserFile(file);

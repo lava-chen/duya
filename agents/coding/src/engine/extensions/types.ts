@@ -92,6 +92,7 @@ export interface AttenuatedMountSpec {
 
 export interface AttenuatedSpawnSpec {
   harnessTemplate: string;
+  slot?: string;
   mounts: ReadonlyArray<AttenuatedMountSpec>;
   grants: ReadonlyArray<GrantSpec>;
   budget?: BudgetSpec | null;

@@ -21,6 +21,7 @@ import type { HarnessCommandRegistration, LocalHostHandle } from "@duya/client/h
 import type { AgentCommandDescriptor } from "@duya/agent-coding/presentation";
 import type { GrantSpec } from "@duya/protocol";
 import {
+  buildAgentSessionGrants,
   formatContractDiagnostic,
   parsePluginManifest,
   resolveContractBindings,
@@ -97,6 +98,9 @@ export interface CliDistributionContext {
   readonly bundledPluginDirs: ReadonlyArray<string>;
   readonly harnesses: HarnessCommandRegistration[];
   readonly grants: GrantSpec[];
+  /** Per-harness Kernel session grants derived for every active registered harness (built-in and external). */
+  readonly harnessGrants: Readonly<Record<string, GrantSpec[]>>;
+  readonly harnessProtocols: ReadonlyMap<string, { id: string; traits?: ReadonlyArray<string> }>;
   readonly agentClientCommands: ReadonlyArray<AgentCommandDescriptor>;
   readonly defaultHarnessName: string;
   readonly defaultProtocol: string;
@@ -139,31 +143,63 @@ export function resolveCliDistribution(
     enableMcpInstall: options.enableMcpInstall,
   });
   const coordinatorHarness = resolveCoordinatorHarness();
-  // Inject consumer-scoped Binding Plans uniformly into every active harness
-  // (built-in and external) via `AGENT_CONTRACT_BINDINGS`.
-  const resolvedHarnesses: HarnessCommandRegistration[] = resolveActiveHarnessRegistrations({
+  // Register every active harness with both Kernel-trusted `contractSlots` and
+  // consumer-scoped `AGENT_CONTRACT_BINDINGS` env injection.
+  const activeRegistrations = resolveActiveHarnessRegistrations({
     plugins,
     resolution: contractResolution,
     baseRegistrations: {
       [codingPluginManifest.id]: defaultHarness,
       [coordinatorPluginManifest.id]: coordinatorHarness,
     },
-  }).map(({ name, spec }) => ({ name, spec }));
+  });
   const harnesses: HarnessCommandRegistration[] = [
-    ...resolvedHarnesses,
+    ...activeRegistrations.map(({ name, spec, contractSlots }) => ({
+      name,
+      spec,
+      ...(contractSlots ? { contractSlots } : {}),
+    })),
     resolveCoordinatorWorkerHarness(),
     resolveCliWorkerHarness(),
   ];
+  const codingGrants = buildCodingGrants(permissionMode, {
+    contractPlan: contractResolution.plan,
+    consumerPluginId: codingPluginManifest.id,
+  });
+  const pluginsById = new Map(plugins.map((plugin) => [plugin.manifest.id, plugin]));
+  const defaultResourcePolicy = permissionMode === "auto-approve" ? "allow" : "ask";
+  const harnessGrants: Record<string, GrantSpec[]> = Object.create(null);
+  const harnessProtocols = new Map<string, { id: string; traits?: ReadonlyArray<string> }>();
+  for (const reg of activeRegistrations) {
+    if (reg.pluginId === codingPluginManifest.id) {
+      harnessGrants[reg.name] = codingGrants;
+      harnessProtocols.set(reg.name, codingAgentManifest.protocol);
+      continue;
+    }
+    const plugin = pluginsById.get(reg.pluginId);
+    if (!plugin?.manifest.agent) continue;
+    harnessProtocols.set(reg.name, plugin.manifest.agent.protocol);
+    harnessGrants[reg.name] = buildAgentSessionGrants(
+      plugin.manifest,
+      contractResolution.plan,
+      {
+        defaultResourcePolicy,
+        resourcePolicies: { "/fs": "allow" },
+        ...(reg.pluginId === coordinatorPluginManifest.id
+          ? { baseAllowedHarnesses: ["duya-coordinator-worker", "duya-cli-worker"] }
+          : {}),
+      },
+    );
+  }
   return {
     defaultTuiExtension: loadBundledAgentTuiExtension,
     presentation: codingPresentation,
     codec: { encodeInput: encodeCodingInput, turnCompletion: readTurnCompletion, submittedTurn: readSubmittedTurn },
     bundledPluginDirs: resolveBundledPluginDirs(),
     harnesses,
-    grants: buildCodingGrants(permissionMode, {
-      contractPlan: contractResolution.plan,
-      consumerPluginId: codingPluginManifest.id,
-    }),
+    grants: codingGrants,
+    harnessGrants,
+    harnessProtocols,
     agentClientCommands: [codingPermissionCommand],
     defaultHarnessName: defaultHarness.name,
     defaultProtocol: codingAgentManifest.protocol.id,
