@@ -211,11 +211,29 @@ export class MemoryStore {
     });
   }
 
-  stageReflection(plan: ExtractionPlan, expectedHead:number, claims:unknown, visible:ReadonlySet<string>, seenNotes:ReadonlySet<string>) {
+  private stagedReflection(job:{key:string;binding:string}) {
+    const row=this.db.prepare("SELECT binding_digest,candidate_id FROM reflection_staged WHERE job_key=?").get(job.key);
+    if(!row)return undefined;
+    if(row.binding_digest!==job.binding)throw new MemoryError("PROJECT_MISMATCH","Reflection job binding changed");
+    const candidate=this.candidate(String(row.candidate_id));
+    this.checkCurrent(candidate);
+    return candidate;
+  }
+
+  recoverReflectionStage(job:{key:string;binding:string}){
+    return this.transaction(()=>this.stagedReflection(job),false);
+  }
+
+  stageReflection(plan: ExtractionPlan, expectedHead:number, claims:unknown, visible:ReadonlySet<string>, seenNotes:ReadonlySet<string>,
+    job?:{key:string;binding:string}) {
     if (plan.project_id !== this.projectId || plan.extractor_version!=="reflection/v1") throw new Error("Invalid reflection scope");
     return this.transaction(()=>{
       const {head_version:base_version,revocation_epoch}=this.stamp();
       if(base_version!==expectedHead||revocation_epoch!==plan.revocation_epoch) throw new MemoryError("STALE_REVIEW","Reflection base changed");
+      if(job){
+        const replay=this.stagedReflection(job);
+        if(replay)return replay;
+      }
       const masks=this.masks();
       const insert=this.db.prepare("INSERT OR IGNORE INTO source_records VALUES (?,?)");
       const get=this.db.prepare("SELECT content_digest FROM source_records WHERE ref=?");
@@ -234,6 +252,7 @@ export class MemoryStore {
       const candidate_id=`candidate_${candidate_digest}`;
       this.db.prepare("INSERT OR IGNORE INTO candidates VALUES (?,?,?,?,?)")
         .run(candidate_id,candidate_digest,base_version,revocation_epoch,JSON.stringify(changes));
+      if(job)this.db.prepare("INSERT INTO reflection_staged VALUES (?,?,?)").run(job.key,job.binding,candidate_id);
       return {candidate_id,candidate_digest,base_version,revocation_epoch,changes};
     });
   }

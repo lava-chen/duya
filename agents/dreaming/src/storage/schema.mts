@@ -45,6 +45,11 @@ CREATE TABLE IF NOT EXISTS candidates (
   revocation_epoch INTEGER NOT NULL,
   changes TEXT NOT NULL
 ) STRICT;
+CREATE TABLE IF NOT EXISTS reflection_staged (
+  job_key TEXT PRIMARY KEY,
+  binding_digest TEXT NOT NULL,
+  candidate_id TEXT NOT NULL REFERENCES candidates(candidate_id)
+) STRICT;
 CREATE TABLE IF NOT EXISTS dream_runs (
   run_key TEXT PRIMARY KEY,
   kernel_socket TEXT NOT NULL,

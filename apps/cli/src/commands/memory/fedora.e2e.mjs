@@ -488,6 +488,67 @@ test("isolated Dreaming actor invokes a Kernel model profile, reads the shared p
   }
 });
 
+test("reflection resumes from reference-only steps and stages exactly once after a crash", {timeout:35000},async()=>{
+  const {createServer}=await import("node:net");
+  const {runReflectionActor}=await import("@duya/agent-dreaming/reflect-runtime");
+  const host=mkdtempSync(join(dir,"reflection-resume-"));
+  const db=join(host,"db");
+  const store=new MemoryStore(db,project);
+  const evidence=JSON.parse(readFileSync(fixture("pitfall"),"utf8"));
+  const source=evidence.sessions[0];
+  const entry=source.segments[0].turns[0].entries[0];
+  const ref={session_id:source.session_id,entry_id:entry.entry_id};
+  const steps=[
+    {action:"read",...ref},
+    {action:"finish",claims:[{kind:"note",category:"pitfall",key:"test.reflection.restart",value:"Read source before proposing.",evidence:[{...ref,quote:entry.text.slice(0,30)}],related_keys:[],checks:null}]},
+  ];
+  const calls=[];
+  const server=createServer(conn=>{
+    let buf="";
+    conn.on("error",()=>{});
+    conn.on("data",part=>{
+      buf+=part;
+      if(!buf.includes("\n"))return;
+      const req=JSON.parse(buf.split("\n")[0]);calls.push(req.payload);
+      const output={content:[{type:"text",text:JSON.stringify(steps.shift()??{action:"unexpected-repeat"})}]};
+      conn.end(JSON.stringify({frame:"reply",id:req.id,ok:true,result:{output}})+"\n");
+    });
+  });
+  const model="/models/reflect-crash-test", socket=join(host,"model.sock");
+  await new Promise((ok,err)=>{server.once("error",err);server.listen(socket,ok);});
+  try{
+    await client.resources.registerProvider({prefix:model+"/",endpoint:{type:"unix_socket",path:socket},descriptors:[
+      {resource:model,action:"complete",args_schema:{type:"object"},result_schema:null,side_effect:false,fast_path:true,description:"Scripted crash test"},
+    ]});
+    const workerPath=join(root,"agents/dreaming/src/runtime/reflect-worker.mts");
+    const original=readFileSync(workerPath,"utf8");
+    const stepCommit='events:[{event_type:"dreaming.reflection.step",payload:{next:state.steps.length}}]})).cp_seq;';
+    const stageResult='return receipt(fields(result.output,"staging receipt").candidate_id);';
+    assert.equal(original.split(stepCommit).length,2);
+    assert.equal(original.split(stageResult).length,2);
+    const faulted=await compile(original.replace(stepCommit,stepCommit+'\nif(state.steps.length===1)process.kill(process.pid,"SIGKILL");')
+      .replace(stageResult,'process.kill(process.pid,"SIGKILL");'+stageResult),dirname(workerPath));
+    const result=await runReflectionActor(client,store,evidence,{profile:"reflect-crash-test",bundle:faulted,timeoutMs:24000});
+    assert.equal(calls.length,2,"no completed model step replayed");
+    assert.match(JSON.stringify(calls[1].args.messages),new RegExp(entry.text.slice(0,17),"i"));
+    const {actor}=await client.actors.get(result.actor_id);
+    assert(actor.lease_epoch>=3,"both crashed worker processes were replaced");
+    const rows=(await client.actors.entries({actor_id:result.actor_id,limit:5,after_seq:0})).entries;
+    assert.equal(rows.length,1);
+    assert.deepEqual(rows[0].data,{candidate_id:result.candidate_id});
+    const verify=new DatabaseSync(db);
+    try{
+      assert.equal(verify.prepare("SELECT COUNT(*) AS n FROM reflection_staged").get().n,1);
+      assert.equal(verify.prepare("SELECT COUNT(*) AS n FROM candidates").get().n,1);
+    }finally{verify.close();}
+    assert.deepEqual(store.show().entries,[],"stage is not publication");
+  }finally{
+    await client.resources.unregisterProvider(model+"/").catch(()=>{});
+    await new Promise(ok=>server.close(ok));
+    store.close();
+  }
+});
+
 test("optional real local model can reflect over an unannotated transcript through Kernel",{
   timeout:120000,skip:process.env.DUYA_DREAMING_REAL_MODEL!=="1"
 },async()=>{

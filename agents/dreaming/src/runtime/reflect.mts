@@ -17,7 +17,8 @@ export async function runReflectionActor(client:Client,store:MemoryStore,evidenc
     providerBindings?:Map<string,MemorySession>}) {
   const profile=identifier(options.profile,"local model profile");
   const goal=prose(options.goal??"Capture useful durable lessons, resolve evidenced conflicts, or synthesize a wiki topic","goal",400);
-  const session=createReflectionSession(store,evidence);
+  const key="reflect-"+randomUUID();
+  const session=createReflectionSession(store,evidence,{key,profile,goal});
   const dir=options.providerBindings?undefined:await mkdtemp(join(tmpdir(),"dream-reflect-"));
   const bindings=options.providerBindings??new Map<string,MemorySession>();
   let provider:Awaited<ReturnType<typeof startMemoryProvider>>|undefined;
@@ -32,14 +33,13 @@ export async function runReflectionActor(client:Client,store:MemoryStore,evidenc
     const spec=isolatedSpec(options.bundle);
     const name="duya-reflect-"+digest(spec).slice(0,24);
     await client.harnesses.register(name,spec);
-    const key="reflect-"+randomUUID();
     const allow=(resource_pattern:string,actions:string[])=>({resource_pattern,actions,policy:"allow" as const, constraints:{path_prefixes:null,allowed_hosts:null,allowed_methods:null,allowed_programs:null,allowed_harnesses:null,max_timeout_ms:null,max_bytes:null,allowed_secrets:null,extra:null},expires_at_ms:null});
     const {actor_id}=await client.actors.spawn({harness_spec:{type:"template",name},mounts:[],
       grants:[allow(MEMORY_RESOURCE,["reflect_read","reflect_stage"]),allow("/models/"+profile,["complete"])],
       correlation_id:key,idempotency_key:key,metadata:{protocol:"duya.dreaming.reflect/v1"}});
     actorId=actor_id;
     bindings.set(actorId,{store,reflectionStep:session.step});
-    await client.channels.send({actor_id,priority:"normal",payload:{profile,goal:`${goal}\nAvailable session IDs: ${session.sessions.join(", ")}`},
+    await client.channels.send({actor_id,priority:"normal",payload:{profile,key},
       idempotency_key:key});
     const end=Date.now()+(options.timeoutMs??120000);
     for(;Date.now()<end;await delay(75)){

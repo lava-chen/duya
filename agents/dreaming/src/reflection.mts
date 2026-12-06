@@ -1,3 +1,4 @@
+import { parseProjection } from "./runtime/reflection-checkpoint.mts";
 import { inputRefs } from "./extract.mts";
 import { compare, digest, fields, identifier, logicalId, prose, refKey, sourceRef, type Change, type Memory, type SourceRef, type Window } from "./model.mts";
 import type { MemoryStore } from "./store.mts";
@@ -81,55 +82,85 @@ Search locates traces; read retrieves citable text. Notes supplies exact target 
 Finish claims: kind (note|wiki|correct|conflict), key, value, category (convention|status|pitfall), evidence [{session_id,entry_id,quote}], related_keys [], checks null or {target_key,target_digest}.
 Use wiki.* keys for cross-session synthesis; record uncertainty as conflict rather than guessing or relying on chronology. A correction requires fresh independent evidence. All changes remain proposals.`;
 
-export function createReflectionSession(store:MemoryStore,input:unknown) {
+export function createReflectionSession(store:MemoryStore,input:unknown, job?:{key:string;profile:string;goal:string}) {
   const plan=store.plan(input,"reflection/v1");
   const view=store.show();
   if(plan.revocation_epoch!==view.revocation_epoch) throw new Error("Reflection sources changed");
   const rows=plan.windows.flatMap(({window:w})=>w.turns.flatMap(t=>t.entries.map(e=>({session_id:w.session_id,...e}))));
   const seen=new Set<string>(), seenNotes=new Set<string>();
+  const sessions=[...new Set(rows.map(r=>r.session_id))];
+  const binding=job&&digest({project_id:store.projectId,job,base_version:view.head_version,
+    revocation_epoch:plan.revocation_epoch,windows:plan.windows.map(w=>w.window_digest)});
+  const stagedJob=job&&binding?{key:job.key,binding}:undefined;
   let calls=0,done=false;
   let finished: ReturnType<MemoryStore["stageReflection"]>|undefined;
   const isFresh=()=>store.currentRevocationEpoch()===plan.revocation_epoch;
   const assertFresh=()=>{
-    if(!isFresh())
-      throw new Error("Reflection base changed; start a new session after revocation");
+    if(!isFresh())throw new Error("Reflection base changed; start a new session after revocation");
   };
+  const read=(ref:SourceRef)=>{
+    const r=rows.find(x=>x.session_id===ref.session_id&&x.entry_id===ref.entry_id);
+    if(!r)return null;
+    if(Buffer.byteLength(r.text)>4096)throw new Error("Trace entry exceeds reflection read limit");
+    seen.add(refKey(ref)); return {...ref,text:r.text};
+  };
+  const note=(e:Memory)=>{
+    seenNotes.add(e.key);return {key:e.key,value:e.value,target_digest:digest(e)};
+  };
+  const result=()=>{assertFresh();return stagedJob?store.recoverReflectionStage(stagedJob):finished;};
   const step=(raw:unknown)=>{
-    if(done) throw new Error("Reflection session is closed");
     const action=fields(raw,"reflection action");
-    // A runtime freshness probe does not spend the model's evidence budget.
-    if(action.action==="check") return {current:isFresh()};
+    if(action.action==="check")return {current:isFresh()};
     assertFresh();
-    if(++calls>24) throw new Error("Reflection session exceeded its budget");
-    if(action.action==="finish") done=true;
+    // These methods rehydrate only an already host-bound job. The model never
+    // chooses a project, store version, evidence path, or alternate job.
+    if(action.action==="start"||action.action==="restore"||action.action==="staged"){
+      if(!job||action.job_key!==job.key)throw new Error("Invalid reflection runtime binding");
+      if(action.action==="start")return {goal:job.goal,sessions,binding};
+      if(action.binding!==binding)throw new Error("Reflection context changed; restart with a new job");
+      if(action.action==="staged")return {candidate_id:result()?.candidate_id??null};
+      const p=parseProjection(action.projection);
+      let projection:unknown;
+      if(p.kind==="read")projection=read(p.ref);
+      else if(p.kind==="search"){
+        if(!p.hits.every(h=>rows.some(r=>h.entry_id===r.entry_id&&h.session_id===r.session_id)))
+          throw new Error("Reflection search reference unavailable");
+        projection=p.hits;
+      }else projection=p.keys.map(key=>{
+        const e=view.entries.find(e=>e.key===key);
+        if(!e)throw new Error("Reflection note reference unavailable");
+        return note(e);
+      });
+      if(digest(projection)!==p.hash)throw new Error("Reflection projection changed");
+      assertFresh();
+      return projection;
+    }
     if(action.action==="finish"){
-      const r=store.stageReflection(plan,view.head_version,action.claims,seen,seenNotes);
+      if(finished){
+        return {candidate_id:finished.candidate_id};
+      }
+      if(done)throw new Error("Reflection session is closed");
+      done=true;
+      const r=store.stageReflection(plan,view.head_version,action.claims,seen,seenNotes,stagedJob);
       finished=r;
       return {candidate_id:r.candidate_id};
     }
+    if(done||++calls>24)throw new Error("Reflection session closed or exceeded its budget");
     let data:unknown;
     if(action.action==="search"){
       const q=prose(action.query,"trace search",160).toLowerCase().split(/\s+/);
       data=rows.map(r=>({session_id:r.session_id,entry_id:r.entry_id, score:q.filter(t=>r.text.toLowerCase().includes(t)).length}))
         .filter(r=>r.score).sort((a,b)=>b.score-a.score).slice(0,12);
     } else if(action.action==="read"){
-      const ref=sourceRef(action);
-      const r=rows.find(x=>x.session_id===ref.session_id&&x.entry_id===ref.entry_id);
-      if(r){
-        // Limit model-visible text and forbid quotes into an unseen suffix.
-        const text=r.text;
-        if(Buffer.byteLength(text)>4096) throw new Error("Trace entry exceeds reflection read limit");
-        seen.add(refKey(ref)); data={...ref,text};
-      } else data=null;
+      data=read(sourceRef(action));
     } else if(action.action==="notes"){
       const q=prose(action.query,"note search",160).toLowerCase();
-      data=view.entries.filter(e=>e.key.toLowerCase().includes(q)||e.value.toLowerCase().includes(q)).slice(0,5)
-        .map(e=>{seenNotes.add(e.key);return {key:e.key,value:e.value,target_digest:digest(e)};});
+      data=view.entries.filter(e=>e.key.toLowerCase().includes(q)||e.value.toLowerCase().includes(q)).slice(0,5).map(note);
     } else throw new Error("Unknown reflection action");
     assertFresh();
     return data;
   };
-  return {step, assertFresh, sessions: [...new Set(rows.map(r=>r.session_id))], result:()=>finished};
+  return {step, assertFresh, sessions, result};
 }
 
 export async function reflect(store:MemoryStore, input:unknown, call:ReflectionCall, goal="Find durable lessons and contradictions", budget=16) {

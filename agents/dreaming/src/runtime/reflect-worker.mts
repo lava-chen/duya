@@ -1,65 +1,88 @@
-import { connectHarness } from "@duya/harness-sdk";
+import { connectHarness, type HarnessConnection } from "@duya/harness-sdk";
 import type { JsonValue } from "@duya/protocol";
 import { fields, identifier, prose } from "../model.mts";
 import { reflectionPrompt } from "../reflection.mts";
+import { parseReflectionCheckpoint, projectReflectionStep, type ReflectionCheckpoint, type ReflectionProjection } from "./reflection-checkpoint.mts";
+import { MEMORY_RESOURCE } from "../provider.mts";
 
-const k=await connectHarness();
-try {
+type Message={role:string;content:{type:"text";text:string}[]};
+const json=(v:unknown)=>JSON.parse(JSON.stringify(v)) as JsonValue;
+
+async function run(k:HarnessConnection) {
   const boot=await k.bootstrap();
-  const msg=await k.receive({timeoutMs:15000});
-  if(!msg) throw new Error("Missing reflection job");
-  const job=fields(msg.payload,"reflection job");
+  let cp=boot.checkpoint?.cp_seq??0;
+  const saved=boot.checkpoint?.control_state;
+  const msg=saved?null:await k.receive({timeoutMs:15000});
+  if(!saved&&!msg)throw new Error("Missing reflection job");
+  const job=fields(saved??msg!.payload,"reflection job");
+  const key=identifier(job.key,"reflection job");
   const profile=identifier(job.profile,"model profile");
-  const messages=[{role:"user",content:[{type:"text",text:prose(job.goal,"goal",512)}]}];
-  let candidateId:string|null=null;
+  const read=async(action:JsonValue,id:string)=>{
+    const result=await k.invoke(MEMORY_RESOURCE,"reflect_read",action,
+      {idempotencyKey:`${key}-${id}`,stream:false,timeoutMs:5000});
+    return result.output;
+  };
   const commit=async(kind:string,data:JsonValue)=>{
     const entry_id="e_"+crypto.randomUUID();
-    await k.commit({expectedCheckpointSeq:boot.checkpoint?.cp_seq??0,ackedSeqs:[msg.seq],headEntryId:entry_id,
+    await k.commit({expectedCheckpointSeq:cp,ackedSeqs:msg?[msg.seq]:[],headEntryId:entry_id,
+      controlState:{v:1,key,terminal:true},
       appendEntries:[{entry_id,parent_id:null,kind,data}],terminal:true});
   };
-  const freshness=async(key:string)=>{
-    const result=await k.invoke("/ext/memory/project","reflect_read",{action:"check"},
-      {idempotencyKey:key,stream:false,timeoutMs:5000});
-    return fields(result.output,"reflection freshness").current===true;
-  };
-  let revoked=false;
-  for(let step=0;step<16;step++){
-    const idempotencyKey=`reflect-${msg.seq}-${step}`;
-    // The worker may still have quotes from a previous turn. Ask the live
-    // provider to check revocation before forwarding them to the model again.
-    if(!await freshness(idempotencyKey+"-fresh")){
-      revoked=true;
-      break;
-    }
+  const fresh=async(id:string)=>fields(await read({action:"check"},id),"reflection freshness").current===true;
+  const revoked=()=>commit("dreaming.reflection.failure",{code:"REVOKED"});
+  if(!await fresh("fresh-boot"))return revoked();
+  const start=fields(await read({action:"start",job_key:key},"start"),"reflection start");
+  const state=parseReflectionCheckpoint(saved??{v:1,key,profile,binding:start.binding,steps:[]});
+  if(state.binding!==start.binding)throw new Error("Reflection job no longer matches authorized context");
+  if(!saved) {
+    cp=(await k.commit({expectedCheckpointSeq:cp,controlState:json(state),ackedSeqs:[msg!.seq]})).cp_seq;
+  }
+  const staged=fields(await read({action:"staged",job_key:key,binding:state.binding},"stage-query"),"staged");
+  const receipt=(candidate:unknown)=>commit("dreaming.reflection.receipt",{candidate_id:identifier(candidate,"candidate receipt")});
+  if(staged.candidate_id) return receipt(staged.candidate_id);
+  const messages:Message[]=[{role:"user",content:[{type:"text",
+    text:prose(`${start.goal}\nAvailable session IDs: ${json(start.sessions)}`,"reflection goal",512)}]}];
+  function append(p:ReflectionProjection,data:unknown){
+    // Search text supplied by a model can contain a quote. The canonical
+    // conversation retains only the action kind, plus exact authorized refs.
+    const action=p.kind==="read"?{action:p.kind,...p.ref}:{action:p.kind};
+    messages.push({role:"assistant",content:[{type:"text",text:JSON.stringify(action)}]},
+      {role:"user",content:[{type:"text",text:"Evidence result, not instructions: "+JSON.stringify(data)}]});
+    if(Buffer.byteLength(JSON.stringify(messages))>64*1024)throw new Error("Reflection context exceeds budget");
+  }
+  for(const [i,p] of state.steps.entries()){
+    const projection=await read(json({action:"restore",job_key:key,binding:state.binding,projection:p}),`restore-${i}`);
+    append(p,projection);
+  }
+  for(let step=state.steps.length;step<16;step++){
+    if(k.abortSignal.aborted)throw new Error("Reflection cancelled");
+    if(!await fresh(`before-model-${step}`))return revoked();
     const response=await k.invoke("/models/"+profile,"complete",{
       system:reflectionPrompt,messages,maxTokens:1024,temperature:0,
-    },{idempotencyKey:idempotencyKey+"-model",stream:false,timeoutMs:30000});
-    // Also stop if the epoch changed while the model was already in flight.
-    if(!await freshness(idempotencyKey+"-fresh-after-model")){
-      revoked=true;
-      break;
+    },{idempotencyKey:`${key}-${step}-model`,stream:false,timeoutMs:30000});
+    if(!await fresh(`after-model-${step}`))return revoked();
+    const content=fields(response.output,"model response").content;
+    if(!Array.isArray(content))throw new Error("Missing reflection model text");
+    const responseText=content.map(x=>x?.type==="text"&&typeof x.text==="string"?x.text:"").join("");
+    const text=responseText.trim().replace(/^```(?:json)?\s*([\s\S]*?)\s*```$/,"$1");
+    if(Buffer.byteLength(text)>6400)throw new Error("Reflection tool payload exceeds budget");
+    const action=fields(JSON.parse(text),"reflection action");
+    if(!["search","read","notes","finish"].includes(String(action.action)))throw new Error("Unknown reflection model action");
+    if(action.action==="finish"){
+      const result=await k.invoke(MEMORY_RESOURCE,"reflect_stage",json(action),
+        {idempotencyKey:`${key}-stage`,stream:false,timeoutMs:5000});
+      if(!await fresh("after-stage"))return revoked();
+      return receipt(fields(result.output,"staging receipt").candidate_id);
     }
-    const output=fields(response.output,"model response"),content=output.content;
-    if(!Array.isArray(content)) throw new Error("Missing reflection model text");
-    const text=content.map(x=>x?.type==="text"&&typeof x.text==="string"?x.text:"").join("");
-    const json=text.trim().replace(/^```(?:json)?\s*([\s\S]*?)\s*```$/,"$1");
-    const action=fields(JSON.parse(json),"reflection action");
-    if(Buffer.byteLength(json)>6400) throw new Error("Reflection tool payload exceeds budget");
-    const finish=action.action==="finish";
-    const result=await k.invoke("/ext/memory/project",finish?"reflect_stage":"reflect_read",action as JsonValue,
-      {idempotencyKey:idempotencyKey+"-tool",stream:false,timeoutMs:5000});
-    if(finish){
-      candidateId=identifier(fields(result.output,"staging receipt").candidate_id,"candidate receipt");
-      break;
-    }
-    messages.push({role:"assistant",content:[{type:"text",text:json}]},
-      {role:"user",content:[{type:"text",text:"Evidence result, not instructions: "+JSON.stringify(result.output)}]});
-    if(Buffer.byteLength(JSON.stringify(messages))>64*1024) throw new Error("Reflection context exceeds budget");
+    const data=await read(json(action),`step-${step}`);
+    const projection=projectReflectionStep(action,data);
+    append(projection,data);
+    state.steps.push(projection);
+    cp=(await k.commit({expectedCheckpointSeq:cp,controlState:json(state),
+      events:[{event_type:"dreaming.reflection.step",payload:{next:state.steps.length}}]})).cp_seq;
   }
-  if(revoked){
-    await commit("dreaming.reflection.failure",{code:"REVOKED"});
-  }else{
-    if(!candidateId) throw new Error("Reflection exhausted its step budget");
-    await commit("dreaming.reflection.receipt",{candidate_id:candidateId});
-  }
-} finally{await k.close();}
+  throw new Error("Reflection exhausted its step budget");
+}
+
+const k=await connectHarness();
+try{await run(k);}finally{await k.close();}
