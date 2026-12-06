@@ -182,11 +182,15 @@ def check_first_turn(work, cli, kerneld, env, run):
         try:
             def tui_ready():
                 view = read_screen()
-                return (state / "kernel.sock").is_socket() and b"\x1b[" in view
+                # Alternate-screen setup precedes shell.init(); early input is dropped until a session exists.
+                return (state / "kernel.sock").is_socket() and b"Type a message or / for commands" in view
 
-            tick_until(tui_ready)
-            os.write(master, prompt.encode() + b"\r")
-            tick_until(lambda: marker.encode() in read_screen(), 25)
+            try:
+                tick_until(tui_ready)
+                os.write(master, prompt.encode() + b"\r")
+                tick_until(lambda: marker.encode() in read_screen(), 25)
+            except TimeoutError as error:
+                raise AssertionError(f"First turn did not render; fixture calls={calls!r}, screen={screen[-3000:]!r}") from error
             assert calls == [("/v1/chat/completions", "release-test", True)], calls
             print("PASS: installed TUI -> bundled Kernel -> fixture HTTP provider -> visible first response", flush=True)
             listing = run("session", "list").stdout.strip().splitlines()
