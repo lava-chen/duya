@@ -6,6 +6,11 @@ import type {
   McpSecretResolver,
   McpTrustStore,
 } from "@duya/mcp";
+import {
+  assertPluginDependencies,
+  type PluginDependencyResolution,
+  type PluginManifest,
+} from "@duya/plugin";
 import { DuyaSessionClient } from "../core/session.js";
 import {
   defaultDataDir,
@@ -20,6 +25,7 @@ import { ensureModelProviders } from "./providers.js";
 
 export interface HarnessCommandRegistration {
   readonly name: string;
+  readonly pluginId?: string;
   readonly spec: {
     readonly type: "command";
     readonly program: string;
@@ -37,6 +43,8 @@ export interface EnsureLocalHostOptions {
   durability?: "full" | "normal";
   profiles?: RegisteredModelProfile[];
   runtime?: ModelRuntime;
+  /** Plugin manifests used to validate Mod-style dependencies and derive allowed_harnesses. */
+  plugins?: ReadonlyArray<PluginManifest>;
   /** Harness templates to register on the local Kernel (injected by the composition root). */
   harnesses?: HarnessCommandRegistration[];
   /** Preferred default harness name among `harnesses`; defaults to `registeredHarnesses[0] ?? null`. */
@@ -61,9 +69,57 @@ export interface LocalHostHandle {
   readonly profiles: RegisteredModelProfile[];
   readonly defaultHarnessName: string | null;
   readonly registeredHarnesses: readonly string[];
+  readonly pluginResolution: PluginDependencyResolution | null;
+  readonly allowedHarnessesByPlugin: Readonly<Record<string, readonly string[]>>;
   readonly mcp: McpHostHandle | null;
   refreshUserMcp?(id: string): Promise<boolean>;
   dispose(): Promise<void>;
+}
+
+/**
+ * Resolves Mod-style plugin dependencies and orders harness registrations
+ * topologically (dependencies before dependents) while deriving each plugin's
+ * `allowed_harnesses` from loaded dependencies.
+ */
+export function orderHarnessesByPluginDependencies(
+  harnesses: ReadonlyArray<HarnessCommandRegistration>,
+  plugins: ReadonlyArray<PluginManifest>,
+): {
+  orderedHarnesses: HarnessCommandRegistration[];
+  pluginResolution: PluginDependencyResolution | null;
+  allowedHarnessesByPlugin: Readonly<Record<string, readonly string[]>>;
+} {
+  if (plugins.length === 0) {
+    return {
+      orderedHarnesses: [...harnesses],
+      pluginResolution: null,
+      allowedHarnessesByPlugin: {},
+    };
+  }
+  const resolution = assertPluginDependencies(plugins);
+  const rankByPluginId = new Map<string, number>();
+  const pluginIdByHarness = new Map<string, string>();
+  resolution.order.forEach((pluginId, index) => {
+    rankByPluginId.set(pluginId, index);
+    const manifest = resolution.manifestsById[pluginId];
+    const harnessName = manifest?.agent?.harnessName ?? manifest?.agent?.name;
+    if (harnessName) {
+      pluginIdByHarness.set(harnessName, pluginId);
+    }
+  });
+
+  const indexed = harnesses.map((registration, originalIndex) => {
+    const pluginId = registration.pluginId ?? pluginIdByHarness.get(registration.name);
+    const rank = pluginId !== undefined ? (rankByPluginId.get(pluginId) ?? Number.MAX_SAFE_INTEGER) : Number.MAX_SAFE_INTEGER;
+    return { registration, rank, originalIndex };
+  });
+  indexed.sort((a, b) => a.rank - b.rank || a.originalIndex - b.originalIndex);
+
+  return {
+    orderedHarnesses: indexed.map((entry) => entry.registration),
+    pluginResolution: resolution,
+    allowedHarnessesByPlugin: resolution.allowedHarnessesByPlugin,
+  };
 }
 
 /**
@@ -75,6 +131,8 @@ export async function ensureLocalHost(
 ): Promise<LocalHostHandle> {
   const dataDir = options.dataDir ?? defaultDataDir();
   const profiles = options.profiles ?? loadModelProfiles(dataDir);
+  const { orderedHarnesses, pluginResolution, allowedHarnessesByPlugin } =
+    orderHarnessesByPluginDependencies(options.harnesses ?? [], options.plugins ?? []);
   const daemon = await ensureKernelDaemon({
     dataDir,
     socketPath: options.socketPath,
@@ -118,12 +176,11 @@ export async function ensureLocalHost(
     return operation;
   }
 
-  const registrations: HarnessCommandRegistration[] = [...(options.harnesses ?? [])];
-  for (const registration of registrations) {
+  for (const registration of orderedHarnesses) {
     await client.harnesses.register(registration.name, registration.spec);
   }
 
-  const registeredHarnesses = registrations.map((r) => r.name);
+  const registeredHarnesses = orderedHarnesses.map((r) => r.name);
   const defaultHarnessName =
     options.defaultHarnessName && registeredHarnesses.includes(options.defaultHarnessName)
       ? options.defaultHarnessName
@@ -137,6 +194,8 @@ export async function ensureLocalHost(
     profiles,
     defaultHarnessName,
     registeredHarnesses,
+    pluginResolution,
+    allowedHarnessesByPlugin,
     get mcp() { return mcp; },
     refreshUserMcp,
     async dispose(): Promise<void> {

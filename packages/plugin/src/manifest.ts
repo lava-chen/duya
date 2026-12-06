@@ -69,12 +69,21 @@ export const AgentManifestSchema = z.object({
 });
 export type AgentManifest = z.infer<typeof AgentManifestSchema>;
 
+export const PluginDependencySchema = z.object({
+  pluginId: z.string().min(1),
+  harnesses: z.array(z.string().min(1)).optional(),
+  reason: z.string().optional(),
+});
+export type PluginDependency = z.infer<typeof PluginDependencySchema>;
+
 export const PluginManifestSchema = z.object({
   schemaVersion: z.literal(1),
   id: z.string().min(1),
   version: z.string().min(1),
   name: z.string().min(1).optional(),
   description: z.string().optional(),
+  dependencies: z.array(PluginDependencySchema).optional(),
+  optionalDependencies: z.array(PluginDependencySchema).optional(),
   agent: AgentManifestSchema.optional(),
   contributes: z
     .object({
