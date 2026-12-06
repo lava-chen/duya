@@ -51,6 +51,12 @@ function limitCacheBreakpoints(body: Record<string, unknown>): Record<string, un
   const keep = new Set<string>();
   // Keep the system prefix and rolling history even when individual tool/schema hints
   // are plentiful; the first message hint is the stable snapshot when one is present.
+  // Keep the newest tool hint, the newest system hint, and the newest and
+  // first message hints first. A later system breakpoint covers every earlier
+  // system block, so dropping the first system hint does not lose the system
+  // prefix itself; the snapshot (first message) is kept because it is the
+  // entry a later request can still hit after the middle of the history was
+  // masked or compacted.
   for (const key of [toolHints.at(-1), systemHints.at(-1), messageHints.at(-1), messageHints[0],
     ...[...systemHints].reverse(), ...[...messageHints].reverse(), ...[...toolHints].reverse()]) {
     if (key !== undefined && keep.size < limit) keep.add(key);
@@ -174,8 +180,26 @@ function buildAnthropicMessages(
     const msgCc = toCacheControl(msg.cacheHint);
     if (msgCc && wireBlocks.length > 0) {
       const last = wireBlocks[wireBlocks.length - 1] as Record<string, unknown>;
-      if (last && (last.type === "text" || last.type === "tool_result") && !last.cache_control) {
-        wireBlocks[wireBlocks.length - 1] = { ...last, cache_control: msgCc };
+      if (last && !last.cache_control) {
+        // A message-level hint must land on a block that accepts cache_control.
+        // Anthropic accepts it on text, tool_result, tool_use and image blocks,
+        // but rejects it on thinking blocks, and opaque payloads must pass
+        // through untouched. Scan backwards so a message ending in tool_use
+        // (the common rolling-tail case) still writes the breakpoint instead of
+        // silently dropping it.
+        for (let i = wireBlocks.length - 1; i >= 0; i--) {
+          const block = wireBlocks[i] as Record<string, unknown>;
+          if (!block) continue;
+          if (
+            block.type === "text" ||
+            block.type === "tool_result" ||
+            block.type === "tool_use" ||
+            block.type === "image"
+          ) {
+            wireBlocks[i] = { ...block, cache_control: msgCc };
+            break;
+          }
+        }
       }
     }
     return { role: msg.role, content: wireBlocks };
@@ -293,10 +317,16 @@ export const anthropicAdapter: ModelAdapter = {
     };
     if (profile.apiKey) headers["x-api-key"] = profile.apiKey;
 
+    const requestBody = JSON.stringify(limitCacheBreakpoints(opts?.transformBody ? opts.transformBody(body, req) : body));
+    // Diagnostics are opt-in (the host enables them) and keyed by the session
+    // affinity key; they only observe the request and never change it.
+    const reportCache = opts?.sessionAffinityKey
+      ? opts.promptCacheDiagnostics?.({ session: opts.sessionAffinityKey, url, body: requestBody, routingSessionId: null })
+      : undefined;
     const resp = await fetchResponse(fetchFn, url, {
       method: "POST",
       headers: requestHeaders(headers, opts?.headers),
-      body: JSON.stringify(limitCacheBreakpoints(opts?.transformBody ? opts.transformBody(body, req) : body)),
+      body: requestBody,
       signal: opts?.signal,
     });
 
@@ -356,19 +386,21 @@ export const anthropicAdapter: ModelAdapter = {
               cacheWriteTokens ?? 0,
               resolveLegacyBuiltinModelSpec("anthropic", profile.upstreamModel).pricing,
             );
+      const usage = {
+        inputTokens,
+        outputTokens,
+        ...(cacheReadTokens !== undefined ? { cacheReadTokens } : {}),
+        ...(cacheWriteTokens !== undefined ? { cacheWriteTokens } : {}),
+        ...(fallbackCost !== undefined ? { costMicrosUsd: fallbackCost } : {}),
+      };
+      reportCache?.(reportedInput === undefined ? undefined : usage);
       return {
         content: blocks,
         stopReason: mapStopReason(
           json.stop_reason,
           blocks.some((b) => b.type === "tool_use"),
         ),
-        usage: {
-          inputTokens,
-          outputTokens,
-          ...(cacheReadTokens !== undefined ? { cacheReadTokens } : {}),
-          ...(cacheWriteTokens !== undefined ? { cacheWriteTokens } : {}),
-          ...(fallbackCost !== undefined ? { costMicrosUsd: fallbackCost } : {}),
-        },
+        usage,
         model: profile.upstreamModel,
       };
     }
@@ -529,19 +561,21 @@ export const anthropicAdapter: ModelAdapter = {
             resolveLegacyBuiltinModelSpec("anthropic", profile.upstreamModel).pricing,
           );
 
+    const streamUsage = {
+      inputTokens: inputTokens ?? 0,
+      outputTokens,
+      ...(inputTokens !== undefined && cacheReadTokens !== undefined ? { cacheReadTokens } : {}),
+      ...(inputTokens !== undefined && cacheWriteTokens !== undefined ? { cacheWriteTokens } : {}),
+      ...(streamFallbackCost !== undefined ? { costMicrosUsd: streamFallbackCost } : {}),
+    };
+    reportCache?.(inputTokens === undefined ? undefined : streamUsage);
     return {
       content: blocks,
       stopReason: mapStopReason(
         finishReason,
         blocks.some((b) => b.type === "tool_use"),
       ),
-      usage: {
-        inputTokens: inputTokens ?? 0,
-        outputTokens,
-        ...(inputTokens !== undefined && cacheReadTokens !== undefined ? { cacheReadTokens } : {}),
-        ...(inputTokens !== undefined && cacheWriteTokens !== undefined ? { cacheWriteTokens } : {}),
-        ...(streamFallbackCost !== undefined ? { costMicrosUsd: streamFallbackCost } : {}),
-      },
+      usage: streamUsage,
       model: profile.upstreamModel,
     };
   },

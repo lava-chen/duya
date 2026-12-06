@@ -3,6 +3,8 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { expect, it } from "vitest";
 import type { ModelAdapterOptions } from "./adapters/types.js";
+import { anthropicAdapter } from "./adapters/anthropic.js";
+import { openAiAdapter } from "./adapters/openai.js";
 import { openAiResponsesAdapter } from "./adapters/openai-responses.js";
 import { createPromptCacheDiagnostics } from "./prompt-cache-diagnostics.js";
 import type { ModelCompleteRequest } from "./schema.js";
@@ -47,10 +49,13 @@ it("compares the final wire prefix without writing content, credentials, or rout
     await openAiResponsesAdapter.complete({ ...profile, baseUrl: "https://example.com/backend-api" }, req, options);
     const raw = readFileSync(log, "utf8");
     const rows = raw.trim().split("\n").map(line => JSON.parse(line));
-    expect(rows).toHaveLength(3);
-    expect(rows[0]).toMatchObject({ comparison: null, inputTokens: 3000, cachedTokens: null });
+    expect(rows).toHaveLength(4);
+    expect(rows[0]).toMatchObject({ comparison: null, inputTokens: 3000, cachedTokens: null, cacheWriteTokens: null });
     expect(rows[1]).toMatchObject({ comparison: { priorInputItems: 2, commonInputItems: 2, changedSections: [] }, cachedTokens: 0 });
     expect(rows[2]).toMatchObject({ comparison: { priorInputItems: 3, commonInputItems: 3, changedSections: ["system", "tools"] }, cachedTokens: 2048 });
+    // A different endpoint starts a fresh chain instead of diffing against the
+    // other endpoint's prefix.
+    expect(rows[3]).toMatchObject({ comparison: null, inputTokens: 3000, cachedTokens: 2048 });
     expect(rows.every(row => row.session === rows[0].session)).toBe(true);
     expect(raw).not.toMatch(/private-|secret-api-key|gpt-6-luna|chatgpt/);
     expect(statSync(log).mode & 0o777).toBe(0o600);
@@ -65,5 +70,76 @@ it("compares the final wire prefix without writing content, credentials, or rout
     const streamed = JSON.parse(readFileSync(log, "utf8").trim().split("\n").at(-1)!);
     expect(streamed).toMatchObject({ comparison: { commonInputItems: 1 }, cachedTokens: 1024 });
     expect(JSON.stringify(streamed)).not.toContain("private-rewritten-msg");
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+it("compares messages-shaped Anthropic requests with the system prefix first", async () => {
+  const dir = mkdtempSync(path.join(tmpdir(), "duya-cache-test-"));
+  const log = path.join(dir, "trace.jsonl");
+  const diagnostics = createPromptCacheDiagnostics(log);
+  const profile = {
+    id: "claude", protocol: "anthropic" as const, upstreamModel: "claude-sonnet-4-20250514", apiKey: "test-only",
+  };
+  const fetchImpl: typeof fetch = async () => Response.json({
+    content: [{ type: "text", text: "ok" }], stop_reason: "end_turn",
+    usage: { input_tokens: 100, output_tokens: 5 },
+  });
+  const rows = () => readFileSync(log, "utf8").trim().split("\n").map(line => JSON.parse(line));
+  const call = (req: ModelCompleteRequest) =>
+    anthropicAdapter.complete(profile, req, { fetchImpl, sessionAffinityKey: "session-a", promptCacheDiagnostics: diagnostics });
+  try {
+    await call({ system: [{ text: "system-one" }], messages: [{ role: "user", content: [{ type: "text", text: "first" }] }] });
+    await call({ system: [{ text: "system-one" }], messages: [
+      { role: "user", content: [{ type: "text", text: "first" }] },
+      { role: "assistant", content: [{ type: "text", text: "answer" }] },
+    ] });
+    await call({ system: [{ text: "system-two" }], messages: [
+      { role: "user", content: [{ type: "text", text: "first" }] },
+      { role: "assistant", content: [{ type: "text", text: "answer" }] },
+    ] });
+    const logged = rows();
+    expect(logged).toHaveLength(3);
+    expect(logged[0]).toMatchObject({ comparison: null, inputItems: 2, inputTokens: 100, cachedTokens: null, cacheWriteTokens: null });
+    expect(logged[1]).toMatchObject({ comparison: { priorInputItems: 2, commonInputItems: 2, changedSections: [] } });
+    // A system change breaks the prefix at item 0 and flags the system section.
+    expect(logged[2]).toMatchObject({ comparison: { priorInputItems: 3, commonInputItems: 0, changedSections: ["system"] } });
+    expect(JSON.stringify(logged)).not.toContain("system-one");
+    expect(JSON.stringify(logged)).not.toContain("system-two");
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+it("compares chat-completions requests across providers and records cache writes", async () => {
+  const dir = mkdtempSync(path.join(tmpdir(), "duya-cache-test-"));
+  const log = path.join(dir, "trace.jsonl");
+  const diagnostics = createPromptCacheDiagnostics(log);
+  const fetchImpl: typeof fetch = async () => Response.json({
+    choices: [{ finish_reason: "stop", message: { content: "ok" } }],
+    usage: { prompt_tokens: 100, completion_tokens: 5, prompt_tokens_details: { cached_tokens: 40, cache_write_tokens: 10 } },
+  });
+  const rows = () => readFileSync(log, "utf8").trim().split("\n").map(line => JSON.parse(line));
+  const deepseek = {
+    id: "deepseek", providerId: "deepseek", protocol: "openai" as const,
+    upstreamModel: "deepseek-chat", baseUrl: "https://api.deepseek.com", apiKey: "test-only",
+  };
+  const openai = {
+    ...deepseek, id: "openai", providerId: "openai", upstreamModel: "gpt-6-luna", baseUrl: "https://api.openai.com",
+  };
+  const req: ModelCompleteRequest = {
+    system: [{ text: "chat-system" }],
+    messages: [{ role: "user", content: [{ type: "text", text: "first" }] }],
+  };
+  const call = (profile: typeof deepseek, input: ModelCompleteRequest) =>
+    openAiAdapter.complete(profile, input, { fetchImpl, sessionAffinityKey: "session-b", promptCacheDiagnostics: diagnostics });
+  try {
+    await call(deepseek, req);
+    await call(deepseek, { ...req, messages: [...req.messages, { role: "assistant", content: [{ type: "text", text: "answer" }] }] });
+    // Same session, different provider endpoint: a fresh chain, not a diff.
+    await call(openai, req);
+    const logged = rows();
+    expect(logged).toHaveLength(3);
+    expect(logged[0]).toMatchObject({ comparison: null, inputItems: 2, inputTokens: 100, cachedTokens: 40, cacheWriteTokens: 10 });
+    expect(logged[1]).toMatchObject({ comparison: { priorInputItems: 2, commonInputItems: 2, changedSections: [] } });
+    expect(logged[2]).toMatchObject({ comparison: null, inputItems: 2 });
+    expect(JSON.stringify(logged)).not.toContain("chat-system");
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });

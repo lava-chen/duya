@@ -68,10 +68,17 @@ export const bedrockConverseAdapter: ModelAdapter = {
     if (req.reasoningEffort) throw new AIError("invalid_request", "Reasoning effort is not yet supported for Bedrock models; use /effort default");
     const body = buildBody(req);
     const base = (profile.baseUrl || "https://bedrock-runtime.us-east-1.amazonaws.com").replace(/\/+$/, "");
-    const response = await fetchResponse(opts?.fetchImpl ?? fetch, `${base}/model/${encodeURIComponent(profile.upstreamModel)}/converse-stream`, {
+    const url = `${base}/model/${encodeURIComponent(profile.upstreamModel)}/converse-stream`;
+    const requestBody = JSON.stringify(opts?.transformBody ? opts.transformBody(body, req) : body);
+    // Diagnostics are opt-in (the host enables them) and keyed by the session
+    // affinity key; they only observe the request and never change it.
+    const reportCache = opts?.sessionAffinityKey
+      ? opts.promptCacheDiagnostics?.({ session: opts.sessionAffinityKey, url, body: requestBody, routingSessionId: null })
+      : undefined;
+    const response = await fetchResponse(opts?.fetchImpl ?? fetch, url, {
       method: "POST",
       headers: requestHeaders({ "content-type": "application/json", accept: "application/vnd.amazon.eventstream", ...(profile.apiKey ? { authorization: `Bearer ${profile.apiKey}` } : {}) }, opts?.headers),
-      body: JSON.stringify(opts?.transformBody ? opts.transformBody(body, req) : body), signal: opts?.signal,
+      body: requestBody, signal: opts?.signal,
     });
     if (!response.ok) throw await responseError(response);
     if (!response.body) throw new AIError("protocol_error", "Empty Bedrock response");
@@ -125,6 +132,8 @@ export const bedrockConverseAdapter: ModelAdapter = {
       if (slot.kind === "tool") return { type: "tool_use", id: slot.id, name: slot.name, input: safeJsonParseObject(slot.input) };
       return { type: "thinking", provider: "bedrock-converse", text: slot.text, ...(slot.signature ? { signature: slot.signature } : {}), ...(slot.redacted ? { redactedData: slot.redacted } : {}) };
     });
-    return { content: blocks, stopReason: stop === "max_tokens" ? "max_tokens" : stop === "tool_use" ? "tool_use" : "end_turn", usage: { inputTokens: Number(usage.inputTokens ?? 0), outputTokens: Number(usage.outputTokens ?? 0), ...(typeof usage.cacheReadInputTokens === "number" ? { cacheReadTokens: usage.cacheReadInputTokens } : {}), ...(typeof usage.cacheWriteInputTokens === "number" ? { cacheWriteTokens: usage.cacheWriteInputTokens } : {}) }, model: profile.upstreamModel };
+    const tokenUsage = { inputTokens: Number(usage.inputTokens ?? 0), outputTokens: Number(usage.outputTokens ?? 0), ...(typeof usage.cacheReadInputTokens === "number" ? { cacheReadTokens: usage.cacheReadInputTokens } : {}), ...(typeof usage.cacheWriteInputTokens === "number" ? { cacheWriteTokens: usage.cacheWriteInputTokens } : {}) };
+    reportCache?.(tokenUsage);
+    return { content: blocks, stopReason: stop === "max_tokens" ? "max_tokens" : stop === "tool_use" ? "tool_use" : "end_turn", usage: tokenUsage, model: profile.upstreamModel };
   },
 };

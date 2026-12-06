@@ -281,6 +281,33 @@ describe("planCodingCompaction", () => {
     expect(decision.action).toBe("mask");
   });
 
+  it("Scenario B2: stays append-only above 0.45 when the provider cache is still valid", () => {
+    // Same view as Scenario B, but a DeepSeek-class 6h TTL means the 390s-old
+    // cache is still reusable: compacting now would throw the prefix away.
+    const entries = buildConversation(4, 2_200);
+    const decision = planCodingCompaction({
+      entries,
+      state: baseState({ lastModelCallAtMs: 10_000 }),
+      nowMs: 400_000, // 390s < 6h TTL
+      fixedTokens: 200,
+      policy: { ...policy, cacheTtlMs: 6 * 60 * 60 * 1000 },
+    });
+    expect(decision.action).toBe("none");
+    if (decision.action === "none") expect(decision.reason).toBe("below_watermark");
+  });
+
+  it("Scenario B3: triggers opportunistically once even a 6h provider cache expires", () => {
+    const entries = buildConversation(4, 2_200);
+    const decision = planCodingCompaction({
+      entries,
+      state: baseState({ lastModelCallAtMs: 10_000 }),
+      nowMs: 10_000 + 6 * 60 * 60 * 1000 + 1_000, // just past the 6h TTL
+      fixedTokens: 200,
+      policy: { ...policy, cacheTtlMs: 6 * 60 * 60 * 1000 },
+    });
+    expect(decision.action).toBe("mask");
+  });
+
   it("Scenario C: L1 mask brings view below postMaskTargetRatio and avoids L2", () => {
     // 2 huge early tool outputs (~2,000 tokens each -> > 3,750 total), small tail (~100 tokens)
     const entries: StateEntryRecord[] = [

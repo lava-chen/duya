@@ -4,7 +4,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { builtinProviders, ModelRuntime } from "@duya/ai";
-import { MODEL_CONTEXT_SCHEMA_KEY, readModelContextLimits } from "@duya/ai/catalog";
+import { MODEL_CONTEXT_SCHEMA_KEY, readModelContextLimits, resolvePromptCacheTtlMs } from "@duya/ai/catalog";
 import { startModelProviderServer } from "@duya/ai/provider";
 import type { KernelClient } from "@duya/client-sdk";
 import type { ResourceDescriptor } from "@duya/protocol";
@@ -53,6 +53,13 @@ async function buildDescriptors(
     const limits = {
       contextWindow: ("accountId" in p ? undefined : p.contextWindow) ?? spec.capabilities?.contextWindow,
       maxOutputTokens: spec.capabilities?.maxOutputTokens,
+      // Provider cache retention (e.g. DeepSeek's multi-hour disk cache) so the
+      // agent can time opportunistic compaction against the real TTL instead
+      // of assuming the 5-minute default for every provider.
+      cacheTtlMs: resolvePromptCacheTtlMs(
+        "accountId" in p ? p.providerId : p.providerId ?? p.protocol,
+        spec.capabilities?.promptCacheTtlMs,
+      ),
     };
     return {
       resource: `${prefix}${p.id}`,
@@ -63,6 +70,7 @@ async function buildDescriptors(
         [MODEL_CONTEXT_SCHEMA_KEY]: {
           ...(limits.contextWindow !== undefined ? { contextWindow: limits.contextWindow } : {}),
           ...(limits.maxOutputTokens !== undefined ? { maxOutputTokens: limits.maxOutputTokens } : {}),
+          ...(limits.cacheTtlMs !== undefined ? { cacheTtlMs: limits.cacheTtlMs } : {}),
         },
         properties: {
           system: { type: "string" },
@@ -92,7 +100,8 @@ async function inspectMountedProfiles(
     const currentLimits = readModelContextLimits(existing.args_schema);
     const expectedLimits = readModelContextLimits(desc.args_schema);
     return currentLimits.contextWindow === expectedLimits.contextWindow &&
-      currentLimits.maxOutputTokens === expectedLimits.maxOutputTokens;
+      currentLimits.maxOutputTokens === expectedLimits.maxOutputTokens &&
+      currentLimits.cacheTtlMs === expectedLimits.cacheTtlMs;
   });
   return { hasAny: resources.length > 0, matches };
 }

@@ -389,7 +389,7 @@ export const openAiResponsesAdapter: ModelAdapter = {
 
     const requestBody = JSON.stringify(opts?.transformBody ? opts.transformBody(body, req) : body);
     const finalHeaders = requestHeaders(headers, opts?.headers);
-    const reportCache = codexAffinity && opts?.sessionAffinityKey
+    const reportCache = opts?.sessionAffinityKey
       ? opts.promptCacheDiagnostics?.({
         session: opts.sessionAffinityKey, url, body: requestBody, routingSessionId: finalHeaders.get("session-id"),
       })

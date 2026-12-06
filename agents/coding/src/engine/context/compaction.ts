@@ -86,6 +86,10 @@ const DEFAULTS = {
 
 type ResolvedPolicy = Required<Omit<CodingCompactionPolicy, "maxWindowChars" | "minEntries" | keyof WorkingBudgetConfig>> & {
   budget: number;
+  // cacheTtlMs comes from ModelContextLimits via WorkingBudgetConfig, so the
+  // Omit above strips it; it is a policy input (not a budget input), so it is
+  // resolved through explicitly and must stay required here.
+  cacheTtlMs: number;
 };
 
 export function resolveCompactionPolicy(policy: CodingCompactionPolicy = {}): ResolvedPolicy {

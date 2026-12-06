@@ -396,6 +396,8 @@ export {
   estimateRequestTokens,
   estimateTextTokens,
   MODEL_CONTEXT_SCHEMA_KEY,
+  PROVIDER_PROMPT_CACHE_TTL_MS,
   readModelContextLimits,
+  resolvePromptCacheTtlMs,
   type ModelContextLimits,
 } from "./context.js";

@@ -7,14 +7,26 @@ import type {
 } from "./types.js";
 
 /**
- * Session-static opening (L1). Surface is stable for the lifetime of the actor,
- * so it belongs in the cached prefix rather than the runtime tail.
+ * Session-static opening (L1). Contains only content shared by every actor,
+ * surface and workspace, so the global prefix is byte-identical and cacheable
+ * across actors. The launching surface is session-varying and lives in the
+ * session prefix via `buildCodingSurfaceLine` instead.
  */
-export function buildCodingPromptOpening(env: CodingPromptEnvironment): string {
+export function buildCodingPromptOpening(_env: CodingPromptEnvironment): string {
   return [
-    `You are Duya, a coding agent running in the ${surfaceLabel(env.surface)}. Inspect files, understand context, run commands, and use the right tools to solve the user's request.`,
+    "You are Duya, a coding agent. Inspect files, understand context, run commands, and use the right tools to solve the user's request.",
     "Proceed with requested, reversible local work. Confirm before destructive, hard-to-reverse, or shared-state/external actions unless already authorized for that scope, and inspect targets before deleting or overwriting.",
   ].join("\n\n");
+}
+
+/**
+ * Session-varying identity line (L2). Surface is stable for the lifetime of
+ * the actor, so it belongs in the cached session prefix rather than the
+ * runtime tail — but not in the global prefix, which must stay identical
+ * across surfaces.
+ */
+export function buildCodingSurfaceLine(env: CodingPromptEnvironment): string {
+  return `Running in the ${surfaceLabel(env.surface)}.`;
 }
 
 /**
