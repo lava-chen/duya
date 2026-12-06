@@ -67,14 +67,35 @@ export const AgentResourceRequirementSchema = z.object({
 export type AgentResourceRequirement = z.infer<typeof AgentResourceRequirementSchema>;
 
 /**
+ * Slot-level permission ceiling declared by a contract consumer.
+ * Carried into the resolved Binding Plan so host grant derivation and PR3
+ * Kernel delegation can enforce least-privilege ceilings per slot.
+ */
+export const ContractSlotAuthoritySchema = z.object({
+  /** Optional maximum resource grants the consumer may delegate through this slot. */
+  maxGrants: z.array(AgentResourceRequirementSchema).optional(),
+  /** When true, delegated harness actors on this slot cannot exceed read-only workspace mounts. */
+  readOnlyWorkspace: z.boolean().optional(),
+  /** Optional maximum nested spawn depth allowed through this slot. */
+  maxSpawnDepth: z.number().int().min(1).optional(),
+  /** Optional subset of actions allowed when invoking a non-harness service/resource slot. */
+  allowedActions: z.array(z.string().min(1)).optional(),
+});
+export type ContractSlotAuthority = z.infer<typeof ContractSlotAuthoritySchema>;
+
+/**
  * One provided contract. `kind` is open so a harness can advertise several
- * ids today and a later non-harness contract can use another kind without a
- * schema break. Harness entries name the spawn template in `harnessName`.
+ * ids today and non-harness contracts (`resource`, `service`, etc.) share the
+ * same discovery and binding pipeline without registering a spawnable harness.
  */
 export const ContractProvideSchema = z.object({
   kind: z.string().min(1),
   id: z.string().min(1),
   harnessName: z.string().min(1).optional(),
+  /** Optional Kernel resource path/prefix for non-harness providers (e.g. "/ext/memory/dreaming"). */
+  resource: z.string().min(1).optional(),
+  /** Optional actions advertised by a non-harness resource/service provider. */
+  actions: z.array(z.string().min(1)).optional(),
   priority: z.number().int().optional(),
   trustTier: TrustTierSchema.optional(),
 });
@@ -83,8 +104,13 @@ export type ContractProvide = z.infer<typeof ContractProvideSchema>;
 export const ContractConsumeSchema = z.object({
   slot: z.string().min(1),
   capability: z.string().min(1),
+  /** Optional contract kind filter (e.g. "harness" or "resource"). */
+  kind: z.string().min(1).optional(),
   preferredPlugins: z.array(z.string().min(1)).optional(),
+  /** Defaults to false (required): an unresolved required slot blocks plugin activation. */
   optional: z.boolean().optional(),
+  /** Optional slot-level permission ceiling carried into the Binding Plan. */
+  authority: ContractSlotAuthoritySchema.optional(),
 });
 export type ContractConsume = z.infer<typeof ContractConsumeSchema>;
 
@@ -99,6 +125,7 @@ export const AgentManifestSchema = z.object({
   harnessName: z.string().min(1).optional(),
   version: z.string().min(1),
   description: z.string().optional(),
+  trustTier: TrustTierSchema.optional(),
   entrypoint: z.object({ program: z.string().min(1), args: z.array(z.string()) }),
   protocol: z.object({ id: z.string().min(1), traits: z.array(z.string().min(1)).optional() }),
   assets: z.object({ skillsDir: z.string().min(1).optional() }).optional(),
@@ -137,6 +164,12 @@ export const PluginBindingsSchema = z.object({
 });
 export type PluginBindings = z.infer<typeof PluginBindingsSchema>;
 
+export const PluginContractSlotBindingsSchema = z.record(
+  z.string().min(1),
+  z.record(z.string().min(1), z.string().min(1)),
+);
+export type PluginContractSlotBindings = z.infer<typeof PluginContractSlotBindingsSchema>;
+
 export const PluginUserConfigSchema = z.object({
   enabled: z.array(z.string().min(1)).optional(),
   disabled: z.array(z.string().min(1)).optional(),
@@ -144,11 +177,16 @@ export const PluginUserConfigSchema = z.object({
   activeShell: z.string().min(1).optional(),
   bindings: PluginBindingsSchema.optional(),
   /**
-   * Capability id -> plugin id. A binding that names a missing, disabled, or
-   * version-mismatched plugin is skipped at resolve time; it does not reject
-   * the rest of the config.
+   * Global capability id -> provider plugin id. A binding that names a missing,
+   * disabled, inactive, or version-mismatched plugin warns and falls through;
+   * it does not reject the rest of the config.
    */
   contractBindings: z.record(z.string().min(1), z.string().min(1)).optional(),
+  /**
+   * Consumer + slot scoped overrides: consumer plugin id -> { slot -> provider plugin id }.
+   * Takes precedence over global `contractBindings` for that specific consumer slot.
+   */
+  slotBindings: PluginContractSlotBindingsSchema.optional(),
 });
 export type PluginUserConfig = z.infer<typeof PluginUserConfigSchema>;
 

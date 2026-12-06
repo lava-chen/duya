@@ -130,6 +130,7 @@ export const sendInputTool: ToolDefinition = {
 };
 
 import type { AttenuatedMountSpec, CommonControlState, HarnessExtension, ToolExecOutcome, ToolInvokeContext } from "../shared.js";
+import type { SlotContractBinding } from "@duya/plugin";
 import type { GrantSpec, SupervisionPolicy, VisibleMount } from "@duya/protocol";
 import { RolePolicies } from "../subagents/roles.js";
 import { buildDelegatedGrants } from "../subagents/delegation.js";
@@ -138,11 +139,16 @@ export interface SubagentExtensionOptions {
   /** Deterministic extension sort weight (default 30). */
   order?: number;
   /**
-   * Default harness template when `harnessTemplate` is omitted.
+   * Default harness template when neither `slot` nor `harnessTemplate` is supplied.
    * Stays on the built-in Coding template so explorer, reviewer, and worker
-   * do not follow an external contract binding.
+   * do not silently redirect when an external contract is bound.
    */
   defaultHarnessTemplate?: string;
+  /**
+   * Resolved contract slots injected by the host Binding Plan.
+   * Harness slots can be targeted by slot name via `spawn_agent({ slot })`.
+   */
+  slotBindings?: Readonly<Record<string, SlotContractBinding>>;
   /**
    * Extra templates the session grant already allows. Advertised on
    * `spawn_agent` and not used as the default.
@@ -182,18 +188,30 @@ export function createSubagentExtension<
   TControl extends CommonControlState = CommonControlState,
 >(options: SubagentExtensionOptions = {}): HarnessExtension<TControl> {
   const order = options.order ?? 30;
-  // Roles share this default. Contract resolution may add templates to the
-  // spawn grant, but replacing the default would send explorer, reviewer,
-  // and worker at whichever external program won the worker slot.
+  // Roles share this default. Contract resolution may bind external slots,
+  // but replacing the default would silently redirect explorer, reviewer, and worker.
   const defaultTemplate = options.defaultHarnessTemplate ?? "duya-coding";
+  const harnessSlots = new Map<string, SlotContractBinding>();
+  for (const [slotName, binding] of Object.entries(options.slotBindings ?? {})) {
+    if (binding.kind === "harness" && binding.harnessName) {
+      harnessSlots.set(slotName, binding);
+    }
+  }
+  const slotTemplates = [...harnessSlots.values()]
+    .map((binding) => binding.harnessName!)
+    .filter((name) => name.trim().length > 0);
   const additionalTemplates = [...new Set(
-    (options.additionalHarnessTemplates ?? [])
+    [...(options.additionalHarnessTemplates ?? []), ...slotTemplates]
       .map((name) => name.trim())
       .filter((name) => name.length > 0 && name !== defaultTemplate),
   )];
   const harnessTemplateDescription = additionalTemplates.length === 0
     ? `Optional harness template name (default "${defaultTemplate}").`
     : `Optional harness template name (default "${defaultTemplate}"). Also granted: ${additionalTemplates.join(", ")}. Explorer, reviewer, and worker keep the default template.`;
+  const slotNames = [...harnessSlots.keys()].sort((a, b) => a.localeCompare(b));
+  const slotDescription = slotNames.length === 0
+    ? "Optional bound contract slot name to delegate to."
+    : `Optional bound contract slot name (${slotNames.map((name) => `"${name}" -> ${harnessSlots.get(name)!.harnessName}`).join(", ")}).`;
   const supervision = options.supervision ?? DEFAULT_SUBAGENT_SUPERVISION;
   const roles = options.roles ?? new RolePolicies();
 
@@ -210,6 +228,10 @@ export function createSubagentExtension<
           prompt: {
             type: "string",
             description: "Clear, self-contained task instruction sent as the child agent's initial message.",
+          },
+          slot: {
+            type: "string",
+            description: slotDescription,
           },
           harnessTemplate: {
             type: "string",
@@ -252,10 +274,34 @@ export function createSubagentExtension<
         };
       }
 
-      const harnessTemplate =
+      const requestedSlot =
+        typeof input.slot === "string" && input.slot.trim() ? input.slot.trim() : undefined;
+      const explicitTemplate =
         typeof input.harnessTemplate === "string" && input.harnessTemplate.trim()
           ? input.harnessTemplate.trim()
-          : defaultTemplate;
+          : undefined;
+      let resolvedSlot: SlotContractBinding | undefined;
+      if (requestedSlot) {
+        resolvedSlot = harnessSlots.get(requestedSlot);
+        if (!resolvedSlot?.harnessName) {
+          return {
+            kind: "done",
+            ok: false,
+            output: null,
+            error: `Contract slot "${requestedSlot}" is not bound to an active harness`,
+          };
+        }
+        if (explicitTemplate && explicitTemplate !== resolvedSlot.harnessName) {
+          return {
+            kind: "done",
+            ok: false,
+            output: null,
+            error: `Contract slot "${requestedSlot}" is bound to "${resolvedSlot.harnessName}", not "${explicitTemplate}"`,
+          };
+        }
+      }
+
+      const harnessTemplate = resolvedSlot?.harnessName ?? explicitTemplate ?? defaultTemplate;
       const role = typeof input.role === "string" && input.role.trim() ? input.role.trim() : "explorer";
       const mode = input.mode === undefined ? "one_shot" : input.mode;
       const ratio = input.budget_ratio === undefined ? 0.25 : input.budget_ratio;
@@ -269,7 +315,10 @@ export function createSubagentExtension<
         const policy = roles.get(role);
         if (!policy) throw new Error(`Unknown subagent role: ${role}`);
         if (!ctx.actorId) throw new Error("Parent actor identity is unavailable");
-        const readOnlyWorkspace = input.readOnlyWorkspace === true || Boolean(policy?.readOnlyWorkspace);
+        const readOnlyWorkspace =
+          input.readOnlyWorkspace === true ||
+          Boolean(policy?.readOnlyWorkspace) ||
+          Boolean(resolvedSlot?.authority?.readOnlyWorkspace);
         const grants = buildDelegatedGrants(policy, await ctx.kernel.actors.capabilities(), ctx.actorId);
         const taskId = `task_${createHash("sha256").update(ctx.idempotencyKey).digest("hex")}`;
         const { actorId } = await ctx.spawnAttenuated({
@@ -284,7 +333,14 @@ export function createSubagentExtension<
           grants,
           budgetRatioBps: Math.max(1, Math.floor(ratio * 10_000)),
           supervision,
-          metadata: { role, mode, task_id: taskId, protocol: CODING_PROTOCOL_ID, traits: [...CODING_TRAITS] },
+          metadata: {
+            role,
+            mode,
+            ...(requestedSlot ? { slot: requestedSlot } : {}),
+            task_id: taskId,
+            protocol: CODING_PROTOCOL_ID,
+            traits: [...CODING_TRAITS],
+          },
           initialMessage: {
             kind: "user_msg",
             content: [{ type: "text", text: delegatedPrompt(prompt, context) }],
@@ -295,7 +351,14 @@ export function createSubagentExtension<
         return {
           kind: "done",
           ok: true,
-          output: { child_actor_id: actorId, task_id: taskId, role, mode, harnessTemplate },
+          output: {
+            child_actor_id: actorId,
+            task_id: taskId,
+            role,
+            mode,
+            harnessTemplate,
+            ...(requestedSlot ? { slot: requestedSlot } : {}),
+          },
         };
       } catch (err) {
         return {

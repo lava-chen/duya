@@ -18,16 +18,17 @@ import {
   formatContractDiagnostic,
   parsePluginManifest,
   resolveContractBindings,
+  type ContractBindingPlan,
   type ContractDiagnostic,
   type ContractResolution,
   type DiscoveredPlugin,
-  type PluginManifest,
   type PluginUserConfig,
 } from "@duya/plugin";
 import {
   discoverPluginsInDir,
   loadPluginUserConfig,
   mergePluginUserConfigs,
+  resolveActiveHarnessRegistrations,
   resolvePluginEntryPath,
 } from "@duya/plugin/node";
 import type { TuiAgentClientAction } from "./tui/extensions/types.js";
@@ -94,6 +95,7 @@ export interface CliDistributionContext {
   readonly defaultHarnessName: string;
   readonly defaultProtocol: string;
   readonly defaultTraits: ReadonlyArray<string>;
+  readonly bindingPlan: ContractBindingPlan;
   readonly contractResolution: ContractResolution;
 }
 
@@ -113,34 +115,44 @@ export function resolveCliDistribution(
   options: ResolveCliDistributionOptions = {},
 ): CliDistributionContext {
   const loaded = loadContractPlugins(options);
+  const plugins: DiscoveredPlugin[] = [
+    { pluginDir: codingPluginDir, source: "builtin", manifest: codingPluginManifest },
+    ...loaded.plugins,
+  ];
   const contractResolution = resolveContractBindings({
-    plugins: [
-      { pluginDir: codingPluginDir, source: "builtin", manifest: codingPluginManifest },
-      ...loaded.plugins,
-    ],
+    plugins,
     config: loaded.config,
     pinnedPluginIds: [codingPluginManifest.id],
+    resolveEntryPath: resolvePluginEntryPath,
   });
   const diagnostics = [...loaded.diagnostics, ...contractResolution.diagnostics];
-  const external = registerExternalHarnesses(loaded.plugins, contractResolution, diagnostics);
-  // Bound external templates are appended. The built-in name stays in the
-  // spawn grant so explorer, reviewer, and worker can still target it.
-  const delegateHarnesses = delegateHarnessNames(codingPluginManifest.id, contractResolution, external);
   const defaultHarness = resolveCodingAgentHarness({
     enableMcpInstall: options.enableMcpInstall,
-    delegateHarnesses,
   });
+  // Inject consumer-scoped Binding Plans uniformly into every active harness
+  // (built-in and external) via `AGENT_CONTRACT_BINDINGS`.
+  const harnesses: HarnessCommandRegistration[] = resolveActiveHarnessRegistrations({
+    plugins,
+    resolution: contractResolution,
+    baseRegistrations: {
+      [codingPluginManifest.id]: defaultHarness,
+    },
+  }).map(({ name, spec }) => ({ name, spec }));
   return {
     defaultTuiExtension: loadBundledAgentTuiExtension,
     presentation: codingPresentation,
     codec: { encodeInput: encodeCodingInput, turnCompletion: readTurnCompletion, submittedTurn: readSubmittedTurn },
     bundledPluginDirs: resolveBundledPluginDirs(),
-    harnesses: [defaultHarness, ...external],
-    grants: buildCodingGrants(permissionMode, { extraHarnesses: delegateHarnesses }),
+    harnesses,
+    grants: buildCodingGrants(permissionMode, {
+      contractPlan: contractResolution.plan,
+      consumerPluginId: codingPluginManifest.id,
+    }),
     agentClientCommands: [codingPermissionCommand],
     defaultHarnessName: defaultHarness.name,
     defaultProtocol: codingAgentManifest.protocol.id,
     defaultTraits: codingAgentManifest.protocol.traits ?? [],
+    bindingPlan: contractResolution.plan,
     contractResolution: { ...contractResolution, diagnostics },
   };
 }
@@ -190,83 +202,6 @@ function loadContractPlugins(options: ResolveCliDistributionOptions): {
     }
   }
   return { plugins, config, diagnostics };
-}
-
-/**
- * Registration follows the trust allowlist, not the selected binding.
- * A trusted `/v2` provider is still registered; Coding's spawn grant only
- * gains templates that won a `/v1` slot. Sandbox and iframe tiers never
- * reach this list.
- */
-function registerExternalHarnesses(
-  plugins: readonly DiscoveredPlugin[],
-  resolution: ContractResolution,
-  diagnostics: ContractDiagnostic[],
-): HarnessCommandRegistration[] {
-  const byId = new Map(plugins.map((plugin) => [plugin.manifest.id, plugin]));
-  const registered: HarnessCommandRegistration[] = [];
-  for (const candidate of resolution.externalHarnesses) {
-    const plugin = byId.get(candidate.pluginId);
-    const command = plugin
-      ? externalHarnessCommand(plugin.pluginDir, plugin.manifest, candidate.harnessName)
-      : null;
-    if (!command) {
-      diagnostics.push({
-        level: "warn",
-        code: "HARNESS_ENTRY_UNRESOLVED",
-        pluginId: candidate.pluginId,
-        message: `Plugin "${candidate.pluginId}" was not registered as harness "${candidate.harnessName}" because its entrypoint is missing or leaves the plugin directory.`,
-      });
-      continue;
-    }
-    registered.push(command);
-  }
-  return registered;
-}
-
-function externalHarnessCommand(
-  pluginDir: string,
-  manifest: PluginManifest,
-  harnessName: string,
-): HarnessCommandRegistration | null {
-  const entry = manifest.agent?.entrypoint;
-  if (!entry || entry.args.length === 0) return null;
-  const args: string[] = [];
-  for (const arg of entry.args) {
-    if (arg.startsWith("./") || arg.startsWith("../")) {
-      const resolved = resolvePluginEntryPath(pluginDir, arg);
-      if (!resolved) return null;
-      args.push(resolved);
-    } else {
-      args.push(arg);
-    }
-  }
-  return {
-    name: harnessName,
-    spec: {
-      type: "command",
-      program: entry.program === "node" ? process.execPath : entry.program,
-      args,
-      cwd: null,
-      env: {},
-    },
-  };
-}
-
-function delegateHarnessNames(
-  consumerPluginId: string,
-  resolution: ContractResolution,
-  registered: readonly HarnessCommandRegistration[],
-): string[] {
-  const names = new Set(registered.map((entry) => entry.name));
-  const extras: string[] = [];
-  for (const binding of resolution.bindings) {
-    if (binding.consumerPluginId !== consumerPluginId) continue;
-    if (binding.harnessName === codingPluginManifest.agent?.harnessName) continue;
-    if (!names.has(binding.harnessName) || extras.includes(binding.harnessName)) continue;
-    extras.push(binding.harnessName);
-  }
-  return extras;
 }
 
 export async function loadBundledAgentTuiExtension() {

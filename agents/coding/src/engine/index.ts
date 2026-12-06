@@ -1,3 +1,7 @@
+import {
+  readConsumerBindingPlanFromEnv,
+  type ConsumerBindingPlan,
+} from "@duya/plugin";
 import { discardStagedCompaction } from "./context/staged-compaction.js";
 import { createMcpInstallExtension } from "./extensions/mcp-install.js";
 import {
@@ -124,6 +128,8 @@ export interface CodingAgentOptions extends CodingActorOptions {
   /** Mount in-process subagent extension (`spawn_agent`). Default true. */
   enableSubagents?: boolean;
   subagentOptions?: SubagentExtensionOptions;
+  /** Resolved contract binding plan injected by the host (defaults to reading `AGENT_CONTRACT_BINDINGS`). */
+  contractBindings?: ConsumerBindingPlan | null;
   extraExtensions?: HarnessExtension<CodingControlState>[];
 }
 
@@ -210,10 +216,25 @@ export async function createCodingAgentDefinition(
         : {}),
   };
 
+  const contractPlan =
+    options.contractBindings !== undefined
+      ? options.contractBindings
+      : readConsumerBindingPlanFromEnv();
+  const mergedSubagentOptions: SubagentExtensionOptions | undefined =
+    options.subagentOptions || contractPlan
+      ? {
+          ...options.subagentOptions,
+          slotBindings: {
+            ...(contractPlan?.slots ?? {}),
+            ...(options.subagentOptions?.slotBindings ?? {}),
+          },
+        }
+      : undefined;
+
   const extensions: HarnessExtension<CodingControlState>[] = [
     ...(enableTodo ? [createTodoExtension<CodingControlState>(options.todoOptions)] : []),
     ...(enableQuestion ? [createQuestionExtension<CodingControlState>(options.questionOptions)] : []),
-    ...(enableSubagents ? [createSubagentExtension<CodingControlState>(options.subagentOptions)] : []),
+    ...(enableSubagents ? [createSubagentExtension<CodingControlState>(mergedSubagentOptions)] : []),
     ...(mcpExt ? [mcpExt] : []),
     ...(enableMcpInstall ? [createMcpInstallExtension()] : []),
     ...(options.extraExtensions ?? []),

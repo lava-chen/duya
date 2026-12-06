@@ -151,6 +151,20 @@ export function mergePluginUserConfigs(
     base.contractBindings || override.contractBindings
       ? { ...base.contractBindings, ...override.contractBindings }
       : undefined;
+  let slotBindings: Record<string, Record<string, string>> | undefined;
+  if (base.slotBindings || override.slotBindings) {
+    slotBindings = {};
+    const consumerIds = new Set([
+      ...Object.keys(base.slotBindings ?? {}),
+      ...Object.keys(override.slotBindings ?? {}),
+    ]);
+    for (const consumerId of consumerIds) {
+      slotBindings[consumerId] = {
+        ...base.slotBindings?.[consumerId],
+        ...override.slotBindings?.[consumerId],
+      };
+    }
+  }
   return {
     ...(override.enabled ?? base.enabled ? { enabled: override.enabled ?? base.enabled } : {}),
     ...(disabled.length > 0 ? { disabled } : {}),
@@ -160,6 +174,7 @@ export function mergePluginUserConfigs(
       : {}),
     ...(bindings ? { bindings } : {}),
     ...(contractBindings ? { contractBindings } : {}),
+    ...(slotBindings ? { slotBindings } : {}),
   };
 }
 

@@ -1,3 +1,7 @@
+import {
+  buildContractSlotGrants,
+  type ContractBindingPlan,
+} from "@duya/plugin";
 import type { AgentCommandDescriptor } from "./protocol.js";
 import type { CapabilityGrant, GrantPolicy, GrantSpec } from "@duya/protocol";
 
@@ -41,6 +45,7 @@ function grant(resource: string, actions: string[], policy: GrantPolicy): GrantS
  * Dropping it would make those roles fail the Kernel spawn check.
  */
 export const CODING_SPAWN_TEMPLATE = "duya-coding";
+export const CODING_PLUGIN_ID = "builtin:duya-coding";
 
 export function codingAllowedHarnesses(extraHarnesses: readonly string[] = []): string[] {
   const names: string[] = [];
@@ -51,21 +56,52 @@ export function codingAllowedHarnesses(extraHarnesses: readonly string[] = []): 
   return names;
 }
 
+export interface BuildCodingGrantsOptions {
+  /** Additional harness templates allowed alongside `duya-coding`. */
+  readonly extraHarnesses?: readonly string[];
+  /** Resolved contract binding plan used to derive slot-scoped spawn and service grants. */
+  readonly contractPlan?: ContractBindingPlan;
+  /** Consumer plugin id inside `contractPlan` (defaults to `"builtin:duya-coding"`). */
+  readonly consumerPluginId?: string;
+}
+
 export function buildCodingGrants(
   mode: CodingPermissionMode = "ask",
-  options: { extraHarnesses?: readonly string[] } = {},
+  options: BuildCodingGrantsOptions = {},
 ): GrantSpec[] {
   const toolPolicy = mode === "auto-approve" ? "allow" : "ask";
-  const spawn = grant("/actors", ["spawn"], "allow");
+  const baseHarnesses = codingAllowedHarnesses(options.extraHarnesses);
+  const slotGrants = options.contractPlan
+    ? buildContractSlotGrants(
+        options.contractPlan,
+        options.consumerPluginId ?? CODING_PLUGIN_ID,
+        { baseAllowedHarnesses: baseHarnesses },
+      )
+    : [
+        {
+          ...grant("/actors", ["spawn"], "allow"),
+          constraints: {
+            ...grant("/actors", ["spawn"], "allow").constraints,
+            allowed_harnesses: baseHarnesses,
+          },
+        },
+      ];
+  const spawnGrant = slotGrants.find(
+    (rule) => rule.resource_pattern === "/actors" && rule.actions.includes("spawn"),
+  );
+  const extraServiceGrants = slotGrants.filter((rule) => rule !== spawnGrant);
+
   return [
     grant("/models/*", ["*"], "allow"),
-    { ...spawn, constraints: { ...spawn.constraints, allowed_harnesses: codingAllowedHarnesses(options.extraHarnesses) } },
+    ...(spawnGrant ? [spawnGrant] : []),
     grant("/actors/*", ["wait"], "allow"),
     grant("/fs", ["*"], "allow"),
     grant("/process", ["run"], toolPolicy),
     grant("/ext/mcp/*", ["*"], toolPolicy),
-    grant("/actors", ["spawn", "list"], "allow"),
+    // Keep `/actors` `list` separate so `spawn` stays constrained by `allowed_harnesses`.
+    grant("/actors", ["list"], "allow"),
     grant("/actors/*", ["send", "wait", "cancel", "kill", "read_entries"], "allow"),
+    ...extraServiceGrants,
   ];
 }
 
