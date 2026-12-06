@@ -154,6 +154,7 @@ function printHelp(): void {
       "  duya session <list|new|show|fork|cancel> [...]",
       "  New sessions: --profile workspace|host|read_only|strict --root <directory> (repeatable)",
       "  duya agent list",
+      "  duya memory <run|review|apply|show|rule|revoke|rollback> [...]",
       "  duya kernel <status|resources|model-services>",
       "  duya plugin list",
       "  duya mcp <list|add|test|enable|disable|remove> [...]",
@@ -174,6 +175,12 @@ async function main(): Promise<void> {
   }
   if (argv.length === 1 && argv[0] === "--help") {
     printHelp();
+    return;
+  }
+  // Memory operations do not bootstrap the Coding runtime or its providers.
+  if (argv[0] === "memory") {
+    const { runMemoryCommand } = await import("./commands/memory/index.js");
+    await runMemoryCommand(argv.slice(1), defaultDataDir());
     return;
   }
   // Standalone MCP commands use their own parser so command args after -- are preserved.

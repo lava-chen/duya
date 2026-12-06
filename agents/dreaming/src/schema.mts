@@ -45,6 +45,15 @@ CREATE TABLE IF NOT EXISTS candidates (
   revocation_epoch INTEGER NOT NULL,
   changes TEXT NOT NULL
 ) STRICT;
+CREATE TABLE IF NOT EXISTS dream_runs (
+  run_key TEXT PRIMARY KEY,
+  kernel_socket TEXT NOT NULL,
+  owner_pid INTEGER NOT NULL,
+  actor_id TEXT UNIQUE,
+  status TEXT NOT NULL CHECK (status IN ('PREPARING','SPAWNED','DISPATCHED','COMPLETED','FAILED','NEEDS_INVESTIGATION')),
+  candidate_id TEXT REFERENCES candidates(candidate_id),
+  failure TEXT
+) STRICT;
 CREATE TABLE IF NOT EXISTS diff_cache (
   cache_key TEXT PRIMARY KEY,
   candidate_id TEXT NOT NULL REFERENCES candidates(candidate_id)

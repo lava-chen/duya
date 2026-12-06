@@ -11,5 +11,5 @@
     "noEmit": true,
     "types": ["node"]
   },
-  "include": ["src/**/*.ts", "src/**/*.mts", "../../apps/cli/src/commands/memory/*.mjs", "../../apps/cli/src/commands/memory/*.test.ts"]
+  "include": ["src/**/*.ts", "src/**/*.mts", "../../apps/cli/src/commands/memory/local.mjs", "../../apps/cli/src/commands/memory/*.test.ts"]
 }

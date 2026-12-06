@@ -4,7 +4,7 @@ import { buildDiff } from "./diff.mts";
 import { DEFAULT_WINDOW_BYTES, DeterministicExtractor, inputRefs, runExtractor, splitWindows, stripRevoked, windowDigest, type Extractor } from "./extract.mts";
 import {
   compare, digest, identifier, logicalId, parseInput, prose, refKey, sourceRef, type Candidate, type Change,
-  type Extracted, type Memory, type Review, type Stamp,
+  type Extracted, type Memory, type Review, type Stamp, type Window,
 } from "./model.mts";
 import { SCHEMA } from "./schema.mts";
 
@@ -18,6 +18,11 @@ export class MemoryError extends Error {
 
 type CandidateRow = Omit<Candidate, "changes"> & { changes: string };
 type Receipt = { version_id: number; published: boolean };
+export type DreamRunStatus = "PREPARING" | "SPAWNED" | "DISPATCHED" | "COMPLETED" | "FAILED" | "NEEDS_INVESTIGATION";
+export type DreamRun = { run_key: string; actor_id: string | null; status: DreamRunStatus; owner_pid: number; candidate_id: string | null; failure: string | null };
+export type ExtractionPlan = { project_id: string; revocation_epoch: number; extractor_version: string;
+  windows: { window: Window; window_digest: string; cache_key: string; hit: boolean }[]; skipped_revoked_windows: number };
+export type WindowResult = { window_digest: string; drafts: Extracted[] };
 const byId = (a: Memory, b: Memory) => compare(a.entry_id, b.entry_id);
 
 export class MemoryStore {
@@ -93,15 +98,45 @@ export class MemoryStore {
     return version;
   }
 
-  prepare(raw: unknown, extractor: Extractor = new DeterministicExtractor(), maxBytes = DEFAULT_WINDOW_BYTES) {
+  plan(raw: unknown, extractorVersion: string, maxBytes = DEFAULT_WINDOW_BYTES): ExtractionPlan {
     const input = parseInput(raw);
     if (input.project_id !== this.projectId) throw new MemoryError("PROJECT_MISMATCH", "Input belongs to another project");
-    const version = prose(extractor.version, "extractor version", 128);
+    const version = prose(extractorVersion, "extractor version", 128);
     const windows = splitWindows(input, maxBytes);
+    return this.transaction(() => {
+      const { revocation_epoch } = this.stamp();
+      const masks = this.masks();
+      const read = this.db.prepare("SELECT 1 FROM extracts WHERE cache_key=?");
+      const effective = windows.map(window => stripRevoked(window, masks.sources)).filter(window => window.turns.length);
+      return { project_id: this.projectId, revocation_epoch, extractor_version: version,
+        skipped_revoked_windows: windows.length - effective.length,
+        windows: effective.map(window => {
+          const window_digest = windowDigest(window);
+          const cache_key = digest([window_digest, version]);
+          return { window, window_digest, cache_key, hit: Boolean(read.get(cache_key)) };
+        }) };
+    }, false);
+  }
 
-    // Phase A uses a bounded synchronous extractor. A future model call must not run inside this transaction.
+  prepare(raw: unknown, extractor: Extractor = new DeterministicExtractor(), maxBytes = DEFAULT_WINDOW_BYTES) {
+    const plan = this.plan(raw, extractor.version, maxBytes);
+    return this.finish(plan, plan.windows.filter(item => !item.hit).map(({ window, window_digest }) => ({
+      window_digest, drafts: runExtractor(extractor, window),
+    })));
+  }
+
+  finish(plan: ExtractionPlan, results: WindowResult[], completedRunKey?: string) {
+    if (plan.project_id !== this.projectId) throw new MemoryError("PROJECT_MISMATCH", "Plan belongs to another project");
+    const fresh = new Map(results.map(result => [result.window_digest, result.drafts]));
+    const misses = plan.windows.filter(item => !item.hit);
+    if (fresh.size !== results.length || fresh.size !== misses.length || misses.some(item => !fresh.has(item.window_digest))) {
+      throw new Error("Extraction result does not match the plan");
+    }
     return this.transaction(() => {
       const { head_version: base_version, revocation_epoch } = this.stamp();
+      if (revocation_epoch !== plan.revocation_epoch) {
+        throw new MemoryError("STALE_REVIEW", "Sources changed during extraction; run against a fresh plan");
+      }
       const masks = this.masks();
       const useSource = this.db.prepare("INSERT OR IGNORE INTO source_records VALUES (?,?)");
       const getSource = this.db.prepare("SELECT content_digest FROM source_records WHERE ref=?");
@@ -110,47 +145,86 @@ export class MemoryStore {
       const addInput = this.db.prepare("INSERT INTO extract_inputs VALUES (?,?)");
       const drafts: Extracted[] = [];
       const windowKeys: string[] = [];
-      let extraction_hits = 0, extraction_runs = 0, skipped_revoked_windows = 0;
-      for (const original of windows) {
-        // Keep the original boundaries: deleting a small record must not repartition the later windows.
-        const window = stripRevoked(original, masks.sources);
-        if (!window.turns.length) { skipped_revoked_windows++; continue; }
+      for (const { window, window_digest, cache_key } of plan.windows) {
+        if (windowDigest(window) !== window_digest || cache_key !== digest([window_digest, plan.extractor_version])) {
+          throw new Error("Window changed after planning");
+        }
         for (const turn of window.turns) for (const entry of turn.entries) {
           const key = refKey({ session_id: window.session_id, entry_id: entry.entry_id });
+          if (masks.sources.has(key)) throw new MemoryError("STALE_REVIEW", "Window references a revoked source");
           const content = digest(entry);
           useSource.run(key, content);
-          if (getSource.get(key)?.content_digest !== content) {
-            throw new Error("Source reference reused with different content");
-          }
+          if (getSource.get(key)?.content_digest !== content) throw new Error("Source reference reused with different content");
         }
-        const content = windowDigest(window);
-        const cacheKey = digest([content, version]);
-        windowKeys.push(cacheKey);
-        const cached = get.get(cacheKey);
+        windowKeys.push(cache_key);
+        const cached = get.get(cache_key);
         if (cached) {
-          extraction_hits++;
           drafts.push(...JSON.parse(String(cached.body)) as Extracted[]);
           continue;
         }
-        const extracted = runExtractor(extractor, window);
-        extraction_runs++;
-        add.run(cacheKey, content, version, JSON.stringify(extracted));
-        for (const ref of inputRefs(window)) addInput.run(cacheKey, refKey(ref));
+        const extracted = fresh.get(window_digest);
+        if (!extracted) throw new Error("Missing planned cache entry");
+        add.run(cache_key, window_digest, plan.extractor_version, JSON.stringify(extracted));
+        for (const ref of inputRefs(window)) addInput.run(cache_key, refKey(ref));
         drafts.push(...extracted);
       }
-
-      // Re-evaluate the same extraction when review policy changes, without calling the extractor again.
       const cacheKey = digest(["diff/v1", base_version, revocation_epoch, windowKeys.sort(compare)]);
       const diff = this.db.prepare("SELECT candidate_id FROM diff_cache WHERE cache_key=?").get(cacheKey);
-      const stats = { extraction_hits, extraction_runs, skipped_revoked_windows, diff_hit: Boolean(diff) };
-      if (diff) return { ...this.candidate(String(diff.candidate_id)), stats };
+      const stats = { extraction_hits: plan.windows.length - results.length, extraction_runs: results.length,
+        skipped_revoked_windows: plan.skipped_revoked_windows, diff_hit: Boolean(diff) };
+      const complete = (candidateId: string) => {
+        if (!completedRunKey) return;
+        const run = this.lookupRun(completedRunKey);
+        if (run?.status === "COMPLETED") return;
+        if (run?.status !== "DISPATCHED") throw new Error("Cannot complete an undispatched Dreaming run");
+        this.db.prepare("UPDATE dream_runs SET status='COMPLETED', candidate_id=? WHERE run_key=?")
+          .run(candidateId, completedRunKey);
+      };
+      if (diff) {
+        const result = this.candidate(String(diff.candidate_id));
+        complete(result.candidate_id);
+        return { ...result, stats };
+      }
       const changes = buildDiff(this.active(base_version, masks), drafts, masks.entries);
       const candidate_digest = digest({ project_id: this.projectId, base_version, revocation_epoch, changes });
       const candidate_id = `candidate_${candidate_digest}`;
       this.db.prepare("INSERT OR IGNORE INTO candidates VALUES (?,?,?,?,?)")
         .run(candidate_id, candidate_digest, base_version, revocation_epoch, JSON.stringify(changes));
       this.db.prepare("INSERT INTO diff_cache VALUES (?,?)").run(cacheKey, candidate_id);
+      complete(candidate_id);
       return { candidate_id, candidate_digest, base_version, revocation_epoch, changes, stats };
+    });
+  }
+
+  lookupRun(runKey: string): DreamRun | undefined {
+    return this.db.prepare("SELECT run_key, actor_id, status, owner_pid, candidate_id, failure FROM dream_runs WHERE run_key=?")
+      .get(runKey) as DreamRun | undefined;
+  }
+
+  reserveRun(runKey: string, kernelSocket: string, ownerPid: number) {
+    return this.transaction(() => {
+      const inserted = this.db.prepare("INSERT OR IGNORE INTO dream_runs(run_key,kernel_socket,owner_pid,status) VALUES (?,?,?,'PREPARING')")
+        .run(runKey, kernelSocket, ownerPid);
+      const socket = this.db.prepare("SELECT kernel_socket FROM dream_runs WHERE run_key=?").get(runKey);
+      if (socket?.kernel_socket !== kernelSocket) throw new Error("This run belongs to a different Kernel socket");
+      return { fresh: Boolean(inserted.changes), run: this.lookupRun(runKey)! };
+    });
+  }
+
+  advanceRun(runKey: string, from: DreamRunStatus, to: DreamRunStatus, update: { actorId?: string; failure?: string } = {}): DreamRun {
+    const permitted: Partial<Record<DreamRunStatus, DreamRunStatus[]>> = {
+      PREPARING: ["SPAWNED", "NEEDS_INVESTIGATION"], SPAWNED: ["DISPATCHED", "FAILED"],
+      DISPATCHED: ["FAILED"],
+    };
+    if (!permitted[from]?.includes(to)) throw new Error("Invalid Dreaming run transition");
+    return this.transaction(() => {
+      const old = this.lookupRun(runKey);
+      if (!old) throw new Error("Unknown Dreaming run");
+      if (old.status !== from) return old;
+      if (to === "SPAWNED" && !update.actorId) throw new Error("Missing Dreaming actor identity");
+      this.db.prepare("UPDATE dream_runs SET status=?, actor_id=COALESCE(?,actor_id), failure=? WHERE run_key=?")
+        .run(to, update.actorId ?? null, update.failure ?? null, runKey);
+      return this.lookupRun(runKey)!;
     });
   }
 

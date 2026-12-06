@@ -1,8 +1,8 @@
-# Dreaming batch A
+# Dreaming: local rules and isolated Kernel batch
 
 A pre-integration experiment. Run on Node 22.13+ with its built-in SQLite and
-type stripping. This directory is not an npm workspace package; neither the root
-lockfile nor the shipping CLI dispatcher changes. The standalone command only
+type stripping. Batch B adds the CLI workspace dependency and a supported
+`duya memory` command. The standalone Batch A command only
 accepts inputs marked as synthetic v1. **Use manufactured examples, not real
 session logs or credentials.** The format marker does not sanitize data.
 
@@ -47,6 +47,77 @@ project, head and revocation epoch.
 
 ```sh
 npm ci
+npm run -w @duya/cli build
 ./node_modules/.bin/tsc -p agents/dreaming/tsconfig.json
 npm test -- agents/dreaming apps/cli/src/commands/memory
 ```
+
+## Batch B: real Kernel, Linux only
+
+Build with Node 22 and npm workspaces. For `duya memory run`, start a current
+`duya-kerneld` separately and pass its local Unix socket (or use the default
+`DUYA_KERNEL_SOCKET` / `<data-dir>/kernel.sock`). The command does not start the
+Coding host, load model providers, or require API credentials.
+
+```sh
+node apps/cli/dist/index.js memory --db "$DB" --project duya-fixture \
+  --kernel-socket /path/to/kernel.sock run agents/dreaming/fixtures/pitfall.json
+```
+
+Use the same `review / apply / show / rule / revoke / rollback` subcommands,
+with `node apps/cli/dist/index.js memory ...` in place of the standalone entry.
+Only `run` or an explicitly loaded Kernel test needs a socket. `run` with no
+cache misses also avoids contacting the daemon.
+
+**Sandbox entry.** The Host registers a content-addressed template as
+`isolated_command` with the absolute, resolved Node executable and
+`["--input-type=module","--eval", "<bundled ESM>"]`. esbuild embeds the workspace
+Harness SDK at build time; the argument must fit 96 KiB. Kernel's existing
+bubblewrap wrapper puts the executable at `/harness`, the harness-only socket
+at `/kernel.sock`, allows the existing read-only system-library mounts and
+creates private temp/process/network views. No script path, node_modules,
+project, database, or control socket is OS-mounted. The sole virtual mount is
+the job's protected snapshot directory at `/dream-input`, mapped by Kernel
+VFS with `read_only` and one `/fs:read` grant for
+`/dream-input/snapshot.json`. There is no fallback to `command`. A missing or
+incompatible Node/bwrap installation fails the job rather than broadening access.
+
+**Durability.** Preparation is a short read transaction; cache misses are sent
+to the Actor outside SQLite and completed windows are checkpointed. A root
+Actor returns exactly one bounded, versioned entry in its terminal commit, not
+`terminal_result`. The CLI verifies terminal state, ownership, entry count,
+run key, byte/item limits and full provenance before staging. The staging
+transaction rechecks the revocation epoch and records the completed intent
+with the cached extraction and candidate. User review/publish is separate.
+
+`PREPARING` never retries an ambiguous spawn. If its owner is still alive the
+CLI asks the caller to retry later. Otherwise a unique matching root Actor may
+be adopted; an absent or ambiguous result becomes `NEEDS_INVESTIGATION`.
+`SPAWNED` resumes the recorded actor and uses the run key to deduplicate mailbox
+admission. Template registration is refreshed after reconnect because Kernel's
+template map is in memory. Changing the worker bundle, Node executable or
+Kernel data directory while a job is in flight is not a supported upgrade path.
+This is deliberately not an exactly-once root-spawn claim.
+
+### Fedora acceptance
+
+Requires Linux with functioning Unix sockets and bubblewrap network/process
+isolation, Node 22.13+ and a `duya-kerneld` built from this repo revision. Install
+`bubblewrap` through the OS package manager if absent. From the repository root:
+
+```sh
+npm ci && npm run -w @duya/cli build &&
+cargo build --manifest-path kernel/Cargo.toml -p kerneld --bin duya-kerneld &&
+DUYA_KERNELD_BIN="$PWD/kernel/target/debug/duya-kerneld" \
+  node --test apps/cli/src/commands/memory/fedora.e2e.mjs
+```
+
+The runner creates its own temporary daemon and synthetic data; it does not
+attach to the user's running Kernel or send remote network traffic. No sudo
+and no production state are needed. The four cases exercise spawn/replay and
+uncertain-intent recovery, publication replay after process death, same-policy
+isolated fixture denial checks, and size/count rejection at worker and Host.
+Failure is nonzero; the runner does not skip unavailable facilities. The
+explicit test variable `DUYA_DREAMING_TEST_FAULT` can kill only the CLI process
+under test at `after-preparing`, `after-spawn-before-ledger`, `after-spawned`,
+or `after-commit`. Do not set it during normal use.
