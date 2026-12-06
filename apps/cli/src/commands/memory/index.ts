@@ -13,7 +13,7 @@ import { faultPoint, runDreaming } from "./dispatch.js";
 
 const usage = `duya memory --db <sqlite-file> --project <id> [--json] <command>
   run <synthetic-input.json> [--kernel-socket <path>]
-  reflect <synthetic-input.json> <kernel-model-profile> [goal]
+  reflect <synthetic-input.json> <kernel-model-profile> [goal] [--resume-reflection <actor-id>]
   serve <operator-bindings.json> [--kernel-socket <path>]
   review <candidate-id>
   apply <candidate-id> <candidate-digest> <base-version> <revocation-epoch>
@@ -45,10 +45,12 @@ export async function runMemoryCommand(argv: string[], dataDir: string): Promise
   const { values, positionals } = parseArgs({ args: argv, allowPositionals: true, options: {
     db: { type: "string" }, project: { type: "string" }, json: { type: "boolean" }, version: { type: "string" },
     help: { type: "boolean", short: "h" }, "kernel-socket": { type: "string" },
+    "resume-reflection": { type: "string" },
   } });
   if (values.help) { process.stdout.write(usage); return; }
   if (!values.db || !values.project) throw new Error("Both --db and --project are required. See duya memory --help.");
   const [op, ...args] = positionals;
+  if(values["resume-reflection"]!==undefined&&op!=="reflect") throw new Error("--resume-reflection is only valid with reflect.");
   const valid = (op === "run" || op === "review" || op === "rollback") && args.length === 1 ||
     op === "serve" && args.length === 1 || op === "reflect" && args.length >= 2 && args.length <= 3 || op === "trace" && args.length === 2 || op === "wiki" && args.length <= 1 || op === "page" && args.length >= 1 && args.length <= 2 ||
     (op === "note" || op === "promotion") && args.length === 1 || op === "context" && args.length >= 1 && args.length <= 2 ||
@@ -110,7 +112,8 @@ export async function runMemoryCommand(argv: string[], dataDir: string): Promise
         const client=await connectClient(socket);
         try {
           const bundle=readFileSync(new URL(import.meta.resolve("@duya/agent-dreaming/reflect-worker-bundle")),"utf8");
-          out=await runReflectionActor(client,store,readSynthetic(args[0]!),{bundle,profile:args[1]!,goal:args[2]});
+          out=await runReflectionActor(client,store,readSynthetic(args[0]!),{bundle,profile:args[1]!,goal:args[2],
+            resumeActorId:values["resume-reflection"],onAssignedActor:id=>{process.stderr.write(`Reflection Actor: ${id}\n`);}});
         } finally {client.close();}
         break;
       }

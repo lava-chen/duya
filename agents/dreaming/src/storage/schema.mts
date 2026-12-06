@@ -45,6 +45,11 @@ CREATE TABLE IF NOT EXISTS candidates (
   revocation_epoch INTEGER NOT NULL,
   changes TEXT NOT NULL
 ) STRICT;
+CREATE TABLE IF NOT EXISTS reflection_controllers (
+  job_key TEXT PRIMARY KEY,
+  owner_pid INTEGER NOT NULL,
+  nonce TEXT NOT NULL
+) STRICT;
 CREATE TABLE IF NOT EXISTS reflection_staged (
   job_key TEXT PRIMARY KEY,
   binding_digest TEXT NOT NULL,

@@ -211,6 +211,25 @@ export class MemoryStore {
     });
   }
 
+  claimReflectionController(key:string,nonce:string){
+    this.transaction(()=>{
+      const existing=this.db.prepare("SELECT owner_pid FROM reflection_controllers WHERE job_key=?").get(key);
+      if(existing){
+        try{process.kill(Number(existing.owner_pid),0);}
+        catch(error){if((error as NodeJS.ErrnoException).code==="ESRCH"){
+          this.db.prepare("DELETE FROM reflection_controllers WHERE job_key=?").run(key);
+        }else throw error;}
+        if(this.db.prepare("SELECT 1 FROM reflection_controllers WHERE job_key=?").get(key))
+          throw new Error("Another active controller owns this reflection Actor");
+      }
+      this.db.prepare("INSERT INTO reflection_controllers VALUES (?,?,?)").run(key,process.pid,nonce);
+    });
+  }
+
+  releaseReflectionController(key:string,nonce:string){
+    this.db.prepare("DELETE FROM reflection_controllers WHERE job_key=? AND nonce=?").run(key,nonce);
+  }
+
   private stagedReflection(job:{key:string;binding:string}) {
     const row=this.db.prepare("SELECT binding_digest,candidate_id FROM reflection_staged WHERE job_key=?").get(job.key);
     if(!row)return undefined;

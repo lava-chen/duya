@@ -536,6 +536,20 @@ test("reflection resumes from reference-only steps and stages exactly once after
     const rows=(await client.actors.entries({actor_id:result.actor_id,limit:5,after_seq:0})).entries;
     assert.equal(rows.length,1);
     assert.deepEqual(rows[0].data,{candidate_id:result.candidate_id});
+    const kernelDb=new DatabaseSync(join(dir,"kernel","kernel.db"),{readOnly:true});
+    try{
+      const checkpoints=kernelDb.prepare("SELECT encoding,control_state_bytes FROM checkpoints WHERE actor_id=? ORDER BY cp_seq")
+        .all(result.actor_id);
+      const bodies=checkpoints.map(row=>{
+        assert.equal(row.encoding,"raw","short fixture checkpoint must fit without compression");
+        const body=Buffer.from(row.control_state_bytes).toString("utf8");
+        assert(!body.includes(entry.text));
+        assert(!body.includes("Read source before proposing."));
+        return JSON.parse(body);
+      });
+      const completed=bodies.find(body=>body.steps?.length===1);
+      assert.deepEqual(completed.steps,[{kind:"read",ref,hash:digest({...ref,text:entry.text})}]);
+    }finally{kernelDb.close();}
     const verify=new DatabaseSync(db);
     try{
       assert.equal(verify.prepare("SELECT COUNT(*) AS n FROM reflection_staged").get().n,1);
@@ -546,6 +560,82 @@ test("reflection resumes from reference-only steps and stages exactly once after
     await client.resources.unregisterProvider(model+"/").catch(()=>{});
     await new Promise(ok=>server.close(ok));
     store.close();
+  }
+});
+
+test("shipping CLI rebinds the same reflection after its controller is killed", {timeout:35000},async()=>{
+  const {createServer}=await import("node:net");
+  const host=mkdtempSync(join(dir,"reflection-controller-"));
+  const db=join(host,"db");
+  const evidence=JSON.parse(readFileSync(fixture("pitfall"),"utf8"));
+  const source=evidence.sessions[0], entry=source.segments[0].turns[0].entries[0];
+  const ref={session_id:source.session_id,entry_id:entry.entry_id};
+  const hits=[];
+  let pending;
+  function reply(conn,req,action){
+    conn.end(JSON.stringify({frame:"reply",id:req.id,ok:true,result:{output:{content:[{type:"text",text:JSON.stringify(action)}]}}})+"\n");
+  }
+  const server=createServer(conn=>{
+    let buf="";
+    conn.on("error",()=>{});
+    conn.on("data",part=>{
+      buf+=part;
+      if(!buf.includes("\n"))return;
+      const req=JSON.parse(buf.split("\n")[0]);hits.push(req.payload);
+      if(hits.length===1)reply(conn,req,{action:"read",...ref});
+      else pending=()=>reply(conn,req,{action:"finish",claims:[{kind:"note",category:"pitfall",
+        key:"test.rebound",value:"Rebound controller validated source.",evidence:[{...ref,quote:entry.text}],related_keys:[],checks:null}]});
+    });
+  });
+  const model="/models/reflect-controller-test", modelSocket=join(host,"model.sock");
+  await new Promise((ok,err)=>{server.once("error",err);server.listen(modelSocket,ok);});
+  const args=["memory","--json","--project",project,"--db",db,"--kernel-socket",socket,
+    "reflect",fixture("pitfall"),"reflect-controller-test"];
+  const run=extra=>{
+    const child=spawn(process.execPath,[cli,...args,...extra],{stdio:["ignore","pipe","pipe"],
+      env:{PATH:process.env.PATH??"/usr/bin:/bin",HOME:dir}});
+    const output={stdout:"",stderr:""};
+    child.stdout.on("data",b=>{output.stdout+=b;});
+    child.stderr.on("data",b=>{output.stderr+=b;});
+    const exited=new Promise(ok=>child.once("close",(code,signal)=>ok({code,signal,...output})));
+    return {child,output,exited};
+  };
+  const started=[];
+  try{
+    await client.resources.registerProvider({prefix:model+"/",endpoint:{type:"unix_socket",path:modelSocket},descriptors:[
+      {resource:model,action:"complete",args_schema:{type:"object"},result_schema:null,side_effect:false,fast_path:true,description:"Scripted rebind test"},
+    ]});
+    const first=run([]); started.push(first);
+    const actorId=await until(()=>first.output.stderr.match(/Reflection Actor: (act_[a-zA-Z0-9]+)/)?.[1],Boolean,"first controller Actor");
+    await until(()=>pending,Boolean,"second model step in flight");
+    const duplicate=run(["--resume-reflection",actorId]);started.push(duplicate);
+    const active=await duplicate.exited;
+    assert.notEqual(active.code,0);
+    assert.match(active.stderr,/active controller/);
+    first.child.kill("SIGKILL");
+    assert.equal((await first.exited).signal,"SIGKILL");
+    const invalid=run(["different goal","--resume-reflection",actorId]); started.push(invalid);
+    const denied=await invalid.exited;
+    assert.notEqual(denied.code,0);
+    assert.match(denied.stderr,/binding changed/);
+    const second=run(["--resume-reflection",actorId]); started.push(second);
+    await until(()=>second.output.stderr.includes(actorId)||second.child.exitCode!==null,Boolean,"replacement controller rebind");
+    assert(second.output.stderr.includes(actorId),second.output.stderr);
+    pending();
+    const completed=await second.exited;
+    assert.equal(completed.code,0,completed.stderr);
+    assert.equal(JSON.parse(completed.stdout).actor_id,actorId);
+    assert.equal(hits.length,2,"only original model calls");
+    const store=new MemoryStore(db,project);
+    try{
+      assert.equal(store.review(JSON.parse(completed.stdout).candidate_id).changes[0].entry.key,"test.rebound");
+      assert.deepEqual(store.show().entries,[]);
+    }finally{store.close();}
+  }finally{
+    for(const process of started) if(process.child.exitCode===null&&process.child.signalCode===null)process.child.kill("SIGTERM");
+    await client.resources.unregisterProvider(model+"/").catch(()=>{});
+    server.closeAllConnections?.();
+    await new Promise(ok=>server.close(ok));
   }
 });
 

@@ -160,8 +160,11 @@ for hierarchy reads; a previously issued startup context cannot be remotely reca
   each model call. This cannot recall data already sent or cancel a model call
   already in flight; a fresh reflection session is needed after revocation.
   Citation validation does not prove truth: the operator makes the
-  final semantic judgment. Keeping the provider process alive is required for this first
-  reflective Actor; mid-round restartable reflection is not implemented.
+  final semantic judgment. Reflection checkpoints store only reference IDs and
+  projection digests, not model context or evidence text. On worker restart,
+  the Provider rehydrates those projections from its authorized sources.
+  The stage receipt is written atomically with its candidate, so a replacement
+  worker can finish without asking the model to stage it again.
 - `memory serve <operator-bindings.json>` registers the scoped UDS Provider. It accepts
   explicit `actor_id`, optional `version`, and, for the experimental fixture lane,
   `evidence_path` and `allow_proposal`. This file is written by the operator, not by
@@ -207,32 +210,27 @@ startup budget. It includes three model-answer cases under no memory, raw transc
 and hierarchy, only as a smoke test. No real Coding data, human approval timing, or
 statistically significant quality claim is inferred from this run.
 
-### Follow-up: restartable reflection and Provider ownership
+### Reflection recovery and Provider ownership
 
-Extractor checkpoint recovery does not imply reflective jobs can resume.
-The reflective controller owns input and observed evidence in memory; only
-terminal success or revocation receipts are committed by the reflective Actor.
-Do not put prompts, model output, quotes, or notes in durable Kernel checkpoints.
+The CLI prints the assigned reflection Actor ID to stderr. If the CLI controller
+stops unexpectedly, call the same `memory reflect` command with the same
+authorized evidence file, profile and goal, adding `--resume-reflection <actor-id>`.
+This binds an existing Actor; it does not spawn another one. A live controller
+keeps exclusive ownership. Explicit recovery can remount only the abandoned
+standalone endpoint for that Actor, never the shared memory Provider. The Actor's
+opaque context digest binds job key, project, source windows, pinned head,
+revocation epoch, goal and model profile. Resume also checks the template
+identity. If data, policy or bundle changes, or the Actor has already exhausted
+its retry limit, start a different job explicitly; nothing auto-widens grants.
+Recovered terminal receipts are accepted only after a valid terminal commit
+and current staged review metadata have both been verified.
 
-A recovery protocol should persist an operator-owned opaque job handle, request
-digest, pinned memory version and revocation epoch, action sequence, citable IDs,
-and hashes of previously authorized projections. On reopen, the trusted host
-must rebind that job to an authorized Actor and reopen the evidence under the
-same scope. Only rehydrate needed projections through the Provider. Refuse
-resume when source scope or digest, head policy, or revocation epoch changes.
-Never infer authorization from persisted Actor input.
+Model execution prior to a committed step may be uncertain or repeated after a
+worker failure. Progress checkpoints prevent re-running completed model steps,
+and stage retries return the same durable candidate rather than creating a new
+one. An already transmitted model request can't be recalled on revocation.
 
-Use stable step invocation keys and durable idempotent staging so restart after
-a staged candidate but before its receipt can't duplicate a draft or return
-newly revoked evidence. Test loss between model and tool, between tool and
-progress commit, and between staging and terminal receipt. Separately test
-host restart, missing evidence source, and source/note revocation while stopped.
-Track uncertain model replays rather than claiming exactly-once billing.
-Approval remains separate.
-
-The existing Provider contribution declares a process to mount. The Harness
-contract slot resolver chooses a provider identity but is not a supervisor.
-Reuse Host Provider registration with per-host ownership and trusted
-per-Actor authorization, not a new Kernel interface. Validate duplicate starts,
-disconnect cleanup, restart/registration, and revocation from the canonical
-CLI launch path with sandbox enforcement.
+The manifest's existing Provider contribution declares a process to mount.
+The Harness contract slot resolver chooses a provider identity but is not a
+supervisor. Reuse the Host Provider lifecycle and trusted per-Actor
+authorization for normal product startup, not a new Kernel interface.

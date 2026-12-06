@@ -160,7 +160,7 @@ export function createReflectionSession(store:MemoryStore,input:unknown, job?:{k
     assertFresh();
     return data;
   };
-  return {step, assertFresh, sessions, result};
+  return {step, assertFresh, sessions, result, binding};
 }
 
 export async function reflect(store:MemoryStore, input:unknown, call:ReflectionCall, goal="Find durable lessons and contradictions", budget=16) {

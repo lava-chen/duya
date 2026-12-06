@@ -2,8 +2,7 @@ import { connectHarness, type HarnessConnection } from "@duya/harness-sdk";
 import type { JsonValue } from "@duya/protocol";
 import { fields, identifier, prose } from "../model.mts";
 import { reflectionPrompt } from "../reflection.mts";
-import { parseReflectionCheckpoint, projectReflectionStep, type ReflectionCheckpoint, type ReflectionProjection } from "./reflection-checkpoint.mts";
-import { MEMORY_RESOURCE } from "../provider.mts";
+import { parseReflectionCheckpoint, parseReflectionResource, projectReflectionStep, type ReflectionCheckpoint, type ReflectionProjection } from "./reflection-checkpoint.mts";
 
 type Message={role:string;content:{type:"text";text:string}[]};
 const json=(v:unknown)=>JSON.parse(JSON.stringify(v)) as JsonValue;
@@ -17,8 +16,9 @@ async function run(k:HarnessConnection) {
   const job=fields(saved??msg!.payload,"reflection job");
   const key=identifier(job.key,"reflection job");
   const profile=identifier(job.profile,"model profile");
+  const resource=parseReflectionResource(job.resource,key);
   const read=async(action:JsonValue,id:string)=>{
-    const result=await k.invoke(MEMORY_RESOURCE,"reflect_read",action,
+    const result=await k.invoke(resource,"reflect_read",action,
       {idempotencyKey:`${key}-${id}`,stream:false,timeoutMs:5000});
     return result.output;
   };
@@ -32,7 +32,7 @@ async function run(k:HarnessConnection) {
   const revoked=()=>commit("dreaming.reflection.failure",{code:"REVOKED"});
   if(!await fresh("fresh-boot"))return revoked();
   const start=fields(await read({action:"start",job_key:key},"start"),"reflection start");
-  const state=parseReflectionCheckpoint(saved??{v:1,key,profile,binding:start.binding,steps:[]});
+  const state=parseReflectionCheckpoint(saved??{v:1,key,profile,binding:start.binding,resource,steps:[]});
   if(state.binding!==start.binding)throw new Error("Reflection job no longer matches authorized context");
   if(!saved) {
     cp=(await k.commit({expectedCheckpointSeq:cp,controlState:json(state),ackedSeqs:[msg!.seq]})).cp_seq;
@@ -69,7 +69,11 @@ async function run(k:HarnessConnection) {
     const action=fields(JSON.parse(text),"reflection action");
     if(!["search","read","notes","finish"].includes(String(action.action)))throw new Error("Unknown reflection model action");
     if(action.action==="finish"){
-      const result=await k.invoke(MEMORY_RESOURCE,"reflect_stage",json(action),
+      // Reconstitute citation authorization before staging. A replacement
+      // controller may own the live provider while this worker stayed active.
+      for(const [i,p] of state.steps.entries()) if(p.kind!=="search")
+        await read(json({action:"restore",job_key:key,binding:state.binding,projection:p}),`stage-proof-${i}`);
+      const result=await k.invoke(resource,"reflect_stage",json(action),
         {idempotencyKey:`${key}-stage`,stream:false,timeoutMs:5000});
       if(!await fresh("after-stage"))return revoked();
       return receipt(fields(result.output,"staging receipt").candidate_id);

@@ -10,8 +10,8 @@ import type { MemoryStore } from "./store.mts";
 export const MEMORY_RESOURCE="/ext/memory/project";
 export const MEMORY_PREFIX="/ext/memory/";
 export const memoryActions=["wiki","page","note","trace","propose","reflect_read","reflect_stage"] as const;
-export const memoryDescriptors=()=>memoryActions.map(action=>({
-  resource:MEMORY_RESOURCE,action,description:`Scoped project memory: ${action}`,
+export const memoryDescriptors=(resource=MEMORY_RESOURCE)=>memoryActions.map(action=>({
+  resource,action,description:`Scoped project memory: ${action}`,
   args_schema:{type:"object"},result_schema:null,fast_path:action!=="propose"&&action!=="reflect_stage",side_effect:action==="propose"||action==="reflect_stage",
 }));
 export type MemorySession = {
@@ -57,7 +57,7 @@ export function createMemoryProvider(bindings:ReadonlyMap<string,MemorySession>)
   };
 }
 
-export async function startMemoryProvider(socketPath:string,bindings:ReadonlyMap<string,MemorySession>){
+export async function startMemoryProvider(socketPath:string,bindings:ReadonlyMap<string,MemorySession>,resource=MEMORY_RESOURCE){
   const parent=await lstat(dirname(socketPath));
   if(!parent.isDirectory()||parent.uid!==process.getuid?.()||(parent.mode&0o077)!==0) throw new Error("Provider socket requires an owner-only directory");
   const invoke=createMemoryProvider(bindings);
@@ -77,7 +77,7 @@ export async function startMemoryProvider(socketPath:string,bindings:ReadonlyMap
         const frame=fields(JSON.parse(Buffer.concat(chunks).toString("utf8").split("\n",1)[0]!),"provider call");
         id=frame.id;
         const payload=fields(frame.payload,"provider payload");
-        if(frame.op!=="provider.invoke"||frame.frame!=="call"||typeof id!=="string"||payload.resource!==MEMORY_RESOURCE) throw new Error("Invalid memory call");
+        if(frame.op!=="provider.invoke"||frame.frame!=="call"||typeof id!=="string"||payload.resource!==resource) throw new Error("Invalid memory call");
         const value=invoke(identifier(payload.actor_id,"actor id"),identifier(payload.action,"action"),payload.args);
         const body=JSON.stringify({frame:"reply",id,ok:true,result:{output:value}});
         if(Buffer.byteLength(body)>32*1024) throw new Error("Memory output exceeds limit");
@@ -89,5 +89,5 @@ export async function startMemoryProvider(socketPath:string,bindings:ReadonlyMap
   });
   await new Promise<void>((ok,err)=>{s.once("error",err);s.listen(socketPath,()=>{s.removeListener("error",err);ok();});});
   try { await chmod(socketPath,0o600); } catch(e) {s.close();throw e;}
-  return {close:()=>new Promise<void>((ok,err)=>s.close(e=>e?err(e):ok())),descriptors:memoryDescriptors()};
+  return {close:()=>new Promise<void>((ok,err)=>s.close(e=>e?err(e):ok())),descriptors:memoryDescriptors(resource)};
 }
