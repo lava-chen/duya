@@ -179,6 +179,9 @@ export class CodingAgentWorkerAdapter implements WorkerAdapter {
     const promptSections = [
       `Task (${ctx.task.id}): ${ctx.task.title}`,
       ...(ctx.task.prompt ? [ctx.task.prompt] : []),
+      ...(ctx.task.active_attempt > 1 && ctx.task.last_error
+        ? [`Previous attempt (#${ctx.task.active_attempt - 1}) failed verification — fix this before finishing:\n${ctx.task.last_error}`]
+        : []),
       [
         "Workspace & Shared Memory Rules:",
         "- Read `/memory/context.md` (read-only mount) for shared project context and conventions.",
@@ -269,9 +272,62 @@ export class CodingAgentWorkerAdapter implements WorkerAdapter {
   }
 }
 
+export class CliWorkerAdapter implements WorkerAdapter {
+  readonly template = "duya-cli-worker" as const;
+  readonly requiresWorktree = true;
+
+  buildSpawnRequest(ctx: WorkerSpawnContext): SyscallSpawnRequest {
+    const correlationId = taskCorrelationId(ctx.task.id, ctx.task.active_attempt);
+    const assignment: WorkerTaskAssignment = {
+      kind: "task.assign",
+      protocol: COORDINATOR_PROTOCOL_ID,
+      project_id: ctx.projectId,
+      task_id: ctx.task.id,
+      attempt: ctx.task.active_attempt,
+      title: ctx.task.title,
+      parent_actor_id: ctx.coordinatorActorId,
+      correlation_id: correlationId,
+      actions: ctx.task.actions,
+    };
+    const grants: GrantSpec[] = [...buildBaseGrants(ctx.coordinatorActorId, ctx.task)];
+    if (!grants.some((g) => g.resource_pattern === "/process")) {
+      grants.push({
+        resource_pattern: "/process",
+        actions: ["run"],
+        policy: "allow",
+        constraints: EMPTY_GRANT_CONSTRAINTS,
+        expires_at_ms: null,
+      });
+    }
+    return {
+      harness_template: this.template,
+      mounts: buildIsolatedChildMounts(ctx.worktreePath),
+      grants,
+      budget: null,
+      supervision: DEFAULT_WORKER_SUPERVISION,
+      metadata: {
+        protocol: COORDINATOR_PROTOCOL_ID,
+        project_id: ctx.projectId,
+        task_id: ctx.task.id,
+        attempt: ctx.task.active_attempt,
+      },
+      initial_message: assignment as unknown as JsonValue,
+      idempotency_key: spawnKey(ctx.projectId, ctx.task.id, ctx.task.active_attempt),
+    };
+  }
+
+  normalizeInboundMessage(msg: ChannelMessage): TaskResultPayload | null {
+    if (!msg.payload || typeof msg.payload !== "object" || Array.isArray(msg.payload)) return null;
+    if ((msg.payload as Record<string, unknown>).kind !== "task.result") return null;
+    const parsed = parseCoordinatorInboundMessage(msg.payload);
+    return parsed.kind === "task.result" ? parsed : null;
+  }
+}
+
 const ADAPTERS: ReadonlyMap<WorkerTemplate, WorkerAdapter> = new Map<WorkerTemplate, WorkerAdapter>([
   ["duya-coordinator-worker", new CoordinatorWorkerAdapter()],
   ["duya-coding", new CodingAgentWorkerAdapter()],
+  ["duya-cli-worker", new CliWorkerAdapter()],
 ]);
 
 export function getWorkerAdapter(template: WorkerTemplate): WorkerAdapter {

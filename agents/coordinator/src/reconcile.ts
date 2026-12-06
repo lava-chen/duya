@@ -279,6 +279,36 @@ export async function reconcileWorkerEffects(
       };
     }
 
+    if (action.kind === "run_cli") {
+      const evidence: JsonValue = {
+        kind: "unmatched_unknown_effect",
+        reason: "cli_process_side_effect_requires_human_reconcile",
+        program: action.program,
+        args: action.args,
+      };
+      await recoverEffect(kernel, {
+        idempotencyKey: eff.idempotency_key,
+        resolution: "abandoned",
+        evidence,
+      });
+      reconciledEffects.push({
+        idempotency_key: eff.idempotency_key,
+        resolution: "abandoned",
+        evidence,
+      });
+      return {
+        settledActionIndexes,
+        settledOutputs,
+        reconciledEffects,
+        conflict: {
+          idempotency_key: eff.idempotency_key,
+          kind: "unmatched_unknown_effect",
+          target: `cli:${action.program}`,
+          detail: evidence,
+        },
+      };
+    }
+
     // invoke_provider reconciliation via read-only inspection endpoint
     if (!action.reconcile) {
       const evidence: JsonValue = {

@@ -3,6 +3,7 @@ import { fileURLToPath } from "node:url";
 
 export const DEFAULT_COORDINATOR_HARNESS_NAME = "duya-coordinator" as const;
 export const DEFAULT_COORDINATOR_WORKER_HARNESS_NAME = "duya-coordinator-worker" as const;
+export const DEFAULT_CLI_WORKER_HARNESS_NAME = "duya-cli-worker" as const;
 
 export interface CoordinatorHarnessRegistration {
   readonly name: string;
@@ -44,6 +45,22 @@ export function resolveCoordinatorWorkerHarness(
   const bin = resolveBuiltBin("./dist/engine/worker-cli.js", "Coordinator Worker harness");
   return {
     name: options.name ?? DEFAULT_COORDINATOR_WORKER_HARNESS_NAME,
+    spec: {
+      type: "command",
+      program: options.program ?? process.execPath,
+      args: [bin],
+      cwd: null,
+      env: { ...(options.env ?? {}) },
+    },
+  };
+}
+
+export function resolveCliWorkerHarness(
+  options: { name?: string; program?: string; env?: Record<string, string> } = {},
+): CoordinatorHarnessRegistration {
+  const bin = resolveBuiltBin("./dist/engine/cli-worker-cli.js", "CLI Worker harness");
+  return {
+    name: options.name ?? DEFAULT_CLI_WORKER_HARNESS_NAME,
     spec: {
       type: "command",
       program: options.program ?? process.execPath,

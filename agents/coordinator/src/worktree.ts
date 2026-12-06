@@ -163,7 +163,7 @@ export async function inspectWorktreeDiff(
 ): Promise<WorktreeDiffSummary> {
   const status = await runGit(
     kernel,
-    ["status", "--porcelain"],
+    ["status", "--porcelain", "-uall"],
     worktreePath,
     `worktree:status:${projectId}:${taskId}:a${attempt}`,
     false,
@@ -226,4 +226,116 @@ export async function cleanupTaskWorktree(
     `worktree:prune:${projectId}:${taskId}:a${attempt}`,
     true,
   );
+}
+
+/**
+ * Returns a full human-readable patch for a task's isolated Worktree
+ * (tracked diffs plus newly created untracked files).
+ */
+export async function readWorktreeFullDiff(
+  kernel: Pick<HarnessConnection, "invoke">,
+  fs: Pick<VirtualFsClient, "readText">,
+  worktreePath: string,
+  projectId: string,
+  taskId: string,
+  attempt: number,
+): Promise<string> {
+  const diff = await runGit(
+    kernel,
+    ["diff", "--no-color", "HEAD"],
+    worktreePath,
+    `worktree:fulldiff:${projectId}:${taskId}:a${attempt}`,
+    false,
+  );
+  const status = await runGit(
+    kernel,
+    ["status", "--porcelain", "-uall"],
+    worktreePath,
+    `worktree:fullstatus:${projectId}:${taskId}:a${attempt}`,
+    false,
+  );
+  const untracked = status.stdout
+    .split("\n")
+    .filter((line) => line.startsWith("?? "))
+    .map((line) => line.slice(3).trim())
+    .filter((f) => f && !f.startsWith(".duya/") && !f.startsWith("coordinator/"));
+
+  const sections: string[] = [];
+  if (diff.stdout.trim()) {
+    sections.push(diff.stdout.trim());
+  }
+  for (const rel of untracked) {
+    const body = (await fs.readText(`${worktreePath}/${rel}`)) ?? "";
+    sections.push(`--- /dev/null\n+++ b/${rel}\n${body.split("\n").map((l) => `+${l}`).join("\n")}`);
+  }
+  return sections.length > 0 ? sections.join("\n\n") : "(no changes in worktree)";
+}
+
+/**
+ * Explicitly applies a reviewed Worktree's changed and untracked files onto
+ * the main `/workspace` working tree. Fails closed if main has conflicting
+ * uncommitted changes on any target file.
+ */
+export async function applyWorktreeChangesToMain(
+  kernel: Pick<HarnessConnection, "invoke">,
+  fs: Pick<VirtualFsClient, "stat" | "readText" | "write">,
+  worktreePath: string,
+  projectId: string,
+  taskId: string,
+  attempt: number,
+): Promise<{ applied_files: string[] }> {
+  const wtStatus = await runGit(
+    kernel,
+    ["status", "--porcelain", "-uall"],
+    worktreePath,
+    `worktree:apply-wt-status:${projectId}:${taskId}:a${attempt}`,
+    false,
+  );
+  const changedFiles = wtStatus.stdout
+    .split("\n")
+    .map((l) => l.trimEnd())
+    .filter((l) => l.length > 3)
+    .map((l) => l.slice(3).trim())
+    .filter((f) => f && !f.startsWith(".duya/") && !f.startsWith("coordinator/"));
+
+  if (changedFiles.length === 0) {
+    return { applied_files: [] };
+  }
+
+  // Fail-closed check: refuse to overwrite dirty business files in main workspace.
+  const mainStatus = await runGit(
+    kernel,
+    ["status", "--porcelain", "-uall"],
+    "/workspace",
+    `worktree:apply-main-status:${projectId}:${taskId}:a${attempt}`,
+    false,
+  );
+  const mainDirty = new Set(
+    mainStatus.stdout
+      .split("\n")
+      .map((l) => l.trimEnd())
+      .filter((l) => l.length > 3)
+      .map((l) => l.slice(3).trim()),
+  );
+  const conflicts = changedFiles.filter((f) => mainDirty.has(f));
+  if (conflicts.length > 0) {
+    throw new Error(
+      `Fail-closed: main workspace has uncommitted edits on target file(s): ${conflicts.join(", ")}`,
+    );
+  }
+
+  const appliedFiles: string[] = [];
+  for (const rel of changedFiles) {
+    const srcPath = `${worktreePath}/${rel}`;
+    const dstPath = `/workspace/${rel}`;
+    const stat = await fs.stat(srcPath, false);
+    if (!stat.exists) continue;
+    const content = (await fs.readText(srcPath)) ?? "";
+    await fs.write(dstPath, content, {
+      idempotencyKey: `worktree:apply:${projectId}:${taskId}:a${attempt}:${sha256Hex(rel).slice(0, 10)}`,
+      createParents: true,
+    });
+    appliedFiles.push(rel);
+  }
+  return { applied_files: appliedFiles };
 }

@@ -54,14 +54,26 @@ export interface TaskActionInvokeProvider {
   };
 }
 
-export type WorkerTaskAction = TaskActionWriteFile | TaskActionInvokeProvider;
+export interface TaskActionRunCli {
+  kind: "run_cli";
+  op: string;
+  program: string;
+  args: string[];
+  cwd?: string;
+  side_effect?: boolean;
+}
+
+export type WorkerTaskAction = TaskActionWriteFile | TaskActionInvokeProvider | TaskActionRunCli;
 
 export interface VerificationRule {
-  kind: "file_sha256" | "file_contains" | "path_allowlist";
+  kind: "file_sha256" | "file_contains" | "path_allowlist" | "command_exit_zero";
   path?: string;
   expected_sha256?: string;
   expected_substring?: string;
   allowed_prefixes?: string[];
+  program?: string;
+  args?: string[];
+  cwd?: string;
 }
 
 export interface WorktreeDiffSummary {
@@ -69,6 +81,16 @@ export interface WorktreeDiffSummary {
   changed_files: string[];
   diff_stat: string;
   diff_summary: string;
+}
+
+export interface ConversationTurn {
+  role: "human" | "coordinator";
+  text: string;
+}
+
+export interface PendingHumanQuestion {
+  question: string;
+  options?: string[];
 }
 
 export interface TaskSpecInput {
@@ -132,6 +154,8 @@ export interface TaskRecord {
   grants: GrantSpec[];
   child_actor_id?: string;
   worktree_path?: string;
+  worktree_applied?: boolean;
+  worktree_cleaned?: boolean;
   diff_summary?: WorktreeDiffSummary;
   spawn_args_snapshot?: JsonValue;
   last_receipt?: TaskResultPayload;
@@ -154,6 +178,8 @@ export interface ProjectControlState {
   wave: number;
   projection_version: number;
   active_wait: ActiveWaitState | null;
+  pending_human_question?: PendingHumanQuestion | null;
+  recent_turns?: ConversationTurn[];
   memory_notes: string[];
   tasks: Record<string, TaskRecord>;
 }
@@ -183,10 +209,17 @@ export interface ProjectResolveMessage {
   updated_verify_rules?: VerificationRule[];
 }
 
+export interface ProjectWorktreeMessage {
+  kind: "project.worktree";
+  task_id: string;
+  action: "diff" | "apply" | "cleanup";
+}
+
 export type CoordinatorInboundMessage =
   | ProjectStartMessage
   | ProjectMessage
   | ProjectResolveMessage
+  | ProjectWorktreeMessage
   | TaskProgressPayload
   | TaskQuestionPayload
   | TaskResultPayload;
@@ -262,7 +295,7 @@ export function projectionKey(
 }
 
 export function actionOpName(action: WorkerTaskAction, index: number): string {
-  if (action.kind === "invoke_provider") return action.op;
+  if (action.kind === "invoke_provider" || action.kind === "run_cli") return action.op;
   return action.op ?? `write_${index}`;
 }
 
@@ -344,6 +377,16 @@ function parseWorkerAction(raw: unknown, index: number): WorkerTaskAction {
       reconcile,
     };
   }
+  if (raw.kind === "run_cli") {
+    return {
+      kind: "run_cli",
+      op: asString(raw.op, `actions[${index}].op`),
+      program: asString(raw.program, `actions[${index}].program`),
+      args: asStringArray(raw.args, `actions[${index}].args`),
+      cwd: asOptionalString(raw.cwd, `actions[${index}].cwd`),
+      side_effect: typeof raw.side_effect === "boolean" ? raw.side_effect : true,
+    };
+  }
   throw new TypeError(`Unsupported worker action kind at index ${index}: ${String(raw.kind)}`);
 }
 
@@ -351,7 +394,12 @@ function parseVerificationRule(raw: unknown, index: number): VerificationRule {
   if (!isRecord(raw)) {
     throw new TypeError(`verify_rules[${index}] must be an object`);
   }
-  if (raw.kind !== "file_sha256" && raw.kind !== "file_contains" && raw.kind !== "path_allowlist") {
+  if (
+    raw.kind !== "file_sha256" &&
+    raw.kind !== "file_contains" &&
+    raw.kind !== "path_allowlist" &&
+    raw.kind !== "command_exit_zero"
+  ) {
     throw new TypeError(`Unsupported verify rule kind at index ${index}: ${String(raw.kind)}`);
   }
   return {
@@ -362,6 +410,9 @@ function parseVerificationRule(raw: unknown, index: number): VerificationRule {
     allowed_prefixes: raw.allowed_prefixes !== undefined
       ? asStringArray(raw.allowed_prefixes, `verify_rules[${index}].allowed_prefixes`)
       : undefined,
+    program: asOptionalString(raw.program, `verify_rules[${index}].program`),
+    args: raw.args !== undefined ? asStringArray(raw.args, `verify_rules[${index}].args`) : undefined,
+    cwd: asOptionalString(raw.cwd, `verify_rules[${index}].cwd`),
   };
 }
 
@@ -446,6 +497,17 @@ export function parseCoordinatorInboundMessage(raw: unknown): CoordinatorInbound
         updated_verify_rules: Array.isArray(raw.updated_verify_rules)
           ? raw.updated_verify_rules.map((r, idx) => parseVerificationRule(r, idx))
           : undefined,
+      };
+    }
+    case "project.worktree": {
+      const action = raw.action;
+      if (action !== "diff" && action !== "apply" && action !== "cleanup") {
+        throw new TypeError(`Invalid project.worktree action: ${String(action)}`);
+      }
+      return {
+        kind: "project.worktree",
+        task_id: asString(raw.task_id, "task_id"),
+        action,
       };
     }
     case "task.progress": {

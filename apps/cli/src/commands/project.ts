@@ -5,6 +5,7 @@ import codingPluginJson from "@duya/agent-coding/duya-plugin.json" with { type: 
 import { resolveCodingAgentHarness } from "@duya/agent-coding/registration";
 import coordinatorPluginJson from "@duya/agent-coordinator/duya-plugin.json" with { type: "json" };
 import {
+  resolveCliWorkerHarness,
   resolveCoordinatorHarness,
   resolveCoordinatorWorkerHarness,
 } from "@duya/agent-coordinator/registration";
@@ -77,7 +78,7 @@ export function buildProjectCoordinatorGrants(
   derivedHarnesses: readonly string[],
   modelProfile: string,
 ): GrantSpec[] {
-  const allowedHarnesses = [...new Set(["duya-coordinator-worker", ...derivedHarnesses])];
+  const allowedHarnesses = [...new Set(["duya-coordinator-worker", "duya-cli-worker", ...derivedHarnesses])];
   const modelResource = modelProfile.startsWith("/models/") ? modelProfile : `/models/${modelProfile}`;
   return [
     {
@@ -145,6 +146,10 @@ export function formatCoordinatorJournalEvent(event: JournalEvent): string | nul
         : "";
       return `[Verified] ${String(p.task_id ?? "")}: ok=${String(p.ok)} status=${String(p.next_status ?? "")}${files}`;
     }
+    case "coordinator.cli_worker.awaiting_trap": {
+      const args = Array.isArray(p.args) ? p.args.join(" ") : "";
+      return `[Approval Required] trap=${String(p.trap_id ?? "")} task=${String(p.task_id ?? "")} cmd="${String(p.program ?? "")} ${args}" — run: /approve ${String(p.trap_id ?? "")} or /deny ${String(p.trap_id ?? "")}`;
+    }
     case "coordinator.phase":
       if (p.phase === "waiting_human") {
         return "[Waiting Human] Conflict or review pending. Check coordinator/status.md or run: /resolve <task_id> <accept_existing|retry|abort> [note]";
@@ -162,11 +167,17 @@ export function parseProjectReplCommand(
   line: string,
   projectId: string,
   initialized: boolean,
-): { exit?: boolean; payload?: JsonValue } {
+): { exit?: boolean; trapAction?: { decision: "approve" | "deny"; trapId: string }; payload?: JsonValue } {
   const trimmed = line.trim();
   if (!trimmed) return {};
   if (trimmed === "/exit" || trimmed === "/quit") {
     return { exit: true };
+  }
+  if (trimmed.startsWith("/approve ") || trimmed.startsWith("/deny ")) {
+    const [cmd, trapId] = trimmed.split(/\s+/);
+    const decision = cmd === "/approve" ? "approve" : "deny";
+    if (!trapId) throw new Error(`Usage: /${decision} <trap_id>`);
+    return { trapAction: { decision, trapId } };
   }
   if (trimmed.startsWith("/resolve ")) {
     const parts = trimmed.slice("/resolve ".length).trim().split(/\s+/);
@@ -190,6 +201,18 @@ export function parseProjectReplCommand(
       payload: {
         kind: "project.message",
         cancel_task_ids: [taskId],
+      },
+    };
+  }
+  if (trimmed.startsWith("/diff ") || trimmed.startsWith("/apply ") || trimmed.startsWith("/cleanup ")) {
+    const [cmd, taskId] = trimmed.split(/\s+/);
+    const action = cmd.slice(1) as "diff" | "apply" | "cleanup";
+    if (!taskId) throw new Error(`Usage: /${action} <task_id>`);
+    return {
+      payload: {
+        kind: "project.worktree",
+        task_id: taskId,
+        action,
       },
     };
   }
@@ -232,11 +255,13 @@ export async function runProjectCommand(options: ProjectCommandOptions): Promise
     },
   });
   const workerReg = resolveCoordinatorWorkerHarness();
+  const cliWorkerReg = resolveCliWorkerHarness();
 
   const harnesses: HarnessCommandRegistration[] = [
     { ...coordinatorReg, pluginId: "builtin:duya-coordinator" },
     { ...codingReg, pluginId: "builtin:duya-coding" },
     workerReg,
+    cliWorkerReg,
   ];
 
   const host = await ensureLocalHost({
@@ -355,7 +380,7 @@ export async function runProjectCommand(options: ProjectCommandOptions): Promise
       }
 
       process.stdout.write(
-        "Interactive Project Coordinator ready. Type a goal, /resolve <task_id> <accept_existing|retry|abort> [note], /cancel <task_id>, or /exit.\n",
+        "Interactive Project Coordinator ready. Commands: /diff <id>, /apply <id>, /cleanup <id>, /approve <trap>, /deny <trap>, /resolve <id> <accept_existing|retry|abort>, /cancel <id>, /exit.\n",
       );
       const rl = readline.createInterface({
         input: process.stdin,
@@ -370,7 +395,17 @@ export async function runProjectCommand(options: ProjectCommandOptions): Promise
             rl.close();
             break;
           }
-          if (cmd.payload) {
+          if (cmd.trapAction) {
+            await host.client.traps.resolve({
+              trap_id: cmd.trapAction.trapId,
+              decision: cmd.trapAction.decision,
+              payload: null,
+              idempotency_key: `cli:trap:${cmd.trapAction.trapId}:${cmd.trapAction.decision}`,
+            });
+            process.stdout.write(
+              `[Trap ${cmd.trapAction.decision === "approve" ? "Approved" : "Denied"}] ${cmd.trapAction.trapId}\n`,
+            );
+          } else if (cmd.payload) {
             await sendPayload(cmd.payload);
           }
         } catch (err) {

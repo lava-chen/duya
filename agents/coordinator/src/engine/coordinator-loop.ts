@@ -23,6 +23,7 @@ import { reconcileCoordinatorEffects } from "../reconcile.js";
 import {
   addTasksToState,
   advanceWaveAfterWait,
+  appendConversationTurn,
   applyHumanResolution,
   applyTaskQuestion,
   applyTaskReceipt,
@@ -40,7 +41,13 @@ import {
   getWorkerAdapter,
   normalizeWorkerReceiptMessage,
 } from "../workers/adapter.js";
-import { ensureTaskWorktree, inspectWorktreeDiff } from "../worktree.js";
+import {
+  applyWorktreeChangesToMain,
+  cleanupTaskWorktree,
+  ensureTaskWorktree,
+  inspectWorktreeDiff,
+  readWorktreeFullDiff,
+} from "../worktree.js";
 
 async function selectCoordinatorPolicy(conn: HarnessConnection): Promise<CoordinatorPolicy> {
   const mode = (process.env.DUYA_COORDINATOR_POLICY ?? "auto").trim().toLowerCase();
@@ -139,10 +146,19 @@ function applyPolicyActions(
       }
       case "ask_human": {
         questions.push({ question: action.question, options: action.options });
+        if (state) {
+          const next = structuredClone(state);
+          next.pending_human_question = { question: action.question, options: action.options };
+          next.phase = computeProjectPhase(next);
+          state = appendConversationTurn(next, "coordinator", `Question: ${action.question}`);
+        }
         break;
       }
       case "reply_user": {
         replies.push(action.message);
+        if (state) {
+          state = appendConversationTurn(state, "coordinator", action.message);
+        }
         break;
       }
     }
@@ -244,10 +260,21 @@ export async function runCoordinator(options: RunCoordinatorOptions = {}): Promi
         parsed.kind === "project.message" ||
         parsed.kind === "project.resolve"
       ) {
+        if (state && (parsed.kind === "project.message" || parsed.kind === "project.resolve")) {
+          const cleared = structuredClone(state);
+          cleared.pending_human_question = null;
+          state = cleared;
+          if (parsed.kind === "project.message" && parsed.text) {
+            state = appendConversationTurn(state, "human", parsed.text);
+          }
+        }
         const memory = await readMemory();
         const actions = await policy.decide(state, memory, parsed);
         const applied = applyPolicyActions(state, actions);
         state = applied.state;
+        if (state && parsed.kind === "project.start") {
+          state = appendConversationTurn(state, "human", parsed.goal);
+        }
         for (const taskId of applied.cancelTaskIds) {
           const childId = state?.tasks[taskId]?.child_actor_id;
           if (childId) {
@@ -269,6 +296,78 @@ export async function runCoordinator(options: RunCoordinatorOptions = {}): Promi
               project_id: state?.project_id ?? null,
             },
           });
+        }
+      } else if (parsed.kind === "project.worktree") {
+        if (state) {
+          const task = state.tasks[parsed.task_id];
+          if (!task || !task.worktree_path) {
+            events.push({
+              event_type: "coordinator.reply",
+              payload: {
+                message: `Task ${parsed.task_id} has no isolated worktree.`,
+                project_id: state.project_id,
+              },
+            });
+          } else if (parsed.action === "diff") {
+            const patch = await readWorktreeFullDiff(
+              conn,
+              fs,
+              task.worktree_path,
+              state.project_id,
+              task.id,
+              task.active_attempt,
+            );
+            events.push({
+              event_type: "coordinator.reply",
+              payload: {
+                message: `Worktree diff for ${task.id} (${task.worktree_path}):\n${patch}`,
+                project_id: state.project_id,
+              },
+            });
+          } else if (parsed.action === "apply") {
+            try {
+              const { applied_files } = await applyWorktreeChangesToMain(
+                conn,
+                fs,
+                task.worktree_path,
+                state.project_id,
+                task.id,
+                task.active_attempt,
+              );
+              const next = structuredClone(state);
+              next.tasks[task.id].worktree_applied = true;
+              next.projection_version += 1;
+              state = next;
+              events.push({
+                event_type: "coordinator.reply",
+                payload: {
+                  message: `Applied ${applied_files.length} file(s) from ${task.id} worktree to main workspace: ${applied_files.join(", ")}`,
+                  project_id: state.project_id,
+                },
+              });
+            } catch (err) {
+              events.push({
+                event_type: "coordinator.reply",
+                payload: {
+                  message: `Failed to apply worktree for ${task.id}: ${err instanceof Error ? err.message : String(err)}`,
+                  project_id: state.project_id,
+                },
+              });
+            }
+          } else if (parsed.action === "cleanup") {
+            await cleanupTaskWorktree(conn, state.project_id, task.id, task.active_attempt);
+            const next = structuredClone(state);
+            next.tasks[task.id].worktree_cleaned = true;
+            next.projection_version += 1;
+            state = next;
+            events.push({
+              event_type: "coordinator.reply",
+              payload: {
+                message: `Cleaned up worktree for ${task.id} (${task.worktree_path}).`,
+                project_id: state.project_id,
+              },
+            });
+          }
         }
       } else if (parsed.kind === "task.progress") {
         events.push({
@@ -331,7 +430,7 @@ export async function runCoordinator(options: RunCoordinatorOptions = {}): Promi
             modifiedPaths = diffSummary.changed_files.map((f) => `/workspace/${f}`);
           }
         }
-        const verification = await runVerificationGate(fs, task, modifiedPaths);
+        const verification = await runVerificationGate(fs, task, modifiedPaths, conn);
         state = applyVerificationOutcome(state, verifyTaskId, {
           ok: verification.ok,
           failures: verification.failures,

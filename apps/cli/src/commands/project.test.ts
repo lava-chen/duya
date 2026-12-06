@@ -27,20 +27,39 @@ describe("duya project CLI helpers", () => {
     const spawnGrant = grantsWithCoding.find((g) => g.resource_pattern === "/actors");
     expect(spawnGrant?.constraints.allowed_harnesses).toEqual([
       "duya-coordinator-worker",
+      "duya-cli-worker",
       "duya-coding",
     ]);
 
     const grantsWithoutCoding = buildProjectCoordinatorGrants([], "default");
     const spawnWithout = grantsWithoutCoding.find((g) => g.resource_pattern === "/actors");
-    expect(spawnWithout?.constraints.allowed_harnesses).toEqual(["duya-coordinator-worker"]);
+    expect(spawnWithout?.constraints.allowed_harnesses).toEqual([
+      "duya-coordinator-worker",
+      "duya-cli-worker",
+    ]);
   });
 
-  it("parses interactive REPL inputs for start, message, /resolve, /cancel, and /exit", () => {
+  it("parses interactive REPL inputs for start, message, worktree, trap approval, /resolve, /cancel, and /exit", () => {
     expect(parseProjectReplCommand("Add metrics", "p1", false)).toEqual({
       payload: { kind: "project.start", project_id: "p1", goal: "Add metrics", tasks: [] },
     });
     expect(parseProjectReplCommand("Also add tests", "p1", true)).toEqual({
       payload: { kind: "project.message", text: "Also add tests" },
+    });
+    expect(parseProjectReplCommand("/diff t1", "p1", true)).toEqual({
+      payload: { kind: "project.worktree", task_id: "t1", action: "diff" },
+    });
+    expect(parseProjectReplCommand("/apply t1", "p1", true)).toEqual({
+      payload: { kind: "project.worktree", task_id: "t1", action: "apply" },
+    });
+    expect(parseProjectReplCommand("/cleanup t1", "p1", true)).toEqual({
+      payload: { kind: "project.worktree", task_id: "t1", action: "cleanup" },
+    });
+    expect(parseProjectReplCommand("/approve trap_123", "p1", true)).toEqual({
+      trapAction: { decision: "approve", trapId: "trap_123" },
+    });
+    expect(parseProjectReplCommand("/deny trap_456", "p1", true)).toEqual({
+      trapAction: { decision: "deny", trapId: "trap_456" },
     });
     expect(parseProjectReplCommand("/resolve t1 retry fix hash", "p1", true)).toEqual({
       payload: { kind: "project.resolve", task_id: "t1", decision: "retry", note: "fix hash" },

@@ -1,4 +1,4 @@
-import type { VirtualFsClient } from "@duya/harness-sdk";
+import type { HarnessConnection, VirtualFsClient } from "@duya/harness-sdk";
 import type { JsonValue } from "@duya/protocol";
 import { sha256Hex, type TaskRecord } from "./protocol.js";
 
@@ -25,6 +25,7 @@ export async function runVerificationGate(
   fs: Pick<VirtualFsClient, "stat" | "readText">,
   task: TaskRecord,
   modifiedPaths: readonly string[] = [],
+  kernel?: Pick<HarnessConnection, "invoke">,
 ): Promise<VerificationResult> {
   const failures: string[] = [];
   const evidence: Record<string, JsonValue> = {};
@@ -92,6 +93,46 @@ export async function runVerificationGate(
       };
       if (violations.length > 0) {
         failures.push(`path_allowlist violation: ${violations.join(", ")}`);
+      }
+    } else if (rule.kind === "command_exit_zero") {
+      if (!rule.program) {
+        failures.push(`rule[${i}] command_exit_zero missing program`);
+        continue;
+      }
+      if (!kernel) {
+        failures.push(`rule[${i}] command_exit_zero requires kernel /process access`);
+        continue;
+      }
+      const cwd = resolveVerifyPath(rule.cwd ?? "/workspace", task.worktree_path);
+      const reply = await kernel.invoke(
+        "/process",
+        "run",
+        { program: rule.program, args: rule.args ?? [], cwd },
+        {
+          idempotencyKey: `verify:cmd:${task.id}:a${task.active_attempt}:r${i}`,
+          sideEffect: false,
+        },
+      );
+      const out =
+        reply.output && typeof reply.output === "object" && !Array.isArray(reply.output)
+          ? (reply.output as Record<string, unknown>)
+          : {};
+      const exitCode = typeof out.exit_code === "number" ? out.exit_code : -1;
+      const stderr = typeof out.stderr === "string" ? out.stderr.trim() : "";
+      const stdout = typeof out.stdout === "string" ? out.stdout.trim() : "";
+      const snippet = (stderr || stdout).slice(0, 600);
+      evidence[`rule_${i}`] = {
+        kind: "command_exit_zero",
+        program: rule.program,
+        args: rule.args ?? [],
+        cwd,
+        exit_code: exitCode,
+        ...(snippet ? { output_snippet: snippet } : {}),
+      };
+      if (exitCode !== 0) {
+        failures.push(
+          `command_exit_zero failed (${rule.program} ${(rule.args ?? []).join(" ")} -> exit ${exitCode}): ${snippet || "no output"}`,
+        );
       }
     }
   }

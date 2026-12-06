@@ -11,3 +11,4 @@ export * from "./workers/adapter.js";
 export * from "./registration.js";
 export { runCoordinator, type RunCoordinatorOptions } from "./engine/coordinator-loop.js";
 export { runCoordinatorWorker } from "./engine/worker-loop.js";
+export { runCliWorker } from "./engine/cli-worker-loop.js";

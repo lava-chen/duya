@@ -12,11 +12,14 @@ import {
 import type { CoordinatorPolicy, PolicyAction } from "./types.js";
 
 const VerificationRuleSchema = z.object({
-  kind: z.enum(["file_sha256", "file_contains", "path_allowlist"]),
+  kind: z.enum(["file_sha256", "file_contains", "path_allowlist", "command_exit_zero"]),
   path: z.string().min(1).optional(),
   expected_sha256: z.string().min(1).optional(),
   expected_substring: z.string().optional(),
   allowed_prefixes: z.array(z.string().min(1)).optional(),
+  program: z.string().min(1).optional(),
+  args: z.array(z.string()).optional(),
+  cwd: z.string().min(1).optional(),
 });
 
 const LlmTaskSpecSchema = z.object({
@@ -106,6 +109,8 @@ function summarizeStateForModel(state: ProjectControlState | null): Record<strin
     goal: state.goal,
     phase: state.phase,
     wave: state.wave,
+    pending_human_question: state.pending_human_question ?? null,
+    recent_turns: state.recent_turns ?? [],
     tasks: Object.values(state.tasks).map((t) => ({
       id: t.id,
       title: t.title,

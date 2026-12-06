@@ -52,6 +52,8 @@ export function createProjectControlState(
     wave: 0,
     projection_version: 1,
     active_wait: null,
+    pending_human_question: null,
+    recent_turns: [],
     memory_notes: [...memoryNotes],
     tasks: taskMap,
   };
@@ -59,12 +61,26 @@ export function createProjectControlState(
   return state;
 }
 
+export function appendConversationTurn(
+  state: ProjectControlState,
+  role: "human" | "coordinator",
+  text: string,
+  maxTurns = 12,
+): ProjectControlState {
+  const trimmed = text.trim();
+  if (!trimmed) return state;
+  const next = structuredClone(state);
+  const turns = [...(next.recent_turns ?? []), { role, text: trimmed.slice(0, 1200) }];
+  next.recent_turns = turns.slice(-maxTurns);
+  return next;
+}
+
 export function computeProjectPhase(state: ProjectControlState): ProjectPhase {
   const all = Object.values(state.tasks);
-  if (all.length === 0) return "idle";
   const hasRunning = all.some((t) => t.status === "running" || t.status === "verifying");
   const hasReady = findReadyTasks(state).length > 0;
   if (hasRunning || hasReady) return "active";
+  if (state.pending_human_question) return "waiting_human";
   const needsHuman = all.some(
     (t) =>
       t.status === "needs_human_reconcile" ||
