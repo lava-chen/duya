@@ -980,7 +980,16 @@ async fn dispatch_client_op(
             let spec: HarnessSpec = parse(payload.get("spec").cloned().ok_or_else(|| {
                 KernelError::new(KernelErrorCode::InvalidArgument, "missing spec")
             })?)?;
-            host.templates.register(name.clone(), spec).await;
+            let contract_slots: std::collections::BTreeMap<
+                String,
+                duya_protocol::ContractSlotBindingRecord,
+            > = match payload.get("contract_slots") {
+                Some(value) if !value.is_null() => parse(value.clone())?,
+                _ => std::collections::BTreeMap::new(),
+            };
+            host.templates
+                .register_with_slots(name.clone(), spec, contract_slots)
+                .await;
             Ok(json!({ "registered": true, "name": name }))
         }
         "harnesses.unregister" => {

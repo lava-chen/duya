@@ -6,7 +6,16 @@ import type { JsonValue } from "./serde_json/JsonValue.js";
 import type { SecurityProfile } from "./SecurityProfile.js";
 import type { SupervisionPolicy } from "./SupervisionPolicy.js";
 
-export type SyscallSpawnRequest = { harness_template: string, mounts: Array<ChildMountSpec>, grants: Array<GrantSpec>,
+export type SyscallSpawnRequest = {
+/**
+ * Target harness template name. May be empty when `slot` is provided so the
+ * Kernel resolves the target from the parent's trusted contract binding table.
+ */
+harness_template: string,
+/**
+ * Optional contract slot name resolved against the parent's trusted binding table.
+ */
+slot?: string, mounts: Array<ChildMountSpec>, grants: Array<GrantSpec>,
 /**
  * Optional request to narrow the inherited OS isolation profile.
  */
