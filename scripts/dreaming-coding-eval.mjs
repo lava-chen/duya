@@ -4,7 +4,7 @@ import { chmodSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'n
 import { isAbsolute, join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { setTimeout as sleep } from 'node:timers/promises';
-import { comparePair, order, score, tally } from './metrics.mjs';
+import { comparePair, order, score, tally } from '../agents/dreaming/eval/metrics.mjs';
 
 const hash = value => createHash('sha256').update(JSON.stringify(value)).digest('hex');
 const digest = value => typeof value === 'string' && /^[a-f0-9]{64}$/.test(value);
@@ -134,7 +134,7 @@ async function main([suitePath, approvalPath, bridgePath, output]) {
   let client;
   try {
     validateProtocol(suite, approval, bridge.evidence);
-    const { connectClient } = await import('../../../sdk/typescript/packages/client-sdk/index.mjs');
+    const { connectClient } = await import('../sdk/typescript/packages/client-sdk/index.mjs');
     client = await connectClient(bridge.evidence.socket);
     mkdirSync(output, { mode: 0o700 });
     const rows = [], actorIds = new Set();

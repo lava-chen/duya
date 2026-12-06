@@ -45,8 +45,8 @@ alongside its approved transcript and note interfaces; the bundled pilot remains
 ## Same Coding Harness comparison (opt-in; not a substitute for C1)
 
 ```sh
-node agents/dreaming/eval/coding-eval.mjs suite.json approval.json /trusted/local/c1-bridge.mjs ./private-run
-node --test agents/dreaming/eval/coding-eval.test.mjs
+node scripts/dreaming-coding-eval.mjs suite.json approval.json /trusted/local/c1-bridge.mjs ./private-run
+node --test scripts/dreaming-coding-eval.test.mjs
 ```
 
 This runner parses real `duya-coding` Actor journal receipts. It is separate

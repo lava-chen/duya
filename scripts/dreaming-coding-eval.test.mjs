@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { assess, summarize, validateGrants, validateProtocol } from './coding-eval.mjs';
+import { assess, summarize, validateGrants, validateProtocol } from './dreaming-coding-eval.mjs';
 
 const digest = '1'.repeat(64);
 const suite = {project_id:'p',tasks:['convention','pitfall','status','revoked','control','control'].map((kind,i)=>({
