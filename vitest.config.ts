@@ -10,6 +10,7 @@ const WORKSPACE_SOURCE_ALIASES = [
   'packages/plugin',
   'packages/tui',
   'agents/coding',
+  'agents/coordinator',
 ].flatMap((relDir) => {
   const directory = new URL(`./${relDir}/`, import.meta.url)
   const manifestUrl = new URL('package.json', directory)

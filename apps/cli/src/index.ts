@@ -15,6 +15,7 @@ import { runAgentCommand } from "./commands/agent.js";
 import { bindCliMcpInstallInteraction, runMcpCommand } from "./commands/mcp.js";
 import { runKernelCommand } from "./commands/kernel.js";
 import { runPluginCommand } from "./commands/plugin.js";
+import { runProjectCommand } from "./commands/project.js";
 import { runSessionCommand } from "./commands/session.js";
 import { bindCliAgentClientAction, resolveCliDistribution } from "./distribution.js";
 import { runInteractiveMode } from "./modes/interactive.js";
@@ -23,7 +24,7 @@ import { runPrintMode } from "./modes/print.js";
 import type { ThemeName } from "./tui/theme.js";
 
 interface ParsedCli {
-  command: "tui" | "run" | "session" | "sessions" | "agent" | "kernel" | "plugin" | "workspace" | "help";
+  command: "tui" | "run" | "project" | "session" | "sessions" | "agent" | "kernel" | "plugin" | "workspace" | "help";
   rest: string[];
   prompt: string | null;
   json: boolean;
@@ -44,6 +45,7 @@ function parseCli(argv: string[]): ParsedCli {
     if (
       first === "tui" ||
       first === "run" ||
+      first === "project" ||
       first === "session" ||
       first === "sessions" ||
       first === "agent" ||
@@ -151,6 +153,7 @@ function printHelp(): void {
       "Usage:",
       "  duya [tui] [--actor <id>] [--cwd <dir>] [--theme dark|light] [--permissions ask|auto-approve] [--inline]",
       "  duya run --prompt <text> [--print|--json] [--actor <id>] [--cwd <dir>] [--permissions ask|auto-approve]",
+      "  duya project [--id <project_id>] [--actor <id>] [--cwd <dir>] [--prompt <text>] [--model <profile>] [--policy auto|llm|scripted]",
       "  duya session <list|new|show|fork|cancel> [...]",
       "  New sessions: --profile workspace|host|read_only|strict --root <directory> (repeatable)",
       "  duya agent list",
@@ -202,6 +205,16 @@ async function main(): Promise<void> {
   const opts = parseCli(argv);
   if (opts.command === "help") {
     printHelp();
+    return;
+  }
+
+  if (opts.command === "project") {
+    await runProjectCommand({
+      cwd: opts.cwd,
+      actorId: opts.actorId,
+      prompt: opts.prompt,
+      rest: opts.rest,
+    });
     return;
   }
 

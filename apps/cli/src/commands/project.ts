@@ -1,0 +1,387 @@
+import { randomUUID } from "node:crypto";
+import readline from "node:readline";
+import path from "node:path";
+import codingPluginJson from "@duya/agent-coding/duya-plugin.json" with { type: "json" };
+import { resolveCodingAgentHarness } from "@duya/agent-coding/registration";
+import coordinatorPluginJson from "@duya/agent-coordinator/duya-plugin.json" with { type: "json" };
+import {
+  resolveCoordinatorHarness,
+  resolveCoordinatorWorkerHarness,
+} from "@duya/agent-coordinator/registration";
+import { ensureLocalHost, type HarnessCommandRegistration } from "@duya/client/host";
+import { parsePluginManifest, type PluginManifest } from "@duya/plugin";
+import type { GrantSpec, JournalEvent, JsonValue } from "@duya/protocol";
+
+const EMPTY_CONSTRAINTS: GrantSpec["constraints"] = {
+  path_prefixes: null,
+  allowed_hosts: null,
+  allowed_methods: null,
+  allowed_programs: null,
+  allowed_harnesses: null,
+  max_timeout_ms: null,
+  max_bytes: null,
+  allowed_secrets: null,
+  extra: {},
+};
+
+export interface ProjectCommandOptions {
+  cwd: string;
+  actorId: string | null;
+  prompt: string | null;
+  rest: string[];
+}
+
+export interface ParsedProjectArgs {
+  projectId: string;
+  modelProfile: string;
+  policyMode: "auto" | "llm" | "scripted";
+  goalText: string | null;
+}
+
+export function parseProjectCommandArgs(
+  rest: readonly string[],
+  prompt: string | null,
+  cwd: string,
+): ParsedProjectArgs {
+  let projectId = path.basename(cwd).replace(/[^a-zA-Z0-9._-]+/g, "-") || "project";
+  let modelProfile = process.env.DUYA_MODEL_PROFILE ?? "default";
+  let policyMode: "auto" | "llm" | "scripted" = "auto";
+  const positional: string[] = [];
+
+  for (let i = 0; i < rest.length; i += 1) {
+    const arg = rest[i]!;
+    if (arg === "--id" || arg === "--project") {
+      const value = rest[++i];
+      if (!value) throw new Error(`${arg} requires a project identifier`);
+      projectId = value;
+    } else if (arg === "--model") {
+      const value = rest[++i];
+      if (!value) throw new Error("--model requires a model profile name");
+      modelProfile = value;
+    } else if (arg === "--policy") {
+      const value = rest[++i];
+      if (value !== "auto" && value !== "llm" && value !== "scripted") {
+        throw new Error("Expected --policy auto|llm|scripted");
+      }
+      policyMode = value;
+    } else {
+      positional.push(arg);
+    }
+  }
+
+  const goalText = prompt ?? (positional.length > 0 ? positional.join(" ") : null);
+  return { projectId, modelProfile, policyMode, goalText };
+}
+
+export function buildProjectCoordinatorGrants(
+  derivedHarnesses: readonly string[],
+  modelProfile: string,
+): GrantSpec[] {
+  const allowedHarnesses = [...new Set(["duya-coordinator-worker", ...derivedHarnesses])];
+  const modelResource = modelProfile.startsWith("/models/") ? modelProfile : `/models/${modelProfile}`;
+  return [
+    {
+      resource_pattern: "/fs",
+      actions: ["stat", "read", "readdir", "write"],
+      policy: "allow",
+      constraints: EMPTY_CONSTRAINTS,
+      expires_at_ms: null,
+    },
+    {
+      resource_pattern: "/process",
+      actions: ["run"],
+      policy: "allow",
+      constraints: EMPTY_CONSTRAINTS,
+      expires_at_ms: null,
+    },
+    {
+      resource_pattern: modelResource,
+      actions: ["complete"],
+      policy: "allow",
+      constraints: EMPTY_CONSTRAINTS,
+      expires_at_ms: null,
+    },
+    {
+      resource_pattern: "/actors",
+      actions: ["spawn", "list", "wait", "cancel", "send"],
+      policy: "allow",
+      constraints: { ...EMPTY_CONSTRAINTS, allowed_harnesses: allowedHarnesses },
+      expires_at_ms: null,
+    },
+    {
+      resource_pattern: "/actors/*",
+      actions: ["send", "wait", "cancel"],
+      policy: "allow",
+      constraints: EMPTY_CONSTRAINTS,
+      expires_at_ms: null,
+    },
+  ];
+}
+
+export function formatCoordinatorJournalEvent(event: JournalEvent): string | null {
+  const p =
+    event.payload && typeof event.payload === "object" && !Array.isArray(event.payload)
+      ? (event.payload as Record<string, unknown>)
+      : {};
+
+  switch (event.event_type) {
+    case "coordinator.reply":
+      return `[Coordinator] ${String(p.message ?? "")}`;
+    case "coordinator.question": {
+      const opts = Array.isArray(p.options) && p.options.length > 0
+        ? ` (options: ${p.options.join(" | ")})`
+        : "";
+      return `[Question] ${String(p.question ?? "")}${opts}`;
+    }
+    case "coordinator.task.spawned": {
+      const wt = typeof p.worktree_path === "string" ? ` [worktree: ${p.worktree_path}]` : "";
+      return `[Spawned] ${String(p.task_id ?? "")} (${String(p.worker_template ?? "worker")}) -> ${String(p.child_actor_id ?? "")}${wt}`;
+    }
+    case "coordinator.task.progress":
+      return `[Progress] ${String(p.task_id ?? "")}: ${String(p.message ?? "")}`;
+    case "coordinator.task.verified": {
+      const files = Array.isArray(p.changed_files) && p.changed_files.length > 0
+        ? ` changed=[${p.changed_files.join(", ")}]`
+        : "";
+      return `[Verified] ${String(p.task_id ?? "")}: ok=${String(p.ok)} status=${String(p.next_status ?? "")}${files}`;
+    }
+    case "coordinator.phase":
+      if (p.phase === "waiting_human") {
+        return "[Waiting Human] Conflict or review pending. Check coordinator/status.md or run: /resolve <task_id> <accept_existing|retry|abort> [note]";
+      }
+      if (p.phase === "idle") {
+        return "[Project Idle] Ready for next instruction.";
+      }
+      return null;
+    default:
+      return null;
+  }
+}
+
+export function parseProjectReplCommand(
+  line: string,
+  projectId: string,
+  initialized: boolean,
+): { exit?: boolean; payload?: JsonValue } {
+  const trimmed = line.trim();
+  if (!trimmed) return {};
+  if (trimmed === "/exit" || trimmed === "/quit") {
+    return { exit: true };
+  }
+  if (trimmed.startsWith("/resolve ")) {
+    const parts = trimmed.slice("/resolve ".length).trim().split(/\s+/);
+    const [taskId, decision, ...noteParts] = parts;
+    if (!taskId || (decision !== "accept_existing" && decision !== "retry" && decision !== "abort")) {
+      throw new Error("Usage: /resolve <task_id> <accept_existing|retry|abort> [note]");
+    }
+    return {
+      payload: {
+        kind: "project.resolve",
+        task_id: taskId,
+        decision,
+        ...(noteParts.length > 0 ? { note: noteParts.join(" ") } : {}),
+      },
+    };
+  }
+  if (trimmed.startsWith("/cancel ")) {
+    const taskId = trimmed.slice("/cancel ".length).trim();
+    if (!taskId) throw new Error("Usage: /cancel <task_id>");
+    return {
+      payload: {
+        kind: "project.message",
+        cancel_task_ids: [taskId],
+      },
+    };
+  }
+  if (!initialized) {
+    return {
+      payload: {
+        kind: "project.start",
+        project_id: projectId,
+        goal: trimmed,
+        tasks: [],
+      },
+    };
+  }
+  return {
+    payload: {
+      kind: "project.message",
+      text: trimmed,
+    },
+  };
+}
+
+/**
+ * Runs the standalone `duya project` command.
+ * Resolves Mod-style plugin dependencies via `ensureLocalHost({ plugins, harnesses })`,
+ * attaches to or spawns a long-lived `duya-coordinator` Actor, and renders live Journal events
+ * directly from Kernel without maintaining any local shadow state store.
+ */
+export async function runProjectCommand(options: ProjectCommandOptions): Promise<void> {
+  const parsed = parseProjectCommandArgs(options.rest, options.prompt, options.cwd);
+  const plugins: PluginManifest[] = [
+    parsePluginManifest(coordinatorPluginJson),
+    parsePluginManifest(codingPluginJson),
+  ];
+
+  const codingReg = resolveCodingAgentHarness();
+  const coordinatorReg = resolveCoordinatorHarness({
+    env: {
+      DUYA_COORDINATOR_POLICY: parsed.policyMode,
+      DUYA_MODEL_PROFILE: parsed.modelProfile,
+    },
+  });
+  const workerReg = resolveCoordinatorWorkerHarness();
+
+  const harnesses: HarnessCommandRegistration[] = [
+    { ...coordinatorReg, pluginId: "builtin:duya-coordinator" },
+    { ...codingReg, pluginId: "builtin:duya-coding" },
+    workerReg,
+  ];
+
+  const host = await ensureLocalHost({
+    plugins,
+    harnesses,
+    defaultHarnessName: codingReg.name,
+  });
+
+  try {
+    const derived = host.allowedHarnessesByPlugin["builtin:duya-coordinator"] ?? [];
+    let actorId = options.actorId;
+    let isExisting = false;
+
+    if (!actorId) {
+      const { actors } = await host.client.actors.list();
+      const match = actors.find((a) => {
+        if (a.status === "TERMINATED" || a.status === "FAILED") return false;
+        const meta = a.metadata as Record<string, unknown> | null;
+        return meta?.protocol === "duya.coordinator/v1" && meta?.project_id === parsed.projectId;
+      });
+      if (match) {
+        actorId = match.actor_id;
+        isExisting = true;
+      }
+    } else {
+      isExisting = true;
+    }
+
+    if (!actorId) {
+      const spawned = await host.client.actors.spawn({
+        harness_spec: { type: "template", name: coordinatorReg.name },
+        mounts: [{ virtual_path: "/workspace", host_path: options.cwd, mode: "read_write" }],
+        grants: buildProjectCoordinatorGrants(derived, parsed.modelProfile),
+        budget: {
+          max_input_tokens: null,
+          max_output_tokens: null,
+          max_cost_micros_usd: null,
+          max_invocations: null,
+          max_read_bytes: null,
+          max_spawn_depth: null,
+        },
+        supervision: {
+          on_parent_terminate: "cascade_kill",
+          on_parent_cancel: "propagate_cancel",
+          on_child_failure: "notify_parent",
+        },
+        metadata: {
+          protocol: "duya.coordinator/v1",
+          project_id: parsed.projectId,
+          role: "project-coordinator",
+        },
+        correlation_id: `project:${parsed.projectId}`,
+        idempotency_key: `spawn:project:${parsed.projectId}:${randomUUID()}`,
+      });
+      actorId = spawned.actor_id;
+      process.stdout.write(
+        `Started project "${parsed.projectId}" (actor=${actorId}, allowed_harnesses=[${["duya-coordinator-worker", ...derived].join(", ")}])\n`,
+      );
+    } else {
+      process.stdout.write(`Resumed project "${parsed.projectId}" (actor=${actorId})\n`);
+    }
+
+    let initialized = isExisting;
+    let resolveTurn: (() => void) | null = null;
+    let lastSettledSeq = 0;
+
+    const watch = await host.client.journal.watch(
+      { actor_id: actorId, from_seq: 0, include_children: true },
+      {
+        onEvent: (event) => {
+          const line = formatCoordinatorJournalEvent(event);
+          if (line) {
+            process.stdout.write(`${line}\n`);
+          }
+          if (
+            event.actor_id === actorId &&
+            event.event_type === "coordinator.phase" &&
+            event.seq > lastSettledSeq
+          ) {
+            const phase = (event.payload as Record<string, unknown> | null)?.phase;
+            if (phase === "idle" || phase === "waiting_human") {
+              lastSettledSeq = event.seq;
+              if (resolveTurn) {
+                const done = resolveTurn;
+                resolveTurn = null;
+                done();
+              }
+            }
+          }
+        },
+      },
+    );
+
+    const sendPayload = async (payload: JsonValue): Promise<void> => {
+      initialized = true;
+      await host.client.channels.send({
+        actor_id: actorId!,
+        payload,
+        idempotency_key: `cli:project:${parsed.projectId}:${randomUUID()}`,
+        priority: "normal",
+        correlation_id: `project:${parsed.projectId}`,
+      });
+    };
+
+    try {
+      if (parsed.goalText) {
+        const turnDone = new Promise<void>((res) => {
+          resolveTurn = res;
+        });
+        const cmd = parseProjectReplCommand(parsed.goalText, parsed.projectId, initialized);
+        if (cmd.payload) {
+          await sendPayload(cmd.payload);
+          await turnDone;
+        }
+        return;
+      }
+
+      process.stdout.write(
+        "Interactive Project Coordinator ready. Type a goal, /resolve <task_id> <accept_existing|retry|abort> [note], /cancel <task_id>, or /exit.\n",
+      );
+      const rl = readline.createInterface({
+        input: process.stdin,
+        output: process.stdout,
+        prompt: "project> ",
+      });
+      rl.prompt();
+      for await (const line of rl) {
+        try {
+          const cmd = parseProjectReplCommand(line, parsed.projectId, initialized);
+          if (cmd.exit) {
+            rl.close();
+            break;
+          }
+          if (cmd.payload) {
+            await sendPayload(cmd.payload);
+          }
+        } catch (err) {
+          process.stderr.write(`${err instanceof Error ? err.message : String(err)}\n`);
+        }
+        rl.prompt();
+      }
+    } finally {
+      await watch.unwatch();
+    }
+  } finally {
+    await host.dispose();
+  }
+}

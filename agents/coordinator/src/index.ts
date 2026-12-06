@@ -1,0 +1,13 @@
+export * from "./protocol.js";
+export * from "./state.js";
+export * from "./policy/types.js";
+export * from "./policy/scripted.js";
+export * from "./policy/llm.js";
+export * from "./projection.js";
+export * from "./reconcile.js";
+export * from "./verify.js";
+export * from "./worktree.js";
+export * from "./workers/adapter.js";
+export * from "./registration.js";
+export { runCoordinator, type RunCoordinatorOptions } from "./engine/coordinator-loop.js";
+export { runCoordinatorWorker } from "./engine/worker-loop.js";

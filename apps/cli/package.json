@@ -25,6 +25,7 @@
   },
   "dependencies": {
     "@duya/agent-coding": "^0.1.0",
+    "@duya/agent-coordinator": "^0.1.0",
     "@duya/ai": "^0.1.0",
     "@duya/client": "^0.1.0",
     "@duya/plugin": "^0.1.0",

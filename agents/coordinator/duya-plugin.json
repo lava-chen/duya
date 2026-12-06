@@ -1,0 +1,62 @@
+{
+  "schemaVersion": 1,
+  "id": "builtin:duya-coordinator",
+  "version": "0.1.0",
+  "description": "Duya long-lived Project Coordinator harness",
+  "name": "Coordinator",
+  "optionalDependencies": [
+    {
+      "pluginId": "builtin:duya-coding",
+      "harnesses": [
+        "duya-coding"
+      ],
+      "reason": "Delegate isolated code-editing tasks to the built-in Coding Agent when installed"
+    }
+  ],
+  "agent": {
+    "name": "coordinator",
+    "harnessName": "duya-coordinator",
+    "version": "0.1.0",
+    "description": "Long-lived conversational Project Coordinator on top of duya-kerneld",
+    "entrypoint": {
+      "program": "node",
+      "args": [
+        "./dist/engine/coordinator-cli.js"
+      ]
+    },
+    "protocol": {
+      "id": "duya.coordinator/v1",
+      "traits": [
+        "duya.conversation/v1",
+        "duya.artifacts/v1",
+        "duya.interaction/v1"
+      ]
+    },
+    "requires": {
+      "models": [],
+      "resources": [
+        {
+          "resource": "/fs",
+          "actions": [
+            "stat",
+            "read",
+            "readdir",
+            "write"
+          ],
+          "reason": "Project coordinator markdown views and verify task outputs"
+        },
+        {
+          "resource": "/actors",
+          "actions": [
+            "spawn",
+            "list",
+            "wait",
+            "cancel",
+            "send"
+          ],
+          "reason": "Supervise isolated worker actors with attenuated capabilities"
+        }
+      ]
+    }
+  }
+}
