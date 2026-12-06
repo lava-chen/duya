@@ -196,7 +196,7 @@ def check_first_turn(work, cli, kerneld, env, run):
             def saved_response():
                 data = json.loads(run("session", "show", actor).stdout)
                 return any(e.get("kind") == "conversation.assistant_turn" and marker in json.dumps(e)
-                           for e in data["entries"])
+                           for e in data["entries"]["entries"])
 
             tick_until(saved_response)
             pid = tick_until(daemon_pid)
