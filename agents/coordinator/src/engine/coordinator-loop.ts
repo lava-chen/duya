@@ -312,6 +312,7 @@ export async function runCoordinator(options: RunCoordinatorOptions = {}): Promi
 
   try {
     const boot = await conn.bootstrap();
+    const trustedContractSlots = conn.contracts?.list?.() ?? {};
     const policy = options.policy ?? (await selectCoordinatorPolicy(conn));
     let cpSeq = boot.checkpoint?.cp_seq ?? 0;
     let state = parseProjectControlState(boot.checkpoint?.control_state);
@@ -330,6 +331,7 @@ export async function runCoordinator(options: RunCoordinatorOptions = {}): Promi
               wave: state?.wave ?? 0,
               active_wait: state?.active_wait?.correlation_id ?? null,
               contract_slots: contractPlan ? Object.keys(contractPlan.slots).sort() : [],
+              trusted_contract_slots: Object.keys(trustedContractSlots).sort(),
             },
           },
         ],
@@ -700,6 +702,7 @@ export async function runCoordinator(options: RunCoordinatorOptions = {}): Promi
           task,
           worktreePath,
           parentGrants,
+          trustedContractSlots,
           contractPlan,
         });
         state = markTaskSpawning(state, task.id, req as unknown as JsonValue, worktreePath);

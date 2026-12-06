@@ -2,6 +2,7 @@ import type { ConsumerBindingPlan } from "@duya/plugin";
 import type {
   CapabilityGrant,
   ChannelMessage,
+  ContractSlotBindingRecord,
   GrantSpec,
   JsonValue,
   SupervisionPolicy,
@@ -44,6 +45,8 @@ export interface WorkerSpawnContext {
   task: TaskRecord;
   worktreePath?: string;
   parentGrants: readonly CapabilityGrant[];
+  /** Kernel-trusted contract slot bindings populated by `bootstrap().contract_slots` (PR #693). */
+  trustedContractSlots?: Readonly<Record<string, ContractSlotBindingRecord>>;
   /** Optional consumer-scoped contract binding plan injected via AGENT_CONTRACT_BINDINGS. */
   contractPlan?: ConsumerBindingPlan | null;
 }
@@ -187,12 +190,20 @@ export class CodingAgentWorkerAdapter implements WorkerAdapter {
   readonly requiresWorktree = true;
 
   buildSpawnRequest(ctx: WorkerSpawnContext): SyscallSpawnRequest {
-    const boundSlot = ctx.contractPlan?.slots.coding_worker;
+    const trustedSlot = ctx.trustedContractSlots?.coding_worker;
+    const envSlot = ctx.contractPlan?.slots.coding_worker;
     const resolvedHarnessTemplate =
-      boundSlot?.kind === "harness" && boundSlot.harnessName
-        ? boundSlot.harnessName
-        : this.template;
-    const readOnlyWorkspace = boundSlot?.authority?.readOnlyWorkspace === true;
+      (trustedSlot?.kind === "harness" && trustedSlot.harness_template
+        ? trustedSlot.harness_template
+        : undefined) ??
+      (envSlot?.kind === "harness" && envSlot.harnessName
+        ? envSlot.harnessName
+        : undefined) ??
+      this.template;
+    const readOnlyWorkspace =
+      trustedSlot?.authority?.read_only_workspace === true ||
+      envSlot?.authority?.readOnlyWorkspace === true;
+    const providerPluginId = trustedSlot?.provider_plugin_id ?? envSlot?.providerPluginId;
     const delegationTaskId = taskCorrelationId(ctx.task.id, ctx.task.active_attempt);
     const grants: GrantSpec[] = [
       ...buildBaseGrants(ctx.coordinatorActorId, ctx.task, ctx.parentGrants),
@@ -231,6 +242,7 @@ export class CodingAgentWorkerAdapter implements WorkerAdapter {
 
     return {
       harness_template: resolvedHarnessTemplate,
+      ...(trustedSlot ? { slot: "coding_worker" } : {}),
       mounts,
       grants,
       budget: null,
@@ -242,7 +254,7 @@ export class CodingAgentWorkerAdapter implements WorkerAdapter {
         attempt: ctx.task.active_attempt,
         mode: "one_shot",
         role: "worker",
-        ...(boundSlot ? { contract_slot: "coding_worker", provider_plugin_id: boundSlot.providerPluginId } : {}),
+        ...(providerPluginId ? { contract_slot: "coding_worker", provider_plugin_id: providerPluginId } : {}),
       },
       initial_message: {
         kind: "user_msg",

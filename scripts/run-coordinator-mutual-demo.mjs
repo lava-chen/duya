@@ -374,7 +374,11 @@ try {
     ],
   });
   for (const h of activeHarnesses) {
-    await client.harnesses.register(h.name, h.spec);
+    await client.harnesses.register(
+      h.name,
+      h.spec,
+      h.contractSlots ? { contractSlots: h.contractSlots } : undefined,
+    );
   }
   log("KERNEL", `Registered harnesses: [${activeHarnesses.map((h) => h.name).join(", ")}]`);
 
@@ -415,6 +419,7 @@ try {
   // Watch all events (root + coordinator child + coding grandchild)
   const observedEvents = [];
   let spawnedWorktreePath = null;
+  let trustedSlotsSeen = [];
   let crashCount = 0;
   let resolveRootDone;
   const rootDonePromise = new Promise((resolve) => {
@@ -430,7 +435,13 @@ try {
           crashCount += 1;
           log("CRASH", `${event.actor_id} ${JSON.stringify(event.payload)}`);
         } else if (event.event_type === "coordinator.started") {
-          log("COORDINATOR", `Started child coordinator=${event.actor_id} slots=${JSON.stringify(event.payload?.contract_slots)}`);
+          if (Array.isArray(event.payload?.trusted_contract_slots)) {
+            trustedSlotsSeen = event.payload.trusted_contract_slots;
+          }
+          log(
+            "COORDINATOR",
+            `Started child coordinator=${event.actor_id} trusted_slots=${JSON.stringify(event.payload?.trusted_contract_slots)} env_slots=${JSON.stringify(event.payload?.contract_slots)}`,
+          );
         } else if (event.event_type === "coordinator.task.spawned") {
           if (typeof event.payload?.worktree_path === "string") {
             spawnedWorktreePath = event.payload.worktree_path;
@@ -476,6 +487,7 @@ try {
   // =========================================================================
   log("VERIFY", `Model call trace: [${seenCalls.join(" -> ")}]`);
   assert.equal(crashCount, 0, "Expected zero ACTOR_CRASH_BACKOFF events across all 3 levels");
+  assert.deepEqual(trustedSlotsSeen, ["coding_worker", "reviewer"], "Coordinator must receive Kernel-trusted contract_slots on bootstrap");
   assert.ok(seenCalls.includes("root-coding:spawn_coordinator"), "Root coding must spawn coordinator");
   assert.ok(seenCalls.some((c) => c.startsWith("root-coding:wait_coordinator")), "Root coding must wait for coordinator");
   assert.ok(seenCalls.includes("coordinator:plan"), "Coordinator must plan via LlmPolicy");

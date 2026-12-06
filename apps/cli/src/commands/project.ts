@@ -317,7 +317,11 @@ export async function runProjectCommand(options: ProjectCommandOptions): Promise
       [codingManifest.id]: codingReg,
       [coordinatorManifest.id]: coordinatorReg,
     },
-  }).map(({ name, spec }) => ({ name, spec }));
+  }).map(({ name, spec, contractSlots }) => ({
+    name,
+    spec,
+    ...(contractSlots ? { contractSlots } : {}),
+  }));
 
   const harnesses: HarnessCommandRegistration[] = [
     ...resolvedHarnesses,

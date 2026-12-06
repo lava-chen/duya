@@ -468,7 +468,13 @@ describe.skipIf(!kerneldExists || !cliExists)("Coordinator -> Coding cross-proce
     async () => {
       const dist = resolveCliDistribution("auto-approve", { dataDir });
       expect(dist.contractResolution.diagnostics).toEqual([]);
-      expect(dist.harnesses.map((h) => h.name)).toEqual(["duya-coding", "fixture-coordinator"]);
+      expect(dist.harnesses.map((h) => h.name)).toEqual([
+        "duya-coding",
+        "duya-coordinator",
+        "fixture-coordinator",
+        "duya-coordinator-worker",
+        "duya-cli-worker",
+      ]);
       const coordGrants = dist.harnessGrants["fixture-coordinator"];
       expect(coordGrants).toBeDefined();
 

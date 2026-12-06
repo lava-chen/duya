@@ -155,11 +155,36 @@ describe("CodingAgentWorkerAdapter", () => {
       },
     });
     expect(slotReq.harness_template).toBe("alt-worker");
+    expect(slotReq.slot).toBeUndefined();
     expect(slotReq.mounts[0]).toEqual({
       virtual_path: "/workspace",
       from_parent_path: wtPath,
       mode: "read_only",
     });
+
+    // When PR #693 Kernel-trusted contract_slots are provided, they take precedence over env
+    // and stamp `slot: "coding_worker"` on the spawn request for Kernel enforcement.
+    const trustedReq = adapter.buildSpawnRequest({
+      coordinatorActorId: "act_coord",
+      projectId: "proj-coding",
+      task: state.tasks["feat-a"],
+      worktreePath: wtPath,
+      parentGrants,
+      trustedContractSlots: {
+        coding_worker: {
+          slot: "coding_worker",
+          capability: "duya.harness.worker/v1",
+          resolved_capability: "duya.harness.worker/v1",
+          kind: "harness",
+          provider_plugin_id: "builtin:duya-coding",
+          harness_template: "duya-coding",
+          optional: true,
+          authority: { read_only_workspace: false, max_spawn_depth: 3 },
+        },
+      },
+    });
+    expect(trustedReq.harness_template).toBe("duya-coding");
+    expect(trustedReq.slot).toBe("coding_worker");
   });
 
   it("normalizes coding.subagent_result into fenced task.result and renders diff summary in status.md", () => {
