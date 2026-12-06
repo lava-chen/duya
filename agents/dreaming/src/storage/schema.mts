@@ -63,4 +63,12 @@ CREATE TABLE IF NOT EXISTS publish_commits (
   version_id INTEGER NOT NULL REFERENCES versions(version_id),
   published INTEGER NOT NULL CHECK (published IN (0, 1))
 ) STRICT;
+CREATE TABLE IF NOT EXISTS version_deltas (
+  version_id INTEGER PRIMARY KEY REFERENCES versions(version_id)
+) STRICT;
+CREATE TABLE IF NOT EXISTS version_removed (
+  version_id INTEGER NOT NULL REFERENCES versions(version_id),
+  entry_id TEXT NOT NULL,
+  PRIMARY KEY(version_id,entry_id)
+) STRICT;
 `;

@@ -3,7 +3,7 @@
 import { compare, digest, identifier, type Memory } from "./model.mts";
 import type { MemoryStore } from "./store.mts";
 
-const topicOf = (key: string) => key.split(/[.:]/, 1)[0]!;
+const topicOf = (key: string) => key.startsWith("wiki.") ? key.slice(5) : key.split(/[.:]/, 1)[0]!;
 const tokens = (text: string) => new Set(text.toLowerCase().match(/[\p{L}\p{N}]+/gu) ?? []);
 type View = ReturnType<MemoryStore["show"]>;
 type Limits = { bytes?: number; items?: number };
@@ -51,13 +51,15 @@ export type Promotion = { entry_id: string; fingerprint: string };
 export interface ApprovedHierarchySource {
   readonly projectId: string;
   show(version?: number): View;
+  pinVersion?(version?:number):number;
+  showEntry?(version:number,id:string): ReturnType<MemoryStore["showEntry"]>;
 }
 
 /** An independent reader can use an existing approved-view provider without importing a planner. */
 export function openMemoryHierarchy(source: ApprovedHierarchySource, expectedProject: string, version?: number) {
   identifier(expectedProject,"project ID");
   if (source.projectId!==expectedProject) throw new Error("Memory project mismatch");
-  const chosen = source.show(version).version_id;
+  const chosen = source.pinVersion?.(version) ?? source.show(version).version_id;
   // Pin version, not revocation epoch: every read must honor newer tombstones.
   const read = () => {
     if (source.projectId!==expectedProject) throw new Error("Memory project mismatch");
@@ -71,6 +73,12 @@ export function openMemoryHierarchy(source: ApprovedHierarchySource, expectedPro
   return {
     project_id:expectedProject, version_id:chosen,
     get(id:string) {
+      if(source.showEntry){
+        if(source.projectId!==expectedProject) throw new Error("Memory project mismatch");
+        const row=source.showEntry(chosen,id);
+        if(row.version_id!==chosen)throw new Error("Memory version mismatch");
+        return row.entry?{project_id:expectedProject,version_id:chosen,revocation_epoch:row.revocation_epoch,note:note(row.entry)}:null;
+      }
       const view=read();
       const e = view.entries.find(e=>e.entry_id===id);
       return e ? {...stamp(view),note:note(e)} : null;
@@ -92,7 +100,11 @@ export function openMemoryHierarchy(source: ApprovedHierarchySource, expectedPro
       const view=read(), pages=topicsOf(view.entries), entries=pages.get(topic);
       if (!entries) return null;
       const rows = entries.sort((a,b)=>compare(a.key,b.key)).slice(offset,offset+bounded(limit,12,50));
-      return {...stamp(view),topic,notes:rows.map(note), links:linksFor(topic,pages).slice(0,12),
+      const live=new Set(view.entries.map(e=>e.key));
+      const semantic_links=[...new Set(entries.flatMap(e=>e.reflection?.related_keys??[]).filter(k=>live.has(k)).map(topicOf))]
+        .filter(k=>k!==topic).sort(compare).slice(0,12);
+      return {...stamp(view),topic,notes:rows.map(note), synthesis:rows.filter(e=>e.reflection?.kind==="wiki").map(note),
+        semantic_links, links:linksFor(topic,pages).slice(0,12),
         next_offset:offset+rows.length<entries.length ? offset+rows.length : null};
     },
     /** Text is data for a new session's memory context, never a system-policy override. */

@@ -1,17 +1,20 @@
-import { readFileSync } from "node:fs";
+import { readFileSync, mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { parseArgs } from "node:util";
 import { MemoryError, MemoryStore } from "@duya/agent-dreaming/store";
 import { openMemoryHierarchy, promotionFingerprint, type Promotion } from "@duya/agent-dreaming/hierarchy";
-import { consolidate } from "@duya/agent-dreaming/consolidate";
-import { localSelector } from "@duya/agent-dreaming/local-selector";
 import { searchTrace } from "@duya/agent-dreaming/trace-search";
+import { scopedStoreId, type MemoryScope } from "@duya/agent-dreaming/scope";
+import { runReflectionActor } from "@duya/agent-dreaming/reflect-runtime";
+import { MEMORY_PREFIX, startMemoryProvider, type MemorySession } from "@duya/agent-dreaming/provider";
 import { connectClient } from "@duya/client-sdk";
 import { faultPoint, runDreaming } from "./dispatch.js";
 
 const usage = `duya memory --db <sqlite-file> --project <id> [--json] <command>
   run <synthetic-input.json> [--kernel-socket <path>]
-  dream-plan <synthetic-input.json> <loopback-port> <model-id> <model-revision>
+  reflect <synthetic-input.json> <kernel-model-profile> [goal]
+  serve <operator-bindings.json> [--kernel-socket <path>]
   review <candidate-id>
   apply <candidate-id> <candidate-digest> <base-version> <revocation-epoch>
   rule set <key> <text>
@@ -47,7 +50,7 @@ export async function runMemoryCommand(argv: string[], dataDir: string): Promise
   if (!values.db || !values.project) throw new Error("Both --db and --project are required. See duya memory --help.");
   const [op, ...args] = positionals;
   const valid = (op === "run" || op === "review" || op === "rollback") && args.length === 1 ||
-    op === "trace" && args.length === 2 || op === "dream-plan" && args.length === 4 || op === "wiki" && args.length <= 1 || op === "page" && args.length >= 1 && args.length <= 2 ||
+    op === "serve" && args.length === 1 || op === "reflect" && args.length >= 2 && args.length <= 3 || op === "trace" && args.length === 2 || op === "wiki" && args.length <= 1 || op === "page" && args.length >= 1 && args.length <= 2 ||
     (op === "note" || op === "promotion") && args.length === 1 || op === "context" && args.length >= 1 && args.length <= 2 ||
     op === "apply" && args.length === 4 || op === "show" && args.length <= 1 ||
     op === "rule" && args[0] === "set" && args.length === 3 ||
@@ -60,10 +63,55 @@ export async function runMemoryCommand(argv: string[], dataDir: string): Promise
     const version=values.version===undefined ? undefined : number(values.version);
     const hierarchy=()=>openMemoryHierarchy(store,store.projectId,version);
     switch (op) {
-      case "dream-plan": {
-        const lane=localSelector(number(args[1]),args[2]!,args[3]!);
-        const result=await consolidate(store,readSynthetic(args[0]!),lane.selector);
-        out={...result,offline_usage:lane.ledger};
+      case "serve": {
+        const config:unknown=readSynthetic(args[0]!);
+        if(!Array.isArray(config)||!config.length||config.length>100) throw new Error("Expected a list of operator-owned actor bindings");
+        const bindings=new Map<string,MemorySession>();
+        for(const row of config) {
+          if(typeof row?.actor_id!=="string"||!/^[-a-zA-Z0-9_]{1,128}$/.test(row.actor_id)||bindings.has(row.actor_id)) {
+            throw new Error("Invalid or duplicated actor binding");
+          }
+          if(row.evidence_path!==undefined&&typeof row.evidence_path!=="string") throw new Error("Invalid evidence fixture path");
+          const scope=row.scope as MemoryScope|undefined;
+          if(scope!==undefined && (!scope||typeof scope!=="object"||scopedStoreId(scope)!==store.projectId)) {
+            throw new Error("Operator scope does not match the selected store");
+          }
+          const evidence=row.evidence_path===undefined?undefined:readSynthetic(row.evidence_path);
+          if(evidence!==undefined) store.plan(evidence,"reflection/v1");
+          const pin=row.version===undefined?undefined:number(String(row.version));
+          store.show(pin);
+          bindings.set(row.actor_id,{store,scope,version:pin,allowProposal:row.allow_proposal===true,
+            ...(evidence===undefined?{}:{readEvidence:()=>evidence})});
+        }
+        const directory=mkdtempSync(join(tmpdir(),"duya-memory-provider-"));
+        const providerSocket=join(directory,"provider.sock");
+        let provider:Awaited<ReturnType<typeof startMemoryProvider>>|undefined;
+        let client:Awaited<ReturnType<typeof connectClient>>|undefined;
+        let registered=false;
+        try {
+          provider=await startMemoryProvider(providerSocket,bindings);
+          client=await connectClient(resolve(values["kernel-socket"]??process.env.DUYA_KERNEL_SOCKET??join(dataDir,"kernel.sock")));
+          await client.resources.registerProvider({prefix:MEMORY_PREFIX,endpoint:{type:"unix_socket",path:providerSocket},descriptors:provider.descriptors});
+          registered=true;
+          process.stdout.write(JSON.stringify({status:"ready",actors:bindings.size})+"\n");
+          await new Promise<void>(done=>{
+            const stop=()=>{process.off("SIGINT",stop);process.off("SIGTERM",stop);done();};
+            process.once("SIGINT",stop);process.once("SIGTERM",stop);
+          });
+          return;
+        } finally {
+          if(registered) await client?.resources.unregisterProvider(MEMORY_PREFIX).catch(()=>{});
+          client?.close();await provider?.close();
+          rmSync(directory,{force:true,recursive:true});
+        }
+      }
+      case "reflect": {
+        const socket=resolve(values["kernel-socket"]??process.env.DUYA_KERNEL_SOCKET??join(dataDir,"kernel.sock"));
+        const client=await connectClient(socket);
+        try {
+          const bundle=readFileSync(new URL(import.meta.resolve("@duya/agent-dreaming/reflect-worker-bundle")),"utf8");
+          out=await runReflectionActor(client,store,readSynthetic(args[0]!),{bundle,profile:args[1]!,goal:args[2]});
+        } finally {client.close();}
         break;
       }
       case "trace": out=searchTrace(store,readSynthetic(args[0]!),args[1]!); break;

@@ -1,7 +1,7 @@
 // Run explicitly on an isolated-capable Linux machine. This file is not in the regular Vitest suite.
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readlinkSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, readdirSync, mkdirSync, mkdtempSync, readFileSync, readlinkSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -130,6 +130,7 @@ test("fault 1: recover SPAWNED without duplicate actor, and PREPARING reconciles
 test("fault 2: kill after SQLite commit, then replay the same version through the shipping CLI", { timeout: 95_000 }, async () => {
   const db = join(dir, "after-commit.sqlite");
   const result = good(db, "run", fixture("convention"));
+  assert.deepEqual(readdirSync(join(dir,".dreaming-snapshots",digest(resolve(db)))),[],"terminal snapshot cleaned");
   const review = good(db, "review", result.candidate_id);
   killed(db, approval(review), "after-commit");
   assert.equal(sql(db, "SELECT COUNT(*) AS n FROM versions WHERE version_id > 0")[0].n, 1);
@@ -354,4 +355,167 @@ test("isolated worker resumes at the next window after SIGKILL following a durab
       })));
     } finally { await watch.unwatch(); }
   } finally { store.close(); }
+});
+
+test("Coding memory tools cross real Kernel grants into a scoped provider, draft capture and revoked readback", {timeout:35000},async()=>{
+  const {MEMORY_RESOURCE,MEMORY_PREFIX,startMemoryProvider}=await import("@duya/agent-dreaming/provider");
+  const {logicalId}=await import("@duya/agent-dreaming/model");
+  const host=mkdtempSync(join(dir,"memory-provider-"));
+  const store=new MemoryStore(join(host,"memory.sqlite"),project);
+  const evidence=JSON.parse(readFileSync(fixture("pitfall"),"utf8"));
+  const bindings=new Map();
+  const providerSock=join(host,"p.sock");
+  const provider=await startMemoryProvider(providerSock,bindings);
+  const name="memory-coding-provider-fixture";
+  const script=await compile(`
+    import { connectHarness } from "@duya/harness-sdk";
+    import { createMemoryTools } from "./agents/coding/src/engine/tools/memory.ts";
+    const kernel=await connectHarness();
+    try{
+      const b=await kernel.bootstrap();
+      const m=await kernel.receive({timeoutMs:10000});
+      const tools=createMemoryTools();
+      const call=async (name,input)=>await tools.find(t=>t.definition.name===name).execute(input,
+        {kernel,idempotencyKey:"memory-test-"+name});
+      const trace=await call("memory_trace",{query:"socket"});
+      const row=trace.output?.[0];
+      const proposal=row?await call("memory_propose",{session_id:row.session_id,entry_id:row.entry_id,
+        quote:row.text,key:"foreground.readiness",category:"pitfall",value:"Check readiness before proceeding."}):null;
+      const wiki=await call("memory_wiki",{query:"readiness"});
+      const read=await call("memory_note",{entry_id:${JSON.stringify(logicalId("foreground.readiness"))}});
+      const ids="e_"+crypto.randomUUID();
+      await kernel.commit({expectedCheckpointSeq:b.checkpoint?.cp_seq??0,ackedSeqs:[m.seq],headEntryId:ids,
+        appendEntries:[{entry_id:ids,kind:"test.memory-provider",data:{trace:trace.ok,proposal,wiki:wiki.ok,read}}],terminal:true});
+    }finally{await kernel.close();}
+  `);
+  const resourceGrant={resource_pattern:MEMORY_RESOURCE,actions:["trace","propose","wiki","note"],policy:"allow",constraints:{},expires_at_ms:null};
+  try{
+    await client.resources.registerProvider({prefix:MEMORY_PREFIX,endpoint:{type:"unix_socket",path:providerSock},descriptors:provider.descriptors});
+    await client.harnesses.register(name,isolatedSpec(script));
+    let seq=0;
+    async function run(allowed){
+      const runKey="memory-provider-test-"+(++seq);
+      const {actor_id}=await client.actors.spawn({harness_spec:{type:"template",name},mounts:[],grants:[resourceGrant],
+        correlation_id:runKey,idempotency_key:runKey,metadata:{test:"memory-provider"}});
+      if(allowed)bindings.set(actor_id,{store,readEvidence:()=>evidence,allowProposal:true});
+      await client.channels.send({actor_id,priority:"normal",idempotency_key:runKey,payload:{}});
+      const {actor}=await until(()=>client.actors.get(actor_id),r=>["TERMINATED","FAILED"].includes(r.actor.status),"memory tool fixture");
+      assert.equal(actor.status,"TERMINATED",diagnostics);
+      const {entries}=await client.actors.entries({actor_id,after_seq:0,limit:5});
+      return entries[0].data;
+    }
+    const denied=await run(false);
+    assert.equal(denied.trace,false);
+    assert.equal(denied.wiki,false);
+    const first=await run(true);
+    assert.equal(first.trace,true);
+    assert.equal(first.proposal.ok,true,JSON.stringify(first));
+    assert.equal(first.read.output,null);
+    const c=store.review(first.proposal.output.candidate_id);
+    store.publish(c);
+    const second=await run(true);
+    assert.match(second.read.output.note.value,/readiness/);
+    store.revokeSource({session_id:"pitfall",entry_id:"finding"});
+    const last=await run(true);
+    assert.equal(last.read.output,null);
+    assert.equal(last.proposal,null);
+  }finally{
+    await client.resources.unregisterProvider(MEMORY_PREFIX).catch(()=>{});
+    await provider.close();
+    store.close();
+  }
+});
+
+test("isolated Dreaming actor invokes a Kernel model profile, reads the shared provider and commits only a receipt", {timeout:35000},async()=>{
+  const {createServer}=await import("node:net");
+  const {runReflectionActor}=await import("@duya/agent-dreaming/reflect-runtime");
+  const host=mkdtempSync(join(dir,"reflect-"));
+  const store=new MemoryStore(join(host,"state.sqlite"),project);
+  const evidence=JSON.parse(readFileSync(fixture("pitfall"),"utf8"));
+  const text=evidence.sessions[0].segments[0].turns[0].entries[0].text;
+  delete evidence.sessions[0].segments[0].turns[0].entries[0].observation;
+  const evidenceRef={session_id:"pitfall",entry_id:"finding"};
+  const steps=[{action:"read",...evidenceRef},{action:"finish",claims:[{
+    kind:"note",key:"test.autonomous",category:"pitfall",value:"Only proceed after verifying socket readiness.",
+    evidence:[{...evidenceRef,quote:text}],related_keys:[],checks:null
+  }]}];
+  const calls=[];
+  const server=createServer(conn=>{
+    let buf="";
+    conn.on("error",()=>{});
+    conn.on("data",bytes=>{
+      buf+=bytes.toString();
+      if(!buf.includes("\n"))return;
+      const f=JSON.parse(buf.split("\n")[0]);calls.push(f.payload);
+      const output={content:[{type:"text",text:JSON.stringify(steps.shift())}]};
+      conn.end(JSON.stringify({frame:"reply",id:f.id,ok:true,result:{output}})+"\n");
+    });
+  });
+  const mp=join(host,"m.sock"), model="/models/reflect-test";
+  await new Promise((ok,err)=>{server.once("error",err);server.listen(mp,ok);});
+  try{
+    await client.resources.registerProvider({prefix:model+"/",endpoint:{type:"unix_socket",path:mp},descriptors:[
+      {resource:model,action:"complete",args_schema:{type:"object"},result_schema:null,side_effect:false,fast_path:true,description:"Deterministic reflection model fixture"},
+    ]});
+    const bundle=readFileSync(new URL(import.meta.resolve("@duya/agent-dreaming/reflect-worker-bundle")),"utf8");
+    const out=await runReflectionActor(client,store,evidence,{profile:"reflect-test",bundle,timeoutMs:18000});
+    assert.equal(calls.length,2);
+    assert.equal(calls[0].actor_id,out.actor_id);
+    assert.match(JSON.stringify(calls[1].args.messages),/wait for socket readiness/i);
+    assert.deepEqual(store.show().entries,[]);
+    const entries=await client.actors.entries({actor_id:out.actor_id,limit:5,after_seq:0});
+    assert.deepEqual(entries.entries[0].data,{candidate_id:out.candidate_id});
+    assert(!JSON.stringify(entries.entries).includes(text));
+    store.publish(store.review(out.candidate_id));
+    assert.equal(store.show().entries[0].key,"test.autonomous");
+  }finally{
+    await client.resources.unregisterProvider(model+"/").catch(()=>{});
+    await new Promise(ok=>server.close(ok));
+    store.close();
+  }
+});
+
+test("optional real local model can reflect over an unannotated transcript through Kernel",{
+  timeout:120000,skip:process.env.DUYA_DREAMING_REAL_MODEL!=="1"
+},async()=>{
+  const {startModelProviderServer}=await import("@duya/ai/provider");
+  const {runReflectionActor}=await import("@duya/agent-dreaming/reflect-runtime");
+  const host=mkdtempSync(join(dir,"real-reflect-"));
+  const store=new MemoryStore(join(host,"db"),project);
+  const evidence=JSON.parse(readFileSync(fixture("pitfall"),"utf8"));
+  delete evidence.sessions[0].segments[0].turns[0].entries[0].observation;
+  const model="qwen4-35b-a3b-compact",profile="reflect-local",p=join(host,"model.sock");
+  const requestUsage=[], statuses=[];
+  const modelServer=await startModelProviderServer({socketPath:p,profiles:[{
+    id:profile,protocol:"openai",upstreamModel:model,baseUrl:"http://127.0.0.1:18876/v1",apiKey:"local-fixture"
+  }],fetchImpl:async(_url,init)=>{
+    const request=JSON.parse(String(init.body));
+    const res=await fetch("http://127.0.0.1:18876/v1/chat/completions",{method:"POST",
+      headers:{"content-type":"application/json"},signal:init.signal,redirect:"error",body:JSON.stringify({
+        model:request.model,messages:request.messages,temperature:0,max_tokens:1024,stream:false,
+        chat_template_kwargs:{enable_thinking:false},response_format:{type:"json_schema",json_schema:{name:"reflection",strict:true,schema:{
+          type:"object",properties:{action:{type:"string",enum:["read","finish","search","notes"]},session_id:{type:"string"},
+          entry_id:{type:"string"},query:{type:"string"},claims:{type:"array",items:{type:"object"}}},
+          required:["action"],additionalProperties:false,
+        }}},
+      })});
+    statuses.push(res.status);
+    if(res.ok)requestUsage.push((await res.clone().json()).usage??null);
+    return res;
+  }});
+  try{
+    await client.resources.registerProvider({prefix:"/models/",endpoint:{type:"unix_socket",path:p},descriptors:modelServer.descriptors()});
+    const bundle=readFileSync(new URL(import.meta.resolve("@duya/agent-dreaming/reflect-worker-bundle")),"utf8");
+    const result=await runReflectionActor(client,store,evidence,{bundle,profile,timeoutMs:90000,
+      goal:'Read session_id "pitfall", entry_id "finding" first. Then propose one new pitfall under key test.socket, grounded by an exact quote. Use JSON actions, do not send markdown.'});
+    assert(result.changes.some(c=>c.type==="add"&&c.entry.evidence_refs.some(r=>r.entry_id==="finding")));
+    assert.deepEqual(store.show().entries,[]);
+    store.publish(store.review(result.candidate_id));
+    console.log(JSON.stringify({real_model:model,requests:requestUsage.length,total_tokens:requestUsage.reduce((s,r)=>s+(r?.total_tokens??0),0)}));
+  }catch(e){
+    throw new Error(`${e.message}; synthetic local model HTTP statuses: ${statuses.join(",")||"no upstream requests"}`,{cause:e});
+  }finally{
+    await client.resources.unregisterProvider("/models/").catch(()=>{});
+    await modelServer.close();store.close();
+  }
 });

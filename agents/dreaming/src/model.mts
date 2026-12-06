@@ -11,7 +11,8 @@ export type SyntheticInput = { format: "duya.dreaming.synthetic/v1"; project_id:
 export type Draft = Observation & { evidence_refs: SourceRef[] };
 export type Extracted = Draft & { input_refs: SourceRef[] };
 export type Memory = Omit<Observation, "observed_at"> & { observed_at: string | null; entry_id: string;
-  author_kind: "dream" | "user"; evidence_refs: SourceRef[]; input_refs: SourceRef[] };
+  author_kind: "dream" | "user"; evidence_refs: SourceRef[]; input_refs: SourceRef[];
+  reflection?: { kind: "note"|"wiki"|"correct"|"conflict"; related_keys:string[]; depends_on:string[] }; };
 export type Change =
   | { type: "add"; entry: Memory }
   | { type: "supersede"; previous: Memory; entry: Memory }

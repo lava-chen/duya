@@ -25,6 +25,10 @@ export function buildDiff(base: Memory[], extracted: Extracted[], tombstones: Re
       }
       continue;
     }
+    if (previous?.reflection) {
+      if (!same(previous)) changes.push({type:"conflict_needs_review",reason:"contradictory_evidence",previous,entry:incoming});
+      continue;
+    }
     if (previous && previous.observed_at! > incoming.observed_at) continue;
     const tie = proposals.find(draft => draft.observed_at === first.observed_at && !same(draft));
     if (tie) {

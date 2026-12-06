@@ -1,12 +1,15 @@
 import { DatabaseSync } from "node:sqlite";
 import { resolve } from "node:path";
+import { reflectionChanges } from "./reflection.mts";
 import { buildDiff } from "./diff.mts";
 import { DEFAULT_WINDOW_BYTES, DeterministicExtractor, inputRefs, runExtractor, splitWindows, stripRevoked, windowDigest, type Extractor } from "./extract.mts";
 import {
   compare, digest, identifier, logicalId, parseInput, prose, refKey, sourceRef, type Candidate, type Change,
   type Extracted, type Memory, type Review, type Stamp, type Window,
 } from "./model.mts";
-import { SCHEMA } from "./schema.mts";
+import { SCHEMA } from "./storage/schema.mts";
+import { RunLedger,type DreamRunStatus } from "./runtime/ledger.mts";
+import { versionStorage,type VersionReader } from "./storage/versions.mts";
 
 export class MemoryError extends Error {
   readonly code: "STALE_REVIEW" | "REVIEW_MISMATCH" | "NOT_FOUND" | "REVOKED" | "PROJECT_MISMATCH";
@@ -18,8 +21,7 @@ export class MemoryError extends Error {
 
 type CandidateRow = Omit<Candidate, "changes"> & { changes: string };
 type Receipt = { version_id: number; published: boolean };
-export type DreamRunStatus = "PREPARING" | "SPAWNED" | "DISPATCHED" | "COMPLETED" | "FAILED" | "NEEDS_INVESTIGATION";
-export type DreamRun = { run_key: string; actor_id: string | null; status: DreamRunStatus; owner_pid: number; candidate_id: string | null; failure: string | null };
+export type { DreamRun, DreamRunStatus } from "./runtime/ledger.mts";
 export type ExtractionPlan = { project_id: string; revocation_epoch: number; extractor_version: string;
   windows: { window: Window; window_digest: string; cache_key: string; hit: boolean }[]; skipped_revoked_windows: number };
 export type WindowResult = { window_digest: string; drafts: Extracted[] };
@@ -27,12 +29,16 @@ const byId = (a: Memory, b: Memory) => compare(a.entry_id, b.entry_id);
 
 export class MemoryStore {
   private readonly db: DatabaseSync;
+  private readonly versions:VersionReader;
+  private readonly runs:RunLedger;
   readonly projectId: string;
 
   constructor(path: string, projectId: string) {
     this.projectId = identifier(projectId, "project_id");
     // A durable on-disk DB is required for WAL and cross-process review.
     this.db = new DatabaseSync(resolve(path));
+    this.versions=versionStorage(this.db);
+    this.runs=new RunLedger(this.db,work=>this.transaction(work));
     try {
       this.db.exec("PRAGMA busy_timeout=5000; PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON;");
       this.transaction(() => {
@@ -73,13 +79,13 @@ export class MemoryStore {
     };
   }
 
-  private active(version: number, masks = this.masks()): Memory[] {
+  private active(version: number, masks = this.masks(), entryId?:string): Memory[] {
     if (!Number.isSafeInteger(version) || version < 0 || !this.db.prepare("SELECT 1 FROM versions WHERE version_id=?").get(version)) {
       throw new MemoryError("NOT_FOUND", "Unknown version");
     }
-    return this.db.prepare("SELECT body FROM entries WHERE version_id=? ORDER BY entry_id").all(version)
-      .map(row => JSON.parse(String(row.body)) as Memory)
-      .filter(entry => !masks.entries.has(entry.entry_id) && !entry.input_refs.some(ref => masks.sources.has(refKey(ref))));
+    return this.versions.read(version,entryId)
+      .filter(entry => !masks.entries.has(entry.entry_id) && !entry.input_refs.some(ref => masks.sources.has(refKey(ref))) &&
+        !entry.reflection?.depends_on.some(id=>masks.entries.has(id)));
   }
 
   show(version?: number) {
@@ -91,11 +97,22 @@ export class MemoryStore {
   }
 
   private writeVersion(parent: number, versionEntries: Memory[], kind: "dream" | "user_rule" | "rollback"): number {
-    const version = Number(this.db.prepare("INSERT INTO versions(parent_version,kind) VALUES (?,?)").run(parent, kind).lastInsertRowid);
-    const insert = this.db.prepare("INSERT INTO entries VALUES (?,?,?)");
-    for (const entry of versionEntries) insert.run(version, entry.entry_id, JSON.stringify(entry));
-    this.db.prepare("UPDATE project SET head_version=? WHERE singleton=1").run(version);
-    return version;
+    // Diff against the stored view, not its revocation-filtered public view.
+    // Otherwise a removed record could silently reappear when replaying deltas.
+    return this.versions.write(parent,this.versions.read(parent),versionEntries,kind);
+  }
+
+  pinVersion(version?:number) {
+    return this.transaction(()=>{
+      const chosen=version??this.stamp().head_version;
+      if(!Number.isSafeInteger(chosen)||chosen<0||!this.db.prepare("SELECT 1 FROM versions WHERE version_id=?").get(chosen))
+        throw new MemoryError("NOT_FOUND","Unknown version");
+      return chosen;
+    },false);
+  }
+
+  showEntry(version:number,entryId:string){
+    return this.transaction(()=>({...this.stamp(),version_id:version,entry:this.active(version,this.masks(),entryId)[0]??null}),false);
   }
 
   plan(raw: unknown, extractorVersion: string, maxBytes = DEFAULT_WINDOW_BYTES): ExtractionPlan {
@@ -174,11 +191,7 @@ export class MemoryStore {
         skipped_revoked_windows: plan.skipped_revoked_windows, diff_hit: Boolean(diff) };
       const complete = (candidateId: string) => {
         if (!completedRunKey) return;
-        const run = this.lookupRun(completedRunKey);
-        if (run?.status === "COMPLETED") return;
-        if (run?.status !== "DISPATCHED") throw new Error("Cannot complete an undispatched Dreaming run");
-        this.db.prepare("UPDATE dream_runs SET status='COMPLETED', candidate_id=? WHERE run_key=?")
-          .run(candidateId, completedRunKey);
+        this.runs.completeInTransaction(completedRunKey,candidateId);
       };
       if (diff) {
         const result = this.candidate(String(diff.candidate_id));
@@ -196,36 +209,37 @@ export class MemoryStore {
     });
   }
 
-  lookupRun(runKey: string): DreamRun | undefined {
-    return this.db.prepare("SELECT run_key, actor_id, status, owner_pid, candidate_id, failure FROM dream_runs WHERE run_key=?")
-      .get(runKey) as DreamRun | undefined;
-  }
-
-  reserveRun(runKey: string, kernelSocket: string, ownerPid: number) {
-    return this.transaction(() => {
-      const inserted = this.db.prepare("INSERT OR IGNORE INTO dream_runs(run_key,kernel_socket,owner_pid,status) VALUES (?,?,?,'PREPARING')")
-        .run(runKey, kernelSocket, ownerPid);
-      const socket = this.db.prepare("SELECT kernel_socket FROM dream_runs WHERE run_key=?").get(runKey);
-      if (socket?.kernel_socket !== kernelSocket) throw new Error("This run belongs to a different Kernel socket");
-      return { fresh: Boolean(inserted.changes), run: this.lookupRun(runKey)! };
+  stageReflection(plan: ExtractionPlan, expectedHead:number, claims:unknown, visible:ReadonlySet<string>, seenNotes:ReadonlySet<string>) {
+    if (plan.project_id !== this.projectId || plan.extractor_version!=="reflection/v1") throw new Error("Invalid reflection scope");
+    return this.transaction(()=>{
+      const {head_version:base_version,revocation_epoch}=this.stamp();
+      if(base_version!==expectedHead||revocation_epoch!==plan.revocation_epoch) throw new MemoryError("STALE_REVIEW","Reflection base changed");
+      const masks=this.masks();
+      const insert=this.db.prepare("INSERT OR IGNORE INTO source_records VALUES (?,?)");
+      const get=this.db.prepare("SELECT content_digest FROM source_records WHERE ref=?");
+      for(const {window,window_digest} of plan.windows){
+        if(windowDigest(window)!==window_digest) throw new Error("Reflection source changed");
+        for(const turn of window.turns) for(const e of turn.entries){
+          const k=refKey({session_id:window.session_id,entry_id:e.entry_id});
+          if(!visible.has(k)) continue;
+          if(masks.sources.has(k)) throw new MemoryError("REVOKED","Reflection source revoked");
+          const fingerprint=digest(e);insert.run(k,fingerprint);
+          if(get.get(k)?.content_digest!==fingerprint) throw new Error("Source reference reused with different content");
+        }
+      }
+      const changes=reflectionChanges(this.active(base_version,masks),plan.windows.map(x=>x.window),claims,visible,seenNotes,masks.entries);
+      const candidate_digest=digest({project_id:this.projectId,base_version,revocation_epoch,changes});
+      const candidate_id=`candidate_${candidate_digest}`;
+      this.db.prepare("INSERT OR IGNORE INTO candidates VALUES (?,?,?,?,?)")
+        .run(candidate_id,candidate_digest,base_version,revocation_epoch,JSON.stringify(changes));
+      return {candidate_id,candidate_digest,base_version,revocation_epoch,changes};
     });
   }
 
-  advanceRun(runKey: string, from: DreamRunStatus, to: DreamRunStatus, update: { actorId?: string; failure?: string } = {}): DreamRun {
-    const permitted: Partial<Record<DreamRunStatus, DreamRunStatus[]>> = {
-      PREPARING: ["SPAWNED", "NEEDS_INVESTIGATION"], SPAWNED: ["DISPATCHED", "FAILED"],
-      DISPATCHED: ["FAILED"],
-    };
-    if (!permitted[from]?.includes(to)) throw new Error("Invalid Dreaming run transition");
-    return this.transaction(() => {
-      const old = this.lookupRun(runKey);
-      if (!old) throw new Error("Unknown Dreaming run");
-      if (old.status !== from) return old;
-      if (to === "SPAWNED" && !update.actorId) throw new Error("Missing Dreaming actor identity");
-      this.db.prepare("UPDATE dream_runs SET status=?, actor_id=COALESCE(?,actor_id), failure=? WHERE run_key=?")
-        .run(to, update.actorId ?? null, update.failure ?? null, runKey);
-      return this.lookupRun(runKey)!;
-    });
+  lookupRun(runKey:string){return this.runs.lookupRun(runKey);}
+  reserveRun(runKey:string,kernelSocket:string,ownerPid:number){return this.runs.reserveRun(runKey,kernelSocket,ownerPid);}
+  advanceRun(runKey:string,from:DreamRunStatus,to:DreamRunStatus,update?:{actorId?:string;failure?:string}){
+    return this.runs.advanceRun(runKey,from,to,update);
   }
 
   private candidate(id: string): Candidate {
