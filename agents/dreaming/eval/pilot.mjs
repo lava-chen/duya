@@ -1,3 +1,4 @@
+import { openMemoryHierarchy } from "../src/hierarchy.mts";
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -69,6 +70,8 @@ export function pilot() {
       offline: { input:0, output:0, total:0, extract_ms, fixture_review_ms, publish_and_revoke_ms, human_review_seconds:null },
       records: groups.flatMap(([session_id, observed_at, entries]) =>
         entries.map(([entry_id, text])=>({session_id, entry_id, observed_at, text}))),
+      wiki: async q => openMemoryHierarchy(store,"duya",version_id).wiki(q,6),
+      page: async topic => openMemoryHierarchy(store,"duya",version_id).page(topic,0,3),
       index: async () => active().map(({entry_id,key,category,observed_at}) => ({
         entry_id, key, category, title:key.replaceAll('.', ' ').replaceAll('-', ' '), observed_at, version_id
       })),

@@ -1,3 +1,7 @@
+import { consolidate } from "../src/consolidate.mts";
+import { localSelector } from "../src/local-selector.mts";
+import { MemoryStore } from "../src/store.mts";
+import { readFileSync } from "node:fs";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { mkdtempSync, writeFileSync, rmSync, realpathSync } from "node:fs";
@@ -14,6 +18,11 @@ const port=Number(process.env.DREAMING_SMOKE_PORT??"18876");
 const rev=process.env.DREAMING_SMOKE_MODEL_REVISION??"fedora-strata-deployed-2026-12-06";
 if (!Number.isSafeInteger(port)||port<1||port>65535) throw new Error("Invalid model port");
 const dir=mkdtempSync(join(tmpdir(),"dreaming-hierarchy-"));
+async function legacyPlan(path) {
+  const store=new MemoryStore(join(dir,"memory.db"),"demo"), offline=localSelector(port,model,rev);
+  try{return {...await consolidate(store,JSON.parse(readFileSync(path,"utf8")),offline.selector),offline_usage:offline.ledger};}
+  finally{store.close();}
+}
 function command(...args) {
   return JSON.parse(execFileSync(process.execPath,[cli,"memory","--json","--db",join(dir,"memory.db"),"--project","demo",...args],
     {encoding:"utf8",timeout:95000,maxBuffer:1024*1024}));
@@ -64,15 +73,15 @@ try {
     ["shortcut","sandbox.fallback","pitfall","Withdrawn proposal: fall back to plain command when sandbox launch fails."]
   ]);
   const started=performance.now();
-  const a=command("dream-plan",write("old.json",old),String(port),model,rev);
+  const a=await legacyPlan(write("old.json",old));
   assert.equal(command("wiki").pages.length,0);
   approve(a,["fedora.checkpoint"]);
-  const b=command("dream-plan",write("fresh.json",fresh),String(port),model,rev);
+  const b=await legacyPlan(write("fresh.json",fresh));
   assert.equal(b.changes.find(x=>x.entry.key==="fedora.checkpoint")?.type,"supersede");
   approve(b,["fedora.checkpoint","approval.publish"]);
-  const c=command("dream-plan",write("withdrawn.json",rejected),String(port),model,rev);
+  const c=await legacyPlan(write("withdrawn.json",rejected));
   const outdated=approve(c,["sandbox.fallback"]).version_id;
-  const cache=command("dream-plan",join(dir,"fresh.json"),String(port),model,rev);
+  const cache=await legacyPlan(join(dir,"fresh.json"));
   assert.equal(cache.offline_usage.length,0);
   assert.equal(cache.stats.extraction_hits,1);
   assert.equal(command("page","sandbox").notes.length,1);

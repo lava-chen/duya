@@ -33,6 +33,7 @@ export function comparePair(offline, a, b) {
   return a > b ? Math.ceil(offline/(a-b)) : null;
 }
 
-export function order(r) {
-  return [0,1,2].map((_,i)=>['0','A','B'][(i+r)%3]);
+export function order(r,hybrid=false) {
+  const arms=hybrid?['0','A','B','C']:['0','A','B'];
+  return arms.map((_,i)=>arms[(i+r)%arms.length]);
 }

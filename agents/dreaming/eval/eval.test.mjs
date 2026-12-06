@@ -62,6 +62,8 @@ test('formal driver wiring uses the same model and records all arm × repeat res
       records:${JSON.stringify(records)}, session_ids:['s1','s2','s3'],approval_receipt:{version_id:1},
       offline:{total:12,human_review_seconds:1,extract_ms:1},
       index:async()=>{log('index');return [{entry_id:'memory-1',key:'sample',category:'pitfall',title:'Sample',version_id:1}];},
+      wiki:async(query)=>{log("wiki:"+query);return {version_id:1,pages:[{topic:"demo"}]};},
+      page:async(topic)=>{log("page:"+topic);return {version_id:1,notes:[{evidence_refs:[{session_id:"s1",entry_id:"1"}]}]};},
       get:async(id)=>{log(id);return {entry_id:id,value:'approved',version_id:1,evidence_refs:[{session_id:'s1',entry_id:'1'}]};},
       close:async()=>log('close')
     };}
@@ -74,7 +76,11 @@ test('formal driver wiring uses the same model and records all arm × repeat res
     requests.push(r);
     const first=r.messages.length===2;
     const tags=r.messages[0].content;
-    const action=first&&tags.includes('get:')?{action:'get',entry_id:'memory-1'}:
+    const hybrid=tags.includes('wiki:');
+    const action=hybrid&&r.messages.length===2?{action:'wiki',query:'export'}:
+      hybrid&&r.messages.length===4?{action:'page',topic:'demo'}:
+      hybrid&&r.messages.length===6?{action:'search',query:'export'}:
+      first&&tags.includes('get:')?{action:'get',entry_id:'memory-1'}:
       first&&tags.includes('search:')?{action:'search',query:'export'}:{action:'finish',answer:{value:true}};
     res.setHeader('content-type','application/json');
     res.end(JSON.stringify({model:r.model,choices:[{message:{content:JSON.stringify(action)},finish_reason:'stop'}],
@@ -85,17 +91,21 @@ test('formal driver wiring uses the same model and records all arm × repeat res
     const path=fileURLToPath(new URL('./run.mjs',import.meta.url));
     const out=join(parent,'result');
     await promisify(execFile)(process.execPath,[path,'--bridge',join(parent,'bridge.mjs'),'--suite',join(parent,'suite.json'),
-      '--endpoint',`http://127.0.0.1:${server.address().port}/v1/chat/completions`,'--model','fake','--out',out]);
+      '--endpoint',`http://127.0.0.1:${server.address().port}/v1/chat/completions`,'--model','fake','--hybrid','--out',out]);
     const result=JSON.parse(readFileSync(join(out,'runs.json'),'utf8'));
-    assert.equal(result.rows.length,24);
+    assert.equal(result.rows.length,32);
     assert(result.rows.every(r=>r.correct&&r.error===null));
     assert(result.rows.filter(r=>r.arm==='B').every(r=>r.index_items===1&&r.history_calls===1));
     assert(result.rows.filter(r=>r.arm==='0').every(r=>r.actions.length===0));
-    assert.equal(requests.length,40);
+    assert.equal(requests.length,72);
+    assert(result.rows.filter(r=>r.arm==='C').every(r=>r.actions.map(a=>a.action).join(',')==='wiki,page,search'));
+    assert(result.rows.filter(r=>r.arm==='C'&&r.task!=='t5').every(r=>r.history_support_retrieved));
     assert(requests.every(r=>r.temperature===0&&r.max_tokens===320&&r.model==='fake'));
     const calls=readFileSync(trace,'utf8').trim().split('\n').map(s=>JSON.parse(s));
     assert.equal(calls.filter(c=>c==='index').length,8);
     assert.equal(calls.filter(c=>c==='memory-1').length,8);
+    assert.equal(calls.filter(c=>c==='wiki:export').length,8);
+    assert.equal(calls.filter(c=>c==='page:demo').length,8);
     assert.equal(calls.at(-1),'close');
     assert.match(readFileSync(join(out,'report.md'),'utf8'),/正式对照/);
   } finally {

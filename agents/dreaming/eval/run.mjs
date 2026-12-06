@@ -34,8 +34,10 @@ function validate(spec, source, isPilot) {
 
 const toolsFor = (arm, files) => [
   'file: {"action":"file","path":'+(files.join('" or "') ? '"'+files.join('" or "')+'"' : '""')+'} reads a project file.',
-  ...(arm==='A' ? ['search: {"action":"search","query":"keywords"} searches historical records.'] :
+  ...(['A','C'].includes(arm) ? ['search: {"action":"search","query":"keywords"} searches historical records.'] :
       arm==='B' ? ['get: {"action":"get","entry_id":"exact ID"} reads one approved entry with its evidence references.'] : []),
+  ...(arm==='C' ? ['wiki: {"action":"wiki","query":"keywords"} finds relevant Wiki topics.',
+    'page: {"action":"page","topic":"exact topic"} reads an approved Wiki page; use transcript search to corroborate.'] : []),
   'finish: {"action":"finish","answer":{...}} submits the final answer.'
 ].join('\n');
 function projectFiles(paths) {
@@ -54,13 +56,14 @@ function projectFiles(paths) {
   }));
 }
 
-async function model(messages, config) {
+const armActions=arm=>["file","finish",...(arm==="A"?["search"]:arm==="B"?["get"]:arm==="C"?["wiki","page","search"]:[])];
+async function model(messages, config, schema) {
   const started = performance.now();
   const res = await fetch(config.endpoint, {
     method:'POST', redirect:'error', headers:{'content-type':'application/json'},
     signal:AbortSignal.timeout(120_000),
     body:JSON.stringify({model:config.model,messages,temperature:0,top_p:1,seed:config.seed,max_tokens:config.max_tokens,
-      chat_template_kwargs:{enable_thinking:false}})
+      chat_template_kwargs:{enable_thinking:false},response_format:{type:"json_schema",json_schema:{name:"eval_action",strict:true,schema}}})
   });
   if (!res.ok) throw new Error(`Model HTTP ${res.status}`);
   const raw = await res.json();
@@ -94,7 +97,10 @@ async function execute(task, arm, repeat, source, config, project) {
     ];
     for (let step=0; step<config.max_steps; step++) {
       failure_stage = 'model_request';
-      const r = await model(messages,{...config,seed:config.seed+repeat});
+      const schema={type:"object",properties:{action:{type:"string",enum:armActions(arm)},path:{type:"string"},
+        query:{type:"string"},topic:{type:"string"},entry_id:{type:"string"},answer:{type:"object"}},
+        required:["action"],additionalProperties:false};
+      const r = await model(messages,{...config,seed:config.seed+repeat},schema);
       requests.push(r);
       const clean = r.text.trim().replace(/^```(?:json)?\s*([\s\S]*?)\s*```$/,'$1');
       let call;
@@ -105,12 +111,22 @@ async function execute(task, arm, repeat, source, config, project) {
       let result, keys = [], queryKey, status = 'ok';
       if (call?.action==='file' && typeof call.path==='string' && Object.hasOwn(project,call.path)) {
         result = project[call.path]; keys = ['file:'+call.path];
-      } else if (arm==='A' && call?.action==='search' && typeof call.query==='string' && call.query.length<=200) {
+      } else if (['A','C'].includes(arm) && call?.action==='search' && typeof call.query==='string' && call.query.length<=200) {
         result = search(source.records,call.query);
         queryKey = terms(call.query).sort().join(' ');
         keys = result.map(row => JSON.stringify([row.session_id,row.entry_id]));
         usedEvidence.push(...keys);
-      } else if (arm==='B' && call?.action==='get' && typeof call.entry_id==='string' && index.some(v=>v.entry_id===call.entry_id)) {
+      } else if (arm==='C' && call?.action==='wiki' && typeof call.query==='string' && call.query.length<=200) {
+        result=await source.wiki(call.query);
+        if(result?.version_id!==source.version_id||!Array.isArray(result.pages)) throw new Error('Invalid Wiki index');
+        keys=result.pages.map(p=>'wiki:'+p.topic);
+        queryKey='wiki:'+terms(call.query).sort().join(' ');
+      } else if (arm==='C' && call?.action==='page' && typeof call.topic==='string' && /^[a-zA-Z0-9][a-zA-Z0-9_.:-]{0,127}$/.test(call.topic)) {
+        result=await source.page(call.topic);
+        if(result && (result.version_id!==source.version_id||!Array.isArray(result.notes))) throw new Error('Invalid Wiki page');
+        keys=result?['page:'+call.topic]:[];
+        usedEvidence.push(...(result?.notes??[]).flatMap(n=>(n.evidence_refs??[]).map(r=>JSON.stringify([r.session_id,r.entry_id]))));
+      } else if (arm==='B' && call?.action==='get'  && typeof call.entry_id==='string' && index.some(v=>v.entry_id===call.entry_id)) {
         result = await source.get(call.entry_id);
         if (result !== null && (result.entry_id !== call.entry_id || result.version_id !== source.version_id ||
             !Array.isArray(result.evidence_refs))) throw new Error('Invalid detail projection');
@@ -132,8 +148,8 @@ async function execute(task, arm, repeat, source, config, project) {
   return {task:task.id, arm, repeat, ...scored, answer, error, failure_stage,
     stop:error ? 'error' : answer===null ? 'step_limit_or_invalid_finish' : 'finish', elapsed_ms:performance.now()-start,
     index_items:index?.length??0,index_ms:initialIndexMs, actions, requests, tokens:tally(requests),
-    history_calls: actions.filter(a=>['get','search'].includes(a.action)).length,
-    repeat_history_calls:actions.filter(a=>['get','search'].includes(a.action)&&a.repeat_retrieval).length,
+    history_calls: actions.filter(a=>['get','search','wiki','page'].includes(a.action)).length,
+    repeat_history_calls:actions.filter(a=>['get','search','wiki','page'].includes(a.action)&&a.repeat_retrieval).length,
     history_support_retrieved};
 }
 
@@ -142,6 +158,7 @@ export async function main() {
   const arg = name => {const i=args.indexOf(name); return i<0?null:args[i+1];};
   const isPilot=args.includes('--pilot');
   const bridge=arg('--bridge');
+  const hybrid=args.includes('--hybrid');
   const out=arg('--out');
   if (!out || isPilot===Boolean(bridge) || (!isPilot && !arg('--suite'))) throw new Error('Use --out NEW_DIR and either --pilot or --bridge MODULE --suite JSON');
   const suite=JSON.parse(readFileSync(arg('--suite')??join(here,'fixtures.json'),'utf8'));
@@ -156,6 +173,7 @@ export async function main() {
     await (await import(pathToFileURL(resolve(bridge)).href)).open({project_id:suite.project_id});
   try {
     validate(suite,source,isPilot);
+    if(hybrid&&(typeof source.wiki!=="function"||typeof source.page!=="function")) throw new Error("Hybrid arm requires a real Wiki adapter");
     const rows=[];
     const log = {schema:'duya.dreaming.c2/v1', kind:source.kind, project_id:source.project_id,
       version_id:source.version_id, manifest_digest:source.manifest_digest??sha(source.records),
@@ -166,7 +184,7 @@ export async function main() {
     save();
     for (const [i,task] of suite.tasks.entries()) {
       if (![1,3].includes(task.repeat??1)) throw new Error('repeat must be 1 or 3');
-      for (let r=0;r<(task.repeat??1);r++) for (const arm of order(i+r)) {
+      for (let r=0;r<(task.repeat??1);r++) for (const arm of order(i+r,hybrid)) {
         const row=await execute(task,arm,r,source,config,project);
         rows.push(row); save();
         console.log(task.id,r+1,arm,row.outcome,row.tokens.total??'unknown',row.error??'');

@@ -33,3 +33,11 @@ The bridge is **trusted local operator code**. It must call the actual installed
 - The bridge owns C1 provenance verification and binding to the Reader. Format validation in this runner is not an independent security attestation. Do not use `--pilot` as a substitute for the formal requirements.
 
 The model receives the same project file surface and limits, with only the history interface changed. A uses a deterministic, timed keyword search with ranked and timestamped excerpts; B receives only a short startup index and then uses exact-ID detail reads. Runs have isolated message histories and rotated order to reduce order bias; provider cache isolation is not assumed. `runs.json` retains every response and provider usage, including errors; `report.md` reports all tasks and the paired, jointly-correct amortization estimate. Human review time is reported separately and not converted to tokens.
+
+### Hybrid retrieval
+
+Add `--hybrid` for a fourth arm C: the model can search Wiki pages and raw
+approved evidence, using the same constrained action protocol as the other arms.
+The report records how many calls actually used both, and retains provider errors and
+unsuccessful cases. A formal C1 bridge must expose scoped `wiki(query)` and `page(topic)`
+alongside its approved transcript and note interfaces; the bundled pilot remains synthetic.

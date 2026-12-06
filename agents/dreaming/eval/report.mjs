@@ -4,12 +4,13 @@ const pct = (a,b) => Number.isFinite(a) && b>0 ? (100*a/b).toFixed(1)+'%' : '未
 const sum = (rows,k) => rows.reduce((s,r)=>s+r[k],0);
 export function report(log,suite) {
   const rows=log.rows;
-  const groups=['0','A','B'].map(arm=>{
+  const groups=(rows.some(r=>r.arm==='C')?['0','A','B','C']:['0','A','B']).map(arm=>{
     const rr=rows.filter(r=>r.arm===arm);
     return {arm,rr,ok:rr.filter(r=>r.correct).length,...tally(rr.flatMap(r=>r.requests)),
       complete_usage:rr.every(r=>Number.isFinite(r.tokens.total) && !r.error)};
   });
-  const [base,a,b]=groups;
+  const [base,a,b,c]=groups;
+  const pairedHybrid=(c?.rr??[]).map(h=>[a.rr.find(x=>x.task===h.task&&x.repeat===h.repeat),h]).filter(([x])=>x);
   const matched=rows.filter(r=>r.arm==='A').map(r=>[r,rows.find(b=>b.arm==='B'&&b.task===r.task&&b.repeat===r.repeat)]).filter(p=>p[1]);
   const deltas=matched.filter(p=>p.every(x=>x.correct&&Number.isFinite(x.tokens.total)&&!x.error)).map(([a,b])=>a.tokens.total-b.tokens.total);
   const mean=deltas.length?deltas.reduce((s,r)=>s+r,0)/deltas.length:null;
@@ -26,6 +27,7 @@ export function report(log,suite) {
     '模型：`'+log.config.model+'`；温度 0；每任务上限 '+log.config.max_steps+' 步。任务/轮次配对，组间顺序轮换，同一轮共享种子。',
     log.kind==='c1-approved' ? 'B 组通过 C1 接口消费批准版本；对照 A 是同一清单下 C1 脱敏后的轨迹。' :
       '语料是基于 Duya 提交及真实问题重构的 5 组本地轨迹（含一个刻意植入的撤销对照），不是已关闭 Coding 会话导出。B 组使用批次 A 的 SQLite 有效视图，不是 C1 独立 Reader；预设夹具检查不是人工审核。不用于决定开放真实导入。',
+    ...(c?['C 组：按需查询 Wiki 或直接检索同批轨迹。没有预填 Wiki 正文。',`C 对 A 配对：${pairedHybrid.filter(([a,c])=>!a.correct&&c.correct).length} 胜，${pairedHybrid.filter(([a,c])=>a.correct&&!c.correct).length} 负；实际两类工具都成功使用 ${c.rr.filter(r=>r.actions.some(x=>x.action==='page'&&x.status==='ok'&&x.ids.length)&&r.actions.some(x=>x.action==='search'&&x.status==='ok'&&x.ids.length)).length}/${c.rr.length}。`]:[]),
     '', '| 组 | 通过 | 检索调用（重复） | 工具步数（含启动索引） | 输入 | 实际缓存命中 | 可缓存前缀 | 输出 | 总 Token | 秒 |',
     '|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|',
     ...groups.map(g=>`| ${g.arm} | ${g.ok}/${g.rr.length} | ${sum(g.rr,'history_calls')} (${sum(g.rr,'repeat_history_calls')}) | ${g.rr.reduce((s,r)=>s+r.actions.length+Number(r.arm==='B'),0)} | ${n(g.input)} | ${n(g.cached)} / ${pct(g.cached,g.input)} | ${n(g.cacheable)} / ${pct(g.cacheable,g.input)} | ${n(g.output)} | ${n(g.total)} | ${n(sum(g.rr,'elapsed_ms')/1000,1)} |`),
@@ -33,7 +35,7 @@ export function report(log,suite) {
     '', '协议失配（无效工具步数 / 无最终答案轮次）：'+groups.map(g=>`${g.arm}: ${invalid(g)} / ${noAnswer(g)}`).join('，')+'。因格式失败而耗尽预算不等于搜不到证据；应先用同一原生工具协议或同一 JSON 约束重测。',
     '无关控制题总 Token：'+controls+'。对照题不应因为启动索引而被错误引导。',
     '', '## 逐题（通过数 / 轮数）','',
-    '| 任务 | 类型 | 0 | A | B |', '|---|---|---:|---:|---:|',
+    '| 任务 | 类型 | '+groups.map(g=>g.arm).join(' | ')+' |', '|---|---|'+groups.map(()=> '---:|').join(''),
     ...suite.tasks.map(t=>`| ${t.id} | ${t.kind} | ${groups.map(g=>{const rr=g.rr.filter(r=>r.task===t.id);return rr.filter(r=>r.correct).length+'/'+rr.length;}).join(' | ')} |`),
     '', '## B 劣于 A 的逐轮记录','',
     ...(failures.length?failures.map(([a,b])=>`- **${a.task}·第 ${a.repeat+1} 轮**：A ${a.outcome} / B ${b.outcome}；检索 ${a.history_calls} / ${b.history_calls}；Token ${n(a.tokens.total)} / ${n(b.tokens.total)}。`+
