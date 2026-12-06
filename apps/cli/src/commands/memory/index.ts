@@ -2,17 +2,28 @@ import { readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { parseArgs } from "node:util";
 import { MemoryError, MemoryStore } from "@duya/agent-dreaming/store";
+import { openMemoryHierarchy, promotionFingerprint, type Promotion } from "@duya/agent-dreaming/hierarchy";
+import { consolidate } from "@duya/agent-dreaming/consolidate";
+import { localSelector } from "@duya/agent-dreaming/local-selector";
+import { searchTrace } from "@duya/agent-dreaming/trace-search";
 import { connectClient } from "@duya/client-sdk";
 import { faultPoint, runDreaming } from "./dispatch.js";
 
 const usage = `duya memory --db <sqlite-file> --project <id> [--json] <command>
   run <synthetic-input.json> [--kernel-socket <path>]
+  dream-plan <synthetic-input.json> <loopback-port> <model-id> <model-revision>
   review <candidate-id>
   apply <candidate-id> <candidate-digest> <base-version> <revocation-epoch>
   rule set <key> <text>
   revoke source <session-id> <entry-id>
   revoke entry <entry-id>
   show [version]
+  trace <synthetic-input.json> <query>
+  wiki [query]
+  page <topic> [offset]
+  note <entry-id>
+  promotion <entry-id>
+  context <approved-promotions.json> [byte-budget]
   rollback <version>
 `;
 
@@ -29,13 +40,15 @@ function readSynthetic(path: string): unknown {
 
 export async function runMemoryCommand(argv: string[], dataDir: string): Promise<void> {
   const { values, positionals } = parseArgs({ args: argv, allowPositionals: true, options: {
-    db: { type: "string" }, project: { type: "string" }, json: { type: "boolean" },
+    db: { type: "string" }, project: { type: "string" }, json: { type: "boolean" }, version: { type: "string" },
     help: { type: "boolean", short: "h" }, "kernel-socket": { type: "string" },
   } });
   if (values.help) { process.stdout.write(usage); return; }
   if (!values.db || !values.project) throw new Error("Both --db and --project are required. See duya memory --help.");
   const [op, ...args] = positionals;
   const valid = (op === "run" || op === "review" || op === "rollback") && args.length === 1 ||
+    op === "trace" && args.length === 2 || op === "dream-plan" && args.length === 4 || op === "wiki" && args.length <= 1 || op === "page" && args.length >= 1 && args.length <= 2 ||
+    (op === "note" || op === "promotion") && args.length === 1 || op === "context" && args.length >= 1 && args.length <= 2 ||
     op === "apply" && args.length === 4 || op === "show" && args.length <= 1 ||
     op === "rule" && args[0] === "set" && args.length === 3 ||
     op === "revoke" && (args[0] === "source" && args.length === 3 || args[0] === "entry" && args.length === 2);
@@ -44,7 +57,34 @@ export async function runMemoryCommand(argv: string[], dataDir: string): Promise
   const store = new MemoryStore(db, values.project);
   let out: unknown;
   try {
+    const version=values.version===undefined ? undefined : number(values.version);
+    const hierarchy=()=>openMemoryHierarchy(store,store.projectId,version);
     switch (op) {
+      case "dream-plan": {
+        const lane=localSelector(number(args[1]),args[2]!,args[3]!);
+        const result=await consolidate(store,readSynthetic(args[0]!),lane.selector);
+        out={...result,offline_usage:lane.ledger};
+        break;
+      }
+      case "trace": out=searchTrace(store,readSynthetic(args[0]!),args[1]!); break;
+      case "wiki": out=hierarchy().wiki(args[0]??""); break;
+      case "page": out=hierarchy().page(args[0]!,args[1]===undefined?0:number(args[1])); break;
+      case "note": out=hierarchy().get(args[0]!); break;
+      case "promotion": {
+        const entry=store.show(version).entries.find(e=>e.entry_id===args[0]);
+        if (!entry) throw new Error("Unknown approved note");
+        out={entry_id:entry.entry_id,fingerprint:promotionFingerprint(entry)};
+        break;
+      }
+      case "context": {
+        const input:unknown=readSynthetic(args[0]!);
+        if (!Array.isArray(input)||input.length>100||input.some(p=>typeof p?.entry_id!=="string"||
+            typeof p?.fingerprint!=="string"||!/^mem_[0-9a-f]{64}$/.test(p.entry_id)||!/^[0-9a-f]{64}$/.test(p.fingerprint))) {
+          throw new Error("Expected an operator-reviewed list of promotion IDs and fingerprints");
+        }
+        out=hierarchy().start(input as Promotion[],args[1]===undefined?{}:{bytes:number(args[1])});
+        break;
+      }
       case "run": {
         const socket = resolve(values["kernel-socket"] ?? process.env.DUYA_KERNEL_SOCKET ?? join(dataDir, "kernel.sock"));
         const bundle = readFileSync(new URL(import.meta.resolve("@duya/agent-dreaming/worker-bundle")), "utf8");

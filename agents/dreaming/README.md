@@ -125,3 +125,51 @@ Failure is nonzero; the runner does not skip unavailable facilities. The
 explicit test variable `DUYA_DREAMING_TEST_FAULT` can kill only the CLI process
 under test at `after-preparing`, `after-spawn-before-ledger`, `after-spawned`,
 or `after-commit`. Do not set it during normal use.
+
+## Experimental four-layer hierarchy (opt-in)
+
+This is the local userspace adaptation of [Anthropic's memory hierarchy](https://www.anthropic.com/research/components-of-agent-memory).
+It does not enable automatic ingestion, background recording, startup integration in Coding,
+or access to real sessions on an A+B checkout.
+
+| Layer | Duya interface | Scope |
+| --- | --- | --- |
+| Evidence / searchable traces | `memory trace <sanitized-synthetic.json> <query>` | Operator-supplied fixture only. Existing revocations mask entries. No copy of the transcript is stored. |
+| Notes | `memory run` or `memory dream-plan`, then `review` / `apply` | Existing versioned SQLite review workflow; later evidence can supersede a stale note, and an explicit user rule cannot be overwritten. |
+| Wiki | `memory wiki [query]`, `memory page <topic> [offset]`, `memory note <entry-id>` | Topic namespaces from note keys, ranked by active text and linked by shared source sessions. Reference-based projections, not model-written narrative pages. |
+| Startup context | `memory promotion <entry-id>`, `memory context <approved-promotions.json> [byte-budget]` | Reviewed content fingerprints only. Omits status notes, ignores missing/changed/revoked notes, defaults to 768 UTF-8 bytes and 3 notes. A consumer must explicitly opt in and pass this as context data, never as system policy. |
+
+The library exports `openMemoryHierarchy(approvedViewSource, project, version?)` for a
+consumer that already has authorization to read a project’s approved notes. It pins the
+version and re-reads revocation state on each access. It is not itself an authentication
+or cross-process transport mechanism. Version selection at the CLI uses `--version`
+for hierarchy reads; a previously issued startup context cannot be remotely recalled.
+
+`memory dream-plan <synthetic-input.json> <loopback-port> <model-id> <model-revision>`
+is an explicit offline consolidation command, separate from the task session. It asks a
+trusted **local** model to choose salient evidence IDs from typed fixture observations.
+The selector cannot invent facts, keys, or dates. It validates references independently,
+reuses the extraction cache, and stages only a candidate. Use a model server actually
+running inference on localhost, not a forwarding gateway. Pass a new revision when model
+weights or serving settings change. This mode requires provider support for constrained
+JSON Schema; the independent selector validation still fails closed.
+
+No CLI operation automatically scans production logs. C1's authorized export and Reader can
+be integrated later from their actual API. Unrestricted narrative Wiki synthesis, automatic
+recurring consolidation, and automatic promotion are not enabled by this patch.
+
+### Reproduce the layered smoke test
+
+After building on a machine with a local OpenAI-compatible model server (configured by
+`DREAMING_SMOKE_PORT`, `DREAMING_SMOKE_MODEL`, and `DREAMING_SMOKE_MODEL_REVISION`):
+
+```sh
+npm run -w @duya/cli build
+node agents/dreaming/eval/hierarchy-smoke.mjs > hierarchy-smoke.json
+```
+
+This exercises CLI subprocesses with a temporary DB, two conflicting historical versions,
+operator-approval fixture assertions, a source withdrawal, Wiki linking, and a strict
+startup budget. It includes three model-answer cases under no memory, raw transcript,
+and hierarchy, only as a smoke test. No real Coding data, human approval timing, or
+statistically significant quality claim is inferred from this run.

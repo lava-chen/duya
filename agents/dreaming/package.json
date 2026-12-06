@@ -8,7 +8,11 @@
     "./store": "./dist/store.mjs",
     "./extract": "./dist/extract.mjs",
     "./kernel-contract": "./dist/kernel-contract.mjs",
-    "./worker-bundle": "./dist/kernel-worker.bundle.mjs"
+    "./worker-bundle": "./dist/kernel-worker.bundle.mjs",
+    "./hierarchy": "./dist/hierarchy.mjs",
+    "./consolidate": "./dist/consolidate.mjs",
+    "./local-selector": "./dist/local-selector.mjs",
+    "./trace-search": "./dist/trace-search.mjs"
   },
   "scripts": {
     "build": "tsc -p tsconfig.build.json && esbuild src/kernel-worker.mts --bundle --platform=node --target=node22 --format=esm --minify --outfile=dist/kernel-worker.bundle.mjs"
