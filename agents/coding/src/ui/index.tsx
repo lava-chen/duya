@@ -1,3 +1,4 @@
+import { McpInventoryContext } from "./workbench/context-usage";
 import "./workbench/workbench.css";
 import { CodingAttachmentDraftProvider, CodingAttachments, uploadCodingAttachments, type CodingAttachmentDraft } from "./coding-attachments";
 import styles from "./coding-view.module.css";
@@ -251,7 +252,7 @@ function CodingView({ host }: { host: HostContext }) {
   return <WorkbenchSurface className={styles.surface} theme={host.theme} aria-label={zh ? "Coding 工作台" : "Coding workspace"}>
     {error && <p role="alert" className={styles.error}>{error}</p>}
     {hub && <CodingAttachments.Provider value={attachmentPort}><CodingAttachmentDraftProvider locale={host.locale}><ModelCatalogProvider host={host}>
-      <UiExtensionProvider activated={activated} locale={host.locale}>
+      <McpInventoryContext.Provider value={host.config?.registeredMcpTools}><UiExtensionProvider activated={activated} locale={host.locale}>
         <UiShellHost theme={host.theme} hub={hub} readSession={readSession} hostActions={hostActions} sidebarHost={host.sidebar}
           projection={drafting ? null : undefined} onSelectSession={selectSession}
           newChat={drafting ? {
@@ -265,7 +266,7 @@ function CodingView({ host }: { host: HostContext }) {
           } : undefined}
           onChooseWorkspace={chooseDirectory ? chooseWorkspace : undefined}
           onCreateSession={host.canCreateLocalSessions ? openNew : undefined} />
-      </UiExtensionProvider>
+      </UiExtensionProvider></McpInventoryContext.Provider>
     </ModelCatalogProvider></CodingAttachmentDraftProvider></CodingAttachments.Provider>}
     {isolationOpen && <Dialog title={zh ? "新会话隔离" : "New session isolation"} onClose={() => setIsolationOpen(false)}>
       <div className={styles.isolationOptions}>

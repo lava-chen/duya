@@ -76,6 +76,7 @@ export interface HostConfigPort {
   saveModel(input: HostModelInput): Promise<HostModels>;
   localEnvironments?: HostLocalEnvironmentPort;
   attachments?: HostAttachmentPort;
+  registeredMcpTools?(): Promise<readonly { id: string; toolNames: readonly string[] }[]>;
 }
 
 export interface HostSidebarNavigation {

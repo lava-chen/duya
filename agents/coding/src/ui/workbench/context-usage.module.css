@@ -34,13 +34,15 @@
   .details [data-category="mcpTools"] { --category: color-mix(in srgb, var(--duya-warning) 60%, var(--duya-danger)); }
   .details [data-category="reserve"] { --category: var(--duya-text-secondary); }
   .details [data-category="free"] { --category: var(--duya-control-off); }
-  .breakdown { margin-block-start: var(--duya-space-1); }
-  .breakdown summary { display: flex; align-items: center; justify-content: space-between; gap: var(--duya-space-2); cursor: pointer; min-block-size: 1.65rem; }
-  .breakdown summary::-webkit-details-marker { display: none; }
-  .breakdown summary > span:first-child { min-inline-size: 0; }
-  .breakdown details summary > span:first-child::before { content: "›"; display: inline-block; margin-inline-end: .35em; color: var(--duya-text-secondary); }
-  .breakdown details[open] summary > span:first-child::before { rotate: 90deg; }
-  .breakdown details p { margin: 0 0 var(--duya-space-1) var(--duya-space-3); }
+  .inventory { margin-block-start: var(--duya-space-2); border-block-start: 1px solid var(--duya-border-subtle); padding-block-start: var(--duya-space-1); }
+  .inventory summary { display: flex; gap: var(--duya-space-1); align-items: center; min-block-size: 1.65rem; cursor: pointer; }
+  .inventory summary::-webkit-details-marker { display: none; }
+  .inventory summary::before { content: "›"; color: var(--duya-text-secondary); }
+  .inventory[open] summary::before { rotate: 90deg; }
+  .inventory summary span { margin-inline-start: auto; font-variant-numeric: tabular-nums; color: var(--duya-text-secondary); }
+  .inventory ul { margin-block: var(--duya-space-1); padding-inline-start: 1em; list-style: none;
+    max-block-size: 10rem; overflow-y: auto; overscroll-behavior: contain; }
+  .inventory li { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .categoryCount { margin-inline-start: auto; text-align: end; white-space: nowrap; font-variant-numeric: tabular-nums; }
   .categoryCount small { display: inline-block; min-inline-size: 5ch; margin-inline-start: var(--duya-space-1); color: var(--duya-text-secondary); font-size: inherit; }
   .error { padding: var(--duya-space-2); color: var(--duya-danger); }

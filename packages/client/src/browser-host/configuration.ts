@@ -77,6 +77,10 @@ export function configuration(kernel: KernelClient, target: "desktop" | "web") {
   const saveModel = (input: ModelInput) => kernel.call<Models>("config.models.save", input);
   const agentModels: HostConfigPort = {
     models: () => models().then(withModelCatalog),
+    registeredMcpTools: async () => {
+      const { resources } = await kernel.call<{ resources: { resource: string }[] }>("resources.list", { prefix: mcpPrefix });
+      return mountedMcp(resources);
+    },
     saveModel: input => saveModel(input).then(withModelCatalog),
     attachments: {
       put: (actorId, mimeType, base64) => kernel.call<HostAttachmentSnapshot>("config.attachments.put", { actorId, mimeType, base64 }),
