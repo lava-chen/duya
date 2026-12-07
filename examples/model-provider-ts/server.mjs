@@ -4,11 +4,11 @@
  *
  * Bridges `duya-kerneld` `provider.invoke` / `provider.cancel` over UDS NDJSON
  * to standard OpenAI Chat Completions or Anthropic Messages HTTP+SSE APIs.
- * Zero external npm dependencies (uses Node 22 native `fetch`).
+ * Uses the published Duya Client SDK and Node native `fetch`.
  */
 import fs from "node:fs";
 import net from "node:net";
-import { connectClient } from "../../sdk/typescript/packages/client-sdk/index.mjs";
+import { connectClient } from "@duya-ai/client-sdk";
 
 function parseArgs(argv) {
   const opts = {

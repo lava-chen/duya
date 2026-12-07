@@ -10,6 +10,8 @@ Choose the SDK by what your process owns. A Harness runs inside a Kernel-managed
 | Implement a model-capability provider | [Protocol specification](../kernel/docs/spec.md) | [TypeScript model provider](../examples/model-provider-ts/server.mjs) |
 | Ship a Coding-style Agent with UI/TUI contributions | [Repository architecture](architecture.md) | [Coding plugin manifest](../agents/coding/duya-plugin.json) |
 
+For standalone examples and registry install commands, see the [examples guide](../examples/README.md).
+
 ## Durable Harness loop
 
 1. Connect and bootstrap the current actor lease. Recover checkpoint state and reconcile unresolved effects; do not blindly rerun effects with unknown outcomes.

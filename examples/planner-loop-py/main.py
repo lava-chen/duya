@@ -1,12 +1,10 @@
 #!/usr/bin/env python3
 """P0 Reference Harness 2 (Python): Plan-Execute loop proving ABI & language neutrality."""
 
-import os
 import sys
 import uuid
 
-sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "../../sdk/python")))
-from duya_harness_sdk import connect_harness  # noqa: E402
+from duya_harness_sdk import connect_harness
 
 
 def main() -> None:

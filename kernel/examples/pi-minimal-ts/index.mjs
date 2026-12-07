@@ -5,7 +5,7 @@
  * `on_trap = "return_pending"` + `park()`, and incremental `appendEntries`.
  */
 import crypto from "node:crypto";
-import { connectHarness, createVirtualFsClient } from "../../../sdk/typescript/packages/harness-sdk/index.mjs";
+import { connectHarness, createVirtualFsClient } from "@duya-ai/harness-sdk";
 
 const kernel = await connectHarness();
 const fs = createVirtualFsClient(kernel);

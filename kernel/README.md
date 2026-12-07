@@ -37,5 +37,5 @@ kernel/
 just codegen       # export protocol/v1/schema.json and @duya-ai/protocol TS bindings
 just check         # cargo clippy --workspace --all-targets -- -D warnings
 just test          # cargo test --workspace
-just conformance   # build duya-kerneld + run P0 and P1 cross-process E2E suites
+just conformance   # after npm ci at the repository root; build and run cross-process E2E
 ```

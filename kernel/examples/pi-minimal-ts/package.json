@@ -1,0 +1,8 @@
+{
+  "name": "duya-example-minimal-harness",
+  "private": true,
+  "type": "module",
+  "dependencies": {
+    "@duya-ai/harness-sdk": "0.1.0"
+  }
+}
