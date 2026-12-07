@@ -86,6 +86,7 @@ const auditFiles = globSync("**/*.{ts,tsx,js,mjs,cjs,json,toml,yml,yaml,md,py,rs
 });
 // The Python distribution now uses the retired JavaScript SDK's spelling.
 const pythonDistributionMentions = new Map([
+  ["README.md", /^\| A Python Harness \| `python -m pip install duya\-sdk==0\.1\.0` \|$/],
   ["sdk/python/pyproject.toml", /^name = "duya\-sdk"$/],
   ["CONTRIBUTING.md", /^- Python SDK: .*publishes `duya\-sdk` to PyPI/],
   ["scripts/verify-packages-standalone.mjs", /^  run\(python, .*importlib\.metadata.*import duya_harness_sdk; print\('duya\-sdk', version\('duya\-sdk'\)/],
