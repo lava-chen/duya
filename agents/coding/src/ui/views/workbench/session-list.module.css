@@ -74,10 +74,9 @@
   .statusDot[data-state="failed"] { background: var(--duya-danger, #b84242); opacity: 1; }
   .statusDot[data-state="draft"] { background: transparent; box-shadow: inset 0 0 0 1px var(--duya-text-secondary); }
   .statusDot[data-state="ended"] { opacity: .25; }
-  .sessionRow[data-active] .statusDot { opacity: 1; }
+  .statusDot[data-state="waiting"] { background: var(--duya-warning); opacity: 1; }
   /* Unread rows read heavier than read ones without changing the row geometry. */
   .sessionRow[data-unread] .sessionTitle { font-weight: var(--duya-weight-emphasis); color: var(--duya-text-primary); }
-  .sessionRow[data-unread] .statusDot { opacity: 1; }
 
   /* Rows keep the shared three-column trailing grid so controls line up with the header. */
   .sessionRow { position: relative; min-inline-size: 0; }

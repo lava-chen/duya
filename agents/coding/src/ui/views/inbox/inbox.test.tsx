@@ -170,7 +170,7 @@ it("keeps a task expanded through Finished and drains retained terminal pages", 
 it("opens running and finished child transcripts from Background tasks and returns to the parent", async () => {
   const protocol = "duya.coding/v1";
   const traits = ["duya.conversation/v1"];
-  const hub = fixtureSessionHub(actorId => {
+  const makeSession = (actorId: string) => {
     const store = fixtureSessionStore(actorId, protocol, actorId === "finished" ? "TERMINATED" : "ACTIVE", traits);
     const state = store.getSnapshot();
     if (actorId === "parent") {
@@ -191,9 +191,12 @@ it("opens running and finished child transcripts from Background tasks and retur
       }];
     }
     return { actorId, store };
-  });
+  };
+  const hub = fixtureSessionHub(makeSession);
+  const close = vi.fn(async () => {});
+  const readSession = vi.fn(async (actorId: string) => ({ store: makeSession(actorId).store, close }));
   await hub.openOrFocus("parent");
-  render(<UiShellHost activated={activateUi({})} hub={hub} />);
+  render(<UiShellHost activated={activateUi({})} hub={hub} readSession={readSession} />);
   const tasksButton = screen.getByRole("button", { name: "Background tasks", exact: true, expanded: false });
   expect(tasksButton.parentElement?.textContent).toBe("2");
   fireEvent.click(tasksButton);
@@ -205,8 +208,10 @@ it("opens running and finished child transcripts from Background tasks and retur
   for (const [role, id] of [["explorer", "running"], ["worker", "finished"]]) {
     fireEvent.click(inbox().getByRole("button", { name: `Open ${role} child session` }));
     expect(await screen.findByText(`Transcript from ${id}`)).toBeTruthy();
-    expect(hub.getSnapshot().activeActorId).toBe(id);
-    fireEvent.click(screen.getByRole("button", { name: "Back", exact: true }));
-    await waitFor(() => expect(hub.getSnapshot().activeActorId).toBe("parent"));
+    expect(hub.getSnapshot().activeActorId).toBe("parent");
+    expect(within(screen.getByRole("region", { name: "Subagent transcript" })).getByText(`Transcript from ${id}`)).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Back to background tasks", exact: true }));
+    expect(close).toHaveBeenCalled();
+    expect(readSession).toHaveBeenLastCalledWith(id);
   }
 });

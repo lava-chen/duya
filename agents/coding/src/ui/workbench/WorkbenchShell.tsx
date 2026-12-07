@@ -1,3 +1,4 @@
+import { PaneResizeHandle } from "@duya/ui/workspace";
 import { createPortal } from "react-dom";
 import { IconButton, ListItemLabel, ListRow, Menu, MenuItem } from "@duya/ui/primitives";
 import React, {
@@ -9,6 +10,7 @@ import React, {
   useRef,
   useState,
   useSyncExternalStore,
+  type CSSProperties,
   type ErrorInfo,
   type ReactNode,
 } from "react";
@@ -20,8 +22,8 @@ import type {
 } from "../extensions/types";
 import { useUiLocale } from "./runtime/locale";
 import styles from "./workbench-layout.module.css";
-import { useSessionTitles, visibleSessionTitle } from "./session-title";
 import { shellMessages } from "./messages";
+import { useSessionTitles } from "./session-title";
 import { SessionRail } from "./session-rail";
 import { CommandPalette, type PaletteItem } from "./command-palette";
 import { BACKGROUND_TASKS_PANEL } from "../extensions/panel-ids";
@@ -73,6 +75,7 @@ export function WorkbenchShell(props: WorkbenchShellProps) {
     processJobSession,
     sidebarHost,
     sessions: rawSessions = EMPTY_SESSIONS,
+    readSession,
     registry,
     theme,
     rawMode,
@@ -84,7 +87,7 @@ export function WorkbenchShell(props: WorkbenchShellProps) {
     hostActions,
     store: externalStore,
   } = props;
-  const sessions = useSessionTitles(rawSessions, projection);
+  const sessions = useSessionTitles(rawSessions, projection, readSession);
   const locale = useUiLocale();
   const labels = shellMessages(locale);
   const titleActions = sidebarHost?.titleActionsMount;
@@ -93,6 +96,10 @@ export function WorkbenchShell(props: WorkbenchShellProps) {
   const state = useSyncExternalStore(store.subscribe, store.getState, store.getState);
   const [branch, setBranch] = useState<string | null>(null);
   const [widePaneExpanded, setWidePaneExpanded] = useState(false);
+  const [drawerWidth, setDrawerWidth] = useState<number>();
+  const drawerId = useId();
+  const shellBody = useRef<HTMLDivElement>(null);
+  const clampDrawer = (width: number) => setDrawerWidth(Math.min(900, Math.max(240, Math.round(width))));
   const [shortcutNotice, setShortcutNotice] = useState<{ actorId: string; text: string; error?: boolean }>();
   const shortcutScope = useRef(processJobSession);
   shortcutScope.current = processJobSession;
@@ -159,6 +166,7 @@ export function WorkbenchShell(props: WorkbenchShellProps) {
       activeProjection: projection,
       processJobSession: processJobSession?.actorId === projection?.actorId ? processJobSession : undefined,
       sessions,
+      readSession,
       markdown,
       openPanel: (pageId, title, params) => {
         const page = registry.resolvePanelPage(pageId);
@@ -177,6 +185,7 @@ export function WorkbenchShell(props: WorkbenchShellProps) {
       projection,
       processJobSession,
       sessions,
+      readSession,
       markdown,
       registry,
       store,
@@ -205,7 +214,7 @@ export function WorkbenchShell(props: WorkbenchShellProps) {
   const canGoForward = store.canGoForward();
   const workspace = session?.workspace;
   const workspaceName = workspace?.split(/[\\/]/).filter(Boolean).at(-1) || workspace || null;
-  const title = props.newChat ? labels.newSession : visibleSessionTitle(session?.title, projection) || labels.codingSession;
+  const title = props.newChat ? labels.newSession : session?.title || labels.codingSession;
   useEffect(() => () => reportNavigation?.(), [reportNavigation]);
   useEffect(() => {
     reportNavigation?.({ title, sessionId: projection?.actorId, openSession });
@@ -270,7 +279,7 @@ export function WorkbenchShell(props: WorkbenchShellProps) {
 
   const paletteItems = useMemo(() => {
     const list: PaletteItem[] = [];
-    const seenSessions = [...sessions].sort((a, b) => b.updatedAtMs - a.updatedAtMs);
+    const seenSessions = sessions.filter(row => !row.parentActorId).sort((a, b) => b.updatedAtMs - a.updatedAtMs);
     if (onSelectSession) for (const session of seenSessions) {
       const title = session.title?.trim();
       list.push({
@@ -388,6 +397,8 @@ export function WorkbenchShell(props: WorkbenchShellProps) {
     <div
       data-duya-workbench="extension-driven"
       className={styles.workbench}
+      style={drawerWidth === undefined ? undefined : { "--coding-user-drawer-width": `${drawerWidth}px` } as CSSProperties}
+      data-drawer-resized={drawerWidth !== undefined || undefined}
       data-sidebar={!sidebarHost && state.sidebarOpen && sidebarSections.length > 0 ? "true" : "false"}
       data-host-sidebar={Boolean(sidebarHost)}
       data-session-toolbar={hostedToolbar || undefined}
@@ -432,7 +443,7 @@ export function WorkbenchShell(props: WorkbenchShellProps) {
         </div>
       </header>
 
-      <div className={styles.body}>
+      <div className={styles.body} ref={shellBody}>
         {sidebar && (sidebarHost ? createPortal(sidebar, sidebarHost.mount) : sidebar)}
 
         <main className={styles.stage} inert={railVisible && isWidePane && widePaneExpanded}>
@@ -444,9 +455,12 @@ export function WorkbenchShell(props: WorkbenchShellProps) {
         </main>
 
         {railVisible && (
-          <aside className={styles.drawer} data-duya-drawer={state.drawer ? "open" : overviewVisible ? "session" : "nav"}
+          <aside id={drawerId} className={styles.drawer} data-duya-drawer={state.drawer ? "open" : overviewVisible ? "session" : "nav"}
             data-inbox={state.drawer?.pageId === BACKGROUND_TASKS_PANEL || undefined}
             aria-label={overviewVisible ? railTitle : labels.panels}>
+            {state.drawer && !widePaneExpanded && <PaneResizeHandle label={labels.resizePanel} controls={drawerId}
+              bounds={shellBody} side="end" className={styles.drawerResize}
+              onResize={width => width === undefined ? setDrawerWidth(undefined) : clampDrawer(width)} />}
             {state.drawer && drawerTab ? (
               <>
                 <div className={styles.drawerHeader}>

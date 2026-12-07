@@ -1,5 +1,5 @@
 @layer duya.plugin {
-  .panel { --duya-menu-width: 21rem; }
+  .panel { --duya-menu-width: 25rem; max-height: min(70vh, 37rem); overflow-y: auto; }
   .trigger .ring {
     inline-size: var(--duya-icon-size-sm);
     block-size: var(--duya-icon-size-sm);
@@ -30,7 +30,18 @@
   .details i { display: inline-block; margin-inline-end: var(--duya-space-1); border-radius: 2px; inline-size: 8px; block-size: 8px; }
   .details [data-category="messages"] { --category: var(--duya-accent); }
   .details [data-category="system"] { --category: var(--duya-warning); }
-  .details [data-category="tools"] { --category: var(--duya-success); }
-  .details [data-category="mcpTools"] { --category: var(--duya-violet); }
+  .details [data-category="tools"] { --category: color-mix(in srgb, var(--duya-success) 70%, var(--duya-accent)); }
+  .details [data-category="mcpTools"] { --category: color-mix(in srgb, var(--duya-warning) 60%, var(--duya-danger)); }
+  .details [data-category="reserve"] { --category: var(--duya-text-secondary); }
+  .details [data-category="free"] { --category: var(--duya-control-off); }
+  .breakdown { margin-block-start: var(--duya-space-1); }
+  .breakdown summary { display: flex; align-items: center; justify-content: space-between; gap: var(--duya-space-2); cursor: pointer; min-block-size: 1.65rem; }
+  .breakdown summary::-webkit-details-marker { display: none; }
+  .breakdown summary > span:first-child { min-inline-size: 0; }
+  .breakdown details summary > span:first-child::before { content: "›"; display: inline-block; margin-inline-end: .35em; color: var(--duya-text-secondary); }
+  .breakdown details[open] summary > span:first-child::before { rotate: 90deg; }
+  .breakdown details p { margin: 0 0 var(--duya-space-1) var(--duya-space-3); }
+  .categoryCount { margin-inline-start: auto; text-align: end; white-space: nowrap; font-variant-numeric: tabular-nums; }
+  .categoryCount small { display: inline-block; min-inline-size: 5ch; margin-inline-start: var(--duya-space-1); color: var(--duya-text-secondary); font-size: inherit; }
   .error { padding: var(--duya-space-2); color: var(--duya-danger); }
 }

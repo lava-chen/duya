@@ -1,5 +1,5 @@
 @layer duya.plugin {
-  .group :global(.duya-tool-group > summary) { padding-inline: var(--duya-space-1); min-block-size: var(--duya-row-height); }
+  .group :global(.duya-tool-group > summary) { padding-inline: 0 var(--duya-space-1); min-block-size: var(--duya-row-height); }
   .group :global(.duya-tool-group > summary .duya-icon) { margin-inline-start: 0; rotate: -90deg; }
   .group :global(.duya-tool-group[open] > summary .duya-icon) { transform: none; rotate: 0deg; }
   .group[data-failed] :global(.duya-tool-group > summary .duya-icon) { color: var(--duya-danger); }
@@ -46,4 +46,32 @@
   }
   .fileLink:is(:hover, :focus-visible) { color: var(--duya-text-primary); text-decoration: underline; }
   .error { color: var(--duya-danger); }
+}
+
+
+@layer duya.plugin {
+  .editPreview { min-inline-size: 0; }
+  .editCounts { display: inline-flex; flex: none; gap: .4em; font-size: var(--duya-type-meta-size); font-variant-numeric: tabular-nums; }
+  .editCounts [data-change="add"] { color: var(--duya-success); }
+  .editCounts [data-change="remove"] { color: var(--duya-danger); }
+  .editPath { color: var(--duya-text-secondary); overflow-wrap: anywhere; font-size: var(--duya-type-meta-size); }
+  .editDiff {
+    max-block-size: 24rem;
+    margin-block-start: var(--duya-space-1);
+    overflow: auto;
+    border: 1px solid var(--duya-border-subtle);
+    border-radius: var(--duya-radius-md);
+    font: var(--duya-type-code-size)/var(--duya-type-code-leading) var(--duya-font-mono);
+    user-select: text;
+  }
+  .editLine { display: grid; grid-template-columns: 4ch 2ch minmax(0, 1fr); min-block-size: 1.4em; padding-inline: var(--duya-space-1); }
+  .editNumber { color: var(--duya-text-secondary); text-align: end; padding-inline-end: .6ch; user-select: none; }
+  .editLine code { font: inherit; white-space: pre-wrap; overflow-wrap: anywhere; }
+  .editLine[data-change="add"] { --edit-tone: var(--duya-success); }
+  .editLine[data-change="remove"] { --edit-tone: var(--duya-danger); }
+  .editLine:not([data-change="context"]) {
+    box-shadow: inset 3px 0 var(--edit-tone);
+    background: color-mix(in srgb, var(--edit-tone) 19%, transparent);
+  }
+  .editLine mark { color: inherit; background: color-mix(in srgb, var(--edit-tone) 32%, transparent); }
 }

@@ -16,8 +16,30 @@ export function ContextUsageDetails({ usage, locale }: { usage: Usage; locale: s
   const labels = {
     messages: t("Messages", "消息"),
     mcpTools: t("MCP tool definitions", "MCP 工具定义"),
-    tools: t("Other tool definitions", "其他工具定义"),
+    tools: t("System tool definitions", "内置工具定义"),
     system: t("System instructions", "系统指令"),
+    reserve: t("Reserved capacity", "预留容量"),
+    free: t("Available input space", "剩余输入空间"),
+  };
+  const window = usage?.window;
+  const estimate = usage?.estimatedInput;
+  const limit = usage?.inputLimit;
+  const bounded = window !== undefined && estimate !== undefined && limit !== undefined && limit <= window;
+  const parts = [
+    ...(usage?.categories ?? []),
+    ...(bounded ? [
+      { key: "reserve" as const, tokens: Math.max(0, window - Math.max(limit, estimate)) },
+      { key: "free" as const, tokens: Math.max(0, limit - estimate) },
+    ] : []),
+  ];
+  const denominator = window ?? estimate;
+  const explain = {
+    messages: t("Conversation and tool-result messages included in the last request.", "最近一次请求送出的会话消息及工具结果。"),
+    mcpTools: t("MCP definitions sent with the last request. Per-tool token counts were not recorded.", "最近一次随请求发送的 MCP 工具定义；没有记录单个工具的 Token。"),
+    tools: t("Non-MCP tool definitions. Per-tool token counts were not recorded.", "非 MCP 工具定义；没有记录单个工具的 Token。"),
+    system: t("System prompt and any instructions included in it. Skills and memory were not recorded separately.", "系统提示词及并入其中的指令；技能和记忆文件没有单独计量。"),
+    reserve: t("Window capacity outside the configured input budget, including output and safety margin.", "窗口中不分配给输入的空间，包括输出和安全余量。"),
+    free: t("Configured input ceiling minus estimated input. Not a prediction of the next request.", "配置的输入上限减去本次估算用量，不代表下一轮一定还能用这么多。"),
   };
   return <div className={styles.details}>
     <header>
@@ -38,12 +60,18 @@ export function ContextUsageDetails({ usage, locale }: { usage: Usage; locale: s
         </dl>
         {usage.categories.length > 0 && <>
           <h3>{t("Estimated input breakdown", "估算的输入构成")}</h3>
-          <div className={styles.bar} aria-hidden="true">{usage.categories.map(item =>
+          <div className={styles.bar} aria-hidden="true">{parts.filter(item => item.tokens > 0).map(item =>
             <span key={item.key} data-category={item.key} style={{ flexGrow: item.tokens }} />)}</div>
-          <dl>{usage.categories.map(item => <div key={item.key}>
-            <dt><i data-category={item.key} />{labels[item.key]}</dt>
-            <dd>{format.format(item.tokens)}</dd>
-          </div>)}</dl>
+          <div className={styles.breakdown}>{parts.map(item => <details key={item.key}>
+            <summary>
+              <span><i data-category={item.key} />{labels[item.key]}</span>
+              <span className={styles.categoryCount}>{format.format(item.tokens)}
+                {denominator ? <small>{percent.format(item.tokens / denominator)}</small> : null}</span>
+            </summary>
+            <p>{explain[item.key]}</p>
+          </details>)}</div>
+          <p>{window ? t("Percentages use the full model window.", "占比以整个模型窗口为分母。")
+            : t("Percentages use estimated input because the window size is unknown.", "未记录窗口大小，占比以估算输入为分母。")}</p>
         </>}
         {usage.inputLimit !== undefined && <dl className={styles.limits}>
           <div><dt>{t("Configured input ceiling", "输入预算上限")}</dt><dd>{format.format(usage.inputLimit)}</dd></div>

@@ -7,12 +7,12 @@
  * so the grouping rules stay testable without a DOM.
  */
 import { useSyncExternalStore } from "react";
-import type { SessionSummary } from "@duya/plugin/session";
+import type { CodingSessionSummary as SessionSummary } from "../../extensions/types";
 
 export type SessionGroupBy = "workspace" | "recency" | "status";
 export type SessionSortBy = "updated" | "status" | "created" | "title";
 export type GroupSortBy = "updated" | "name";
-export type SessionStatusBucket = "running" | "failed" | "idle" | "draft" | "ended";
+export type SessionStatusBucket = "running" | "waiting" | "failed" | "idle" | "draft" | "ended";
 
 export interface SessionViewState {
   readonly groupBy: SessionGroupBy;
@@ -56,30 +56,22 @@ const DEFAULT_STATE: SessionViewState = {
 const STORAGE_KEY = "duya.coding.session-view.v1";
 
 /** Buckets ordered the way the status filter menu lists them. */
-export const STATUS_BUCKETS: readonly SessionStatusBucket[] = ["running", "failed", "idle", "draft", "ended"];
+export const STATUS_BUCKETS: readonly SessionStatusBucket[] = ["running", "waiting", "failed", "idle", "draft", "ended"];
 
 const STATUS_RANK: Readonly<Record<SessionStatusBucket, number>> = {
-  running: 0, failed: 1, idle: 2, draft: 3, ended: 4,
+  running: 0, waiting: 1, failed: 2, idle: 3, draft: 4, ended: 5,
 };
 
 export type RecencyBucket = "today" | "yesterday" | "week" | "older";
 const RECENCY_ORDER: readonly RecencyBucket[] = ["today", "yesterday", "week", "older"];
 
-export function statusBucket(session: SessionSummary, runningActorId?: string | null): SessionStatusBucket {
-  if (runningActorId && session.actorId === runningActorId) return "running";
-  switch (session.status) {
-    case "ACTIVE":
-    case "STARTING":
-      return "running";
-    case "FAILED":
-      return "failed";
-    case "PARKED":
-      return "idle";
-    case "CREATED":
-      return "draft";
-    default:
-      return "ended";
-  }
+export function statusBucket(session: SessionSummary): SessionStatusBucket {
+  if (session.status === "FAILED") return "failed";
+  if (session.status === "TERMINATED" || session.status === "STOPPING") return "ended";
+  if (session.activity === "waiting") return "waiting";
+  if (session.status === "CREATED") return "draft";
+  if (session.activity === "running" && session.status !== "PARKED") return "running";
+  return "idle";
 }
 
 export function recencyBucket(updatedAtMs: number, now: number): RecencyBucket {
@@ -109,7 +101,6 @@ export interface SessionGroup {
 
 export interface BuildGroupsOptions {
   readonly now: number;
-  readonly runningActorId?: string | null;
   /** Resolved display title, so search matches what the user actually sees. */
   readonly titleOf: (session: SessionSummary) => string;
 }
@@ -119,14 +110,14 @@ function matchesQuery(session: SessionSummary, needle: string, title: string): b
   return title.toLowerCase().includes(needle) || (session.workspace ?? "").toLowerCase().includes(needle);
 }
 
-function compareSessions(a: SessionSummary, b: SessionSummary, sortBy: SessionSortBy, runningActorId?: string | null): number {
+function compareSessions(a: SessionSummary, b: SessionSummary, sortBy: SessionSortBy): number {
   switch (sortBy) {
     case "created":
       return b.createdAtMs - a.createdAtMs;
     case "title":
       return a.title?.localeCompare(b.title ?? "") ?? 0;
     case "status":
-      return STATUS_RANK[statusBucket(a, runningActorId)] - STATUS_RANK[statusBucket(b, runningActorId)]
+      return STATUS_RANK[statusBucket(a)] - STATUS_RANK[statusBucket(b)]
         || b.updatedAtMs - a.updatedAtMs;
     default:
       return b.updatedAtMs - a.updatedAtMs;
@@ -147,7 +138,7 @@ export function buildSessionGroups(
   const visible = sessions.filter((session) => {
     if (!state.showArchived && archived.has(session.actorId)) return false;
     if (!state.showSubagents && session.parentActorId) return false;
-    const bucket = statusBucket(session, options.runningActorId);
+    const bucket = statusBucket(session);
     if (!state.showEnded && bucket === "ended") return false;
     if (statusFilter.size > 0 && !statusFilter.has(bucket)) return false;
     if (workspaceFilter.size > 0 && !workspaceFilter.has(session.workspace ?? "")) return false;
@@ -160,7 +151,7 @@ export function buildSessionGroups(
     let value: string;
     if (kind === "workspace") value = session.workspace ?? "";
     else if (kind === "recency") value = recencyBucket(session.updatedAtMs, options.now);
-    else value = statusBucket(session, options.runningActorId);
+    else value = statusBucket(session);
     const key = `${kind}:${value}`;
     const bucket = buckets.get(key);
     if (bucket) bucket.items.push(session);
@@ -171,7 +162,7 @@ export function buildSessionGroups(
     key,
     kind: bucket.kind,
     value: bucket.value,
-    items: [...bucket.items].sort((a, b) => compareSessions(a, b, state.sortBy, options.runningActorId)),
+    items: [...bucket.items].sort((a, b) => compareSessions(a, b, state.sortBy)),
   }));
 
   // Recency and status read as an ordered scale; only workspace groups are sortable.

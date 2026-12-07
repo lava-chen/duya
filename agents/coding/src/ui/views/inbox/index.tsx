@@ -4,9 +4,10 @@ import { projectSubagentTasks } from "../../../presentation/subagents";
 import { SubagentTaskCard } from "../../subagent-task-card";
 import type { SessionProjection } from "../../../presentation/projection";
 import { BACKGROUND_TASKS_PANEL } from "../../extensions/panel-ids";
-import type { ProcessJobSession, UiExtension } from "../../extensions/types";
+import type { ProcessJobSession, UiExtension, UiWorkbenchContext } from "../../extensions/types";
 import { useUiLocale } from "../../workbench/runtime/locale";
 import { inboxItems, processJobId, type InboxItem, type Status } from "../../workbench/runtime/inbox-items";
+import { SubagentTranscript } from "./subagent-transcript";
 import { LiveJob } from "./live-job";
 import styles from "./inbox.module.css";
 
@@ -29,14 +30,16 @@ function backgroundTasks(projection: SessionProjection | null) {
   return { children, items: durable.filter(item => !receipts.has(item.id)), receipts };
 }
 
-function InboxPanel({ projection, processJobSession, openSession }: {
+function InboxPanel({ projection, processJobSession, ctx, initialChild }: {
   projection: SessionProjection | null;
   processJobSession?: ProcessJobSession;
-  openSession?: (actorId: string) => Promise<void> | void;
+  ctx: UiWorkbenchContext;
+  initialChild?: string;
 }) {
   const locale = useUiLocale();
   const zh = locale.toLowerCase().startsWith("zh");
   const [activeId, setActiveId] = useState<string>();
+  const [childId, setChildId] = useState(initialChild);
   const listId = useId();
   const listRef = useRef<HTMLElement>(null);
   const { children, items, receipts } = backgroundTasks(projection);
@@ -44,7 +47,7 @@ function InboxPanel({ projection, processJobSession, openSession }: {
   const busyChildren = children.filter(isBusy);
   const doneChildren = children.filter(task => !isBusy(task));
   const childRow = (task: (typeof children)[number]) => <SubagentTaskCard key={`subagent:${task.actorId}:${task.taskId ?? ""}`}
-    task={task} chinese={zh} openSession={openSession} legacySummary={receipts.get(`subagent:${task.actorId}`)?.detail} />;
+    task={task} chinese={zh} openSession={ctx.readSession ? setChildId : undefined} legacySummary={receipts.get(`subagent:${task.actorId}`)?.detail} />;
   const running = items.filter(item => item.status === "running");
   const finished = items.filter(item => item.status !== "running");
   const selected = items.find(item => item.id === activeId);
@@ -72,8 +75,23 @@ function InboxPanel({ projection, processJobSession, openSession }: {
       summary={row(item, "chevron")} detail={detail(item, Boolean(processJobSession?.processJobs && processJobId(item)))} />
       : <button type="button" className={styles.row} id={`${listId}-${item.id}`} onClick={() => setActiveId(item.id)}>{row(item, "chevron")}</button>}
   </li>;
+  // A panel link may refer to a nested child from the inspector as well as
+  // a directly projected task. Never turn an arbitrary ID into a transcript.
+  const descendants = new Set(children.map(child => child.actorId));
+  const reachable = [projection?.actorId, ...descendants];
+  while (reachable.length) {
+    const parent = reachable.pop();
+    if (!parent) continue;
+    for (const row of ctx.sessions) {
+      if (row.parentActorId !== parent || descendants.has(row.actorId) || row.actorId === projection?.actorId) continue;
+      descendants.add(row.actorId);
+      reachable.push(row.actorId);
+    }
+  }
   return <section aria-label={inboxTitle(locale)} className={styles.inbox} ref={listRef}>
-    {selected ? <div>
+    {childId && descendants.has(childId)
+      ? <SubagentTranscript key={childId} actorId={childId} ctx={ctx} zh={zh} back={() => setChildId(undefined)} />
+      : selected ? <div>
       <div className={styles.detailHeader}><IconButton icon="back" autoFocus label={zh ? "返回任务" : "Back to tasks"}
         onClick={() => {
           const previous = `${listId}-${selected.id}`;
@@ -98,7 +116,11 @@ function InboxPanel({ projection, processJobSession, openSession }: {
 export function createInboxUiExtension(): UiExtension {
   return { name: "builtin.ui.inbox", register(api) {
     api.registerPanelPage?.({ id: BACKGROUND_TASKS_PANEL, title: "Background tasks", localizeTitle: inboxTitle, icon: "backgroundTasks",
-      render: (_tab, ctx) => <InboxPanel key={ctx.activeActorId} projection={ctx.activeProjection} processJobSession={ctx.processJobSession} openSession={ctx.selectSession} /> });
+      render: (tab, ctx) => {
+        const child = typeof tab.params?.actorId === "string" ? tab.params.actorId : undefined;
+        return <InboxPanel key={`${ctx.activeActorId}:${child ?? ""}`} projection={ctx.activeProjection}
+          processJobSession={ctx.processJobSession} ctx={ctx} initialChild={child} />;
+      } });
     api.registerRailAction?.({ id: BACKGROUND_TASKS_PANEL, label: "Background tasks", localizeLabel: inboxTitle, pageId: BACKGROUND_TASKS_PANEL, icon: "backgroundTasks",
       badge: ctx => {
         const { children, items } = backgroundTasks(ctx.activeProjection);

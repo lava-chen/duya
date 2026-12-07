@@ -26,6 +26,7 @@
     gap: var(--duya-space-2);
     flex: none;
     block-size: var(--duya-header-height);
+    border-block-end: 1px solid var(--duya-border-subtle);
     padding-inline: var(--duya-space-2);
   }
 
@@ -292,4 +293,26 @@
     font-size: .75rem; color: var(--duya-text-secondary); background: var(--duya-bg-surface);
   }
   .shortcutNotice[data-error="true"] { color: var(--duya-danger); }
+}
+
+
+@layer duya.plugin {
+  .workbench[data-session-toolbar="true"] { border-block-start: 1px solid var(--duya-border-subtle); }
+  .drawer { position: relative; }
+  .drawerResize {
+    position: absolute;
+    z-index: 3;
+    inset-block: 0;
+    inset-inline-start: 0;
+    inline-size: 7px;
+  }
+  .drawerResize::after { inset-inline-start: 0; }
+  @container coding-workbench (min-width: 54rem) {
+    .workbench[data-drawer="open"][data-drawer-resized]:not([data-wide-pane="expanded"]) .body {
+      --coding-drawer-width: clamp(15rem, var(--coding-user-drawer-width), min(60%, 56rem));
+    }
+  }
+  @container coding-workbench (max-width: 54rem) {
+    .drawerResize { display: none; }
+  }
 }

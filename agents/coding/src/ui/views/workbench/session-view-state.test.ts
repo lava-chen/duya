@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import type { SessionSummary } from "@duya/plugin/session";
+import type { CodingSessionSummary as SessionSummary } from "../../extensions/types";
 import {
   buildSessionGroups, isUnread, recencyBucket, statusBucket,
   type SessionViewState,
@@ -42,19 +42,21 @@ const base: SessionViewState = {
   readAllAt: 0,
 };
 
-const options = { now: NOW, runningActorId: null, titleOf: (item: SessionSummary) => item.title ?? "" };
+const options = { now: NOW, titleOf: (item: SessionSummary) => item.title ?? "" };
 
 describe("statusBucket", () => {
   it("maps actor status onto the sidebar buckets", () => {
-    expect(statusBucket(session({ actorId: "a", status: "ACTIVE" }))).toBe("running");
+    expect(statusBucket(session({ actorId: "a", status: "ACTIVE" }))).toBe("idle");
     expect(statusBucket(session({ actorId: "a", status: "FAILED" }))).toBe("failed");
     expect(statusBucket(session({ actorId: "a", status: "PARKED" }))).toBe("idle");
     expect(statusBucket(session({ actorId: "a", status: "CREATED" }))).toBe("draft");
     expect(statusBucket(session({ actorId: "a", status: "TERMINATED" }))).toBe("ended");
   });
 
-  it("lets the live projection override a stale summary status", () => {
-    expect(statusBucket(session({ actorId: "a", status: "TERMINATED" }), "a")).toBe("running");
+  it("uses the turn phase rather than inferring work from an active lease", () => {
+    expect(statusBucket(session({ actorId: "background", activity: "running" }))).toBe("running");
+    expect(statusBucket(session({ actorId: "paused", status: "PARKED", activity: "waiting" }))).toBe("waiting");
+    expect(statusBucket(session({ actorId: "ended", status: "TERMINATED", activity: "running" }))).toBe("ended");
   });
 });
 
@@ -69,7 +71,7 @@ describe("recencyBucket", () => {
 
 describe("buildSessionGroups", () => {
   const sessions = [
-    session({ actorId: "a", workspace: "/repo/duya", updatedAtMs: NOW - 60_000 }),
+    session({ actorId: "a", activity: "running", workspace: "/repo/duya", updatedAtMs: NOW - 60_000 }),
     session({ actorId: "b", workspace: "/repo/duya", updatedAtMs: NOW - 120_000, status: "FAILED" }),
     session({ actorId: "c", workspace: "/repo/notes", updatedAtMs: NOW - 3 * DAY, status: "TERMINATED" }),
     session({ actorId: "d", workspace: "/repo/duya", parentActorId: "a", updatedAtMs: NOW - 30_000 }),
@@ -88,7 +90,7 @@ describe("buildSessionGroups", () => {
 
   it("orders status groups by urgency", () => {
     const groups = buildSessionGroups(sessions, { ...base, groupBy: "status" }, options);
-    expect(groups.map((group) => group.value)).toEqual(["running", "failed", "ended"]);
+    expect(groups.map((group) => group.value)).toEqual(["running", "failed", "idle", "ended"]);
   });
 
   it("hides sub-agent and ended sessions when the display toggles are off", () => {

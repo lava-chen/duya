@@ -2,8 +2,10 @@ import React from "react";
 import { AnsiOutput, ToolTimelineGroup, ToolTimelineItem } from "@duya/ui/agent";
 import type { StateEntryRecord } from "@duya-ai/protocol";
 import { isConversationEntryData, type ConversationToolResultEntry } from "../../../protocol.js";
+import type { EphemeralCallState } from "../../../presentation/projection";
 import type { UiRenderContext } from "../../extensions/rendering";
 import styles from "./tool-groups.module.css";
+import { EditCounts, EditPreview, editPreview, writePreview } from "./edit-preview";
 import { workspaceFilePath } from "../workspace-file-path";
 
 type ToolRow = {
@@ -13,8 +15,8 @@ type ToolRow = {
   result?: ConversationToolResultEntry;
 };
 
-type Segment =
-  | { kind: "entry"; entry: StateEntryRecord; key: string }
+type DurableSegment =
+  | { kind: "entry"; entry: StateEntryRecord; key: string; reasoning?: boolean }
   | { kind: "tools"; key: string; rows: ToolRow[] };
 
 function record(value: unknown): Record<string, unknown> | undefined {
@@ -27,8 +29,8 @@ function text(data: Record<string, unknown> | undefined, ...keys: string[]): str
 
 // Pair each tool call with its committed result without moving the surrounding
 // prose. A call followed by a result stays one row even if the result arrives later.
-export function groupCodingTools(entries: readonly StateEntryRecord[]): Segment[] {
-  const segments: Segment[] = [];
+export function groupCodingTools(entries: readonly StateEntryRecord[]): DurableSegment[] {
+  const segments: DurableSegment[] = [];
   let run: ToolRow[] | undefined;
   const awaiting = new Map<string, ToolRow[]>();
   const appendTool = (row: ToolRow) => {
@@ -53,7 +55,7 @@ export function groupCodingTools(entries: readonly StateEntryRecord[]): Segment[
       const turn = record(entry.data);
       for (const [index, block] of data.content.entries()) {
         if (block?.type === "tool_use" && typeof block.id === "string" && typeof block.name === "string") {
-          const row = { key: `${entry.entry_id}:call:${index}`, name: block.name, input: record(block.input) };
+          const row = { key: typeof turn?.sourceCallId === "string" ? `${turn.sourceCallId}:${block.id}` : `${entry.entry_id}:call:${index}`, name: block.name, input: record(block.input) };
           appendTool(row);
           const queued = awaiting.get(block.id) ?? [];
           queued.push(row);
@@ -63,7 +65,7 @@ export function groupCodingTools(entries: readonly StateEntryRecord[]): Segment[
           const part = { ...entry, data: { ...turn, content: [block] } as unknown as StateEntryRecord["data"] };
           // Keep reasoning inspectable, but only visible prose ends an assistant tool run.
           if (block.type === "text") plain(part, key);
-          else segments.push({ kind: "entry", key, entry: part });
+          else segments.push({ kind: "entry", key, entry: part, reasoning: true });
         }
       }
     } else if (data.kind === "conversation.tool_result"
@@ -76,6 +78,52 @@ export function groupCodingTools(entries: readonly StateEntryRecord[]): Segment[
     } else {
       if (data.kind === "conversation.user_msg" && !data.isSteer) awaiting.clear();
       plain(entry);
+    }
+  }
+  return segments;
+}
+
+type ToolStreamSegment = DurableSegment | { kind: "model"; key: string; stream: EphemeralCallState };
+
+export function appendStreamingTools(
+  durable: DurableSegment[], streams: readonly EphemeralCallState[],
+): ToolStreamSegment[] {
+  if (!streams.length) return durable;
+  const segments: ToolStreamSegment[] = [...durable];
+  let groupIndex = durable.findLastIndex(segment => segment.kind === "tools" || !segment.reasoning);
+  if (durable[groupIndex]?.kind !== "tools") groupIndex = -1;
+  const emit = (stream: EphemeralCallState, key: string, text: string, thinking: string) => {
+    segments.push({ kind: "model", key, stream: { ...stream, text, thinking, toolCalls: {} } });
+  };
+  for (const stream of streams) {
+    if (stream.thinking) emit(stream, `${stream.callId}:thinking`, "", stream.thinking);
+    const order = stream.displayOrder ?? [
+      ...(stream.text ? [{ kind: "text" as const, text: stream.text }] : []),
+      ...Object.keys(stream.toolCalls).map(id => ({ kind: "tool" as const, id })),
+    ];
+    for (const [index, part] of order.entries()) {
+      if (part.kind === "text") {
+        if (part.text.trim()) {
+          groupIndex = -1;
+          emit(stream, `${stream.callId}:text:${index}`, part.text, "");
+        }
+        continue;
+      }
+      const call = stream.toolCalls[part.id];
+      if (!call) continue;
+      const key = `${stream.callId}:${part.id}`;
+      let input: ToolRow["input"];
+      try { input = record(JSON.parse(call.argsText)); } catch { /* arguments are still streaming */ }
+      const row = { key, name: call.name || "tool", input };
+      const previous = segments[groupIndex];
+      if (previous?.kind === "tools") {
+        if (!previous.rows.some(item => item.key === key)) {
+          segments[groupIndex] = { ...previous, rows: [...previous.rows, row] };
+        }
+      } else {
+        groupIndex = segments.length;
+        segments.push({ kind: "tools", key, rows: [row] });
+      }
     }
   }
   return segments;
@@ -141,9 +189,22 @@ export function CodingToolGroup({ rows, zh, ctx, workspace, openFile }: {
   openFile?: (path: string, line?: number) => void;
 }) {
   const summary = summaryFor(rows, zh);
+  const writtenHint = zh ? "Write 统计写入内容行数，不代表文件净增行数" : "Write counts lines written, not net lines added";
+  const edits = rows.map(row => {
+    if (row.result?.ok === false) return;
+    if (row.name === "edit") return editPreview(row.input);
+    if (row.name === "write") return writePreview(row.input?.data);
+  });
+  const totals = edits.reduce((sum, edit, index) => {
+    if (edit?.exact && rows[index].result?.ok && rows[index].input?.replaceAll !== true) {
+      sum.additions += edit.additions;
+      sum.removals += edit.removals;
+    }
+    return sum;
+  }, { additions: 0, removals: 0 });
   return <div className={styles.group} data-duya-tool-run data-failed={rows.some(row => row.result?.ok === false) || undefined}>
-    <ToolTimelineGroup summary={summary}>
-      {rows.map(row => {
+    <ToolTimelineGroup summary={summary} meta={totals.additions || totals.removals ? <EditCounts {...totals} hint={rows.some(row => row.name === "write" && row.result?.ok) ? writtenHint : undefined} /> : undefined}>
+      {rows.map((row, index) => {
         const result = row.result;
         const failed = result?.ok === false;
         const { word, subject } = labelFor(row, zh);
@@ -153,17 +214,20 @@ export function CodingToolGroup({ rows, zh, ctx, workspace, openFile }: {
         const file = workspace && toolPath ? workspaceFilePath(toolPath, workspace) : undefined;
         const from = row.name === "read" ? row.input?.startLine : undefined;
         const line = typeof from === "number" && Number.isSafeInteger(from) && from > 0 ? from : undefined;
-        return <ToolTimelineItem key={row.key} label={word} summary={subject}
+        const edit = edits[index];
+        return <ToolTimelineItem key={row.key} meta={edit?.exact && (edit.additions || edit.removals)
+          ? <EditCounts {...edit} hint={row.name === "write" ? writtenHint : undefined} /> : undefined} label={word} summary={subject}
           status={failed ? "error" : result ? "success" : "pending"}
           statusLabel={failed ? (zh ? "失败" : "Failed") : undefined} defaultOpen={false}>
-          {file && openFile && <button type="button" className={styles.fileLink} onClick={() => openFile(file, line)}
+          {!edit && file && openFile && <button type="button" className={styles.fileLink} onClick={() => openFile(file, line)}
             title={file}>{zh ? "打开文件" : "Open file"} · {subject}</button>}
           {command && <pre className={styles.command}><code>{command}</code></pre>}
           {failed && result.error && <div className={styles.error}>{result.error}</div>}
-          {result ? (
+          {edit && <EditPreview preview={edit} write={row.name === "write"} path={toolPath} open={file && openFile ? () => openFile(file) : undefined} zh={zh} />}
+          {!edit && (result ? (
             known ? <AnsiOutput text={outputFor(result) || (zh ? "无输出" : "No output")} />
               : ctx.renderToolResult(result)
-          ) : <span>{zh ? "暂无结果" : "No result yet"}</span>}
+          ) : <span>{zh ? "暂无结果" : "No result yet"}</span>)}
           {result?.offloadedPath && <code>{result.offloadedPath}</code>}
         </ToolTimelineItem>;
       })}

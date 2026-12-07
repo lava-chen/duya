@@ -1,0 +1,25 @@
+@layer duya.plugin {
+  .bubble {
+    background: color-mix(in srgb, var(--duya-accent) 10%, var(--duya-bg-surface));
+    border-color: color-mix(in srgb, var(--duya-accent) 26%, var(--duya-border-subtle));
+  }
+  .viewport {
+    max-block-size: min(11rem, 32vh);
+    min-inline-size: 0;
+    overflow: auto;
+    overflow-wrap: anywhere;
+  }
+  .viewport[data-expanded="true"] { max-block-size: min(25rem, 55vh); }
+  .viewport[data-overflow="true"] { overscroll-behavior: contain; }
+  .content { display: flow-root; min-inline-size: 0; }
+  .toggle {
+    margin-block-start: var(--duya-space-1);
+    padding: 0;
+    border: 0;
+    background: transparent;
+    color: var(--duya-text-secondary);
+    font-size: var(--duya-type-meta-size);
+    cursor: pointer;
+  }
+  .toggle:hover { text-decoration: underline; }
+}

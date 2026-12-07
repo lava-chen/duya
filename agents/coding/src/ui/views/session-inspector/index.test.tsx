@@ -47,7 +47,7 @@ it("shows the descendant tree, completed tool input and output, and usage", asyn
   expect(screen.getByText("Context window unavailable")).toBeTruthy();
 });
 
-it("navigates a child session through the session hub", async () => {
+it("opens a child in a read-only panel without changing the focused session", async () => {
   const { waitFor } = await import("@testing-library/react");
   const summary = (actorId: string, parentActorId: string | null) => ({ actorId, parentActorId, title: actorId, protocol: null, traits: [], status: "ACTIVE" as const, workspace: "/repo", cpSeq: 0, forkedFromActorId: null, createdAtMs: 0, updatedAtMs: 0 });
   const hub = fixtureSessionHub(
@@ -55,9 +55,11 @@ it("navigates a child session through the session hub", async () => {
     [summary("main", null), summary("child", "main")],
   );
   await hub.refreshSummaries(); await hub.openOrFocus("main");
-  const view = render(<UiShellHost activated={activateUi({})} hub={hub} />);
+  const readSession = async (actorId: string) => ({ store: fixtureSessionStore(actorId, null), async close() {} });
+  const view = render(<UiShellHost activated={activateUi({})} hub={hub} readSession={readSession} />);
   await openSessionDetails();
   fireEvent.click(screen.getByText("child · ACTIVE"));
-  await waitFor(() => expect(hub.getSnapshot().activeActorId).toBe("child"));
+  await waitFor(() => expect(screen.getByRole("region", { name: "Subagent transcript" })).toBeTruthy());
+  expect(hub.getSnapshot().activeActorId).toBe("main");
   view.unmount(); await hub.dispose();
 });

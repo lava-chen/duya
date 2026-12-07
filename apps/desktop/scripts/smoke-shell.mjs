@@ -94,7 +94,7 @@ try {
       ].map(event => `data: ${JSON.stringify(event)}\n\n`).join(""), { headers: { "content-type": "text/event-stream" } });
       },
     });
-    assert.deepEqual(codingHost.registeredHarnesses, ["duya-coding"]);
+    assert.ok(codingHost.registeredHarnesses.includes("duya-coding"));
   }
   if (mode === "attached" || mode === "legacy") await boot(mode === "attached");
   if (mode === "stale") {
@@ -123,6 +123,18 @@ try {
   const appMenu = toolbar.getByRole("button", { name: "App menu", exact: true });
   await expect(controls).toHaveCSS("-webkit-app-region", "drag");
   await expect(appMenu).toHaveCSS("-webkit-app-region", "no-drag");
+  const leftResize = win.getByRole("separator", { name: "Resize left sidebar" });
+  const geometry = await leftResize.boundingBox();
+  if (geometry) {
+    const previous = (await nav.boundingBox()).width;
+    await win.mouse.move(geometry.x + geometry.width / 2, geometry.y + 25);
+    await win.mouse.down();
+    await win.mouse.move(geometry.x + 65, geometry.y + 25, { steps: 8 });
+    await win.mouse.up();
+    await expect.poll(async () => (await nav.boundingBox()).width).toBeGreaterThan(previous + 30);
+    await expect(leftResize).toHaveCSS("background-color", "rgba(0, 0, 0, 0)");
+    await leftResize.press("Home");
+  }
   const sidebarBody = nav.locator(".duya-sidebar-body");
   await sidebarBody.evaluate(node => {
     const spacer = document.createElement("div");
@@ -279,6 +291,18 @@ try {
     });
     await win.keyboard.press("Escape");
     await expect(composer).toHaveCSS("user-select", "text");
+    await expect.poll(() => composer.evaluate(node => {
+      const left = node.parentElement.querySelector('[data-slot="leading"] button')?.getBoundingClientRect();
+      const right = node.parentElement.querySelector('button[type="submit"]')?.getBoundingClientRect();
+      const box = node.parentElement.getBoundingClientRect();
+      const radius = parseFloat(getComputedStyle(node.parentElement).borderBottomLeftRadius);
+      return Boolean(left && right
+        && Math.abs(left.left + left.width / 2 - box.left - radius) < 1
+        && Math.abs(box.right - right.left - right.width / 2 - radius) < 1
+        && Math.abs(box.bottom - left.top - left.height / 2 - radius) < 1
+        && Math.abs(box.bottom - right.top - right.height / 2 - radius) < 1);
+    })).toBe(true);
+
     await composer.fill("Respond briefly.");
     await composer.selectText();
     assert.equal(await composer.evaluate(el => el.value.slice(el.selectionStart, el.selectionEnd)), "Respond briefly.");
@@ -409,13 +433,30 @@ try {
 
     const approval = win.getByRole("region", { name: "Tool approval" });
     for (const [button, status] of [["Deny", "DENIED"], ["Allow once", "APPROVED"]]) {
-      nextToolCall = `printf '%s' '${status.toLowerCase()} fixture'`;
+      const command = `printf '%s' '${status.toLowerCase()} fixture'${status === "APPROVED" ? " # " + "wide-command-".repeat(60) : ""}`;
+      nextToolCall = command;
       await composer.fill(`Test ${status.toLowerCase()} via desktop.`);
       await win.getByRole("button", { name: "Send", exact: true }).click();
       await expect(approval).toBeVisible({ timeout: 15_000 });
+      const stop = win.getByRole("button", { name: "Stop", exact: true });
+      await expect(stop).toBeVisible();
+      assert.equal(await stop.evaluate(node => {
+        const button = node.getBoundingClientRect();
+        const square = node.firstElementChild.getBoundingClientRect();
+        return square.width === square.height && square.width === 10
+          && Math.abs(button.x + button.width / 2 - square.x - square.width / 2) < 1
+          && Math.abs(button.y + button.height / 2 - square.y - square.height / 2) < 1;
+      }), true);
+
       const toolSummary = win.locator(".duya-tool-group > summary").last();
       await expect(toolSummary).toHaveCSS("font-size", "13px");
-      await expect(approval.getByText(nextToolCall ?? `printf '%s' '${status.toLowerCase()} fixture'`, { exact: true })).toBeVisible();
+      assert.equal(await toolSummary.evaluate(node => {
+        const timeline = node.closest("[data-duya-timeline]");
+        const prose = timeline?.querySelector('[data-duya-entry="conversation.assistant_turn"] [data-duya-markdown]');
+        return Boolean(prose && Math.abs(node.firstElementChild.getBoundingClientRect().left - prose.getBoundingClientRect().left) < 1);
+      }), true);
+
+      await expect(approval.getByText(command, { exact: true })).toBeVisible();
       const [trap] = (await codingHost.client.traps.list(summary.actorId, "OPEN")).traps;
       assert.ok(trap);
       await approval.getByRole("button", { name: button, exact: true }).click();
@@ -425,6 +466,32 @@ try {
       // A ready Coding session can keep its actor lease; the UI becomes sendable after the turn finishes.
       await expect(win.getByRole("button", { name: "Send", exact: true })).toBeVisible({ timeout: 15_000 });
     }
+    const backgroundButton = win.getByRole("button", { name: "Background tasks", exact: true });
+    await backgroundButton.click();
+    const narrowTasks = win.getByRole("region", { name: "Background tasks", exact: true });
+    const wideCommand = narrowTasks.locator("summary").filter({ hasText: "wide-command-" });
+    await expect(wideCommand).toHaveCount(1);
+    await expect.poll(() => wideCommand.evaluate(row => {
+      const region = row.closest("section");
+      const label = row.querySelector("span[title]");
+      const status = row.querySelector("[data-status]");
+      return Boolean(region && label && status && label.scrollWidth > label.clientWidth
+        && status.getBoundingClientRect().right <= region.getBoundingClientRect().right + 1
+        && region.scrollWidth <= region.clientWidth + 1);
+    })).toBe(true);
+    await app.evaluate(({ BrowserWindow }) => { BrowserWindow.getAllWindows()[0].setSize(1450, 930); });
+    const resize = win.getByRole("separator", { name: "Resize right panel" });
+    await expect(resize).toBeVisible();
+    const handle = await resize.boundingBox();
+    const drawerWidth = () => resize.evaluate(node => node.parentElement.getBoundingClientRect().width);
+    const beforeDrag = await drawerWidth();
+    await win.mouse.move(handle.x + handle.width / 2, handle.y + 40);
+    await win.mouse.down();
+    await win.mouse.move(handle.x - 60, handle.y + 40, { steps: 8 });
+    await win.mouse.up();
+    await expect.poll(drawerWidth).toBeGreaterThan(beforeDrag + 30);
+    await resize.press("Home");
+    await win.getByRole("button", { name: "Close Background tasks", exact: true }).click();
     const groupFilter = nav.getByRole("button", { name: "Filter coding-workspace", exact: true });
     await expect(groupFilter.locator("svg.lucide-list-filter")).toHaveCount(1);
     await groupFilter.focus();
@@ -468,25 +535,37 @@ try {
       await expect(permissionMode).toHaveCount(1);
       await expect(win.getByRole("button", { name: "Context window", exact: true })).toHaveCount(1);
     }
+    await composer.fill("## Long Markdown fixture\n\n" + Array.from({ length: 45 }, (_, index) =>
+      `**Paragraph ${index + 1}.** This should be readable within the message bubble.\n\n`).join(""));
+    await win.getByRole("button", { name: "Send", exact: true }).click();
+    const longBubble = win.locator('[data-duya-entry="conversation.user_msg"]').filter({ hasText: "Long Markdown fixture" });
+    await expect(longBubble.getByRole("heading", { name: "Long Markdown fixture" })).toHaveCount(1);
+    const scrollableMessage = longBubble.getByRole("region", { name: "User message text" });
+    const collapsed = await scrollableMessage.evaluate(node => node.clientHeight);
+    await longBubble.getByRole("button", { name: "Show more" }).click();
+    await expect(longBubble.getByRole("button", { name: "Show less" })).toHaveAttribute("aria-expanded", "true");
+    assert.equal(await scrollableMessage.evaluate((node, before) =>
+      node.clientHeight > before && node.scrollHeight > node.clientHeight && getComputedStyle(node).overflowY === "auto", collapsed), true);
+    await longBubble.getByRole("button", { name: "Show less" }).click();
+    await expect(win.getByRole("button", { name: "Send", exact: true })).toBeVisible({ timeout: 15_000 });
     // Create a real Kernel child after the parent's sidebar summaries have already loaded.
     nextSpawn = { prompt: "Read-only child transcript fixture", role: "explorer", mode: "one_shot" };
     await composer.fill("Delegate a transcript check.");
     await win.getByRole("button", { name: "Send", exact: true }).click();
-    const inlineTasks = win.getByRole("region", { name: "Subagent tasks", exact: true });
-    await expect(inlineTasks.getByRole("button", { name: "Open explorer child session" })).toBeVisible({ timeout: 18_000 });
+    await expect(win.getByRole("region", { name: "Subagent tasks", exact: true })).toHaveCount(0);
     await win.getByRole("button", { name: "Background tasks", exact: true }).click();
     const background = win.getByRole("region", { name: "Background tasks", exact: true });
     await background.getByRole("button", { name: "Open explorer child session" }).click();
     const match = async () => (await readActors()).find(actor => actor.parentActorId === summary.actorId);
     await expect.poll(async () => Boolean(await match())).toBe(true);
     const child = await match();
-    const childTimeline = win.locator(`[data-duya-timeline="${child.actorId}"]`);
+    const childTimeline = background.locator(`[data-duya-timeline="${child.actorId}"]`);
     await expect(childTimeline.locator('[data-duya-entry="conversation.user_msg"]').filter({ hasText: "Read-only child transcript fixture" })).toBeVisible();
     await expect(childTimeline.getByText("Desktop Coding harness response", { exact: true })).toBeVisible();
-    await toolbar.getByRole("button", { name: "Back", exact: true }).click();
     await expect(initialSessionRow).toHaveAttribute("aria-current", "true");
+    await background.getByRole("button", { name: "Back to background tasks" }).click();
     await expect(childTimeline).toHaveCount(0);
-    await inlineTasks.getByRole("button", { name: "Open explorer child session" }).click();
+    await background.getByRole("button", { name: "Open explorer child session" }).click();
     await expect(childTimeline).toBeVisible();
     console.log("Verified Coding navigation, child transcript from Background tasks, file preview, permission and trap decisions, context usage, and reload.");
   } else if (mode === "legacy") {

@@ -1,18 +1,18 @@
 import { attachmentAccept, CodingAttachmentDrafts, CodingAttachments, DraftAttachments } from "../../coding-attachments";
-import React, { useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
+import React, { useContext, useEffect, useMemo, useRef, useState } from "react";
 import { Icon, IconButton, Menu, MenuItem, MenuSearch, MenuSeparator, MenuSubmenu } from "@duya/ui/primitives";
 import { EmptyState } from "@duya/ui/workspace";
-import { getAgentCommands, getReasoningEffort, isSessionRunning, projectSubagentTasks } from "../../../presentation/index.js";
+import { getAgentCommands, getReasoningEffort, isSessionRunning } from "../../../presentation/index.js";
 import type { UiShellRenderProps } from "../../extensions/types";
 import { useUiLocale } from "../../workbench/runtime/locale";
 import { shellMessages } from "../../workbench/messages";
 import { useModelCatalog } from "../../workbench/runtime/models";
 import { SessionApproval, SessionPermissionMenu } from "./session-permissions";
-import { SubagentTasks } from "./subagent-tasks";
 import { CodingComposer } from "./coding-composer";
 import styles from "./conversation-stage.module.css";
 import { ContextUsageMenu } from "../../workbench/context-usage";
 import { UiSessionTimeline } from "../../workbench/runtime/activation";
+import { useConversationScroll } from "./use-conversation-scroll";
 
 /** Latest model profile used by the session, shown when the host exposes no model catalog. */
 function activeModelProfile(projection: UiShellRenderProps["projection"]): string | null {
@@ -28,16 +28,14 @@ function activeModelProfile(projection: UiShellRenderProps["projection"]): strin
 
 /** The default central view is replaceable independently of the shell layout. */
 export function SessionStage({
-  projection, sessions, registry, markdown, theme, rawMode, workspaceMeta, newChat, permissionSession, onRunAgentCommand, onSend, onSteer, onCancel, onCreateSession, onChooseWorkspace, onRespondInteraction, onSelectSession, openPanel,
+  projection, sessions, registry, markdown, theme, rawMode, workspaceMeta, newChat, permissionSession, onRunAgentCommand, onSend, onSteer, onCancel, onCreateSession, onChooseWorkspace, onRespondInteraction, openPanel,
 }: UiShellRenderProps) {
   const [draft, setDraft] = useState("");
   const [newDraft, setNewDraft] = useState("");
-  const [atBottom, setAtBottom] = useState(true);
   const [addQuery, setAddQuery] = useState("");
   const [modelQuery, setModelQuery] = useState("");
   const [effortError, setEffortError] = useState<{ actorId: string; message: string }>();
   const [composerCard, setComposerCard] = useState<HTMLDivElement | null>(null);
-  const scrollRegion = useRef<HTMLDivElement>(null);
   const locale = useUiLocale();
   const zh = locale.toLowerCase().startsWith("zh");
   const labels = shellMessages(zh ? "zh" : "en");
@@ -59,7 +57,6 @@ export function SessionStage({
   } : undefined;
   const models = useModelCatalog();
   const running = Boolean(projection && isSessionRunning(projection));
-  const subagents = useMemo(() => projection ? projectSubagentTasks(projection) : [], [projection]);
   const effort = useMemo(() => projection && onRunAgentCommand
     ? getAgentCommands(projection).find(command => command.name === "effort" && !command.clientAction)
     : undefined, [projection, onRunAgentCommand]);
@@ -89,21 +86,8 @@ export function SessionStage({
   // Nothing sent yet: the composer opens up and leads with the session context.
   const expanded = Boolean(newChat) || !projection || projection.entries.length === 0;
 
-  const trackScroll = useCallback(() => {
-    const node = scrollRegion.current;
-    if (!node) return;
-    setAtBottom(node.scrollHeight - node.scrollTop - node.clientHeight < 24);
-  }, []);
-
-  useEffect(() => {
-    trackScroll();
-  }, [trackScroll, projection?.entries.length]);
-
-  const scrollToBottom = useCallback(() => {
-    const node = scrollRegion.current;
-    if (!node) return;
-    node.scrollTo({ top: node.scrollHeight, behavior: "smooth" });
-  }, []);
+  const { scrollRegion, timeline, atBottom, trackScroll, scrollToBottom } =
+    useConversationScroll(attachmentScope, projection);
 
   const contextActions = useMemo(() => {
     const actions: { id: string; label: string; icon: "plus" | "folderPlus" | "files" | "changes" | "terminal"; run(): void }[] = [];
@@ -180,12 +164,11 @@ export function SessionStage({
   return (
     <>
       {!newChat && <div className={styles.scrollRegion} ref={scrollRegion} onScroll={trackScroll}>
-        <div className={styles.timeline}>
+        <div className={styles.timeline} ref={timeline}>
           {projection
             ? <UiSessionTimeline projection={projection} activated={activated} theme={theme} rawMode={rawMode} respondInteraction={onRespondInteraction} workspace={activeWorkspace}
                 openFile={openPanel ? (path, line) => openPanel("builtin.files", { path, line }) : undefined} />
             : <EmptyState className={styles.empty}>{zh ? "没有活动会话" : "No active session"}</EmptyState>}
-          <SubagentTasks tasks={subagents} chinese={zh} openSession={onSelectSession} />
         </div>
       </div>}
       {(onSend || newChat) && (

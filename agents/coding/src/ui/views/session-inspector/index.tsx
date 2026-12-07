@@ -1,6 +1,7 @@
 import React from "react";
 import type { SessionSummary } from "@duya/plugin/session";
 import type { SessionProjection } from "../../../presentation/projection";
+import { BACKGROUND_TASKS_PANEL } from "../../extensions/panel-ids";
 import type { UiExtension, UiWorkbenchContext } from "../../extensions/types";
 
 function record(value: unknown): Record<string, unknown> | null {
@@ -64,7 +65,7 @@ function SessionDetails({ projection, ctx }: { projection: SessionProjection; ct
   const children = ctx.sessions.some((session) => session.parentActorId === projection.actorId && session.actorId !== projection.actorId);
   return <div className="space-y-4 text-xs text-[var(--text)]">
     <section><h3 className="font-medium">Sub-agents</h3>
-      {children ? <AgentTree parentId={projection.actorId} sessions={ctx.sessions} select={ctx.selectSession} ancestors={new Set([projection.actorId])} /> : <p className="text-[var(--muted)]">None</p>}
+      {children ? <AgentTree parentId={projection.actorId} sessions={ctx.sessions} select={ctx.readSession ? actorId => { ctx.openPanel(BACKGROUND_TASKS_PANEL, undefined, { actorId }); } : undefined} ancestors={new Set([projection.actorId])} /> : <p className="text-[var(--muted)]">None</p>}
     </section>
     <section><h3 className="font-medium">Background processes</h3>
       {processes.length ? processes.map((process) => <details key={process.callId}><summary>{process.callId} · Running</summary><pre className="whitespace-pre-wrap break-words">{process.stdout}{process.stderr}</pre></details>) : <p className="text-[var(--muted)]">None</p>}

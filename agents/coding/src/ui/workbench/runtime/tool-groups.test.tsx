@@ -164,3 +164,85 @@ it("routes Markdown file links to the file panel without changing external URLs"
   expect(screen.getByRole("link", { name: "External" }).getAttribute("href")).toBe("https://example.com");
   for (const name of ["Outside", "Escape"]) expect(screen.getByText(name).closest("a,button")).toBeNull();
 });
+
+it("keeps streamed calls inside the existing tool group through commit, while prose starts a new group", () => {
+  const projection = createInitialProjection("actor", CODING_PROTOCOL_ID, "ACTIVE", [...CODING_TRAITS]);
+  const entries = fixture().slice(0, 3);
+  projection.entries = entries;
+  const stream = {
+    callId: "live", actorId: "actor", kind: "model" as const, text: "", thinking: "Live reasoning",
+    toolCalls: { write: { id: "write", name: "write", argsText: '{"path":"next.ts"}' } },
+    stdout: "", stderr: "", rawChunks: [], lastChunkIndex: 0,
+  };
+  const activated = activateUi({});
+  const view = render(<UiSessionTimeline projection={{ ...projection, ephemeralByCallId: { live: stream } }} activated={activated} />);
+  const groups = () => view.container.querySelectorAll<HTMLElement>("[data-duya-tool-run]");
+  expect(groups()).toHaveLength(1);
+  const summary = within(groups()[0]).getByText(/Wrote next.ts, 1 failed, 1 pending/);
+  fireEvent.click(summary);
+  const openGroup = summary.closest("details");
+  expect(openGroup?.open).toBe(true);
+  expect(screen.getByText("Live reasoning")).toBeTruthy();
+
+  view.rerender(<UiSessionTimeline projection={{ ...projection, entries: [...entries, {
+    ...entries[0], entry_id: "committed", data: {
+      kind: "conversation.assistant_turn", sourceCallId: "live",
+      content: [{ type: "tool_use", id: "write", name: "write", input: { path: "next.ts" } }],
+    },
+  }] }} activated={activated} />);
+  expect(groups()).toHaveLength(1);
+  expect(within(groups()[0]).getByText(/Wrote next.ts, 1 failed, 1 pending/).closest("details")).toBe(openGroup);
+  expect(openGroup?.open).toBe(true);
+
+  view.rerender(<UiSessionTimeline projection={{ ...projection, ephemeralByCallId: {
+    live: { ...stream, text: "Visible prose", displayOrder: [{ kind: "text", text: "Visible prose" }, { kind: "tool", id: "write" }] },
+  } }} activated={activated} />);
+  expect(groups()).toHaveLength(2);
+  expect(within(groups()[1]).getByText("Wrote next.ts, 1 pending")).toBeTruthy();
+});
+
+it("shows applied edit totals on the collapsed tool group and opens a unified snippet diff", () => {
+  const projection = createInitialProjection("actor", CODING_PROTOCOL_ID, "ACTIVE", [...CODING_TRAITS]);
+  const [turn, result] = fixture();
+  projection.entries = [
+    { ...turn, data: { kind: "conversation.assistant_turn", content: [{
+      type: "tool_use", name: "edit", id: "change",
+      input: { path: "/workspace/folder/test.md", oldText: "Before\nShared\nOutdated\nTail", newText: "After\nShared\nFresh\nMore\nTail" },
+    }] } },
+    { ...result, data: { kind: "conversation.tool_result", toolCallId: "change", toolName: "edit", ok: true, output: { bytes: 4 } } },
+  ];
+  const { container } = render(<UiSessionTimeline projection={projection} activated={activateUi({})} />);
+  const group = container.querySelector<HTMLElement>("[data-duya-tool-run] > details > summary")!;
+  expect(within(group).getByText("+3").getAttribute("data-change")).toBe("add");
+  expect(within(group).getByText("−2").getAttribute("data-change")).toBe("remove");
+  fireEvent.click(group);
+  const edit = screen.getByText("Edited", { exact: true }).closest("summary")!;
+  fireEvent.click(edit);
+  const diff = screen.getByRole("region", { name: "Edit diff (snippet line numbers)" });
+  expect(within(diff).getByText("Shared").closest("[data-change]")?.getAttribute("data-change")).toBe("context");
+  expect(within(diff).getByText("Outdated").closest("[data-change]")?.getAttribute("data-change")).toBe("remove");
+  expect(within(diff).getByText("More").closest("[data-change]")?.getAttribute("data-change")).toBe("add");
+  expect(screen.getByText("/workspace/folder/test.md")).toBeTruthy();
+  expect(screen.queryByText(/"bytes"/)).toBeNull();
+});
+
+it("counts lines written on the row and group without claiming a net diff", () => {
+  const projection = createInitialProjection("actor", CODING_PROTOCOL_ID, "ACTIVE", [...CODING_TRAITS]);
+  const [turn, result] = fixture();
+  projection.entries = [
+    { ...turn, data: { kind: "conversation.assistant_turn", content: [
+      { type: "tool_use", name: "write", id: "write", input: { path: "/workspace/actual.md", data: "# Actual content\nsecond row\n" } },
+    ] } },
+    { ...result, data: { kind: "conversation.tool_result", toolCallId: "write", toolName: "write", ok: true, output: { bytes_written: 28 } } },
+  ];
+  render(<UiSessionTimeline projection={projection} activated={activateUi({})} />);
+  fireEvent.click(screen.getByText("Wrote actual.md"));
+  fireEvent.click(screen.getByText("Wrote", { exact: true }).closest("summary")!);
+  const content = screen.getByRole("region", { name: "Written content" });
+  expect(within(content).getByText("# Actual content")).toBeTruthy();
+  expect(within(content).getByText("second row")).toBeTruthy();
+  expect(screen.getAllByText("+2")).toHaveLength(2);
+  expect(screen.queryByText("−2")).toBeNull();
+  expect(screen.getAllByTitle("Write counts lines written, not net lines added")).toHaveLength(2);
+  expect(screen.queryByText(/bytes_written/)).toBeNull();
+});

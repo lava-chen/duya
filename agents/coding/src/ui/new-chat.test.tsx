@@ -39,7 +39,7 @@ it("selects local workspace in the draft without spawning until the first messag
   const host = {
     canCreateLocalSessions: true, theme: "dark", locale: "en", notify: vi.fn(),
     bridge: { chooseDirectory: pick }, sessions: {
-      withPresentation: () => ({ createSession }), createHub: () => hub, workspaceBinding,
+      withPresentation: () => ({ createSession, openSession: vi.fn() }), createHub: () => hub, workspaceBinding,
     },
   } as unknown as HostContext;
   const View = codingUi.View;
@@ -84,7 +84,7 @@ it("binds all preset roots and variables only when sending the first prompt", as
   const host = {
     canCreateLocalSessions: true, theme: "dark", locale: "en", notify: vi.fn(),
     bridge: {},
-    sessions: { withPresentation: () => ({ createSession }), createHub: () => hub, workspaceBinding },
+    sessions: { withPresentation: () => ({ createSession, openSession: vi.fn() }), createHub: () => hub, workspaceBinding },
     config: { models: async () => ({ profiles: [], accounts: [] }), localEnvironments: {
       list: async () => [{
         id: "research", name: "Research", cwd: "/notes",

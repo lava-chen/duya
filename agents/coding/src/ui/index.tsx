@@ -21,6 +21,7 @@ export { createCodingUiExtension } from "./coding-extension";
 
 function CodingView({ host }: { host: HostContext }) {
   const client = useMemo(() => host.sessions.withPresentation(codingPresentation), [host.sessions]);
+  const readSession = useMemo(() => client.openSession.bind(client), [client]);
   const activated = useMemo(() => activateUi({
     includeBuiltins: false,
     extraExtensions: [...createBuiltinUiExtensions({
@@ -251,7 +252,7 @@ function CodingView({ host }: { host: HostContext }) {
     {error && <p role="alert" className={styles.error}>{error}</p>}
     {hub && <CodingAttachments.Provider value={attachmentPort}><CodingAttachmentDraftProvider locale={host.locale}><ModelCatalogProvider host={host}>
       <UiExtensionProvider activated={activated} locale={host.locale}>
-        <UiShellHost theme={host.theme} hub={hub} hostActions={hostActions} sidebarHost={host.sidebar}
+        <UiShellHost theme={host.theme} hub={hub} readSession={readSession} hostActions={hostActions} sidebarHost={host.sidebar}
           projection={drafting ? null : undefined} onSelectSession={selectSession}
           newChat={drafting ? {
             pending: pendingCreate || loadingConfig || Boolean(configFile && !sandboxConfig),

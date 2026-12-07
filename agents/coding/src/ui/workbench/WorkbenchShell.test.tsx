@@ -192,9 +192,10 @@ it("sends the published effort command and shows only the confirmed agent result
   await hub.dispose();
 });
 
-it("preserves derived titles by actor across navigation and uses explicit titles when available", () => {
+it("uses persisted summary titles before opening sessions and across navigation", () => {
   const summaries: SessionSummary[] = ["a", "b", "empty"].map(actorId => ({
-    actorId, protocol: "duya.coding/v1", traits: ["duya.conversation/v1"], status: "ACTIVE", title: null,
+    actorId, protocol: "duya.coding/v1", traits: ["duya.conversation/v1"], status: "ACTIVE",
+    title: actorId === "a" ? "Inspect the renderer" : actorId === "b" ? "Explain the SDK" : null,
     workspace: "/repo", cpSeq: 0, parentActorId: null, forkedFromActorId: null, createdAtMs: 99, updatedAtMs: 100,
   }));
   function conversation(actorId: string, text?: string) {
@@ -209,12 +210,13 @@ it("preserves derived titles by actor across navigation and uses explicit titles
   const select = vi.fn();
   const at = (projection: ReturnType<typeof conversation> | null, sessions = summaries) =>
     <UiShellHost activated={activated} projection={projection} sessions={sessions} onSelectSession={select} />;
-  const view = render(at(conversation("a", "Inspect the renderer")));
+  const view = render(at(null));
   const assertTitle = (name: string) => expect(screen.getByRole("button", { name, exact: true })).toBeTruthy();
   assertTitle("Inspect the renderer");
-  view.rerender(at(null));
+  assertTitle("Explain the SDK");
+  view.rerender(at(conversation("a", "Ignore this transcript fallback")));
   assertTitle("Inspect the renderer");
-  view.rerender(at(conversation("b", "Explain the SDK")));
+  view.rerender(at(conversation("b")));
   assertTitle("Inspect the renderer");
   assertTitle("Explain the SDK");
   assertTitle("New session");
@@ -253,4 +255,23 @@ it("only renders one permission control when switching sessions and composer lay
   };
   render(<UiShellHost hub={hub} activated={activated} />);
   for (const actorId of ["a", "b", "c", "a", "b"]) await switchTo(actorId);
+});
+
+it("derives a title for an unopened historical session through a read-only preview", async () => {
+  const projection = createInitialProjection("legacy", "duya.coding/v1", "PARKED", ["duya.conversation/v1"]);
+  projection.entries = [{ actor_id: "legacy", entry_id: "msg", entry_seq: 1, parent_id: null, created_at_ms: 1,
+    kind: "conversation.user_msg", data: { kind: "conversation.user_msg", content: [{ type: "text", text: "Historic user prompt" }] },
+  }];
+  const close = vi.fn(async () => {});
+  const readSession = vi.fn(async () => ({
+    store: { getSnapshot: () => projection, subscribe: () => () => {} }, close,
+  }));
+  const onSelectSession = vi.fn();
+  render(<UiShellHost activated={activateUi({})} projection={null} readSession={readSession} onSelectSession={onSelectSession}
+    sessions={[{ actorId: "legacy", protocol: projection.protocol, traits: [], status: "PARKED", title: null, workspace: "/repo",
+      cpSeq: 1, parentActorId: null, forkedFromActorId: null, createdAtMs: 99, updatedAtMs: 100 }]} />);
+  expect(await screen.findByRole("button", { name: "Historic user prompt" })).toBeTruthy();
+  expect(readSession).toHaveBeenCalledExactlyOnceWith("legacy");
+  expect(close).toHaveBeenCalledOnce();
+  expect(onSelectSession).not.toHaveBeenCalled();
 });

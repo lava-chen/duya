@@ -113,13 +113,13 @@ export function CodingComposer({
       {trailing}
       {onStop && stopLabel && !canSend ? (
         <button type="button" className={styles.send} data-variant="stop" aria-label={stopLabel} onClick={onStop}>
-          <Icon name="stop" />
+          <span className={styles.stopGlyph} aria-hidden="true" />
         </button>
       ) : (
         <>
           {onStop && stopLabel && (
             <button type="button" className={styles.send} data-variant="stop" aria-label={stopLabel} onClick={onStop}>
-              <Icon name="stop" />
+              <span className={styles.stopGlyph} aria-hidden="true" />
             </button>
           )}
           <button type="submit" className={styles.send} aria-label={submitLabel} disabled={disabled || !canSend}>

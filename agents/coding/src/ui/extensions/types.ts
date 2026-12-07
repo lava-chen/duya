@@ -55,6 +55,9 @@ export interface UiHostAction {
   onSelect(): void;
 }
 
+export type CodingSessionSummary = SessionSummary & { activity?: "running" | "waiting" | "idle" };
+export type ReadSession = (actorId: string) => Promise<Pick<OpenSessionHandle<SessionProjection>, "store" | "close">>;
+
 export type ProcessJobSession = Pick<OpenSessionHandle<SessionProjection>, "actorId" | "processJobs">;
 
 export interface UiWorkbenchContext {
@@ -63,7 +66,8 @@ export interface UiWorkbenchContext {
   readonly activeActorId: string | null;
   readonly activeProjection: SessionProjection | null;
   readonly processJobSession?: ProcessJobSession;
-  readonly sessions: ReadonlyArray<SessionSummary>;
+  readonly sessions: ReadonlyArray<CodingSessionSummary>;
+  readonly readSession?: ReadSession;
   readonly markdown: UiMarkdownService;
   openPanel(
     pageId: string,
@@ -120,7 +124,8 @@ export interface UiRailActionRegistration {
 export interface UiShellRenderProps {
   readonly sidebarHost?: HostSidebar;
   readonly projection: SessionProjection | null;
-  readonly sessions?: ReadonlyArray<SessionSummary>;
+  readonly sessions?: ReadonlyArray<CodingSessionSummary>;
+  readonly readSession?: ReadSession;
   readonly registry: UiExtensionRegistry;
   readonly theme: UiThemeMode;
   readonly rawMode: boolean;

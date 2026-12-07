@@ -290,7 +290,7 @@ export function ProductHost({ connect, bridge, bundledPlugins = noBundledPlugins
   </ActivityRail>;
 
   return <ShellFrame theme={resolvedTheme} activePlugin={pluginId} settings={settingsOpen} rail={rail}
-    sidebarCollapsed={sidebarCollapsed} titleBar={titleBar}>
+    sidebarCollapsed={sidebarCollapsed} sidebarResizeLabel={zh ? "调整左侧栏宽度" : "Resize left sidebar"} titleBar={titleBar}>
       {themeOverride && createPortal(<style id="duya-desktop-override">{themeOverride}</style>, document.head)}
       {error && <ShellBanner role="alert">{error}</ShellBanner>}
       {notice && <ShellBanner role="status">{notice} <Button onClick={() => setNotice("")}>{t("Dismiss", "关闭")}</Button></ShellBanner>}

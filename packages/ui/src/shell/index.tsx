@@ -1,4 +1,5 @@
-import React, { type ReactNode } from "react";
+import React, { useRef, useState, type CSSProperties, type ReactNode } from "react";
+import { PaneResizeHandle } from "../workspace/pane-resize-handle";
 import { Button } from "../primitives/button";
 
 export type ShellMode = "default" | "compact" | "immersive";
@@ -8,16 +9,21 @@ export function resolveShellMode(mode?: ShellMode, safe = false): ShellMode {
   return !safe && (mode === "compact" || mode === "immersive") ? mode : "default";
 }
 
-export function ShellFrame({ theme, activePlugin, mode = "default", settings = false, rail, escape, titleBar, sidebarCollapsed, children }: {
+export function ShellFrame({ theme, activePlugin, mode = "default", settings = false, rail, escape, titleBar, sidebarCollapsed, sidebarResizeLabel, children }: {
   theme: ShellTheme; activePlugin?: string | null; mode?: ShellMode; settings?: boolean; rail: ReactNode;
-  escape?: { label: string; onClick(): void }; titleBar?: ReactNode; sidebarCollapsed?: boolean; children: ReactNode;
+  escape?: { label: string; onClick(): void }; titleBar?: ReactNode; sidebarCollapsed?: boolean; sidebarResizeLabel?: string; children: ReactNode;
 }) {
+  const shell = useRef<HTMLDivElement>(null);
+  const [sidebarWidth, setSidebarWidth] = useState<number>();
   const effectiveMode = resolveShellMode(mode === "immersive" && !escape ? "default" : mode);
-  return <div data-duya-shell="" data-theme={theme} data-active-plugin={settings ? undefined : activePlugin ?? undefined}
+  return <div ref={shell} style={sidebarWidth === undefined ? undefined : { "--duya-user-sidebar-width": `${sidebarWidth}px` } as CSSProperties} data-duya-shell="" data-theme={theme} data-active-plugin={settings ? undefined : activePlugin ?? undefined}
     data-shell-mode={settings ? "default" : effectiveMode} data-settings={settings}
     data-duya-workbench-layout={titleBar ? "" : undefined} data-sidebar-collapsed={titleBar ? Boolean(sidebarCollapsed) : undefined}>
     {titleBar}
     {rail}
+    {titleBar && !sidebarCollapsed && <PaneResizeHandle label={sidebarResizeLabel ?? "Resize left sidebar"}
+      side="start" bounds={shell} className="duya-shell-sidebar-resize"
+      onResize={width => setSidebarWidth(width === undefined ? width : Math.max(180, Math.min(width, 460)))} />}
     <main className="duya-shell-main">{children}</main>
     {!settings && effectiveMode === "immersive" && escape &&
       <Button className="duya-shell-exit" onClick={escape.onClick}>{escape.label}</Button>}

@@ -19,3 +19,5 @@ export function EmptyState({ children, ...props }: ComponentPropsWithoutRef<"p">
 export { SplitPane } from "./split-pane";
 export { TreeView, type TreeItem } from "./tree-view";
 export { TabBar } from "./tab-bar";
+
+export { PaneResizeHandle } from "./pane-resize-handle";

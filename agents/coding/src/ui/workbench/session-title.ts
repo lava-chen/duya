@@ -1,39 +1,65 @@
-import { useLayoutEffect, useMemo, useRef } from "react";
-import type { SessionSummary } from "@duya/plugin/session";
+import { useEffect, useMemo, useRef, useState } from "react";
 import type { SessionProjection } from "../../presentation/projection";
+import type { CodingSessionSummary, ReadSession } from "../extensions/types";
+import { titleFromUserContent } from "./title-from-content";
 
-export function visibleSessionTitle(title: string | null | undefined, projection: SessionProjection | null): string {
-  return title?.trim() || titleFromEntries(projection?.entries);
-}
-
-function titleFromEntries(entries: SessionProjection["entries"] | undefined): string {
+function fromHistory(entries: SessionProjection["entries"] | undefined): string | undefined {
   for (const entry of entries ?? []) {
     if (entry.kind !== "conversation.user_msg") continue;
     const data = entry.data;
     if (!data || typeof data !== "object" || Array.isArray(data) || !Array.isArray(data.content)) continue;
-    for (const part of data.content) {
-      if (!part || typeof part !== "object" || Array.isArray(part) || part.type !== "text" || typeof part.text !== "string") continue;
-      const line = part.text.trim().split(/\r?\n/, 1)[0];
-      if (line) return line.length > 96 ? line.slice(0, 95) + "…" : line;
-    }
+    const title = titleFromUserContent(data.content);
+    if (title) return title;
   }
-
-  return "";
 }
 
-/** Keep titles learned from loaded history independent of which session is focused. */
-export function useSessionTitles(sessions: readonly SessionSummary[], projection: SessionProjection | null) {
-  const remembered = useRef(new Map<string, string>());
-  const actorId = projection?.actorId;
+export function useSessionTitles(
+  sessions: readonly CodingSessionSummary[], projection: SessionProjection | null, readSession?: ReadSession,
+): readonly CodingSessionSummary[] {
+  const [titles, setTitles] = useState<Record<string, string>>({});
+  const attempted = useRef(new Map<string, number>());
+  const pending = useRef(new Set<string>());
   const entries = projection?.entries;
-  const derived = useMemo(() => titleFromEntries(entries), [entries]);
-  useLayoutEffect(() => {
-    if (actorId && derived && !remembered.current.has(actorId)) remembered.current.set(actorId, derived);
-  }, [actorId, derived]);
+  const activeTitle = useMemo(() => fromHistory(entries), [entries]);
+  const activeId = projection?.actorId;
 
-  return useMemo(() => sessions.map(session => {
-    if (session.title?.trim()) return session;
-    const title = remembered.current.get(session.actorId) || (session.actorId === actorId ? derived : "");
-    return title ? { ...session, title } : session;
-  }), [sessions, actorId, derived]);
+  useEffect(() => {
+    if (activeId && activeTitle) setTitles(prev => prev[activeId] ? prev : { ...prev, [activeId]: activeTitle });
+  }, [activeId, activeTitle]);
+
+  useEffect(() => {
+    if (!readSession) return;
+    let stopped = false;
+    const candidates = sessions.filter(row => !row.parentActorId && !row.title && !titles[row.actorId]
+      && row.cpSeq > 0 && row.actorId !== activeId);
+    const worker = async () => {
+      while (!stopped && candidates.length) {
+        const row = candidates.shift()!;
+        if (pending.current.has(row.actorId) || attempted.current.get(row.actorId) === row.cpSeq) continue;
+        pending.current.add(row.actorId);
+        try {
+          const handle = await readSession(row.actorId);
+          try {
+            const title = fromHistory(handle.store.getSnapshot().entries);
+            attempted.current.set(row.actorId, row.cpSeq);
+            if (title) setTitles(prev => prev[row.actorId] ? prev : { ...prev, [row.actorId]: title });
+          } finally {
+            await handle.close();
+          }
+        } catch {
+          // Titles are optional: a failed preview must not block the session list.
+          attempted.current.set(row.actorId, row.cpSeq);
+        } finally {
+          pending.current.delete(row.actorId);
+        }
+      }
+    };
+    void Promise.all([worker(), worker()]);
+    return () => { stopped = true; };
+  }, [sessions, titles, readSession, activeId]);
+
+  return sessions.map(row => {
+    const title = row.title?.trim() || titles[row.actorId] || (row.actorId === activeId ? activeTitle : undefined);
+    return title ? { ...row, title } : row;
+  });
 }

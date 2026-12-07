@@ -3,11 +3,12 @@ import {
   HoverCard, Icon, IconButton, ListItemLabel, ListRow, ListSectionHeader, type HoverCardDetail,
   Menu, MenuItem, MenuSectionLabel, MenuSeparator, MenuSubmenu,
 } from "@duya/ui/primitives";
-import type { SessionSummary } from "@duya/plugin/session";
+import type { CodingSessionSummary as SessionSummary } from "../../extensions/types";
 import type { UiExtension, UiWorkbenchContext } from "../../extensions/types";
 import styles from "./session-list.module.css";
 import { shellMessages } from "../../workbench/messages";
 import { useUiLocale } from "../../workbench/runtime/locale";
+import { codingSessionActivity } from "../../../presentation/projection";
 import { SessionStage } from "./session-stage";
 import {
   STATUS_BUCKETS, buildSessionGroups, isUnread, sessionViewStore, statusBucket,
@@ -36,6 +37,7 @@ type Labels = ReturnType<typeof shellMessages>;
 function statusLabel(labels: Labels, bucket: SessionStatusBucket): string {
   switch (bucket) {
     case "running": return labels.statusRunning;
+    case "waiting": return labels.statusWaiting;
     case "failed": return labels.statusFailed;
     case "idle": return labels.statusIdle;
     case "draft": return labels.statusDraft;
@@ -56,13 +58,13 @@ function groupLabel(labels: Labels, group: SessionGroup): string {
   return statusLabel(labels, group.value as SessionStatusBucket);
 }
 
-function SessionRow({ session, ctx, active, runningActorId, now, unread, archived }: {
+function SessionRow({ session, ctx, active, now, unread, archived }: {
   session: SessionSummary; ctx: UiWorkbenchContext; active: boolean;
-  runningActorId: string | null; now: number; unread: boolean; archived: boolean;
+  now: number; unread: boolean; archived: boolean;
 }) {
   const labels = shellMessages(useUiLocale());
   const title = session.title?.trim() || labels.newSession;
-  const bucket = statusBucket(session, runningActorId);
+  const bucket = statusBucket(session);
   const environment = session.environmentKind === "local" ? labels.environmentLocal
     : session.environmentKind === "ssh" ? "SSH" : session.environmentKind === "container" ? labels.environmentContainer : undefined;
   const details: HoverCardDetail[] = session.workspace
@@ -86,7 +88,7 @@ function SessionRow({ session, ctx, active, runningActorId, now, unread, archive
             sessionViewStore.markRead(session.actorId);
             void ctx.selectSession?.(session.actorId);
           }}>
-          <span className={styles.statusDot} data-state={bucket} aria-hidden="true" />
+          <span className={styles.statusDot} data-state={bucket} title={statusLabel(labels, bucket)} aria-hidden="true" />
           <span className={styles.sessionTitle}>{title}</span>
         </button>
       </ListRow>}
@@ -98,7 +100,11 @@ function SessionsSidebar({ ctx }: { ctx: UiWorkbenchContext }) {
   const labels = shellMessages(useUiLocale());
   const view = useSessionViewState();
   const now = Date.now();
-  const runningActorId = ctx.activeProjection?.running ? ctx.activeActorId : null;
+  const sessions = useMemo(() => ctx.sessions.filter(row => !row.parentActorId).map(row => {
+    const active = ctx.activeProjection;
+    return active?.actorId === row.actorId
+      ? { ...row, status: active.status, activity: codingSessionActivity(active) } : row;
+  }), [ctx.sessions, ctx.activeProjection]);
   const titleOf = useCallback(
     (session: SessionSummary) => session.title?.trim() || labels.newSession,
     [labels.newSession],
@@ -106,8 +112,8 @@ function SessionsSidebar({ ctx }: { ctx: UiWorkbenchContext }) {
 
   const groups = useMemo(
     // Ignore previously saved search text while the sidebar has no search control.
-    () => buildSessionGroups(ctx.sessions, { ...view, query: "" }, { now, runningActorId, titleOf }),
-    [ctx.sessions, view, now, runningActorId, titleOf],
+    () => buildSessionGroups(sessions, { ...view, query: "" }, { now, titleOf }),
+    [sessions, view, now, titleOf],
   );
 
   const workspaces = useMemo(() => {
@@ -160,10 +166,6 @@ function SessionsSidebar({ ctx }: { ctx: UiWorkbenchContext }) {
         ))}
       </MenuSubmenu>
       <MenuSubmenu label={labels.display}>
-        <MenuItem checked={view.showSubagents} keepOpen
-          onClick={() => sessionViewStore.update({ showSubagents: !view.showSubagents })}>
-          {labels.showSubagents}
-        </MenuItem>
         <MenuItem checked={view.showEnded} keepOpen
           onClick={() => sessionViewStore.update({ showEnded: !view.showEnded })}>
           {labels.showEnded}
@@ -237,7 +239,6 @@ function SessionsSidebar({ ctx }: { ctx: UiWorkbenchContext }) {
             {!collapsed && visible.map((session) => (
               <SessionRow key={session.actorId} session={session} ctx={ctx} now={now}
                 active={session.actorId === ctx.activeActorId}
-                runningActorId={runningActorId}
                 unread={isUnread(session, view, ctx.activeActorId)}
                 archived={view.archived.includes(session.actorId)} />
             ))}

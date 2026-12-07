@@ -45,6 +45,7 @@ export interface EphemeralCallState {
   stderr: string;
   rawChunks: unknown[];
   lastChunkIndex: number;
+  displayOrder?: Array<{ kind: "text"; text: string } | { kind: "tool"; id: string }>;
 }
 
 export interface SessionNotification extends UiNotifyPayload {
@@ -145,6 +146,11 @@ function applyDelta(
     const d = push.data;
     if (d.type === "text_delta") {
       next.text = prev.text + d.text;
+      const order = prev.displayOrder ?? [];
+      const last = order.at(-1);
+      next.displayOrder = last?.kind === "text"
+        ? [...order.slice(0, -1), { kind: "text", text: last.text + d.text }]
+        : [...order, { kind: "text", text: d.text }];
     } else if (d.type === "thinking_delta") {
       next.thinking = prev.thinking + d.text;
     } else if (d.type === "tool_call_delta") {
@@ -155,6 +161,9 @@ function applyDelta(
       };
       next = {
         ...next,
+        ...(Object.hasOwn(prev.toolCalls, d.toolCallId) ? {} : {
+          displayOrder: [...(prev.displayOrder ?? []), { kind: "tool" as const, id: d.toolCallId }],
+        }),
         toolCalls: {
           ...prev.toolCalls,
           [d.toolCallId]: {
@@ -457,6 +466,13 @@ export function reduceSessionProjection(state: SessionProjection, action: Projec
   return next.running === running ? next : { ...next, running };
 }
 
+
+export function codingSessionActivity(proj: SessionProjection): "running" | "waiting" | "idle" {
+  if (proj.pendingTraps.length || proj.pendingInteraction
+    || proj.turnStatus === "waiting_for_approval" || proj.turnStatus === "waiting_for_interaction"
+    || proj.turnStatus === "waiting_for_actors") return "waiting";
+  return isSessionRunning(proj) ? "running" : "idle";
+}
 
 export const codingPresentation: SessionPresentation<SessionProjection> = {
   initialize: createInitialProjection,

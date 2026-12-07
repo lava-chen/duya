@@ -17,6 +17,8 @@ import {
 import type { UiExtension } from "../../extensions/types";
 import { useUiLocale } from "../../workbench/runtime/locale";
 import styles from "./system-note.module.css";
+import userStyles from "./user-message-text.module.css";
+import { UserMessageText } from "./user-message-text";
 
 function compactValue(value: unknown): string {
   if (typeof value === "string") return value;
@@ -88,26 +90,26 @@ export function createConversationUiExtension(): UiExtension {
         tier: "trait",
         trait: CONVERSATION_TRAIT_ID,
         entryKind: "conversation.user_msg",
-        renderEntry: (entry) => {
+        renderEntry: (entry, ctx) => {
           const data = entry.data as unknown as ConversationUserMsgEntry;
           if (!data || !Array.isArray(data.content)) return null;
           const attachments = data.content.filter(isLocalAttachment);
           const text = data.content.filter(block => !isLocalAttachment(block))
             .map((block) => (block.type === "text" ? block.text : `[${block.type}]`))
-            .join(" ");
+            .join("\n\n");
           return (
             <div
               key={entry.entry_id}
               data-duya-entry="conversation.user_msg"
               className="flex justify-end"
             >
-              <div className="max-w-[85%] rounded-2xl border border-[var(--border)] bg-[var(--surface)] px-3.5 py-2 text-sm text-[var(--text)]">
+              <div className={`min-w-0 max-w-[85%] rounded-2xl border px-3.5 py-2 text-sm text-[var(--text)] ${userStyles.bubble}`}>
                 {data.isSteer ? (
                   <span className="mr-2 rounded bg-[var(--warning-soft)] px-1.5 py-0.5 font-mono text-[10px] font-medium text-[var(--warning)]">
                     steer
                   </span>
                 ) : null}
-                <span className="whitespace-pre-wrap break-words">{text}</span>
+                {text && <UserMessageText markdown={ctx.markdown} source={text} />}
                 {attachments.map((ref, index) => <ConversationAttachment key={ref.uri + ":" + index} actorId={entry.actor_id} reference={ref} />)}
               </div>
             </div>

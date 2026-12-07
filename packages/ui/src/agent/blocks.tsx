@@ -15,14 +15,15 @@ export function ThinkingBlock({ label, text, streaming }: { label: string; text:
 }
 
 /** A single silent tool-call row: icon, label, dimmed summary, no card chrome. */
-export function ToolTimelineItem({ icon, label, summary, status, statusLabel, children, defaultOpen }: {
+export function ToolTimelineItem({ icon, label, summary, status, statusLabel, meta, children, defaultOpen }: {
   icon?: IconName; label: string; summary?: string; status?: "pending" | "success" | "error";
-  statusLabel?: string; children?: ReactNode; defaultOpen?: boolean;
+  statusLabel?: string; meta?: ReactNode; children?: ReactNode; defaultOpen?: boolean;
 }) {
   const head = <>
     <span className="duya-tool-item-icon">{icon ? <Icon name={icon} size="sm" /> : null}</span>
     <span className="duya-tool-item-label">{label}</span>
     {summary ? <span className="duya-tool-item-summary" title={summary}>{summary}</span> : null}
+    {meta}
     {statusLabel && <span className="duya-tool-item-status">{statusLabel}</span>}
   </>;
   return children == null
@@ -34,11 +35,11 @@ export function ToolTimelineItem({ icon, label, summary, status, statusLabel, ch
 }
 
 /** Collapsible run of tool-call rows, collapsed to a one-line digest by default. */
-export function ToolTimelineGroup({ summary, children, defaultOpen = false }: {
-  summary: string; children: ReactNode; defaultOpen?: boolean;
+export function ToolTimelineGroup({ summary, meta, children, defaultOpen = false }: {
+  summary: string; meta?: ReactNode; children: ReactNode; defaultOpen?: boolean;
 }) {
   return <details className="duya-tool-group" open={defaultOpen || undefined}>
-    <summary><span>{summary}</span><Icon name="chevronDown" size="sm" /></summary>
+    <summary><span>{summary}</span>{meta}<Icon name="chevronDown" size="sm" /></summary>
     <div className="duya-tool-group-body">{children}</div>
   </details>;
 }

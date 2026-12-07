@@ -123,6 +123,8 @@
 
 @layer duya.host {
   [data-duya-shell][data-duya-workbench-layout] {
+    position: relative;
+    --duya-sidebar-width: clamp(11.25rem, var(--duya-user-sidebar-width, 16rem), min(28.75rem, 44vw));
     grid-template-columns: var(--duya-sidebar-width) minmax(0, 1fr);
     grid-template-rows: var(--duya-header-height) minmax(0, 1fr);
     block-size: 100dvh;
@@ -140,6 +142,10 @@
   }
   [data-duya-workbench-layout] > .duya-shell-main { grid-area: 2 / 2; }
   [data-duya-workbench-layout][data-sidebar-collapsed="true"] > [data-duya-slot="rail"] { visibility: hidden; }
+  [data-duya-workbench-layout] > .duya-shell-sidebar-resize {
+    position: absolute; z-index: 2; inset-block: var(--duya-header-height) 0;
+    inset-inline-start: calc(var(--duya-sidebar-width) - 4px);
+  }
   .duya-window-titlebar {
     grid-area: 1 / 1 / 2 / -1;
     display: grid;
@@ -240,6 +246,6 @@
   }
   .duya-harness-list { max-block-size: calc(var(--duya-row-height) * var(--duya-harness-visible-rows)); overflow: auto; overscroll-behavior: contain; }
   @media (max-width: 42rem) {
-    [data-duya-shell][data-duya-workbench-layout] { --duya-sidebar-width: min(16rem, 44vw); }
+    [data-duya-shell][data-duya-workbench-layout] { --duya-sidebar-width: min(var(--duya-user-sidebar-width, 16rem), 44vw); }
   }
 }

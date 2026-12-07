@@ -4,7 +4,7 @@ import { encodeCodingInput, sendAgentCommand } from "../../../presentation/index
 import { MessageList } from "@duya/ui/agent";
 import { CODING_PROTOCOL_ID } from "../../../protocol.js";
 import { markdownWorkspaceFile } from "../workspace-file-path";
-import { CodingToolGroup, groupCodingTools } from "./tool-groups";
+import { appendStreamingTools, CodingToolGroup, groupCodingTools } from "./tool-groups";
 import React, {
   createContext,
   Fragment,
@@ -15,13 +15,14 @@ import React, {
   type ReactNode,
 } from "react";
 import type { CreateSessionInput, SessionSummary } from "@duya/plugin/session";
-import type { SessionProjection } from "../../../presentation/projection";
+import { codingSessionActivity, type SessionProjection } from "../../../presentation/projection";
 import type { JsonValue, StateEntryRecord } from "@duya-ai/protocol";
 import { createBuiltinUiExtensions } from "../../views/index";
 import type {
   UiExtension,
   UiHostAction,
   UiMarkdownService,
+  ReadSession,
   UiShellRegistration,
   UiThemeMode,
 } from "../../extensions/types";
@@ -135,12 +136,15 @@ export function UiSessionTimeline({
     [active, theme, rawMode, projection.protocol, projection.traits, respondInteraction, workspace, openFile],
   );
 
-  const segments = useMemo(
-    () => !rawMode && projection.protocol === CODING_PROTOCOL_ID
-      ? groupCodingTools(projection.entries)
-      : projection.entries.map(entry => ({ kind: "entry" as const, entry, key: entry.entry_id })),
-    [projection.entries, projection.protocol, rawMode],
+  const groupedCoding = !rawMode && projection.protocol === CODING_PROTOCOL_ID;
+  const durable = useMemo(
+    () => groupedCoding ? groupCodingTools(projection.entries) : null,
+    [projection.entries, groupedCoding],
   );
+
+  const ephemeral = Object.values(projection.ephemeralByCallId);
+  const segments = durable ? appendStreamingTools(durable, ephemeral.filter(call => call.kind === "model"))
+    : projection.entries.map(entry => ({ kind: "entry" as const, entry, key: entry.entry_id }));
 
   const aboveWidgets: ReactNode[] = [];
   const belowWidgets: ReactNode[] = [];
@@ -155,8 +159,9 @@ export function UiSessionTimeline({
     <MessageList data-duya-timeline={projection.actorId}>
       {segments.map(segment => segment.kind === "entry"
         ? <Fragment key={segment.key}>{active.registry.resolveEntryNode(segment.entry, renderCtx)}</Fragment>
+        : segment.kind === "model" ? <Fragment key={segment.key}>{active.registry.resolveEphemeralNode(segment.stream, renderCtx)}</Fragment>
         : <CodingToolGroup key={segment.key} rows={segment.rows} zh={zh} ctx={renderCtx} workspace={workspace} openFile={openFile} />)}
-      {Object.values(projection.ephemeralByCallId).map((eph) =>
+      {ephemeral.filter(eph => !groupedCoding || eph.kind !== "model").map((eph) =>
         active.registry.resolveEphemeralNode(eph, renderCtx),
       )}
       {aboveWidgets}
@@ -172,6 +177,7 @@ export interface UiShellHostProps {
   readonly sidebarHost?: HostSidebar;
   readonly activated?: ActivatedUi;
   readonly hub?: SessionHubPort<SessionProjection>;
+  readonly readSession?: ReadSession;
   readonly projection?: SessionProjection | null;
   readonly sessions?: ReadonlyArray<SessionSummary>;
   readonly theme?: UiThemeMode;
@@ -206,6 +212,7 @@ export function UiShellHost({
   sidebarHost,
   activated: propActivated,
   hub,
+  readSession,
   projection: propProjection,
   sessions: propSessions,
   theme = "dark",
@@ -237,7 +244,11 @@ export function UiShellHost({
   );
 
   const projection = propProjection !== undefined ? propProjection : hubSnapshot.activeProjection;
-  const sessions = propSessions ?? hubSnapshot.summaries;
+  const rawSessions = propSessions ?? hubSnapshot.summaries;
+  const sessions = useMemo(() => rawSessions.map(row => {
+    const observation = hub?.getHandle(row.actorId)?.store.getSnapshot();
+    return observation ? { ...row, status: observation.status, activity: codingSessionActivity(observation) } : row;
+  }), [rawSessions, hub, hubSnapshot]);
   const activeHandle = hub?.getActive() ?? null;
   const attachmentPort = useContext(CodingAttachments);
 
@@ -281,6 +292,7 @@ export function UiShellHost({
         projection,
         newChat,
         sessions,
+        readSession,
         registry: active.registry,
         theme,
         rawMode,
