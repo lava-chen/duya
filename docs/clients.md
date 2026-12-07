@@ -45,8 +45,8 @@ macOS and Windows are not built by this Kernel-native release workflow.
 - `/new host` displays the no-sandbox warning. Only `/new host CONFIRM` creates that session. Side effects still require operation approval.
 - In an auto session, `/auto review` opens the diff. Only an explicit approval can apply the reviewed patch; applying leaves unstaged changes, not a Git commit. See the [review workflow](execution-security.md#review-patch-and-apply).
 
-- Type `/` to browse actions. `/login` configures a provider. In a Coding session, `/model` lists saved profiles first, or use `/model <profile-id>` to switch directly. Switch while idle. The selection belongs to the session and does not change the default for new sessions. Use `/model default` to return to the configured default.
-- A catalog entry must be registered before selection. Reopen the TUI to mount a newly added profile. Local endpoints such as Strata still need their inference server running. Use `/model effort` to adjust reasoning effort.
+- Type `/` to browse actions. `/login` configures a provider. In a Coding session, `/model` lists saved profiles first, or use `/model <profile-id-or-model>` to switch directly. Switch while idle. The selection belongs to the session and does not change the default for new sessions. Use `/model default` to return to the configured default.
+- An available catalog model uses the configured provider account and switches on Enter, without manual profile registration or reopening the TUI. Use an explicit saved profile for custom endpoints or to choose a specific account. Local endpoints such as Strata still need their inference server running. Use `/model effort` to adjust reasoning effort.
 - `/switch <session ID>` switches to an existing session or known child. Use the full Actor ID when a prefix is ambiguous.
 - `npm run dev:tui -- --inline` starts the TUI with native terminal scrollback.
 - For one prompt without opening the TUI, use `node apps/cli/dist/index.js run --prompt "Reply with Ready." --print`; use `--json` instead for event output. These flags do not turn pending approvals into approvals.

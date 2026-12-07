@@ -10,7 +10,7 @@ import {
 import type { AuthAccount } from "@duya/ai/auth";
 import type { McpRuntimeServerSpec, McpServerConfig } from "@duya/mcp";
 
-export type RegisteredModelProfile = ModelProfileConfig | ModelProfile;
+export type RegisteredModelProfile = ModelProfileConfig | (ModelProfile & { selectionOnly?: true });
 
 export function defaultDataDir(): string {
   return process.env.DUYA_DATA_DIR || path.join(os.homedir(), ".duya");
@@ -174,9 +174,8 @@ export function resolvePersistedModelProfile(
   const direct = registered.find((p) => p.id === profileId);
   if (direct) return direct;
   if (profileId === "default") {
-    if (registered.length > 0) {
-      return { ...registered[0]!, id: "default" };
-    }
+    const primary = registered.find(p => !("selectionOnly" in p && p.selectionOnly));
+    if (primary) return { ...primary, id: "default" };
     if (!hasExplicitEnvModelConfig()) {
       return pickDefaultProfileFromAccounts(dataDir);
     }
@@ -195,18 +194,14 @@ export function formatModelProfileLabel(profile: RegisteredModelProfile): {
 
 export function loadModelProfiles(dataDir: string): RegisteredModelProfile[] {
   const registered = loadRegisteredProfiles(dataDir).filter(isValidRegisteredProfile);
-  if (registered.length > 0) {
-    if (registered.some((p) => p.id === "default")) {
-      return registered;
-    }
-    // Always keep `/models/default` mounted using the primary registered profile.
-    return [{ ...registered[0]!, id: "default" }, ...registered];
-  }
+  if (registered.some(p => p.id === "default")) return registered;
+  const primary = registered.find(p => !("selectionOnly" in p && p.selectionOnly));
+  if (primary) return [{ ...primary, id: "default" }, ...registered];
 
   if (!hasExplicitEnvModelConfig()) {
     const accountDefault = pickDefaultProfileFromAccounts(dataDir);
     if (accountDefault) {
-      return [accountDefault];
+      return [accountDefault, ...registered];
     }
   }
 
@@ -229,6 +224,7 @@ export function loadModelProfiles(dataDir: string): RegisteredModelProfile[] {
       ...(process.env.DUYA_MODEL_BASE_URL ? { baseUrl: process.env.DUYA_MODEL_BASE_URL } : {}),
       ...(apiKey ? { apiKey } : {}),
     },
+    ...registered,
   ];
 }
 

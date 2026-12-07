@@ -148,6 +148,14 @@ jobs:
           npm ci --ignore-scripts
           npm run -w @duya/cli build
           npx vitest run apps/cli/src/contract-delegation-e2e.test.ts
+      - name: TUI catalog model selection through a real Kernel
+        working-directory: .
+        env:
+          DUYA_KERNELD_BIN: ${{ github.workspace }}/kernel/target/debug/duya-kerneld
+        run: |
+          test -x "$DUYA_KERNELD_BIN"
+          npx vitest run apps/cli/src/tui-model-selection-e2e.test.ts
+
 
   sdk:
     name: SDK standalone package

@@ -87,6 +87,21 @@ async function buildDescriptors(
   }));
 }
 
+export async function mountPersistedModelProfile(
+  client: KernelClient, dataDir: string, id: string, runtime = createHostModelRuntime(dataDir),
+): Promise<void> {
+  const profile = resolvePersistedModelProfile(dataDir, id);
+  if (!profile || id === "default") throw new Error(`Unknown session model profile: ${id}`);
+  const [descriptor] = await buildDescriptors("/models/", [profile], runtime);
+  if (!descriptor) throw new Error("Cannot describe the selected model");
+  const socketPath = path.join(dataDir, "model-provider.sock");
+  await client.resources.registerProvider({
+    prefix: "/models/",
+    endpoint: { type: "unix_socket", path: socketPath },
+    descriptors: [descriptor],
+  });
+}
+
 async function inspectMountedProfiles(
   client: KernelClient,
   prefix: string,

@@ -61,16 +61,20 @@ describe.skipIf(!fs.existsSync(resolveKerneldBinary()))("TUI model selection thr
           credential: { type: "api_key", key: "mock-local" } },
       }), { mode: 0o600 });
 
+      const registry = new HostModelRegistryService({ dataDir, providers: [{
+        id: "openai", family: "openai-chat", baseUrl: origin + "/primary/v1",
+      }, { id: "openai-compatible", family: "openai-chat", baseUrl: origin + "/strata/v1" }] });
+      await registry.loginApiKey({ providerId: "openai", apiKey: "mock-catalog-key", fetchImpl: async () => Response.json({ data: [] }) });
       const dist = resolveCliDistribution();
       host = await ensureLocalHost({ dataDir, ephemeral: true, harnesses: dist.harnesses,
-        defaultHarnessName: dist.defaultHarnessName });
+        defaultHarnessName: dist.defaultHarnessName, runtime: registry.runtime });
       const readModelServiceStatus = () => host!.client.call("models.services.status", {});
       const options = {
         readModelServiceStatus,
         sessions: host.sessions.withPresentation(dist.presentation), cwd,
         harnessName: host.defaultHarnessName!, defaultProtocol: dist.defaultProtocol,
         defaultTraits: dist.defaultTraits, grants: dist.grants,
-        registry: new HostModelRegistryService({ dataDir }),
+        registry, mountModelProfile: host.mountModelProfile,
         profiles: host.profiles.map(p => ({ id: p.id, ...formatModelProfileLabel(p) })),
       };
       controller = new TuiController(options);
@@ -124,6 +128,21 @@ describe.skipIf(!fs.existsSync(resolveKerneldBinary()))("TUI model selection thr
       await expect.poll(() => calls.length, { timeout: 7000 }).toBe(2);
       expect(calls[1]).toEqual({ url: "/primary/v1/chat/completions", model: "gpt-4o" });
       expect(fs.readFileSync(path.join(dataDir, "models.json"), "utf8")).toBe(saved);
+      await controller.handleInputLine("/model gpt-4o-min");
+      expect(controller.getModels()[controller.getUiState().selectedModelIdx])
+        .toMatchObject({ providerId: "openai", modelId: "gpt-4o-mini" });
+      await controller.handleKey({ name: "return" });
+      expect(controller.getUiState().notice).toBe("Model: openai:gpt-4o-mini");
+      const catalogId = getSessionModelProfile(controller.getActiveProjection())!;
+      expect(catalogId).toMatch(/^catalog-/);
+      await controller.handleInputLine("/model openai:gpt-4o-mini");
+      expect(registry.listRegisteredProfiles().filter(p => p.id === catalogId)).toHaveLength(1);
+      await controller.handleInputLine("use the catalog model");
+      await expect.poll(() => calls.length, { timeout: 7000 }).toBe(3);
+      expect(calls[2]).toEqual({ url: "/primary/v1/chat/completions", model: "gpt-4o-mini" });
+      await controller.switchSession(secondActorId);
+      expect(controller.getUiState().activeModel).toBe("openai:gpt-4o");
+
     } finally {
       await controller?.dispose();
       await host?.dispose();

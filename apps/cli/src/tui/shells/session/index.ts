@@ -23,6 +23,7 @@ function createSessionShellInstance(ctx: TuiShellContext): TuiShellInstance {
     autoReview: ctx.autoReview,
     profiles: [...ctx.modelProfiles],
     registry: ctx.modelRegistry,
+    mountModelProfile: ctx.mountModelProfile,
     readModelServiceStatus: ctx.readModelServiceStatus,
     theme: ctx.theme,
     formatInteractionResponse: (req, rawInput) => {

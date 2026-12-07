@@ -22,7 +22,7 @@ import {
 import { ensureKernelDaemon } from "./daemon.js";
 import type { McpHostHandle } from "./mcp.js";
 import { startOwnedMcp } from "./mcp-owner.js";
-import { ensureModelProviders } from "./providers.js";
+import { ensureModelProviders, mountPersistedModelProfile } from "./providers.js";
 
 export interface HarnessCommandRegistration {
   readonly name: string;
@@ -76,6 +76,7 @@ export interface LocalHostHandle {
   readonly allowedHarnessesByPlugin: Readonly<Record<string, readonly string[]>>;
   readonly mcp: McpHostHandle | null;
   refreshUserMcp?(id: string): Promise<boolean>;
+  mountModelProfile?(id: string): Promise<void>;
   dispose(): Promise<void>;
 }
 
@@ -205,6 +206,7 @@ export async function ensureLocalHost(
     allowedHarnessesByPlugin,
     get mcp() { return mcp; },
     refreshUserMcp,
+    mountModelProfile: id => mountPersistedModelProfile(client, dataDir, id, options.runtime),
     async dispose(): Promise<void> {
       disposed = true;
       await mcpOps;
