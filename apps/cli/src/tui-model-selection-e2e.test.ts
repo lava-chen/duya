@@ -128,7 +128,10 @@ describe.skipIf(!fs.existsSync(resolveKerneldBinary()))("TUI model selection thr
       await expect.poll(() => calls.length, { timeout: 7000 }).toBe(2);
       expect(calls[1]).toEqual({ url: "/primary/v1/chat/completions", model: "gpt-4o" });
       expect(fs.readFileSync(path.join(dataDir, "models.json"), "utf8")).toBe(saved);
-      await controller.handleInputLine("/model openai:gpt-4o-mini");
+      await controller.handleInputLine("/model gpt-4o-min");
+      expect(controller.getModels()[controller.getUiState().selectedModelIdx])
+        .toMatchObject({ providerId: "openai", modelId: "gpt-4o-mini" });
+      await controller.handleKey({ name: "return" });
       expect(controller.getUiState().notice).toBe("Model: openai:gpt-4o-mini");
       const catalogId = getSessionModelProfile(controller.getActiveProjection())!;
       expect(catalogId).toMatch(/^catalog-/);

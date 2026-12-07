@@ -80,6 +80,9 @@ impl ProviderRegistry {
             norm == "/models/"
                 && matches!(&endpoint, ProviderEndpoint::UnixSocket { .. })
                 && mounted.endpoint == endpoint
+                && mounted.owner_connection_id == owner_connection_id
+                && mounted.reverse_invoke.is_none()
+                && reverse_invoke.is_none()
                 && !descriptors.is_empty()
         });
         if let Some(mounted) = mounted_model_worker {
@@ -517,6 +520,17 @@ mod model_registration_tests {
             registry.register("/models/".into(), worker.clone(), vec![extra.clone()], None, None).await.unwrap();
         }
         assert_eq!(registry.list_all_descriptors().await, vec![default.clone(), extra]);
+        assert!(registry
+            .register(
+                "/models/".into(),
+                worker.clone(),
+                vec![model("/models/wrong-owner")],
+                Some("different-owner".into()),
+                None,
+            )
+            .await
+            .is_err());
+        assert!(registry.find_descriptor("/models/wrong-owner", "complete").await.is_none());
         let mut changed = default.clone();
         changed.description = Some("different".into());
         assert!(registry.register("/models/".into(), worker.clone(), vec![model("/models/uncommitted"), changed], None, None).await.is_err());
