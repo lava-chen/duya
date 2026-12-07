@@ -5,6 +5,11 @@ REPOSITORY=${DUYA_GITHUB_REPOSITORY:-lava-chen/duya}
 DUYA_HOME=${DUYA_HOME:-${HOME}/.duya}
 BIN_DIR=${DUYA_BIN_DIR:-${HOME}/.local/bin}
 REQUESTED_VERSION=${DUYA_VERSION:-latest}
+preview=no
+check_only=no
+operation=install
+custom_paths=no
+command_name=duya
 # Written into the generated launcher so a later run can tell an installer-managed
 # shim apart from a foreign file that happens to sit at the same path.
 SHIM_MARKER=DUYA_INSTALLER_SHIM_V1
@@ -14,6 +19,15 @@ usage() {
 Install Duya CLI/TUI.
 
 Usage: install.sh [--version VERSION] [--install-dir DIR] [--bin-dir DIR]
+       install.sh --preview --version VERSION
+       install.sh --check [--preview --version VERSION]
+       install.sh [--preview] --rollback VERSION | --uninstall
+
+  --preview   Install duya-preview in ~/.local/bin; isolate runtime and data
+              under ~/.duya-preview. Never replace the existing duya command.
+  --check     Check prerequisites and paths without writing or downloading.
+  --rollback  Switch to a retained version without downloading.
+  --uninstall Remove the managed command and activation; keep data and cached packages.
        duya upgrade [--version VERSION]
 
 Environment:
@@ -38,14 +52,29 @@ while [ "$#" -gt 0 ]; do
       ;;
     --install-dir)
       [ "$#" -ge 2 ] || fail '--install-dir requires a value'
+      custom_paths=yes
       DUYA_HOME=$2
       shift 2
       ;;
     --bin-dir)
       [ "$#" -ge 2 ] || fail '--bin-dir requires a value'
+      custom_paths=yes
       BIN_DIR=$2
       shift 2
       ;;
+    --rollback)
+      [ "$operation" = install ] && [ "$#" -ge 2 ] || fail '--rollback requires one version'
+      operation=rollback
+      REQUESTED_VERSION=$2
+      shift 2
+      ;;
+    --uninstall)
+      [ "$operation" = install ] || fail '--uninstall cannot be combined with rollback'
+      operation=uninstall
+      shift
+      ;;
+    --preview) preview=yes; shift ;;
+    --check) check_only=yes; shift ;;
     --help|-h)
       usage
       exit 0
@@ -56,13 +85,29 @@ while [ "$#" -gt 0 ]; do
   esac
 done
 
+if [ "$preview" = yes ]; then
+  [ "$custom_paths" = no ] || fail '--preview cannot be combined with custom install or bin directories'
+  [ "$operation" = uninstall ] || [ "$REQUESTED_VERSION" != latest ] || fail '--preview requires an explicit --version (for example, --version 0.1.0-rc.1)'
+  DUYA_HOME=$HOME/.duya-preview/install
+  BIN_DIR=$HOME/.local/bin
+  preview_data=$HOME/.duya-preview/data
+  command_name=duya-preview
+  # A symlink in a dedicated preview path could redirect writes to an existing installation.
+  for path in "$HOME/.duya-preview" "$DUYA_HOME" "$preview_data"; do
+    [ ! -L "$path" ] || fail "preview path must not be a symlink: $path"
+    [ ! -e "$path" ] || [ -d "$path" ] || fail "preview path is not a directory: $path"
+  done
+fi
+
+if [ "$operation" = install ]; then
 command -v tar >/dev/null 2>&1 || fail 'tar is required'
 if command -v curl >/dev/null 2>&1; then
-  fetch() { curl --fail --location --silent --show-error "$1" --output "$2"; }
+  fetch() { curl --fail --location --silent --show-error --retry 2 --retry-delay 1 --connect-timeout 10 --max-time 180 "$1" --output "$2"; }
 elif command -v wget >/dev/null 2>&1; then
-  fetch() { wget --quiet --output-document="$2" "$1"; }
+  fetch() { wget --quiet --timeout=20 --tries=3 --output-document="$2" "$1"; }
 else
   fail 'curl or wget is required'
+fi
 fi
 
 case "$(uname -s)" in
@@ -84,26 +129,141 @@ if [ "$platform" = darwin ] && [ "$arch" = x64 ] && command -v sysctl >/dev/null
   fi
 fi
 
+valid_version() {
+  case "$1" in ""|*[!0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz.-]*) return 1 ;; esac
+  case "$1" in ""|*[!0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz.-]*) return 1 ;; esac
+  printf '%s\n' "$1" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$'
+}
+[ "$operation" != rollback ] || [ "$REQUESTED_VERSION" != latest ] || fail "rollback requires a specific version"
+if [ "$REQUESTED_VERSION" != latest ]; then
+  version=${REQUESTED_VERSION#v}
+  valid_version "$version" || fail "invalid version: $REQUESTED_VERSION"
+fi
+
+quote_arg() { printf "'%s'" "$(printf '%s' "$1" | sed "s/'/'\\\\''/g")"; }
+owns_launcher() {
+  [ -f "$launcher" ] && grep -Fxq "# $SHIM_MARKER" "$launcher" 2>/dev/null || return 1
+  root_literal=$(quote_arg "$DUYA_HOME")
+  if grep -Fxq "install_root=$root_literal" "$launcher"; then return 0; fi
+  legacy_literal='DUYA_HOME=${DUYA_HOME:-'"$root_literal"'}'
+  grep -Fxq "$legacy_literal" "$launcher"
+}
+validate_paths() {
+  for dir in "$DUYA_HOME" "$BIN_DIR"; do
+    [ ! -e "$dir" ] || [ -d "$dir" ] || fail "not a directory: $dir"
+  done
+  [ ! -L "$DUYA_HOME/releases" ] || fail "$DUYA_HOME/releases must not be a symlink"
+  if [ -L "$DUYA_HOME/current" ]; then
+    active=$(readlink "$DUYA_HOME/current")
+    case "$active" in
+      "$DUYA_HOME"/releases/*)
+        active_version=${active##*/}
+        valid_version "$active_version" &&
+          [ "$active" = "$DUYA_HOME/releases/$active_version" ] &&
+          [ ! -L "$active" ] && [ -d "$active" ] ||
+          fail "$DUYA_HOME/current is not an installer-managed version"
+        ;;
+      *) fail "$DUYA_HOME/current points outside the install root" ;;
+    esac
+  elif [ -e "$DUYA_HOME/current" ]; then
+    fail "$DUYA_HOME/current exists and is not an installer-managed symlink"
+  fi
+  launcher=$BIN_DIR/$command_name
+  if [ -L "$launcher" ] || { [ -e "$launcher" ] &&
+       ! owns_launcher; }; then
+    if [ "$preview" = no ]; then
+      printf 'Existing command is unchanged. Re-run this installer with --preview --version %s to install side by side.\n' "${version:-VERSION}" >&2
+    fi
+    fail "$launcher already exists and was not created by the Duya installer"
+  fi
+}
+# Canonicalize existing roots before validating the legacy absolute current link.
+[ ! -d "$DUYA_HOME" ] || DUYA_HOME=$(cd "$DUYA_HOME" && pwd -P)
+[ ! -d "$BIN_DIR" ] || BIN_DIR=$(cd "$BIN_DIR" && pwd -P)
+validate_paths
+if [ "$check_only" = yes ]; then
+  printf 'Platform: %s-%s\nVersion: %s\nInstall: %s\nLauncher: %s\n' "$platform" "$arch" "$REQUESTED_VERSION" "$DUYA_HOME" "$launcher"
+  [ "$preview" = no ] || printf 'Data: %s\n' "$preview_data"
+  for path in "$DUYA_HOME/.install.lock" "$BIN_DIR/.$command_name.install.lock"; do
+    [ ! -e "$path" ] && [ ! -L "$path" ] || fail "installation locked: $path"
+  done
+  exit 0
+fi
+[ "$operation" != install ] || command -v sha256sum >/dev/null 2>&1 || command -v shasum >/dev/null 2>&1 ||
+  fail 'sha256sum or shasum is required to verify the downloaded package'
+
+if [ "$operation" = uninstall ] && [ ! -e "$launcher" ] && [ ! -L "$DUYA_HOME/current" ]; then
+  printf 'No managed %s installation is active. Data and cached packages were not changed.\n' "$command_name"
+  exit 0
+fi
+[ "$operation" != rollback ] || [ -f "$launcher" ] || fail 'rollback requires an installed managed command'
 mkdir -p "$DUYA_HOME" "$BIN_DIR" "$DUYA_HOME/releases"
 DUYA_HOME=$(cd "$DUYA_HOME" && pwd -P)
 BIN_DIR=$(cd "$BIN_DIR" && pwd -P)
-if [ -e "$DUYA_HOME/current" ] && [ ! -L "$DUYA_HOME/current" ]; then
-  fail "$DUYA_HOME/current exists and is not an installer-managed symlink"
-fi
 lock_dir=$DUYA_HOME/.install.lock
-if ! mkdir "$lock_dir" 2>/dev/null; then
-  fail "another install or upgrade is running (lock: $lock_dir)"
-fi
+bin_lock=$BIN_DIR/.$command_name.install.lock
 temporary=
+shim_tmp=
+current_tmp=
+root_locked=no
+bin_locked=no
 cleanup() {
   [ -z "$temporary" ] || rm -rf "$temporary"
-  rmdir "$lock_dir" 2>/dev/null || true
+  [ -z "$shim_tmp" ] || rm -f "$shim_tmp"
+  [ -z "$current_tmp" ] || rm -f "$current_tmp"
+  if [ "$bin_locked" = yes ]; then rm -f "$bin_lock/pid"; rmdir "$bin_lock" 2>/dev/null || true; fi
+  if [ "$root_locked" = yes ]; then rm -f "$lock_dir/pid"; rmdir "$lock_dir" 2>/dev/null || true; fi
+}
+lock_error() {
+  owner=$(cat "$1/pid" 2>/dev/null || true)
+  fail "installation locked: $1 (PID ${owner:-unknown}); if a previous installer was interrupted, confirm it is no longer running before removing this lock"
 }
 trap cleanup EXIT
 trap 'exit 129' HUP
 trap 'exit 130' INT
 trap 'exit 143' TERM
+umask 077
+mkdir "$lock_dir" 2>/dev/null || lock_error "$lock_dir"
+root_locked=yes
+printf '%s\n' "$$" >"$lock_dir/pid"
+mkdir "$bin_lock" 2>/dev/null || lock_error "$bin_lock"
+bin_locked=yes
+printf '%s\n' "$$" >"$bin_lock/pid"
+validate_paths
 temporary=$(mktemp -d "$DUYA_HOME/.install.XXXXXX")
+
+probe_package() {
+  candidate=$1
+  [ "$(cat "$candidate/VERSION" 2>/dev/null || true)" = "$version" ] &&
+    [ -f "$candidate/install.sh" ] &&
+    [ "$(DUYA_CLI_VERSION="$version" "$candidate/runtime/node" "$candidate/app/cli.cjs" --version 2>/dev/null)" = "Duya $version" ] &&
+    "$candidate/runtime/duya-kerneld" --version >/dev/null 2>&1 ||
+    fail "Duya CLI $version failed its startup check; the previous version is unchanged"
+}
+replace_current() {
+  current_tmp=$temporary/current
+  ln -s "$1" "$current_tmp" || return 1
+  if [ "$platform" = darwin ]; then
+    mv -hf "$current_tmp" "$DUYA_HOME/current"
+  else
+    mv -Tf "$current_tmp" "$DUYA_HOME/current"
+  fi
+}
+
+if [ "$operation" = uninstall ]; then
+  # Retain binaries that an already running daemon may still be using.
+  rm -f "$launcher" "$DUYA_HOME/current"
+  printf 'Uninstalled %s command. Session data, configuration, and cached packages were kept.\n' "$command_name"
+  exit 0
+fi
+if [ "$operation" = rollback ]; then
+  release_dir=$DUYA_HOME/releases/$version
+  [ ! -L "$release_dir" ] && [ -d "$release_dir" ] || fail "cached version not found: $version"
+  probe_package "$release_dir"
+  replace_current "$release_dir" || fail 'could not activate cached version'
+  printf 'Activated cached Duya CLI %s. Session data was not changed.\n' "$version"
+  exit 0
+fi
 
 if [ "$REQUESTED_VERSION" = latest ]; then
   fetch "https://api.github.com/repos/$REPOSITORY/releases?per_page=100" "$temporary/releases.json" \
@@ -111,10 +271,6 @@ if [ "$REQUESTED_VERSION" = latest ]; then
   version=$(grep -Eo '"tag_name"[[:space:]]*:[[:space:]]*"cli/v[0-9]+\.[0-9]+\.[0-9]+"' "$temporary/releases.json" \
     | sed -E 's/.*"cli\/v([0-9]+\.[0-9]+\.[0-9]+)"/\1/' | head -n 1 || true)
   [ -n "$version" ] || fail 'no stable CLI release was found'
-else
-  version=${REQUESTED_VERSION#v}
-  printf '%s\n' "$version" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$' \
-    || fail "invalid version: $REQUESTED_VERSION"
 fi
 
 tag=cli/v$version
@@ -143,71 +299,61 @@ package=$temporary/extracted/duya-cli
   [ -f "$package/app/cli.cjs" ] && [ -f "$package/install.sh" ] \
   || fail 'release package is missing the Node runtime, Kernel, or CLI entry point'
 
-if [ -e "$BIN_DIR/duya" ] && [ ! -L "$BIN_DIR/duya" ]; then
-  # The launcher is a generated script, not a symlink, so recognising it by its
-  # marker keeps reinstalls and `duya upgrade` working.
-  if ! grep -q "$SHIM_MARKER" "$BIN_DIR/duya" 2>/dev/null; then
-    fail "$BIN_DIR/duya already exists and was not created by the Duya installer; move it before installing"
-  fi
-fi
-
+probe_package "$package"
 release_dir=$DUYA_HOME/releases/$version
+[ ! -L "$release_dir" ] || fail "release directory is a symlink: $release_dir"
 if [ -e "$release_dir" ]; then
-  [ "$(cat "$release_dir/VERSION" 2>/dev/null || true)" = "$version" ] \
-    || fail "an incomplete installation already exists at $release_dir"
+  probe_package "$release_dir"
 else
   mv "$package" "$release_dir"
 fi
-cp "$release_dir/install.sh" "$DUYA_HOME/install.sh"
-chmod 755 "$DUYA_HOME/install.sh"
 
-shim_tmp=$BIN_DIR/.duya.$$
-duya_home_quoted=$(printf '%s' "$DUYA_HOME" | sed "s/'/'\\\\''/g")
+shim_tmp=$(mktemp "$BIN_DIR/.$command_name.XXXXXX")
 {
   printf '%s\n' '#!/bin/sh' 'set -eu'
   printf '# %s\n' "$SHIM_MARKER"
-  printf 'DUYA_HOME=${DUYA_HOME:-%s}\n' "'$duya_home_quoted'"
+  printf 'install_root=%s\n' "$(quote_arg "$DUYA_HOME")"
+  printf 'command_dir=%s\n' "$(quote_arg "$BIN_DIR")"
+  if [ "$preview" = yes ]; then
+    printf 'export DUYA_DATA_DIR=%s\n' "$(quote_arg "$preview_data")"
+  fi
+  if [ "$preview" = yes ]; then
+    printf '%s\n' 'dispatch_installer() { exec sh "$install_root/current/install.sh" --preview "$@"; }'
+  else
+    printf '%s\n' 'dispatch_installer() { exec sh "$install_root/current/install.sh" --install-dir "$install_root" --bin-dir "$command_dir" "$@"; }'
+  fi
   cat <<'EOF'
-if [ "${1-}" = upgrade ]; then
-  shift
-  exec sh "$DUYA_HOME/install.sh" "$@"
-fi
-DUYA_CLI_VERSION=$(cat "$DUYA_HOME/current/VERSION")
+case "${1-}" in
+  upgrade) shift; dispatch_installer "$@" ;;
+  rollback) shift; dispatch_installer --rollback "$@" ;;
+  uninstall) shift; dispatch_installer --uninstall "$@" ;;
+esac
+# Resolve current once so that a concurrent upgrade cannot mix package versions.
+release=$(readlink "$install_root/current")
+DUYA_CLI_VERSION=$(cat "$release/VERSION")
 export DUYA_CLI_VERSION
-exec "$DUYA_HOME/current/runtime/node" "$DUYA_HOME/current/app/cli.cjs" "$@"
+exec "$release/runtime/node" "$release/app/cli.cjs" "$@"
 EOF
 } >"$shim_tmp"
 chmod 755 "$shim_tmp"
-mv -f "$shim_tmp" "$BIN_DIR/duya"
 
 previous=$(readlink "$DUYA_HOME/current" 2>/dev/null || true)
-current_tmp=$DUYA_HOME/.current.$$
-ln -s "$release_dir" "$current_tmp"
-if [ "$platform" = darwin ]; then
-  mv -hf "$current_tmp" "$DUYA_HOME/current"
-else
-  mv -Tf "$current_tmp" "$DUYA_HOME/current"
-fi
-
-if ! "$BIN_DIR/duya" --version >/dev/null 2>&1; then
+validate_paths
+replace_current "$release_dir" || fail 'could not activate the validated package'
+if ! mv -f "$shim_tmp" "$launcher"; then
   if [ -n "$previous" ]; then
-    rollback_tmp=$DUYA_HOME/.current.rollback.$$
-    ln -s "$previous" "$rollback_tmp"
-    if [ "$platform" = darwin ]; then
-      mv -hf "$rollback_tmp" "$DUYA_HOME/current"
-    else
-      mv -Tf "$rollback_tmp" "$DUYA_HOME/current"
-    fi
+    replace_current "$previous" || fail "could not update the command or restore $previous"
   else
     rm -f "$DUYA_HOME/current"
-    rm -f "$BIN_DIR/duya"
   fi
-  fail "Duya CLI $version was installed but failed its startup check; the previous version was restored"
+  fail "could not update $launcher; the previous installation is unchanged"
 fi
 
 printf 'Installed Duya CLI %s for %s-%s.\n' "$version" "$platform" "$arch"
-case ":${PATH}:" in
-  *":$BIN_DIR:"*) ;;
-  *) printf 'Add %s to PATH to run duya from any terminal.\n' "$BIN_DIR" ;;
-esac
-printf 'Run `duya upgrade` to install the latest stable CLI release.\n'
+printf 'Start with: %s tui\n' "$(quote_arg "$launcher")"
+if [ "$preview" = yes ]; then
+  printf 'Preview data: %s\n' "$preview_data"
+  printf 'Upgrade with: %s upgrade --version VERSION\n' "$(quote_arg "$launcher")"
+else
+  printf 'Run `duya upgrade` to install the latest stable CLI release when available.\n'
+fi

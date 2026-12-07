@@ -33,6 +33,12 @@ jobs:
           - os: ubuntu-22.04-arm
             platform: linux
             arch: arm64
+          - os: macos-15-intel
+            platform: darwin
+            arch: x64
+          - os: macos-15
+            platform: darwin
+            arch: arm64
 
     runs-on: ${{ matrix.os }}
     steps:
@@ -46,6 +52,12 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.11'
+
+      - name: Test installer failure paths
+        run: python3 apps/cli/scripts/test-installer.py -v
+
+      - name: Test installer failure paths
+        run: python3 apps/cli/scripts/test-installer.py -v
 
       - name: Set up Rust
         run: rustup toolchain install stable --profile minimal
@@ -116,8 +128,16 @@ jobs:
         run: |
           set -euo pipefail
           cd release-assets
-          sha256sum duya-cli-*.tar.gz > SHA256SUMS
           version="${GITHUB_REF_NAME#cli/v}"
+          expected=()
+          for platform in linux darwin; do
+            for arch in x64 arm64; do
+              asset="duya-cli-${version}-${platform}-${arch}.tar.gz"
+              test -s "$asset"
+              expected+=("$asset")
+            done
+          done
+          sha256sum "${expected[@]}" > SHA256SUMS
           release_flags=(--latest=false)
           if [ -f "../docs/release-notes/cli-v${version}.md" ]; then
             release_flags+=(--notes-file "../docs/release-notes/cli-v${version}.md")
@@ -130,4 +150,37 @@ jobs:
           gh release create "$GITHUB_REF_NAME" \
             --title "Duya CLI $version" \
             "${release_flags[@]}" \
-            duya-cli-*.tar.gz SHA256SUMS
+            "${expected[@]}" SHA256SUMS
+
+      - name: Verify the public installation links
+        shell: bash
+        run: |
+          set -euo pipefail
+          tag="$GITHUB_REF_NAME"
+          base="https://github.com/${GITHUB_REPOSITORY}/releases/download/$tag"
+          work="$(mktemp -d)"
+          trap 'rm -rf "$work"' EXIT
+          curl --fail --silent --show-error --location --retry 4 --retry-all-errors --retry-delay 2 --connect-timeout 10 --max-time 30 \
+            "https://raw.githubusercontent.com/${GITHUB_REPOSITORY}/refs/tags/$tag/apps/cli/install.sh" -o "$work/install.sh"
+          cmp apps/cli/install.sh "$work/install.sh"
+          curl --fail --silent --show-error --location --retry 4 --retry-all-errors --retry-delay 2 --connect-timeout 10 --max-time 30 \
+            "$base/SHA256SUMS" -o "$work/SHA256SUMS"
+          cmp release-assets/SHA256SUMS "$work/SHA256SUMS"
+          while read -r _ asset; do
+            curl --fail --silent --show-error --location --head --retry 4 --retry-all-errors --retry-delay 2 --connect-timeout 10 --max-time 30 \
+              "$base/$asset" >/dev/null
+          done < "$work/SHA256SUMS"
+
+      - name: Verify the public installer and checksum manifest
+        shell: bash
+        run: |
+          set -euo pipefail
+          tag="$GITHUB_REF_NAME"
+          base="https://github.com/${GITHUB_REPOSITORY}/releases/download/$tag"
+          work="$(mktemp -d)"
+          trap 'rm -rf "$work"' EXIT
+          fetch() { curl -fsSL --retry 4 --retry-all-errors --retry-delay 2 --connect-timeout 10 --max-time 30 "$@"; }
+          fetch "https://raw.githubusercontent.com/${GITHUB_REPOSITORY}/refs/tags/$tag/apps/cli/install.sh" -o "$work/install.sh"
+          cmp apps/cli/install.sh "$work/install.sh"
+          fetch "$base/SHA256SUMS" -o "$work/SHA256SUMS"
+          cmp release-assets/SHA256SUMS "$work/SHA256SUMS"

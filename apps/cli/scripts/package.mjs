@@ -10,7 +10,9 @@ const { values: { output, kernel } } = parseArgs({ options: {
   kernel: { type: "string" },
 } });
 if (!output) throw new Error("Usage: npm run -w @duya/cli package -- --output <new-directory> [--kernel <binary>]");
-if (process.platform !== "linux") throw new Error("The Kernel-native CLI release currently supports Linux.");
+if (!["linux", "darwin"].includes(process.platform)) {
+  throw new Error("This Kernel-native CLI packager supports Unix targets (Linux/macOS).");
+}
 
 const destination = path.resolve(process.env.INIT_CWD ?? process.cwd(), output);
 const daemon = kernel
