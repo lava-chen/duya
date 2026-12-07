@@ -11,6 +11,7 @@ from pathlib import Path
 import pty
 import select
 import signal
+import sys
 import struct
 import subprocess
 import tempfile
@@ -29,12 +30,13 @@ def main():
     installer = Path(__file__).resolve().parents[1] / "install.sh"
     prefix, platform, arch = args.asset_name.removesuffix(".tar.gz").rsplit("-", 2)
     version = prefix.removeprefix("duya-cli-")
-    assert platform == "linux" and arch in ("arm64", "x64")
+    assert platform in ("linux", "darwin") and arch in ("arm64", "x64")
+    assert (platform, arch) == (sys.platform, os.uname().machine.replace("x86_64", "x64").replace("aarch64", "arm64"))
     assert args.asset_name == f"duya-cli-{version}-{platform}-{arch}.tar.gz"
     assert all(part.isascii() and part.isdigit() for part in version.split("-", 1)[0].split("."))
     assert all(char in "0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ.-" for char in version)
-    with tempfile.TemporaryDirectory(prefix="duya-release-") as tmp:
-        work = Path(tmp)
+    with tempfile.TemporaryDirectory(prefix="duya-release-", dir="/tmp" if platform == "darwin" else None) as tmp:
+        work = Path(tmp).resolve()
         for name in ("home", "fixture", "project"):
             (work / name).mkdir()
         env = {
@@ -54,12 +56,16 @@ def main():
         fixture.write_text(
             '#!/bin/sh\nset -eu\n'
             '[ "$1" = --fail ] && [ "$2" = --location ] && [ "$3" = --silent ] '
-            '&& [ "$4" = --show-error ] && [ "$6" = --output ] || exit 2\n'
-            'case "$5" in\n'
+            '&& [ "$4" = --show-error ] && [ "$5" = --retry ] '
+            '&& [ "$7" = --retry-delay ] && [ "$9" = --connect-timeout ] || exit 2\n'
+            'shift 10\n'
+            '[ "$1" = --max-time ] && [ "$4" = --output ] || exit 2\n'
+            'url=$3; output=$5\n'
+            'case "$url" in\n'
             f'  https://github.com/lava-chen/duya/releases/download/cli/v{version}/{args.asset_name}) '
-            'cp "$CLI_FIXTURE_ARCHIVE" "$7" ;;\n'
+            'cp "$CLI_FIXTURE_ARCHIVE" "$output" ;;\n'
             f'  https://github.com/lava-chen/duya/releases/download/cli/v{version}/SHA256SUMS) '
-            'cp "$(dirname "$0")/SHA256SUMS" "$7" ;;\n'
+            'cp "$(dirname "$0")/SHA256SUMS" "$output" ;;\n'
             '  *) exit 22 ;;\nesac\n'
         )
         fixture.chmod(0o755)
@@ -123,26 +129,41 @@ def check_first_turn(work, cli, kerneld, env, run):
     node = (work / "install/current/runtime/node").resolve()
     provider_worker = work / "install/current/app/packages/client/dist/host/provider-worker.js"
 
+    def process_args(pid):
+        if sys.platform == "linux":
+            proc = Path("/proc") / str(pid)
+            return proc / "exe", [os.fsdecode(x) for x in (proc / "cmdline").read_bytes().split(b"\0") if x]
+        # This test uses an isolated short, space-free temporary root. Always
+        # match both the installed executable and a unique fixture argument.
+        row = subprocess.run(["ps", "-ww", "-p", str(pid), "-o", "command="],
+                             check=False, capture_output=True, text=True, timeout=5).stdout.strip()
+        args = row.split()
+        return (Path(args[0]) if args else None), args
+
     def stop_provider():
         try:
             pid = int(json.loads((state / "model-provider.json").read_text())["pid"])
-            proc = Path("/proc") / str(pid)
-            argv = (proc / "cmdline").read_bytes().split(b"\0")
-            if (proc / "exe").readlink() == node and any(
-                arg and Path(os.fsdecode(arg)).resolve() == provider_worker.resolve() for arg in argv[1:]
+            exe, argv = process_args(pid)
+            if exe and exe.resolve() == node.resolve() and any(
+                Path(arg).resolve() == provider_worker.resolve() for arg in argv[1:]
             ):
                 os.kill(pid, signal.SIGTERM)
         except (OSError, ValueError, KeyError):
             pass
 
     def daemon_pid():
-        for exe in Path("/proc").glob("[0-9]*/exe"):
+        if sys.platform == "linux":
+            pids = [int(p.name) for p in Path("/proc").glob("[0-9]*") if p.name.isdigit()]
+        else:
+            rows = subprocess.run(["ps", "-ww", "-axo", "pid=,command="], check=True,
+                                  capture_output=True, text=True, timeout=5).stdout.splitlines()
+            candidates = [row.split(maxsplit=1) for row in rows if str(state) in row and "duya-kerneld" in row]
+            pids = [int(row[0]) for row in candidates if len(row) == 2 and row[0].isdigit()]
+        for pid in pids:
             try:
-                if exe.readlink() != kerneld:
-                    continue
-                argv = (exe.parent / "cmdline").read_bytes().split(b"\0")
-                if os.fsencode(state) in argv:
-                    return int(exe.parent.name)
+                exe, argv = process_args(pid)
+                if exe and exe.resolve() == kerneld and str(state) in argv:
+                    return pid
             except (FileNotFoundError, PermissionError, ProcessLookupError):
                 pass
         return None
@@ -205,7 +226,18 @@ def check_first_turn(work, cli, kerneld, env, run):
             tick_until(saved_response)
             pid = tick_until(daemon_pid)
             process.terminate()
-            process.wait(timeout=5)
+            # Keep consuming the PTY while the TUI exits: resetting terminal
+            # modes and leaving the alternate screen can flush synchronous IO.
+            deadline = time.monotonic() + 10
+            while process.poll() is None and time.monotonic() < deadline:
+                if select.select([master], [], [], 0.15)[0]:
+                    try:
+                        screen.extend(os.read(master, 65536))
+                    except OSError as error:
+                        if error.errno != errno.EIO:
+                            raise
+                        time.sleep(0.05)
+            assert process.poll() is not None, f"TUI did not exit after SIGTERM: {screen[-3000:]!r}"
             os.kill(pid, signal.SIGKILL)
             tick_until(lambda: daemon_pid() is None)
             assert saved_response(), "The completed turn was not retained across a daemon restart"

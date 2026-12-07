@@ -22,3 +22,5 @@ These docs describe the current source checkout. Use the [release history](relea
 - [Coding Agent reliability](coding-agent-reliability.md): model context, turn budgets, and recovery guarantees.
 - [Attachments and context inputs](coding-context-inputs.md), [GUI workbench](ui-workbench.md), and [terminal rendering](cli-tui.md): implementation notes.
 - [Background jobs design](background-jobs-design.md): design history. For current user controls and limits, use the [task guide](coding-tasks.md).
+
+- [CLI installer and preview channel](cli-installer.md)
