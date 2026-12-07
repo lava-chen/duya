@@ -46,7 +46,8 @@
   },
   "duya": {
     "bundledPlugins": [
-      "@duya/agent-coding"
+      "@duya/agent-coding",
+      "@duya/agent-coordinator"
     ]
   }
 }

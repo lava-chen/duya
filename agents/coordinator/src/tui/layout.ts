@@ -1,6 +1,6 @@
-import type { StyledLine, StyledSpan } from "../../../engine/index.js";
-import { compactJson, truncateCols, visibleWidth, wrapPlainText } from "../../../theme.js";
-import type { TuiProtocolRenderLayout } from "../../types.js";
+import type { StyledLine, StyledSpan } from "@duya/tui";
+import { compactJson, truncateCols, visibleWidth, wrapPlainText } from "@duya/tui";
+import type { TuiProtocolRenderLayout } from "@duya/tui";
 import type {
   CoordinatorDiffViewerState,
   CoordinatorPendingAction,

@@ -56,6 +56,13 @@ export type TuiHostInteraction = (
   session: OpenSessionHandle, pending: PendingInteraction, userInput: string,
 ) => Promise<{ value: JsonValue; cancelled?: boolean; notice: string } | undefined>;
 
+export interface TuiHarnessChoice {
+  readonly name: string;
+  readonly protocol: string;
+  readonly traits: readonly string[];
+  readonly grants: GrantSpec[];
+}
+
 export interface TuiShellContext {
   readonly sessions: PresentedHost["sessions"];
   readonly protocolHost?: TuiProtocolHostClient;
@@ -70,6 +77,8 @@ export interface TuiShellContext {
   readonly home: string;
   readonly capabilities: TerminalCapabilities;
   readonly grants: GrantSpec[];
+  readonly harnessChoices?: ReadonlyArray<TuiHarnessChoice>;
+  readonly agentClientCommandProtocol?: string;
   readonly agentClientCommands?: ReadonlyArray<AgentCommandDescriptor>;
   readonly runAgentClientAction?: TuiAgentClientAction;
   readonly runHostInteraction?: TuiHostInteraction;

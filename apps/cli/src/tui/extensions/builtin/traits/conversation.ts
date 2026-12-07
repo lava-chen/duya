@@ -1,17 +1,18 @@
 import {
-  AGENT_COMMANDS_ENTRY,
-  AGENT_COMMAND_RESULT_ENTRY,
-  CONVERSATION_TRAIT_ID,
-  type CommonSystemNoteEntry,
-  type ConversationAssistantTurnEntry,
-  type ConversationCompactionEntry,
-  type ConversationToolResultEntry,
-  type ConversationUserMsgEntry,
-} from "../protocol.js";
-import {
   ANSI, compactJson, legacyLines, paint, prefixLines, truncateCols, wrapPlainText,
   type DocumentBlock, type TuiExtension, type TuiRenderContext,
 } from "@duya/tui";
+
+const CONVERSATION_TRAIT_ID = "duya.conversation/v1";
+const AGENT_COMMANDS_ENTRY = "common.commands";
+const AGENT_COMMAND_RESULT_ENTRY = "common.command_result";
+
+type Content = { type: string; text?: string; name: string; input: Record<string, unknown> };
+type ConversationUserMsgEntry = { content: Content[]; isSteer?: boolean };
+type ConversationAssistantTurnEntry = { content: Content[]; stopReason: string };
+type ConversationToolResultEntry = Parameters<TuiRenderContext["renderToolResult"]>[0];
+type ConversationCompactionEntry = { summary: string };
+type CommonSystemNoteEntry = { reason: string; detail?: unknown };
 
 function renderProseBlocks(
   id: string,

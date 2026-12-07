@@ -15,7 +15,7 @@ import {
 } from "@duya/client/host";
 import { validateCommandArgument, type AgentCommandDescriptor, type PendingInteraction } from "@duya/agent-coding/presentation";
 import type { ActorStatus, EnvironmentBinding, GrantSpec, JsonValue } from "@duya-ai/protocol";
-import type { TuiAgentClientAction, TuiHostInteraction } from "../../extensions/types.js";
+import type { TuiAgentClientAction, TuiHarnessChoice, TuiHostInteraction } from "../../extensions/types.js";
 import {
   loadKeybindings,
   matchKeyAction,
@@ -50,7 +50,7 @@ export type TuiKeyEvent = KeyPressLike;
 
 export interface TuiUiState {
   input: string;
-  view: "session" | "sessions" | "settings" | "models" | "providers" | "auto-review";
+  view: "session" | "sessions" | "settings" | "models" | "providers" | "auto-review" | "harnesses";
   theme: ThemeName;
   selectedSessionIdx: number;
   selectedModelIdx: number;
@@ -70,6 +70,8 @@ export interface TuiControllerOptions {
   environment?: EnvironmentBinding;
   startNewSession?: boolean;
   grants: GrantSpec[];
+  harnessChoices?: ReadonlyArray<TuiHarnessChoice>;
+  agentClientCommandProtocol?: string;
   agentClientCommands?: ReadonlyArray<AgentCommandDescriptor>;
   runAgentClientAction?: TuiAgentClientAction;
   runHostInteraction?: TuiHostInteraction;
@@ -92,6 +94,8 @@ export interface TuiControllerOptions {
 
 export class TuiController {
   private readonly harnessName: string;
+  private readonly harnessChoices: readonly TuiHarnessChoice[];
+  private selectedHarnessIdx = 0;
   private readonly defaultProtocol: string | null;
   private readonly defaultTraits: string[];
   private readonly cwd: string;
@@ -99,6 +103,7 @@ export class TuiController {
   private readonly startNewSession: boolean;
   private readonly extraRoots = new Map<string, Set<string>>();
   private readonly grants: GrantSpec[];
+  private readonly agentClientCommandProtocol: string | null;
   private readonly agentClientCommands: ReadonlyArray<AgentCommandDescriptor>;
   private readonly runAgentClientAction?: TuiAgentClientAction;
   private readonly runHostInteraction?: TuiHostInteraction;
@@ -133,6 +138,7 @@ export class TuiController {
 
   constructor(options: TuiControllerOptions) {
     this.harnessName = options.harnessName;
+    this.harnessChoices = options.harnessChoices ?? [];
     this.defaultProtocol = options.defaultProtocol ?? null;
     this.defaultTraits = options.defaultTraits ? [...options.defaultTraits] : [];
     this.cwd = options.cwd;
@@ -140,6 +146,7 @@ export class TuiController {
     this.startNewSession = options.startNewSession ?? false;
     this.grants = options.grants;
     this.agentClientCommands = options.agentClientCommands ?? [];
+    this.agentClientCommandProtocol = options.agentClientCommandProtocol ?? this.defaultProtocol;
     this.runAgentClientAction = options.runAgentClientAction;
     this.keybindings = options.keybindings ?? loadKeybindings();
     this.runHostInteraction = options.runHostInteraction;
@@ -290,6 +297,10 @@ export class TuiController {
       this.showNotice(model.profileIssue);
       return;
     }
+    if (session.protocol !== "duya.coding/v1") {
+      this.showNotice("This Harness does not support switching models in an existing session.");
+      return;
+    }
     if (isSessionRunning(session.store.getSnapshot())) {
       this.showNotice("Finish or cancel the current turn before switching models.");
       return;
@@ -397,8 +408,9 @@ export class TuiController {
     return this.hub.getActive()?.environment ?? this.environment;
   }
 
-  async createAndSwitchSession(profile?: NewSessionProfile): Promise<string> {
-    if (!this.harnessName) {
+  async createAndSwitchSession(profile?: NewSessionProfile, choice?: TuiHarnessChoice): Promise<string> {
+    const name = choice?.name ?? this.harnessName;
+    if (!name) {
       throw new Error("No agent harness registered. Install or enable a harness plugin.");
     }
     const current = this.currentEnvironment();
@@ -420,14 +432,14 @@ export class TuiController {
     const root = environment.workspace.roots[0];
     const alias = environment.workspace.alias;
     const actorId = await this.hub.createAndFocus({
-      harnessSpec: { type: "template", name: this.harnessName },
-      protocol: this.defaultProtocol,
-      traits: this.defaultTraits,
+      harnessSpec: { type: "template", name },
+      protocol: choice?.protocol ?? this.defaultProtocol,
+      traits: choice ? [...choice.traits] : this.defaultTraits,
       mounts: environment.environment.kind === "local" && root && alias
         ? [{ virtual_path: alias, host_path: root.path, mode: root.mode }]
         : [],
       environment,
-      grants: environment.environment.kind === "managed_container" ? autoWorkspaceGrants(this.grants) : this.grants,
+      grants: environment.environment.kind === "managed_container" ? autoWorkspaceGrants(choice?.grants ?? this.grants) : (choice?.grants ?? this.grants),
     });
     this.ui = {
       ...this.ui,
@@ -436,6 +448,14 @@ export class TuiController {
     };
     this.notify();
     return actorId;
+  }
+
+  getHarnessPicker(height: number) {
+    const rows = Math.max(1, height - 4);
+    const offset = Math.max(0, this.selectedHarnessIdx - rows + 1);
+    return this.harnessChoices.slice(offset, offset + rows).map((choice, index) => ({
+      choice, selected: offset + index === this.selectedHarnessIdx,
+    }));
   }
 
   async switchSession(actorId: string): Promise<void> {
@@ -529,7 +549,7 @@ export class TuiController {
 
   private getSessionCommands(projection: SessionProjection): AgentCommandDescriptor[] {
     const commands = getAgentCommands(projection);
-    if (projection.protocol !== this.defaultProtocol) return commands;
+    if (projection.protocol !== this.agentClientCommandProtocol) return commands;
     // Installed client actions are available even before the Harness publishes its catalog.
     const installed = this.agentClientCommands.filter((command) =>
       !commands.some((published) => published.name === command.name)
@@ -859,7 +879,19 @@ export class TuiController {
     }
     if (command === "new") {
       try {
-        const argument = slash?.argument.trim();
+        let argument = slash?.argument.trim();
+        let choice: TuiHarnessChoice | undefined;
+        if (argument?.startsWith("--harness ")) {
+          const [, name, ...profile] = argument.split(/\s+/);
+          choice = this.harnessChoices.find(item => item.name === name);
+          if (!choice) throw new Error(`Harness "${name}" is not active.`);
+          argument = profile.join(" ");
+        } else if (!argument && this.harnessChoices.length > 1) {
+          this.selectedHarnessIdx = Math.max(0, this.harnessChoices.findIndex(item => item.name === this.harnessName));
+          this.ui = { ...this.ui, view: "harnesses", notice: null };
+          this.notify();
+          return;
+        }
         const hostConfirmed = argument === "host CONFIRM";
         if (argument === "host" || (!argument && this.currentEnvironment().profile === "host")) {
           this.showNotice(`${HOST_PROFILE_NOTICE} Type /new host CONFIRM to continue.`);
@@ -869,7 +901,7 @@ export class TuiController {
           throw new Error("Host profile requires a local environment. Open a local session first.");
         }
         const profile = hostConfirmed ? "host" : argument ? parseNewSessionProfile(argument) : undefined;
-        const id = await this.createAndSwitchSession(profile);
+        const id = await this.createAndSwitchSession(profile, choice);
         this.showNotice(this.currentEnvironment().profile === "host"
           ? HOST_PROFILE_NOTICE
           : profile === "auto" ? "Auto session created from committed HEAD in an isolated workspace."
@@ -1156,6 +1188,17 @@ export class TuiController {
       return;
     }
 
+    if (this.ui.view === "harnesses") {
+      if (key.name === "escape") this.ui = { ...this.ui, view: "session" };
+      else if (key.name === "up") this.selectedHarnessIdx = Math.max(0, this.selectedHarnessIdx - 1);
+      else if (key.name === "down") this.selectedHarnessIdx = Math.min(this.harnessChoices.length - 1, this.selectedHarnessIdx + 1);
+      else if (key.name === "return" || key.name === "enter") {
+        const choice = this.harnessChoices[this.selectedHarnessIdx];
+        if (choice) await this.handleInputLine(`/new --harness ${choice.name}`);
+      }
+      this.notify();
+      return;
+    }
     if (this.ui.view === "sessions") {
       if (action === "cancel" || key.name === "escape") {
         this.ui = { ...this.ui, view: "session" };

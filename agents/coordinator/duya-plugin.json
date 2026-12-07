@@ -34,8 +34,13 @@
       ]
     },
     "requires": {
-      "models": [],
+      "models": ["default"],
       "resources": [
+        {
+          "resource": "/process",
+          "actions": ["run"],
+          "reason": "Prepare and verify project worktrees"
+        },
         {
           "resource": "/fs",
           "actions": [
@@ -49,7 +54,6 @@
         {
           "resource": "/actors",
           "actions": [
-            "spawn",
             "list",
             "wait",
             "cancel",
@@ -97,6 +101,10 @@
     ]
   },
   "contributes": {
+    "workerHarnesses": [
+      { "name": "duya-coordinator-worker", "entry": "./dist/engine/worker-cli.js" },
+      { "name": "duya-cli-worker", "entry": "./dist/engine/cli-worker-cli.js" }
+    ],
     "ui": {
       "entry": "./src/ui/index.tsx",
       "trustTier": "in-process-trusted",
@@ -104,6 +112,10 @@
         "desktop",
         "web"
       ]
+    },
+    "tui": {
+      "entry": "./dist/tui/index.js",
+      "trustTier": "in-process-trusted"
     }
   }
 }

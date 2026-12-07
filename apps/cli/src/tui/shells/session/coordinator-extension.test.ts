@@ -1,10 +1,11 @@
 import { describe, expect, it, vi } from "vitest";
 import { createCodingTuiExtension } from "@duya/agent-coding/tui-extension";
 import type { ActorRecord, JournalEvent, StateEntryRecord, TrapRecord } from "@duya-ai/protocol";
-import { createBuiltinTuiRegistry } from "../index.js";
-import type { TuiConnectionState, TuiProtocolHostClient } from "../../types.js";
-import { ProtocolShellHost } from "../../../shells/session/protocol-host.js";
-import { COORDINATOR_PROTOCOL_ID } from "./view-model.js";
+import { createBuiltinTuiRegistry } from "../../extensions/builtin/index.js";
+import type { TuiConnectionState, TuiProtocolHostClient } from "../../extensions/types.js";
+import { ProtocolShellHost } from "./protocol-host.js";
+import { COORDINATOR_PROTOCOL_ID } from "@duya/agent-coordinator/protocol";
+import createCoordinatorTuiExtension from "@duya/agent-coordinator/tui-extension";
 
 function linesToText(lines: ReadonlyArray<{ spans: ReadonlyArray<{ text: string }> }>): string {
   return lines.map((l) => l.spans.map((s) => s.text).join("")).join("\n");
@@ -335,7 +336,7 @@ function makeFakeCoordinatorHarness() {
 
 describe("duya.coordinator/v1 TUI Extension integration", () => {
   it("renders responsive wide (>=110) dual-column layout and narrow (<110) drawer layout with Memory partition & Verbose toggle", async () => {
-    const registry = createBuiltinTuiRegistry();
+    const registry = createBuiltinTuiRegistry([createCoordinatorTuiExtension()]);
     const ext = registry.resolveProtocolExtension(COORDINATOR_PROTOCOL_ID);
     expect(ext).not.toBeNull();
     const fake = makeFakeCoordinatorHarness();
@@ -393,7 +394,7 @@ describe("duya.coordinator/v1 TUI Extension integration", () => {
   });
 
   it("mounts Split View read-only Child Peek (duya.conversation/v1), streams child output, and prefills @<task_id> on 'i'", async () => {
-    const registry = createBuiltinTuiRegistry([createCodingTuiExtension()]);
+    const registry = createBuiltinTuiRegistry([createCoordinatorTuiExtension(), createCodingTuiExtension()]);
     const ext = registry.resolveProtocolExtension(COORDINATOR_PROTOCOL_ID)!;
     const fake = makeFakeCoordinatorHarness();
     const markdown = registry.resolveMarkdownService();
@@ -445,7 +446,7 @@ describe("duya.coordinator/v1 TUI Extension integration", () => {
   });
 
   it("opens Gate Receipt & Worktree Diff modal via /diff <task_id> and supports Anti-Scroll-Hijacking, Ctrl+G non-focus-steal, and submission lock", async () => {
-    const registry = createBuiltinTuiRegistry();
+    const registry = createBuiltinTuiRegistry([createCoordinatorTuiExtension()]);
     const ext = registry.resolveProtocolExtension(COORDINATOR_PROTOCOL_ID)!;
     const fake = makeFakeCoordinatorHarness();
     const markdown = registry.resolveMarkdownService();
@@ -549,7 +550,7 @@ describe("duya.coordinator/v1 TUI Extension integration", () => {
   });
 
   it("falls back to generic read-only event timeline for unregistered protocols", async () => {
-    const registry = createBuiltinTuiRegistry();
+    const registry = createBuiltinTuiRegistry([createCoordinatorTuiExtension()]);
     const fallbackExt = registry.resolveProtocolExtension("custom.unregistered/v9", []);
     expect(fallbackExt?.protocol).toBe("*");
     const fake = makeFakeCoordinatorHarness();

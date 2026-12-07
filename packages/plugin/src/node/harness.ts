@@ -165,3 +165,27 @@ export function resolveActiveHarnessRegistrations(
 
   return registered;
 }
+
+/** Resolve private worker entrypoints without exposing them as interactive Agents. */
+export function resolveBundledWorkerHarnesses(
+  plugins: readonly DiscoveredPlugin[],
+  active: readonly Pick<ResolvedHarnessRegistration, "pluginId" | "name">[],
+): ResolvedHarnessRegistration[] {
+  const activeIds = new Set(active.map(registration => registration.pluginId));
+  const names = new Set(active.map(registration => registration.name));
+  const workers: ResolvedHarnessRegistration[] = [];
+  for (const plugin of plugins) {
+    if (plugin.source !== "bundled" || !activeIds.has(plugin.manifest.id)) continue;
+    for (const worker of plugin.manifest.contributes?.workerHarnesses ?? []) {
+      const entry = resolvePluginEntryPath(plugin.pluginDir, worker.entry);
+      if (!entry || names.has(worker.name)) continue;
+      names.add(worker.name);
+      workers.push({
+        pluginId: plugin.manifest.id,
+        name: worker.name,
+        spec: { type: "command", program: process.execPath, args: [entry], cwd: null, env: {} },
+      });
+    }
+  }
+  return workers;
+}

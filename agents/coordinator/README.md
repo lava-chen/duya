@@ -13,13 +13,14 @@ Long-lived Project Coordinator harness (`duya-coordinator`) and isolated worker 
   - Slice 1 ships `ScriptedPolicy` (zero API keys, deterministic brief execution and chaos testing).
   - Slice 2 plugs in `LlmPolicy` against the exact same `duya.coordinator/v1` protocol and state machine.
 
-## Start from the CLI
+## Start from the TUI
 
-After building the CLI and Kernel, `duya project --cwd <workspace>` starts or
-reopens a Coordinator. Use `--id <project-id>` or `--actor <actor-id>` to
-choose an existing project, and `--model <profile>` to select a configured
-model. The [contracts guide](../../docs/harness-contracts.md) shows how
-Coordinator delegates to Coding and how to select another compatible Harness.
+Run `duya` from the project directory, then choose `duya-coordinator` in
+`/new`. Use `/sessions` to reopen a Coordinator or switch between Harnesses.
+For direct startup, use `duya tui --harness duya-coordinator --cwd <workspace>`.
+The Coordinator adds its project views and commands through its plugin manifest;
+the terminal shell supplies shared commands. The
+[contracts guide](../../docs/harness-contracts.md) explains worker delegation.
 
 A CLI worker uses Kernel process capabilities and pauses on a pending approval.
 A worktree separates task files; it does not replace a process sandbox. The

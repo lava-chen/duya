@@ -8,7 +8,7 @@ import {
   sha256Hex,
   type ProjectPhase,
   type TaskStatus,
-} from "@duya/agent-coordinator/protocol";
+} from "../protocol.js";
 
 export {
   COORDINATOR_CONTEXT_PATH,

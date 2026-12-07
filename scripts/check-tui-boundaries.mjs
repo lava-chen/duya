@@ -12,7 +12,6 @@ const publicCli = new Set([
   "@duya-ai/protocol",
   "@duya/agent-coding/presentation",
   "@duya/agent-coding/tui-extension",
-  "@duya/agent-coordinator/protocol",
   "@duya/plugin/session",
   "@duya/plugin",
   "@duya/plugin/node",
@@ -39,7 +38,7 @@ const publicCli = new Set([
 const violations = [];
 const inside = (directory, file) => file === directory || file.startsWith(directory + "/");
 
-for (const forbiddenDir of [`${cli}/shells/coding`, `${cli}/extensions/builtin/coding`]) {
+for (const forbiddenDir of [`${cli}/shells/coding`, `${cli}/extensions/builtin/coding`, `${cli}/extensions/builtin/coordinator`]) {
   if (existsSync(resolve(repo, forbiddenDir))) {
     violations.push(`Forbidden coding-coupled TUI directory exists: ${forbiddenDir}`);
   }

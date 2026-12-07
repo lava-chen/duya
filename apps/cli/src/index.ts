@@ -15,7 +15,6 @@ import { runAgentCommand } from "./commands/agent.js";
 import { bindCliMcpInstallInteraction, runMcpCommand } from "./commands/mcp.js";
 import { runKernelCommand } from "./commands/kernel.js";
 import { runPluginCommand } from "./commands/plugin.js";
-import { runProjectCommand } from "./commands/project.js";
 import { runSessionCommand } from "./commands/session.js";
 import { bindCliAgentClientAction, formatContractDiagnostic, resolveCliDistribution } from "./distribution.js";
 import { runInteractiveMode } from "./modes/interactive.js";
@@ -24,7 +23,7 @@ import { runPrintMode } from "./modes/print.js";
 import type { ThemeName } from "./tui/theme.js";
 
 interface ParsedCli {
-  command: "tui" | "run" | "project" | "session" | "sessions" | "agent" | "kernel" | "plugin" | "workspace" | "help";
+  command: "tui" | "run" | "session" | "sessions" | "agent" | "kernel" | "plugin" | "workspace" | "help";
   rest: string[];
   prompt: string | null;
   json: boolean;
@@ -47,7 +46,6 @@ function parseCli(argv: string[]): ParsedCli {
     if (
       first === "tui" ||
       first === "run" ||
-      first === "project" ||
       first === "session" ||
       first === "sessions" ||
       first === "agent" ||
@@ -139,8 +137,8 @@ function parseCli(argv: string[]): ParsedCli {
     command = "run";
   }
 
-  if (harness !== null && (command !== "session" || rest[0] !== "new" || actorId || print || prompt !== null || json)) {
-    throw new Error("--harness is only supported by duya session new");
+  if (harness !== null && ((command !== "tui" && (command !== "session" || rest[0] !== "new")) || actorId || print || prompt !== null || json)) {
+    throw new Error("--harness is only supported by duya tui or duya session new");
   }
   if (memoryProject !== null && (command !== "run" || !prompt || actorId || roots.length ||
       sandboxConfig || environmentTarget || (profile !== undefined && profile !== "read_only"))) {
@@ -172,9 +170,9 @@ function printHelp(): void {
       "Usage:",
       "  duya [tui] [--actor <id>] [--cwd <dir>] [--theme dark|light] [--permissions ask|auto-approve] [--inline]",
       "  duya run --prompt <text> [--print|--json] [--actor <id>] [--cwd <dir>] [--permissions ask|auto-approve]",
-      "  duya project [--tui] [--id <project_id>] [--actor <id>] [--cwd <dir>] [--prompt <text>] [--model <profile>] [--policy auto|llm|scripted]",
       "  duya run --prompt <text> --memory-project <authorized-id> [--cwd <dir>]",
       "  duya session <list|new|show|fork|cancel> [...]",
+      "  duya tui --harness <registered-name> [--cwd <dir>]",
       "  duya session new --harness <registered-name> [--cwd <dir>]",
       "  New sessions: --profile workspace|host|read_only|strict --root <directory> (repeatable)",
       "  duya agent list",
@@ -233,16 +231,6 @@ async function main(): Promise<void> {
   const opts = parseCli(argv);
   if (opts.command === "help") {
     printHelp();
-    return;
-  }
-
-  if (opts.command === "project") {
-    await runProjectCommand({
-      cwd: opts.cwd,
-      actorId: opts.actorId,
-      prompt: opts.prompt,
-      rest: opts.rest,
-    });
     return;
   }
 
@@ -347,13 +335,14 @@ async function main(): Promise<void> {
       }
       case "tui":
         await runInteractiveMode({
-          startNewSession: opts.startNewSession,
+          startNewSession: opts.startNewSession || opts.harness !== null,
           host: presentedHost,
           cwd: opts.cwd,
           environment: opts.environment,
           actorId: opts.actorId,
-          grants: dist.grants,
+          grants: opts.harness === null ? dist.grants : dist.harnessGrants[opts.harness]!,
           agentClientCommands: dist.agentClientCommands,
+          agentClientCommandProtocol: dist.defaultProtocol,
           runAgentClientAction: bindCliAgentClientAction(host),
           runHostInteraction: bindCliMcpInstallInteraction(host),
           provisionAutoWorkspace: binding => provisionAutoWorkspace(binding, { dataDir: host.dataDir }),
@@ -365,10 +354,12 @@ async function main(): Promise<void> {
           theme: opts.theme,
           inline: opts.inline,
           bundledPluginDirs: dist.bundledPluginDirs,
-          defaultExtension: dist.defaultTuiExtension,
-          defaultHarnessName: dist.defaultHarnessName,
-          defaultProtocol: dist.defaultProtocol,
-          defaultTraits: dist.defaultTraits,
+          harnessChoices: [...dist.harnessProtocols].map(([name, protocol]) => ({
+            name, protocol: protocol.id, traits: protocol.traits ?? [], grants: dist.harnessGrants[name]!,
+          })),
+          defaultHarnessName: opts.harness ?? dist.defaultHarnessName,
+          defaultProtocol: selectedHarness?.id ?? dist.defaultProtocol,
+          defaultTraits: selectedHarness ? selectedHarness.traits ?? [] : dist.defaultTraits,
           reconnectKernel: async () => {
             const nextHost = await ensureLocalHost({
               dataDir,

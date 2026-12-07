@@ -8,7 +8,7 @@ import type {
   TuiProtocolKeyEvent,
   TuiProtocolRenderLayout,
   TuiProtocolSession,
-} from "../../types.js";
+} from "@duya/tui";
 import {
   COORDINATOR_WIDE_MIN_COLS,
   renderCoordinatorActionPill,
@@ -727,3 +727,5 @@ export function createCoordinatorTuiExtension(): TuiExtension {
     },
   };
 }
+
+export default createCoordinatorTuiExtension;

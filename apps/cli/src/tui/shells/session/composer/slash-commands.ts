@@ -105,7 +105,7 @@ const catalog: readonly SlashMenuItem[] = [
 const executableCommands: readonly SlashMenuItem[] = [
   { id: "sessions", description: "Browse and switch sessions" },
   { id: "settings", description: "Open settings and keybindings" },
-  { id: "new", argument: "[workspace|read_only|strict|host]", description: "Start a new session" },
+  { id: "new", argument: "[--harness <name>] [profile]", description: "Start a new session" },
   { id: "root", argument: "<directory>", required: true, description: "Add a workspace root for new sessions" },
   { id: "switch", argument: "<session ID>", required: true, description: "Switch by session ID or prefix" },
   { id: "theme", argument: "[dark|light]", description: "Change the terminal palette" },
@@ -148,4 +148,14 @@ export function resolveSlashCommand(input: string, commands: readonly AgentComma
   if (command && (command.owner === "agent" || value === undefined || command.argument)) {
     return { command, argument: value ?? "" };
   }
+}
+
+// These actions are owned by the shell, not by the attached protocol's composer.
+const sharedProtocolCommandIds = new Set([
+  "sessions", "settings", "new", "switch", "model", "login", "logout", "register", "root", "theme", "raw", "quit",
+]);
+export const sharedProtocolCommands = executableCommands.filter(command => sharedProtocolCommandIds.has(command.id));
+export function isSharedProtocolCommand(input: string): boolean {
+  const id = resolveSlashCommand(input)?.command.id;
+  return id !== undefined && sharedProtocolCommandIds.has(id);
 }

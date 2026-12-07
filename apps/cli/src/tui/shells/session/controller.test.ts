@@ -189,6 +189,39 @@ describe("TuiController", () => {
     }
   });
 
+  it("selects a discovered Harness without reusing the default Harness protocol or grants", async () => {
+    const fake = makeFakeSessionClient();
+    const grants = [{
+      resource_pattern: "/models/default", actions: ["complete"], policy: "allow" as const,
+      constraints: { allowed_harnesses: null, max_budget: null, path_prefixes: null },
+      expires_at_ms: null,
+    }] as unknown as import("@duya-ai/protocol").GrantSpec[];
+    const controller = new TuiController({
+      sessions: fake.client, harnessName: "coding", cwd: "/tmp/ws", grants: [],
+      harnessChoices: [
+        { name: "coding", protocol: "duya.coding/v1", traits: [], grants: [] },
+        { name: "external-example", protocol: "external.example/v1", traits: ["duya.artifacts/v1"], grants },
+      ],
+    });
+    try {
+      await controller.init("actor_main");
+      await controller.handleInputLine("/new");
+      expect(controller.getUiState().view).toBe("harnesses");
+      expect(fake.created).toHaveLength(0);
+      await controller.handleKey({ name: "down" });
+      await controller.handleKey({ name: "return" });
+      expect(fake.created[0]).toMatchObject({
+        harnessSpec: { type: "template", name: "external-example" },
+        protocol: "external.example/v1", traits: ["duya.artifacts/v1"], grants,
+      });
+      await controller.handleInputLine("/new --harness not-active");
+      expect(fake.created).toHaveLength(1);
+      expect(controller.getUiState().notice).toMatch(/not active/);
+    } finally {
+      await controller.dispose();
+    }
+  });
+
   it("warns before creating an unsandboxed Host session and never silently inherits Host", async () => {
     const fake = makeFakeSessionClient();
     const controller = new TuiController({

@@ -283,9 +283,11 @@ export class LlmPolicy implements CoordinatorPolicy {
 
     const eventDigest = sha256Hex(userContext).slice(0, 10);
     let lastError = "Unknown policy error";
+    let attempts = 0;
 
     for (let attempt = 0; attempt <= this.maxRetries; attempt += 1) {
       this.callSeq += 1;
+      attempts += 1;
       const idempotencyKey = `policy:${state?.project_id ?? "init"}:${event.kind}:${eventDigest}:a${attempt}:c${this.callSeq}`;
       let rawText = "";
       try {
@@ -296,7 +298,6 @@ export class LlmPolicy implements CoordinatorPolicy {
             system: SYSTEM_PROMPT,
             messages,
             maxTokens: 2048,
-            temperature: 0,
           } as unknown as JsonValue,
           {
             idempotencyKey,
@@ -350,7 +351,7 @@ export class LlmPolicy implements CoordinatorPolicy {
     return [
       {
         kind: "reply_user",
-        message: `Unable to plan next action after ${this.maxRetries + 1} model attempt(s): ${lastError}`,
+        message: `Unable to plan next action after ${attempts} model attempt(s): ${lastError}`,
       },
     ];
   }

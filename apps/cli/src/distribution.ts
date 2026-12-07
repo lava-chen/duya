@@ -5,12 +5,6 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import codingPluginJson from "@duya/agent-coding/duya-plugin.json" with { type: "json" };
 import { codingAgentManifest, resolveCodingAgentHarness } from "@duya/agent-coding/registration";
-import coordinatorPluginJson from "@duya/agent-coordinator/duya-plugin.json" with { type: "json" };
-import {
-  resolveCliWorkerHarness,
-  resolveCoordinatorHarness,
-  resolveCoordinatorWorkerHarness,
-} from "@duya/agent-coordinator/registration";
 import {
   buildCodingGrants,
   codingGrantPolicyChanges,
@@ -32,10 +26,12 @@ import {
   type PluginUserConfig,
 } from "@duya/plugin";
 import {
+  buildPluginHarnessCommand,
   discoverPluginsInDir,
   loadPluginUserConfig,
   mergePluginUserConfigs,
   resolveActiveHarnessRegistrations,
+  resolveBundledWorkerHarnesses,
   resolvePluginEntryPath,
 } from "@duya/plugin/node";
 import type { TuiAgentClientAction } from "./tui/extensions/types.js";
@@ -92,7 +88,6 @@ export function resolveBundledPluginDirs(): string[] {
 }
 
 export interface CliDistributionContext {
-  readonly defaultTuiExtension: typeof loadBundledAgentTuiExtension;
   readonly presentation: typeof codingPresentation;
   readonly codec: { encodeInput: typeof encodeCodingInput; turnCompletion: typeof readTurnCompletion; submittedTurn: typeof readSubmittedTurn };
   readonly bundledPluginDirs: ReadonlyArray<string>;
@@ -119,48 +114,65 @@ export interface ResolveCliDistributionOptions {
 
 const codingPluginManifest = parsePluginManifest(codingPluginJson);
 const codingPluginDir = path.dirname(require.resolve("@duya/agent-coding/duya-plugin.json"));
-const coordinatorPluginManifest = parsePluginManifest(coordinatorPluginJson);
-const coordinatorPluginDir = path.dirname(require.resolve("@duya/agent-coordinator/duya-plugin.json"));
 
 export function resolveCliDistribution(
   permissionMode: CodingPermissionMode = "ask",
   options: ResolveCliDistributionOptions = {},
 ): CliDistributionContext {
-  const loaded = loadContractPlugins(options);
-  const plugins: DiscoveredPlugin[] = [
-    { pluginDir: codingPluginDir, source: "builtin", manifest: codingPluginManifest },
-    { pluginDir: coordinatorPluginDir, source: "builtin", manifest: coordinatorPluginManifest },
-    ...loaded.plugins,
-  ];
+  const bundledPluginDirs = resolveBundledPluginDirs();
+  const bundled = bundledPluginDirs.flatMap(dir => discoverPluginsInDir(dir, "bundled").plugins);
+  const bundledById = new Map(bundled.map(plugin => [plugin.manifest.id, plugin]));
+  // The stock Coding product adapter is the default; all other entries are
+  // described by their plugin manifests, not by CLI module imports.
+  bundledById.set(codingPluginManifest.id, { pluginDir: codingPluginDir, source: "bundled", manifest: codingPluginManifest });
+  const loaded = loadContractPlugins(options, new Set(bundledById.keys()));
+  const activeBundled = [...bundledById.values()].filter(({ manifest }) =>
+    manifest.id === codingPluginManifest.id || (
+      !(loaded.config.disabled ?? []).includes(manifest.id) &&
+      (!loaded.config.enabled?.length || loaded.config.enabled.includes(manifest.id))
+    ));
+  const reservedWorkers = new Set(activeBundled.flatMap(plugin =>
+    (plugin.manifest.contributes?.workerHarnesses ?? []).map(worker => worker.name)));
+  const external = loaded.plugins.filter(({ manifest }) => {
+    const name = manifest.agent?.harnessName ?? manifest.agent?.name;
+    const conflict = (name && reservedWorkers.has(name)) || manifest.contracts?.provides?.some(offer =>
+      offer.kind === "harness" && offer.harnessName && reservedWorkers.has(offer.harnessName));
+    if (conflict) loaded.diagnostics.push({
+      level: "warn", code: "HARNESS_NAME_CONFLICT", pluginId: manifest.id,
+      message: `Plugin "${manifest.id}" cannot claim a distribution-owned worker template.`,
+    });
+    return !conflict;
+  });
+  const plugins: DiscoveredPlugin[] = [...activeBundled, ...external];
   const contractResolution = resolveContractBindings({
     plugins,
     config: loaded.config,
-    pinnedPluginIds: [codingPluginManifest.id, coordinatorPluginManifest.id],
+    pinnedPluginIds: activeBundled.map(plugin => plugin.manifest.id),
     resolveEntryPath: resolvePluginEntryPath,
   });
   const diagnostics = [...loaded.diagnostics, ...contractResolution.diagnostics];
   const defaultHarness = resolveCodingAgentHarness({
     enableMcpInstall: options.enableMcpInstall,
   });
-  const coordinatorHarness = resolveCoordinatorHarness();
-  // Register every active harness with both Kernel-trusted `contractSlots` and
-  // consumer-scoped `AGENT_CONTRACT_BINDINGS` env injection.
-  const activeRegistrations = resolveActiveHarnessRegistrations({
+  const baseRegistrations = Object.fromEntries(activeBundled.flatMap<readonly [string, Omit<NonNullable<ReturnType<typeof buildPluginHarnessCommand>>, "pluginId">]>(plugin => {
+    const { manifest, pluginDir } = plugin;
+    if (manifest.id === codingPluginManifest.id) return [[manifest.id, defaultHarness] as const];
+    const reg = buildPluginHarnessCommand(pluginDir, manifest);
+    return reg ? [[manifest.id, reg] as const] : [];
+  }));
+  const resolved = resolveActiveHarnessRegistrations({
     plugins,
     resolution: contractResolution,
-    baseRegistrations: {
-      [codingPluginManifest.id]: defaultHarness,
-      [coordinatorPluginManifest.id]: coordinatorHarness,
-    },
+    baseRegistrations,
   });
+  const workers = resolveBundledWorkerHarnesses(activeBundled, resolved);
+  const workerOwners = new Map(workers.map(({ name, pluginId }) => [name, pluginId]));
+  const activeRegistrations = resolved;
   const harnesses: HarnessCommandRegistration[] = [
     ...activeRegistrations.map(({ name, spec, contractSlots }) => ({
-      name,
-      spec,
-      ...(contractSlots ? { contractSlots } : {}),
+      name, spec, ...(contractSlots ? { contractSlots } : {}),
     })),
-    resolveCoordinatorWorkerHarness(),
-    resolveCliWorkerHarness(),
+    ...workers.map(({ name, spec }) => ({ name, spec })),
   ];
   const codingGrants = buildCodingGrants(permissionMode, {
     contractPlan: contractResolution.plan,
@@ -185,17 +197,14 @@ export function resolveCliDistribution(
       {
         defaultResourcePolicy,
         resourcePolicies: { "/fs": "allow" },
-        ...(reg.pluginId === coordinatorPluginManifest.id
-          ? { baseAllowedHarnesses: ["duya-coordinator-worker", "duya-cli-worker"] }
-          : {}),
+        baseAllowedHarnesses: [...workerOwners].filter(([, owner]) => owner === reg.pluginId).map(([name]) => name),
       },
     );
   }
   return {
-    defaultTuiExtension: loadBundledAgentTuiExtension,
     presentation: codingPresentation,
     codec: { encodeInput: encodeCodingInput, turnCompletion: readTurnCompletion, submittedTurn: readSubmittedTurn },
-    bundledPluginDirs: resolveBundledPluginDirs(),
+    bundledPluginDirs,
     harnesses,
     grants: codingGrants,
     harnessGrants,
@@ -211,7 +220,7 @@ export function resolveCliDistribution(
 
 export { formatContractDiagnostic };
 
-function loadContractPlugins(options: ResolveCliDistributionOptions): {
+function loadContractPlugins(options: ResolveCliDistributionOptions, reservedIds: ReadonlySet<string>): {
   plugins: DiscoveredPlugin[];
   config: PluginUserConfig;
   diagnostics: ContractDiagnostic[];
@@ -241,10 +250,7 @@ function loadContractPlugins(options: ResolveCliDistributionOptions): {
     const discovered = discoverPluginsInDir(root.dir, root.source);
     diagnostics.push(...discovered.diagnostics);
     for (const plugin of discovered.plugins) {
-      if (
-        plugin.manifest.id === codingPluginManifest.id ||
-        plugin.manifest.id === coordinatorPluginManifest.id
-      ) {
+      if (reservedIds.has(plugin.manifest.id)) {
         diagnostics.push({
           level: "warn",
           code: "PINNED_PLUGIN_OVERRIDE_IGNORED",
@@ -257,11 +263,6 @@ function loadContractPlugins(options: ResolveCliDistributionOptions): {
     }
   }
   return { plugins, config, diagnostics };
-}
-
-export async function loadBundledAgentTuiExtension() {
-  const { createCodingTuiExtension } = await import("@duya/agent-coding/tui-extension");
-  return createCodingTuiExtension();
 }
 
 export function bindCliAgentClientAction(host: LocalHostHandle): TuiAgentClientAction {

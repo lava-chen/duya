@@ -159,6 +159,11 @@ export const PluginManifestSchema = z.object({
       tui: PluginTuiContributionSchema.optional(),
       ui: PluginUiContributionSchema.optional(),
       providers: z.array(PluginProviderContributionSchema).optional(),
+      // Private child templates of explicitly trusted distribution plugins.
+      workerHarnesses: z.array(z.object({
+        name: z.string().min(1),
+        entry: z.string().startsWith("./"),
+      })).max(32).optional(),
     })
     .optional(),
 });

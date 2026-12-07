@@ -7,7 +7,7 @@ import {
   HARNESS_CONTRACT_BINDINGS_ENV,
   readConsumerBindingPlanFromEnv,
 } from "@duya/plugin";
-import { loadBundledAgentTuiExtension, resolveCliDistribution } from "./distribution.js";
+import { resolveCliDistribution } from "./distribution.js";
 import { timelineBlocks } from "./tui/rendering/styled-timeline.js";
 import { activateTui } from "./tui/runtime/activation.js";
 import { loadTuiPluginsFromDisk } from "./tui/runtime/plugin-loader.js";
@@ -62,8 +62,33 @@ describe("CLI default Agent and TUI presentation", () => {
     }
   });
 
-  it("installs the Coding Agent and activates its terminal presentation with plugin discovery disabled", async () => {
-    vi.stubEnv("DUYA_BUNDLED_PLUGINS_DIR", "");
+  it("disables a bundled Agent and its worker templates without a CLI change", async () => {
+    const dataDir = makeTempDir("duya-dist-disabled-");
+    writeFileSync(path.join(dataDir, "plugins.json"), JSON.stringify({
+      disabled: ["builtin:duya-coordinator"],
+    }));
+    const dist = resolveCliDistribution("ask", { dataDir });
+    expect(dist.harnesses.map(harness => harness.name)).toEqual(["duya-coding"]);
+    const loaded = await loadTuiPluginsFromDisk({ dataDir, bundledPluginDirs: dist.bundledPluginDirs });
+    expect(loaded.extensions).toHaveLength(1);
+    expect(loaded.extensions[0]?.name).toBe("duya.agent-coding.tui");
+  });
+
+  it("prevents external contracts from claiming a distribution-owned worker", () => {
+    const dataDir = makeTempDir("duya-dist-owned-worker-");
+    writeAltWorker(dataDir, { extraProvides: [{
+      kind: "harness", id: "fixture.worker/v1", harnessName: "duya-cli-worker",
+      trustTier: "in-process-trusted",
+    }] });
+    const dist = resolveCliDistribution("ask", { dataDir });
+    expect(dist.harnesses.filter(h => h.name === "duya-cli-worker")).toHaveLength(1);
+    expect(dist.harnessProtocols.has("alt-worker")).toBe(false);
+    expect(dist.contractResolution.diagnostics).toEqual(expect.arrayContaining([
+      expect.objectContaining({ code: "HARNESS_NAME_CONFLICT", pluginId: "fixture:alt-worker" }),
+    ]));
+  });
+
+  it("loads built-in Agent terminal presentations through their manifests", async () => {
     const root = makeTempDir("duya-dist-");
     const dataDir = path.join(root, "data");
     const cwd = path.join(root, "ws");
@@ -80,7 +105,7 @@ describe("CLI default Agent and TUI presentation", () => {
       "duya-coordinator-worker",
       "duya-cli-worker",
     ]);
-    expect(dist.bundledPluginDirs).toEqual([]);
+    expect(dist.bundledPluginDirs).toHaveLength(2);
 
     const loaded = await loadTuiPluginsFromDisk({
       dataDir,
@@ -88,16 +113,18 @@ describe("CLI default Agent and TUI presentation", () => {
       bundledPluginDirs: dist.bundledPluginDirs,
     });
     expect(loaded.diagnostics).toEqual([]);
-    expect(loaded.extensions).toEqual([]);
+    expect(loaded.extensions.map(item => item.name)).toHaveLength(2);
     const activated = activateTui({
       plan: loaded.plan,
-      extraExtensions: [await loadBundledAgentTuiExtension()],
+      extraExtensions: loaded.extensions,
       capabilities: { images: null, hyperlinks: false },
     });
     expect(activated.shell?.id).toBe("builtin.session");
     expect(activated.registry.resolveTraits("duya.coding/v1", [])).toEqual(dist.defaultTraits);
 
-    // Presentation follows the Agent protocol even without a disk plugin.
+    expect(activated.registry.resolveProtocolExtension("duya.coordinator/v1")?.protocol).toBe("duya.coordinator/v1");
+
+    // Coding presentation follows the Actor protocol.
     const snap = createInitialProjection("actor_1", "duya.coding/v1", "ACTIVE", []);
     snap.entries = [
       {

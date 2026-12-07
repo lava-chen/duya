@@ -1,6 +1,6 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import type { JsonValue } from "@duya-ai/protocol";
-import { LlmPolicy } from "./llm.js";
+import { type LlmPolicyOptions, LlmPolicy } from "./llm.js";
 import { createProjectControlState } from "../state.js";
 
 function makeMockKernel(responses: Array<string | Error>) {
@@ -118,6 +118,20 @@ describe("LlmPolicy", () => {
     if (actions[0].kind === "reply_user") {
       expect(actions[0].message).toContain("Unable to plan next action after 3 model attempt(s)");
     }
+  });
+
+  it("reports one attempt for a rejected model request and does not force sampling options", async () => {
+    const invoke = vi.fn<LlmPolicyOptions["kernel"]["invoke"]>().mockRejectedValue(new Error("Model upstream HTTP 400"));
+    const policy = new LlmPolicy({ kernel: { invoke }, maxRetries: 2 });
+    const actions = await policy.decide(null, "", {
+      kind: "project.start", project_id: "demo", goal: "Plan work", tasks: [],
+    });
+    expect(invoke).toHaveBeenCalledTimes(1);
+    expect(invoke.mock.calls[0]?.[2]).not.toHaveProperty("temperature");
+    expect(actions[0]).toMatchObject({
+      kind: "reply_user",
+      message: expect.stringContaining("after 1 model attempt(s)"),
+    });
   });
 
   it("reports task completion and distills shared memory notes via update_memory", async () => {

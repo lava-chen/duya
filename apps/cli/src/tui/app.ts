@@ -21,6 +21,7 @@ import type {
   TuiAgentClientAction,
   TuiHostInteraction,
   TuiExtension,
+  TuiHarnessChoice,
 } from "./extensions/types.js";
 import { connectClient, type KernelClient } from "@duya-ai/client-sdk";
 import { LinkClick } from "./links/click.js";
@@ -40,6 +41,7 @@ export interface RunTuiAppOptions {
   startNewSession?: boolean;
   actorId?: string | null;
   grants: GrantSpec[];
+  agentClientCommandProtocol?: string;
   agentClientCommands?: ReadonlyArray<AgentCommandDescriptor>;
   runAgentClientAction?: TuiAgentClientAction;
   runHostInteraction?: TuiHostInteraction;
@@ -55,7 +57,7 @@ export interface RunTuiAppOptions {
   defaultTraits?: ReadonlyArray<string>;
   activationPlan?: Partial<ClientActivationPlan>;
   extensions?: ReadonlyArray<TuiExtension>;
-  defaultExtension?: () => Promise<TuiExtension>;
+  harnessChoices?: ReadonlyArray<TuiHarnessChoice>;
 }
 
 export async function runTuiApp(options: RunTuiAppOptions): Promise<void> {
@@ -88,10 +90,6 @@ export async function runTuiApp(options: RunTuiAppOptions): Promise<void> {
     planOverride: options.activationPlan,
   });
   const extensions = [...diskPlugins.extensions, ...(options.extensions ?? [])];
-  if (options.defaultExtension) {
-    const extension = await options.defaultExtension();
-    if (!extensions.some(item => item.name === extension.name)) extensions.push(extension);
-  }
   const activated = activateTui({
     plan: diskPlugins.plan,
     extraExtensions: extensions,
@@ -134,7 +132,9 @@ export async function runTuiApp(options: RunTuiAppOptions): Promise<void> {
     home: homedir(),
     capabilities,
     grants: options.grants,
+    harnessChoices: options.harnessChoices,
     agentClientCommands: options.agentClientCommands,
+    agentClientCommandProtocol: options.agentClientCommandProtocol,
     runAgentClientAction: options.runAgentClientAction,
     runHostInteraction: options.runHostInteraction,
     provisionAutoWorkspace: options.provisionAutoWorkspace,

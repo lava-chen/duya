@@ -1,7 +1,3 @@
-import {
-  INTERACTION_TRAIT_ID,
-  isInteractionRequestedEntry,
-} from "../protocol.js";
 import type { TuiExtension } from "@duya/tui";
 import { legacyLines } from "@duya/tui";
 import { compactJson, paint, truncateCols } from "@duya/tui";
@@ -18,11 +14,11 @@ export function createInteractionTuiExtension(): TuiExtension {
       api.registerRenderer({
         id: "builtin.interaction.requested",
         tier: "trait",
-        trait: INTERACTION_TRAIT_ID,
+        trait: "duya.interaction/v1",
         entryKind: "interaction.requested",
         renderEntry: (entry, ctx) => {
-          if (!isInteractionRequestedEntry(entry.data)) return null;
-          const data = entry.data;
+          const data = entry.data as { uiKind?: unknown; payload?: unknown } | null;
+          if (!data || typeof data.uiKind !== "string") return null;
           const line = `${paint(ctx.palette.accent, `[interaction:${data.uiKind}]`)} ${paint(
             ctx.palette.muted,
             compactJson(data.payload, Math.max(20, ctx.cols - data.uiKind.length - 20)),
@@ -40,7 +36,7 @@ export function createInteractionTuiExtension(): TuiExtension {
       api.registerRenderer({
         id: "builtin.interaction.widget",
         tier: "trait",
-        trait: INTERACTION_TRAIT_ID,
+        trait: "duya.interaction/v1",
         renderWidget: (key, payload, ctx) => {
           if (payload.content === null || payload.content === undefined) return [];
           const lines = Array.isArray(payload.content)

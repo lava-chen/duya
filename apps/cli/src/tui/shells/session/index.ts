@@ -36,7 +36,9 @@ function createSessionShellInstance(ctx: TuiShellContext): TuiShellInstance {
     environment: ctx.environment,
     startNewSession: ctx.startNewSession,
     grants: ctx.grants,
+    harnessChoices: ctx.harnessChoices,
     agentClientCommands: ctx.agentClientCommands,
+    agentClientCommandProtocol: ctx.agentClientCommandProtocol,
     runAgentClientAction: ctx.runAgentClientAction,
     runHostInteraction: ctx.runHostInteraction,
     provisionAutoWorkspace: ctx.provisionAutoWorkspace,
@@ -119,10 +121,16 @@ function createSessionShellInstance(ctx: TuiShellContext): TuiShellInstance {
       theme: controller.getUiState().theme,
       onInvalidate: ctx.onInvalidate,
       onExit: ctx.onExit,
+      onHostCommand: async input => {
+        await controller.handleInputLine(input);
+        const { notice, view } = controller.getUiState();
+        if (view === "session" && notice) activeProtocolHost?.showNotice(notice);
+      },
       onOpenSessions: () => controller.handleInputLine("/sessions"),
       onOpenSettings: () => controller.handleInputLine("/settings"),
     });
     activeProtocolHost = hostInstance;
+    hostInstance.setAppearance(controller.getUiState().theme, controller.getUiState().rawMode);
     activeProtocolActorId = active.actorId;
     unsubProtocolHost = hostInstance.subscribe(() => ctx.onInvalidate());
     await hostInstance.init();
@@ -132,6 +140,8 @@ function createSessionShellInstance(ctx: TuiShellContext): TuiShellInstance {
   };
 
   const unsubController = controller.subscribe(() => {
+    const { theme, rawMode } = controller.getUiState();
+    activeProtocolHost?.setAppearance(theme, rawMode);
     const activeId = controller.getActiveSession()?.actorId ?? null;
     if (activeId !== activeProtocolActorId) {
       void syncProtocolHost();
@@ -161,7 +171,16 @@ function createSessionShellInstance(ctx: TuiShellContext): TuiShellInstance {
     renderOverlay: (width, height, mouse) =>
       controller.getUiState().view === "sessions"
         ? shell.renderPicker(height)
-        : controller.getUiState().view === "auto-review"
+        : controller.getUiState().view === "harnesses"
+          ? [
+              { spans: [{ text: "New session · Select a Harness", style: { fg: "accent", bold: true } }] },
+              ...controller.getHarnessPicker(height).map(({ choice, selected }) => ({
+                spans: [{ text: `${selected ? "›" : " "} ${choice.name}`, style: { bold: selected } }],
+                hit: { id: "harness-option", data: choice.name, cursor: "pointer" as const },
+              })),
+              { spans: [{ text: controller.getUiState().notice ?? "↑↓ Select · Enter Start · Esc Back", style: { fg: "muted" } }] },
+            ]
+          : controller.getUiState().view === "auto-review"
           ? shell.render(width, height, mouse, true).lines
           : legacyLines(controller.render(width, height, mouse).split("\n")),
     handlesKey: (event) =>
@@ -185,6 +204,7 @@ function createSessionShellInstance(ctx: TuiShellContext): TuiShellInstance {
       await controller.handleKey({
         name:
           current === "sessions" ||
+          current === "harnesses" ||
           current === "models" ||
           current === "providers" ||
           current === "auto-review" ||
@@ -198,6 +218,10 @@ function createSessionShellInstance(ctx: TuiShellContext): TuiShellInstance {
     async handleClick(hit) {
       const { id, data } = hit.meta;
       const currentView = controller.getUiState().view;
+      if (id === "harness-option" && currentView === "harnesses" && typeof data === "string") {
+        await controller.handleInputLine(`/new --harness ${data}`);
+        return;
+      }
       if (id === "session" && currentView === "sessions" && typeof data === "string") {
         await controller.switchSession(data);
         await syncProtocolHost();

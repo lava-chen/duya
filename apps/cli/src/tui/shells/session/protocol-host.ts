@@ -1,3 +1,4 @@
+import { isSharedProtocolCommand, sharedProtocolCommands } from "./composer/slash-commands.js";
 import { extractActorProtocol, extractActorTraits } from "@duya/client";
 import {
   EditorBuffer,
@@ -128,6 +129,7 @@ export interface ProtocolShellHostOptions {
   readonly theme: ThemeName;
   readonly onInvalidate: () => void;
   readonly onExit: () => void;
+  readonly onHostCommand?: (input: string) => Promise<void>;
   readonly onOpenSessions?: () => Promise<void> | void;
   readonly onOpenSettings?: () => void;
 }
@@ -191,6 +193,13 @@ export class ProtocolShellHost {
 
   setTheme(theme: ThemeName): void {
     this.themeName = theme;
+    this.notify();
+  }
+
+  setAppearance(theme: ThemeName, rawMode: boolean): void {
+    if (this.themeName === theme && this.rawMode === rawMode) return;
+    this.themeName = theme;
+    this.rawMode = rawMode;
     this.notify();
   }
 
@@ -379,7 +388,11 @@ export class ProtocolShellHost {
       { id: "raw", argument: "[on|off]", description: "Toggle raw event mode" },
       { id: "quit", aliases: ["exit"], description: "Exit Duya" },
     ];
-    const all = [...(this.options.extension.slashCommands ?? []), ...builtIn];
+    const all = [
+      ...(this.options.onHostCommand ? sharedProtocolCommands : []),
+      ...builtIn,
+      ...(this.options.extension.slashCommands ?? []),
+    ];
     const unique = new Map<string, TuiProtocolSlashCommand>();
     for (const cmd of all) {
       if (!unique.has(cmd.id)) unique.set(cmd.id, cmd);
@@ -457,6 +470,11 @@ export class ProtocolShellHost {
     this.slashIdx = 0;
     this.notice = null;
 
+    if (this.options.onHostCommand && isSharedProtocolCommand(trimmed)) {
+      await this.options.onHostCommand(trimmed);
+      this.notify();
+      return;
+    }
     if (trimmed === "/quit" || trimmed === "/exit") {
       this.options.onExit();
       return;
