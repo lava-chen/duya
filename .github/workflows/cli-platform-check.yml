@@ -2,7 +2,8 @@ name: CLI platform readiness
 
 # Read-only candidate jobs. They never publish a tag or asset to Releases.
 on:
-  workflow_dispatch:
+  push:
+    branches: ['release/cli-platform-readiness']
 
 permissions:
   contents: read
