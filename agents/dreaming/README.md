@@ -151,12 +151,14 @@ or `after-commit`. Do not set it during normal use.
 ## Experimental four-layer hierarchy (opt-in)
 
 This is the local userspace adaptation of [Anthropic's memory hierarchy](https://www.anthropic.com/research/components-of-agent-memory).
-It does not enable automatic ingestion, recurring scheduling, default startup injection in Coding,
-or access to real sessions on an A+B checkout.
+Current master supports deliberately authorized manual exports and opt-in,
+host-driven automatic checks; see the [project memory workflow](../../docs/project-memory.md).
+The standalone fixture commands below do not enable real imports,
+scheduling, or default injection.
 
 | Layer | Duya interface | Scope |
 | --- | --- | --- |
-| Evidence / searchable traces | `memory trace <sanitized-synthetic.json> <query>` | Operator-supplied fixture only. Existing revocations mask entries. No copy of the transcript is stored. |
+| Evidence / searchable traces | `memory trace <sanitized-synthetic.json> <query>` | Fixture search is explicit. Real Coding evidence is available to authorized reflection after host-side export; revocations filter reads. The real sanitized transcript is not copied to disk by this workflow. |
 | Notes | `memory run` or `memory reflect`, then `review` / `apply` | Existing versioned SQLite review workflow; later evidence can supersede a stale note, and an explicit user rule cannot be overwritten. |
 | Wiki | `memory wiki [query]`, `memory page <topic> [offset]`, `memory note <entry-id>` | Topic navigation plus reviewed cross-session summaries under `wiki.*`; model-proposed semantic links are grounded in inspected notes. |
 | Startup context | `duya run --memory-project <id>` | Frozen, bounded `summary.md` from the approved head. The older manual selector remains available through `memory promotion` and `memory context`. |
@@ -170,7 +172,7 @@ for hierarchy reads; a previously issued startup context cannot be remotely reca
 ### Runtime and foreground memory
 
 - `runtime/dispatch.mts` owns existing isolated extraction, runtime recovery, and terminal receipt checks.
-  `runtime/reflect.mts` runs a bounded reflective Actor; the CLI is a caller, not a scheduler.
+  `runtime/reflect.mts` runs a bounded reflective Actor; the reusable scheduler lives in Dreaming and the CLI supplies its lifecycle adapter.
 - `memory reflect <synthetic-input.json> <kernel-model-profile> [goal]` uses an installed
   Kernel model profile, not an HTTP call from CLI. The Actor gets only the selected model
   and per-job memory tool actions; no network, transcript file, or database mount.
@@ -190,7 +192,7 @@ for hierarchy reads; a previously issued startup context cannot be remotely reca
 - For a fresh foreground Coding session, [`duya run --memory-project`](../../apps/cli/src/commands/memory/host-project.md)
   can mount approved memory from a host-owned project policy without manual Actor-ID setup.
   It remains opt-in, read-only and scoped to the exact authorized workspace; do not treat this
-  foreground lifecycle as a background supervisor.
+  foreground reader as a background supervisor. Auto-Dreaming is a separate opt-in controller path.
 - `memory serve <operator-bindings.json>` registers the scoped UDS Provider. It accepts
   explicit `actor_id`, optional `version`, and, for the experimental fixture lane,
   `evidence_path` and `allow_proposal`. This file is written by the operator, not by

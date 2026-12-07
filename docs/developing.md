@@ -19,6 +19,14 @@ Choose the SDK by what your process owns. A Harness runs inside a Kernel-managed
 
 Read the [Harness implementation notes](../kernel/docs/harness-implementation-notes.md) and [Kernel specification](../kernel/docs/spec.md) for recovery and conflict rules. A working low-level example is not a promise that a third-party Harness can bypass product registration, permissions, or model provisioning.
 
+## Compose Harnesses
+
+Declare versioned `contracts.provides` and `contracts.consumes` in the plugin
+manifest. Use the TypeScript Harness SDK`s `actors.delegate(slot, input)`
+for a bound Harness slot, not an arbitrary template name. See
+[manifest resolution and runtime authority](harness-contracts.md) for
+defaults, overrides and the Coordinator end-to-end example.
+
 ## Validate a change
 
 Run from the repository root:

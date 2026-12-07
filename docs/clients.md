@@ -38,10 +38,12 @@ macOS and Windows are not built by this Kernel-native release workflow.
 
 ### Commands
 
-- `/new` starts another session in the current environment and workspace, keeping its effective session configuration.
+- `/new` starts another session in the current environment and workspace, keeping its effective configuration except that Host must be selected and confirmed explicitly.
 - On Linux, `/new auto` starts from a Git export of committed HEAD in a dedicated container workspace. Set the [trusted local image](execution-security.md#auto-isolated-source-and-an-oci-job) first.
 - On Linux, `/new dev` starts a writable workspace with brokered access to public npm, PyPI, and Cargo registries. See [local dev egress](execution-security.md#local-dev-egress) for the DNS requirements.
 - `/new inspect` keeps the current environment and workspace but selects the read-only profile. It drops inherited write and direct-network exceptions; the default process can read the workspace and system runtime, write scratch, and cannot connect to the network. Structured operations still follow their own Kernel authorization.
+- `/new host` displays the no-sandbox warning. Only `/new host CONFIRM` creates that session. Side effects still require operation approval.
+- In an auto session, `/auto review` opens the diff. Only an explicit approval can apply the reviewed patch; applying leaves unstaged changes, not a Git commit. See the [review workflow](execution-security.md#review-patch-and-apply).
 
 - Type `/` to browse actions. `/login` configures a provider. In a Coding session, `/model` lists saved profiles first, or use `/model <profile-id>` to switch directly. Switch while idle. The selection belongs to the session and does not change the default for new sessions. Use `/model default` to return to the configured default.
 - A catalog entry must be registered before selection. Reopen the TUI to mount a newly added profile. Local endpoints such as Strata still need their inference server running. Use `/model effort` to adjust reasoning effort.
@@ -65,6 +67,13 @@ creates the session and returns its Actor ID; `duya run` and the default TUI
 still use the Coding presentation and are not generic input clients for every
 Harness. After changing contract bindings, open a fresh session before
 continuing a delegated task.
+
+### Project memory (experimental)
+
+[Project memory](project-memory.md) is off by default. An explicitly
+authorized foreground Coding run can read approved memory, and a CLI or TUI
+controller can check the opt-in Auto-Dreaming policy. Desktop and Web do not
+yet expose that scheduler or its review status.
 
 ## Web
 

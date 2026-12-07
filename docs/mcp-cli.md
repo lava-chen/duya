@@ -26,3 +26,7 @@ the same user-level configuration. It refreshes the MCP supervisor if the
 terminal owns it and distinguishes a saved record from a mounted server.
 It does not change any session's grants. Currently this is not an
 OAuth login wizard or a session-private installation.
+
+If the CLI reports another configuration update in progress, the lock already
+exists. Permission or read-only-filesystem failures are reported as filesystem
+errors instead; waiting for a lock will not resolve those failures.

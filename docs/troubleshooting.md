@@ -27,6 +27,9 @@ The CLI uses a local Unix socket and may bootstrap a daemon when running product
 | Job says `unknown` after restart | The Kernel cannot confirm the outcome. Inspect files or other effects before rerunning; neither success nor rollback can be assumed. |
 | Parent is waiting but a child looks idle or blocked | Check the current task ID, child activity, and pending approvals. Idle alone is not a result. See [sub-agent waiting](coding-tasks.md#delegate-a-sub-agent). |
 | MCP tool is missing after adding its server | Check whether the server is enabled, discoverable, and mounted. Then check the session grant. Installing an MCP server does not grant tool access. See [MCP configuration](mcp-cli.md). |
+| Dev can`t reach an approved registry while the host uses Fake-IP DNS | Check the broker denial and configure an [explicit trusted upstream](execution-security.md#persisted-execution-configuration). Do not disable the sandbox to work around reserved IP rejection. |
+| Auto won`t apply a reviewed patch | Check source HEAD, working-tree cleanliness, and whether the reviewed bytes changed. Export the patch if the original checkout has diverged; see [review and apply](execution-security.md#review-patch-and-apply). |
+| Auto-Dreaming is enabled but nothing ran | Run `duya memory --project <id> auto status` and `auto check`. Check whether the workspace and model route are authorized, the idle/batch gate is met, and an existing candidate needs review. A closed CLI/TUI is not a background controller. |
 
 ## Report an issue
 

@@ -16,7 +16,9 @@ packages/
   ui/                       GUI SDK, React primitives, and semantic styles (@duya/ui)
   client/src/browser-host/    Shared Desktop/Web product host shell and sandboxed plugin bridge
 agents/
-  coding/                   Official Coding Agent package built on the Harness SDK (@duya/agent-coding)
+  coding/                   Official Coding Agent built on the Harness SDK
+  coordinator/              Project Coordinator and worker adapters
+  dreaming/                 Experimental project memory and reflective Harness workers
 kernel/
   crates/                   Rust microkernel and daemon
   providers/                Kernel-side tool providers
@@ -45,7 +47,7 @@ The main npm package dependencies are declared in workspace manifests. Avoid
 documenting removed package directories as active workspaces: the current
 shared infrastructure packages are `@duya/ai`, `@duya/client`,
 `@duya/mcp`, `@duya/plugin`, `@duya/tui`, and `@duya/ui`;
-official agents live under `agents/*` (currently `@duya/agent-coding`) and
+official agents live under `agents/*` and
 use the SDK and own their runtime and presentation. The CLI distribution selects `@duya/agent-coding` as its default
 Agent. `@duya/client` and the CLI TUI runtime stay independent of concrete agents.
 
@@ -91,10 +93,34 @@ CI selects product checks from workspace dependency closures. Root package,
 lockfile, workspace-build, and Vitest configuration changes select the
 relevant product checks; Kernel changes select the Kernel job.
 
-### Environment、Workspace 与 Harness 的边界
+## Environment, workspace, and isolation
 
-See [Execution security and acceptance gates](execution-security.md) for implemented guarantees and remaining backend and network work.
+- **Environment** selects the execution location. **Workspace** defines the
+  roots an Actor works with. Neither alone confines the process.
+- **Execution sandbox:** Kernel policy constrains the subprocess behind
+  structured tool calls. Linux TUI dev uses Bubblewrap and a brokered
+  network; auto uses an isolated Git export and a managed OCI container with
+  the same proxy policy. Host is explicitly unsandboxed and retains operation
+  approvals. See [execution security](execution-security.md) for profiles,
+  direct-network limits, and the approved patch workflow.
+- **Harness sandbox:** an ordinary registered command is a trusted local
+  process. Linux `isolated_command` confines the Harness itself, separately
+  from how its tool calls execute. See the [isolation RFC](../kernel/docs/rfc-0002-harness-isolation.md).
+- **Workspace provisioning** is a product responsibility. Coordinator task
+  worktrees and TUI auto exports are different workflows; do not infer the
+  same Git access or apply semantics from the word “isolated.”
 
-- **Execution Sandbox** 约束 Kernel 代为执行的工具子进程。当前本机后端使用会话绑定的策略。域名白名单约束 `/net` 的目标，进程保持网络隔离。Kernel 托管代理仍需设计进程到代理的受控通道、请求归属、DNS 校验和审计。 `read_only` 默认只读工作区和执行所需的系统运行库，仅允许写私有临时目录；`read_only` 和 `strict` 默认断网；当前 `workspace` 仍默认联网，在可验收的代理接通前不把它描述为受控出网。结构化能力走 Grant 与审批，不因某项操作获批而放宽整个 Shell。
-- **Harness Sandbox（RFC 0002 议题）** 约束 Harness 程序自身，包括直接文件和网络访问。普通 `command` Harness 仍是受信任的本地进程。Linux 提供显式的 `isolated_command`，用于单文件 Harness 的独立 OS 隔离和受限 IPC。详见 [RFC 0002](../kernel/docs/rfc-0002-harness-isolation.md)。
-- **Workspace Provisioning** 属于产品层，负责创建 Git worktree、选择目录、准备依赖和管理生命周期。CLI 可以制备一个独立 worktree，再把其目录作为会话根。Environment 表示执行位置。SSH 与容器使用目标 worker 执行 `/fs` 和 `/process`，接入说明见 [RFC 0002](../kernel/docs/rfc-0002-harness-isolation.md#ssh-与容器-environment)。
+## Cross-Harness collaboration and memory
+
+The Host resolves [plugin dependencies and contract slots](harness-contracts.md).
+The Kernel receives the trusted Harness bindings and enforces their ceilings
+during delegation. Agent packages still own task policy and messages.
+Provider mounts live under the same capability router; an ephemeral UDS
+provider can now opt into cleanup on the registering client connection's
+disconnect. This is a lifetime setting, not an authorization grant.
+
+[Dreaming](project-memory.md) owns evidence selection, reflection, staging,
+and publication policy in user space. Its CLI Host adapter supplies authorized
+snapshots, starts or signals the scheduler, and attaches providers; the Kernel
+executes Actors and scopes provider lifetimes. Coding does not import the
+Dreaming runtime to consume approved memory.

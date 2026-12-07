@@ -497,7 +497,7 @@ the 4-tuple lease fence (invariant 2).
 | :--- | :--- | :--- | :--- |
 | `hello` | `{ actor_id, lease_token, protocol_version: "1" }` | `{ epoch, connection_id, lease_ttl_ms, heartbeat_interval_ms, server_version }` | Must be first frame; burns `lease_token_hash`, binds `lease_connection_id`, sets `ACTIVE` |
 | `heartbeat` | `{}` | `{ lease_expires_at_ms }` | Extends lease by `lease_ttl_ms` (default 15s; heartbeat 5s) |
-| `bootstrap` | `{}` | `{ checkpoint, entries[], unacked_count, unresolved_effects[], pending_traps[], mounts: VisibleMount[], grants[], budget, usage }` | Loads `HEAD` checkpoint, walks `[base_entry_id .. head_entry_id]` across `fork_source`, hides `host_path`, returns `UNKNOWN` effects and open/approved traps |
+| `bootstrap` | `{}` | `{ checkpoint, entries[], unacked_count, unresolved_effects[], pending_traps[], mounts: VisibleMount[], grants[], budget, usage, contract_slots? }` | Loads `HEAD` checkpoint, walks `[base_entry_id .. head_entry_id]` across `fork_source`, hides `host_path`, returns `UNKNOWN` effects and open/approved traps |
 | `resources.list` | `{ prefix? }` | `{ resources: ResourceDescriptor[] }` | Returns built-in + mounted providers filtered by caller's active grants; harness freely decides prompt injection |
 | `receive` | `{ timeout_ms }` | `{ message \| null, woke_by? }` | Earliest eligible `control` then `normal` (`stage='persisted'` or `delivered_epoch < epoch`); stamps `delivered_epoch`; wakes on `CANCEL`/`PAUSE`/`KILL` |
 | `poll_steer` | `{ limit? }` | `{ messages[] }` | Non-blocking drain of eligible `steer` messages; stamps `delivered_epoch` |
@@ -506,7 +506,7 @@ the 4-tuple lease fence (invariant 2).
 | `resolve_effect` | `{ idempotency_key, resolution, evidence?, result?, actual_usage? }` | `{ effect }` | Explicitly resolves an `UNKNOWN` effect and releases budget reserve (section 8.3) |
 | `commit` | `{ expected_checkpoint_seq, control_state?, append_entries?, head_entry_id?, base_entry_id?, acked_seqs[], events?, terminal? }` | `{ journal_seq, cp_seq }` | Verifies `latest_cp_seq`, appends `state_entries` + immutable `checkpoints` row, acks `seq IN acked_seqs`, clears `consecutive_failures` on first commit |
 | `park` | `{ expected_checkpoint_seq, control_state?, append_entries?, head_entry_id?, base_entry_id?, acked_seqs[], wake_at_ms?, reason? }` | `{ parked: true, terminated, cp_seq } \| { parked: false, cp_seq, next_messages[] }` | Atomic commit + `kill_requested` check + unacked check (section 9.3 D); harness exits `0` when `parked: true` |
-| `spawn` | `{ harness_template: String, mounts?: ChildMountSpec[], grants[], budget?, supervision?, metadata?, initial_message?, idempotency_key }` | `{ child_actor_id, journal_seq }` | Requires `/actors:spawn` and an allowed template. Creation and the initial message share a transaction. A repeated parent-scoped key returns the original reply if the request matches. Mounts and authority are attenuated. |
+| `spawn` | `{ harness_template: String, slot?: String, mounts?: ChildMountSpec[], grants[], budget?, supervision?, metadata?, initial_message?, idempotency_key }` | `{ child_actor_id, journal_seq }` | Requires `/actors:spawn` and an allowed template. Creation and the initial message share a transaction. A repeated parent-scoped key returns the original reply if the request matches. Mounts and authority are attenuated. If a slot is supplied, the Kernel uses the registered slot binding and checks its authority ceilings. |
 | `send` | `{ target_actor_id, payload, priority?, idempotency_key }` | `{ seq, stage }` | Requires `/actors/<target>:send`; derives `sender = actor` and propagates causal refs |
 | `actors.list_children` | `{ status?, limit? }` | `{ actors[] }` | Requires `/actors:list` and returns direct child IDs, statuses and checkpoint cursors. |
 | `actors.capabilities_self` | `{}` | `{ grants[] }` | Returns the caller's current grants. |
@@ -556,7 +556,7 @@ package and trust domain from `@duya/harness-sdk`).
 - `actors.fork({ source_actor_id, at_cp_seq?, ... })` -> $O(1)$ zero-copy fork with a fresh `actor_id`, clean `channel_messages`, clean `effect_intents`, and independent `budget` (replaces destructive in-place rewind).
 - `channels.send({ actor_id, payload, priority: "normal"|"steer", correlation_id?, idempotency_key })`.
 - `journal.watch({ actor_id, from_seq, include_ephemeral, include_children? })` / `journal.unwatch`.
-- `resources.register_provider({ prefix, endpoint, descriptors? })` / `resources.unregister_provider({ prefix })` — mounts user-space providers at `/models/*` or `/ext/*` (`PROVIDER_CONFLICT` on overlap).
+- `resources.register_provider({ prefix, endpoint, descriptors?, disconnect_with_owner? })` / `resources.unregister_provider({ prefix })` — mounts user-space providers at `/models/*` or `/ext/*` (`PROVIDER_CONFLICT` on overlap).
 - `resources.list({ actor_id?, prefix? })` / `resources.grant` / `resources.revoke` (synchronously updates/invalidates fast-path cache).
 - `secrets.set({ name, value, allowed_targets[] })` / `secrets.delete({ name })` — injects or zeroizes **in-memory ephemeral** secret bindings for built-in `/net` (never persisted to `kernel.db`, never logged, never readable).
 - `effects.list` / `effects.resolve`.
@@ -797,8 +797,12 @@ protocols (including MCP). User-space providers mount subtrees via
 2. External providers run strictly **out-of-process** over `UnixSocket` or
    `CurrentConnection` (never `StdioCommand`, avoiding `stdout` frame pollution
    and duplicate subprocess supervision).
-   - **`UnixSocket`**: mandatory for all shared/background providers (`/models/*`,
-     MCP bridges) so closing a UI client window never disrupts background actors.
+   - **`UnixSocket`**: used for shared/background providers (`/models/*`,
+     MCP bridges). Shared mounts are not automatically tied to a UI
+     connection. A temporary Unix provider may opt into
+     `disconnect_with_owner: true`: the Kernel removes that registration
+     when its registering client connection closes. This flag controls
+     lifetime only; Actor grants are still checked separately.
    - **`CurrentConnection`**: strictly for ephemeral client-bound resources
      (e.g., active IDE selection or live window UI actions); auto-unmounts when
      that client disconnects.

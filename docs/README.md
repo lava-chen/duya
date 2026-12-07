@@ -10,6 +10,10 @@ These docs describe the current source checkout. Use the [release history](relea
 | Connect or manage an MCP server | [MCP configuration](mcp-cli.md) |
 | Resolve a connection, model, permission, or task issue | [Troubleshooting](troubleshooting.md) |
 | Build an Agent or integrate a custom client | [Developer guide](developing.md) |
+| Choose an execution profile or review an isolated patch | [Execution security](execution-security.md) |
+| Connect or manage a local inference service | [Local model services](local-model-services.md) |
+| Bind a worker or reviewer from another Harness | [Harness contracts](harness-contracts.md) |
+| Import, review, or consume project memory | [Dreaming and project memory](project-memory.md) |
 
 ## Architecture and reference
 

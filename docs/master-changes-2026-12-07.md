@@ -1,0 +1,18 @@
+# Master source audit: December 6–7, 2026
+
+This is a source change log, not a package release. It covers the changes first
+integrated into master after [c0874489b](https://github.com/lava-chen/duya/commit/c0874489b)
+through [cc39d5eea](https://github.com/lava-chen/duya/commit/cc39d5eea), using
+Asia/Shanghai calendar dates. Commit dates on topic branches may precede
+their integration.
+
+| Area | Implemented change | Source and how to use it |
+| --- | --- | --- |
+| Execution profiles | Host-side allowlisted egress, optional trusted upstream, Linux dev, Podman/Docker CLI backend and auto Git exports. Child authority can narrow; the explicit Host profile does not imply blanket approval. | [Proxy/dev](https://github.com/lava-chen/duya/commit/c526304b3), [container backend](https://github.com/lava-chen/duya/commit/f336ece78), [execution docs](execution-security.md). Fedora Rootless Podman has native acceptance; do not infer Docker or non-Linux parity. |
+| Patch return | Review and export an isolated patch; apply only through short-lived approval for the exact patch and target. No force, implicit commit or branch switch. | [Review flow](https://github.com/lava-chen/duya/commit/4c2e0aef7), [user steps](execution-security.md#review-patch-and-apply). |
+| CLI distribution | Linux x64/arm64 packaging includes Node, Kernel and the Coding runtime; the workflow checks installer integrity, first reply and session persistence across daemon restart. | [Release changes](https://github.com/lava-chen/duya/commit/a3f075028), [CLI packages](clients.md#release-packages). A CI artifact is not a published release. |
+| Coding, AI and MCP | Stable prompt/tool projections and provider-aware cache diagnostics, retention-aware opportunistic compaction, preservation of verification and pending decisions in summaries, and precise MCP config errors. | [Cache changes](https://github.com/lava-chen/duya/pull/689), [compaction and MCP fixes](https://github.com/lava-chen/duya/pull/695), [reliability](coding-agent-reliability.md). |
+| Plugin composition | Required/optional dependencies, ordered registration and role binding, Kernel-trusted delegated spawn; CLI can create sessions for another active Harness. | [Binding](https://github.com/lava-chen/duya/pull/692), [Runtime](https://github.com/lava-chen/duya/pull/693), [CLI integration](https://github.com/lava-chen/duya/pull/694), [contracts guide](harness-contracts.md). |
+| Project Coordinator | Long-lived task orchestration, worktree workers, receipt and command verification, external CLI worker approvals, and Desktop/Web plugin UI. | [Coordinator source](https://github.com/lava-chen/duya/commit/1c4dcee31), [Coordinator README](../agents/coordinator/README.md). |
+| Experimental project memory | Transactional review and revocation, isolated reflection, CLI/TUI project policy, approved Markdown and bounded reads, then frozen exports of stable idle sessions and optional host-driven Auto-Dreaming. Connection-owned providers clean up on disconnect. | [Experimental merge](https://github.com/lava-chen/duya/pull/696), [manual real-session pilot](https://github.com/lava-chen/duya/pull/697), [automatic lifecycle](https://github.com/lava-chen/duya/commit/cc39d5eea), [project guide](project-memory.md). No default ingestion or automatic publication. |
+| SDK and build hygiene | TypeScript effect-reconciliation values match Kernel wire spellings; CLI tests wait for initialization and read the paginated entry response; cloud environment setup builds npm workspaces after installation. | [SDK enum](https://github.com/lava-chen/duya/commit/0da5e9e2d), [environment setup](https://github.com/lava-chen/duya/pull/691), [developer guide](developing.md). |

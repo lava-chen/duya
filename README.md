@@ -13,6 +13,9 @@
 | Run a background Bash job or delegate to a child | [Coding task guide](docs/coding-tasks.md) |
 | Write a Harness, build a client, or contribute | [Developer guide](docs/developing.md) |
 | Diagnose a startup, model, or task error | [Troubleshooting](docs/troubleshooting.md) |
+| Run Coding with restricted network or review an isolated patch | [Execution profiles and approvals](docs/execution-security.md) |
+| Delegate across Harnesses | [Harness contracts](docs/harness-contracts.md) |
+| Try reviewed project memory | [Dreaming and project memory](docs/project-memory.md) |
 
 [Browse all documentation](docs/README.md).
 
@@ -41,6 +44,12 @@ Local-first means the daemon and application state run locally; it does not mean
 - **Capability-scoped resources.** Drivers expose resources such as `/fs`, `/process`, and `/net` through the same gateway used for mounted providers. Actors only receive the resource capabilities granted to them.
 - **One public harness surface.** Built-in and community agents use the same Harness SDK. Agent packages describe their process entry and protocol in `duya-plugin.json`. Plugins package optional capabilities, including extensions, MCP servers, and skills.
 
+## What is implemented on master
+
+- The Linux TUI offers read-only inspection, a writable profile with brokered package-source access, and an OCI-backed profile that works on an isolated Git export. Returning a patch to the original checkout requires explicit review and approval.
+- A Host can bind a Harness role to another registered Harness through a versioned contract. The Kernel checks the binding and the delegated permissions at spawn time. Coordinator and Coding are working examples.
+- Experimental project memory can propose changes from approved Coding exports. CLI/TUI Auto-Dreaming is opt-in and never publishes automatically; Desktop/Web do not run the scheduler.
+
 ## Build an agent
 
 Implement an Agent with the TypeScript or Python Harness SDK and declare its entrypoint in `duya-plugin.json`. The Coding Agent provides a complete example under `agents/coding`.
@@ -65,7 +74,9 @@ duya/
 │   ├── mcp/                     # MCP schemas, transports, supervision, Kernel bridge
 │   └── ui/                      # Shared React views
 ├── agents/
-│   └── coding/                  # Official Coding Agent built on the Harness SDK
+│   ├── coding/                  # Official Coding Agent built on the Harness SDK
+│   ├── coordinator/             # Project planning and delegated workers
+│   └── dreaming/                # Experimental reflection and governed project memory
 ├── apps/
 │   ├── desktop/                 # Electron app, native resources, installers
 │   ├── cli/                     # CLI/TUI, Host assembly, worker and installers

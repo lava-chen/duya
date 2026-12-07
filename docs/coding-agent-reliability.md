@@ -6,7 +6,7 @@ The Host resolves model limits using the AI catalog, including profile and accou
 
 The working input budget reserves output and estimation headroom before applying any explicit Agent cap. A 1M-token model with at least 32,768 output tokens defaults to an estimated 950,848-token input budget and a hard compaction watermark at 90% of that budget. Context planning counts the projected conversation, instructions, dynamic notices, attachments as model content blocks, and tool schemas. Cached input reported by the provider counts toward the usage baseline. Offline token estimates are not equivalent to an upstream tokenizer, particularly for media and provider-specific serialization.
 
-`config.maxSteps` is a per-turn model-step budget (default 24). Explicit `createCodingAgentDefinition(..., { maxSteps })` options take precedence. A completed response and its step count are committed together. An approval or process restart does not reset it. The last admitted tool batch can finish; if an additional model call would exceed the budget, the agent records `STEP_BUDGET_EXHAUSTED` and waits for the next user message. The new turn uses the persisted conversation rather than rerunning the prior tool batch.
+`config.maxSteps` is a per-turn model-step budget when configured; no step cap is imposed by default. Explicit `createCodingAgentDefinition(..., { maxSteps })` options take precedence. A completed response and its step count are committed together. An approval or process restart does not reset it. The last admitted tool batch can finish; if an additional model call would exceed the budget, the agent records `STEP_BUDGET_EXHAUSTED` and waits for the next user message. The new turn uses the persisted conversation rather than rerunning the prior tool batch.
 
 ## Background processes and delegated results
 
@@ -57,8 +57,10 @@ masks oversized observations while preserving tool-call/result pairing and
 access to non-rerunnable output. A snapshot that would still violate the
 target is not installed. The summarizer uses a separate bounded, tool-free
 request to the current profile; the retained tail is not sent for summarization.
-Unsupported absolute workspace-path claims are qualified before reuse; folded
-user instructions are retained separately from the model summary.
+The compact working snapshot preserves decisions, completed verification and
+outstanding work so the Agent can resume without redoing them. Unsupported
+absolute workspace-path claims are qualified before reuse; folded user
+instructions are retained separately from the model summary.
 Ordinary model requests preempt unresolved
 speculation. Manual compaction remains synchronous; a new actor lease discards an
 old candidate instead of trusting it. Speculative calls have an 18-second deadline
@@ -72,10 +74,27 @@ foreground blocking milliseconds and the validated projected size when available
 provider-reported tokens from completed unused chunks. Cancelled calls that do
 not report usage are not estimated in the discard metric.
 
+Below the hard watermark, opportunistic compaction may run once the estimated
+cache lifetime has elapsed and the lower watermark is met. The timer is a
+planning heuristic, not a provider cache guarantee. A per-model retention
+value takes precedence over the catalog's provider default (currently six
+hours for DeepSeek); without either, Coding uses five minutes.
+
 ### Prompt-cache boundaries
 
-Runtime notice changes are admitted into history only at a settled tool
+Tool order and session-stable prompt sections are kept deterministic; runtime
+availability changes are represented as notices where supported. Runtime notice
+changes are admitted into history only at a settled tool
 boundary, not reconstructed as a transient message on each request. Unchanged
 facts do not create duplicates. A new compaction epoch refreshes the current
 notice if its last copy was folded. Anthropic caps the final request at four
 cache controls, preserving the most useful static and conversational boundaries.
+
+For local troubleshooting, create an empty `prompt-cache-diagnostics.enabled`
+file in the model provider worker`s data directory. The worker writes a bounded,
+owner-only `prompt-cache-diagnostics.jsonl`; remove the marker to stop writing.
+It compares serialized input items for the same session and endpoint, with
+keyed hashes rather than raw prompts. It separates changes in tools, system
+instructions, model, options and routing. Where the provider reports them, it
+records cache-read and cache-write tokens separately. Common input items are
+not cached token counts; missing telemetry is not evidence of zero reuse.

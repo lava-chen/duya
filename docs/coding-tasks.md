@@ -38,6 +38,11 @@ For developers inspecting a tool trace:
 
 A one-shot child exits after its task. A reusable child can stay idle after publishing a result. Wait on the current task ID, not an earlier result from the same child. Explorer and Reviewer are read-only in Coding; a Worker cannot receive more rights than its parent. Child approvals can still require the user.
 
+For delegation between different agent implementations, see
+[Harness contracts](harness-contracts.md). Coordinator can provision a Git
+worktree for a task; that is not implied by the ordinary Coding `Worker`
+role, and it is separate from the TUI `/new auto` Git-export workflow.
+
 ## What survives a disconnect
 
 - **Client disconnect, same live Kernel:** jobs can keep running. Reopen the same session to recover the task state and available logs. Logs are bounded, not a full recording.

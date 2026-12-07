@@ -13,7 +13,10 @@ source milestones are not release tags:
 | Split out standalone Kernel SDKs | [ebf980a76](https://github.com/lava-chen/duya/commit/ebf980a76) |
 | Moved agent policy into Coding, leaving thin hosts | [9bfb5967d](https://github.com/lava-chen/duya/commit/9bfb5967d) |
 
-Use the [source quickstart](../README.md#getting-started) to try the current workbench.
+Use the [source quickstart](quickstart.md) to try the current workbench.
+The [December master audit](master-changes-2026-12-07.md) records the
+newer execution, packaging, delegation, cache and Dreaming changes and
+links to the source milestones.
 Desktop, CLI and Web release workflows use `desktop/v*`, `cli/v*` and `web/v*`.
 A build workflow and a previously published installer are not evidence that a new
 release exists. Verify the new installation on a clean machine with a compatible
