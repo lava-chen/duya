@@ -1,4 +1,4 @@
-import type { JsonValue } from "@duya/protocol";
+import type { JsonValue } from "@duya-ai/protocol";
 import {
   COORDINATOR_PROTOCOL_ID,
   type ActiveWaitState,

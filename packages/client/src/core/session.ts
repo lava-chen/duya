@@ -1,4 +1,4 @@
-import { observeActor, observeActorTree, readActorSnapshot, type KernelClient } from "@duya/client-sdk/ws";
+import { observeActor, observeActorTree, readActorSnapshot, type KernelClient } from "@duya-ai/client-sdk/ws";
 import {
   ACTOR_PROTOCOL_METADATA_KEY, ACTOR_TRAITS_METADATA_KEY,
   type CreateSessionInput, type OpenSessionHandle as SessionHandlePort,
@@ -14,7 +14,7 @@ import type {
   JsonValue,
   SecurityProfile,
   SupervisionPolicy,
-} from "@duya/protocol";
+} from "@duya-ai/protocol";
 import { SessionStore } from "./store.js";
 
 function makeIdempotencyKey(prefix: string): string {

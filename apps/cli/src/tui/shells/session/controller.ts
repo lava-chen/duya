@@ -14,7 +14,7 @@ import {
   HostModelRegistryService,
 } from "@duya/client/host";
 import { validateCommandArgument, type AgentCommandDescriptor, type PendingInteraction } from "@duya/agent-coding/presentation";
-import type { ActorStatus, EnvironmentBinding, GrantSpec, JsonValue } from "@duya/protocol";
+import type { ActorStatus, EnvironmentBinding, GrantSpec, JsonValue } from "@duya-ai/protocol";
 import type { TuiAgentClientAction, TuiHostInteraction } from "../../extensions/types.js";
 import {
   loadKeybindings,

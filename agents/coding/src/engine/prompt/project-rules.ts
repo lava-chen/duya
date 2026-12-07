@@ -1,5 +1,5 @@
 import { posix } from "node:path";
-import type { VirtualFsClient } from "@duya/harness-sdk";
+import type { VirtualFsClient } from "@duya-ai/harness-sdk";
 import type { CodingProjectRuleSnapshot } from "./types.js";
 
 export const DEFAULT_PROJECT_RULE_PATHS = [

@@ -2,7 +2,7 @@
 import React from "react";
 import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
-import type { StateEntryRecord } from "@duya/protocol";
+import type { StateEntryRecord } from "@duya-ai/protocol";
 import { CODING_PROTOCOL_ID, CODING_TRAITS } from "../../../protocol.js";
 import { createInitialProjection } from "../../../presentation/projection.js";
 import { activateUi, UiSessionTimeline } from "./activation";

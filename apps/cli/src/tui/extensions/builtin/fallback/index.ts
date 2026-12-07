@@ -1,4 +1,4 @@
-import type { ActorRecord, JournalEvent, StateEntryRecord, TrapRecord } from "@duya/protocol";
+import type { ActorRecord, JournalEvent, StateEntryRecord, TrapRecord } from "@duya-ai/protocol";
 import type { StyledLine } from "../../../engine/index.js";
 import type {
   TuiExtension,

@@ -6,7 +6,7 @@ import { acceptEntries, runKey, SNAPSHOT_LIMIT, SNAPSHOT_PATH, snapshotFor, type
 import { digest } from "../model.mts";
 import { DeterministicExtractor } from "../extract.mts";
 import type { MemoryStore } from "../store.mts";
-import type { ActorRecord, GrantSpec, HarnessSpec, JournalEvent } from "@duya/protocol";
+import type { ActorRecord, GrantSpec, HarnessSpec, JournalEvent } from "@duya-ai/protocol";
 import type { DreamingClient } from "./port.mts";
 
 export type { DreamingClient } from "./port.mts";

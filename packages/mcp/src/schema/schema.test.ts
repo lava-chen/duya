@@ -20,7 +20,7 @@ import {
 const SCHEMA_DIR = path.dirname(fileURLToPath(import.meta.url));
 
 describe("@duya/mcp/schema", () => {
-  it("keeps schema/ strictly browser-safe (no node:*, @duya/protocol, or @duya/client-sdk)", () => {
+  it("keeps schema/ strictly browser-safe (no node:*, @duya-ai/protocol, or @duya-ai/client-sdk)", () => {
     const files = fs
       .readdirSync(SCHEMA_DIR)
       .filter((f) => f.endsWith(".ts") && !f.endsWith(".test.ts"));
@@ -31,8 +31,8 @@ describe("@duya/mcp/schema", () => {
       while ((match = re.exec(src)) !== null) {
         const spec = match[1]!;
         expect(spec.startsWith("node:"), `${file} imports ${spec}`).toBe(false);
-        expect(spec, `${file} imports ${spec}`).not.toBe("@duya/protocol");
-        expect(spec, `${file} imports ${spec}`).not.toBe("@duya/client-sdk");
+        expect(spec, `${file} imports ${spec}`).not.toBe("@duya-ai/protocol");
+        expect(spec, `${file} imports ${spec}`).not.toBe("@duya-ai/client-sdk");
       }
     }
   });

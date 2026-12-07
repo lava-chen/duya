@@ -5,7 +5,7 @@ import {
   estimateTextTokens,
   MODEL_CONTEXT_SCHEMA_KEY,
 } from "@duya/ai/catalog";
-import type { ResourceDescriptor, StateEntryRecord } from "@duya/protocol";
+import type { ResourceDescriptor, StateEntryRecord } from "@duya-ai/protocol";
 import { findUsageBaseline, resolveContextBudget, resolveProfileBudget } from "./budget.js";
 import { chunkSegments } from "./snapshot-template.js";
 import { planCodingCompaction } from "./compaction.js";

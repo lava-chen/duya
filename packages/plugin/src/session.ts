@@ -2,7 +2,7 @@ import type {
   ActorRecord, ActorStatus, BudgetSpec, ClientListActorEntriesReply, EnvironmentBinding,
   CapabilityGrant, GrantPolicy, GrantSpec, HarnessSpec, JournalEvent, JsonValue, MountSpec, PolicyOverrides,
   SecurityProfile, StateEntryRecord, SupervisionPolicy, TrapRecord, TrapStatus, UsageTotals, WireFrame,
-} from "@duya/protocol";
+} from "@duya-ai/protocol";
 
 export const ACTOR_PROTOCOL_METADATA_KEY = "protocol";
 export const ACTOR_TRAITS_METADATA_KEY = "traits";

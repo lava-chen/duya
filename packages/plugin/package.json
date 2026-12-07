@@ -31,7 +31,7 @@
   },
   "dependencies": {
     "zod": "^4.6.7",
-    "@duya/protocol": "^0.1.0"
+    "@duya-ai/protocol": "^0.1.0"
   },
   "devDependencies": {
     "@types/node": "^22.10.0",

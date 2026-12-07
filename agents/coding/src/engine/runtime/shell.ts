@@ -1,5 +1,5 @@
 import crypto from "node:crypto";
-import type { HarnessConnection } from "@duya/harness-sdk";
+import type { HarnessConnection } from "@duya-ai/harness-sdk";
 import type {
   BootstrapReply,
   ChannelMessage,
@@ -8,8 +8,8 @@ import type {
   StateEntryRecord,
   SyscallSpawnRequest,
   SyscallSpawnReply,
-} from "@duya/protocol";
-import type { ResourceDiscoveryClient, VirtualFsClient } from "@duya/harness-sdk";
+} from "@duya-ai/protocol";
+import type { ResourceDiscoveryClient, VirtualFsClient } from "@duya-ai/harness-sdk";
 import type {
   AlarmClient,
   AgentCommand,
@@ -27,7 +27,7 @@ import type {
   TrapBarrierOptions,
 } from "../extensions/types.js";
 import type { CommonControlState, CommonPendingTrapRef } from "../../protocol.js";
-import { createResourceDiscoveryClient, createTrapBarrier, createVirtualFsClient } from "@duya/harness-sdk";
+import { createResourceDiscoveryClient, createTrapBarrier, createVirtualFsClient } from "@duya-ai/harness-sdk";
 import { dispatchCommand, publishCommands } from "./commands.js";
 
 export interface RunHarnessShellOptions<TControl extends CommonControlState> {

@@ -1,11 +1,11 @@
 import type { TuiAutoReview } from "../auto-review.js";
 import type { TuiAutoWorkspace } from "../session-profile.js";
-import type { EnvironmentBinding } from "@duya/protocol";
+import type { EnvironmentBinding } from "@duya-ai/protocol";
 import type { PresentedHost } from "../../agent-session.js";
 import type { HostModelRegistryService, formatModelProfileLabel } from "@duya/client/host";
 import type { OpenSessionHandle } from "../../agent-session.js";
 import type { AgentCommandDescriptor, PendingInteraction } from "@duya/agent-coding/presentation";
-import type { GrantSpec, JsonValue } from "@duya/protocol";
+import type { GrantSpec, JsonValue } from "@duya-ai/protocol";
 import type {
   TuiConnectionState,
   TuiExtension as SdkTuiExtension,

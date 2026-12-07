@@ -1,4 +1,4 @@
-import type { JsonValue } from "@duya/protocol";
+import type { JsonValue } from "@duya-ai/protocol";
 import { isCancelledError, type ToolDefinition, type ToolExecOutcome } from "../shared.js";
 import { mountAllows, processDecision } from "./registry.js";
 

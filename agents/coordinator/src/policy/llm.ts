@@ -1,6 +1,6 @@
 import { z } from "zod";
-import type { HarnessConnection } from "@duya/harness-sdk";
-import type { JsonValue } from "@duya/protocol";
+import type { HarnessConnection } from "@duya-ai/harness-sdk";
+import type { JsonValue } from "@duya-ai/protocol";
 import {
   sha256Hex,
   type CoordinatorInboundMessage,

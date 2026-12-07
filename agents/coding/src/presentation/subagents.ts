@@ -1,4 +1,4 @@
-import type { ActorStatus } from "@duya/protocol";
+import type { ActorStatus } from "@duya-ai/protocol";
 import type { SessionProjection } from "./projection.js";
 
 export type SubagentTaskMode = "one_shot" | "reusable";

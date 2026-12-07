@@ -24,7 +24,7 @@ import {
   resolveActiveHarnessRegistrations,
   resolvePluginEntryPath,
 } from "@duya/plugin/node";
-import type { GrantSpec, JournalEvent, JsonValue } from "@duya/protocol";
+import type { GrantSpec, JournalEvent, JsonValue } from "@duya-ai/protocol";
 import { runTuiApp } from "../tui/app.js";
 
 const require = createRequire(import.meta.url);

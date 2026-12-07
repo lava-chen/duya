@@ -1,6 +1,6 @@
 import type { ConnectHost } from "@duya/client/host";
 import type { HostBridge } from "@duya/ui";
-import { connectWsClient } from "@duya/client-sdk/ws";
+import { connectWsClient } from "@duya-ai/client-sdk/ws";
 import type { DuyaHostApi, KernelEndpoint } from "../shared/ipc-contract";
 
 declare global { interface Window { duyaHost?: DuyaHostApi } }

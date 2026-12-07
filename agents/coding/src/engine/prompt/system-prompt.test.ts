@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import type { VirtualFsClient } from "@duya/harness-sdk";
+import type { VirtualFsClient } from "@duya-ai/harness-sdk";
 import { loadProjectRuleSnapshots } from "./project-rules.js";
 import {
   renderCodingSystemPrompt,

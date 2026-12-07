@@ -1,6 +1,6 @@
 import { expect, it } from "vitest";
-import type { HarnessConnection } from "@duya/harness-sdk";
-import type { BootstrapReply, ChannelMessage } from "@duya/protocol";
+import type { HarnessConnection } from "@duya-ai/harness-sdk";
+import type { BootstrapReply, ChannelMessage } from "@duya-ai/protocol";
 import { runCodingAgent } from "./index.js";
 
 it("runs /compact through the shared command contract and persists a summary without a user turn", async () => {

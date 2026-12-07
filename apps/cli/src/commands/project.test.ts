@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import type { JournalEvent } from "@duya/protocol";
+import type { JournalEvent } from "@duya-ai/protocol";
 import {
   buildProjectCoordinatorGrants,
   formatCoordinatorJournalEvent,

@@ -1,5 +1,5 @@
 {
-  "name": "@duya/protocol",
+  "name": "@duya-ai/protocol",
   "version": "0.1.0",
   "description": "Canonical Duya Kernel v1 protocol schema, constants, and generated TypeScript bindings.",
   "license": "MIT",

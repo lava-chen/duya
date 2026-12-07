@@ -2,7 +2,7 @@ import crypto from "node:crypto";
 import { estimateRequestTokens } from "@duya/ai/catalog";
 import type { ModelCompleteRequest } from "@duya/ai/schema";
 import { invokeModel, isCancelledError, type RuntimeHandle } from "../shared.js";
-import type { JsonValue, StateEntryRecord } from "@duya/protocol";
+import type { JsonValue, StateEntryRecord } from "@duya-ai/protocol";
 import type { CodingCompactionEntry, CodingControlState, CodingStateEntryData } from "../../protocol.js";
 import { formatArtifactContent, writeToolArtifact } from "../tools/output-limit.js";
 import { findSafeBoundary, listSafeCutPositions, estimateEntryTokens } from "./boundary.js";

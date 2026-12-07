@@ -1,5 +1,5 @@
 import type { ContentBlock, ModelMessage } from "@duya/ai/schema";
-import type { StateEntryRecord } from "@duya/protocol";
+import type { StateEntryRecord } from "@duya-ai/protocol";
 import {
   CODING_RUNTIME_CONTEXT_ENTRY,
   type CodingCompactionEntry,

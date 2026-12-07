@@ -1,6 +1,6 @@
-import type { CapabilityGrant, GrantPolicy, VisibleMount, VisibleWorkspace } from "@duya/protocol";
+import type { CapabilityGrant, GrantPolicy, VisibleMount, VisibleWorkspace } from "@duya-ai/protocol";
 import type { ToolCapability } from "./capability.js";
-import type { JsonValue } from "@duya/protocol";
+import type { JsonValue } from "@duya-ai/protocol";
 
 function normalizePath(path: string): string | null {
   if (!path.startsWith("/") || path.includes("\\") || path.includes("\0")) return null;

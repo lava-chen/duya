@@ -1,6 +1,6 @@
 import type { ModelToolDef } from "@duya/ai/schema";
-import type { ResourceDiscoveryClient } from "@duya/harness-sdk";
-import type { JsonValue, ResourceDescriptor } from "@duya/protocol";
+import type { ResourceDiscoveryClient } from "@duya-ai/harness-sdk";
+import type { JsonValue, ResourceDescriptor } from "@duya-ai/protocol";
 import {
   isCancelledError,
   type HarnessExtension,

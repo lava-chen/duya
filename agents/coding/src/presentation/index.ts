@@ -1,5 +1,5 @@
 import type { ContentBlock } from "@duya/ai/schema";
-import type { JsonValue, StateEntryRecord } from "@duya/protocol";
+import type { JsonValue, StateEntryRecord } from "@duya-ai/protocol";
 import type { SessionCodec } from "@duya/plugin/session";
 import { isConversationEntryData, validateCommandArgument } from "../protocol.js";
 import { isCodingTurnState } from "../turn-state.js";

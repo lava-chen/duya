@@ -1,4 +1,4 @@
-import type { StateEntryRecord } from "@duya/protocol";
+import type { StateEntryRecord } from "@duya-ai/protocol";
 
 /**
  * Walks a causal DAG of `StateEntryRecord`s backwards from `fromEntryId` via

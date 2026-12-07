@@ -3,7 +3,7 @@ import type { CodingControlState } from "../../protocol.js";
 import type { RuntimeHandle } from "../shared.js";
 import { buildDelegatedGrants, publishDelegatedResult } from "./delegation.js";
 import { defaultRolePolicies } from "./roles.js";
-import type { CapabilityGrant } from "@duya/protocol";
+import type { CapabilityGrant } from "@duya-ai/protocol";
 
 it("commits before sending and reuses the committed result on replay", async () => {
   const result = { task_id: "task-1", status: "completed" as const, summary: "done", changed_files: [],

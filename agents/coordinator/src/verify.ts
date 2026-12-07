@@ -1,5 +1,5 @@
-import type { HarnessConnection, VirtualFsClient } from "@duya/harness-sdk";
-import type { JsonValue } from "@duya/protocol";
+import type { HarnessConnection, VirtualFsClient } from "@duya-ai/harness-sdk";
+import type { JsonValue } from "@duya-ai/protocol";
 import { sha256Hex, type TaskRecord } from "./protocol.js";
 
 export interface VerificationResult {

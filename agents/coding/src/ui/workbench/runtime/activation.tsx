@@ -16,7 +16,7 @@ import React, {
 } from "react";
 import type { CreateSessionInput, SessionSummary } from "@duya/plugin/session";
 import type { SessionProjection } from "../../../presentation/projection";
-import type { JsonValue, StateEntryRecord } from "@duya/protocol";
+import type { JsonValue, StateEntryRecord } from "@duya-ai/protocol";
 import { createBuiltinUiExtensions } from "../../views/index";
 import type {
   UiExtension,

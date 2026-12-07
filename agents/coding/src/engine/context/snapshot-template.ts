@@ -1,5 +1,5 @@
 import type { ModelMessage } from "@duya/ai/schema";
-import type { StateEntryRecord } from "@duya/protocol";
+import type { StateEntryRecord } from "@duya-ai/protocol";
 import type { CodingStateEntryData } from "../../protocol.js";
 import { estimateTextTokens } from "./budget.js";
 

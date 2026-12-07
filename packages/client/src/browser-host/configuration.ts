@@ -1,6 +1,6 @@
 import type { HostAttachmentSnapshot, HostConfigPort, HostLocalEnvironmentPreset, HostModels } from "@duya/ui";
-import type { KernelClient } from "@duya/client-sdk/ws";
-import type { KernelClientError } from "@duya/client-sdk/ws";
+import type { KernelClient } from "@duya-ai/client-sdk/ws";
+import type { KernelClientError } from "@duya-ai/client-sdk/ws";
 import { sandboxScopes, type SandboxScope } from "./sandbox/permissioned-kernel-bridge";
 
 export type PluginItem = { id: string; name: string; description?: string; enabled: boolean; view?: boolean; builtin?: boolean; iconData?: string; harness?: string };

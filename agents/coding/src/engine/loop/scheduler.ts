@@ -11,7 +11,7 @@ import {
   type ToolLookup,
   type ToolPendingTrap,
 } from "../shared.js";
-import type { JsonValue } from "@duya/protocol";
+import type { JsonValue } from "@duya-ai/protocol";
 import type { CodingControlState, CodingPendingToolCall } from "../../protocol.js";
 import { applyCodingOutputLimit, type OutputLimitOptions } from "../tools/output-limit.js";
 import { turnTransition } from "../../turn-state.js";

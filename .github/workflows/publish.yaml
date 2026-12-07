@@ -53,7 +53,7 @@ jobs:
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
         run: |
           for package in protocol harness-sdk client-sdk; do
-            npm publish -w "@duya/$package" --access public --provenance --tag latest
+            npm publish -w "@duya-ai/$package" --access public --provenance --tag latest
           done
 
   crates:

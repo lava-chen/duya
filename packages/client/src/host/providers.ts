@@ -6,8 +6,8 @@ import { fileURLToPath } from "node:url";
 import { builtinProviders, ModelRuntime } from "@duya/ai";
 import { MODEL_CONTEXT_SCHEMA_KEY, readModelContextLimits, resolvePromptCacheTtlMs } from "@duya/ai/catalog";
 import { startModelProviderServer } from "@duya/ai/provider";
-import type { KernelClient } from "@duya/client-sdk";
-import type { ResourceDescriptor } from "@duya/protocol";
+import type { KernelClient } from "@duya-ai/client-sdk";
+import type { ResourceDescriptor } from "@duya-ai/protocol";
 import { FileAccountStore } from "./account-store.js";
 import { FileCatalogCacheStore } from "./catalog-cache.js";
 import {

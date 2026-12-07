@@ -9,7 +9,7 @@ const core = "apps/cli/src/tui/engine";
 const cli = "apps/cli/src/tui";
 const clientKernel = "packages/client/src";
 const publicCli = new Set([
-  "@duya/protocol",
+  "@duya-ai/protocol",
   "@duya/agent-coding/presentation",
   "@duya/agent-coding/tui-extension",
   "@duya/agent-coordinator/protocol",
@@ -21,7 +21,7 @@ const publicCli = new Set([
   "@duya/ai/auth",
   "@duya/client",
   "@duya/client/host",
-  "@duya/client-sdk",
+  "@duya-ai/client-sdk",
   "@duya/ai/schema",
   "@duya/ai/catalog",
   "node:os",

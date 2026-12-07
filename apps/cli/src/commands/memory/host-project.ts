@@ -11,7 +11,7 @@ import { parseAutoDreamPolicy, type AutoDreamPolicy } from "@duya/agent-dreaming
 import { scopedStoreId, type MemoryScope } from "@duya/agent-dreaming/scope";
 import { MemoryStore } from "@duya/agent-dreaming/store";
 import type { LocalHostHandle } from "@duya/client/host";
-import type { GrantSpec } from "@duya/protocol";
+import type { GrantSpec } from "@duya-ai/protocol";
 import type { PresentedHost } from "../../agent-session.js";
 import type { CliDistributionContext } from "../../distribution.js";
 

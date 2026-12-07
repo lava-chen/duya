@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { connectHarness } from "@duya/harness-sdk";
+import { connectHarness } from "@duya-ai/harness-sdk";
 import { runHarnessShell } from "../dist/engine/runtime/index.js";
 import { projectCodingMessages } from "../dist/engine/context/projector.js";
 import { deferStagedCompaction, maybeStageCompaction, tryInstallStagedCompaction } from "../dist/engine/context/staged-compaction.js";

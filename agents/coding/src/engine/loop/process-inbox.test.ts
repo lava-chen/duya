@@ -1,5 +1,5 @@
 import { expect, it } from "vitest";
-import type { ChannelMessage, StateEntryRecord } from "@duya/protocol";
+import type { ChannelMessage, StateEntryRecord } from "@duya-ai/protocol";
 import { projectCodingMessages } from "../context/projector.js";
 import { processInboxEntry, processStartedEntry } from "./process-inbox.js";
 

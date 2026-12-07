@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import type { JsonValue } from "@duya/protocol";
+import type { JsonValue } from "@duya-ai/protocol";
 import { LlmPolicy } from "./llm.js";
 import { createProjectControlState } from "../state.js";
 

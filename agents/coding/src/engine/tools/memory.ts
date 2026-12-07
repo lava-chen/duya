@@ -1,4 +1,4 @@
-import type { CapabilityGrant, JsonValue } from "@duya/protocol";
+import type { CapabilityGrant, JsonValue } from "@duya-ai/protocol";
 import { isCancelledError, type ToolDefinition } from "../shared.js";
 import { resourceCapability } from "./mcp.js";
 

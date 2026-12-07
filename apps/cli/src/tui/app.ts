@@ -1,10 +1,10 @@
 import type { TuiAutoReview } from "./auto-review.js";
 import type { TuiAutoWorkspace } from "./session-profile.js";
-import type { EnvironmentBinding } from "@duya/protocol";
+import type { EnvironmentBinding } from "@duya-ai/protocol";
 import { constants, homedir } from "node:os";
 import { formatModelProfileLabel, HostModelRegistryService } from "@duya/client/host";
 import type { PresentedHost } from "../agent-session.js";
-import type { GrantSpec } from "@duya/protocol";
+import type { GrantSpec } from "@duya-ai/protocol";
 import type { AgentCommandDescriptor } from "@duya/agent-coding/presentation";
 import {
   AltOverlaySurface,
@@ -22,7 +22,7 @@ import type {
   TuiHostInteraction,
   TuiExtension,
 } from "./extensions/types.js";
-import { connectClient, type KernelClient } from "@duya/client-sdk";
+import { connectClient, type KernelClient } from "@duya-ai/client-sdk";
 import { LinkClick } from "./links/click.js";
 import type { LinkTarget } from "./links/target.js";
 import {

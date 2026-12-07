@@ -1,5 +1,5 @@
-import type { CapabilityGrant, ResourceDescriptor } from "@duya/protocol";
-import type { ResourceDiscoveryClient } from "@duya/harness-sdk";
+import type { CapabilityGrant, ResourceDescriptor } from "@duya-ai/protocol";
+import type { ResourceDiscoveryClient } from "@duya-ai/harness-sdk";
 import { MCP_BINDING_ARG, MCP_BINDING_SCHEMA_KEY } from "@duya/mcp/helpers";
 import { describe, expect, it, vi } from "vitest";
 import type { ToolExecOutcome, ToolInvokeContext } from "../extensions/types.js";

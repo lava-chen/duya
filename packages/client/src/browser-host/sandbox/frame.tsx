@@ -1,7 +1,7 @@
 import React, { useEffect, useRef } from "react";
-import type { KernelClient } from "@duya/client-sdk/ws";
+import type { KernelClient } from "@duya-ai/client-sdk/ws";
 import type { SessionCodec } from "@duya/plugin/session";
-import type { GrantSpec } from "@duya/protocol";
+import type { GrantSpec } from "@duya-ai/protocol";
 import type { SandboxView } from "../configuration";
 import { sandboxedViewProps } from "../views";
 import { bindPermissionedKernelBridge, type SandboxScope } from "./permissioned-kernel-bridge";

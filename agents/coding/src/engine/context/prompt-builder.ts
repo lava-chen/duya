@@ -1,6 +1,6 @@
 import type { ModelCompleteRequest, ModelToolDef, SystemPart } from "@duya/ai/schema";
 import type { DraftEntryInput, HarnessExtension, RuntimeHandle } from "../shared.js";
-import type { StateEntryRecord } from "@duya/protocol";
+import type { StateEntryRecord } from "@duya-ai/protocol";
 import { CODING_RUNTIME_CONTEXT_ENTRY, type CodingControlState, type CodingRuntimeContextEntry } from "../../protocol.js";
 import { asRuntimeContextEntry, layoutActiveWindow, projectCodingMessages, type CodingProjectionOptions } from "./projector.js";
 

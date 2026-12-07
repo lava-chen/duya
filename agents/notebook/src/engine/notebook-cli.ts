@@ -3,8 +3,8 @@ import {
   connectHarness,
   createVirtualFsClient,
   type HarnessConnection,
-} from "@duya/harness-sdk";
-import type { JsonValue } from "@duya/protocol";
+} from "@duya-ai/harness-sdk";
+import type { JsonValue } from "@duya-ai/protocol";
 import {
   parseEditorEvent,
   WritingMemorySchema,

@@ -80,7 +80,7 @@ function writeMinimalCoordinatorPlugin(dataDir: string): void {
     }),
   );
 
-  // Minimal third-party Coordinator built solely on `@duya/harness-sdk` — zero
+  // Minimal third-party Coordinator built solely on `@duya-ai/harness-sdk` — zero
   // imports from `@duya/agent-coding` or `@duya/plugin` and zero env parsing.
   const coordinatorSource = `
 import crypto from "node:crypto";

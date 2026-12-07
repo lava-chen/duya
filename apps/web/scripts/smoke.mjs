@@ -9,7 +9,7 @@ import { setTimeout } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { chromium } from "playwright";
 import { createLocalWorkspaceBinding, DuyaSessionClient } from "@duya/client";
-import { connectWsClient } from "@duya/client-sdk/ws";
+import { connectWsClient } from "@duya-ai/client-sdk/ws";
 import { createWebServer } from "../dist/server/main.js";
 import manifest from "@duya/agent-coding/duya-plugin.json" with { type: "json" };
 

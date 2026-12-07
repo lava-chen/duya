@@ -67,7 +67,7 @@
     "sync-catalog": "node scripts/sync-catalog.mjs"
   },
   "dependencies": {
-    "@duya/protocol": "^0.1.0"
+    "@duya-ai/protocol": "^0.1.0"
   },
   "devDependencies": {
     "typescript": "^5.3.3",

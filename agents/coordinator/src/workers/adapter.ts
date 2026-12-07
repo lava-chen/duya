@@ -7,7 +7,7 @@ import type {
   JsonValue,
   SupervisionPolicy,
   SyscallSpawnRequest,
-} from "@duya/protocol";
+} from "@duya-ai/protocol";
 import {
   COORDINATOR_PROTOCOL_ID,
   parseCoordinatorInboundMessage,

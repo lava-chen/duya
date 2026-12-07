@@ -1,4 +1,4 @@
-import type { CapabilityGrant, GrantConstraints, GrantSpec } from "@duya/protocol";
+import type { CapabilityGrant, GrantConstraints, GrantSpec } from "@duya-ai/protocol";
 
 export interface RoleRule {
   resource: string;

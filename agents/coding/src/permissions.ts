@@ -3,7 +3,7 @@ import {
   type ContractBindingPlan,
 } from "@duya/plugin";
 import type { AgentCommandDescriptor } from "./protocol.js";
-import type { CapabilityGrant, GrantPolicy, GrantSpec } from "@duya/protocol";
+import type { CapabilityGrant, GrantPolicy, GrantSpec } from "@duya-ai/protocol";
 
 export type CodingPermissionMode = "ask" | "auto-approve";
 

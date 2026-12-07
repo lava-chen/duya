@@ -131,7 +131,7 @@ export const sendInputTool: ToolDefinition = {
 
 import type { AttenuatedMountSpec, CommonControlState, HarnessExtension, ToolExecOutcome, ToolInvokeContext } from "../shared.js";
 import type { SlotContractBinding } from "@duya/plugin";
-import type { GrantSpec, SupervisionPolicy, VisibleMount } from "@duya/protocol";
+import type { GrantSpec, SupervisionPolicy, VisibleMount } from "@duya-ai/protocol";
 import { RolePolicies } from "../subagents/roles.js";
 import { buildDelegatedGrants } from "../subagents/delegation.js";
 

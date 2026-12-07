@@ -1,6 +1,6 @@
 import type { CodingControlState } from "../../protocol.js";
 import type { RuntimeHandle } from "../shared.js";
-import type { CapabilityGrant, GrantSpec, JsonValue } from "@duya/protocol";
+import type { CapabilityGrant, GrantSpec, JsonValue } from "@duya-ai/protocol";
 import { findSubagentResult, type SubagentResult } from "./results.js";
 import { buildRoleGrants, type RolePolicy } from "./roles.js";
 

@@ -1,12 +1,12 @@
 /**
  * Standard Interaction & UI Primitives Trait.
  *
- * Strictly browser-safe: imports only `../protocol.js` and `@duya/protocol` types.
+ * Strictly browser-safe: imports only `../protocol.js` and `@duya-ai/protocol` types.
  * Provides generic UI slot events (`ui.widget`, `ui.status`, `ui.notify`) and
  * opaque interaction suspend/resume contracts so extensions never require core changes.
  */
 
-import type { JsonValue } from "@duya/protocol";
+import type { JsonValue } from "@duya-ai/protocol";
 import type { CommonEntryEnvelope } from "../protocol.js";
 
 export const INTERACTION_TRAIT_ID = "duya.interaction/v1" as const;

@@ -9,7 +9,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
-import { connectClient } from "@duya/client-sdk";
+import { connectClient } from "@duya-ai/client-sdk";
 import { startModelProviderServer } from "@duya/ai/provider";
 
 const self = fileURLToPath(import.meta.url);
@@ -44,7 +44,7 @@ if (mode === "backend") {
     res.end(`data: ${JSON.stringify({ choices: [{ delta: {}, finish_reason: "stop" }], usage: { prompt_tokens: 3, completion_tokens: 1 } })}\n\ndata: [DONE]\n\n`);
   }).listen(Number(port), "127.0.0.1");
 } else if (mode === "harness") {
-  const { connectHarness } = await import("@duya/harness-sdk");
+  const { connectHarness } = await import("@duya-ai/harness-sdk");
   const { runHarnessShell } = await import("../../../agents/coding/dist/engine/runtime/index.js");
   const kernel = await connectHarness();
   await runHarnessShell(kernel, {

@@ -25,7 +25,7 @@ const visualDependencies = new Set([
 const uiSdkContractDependencies = new Set([
   ...visualDependencies,
   "@duya/plugin/session",
-  "@duya/protocol",
+  "@duya-ai/protocol",
 ]);
 
 const browserHostDependencies = new Set([
@@ -38,11 +38,11 @@ const browserHostDependencies = new Set([
   "@duya/ui/workspace",
   "@duya/ui/agent",
   "@duya/ui/styles.css",
-  "@duya/client-sdk/ws",
+  "@duya-ai/client-sdk/ws",
   "@duya/ai/catalog/builtin", // Model metadata only; no adapters, auth, or Node runtime.
   "@duya/plugin",
   "@duya/plugin/session",
-  "@duya/protocol",
+  "@duya-ai/protocol",
 ]);
 
 const codingUiDependencies = new Set([
@@ -58,7 +58,7 @@ const codingUiDependencies = new Set([
   "@duya/ui/shell",
   "@duya/ui/workspace",
   "@duya/ui/agent",
-  "@duya/protocol",
+  "@duya-ai/protocol",
 ]);
 
 const violations = [];

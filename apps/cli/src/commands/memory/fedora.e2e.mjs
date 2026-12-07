@@ -9,7 +9,7 @@ import { after, before, test } from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { build } from "esbuild";
-import { connectClient } from "@duya/client-sdk";
+import { connectClient } from "@duya-ai/client-sdk";
 import { DeterministicExtractor, runExtractor, windowDigest } from "@duya/agent-dreaming/extract";
 import { acceptEntries, CANDIDATE_KIND, FAILURE_KIND, RESULT_ENTRIES, runKey, sealResult, snapshotFor } from "@duya/agent-dreaming/kernel-contract";
 import { digest } from "@duya/agent-dreaming/model";
@@ -172,7 +172,7 @@ test("isolated_command denies cross-job reads, DB writes, host network/Bash, MCP
   // An intentionally unprivileged fixture checks only synthetic files and local namespace metadata.
   const source = await compile(`
     import { readlinkSync, openSync, closeSync } from "node:fs";
-    import { connectHarness, createVirtualFsClient } from "@duya/harness-sdk";
+    import { connectHarness, createVirtualFsClient } from "@duya-ai/harness-sdk";
     const k = await connectHarness();
     try {
       const boot = await k.bootstrap();
@@ -253,7 +253,7 @@ test("oversized count and byte packets fail at the real worker and independently
     const template = `duya-dreaming-v1-${digest(isolatedSpec(worker)).slice(0, 24)}`;
     const blob = { format: CANDIDATE_KIND, run_key: key, results: [{ window_digest: digest(snapshot.windows[0]), drafts }] };
     const source = await compile(`
-      import { connectHarness } from "@duya/harness-sdk";
+      import { connectHarness } from "@duya-ai/harness-sdk";
       const k = await connectHarness();
       try {
         const b = await k.bootstrap(); const m = await k.receive({timeoutMs:5000}); const entry = "e_ingress_${kind}";
@@ -287,7 +287,7 @@ test("external kill rejects a valid-looking candidate that was committed before 
     window_digest: windowDigest(window), drafts: runExtractor(extractor, window),
   })));
   const premature = await compile(`
-    import {connectHarness} from "@duya/harness-sdk";
+    import {connectHarness} from "@duya-ai/harness-sdk";
     const k = await connectHarness();
     try {
       const b = await k.bootstrap(); const m = await k.receive({timeoutMs:5000});
@@ -368,7 +368,7 @@ test("Coding memory tools cross real Kernel grants into a scoped provider, draft
   const provider=await startMemoryProvider(providerSock,bindings);
   const name="memory-coding-provider-fixture";
   const script=await compile(`
-    import { connectHarness } from "@duya/harness-sdk";
+    import { connectHarness } from "@duya-ai/harness-sdk";
     import { createMemoryTools } from "./agents/coding/src/engine/tools/memory.ts";
     const kernel=await connectHarness();
     try{

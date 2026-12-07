@@ -1,6 +1,6 @@
 import { MessageChannel } from "node:worker_threads";
 import { expect, it, vi } from "vitest";
-import type { KernelClient } from "@duya/client-sdk/ws";
+import type { KernelClient } from "@duya-ai/client-sdk/ws";
 import { bindPermissionedKernelBridge } from "./permissioned-kernel-bridge.js";
 
 it("uses the registered Agent codec for owned sessions and rejects unowned sessions", async () => {

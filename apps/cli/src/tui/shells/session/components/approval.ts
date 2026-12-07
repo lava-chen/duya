@@ -1,4 +1,4 @@
-import type { TrapRecord } from "@duya/protocol";
+import type { TrapRecord } from "@duya-ai/protocol";
 import { ANSI, compactJson, paint, type AnsiPalette } from "../../../theme.js";
 
 export function renderApprovalLines(

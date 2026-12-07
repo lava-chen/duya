@@ -2,7 +2,7 @@ import {
   connectHarness,
   createVirtualFsClient,
   type HarnessConnection,
-} from "@duya/harness-sdk";
+} from "@duya-ai/harness-sdk";
 import {
   readConsumerBindingPlanFromEnv,
   type ConsumerBindingPlan,
@@ -11,7 +11,7 @@ import type {
   ChannelMessage,
   JsonValue,
   SyscallSpawnRequest,
-} from "@duya/protocol";
+} from "@duya-ai/protocol";
 import { LlmPolicy } from "../policy/llm.js";
 import { ScriptedPolicy } from "../policy/scripted.js";
 import type { CoordinatorPolicy, PolicyAction } from "../policy/types.js";

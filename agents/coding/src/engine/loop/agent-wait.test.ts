@@ -4,7 +4,7 @@ import { CODING_PROTOCOL_ID, type CodingControlState } from "../../protocol.js";
 import { waitAgentTool } from "../tools/agents.js";
 import { runCodingToolQueue } from "./scheduler.js";
 import { createCodingActor } from "./actor.js";
-import type { ChannelMessage } from "@duya/protocol";
+import type { ChannelMessage } from "@duya-ai/protocol";
 
 it.each(["parked", "ready", "interrupted"] as const)("persists a child wait and handles %s", async (status) => {
   const target = { child_actor_id: "child", task_id: "task" };

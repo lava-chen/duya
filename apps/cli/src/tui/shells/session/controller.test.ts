@@ -8,7 +8,7 @@ import { HostModelRegistryService } from "@duya/client/host";
 import { AGENT_COMMAND_RESULT_ENTRY, CODING_MODEL_PROFILE_ENTRY, ARTIFACTS_TRAIT_ID, CONVERSATION_TRAIT_ID, INTERACTION_TRAIT_ID } from "../../../../../../agents/coding/src/protocol.js";
 import { TuiController } from "./controller.js";
 import { InputParser } from "../../engine/terminal/input-parser.js";
-import type { StateEntryRecord } from "@duya/protocol";
+import type { StateEntryRecord } from "@duya-ai/protocol";
 import { SessionShell } from "./session-shell.js";
 
 const TEST_PROTOCOL_ID = "duya.test-session/v1";

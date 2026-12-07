@@ -1,5 +1,5 @@
-import type { StateEntryRecord, UsageTotals } from "@duya/protocol";
-import type { HarnessActors } from "@duya/harness-sdk";
+import type { StateEntryRecord, UsageTotals } from "@duya-ai/protocol";
+import type { HarnessActors } from "@duya-ai/harness-sdk";
 
 export interface SubagentResult {
   task_id: string;

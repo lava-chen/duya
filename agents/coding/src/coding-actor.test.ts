@@ -1,9 +1,9 @@
 import { describe, expect, it } from "vitest";
 import { MODEL_CONTEXT_SCHEMA_KEY } from "@duya/ai/catalog";
 import type { ModelCompleteRequest } from "@duya/ai/schema";
-import type { HarnessConnection } from "@duya/harness-sdk";
+import type { HarnessConnection } from "@duya-ai/harness-sdk";
 import { runHarnessShell, type EphemeralEvent } from "./engine/shared.js";
-import type { BootstrapReply, ChannelMessage, EffectIntentRecord, JsonValue } from "@duya/protocol";
+import type { BootstrapReply, ChannelMessage, EffectIntentRecord, JsonValue } from "@duya-ai/protocol";
 import { createCodingActor, createCodingAgent, createCodingTools } from "./index.js";
 
 const testGrant = {

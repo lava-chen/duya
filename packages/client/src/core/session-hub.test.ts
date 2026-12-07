@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import type { ActorRecord } from "@duya/protocol";
+import type { ActorRecord } from "@duya-ai/protocol";
 import type { ActorTreeSnapshot } from "@duya/plugin/session";
 import { toSessionSummary } from "./session.js";
 import { SessionStore, type DuyaSessionClient, type OpenSessionHandle } from "./index.js";

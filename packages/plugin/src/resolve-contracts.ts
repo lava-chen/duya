@@ -1,5 +1,5 @@
 import { z } from "zod";
-import type { ContractSlotBindingRecord, GrantPolicy, GrantSpec } from "@duya/protocol";
+import type { ContractSlotBindingRecord, GrantPolicy, GrantSpec } from "@duya-ai/protocol";
 import {
   ContractSlotAuthoritySchema,
   isHarnessTemplateTrustTier,

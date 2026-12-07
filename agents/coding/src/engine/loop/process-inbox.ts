@@ -1,5 +1,5 @@
 import { setTimeout as wait } from "node:timers/promises";
-import type { ChannelMessage } from "@duya/protocol";
+import type { ChannelMessage } from "@duya-ai/protocol";
 import type { CodingControlState, CodingInboxItem } from "../../protocol.js";
 import type { DraftEntryInput, RuntimeHandle, ToolExecResult } from "../shared.js";
 

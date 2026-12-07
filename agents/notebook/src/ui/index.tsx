@@ -6,7 +6,7 @@ import { type ChangeDesc, EditorState, Transaction } from "@codemirror/state";
 import { EditorView, keymap } from "@codemirror/view";
 import type { AgentUiPlugin, HostContext } from "@duya/ui";
 import type { OpenSessionHandle } from "@duya/plugin/session";
-import type { JsonValue } from "@duya/protocol";
+import type { JsonValue } from "@duya-ai/protocol";
 import { PanelLeft, Plus, Sparkles, X } from "lucide-react";
 import { runParagraphReflex, runWholeDocGardener } from "../engine/local-reflex.js";
 import {

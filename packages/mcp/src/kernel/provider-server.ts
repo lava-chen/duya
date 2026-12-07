@@ -1,7 +1,7 @@
 import { MCP_BINDING_ARG } from "./helpers.js";
 import fs from "node:fs";
 import net from "node:net";
-import type { JsonValue, KernelErrorCode, UsageTotals, WireFrame } from "@duya/protocol";
+import type { JsonValue, KernelErrorCode, UsageTotals, WireFrame } from "@duya-ai/protocol";
 import type { McpManager } from "../manager.js";
 import { McpError } from "../schema/errors.js";
 import { normalizeMcpToolResult } from "../schema/output.js";

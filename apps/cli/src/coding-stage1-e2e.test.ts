@@ -11,7 +11,7 @@ import {
   type CodingStateEntryData,
 } from "../../../agents/coding/src/protocol.js";
 import { resolveCodingAgentBin, resolveCodingAgentHarness } from "@duya/agent-coding/registration";
-import type { GrantSpec } from "@duya/protocol";
+import type { GrantSpec } from "@duya-ai/protocol";
 import { ensureLocalHost } from "@duya/client/host";
 import { resolveKerneldBinary } from "@duya/client/host";
 

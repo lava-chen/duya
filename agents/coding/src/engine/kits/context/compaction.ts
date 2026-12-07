@@ -1,5 +1,5 @@
 import crypto from "node:crypto";
-import type { StateEntryRecord } from "@duya/protocol";
+import type { StateEntryRecord } from "@duya-ai/protocol";
 import type { CommitPatch } from "../../extensions/types.js";
 import type { CommonControlState } from "../../../protocol.js";
 import type { ConversationCompactionEntry } from "../../../wire/conversation.js";

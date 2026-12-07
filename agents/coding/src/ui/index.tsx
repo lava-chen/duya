@@ -11,7 +11,7 @@ import type { SessionHubPort } from "@duya/plugin/session";
 import { encodeCodingInput } from "../presentation/index.js";
 import { NewChatContext } from "./new-chat-context";
 import { codingPresentation, type SessionProjection } from "../presentation/projection.js";
-import type { PolicyOverrides, SecurityProfile } from "@duya/protocol";
+import type { PolicyOverrides, SecurityProfile } from "@duya-ai/protocol";
 import type { UiHostAction } from "./extensions/types";
 import { createCodingUiExtension } from "./coding-extension";
 import { buildCodingGrants } from "../permissions.js";

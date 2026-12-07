@@ -1,5 +1,5 @@
 import { expect, it } from "vitest";
-import type { StateEntryRecord } from "@duya/protocol";
+import type { StateEntryRecord } from "@duya-ai/protocol";
 import { readSubmittedTurn } from "./index.js";
 
 function entry(seq: number, data: Record<string, unknown>): StateEntryRecord {

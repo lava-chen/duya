@@ -1,4 +1,4 @@
-import type { ActorRecord, JournalEvent, TrapRecord } from "@duya/protocol";
+import type { ActorRecord, JournalEvent, TrapRecord } from "@duya-ai/protocol";
 import type {
   ChildPeekRequest,
   TuiExtension,

@@ -6,7 +6,7 @@ import path from "node:path";
 import { tmpdir } from "node:os";
 import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
-import { connectClient } from "@duya/client-sdk";
+import { connectClient } from "@duya-ai/client-sdk";
 import { startModelProviderServer } from "@duya/ai/provider";
 
 const dataDir = await mkdtemp(path.join(tmpdir(), "duya-compaction-smoke-"));

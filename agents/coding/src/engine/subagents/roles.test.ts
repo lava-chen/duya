@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import type { CapabilityGrant } from "@duya/protocol";
+import type { CapabilityGrant } from "@duya-ai/protocol";
 import { codingToolVisible, processDecision } from "../tools/registry.js";
 import { buildRoleGrants, defaultRolePolicies, RolePolicies } from "./roles.js";
 import { createProcessTool } from "../tools/shell.js";

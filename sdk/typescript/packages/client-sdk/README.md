@@ -1,6 +1,6 @@
-# `@duya/client-sdk`
+# `@duya-ai/client-sdk`
 
-Low-level TypeScript client SDK for connecting to `duya-kerneld` over Unix domain socket (`@duya/client-sdk`) or WebSocket (`@duya/client-sdk/ws`).
+Low-level TypeScript client SDK for connecting to `duya-kerneld` over Unix domain socket (`@duya-ai/client-sdk`) or WebSocket (`@duya-ai/client-sdk/ws`).
 
 ## Actor observation
 

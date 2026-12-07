@@ -21,22 +21,22 @@ try {
     run("npm", ["run", "typecheck"], directory);
     const archive = execFileSync("npm", ["pack", "--silent", "--pack-destination", packs], { cwd: directory, encoding: "utf8" }).trim().split("\n").at(-1);
     archives.push(join(packs, archive));
-    console.log(`Packed @duya/${name}: ${archive}`);
+    console.log(`Packed @duya-ai/${name}: ${archive}`);
   }
   run("npm", ["install", "--ignore-scripts", "--no-audit", "--no-fund", ...archives], consumer);
   writeFileSync(join(consumer, "consumer.mjs"), `
-import { PROTOCOL_VERSION } from "@duya/protocol";
-import { connectHarness, createVirtualFsClient } from "@duya/harness-sdk";
-import { connectClient } from "@duya/client-sdk";
-import { connectWsClient } from "@duya/client-sdk/ws";
+import { PROTOCOL_VERSION } from "@duya-ai/protocol";
+import { connectHarness, createVirtualFsClient } from "@duya-ai/harness-sdk";
+import { connectClient } from "@duya-ai/client-sdk";
+import { connectWsClient } from "@duya-ai/client-sdk/ws";
 if (!PROTOCOL_VERSION || ![connectHarness, createVirtualFsClient, connectClient, connectWsClient].every(value => typeof value === "function")) throw new Error("SDK exports missing");
 console.log("SDK tarball consumer imports passed");
 `);
   writeFileSync(join(consumer, "consumer.ts"), `
-import { PROTOCOL_VERSION } from "@duya/protocol";
-import { connectHarness, type HarnessConnection } from "@duya/harness-sdk";
-import { connectClient } from "@duya/client-sdk";
-import { connectWsClient } from "@duya/client-sdk/ws";
+import { PROTOCOL_VERSION } from "@duya-ai/protocol";
+import { connectHarness, type HarnessConnection } from "@duya-ai/harness-sdk";
+import { connectClient } from "@duya-ai/client-sdk";
+import { connectWsClient } from "@duya-ai/client-sdk/ws";
 const version: string = PROTOCOL_VERSION;
 const connection: typeof connectHarness = connectHarness;
 const uds: typeof connectClient = connectClient;

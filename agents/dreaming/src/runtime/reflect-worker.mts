@@ -1,5 +1,5 @@
-import { connectHarness, type HarnessConnection } from "@duya/harness-sdk";
-import type { JsonValue } from "@duya/protocol";
+import { connectHarness, type HarnessConnection } from "@duya-ai/harness-sdk";
+import type { JsonValue } from "@duya-ai/protocol";
 import { fields, identifier, prose } from "../model.mts";
 import { reflectionPrompt } from "../reflection.mts";
 import { parseReflectionCheckpoint, parseReflectionModelResource, parseReflectionResource, projectReflectionStep, type ReflectionCheckpoint, type ReflectionProjection } from "./reflection-checkpoint.mts";

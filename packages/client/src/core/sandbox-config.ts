@@ -1,4 +1,4 @@
-import type { PolicyOverrides } from "@duya/protocol";
+import type { PolicyOverrides } from "@duya-ai/protocol";
 
 export function parseSandboxConfig(input: unknown, resolveRoot: (root: string) => string): Partial<PolicyOverrides> {
   if (!input || typeof input !== "object" || Array.isArray(input)) {

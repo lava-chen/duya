@@ -34,7 +34,7 @@ import type {
   UsageTotals,
   UserJournalEventDraft,
   WaitTrapsBarrier,
-} from "@duya/protocol";
+} from "@duya-ai/protocol";
 
 export interface HarnessError extends Error {
   code?: string;

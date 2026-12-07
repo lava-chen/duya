@@ -1,6 +1,6 @@
 import { delegatedTask as isLegacyDelegation, readReceipt, subagentInboxEntry, terminalResult, waitResult } from "./subagent-inbox.js";
 import { processInboxEntry, resolveCodingProcessResult } from "./process-inbox.js";
-import { recoverEffect } from "@duya/harness-sdk";
+import { recoverEffect } from "@duya-ai/harness-sdk";
 import crypto from "node:crypto";
 import { estimateMessagesTokens, estimateRequestTokens } from "@duya/ai/catalog";
 import type { ContentBlock } from "@duya/ai/schema";
@@ -23,7 +23,7 @@ import {
   validateSteerTurn,
 } from "../kits/index.js";
 import { CONVERSATION_EVENTS } from "../../protocol.js";
-import type { ChannelMessage, EffectIntentRecord, JsonValue } from "@duya/protocol";
+import type { ChannelMessage, EffectIntentRecord, JsonValue } from "@duya-ai/protocol";
 import { captureRequestContext } from "../context/request-stats.js";
 import { estimatePromptDensity, resolveContextBudget, resolveProfileBudget } from "../context/budget.js";
 import {

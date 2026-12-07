@@ -1,7 +1,7 @@
 import type { ReactNode } from "react";
 import type { UiThemeMode } from "@duya/ui";
 import type { ConversationToolResultEntry, PendingInteraction, UiWidgetPayload } from "../../protocol.js";
-import type { JsonValue, StateEntryRecord } from "@duya/protocol";
+import type { JsonValue, StateEntryRecord } from "@duya-ai/protocol";
 import type { EphemeralCallState } from "../../presentation/projection.js";
 export type { EphemeralCallState, EphemeralToolCall as EphemeralToolCallState } from "../../presentation/projection.js";
 export type { UiThemeMode } from "@duya/ui";

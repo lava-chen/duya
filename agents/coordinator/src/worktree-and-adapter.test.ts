@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import type { CapabilityGrant, ChannelMessage } from "@duya/protocol";
+import type { CapabilityGrant, ChannelMessage } from "@duya-ai/protocol";
 import { createProjectControlState, markTaskSpawning, attachChildActorId } from "./state.js";
 import { sha256Hex } from "./protocol.js";
 import { renderStatusMarkdown } from "./projection.js";

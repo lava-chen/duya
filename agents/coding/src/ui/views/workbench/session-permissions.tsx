@@ -1,7 +1,7 @@
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import { Button, Dialog, Icon, Menu, MenuItem, MenuSectionLabel } from "@duya/ui/primitives";
 import { CodeBlock } from "@duya/ui/agent";
-import type { CapabilityGrant, TrapRecord } from "@duya/protocol";
+import type { CapabilityGrant, TrapRecord } from "@duya-ai/protocol";
 import { codingGrantPolicyChanges, type CodingPermissionMode } from "../../../permissions.js";
 import type { UiShellRenderProps } from "../../extensions/types";
 import styles from "./session-permissions.module.css";

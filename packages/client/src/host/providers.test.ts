@@ -15,7 +15,7 @@ import {
   createHostModelRuntime,
   ensureModelProviders,
 } from "./providers.js";
-import type { KernelClient } from "@duya/client-sdk";
+import type { KernelClient } from "@duya-ai/client-sdk";
 
 function encodeFakeJwt(accountId: string): string {
   const header = Buffer.from(JSON.stringify({ alg: "none", typ: "JWT" })).toString("base64url");

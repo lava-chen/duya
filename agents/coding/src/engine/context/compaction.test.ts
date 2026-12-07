@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import type { ContentBlock } from "@duya/ai/schema";
 import type { CommitPatch, RuntimeHandle } from "../shared.js";
-import type { StateEntryRecord } from "@duya/protocol";
+import type { StateEntryRecord } from "@duya-ai/protocol";
 import { CODING_PROTOCOL_ID, CODING_TRAITS, type CodingCompactionEntry, type CodingControlState } from "../../protocol.js";
 import { findSafeBoundary, listSafeCutPositions } from "./boundary.js";
 import {

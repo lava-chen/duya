@@ -4,7 +4,7 @@ import type {
   ModelMessage,
   ModelToolDef,
 } from "@duya/ai/schema";
-import type { StateEntryRecord, VisibleMount } from "@duya/protocol";
+import type { StateEntryRecord, VisibleMount } from "@duya-ai/protocol";
 import type { HarnessExtension } from "../../extensions/types.js";
 import type { CommonControlState } from "../../../protocol.js";
 import type { ConversationStateEntryData } from "../../../wire/conversation.js";

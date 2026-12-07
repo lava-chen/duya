@@ -19,7 +19,7 @@ import {
 } from "@duya/agent-coding/permissions";
 import type { HarnessCommandRegistration, LocalHostHandle } from "@duya/client/host";
 import type { AgentCommandDescriptor } from "@duya/agent-coding/presentation";
-import type { GrantSpec } from "@duya/protocol";
+import type { GrantSpec } from "@duya-ai/protocol";
 import {
   buildAgentSessionGrants,
   formatContractDiagnostic,

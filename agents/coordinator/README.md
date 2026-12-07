@@ -1,10 +1,10 @@
 # @duya/agent-coordinator
 
-Long-lived Project Coordinator harness (`duya-coordinator`) and isolated worker (`duya-coordinator-worker`) built strictly on top of the public `@duya/harness-sdk` and `@duya/protocol` packages.
+Long-lived Project Coordinator harness (`duya-coordinator`) and isolated worker (`duya-coordinator-worker`) built strictly on top of the public `@duya-ai/harness-sdk` and `@duya-ai/protocol` packages.
 
 ## Architectural Boundaries
 
-- **Agent layer only**: `@duya/agent-coordinator` never imports `@duya/client` or `@duya/client-sdk`, never modifies Rust Kernel internals, and never reaches into `@duya/agent-coding` internals.
+- **Agent layer only**: `@duya/agent-coordinator` never imports `@duya/client` or `@duya-ai/client-sdk`, never modifies Rust Kernel internals, and never reaches into `@duya/agent-coding` internals.
 - **Single source of truth**: All project state lives in the Kernel checkpoint (`control_state`) and ledger. Workspace Markdown files under `coordinator/` are pure deterministic projections derived from committed checkpoints:
   - `coordinator/plan.md`: goal, phase, wave, and task DAG checklist.
   - `coordinator/status.md`: task states, attempts, child actors, and Fail-Closed reconciliation evidence.

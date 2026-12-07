@@ -34,7 +34,7 @@ kernel/
 ## Verification
 
 ```bash
-just codegen       # export protocol/v1/schema.json and @duya/protocol TS bindings
+just codegen       # export protocol/v1/schema.json and @duya-ai/protocol TS bindings
 just check         # cargo clippy --workspace --all-targets -- -D warnings
 just test          # cargo test --workspace
 just conformance   # build duya-kerneld + run P0 and P1 cross-process E2E suites

@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import { parseAgentCommands } from "../protocol.js";
-import type { ClientListActorEntriesReply } from "@duya/protocol";
+import type { ClientListActorEntriesReply } from "@duya-ai/protocol";
 import { getAgentCommands, sendAgentCommand } from "./commands.js";
 import { createInitialProjection, reduceSessionProjection } from "./projection.js";
 

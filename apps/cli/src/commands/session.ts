@@ -1,7 +1,7 @@
-import type { EnvironmentBinding } from "@duya/protocol";
+import type { EnvironmentBinding } from "@duya-ai/protocol";
 import { createLocalWorkspaceBinding } from "@duya/client";
 import type { LocalHostHandle } from "@duya/client/host";
-import type { GrantSpec } from "@duya/protocol";
+import type { GrantSpec } from "@duya-ai/protocol";
 
 export async function runSessionCommand(
   host: LocalHostHandle,

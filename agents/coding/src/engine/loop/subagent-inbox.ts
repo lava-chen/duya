@@ -1,4 +1,4 @@
-import type { ChannelMessage, JsonValue } from "@duya/protocol";
+import type { ChannelMessage, JsonValue } from "@duya-ai/protocol";
 import type { CodingControlState, CodingInboxItem, CodingSubagentReceipt as SubagentReceipt } from "../../protocol.js";
 import type { DraftEntryInput, ToolExecResult } from "../shared.js";
 

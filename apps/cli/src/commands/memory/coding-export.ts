@@ -1,7 +1,7 @@
 import { digest, identifier } from "@duya/agent-dreaming/model";
 import { redactCredentials } from "@duya/agent-dreaming/redact";
-import type { KernelClient } from "@duya/client-sdk";
-import type { ActorRecord, StateEntryRecord } from "@duya/protocol";
+import type { KernelClient } from "@duya-ai/client-sdk";
+import type { ActorRecord, StateEntryRecord } from "@duya-ai/protocol";
 import { MEMORY_SCOPE_METADATA, type HostMemoryProject } from "./host-project.js";
 
 type CodingActorRecord = Pick<ActorRecord,

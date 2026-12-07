@@ -7,7 +7,7 @@ import { createPromptCacheDiagnostics, startModelProviderServer } from "./kernel
 import { ModelRuntime } from "./runtime.js";
 import type { AuthAccount } from "./auth/types.js";
 import type { ModelCompleteRequest } from "./schema.js";
-import type { WireFrame } from "@duya/protocol";
+import type { WireFrame } from "@duya-ai/protocol";
 
 function sendNdjsonAndCollect(
   socketPath: string,

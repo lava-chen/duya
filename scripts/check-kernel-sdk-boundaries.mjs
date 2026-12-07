@@ -7,8 +7,8 @@ import ts from "typescript";
 const root = fileURLToPath(new URL("../sdk/typescript/packages/", import.meta.url));
 for (const [name, expected] of [
   ["protocol", []],
-  ["harness-sdk", ["@duya/protocol"]],
-  ["client-sdk", ["@duya/protocol"]],
+  ["harness-sdk", ["@duya-ai/protocol"]],
+  ["client-sdk", ["@duya-ai/protocol"]],
 ]) {
   const directory = resolve(root, name);
   const manifest = JSON.parse(readFileSync(resolve(directory, "package.json"), "utf8"));

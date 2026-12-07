@@ -25,7 +25,7 @@ import type {
   ResolveTrapRequest,
   TrapRecord,
   TrapStatus,
-} from "@duya/protocol";
+} from "@duya-ai/protocol";
 
 export interface KernelClientError extends Error {
   code?: string;
@@ -71,7 +71,7 @@ export interface WatchHandle {
   unwatch(): Promise<void>;
 }
 
-export type { KernelHealthReply } from "@duya/protocol";
+export type { KernelHealthReply } from "@duya-ai/protocol";
 
 export interface ActorBudgetSnapshot {
   budget: BudgetSpec;

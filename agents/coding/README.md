@@ -1,6 +1,6 @@
 # `@duya/agent-coding`
 
-Duya's official local-first coding agent, built on the protocol and transport primitives in `@duya/harness-sdk`.
+Duya's official local-first coding agent, built on the protocol and transport primitives in `@duya-ai/harness-sdk`.
 
 ## Entrypoints
 
@@ -87,7 +87,7 @@ flowchart TB
     invoke -->|"final response"| results
   end
 
-  subgraph harness["@duya/harness-sdk · Kernel primitives"]
+  subgraph harness["@duya-ai/harness-sdk · Kernel primitives"]
     lifecycle["Bootstrap · inbox · park"]
     primitives["Effect evidence · trap barriers · FS"]
   end

@@ -1,7 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import type { AgentUiPlugin, HostContext } from "@duya/ui";
 import type { OpenSessionHandle, SessionSummary } from "@duya/plugin/session";
-import type { JsonValue } from "@duya/protocol";
+import type { JsonValue } from "@duya-ai/protocol";
 import {
   coordinatorPresentation,
   type CoordinatorSessionProjection,

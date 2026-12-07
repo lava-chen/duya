@@ -9,7 +9,7 @@ import { fileURLToPath } from "node:url";
 import { buildCodingGrants } from "../../../agents/coding/dist/permissions.js";
 import { resolveCodingAgentHarness } from "../../../agents/coding/dist/registration.js";
 import { createLocalWorkspaceBinding } from "../../../packages/client/dist/core/index.js";
-import { connectClient } from "@duya/client-sdk";
+import { connectClient } from "@duya-ai/client-sdk";
 import { ensureLocalHost } from "../../../packages/client/dist/host/index.js";
 
 const root = fileURLToPath(new URL("../../../", import.meta.url));

@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
-import type { StateEntryRecord } from "@duya/protocol";
+import type { StateEntryRecord } from "@duya-ai/protocol";
 import type { CodingCompactionEntry, CodingCompactionStage, CodingControlState } from "../../protocol.js";
 import type { RuntimeHandle } from "../extensions/types.js";
 import { estimatePromptDensity, resolveContextBudget } from "./budget.js";

@@ -1,4 +1,4 @@
-import type { StateEntryRecord } from "@duya/protocol";
+import type { StateEntryRecord } from "@duya-ai/protocol";
 
 const statuses = ["running", "succeeded", "failed", "timed_out", "cancelled", "unknown"] as const;
 type BashJobStatus = (typeof statuses)[number];

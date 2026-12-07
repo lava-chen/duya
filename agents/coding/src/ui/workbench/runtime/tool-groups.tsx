@@ -1,6 +1,6 @@
 import React from "react";
 import { AnsiOutput, ToolTimelineGroup, ToolTimelineItem } from "@duya/ui/agent";
-import type { StateEntryRecord } from "@duya/protocol";
+import type { StateEntryRecord } from "@duya-ai/protocol";
 import { isConversationEntryData, type ConversationToolResultEntry } from "../../../protocol.js";
 import type { UiRenderContext } from "../../extensions/rendering";
 import styles from "./tool-groups.module.css";

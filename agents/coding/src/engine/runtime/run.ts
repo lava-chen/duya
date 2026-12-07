@@ -2,13 +2,13 @@ import {
   connectHarness,
   type ConnectHarnessOptions,
   type HarnessConnection,
-} from "@duya/harness-sdk";
+} from "@duya-ai/harness-sdk";
 import type {
   AgentDefinition,
   SetupContext,
 } from "../extensions/types.js";
 import type { CommonControlState } from "../../protocol.js";
-import { createResourceDiscoveryClient, createVirtualFsClient } from "@duya/harness-sdk";
+import { createResourceDiscoveryClient, createVirtualFsClient } from "@duya-ai/harness-sdk";
 import { runHarnessShell } from "./shell.js";
 
 export interface RunAgentOptions {

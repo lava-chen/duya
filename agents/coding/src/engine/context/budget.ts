@@ -1,7 +1,7 @@
 import { readModelContextLimits, type ModelContextLimits } from "@duya/ai/catalog";
 import { measurePromptCache } from "@duya/ai/usage";
 import type { TokenUsage } from "@duya/ai/schema";
-import type { ResourceDescriptor, StateEntryRecord } from "@duya/protocol";
+import type { ResourceDescriptor, StateEntryRecord } from "@duya-ai/protocol";
 
 export { estimateBlockTokens, estimateMessagesTokens, estimateTextTokens } from "@duya/ai/catalog";
 

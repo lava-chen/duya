@@ -3,7 +3,7 @@ import type {
   SessionPresentation,
   SessionProjection,
 } from "@duya/plugin/session";
-import type { ActorStatus, JournalEvent } from "@duya/protocol";
+import type { ActorStatus, JournalEvent } from "@duya-ai/protocol";
 
 export interface CoordinatorTaskView {
   readonly id: string;

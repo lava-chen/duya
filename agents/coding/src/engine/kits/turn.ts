@@ -1,6 +1,6 @@
 import crypto from "node:crypto";
 import type { ContentBlock } from "@duya/ai/schema";
-import type { JsonValue } from "@duya/protocol";
+import type { JsonValue } from "@duya-ai/protocol";
 
 export function createTurnId(): string {
   return `turn_${crypto.randomUUID()}`;

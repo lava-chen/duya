@@ -5,7 +5,7 @@ import type {
   ToolExecOutcome,
   ToolInvokeContext,
 } from "../shared.js";
-import type { JsonValue } from "@duya/protocol";
+import type { JsonValue } from "@duya-ai/protocol";
 import {
   CODING_QUESTION_UI_KIND,
   type CodingQuestionItem,

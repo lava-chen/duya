@@ -1,6 +1,6 @@
 import type { ModelCompleteRequest, ModelToolDef } from "@duya/ai/schema";
 import type { ToolCapability } from "../tools/capability.js";
-import type { HarnessConnection, InvokeResult, ResourceDiscoveryClient, VirtualFsClient } from "@duya/harness-sdk";
+import type { HarnessConnection, InvokeResult, ResourceDiscoveryClient, VirtualFsClient } from "@duya-ai/harness-sdk";
 import type {
   AlarmRecord,
   AlarmTrigger,
@@ -18,7 +18,7 @@ import type {
   VisibleMount,
   VisibleWorkspace,
   WaitTrapsBarrier,
-} from "@duya/protocol";
+} from "@duya-ai/protocol";
 import type { AgentCommandDescriptor } from "../../wire/commands.js";
 import type { CommonControlState, CommonPendingTrapRef } from "../../protocol.js";
 
@@ -185,7 +185,7 @@ export interface RuntimeHandle<TControl extends CommonControlState = CommonContr
     correlationId: string;
     messageCorrelations?: Readonly<Record<string, string>>;
     patch?: CommitPatch<TControl>;
-  }): Promise<import("@duya/protocol").SyscallWaitActorsReply>;
+  }): Promise<import("@duya-ai/protocol").SyscallWaitActorsReply>;
 
   /** Revokes superseded/zombie traps (e.g. after preemption or cancellation). */
   cancelTraps(trapIds: ReadonlyArray<string>): Promise<void>;

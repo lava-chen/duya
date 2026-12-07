@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import type { ActorRecord, JournalEvent, TrapRecord } from "@duya/protocol";
+import type { ActorRecord, JournalEvent, TrapRecord } from "@duya-ai/protocol";
 import {
   COORDINATOR_PROTOCOL_ID,
   createInitialCoordinatorViewState,

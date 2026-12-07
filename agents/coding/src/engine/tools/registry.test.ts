@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import type { CapabilityGrant } from "@duya/protocol";
+import type { CapabilityGrant } from "@duya-ai/protocol";
 import { canWriteArtifact, filesystemDecision } from "./registry.js";
 
 function grant(overrides: Partial<CapabilityGrant> = {}): CapabilityGrant {

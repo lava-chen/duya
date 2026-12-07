@@ -6,7 +6,7 @@ import type {
   PendingInteraction,
   UiWidgetPayload,
 } from "../../../protocol.js";
-import type { StateEntryRecord } from "@duya/protocol";
+import type { StateEntryRecord } from "@duya-ai/protocol";
 import type {
   RendererTier,
   UiCodeFenceRendererRegistration,

@@ -94,7 +94,7 @@ export function loadProtocolSchema() {{
 
 /// Ensures generated ESM relative `from "./..."` / `from "../..."` specifiers
 /// carry `.js` extensions so downstream `moduleResolution: "NodeNext"` packages
-/// can import `@duya/protocol` without TS2835 errors.
+/// can import `@duya-ai/protocol` without TS2835 errors.
 fn append_js_extensions(dir: &std::path::Path) {
     let entries = std::fs::read_dir(dir).expect("read generated dir");
     for entry in entries {

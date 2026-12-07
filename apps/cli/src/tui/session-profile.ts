@@ -1,4 +1,4 @@
-import type { EnvironmentBinding, GrantSpec, SecurityProfile } from "@duya/protocol";
+import type { EnvironmentBinding, GrantSpec, SecurityProfile } from "@duya-ai/protocol";
 
 export const securityProfiles = ["workspace", "read_only", "strict", "host"] as const;
 export const HOST_PROFILE_NOTICE = "HIGH RISK: Host has no OS sandbox. Approved commands run with your OS user permissions.";

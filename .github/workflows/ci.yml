@@ -38,7 +38,7 @@ jobs:
           import { appendFileSync } from 'node:fs';
           const workspaces = readWorkspaces();
           const filters = { kernel: ['kernel/**', 'sdk/typescript/**', 'apps/cli/**', 'packages/client/**', 'packages/plugin/**', 'agents/coding/**', 'scripts/kernel-codegen.mjs', '.github/workflows/ci.yml'] };
-          const sdkClosure = workspaceClosure(workspaces, ['@duya/protocol', '@duya/harness-sdk', '@duya/client-sdk']);
+          const sdkClosure = workspaceClosure(workspaces, ['@duya-ai/protocol', '@duya-ai/harness-sdk', '@duya-ai/client-sdk']);
           filters.sdk = [
             ...Array.from(sdkClosure.values(), ({ directory }) => `${directory}/**`),
             'package.json', 'package-lock.json', 'scripts/build-packages.mjs',
@@ -175,8 +175,8 @@ jobs:
             npm run --prefix "sdk/typescript/packages/$package" typecheck
           done
           npm run sdk:check-boundaries
-          npm run -w @duya/harness-sdk test
-          npm run -w @duya/client-sdk test
+          npm run -w @duya-ai/harness-sdk test
+          npm run -w @duya-ai/client-sdk test
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"

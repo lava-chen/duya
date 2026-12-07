@@ -4,7 +4,7 @@ import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/re
 import { afterEach, expect, it, vi } from "vitest";
 import type { HostContext } from "@duya/ui";
 import type { CreateSessionInput, SessionSummary } from "@duya/plugin/session";
-import type { EnvironmentBinding } from "@duya/protocol";
+import type { EnvironmentBinding } from "@duya-ai/protocol";
 import { codingUi } from "./index";
 import { fixtureSessionHub, fixtureSessionStore } from "./testing";
 

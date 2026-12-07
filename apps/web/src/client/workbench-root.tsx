@@ -6,7 +6,7 @@ import "@duya/ui/styles.css";
 import React from "react";
 import { ProductHost, type ConnectHost } from "@duya/client/host";
 import type { HostBridge } from "@duya/ui";
-import { connectWsClient } from "@duya/client-sdk/ws";
+import { connectWsClient } from "@duya-ai/client-sdk/ws";
 
 const connect: ConnectHost = async ({ external }) => {
   if (!external) return undefined;

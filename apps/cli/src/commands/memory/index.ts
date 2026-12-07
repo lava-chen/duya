@@ -9,7 +9,7 @@ import { searchTrace } from "@duya/agent-dreaming/trace-search";
 import { scopedStoreId, type MemoryScope } from "@duya/agent-dreaming/scope";
 import { runReflectionActor } from "@duya/agent-dreaming/reflect-runtime";
 import { MEMORY_PREFIX, startMemoryProvider, type MemorySession } from "@duya/agent-dreaming/provider";
-import { connectClient } from "@duya/client-sdk";
+import { connectClient } from "@duya-ai/client-sdk";
 import { digest, identifier } from "@duya/agent-dreaming/model";
 import { redactCredentials } from "@duya/agent-dreaming/redact";
 import { collectCodingEvidence } from "./coding-export.js";

@@ -520,7 +520,7 @@ registered. Result cursors identify the child's final checkpoint. For effect
 failure or cancellation, `call_id` identifies the invocation attempt and
 `idempotency_key` identifies the stable effect ledger record.
 
-### 4.1 Reference TypeScript Harness SDK (`@duya/harness-sdk`)
+### 4.1 Reference TypeScript Harness SDK (`@duya-ai/harness-sdk`)
 
 ```ts
 export interface HarnessConnection {
@@ -548,8 +548,8 @@ export interface HarnessConnection {
 
 ## 5. Client control and observation surface
 
-`@duya/client-sdk` connects to the control-plane endpoint (physically separate
-package and trust domain from `@duya/harness-sdk`).
+`@duya-ai/client-sdk` connects to the control-plane endpoint (physically separate
+package and trust domain from `@duya-ai/harness-sdk`).
 
 - `harnesses.register({ name, spec: HarnessSpec::Command })` / `harnesses.unregister({ name })` — in-memory named harness template registry used by `actors.spawn` and untrusted `syscall.spawn`.
 - `actors.spawn({ harness_spec, mounts?: MountSpec[], grants[], budget?, supervision?, metadata?, correlation_id?, idempotency_key })` / `actors.get` / `actors.list` / `actors.signal` (`CANCEL` | `PAUSE` | `RESUME` | `KILL`).

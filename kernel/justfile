@@ -3,7 +3,7 @@ set shell := ["bash", "-euo", "pipefail", "-c"]
 
 default: check test
 
-# Regenerate canonical JSON Schema (`protocol/v1/schema.json`) and `@duya/protocol` TS types.
+# Regenerate canonical JSON Schema (`protocol/v1/schema.json`) and `@duya-ai/protocol` TS types.
 codegen:
     node ../scripts/kernel-codegen.mjs
 

@@ -1,4 +1,4 @@
-import type { ActorStatus } from "@duya/protocol";
+import type { ActorStatus } from "@duya-ai/protocol";
 import type { ProjectionAction, SessionPresentation, SessionProjection } from "@duya/plugin/session";
 
 export type { ProjectionAction, SessionProjection } from "@duya/plugin/session";

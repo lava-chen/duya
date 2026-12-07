@@ -1,4 +1,4 @@
-import type { InvokeReply } from "@duya/protocol";
+import type { InvokeReply } from "@duya-ai/protocol";
 
 export {
   buildCollisionFreeToolNames,

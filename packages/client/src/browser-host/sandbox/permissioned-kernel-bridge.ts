@@ -1,7 +1,7 @@
 import { createLocalWorkspaceBinding, DuyaSessionClient } from "../../core/index.js";
-import type { KernelClient } from "@duya/client-sdk/ws";
+import type { KernelClient } from "@duya-ai/client-sdk/ws";
 import type { SessionCodec } from "@duya/plugin/session";
-import type { GrantSpec } from "@duya/protocol";
+import type { GrantSpec } from "@duya-ai/protocol";
 
 export const sandboxScopes = ["session:own", "agent:run", "workspace:read"] as const;
 export type SandboxScope = (typeof sandboxScopes)[number];

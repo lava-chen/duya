@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import type { GrantSpec, JsonValue } from "@duya/protocol";
+import type { GrantSpec, JsonValue } from "@duya-ai/protocol";
 
 export const COORDINATOR_PROTOCOL_ID = "duya.coordinator/v1" as const;
 

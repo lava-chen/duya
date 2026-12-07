@@ -1,4 +1,4 @@
-import type { StateEntryRecord } from "@duya/protocol";
+import type { StateEntryRecord } from "@duya-ai/protocol";
 import type { CodingStateEntryData } from "../../protocol.js";
 import { estimateBlockTokens, estimateTextTokens } from "./budget.js";
 import { renderToolResultText } from "./observation-mask.js";

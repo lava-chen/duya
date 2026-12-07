@@ -3,8 +3,8 @@ import {
   recoverEffect,
   type HarnessConnection,
   type VirtualFsClient,
-} from "@duya/harness-sdk";
-import type { EffectIntentRecord, JsonValue } from "@duya/protocol";
+} from "@duya-ai/harness-sdk";
+import type { EffectIntentRecord, JsonValue } from "@duya-ai/protocol";
 import {
   COORDINATOR_CONTEXT_PATH,
   COORDINATOR_DECISIONS_PATH,

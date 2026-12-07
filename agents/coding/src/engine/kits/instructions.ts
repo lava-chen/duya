@@ -1,5 +1,5 @@
-import type { VirtualFsClient } from "@duya/harness-sdk";
-import type { VisibleWorkspace } from "@duya/protocol";
+import type { VirtualFsClient } from "@duya-ai/harness-sdk";
+import type { VisibleWorkspace } from "@duya-ai/protocol";
 import type { HarnessExtension } from "../extensions/types.js";
 import type { CommonControlState } from "../../protocol.js";
 

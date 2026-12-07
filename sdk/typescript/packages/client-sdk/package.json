@@ -1,5 +1,5 @@
 {
-  "name": "@duya/client-sdk",
+  "name": "@duya-ai/client-sdk",
   "version": "0.1.0",
   "description": "Low-level TypeScript client SDK for connecting to Duya Kernel over Unix socket or WebSocket.",
   "license": "MIT",
@@ -37,7 +37,7 @@
     }
   },
   "dependencies": {
-    "@duya/protocol": "^0.1.0"
+    "@duya-ai/protocol": "^0.1.0"
   },
   "scripts": {
     "build": "tsc --allowJs --module NodeNext --target ES2022 --outDir dist *.mjs",

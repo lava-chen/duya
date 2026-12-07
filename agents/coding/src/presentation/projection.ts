@@ -22,7 +22,7 @@ import type {
   JournalEvent,
   StateEntryRecord,
   TrapRecord,
-} from "@duya/protocol";
+} from "@duya-ai/protocol";
 
 import { latestRequestContext } from "./context-usage.js";
 

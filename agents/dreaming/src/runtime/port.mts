@@ -1,4 +1,4 @@
-import type { ActorRecord, ClientListActorEntriesReply, ClientSpawnActorRequest, HarnessSpec, JournalEvent, JsonValue, RegisterProviderRequest } from "@duya/protocol";
+import type { ActorRecord, ClientListActorEntriesReply, ClientSpawnActorRequest, HarnessSpec, JournalEvent, JsonValue, RegisterProviderRequest } from "@duya-ai/protocol";
 
 /** Host-facing port; agents depend on protocol DTOs, never on Client transports. */
 export interface DreamingClient {

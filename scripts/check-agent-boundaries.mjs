@@ -12,8 +12,8 @@ const manifests = globSync("{agents,packages,apps,sdk}/**/package.json", { cwd: 
 const groups = ["dependencies", "devDependencies", "peerDependencies", "optionalDependencies"];
 const agentPackages = new Set(manifests.filter(file => file.startsWith("agents/")).map(file =>
   JSON.parse(readFileSync(resolve(root, file), "utf8")).name));
-const retiredPackage = /^@duya\/harness(?:\/|$)/;
-const clientPackages = /^@duya\/client(?:-sdk)?(?:\/|$)/;
+const retiredPackage = /^@duya\/(?:harness|protocol|harness-sdk|client-sdk)(?:\/|$)/;
+const clientPackages = /^(?:@duya\/client|@duya-ai\/client-sdk)(?:\/|$)/;
 const violations = [];
 const isInside = (file, dir) => file === dir || file.startsWith(dir + "/");
 
@@ -78,16 +78,22 @@ for (const file of kernelFiles) {
 
 // Audit active project files, including manifests, scripts and documentation.
 const retiredNames = [
-  new RegExp("@duya/" + "harness(?=$|[^a-zA-Z0-9_-])"),
+  new RegExp("@duya/" + "(?:harness|protocol|harness-sdk|client-sdk)(?=$|[^a-zA-Z0-9_-])"),
   new RegExp("duya" + "[-_]sdk(?=$|[^a-zA-Z0-9_-])"),
 ];
 const auditFiles = globSync("**/*.{ts,tsx,js,mjs,cjs,json,toml,yml,yaml,md,py,rs,sh}", {
   cwd: root, exclude: [...exclusions, ".codegraph/**", ".cache/**", "**/*.tsbuildinfo"],
 });
+// The Python distribution now uses the retired JavaScript SDK's spelling.
+const pythonDistributionMentions = new Map([
+  ["sdk/python/pyproject.toml", /^name = "duya\-sdk"$/],
+  ["CONTRIBUTING.md", /^- Python SDK: .*publishes `duya\-sdk` to PyPI/],
+  ["scripts/verify-packages-standalone.mjs", /^  run\(python, .*importlib\.metadata.*import duya_harness_sdk; print\('duya\-sdk', version\('duya\-sdk'\)/],
+]);
 for (const file of auditFiles) {
   const lines = readFileSync(resolve(root, file), "utf8").split("\n");
   for (const [index, line] of lines.entries()) {
-    if (retiredNames.some(pattern => pattern.test(line))) violations.push(`${file}:${index + 1} contains a retired package name`);
+    if (retiredNames[0].test(line) || (retiredNames[1].test(line) && !pythonDistributionMentions.get(file)?.test(line))) violations.push(`${file}:${index + 1} contains a retired package name`);
   }
 }
 if (violations.length) {

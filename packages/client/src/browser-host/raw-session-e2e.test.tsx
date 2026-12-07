@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { spawn } from "node:child_process";
 import { randomBytes } from "node:crypto";
-import { connectWsClient, type KernelClient } from "@duya/client-sdk/ws";
+import { connectWsClient, type KernelClient } from "@duya-ai/client-sdk/ws";
 import React from "react";
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { expect, it, vi } from "vitest";

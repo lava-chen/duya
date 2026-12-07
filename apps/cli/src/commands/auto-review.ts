@@ -1,4 +1,4 @@
-import type { KernelClient } from "@duya/client-sdk";
+import type { KernelClient } from "@duya-ai/client-sdk";
 import { execFile, spawn, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { constants } from "node:fs";

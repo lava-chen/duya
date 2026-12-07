@@ -1,5 +1,5 @@
 import { expect, it } from "vitest";
-import type { HarnessConnection } from "@duya/harness-sdk";
+import type { HarnessConnection } from "@duya-ai/harness-sdk";
 import type { ModelCompleteRequest } from "@duya/ai/schema";
 import { createCodingActor } from "../loop/actor.js";
 import { runHarnessShell } from "../runtime/shell.js";

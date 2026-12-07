@@ -1,4 +1,4 @@
-import type { JsonValue, StateEntryRecord } from "@duya/protocol";
+import type { JsonValue, StateEntryRecord } from "@duya-ai/protocol";
 import type { StyledLine, ThemeTokens } from "./style.js";
 import type { AnsiPalette, ThemeName } from "./theme.js";
 

@@ -11,9 +11,9 @@ import {
   parseMcpResourceUri,
   sanitizeToolInputSchema,
 } from "@duya/mcp/helpers";
-import type { InvokeResult } from "@duya/harness-sdk";
-import type { ResourceDiscoveryClient } from "@duya/harness-sdk";
-import type { CapabilityGrant, JsonValue, ResourceDescriptor } from "@duya/protocol";
+import type { InvokeResult } from "@duya-ai/harness-sdk";
+import type { ResourceDiscoveryClient } from "@duya-ai/harness-sdk";
+import type { CapabilityGrant, JsonValue, ResourceDescriptor } from "@duya-ai/protocol";
 import {
   isCancelledError,
   type HarnessExtension,

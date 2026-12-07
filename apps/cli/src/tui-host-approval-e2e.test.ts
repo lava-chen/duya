@@ -6,7 +6,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 import { DuyaSessionClient } from "@duya/client";
-import { connectClient } from "@duya/client-sdk";
+import { connectClient } from "@duya-ai/client-sdk";
 import { TuiController } from "./tui/shells/session/controller.js";
 
 const kernel = fileURLToPath(new URL("../../../kernel/target/debug/duya-kerneld", import.meta.url));

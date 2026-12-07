@@ -1,4 +1,4 @@
-import type { EffectIntentRecord, JsonValue } from "@duya/protocol";
+import type { EffectIntentRecord, JsonValue } from "@duya-ai/protocol";
 import type {
   RuntimeHandle,
   ToolDefinition,

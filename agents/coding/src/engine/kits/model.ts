@@ -1,5 +1,5 @@
 import type { ModelCompleteRequest, ModelCompleteResponse } from "@duya/ai/schema";
-import type { JsonValue } from "@duya/protocol";
+import type { JsonValue } from "@duya-ai/protocol";
 import { invokeModelWithRetry } from "@duya/ai/model-call";
 import type { RuntimeHandle } from "../extensions/types.js";
 import type { CommonControlState } from "../../protocol.js";

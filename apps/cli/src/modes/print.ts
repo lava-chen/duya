@@ -1,10 +1,10 @@
-import type { EnvironmentBinding } from "@duya/protocol";
+import type { EnvironmentBinding } from "@duya-ai/protocol";
 import readline from "node:readline";
 import { createLocalWorkspaceBinding } from "@duya/client";
 import { type OpenSessionHandle } from "../agent-session.js";
 import type { PresentedHost } from "../agent-session.js";
 import type { CliDistributionContext } from "../distribution.js";
-import type { GrantSpec } from "@duya/protocol";
+import type { GrantSpec } from "@duya-ai/protocol";
 
 export interface PrintModeOptions {
   host: PresentedHost;

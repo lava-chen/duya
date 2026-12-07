@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * Minimal P1 verification harness using `@duya/harness-sdk`.
+ * Minimal P1 verification harness using `@duya-ai/harness-sdk`.
  * Executes commands sent via inbox and commits structured result events:
  * - `process_run`: invokes `/process` (`run`)
  * - `net_http`: invokes `/net` (`http`)

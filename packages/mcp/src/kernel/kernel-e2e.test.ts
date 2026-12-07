@@ -4,8 +4,8 @@ import net from "node:net";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { connectClient } from "@duya/client-sdk";
-import type { WireFrame } from "@duya/protocol";
+import { connectClient } from "@duya-ai/client-sdk";
+import type { WireFrame } from "@duya-ai/protocol";
 import { afterEach, describe, expect, it } from "vitest";
 import {
   McpManager,

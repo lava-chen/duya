@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import type { EffectIntentRecord, JsonValue } from "@duya/protocol";
+import type { EffectIntentRecord, JsonValue } from "@duya-ai/protocol";
 import { ScriptedPolicy } from "./policy/scripted.js";
 import {
   renderContextMarkdown,

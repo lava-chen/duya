@@ -1,8 +1,8 @@
-import type { KernelClient } from "@duya/client-sdk";
+import type { KernelClient } from "@duya-ai/client-sdk";
 import type { TuiConnectionState, TuiProtocolHostClient } from "../extensions/types.js";
 
 /**
- * Adapts a `@duya/client-sdk` `KernelClient` into the protocol-agnostic
+ * Adapts a `@duya-ai/client-sdk` `KernelClient` into the protocol-agnostic
  * `TuiProtocolHostClient` contract consumed by `TuiProtocolExtension`.
  */
 export function createProtocolHostClient(

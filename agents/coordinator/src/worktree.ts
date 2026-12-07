@@ -1,5 +1,5 @@
-import type { HarnessConnection, VirtualFsClient } from "@duya/harness-sdk";
-import type { ChildMountSpec } from "@duya/protocol";
+import type { HarnessConnection, VirtualFsClient } from "@duya-ai/harness-sdk";
+import type { ChildMountSpec } from "@duya-ai/protocol";
 import {
   COORDINATOR_MEMORY_DIR,
   WORKER_MEMORY_MOUNT_PATH,

@@ -2,7 +2,7 @@ import { requireModelEndpoint } from "./required-model-endpoint.js";
 import { createHash } from "node:crypto";
 import fs from "node:fs";
 import net from "node:net";
-import type { JsonValue, ResourceDescriptor, UsageTotals, WireFrame } from "@duya/protocol";
+import type { JsonValue, ResourceDescriptor, UsageTotals, WireFrame } from "@duya-ai/protocol";
 import { anthropicAdapter } from "./adapters/anthropic.js";
 import { openAiAdapter } from "./adapters/openai.js";
 import { AIError } from "./errors.js";
@@ -84,7 +84,7 @@ function parseCompleteRequest(args: unknown): ModelCompleteRequest {
 
 /**
  * Starts a Kernel-compatible UDS NDJSON ResourceProvider server exposing `/models/<profile>`.
- * This is the only file in `@duya/ai` that imports `@duya/protocol` and Node networking.
+ * This is the only file in `@duya/ai` that imports `@duya-ai/protocol` and Node networking.
  */
 export async function startModelProviderServer(
   options: StartModelProviderOptions,

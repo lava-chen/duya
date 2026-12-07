@@ -1,4 +1,4 @@
-import type { ActorRecord, ActorStatus, StateEntryRecord } from "@duya/protocol";
+import type { ActorRecord, ActorStatus, StateEntryRecord } from "@duya-ai/protocol";
 import { createLocalWorkspaceBinding } from "@duya/client";
 import { expect, it, vi } from "vitest";
 import { collectCodingEvidence } from "./coding-export.js";

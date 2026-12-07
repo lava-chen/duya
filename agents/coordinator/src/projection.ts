@@ -1,4 +1,4 @@
-import type { VirtualFsClient } from "@duya/harness-sdk";
+import type { VirtualFsClient } from "@duya-ai/harness-sdk";
 import {
   COORDINATOR_CONTEXT_PATH,
   COORDINATOR_DECISIONS_PATH,

@@ -1,4 +1,4 @@
-import type { RegisterProviderRequest } from "@duya/protocol";
+import type { RegisterProviderRequest } from "@duya-ai/protocol";
 import type { McpManager, McpManagerEvent } from "../manager.js";
 import { buildMcpServerPrefix } from "../schema/uri.js";
 import type { McpLogger } from "../transports/types.js";

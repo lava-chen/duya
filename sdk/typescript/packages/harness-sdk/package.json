@@ -1,5 +1,5 @@
 {
-  "name": "@duya/harness-sdk",
+  "name": "@duya-ai/harness-sdk",
   "version": "0.1.0",
   "description": "Low-level TypeScript SDK for Duya Kernel harness processes.",
   "license": "MIT",
@@ -32,7 +32,7 @@
     }
   },
   "dependencies": {
-    "@duya/protocol": "^0.1.0"
+    "@duya-ai/protocol": "^0.1.0"
   },
   "scripts": {
     "build": "tsc --allowJs --module NodeNext --target ES2022 --outDir dist *.mjs",

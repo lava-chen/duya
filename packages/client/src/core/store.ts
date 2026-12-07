@@ -1,6 +1,6 @@
 import { rawPresentation } from "./projection.js";
 import type { ProjectionAction, SessionPresentation, SessionProjection } from "@duya/plugin/session";
-import type { ActorStatus } from "@duya/protocol";
+import type { ActorStatus } from "@duya-ai/protocol";
 
 export type StoreListener = () => void;
 

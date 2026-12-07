@@ -79,7 +79,7 @@ describe("@duya/agent-coding architecture boundaries", () => {
   it("keeps the Coding TUI dependencies in the TUI entry", () => {
     const tuiSource = fs.readFileSync(path.join(SRC_DIR, "tui", "index.ts"), "utf8");
     for (const specifier of extractImportSpecifiers(tuiSource)) {
-      expect(specifier.startsWith("./") || ["@duya/protocol", "@duya/tui", "../protocol.js"].includes(specifier)).toBe(true);
+      expect(specifier.startsWith("./") || ["@duya-ai/protocol", "@duya/tui", "../protocol.js"].includes(specifier)).toBe(true);
     }
     for (const entry of fs.readdirSync(path.join(SRC_DIR, "engine"), { recursive: true })) {
       if (!entry.endsWith(".ts") || entry.endsWith(".test.ts")) continue;

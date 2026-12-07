@@ -1,5 +1,5 @@
 import { expect, it } from "vitest";
-import type { ChannelMessage } from "@duya/protocol";
+import type { ChannelMessage } from "@duya-ai/protocol";
 import type { CodingControlState } from "../../protocol.js";
 import { delegatedTask, readReceipt, recordSpawns, terminalResult, waitResult } from "./subagent-inbox.js";
 

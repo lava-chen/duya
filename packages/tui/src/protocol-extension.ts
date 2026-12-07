@@ -6,7 +6,7 @@ import type {
   JsonValue,
   TrapRecord,
   TrapStatus,
-} from "@duya/protocol";
+} from "@duya-ai/protocol";
 import type { StyledLine, ThemeTokens } from "./style.js";
 import type { AnsiPalette, ThemeName } from "./theme.js";
 import type { LinkContext, MarkdownService, TerminalCapabilities } from "./types.js";

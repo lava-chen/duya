@@ -3,7 +3,7 @@ import path from "node:path";
 import { tmpdir } from "node:os";
 import { startModelProviderServer } from "@duya/ai/provider";
 import { createHostModelRuntime, loadRegisteredProfiles, type RegisteredModelProfile } from "@duya/client/host";
-import type { KernelClient } from "@duya/client-sdk";
+import type { KernelClient } from "@duya-ai/client-sdk";
 import { digest } from "@duya/agent-dreaming/model";
 import { reflectionModelPrefix } from "@duya/agent-dreaming/reflect-runtime";
 import type { ModelDestination } from "@duya/agent-dreaming/auto-policy";

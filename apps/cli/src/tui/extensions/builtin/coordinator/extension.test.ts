@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import { createCodingTuiExtension } from "@duya/agent-coding/tui-extension";
-import type { ActorRecord, JournalEvent, StateEntryRecord, TrapRecord } from "@duya/protocol";
+import type { ActorRecord, JournalEvent, StateEntryRecord, TrapRecord } from "@duya-ai/protocol";
 import { createBuiltinTuiRegistry } from "../index.js";
 import type { TuiConnectionState, TuiProtocolHostClient } from "../../types.js";
 import { ProtocolShellHost } from "../../../shells/session/protocol-host.js";

@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
-import type { KernelClient } from "@duya/client-sdk/ws";
-import type { ActorRecord, JournalEvent } from "@duya/protocol";
+import type { KernelClient } from "@duya-ai/client-sdk/ws";
+import type { ActorRecord, JournalEvent } from "@duya-ai/protocol";
 import { DuyaSessionClient } from "./session.js";
 
 function makeActor(id: string, updatedAtMs: number): ActorRecord {

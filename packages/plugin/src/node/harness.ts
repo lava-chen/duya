@@ -1,4 +1,4 @@
-import type { ContractSlotBindingRecord } from "@duya/protocol";
+import type { ContractSlotBindingRecord } from "@duya-ai/protocol";
 import type { PluginManifest } from "../manifest.js";
 import type { DiscoveredPlugin } from "../plan.js";
 import {

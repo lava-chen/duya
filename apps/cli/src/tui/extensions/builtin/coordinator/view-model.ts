@@ -1,4 +1,4 @@
-import type { ActorRecord, JournalEvent, JsonValue, TrapRecord } from "@duya/protocol";
+import type { ActorRecord, JournalEvent, JsonValue, TrapRecord } from "@duya-ai/protocol";
 import {
   COORDINATOR_CONTEXT_PATH,
   COORDINATOR_DECISIONS_PATH,

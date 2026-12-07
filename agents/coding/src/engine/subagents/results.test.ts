@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import type { StateEntryRecord } from "@duya/protocol";
+import type { StateEntryRecord } from "@duya-ai/protocol";
 import { findSubagentResult, recoverSubagentResult, resultFromAssistant } from "./results.js";
 
 function entry(data: StateEntryRecord["data"], seq: number, kind = "coding.subagent_result", parent_id: string | null = null): StateEntryRecord {

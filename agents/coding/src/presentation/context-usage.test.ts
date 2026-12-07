@@ -1,4 +1,4 @@
-import type { StateEntryRecord } from "@duya/protocol";
+import type { StateEntryRecord } from "@duya-ai/protocol";
 import { describe, expect, it } from "vitest";
 import { latestRequestContext } from "./context-usage.js";
 

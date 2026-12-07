@@ -5,7 +5,7 @@ import type { ReactNode } from "react";
 import type { SessionSummary } from "@duya/plugin/session";
 import type { IconName } from "@duya/ui/primitives";
 import type { SessionProjection } from "../../presentation/projection";
-import type { JsonValue } from "@duya/protocol";
+import type { JsonValue } from "@duya-ai/protocol";
 import type {
   EphemeralCallState,
   RendererTier,

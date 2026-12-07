@@ -1,4 +1,4 @@
-import type { KernelClient } from "@duya/client-sdk/ws";
+import type { KernelClient } from "@duya-ai/client-sdk/ws";
 import type { SessionHostPort } from "@duya/plugin/session";
 import { DuyaSessionClient, UiSessionHub, createLocalWorkspaceBinding, parseSandboxConfig, sessionPort } from "../core/index.js";
 

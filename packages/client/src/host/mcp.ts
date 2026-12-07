@@ -1,5 +1,5 @@
 import path from "node:path";
-import type { KernelClient } from "@duya/client-sdk";
+import type { KernelClient } from "@duya-ai/client-sdk";
 import {
   McpManager,
   type McpDescriptorCache,

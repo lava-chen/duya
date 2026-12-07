@@ -7,7 +7,7 @@ import { pipeline } from "node:stream/promises";
 import { promisify } from "node:util";
 import { defaultDataDir } from "@duya/client/host";
 import { resolveAutoImage } from "./auto-image.js";
-import type { EnvironmentBinding } from "@duya/protocol";
+import type { EnvironmentBinding } from "@duya-ai/protocol";
 import { registerAutoReview } from "./auto-review.js";
 import { applySessionProfile } from "../tui/session-profile.js";
 

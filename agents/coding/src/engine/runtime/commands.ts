@@ -1,4 +1,4 @@
-import type { ChannelMessage, JsonValue } from "@duya/protocol";
+import type { ChannelMessage, JsonValue } from "@duya-ai/protocol";
 import { AGENT_COMMANDS_ENTRY, AGENT_COMMAND_RESULT_ENTRY, AGENT_COMMAND_COMPLETED_EVENT, AGENT_COMMAND_MESSAGE, parseAgentCommands, validateCommandArgument } from "../../wire/commands.js";
 import { isCancelledError, type AgentCommand, type RuntimeHandle } from "../extensions/types.js";
 import type { CommonControlState } from "../../protocol.js";

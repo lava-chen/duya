@@ -1,6 +1,6 @@
 import { openAiResponsesAdapter } from "@duya/ai";
 import type { ModelCompleteRequest } from "@duya/ai/schema";
-import type { StateEntryRecord } from "@duya/protocol";
+import type { StateEntryRecord } from "@duya-ai/protocol";
 import { describe, expect, it } from "vitest";
 import { CODING_RUNTIME_CONTEXT_ENTRY, type CodingControlState } from "../../protocol.js";
 import type { DraftEntryInput, RuntimeHandle } from "../shared.js";

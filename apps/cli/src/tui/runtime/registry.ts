@@ -3,7 +3,7 @@ import type {
   InteractionPresentation,
   WidgetPresentation,
 } from "@duya/tui";
-import type { JsonValue, StateEntryRecord } from "@duya/protocol";
+import type { JsonValue, StateEntryRecord } from "@duya-ai/protocol";
 import type { StyledLine } from "../engine/index.js";
 import type { TerminalCapabilities } from "../engine/terminal/capabilities.js";
 import type {

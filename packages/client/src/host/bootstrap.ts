@@ -1,6 +1,6 @@
 import type { ModelRuntime } from "@duya/ai";
-import { connectClient, type KernelClient } from "@duya/client-sdk";
-import type { ContractSlotBindingRecord } from "@duya/protocol";
+import { connectClient, type KernelClient } from "@duya-ai/client-sdk";
+import type { ContractSlotBindingRecord } from "@duya-ai/protocol";
 import type {
   McpDescriptorCache,
   McpRuntimeServerSpec,

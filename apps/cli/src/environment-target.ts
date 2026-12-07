@@ -1,5 +1,5 @@
 import { readFileSync } from "node:fs";
-import type { EnvironmentSpec } from "@duya/protocol";
+import type { EnvironmentSpec } from "@duya-ai/protocol";
 
 export function readEnvironmentTarget(file: string): EnvironmentSpec {
   const raw: unknown = JSON.parse(readFileSync(file, "utf8"));

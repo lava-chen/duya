@@ -27,8 +27,8 @@
     "build": "tsc -p tsconfig.build.json && esbuild src/kernel-worker.mts --bundle --platform=node --target=node22 --format=esm --minify --outfile=dist/kernel-worker.bundle.mjs && esbuild src/runtime/reflect-worker.mts --bundle --platform=node --target=node22 --format=esm --minify --outfile=dist/reflect-worker.bundle.mjs"
   },
   "dependencies": {
-    "@duya/harness-sdk": "^0.1.0",
-    "@duya/protocol": "^0.1.0"
+    "@duya-ai/harness-sdk": "^0.1.0",
+    "@duya-ai/protocol": "^0.1.0"
   },
   "devDependencies": {
     "esbuild": "^0.27.0"

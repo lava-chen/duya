@@ -9,7 +9,7 @@ import {
 } from "../../../agents/coding/src/protocol.js";
 import { resolveCodingAgentHarness } from "@duya/agent-coding/registration";
 import { createInMemoryTransportPair, type JsonRpcMessage } from "@duya/mcp";
-import type { GrantSpec } from "@duya/protocol";
+import type { GrantSpec } from "@duya-ai/protocol";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { ensureLocalHost } from "@duya/client/host";
 import { resolveKerneldBinary } from "@duya/client/host";

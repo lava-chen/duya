@@ -57,7 +57,7 @@ npm run kernel:conformance # Build duya-kerneld & run P0/P1 E2E
 Releases are triggered by pushing version tags after bumping the matching product manifest version:
 
 - Kernel: `kernel/v<version>` (`kernel/Cargo.toml`; publishes `duya-protocol` to crates.io plus the Linux x64 daemon)
-- Packages: `packages/v<version>` (publishes the protocol and TypeScript SDK packages)
+- Packages: `packages/v<version>` (publishes `@duya-ai/protocol`, `@duya-ai/harness-sdk`, and `@duya-ai/client-sdk`)
 - Python SDK: `python/v<version>` (`sdk/python/pyproject.toml`; publishes `duya-sdk` to PyPI; Python import: `duya_harness_sdk`)
 - Web: `web/v<version>` (`apps/web/package.json`)
 - Desktop: `desktop/v<version>` (`.github/workflows/release-desktop.yml`)

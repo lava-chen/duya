@@ -1,5 +1,5 @@
 import type { ToolCapability } from "./capability.js";
-import type { JsonValue } from "@duya/protocol";
+import type { JsonValue } from "@duya-ai/protocol";
 
 export function resourceCapability(resource: string, action: string, schema?: JsonValue): ToolCapability {
   return { kind: "resources", targets: [{ resource, action, ...(schema === undefined ? {} : { schema }) }] };

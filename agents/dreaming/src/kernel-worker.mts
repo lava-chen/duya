@@ -1,6 +1,6 @@
-import { connectHarness, createVirtualFsClient, type HarnessConnection } from "@duya/harness-sdk";
+import { connectHarness, createVirtualFsClient, type HarnessConnection } from "@duya-ai/harness-sdk";
 import { randomUUID } from "node:crypto";
-import type { JsonValue } from "@duya/protocol";
+import type { JsonValue } from "@duya-ai/protocol";
 import { DeterministicExtractor, runExtractor, windowDigest } from "./extract.mts";
 import { CANDIDATE_KIND, decodeSnapshot, FAILURE_KIND, runKey, sealResult, SNAPSHOT_LIMIT, SNAPSHOT_PATH, validateResult } from "./kernel-contract.mts";
 import { fields } from "./model.mts";

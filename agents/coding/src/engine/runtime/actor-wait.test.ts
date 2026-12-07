@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import type { HarnessConnection } from "@duya/harness-sdk";
+import type { HarnessConnection } from "@duya-ai/harness-sdk";
 import { runHarnessShell } from "./shell.js";
 import { CODING_PROTOCOL_ID, type CodingControlState } from "../../protocol.js";
 

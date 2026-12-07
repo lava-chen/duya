@@ -1,5 +1,5 @@
 import { MCP_BINDING_SCHEMA_KEY } from "./helpers.js";
-import type { JsonValue, ResourceDescriptor } from "@duya/protocol";
+import type { JsonValue, ResourceDescriptor } from "@duya-ai/protocol";
 import type { McpDiscoveredCatalog } from "../schema/config.js";
 import type { McpToolAnnotations } from "../schema/protocol.js";
 import {

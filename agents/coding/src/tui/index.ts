@@ -4,7 +4,7 @@ export { createArtifactsTuiExtension } from "./artifacts.js";
 export { createInteractionTuiExtension } from "./interaction.js";
 import type { ConversationToolResultEntry, PendingInteraction } from "../protocol.js";
 import { formatSubagentToolCall, formatSubagentToolResult } from "./subagents.js";
-import type { JsonValue } from "@duya/protocol";
+import type { JsonValue } from "@duya-ai/protocol";
 import {
   ANSI,
   compactJson,
