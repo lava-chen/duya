@@ -3,7 +3,7 @@ requires = ["hatchling>=1.27"]
 build-backend = "hatchling.build"
 
 [project]
-name = "duya-harness-sdk"
+name = "duya-sdk"
 version = "0.1.0"
 description = "Zero-dependency Python SDK for duya-kerneld harness actors."
 readme = { text = "Python SDK for the Duya microkernel.", content-type = "text/plain" }

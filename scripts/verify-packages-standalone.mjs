@@ -52,7 +52,7 @@ void [version, connection, uds, ws];
   const python = join(temp, "venv/bin/python");
   const wheel = execFileSync("python3", ["-c", "import glob,sys; print(glob.glob(sys.argv[1]+'/*.whl')[0])", pythonDist], { encoding: "utf8" }).trim();
   run(python, ["-m", "pip", "install", "--no-deps", wheel], consumer);
-  run(python, ["-c", "import duya_harness_sdk; print('Python wheel import passed:', duya_harness_sdk.__file__)"], consumer);
+  run(python, ["-c", "from importlib.metadata import version; import duya_harness_sdk; print('duya-sdk', version('duya-sdk'), 'wheel import passed:', duya_harness_sdk.__file__)"], consumer);
   console.log("SDK tarball and Python wheel/sdist verification passed");
 } finally {
   rmSync(temp, { recursive: true, force: true });

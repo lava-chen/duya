@@ -58,7 +58,7 @@ Releases are triggered by pushing version tags after bumping the matching produc
 
 - Kernel: `kernel/v<version>` (`kernel/Cargo.toml`; publishes `duya-protocol` to crates.io plus the Linux x64 daemon)
 - Packages: `packages/v<version>` (publishes the protocol and TypeScript SDK packages)
-- Python SDK: `python/v<version>` (`sdk/python/pyproject.toml`; publishes `duya-harness-sdk` to PyPI)
+- Python SDK: `python/v<version>` (`sdk/python/pyproject.toml`; publishes `duya-sdk` to PyPI; Python import: `duya_harness_sdk`)
 - Web: `web/v<version>` (`apps/web/package.json`)
 - Desktop: `desktop/v<version>` (`.github/workflows/release-desktop.yml`)
 - CLI: `cli/v<version>` (`.github/workflows/release-cli.yml`)
