@@ -71,6 +71,7 @@ export interface SessionPresentation<S extends SessionProjection> {
 
 export interface SessionSummary {
   actorId: string;
+  harnessName?: string;
   protocol: string | null;
   traits: string[];
   status: ActorStatus;

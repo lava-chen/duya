@@ -592,6 +592,12 @@ export class ProtocolShellHost {
       }
     }
 
+    if (!this.childPeek && key.name === "left" && !key.ctrl && !key.meta && !key.shift &&
+        this.editor.text.length === 0 && this.options.onOpenSessions) {
+      await this.options.onOpenSessions();
+      return;
+    }
+
     // Slash menu navigation
     const slashItems = this.getMatchedSlashCommands();
     if (slashItems.length > 0) {

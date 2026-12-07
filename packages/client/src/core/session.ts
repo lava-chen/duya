@@ -78,6 +78,7 @@ export function toSessionSummary(actor: ActorRecord): SessionSummary {
   const wsMount = actor.mounts.find((m) => m.virtual_path === "/workspace") ?? actor.mounts[0];
   return {
     actorId: actor.actor_id,
+    harnessName: actor.harness_spec?.type === "template" ? actor.harness_spec.name : undefined,
     protocol: extractActorProtocol(actor),
     traits: extractActorTraits(actor),
     status: actor.status,

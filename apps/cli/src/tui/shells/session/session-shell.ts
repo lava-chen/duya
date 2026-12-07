@@ -112,16 +112,22 @@ export class SessionShell {
   }
 
   renderPicker(height: number): StyledLine[] {
-    const sessions = this.controller.getSessions();
+    const { sessions, tabs, current } = this.controller.getSessionOverview();
     const active = this.controller.getActiveSession()?.actorId;
     const selected = this.controller.getUiState().selectedSessionIdx;
-    const window = Math.max(1, height - 2);
+    const window = Math.max(1, height - 4);
     const start = Math.max(0, selected - window + 1);
     return [
-      { spans: [{ text: "Sessions", style: { bold: true } }, { text: "  Esc Close  n New", style: { fg: "muted" } }] },
+      { spans: [{ text: "Sessions", style: { bold: true } }, { text: "  ←→ Harness  ↑↓ Session  Enter Open  n New  Esc Back", style: { fg: "muted" } }] },
+      ...(tabs.length > 1 ? [{ spans: tabs.map(name => ({
+        text: ` ${name ?? "All"} `,
+        style: { inverse: name === current },
+        hit: { id: "harness-filter", data: name ?? undefined, cursor: "pointer" as const },
+      })) }] : []),
+      ...(sessions.length === 0 ? [{ spans: [{ text: "No sessions for this Harness. Press n to start one.", style: { fg: "muted" as const } }] }] : []),
       ...sessions.slice(start, start + window).map((session, index): StyledLine => ({
         spans: [{
-          text: `${index + start === selected ? "›" : " "} ${session.actorId === active ? "*" : " "} ${session.actorId.slice(0, 12)}  ${session.status}  cp:${session.cpSeq}  ${session.protocol ?? "raw"}  ${session.workspace ?? ""}`,
+          text: `${index + start === selected ? "›" : " "} ${session.actorId === active ? "*" : " "} ${session.title ?? session.actorId.slice(0, 12)}  ${session.status}  cp:${session.cpSeq}  ${session.protocol ?? "raw"}  ${session.workspace ?? ""}`,
           style: { inverse: index + start === selected },
         }],
         hit: { id: "session", cursor: "pointer", data: session.actorId },

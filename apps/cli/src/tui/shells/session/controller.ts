@@ -50,7 +50,7 @@ export type TuiKeyEvent = KeyPressLike;
 
 export interface TuiUiState {
   input: string;
-  view: "session" | "sessions" | "settings" | "models" | "providers" | "auto-review" | "harnesses";
+  view: "session" | "sessions" | "settings" | "models" | "providers" | "auto-review";
   theme: ThemeName;
   selectedSessionIdx: number;
   selectedModelIdx: number;
@@ -95,7 +95,7 @@ export interface TuiControllerOptions {
 export class TuiController {
   private readonly harnessName: string;
   private readonly harnessChoices: readonly TuiHarnessChoice[];
-  private selectedHarnessIdx = 0;
+  private sessionHarnessFilter: string | null = null;
   private readonly defaultProtocol: string | null;
   private readonly defaultTraits: string[];
   private readonly cwd: string;
@@ -238,6 +238,35 @@ export class TuiController {
 
   getSessions(): SessionSummary[] {
     return this.hub.getSummaries();
+  }
+
+  private harnessFor(session: SessionSummary | undefined): TuiHarnessChoice | undefined {
+    if (!session) return undefined;
+    if (session.harnessName) return this.harnessChoices.find(choice => choice.name === session.harnessName);
+    const matching = this.harnessChoices.filter(choice => choice.protocol === session.protocol);
+    return matching.length === 1 ? matching[0] : undefined;
+  }
+
+  getSessionOverview() {
+    const sessions = this.hub.getSummaries();
+    const current = this.sessionHarnessFilter;
+    return {
+      tabs: [null, ...this.harnessChoices.map(choice => choice.name)],
+      current,
+      sessions: current === null ? sessions : sessions.filter(session => this.harnessFor(session)?.name === current),
+    };
+  }
+
+  selectOverviewHarness(harness: string | null): void {
+    if (harness !== null && !this.harnessChoices.some(choice => choice.name === harness)) return;
+    this.sessionHarnessFilter = harness;
+    const { sessions } = this.getSessionOverview();
+    const actorId = this.hub.getActive()?.actorId;
+    this.ui = {
+      ...this.ui, view: "sessions", notice: null,
+      selectedSessionIdx: Math.max(0, sessions.findIndex(session => session.actorId === actorId)),
+    };
+    this.notify();
   }
 
   getActiveProjection(): SessionProjection {
@@ -450,14 +479,6 @@ export class TuiController {
     return actorId;
   }
 
-  getHarnessPicker(height: number) {
-    const rows = Math.max(1, height - 4);
-    const offset = Math.max(0, this.selectedHarnessIdx - rows + 1);
-    return this.harnessChoices.slice(offset, offset + rows).map((choice, index) => ({
-      choice, selected: offset + index === this.selectedHarnessIdx,
-    }));
-  }
-
   async switchSession(actorId: string): Promise<void> {
     await this.hub.openOrFocus(actorId);
     this.ui = {
@@ -476,7 +497,7 @@ export class TuiController {
     if (this.ui.view === "sessions") {
       return renderSessionsView({
         projection,
-        sessions,
+        sessions: this.getSessionOverview().sessions,
         selectedSessionIdx: this.ui.selectedSessionIdx,
         input: this.ui.input,
         rawMode: this.ui.rawMode,
@@ -706,12 +727,7 @@ export class TuiController {
     }
     if (command === "sessions") {
       const summaries = await this.refreshSessions();
-      const idx = Math.max(
-        0,
-        summaries.findIndex((s) => s.actorId === session.actorId),
-      );
-      this.ui = { ...this.ui, view: "sessions", selectedSessionIdx: idx };
-      this.notify();
+      this.selectOverviewHarness(this.harnessFor(summaries.find(item => item.actorId === session.actorId))?.name ?? null);
       return;
     }
     if (command === "settings") {
@@ -879,19 +895,10 @@ export class TuiController {
     }
     if (command === "new") {
       try {
-        let argument = slash?.argument.trim();
-        let choice: TuiHarnessChoice | undefined;
-        if (argument?.startsWith("--harness ")) {
-          const [, name, ...profile] = argument.split(/\s+/);
-          choice = this.harnessChoices.find(item => item.name === name);
-          if (!choice) throw new Error(`Harness "${name}" is not active.`);
-          argument = profile.join(" ");
-        } else if (!argument && this.harnessChoices.length > 1) {
-          this.selectedHarnessIdx = Math.max(0, this.harnessChoices.findIndex(item => item.name === this.harnessName));
-          this.ui = { ...this.ui, view: "harnesses", notice: null };
-          this.notify();
-          return;
-        }
+        const argument = slash?.argument.trim();
+        const active = this.hub.getSummaries().find(item => item.actorId === session.actorId);
+        const overviewChoice = this.ui.view === "sessions" ? this.sessionHarnessFilter : null;
+        const choice = this.harnessChoices.find(item => item.name === overviewChoice) ?? this.harnessFor(active);
         const hostConfirmed = argument === "host CONFIRM";
         if (argument === "host" || (!argument && this.currentEnvironment().profile === "host")) {
           this.showNotice(`${HOST_PROFILE_NOTICE} Type /new host CONFIRM to continue.`);
@@ -1188,21 +1195,23 @@ export class TuiController {
       return;
     }
 
-    if (this.ui.view === "harnesses") {
-      if (key.name === "escape") this.ui = { ...this.ui, view: "session" };
-      else if (key.name === "up") this.selectedHarnessIdx = Math.max(0, this.selectedHarnessIdx - 1);
-      else if (key.name === "down") this.selectedHarnessIdx = Math.min(this.harnessChoices.length - 1, this.selectedHarnessIdx + 1);
-      else if (key.name === "return" || key.name === "enter") {
-        const choice = this.harnessChoices[this.selectedHarnessIdx];
-        if (choice) await this.handleInputLine(`/new --harness ${choice.name}`);
-      }
-      this.notify();
+    if (this.ui.view === "session" && key.name === "left" && !key.ctrl && !key.meta &&
+        !key.shift && this.editor.text.length === 0 && this.harnessChoices.length > 0) {
+      await this.handleInputLine("/sessions");
       return;
     }
+
     if (this.ui.view === "sessions") {
       if (action === "cancel" || key.name === "escape") {
         this.ui = { ...this.ui, view: "session" };
         this.notify();
+        return;
+      }
+      if (key.name === "left" || key.name === "right") {
+        const { tabs, current } = this.getSessionOverview();
+        const step = key.name === "left" ? -1 : 1;
+        const index = (tabs.indexOf(current) + step + tabs.length) % tabs.length;
+        this.selectOverviewHarness(tabs[index] ?? null);
         return;
       }
       if (key.name === "up" || key.sequence === "k") {
@@ -1217,7 +1226,7 @@ export class TuiController {
         this.ui = {
           ...this.ui,
           selectedSessionIdx: Math.min(
-            Math.max(0, this.hub.getSummaries().length - 1),
+            Math.max(0, this.getSessionOverview().sessions.length - 1),
             this.ui.selectedSessionIdx + 1,
           ),
         };
@@ -1225,7 +1234,7 @@ export class TuiController {
         return;
       }
       if (key.name === "return" || key.name === "enter") {
-        const chosen = this.hub.getSummaries()[this.ui.selectedSessionIdx];
+        const chosen = this.getSessionOverview().sessions[this.ui.selectedSessionIdx];
         if (chosen) await this.switchSession(chosen.actorId);
         return;
       }

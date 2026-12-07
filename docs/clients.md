@@ -38,7 +38,7 @@ macOS and Windows are not built by this Kernel-native release workflow.
 
 ### Commands
 
-- `/new` selects an active Harness and starts a session in the current environment and workspace. The selected Harness supplies its own protocol and grants; Host must still be explicitly confirmed. Use `/sessions` to switch between Coding, Coordinator, or other enabled Harness sessions without closing the TUI.
+- `←` from an empty composer, or `/sessions`, opens the session overview. Use `←/→` to filter by enabled Harness, `↑/↓` and Enter to resume, or `n` to create a session under the selected Harness. `/new` starts another session with the active Harness. Host must still be explicitly confirmed.
 - On Linux, `/new auto` starts from a Git export of committed HEAD in a dedicated container workspace. Set the [trusted local image](execution-security.md#auto-isolated-source-and-an-oci-job) first.
 - On Linux, `/new dev` starts a writable workspace with brokered access to public npm, PyPI, and Cargo registries. See [local dev egress](execution-security.md#local-dev-egress) for the DNS requirements.
 - `/new inspect` keeps the current environment and workspace but selects the read-only profile. It drops inherited write and direct-network exceptions; the default process can read the workspace and system runtime, write scratch, and cannot connect to the network. Structured operations still follow their own Kernel authorization.
@@ -64,8 +64,7 @@ duya session show <actor-id>
 The session uses that Harness's own protocol and granted capabilities. An
 inactive or unknown name fails instead of falling back to Coding. This command
 creates the session and returns its Actor ID. Alternatively, use
-`duya tui --harness <registered-name>` or select it from `/new` in the
-TUI. Trusted plugin manifests may contribute a specialized TUI view and
+`duya tui --harness <registered-name>` or select it in the TUI session overview. Trusted plugin manifests may contribute a specialized TUI view and
 commands. The shell owns shared actions such as `/new`, `/model`, and
 `/sessions`; a protocol without an interactive adapter gets a read-only
 fallback timeline. Model switching requires support from the active Harness.

@@ -15,8 +15,9 @@ Long-lived Project Coordinator harness (`duya-coordinator`) and isolated worker 
 
 ## Start from the TUI
 
-Run `duya` from the project directory, then choose `duya-coordinator` in
-`/new`. Use `/sessions` to reopen a Coordinator or switch between Harnesses.
+Run `duya` from the project directory. Press `←` from an empty composer or
+run `/sessions`, select `duya-coordinator` with `←/→`, then press Enter to
+resume a session or `n` to create one.
 For direct startup, use `duya tui --harness duya-coordinator --cwd <workspace>`.
 The Coordinator adds its project views and commands through its plugin manifest;
 the terminal shell supplies shared commands. The

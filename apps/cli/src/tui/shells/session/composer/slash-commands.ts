@@ -105,7 +105,7 @@ const catalog: readonly SlashMenuItem[] = [
 const executableCommands: readonly SlashMenuItem[] = [
   { id: "sessions", description: "Browse and switch sessions" },
   { id: "settings", description: "Open settings and keybindings" },
-  { id: "new", argument: "[--harness <name>] [profile]", description: "Start a new session" },
+  { id: "new", argument: "[profile]", description: "Start a new session" },
   { id: "root", argument: "<directory>", required: true, description: "Add a workspace root for new sessions" },
   { id: "switch", argument: "<session ID>", required: true, description: "Switch by session ID or prefix" },
   { id: "theme", argument: "[dark|light]", description: "Change the terminal palette" },

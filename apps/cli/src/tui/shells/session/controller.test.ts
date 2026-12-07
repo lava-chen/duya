@@ -54,8 +54,9 @@ function makeFakeSessionClient(processJobs?: OpenSessionHandle["processJobs"]) {
       if (input.environment) environments.set(id, input.environment);
       summaries.unshift({
         actorId: id,
-        protocol: TEST_PROTOCOL_ID,
-        traits: [...TEST_TRAITS],
+        harnessName: input.harnessSpec.type === "template" ? input.harnessSpec.name : undefined,
+        protocol: input.protocol ?? TEST_PROTOCOL_ID,
+        traits: input.traits ?? [...TEST_TRAITS],
         status: "CREATED",
         title: null,
         workspace: "/tmp/ws",
@@ -189,7 +190,7 @@ describe("TuiController", () => {
     }
   });
 
-  it("selects a discovered Harness without reusing the default Harness protocol or grants", async () => {
+  it("switches Harness filters separately from creating sessions", async () => {
     const fake = makeFakeSessionClient();
     const grants = [{
       resource_pattern: "/models/default", actions: ["complete"], policy: "allow" as const,
@@ -199,24 +200,36 @@ describe("TuiController", () => {
     const controller = new TuiController({
       sessions: fake.client, harnessName: "coding", cwd: "/tmp/ws", grants: [],
       harnessChoices: [
-        { name: "coding", protocol: "duya.coding/v1", traits: [], grants: [] },
+        { name: "coding", protocol: TEST_PROTOCOL_ID, traits: [], grants: [] },
         { name: "external-example", protocol: "external.example/v1", traits: ["duya.artifacts/v1"], grants },
       ],
     });
     try {
       await controller.init("actor_main");
-      await controller.handleInputLine("/new");
-      expect(controller.getUiState().view).toBe("harnesses");
-      expect(fake.created).toHaveLength(0);
-      await controller.handleKey({ name: "down" });
+      controller.insertText("draft");
+      await controller.handleKey({ name: "left" });
+      expect(controller.getUiState().view).toBe("session");
+      expect(controller.editor.cursor).toBe(4);
+      controller.editor.text = "";
+      await controller.handleKey({ name: "left" });
+      expect(controller.getUiState().view).toBe("sessions");
+      expect(controller.getSessionOverview().current).toBe("coding");
+      await controller.handleKey({ name: "right" });
+      expect(controller.getSessionOverview()).toMatchObject({ current: "external-example", sessions: [] });
       await controller.handleKey({ name: "return" });
+      expect(fake.created).toHaveLength(0);
+      await controller.handleKey({ sequence: "n" });
       expect(fake.created[0]).toMatchObject({
         harnessSpec: { type: "template", name: "external-example" },
         protocol: "external.example/v1", traits: ["duya.artifacts/v1"], grants,
       });
-      await controller.handleInputLine("/new --harness not-active");
+      await controller.handleInputLine("/sessions");
+      expect(controller.getSessionOverview().sessions.map(session => session.harnessName)).toEqual(["external-example"]);
+      await controller.handleKey({ name: "left" });
+      expect(controller.getSessionOverview().sessions.map(session => session.actorId)).toEqual(["actor_main"]);
+      await controller.handleKey({ name: "return" });
+      expect(controller.getActiveSession()?.actorId).toBe("actor_main");
       expect(fake.created).toHaveLength(1);
-      expect(controller.getUiState().notice).toMatch(/not active/);
     } finally {
       await controller.dispose();
     }
