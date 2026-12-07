@@ -2,6 +2,8 @@ name: Release CLI
 
 on:
   push:
+    branches:
+      - 'release/cli-unix-rc.1'
     tags:
       - 'cli/v*'
 
@@ -32,6 +34,12 @@ jobs:
             arch: x64
           - os: ubuntu-22.04-arm
             platform: linux
+            arch: arm64
+          - os: macos-15-intel
+            platform: darwin
+            arch: x64
+          - os: macos-15
+            platform: darwin
             arch: arm64
 
     runs-on: ${{ matrix.os }}
@@ -116,8 +124,16 @@ jobs:
         run: |
           set -euo pipefail
           cd release-assets
-          sha256sum duya-cli-*.tar.gz > SHA256SUMS
           version="${GITHUB_REF_NAME#cli/v}"
+          expected=()
+          for platform in linux darwin; do
+            for arch in x64 arm64; do
+              asset="duya-cli-${version}-${platform}-${arch}.tar.gz"
+              test -s "$asset"
+              expected+=("$asset")
+            done
+          done
+          sha256sum "${expected[@]}" > SHA256SUMS
           release_flags=(--latest=false)
           if [ -f "../docs/release-notes/cli-v${version}.md" ]; then
             release_flags+=(--notes-file "../docs/release-notes/cli-v${version}.md")
@@ -130,4 +146,4 @@ jobs:
           gh release create "$GITHUB_REF_NAME" \
             --title "Duya CLI $version" \
             "${release_flags[@]}" \
-            duya-cli-*.tar.gz SHA256SUMS
+            "${expected[@]}" SHA256SUMS
