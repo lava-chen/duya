@@ -7,7 +7,7 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { expect, _electron } from "@playwright/test";
-import { prepareCodingDev } from "./prepare-coding-dev.mjs";
+import { preparePluginDev } from "./prepare-plugin-dev.mjs";
 
 const appDir = fileURLToPath(new URL("../", import.meta.url));
 const root = await fs.mkdtemp(path.join(os.tmpdir(), "duya-shell-smoke-"));
@@ -57,7 +57,7 @@ try {
     const profile = { id: "default", providerId: "openai", accountId: "acct-local", modelId: "gpt-4.1-mini" };
     await fs.writeFile(path.join(data, "models.json"), JSON.stringify({ profiles: [profile] }));
     const modelText = "Desktop Coding harness response";
-    codingHost = await prepareCodingDev({
+    codingHost = await preparePluginDev({
       dataDir: data, socketPath, ephemeral: true,
       fetchImpl: async (url) => {
         fixtureRequests += 1;

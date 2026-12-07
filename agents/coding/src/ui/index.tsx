@@ -305,3 +305,5 @@ function CodingView({ host }: { host: HostContext }) {
 }
 
 export const codingUi: AgentUiPlugin = { id: manifest.id, name: manifest.name, shellMode: "compact", View: CodingView };
+
+export default codingUi;

@@ -550,3 +550,5 @@ export const notebookUi: AgentUiPlugin = {
   name: "Notebook",
   View: NotebookView,
 };
+
+export default notebookUi;

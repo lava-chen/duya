@@ -1,3 +1,4 @@
+import { bundledUiPlugins } from "../../scripts/vite-bundled-plugins";
 import { defineConfig } from 'vite';
 import react from '@vitejs/plugin-react';
 import path from 'path';
@@ -8,7 +9,7 @@ export default defineConfig(({ command }) => ({
   root: process.env.DUYA_MOCK_UI === '1' ? repoRoot : __dirname,
   publicDir: false,
   cacheDir: path.join(repoRoot, '.cache', process.env.DUYA_MOCK_UI === '1' ? 'vite-mock' : 'vite-desktop'),
-  plugins: [react()],
+  plugins: [react(), bundledUiPlugins(__dirname, "desktop")],
   css: { postcss: path.join(repoRoot, 'agents/coding') },
   base: './',
   resolve: {

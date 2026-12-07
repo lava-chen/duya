@@ -1,7 +1,7 @@
 import { spawn } from "node:child_process";
 import { createRequire } from "node:module";
 import { fileURLToPath } from "node:url";
-import { prepareCodingDev } from "./prepare-coding-dev.mjs";
+import { preparePluginDev } from "./prepare-plugin-dev.mjs";
 
 const require = createRequire(import.meta.url);
 const main = fileURLToPath(new URL("../dist-electron/main.cjs", import.meta.url));
@@ -11,9 +11,9 @@ if (!process.env.DUYA_KERNELD_BIN && process.env.DUYA_KERNEL_BIN) {
 let devHost;
 if (!process.env.DUYA_KERNEL_WS_URL) {
   try {
-    devHost = await prepareCodingDev();
+    devHost = await preparePluginDev();
   } catch (error) {
-    console.error("Could not prepare local Coding development:", error);
+    console.error("Could not prepare local plugin development:", error);
   }
 }
 const dispose = async () => {

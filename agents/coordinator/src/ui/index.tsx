@@ -319,3 +319,5 @@ export const coordinatorUi: AgentUiPlugin = {
   name: "Coordinator",
   View: CoordinatorProjectView,
 };
+
+export default coordinatorUi;

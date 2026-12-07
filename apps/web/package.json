@@ -35,5 +35,12 @@
   },
   "files": [
     "dist"
-  ]
+  ],
+  "duya": {
+    "bundledPlugins": [
+      "@duya/agent-coding",
+      "@duya/agent-coordinator",
+      "@duya/agent-notebook"
+    ]
+  }
 }
