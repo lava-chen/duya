@@ -222,7 +222,18 @@ def check_first_turn(work, cli, kerneld, env, run):
             tick_until(saved_response)
             pid = tick_until(daemon_pid)
             process.terminate()
-            process.wait(timeout=5)
+            # Keep consuming the PTY while the TUI exits: resetting terminal
+            # modes and leaving the alternate screen can flush synchronous IO.
+            deadline = time.monotonic() + 10
+            while process.poll() is None and time.monotonic() < deadline:
+                if select.select([master], [], [], 0.15)[0]:
+                    try:
+                        screen.extend(os.read(master, 65536))
+                    except OSError as error:
+                        if error.errno != errno.EIO:
+                            raise
+                        time.sleep(0.05)
+            assert process.poll() is not None, f"TUI did not exit after SIGTERM: {screen[-3000:]!r}"
             os.kill(pid, signal.SIGKILL)
             tick_until(lambda: daemon_pid() is None)
             assert saved_response(), "The completed turn was not retained across a daemon restart"
