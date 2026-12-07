@@ -6,7 +6,7 @@
   "main": "dist-electron/main.cjs",
   "scripts": {
     "build": "npm run build:deps && npm run build:renderer && npm run build:electron",
-    "build:deps": "node ../../scripts/build-packages.mjs --target @duya/client --target @duya/plugin --target @duya/agent-coding --target @duya/agent-coordinator",
+    "build:deps": "node ../../scripts/build-packages.mjs --target @duya/client --target @duya/plugin --target @duya/agent-coding --target @duya/agent-coordinator --target @duya/agent-notebook",
     "build:renderer": "vite build --config vite.config.ts",
     "build:electron": "node scripts/build-workbench-electron.mjs",
     "build:workbench-electron": "npm run build:electron",
@@ -28,6 +28,7 @@
     "@duya/ui": "0.1.0",
     "@duya/agent-coding": "^0.1.0",
     "@duya/agent-coordinator": "^0.1.0",
+    "@duya/agent-notebook": "^0.1.0",
     "@duya/plugin": "^0.1.0"
   },
   "devDependencies": {

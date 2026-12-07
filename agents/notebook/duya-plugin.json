@@ -1,0 +1,64 @@
+{
+  "schemaVersion": 1,
+  "id": "builtin:duya-notebook",
+  "version": "0.1.0",
+  "description": "UI-first Obsidian-like Markdown editor with ambient AI gardening harness",
+  "name": "Notebook",
+  "agent": {
+    "name": "notebook",
+    "harnessName": "duya-notebook",
+    "version": "0.1.0",
+    "description": "Event-driven ambient gardening harness for distraction-free Markdown writing",
+    "trustTier": "in-process-trusted",
+    "entrypoint": {
+      "program": "node",
+      "args": [
+        "./dist/engine/notebook-cli.js"
+      ]
+    },
+    "protocol": {
+      "id": "duya.notebook/v1",
+      "traits": [
+        "duya.conversation/v1",
+        "duya.artifacts/v1"
+      ]
+    },
+    "requires": {
+      "models": [],
+      "resources": [
+        {
+          "resource": "/fs",
+          "actions": [
+            "stat",
+            "read",
+            "readdir",
+            "write"
+          ],
+          "reason": "Read and write local Markdown vault notes and .duya/writing-memory.json"
+        }
+      ]
+    }
+  },
+  "contracts": {
+    "provides": [
+      {
+        "kind": "harness",
+        "id": "duya.harness.notebook/v1",
+        "harnessName": "duya-notebook",
+        "priority": 100,
+        "trustTier": "in-process-trusted"
+      }
+    ],
+    "consumes": []
+  },
+  "contributes": {
+    "ui": {
+      "entry": "./src/ui/index.tsx",
+      "trustTier": "in-process-trusted",
+      "targets": [
+        "desktop",
+        "web"
+      ]
+    }
+  }
+}
