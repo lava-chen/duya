@@ -8,6 +8,7 @@ export const COORDINATOR_PLAN_PATH = `${COORDINATOR_DIR}/plan.md` as const;
 export const COORDINATOR_STATUS_PATH = `${COORDINATOR_DIR}/status.md` as const;
 export const COORDINATOR_MEMORY_DIR = `${COORDINATOR_DIR}/memory` as const;
 export const COORDINATOR_CONTEXT_PATH = `${COORDINATOR_MEMORY_DIR}/context.md` as const;
+export const COORDINATOR_DECISIONS_PATH = `${COORDINATOR_MEMORY_DIR}/decisions.md` as const;
 export const WORKER_MEMORY_MOUNT_PATH = "/memory" as const;
 
 export type ProjectPhase = "idle" | "active" | "waiting_human";
@@ -188,6 +189,7 @@ export interface ProjectControlState {
   pending_human_question?: PendingHumanQuestion | null;
   recent_turns?: ConversationTurn[];
   memory_notes: string[];
+  decision_notes?: string[];
   tasks: Record<string, TaskRecord>;
   delegation?: DelegationContext | null;
 }
@@ -197,6 +199,7 @@ export interface ProjectStartMessage {
   project_id: string;
   goal: string;
   memory_notes?: string[];
+  decision_notes?: string[];
   tasks: TaskSpecInput[];
 }
 
@@ -206,6 +209,7 @@ export interface ProjectMessage {
   add_tasks?: TaskSpecInput[];
   cancel_task_ids?: string[];
   add_memory_notes?: string[];
+  add_decision_notes?: string[];
 }
 
 export interface ProjectResolveMessage {
@@ -289,9 +293,11 @@ export function effectKey(projectId: string, taskId: string, attempt: number, op
   return `effect:${assertNonEmptySegment(projectId, "project_id")}:${assertNonEmptySegment(taskId, "task_id")}:a${assertPositiveInt(attempt, "attempt")}:${assertNonEmptySegment(op, "op")}`;
 }
 
+export type CoordinatorProjectionFile = "plan.md" | "status.md" | "context.md" | "decisions.md";
+
 export function projectionKey(
   projectId: string,
-  file: "plan.md" | "status.md" | "context.md",
+  file: CoordinatorProjectionFile,
   version: number,
   contentHash?: string,
 ): string {
@@ -473,6 +479,9 @@ export function parseCoordinatorInboundMessage(raw: unknown): CoordinatorInbound
         project_id: asString(raw.project_id, "project_id"),
         goal: asString(raw.goal, "goal"),
         memory_notes: asStringArray(raw.memory_notes, "memory_notes"),
+        ...(raw.decision_notes !== undefined
+          ? { decision_notes: asStringArray(raw.decision_notes, "decision_notes") }
+          : {}),
         tasks: raw.tasks.map((t, i) => parseTaskSpecInput(t, i)),
       };
     }
@@ -487,6 +496,9 @@ export function parseCoordinatorInboundMessage(raw: unknown): CoordinatorInbound
         add_tasks: addTasksRaw.map((t, i) => parseTaskSpecInput(t, i)),
         cancel_task_ids: asStringArray(raw.cancel_task_ids, "cancel_task_ids"),
         add_memory_notes: asStringArray(raw.add_memory_notes, "add_memory_notes"),
+        ...(raw.add_decision_notes !== undefined
+          ? { add_decision_notes: asStringArray(raw.add_decision_notes, "add_decision_notes") }
+          : {}),
       };
     }
     case "project.resolve": {

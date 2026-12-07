@@ -36,6 +36,7 @@ export function createProjectControlState(
   goal: string,
   tasks: readonly TaskSpecInput[],
   memoryNotes: readonly string[] = [],
+  decisionNotes: readonly string[] = [],
 ): ProjectControlState {
   const taskMap: Record<string, TaskRecord> = {};
   for (const spec of tasks) {
@@ -55,6 +56,7 @@ export function createProjectControlState(
     pending_human_question: null,
     recent_turns: [],
     memory_notes: [...memoryNotes],
+    decision_notes: [...decisionNotes],
     tasks: taskMap,
   };
   state.phase = computeProjectPhase(state);
@@ -325,6 +327,10 @@ export function applyHumanResolution(
   if (!task) {
     throw new Error(`Unknown task in project.resolve: ${resolution.task_id}`);
   }
+  next.decision_notes = [
+    ...(next.decision_notes ?? []),
+    `[resolve:${task.id}:${resolution.decision}] ${resolution.note ?? "confirmed"}`,
+  ];
   if (resolution.decision === "accept_existing") {
     task.status = "done";
     task.reconcile_evidence = undefined;

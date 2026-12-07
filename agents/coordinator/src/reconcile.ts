@@ -7,11 +7,13 @@ import {
 import type { EffectIntentRecord, JsonValue } from "@duya/protocol";
 import {
   COORDINATOR_CONTEXT_PATH,
+  COORDINATOR_DECISIONS_PATH,
   COORDINATOR_PLAN_PATH,
   COORDINATOR_STATUS_PATH,
   actionOpName,
   effectKey,
   sha256Hex,
+  type CoordinatorProjectionFile,
   type ProjectControlState,
   type WorkerTaskAssignment,
 } from "./protocol.js";
@@ -37,17 +39,18 @@ export interface WorkerReconcileReport {
   conflict: ReconcileConflict | null;
 }
 
-const PROJECTION_PATH_BY_FILE: Record<string, string> = {
+const PROJECTION_PATH_BY_FILE: Record<CoordinatorProjectionFile, string> = {
   "plan.md": COORDINATOR_PLAN_PATH,
   "status.md": COORDINATOR_STATUS_PATH,
   "context.md": COORDINATOR_CONTEXT_PATH,
+  "decisions.md": COORDINATOR_DECISIONS_PATH,
 };
 
-function parseProjectionFileFromKey(key: string): "plan.md" | "status.md" | "context.md" | null {
+function parseProjectionFileFromKey(key: string): CoordinatorProjectionFile | null {
   const parts = key.split(":");
   if ((parts.length !== 4 && parts.length !== 5) || parts[0] !== "proj") return null;
   const file = parts[2];
-  if (file === "plan.md" || file === "status.md" || file === "context.md") {
+  if (file === "plan.md" || file === "status.md" || file === "context.md" || file === "decisions.md") {
     return file;
   }
   return null;

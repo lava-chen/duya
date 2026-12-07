@@ -1,8 +1,10 @@
 import type { VirtualFsClient } from "@duya/harness-sdk";
 import {
   COORDINATOR_CONTEXT_PATH,
+  COORDINATOR_DECISIONS_PATH,
   COORDINATOR_PLAN_PATH,
   COORDINATOR_STATUS_PATH,
+  type CoordinatorProjectionFile,
   type ProjectControlState,
   projectionKey,
   sha256Hex,
@@ -126,8 +128,29 @@ export function renderContextMarkdown(state: ProjectControlState): string {
   return lines.join("\n");
 }
 
+export function renderDecisionsMarkdown(state: ProjectControlState): string {
+  const decisions = state.decision_notes ?? [];
+  const lines: string[] = [
+    `# Project Decisions: ${state.project_id}`,
+    "",
+    `- **Goal**: ${state.goal}`,
+    "",
+    "## Append-Only Decision Log",
+    "",
+  ];
+  if (decisions.length === 0) {
+    lines.push("_No decisions recorded yet._");
+  } else {
+    for (const entry of decisions) {
+      lines.push(`- ${entry}`);
+    }
+  }
+  lines.push("");
+  return lines.join("\n");
+}
+
 export interface ProjectionTarget {
-  file: "plan.md" | "status.md" | "context.md";
+  file: CoordinatorProjectionFile;
   path: string;
   content: string;
 }
@@ -137,6 +160,7 @@ export function buildProjectionTargets(state: ProjectControlState): ProjectionTa
     { file: "plan.md", path: COORDINATOR_PLAN_PATH, content: renderPlanMarkdown(state) },
     { file: "status.md", path: COORDINATOR_STATUS_PATH, content: renderStatusMarkdown(state) },
     { file: "context.md", path: COORDINATOR_CONTEXT_PATH, content: renderContextMarkdown(state) },
+    { file: "decisions.md", path: COORDINATOR_DECISIONS_PATH, content: renderDecisionsMarkdown(state) },
   ];
 }
 

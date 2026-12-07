@@ -218,6 +218,7 @@ export interface TuiExtensionApi {
   registerRenderer(reg: RendererRegistration): void;
   registerTheme(override: Partial<AnsiPalette>): void;
   registerProtocolTraits?(protocol: string, traits: ReadonlyArray<string>): void;
+  registerProtocolExtension?<TState = unknown>(ext: import("./protocol-extension.js").TuiProtocolExtension<TState>): void;
   registerCommand?(cmd: TuiExtensionCommand): void;
   registerKeybinding?(kb: TuiKeybindingRegistration): void;
   registerMarkdownRenderer?(reg: MarkdownRendererRegistration): void;

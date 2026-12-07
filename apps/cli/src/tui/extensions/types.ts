@@ -7,8 +7,10 @@ import type { OpenSessionHandle } from "../../agent-session.js";
 import type { AgentCommandDescriptor, PendingInteraction } from "@duya/agent-coding/presentation";
 import type { GrantSpec, JsonValue } from "@duya/protocol";
 import type {
+  TuiConnectionState,
   TuiExtension as SdkTuiExtension,
   TuiExtensionApi as SdkTuiExtensionApi,
+  TuiProtocolHostClient,
   TuiRenderContext,
 } from "@duya/tui";
 import type {
@@ -22,6 +24,7 @@ import type { TuiExtensionRegistry } from "../runtime/registry.js";
 import type { ThemeName } from "../theme.js";
 
 export type {
+  ChildPeekRequest,
   CodeFenceRendererRegistration,
   ImageOverlayFrame,
   ImageOverlayInstance,
@@ -33,8 +36,17 @@ export type {
   MarkdownService,
   RendererRegistration,
   RendererTier,
+  TuiConnectionState,
   TuiExtensionCommand,
   TuiKeybindingRegistration,
+  TuiProtocolAttachContext,
+  TuiProtocolCommandContext,
+  TuiProtocolExtension,
+  TuiProtocolHostClient,
+  TuiProtocolKeyEvent,
+  TuiProtocolRenderLayout,
+  TuiProtocolSession,
+  TuiProtocolSlashCommand,
   TuiRenderContext,
 } from "@duya/tui";
 
@@ -46,6 +58,8 @@ export type TuiHostInteraction = (
 
 export interface TuiShellContext {
   readonly sessions: PresentedHost["sessions"];
+  readonly protocolHost?: TuiProtocolHostClient;
+  readonly reconnectProtocolHost?: () => Promise<TuiProtocolHostClient>;
   readonly modelProfiles: ReadonlyArray<{ id: string } & ReturnType<typeof formatModelProfileLabel>>;
   readonly modelRegistry: HostModelRegistryService;
   readonly mountModelProfile?: (id: string) => Promise<void>;
@@ -84,6 +98,7 @@ export interface TuiShellInstance {
     fullscreen: boolean,
   ): { lines: StyledLine[]; history: StyledLine[] };
   renderOverlay(width: number, height: number, mouse: boolean): StyledLine[];
+  handlesKey?(event: KeyEvent): boolean;
   handleKey(event: KeyEvent): Promise<void> | void;
   insertText(text: string): Promise<void> | void;
   handleWheel(direction: "up" | "down", hit?: Hit): Promise<void> | void;

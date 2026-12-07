@@ -10,6 +10,8 @@ import {
   resolveCoordinatorHarness,
   resolveCoordinatorWorkerHarness,
 } from "@duya/agent-coordinator/registration";
+import { codingPresentation } from "@duya/agent-coding/presentation";
+import { sessionPort } from "@duya/client";
 import { ensureLocalHost, type HarnessCommandRegistration } from "@duya/client/host";
 import {
   buildContractSlotGrants,
@@ -23,6 +25,7 @@ import {
   resolvePluginEntryPath,
 } from "@duya/plugin/node";
 import type { GrantSpec, JournalEvent, JsonValue } from "@duya/protocol";
+import { runTuiApp } from "../tui/app.js";
 
 const require = createRequire(import.meta.url);
 
@@ -43,6 +46,7 @@ export interface ProjectCommandOptions {
   actorId: string | null;
   prompt: string | null;
   rest: string[];
+  tui?: boolean;
 }
 
 export interface ParsedProjectArgs {
@@ -284,7 +288,9 @@ export function parseProjectReplCommand(
  * directly from Kernel without maintaining any local shadow state store.
  */
 export async function runProjectCommand(options: ProjectCommandOptions): Promise<void> {
-  const parsed = parseProjectCommandArgs(options.rest, options.prompt, options.cwd);
+  const tuiRequested = Boolean(options.tui) || options.rest.includes("--tui");
+  const filteredRest = options.rest.filter((arg) => arg !== "--tui");
+  const parsed = parseProjectCommandArgs(filteredRest, options.prompt, options.cwd);
   const codingManifest = parsePluginManifest(codingPluginJson);
   const coordinatorManifest = parsePluginManifest(coordinatorPluginJson);
   const codingPluginDir = path.dirname(require.resolve("@duya/agent-coding/duya-plugin.json"));
@@ -337,6 +343,7 @@ export async function runProjectCommand(options: ProjectCommandOptions): Promise
   try {
     let actorId = options.actorId;
     let isExisting = false;
+    const coordinatorGrants = buildProjectCoordinatorGrants([], parsed.modelProfile, contractResolution.plan);
 
     if (!actorId) {
       const { actors } = await host.client.actors.list();
@@ -354,7 +361,6 @@ export async function runProjectCommand(options: ProjectCommandOptions): Promise
     }
 
     if (!actorId) {
-      const coordinatorGrants = buildProjectCoordinatorGrants([], parsed.modelProfile, contractResolution.plan);
       const allowedHarnesses =
         coordinatorGrants.find((g) => g.resource_pattern === "/actors" && g.actions.includes("spawn"))
           ?.constraints.allowed_harnesses ?? [];
@@ -384,14 +390,58 @@ export async function runProjectCommand(options: ProjectCommandOptions): Promise
         idempotency_key: `spawn:project:${parsed.projectId}:${randomUUID()}`,
       });
       actorId = spawned.actor_id;
-      process.stdout.write(
-        `Started project "${parsed.projectId}" (actor=${actorId}, allowed_harnesses=[${allowedHarnesses.join(", ")}])\n`,
-      );
-    } else {
+      if (!tuiRequested) {
+        process.stdout.write(
+          `Started project "${parsed.projectId}" (actor=${actorId}, allowed_harnesses=[${allowedHarnesses.join(", ")}])\n`,
+        );
+      }
+    } else if (!tuiRequested) {
       process.stdout.write(`Resumed project "${parsed.projectId}" (actor=${actorId})\n`);
     }
 
     let initialized = isExisting;
+    const sendPayload = async (payload: JsonValue): Promise<void> => {
+      initialized = true;
+      await host.client.channels.send({
+        actor_id: actorId!,
+        payload,
+        idempotency_key: `cli:project:${parsed.projectId}:${randomUUID()}`,
+        priority: "normal",
+        correlation_id: `project:${parsed.projectId}`,
+      });
+    };
+
+    if (tuiRequested) {
+      if (parsed.goalText) {
+        const cmd = parseProjectReplCommand(parsed.goalText, parsed.projectId, initialized);
+        if (cmd.payload) {
+          await sendPayload(cmd.payload);
+        }
+      }
+      const presentedHost = {
+        ...host,
+        sessions: sessionPort(host.sessions.withPresentation(codingPresentation)),
+      };
+      await runTuiApp({
+        host: presentedHost,
+        cwd: options.cwd,
+        actorId,
+        grants: coordinatorGrants,
+        defaultHarnessName: coordinatorReg.name,
+        defaultProtocol: "duya.coordinator/v1",
+        reconnectKernel: async () => {
+          const nextHost = await ensureLocalHost({
+            dataDir: host.dataDir,
+            socketPath: host.socketPath,
+            harnesses,
+            defaultHarnessName: codingReg.name,
+          });
+          return nextHost.client;
+        },
+      });
+      return;
+    }
+
     let resolveTurn: (() => void) | null = null;
     let lastSettledSeq = 0;
 
@@ -421,17 +471,6 @@ export async function runProjectCommand(options: ProjectCommandOptions): Promise
         },
       },
     );
-
-    const sendPayload = async (payload: JsonValue): Promise<void> => {
-      initialized = true;
-      await host.client.channels.send({
-        actor_id: actorId!,
-        payload,
-        idempotency_key: `cli:project:${parsed.projectId}:${randomUUID()}`,
-        priority: "normal",
-        correlation_id: `project:${parsed.projectId}`,
-      });
-    };
 
     try {
       if (parsed.goalText) {

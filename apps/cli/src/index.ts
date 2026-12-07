@@ -172,7 +172,7 @@ function printHelp(): void {
       "Usage:",
       "  duya [tui] [--actor <id>] [--cwd <dir>] [--theme dark|light] [--permissions ask|auto-approve] [--inline]",
       "  duya run --prompt <text> [--print|--json] [--actor <id>] [--cwd <dir>] [--permissions ask|auto-approve]",
-      "  duya project [--id <project_id>] [--actor <id>] [--cwd <dir>] [--prompt <text>] [--model <profile>] [--policy auto|llm|scripted]",
+      "  duya project [--tui] [--id <project_id>] [--actor <id>] [--cwd <dir>] [--prompt <text>] [--model <profile>] [--policy auto|llm|scripted]",
       "  duya run --prompt <text> --memory-project <authorized-id> [--cwd <dir>]",
       "  duya session <list|new|show|fork|cancel> [...]",
       "  duya session new --harness <registered-name> [--cwd <dir>]",
@@ -369,6 +369,16 @@ async function main(): Promise<void> {
           defaultHarnessName: dist.defaultHarnessName,
           defaultProtocol: dist.defaultProtocol,
           defaultTraits: dist.defaultTraits,
+          reconnectKernel: async () => {
+            const nextHost = await ensureLocalHost({
+              dataDir,
+              socketPath: host.socketPath,
+              harnesses: dist.harnesses,
+              defaultHarnessName: dist.defaultHarnessName,
+              ...(project ? { sandbox: "enforce" as const } : {}),
+            });
+            return nextHost.client;
+          },
         });
         return;
     }

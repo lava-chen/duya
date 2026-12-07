@@ -22,6 +22,7 @@ import type {
   TuiHostInteraction,
   TuiExtension,
 } from "./extensions/types.js";
+import { connectClient, type KernelClient } from "@duya/client-sdk";
 import { LinkClick } from "./links/click.js";
 import type { LinkTarget } from "./links/target.js";
 import {
@@ -29,6 +30,7 @@ import {
   type ClientActivationPlan,
 } from "./runtime/activation.js";
 import { loadTuiPluginsFromDisk } from "./runtime/plugin-loader.js";
+import { createProtocolHostClient } from "./runtime/protocol-client.js";
 import type { ThemeName } from "./theme.js";
 
 export interface RunTuiAppOptions {
@@ -44,6 +46,7 @@ export interface RunTuiAppOptions {
   provisionAutoWorkspace?: TuiAutoWorkspace;
   autoReview?: TuiAutoReview;
   subscribeHostNotices?: (listener: (message: string) => void) => () => void;
+  reconnectKernel?: () => Promise<KernelClient>;
   theme?: ThemeName;
   inline?: boolean;
   bundledPluginDirs?: ReadonlyArray<string>;
@@ -105,12 +108,26 @@ export async function runTuiApp(options: RunTuiAppOptions): Promise<void> {
     options.defaultTraits ??
     (defaultProtocol ? activated.registry.resolveTraits(defaultProtocol, []) : []);
 
+  let activeKernelClient = options.host.client;
+  const protocolHost = createProtocolHostClient(
+    () => activeKernelClient,
+    {
+      onReconnect: async () => {
+        activeKernelClient = options.reconnectKernel
+          ? await options.reconnectKernel()
+          : await connectClient(options.host.socketPath);
+        return activeKernelClient;
+      },
+    },
+  );
+
   const shell = activated.shell.create({
     sessions: options.host.sessions,
+    protocolHost,
     modelProfiles: options.host.profiles.map(profile => ({ id: profile.id, ...formatModelProfileLabel(profile) })),
     modelRegistry: new HostModelRegistryService({ dataDir: options.host.dataDir }),
     mountModelProfile: options.host.mountModelProfile,
-    readModelServiceStatus: () => options.host.client.call("models.services.status", {}),
+    readModelServiceStatus: () => activeKernelClient.call("models.services.status", {}),
     cwd: options.cwd,
     environment: options.environment,
     startNewSession: options.startNewSession,
@@ -210,7 +227,7 @@ export async function runTuiApp(options: RunTuiAppOptions): Promise<void> {
     }
     if (event.type === "key") {
       linkClick.clear();
-      if ((event.ctrl && event.name === "g") || (shell.getView() === "settings" && event.sequence === "m")) toggleMouse();
+      if (((event.ctrl && event.name === "g") && !shell.handlesKey?.(event)) || (shell.getView() === "settings" && event.sequence === "m")) toggleMouse();
       else enqueue(() => shell.handleKey(event));
       return true;
     }

@@ -18,6 +18,7 @@ import type {
   TuiExtension,
   TuiExtensionCommand,
   TuiKeybindingRegistration,
+  TuiProtocolExtension,
   TuiRenderContext,
   TuiShellRegistration,
 } from "../extensions/types.js";
@@ -128,6 +129,8 @@ export class TuiExtensionRegistry {
   private readonly imageRenderers: Array<RegisteredService<ImageRendererRegistration>> = [];
   private readonly linkHandlers: Array<RegisteredService<LinkHandlerRegistration>> = [];
   private readonly shells: Array<RegisteredService<TuiShellRegistration>> = [];
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  private readonly protocolExtensions: Array<RegisteredService<TuiProtocolExtension<any> & { priority?: number }>> = [];
   private readonly themeOverrides: Array<Partial<AnsiPalette>> = [];
   private readonly protocolTraits = new Map<string, string[]>();
   private readonly commands: TuiExtensionCommand[] = [];
@@ -145,6 +148,7 @@ export class TuiExtensionRegistry {
         const prev = this.protocolTraits.get(protocol) ?? [];
         this.protocolTraits.set(protocol, [...new Set([...prev, ...traits])]);
       },
+      registerProtocolExtension: (protocolExt) => this.registerProtocolExtension(protocolExt),
       registerCommand: (cmd) => this.commands.push(cmd),
       registerKeybinding: (kb) => this.keybindings.push(kb),
       registerMarkdownRenderer: (reg) => this.registerMarkdownRenderer(reg),
@@ -191,6 +195,14 @@ export class TuiExtensionRegistry {
 
   registerShell(reg: TuiShellRegistration): void {
     this.shells.push({ reg, registrationOrder: ++this.seq });
+  }
+
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  registerProtocolExtension<TState = unknown>(ext: TuiProtocolExtension<TState>): void {
+    this.protocolExtensions.push({
+      reg: ext as TuiProtocolExtension<any> & { priority?: number },
+      registrationOrder: ++this.seq,
+    });
   }
 
   resolveCodeFence(lang: string, code: string, width: number): StyledLine[] | null {
@@ -264,6 +276,37 @@ export class TuiExtensionRegistry {
       if (matching[0]) return matching[0].reg;
     }
     return [...this.shells].sort(compareServices)[0]?.reg ?? null;
+  }
+
+  resolveProtocolExtension(
+    protocol: string | null,
+    traits: ReadonlyArray<string> = [],
+  ): TuiProtocolExtension<unknown> | null {
+    const compareProto = (
+      a: RegisteredService<TuiProtocolExtension<unknown> & { priority?: number }>,
+      b: RegisteredService<TuiProtocolExtension<unknown> & { priority?: number }>,
+    ) => {
+      const orderDiff = (a.reg.order ?? 100) - (b.reg.order ?? 100);
+      if (orderDiff !== 0) return orderDiff;
+      return b.registrationOrder - a.registrationOrder;
+    };
+    if (protocol) {
+      const exact = this.protocolExtensions
+        .filter((item) => item.reg.protocol === protocol)
+        .sort(compareProto);
+      if (exact[0]) return exact[0].reg;
+    }
+    const resolvedTraits = this.resolveTraits(protocol, traits);
+    if (resolvedTraits.length > 0) {
+      const traitMatch = this.protocolExtensions
+        .filter((item) => resolvedTraits.includes(item.reg.protocol))
+        .sort(compareProto);
+      if (traitMatch[0]) return traitMatch[0].reg;
+    }
+    const fallback = this.protocolExtensions
+      .filter((item) => item.reg.protocol === "*")
+      .sort(compareProto);
+    return fallback[0]?.reg ?? null;
   }
 
   disposeServices(): void {

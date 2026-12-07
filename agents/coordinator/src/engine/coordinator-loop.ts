@@ -18,6 +18,7 @@ import type { CoordinatorPolicy, PolicyAction } from "../policy/types.js";
 import { projectWorkspace } from "../projection.js";
 import {
   COORDINATOR_CONTEXT_PATH,
+  COORDINATOR_DECISIONS_PATH,
   COORDINATOR_PLAN_PATH,
   COORDINATOR_STATUS_PATH,
   parseCoordinatorInboundMessage,
@@ -93,11 +94,15 @@ function applyPolicyActions(
   cancelTaskIds: string[];
   replies: string[];
   questions: Array<{ question: string; options?: string[] }>;
+  memoryUpdates: string[];
+  tasksChanged: boolean;
 } {
   let state = current;
   const cancelTaskIds: string[] = [];
   const replies: string[] = [];
   const questions: Array<{ question: string; options?: string[] }> = [];
+  const memoryUpdates: string[] = [];
+  let tasksChanged = false;
 
   for (const action of actions) {
     switch (action.kind) {
@@ -108,11 +113,13 @@ function applyPolicyActions(
           action.tasks,
           action.memory_notes ?? [],
         );
+        tasksChanged = true;
         break;
       }
       case "add_tasks": {
         if (!state) break;
         state = addTasksToState(state, action.tasks);
+        tasksChanged = true;
         break;
       }
       case "cancel_tasks": {
@@ -129,6 +136,7 @@ function applyPolicyActions(
           next.projection_version += 1;
           next.phase = computeProjectPhase(next);
           state = next;
+          tasksChanged = true;
         }
         break;
       }
@@ -142,6 +150,7 @@ function applyPolicyActions(
           updated_actions: action.updated_actions,
           updated_verify_rules: action.updated_verify_rules,
         });
+        tasksChanged = true;
         break;
       }
       case "update_memory": {
@@ -150,6 +159,7 @@ function applyPolicyActions(
         next.memory_notes.push(...action.notes);
         next.projection_version += 1;
         state = next;
+        memoryUpdates.push(...action.notes);
         break;
       }
       case "ask_human": {
@@ -171,7 +181,7 @@ function applyPolicyActions(
       }
     }
   }
-  return { state, cancelTaskIds, replies, questions };
+  return { state, cancelTaskIds, replies, questions, memoryUpdates, tasksChanged };
 }
 
 export interface RunCoordinatorOptions {
@@ -362,11 +372,18 @@ export async function runCoordinator(options: RunCoordinatorOptions = {}): Promi
     const pendingMessages: ChannelMessage[] = [];
 
     const readMemory = async (): Promise<string> => {
-      try {
-        return (await fs.readText(COORDINATOR_CONTEXT_PATH)) ?? "";
-      } catch {
-        return "";
-      }
+      const readOpt = async (p: string) => {
+        try {
+          return (await fs.readText(p)) ?? "";
+        } catch {
+          return "";
+        }
+      };
+      const [ctxText, decText] = await Promise.all([
+        readOpt(COORDINATOR_CONTEXT_PATH),
+        readOpt(COORDINATOR_DECISIONS_PATH),
+      ]);
+      return [ctxText.trim(), decText.trim()].filter(Boolean).join("\n\n");
     };
 
     const processMessage = async (msg: ChannelMessage): Promise<void> => {
@@ -406,6 +423,10 @@ export async function runCoordinator(options: RunCoordinatorOptions = {}): Promi
           state = cleared;
           if (parsed.kind === "project.message" && parsed.text) {
             state = appendConversationTurn(state, "human", parsed.text);
+            events.push({
+              event_type: "coordinator.user_message",
+              payload: { message: parsed.text, project_id: state.project_id },
+            });
           }
         }
         const memory = await readMemory();
@@ -430,6 +451,71 @@ export async function runCoordinator(options: RunCoordinatorOptions = {}): Promi
         }
         if (state && parsed.kind === "project.start") {
           state = appendConversationTurn(state, "human", parsed.goal);
+          if (parsed.decision_notes && parsed.decision_notes.length > 0) {
+            const withDec = structuredClone(state);
+            withDec.decision_notes = [...(withDec.decision_notes ?? []), ...parsed.decision_notes];
+            state = withDec;
+          }
+          events.push({
+            event_type: "coordinator.user_message",
+            payload: { message: parsed.goal, project_id: state.project_id, kind: "project.start" },
+          });
+        }
+        if (state && parsed.kind === "project.message" && parsed.add_decision_notes && parsed.add_decision_notes.length > 0) {
+          const withDec = structuredClone(state);
+          withDec.decision_notes = [...(withDec.decision_notes ?? []), ...parsed.add_decision_notes];
+          withDec.projection_version += 1;
+          state = withDec;
+          events.push({
+            event_type: "coordinator.memory.updated",
+            payload: {
+              project_id: state.project_id,
+              partition: "decisions",
+              notes: parsed.add_decision_notes,
+            },
+          });
+        }
+        if (state && applied.memoryUpdates.length > 0) {
+          events.push({
+            event_type: "coordinator.memory.updated",
+            payload: {
+              project_id: state.project_id,
+              partition: "context",
+              notes: applied.memoryUpdates,
+            },
+          });
+        }
+        if (state && parsed.kind === "project.resolve") {
+          events.push({
+            event_type: "coordinator.task.resolved",
+            payload: {
+              project_id: state.project_id,
+              task_id: parsed.task_id,
+              decision: parsed.decision,
+              note: parsed.note ?? null,
+            },
+          });
+        }
+        if (state && applied.tasksChanged) {
+          events.push({
+            event_type: "coordinator.tasks.updated",
+            payload: {
+              project_id: state.project_id,
+              goal: state.goal,
+              tasks: Object.values(state.tasks).map((t) => ({
+                id: t.id,
+                title: t.title,
+                worker_template: t.worker_template,
+                status: t.status,
+                depends_on: t.depends_on,
+                active_attempt: t.active_attempt,
+                max_attempts: t.max_attempts,
+                worktree_path: t.worktree_path ?? null,
+                child_actor_id: t.child_actor_id ?? null,
+                last_error: t.last_error ?? null,
+              })),
+            },
+          });
         }
         for (const taskId of applied.cancelTaskIds) {
           const childId = state?.tasks[taskId]?.child_actor_id;
@@ -473,13 +559,24 @@ export async function runCoordinator(options: RunCoordinatorOptions = {}): Promi
               task.id,
               task.active_attempt,
             );
-            events.push({
-              event_type: "coordinator.reply",
-              payload: {
-                message: `Worktree diff for ${task.id} (${task.worktree_path}):\n${patch}`,
-                project_id: state.project_id,
+            events.push(
+              {
+                event_type: "coordinator.worktree.diff",
+                payload: {
+                  project_id: state.project_id,
+                  task_id: task.id,
+                  worktree_path: task.worktree_path,
+                  patch,
+                },
               },
-            });
+              {
+                event_type: "coordinator.reply",
+                payload: {
+                  message: `Worktree diff for ${task.id} (${task.worktree_path}):\n${patch}`,
+                  project_id: state.project_id,
+                },
+              },
+            );
           } else if (parsed.action === "apply") {
             try {
               const { applied_files } = await applyWorktreeChangesToMain(
@@ -494,13 +591,23 @@ export async function runCoordinator(options: RunCoordinatorOptions = {}): Promi
               next.tasks[task.id].worktree_applied = true;
               next.projection_version += 1;
               state = next;
-              events.push({
-                event_type: "coordinator.reply",
-                payload: {
-                  message: `Applied ${applied_files.length} file(s) from ${task.id} worktree to main workspace: ${applied_files.join(", ")}`,
-                  project_id: state.project_id,
+              events.push(
+                {
+                  event_type: "coordinator.worktree.applied",
+                  payload: {
+                    project_id: state.project_id,
+                    task_id: task.id,
+                    applied_files,
+                  },
                 },
-              });
+                {
+                  event_type: "coordinator.reply",
+                  payload: {
+                    message: `Applied ${applied_files.length} file(s) from ${task.id} worktree to main workspace: ${applied_files.join(", ")}`,
+                    project_id: state.project_id,
+                  },
+                },
+              );
             } catch (err) {
               events.push({
                 event_type: "coordinator.reply",
@@ -516,13 +623,23 @@ export async function runCoordinator(options: RunCoordinatorOptions = {}): Promi
             next.tasks[task.id].worktree_cleaned = true;
             next.projection_version += 1;
             state = next;
-            events.push({
-              event_type: "coordinator.reply",
-              payload: {
-                message: `Cleaned up worktree for ${task.id} (${task.worktree_path}).`,
-                project_id: state.project_id,
+            events.push(
+              {
+                event_type: "coordinator.worktree.cleaned",
+                payload: {
+                  project_id: state.project_id,
+                  task_id: task.id,
+                  worktree_path: task.worktree_path,
+                },
               },
-            });
+              {
+                event_type: "coordinator.reply",
+                payload: {
+                  message: `Cleaned up worktree for ${task.id} (${task.worktree_path}).`,
+                  project_id: state.project_id,
+                },
+              },
+            );
           }
         }
       } else if (parsed.kind === "task.progress") {
@@ -550,6 +667,9 @@ export async function runCoordinator(options: RunCoordinatorOptions = {}): Promi
               task_id: parsed.task_id,
               attempt: parsed.attempt,
               status: parsed.status,
+              summary: parsed.summary,
+              evidence: parsed.evidence ?? null,
+              error: parsed.error ?? null,
               ignored: applied.ignored,
               reason: applied.reason ?? null,
             },
@@ -587,31 +707,50 @@ export async function runCoordinator(options: RunCoordinatorOptions = {}): Promi
           }
         }
         const verification = await runVerificationGate(fs, task, modifiedPaths, conn);
+        const summaryNote = verification.ok
+          ? `[done:${task.id}] ${task.title}: ${task.last_receipt?.summary ?? "verified"}`
+          : undefined;
         state = applyVerificationOutcome(state, verifyTaskId, {
           ok: verification.ok,
           failures: verification.failures,
           diffSummary: verification.ok ? diffSummary : undefined,
-          summaryNote: verification.ok
-            ? `[done:${task.id}] ${task.title}: ${task.last_receipt?.summary ?? "verified"}`
-            : undefined,
+          summaryNote,
         });
+        const verifyEvents: Array<{ event_type: string; payload: JsonValue }> = [
+          {
+            event_type: "coordinator.task.verified",
+            payload: {
+              project_id: state.project_id,
+              task_id: verifyTaskId,
+              ok: verification.ok,
+              failures: verification.failures,
+              evidence: verification.evidence,
+              next_status: state.tasks[verifyTaskId].status,
+              ...(diffSummary
+                ? {
+                    worktree_path: diffSummary.worktree_path,
+                    changed_files: diffSummary.changed_files,
+                    diff_stat: diffSummary.diff_stat,
+                    diff_summary: diffSummary.diff_summary,
+                  }
+                : {}),
+            },
+          },
+        ];
+        if (summaryNote) {
+          verifyEvents.push({
+            event_type: "coordinator.memory.updated",
+            payload: {
+              project_id: state.project_id,
+              partition: "context",
+              notes: [summaryNote],
+            },
+          });
+        }
         const verifyCommit = await conn.commit({
           expectedCheckpointSeq: cpSeq,
           controlState: state as unknown as JsonValue,
-          events: [
-            {
-              event_type: "coordinator.task.verified",
-              payload: {
-                project_id: state.project_id,
-                task_id: verifyTaskId,
-                ok: verification.ok,
-                failures: verification.failures,
-                evidence: verification.evidence,
-                next_status: state.tasks[verifyTaskId].status,
-                ...(diffSummary ? { worktree_path: diffSummary.worktree_path, changed_files: diffSummary.changed_files } : {}),
-              },
-            },
-          ],
+          events: verifyEvents,
         });
         cpSeq = verifyCommit.cp_seq;
 
@@ -623,6 +762,37 @@ export async function runCoordinator(options: RunCoordinatorOptions = {}): Promi
             const postApplied = applyPolicyActions(state, postActions);
             state = postApplied.state ?? state;
             const postEvents: Array<{ event_type: string; payload: JsonValue }> = [
+              ...(postApplied.memoryUpdates.length > 0
+                ? [{
+                    event_type: "coordinator.memory.updated",
+                    payload: {
+                      project_id: state?.project_id ?? null,
+                      partition: "context",
+                      notes: postApplied.memoryUpdates,
+                    } as JsonValue,
+                  }]
+                : []),
+              ...(postApplied.tasksChanged && state
+                ? [{
+                    event_type: "coordinator.tasks.updated",
+                    payload: {
+                      project_id: state.project_id,
+                      goal: state.goal,
+                      tasks: Object.values(state.tasks).map((t) => ({
+                        id: t.id,
+                        title: t.title,
+                        worker_template: t.worker_template,
+                        status: t.status,
+                        depends_on: t.depends_on,
+                        active_attempt: t.active_attempt,
+                        max_attempts: t.max_attempts,
+                        worktree_path: t.worktree_path ?? null,
+                        child_actor_id: t.child_actor_id ?? null,
+                        last_error: t.last_error ?? null,
+                      })),
+                    } as JsonValue,
+                  }]
+                : []),
               ...postApplied.replies.map((message) => ({
                 event_type: "coordinator.reply",
                 payload: { message, project_id: state?.project_id ?? null } as JsonValue,

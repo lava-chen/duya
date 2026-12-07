@@ -45,7 +45,7 @@ export function activateTui(options: ActivateTuiOptions): ActivatedTui {
   // Phase A: collect extension registrations in deterministic order.
   const registry = new TuiExtensionRegistry();
   const extensions: TuiExtension[] = [
-    ...(options.includeBuiltins === false ? [] : createBuiltinTuiExtensions()),
+    ...(options.includeBuiltins === false ? [] : createBuiltinTuiExtensions(() => registry)),
     ...(options.extraExtensions ?? []),
   ];
   registry.registerExtensions(extensions);

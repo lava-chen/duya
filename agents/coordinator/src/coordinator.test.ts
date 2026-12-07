@@ -3,6 +3,7 @@ import type { EffectIntentRecord, JsonValue } from "@duya/protocol";
 import { ScriptedPolicy } from "./policy/scripted.js";
 import {
   renderContextMarkdown,
+  renderDecisionsMarkdown,
   renderPlanMarkdown,
   renderStatusMarkdown,
 } from "./projection.js";
@@ -352,5 +353,6 @@ describe("@duya/agent-coordinator core", () => {
     });
     expect(resolved.tasks.t1.status).toBe("done");
     expect(resolved.phase).toBe("idle");
+    expect(renderDecisionsMarkdown(resolved)).toContain("[resolve:t1:accept_existing] Operator verified external edit");
   });
 });
