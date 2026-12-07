@@ -1,0 +1,57 @@
+name: CLI platform readiness
+
+# Read-only candidate jobs. They never publish a tag or asset to Releases.
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  macos:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: macos-15
+            arch: arm64
+          - runner: macos-15-intel
+            arch: x64
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - run: npm ci --ignore-scripts
+      - run: npm run -w @duya/cli build
+      - run: cargo +stable build --manifest-path kernel/Cargo.toml --release --locked -p kerneld --bin duya-kerneld
+      - name: Package and verify the installed CLI
+        env:
+          EXPECTED_ARCH: ${{ matrix.arch }}
+        run: |
+          test "$(node -p process.arch)" = "$EXPECTED_ARCH"
+          version="$(node -p 'require("./apps/cli/package.json").version')"
+          asset="duya-cli-$version-darwin-$EXPECTED_ARCH.tar.gz"
+          npm run -w @duya/cli package -- --output "$RUNNER_TEMP/duya-cli"
+          tar -czf "$RUNNER_TEMP/$asset" -C "$RUNNER_TEMP" duya-cli
+          python3 apps/cli/scripts/check-release.py "$RUNNER_TEMP/$asset" "$asset"
+          echo "ASSET_PATH=$RUNNER_TEMP/$asset" >> "$GITHUB_ENV"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: cli-darwin-${{ matrix.arch }}
+          path: ${{ env.ASSET_PATH }}
+          if-no-files-found: error
+
+  windows-kernel:
+    runs-on: windows-2022
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check native Windows Kernel support (not a release)
+        run: cargo +stable check --manifest-path kernel/Cargo.toml --locked -p kerneld --bin duya-kerneld
