@@ -2,7 +2,19 @@
 
 **Duya is a local-first agent workbench powered by a Rust microkernel.** Desktop, CLI/TUI, and Web are clients; the official Coding Agent is a replaceable Harness. [MIT license](LICENSE).
 
-> **Current source vs. downloads:** The source on `master` runs agents through `duya-kerneld`. The older `v0.x` GitHub downloads are from the previous TypeScript Host generation, including the release labeled “Latest.” They do not represent the current Kernel workbench. [Version history and archived downloads](docs/release-history.md).
+> **Current source vs. downloads:** The source on `master` runs agents through `duya-kerneld`. The older `v0.x` GitHub downloads are from the previous TypeScript Host generation, including the release labeled “Latest.” For a Kernel-based CLI, use the CLI prerelease below. [Version history and archived downloads](docs/release-history.md).
+
+## Install the CLI
+
+The [Duya CLI preview](https://github.com/lava-chen/duya/releases/tag/cli/v0.1.0-rc.1) is available for Linux and macOS on x64 and arm64. Windows is not part of this preview.
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/lava-chen/duya/refs/tags/cli/v0.1.0-rc.1/apps/cli/install.sh -o duya-install.sh &&
+  sh duya-install.sh --version 0.1.0-rc.1
+duya --version
+```
+
+See the [installer guide](docs/cli-installer.md) for installation paths and troubleshooting. SDK packages below do not install the CLI or the Kernel daemon.
 
 ## Start here
 
@@ -50,9 +62,17 @@ Local-first means the daemon and application state run locally; it does not mean
 - A Host can bind a Harness role to another registered Harness through a versioned contract. The Kernel checks the binding and the delegated permissions at spawn time. Coordinator and Coding are working examples.
 - Experimental project memory can propose changes from approved Coding exports. CLI/TUI Auto-Dreaming is opt-in and never publishes automatically; Desktop/Web do not run the scheduler.
 
-## Build an agent
+## Build with the SDKs
 
-Implement an Agent with the TypeScript or Python Harness SDK and declare its entrypoint in `duya-plugin.json`. The Coding Agent provides a complete example under `agents/coding`.
+| What you are building | Install |
+| --- | --- |
+| A TypeScript Harness | `npm install @duya-ai/harness-sdk@0.1.0` |
+| A TypeScript Client for a running Kernel | `npm install @duya-ai/client-sdk@0.1.0` |
+| TypeScript protocol types or JSON Schema | `npm install @duya-ai/protocol@0.1.0` |
+| A Python Harness | `python -m pip install duya-sdk==0.1.0` |
+| A Rust consumer of the wire protocol | `cargo add duya-protocol@0.1.0` |
+
+The Python import is `from duya_harness_sdk import connect_harness`. The Rust crate is a protocol library, not a Kernel executable. Use the [standalone examples](examples/README.md) or the [developer guide](docs/developing.md); the built-in Coding Agent under `agents/coding` is a fuller workspace example.
 
 For a lower-level harness, the Kernel ABI includes `hello`, `bootstrap`, `receive`, `poll_steer`, `invoke`, `commit`, `park`, `spawn`, and `send`. The normative request and response shapes are in [the protocol specification](kernel/docs/spec.md).
 
