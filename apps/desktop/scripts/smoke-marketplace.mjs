@@ -29,9 +29,9 @@ try {
   await expect(window.getByRole("button", { name: "Details for Presentations", exact: true })).toBeVisible();
   await expect(window.getByRole("button", { name: "Details for PDF", exact: true })).toHaveCount(0);
   await window.getByRole("button", { name: "All", exact: true }).click();
-  await window.getByRole("button", { name: "Details for Conductor Canvas", exact: true }).click();
-  const legacy = window.getByRole("region", { name: "Conductor Canvas", exact: true });
-  await expect(legacy).toContainText("previous App/MCP bridge");
+  await window.getByRole("button", { name: "Details for Mini App Builder", exact: true }).click();
+  const legacy = window.getByRole("region", { name: "Mini App Builder", exact: true });
+  await expect(legacy).toContainText("previous desktop App/MCP bridge");
   await expect(legacy.getByRole("button", { name: "Install", exact: true })).toHaveCount(0);
   await legacy.getByRole("button", { name: "Back to Marketplace", exact: true }).click();
 
