@@ -56,9 +56,17 @@ def main() -> None:
     repo = Path(__file__).resolve().parents[3]
     catalog_path = args.catalog.resolve(strict=True)
     catalog = json.loads(catalog_path.read_bytes())
-    documents = next(item for item in catalog["plugins"]
-                     if item["kind"] == "skill-pack" and item["name"] == "Documents")
-    plugin_id, version = documents["id"], documents["version"]
+    listings = {item["id"]: item for item in catalog["plugins"]}
+    official = {"documents", "github", "pdf", "presentations", "spreadsheets", "theme-presets"}
+    expected_ids = {f"duya-official.{name}" for name in official}
+    assert len(catalog["plugins"]) == 6 and set(listings) == expected_ids, sorted(listings)
+    assert all(item["availability"] == "installable" for item in listings.values()), listings
+    plugin_id = "duya-official.documents"
+    documents = listings[plugin_id]
+    github, theme = listings["duya-official.github"], listings["duya-official.theme-presets"]
+    assert documents["kind"] == github["kind"] == "skill-pack"
+    assert theme["kind"] == "sandbox-view"
+    version = documents["version"]
     cli = ["node", str(repo / "apps/cli/dist/index.js")]
     binary = Path(os.environ.get("DUYA_KERNELD_BIN", str(repo / "kernel/target/debug/duya-kerneld")))
     with tempfile.TemporaryDirectory(prefix="duya-market-terminal-") as temp:
@@ -80,11 +88,13 @@ def main() -> None:
             return result.stdout
 
         results = run("plugin", "marketplace", "list")
-        assert len(results.strip().splitlines()) == len(catalog["plugins"]), results
-        assert "migration required" in results
+        assert {line.split("\t", 1)[0] for line in results.strip().splitlines()} == expected_ids, results
+        assert "migration required" not in results
         assert plugin_id in run("plugin", "marketplace", "list", "word")
         assert documents["publisher"] in run("plugin", "marketplace", "show", plugin_id)
-        print("PASS CLI list, search, details and migration status", flush=True)
+        assert "skill-pack" in run("plugin", "marketplace", "show", github["id"])
+        assert "sandbox-view" in run("plugin", "marketplace", "show", theme["id"])
+        print("PASS CLI lists exactly six installable plug-ins, including GitHub and Workbench themes details", flush=True)
 
         daemon = subprocess.Popen(
             [str(binary), "serve", "--data-dir", str(root), "--socket", str(socket),
@@ -105,7 +115,19 @@ def main() -> None:
                                          stdin=slave, stdout=slave, stderr=slave, start_new_session=True)
             finally:
                 os.close(slave)
-            expect_terminal(master, child, "Type a message or / for commands")
+            session_ready = "Type a message or / for commands"
+            expect_terminal(master, child, session_ready)
+            for query, entry in (("pull request", github), ("color presets", theme)):
+                os.write(master, f"/marketplace {query}\r".encode())
+                expect_terminal(master, child, entry["name"])
+                os.write(master, b"\r")
+                # Diff-based terminal painting may omit unchanged ID punctuation.
+                expect_terminal(master, child, entry["description"].split(",", 1)[0].split(".")[0])
+                os.write(master, b"\x1b")
+                expect_terminal(master, child, "Search:")
+                os.write(master, b"\x1b")
+                expect_terminal(master, child, session_ready)
+            print("PASS PTY searches and opens the GitHub and Workbench themes details", flush=True)
             os.write(master, b"/marketplace word\r")
             expect_terminal(master, child, "Documents")
             os.write(master, b"\r")

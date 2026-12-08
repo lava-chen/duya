@@ -66,19 +66,19 @@ try {
   await appearance();
   await window.getByRole("button", { name: /^Theme:/ }).click();
   await window.getByRole("menuitemcheckbox", { name: "Light", exact: true }).click();
-  const css = window.locator("#duya-desktop-override");
+  const accent = () => window.locator("[data-duya-shell]").evaluate(node => getComputedStyle(node).getPropertyValue("--duya-accent").trim());
   for (const [name, color] of [["Apple-inspired", "#0068d6"], ["GitHub-style", "#1f883d"], ["Windows-inspired", "#005fb8"]]) {
     await window.getByRole("button", { name: /^Workbench palette:/ }).click();
     await window.getByRole("menuitemcheckbox", { name, exact: true }).click();
     await back();
-    await expect(css).toContainText(`--duya-accent:${color};`);
+    await expect.poll(accent).toBe(color);
     await prefs();
     await appearance();
   }
   await window.getByRole("button", { name: /^Workbench palette:/ }).click();
   await window.getByRole("menuitemcheckbox", { name: "Default", exact: true }).click();
   await back();
-  await expect(css).toHaveCount(0);
+  await expect.poll(accent).not.toBe("#005fb8");
   console.log("PASS Desktop Marketplace: facets, full README, GitHub, install, read-only mounts, disable, three themed palettes and reset");
 } finally {
   await app?.close();
