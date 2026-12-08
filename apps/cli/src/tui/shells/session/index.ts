@@ -29,6 +29,9 @@ function createSessionShellInstance(ctx: TuiShellContext): TuiShellInstance {
   let controller!: TuiController;
   controller = new TuiController({
     sessions: ctx.sessions,
+    listComposerResources:ctx.listComposerResources,
+    getPluginCommands:()=>ctx.registry.getCommands(),
+    resolveComposerInput: protocol=>ctx.registry.resolveComposerInput(protocol),
     harnessName: ctx.defaultHarnessName ?? "",
     defaultProtocol: ctx.defaultProtocol ?? null,
     defaultTraits: ctx.defaultTraits ? [...ctx.defaultTraits] : [],

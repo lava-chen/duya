@@ -8,6 +8,7 @@ import path from "node:path";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { ensureLocalHost, resolveKerneldBinary } from "@duya/client/host";
 import { encodeCodingInput, getAgentCommands, isSessionRunning } from "@duya/agent-coding/presentation";
+import { codingGrantPolicyChanges } from "../../../agents/coding/src/permissions.js";
 import type { ConversationStateEntryData } from "../../../agents/coding/src/protocol.js";
 import { bindCliAgentClientAction, resolveCliDistribution } from "./distribution.js";
 import { runJsonMode } from "./modes/json.js";
@@ -37,6 +38,7 @@ describe.skipIf(!kerneldExists)("Stage 2 Cross-Process CLI/TUI E2E", () => {
   let mockServer: http.Server;
   let mockBaseUrl: string;
   let releaseBackgroundHold: (() => void) | undefined;
+  let releasePermissionHold: (() => void) | undefined;
   let releaseCancelHold: (() => void) | null = null;
   const explorerToolNames: string[][] = [];
 
@@ -65,7 +67,7 @@ describe.skipIf(!kerneldExists)("Stage 2 Cross-Process CLI/TUI E2E", () => {
         : (content ?? []).map((part) => part.type === "text" ? part.text ?? "" : "").join("\n");
       // Runtime notices can append another user message after a tool result.
       // Match the test scenario rather than assuming the final user message is the prompt.
-      const scenarios = ["hold_background_turn", "ask_coding_question", "run_bash_trap", "steer_during_tool", "my_steer_note", "after_fork_prompt", "slow_cancel_turn", "multi_parent", "multi_child", "multi_reusable", "multi_second", "multi_cancel", "multi_budget_parent", "multi_approval_parent", "multi_approval_child", "multi_any"];
+      const scenarios = ["hold_background_turn", "ask_coding_question", "run_bash_trap", "live_permission_tool", "steer_during_tool", "my_steer_note", "after_fork_prompt", "slow_cancel_turn", "multi_parent", "multi_child", "multi_reusable", "multi_second", "multi_cancel", "multi_budget_parent", "multi_approval_parent", "multi_approval_child", "multi_any"];
       const lastUserIdx = messages.findLastIndex((m) => m.role === "user" && scenarios.some((scenario) => textOf(m.content).includes(scenario)));
       const lastUserText = lastUserIdx >= 0 ? textOf(messages[lastUserIdx]!.content) : "";
       // Compaction snapshots pin earlier user text; the newest scenario appears last.
@@ -185,8 +187,13 @@ describe.skipIf(!kerneldExists)("Stage 2 Cross-Process CLI/TUI E2E", () => {
           sendChunk({ choices: [{ delta: { content: "Answer received." } }] });
           sendChunk({ choices: [{ finish_reason: "stop", delta: {} }] });
         }
-      } else if (lastUser.includes("run_bash_trap")) {
+      } else if (lastUser === "run_bash_trap" || lastUser === "live_permission_tool") {
         if (toolsAfterUser === 0) {
+          if (lastUser === "live_permission_tool") {
+            const hold = new Promise<void>(resolve => { releasePermissionHold = resolve; });
+            sendChunk({ choices: [{ delta: { content: "Waiting to issue the tool." } }] });
+            await hold;
+          }
           sendChunk({
             choices: [
               {
@@ -473,6 +480,58 @@ describe.skipIf(!kerneldExists)("Stage 2 Cross-Process CLI/TUI E2E", () => {
       await host.dispose();
     }
   }, 35_000);
+
+  it("applies live session permissions without resolving an open approval", async () => {
+    const dist = resolveCliDistribution();
+    const host = await startHost(dist);
+    const hub = new UiSessionHub({ client: host.sessions.withPresentation(dist.presentation) });
+    const cwd = fs.mkdtempSync(path.join(tmpDir, "live-permissions-"));
+    const output = path.join(cwd, "trap.txt");
+    try {
+      const actorId = await hub.createAndFocus({
+        harnessSpec: { type: "template", name: dist.defaultHarnessName },
+        protocol: dist.defaultProtocol, traits: [...dist.defaultTraits], grants: dist.grants,
+        mounts: [{ virtual_path: "/workspace", host_path: cwd, mode: "read_write" }],
+      });
+      const session = hub.getActive()!;
+      const changePolicy = async (mode: "ask" | "auto-approve") => {
+        const { grants } = await session.readGrantPolicies!();
+        expect(await session.setGrantPolicies!(codingGrantPolicyChanges(grants, mode))).toEqual({ updated: true });
+      };
+      const beginHeldTurn = async () => {
+        releasePermissionHold = undefined;
+        await session.send(encodeCodingInput("live_permission_tool"));
+        await waitFor(() => releasePermissionHold && Object.values(session.store.getSnapshot().ephemeralByCallId)
+          .some(call => call.text.includes("Waiting to issue the tool.")), "held model stream");
+        expect(isSessionRunning(session.store.getSnapshot())).toBe(true);
+        return releasePermissionHold!;
+      };
+      let resume = await beginHeldTurn();
+      await changePolicy("auto-approve");
+      expect(isSessionRunning(session.store.getSnapshot())).toBe(true);
+      resume();
+      await waitFor(() => fs.existsSync(output) && !isSessionRunning(session.store.getSnapshot()), "auto-approved command and completed turn");
+      expect(session.store.getSnapshot().pendingTraps).toHaveLength(0);
+
+      fs.unlinkSync(output);
+      resume = await beginHeldTurn();
+      await changePolicy("ask");
+      resume();
+      const trap = await waitFor(() => session.store.getSnapshot().pendingTraps[0], "new command gated by the ask policy");
+      await changePolicy("auto-approve");
+      expect(fs.existsSync(output)).toBe(false);
+      expect(session.store.getSnapshot().pendingTraps.map(row => row.trap_id)).toContain(trap.trap_id);
+      await session.denyTrap(trap.trap_id);
+      await waitFor(() => !session.store.getSnapshot().pendingTraps.length && !isSessionRunning(session.store.getSnapshot()),
+        "explicit denial and completed turn");
+      expect(fs.existsSync(output)).toBe(false);
+      expect(hub.getActive()?.actorId).toBe(actorId);
+    } finally {
+      releasePermissionHold?.();
+      await hub.dispose();
+      await host.dispose();
+    }
+  });
 
   it("keeps a streaming Coding actor subscribed when another session takes focus", async () => {
     const dist = resolveCliDistribution();

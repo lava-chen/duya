@@ -1,4 +1,4 @@
-import { AttachableSelection, ConversationAttachment, isLocalAttachment } from "../../coding-attachments";
+import { AttachableSelection, ConversationAttachments, isLocalAttachment } from "../../coding-attachments";
 import { ThinkingBlock, ToolTimelineItem } from "@duya/ui/agent";
 import React, { type ReactNode } from "react";
 import {
@@ -109,8 +109,8 @@ export function createConversationUiExtension(): UiExtension {
                     steer
                   </span>
                 ) : null}
+                <ConversationAttachments actorId={entry.actor_id} attachments={attachments} hasText={Boolean(text)} />
                 {text && <UserMessageText markdown={ctx.markdown} source={text} />}
-                {attachments.map((ref, index) => <ConversationAttachment key={ref.uri + ":" + index} actorId={entry.actor_id} reference={ref} />)}
               </div>
             </div>
           );

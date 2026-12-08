@@ -206,6 +206,8 @@ export interface TuiExtensionCommand {
   readonly id: string;
   readonly description: string;
   readonly argument?: string;
+  /** Client commands are selected by ID, never routed as chat text. */
+  run?(context:{actorId:string;protocol:string|null;argument:string;showNotice(text:string):void}): Promise<void> | void;
 }
 
 export interface TuiKeybindingRegistration {
@@ -220,6 +222,7 @@ export interface TuiExtensionApi {
   registerProtocolTraits?(protocol: string, traits: ReadonlyArray<string>): void;
   registerProtocolExtension?<TState = unknown>(ext: import("./protocol-extension.js").TuiProtocolExtension<TState>): void;
   registerCommand?(cmd: TuiExtensionCommand): void;
+  registerComposerInput?(contribution: import("@duya/plugin/session").ComposerInputContribution): void;
   registerKeybinding?(kb: TuiKeybindingRegistration): void;
   registerMarkdownRenderer?(reg: MarkdownRendererRegistration): void;
   registerCodeFenceRenderer?(reg: CodeFenceRendererRegistration): void;

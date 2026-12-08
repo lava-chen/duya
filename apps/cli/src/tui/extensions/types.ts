@@ -65,6 +65,7 @@ export interface TuiHarnessChoice {
 
 export interface TuiShellContext {
   readonly sessions: PresentedHost["sessions"];
+  readonly listComposerResources?: (prefix:string) => Promise<readonly {resource:string}[]>;
   readonly protocolHost?: TuiProtocolHostClient;
   readonly reconnectProtocolHost?: () => Promise<TuiProtocolHostClient>;
   readonly modelProfiles: ReadonlyArray<{ id: string } & ReturnType<typeof formatModelProfileLabel>>;

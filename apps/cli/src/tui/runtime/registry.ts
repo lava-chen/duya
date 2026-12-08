@@ -1,3 +1,4 @@
+import type { ComposerInputContribution } from "@duya/plugin/session";
 import type {
   EphemeralCallState,
   InteractionPresentation,
@@ -134,6 +135,7 @@ export class TuiExtensionRegistry {
   private readonly themeOverrides: Array<Partial<AnsiPalette>> = [];
   private readonly protocolTraits = new Map<string, string[]>();
   private readonly commands: TuiExtensionCommand[] = [];
+  private readonly composerInputs = new Map<string,ComposerInputContribution>();
   private readonly keybindings: TuiKeybindingRegistration[] = [];
   private seq = 0;
 
@@ -149,6 +151,9 @@ export class TuiExtensionRegistry {
         this.protocolTraits.set(protocol, [...new Set([...prev, ...traits])]);
       },
       registerProtocolExtension: (protocolExt) => this.registerProtocolExtension(protocolExt),
+      registerComposerInput: contribution => {
+        if (!this.composerInputs.has(contribution.protocol)) this.composerInputs.set(contribution.protocol,contribution);
+      },
       registerCommand: (cmd) => this.commands.push(cmd),
       registerKeybinding: (kb) => this.keybindings.push(kb),
       registerMarkdownRenderer: (reg) => this.registerMarkdownRenderer(reg),
@@ -318,6 +323,8 @@ export class TuiExtensionRegistry {
   getThemeOverrides(): Partial<AnsiPalette> {
     return Object.assign({}, ...this.themeOverrides);
   }
+
+  resolveComposerInput(protocol:string|null) {return protocol?this.composerInputs.get(protocol):undefined;}
 
   getCommands(): readonly TuiExtensionCommand[] {
     return this.commands;

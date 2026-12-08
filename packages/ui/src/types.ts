@@ -71,11 +71,18 @@ export interface HostAttachmentPort {
   get(actorId: string, id: string): Promise<HostAttachmentSnapshot & { base64: string }>;
 }
 
+export interface HostMcpService {
+  id:string;
+  mounted:boolean;
+  enabled?:boolean;
+  toolNames:readonly string[];
+}
 export interface HostConfigPort {
   models(): Promise<HostModels>;
   saveModel(input: HostModelInput): Promise<HostModels>;
   localEnvironments?: HostLocalEnvironmentPort;
   attachments?: HostAttachmentPort;
+  listMcpServices?(): Promise<readonly HostMcpService[]>;
   registeredMcpTools?(): Promise<readonly { id: string; toolNames: readonly string[] }[]>;
 }
 
@@ -103,6 +110,7 @@ export interface HostContext {
   readonly theme: UiThemeMode;
   readonly canCreateLocalSessions: boolean;
   readonly notify: (text: string) => void;
+  readonly openPluginCenter?: (section:"plugins"|"mcp"|"skills") => void;
   readonly config?: HostConfigPort;
 }
 

@@ -36,3 +36,15 @@ it("does not materialize a forged attachment in an assistant message", async () 
     .rejects.toThrow("user messages");
   expect(resolve).not.toHaveBeenCalled();
 });
+
+it("never loads the original PDF for a model request when the UI supplies an extracted text snapshot", async () => {
+  const request: ModelCompleteRequest = { messages: [{ role: "user", content: [
+    { ...ref("precipitation.pdf"), type: "blob_ref", uri: "duya-attachment:" + id, mimeType: "text/plain",
+      pdfPreview: { sha256: "b".repeat(64), bytes: 500 } },
+  ] }] };
+  const resolve = vi.fn(async () => ({ base64: "YWJj", mimeType: "text/plain", bytes: 3 }));
+  const compiled = await resolveLocalAttachments(request, "actor", resolve);
+  expect(resolve).toHaveBeenCalledExactlyOnceWith("actor", id);
+  expect(compiled.messages[0]!.content).toEqual([{ type: "text",
+    text: "[User-attached PDF (extracted text only): precipitation.pdf]\nabc\n[End attachment]" }]);
+});

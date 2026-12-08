@@ -11,6 +11,11 @@ import { buildCodingGrants } from "../../permissions";
 import type { UiExtension } from "../extensions/types";
 import { activateUi, UiShellHost } from "./runtime/activation";
 
+if (!HTMLDialogElement.prototype.showModal) {
+  HTMLDialogElement.prototype.showModal = function () { this.setAttribute("open", ""); };
+  HTMLDialogElement.prototype.close = function () { this.removeAttribute("open"); };
+}
+
 afterEach(() => {
   cleanup();
 });
@@ -274,4 +279,50 @@ it("derives a title for an unopened historical session through a read-only previ
   expect(readSession).toHaveBeenCalledExactlyOnceWith("legacy");
   expect(close).toHaveBeenCalledOnce();
   expect(onSelectSession).not.toHaveBeenCalled();
+});
+
+it.each(["streaming", "approval"] as const)("changes permissions without waiting for the current %s", async (phase) => {
+  const actorId = "active-coding";
+  const store = fixtureSessionStore(actorId, "duya.coding/v1", "ACTIVE", ["duya.conversation/v1"]);
+  const projection = store.getSnapshot();
+  projection.turnStatus = "streaming";
+  if (phase === "approval") {
+    projection.pendingTraps = [{
+      actor_id: actorId, trap_id: "pending", status: "OPEN", kind: "permission_approval",
+      resource: "/process", action: "run", epoch: 1, created_at_ms: 1,
+      effect_key: "effect", request_hash: "hash", prompt: {},
+    }];
+  }
+  let grants = buildCodingGrants().map((grant, i) => ({
+    ...grant, actor_id: actorId, grant_id: String(i), revoked_at_ms: null, created_at_ms: 1,
+  }));
+  const approveTrap = vi.fn();
+  const denyTrap = vi.fn();
+  const write = vi.fn(async (policies: Record<string, typeof grants[number]["policy"]>) => {
+    grants = grants.map(grant => ({ ...grant, policy: policies[grant.grant_id] ?? grant.policy }));
+    return { updated: true };
+  });
+  const hub = fixtureSessionHub(() => ({
+    actorId, store, send: vi.fn(), approveTrap, denyTrap,
+    readGrantPolicies: async () => ({ grants, editable: true }), setGrantPolicies: write,
+  }));
+  await hub.openOrFocus(actorId);
+  render(<UiShellHost hub={hub} activated={activateUi({})} />);
+
+  const trigger = screen.getByRole("button", { name: "Permission mode" });
+  await waitFor(() => expect(trigger.textContent).toBe("Ask for approval"));
+  fireEvent.click(trigger);
+  fireEvent.click(await screen.findByRole("menuitemcheckbox", { name: /Auto-approve/i }));
+  expect(write).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByRole("button", { name: "Enable auto-approval", exact: true }));
+  await waitFor(() => expect(trigger.textContent).toBe("Auto-approve"));
+
+  fireEvent.click(trigger);
+  fireEvent.click(await screen.findByRole("menuitemcheckbox", { name: /Ask for approval/i }));
+  await waitFor(() => expect(trigger.textContent).toBe("Ask for approval"));
+  expect(write).toHaveBeenCalledTimes(2);
+  expect(approveTrap).not.toHaveBeenCalled();
+  expect(denyTrap).not.toHaveBeenCalled();
+  if (phase === "approval") expect(screen.getByRole("button", { name: "Allow once" })).toBeTruthy();
+  expect(projection.turnStatus).toBe("streaming");
 });

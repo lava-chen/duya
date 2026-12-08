@@ -11,6 +11,11 @@ import {
   type EditorEvent,
   type WritingMemory,
 } from "../protocol.js";
+import { NotebookScheduler } from "./scheduler.js";
+import { requestNotebookReview } from "./notebook-model.js";
+import { runNeuralReflex } from "./neural-reflex.js";
+import { runSemanticGardener, SEMANTIC_GARDENER_OUTPUT_SCHEMA } from "./semantic-gardener.js";
+import { findMarkdownProtectedRanges } from "./doc-state-mirror.js";
 import { runParagraphReflex, runWholeDocGardener } from "./local-reflex.js";
 
 const MEMORY_PATH = ".duya/writing-memory.json";
@@ -141,7 +146,30 @@ async function handleEvent(
 
     case "doc.save": {
       const vfs = createVirtualFsClient(conn);
-      await vfs.write(event.doc_id, event.content, { createParents: true });
+      if (!event.guard) {
+        await vfs.write(event.doc_id, event.content, { createParents: true });
+        break;
+      }
+      const path = event.doc_id;
+      let ok = false;
+      let reason = "invalid_path";
+      if (/\.md$/i.test(path) && !/[\\\0]/.test(path)
+        && path.split("/").every(part => part.length > 0 && part !== "." && part !== ".." && !part.startsWith("."))) {
+        try {
+          // Use the driver's wire spelling until the published VFS wrapper
+          // normalizes its if_absent option to must_not_exist.
+          const write = await conn.invoke("/fs", "write", {
+            path: `/workspace/${path}`, data: event.content, encoding: "utf8", create_parents: false,
+            precondition: event.guard.etag === null
+              ? { mode: "must_not_exist" } : { mode: "if_match", etag: event.guard.etag },
+          }, { idempotencyKey: `notebook-vault:${event.guard.id}`, onTrap: "return_pending" });
+          ok = write.effect_status === "settled";
+          if (!ok) reason = "write_not_settled";
+        } catch (error) {
+          reason = error instanceof Error ? error.message : "write_failed";
+        }
+      }
+      await emitJournal(conn, state, "notebook.vault.saved", { id: event.guard.id, ok, ...(!ok ? { reason } : {}) });
       break;
     }
   }
@@ -155,16 +183,60 @@ export async function runNotebookHarness(): Promise<void> {
     memory: await loadMemory(conn),
   };
   const inFlightControllers = new Map<string, AbortController>();
-
+  const scheduler = new NotebookScheduler(async (event, signal) => {
+    if (event.model_profile && !boot.grants.some(grant =>
+      grant.resource_pattern === `/models/${event.model_profile}` && grant.actions.includes("complete")
+      && grant.policy === "allow" && grant.revoked_at_ms === null
+      && (grant.expires_at_ms === null || grant.expires_at_ms > Date.now()))) {
+      return { suggestions: [], unavailable: true };
+    }
+    if (event.tier === "fast") {
+      return runNeuralReflex(event, (input, abort) => requestNotebookReview(conn, "fast", input, abort, event.request_id, event.model_profile), signal);
+    }
+    const lines = event.snapshot.split("\n");
+    const ranges = findMarkdownProtectedRanges(event.snapshot);
+    let offset = 0;
+    const focus = lines.findIndex(line => {
+      const from = offset;
+      offset += line.length + 1;
+      return /^\s*(?:\/\/ai|\?\?)\s+\S/.test(line) && !ranges.some(range => range.from < offset - 1 && range.to > from);
+    });
+    const prefixLines = lines.slice(0, Math.floor(lines.length / 2));
+    const suggestions = await runSemanticGardener({ docId: event.doc_id, rev: event.rev, fullText: event.snapshot,
+      profile: { version: 1, evidence: [], dismissals: [], promoted: event.preferred_review_kinds ?? [] },
+      stableDocumentPrefix: prefixLines.length ? `${prefixLines.join("\n")}\n` : undefined,
+      intent: focus < 0 ? { kind: "review" } : { kind: "inline_draft", lineNumber: focus + 1, anchor: lines[focus] },
+    }, async (messages, abort, prefix) => JSON.stringify(await requestNotebookReview(conn, "slow", {
+      system: messages[0].content, prefix, text: messages[1].content, schema: SEMANTIC_GARDENER_OUTPUT_SCHEMA,
+    }, abort, event.request_id, event.model_profile)), signal);
+    return { suggestions: suggestions.map(item => ({ ...item, anchor: lines[item.line_number - 1],
+      category: item.kind, draft: item.inline_draft })) };
+  });
+  let journal = Promise.resolve();
+  const serial = (action: () => Promise<void>) => {
+    const next = journal.then(action);
+    journal = next.catch(() => {});
+    return next;
+  };
   await emitJournal(conn, state, "notebook.status", { status: "idle" });
-
   while (!conn.abortSignal.aborted) {
     const msg = await conn.receive({ timeoutMs: 30_000 });
     if (!msg) continue;
     const event = parseEditorEvent(msg.payload);
+    // Audits are tied to a live editor snapshot; do not replay stale requests after restart.
+    await serial(async () => {
+      const result = await conn.commit({ expectedCheckpointSeq: state.cpSeq, ackedSeqs: [msg.seq] });
+      state.cpSeq = result.cp_seq;
+    });
     if (!event) continue;
-    await handleEvent(conn, event, state, inFlightControllers);
+    if (event.type === "editor.cancel_audit") scheduler.cancel(event.request_id);
+    else if (event.type === "editor.audit") {
+      void scheduler.submit(event, conn.abortSignal).then(result => {
+        if (result) return serial(() => emitJournal(conn, state, "notebook.audit.completed", result as unknown as JsonValue));
+      }).catch(() => {});
+    } else await serial(() => handleEvent(conn, event, state, inFlightControllers));
   }
+  await journal;
 }
 
 const isEntrypoint =

@@ -5,10 +5,10 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::{fs, os::unix::fs::DirBuilderExt, path::Path};
 
-const IMAGE_LIMIT: usize = 1_048_576;
+const BINARY_LIMIT: usize = 1_048_576;
 const TEXT_LIMIT: usize = 65_536;
 const ACTOR_QUOTA: u64 = 64 * 1_048_576;
-const MAX_ENCODED: usize = IMAGE_LIMIT.div_ceil(3) * 4;
+const MAX_ENCODED: usize = BINARY_LIMIT.div_ceil(3) * 4;
 
 pub(crate) fn is_actor_id(actor: &str) -> bool {
     actor
@@ -53,8 +53,9 @@ pub(super) fn put(root: &Path, input: &Value) -> Result<Value, KernelError> {
         .decode(encoded)
         .map_err(|_| super::invalid("Malformed attachment content"))?;
     let valid = match mime {
-        "image/png" => bytes.len() <= IMAGE_LIMIT && bytes.starts_with(b"\x89PNG\r\n\x1a\n"),
-        "image/jpeg" => bytes.len() <= IMAGE_LIMIT && bytes.starts_with(&[0xff, 0xd8, 0xff]),
+        "image/png" => bytes.len() <= BINARY_LIMIT && bytes.starts_with(b"\x89PNG\r\n\x1a\n"),
+        "image/jpeg" => bytes.len() <= BINARY_LIMIT && bytes.starts_with(&[0xff, 0xd8, 0xff]),
+        "application/pdf" => bytes.len() <= BINARY_LIMIT && bytes.starts_with(b"%PDF-"),
         "text/plain" => {
             bytes.len() <= TEXT_LIMIT && !bytes.contains(&0) && std::str::from_utf8(&bytes).is_ok()
         }
@@ -62,7 +63,7 @@ pub(super) fn put(root: &Path, input: &Value) -> Result<Value, KernelError> {
     };
     if !valid || bytes.is_empty() {
         return Err(super::invalid(
-            "Only PNG/JPEG up to 1 MiB or UTF-8 text up to 64 KiB are supported",
+            "Only PNG, JPEG, or PDF up to 1 MiB or UTF-8 text up to 64 KiB are supported",
         ));
     }
     let id = format!("{:x}", Sha256::digest(&bytes));
@@ -128,6 +129,28 @@ pub(super) fn get(root: &Path, input: &Value) -> Result<Value, KernelError> {
 mod tests {
     use super::*;
     const ACTOR: &str = "act_01ARZ3NDEKTSV4RRFFQ69G5FAV";
+    #[test]
+    fn pdf_requires_header_and_stays_actor_scoped() {
+        let root = tempfile::tempdir().unwrap();
+        let input = json!({
+            "actorId": ACTOR, "mimeType": "application/pdf", "base64": STANDARD.encode("%PDF-1.7\nfixture")
+        });
+        let saved = put(root.path(), &input).unwrap();
+        assert_eq!(
+            get(root.path(), &json!({"actorId":ACTOR,"id":saved["id"]})).unwrap()["mimeType"],
+            "application/pdf"
+        );
+        assert!(
+            get(
+                root.path(),
+                &json!({"actorId":"act_01ARZ3NDEKTSV4RRFFQ69G5FAW","id":saved["id"]})
+            )
+            .is_err()
+        );
+        assert!(
+            put(root.path(), &json!({"actorId": ACTOR, "mimeType": "application/pdf", "base64": STANDARD.encode("<html>")})).is_err()
+        );
+    }
     #[test]
     fn immutable_and_actor_scoped() {
         let root = tempfile::tempdir().unwrap();

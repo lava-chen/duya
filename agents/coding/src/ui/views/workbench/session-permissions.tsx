@@ -18,8 +18,8 @@ function readMode(grants: CapabilityGrant[]): CodingPermissionMode | null {
 
 const causeMessage = (error: unknown) => error instanceof Error ? error.message : String(error);
 
-export function SessionPermissionMenu({ session, zh, blocked }: {
-  session: PermissionSession; zh: boolean; blocked: boolean;
+export function SessionPermissionMenu({ session, zh }: {
+  session: PermissionSession; zh: boolean;
 }) {
   const [status, setStatus] = useState<{ mode: CodingPermissionMode | null; editable: boolean }>();
   const [error, setError] = useState("");
@@ -53,7 +53,7 @@ export function SessionPermissionMenu({ session, zh, blocked }: {
   }, [refresh]);
 
   async function update(mode: CodingPermissionMode) {
-    if (!read || !write || changing.current || blocked || status?.editable !== true) return;
+    if (!read || !write || changing.current || status?.editable !== true) return;
     changing.current = true;
     const request = ++requestSequence.current;
     setBusy(true);
@@ -82,23 +82,22 @@ export function SessionPermissionMenu({ session, zh, blocked }: {
       trigger={<><span>{selected}</span><Icon name="chevronDown" size="sm" /></>}>
       <MenuSectionLabel>{t("Permission mode", "权限模式")}</MenuSectionLabel>
       {(["ask", "auto-approve"] as const).map(mode =>
-        <MenuItem key={mode} checked={status?.mode === mode} disabled={busy || blocked || !write || status?.editable !== true}
+        <MenuItem key={mode} checked={status?.mode === mode} disabled={busy || !write || status?.editable !== true}
           onClick={() => { if (mode !== status?.mode) mode === "auto-approve" ? setConfirm(true) : void update(mode); }}>
           <span className={styles.modeText}>{labels[mode]}<small>{mode === "ask"
-            ? t("Ask before running Shell or MCP tools.", "运行终端命令或 MCP 工具前询问。")
-            : t("Run Shell and MCP tools without asking.", "运行终端命令或 MCP 工具时不再询问。")}</small></span>
+            ? t("Ask before new Shell or MCP calls.", "后续终端命令或 MCP 调用前询问。")
+            : t("Run new Shell and MCP calls without asking.", "后续终端命令和 MCP 调用不再询问。")}</small></span>
         </MenuItem>)}
-      {blocked && <div className={styles.notice}>{t("Finish this turn before changing the mode.", "本轮结束后可以切换模式。")}</div>}
       {status?.editable === false && <div className={styles.notice}>{t("This Kernel does not support changing modes.", "当前 Kernel 不支持切换模式。")}</div>}
       {!status && !error && <div className={styles.notice} role="status">{t("Checking Kernel…", "正在检查 Kernel…")}</div>}
       {error && <div className={styles.notice} role="alert">{error}</div>}
     </Menu>
     {confirm && <Dialog onClose={() => setConfirm(false)} title={t("Enable auto-approval?", "启用自动批准？")}>
-      <p>{t("Shell and MCP tools in this session will run without asking. The Kernel sandbox and other restrictions remain in effect.",
-        "此会话中的终端命令和 MCP 工具将不再逐次询问。Kernel 沙箱及其他限制仍然生效。")}</p>
+      <p>{t("New Shell and MCP calls will run without asking. Pending approvals still need a decision. The Kernel sandbox and other restrictions stay in effect.",
+        "此会话中后续发起的终端命令和 MCP 调用不再逐次询问。已提交的审批仍需单独处理，Kernel 沙箱及其他限制不变。")}</p>
       <div className={styles.actions}>
         <Button onClick={() => setConfirm(false)}>{t("Cancel", "取消")}</Button>
-        <Button disabled={blocked || busy} onClick={() => { void update("auto-approve"); }}>{t("Enable auto-approval", "启用自动批准")}</Button>
+        <Button disabled={busy} onClick={() => { void update("auto-approve"); }}>{t("Enable auto-approval", "启用自动批准")}</Button>
       </div>
     </Dialog>}
   </span>;

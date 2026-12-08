@@ -46,3 +46,18 @@ it("attaches only the selected file text to that actor's draft", async () => {
     source: { kind: "workspace_selection", path: "b.txt" }, bytes: 6,
   }]));
 });
+
+it("saves the original PDF for preview and gives the message only the extracted text reference", async () => {
+  const file = new File(["%PDF-1.7"], "report.pdf", { type: "application/pdf" });
+  const binary = new TextEncoder().encode("%PDF-1.7");
+  Object.defineProperty(file, "arrayBuffer", { value: async () => binary.buffer });
+  const [draft] = appendAttachments([], [file], false);
+  const pdf = "a".repeat(64), modelText = "b".repeat(64);
+  const put = vi.fn(async (_actor, mimeType, base64) => ({ id: mimeType === "application/pdf" ? pdf : modelText,
+    mimeType, bytes: atob(base64).length }));
+  const [ref] = await uploadCodingAttachments({ put, get: vi.fn() }, "actor", [draft!],
+    new Map([[draft!.key, new TextEncoder().encode("[Page 1]\nRainfall")]]));
+  expect(ref).toMatchObject({ uri: "duya-attachment:" + modelText, mimeType: "text/plain", name: "report.pdf",
+    pdfPreview: { sha256: pdf, bytes: binary.length } });
+  expect(put.mock.calls.map(call => call[1])).toEqual(["application/pdf", "text/plain"]);
+});

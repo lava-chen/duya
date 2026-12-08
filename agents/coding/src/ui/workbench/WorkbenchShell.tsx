@@ -449,6 +449,10 @@ export function WorkbenchShell(props: WorkbenchShellProps) {
         <main className={styles.stage} inert={railVisible && isWidePane && widePaneExpanded}>
           {stage?.render({
             ...props,
+            composerCommands: commands.flatMap(command=>command.run?[{
+              name:command.id,description:command.localizeDescription?.(locale)??command.description,
+              source:"UI plugin",argument:command.argument,run:async(argument:string)=>{await command.run?.(workbenchCtx,argument);},
+            }]:[]),
             workspaceMeta: { name: workspaceName, branch, environment: labels.localWorkspace },
             openPanel: (pageId, params) => { workbenchCtx.openPanel(pageId, undefined, params); },
           }) ?? null}

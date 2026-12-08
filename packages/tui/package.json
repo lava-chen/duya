@@ -34,7 +34,8 @@
     "test": "vitest run"
   },
   "dependencies": {
-    "@duya-ai/protocol": "^0.1.0"
+    "@duya-ai/protocol": "^0.1.0",
+    "@duya/plugin": "^0.1.0"
   },
   "devDependencies": {
     "@types/node": "^22.10.0",

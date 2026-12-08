@@ -75,8 +75,19 @@ async function withModelCatalog(models: Models): Promise<Models> {
 export function configuration(kernel: KernelClient, target: "desktop" | "web") {
   const models = () => kernel.call<Models>("config.models.list", {});
   const saveModel = (input: ModelInput) => kernel.call<Models>("config.models.save", input);
+  const mcp = async () => {
+    const [{ resources }, configured] = await Promise.all([
+      kernel.call<{ resources: { resource: string }[] }>("resources.list", { prefix: mcpPrefix }),
+      kernel.call<ConfiguredMcp[]>("config.mcp.list", {}).catch((error: unknown) => {
+        if ((error as KernelClientError | undefined)?.message === "Unknown configuration operation") return [];
+        throw error;
+      }),
+    ]);
+    return mergeMcp(mountedMcp(resources), configured);
+  };
   const agentModels: HostConfigPort = {
     models: () => models().then(withModelCatalog),
+    listMcpServices: mcp,
     registeredMcpTools: async () => {
       const { resources } = await kernel.call<{ resources: { resource: string }[] }>("resources.list", { prefix: mcpPrefix });
       return mountedMcp(resources);
@@ -92,16 +103,7 @@ export function configuration(kernel: KernelClient, target: "desktop" | "web") {
     },
   };
   return {
-    mcp: async () => {
-      const [{ resources }, configured] = await Promise.all([
-        kernel.call<{ resources: { resource: string }[] }>("resources.list", { prefix: mcpPrefix }),
-        kernel.call<ConfiguredMcp[]>("config.mcp.list", {}).catch((error: unknown) => {
-          if ((error as KernelClientError | undefined)?.message === "Unknown configuration operation") return [];
-          throw error;
-        }),
-      ]);
-      return mergeMcp(mountedMcp(resources), configured);
-    },
+    mcp,
     pluginSkills: () => kernel.call<PluginSkill[]>("config.skills.list", {}).catch((error: unknown) => {
       if ((error as KernelClientError | undefined)?.message === "Unknown configuration operation") return [];
       throw error;

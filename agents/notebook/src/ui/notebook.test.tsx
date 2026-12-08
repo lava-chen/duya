@@ -1,14 +1,14 @@
 // @vitest-environment jsdom
 import React from "react";
 import { describe, expect, it, vi } from "vitest";
-import { render, screen, fireEvent } from "@testing-library/react";
+import { act, render, screen, fireEvent, waitFor } from "@testing-library/react";
 import { EditorState } from "@codemirror/state";
 import { EditorView } from "@codemirror/view";
 import { history, undo } from "@codemirror/commands";
 import type { HostContext } from "@duya/ui";
 import { NotebookView } from "./index.js";
-import { applyGardenerPatchToView, shimmerField } from "./cm-live-preview.js";
-import type { GardenerPatch } from "../protocol.js";
+import { applyGardenerPatchToView, createHotColdZonePlugin, shimmerField } from "./cm-live-preview.js";
+import type { NeuralAuditEvent, NeuralAuditResult, GardenerPatch } from "../protocol.js";
 
 function createMockHost(): HostContext {
   return {
@@ -29,10 +29,17 @@ function createMockHost(): HostContext {
   };
 }
 
+async function typeAndEnter(view: EditorView, input: string): Promise<void> {
+  await act(async () => {
+    view.dispatch({ changes: { from: 0, to: view.state.doc.length, insert: input }, selection: { anchor: input.length } });
+    view.dispatch({ changes: { from: input.length, insert: "\n" }, selection: { anchor: input.length + 1 } });
+  });
+}
+
 describe("NotebookView UI & CodeMirror harness", () => {
   it("renders Obsidian-like vault, single-paper canvas, ambient indicator, and CodeMirror editor", () => {
     const { container, unmount } = render(<NotebookView host={createMockHost()} />);
-    expect(screen.getByLabelText("Vault notes")).toBeTruthy();
+    expect(screen.getByLabelText("笔记库")).toBeTruthy();
     expect(screen.getByLabelText("笔记标题")).toBeTruthy();
     expect(screen.getByText("就绪")).toBeTruthy();
     expect(container.querySelector(".cm-editor")).toBeTruthy();
@@ -40,6 +47,151 @@ describe("NotebookView UI & CodeMirror harness", () => {
     fireEvent.click(screen.getByLabelText("新建笔记"));
     const titleInput = screen.getByLabelText("笔记标题") as HTMLInputElement;
     expect(titleInput.value).toBe("未命名笔记");
+    unmount();
+  });
+
+  it("mounts the vault in the host sidebar when one is provided", () => {
+    const sidebarMount = document.createElement("div");
+    const host = createMockHost();
+    const hostWithSidebar = { ...host, sidebar: { mount: sidebarMount, reportNavigation: vi.fn() } };
+    const { container, unmount } = render(<NotebookView host={hostWithSidebar} />);
+
+    expect(screen.queryByRole("button", { name: "切换笔记列表" })).toBeNull();
+    expect(sidebarMount.querySelector('[aria-label="笔记库"]')).toBeTruthy();
+    expect(container.querySelector('[aria-label="笔记库"]')).toBeNull();
+    expect(container.querySelector(".cm-editor")).toBeTruthy();
+    unmount();
+    expect(sidebarMount.childElementCount).toBe(0);
+  });
+
+  it("runs Tier 0 after Enter without opening any model session", async () => {
+    localStorage.clear();
+    const list = vi.fn(async () => []);
+    const host = createMockHost();
+    const { container, unmount } = render(<NotebookView host={{ ...host, sessions: {
+      withPresentation: () => ({ listSessionSummaries: list }),
+    } as unknown as HostContext["sessions"] }} />);
+    const view = EditorView.findFromDOM(container.querySelector(".cm-editor") as HTMLElement)!;
+    await typeAndEnter(view, "调用API进行文本处理");
+    expect(view.state.doc.toString()).toBe("调用 API 进行文本处理\n");
+    expect(list).not.toHaveBeenCalled();
+    unmount();
+  });
+
+  it("requires consent and sends Tier 1 the applied Tier 0 snapshot", async () => {
+    localStorage.clear();
+    const listSessionSummaries = vi.fn(async () => []);
+    const createSession = vi.fn(async () => ({ actor_id: "notebook" }));
+    const send = vi.fn(async (_message: unknown) => {});
+    const openSession = vi.fn(async () => ({ send, close: async () => {}, store: { subscribe: () => () => {} } }));
+    const host = createMockHost();
+    const { container, unmount } = render(<NotebookView host={{ ...host, canCreateLocalSessions: true, sessions: {
+      withPresentation: () => ({ listSessionSummaries, createSession, openSession }),
+    } as unknown as HostContext["sessions"] }} />);
+    fireEvent.click(screen.getByRole("button", { name: "启用 AI" }));
+    expect(listSessionSummaries).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole("button", { name: "同意并启用" }));
+    await waitFor(() => expect(openSession).toHaveBeenCalledWith("notebook"));
+    const view = EditorView.findFromDOM(container.querySelector(".cm-editor") as HTMLElement)!;
+    await typeAndEnter(view, "调用API进行文本处理");
+    await waitFor(() => expect(send).toHaveBeenCalledWith(expect.objectContaining({ type: "editor.audit", tier: "fast",
+      snapshot: "调用 API 进行文本处理\n", rev: 3, line: 1 })), { timeout: 1500 });
+    const sent = send.mock.calls[0][0] as NeuralAuditEvent;
+    fireEvent.click(screen.getByRole("button", { name: "关闭 AI" }));
+    expect(send).toHaveBeenCalledWith({ type: "editor.cancel_audit", request_id: sent.request_id });
+    unmount();
+  });
+
+  it("waits for a whole Markdown paragraph, then reviews it even while typing into the next block", async () => {
+    localStorage.clear();
+    const send = vi.fn(async (_message: unknown) => {});
+    let notify = () => {};
+    let results: NeuralAuditResult[] = [];
+    const host = createMockHost();
+    const { container, unmount } = render(<NotebookView host={{ ...host, canCreateLocalSessions: true, sessions: {
+      withPresentation: () => ({ listSessionSummaries: async () => [], createSession: async () => ({ actor_id: "notebook" }),
+        openSession: async () => ({ send, close: async () => {}, store: {
+          getSnapshot: () => ({ auditResults: results }), subscribe: (listener: () => void) => { notify = listener; return () => {}; },
+        } }),
+      }),
+    } as unknown as HostContext["sessions"] }} />);
+    fireEvent.click(screen.getByRole("button", { name: "启用 AI" }));
+    fireEvent.click(screen.getByRole("button", { name: "同意并启用" }));
+    await waitFor(() => expect(screen.queryByText("连接中")).toBeNull());
+
+    const editor = EditorView.findFromDOM(container.querySelector(".cm-editor") as HTMLElement)!;
+    const prose = "开始讲解\nUse x^2 here";
+    await act(async () => {
+      editor.dispatch({ changes: { from: 0, to: editor.state.doc.length, insert: prose }, selection: { anchor: prose.length } });
+      editor.dispatch({ selection: { anchor: 1 } }); // Move across a physical line, but not out of the block.
+      await new Promise(resolve => setTimeout(resolve, 1300));
+    });
+    expect(send).not.toHaveBeenCalled();
+    await act(async () => {
+      editor.dispatch({ selection: { anchor: prose.length } });
+      editor.dispatch({ changes: { from: prose.length, insert: "\n\n" }, selection: { anchor: prose.length + 2 } });
+    });
+    await waitFor(() => expect(send).toHaveBeenCalledWith(expect.objectContaining({ type: "editor.audit", tier: "fast",
+      line: 1, line_end: 2 })), { timeout: 1600 });
+    const event = send.mock.calls[0][0] as NeuralAuditEvent;
+    await act(async () => {
+      editor.dispatch({ changes: { from: editor.state.doc.length, insert: "新的段落" }, selection: { anchor: editor.state.doc.length + 4 } });
+      results = [{ request_id: event.request_id, suggestions: [], patch: { patch_id: "mock",
+        doc_id: event.doc_id, base_rev: event.rev, block_id: "line-1", tier: "L1_SILENT",
+        edits: [{ from_offset: prose.indexOf("x^2"), to_offset: prose.indexOf("x^2") + "x^2".length,
+          expected_text: "x^2", replacement: "$x^2$", category: "latex" }],
+      } }];
+      notify();
+    });
+    expect(editor.state.doc.toString()).toBe("开始讲解\nUse $x^2$ here\n\n新的段落");
+    expect(editor.state.doc.lineAt(editor.state.selection.main.head).text).toBe("新的段落");
+    const marks: string[] = [];
+    editor.state.field(shimmerField).between(0, editor.state.doc.length, (from, to) => {
+      marks.push(editor.state.doc.sliceString(from, to));
+    });
+    expect(marks).toEqual(["$x^2$"]);
+    unmount();
+  });
+
+  it("does not drop a cold paragraph when typing resumes before its settle timer", () => {
+    vi.useFakeTimers();
+    const onBlockSettled = vi.fn();
+    const editor = new EditorView({ state: EditorState.create({
+      doc: "First\n\nSecond",
+      extensions: [createHotColdZonePlugin({
+        onRevisionChange() {}, onBlockSettled, onDocIdle() {}, onCursorEnterBlock() {},
+      })],
+    }) });
+    try {
+      editor.dispatch({ changes: { from: 5, insert: " paragraph" }, selection: { anchor: 15 } });
+      editor.dispatch({ selection: { anchor: editor.state.doc.length } });
+      editor.dispatch({ changes: { from: editor.state.doc.length, insert: " paragraph" },
+        selection: { anchor: editor.state.doc.length + 10 } });
+      vi.advanceTimersByTime(1250);
+      expect(onBlockSettled).toHaveBeenCalledTimes(1);
+      expect(onBlockSettled).toHaveBeenCalledWith(expect.objectContaining({ targetText: "First paragraph", firstLine: 1 }));
+    } finally {
+      editor.destroy();
+      vi.useRealTimers();
+    }
+  });
+
+  it("uses Enter to split a prose paragraph, Shift+Enter for a soft break, and leaves fenced code alone", () => {
+    localStorage.clear();
+    const { container, unmount } = render(<NotebookView host={createMockHost()} />);
+    const editor = EditorView.findFromDOM(container.querySelector(".cm-editor") as HTMLElement)!;
+    const reset = (source: string, anchor: number) => {
+      act(() => editor.dispatch({ changes: { from: 0, to: editor.state.doc.length, insert: source }, selection: { anchor } }));
+    };
+    reset("a short paragraph", 7);
+    fireEvent.keyDown(editor.contentDOM, { key: "Enter", code: "Enter" });
+    expect(editor.state.doc.toString()).toBe("a short\n\n paragraph");
+    reset("a short paragraph", 7);
+    fireEvent.keyDown(editor.contentDOM, { key: "Enter", code: "Enter", shiftKey: true });
+    expect(editor.state.doc.toString()).toBe("a short\n paragraph");
+    reset("```js\nconst x = 1;\n```", 18);
+    fireEvent.keyDown(editor.contentDOM, { key: "Enter", code: "Enter" });
+    expect(editor.state.doc.toString()).toBe("```js\nconst x = 1;\n\n```");
     unmount();
   });
 
@@ -119,4 +271,96 @@ describe("NotebookView UI & CodeMirror harness", () => {
     view.destroy();
     parent.remove();
   });
+});
+
+it("queues a just-finished paragraph while another fast review is still running", async () => {
+  localStorage.clear();
+  const requests: NeuralAuditEvent[] = [];
+  let onResult = () => {};
+  let results: NeuralAuditResult[] = [];
+  const host = createMockHost();
+  const { container, unmount } = render(<NotebookView host={{ ...host, canCreateLocalSessions: true, sessions: {
+    withPresentation: () => ({
+      listSessionSummaries: async () => [], createSession: async () => ({ actor_id: "model" }),
+      openSession: async () => ({ close: async () => {}, send: async (value: NeuralAuditEvent) => {
+        if (value.type === "editor.audit") requests.push(value);
+      }, store: { getSnapshot: () => ({ auditResults: results }),
+        subscribe: (callback: () => void) => { onResult = callback; return () => {}; },
+      } }),
+    }),
+  } as unknown as HostContext["sessions"] }} />);
+  try {
+    fireEvent.click(screen.getByRole("button", { name: "启用 AI" }));
+    fireEvent.click(screen.getByRole("button", { name: "同意并启用" }));
+    await waitFor(() => expect(screen.getByText("就绪")).toBeTruthy());
+    const view = EditorView.findFromDOM(container.querySelector(".cm-editor") as HTMLElement)!;
+    await typeAndEnter(view, "A first complete paragraph");
+    await waitFor(() => expect(requests).toHaveLength(1));
+    await act(async () => {
+      const tail = view.state.doc.length;
+      const next = "\nA second complete paragraph";
+      view.dispatch({ changes: { from: tail, insert: next }, selection: { anchor: tail + next.length } });
+      const end = view.state.doc.length;
+      view.dispatch({ changes: { from: end, insert: "\n\n" }, selection: { anchor: end + 2 } });
+      await new Promise(resolve => setTimeout(resolve, 450));
+    });
+    expect(requests).toHaveLength(1);
+    await act(async () => {
+      results = [{ request_id: requests[0].request_id, suggestions: [] }];
+      onResult();
+    });
+    await waitFor(() => expect(requests).toHaveLength(2), { timeout: 3000 });
+    const second = requests[1];
+    expect(second.snapshot.split("\n")[second.line - 1]).toBe("A second complete paragraph");
+  } finally { unmount(); }
+});
+
+it("selects a configured model inside Notebook, grants only that profile, and routes newly consented requests", async () => {
+  localStorage.clear();
+  const createSession = vi.fn(async () => ({ actor_id: "chosen" }));
+  const send = vi.fn(async (_event: unknown) => {});
+  const saveModel = vi.fn();
+  const host = createMockHost();
+  const { container } = render(<NotebookView host={{ ...host, canCreateLocalSessions: true,
+    config: { models: async () => ({
+      profiles: [
+        { id: "writing", modelId: "Writer", providerId: "example", accountId: "active" },
+        { id: "review", modelId: "Reviewer", providerId: "example", accountId: "active" },
+        { id: "logged-out", modelId: "Unavailable", providerId: "example", accountId: "inactive" },
+        { id: "text-only", modelId: "Text only", providerId: "example", accountId: "active" },
+      ],
+      accounts: [{ accountId: "active", providerId: "example", label: "Account" }],
+      catalog: [{ providerId: "example", modelId: "Text only", supportsTools: false }],
+    }), saveModel },
+    sessions: { withPresentation: () => ({
+      listSessionSummaries: async () => [{ actorId: "legacy", protocol: "duya.notebook/v1", title: "Notebook writing assistance", status: "IDLE" }],
+      createSession, openSession: async () => ({ send, close: async () => {}, store: { subscribe: () => () => {} } }),
+    }) } as unknown as HostContext["sessions"],
+  }} />);
+  fireEvent.click(screen.getByRole("button", { name: "Notebook 模型" }));
+  const field = await screen.findByRole("combobox", { name: "模型", exact: true });
+  expect(screen.queryByRole("option", { name: /Unavailable|Text only/ })).toBeNull();
+  fireEvent.change(field, { target: { value: "writing" } });
+  expect(createSession).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByRole("button", { name: "同意并启用" }));
+  await waitFor(() => expect(createSession).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+    grants: [expect.objectContaining({ resource_pattern: "/models/writing", actions: ["complete"] })],
+  })));
+  const editor = EditorView.findFromDOM(container.querySelector(".cm-editor") as HTMLElement)!;
+  await typeAndEnter(editor, "This is a finished paragraph.");
+  await waitFor(() => expect(send).toHaveBeenCalledWith(expect.objectContaining({
+    type: "editor.audit", tier: "fast", model_profile: "writing",
+  })));
+  fireEvent.click(screen.getByRole("button", { name: "Notebook 模型" }));
+  fireEvent.click(await screen.findByText("高级"));
+  fireEvent.click(screen.getByRole("checkbox", { name: "为全文审阅单独选择模型" }));
+  fireEvent.change(screen.getByRole("combobox", { name: "全文审阅模型" }), { target: { value: "review" } });
+  fireEvent.click(screen.getByRole("button", { name: "确认切换" }));
+  await waitFor(() => expect(createSession).toHaveBeenLastCalledWith(expect.objectContaining({
+    grants: [
+      expect.objectContaining({ resource_pattern: "/models/writing" }),
+      expect.objectContaining({ resource_pattern: "/models/review" }),
+    ],
+  })));
+  expect(saveModel).not.toHaveBeenCalled();
 });

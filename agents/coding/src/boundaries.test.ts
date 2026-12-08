@@ -22,7 +22,12 @@ function extractImportSpecifiers(source: string): string[] {
 describe("@duya/agent-coding architecture boundaries", () => {
   it("keeps the private protocol browser-safe", () => {
     const file = path.join(SRC_DIR, "protocol.ts");
-    const specs = extractImportSpecifiers(fs.readFileSync(file, "utf8"));
+    // The wire vocabulary shares SDK types; only erased imports may cross this boundary.
+    const source = fs.readFileSync(file, "utf8").replace(
+      /^(?:import|export) type \{[^}]*\} from ["']@duya-ai\/protocol["'];?$/gm,
+      "",
+    );
+    const specs = extractImportSpecifiers(source);
     for (const spec of specs) {
       expect(spec.startsWith("node:"), `protocol.ts imports ${spec}`).toBe(false);
       expect(
@@ -78,8 +83,15 @@ describe("@duya/agent-coding architecture boundaries", () => {
 
   it("keeps the Coding TUI dependencies in the TUI entry", () => {
     const tuiSource = fs.readFileSync(path.join(SRC_DIR, "tui", "index.ts"), "utf8");
+    const publicTuiDependencies = [
+      "@duya-ai/protocol", "@duya/tui", "../protocol.js",
+      "../presentation/mention-inventory.js", "../presentation/index.js",
+    ];
     for (const specifier of extractImportSpecifiers(tuiSource)) {
-      expect(specifier.startsWith("./") || ["@duya-ai/protocol", "@duya/tui", "../protocol.js"].includes(specifier)).toBe(true);
+      expect(
+        specifier.startsWith("./") || publicTuiDependencies.includes(specifier),
+        `Coding TUI imports disallowed specifier: ${specifier}`,
+      ).toBe(true);
     }
     for (const entry of fs.readdirSync(path.join(SRC_DIR, "engine"), { recursive: true })) {
       if (!entry.endsWith(".ts") || entry.endsWith(".test.ts")) continue;

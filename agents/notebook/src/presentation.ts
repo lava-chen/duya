@@ -7,6 +7,8 @@ import type { ActorStatus, JournalEvent } from "@duya-ai/protocol";
 import {
   GardenerPatchSchema,
   MarginSuggestionSchema,
+  NeuralAuditResultSchema,
+  type NeuralAuditResult,
   type GardenerPatch,
   type MarginSuggestion,
   type WritingMemory,
@@ -16,6 +18,8 @@ export type GardenerTrackStatus = "idle" | "fast_track" | "slow_track";
 
 export interface NotebookSessionProjection extends SessionProjection {
   readonly trackStatus: GardenerTrackStatus;
+  readonly vaultSaves: readonly { id: string; ok: boolean; reason?: string }[];
+  readonly auditResults: readonly NeuralAuditResult[];
   readonly patches: readonly GardenerPatch[];
   readonly marginSuggestions: readonly MarginSuggestion[];
   readonly memory: WritingMemory;
@@ -33,6 +37,19 @@ function reduceJournalEvent(
 ): NotebookSessionProjection {
   const p = asObj(event.payload);
   switch (event.event_type) {
+    case "notebook.vault.saved": {
+      if (typeof p.id !== "string" || typeof p.ok !== "boolean") return state;
+      return { ...state, vaultSaves: [...state.vaultSaves.slice(-31), { id: p.id, ok: p.ok, reason: typeof p.reason === "string" ? p.reason : undefined }] };
+    }
+    case "notebook.audit.completed": {
+      const result = NeuralAuditResultSchema.safeParse(p);
+      if (!result.success) return state;
+      return {
+        ...state,
+        auditResults: [...state.auditResults.filter(entry => entry.request_id !== result.data.request_id).slice(-31), result.data],
+        lastJournalSeq: Math.max(state.lastJournalSeq, event.seq),
+      };
+    }
     case "notebook.status": {
       const status =
         p.status === "fast_track" || p.status === "slow_track" || p.status === "idle"
@@ -109,6 +126,8 @@ export const notebookPresentation: SessionPresentation<NotebookSessionProjection
       entries: [],
       pendingTraps: [],
       trackStatus: "idle",
+      auditResults: [],
+      vaultSaves: [],
       patches: [],
       marginSuggestions: [],
       memory: {

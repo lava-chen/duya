@@ -1,8 +1,12 @@
+import {parseComposerCommand,type MentionCandidate} from "@duya/plugin/session";
+import type { TuiExtensionCommand } from "@duya/tui";
 import type { AgentCommandDescriptor } from "@duya/agent-coding/presentation";
 
 export interface SlashMenuItem {
-  readonly owner?: "agent";
+  readonly owner?: "agent" | "plugin";
+  readonly pluginCommand?: TuiExtensionCommand;
   readonly id: string;
+  readonly mention?: MentionCandidate;
   readonly description: string;
   readonly argument?: string;
   readonly required?: boolean;
@@ -133,21 +137,30 @@ function agentMenu(commands: readonly AgentCommandDescriptor[]): SlashMenuItem[]
   }));
 }
 
-export function matchSlashCommands(input: string, commands: readonly AgentCommandDescriptor[] = []): readonly SlashMenuItem[] | undefined {
-  if (!input.startsWith("/") || /[^a-z-]/.test(input.slice(1))) return undefined;
-  const prefix = input.slice(1);
-  return [...catalog, ...agentMenu(commands)].filter((command) => command.id.startsWith(prefix) ||
-    command.aliases?.some((alias) => alias.startsWith(prefix)));
+function pluginMenu(commands: readonly AgentCommandDescriptor[], plugins: readonly TuiExtensionCommand[]): SlashMenuItem[] {
+  const used = new Set([...catalog,...executableCommands,...agentMenu(commands)]
+    .flatMap(command=>[command.id,...(command.aliases??[])]));
+  return plugins.flatMap(plugin=>{
+    if(!plugin.run || !/^[a-z][a-z0-9_.:-]*$/u.test(plugin.id) || used.has(plugin.id)) return [];
+    used.add(plugin.id);
+    return [{owner:"plugin" as const,id:plugin.id,description:plugin.description,argument:plugin.argument,
+      required:plugin.argument?.startsWith("<"),pluginCommand:plugin}];
+  });
 }
-
-export function resolveSlashCommand(input: string, commands: readonly AgentCommandDescriptor[] = []): { command: SlashMenuItem; argument: string } | undefined {
-  const match = /^\/([a-z-]+)(?:[ \t]+([^\n]+))?$/.exec(input);
-  if (!match) return undefined;
-  const [, name, value] = match;
-  const command = [...executableCommands, ...agentMenu(commands)].find((entry) => entry.id === name || entry.aliases?.includes(name));
-  if (command && (command.owner === "agent" || value === undefined || command.argument)) {
-    return { command, argument: value ?? "" };
-  }
+export function matchSlashCommands(input: string, commands: readonly AgentCommandDescriptor[] = [],
+  plugins: readonly TuiExtensionCommand[] = []): readonly SlashMenuItem[] | undefined {
+  if (!/^\/[a-z0-9_.:-]*$/u.test(input)) return undefined;
+  const prefix = input.slice(1);
+  return [...catalog,...agentMenu(commands),...pluginMenu(commands,plugins)]
+    .filter(command=>command.id.startsWith(prefix)||command.aliases?.some(alias=>alias.startsWith(prefix)));
+}
+export function resolveSlashCommand(input: string, commands: readonly AgentCommandDescriptor[] = [],
+  plugins: readonly TuiExtensionCommand[] = []): { command: SlashMenuItem; argument: string } | undefined {
+  const parsed=parseComposerCommand(input);
+  if(!parsed)return;
+  const command=[...executableCommands,...agentMenu(commands),...pluginMenu(commands,plugins)]
+    .find(entry=>entry.id===parsed.name||entry.aliases?.includes(parsed.name));
+  if(command&&(command.owner==="agent"||!parsed.argument||command.argument))return {command,argument:parsed.argument};
 }
 
 // These actions are owned by the shell, not by the attached protocol's composer.

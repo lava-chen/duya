@@ -1,6 +1,8 @@
 import {
   Annotation,
   type ChangeDesc,
+  type EditorState,
+  type Text,
   RangeSetBuilder,
   StateEffect,
   StateField,
@@ -15,11 +17,15 @@ import {
   WidgetType,
 } from "@codemirror/view";
 import katex from "katex";
+import { isBlockSelected, writingBlockAt, type WritingBlock } from "./writing-blocks.js";
+import { inactiveNotebookBlocks } from "./rich-live-preview.js";
+import { SLOW_IDLE_MS } from "../engine/review-policy.js";
 import type { GardenerPatch } from "../protocol.js";
 
 export const gardenerOrigin = Annotation.define<string>();
 
 export interface ShimmerSpan {
+  readonly id: string;
   readonly patchId: string;
   readonly blockId: string;
   readonly from: number;
@@ -30,6 +36,39 @@ export interface ShimmerSpan {
 
 export const addShimmerEffect = StateEffect.define<ShimmerSpan[]>();
 export const removeShimmerEffect = StateEffect.define<string>();
+export const removeCorrectionEffect = StateEffect.define<string>();
+const CORRECTION_HISTORY_MAX = 20;
+
+export const correctionHistoryField = StateField.define<readonly ShimmerSpan[]>({
+  create: () => [],
+  update(previous, tr) {
+    let items = previous;
+    if (tr.docChanged) items = items.flatMap(item => {
+      const from = tr.changes.mapPos(item.from, 1);
+      const to = tr.changes.mapPos(item.to, -1);
+      return from < to && tr.newDoc.sliceString(from, to) === item.replacementText ? [{ ...item, from, to }] : [];
+    });
+    for (const effect of tr.effects) {
+      if (effect.is(addShimmerEffect)) items = [...items, ...effect.value.filter(item => item.from < item.to)].slice(-CORRECTION_HISTORY_MAX);
+      if (effect.is(removeCorrectionEffect)) items = items.filter(item => item.id !== effect.value);
+    }
+    return items;
+  },
+  toJSON: items => items,
+  fromJSON: (items: readonly ShimmerSpan[]) => items.slice(-CORRECTION_HISTORY_MAX),
+});
+
+export function revertCorrection(view: EditorView, id: string): ShimmerSpan | undefined {
+  const item = view.state.field(correctionHistoryField, false)?.find(correction => correction.id === id);
+  if (!item || view.state.doc.sliceString(item.from, item.to) !== item.replacementText ||
+      view.composing || view.compositionStarted || view.state.readOnly) return;
+  view.dispatch({
+    changes: { from: item.from, to: item.to, insert: item.originalText },
+    effects: removeCorrectionEffect.of(id),
+    annotations: [gardenerOrigin.of("duya-gardener"), Transaction.addToHistory.of(false)],
+  });
+  return item;
+}
 
 export const shimmerField = StateField.define<DecorationSet>({
   create() {
@@ -52,6 +91,7 @@ export const shimmerField = StateField.define<DecorationSet>({
               dec: Decoration.mark({
                 class: "duya-gardener-shimmer",
                 attributes: {
+                  "data-correction-id": span.id,
                   "data-patch-id": span.patchId,
                   "data-block-id": span.blockId,
                   "data-orig": span.originalText,
@@ -66,11 +106,11 @@ export const shimmerField = StateField.define<DecorationSet>({
           builder.add(item.from, item.to, item.dec);
         }
         next = builder.finish();
-      } else if (effect.is(removeShimmerEffect)) {
+      } else if (effect.is(removeShimmerEffect) || effect.is(removeCorrectionEffect)) {
         const targetId = effect.value;
+        const attribute = effect.is(removeShimmerEffect) ? "data-patch-id" : "data-correction-id";
         next = next.update({
-          filter: (_from, _to, dec) =>
-            dec.spec.attributes?.["data-patch-id"] !== targetId,
+          filter: (_from, _to, dec) => dec.spec.attributes?.[attribute] !== targetId,
         });
       }
     }
@@ -185,12 +225,20 @@ function collectInlineMatches(lineText: string, lineFrom: number): InlineMatch[]
   return matches.sort((a, b) => a.from - b.from);
 }
 
+const displayMathPresence = new WeakMap<Text, boolean>();
 function buildDisplayMathDecorations(state: EditorView["state"]): DecorationSet {
   const doc = state.doc;
+  let present = displayMathPresence.get(doc);
+  if (present === undefined) {
+    present = doc.toString().includes("$$");
+    displayMathPresence.set(doc, present);
+  }
+  if (!present) return Decoration.none;
   const sel = state.selection.main;
   const activeStartLine = doc.lineAt(sel.from).number;
   const activeEndLine = doc.lineAt(sel.to).number;
 
+  const rich = inactiveNotebookBlocks(state);
   let inFence = false;
   let mathStartLine = -1;
   let mathLines: string[] = [];
@@ -199,7 +247,7 @@ function buildDisplayMathDecorations(state: EditorView["state"]): DecorationSet 
   for (let n = 1; n <= doc.lines; n++) {
     const text = doc.line(n).text;
     const trimmed = text.trim();
-    if (trimmed.startsWith("```")) {
+    if (/^(?:`{3,}|~{3,})/.test(trimmed)) {
       inFence = !inFence;
       continue;
     }
@@ -214,7 +262,7 @@ function buildDisplayMathDecorations(state: EditorView["state"]): DecorationSet 
         if (!cursorInside) {
           const startPos = doc.line(mathStartLine).from;
           const endPos = doc.line(n).to;
-          decorations.push({
+          if (!rich.some(block => startPos < block.to && endPos > block.from)) decorations.push({
             from: startPos,
             to: endPos,
             dec: Decoration.replace({
@@ -260,36 +308,41 @@ function buildLivePreviewDecorations(view: EditorView): DecorationSet {
   const activeStartLine = doc.lineAt(sel.from).number;
   const activeEndLine = doc.lineAt(sel.to).number;
 
+  const rich = inactiveNotebookBlocks(state);
   // Determine fenced code blocks & display math blocks so single-line ViewPlugin skips them
   const skippedLines = new Set<number>();
   let inFence = false;
   let mathStartLine = -1;
 
-  for (let n = 1; n <= doc.lines; n++) {
-    const trimmed = doc.line(n).text.trim();
-    if (trimmed.startsWith("```")) {
-      skippedLines.add(n);
-      inFence = !inFence;
-      continue;
-    }
-    if (inFence) {
-      skippedLines.add(n);
-      continue;
-    }
-    if (trimmed === "$$") {
-      skippedLines.add(n);
-      if (mathStartLine === -1) {
-        mathStartLine = n;
-      } else {
-        for (let k = mathStartLine; k <= n; k++) skippedLines.add(k);
-        mathStartLine = -1;
+  const source = doc.toString();
+  if (source.includes("```") || source.includes("~~~") || source.includes("$$")) {
+    for (let n = 1; n <= doc.lines; n++) {
+      const trimmed = doc.line(n).text.trim();
+      if (/^(?:`{3,}|~{3,})/.test(trimmed)) {
+        skippedLines.add(n);
+        inFence = !inFence;
+        continue;
       }
-      continue;
-    }
-    if (mathStartLine !== -1) {
-      skippedLines.add(n);
+      if (inFence) {
+        skippedLines.add(n);
+        continue;
+      }
+      if (trimmed === "$$") {
+        skippedLines.add(n);
+        if (mathStartLine === -1) {
+          mathStartLine = n;
+        } else {
+          for (let k = mathStartLine; k <= n; k++) skippedLines.add(k);
+          mathStartLine = -1;
+        }
+        continue;
+      }
+      if (mathStartLine !== -1) {
+        skippedLines.add(n);
+      }
     }
   }
+
 
   const decorations: Array<{ from: number; to: number; dec: Decoration }> = [];
 
@@ -299,13 +352,13 @@ function buildLivePreviewDecorations(view: EditorView): DecorationSet {
       const line = doc.lineAt(pos);
       pos = line.to + 1;
 
-      if (skippedLines.has(line.number)) continue;
-      if (line.number >= activeStartLine && line.number <= activeEndLine) continue;
+      if (skippedLines.has(line.number) || rich.some(block => line.from >= block.from && line.to <= block.to)) continue;
+      const editing = line.number >= activeStartLine && line.number <= activeEndLine;
 
       const text = line.text;
 
-      // Heading (# .. ###)
-      const headingMatch = /^(#{1,3})\s+/.exec(text);
+      // Keep the typographic hierarchy even while editing heading syntax.
+      const headingMatch = /^ {0,3}(#{1,6})(?:[ \t]+|$)/.exec(text);
       if (headingMatch) {
         const level = headingMatch[1].length;
         decorations.push({
@@ -313,12 +366,30 @@ function buildLivePreviewDecorations(view: EditorView): DecorationSet {
           to: line.from,
           dec: Decoration.line({ class: `cm-live-h${level}` }),
         });
-        decorations.push({
+        if (!editing) decorations.push({
           from: line.from,
           to: line.from + headingMatch[0].length,
           dec: Decoration.replace({}),
         });
       }
+
+      const hiddenLinks: Array<{ from: number; to: number }> = [];
+      const inlines = collectInlineMatches(text, line.from);
+      for (const match of text.matchAll(/(?<![!\\])\[([^\]\n]+)\]\(([^()\n]+)\)/gu)) {
+        const from = line.from + match.index;
+        const to = from + match[0].length;
+        if (inlines.some(item => item.kind === "code" && item.from <= from && item.to >= to)) continue;
+        if (state.selection.ranges.some(range => range.from <= to && range.to >= from)) continue;
+        const labelStart = from + 1;
+        const labelEnd = labelStart + match[1].length;
+        hiddenLinks.push({ from, to });
+        decorations.push(
+          { from, to: labelStart, dec: Decoration.replace({}) },
+          { from: labelStart, to: labelEnd, dec: Decoration.mark({ class: "cm-live-link", attributes: { "data-notebook-link": match[2] } }) },
+          { from: labelEnd, to, dec: Decoration.replace({}) },
+        );
+      }
+      if (editing) continue;
 
       // Blockquote (> )
       const quoteMatch = /^>\s?/.exec(text);
@@ -350,8 +421,8 @@ function buildLivePreviewDecorations(view: EditorView): DecorationSet {
       }
 
       // Inline formatting & inline math
-      const inlines = collectInlineMatches(text, line.from);
       for (const item of inlines) {
+        if (hiddenLinks.some(link => item.from < link.to && item.to > link.from)) continue;
         if (item.kind === "math") {
           decorations.push({
             from: item.from,
@@ -411,6 +482,8 @@ export interface BlockSettlePayload {
   readonly rev: number;
   readonly blockId: string;
   readonly blockStartPos: number;
+  readonly firstLine: number;
+  readonly lastLine: number;
   readonly targetText: string;
   readonly prevBlocks: string[];
 }
@@ -420,8 +493,28 @@ export interface RevisionRecord {
   readonly changes: ChangeDesc;
 }
 
+/** Rebase only a still-identical, inactive Markdown block; truncated history fails closed. */
+export function rebaseWritingBlock(
+  state: EditorState, from: number, expected: string, baseRev: number, currentRev: number,
+  revHistory: readonly RevisionRecord[], canBeSelected = false,
+): WritingBlock | undefined {
+  if (baseRev > currentRev) return;
+  let to = from + expected.length;
+  let nextRev = baseRev + 1;
+  for (const record of revHistory) {
+    if (record.rev <= baseRev) continue;
+    if (record.rev !== nextRev++) return;
+    from = record.changes.mapPos(from, 1);
+    to = record.changes.mapPos(to, -1);
+  }
+  if (nextRev !== currentRev + 1 || from < 0 || to < from || to > state.doc.length ||
+      state.doc.sliceString(from, to) !== expected) return;
+  const block = writingBlockAt(state.doc, from, state);
+  if (block?.from === from && block.to === to && (canBeSelected || !isBlockSelected(state, block))) return block;
+}
+
 export interface ZoneTrackerCallbacks {
-  onRevisionChange(rev: number, changes: ChangeDesc): void;
+  onRevisionChange(rev: number, changes: ChangeDesc, isGardener: boolean, previousDoc: Text): void;
   onBlockSettled(payload: BlockSettlePayload): void;
   onDocIdle(rev: number, fullText: string): void;
   onCursorEnterBlock(blockId: string): void;
@@ -436,10 +529,11 @@ export function createHotColdZonePlugin(callbacks: ZoneTrackerCallbacks) {
     class {
       private rev = 0;
       private activeLine: number;
-      private dirtyLine: number | null = null;
+      private dirtyBlock: WritingBlock | undefined;
+      private continuationLine: number | undefined;
       private settleTimer: ReturnType<typeof setTimeout> | null = null;
       private idleTimer: ReturnType<typeof setTimeout> | null = null;
-      private pendingSettleLine: number | null = null;
+      private pendingSettle: WritingBlock | undefined;
 
       constructor(private view: EditorView) {
         this.activeLine = view.state.doc.lineAt(view.state.selection.main.head).number;
@@ -450,53 +544,68 @@ export function createHotColdZonePlugin(callbacks: ZoneTrackerCallbacks) {
           (tr) => tr.annotation(gardenerOrigin) === "duya-gardener",
         );
 
+        const doc = update.state.doc;
+        const nextLine = doc.lineAt(update.state.selection.main.head).number;
+        const splitLine = update.docChanged && doc.lines > update.startState.doc.lines &&
+          nextLine > this.activeLine;
+        const previousLine = this.activeLine;
+        const softBreak = update.transactions.some(tr => tr.isUserEvent("input.type.soft-break"));
+        if (softBreak) this.continuationLine = nextLine;
+        else if (update.docChanged || nextLine !== previousLine) this.continuationLine = undefined;
         if (update.docChanged) {
           this.rev += 1;
-          callbacks.onRevisionChange(this.rev, update.changes);
+          callbacks.onRevisionChange(this.rev, update.changes, isGardenerTx, update.startState.doc);
           if (!isGardenerTx) {
-            const headLine = update.state.doc.lineAt(update.state.selection.main.head).number;
-            this.dirtyLine = headLine;
-            this.scheduleDocIdle(update.state.doc.toString());
+            const previousBlock = this.dirtyBlock;
+            this.dirtyBlock = writingBlockAt(doc, splitLine ? doc.line(previousLine).to : update.state.selection.main.head, update.state)
+              ?? (previousBlock && !update.changes.touchesRange(previousBlock.from, previousBlock.to)
+                ? writingBlockAt(doc, update.changes.mapPos(previousBlock.from, 1), update.state) : undefined);
+            this.scheduleDocIdle(doc.toString());
+          } else if (this.dirtyBlock) {
+            this.dirtyBlock = writingBlockAt(doc, update.changes.mapPos(this.dirtyBlock.from, 1), update.state);
           }
-        }
-
-        const nextLine = update.state.doc.lineAt(update.state.selection.main.head).number;
-        if (nextLine !== this.activeLine) {
-          const prevLine = this.activeLine;
-          this.activeLine = nextLine;
-          callbacks.onCursorEnterBlock(`line-${nextLine}`);
-
-          // Cancel pending settle if cursor returned to the same block
-          if (this.pendingSettleLine === nextLine && this.settleTimer) {
-            clearTimeout(this.settleTimer);
-            this.settleTimer = null;
-            this.pendingSettleLine = null;
-          }
-
-          if (!isGardenerTx && this.dirtyLine !== null && prevLine === this.dirtyLine) {
-            const lineCountGrew = update.state.doc.lines > update.startState.doc.lines;
-            const settledLineNumber = prevLine;
-            this.dirtyLine = null;
-
-            if (lineCountGrew && nextLine > prevLine) {
-              // User pressed Enter to move to next paragraph: settle immediately
-              this.emitSettle(settledLineNumber);
+          if (this.pendingSettle && this.settleTimer) {
+            const pending = this.pendingSettle;
+            const from = update.changes.mapPos(pending.from, 1);
+            const to = update.changes.mapPos(pending.to, -1);
+            const next = from <= to ? writingBlockAt(doc, from, update.state) : undefined;
+            if (next?.from === from && next.to === to &&
+                doc.sliceString(from, to) === update.startState.doc.sliceString(pending.from, pending.to)) {
+              this.pendingSettle = next;
             } else {
-              this.scheduleSettle(settledLineNumber);
+              clearTimeout(this.settleTimer);
+              this.settleTimer = null;
+              this.pendingSettle = undefined;
             }
           }
         }
+
+        if (nextLine !== this.activeLine) {
+          this.activeLine = nextLine;
+          callbacks.onCursorEnterBlock(`line-${nextLine}`);
+        }
+        if (this.pendingSettle && isBlockSelected(update.state, this.pendingSettle)) {
+          clearTimeout(this.settleTimer ?? undefined);
+          this.settleTimer = null;
+          this.dirtyBlock = this.pendingSettle;
+          this.pendingSettle = undefined;
+        }
+        if (!isGardenerTx && this.dirtyBlock && this.continuationLine !== nextLine && !isBlockSelected(update.state, this.dirtyBlock)) {
+          const completed = this.dirtyBlock;
+          this.dirtyBlock = undefined;
+          if (splitLine) this.emitSettle(completed);
+          else this.scheduleSettle(completed);
+        }
       }
 
-      private scheduleSettle(lineNumber: number) {
+      private scheduleSettle(block: WritingBlock) {
         if (this.settleTimer) clearTimeout(this.settleTimer);
-        this.pendingSettleLine = lineNumber;
+        this.pendingSettle = block;
         this.settleTimer = setTimeout(() => {
           this.settleTimer = null;
-          this.pendingSettleLine = null;
-          if (this.activeLine !== lineNumber) {
-            this.emitSettle(lineNumber);
-          }
+          const pending = this.pendingSettle;
+          this.pendingSettle = undefined;
+          if (pending && !isBlockSelected(this.view.state, pending)) this.emitSettle(pending);
         }, 1200);
       }
 
@@ -506,26 +615,27 @@ export function createHotColdZonePlugin(callbacks: ZoneTrackerCallbacks) {
         this.idleTimer = setTimeout(() => {
           this.idleTimer = null;
           callbacks.onDocIdle(revSnapshot, fullText);
-        }, 18_000);
+        }, SLOW_IDLE_MS);
       }
 
-      private emitSettle(lineNumber: number) {
+      private emitSettle(block: WritingBlock) {
         const doc = this.view.state.doc;
-        if (lineNumber < 1 || lineNumber > doc.lines) return;
-        const line = doc.line(lineNumber);
-        if (!line.text.trim()) return;
-
+        if (block.from < 0 || block.to > doc.length || writingBlockAt(doc, block.from, this.view.state)?.to !== block.to) return;
+        const text = doc.sliceString(block.from, block.to);
+        if (!text.trim()) return;
         const prevBlocks: string[] = [];
-        for (let n = Math.max(1, lineNumber - 2); n < lineNumber; n++) {
+        for (let n = Math.max(1, block.firstLine - 2); n < block.firstLine; n++) {
           const txt = doc.line(n).text.trim();
           if (txt) prevBlocks.push(txt);
         }
 
         callbacks.onBlockSettled({
           rev: this.rev,
-          blockId: `line-${lineNumber}`,
-          blockStartPos: line.from,
-          targetText: line.text,
+          blockId: `line-${block.firstLine}`,
+          blockStartPos: block.from,
+          firstLine: block.firstLine,
+          lastLine: block.lastLine,
+          targetText: text,
           prevBlocks,
         });
       }
@@ -547,28 +657,32 @@ export function applyGardenerPatchToView(params: {
   view: EditorView;
   patch: GardenerPatch;
   blockStartAtBaseRev: number;
+  blockEndAtBaseRev?: number;
   revHistory: readonly RevisionRecord[];
   userLockedBlocks: ReadonlySet<string>;
 }): { applied: boolean; shimmers: ShimmerSpan[] } {
   const { view, patch, blockStartAtBaseRev, revHistory, userLockedBlocks } = params;
-  if (userLockedBlocks.has(patch.block_id)) {
+  if (patch.tier !== "L1_SILENT" || userLockedBlocks.has(patch.block_id) ||
+      view.composing || view.compositionStarted || view.state.readOnly) {
     return { applied: false, shimmers: [] };
   }
 
   let mappedBlockStart = blockStartAtBaseRev;
+  let mappedBlockEnd = params.blockEndAtBaseRev;
   for (const record of revHistory) {
     if (record.rev > patch.base_rev) {
       mappedBlockStart = record.changes.mapPos(mappedBlockStart, 1);
+      if (mappedBlockEnd !== undefined) mappedBlockEnd = record.changes.mapPos(mappedBlockEnd, -1);
     }
   }
 
   const doc = view.state.doc;
-  const activeLine = doc.lineAt(view.state.selection.main.head).number;
   if (mappedBlockStart < 0 || mappedBlockStart > doc.length) {
     return { applied: false, shimmers: [] };
   }
-  const targetLine = doc.lineAt(mappedBlockStart).number;
-  if (targetLine === activeLine) {
+  const targetLine = doc.lineAt(mappedBlockStart);
+  const targetBlock = { from: targetLine.from, to: mappedBlockEnd ?? targetLine.to };
+  if (targetBlock.to > doc.length || targetBlock.to < targetBlock.from || isBlockSelected(view.state, targetBlock)) {
     return { applied: false, shimmers: [] };
   }
 
@@ -586,7 +700,7 @@ export function applyGardenerPatchToView(params: {
         to = record.changes.mapPos(to, -1);
       }
     }
-    if (from < 0 || to < from || to > doc.length) {
+    if (from < targetBlock.from || to < from || to > targetBlock.to || (changes.at(-1)?.to ?? 0) > from) {
       return { applied: false, shimmers: [] };
     }
     const actual = doc.sliceString(from, to);
@@ -598,6 +712,7 @@ export function applyGardenerPatchToView(params: {
     const newTo = newFrom + edit.replacement.length;
     deltaAcc += edit.replacement.length - (to - from);
     shimmers.push({
+      id: `${patch.patch_id}:${shimmers.length}`,
       patchId: patch.patch_id,
       blockId: patch.block_id,
       from: newFrom,

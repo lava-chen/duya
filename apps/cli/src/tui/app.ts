@@ -121,6 +121,7 @@ export async function runTuiApp(options: RunTuiAppOptions): Promise<void> {
 
   const shell = activated.shell.create({
     sessions: options.host.sessions,
+    listComposerResources: async prefix => (await activeKernelClient.resources.list(prefix)).resources,
     protocolHost,
     modelProfiles: options.host.profiles.map(profile => ({ id: profile.id, ...formatModelProfileLabel(profile) })),
     modelRegistry: new HostModelRegistryService({ dataDir: options.host.dataDir }),

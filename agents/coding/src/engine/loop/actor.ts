@@ -1,3 +1,4 @@
+import { admitMentions, appendMentionContext, type CodingMentionResolver } from "../mentions/index.js";
 import { delegatedTask as isLegacyDelegation, readReceipt, subagentInboxEntry, terminalResult, waitResult } from "./subagent-inbox.js";
 import { processInboxEntry, resolveCodingProcessResult } from "./process-inbox.js";
 import { recoverEffect } from "@duya-ai/harness-sdk";
@@ -118,6 +119,7 @@ export interface CodingActorAdapter {
 
 export interface CodingActorOptions {
   adapter?: CodingActorAdapter;
+  mentionResolvers?: readonly CodingMentionResolver[];
   modelProfile?: string;
   /**
    * Full replacement for the rendered system prompt.
@@ -310,6 +312,12 @@ export function createCodingActor(
     return true;
   }
 
+  const mentionResolvers = options.mentionResolvers ?? [];
+  function rejectedMention(seq: number, error: unknown): DraftEntryInput {
+    return {kind:"common.system_note",data:{kind:"common.system_note",reason:"error",
+      detail:{code:"INVALID_MENTION",channelSeq:seq,message:error instanceof Error?error.message:"Invalid mention"}}};
+  }
+
   async function drainAndCommitSteers(rt: RuntimeHandle<CodingControlState>): Promise<void> {
     const steers = await rt.drainInbox((msg) => msg.priority === "steer");
     if (steers.length === 0) return;
@@ -328,12 +336,17 @@ export function createCodingActor(
         continue;
       }
 
+      const content = parseConversationUserContent(s.payload);
+      let mentions;
+      try { mentions = await admitMentions(s.sender?.kind==="client"?s.payload:null,content,rt,mentionResolvers); }
+      catch (error) { appendEntries.push(rejectedMention(s.seq,error)); continue; }
       appendEntries.push({
         kind: "conversation.user_msg",
         data: {
           kind: "conversation.user_msg",
           channelSeq: s.seq,
-          content: parseConversationUserContent(s.payload),
+          content,
+          ...(mentions.length?{mentions}:{}),
           ...(rt.state.activeTurnId ? { turnId: rt.state.activeTurnId } : {}),
           isSteer: true,
           ...(validation.expectedTurnId
@@ -576,7 +589,9 @@ export function createCodingActor(
         }
 
         await deferStagedCompaction(rt);
-        const modelReq = await applyCodingModelHooks(draft, rt, rt.extensions);
+        const modelReq = await applyCodingModelHooks(
+          await appendMentionContext(draft,rt,mentionResolvers,activeEntries),rt,rt.extensions,
+        );
         const outputLimit = context.knownWindow || policy.maxOutputTokens || policy.outputReserveTokens
           ? Math.min(modelReq.maxTokens ?? context.outputReserve, context.outputReserve)
           : modelReq.maxTokens;
@@ -1235,6 +1250,14 @@ export function createCodingActor(
         return;
       }
 
+      const content = parseConversationUserContent(msg.payload);
+      let mentions;
+      try { mentions = await admitMentions(msg.sender?.kind==="client"?msg.payload:null,content,rt,mentionResolvers); }
+      catch (error) {
+        await rt.commit({appendEntries:[rejectedMention(msg.seq,error)],ackedSeqs});
+        return;
+      }
+
       // Preemption: if a new user message or steer arrives while awaiting traps or user input, clean up first.
       const wasPreempted = traps.length > 0 || pendingInteraction !== null || Boolean(legacy?.wait) || rt.state.turnStatus === "waiting_for_actors";
       const preemptionCleanup: DraftEntryInput[] = [];
@@ -1289,7 +1312,6 @@ export function createCodingActor(
       const preemptedTurn = wasPreempted && rt.state.activeTurnId
         ? turnTransition(preemptedState, rt.state.activeTurnId, "cancelled") : null;
       const transition = turnTransition(preemptedTurn?.controlState ?? admissionState, turnId, "streaming");
-      const content = parseConversationUserContent(msg.payload);
       const expectedTurnId =
         typeof payload.expectedTurnId === "string" && payload.expectedTurnId
           ? payload.expectedTurnId
@@ -1345,6 +1367,7 @@ export function createCodingActor(
               kind: "conversation.user_msg",
               channelSeq: msg.seq,
               content,
+              ...(mentions.length?{mentions}:{}),
               turnId,
               ...(delegatedTask ? { delegationTaskId: delegatedTask.taskId } : {}),
               ...(msg.priority === "steer" ? { isSteer: true } : {}),

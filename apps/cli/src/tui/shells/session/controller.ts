@@ -1,3 +1,6 @@
+import type {TuiExtensionCommand} from "@duya/tui";
+import { adaptMentionEdit, detectComposerTrigger, insertMention, trimMentionDraft,
+  type ComposerInputContribution, type MentionBinding, type MentionCandidate, type MentionDraft } from "@duya/plugin/session";
 import { safeReviewText, type TuiAutoReview, type TuiAutoReviewResult } from "../../auto-review.js";
 import { getCodingTuiBashJobs } from "@duya/agent-coding/tui-extension";
 import { encodeCodingInput, getSessionModelProfile, selectSessionModelProfile } from "@duya/agent-coding/presentation";
@@ -65,6 +68,9 @@ export interface TuiUiState {
 
 export interface TuiControllerOptions {
   sessions: DuyaSessionClient;
+  listComposerResources?: (prefix:string) => Promise<readonly {resource:string}[]>;
+  getPluginCommands?: () => readonly TuiExtensionCommand[];
+  resolveComposerInput?: (protocol:string|null)=>ComposerInputContribution | undefined;
   harnessName: string;
   cwd: string;
   environment?: EnvironmentBinding;
@@ -131,12 +137,25 @@ export class TuiController {
   private listeners = new Set<() => void>();
   private ui: TuiUiState;
   readonly editor = new EditorBuffer();
+  private readonly getPluginCommands?: TuiControllerOptions["getPluginCommands"];
+  private readonly listComposerResources?: TuiControllerOptions["listComposerResources"];
+  private readonly mentionClient: DuyaSessionClient;
+  private readonly resolveComposerInput?: TuiControllerOptions["resolveComposerInput"];
+  private composerActor?: string;
+  private readonly composerDrafts=new Map<string,MentionDraft & {cursor:number}>();
+  private mentionOwner: string | undefined;
+  private mentions: readonly MentionBinding[] = [];
+  private mentionSearch?: {actorId:string;key:string;items:readonly MentionCandidate[];abort:AbortController};
   private slashIndex = 0;
   private slashPath: SlashMenuItem[] = [];
   private slashDismissed = false;
   private scrollLimit = 0;
 
   constructor(options: TuiControllerOptions) {
+    this.getPluginCommands=options.getPluginCommands;
+    this.listComposerResources=options.listComposerResources;
+    this.mentionClient=options.sessions;
+    this.resolveComposerInput=options.resolveComposerInput;
     this.harnessName = options.harnessName;
     this.harnessChoices = options.harnessChoices ?? [];
     this.defaultProtocol = options.defaultProtocol ?? null;
@@ -156,7 +175,21 @@ export class TuiController {
       options.formatInteractionResponse ?? ((_pending, rawInput) => rawInput);
     this.onExit = options.onExit;
     this.hub = new SessionHub({ client: options.sessions });
-    this.unsubHub = this.hub.subscribe(() => this.notify());
+    this.unsubHub = this.hub.subscribe(() => {
+      const next=this.hub.getActive()?.actorId;
+      if(next!==this.composerActor){
+        if(this.composerActor) this.composerDrafts.set(this.composerActor,{
+          text:this.editor.text,mentions:this.mentionOwner===this.composerActor?this.mentions:[],cursor:this.editor.cursor,
+        });
+        this.composerActor=next;
+        const restored=next?this.composerDrafts.get(next):undefined;
+        this.editor.text=restored?.text??"";
+        this.editor.cursor=restored?.cursor??0;
+        this.mentions=restored?.mentions??[];
+        this.mentionOwner=next;
+        this.updateInput(true);
+      } else this.notify();
+    });
     this.mountModelProfile = options.mountModelProfile;
     this.readModelServiceStatus = options.readModelServiceStatus;
     this.models = new ModelService({
@@ -578,18 +611,65 @@ export class TuiController {
     return [...commands, ...installed];
   }
 
+  private searchMentions() {
+    this.mentionSearch?.abort.abort();
+    this.mentionSearch=undefined;
+    const active=this.hub.getActive();
+    const extension=this.resolveComposerInput?.(active?.protocol??null);
+    const trigger=detectComposerTrigger(this.editor.text,this.editor.cursor);
+    if(!active||!extension||trigger?.kind!=="mention"||this.slashDismissed) return;
+    const actorId=active.actorId;
+    const search={actorId,key:JSON.stringify(trigger),items:[] as readonly MentionCandidate[],abort:new AbortController()};
+    this.mentionSearch=search;
+    const sources=extension.sources({actorId,workspace:this.mentionClient,
+      listResources:this.listComposerResources,
+    });
+    void Promise.allSettled(sources.map(source=>Promise.resolve().then(()=>source.search(trigger.query,search.abort.signal)))).then(results=>{
+      if(search.abort.signal.aborted||this.hub.getActive()?.actorId!==actorId) return;
+      const chosen=new Map<string,MentionCandidate>();
+      for(const result of results)if(result.status==="fulfilled")for(const item of result.value)chosen.set(JSON.stringify(item.target),item);
+      search.items=[...chosen.values()].slice(0,24);this.notify();
+    });
+  }
+
+  private editMentions(oldText:string,start:number,end:number) {
+    const owner=this.hub.getActive()?.actorId;
+    this.mentions=owner===this.mentionOwner
+      ? adaptMentionEdit({text:oldText,mentions:this.mentions},this.editor.text,{start,end}).mentions : [];
+    this.mentionOwner=owner;
+  }
+
   getSlashMenu(): { items: readonly SlashMenuItem[]; selected: number; path: readonly string[] } | undefined {
     if (this.ui.view !== "session" || this.slashDismissed) return undefined;
     const active = this.hub.getActive();
+    const search=this.mentionSearch;
+    const trigger=detectComposerTrigger(this.editor.text,this.editor.cursor);
+    if(search&&search.actorId===active?.actorId&&search.key===JSON.stringify(trigger)) {
+      return {items:search.items.map((mention,index)=>({id:`mention:${index}`,description:mention.detail??mention.source??"",
+        mention})),selected:this.slashIndex,path:[]};
+    }
     const items = this.slashPath.length
       ? this.slashPath[this.slashPath.length - 1]?.children
-      : matchSlashCommands(this.editor.text, active ? this.getSessionCommands(active.store.getSnapshot()) : []);
+      : matchSlashCommands(this.editor.text, active ? this.getSessionCommands(active.store.getSnapshot()) : [],this.getPluginCommands?.());
     return items && { items, selected: this.slashIndex, path: this.slashPath.map((item) => item.id) };
   }
 
   async chooseSlashCommand(id: string, completeOnly = false): Promise<void> {
     const item = this.getSlashMenu()?.items.find((command) => command.id === id);
     if (!item) return;
+    if(item.mention) {
+      const trigger=detectComposerTrigger(this.editor.text,this.editor.cursor);
+      if(trigger?.kind!=="mention")return;
+      const owner=this.hub.getActive()?.actorId;
+      try {
+        const next=insertMention({text:this.editor.text,mentions:owner===this.mentionOwner?this.mentions:[]},
+          trigger.start,trigger.end,item.mention);
+        this.mentions=next.mentions;this.mentionOwner=owner;
+        this.editor.text=next.text;this.editor.cursor=trigger.start+item.mention.label.length+2;
+        this.updateInput(true);
+      } catch (error) {this.showNotice(error instanceof Error?error.message:"Invalid reference");}
+      return;
+    }
     if (item.children) {
       this.slashPath = [...this.slashPath, item];
       this.slashIndex = 0;
@@ -597,6 +677,7 @@ export class TuiController {
       return;
     }
     if (completeOnly || item.required) {
+      this.mentions=[];
       this.editor.text = item.value ?? (item.argument ? `/${item.id} ` : `/${item.id}`);
       this.editor.cursor = this.editor.text.length;
       this.slashPath = [];
@@ -672,15 +753,24 @@ export class TuiController {
     this.notify();
   }
 
-  async handleInputLine(rawLine: string): Promise<void> {
-    const trimmed = rawLine.trim();
+  async handleInputLine(rawLine: string,mentions:readonly MentionBinding[]=[]): Promise<void> {
+    const input=trimMentionDraft({text:rawLine,mentions});
+    const trimmed = input.text;
     if (!trimmed) return;
     const session = this.hub.getActive();
     if (!session) return;
 
     this.ui = { ...this.ui, notice: null };
 
-    const slash = resolveSlashCommand(trimmed, this.getSessionCommands(session.store.getSnapshot()));
+    const slash = input.mentions.length?undefined:resolveSlashCommand(trimmed,this.getSessionCommands(session.store.getSnapshot()),this.getPluginCommands?.());
+    if (slash?.command.owner === "plugin") {
+      try {
+        if(slash.command.required&&!slash.argument)throw new Error(`Expected ${slash.command.argument}`);
+        await slash.command.pluginCommand?.run?.({actorId:session.actorId,protocol:session.protocol,
+          argument:slash.argument,showNotice:message=>this.showNotice(message)});
+      } catch(error){this.showNotice(error instanceof Error?error.message:"Plugin command failed");}
+      return;
+    }
     if (slash?.command.owner === "agent") {
       try {
         const command = slash.command.agentCommand;
@@ -701,7 +791,7 @@ export class TuiController {
       }
       return;
     }
-    if (/^\/[a-z-]+(?:[ \t]|$)/.test(trimmed) && !slash) {
+    if (!input.mentions.length && /^\/[a-z][a-z0-9_.:-]*(?:[ \t]|$)/u.test(trimmed) && !slash) {
       this.showNotice(`Unknown command or invalid arguments: ${trimmed.split(/\s/)[0]}`);
       return;
     }
@@ -1011,7 +1101,16 @@ export class TuiController {
       return;
     }
 
+    const encode=(actor:OpenSessionHandle,steer=false)=>{
+      const extension=this.resolveComposerInput?.(actor.protocol);
+      if(extension) {
+        const snapshot=actor.store.getSnapshot();
+        return extension.encode(input,{steer,expectedTurnId:steer?snapshot.turnId??undefined:undefined});
+      }
+      return encodeCodingInput(trimmed,steer?{steer:true}:undefined);
+    };
     const continueInNewSession = async (prevStatus: ActorStatus) => {
+      if(input.mentions.length){this.showNotice("Open a new session and select references again.");return;}
       if (this.currentEnvironment().profile === "host") {
         this.showNotice(`${HOST_PROFILE_NOTICE} Type /new host CONFIRM to start a new session.`);
         return;
@@ -1019,7 +1118,7 @@ export class TuiController {
       const nextId = await this.createAndSwitchSession();
       const nextSession = this.hub.getActive();
       if (nextSession) {
-        await nextSession.send(encodeCodingInput(trimmed));
+        await nextSession.send(encode(nextSession));
       }
       this.ui = {
         ...this.ui,
@@ -1041,7 +1140,7 @@ export class TuiController {
       }
     } else if (isSessionRunning(snap)) {
       try {
-        await session.steer(encodeCodingInput(trimmed, { steer: true }));
+        await session.steer(encode(session,true));
         this.ui = { ...this.ui, notice: "Steer queued" };
       } catch (err) {
         if (!isTerminalActorError(err)) throw err;
@@ -1049,7 +1148,7 @@ export class TuiController {
       }
     } else {
       try {
-        await session.send(encodeCodingInput(trimmed));
+        await session.send(encode(session));
       } catch (err) {
         if (!isTerminalActorError(err)) throw err;
         await continueInNewSession("TERMINATED");
@@ -1068,19 +1167,25 @@ export class TuiController {
     this.slashPath = [];
     this.slashDismissed = dismissSlash;
     this.ui = { ...this.ui, input: this.editor.text };
+    this.searchMentions();
     this.notify();
   }
 
   private resetInput(): void {
     this.editor.text = "";
     this.editor.cursor = 0;
+    this.mentions=[];
+    this.mentionOwner=undefined;
     this.ui = { ...this.ui, scrollOffset: 0 };
     this.updateInput();
   }
 
   insertText(text: string): void {
     if (this.ui.view !== "session") return;
+    const old=this.editor.text;
+    const start=this.editor.cursor;
     this.editor.insert(text);
+    this.editMentions(old,start,start);
     this.updateInput();
   }
 
@@ -1434,18 +1539,23 @@ export class TuiController {
         return;
       }
       const line = this.ui.input;
+      const mentions=this.hub.getActive()?.actorId===this.mentionOwner?this.mentions:[];
       this.resetInput();
-      await this.handleInputLine(line);
+      await this.handleInputLine(line,mentions);
       return;
     }
 
     if (key.name === "backspace" || key.name === "delete") {
+      const old=this.editor.text;const cursor=this.editor.cursor;
       this.editor.remove(key.name === "backspace" ? -1 : 1);
+      const start=this.editor.cursor;
+      this.editMentions(old,start,key.name==="backspace"?cursor:start+old.length-this.editor.text.length);
       this.updateInput();
       return;
     }
     if (key.name === "left" || key.name === "right") {
       this.editor.move(key.name === "left" ? -1 : 1);
+      this.searchMentions();
       this.notify();
       return;
     }
@@ -1464,6 +1574,7 @@ export class TuiController {
   }
 
   async dispose(): Promise<void> {
+    this.mentionSearch?.abort.abort();
     this.disposed = true;
     this.updateModelStatusPolling();
     this.unsubHub();

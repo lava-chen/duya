@@ -1,5 +1,6 @@
 import type { ContentBlock } from "@duya/ai/schema";
 import type { JsonValue, StateEntryRecord } from "@duya-ai/protocol";
+import { parseMentionBindings, type MentionBinding } from "@duya/plugin/session";
 import type { SessionCodec } from "@duya/plugin/session";
 import { isConversationEntryData, validateCommandArgument } from "../protocol.js";
 import { isCodingTurnState } from "../turn-state.js";
@@ -10,12 +11,15 @@ export { validateCommandArgument };
 export type { AgentCommandDescriptor, PendingInteraction } from "../protocol.js";
 
 export function encodeCodingInput(text: string, options?: {
+  mentions?: readonly MentionBinding[];
   steer?: boolean; expectedTurnId?: string; attachments?: readonly Extract<ContentBlock, { type: "blob_ref" }>[];
 }): JsonValue {
   const content = [...(text.length ? [{ type: "text" as const, text }] : []), ...(options?.attachments ?? [])];
+  const mentions = parseMentionBindings(options?.mentions,text);
+  const references = mentions.length ? {mentions: mentions as unknown as JsonValue} : {};
   return options?.steer
-    ? { kind: "steer", content, ...(options.expectedTurnId ? { expectedTurnId: options.expectedTurnId } : {}) }
-    : { kind: "user_msg", content };
+    ? { kind: "steer", content, ...references, ...(options.expectedTurnId ? { expectedTurnId: options.expectedTurnId } : {}) }
+    : { kind: "user_msg", content, ...references };
 }
 
 export function readTurnCompletion(entry: StateEntryRecord) {

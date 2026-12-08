@@ -116,3 +116,16 @@ describe("paragraph reflex & whole-doc gardener", () => {
     expect(suggestions[0].line_number).toBe(3);
   });
 });
+
+describe("offline whole-note lint", () => {
+  it("ignores delimiters inside proper fenced examples and does not push stylistic advice", () => {
+    const source = ["````md", "```bash", "$$", "```", "````", "", "这是一个很长但正确的段落。".repeat(60)].join("\n");
+    expect(runWholeDocGardener("draft.md", 1, source)).toEqual([]);
+  });
+  it("points at the actual unmatched tilde fence and math delimiter", () => {
+    expect(runWholeDocGardener("draft.md", 1, "正文\n\n~~~~js\nalert(x)\n~~~\n"))
+      .toEqual([expect.objectContaining({ line_number: 3, title: "未闭合的代码块" })]);
+    expect(runWholeDocGardener("draft.md", 1, "正文\n\n$$\nx^2\n"))
+      .toEqual([expect.objectContaining({ line_number: 3, title: "未闭合的公式块" })]);
+  });
+});

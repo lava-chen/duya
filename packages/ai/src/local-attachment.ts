@@ -66,7 +66,7 @@ export async function resolveLocalAttachments(
       remaining -= snapshot.bytes;
       count--;
       content[bi] = snapshot.mimeType === "text/plain"
-        ? { type: "text", text: "[User-attached file: " + name + "]\n" + Buffer.from(snapshot.base64, "base64").toString("utf8") + "\n[End attachment]" }
+        ? { type: "text", text: (ref.pdfPreview ? "[User-attached PDF (extracted text only): " : "[User-attached file: ") + name + "]\n" + Buffer.from(snapshot.base64, "base64").toString("utf8") + "\n[End attachment]" }
         : { type: "image", url: "data:" + snapshot.mimeType + ";base64," + snapshot.base64, mimeType: snapshot.mimeType };
     }
     if (changed) messages[mi] = { ...message, content };

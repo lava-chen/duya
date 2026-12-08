@@ -189,7 +189,10 @@ for (const file of globSync(`${codingUiRoot}/**/*.{ts,tsx}`, {
         allowed = normalized === `${codingWorkbenchRoot}/runtime/activation.tsx` && target === `${codingViewsPrefix}index`;
       }
     } else {
-      allowed = !isBuiltin(name) && codingUiDependencies.has(name);
+      const pdfRendererDependency = normalized === `${codingUiRoot}/attachment-pdf.ts`
+        && (name === "pdfjs-dist" || name === "pdfjs-dist/build/pdf.worker.min.mjs?url");
+      // Only the browser PDF renderer may bind the lazily loaded library and its local worker.
+      allowed = !isBuiltin(name) && (codingUiDependencies.has(name) || pdfRendererDependency);
     }
     if (!allowed) violations.push(`${normalized}: ${name}`);
   });

@@ -29,6 +29,18 @@ runCodingAgent
 
 For a custom lifecycle, call `createCodingActor(options)` directly; it accepts custom tools and prompt configuration. The former `createCodingAgent` wrapper is now a deprecated compatibility alias of `createCodingActor`. Existing root exports, including registration helpers and context/tool primitives, remain available.
 
+## Desktop attachments
+
+Files in a draft and sent message are shown above the text, in attachment order. Images use small previews, PDF files have a first-page preview and paging controls, and text, Markdown, and CSV open in file previews.
+
+PDF files are limited to 1 MiB, 60 pages, and 64 KiB of extracted UTF-8 text. The original is saved for local preview; only locally extracted text is sent to the active model. There is no OCR. PDFs without extractable text are not sent; attach page images instead. Markdown previews do not fetch images or open embedded links.
+
+```sh
+npm run kernel:build
+npm run -w @duya/desktop build:deps
+DUYA_CHROME=/path/to/chromium node scripts/coding/document-attachments-smoke.mjs
+```
+
 ## Turn step limit
 
 Coding does not impose a model-call count limit by default. The Kernel's configured quotas and the Agent's context budget and cancellation behavior still apply. Set `maxSteps` to a positive safe integer in the Coding harness configuration or in `createCodingActor(options)` to cap committed model calls per turn. The counter survives approval waits and actor restarts. When the limit is reached, admitted tools settle before the Agent stops; send a new message to continue from the saved results.

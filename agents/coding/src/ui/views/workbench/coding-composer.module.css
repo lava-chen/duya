@@ -77,6 +77,13 @@
     .slot[data-slot="trailing"] { grid-row: 2; }
   }
 
+  /* Pending files share the editor's border, above both the text and actions. */
+  .composer[data-with-attachments="true"] {
+    .attachmentRow { grid-area: 1 / 1 / 2 / -1; min-inline-size: 0; }
+    .field:not(.measureField) { grid-row: 2; }
+    .slot[data-slot] { grid-row: 3; }
+  }
+
   .composer[data-variant="expanded"] { --coding-composer-inset: var(--duya-space-3); }
 
   .composer[data-variant="multiline"] .field:not(.measureField) {
@@ -196,4 +203,27 @@
     white-space: nowrap;
     text-overflow: ellipsis;
   }
+}
+
+@layer duya.plugin {
+  .mentionRow { display:flex; flex-wrap:wrap; gap:var(--duya-space-1); min-inline-size:0; }
+  .mentionRow button {
+    max-inline-size:100%; white-space:nowrap; overflow:hidden; text-overflow:ellipsis;
+    border:1px solid var(--duya-border-subtle); border-radius:var(--duya-radius-sm);
+    color:var(--duya-text-secondary); font:inherit; font-size:var(--duya-type-meta-size);
+    padding:2px var(--duya-space-2);
+  }
+}
+
+@layer duya.plugin {
+  .contextTrigger {
+    display:inline-flex; align-items:center; justify-content:center;
+    inline-size:var(--coding-composer-action-size); block-size:var(--coding-composer-action-size);
+    border:0;
+    border-radius:50%;
+    background:var(--duya-bg-hover, var(--duya-bg-selected));
+    color:var(--duya-text-secondary);
+  }
+  .contextTrigger:hover:not(:disabled),
+  .contextTrigger[aria-expanded="true"] {background:var(--duya-bg-selected);color:var(--duya-text-primary);}
 }

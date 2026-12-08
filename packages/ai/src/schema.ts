@@ -38,7 +38,7 @@ export type ContentBlock =
     }
   | { type: "tool_use"; id: string; name: string; input: Record<string, unknown>; providerMeta?: Record<string, unknown> }
   | { type: "tool_result"; toolUseId: string; ok: boolean; content: string; cacheHint?: CacheHint }
-  | { type: "blob_ref"; uri: string; mimeType: string; name?: string; attachmentOrigin?: AttachmentOrigin; sha256?: string; bytes?: number; cacheHint?: CacheHint }
+  | { type: "blob_ref"; uri: string; mimeType: string; name?: string; attachmentOrigin?: AttachmentOrigin; sha256?: string; bytes?: number; pdfPreview?: { sha256: string; bytes: number }; cacheHint?: CacheHint }
   | { type: "opaque"; provider: string; payload: unknown };
 
 export function flattenSystemPrompt(system?: string | ReadonlyArray<SystemPart>): string {

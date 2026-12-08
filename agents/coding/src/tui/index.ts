@@ -1,3 +1,5 @@
+import {codingMcpSource,codingWorkspaceSources} from "../presentation/mention-inventory.js";
+import {encodeCodingInput} from "../presentation/index.js";
 export { getCodingTuiBashJobs } from "./process-jobs.js";
 import type { ConversationToolResultEntry, PendingInteraction } from "../protocol.js";
 import { formatSubagentToolCall, formatSubagentToolResult } from "./subagents.js";
@@ -197,6 +199,12 @@ export function createCodingTuiExtension(): TuiExtension {
     name: "duya.agent-coding.tui",
     order: 50,
     register(api) {
+      api.registerComposerInput?.({
+        protocol:CODING_PROTOCOL_ID,
+        sources:({actorId,workspace,listResources})=>[...codingWorkspaceSources(workspace,actorId),
+          ...(listResources?[codingMcpSource(listResources)]:[])],
+        encode:({text,mentions},opts)=>encodeCodingInput(text,{...opts,mentions}),
+      });
       api.registerProtocolTraits?.(CODING_PROTOCOL_ID, CODING_TRAITS);
       api.registerRenderer({
         id: "duya.coding.turn_state",

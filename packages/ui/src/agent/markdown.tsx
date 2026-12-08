@@ -7,6 +7,8 @@ import remarkMath from "remark-math";
 
 export interface MarkdownViewProps {
   source: string;
+  /** Render an attachment without activating links or fetching embedded images. */
+  inert?: boolean;
   resolveFileLink?: (href: string) => (() => void) | null | undefined;
   renderCodeFence?: (lang: string, code: string) => React.ReactNode;
 }
@@ -22,6 +24,7 @@ function isFilePath(text: string) {
 
 export function MarkdownView({
   source,
+  inert,
   renderCodeFence,
   resolveFileLink,
 }: MarkdownViewProps) {
@@ -72,7 +75,9 @@ export function MarkdownView({
               </code>
             );
           },
+          ...(inert && { img: ({ alt }: { alt?: string }) => <span>{alt || "[Image]"}</span> }),
           a({ href, children }) {
+            if (inert) return <span>{children}</span>;
             const open = href ? resolveFileLink?.(href) : undefined;
             if (open) return <button type="button" className="duya-markdown-file-link" onClick={open}>{children}</button>;
             if (!href || open === null) return <span>{children}</span>;

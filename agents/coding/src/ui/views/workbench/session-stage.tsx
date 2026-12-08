@@ -1,3 +1,5 @@
+import {EMPTY_MENTION_DRAFT, parseComposerCommand, type MentionDraft, type MentionSource} from "@duya/plugin/session";
+import {CodingMcpServices,CodingMentionSources} from "../../workbench/mention-sources";
 import { attachmentAccept, CodingAttachmentDrafts, CodingAttachments, DraftAttachments } from "../../coding-attachments";
 import React, { useContext, useEffect, useMemo, useRef, useState } from "react";
 import { Icon, IconButton, Menu, MenuItem, MenuSearch, MenuSeparator, MenuSubmenu } from "@duya/ui/primitives";
@@ -10,7 +12,7 @@ import { useModelCatalog } from "../../workbench/runtime/models";
 import { SessionApproval, SessionPermissionMenu } from "./session-permissions";
 import { CodingComposer } from "./coding-composer";
 import styles from "./conversation-stage.module.css";
-import { ContextUsageMenu } from "../../workbench/context-usage";
+import { ContextUsageMenu, McpInventoryContext } from "../../workbench/context-usage";
 import { UiSessionTimeline } from "../../workbench/runtime/activation";
 import { useConversationScroll } from "./use-conversation-scroll";
 
@@ -28,22 +30,51 @@ function activeModelProfile(projection: UiShellRenderProps["projection"]): strin
 
 /** The default central view is replaceable independently of the shell layout. */
 export function SessionStage({
-  projection, sessions, registry, markdown, theme, rawMode, workspaceMeta, newChat, permissionSession, onRunAgentCommand, onSend, onSteer, onCancel, onCreateSession, onChooseWorkspace, onRespondInteraction, openPanel,
+  projection, sessions, registry, markdown, theme, rawMode, workspaceMeta, newChat, permissionSession, composerCommands, onRunAgentCommand, onSend, onSteer, onCancel, onCreateSession, onChooseWorkspace, onRespondInteraction, openPanel,
 }: UiShellRenderProps) {
-  const [draft, setDraft] = useState("");
-  const [newDraft, setNewDraft] = useState("");
-  const [addQuery, setAddQuery] = useState("");
+  const [draftsByScope,setDraftsByScope]=useState<Record<string,MentionDraft>>({});
+  const oldMcpInventory = useContext(McpInventoryContext);
+  const mcpServices=useContext(CodingMcpServices);
+  const loadMcpInventory=useMemo(()=>mcpServices?.list??(oldMcpInventory?async()=>
+    (await oldMcpInventory()).map(row=>({...row,mounted:true})):undefined),[mcpServices?.list,oldMcpInventory]);
+  const [mcpInventory, setMcpInventory] = useState<readonly import("@duya/ui").HostMcpService[]>([]);
+  const [mcpLoading, setMcpLoading] = useState(false);
+  const [mcpError, setMcpError] = useState(false);
+  useEffect(() => {
+    if (!loadMcpInventory) return;
+    let active = true;
+    setMcpLoading(true);
+    setMcpError(false);
+    void loadMcpInventory().then(servers => {
+      if (active) setMcpInventory(servers);
+    }).catch(() => {
+      if (active) setMcpError(true);
+    }).finally(() => {
+      if (active) setMcpLoading(false);
+    });
+    return () => { active = false; };
+  }, [loadMcpInventory]);
   const [modelQuery, setModelQuery] = useState("");
   const [effortError, setEffortError] = useState<{ actorId: string; message: string }>();
-  const [composerCard, setComposerCard] = useState<HTMLDivElement | null>(null);
   const locale = useUiLocale();
   const zh = locale.toLowerCase().startsWith("zh");
   const labels = shellMessages(zh ? "zh" : "en");
   const attachmentPort = useContext(CodingAttachments);
   const picker = useRef<HTMLInputElement>(null);
   const attachmentScope = newChat ? "new" : projection?.actorId ?? "none";
-  const activeScope = useRef(attachmentScope);
-  activeScope.current = attachmentScope;
+  const scope=newChat?`new:${newChat.mentionScope??""}`:attachmentScope;
+  const draft=draftsByScope[scope]??EMPTY_MENTION_DRAFT;
+  const setDraft=(next:MentionDraft)=>setDraftsByScope(current=>({...current,[scope]:next}));
+  const getSources=useContext(CodingMentionSources);
+  const projectActorId=newChat?null:projection?.actorId??null;
+  const sources=useMemo<readonly MentionSource[]>(()=>[
+    ...getSources(projectActorId),...(registry.getMentionSources?.(projectActorId)??[]),
+    ...(mcpInventory.length?[{id:"coding.mcp",async search(query:string){
+      return mcpInventory.filter(item=>item.mounted&&item.enabled!==false&&item.id.toLowerCase().includes(query.toLowerCase()))
+        .map(item=>({label:item.id,target:{kind:"mcp_server",id:item.id},source:"MCP",
+          detail:zh?`${item.toolNames.length} 个已注册工具`:`${item.toolNames.length} registered tools`}));
+    }}]:[]),
+  ],[getSources,projectActorId,registry,mcpInventory,zh]);
   const draftPort = useContext(CodingAttachmentDrafts);
   const attachmentDraft = draftPort?.byScope[attachmentScope];
   const [attachmentError, setAttachmentError] = useState<{ scope: string; message: string }>();
@@ -89,20 +120,52 @@ export function SessionStage({
   const { scrollRegion, timeline, atBottom, trackScroll, scrollToBottom } =
     useConversationScroll(attachmentScope, projection);
 
-  const contextActions = useMemo(() => {
-    const actions: { id: string; label: string; icon: "plus" | "folderPlus" | "files" | "changes" | "terminal"; run(): void }[] = [];
-    if (onCreateSession) actions.push({ id: "new", label: labels.newChat, icon: "plus", run: () => void onCreateSession() });
-    if (onChooseWorkspace) actions.push({ id: "workspace", label: labels.chooseWorkspace, icon: "folderPlus", run: () => onChooseWorkspace() });
-    if (openPanel) {
-      actions.push(
-        { id: "files", label: labels.files, icon: "files", run: () => openPanel("builtin.files") },
-        { id: "changes", label: labels.changes, icon: "changes", run: () => openPanel("builtin.code-review") },
-        { id: "terminal", label: labels.terminal, icon: "terminal", run: () => openPanel("builtin.terminal") },
-      );
+  const agentCommands=projection&&onRunAgentCommand&&!running
+    ? getAgentCommands(projection).filter(command=>!command.clientAction) : [];
+  const shellCommands=(composerCommands??[]).filter(item=>!agentCommands.some(command=>command.name===item.name));
+  const commands=[...agentCommands.map(command=>({name:command.name,
+    description:command.description??"",source:"Harness"})),...shellCommands];
+
+  const runCommand=async(text:string)=>{
+    const invocation=parseComposerCommand(text);
+    if(!invocation) return false;
+    const command=agentCommands.find(item=>item.name===invocation.name||item.aliases?.includes(invocation.name));
+    if(command&&onRunAgentCommand){await onRunAgentCommand(command.name,invocation.argument);return true;}
+    const local=shellCommands.find(item=>item.name===invocation.name);
+    if(local){
+      if(local.argument?.startsWith("<")&&!invocation.argument)throw new Error(`Expected ${local.argument}`);
+      if(!local.argument&&invocation.argument)throw new Error(zh?"此命令不接收参数。":"This command does not accept arguments.");
+      await local.run(invocation.argument);return true;
     }
-    const needle = addQuery.trim().toLowerCase();
-    return needle ? actions.filter(action => action.label.toLowerCase().includes(needle)) : actions;
-  }, [onCreateSession, onChooseWorkspace, openPanel, addQuery, labels]);
+    return false;
+  };
+
+  const submitDraft=({text,mentions}:MentionDraft)=>{
+    if (submitPending.current) return;
+    submitPending.current=true;
+    setSending(true);
+    setAttachmentError(undefined);
+    void Promise.resolve().then(async()=>{
+      if(!mentions.length&&parseComposerCommand(text)){
+        if(drafts.length)throw new Error(zh?"请先移除附件再执行命令。":"Remove attachments before running a command.");
+        if(!await runCommand(text)) throw new Error(zh?"此命令未注册或当前不可用。":"This command is not registered or currently available.");
+        setDraft(EMPTY_MENTION_DRAFT);return;
+      }
+      if(newChat){
+        if(!await (mentions.length?newChat.submit(text,drafts.length?drafts:undefined,mentions):
+          newChat.submit(text,drafts.length?drafts:undefined))) return;
+      }else{
+        const send=running&&onSteer?onSteer:onSend;
+        if(!send)return;
+        if(mentions.length)await send(text,drafts.length?drafts:undefined,mentions);
+        else if(drafts.length)await send(text,drafts);
+        else await send(text);
+      }
+      setDraft(EMPTY_MENTION_DRAFT);
+      for(const item of drafts)draftPort?.remove(attachmentScope,item.key);
+    }).catch(error=>setAttachmentError({scope:attachmentScope,message:error instanceof Error?error.message:String(error)}))
+      .finally(()=>{submitPending.current=false;setSending(false);});
+  };
 
   const workspaceLabel = workspaceMeta?.name || labels.localWorkspace;
   const context = (
@@ -124,8 +187,7 @@ export function SessionStage({
       {workspaceMeta?.branch ? <span><Icon name="branch" size="sm" />{workspaceMeta.branch}</span> : null}
       {workspaceMeta?.environment ? <span>{workspaceMeta.environment}</span> : null}
       {(permissionSession || projection) && <span className={styles.sessionControls}>
-        {permissionSession && <SessionPermissionMenu key={`permissions:${permissionSession.actorId}`} session={permissionSession} zh={zh}
-          blocked={running || approvals.length > 0} />}
+        {permissionSession && <SessionPermissionMenu key={`permissions:${permissionSession.actorId}`} session={permissionSession} zh={zh} />}
         {projection && <ContextUsageMenu key={`context:${projection.actorId}`} projection={projection} locale={locale} onRun={onRunAgentCommand} />}
       </span>}
     </>
@@ -187,56 +249,37 @@ export function SessionStage({
                 attach([...(event.currentTarget.files ?? [])]);
                 event.currentTarget.value = "";
               }} />}
-            <CodingComposer attachments={<DraftAttachments drafts={drafts} disabled={sending || newChat?.pending} remove={key => {
+            <CodingComposer key={scope} attachments={<DraftAttachments drafts={drafts} disabled={sending || newChat?.pending} remove={key => {
                 draftPort?.remove(attachmentScope, key);
                 setAttachmentError(undefined);
-              }} />} hasAttachments={drafts.length > 0} onAttachFiles={attach} cardRef={setComposerCard} value={newChat ? newDraft : draft} onChange={newChat ? setNewDraft : setDraft} expanded={expanded}
+              }} />} hasAttachments={drafts.length > 0} onAttachFiles={attach} value={draft.text} onChange={text=>setDraft({text,mentions:[]})} expanded={expanded}
+              structured={{draft,onChange:setDraft,onSubmit:submitDraft,sources,commands,zh,selectCommand(name,fromMenu) {
+                const row=agentCommands.find(command=>command.name===name);
+                if(row?.argument||shellCommands.find(item=>item.name===name)?.argument){
+                  if(fromMenu&&draft.text.trim())setAttachmentError({scope:attachmentScope,
+                    message:zh?"请先发送或清空当前草稿，再填写命令参数。":"Send or clear the draft before filling in command arguments."});
+                  return `/${name} `;
+                }
+                if(fromMenu)void runCommand(`/${name}`).catch(error=>setAttachmentError({scope:attachmentScope,
+                  message:error instanceof Error?error.message:String(error)}));
+                else submitDraft({text:`/${name}`,mentions:[]});
+              }}}
               disabled={newChat?.pending || sending}
               label={zh ? "消息输入" : "Message input"}
-              placeholder={expanded ? labels.composerFirst : running ? labels.composerSteer : labels.composerContinue}
+              placeholder={expanded?(zh?"描述你想做什么，输入 / 使用命令，输入 @ 添加上下文":"Describe what to build. / for commands, @ for context.")
+                :running?labels.composerSteer:labels.composerContinue}
               submitLabel={running && onSteer ? (zh ? "补充指令" : "Steer") : (zh ? "发送" : "Send")}
               stopLabel={zh ? "停止" : "Stop"}
               onStop={running && onCancel ? () => void onCancel() : undefined}
               above={newChat || atBottom ? undefined : (
                 <IconButton icon="arrowDown" label={labels.scrollToBottom} onClick={scrollToBottom} />
               )}
-              leading={(
-                <Menu label={labels.addContext} icon="plus" placement="top-start" anchor={composerCard}
-                  panelClassName={styles.contextPanel}>
-                  <MenuSearch value={addQuery} onChange={setAddQuery} label={labels.searchContext}
-                    placeholder={labels.searchContext} />
-                  <MenuSeparator />
-                  {attach && <MenuItem icon="attach" disabled={sending || newChat?.pending} onClick={() => picker.current?.click()}>
-                    {zh ? "添加附件" : "Add attachments"}
-                  </MenuItem>}
-                  {contextActions.map(action => (
-                    <MenuItem key={action.id} icon={action.icon} onClick={action.run}>{action.label}</MenuItem>
-                  ))}
-                  {contextActions.length === 0 && <div className={styles.menuStatus}>{labels.noCommands}</div>}
-                </Menu>
-              )}
+              contextMenu={{theme,attach:attach?()=>picker.current?.click():undefined,
+                mcp:loadMcpInventory?{services:mcpInventory,loading:mcpLoading,failed:mcpError,manage:mcpServices?.manage}:undefined}}
               trailing={modelSelector}
               context={newChat ? undefined : context}
               footer={newChat ? newChat.selectors : meta}
-              onSubmit={(text) => {
-                if (submitPending.current) return;
-                submitPending.current = true;
-                setSending(true);
-                setAttachmentError(undefined);
-                void Promise.resolve().then(async () => {
-                  if (newChat) {
-                    if (!await newChat.submit(text, drafts.length ? drafts : undefined)) return;
-                    setNewDraft("");
-                  } else {
-                    const send = running && onSteer ? onSteer : onSend;
-                    if (!send) return;
-                    if (drafts.length) await send(text, drafts); else await send(text);
-                    if (activeScope.current === attachmentScope) setDraft("");
-                  }
-                  for (const draft of drafts) draftPort?.remove(attachmentScope, draft.key);
-                }).catch(error => setAttachmentError({ scope: attachmentScope, message: error instanceof Error ? error.message : String(error) }))
-                  .finally(() => { submitPending.current = false; setSending(false); });
-              }} />
+              onSubmit={text=>submitDraft({text,mentions:[]})} />
           </div>
         </div>
       )}

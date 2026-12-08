@@ -151,7 +151,7 @@ export class SessionShell {
       ...(menu.path.length ? [{ spans: [{ text: menu.path.join("  ›  "), style: { fg: "muted" } }] }] : []),
       ...menu.items.slice(start, start + height - Number(menu.path.length > 0)).map((command, index): StyledLine => {
         const selected = index + start === menu.selected;
-        const label = `/${command.id}${command.argument ? " " + command.argument : ""}${command.children ? "  ›" : ""}`;
+        const label = command.mention ? `@${command.mention.label}` : `/${command.id}${command.argument ? " " + command.argument : ""}${command.children ? "  ›" : ""}`;
         return {
           bg: selected ? "menu.selected" : undefined,
           spans: [

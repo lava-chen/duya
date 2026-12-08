@@ -1,3 +1,5 @@
+import { codingMentionResolvers } from "./mentions/index.js";
+export type { CodingMentionResolver } from "./mentions/index.js";
 import {
   readConsumerBindingPlanFromEnv,
   type ConsumerBindingPlan,
@@ -249,6 +251,7 @@ export async function createCodingAgentDefinition(
     strategy: createCodingActor({
       ...options,
       defaultCwd: workspaceCwd,
+      mentionResolvers: [...codingMentionResolvers(skills, mcpExt !== null, options.mcpOptions), ...(options.mentionResolvers ?? [])],
       ...(resolvedOutputLimit ? { outputLimit: resolvedOutputLimit } : {}),
       modelProfile,
       maxSteps: options.maxSteps ?? configuredMaxSteps,

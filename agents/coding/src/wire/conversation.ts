@@ -6,6 +6,7 @@
  * shared by ReAct agents and protocol-agnostic UI/client projections.
  */
 
+import type { MentionBinding } from "@duya/plugin/session";
 import type { ContentBlock, ModelStopReason, TokenUsage } from "@duya/ai/schema";
 export type { AttachmentOrigin, ContentBlock } from "@duya/ai/schema";
 import type {
@@ -49,6 +50,7 @@ export interface ConversationUserMsgEntry extends CommonEntryEnvelope {
   kind: "conversation.user_msg";
   channelSeq: number;
   content: ContentBlock[];
+  mentions?: MentionBinding[];
   turnId?: string;
   /** Durable link from this child turn to its supervised task. */
   delegationTaskId?: string;
@@ -104,8 +106,8 @@ export type ConversationStateEntryData =
   | CommonSystemNoteEntry;
 
 export type ConversationChannelPayload =
-  | { kind: "user_msg"; content: ContentBlock[] }
-  | { kind: "steer"; content: ContentBlock[]; expectedTurnId?: string }
+  | { kind: "user_msg"; content: ContentBlock[]; mentions?: MentionBinding[] }
+  | { kind: "steer"; content: ContentBlock[]; mentions?: MentionBinding[]; expectedTurnId?: string }
   | CommonTrapResolvedPayload;
 
 const CONVERSATION_ENTRY_KINDS = new Set<string>([

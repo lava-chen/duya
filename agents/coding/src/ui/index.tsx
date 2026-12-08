@@ -1,6 +1,8 @@
+import {CodingMcpServices,CodingMentionSources, codingWorkspaceSources} from "./workbench/mention-sources";
+import type { MentionBinding } from "@duya/plugin/session";
 import { McpInventoryContext } from "./workbench/context-usage";
 import "./workbench/workbench.css";
-import { CodingAttachmentDraftProvider, CodingAttachments, uploadCodingAttachments, type CodingAttachmentDraft } from "./coding-attachments";
+import { CodingAttachmentDraftProvider, CodingAttachments, prepareCodingAttachments, uploadCodingAttachments, type CodingAttachmentDraft } from "./coding-attachments";
 import styles from "./coding-view.module.css";
 import { Dialog } from "@duya/ui/primitives";
 import { WorkbenchSurface } from "@duya/ui/workspace";
@@ -22,6 +24,10 @@ export { createCodingUiExtension } from "./coding-extension";
 
 function CodingView({ host }: { host: HostContext }) {
   const client = useMemo(() => host.sessions.withPresentation(codingPresentation), [host.sessions]);
+  const mentionSources = useCallback((actorId:string|null)=>actorId?codingWorkspaceSources(client,actorId):[],[client]);
+  const mcpServices=useMemo(()=>({list:host.config?.listMcpServices,
+    manage:host.openPluginCenter?()=>host.openPluginCenter?.("mcp"):undefined,
+  }),[host.config?.listMcpServices,host.openPluginCenter]);
   const readSession = useMemo(() => client.openSession.bind(client), [client]);
   const activated = useMemo(() => activateUi({
     includeBuiltins: false,
@@ -136,7 +142,7 @@ function CodingView({ host }: { host: HostContext }) {
   }, [host.config?.attachments, host.sessions]);
   const attachmentPort = attachmentReady ? host.config?.attachments : undefined;
 
-  const create = useCallback(async (prompt: string, drafts: readonly CodingAttachmentDraft[] = []): Promise<boolean> => {
+  const create = useCallback(async (prompt: string, drafts: readonly CodingAttachmentDraft[] = [], mentions: readonly MentionBinding[] = []): Promise<boolean> => {
     if (!host.canCreateLocalSessions || !hub || creating.current || loadingConfig || (configFile && !sandboxConfig)) return false;
     creating.current = true;
     setPendingCreate(true);
@@ -166,11 +172,12 @@ function CodingView({ host }: { host: HostContext }) {
         };
       }
       // Retry the same submit without spawning a duplicate on a lost response.
-      const signature = JSON.stringify([environment, prompt, drafts.map(draft => draft.key)]);
+      const signature = JSON.stringify([environment, prompt, drafts.map(draft => draft.key), mentions]);
       if (launch.current?.signature !== signature) {
         launch.current = { signature, id: crypto.randomUUID() };
       }
       const requestId = launch.current.id;
+      const prepared = await prepareCodingAttachments(drafts, zh);
       const created = await client.createSession({
         harnessSpec: { type: "template", name: manifest.agent.harnessName || manifest.agent.name },
         protocol: CODING_PROTOCOL_ID,
@@ -182,8 +189,8 @@ function CodingView({ host }: { host: HostContext }) {
       });
       await hub.refreshSummaries();
       const handle = await hub.openOrFocus(created.actor_id);
-      const attachments = await uploadCodingAttachments(attachmentPort, created.actor_id, drafts);
-      await handle.send(encodeCodingInput(prompt, { attachments }), `new-chat-send:${requestId}`);
+      const attachments = await uploadCodingAttachments(attachmentPort, created.actor_id, drafts, prepared, zh);
+      await handle.send(encodeCodingInput(prompt, { attachments, mentions }), `new-chat-send:${requestId}`);
       launch.current = undefined;
       setNewChatOpen(false);
       return true;
@@ -252,12 +259,13 @@ function CodingView({ host }: { host: HostContext }) {
   return <WorkbenchSurface className={styles.surface} theme={host.theme} aria-label={zh ? "Coding 工作台" : "Coding workspace"}>
     {error && <p role="alert" className={styles.error}>{error}</p>}
     {hub && <CodingAttachments.Provider value={attachmentPort}><CodingAttachmentDraftProvider locale={host.locale}><ModelCatalogProvider host={host}>
-      <McpInventoryContext.Provider value={host.config?.registeredMcpTools}><UiExtensionProvider activated={activated} locale={host.locale}>
+      <CodingMcpServices.Provider value={mcpServices}><CodingMentionSources.Provider value={mentionSources}><McpInventoryContext.Provider value={host.config?.registeredMcpTools}><UiExtensionProvider activated={activated} locale={host.locale}>
         <UiShellHost theme={host.theme} hub={hub} readSession={readSession} hostActions={hostActions} sidebarHost={host.sidebar}
           projection={drafting ? null : undefined} onSelectSession={selectSession}
           newChat={drafting ? {
             pending: pendingCreate || loadingConfig || Boolean(configFile && !sandboxConfig),
             submit: create,
+            mentionScope: JSON.stringify([workspace,selectedPreset?.id]),
             selectors: <NewChatContext zh={zh} workspace={workspace}
               recents={workspace ? [...new Set([workspace, ...recent])] : recent}
               chooseWorkspace={chooseDirectory ? chooseWorkspace : undefined} onWorkspace={setWorkspace}
@@ -266,7 +274,7 @@ function CodingView({ host }: { host: HostContext }) {
           } : undefined}
           onChooseWorkspace={chooseDirectory ? chooseWorkspace : undefined}
           onCreateSession={host.canCreateLocalSessions ? openNew : undefined} />
-      </UiExtensionProvider></McpInventoryContext.Provider>
+      </UiExtensionProvider></McpInventoryContext.Provider></CodingMentionSources.Provider></CodingMcpServices.Provider>
     </ModelCatalogProvider></CodingAttachmentDraftProvider></CodingAttachments.Provider>}
     {isolationOpen && <Dialog title={zh ? "新会话隔离" : "New session isolation"} onClose={() => setIsolationOpen(false)}>
       <div className={styles.isolationOptions}>

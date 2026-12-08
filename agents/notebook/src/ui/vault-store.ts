@@ -1,3 +1,5 @@
+import { parsePersonalIme, type PersonalIme } from "../memory/personal-ime.js";
+import { createWritingProfile, parseWritingProfile, type WritingProfile } from "../memory/writing-profile.js";
 import type { NotebookNote, WritingMemory } from "../protocol.js";
 
 const VAULT_STORAGE_KEY = "duya.notebook.vault.v1";
@@ -79,4 +81,29 @@ export function saveLocalMemory(memory: WritingMemory): void {
   } catch {
     // Ignore storage quota errors.
   }
+}
+
+const PROFILE_STORAGE_KEY = "duya.notebook.review-profile.v1";
+
+export function loadWritingProfile(): WritingProfile {
+  try {
+    return parseWritingProfile(JSON.parse(localStorage.getItem(PROFILE_STORAGE_KEY) ?? "null")) ?? createWritingProfile();
+  } catch {
+    return createWritingProfile();
+  }
+}
+
+export function saveWritingProfile(profile: WritingProfile): void {
+  try { localStorage.setItem(PROFILE_STORAGE_KEY, JSON.stringify(profile)); } catch { /* Best-effort preference storage. */ }
+}
+
+const IME_STORAGE_KEY = "duya.notebook.personal-ime.v1";
+
+export function loadPersonalIme(): PersonalIme {
+  try { return parsePersonalIme(JSON.parse(localStorage.getItem(IME_STORAGE_KEY) ?? "null")); }
+  catch { return []; }
+}
+
+export function savePersonalIme(ime: PersonalIme): void {
+  try { localStorage.setItem(IME_STORAGE_KEY, JSON.stringify(ime)); } catch { /* Best-effort preference storage. */ }
 }

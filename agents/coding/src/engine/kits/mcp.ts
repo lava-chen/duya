@@ -420,11 +420,12 @@ async function discoverMcpInternal(
 export async function discoverMcpCapabilities(
   resources: ResourceDiscoveryClient,
   options: DiscoverMcpOptions = {},
+  grants?: readonly CapabilityGrant[],
 ): Promise<{
   tools: ToolDefinition[];
   servers: McpDiscoveredServerSummary[];
 }> {
-  const { tools, servers } = await discoverMcpInternal(resources, options);
+  const { tools, servers } = await discoverMcpInternal(resources, options, false, grants);
   return { tools, servers };
 }
 

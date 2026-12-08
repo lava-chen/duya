@@ -800,3 +800,43 @@ it("refreshes model service badges only while the picker is open", async () => {
     fs.rmSync(root, { recursive: true, force: true });
   }
 });
+
+it("uses the registered protocol composer for selected @ references, never plain @ text", async () => {
+  const fake = makeFakeSessionClient();
+  const controller = new TuiController({
+    sessions:fake.client,harnessName:"fixture",cwd:"/tmp",grants:[],
+    resolveComposerInput: protocol=>protocol===TEST_PROTOCOL_ID?{
+      protocol,
+      sources:({actorId})=>[{id:"fixture",async search(){return [{label:"README.md",target:{kind:"file",id:"/workspace/README.md",scope:actorId}}];}}],
+      encode:draft=>({kind:"test",text:draft.text,mentions:JSON.parse(JSON.stringify(draft.mentions))}),
+    }:undefined,
+  });
+  await controller.init("actor_main");
+  try {
+    controller.insertText("看 @read");
+    await vi.waitFor(()=>expect(controller.getSlashMenu()?.items[0]?.mention?.label).toBe("README.md"));
+    await controller.handleKey({name:"return"});
+    controller.insertText("说明");
+    await controller.handleKey({name:"return"});
+    expect(fake.calls.at(-1)).toContain('"scope":"actor_main"');
+    await controller.handleInputLine("普通文本 @README.md");
+    expect(fake.calls.at(-1)).toContain('"mentions":[]');
+  } finally {await controller.dispose();}
+});
+
+it("routes a registered namespaced plugin slash command without sending model input", async () => {
+  const fake=makeFakeSessionClient();
+  const run=vi.fn();
+  const controller=new TuiController({
+    sessions:fake.client,harnessName:"fixture",cwd:"/tmp",grants:[],
+    getPluginCommands:()=>[{id:"fixture:review",description:"Plugin review",argument:"<target>",run}],
+  });
+  await controller.init("actor_main");
+  try {
+    controller.insertText("/fixture:");
+    expect(controller.getSlashMenu()?.items[0]?.id).toBe("fixture:review");
+    await controller.handleInputLine("/fixture:review README.md");
+    expect(run).toHaveBeenCalledWith(expect.objectContaining({actorId:"actor_main",argument:"README.md"}));
+    expect(fake.calls.some(call=>call.startsWith("send:"))).toBe(false);
+  } finally {await controller.dispose();}
+});

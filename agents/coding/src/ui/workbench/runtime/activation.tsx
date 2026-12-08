@@ -1,3 +1,4 @@
+import type { MentionBinding } from "@duya/plugin/session";
 import { CodingAttachments, uploadCodingAttachments, type CodingAttachmentDraft } from "../../coding-attachments";
 import type { HostSidebar } from "@duya/ui";
 import { encodeCodingInput, sendAgentCommand } from "../../../presentation/index.js";
@@ -188,8 +189,8 @@ export interface UiShellHostProps {
   readonly onCreateSession?: (prompt?: string) => Promise<void> | void;
   readonly onChooseWorkspace?: () => void;
   readonly hostActions?: ReadonlyArray<UiHostAction>;
-  readonly onSend?: (text: string, attachments?: readonly CodingAttachmentDraft[]) => Promise<void> | void;
-  readonly onSteer?: (text: string, attachments?: readonly CodingAttachmentDraft[]) => Promise<void> | void;
+  readonly onSend?: (text: string, attachments?: readonly CodingAttachmentDraft[], mentions?: readonly MentionBinding[]) => Promise<void> | void;
+  readonly onSteer?: (text: string, attachments?: readonly CodingAttachmentDraft[], mentions?: readonly MentionBinding[]) => Promise<void> | void;
   readonly onCancel?: () => Promise<void> | void;
   readonly onRespondInteraction?: (
     id: string,
@@ -251,20 +252,21 @@ export function UiShellHost({
   }), [rawSessions, hub, hubSnapshot]);
   const activeHandle = hub?.getActive() ?? null;
   const attachmentPort = useContext(CodingAttachments);
+  const zh = useUiLocale().toLowerCase().startsWith("zh");
 
   const handleSend =
     onSend ??
-    (activeHandle ? async (text: string, drafts: readonly CodingAttachmentDraft[] = []) => {
-      const attachments = await uploadCodingAttachments(attachmentPort, activeHandle.actorId, drafts);
-      await activeHandle.send(encodeCodingInput(text, { attachments }));
+    (activeHandle ? async (text: string, drafts: readonly CodingAttachmentDraft[] = [], mentions: readonly MentionBinding[] = []) => {
+      const attachments = await uploadCodingAttachments(attachmentPort, activeHandle.actorId, drafts, undefined, zh);
+      await activeHandle.send(encodeCodingInput(text, { attachments, mentions }));
     } : undefined);
   const handleSteer =
     onSteer ??
-    (activeHandle ? async (text: string, drafts: readonly CodingAttachmentDraft[] = []) => {
+    (activeHandle ? async (text: string, drafts: readonly CodingAttachmentDraft[] = [], mentions: readonly MentionBinding[] = []) => {
       const state = activeHandle.store.getSnapshot() as SessionProjection & { turnId?: string | null };
       const expectedTurnId = state.turnId ?? undefined;
-      const attachments = await uploadCodingAttachments(attachmentPort, activeHandle.actorId, drafts);
-      await activeHandle.steer(encodeCodingInput(text, { steer: true, expectedTurnId, attachments }));
+      const attachments = await uploadCodingAttachments(attachmentPort, activeHandle.actorId, drafts, undefined, zh);
+      await activeHandle.steer(encodeCodingInput(text, { steer: true, expectedTurnId, attachments, mentions }));
     } : undefined);
   const handleCancel =
     onCancel ??

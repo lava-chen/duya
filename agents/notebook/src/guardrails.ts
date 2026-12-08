@@ -1,3 +1,4 @@
+import { transcribeSpokenPowers } from "./engine/spoken-math.js";
 import type { GardenerEdit, GardenerPatch, PatchTier } from "./protocol.js";
 
 export const DIFF_GUARD_MAX_RATIO = 0.18;
@@ -9,7 +10,7 @@ export const DIFF_GUARD_MARGIN_MAX_RATIO = 0.45;
  * guard measures actual semantic text changes rather than punctuation/markup normalization.
  */
 export function stripFormatting(text: string): string {
-  return text
+  return transcribeSpokenPowers(text)
     .replace(/\$\$?/g, "")
     .replace(/`+/g, "")
     .replace(/\*\*/g, "")

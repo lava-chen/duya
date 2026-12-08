@@ -146,6 +146,14 @@
     position: absolute; z-index: 2; inset-block: var(--duya-header-height) 0;
     inset-inline-start: calc(var(--duya-sidebar-width) - 4px);
   }
+  /* The rail already paints the divider. The handle is only its hit target. */
+  [data-duya-workbench-layout] > .duya-shell-sidebar-resize::after {
+    inset-inline-start: calc(50% - 1px);
+    background: transparent;
+  }
+  [data-duya-workbench-layout] > .duya-shell-sidebar-resize:is(:hover, :focus-visible, :active)::after {
+    background: var(--duya-accent);
+  }
   .duya-window-titlebar {
     grid-area: 1 / 1 / 2 / -1;
     display: grid;
@@ -202,6 +210,18 @@
     padding-inline-end: var(--duya-space-2);
   }
   .duya-window-actions[hidden], .duya-window-actions:empty { display: none; }
+  /* A view may fill the title row with its own navigation instead of a duplicate title. */
+  .duya-window-main:has(> .duya-window-actions:not([hidden]) > [data-duya-titlebar-fill]) {
+    position: relative;
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .duya-window-main:has(> .duya-window-actions:not([hidden]) > [data-duya-titlebar-fill]) > .duya-window-title {
+    position: absolute;
+    inline-size: 1px;
+    block-size: 1px;
+    padding: 0;
+    clip-path: inset(50%);
+  }
   .duya-window-title {
     padding-inline: var(--duya-space-3);
     overflow: hidden;

@@ -68,6 +68,7 @@ export function ProductHost({ connect, bridge, bundledPlugins = noBundledPlugins
   const [connection, setConnection] = useState<Awaited<ReturnType<ConnectHost>>>();
   const [connecting, setConnecting] = useState(true);
   const [request, setRequest] = useState<ConnectionRequest>({ restart: false });
+  const [pluginInitialCategory,setPluginInitialCategory] = useState<"plugins"|"mcp"|"skills">("plugins");
   const [refreshPlugins, setRefreshPlugins] = useState(0);
   const [pluginsLoading, setPluginsLoading] = useState(false);
   const [discovered, setDiscovered] = useState<PluginItem[]>([]);
@@ -173,6 +174,9 @@ export function ProductHost({ connect, bridge, bundledPlugins = noBundledPlugins
     sessions: sessionHost, locale, theme: resolvedTheme, bridge, contractPlan,
     canCreateLocalSessions: connection.canCreateLocalSessions ?? false,
     notify: setNotice,
+    openPluginCenter: section => {
+      setPluginInitialCategory(section);setSettingsSection("plugins");setSidebarCollapsed(false);setSettingsOpen(true);
+    },
     // Plug-in views manage models through the host, never by reaching into the Kernel client.
     config: config?.agentModels,
   } : undefined, [connection, sessionHost, locale, resolvedTheme, bridge, config, sidebarHost, contractPlan]);
@@ -256,6 +260,7 @@ export function ProductHost({ connect, bridge, bundledPlugins = noBundledPlugins
   const forward = history.index < history.routes.length - 1 ? () => routeStep(1) : undefined;
   const openSettings = (section?: SettingsSection) => {
     if (section) setSettingsSection(section);
+    if(section==="plugins")setPluginInitialCategory("plugins");
     setSidebarCollapsed(false);
     setSettingsOpen(true);
   };
@@ -306,7 +311,7 @@ export function ProductHost({ connect, bridge, bundledPlugins = noBundledPlugins
         {t("Loading Harnesses…", "正在加载 Harness…")}
       </ShellBanner>}
       {settingsOpen && settingsSection === "plugins" && <>
-        <PluginHub initialCategory={needsHarness ? "harnesses" : "plugins"} zh={zh} connected={Boolean(connection)} connecting={connecting} refreshing={pluginsLoading}
+        <PluginHub initialCategory={needsHarness && pluginInitialCategory==="plugins" ? "harnesses" : pluginInitialCategory} zh={zh} connected={Boolean(connection)} connecting={connecting} refreshing={pluginsLoading}
           plugins={plugins} open={navigate} connect={() => openSettings("kernel")}
           refresh={() => setRefreshPlugins(value => value + 1)} toggle={toggle} loadMcp={config?.mcp}
           skills={skillInventory} loadPluginSkills={config?.pluginSkills} />

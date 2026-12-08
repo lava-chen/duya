@@ -1,62 +1,157 @@
+import { notebookAuthoringControls } from "./authoring-controls.js";
+import { notebookParagraphKeys } from "./writing-blocks.js";
+import { richLivePreview } from "./rich-live-preview.js";
 import "katex/dist/katex.min.css";
-import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { defaultKeymap, history, historyKeymap } from "@codemirror/commands";
-import { markdown } from "@codemirror/lang-markdown";
-import { type ChangeDesc, EditorState, Transaction } from "@codemirror/state";
+import React, { useCallback, useDeferredValue, useEffect, useMemo, useRef, useState } from "react";
+import { createPortal } from "react-dom";
+import { defaultKeymap, history, historyField, historyKeymap } from "@codemirror/commands";
+import { markdown, markdownLanguage } from "@codemirror/lang-markdown";
+import { type ChangeDesc, type Text, EditorState, Transaction } from "@codemirror/state";
 import { EditorView, keymap } from "@codemirror/view";
 import type { AgentUiPlugin, HostContext } from "@duya/ui";
+import { NotebookMarkdown } from "./notebook-markdown.js";
+import { DocumentOutline, markdownOutline, type Heading } from "./document-outline.js";
+import { TreeView, type TreeItem } from "@duya/ui/workspace";
+import { bindFolderVault, editorText, findFolderVault, listVaultFolder, noteFilename, saveVaultNote, vaultText, type FolderVault, type VaultFile } from "./folder-vault.js";
 import type { OpenSessionHandle } from "@duya/plugin/session";
 import type { JsonValue } from "@duya-ai/protocol";
-import { PanelLeft, Plus, Sparkles, X } from "lucide-react";
-import { runParagraphReflex, runWholeDocGardener } from "../engine/local-reflex.js";
+import { BookOpen, ChevronRight, HardDrive, FileText, Folder, FolderOpen, History, ListChecks, PanelLeft, Pencil, Plus, Save, Sparkles, X } from "lucide-react";
+import { runWholeDocGardener } from "../engine/local-reflex.js";
 import {
   notebookPresentation,
   type GardenerTrackStatus,
   type NotebookSessionProjection,
 } from "../presentation.js";
-import type { GardenerPatch, MarginSuggestion, NotebookNote, WritingMemory } from "../protocol.js";
+import type { MarginSuggestion, NeuralAuditEvent, NotebookNote, WritingMemory } from "../protocol.js";
+import { NotebookModelSelectionPanel } from "./model-selection.js";
+import { notebookModelGrants, type NotebookModelSelection } from "../engine/notebook-model.js";
+import { FAST_AUDIT_TIMEOUT_MS, FAST_DEBOUNCE_MS, canReviewWholeNote, hasReviewBudget } from "../engine/review-policy.js";
+import { runTierZero } from "../engine/tier-zero.js";
 import {
   applyGardenerPatchToView,
   createHotColdZonePlugin,
+  correctionHistoryField,
   displayMathField,
   gardenerOrigin,
   livePreviewPlugin,
-  removeShimmerEffect,
+  revertCorrection,
+  rebaseWritingBlock,
   shimmerField,
   type BlockSettlePayload,
   type RevisionRecord,
+  type ShimmerSpan,
 } from "./cm-live-preview.js";
+import { blockImeRule, personalImeRules, recordImeAcceptance } from "../memory/personal-ime.js";
+import { findMarkdownProtectedRanges } from "../engine/doc-state-mirror.js";
+import { applyBlockEdits } from "../guardrails.js";
+import { acceptWritingSuggestion, dismissWritingSuggestion, isWritingSuggestionCoolingDown, promoteWritingPreference, REVIEW_KINDS, type WritingSuggestionKind } from "../memory/writing-profile.js";
 import styles from "./notebook.module.css";
+import { headingKey, resolveNotebookLink } from "./vault-links.js";
+import { readRecentVault, writeRecentVault, type RecentVault } from "./vault-recent.js";
 import {
   loadLocalMemory,
+  loadWritingProfile,
+  loadPersonalIme,
   loadLocalVault,
   saveLocalMemory,
+  saveWritingProfile,
+  savePersonalIme,
   saveLocalVault,
 } from "./vault-store.js";
 
+interface FastReviewJob {
+  readonly view: EditorView;
+  readonly docId: string;
+  readonly from: number;
+  readonly expected: string;
+  readonly rev: number;
+}
+
 interface HoveredEdit {
-  readonly patchId: string;
-  readonly blockId: string;
+  readonly id: string;
   readonly originalText: string;
   readonly replacementText: string;
   readonly x: number;
   readonly y: number;
 }
 
+function correctionNeighborhood(content: string, item: ShimmerSpan) {
+  const left = content.slice(Math.max(0, item.from - 18), item.from).split("\n").at(-1) ?? "";
+  const right = content.slice(item.to, item.to + 18).split("\n")[0];
+  return { left: Array.from(left).slice(-9).join(""), right: Array.from(right).slice(0, 9).join("") };
+}
+
+function suggestionKey(item: MarginSuggestion): string {
+  return JSON.stringify([item.doc_id, item.category ?? item.title, item.anchor ?? item.line_number, item.category ? "" : item.title]);
+}
+
 export function NotebookView({ host }: { host: HostContext }) {
-  const [notes, setNotes] = useState<NotebookNote[]>(() => loadLocalVault());
-  const [activeNoteId, setActiveNoteId] = useState<string>(() => loadLocalVault()[0]?.id ?? "");
+  const canChooseFolder = Boolean(host.bridge.chooseDirectory && host.canCreateLocalSessions);
+  const [legacy, setLegacy] = useState(!canChooseFolder);
+  const [notes, setNotes] = useState<NotebookNote[]>(() => canChooseFolder ? [] : loadLocalVault());
+  const [activeNoteId, setActiveNoteId] = useState<string>(() => canChooseFolder ? "" : loadLocalVault()[0]?.id ?? "");
+  const [vault, setVault] = useState<FolderVault>();
+  const [recentVault, setRecentVault] = useState(readRecentVault);
+  const [folders, setFolders] = useState<Record<string, VaultFile[]>>({});
+  const [expandedFolders, setExpandedFolders] = useState<string[]>([]);
+  const [workingFolder, setWorkingFolder] = useState("");
+  const [tabs, setTabs] = useState<string[]>([""]);
+  const [baseline, setBaseline] = useState<Record<string, string>>({});
+  const [vaultError, setVaultError] = useState("");
+  const [vaultNotice, setVaultNotice] = useState("");
+  const [closeConfirmation, setCloseConfirmation] = useState<string>();
+  const editorTabs = useRef(new Map<string, { source: string; state: ReturnType<EditorState["toJSON"]> }>());
+  const tabScroll = useRef(new Map<string, number>());
+  const tabReadingMode = useRef(new Map<string, boolean>());
+  const discardedEditorNote = useRef<string | undefined>(undefined);
+  const dirtyRef = useRef(false);
+  const [savingPath, setSavingPath] = useState<string>();
+  const [failedSaves, setFailedSaves] = useState<ReadonlySet<string>>(() => new Set());
+  const [autosave, setAutosave] = useState(false);
+  const [vaultBusy, setVaultBusy] = useState(false);
+  const [newName, setNewName] = useState<string>();
+  const [focusOnOpen, setFocusOnOpen] = useState<string>();
+  const [reading, setReading] = useState(false);
+  const [outlineLine, setOutlineLine] = useState<number>();
+  const [linkedHeading, setLinkedHeading] = useState<{ path: string; heading: string }>();
+  const onNotebookLink = useRef<(href: string) => void>(() => {});
+  const paperScroll = useRef<HTMLDivElement>(null);
+  const previewBody = useRef<HTMLElement>(null);
+  const selection = useRef(0);
+  const vaultScope = useRef<FolderVault | undefined>(undefined);
+  const actionBusy = useRef(false);
+  const treeRef = useRef<HTMLDivElement>(null);
+  const zh = host.locale.toLowerCase().startsWith("zh");
   const [memory, setMemory] = useState<WritingMemory>(() => loadLocalMemory());
   const [vaultOpen, setVaultOpen] = useState(true);
+  const [profile] = useState(() => ({ current: loadWritingProfile() }));
+  const [personalIme] = useState(() => ({ current: loadPersonalIme() }));
+  const [confirmModel, setConfirmModel] = useState(false);
+  const [showMoreSuggestions, setShowMoreSuggestions] = useState(false);
+  const [modelDocId, setModelDocId] = useState<string>();
+  const [modelSelection, setModelSelection] = useState<NotebookModelSelection>();
+  const [modelState, setModelState] = useState<"off" | "connecting" | "ready" | "unavailable">("off");
   const [marginOpen, setMarginOpen] = useState(false);
+  const marginButton = useRef<HTMLButtonElement>(null);
+  const [lastReviewedRevision, setLastReviewedRevision] = useState<number>();
   const [trackStatus, setTrackStatus] = useState<GardenerTrackStatus>("idle");
   const [marginSuggestions, setMarginSuggestions] = useState<MarginSuggestion[]>([]);
   const [hoveredEdit, setHoveredEdit] = useState<HoveredEdit | null>(null);
+  const [corrections, setCorrections] = useState<readonly ShimmerSpan[]>([]);
+  const [correctionsOpen, setCorrectionsOpen] = useState(false);
+  const correctionsButton = useRef<HTMLButtonElement>(null);
 
   const editorContainerRef = useRef<HTMLDivElement | null>(null);
   const viewRef = useRef<EditorView | null>(null);
   const revHistoryRef = useRef<RevisionRecord[]>([]);
-  const blockStartByPatchRef = useRef<Map<string, number>>(new Map());
+  const pendingAudits = useRef(new Map<NeuralAuditEvent["tier"], { event: NeuralAuditEvent; timeout: ReturnType<typeof setTimeout> }>());
+  const fastTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  const fastQueue = useRef<FastReviewJob[]>([]);
+  const flushFastQueue = useRef<() => void>(() => {});
+  const revision = useRef(0);
+  const lastSlowSnapshot = useRef("");
+  const lastFastApplied = useRef(new Map<number, string>());
+  const dismissed = useRef(new Set<string>());
   const userLockedBlocksRef = useRef<Set<string>>(new Set());
   const memoryRef = useRef<WritingMemory>(memory);
   memoryRef.current = memory;
@@ -66,147 +161,293 @@ export function NotebookView({ host }: { host: HostContext }) {
     [host.sessions],
   );
   const handleRef = useRef<OpenSessionHandle<NotebookSessionProjection> | null>(null);
+  const [consentedClient, setConsentedClient] = useState<typeof sessionClient>();
+  const modelActors = useRef(new WeakMap<typeof sessionClient, Map<string, string>>());
+  const activeModelRoutes = useRef<NotebookModelSelection | undefined>(undefined);
 
   const activeNote = useMemo(
-    () => notes.find((n) => n.id === activeNoteId) ?? notes[0],
-    [notes, activeNoteId],
+    () => notes.find((n) => n.id === activeNoteId) ?? (legacy ? notes[0] : undefined),
+    [notes, activeNoteId, legacy],
   );
 
-  // Persist local vault & memory
+  const deferredSource = useDeferredValue(activeNote?.content ?? "");
+  const outline = useMemo(() => markdownOutline(deferredSource), [deferredSource]);
+  const updateOutline = () => {
+    const viewport = paperScroll.current;
+    if (!viewport) return;
+    const screenTop = viewport.getBoundingClientRect().top + 50;
+    let line = outline[0]?.line;
+    if (reading) {
+      const visibleHeadings = Array.from(previewBody.current?.querySelectorAll("h1,h2,h3,h4,h5,h6") ?? []);
+      for (const [index, node] of visibleHeadings.entries()) {
+        if (node.getBoundingClientRect().top > screenTop) break;
+        line = outline[index]?.line ?? line;
+      }
+    } else if (viewRef.current) {
+      const view = viewRef.current;
+      const docTop = view.documentTop;
+      const pos = view.lineBlockAtHeight(Math.max(0, screenTop - docTop)).from;
+      const currentLine = view.state.doc.lineAt(pos).number;
+      line = outline.findLast(heading => heading.line <= currentLine)?.line ?? line;
+    }
+    setOutlineLine(line);
+  };
+
+  const jumpToHeading = (heading: Heading, index: number) => {
+    setOutlineLine(heading.line);
+    if (reading) {
+      previewBody.current?.querySelectorAll("h1,h2,h3,h4,h5,h6")[index]?.scrollIntoView({ block: "start" });
+    } else {
+      const view = viewRef.current;
+      if (!view || heading.line > view.state.doc.lines) return;
+      view.dispatch({ effects: EditorView.scrollIntoView(view.state.doc.line(heading.line).from, { y: "start", yMargin: 28 }) });
+    }
+  };
+
+  // The legacy browser vault is separate from disk-backed folder workspaces.
   useEffect(() => {
-    saveLocalVault(notes);
-  }, [notes]);
+    if (legacy) saveLocalVault(notes);
+  }, [legacy, notes]);
 
   useEffect(() => {
     saveLocalMemory(memory);
   }, [memory]);
 
-  // Attach to an existing duya.notebook/v1 Kernel session if available
-  useEffect(() => {
-    let disposed = false;
-    let unsub: (() => void) | undefined;
-    let closeHandle: (() => Promise<void>) | undefined;
-    let lastProcessedPatchCount = 0;
+  function feedbackTarget(item: MarginSuggestion) {
+    if (!item.feedback_key || !item.category || ![...REVIEW_KINDS, "inline_draft"].includes(item.category)) return;
+    return { kind: item.category as WritingSuggestionKind, feedback_key: item.feedback_key };
+  }
 
-    void sessionClient
-      .listSessionSummaries()
-      .then(async (list) => {
-        if (disposed) return;
-        const nb = list.find((s) => s.protocol === "duya.notebook/v1");
-        if (!nb) return;
-        const handle = await sessionClient.openSession(nb.actorId);
-        if (disposed) {
-          void handle.close();
-          return;
-        }
-        handleRef.current = handle;
-        closeHandle = () => handle.close();
-        unsub = handle.store.subscribe(() => {
-          const snap = handle.store.getSnapshot();
-          setTrackStatus(snap.trackStatus);
-          if (snap.marginSuggestions.length > 0) {
-            setMarginSuggestions([...snap.marginSuggestions]);
+  const cancelAudits = useCallback((tier?: NeuralAuditEvent["tier"]) => {
+    if (!tier || tier === "fast") {
+      clearTimeout(fastTimer.current);
+      fastTimer.current = undefined;
+      if (!tier) fastQueue.current = [];
+    }
+    for (const [kind, { event, timeout }] of pendingAudits.current) {
+      if (tier && tier !== kind) continue;
+      clearTimeout(timeout);
+      void handleRef.current?.send({ type: "editor.cancel_audit", request_id: event.request_id }).catch(() => {});
+      pendingAudits.current.delete(kind);
+    }
+    setTrackStatus(pendingAudits.current.has("slow") ? "slow_track" : pendingAudits.current.has("fast") ? "fast_track" : "idle");
+    if (tier === "fast") flushFastQueue.current();
+  }, []);
+
+  const addSuggestions = useCallback((incoming: readonly MarginSuggestion[]) => {
+    const visible = incoming.filter(item => {
+      const target = feedbackTarget(item);
+      return !dismissed.current.has(suggestionKey(item)) && (!target || !isWritingSuggestionCoolingDown(profile.current, target, Date.now()));
+    });
+    if (visible.length === 0) return;
+    setMarginSuggestions(previous => {
+      const next = new Map(previous.map(item => [suggestionKey(item), item]));
+      for (const item of visible) next.set(suggestionKey(item), item);
+      return [...next.values()].sort((a, b) => (b.score ?? 0.5) - (a.score ?? 0.5)).slice(0, 20);
+    });
+  }, []);
+
+  const afterComposition = useCallback((view: EditorView, task: () => void) => {
+    const expires = Date.now() + 8_000;
+    const attempt = () => {
+      if (view !== viewRef.current || Date.now() > expires) return;
+      if (view.composing || view.compositionStarted) { setTimeout(attempt, 80); return; }
+      task();
+    };
+    // Never dispatch in the middle of a CodeMirror update or an IME composition.
+    queueMicrotask(attempt);
+  }, []);
+
+  const noteId = activeNote?.id;
+  const modelEnabled = Boolean(noteId && modelDocId === noteId && consentedClient === sessionClient);
+  const noteTitle = useRef("");
+  noteTitle.current = activeNote?.title ?? "";
+
+  useEffect(() => {
+    if (!modelEnabled || !noteId) {
+      setModelState("off");
+      return;
+    }
+    let disposed = false;
+    let close: (() => Promise<void>) | undefined;
+    let unsubscribe: (() => void) | undefined;
+    setModelState("connecting");
+    void (async () => {
+      const sessions = await sessionClient.listSessionSummaries();
+      if (disposed) return;
+      const key = JSON.stringify(modelSelection ?? null);
+      let actors = modelActors.current.get(sessionClient);
+      if (!actors) { actors = new Map<string, string>(); modelActors.current.set(sessionClient, actors); }
+      const previousActor = actors.get(key);
+      const existing = sessions.find(s => s.protocol === "duya.notebook/v1" &&
+        (s.actorId === previousActor ||
+          (!modelSelection && s.title === "Notebook writing assistance")) &&
+        !["STOPPING", "FAILED", "TERMINATED"].includes(s.status));
+      const actorId = existing?.actorId ?? (host.canCreateLocalSessions ? (await sessionClient.createSession({
+        harnessSpec: { type: "template", name: "duya-notebook" },
+        protocol: "duya.notebook/v1",
+        grants: notebookModelGrants(modelSelection),
+        metadata: { title: modelSelection ? "Notebook writing assistance (selected models)" : "Notebook writing assistance" },
+        idempotencyKey: `notebook-model:${crypto.randomUUID()}`,
+      })).actor_id : undefined);
+      if (actorId && !disposed) actors.set(key, actorId);
+      if (disposed) return;
+      if (!actorId) { setModelState("unavailable"); return; }
+      const handle = await sessionClient.openSession(actorId);
+      if (disposed) { void handle.close().catch(() => {}); return; }
+      activeModelRoutes.current = modelSelection;
+      handleRef.current = handle;
+      close = () => handle.close();
+      setModelState("ready");
+      unsubscribe = handle.store.subscribe(() => {
+        for (const result of handle.store.getSnapshot().auditResults) {
+          const entry = [...pendingAudits.current.values()].find(item => item.event.request_id === result.request_id);
+          if (!entry) continue;
+          const { event, timeout } = entry;
+          clearTimeout(timeout);
+          pendingAudits.current.delete(event.tier);
+          if (event.tier === "fast") {
+            if (result.unavailable) fastQueue.current = [];
+            else flushFastQueue.current();
           }
-          if (snap.patches.length > lastProcessedPatchCount) {
-            const newPatches = snap.patches.slice(lastProcessedPatchCount);
-            lastProcessedPatchCount = snap.patches.length;
-            const view = viewRef.current;
-            if (view) {
-              for (const patch of newPatches) {
-                const startPos = blockStartByPatchRef.current.get(patch.patch_id);
-                if (startPos !== undefined) {
-                  applyGardenerPatchToView({
-                    view,
-                    patch,
-                    blockStartAtBaseRev: startPos,
-                    revHistory: revHistoryRef.current,
-                    userLockedBlocks: userLockedBlocksRef.current,
-                  });
-                }
-              }
+          setTrackStatus(pendingAudits.current.has("slow") ? "slow_track" : pendingAudits.current.has("fast") ? "fast_track" : "idle");
+          const view = viewRef.current;
+          if (!view || event.doc_id !== noteId) continue;
+          setModelState(result.unavailable ? "unavailable" : "ready");
+          if (event.tier === "slow") {
+            if (revision.current !== event.rev || view.state.doc.toString() !== event.snapshot) continue;
+            if (!result.unavailable) {
+              lastSlowSnapshot.current = event.snapshot;
+              setLastReviewedRevision(event.rev);
             }
+            addSuggestions(result.suggestions.filter(item => item.doc_id === noteId && item.base_rev === event.rev));
+            continue;
           }
-        });
-      })
-      .catch(() => {});
+          afterComposition(view, () => {
+            if (disposed || handleRef.current !== handle) return;
+            const lines = event.snapshot.split("\n");
+            const expected = lines.slice(event.line - 1, event.line_end ?? event.line).join("\n");
+            const from = lines.slice(0, event.line - 1).reduce((offset, line) => offset + line.length + 1, 0);
+            const block = rebaseWritingBlock(view.state, from, expected, event.rev, revision.current, revHistoryRef.current);
+            if (!block || userLockedBlocksRef.current.has(`line-${block.firstLine}`)) return;
+            const patch = result.patch;
+            const id = `line-${block.firstLine}`;
+            const rev = revision.current;
+            const currentProtectedRanges = patch ? findMarkdownProtectedRanges(view.state.doc.toString()) : [];
+            if (patch?.tier === "L1_SILENT" && patch.doc_id === noteId && patch.base_rev === event.rev &&
+                patch.block_id === `line-${event.line}` &&
+                !patch.edits.some(edit => currentProtectedRanges.some(range =>
+                  range.from < block.from + edit.to_offset && range.to > block.from + edit.from_offset))) {
+              const applied = applyGardenerPatchToView({ view, patch: { ...patch, block_id: id, base_rev: rev }, blockStartAtBaseRev: block.from,
+                blockEndAtBaseRev: block.to, revHistory: revHistoryRef.current, userLockedBlocks: userLockedBlocksRef.current });
+              if (applied.applied) lastFastApplied.current.set(block.firstLine, view.state.doc.line(block.firstLine).text);
+            }
+            addSuggestions(result.suggestions.filter(item => item.doc_id === noteId && item.base_rev === event.rev &&
+              item.anchor === expected && item.block_id === `line-${event.line}`).map(item => ({
+                ...item, base_rev: rev, line_number: block.firstLine, line_end: block.lastLine, block_id: id,
+                ...(item.patch && { patch: { ...item.patch, block_id: id, base_rev: rev } }),
+              })));
+          });
+        }
+      });
+    })().catch(() => { if (!disposed) setModelState("unavailable"); });
 
     return () => {
       disposed = true;
+      cancelAudits();
       handleRef.current = null;
-      unsub?.();
-      void closeHandle?.();
+      activeModelRoutes.current = undefined;
+      unsubscribe?.();
+      void close?.().catch(() => {});
     };
-  }, [sessionClient]);
+  }, [modelEnabled, noteId, modelSelection, sessionClient, host.canCreateLocalSessions, addSuggestions, cancelAudits, afterComposition]);
 
-  const applyPatchOrLocal = useCallback(
-    (payload: BlockSettlePayload, docId: string) => {
+  const requestAudit = useCallback((tier: NeuralAuditEvent["tier"], docId: string, line: number, lineEnd = line) => {
+    const view = viewRef.current;
+    const handle = handleRef.current;
+    if (!view || !handle || !crypto.randomUUID || view.composing || view.compositionStarted) return;
+    const snapshot = view.state.doc.toString();
+    if (snapshot.length > 120_000) return;
+    const event: NeuralAuditEvent = { type: "editor.audit", request_id: crypto.randomUUID(), tier,
+      ...(activeModelRoutes.current && { model_profile: activeModelRoutes.current[tier] }),
+      doc_id: docId, rev: revision.current, title: noteTitle.current.slice(0, 240), snapshot, line,
+      ...(lineEnd === line ? {} : { line_end: lineEnd }),
+      protected_terms: memoryRef.current.protected_terms.filter(term => term.length <= 160 && snapshot.includes(term)).slice(-120),
+      preferred_review_kinds: profile.current.promoted.slice() };
+    const previous = pendingAudits.current.get(tier);
+    if (previous) {
+      clearTimeout(previous.timeout);
+      void handle.send({ type: "editor.cancel_audit", request_id: previous.event.request_id }).catch(() => {});
+    }
+    const fail = () => {
+      const pending = pendingAudits.current.get(tier);
+      if (pending?.event !== event) return;
+      clearTimeout(pending.timeout);
+      void handle.send({ type: "editor.cancel_audit", request_id: event.request_id }).catch(() => {});
+      pendingAudits.current.delete(tier);
+      if (tier === "fast") fastQueue.current = [];
+      setModelState("unavailable");
+      setTrackStatus(pendingAudits.current.has("slow") ? "slow_track" : pendingAudits.current.has("fast") ? "fast_track" : "idle");
+    };
+    pendingAudits.current.set(tier, { event, timeout: setTimeout(fail, tier === "fast" ? FAST_AUDIT_TIMEOUT_MS : 20_000) });
+    setTrackStatus(tier === "fast" ? "fast_track" : "slow_track");
+    void handle.send(event as unknown as JsonValue).catch(fail);
+    return true;
+  }, []);
+
+  flushFastQueue.current = () => {
+    if (fastTimer.current || pendingAudits.current.has("fast") || !handleRef.current || !fastQueue.current.length) return;
+    fastTimer.current = setTimeout(() => {
+      fastTimer.current = undefined;
       const view = viewRef.current;
-      if (!view) return;
-      if (userLockedBlocksRef.current.has(payload.blockId)) return;
-
-      const handle = handleRef.current;
-      if (handle) {
-        const expectedPatchId = `reflex-${docId}-${payload.rev}-${payload.blockId}`;
-        blockStartByPatchRef.current.set(expectedPatchId, payload.blockStartPos);
-        setTrackStatus("fast_track");
-        void handle.send({
-          type: "editor.block_settled",
-          doc_id: docId,
-          rev: payload.rev,
-          block_id: payload.blockId,
-          prev_blocks: payload.prevBlocks,
-          target_text: payload.targetText,
-        } as unknown as JsonValue);
-        return;
+      if (!view || !handleRef.current) return;
+      if (view.composing || view.compositionStarted) { flushFastQueue.current(); return; }
+      while (fastQueue.current.length) {
+        const item = fastQueue.current.shift()!;
+        if (view !== item.view) continue;
+        const block = rebaseWritingBlock(view.state, item.from, item.expected, item.rev, revision.current, revHistoryRef.current);
+        if (block && !userLockedBlocksRef.current.has(`line-${block.firstLine}`) &&
+            requestAudit("fast", item.docId, block.firstLine, block.lastLine)) return;
       }
+    }, FAST_DEBOUNCE_MS);
+  };
 
-      // Local fast-track reflex when running standalone without an active Kernel session
-      setTrackStatus("fast_track");
-      const patch: GardenerPatch | null = runParagraphReflex({
-        docId,
-        rev: payload.rev,
-        blockId: payload.blockId,
-        targetText: payload.targetText,
-        protectedTerms: memoryRef.current.protected_terms,
-      });
-      if (patch) {
-        applyGardenerPatchToView({
-          view,
-          patch,
-          blockStartAtBaseRev: payload.blockStartPos,
-          revHistory: revHistoryRef.current,
-          userLockedBlocks: userLockedBlocksRef.current,
-        });
-      }
-      setTimeout(() => setTrackStatus("idle"), 350);
-    },
-    [],
-  );
+  const applyPatchOrLocal = useCallback((payload: BlockSettlePayload, docId: string) => {
+    const view = viewRef.current;
+    if (!view) return;
+    afterComposition(view, () => {
+      const block = rebaseWritingBlock(view.state, payload.blockStartPos, payload.targetText, payload.rev,
+        revision.current, revHistoryRef.current);
+      const blockId = block && `line-${block.firstLine}`;
+      if (!block || !blockId || userLockedBlocksRef.current.has(blockId)) return;
+      const patch = runTierZero({ docId, rev: revision.current, blockId, targetText: payload.targetText,
+        protectedTerms: memoryRef.current.protected_terms, personalIme: personalImeRules(personalIme.current) }, view.state.doc.toString(), block.from);
+      if (patch) applyGardenerPatchToView({ view, patch, blockStartAtBaseRev: block.from, blockEndAtBaseRev: block.to,
+        revHistory: revHistoryRef.current, userLockedBlocks: userLockedBlocksRef.current });
+      if (!handleRef.current) return;
+      const target = view.state.doc.sliceString(view.state.doc.line(block.firstLine).from, view.state.doc.line(block.lastLine).to);
+      if (block.firstLine === block.lastLine && lastFastApplied.current.get(block.firstLine) === target) return;
+      const rev = revision.current;
+      // A burst of completed blocks must not cancel the prior request while the author keeps typing.
+      const queued = fastQueue.current.filter(item => item.view === view && (item.from !== block.from || item.expected !== target));
+      fastQueue.current = [...queued.slice(-5), { view, docId, from: block.from, expected: target, rev }];
+      flushFastQueue.current();
+    });
+  }, [afterComposition]);
 
-  const runSlowTrackOrLocal = useCallback(
-    (rev: number, fullText: string, docId: string) => {
-      const handle = handleRef.current;
-      if (handle) {
-        setTrackStatus("slow_track");
-        void handle.send({
-          type: "editor.doc_idle",
-          doc_id: docId,
-          rev,
-          full_text: fullText,
-        } as unknown as JsonValue);
-        return;
-      }
-
-      setTrackStatus("slow_track");
-      const suggestions = runWholeDocGardener(docId, rev, fullText);
-      if (suggestions.length > 0) {
-        setMarginSuggestions(suggestions);
-        setMarginOpen(true);
-      }
-      setTimeout(() => setTrackStatus("idle"), 500);
-    },
-    [],
-  );
+  const runSlowTrackOrLocal = useCallback((docId: string, manual = false) => {
+    const view = viewRef.current;
+    if (!view) return;
+    const capturedRev = revision.current;
+    afterComposition(view, () => {
+      if (capturedRev !== revision.current) return;
+      const text = view.state.doc.toString();
+      addSuggestions(runWholeDocGardener(docId, revision.current, text).map(item => ({
+        ...item, anchor: view.state.doc.line(item.line_number).text, category: item.suggestion_id.split("-")[1],
+      })));
+      if (canReviewWholeNote(text) && (manual || hasReviewBudget(lastSlowSnapshot.current, text))) requestAudit("slow", docId, 1);
+    });
+  }, [requestAudit, addSuggestions, afterComposition]);
 
   // Mount CodeMirror 6 instance per active note
   useEffect(() => {
@@ -215,14 +456,36 @@ export function NotebookView({ host }: { host: HostContext }) {
 
     revHistoryRef.current = [];
     userLockedBlocksRef.current.clear();
-    blockStartByPatchRef.current.clear();
+    revision.current = 0;
+    lastFastApplied.current.clear();
+    lastSlowSnapshot.current = activeNote.content;
     setHoveredEdit(null);
+    setCorrectionsOpen(false);
+    setMarginOpen(false);
+    setLastReviewedRevision(undefined);
+    setOutlineLine(undefined);
     setMarginSuggestions([]);
 
     const noteId = activeNote.id;
+    discardedEditorNote.current = undefined;
 
     const zonePlugin = createHotColdZonePlugin({
-      onRevisionChange(rev: number, changes: ChangeDesc) {
+      onRevisionChange(rev: number, changes: ChangeDesc, isGardener: boolean, previousDoc: Text) {
+        revision.current = rev;
+        if (!isGardener) cancelAudits("slow");
+        const currentState = viewRef.current?.state;
+        setMarginSuggestions(previous => previous.flatMap(item => {
+          if (item.base_rev === rev) return [item];
+          // A sparse correction can survive edits to other paragraphs; a whole-note review cannot.
+          if (!currentState || item.base_rev !== rev - 1 || !item.patch || !item.anchor ||
+              item.line_number < 1 || item.line_number > previousDoc.lines) return [];
+          const from = previousDoc.line(item.line_number).from;
+          const block = rebaseWritingBlock(currentState, from, item.anchor, rev - 1, rev, [{ rev, changes }]);
+          if (!block) return [];
+          const id = `line-${block.firstLine}`;
+          return [{ ...item, base_rev: rev, line_number: block.firstLine, line_end: block.lastLine, block_id: id,
+            patch: { ...item.patch, block_id: id, base_rev: rev } }];
+        }));
         revHistoryRef.current = [...revHistoryRef.current.slice(-49), { rev, changes }];
         const currentDoc = viewRef.current?.state.doc.toString();
         if (currentDoc !== undefined) {
@@ -238,46 +501,79 @@ export function NotebookView({ host }: { host: HostContext }) {
       onBlockSettled(payload) {
         applyPatchOrLocal(payload, noteId);
       },
-      onDocIdle(rev, fullText) {
-        runSlowTrackOrLocal(rev, fullText, noteId);
+      onDocIdle() {
+        runSlowTrackOrLocal(noteId);
       },
-      onCursorEnterBlock() {
+      onCursorEnterBlock(blockId) {
         setHoveredEdit(null);
+        const pending = pendingAudits.current.get("fast");
+        const view = viewRef.current;
+        const line = Number(blockId.slice("line-".length));
+        if (!pending || !view) return;
+        const event = pending.event;
+        const lines = event.snapshot.split("\n");
+        const from = lines.slice(0, event.line - 1).reduce((offset, text) => offset + text.length + 1, 0);
+        const source = lines.slice(event.line - 1, event.line_end ?? event.line).join("\n");
+        const block = rebaseWritingBlock(view.state, from, source, event.rev, revision.current, revHistoryRef.current, true);
+        if (!block || (line >= block.firstLine && line <= block.lastLine)) cancelAudits("fast");
       },
     });
 
-    const state = EditorState.create({
-      doc: activeNote.content,
-      extensions: [
+    const extensions = [
         history(),
         keymap.of([...defaultKeymap, ...historyKeymap]),
-        markdown(),
+        notebookParagraphKeys,
+        markdown({ base: markdownLanguage }),
         EditorView.lineWrapping,
+        EditorView.domEventHandlers({
+          mousedown(event) {
+            if (event.button !== 0 || (!event.ctrlKey && !event.metaKey) || event.altKey ||
+                !(event.target instanceof HTMLElement)) return false;
+            const href = event.target.closest<HTMLElement>("[data-notebook-link]")?.dataset.notebookLink;
+            if (!href) return false;
+            event.preventDefault();
+            onNotebookLink.current(href);
+            return true;
+          },
+        }),
         shimmerField,
+        correctionHistoryField,
+        EditorView.updateListener.of(update => {
+          const previous = update.startState.field(correctionHistoryField);
+          const next = update.state.field(correctionHistoryField);
+          if (previous !== next) setCorrections(next);
+        }),
         displayMathField,
         livePreviewPlugin,
+        richLivePreview(host.theme, zh),
+        notebookAuthoringControls(zh),
         zonePlugin,
-      ],
-    });
+    ];
+    const cached = editorTabs.current.get(noteId);
+    const state = cached?.source === activeNote.content
+      ? EditorState.fromJSON(cached.state, { extensions }, { history: historyField, corrections: correctionHistoryField })
+      : EditorState.create({ doc: activeNote.content, extensions });
 
     const view = new EditorView({ state, parent: container });
+    setCorrections(state.field(correctionHistoryField));
+    const scroll = requestAnimationFrame(() => {
+      if (viewRef.current === view && paperScroll.current) paperScroll.current.scrollTop = tabScroll.current.get(noteId) ?? 0;
+    });
     viewRef.current = view;
 
     const handleMouseOver = (e: MouseEvent) => {
       const target = e.target as HTMLElement | null;
       const shimmerEl = target?.closest?.(".duya-gardener-shimmer") as HTMLElement | null;
       if (!shimmerEl) return;
-      const patchId = shimmerEl.dataset.patchId;
-      const blockId = shimmerEl.dataset.blockId;
+      const id = shimmerEl.dataset.correctionId;
       const originalText = shimmerEl.dataset.orig;
       const replacementText = shimmerEl.dataset.repl;
-      if (!patchId || !blockId || originalText === undefined || replacementText === undefined) {
+      if (!id || originalText === undefined || replacementText === undefined) {
         return;
       }
       const rect = shimmerEl.getBoundingClientRect();
       setHoveredEdit({
-        patchId,
-        blockId,
+        id,
         originalText,
         replacementText,
         x: rect.left,
@@ -288,6 +584,12 @@ export function NotebookView({ host }: { host: HostContext }) {
     container.addEventListener("mouseover", handleMouseOver);
 
     return () => {
+      cancelAnimationFrame(scroll);
+      // Keep cursor and undo history when switching open tabs, but never when reopening a changed file.
+      if (discardedEditorNote.current !== noteId) editorTabs.current.set(noteId, {
+        source: view.state.doc.toString(), state: view.state.toJSON({ history: historyField, corrections: correctionHistoryField }),
+      });
+      cancelAudits();
       container.removeEventListener("mouseover", handleMouseOver);
       view.destroy();
       viewRef.current = null;
@@ -296,62 +598,404 @@ export function NotebookView({ host }: { host: HostContext }) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [activeNote?.id]);
 
-  const handleRevertHovered = () => {
+  const restoreCorrection = (id: string) => {
     const view = viewRef.current;
-    if (!view || !hoveredEdit || !activeNote) return;
-
-    const docText = view.state.doc.toString();
-    const idx = docText.indexOf(hoveredEdit.replacementText);
-    if (idx !== -1) {
-      view.dispatch({
-        changes: {
-          from: idx,
-          to: idx + hoveredEdit.replacementText.length,
-          insert: hoveredEdit.originalText,
-        },
-        effects: removeShimmerEffect.of(hoveredEdit.patchId),
-        annotations: [
-          gardenerOrigin.of("duya-gardener"),
-          Transaction.addToHistory.of(false),
-        ],
-      });
+    if (!view) return;
+    const item = revertCorrection(view, id);
+    if (!item) return;
+    // The source offset is mapped through intervening edits; a stored line number is not.
+    userLockedBlocksRef.current.add(`line-${view.state.doc.lineAt(item.from).number}`);
+    const before = item.originalText;
+    const after = item.replacementText;
+    // Learning an IME pair is separate from undoing punctuation or markup.
+    if (/^\p{Script=Han}{2,24}$/u.test(before) && /^\p{Script=Han}{2,24}$/u.test(after)) {
+      personalIme.current = blockImeRule(personalIme.current, before);
+      savePersonalIme(personalIme.current);
+      setMemory(prev => ({
+        protected_terms: [...new Set([...prev.protected_terms, before])].slice(-120),
+        reverted_pairs: [...prev.reverted_pairs.slice(-119), {
+          original_text: before, ai_text: after, count: 1, last_seen_at: new Date().toISOString(),
+        }],
+      }));
     }
-
-    userLockedBlocksRef.current.add(hoveredEdit.blockId);
-
-    setMemory((prev) => {
-      const nextTerms = prev.protected_terms.includes(hoveredEdit.originalText)
-        ? prev.protected_terms
-        : [...prev.protected_terms, hoveredEdit.originalText];
-      return {
-        protected_terms: nextTerms,
-        reverted_pairs: [
-          ...prev.reverted_pairs,
-          {
-            original_text: hoveredEdit.originalText,
-            ai_text: hoveredEdit.replacementText,
-            count: 1,
-            last_seen_at: new Date().toISOString(),
-          },
-        ],
-      };
-    });
-
-    if (handleRef.current) {
-      void handleRef.current.send({
-        type: "editor.patch_reverted",
-        doc_id: activeNote.id,
-        patch_id: hoveredEdit.patchId,
-        block_id: hoveredEdit.blockId,
-        original_text: hoveredEdit.originalText,
-        ai_text: hoveredEdit.replacementText,
-      } as unknown as JsonValue);
-    }
-
     setHoveredEdit(null);
+    if (!view.state.field(correctionHistoryField).length) {
+      setCorrectionsOpen(false);
+      // The clicked history control is about to be removed.
+      view.focus();
+    }
   };
 
+  const handleRevertHovered = () => {
+    if (hoveredEdit) restoreCorrection(hoveredEdit.id);
+  };
+
+  const cleanEditorText = useMemo(() => Object.fromEntries(Object.entries(baseline)
+    .map(([path, source]) => [path, editorText(source)])), [baseline]);
+  const dirtyPaths = useMemo(() => new Set(legacy ? [] : notes.filter(note =>
+    cleanEditorText[note.id] !== undefined && cleanEditorText[note.id] !== note.content).map(note => note.id)),
+    [notes, cleanEditorText, legacy]);
+  const dirty = dirtyPaths.size > 0;
+  dirtyRef.current = dirty;
+  useEffect(() => {
+    if (!dirty) return;
+    const beforeUnload = (event: BeforeUnloadEvent) => { event.preventDefault(); event.returnValue = ""; };
+    window.addEventListener("beforeunload", beforeUnload);
+    return () => window.removeEventListener("beforeunload", beforeUnload);
+  }, [dirty]);
+
+  const mountVault = async (target: FolderVault, recentNote?: string) => {
+    const entries = await listVaultFolder(sessionClient, target, "");
+    // Opening a folder is asynchronous; never discard edits made while it was loading.
+    if (dirtyRef.current) {
+      setVaultError(zh ? "切换笔记库前，请先保存打开的笔记。" : "Save open notes before switching vaults.");
+      return;
+    }
+    let restored: NotebookNote | undefined;
+    let diskSource: string | undefined;
+    const restoredFolders: Record<string, VaultFile[]> = { "": entries };
+    const restoredParents: string[] = [];
+    if (recentNote) {
+      try {
+        diskSource = await sessionClient.readWorkspaceFile(target.actorId, recentNote);
+        restored = { id: recentNote, path: recentNote, content: editorText(diskSource),
+          title: recentNote.split("/").at(-1)!.replace(/\.md$/i, ""), rev: 0, updatedAt: new Date().toISOString() };
+      } catch {
+        setVaultError(zh ? "上次的笔记已移动或无法读取，笔记库仍可使用。" : "The last note moved or could not be read. The vault is still open.");
+      }
+    }
+    if (restored) {
+      let parent = "";
+      for (const segment of restored.path.split("/").slice(0, -1)) {
+        const child = parent ? `${parent}/${segment}` : segment;
+        if (!restoredFolders[parent]?.some(item => item.kind === "dir" && item.path === child)) break;
+        try {
+          restoredFolders[child] = await listVaultFolder(sessionClient, target, child);
+          restoredParents.push(child);
+          parent = child;
+        } catch { break; }
+      }
+    }
+    if (dirtyRef.current) {
+      setVaultError(zh ? "切换笔记库前，请先保存打开的笔记。" : "Save open notes before switching vaults.");
+      return;
+    }
+    selection.current++;
+    vaultScope.current = target;
+    setLegacy(false);
+    setVault(target);
+    setFolders(restoredFolders);
+    setExpandedFolders(restoredParents);
+    setWorkingFolder(restoredParents.at(-1) ?? "");
+    setTabs([restored?.id ?? ""]);
+    discardedEditorNote.current = activeNoteId;
+    editorTabs.current.clear();
+    tabScroll.current.clear();
+    tabReadingMode.current.clear();
+    setNotes(restored ? [restored] : []);
+    setBaseline(restored && diskSource !== undefined ? { [restored.id]: diskSource } : {});
+    setFailedSaves(new Set());
+    setVaultNotice("");
+    setCloseConfirmation(undefined);
+    setActiveNoteId(restored?.id ?? "");
+    setNewName(undefined);
+    setLinkedHeading(undefined);
+    setConfirmModel(false);
+    setModelDocId(undefined);
+    // Old active state and per-note consent are not carried across workspaces.
+    setReading(false);
+    const remembered = { folder: target.path, ...(restored && { note: restored.path }),
+      ...(recentVault?.folder === target.path && recentVault.autosave && { autosave: true }) };
+    setAutosave(remembered.autosave === true);
+    setRecentVault(remembered);
+    writeRecentVault(remembered);
+  };
+
+  const openVault = async (resume?: RecentVault) => {
+    if ((!resume && !host.bridge.chooseDirectory) || actionBusy.current) return;
+    if (dirtyRef.current) { setVaultError(zh ? "切换笔记库前，请先保存打开的笔记。" : "Save open notes before switching vaults."); return; }
+    actionBusy.current = true;
+    setVaultBusy(true);
+    setVaultError("");
+    try {
+      const path = resume?.folder ?? await host.bridge.chooseDirectory?.();
+      if (!path || path === vault?.path) return;
+      // A remembered path is not authorization. Only the native picker may bind a new folder.
+      const target = resume ? await findFolderVault(sessionClient, path) : await bindFolderVault(host, sessionClient, path);
+      if (!target) {
+        setVaultError(zh ? "上次笔记库的会话已结束，请重新选择文件夹。" : "The previous vault session ended. Choose the folder again.");
+        return;
+      }
+      await mountVault(target, resume?.note);
+    } catch {
+      setVaultError(zh ? "无法打开这个笔记库，请检查目录权限后重试。" : "Could not open the vault. Check folder permissions and retry.");
+    } finally {
+      actionBusy.current = false;
+      setVaultBusy(false);
+    }
+  };
+
+  const rememberNavigation = (folder: string, note: string | undefined, automatic: boolean) => {
+    const value = { folder, ...(note && { note }), ...(automatic && { autosave: true }) };
+    setRecentVault(value);
+    writeRecentVault(value);
+  };
+
+  const refreshFolder = async (target: FolderVault, path: string) => {
+    const entries = await listVaultFolder(sessionClient, target, path);
+    if (vaultScope.current === target) setFolders(prev => ({ ...prev, [path]: entries }));
+  };
+
+  const toggleFolder = (path: string) => {
+    if (!vault) return;
+    setWorkingFolder(path);
+    if (expandedFolders.includes(path)) setExpandedFolders(prev => prev.filter(item => item !== path));
+    else {
+      setExpandedFolders(prev => [...prev, path]);
+      if (!Object.hasOwn(folders, path)) void refreshFolder(vault, path).catch(() => {
+        if (vaultScope.current === vault) {
+          setVaultError(zh ? "无法读取该目录。" : "Could not read this folder.");
+          setExpandedFolders(prev => prev.filter(item => item !== path));
+        }
+      });
+    }
+  };
+
+  const showTab = (path: string) => {
+    setTabs(prev => prev.includes(path) ? prev
+      : path && !activeNoteId && prev.includes("") ? prev.map(tab => tab === "" ? path : tab)
+      : [...prev, path]);
+    setActiveNoteId(path);
+    if (vault && path) rememberNavigation(vault.path, path, autosave);
+    setConfirmModel(false);
+    setReading(tabReadingMode.current.get(path) ?? false);
+  };
+
+  const openFile = async (path: string) => {
+    if (!vault) return;
+    const request = ++selection.current;
+    setVaultError("");
+    setVaultNotice("");
+    setWorkingFolder(path.includes("/") ? path.slice(0, path.lastIndexOf("/")) : "");
+    if (notes.some(note => note.id === path)) { showTab(path); return; }
+    try {
+      const content = await sessionClient.readWorkspaceFile(vault.actorId, path);
+      if (request !== selection.current) return;
+      setNotes(prev => prev.some(note => note.id === path) ? prev : [...prev, {
+        id: path, path, content: editorText(content), title: path.split("/").at(-1)!.replace(/\.md$/i, ""), rev: 0, updatedAt: new Date().toISOString(),
+      }]);
+      setBaseline(prev => ({ ...prev, [path]: content }));
+      showTab(path);
+    } catch {
+      if (request === selection.current) setVaultError(zh ? "无法读取此 Markdown 文件。" : "Could not read this Markdown file.");
+    }
+  };
+
+  const resolveLink = (href: string): (() => void) | null => {
+    const link = resolveNotebookLink(href, activeNote?.path ?? "");
+    if (!link) return null;
+    if (link.type === "external") return () => {
+      void host.bridge.openExternal?.(link.url).catch(() => setVaultError(zh ? "无法打开链接。" : "Could not open the link."));
+    };
+    if (!vault && link.path !== activeNote?.path) return null;
+    return () => {
+      if (link.path === activeNote?.path) {
+        if (link.heading) {
+          const index = outline.findIndex(item => headingKey(item.text) === link.heading);
+          if (index !== -1) jumpToHeading(outline[index], index);
+        }
+        return;
+      }
+      setLinkedHeading(link.heading ? { path: link.path, heading: link.heading } : undefined);
+      void openFile(link.path);
+    };
+  };
+  onNotebookLink.current = href => resolveLink(href)?.();
+
+  useEffect(() => {
+    if (!linkedHeading || activeNote?.path !== linkedHeading.path || deferredSource !== activeNote.content) return;
+    const target = outline.findIndex(item => headingKey(item.text) === linkedHeading.heading);
+    setLinkedHeading(undefined);
+    if (target !== -1) requestAnimationFrame(() => jumpToHeading(outline[target], target));
+  }, [linkedHeading, activeNote?.path, deferredSource, outline]);
+
+  const saveNote = useCallback(async (target: FolderVault, note: NotebookNote, draft: string, prior: string, automatic: boolean) => {
+    if (vaultScope.current !== target || actionBusy.current || editorText(prior) === draft) return;
+    actionBusy.current = true;
+    setVaultBusy(true);
+    setSavingPath(note.id);
+    if (!automatic) setVaultError("");
+    try {
+      const content = vaultText(draft, prior);
+      await saveVaultNote(sessionClient, target, note.path, content, prior);
+      setBaseline(prev => ({ ...prev, [note.id]: content }));
+      setFailedSaves(previous => {
+        if (!previous.has(note.id)) return previous;
+        const next = new Set(previous);
+        next.delete(note.id);
+        return next;
+      });
+    } catch {
+      // Never retry a failed automatic write until the author explicitly chooses Save.
+      setFailedSaves(previous => new Set([...previous, note.id]));
+    } finally {
+      actionBusy.current = false;
+      setSavingPath(undefined);
+      setVaultBusy(false);
+    }
+  }, [sessionClient]);
+
+  const saveActive = async () => {
+    if (!vault || !activeNote || viewRef.current?.compositionStarted) return;
+    const prior = baseline[activeNote.id];
+    if (prior === undefined) return;
+    const draft = viewRef.current?.state.doc.toString() ?? activeNote.content;
+    await saveNote(vault, activeNote, draft, prior, false);
+  };
+
+  useEffect(() => {
+    if (!vault || !autosave || vaultBusy) return;
+    const note = notes.find(item => dirtyPaths.has(item.id) && !failedSaves.has(item.id));
+    if (!note) return;
+    let timer: ReturnType<typeof setTimeout>;
+    const saveWhenIdle = () => {
+      const active = note.id === activeNoteId;
+      const view = viewRef.current;
+      if (active && (view?.composing || view?.compositionStarted)) {
+        timer = setTimeout(saveWhenIdle, 500);
+        return;
+      }
+      const draft = active ? view?.state.doc.toString() ?? note.content : note.content;
+      void saveNote(vault, note, draft, baseline[note.id], true);
+    };
+    timer = setTimeout(saveWhenIdle, 1800);
+    return () => clearTimeout(timer);
+  }, [vault, vaultBusy, autosave, baseline, notes, dirtyPaths, activeNoteId, failedSaves, saveNote]);
+
+  const copyDraft = async () => {
+    const draft = viewRef.current?.state.doc.toString() ?? activeNote?.content;
+    if (draft === undefined) return;
+    try {
+      await navigator.clipboard.writeText(draft);
+      setVaultError(zh ? "草稿已复制。原文件未被覆盖。" : "Draft copied. The file was not overwritten.");
+    } catch {
+      setVaultError(zh ? "未能复制草稿。文章仍在编辑器中。" : "Could not copy the draft. It is still open in the editor.");
+    }
+  };
+
+  const saveRecoveryCopy = async () => {
+    if (!vault || !activeNote || actionBusy.current || viewRef.current?.compositionStarted) return;
+    const draft = viewRef.current?.state.doc.toString() ?? activeNote.content;
+    const parent = activeNote.path.includes("/") ? activeNote.path.slice(0, activeNote.path.lastIndexOf("/")) : "";
+    const name = `Recovered-${new Date().toISOString().slice(0, 19).replace(/[:T]/g, "-")}-${crypto.randomUUID().slice(0, 8)}.md`;
+    const path = parent ? `${parent}/${name}` : name;
+    actionBusy.current = true;
+    setVaultBusy(true);
+    setVaultError("");
+    setVaultNotice("");
+    try {
+      // The original file and open draft are left untouched. This can only create a new file.
+      await saveVaultNote(sessionClient, vault, path, vaultText(draft, baseline[activeNote.id] ?? ""), null);
+      setVaultNotice(zh ? `已保存副本：${path}。原文件未覆盖。` : `Saved a copy: ${path}. The original file was not overwritten.`);
+      await refreshFolder(vault, parent).catch(() => {});
+      if (parent) setExpandedFolders(prev => prev.includes(parent) ? prev : [...prev, parent]);
+    } catch {
+      setVaultError(zh ? "无法保存副本。草稿仍在，可先复制出来。" : "Could not save a copy. The draft is still open; you can copy it.");
+    } finally {
+      actionBusy.current = false;
+      setVaultBusy(false);
+    }
+  };
+
+  const createFile = async () => {
+    const filename = noteFilename(newName ?? "");
+    if (!vault || actionBusy.current) return;
+    if (!filename) { setVaultError(zh ? "请输入有效的笔记名称。" : "Enter a valid note name."); return; }
+    const path = workingFolder ? `${workingFolder}/${filename}` : filename;
+    actionBusy.current = true;
+    setVaultBusy(true);
+    setVaultError("");
+    try {
+      await saveVaultNote(sessionClient, vault, path, "", null);
+      setNewName(undefined);
+      setFocusOnOpen(path);
+      await openFile(path);
+      await refreshFolder(vault, workingFolder);
+      if (workingFolder) setExpandedFolders(prev => prev.includes(workingFolder) ? prev : [...prev, workingFolder]);
+    } catch {
+      setVaultError(zh ? "未创建：同名文件可能已存在，或目录不可写。" : "Not created: the file already exists or the folder isn't writable.");
+    } finally {
+      actionBusy.current = false;
+      setVaultBusy(false);
+    }
+  };
+
+  useEffect(() => {
+    if (focusOnOpen && activeNoteId === focusOnOpen) {
+      viewRef.current?.focus();
+      setFocusOnOpen(undefined);
+    }
+  }, [focusOnOpen, activeNoteId]);
+
+  const closeTab = (id: string, discard = false) => {
+    const note = notes.find(entry => entry.id === id);
+    if (!discard && note && dirtyPaths.has(id)) {
+      setCloseConfirmation(id);
+      return;
+    }
+    setCloseConfirmation(undefined);
+    selection.current++;
+    const remaining = tabs.filter(tab => tab !== id);
+    setTabs(remaining.length ? remaining : [""]);
+    if (activeNoteId === id) {
+      const next = remaining[Math.max(0, tabs.indexOf(id) - 1)] ?? "";
+      setActiveNoteId(next);
+      setReading(tabReadingMode.current.get(next) ?? false);
+      if (vault && next) rememberNavigation(vault.path, next, autosave);
+    }
+    if (id) {
+      if (activeNoteId === id) discardedEditorNote.current = id;
+      editorTabs.current.delete(id);
+      tabScroll.current.delete(id);
+      tabReadingMode.current.delete(id);
+      setFailedSaves(previous => {
+        if (!previous.has(id)) return previous;
+        const next = new Set(previous);
+        next.delete(id);
+        return next;
+      });
+      setNotes(prev => prev.filter(entry => entry.id !== id));
+      setBaseline(prev => Object.fromEntries(Object.entries(prev).filter(([path]) => path !== id)));
+    }
+  };
+
+  const focusFileTree = () => {
+    if (!host.sidebar && !vaultOpen) {
+      setVaultOpen(true);
+      requestAnimationFrame(() => treeRef.current?.querySelector("button")?.focus());
+      return;
+    }
+    const tree = treeRef.current;
+    (tree?.querySelector<HTMLButtonElement>('button[aria-current="true"]') ??
+      tree?.querySelector<HTMLButtonElement>("button") ?? tree)?.focus();
+  };
+
+  const openBlank = () => {
+    selection.current++;
+    showTab("");
+  };
+
+  const treeItems = (path: string): TreeItem[] => (folders[path] ?? []).map(entry => ({
+    id: entry.path,
+    label: <span className={styles.treeItem}>
+      {entry.kind === "dir" ? <ChevronRight size={14} aria-hidden="true" /> : <FileText size={14} aria-hidden="true" />}
+      <span title={entry.name}>{entry.kind === "file" ? entry.name.replace(/\.md$/i, "") : entry.name}</span>
+    </span>,
+    ...(entry.kind === "dir" ? { children: expandedFolders.includes(entry.path) ? treeItems(entry.path) : [] } : {}),
+  }));
+
   const handleCreateNote = () => {
+    if (!legacy) { if (vault) setNewName(""); return; }
     const id = `note-${Date.now()}.md`;
     const next: NotebookNote = {
       id,
@@ -372,13 +1016,91 @@ export function NotebookView({ host }: { host: HostContext }) {
     );
   };
 
-  const dismissMarginSuggestion = (id: string) => {
-    setMarginSuggestions((prev) => prev.filter((s) => s.suggestion_id !== id));
+  const removeSuggestion = (item: MarginSuggestion) => {
+    setMarginSuggestions(prev => prev.filter(value => value.suggestion_id !== item.suggestion_id));
   };
 
-  const zh = host.locale.toLowerCase().startsWith("zh");
+  const dismissMarginSuggestion = (item: MarginSuggestion) => {
+    if (dismissed.current.size >= 128) dismissed.current.delete(dismissed.current.values().next().value!);
+    dismissed.current.add(suggestionKey(item));
+    const target = feedbackTarget(item);
+    if (target) {
+      profile.current = dismissWritingSuggestion(profile.current, target, Date.now());
+      saveWritingProfile(profile.current);
+    }
+    removeSuggestion(item);
+  };
+
+  const acceptMarginSuggestion = (item: MarginSuggestion) => {
+    const view = viewRef.current;
+    if (!view || item.doc_id !== noteId || revision.current !== item.base_rev || item.line_number > view.state.doc.lines) {
+      removeSuggestion(item);
+      return;
+    }
+    const line = view.state.doc.line(item.line_number);
+    const lastLine = item.line_end ?? item.line_number;
+    if (lastLine < line.number || lastLine > view.state.doc.lines) { removeSuggestion(item); return; }
+    const anchor = view.state.doc.sliceString(line.from, view.state.doc.line(lastLine).to);
+    if (item.anchor !== anchor) { removeSuggestion(item); return; }
+    const snapshot = view.state.doc.toString();
+    if (item.draft || item.patch) {
+      const protectedRanges = findMarkdownProtectedRanges(snapshot);
+      if (item.draft && /^\s*(?:\/\/ai|\?\?)\s+\S/.test(line.text) &&
+          !protectedRanges.some(range => range.from < line.to && range.to > line.from)) {
+        const draft = item.draft.replace(/[\\`*_{}<>\[\]()#!|~$]/g, "\\$&").trim();
+        if (draft) view.dispatch({ changes: { from: line.from, to: line.to, insert: draft } });
+      } else if (item.patch?.tier === "L2_MARGIN" && item.patch.doc_id === noteId &&
+          item.patch.base_rev === item.base_rev && item.patch.block_id === `line-${line.number}` &&
+          !item.patch.edits.some(edit => protectedRanges.some(range => range.from < line.from + edit.to_offset && range.to > line.from + edit.from_offset) ||
+              memoryRef.current.protected_terms.some(term => term && anchor.indexOf(term, Math.max(0, edit.from_offset - term.length + 1)) >= 0 &&
+                anchor.indexOf(term, Math.max(0, edit.from_offset - term.length + 1)) < edit.to_offset))) {
+        const applied = applyBlockEdits(anchor, item.patch.edits);
+        if (applied.ok) {
+          view.dispatch({ changes: item.patch.edits.map(edit => ({ from: line.from + edit.from_offset, to: line.from + edit.to_offset, insert: edit.replacement })) });
+          if (item.category === "ime") {
+            for (const edit of item.patch.edits) {
+              const key = JSON.stringify([item.doc_id, item.block_id, line.text.slice(0, 120)]);
+              personalIme.current = recordImeAcceptance(personalIme.current, edit.expected_text, edit.replacement, key);
+            }
+            savePersonalIme(personalIme.current);
+          }
+        }
+      }
+    }
+    const feedback = feedbackTarget(item);
+    if (feedback && feedback.kind !== "inline_draft") {
+      profile.current = promoteWritingPreference(acceptWritingSuggestion(profile.current, feedback), feedback.kind);
+      saveWritingProfile(profile.current);
+    }
+    removeSuggestion(item);
+  };
+
+  const jumpToMarginNote = (item: MarginSuggestion) => {
+    const view = viewRef.current;
+    if (!view || item.doc_id !== noteId || item.base_rev !== revision.current || item.line_number > view.state.doc.lines) return;
+    if (reading) {
+      if (noteId) tabReadingMode.current.set(noteId, false);
+      setReading(false);
+    }
+    requestAnimationFrame(() => {
+      if (view !== viewRef.current || item.base_rev !== revision.current) return;
+      view.dispatch({ effects: EditorView.scrollIntoView(view.state.doc.line(item.line_number).from, { y: "center" }) });
+    });
+  };
+
+  const currentCanReview = canReviewWholeNote(activeNote?.content ?? "");
+  const reviewHint = modelState === "unavailable"
+    ? (zh ? "模型暂不可用，本地规则仍在运行。" : "The model is unavailable. Local rules still work.")
+    : !currentCanReview
+      ? (zh ? "全文检查只支持 16,000 字符、400 行以内的笔记。" : "Full-note review supports up to 16,000 characters and 400 lines.")
+      : trackStatus === "slow_track" ? (zh ? "正在检查…" : "Reviewing…")
+      : lastReviewedRevision === revision.current ? (zh ? "检查完成，目前没有待处理建议。" : "Review complete. No pending suggestions.")
+      : (zh ? "目前没有待处理建议。" : "No pending suggestions.");
+
   const statusLabel =
-    trackStatus === "fast_track"
+    modelEnabled && modelState === "connecting" ? (zh ? "连接中" : "Connecting")
+      : modelEnabled && modelState === "unavailable" ? (zh ? "仅本地规则" : "Local rules only")
+      : trackStatus === "fast_track"
       ? zh
         ? "整理段落"
         : "Polishing"
@@ -390,55 +1112,64 @@ export function NotebookView({ host }: { host: HostContext }) {
           ? "就绪"
           : "Ambient";
 
-  return (
-    <div className={styles.shell} data-duya-plugin="builtin:duya-notebook">
-      {vaultOpen && (
-        <aside className={styles.vaultRail} aria-label="Vault notes">
-          <div className={styles.vaultHeader}>
-            <span>{zh ? "笔记库" : "Vault"}</span>
-            <button
-              type="button"
-              className={styles.iconBtn}
-              onClick={handleCreateNote}
-              title={zh ? "新建笔记" : "New note"}
-              aria-label={zh ? "新建笔记" : "New note"}
-            >
-              <Plus size={14} />
-            </button>
-          </div>
-          <div className={styles.vaultList}>
-            {notes.map((note) => (
-              <button
-                key={note.id}
-                type="button"
-                className={`${styles.vaultItem} ${
-                  note.id === activeNote?.id ? styles.vaultItemActive : ""
-                }`}
-                onClick={() => setActiveNoteId(note.id)}
-              >
-                <span className={styles.vaultItemTitle}>{note.title || note.id}</span>
-              </button>
-            ))}
-          </div>
-          <div className={styles.vaultFooter}>
-            <span>{zh ? "保护词表" : "Protected"}</span>
-            <span>{memory.protected_terms.length}</span>
-          </div>
-        </aside>
-      )}
+  const vaultSidebar = (host.sidebar || vaultOpen) && (
+    <aside className={styles.vaultRail} aria-label={zh ? "笔记库" : "Vault notes"}>
+      <div className={styles.vaultHeader}>
+        <span title={vault?.path}>{vault?.path.split(/[\\/]/).filter(Boolean).at(-1) ?? (zh ? "笔记库" : "Vault")}</span>
+        {canChooseFolder && <button type="button" className={styles.iconBtn} disabled={vaultBusy} onClick={() => void openVault()}
+          aria-label={zh ? "打开文件夹" : "Open folder"}><FolderOpen size={15} /></button>}
+        <button type="button" className={styles.iconBtn} onClick={handleCreateNote} disabled={!legacy && (!vault || vaultBusy)} title={zh ? "新建笔记" : "New note"} aria-label={zh ? "新建笔记" : "New note"}>
+          <Plus size={14} />
+        </button>
+      </div>
+      <div className={styles.vaultList} ref={treeRef} tabIndex={-1}>
+        {vault && <TreeView items={treeItems("")} label={zh ? "文件树" : "File tree"} selected={activeNoteId}
+          expanded={expandedFolders} onToggle={toggleFolder} onSelect={path => void openFile(path)} />}
+        {legacy && notes.map((note) => (
+          <button key={note.id} type="button" className={`${styles.vaultItem} ${note.id === activeNote?.id ? styles.vaultItemActive : ""}`} onClick={() => setActiveNoteId(note.id)}>
+            <span className={styles.vaultItemTitle}>{note.title || note.id}</span>
+          </button>
+        ))}
+      </div>
+      <div className={styles.vaultFooter}>
+        <span>{vault ? (workingFolder || (zh ? "根目录" : "Root folder")) : (zh ? "保护词表" : "Protected")}</span>
+        {!vault && <span>{memory.protected_terms.length}</span>}
+      </div>
+    </aside>
+  );
 
-      <main className={styles.canvasColumn}>
-        <header className={styles.topBar}>
+  const fileDirty = (id: string) => dirtyPaths.has(id);
+  const activeSaveFailed = Boolean(activeNote && failedSaves.has(activeNote.id) && fileDirty(activeNote.id));
+  const activeSaveState = activeNote && (savingPath === activeNote.id
+    ? (zh ? "保存中" : "Saving")
+    : fileDirty(activeNote.id)
+      ? activeSaveFailed ? (zh ? "保存失败" : "Save failed") : (zh ? "有未保存改动" : "Unsaved changes")
+      : (zh ? "已保存" : "Saved"));
+  const readingLabel = reading ? (zh ? "编辑" : "Edit") : (zh ? "阅读预览" : "Reading view");
+  const modelPickerConfig = host.canCreateLocalSessions ? host.config : undefined;
+  const modelToggleLabel = modelPickerConfig ? (zh ? "Notebook 模型" : "Notebook model")
+    : modelEnabled ? (zh ? "关闭 AI" : "Turn off AI") : (zh ? "启用 AI" : "Enable AI");
+  const disableModel = () => {
+    cancelAudits();
+    handleRef.current = null;
+    setModelDocId(undefined);
+    setMarginSuggestions([]);
+    setConfirmModel(false);
+  };
+  const Toolbar = legacy ? "header" : "div";
+  const topBar = (!host.sidebar || activeNote) && (
+        <Toolbar className={styles.topBar} data-inline={!legacy}>
           <div className={styles.topBarLeft}>
-            <button
+            {!host.sidebar && <button
               type="button"
+              aria-expanded={vaultOpen}
               className={`${styles.iconBtn} ${vaultOpen ? styles.iconBtnActive : ""}`}
               onClick={() => setVaultOpen((v) => !v)}
               aria-label={zh ? "切换笔记列表" : "Toggle vault"}
             >
               <PanelLeft size={15} />
-            </button>
-            {activeNote && (
+            </button>}
+            {legacy && activeNote && (
               <input
                 type="text"
                 aria-label={zh ? "笔记标题" : "Note title"}
@@ -450,7 +1181,42 @@ export function NotebookView({ host }: { host: HostContext }) {
           </div>
 
           <div className={styles.topBarRight}>
-            <div className={styles.ambientStatus} title={statusLabel}>
+            {vault && activeNote && <>
+              <button type="button" className={styles.iconBtn} onClick={() => void saveActive()}
+                disabled={vaultBusy || !fileDirty(activeNote.id)}
+                aria-label={zh ? "保存" : "Save"} title={zh ? "保存 (Ctrl/⌘+S)" : "Save (Ctrl/⌘+S)"}><Save size={15} /></button>
+              <button type="button" className={styles.iconBtn} aria-pressed={autosave}
+                aria-label={zh ? "自动保存" : "Auto-save"} title={autosave
+                  ? (zh ? "自动保存已开启：仅写入当前笔记库" : "Auto-save on: writes to this vault only")
+                  : (zh ? "开启自动保存：停止输入后写回本地 Markdown" : "Enable auto-save after typing stops")}
+                onClick={() => {
+                  setAutosave(!autosave);
+                  rememberNavigation(vault.path, activeNote.path, !autosave);
+                }}><HardDrive size={14} /></button>
+              <span className={styles.saveState} role="status" aria-live={autosave ? "off" : "polite"} data-failed={activeSaveFailed}>{activeSaveState}</span>
+            </>}
+            {activeNote && <button type="button" className={styles.iconBtn} aria-pressed={reading}
+              aria-label={readingLabel} title={readingLabel} onClick={() => {
+                const previousOffset = paperScroll.current?.scrollTop;
+                tabReadingMode.current.set(activeNote.id, !reading);
+                setReading(!reading);
+                requestAnimationFrame(() => {
+                  if (paperScroll.current && previousOffset !== undefined) paperScroll.current.scrollTop = previousOffset;
+                  if (reading) viewRef.current?.focus();
+                });
+              }}>
+              {reading ? <Pencil size={15} /> : <BookOpen size={15} />}
+            </button>}
+            {activeNote && <><button type="button" className={styles.iconBtn} aria-pressed={modelEnabled} aria-label={modelToggleLabel} aria-expanded={confirmModel} title={modelSelection && modelEnabled ? `${modelToggleLabel} · ${modelSelection.fast}` : modelToggleLabel}
+              onClick={() => {
+                if (modelEnabled && !modelPickerConfig) disableModel();
+                else setConfirmModel(value => !value);
+              }}>
+              <Sparkles size={15} />
+            </button>
+            {(legacy || modelEnabled) && <div className={styles.ambientStatus} title={modelState === "unavailable"
+              ? (zh ? "检查所选模型与 Kernel 的模型服务" : "Check the selected model and the Kernel model provider")
+              : statusLabel}>
               <span
                 className={`${styles.ambientDot} ${
                   trackStatus === "fast_track"
@@ -461,30 +1227,153 @@ export function NotebookView({ host }: { host: HostContext }) {
                 }`}
               />
               <span>{statusLabel}</span>
-            </div>
+            </div>}
 
-            {marginSuggestions.length > 0 && (
+            {corrections.length > 0 && <button type="button" ref={correctionsButton}
+              className={`${styles.iconBtn} ${correctionsOpen ? styles.iconBtnActive : ""}`}
+              aria-label={zh ? "最近校对" : "Recent corrections"} title={zh ? "最近校对" : "Recent corrections"}
+              aria-expanded={correctionsOpen} onClick={() => {
+                setCorrectionsOpen(value => !value);
+                setMarginOpen(false);
+              }}><History size={15} /></button>}
+            {(modelEnabled || marginSuggestions.length > 0) && (
               <button
                 type="button"
+                ref={marginButton}
                 className={`${styles.iconBtn} ${marginOpen ? styles.iconBtnActive : ""}`}
-                onClick={() => setMarginOpen((v) => !v)}
+                aria-label={zh ? "页边建议" : "Margin suggestions"}
+                aria-expanded={marginOpen}
+                onClick={() => { setShowMoreSuggestions(false); setCorrectionsOpen(false); setMarginOpen(v => !v); }}
               >
-                <Sparkles size={13} />
-                <span>{marginSuggestions.length}</span>
+                <ListChecks size={14} />
+                {marginSuggestions.length > 0 && <span>{marginSuggestions.length}</span>}
               </button>
-            )}
+            )}</>}
           </div>
-        </header>
+        </Toolbar>
+  );
 
-        <div className={styles.paperScroll}>
+  const titleActionsMount = host.sidebar?.titleActionsMount;
+  const hostedTabs = !legacy && Boolean(titleActionsMount);
+  const tabList = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    const list = tabList.current;
+    const selected = list?.querySelector<HTMLElement>('[data-selected="true"]');
+    if (!list || !selected) return;
+    const bounds = list.getBoundingClientRect();
+    const tab = selected.getBoundingClientRect();
+    if (tab.left < bounds.left) list.scrollLeft += tab.left - bounds.left;
+    else if (tab.right > bounds.right) list.scrollLeft += tab.right - bounds.right;
+  }, [activeNoteId, hostedTabs, tabs]);
+  const tabBar = !legacy && (
+    <div className={styles.tabStrip} data-hosted={hostedTabs} data-duya-titlebar-fill={hostedTabs || undefined}>
+      <div ref={tabList} role="tablist" aria-label={zh ? "笔记标签页" : "Notebook tabs"}>
+        {tabs.map(tab => <div key={tab} className={styles.tab} data-selected={tab === activeNoteId}>
+          <button role="tab" aria-selected={tab === activeNoteId} type="button" onClick={() => {
+            selection.current++;
+            showTab(tab);
+          }}>{tab ? notes.find(note => note.id === tab)?.title ?? tab : zh ? "新标签页" : "New tab"}</button>
+          {tab && fileDirty(tab) && <span className={styles.dirtyDot} aria-label={zh ? "未保存" : "Unsaved"} title={zh ? "未保存" : "Unsaved"} />}
+          <button type="button" aria-label={tab
+            ? (zh ? `关闭标签页：${notes.find(note => note.id === tab)?.title ?? tab}` : `Close tab: ${notes.find(note => note.id === tab)?.title ?? tab}`)
+            : (zh ? "关闭标签页" : "Close tab")} onClick={() => closeTab(tab)}><X size={13} /></button>
+        </div>)}
+      </div>
+      <button type="button" className={styles.iconBtn} aria-label={zh ? "新建标签页" : "New tab"} onClick={openBlank}><Plus size={16} /></button>
+      {topBar}
+    </div>
+  );
+
+  return (
+    <div className={styles.shell} data-vault-inline={!host.sidebar && vaultOpen} data-theme={host.theme} data-duya-plugin="builtin:duya-notebook"
+      onKeyDown={event => {
+        if (!vault || event.nativeEvent.isComposing || (!event.ctrlKey && !event.metaKey) || event.altKey || event.shiftKey) return;
+        const key = event.key.toLowerCase();
+        if (!["s", "n", "o"].includes(key)) return;
+        event.preventDefault();
+        if (key === "s") void saveActive();
+        else if (key === "n") setNewName("");
+        else focusFileTree();
+      }}>
+      {host.sidebar ? vaultSidebar && createPortal(vaultSidebar, host.sidebar.mount) : vaultSidebar}
+      {hostedTabs && titleActionsMount && createPortal(tabBar, titleActionsMount)}
+
+      <main className={styles.canvasColumn} data-hosted-titlebar={hostedTabs || undefined}>
+        {!hostedTabs && tabBar}
+        {(vaultError || activeSaveFailed) && <div className={styles.vaultAlert}>
+          <span role="alert">{vaultError || (zh
+            ? "未保存：文件可能已在外部修改，或目录不可写。编辑内容仍保留。"
+            : "Not saved: the file may have changed outside Notebook or be unwritable. Your draft is still open.")}</span>
+          {activeSaveFailed && <>
+            <button type="button" className={styles.marginBtn} onClick={() => void saveRecoveryCopy()} disabled={vaultBusy}>
+              {zh ? "另存副本" : "Save a copy"}
+            </button>
+            <button type="button" className={styles.marginBtn}
+              onClick={() => void copyDraft()}>{zh ? "复制草稿" : "Copy draft"}</button>
+          </>}
+        </div>}
+        {vaultNotice && <p role="status" className={styles.vaultNotice}>{vaultNotice}</p>}
+        {closeConfirmation && <div className={styles.closeConfirmation} role="group"
+          aria-label={zh ? "关闭未保存的笔记" : "Close an unsaved note"}
+          onKeyDown={event => { if (event.key === "Escape") setCloseConfirmation(undefined); }}>
+          <span>{zh ? `「${notes.find(note => note.id === closeConfirmation)?.title ?? closeConfirmation}」还有未保存的改动。`
+            : `“${notes.find(note => note.id === closeConfirmation)?.title ?? closeConfirmation}” has unsaved changes.`}</span>
+          <button type="button" className={styles.marginBtn} onClick={() => setCloseConfirmation(undefined)}>
+            {zh ? "继续编辑" : "Keep editing"}
+          </button>
+          <button type="button" className={`${styles.marginBtn} ${styles.discardButton}`}
+            disabled={savingPath === closeConfirmation} onClick={() => closeTab(closeConfirmation, true)}>
+            {zh ? "丢弃并关闭" : "Discard and close"}
+          </button>
+        </div>}
+        {newName !== undefined && <form className={styles.createFile} onSubmit={event => { event.preventDefault(); void createFile(); }}>
+          <label>{zh ? "笔记名称" : "Note name"} <input autoFocus value={newName} onChange={event => setNewName(event.target.value)} /></label>
+          <button type="submit" disabled={vaultBusy}>{zh ? "创建" : "Create"}</button>
+          <button type="button" disabled={vaultBusy} onClick={() => setNewName(undefined)}>{zh ? "取消" : "Cancel"}</button>
+          <small>{workingFolder || (zh ? "根目录" : "Root folder")}</small>
+        </form>}
+        {legacy && topBar}
+
+        {confirmModel && noteId && <NotebookModelSelectionPanel key={noteId} config={modelPickerConfig}
+          current={modelSelection} active={modelEnabled} zh={zh} onDisable={disableModel}
+          onDismiss={() => setConfirmModel(false)} onApply={models => {
+            setConfirmModel(false);
+            if (modelEnabled && models?.fast === modelSelection?.fast && models?.slow === modelSelection?.slow) return;
+            cancelAudits();
+            handleRef.current = null;
+            setMarginSuggestions([]);
+            setModelSelection(models);
+            setConsentedClient(sessionClient);
+            setModelDocId(noteId);
+          }} />}
+
+        {!activeNote && !legacy && <div className={styles.emptyCanvas}>
+          {!vault ? <>
+            {recentVault && <button type="button" disabled={vaultBusy} title={recentVault.folder} onClick={() => void openVault(recentVault)}>
+              <FileText size={16} />{zh ? "继续上次笔记库" : "Reopen last vault"} · {recentVault.folder.split(/[\\/]/).filter(Boolean).at(-1)}
+            </button>}
+            <button type="button" disabled={vaultBusy} onClick={() => void openVault()}><FolderOpen size={16} />{zh ? "打开文件夹作为笔记库" : "Open folder as vault"}</button>
+            <button type="button" onClick={() => { const local = loadLocalVault(); setLegacy(true); setNotes(local); setActiveNoteId(local[0]?.id ?? ""); }}>{zh ? "浏览旧本地笔记" : "Browse previous local notes"}</button>
+          </> : <>
+            <button type="button" onClick={() => setNewName("")}><Plus size={16} />{zh ? "新建笔记" : "New note"}<kbd>Ctrl+N</kbd></button>
+            <button type="button" onClick={focusFileTree}><Folder size={16} />{zh ? "从文件树打开" : "Browse files"}<kbd>Ctrl+O</kbd></button>
+          </>}
+        </div>}
+        {activeNote && <div className={styles.paperScroll} ref={paperScroll} onScroll={event => {
+          tabScroll.current.set(activeNote.id, event.currentTarget.scrollTop);
+          updateOutline();
+        }}>
+          <DocumentOutline headings={outline} active={outlineLine ?? outline[0]?.line} jump={jumpToHeading} zh={zh} />
           <div className={styles.paperSheet}>
             <div
               ref={editorContainerRef}
+              hidden={reading}
               className={`${styles.editorHost} duya-cm-root`}
               data-duya-selectable="true"
             />
+            {reading && <article ref={previewBody} className={styles.reading}><NotebookMarkdown source={activeNote.content} theme={host.theme} zh={zh} resolveLink={resolveLink} /></article>}
           </div>
-        </div>
+        </div>}
 
         {hoveredEdit && (
           <div
@@ -506,38 +1395,88 @@ export function NotebookView({ host }: { host: HostContext }) {
         )}
       </main>
 
-      {marginOpen && marginSuggestions.length > 0 && (
-        <aside className={styles.marginRail} aria-label={zh ? "页边建议" : "Margin notes"}>
+      {activeNote && correctionsOpen && corrections.length > 0 && <aside className={styles.marginRail}
+        aria-label={zh ? "最近校对" : "Recent corrections"} onKeyDown={event => {
+          if (event.key !== "Escape") return;
+          event.stopPropagation();
+          setCorrectionsOpen(false);
+          correctionsButton.current?.focus();
+        }}>
+        <div className={styles.marginHeader}>
+          <span>{zh ? "最近校对" : "Recent corrections"}</span>
+          <button type="button" className={styles.iconBtn} aria-label={zh ? "关闭校对记录" : "Close correction history"}
+            onClick={() => { setCorrectionsOpen(false); correctionsButton.current?.focus(); }}><X size={14} /></button>
+        </div>
+        <div className={styles.marginList}>
+          {corrections.toReversed().map(item => {
+            const context = correctionNeighborhood(activeNote.content, item);
+            return <div className={styles.marginCard} key={item.id}>
+            <p className={styles.correctionContext}>{context.left}<mark>
+              {item.replacementText.trim() ? item.replacementText : "␣"}</mark>{context.right}</p>
+            <div className={styles.correctionDiff}>
+              <del>{item.originalText || (zh ? "无" : "None")}</del>
+              <span aria-hidden="true">→</span>
+              <ins>{item.replacementText.trim() ? item.replacementText : (zh ? "空格" : "Space")}</ins>
+            </div>
+              <button type="button" className={styles.marginBtn} onClick={() => restoreCorrection(item.id)}>{zh ? "还原" : "Revert"}</button>
+            </div>;
+          })}
+        </div>
+      </aside>}
+
+      {activeNote && marginOpen && (modelEnabled || marginSuggestions.length > 0) && (
+        <aside className={styles.marginRail} aria-label={zh ? "页边建议" : "Margin notes"}
+          onKeyDown={event => {
+            if (event.key !== "Escape") return;
+            event.stopPropagation();
+            setMarginOpen(false);
+            marginButton.current?.focus();
+          }}>
           <div className={styles.marginHeader}>
             <span>{zh ? "页边注" : "Margin Notes"}</span>
             <button
               type="button"
               className={styles.iconBtn}
-              onClick={() => setMarginOpen(false)}
+              onClick={() => { setMarginOpen(false); marginButton.current?.focus(); }}
               aria-label={zh ? "关闭页边注" : "Close margin notes"}
             >
               <X size={14} />
             </button>
           </div>
           <div className={styles.marginList}>
-            {marginSuggestions.map((item) => (
+            {modelEnabled && <button type="button" className={styles.marginBtn}
+              disabled={!currentCanReview || !handleRef.current || trackStatus === "slow_track"}
+              onClick={() => runSlowTrackOrLocal(activeNote.id, true)}>{zh ? "检查全文" : "Review this note"}</button>}
+            {!marginSuggestions.length && <p className={styles.marginCardNote} role="status">{reviewHint}</p>}
+            {(showMoreSuggestions ? marginSuggestions : marginSuggestions.slice(0, 2)).map((item) => (
               <div key={item.suggestion_id} className={styles.marginCard}>
                 <div className={styles.marginCardTitle}>
                   <span>{item.title}</span>
-                  <span className={styles.marginLineBadge}>L{item.line_number}</span>
+                  <button type="button" className={styles.marginLineBadge}
+                    aria-label={zh ? `定位到第 ${item.line_number} 行` : `Go to line ${item.line_number}`}
+                    onClick={() => jumpToMarginNote(item)}>L{item.line_number}</button>
                 </div>
                 <p className={styles.marginCardNote}>{item.note}</p>
+                {item.draft && <p className={styles.marginCardNote}>{item.draft}</p>}
                 <div className={styles.marginCardActions}>
+                  {(item.patch || item.draft || item.feedback_key) && <button type="button" className={styles.marginBtn}
+                    onClick={() => acceptMarginSuggestion(item)}>
+                    {item.draft ? (zh ? "替换指令" : "Replace directive") : item.patch ? (zh ? "应用" : "Apply") : (zh ? "有帮助" : "Helpful")}
+                  </button>}
                   <button
                     type="button"
                     className={styles.marginBtn}
-                    onClick={() => dismissMarginSuggestion(item.suggestion_id)}
+                    onClick={() => dismissMarginSuggestion(item)}
                   >
                     {zh ? "知道了" : "Dismiss"}
                   </button>
                 </div>
               </div>
             ))}
+            {marginSuggestions.length > 2 && <button type="button" className={styles.marginBtn} aria-expanded={showMoreSuggestions}
+              onClick={() => setShowMoreSuggestions(open => !open)}>
+              {showMoreSuggestions ? (zh ? "收起" : "Show fewer") : (zh ? "显示其余建议" : "Show more suggestions")}
+            </button>}
           </div>
         </aside>
       )}

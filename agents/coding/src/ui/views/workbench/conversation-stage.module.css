@@ -68,13 +68,11 @@
     color: var(--duya-text-secondary);
   }
 
-  .contextPanel,
   .modelPanel {
     user-select: none;
   }
 
   .modelPanel { --duya-menu-width: 20rem; }
-  .contextPanel :global(.duya-menu-search),
   .modelPanel :global(.duya-menu-search) {
     position: sticky;
     top: 0;

@@ -1,3 +1,4 @@
+import type { MentionBinding, MentionSource } from "@duya/plugin/session";
 import type { CodingAttachmentDraft } from "../coding-attachments";
 import type { OpenSessionHandle } from "@duya/plugin/session";
 import type { HostSidebar } from "@duya/ui";
@@ -35,7 +36,7 @@ export type {
 };
 
 export interface UiExtensionCommand extends SdkUiExtensionCommand {
-  run?(ctx: UiWorkbenchContext): Promise<void> | void;
+  run?(ctx: UiWorkbenchContext, argument?: string): Promise<void> | void;
 }
 
 export interface UiPanelPageTab {
@@ -130,12 +131,13 @@ export interface UiShellRenderProps {
   readonly theme: UiThemeMode;
   readonly rawMode: boolean;
   readonly markdown: UiMarkdownService;
-  readonly newChat?: { readonly selectors: ReactNode; readonly pending: boolean; submit(text: string, attachments?: readonly CodingAttachmentDraft[]): Promise<boolean> };
+  readonly newChat?: { readonly selectors: ReactNode; readonly pending: boolean; readonly mentionScope?: string; submit(text: string, attachments?: readonly CodingAttachmentDraft[], mentions?: readonly MentionBinding[]): Promise<boolean> };
   readonly processJobSession?: ProcessJobSession;
   readonly permissionSession?: Pick<OpenSessionHandle<SessionProjection>, "actorId" | "approveTrap" | "denyTrap" | "readGrantPolicies" | "setGrantPolicies">;
+  readonly composerCommands?: readonly {name:string; description:string; source?:string; argument?:string; run(argument:string):Promise<void>}[];
   readonly onRunAgentCommand?: (name: string, argument: string) => Promise<void>;
-  readonly onSend?: (text: string, attachments?: readonly CodingAttachmentDraft[]) => Promise<void> | void;
-  readonly onSteer?: (text: string, attachments?: readonly CodingAttachmentDraft[]) => Promise<void> | void;
+  readonly onSend?: (text: string, attachments?: readonly CodingAttachmentDraft[], mentions?: readonly MentionBinding[]) => Promise<void> | void;
+  readonly onSteer?: (text: string, attachments?: readonly CodingAttachmentDraft[], mentions?: readonly MentionBinding[]) => Promise<void> | void;
   readonly onCancel?: () => Promise<void> | void;
   readonly onSelectSession?: (actorId: string) => Promise<void> | void;
   readonly onCreateSession?: (prompt?: string) => Promise<void> | void;
@@ -174,6 +176,7 @@ export interface UiShellRegistration {
 /** Coding-internal workbench extension API extending `@duya/ui`'s public extension API. */
 export interface UiExtensionApi extends SdkUiExtensionApi {
   registerCommand?(cmd: UiExtensionCommand): void;
+  registerMentionSource?(source: (actorId:string|null)=>MentionSource | undefined): void;
   registerPanelPage?(reg: UiPanelPageRegistration): void;
   registerSidebarSection?(reg: UiSidebarSectionRegistration): void;
   registerRailAction?(reg: UiRailActionRegistration): void;

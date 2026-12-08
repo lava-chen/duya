@@ -209,3 +209,5 @@ export interface SessionCodec {
   encodeInput(text: string): JsonValue;
   projectEntries(entries: readonly StateEntryRecord[]): JsonValue[];
 }
+
+export * from "./mentions.js";

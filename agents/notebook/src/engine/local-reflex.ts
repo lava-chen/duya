@@ -1,4 +1,7 @@
+import { markdownLanguage } from "@codemirror/lang-markdown";
 import { validateGardenerPatch } from "../guardrails.js";
+import { markdownFrontMatterLength } from "./doc-state-mirror.js";
+import { spokenPower, spokenPowerPattern } from "./spoken-math.js";
 import type {
   EditCategory,
   GardenerEdit,
@@ -12,6 +15,7 @@ export interface ReflexInput {
   readonly blockId: string;
   readonly targetText: string;
   readonly protectedTerms?: readonly string[];
+  readonly personalIme?: Readonly<Record<string, string>>;
 }
 
 interface RuleReplacement {
@@ -28,12 +32,6 @@ const COMMON_TYPO_MAP: ReadonlyArray<readonly [RegExp, string]> = [
   [/大概特改/g, "大改特改"],
   [/整理公正/g, "整理工整"],
   [/不知不觉中去/g, "不知不觉间"],
-];
-
-const ORAL_MATH_MAP: ReadonlyArray<readonly [RegExp, string]> = [
-  [/([a-zA-Z])\s*平方\s*加\s*([a-zA-Z])\s*平方/g, "$$$1^2 + $2^2$$"],
-  [/([a-zA-Z])\s*的?\s*平方/g, "$$$1^2$$"],
-  [/([a-zA-Z])\s*的?\s*立方/g, "$$$1^3$$"],
 ];
 
 /**
@@ -61,6 +59,7 @@ function isInsideSpan(
 function collectRuleMatches(
   text: string,
   protectedTerms: ReadonlySet<string>,
+  personalIme: Readonly<Record<string, string>>,
 ): RuleReplacement[] {
   const trimmed = text.trim();
   if (!trimmed || trimmed.startsWith("```") || trimmed.startsWith("$$")) {
@@ -77,8 +76,12 @@ function collectRuleMatches(
     category: EditCategory,
   ) => {
     const expected = text.slice(from, to);
-    if (!expected || expected === replacement) return;
-    if (protectedTerms.has(expected)) return;
+    if (expected === replacement) return;
+    if (from === to && protectedSpans.some(span => from > span.start && from < span.end)) return;
+    if ([...protectedTerms].some(term => {
+      const offset = term ? text.indexOf(term, Math.max(0, from - term.length + 1)) : -1;
+      return offset !== -1 && offset < to;
+    })) return;
     if (isInsideSpan(from, to, protectedSpans)) return;
     if (candidates.some((c) => from < c.to && to > c.from)) return;
     candidates.push({ from, to, expected, replacement, category });
@@ -93,38 +96,50 @@ function collectRuleMatches(
     }
   }
 
-  // 2. Oral math phrases -> standard LaTeX
-  for (const [regex, template] of ORAL_MATH_MAP) {
-    const singleRegex = new RegExp(regex.source, regex.flags.replace("g", ""));
-    regex.lastIndex = 0;
-    let m: RegExpExecArray | null;
-    while ((m = regex.exec(text)) !== null) {
-      const rendered = m[0].replace(singleRegex, template);
-      addCandidate(m.index, m.index + m[0].length, rendered, "latex");
+  for (const [original, replacement] of Object.entries(personalIme)) {
+    if (!original) continue;
+    let from = text.indexOf(original);
+    while (from >= 0) {
+      const to = from + original.length;
+      const insideAsciiWord = /^[a-z]+$/i.test(original) && (/[\w]/.test(text[from - 1] ?? "") || /[\w]/.test(text[to] ?? ""));
+      if (!insideAsciiWord) addCandidate(from, to, replacement, "typo");
+      from = text.indexOf(original, from + original.length);
     }
   }
 
-  // 3. Bare technical identifiers (snake_case, kebab-case with >=2 parts, dot.method)
+  // 2. Oral math phrases -> standard LaTeX
+  for (const expression of text.matchAll(spokenPowerPattern())) {
+    const [, a, aPower, b, bPower] = expression;
+    const body = spokenPower(a, aPower, b, bPower);
+    addCandidate(expression.index, expression.index + expression[0].length, `$${body}$`, "latex");
+  }
+
+  // 3. Only high-signal identifiers: hyphenated English prose is not code.
   const codeIdentPattern =
-    /(?<![A-Za-z0-9_`./-])([a-zA-Z][a-zA-Z0-9]*(?:_[a-zA-Z0-9]+)+|[a-z]+(?:-[a-z0-9]+){1,3}|[A-Z][a-zA-Z0-9]+\.[a-z][a-zA-Z0-9]+)(?![A-Za-z0-9_`])/g;
+    /(?<![A-Za-z0-9_`./\\:@#%+~-])([a-zA-Z][a-zA-Z0-9]*(?:_[a-zA-Z0-9]+)+|[A-Z][a-zA-Z0-9]+\.[a-z][a-zA-Z0-9]+|duya-(?:kerneld|kernel|sdk))(?![A-Za-z0-9_`./\\:@#%+~-])/g;
   let cm: RegExpExecArray | null;
   while ((cm = codeIdentPattern.exec(text)) !== null) {
     const ident = cm[1];
-    // Skip common English hyphenated words that are not identifiers
-    if (/^(well|long|short|high|low|ui|real)-/i.test(ident)) continue;
     addCandidate(cm.index, cm.index + ident.length, `\`${ident}\``, "inline_code");
   }
 
-  // 4. CJK-Latin / CJK-Digit spacing
-  const cjkLatinPattern = /([\u4e00-\u9fff])([A-Za-z0-9`])/g;
+  // 4. Space Latin words, not Chinese dates, ordinals, or measurement counts.
+  const cjkLatinPattern = /([\u4e00-\u9fff])([A-Za-z`])/g;
   let clm: RegExpExecArray | null;
   while ((clm = cjkLatinPattern.exec(text)) !== null) {
     addCandidate(clm.index + 1, clm.index + 1, " ", "punctuation");
   }
-  const latinCjkPattern = /([A-Za-z0-9`])([\u4e00-\u9fff])/g;
+  const latinCjkPattern = /([A-Za-z`])([\u4e00-\u9fff])/g;
   let lcm: RegExpExecArray | null;
   while ((lcm = latinCjkPattern.exec(text)) !== null) {
     addCandidate(lcm.index + 1, lcm.index + 1, " ", "punctuation");
+  }
+
+  // Only normalize ASCII punctuation immediately between Han characters.
+  // Numeric separators, URLs, English prose, and protected spans are left alone.
+  const punctuation: Record<string, string> = { ",": "，", ";": "；", "?": "？", "!": "！" };
+  for (const match of text.matchAll(/(?<=\p{Script=Han})[,;?!](?=\p{Script=Han})/gu)) {
+    addCandidate(match.index, match.index + 1, punctuation[match[0]], "punctuation");
   }
 
   return candidates.sort((a, b) => a.from - b.from);
@@ -136,7 +151,7 @@ function collectRuleMatches(
  */
 export function runParagraphReflex(input: ReflexInput): GardenerPatch | null {
   const protectedTerms = new Set(input.protectedTerms ?? []);
-  const replacements = collectRuleMatches(input.targetText, protectedTerms);
+  const replacements = collectRuleMatches(input.targetText, protectedTerms, input.personalIme ?? {});
   if (replacements.length === 0) return null;
 
   const edits: GardenerEdit[] = replacements.map((r) => ({
@@ -182,68 +197,63 @@ export function runWholeDocGardener(
   rev: number,
   fullText: string,
 ): MarginSuggestion[] {
-  const suggestions: MarginSuggestion[] = [];
-  const lines = fullText.split("\n");
-
-  // 1. Detect unclosed fenced code blocks
-  let fenceOpenLine = -1;
-  for (let i = 0; i < lines.length; i++) {
-    if (lines[i].trimStart().startsWith("```")) {
-      fenceOpenLine = fenceOpenLine === -1 ? i + 1 : -1;
+  if (fullText.length > 120_000) return [];
+  const lines = fullText.split(/\r\n|\n|\r/);
+  const lineStarts = [0];
+  for (const match of fullText.matchAll(/\r\n|\n|\r/g)) lineStarts.push(match.index + match[0].length);
+  const lineAt = (offset: number) => {
+    let lo = 0, hi = lineStarts.length;
+    while (lo + 1 < hi) {
+      const mid = (lo + hi) >>> 1;
+      if (lineStarts[mid] <= offset) lo = mid;
+      else hi = mid;
     }
-  }
-  if (fenceOpenLine !== -1) {
-    suggestions.push({
-      suggestion_id: `margin-fence-${docId}-${fenceOpenLine}`,
-      doc_id: docId,
-      base_rev: rev,
-      block_id: `line-${fenceOpenLine}`,
-      line_number: fenceOpenLine,
-      title: "未闭合的代码块",
-      note: `第 ${fenceOpenLine} 行开启的代码块缺少结束 \`\`\` 标记，可能导致后续段落渲染异常。`,
-    });
-  }
-
-  // 2. Detect unclosed display math blocks $$
-  let mathOpenLine = -1;
+    return lo + 1;
+  };
+  const fenceWarnings: Array<{ line: number; delimiter: string }> = [];
+  const opaque: Array<{ from: number; to: number }> = [];
+  const frontMatter = markdownFrontMatterLength(fullText);
+  if (frontMatter) opaque.push({ from: 0, to: frontMatter });
+  markdownLanguage.parser.parse(fullText).iterate({
+    enter(node) {
+      if (node.name !== "FencedCode" && node.name !== "CodeBlock" && node.name !== "HTMLBlock") return;
+      if (node.to <= frontMatter) return false;
+      opaque.push({ from: node.from, to: node.to });
+      if (node.name === "FencedCode") {
+        const marks = node.node.getChildren("CodeMark");
+        if (marks.length === 1) fenceWarnings.push({ line: lineAt(marks[0].from), delimiter: fullText.slice(marks[0].from, marks[0].to) });
+      }
+      return false;
+    },
+  });
+  let opaqueIndex = 0;
+  let openMath: number | undefined;
   for (let i = 0; i < lines.length; i++) {
-    if (lines[i].trim() === "$$") {
-      mathOpenLine = mathOpenLine === -1 ? i + 1 : -1;
-    }
-  }
-  if (mathOpenLine !== -1) {
-    suggestions.push({
-      suggestion_id: `margin-math-${docId}-${mathOpenLine}`,
-      doc_id: docId,
-      base_rev: rev,
-      block_id: `line-${mathOpenLine}`,
-      line_number: mathOpenLine,
-      title: "未闭合的公式块",
-      note: `第 ${mathOpenLine} 行的 $$ 块级公式缺少闭合标记。`,
-    });
+    if (!/^ {0,3}\$\$[ \t]*$/.test(lines[i])) continue;
+    const offset = lineStarts[i] + lines[i].indexOf("$");
+    while (opaqueIndex < opaque.length && opaque[opaqueIndex].to <= offset) opaqueIndex++;
+    if (opaque[opaqueIndex]?.from <= offset) continue;
+    openMath = openMath === undefined ? i + 1 : undefined;
   }
 
-  // 3. Detect long dense paragraphs (> 260 chars)
-  for (let i = 0; i < lines.length; i++) {
-    const line = lines[i].trim();
-    if (
-      line.length > 260 &&
-      !line.startsWith("#") &&
-      !line.startsWith("```") &&
-      !line.startsWith(">")
-    ) {
-      suggestions.push({
-        suggestion_id: `margin-dense-${docId}-${i + 1}`,
-        doc_id: docId,
-        base_rev: rev,
-        block_id: `line-${i + 1}`,
-        line_number: i + 1,
-        title: "段落较长",
-        note: `第 ${i + 1} 段超过 260 字，如需提升可读性可考虑拆分为要点列表。`,
-      });
-      break;
-    }
-  }
-
-  return suggestions;
+  // Flag actual broken rendering; prefer silence to generic prose-length tips.
+  const suggestions = fenceWarnings.map(({ line, delimiter }): MarginSuggestion => ({
+    suggestion_id: `margin-fence-${docId}-${line}`,
+    doc_id: docId,
+    base_rev: rev,
+    block_id: `line-${line}`,
+    line_number: line,
+    title: "未闭合的代码块",
+    note: `第 ${line} 行开启的代码块缺少结束 ${delimiter} 标记。`,
+  }));
+  if (openMath !== undefined) suggestions.push({
+    suggestion_id: `margin-math-${docId}-${openMath}`,
+    doc_id: docId,
+    base_rev: rev,
+    block_id: `line-${openMath}`,
+    line_number: openMath,
+    title: "未闭合的公式块",
+    note: `第 ${openMath} 行的 $$ 块级公式缺少结束标记。`,
+  });
+  return suggestions.sort((a, b) => a.line_number - b.line_number).slice(0, 5);
 }

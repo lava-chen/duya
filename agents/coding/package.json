@@ -70,16 +70,17 @@
     "test": "vitest run"
   },
   "dependencies": {
-    "@duya/ai": "^0.1.0",
     "@duya-ai/harness-sdk": "^0.1.0",
+    "@duya-ai/protocol": "^0.1.0",
+    "@duya/ai": "^0.1.0",
     "@duya/mcp": "^0.1.0",
     "@duya/plugin": "^0.1.0",
-    "@duya-ai/protocol": "^0.1.0",
     "@duya/ui": "0.1.0",
     "@xterm/addon-fit": "^0.11.0",
     "@xterm/xterm": "^6.0.0",
     "ajv": "^8.20.0",
-    "lowlight": "^3.3.0"
+    "lowlight": "^3.3.0",
+    "pdfjs-dist": "6.5.438"
   },
   "peerDependencies": {
     "@duya/tui": "^0.1.0"

@@ -40,9 +40,15 @@ export const MarginSuggestionSchema = z.object({
   base_rev: z.number().int().nonnegative(),
   block_id: z.string().min(1),
   line_number: z.number().int().positive(),
+  line_end: z.number().int().positive().optional(),
   title: z.string().min(1),
   note: z.string().min(1),
   patch: GardenerPatchSchema.optional(),
+  anchor: z.string().optional(),
+  draft: z.string().optional(),
+  category: z.string().optional(),
+  score: z.number().min(0).max(1).optional(),
+  feedback_key: z.string().regex(/^[a-f0-9]{64}$/).optional(),
 });
 export type MarginSuggestion = z.infer<typeof MarginSuggestionSchema>;
 
@@ -73,12 +79,41 @@ export const EditorPatchRevertedEventSchema = z.object({
 
 export const DocSaveEventSchema = z.object({
   type: z.literal("doc.save"),
+  guard: z.object({ id: z.string().uuid(), etag: z.string().regex(/^sha256:[a-f0-9]{64}$/).nullable() }).optional(),
   doc_id: z.string().min(1),
   rev: z.number().int().nonnegative(),
   content: z.string(),
 });
 
+export const NotebookModelProfileIdSchema = z.string().regex(/^[a-zA-Z0-9_.-]{1,80}$/).refine(id => id !== "." && id !== "..");
+
+export const NeuralAuditEventSchema = z.object({
+  type: z.literal("editor.audit"),
+  request_id: z.string().uuid(),
+  tier: z.enum(["fast", "slow"]),
+  model_profile: NotebookModelProfileIdSchema.optional(),
+  doc_id: z.string().min(1).max(256),
+  rev: z.number().int().nonnegative(),
+  title: z.string().max(240),
+  snapshot: z.string().max(120_000),
+  line: z.number().int().positive(),
+  line_end: z.number().int().positive().optional(),
+  protected_terms: z.array(z.string().max(160)).max(120),
+  preferred_review_kinds: z.array(z.enum(["clarity", "consistency", "structure"])).max(3).optional(),
+});
+export type NeuralAuditEvent = z.infer<typeof NeuralAuditEventSchema>;
+
+export const NeuralAuditResultSchema = z.object({
+  request_id: z.string().uuid(),
+  suggestions: z.array(MarginSuggestionSchema).max(20),
+  patch: GardenerPatchSchema.optional(),
+  unavailable: z.boolean().optional(),
+});
+export type NeuralAuditResult = z.infer<typeof NeuralAuditResultSchema>;
+
 export const EditorEventSchema = z.discriminatedUnion("type", [
+  NeuralAuditEventSchema,
+  z.object({ type: z.literal("editor.cancel_audit"), request_id: z.string().uuid() }),
   EditorBlockSettledEventSchema,
   EditorDocIdleEventSchema,
   EditorPatchRevertedEventSchema,

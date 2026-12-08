@@ -1,3 +1,4 @@
+import type { MentionSource } from "@duya/plugin/session";
 import React, { type ReactNode } from "react";
 import { CodeBlock, ToolTimelineItem } from "@duya/ui/agent";
 import type { EphemeralCallState } from "../../../presentation/projection";
@@ -152,6 +153,7 @@ export class UiExtensionRegistry {
   private readonly workspaceInfos: Array<RegisteredService<UiWorkspaceInfoRegistration>> = [];
   private readonly protocolTraits = new Map<string, string[]>();
   private readonly commands: UiExtensionCommand[] = [];
+  private readonly mentionSources: Array<(actorId:string|null)=>MentionSource | undefined> = [];
   private seq = 0;
 
   registerExtension(ext: UiExtension): void {
@@ -161,6 +163,7 @@ export class UiExtensionRegistry {
         const prev = this.protocolTraits.get(protocol) ?? [];
         this.protocolTraits.set(protocol, [...new Set([...prev, ...traits])]);
       },
+      registerMentionSource: source => this.mentionSources.push(source),
       registerCommand: (cmd) => this.commands.push(cmd),
       registerMarkdownRenderer: (reg) => this.registerMarkdownRenderer(reg),
       registerCodeFenceRenderer: (reg) => this.registerCodeFenceRenderer(reg),
@@ -229,6 +232,10 @@ export class UiExtensionRegistry {
 
   resolveWorkbenchStage(): UiWorkbenchStageRegistration | null {
     return [...this.stages].sort(compareServices)[0]?.reg ?? null;
+  }
+
+  getMentionSources(actorId:string|null): MentionSource[] {
+    return this.mentionSources.flatMap(create=>{const source=create(actorId);return source?[source]:[];});
   }
 
   getCommands(): readonly UiExtensionCommand[] {
