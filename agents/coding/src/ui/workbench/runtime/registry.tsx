@@ -1,6 +1,7 @@
 import type { MentionSource } from "@duya/plugin/session";
 import React, { type ReactNode } from "react";
 import { CodeBlock, ToolTimelineItem } from "@duya/ui/agent";
+import { listWorkbenchRailActions, listWorkbenchViews, resolveWorkbenchView } from "@duya/ui/workspace";
 import type { EphemeralCallState } from "../../../presentation/projection";
 import type {
   ConversationToolResultEntry,
@@ -243,18 +244,11 @@ export class UiExtensionRegistry {
   }
 
   getPanelPages(): readonly UiPanelPageRegistration[] {
-    const byId = new Map<string, UiPanelPageRegistration>();
-    for (const item of [...this.panelPages].sort(compareServices).reverse()) {
-      byId.set(item.reg.id, item.reg);
-    }
-    return [...byId.values()];
+    return listWorkbenchViews(this.panelPages);
   }
 
   resolvePanelPage(pageId: string): UiPanelPageRegistration | null {
-    const matching = this.panelPages
-      .filter((item) => item.reg.id === pageId)
-      .sort(compareServices);
-    return matching[0]?.reg ?? null;
+    return resolveWorkbenchView(this.panelPages, pageId);
   }
 
   getSidebarSections(): readonly UiSidebarSectionRegistration[] {
@@ -270,12 +264,7 @@ export class UiExtensionRegistry {
   }
 
   getRailActions(): readonly UiRailActionRegistration[] {
-    return [...this.railActions]
-      .sort((a, b) => {
-        const orderDiff = (a.reg.order ?? 100) - (b.reg.order ?? 100);
-        return orderDiff !== 0 ? orderDiff : a.registrationOrder - b.registrationOrder;
-      })
-      .map((item) => item.reg);
+    return listWorkbenchRailActions(this.railActions);
   }
 
   resolveCodeFence(lang: string, code: string): ReactNode | null {

@@ -2,6 +2,7 @@ import type { MentionBinding, MentionSource } from "@duya/plugin/session";
 import type { CodingAttachmentDraft } from "../coding-attachments";
 import type { OpenSessionHandle } from "@duya/plugin/session";
 import type { HostSidebar } from "@duya/ui";
+import type { WorkbenchRailContribution, WorkbenchViewContribution, WorkbenchViewTab } from "@duya/ui/workspace";
 import type { ReactNode } from "react";
 import type { SessionSummary } from "@duya/plugin/session";
 import type { IconName } from "@duya/ui/primitives";
@@ -39,13 +40,7 @@ export interface UiExtensionCommand extends SdkUiExtensionCommand {
   run?(ctx: UiWorkbenchContext, argument?: string): Promise<void> | void;
 }
 
-export interface UiPanelPageTab {
-  readonly id: string;
-  readonly pageId: string;
-  readonly title: string;
-  readonly usePageTitle?: boolean;
-  readonly params?: Readonly<Record<string, unknown>>;
-}
+export type UiPanelPageTab = WorkbenchViewTab;
 
 /** Host-level action surfaced in the workbench chrome instead of the permanent toolbar. */
 export interface UiHostAction {
@@ -83,15 +78,7 @@ export interface UiWorkbenchContext {
   chooseWorkspace?(): void;
 }
 
-export interface UiPanelPageRegistration {
-  readonly id: string;
-  readonly title: string;
-  readonly localizeTitle?: (locale: string) => string;
-  readonly icon?: IconName;
-  readonly priority?: number;
-  readonly multiInstance?: boolean;
-  render(tab: UiPanelPageTab, ctx: UiWorkbenchContext): ReactNode;
-}
+export type UiPanelPageRegistration = WorkbenchViewContribution<UiWorkbenchContext>;
 
 /** Workspace-scoped metadata contributed by extensions, e.g. the current git branch. */
 export interface UiWorkspaceInfoRegistration {

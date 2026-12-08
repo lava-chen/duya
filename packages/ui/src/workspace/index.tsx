@@ -21,3 +21,7 @@ export { TreeView, type TreeItem } from "./tree-view";
 export { TabBar } from "./tab-bar";
 
 export { PaneResizeHandle } from "./pane-resize-handle";
+export {
+  listWorkbenchRailActions, listWorkbenchViews, resolveWorkbenchView,
+  type WorkbenchRailContribution, type WorkbenchViewContribution, type WorkbenchViewTab,
+} from "./contributions";

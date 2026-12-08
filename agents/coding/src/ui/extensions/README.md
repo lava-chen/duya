@@ -1,6 +1,6 @@
 # Coding UI Extensions
 
-Coding's workbench hosts its own panel wall, sidebar sections, rail actions, and stage inside `agents/coding/src/ui/workbench/` and `agents/coding/src/ui/views/`, while protocol-level rendering (`createCodingUiExtension`) uses the public `@duya/ui` SDK contracts (`UiExtension`, `UiRenderContext`).
+Coding’s workbench owns its layout, drawer state, session projection, and protocol renderers. Its existing registry uses the workbench view and rail contribution types and selection rules from `@duya/ui/workspace`. Coding supplies its own typed context and mounts contributions in its own layout. The Coding-local extension API is not the third-party ProductHost loading contract.
 
 ## Styles
 
