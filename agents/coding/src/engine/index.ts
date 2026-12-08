@@ -17,6 +17,7 @@ import {
 import {
   createMcpExtension,
   loadSkills,
+  DEFAULT_SKILLS_DIRS,
   type McpExtensionOptions,
 } from "./kits/index.js";
 import { resolveProfileBudget } from "./context/budget.js";
@@ -171,6 +172,9 @@ export async function createCodingAgentDefinition(
     ctx.workspace || workspaceCwd !== "/workspace"
       ? ["/agent/skills", ...workspaceRoots.map((root) => `${root.replace(/\/$/, "")}/.duya/skills`)]
       : undefined;
+  // Consume only explicitly mounted read-only Marketplace skill roots.
+  const marketSkillDirs = ctx.mounts.filter(mount => mount.mode === "read_only" &&
+    /^\/agent\/marketplace\/[a-z0-9-]+\.[a-z0-9-]+\/skills$/u.test(mount.virtual_path)).map(mount => mount.virtual_path);
   const resolvedOutputLimit =
     options.outputLimit?.artifactDir || options.outputLimit?.offloadDir || workspaceCwd === "/workspace"
       ? options.outputLimit
@@ -178,7 +182,7 @@ export async function createCodingAgentDefinition(
 
   const [projectRules, skills, mcpExt] = await Promise.all([
     loadProjectRuleSnapshots(ctx.fs, projectRulePaths),
-    loadSkills(ctx.fs, skillDirs),
+    loadSkills(ctx.fs, [...(skillDirs ?? DEFAULT_SKILLS_DIRS), ...marketSkillDirs]),
     options.enableMcp !== false
       ? createMcpExtension<CodingControlState>(ctx.resources, options.mcpOptions)
       : Promise.resolve(null),

@@ -1,3 +1,4 @@
+import type { MarketplacePort } from "@duya/plugin";
 import type { HostMenuAction } from "@duya/ui";
 
 export type KernelEndpoint = { wsUrl: string; token: string; mode: "embedded" | "external" };
@@ -9,16 +10,20 @@ export interface DuyaHostApi {
     getEndpoint(): Promise<KernelEndpoint>;
     restart(): Promise<KernelEndpoint>;
   };
+  marketplace: MarketplacePort;
+  marketplaceSkillMounts(): Promise<Array<{ virtual_path: string; host_path: string; mode: "read_only" }>>;
   dialog: { pickDirectory(): Promise<string | null> };
   shell: { openExternal(url: string): Promise<void> };
   app: {
-    getMeta(): Promise<{ version: string; platform: string; isDev: boolean; localCodingDev: boolean }>;
+    getMeta(): Promise<{ version: string; platform: string; isDev: boolean; localCodingDev: boolean; localMarketplace: boolean }>;
     setThemeSource(source: Theme): Promise<void>;
     runMenuAction(action: DesktopMenuAction): Promise<void>;
   };
 }
 export const ipc = {
   endpoint: "kernel:getEndpoint", restart: "kernel:restart",
+  marketplaceSkillMounts: "marketplace:skillMounts",
+  marketplaceList: "marketplace:list", marketplaceInstall: "marketplace:install",
   pickDirectory: "dialog:pickDirectory", openExternal: "shell:openExternal",
   meta: "app:getMeta", theme: "app:setThemeSource", menuAction: "app:menuAction",
 } as const;

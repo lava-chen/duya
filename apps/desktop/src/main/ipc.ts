@@ -1,3 +1,5 @@
+import { createMarketplaceService, marketplaceSkillMounts } from "@duya/plugin/node";
+import type { MarketplacePort } from "@duya/plugin";
 import { app, BrowserWindow, dialog, ipcMain, nativeTheme, shell, type IpcMainInvokeEvent } from "electron";
 import { ipc, type Theme } from "../shared/ipc-contract";
 import type { createKernelHost } from "./kernel-host";
@@ -14,6 +16,17 @@ export function registerHostIpc(current: () => BrowserWindow | undefined, kernel
       return run(...args);
     });
   };
+  let marketplace: MarketplacePort | undefined;
+  const localMarketplace = () => {
+    const dataDir = kernel.localPluginDataDir();
+    return marketplace ??= createMarketplaceService({ dataDir });
+  };
+  handle(ipc.marketplaceSkillMounts, () => marketplaceSkillMounts(kernel.localPluginDataDir()));
+  handle(ipc.marketplaceList, () => localMarketplace().list());
+  handle(ipc.marketplaceInstall, (id, version) => {
+    if (typeof id !== "string" || typeof version !== "string") throw new Error("Invalid marketplace selection");
+    return localMarketplace().install(id, version);
+  });
   handle(ipc.endpoint, () => kernel.getEndpoint());
   handle(ipc.restart, () => kernel.restart());
   handle(ipc.pickDirectory, async () => {
@@ -29,7 +42,8 @@ export function registerHostIpc(current: () => BrowserWindow | undefined, kernel
     await shell.openExternal(url.href);
   });
   handle(ipc.meta, () => ({ version: app.getVersion(), platform: process.platform, isDev: !app.isPackaged,
-    localCodingDev: !app.isPackaged && process.env.DUYA_DEV_LOCAL_CODING === "1" && !process.env.DUYA_KERNEL_WS_URL }));
+    localCodingDev: !app.isPackaged && process.env.DUYA_DEV_LOCAL_CODING === "1" && !process.env.DUYA_KERNEL_WS_URL,
+    localMarketplace: !process.env.DUYA_KERNEL_WS_URL }));
   handle(ipc.menuAction, (action) => {
     const owner = current();
     if (owner) return runDesktopMenuAction(owner, action);

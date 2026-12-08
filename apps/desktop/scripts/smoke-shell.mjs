@@ -6,7 +6,7 @@ import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { expect, _electron } from "@playwright/test";
+import { expect, _electron, chromium } from "@playwright/test";
 import { preparePluginDev } from "./prepare-plugin-dev.mjs";
 
 const appDir = fileURLToPath(new URL("../", import.meta.url));
@@ -21,7 +21,10 @@ let fixtureRequests = 0;
 let nextToolCall;
 let nextSpawn;
 let daemonLog = "";
+let smokeKernelToken;
 const mode = process.env.DUYA_SMOKE_MODE ?? "embedded";
+const workbenchDemo = process.env.DUYA_SMOKE_WORKBENCH_EXTENSION === "1";
+const pptSmoke = process.env.DUYA_SMOKE_PRESENTATION_ROOT;
 const socketPath = path.join(data, "kernel.sock");
 async function boot(authenticated) {
   const args = ["serve", "--data-dir", data];
@@ -31,7 +34,8 @@ async function boot(authenticated) {
   running.stderr?.on("data", chunk => { daemonLog = (daemonLog + chunk.toString()).slice(-14000); });
   daemon = running;
   running.stdin.on("error", () => {});
-  running.stdin.end(authenticated ? randomBytes(32).toString("hex") : undefined);
+  smokeKernelToken = authenticated ? randomBytes(32).toString("hex") : undefined;
+  running.stdin.end(smokeKernelToken);
   const ready = authenticated ? path.join(data, "kernel-endpoint.json") : socketPath;
   await expect.poll(() => fs.stat(ready).then(() => true, () => false)).toBe(true);
 }
@@ -51,6 +55,16 @@ try {
     contributes: { ui: { entry: "index.html", targets: ["desktop"], trustTier: "sandbox-iframe" } },
   }));
   await fs.writeFile(path.join(data, "plugins/notes/index.html"), "<h1>Sandbox note</h1>");
+  if (workbenchDemo) {
+    await fs.cp(new URL("../../../examples/workbench-ui-plugin/", import.meta.url),
+      path.join(data, "plugins", "workbench-demo"), { recursive: true });
+  }
+  if (pptSmoke) {
+    const { createMarketplaceService } = await import("@duya/plugin/node");
+    const marketplace = createMarketplaceService({ dataDir: data, catalogFile: path.join(pptSmoke, "catalog", "marketplace-v1.json") });
+    await marketplace.install("duya-official.presentations", "0.4.0");
+    assert.ok(await fs.stat(path.join(data, "plugins/market-duya-official.presentations/skills/duya-pptx/scripts/publish-preview.py")));
+  }
   if (mode === "coding-dev") {
     await boot(true);
     env.DUYA_DEV_LOCAL_CODING = "1";
@@ -404,6 +418,128 @@ try {
     }
     await win.getByRole("button", { name: "Close Changes" }).click();
     await expect(review).toHaveCount(0);
+    async function verifyPresentation(target) {
+      await target.getByRole("button", { name: "Presentation preview", exact: true }).click();
+      const pane = target.getByRole("region", { name: "Presentation preview" });
+      const input = pane.locator("input[type=file]");
+      await input.setInputFiles(path.join(pptSmoke, "first"));
+      const slide = pane.locator("img");
+      await expect.poll(() => slide.evaluate(el => el.complete && el.naturalWidth > 0)).toBe(true);
+      const prior = await slide.getAttribute("src");
+      await expect(slide).toHaveAttribute("alt", "Page 1");
+      await pane.getByRole("button", { name: "Next page" }).click();
+      await expect(slide).toHaveAttribute("alt", "Page 2");
+      await expect.poll(() => slide.evaluate(el => el.complete && el.naturalWidth > 0)).toBe(true);
+      await expect(slide).not.toHaveAttribute("src", prior);
+      const obsolete = await slide.getAttribute("src");
+      await input.setInputFiles(path.join(pptSmoke, "next"));
+      await expect(slide).toHaveAttribute("alt", "Page 1");
+      await expect.poll(() => slide.evaluate(el => el.complete && el.naturalWidth > 0)).toBe(true);
+      assert.equal(await target.evaluate(url => fetch(url).then(() => false, () => true), obsolete), true);
+    }
+    if (pptSmoke) {
+      await verifyPresentation(win);
+      await win.getByRole("button", { name: "Close Presentation preview", exact: true }).click();
+      await expect(win.getByRole("region", { name: "Presentation preview" })).toHaveCount(0);
+      console.log("PASS native Presentation: real installed bundle, PNG decode, paging, revised snapshot, teardown");
+    }
+    if (workbenchDemo) {
+      const panel = win.locator('iframe[title="Demo panel"]');
+      const sidebar = win.locator('iframe[title="Demo sidebar"]');
+      await expect(sidebar).toHaveAttribute("sandbox", "");
+      await expect(sidebar.contentFrame().locator("body")).toHaveText("Sidebar fixture content");
+      await toolbar.getByRole("button", { name: "Demo panel", exact: true }).click();
+      await expect(panel).toHaveAttribute("sandbox", "");
+      await expect(panel.contentFrame().locator("body")).toHaveText("Panel fixture content");
+      const accent = () => shell.evaluate(node => getComputedStyle(node).getPropertyValue("--duya-accent").trim());
+      await expect.poll(accent).toBe("#2468ad");
+      if (process.env.DUYA_SMOKE_WORKBENCH_WEB === "1") {
+        const { createWebServer } = await import("../../web/dist/server/main.js");
+        const server = createWebServer();
+        server.listen(0, "127.0.0.1");
+        await once(server, "listening");
+        let browser;
+        try {
+          browser = await chromium.launch({ headless: true,
+            executablePath: process.env.DUYA_CHROME ?? "/usr/bin/google-chrome" });
+          const page = await browser.newPage({ locale: "en-US" });
+          await page.goto(`http://127.0.0.1:${server.address().port}/`);
+          const webNav = page.getByRole("complementary", { name: "Workbench navigation" });
+          await webNav.getByRole("button", { name: "Settings", exact: true }).click();
+          await webNav.getByRole("navigation", { name: "Settings categories" }).getByRole("button", { name: "Kernel", exact: true }).click();
+          await page.getByRole("button", { name: "Configure", exact: true }).click();
+          const external = page.getByRole("dialog", { name: "External Kernel" });
+          const endpoint = JSON.parse(await fs.readFile(path.join(data, "kernel-endpoint.json"), "utf8"));
+          await external.getByLabel("WebSocket address").fill(endpoint.wsUrl);
+          await external.getByLabel("Connection token").fill(smokeKernelToken);
+          await external.getByRole("button", { name: "Connect", exact: true }).click();
+          await expect(page.getByText(/Kernel connected/)).toBeVisible();
+          await webNav.getByRole("button", { name: "Back", exact: true }).click();
+          const webShell = page.locator("[data-duya-shell]");
+          await expect.poll(() => webShell.evaluate(node => getComputedStyle(node).getPropertyValue("--duya-accent").trim())).toBe("#2468ad");
+          await expect(page.frameLocator('iframe[title="Demo sidebar"]').locator("body")).toHaveText("Sidebar fixture content");
+          await page.getByRole("button", { name: "Demo panel", exact: true }).click();
+          const webPanel = page.locator('iframe[title="Demo panel"]');
+          await expect(webPanel).toHaveAttribute("sandbox", "");
+          await expect(webPanel.contentFrame().locator("body")).toHaveText("Panel fixture content");
+          console.log("PASS embedded plug-in: Web under product CSP, Coding panel, sidebar, and theme");
+          if (pptSmoke) {
+            await verifyPresentation(page);
+            const pane = page.getByRole("region", { name: "Presentation preview" });
+            // Emulate the browser's user-approved read handle with exact, real proof artifacts.
+            // The production renderer never receives this test-only binding.
+            let activeProof = "first";
+            const proofFiles = new Map();
+            for (const label of ["first", "next"]) {
+              const folder = path.join(pptSmoke, label);
+              const relative = await fs.readdir(folder, { recursive: true, withFileTypes: true });
+              const files = new Map();
+              for (const entry of relative.filter(item => item.isFile())) {
+                const source = path.join(entry.parentPath, entry.name);
+                files.set(path.relative(folder, source), Array.from(await fs.readFile(source)));
+              }
+              proofFiles.set(label, files);
+            }
+            await page.exposeFunction("readPresentationProof", relative => proofFiles.get(activeProof).get(relative) ?? null);
+            await page.evaluate(() => {
+              const directory = prefix => ({
+                getDirectoryHandle: async segment => directory(prefix + segment + "/"),
+                getFileHandle: async segment => ({ getFile: async () => {
+                  const bytes = await window.readPresentationProof(prefix + segment);
+                  if (!bytes) throw new Error("Missing test artifact");
+                  return new File([Uint8Array.from(bytes)], segment);
+                } }),
+              });
+              window.showDirectoryPicker = async () => directory("");
+            });
+            await pane.getByRole("button", { name: "Open preview folder" }).click();
+            const slide = pane.locator("img");
+            await expect.poll(() => slide.evaluate(img => img.complete && img.naturalWidth > 0)).toBe(true);
+            const old = await slide.getAttribute("src");
+            activeProof = "next";
+            await expect(slide).not.toHaveAttribute("src", old);
+            await expect.poll(() => slide.evaluate(img => img.complete && img.naturalWidth > 0)).toBe(true);
+            console.log("PASS Web Presentation: installed bundle, paging, snapshot update and live folder refresh under product CSP");
+          }
+        } finally {
+          await browser?.close();
+          await new Promise(resolve => server.close(resolve));
+        }
+      }
+      await settings.click();
+      await category("Plug-ins").click();
+      await win.getByRole("button", { name: "Details for Workbench demo", exact: true }).click();
+      const enable = win.getByRole("switch", { name: "Enable plug-in" });
+      await expect(enable).toBeChecked();
+      await enable.click();
+      await expect(enable).not.toBeChecked();
+      await workspace.click();
+      await expect(sidebar).toHaveCount(0);
+      await expect(panel).toHaveCount(0);
+      await expect(toolbar.getByRole("button", { name: "Demo panel", exact: true })).toHaveCount(0);
+      await expect.poll(accent).not.toBe("#2468ad");
+      console.log("PASS embedded plug-in: native Coding panel, sidebar, theme, and disable cleanup");
+    }
     const permissionMode = win.getByRole("button", { name: "Permission mode", exact: true });
     await expect(permissionMode).toHaveText(/Ask for approval/);
     await expect(permissionMode).toHaveCSS("font-size", "13px");

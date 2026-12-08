@@ -260,9 +260,16 @@ export function WorkbenchShell(props: WorkbenchShellProps) {
   const inboxAction = railActions.find(action => action.pageId === BACKGROUND_TASKS_PANEL);
   const inboxBadgeId = useId();
   const inboxBadge = inboxAction?.badge?.(workbenchCtx);
-  const toolActions = ["builtin.terminal", "builtin.code-review", "builtin.files"]
-    .flatMap(pageId => railActions.filter(action => action.pageId === pageId));
+  const toolActions = [
+    ...["builtin.terminal", "builtin.code-review", "builtin.files"]
+      .flatMap(pageId => railActions.filter(action => action.pageId === pageId)),
+    ...railActions.filter(action => action.pageId?.startsWith("extension:")),
+  ];
   const drawerPage = state.drawer ? registry.resolvePanelPage(state.drawer.pageId) : null;
+  const contributedDrawerMissing = Boolean(state.drawer?.pageId.startsWith("extension:") && !drawerPage);
+  useEffect(() => {
+    if (contributedDrawerMissing && store.getState().drawer?.pageId === state.drawer?.pageId) store.closeDrawer();
+  }, [contributedDrawerMissing, state.drawer?.pageId, store]);
   const isFiles = state.drawer?.pageId === "builtin.files";
   const isReview = state.drawer?.pageId === "builtin.code-review";
   const isWidePane = isFiles || isReview;

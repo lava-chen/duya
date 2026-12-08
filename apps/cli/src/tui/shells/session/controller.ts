@@ -1,3 +1,5 @@
+import type { MarketplacePort } from "@duya/plugin";
+import { MarketplaceBrowser } from "./views/marketplace.js";
 import type {TuiExtensionCommand} from "@duya/tui";
 import { adaptMentionEdit, detectComposerTrigger, insertMention, trimMentionDraft,
   type ComposerInputContribution, type MentionBinding, type MentionCandidate, type MentionDraft } from "@duya/plugin/session";
@@ -53,7 +55,7 @@ export type TuiKeyEvent = KeyPressLike;
 
 export interface TuiUiState {
   input: string;
-  view: "session" | "sessions" | "settings" | "models" | "providers" | "auto-review";
+  view: "session" | "sessions" | "settings" | "models" | "providers" | "auto-review" | "marketplace";
   theme: ThemeName;
   selectedSessionIdx: number;
   selectedModelIdx: number;
@@ -83,6 +85,7 @@ export interface TuiControllerOptions {
   runHostInteraction?: TuiHostInteraction;
   provisionAutoWorkspace?: TuiAutoWorkspace;
   autoReview?: TuiAutoReview;
+  marketplace?: MarketplacePort;
   defaultProtocol?: string | null;
   defaultTraits?: ReadonlyArray<string>;
   profiles?: TuiModelProfile[];
@@ -115,6 +118,8 @@ export class TuiController {
   private readonly runHostInteraction?: TuiHostInteraction;
   private readonly provisionAutoWorkspace?: TuiAutoWorkspace;
   private readonly autoReview?: TuiAutoReview;
+  private readonly marketplace?: MarketplaceBrowser;
+  private marketplaceReturnView: "session" | "settings" = "session";
   private reviewScreen?: { result?: TuiAutoReviewResult; lines: string[]; offset: number; pending?: { trapId: string; actorId: string } };
   private reviewBusy = false;
   private readonly keybindings: KeybindingDef[];
@@ -171,6 +176,7 @@ export class TuiController {
     this.runHostInteraction = options.runHostInteraction;
     this.provisionAutoWorkspace = options.provisionAutoWorkspace;
     this.autoReview = options.autoReview;
+    this.marketplace = options.marketplace && new MarketplaceBrowser(options.marketplace, () => this.notify());
     this.formatInteractionResponse =
       options.formatInteractionResponse ?? ((_pending, rawInput) => rawInput);
     this.onExit = options.onExit;
@@ -523,6 +529,9 @@ export class TuiController {
   }
 
   render(cols: number, rows: number, mouse = true): string {
+    if (this.ui.view === "marketplace" && this.marketplace) {
+      return this.marketplace.render(cols, rows, this.ui.theme);
+    }
     const active = this.hub.getActive();
     if (!active) return "Initializing Duya...";
     const projection = active.store.getSnapshot();
@@ -545,6 +554,7 @@ export class TuiController {
         projection,
         sessions,
         keybindings: this.keybindings,
+        hasMarketplace: Boolean(this.marketplace),
         mouse,
         profiles: [...this.models.getProfiles()],
         input: this.ui.input,
@@ -805,6 +815,10 @@ export class TuiController {
       } catch (err) {
         this.showNotice(err instanceof Error ? err.message : "Auto review failed.");
       } finally { this.reviewBusy = false; }
+      return;
+    }
+    if (command === "marketplace") {
+      await this.openMarketplace(slash?.argument);
       return;
     }
     if (command === "jobs") {
@@ -1180,7 +1194,22 @@ export class TuiController {
     this.updateInput();
   }
 
+  private async openMarketplace(query?: string): Promise<void> {
+    if (!this.marketplace) {
+      this.showNotice("The local plug-in marketplace is unavailable on this host.");
+      return;
+    }
+    this.marketplaceReturnView = this.ui.view === "settings" ? "settings" : "session";
+    this.ui = { ...this.ui, view: "marketplace" };
+    // A slow catalog should not stop the terminal accepting Escape.
+    void this.marketplace.open(query);
+  }
+
   insertText(text: string): void {
+    if (this.ui.view === "marketplace") {
+      this.marketplace?.insertText(text);
+      return;
+    }
     if (this.ui.view !== "session") return;
     const old=this.editor.text;
     const start=this.editor.cursor;
@@ -1257,6 +1286,13 @@ export class TuiController {
 
     if (action === "quit") {
       this.onExit?.();
+      return;
+    }
+    if (this.ui.view === "marketplace" && this.marketplace) {
+      if (await this.marketplace.handleKey(key)) {
+        this.ui = { ...this.ui, view: this.marketplaceReturnView };
+        this.notify();
+      }
       return;
     }
     if (this.ui.view === "auto-review" && this.reviewScreen) {
@@ -1351,6 +1387,10 @@ export class TuiController {
     }
 
     if (this.ui.view === "settings") {
+      if (key.sequence === "p" && !key.ctrl && !key.meta) {
+        await this.openMarketplace();
+        return;
+      }
       if (action === "cancel" || key.name === "escape") {
         this.ui = { ...this.ui, view: "session" };
         this.notify();
@@ -1574,6 +1614,7 @@ export class TuiController {
   }
 
   async dispose(): Promise<void> {
+    this.marketplace?.close();
     this.mentionSearch?.abort.abort();
     this.disposed = true;
     this.updateModelStatusPolling();

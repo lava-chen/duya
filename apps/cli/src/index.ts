@@ -15,6 +15,9 @@ import { runAgentCommand } from "./commands/agent.js";
 import { bindCliMcpInstallInteraction, runMcpCommand } from "./commands/mcp.js";
 import { runKernelCommand } from "./commands/kernel.js";
 import { runPluginCommand } from "./commands/plugin.js";
+import { runMarketplaceCommand } from "./commands/marketplace.js";
+import { createMarketplaceService, marketplaceSkillMounts } from "@duya/plugin/node";
+import { withMarketplaceSkills } from "./commands/marketplace-session.js";
 import { runSessionCommand } from "./commands/session.js";
 import { bindCliAgentClientAction, formatContractDiagnostic, resolveCliDistribution } from "./distribution.js";
 import { runInteractiveMode } from "./modes/interactive.js";
@@ -179,6 +182,7 @@ function printHelp(): void {
       "  duya memory <run|review|apply|show|rule|revoke|rollback> [...]",
       "  duya kernel <status|resources|model-services>",
       "  duya plugin list",
+      "  duya plugin marketplace list [query] | show <id> | install <id> <version>",
       "  duya mcp <list|add|test|enable|disable|remove> [...]",
       "  duya auto [list|review <id>|patch <id>|discard <id> CONFIRM]",
       "  duya workspace worktree <directory> [<commit-ish>] [--cwd <repository>]",
@@ -208,6 +212,14 @@ async function main(): Promise<void> {
   // Standalone MCP commands use their own parser so command args after -- are preserved.
   if (argv[0] === "mcp") {
     await runMcpCommand(defaultDataDir(), argv.slice(1));
+    return;
+  }
+  // Catalog operations are local host actions and do not bootstrap Agent providers.
+  if (argv[0] === "plugin" && argv[1] === "marketplace") {
+    if (process.env.DUYA_KERNEL_WS_URL?.trim()) {
+      throw new Error("The CLI marketplace installs locally; unset DUYA_KERNEL_WS_URL to manage this installation.");
+    }
+    await runMarketplaceCommand(createMarketplaceService({ dataDir: defaultDataDir() }), argv.slice(2));
     return;
   }
   if (argv[0] === "auto") {
@@ -272,7 +284,14 @@ async function main(): Promise<void> {
     defaultHarnessName: dist.defaultHarnessName,
     ...(project ? { sandbox: "enforce" as const } : {}),
   });
-  const presentedHost = { ...host, sessions: sessionPort(host.sessions.withPresentation(dist.presentation)) };
+  const localMarketplace = !process.env.DUYA_KERNEL_WS_URL?.trim() && !project;
+  const pluginSkillMounts = localMarketplace ? () => marketplaceSkillMounts(host.dataDir) : undefined;
+  const sessions = sessionPort(host.sessions.withPresentation(dist.presentation));
+  const presentedHost = { ...host, sessions: {
+    ...sessions,
+    createSession: async (input: Parameters<typeof sessions.createSession>[0]) =>
+      sessions.createSession(pluginSkillMounts ? await withMarketplaceSkills(input, pluginSkillMounts) : input),
+  } };
   let tuiNotice: ((message: string) => void) | undefined;
   const dreaming = opts.command === "run" || opts.command === "tui"
     ? import("./commands/memory/auto.js").then(module => module.startAutoDreamChecks(host, opts.cwd, message => {
@@ -306,6 +325,7 @@ async function main(): Promise<void> {
           harnessName: opts.harness ?? dist.defaultHarnessName,
           protocol: selectedHarness?.id ?? dist.defaultProtocol,
           traits: selectedHarness ? selectedHarness.traits ?? [] : dist.defaultTraits,
+          pluginSkillMounts,
         });
         return;
       case "agent":
@@ -347,6 +367,7 @@ async function main(): Promise<void> {
           runHostInteraction: bindCliMcpInstallInteraction(host),
           provisionAutoWorkspace: binding => provisionAutoWorkspace(binding, { dataDir: host.dataDir }),
           autoReview: bindAutoReview(host.client),
+          marketplace: process.env.DUYA_KERNEL_WS_URL?.trim() ? undefined : createMarketplaceService({ dataDir: host.dataDir }),
           subscribeHostNotices: listener => {
             tuiNotice = listener;
             return () => { tuiNotice = undefined; };

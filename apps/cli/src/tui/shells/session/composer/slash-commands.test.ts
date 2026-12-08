@@ -1,5 +1,5 @@
 import { expect, it } from "vitest";
-import { matchSlashCommands, resolveSlashCommand } from "./slash-commands.js";
+import { isSharedProtocolCommand, matchSlashCommands, resolveSlashCommand } from "./slash-commands.js";
 
 const effortCommand = {
   name: "effort",
@@ -23,4 +23,13 @@ it("lists reasoning effort under the model menu and routes it through model", ()
     command: { id: "model" },
     argument: "effort high",
   });
+});
+
+
+it("lists Marketplace in the shared shell and accepts a search query", () => {
+  expect(matchSlashCommands("/mark")?.map(command => command.id)).toEqual(["marketplace"]);
+  expect(resolveSlashCommand("/marketplace word docs")).toMatchObject({
+    command: { id: "marketplace" }, argument: "word docs",
+  });
+  expect(isSharedProtocolCommand("/marketplace word docs")).toBe(true);
 });

@@ -1,3 +1,4 @@
+import type { MarketplacePort } from "@duya/plugin";
 import type { TuiAutoReview } from "./auto-review.js";
 import type { TuiAutoWorkspace } from "./session-profile.js";
 import type { EnvironmentBinding } from "@duya-ai/protocol";
@@ -47,6 +48,7 @@ export interface RunTuiAppOptions {
   runHostInteraction?: TuiHostInteraction;
   provisionAutoWorkspace?: TuiAutoWorkspace;
   autoReview?: TuiAutoReview;
+  marketplace?: MarketplacePort;
   subscribeHostNotices?: (listener: (message: string) => void) => () => void;
   reconnectKernel?: () => Promise<KernelClient>;
   theme?: ThemeName;
@@ -140,6 +142,7 @@ export async function runTuiApp(options: RunTuiAppOptions): Promise<void> {
     runHostInteraction: options.runHostInteraction,
     provisionAutoWorkspace: options.provisionAutoWorkspace,
     autoReview: options.autoReview,
+    marketplace: options.marketplace,
     defaultHarnessName: options.defaultHarnessName ?? options.host.defaultHarnessName,
     defaultProtocol,
     defaultTraits,
