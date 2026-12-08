@@ -1,6 +1,7 @@
 import { buildAgentSessionGrants, parsePluginManifest, resolveContractBindings } from "@duya/plugin";
 import type { HostLocalEnvironmentPreset, HostContext } from "@duya/ui";
 import type { CreateSessionInput, SessionSummary } from "@duya/plugin/session";
+import { isWorkerModelProfile } from "../worker-model-profile.js";
 import rawManifest from "../../duya-plugin.json" with { type: "json" };
 
 const manifest = parsePluginManifest(rawManifest);
@@ -43,7 +44,7 @@ export function sameWorkspace(a: string | null, b: string): boolean {
 }
 
 export function buildProjectLaunch(
-  host: Pick<HostContext, "sessions" | "contractPlan">, workspace: ProjectWorkspace, title: string, requestId: string, appearance?: ProjectStyle,
+  host: Pick<HostContext, "sessions" | "contractPlan">, workspace: ProjectWorkspace, title: string, requestId: string, appearance?: ProjectStyle, workerProfiles: readonly string[] = [],
 ): CreateSessionInput {
   const { path, preset } = workspace;
   const environment = host.sessions.workspaceBinding(path, "workspace");
@@ -57,6 +58,14 @@ export function buildProjectLaunch(
   const grants = buildAgentSessionGrants(manifest, host.contractPlan ?? localPlan, {
     defaultResourcePolicy: "ask",
     resourcePolicies: { "/fs": "allow", "/actors": "allow" },
+  });
+  const extraProfiles = [...new Set(workerProfiles)].filter(id => id !== "default");
+  if (extraProfiles.length > 8 || extraProfiles.some(id => !isWorkerModelProfile(id))) {
+    throw new Error("Choose up to eight valid Worker model profiles.");
+  }
+  const ownModelRule = grants.find(rule=>rule.resource_pattern==="/models/default");
+  if (ownModelRule) for (const id of extraProfiles) grants.push({
+    ...ownModelRule, resource_pattern:`/models/${id}`, actions:["complete"],
   });
   return {
     harnessSpec: { type: "template", name: manifest.agent!.harnessName ?? manifest.agent!.name },

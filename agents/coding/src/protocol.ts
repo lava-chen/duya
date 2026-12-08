@@ -161,7 +161,13 @@ export interface CodingCompactionStage {
 export interface CodingControlState extends ConversationControlState {
   subagentInbox?: CodingSubagentInbox;
   /** Identity and lifecycle mode of the currently delegated child task. */
-  delegatedTask?: { parentActorId: string; taskId: string; mode: "one_shot" | "reusable" } | null;
+  delegatedTask?: {
+    parentActorId: string; taskId: string; mode: "one_shot" | "reusable";
+    /** Explicit grant-checked profile pinned by the Kernel-stamped spawn envelope. */
+    modelProfile?: string;
+    /** Failed closed at spawn: future jobs must not fall back to the default profile. */
+    modelProfileRejected?: true;
+  } | null;
   /** Direct children managed by each turn, retained until cancellation or completion. */
   managedChildren?: Record<string, string[]>;
   childAgents?: Record<string, { role: string; mode: "one_shot" | "reusable"; taskId: string }>;

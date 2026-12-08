@@ -33,6 +33,10 @@ const crashGate = Promise.withResolvers();
 const modelErrors = [];
 const rootModelRequests = [];
 const startedWorkers = new Set();
+const upstreamModelByWorker = new Map();
+const altProfile = "worker-alt";
+const altModel = "gpt-4o-mini";
+const defaultModel = "gpt-4o";
 const observationsReported = new Set();
 let createAgentCalls = 0;
 let createTaskCalls = 0;
@@ -48,6 +52,7 @@ const project = {
   restore: "E2E_RESTORE",
   write: "E2E_WRITE",
   worktree: "E2E_WORKTREE",
+  unauthorizedProfile: "E2E_UNAUTHORIZED_PROFILE",
 };
 
 function complete(response, request, { text = null, calls = [] }) {
@@ -136,6 +141,9 @@ async function model(response, request) {
     const name = workers.find(value => textOf(messages[index].content).includes(workerMarker(value)));
     assert(name);
     startedWorkers.add(name);
+    upstreamModelByWorker.set(name, request.model);
+    const expectedModel = ["FIRST", "SECOND"].includes(name) ? altModel : defaultModel;
+    assert.equal(request.model, expectedModel, `model routing for ${name} must not silently fall back`);
     await workerGates.get(name)?.promise;
     if (name === "TREE") {
       const result = toolMessage(messages.slice(index + 1), "tree_edit");
@@ -172,14 +180,37 @@ async function model(response, request) {
       ? (assert.match(textOf(read.content), new RegExp(marker)), calls(visibleReply("read_reply", "Repository read works.")))
       : calls(call("read_file", "read", { path: "/workspace/README.md" }));
   }
+  if (current.includes(project.unauthorizedProfile)) {
+    const profiles = toolMessage(later, "reject_profile_catalog");
+    if (!profiles) return calls(call("list_worker_models", "reject_profile_catalog"));
+    assert(!textOf(profiles.content).includes(altProfile), "unauthorized mounted model must not be advertised");
+    const result = toolMessage(later, "reject_profile_spawn");
+    if (!result) return calls(call("create_agent", "reject_profile_spawn", {
+      name: "Unauthorized alternate model", mode: "worker", slot: "coding_worker", scope: "read_only",
+      prompt: "Unauthorized model route should not spawn a worker.", model_profile: altProfile,
+    }));
+    assert.equal(JSON.parse(textOf(result.content)).error, `Worker model profile is not available to this project: ${altProfile}`);
+    const environment = toolMessage(later, "reject_foreign_environment");
+    if (!environment) return calls(call("create_agent", "reject_foreign_environment", {
+      name: "Cross-environment worker", mode: "worker", slot: "coding_worker", scope: "worktree",
+      prompt: "A foreign environment must be denied before creating a worktree.", environment_id: "ssh:other-project",
+    }));
+    assert.match(JSON.parse(textOf(environment.content)).error, /cross-environment supervised spawn is not supported/);
+    return calls(visibleReply("reject_profile_reply", "Unauthorized model and foreign environment were rejected."));
+  }
   if (current.includes(project.spawn)) {
+    const catalog = toolMessage(later, "profile_catalog");
+    if (!catalog) return calls(call("list_worker_models", "profile_catalog"));
+    const allowed = JSON.parse(textOf(catalog.content));
+    assert(allowed.model_profiles.includes(altProfile), "authorized mounted Worker model must be advertised");
+    assert.equal(allowed.environment_id, "local:default");
     const one = toolMessage(later, "spawn_one");
     const two = toolMessage(later, "spawn_two");
     if (!one && !two) {
       createAgentCalls += 2;
       return calls(
-        call("create_agent", "spawn_one", { name: "Long-lived researcher", mode: "worker", scope: "read_only", slot: "coding_worker", prompt: workerMarker("FIRST") }),
-        call("create_agent", "spawn_two", { name: "Independent reviewer", mode: "subagent", scope: "read_only", slot: "reviewer", prompt: workerMarker("PEER") }),
+        call("create_agent", "spawn_one", { name: "Long-lived researcher", mode: "worker", scope: "read_only", slot: "coding_worker", prompt: workerMarker("FIRST"), model_profile: altProfile, environment_id: allowed.environment_id }),
+        call("create_agent", "spawn_two", { name: "Independent reviewer", mode: "subagent", scope: "read_only", slot: "reviewer", workspace_scope: "review", prompt: workerMarker("PEER") }),
       );
     }
     assert(one && two, "both parallel creation results must be returned");
@@ -284,7 +315,10 @@ async function startHost() {
   });
   const instance = await preparePluginDev({
     dataDir, socketPath, ephemeral: true, durability: "full", mcpServers: [],
-    profiles: [{ id: "default", protocol: "openai", upstreamModel: "gpt-4o", baseUrl: modelUrl, apiKey: "test" }],
+    profiles: [
+      { id: "default", protocol: "openai", upstreamModel: defaultModel, baseUrl: modelUrl, apiKey: "test" },
+      { id: altProfile, protocol: "openai", upstreamModel: altModel, baseUrl: modelUrl, apiKey: "test" },
+    ],
   });
   assert(instance.registeredHarnesses.includes("duya-coordinator"));
   assert(instance.registeredHarnesses.includes("duya-coding"));
@@ -315,9 +349,9 @@ async function until(description, check, timeout = 20_000) {
   const recent = [...journal.values()].slice(-36).map(event => `${event.event_type}:${JSON.stringify(event.payload)}`).join("\n");
   throw new Error(`Timed out: ${description}\nRecent journal:\n${recent}`);
 }
-async function send(text, id = text) {
+async function send(text, id = text, actorId = rootId) {
   return host.client.channels.send({
-    actor_id: rootId, idempotency_key: `coordinator-e2e:${id}`, priority: "normal",
+    actor_id: actorId, idempotency_key: `coordinator-e2e:${id}`, priority: "normal",
     payload: { kind: "project.message", text },
   });
 }
@@ -333,6 +367,7 @@ async function children() {
 
 try {
   await mkdir(folder);
+  await mkdir(join(folder,"review"));
   await writeFile(join(folder, "README.md"), marker + "\n");
   const git = (...args) => execFileSync("git", ["-C", folder, ...args]);
   git("init", "-q");
@@ -351,12 +386,19 @@ try {
     resourcePolicies: { "/fs": "allow", "/actors": "allow" },
     baseAllowedHarnesses: manifest.optionalDependencies?.flatMap(item => item.harnesses ?? []),
   });
-  rootId = (await host.sessions.createSession({
+  const defaultGrant = grants.find(grant => grant.resource_pattern === "/models/default");
+  assert(defaultGrant, "fixture expects manifest to grant only the default model");
+  assert(!grants.some(grant => grant.resource_pattern === "/models/*" && grant.policy !== "deny"));
+  const alternate = { ...defaultGrant, resource_pattern: `/models/${altProfile}` };
+  const coordinatorSessionSpec = {
     harnessSpec: { type: "template", name: manifest.agent.harnessName },
     protocol: manifest.agent.protocol.id, traits: manifest.agent.protocol.traits,
     environment: createLocalWorkspaceBinding(folder),
     mounts: [{ virtual_path: "/workspace", host_path: folder, mode: "read_write" }],
-    grants, metadata: { title: "Native Coordinator smoke" },
+  };
+  rootId = (await host.sessions.createSession({
+    ...coordinatorSessionSpec,
+    grants: [...grants, alternate], metadata: { title: "Native Coordinator smoke" },
   })).actor_id;
   await watch();
 
@@ -373,7 +415,11 @@ try {
   console.log("[workspace] native tool returned a marker from a real Kernel-mounted file");
 
   await send(project.spawn);
-  await until("both workers reached independently held model calls", () => startedWorkers.has("FIRST") && startedWorkers.has("PEER"));
+  await until("both workers reached independently held model calls", () => {
+    const failure = events("coordinator.worker.message").find(event => event.payload?.status === "failed");
+    if (failure) throw new Error(`worker failed before its model gate: ${failure.payload.message}`);
+    return startedWorkers.has("FIRST") && startedWorkers.has("PEER");
+  });
   await reply("Workers dispatched.");
   await reply("Coordinator remains available.");
   await parked();
@@ -383,7 +429,12 @@ try {
     const { actor: child } = await host.client.actors.get(actor_id);
     assert(child.mounts.some(mount => mount.virtual_path === "/workspace" && mount.mode === "read_only"),
       "worker workspace alias must use read-only mount");
+    if (actor_id === peerAgentId) assert(child.mounts.some(mount =>
+      mount.virtual_path === "/workspace" && mount.host_path === join(folder,"review")),
+      "reviewer sees only the requested authorized subdirectory");
     const { grants: childGrants } = await host.client.resources.grants(actor_id);
+    const modelGrants = childGrants.filter(grant => grant.resource_pattern.startsWith("/models/") && grant.policy !== "deny");
+    if (actor_id === firstAgentId) assert.deepEqual(modelGrants.map(grant => grant.resource_pattern), [`/models/${altProfile}`]);
     assert(!childGrants.some(grant => grant.resource_pattern === "/process" && grant.policy !== "deny"),
       "read-only workers must not receive shell authority");
     assert(childGrants.filter(grant => grant.resource_pattern === "/fs" && grant.policy !== "deny")
@@ -419,7 +470,10 @@ try {
   await parked();
   assert.equal((await children()).length, 2);
   assert.equal(events("coordinator.worker.message").filter(event => event.payload?.actor_id === firstAgentId).length, 2);
-  console.log("[reuse] same registered Worker processed a second message");
+  assert.equal(upstreamModelByWorker.get("FIRST"), altModel);
+  assert.equal(upstreamModelByWorker.get("SECOND"), altModel);
+  assert.equal(upstreamModelByWorker.get("PEER"), defaultModel);
+  console.log("[reuse] same Worker used its distinct, exact-granted upstream route for both messages");
 
   const file = join(folder, "change.txt");
   const writeSeq = (await send(project.write)).seq;
@@ -493,6 +547,21 @@ try {
   assert.equal(durableReceipt[0].data.status, "completed");
   assert.equal(durableReceipt[0].data.summary, delegatedSummary);
   console.log("[reverse contract] actual Coding Agent spawned the native Coordinator through its bound slot and received its durable receipt");
+
+  const restrictedRoot = (await host.sessions.createSession({
+    ...coordinatorSessionSpec, grants, metadata: { title: "Restricted Coordinator model route fixture" },
+  })).actor_id;
+  const restrictedReplies = [];
+  await host.client.journal.watch({ actor_id: restrictedRoot, from_seq: 0, include_children: false }, {
+    onEvent: event => { if (event.event_type === "coordinator.reply") restrictedReplies.push(event.payload?.message); },
+  });
+  await send(project.unauthorizedProfile, project.unauthorizedProfile, restrictedRoot);
+  await until("restricted Coordinator rejected model without granting a Worker", () =>
+    restrictedReplies.includes("Unauthorized model and foreign environment were rejected."));
+  assert.equal((await host.client.actors.list({ parent_actor_id: restrictedRoot })).actors.length, 0);
+  assert.equal((await host.client.traps.list(restrictedRoot, "OPEN")).traps.length, 0,
+    "cross-environment denial must happen before any worktree approval is created");
+  console.log("[authority] a default-only Coordinator cannot use the mounted alternate model or request a foreign environment; no Actor or approval created");
 
   assert.deepEqual(modelErrors, []);
   assert(rootModelRequests.length > 6);

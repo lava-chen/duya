@@ -1,6 +1,7 @@
 import React, { useEffect, useRef, useState } from "react";
 import { Button, Dialog, Icon, IconButton, Input, Menu, MenuItem, MenuSearch, MenuSectionLabel, MenuSeparator } from "@duya/ui/primitives";
-import type { HostContext, HostLocalEnvironmentPreset } from "@duya/ui";
+import { isWorkerModelProfile } from "../worker-model-profile.js";
+import type { HostContext, HostLocalEnvironmentPreset, HostModelProfile } from "@duya/ui";
 import type { SessionSummary } from "@duya/plugin/session";
 import { projectIcons, projectColors, sameWorkspace, workspaceName, type ProjectStyle, type ProjectWorkspace } from "./project-launch.js";
 import styles from "./coordinator.module.css";
@@ -11,10 +12,12 @@ export function NewProjectDialog({ host, projects, zh, onClose, onOpenExisting, 
   zh: boolean;
   onClose(): void;
   onOpenExisting(id: string): void;
-  onCreate(title: string, workspace: ProjectWorkspace, id: string, appearance: ProjectStyle): Promise<void>;
+  onCreate(title: string, workspace: ProjectWorkspace, id: string, appearance: ProjectStyle, workerProfiles: readonly string[]): Promise<void>;
 }) {
   const t = (en: string, cn: string) => zh ? cn : en;
   const [presets, setPresets] = useState<readonly HostLocalEnvironmentPreset[]>([]);
+  const [workerModels, setWorkerModels] = useState<readonly HostModelProfile[]>([]);
+  const [workerProfiles, setWorkerProfiles] = useState<string[]>([]);
   const [title, setTitle] = useState("");
   const [workspace, setWorkspace] = useState<ProjectWorkspace>();
   const [workspaceQuery, setWorkspaceQuery] = useState("");
@@ -31,6 +34,15 @@ export function NewProjectDialog({ host, projects, zh, onClose, onOpenExisting, 
     void port?.list().then(list => { if (alive) setPresets(list); }).catch(() => {});
     return () => { alive = false; };
   }, [port]);
+
+  const modelsPort = host.config;
+  useEffect(() => {
+    let alive = true;
+    void modelsPort?.models?.().then(models => {
+      if (alive) setWorkerModels(models.profiles.filter(model => model.id !== "default" && isWorkerModelProfile(model.id)));
+    }).catch(() => {});
+    return () => { alive = false; };
+  }, [modelsPort]);
 
   const workspaceLabel = workspace?.preset?.name ?? (workspace ? workspaceName(workspace.path) : t("Choose workspace", "选择工作区"));
   const filteredPresets = presets.filter(preset =>
@@ -61,12 +73,12 @@ export function NewProjectDialog({ host, projects, zh, onClose, onOpenExisting, 
       if (existing) { onOpenExisting(existing.actorId); return; }
       const name = title.trim();
       if (!name) return;
-      const key = JSON.stringify([name, workspace, appearance]);
+      const key = JSON.stringify([name, workspace, appearance, workerProfiles]);
       if (lastRequest.current?.key !== key) lastRequest.current = { key, id: crypto.randomUUID() };
       lock.current = true;
       setBusy(true);
       setError("");
-      void onCreate(name, workspace, lastRequest.current.id, appearance).catch(cause => {
+      void onCreate(name, workspace, lastRequest.current.id, appearance, workerProfiles).catch(cause => {
         setError(cause instanceof Error ? cause.message : String(cause));
       }).finally(() => { lock.current = false; setBusy(false); });
     }}>
@@ -113,6 +125,20 @@ export function NewProjectDialog({ host, projects, zh, onClose, onOpenExisting, 
             onClick={() => { setWorkspaceQuery(""); void choose(); }}>{t("Open folder…", "打开文件夹…")}</MenuItem></>}
         </Menu>
       </div>
+      {!existing && workerModels.length > 0 && <details className={styles.workerModels}>
+        <summary>{t("Allowed Worker models", "允许 Worker 使用的模型")}{workerProfiles.length ? ` · ${workerProfiles.length}` : ""}</summary>
+        <p>{t("Only selected additional profiles are available to this project. The Coordinator still uses its default model.",
+          "只给此项目额外授权选中的模型，Coordinator 仍使用原来的默认模型。")}</p>
+        <div className={styles.workerModelList}>
+          {workerModels.map(model => <label key={model.id}>
+            <input type="checkbox" disabled={busy || choosing || (workerProfiles.length >= 8 && !workerProfiles.includes(model.id))}
+              checked={workerProfiles.includes(model.id)}
+              onChange={event=>{ const checked = event.currentTarget.checked; setWorkerProfiles(current => checked
+                ? [...current, model.id] : current.filter(id=>id!==model.id)); }} />
+            <span>{model.id}<small>{model.modelId}</small></span>
+          </label>)}
+        </div>
+      </details>}
       {existing && <p className={styles.projectNote}>{t("A project already uses this folder. Open it to keep its existing plan and history.", "这个目录已有项目，直接打开可保留原有计划和历史。")}</p>}
       {error && <p role="alert" className={styles.projectError}>{error}</p>}
       <footer className={styles.projectDialogFooter}>

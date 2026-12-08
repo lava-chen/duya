@@ -169,7 +169,7 @@ export function CoordinatorProjectView({ host }: { host: HostContext }) {
     setActiveId(id);
   }, []);
   const openExisting = (id: string) => { setActiveId(id); setNewProjectOpen(false); };
-  const createProject = async (name: string, workspace: ProjectWorkspace, id: string, appearance: ProjectStyle) => {
+  const createProject = async (name: string, workspace: ProjectWorkspace, id: string, appearance: ProjectStyle, workerProfiles: readonly string[]) => {
     if (!canCreate) return;
     const existing = coordinatorProjects(await client.listSessionSummaries()).find(project => sameWorkspace(project.workspace, workspace.path));
     if (existing) {
@@ -177,7 +177,7 @@ export function CoordinatorProjectView({ host }: { host: HostContext }) {
       openExisting(existing.actorId);
       return;
     }
-    const spec = buildProjectLaunch(host, workspace, name, id, appearance);
+    const spec = buildProjectLaunch(host, workspace, name, id, appearance, workerProfiles);
     const result = await client.createSession(spec);
     const project: SessionSummary = {
       actorId: result.actor_id, protocol: coordinatorProtocol, title: name, traits: spec.traits ?? [],
@@ -330,7 +330,7 @@ export function CoordinatorProjectView({ host }: { host: HostContext }) {
               actorStatus((worker?.actorId === agent.id && worker.actor?.status)
                 || projection.actorTree?.nodes[agent.id]?.actor.status || agent.status)
             }</span></div>
-            <p className={styles.panelMeta}>{agent.harness} · {agent.mode}</p>
+            <p className={styles.panelMeta}>{agent.harness} · {agent.mode}{agent.modelProfile && ` · ${agent.modelProfile}`}</p>
             {agent.worktree && <code className={styles.panelMeta}>{agent.worktree}</code>}
             <Button aria-expanded={agent.id === agentId} onClick={() => setSelectedAgent(agent.id === agentId || !activeId
               ? undefined : { projectId: activeId, actorId: agent.id })}>{t("Conversation", "查看对话")}</Button>

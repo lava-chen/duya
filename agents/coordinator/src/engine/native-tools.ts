@@ -2,6 +2,8 @@ import { z } from "zod";
 import { createVirtualFsClient, filterGrantedTools, type HarnessConnection, type InvokeResult } from "@duya-ai/harness-sdk";
 import type { ModelMessage, ModelToolDef } from "@duya/ai/schema";
 import type { GrantSpec, JsonValue, ResourceDescriptor, UserJournalEventDraft } from "@duya-ai/protocol";
+import { assertInheritedEnvironment, listWorkerModels, resolveWorkerModel } from "./worker-launch.js";
+import { isWorkerModelProfile } from "../worker-model-profile.js";
 import { ensureTaskWorktree, inspectWorktreeDiff } from "../worktree.js";
 import { j, object, spec, taskFields, type Project, type Task } from "./project-store.js";
 
@@ -9,8 +11,8 @@ export class PendingApproval extends Error {
   constructor(readonly trapId: string) { super("Waiting for approval"); }
 }
 export const event = (event_type: string, payload: unknown): UserJournalEventDraft => ({event_type,payload:j(payload)});
-export const messagePayload = (message: string, job: string, mode: "worker"|"subagent") => ({
-  kind:"user_msg", content:[{type:"text",text:message}], delegation:{task_id:job,mode: mode === "worker" ? "reusable" : "one_shot"},
+export const messagePayload = (message: string, job: string, mode: "worker"|"subagent", modelProfile?:string) => ({
+  kind:"user_msg", content:[{type:"text",text:message}], delegation:{task_id:job,mode: mode === "worker" ? "reusable" : "one_shot", ...(modelProfile && {model_profile:modelProfile})},
 });
 const size = (max: number) => z.number().int().min(1).max(max).optional();
 const workspace = z.string().min(1).max(1024).transform(value => {
@@ -19,7 +21,7 @@ const workspace = z.string().min(1).max(1024).transform(value => {
   return p;
 });
 const docPath = z.string().max(200).regex(/^(?:[a-zA-Z0-9_-]+\/)*[a-zA-Z0-9_-]+\.md$/);
-type Context = { conn: HarnessConnection; project: Project; key: string; events: UserJournalEventDraft[]; history: readonly ModelMessage[]; checkpoint: () => Promise<void> };
+type Context = { conn: HarnessConnection; project: Project; key: string; events: UserJournalEventDraft[]; history: readonly ModelMessage[]; environmentId?:string; checkpoint: () => Promise<void> };
 type Action = { def: ModelToolDef; run(input: unknown, ctx: Context): Promise<unknown> };
 const tool = <S extends z.ZodType>(name: string, description: string, shape: S, run: (args: z.output<S>, ctx: Context) => unknown | Promise<unknown>): Action => ({
   def:{name,description,inputSchema: z.toJSONSchema(shape, {io:"input"})},
@@ -73,12 +75,15 @@ const actions = [
   tool("send_message","Send a user-visible message. end_turn defaults to true. Use false to report progress and continue working.",z.object({message:spec.text,end_turn:z.boolean().optional()}),({message,end_turn},c)=>{
     c.events.push(event("coordinator.reply",{message,project_id:c.project.projectId}));
     if(c.project.delegated && !c.project.delegated.reported) c.project.delegated.summary=message;
-    if(end_turn !== false && c.project.active) c.project.active.halted=true;
+    if(c.project.active){
+      c.project.active.needsVisibleReply=false;
+      if(end_turn !== false)c.project.active.halted=true;
+    }
     return {sent:true,end_turn:end_turn!==false};
   }),
   tool("ask_question","Ask the user a question with optional choices, and wait for their answer.",z.object({question:spec.text,options:z.array(spec.title).max(8).optional()}),({question,options},c)=>{
     c.events.push(event("coordinator.question",{question,options:options??[]}));
-    if(c.project.active) c.project.active.halted=true;
+    if(c.project.active) {c.project.active.needsVisibleReply=false;c.project.active.halted=true;}
     if(c.project.delegated && !c.project.delegated.reported)c.project.delegated.question=question;
     else c.project.awaitingAnswer=true;
     return {waiting_for_user:true};
@@ -174,39 +179,53 @@ const actions = [
         read_only_workspace:binding.authority?.read_only_workspace===true}] : [];
     });
   }),
-  tool("create_agent","Start a bound Coding-compatible harness asynchronously. Use worker for repeated communication; subagent for one shot. Default workspace scope is read-only; request worktree for independent code edits.",z.object({
+  tool("list_worker_models","List configured model profiles this project can delegate. These are profile IDs, not raw model names.",z.object({}),
+    async (_,{conn,environmentId})=>({model_profiles:await listWorkerModels(conn,await conn.actors.capabilities()),environment_id:environmentId??null})),
+  tool("create_agent","Start a bound Coding-compatible harness asynchronously. Use worker for repeated communication; subagent for one shot. Default workspace scope is read-only; request worktree for independent code edits. Use list_worker_models before requesting a different model_profile. Workers always inherit the project environment.",z.object({
     name:spec.title,mode:z.enum(["worker","subagent"]),prompt:spec.text,scope:z.enum(["read_only","worktree"]).optional(),slot:z.enum(["coding_worker","reviewer"]).optional(),
-  }),async ({name,mode,prompt,scope,slot},{conn,project,key,events})=>{
+    model_profile:z.string().refine(isWorkerModelProfile).optional(),
+    environment_id:z.string().trim().min(1).max(160).optional(), workspace_scope:workspace.optional(),
+  }),async ({name,mode,prompt,scope,slot,model_profile,environment_id,workspace_scope},{conn,project,key,events,environmentId})=>{
+    assertInheritedEnvironment(environment_id,environmentId);
     if(project.agents.length>=64) throw new Error("Project agent limit reached");
     const boundSlot = slot??"coding_worker"; const binding=conn.contracts.get(boundSlot);
     if(!binding || binding.kind!=="harness") throw new Error("No trusted harness binding for " + boundSlot);
     if(scope==="worktree" && binding.authority?.read_only_workspace) throw new Error("The selected slot only allows read-only work");
+    if(scope==="worktree" && workspace_scope && workspace_scope!=="/workspace") throw new Error("A worktree is created from the project root. Use read_only for a narrower folder.");
+    const fs=createVirtualFsClient(conn);
+    const parentGrants=await conn.actors.capabilities();
+    const selectedModel=model_profile ? await resolveWorkerModel(conn,parentGrants,model_profile) : undefined;
+    if(workspace_scope && workspace_scope!=="/workspace" && (await fs.stat(workspace_scope)).kind!=="dir") {
+      throw new Error("The requested workspace scope is not an authorized directory");
+    }
     const worktree=scope==="worktree"?await ensureTaskWorktree({
       async invoke(resource,action,args,options){
         const reply=await conn.invoke(resource,action,args,{...options,onTrap:"return_pending",signal:conn.abortSignal});
         unwrap(reply);return reply;
       },
-    },createVirtualFsClient(conn),project.projectId,`${conn.actorId}:${key}`,1,{updateGitExclude:false}):undefined;
+    },fs,project.projectId,`${conn.actorId}:${key}`,1,{updateGitExclude:false}):undefined;
     const job=`job:${key}`;
-    const grants:GrantSpec[] = (await conn.actors.capabilities()).flatMap(g=>{
+    const grants:GrantSpec[] = parentGrants.flatMap(g=>{
       if(g.policy==="deny" || g.revoked_at_ms!==null || (g.expires_at_ms!==null && g.expires_at_ms<=Date.now())) return [];
       const resource=g.resource_pattern;
+      if(selectedModel && resource.startsWith("/models/"))return [];
       if(resource!=="/fs" && !(worktree && resource==="/process") && !resource.startsWith("/models/"))return [];
       const ceiling=resource==="/fs" && !worktree ? ["read","stat","readdir"] : null;
       const actions=ceiling ? g.actions.includes("*")?ceiling:g.actions.filter(a=>ceiling.includes(a)) : g.actions;
       if(!actions.length)return [];
       return [{resource_pattern:resource,actions,policy:g.policy,constraints:g.constraints,expires_at_ms:g.expires_at_ms}];
     });
+    if(selectedModel)grants.push(selectedModel);
     grants.push({resource_pattern:`/actors/${conn.actorId}`,actions:["send"],policy:"allow",constraints:{
       path_prefixes:null,allowed_hosts:null,allowed_methods:null,allowed_programs:null,allowed_harnesses:null,max_timeout_ms:null,
       max_bytes:null,allowed_secrets:null,extra:null,
     },expires_at_ms:null});
     const spawned=await conn.actors.delegate(boundSlot,{
-      idempotencyKey:key,initialMessage:j(messagePayload(prompt,job,mode)),readOnlyWorkspace:!worktree,grants,
-      mounts:[{virtual_path:"/workspace",from_parent_path:worktree??"/workspace",mode:worktree?"read_write":"read_only"}],
-      metadata:{title:name,coordinator_project:project.projectId,coordinator_mode:mode},
+      idempotencyKey:key,initialMessage:j(messagePayload(prompt,job,mode,model_profile)),readOnlyWorkspace:!worktree,grants,
+      mounts:[{virtual_path:"/workspace",from_parent_path:worktree??workspace_scope??"/workspace",mode:worktree?"read_write":"read_only"}],
+      metadata:{title:name,coordinator_project:project.projectId,coordinator_mode:mode,...(model_profile&&{coordinator_model_profile:model_profile})},
     });
-    const row={id:spawned.child_actor_id,label:name,harness:spawned.harness_template,mode,status:"ACTIVE",...(worktree&&{worktree}),lastJobId:job};
+    const row={id:spawned.child_actor_id,label:name,harness:spawned.harness_template,mode,status:"ACTIVE",...(worktree&&{worktree}),...(model_profile&&{modelProfile:model_profile}),lastJobId:job};
     if(!project.agents.some(a=>a.id===row.id)) project.agents.push(row);
     events.push(event("coordinator.agent.updated",{agent:row}));
     return {...row,actor_id:row.id};

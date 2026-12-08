@@ -39,6 +39,7 @@ export interface CoordinatorAgentView {
   readonly harness: string;
   readonly mode: string;
   readonly worktree?: string;
+  readonly modelProfile?: string;
   readonly status: string;
 }
 export interface CoordinatorWorkerNotice {
@@ -85,10 +86,11 @@ export function parseTrackedTask(value: unknown): CoordinatorTaskView | null {
 }
 
 export function parseProjectAgent(value: unknown): CoordinatorAgentView | null {
-  const { id, label, harness, mode, status, worktree } = asObj(value);
+  const { id, label, harness, mode, status, worktree, modelProfile } = asObj(value);
   if (typeof id !== "string" || typeof label !== "string" || typeof harness !== "string" ||
       typeof mode !== "string" || typeof status !== "string") return null;
-  return { id, label, harness, mode, status, ...(typeof worktree === "string" && { worktree }) };
+  return { id, label, harness, mode, status, ...(typeof worktree === "string" && { worktree }),
+    ...(typeof modelProfile === "string" && { modelProfile }) };
 }
 
 function reduceJournalEvent(

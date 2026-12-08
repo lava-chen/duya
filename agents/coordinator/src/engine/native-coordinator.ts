@@ -6,7 +6,7 @@ import { contextWindow, j, object, restoreProject, spec, textMessage, type Call 
 
 const SYSTEM = [
   "You are the long-lived Duya Project Coordinator for this project.",
-  "Use native tool calls. Only send_message and ask_question are visible to the user. Use send_message with end_turn:false for progress if you will continue working.",
+  "Use native tool calls. Only send_message and ask_question are visible to the user. A request to answer with exact words means put those words in send_message, not in hidden assistant text. Use send_message with end_turn:false for progress if you will continue working.",
   "Start with the user's intent. For ordinary conversation there is no need to create tasks or agents. For lightweight work, use the tools yourself.",
   "Tasks are planning records, not execution triggers. Use create_agent only when delegation helps. Reuse a worker for related work with send_to_agent; use a subagent for single-use work. Do not block on workers: end the interaction and let their notifications wake you.",
   "When working for a supervising Agent, finish with a concise send_message summary only after related workers have finished.",
@@ -83,6 +83,7 @@ export async function runNativeCoordinator(kernel?: HarnessConnection) {
       const p=object(msg.payload);let prompt:string|undefined;
       const events:UserJournalEventDraft[]=[];
       const isUser=msg.sender.kind==="client" && !state.delegated;
+      let needsVisibleReply = isUser;
       if(msg.sender.kind==="actor" && p.kind==="user_msg") {
         const delegation=object(p.delegation);
         const taskId=delegation.task_id;
@@ -96,6 +97,7 @@ export async function runNativeCoordinator(kernel?: HarnessConnection) {
           const plain=Array.isArray(p.content) ? p.content.map(object).flatMap(b=>b.type==="text" && typeof b.text==="string"?[b.text]:[]) : [];
           if(plain.length) {
             state.delegated={parentId:msg.sender.id,taskId,mode};
+            needsVisibleReply=true;
             prompt=plain.join("\n").slice(0,32_000);
             events.push(event("coordinator.user_message",{message:prompt,project_id:state.projectId}));
           }
@@ -133,7 +135,7 @@ export async function runNativeCoordinator(kernel?: HarnessConnection) {
         }
       }
       if (prompt) {
-        state.active={seq:msg.seq,step:0,index:0,calls:[],outputs:[]};
+        state.active={seq:msg.seq,step:0,index:0,calls:[],outputs:[],needsVisibleReply};
         events.push(event("coordinator.phase",{phase:"active",project_id:state.projectId}));
       }
       await save({events,ack:msg.seq,...(prompt&&{msg:textMessage(prompt)})});
@@ -182,7 +184,7 @@ export async function runNativeCoordinator(kernel?: HarnessConnection) {
           if(conn.abortSignal.aborted || turn.halted) throw new Error("Skipped: interaction stopped");
           const action=actionsByName.get(call.name);
           if(!action) throw new Error("Unknown tool: "+call.name);
-          output=await action.run(call.input,{conn,project:state,key:keyFor(turn.index),events,history,checkpoint:()=>save()});
+          output=await action.run(call.input,{conn,project:state,key:keyFor(turn.index),events,history,environmentId:boot.workspace?.environment_id,checkpoint:()=>save()});
         } catch(err) {
           if(err instanceof PendingApproval) {
             if(await park("waiting_for_tool_approval",err.trapId))return;
@@ -207,7 +209,7 @@ export async function runNativeCoordinator(kernel?: HarnessConnection) {
       }
       let content: ContentBlock[];
       try {
-        const request: ModelCompleteRequest={system:SYSTEM,messages:contextWindow(history),tools:await modelTools(conn),toolChoice:"auto"};
+        const request: ModelCompleteRequest={system:SYSTEM,messages:contextWindow(history),tools:await modelTools(conn),toolChoice:turn.needsVisibleReply?"required":"auto"};
         const result=await conn.invoke(`/models/${modelProfile}`,"complete",j(request),{
           // Model requests can be retried after a process crash. Only the committed
           // tool-call batch is allowed to produce effects.
@@ -225,7 +227,9 @@ export async function runNativeCoordinator(kernel?: HarnessConnection) {
       turn.calls=content.filter((b):b is Call=>b.type==="tool_use");
       if(!turn.calls.length) state.active=null;
       await save({msg:{role:"assistant",content},
-        ...(!state.active&&{events:[event("coordinator.phase",{phase:restPhase(),project_id:state.projectId})]})});
+        ...(!state.active&&{events:[
+          ...(turn.needsVisibleReply?[event("coordinator.reply",{message:"The model ended without using the visible reply tool. Send a message to retry."})]:[]),
+          event("coordinator.phase",{phase:restPhase(),project_id:state.projectId})]})});
     }
   } finally {
     if(!kernel) await conn.close();

@@ -121,6 +121,11 @@ it("creates a named project from a local folder without sending anything until t
   const chooseDirectory = vi.fn(async () => "/work/hydro");
   const host = {
     locale: "zh-CN", contractPlan, canCreateLocalSessions: true, notify: vi.fn(), bridge: { chooseDirectory },
+    config: { models: async () => ({ profiles: [
+      { id:"default",modelId:"main",providerId:"example",accountId:"configured" },
+      { id:"review-model",modelId:"review",providerId:"example",accountId:"configured" },
+      { id:"unused-model",modelId:"unused",providerId:"example",accountId:"configured" },
+    ], accounts:[] }) },
     sidebar: { mount, reportNavigation: vi.fn() },
     sessions: { workspaceBinding, withPresentation: () => ({
       listSessionSummaries: async () => [{ actorId: "worker", protocol: "duya.coordinator/v1", parentActorId: "other", title: "子任务" }],
@@ -144,6 +149,8 @@ it("creates a named project from a local folder without sending anything until t
     fireEvent.click(within(dialog).getByRole("button", { name: "工作区" }));
     fireEvent.click(await screen.findByRole("menuitem", { name: "打开文件夹…" }));
     await within(dialog).findByText("hydro");
+    fireEvent.click(await within(dialog).findByText("允许 Worker 使用的模型"));
+    fireEvent.click(within(dialog).getByRole("checkbox", { name: /review-model/ }));
     fireEvent.click(confirm);
     await waitFor(() => expect(openSession).toHaveBeenCalledExactlyOnceWith("project-new"));
     expect(within(mount).getByRole("button", { name: "降水融合" }).getAttribute("aria-current")).toBe("page");
@@ -153,10 +160,14 @@ it("creates a named project from a local folder without sending anything until t
       mounts: [{ virtual_path: "/workspace", host_path: "/work/hydro", mode: "read_write" }],
       grants: expect.arrayContaining([
         expect.objectContaining({ resource_pattern: "/process", policy: "ask" }),
+        expect.objectContaining({ resource_pattern: "/models/review-model", actions: ["complete"] }),
         expect.objectContaining({ resource_pattern: "/actors", actions: ["spawn"],
           constraints: expect.objectContaining({ allowed_harnesses: ["alternate-worker"] }) }),
       ]),
     }));
+    const created = createSession.mock.calls[0]?.[0] as {grants:{resource_pattern:string}[]};
+    expect(created.grants.map(grant=>grant.resource_pattern)).not.toContain("/models/unused-model");
+    expect(created.grants.map(grant=>grant.resource_pattern)).not.toContain("/models/*");
     expect(send).not.toHaveBeenCalled();
     const draft = screen.getByRole("textbox", { name: "项目指令" });
     fireEvent.change(draft, { target: { value: "整理验证指标" } });

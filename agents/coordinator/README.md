@@ -4,7 +4,7 @@
 
 ## Use it
 
-- **Desktop:** select **Coordinator → Projects → +**, name the project and select a local workspace. Send a first message to start the conversation. The right panel separates Tasks, Agents, Project documents, approvals and Agent notifications. Open a Worker there to read its transcript or send it a follow-up without leaving the project.
+- **Desktop:** select **Coordinator → Projects → +**, name the project and select a local workspace. Send a first message to start the conversation. The right panel separates Tasks, Agents, Project documents, approvals and Agent notifications. Open a Worker there to read its transcript or send it a follow-up without leaving the project. To allow non-default Worker models, select their configured profile IDs under **Allowed Worker models** when creating the project.
 - **Terminal:** use the shared session switcher or `duya tui --harness duya-coordinator --cwd <workspace>`. The plugin contributes `/agents`, `/peek <actor_id>`, `/tell <actor_id> <message>`, `/documents` and `/doc <path>`. These are views/commands on the existing TUI, not a second shell.
 
 The Coordinator can search, read and edit authorized repository files directly. Shell calls are subject to the project session's Kernel approvals. An isolated Worktree is opt-in for an Agent that needs to edit; read-only Agents cannot write or get Shell grants. Worktrees are never merged or discarded automatically.
@@ -25,7 +25,8 @@ The same `duya.coordinator/v1` client protocol opens existing projects. The firs
 
 ### Current limits
 
-- Child Actors select an authorized plugin contract slot and scope **within** the parent environment. The current spawn ABI has no independent Environment selector. Coding Worker model selection also needs a supported child model override contract; it does not accept arbitrary model names in the spawn tool.
+- Call `list_worker_models` before using `create_agent(model_profile: …)`. Only mounted and already-authorized profiles can be delegated. An explicit profile pins the Coding Worker for its lifetime; it receives just that profile’s `complete` grant with the parent rule’s policy, constraints and expiration. Follow-up messages cannot change it. Existing projects are not silently granted more profiles.
+- Child Actors select an authorized plugin contract slot and scope **within** the parent environment. A read-only Worker may be narrowed to one project directory. A writable Worker still needs an approved independent worktree. `environment_id` may assert the current binding; it cannot select a different one. Open the project in a different environment as a separately authorized root if needed. See the [cross-environment boundary](../../docs/coordinator-cross-environment.md).
 - Existing MCP and Memory grants can be consumed, not provisioned by this harness. The project store is local to one root Actor; no user-wide Memory writes or cross-project read access are implicit.
 - No arbitrary workflow/marketplace tool import, hosted VM, GitHub integration, or automatic merge is introduced. Long-context trimming is bounded context assembly, not a new compaction or semantic-memory engine.
 
@@ -37,5 +38,7 @@ npm test -- agents/coordinator/src
 node scripts/coordinator/native-runtime-smoke.mjs
 DUYA_CHROME=/path/to/chromium node scripts/coordinator/desktop-project-smoke.mjs
 ```
+
+For an opt-in synthetic run against an already configured provider: `node scripts/coordinator/live-model-smoke.mjs default`. It uses a separate temporary Kernel and workspace, with no Shell or write authority. Append `--worker` to also verify native delegation and Worker result integration in the synthetic workspace.
 
 The runtime fixture uses a real temporary Kernel and Coding Worker processes, with a deterministic model endpoint. It checks plain chat, mounted repo reads, independent tasks, parallel and reused Workers, wakeups, reverse Coding-to-Coordinator delegation, and recovery after a real daemon crash. The Chromium fixture checks the Desktop entry point through the same Kernel interfaces. These are runtime tests, not a claim about unconstrained model decision quality.

@@ -2,7 +2,8 @@ import type { ModelCompleteRequest, ModelCompleteResponse } from "@duya/ai/schem
 import type { JsonValue } from "@duya-ai/protocol";
 import { invokeModelWithRetry } from "@duya/ai/model-call";
 import type { RuntimeHandle } from "../extensions/types.js";
-import type { CommonControlState } from "../../protocol.js";
+import { requirePinnedModelGrant } from "../subagents/model-profile.js";
+import type { CodingControlState, CommonControlState } from "../../protocol.js";
 
 export interface InvokeModelOptions {
   idempotencyKey?: string | null;
@@ -30,7 +31,7 @@ export interface InvokeModelResult {
  * `cacheHint`, `opaque`, `blob_ref`, and `providerOptions`) so the agent retains
  * 100% ownership over prompt engineering, compaction, and context assembly.
  */
-export async function invokeModel<TControl extends CommonControlState>(
+export async function invokeModel<TControl extends CommonControlState & Pick<CodingControlState, "delegatedTask">>(
   rt: RuntimeHandle<TControl>,
   modelProfile: string,
   request: ModelCompleteRequest,
@@ -42,6 +43,12 @@ export async function invokeModel<TControl extends CommonControlState>(
     : `/models/${modelProfile}`;
 
   return invokeModelWithRetry(async () => {
+    if (rt.state.delegatedTask?.modelProfileRejected) throw new Error("Invalid explicit delegated model profile at spawn.");
+    const pinned = rt.state.delegatedTask?.modelProfile;
+    if (pinned) {
+      if (resource !== `/models/${pinned}`) throw new Error("Delegated worker cannot use a different model profile.");
+      requirePinnedModelGrant(pinned, await rt.kernel.actors.capabilities());
+    }
     let currentCallId: string | undefined;
     const reply = await rt.kernel.invoke(
       resource,

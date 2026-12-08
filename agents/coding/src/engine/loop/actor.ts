@@ -70,6 +70,7 @@ import { renderProjectMemoryPrompt } from "../prompt/project-memory.js";
 import { createMemoryTools, memoryResource } from "../tools/memory.js";
 import { codingToolVisible } from "../tools/registry.js";
 import { turnTransition } from "../../turn-state.js";
+import { requirePinnedModelGrant } from "../subagents/model-profile.js";
 import { publishDelegatedResult } from "../subagents/delegation.js";
 import { resultFromAssistant } from "../subagents/results.js";
 import {
@@ -340,7 +341,10 @@ export function createCodingActor(
       let runToolsFirst = startWithPendingTools && rt.state.pendingToolCalls.length > 0;
 
       for (;;) {
+        if (rt.state.delegatedTask?.modelProfileRejected) throw new Error("Invalid explicit delegated model profile at spawn.");
         const grants = await rt.kernel.actors.capabilities();
+        const pinned = rt.state.delegatedTask?.modelProfile;
+        if (pinned) requirePinnedModelGrant(pinned, grants);
         const fingerprint = crypto.createHash("sha256").update(JSON.stringify(grants)).digest("hex");
         if (fingerprint !== loadedFingerprint) {
           for (const extension of rt.extensions) {
@@ -430,7 +434,7 @@ export function createCodingActor(
           stopAtEntryId: rt.state.compactionAnchorId ?? rt.baseEntryId ?? null,
         });
 
-        const profile = rt.state.modelProfile;
+        const profile = pinned ?? rt.state.modelProfile;
         const policy = await resolveProfileBudget(rt.resources, profile, options.compaction);
         const context = resolveContextBudget(policy);
         for (const t of registry.list()) {
@@ -610,7 +614,7 @@ export function createCodingActor(
               data: {
                 kind: "conversation.assistant_turn",
                 sourceCallId: callId,
-                modelProfile: rt.state.modelProfile,
+                modelProfile: profile,
                 ...(turnId ? { turnId } : {}),
                 content: response.content,
                 stopReason: response.stopReason,
@@ -894,6 +898,7 @@ export function createCodingActor(
       }
 
       let delegatedTask = rt.state.delegatedTask;
+      let delegationProfileError: string | undefined;
       if (payload.kind === "user_msg" && msg.sender?.kind === "actor") {
         const raw = payload.delegation;
         const delegation = raw && typeof raw === "object" && !Array.isArray(raw)
@@ -907,9 +912,23 @@ export function createCodingActor(
             msg.causation_ref?.startsWith(`${msg.sender.id}:`) === true;
           const followup = delegatedTask?.mode === "reusable" && delegation.mode === "reusable" &&
             delegatedTask.parentActorId === msg.sender.id && msg.correlation_id === delegation.task_id;
-          if (initial || followup) delegatedTask = { parentActorId: msg.sender.id, taskId: delegation.task_id,
-            mode: delegation.mode };
-          else { await rt.commit({ ackedSeqs: [msg.seq] }); return; }
+          if (!initial && !followup) { await rt.commit({ ackedSeqs: [msg.seq] }); return; }
+          let pinnedProfile = delegatedTask?.modelProfile;
+          let rejectedPin = delegatedTask?.modelProfileRejected === true;
+          if (Object.hasOwn(delegation, "model_profile")) {
+            const requested = delegation.model_profile;
+            if (!initial) {
+              delegationProfileError = "Only the initial spawn envelope can select a delegated model profile.";
+            } else if (typeof requested === "string" && /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/u.test(requested)) {
+              pinnedProfile = requested;
+            } else {
+              rejectedPin = true;
+            }
+          }
+          if (rejectedPin) delegationProfileError = "Invalid explicit delegated model profile at spawn.";
+          delegatedTask = { parentActorId: msg.sender.id, taskId: delegation.task_id, mode: delegation.mode,
+            ...(pinnedProfile ? { modelProfile: pinnedProfile } : {}),
+            ...(rejectedPin ? { modelProfileRejected: true } : {}) };
         } else if (delegatedTask) { await rt.commit({ ackedSeqs: [msg.seq] }); return; }
       } else if (delegatedTask && msg.priority !== "control") {
         await rt.commit({ ackedSeqs: [msg.seq] });
@@ -1201,10 +1220,30 @@ export function createCodingActor(
           ? payload.expectedTurnId
           : undefined;
 
+      // Reject invalid overrides in the same checkpoint that acknowledges the
+      // input. A crash must not recover a streaming turn on the default model.
+      if (delegationProfileError && delegatedTask) {
+        const failed = turnTransition(transition.controlState, turnId, "failed");
+        await rt.commit({
+          controlState: { ...failed.controlState, delegatedTask, phase: "idle", activeTurnId: null,
+            activeTurnSteps: 0, activeAssistantEntryId: null, pendingToolCalls: [],
+            pendingTrap: null, pendingTraps: [], pendingInteraction: null },
+          appendEntries: [...preemptionCleanup, ...(preemptedTurn ? [preemptedTurn.entry] : []), failed.entry, {
+            kind: "common.system_note", data: { kind: "common.system_note", reason: "error",
+              detail: { code: "INVALID_DELEGATED_MODEL_PROFILE", message: delegationProfileError, turnId } },
+          }],
+          events: [{ event_type: CONVERSATION_EVENTS.TURN_FAILED, payload: { turn_id: turnId, message: delegationProfileError } }],
+          ackedSeqs: [msg.seq],
+        });
+        await finishDelegatedTask(rt);
+        return;
+      }
+
       await rt.commit({
         controlState: {
           ...transition.controlState,
           ...(delegatedTask ? { delegatedTask } : {}),
+          ...(delegatedTask?.modelProfile ? { modelProfile: delegatedTask.modelProfile } : {}),
           ...(!delegatedTask && isLegacyDelegation(msg, payload) && msg.causation_ref?.startsWith(`${msg.sender.id}:`)
             ? { subagentInbox: { ...legacy, taskActorId: rt.actorId } }
             : wasPreempted && legacy?.wait ? { subagentInbox: { ...legacy, wait: undefined } } : {}),

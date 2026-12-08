@@ -28,11 +28,11 @@ export type Task = {
 };
 export type ProjectAgent = {
   id: string; label: string; harness: string; mode: "worker" | "subagent";
-  status: string; worktree?: string; lastJobId?: string;
+  status: string; modelProfile?: string; worktree?: string; lastJobId?: string;
 };
 export type Call = Extract<ContentBlock, { type: "tool_use" }>;
 export type ActiveTurn = {
-  seq: number; step: number; calls: Call[]; index: number; halted?: boolean; stopIntentKey?: string;
+  seq: number; step: number; calls: Call[]; index: number; halted?: boolean; needsVisibleReply?: boolean; stopIntentKey?: string;
   // Collected tool outputs are committed as one user message, preserving Native Tool Calling order.
   outputs: Extract<ContentBlock, {type:"tool_result"}>[];
   direct?: {actorId:string; text:string};

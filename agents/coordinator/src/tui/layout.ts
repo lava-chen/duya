@@ -526,7 +526,7 @@ export function renderCoordinatorInspector(
   } else if (state.native && state.activeTab === "outputs") {
     for (const agent of Object.values(state.agents)) {
       content.push({ spans: [{ text: truncateCols(`${agent.label} · ${agent.status} [${agent.mode}]`, width), style: { fg: "accent" } }] });
-      content.push({ spans: [{ text: truncateCols(`  ${agent.id} · ${agent.harness}`, width), style: { fg: "muted" } }] });
+      content.push({ spans: [{ text: truncateCols(`  ${agent.id} · ${agent.harness}${agent.modelProfile ? ` · ${agent.modelProfile}` : ""}`, width), style: { fg: "muted" } }] });
     }
     if (!content.length) content.push({ spans: [{ text: "(no agents yet)", style: { fg: "muted" } }] });
   } else if (state.native && state.activeTab === "memory") {

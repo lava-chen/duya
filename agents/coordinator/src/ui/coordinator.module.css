@@ -119,6 +119,13 @@
   .projectDialogFooter button { border: 0; border-radius: var(--duya-radius-item); padding: 7px 14px; font-size: var(--duya-type-control-size); line-height: var(--duya-type-control-leading);
     background: var(--duya-text-primary); color: var(--duya-bg-canvas); }
   .projectDialogFooter button:not(:disabled):hover { background: var(--duya-text-secondary); }
+  .workerModels { padding: 0 var(--project-inset) var(--duya-space-3); }
+  .workerModels summary, .workerModelList label { font-size: var(--duya-type-control-size); line-height: var(--duya-type-control-leading); }
+  .workerModels summary { cursor: pointer; }
+  .newProjectDialog .workerModels p { padding: 0; margin-block: var(--duya-space-2); font-size: var(--duya-type-meta-size); }
+  .workerModelList { display: grid; gap: var(--duya-space-2); max-block-size: 112px; overflow: auto; }
+  .workerModelList label { display: flex; align-items: center; gap: var(--duya-space-2); }
+  .workerModelList small { margin-inline-start: var(--duya-space-2); color: var(--duya-text-secondary); }
   .newProjectDialog .projectNote, .newProjectDialog .projectError { padding-block-end: 14px; font-size: var(--duya-type-meta-size); line-height: var(--duya-type-meta-leading); }
   .newProjectDialog .projectError { color: var(--duya-danger); overflow-wrap: anywhere; }
   @media (max-height: 435px) {
