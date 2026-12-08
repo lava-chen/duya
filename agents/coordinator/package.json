@@ -57,6 +57,7 @@
   },
   "dependencies": {
     "@duya/ai": "^0.1.0",
+    "@duya/agent-coding": "^0.1.0",
     "@duya-ai/harness-sdk": "^0.1.0",
     "@duya/plugin": "^0.1.0",
     "@duya-ai/protocol": "^0.1.0",

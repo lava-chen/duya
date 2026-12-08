@@ -1,6 +1,5 @@
 import { describe, expect, it } from "vitest";
 import type { EffectIntentRecord, JsonValue } from "@duya-ai/protocol";
-import { ScriptedPolicy } from "./policy/scripted.js";
 import {
   renderContextMarkdown,
   renderDecisionsMarkdown,
@@ -155,32 +154,6 @@ describe("@duya/agent-coordinator core", () => {
     });
     expect(fail2.state.tasks.t1.status).toBe("blocked");
     expect(fail2.state.phase).toBe("waiting_human");
-  });
-
-  it("ScriptedPolicy produces deterministic actions for start, message, and resolve", () => {
-    const policy = new ScriptedPolicy();
-    const startActions = policy.decide(null, "", {
-      kind: "project.start",
-      project_id: "p1",
-      goal: "Demo",
-      tasks: [{ id: "t1", title: "T1", actions: [] }],
-    });
-    expect(startActions[0].kind).toBe("init_project");
-
-    const state = createProjectControlState("p1", "Demo", [{ id: "t1", title: "T1", actions: [] }]);
-    const msgActions = policy.decide(state, "", {
-      kind: "project.message",
-      add_tasks: [{ id: "t2", title: "T2", actions: [] }],
-      add_memory_notes: ["Always run typecheck"],
-    });
-    expect(msgActions.map((a) => a.kind)).toEqual(["update_memory", "add_tasks"]);
-
-    const resolveActions = policy.decide(state, "", {
-      kind: "project.resolve",
-      task_id: "t1",
-      decision: "retry",
-    });
-    expect(resolveActions[0].kind).toBe("resolve_task");
   });
 
   it("deterministic verification gate validates sha256, substring, and path allowlist", async () => {

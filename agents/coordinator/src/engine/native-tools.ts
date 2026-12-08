@@ -8,7 +8,8 @@ import { ensureTaskWorktree, inspectWorktreeDiff } from "../worktree.js";
 import { j, object, spec, taskFields, type Project, type Task } from "./project-store.js";
 
 export class PendingApproval extends Error {
-  constructor(readonly trapId: string) { super("Waiting for approval"); }
+  constructor(readonly trapId: string, readonly callId: string, readonly resource: string, readonly action: string,
+    readonly args: Record<string, unknown>, readonly key: string) { super("Waiting for approval"); }
 }
 export const event = (event_type: string, payload: unknown): UserJournalEventDraft => ({event_type,payload:j(payload)});
 export const messagePayload = (message: string, job: string, mode: "worker"|"subagent", modelProfile?:string) => ({
@@ -28,7 +29,6 @@ const tool = <S extends z.ZodType>(name: string, description: string, shape: S, 
   async run(input,ctx) {return run(shape.parse(input),ctx);},
 });
 function unwrap(reply: InvokeResult): JsonValue {
-  if (reply.effect_status === "trap_pending" && reply.trap_id) throw new PendingApproval(reply.trap_id);
   return reply.output ?? null;
 }
 function agent(project:Project,id:string) {
@@ -69,23 +69,34 @@ function validateTasks(next:Task[],project:Project) {
   }
 }
 function capabilityCall(conn: HarnessConnection, resource: string, action: string, args:JsonValue, key:string, sideEffect:boolean) {
-  return conn.invoke(resource,action,args,{idempotencyKey:sideEffect ? key : `read:${conn.epoch}:${key}`,sideEffect,onTrap:"return_pending",signal:conn.abortSignal}).then(unwrap);
+  const effectKey = sideEffect ? key : `read:${conn.epoch}:${key}`;
+  return conn.invoke(resource,action,args,{idempotencyKey:effectKey,sideEffect,onTrap:"return_pending",signal:conn.abortSignal}).then(reply=>{
+    if (reply.effect_status === "trap_pending" && reply.trap_id) {
+      throw new PendingApproval(reply.trap_id,reply.call_id,resource,action,object(args),effectKey);
+    }
+    return unwrap(reply);
+  });
 }
 const actions = [
   tool("send_message","Send a user-visible message. end_turn defaults to true. Use false to report progress and continue working.",z.object({message:spec.text,end_turn:z.boolean().optional()}),({message,end_turn},c)=>{
     c.events.push(event("coordinator.reply",{message,project_id:c.project.projectId}));
-    if(c.project.delegated && !c.project.delegated.reported) c.project.delegated.summary=message;
-    if(c.project.active){
-      c.project.active.needsVisibleReply=false;
-      if(end_turn !== false)c.project.active.halted=true;
+    c.project.summary=message;
+    c.project.needsVisibleReply=false;
+    if(end_turn !== false) {
+      c.project.endTurn=true;
+      c.project.phase="idle";
+      c.events.push(event("coordinator.phase",{phase:"idle",project_id:c.project.projectId}));
     }
     return {sent:true,end_turn:end_turn!==false};
   }),
   tool("ask_question","Ask the user a question with optional choices, and wait for their answer.",z.object({question:spec.text,options:z.array(spec.title).max(8).optional()}),({question,options},c)=>{
     c.events.push(event("coordinator.question",{question,options:options??[]}));
-    if(c.project.active) {c.project.active.needsVisibleReply=false;c.project.active.halted=true;}
-    if(c.project.delegated && !c.project.delegated.reported)c.project.delegated.question=question;
-    else c.project.awaitingAnswer=true;
+    c.project.needsVisibleReply=false;
+    c.project.endTurn=true;
+    c.project.waitingForAnswer=true;
+    c.project.summary=`The project needs an answer: ${question}`;
+    c.project.phase="waiting_human";
+    c.events.push(event("coordinator.phase",{phase:"waiting_human",project_id:c.project.projectId}));
     return {waiting_for_user:true};
   }),
   tool("list_files","List one authorized workspace directory.",z.object({path:workspace}),({path},{conn})=>
@@ -126,7 +137,7 @@ const actions = [
   tool("edit_file","Replace exactly one occurrence in a workspace text file at the previously read etag.",z.object({
     path:workspace,old:z.string().min(1).max(32_000),replacement:z.string().max(32_000),etag:z.string().min(1),
   }),async ({path,old,replacement,etag},{conn,key,project,checkpoint})=>{
-    const turn=project.active;
+    const turn=project.toolBatch;
     if(!turn) throw new Error("No active edit turn");
     if(turn.preparedEdit?.key!==key){
       const fs=createVirtualFsClient(conn);
@@ -201,7 +212,11 @@ const actions = [
     const worktree=scope==="worktree"?await ensureTaskWorktree({
       async invoke(resource,action,args,options){
         const reply=await conn.invoke(resource,action,args,{...options,onTrap:"return_pending",signal:conn.abortSignal});
-        unwrap(reply);return reply;
+        if (reply.effect_status === "trap_pending" && reply.trap_id) {
+          if (!options?.idempotencyKey) throw new Error("Worktree approval requires an effect key");
+          throw new PendingApproval(reply.trap_id,reply.call_id,resource,action,object(args),options.idempotencyKey);
+        }
+        return reply;
       },
     },fs,project.projectId,`${conn.actorId}:${key}`,1,{updateGitExclude:false}):undefined;
     const job=`job:${key}`;
@@ -234,9 +249,9 @@ const actions = [
     ({agent_id,message},{conn,project,key,events})=>sendAgent(conn,project,agent_id,message,key,events)),
   tool("stop_agent","Request a soft stop of the current turn of a project agent. The reusable worker is not deleted.",z.object({agent_id:spec.agent}),async ({agent_id},{conn,project,key,checkpoint})=>{
     agent(project,agent_id);
-    if(!project.active || project.active.stopIntentKey===key) throw new Error("Stop request could not be safely replayed; check the agent status");
+    if(!project.toolBatch || project.toolBatch.stopIntents?.includes(key)) throw new Error("Stop request could not be safely replayed; check the agent status");
     // Cancellation has no effect key. Commit intent before calling it; never repeat after a crash.
-    project.active.stopIntentKey=key;await checkpoint();
+    (project.toolBatch.stopIntents ??= []).push(key);await checkpoint();
     return conn.actors.cancel({child_actor_id:agent_id,force:false});
   }),
   tool("inspect_agent_worktree","Review the changed files in an isolated project agent's worktree. Never merge automatically.",z.object({agent_id:spec.agent}),({agent_id},{conn,project})=>{

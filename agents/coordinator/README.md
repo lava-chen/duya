@@ -9,19 +9,19 @@
 
 The Coordinator can search, read and edit authorized repository files directly. Shell calls are subject to the project session's Kernel approvals. An isolated Worktree is opt-in for an Agent that needs to edit; read-only Agents cannot write or get Shell grants. Worktrees are never merged or discarded automatically.
 
-## Verified runtime boundaries
+## Runtime boundaries
 
 | Layer | Implementation |
 | --- | --- |
-| Native Tool Calling | `src/engine/native-coordinator.ts` sends standard model tool schemas via the Kernel Model Provider and returns native tool-result blocks. No JSON Actions parser or DAG in the default path. Only explicit `send_message` and `ask_question` generate model-authored user replies. |
+| Native Tool Calling | `src/engine/native-coordinator.ts` calls the public `runCodingAgent` factory with a Coordinator prompt, project tools and input/reply policy. The factory owns the model/tool loop; there is no separate Coordinator scheduler or JSON Actions parser. Only explicit `send_message` and `ask_question` generate model-authored user replies. |
 | Agent collaboration | `src/engine/native-tools.ts` uses Kernel-trusted plugin contract slots, narrow grants, parent-derived mounts and scoped channels. Worker mode reuses the same Actor; Subagent mode is one-shot. Results and authenticated Kernel exit notifications enter the inbox and wake a parked Coordinator. A Coding parent can also delegate through its Coordinator slot and receives one durable, correlated result. |
-| Task and project state | Project-local tracker, Agent references and named Markdown documents live in the Coordinator checkpoint. Journal events project those records into UI and TUI. Old workspace Markdown is not rewritten by the native runtime. User Memory remains a separate, Actor-bound provider; dynamic tools are discovered on demand within granted namespaces. |
-| Transcript and recovery | Full native transcript lives in Kernel entries. The active turn only sends a bounded, whole-turn window to the model; older messages are explicitly searchable. Inbox ack, pending native calls, tool cursor and project changes are committed through SDK checkpoints. Stable per-call keys bind side effects, worker spawn and dispatch; unsettled effects are not blindly retried with new keys. |
-| Safety boundary | Kernel owns Actor scheduling, supervised children, channels, effect state, approvals and sandboxing. Coordinator consumes public Harness SDK and model schema; no private Coding imports, client package imports in the harness, Kernel database access or ABI changes. |
+| Task and project state | Project-local tracker, Agent references and named Markdown documents live under the Coordinator namespace of the shared durable checkpoint. Journal events project those records into UI and TUI. Old workspace Markdown is not rewritten by the native runtime. User Memory remains a separate, Actor-bound provider; dynamic tools are discovered on demand within granted namespaces. |
+| Transcript and recovery | Transcript and tool results live in Kernel entries. Context budgeting and compaction reuse the Coding engine. The project transcript tool searches the conversation view. Checkpoints commit inbox acknowledgments and project changes; committed per-tool results are reused after restart. Stable per-call keys bind side effects, worker spawn and dispatch; unsettled effects are not blindly retried with new keys. |
+| Safety boundary | Kernel owns Actor scheduling, supervised children, channels, effect state, approvals and sandboxing. Coordinator depends on the public Coding Agent package, Harness SDK and model schema. It does not depend on private Coding modules or a client package, read the Kernel database, or change the Kernel ABI. |
 
-### Migration and compatibility
+### Start a new project
 
-The same `duya.coordinator/v1` client protocol opens existing projects. The first native boot journals the legacy checkpoint as evidence and imports task records, child references, notes and decisions. Old in-flight tasks become blocked for review rather than restarting automatically. Legacy journal and existing workspace documents are retained. Old standalone workflow demos explicitly select `DUYA_COORDINATOR_POLICY=scripted` or `llm`; normal Desktop and TUI sessions never do so.
+The new runtime keeps the existing client protocol. Start a new Coordinator project instead of reopening an experimental checkpoint from the previous runtime. No migration runs automatically and no old project files are deleted. The legacy `DUYA_COORDINATOR_POLICY` execution modes have been removed.
 
 ### Current limits
 

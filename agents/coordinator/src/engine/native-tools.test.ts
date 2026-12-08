@@ -1,8 +1,7 @@
 import { expect, it, vi } from "vitest";
 import type { HarnessConnection } from "@duya-ai/harness-sdk";
-import type { ModelMessage } from "@duya/ai/schema";
 import { actionsByName, modelTools } from "./native-tools.js";
-import { contextWindow, restoreProject, textMessage } from "./project-store.js";
+import { restoreProject } from "./project-store.js";
 
 function fixture() {
   const project=restoreProject(null,"coordinator-id");
@@ -33,7 +32,7 @@ it("offers only granted filesystem/process capabilities and keeps tracker tools"
 
 it("keeps an edit's prepared bytes on the same effect key across recovery",async()=>{
   const c=fixture();
-  c.project.active={seq:2,step:1,calls:[],index:0,outputs:[]};
+  c.project.toolBatch={assistantId:"assistant",results:{}};
   c.invoke.mockResolvedValueOnce({output:{data:"hello\n",etag:"e",eof:true}})
     .mockResolvedValue({output:{bytes_written:2}});
   const args={path:"README",old:"hello\n",replacement:"hi",etag:"e"};
@@ -46,26 +45,9 @@ it("keeps an edit's prepared bytes on the same effect key across recovery",async
   expect(c.invoke.mock.calls[1]![3]).toMatchObject({sideEffect:true,idempotencyKey:c.key});
 });
 
-it("does not truncate the tool result independently of its call",()=>{
-  const batch: ModelMessage[] = [
-    textMessage("latest"),
-    {role:"assistant",content:[{type:"tool_use",id:"use",name:"read_file",input:{path:"/workspace/file"}}]},
-    {role:"user",content:[{type:"tool_result",toolUseId:"use",ok:true,content:"hello"}]},
-  ];
-  expect(contextWindow([textMessage("obsolete".repeat(300)),...batch],100)).toEqual(batch);
-});
-
-it("migrates legacy state into tracking records without resuming its scheduler",()=>{
-  const legacy={protocol:"duya.coordinator/v1",project_id:"old",goal:"Legacy",phase:"active",wave:4,
-    projection_version:4,active_wait:{correlation_id:"wait:old:w4"},memory_notes:["note"],decision_notes:["decision"],
-    tasks:{spec:{id:"spec",title:"Spec",status:"running",worker_template:"duya-coding",child_actor_id:"worker",
-      worktree_path:"/workspace/.duya/worktrees/spec",depends_on:[]}}};
-  const state=restoreProject(legacy,"root");
-  expect(state.legacy).toBe(legacy);
-  expect(state.active).toBeNull();
-  expect(state.tasks[0]).toMatchObject({id:"spec",status:"blocked",agentIds:["worker"]});
-  expect(state.agents[0]).toMatchObject({id:"worker",worktree:"/workspace/.duya/worktrees/spec"});
-  expect(state.documents).toEqual([{path:"legacy/notes.md",content:"note"},{path:"legacy/decisions.md",content:"decision"}]);
+it("starts a clean project rather than executing a legacy checkpoint",()=>{
+  const project=restoreProject({runtime:"native",projectId:"old",tasks:[{id:"old-task"}]},"root");
+  expect(project).toMatchObject({runtime:"coding",projectId:"project-root",tasks:[],agents:[],documents:[]});
 });
 
 it("does not advertise Agent creation without a trusted provider binding",async()=>{
@@ -81,4 +63,15 @@ it("does not advertise Agent creation without a trusted provider binding",async(
     ...c,conn:{...c.conn,contracts:{get:()=>null}} as unknown as HarnessConnection,
   })).rejects.toThrow("No trusted harness binding");
   expect(c.conn.actors.spawn).not.toHaveBeenCalled();
+});
+
+it("reports progress without stopping, and ends only on an explicit reply or question",async()=>{
+  const c=fixture();
+  await actionsByName.get("send_message")!.run({message:"Working.",end_turn:false},c);
+  expect(c.project.endTurn).toBe(false);
+  await actionsByName.get("send_message")!.run({message:"Done."},c);
+  expect(c.project).toMatchObject({endTurn:true,phase:"idle",needsVisibleReply:false,summary:"Done."});
+  c.project.endTurn=false;
+  await actionsByName.get("ask_question")!.run({question:"Which scope?",options:["A","B"]},c);
+  expect(c.project).toMatchObject({endTurn:true,waitingForAnswer:true,phase:"waiting_human"});
 });
