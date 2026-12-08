@@ -206,19 +206,23 @@ export function createCoordinatorProtocolExtension(): TuiProtocolExtension<Coord
     order: 10,
     slashCommands: [
       { id: "tasks", description: "Switch right inspector to Tasks tab" },
-      { id: "outputs", description: "Switch right inspector to Outputs tab" },
-      { id: "memory", description: "Switch right inspector to Memory tab" },
-      { id: "peek", argument: "<task_id>", description: "Open Split View read-only Child Peek" },
-      { id: "diff", argument: "<task_id>", description: "Inspect gate receipt and worktree diff" },
+      { id: "outputs", description: "Show Agents or legacy workflow outputs" },
+      { id: "memory", description: "Show project documents or legacy context" },
+      { id: "peek", argument: "<agent_id>", description: "Open the selected Agent’s transcript" },
+      { id: "agents", description: "List project Agents" },
+      { id: "tell", argument: "<agent_id> <message>", description: "Message a project Agent" },
+      { id: "documents", description: "List project documents" },
+      { id: "doc", argument: "<path>", description: "View a project document" },
+      { id: "diff", argument: "<task_id>", description: "Legacy: inspect gate receipt and worktree diff" },
       {
         id: "resolve",
         argument: "<task_id> <accept_existing|retry|abort> [note]",
-        description: "Resolve a conflict or blocked task",
+        description: "Legacy: resolve a conflict or blocked workflow task",
       },
       { id: "cancel", argument: "[task_id]", description: "Cancel a task or active turn" },
       { id: "verbose", argument: "[on|off]", description: "Toggle Simplified / Verbose timeline details" },
-      { id: "apply", argument: "<task_id>", description: "Apply verified worktree changes to main" },
-      { id: "cleanup", argument: "<task_id>", description: "Clean up a task worktree" },
+      { id: "apply", argument: "<task_id>", description: "Legacy: apply verified worktree changes to main" },
+      { id: "cleanup", argument: "<task_id>", description: "Legacy: clean up a task worktree" },
       { id: "approve", argument: "[trap_id]", description: "Approve pending trap" },
       { id: "deny", argument: "[trap_id]", description: "Deny pending trap" },
     ],
@@ -422,6 +426,35 @@ export function createCoordinatorProtocolExtension(): TuiProtocolExtension<Coord
       if (!trimmed) return true;
 
       const narrow = ctx.width < COORDINATOR_WIDE_MIN_COLS;
+      if (trimmed === "/agents" || trimmed === "/documents" || trimmed.startsWith("/doc ")) {
+        if (!state.native) { ctx.showNotice("Available in native Coordinator projects."); return true; }
+        if (trimmed.startsWith("/doc ")) {
+          const path = trimmed.slice(5).trim();
+          if (!Object.hasOwn(state.documents, path)) { ctx.showNotice("Unknown project document."); return true; }
+          ctx.setState(prev => reduceCoordinatorViewState(prev, { type: "select_document", path, openDrawer: narrow }));
+        } else {
+          ctx.setState(prev => reduceCoordinatorViewState({ ...prev, selectedDocument: undefined }, {
+            type: "set_tab", tab: trimmed === "/agents" ? "outputs" : "memory", openDrawer: narrow,
+          }));
+        }
+        return true;
+      }
+      if (trimmed === "/tell" || trimmed.startsWith("/tell ")) {
+        const [, id, text] = /^\/tell\s+(\S+)\s+([\s\S]+)$/u.exec(trimmed) ?? [];
+        if (!id || !text || !Object.hasOwn(state.agents, id)) { ctx.showNotice("Usage: /tell <project_agent_id> <message>"); return true; }
+        await submitGuarded(ctx, `agent:${id}`, async () => {
+          if (!activeHost) throw new Error("Coordinator host disconnected");
+          await activeHost.sendChannel({
+            actor_id: ctx.actorId, payload: { kind: "project.agent.send", actor_id: id, text },
+            priority: "normal", idempotency_key: makeIdempotencyKey(`agent:${id}`),
+          });
+        });
+        return true;
+      }
+      if (state.native && /^(?:\/diff|\/apply|\/cleanup|\/resolve|\/cancel\s+\S)(?:\s|$)/u.test(trimmed)) {
+        ctx.showNotice("This command applies to legacy scheduled tasks. Use the Agent or project tools instead.");
+        return true;
+      }
       if (trimmed === "/tasks" || trimmed === "/outputs" || trimmed === "/memory") {
         const tab = trimmed.slice(1) as "tasks" | "outputs" | "memory";
         ctx.setState((prev) =>
@@ -443,7 +476,14 @@ export function createCoordinatorProtocolExtension(): TuiProtocolExtension<Coord
         return true;
       }
 
-      if (trimmed.startsWith("/peek")) {
+      if (trimmed === "/peek" || trimmed.startsWith("/peek ")) {
+        if (state.native) {
+          const id = trimmed.slice("/peek".length).trim();
+          const agent = Object.hasOwn(state.agents, id) ? state.agents[id] : undefined;
+          if (!agent) { ctx.showNotice("Usage: /peek <project_agent_id>"); return true; }
+          await ctx.openChildPeek({ actorId: agent.id, title: agent.label, workerTemplate: agent.harness });
+          return true;
+        }
         const taskId = trimmed.slice("/peek".length).trim() || state.selectedTaskId || "";
         if (!taskId) {
           ctx.showNotice("Usage: /peek <task_id>");

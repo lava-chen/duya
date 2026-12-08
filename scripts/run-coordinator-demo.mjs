@@ -293,7 +293,7 @@ try {
   });
 
   // Register Coordinator & Worker harness templates
-  const coordinatorReg = resolveCoordinatorHarness();
+  const coordinatorReg = resolveCoordinatorHarness({ env: { DUYA_COORDINATOR_POLICY: "scripted" } });
   const workerReg = resolveCoordinatorWorkerHarness();
   await client.harnesses.register(coordinatorReg.name, coordinatorReg.spec);
   await client.harnesses.register(workerReg.name, workerReg.spec);

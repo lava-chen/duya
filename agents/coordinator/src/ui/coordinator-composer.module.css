@@ -1,0 +1,112 @@
+@layer duya.plugin {
+  .composer {
+    --coordinator-composer-action-size: var(--duya-btn-icon-size);
+    --coordinator-composer-inset: var(--duya-space-2);
+    --coordinator-composer-endcap: calc(1px + var(--coordinator-composer-inset) + var(--coordinator-composer-action-size) / 2);
+    display: flex;
+    flex-direction: column;
+    gap: var(--duya-space-2);
+    min-inline-size: 0;
+  }
+
+  .card {
+    position: relative;
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    gap: var(--duya-space-2);
+    align-items: end;
+    padding: var(--coordinator-composer-inset);
+    border-radius: var(--coordinator-composer-endcap);
+    min-inline-size: 0;
+    border: 1px solid var(--duya-border-subtle);
+    background: var(--duya-bg-canvas);
+    min-block-size: calc(var(--coordinator-composer-action-size) + 2 * var(--duya-space-2) + 2px);
+  }
+
+  .card:focus-within {
+    border-color: color-mix(in srgb, var(--duya-text-secondary) 23%, var(--duya-border-subtle));
+  }
+
+  .composer[data-variant="compact"] {
+    .card {
+      /* Keep the send button concentric with the rounded endcap. */
+      grid-template-rows: var(--coordinator-composer-action-size);
+      align-items: center;
+      border-radius: var(--coordinator-composer-endcap);
+    }
+    .field:not(.measureField) {
+      block-size: var(--coordinator-composer-action-size);
+      max-block-size: var(--coordinator-composer-action-size);
+    }
+  }
+
+  /* Compact uses one grid row; the same DOM nodes move to a full-width editor
+     above a separate action row when the draft wraps. */
+  .field { grid-area: 1 / 1; }
+  .send { grid-area: 1 / 2; }
+
+  .composer[data-variant="multiline"] {
+    .field:not(.measureField) { grid-area: 1 / 1 / 2 / -1; }
+    .send { grid-row: 2; }
+  }
+
+  .composer[data-variant="multiline"] .field:not(.measureField) {
+    padding-inline: var(--duya-space-1);
+  }
+
+  .field {
+    flex: 1;
+    inline-size: 100%;
+    min-inline-size: 0;
+    field-sizing: content;
+    min-block-size: var(--coordinator-composer-action-size);
+    max-block-size: min(190px, 30vh);
+    margin: 0;
+    padding: calc(var(--duya-space-1) / 2) 0;
+    border: 0;
+    outline: none;
+    resize: none;
+    overflow-x: hidden;
+    overflow-y: auto;
+    background: transparent;
+    color: inherit;
+    font: inherit;
+    font-size: var(--duya-type-body-size);
+    line-height: var(--duya-field-line-height);
+    user-select: text;
+  }
+
+  .field::placeholder { color: var(--duya-text-secondary); }
+
+  .measureField {
+    position: absolute;
+    inset: 0 auto auto 0;
+    visibility: hidden;
+    pointer-events: none;
+    field-sizing: fixed;
+    block-size: var(--coordinator-composer-action-size);
+    max-block-size: var(--coordinator-composer-action-size);
+    overflow: hidden;
+  }
+
+  .send {
+    display: inline-grid;
+    place-items: center;
+    flex: none;
+    inline-size: var(--coordinator-composer-action-size);
+    block-size: var(--coordinator-composer-action-size);
+    padding: 0;
+    border: 0;
+    border-radius: 50%;
+    background: var(--duya-text-primary);
+    color: var(--duya-bg-elevated);
+    cursor: pointer;
+  }
+
+  .send:disabled {
+    background: var(--duya-bg-selected);
+    color: var(--duya-text-secondary);
+    cursor: default;
+  }
+  .send:focus-visible { outline: 2px solid var(--duya-focus, Highlight); outline-offset: 2px; }
+}

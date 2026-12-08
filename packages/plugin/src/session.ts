@@ -1,3 +1,5 @@
+export type { ContractBindingPlan } from "./resolve-contracts.js";
+
 import type {
   ActorRecord, ActorStatus, BudgetSpec, ClientListActorEntriesReply, EnvironmentBinding,
   CapabilityGrant, GrantPolicy, GrantSpec, HarnessSpec, JournalEvent, JsonValue, MountSpec, PolicyOverrides,

@@ -45,6 +45,7 @@ export function bundledUiPlugins(root: string, target: "desktop" | "web"): Plugi
         };
         entries.push(`{
           manifest: ${JSON.stringify(metadata)},
+          contractManifest: ${JSON.stringify(manifest)},
           load: () => import(${JSON.stringify(entry.replaceAll("\\", "/"))}).then(module => module.default),
           ${icon ? `assets: { [${JSON.stringify(ui.icon)}]: icon${index} },` : ""}
         }`);

@@ -25,13 +25,20 @@ has a read-only workspace ceiling. Coding can bind a `coordinator` slot
 back to Coordinator. These two-way role bindings are not a required-plugin
 dependency cycle.
 
-Coordinator is a long-lived Agent that owns the task graph, attempt fencing,
-verification and worktree lifecycle. Kernel checkpoints are authoritative;
-its workspace Markdown files are views. Coordinator's task worktree review
-and closure is distinct from [TUI auto patch approval](execution-security.md#review-patch-and-apply).
-Its Desktop/Web UI is a plugin contribution. A CLI can create
-a [registered Harness session](clients.md#third-party-harness-session);
-the default Coding TUI is not a universal Harness client.
+The Coordinator uses a native tools loop. Tasks are project records, not a
+spawn trigger. The model calls `create_agent` against a resolved slot.
+The Worker contract accepts an Actor-authored `user_msg` with
+`delegation: { task_id, mode }` and returns `coding.subagent_result` to its
+supervisor. The Worker retains its own history across reusable runs; a
+one-shot Subagent terminates after reporting. Use that wire behavior, not
+a Coding package import, when implementing a replacement provider.
+
+Desktop derives launch grants from the available bundled contract plan, or
+from a plan explicitly supplied by its Host connection. CLI resolves
+installed plugins and operator overrides when assembling the distribution.
+A missing optional binding does not block a Coordinator project; it removes
+delegation. The Kernel rechecks the slot and attenuation at spawn. A
+worktree is only a workspace isolation boundary; it is not automatic merge.
 
 See the [Coordinator README](../agents/coordinator/README.md) for the demo.
 The [contract delegation test](../apps/cli/src/contract-delegation-e2e.test.ts)

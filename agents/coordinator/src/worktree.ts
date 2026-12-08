@@ -124,11 +124,12 @@ export async function ensureTaskWorktree(
   projectId: string,
   taskId: string,
   attempt: number,
+  options: { updateGitExclude?: boolean } = {},
 ): Promise<string> {
   const relPath = worktreeRelativePath(taskId, attempt);
   const vPath = worktreeVirtualPath(taskId, attempt);
 
-  await ensureGitExcludes(fs, projectId);
+  if (options.updateGitExclude !== false) await ensureGitExcludes(fs, projectId);
 
   const existingGit = await fs.stat(`${vPath}/.git`, false);
   if (existingGit.exists) {

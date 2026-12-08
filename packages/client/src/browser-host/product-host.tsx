@@ -11,15 +11,16 @@ import { SandboxPluginFrame, type SandboxSessionAdapter } from "./sandbox/frame"
 import { createSessionHost } from "./session-host";
 import { RawSessionView } from "./raw-session-view";
 import { DuyaSessionClient, UiSessionHub } from "../core/index.js";
-import type { PluginManifest } from "@duya/plugin";
+import { resolveContractBindings, type ContractBindingPlan, type PluginManifest } from "@duya/plugin";
 import { Button, Icon, IconButton } from "@duya/ui/primitives";
 import { SettingsNavigation } from "@duya/ui/settings";
 import { ActivityRail, HarnessSwitcher, PluginViewport, ShellBanner, ShellFrame, WorkbenchTitleBar, shellThemeOverrideCss } from "@duya/ui/shell";
 
 type ConnectionRequest = { restart: boolean; external?: { address: string; token: string } };
-export type ConnectHost = (request: ConnectionRequest) => Promise<(Connected & { canCreateLocalSessions?: boolean }) | undefined>;
+export type ConnectHost = (request: ConnectionRequest) => Promise<(Connected & { canCreateLocalSessions?: boolean; contractPlan?: ContractBindingPlan }) | undefined>;
 export interface BundledUiPlugin {
   manifest: Pick<PluginManifest, "id" | "name" | "description"> & { contributes?: { ui?: { icon?: string } }; agent?: { harnessName: string } };
+  readonly contractManifest?: PluginManifest;
   load: () => Promise<AgentUiPlugin>;
   assets?: Readonly<Record<string, string>>;
 }
@@ -160,14 +161,21 @@ export function ProductHost({ connect, bridge, bundledPlugins = noBundledPlugins
   const sidebarHost = useMemo(() => sidebarMount && route && active ? {
     mount: sidebarMount, titleActionsMount: titleActionsMount ?? undefined, initialSessionId: lastSession.current.get(route), reportNavigation,
   } : undefined, [sidebarMount, titleActionsMount, route, active, reportNavigation]);
+  const contractPlan = useMemo(() => {
+    if (connection?.contractPlan) return connection.contractPlan;
+    if (!inventoryReady) return undefined;
+    const enabled = bundledPlugins.flatMap(({ contractManifest }) => contractManifest && !bundledDisabled.includes(contractManifest.id)
+      ? [{ manifest: contractManifest, source: "bundled" as const, pluginDir: "" }] : []);
+    return enabled.length ? resolveContractBindings({ plugins: enabled }).plan : undefined;
+  }, [connection, inventoryReady, bundledPlugins, bundledDisabled]);
   const agentHost = useMemo<HostContext | undefined>(() => connection && sessionHost ? {
     sidebar: sidebarHost,
-    sessions: sessionHost, locale, theme: resolvedTheme, bridge,
+    sessions: sessionHost, locale, theme: resolvedTheme, bridge, contractPlan,
     canCreateLocalSessions: connection.canCreateLocalSessions ?? false,
     notify: setNotice,
     // Plug-in views manage models through the host, never by reaching into the Kernel client.
     config: config?.agentModels,
-  } : undefined, [connection, sessionHost, locale, resolvedTheme, bridge, config, sidebarHost]);
+  } : undefined, [connection, sessionHost, locale, resolvedTheme, bridge, config, sidebarHost, contractPlan]);
 
   const pluginId = plugins.find(item => item.id === route && isLaunchable(item))?.id;
   const currentHarness = plugins.find(item => item.id === route && isWorkbenchHarness(item))?.id;

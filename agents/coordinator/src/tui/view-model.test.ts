@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { renderCoordinatorInspector } from "./layout.js";
 import type { ActorRecord, JournalEvent, TrapRecord } from "@duya-ai/protocol";
 import {
   COORDINATOR_PROTOCOL_ID,
@@ -350,4 +351,27 @@ describe("CoordinatorViewModel pure reducer", () => {
     expect(state.scrollOffset).toBe(0);
     expect(state.unreadUpdates).toBe(0);
   });
+});
+
+it("renders native Agents and project documents separately from unscheduled tracker items", () => {
+  let state = createInitialCoordinatorViewState("act_coord_1");
+  const apply = (event: JournalEvent) => { state = reduceCoordinatorViewState(state, { type: "journal_event", event }); };
+  apply(makeEvent(1, "coordinator.started", { runtime: "native", project_id: "p1", phase: "idle" }));
+  apply(makeEvent(2, "coordinator.task.updated", { task: { id: "t1", title: "Unassigned", status: "pending", priority: "high" } }));
+  apply(makeEvent(3, "coordinator.agent.updated", { agent: { id: "a1", label: "Reviewer", harness: "test", mode: "worker", status: "PARKED" } }));
+  apply(makeEvent(4, "coordinator.document.updated", { path: "plans/main.md", content: "Project plan" }));
+  apply(makeEvent(5, "coordinator.worker.message", { actor_id: "a1", status: "done", message: "Reviewed" }));
+  apply(makeEvent(6, "coordinator.started", { runtime: "native", project_id: "other", phase: "active" }, "a1"));
+  const renderTab = (tab: "tasks" | "outputs" | "memory") =>
+    renderCoordinatorInspector({ ...state, activeTab: tab }, 65, 14).map(row => row.spans.map(span => span.text).join("")).join("\n");
+  expect(renderTab("tasks")).toContain("Unassigned (pending)");
+  expect(renderTab("tasks")).not.toContain("Reviewer");
+  expect(renderTab("outputs")).toContain("Reviewer · PARKED [worker]");
+  expect(renderTab("memory")).toContain("Project plan");
+  expect(state.projectId).toBe("p1");
+  expect(state.timeline.at(-1)?.body).toBe("Reviewed");
+  expect(state.pendingActions).toEqual([]);
+  apply(makeEvent(7, "coordinator.task.deleted", { id: "t1" }));
+  expect(state.tasks).toEqual({});
+  expect(Object.keys(state.agents)).toEqual(["a1"]);
 });

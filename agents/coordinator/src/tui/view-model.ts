@@ -1,3 +1,4 @@
+import { parseProjectAgent, parseTrackedTask, type CoordinatorAgentView } from "../presentation.js";
 import type { ActorRecord, JournalEvent, JsonValue, TrapRecord } from "@duya-ai/protocol";
 import {
   COORDINATOR_CONTEXT_PATH,
@@ -35,6 +36,12 @@ export interface CoordinatorTaskVm {
   readonly workerTemplate: string;
   readonly status: TaskStatus;
   readonly dependsOn: readonly string[];
+  readonly trackedStatus?: string;
+  readonly agentIds?: readonly string[];
+  readonly priority?: string;
+  readonly description?: string;
+  readonly notes?: readonly string[];
+  readonly references?: readonly string[];
   readonly activeAttempt: number;
   readonly maxAttempts: number;
   readonly childActorId?: string;
@@ -172,6 +179,10 @@ export interface CoordinatorViewState {
   readonly goal: string;
   readonly phase: ProjectPhase;
   readonly wave: number;
+  readonly native: boolean;
+  readonly agents: Readonly<Record<string, CoordinatorAgentView>>;
+  readonly documents: Readonly<Record<string, string>>;
+  readonly selectedDocument?: string;
   readonly tasks: Readonly<Record<string, CoordinatorTaskVm>>;
   readonly taskGroups: CoordinatorTaskGroups;
   readonly orderedTaskIds: readonly string[];
@@ -210,6 +221,7 @@ export interface CoordinatorWorkspaceFilesInput {
 }
 
 export type CoordinatorViewAction =
+  | { type: "select_document"; path: string; openDrawer: boolean }
   | {
       type: "hydrate";
       actor: ActorRecord;
@@ -781,10 +793,10 @@ function mapTrapsToVm(
 function finalizeDerived(state: CoordinatorViewState): CoordinatorViewState {
   const { taskGroups, orderedTaskIds } = deriveTaskGroups(state.tasks, state.openTraps);
   const pendingActions = derivePendingActions(
-    state.tasks,
+    state.native ? {} : state.tasks,
     state.openTraps,
     state.pendingProjectQuestion,
-    taskGroups,
+    state.native ? { actionNeeded: [], readyForReview: [], inProgress: [], done: [] } : taskGroups,
   );
   const selectedTaskId =
     state.selectedTaskId && state.tasks[state.selectedTaskId]
@@ -818,6 +830,9 @@ export function createInitialCoordinatorViewState(actorId: string): CoordinatorV
     goal: "",
     phase: "idle",
     wave: 0,
+    native: false,
+    agents: {},
+    documents: {},
     tasks: {},
     taskGroups: { actionNeeded: [], readyForReview: [], inProgress: [], done: [] },
     orderedTaskIds: [],
@@ -849,6 +864,7 @@ function applyWorkspaceFiles(
   state: CoordinatorViewState,
   files: CoordinatorWorkspaceFilesInput,
 ): CoordinatorViewState {
+  if (state.native) return state;
   const plan = parsePlanMarkdown(files.planMd);
   const status = parseStatusMarkdown(files.statusMd);
   const nextTasks: Record<string, CoordinatorTaskVm> = { ...state.tasks };
@@ -933,6 +949,8 @@ function reduceJournalEvent(
   event: JournalEvent,
   countAsUnread: boolean,
 ): CoordinatorViewState {
+  if (state.native && event.actor_id !== state.actorId && event.event_type.startsWith("coordinator.")
+      && event.event_type !== "coordinator.cli_worker.awaiting_trap") return state;
   const eventKey = `${event.actor_id}:${event.seq}`;
   if (state.seenEventKeys.includes(eventKey)) {
     return state;
@@ -950,7 +968,7 @@ function reduceJournalEvent(
           ? p.phase
           : next.phase;
       const wave = typeof p.wave === "number" ? p.wave : next.wave;
-      next = { ...next, projectId, phase, wave };
+      next = { ...next, projectId, phase, wave, native: next.native || (event.actor_id === state.actorId && p.runtime === "native") };
       break;
     }
     case "coordinator.user_message": {
@@ -1022,6 +1040,43 @@ function reduceJournalEvent(
           countAsUnread,
         );
       }
+      break;
+    }
+    case "coordinator.task.updated": {
+      if (event.actor_id !== state.actorId) break;
+      const task = parseTrackedTask(p.task);
+      if (!task) break;
+      next = { ...next, native: true, tasks: { ...next.tasks, [task.id]: {
+        ...task, title: task.title ?? task.id, workerTemplate: "", activeAttempt: 0, maxAttempts: 0,
+        status: normalizeTaskStatus(task.status), trackedStatus: task.status, dependsOn: task.dependsOn ?? [],
+      } } };
+      break;
+    }
+    case "coordinator.task.deleted": {
+      if (event.actor_id !== state.actorId || typeof p.id !== "string") break;
+      const tasks = { ...next.tasks };
+      delete tasks[p.id];
+      next = { ...next, native: true, tasks };
+      break;
+    }
+    case "coordinator.agent.updated": {
+      if (event.actor_id !== state.actorId) break;
+      const agent = parseProjectAgent(p.agent);
+      if (agent) next = { ...next, native: true, agents: { ...next.agents, [agent.id]: agent } };
+      break;
+    }
+    case "coordinator.document.updated": {
+      if (event.actor_id !== state.actorId || typeof p.path !== "string" || typeof p.content !== "string") break;
+      next = { ...next, native: true, documents: { ...next.documents, [p.path]: p.content } };
+      break;
+    }
+    case "coordinator.worker.message": {
+      if (event.actor_id !== state.actorId || typeof p.actor_id !== "string" || typeof p.message !== "string") break;
+      next = appendTimeline(next, {
+        id: itemId, seq: event.seq, actorId: p.actor_id, createdAtMs: event.created_at_ms,
+        tier: "foreground", kind: "coordinator_reply",
+        title: `${next.agents[p.actor_id]?.label ?? p.actor_id} · ${String(p.status ?? "")}`, body: p.message, verboseDetails: [],
+      }, countAsUnread);
       break;
     }
     case "coordinator.tasks.updated": {
@@ -1623,7 +1678,7 @@ function reduceJournalEvent(
           createdAtMs: event.created_at_ms,
           tier: "background",
           kind: "phase",
-          title: `◆ Phase → ${phase} (wave ${wave})`,
+          title: next.native ? `◆ Phase → ${phase}` : `◆ Phase → ${phase} (wave ${wave})`,
           verboseDetails: [`pid=${String(p.pid ?? "-")}`],
         },
         countAsUnread,
@@ -1697,6 +1752,8 @@ export function reduceCoordinatorViewState(
         lastError: action.error !== undefined ? action.error : state.lastError,
       };
     }
+    case "select_document":
+      return { ...state, activeTab: "memory", selectedDocument: action.path, drawerOpen: action.openDrawer || state.drawerOpen };
     case "set_tab": {
       return {
         ...state,
@@ -1964,16 +2021,16 @@ export function resolveCoordinatorKeyIntent(
     if (key.sequence === "2") return { type: "set_tab", tab: "outputs" };
     if (key.sequence === "3") return { type: "set_tab", tab: "memory" };
     if (key.sequence === "v") return { type: "toggle_verbose" };
-    if ((key.name === "return" || key.name === "enter") && state.selectedTaskId) {
+    if (!state.native && (key.name === "return" || key.name === "enter") && state.selectedTaskId) {
       return { type: "open_child_peek", taskId: state.selectedTaskId };
     }
-    if (key.sequence === "d" && state.selectedTaskId) {
+    if (!state.native && key.sequence === "d" && state.selectedTaskId) {
       return { type: "open_diff", taskId: state.selectedTaskId };
     }
-    if (key.sequence === "a" && state.selectedTaskId) {
+    if (!state.native && key.sequence === "a" && state.selectedTaskId) {
       return { type: "worktree_action", taskId: state.selectedTaskId, action: "apply" };
     }
-    if (key.sequence === "c" && state.selectedTaskId) {
+    if (!state.native && key.sequence === "c" && state.selectedTaskId) {
       return { type: "worktree_action", taskId: state.selectedTaskId, action: "cleanup" };
     }
   }

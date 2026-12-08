@@ -1,4 +1,12 @@
-import React, { useEffect, useMemo, useRef, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { createPortal } from "react-dom";
+import { MarkdownView } from "@duya/ui/agent";
+import { Button, Icon, IconButton } from "@duya/ui/primitives";
+import { SplitPane } from "@duya/ui/workspace";
+import styles from "./coordinator.module.css";
+import { CoordinatorComposer } from "./coordinator-composer.js";
+import { NewProjectDialog } from "./new-project-dialog.js";
+import { buildProjectLaunch, coordinatorProjects, coordinatorProtocol, readProjectStyle, sameWorkspace, workspaceName, type ProjectStyle, type ProjectWorkspace } from "./project-launch.js";
 import type { AgentUiPlugin, HostContext } from "@duya/ui";
 import type { OpenSessionHandle, SessionSummary } from "@duya/plugin/session";
 import type { JsonValue } from "@duya-ai/protocol";
@@ -7,30 +15,63 @@ import {
   type CoordinatorSessionProjection,
 } from "../presentation.js";
 
-function CoordinatorProjectView({ host }: { host: HostContext }) {
+export function CoordinatorProjectView({ host }: { host: HostContext }) {
   const client = useMemo(
     () => host.sessions.withPresentation(coordinatorPresentation),
     [host.sessions],
   );
+  const zh = host.locale.toLowerCase().startsWith("zh");
+  const t = (en: string, cn: string) => zh ? cn : en;
+  const [newProjectOpen, setNewProjectOpen] = useState(false);
+  const canCreate = host.canCreateLocalSessions && Boolean(host.bridge.chooseDirectory || host.config?.localEnvironments);
+  const started = useRef(new Set<string>());
+  const [sidebarOpen, setSidebarOpen] = useState(false);
+  const [conversationWidth, setConversationWidth] = useState(72);
+  const [loading, setLoading] = useState(true);
+  const [loadFailed, setLoadFailed] = useState(false);
+  const thread = useRef<HTMLDivElement>(null);
+  const following = useRef(true);
+  const inFlight = useRef(false);
   const [sessions, setSessions] = useState<SessionSummary[]>([]);
-  const [activeId, setActiveId] = useState<string | null>(null);
+  const [activeId, setActiveId] = useState<string | null>(host.sidebar?.initialSessionId ?? null);
   const [projection, setProjection] = useState<CoordinatorSessionProjection | null>(null);
-  const [input, setInput] = useState("");
+  const [drafts, setDrafts] = useState<Record<string, string>>({});
+  const input = activeId ? drafts[activeId] ?? "" : "";
   const [sending, setSending] = useState(false);
+  const [selectedAgent, setSelectedAgent] = useState<{ projectId: string; actorId: string }>();
+  const [observedAgent, setObservedAgent] = useState<CoordinatorSessionProjection>();
+  const [agentLoadFailed, setAgentLoadFailed] = useState(false);
+  const agentId = selectedAgent?.projectId === activeId && projection?.actorId === activeId
+    && Object.hasOwn(projection.agents, selectedAgent.actorId) ? selectedAgent.actorId : undefined;
+  const [agentDraft, setAgentDraft] = useState("");
+  useEffect(() => {
+    setObservedAgent(undefined);
+    setAgentLoadFailed(false);
+    setAgentDraft("");
+    if (!agentId || !sidebarOpen) return;
+    let closed = false;
+    let dispose: (() => void) | undefined;
+    void client.openSession(agentId).then(handle => {
+      if (closed) { void handle.close(); return; }
+      setObservedAgent(handle.store.getSnapshot());
+      const unsubscribe = handle.store.subscribe(() => { if (!closed) setObservedAgent(handle.store.getSnapshot()); });
+      dispose = () => { unsubscribe(); void handle.close(); };
+    }).catch(() => { if (!closed) setAgentLoadFailed(true); });
+    return () => { closed = true; dispose?.(); };
+  }, [agentId, client, sidebarOpen]);
   const handleRef = useRef<OpenSessionHandle<CoordinatorSessionProjection> | null>(null);
 
   useEffect(() => {
     let cancelled = false;
     void client.listSessionSummaries().then((list) => {
       if (cancelled) return;
-      const coordSessions = list.filter((s) => s.protocol === "duya.coordinator/v1");
+      const coordSessions = coordinatorProjects(list);
       setSessions(coordSessions);
-      if (!activeId && coordSessions[0]) {
-        setActiveId(coordSessions[0].actorId);
-      }
-    }).catch(() => {});
+      setActiveId(current => coordSessions.some(s => s.actorId === current) ? current : coordSessions[0]?.actorId ?? null);
+      setLoading(false);
+    }).catch(() => { if (!cancelled) { setLoading(false); setLoadFailed(true); } });
     return () => { cancelled = true; };
-  }, [client, activeId]);
+  }, [client]);
 
   useEffect(() => {
     if (!activeId) {
@@ -38,6 +79,9 @@ function CoordinatorProjectView({ host }: { host: HostContext }) {
       setProjection(null);
       return;
     }
+    setProjection(null);
+    setLoadFailed(false);
+    following.current = true;
     let disposed = false;
     let unsub: (() => void) | undefined;
     let closeHandle: (() => Promise<void>) | undefined;
@@ -53,7 +97,7 @@ function CoordinatorProjectView({ host }: { host: HostContext }) {
       unsub = handle.store.subscribe(() => {
         setProjection(handle.store.getSnapshot());
       });
-    }).catch(() => {});
+    }).catch(() => { if (!disposed) setLoadFailed(true); });
 
     return () => {
       disposed = true;
@@ -65,253 +109,262 @@ function CoordinatorProjectView({ host }: { host: HostContext }) {
 
   const sendPayload = async (payload: JsonValue) => {
     const handle = handleRef.current;
-    if (!handle) return;
+    if (!handle || inFlight.current) return false;
+    inFlight.current = true;
     setSending(true);
     try {
       await handle.send(payload);
+      return true;
     } catch (err) {
       host.notify(err instanceof Error ? err.message : String(err));
+      return false;
     } finally {
+      inFlight.current = false;
       setSending(false);
     }
   };
 
-  const handleSubmit = async (e: React.FormEvent) => {
-    e.preventDefault();
-    const text = input.trim();
+  const handleSubmit = async (text: string) => {
     if (!text || !activeId) return;
-    setInput("");
-    await sendPayload({ kind: "project.message", text });
+    const initialized = projection?.projectId || started.current.has(activeId) || projection?.replies.length
+      || projection?.questions.length || Object.keys(projection?.tasks ?? {}).length;
+    const payload = initialized ? { kind: "project.message", text }
+      : { kind: "project.start", project_id: `project-${activeId}`, goal: text, tasks: [] };
+    if (await sendPayload(payload as JsonValue)) {
+      started.current.add(activeId);
+      setDrafts(current => current[activeId]?.trim() === text ? { ...current, [activeId]: "" } : current);
+    }
   };
 
   const tasks = Object.values(projection?.tasks ?? {});
+  const agents = Object.values(projection?.agents ?? {});
+  const documents = Object.entries(projection?.documents ?? {});
+  const worker = observedAgent?.actorId === agentId ? observedAgent : undefined;
+  const workerHistory = [
+    ...(worker?.replies ?? []).map(item => ({ key: `reply:${item.seq}`, message: item.message })),
+    ...(worker?.entries ?? []).flatMap(entry => {
+      if (entry.kind !== "conversation.user_msg" && entry.kind !== "conversation.assistant_turn") return [];
+      const parts = (entry.data as { content?: readonly { type?: string; text?: string }[] } | null)?.content;
+      if (!Array.isArray(parts)) return [];
+      const message = parts.filter(part => part?.type === "text" && typeof part.text === "string").map(part => part.text).join("\n");
+      return message ? [{ key: entry.entry_id, message }] : [];
+    }),
+  ];
+  const actorStatus = (status: string) => ({
+    ACTIVE: t("Working", "工作中"), CREATED: t("Starting", "启动中"), PARKED: t("Waiting", "等待中"),
+    READY: t("Ready", "可派活"), FAILED: t("Failed", "失败"), TERMINATED: t("Stopped", "已停止"),
+  })[status] ?? status;
+  const sendToSelectedAgent = async (text: string) => {
+    if (!agentId || !text || projection?.actorId !== activeId) return;
+    if (await sendPayload({ kind: "project.agent.send", actor_id: agentId, text })) {
+      setAgentDraft(current => current.trim() === text ? "" : current);
+    }
+  };
+  const traps = projection?.pendingTraps ?? [];
+  const titleFor = (session: SessionSummary) =>
+    session.title?.trim() || (session.workspace ? workspaceName(session.workspace) : t("Untitled project", "未命名项目"));
+  const activeIndex = sessions.findIndex(session => session.actorId === activeId);
+  const title = activeIndex >= 0 ? titleFor(sessions[activeIndex]) : "Coordinator";
+  const selectSession = useCallback((id: string) => {
+    setActiveId(id);
+  }, []);
+  const openExisting = (id: string) => { setActiveId(id); setNewProjectOpen(false); };
+  const createProject = async (name: string, workspace: ProjectWorkspace, id: string, appearance: ProjectStyle) => {
+    if (!canCreate) return;
+    const existing = coordinatorProjects(await client.listSessionSummaries()).find(project => sameWorkspace(project.workspace, workspace.path));
+    if (existing) {
+      setSessions(current => current.some(item => item.actorId === existing.actorId) ? current : [existing, ...current]);
+      openExisting(existing.actorId);
+      return;
+    }
+    const spec = buildProjectLaunch(host, workspace, name, id, appearance);
+    const result = await client.createSession(spec);
+    const project: SessionSummary = {
+      actorId: result.actor_id, protocol: coordinatorProtocol, title: name, traits: spec.traits ?? [],
+      workspace: workspace.path, environmentKind: "local", status: result.status, cpSeq: result.cp_seq,
+      parentActorId: null, forkedFromActorId: null, createdAtMs: Date.now(), updatedAtMs: Date.now(),
+    };
+    setSessions(current => [project, ...current.filter(item => item.actorId !== project.actorId)]);
+    openExisting(project.actorId);
+  };
+  const newProjectLabel = t("New project", "新建项目");
+  const reportNavigation = host.sidebar?.reportNavigation;
+  useEffect(() => () => reportNavigation?.(), [reportNavigation]);
+  useEffect(() => {
+    reportNavigation?.({ title, sessionId: activeId ?? undefined, openSession: selectSession });
+  }, [reportNavigation, title, activeId, selectSession]);
 
-  return (
-    <div
-      style={{
-        display: "grid",
-        gridTemplateColumns: "1fr 340px",
-        height: "100%",
-        background: "var(--bg-canvas, var(--background))",
-        color: "var(--text-primary, var(--foreground))",
-        fontFamily: "var(--font-sans, system-ui, sans-serif)",
-      }}
-    >
-      <div style={{ display: "flex", flexDirection: "column", minHeight: 0, borderRight: "1px solid var(--border-subtle, var(--border))" }}>
-        <header
-          style={{
-            display: "flex",
-            alignItems: "center",
-            justifyContent: "space-between",
-            padding: "12px 16px",
-            borderBottom: "1px solid var(--border-subtle, var(--border))",
-          }}
-        >
-          <select
-            aria-label="Project session"
-            value={activeId ?? ""}
-            onChange={(e) => setActiveId(e.target.value || null)}
-            style={{
-              background: "var(--bg-surface, var(--card))",
-              color: "inherit",
-              border: "1px solid var(--border-subtle, var(--border))",
-              borderRadius: 6,
-              padding: "4px 8px",
-            }}
-          >
-            {sessions.length === 0 && <option value="">No active projects</option>}
-            {sessions.map((s) => (
-              <option key={s.actorId} value={s.actorId}>
-                {s.title || s.actorId}
-              </option>
-            ))}
-          </select>
-          {projection && (
-            <span
-              style={{
-                fontSize: 12,
-                padding: "2px 8px",
-                borderRadius: 999,
-                background: "var(--bg-surface, var(--muted))",
-              }}
-            >
-              {projection.phase} · w{projection.wave}
-            </span>
-          )}
-        </header>
+  const timeline = useMemo(() => {
+    const items = [
+      ...(projection?.userMessages ?? []).map(({ seq, message }) => ({ seq, message, kind: "user", options: undefined as readonly string[] | undefined })),
+      ...(projection?.replies ?? []).map(({ seq, message }) => ({ seq, message, kind: "reply", options: undefined as readonly string[] | undefined })),
+      ...(projection?.questions ?? []).map(({ seq, question, options }) => ({ seq, message: question, kind: "question", options })),
+    ].sort((a, b) => a.seq - b.seq);
+    const grouped: Array<(typeof items)[number] & { repeats: number; failure: boolean }> = [];
+    for (const item of items) {
+      const failure = item.kind === "reply" && /^Unable to plan next action after /u.test(item.message);
+      const previous = grouped.at(-1);
+      if (failure && previous?.failure && previous.message === item.message) previous.repeats++;
+      else grouped.push({ ...item, failure, repeats: 1 });
+    }
+    return grouped;
+  }, [projection?.userMessages, projection?.replies, projection?.questions]);
 
-        <div style={{ flex: 1, overflowY: "auto", padding: 16, display: "flex", flexDirection: "column", gap: 10 }}>
-          {(projection?.replies ?? []).map((item) => (
-            <div
-              key={item.seq}
-              style={{
-                padding: "10px 12px",
-                borderRadius: 8,
-                background: "var(--bg-surface, var(--card))",
-                border: "1px solid var(--border-subtle, var(--border))",
-                whiteSpace: "pre-wrap",
-                fontSize: 13,
-              }}
-            >
-              {item.message}
-            </div>
-          ))}
-          {(projection?.questions ?? []).map((q) => (
-            <div
-              key={q.seq}
-              style={{
-                padding: "10px 12px",
-                borderRadius: 8,
-                border: "1px solid var(--accent, currentColor)",
-                fontSize: 13,
-              }}
-            >
-              <strong>{q.question}</strong>
-              {q.options.length > 0 && (
-                <div style={{ marginTop: 6, display: "flex", gap: 6, flexWrap: "wrap" }}>
-                  {q.options.map((opt) => (
-                    <button
-                      key={opt}
-                      type="button"
-                      onClick={() => void sendPayload({ kind: "project.message", text: opt })}
-                      style={{
-                        padding: "4px 8px",
-                        borderRadius: 6,
-                        border: "1px solid var(--border-subtle, var(--border))",
-                        background: "transparent",
-                        color: "inherit",
-                        cursor: "pointer",
-                      }}
-                    >
-                      {opt}
-                    </button>
-                  ))}
-                </div>
-              )}
-            </div>
-          ))}
-        </div>
+  useEffect(() => {
+    const el = thread.current;
+    if (el && following.current) el.scrollTop = el.scrollHeight;
+  }, [activeId, timeline]);
 
-        <form
-          onSubmit={(e) => void handleSubmit(e)}
-          style={{
-            display: "flex",
-            gap: 8,
-            padding: 12,
-            borderTop: "1px solid var(--border-subtle, var(--border))",
-          }}
-        >
-          <input
-            aria-label="Project instruction"
-            value={input}
-            onChange={(e) => setInput(e.target.value)}
-            placeholder="Message Project Coordinator..."
-            disabled={!activeId || sending}
-            style={{
-              flex: 1,
-              padding: "8px 10px",
-              borderRadius: 6,
-              border: "1px solid var(--border-subtle, var(--border))",
-              background: "var(--bg-surface, var(--card))",
-              color: "inherit",
-            }}
-          />
-          <button
-            type="submit"
-            disabled={!activeId || sending || !input.trim()}
-            style={{
-              padding: "8px 14px",
-              borderRadius: 6,
-              border: "none",
-              background: "var(--accent, #2563eb)",
-              color: "#fff",
-              cursor: "pointer",
-            }}
-          >
-            Send
-          </button>
-        </form>
-      </div>
-
-      <aside style={{ overflowY: "auto", padding: 14, display: "flex", flexDirection: "column", gap: 10 }}>
-        {tasks.map((task) => (
-          <div
-            key={task.id}
-            style={{
-              padding: 10,
-              borderRadius: 8,
-              background: "var(--bg-surface, var(--card))",
-              border: "1px solid var(--border-subtle, var(--border))",
-              fontSize: 12,
-            }}
-          >
-            <div style={{ display: "flex", justifyContent: "space-between", fontWeight: 600 }}>
-              <span>{task.id}</span>
-              <span>{task.status}</span>
-            </div>
-            {task.worktreePath && (
-              <div style={{ marginTop: 4, opacity: 0.75, wordBreak: "break-all" }}>{task.worktreePath}</div>
-            )}
-            {task.changedFiles.length > 0 && (
-              <div style={{ marginTop: 4 }}>{task.changedFiles.join(", ")}</div>
-            )}
-            {task.worktreePath && (
-              <div style={{ marginTop: 8, display: "flex", gap: 6 }}>
-                {(["diff", "apply", "cleanup"] as const).map((action) => (
-                  <button
-                    key={action}
-                    type="button"
-                    onClick={() => void sendPayload({ kind: "project.worktree", task_id: task.id, action })}
-                    style={{
-                      padding: "3px 8px",
-                      borderRadius: 4,
-                      border: "1px solid var(--border-subtle, var(--border))",
-                      background: "transparent",
-                      color: "inherit",
-                      cursor: "pointer",
-                      fontSize: 11,
-                    }}
-                  >
-                    {action}
-                  </button>
-                ))}
-              </div>
-            )}
-          </div>
-        ))}
-
-        {(projection?.pendingTraps ?? []).map((trap) => (
-          <div
-            key={trap.trap_id}
-            style={{
-              padding: 10,
-              borderRadius: 8,
-              border: "1px solid var(--warning, #d97706)",
-              fontSize: 12,
-            }}
-          >
-            <div style={{ fontWeight: 600 }}>Trap: {trap.resource}:{trap.action}</div>
-            <div style={{ marginTop: 8, display: "flex", gap: 6 }}>
-              <button
-                type="button"
-                onClick={() => void handleRef.current?.approveTrap(trap.trap_id)}
-                style={{ padding: "4px 8px", borderRadius: 4, cursor: "pointer" }}
-              >
-                Approve
-              </button>
-              <button
-                type="button"
-                onClick={() => void handleRef.current?.denyTrap(trap.trap_id)}
-                style={{ padding: "4px 8px", borderRadius: 4, cursor: "pointer" }}
-              >
-                Deny
-              </button>
-            </div>
-          </div>
-        ))}
-      </aside>
+  const phase = projection?.phase === "active" ? t("Running", "运行中")
+    : projection?.phase === "waiting_human" ? t("Waiting for input", "等待回复")
+    : t("Idle", "空闲");
+  const panelTitle = projection?.native ? t("Project", "项目") : t("Project tasks", "项目任务");
+  const sessionsNav = <nav className={styles.sessions} aria-label={t("Project sessions", "项目会话")}>
+    <div className={styles.projectsHeading}>
+      <h2>{t("Projects", "项目")}</h2>
+      {canCreate && <IconButton icon="plus" label={newProjectLabel} disabled={loading} onClick={() => setNewProjectOpen(true)} />}
     </div>
+    {sessions.map(session => <button type="button" key={session.actorId} title={session.workspace || session.actorId}
+      aria-current={session.actorId === activeId ? "page" : undefined} onClick={() => selectSession(session.actorId)}>
+      <span>{titleFor(session)}</span>
+    </button>)}
+    {!sessions.length && !loading && <p>{t("No project sessions", "还没有项目会话")}</p>}
+  </nav>;
+
+  const projectStyle = readProjectStyle(projection?.actor?.metadata?.coordinatorAppearance);
+  const conversation = (
+    <section className={styles.main}>
+      <header className={styles.header}>
+        {projectStyle && <span className={styles.headerGlyph} data-project-color={projectStyle.color}><Icon name={projectStyle.icon} size="sm" /></span>}
+        {!host.sidebar ? <select aria-label={t("Project session", "项目会话")} value={activeId ?? ""} onChange={event => selectSession(event.target.value)}>
+          {!sessions.length && <option value="">{t("No project sessions", "还没有项目会话")}</option>}
+          {sessions.map(session => <option key={session.actorId} value={session.actorId}>{titleFor(session)}</option>)}
+        </select> : <strong title={activeId ?? undefined}>{title}</strong>}
+        {!host.sidebar && canCreate && <IconButton icon="plus" label={newProjectLabel} disabled={loading} onClick={() => setNewProjectOpen(true)} />}
+        {projection && <span className={styles.phase} data-phase={projection.phase}>
+          {phase}{!projection.native && projection.wave > 0 && <span> · {t(`Wave ${projection.wave}`, `第 ${projection.wave} 轮`)}</span>}
+        </span>}
+        <button type="button" className={styles.panelToggle} aria-expanded={sidebarOpen} onClick={() => setSidebarOpen(open => !open)}>
+          {panelTitle}{tasks.length > 0 ? ` · ${tasks.length}` : ""}{traps.length > 0 ? ` · ${t(`${traps.length} pending approval`, `${traps.length} 待审批`)}` : ""}
+        </button>
+      </header>
+      <div ref={thread} className={styles.thread} onScroll={event => {
+        const el = event.currentTarget;
+        following.current = el.scrollHeight - el.scrollTop - el.clientHeight < 48;
+      }}>
+        {!timeline.length && <div className={styles.empty}>
+          <strong>{loadFailed ? t("Could not load the project", "无法加载项目") : loading || (activeId && !projection) ? t("Loading project…", "正在加载项目…")
+            : !activeId ? t("No project selected", "尚未打开项目") : t("What should we work on?", "想推进什么项目？")}</strong>
+          {!loading && !activeId && (canCreate
+            ? <Button type="button" onClick={() => setNewProjectOpen(true)}>{newProjectLabel}</Button>
+            : <p>{t("This host cannot create projects. Create a Coordinator session on the Kernel host.", "当前连接不支持新建项目。请在 Kernel 所在的设备上创建 Coordinator 会话。")}</p>)}
+        </div>}
+        {timeline.map(item => <article key={item.seq} className={styles.entry} data-kind={item.failure ? "error" : item.kind}>
+          {item.failure ? <>
+            <strong>{t("Planning failed", "规划失败")}{item.repeats > 1 && <span className={styles.repeats}> ×{item.repeats}</span>}</strong>
+            {/HTTP 400\b/u.test(item.message) && <p>{t("The model provider rejected the request (HTTP 400). Check the configured model and provider.", "模型服务拒绝了请求（HTTP 400）。请检查所选模型与服务配置。")}</p>}
+            <details><summary>{t("Technical details", "技术详情")}</summary><p>{item.message}</p></details>
+          </> : <MarkdownView source={item.message} />}
+          {item.options && item.options.length > 0 && <div className={styles.actions}>{item.options.map((option, index) =>
+            <button key={index} type="button" disabled={!projection || sending}
+              onClick={() => void sendPayload({ kind: "project.message", text: option })}>{option}</button>)}</div>}
+        </article>)}
+      </div>
+      <div className={styles.composerDock}>
+        <CoordinatorComposer value={input} onChange={value => {
+          if (activeId) setDrafts(current => ({ ...current, [activeId]: value }));
+        }}
+          onSubmit={text => void handleSubmit(text)}
+          label={t("Project instruction", "项目指令")}
+          submitLabel={t("Send", "发送")}
+          placeholder={t("Message Coordinator…", "给 Coordinator 发消息…")}
+          disabled={!projection || sending} />
+      </div>
+    </section>
   );
+  const taskPanel = (
+      <aside className={styles.panel} aria-label={panelTitle}>
+        <header><strong>{panelTitle}</strong><button type="button" aria-label={t("Close tasks", "关闭任务面板")} onClick={() => setSidebarOpen(false)}>×</button></header>
+        {traps.map(trap => <article className={styles.task} key={trap.trap_id}>
+          <strong>{t("Approval required", "需要批准")}</strong>
+          <p>{trap.resource}:{trap.action}</p>
+          <div className={styles.actions}>
+            <button type="button" onClick={() => void handleRef.current?.approveTrap(trap.trap_id)}>{t("Approve", "批准")}</button>
+            <button type="button" onClick={() => void handleRef.current?.denyTrap(trap.trap_id)}>{t("Deny", "拒绝")}</button>
+          </div>
+        </article>)}
+        {projection?.native && <h3 className={styles.panelSection}>{t("Tasks", "任务")}</h3>}
+        {tasks.map(task => <article className={styles.task} key={task.id}>
+          <div className={styles.taskHead}><strong title={task.id}>{task.title ?? task.id}</strong><span>{
+            ({ running: t("Running", "运行中"), pending: t("Pending", "待处理"), done: t("Done", "已完成"), failed: t("Failed", "失败") } as Record<string, string>)[task.status] ?? task.status
+          }</span></div>
+          {task.description && <p>{task.description}</p>}
+          {(task.priority || task.agentIds?.length || task.dependsOn?.length) && <p className={styles.panelMeta}>
+            {[task.priority, task.agentIds?.length ? t(`${task.agentIds.length} linked agents`, `关联 ${task.agentIds.length} 个 Agent`) : null,
+              task.dependsOn?.length ? t(`Depends on ${task.dependsOn.join(", ")}`, `依赖 ${task.dependsOn.join("、")}`) : null].filter(Boolean).join(" · ")}
+          </p>}
+          {Boolean(task.notes?.length || task.references?.length) && <details>
+            <summary>{t("Notes and references", "备注与成果")}</summary>
+            {task.notes?.map((note, index) => <p key={index}>{note}</p>)}
+            {task.references?.map((ref, index) => <code key={index}>{ref}</code>)}
+          </details>}
+          {(task.worktreePath || task.changedFiles.length > 0 || task.lastFailures?.length) && <details>
+            <summary>{t("Task details", "任务详情")}</summary>
+            {task.worktreePath && <code>{task.worktreePath}</code>}
+            {task.changedFiles.length > 0 && <ul>{task.changedFiles.map(file => <li key={file}>{file}</li>)}</ul>}
+            {task.lastFailures?.map((failure, index) => <p key={index}>{failure}</p>)}
+          </details>}
+          {task.worktreePath && !projection?.native && <div className={styles.actions}>
+            {(["diff", "apply", "cleanup"] as const).map(action => <button key={action} type="button" disabled={sending}
+              onClick={() => void sendPayload({ kind: "project.worktree", task_id: task.id, action })}>
+              {action === "diff" ? t("Diff", "查看差异") : action === "apply" ? t("Apply", "申请合入") : t("Clean up", "清理")}
+            </button>)}
+          </div>}
+        </article>)}
+        {!tasks.length && <p className={styles.panelEmpty}>{projection?.native ? t("No tasks yet.", "还没有任务。") : !traps.length && t("No tasks or approvals yet.", "还没有任务或待审批项。")}</p>}
+        {projection?.native && <>
+          <h3 className={styles.panelSection}>{t("Agents", "Agent")}</h3>
+          {!agents.length && <p className={styles.panelEmpty}>{t("No agents yet.", "还没有 Agent。")}</p>}
+          {agents.map(agent => <article className={styles.task} key={agent.id}>
+            <div className={styles.taskHead}><strong title={agent.id}>{agent.label}</strong><span>{
+              actorStatus((worker?.actorId === agent.id && worker.actor?.status)
+                || projection.actorTree?.nodes[agent.id]?.actor.status || agent.status)
+            }</span></div>
+            <p className={styles.panelMeta}>{agent.harness} · {agent.mode}</p>
+            {agent.worktree && <code className={styles.panelMeta}>{agent.worktree}</code>}
+            <Button aria-expanded={agent.id === agentId} onClick={() => setSelectedAgent(agent.id === agentId || !activeId
+              ? undefined : { projectId: activeId, actorId: agent.id })}>{t("Conversation", "查看对话")}</Button>
+            {agentId === agent.id && <div className={styles.agentConversation}>
+              {agentLoadFailed && <p role="alert">{t("Could not load agent history.", "无法加载 Agent 历史。")}</p>}
+              {workerHistory.length ? <ol className={styles.agentTranscript}>{workerHistory.map(row =>
+                <li key={row.key}><MarkdownView source={row.message} /></li>)}</ol>
+                : !agentLoadFailed && <p>{worker ? t("No messages yet.", "还没有消息。") : t("Loading…", "正在加载…")}</p>}
+              {agent.mode === "worker" && <CoordinatorComposer value={agentDraft} onChange={setAgentDraft} onSubmit={text => void sendToSelectedAgent(text)}
+                label={t("Message this agent", "给此 Agent 发消息")}
+                submitLabel={t("Send to agent", "发送给 Agent")} disabled={sending} />}
+            </div>}
+          </article>)}
+          <h3 className={styles.panelSection}>{t("Project documents", "项目文档")}</h3>
+          {!documents.length && <p className={styles.panelEmpty}>{t("No project documents yet.", "还没有项目文档。")}</p>}
+          {documents.map(([path, body]) => <details className={styles.task} key={path}>
+            <summary>{path}</summary><MarkdownView source={body} />
+          </details>)}
+          <h3 className={styles.panelSection}>{t("Agent notifications", "Agent 通知")}</h3>
+          {!projection.workerNotices.length && <p className={styles.panelEmpty}>{t("No agent notifications yet.", "还没有 Agent 通知。")}</p>}
+          {projection.workerNotices.slice(-20).reverse().map(notice => <article className={styles.task} key={notice.seq}>
+            <strong>{projection.agents[notice.actorId]?.label ?? notice.actorId} · {actorStatus(notice.status)}</strong>
+            <p>{notice.message}</p>
+          </article>)}
+        </>}
+      </aside>
+  );
+  return <div className={styles.shell} data-panel-open={sidebarOpen}>
+    {host.sidebar && createPortal(sessionsNav, host.sidebar.mount)}
+    {newProjectOpen && canCreate && <NewProjectDialog host={host} projects={sessions} zh={zh}
+      onClose={() => setNewProjectOpen(false)} onCreate={createProject} onOpenExisting={openExisting} />}
+    <SplitPane primary={conversation} secondary={sidebarOpen ? taskPanel : undefined}
+      label={t("Resize task panel", "调整任务面板宽度")} min={45} max={78} value={conversationWidth} onChange={setConversationWidth} />
+  </div>;
 }
 
 export const coordinatorUi: AgentUiPlugin = {

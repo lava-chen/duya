@@ -7,6 +7,13 @@ import type { ActorStatus, JournalEvent } from "@duya-ai/protocol";
 
 export interface CoordinatorTaskView {
   readonly id: string;
+  readonly title?: string;
+  readonly description?: string;
+  readonly priority?: string;
+  readonly agentIds?: readonly string[];
+  readonly notes?: readonly string[];
+  readonly references?: readonly string[];
+  readonly dependsOn?: readonly string[];
   readonly workerTemplate?: string;
   readonly childActorId?: string;
   readonly worktreePath?: string;
@@ -26,10 +33,30 @@ export interface CoordinatorQuestionItem {
   readonly options: readonly string[];
 }
 
+export interface CoordinatorAgentView {
+  readonly id: string;
+  readonly label: string;
+  readonly harness: string;
+  readonly mode: string;
+  readonly worktree?: string;
+  readonly status: string;
+}
+export interface CoordinatorWorkerNotice {
+  readonly seq: number;
+  readonly actorId: string;
+  readonly status: string;
+  readonly message: string;
+}
+
 export interface CoordinatorSessionProjection extends SessionProjection {
   readonly projectId: string | null;
   readonly phase: "idle" | "active" | "waiting_human";
   readonly wave: number;
+  readonly native: boolean;
+  readonly userMessages: readonly CoordinatorReplyItem[];
+  readonly agents: Readonly<Record<string, CoordinatorAgentView>>;
+  readonly documents: Readonly<Record<string, string>>;
+  readonly workerNotices: readonly CoordinatorWorkerNotice[];
   readonly replies: readonly CoordinatorReplyItem[];
   readonly questions: readonly CoordinatorQuestionItem[];
   readonly tasks: Readonly<Record<string, CoordinatorTaskView>>;
@@ -41,11 +68,36 @@ function asObj(value: unknown): Record<string, unknown> {
     : {};
 }
 
+function stringList(value: unknown): string[] {
+  return Array.isArray(value) ? value.filter((item): item is string => typeof item === "string") : [];
+}
+
+export function parseTrackedTask(value: unknown): CoordinatorTaskView | null {
+  const task = asObj(value);
+  if (typeof task.id !== "string" || typeof task.title !== "string" || typeof task.status !== "string") return null;
+  return {
+    id: task.id, title: task.title, status: task.status, changedFiles: [],
+    description: typeof task.description === "string" ? task.description : undefined,
+    priority: typeof task.priority === "string" ? task.priority : undefined,
+    agentIds: stringList(task.agentIds), notes: stringList(task.notes),
+    references: stringList(task.references), dependsOn: stringList(task.dependsOn),
+  };
+}
+
+export function parseProjectAgent(value: unknown): CoordinatorAgentView | null {
+  const { id, label, harness, mode, status, worktree } = asObj(value);
+  if (typeof id !== "string" || typeof label !== "string" || typeof harness !== "string" ||
+      typeof mode !== "string" || typeof status !== "string") return null;
+  return { id, label, harness, mode, status, ...(typeof worktree === "string" && { worktree }) };
+}
+
 function reduceJournalEvent(
   state: CoordinatorSessionProjection,
   event: JournalEvent,
 ): CoordinatorSessionProjection {
+  if (event.actor_id !== state.actorId || event.seq <= state.lastJournalSeq) return state;
   const p = asObj(event.payload);
+  const lastJournalSeq = event.seq;
   switch (event.event_type) {
     case "coordinator.started": {
       const projectId = typeof p.project_id === "string" ? p.project_id : state.projectId;
@@ -54,7 +106,35 @@ function reduceJournalEvent(
           ? p.phase
           : state.phase;
       const wave = typeof p.wave === "number" ? p.wave : state.wave;
-      return { ...state, projectId, phase, wave, lastJournalSeq: Math.max(state.lastJournalSeq, event.seq) };
+      return { ...state, projectId, phase, wave, native: state.native || p.runtime === "native", lastJournalSeq };
+    }
+    case "coordinator.user_message": {
+      const message = typeof p.message === "string" ? p.message : "";
+      return { ...state, lastJournalSeq, userMessages: message
+        ? [...state.userMessages, { seq: event.seq, message }] : state.userMessages };
+    }
+    case "coordinator.task.updated": {
+      const task = parseTrackedTask(p.task);
+      return { ...state, lastJournalSeq, native: true, tasks: task ? { ...state.tasks, [task.id]: task } : state.tasks };
+    }
+    case "coordinator.task.deleted": {
+      const tasks = { ...state.tasks };
+      if (typeof p.id === "string") delete tasks[p.id];
+      return { ...state, lastJournalSeq, native: true, tasks };
+    }
+    case "coordinator.agent.updated": {
+      const agent = parseProjectAgent(p.agent);
+      return { ...state, lastJournalSeq, native: true, agents: agent ? { ...state.agents, [agent.id]: agent } : state.agents };
+    }
+    case "coordinator.document.updated":
+      return { ...state, lastJournalSeq, native: true,
+        documents: typeof p.path === "string" && typeof p.content === "string"
+          ? { ...state.documents, [p.path]: p.content } : state.documents };
+    case "coordinator.worker.message": {
+      if (typeof p.actor_id !== "string" || typeof p.status !== "string" || typeof p.message !== "string") return { ...state, lastJournalSeq };
+      return { ...state, lastJournalSeq, native: true, workerNotices: [...state.workerNotices, {
+        seq: event.seq, actorId: p.actor_id, status: p.status, message: p.message,
+      }] };
     }
     case "coordinator.reply": {
       const message = typeof p.message === "string" ? p.message : "";
@@ -172,6 +252,11 @@ export const coordinatorPresentation: SessionPresentation<CoordinatorSessionProj
       projectId: null,
       phase: "idle",
       wave: 0,
+      native: false,
+      userMessages: [],
+      agents: {},
+      documents: {},
+      workerNotices: [],
       replies: [],
       questions: [],
       tasks: {},
@@ -191,6 +276,16 @@ export const coordinatorPresentation: SessionPresentation<CoordinatorSessionProj
           status: action.actor.status,
           cpSeq: action.actor.latest_cp_seq,
           projectId: typeof meta.project_id === "string" ? meta.project_id : state.projectId,
+        };
+      }
+      case "entries_synced": {
+        const { reply } = action;
+        const ids = new Set(state.entries.map(entry => entry.entry_id));
+        return {
+          ...state, cpSeq: Math.max(state.cpSeq, reply.cp_seq),
+          headEntryId: reply.cp_seq >= state.cpSeq ? reply.head_entry_id : state.headEntryId,
+          actorLastEntrySeq: Math.max(state.actorLastEntrySeq, reply.actor_last_entry_seq),
+          entries: [...state.entries, ...reply.entries.filter(entry => !ids.has(entry.entry_id))],
         };
       }
       case "traps_synced":

@@ -1,5 +1,5 @@
 import type { ComponentType } from "react";
-import type { SessionHostPort } from "@duya/plugin/session";
+import type { ContractBindingPlan, SessionHostPort } from "@duya/plugin/session";
 import type { ShellThemeTokens } from "./shell/theme-overrides";
 
 export type Theme = "system" | "light" | "dark";
@@ -96,6 +96,8 @@ export interface HostContext {
   /** Present only for trusted views mounted in a shared product sidebar. */
   readonly sidebar?: HostSidebar;
   readonly sessions: SessionHostPort;
+  /** Public launch-time capability plan; Kernel still revalidates delegation. */
+  readonly contractPlan?: ContractBindingPlan;
   readonly bridge: HostBridge;
   readonly locale: string;
   readonly theme: UiThemeMode;

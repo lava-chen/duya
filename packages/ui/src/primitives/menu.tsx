@@ -74,16 +74,23 @@ export function Menu({ label, icon = "more", placement = "top-start", children, 
   const dismiss = useDismiss(context);
   const role = useRole(context, { role: "menu" });
   const { getReferenceProps, getFloatingProps } = useInteractions([click, dismiss, role]);
+  const onDialogEscape = (event: KeyboardEvent<HTMLElement>) => {
+    if (event.key === "Escape" && open && elements.domReference?.closest("dialog[open]")) {
+      // Stop the native dialog cancel while the nested menu owns Escape.
+      event.preventDefault();
+      setOpen(false);
+    }
+  };
   const menuProps = getFloatingProps({
     "aria-label": label,
-    onKeyDown: navigateMenu,
+    onKeyDown: (event: KeyboardEvent<HTMLElement>) => { onDialogEscape(event); navigateMenu(event); },
     onClick: (event: React.MouseEvent) => {
       if (!keepsMenuOpen(event.target)) setOpen(false);
     },
   });
 
   return <>
-    <button {...getReferenceProps()} ref={refs.setReference} type="button"
+    <button {...getReferenceProps({ onKeyDown: onDialogEscape })} ref={refs.setReference} type="button"
       className={triggerClassName ?? "duya-icon-button"}
       data-duya-role="icon-button" aria-label={label} aria-expanded={open} title={trigger ? undefined : label}>
       {trigger ?? <Icon name={icon} />}
@@ -209,10 +216,11 @@ export function MenuSectionLabel({ children }: { children: ReactNode }) {
  * Filter field for long menus. It stays a normal input: arrow keys still walk the
  * rows below, and a click inside it must not dismiss the menu.
  */
-export function MenuSearch({ value, onChange, placeholder, label }: {
-  value: string; onChange(value: string): void; placeholder?: string; label: string;
+export function MenuSearch({ value, onChange, placeholder, label, showIcon }: {
+  showIcon?: boolean; value: string; onChange(value: string): void; placeholder?: string; label: string;
 }) {
   return <div className="duya-menu-search">
+    {showIcon && <Icon name="search" />}
     <input type="search" value={value} autoFocus aria-label={label} placeholder={placeholder}
       onChange={event => onChange(event.target.value)}
       onClick={event => event.stopPropagation()} />

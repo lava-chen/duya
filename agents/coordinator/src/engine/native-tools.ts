@@ -1,0 +1,290 @@
+import { z } from "zod";
+import { createVirtualFsClient, filterGrantedTools, type HarnessConnection, type InvokeResult } from "@duya-ai/harness-sdk";
+import type { ModelMessage, ModelToolDef } from "@duya/ai/schema";
+import type { GrantSpec, JsonValue, ResourceDescriptor, UserJournalEventDraft } from "@duya-ai/protocol";
+import { ensureTaskWorktree, inspectWorktreeDiff } from "../worktree.js";
+import { j, object, spec, taskFields, type Project, type Task } from "./project-store.js";
+
+export class PendingApproval extends Error {
+  constructor(readonly trapId: string) { super("Waiting for approval"); }
+}
+export const event = (event_type: string, payload: unknown): UserJournalEventDraft => ({event_type,payload:j(payload)});
+export const messagePayload = (message: string, job: string, mode: "worker"|"subagent") => ({
+  kind:"user_msg", content:[{type:"text",text:message}], delegation:{task_id:job,mode: mode === "worker" ? "reusable" : "one_shot"},
+});
+const size = (max: number) => z.number().int().min(1).max(max).optional();
+const workspace = z.string().min(1).max(1024).transform(value => {
+  const p = value === "." ? "/workspace" : value.startsWith("/") ? value : `/workspace/${value}`;
+  if ((p !== "/workspace" && !p.startsWith("/workspace/")) || p.split("/").includes("..")) throw new Error("Path must stay in /workspace");
+  return p;
+});
+const docPath = z.string().max(200).regex(/^(?:[a-zA-Z0-9_-]+\/)*[a-zA-Z0-9_-]+\.md$/);
+type Context = { conn: HarnessConnection; project: Project; key: string; events: UserJournalEventDraft[]; history: readonly ModelMessage[]; checkpoint: () => Promise<void> };
+type Action = { def: ModelToolDef; run(input: unknown, ctx: Context): Promise<unknown> };
+const tool = <S extends z.ZodType>(name: string, description: string, shape: S, run: (args: z.output<S>, ctx: Context) => unknown | Promise<unknown>): Action => ({
+  def:{name,description,inputSchema: z.toJSONSchema(shape, {io:"input"})},
+  async run(input,ctx) {return run(shape.parse(input),ctx);},
+});
+function unwrap(reply: InvokeResult): JsonValue {
+  if (reply.effect_status === "trap_pending" && reply.trap_id) throw new PendingApproval(reply.trap_id);
+  return reply.output ?? null;
+}
+function agent(project:Project,id:string) {
+  const found = project.agents.find(row => row.id === id);
+  if (!found) throw new Error("No such project agent");
+  return found;
+}
+export async function sendAgent(conn:HarnessConnection, project:Project, id:string, message:string, key:string, events:UserJournalEventDraft[]) {
+  const target = agent(project,id);
+  if (target.mode !== "worker") throw new Error("Only reusable workers accept follow-up messages");
+  if (["FAILED","TERMINATED"].includes(target.status)) throw new Error("Agent has terminated");
+  const job = `job:${key}`;
+  await conn.actors.send({target_actor_id:id,payload:j(messagePayload(message,job,target.mode)),
+    idempotency_key:key, correlation_id:job});
+  target.lastJobId = job; target.status = "ACTIVE";
+  events.push(event("coordinator.agent.updated",{agent:target}));
+  return {actor_id:id, job_id:job, sent:true};
+}
+const list = async ({conn,project}:Context) => {
+  const live = await conn.actors.list({limit:200});
+  return project.agents.map(a => {
+    const row = live.find(child => child.child_actor_id === a.id);
+    return {...a,status:row?.status ?? a.status};
+  });
+};
+function dynamicPrefix(value: string) {
+  if (!/^\/ext\/(?:mcp|memory)(?:\/|$)/.test(value)) throw new Error("Only the MCP and Memory extensions are available here");
+  return value;
+}
+function matches(d:ResourceDescriptor,resource:string,action:string) {
+  return d.resource === resource && d.action === action;
+}
+function validateTasks(next:Task[],project:Project) {
+  const ids = new Set(next.map(t=>t.id));
+  for (const t of next) {
+    if (t.dependsOn.some(id=>!ids.has(id))) throw new Error("Task dependency does not exist");
+    for (const id of t.agentIds) agent(project,id);
+  }
+}
+function capabilityCall(conn: HarnessConnection, resource: string, action: string, args:JsonValue, key:string, sideEffect:boolean) {
+  return conn.invoke(resource,action,args,{idempotencyKey:sideEffect ? key : `read:${conn.epoch}:${key}`,sideEffect,onTrap:"return_pending",signal:conn.abortSignal}).then(unwrap);
+}
+const actions = [
+  tool("send_message","Send a user-visible message. end_turn defaults to true. Use false to report progress and continue working.",z.object({message:spec.text,end_turn:z.boolean().optional()}),({message,end_turn},c)=>{
+    c.events.push(event("coordinator.reply",{message,project_id:c.project.projectId}));
+    if(c.project.delegated && !c.project.delegated.reported) c.project.delegated.summary=message;
+    if(end_turn !== false && c.project.active) c.project.active.halted=true;
+    return {sent:true,end_turn:end_turn!==false};
+  }),
+  tool("ask_question","Ask the user a question with optional choices, and wait for their answer.",z.object({question:spec.text,options:z.array(spec.title).max(8).optional()}),({question,options},c)=>{
+    c.events.push(event("coordinator.question",{question,options:options??[]}));
+    if(c.project.active) c.project.active.halted=true;
+    if(c.project.delegated && !c.project.delegated.reported)c.project.delegated.question=question;
+    else c.project.awaitingAnswer=true;
+    return {waiting_for_user:true};
+  }),
+  tool("list_files","List one authorized workspace directory.",z.object({path:workspace}),({path},{conn})=>
+    conn.invoke("/fs","readdir",{path,limit:120}).then(unwrap)),
+  tool("read_file","Read a bounded text slice of one authorized workspace file.",z.object({path:workspace,offset:z.number().int().min(0).optional(),limit:size(24000)}),({path,offset,limit},{conn})=>
+    createVirtualFsClient(conn).read(path,{offset,maxBytes:limit??12000})),
+  tool("search_files","Search authorized workspace text literally, with a bounded directory walk. Use read_file for more context.",z.object({
+    path:workspace.optional(),query:z.string().trim().min(1).max(200),
+  }),async ({path,query},{conn})=>{
+    const fs=createVirtualFsClient(conn);
+    const dirs=[path??"/workspace"];const matches:Array<{path:string;line:number;text:string}>=[];
+    let scanned=0;let opened=0;let partial=false;
+    while(dirs.length && opened<16 && scanned<48 && matches.length<30) {
+      const parent=dirs.shift()!;opened++;
+      const items=await fs.readdir(parent);
+      for(const item of items){
+        if(matches.length>=30 || scanned>=48){partial=true;break;}
+        if(item.name.startsWith(".") || ["node_modules","target","dist"].includes(item.name))continue;
+        const file=`${parent}/${item.name}`;
+        if(item.kind==="dir") {if(dirs.length<80)dirs.push(file);else partial=true;}
+        if(item.kind!=="file" || (item.size??0)>128_000)continue;
+        scanned++;
+        const slice=await fs.read(file,{maxBytes:16_000}).catch(()=>null);
+        if(!slice || slice.data.includes("\0"))continue;
+        if(!slice.eof)partial=true;
+        for(const [index,line] of slice.data.split("\n").entries()) {
+          if(line.includes(query))matches.push({path:file,line:index+1,text:line.slice(0,500)});
+          if(matches.length>=30){partial=true;break;}
+        }
+      }
+    }
+    return {matches,scanned,partial:partial||dirs.length>0};
+  }),
+  tool("write_file","Write in the authorized workspace. Supply the previous etag to replace an existing file; omit it only for a new file.",z.object({
+    path:workspace,content:z.string().max(64_000),etag:z.string().min(1).optional(),
+  }),({path,content,etag},{conn,key})=>capabilityCall(conn,"/fs","write",{path,data:content,encoding:"utf8",create_parents:true,
+    precondition:etag?{mode:"if_match",etag}:{mode:"must_not_exist"}},key,true)),
+  tool("edit_file","Replace exactly one occurrence in a workspace text file at the previously read etag.",z.object({
+    path:workspace,old:z.string().min(1).max(32_000),replacement:z.string().max(32_000),etag:z.string().min(1),
+  }),async ({path,old,replacement,etag},{conn,key,project,checkpoint})=>{
+    const turn=project.active;
+    if(!turn) throw new Error("No active edit turn");
+    if(turn.preparedEdit?.key!==key){
+      const fs=createVirtualFsClient(conn);
+      const current=await fs.read(path,{maxBytes:64_000});
+      if(!current.eof || current.etag!==etag) throw new Error("File is too large or changed; read it again before editing");
+      const offset=current.data.indexOf(old);
+      if(offset===-1 || current.data.indexOf(old,offset+1)!==-1) throw new Error("Expected exactly one matching occurrence");
+      const edited=current.data.slice(0,offset)+replacement+current.data.slice(offset+old.length);
+      turn.preparedEdit={key,args:{path,data:edited,encoding:"utf8",create_parents:false,precondition:{mode:"if_match",etag}}};
+      await checkpoint();
+    }
+    return capabilityCall(conn,"/fs","write",turn.preparedEdit.args,key,true);
+  }),
+  tool("run_shell","Run a command in the authorized workspace, subject to the session sandbox and approval. Use concise output.",z.object({command:spec.text,cwd:workspace.optional()}),
+    ({command,cwd},{conn,key})=>capabilityCall(conn,"/process","run",{program:"/bin/sh",args:["-c",command],cwd:cwd??"/workspace"},key,true)),
+  tool("list_tasks","Return independent project tracking records. This never schedules work.",z.object({}),(_,{project})=>project.tasks),
+  tool("create_tasks","Create planning records; this does not start any agents.",z.object({tasks:z.array(z.object(taskFields)).min(1).max(16)}),({tasks},{project,key,events})=>{
+    if(project.tasks.length+tasks.length>100) throw new Error("Project task limit reached");
+    const added:Task[] = tasks.map((t,i)=>({id:`task:${key}:${i}`,title:t.title,description:t.description??"",status:t.status??"open",
+      priority:t.priority??"normal",agentIds:t.agentIds??[],notes:t.notes??[],references:t.references??[],dependsOn:t.dependsOn??[]}));
+    const next=[...project.tasks,...added]; validateTasks(next,project); project.tasks=next;
+    for(const t of added) events.push(event("coordinator.task.updated",{task:t}));
+    return added;
+  }),
+  tool("update_tasks","Patch independent tracking records without sending work or controlling an agent.",z.object({
+    tasks:z.array(z.object({...taskFields,title:spec.title.optional(),id:spec.id})).min(1).max(16),
+  }),({tasks},{project,events})=>{
+    if(tasks.some(t=>!project.tasks.some(row=>row.id===t.id)) || new Set(tasks.map(t=>t.id)).size!==tasks.length) throw new Error("Unknown or repeated task ID");
+    const next=project.tasks.map(row=>{const patch=tasks.find(t=>t.id===row.id); return patch?{...row,...patch}:row;});
+    validateTasks(next,project);project.tasks=next;
+    const changed=next.filter(row=>tasks.some(t=>t.id===row.id));
+    for(const row of changed) events.push(event("coordinator.task.updated",{task:row}));
+    return changed;
+  }),
+  tool("delete_tasks","Delete tracking records without stopping any agents. Referenced dependencies must first be updated.",z.object({
+    ids:z.array(spec.id).min(1).max(16),
+  }),({ids},{project,events})=>{
+    const next=project.tasks.filter(t=>!ids.includes(t.id)); validateTasks(next,project);
+    for(const t of project.tasks) if(ids.includes(t.id)) events.push(event("coordinator.task.deleted",{id:t.id}));
+    project.tasks=next;return {deleted:ids};
+  }),
+  tool("list_agents","List project agents and current Kernel status, independent of tracked tasks.",z.object({}),(_,c)=>list(c)),
+  tool("get_agent_status","Get a particular project agent's Kernel status.",z.object({agent_id:spec.agent}),async ({agent_id},c)=>{
+    agent(c.project,agent_id);return (await list(c)).find(a=>a.id===agent_id);
+  }),
+  tool("list_agent_harnesses","List the project’s actually bound Worker and Reviewer slots and their permissions.",z.object({}),(_,{conn})=>{
+    return ["coding_worker","reviewer"].flatMap(slot=>{
+      const binding=conn.contracts.get(slot);
+      return binding?.kind==="harness" ? [{slot,capability:binding.resolved_capability,harness:binding.harness_template,
+        read_only_workspace:binding.authority?.read_only_workspace===true}] : [];
+    });
+  }),
+  tool("create_agent","Start a bound Coding-compatible harness asynchronously. Use worker for repeated communication; subagent for one shot. Default workspace scope is read-only; request worktree for independent code edits.",z.object({
+    name:spec.title,mode:z.enum(["worker","subagent"]),prompt:spec.text,scope:z.enum(["read_only","worktree"]).optional(),slot:z.enum(["coding_worker","reviewer"]).optional(),
+  }),async ({name,mode,prompt,scope,slot},{conn,project,key,events})=>{
+    if(project.agents.length>=64) throw new Error("Project agent limit reached");
+    const boundSlot = slot??"coding_worker"; const binding=conn.contracts.get(boundSlot);
+    if(!binding || binding.kind!=="harness") throw new Error("No trusted harness binding for " + boundSlot);
+    if(scope==="worktree" && binding.authority?.read_only_workspace) throw new Error("The selected slot only allows read-only work");
+    const worktree=scope==="worktree"?await ensureTaskWorktree({
+      async invoke(resource,action,args,options){
+        const reply=await conn.invoke(resource,action,args,{...options,onTrap:"return_pending",signal:conn.abortSignal});
+        unwrap(reply);return reply;
+      },
+    },createVirtualFsClient(conn),project.projectId,`${conn.actorId}:${key}`,1,{updateGitExclude:false}):undefined;
+    const job=`job:${key}`;
+    const grants:GrantSpec[] = (await conn.actors.capabilities()).flatMap(g=>{
+      if(g.policy==="deny" || g.revoked_at_ms!==null || (g.expires_at_ms!==null && g.expires_at_ms<=Date.now())) return [];
+      const resource=g.resource_pattern;
+      if(resource!=="/fs" && !(worktree && resource==="/process") && !resource.startsWith("/models/"))return [];
+      const ceiling=resource==="/fs" && !worktree ? ["read","stat","readdir"] : null;
+      const actions=ceiling ? g.actions.includes("*")?ceiling:g.actions.filter(a=>ceiling.includes(a)) : g.actions;
+      if(!actions.length)return [];
+      return [{resource_pattern:resource,actions,policy:g.policy,constraints:g.constraints,expires_at_ms:g.expires_at_ms}];
+    });
+    grants.push({resource_pattern:`/actors/${conn.actorId}`,actions:["send"],policy:"allow",constraints:{
+      path_prefixes:null,allowed_hosts:null,allowed_methods:null,allowed_programs:null,allowed_harnesses:null,max_timeout_ms:null,
+      max_bytes:null,allowed_secrets:null,extra:null,
+    },expires_at_ms:null});
+    const spawned=await conn.actors.delegate(boundSlot,{
+      idempotencyKey:key,initialMessage:j(messagePayload(prompt,job,mode)),readOnlyWorkspace:!worktree,grants,
+      mounts:[{virtual_path:"/workspace",from_parent_path:worktree??"/workspace",mode:worktree?"read_write":"read_only"}],
+      metadata:{title:name,coordinator_project:project.projectId,coordinator_mode:mode},
+    });
+    const row={id:spawned.child_actor_id,label:name,harness:spawned.harness_template,mode,status:"ACTIVE",...(worktree&&{worktree}),lastJobId:job};
+    if(!project.agents.some(a=>a.id===row.id)) project.agents.push(row);
+    events.push(event("coordinator.agent.updated",{agent:row}));
+    return {...row,actor_id:row.id};
+  }),
+  tool("send_to_agent","Send follow-up work or a message to a reusable project worker without waiting for it.",z.object({agent_id:spec.agent,message:spec.text}),
+    ({agent_id,message},{conn,project,key,events})=>sendAgent(conn,project,agent_id,message,key,events)),
+  tool("stop_agent","Request a soft stop of the current turn of a project agent. The reusable worker is not deleted.",z.object({agent_id:spec.agent}),async ({agent_id},{conn,project,key,checkpoint})=>{
+    agent(project,agent_id);
+    if(!project.active || project.active.stopIntentKey===key) throw new Error("Stop request could not be safely replayed; check the agent status");
+    // Cancellation has no effect key. Commit intent before calling it; never repeat after a crash.
+    project.active.stopIntentKey=key;await checkpoint();
+    return conn.actors.cancel({child_actor_id:agent_id,force:false});
+  }),
+  tool("inspect_agent_worktree","Review the changed files in an isolated project agent's worktree. Never merge automatically.",z.object({agent_id:spec.agent}),({agent_id},{conn,project})=>{
+    const worker=agent(project,agent_id);
+    if(!worker.worktree) throw new Error("This agent has no isolated worktree");
+    return inspectWorktreeDiff(conn,worker.worktree,project.projectId,worker.id,1);
+  }),
+  tool("read_agent_transcript","Read bounded entries for a project agent only, optionally continuing after an entry sequence.",z.object({
+    agent_id:spec.agent,after_seq:z.number().int().min(0).optional(),limit:size(50),
+  }),({agent_id,after_seq,limit},{conn,project})=>{
+    agent(project,agent_id);return conn.actors.entries({actor_id:agent_id,head_entry_id:null,after_seq:after_seq??null,limit:limit??20});
+  }),
+  tool("search_project_transcript","Find past user messages and actual visible replies in this project by literal keyword. Does not search other users or projects.",z.object({
+    query:z.string().trim().min(1).max(200),limit:size(20),
+  }),({query,limit},{history})=>{
+    const needle=query.toLocaleLowerCase();
+    const results:Array<{index:number;role:string;text:string}>=[];
+    for(let i=history.length-1;i>=0 && results.length<(limit??8);i--){
+      const turn=history[i]!;
+      const sent=new Set(history[i+1]?.content.flatMap(b=>b.type==="tool_result" && b.ok ? [b.toolUseId] : [])??[]);
+      const text=turn.content.flatMap(block=>{
+        if(turn.role==="user" && block.type==="text")return [block.text];
+        if(turn.role==="assistant" && block.type==="tool_use" && block.name==="send_message" && sent.has(block.id) && typeof block.input.message==="string")return [block.input.message];
+        return [];
+      }).join("\n");
+      if(text.toLocaleLowerCase().includes(needle))results.push({index:i,role:turn.role,text:text.slice(0,2000)});
+    }
+    return results;
+  }),
+  tool("list_project_documents","List project document paths. Project docs are not user memory.",z.object({}),(_,{project})=>project.documents.map(d=>d.path)),
+  tool("read_project_document","Read a canonical project Markdown document.",z.object({path:docPath}),({path},{project})=>project.documents.find(d=>d.path===path)??null),
+  tool("write_project_document","Save project knowledge, decisions, plans or preferences as a canonical Markdown document.",z.object({path:docPath,content:z.string().max(16_000)}),
+    ({path,content},{project,events})=>{
+      if(!project.documents.some(d=>d.path===path) && project.documents.length>=32) throw new Error("Project document limit reached");
+      project.documents=[...project.documents.filter(d=>d.path!==path),{path,content}];
+      events.push(event("coordinator.document.updated",{path,content}));return {path};
+    }),
+  tool("discover_tools","Discover authorized MCP or Memory tool definitions on demand. Use an /ext/mcp or /ext/memory prefix.",z.object({prefix:z.string().min(1).max(200),query:z.string().max(100).optional()}),
+    async ({prefix,query},{conn})=>{
+      const rows=await conn.listResources(dynamicPrefix(prefix));
+      const needle=query?.toLowerCase()??"";
+      return rows.filter(d=>`${d.resource} ${d.action} ${d.description??""}`.toLowerCase().includes(needle)).slice(0,30);
+    }),
+  tool("call_tool","Invoke an exact MCP or Memory resource/action returned by discover_tools. Kernel permissions and approvals apply.",z.object({
+    resource:z.string().min(1).max(250),action:z.string().min(1).max(120),args:z.record(z.string(),z.unknown()),
+  }),async ({resource,action,args},{conn,key})=>{
+    const descriptor=(await conn.listResources(dynamicPrefix(resource))).find(d=>matches(d,resource,action));
+    if(!descriptor) throw new Error("The requested extension tool is not registered for this actor");
+    return capabilityCall(conn,resource,action,j(args),key,descriptor.side_effect);
+  }),
+];
+const capabilities: Readonly<Record<string, readonly [string,string]>> = {
+  list_files:["/fs","readdir"], read_file:["/fs","read"], search_files:["/fs","read"],
+  write_file:["/fs","write"], edit_file:["/fs","write"], run_shell:["/process","run"],
+  inspect_agent_worktree:["/process","run"], create_agent:["/actors","spawn"], list_agents:["/actors","list"],
+};
+export async function modelTools(conn:HarnessConnection) {
+  const grants=await conn.actors.capabilities();
+  const requirements=Object.entries(capabilities).map(([name,[resource,action]])=>({name,resource,action}));
+  const allowed=new Set(filterGrantedTools(requirements,grants).map(r=>r.name));
+  if (!["coding_worker","reviewer"].some(slot=>conn.contracts?.get(slot)?.kind==="harness")) allowed.delete("create_agent");
+  return actions.flatMap(item=>!(item.def.name in capabilities)||allowed.has(item.def.name)?[item.def]:[]);
+}
+export const actionsByName = new Map(actions.map(item=>[item.def.name,item]));
+export function jobEvent(payload:unknown) {
+  const data=object(payload);const result=object(data.result);
+  if(data.kind==="coding.subagent_result") return {status:String(result.status??"completed"),message:String(result.summary??result.text??result.reason??"Worker reported a result"),jobId: result.task_id};
+  if(data.kind==="child_exited") return {status:String(data.status??"TERMINATED"),message:`Agent exited: ${String(data.status??"unknown")}`,jobId:undefined};
+  return {status:String(data.status??"message"),message:String(data.message??"Worker sent a message"),jobId:undefined};
+}

@@ -62,3 +62,28 @@ describe("coordinatorPresentation (single source of truth projection)", () => {
     });
   });
 });
+
+it("keeps tracked tasks, agent registry, documents, and notifications independent", () => {
+  let state = coordinatorPresentation.initialize("act_coord", "duya.coordinator/v1");
+  const apply = (event: JournalEvent) => { state = coordinatorPresentation.reduce(state, { type: "journal_event", event }); };
+  apply(evt(1, "coordinator.started", { runtime: "native", project_id: "project" }));
+  apply(evt(2, "coordinator.user_message", { message: "Review the plan" }));
+  const task = { id: "t1", title: "Plan review", description: "", status: "pending", priority: "high", agentIds: [], notes: [], references: [], dependsOn: [] };
+  apply(evt(3, "coordinator.task.updated", { task }));
+  expect(state.agents).toEqual({});
+  const agent = { id: "worker", label: "Reviewer", mode: "worker", harness: "duya-coding", status: "PARKED" };
+  apply(evt(4, "coordinator.agent.updated", { agent }));
+  apply(evt(5, "coordinator.task.updated", { task: { ...task, agentIds: ["worker"] } }));
+  apply(evt(6, "coordinator.document.updated", { path: "plans/review.md", content: "Scopes agreed" }));
+  const notice = evt(7, "coordinator.worker.message", { actor_id: "worker", status: "READY", message: "Done reviewing" });
+  apply(notice);
+  apply(notice);
+  apply({ ...evt(8, "coordinator.agent.updated", { agent: { ...agent, label: "Wrong project" } }), actor_id: "other" });
+  expect(state.tasks.t1?.agentIds).toEqual(["worker"]);
+  apply(evt(8, "coordinator.task.deleted", { id: "t1" }));
+  expect(state).toMatchObject({
+    native: true, tasks: {}, agents: { worker: agent }, documents: { "plans/review.md": "Scopes agreed" },
+    userMessages: [{ seq: 2, message: "Review the plan" }],
+    workerNotices: [{ seq: 7, actorId: "worker", status: "READY", message: "Done reviewing" }],
+  });
+});
