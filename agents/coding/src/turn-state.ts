@@ -7,7 +7,7 @@ const statuses = new Set<TurnStatus>([
 ]);
 const transitions: Record<Exclude<TurnStatus, "idle" | "completed" | "cancelled" | "failed">, ReadonlySet<TurnStatus>> = {
   streaming: new Set(["streaming", "executing_tools", "completed", "cancelled", "failed"]),
-  executing_tools: new Set(["executing_tools", "streaming", "waiting_for_actors", "waiting_for_interaction", "waiting_for_approval", "cancelled", "failed"]),
+  executing_tools: new Set(["executing_tools", "streaming", "waiting_for_actors", "waiting_for_interaction", "waiting_for_approval", "completed", "cancelled", "failed"]),
   waiting_for_actors: new Set(["waiting_for_actors", "streaming", "executing_tools", "cancelled", "failed"]),
   waiting_for_interaction: new Set(["waiting_for_interaction", "streaming", "executing_tools", "cancelled", "failed"]),
   waiting_for_approval: new Set(["waiting_for_approval", "streaming", "executing_tools", "cancelled", "failed"]),

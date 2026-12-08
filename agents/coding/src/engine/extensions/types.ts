@@ -326,6 +326,8 @@ export interface ToolDefinition {
   readonly readOnly?: boolean;
   /** Whether resuming an approved trap for this tool should request streaming deltas. */
   readonly streamOnTrapResume?: boolean;
+  /** Retry an idempotent compound tool after its nested Kernel effect is approved. */
+  readonly retryOnApproval?: boolean;
   execute(
     input: Record<string, unknown>,
     ctx: ToolInvokeContext,

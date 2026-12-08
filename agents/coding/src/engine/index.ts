@@ -69,6 +69,9 @@ export {
 export {
   createCodingActor,
   type CodingActorOptions,
+  type CodingActorAdapter,
+  type CodingRuntime,
+  type CodingTool,
   type CodingRuntimeNoticeProvider,
 } from "./loop/actor.js";
 export { buildCodingModelRequest } from "./context/prompt-builder.js";
@@ -241,8 +244,8 @@ export async function createCodingAgentDefinition(
   ];
 
   return {
-    protocol: CODING_PROTOCOL_ID,
-    traits: [...CODING_TRAITS],
+    protocol: options.adapter?.identity?.protocol ?? CODING_PROTOCOL_ID,
+    traits: [...(options.adapter?.identity?.traits ?? CODING_TRAITS)],
     strategy: createCodingActor({
       ...options,
       defaultCwd: workspaceCwd,
@@ -321,3 +324,5 @@ export function runCodingAgent(
     options,
   );
 }
+
+export type { RunAgentOptions, HarnessExtension } from "./shared.js";

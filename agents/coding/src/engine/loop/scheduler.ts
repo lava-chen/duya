@@ -27,6 +27,7 @@ export interface RunCodingToolBatchOptions {
   readonly outputLimit?: OutputLimitOptions;
   readonly collectMultipleTraps?: boolean;
   readonly trapBarrierMode?: "all" | "any";
+  readonly endAfterTool?: (toolCallId: string) => boolean;
   readonly onCallStart?: (callId: string) => void;
 }
 
@@ -90,6 +91,7 @@ export async function runCodingToolQueue(
     preResolvedEffects: options.preResolvedEffects,
     parallelReadOnly: true,
     collectMultipleTraps: options.collectMultipleTraps !== false,
+    endAfterTool: options.endAfterTool,
     onCallStart: (callId) => options.onCallStart?.(callId),
     onToolComplete: result => resolveCodingProcessResult(rt, result,
       pendingCalls.find(call => call.toolCallId === result.toolCallId)?.input, options.assistantEntryId),

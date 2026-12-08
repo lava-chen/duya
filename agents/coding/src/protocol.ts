@@ -1,4 +1,5 @@
 /** Coding Agent's private persisted records, messages and presentation events. */
+import type { JsonValue } from "@duya-ai/protocol";
 import { ARTIFACTS_TRAIT_ID, type ArtifactEntry } from "./wire/artifacts.js";
 import {
   CONVERSATION_TRAIT_ID,
@@ -181,7 +182,9 @@ export interface CodingControlState extends ConversationControlState {
   /** Startup guidance remains pinned across leases of the same provider binding. */
   startupMemory?: { resource: string; prompt: string };
   reasoningEffort?: "low" | "medium" | "high" | "xhigh" | null;
-  protocol: typeof CODING_PROTOCOL_ID;
+  protocol: string;
+  /** Namespaced, opaque state for a composed Harness, checkpointed with the turn. */
+  extensionState?: Record<string, JsonValue>;
   schemaVersion: 1;
   /** Committed model calls in this turn, carried over across traps and restarts. */
   activeTurnSteps?: number;

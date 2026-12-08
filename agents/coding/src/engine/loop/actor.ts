@@ -10,6 +10,7 @@ import {
   isCancelledError,
   isInteractionResponsePayload,
   type ActorLifecycle,
+  type CommitPatch,
   type DraftEntryInput,
   type HarnessExtension,
   type PreResolvedToolEffect,
@@ -89,7 +90,34 @@ export type CodingRuntimeNoticeProvider = (
   rt: RuntimeHandle<CodingControlState>,
 ) => Promise<string[]> | string[];
 
+export type CodingRuntime = RuntimeHandle<CodingControlState>;
+export type CodingTool = ToolDefinition;
+
+/** Optional composition points for another Harness that owns its own interaction policy. */
+export interface CodingActorAdapter {
+  identity?: { protocol: string; traits?: readonly string[] };
+  onReady?(rt: CodingRuntime): Promise<void>;
+  /** Return null after handling the input, undefined to keep it, or a mapped input with an atomic admission patch. */
+  routeInput?(msg: ChannelMessage, rt: CodingRuntime): Promise<null | undefined | {
+    message: ChannelMessage;
+    controlState?: CodingControlState;
+    events?: CommitPatch<CodingControlState>["events"];
+    alreadyAcknowledged?: boolean;
+    /** Authenticated project notification, not a delegated user message. */
+    trustedNotification?: boolean;
+  }>;
+  takeIdleInput?(rt: CodingRuntime): Promise<ChannelMessage | undefined> | ChannelMessage | undefined;
+  /** The committed tool call that ended the turn, if any. */
+  endTurn?(rt: CodingRuntime): string | undefined;
+  /** Undefined defers publication until a later turn; a string replaces the default transcript summary. */
+  delegationSummary?(rt: CodingRuntime): string | undefined;
+  emitModelDeltas?: boolean;
+  /** Use a new model request after lease loss; committed tool effects still use their original keys. */
+  retryModelOnResume?: boolean;
+}
+
 export interface CodingActorOptions {
+  adapter?: CodingActorAdapter;
   modelProfile?: string;
   /**
    * Full replacement for the rendered system prompt.
@@ -248,6 +276,8 @@ export function createCodingActor(
     const status = rt.state.turnStatus;
     const legacy = !task && rt.state.subagentInbox?.taskActorId === rt.actorId;
     if ((!task && !legacy) || (status !== "completed" && status !== "cancelled" && status !== "failed")) return false;
+    const customSummary = options.adapter?.delegationSummary?.(rt);
+    if (options.adapter?.delegationSummary && customSummary === undefined) return false;
     const entries = await rt.readEntries({ limit: 100 });
     const failure = [...entries].reverse().find((entry) => entry.kind === "common.system_note" &&
       entry.data && typeof entry.data === "object" && !Array.isArray(entry.data) &&
@@ -260,10 +290,10 @@ export function createCodingActor(
       entry.data && typeof entry.data === "object" && !Array.isArray(entry.data) && entry.data.turnId === rt.state.turnId);
     const data = last?.data;
     const blocks = data && typeof data === "object" && !Array.isArray(data) ? data.content : null;
-    const summary = Array.isArray(blocks) ? blocks.flatMap((block) => {
+    const summary = customSummary ?? (Array.isArray(blocks) ? blocks.flatMap((block) => {
       if (!block || typeof block !== "object" || Array.isArray(block)) return [];
       return block.type === "text" && typeof block.text === "string" ? [block.text] : [];
-    }).join("\n") : "";
+    }).join("\n") : "");
     const failureMessage = typeof failure?.detail?.message === "string" ? failure.detail.message : undefined;
     if (!task) {
       await rt.commit({ terminal: true, terminalResult: terminalResult(
@@ -324,6 +354,18 @@ export function createCodingActor(
     startWithPendingTools: boolean,
   ): Promise<void> {
     const registry = buildToolRegistry(baseTools, rt.extensions);
+    async function finishAtAdapterBoundary() {
+      const turnId = rt.state.activeTurnId;
+      if (!turnId || !options.adapter?.endTurn?.(rt)) return false;
+      const transition = turnTransition(rt.state, turnId, "completed");
+      await rt.commit({
+        controlState: { ...transition.controlState, phase: "idle", activeTurnId: null,
+          activeAssistantEntryId: null, activeTurnSteps: 0 },
+        appendEntries: [transition.entry],
+      });
+      await finishDelegatedTask(rt);
+      return true;
+    }
     let loadedFingerprint: string | undefined;
     const readOnlyTools = new Set(
       registry.list().filter((t) => t.readOnly).map((t) => t.definition.name),
@@ -341,6 +383,7 @@ export function createCodingActor(
       let runToolsFirst = startWithPendingTools && rt.state.pendingToolCalls.length > 0;
 
       for (;;) {
+        if (!rt.state.pendingToolCalls.length && await finishAtAdapterBoundary()) return;
         if (rt.state.delegatedTask?.modelProfileRejected) throw new Error("Invalid explicit delegated model profile at spawn.");
         const grants = await rt.kernel.actors.capabilities();
         const pinned = rt.state.delegatedTask?.modelProfile;
@@ -411,11 +454,13 @@ export function createCodingActor(
             outputLimit: options.outputLimit,
             collectMultipleTraps: options.collectMultipleTraps,
             trapBarrierMode,
+            endAfterTool: (callId) => options.adapter?.endTurn?.(rt) === callId,
             onCallStart: (id) => {
               activeCallId = id;
             },
           });
           if (queueStatus !== "done") return;
+          if (await finishAtAdapterBoundary()) return;
           await drainAndCommitSteers(rt);
         }
 
@@ -569,14 +614,15 @@ export function createCodingActor(
           return;
         }
 
-        const modelIdempotencyKey = `model:${rt.headEntryId ?? "root"}:${rt.state.turnCount}`;
+        const modelIdempotencyKey = `model:${options.adapter?.retryModelOnResume ? `${rt.kernel.epoch}:` : ""}${rt.headEntryId ?? "root"}:${rt.state.turnCount}`;
         const { callId, response } = await invokeModel(rt, profile, {
           ...modelReq,
           ...(outputLimit !== undefined ? { maxTokens: outputLimit } : {}),
           ...(rt.state.reasoningEffort ? { reasoningEffort: rt.state.reasoningEffort } : {}),
         }, {
           idempotencyKey: modelIdempotencyKey,
-          stream: true,
+          stream: options.adapter?.emitModelDeltas !== false,
+          emitDeltas: options.adapter?.emitModelDeltas,
           onStart: (id) => {
             activeCallId = id;
           },
@@ -657,6 +703,7 @@ export function createCodingActor(
           outputLimit: options.outputLimit,
           collectMultipleTraps: options.collectMultipleTraps,
           trapBarrierMode,
+          endAfterTool: (callId) => options.adapter?.endTurn?.(rt) === callId,
           onCallStart: (id) => {
             activeCallId = id;
           },
@@ -666,6 +713,7 @@ export function createCodingActor(
           return;
         }
 
+        if (await finishAtAdapterBoundary()) return;
         await drainAndCommitSteers(rt);
       }
 
@@ -776,8 +824,8 @@ export function createCodingActor(
   return {
     initialState(): CodingControlState {
       return {
-        protocol: CODING_PROTOCOL_ID,
-        traits: [...CODING_TRAITS],
+        protocol: options.adapter?.identity?.protocol ?? CODING_PROTOCOL_ID,
+        traits: [...(options.adapter?.identity?.traits ?? CODING_TRAITS)],
         schemaVersion: 1,
         modelProfile,
         phase: "idle",
@@ -833,9 +881,14 @@ export function createCodingActor(
 
     async onBeforeIdlePark(rt) {
       await settleStagedCompactionBeforePark(rt);
+      let input: ChannelMessage | undefined;
+      while (!rt.state.activeTurnId && (input = await options.adapter?.takeIdleInput?.(rt))) {
+        await this.onMessage(input, rt);
+      }
     },
 
     async onResume(rt: RuntimeHandle<CodingControlState>): Promise<void> {
+      await options.adapter?.onReady?.(rt);
       await discardStagedCompaction(rt);
       if (await finishDelegatedTask(rt)) return;
       const traps = activePendingTraps(rt.state);
@@ -855,6 +908,10 @@ export function createCodingActor(
       msg: ChannelMessage,
       rt: RuntimeHandle<CodingControlState>,
     ): Promise<void> {
+      const routed = await options.adapter?.routeInput?.(msg, rt);
+      if (routed === null) return;
+      if (routed) msg = routed.message;
+      const ackedSeqs = routed?.alreadyAcknowledged ? [] : [msg.seq];
       const payload = (msg.payload ?? {}) as Record<string, unknown>;
       const traps = activePendingTraps(rt.state);
       const pendingInteraction = rt.state.pendingInteraction ?? null;
@@ -899,7 +956,7 @@ export function createCodingActor(
 
       let delegatedTask = rt.state.delegatedTask;
       let delegationProfileError: string | undefined;
-      if (payload.kind === "user_msg" && msg.sender?.kind === "actor") {
+      if (!routed?.trustedNotification && payload.kind === "user_msg" && msg.sender?.kind === "actor") {
         const raw = payload.delegation;
         const delegation = raw && typeof raw === "object" && !Array.isArray(raw)
           ? raw as Record<string, unknown> : null;
@@ -930,7 +987,7 @@ export function createCodingActor(
             ...(pinnedProfile ? { modelProfile: pinnedProfile } : {}),
             ...(rejectedPin ? { modelProfileRejected: true } : {}) };
         } else if (delegatedTask) { await rt.commit({ ackedSeqs: [msg.seq] }); return; }
-      } else if (delegatedTask && msg.priority !== "control") {
+      } else if (!routed?.trustedNotification && delegatedTask && msg.priority !== "control") {
         await rt.commit({ ackedSeqs: [msg.seq] });
         return;
       }
@@ -1025,6 +1082,20 @@ export function createCodingActor(
         );
         const registry = buildToolRegistry(baseTools, rt.extensions);
         const tool = registry.get(target.toolName);
+        if (decision === "approve" && tool?.retryOnApproval) {
+          // Compound tools resume with the original key, not merely the result of one nested syscall.
+          const state = {
+            ...rt.state, pendingTrap: remainingTraps[0] ?? null, pendingTraps: remainingTraps,
+            phase: remainingTraps.length ? "awaiting_trap" as const : "running" as const,
+          };
+          if (remainingTraps.length) {
+            await rt.parkForTraps(remainingTraps, { mode: "all", patch: { controlState: state, ackedSeqs: [msg.seq] } });
+          } else {
+            await rt.commit({ controlState: state, ackedSeqs: [msg.seq] });
+            await runCodingLoop(rt, true);
+          }
+          return;
+        }
         let activeCallId: string | undefined;
 
         const appendEntries: DraftEntryInput[] = [];
@@ -1210,10 +1281,14 @@ export function createCodingActor(
       }
 
       const turnId = wasPreempted ? createTurnId() : (rt.state.activeTurnId ?? createTurnId());
-      const preemptedState = wasPreempted ? await reclaimTurnChildren(rt, rt.state.activeTurnId) : rt.state;
+      const admissionState = routed?.controlState ?? rt.state;
+      const preemptedState = wasPreempted
+        ? { ...await reclaimTurnChildren(rt, rt.state.activeTurnId),
+            ...(routed?.controlState ? { extensionState: admissionState.extensionState } : {}) }
+        : admissionState;
       const preemptedTurn = wasPreempted && rt.state.activeTurnId
         ? turnTransition(preemptedState, rt.state.activeTurnId, "cancelled") : null;
-      const transition = turnTransition(preemptedTurn?.controlState ?? rt.state, turnId, "streaming");
+      const transition = turnTransition(preemptedTurn?.controlState ?? admissionState, turnId, "streaming");
       const content = parseConversationUserContent(msg.payload);
       const expectedTurnId =
         typeof payload.expectedTurnId === "string" && payload.expectedTurnId
@@ -1277,7 +1352,8 @@ export function createCodingActor(
             },
           },
         ],
-        ackedSeqs: [msg.seq],
+        ackedSeqs,
+        ...(routed?.events ? { events: routed.events } : {}),
       });
 
       await runCodingLoop(rt, false);

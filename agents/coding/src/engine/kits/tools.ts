@@ -74,6 +74,7 @@ export interface ExecuteToolBatchOptions {
    * the first trap. Default: false (safe sequential barrier unless caller opts in).
    */
   readonly collectMultipleTraps?: boolean;
+  readonly endAfterTool?: (toolCallId: string) => boolean;
   readonly onCallStart?: (callId: string, call: ToolBatchCall) => void;
   readonly onToolComplete?: (result: ToolExecResult) => void | Promise<void>;
 }
@@ -335,6 +336,13 @@ export async function executeToolBatch<TControl extends CommonControlState>(
     i++;
     if (item.kind === "result") {
       completed.push(item.result);
+      if (item.result.ok && options.endAfterTool?.(current.toolCallId)) {
+        for (const call of calls.slice(i)) {
+          completed.push({toolCallId:call.toolCallId,toolName:call.toolName,ok:false,output:null,
+            error:"Skipped after the turn ended"});
+        }
+        break;
+      }
     } else if (item.kind === "suspend") {
       suspended.push(item.suspend);
       skipped.push(...calls.slice(i));
