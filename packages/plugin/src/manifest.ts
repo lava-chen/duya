@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { MarketplaceMetadataSchema } from "./marketplace.js";
 
 export const TrustTierSchema = z.enum([
   "declarative",
@@ -151,6 +152,8 @@ export const PluginManifestSchema = z.object({
   description: z.string().optional(),
   dependencies: z.array(PluginDependencySchema).optional(),
   optionalDependencies: z.array(PluginDependencySchema).optional(),
+  marketplace: MarketplaceMetadataSchema.optional(),
+  assets: z.object({ skillsDir: z.string().min(1).optional() }).optional(),
   agent: AgentManifestSchema.optional(),
   contracts: PluginContractsSchema.optional(),
   contributes: z
