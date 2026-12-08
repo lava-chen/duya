@@ -27,7 +27,25 @@ afterEach(cleanup);
 
 it("does not show Marketplace when the host has no catalog", () => {
   render(<PluginHub {...hubProps()} />);
-  expect(screen.queryByRole("button", { name: "Marketplace" })).not.toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: "Browse Marketplace" })).not.toBeInTheDocument();
+});
+
+it("switches between browsing and managing from the right of the search toolbar", async () => {
+  const list = vi.fn().mockResolvedValue([sandbox]);
+  render(<PluginHub {...hubProps()} marketplace={{ list, install: vi.fn() }} />);
+  const browse = screen.getByRole("button", { name: "Browse Marketplace", exact: true });
+  const toolbar = screen.getByRole("searchbox").closest(".duya-hub-toolbar");
+  expect(toolbar?.lastElementChild).toBe(browse);
+  expect(browse).not.toHaveAttribute("aria-pressed");
+  expect(within(screen.getByRole("group", { name: "Category" })).queryByRole("button", { name: "Browse Marketplace" })).not.toBeInTheDocument();
+  fireEvent.click(browse);
+  expect(await screen.findByRole("button", { name: "Details for Notes Panel" })).toBeInTheDocument();
+  const manage = within(toolbar as HTMLElement).getByRole("button", { name: "Manage", exact: true });
+  expect(toolbar?.lastElementChild).toBe(manage);
+  fireEvent.click(manage);
+  expect(screen.queryByRole("searchbox", { name: "Search the marketplace" })).not.toBeInTheDocument();
+  expect(within(toolbar as HTMLElement).getByRole("button", { name: "Browse Marketplace", exact: true })).toBeInTheDocument();
+  expect(list).toHaveBeenCalledTimes(1);
 });
 
 it("loads lazily, searches publishers, and installs only after explicit review", async () => {
@@ -36,7 +54,7 @@ it("loads lazily, searches publishers, and installs only after explicit review",
   const install = vi.fn().mockResolvedValue(undefined);
   render(<PluginHub {...props} marketplace={{ list, install }} marketplaceCanInstall />);
   expect(list).not.toHaveBeenCalled();
-  fireEvent.click(screen.getByRole("button", { name: "Marketplace" }));
+  fireEvent.click(screen.getByRole("button", { name: "Browse Marketplace" }));
   expect(await screen.findByRole("button", { name: "Details for Notes Panel" })).toBeInTheDocument();
   fireEvent.change(screen.getByRole("searchbox", { name: "Search the marketplace" }), { target: { value: "legacy labs" } });
   expect(screen.queryByRole("button", { name: "Details for Notes Panel" })).not.toBeInTheDocument();
@@ -60,7 +78,7 @@ it("loads lazily, searches publishers, and installs only after explicit review",
 it("shows a different installed version without offering to replace it", async () => {
   const install = vi.fn();
   render(<PluginHub {...hubProps()} marketplace={{ list: vi.fn().mockResolvedValue([skills]), install }} marketplaceCanInstall />);
-  fireEvent.click(screen.getByRole("button", { name: "Marketplace" }));
+  fireEvent.click(screen.getByRole("button", { name: "Browse Marketplace" }));
   fireEvent.click(await screen.findByRole("button", { name: "Details for Reference skills" }));
   const detail = screen.getByRole("region", { name: "Reference skills" });
   expect(within(detail).getByText("1.1.0")).toBeInTheDocument();
@@ -75,7 +93,7 @@ it("blocks installation remotely and preserves errors for a retry", async () => 
   const install = vi.fn().mockRejectedValueOnce(new Error("Release hash mismatch")).mockResolvedValue(undefined);
   const marketplace = { list: vi.fn().mockResolvedValue([sandbox]), install };
   const { rerender } = render(<PluginHub {...props} marketplace={marketplace} />);
-  fireEvent.click(screen.getByRole("button", { name: "Marketplace" }));
+  fireEvent.click(screen.getByRole("button", { name: "Browse Marketplace" }));
   fireEvent.click(await screen.findByRole("button", { name: "Details for Notes Panel" }));
   const detail = screen.getByRole("region", { name: "Notes Panel" });
   const button = within(detail).getByRole("button", { name: "Install" });
@@ -93,7 +111,7 @@ it("blocks installation remotely and preserves errors for a retry", async () => 
 it("shows a catalog error and retries without remounting the Plugin Hub", async () => {
   const list = vi.fn().mockRejectedValueOnce(new Error("Catalog unavailable")).mockResolvedValueOnce([sandbox]);
   render(<PluginHub {...hubProps()} marketplace={{ list, install: vi.fn() }} />);
-  fireEvent.click(screen.getByRole("button", { name: "Marketplace" }));
+  fireEvent.click(screen.getByRole("button", { name: "Browse Marketplace" }));
   expect(await screen.findByRole("alert")).toHaveTextContent("Catalog unavailable");
   fireEvent.click(screen.getByRole("button", { name: "Retry" }));
   expect(await screen.findByRole("button", { name: "Details for Notes Panel" })).toBeInTheDocument();
@@ -105,7 +123,7 @@ it("does not start a second install while the selected release is downloading", 
   const install = vi.fn(() => downloading);
   const props = hubProps();
   render(<PluginHub {...props} marketplace={{ list: vi.fn().mockResolvedValue([sandbox]), install }} marketplaceCanInstall />);
-  fireEvent.click(screen.getByRole("button", { name: "Marketplace" }));
+  fireEvent.click(screen.getByRole("button", { name: "Browse Marketplace" }));
   fireEvent.click(await screen.findByRole("button", { name: "Details for Notes Panel" }));
   const detail = screen.getByRole("region", { name: "Notes Panel" });
   const button = within(detail).getByRole("button", { name: "Install" });
@@ -124,7 +142,7 @@ it("puts one package in every applicable facet and preserves its facet, search, 
     contributions: ["ui", "harness", "skill", "theme", "provider", "mcp"] as const,
   };
   render(<PluginHub {...hubProps()} marketplace={{ list: vi.fn().mockResolvedValue([sandbox, legacy, skills, mixed]), install: vi.fn() }} />);
-  fireEvent.click(screen.getByRole("button", { name: "Marketplace" }));
+  fireEvent.click(screen.getByRole("button", { name: "Browse Marketplace" }));
   await screen.findByRole("button", { name: "Details for Workbench Suite" });
   const facets = screen.getByRole("group", { name: "Marketplace contributions" });
   expect(within(facets).getByRole("button", { name: "All" })).toHaveAttribute("aria-pressed", "true");
@@ -164,7 +182,7 @@ it("renders the reviewed README inline without loading images, activating links,
       "[Project website](https://invalid.example/)\n\n<img src='https://invalid.example/pixel.png'>",
   };
   render(<PluginHub {...hubProps()} marketplace={{ list: vi.fn().mockResolvedValue([withReadme]), install: vi.fn() }} />);
-  fireEvent.click(screen.getByRole("button", { name: "Marketplace" }));
+  fireEvent.click(screen.getByRole("button", { name: "Browse Marketplace" }));
   fireEvent.click(await screen.findByRole("button", { name: "Details for Notes Panel" }));
   const readme = screen.getByRole("region", { name: "README" });
   expect(within(readme).getByRole("heading", { name: "Quick start" })).toBeVisible();

@@ -189,6 +189,10 @@ export function PluginHub({ zh, connected, connecting, refreshing, plugins, open
           onClick={() => category === "mcp" ? setMcpRevision(value => value + 1) : setSkillRevision(value => value + 1)}>
         <Icon name="refresh" size="sm" />{t("Refresh", "刷新")}
       </Button>}
+    {marketplace && <Button className="duya-hub-primary"
+      onClick={() => setCategory(category === "marketplace" ? "plugins" : "marketplace")}>
+      {category === "marketplace" ? t("Manage", "管理") : t("Browse Marketplace", "浏览市场")}
+    </Button>}
   </>} filters={<>
     <div className="duya-hub-filter-group" role="group" aria-label={t("Category", "分类")}>
       <Menu placement="bottom-start" label={t("Filter by source", "按来源筛选")}
@@ -199,10 +203,6 @@ export function PluginHub({ zh, connected, connecting, refreshing, plugins, open
         ["plugins", t("Plug-ins", "插件")], ["harnesses", "Agent Harness"], ["mcp", "MCP"], ["skills", t("Skills", "技能")],
       ] as const).map(([key, label]) => <Button key={key} className="duya-hub-chip" aria-pressed={category === key} onClick={() => setCategory(key)}>{label}</Button>)}
     </div>
-    {marketplace && <Button className="duya-hub-chip" aria-pressed={category === "marketplace"}
-      onClick={() => setCategory(category === "marketplace" ? "plugins" : "marketplace")}>
-      {category === "marketplace" ? t("Manage", "管理") : t("Marketplace", "插件市场")}
-    </Button>}
     <Menu label={activeFilters ? t("View options (filtered)", "视图选项（已筛选）") : t("View options", "视图选项")} icon="listFilter" placement="bottom-end">
       {pluginCategory && <>
         <MenuSubmenu label={t("Group by", "分组方式")} placement="left-start">
