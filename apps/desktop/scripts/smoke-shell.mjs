@@ -485,7 +485,41 @@ try {
           console.log("PASS embedded plug-in: Web under product CSP, Coding panel, sidebar, and theme");
           if (pptSmoke) {
             await verifyPresentation(page);
-            console.log("PASS Web Presentation: installed bundle, page decode, paging and revised snapshot under product CSP");
+            const pane = page.getByRole("region", { name: "Presentation preview" });
+            // Emulate the browser's user-approved read handle with exact, real proof artifacts.
+            // The production renderer never receives this test-only binding.
+            let activeProof = "first";
+            const proofFiles = new Map();
+            for (const label of ["first", "next"]) {
+              const folder = path.join(pptSmoke, label);
+              const relative = await fs.readdir(folder, { recursive: true, withFileTypes: true });
+              const files = new Map();
+              for (const entry of relative.filter(item => item.isFile())) {
+                const source = path.join(entry.parentPath, entry.name);
+                files.set(path.relative(folder, source), Array.from(await fs.readFile(source)));
+              }
+              proofFiles.set(label, files);
+            }
+            await page.exposeFunction("readPresentationProof", relative => proofFiles.get(activeProof).get(relative) ?? null);
+            await page.evaluate(() => {
+              const directory = prefix => ({
+                getDirectoryHandle: async segment => directory(prefix + segment + "/"),
+                getFileHandle: async segment => ({ getFile: async () => {
+                  const bytes = await window.readPresentationProof(prefix + segment);
+                  if (!bytes) throw new Error("Missing test artifact");
+                  return new File([Uint8Array.from(bytes)], segment);
+                } }),
+              });
+              window.showDirectoryPicker = async () => directory("");
+            });
+            await pane.getByRole("button", { name: "Open preview folder" }).click();
+            const slide = pane.locator("img");
+            await expect.poll(() => slide.evaluate(img => img.complete && img.naturalWidth > 0)).toBe(true);
+            const old = await slide.getAttribute("src");
+            activeProof = "next";
+            await expect(slide).not.toHaveAttribute("src", old);
+            await expect.poll(() => slide.evaluate(img => img.complete && img.naturalWidth > 0)).toBe(true);
+            console.log("PASS Web Presentation: installed bundle, paging, snapshot update and live folder refresh under product CSP");
           }
         } finally {
           await browser?.close();
