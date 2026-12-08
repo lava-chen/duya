@@ -226,6 +226,41 @@ it("shows applied edit totals on the collapsed tool group and opens a unified sn
   expect(screen.queryByText(/"bytes"/)).toBeNull();
 });
 
+it("shows batch edit totals and labels independent diff hunks", () => {
+  const projection=createInitialProjection("actor",CODING_PROTOCOL_ID,"ACTIVE",[...CODING_TRAITS]);
+  const [turn,result]=fixture();
+  projection.entries=[
+    {...turn,data:{kind:"conversation.assistant_turn",content:[{type:"tool_use",name:"edit",id:"batch",
+      input:{path:"/workspace/edits.md",edits:[{oldText:"old first",newText:"new first"},{oldText:"old second",newText:"new second"}]},
+    }]}},
+    {...result,data:{kind:"conversation.tool_result",toolCallId:"batch",toolName:"edit",ok:true,output:{replacements:2}}},
+  ];
+  const {container}=render(<UiSessionTimeline projection={projection} activated={activateUi({})} />);
+  const group=container.querySelector<HTMLElement>("[data-duya-tool-run] > details > summary")!;
+  expect(within(group).getByText("+2")).toBeTruthy();
+  expect(within(group).getByText("−2")).toBeTruthy();
+  fireEvent.click(group);
+  fireEvent.click(screen.getByText("Edited",{exact:true}).closest("summary")!);
+  const diff=screen.getByRole("region",{name:"Edit diff (snippet line numbers)"});
+  expect(within(diff).getByText("Edit 1")).toBeTruthy();
+  expect(within(diff).getByText("Edit 2")).toBeTruthy();
+});
+
+it("does not claim bytes were written for an unchanged replacement", () => {
+  const projection=createInitialProjection("actor",CODING_PROTOCOL_ID,"ACTIVE",[...CODING_TRAITS]);
+  const [turn,result]=fixture();
+  projection.entries=[
+    {...turn,data:{kind:"conversation.assistant_turn",content:[{type:"tool_use",name:"write",id:"same",
+      input:{path:"/workspace/same.txt",mode:"replace",data:"unchanged"},
+    }]}},
+    {...result,data:{kind:"conversation.tool_result",toolCallId:"same",toolName:"write",ok:true,output:{changed:false}}},
+  ];
+  const {container}=render(<UiSessionTimeline projection={projection} activated={activateUi({})} />);
+  const group=container.querySelector<HTMLElement>("[data-duya-tool-run] > details > summary")!;
+  expect(within(group).getByText("1 unchanged")).toBeTruthy();
+  expect(within(group).queryByText("+1")).toBeNull();
+});
+
 it("counts lines written on the row and group without claiming a net diff", () => {
   const projection = createInitialProjection("actor", CODING_PROTOCOL_ID, "ACTIVE", [...CODING_TRAITS]);
   const [turn, result] = fixture();

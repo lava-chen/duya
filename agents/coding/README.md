@@ -60,6 +60,34 @@ For new sessions, use `--profile workspace|read_only|strict|host` and repeat `--
 
 In the TUI, open `/permission` and choose `ask` or `auto-approve`. The command is available before the first prompt. The client updates the current session's shell and MCP grants in one Kernel transaction, and subsequent calls use the new policy. A command that is already running continues under its original decision. Pending approval requests can still be approved or denied in the TUI.
 
+Use `read` for a text excerpt: choose a 1-based inclusive line range, a
+0-based byte offset at a UTF-8 boundary, or a saved `nextCursor` for the same
+path. The Kernel returns bounded pages with the actual range and EOF status;
+after a file changes, start a fresh read instead of joining pages from two
+versions. Long lines can continue through the cursor without needing shell
+access. Binary pages return metadata, not Base64. Line totals are only
+reported when known, and direct seeks into very large files are bounded.
+
+Pass the exact `version` from Read to `edit` (also Coordinator's `edit_file`).
+The Kernel reads the full matching UTF-8 version, then guards the write against
+concurrent changes and keeps the file's ordinary permission bits. Supply exact,
+unique `oldText` and explicit `newText` (empty only for deletion), or an
+`edits` array of up to 16 non-overlapping changes against the same original.
+No partial batch writes occur. Failure clues are bounded; the tool never
+writes a fuzzy match. Native approvals retain the planned version and bytes.
+This path requires support for versioned edit snapshots and regular UTF-8
+files up to 1 MiB; it does not edit through symlinks or use the shell.
+
+Write creates a new UTF-8 file by default. It never silently replaces an
+existing file. To intentionally rewrite the whole file, use `mode: "replace"`
+and the exact `version` returned by Read; if the file changes before the write
+or during approval, the replacement is rejected. An empty file requires
+explicit `data: ""`. Coding and Coordinator share this behavior and a 1 MiB
+text limit. Use Edit for local changes; for mechanical bulk changes, preview a
+formatter or script's scope and verify the diff. Do not treat Shell as a
+fallback for version conflicts, permission denials, or the Edit size limit.
+
+
 ## Background Bash
 
 `bash` normally waits for the command and returns its output. With `background: true`, the same sandbox and approval rules apply, but the tool returns a Kernel job ID, status, and a starting log cursor instead of waiting for completion. Background jobs require a local sandbox.
@@ -172,3 +200,33 @@ the bound tool version again before sending the arguments to the provider.
 This path works without native model tool search. Fixed model-tool definitions
 avoid a prefix change at discovery time; actual prompt cache reuse depends on the
 model endpoint, history, and cache state.
+
+Grep and Coordinator's `search_files` share a read-only workspace search. Give
+a narrow path when possible. Hits include line numbers and compact excerpts;
+use Read for exact surrounding lines. `partial: true` means the scan or result
+was incomplete, not that unmatched text is absent. Directory searches skip
+common dependency/build directories and special filesystem entries; the tool
+does not interpret `.gitignore`. It requires a Kernel or worker that supports
+text-page reads and does not need a shell or an installed `rg`.
+
+Glob uses the same paginated directory walk as Grep, without opening files.
+A bare pattern such as `package.json` matches names at any level; a pattern
+with a slash such as `src/**/*.ts` is anchored to the search root. `*` and `?`
+stay within one component; a whole `**` component can span zero or more
+directories. A partial result includes a reason. The walk does not snapshot the entire workspace. Versioned directory pages stop
+on mutation rather than mixing old and new pages; older providers are marked
+partial when their directory results span multiple unversioned pages.
+
+Use Glob with `mode: "fuzzy"` to find a file by an approximate name or path.
+It ranks only the files visited within the scan budget and preserves partial
+status; it is not a content search. Use Grep with `mode: "files"` for one hit
+per file (paths only). It stops reading a file after finding a match, so it
+does not classify that file's unread suffix. The default line mode still
+returns line numbers and excerpts for verification.
+
+Grep (including Coordinator's `search_files`) accepts an optional `glob`
+before files are opened. For example, search with `path: "/workspace"` and
+`glob: "agents/coding/src/**/*.ts"` to limit a text query to that source tree.
+The same pattern syntax applies as in Glob. Results describe that scope, not
+the whole project. Run `npm run eval:grep-filter` for a deterministic real
+Kernel comparison on a read-only snapshot of Duya project files.

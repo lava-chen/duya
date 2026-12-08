@@ -223,7 +223,9 @@ describe("Sovereign @duya/agent-coding actor", () => {
             call_id: "fs_read_1",
             effect_status: "confirmed",
             trap_id: null,
-            output: { data: "export const a = 1;", etag: "etag_1" },
+            output: args.text_page
+              ? { kind: "text_page", mode: "line", encoding: "utf8", data: "export const a = 1;", eof: true, start_line: 1, end_line: 1 }
+              : { data: "export const a = 1;", etag: "etag_1" },
           };
         }
         if (resource === "/process" && action === "run") {
@@ -724,9 +726,9 @@ describe("Sovereign @duya/agent-coding actor", () => {
           const p = String(args.path ?? "");
           const body =
             p.endsWith("f1.ts")
-              ? Array.from({ length: 140 }, (_, i) => `F1_PAYLOAD_${i}`).join("\n")
+              ? Array.from({ length: 140 }, (_, i) => `${i + 1}: F1_PAYLOAD_${i}`).join("\n")
               : p.endsWith("f2.ts")
-                ? Array.from({ length: 110 }, (_, i) => `F2_PAYLOAD_${i}`).join("\n")
+                ? Array.from({ length: 110 }, (_, i) => `${i + 1}: F2_PAYLOAD_${i}`).join("\n")
                 : p.endsWith("f3.ts")
                   ? "TAIL_F3_CONTENT"
                   : "TAIL_F4_CONTENT";
@@ -734,7 +736,9 @@ describe("Sovereign @duya/agent-coding actor", () => {
             call_id: `fs_${p}`,
             effect_status: "confirmed",
             trap_id: null,
-            output: { data: body, etag: "etag_1" },
+            output: args.text_page
+              ? { kind: "text_page", mode: "line", encoding: "utf8", data: body, eof: true, start_line: 1, end_line: body.split("\n").length }
+              : { data: body, etag: "etag_1" },
           };
         }
         throw new Error(`Unexpected invoke ${resource}:${action}`);

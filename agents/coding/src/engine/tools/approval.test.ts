@@ -20,7 +20,7 @@ describe("composite read approvals", () => {
             await approval;
           }
           if (action === "readdir") return { output: { entries: [{ name: "test.txt", kind: "file" }] } };
-          return { output: { data: "needle" } };
+          return { output: { kind: "text_page", mode: "byte", encoding: "utf8", offset: 0, version: "v1", scanned_bytes: 6, eof: true, data: "needle" } };
         },
       },
     } as unknown as ToolInvokeContext;

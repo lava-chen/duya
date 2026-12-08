@@ -42,7 +42,8 @@ export type Project = {
   toolBatch?: {
     assistantId: string;
     results: Record<string, JsonValue>;
-    preparedEdit?: {key:string;args:JsonValue};
+    preparedWrite?: {key:string;kind:"replace";args:JsonValue};
+    preparedEdit?: {key:string;args:JsonValue;replacements?:number};
     stopIntents?: string[];
   };
 };

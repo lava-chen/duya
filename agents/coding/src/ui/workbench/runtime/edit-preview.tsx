@@ -2,7 +2,7 @@ import React from "react";
 import { changedSpan } from "../../diff-text";
 import styles from "./tool-groups.module.css";
 
-export function editPreview(input: Record<string, unknown> | undefined) {
+function previewSingle(input: Record<string, unknown> | undefined) {
   if (typeof input?.oldText !== "string" || typeof input.newText !== "string"
     || input.oldText === input.newText || input.oldText.length + input.newText.length > 128_000) return;
   const lines = (text: string) => text ? text.replace(/\r\n/g, "\n").replace(/\n$/, "").split("\n") : [];
@@ -53,7 +53,28 @@ export function editPreview(input: Record<string, unknown> | undefined) {
   return { changes, additions, removals, exact, written: undefined as number | undefined };
 }
 
-type Preview = NonNullable<ReturnType<typeof editPreview>>;
+type SinglePreview = NonNullable<ReturnType<typeof previewSingle>>;
+type Preview = SinglePreview & {hunks?: Array<{number:number;changes:SinglePreview["changes"]}>};
+
+export function editPreview(input: Record<string,unknown> | undefined): Preview | undefined {
+  if (!Array.isArray(input?.edits)) return previewSingle(input);
+  if (input.edits.length < 1 || input.edits.length > 16) return;
+  const hunks: NonNullable<Preview["hunks"]> = [];
+  let additions=0,removals=0,exact=true,snippetChars=0;
+  for (const [i,entry] of input.edits.entries()) {
+    if (!entry || typeof entry.oldText!=="string" || typeof entry.newText!=="string") return;
+    snippetChars+=entry.oldText.length+entry.newText.length;
+    if(snippetChars>128_000) return;
+    const preview=previewSingle(entry);
+    if(!preview) continue;
+    hunks.push({number:i+1,changes:preview.changes});
+    additions+=preview.additions;
+    removals+=preview.removals;
+    exact&&=preview.exact;
+  }
+  if(!hunks.length) return;
+  return {hunks,changes:hunks.flatMap(h=>h.changes),additions,removals,exact,written:undefined};
+}
 
 export function writePreview(data: unknown): Preview | undefined {
   if (typeof data !== "string") return;
@@ -86,14 +107,24 @@ export function EditPreview({ preview, path, open, zh, write }: {
     </div>;
   }
   const maxLines = 180;
+  let budget=maxLines;
   return <div className={styles.editPreview}>
     {path && (open
       ? <button type="button" className={styles.fileLink} onClick={open} title={path}>{path}</button>
       : <div className={styles.editPath} title={path}>{path}</div>)}
     <div className={styles.editDiff} role="region" tabIndex={0}
       aria-label={write ? (zh ? "写入内容" : "Written content") : (zh ? "编辑差异（片段行号）" : "Edit diff (snippet line numbers)")}>
-      {preview.changes.slice(0, maxLines).map(({ value, line: number, type, peer }, i) =>
-        <React.Fragment key={i}>{line(value, number, type, peer)}</React.Fragment>)}
+      {preview.hunks ? preview.hunks.map(hunk=>{
+        if(budget<=0) return null;
+        const rows=hunk.changes.slice(0,budget);
+        budget-=rows.length;
+        return <React.Fragment key={hunk.number}>
+          <div className={styles.editPath}>{zh ? `第 ${hunk.number} 处改动` : `Edit ${hunk.number}`}</div>
+          {rows.map(({value,line:number,type,peer},i)=>
+            <React.Fragment key={i}>{line(value,number,type,peer)}</React.Fragment>)}
+        </React.Fragment>;
+      }) : preview.changes.slice(0,maxLines).map(({value,line:number,type,peer},i)=>
+        <React.Fragment key={i}>{line(value,number,type,peer)}</React.Fragment>)}
     </div>
     {(!preview.exact || preview.changes.length > maxLines) &&
       <div className={styles.editPath}>{write ? (zh ? "仅显示部分内容" : "Showing partial content") : (zh ? "仅显示部分变更" : "Showing a partial diff")}</div>}

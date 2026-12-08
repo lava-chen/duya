@@ -1,26 +1,107 @@
-import {
-  isCancelledError,
-  type ToolDefinition,
-  type ToolExecOutcome,
-  type ToolInvokeContext,
-} from "../shared.js";
-import { subcallKey } from "./invoke-key.js";
+import { isCancelledError, type ToolDefinition, type ToolExecOutcome } from "../shared.js";
 import { globCapability } from "./filesystem.js";
+import { createWorkspaceScan, validateWorkspaceSearchPath, walkWorkspaceFiles,
+  type WalkReason, type WorkspaceKernel, type WorkspaceWalkOptions } from "./workspace-walk.js";
 
-const IGNORED_DIRS = new Set([".git", "node_modules", "dist", "target", ".next"]);
+import { compileWorkspaceGlob, MAX_WORKSPACE_GLOB, normalizeWorkspaceGlob } from "./workspace-glob.js";
+const MAX_RESULTS = 1000;
+const DEFAULT_RESULTS = 200;
+const MAX_OUTPUT_BYTES = 8192;
 
-function globToRegExp(pattern: string): RegExp {
-  const escaped = pattern
-    .replace(/[.+^${}()|[\]\\]/g, "\\$&")
-    .replace(/\*\*\//g, "(?:.*/)?")
-    .replace(/\*\*/g, ".*")
-    .replace(/\*/g, "[^/]*")
-    .replace(/\?/g, "[^/]");
-  return new RegExp(`^${escaped}$`);
+type RankedPath = { path: string; score: number };
+
+function fuzzyScorer(query: string) {
+  const lower = query.toLowerCase();
+  const chars = Array.from(lower);
+  function quality(candidate: string) {
+    if (candidate === lower) return 4_000_000;
+    const contiguous = candidate.indexOf(lower);
+    if (contiguous === 0) return 3_000_000;
+    if (contiguous > 0) return 2_000_000 - Math.min(contiguous, 999_999);
+    let index = 0, first = -1, position = 0;
+    for (const c of candidate) {
+      if (c === chars[index]) {
+        if (first < 0) first = position;
+        if (++index === chars.length) return 1_000_000 - Math.min(999_999, (position - first) * 16 + first);
+      }
+      position++;
+    }
+    return undefined;
+  }
+  return (relative: string, name: string): number | undefined => {
+    // A name match outranks a directory-only match; slashes express path intent.
+    const basename = lower.includes("/") ? undefined : quality(name.toLowerCase());
+    return basename !== undefined ? basename + 8_000_000 : quality(relative.toLowerCase());
+  };
 }
 
-function joinVirtualPath(dir: string, name: string): string {
-  return dir.endsWith("/") ? `${dir}${name}` : `${dir}/${name}`;
+function compareRank(a: RankedPath, b: RankedPath) {
+  return b.score - a.score || a.path.length - b.path.length || (a.path < b.path ? -1 : a.path > b.path ? 1 : 0);
+}
+
+function retainRanked(ranked: RankedPath[], item: RankedPath, limit: number) {
+  let lo = 0, hi = ranked.length;
+  while (lo < hi) {
+    const mid = (lo + hi) >>> 1;
+    if (compareRank(ranked[mid]!, item) <= 0) lo = mid + 1;
+    else hi = mid;
+  }
+  if (lo >= limit) return;
+  ranked.splice(lo, 0, item);
+  if (ranked.length > limit) ranked.pop();
+}
+
+export async function globWorkspace(kernel: WorkspaceKernel, input: Record<string, unknown>, opts: WorkspaceWalkOptions = {}) {
+  const mode = input.mode === undefined ? "glob" : input.mode;
+  if (mode !== "glob" && mode !== "fuzzy") throw new Error("mode must be glob or fuzzy");
+  const pattern = normalizeWorkspaceGlob(input.pattern,"pattern",mode === "fuzzy");
+  const root = validateWorkspaceSearchPath(input.path, opts.defaultRoot);
+  const maxResults = input.maxResults === undefined ? DEFAULT_RESULTS : input.maxResults;
+  if (typeof maxResults !== "number" || !Number.isInteger(maxResults) || maxResults < 1 || maxResults > MAX_RESULTS) {
+    throw new Error(`maxResults must be an integer from 1 to ${MAX_RESULTS}`);
+  }
+  const matcher = mode === "glob" ? compileWorkspaceGlob(pattern) : undefined;
+  const score = mode === "fuzzy" ? fuzzyScorer(pattern) : undefined;
+  const ranked: RankedPath[] = [];
+  let fuzzyCount = 0;
+  const matches: string[] = [];
+  const reasons = new Set<WalkReason | "result_limit" | "output_budget">();
+  // Budget includes root/pattern strings (which may expand when JSON-escaped).
+  const base = Buffer.byteLength(JSON.stringify({root, pattern, matches, partial:false,truncated:false}));
+  if (base > MAX_OUTPUT_BYTES - 192) throw new Error("Search path or pattern is too large to return");
+  let bytes = base;
+  let stopped = false;
+  await walkWorkspaceFiles(root, createWorkspaceScan(kernel, opts), {
+    signal:opts.signal, canDescend: matcher?.canDescend, shouldStop: () => stopped,
+    onPartial: reason => { reasons.add(reason); },
+    visit(path, relative, name, parent) {
+      if (score) {
+        const rank = score(relative,name);
+        if (rank === undefined) return;
+        fuzzyCount++;
+        retainRanked(ranked,{path,score:rank},maxResults);
+        return;
+      }
+      if (!matcher?.matches(name,parent)) return;
+      const cost = Buffer.byteLength(JSON.stringify(path)) + 1;
+      if (matches.length >= maxResults) { reasons.add("result_limit"); stopped = true; }
+      else if (bytes + cost > MAX_OUTPUT_BYTES - 192) { reasons.add("output_budget"); stopped = true; }
+      else { matches.push(path); bytes += cost; }
+    },
+  });
+  if (score) {
+    // Don't stop at the first N fuzzy hits: a later page may have the exact name.
+    if (fuzzyCount > maxResults) reasons.add("result_limit");
+    for (const {path} of ranked) {
+      const cost = Buffer.byteLength(JSON.stringify(path)) + 1;
+      if (bytes + cost > MAX_OUTPUT_BYTES - 192) { reasons.add("output_budget"); break; }
+      matches.push(path);
+      bytes += cost;
+    }
+  }
+  const partial = reasons.size !== 0;
+  return {root, pattern, matches, partial, truncated:partial,
+    ...(mode === "fuzzy" ? {mode} : {}), ...(partial ? {reasons:[...reasons]} : {})};
 }
 
 export function createGlobTool(defaultRoot = "/workspace"): ToolDefinition {
@@ -29,69 +110,26 @@ export function createGlobTool(defaultRoot = "/workspace"): ToolDefinition {
     readOnly: true,
     definition: {
       name: "glob",
-      description:
-        "Find files under a mounted directory matching a glob pattern (e.g. '**/*.ts', 'src/*.json').",
+      description: "Find authorized regular files by path/name, not contents. Patterns with / are relative to the search root. A name without / matches at any depth. Supports *, ? and a whole-segment **. Use mode=fuzzy when you remember only part of the name; it ranks paths, not file contents. Skips common dependency/build directories (does not interpret .gitignore). If partial is true, narrow path or pattern.",
       inputSchema: {
-        type: "object",
+        type: "object", additionalProperties:false, required:["pattern"],
         properties: {
-          pattern: { type: "string", description: "Glob pattern relative to root" },
-          path: { type: "string", description: `Mounted root directory (default ${defaultRoot})` },
-          maxResults: { type: "integer", description: "Max matching file paths (default 200)" },
+          pattern: {type:"string",minLength:1,maxLength:MAX_WORKSPACE_GLOB,description:"Relative glob (e.g. src/**/*.ts) or approximate name/path in fuzzy mode (e.g. modsel)"},
+          path: {type:"string",minLength:1,maxLength:1024,description:"Absolute authorized directory. Omit to use the current workspace."},
+          mode: {type:"string",enum:["glob","fuzzy"],description:"Exact glob (default) or case-insensitive ranked file-name/path search."},
+          maxResults: {type:"integer",minimum:1,maximum:MAX_RESULTS,description:"Maximum number of paths (default 200); output is also byte-limited."},
         },
-        required: ["pattern"],
       },
     },
-    async execute(input, ctx: ToolInvokeContext): Promise<ToolExecOutcome> {
-      const pattern = String(input.pattern ?? "").trim();
-      const root = typeof input.path === "string" && input.path.trim() ? input.path.trim() : defaultRoot;
-      const maxResults = Math.max(1, Math.min(1000, Number(input.maxResults ?? 200)));
-      if (!pattern) {
-        return { kind: "done", ok: false, output: null, error: "pattern must be non-empty" };
-      }
-
-      const matcher = globToRegExp(pattern);
-      const matches: string[] = [];
-      const queue: Array<{ dir: string; rel: string; depth: number }> = [{ dir: root, rel: "", depth: 0 }];
-      const maxDepth = 16;
-
+    async execute(input, ctx): Promise<ToolExecOutcome> {
       try {
-        while (queue.length > 0 && matches.length < maxResults) {
-          const current = queue.shift()!;
-          const res = await ctx.kernel.invoke(
-            "/fs",
-            "readdir",
-            { path: current.dir },
-            { idempotencyKey: subcallKey(ctx.idempotencyKey, "readdir", current.dir), onStart: ctx.onStart },
-          );
-          const entries =
-            (res.output as { entries?: Array<{ name: string; kind: string }> } | null)?.entries ?? [];
-
-          for (const entry of entries) {
-            if (matches.length >= maxResults) break;
-            const relPath = current.rel ? `${current.rel}/${entry.name}` : entry.name;
-            const fullPath = joinVirtualPath(current.dir, entry.name);
-            if (entry.kind === "dir") {
-              if (!IGNORED_DIRS.has(entry.name) && current.depth < maxDepth) {
-                queue.push({ dir: fullPath, rel: relPath, depth: current.depth + 1 });
-              }
-            } else if (matcher.test(relPath) || matcher.test(entry.name)) {
-              matches.push(fullPath);
-            }
-          }
-        }
-        return {
-          kind: "done",
-          ok: true,
-          output: { root, pattern, matches, truncated: matches.length >= maxResults },
-        };
+        const output = await globWorkspace(ctx.kernel,input,{
+          defaultRoot, signal:ctx.abortSignal, idempotencyKey:ctx.idempotencyKey, onStart:ctx.onStart,
+        });
+        return {kind:"done",ok:true,output};
       } catch (err) {
-        if (isCancelledError(err)) throw err;
-        return {
-          kind: "done",
-          ok: false,
-          output: null,
-          error: err instanceof Error ? err.message : String(err),
-        };
+        if (isCancelledError(err) || ctx.abortSignal?.aborted) throw err;
+        return {kind:"done",ok:false,output:null,error:err instanceof Error ? err.message : String(err)};
       }
     },
   };

@@ -46,7 +46,23 @@ function makeToolCtx(files: Record<string, string>, dirs: Record<string, Array<{
           throw new Error("ENOTDIR");
         }
         if (action === "read") {
-          if (files[p] !== undefined) return { call_id: "fs_read", output: { data: files[p], etag: "e1" } };
+          if (files[p] !== undefined) {
+            const text = files[p];
+            const page = args.text_page as { start_line?: number; end_line?: number; max_lines: number; offset?: number } | undefined;
+            if (!page) return { call_id: "fs_read", output: { data: text, etag: "e1" } };
+            const lines = text.split("\n");
+            const first = page.start_line ?? 1;
+            const last = Math.min(lines.length, page.end_line ?? lines.length, first + page.max_lines - 1);
+            const offset = page.offset ?? 0;
+            return { call_id: "fs_read", output: {
+              kind: "text_page", encoding: "utf8", version: "v1", offset, scanned_bytes: Buffer.byteLength(text),
+              ...(page.offset === undefined ? {
+                mode: "line", data: lines.slice(first - 1, last).join("\n"), start_line: first, end_line: last,
+                eof: last === lines.length, ...(last < lines.length
+                  ? { next_cursor: `line:${last+1}` } : { total_lines: lines.length }),
+              } : { mode: "byte", data: text.slice(offset), eof: true }),
+            } };
+          }
           throw new Error("ENOENT");
         }
         throw new Error(`unexpected action ${action}`);
@@ -68,13 +84,13 @@ describe("applyCodingOutputLimit (L0.5 admission)", () => {
     expect(written.size).toBe(0);
     expect(String(out.output)).toContain("lines omitted");
   });
-  it("truncates line-wise to head 25 + pointer + tail 45 and writes artifact + .gitignore", async () => {
+  it("keeps ordinary tool artifact behavior unchanged", async () => {
     const { rt, written } = makeRuntime();
     const lines = Array.from({ length: 150 }, (_, i) => `line-${i + 1}`);
     const out = await applyCodingOutputLimit(
       {
         toolCallId: "call_001",
-        toolName: "bash",
+        toolName: "example_tool",
         ok: true,
         output: { stdout: lines.join("\n"), stderr: "", exit_code: 0 },
       },
@@ -97,10 +113,10 @@ describe("applyCodingOutputLimit (L0.5 admission)", () => {
     expect(artifact).toContain("line-50");
   });
 
-  it("exempts read tool from head/tail truncation", async () => {
+  it.each(["read", "read_file", "grep", "search_files", "glob"])("exempts paged %s from secondary truncation", async (toolName) => {
     const { rt, written } = makeRuntime();
     const longText = Array.from({ length: 200 }, (_, i) => `${i + 1}: const x${i} = ${i};`).join("\n");
-    const result = { toolCallId: "call_r1", toolName: "read", ok: true, output: { data: longText } };
+    const result = { toolCallId: "call_r1", toolName, ok: true, output: { data: longText } };
     const out = await applyCodingOutputLimit(result, rt);
     expect(out).toBe(result);
     expect(written.size).toBe(0);
@@ -120,13 +136,13 @@ describe("read & grep artifact inspection", () => {
     const page1 = await readTool.execute({ path: "/workspace/big.ts" }, ctx);
     expect(page1.kind).toBe("done");
     if (page1.kind === "done") {
-      const out = page1.output as { startLine: number; endLine: number; nextStartLine: number; totalLines: number; data: string };
+      const out = page1.output as { startLine: number; endLine: number; nextCursor: string; totalLines?: number; data: string };
       expect(out.startLine).toBe(1);
       expect(out.endLine).toBe(DEFAULT_READ_PAGE_LINES);
-      expect(out.nextStartLine).toBe(DEFAULT_READ_PAGE_LINES + 1);
-      expect(out.totalLines).toBe(500);
-      expect(out.data).toContain("1: src line 1");
-      expect(out.data).toContain("400: src line 400");
+      expect(out.nextCursor).toBe(`line:${DEFAULT_READ_PAGE_LINES + 1}`);
+      expect(out.totalLines).toBeUndefined();
+      expect(out.data).toContain("src line 1");
+      expect(out.data).toContain("src line 400");
     }
 
     // Even with a wide explicit range, artifact reads cap at ARTIFACT_READ_PAGE_LINES (150)
@@ -135,10 +151,10 @@ describe("read & grep artifact inspection", () => {
       ctx,
     );
     if (artPage.kind === "done") {
-      const out = artPage.output as { startLine: number; endLine: number; nextStartLine: number };
+      const out = artPage.output as { startLine: number; endLine: number; nextCursor: string };
       expect(out.startLine).toBe(10);
       expect(out.endLine).toBe(10 + ARTIFACT_READ_PAGE_LINES - 1);
-      expect(out.nextStartLine).toBe(10 + ARTIFACT_READ_PAGE_LINES);
+      expect(out.nextCursor).toBe(`line:${10 + ARTIFACT_READ_PAGE_LINES}`);
     }
 
     // Explicit byte-offset read keeps raw output

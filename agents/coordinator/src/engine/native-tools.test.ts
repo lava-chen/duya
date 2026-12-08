@@ -33,16 +33,34 @@ it("offers only granted filesystem/process capabilities and keeps tracker tools"
 it("keeps an edit's prepared bytes on the same effect key across recovery",async()=>{
   const c=fixture();
   c.project.toolBatch={assistantId:"assistant",results:{}};
-  c.invoke.mockResolvedValueOnce({output:{data:"hello\n",etag:"e",eof:true}})
+  const version="text-v1:"+"1".repeat(64),etag="sha256:"+"2".repeat(64);
+  c.invoke.mockResolvedValueOnce({output:{data:"hello\n",etag,eof:true,edit_version:version,encoding:"utf8",bytes_read:6,total_size:6}})
     .mockResolvedValue({output:{bytes_written:2}});
-  const args={path:"README",old:"hello\n",replacement:"hi",etag:"e"};
+  const args={path:"README",old:"hello\n",replacement:"hi",version};
   const edit=actionsByName.get("edit_file")!;
   await edit.run(args,c);
   await edit.run(args,c);
   expect(c.checkpoint).toHaveBeenCalledTimes(1);
   expect(c.invoke.mock.calls[1]).toEqual(c.invoke.mock.calls[2]);
-  expect(c.invoke.mock.calls[1]![2]).toMatchObject({path:"/workspace/README",data:"hi",precondition:{mode:"if_match",etag:"e"}});
+  expect(c.invoke.mock.calls[1]![2]).toMatchObject({path:"/workspace/README",data:"hi",edit_version:version,precondition:{mode:"if_match",etag}});
   expect(c.invoke.mock.calls[1]![3]).toMatchObject({sideEffect:true,idempotencyKey:c.key});
+});
+
+it("uses a Read version to prepare a Write replacement and preserves its exact bytes on recovery",async()=>{
+  const c=fixture();
+  c.project.toolBatch={assistantId:"assistant",results:{}};
+  const version="text-v1:"+"a".repeat(64),etag="sha256:"+"b".repeat(64);
+  c.invoke.mockResolvedValueOnce({output:{data:"old",encoding:"utf8",edit_version:version,eof:true,total_size:3,bytes_read:3,etag}})
+    .mockResolvedValue({output:{bytes_written:3}});
+  const write=actionsByName.get("write_file")!;
+  const input={path:"README",data:"new",mode:"replace",version};
+  await write.run(input,c);
+  await write.run(input,c);
+  expect(c.checkpoint).toHaveBeenCalledTimes(1);
+  expect(c.invoke.mock.calls[1]).toEqual(c.invoke.mock.calls[2]);
+  expect(c.invoke.mock.calls[1]![2]).toMatchObject({
+    path:"/workspace/README",data:"new",edit_version:version,create_parents:false,precondition:{mode:"if_match",etag},
+  });
 });
 
 it("starts a clean project rather than executing a legacy checkpoint",()=>{

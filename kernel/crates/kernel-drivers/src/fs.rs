@@ -30,11 +30,22 @@ use duya_protocol::{
 
 use crate::{DispatchContext, DriverOutcome};
 
+#[path = "fs_edit_snapshot.rs"]
+mod edit_snapshot;
+
+#[path = "fs_dir_scan.rs"]
+mod dir_scan;
+
+#[path = "fs_text_page.rs"]
+mod text_page;
+
 /// Hard per-read byte ceiling under the 4 MiB NDJSON frame limit.
 pub const MAX_READ_BYTES: u64 = 1024 * 1024;
 /// Automatic ETag computation cap on `stat` and partial `read`.
 pub const AUTO_ETAG_MAX_BYTES: u64 = 16 * 1024 * 1024;
 const LOCK_STRIPES: usize = 64;
+// Limit optional text scanning independently of the async runtime and legacy reads.
+static TEXT_PAGE_SLOTS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(8);
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 struct EtagCacheKey {
@@ -185,7 +196,46 @@ impl LocalFsDriver {
                 })
             }
             "read" => {
+                let page = args.get("text_page").cloned();
+                let edit_version = args.get("edit_version").cloned();
                 let req: FsReadArgs = parse_args(args)?;
+                if page.is_some() || edit_version.is_some() {
+                    if (page.is_some() && edit_version.is_some())
+                        || req.offset.is_some()
+                        || req.max_bytes.is_some()
+                        || req.encoding == FileEncoding::Base64
+                    {
+                        return Err(KernelError::new(
+                            KernelErrorCode::InvalidArgument,
+                            "text_page and edit_version cannot be combined with one another or legacy read options",
+                        ));
+                    }
+                    let page = page.map(parse_args).transpose()?;
+                    let edit_version = edit_version.map(parse_args::<String>).transpose()?;
+                    let slot = tokio::select! {
+                        _ = ctx.cancel.cancelled() => return Err(text_page::cancelled()),
+                        slot = TEXT_PAGE_SLOTS.acquire() => slot.map_err(|_| {
+                            KernelError::new(KernelErrorCode::InternalError, "text page workers unavailable")
+                        })?,
+                    };
+                    let ctx = ctx.clone();
+                    return tokio::task::spawn_blocking(move || {
+                        let _slot = slot;
+                        let (mount, rel) = Self::resolve_for_ctx(&ctx, &req.path, false)?;
+                        match (page, edit_version) {
+                            (Some(page), None) => text_page::read(&mount, &rel, page, &ctx.cancel),
+                            (None, Some(version)) => edit_snapshot::read(&mount, &rel, &version, &ctx.cancel),
+                            _ => Err(KernelError::new(KernelErrorCode::InvalidArgument, "invalid file read mode")),
+                        }
+                    })
+                    .await
+                    .map_err(|e| {
+                        KernelError::new(
+                            KernelErrorCode::InternalError,
+                            format!("text page worker failed: {e}"),
+                        )
+                    })?;
+                }
                 let (mount, rel) = Self::resolve_for_ctx(ctx, &req.path, false)?;
                 let res = self.do_read(&mount, &rel, &req)?;
                 let read_bytes = res.bytes_read;
@@ -196,7 +246,26 @@ impl LocalFsDriver {
                 })
             }
             "readdir" => {
+                let scan = args.get("scan").cloned();
+                let expected = args.get("scan_version").cloned();
                 let req: FsReaddirArgs = parse_args(args)?;
+                if scan.map(parse_args::<bool>).transpose()?.unwrap_or(false) {
+                    let expected = expected.map(parse_args::<String>).transpose()?;
+                    let slot = tokio::select! {
+                        _ = ctx.cancel.cancelled() => return Err(dir_scan::cancelled()),
+                        slot = dir_scan::DIR_PAGE_SLOTS.acquire() => slot.map_err(|_| {
+                            KernelError::new(KernelErrorCode::InternalError, "directory scan workers unavailable")
+                        })?,
+                    };
+                    let ctx = ctx.clone();
+                    return tokio::task::spawn_blocking(move || {
+                        let _slot = slot;
+                        let (mount, rel) = Self::resolve_for_ctx(&ctx, &req.path, false)?;
+                        dir_scan::read(&mount, &rel, req, expected, &ctx.cancel)
+                    })
+                    .await
+                    .map_err(|e| KernelError::new(KernelErrorCode::InternalError, format!("directory scan worker failed: {e}")))?;
+                }
                 let (mount, rel) = Self::resolve_for_ctx(ctx, &req.path, false)?;
                 let res = self.do_readdir(&mount, &rel, &req)?;
                 Ok(DriverOutcome {
@@ -206,11 +275,12 @@ impl LocalFsDriver {
                 })
             }
             "write" => {
+                let edit_version = args.get("edit_version").cloned().map(parse_args::<String>).transpose()?;
                 let req: FsWriteArgs = parse_args(args)?;
                 let (mount, rel) = Self::resolve_for_ctx(ctx, &req.path, true)?;
                 let stripe = self.stripe_for(&format!("{}:{}", mount.host_path, rel));
                 let _guard = stripe.lock().await;
-                let res = self.do_write(&mount, &rel, &req)?;
+                let res = self.do_write(&mount, &rel, &req, edit_version.as_deref(), &ctx.cancel)?;
                 Ok(DriverOutcome {
                     output: serde_json::to_value(res).map_err(ser_err)?,
                     usage: UsageTotals {
@@ -527,6 +597,8 @@ impl LocalFsDriver {
         mount: &MountSpec,
         rel: &str,
         req: &FsWriteArgs,
+        edit_version: Option<&str>,
+        cancel: &tokio_util::sync::CancellationToken,
     ) -> Result<FsWriteResult, KernelError> {
         if rel.is_empty() {
             return Err(KernelError::new(
@@ -535,6 +607,16 @@ impl LocalFsDriver {
             ));
         }
         let dir = Self::open_root(mount)?;
+        let edit_meta = if let Some(version) = edit_version {
+            if req.create_parents || req.encoding != FileEncoding::Utf8 ||
+                !matches!(req.precondition, WritePrecondition::IfMatch { .. }) ||
+                req.data.len() as u64 > MAX_READ_BYTES || req.data.contains('\0')
+            {
+                return Err(KernelError::new(KernelErrorCode::InvalidArgument, "Edit requires a bounded UTF-8 CAS write"));
+            }
+            if cancel.is_cancelled() { return Err(text_page::cancelled()); }
+            Some(edit_snapshot::validate_path(&dir, mount, rel, version)?)
+        } else { None };
         if req.create_parents
             && let Some(parent) = Path::new(rel).parent()
             && !parent.as_os_str().is_empty()
@@ -609,9 +691,17 @@ impl LocalFsDriver {
         let mut tmp_file = dir
             .open_with(&tmp_rel, &opts)
             .map_err(|e| map_io_err("fs.write tmp open", e))?;
-        let write_res = tmp_file
-            .write_all(&raw_bytes)
-            .and_then(|_| tmp_file.sync_all());
+        let write_res = (|| -> std::io::Result<()> {
+            tmp_file.write_all(&raw_bytes)?;
+            #[cfg(unix)]
+            if let Some(meta) = &edit_meta {
+                use cap_std::fs::{MetadataExt as _, Permissions, PermissionsExt as _};
+                tmp_file.set_permissions(Permissions::from_mode(meta.mode() & 0o777))?;
+            }
+            #[cfg(not(unix))]
+            if let Some(meta) = &edit_meta { tmp_file.set_permissions(meta.permissions())?; }
+            tmp_file.sync_all()
+        })();
         drop(tmp_file);
 
         if let Err(e) = write_res {
@@ -619,6 +709,17 @@ impl LocalFsDriver {
             return Err(map_io_err("fs.write tmp flush", e));
         }
 
+        if let Some(version) = edit_version {
+            let check = if cancel.is_cancelled() {
+                Err(text_page::cancelled())
+            } else {
+                edit_snapshot::validate_path(&dir, mount, rel, version).map(|_| ())
+            };
+            if let Err(err) = check {
+                let _ = dir.remove_file(&tmp_rel);
+                return Err(err);
+            }
+        }
         if let Err(e) = dir.rename(&tmp_rel, &dir, rel_path) {
             let _ = dir.remove_file(&tmp_rel);
             return Err(map_io_err("fs.write rename", e));
@@ -793,6 +894,41 @@ mod tests {
 
     use super::*;
 
+    #[tokio::test]
+    async fn directory_scan_pages_version_names_and_cancellation() {
+        let dir = tempdir().unwrap();
+        let ctx = test_ctx(vec![MountSpec {
+            virtual_path: "/workspace".into(),
+            host_path: dir.path().to_string_lossy().into_owned(),
+            mode: MountMode::ReadOnly,
+        }]);
+        for name in ["c", "a", "b"] {
+            std::fs::write(dir.path().join(name), "data").unwrap();
+        }
+        let driver = LocalFsDriver::new();
+        let req = json!({"path": "/workspace", "limit":2, "scan":true});
+        let first = driver.invoke("readdir", req.clone(), &ctx).await.unwrap().output;
+        assert_eq!(first["entries"], json!([
+            {"name":"a","kind":"file","size":null},
+            {"name":"b","kind":"file","size":null},
+        ]));
+        let mut next = req.clone();
+        next["cursor"] = first["next_cursor"].clone();
+        next["scan_version"] = first["scan_version"].clone();
+        let second = driver.invoke("readdir", next.clone(), &ctx).await.unwrap().output;
+        assert_eq!(second["entries"][0]["name"], "c");
+        assert!(second["next_cursor"].is_null());
+
+        std::fs::remove_file(dir.path().join("a")).unwrap();
+        assert_eq!(driver.invoke("readdir", next, &ctx).await.err().unwrap().code, KernelErrorCode::VersionConflict);
+        let legacy = driver.invoke("readdir", json!({"path":"/workspace","limit":1}), &ctx).await.unwrap().output;
+        assert_eq!(legacy["entries"][0]["size"], 4);
+        assert_eq!(legacy["next_cursor"], "1");
+        assert!(legacy.get("scan_version").is_none());
+        ctx.cancel.cancel();
+        assert_eq!(driver.invoke("readdir", req, &ctx).await.err().unwrap().code, KernelErrorCode::Cancelled);
+    }
+
     fn test_ctx(mounts: Vec<MountSpec>) -> DispatchContext {
         DispatchContext {
             actor_id: "a1".into(),
@@ -808,6 +944,334 @@ mod tests {
             environment: None,
             effective_policy: None,
         }
+    }
+
+    #[tokio::test]
+    async fn text_page_seeks_beyond_legacy_prefix_and_resumes_without_rescanning() {
+        let dir = tempdir().unwrap();
+        let body = (1..=7_000)
+            .map(|n| format!("{n:04} {}\n", "x".repeat(64)))
+            .collect::<String>();
+        std::fs::write(dir.path().join("large.log"), &body).unwrap();
+        let ctx = test_ctx(vec![MountSpec {
+            virtual_path: "/workspace".into(),
+            host_path: dir.path().to_string_lossy().into_owned(),
+            mode: MountMode::ReadOnly,
+        }]);
+        let driver = LocalFsDriver::new();
+        let first = driver
+            .invoke(
+                "read",
+                json!({
+                    "path": "/workspace/large.log",
+                    "text_page": { "start_line": 6000, "end_line": 6001 }
+                }),
+                &ctx,
+            )
+            .await
+            .unwrap();
+        assert_eq!(first.output["kind"], "text_page");
+        assert_eq!(first.output["data"], &body[5999 * 70..6001 * 70]);
+        assert_eq!(first.output["start_line"], 6000);
+        assert_eq!(first.output["end_line"], 6001);
+        assert_eq!(first.output["offset"], 5999 * 70);
+        assert_eq!(first.output["bytes_read"], 140);
+        assert!(first.read_bytes > 256 * 1024);
+        assert_eq!(
+            first.read_bytes,
+            first.output["scanned_bytes"].as_u64().unwrap()
+        );
+        assert!(first.output.get("total_lines").is_none());
+
+        let next = driver.invoke("read", json!({
+            "path": "/workspace/large.log",
+            "text_page": { "cursor": first.output["next_cursor"], "max_lines": 1000, "max_bytes": 24576 }
+        }), &ctx).await.unwrap();
+        assert_eq!(next.output["start_line"], 6002);
+        assert_eq!(next.output["offset"], 6001 * 70);
+        assert!(next.read_bytes <= 24 * 1024);
+        let last = driver
+            .invoke(
+                "read",
+                json!({
+                    "path": "/workspace/large.log",
+                    "text_page": { "start_line": 6999 }
+                }),
+                &ctx,
+            )
+            .await
+            .unwrap();
+        assert_eq!(last.output["eof"], true);
+        assert_eq!(last.output["total_lines"], 7000);
+    }
+
+    #[tokio::test]
+    async fn text_page_keeps_utf8_scalars_and_long_line_continuations_intact() {
+        let dir = tempdir().unwrap();
+        let body = "ab中文🌊结束\n下一行";
+        std::fs::write(dir.path().join("utf8.txt"), body).unwrap();
+        let ctx = test_ctx(vec![MountSpec {
+            virtual_path: "/workspace".into(),
+            host_path: dir.path().to_string_lossy().into_owned(),
+            mode: MountMode::ReadOnly,
+        }]);
+        let driver = LocalFsDriver::new();
+        let mut opts = json!({ "max_bytes": 4 });
+        let mut assembled = String::new();
+        loop {
+            let page = driver
+                .invoke(
+                    "read",
+                    json!({
+                        "path": "/workspace/utf8.txt", "text_page": opts
+                    }),
+                    &ctx,
+                )
+                .await
+                .unwrap()
+                .output;
+            assert_eq!(page["encoding"], "utf8");
+            assert!(page["bytes_read"].as_u64().unwrap() <= 4);
+            assert_eq!(page["offset"], assembled.len());
+            if assembled.is_empty() {
+                assert_eq!(page["data"], "ab");
+                assert_eq!(page["partial_line"], true);
+                assert_eq!(page["end_line"], 1);
+            }
+            assembled.push_str(page["data"].as_str().unwrap());
+            if page["eof"] == true {
+                assert_eq!(page["total_lines"], 2);
+                break;
+            }
+            assert!(page["next_cursor"].is_string());
+            opts["cursor"] = page["next_cursor"].clone();
+        }
+        assert_eq!(assembled, body);
+        let bad = driver
+            .invoke(
+                "read",
+                json!({
+                    "path": "/workspace/utf8.txt", "text_page": { "offset": 3 }
+                }),
+                &ctx,
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(bad.code, KernelErrorCode::InvalidArgument);
+        let good = driver
+            .invoke(
+                "read",
+                json!({
+                    "path": "/workspace/utf8.txt", "text_page": { "offset": 2, "max_bytes": 4 }
+                }),
+                &ctx,
+            )
+            .await
+            .unwrap()
+            .output;
+        assert_eq!(good["mode"], "byte");
+        assert_eq!(good["data"], "中");
+        assert!(good.get("start_line").is_none());
+    }
+
+    #[tokio::test]
+    async fn text_page_enforces_validation_version_bounds_and_legacy_compatibility() {
+        let dir = tempdir().unwrap();
+        let outside = tempdir().unwrap();
+        std::fs::write(outside.path().join("outside"), "secret").unwrap();
+        symlink(outside.path().join("outside"), dir.path().join("escape")).unwrap();
+        std::fs::write(dir.path().join("text"), "a\nb\nc\n").unwrap();
+        std::fs::write(dir.path().join("binary"), [b'a', 0, 0xff]).unwrap();
+        std::fs::write(dir.path().join("empty"), "").unwrap();
+        std::fs::write(dir.path().join("huge"), vec![b'x'; 8 * 1024 * 1024 + 64]).unwrap();
+        std::fs::hard_link(dir.path().join("text"), dir.path().join("alias")).unwrap();
+        let ctx = test_ctx(vec![MountSpec {
+            virtual_path: "/workspace".into(),
+            host_path: dir.path().to_string_lossy().into_owned(),
+            mode: MountMode::ReadOnly,
+        }]);
+        let driver = LocalFsDriver::new();
+        let binary = driver
+            .invoke(
+                "read",
+                json!({"path":"/workspace/binary", "text_page":{}}),
+                &ctx,
+            )
+            .await
+            .unwrap();
+        assert_eq!(binary.output["encoding"], "binary");
+        assert_eq!(binary.output["data"], "");
+        assert_eq!(binary.output["bytes_read"], 0);
+        assert_eq!(binary.read_bytes, 3);
+        assert!(binary.output.get("next_cursor").is_none());
+        let legacy = driver
+            .invoke(
+                "read",
+                json!({"path":"/workspace/binary", "max_bytes": 1, "encoding":"base64"}),
+                &ctx,
+            )
+            .await
+            .unwrap()
+            .output;
+        assert_eq!(legacy["encoding"], "base64");
+        assert_eq!(legacy["data"], "YQ==");
+        assert!(legacy["etag"].is_string());
+        assert!(legacy.get("kind").is_none());
+
+        let first = driver
+            .invoke(
+                "read",
+                json!({"path":"/workspace/text", "text_page":{"end_line":1}}),
+                &ctx,
+            )
+            .await
+            .unwrap()
+            .output;
+        for params in [
+            json!({"start_line":0}),
+            json!({"start_line":3,"end_line":2}),
+            json!({"start_line":4}),
+            json!({"offset": 7}),
+            json!({"offset":0,"end_line":1}),
+            json!({"cursor":first["next_cursor"],"offset":0}),
+            json!({"max_bytes":3}),
+            json!({"max_lines":0}),
+            json!({"cursor":"broken"}),
+        ] {
+            let err = driver
+                .invoke(
+                    "read",
+                    json!({"path":"/workspace/text","text_page":params}),
+                    &ctx,
+                )
+                .await
+                .unwrap_err();
+            assert_eq!(err.code, KernelErrorCode::InvalidArgument);
+        }
+
+        let err = driver
+            .invoke(
+                "read",
+                json!({"path":"/workspace/huge", "text_page":{"start_line": 2}}),
+                &ctx,
+            )
+            .await
+            .unwrap_err();
+        assert!(err.message.contains("8 MiB"));
+        let empty = driver
+            .invoke(
+                "read",
+                json!({"path":"/workspace/empty", "text_page":{}}),
+                &ctx,
+            )
+            .await
+            .unwrap()
+            .output;
+        assert_eq!(empty["eof"], true);
+        assert_eq!(empty["total_lines"], 0);
+
+        let cross = driver
+            .invoke(
+                "read",
+                json!({"path":"/workspace/alias","text_page":{"cursor":first["next_cursor"]}}),
+                &ctx,
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(cross.code, KernelErrorCode::VersionConflict);
+        for path in ["/workspace/escape", "/outside/secret"] {
+            let denied = driver
+                .invoke("read", json!({"path":path,"text_page":{}}), &ctx)
+                .await
+                .unwrap_err();
+            assert_eq!(denied.code, KernelErrorCode::CapabilityDenied);
+        }
+        std::fs::write(dir.path().join("text"), "x\ny\nz\n").unwrap();
+        for params in [
+            json!({"cursor":first["next_cursor"]}),
+            json!({"version":first["version"],"start_line":2}),
+        ] {
+            let err = driver
+                .invoke(
+                    "read",
+                    json!({"path":"/workspace/text","text_page":params}),
+                    &ctx,
+                )
+                .await
+                .unwrap_err();
+            assert_eq!(err.code, KernelErrorCode::VersionConflict);
+        }
+    }
+
+    #[tokio::test]
+    async fn text_page_bounds_escaped_json_and_resumes_without_losing_bytes() {
+        let dir = tempdir().unwrap();
+        let body = "\u{1b}\"\\中\n".repeat(14);
+        std::fs::write(dir.path().join("escapes.txt"), &body).unwrap();
+        let ctx = test_ctx(vec![MountSpec {
+            virtual_path: "/workspace".into(),
+            host_path: dir.path().to_string_lossy().into_owned(),
+            mode: MountMode::ReadOnly,
+        }]);
+        let driver = LocalFsDriver::new();
+        let mut options = json!({"max_bytes": 8});
+        let mut assembled = String::new();
+        loop {
+            let page = driver
+                .invoke(
+                    "read",
+                    json!({
+                        "path": "/workspace/escapes.txt", "text_page": options
+                    }),
+                    &ctx,
+                )
+                .await
+                .unwrap()
+                .output;
+            let data = page["data"].as_str().unwrap();
+            assert!(!data.is_empty());
+            assert!(serde_json::to_string(data).unwrap().len() <= 8 + 2);
+            assert_eq!(page["offset"], assembled.len());
+            assert_eq!(page["bytes_read"], data.len());
+            assembled.push_str(data);
+            if page["eof"] == true {
+                assert_eq!(page["total_lines"], 14);
+                break;
+            }
+            assert!(page["next_cursor"].is_string());
+            options["cursor"] = page["next_cursor"].clone();
+        }
+        assert_eq!(assembled, body);
+    }
+
+    #[tokio::test]
+    async fn text_page_rejects_a_fifo_without_waiting_and_honors_cancel() {
+        use std::os::unix::ffi::OsStrExt;
+
+        let dir = tempdir().unwrap();
+        let path = std::ffi::CString::new(dir.path().join("fifo").as_os_str().as_bytes()).unwrap();
+        // SAFETY: path is a live, NUL-terminated C string for a private test directory.
+        assert_eq!(unsafe { libc::mkfifo(path.as_ptr(), 0o600) }, 0);
+        let ctx = test_ctx(vec![MountSpec {
+            virtual_path: "/workspace".into(),
+            host_path: dir.path().to_string_lossy().into_owned(),
+            mode: MountMode::ReadOnly,
+        }]);
+        let driver = LocalFsDriver::new();
+        let args = json!({"path":"/workspace/fifo","text_page":{}});
+        let err = tokio::time::timeout(
+            std::time::Duration::from_secs(1),
+            driver.invoke("read", args.clone(), &ctx),
+        )
+        .await
+        .expect("reading a FIFO must not block awaiting a writer")
+        .unwrap_err();
+        assert_eq!(err.code, KernelErrorCode::InvalidArgument);
+        assert!(err.message.contains("not a regular file"));
+
+        ctx.cancel.cancel();
+        let err = driver.invoke("read", args, &ctx).await.unwrap_err();
+        assert_eq!(err.code, KernelErrorCode::Cancelled);
     }
 
     #[tokio::test]
@@ -1006,15 +1470,13 @@ mod tests {
             .unwrap_err();
         assert_eq!(ssh_err.code, KernelErrorCode::CapabilityDenied);
 
-        let env_err = driver
-            .invoke(
-                "read",
-                json!({ "path": ws.join(".env").to_string_lossy() }),
-                &ctx,
-            )
-            .await
-            .unwrap_err();
-        assert_eq!(env_err.code, KernelErrorCode::CapabilityDenied);
+        for args in [
+            json!({ "path": ws.join(".env").to_string_lossy() }),
+            json!({ "path": ws.join(".env").to_string_lossy(), "text_page": {} }),
+        ] {
+            let env_err = driver.invoke("read", args, &ctx).await.unwrap_err();
+            assert_eq!(env_err.code, KernelErrorCode::CapabilityDenied);
+        }
 
         // 5. Creating a non-existent denied file (even through a symlinked parent) is rejected.
         symlink(ws.as_path(), outside.join("ws_link")).unwrap();

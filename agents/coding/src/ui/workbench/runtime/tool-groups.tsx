@@ -140,8 +140,12 @@ function inputLabel(row: ToolRow) {
     : text(row.input, "path", "file_path", "filePath");
 }
 
+function unchangedFileTool(row:ToolRow) {
+  return (row.name==="edit"||row.name==="write") && row.result?.ok === true && record(row.result.output)?.changed===false;
+}
+
 function labelFor(row: ToolRow, zh: boolean) {
-  const word = tools[row.name]?.[zh ? 0 : 1] ?? row.name;
+  const word = unchangedFileTool(row) ? (zh ? "无需改动" : "No changes") : tools[row.name]?.[zh ? 0 : 1] ?? row.name;
   const input = inputLabel(row);
   const subject = input && ["read", "write", "edit"].includes(row.name)
     ? input.split(/[\\/]/).filter(Boolean).at(-1) ?? input
@@ -152,13 +156,14 @@ function labelFor(row: ToolRow, zh: boolean) {
 function summaryFor(rows: ToolRow[], zh: boolean) {
   const buckets = new Map<string, ToolRow[]>();
   for (const row of rows) {
-    const category = Object.hasOwn(tools, row.name) ? row.name : "other";
+    const category = unchangedFileTool(row) ? "unchanged-file-tool" : Object.hasOwn(tools, row.name) ? row.name : "other";
     const existing = buckets.get(category) ?? [];
     existing.push(row);
     buckets.set(category, existing);
   }
   const parts = Array.from(buckets, ([name, items]) => {
     if (name === "other") return zh ? `其他 ${items.length} 项` : `${items.length} other ${items.length === 1 ? "tool" : "tools"}`;
+    if (name === "unchanged-file-tool") return zh ? `${items.length} 项无需改动` : `${items.length} unchanged`;
     const word = tools[name][zh ? 0 : 1];
     if (name === "bash") return zh ? `运行了 ${items.length} 条命令` : `Ran ${items.length} ${items.length === 1 ? "command" : "commands"}`;
     const subject = items.length === 1 && ["read", "write", "edit"].includes(name) ? labelFor(items[0], zh).subject : undefined;
@@ -191,7 +196,7 @@ export function CodingToolGroup({ rows, zh, ctx, workspace, openFile }: {
   const summary = summaryFor(rows, zh);
   const writtenHint = zh ? "Write 统计写入内容行数，不代表文件净增行数" : "Write counts lines written, not net lines added";
   const edits = rows.map(row => {
-    if (row.result?.ok === false) return;
+    if (row.result?.ok === false || unchangedFileTool(row)) return;
     if (row.name === "edit") return editPreview(row.input);
     if (row.name === "write") return writePreview(row.input?.data);
   });

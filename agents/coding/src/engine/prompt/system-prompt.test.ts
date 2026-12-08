@@ -46,6 +46,26 @@ describe("renderCodingSystemPrompt", () => {
     expect(text).not.toMatch(/\d{4}-\d{2}-\d{2}/);
   });
 
+  it("guides scoped Grep and a file shortlist before exact Read", () => {
+    const text = renderCodingSystemPrompt(ENV);
+    expect(text).toContain("Use `grep` with a narrow path or glob for text");
+    expect(text).toContain('shortlist with `mode: "files"` before reading');
+    expect(text).toContain("narrow the scope before concluding there are no matches");
+  });
+
+  it("suggests ripgrep only for broad searches with existing shell access", () => {
+    const text = renderCodingSystemPrompt(ENV);
+    expect(text).toContain("For broad workspace searches, prefer `rg` for text or `rg --files` for paths");
+    expect(text).toContain("if installed and shell access is already granted for that scope");
+    expect(text).toContain("otherwise use the read-only search tools without requesting extra permissions");
+  });
+
+  it("separates manual edits, full writes, and mechanical scripts", () => {
+    const text=renderCodingSystemPrompt(ENV);
+    expect(text).toContain("Use Edit for precise local changes and Write to create files or intentionally replace them with a Read version");
+    expect(text).toContain("Never use Shell to bypass a version conflict, permission denial, or Edit size limit.");
+  });
+
   it("emits zero L2 sections when capabilities are disabled or unconfigured", () => {
     const text = renderCodingSystemPrompt(ENV, {
       capabilities: {

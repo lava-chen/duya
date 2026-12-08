@@ -1,3 +1,4 @@
+import { FILE_CHANGE_GUIDANCE, SEARCH_COMMAND_GUIDANCE } from "./file-change-guidance.js";
 import { surfaceLabel } from "./surface.js";
 import type {
   CodingPromptCapabilities,
@@ -47,8 +48,10 @@ export const DEFAULT_CODING_PROMPT_SECTIONS: readonly CodingPromptSection[] = [
     id: "tools",
     body: [
       "Run independent read-only calls in parallel; keep dependent or mutating calls sequential.",
-      "For text search, prefer `rg`; for file discovery, prefer `rg --files`. If `rg` is unavailable, fall back to `grep`/`glob` or the next best option. Use `read` instead of `cat` or `sed` to inspect files.",
-      "Read the target file before calling `edit` so `oldText` matches the current content exactly and uniquely (unless replacing every occurrence). Use `write` for new files or complete rewrites, and `bash` for batch changes across files, file operations (`mkdir`, `cp`, `mv`, `rm`), or commands not covered by a dedicated tool.",
+      "Use `grep` with a narrow path or glob for text, then `read` for exact lines. If repeated hits from one file crowd the results, shortlist with `mode: \"files\"` before reading. For a partial search, narrow the scope before concluding there are no matches. Use `glob` to find files by name or path.",
+      "Pass the file version from `read` to `edit`; use exact, unique old text and reread on a version conflict.",
+      FILE_CHANGE_GUIDANCE,
+      SEARCH_COMMAND_GUIDANCE,
     ].join("\n\n"),
   },
   {

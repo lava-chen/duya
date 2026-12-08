@@ -329,3 +329,12 @@ export function runCodingAgent(
 }
 
 export type { RunAgentOptions, HarnessExtension } from "./shared.js";
+
+export { READ_PAGE_BYTES, READ_TEXT_DESCRIPTION, readTextPage } from "./tools/read.js";
+
+export { GREP_DESCRIPTION, GREP_PROPERTIES, searchWorkspace } from "./tools/grep.js";
+
+export { EDIT_DESCRIPTION, EDIT_INPUT_SCHEMA, prepareVersionedEdit } from "./tools/edit.js";
+
+export { WRITE_DESCRIPTION, WRITE_INPUT_SCHEMA, prepareWrite, writeConflict } from "./tools/write.js";
+export { FILE_CHANGE_GUIDANCE, SEARCH_COMMAND_GUIDANCE } from "./prompt/file-change-guidance.js";

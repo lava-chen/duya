@@ -52,7 +52,7 @@ export function resolveOutputLimit(options: OutputLimitOptions = {}): ResolvedOu
     headLines: options.headLines ?? DEFAULT_HEAD_LINES,
     tailLines: options.tailLines ?? DEFAULT_TAIL_LINES,
     artifactDir: options.artifactDir ?? options.offloadDir ?? DEFAULT_ARTIFACT_DIR,
-    exemptTools: new Set(options.exemptTools ?? ["read"]),
+    exemptTools: new Set(options.exemptTools ?? ["read", "read_file", "grep", "search_files", "glob"]),
   };
 }
 

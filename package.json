@@ -35,6 +35,10 @@
     "electron:build": "npm run -w @duya/desktop build",
     "electron:pack": "npm run -w @duya/desktop package",
     "test:e2e": "npm run -w @duya/desktop test:e2e",
+    "test:read-page": "npm run kernel:build && node scripts/build-packages.mjs --target @duya/agent-coordinator && node scripts/coding/run-read-text-page-e2e.mjs",
+    "test:edit": "npm run kernel:build && node scripts/build-packages.mjs --target @duya/agent-coordinator && node scripts/coding/run-versioned-edit-e2e.mjs",
+    "test:write": "npm run test:edit",
+    "eval:grep-filter": "npm run kernel:build && node scripts/build-packages.mjs --target @duya/agent-coding && node scripts/coding/run-grep-filter-eval.mjs",
     "kernel:codegen:check": "node scripts/kernel-codegen.mjs --check",
     "check": "npm run architecture:check && npm run sdk:check-boundaries"
   },

@@ -1,3 +1,4 @@
+import { WRITE_DESCRIPTION, WRITE_INPUT_SCHEMA, prepareWrite, writeConflict, EDIT_DESCRIPTION, EDIT_INPUT_SCHEMA, prepareVersionedEdit, GREP_DESCRIPTION, GREP_PROPERTIES, READ_PAGE_BYTES, READ_TEXT_DESCRIPTION, readTextPage, searchWorkspace } from "@duya/agent-coding";
 import { z } from "zod";
 import { createVirtualFsClient, filterGrantedTools, type HarnessConnection, type InvokeResult } from "@duya-ai/harness-sdk";
 import type { ModelMessage, ModelToolDef } from "@duya/ai/schema";
@@ -101,56 +102,72 @@ const actions = [
   }),
   tool("list_files","List one authorized workspace directory.",z.object({path:workspace}),({path},{conn})=>
     conn.invoke("/fs","readdir",{path,limit:120}).then(unwrap)),
-  tool("read_file","Read a bounded text slice of one authorized workspace file.",z.object({path:workspace,offset:z.number().int().min(0).optional(),limit:size(24000)}),({path,offset,limit},{conn})=>
-    createVirtualFsClient(conn).read(path,{offset,maxBytes:limit??12000})),
-  tool("search_files","Search authorized workspace text literally, with a bounded directory walk. Use read_file for more context.",z.object({
-    path:workspace.optional(),query:z.string().trim().min(1).max(200),
-  }),async ({path,query},{conn})=>{
-    const fs=createVirtualFsClient(conn);
-    const dirs=[path??"/workspace"];const matches:Array<{path:string;line:number;text:string}>=[];
-    let scanned=0;let opened=0;let partial=false;
-    while(dirs.length && opened<16 && scanned<48 && matches.length<30) {
-      const parent=dirs.shift()!;opened++;
-      const items=await fs.readdir(parent);
-      for(const item of items){
-        if(matches.length>=30 || scanned>=48){partial=true;break;}
-        if(item.name.startsWith(".") || ["node_modules","target","dist"].includes(item.name))continue;
-        const file=`${parent}/${item.name}`;
-        if(item.kind==="dir") {if(dirs.length<80)dirs.push(file);else partial=true;}
-        if(item.kind!=="file" || (item.size??0)>128_000)continue;
-        scanned++;
-        const slice=await fs.read(file,{maxBytes:16_000}).catch(()=>null);
-        if(!slice || slice.data.includes("\0"))continue;
-        if(!slice.eof)partial=true;
-        for(const [index,line] of slice.data.split("\n").entries()) {
-          if(line.includes(query))matches.push({path:file,line:index+1,text:line.slice(0,500)});
-          if(matches.length>=30){partial=true;break;}
-        }
+  tool("read_file",READ_TEXT_DESCRIPTION,z.object({
+    path:workspace,startLine:z.number().int().min(1).optional(),endLine:z.number().int().min(1).optional(),
+    offset:z.number().int().min(0).optional(),cursor:z.string().min(1).max(512).optional(),
+    version:z.string().min(1).max(512).optional(),maxBytes:z.number().int().min(4).max(READ_PAGE_BYTES).optional(),
+  }),async (input,{conn})=>
+    (await readTextPage(conn,input,{signal:conn.abortSignal})).output),
+  {
+    def: { name: "search_files", description: GREP_DESCRIPTION, inputSchema: {
+      type: "object", properties: GREP_PROPERTIES, required: ["query"], additionalProperties: false,
+    } },
+    async run(input: unknown, {conn, key}: Context) {
+      const args = z.object({
+        path: workspace.optional(), query: z.string(), glob:z.string().optional(), isRegex: z.boolean().optional(),
+        caseSensitive: z.boolean().optional(), maxMatches: z.number().optional(), mode:z.enum(["lines", "files"]).optional(),
+      }).strict().parse(input);
+      return searchWorkspace(conn, args, { signal: conn.abortSignal, idempotencyKey: key ? `read:${conn.epoch}:${key}` : undefined });
+    },
+  },
+  {
+    def:{name:"write_file",description:WRITE_DESCRIPTION,inputSchema:WRITE_INPUT_SCHEMA},
+    async run(input:unknown,{conn,key,project,checkpoint}:Context){
+      const turn=project.toolBatch;
+      const prior=turn?.preparedWrite;
+      // Replay the exact approved replacement without reading a new version.
+      if(prior?.key===key){
+        return capabilityCall(conn,"/fs","write",prior.args,key,true).catch(err=>{throw writeConflict("replace",err);});
       }
-    }
-    return {matches,scanned,partial:partial||dirs.length>0};
-  }),
-  tool("write_file","Write in the authorized workspace. Supply the previous etag to replace an existing file; omit it only for a new file.",z.object({
-    path:workspace,content:z.string().max(64_000),etag:z.string().min(1).optional(),
-  }),({path,content,etag},{conn,key})=>capabilityCall(conn,"/fs","write",{path,data:content,encoding:"utf8",create_parents:true,
-    precondition:etag?{mode:"if_match",etag}:{mode:"must_not_exist"}},key,true)),
-  tool("edit_file","Replace exactly one occurrence in a workspace text file at the previously read etag.",z.object({
-    path:workspace,old:z.string().min(1).max(32_000),replacement:z.string().max(32_000),etag:z.string().min(1),
-  }),async ({path,old,replacement,etag},{conn,key,project,checkpoint})=>{
-    const turn=project.toolBatch;
-    if(!turn) throw new Error("No active edit turn");
-    if(turn.preparedEdit?.key!==key){
-      const fs=createVirtualFsClient(conn);
-      const current=await fs.read(path,{maxBytes:64_000});
-      if(!current.eof || current.etag!==etag) throw new Error("File is too large or changed; read it again before editing");
-      const offset=current.data.indexOf(old);
-      if(offset===-1 || current.data.indexOf(old,offset+1)!==-1) throw new Error("Expected exactly one matching occurrence");
-      const edited=current.data.slice(0,offset)+replacement+current.data.slice(offset+old.length);
-      turn.preparedEdit={key,args:{path,data:edited,encoding:"utf8",create_parents:false,precondition:{mode:"if_match",etag}}};
-      await checkpoint();
-    }
-    return capabilityCall(conn,"/fs","write",turn.preparedEdit.args,key,true);
-  }),
+      const args=z.record(z.string(),z.unknown()).parse(input);
+      const {content,...rest}=args;
+      if(content!==undefined&&rest.data!==undefined) throw new Error("Use data, not both data and content");
+      if(rest.mode==="replace"&&!turn) throw new Error("No active replacement turn");
+      const plan=await prepareWrite(conn,{
+        ...rest,path:workspace.parse(args.path),...(content===undefined?{}:{data:content}),
+      },{idempotencyKey:`read:${conn.epoch}:${key}`,abortSignal:conn.abortSignal});
+      if(plan.kind==="unchanged") return {changed:false};
+      if(plan.kind==="replace"&&turn){
+        turn.preparedWrite={key,kind:"replace",args:plan.args};
+        await checkpoint();
+      }
+      return capabilityCall(conn,"/fs","write",plan.args,key,true).catch(err=>{throw writeConflict(plan.kind,err);});
+    },
+  },
+  {
+    def:{name:"edit_file",description:EDIT_DESCRIPTION,inputSchema:EDIT_INPUT_SCHEMA},
+    async run(input:unknown,{conn,key,project,checkpoint}:Context){
+      const turn=project.toolBatch;
+      if(!turn) throw new Error("No active edit turn");
+      if(turn.preparedEdit?.key!==key){
+        const args=z.record(z.string(),z.unknown()).parse(input);
+        // Accept the historical field names, but require the version exposed by Read.
+        const {old,replacement,...remaining}=args;
+        if((old!==undefined||replacement!==undefined)&&(remaining.oldText!==undefined||remaining.newText!==undefined||remaining.edits!==undefined)){
+          throw new Error("Do not mix edit input shapes");
+        }
+        const plan=await prepareVersionedEdit(conn,{
+          ...remaining,path:workspace.parse(args.path),
+          ...(old!==undefined||replacement!==undefined?{oldText:old,newText:replacement}:{}),
+        },{idempotencyKey:`read:${conn.epoch}:${key}`,abortSignal:conn.abortSignal});
+        if(plan.kind==="unchanged") return {changed:false,replacements:0};
+        turn.preparedEdit={key,args:plan.args,replacements:plan.replacements};
+        await checkpoint();
+      }
+      const output=await capabilityCall(conn,"/fs","write",turn.preparedEdit.args,key,true);
+      return {...object(output),changed:true,replacements:turn.preparedEdit.replacements??1};
+    },
+  },
   tool("run_shell","Run a command in the authorized workspace, subject to the session sandbox and approval. Use concise output.",z.object({command:spec.text,cwd:workspace.optional()}),
     ({command,cwd},{conn,key})=>capabilityCall(conn,"/process","run",{program:"/bin/sh",args:["-c",command],cwd:cwd??"/workspace"},key,true)),
   tool("list_tasks","Return independent project tracking records. This never schedules work.",z.object({}),(_,{project})=>project.tasks),
@@ -312,6 +329,7 @@ export async function modelTools(conn:HarnessConnection) {
   const grants=await conn.actors.capabilities();
   const requirements=Object.entries(capabilities).map(([name,[resource,action]])=>({name,resource,action}));
   const allowed=new Set(filterGrantedTools(requirements,grants).map(r=>r.name));
+  if (!allowed.has("read_file")) allowed.delete("edit_file");
   if (!["coding_worker","reviewer"].some(slot=>conn.contracts?.get(slot)?.kind==="harness")) allowed.delete("create_agent");
   return actions.flatMap(item=>!(item.def.name in capabilities)||allowed.has(item.def.name)?[item.def]:[]);
 }

@@ -89,14 +89,18 @@ export const CODING_TRAITS = [
 
 export interface CodingEditInput {
   path: string;
-  oldText: string;
-  newText: string;
+  version: string;
+  oldText?: string;
+  newText?: string;
   replaceAll?: boolean;
+  edits?: Array<{oldText:string;newText:string}>;
 }
 
 export interface CodingEditOutput {
-  etag: string;
-  bytes_written: number;
+  etag?: string;
+  bytes_written?: number;
+  changed?: boolean;
+  replacements?: number;
 }
 
 export interface CodingBashInput {

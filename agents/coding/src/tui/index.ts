@@ -57,6 +57,10 @@ function formatCodingToolCall(
     const lines = [
       `  ${paint(palette.thinking, "> edit")} ${paint(palette.accent, truncateCols(input.path, width - 9))}`,
     ];
+    if (Array.isArray(input.edits)) {
+      lines.push(`    ${paint(palette.muted,`${input.edits.length} edit blocks`)}`);
+      return lines;
+    }
     if (typeof edit.oldText === "string") {
       for (const l of edit.oldText.split("\n").slice(0, 3)) {
         lines.push(
@@ -97,6 +101,9 @@ function formatCodingToolResult(
     return [`  ${icon} ${paint(palette.muted, `read ${out.bytes_read} bytes`)}`];
   }
   const fileWrite: Partial<CodingEditOutput> | null = out;
+  if ((data.toolName === "edit" || data.toolName === "write") && fileWrite?.changed === false) {
+    return [`  ${icon} ${paint(palette.muted, `${data.toolName}: no changes`)}`];
+  }
   if ((data.toolName === "write" || data.toolName === "edit") && typeof fileWrite?.bytes_written === "number") {
     return [`  ${icon} ${paint(palette.muted, `${data.toolName} ${fileWrite.bytes_written} bytes`)}`];
   }
