@@ -1,7 +1,9 @@
 import type { EnvironmentBinding } from "@duya-ai/protocol";
 import { createLocalWorkspaceBinding } from "@duya/client";
 import type { LocalHostHandle } from "@duya/client/host";
-import type { GrantSpec } from "@duya-ai/protocol";
+import type { GrantSpec, MountSpec } from "@duya-ai/protocol";
+import type { CreateSessionInput } from "@duya/plugin/session";
+import { withMarketplaceSkills } from "./marketplace-session.js";
 
 export async function runSessionCommand(
   host: LocalHostHandle,
@@ -13,6 +15,7 @@ export async function runSessionCommand(
     harnessName?: string | null;
     protocol?: string | null;
     traits?: ReadonlyArray<string>;
+    pluginSkillMounts?: () => Promise<readonly MountSpec[]>;
   },
 ): Promise<void> {
   const sub = argv[0] ?? "list";
@@ -37,14 +40,16 @@ export async function runSessionCommand(
     if (!harnessName) {
       throw new Error("No agent harness registered. Install or enable a harness plugin.");
     }
-    const spawned = await host.sessions.createSession({
+    const input: CreateSessionInput = {
       harnessSpec: { type: "template", name: harnessName },
       protocol: opts.protocol ?? null,
       traits: opts.traits ? [...opts.traits] : [],
       mounts: opts.environment && opts.environment.environment.kind !== "local" ? [] : [{ virtual_path: "/workspace", host_path: opts.cwd, mode: "read_write" }],
       environment: opts.environment ?? createLocalWorkspaceBinding(opts.cwd),
       grants: opts.grants,
-    });
+    };
+    const spawned = await host.sessions.createSession(opts.pluginSkillMounts
+      ? await withMarketplaceSkills(input, opts.pluginSkillMounts) : input);
     process.stdout.write(`${spawned.actor_id}\n`);
     return;
   }

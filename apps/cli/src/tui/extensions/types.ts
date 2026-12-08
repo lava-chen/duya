@@ -1,3 +1,4 @@
+import type { MarketplacePort } from "@duya/plugin";
 import type { TuiAutoReview } from "../auto-review.js";
 import type { TuiAutoWorkspace } from "../session-profile.js";
 import type { EnvironmentBinding } from "@duya-ai/protocol";
@@ -85,6 +86,7 @@ export interface TuiShellContext {
   readonly runHostInteraction?: TuiHostInteraction;
   readonly provisionAutoWorkspace?: TuiAutoWorkspace;
   readonly autoReview?: TuiAutoReview;
+  readonly marketplace?: MarketplacePort;
   readonly defaultHarnessName?: string | null;
   readonly defaultProtocol?: string | null;
   readonly defaultTraits?: ReadonlyArray<string>;

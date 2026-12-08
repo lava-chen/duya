@@ -504,6 +504,37 @@ describe("TuiController", () => {
     await controller.dispose();
   });
 
+  it("opens Marketplace as a host overlay without sending its keys to the Agent", async () => {
+    const fake = makeFakeSessionClient();
+    const listing = { id: "com.duya.documents", version: "0.2.0", name: "Documents", publisher: "Duya",
+      description: "Create Word documents", kind: "skill-pack" as const, availability: "installable" as const };
+    const marketplace = { list: vi.fn(async () => [listing]), install: vi.fn(async () => {}) };
+    const controller = new TuiController({
+      sessions: fake.client, harnessName: "test-harness", cwd: "/tmp/ws", grants: [], marketplace,
+    });
+    await controller.init();
+    try {
+      await controller.handleInputLine("/marketplace word");
+      expect(controller.getUiState().view).toBe("marketplace");
+      await vi.waitFor(() => expect(controller.render(80, 15)).toContain("Documents"));
+      await controller.handleKey({ name: "enter" });
+      await controller.handleKey({ sequence: "i" });
+      await controller.handleKey({ sequence: "y" });
+      expect(marketplace.install).toHaveBeenCalledWith(listing.id, listing.version);
+      await vi.waitFor(() => expect(controller.render(80, 15)).toContain("Installed Documents"));
+      await controller.handleKey({ name: "escape" });
+      await controller.handleKey({ name: "escape" });
+      expect(controller.getUiState().view).toBe("session");
+      expect(fake.calls.some(call => /^(send|steer):/.test(call))).toBe(false);
+
+      await controller.handleInputLine("/settings");
+      await controller.handleKey({ sequence: "p" });
+      expect(controller.getUiState().view).toBe("marketplace");
+      await controller.handleKey({ name: "escape" });
+      expect(controller.getUiState().view).toBe("settings");
+    } finally { await controller.dispose(); }
+  });
+
   it("handles send vs steer, cancel on Esc, trap y/n, session picker, and /fork", async () => {
     const fake = makeFakeSessionClient();
     const controller = new TuiController({

@@ -11,6 +11,7 @@ export function renderSettingsView(params: {
   sessions: ReadonlyArray<SessionSummary>;
   keybindings: ReadonlyArray<KeybindingDef>;
   mouse?: boolean;
+  hasMarketplace?: boolean;
   profiles: readonly TuiModelProfile[];
   input: string;
   rawMode: boolean;
@@ -33,7 +34,7 @@ export function renderSettingsView(params: {
   });
 
   const bodyLines: string[] = [
-    `${ANSI.bold}Settings & Keybindings${ANSI.reset} ${paint(palette.muted, "(t: theme, r: raw mode, m: mouse, Esc: close)")}`,
+    `${ANSI.bold}Settings & Keybindings${ANSI.reset} ${paint(palette.muted, `(t: theme, r: raw, m: mouse${params.hasMarketplace ? ", p: marketplace" : ""}, Esc: close)`)}`,
     sep,
     `  Theme:      ${paint(palette.accent, params.theme)}`,
     `  Inspector:  ${paint(palette.accent, params.rawMode ? "raw" : "auto")}`,

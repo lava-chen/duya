@@ -46,6 +46,7 @@ function createSessionShellInstance(ctx: TuiShellContext): TuiShellInstance {
     runHostInteraction: ctx.runHostInteraction,
     provisionAutoWorkspace: ctx.provisionAutoWorkspace,
     autoReview: ctx.autoReview,
+    marketplace: ctx.marketplace,
     profiles: [...ctx.modelProfiles],
     registry: ctx.modelRegistry,
     mountModelProfile: ctx.mountModelProfile,
@@ -199,6 +200,7 @@ function createSessionShellInstance(ctx: TuiShellContext): TuiShellInstance {
         name:
           current === "sessions" ||
           current === "models" ||
+          current === "marketplace" ||
           current === "providers" ||
           current === "auto-review" ||
           hit?.meta.id === "slash"

@@ -100,6 +100,7 @@ const catalog: readonly SlashMenuItem[] = [
   { id: "root", argument: "<directory>", required: true, description: "Add a workspace root for new sessions" },
   { id: "auto", argument: "[list|review|apply|patch|discard]", description: "Review isolated auto workspaces" },
   { id: "jobs", description: "Show recent Bash jobs", value: "/jobs" },
+  { id: "marketplace", description: "Browse and install plug-ins", value: "/marketplace" },
   { id: "cancel", description: "Cancel the current turn", value: "/cancel" },
   { id: "approve", description: "Approve the pending request", value: "/approve" },
   { id: "deny", description: "Deny the pending request", value: "/deny" },
@@ -117,6 +118,7 @@ const executableCommands: readonly SlashMenuItem[] = [
   { id: "fork", argument: "[checkpoint]", description: "Fork the current session" },
   { id: "auto", argument: "[list|review|apply|patch|discard]", description: "Review isolated auto workspaces" },
   { id: "jobs", description: "Show recent Bash jobs" },
+  { id: "marketplace", argument: "[query]", description: "Browse and install plug-ins" },
   { id: "cancel", description: "Cancel the current turn" },
   { id: "approve", description: "Approve the pending request" },
   { id: "deny", description: "Deny the pending request" },
@@ -165,7 +167,7 @@ export function resolveSlashCommand(input: string, commands: readonly AgentComma
 
 // These actions are owned by the shell, not by the attached protocol's composer.
 const sharedProtocolCommandIds = new Set([
-  "sessions", "settings", "new", "switch", "model", "login", "logout", "register", "root", "theme", "raw", "quit",
+  "sessions", "settings", "new", "switch", "model", "login", "logout", "register", "root", "theme", "raw", "quit", "marketplace",
 ]);
 export const sharedProtocolCommands = executableCommands.filter(command => sharedProtocolCommandIds.has(command.id));
 export function isSharedProtocolCommand(input: string): boolean {
