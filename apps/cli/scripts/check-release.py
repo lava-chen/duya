@@ -91,8 +91,14 @@ def main():
             import { accessSync } from 'node:fs';
             import { resolveCliDistribution } from './apps/cli/dist/distribution.js';
             const distribution = resolveCliDistribution();
-            const extension = await distribution.defaultTuiExtension();
-            if (typeof extension.register !== 'function') throw Error('Missing bundled TUI extension');
+            const { loadTuiPluginsFromDisk } = await import('./apps/cli/dist/tui/runtime/plugin-loader.js');
+            const loaded = await loadTuiPluginsFromDisk({
+              bundledPluginDirs: distribution.bundledPluginDirs,
+              dataDir: process.env.DUYA_DATA_DIR,
+            });
+            if (!loaded.extensions.some(extension =>
+              extension.name === 'duya.agent-coding.tui' && typeof extension.register === 'function'
+            )) throw Error('Missing bundled Coding TUI extension: ' + loaded.diagnostics.join('; '));
             accessSync(distribution.harnesses[0].spec.args[0]);
             accessSync('./packages/client/dist/host/provider-worker.js');
         """], cwd=work / "install/current/app", env=env, check=True, timeout=15)
