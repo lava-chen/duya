@@ -24,6 +24,7 @@ let daemonLog = "";
 let smokeKernelToken;
 const mode = process.env.DUYA_SMOKE_MODE ?? "embedded";
 const workbenchDemo = process.env.DUYA_SMOKE_WORKBENCH_EXTENSION === "1";
+const pptSmoke = process.env.DUYA_SMOKE_PRESENTATION_ROOT;
 const socketPath = path.join(data, "kernel.sock");
 async function boot(authenticated) {
   const args = ["serve", "--data-dir", data];
@@ -57,6 +58,12 @@ try {
   if (workbenchDemo) {
     await fs.cp(new URL("../../../examples/workbench-ui-plugin/", import.meta.url),
       path.join(data, "plugins", "workbench-demo"), { recursive: true });
+  }
+  if (pptSmoke) {
+    const { createMarketplaceService } = await import("@duya/plugin/node");
+    const marketplace = createMarketplaceService({ dataDir: data, catalogFile: path.join(pptSmoke, "catalog", "marketplace-v1.json") });
+    await marketplace.install("duya-official.presentations", "0.4.0");
+    assert.ok(await fs.stat(path.join(data, "plugins/market-duya-official.presentations/skills/duya-pptx/scripts/publish-preview.py")));
   }
   if (mode === "coding-dev") {
     await boot(true);
@@ -411,6 +418,31 @@ try {
     }
     await win.getByRole("button", { name: "Close Changes" }).click();
     await expect(review).toHaveCount(0);
+    async function verifyPresentation(target) {
+      await target.getByRole("button", { name: "Presentation preview", exact: true }).click();
+      const pane = target.getByRole("region", { name: "Presentation preview" });
+      const input = pane.locator("input[type=file]");
+      await input.setInputFiles(path.join(pptSmoke, "first"));
+      const slide = pane.locator("img");
+      await expect.poll(() => slide.evaluate(el => el.complete && el.naturalWidth > 0)).toBe(true);
+      const prior = await slide.getAttribute("src");
+      await expect(slide).toHaveAttribute("alt", "Page 1");
+      await pane.getByRole("button", { name: "Next page" }).click();
+      await expect(slide).toHaveAttribute("alt", "Page 2");
+      await expect.poll(() => slide.evaluate(el => el.complete && el.naturalWidth > 0)).toBe(true);
+      await expect(slide).not.toHaveAttribute("src", prior);
+      const obsolete = await slide.getAttribute("src");
+      await input.setInputFiles(path.join(pptSmoke, "next"));
+      await expect(slide).toHaveAttribute("alt", "Page 1");
+      await expect.poll(() => slide.evaluate(el => el.complete && el.naturalWidth > 0)).toBe(true);
+      assert.equal(await target.evaluate(url => fetch(url).then(() => false, () => true), obsolete), true);
+    }
+    if (pptSmoke) {
+      await verifyPresentation(win);
+      await win.getByRole("button", { name: "Close Presentation preview", exact: true }).click();
+      await expect(win.getByRole("region", { name: "Presentation preview" })).toHaveCount(0);
+      console.log("PASS native Presentation: real installed bundle, PNG decode, paging, revised snapshot, teardown");
+    }
     if (workbenchDemo) {
       const panel = win.locator('iframe[title="Demo panel"]');
       const sidebar = win.locator('iframe[title="Demo sidebar"]');
@@ -451,6 +483,10 @@ try {
           await expect(webPanel).toHaveAttribute("sandbox", "");
           await expect(webPanel.contentFrame().locator("body")).toHaveText("Panel fixture content");
           console.log("PASS embedded plug-in: Web under product CSP, Coding panel, sidebar, and theme");
+          if (pptSmoke) {
+            await verifyPresentation(page);
+            console.log("PASS Web Presentation: installed bundle, page decode, paging and revised snapshot under product CSP");
+          }
         } finally {
           await browser?.close();
           await new Promise(resolve => server.close(resolve));

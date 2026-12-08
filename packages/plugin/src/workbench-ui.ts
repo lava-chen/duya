@@ -1,11 +1,14 @@
 import { z } from "zod";
 
-const contribution = z.object({
+const common = {
   id: z.string().regex(/^[a-z][a-z0-9.-]{0,63}$/),
   point: z.string().regex(/^[a-z][a-z0-9.-]{0,95}\/v[1-9][0-9]*$/),
   title: z.string().trim().min(1).max(80),
-  text: z.string().trim().min(1).max(2000),
-}).strict();
+};
+const contribution = z.union([
+  z.object({ ...common, text: z.string().trim().min(1).max(2000) }).strict(),
+  z.object({ ...common, point: z.literal("workbench.panel/v1"), content: z.literal("revision-pages/v1") }).strict(),
+]);
 
 const declaration = z.object({
   version: z.literal(1),

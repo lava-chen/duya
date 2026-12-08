@@ -3,6 +3,8 @@ import { readWorkbenchUiDeclaration, type WorkbenchUiDeclaration } from "@duya/p
 import type { AgentUiPlugin, HostWorkbenchView, ShellThemeTokens } from "@duya/ui";
 import type { PluginItem, SandboxView } from "./configuration";
 
+import { RevisionPages } from "./revision-pages";
+
 type Loaded = { id: string; declaration: WorkbenchUiDeclaration };
 type OpenView = (id: string) => Promise<SandboxView>;
 const none: readonly Loaded[] = [];
@@ -47,6 +49,11 @@ export function resolveWorkbenchExtensions(loaded: readonly Loaded[], workbench:
     for (const view of declaration.views) {
       if (!workbench.points.includes(view.point)) continue;
       const id = `extension:${pluginId}:${view.id}`;
+      if ("content" in view) {
+        views.push({ id, point: view.point, title: view.title, render: sessionId =>
+          <RevisionPages key={JSON.stringify([id, sessionId])} title={view.title} /> });
+        continue;
+      }
       const html = `<!doctype html><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="${staticPolicy}"><style>:root{color-scheme:light dark}body{margin:.5rem;font:13px system-ui;white-space:pre-wrap;overflow-wrap:anywhere}</style><body>${escapeText(view.text)}</body>`;
       views.push({ id, point: view.point, title: view.title, render: sessionId => (
         <iframe key={JSON.stringify([id, sessionId])} title={view.title} sandbox="" referrerPolicy="no-referrer"
