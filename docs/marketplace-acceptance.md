@@ -10,7 +10,7 @@ Local verification on Fedora. This is not a remote release sign-off. No Kernel, 
 | Presentations | Actual installed 0.4.0 bundle, generated PPTX pages, paging, a subsequent revision and teardown in Electron and Chrome. Chrome also exercised automatic refresh using a test-injected read-only directory handle with real artifact bytes. Snapshot import is the fallback when the native folder picker/handle is unavailable. |
 | Removed plug-in | Conductor Canvas was removed from the current and legacy catalogs. It is outside this release; existing user data was not touched. |
 | Independent checkout | Workspace typecheck passed in a detached checkout. 85 focused tests passed in that checkout when supplied with the existing Fedora Kernel binary for the raw-session integration test. Unrelated local modifications were not used for those tests. |
-| Public release | Not pushed. The Marketplace workflow is defined and its component checks were run locally; remote GitHub CI has not run for these commits. |
+| Public source | Client changes merged in [Duya #702](https://github.com/lava-chen/duya/pull/702), and the six-package catalog merged in [Marketplace #6](https://github.com/duya-ai/duya-marketplace/pull/6). This is not a new packaged Desktop/CLI release. |
 
 ## Reproduce the product UI checks
 

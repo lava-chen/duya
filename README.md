@@ -27,9 +27,11 @@ See the [installer guide](docs/cli-installer.md) for installation paths and trou
 | Diagnose a startup, model, or task error | [Troubleshooting](docs/troubleshooting.md) |
 | Run Coding with restricted network or review an isolated patch | [Execution profiles and approvals](docs/execution-security.md) |
 | Delegate across Harnesses | [Harness contracts](docs/harness-contracts.md) |
+| Browse and install extensions | [Plug-in Marketplace](docs/plugin-marketplace.md) |
+| Write in a local Markdown folder | [Notebook guide](agents/notebook/README.md) |
 | Try reviewed project memory | [Dreaming and project memory](docs/project-memory.md) |
 
-[Browse all documentation](docs/README.md).
+[Browse all repository docs](docs/README.md) or open the [website guide](https://www.duya.dev/docs).
 
 ## Architecture
 
@@ -60,6 +62,8 @@ Local-first means the daemon and application state run locally; it does not mean
 
 - The Linux TUI offers read-only inspection, a writable profile with brokered package-source access, and an OCI-backed profile that works on an isolated Git export. Returning a patch to the original checkout requires explicit review and approval.
 - A Host can bind a Harness role to another registered Harness through a versioned contract. The Kernel checks the binding and the delegated permissions at spawn time. Coordinator and Coding are working examples.
+- Desktop and TUI can browse and install supported Marketplace packages for a local Kernel; Web can browse the catalog without installing. Installing the GitHub skill does not authorize a GitHub account.
+- Notebook edits ordinary Markdown in a local folder, with model assistance enabled explicitly for the current note.
 - Experimental project memory can propose changes from approved Coding exports. CLI/TUI Auto-Dreaming is opt-in and never publishes automatically; Desktop/Web do not run the scheduler.
 
 ## Build with the SDKs
@@ -96,6 +100,7 @@ duya/
 ├── agents/
 │   ├── coding/                  # Official Coding Agent built on the Harness SDK
 │   ├── coordinator/             # Project planning and delegated workers
+│   ├── notebook/                # Markdown writing workbench
 │   └── dreaming/                # Experimental reflection and governed project memory
 ├── apps/
 │   ├── desktop/                 # Electron app, native resources, installers

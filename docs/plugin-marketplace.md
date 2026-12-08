@@ -1,8 +1,9 @@
 # Plug-in marketplace
 
-The Desktop **Settings → Plug-ins → Marketplace** page and TUI
-`/marketplace` use the same catalog, download checks and local install path.
-You can also use:
+Open **Settings → Plug-ins → Browse Marketplace** on Desktop, or enter
+`/marketplace` in the TUI. Both support local installation. Web can browse
+the same catalog and read plug-in details without installing or connecting
+to a Kernel. You can also use:
 
 ```sh
 duya plugin marketplace list
@@ -37,8 +38,12 @@ an Agent program, a Provider process, a privileged Desktop/TUI contribution,
 or permissions. HTTPS/operator source trust and content hashes are **not** a
 public publisher signature system.
 
-The initial official migration publishes newly written skill guides for Documents, PDF, Presentations and
-Spreadsheets. Legacy third-party office assets are not included. Enabled skill directories are mounted read-only on new local
-sessions; mounts in existing sessions are not changed retroactively. Existing
-legacy connectors/desktop apps retain catalog entries with migration reasons.
-The first version does not auto-update or replace an existing version.
+The official catalog contains six packages: Documents, PDF, Presentations,
+Spreadsheets, GitHub, and Workbench themes. The theme pack offers three palettes.
+The GitHub listing is a skill pack: installing it does not sign in, request a
+token, or grant repository permissions. Conductor Canvas is not part of this catalog.
+
+Enabled skill directories are mounted read-only when new local Coding sessions
+start. Existing session mounts do not change retroactively. This version does
+not auto-update or replace an installed version. See the
+[client verification record](marketplace-acceptance.md) for the tested scope.

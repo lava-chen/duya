@@ -8,12 +8,16 @@ These docs describe the current source checkout. Use the [release history](relea
 | Choose a client, reopen a session, or configure a model | [Desktop, TUI, and Web](clients.md) |
 | Run a long shell command or delegate a read-only review | [Background tasks and sub-agents](coding-tasks.md) |
 | Connect or manage an MCP server | [MCP configuration](mcp-cli.md) |
+| Browse, install, or develop plug-ins | [Plug-in Marketplace](plugin-marketplace.md) |
+| Edit Markdown and opt into AI writing help | [Notebook guide](../agents/notebook/README.md) |
 | Resolve a connection, model, permission, or task issue | [Troubleshooting](troubleshooting.md) |
 | Build an Agent or integrate a custom client | [Developer guide](developing.md) |
 | Choose an execution profile or review an isolated patch | [Execution security](execution-security.md) |
 | Connect or manage a local inference service | [Local model services](local-model-services.md) |
 | Bind a worker or reviewer from another Harness | [Harness contracts](harness-contracts.md) |
 | Import, review, or consume project memory | [Dreaming and project memory](project-memory.md) |
+
+[December 8 source update](master-changes-2026-12-08.md)
 
 ## Architecture and reference
 
