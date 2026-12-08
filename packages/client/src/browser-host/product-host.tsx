@@ -5,6 +5,7 @@ import { createPortal } from "react-dom";
 import type { AgentUiPlugin, HostBridge, HostContext, HostSidebarNavigation, Theme } from "@duya/ui";
 import { configuration, pluginIconSrc, type Connected, type PluginItem, type SandboxView } from "./configuration";
 import { PluginHub, isLaunchablePlugin as isLaunchable } from "./plugin-hub";
+import { resolveWorkbenchExtensions, useWorkbenchExtensions } from "./workbench-extensions";
 import { workspaceSkillInventory } from "./workspace-skills";
 import { Settings, settingsSections, type SettingsSection } from "./settings";
 import { SandboxPluginFrame, type SandboxSessionAdapter } from "./sandbox/frame";
@@ -122,7 +123,7 @@ export function ProductHost({ connect, bridge, bundledPlugins = noBundledPlugins
         if (!live) return;
         setDiscovered(discovered);
         setBundledDisabled(disabled);
-      }, e => { if (live) showError(e); }).finally(() => {
+      }, e => { if (live) { setDiscovered([]); showError(e); } }).finally(() => {
         if (live) { setPluginsLoading(false); setInventorySource(config); }
       });
     } else {
@@ -169,8 +170,12 @@ export function ProductHost({ connect, bridge, bundledPlugins = noBundledPlugins
       ? [{ manifest: contractManifest, source: "bundled" as const, pluginDir: "" }] : []);
     return enabled.length ? resolveContractBindings({ plugins: enabled }).plan : undefined;
   }, [connection, inventoryReady, bundledPlugins, bundledDisabled]);
+  const embedded = useWorkbenchExtensions(config?.open, discovered,
+    inventoryReady && Boolean(active?.workbench) && !safeUi);
+  const workbench = useMemo(() => resolveWorkbenchExtensions(embedded, active?.workbench), [embedded, active?.workbench]);
   const agentHost = useMemo<HostContext | undefined>(() => connection && sessionHost ? {
     sidebar: sidebarHost,
+    workbenchViews: workbench.views,
     sessions: sessionHost, locale, theme: resolvedTheme, bridge, contractPlan,
     canCreateLocalSessions: connection.canCreateLocalSessions ?? false,
     notify: setNotice,
@@ -179,7 +184,7 @@ export function ProductHost({ connect, bridge, bundledPlugins = noBundledPlugins
     },
     // Plug-in views manage models through the host, never by reaching into the Kernel client.
     config: config?.agentModels,
-  } : undefined, [connection, sessionHost, locale, resolvedTheme, bridge, config, sidebarHost, contractPlan]);
+  } : undefined, [connection, sessionHost, locale, resolvedTheme, bridge, config, sidebarHost, contractPlan, workbench.views]);
 
   const pluginId = plugins.find(item => item.id === route && isLaunchable(item))?.id;
   const currentHarness = plugins.find(item => item.id === route && isWorkbenchHarness(item))?.id;
@@ -234,9 +239,8 @@ export function ProductHost({ connect, bridge, bundledPlugins = noBundledPlugins
     }
   }, [config, builtins]);
 
-  // Only bundled views can request host appearance; isolated HTML contributes no host styles.
   const themed = !settingsOpen && !safeUi ? active : undefined;
-  const themeOverride = shellThemeOverrideCss(themed?.themeTokens);
+  const themeOverride = shellThemeOverrideCss(themed && { ...themed.themeTokens, ...workbench.themes });
   const currentNavigation = !settingsOpen && reported?.id === pluginId ? reported?.navigation : undefined;
   const routeStep = (direction: -1 | 1) => {
     const index = history.index + direction;

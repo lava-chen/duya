@@ -6,7 +6,7 @@ import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { expect, _electron } from "@playwright/test";
+import { expect, _electron, chromium } from "@playwright/test";
 import { preparePluginDev } from "./prepare-plugin-dev.mjs";
 
 const appDir = fileURLToPath(new URL("../", import.meta.url));
@@ -21,7 +21,9 @@ let fixtureRequests = 0;
 let nextToolCall;
 let nextSpawn;
 let daemonLog = "";
+let smokeKernelToken;
 const mode = process.env.DUYA_SMOKE_MODE ?? "embedded";
+const workbenchDemo = process.env.DUYA_SMOKE_WORKBENCH_EXTENSION === "1";
 const socketPath = path.join(data, "kernel.sock");
 async function boot(authenticated) {
   const args = ["serve", "--data-dir", data];
@@ -31,7 +33,8 @@ async function boot(authenticated) {
   running.stderr?.on("data", chunk => { daemonLog = (daemonLog + chunk.toString()).slice(-14000); });
   daemon = running;
   running.stdin.on("error", () => {});
-  running.stdin.end(authenticated ? randomBytes(32).toString("hex") : undefined);
+  smokeKernelToken = authenticated ? randomBytes(32).toString("hex") : undefined;
+  running.stdin.end(smokeKernelToken);
   const ready = authenticated ? path.join(data, "kernel-endpoint.json") : socketPath;
   await expect.poll(() => fs.stat(ready).then(() => true, () => false)).toBe(true);
 }
@@ -51,6 +54,10 @@ try {
     contributes: { ui: { entry: "index.html", targets: ["desktop"], trustTier: "sandbox-iframe" } },
   }));
   await fs.writeFile(path.join(data, "plugins/notes/index.html"), "<h1>Sandbox note</h1>");
+  if (workbenchDemo) {
+    await fs.cp(new URL("../../../packages/plugin/tests/fixtures/workbench-demo/", import.meta.url),
+      path.join(data, "plugins", "workbench-demo"), { recursive: true });
+  }
   if (mode === "coding-dev") {
     await boot(true);
     env.DUYA_DEV_LOCAL_CODING = "1";
@@ -404,6 +411,65 @@ try {
     }
     await win.getByRole("button", { name: "Close Changes" }).click();
     await expect(review).toHaveCount(0);
+    if (workbenchDemo) {
+      const panel = win.locator('iframe[title="Demo panel"]');
+      const sidebar = win.locator('iframe[title="Demo sidebar"]');
+      await expect(sidebar).toHaveAttribute("sandbox", "");
+      await expect(sidebar.contentFrame().locator("body")).toHaveText("Sidebar fixture content");
+      await toolbar.getByRole("button", { name: "Demo panel", exact: true }).click();
+      await expect(panel).toHaveAttribute("sandbox", "");
+      await expect(panel.contentFrame().locator("body")).toHaveText("Panel fixture content");
+      const accent = () => shell.evaluate(node => getComputedStyle(node).getPropertyValue("--duya-accent").trim());
+      await expect.poll(accent).toBe("#2468ad");
+      if (process.env.DUYA_SMOKE_WORKBENCH_WEB === "1") {
+        const { createWebServer } = await import("../../web/dist/server/main.js");
+        const server = createWebServer();
+        server.listen(0, "127.0.0.1");
+        await once(server, "listening");
+        let browser;
+        try {
+          browser = await chromium.launch({ headless: true,
+            executablePath: process.env.DUYA_CHROME ?? "/usr/bin/google-chrome" });
+          const page = await browser.newPage({ locale: "en-US" });
+          await page.goto(`http://127.0.0.1:${server.address().port}/`);
+          const webNav = page.getByRole("complementary", { name: "Workbench navigation" });
+          await webNav.getByRole("button", { name: "Settings", exact: true }).click();
+          await webNav.getByRole("navigation", { name: "Settings categories" }).getByRole("button", { name: "Kernel", exact: true }).click();
+          await page.getByRole("button", { name: "Configure", exact: true }).click();
+          const external = page.getByRole("dialog", { name: "External Kernel" });
+          const endpoint = JSON.parse(await fs.readFile(path.join(data, "kernel-endpoint.json"), "utf8"));
+          await external.getByLabel("WebSocket address").fill(endpoint.wsUrl);
+          await external.getByLabel("Connection token").fill(smokeKernelToken);
+          await external.getByRole("button", { name: "Connect", exact: true }).click();
+          await expect(page.getByText(/Kernel connected/)).toBeVisible();
+          await webNav.getByRole("button", { name: "Back", exact: true }).click();
+          const webShell = page.locator("[data-duya-shell]");
+          await expect.poll(() => webShell.evaluate(node => getComputedStyle(node).getPropertyValue("--duya-accent").trim())).toBe("#2468ad");
+          await expect(page.frameLocator('iframe[title="Demo sidebar"]').locator("body")).toHaveText("Sidebar fixture content");
+          await page.getByRole("button", { name: "Demo panel", exact: true }).click();
+          const webPanel = page.locator('iframe[title="Demo panel"]');
+          await expect(webPanel).toHaveAttribute("sandbox", "");
+          await expect(webPanel.contentFrame().locator("body")).toHaveText("Panel fixture content");
+          console.log("PASS embedded plug-in: Web under product CSP, Coding panel, sidebar, and theme");
+        } finally {
+          await browser?.close();
+          await new Promise(resolve => server.close(resolve));
+        }
+      }
+      await settings.click();
+      await category("Plug-ins").click();
+      await win.getByRole("button", { name: "Details for Workbench demo", exact: true }).click();
+      const enable = win.getByRole("switch", { name: "Enable plug-in" });
+      await expect(enable).toBeChecked();
+      await enable.click();
+      await expect(enable).not.toBeChecked();
+      await workspace.click();
+      await expect(sidebar).toHaveCount(0);
+      await expect(panel).toHaveCount(0);
+      await expect(toolbar.getByRole("button", { name: "Demo panel", exact: true })).toHaveCount(0);
+      await expect.poll(accent).not.toBe("#2468ad");
+      console.log("PASS embedded plug-in: native Coding panel, sidebar, theme, and disable cleanup");
+    }
     const permissionMode = win.getByRole("button", { name: "Permission mode", exact: true });
     await expect(permissionMode).toHaveText(/Ask for approval/);
     await expect(permissionMode).toHaveCSS("font-size", "13px");

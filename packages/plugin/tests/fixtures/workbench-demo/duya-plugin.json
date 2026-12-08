@@ -1,0 +1,9 @@
+{
+  "schemaVersion": 1,
+  "id": "duya-test.workbench",
+  "name": "Workbench demo",
+  "version": "1.0.0",
+  "contributes": {
+    "ui": { "entry": "index.html", "targets": ["desktop", "web"], "trustTier": "sandbox-iframe" }
+  }
+}

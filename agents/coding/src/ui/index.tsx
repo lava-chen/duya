@@ -16,6 +16,7 @@ import { NewChatContext } from "./new-chat-context";
 import { codingPresentation, type SessionProjection } from "../presentation/projection.js";
 import type { PolicyOverrides, SecurityProfile } from "@duya-ai/protocol";
 import type { UiHostAction } from "./extensions/types";
+import { codingWorkbenchPoints, workbenchViewExtension } from "./workbench/installed-views";
 import { createCodingUiExtension } from "./coding-extension";
 import { buildCodingGrants } from "../permissions.js";
 import manifest from "../../duya-plugin.json" with { type: "json" };
@@ -63,8 +64,8 @@ function CodingView({ host }: { host: HostContext }) {
         },
         read: (_workspace, path, actorId) => client.readWorkspaceFile(actorId, path),
       },
-    }), createCodingUiExtension()],
-  }), [client, host.sessions, host.locale]);
+    }), createCodingUiExtension(), workbenchViewExtension(host.workbenchViews)],
+  }), [client, host.sessions, host.locale, host.workbenchViews]);
   const chooseDirectory = host.bridge.chooseDirectory;
   const [hub, setHub] = useState<SessionHubPort<SessionProjection>>();
   const [workspace, setWorkspace] = useState("");
@@ -314,6 +315,6 @@ function CodingView({ host }: { host: HostContext }) {
   </WorkbenchSurface>;
 }
 
-export const codingUi: AgentUiPlugin = { id: manifest.id, name: manifest.name, shellMode: "compact", View: CodingView };
+export const codingUi: AgentUiPlugin = { id: manifest.id, name: manifest.name, shellMode: "compact", workbench: { points: codingWorkbenchPoints, themeTokens: true }, View: CodingView };
 
 export default codingUi;

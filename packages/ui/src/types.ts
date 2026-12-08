@@ -1,4 +1,4 @@
-import type { ComponentType } from "react";
+import type { ComponentType, ReactNode } from "react";
 import type { ContractBindingPlan, SessionHostPort } from "@duya/plugin/session";
 import type { ShellThemeTokens } from "./shell/theme-overrides";
 
@@ -99,7 +99,16 @@ export interface HostSidebar {
   reportNavigation(navigation?: HostSidebarNavigation): void;
 }
 
+/** Prepared by ProductHost for the current Harness; no session or Host API reaches the view. */
+export interface HostWorkbenchView {
+  readonly id: string;
+  readonly point: string;
+  readonly title: string;
+  render(sessionId: string | null): ReactNode;
+}
+
 export interface HostContext {
+  readonly workbenchViews?: readonly HostWorkbenchView[];
   /** Present only for trusted views mounted in a shared product sidebar. */
   readonly sidebar?: HostSidebar;
   readonly sessions: SessionHostPort;
@@ -117,6 +126,10 @@ export interface HostContext {
 export interface AgentUiPlugin {
   readonly id: string;
   readonly name: string;
+  readonly workbench?: {
+    readonly points: readonly string[];
+    readonly themeTokens?: boolean;
+  };
   readonly shellMode?: "default" | "compact" | "immersive";
   readonly themeTokens?: ShellThemeTokens;
   readonly View: ComponentType<{ host: HostContext }>;
