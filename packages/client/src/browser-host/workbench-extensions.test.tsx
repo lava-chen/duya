@@ -1,7 +1,7 @@
 /** @vitest-environment jsdom */
 import React from "react";
 import { cleanup, render, screen, waitFor } from "@testing-library/react";
-import html from "../../../plugin/tests/fixtures/workbench-demo/index.html?raw";
+import html from "../../../../examples/workbench-ui-plugin/index.html?raw";
 import { afterEach, expect, it, vi } from "vitest";
 import type { AgentUiPlugin } from "@duya/ui";
 import { shellThemeOverrideCss } from "@duya/ui/shell";
