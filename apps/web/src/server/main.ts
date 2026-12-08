@@ -2,6 +2,7 @@ import { readFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import { extname, resolve, sep } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import { createMarketplaceCatalogHandler } from "./marketplace-catalog.js";
 
 const contentTypes: Record<string, string> = {
   ".html": "text/html; charset=utf-8",
@@ -12,8 +13,9 @@ const contentTypes: Record<string, string> = {
   ".ttf": "font/ttf",
 };
 
-export function createWebServer(root = fileURLToPath(new URL("../client/", import.meta.url))) {
+export function createWebServer(root = fileURLToPath(new URL("../client/", import.meta.url)), catalogFile?: string) {
   const directory = resolve(root);
+  const marketplace = createMarketplaceCatalogHandler(catalogFile);
   return createServer(async (request, response) => {
     response.setHeader("X-Content-Type-Options", "nosniff");
     if (request.method !== "GET" && request.method !== "HEAD") {
@@ -21,6 +23,7 @@ export function createWebServer(root = fileURLToPath(new URL("../client/", impor
       return;
     }
     try {
+      if (await marketplace(request, response)) return;
       const url = new URL(request.url ?? "/", "http://127.0.0.1");
       const path = resolve(directory, "." + decodeURIComponent(url.pathname === "/" ? "/index.html" : url.pathname));
       const type = contentTypes[extname(path)];

@@ -80,6 +80,7 @@ it("blocks installation remotely and preserves errors for a retry", async () => 
   const detail = screen.getByRole("region", { name: "Notes Panel" });
   const button = within(detail).getByRole("button", { name: "Install" });
   expect(button).toBeDisabled();
+  expect(within(detail).getByText("Install from a connected Duya Desktop or the local CLI.")).toBeVisible();
   expect(install).not.toHaveBeenCalled();
   rerender(<PluginHub {...props} marketplace={marketplace} marketplaceCanInstall />);
   fireEvent.click(button);

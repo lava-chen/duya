@@ -3,6 +3,7 @@ import "@duya/ui/styles.css";
 import React from "react";
 import { ProductHost, type ConnectHost } from "@duya/client/host";
 import type { HostBridge } from "@duya/ui";
+import { webMarketplace } from "./marketplace";
 import { connectWsClient } from "@duya-ai/client-sdk/ws";
 
 const connect: ConnectHost = async ({ external }) => {
@@ -33,5 +34,5 @@ const bridge: HostBridge = {
 
 
 export function WebWorkbenchRoot() {
-  return <ProductHost target="web" connect={connect} bridge={bridge} bundledPlugins={bundledPlugins} />;
+  return <ProductHost target="web" connect={connect} bridge={bridge} bundledPlugins={bundledPlugins} marketplace={webMarketplace} />;
 }

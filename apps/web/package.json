@@ -20,6 +20,7 @@
     "@duya/agent-coordinator": "^0.1.0",
     "@duya/agent-notebook": "^0.1.0",
     "@duya/client": "^0.1.0",
+    "@duya/plugin": "^0.1.0",
     "@duya-ai/client-sdk": "^0.1.0",
     "react": "^19.2.6",
     "react-dom": "^19.2.6",

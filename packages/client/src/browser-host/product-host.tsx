@@ -324,8 +324,8 @@ export function ProductHost({ connect, bridge, bundledPlugins = noBundledPlugins
           plugins={plugins} open={navigate} connect={() => openSettings("kernel")}
           refresh={() => setRefreshPlugins(value => value + 1)} toggle={toggle} loadMcp={config?.mcp}
           skills={skillInventory} loadPluginSkills={config?.pluginSkills}
-          marketplace={target === "desktop" ? marketplace : undefined}
-          marketplaceCanInstall={Boolean(connection) && !request.external && !connecting && connection?.canManageLocalPlugins !== false} />
+          marketplace={marketplace}
+          marketplaceCanInstall={target === "desktop" && Boolean(connection) && !request.external && !connecting && connection?.canManageLocalPlugins !== false} />
         {active?.SettingsView && agentHost && <div data-duya-plugin={active.id}><PluginBoundary key={active.id}
           message={t("The plug-in settings failed to load.", "插件设置加载失败。")}>
           <Suspense fallback={null}><active.SettingsView host={agentHost} /></Suspense>

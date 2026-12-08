@@ -11,3 +11,16 @@ server handles no Kernel requests and receives no credentials.
 
 The browser bridge supports opening HTTP(S) links. Local directory picking is unavailable in the browser. Workspace browsing uses
 the selected session’s Kernel-scoped read-only file interface.
+
+## Browse the Marketplace
+
+Open **Settings → Plug-ins → Marketplace** to browse the catalog without a
+Kernel connection. Web does not install Marketplace packages; use a connected
+Duya Desktop or the local CLI for installation.
+
+The browser uses a same-origin, read-only catalog route. By default the Web
+server reads the official v1 catalog; it never downloads packages or handles
+Kernel credentials. For testing, a local operator can set
+`DUYA_MARKETPLACE_CATALOG_FILE` to an absolute path to a valid
+`marketplace-v1.json` before starting the Web server. Browser requests cannot
+choose another source. No change to the browser's CSP is required.

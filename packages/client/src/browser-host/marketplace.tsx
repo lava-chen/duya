@@ -194,7 +194,7 @@ export function Marketplace({ port, zh, query, order, revision, canInstall, onIn
         </SettingsGroup>
         {needsMigration(detail) ? <p role="status">{detail.reason ?? t("This release needs to be migrated before it can be installed from the marketplace.",
           "此版本需要迁移，才能从市场安装。")}</p>
-          : !canInstall && !installed(detail) && <p>{t("Connect to your local Kernel to install.", "连接本机 Kernel 后才能安装。")}</p>}
+          : !canInstall && !installed(detail) && <p>{t("Install from a connected Duya Desktop or the local CLI.", "请通过已连接的 Duya 桌面端或本机命令行安装。")}</p>}
         {versionConflict(detail) && <p>{t("In-app upgrades are not supported. The installed version will not be replaced.",
           "当前不支持在应用内升级，已安装版本不会被替换。")}</p>}
         {error !== undefined && <p role="alert">{error || t("The catalog could not be refreshed.", "未能刷新市场目录。")}</p>}
