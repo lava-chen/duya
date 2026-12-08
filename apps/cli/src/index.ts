@@ -15,6 +15,8 @@ import { runAgentCommand } from "./commands/agent.js";
 import { bindCliMcpInstallInteraction, runMcpCommand } from "./commands/mcp.js";
 import { runKernelCommand } from "./commands/kernel.js";
 import { runPluginCommand } from "./commands/plugin.js";
+import { runMarketplaceCommand } from "./commands/marketplace.js";
+import { createMarketplaceService } from "@duya/plugin/node";
 import { runSessionCommand } from "./commands/session.js";
 import { bindCliAgentClientAction, formatContractDiagnostic, resolveCliDistribution } from "./distribution.js";
 import { runInteractiveMode } from "./modes/interactive.js";
@@ -179,6 +181,7 @@ function printHelp(): void {
       "  duya memory <run|review|apply|show|rule|revoke|rollback> [...]",
       "  duya kernel <status|resources|model-services>",
       "  duya plugin list",
+      "  duya plugin marketplace list [query] | show <id> | install <id> <version>",
       "  duya mcp <list|add|test|enable|disable|remove> [...]",
       "  duya auto [list|review <id>|patch <id>|discard <id> CONFIRM]",
       "  duya workspace worktree <directory> [<commit-ish>] [--cwd <repository>]",
@@ -208,6 +211,14 @@ async function main(): Promise<void> {
   // Standalone MCP commands use their own parser so command args after -- are preserved.
   if (argv[0] === "mcp") {
     await runMcpCommand(defaultDataDir(), argv.slice(1));
+    return;
+  }
+  // Catalog operations are local host actions and do not bootstrap Agent providers.
+  if (argv[0] === "plugin" && argv[1] === "marketplace") {
+    if (process.env.DUYA_KERNEL_WS_URL?.trim()) {
+      throw new Error("The CLI marketplace installs locally; unset DUYA_KERNEL_WS_URL to manage this installation.");
+    }
+    await runMarketplaceCommand(createMarketplaceService({ dataDir: defaultDataDir() }), argv.slice(2));
     return;
   }
   if (argv[0] === "auto") {
