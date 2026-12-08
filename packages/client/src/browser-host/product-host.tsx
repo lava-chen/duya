@@ -12,13 +12,13 @@ import { SandboxPluginFrame, type SandboxSessionAdapter } from "./sandbox/frame"
 import { createSessionHost } from "./session-host";
 import { RawSessionView } from "./raw-session-view";
 import { DuyaSessionClient, UiSessionHub } from "../core/index.js";
-import { resolveContractBindings, type ContractBindingPlan, type PluginManifest } from "@duya/plugin";
+import { resolveContractBindings, type ContractBindingPlan, type MarketplacePort, type PluginManifest } from "@duya/plugin";
 import { Button, Icon, IconButton } from "@duya/ui/primitives";
 import { SettingsNavigation } from "@duya/ui/settings";
 import { ActivityRail, HarnessSwitcher, PluginViewport, ShellBanner, ShellFrame, WorkbenchTitleBar, shellThemeOverrideCss } from "@duya/ui/shell";
 
 type ConnectionRequest = { restart: boolean; external?: { address: string; token: string } };
-export type ConnectHost = (request: ConnectionRequest) => Promise<(Connected & { canCreateLocalSessions?: boolean; contractPlan?: ContractBindingPlan }) | undefined>;
+export type ConnectHost = (request: ConnectionRequest) => Promise<(Connected & { canCreateLocalSessions?: boolean; canManageLocalPlugins?: boolean; contractPlan?: ContractBindingPlan }) | undefined>;
 export interface BundledUiPlugin {
   manifest: Pick<PluginManifest, "id" | "name" | "description"> & { contributes?: { ui?: { icon?: string } }; agent?: { harnessName: string } };
   readonly contractManifest?: PluginManifest;
@@ -42,9 +42,10 @@ const isWorkbenchHarness = (item: PluginItem) => Boolean(item.harness) && isLaun
 const noSandboxSessions: Readonly<Record<string, SandboxSessionAdapter>> = {};
 const noBundledPlugins: readonly BundledUiPlugin[] = [];
 
-export function ProductHost({ connect, bridge, bundledPlugins = noBundledPlugins, sandboxSessions = noSandboxSessions, target }: {
+export function ProductHost({ connect, bridge, bundledPlugins = noBundledPlugins, sandboxSessions = noSandboxSessions, marketplace, marketplaceSkillMounts, target }: {
   connect: ConnectHost; bridge: HostBridge; bundledPlugins?: readonly BundledUiPlugin[];
-  sandboxSessions?: Readonly<Record<string, SandboxSessionAdapter>>; target: "desktop" | "web";
+  sandboxSessions?: Readonly<Record<string, SandboxSessionAdapter>>; marketplace?: MarketplacePort;
+  marketplaceSkillMounts?: Parameters<typeof createSessionHost>[1]; target: "desktop" | "web";
 }) {
   const builtins = useMemo(() => new Map(bundledPlugins.map(plugin => [plugin.manifest.id, plugin])), [bundledPlugins]);
   const [bundledDisabled, setBundledDisabled] = useState<string[]>([]);
@@ -135,7 +136,9 @@ export function ProductHost({ connect, bridge, bundledPlugins = noBundledPlugins
   }, [config, refreshPlugins]);
 
   const skillInventory = useMemo(() => connection ? workspaceSkillInventory(new DuyaSessionClient(connection.kernel)) : undefined, [connection]);
-  const sessionHost = useMemo(() => connection && createSessionHost(connection.kernel), [connection]);
+  const sessionHost = useMemo(() => connection && createSessionHost(connection.kernel,
+    target === "desktop" && !request.external && connection.canManageLocalPlugins !== false ? marketplaceSkillMounts : undefined),
+  [connection, target, request.external, marketplaceSkillMounts]);
   const viewingRaw = !settingsOpen && route === rawRoute;
   const rawHub = useMemo(() => connection && viewingRaw && new UiSessionHub({
     client: new DuyaSessionClient(connection.kernel),
@@ -318,7 +321,9 @@ export function ProductHost({ connect, bridge, bundledPlugins = noBundledPlugins
         <PluginHub initialCategory={needsHarness && pluginInitialCategory==="plugins" ? "harnesses" : pluginInitialCategory} zh={zh} connected={Boolean(connection)} connecting={connecting} refreshing={pluginsLoading}
           plugins={plugins} open={navigate} connect={() => openSettings("kernel")}
           refresh={() => setRefreshPlugins(value => value + 1)} toggle={toggle} loadMcp={config?.mcp}
-          skills={skillInventory} loadPluginSkills={config?.pluginSkills} />
+          skills={skillInventory} loadPluginSkills={config?.pluginSkills}
+          marketplace={target === "desktop" ? marketplace : undefined}
+          marketplaceCanInstall={Boolean(connection) && !request.external && !connecting && connection?.canManageLocalPlugins !== false} />
         {active?.SettingsView && agentHost && <div data-duya-plugin={active.id}><PluginBoundary key={active.id}
           message={t("The plug-in settings failed to load.", "插件设置加载失败。")}>
           <Suspense fallback={null}><active.SettingsView host={agentHost} /></Suspense>

@@ -146,6 +146,10 @@ export function createKernelHost(executable: string) {
 
   return {
     getEndpoint,
+    localPluginDataDir() {
+      if (external()) throw new Error("Install plug-ins from the machine running the external Kernel.");
+      return root;
+    },
     restart: async () => {
       if (!child || external()) throw new Error("Restart the external Kernel where it is running.");
       await stop();

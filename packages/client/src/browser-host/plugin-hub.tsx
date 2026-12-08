@@ -2,11 +2,13 @@ import React, { useEffect, useState, type ReactNode } from "react";
 import { Button, Dialog, Icon, IconButton, Menu, MenuItem, MenuSubmenu, Select, Switch } from "@duya/ui/primitives";
 import { PluginHubEmpty, PluginHubGroup, PluginHubItem, PluginHubList, PluginHubSearch } from "@duya/ui/shell";
 import { pluginIconSrc, type McpInventory, type PluginItem, type PluginSkill } from "./configuration";
+import type { MarketplacePort } from "@duya/plugin";
+import { Marketplace } from "./marketplace";
 import type { WorkspaceSkill, workspaceSkillInventory } from "./workspace-skills";
 
 export const isLaunchablePlugin = (item: PluginItem) => item.enabled && Boolean(item.view);
 const previewLimit = 5;
-type Category = "plugins" | "harnesses" | "mcp" | "skills";
+type Category = "plugins" | "harnesses" | "mcp" | "skills" | "marketplace";
 type Scope = "all" | "builtin" | "installed";
 type McpScope = "all" | "configured" | "mounted";
 type SkillsScope = "all" | "plugin" | "workspace";
@@ -16,7 +18,9 @@ type Grouping = "source" | "none";
 type Detail = { type: Category | "plugin-skill"; id: string } | { type: "add" | "mcp-help" | "skills-help" };
 
 interface HubProps {
-  initialCategory?: Category;
+  initialCategory?: Exclude<Category, "marketplace">;
+  marketplace?: MarketplacePort;
+  marketplaceCanInstall?: boolean;
   zh: boolean;
   connected: boolean;
   connecting: boolean;
@@ -31,7 +35,7 @@ interface HubProps {
   skills?: ReturnType<typeof workspaceSkillInventory>;
 }
 
-export function PluginHub({ zh, connected, connecting, refreshing, plugins, open, connect, refresh, toggle, loadMcp, skills, loadPluginSkills, initialCategory = "plugins" }: HubProps) {
+export function PluginHub({ zh, connected, connecting, refreshing, plugins, open, connect, refresh, toggle, loadMcp, skills, loadPluginSkills, marketplace, marketplaceCanInstall = false, initialCategory = "plugins" }: HubProps) {
   const [category, setCategory] = useState<Category>(initialCategory);
   useEffect(() => {
     setCategory(initialCategory);
@@ -57,6 +61,8 @@ export function PluginHub({ zh, connected, connecting, refreshing, plugins, open
   const [workspaceSkills, setWorkspaceSkills] = useState<WorkspaceSkill[]>();
   const [skillError, setSkillError] = useState(false);
   const [skillRevision, setSkillRevision] = useState(0);
+  const [marketRevision, setMarketRevision] = useState(0);
+  useEffect(() => { if (!marketplace && category === "marketplace") setCategory("plugins"); }, [marketplace, category]);
   const pluginCategory = category === "plugins" || category === "harnesses";
   const t = (en: string, cn: string) => zh ? cn : en;
 
@@ -191,6 +197,11 @@ export function PluginHub({ zh, connected, connecting, refreshing, plugins, open
         ["plugins", t("Plug-ins", "插件")], ["harnesses", "Agent Harness"], ["mcp", "MCP"], ["skills", t("Skills", "技能")],
       ] as const).map(([key, label]) => <Button key={key} className="duya-hub-chip" aria-pressed={category === key} onClick={() => setCategory(key)}>{label}</Button>)}
     </div>
+    {marketplace && <Button className="duya-hub-chip" aria-pressed={category === "marketplace"}
+      onClick={() => setCategory(category === "marketplace" ? "plugins" : "marketplace")}>
+      {category === "marketplace" ? t("Manage", "管理") : t("Marketplace", "插件市场")}
+    </Button>}
+    {category === "marketplace" && <Button onClick={() => setMarketRevision(value => value + 1)}>{t("Refresh", "刷新")}</Button>}
     <Menu label={activeFilters ? t("View options (filtered)", "视图选项（已筛选）") : t("View options", "视图选项")} icon="listFilter" placement="bottom-end">
       {pluginCategory && <>
         <MenuSubmenu label={t("Group by", "分组方式")} placement="left-start">
@@ -208,6 +219,8 @@ export function PluginHub({ zh, connected, connecting, refreshing, plugins, open
       {connecting ? <span role="status">{t("Connecting to Kernel…", "正在连接 Kernel…")}</span>
         : <Button onClick={connect}>{t("Connect to Kernel", "连接 Kernel")}</Button>}
     </div>}
+    {category === "marketplace" && marketplace && <Marketplace port={marketplace} zh={zh} query={query} order={order}
+      revision={marketRevision} canInstall={marketplaceCanInstall} onInstalled={refresh} />}
     {pluginCategory && <>
       {grouping === "source"
         ? [group("builtin", sourceLabel("builtin"), visiblePlugins.filter(item => item.builtin), pluginRow),
