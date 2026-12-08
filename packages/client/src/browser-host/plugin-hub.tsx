@@ -180,8 +180,10 @@ export function PluginHub({ zh, connected, connecting, refreshing, plugins, open
   </MenuSubmenu>;
 
   return <PluginHubList title={t("Plugin Hub", "插件中心")} toolbar={<>
-    <PluginHubSearch label={t("Search plug-ins, harnesses, MCP, skills…", "搜索插件、Harness、MCP、技能…")} value={query} onChange={setQuery} />
-    {pluginCategory
+    <PluginHubSearch label={category === "marketplace" ? t("Search the marketplace", "搜索插件市场") : t("Search plug-ins, harnesses, MCP, skills…", "搜索插件、Harness、MCP、技能…")} value={query} onChange={setQuery} />
+    {category === "marketplace" ? <Button className="duya-hub-primary" onClick={() => setMarketRevision(value => value + 1)}>
+      <Icon name="refresh" size="sm" />{t("Refresh", "刷新")}</Button>
+    : pluginCategory
       ? <Button className="duya-hub-primary" onClick={() => setDetail({ type: "add" })}><Icon name="plus" size="sm" />{t("Add plug-in", "添加插件")}</Button>
       : <Button className="duya-hub-primary" disabled={!connected || (category === "mcp" && !mcp && !mcpError)}
           onClick={() => category === "mcp" ? setMcpRevision(value => value + 1) : setSkillRevision(value => value + 1)}>
@@ -201,7 +203,6 @@ export function PluginHub({ zh, connected, connecting, refreshing, plugins, open
       onClick={() => setCategory(category === "marketplace" ? "plugins" : "marketplace")}>
       {category === "marketplace" ? t("Manage", "管理") : t("Marketplace", "插件市场")}
     </Button>}
-    {category === "marketplace" && <Button onClick={() => setMarketRevision(value => value + 1)}>{t("Refresh", "刷新")}</Button>}
     <Menu label={activeFilters ? t("View options (filtered)", "视图选项（已筛选）") : t("View options", "视图选项")} icon="listFilter" placement="bottom-end">
       {pluginCategory && <>
         <MenuSubmenu label={t("Group by", "分组方式")} placement="left-start">
