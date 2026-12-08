@@ -23,3 +23,13 @@ node apps/desktop/scripts/smoke-marketplace.mjs ../duya-marketplace/marketplace-
 node apps/desktop/scripts/smoke-presentations.mjs ../duya-marketplace
 python3 apps/cli/scripts/marketplace-smoke.py ../duya-marketplace/marketplace-v1.json
 ```
+
+## Curated six-package catalog
+
+The current index has Documents, PDF, Presentations, Spreadsheets, GitHub, and Workbench themes. GitHub supplies a skill only; installation never authorizes a GitHub account. The theme pack adds three selectable Workbench palettes and does not need scripts or grants.
+
+- **Desktop:** local catalog installation, full README, GitHub and PDF mounts, each of the three colors and reset were checked on real Electron.
+- **Web:** the exact same manifest schema is checked by the same-origin catalog endpoint. Live Chrome browses without a running Kernel; no installation is granted.
+- **TUI/CLI:** the shared catalog lists six installable packages. Fedora PTY checks browse, search, detail, confirmation and real read-only skill mounts. A separate Coding test verifies the enabled skill reaches model context and can be read, while a new disabled session cannot see it.
+
+Remote review must keep deployment distinct from code verification. A PR branch is not the default public catalog; the official Web endpoint follows the Marketplace repository's default branch.
