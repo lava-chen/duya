@@ -25,7 +25,7 @@ try {
   await nav.getByRole("button", { name: "Settings", exact: true }).click();
   await nav.getByRole("navigation", { name: "Settings categories" }).getByRole("button", { name: "Plug-ins", exact: true }).click();
   await window.getByRole("button", { name: "Marketplace", exact: true }).click();
-  await window.getByRole("button", { name: "Appearance", exact: true }).click();
+  await window.getByRole("group", { name: "Marketplace contributions" }).getByRole("button", { name: "Appearance", exact: true }).click();
   await expect(window.getByRole("button", { name: "Details for Presentations", exact: true })).toBeVisible();
   await expect(window.getByRole("button", { name: "Details for PDF", exact: true })).toHaveCount(0);
   await window.getByRole("button", { name: "All", exact: true }).click();

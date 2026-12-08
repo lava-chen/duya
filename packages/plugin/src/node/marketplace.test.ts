@@ -27,7 +27,7 @@ function fixture(opts: { manifest?: object; files?: Array<{ path: string; source
     files: opts.files ?? [{ path, source: "plugins/documents/" + path, bytes: Buffer.byteLength(asset), sha256: hash(asset) }] });
   const catalog = JSON.stringify({ schemaVersion: 1, id: "duya-official", name: "Official", plugins: [{
     id, version: opts.version ?? version, name: "Documents", description: "Documents and PDFs.", publisher: "duya-official",
-    kind: selectedKind, availability: "installable", artifact: { path: "packages/documents.json", bytes: Buffer.byteLength(index), sha256: opts.checksum ?? hash(index) },
+    kind: selectedKind, availability: "installable", contributions: ["skill"], readme: "# Documents\n\nA short guide.", artifact: { path: "packages/documents.json", bytes: Buffer.byteLength(index), sha256: opts.checksum ?? hash(index) },
   }] });
   const routes: Record<string, string> = {
     "/official/marketplace-v1.json": catalog,
@@ -45,7 +45,7 @@ describe("Marketplace v1", () => {
   it("installs into the existing plug-in directory, deduplicates the same version and respects enabled preferences", async () => {
     const { service, fetchMock } = fixture();
     const [listing] = await service.list();
-    expect(listing).toMatchObject({ id, kind, availability: "installable" });
+    expect(listing).toMatchObject({ id, kind, availability: "installable", contributions: ["skill"], readme: "# Documents\n\nA short guide." });
     expect(listing).not.toHaveProperty("artifact");
     expect(fetchMock.mock.calls[0]?.[1]?.redirect).toBe("error");
     await service.install(id, version);

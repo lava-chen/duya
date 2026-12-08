@@ -176,8 +176,8 @@ export function createMarketplaceService(options: { dataDir: string; catalogUrl?
     async list() {
       const index = await loadForBrowsing();
       return Promise.all(index.plugins.map(async item => {
-        const { id, version, name, description, publisher, category, availability, kind } = item;
-        return { id, version, name, description, publisher, category, availability, kind,
+        const { id, version, name, description, publisher, category, availability, kind, contributions, readme } = item;
+        return { id, version, name, description, publisher, category, availability, kind, contributions, readme,
           ...(availability === "migration-required" ? { reason: item.reason } : {}),
           installedVersion: await installed(id) };
       }));
