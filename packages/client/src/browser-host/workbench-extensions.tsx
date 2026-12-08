@@ -45,6 +45,7 @@ const staticPolicy = "default-src 'none'; style-src 'unsafe-inline'; form-action
 export function resolveWorkbenchExtensions(loaded: readonly Loaded[], workbench: AgentUiPlugin["workbench"]) {
   const views: HostWorkbenchView[] = [];
   const themes: ShellThemeTokens = {};
+  const presets: { id: string; title: string; light: ShellThemeTokens; dark: ShellThemeTokens }[] = [];
   if (workbench) for (const { id: pluginId, declaration } of loaded) {
     for (const view of declaration.views) {
       if (!workbench.points.includes(view.point)) continue;
@@ -60,7 +61,10 @@ export function resolveWorkbenchExtensions(loaded: readonly Loaded[], workbench:
           srcDoc={html} style={{ width: "100%", height: "100%", border: 0, display: "block" }} />
       ) });
     }
-    if (workbench.themeTokens) Object.assign(themes, declaration.tokens);
+    if (workbench.themeTokens) {
+      Object.assign(themes, declaration.tokens);
+      for (const theme of declaration.themes ?? []) presets.push({ ...theme, id: `${pluginId}:${theme.id}` });
+    }
   }
-  return { views, themes };
+  return { views, themes, presets };
 }

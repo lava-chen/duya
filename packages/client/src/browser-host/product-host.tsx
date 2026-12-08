@@ -83,6 +83,7 @@ export function ProductHost({ connect, bridge, bundledPlugins = noBundledPlugins
     })),
     ...discovered.filter(plugin => !builtins.has(plugin.id) && plugin.id !== rawRoute),
   ];
+  const [palette, setPalette] = useState(() => persisted("duya.palette", ""));
   const [theme, setThemeState] = useState<Theme>(() => persisted("duya.theme", "system") as Theme);
   const [systemDark, setSystemDark] = useState(() => matchMedia("(prefers-color-scheme: dark)").matches);
   const [lang, setLocaleState] = useState(() => persisted("duya.locale", "system"));
@@ -243,7 +244,8 @@ export function ProductHost({ connect, bridge, bundledPlugins = noBundledPlugins
   }, [config, builtins]);
 
   const themed = !settingsOpen && !safeUi ? active : undefined;
-  const themeOverride = shellThemeOverrideCss(themed && { ...themed.themeTokens, ...workbench.themes });
+  const chosenPalette = workbench.presets.find(preset => preset.id === palette);
+  const themeOverride = shellThemeOverrideCss(themed && { ...themed.themeTokens, ...workbench.themes, ...chosenPalette?.[resolvedTheme] });
   const currentNavigation = !settingsOpen && reported?.id === pluginId ? reported?.navigation : undefined;
   const routeStep = (direction: -1 | 1) => {
     const index = history.index + direction;
@@ -341,6 +343,8 @@ export function ProductHost({ connect, bridge, bundledPlugins = noBundledPlugins
         locale={lang} setLocale={value=>{localStorage.setItem("duya.locale",value);setLocaleState(value);}}
         address={connection?.address} connecting={connecting} embedded={connection?.mode === "embedded"} reconnect={restart=>setRequest(previous=>({restart, external: previous.external}))}
         connectExternal={(address, token)=>setRequest({restart:false,external:{address,token}})} useLocal={()=>setRequest({restart:false})}
+        palette={chosenPalette?.id ?? ""} palettes={workbench.presets}
+        setPalette={value => { localStorage.setItem("duya.palette", value); setPalette(value); }}
         openDiagnostics={connection ? () => navigate(rawRoute) : undefined}
         loadModels={config?.models} saveModel={config?.saveModel}
         saveModelWithApiKey={config?.saveModelWithApiKey} testModelApiKey={config?.testModelApiKey} />}

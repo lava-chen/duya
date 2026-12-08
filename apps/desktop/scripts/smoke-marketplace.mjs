@@ -29,11 +29,18 @@ try {
   await expect(window.getByRole("button", { name: "Details for Presentations", exact: true })).toBeVisible();
   await expect(window.getByRole("button", { name: "Details for PDF", exact: true })).toHaveCount(0);
   await window.getByRole("button", { name: "All", exact: true }).click();
-  await window.getByRole("button", { name: "Details for Mini App Builder", exact: true }).click();
-  const legacy = window.getByRole("region", { name: "Mini App Builder", exact: true });
-  await expect(legacy).toContainText("previous desktop App/MCP bridge");
-  await expect(legacy.getByRole("button", { name: "Install", exact: true })).toHaveCount(0);
-  await legacy.getByRole("button", { name: "Back to Marketplace", exact: true }).click();
+  await window.getByRole("button", { name: "Details for GitHub", exact: true }).click();
+  const github = window.getByRole("region", { name: "GitHub", exact: true });
+  await expect(github).toContainText("does not sign you in");
+  await github.getByRole("button", { name: "Install", exact: true }).click();
+  await expect(github.getByRole("button", { name: "Installed", exact: true })).toBeDisabled();
+  await github.getByRole("button", { name: "Back to Marketplace", exact: true }).click();
+  await window.getByRole("button", { name: "Details for Workbench themes", exact: true }).click();
+  const themePack = window.getByRole("region", { name: "Workbench themes", exact: true });
+  await expect(themePack).toContainText("Three color presets");
+  await themePack.getByRole("button", { name: "Install", exact: true }).click();
+  await expect(themePack.getByRole("button", { name: "Installed", exact: true })).toBeDisabled();
+  await themePack.getByRole("button", { name: "Back to Marketplace", exact: true }).click();
 
   await window.getByRole("button", { name: "Details for PDF", exact: true }).click();
   const plugIn = window.getByRole("region", { name: "PDF", exact: true });
@@ -44,15 +51,35 @@ try {
   await window.getByRole("group", { name: "Category" }).getByRole("button", { name: "Plug-ins", exact: true }).click();
   await expect(window.getByRole("button", { name: "Details for PDF", exact: true })).toBeVisible();
   const mounts = () => window.evaluate(() => window.duyaHost.marketplaceSkillMounts());
-  assert.equal((await mounts())[0]?.virtual_path, "/agent/marketplace/duya-official.pdf/skills");
-  assert.equal((await mounts())[0]?.mode, "read_only");
+  const pdfMount = (await mounts()).find(m => m.virtual_path === "/agent/marketplace/duya-official.pdf/skills");
+  assert.equal(pdfMount?.mode, "read_only");
   await window.getByRole("button", { name: "Details for PDF", exact: true }).click();
   const enable = window.getByRole("switch", { name: "Enable plug-in" });
   await expect(enable).toBeChecked();
   await enable.click();
   await expect(enable).not.toBeChecked();
-  await expect.poll(async () => (await mounts()).length).toBe(0);
-  console.log("PASS Desktop Marketplace: facets, full README, legacy view, explicit install, read-only mounts, disable");
+  await expect.poll(async () => (await mounts()).some(m => m.virtual_path.includes("duya-official.pdf"))).toBe(false);
+  const categories = nav.getByRole("navigation", { name: "Settings categories" });
+  const appearance = () => categories.getByRole("button", { name: "Appearance", exact: true }).click();
+  const back = () => nav.getByRole("button", { name: "Back", exact: true }).click();
+  const prefs = () => nav.getByRole("button", { name: "Settings", exact: true }).click();
+  await appearance();
+  await window.getByRole("button", { name: /^Theme:/ }).click();
+  await window.getByRole("menuitemcheckbox", { name: "Light", exact: true }).click();
+  const css = window.locator("#duya-desktop-override");
+  for (const [name, color] of [["Apple-inspired", "#0068d6"], ["GitHub-style", "#1f883d"], ["Windows-inspired", "#005fb8"]]) {
+    await window.getByRole("button", { name: /^Workbench palette:/ }).click();
+    await window.getByRole("menuitemcheckbox", { name, exact: true }).click();
+    await back();
+    await expect(css).toContainText(`--duya-accent:${color};`);
+    await prefs();
+    await appearance();
+  }
+  await window.getByRole("button", { name: /^Workbench palette:/ }).click();
+  await window.getByRole("menuitemcheckbox", { name: "Default", exact: true }).click();
+  await back();
+  await expect(css).toHaveCount(0);
+  console.log("PASS Desktop Marketplace: facets, full README, GitHub, install, read-only mounts, disable, three themed palettes and reset");
 } finally {
   await app?.close();
   await fs.rm(root, { recursive: true, force: true });

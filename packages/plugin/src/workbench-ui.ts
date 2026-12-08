@@ -10,12 +10,18 @@ const contribution = z.union([
   z.object({ ...common, point: z.literal("workbench.panel/v1"), content: z.literal("revision-pages/v1") }).strict(),
 ]);
 
+const tokenColors = z.record(z.string().max(64), z.string().regex(/^#(?:[a-f0-9]{3}|[a-f0-9]{4}|[a-f0-9]{6}|[a-f0-9]{8})$/i))
+  .refine(tokens => Object.keys(tokens).length <= 16);
 const declaration = z.object({
   version: z.literal(1),
   views: z.array(contribution).max(8),
-  tokens: z.record(z.string().max(64), z.string().regex(/^#(?:[a-f0-9]{3}|[a-f0-9]{4}|[a-f0-9]{6}|[a-f0-9]{8})$/i)).optional(),
+  tokens: tokenColors.optional(),
+  themes: z.array(z.object({
+    id: common.id, title: common.title,
+    light: tokenColors, dark: tokenColors,
+  }).strict()).max(8).optional(),
 }).strict().refine(value => new Set(value.views.map(view => view.id)).size === value.views.length &&
-  Object.keys(value.tokens ?? {}).length <= 16);
+  new Set(value.themes?.map(theme => theme.id)).size === (value.themes?.length ?? 0));
 
 export type WorkbenchUiDeclaration = z.infer<typeof declaration>;
 

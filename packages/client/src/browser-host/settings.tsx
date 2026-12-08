@@ -20,6 +20,9 @@ type SettingsProps = {
   section: SettingsSection;
   safeUi: boolean; setSafeUi(enabled: boolean): void;
   zh: boolean; theme: Theme; setTheme(theme: Theme): void;
+  palette?: string;
+  palettes?: readonly { id: string; title: string }[];
+  setPalette?(palette: string): void;
   locale: string; setLocale(locale: string): void;
   address?: string; connecting: boolean; embedded?: boolean; reconnect(restart: boolean): void;
   connectExternal(address: string, token: string): void;
@@ -165,6 +168,10 @@ export function Settings(props: SettingsProps) {
         <SettingsRow title={t("Theme", "主题")} control={<SettingsChoice label={t("Theme", "主题")} value={props.theme}
           options={[[ "system", t("System", "跟随系统") ], ["light", t("Light", "浅色")], ["dark", t("Dark", "深色")]] as const}
           onChange={props.setTheme} />} />
+        {Boolean(props.palettes?.length) && props.setPalette && <SettingsRow title={t("Workbench palette", "工作台配色")}
+          control={<SettingsChoice label={t("Workbench palette", "工作台配色")} value={props.palette ?? ""}
+            options={[["", t("Default", "默认")], ...props.palettes!.map(item => [item.id, item.title] as const)]}
+            onChange={props.setPalette} />} />}
         <SettingsRow title={t("Language", "语言")} control={<SettingsChoice label={t("Language", "语言")} value={props.locale}
           options={[[ "system", t("System", "跟随系统") ], ["en", "English"], ["zh", "中文"]] as const}
           onChange={props.setLocale} />} />

@@ -19,7 +19,7 @@ it("resolves one declaration into Harness-selected views and the existing color-
   expect(result.views.map(view => view.point)).toEqual(workbench.points);
   expect(shellThemeOverrideCss(result.themes)).toContain("--duya-accent:#2468ad;");
   expect(resolveWorkbenchExtensions([loaded], { points: ["workbench.panel/v1"] }).views).toHaveLength(1);
-  expect(resolveWorkbenchExtensions([loaded], undefined)).toEqual({ views: [], themes: {} });
+  expect(resolveWorkbenchExtensions([loaded], undefined)).toEqual({ views: [], themes: {}, presets: [] });
   const partial = await loadWorkbenchView(async () => ({ ...entry, html: html.replace('"accent"', '"outside-allowlist"') }), id);
   expect(shellThemeOverrideCss(resolveWorkbenchExtensions([partial!], workbench).themes)).toBe("");
 });
@@ -69,4 +69,18 @@ it("mounts validated contributions without waiting for another plug-in", async (
   }
   render(<Harness />);
   expect(await screen.findByTitle("Demo panel")).toBeTruthy();
+});
+
+it("keeps named palettes opt-in, distinct by publisher and validated for both modes", async () => {
+  const themes = [{ id: "sample", title: "Sample", light: { accent: "#123456" }, dark: { accent: "#abcdff" } }];
+  const payload = (items: unknown[]) => ({ ...entry, html: `<script type="application/json" id="duya-workbench-ui">${JSON.stringify({ version: 1, views: [], themes: items })}</script>` });
+  const valid = (await loadWorkbenchView(async () => payload(themes), id))!;
+  const unthemed = resolveWorkbenchExtensions([valid], { points: [] });
+  expect(unthemed.presets).toHaveLength(0);
+  const result = resolveWorkbenchExtensions([valid, { ...valid, id: "other.theme" }], workbench);
+  expect(result.presets.map(preset => preset.id)).toEqual([`${id}:sample`, "other.theme:sample"]);
+  expect(result.themes).toEqual({});
+  expect(result.presets[0]?.dark.accent).toBe("#abcdff");
+  expect(await loadWorkbenchView(async () => payload([...themes, ...themes]), id)).toBeUndefined();
+  expect(await loadWorkbenchView(async () => payload([{ ...themes[0], dark: { accent: "not a color" } }]), id)).toBeUndefined();
 });
