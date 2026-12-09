@@ -3,7 +3,7 @@ import { mkdtemp, mkdir, readdir, readFile, rm, symlink, writeFile } from "node:
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { createMarketplaceService, marketplaceSkillMounts, OFFICIAL_MARKETPLACE_URL } from "./marketplace.js";
+import { createMarketplaceService, marketplaceConnectors, marketplaceSkillMounts, OFFICIAL_MARKETPLACE_URL } from "./marketplace.js";
 import { MarketplaceArtifactSchema, MarketplaceCatalogSchema } from "../marketplace.js";
 
 let dataDir: string;
@@ -238,5 +238,52 @@ describe("Marketplace host-owned connectors", () => {
     await expect(connector({}, [{ path: "run.js", source: "run.js", bytes: 4, sha256: hash("evil") }])
       .install(github, manifest.version)).rejects.toThrow("host connector");
     await expect(connector({}, [], 1).list()).rejects.toThrow("Unsupported host-owned connector");
+  });
+});
+
+describe("Official declarative connector packages", () => {
+  const published = new URL("marketplace-v4.json", OFFICIAL_MARKETPLACE_URL).href;
+  const declaration = { transport: "streamable-http", url: "https://mcp.notion.com/mcp", auth: { registration: "auto" } };
+  function service(source: string, config: unknown = declaration, version = "0.1.0") {
+    const pkg = { schemaVersion: 1, id: "duya-official.notion", version, name: "Notion",
+      marketplace: { publisher: "duya-official", kind: "connector" }, contributes: { connector: config } };
+    const artifact = JSON.stringify({ schemaVersion: 1, manifest: pkg, files: [] });
+    const index = { schemaVersion: 3, id: "duya-official", name: "Official", plugins: [{
+      id: pkg.id, version, name: "Notion", description: "Official Notion MCP", publisher: "duya-official", kind: "connector",
+      contributions: ["mcp"], availability: "installable", artifact: { path: "notion.json", bytes: Buffer.byteLength(artifact), sha256: hash(artifact) },
+    }] };
+    return createMarketplaceService({ dataDir, catalogUrl: source, fetch: async input =>
+      new URL(String(input)).pathname.endsWith("/notion.json") ? new Response(artifact) : Response.json(index) });
+  }
+  const installPath = () => join(dataDir, "plugins", "market-duya-official.notion", "duya-plugin.json");
+  it("loads a Marketplace-only provider, ignores modified files, and honors plugin disable", async () => {
+    await service(published).install("duya-official.notion", "0.1.0");
+    expect(await marketplaceConnectors(dataDir)).toMatchObject([{ id: "notion", declaration }]);
+    const original = await readFile(installPath(), "utf8");
+    await writeFile(installPath(), original.replace("mcp.notion.com", "another.example.com"));
+    expect(await marketplaceConnectors(dataDir)).toEqual([]);
+    await writeFile(installPath(), original);
+    await writeFile(join(dataDir, "plugins.json"), JSON.stringify({ disabled: ["duya-official.notion"] }));
+    expect(await marketplaceConnectors(dataDir)).toEqual([]);
+  });
+  it("binds new releases to an updated fingerprint without touching credentials", async () => {
+    await service(published).install("duya-official.notion", "0.1.0");
+    const before = (await marketplaceConnectors(dataDir))[0]!.fingerprint;
+    const tokenFile = join(dataDir, "remote-mcp-connections.json");
+    await writeFile(tokenFile, "unchanged");
+    await service(published, { ...declaration, url: "https://mcp.notion.com/changed" }, "0.2.0").install("duya-official.notion", "0.2.0");
+    expect((await marketplaceConnectors(dataDir))[0]!.fingerprint).not.toBe(before);
+    expect(await readFile(tokenFile, "utf8")).toBe("unchanged");
+  });
+  it("rejects spoofed official publishers, unsafe URLs and credentials in declarations", async () => {
+    await expect(service("https://mirror.example.com/marketplace-v4.json").install("duya-official.notion", "0.1.0")).rejects.toThrow("untrusted");
+    for (const config of [
+      { ...declaration, url: "https://127.0.0.1/mcp" },
+      { ...declaration, url: "https://mcp.notion.com:4000/mcp" },
+      { ...declaration, auth: { registration: "auto", clientSecret: "not-permitted" } },
+      { ...declaration, auth: { registration: "broker", clientId: "public", tokenEndpoint: "http://example.com", brokerUrl: "https://anywhere.example.com" } },
+      { ...declaration, headers: { Authorization: "not-permitted" } },
+    ]) await expect(service(published, config).install("duya-official.notion", "0.1.0")).rejects.toThrow();
+    expect(await marketplaceConnectors(dataDir)).toEqual([]);
   });
 });

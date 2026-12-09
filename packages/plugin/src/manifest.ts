@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { MarketplaceMetadataSchema, hostConnectorNames } from "./marketplace.js";
+import { MarketplaceMetadataSchema, MarketplaceConnectorSchema } from "./marketplace.js";
 
 export const TrustTierSchema = z.enum([
   "declarative",
@@ -166,8 +166,8 @@ export const PluginManifestSchema = z.object({
       tui: PluginTuiContributionSchema.optional(),
       ui: PluginUiContributionSchema.optional(),
       providers: z.array(PluginProviderContributionSchema).optional(),
-      // References a reviewed host-owned connector; packages cannot supply URLs or credentials.
-      connector: z.enum(hostConnectorNames).optional(),
+      // Old catalogs use an ID reference; verified modern packages provide public metadata.
+      connector: z.union([z.string().max(64).regex(/^[a-z0-9]+(?:-[a-z0-9]+)*$/u), MarketplaceConnectorSchema]).optional(),
       // Private child templates of explicitly trusted distribution plugins.
       workerHarnesses: z.array(z.object({
         name: z.string().min(1),

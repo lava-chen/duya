@@ -1,13 +1,52 @@
 import { z } from "zod";
 
-export const hostConnectorNames = ["github", "clickup"] as const;
-export type HostConnectorName = typeof hostConnectorNames[number];
-export function hostConnectorForPlugin(id: string, publisher = "duya-official"): HostConnectorName | undefined {
-  if (publisher !== "duya-official") return undefined;
-  return hostConnectorNames.find(name => id === `duya-official.${name}`);
+const slug = z.string().max(64).regex(/^[a-z0-9]+(?:-[a-z0-9]+)*$/u);
+export function hostConnectorForPlugin(id: string, publisher = "duya-official"): string | undefined {
+  if (publisher !== "duya-official" || !id.startsWith(publisher + ".")) return undefined;
+  const result = slug.safeParse(id.slice(publisher.length + 1));
+  return result.success ? result.data : undefined;
 }
 
-const slug = z.string().max(64).regex(/^[a-z0-9]+(?:-[a-z0-9]+)*$/u);
+const httpsEndpoint = z.string().max(2048).refine(value => {
+  try {
+    const url = new URL(value);
+    // The official publisher supplies public DNS endpoints, never loopback, IP literals or private ports.
+    return url.protocol === "https:" && !url.username && !url.password && !url.search && !url.hash && !url.port &&
+      /^(?:[a-z0-9-]+\.)+[a-z][a-z0-9-]*$/u.test(url.hostname) &&
+      !/\.(?:localhost|local|internal|test|invalid)$/u.test(url.hostname);
+  } catch { return false; }
+});
+const origin = httpsEndpoint.refine(value => {
+  try { return new URL(value).origin === value; } catch { return false; }
+});
+const credentialField = z.string().min(1).max(256).regex(/^[\x21-\x7e]+$/u);
+const headers = z.record(z.string().regex(/^X-MCP-[A-Za-z0-9-]{1,60}$/u), credentialField).refine(
+  value => Object.keys(value).length <= 12 && new Set(Object.keys(value).map(key => key.toLowerCase())).size === Object.keys(value).length);
+export const MarketplaceConnectorSchema = z.strictObject({
+  transport: z.literal("streamable-http"),
+  url: httpsEndpoint,
+  oauthOrigins: z.array(origin).max(8).default([]),
+  auth: z.discriminatedUnion("registration", [
+    z.strictObject({ registration: z.literal("auto") }),
+    z.strictObject({ registration: z.literal("cimd") }),
+    z.strictObject({ registration: z.literal("dcr") }),
+    z.strictObject({ registration: z.literal("registered"), clientId: credentialField }),
+    z.strictObject({ registration: z.literal("broker"), clientId: credentialField, tokenEndpoint: httpsEndpoint }),
+  ]),
+  scopes: z.array(credentialField).max(24).default([]),
+  probe: z.string().regex(/^[A-Za-z0-9_.-]{1,100}$/u).optional(),
+  headers: headers.optional(),
+  readOnly: z.strictObject({
+    // Provider-enforced read-only request mode, not a client authorization shortcut.
+    headers: headers.refine(value => Object.keys(value).length > 0),
+    writePolicyVersion: z.number().int().positive(),
+  }).optional(),
+  // For a provider without a server-side read-only endpoint, an official package may
+  // declare known reads only (no writes via this fallback).
+  readTools: z.array(z.string().regex(/^[A-Za-z0-9_.-]{1,100}$/u)).min(1).max(256).optional(),
+  rotatingRefreshTokens: z.boolean().optional(),
+}).refine(value => !(value.readOnly && value.readTools));
+export type MarketplaceConnector = z.infer<typeof MarketplaceConnectorSchema>;
 export const MarketplacePluginIdSchema = z.string().max(130).regex(/^[a-z0-9]+(?:-[a-z0-9]+)*\.[a-z0-9]+(?:-[a-z0-9]+)*$/u);
 export const MarketplaceVersionSchema = z.string().max(64).regex(/^(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)(?:-[0-9A-Za-z]+(?:[.-][0-9A-Za-z]+)*)?$/u);
 /** Paths are normalized POSIX relative paths, with no escapes, URL characters or drive syntax. */
@@ -38,14 +77,14 @@ const CatalogItem = z.discriminatedUnion("availability", [
   base.extend({ kind: z.literal("legacy"), availability: z.literal("migration-required"), reason: description }).strict(),
 ]);
 export const MarketplaceCatalogSchema = z.strictObject({
-  schemaVersion: z.union([z.literal(1), z.literal(2)]), id: slug, name: label, plugins: z.array(CatalogItem).max(256),
+  schemaVersion: z.union([z.literal(1), z.literal(2), z.literal(3)]), id: slug, name: label, plugins: z.array(CatalogItem).max(256),
 }).superRefine((catalog, ctx) => {
   const ids = new Set<string>();
   for (const [index, plugin] of catalog.plugins.entries()) {
     if (plugin.publisher !== catalog.id || !plugin.id.startsWith(`${catalog.id}.`) || ids.has(plugin.id)) {
       ctx.addIssue({ code: "custom", path: ["plugins", index, "id"], message: "Plugin ID must be unique and owned by the catalog publisher" });
     }
-    if (plugin.kind === "connector" && (catalog.schemaVersion !== 2 || !hostConnectorForPlugin(plugin.id, plugin.publisher) ||
+    if (plugin.kind === "connector" && (catalog.schemaVersion < 2 || !hostConnectorForPlugin(plugin.id, plugin.publisher) ||
         plugin.contributions?.length !== 1 || plugin.contributions[0] !== "mcp")) {
       ctx.addIssue({ code: "custom", path: ["plugins", index], message: "Unsupported host-owned connector" });
     }
@@ -87,6 +126,7 @@ export type MarketplaceArtifact = z.infer<typeof MarketplaceArtifactSchema>;
 export type MarketplaceListing = Omit<MarketplaceCatalog["plugins"][number], "artifact" | "reason"> & {
   reason?: string;
   installedVersion?: string;
+  canUpdateConnector?: boolean;
 };
 export type MarketplaceSkill = { key: string; name: string; description: string };
 export type MarketplaceSkillPage = { items: MarketplaceSkill[]; total: number };

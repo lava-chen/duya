@@ -294,7 +294,7 @@ it("does not show an actionable connection on a host without the connector port"
   expect(apps.queryByRole("button")).not.toBeInTheDocument();
   expect(apps.getByText(/Duya Desktop with a local Kernel/)).toBeVisible();
   view.rerender(<PluginHub {...props} marketplace={marketplace} connected={false} remoteMcpNeedsConnection />);
-  expect(apps.getByText("Connect to the local Kernel before adding a GitHub account.")).toBeVisible();
+  expect(apps.getByText("Connect to the local Kernel before adding an account.")).toBeVisible();
   expect(screen.getByRole("button", {name: "Connect to Kernel"})).toBeVisible();
 });
 
@@ -343,7 +343,7 @@ it("shows only mounted services in MCP and manages accounts in installed GitHub 
   fireEvent.click(mcp.getByRole("button", { name: "Close" }));
   fireEvent.click(screen.getByRole("button", { name: "Plug-ins", exact: true }));
   fireEvent.click(await screen.findByRole("button", { name: "Details for GitHub" }));
-  fireEvent.click(screen.getByRole("button", { name: "GitHub options" }));
+  fireEvent.click(await screen.findByRole("button", { name: "GitHub options" }));
   fireEvent.click(await screen.findByRole("menuitem", { name: "Manage accounts" }));
   const accounts = within(await screen.findByRole("dialog", { name: "Connected accounts" }));
   expect(accounts.getByRole("button", { name: "Manage account Work" })).toBeVisible();
@@ -390,4 +390,24 @@ it("uses the host ClickUp account sign-in before installing its manifest-only ma
   await waitFor(() => expect(install).toHaveBeenCalledExactlyOnceWith(clickup.id, clickup.version));
   expect(connect.mock.calls[0]?.[0]).toMatchObject({ preset: "clickup" });
   expect(connect.mock.invocationCallOrder[0]).toBeLessThan(install.mock.invocationCallOrder[0]!);
+});
+
+it("installs a declarative connector before login and leaves it installed if auth is cancelled", async () => {
+  mockNativeDialog();
+  let installed = false;
+  const install = vi.fn(async () => { installed = true; });
+  const connect = vi.fn(async () => {
+    expect(installed).toBe(true);
+    throw new Error("authorization cancelled");
+  });
+  const list = vi.fn(async () => ({ presets: installed ? [{ id: "notion", name: "Notion", browserLogin: true }] : [], accounts: [] }));
+  const notion = { ...githubListing, id: "duya-official.notion", name: "Notion", kind: "connector" as const, canUpdateConnector: true };
+  render(<PluginHub {...hubProps()} marketplace={{ list: vi.fn().mockResolvedValue([notion]), install }}
+    marketplaceCanInstall remoteMcp={{ list, connect, reconnect: vi.fn(), disconnect: vi.fn() }} />);
+  fireEvent.click(screen.getByRole("button", { name: "Browse Marketplace" }));
+  fireEvent.click(await screen.findByRole("button", { name: "Details for Notion" }));
+  fireEvent.click(screen.getByRole("button", { name: "Install", exact: true }));
+  await waitFor(() => expect(connect).toHaveBeenCalledExactlyOnceWith({ preset: "notion", label: "Notion" }));
+  expect(install).toHaveBeenCalledExactlyOnceWith(notion.id, notion.version);
+  expect(screen.getByRole("button", { name: "Installed", exact: true })).toBeDisabled();
 });

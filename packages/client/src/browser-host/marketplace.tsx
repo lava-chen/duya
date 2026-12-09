@@ -170,8 +170,8 @@ export function Marketplace({ port, zh, query, order, revision, filterMount, can
         ...Array.from(contributions, tag => contributionLabel[tag])].some(value => value?.toLocaleLowerCase().includes(term));
   }).sort((a, b) => (order === "asc" ? 1 : -1) * a.name.localeCompare(b.name, zh ? "zh" : "en", { numeric: true }));
   const installed = (item: MarketplaceListing) => item.installedVersion === item.version;
-  const connectorUpgrade = (item: MarketplaceListing) => item.id === "duya-official.github" &&
-    item.kind === "connector" && item.installedVersion === "0.1.0" && item.version === "0.2.0";
+  const connectorUpgrade = (item: MarketplaceListing) => item.kind === "connector" && Boolean(item.installedVersion) &&
+    (item.canUpdateConnector === true || (item.id === "duya-official.github" && item.installedVersion === "0.1.0" && item.version === "0.2.0"));
   const versionConflict = (item: MarketplaceListing) => Boolean(item.installedVersion) && !installed(item) && !connectorUpgrade(item);
   const needsMigration = (item: MarketplaceListing) => item.kind === "legacy" || item.availability === "migration-required";
   const statusLabel = (item: MarketplaceListing) => installed(item) ? t("Installed", "已安装")
@@ -182,7 +182,7 @@ export function Marketplace({ port, zh, query, order, revision, filterMount, can
 
   const connector = detail?.kind === "connector" ? hostConnectorForPlugin(detail.id, detail.publisher) : undefined;
 
-  async function install(item: MarketplaceListing) {
+  async function install(item: MarketplaceListing, authorizeAfter = false) {
     if (!current || !canInstall || installing.current || needsMigration(item) || installed(item) || versionConflict(item)) return;
     installing.current = true;
     setPending(true);
@@ -198,6 +198,10 @@ export function Marketplace({ port, zh, query, order, revision, filterMount, can
       } : previous);
       setConnectingRelease(undefined);
       onInstalled();
+      if (authorizeAfter) {
+        onMcpChanged();
+        setInstallConnector(item.id + "@" + item.version);
+      }
     } catch (cause) {
       if (activeRequest.current === port) setInstallError(errorText(cause, t("Could not install the plug-in.", "无法安装插件。")));
     } finally {
@@ -270,8 +274,8 @@ export function Marketplace({ port, zh, query, order, revision, filterMount, can
         {!needsMigration(detail) && <Button className="duya-hub-primary"
           disabled={!current || pending || !canInstall || installed(detail) || versionConflict(detail)}
           onClick={() => {
-            if (app && remoteMcp) setInstallConnector(detailKey);
-            else void install(detail);
+            if (app && remoteMcp && !detail.canUpdateConnector) setInstallConnector(detailKey);
+            else void install(detail, Boolean(app && remoteMcp && detail.canUpdateConnector));
           }}>
           {!pending && !installed(detail) && !versionConflict(detail) && <Icon name="plus" size="sm" />}
           {pending ? t("Installing…", "安装中…") : installed(detail) ? t("Installed", "已安装")
@@ -289,15 +293,15 @@ export function Marketplace({ port, zh, query, order, revision, filterMount, can
         <MarkdownView inert source={intro.slice(0, 8000)} />
       </section>}
       {app && <SettingsSection title={t("Apps", "应用")}>
-        {remoteMcp ? <RemoteMcpSettings key={app} port={remoteMcp} zh={zh} revision={mcpRevision} onChanged={onMcpChanged} onlyPreset={app}
-            installing={installConnector === detailKey}
-            onInstall={() => { setInstallConnector(undefined); void install(detail); }}
+        {remoteMcp ? <RemoteMcpSettings key={app} port={remoteMcp} zh={zh} revision={mcpRevision} onChanged={onMcpChanged} onlyPreset={app} displayName={detail.name}
+            installRequiresRegistry={detail.canUpdateConnector} installing={installConnector === detailKey}
+            onInstall={() => { setInstallConnector(undefined); if (!detail.canUpdateConnector) void install(detail); }}
             onCancelInstall={() => setInstallConnector(undefined)} />
           : <div className="duya-market-app-static">
               {detailIcon && <span className="duya-hub-mark"><img src={detailIcon} alt="" /></span>}
-              <div><strong>GitHub</strong><p>{mcpNeedsConnection
-                ? t("Connect to the local Kernel before adding a GitHub account.", "请先连接本地 Kernel，再添加 GitHub 账号。")
-                : t("To add a GitHub account, open Duya Desktop with a local Kernel. Web and remote Kernel sessions can only browse this app.",
+              <div><strong>{detail.name}</strong><p>{mcpNeedsConnection
+                ? t("Connect to the local Kernel before adding an account.", "请先连接本地 Kernel，再添加账号。")
+                : t("To add an account, open Duya Desktop with a local Kernel. Web and remote Kernel sessions can only browse this app.",
                   "添加 GitHub 账号需要使用连接本地 Kernel 的 Duya 桌面端。网页和远程 Kernel 会话只能浏览此应用。")}</p></div>
             </div>}
       </SettingsSection>}

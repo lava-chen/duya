@@ -1,11 +1,12 @@
 import { createServer } from "node:http";
 import { BrowserWindow, dialog, safeStorage, shell } from "electron";
-import { clickUpPreset, createRemoteMcpConnections, type RemoteMcpPort } from "@duya/client/host";
+import { createRemoteMcpConnections, type RemoteMcpPort } from "@duya/client/host";
 import { connectClient } from "@duya-ai/client-sdk";
 import { acquireConnectorOwner } from "./connector-owner";
 import type { createKernelHost } from "./kernel-host";
 
-import { githubBrokerFetch, inspectGithubLoopbackCallback, officialClientId } from "./github-connector";
+import { inspectGithubLoopbackCallback } from "./github-connector";
+import { loadDesktopConnectorPresets } from "./connector-registry";
 
 const callbackPath = "/mcp/oauth-callback";
 const completedUrl = "https://www.duya.dev/connectors/github/return";
@@ -38,20 +39,11 @@ export function desktopRemoteMcp(kernel: ReturnType<typeof createKernelHost>): R
   function get() {
     if (running) return running;
     const dataDir = kernel.localPluginDataDir(); // Never attach local credentials to an external Kernel.
-    // The official App uses only the production broker, never a local secret.
+    // Connector credentials remain in the single trusted Desktop Host.
     releaseOwner = acquireConnectorOwner(dataDir);
     try { return running = createRemoteMcpConnections({
       dataDir,
-      presets: [{
-        id: "github", name: "GitHub", allowPersonalToken: false, rotatingRefreshTokens: true,
-        url: "https://api.githubcopilot.com/mcp/",
-        origins: ["https://api.githubcopilot.com", "https://github.com", "https://api.github.com"],
-        clientId: officialClientId, oauthFetch: githubBrokerFetch, scopes: ["offline_access"],
-        // GitHub owns the catalog and enforces the read-only request mode.
-        headers: { "X-MCP-Toolsets": "all", "X-MCP-Readonly": "true" },
-        probe: "get_me",
-        write: { version: 3, headers: { "X-MCP-Toolsets": "all" } },
-      }, clickUpPreset],
+      loadPresets: () => loadDesktopConnectorPresets(dataDir),
       confirmWriteMode: (provider, account) => confirmConnectorWrite(`Enable ${provider} writes?`,
         `Account: ${account}\n${provider} controls account access. Session tool permissions still apply. Calls in read-write mode require confirmation.`, "Enable"),
       confirmSensitiveWrite: (provider, account, review, signal) => confirmConnectorWrite(
