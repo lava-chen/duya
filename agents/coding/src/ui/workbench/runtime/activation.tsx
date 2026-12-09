@@ -1,4 +1,4 @@
-import { isCodingModelContextEntryKind } from "../../../wire/model-context.js";
+import { isCodingModelContextEntryKind } from "../../../protocol.js";
 import { readSubagentReportView, subagentTimelineEntries } from "../../../presentation/subagents.js";
 import { SubagentTaskCard } from "../../subagent-task-card";
 import { setCodingRawConversation, useCodingRawConversation } from "../../coding-settings";
