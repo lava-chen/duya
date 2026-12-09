@@ -220,6 +220,17 @@ export function resolveCliDistribution(
 
 export { formatContractDiagnostic };
 
+/** Fail closed when plugin preferences cannot be read during automatic work. */
+export function dreamingPluginActive(dataDir: string, cwd: string): boolean {
+  try {
+    const resolved = resolveCliDistribution("ask", { dataDir, cwd });
+    return !resolved.contractResolution.diagnostics.some(diagnostic => diagnostic.code === "INVALID_PLUGIN_CONFIG") &&
+      resolved.bindingPlan.activePluginIds.includes("builtin:duya-dreaming");
+  } catch {
+    return false;
+  }
+}
+
 function loadContractPlugins(options: ResolveCliDistributionOptions, reservedIds: ReadonlySet<string>): {
   plugins: DiscoveredPlugin[];
   config: PluginUserConfig;

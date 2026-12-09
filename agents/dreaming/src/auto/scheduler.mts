@@ -21,6 +21,7 @@ export type AutoDreamHost = {
   cleanup: (expired: { run_key: string; actor_id: string | null }) => Promise<void>;
   mountModel: (lease: AutoLease, authorized: () => boolean) => Promise<{ resource: string; close: () => Promise<void> }>;
   bundle: () => string;
+  reflectionTemplate?: string;
 };
 
 export async function checkAutoDream(store: MemoryStore, policy: AutoDreamPolicy, host: AutoDreamHost,
@@ -98,6 +99,7 @@ export async function checkAutoDream(store: MemoryStore, policy: AutoDreamPolicy
     if (!local) mounted = await host.mountModel(lease, authorized);
     const result = await runReflectionActor(host.client, store, undefined, {
       profile: model.destination.profile, bundle: host.bundle(), approvedCodingPlan: plan,
+      templateName: host.reflectionTemplate,
       automatic: { lease, authorized, modelResource: mounted?.resource }, signal,
     });
     return { decision: "completed", run_key: lease.key, candidate_id: result.changes.length ? result.candidate_id : null };

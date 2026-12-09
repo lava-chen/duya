@@ -98,10 +98,7 @@ describe("coding spawn harness allow list and slot delegation", () => {
       (rule) => rule.resource_pattern === "/actors" && rule.actions.includes("spawn"),
     );
     expect(spawnGrant?.constraints.allowed_harnesses).toEqual(["duya-coding", "alt-worker"]);
-    expect(grants.find((rule) => rule.resource_pattern === "/ext/memory/dreaming")).toMatchObject({
-      actions: ["query"],
-      policy: "allow",
-    });
+    expect(grants.find((rule) => rule.resource_pattern === "/ext/memory/dreaming")).toBeUndefined();
   });
 
   it("advertises bound slots and spawns by slot while enforcing slot readOnlyWorkspace ceiling", async () => {

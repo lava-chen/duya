@@ -11,6 +11,13 @@ interface; a **slot** is the name the consumer uses for one role.
 | Bind | `slotBindings[consumerPluginId][slot]` takes precedence over global `contractBindings[capability]`. An unavailable or mismatched override emits a diagnostic and falls through to normal resolution. Use a new session after changing bindings. |
 | Delegate | For a Harness contract, the Host registers the binding with the Kernel. In TypeScript, inspect `conn.contracts.list()` and use `conn.actors.delegate(slot, input)`. The Kernel resolves the binding at spawn, verifies the target and enforces parent grants and slot limits such as read-only workspace and maximum spawn depth. A manifest doesn't grant access on its own. |
 
+For resource and service slots, resolution alone does not add a grant.
+`buildContractSlotGrants` only derives service grants when its trusted caller
+explicitly supplies a policy; a Host must separately authorize the selected
+resource, actions, Actor and scope before doing so. A dynamically scoped
+service such as [semantic memory](memory-contract.md) requires the Host to
+create its bindings and grants for each authorized session.
+
 Only trusted or Kernel-provider Harness contributions can register executable
 templates through the product Host. A sandboxed GUI contribution does not
 become a spawnable Harness. A binding is not a universal task protocol: both

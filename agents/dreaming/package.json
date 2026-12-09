@@ -4,6 +4,9 @@
   "private": true,
   "type": "module",
   "exports": {
+    "./duya-plugin.json": "./duya-plugin.json",
+    "./contract-provider": "./dist/contract-provider.mjs",
+    "./plugin": "./dist/plugin.mjs",
     "./model": "./dist/model.mjs",
     "./store": "./dist/store.mjs",
     "./extract": "./dist/extract.mjs",

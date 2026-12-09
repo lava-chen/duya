@@ -16,6 +16,7 @@ These docs describe the current source checkout. Use the [release history](relea
 | Connect or manage a local inference service | [Local model services](local-model-services.md) |
 | Bind a worker or reviewer from another Harness | [Harness contracts](harness-contracts.md) |
 | Import, review, or consume project memory | [Dreaming and project memory](project-memory.md) |
+| Implement a semantic memory consumer or provider | [Semantic memory contract](memory-contract.md) |
 
 [December 8 source update](master-changes-2026-12-08.md)
 

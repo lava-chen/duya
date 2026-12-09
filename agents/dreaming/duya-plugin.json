@@ -1,0 +1,14 @@
+{
+  "schemaVersion": 1,
+  "id": "builtin:duya-dreaming",
+  "version": "0.1.0",
+  "name": "Dreaming",
+  "description": "Approved semantic memory and reflection infrastructure",
+  "contracts": {
+    "provides": [
+      { "kind": "resource", "id": "duya.memory.read/v1", "actions": ["bindings", "startup", "wiki", "page", "note"], "trustTier": "kernel-provider" },
+      { "kind": "resource", "id": "duya.memory.propose/v1", "actions": ["propose"], "trustTier": "kernel-provider" },
+      { "kind": "resource", "id": "duya.memory.trace/v1", "actions": ["trace"], "trustTier": "kernel-provider" }
+    ]
+  }
+}

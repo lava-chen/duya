@@ -7,7 +7,7 @@ import {
   HARNESS_CONTRACT_BINDINGS_ENV,
   readConsumerBindingPlanFromEnv,
 } from "@duya/plugin";
-import { resolveCliDistribution } from "./distribution.js";
+import { dreamingPluginActive, resolveCliDistribution } from "./distribution.js";
 import { timelineBlocks } from "./tui/rendering/styled-timeline.js";
 import { activateTui } from "./tui/runtime/activation.js";
 import { loadTuiPluginsFromDisk } from "./tui/runtime/plugin-loader.js";
@@ -74,6 +74,16 @@ describe("CLI default Agent and TUI presentation", () => {
     expect(loaded.extensions[0]?.name).toBe("duya.agent-coding.tui");
   });
 
+  it("discovers Dreaming but excludes it from the active plan when disabled", () => {
+    const dataDir = makeTempDir("duya-dist-dreaming-");
+    expect(resolveCliDistribution("ask", { dataDir }).bindingPlan.activePluginIds).toContain("builtin:duya-dreaming");
+    writeFileSync(path.join(dataDir, "plugins.json"), JSON.stringify({ disabled: ["builtin:duya-dreaming"] }));
+    expect(resolveCliDistribution("ask", { dataDir }).bindingPlan.activePluginIds).not.toContain("builtin:duya-dreaming");
+    expect(dreamingPluginActive(dataDir, dataDir)).toBe(false);
+    writeFileSync(path.join(dataDir, "plugins.json"), "{");
+    expect(dreamingPluginActive(dataDir, dataDir)).toBe(false);
+  });
+
   it("prevents external contracts from claiming a distribution-owned worker", () => {
     const dataDir = makeTempDir("duya-dist-owned-worker-");
     writeAltWorker(dataDir, { extraProvides: [{
@@ -105,7 +115,7 @@ describe("CLI default Agent and TUI presentation", () => {
       "duya-coordinator-worker",
       "duya-cli-worker",
     ]);
-    expect(dist.bundledPluginDirs).toHaveLength(2);
+    expect(dist.bundledPluginDirs).toHaveLength(3);
 
     const loaded = await loadTuiPluginsFromDisk({
       dataDir,
@@ -466,10 +476,10 @@ describe("fixture:alt-worker contract binding", () => {
       },
     }));
 
-    // Override only Coordinator's `coding` slot while Coding keeps its own built-in `worker` slot.
+    // Select both fixture providers while Coding keeps its own built-in `worker` slot.
     const dist = distribute(dataDir, {
       slotBindings: {
-        "fixture:coordinator": { coding: "fixture:alt-worker" },
+        "fixture:coordinator": { coding: "fixture:alt-worker", memory: "fixture:dreaming" },
       },
     });
 
@@ -498,7 +508,7 @@ describe("fixture:alt-worker contract binding", () => {
       resource: "/ext/memory/dreaming",
     });
 
-    // Kernel-trusted contractSlots and per-harness default grants are generated for external harnesses too.
+    // Contract slots describe the binding; a Host must independently authorize memory.
     expect(coordHarness.contractSlots?.coding).toMatchObject({
       slot: "coding",
       harness_template: "alt-worker",
@@ -516,8 +526,7 @@ describe("fixture:alt-worker contract binding", () => {
         actions: ["spawn"],
         constraints: { allowed_harnesses: ["alt-worker"] },
       });
-    expect(coordGrants?.find((g) => g.resource_pattern === "/ext/memory/dreaming"))
-      .toMatchObject({ actions: ["query"], policy: "allow" });
+    expect(coordGrants?.find((g) => g.resource_pattern === "/ext/memory/dreaming")).toBeUndefined();
   });
 
   it("blocks activation of harnesses with missing required dependencies or unresolvable entrypoints", () => {

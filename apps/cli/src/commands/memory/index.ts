@@ -15,6 +15,7 @@ import { redactCredentials } from "@duya/agent-dreaming/redact";
 import { collectCodingEvidence } from "./coding-export.js";
 import { loadHostMemoryProject, openHostMemoryStore } from "./host-project.js";
 import { faultPoint, runDreaming } from "./dispatch.js";
+import { dreamingPluginActive } from "../../distribution.js";
 
 const usage = `duya memory --project <id> [--db <standalone-sqlite-file>] [--json] <command>
   init (uses owner-only host project policy and current workspace)
@@ -82,6 +83,10 @@ export async function runMemoryCommand(argv: string[], dataDir: string): Promise
     op === "rule" && args[0] === "set" && args.length === 3 ||
     op === "revoke" && (args[0] === "source" && args.length === 3 || args[0] === "entry" && args.length === 2);
   if (!valid) throw new Error("Invalid command or arguments. See duya memory --help.");
+  const pluginActive = () => dreamingPluginActive(dataDir, process.cwd());
+  if (["run", "reflect", "serve"].includes(op!) && !pluginActive()) {
+    throw new Error("The Dreaming plugin is not enabled.");
+  }
   const project = values.db === undefined ? await loadHostMemoryProject(dataDir, values.project, process.cwd(), op === "init") : undefined;
   const db = project?.database ?? resolve(values.db!);
   const store = project ? openHostMemoryStore(project) : new MemoryStore(db, values.project);
@@ -100,7 +105,7 @@ export async function runMemoryCommand(argv: string[], dataDir: string): Promise
         }
         if (action === "reject") store.autoDream.reject(args[1]!);
         if (["destination", "check", "run"].includes(action)) {
-          if (action !== "destination" && !store.autoDream.enabled(policy)) {
+          if (action !== "destination" && (!pluginActive() || !store.autoDream.enabled(policy))) {
             store.autoDream.checked(Date.now(), "disabled");
             out = { decision: "skip", reason: "disabled" };
             break;
@@ -116,6 +121,7 @@ export async function runMemoryCommand(argv: string[], dataDir: string): Promise
             out = action === "destination" ? await previewDreamDestination(client, dataDir, authorizedProject, store) :
               await runHostAutoDream(client, dataDir, socket, authorizedProject, store, {
                 run: action === "run", explicit: true, signal: stop.signal,
+                pluginActive,
               });
           } finally {
             process.off("SIGINT", cancel);

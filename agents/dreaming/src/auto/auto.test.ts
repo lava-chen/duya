@@ -7,7 +7,7 @@ import { afterEach, expect, it, vi } from "vitest";
 import { MemoryStore } from "../store.mts";
 import { digest, refKey } from "../model.mts";
 import { checkAutoDream, type AutoDreamHost } from "./scheduler.mts";
-import { AUTO_LEASE_MS, destinationApproval, parseAutoDreamPolicy } from "./policy.mts";
+import { AUTO_LEASE_MS, destinationApproval, parseAutoDreamPolicy, type ModelDestination } from "./policy.mts";
 
 const dirs: string[] = [];
 afterEach(() => {
@@ -42,7 +42,7 @@ function options(store: MemoryStore) {
 
 it("short circuits disabled, unauthorized and occupied routes before exporting evidence", async () => {
   const { store } = create();
-  let destination = route;
+  let destination: ModelDestination = route;
   const model = vi.fn(async () => ({ destination, current: () => true, available: true }));
   const foregroundBusy = vi.fn(async () => false);
   const mountModel = vi.fn();

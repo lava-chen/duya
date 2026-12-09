@@ -325,8 +325,8 @@ function emptyGrantConstraints(): GrantSpec["constraints"] {
  * Derives Kernel capability grants for a consumer's resolved contract slots:
  * - Constrained `/actors` `spawn` grant with `allowed_harnesses` for harness slots
  *   (union of `baseAllowedHarnesses` and bound harness slot targets).
- * - Resource/service grants for non-harness slots that advertise a Kernel resource
- *   and actions, attenuated by `slot.authority.allowedActions` when declared.
+ * - Resource/service grants only when a trusted caller explicitly supplies a
+ *   policy, attenuated by `slot.authority.allowedActions` when declared.
  */
 export function buildContractSlotGrants(
   plan: ContractBindingPlan,
@@ -362,8 +362,8 @@ export function buildContractSlotGrants(
     });
   }
 
-  if (consumerPlan) {
-    const policy = options.serviceGrantPolicy ?? "allow";
+  if (consumerPlan && options.serviceGrantPolicy !== undefined) {
+    const policy = options.serviceGrantPolicy;
     for (const slotKey of Object.keys(consumerPlan.slots).sort((a, b) => a.localeCompare(b))) {
       const slot = consumerPlan.slots[slotKey]!;
       if (slot.kind === "harness" || !slot.resource) continue;
@@ -436,7 +436,7 @@ export interface BuildAgentSessionGrantsOptions {
   readonly defaultResourcePolicy?: GrantPolicy;
   /** Optional per-resource policy overrides keyed by resource pattern (e.g. `"/process": "ask"`). */
   readonly resourcePolicies?: Readonly<Record<string, GrantPolicy>>;
-  /** Policy for non-harness resource/service contract slot grants (default `"allow"`). */
+  /** Explicit host policy for service grants; omitted means no service grants. */
   readonly serviceGrantPolicy?: GrantPolicy;
   /** Optional built-in harness templates kept allowed alongside bound contract slots. */
   readonly baseAllowedHarnesses?: readonly string[];

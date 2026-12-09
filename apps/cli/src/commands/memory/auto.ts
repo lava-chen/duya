@@ -23,14 +23,15 @@ async function recentActors(client: KernelClient) {
   return result;
 }
 
-async function autoDreamHost(client: KernelClient, dataDir: string, socket: string, project: HostMemoryProject, store: MemoryStore) {
+async function autoDreamHost(client: KernelClient, dataDir: string, socket: string, project: HostMemoryProject, store: MemoryStore,
+  pluginActive: () => boolean, reflectionTemplate?: string) {
   // The provider and cancellation lifetimes are tied to this controller's own connection.
   const health = await client.health();
   const supported = health.capabilities?.includes("connection-scoped-providers-v1");
   let route: Awaited<ReturnType<typeof resolveDreamModel>>;
   return {
     client, socket,
-    policyCurrent: project.automatic?.current ?? (() => false),
+    policyCurrent: () => pluginActive() && (project.automatic?.current() ?? false),
     async model(id) {
       if (!supported || process.platform !== "linux") return;
       route = await resolveDreamModel(client, dataDir, id);
@@ -88,17 +89,19 @@ async function autoDreamHost(client: KernelClient, dataDir: string, socket: stri
       return mountApprovedDreamModel(client, dataDir, lease.key, route, authorized);
     },
     bundle: () => readFileSync(new URL(import.meta.resolve("@duya/agent-dreaming/reflect-worker-bundle")), "utf8"),
+    reflectionTemplate,
   } satisfies AutoDreamHost;
 }
 
 export async function runHostAutoDream(client: KernelClient, dataDir: string, socket: string,
-  project: HostMemoryProject, store: MemoryStore, options: { run: boolean; explicit?: boolean; signal?: AbortSignal }) {
+  project: HostMemoryProject, store: MemoryStore, options: { run: boolean; explicit?: boolean; signal?: AbortSignal;
+    pluginActive: () => boolean; reflectionTemplate?: string }) {
   const policy = project.automatic?.policy ?? parseAutoDreamPolicy(undefined);
-  if (!store.autoDream.enabled(policy)) return { decision: "skip", reason: "disabled" } as const;
+  if (!options.pluginActive() || !store.autoDream.enabled(policy)) return { decision: "skip", reason: "disabled" } as const;
   if (!options.explicit && Date.now() < store.autoDream.status(Date.now(), policy).next_check_ms) {
     return { decision: "skip", reason: "scan_cooldown" } as const;
   }
-  const host = await autoDreamHost(client, dataDir, socket, project, store);
+  const host = await autoDreamHost(client, dataDir, socket, project, store, options.pluginActive, options.reflectionTemplate);
   return checkAutoDream(store, policy, host, options);
 }
 
@@ -111,12 +114,13 @@ export async function previewDreamDestination(client: KernelClient, dataDir: str
 
 export function startAutoDreamChecks(
   host: { client: KernelClient; dataDir: string; socketPath: string }, cwd: string, notify: (message: string) => void,
+  pluginActive: () => boolean, reflectionTemplate?: string,
 ) {
   const stop = new AbortController();
   let job: Promise<void> | undefined;
   let projectId: string | undefined;
   const trigger = () => {
-    if (stop.signal.aborted || job) return;
+    if (stop.signal.aborted || job || !pluginActive()) return;
     job = (async () => {
       const project = projectId ? await loadHostMemoryProject(host.dataDir, projectId, cwd) :
         await findHostMemoryProject(host.dataDir, cwd);
@@ -124,7 +128,8 @@ export function startAutoDreamChecks(
       projectId = project.scope.project;
       const store = openHostMemoryStore(project);
       try {
-        const result = await runHostAutoDream(host.client, host.dataDir, host.socketPath, project, store, { run: true, signal: stop.signal });
+        const result = await runHostAutoDream(host.client, host.dataDir, host.socketPath, project, store,
+          { run: true, signal: stop.signal, pluginActive, reflectionTemplate });
         if (result.decision === "completed" && result.candidate_id) {
           notify(`[memory] Project ${projectId} has a new candidate. Run duya memory --project ${projectId} review ${result.candidate_id}.`);
         }

@@ -12,6 +12,7 @@ import {
   type PluginDependencyResolution,
   type PluginManifest,
 } from "@duya/plugin";
+import { InfrastructureServices, type InfrastructureServiceFactory } from "@duya/plugin/node";
 import { DuyaSessionClient } from "../core/session.js";
 import {
   defaultDataDir,
@@ -62,6 +63,12 @@ export interface EnsureLocalHostOptions {
   mcpTrustStore?: McpTrustStore;
   mcpDescriptorCache?: McpDescriptorCache;
   mcpSecretResolver?: McpSecretResolver;
+  /** Trusted product-owned service factories and the resolved activation plan. */
+  infrastructure?: {
+    activePluginIds: readonly string[];
+    factories: ReadonlyMap<string, (context: { client: KernelClient; dataDir: string; socketPath: string },
+      signal: AbortSignal) => Promise<{ close(): Promise<void> }>>;
+  };
 }
 
 export interface LocalHostHandle {
@@ -77,6 +84,7 @@ export interface LocalHostHandle {
   readonly mcp: McpHostHandle | null;
   refreshUserMcp?(id: string): Promise<boolean>;
   mountModelProfile?(id: string): Promise<void>;
+  reconcileInfrastructure?(activePluginIds: readonly string[]): Promise<void>;
   dispose(): Promise<void>;
 }
 
@@ -194,6 +202,21 @@ export async function ensureLocalHost(
       ? options.defaultHarnessName
       : (registeredHarnesses[0] ?? null);
 
+  const infrastructure = new InfrastructureServices(new Map([...options.infrastructure?.factories ?? []].map(([id, factory]) =>
+    [id, ((signal: AbortSignal) => factory({ client, dataDir, socketPath: daemon.socketPath }, signal)) satisfies InfrastructureServiceFactory])));
+  try {
+    await infrastructure.reconcile(options.infrastructure?.activePluginIds ?? []);
+  } catch (error) {
+    const failures: unknown[] = [error];
+    try { await infrastructure.close(); } catch (failure) { failures.push(failure); }
+    try { await mcp?.stop(); } catch (failure) { failures.push(failure); }
+    try { if (options.ephemeral) await providers.stop(); } catch (failure) { failures.push(failure); }
+    client.close();
+    try { if (options.ephemeral) await daemon.stop(); } catch (failure) { failures.push(failure); }
+    if (failures.length > 1) throw new AggregateError(failures, "Host service activation and cleanup failed");
+    throw error;
+  }
+
   return {
     dataDir,
     socketPath: daemon.socketPath,
@@ -207,15 +230,15 @@ export async function ensureLocalHost(
     get mcp() { return mcp; },
     refreshUserMcp,
     mountModelProfile: id => mountPersistedModelProfile(client, dataDir, id, options.runtime),
+    reconcileInfrastructure: activePluginIds => infrastructure.reconcile(activePluginIds),
     async dispose(): Promise<void> {
       disposed = true;
       await mcpOps;
       try {
-        if (mcp) {
-          await mcp.stop();
-        }
-        if (options.ephemeral) {
-          await providers.stop();
+        try { await infrastructure.close(); }
+        finally {
+          try { if (mcp) await mcp.stop(); }
+          finally { if (options.ephemeral) await providers.stop(); }
         }
       } finally {
         client.close();

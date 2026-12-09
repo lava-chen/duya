@@ -24,6 +24,8 @@ export async function runReflectionActor(client:Client,store:MemoryStore,evidenc
     signal?: AbortSignal;
     exportAuthorized?: () => boolean;
     onAssignedActor?:(actorId:string)=>void;
+    /** An active Host may dedicate a template to its own service lifetime. */
+    templateName?: string;
     /** Reuse an already-registered provider in a long-lived host. */
     providerBindings?:Map<string,MemorySession>}) {
   options.signal?.throwIfAborted();
@@ -32,7 +34,9 @@ export async function runReflectionActor(client:Client,store:MemoryStore,evidenc
   const profile=identifier(options.profile,"local model profile");
   const goal=prose(options.goal??"Capture useful durable lessons, resolve evidenced conflicts, or synthesize a wiki topic","goal",400);
   const spec=isolatedSpec(options.bundle);
-  const name="duya-reflect-"+digest(spec).slice(0,24);
+  const name=options.templateName === undefined ? "duya-reflect-"+digest(spec).slice(0,24) :
+    identifier(options.templateName,"reflection template");
+  if (!name.startsWith("duya-reflect-")) throw new Error("Invalid reflection template");
   const resumed=options.resumeActorId===undefined?undefined:
     (await client.actors.get(identifier(options.resumeActorId,"reflection Actor ID"))).actor;
   if(resumed&&(resumed.parent_actor_id!==null||resumed.fork_source!==null||

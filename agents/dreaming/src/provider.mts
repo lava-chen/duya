@@ -6,9 +6,15 @@ import { openMemoryHierarchy } from "./hierarchy.mts";
 import { fields, identifier, prose, refKey, sourceRef } from "./model.mts";
 import { searchTrace, TRACE_QUERY_MAX_BYTES } from "./trace-search.mts";
 import type { MemoryStore } from "./store.mts";
+import type { ResourceDescriptor } from "@duya-ai/protocol";
 
 export const MEMORY_RESOURCE="/ext/memory/project";
 export const MEMORY_PREFIX="/ext/memory/";
+export class MemoryProviderError extends Error {
+  constructor(readonly memoryCode: "PERMISSION_DENIED" | "SCOPE_DENIED" | "VERSION_EXPIRED" | "INVALID_ARGUMENT") {
+    super("Memory request denied or invalid");
+  }
+}
 export const memoryActions=["wiki","page","note","trace","propose","reflect_read","reflect_stage","startup"] as const;
 export const memoryDescriptors=(resource=MEMORY_RESOURCE)=>memoryActions.map(action=>({
   resource,action,description:`Scoped project memory: ${action}`,
@@ -66,9 +72,15 @@ export function createMemoryProvider(bindings:ReadonlyMap<string,MemorySession>)
 }
 
 export async function startMemoryProvider(socketPath:string,bindings:ReadonlyMap<string,MemorySession>,resource=MEMORY_RESOURCE){
+  return startMemoryProviderServer(socketPath, resource, createMemoryProvider(bindings), memoryDescriptors(resource));
+}
+
+/** Host-owned transport: the caller must keep its socket inaccessible to Harnesses. */
+export async function startMemoryProviderServer(socketPath:string,resource:string,
+  invoke:(actorId:string,action:string,args:unknown)=>unknown,
+  descriptors:ResourceDescriptor[]){
   const parent=await lstat(dirname(socketPath));
   if(!parent.isDirectory()||parent.uid!==process.getuid?.()||(parent.mode&0o077)!==0) throw new Error("Provider socket requires an owner-only directory");
-  const invoke=createMemoryProvider(bindings);
   const s=createServer(conn=>{
     conn.setTimeout(4000,()=>conn.destroy());
     conn.on("error",()=>{});
@@ -90,12 +102,16 @@ export async function startMemoryProvider(socketPath:string,bindings:ReadonlyMap
         const body=JSON.stringify({frame:"reply",id,ok:true,result:{output:value}});
         if(Buffer.byteLength(body)>32*1024) throw new Error("Memory output exceeds limit");
         conn.end(body+"\n");
-      }catch{
-        conn.end(JSON.stringify({frame:"reply",id,ok:false,error:{code:"DRIVER_ERROR",message:"Memory request denied or invalid",retryable:false}})+"\n");
+      }catch(error){
+        const memoryCode = error instanceof MemoryProviderError ? error.memoryCode : undefined;
+        const code = memoryCode === "PERMISSION_DENIED" || memoryCode === "SCOPE_DENIED" ? "CAPABILITY_DENIED" :
+          memoryCode === "INVALID_ARGUMENT" ? "INVALID_ARGUMENT" : memoryCode === "VERSION_EXPIRED" ? "VERSION_CONFLICT" : "DRIVER_ERROR";
+        conn.end(JSON.stringify({frame:"reply",id,ok:false,error:{code,message:"Memory request denied or invalid",retryable:false,
+          ...(memoryCode ? {details:{memory_code:memoryCode}} : {})}})+"\n");
       }
     });
   });
   await new Promise<void>((ok,err)=>{s.once("error",err);s.listen(socketPath,()=>{s.removeListener("error",err);ok();});});
   try { await chmod(socketPath,0o600); } catch(e) {s.close();throw e;}
-  return {close:()=>new Promise<void>((ok,err)=>s.close(e=>e?err(e):ok())),descriptors:memoryDescriptors(resource)};
+  return {close:()=>new Promise<void>((ok,err)=>s.close(e=>e?err(e):ok())),descriptors};
 }

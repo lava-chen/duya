@@ -798,10 +798,13 @@ describe("contract slot resolution", () => {
         actions: ["spawn"],
         constraints: expect.objectContaining({ allowed_harnesses: ["duya-coding"] }),
       }),
+    ]);
+    expect(buildContractSlotGrants(resolvedA.plan, "ext:coordinator", { serviceGrantPolicy: "ask" })).toEqual([
+      expect.objectContaining({ resource_pattern: "/actors", actions: ["spawn"] }),
       expect.objectContaining({
         resource_pattern: "/ext/memory/dreaming",
         actions: ["query", "list"],
-        policy: "allow",
+        policy: "ask",
       }),
     ]);
   });

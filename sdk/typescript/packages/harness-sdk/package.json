@@ -23,12 +23,18 @@
     "mechanisms.mjs",
     "retry.mjs",
     "index.d.ts",
+    "memory-contract.mjs",
+    "memory-contract.d.ts",
     "README.md"
   ],
   "exports": {
     ".": {
       "types": "./index.d.ts",
       "import": "./index.mjs"
+    },
+    "./memory-contract": {
+      "types": "./memory-contract.d.ts",
+      "import": "./memory-contract.mjs"
     }
   },
   "dependencies": {

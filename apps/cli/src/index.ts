@@ -19,7 +19,7 @@ import { runMarketplaceCommand } from "./commands/marketplace.js";
 import { createMarketplaceService, marketplaceSkillMounts } from "@duya/plugin/node";
 import { withMarketplaceSkills } from "./commands/marketplace-session.js";
 import { runSessionCommand } from "./commands/session.js";
-import { bindCliAgentClientAction, formatContractDiagnostic, resolveCliDistribution } from "./distribution.js";
+import { bindCliAgentClientAction, dreamingPluginActive, formatContractDiagnostic, resolveCliDistribution } from "./distribution.js";
 import { runInteractiveMode } from "./modes/interactive.js";
 import { runJsonMode } from "./modes/json.js";
 import { runPrintMode } from "./modes/print.js";
@@ -271,6 +271,8 @@ async function main(): Promise<void> {
     dataDir,
     cwd: opts.cwd,
   });
+  const dreamingActive = () => dreamingPluginActive(dataDir, opts.cwd);
+  if (project && !dreamingActive()) throw new Error("The Dreaming plugin is not enabled.");
   for (const diagnostic of dist.contractResolution.diagnostics) {
     process.stderr.write(`${formatContractDiagnostic(diagnostic)}\n`);
   }
@@ -278,12 +280,43 @@ async function main(): Promise<void> {
   if (opts.harness !== null && (!selectedHarness || !Object.hasOwn(dist.harnessGrants, opts.harness))) {
     throw new Error(`Harness "${opts.harness}" is not active. Check duya agent list and the plugin contract diagnostics.`);
   }
+  let tuiNotice: ((message: string) => void) | undefined;
+  let triggerDreaming: (() => void) | undefined;
+  const withDreamingService = opts.command === "run" || opts.command === "tui";
+  const initiallyDreamingActive = dreamingActive();
   const host = await ensureLocalHost({
     dataDir,
     harnesses: dist.harnesses,
     defaultHarnessName: dist.defaultHarnessName,
     ...(project ? { sandbox: "enforce" as const } : {}),
+    ...(withDreamingService ? { infrastructure: {
+      activePluginIds: initiallyDreamingActive ? ["builtin:duya-dreaming"] : [],
+      factories: new Map([["builtin:duya-dreaming", async (context, signal) => {
+        try {
+          const { startCliDreamingService } = await import("./commands/memory/plugin-service.js");
+          return await startCliDreamingService(context, { cwd: opts.cwd, signal, active: dreamingActive,
+            notify: message => {
+              if (opts.command === "tui") tuiNotice?.(message);
+              else process.stderr.write(message + "\n");
+            }, setTrigger: trigger => { triggerDreaming = trigger; } });
+        } catch (error) {
+          if (error instanceof AggregateError || (project && dreamingActive())) throw error;
+          return { close: async () => {} };
+        }
+      }]]),
+    } } : {}),
   });
+  let activeDreaming = initiallyDreamingActive;
+  const pluginMonitor = withDreamingService ? setInterval(() => {
+    const active = dreamingActive();
+    if (active === activeDreaming) return;
+    activeDreaming = active;
+    void host.reconcileInfrastructure?.(active ? ["builtin:duya-dreaming"] : []).catch(() => {
+      // Retry reconciliation after transient startup or shutdown failures.
+      activeDreaming = !active;
+    });
+  }, 1000) : undefined;
+  pluginMonitor?.unref();
   const localMarketplace = !process.env.DUYA_KERNEL_WS_URL?.trim() && !project;
   const pluginSkillMounts = localMarketplace ? () => marketplaceSkillMounts(host.dataDir) : undefined;
   const sessions = sessionPort(host.sessions.withPresentation(dist.presentation));
@@ -292,13 +325,6 @@ async function main(): Promise<void> {
     createSession: async (input: Parameters<typeof sessions.createSession>[0]) =>
       sessions.createSession(pluginSkillMounts ? await withMarketplaceSkills(input, pluginSkillMounts) : input),
   } };
-  let tuiNotice: ((message: string) => void) | undefined;
-  const dreaming = opts.command === "run" || opts.command === "tui"
-    ? import("./commands/memory/auto.js").then(module => module.startAutoDreamChecks(host, opts.cwd, message => {
-      if (opts.command === "tui") tuiNotice?.(message);
-      else process.stderr.write(message + "\n");
-    }))
-    : undefined;
   try {
     if (opts.environment.environment.kind !== "local") {
       const health = await host.client.health();
@@ -350,7 +376,7 @@ async function main(): Promise<void> {
         };
         if (memory && project) await memory.withHostMemoryProject(host, presentedHost, dist, project, run);
         else await run(presentedHost);
-        void dreaming?.then(checks => checks.trigger());
+        triggerDreaming?.();
         return;
       }
       case "tui":
@@ -395,8 +421,8 @@ async function main(): Promise<void> {
         return;
     }
   } finally {
-    try { await (await dreaming)?.close(); }
-    finally { await host.dispose(); }
+    if (pluginMonitor) clearInterval(pluginMonitor);
+    await host.dispose();
   }
 }
 
