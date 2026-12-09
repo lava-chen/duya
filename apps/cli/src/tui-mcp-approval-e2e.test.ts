@@ -8,6 +8,8 @@ import { ensureLocalHost, HostModelRegistryService, resolveKerneldBinary } from 
 import { CODING_MCP_INSTALL_TOOL } from "@duya/agent-coding/mcp-install";
 import { bindCliMcpInstallInteraction } from "./commands/mcp.js";
 import { resolveCliDistribution } from "./distribution.js";
+import { activateTui } from "./tui/runtime/activation.js";
+import { loadTuiPluginsFromDisk } from "./tui/runtime/plugin-loader.js";
 import { TuiController } from "./tui/shells/session/controller.js";
 
 describe.skipIf(!fs.existsSync(resolveKerneldBinary()))("TUI host MCP approval", () => {
@@ -57,19 +59,24 @@ describe.skipIf(!fs.existsSync(resolveKerneldBinary()))("TUI host MCP approval",
         id: "default", upstreamModel: "gpt-4o", protocol: "openai",
         baseUrl: `http://127.0.0.1:${addr.port}/v1`, apiKey: "mock",
       }] }));
-      const dist = resolveCliDistribution("ask", { enableMcpInstall: true });
+      const dist = await resolveCliDistribution("ask", { enableOptionalArgs: ["mcpInstall"] });
       host = await ensureLocalHost({
         dataDir: home, ephemeral: true, defaultHarnessName: dist.defaultHarnessName,
         harnesses: dist.harnesses,
       });
+      const loaded = await loadTuiPluginsFromDisk({ bundledPluginDirs: dist.bundledPluginDirs });
+      const { registry: extensions } = activateTui({
+        plan: loaded.plan, extraExtensions: loaded.extensions, capabilities: { images: null, hyperlinks: false },
+      });
       controller = new TuiController({
-        sessions: host.sessions.withPresentation(dist.presentation), cwd, startNewSession: true,
+        resolveComposerInput: protocol => extensions.resolveComposerInput(protocol),
+        sessions: host.sessions.withPresentation(dist.agentClients.get(dist.defaultProtocol!)!.presentation), cwd, startNewSession: true,
         environment: createLocalWorkspaceBinding(cwd, "read_only"),
         harnessName: host.defaultHarnessName!, defaultProtocol: dist.defaultProtocol,
         defaultTraits: dist.defaultTraits, registry: new HostModelRegistryService({ dataDir: home }),
         grants: dist.grants.map(grant => grant.resource_pattern === "/ext/mcp/*" || grant.resource_pattern === "/process"
           ? { ...grant, policy: "deny" } : grant),
-        runHostInteraction: bindCliMcpInstallInteraction(host),
+        runHostInteraction: bindCliMcpInstallInteraction(host, extensions),
       });
       await controller.init();
       const actorId = controller.getActiveSession()!.actorId;
@@ -79,7 +86,7 @@ describe.skipIf(!fs.existsSync(resolveKerneldBinary()))("TUI host MCP approval",
       await expect.poll(() => pending()?.toolName, { timeout: 7000 }).toBe(CODING_MCP_INSTALL_TOOL);
       expect(requests[0]?.tools?.some(tool => tool.function.name === CODING_MCP_INSTALL_TOOL)).toBe(true);
       const first = pending()!.id;
-      await expect(bindCliMcpInstallInteraction(host)(controller.getActiveSession()!, {
+      await expect(bindCliMcpInstallInteraction(host, extensions)(controller.getActiveSession()!, {
         ...pending()!, payload: { ...proposal, id: "other" },
       }, "INSTALL")).rejects.toThrow("request changed");
       expect(fs.existsSync(config)).toBe(false);
@@ -89,6 +96,7 @@ describe.skipIf(!fs.existsSync(resolveKerneldBinary()))("TUI host MCP approval",
       await controller.handleInputLine("SKIP");
       await expect.poll(() => call).toBe(2);
       await expect.poll(pending).toBeNull();
+      await expect.poll(() => controller!.getActiveSession()!.store.activity?.()).not.toBe("running");
       expect(fs.existsSync(config)).toBe(false);
       expect(fs.existsSync(started)).toBe(false);
 

@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { SessionStore, type DuyaSessionClient, type OpenSessionHandle } from "../../agent-session.js";
+import { codingPresentation } from "@duya/agent-coding/presentation";
 import { SessionHub } from "./session-hub.js";
 
 function makeFakeClient() {
@@ -10,7 +11,7 @@ function makeFakeClient() {
   const getStore = (actorId: string) => {
     let s = stores.get(actorId);
     if (!s) {
-      s = new SessionStore(actorId, "duya.coding/v1", "PARKED", ["duya.conversation/v1"]);
+      s = new SessionStore(actorId, "duya.coding/v1", "PARKED", ["duya.conversation/v1"], codingPresentation);
       stores.set(actorId, s);
     }
     return s;

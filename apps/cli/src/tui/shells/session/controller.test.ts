@@ -6,13 +6,27 @@ import { SessionStore, type DuyaSessionClient, type OpenSessionHandle } from "..
 import { createLocalWorkspaceBinding, type SessionSummary } from "@duya/client";
 import { HostModelRegistryService } from "@duya/client/host";
 import { AGENT_COMMAND_RESULT_ENTRY, CODING_MODEL_PROFILE_ENTRY, ARTIFACTS_TRAIT_ID, CONVERSATION_TRAIT_ID, INTERACTION_TRAIT_ID } from "../../../../../../agents/coding/src/protocol.js";
-import { TuiController } from "./controller.js";
+import { codingPresentation } from "@duya/agent-coding/presentation";
+import { createCodingTuiExtension } from "@duya/agent-coding/tui-extension";
+import { activateTui } from "../../runtime/activation.js";
+import { TuiController, type TuiControllerOptions } from "./controller.js";
 import { InputParser } from "../../engine/terminal/input-parser.js";
 import type { StateEntryRecord } from "@duya-ai/protocol";
 import { SessionShell } from "./session-shell.js";
 
 const TEST_PROTOCOL_ID = "duya.test-session/v1";
 const TEST_TRAITS = [CONVERSATION_TRAIT_ID, ARTIFACTS_TRAIT_ID, INTERACTION_TRAIT_ID] as const;
+
+const { registry: agentExtensions } = activateTui({
+  extraExtensions: [createCodingTuiExtension()], capabilities: { images: null, hyperlinks: false },
+});
+function createController(options: TuiControllerOptions) {
+  return new TuiController({
+    resolveComposerInput: () => agentExtensions.resolveComposerInput("duya.coding/v1"),
+    resolveSessionCapability: (_, id) => agentExtensions.resolveSessionCapability("duya.coding/v1", id),
+    ...options,
+  });
+}
 
 function makeFakeSessionClient(processJobs?: OpenSessionHandle["processJobs"]) {
   const calls: string[] = [];
@@ -38,7 +52,7 @@ function makeFakeSessionClient(processJobs?: OpenSessionHandle["processJobs"]) {
   const getStore = (id: string) => {
     let s = stores.get(id);
     if (!s) {
-      s = new SessionStore(id, TEST_PROTOCOL_ID, summaries.find(summary => summary.actorId === id)?.status ?? "ACTIVE", [...TEST_TRAITS]);
+      s = new SessionStore(id, TEST_PROTOCOL_ID, summaries.find(summary => summary.actorId === id)?.status ?? "ACTIVE", [...TEST_TRAITS], codingPresentation);
       stores.set(id, s);
     }
     return s;
@@ -164,12 +178,26 @@ function syncJobEntries(store: SessionStore, entries: StateEntryRecord[]): void 
 }
 
 describe("TuiController", () => {
+  it("opens an empty installation without spawning an Actor", async () => {
+    const fake = makeFakeSessionClient();
+    fake.summaries.length = 0;
+    const controller = new TuiController({ sessions: fake.client, harnessName: "", cwd: "/tmp/ws", grants: [] });
+    await controller.init();
+    try {
+      expect(fake.created).toEqual([]);
+      expect(controller.getActiveSession()).toBeNull();
+      expect(controller.render(80, 20)).toContain("duya plugin install-local");
+    } finally {
+      await controller.dispose();
+    }
+  });
+
   it("creates a blank session on a single Enter and preserves the active workspace and isolation", async () => {
     const fake = makeFakeSessionClient();
     const inherited = createLocalWorkspaceBinding("/tmp/current", "read_only", ["/tmp/reference"]);
     inherited.workspace.roots[1]!.mode = "read_only";
     fake.environments.set("actor_main", inherited);
-    const controller = new TuiController({
+    const controller = createController({
       sessions: fake.client, harnessName: "test-harness", cwd: "/tmp/launch", grants: [],
     });
     await controller.init("actor_main");
@@ -201,7 +229,7 @@ describe("TuiController", () => {
       constraints: { allowed_harnesses: null, max_budget: null, path_prefixes: null },
       expires_at_ms: null,
     }] as unknown as import("@duya-ai/protocol").GrantSpec[];
-    const controller = new TuiController({
+    const controller = createController({
       sessions: fake.client, harnessName: "coding", cwd: "/tmp/ws", grants: [],
       harnessChoices: [
         { name: "coding", protocol: TEST_PROTOCOL_ID, traits: [], grants: [] },
@@ -241,7 +269,7 @@ describe("TuiController", () => {
 
   it("warns before creating an unsandboxed Host session and never silently inherits Host", async () => {
     const fake = makeFakeSessionClient();
-    const controller = new TuiController({
+    const controller = createController({
       sessions: fake.client, harnessName: "test-harness", cwd: "/tmp/launch", grants: [],
     });
     await controller.init("actor_main");
@@ -266,7 +294,7 @@ describe("TuiController", () => {
     environment.overrides.write_roots = ["/tmp/extra-write"];
     environment.overrides.deny_read = ["**/.env", "/private"];
     fake.environments.set("actor_main", environment);
-    const controller = new TuiController({
+    const controller = createController({
       sessions: fake.client, harnessName: "test-harness", cwd: "/tmp/launch", grants: [],
     });
     await controller.init("actor_main");
@@ -300,7 +328,7 @@ describe("TuiController", () => {
       },
     };
     const fake = makeFakeSessionClient(processJobs);
-    const controller = new TuiController({ sessions: fake.client, harnessName: "coding", cwd: "/tmp/ws", grants: [] });
+    const controller = createController({ sessions: fake.client, harnessName: "coding", cwd: "/tmp/ws", grants: [] });
     await controller.init();
     const store = fake.getStore("actor_main");
     syncJobEntries(store, [
@@ -341,7 +369,7 @@ describe("TuiController", () => {
       async detach(id) { jobs.push(`detach:${id}`); },
       async cancel(id) { jobs.push(`cancel:${id}`); },
     });
-    const controller = new TuiController({ sessions: fake.client, harnessName: "coding", cwd: "/tmp/ws", grants: [] });
+    const controller = createController({ sessions: fake.client, harnessName: "coding", cwd: "/tmp/ws", grants: [] });
     await controller.init();
     const store = fake.getStore("actor_main");
     const key = { name: "b", sequence: "\x02", ctrl: true };
@@ -366,7 +394,7 @@ describe("TuiController", () => {
     };
     for (const jobs of [undefined, processJobs]) {
       const fake = makeFakeSessionClient(jobs);
-      const controller = new TuiController({ sessions: fake.client, harnessName: "coding", cwd: "/tmp/ws", grants: [] });
+      const controller = createController({ sessions: fake.client, harnessName: "coding", cwd: "/tmp/ws", grants: [] });
       await controller.init();
       syncJobEntries(fake.getStore("actor_main"), [bashJob(1, "foreground", "running")]);
       await controller.handleKey(key);
@@ -379,7 +407,7 @@ describe("TuiController", () => {
 
   it("discovers the active harness commands, completes aliases, and sends structured messages", async () => {
     const fake = makeFakeSessionClient();
-    const controller = new TuiController({ sessions: fake.client, harnessName: "custom-harness", cwd: "/tmp/ws", grants: [] });
+    const controller = createController({ sessions: fake.client, harnessName: "custom-harness", cwd: "/tmp/ws", grants: [] });
     await controller.init();
     const store = controller.getActiveSession()!.store;
     const publish = (seq: number, commands: unknown[]) => store.dispatch({ type: "entries_synced", reply: {
@@ -413,7 +441,7 @@ describe("TuiController", () => {
 
   it("switches to a supervised Actor outside the current session-list page", async () => {
     const fake = makeFakeSessionClient();
-    const controller = new TuiController({ sessions: fake.client, harnessName: "test-harness", cwd: "/tmp/ws", grants: [] });
+    const controller = createController({ sessions: fake.client, harnessName: "test-harness", cwd: "/tmp/ws", grants: [] });
     await controller.init();
     try {
       const store = controller.getActiveSession()!.store;
@@ -430,7 +458,7 @@ describe("TuiController", () => {
 
   it("filters slash commands, fills arguments, and only sends plain messages to the actor", async () => {
     const fake = makeFakeSessionClient();
-    const controller = new TuiController({
+    const controller = createController({
       sessions: fake.client, harnessName: "test-harness", cwd: "/tmp/ws", grants: [],
     });
     await controller.init();
@@ -472,7 +500,7 @@ describe("TuiController", () => {
 
   it("fills the fullscreen viewport and puts the slash choices above the input", async () => {
     const fake = makeFakeSessionClient();
-    const controller = new TuiController({
+    const controller = createController({
       sessions: fake.client, harnessName: "test-harness", cwd: "/tmp/ws", grants: [],
     });
     await controller.init();
@@ -510,7 +538,7 @@ describe("TuiController", () => {
 
   it("keeps ordinary TUI input separate from a background question", async () => {
     const fake = makeFakeSessionClient();
-    const controller = new TuiController({
+    const controller = createController({
       sessions: fake.client, harnessName: "test-harness", cwd: "/tmp/ws", grants: [], theme: "dark",
     });
     await controller.init();
@@ -541,7 +569,7 @@ describe("TuiController", () => {
     const listing = { id: "com.duya.documents", version: "0.2.0", name: "Documents", publisher: "Duya",
       description: "Create Word documents", kind: "skill-pack" as const, availability: "installable" as const };
     const marketplace = { list: vi.fn(async () => [listing]), install: vi.fn(async () => {}) };
-    const controller = new TuiController({
+    const controller = createController({
       sessions: fake.client, harnessName: "test-harness", cwd: "/tmp/ws", grants: [], marketplace,
     });
     await controller.init();
@@ -569,7 +597,7 @@ describe("TuiController", () => {
 
   it("handles send vs steer, cancel on Esc, trap y/n, session picker, and /fork", async () => {
     const fake = makeFakeSessionClient();
-    const controller = new TuiController({
+    const controller = createController({
       sessions: fake.client,
       harnessName: "test-harness",
       cwd: "/tmp/ws",
@@ -596,7 +624,7 @@ describe("TuiController", () => {
     });
     await controller.handleInputLine("hurry up");
     expect(fake.calls).toContain(
-      'steer:actor_main:{"kind":"steer","content":[{"type":"text","text":"hurry up"}]}',
+      'steer:actor_main:{"kind":"steer","content":[{"type":"text","text":"hurry up"}],"expectedTurnId":"t1"}',
     );
     const cancelCalls = () => fake.calls.filter(call => call === "cancel:actor_main:user_cancelled");
     controller.insertText("/se");
@@ -679,7 +707,7 @@ describe("TuiController", () => {
       vi.spyOn(registry, "loginApiKey").mockImplementation(options => login({
         ...options, fetchImpl: async () => Response.json({ data: [] }),
       }));
-      const controller = new TuiController({
+      const controller = createController({
         sessions: fake.client,
         harnessName: "test-harness",
         cwd: "/tmp/ws",
@@ -764,7 +792,7 @@ describe("TuiController", () => {
       });
       return { ...handle, protocol: "duya.coding/v1", send };
     };
-    const controller = new TuiController({
+    const controller = createController({
       sessions: fake.client, harnessName: "coding", cwd: root, grants: [], registry, mountModelProfile: mount,
       profiles: [{ id: "default", protocol: "openai", upstreamModel: "gpt-4o" }],
     });
@@ -810,7 +838,7 @@ describe("TuiController", () => {
       createdAtMs: 100,
       updatedAtMs: 200,
     });
-    const controller = new TuiController({
+    const controller = createController({
       sessions: fake.client,
       harnessName: "test-harness",
       cwd: "/tmp/ws",
@@ -844,7 +872,7 @@ it("refreshes model service badges only while the picker is open", async () => {
     .mockResolvedValueOnce({ providers: [{ profiles: { default: "loading_model", other: "ready" } }] })
     .mockResolvedValue({ providers: [{ profiles: { default: "ready" } }] });
   const { client } = makeFakeSessionClient();
-  const controller = new TuiController({
+  const controller = createController({
     sessions: client, harnessName: "test-harness", cwd: root, grants: [],
     profiles: [{ id: "default", protocol: "openai", upstreamModel: "gpt-4o" }],
     registry: new HostModelRegistryService({ dataDir: root }),
@@ -873,7 +901,7 @@ it("refreshes model service badges only while the picker is open", async () => {
 
 it("uses the registered protocol composer for selected @ references, never plain @ text", async () => {
   const fake = makeFakeSessionClient();
-  const controller = new TuiController({
+  const controller = createController({
     sessions:fake.client,harnessName:"fixture",cwd:"/tmp",grants:[],
     resolveComposerInput: protocol=>protocol===TEST_PROTOCOL_ID?{
       protocol,
@@ -897,7 +925,7 @@ it("uses the registered protocol composer for selected @ references, never plain
 it("routes a registered namespaced plugin slash command without sending model input", async () => {
   const fake=makeFakeSessionClient();
   const run=vi.fn();
-  const controller=new TuiController({
+  const controller=createController({
     sessions:fake.client,harnessName:"fixture",cwd:"/tmp",grants:[],
     getPluginCommands:()=>[{id:"fixture:review",description:"Plugin review",argument:"<target>",run}],
   });

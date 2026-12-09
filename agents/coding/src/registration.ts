@@ -1,9 +1,11 @@
 import fs from "node:fs";
 import { fileURLToPath } from "node:url";
-import type { AgentManifest } from "@duya/plugin";
+import { AgentManifestSchema, type AgentManifest } from "@duya/plugin";
 import manifest from "../duya-plugin.json" with { type: "json" };
 
-export const codingAgentManifest: AgentManifest = manifest.agent;
+// Parsing through the schema keeps literal union types (trustTier, client) that a
+// JSON import widens to `string`, and fails fast on a malformed manifest.
+export const codingAgentManifest: AgentManifest = AgentManifestSchema.parse(manifest.agent);
 export const DEFAULT_CODING_HARNESS_NAME = codingAgentManifest.harnessName ?? manifest.agent.name;
 
 const [entry, ...entryArgs] = manifest.agent.entrypoint.args;

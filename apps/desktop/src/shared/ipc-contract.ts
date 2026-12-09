@@ -29,7 +29,7 @@ export interface DuyaHostApi {
   dialog: { pickDirectory(): Promise<string | null> };
   shell: { openExternal(url: string): Promise<void> };
   app: {
-    getMeta(): Promise<{ version: string; platform: string; isDev: boolean; localCodingDev: boolean; localMarketplace: boolean }>;
+    getMeta(): Promise<{ version: string; platform: string; isDev: boolean; localHarnessDev: boolean; localMarketplace: boolean }>;
     setThemeSource(source: Theme): Promise<void>;
     runMenuAction(action: DesktopMenuAction): Promise<void>;
   };

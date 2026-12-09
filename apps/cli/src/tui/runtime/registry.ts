@@ -20,7 +20,10 @@ import type {
   TuiExtensionCommand,
   TuiKeybindingRegistration,
   TuiProtocolExtension,
+  TuiInteractionHandlerRegistration,
+  TuiHostAuthorizedInteractionRegistration,
   TuiRenderContext,
+  TuiSessionCapabilityRegistration,
   TuiShellRegistration,
 } from "../extensions/types.js";
 import type { LinkTarget } from "../links/target.js";
@@ -137,6 +140,9 @@ export class TuiExtensionRegistry {
   private readonly commands: TuiExtensionCommand[] = [];
   private readonly composerInputs = new Map<string,ComposerInputContribution>();
   private readonly keybindings: TuiKeybindingRegistration[] = [];
+  private readonly interactionHandlers = new Map<string, TuiInteractionHandlerRegistration>();
+  private readonly hostAuthorizedInteractions = new Map<string, TuiHostAuthorizedInteractionRegistration>();
+  private readonly sessionCapabilities = new Map<string, TuiSessionCapabilityRegistration[]>();
   private seq = 0;
 
   registerExtension(ext: TuiExtension): void {
@@ -161,6 +167,13 @@ export class TuiExtensionRegistry {
       registerImageRenderer: (reg) => this.registerImageRenderer(reg),
       registerLinkHandler: (reg) => this.registerLinkHandler(reg),
       registerShell: (reg) => this.registerShell(reg),
+      registerInteractionHandler: (reg) => this.interactionHandlers.set(reg.uiKind, reg),
+      registerHostAuthorizedInteraction: (reg) => this.hostAuthorizedInteractions.set(JSON.stringify([reg.protocol, reg.uiKind]), reg),
+      registerSessionCapability: (reg) => {
+        const existing = this.sessionCapabilities.get(reg.protocol) ?? [];
+        existing.push(reg);
+        this.sessionCapabilities.set(reg.protocol, existing);
+      },
     });
   }
 
@@ -325,6 +338,34 @@ export class TuiExtensionRegistry {
   }
 
   resolveComposerInput(protocol:string|null) {return protocol?this.composerInputs.get(protocol):undefined;}
+
+  /** Host-side handler for one interaction `uiKind`, or undefined when none is registered. */
+  resolveInteractionHandler(uiKind: string): TuiInteractionHandlerRegistration | undefined {
+    return this.interactionHandlers.get(uiKind);
+  }
+
+  /**
+   * Interaction whose approval the host performs.
+   *
+   * The agent declares the proposal shape; the host keeps the authorization
+   * decision and the effect, so declaring this never grants an agent the
+   * ability to install anything itself.
+   */
+  resolveHostAuthorizedInteraction(protocol: string | null, uiKind: string): TuiHostAuthorizedInteractionRegistration | undefined {
+    return this.hostAuthorizedInteractions.get(JSON.stringify([protocol, uiKind]));
+  }
+
+  /** Session capability contributed by an extension for this protocol. */
+  resolveSessionCapability(protocol: string | null, id: string): TuiSessionCapabilityRegistration | undefined {
+    if (!protocol) return undefined;
+    return this.sessionCapabilities.get(protocol)?.find((capability) => capability.id === id);
+  }
+
+  /** Every session capability contributed for this protocol, in registration order. */
+  listSessionCapabilities(protocol: string | null): readonly TuiSessionCapabilityRegistration[] {
+    if (!protocol) return [];
+    return this.sessionCapabilities.get(protocol) ?? [];
+  }
 
   getCommands(): readonly TuiExtensionCommand[] {
     return this.commands;

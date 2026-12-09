@@ -1,6 +1,5 @@
-import { CODING_MCP_INSTALL_KIND, CODING_MCP_INSTALL_TOOL, parseMcpInstallProposal } from "@duya/agent-coding/mcp-install";
-import { codingAgentManifest } from "@duya/agent-coding/registration";
 import type { LocalHostHandle } from "@duya/client/host";
+import type { TuiExtensionRegistry } from "../tui/runtime/registry.js";
 import type { TuiHostInteraction } from "../tui/extensions/types.js";
 import { installUserMcp, listUserMcp, testUserMcp, updateUserMcp } from "@duya/client/host";
 
@@ -66,27 +65,56 @@ export async function runMcpCommand(dataDir: string, argv: string[], write: (tex
 }
 
 
-/** The terminal user authorizes the exact pending proposal; an Agent cannot call this binding. */
-export function bindCliMcpInstallInteraction(host: Pick<LocalHostHandle, "dataDir" | "refreshUserMcp">): TuiHostInteraction {
+/**
+ * The terminal user authorizes the exact pending proposal; an Agent cannot call this binding.
+ *
+ * Which `uiKind` carries a proposal, how to parse it and what the effect is all
+ * come from the agent's declared contribution. The host keeps the authorization
+ * decision: it re-reads the still-active request, requires an explicit word from
+ * the user, and rejects a proposal that changed after it was displayed.
+ */
+export function bindCliMcpInstallInteraction(
+  host: Pick<LocalHostHandle, "dataDir" | "refreshUserMcp">,
+  registry: TuiExtensionRegistry,
+): TuiHostInteraction {
   return async (session, pending, userInput) => {
-    if (pending.uiKind !== CODING_MCP_INSTALL_KIND) return undefined;
-    const state = session.store.getSnapshot();
-    const active = state.pendingInteraction;
-    if (state.protocol !== codingAgentManifest.protocol.id
-      || active?.uiKind !== CODING_MCP_INSTALL_KIND
-      || active.id !== pending.id || active.toolName !== CODING_MCP_INSTALL_TOOL
-      || active.toolCallId !== pending.toolCallId || active.assistantEntryId !== pending.assistantEntryId) {
+    const registration = registry.resolveHostAuthorizedInteraction(session.protocol, pending.uiKind);
+    if (!registration) return undefined;
+
+    const approveWord = "INSTALL";
+    const declineWord = "SKIP";
+
+    // Only the interaction the agent is actually waiting on may be approved.
+    const active = (session.store.pendingInteractions?.() ?? [])
+      .find((candidate) => candidate.id === pending.id);
+    if (!active
+      || active.uiKind !== pending.uiKind
+      || active.toolName !== registration.toolName
+      || active.toolCallId !== pending.toolCallId
+      || active.assistantEntryId !== pending.assistantEntryId) {
       throw new Error("This MCP request is no longer active.");
     }
-    if (userInput === "SKIP") return { value: { status: "declined" }, cancelled: true, notice: "MCP installation declined." };
-    if (userInput !== "INSTALL") throw new Error("Type INSTALL to approve this user-level MCP configuration, or SKIP to decline.");
-    const spec = parseMcpInstallProposal(active.payload);
-    const displayed = parseMcpInstallProposal(pending.payload);
+
+    if (userInput === declineWord) {
+      return { value: { status: "declined" }, cancelled: true, notice: "MCP installation declined." };
+    }
+    if (userInput !== approveWord) {
+      throw new Error(`Type ${approveWord} to approve this user-level MCP configuration, or ${declineWord} to decline.`);
+    }
+
+    const spec = registration.parse(active.payload);
+    const displayed = registration.parse(pending.payload);
     if (!spec || !displayed) throw new Error("The MCP request is invalid.");
     if (JSON.stringify(spec) !== JSON.stringify(displayed)) {
       throw new Error("The MCP request changed. Review the new proposal before approving.");
     }
-    const installed = installUserMcp(host.dataDir, spec);
+
+    // The host performs the effect from its own allowlist. An agent declaring
+    // this capability can request it but can never run it.
+    if (registration.effect !== "user-mcp-install") {
+      throw new Error(`Unsupported host effect: ${registration.effect}`);
+    }
+    const installed = installUserMcp(host.dataDir, spec as Parameters<typeof installUserMcp>[1]);
     const mounted = await host.refreshUserMcp?.(installed.id).catch(() => false) ?? false;
     return {
       value: { status: mounted ? "mounted" : "configured", id: installed.id, scope: "user" },

@@ -1,6 +1,6 @@
 import {parseComposerCommand,type MentionCandidate} from "@duya/plugin/session";
 import type { TuiExtensionCommand } from "@duya/tui";
-import type { AgentCommandDescriptor } from "@duya/agent-coding/presentation";
+import type { AgentCommandDescriptor } from "@duya/plugin";
 
 export interface SlashMenuItem {
   readonly owner?: "agent" | "plugin";

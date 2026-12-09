@@ -61,10 +61,10 @@ describe("TUI on-disk plugin loading end-to-end", () => {
         },
       }),
     );
+    writeFileSync(join(dataDir, "plugins.json"), JSON.stringify({ trusted: [`acme.custom-md@${pluginDir}`] }));
     writeFileSync(
       join(cwd, ".duya", "plugins.json"),
       JSON.stringify({
-        trusted: ["acme.custom-md"],
         bindings: {
           markdown: "ext.disk-md",
           theme: "magenta-theme",

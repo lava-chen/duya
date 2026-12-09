@@ -13,7 +13,7 @@ const appDir = fileURLToPath(new URL("../", import.meta.url));
 const root = await fs.mkdtemp(path.join(os.tmpdir(), "duya-shell-smoke-"));
 const data = path.join(root, "kernel");
 const env = { ...process.env, DUYA_DATA_ROOT: data, DUYA_KERNEL_BIN: process.env.DUYA_KERNEL_BIN ?? path.resolve(appDir, "../../kernel/target/debug/duya-kerneld") };
-for (const key of ["DUYA_WORKBENCH_DEV", "DUYA_KERNEL_WS_URL", "DUYA_KERNEL_WS_TOKEN", "DUYA_KERNEL_SOCKET", "DUYA_DEV_LOCAL_CODING"]) delete env[key];
+for (const key of ["DUYA_WORKBENCH_DEV", "DUYA_KERNEL_WS_URL", "DUYA_KERNEL_WS_TOKEN", "DUYA_KERNEL_SOCKET", "DUYA_DEV_LOCAL_HARNESSES"]) delete env[key];
 let app;
 let daemon;
 let codingHost;
@@ -67,7 +67,7 @@ try {
   }
   if (mode === "coding-dev") {
     await boot(true);
-    env.DUYA_DEV_LOCAL_CODING = "1";
+    env.DUYA_DEV_LOCAL_HARNESSES = "1";
     const profile = { id: "default", providerId: "openai", accountId: "acct-local", modelId: "gpt-4.1-mini" };
     await fs.writeFile(path.join(data, "models.json"), JSON.stringify({ profiles: [profile] }));
     const modelText = "Desktop Coding harness response";

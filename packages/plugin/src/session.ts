@@ -5,6 +5,7 @@ import type {
   CapabilityGrant, GrantPolicy, GrantSpec, HarnessSpec, JournalEvent, JsonValue, MountSpec, PolicyOverrides,
   SecurityProfile, StateEntryRecord, SupervisionPolicy, TrapRecord, TrapStatus, UsageTotals, WireFrame,
 } from "@duya-ai/protocol";
+import type { UiWidgetPayload } from "./ui-trait.js";
 
 export const ACTOR_PROTOCOL_METADATA_KEY = "protocol";
 export const ACTOR_TRAITS_METADATA_KEY = "traits";
@@ -28,6 +29,33 @@ export interface SessionRequestContext {
   readonly estimated: boolean;
 }
 
+/**
+ * Accumulated streaming output for one model or process call.
+ *
+ * Kernel delta and ephemeral pushes are protocol-independent, so every
+ * projection — including the host's raw fallback — can maintain this without
+ * knowing which agent produced the stream.
+ */
+export interface EphemeralToolCall {
+  id: string;
+  name: string;
+  argsText: string;
+}
+
+export interface EphemeralCallState {
+  callId: string;
+  actorId: string;
+  kind: "model" | "process" | "raw";
+  text: string;
+  thinking: string;
+  toolCalls: Record<string, EphemeralToolCall>;
+  stdout: string;
+  stderr: string;
+  rawChunks: unknown[];
+  lastChunkIndex: number;
+  displayOrder?: Array<{ kind: "text"; text: string } | { kind: "tool"; id: string }>;
+}
+
 export interface SessionProjection {
   actorId: string;
   actor: ActorRecord | null;
@@ -48,6 +76,16 @@ export interface SessionProjection {
   actorTree?: ActorTreeSnapshot;
   actorTreeError?: string;
   requestContext?: SessionRequestContext;
+  ephemeralByCallId: Record<string, EphemeralCallState>;
+  /**
+   * Standard `duya.interaction/v1` UI slots.
+   *
+   * These are a shared trait rather than an agent protocol, so every
+   * projection — including the host's raw fallback — maintains them and no
+   * client needs to import an agent to render widgets or statuses.
+   */
+  widgetsByKey: Record<string, UiWidgetPayload>;
+  statusesByKey: Record<string, string>;
 }
 
 export type ProjectionAction =
@@ -65,6 +103,14 @@ export type ProjectionAction =
 export interface SnapshotStore<S> {
   getSnapshot(): S;
   subscribe(listener: () => void): () => void;
+  /** Agent-declared turn activity; absent when the projection does not define it. */
+  activity?(): "running" | "waiting" | "idle";
+  /** Agent-declared current turn id, used for optimistic steer validation. */
+  currentTurnId?(): string | null;
+  /** Whether the host should keep this session observed. */
+  keepAlive?(): boolean;
+  /** Interaction requests the agent is currently waiting on. */
+  pendingInteractions?(): readonly PendingInteractionRequest[];
 }
 
 export interface SessionPresentation<S extends SessionProjection> {
@@ -72,6 +118,31 @@ export interface SessionPresentation<S extends SessionProjection> {
   reduce(state: S, action: ProjectionAction): S;
   keepAlive?(state: S): boolean;
   interactionPayload?(id: string, value: JsonValue, cancelled?: boolean): JsonValue;
+  /**
+   * Whether the agent is processing a turn. Hosts use this to choose between
+   * sending a new turn and steering the active one, so an agent owns the
+   * definition of "running" instead of the host guessing from entry kinds.
+   */
+  activity?(state: S): "running" | "waiting" | "idle";
+  /** The agent's current turn id, used for optimistic steer validation. */
+  currentTurnId?(state: S): string | null;
+  /**
+   * Interaction requests the agent is currently waiting on.
+   *
+   * `interaction.requested` entries are a shared trait, but which of them is
+   * still pending is agent semantics, so the projection owns the extraction.
+   */
+  pendingInteractions?(state: S): readonly PendingInteractionRequest[];
+}
+
+export interface PendingInteractionRequest {
+  readonly id: string;
+  readonly uiKind: string;
+  readonly assistantEntryId: string;
+  readonly toolCallId: string;
+  readonly toolName: string;
+  readonly payload: JsonValue;
+  readonly background?: true;
 }
 
 export interface SessionSummary {
@@ -223,3 +294,4 @@ export interface SessionCodec {
 }
 
 export * from "./mentions.js";
+export * from "./ui-trait.js";

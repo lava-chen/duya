@@ -88,6 +88,8 @@ export type BindingSelectionSource =
 export type InactivePluginReason =
   | "disabled"
   | "entrypoint_unresolved"
+  | "execution_unauthorized"
+  | "harness_name_conflict"
   | "invalid_contract"
   | "required_contract_missing"
   | "dependency_cycle";
@@ -121,6 +123,8 @@ export const InactivePluginRecordSchema = z.object({
   reason: z.enum([
     "disabled",
     "entrypoint_unresolved",
+    "execution_unauthorized",
+    "harness_name_conflict",
     "invalid_contract",
     "required_contract_missing",
     "dependency_cycle",
@@ -176,15 +180,15 @@ export interface ContractResolution {
   readonly activePlugins: readonly ActivePluginRecord[];
   readonly inactivePlugins: readonly InactivePluginRecord[];
   readonly diagnostics: readonly ContractDiagnostic[];
-  /** Active, trust-allowlisted harness templates other than pinned plugins. */
-  readonly externalHarnesses: readonly HarnessTemplateCandidate[];
+  /** Active, trust-allowlisted harness templates contributed by any active plugin. */
+  readonly harnessTemplates: readonly HarnessTemplateCandidate[];
 }
 
 export interface ResolveContractBindingsParams {
   readonly plugins: readonly DiscoveredPlugin[];
   readonly config?: PluginUserConfig;
-  /** Plugin ids that stay enabled even when listed in `disabled` or omitted from `enabled`. */
-  readonly pinnedPluginIds?: readonly string[];
+  /** Local hosts supply their executable-plugin authorization decision. */
+  readonly isExecutionAuthorized?: (plugin: DiscoveredPlugin) => boolean;
   /**
    * Optional entrypoint validator matching `resolveClientActivationPlan`.
    * When provided, agent plugins whose entrypoint is missing or escapes
@@ -218,7 +222,6 @@ interface ValidatedConsume {
 interface IndexedPlugin {
   readonly plugin: DiscoveredPlugin;
   readonly enabled: boolean;
-  readonly pinned: boolean;
   readonly offers: ContractOffer[];
   readonly consumes: ValidatedConsume[];
   readonly agentTrustTier?: HarnessTemplateTrustTier;
@@ -349,6 +352,9 @@ export function buildContractSlotGrants(
       allowedHarnesses.push(trimmed);
     }
   }
+  // The Kernel treats this as a set, so sort it to keep the grant — and the
+  // binding plan digest — independent of plugin discovery order.
+  allowedHarnesses.sort((a, b) => a.localeCompare(b));
   if (allowedHarnesses.length > 0) {
     grants.push({
       resource_pattern: "/actors",
@@ -367,7 +373,10 @@ export function buildContractSlotGrants(
     for (const slotKey of Object.keys(consumerPlan.slots).sort((a, b) => a.localeCompare(b))) {
       const slot = consumerPlan.slots[slotKey]!;
       if (slot.kind === "harness" || !slot.resource) continue;
-      const effectiveActions = computeEffectiveSlotActions(slot.actions, slot.authority?.allowedActions);
+      const effectiveActions = withoutUnscopedActorSpawn(
+        slot.resource,
+        computeEffectiveSlotActions(slot.actions, slot.authority?.allowedActions),
+      );
       if (effectiveActions.length === 0) continue;
       grants.push({
         resource_pattern: slot.resource,
@@ -431,14 +440,29 @@ export function toKernelContractSlots(
   return result;
 }
 
+function withoutUnscopedActorSpawn(resource: string, actions: string[]): string[] {
+  // Actor spawn allowlists come only from bound slots and registered private workers.
+  if (!["*", "/*", "/actors", "/actors/*"].includes(resource)) return actions;
+  return actions.filter(action => action !== "spawn" && action !== "*");
+}
+
 export interface BuildAgentSessionGrantsOptions {
   /** Default policy for `agent.requires.resources` entries (default `"allow"`). */
   readonly defaultResourcePolicy?: GrantPolicy;
   /** Optional per-resource policy overrides keyed by resource pattern (e.g. `"/process": "ask"`). */
   readonly resourcePolicies?: Readonly<Record<string, GrantPolicy>>;
+  /**
+   * Host decision applied to resources the manifest marks `policy: "ask"`.
+   *
+   * A manifest baseline can only ever *narrow* — it declares that a resource is
+   * approval-gated by default. The host and the user still own the actual
+   * authorization, so a host running in auto-approve may grant these outright.
+   * When unset, the manifest baseline is used unchanged.
+   */
+  readonly approvalGatedPolicy?: GrantPolicy;
   /** Policy for non-harness resource/service contract slot grants (default `"allow"`). */
   readonly serviceGrantPolicy?: GrantPolicy;
-  /** Optional built-in harness templates kept allowed alongside bound contract slots. */
+  /** The caller's registered private workers, alongside bound contract slots. */
   readonly baseAllowedHarnesses?: readonly string[];
 }
 
@@ -479,12 +503,19 @@ export function buildAgentSessionGrants(
   }
 
   for (const requirement of manifest.agent?.requires?.resources ?? []) {
-    const actions = [...new Set(requirement.actions.map((a) => a.trim()).filter(Boolean))];
+    const actions = withoutUnscopedActorSpawn(
+      requirement.resource,
+      [...new Set(requirement.actions.map((a) => a.trim()).filter(Boolean))],
+    );
     if (actions.length === 0) continue;
+    const hostPolicy = options.resourcePolicies?.[requirement.resource] ?? defaultPolicy;
+    const policy = requirement.policy === "deny" || hostPolicy === "deny" ? "deny"
+      : requirement.policy === "ask" ? options.approvalGatedPolicy ?? "ask"
+      : hostPolicy;
     grants.push({
       resource_pattern: requirement.resource,
       actions,
-      policy: options.resourcePolicies?.[requirement.resource] ?? defaultPolicy,
+      policy,
       constraints: emptyGrantConstraints(),
       expires_at_ms: null,
     });
@@ -562,12 +593,10 @@ export function resolveContractBindings(params: ResolveContractBindingsParams): 
     diagnostics.push(diagnostic);
   };
 
-  const pinned = new Set(params.pinnedPluginIds ?? []);
   const config = params.config ?? {};
   const disabled = new Set(config.disabled ?? []);
   const enabledAllow = config.enabled && config.enabled.length > 0 ? new Set(config.enabled) : null;
-  const isEnabled = (id: string) =>
-    pinned.has(id) || (!disabled.has(id) && (!enabledAllow || enabledAllow.has(id)));
+  const isEnabled = (id: string) => !disabled.has(id) && (!enabledAllow || enabledAllow.has(id));
 
   // 1. Deduplicate discovered plugins (later source wins, preserving warning).
   const deduped = new Map<string, DiscoveredPlugin>();
@@ -599,13 +628,19 @@ export function resolveContractBindings(params: ResolveContractBindingsParams): 
   for (const id of sortedIds) {
     const plugin = deduped.get(id)!;
     const enabled = isEnabled(id);
-    const isPinned = pinned.has(id);
     if (!enabled) {
       deactivate(id, "disabled", "Plugin is disabled by configuration.");
     }
+    if (enabled && plugin.manifest.agent && params.isExecutionAuthorized?.(plugin) === false) {
+      deactivate(id, "execution_unauthorized", "Plugin execution has not been authorized by the host.");
+      recordDiagnostic({
+        level: "warn", code: "HARNESS_EXECUTION_UNAUTHORIZED", pluginId: id,
+        message: `Plugin "${id}" requires host authorization before its Harness can run.`,
+      });
+    }
 
     let entrypointValid = true;
-    if (enabled && !isPinned && params.resolveEntryPath && plugin.manifest.agent) {
+    if (enabled && params.resolveEntryPath && plugin.manifest.agent) {
       entrypointValid = validateAgentEntrypoint(plugin, params.resolveEntryPath);
       if (!entrypointValid) {
         const harnessName = plugin.manifest.agent.harnessName ?? plugin.manifest.agent.name;
@@ -639,15 +674,15 @@ export function resolveContractBindings(params: ResolveContractBindingsParams): 
     indexed.set(id, {
       plugin,
       enabled,
-      pinned: isPinned,
       offers,
       consumes,
       agentTrustTier,
     });
   }
 
-  // Reserve pinned harness names first so external plugins cannot hijack built-in templates.
-  resolveHarnessNameConflicts(sortedIds, indexed, inactiveReasons, recordDiagnostic);
+  // Harness template names are owned by the first plugin that declares them in
+  // discovery order, so no plugin can impersonate another plugin's harness.
+  resolveHarnessNameConflicts([...deduped.keys()], indexed, inactiveReasons, deactivate, recordDiagnostic, params.resolveEntryPath);
 
   // 3. Fixed-point dependency resolution with transitive deactivation and required cycle rejection.
   const activeIds = new Set<string>(sortedIds.filter((id) => !inactiveReasons.has(id)));
@@ -832,14 +867,14 @@ export function resolveContractBindings(params: ResolveContractBindingsParams): 
     digest: `sha256-${sha256Hex(JSON.stringify(planWithoutDigest))}`,
   };
 
-  const externalHarnesses = collectExternalHarnesses(sortedIds, indexed, activeIds, pinned);
+  const harnessTemplates = collectHarnessTemplates(sortedIds, indexed, activeIds);
   return {
     plan,
     bindings,
     activePlugins,
     inactivePlugins,
     diagnostics,
-    externalHarnesses,
+    harnessTemplates,
   };
 }
 
@@ -996,28 +1031,29 @@ function validateConsumes(
   return { consumes, invalidRequiredDetail };
 }
 
+/**
+ * Assigns each declared harness template name to exactly one plugin.
+ *
+ * Ownership follows discovery order, so a plugin discovered later can never
+ * impersonate a template already claimed by an earlier plugin. Distribution
+ * ordering decides who comes first; it grants no activation privilege.
+ */
 function resolveHarnessNameConflicts(
-  sortedIds: readonly string[],
+  discoveryOrder: readonly string[],
   indexed: ReadonlyMap<string, IndexedPlugin>,
   inactiveReasons: ReadonlyMap<string, InactivePluginRecord>,
+  deactivate: (id: string, reason: InactivePluginReason, detail: string) => void,
   recordDiagnostic: (diagnostic: ContractDiagnostic) => void,
+  resolveEntryPath: ResolveContractBindingsParams["resolveEntryPath"],
 ): void {
   const ownerByHarness = new Map<string, string>();
-  // Pinned plugins own their declared harness names unconditionally.
-  for (const id of sortedIds) {
+
+  for (const id of discoveryOrder) {
     if (inactiveReasons.has(id)) continue;
     const entry = indexed.get(id)!;
-    if (!entry.pinned) continue;
-    const harnessName = entry.plugin.manifest.agent?.harnessName;
-    if (harnessName) ownerByHarness.set(harnessName, id);
-  }
 
-  for (const id of sortedIds) {
-    if (inactiveReasons.has(id)) continue;
-    const entry = indexed.get(id)!;
-    if (entry.pinned) continue;
-
-    const declaredHarness = entry.plugin.manifest.agent?.harnessName;
+    const { manifest, pluginDir } = entry.plugin;
+    const declaredHarness = manifest.agent?.harnessName ?? manifest.agent?.name;
     const hasTrustedHarness =
       entry.offers.some((offer) => offer.kind === "harness" && offer.trusted) ||
       Boolean(declaredHarness && entry.agentTrustTier);
@@ -1025,21 +1061,23 @@ function resolveHarnessNameConflicts(
 
     const existingOwner = ownerByHarness.get(declaredHarness);
     if (existingOwner && existingOwner !== id) {
+      const detail = `Harness template "${declaredHarness}" from "${id}" is already owned by "${existingOwner}".`;
       recordDiagnostic({
         level: "warn",
         code: "HARNESS_NAME_CONFLICT",
         pluginId: id,
-        message: `Harness template "${declaredHarness}" from "${id}" is already registered by "${existingOwner}".`,
+        message: detail,
       });
-      // Prevent conflicting harness offers from being bound or registered.
-      for (let i = entry.offers.length - 1; i >= 0; i--) {
-        if (entry.offers[i]!.kind === "harness" && entry.offers[i]!.harnessName === declaredHarness) {
-          entry.offers.splice(i, 1);
-        }
-      }
+      deactivate(id, "harness_name_conflict", detail);
       continue;
     }
     ownerByHarness.set(declaredHarness, id);
+    if (!entry.agentTrustTier) continue;
+    for (const worker of manifest.contributes?.workerHarnesses ?? []) {
+      if (ownerByHarness.has(worker.name)) continue;
+      if (resolveEntryPath && !resolveEntryPath(pluginDir, worker.entry)) continue;
+      ownerByHarness.set(worker.name, id);
+    }
   }
 }
 
@@ -1419,15 +1457,21 @@ function breakOptionalDependencyCycles(
   }
 }
 
-function collectExternalHarnesses(
+/**
+ * Collects every active plugin's trust-allowlisted harness template.
+ *
+ * Distribution origin carries no privilege here: an external plugin that
+ * declares `agent.trustTier` or a trusted harness offer is collected exactly
+ * like a pre-installed one.
+ */
+function collectHarnessTemplates(
   sortedIds: readonly string[],
   indexed: ReadonlyMap<string, IndexedPlugin>,
   activeIds: ReadonlySet<string>,
-  pinned: ReadonlySet<string>,
 ): HarnessTemplateCandidate[] {
   const byName = new Map<string, HarnessTemplateCandidate>();
   for (const id of sortedIds) {
-    if (!activeIds.has(id) || pinned.has(id)) continue;
+    if (!activeIds.has(id)) continue;
     const entry = indexed.get(id)!;
     const trustedOffer = entry.offers.find(
       (offer) => offer.kind === "harness" && offer.trusted && offer.harnessName && isHarnessTemplateTrustTier(offer.trustTier),
@@ -1444,9 +1488,10 @@ function collectExternalHarnesses(
       continue;
     }
 
-    // Consumer-only external agents (e.g. a Coordinator declaring `agent.trustTier`
-    // and `contracts.consumes` without `contracts.provides`) are still allowlisted.
-    const declaredHarness = entry.plugin.manifest.agent?.harnessName;
+    // Consumer-only agents (e.g. a Coordinator declaring `agent.trustTier` and
+    // `contracts.consumes` without `contracts.provides`) are still allowlisted.
+    const agent = entry.plugin.manifest.agent;
+    const declaredHarness = agent?.harnessName ?? agent?.name;
     if (declaredHarness && entry.agentTrustTier && !byName.has(declaredHarness)) {
       byName.set(declaredHarness, {
         pluginId: id,

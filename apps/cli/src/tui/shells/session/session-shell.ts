@@ -1,5 +1,5 @@
 import { safeReviewText } from "../../auto-review.js";
-import { getReasoningEffort, isSessionRunning, type SessionProjection } from "@duya/agent-coding/presentation";
+import type { SessionProjection } from "@duya/plugin/session";
 import type { EditorBuffer, StyledLine, StyledSpan, ThemeTokens } from "../../engine/index.js";
 import { compactJson, themeFor, truncateCols, visibleWidth, type ThemeName } from "../../theme.js";
 import { renderHeaderLines, renderSessionStatusLine } from "./components/status.js";
@@ -183,15 +183,18 @@ export class SessionShell {
         return { lines, history: [] };
       }
     }
-    const snap = this.controller.getActiveSession()?.store.getSnapshot();
-    if (!snap) return { lines: [{ spans: [{ text: "Initializing Duya…" }] }], history: [] };
+    const activeSession = this.controller.getActiveSession();
+    const snap = activeSession?.store.getSnapshot();
+    if (!snap || !activeSession) return { lines: [{ spans: [{ text: ui.notice ?? "Initializing Duya…" }] }], history: [] };
 
     const workspace = this.controller.getSessions().find((session) => session.actorId === snap.actorId)?.workspace;
     this.currentLinkContext = { ...this.linkContext, cwd: workspace ?? this.linkContext.cwd };
     const { palette } = themeFor(ui.theme);
     const history: StyledLine[] = [];
+    // The agent declares what "running" means; the shell only renders it.
+    const running = activeSession.store.activity?.() === "running";
     const header = () => legacyLines(renderHeaderLines({
-      projection: snap, sessions: this.controller.getSessions(), rawMode: ui.rawMode, theme: ui.theme, cols: width, palette,
+      projection: snap, running, sessions: this.controller.getSessions(), rawMode: ui.rawMode, theme: ui.theme, cols: width, palette,
     }));
     const switched = this.actorId !== snap.actorId;
     if (switched) this.markdown.clearStreams?.();
@@ -221,7 +224,6 @@ export class SessionShell {
     this.rawMode = ui.rawMode;
     this.committed = snap.entries.length;
 
-    const running = isSessionRunning(snap);
     // Projection reducers replace this map on every delta. Identity avoids
     // serializing the complete model text and raw chunk history on each frame.
     if (switched || snap.ephemeralByCallId !== this.liveProjection || ui.theme !== this.liveTheme || ui.rawMode !== this.liveRawMode || this.liveCwd !== this.currentLinkContext.cwd || this.markdownDirty) {
@@ -234,8 +236,8 @@ export class SessionShell {
     this.markdownDirty = false;
     this.scheduleReflow();
     const { aboveWidgets, belowWidgets } = this.renderWidgets(snap, ui.theme, ui.rawMode, width, palette);
-    const interactionLines = [snap.pendingInteraction, snap.backgroundInteraction].flatMap(request =>
-      request ? this.registry.resolveInteractionLines(request, snap.protocol, snap.traits, width, palette) : []);
+    const interactionLines = (activeSession.store.pendingInteractions?.() ?? []).flatMap(request =>
+      this.registry.resolveInteractionLines(request, snap.protocol, snap.traits, width, palette));
     const trap = snap.pendingTraps[0];
     const approvals: StyledLine[] = trap ? [
       { spans: [{ text: `${trap.resource}.${trap.action} ${compactJson(trap.prompt, Math.max(0, width - 20))}`, style: { fg: "warning" } }] },
@@ -251,7 +253,9 @@ export class SessionShell {
     const statusParts = Object.entries(snap.statusesByKey ?? {}).map(([k, v]) => `${k}: ${v}`);
     const status = renderSessionStatusLine({
       cols: width, running, context: snap.requestContext, model: ui.activeModel,
-      effort: getReasoningEffort(snap), notice: ui.notice ?? (statusParts.join("  ") || null),
+      // Effort is agent semantics, so it comes from the agent's own capability.
+      effort: this.controller.getSessionValue("reasoning-effort") ?? "default",
+      notice: ui.notice ?? (statusParts.join("  ") || null),
       menuHint: menu.length ? `↑↓ Select  Enter Open  Esc ${slashMenu?.path.length ? "Back" : "Close"}` : undefined,
     });
     const bodyHeight = Math.max(0, available - input.length - menu.length);

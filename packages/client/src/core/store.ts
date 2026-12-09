@@ -24,6 +24,18 @@ export class SessionStore<S extends SessionProjection = SessionProjection> {
 
   getSnapshot = (): S => this.snapshot;
 
+  /** Agent-declared turn activity; hosts use it instead of guessing from entries. */
+  activity = (): "running" | "waiting" | "idle" => this.presentation.activity?.(this.snapshot) ?? "idle";
+
+  /** Agent-declared current turn id, used for optimistic steer validation. */
+  currentTurnId = (): string | null => this.presentation.currentTurnId?.(this.snapshot) ?? null;
+
+  /** Whether the host should keep this session observed. */
+  keepAlive = (): boolean => this.presentation.keepAlive?.(this.snapshot) ?? false;
+
+  /** Interaction requests the agent is currently waiting on. */
+  pendingInteractions = () => this.presentation.pendingInteractions?.(this.snapshot) ?? [];
+
   subscribe = (listener: StoreListener): (() => void) => {
     this.listeners.add(listener);
     return () => {

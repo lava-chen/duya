@@ -120,10 +120,28 @@ export class DuyaSessionClient<S extends SessionProjection = SessionProjection> 
   constructor(
     readonly kernel: KernelClient,
     private readonly presentation = rawPresentation as SessionPresentation<S>,
+    private readonly presentationsByProtocol?: ReadonlyMap<string, SessionPresentation<S>>,
   ) {}
 
   withPresentation<T extends SessionProjection>(presentation: SessionPresentation<T>): DuyaSessionClient<T> {
     return new DuyaSessionClient(this.kernel, presentation);
+  }
+
+  /**
+   * Returns a client that picks each session's projection from the Actor's
+   * declared protocol, falling back to `fallback` for protocols with no
+   * agent-supplied presentation.
+   */
+  withPresentationsByProtocol(
+    presentations: ReadonlyMap<string, SessionPresentation<S>>,
+    fallback: SessionPresentation<S> = this.presentation,
+  ): DuyaSessionClient<S> {
+    return new DuyaSessionClient(this.kernel, fallback, presentations);
+  }
+
+  private presentationFor(protocol: string | null): SessionPresentation<S> {
+    if (!protocol || !this.presentationsByProtocol) return this.presentation;
+    return this.presentationsByProtocol.get(protocol) ?? this.presentation;
   }
 
   async listWorkspaceFiles(actorId: string, path: string, cursor?: string) {
@@ -216,7 +234,8 @@ export class DuyaSessionClient<S extends SessionProjection = SessionProjection> 
     const { actor } = initial;
     const protocol = extractActorProtocol(actor);
     const traits = extractActorTraits(actor);
-    const store = new SessionStore(actorId, protocol, actor.status, traits, this.presentation);
+    const presentation = this.presentationFor(protocol);
+    const store = new SessionStore(actorId, protocol, actor.status, traits, presentation);
     const observation = await observeActor(this.kernel, actorId, {
       onActor: actor => store.dispatch({ type: "actor_synced", actor }),
       onEntries: reply => store.dispatch({ type: "entries_synced", reply }),
@@ -227,7 +246,7 @@ export class DuyaSessionClient<S extends SessionProjection = SessionProjection> 
       onDelta: push => store.dispatch({ type: "delta", push }),
       onEphemeral: push => store.dispatch({ type: "ephemeral", push }),
       onReconnect: () => store.dispatch({ type: "reconnected" }),
-    }, { initial, replayJournal: this.presentation !== rawPresentation });
+    }, { initial, replayJournal: presentation !== rawPresentation });
 
     let tree: Awaited<ReturnType<typeof observeActorTree>>;
     try {
@@ -386,7 +405,14 @@ export function sessionPort<S extends SessionProjection>(client: DuyaSessionClie
       return {
         ...handle,
         get environment() { return handle.environment; },
-        store: { getSnapshot: handle.store.getSnapshot, subscribe: handle.store.subscribe },
+        store: {
+          getSnapshot: handle.store.getSnapshot,
+          subscribe: handle.store.subscribe,
+          activity: () => handle.store.activity(),
+          currentTurnId: () => handle.store.currentTurnId(),
+          keepAlive: () => handle.store.keepAlive(),
+          pendingInteractions: () => handle.store.pendingInteractions(),
+        },
         resync: () => handle.resync(),
       };
     },

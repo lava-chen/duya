@@ -1,4 +1,4 @@
-import { isSessionRunning, type SessionProjection } from "@duya/agent-coding/presentation";
+import type { SessionProjection } from "@duya/plugin/session";
 import { type SessionSummary } from "@duya/client";
 import { renderApprovalLines } from "../components/approval.js";
 import { renderComposerLine } from "../components/composer.js";
@@ -8,6 +8,11 @@ import { themeFor, type ThemeName } from "../../../theme.js";
 
 export function renderSessionView(params: {
   projection: SessionProjection;
+  /**
+   * Whether the agent is processing a turn, from the agent's declared
+   * `activity` rather than the host interpreting its turn-state entries.
+   */
+  running: boolean;
   sessions: ReadonlyArray<SessionSummary>;
   input: string;
   scrollOffset: number;
@@ -23,6 +28,7 @@ export function renderSessionView(params: {
 
   const [header, sep] = renderHeaderLines({
     projection: params.projection,
+    running: params.running,
     sessions: params.sessions,
     rawMode: params.rawMode,
     theme: params.theme,
@@ -33,7 +39,7 @@ export function renderSessionView(params: {
   const trapLines = renderApprovalLines(params.projection.pendingTraps, cols, palette);
   const composerLine = renderComposerLine({
     input: params.input,
-    running: isSessionRunning(params.projection),
+    running: params.running,
     cols,
     palette,
   });

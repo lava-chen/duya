@@ -9,17 +9,18 @@ import { loadSandboxConfig } from "./sandbox-config.js";
 import { provisionWorktree } from "./commands/workspace.js";
 import { createLocalWorkspaceBinding, sessionPort } from "@duya/client";
 import { HOST_PROFILE_NOTICE, parseSecurityProfile } from "./tui/session-profile.js";
-import type { CodingPermissionMode } from "@duya/agent-coding/permissions";
+import type { HostPermissionMode } from "./distribution.js";
 import { defaultDataDir, ensureLocalHost } from "@duya/client/host";
 import { runAgentCommand } from "./commands/agent.js";
 import { bindCliMcpInstallInteraction, runMcpCommand } from "./commands/mcp.js";
 import { runKernelCommand } from "./commands/kernel.js";
 import { runPluginCommand } from "./commands/plugin.js";
+import { isLocalHarnessCommand, runLocalHarnessCommand } from "./commands/local-harness.js";
 import { runMarketplaceCommand } from "./commands/marketplace.js";
 import { createMarketplaceService, marketplaceSkillMounts } from "@duya/plugin/node";
 import { withMarketplaceSkills } from "./commands/marketplace-session.js";
 import { runSessionCommand } from "./commands/session.js";
-import { bindCliAgentClientAction, formatContractDiagnostic, resolveCliDistribution } from "./distribution.js";
+import { bindCliAgentClientAction, formatContractDiagnostic, resolveBundledPluginDirs, resolveCliDistribution } from "./distribution.js";
 import { runInteractiveMode } from "./modes/interactive.js";
 import { runJsonMode } from "./modes/json.js";
 import { runPrintMode } from "./modes/print.js";
@@ -36,7 +37,7 @@ interface ParsedCli {
   actorId: string | null;
   harness: string | null;
   memoryProject: string | null;
-  permissions: CodingPermissionMode;
+  permissions: HostPermissionMode;
   inline: boolean;
   theme?: ThemeName;
 }
@@ -75,7 +76,7 @@ function parseCli(argv: string[]): ParsedCli {
   let actorId: string | null = null;
   let harness: string | null = null;
   let memoryProject: string | null = null;
-  let permissions: CodingPermissionMode = "ask";
+  let permissions: HostPermissionMode = "ask";
   let inline = false;
   let theme: ThemeName | undefined;
   const rest: string[] = [];
@@ -140,12 +141,13 @@ function parseCli(argv: string[]): ParsedCli {
     command = "run";
   }
 
-  if (harness !== null && ((command !== "tui" && (command !== "session" || rest[0] !== "new")) || actorId || print || prompt !== null || json)) {
-    throw new Error("--harness is only supported by duya tui or duya session new");
+  const startsSession = command === "tui" || command === "run" || (command === "session" && rest[0] === "new");
+  if (harness !== null && (!startsSession || actorId || memoryProject !== null)) {
+    throw new Error("--harness requires a new TUI, run, or session new invocation");
   }
   if (memoryProject !== null && (command !== "run" || !prompt || actorId || roots.length ||
       sandboxConfig || environmentTarget || (profile !== undefined && profile !== "read_only"))) {
-    throw new Error("--memory-project requires a fresh local read-only Coding run --prompt with no extra roots, actor, or sandbox overrides.");
+    throw new Error("--memory-project requires a fresh local read-only run --prompt with no extra roots, actor, or sandbox overrides.");
   }
   const startNewSession = profile !== undefined || roots.length > 0 || sandboxConfig !== undefined || environmentTarget !== undefined;
   if (startNewSession && actorId) throw new Error("Session isolation options require a new session. Remove --actor.");
@@ -172,7 +174,7 @@ function printHelp(): void {
     [
       "Usage:",
       "  duya [tui] [--actor <id>] [--cwd <dir>] [--theme dark|light] [--permissions ask|auto-approve] [--inline]",
-      "  duya run --prompt <text> [--print|--json] [--actor <id>] [--cwd <dir>] [--permissions ask|auto-approve]",
+      "  duya run --prompt <text> [--print|--json] [--harness <registered-name> | --actor <id>] [--cwd <dir>] [--permissions ask|auto-approve]",
       "  duya run --prompt <text> --memory-project <authorized-id> [--cwd <dir>]",
       "  duya session <list|new|show|fork|cancel> [...]",
       "  duya tui --harness <registered-name> [--cwd <dir>]",
@@ -182,6 +184,8 @@ function printHelp(): void {
       "  duya memory <run|review|apply|show|rule|revoke|rollback> [...]",
       "  duya kernel <status|resources|model-services>",
       "  duya plugin list",
+      "  duya plugin install-local <artifact-directory> --trust",
+      "  duya plugin <enable|disable|uninstall> <id>",
       "  duya plugin marketplace list [query] | show <id> | install <id> <version>",
       "  duya mcp <list|add|test|enable|disable|remove> [...]",
       "  duya auto [list|review <id>|patch <id>|discard <id> CONFIRM]",
@@ -220,6 +224,10 @@ async function main(): Promise<void> {
       throw new Error("The CLI marketplace installs locally; unset DUYA_KERNEL_WS_URL to manage this installation.");
     }
     await runMarketplaceCommand(createMarketplaceService({ dataDir: defaultDataDir() }), argv.slice(2));
+    return;
+  }
+  if (argv[0] === "plugin" && isLocalHarnessCommand(argv[1])) {
+    await runLocalHarnessCommand({ dataDir: defaultDataDir(), bundledPluginDirs: resolveBundledPluginDirs() }, argv.slice(1));
     return;
   }
   if (argv[0] === "auto") {
@@ -266,27 +274,36 @@ async function main(): Promise<void> {
     opts.cwd = project.workspace;
     opts.environment = createLocalWorkspaceBinding(project.workspace, "read_only");
   }
-  const dist = resolveCliDistribution(opts.permissions, {
-    enableMcpInstall: opts.command === "tui",
+  const dist = await resolveCliDistribution(opts.permissions, {
+    enableOptionalArgs: opts.command === "tui" ? ["mcpInstall"] : [],
     dataDir,
     cwd: opts.cwd,
   });
-  for (const diagnostic of dist.contractResolution.diagnostics) {
+  for (const diagnostic of dist.diagnostics) {
     process.stderr.write(`${formatContractDiagnostic(diagnostic)}\n`);
   }
   const selectedHarness = opts.harness === null ? null : dist.harnessProtocols.get(opts.harness);
   if (opts.harness !== null && (!selectedHarness || !Object.hasOwn(dist.harnessGrants, opts.harness))) {
     throw new Error(`Harness "${opts.harness}" is not active. Check duya agent list and the plugin contract diagnostics.`);
   }
+  if (dist.harnesses.length === 0) {
+    process.stderr.write(
+      "No agent harness is installed or enabled.\n" +
+      "Install a trusted Harness with `duya plugin install-local <artifact-directory> --trust`, or enable an installed Harness.\n" +
+      "Run `duya plugin list` and `duya agent list` to inspect this installation.\n",
+    );
+  }
   const host = await ensureLocalHost({
     dataDir,
     harnesses: dist.harnesses,
-    defaultHarnessName: dist.defaultHarnessName,
+    ...(dist.defaultHarnessName ? { defaultHarnessName: dist.defaultHarnessName } : {}),
     ...(project ? { sandbox: "enforce" as const } : {}),
   });
   const localMarketplace = !process.env.DUYA_KERNEL_WS_URL?.trim() && !project;
   const pluginSkillMounts = localMarketplace ? () => marketplaceSkillMounts(host.dataDir) : undefined;
-  const sessions = sessionPort(host.sessions.withPresentation(dist.presentation));
+  const presentations = new Map([...dist.agentClients].map(([protocol, client]) => [protocol, client.presentation]));
+  const codecs = new Map([...dist.agentClients].map(([protocol, client]) => [protocol, client.codec]));
+  const sessions = sessionPort(host.sessions.withPresentationsByProtocol(presentations));
   const presentedHost = { ...host, sessions: {
     ...sessions,
     createSession: async (input: Parameters<typeof sessions.createSession>[0]) =>
@@ -329,7 +346,7 @@ async function main(): Promise<void> {
         });
         return;
       case "agent":
-        await runAgentCommand(host, opts.rest);
+        await runAgentCommand(host, opts.rest, [...dist.harnessProtocols.keys()]);
         return;
       case "kernel":
         await runKernelCommand(host, opts.rest);
@@ -341,9 +358,12 @@ async function main(): Promise<void> {
         const run = async (foregroundHost: typeof presentedHost) => {
           if (opts.json && opts.prompt === null) throw new Error("`duya run --json` requires `--prompt <text>`");
           const options = {
-            host: foregroundHost, codec: dist.codec, cwd: opts.cwd, environment: opts.environment,
-            prompt: opts.prompt, actorId: opts.actorId, grants: dist.grants,
-            harnessName: dist.defaultHarnessName, protocol: dist.defaultProtocol, traits: dist.defaultTraits,
+            host: foregroundHost, codecs, cwd: opts.cwd, environment: opts.environment,
+            prompt: opts.prompt, actorId: opts.actorId,
+            grants: opts.harness === null ? dist.grants : dist.harnessGrants[opts.harness]!,
+            harnessName: opts.harness ?? dist.defaultHarnessName,
+            protocol: selectedHarness?.id ?? dist.defaultProtocol,
+            traits: selectedHarness ? selectedHarness.traits ?? [] : dist.defaultTraits,
           };
           if (opts.json && opts.prompt !== null) await runJsonMode({ ...options, prompt: opts.prompt });
           else await runPrintMode(options);
@@ -362,9 +382,8 @@ async function main(): Promise<void> {
           actorId: opts.actorId,
           grants: opts.harness === null ? dist.grants : dist.harnessGrants[opts.harness]!,
           agentClientCommands: dist.agentClientCommands,
-          agentClientCommandProtocol: dist.defaultProtocol,
-          runAgentClientAction: bindCliAgentClientAction(host),
-          runHostInteraction: bindCliMcpInstallInteraction(host),
+          runAgentClientAction: bindCliAgentClientAction(host, dist),
+          runHostInteraction: registry => bindCliMcpInstallInteraction(host, registry),
           provisionAutoWorkspace: binding => provisionAutoWorkspace(binding, { dataDir: host.dataDir }),
           autoReview: bindAutoReview(host.client),
           marketplace: process.env.DUYA_KERNEL_WS_URL?.trim() ? undefined : createMarketplaceService({ dataDir: host.dataDir }),
@@ -386,7 +405,7 @@ async function main(): Promise<void> {
               dataDir,
               socketPath: host.socketPath,
               harnesses: dist.harnesses,
-              defaultHarnessName: dist.defaultHarnessName,
+              ...(dist.defaultHarnessName ? { defaultHarnessName: dist.defaultHarnessName } : {}),
               ...(project ? { sandbox: "enforce" as const } : {}),
             });
             return nextHost.client;

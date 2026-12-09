@@ -1,8 +1,9 @@
 import { isModelStreamDelta } from "@duya/ai/schema";
 import type {
-  KernelDeltaPush, KernelEphemeralPush, ProjectionAction, SessionProjection as KernelSessionProjection,
-  SessionPresentation,
+  EphemeralCallState, EphemeralToolCall, KernelDeltaPush, KernelEphemeralPush, ProjectionAction,
+  SessionProjection as KernelSessionProjection, SessionPresentation,
 } from "@duya/plugin/session";
+import { applyUiSlotPush } from "@duya/plugin/session";
 import {
   AGENT_COMMAND_COMPLETED_EVENT,
   extractSourceCallId,
@@ -28,25 +29,7 @@ import { latestRequestContext } from "./context-usage.js";
 
 const MAX_NOTIFICATIONS = 20;
 
-export interface EphemeralToolCall {
-  id: string;
-  name: string;
-  argsText: string;
-}
-
-export interface EphemeralCallState {
-  callId: string;
-  actorId: string;
-  kind: "model" | "process" | "raw";
-  text: string;
-  thinking: string;
-  toolCalls: Record<string, EphemeralToolCall>;
-  stdout: string;
-  stderr: string;
-  rawChunks: unknown[];
-  lastChunkIndex: number;
-  displayOrder?: Array<{ kind: "text"; text: string } | { kind: "tool"; id: string }>;
-}
+export type { EphemeralCallState, EphemeralToolCall };
 
 export interface SessionNotification extends UiNotifyPayload {
   seq: number;
@@ -292,37 +275,10 @@ function applyEphemeral(
   }
   const obj = payload as Record<string, unknown>;
 
-  if (push.topic === UI_EVENTS.WIDGET) {
-    const key = typeof obj.key === "string" ? obj.key : "";
-    if (!key) return state;
-    const nextWidgets = { ...state.widgetsByKey };
-    if (obj.content === null || obj.content === undefined) {
-      delete nextWidgets[key];
-    } else {
-      const placement =
-        obj.placement === "aboveEditor" || obj.placement === "belowEditor"
-          ? obj.placement
-          : undefined;
-      nextWidgets[key] = {
-        key,
-        ...(placement ? { placement } : {}),
-        content: obj.content as UiWidgetPayload["content"],
-      };
-    }
-    return { ...state, widgetsByKey: nextWidgets };
-  }
-
-  if (push.topic === UI_EVENTS.STATUS) {
-    const key = typeof obj.key === "string" ? obj.key : "";
-    if (!key) return state;
-    const nextStatuses = { ...state.statusesByKey };
-    if (typeof obj.text !== "string" || obj.text.length === 0) {
-      delete nextStatuses[key];
-    } else {
-      nextStatuses[key] = obj.text;
-    }
-    return { ...state, statusesByKey: nextStatuses };
-  }
+  // `ui.widget` and `ui.status` are the shared `duya.interaction/v1` trait, so
+  // the SDK owns their projection instead of every agent reimplementing it.
+  const slotted = applyUiSlotPush(state, push.topic, payload);
+  if (slotted !== state) return slotted;
 
   if (push.topic === UI_EVENTS.NOTIFY) {
     const message = typeof obj.message === "string" ? obj.message : "";
@@ -503,6 +459,10 @@ export const codingPresentation: SessionPresentation<SessionProjection> = {
   initialize: createInitialProjection,
   reduce: reduceSessionProjection,
   keepAlive: state => isSessionRunning(state) || state.pendingInteraction !== null || !!state.backgroundInteraction,
+  activity: codingSessionActivity,
+  currentTurnId: state => state.turnId,
+  pendingInteractions: state => [state.pendingInteraction, state.backgroundInteraction]
+    .filter((request): request is PendingInteraction => request !== null && request !== undefined),
   interactionPayload(id, value, cancelled) {
     return { kind: "interaction_response", id, value, ...(cancelled ? { cancelled: true } : {}) };
   },

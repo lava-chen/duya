@@ -1,12 +1,13 @@
 import type { EnvironmentBinding } from "@duya-ai/protocol";
 import { createLocalWorkspaceBinding } from "@duya/client";
 import type { PresentedHost } from "../agent-session.js";
-import type { CliDistributionContext } from "../distribution.js";
+import type { AgentSessionCodec } from "@duya/plugin/node";
 import type { GrantSpec } from "@duya-ai/protocol";
 
 export interface JsonModeOptions {
   host: PresentedHost;
-  codec: CliDistributionContext["codec"];
+  /** Agent-supplied codecs keyed by protocol id. */
+  codecs: ReadonlyMap<string, AgentSessionCodec>;
   cwd: string;
   environment?: EnvironmentBinding;
   prompt: string;
@@ -40,6 +41,15 @@ export async function runJsonMode(options: JsonModeOptions): Promise<void> {
   }
 
   const session = await options.host.sessions.openSession(actorId);
+  const sessionProtocol = session.store.getSnapshot().protocol ?? "";
+  const codec = options.codecs.get(sessionProtocol);
+  if (!codec) {
+    await session.close();
+    throw new Error(
+      `No agent client module for protocol "${sessionProtocol || "(none)"}". ` +
+      "Install an agent plugin that declares `agent.client`.",
+    );
+  }
   const initial = session.store.getSnapshot();
   const existingTraps = new Set(initial.pendingTraps.map((trap) => trap.trap_id));
   let emittedEntries = initial.entries.length;
@@ -73,9 +83,11 @@ export async function runJsonMode(options: JsonModeOptions): Promise<void> {
           emitJson({ type: "entry", actorId, entry });
         }
 
-        const turn = channelSeq === undefined ? undefined : options.codec.submittedTurn(snap.entries.slice(baselineEntries), channelSeq);
+        const turn = channelSeq === undefined ? undefined : codec.submittedTurn(snap.entries.slice(baselineEntries), channelSeq);
         if (turn) {
-          const stopReason = turn.assistant?.kind === "assistant" ? turn.assistant.data.stopReason : turn.status;
+          const stopReason = turn.assistant?.kind === "assistant" && turn.assistant.data
+            ? turn.assistant.data.stopReason
+            : turn.status;
           emitJson({ type: "done", actorId, turnId: turn.turnId, stopReason, entryCount: snap.entries.length });
           unsub();
           resolve();
@@ -98,7 +110,7 @@ export async function runJsonMode(options: JsonModeOptions): Promise<void> {
       const unsub = session.store.subscribe(update);
 
       session
-        .send(options.codec.encodeInput(options.prompt))
+        .send(codec.encodeInput(options.prompt))
         .then(result => { channelSeq = result.seq; update(); })
         .catch((err) => {
           unsub();

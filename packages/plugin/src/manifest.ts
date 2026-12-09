@@ -68,6 +68,10 @@ export const AgentResourceRequirementSchema = z.object({
   actions: z.array(z.string().min(1)),
   optional: z.boolean().optional(),
   reason: z.string().optional(),
+  /**
+   * Requested Kernel policy. The host decides which permissions to issue.
+   */
+  policy: z.enum(["allow", "ask", "deny"]).optional(),
 });
 export type AgentResourceRequirement = z.infer<typeof AgentResourceRequirementSchema>;
 
@@ -125,15 +129,55 @@ export const PluginContractsSchema = z.object({
 });
 export type PluginContracts = z.infer<typeof PluginContractsSchema>;
 
+export const AgentCommandDescriptorSchema = z.object({
+  name: z.string().min(1),
+  description: z.string().min(1),
+  aliases: z.array(z.string().min(1)).optional(),
+  argument: z.string().optional(),
+  required: z.boolean().optional(),
+  choices: z.array(z.object({
+    value: z.string().min(1),
+    description: z.string().min(1),
+  })).optional(),
+  /**
+   * Host-implemented action id. The host decides which actions exist; a plugin
+   * can only reference one, never supply its own handler.
+   */
+  clientAction: z.string().min(1).optional(),
+});
+// The wire contract lives in `agent-commands.ts`; this schema only validates it
+// at the manifest boundary, so the two can never drift apart.
+export type { AgentCommandDescriptor } from "./agent-commands.js";
+
 export const AgentManifestSchema = z.object({
   name: z.string().min(1),
   harnessName: z.string().min(1).optional(),
   version: z.string().min(1),
   description: z.string().optional(),
   trustTier: TrustTierSchema.optional(),
-  entrypoint: z.object({ program: z.string().min(1), args: z.array(z.string()) }),
+  entrypoint: z.object({
+    program: z.string().min(1),
+    args: z.array(z.string()),
+    /**
+     * Named argument groups the host may append when the matching host feature
+     * is enabled. Keeps host-owned flags declarative instead of host-side
+     * hardcoded per-agent flag names.
+     */
+    optionalArgs: z.record(z.string().min(1), z.array(z.string())).optional(),
+  }),
   protocol: z.object({ id: z.string().min(1), traits: z.array(z.string().min(1)).optional() }),
+  /**
+   * Optional trusted in-process module exporting this agent's host-side
+   * `presentation` and `codec`. Loaded with the same integrity and trust gate
+   * as `contributes.tui`, so the host never imports an agent package directly.
+   */
+  client: z.object({
+    entry: z.string().min(1),
+    trustTier: z.literal("in-process-trusted").default("in-process-trusted"),
+  }).optional(),
   assets: z.object({ skillsDir: z.string().min(1).optional() }).optional(),
+  /** Opt into host-managed personal skill mounts when the host permits them. */
+  usesLocalSkills: z.literal(true).optional(),
   requires: z.object({
     models: z.array(z.string().min(1)).optional(),
     resources: z.array(AgentResourceRequirementSchema).optional(),
@@ -168,7 +212,9 @@ export const PluginManifestSchema = z.object({
       providers: z.array(PluginProviderContributionSchema).optional(),
       // Old catalogs use an ID reference; verified modern packages provide public metadata.
       connector: z.union([z.string().max(64).regex(/^[a-z0-9]+(?:-[a-z0-9]+)*$/u), MarketplaceConnectorSchema]).optional(),
-      // Private child templates of explicitly trusted distribution plugins.
+      // Slash commands this agent contributes to the host composer.
+      agentCommands: z.array(AgentCommandDescriptorSchema).max(32).optional(),
+      // Private child templates; registered only for trust-allowlisted active plugins.
       workerHarnesses: z.array(z.object({
         name: z.string().min(1),
         entry: z.string().startsWith("./"),
@@ -198,6 +244,12 @@ export const PluginUserConfigSchema = z.object({
   disabled: z.array(z.string().min(1)).optional(),
   trusted: z.array(z.string().min(1)).optional(),
   activeShell: z.string().min(1).optional(),
+  /**
+   * Harness template name the host should use when the user does not pick one.
+   * Distribution defaults may seed it, but it never overrides an explicit user
+   * choice and never activates a disabled plugin.
+   */
+  defaultHarness: z.string().min(1).optional(),
   bindings: PluginBindingsSchema.optional(),
   /**
    * Global capability id -> provider plugin id. A binding that names a missing,

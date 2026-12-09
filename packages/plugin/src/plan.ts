@@ -60,6 +60,7 @@ export interface ResolveClientActivationPlanParams {
   readonly computeIntegrity?: (absPath: string) => string | undefined;
   readonly allowUntrustedInProcess?: boolean;
   readonly trustedSources?: ReadonlyArray<string>;
+  readonly isExecutionAuthorized?: (plugin: DiscoveredPlugin) => boolean;
 }
 
 /**
@@ -100,7 +101,8 @@ export function resolveClientActivationPlan(
     const { manifest, pluginDir, source } = plugin;
     if (disabledSet.has(manifest.id)) continue;
     if (enabledSet && !enabledSet.has(manifest.id)) continue;
-    const isSourceTrusted = trustedSources.has(source);
+    const executionAuthorized = params.isExecutionAuthorized?.(plugin)
+      ?? (trustedSources.has(source) || trustedSet.has(manifest.id));
 
     for (const theme of manifest.contributes?.themes ?? []) {
       const tokensPath = params.resolveEntryPath(pluginDir, theme.tokens);
@@ -133,8 +135,7 @@ export function resolveClientActivationPlan(
     if (
       contrib.trustTier === "in-process-trusted" &&
       !params.allowUntrustedInProcess &&
-      !isSourceTrusted &&
-      !trustedSet.has(manifest.id)
+      !executionAuthorized
     ) {
       diagnostics.push({
         level: "warn",

@@ -4,23 +4,32 @@ import type {TuiExtensionCommand} from "@duya/tui";
 import { adaptMentionEdit, detectComposerTrigger, insertMention, trimMentionDraft,
   type ComposerInputContribution, type MentionBinding, type MentionCandidate, type MentionDraft } from "@duya/plugin/session";
 import { safeReviewText, type TuiAutoReview, type TuiAutoReviewResult } from "../../auto-review.js";
-import { getCodingTuiBashJobs } from "@duya/agent-coding/tui-extension";
-import { encodeCodingInput, getSessionModelProfile, selectSessionModelProfile } from "@duya/agent-coding/presentation";
 import path from "node:path";
 import { applySessionProfile, autoWorkspaceGrants, HOST_PROFILE_NOTICE, parseNewSessionProfile, type NewSessionProfile, type TuiAutoWorkspace } from "../../session-profile.js";
 import { EditorBuffer } from "../../engine/index.js";
 import type { AuthAccountMeta, ProviderDefinition } from "@duya/ai";
 import type { OAuthInteractionDriver } from "@duya/ai/auth";
 import { createLocalWorkspaceBinding, type SessionSummary } from "@duya/client";
-import { getAgentCommands, sendAgentCommand, isSessionRunning, type SessionProjection } from "@duya/agent-coding/presentation";
+import {
+  buildAgentCommandMessage,
+  readAgentCommands,
+  validateCommandArgument,
+  type AgentCommandDescriptor,
+} from "@duya/plugin";
 import { type DuyaSessionClient, type OpenSessionHandle } from "../../../agent-session.js";
 import {
   HostModelCatalogService,
   HostModelRegistryService,
 } from "@duya/client/host";
-import { validateCommandArgument, type AgentCommandDescriptor, type PendingInteraction } from "@duya/agent-coding/presentation";
 import type { ActorStatus, EnvironmentBinding, GrantSpec, JsonValue } from "@duya-ai/protocol";
-import type { TuiAgentClientAction, TuiHarnessChoice, TuiHostInteraction } from "../../extensions/types.js";
+import type { InteractionPresentation } from "@duya/tui";
+import type {
+  TuiAgentClientAction,
+  TuiHarnessChoice,
+  TuiHostInteraction,
+  TuiSessionCapabilityRegistration,
+  TuiSessionJob,
+} from "../../extensions/types.js";
 import {
   loadKeybindings,
   matchKeyAction,
@@ -42,6 +51,11 @@ export type { TuiModelProfile } from "../../runtime/model-service.js";
 
 function isTerminalActorStatus(status: ActorStatus): boolean {
   return status === "TERMINATED" || status === "FAILED";
+}
+
+function hasActiveTurn(session?: OpenSessionHandle | null): boolean {
+  const activity = session?.store.activity?.();
+  return activity === "running" || activity === "waiting";
 }
 
 function isTerminalActorError(err: unknown): boolean {
@@ -79,8 +93,7 @@ export interface TuiControllerOptions {
   startNewSession?: boolean;
   grants: GrantSpec[];
   harnessChoices?: ReadonlyArray<TuiHarnessChoice>;
-  agentClientCommandProtocol?: string;
-  agentClientCommands?: ReadonlyArray<AgentCommandDescriptor>;
+  agentClientCommands?: ReadonlyMap<string, readonly AgentCommandDescriptor[]>;
   runAgentClientAction?: TuiAgentClientAction;
   runHostInteraction?: TuiHostInteraction;
   provisionAutoWorkspace?: TuiAutoWorkspace;
@@ -97,7 +110,9 @@ export interface TuiControllerOptions {
   theme?: ThemeName;
   keybindings?: KeybindingDef[];
   initialActorId?: string | null;
-  formatInteractionResponse?: (pending: PendingInteraction, rawInput: string) => JsonValue;
+  formatInteractionResponse?: (pending: InteractionPresentation, rawInput: string) => JsonValue;
+  /** Resolves agent-contributed session capabilities for a protocol. */
+  resolveSessionCapability?: (protocol: string | null, id: string) => TuiSessionCapabilityRegistration | undefined;
   onExit?: () => void;
 }
 
@@ -112,8 +127,7 @@ export class TuiController {
   private readonly startNewSession: boolean;
   private readonly extraRoots = new Map<string, Set<string>>();
   private readonly grants: GrantSpec[];
-  private readonly agentClientCommandProtocol: string | null;
-  private readonly agentClientCommands: ReadonlyArray<AgentCommandDescriptor>;
+  private readonly agentClientCommands: ReadonlyMap<string, readonly AgentCommandDescriptor[]>;
   private readonly runAgentClientAction?: TuiAgentClientAction;
   private readonly runHostInteraction?: TuiHostInteraction;
   private readonly provisionAutoWorkspace?: TuiAutoWorkspace;
@@ -124,9 +138,10 @@ export class TuiController {
   private reviewBusy = false;
   private readonly keybindings: KeybindingDef[];
   private readonly formatInteractionResponse: (
-    pending: PendingInteraction,
+    pending: InteractionPresentation,
     rawInput: string,
   ) => JsonValue;
+  private readonly resolveSessionCapability?: TuiControllerOptions["resolveSessionCapability"];
   private readonly onExit?: () => void;
 
   private readonly hub: SessionHub;
@@ -169,8 +184,7 @@ export class TuiController {
     this.environment = options.environment ?? createLocalWorkspaceBinding(this.cwd);
     this.startNewSession = options.startNewSession ?? false;
     this.grants = options.grants;
-    this.agentClientCommands = options.agentClientCommands ?? [];
-    this.agentClientCommandProtocol = options.agentClientCommandProtocol ?? this.defaultProtocol;
+    this.agentClientCommands = options.agentClientCommands ?? new Map();
     this.runAgentClientAction = options.runAgentClientAction;
     this.keybindings = options.keybindings ?? loadKeybindings();
     this.runHostInteraction = options.runHostInteraction;
@@ -179,6 +193,7 @@ export class TuiController {
     this.marketplace = options.marketplace && new MarketplaceBrowser(options.marketplace, () => this.notify());
     this.formatInteractionResponse =
       options.formatInteractionResponse ?? ((_pending, rawInput) => rawInput);
+    this.resolveSessionCapability = options.resolveSessionCapability;
     this.onExit = options.onExit;
     this.hub = new SessionHub({ client: options.sessions });
     this.unsubHub = this.hub.subscribe(() => {
@@ -268,9 +283,33 @@ export class TuiController {
     }
   }
 
+  /** Reads an agent-contributed session value, or undefined when unsupported. */
+  private sessionValue(session: OpenSessionHandle | null | undefined, id: string): string | undefined {
+    if (!session) return undefined;
+    const capability = this.resolveSessionCapability?.(session.protocol, id);
+    return capability?.read?.(session.store.getSnapshot());
+  }
+
+  /** Reads an agent-contributed value for the active session. */
+  getSessionValue(id: string): string | undefined {
+    return this.sessionValue(this.hub.getActive(), id);
+  }
+
+  /**
+   * Reads the session's background jobs through the agent's own capability.
+   *
+   * Returns `undefined` when the harness declares no jobs capability, so the
+   * host can tell "no jobs" apart from "this harness has no job concept".
+   */
+  private sessionJobs(session: OpenSessionHandle | null | undefined): readonly TuiSessionJob[] | undefined {
+    if (!session) return undefined;
+    const capability = this.resolveSessionCapability?.(session.protocol, "jobs");
+    return capability?.jobs?.(session.store.getSnapshot(), session.actorId);
+  }
+
   getUiState(): TuiUiState {
     const session = this.hub.getActive();
-    const profileId = session ? getSessionModelProfile(session.store.getSnapshot()) ?? "default" : "default";
+    const profileId = this.sessionValue(session, "model-profile") ?? "default";
     const profile = this.models.getProfiles().find(item => item.id === profileId);
     return { ...this.ui, activeModel: profile ? `${profile.protocol}:${profile.upstreamModel}` : profileId === "default" ? null : profileId };
   }
@@ -308,7 +347,7 @@ export class TuiController {
     this.notify();
   }
 
-  getActiveProjection(): SessionProjection {
+  getActiveProjection(): import("@duya/plugin/session").SessionProjection {
     const active = this.hub.getActive();
     if (!active) {
       throw new Error("TuiController not initialized");
@@ -365,11 +404,12 @@ export class TuiController {
       this.showNotice(model.profileIssue);
       return;
     }
-    if (session.protocol !== "duya.coding/v1") {
+    const selectModel = this.resolveSessionCapability?.(session.protocol, "select-model");
+    if (!selectModel?.run) {
       this.showNotice("This Harness does not support switching models in an existing session.");
       return;
     }
-    if (isSessionRunning(session.store.getSnapshot())) {
+    if (hasActiveTurn(session)) {
       this.showNotice("Finish or cancel the current turn before switching models.");
       return;
     }
@@ -388,11 +428,11 @@ export class TuiController {
         this.models.refreshProfiles();
       }
       if (this.disposed || this.hub.getActive()?.actorId !== session.actorId) return;
-      if (isSessionRunning(session.store.getSnapshot())) {
+      if (hasActiveTurn(session)) {
         this.showNotice("Finish or cancel the current turn before switching models.");
         return;
       }
-      await selectSessionModelProfile(session, profileId);
+      await selectModel.run(session, profileId);
       if (this.disposed || this.hub.getActive()?.actorId !== session.actorId) return;
       const label = model.profileId && !model.catalogSelection ? `${profileId} (${model.modelId})` : `${model.providerId}:${model.modelId}`;
       this.ui = { ...this.ui, view: "session", notice: `Model: ${label}` };
@@ -449,7 +489,7 @@ export class TuiController {
   }
 
   async init(initialActorId?: string | null): Promise<void> {
-    if (this.startNewSession && !initialActorId) {
+    if (this.harnessName && this.startNewSession && !initialActorId) {
       await this.createAndSwitchSession();
       return;
     }
@@ -465,7 +505,11 @@ export class TuiController {
         return;
       }
     }
-    await this.createAndSwitchSession();
+    if (this.harnessName) {
+      await this.createAndSwitchSession();
+    } else {
+      this.showNotice("No Harness installed or enabled. Run duya plugin install-local <artifact-directory> --trust.");
+    }
   }
 
   async refreshSessions(): Promise<SessionSummary[]> {
@@ -533,12 +577,15 @@ export class TuiController {
       return this.marketplace.render(cols, rows, this.ui.theme);
     }
     const active = this.hub.getActive();
-    if (!active) return "Initializing Duya...";
+    if (!active) return this.ui.notice ?? "Initializing Duya...";
     const projection = active.store.getSnapshot();
     const sessions = this.hub.getSummaries();
+    // The agent declares what "running" means; the host only renders it.
+    const activeRunning = active.store.activity?.() === "running";
     if (this.ui.view === "sessions") {
       return renderSessionsView({
         projection,
+        running: activeRunning,
         sessions: this.getSessionOverview().sessions,
         selectedSessionIdx: this.ui.selectedSessionIdx,
         input: this.ui.input,
@@ -552,6 +599,7 @@ export class TuiController {
     if (this.ui.view === "settings") {
       return renderSettingsView({
         projection,
+        running: activeRunning,
         sessions,
         keybindings: this.keybindings,
         hasMarketplace: Boolean(this.marketplace),
@@ -568,11 +616,12 @@ export class TuiController {
     if (this.ui.view === "models") {
       return renderModelsView({
         projection,
+        running: activeRunning,
         sessions,
         models: this.models.getModels(),
         modelServiceBadges: this.modelServiceBadges,
         selectedModelIdx: this.ui.selectedModelIdx,
-        activeProfile: getSessionModelProfile(projection) ?? "default",
+        activeProfile: this.sessionValue(this.hub.getActive(), "model-profile") ?? "default",
         filter: this.ui.modelFilter,
         scope: this.ui.modelScope,
         rawMode: this.ui.rawMode,
@@ -585,6 +634,7 @@ export class TuiController {
     if (this.ui.view === "providers") {
       return renderProvidersView({
         projection,
+        running: activeRunning,
         sessions,
         providers: this.models.getProviders(),
         accounts: this.models.getAccounts(),
@@ -599,6 +649,7 @@ export class TuiController {
     }
     return renderSessionView({
       projection,
+      running: activeRunning,
       sessions,
       input: this.ui.input,
       scrollOffset: this.ui.scrollOffset,
@@ -610,14 +661,17 @@ export class TuiController {
     });
   }
 
-  private getSessionCommands(projection: SessionProjection): AgentCommandDescriptor[] {
-    const commands = getAgentCommands(projection);
-    if (projection.protocol !== this.agentClientCommandProtocol) return commands;
-    // Installed client actions are available even before the Harness publishes its catalog.
-    const installed = this.agentClientCommands.filter((command) =>
-      !commands.some((published) => published.name === command.name)
-    );
-    return [...commands, ...installed];
+  private getSessionCommands(projection: import("@duya/plugin/session").SessionProjection): AgentCommandDescriptor[] {
+    const installed = projection.protocol ? this.agentClientCommands.get(projection.protocol) ?? [] : [];
+    const commands = readAgentCommands(projection.entries).filter(command =>
+      !command.clientAction && !installed.some(candidate => candidate.name === command.name));
+    return [...installed, ...commands];
+  }
+
+  /** Sends an agent command through the shared `common.commands` protocol. */
+  private async dispatchAgentCommand(session: OpenSessionHandle, name: string, argument: string): Promise<void> {
+    const commands = readAgentCommands(session.store.getSnapshot().entries);
+    await session.send(buildAgentCommandMessage(commands, name, argument));
   }
 
   private searchMentions() {
@@ -785,14 +839,11 @@ export class TuiController {
         const command = slash.command.agentCommand;
         if (command?.clientAction) {
           if (!this.runAgentClientAction) throw new Error(`/${command.name} is unavailable in this client`);
-          const rawArgument = slash.argument.trim();
-          const argument = command.clientAction === "coding-permission" && rawArgument === "full-access"
-            ? "auto-approve"
-            : rawArgument;
+          const argument = slash.argument.trim();
           validateCommandArgument(command, argument);
           this.showNotice(await this.runAgentClientAction(command.clientAction, session, argument));
         } else {
-          await sendAgentCommand(session, slash.command.id, slash.argument);
+          await this.dispatchAgentCommand(session, slash.command.id, slash.argument);
           this.showNotice(`/${slash.command.id} queued`);
         }
       } catch (err) {
@@ -936,7 +987,7 @@ export class TuiController {
         const value = arg.slice("effort".length).trim();
         try {
           validateCommandArgument(effort, value);
-          await sendAgentCommand(session, "effort", value);
+          await this.dispatchAgentCommand(session, "effort", value);
           this.showNotice(value ? `Reasoning effort set to ${value}` : "Reasoning effort requested");
         } catch (err) {
           this.showNotice(err instanceof Error ? err.message : "Unable to set reasoning effort");
@@ -965,7 +1016,7 @@ export class TuiController {
           return;
         }
       }
-      const activeProfile = getSessionModelProfile(session.store.getSnapshot()) ?? "default";
+      const activeProfile = this.sessionValue(session, "model-profile") ?? "default";
       const activeIdx = list.findIndex(m => m.profileId === activeProfile);
       const notice =
         scope === "ready" && list.length === 0
@@ -1059,7 +1110,7 @@ export class TuiController {
       return;
     }
     if (slash && command === "answer") {
-      const question = session.store.getSnapshot().backgroundInteraction;
+      const question = session.store.pendingInteractions?.().find((request) => request.background);
       if (!question) { this.showNotice("No background question to answer."); return; }
       try {
         const reply = slash.argument.trim();
@@ -1073,7 +1124,7 @@ export class TuiController {
       return;
     }
     if (command === "cancel") {
-      const pending = session.store.getSnapshot().pendingInteraction;
+      const pending = session.store.pendingInteractions?.().find((request) => !request.background);
       if (pending) {
         await session.respondInteraction(pending.id, {}, true);
         this.ui = { ...this.ui, notice: "Interaction cancelled" };
@@ -1130,11 +1181,16 @@ export class TuiController {
 
     const encode=(actor:OpenSessionHandle,steer=false)=>{
       const extension=this.resolveComposerInput?.(actor.protocol);
-      if(extension) {
-        const snapshot=actor.store.getSnapshot();
-        return extension.encode(input,{steer,expectedTurnId:steer?snapshot.turnId??undefined:undefined});
+      if(!extension) {
+        throw new Error(
+          `No composer input contribution for protocol "${actor.protocol ?? "(none)"}". ` +
+          "This agent does not declare a TUI extension that registers one.",
+        );
       }
-      return encodeCodingInput(trimmed,steer?{steer:true}:undefined);
+      return extension.encode(input,{
+        steer,
+        ...(steer ? { expectedTurnId: actor.store.currentTurnId?.() ?? undefined } : {}),
+      });
     };
     const continueInNewSession = async (prevStatus: ActorStatus) => {
       if(input.mentions.length){this.showNotice("Open a new session and select references again.");return;}
@@ -1154,18 +1210,19 @@ export class TuiController {
     };
 
     const snap = session.store.getSnapshot();
+    const pending = session.store.pendingInteractions?.().find((request) => !request.background);
     if (isTerminalActorStatus(snap.status)) {
       await continueInNewSession(snap.status);
-    } else if (snap.pendingInteraction) {
+    } else if (pending) {
       try {
-        const handled = await this.runHostInteraction?.(session, snap.pendingInteraction, trimmed);
-        const value = handled ? handled.value : this.formatInteractionResponse(snap.pendingInteraction, trimmed);
-        await session.respondInteraction(snap.pendingInteraction.id, value, handled?.cancelled);
+        const handled = await this.runHostInteraction?.(session, pending, trimmed);
+        const value = handled ? handled.value : this.formatInteractionResponse(pending, trimmed);
+        await session.respondInteraction(pending.id, value, handled?.cancelled);
         this.ui = { ...this.ui, notice: handled?.notice ?? "Response sent" };
       } catch (err) {
         this.showNotice(err instanceof Error ? err.message : "The requested host action failed.");
       }
-    } else if (isSessionRunning(snap)) {
+    } else if (hasActiveTurn(session)) {
       try {
         await session.steer(encode(session,true));
         this.ui = { ...this.ui, notice: "Steer queued" };
@@ -1210,7 +1267,7 @@ export class TuiController {
   private updateModelSearch(filter: string): void {
     const list = this.models.filterLoadedModels(filter);
     const active = this.hub.getActive();
-    const profile = active ? getSessionModelProfile(active.store.getSnapshot()) ?? "default" : undefined;
+    const profile = this.sessionValue(active, "model-profile") ?? "default";
     const selectedModelIdx = Math.max(0, list.findIndex(model => model.profileId === profile));
     this.ui = { ...this.ui, modelFilter: filter, selectedModelIdx, notice: null };
     this.notify();
@@ -1251,7 +1308,11 @@ export class TuiController {
   }
 
   private async showBashJobs(session: OpenSessionHandle): Promise<void> {
-    const jobs = getCodingTuiBashJobs(session.store.getSnapshot().entries, session.actorId);
+    const jobs = this.sessionJobs(session);
+    if (!jobs) {
+      this.showNotice("This Harness does not report background jobs.");
+      return;
+    }
     if (!jobs.length) {
       this.showNotice("No Bash jobs recorded in this session.");
       return;
@@ -1278,8 +1339,12 @@ export class TuiController {
   private async detachForegroundBash(): Promise<void> {
     const session = this.hub.getActive();
     if (!session) return;
-    const foreground = getCodingTuiBashJobs(session.store.getSnapshot().entries, session.actorId)
-      .find((job) => job.status === "running" && job.detached === false);
+    const jobs = this.sessionJobs(session);
+    if (!jobs) {
+      this.showNotice("This Harness does not report background jobs.");
+      return;
+    }
+    const foreground = jobs.find((job) => job.status === "running" && job.detached === false);
     if (!foreground) return;
     const processJobs = session.processJobs;
     if (!processJobs) {
@@ -1550,6 +1615,8 @@ export class TuiController {
 
     const snap = this.hub.getActive()?.store.getSnapshot();
 
+    const activeSession = this.hub.getActive();
+
     if (
       snap &&
       snap.pendingTraps.length > 0 &&
@@ -1560,7 +1627,11 @@ export class TuiController {
       return;
     }
 
-    if ((action === "cancel" || key.name === "escape") && snap && isSessionRunning(snap)) {
+    if (
+      (action === "cancel" || key.name === "escape") &&
+      snap &&
+      hasActiveTurn(activeSession)
+    ) {
       await this.handleInputLine("/cancel");
       return;
     }

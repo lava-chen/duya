@@ -48,6 +48,7 @@
     "bundledPlugins": [
       "@duya/agent-coding",
       "@duya/agent-coordinator"
-    ]
+    ],
+    "defaultHarness": "duya-coding"
   }
 }

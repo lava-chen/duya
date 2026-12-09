@@ -1,18 +1,22 @@
-import type { MarketplacePort } from "@duya/plugin";
+import type { AgentCommandDescriptor, MarketplacePort } from "@duya/plugin";
 import type { TuiAutoReview } from "../auto-review.js";
 import type { TuiAutoWorkspace } from "../session-profile.js";
 import type { EnvironmentBinding } from "@duya-ai/protocol";
 import type { PresentedHost } from "../../agent-session.js";
 import type { HostModelRegistryService, formatModelProfileLabel } from "@duya/client/host";
 import type { OpenSessionHandle } from "../../agent-session.js";
-import type { AgentCommandDescriptor, PendingInteraction } from "@duya/agent-coding/presentation";
 import type { GrantSpec, JsonValue } from "@duya-ai/protocol";
 import type {
+  InteractionPresentation,
   TuiConnectionState,
   TuiExtension as SdkTuiExtension,
   TuiExtensionApi as SdkTuiExtensionApi,
+  TuiHostAuthorizedInteractionRegistration as SdkHostAuthorizedInteraction,
+  TuiInteractionHandlerRegistration as SdkInteractionHandler,
   TuiProtocolHostClient,
   TuiRenderContext,
+  TuiSessionCapabilityRegistration as SdkSessionCapability,
+  TuiSessionJob as SdkSessionJob,
 } from "@duya/tui";
 import type {
   Hit,
@@ -49,13 +53,51 @@ export type {
   TuiProtocolSession,
   TuiProtocolSlashCommand,
   TuiRenderContext,
+  TuiSessionCapabilityTarget,
 } from "@duya/tui";
 
 export type TuiAgentClientAction = (action: string, session: OpenSessionHandle, argument: string) => Promise<string>;
 
 export type TuiHostInteraction = (
-  session: OpenSessionHandle, pending: PendingInteraction, userInput: string,
+  session: OpenSessionHandle, pending: InteractionPresentation, userInput: string,
 ) => Promise<{ value: JsonValue; cancelled?: boolean; notice: string } | undefined>;
+
+/** One background job as the host needs to see it. */
+export type TuiSessionJob = SdkSessionJob;
+
+/**
+ * Host-side handler for one interaction `uiKind`.
+ *
+ * Registered by an extension so the host never needs to know an agent's
+ * interaction kinds or their payloads. The live session is the host's own
+ * handle, which is structurally compatible with the SDK's narrower target.
+ */
+export interface TuiInteractionHandlerRegistration extends SdkInteractionHandler {
+  handle(
+    session: OpenSessionHandle,
+    pending: InteractionPresentation,
+    userInput: string,
+  ): Promise<{ value: JsonValue; cancelled?: boolean; notice: string } | undefined>;
+}
+
+/**
+ * An interaction whose approval the host must perform, not the agent.
+ *
+ * The agent declares which `uiKind`/`toolName` carries a proposal and how to
+ * parse it; the host still owns the authorization decision and the effect, so
+ * an agent can never install anything by declaring this capability.
+ */
+export interface TuiHostAuthorizedInteractionRegistration extends SdkHostAuthorizedInteraction {}
+
+/**
+ * Session-scoped capability contributed by an extension for one protocol.
+ *
+ * Lets the host drive agent-specific session state (model profile, effort,
+ * background jobs) through declared capabilities instead of importing the agent.
+ */
+export interface TuiSessionCapabilityRegistration extends SdkSessionCapability {
+  run?(session: OpenSessionHandle, argument: string): Promise<void>;
+}
 
 export interface TuiHarnessChoice {
   readonly name: string;
@@ -80,8 +122,7 @@ export interface TuiShellContext {
   readonly capabilities: TerminalCapabilities;
   readonly grants: GrantSpec[];
   readonly harnessChoices?: ReadonlyArray<TuiHarnessChoice>;
-  readonly agentClientCommandProtocol?: string;
-  readonly agentClientCommands?: ReadonlyArray<AgentCommandDescriptor>;
+  readonly agentClientCommands?: ReadonlyMap<string, readonly AgentCommandDescriptor[]>;
   readonly runAgentClientAction?: TuiAgentClientAction;
   readonly runHostInteraction?: TuiHostInteraction;
   readonly provisionAutoWorkspace?: TuiAutoWorkspace;
@@ -129,6 +170,9 @@ export interface TuiShellRegistration {
 /** CLI-internal extension API adding host shell registration on top of `@duya/tui`. */
 export interface TuiExtensionApi extends SdkTuiExtensionApi {
   registerShell?(reg: TuiShellRegistration): void;
+  registerInteractionHandler?(reg: TuiInteractionHandlerRegistration): void;
+  registerHostAuthorizedInteraction?(reg: TuiHostAuthorizedInteractionRegistration): void;
+  registerSessionCapability?(reg: TuiSessionCapabilityRegistration): void;
 }
 
 export interface TuiExtension extends Omit<SdkTuiExtension, "register"> {
