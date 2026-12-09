@@ -3,6 +3,22 @@ import { CONVERSATION_EVENTS, CONVERSATION_TRAIT_ID } from "../wire/conversation
 import { createInitialProjection, isSessionRunning, reduceSessionProjection } from "./projection.js";
 
 describe("reduceSessionProjection (R4, R5, C2)", () => {
+  it("clears discarded output deltas without committing an assistant reply", () => {
+    const initial = createInitialProjection("actor", "duya.coding/v1", "ACTIVE", [CONVERSATION_TRAIT_ID]);
+    const streaming = reduceSessionProjection(initial, {
+      type: "delta", push: { frame:"push", kind:"delta", actor_id:"actor", call_id:"c_partial",
+        chunk_index:0, data:{type:"text_delta",text:"unfinished"} },
+    });
+    expect(streaming.ephemeralByCallId.c_partial?.text).toBe("unfinished");
+    const next = reduceSessionProjection(streaming, {
+      type:"entries_synced", reply:{ actor_id:"actor", cp_seq:1, head_entry_id:"discarded", base_entry_id:null,
+        actor_last_entry_seq:1, entries:[{ actor_id:"actor",entry_id:"discarded",entry_seq:1,parent_id:null,
+          kind:"coding.model_response", data:{sourceCallId:"c_partial",status:"discarded",stopReason:"max_tokens"},created_at_ms:0 }] },
+    });
+    expect(next.ephemeralByCallId.c_partial).toBeUndefined();
+    expect(next.entries.some(entry => entry.kind === "conversation.assistant_turn")).toBe(false);
+  });
+
   it("deduplicates ephemeral deltas atomically via sourceCallId and uses actor_last_entry_seq (R4)", () => {
     let state = createInitialProjection("child-1", "duya.coding/v1", "ACTIVE", [CONVERSATION_TRAIT_ID]);
     expect(state.traits).toEqual([CONVERSATION_TRAIT_ID]);

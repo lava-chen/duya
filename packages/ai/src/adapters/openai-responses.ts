@@ -209,11 +209,16 @@ function mapStopReason(
   incompleteReason: unknown,
   hasToolUse: boolean,
 ): ModelStopReason {
-  if (status === "incomplete" && incompleteReason === "max_output_tokens") {
-    return "max_tokens";
+  if (status === "incomplete") {
+    if (incompleteReason === "max_output_tokens") return "max_tokens";
+    // A content filter or unclassified incomplete response is not safe to
+    // interpret as a completed function call, nor as a length retry hint.
+    throw new AIError("protocol_error", "Model response was incomplete for a reason other than the output token limit");
+  }
+  if (status === "failed" || status === "cancelled" || status === "in_progress" || status === "queued") {
+    throw new AIError("protocol_error", "Model response did not reach a completed state");
   }
   if (hasToolUse) return "tool_use";
-  if (status === "incomplete") return "max_tokens";
   return "end_turn";
 }
 
@@ -645,7 +650,7 @@ export const openAiResponsesAdapter: ModelAdapter = {
           | undefined;
         if (response) {
           responseId = response.id;
-          terminalStatus = response.status ?? (type === "response.incomplete" ? "incomplete" : "completed");
+          terminalStatus = type === "response.incomplete" ? "incomplete" : response.status ?? "completed";
           incompleteReason = response.incomplete_details?.reason;
           if (response.usage) usagePayload = response.usage;
 

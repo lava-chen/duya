@@ -1,7 +1,8 @@
 import { describe, expect, it, vi } from "vitest";
 import type { BootstrapReply, ChannelMessage, StateEntryRecord } from "@duya-ai/protocol";
 import type { HarnessConnection } from "@duya-ai/harness-sdk";
-import type { ModelCompleteRequest } from "@duya/ai/schema";
+import type { ModelCompleteRequest, ModelCompleteResponse } from "@duya/ai/schema";
+import type { ToolDefinition } from "../shared.js";
 import { createCodingActor } from "../loop/actor.js";
 import { runHarnessShell } from "../runtime/shell.js";
 import { SKILL_CATALOG_WINDOW } from "./skill-catalog-window.js";
@@ -13,10 +14,10 @@ const actorId = "actor-durable";
 function fixture() {
   let checkpoint: Checkpoint | null = null;
   let entries: StateEntryRecord[] = [];
-  const provider = vi.fn((request: ModelCompleteRequest) => ({
+  const provider = vi.fn((request: ModelCompleteRequest): ModelCompleteResponse => ({
     content: [{ type: "text", text: `reply ${request.messages.length}` }],
     stopReason: "end_turn",
-    usage: { inputTokens: 20, outputTokens: 4, cacheReadTokens: 10 },
+    usage: { inputTokens: 20, outputTokens: 4, cacheReadTokens: 10 }, model: "model-fixture",
   }));
   const ledger = new Map<string, { request: unknown; output: ReturnType<typeof provider> }>();
   const calls: Array<{ key: string; request: ModelCompleteRequest }> = [];
@@ -27,7 +28,7 @@ function fixture() {
   let skills = [{ name: "typescript", description: "Initial skill", location: "/workspace/skill/SKILL.md" }];
   const run = async (options: {
     input?: string; surface?: "cli" | "web"; crash?: "before_provider" | "after_provider"; promptRevision?: string;
-    fork?: string; unknown?: boolean; attachment?: boolean;
+    fork?: string; unknown?: boolean; attachment?: boolean; tools?: ToolDefinition[]; maxSteps?: number; crashAtCall?: number;
   } = {}) => {
     const currentActor = options.fork ?? actorId;
     let crashed = false;
@@ -56,7 +57,7 @@ function fixture() {
         const key = currentActor + params.idempotencyKey;
         calls.push({ key: params.idempotencyKey, request });
         expect(entries.at(-1)?.kind === MODEL_REQUEST || ledger.has(key) || options.unknown).toBe(true);
-        if (options.crash === "before_provider") { crashed = true; throw new Error("lease lost"); }
+        if (options.crash === "before_provider" && (options.crashAtCall === undefined || calls.length === options.crashAtCall)) { crashed = true; throw new Error("lease lost"); }
         if (options.unknown) throw Object.assign(new Error("provider outcome unknown"), { code: "EFFECT_UNKNOWN" });
         let settled = ledger.get(key);
         if (settled) expect(request).toEqual(settled.request);
@@ -64,7 +65,7 @@ function fixture() {
           settled = { request, output: provider(request) };
           ledger.set(key, settled);
         }
-        if (options.crash === "after_provider") { crashed = true; throw new Error("lease lost"); }
+        if (options.crash === "after_provider" && (options.crashAtCall === undefined || calls.length === options.crashAtCall)) { crashed = true; throw new Error("lease lost"); }
         return { call_id: "call-" + key, output: settled.output };
       },
       async commit(patch: Parameters<HarnessConnection["commit"]>[0]) {
@@ -87,7 +88,8 @@ function fixture() {
       loadProjectRules: async () => ({ text: project, paths: project ? ["/workspace/AGENTS.md"] : [] }),
       loadPromptSkills: async () => skills,
       runtimeNotices: false,
-      tools: [],
+      tools: options.tools ?? [],
+      maxSteps: options.maxSteps,
     }));
   };
   return {
@@ -109,6 +111,55 @@ function fixture() {
     },
   };
 }
+
+describe("Coding output-length recovery", () => {
+  const output = (stopReason: ModelCompleteResponse["stopReason"], ...content: ModelCompleteResponse["content"]) =>
+    ({ stopReason, content, model: "fixture", usage: { inputTokens: 20, outputTokens: 4 } });
+  const call = (id: string) => ({type:"tool_use",name:"fixture_write",id,input:{}} as const);
+
+  it("discards all truncated blocks, preserves completed writes, and resumes with a fresh request", async () => {
+    const f = fixture();
+    const execute = vi.fn(async () => ({ kind: "done" as const, ok: true, output: "confirmed write" }));
+    const tools: ToolDefinition[] = [{ execute, readOnly:false,
+      definition: { name:"fixture_write", description:"Test only", inputSchema:{type:"object"} } }];
+    f.provider.mockReturnValueOnce(output("tool_use",call("confirmed")))
+      .mockReturnValueOnce(output("max_tokens", {type:"text",text:"partial prose"},call("discarded")))
+      .mockReturnValueOnce(output("end_turn", {type:"text",text:"completed"}));
+    await f.run({input:"Write", tools});
+    expect(execute).toHaveBeenCalledOnce();
+    expect(new Set(f.calls.map(c=>c.key)).size).toBe(3);
+    expect(f.calls[2]!.request.system).toEqual(f.calls[1]!.request.system);
+    expect(f.calls[2]!.request.messages.slice(0,-1)).toEqual(f.calls[1]!.request.messages);
+    expect(JSON.stringify(f.calls[2]!.request.messages)).toContain("confirmed write");
+    expect(JSON.stringify(f.calls[2]!.request.messages)).toContain("Runtime recovery");
+    const turns = f.entries().filter(e => e.kind === "conversation.assistant_turn");
+    expect(turns).toHaveLength(2);
+    expect(JSON.stringify(turns)).not.toMatch(/partial prose|discarded/);
+    expect(f.entries().some(e => e.kind === "coding.model_response" &&
+      JSON.stringify(e.data).includes("MODEL_OUTPUT_TRUNCATED"))).toBe(true);
+  });
+
+  it.each([1, 5])("reports terminal length failure under step budget %s", async maxSteps => {
+    const f = fixture();
+    f.provider.mockReturnValue(output("max_tokens", {type:"text",text:"never committed"},call("discarded")));
+    await f.run({input:"Write",maxSteps});
+    expect(f.calls).toHaveLength(maxSteps === 1 ? 1 : 2);
+    expect(f.entries().filter(e => e.kind === "conversation.assistant_turn")).toEqual([]);
+    expect(f.entries().at(-1)?.data).toMatchObject({reason:"error",detail:{code:"MODEL_OUTPUT_TRUNCATED"}});
+    expect(f.save().checkpoint?.control_state).toMatchObject({activeTurnId:null, pendingToolCalls:[],pendingModelRequest:null});
+  });
+
+  it("resumes a durable recovery request after a lease loss and never retries it twice", async () => {
+    const f = fixture();
+    f.provider.mockReturnValue(output("max_tokens", call("discarded")));
+    await expect(f.run({input:"Write",crash:"after_provider",crashAtCall:2})).rejects.toThrow("lease lost");
+    await f.run();
+    expect(f.calls).toHaveLength(3);
+    expect(f.calls[2]).toEqual(f.calls[1]);
+    expect(f.provider).toHaveBeenCalledTimes(2);
+    expect(f.entries().at(-1)?.data).toMatchObject({reason:"error",detail:{code:"MODEL_OUTPUT_TRUNCATED"}});
+  });
+});
 
 describe("durable Coding model context", () => {
   it("keeps the base across leases and upgrades, records live changes, and allows explicit revision", async () => {
