@@ -10,3 +10,14 @@ Desktop connects directly to the [official GitHub MCP server](https://github.com
 - **Credentials stay out of agent reach.** The existing endpoint checks, PKCE and state checks, system-keyring encryption, rotating refresh handling, account isolation and disconnect remain in place. Uncertain side effects are not replayed on transport failure.
 
 Local regression tests exercise this policy through a real Kernel and a simulated GitHub MCP service. Live availability depends on the hosted service and the user's GitHub authorization. Do not infer production write support for a specific tool from a public schema, a successful OAuth redirect or a fixture run.
+
+## Marketplace v4 migration
+
+Connection metadata now comes from the installed official declarative package.
+Update the GitHub plugin in Marketplace before reconnecting an old account. A
+legacy credential without a matching declaration cannot be sent to the new
+configuration; sign in again in the existing account and explicitly re-enable
+read-write mode if needed. Accounts remain local, and a disabled or removed
+plugin cannot call tools. The v4 catalog should be available before the
+compatible Desktop build is distributed. Existing releases continue to use
+their previous catalog.

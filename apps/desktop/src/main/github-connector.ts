@@ -1,33 +1,3 @@
-export const officialClientId = "Iv23liBK49Tafsp70umv";
-const githubTokenEndpoint = "https://github.com/login/oauth/access_token";
-const brokerEndpoint = "https://www.duya.dev/api/connectors/github/token";
-
-export function githubBrokerFetch(direct: typeof fetch, exchange: typeof fetch = fetch): typeof fetch {
-  return async (input, init) => {
-    const url = input instanceof Request ? input.url : input.toString();
-    // The official profile forwards read-only discovery directly. Every
-    // credential-bearing POST must traverse the one fixed server-side broker.
-    const method = init?.method ?? (input instanceof Request ? input.method : "GET");
-    if (method === "GET") return direct(input, init);
-    if (method !== "POST" || url !== githubTokenEndpoint || typeof init?.body !== "string") {
-      throw new Error("Unapproved GitHub authorization endpoint.");
-    }
-    const form = new URLSearchParams(init.body);
-    if (form.getAll("client_id").length !== 1 || form.get("client_id") !== officialClientId || form.has("client_secret")) {
-      throw new Error("The credential is not for the official Duya GitHub App. Sign in again.");
-    }
-    const grant = form.get("grant_type");
-    const fields = grant === "authorization_code"
-      ? { grant_type: grant, code: form.get("code"), code_verifier: form.get("code_verifier") }
-      : grant === "refresh_token" ? { grant_type: grant, refresh_token: form.get("refresh_token") } : null;
-    if (!fields) throw new Error("Unsupported GitHub authorization request.");
-    const deadline = AbortSignal.timeout(12_000);
-    return exchange(brokerEndpoint, { method: "POST", redirect: "error", cache: "no-store",
-      headers: { "Content-Type": "application/json", Accept: "application/json" },
-      body: JSON.stringify(fields), signal: init.signal ? AbortSignal.any([deadline, init.signal]) : deadline });
-  };
-}
-
 /** Returns null for a request that must not consume state. A valid refusal consumes state too. */
 export function inspectGithubLoopbackCallback(
   input: { method?: string; host?: string; target?: string },

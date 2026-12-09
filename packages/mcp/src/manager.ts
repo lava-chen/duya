@@ -356,7 +356,7 @@ export class McpManager {
       });
     } catch (error) {
       // A resource-specific 403 need not invalidate an account; a confirmed 401 does.
-      if (entry.spec.readinessProbeTool && error instanceof McpError && error.code === "auth_required" &&
+      if ((entry.spec.readinessProbeTool || entry.spec.connectorToolMode) && error instanceof McpError && error.code === "auth_required" &&
           this.servers.get(serverId) === entry && entry.session === session) {
         entry.lastError = "MCP account authentication required.";
         await this.teardownSession(entry);
@@ -793,7 +793,7 @@ export class McpManager {
       capabilities: discovered.capabilities.tools ? { tools: discovered.capabilities.tools } : {},
       tools: discovered.tools.filter(tool =>
         (!policy || policy.includes(tool.name)) &&
-        (entry.spec.connectorToolMode !== "read-only" ||
+        (policy || entry.spec.connectorToolMode !== "read-only" ||
           (tool.annotations?.readOnlyHint === true && tool.annotations.destructiveHint !== true))),
       prompts: [], resources: [], resourceTemplates: [] } : discovered;
     const bindings = new Map<string, { signature: string; binding: string }>();

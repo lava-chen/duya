@@ -12,10 +12,11 @@ export type RemoteMcpToolReview = Readonly<{ tool: string; detail: string }>;
 
 export type RemoteMcpPreset = {
   name?: string;
+  fingerprint?: string;
   /** Prevent replay of single-use refresh tokens after a lost response. */
   rotatingRefreshTokens?: boolean;
   /** Opt in only with an upstream-enforced read-only mode for the same endpoint. */
-  write?: { version: number; headers: Readonly<Record<string, string>> };
+  write?: { version: number; headers: Readonly<Record<string, string>>; readOnlyTransport?: boolean };
   id: string; url: string; origins: readonly string[]; clientId?: string; clientSecret?: string; scopes?: string[];
   /** A trusted host may supply a provider-specific token exchange transport. */
   oauthFetch?: (direct: typeof fetch) => typeof fetch;
@@ -30,11 +31,13 @@ export type RemoteMcpPreset = {
 };
 type RecordV1 = {
   id: string; preset: string; label: string; auth: "oauth" | "pat"; sealedToken: string;
+  fingerprint?: string;
   writeMode?: RemoteMcpWriteMode; writePolicyVersion?: number; pendingRefresh?: true;
 };
 type Options = {
   dataDir: string;
-  presets: readonly RemoteMcpPreset[];
+  presets?: readonly RemoteMcpPreset[];
+  loadPresets?(): Promise<readonly RemoteMcpPreset[]>;
   client(): Promise<KernelClient>;
   seal(plaintext: string): string;
   unseal(ciphertext: string): string;
@@ -57,7 +60,7 @@ export function createRemoteMcpConnections(options: Options): RemoteMcpPort & { 
   let closed = false;
   const accounts = new Map<string, RecordV1>();
   let loaded = false;
-  const presets = new Map(options.presets.map(preset => [preset.id, preset]));
+  const presets = new Map((options.presets ?? []).map(preset => [preset.id, preset]));
   const modeOf = (row: RecordV1): RemoteMcpWriteMode => {
     const policy = presets.get(row.preset)?.write;
     return policy && row.writeMode === "read-write" && row.writePolicyVersion === policy.version ? "read-write" : "read-only";
@@ -77,6 +80,7 @@ export function createRemoteMcpConnections(options: Options): RemoteMcpPort & { 
           typeof row.preset !== "string" || !["pat", "oauth"].includes(row.auth) || typeof row.sealedToken !== "string" ||
           (row.writeMode !== undefined && row.writeMode !== "read-only" && row.writeMode !== "read-write") ||
           (row.writePolicyVersion !== undefined && (!Number.isSafeInteger(row.writePolicyVersion) || row.writePolicyVersion < 1)) ||
+          (row.fingerprint !== undefined && !/^[a-f0-9]{64}$/u.test(row.fingerprint)) ||
           (row.pendingRefresh !== undefined && row.pendingRefresh !== true) || accounts.has(row.id)) throw new Error("Invalid connection store.");
         accounts.set(row.id, row);
       }
@@ -167,9 +171,21 @@ export function createRemoteMcpConnections(options: Options): RemoteMcpPort & { 
   }
 
   function run<T>(action: () => Promise<T>): Promise<T> {
-    const task = queue.then(() => {
+    const task = queue.then(async () => {
       if (closed) throw new Error("Connection manager has stopped.");
       load();
+      if (options.loadPresets) {
+        const available = await options.loadPresets();
+        const next = new Map(available.map(preset => [preset.id, preset]));
+        for (const row of accounts.values()) {
+          if (presets.get(row.preset)?.fingerprint !== next.get(row.preset)?.fingerprint || !next.has(row.preset)) {
+            oauth.delete(row.id);
+            await host?.handle.removeSource(row.id);
+          }
+        }
+        presets.clear();
+        for (const [id, preset] of next) presets.set(id, preset);
+      }
       return action();
     });
     queue = task.catch(() => {});
@@ -186,7 +202,12 @@ export function createRemoteMcpConnections(options: Options): RemoteMcpPort & { 
         beforeToolCall: async ({ serverId, toolName, args, signal }) => {
           const row = accounts.get(serverId);
           const preset = row && presets.get(row.preset);
-          if (!row || !preset || row.pendingRefresh) throw new Error("Connector account is not available.");
+          if (!row || !preset || row.fingerprint !== preset.fingerprint || row.pendingRefresh) {
+            throw new Error("Connector account is not available.");
+          }
+          const stillInstalled = async () => !options.loadPresets ||
+            (await options.loadPresets()).some(candidate => candidate.id === row.preset && candidate.fingerprint === row.fingerprint);
+          if (!await stillInstalled()) throw new Error("Connector definition changed or was disabled.");
           const binding = oauth.get(serverId);
           if (!binding || binding.mode !== modeOf(row)) throw new Error("Connector permissions changed; search again.");
           if (!preset.write || binding.mode === "read-only") return;
@@ -202,6 +223,8 @@ export function createRemoteMcpConnections(options: Options): RemoteMcpPort & { 
           if (!await options.confirmSensitiveWrite?.(preset.name ?? preset.id, row.label, { tool, detail }, signal)) {
             throw new Error("Connector operation was not approved.");
           }
+          signal?.throwIfAborted();
+          if (!await stillInstalled()) throw new Error("Connector definition changed or was disabled.");
           signal?.throwIfAborted();
           const current = accounts.get(serverId);
           if (!current || current.pendingRefresh || modeOf(current) !== "read-write" || oauth.get(serverId) !== binding) {
@@ -223,17 +246,19 @@ export function createRemoteMcpConnections(options: Options): RemoteMcpPort & { 
 
   async function mount(row: RecordV1) {
     const preset = presets.get(row.preset);
-    if (!preset || row.auth === "pat" && preset.allowPersonalToken === false) return;
+    if (!preset || row.fingerprint !== preset.fingerprint || row.auth === "pat" && preset.allowPersonalToken === false) return;
     const token = getToken(row.id);
     if (!token) return;
     const mode = modeOf(row);
     oauth.set(row.id, { ...makeOAuth(row, preset), mode });
     const headers = mode === "read-write" ? preset.write?.headers : preset.headers;
+    const noReadOnlyTransport = mode === "read-only" && preset.write?.readOnlyTransport === false;
     const spec: McpRuntimeServerSpec = {
       id: row.id, displayName: `${preset.name ?? preset.id} · ${row.label}`, enabled: true, origin: { kind: "user" },
       startupPolicy: "eager", startupTimeoutMs: fetchTimeout, requestTimeoutMs: 30_000,
-      restrictToTools: preset.write ? undefined : preset.tools,
-      connectorToolMode: preset.write ? mode : undefined, readinessProbeTool: preset.probe,
+      restrictToTools: noReadOnlyTransport ? [] : preset.write ? undefined : preset.tools,
+      connectorToolMode: preset.write || preset.fingerprint ? mode : undefined,
+      readinessProbeTool: noReadOnlyTransport || (preset.fingerprint && mode === "read-write") ? undefined : preset.probe,
       transport: { type: "streamable-http", url: preset.url,
         headers },
     };
@@ -276,7 +301,7 @@ export function createRemoteMcpConnections(options: Options): RemoteMcpPort & { 
       signal.throwIfAborted();
       // A fresh grant never silently retains write mode.
       await changeToken(row.id, async () => newToken, {
-        id: row.id, preset: row.preset, label: row.label, auth: row.auth,
+        id: row.id, preset: row.preset, label: row.label, auth: row.auth, fingerprint: preset.fingerprint,
       }, committed);
     });
   }
@@ -297,12 +322,13 @@ export function createRemoteMcpConnections(options: Options): RemoteMcpPort & { 
           handle.mountController.getMountedPrefixes().has(row.id)).map(row => handle.manager.refreshCatalog(row.id)));
         await handle.mountController.flush();
       }
-      return { presets: [...presets.values()].map(p => ({ id: p.id, browserLogin: !!(p.clientId || p.dynamicRegistration || p.clientMetadataDocument), readOnlyToolNames: p.tools })),
+      return { presets: [...presets.values()].map(p => ({ id: p.id, name: p.name, browserLogin: !!(p.clientId || p.dynamicRegistration || p.clientMetadataDocument), readOnlyToolNames: p.tools })),
         accounts: [...accounts.values()].map(row => {
           const { id, preset, label, auth, pendingRefresh } = row;
           const policy = presets.get(preset)?.write;
           const snap = host?.handle.listServers().find(item => item.id === id);
-          const state: RemoteMcpAccount["state"] = pendingRefresh ? "needs-sign-in" : host?.handle.mountController.getMountedPrefixes().has(id) ? "connected"
+          const state: RemoteMcpAccount["state"] = pendingRefresh || (presets.has(preset) && presets.get(preset)?.fingerprint !== row.fingerprint)
+            ? "needs-sign-in" : host?.handle.mountController.getMountedPrefixes().has(id) ? "connected"
             : /auth|HTTP (401|403)/iu.test(snap?.lastError ?? "") ? "needs-sign-in" : "unavailable";
           const tools = state === "connected" ? host?.handle.manager.getCatalog(id)?.tools
             .filter(tool => host?.handle.manager.getToolBinding(id, tool.name))
@@ -319,7 +345,7 @@ export function createRemoteMcpConnections(options: Options): RemoteMcpPort & { 
       if (!preset || !label || label.length > 80 || /[\u0000-\u001f\u007f]/u.test(label) || accounts.size >= maxConnections ||
           (input.token !== undefined && (preset.allowPersonalToken === false || !isValidToken(token)))) throw new Error("Invalid MCP connection.");
       const row = { id: "duya-connection-" + randomBytes(12).toString("hex"), preset: preset.id, label,
-        auth: token ? "pat" as const : "oauth" as const };
+        auth: token ? "pat" as const : "oauth" as const, fingerprint: preset.fingerprint };
       try {
         if (token) await changeToken(row.id, async () => ({ accessToken: token }), row);
         else await login(row, preset);
@@ -392,7 +418,6 @@ export function createRemoteMcpConnections(options: Options): RemoteMcpPort & { 
       await host?.handle.removeSource(id);
       try {
         await verifiedMount(id);
-
       } catch (error) {
         await host?.handle.removeSource(id);
         if (mode === "read-write") { await persistMode("read-only"); await verifiedMount(id).catch(() => {}); }

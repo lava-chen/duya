@@ -6,8 +6,10 @@ import type { RemoteMcpAccount, RemoteMcpPort, RemoteMcpTool } from "./mcp-conne
 import { McpToolList } from "./mcp-tool-list";
 import { officialMarketplaceIcon } from "./marketplace-icons";
 
-export function RemoteMcpSettings({ port, zh, revision, onChanged, onlyPreset, installing, onInstall, onCancelInstall }: {
+export function RemoteMcpSettings({ port, zh, revision, onChanged, onlyPreset, displayName, installRequiresRegistry, installing, onInstall, onCancelInstall }: {
   port: RemoteMcpPort; zh: boolean; revision: number; onChanged(): void; onlyPreset: string;
+  displayName?: string;
+  installRequiresRegistry?: boolean;
   installing?: boolean; onInstall?(): void; onCancelInstall?(): void;
 }) {
   const t = (en: string, cn: string) => zh ? cn : en;
@@ -78,7 +80,7 @@ export function RemoteMcpSettings({ port, zh, revision, onChanged, onlyPreset, i
   };
   const status = (account: RemoteMcpAccount) => account.state === "connected" ? t("Connected", "已连接")
     : account.state === "needs-sign-in" ? t("Sign-in required", "需要重新授权") : t("Unavailable", "暂不可用");
-  const name = (id: string) => id === "github" ? "GitHub" : id === "clickup" ? "ClickUp" : id;
+  const name = (id: string) => id === onlyPreset && displayName ? displayName : inventory?.presets.find(row => row.id === id)?.name ?? id;
   const browserLogin = inventory?.presets.find(row => row.id === preset)?.browserLogin;
   const addLabel = (id: string) => t(`Connect ${name(id)}`, `连接 ${name(id)}`);
   const presets = inventory?.presets.filter(row => row.id === onlyPreset) ?? [];
@@ -101,10 +103,12 @@ export function RemoteMcpSettings({ port, zh, revision, onChanged, onlyPreset, i
     installStarted.current = true;
     if (connected.length > 0) { onInstall?.(); return; }
     const provider = presets.find(row => row.id === onlyPreset);
-    if (!provider) { onInstall?.(); return; }
+    if (!provider) { installStarted.current = false; if (!installRequiresRegistry) onInstall?.(); return; }
     open(onlyPreset);
     if (provider.browserLogin) {
-      void onAction(() => port.connect({ preset: onlyPreset, label: defaultLabel(onlyPreset) }), onInstall);
+      const previous = installRequiresRegistry
+        ? accounts.find(account => account.auth === "oauth" && account.state === "needs-sign-in") : undefined;
+      void onAction(() => previous ? port.reconnect(previous.id) : port.connect({ preset: onlyPreset, label: defaultLabel(onlyPreset) }), onInstall);
     }
   }, [installing, inventory, listError, onlyPreset]);
   const selectAccount = (row: RemoteMcpAccount) => { setDetail(row); setToken(""); setError(""); };

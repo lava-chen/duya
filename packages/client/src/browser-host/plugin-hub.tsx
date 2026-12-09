@@ -185,6 +185,17 @@ export function PluginHub({ zh, connected, connecting, refreshing, plugins, open
     }
   }
   const selectedPlugin = detail?.type === "plugins" ? plugins.find(item => item.id === detail.id) : undefined;
+  const selectedPreset = selectedPlugin?.enabled ? hostConnectorForPlugin(selectedPlugin.id) : undefined;
+  const [registeredPreset, setRegisteredPreset] = useState<string>();
+  useEffect(() => {
+    setRegisteredPreset(undefined);
+    if (!connected || !remoteMcp || !selectedPreset) return;
+    let live = true;
+    void remoteMcp.list().then(value => {
+      if (live && value.presets.some(preset => preset.id === selectedPreset)) setRegisteredPreset(selectedPreset);
+    }, () => {});
+    return () => { live = false; };
+  }, [connected, remoteMcp, selectedPreset, mcpRevision]);
   const selectedMcp = detail?.type === "mcp" ? mcp?.find(item => item.id === detail.id) : undefined;
   const selectedMcpAccount = selectedMcp && mcpAccounts.get(selectedMcp.id);
   const toolDescriptions = new Map(selectedMcpAccount?.tools?.map(tool => [tool.name, tool.description]));
@@ -193,7 +204,13 @@ export function PluginHub({ zh, connected, connecting, refreshing, plugins, open
   const changeEnabled = async (item: PluginItem) => {
     setPluginError(undefined);
     setPending(item.id);
-    try { await toggle(item.id, !item.enabled); }
+    try {
+      await toggle(item.id, !item.enabled);
+      if (remoteMcp && hostConnectorForPlugin(item.id)) {
+        await remoteMcp.list().catch(() => {});
+        refreshMcp();
+      }
+    }
     catch { setPluginError({ id: item.id, message: t("Couldn’t change the plug-in. Try again.", "未能更改插件状态，请重试。") }); }
     finally { setPending(undefined); }
   };
@@ -303,9 +320,9 @@ export function PluginHub({ zh, connected, connecting, refreshing, plugins, open
         </SettingsGroup>
         {pluginError?.id === selectedPlugin.id && <p role="alert">{pluginError.message}</p>}
       </SettingsSection>
-      {connected && remoteMcp && hostConnectorForPlugin(selectedPlugin.id) &&
+      {connected && remoteMcp && registeredPreset && registeredPreset === selectedPreset &&
         <SettingsSection title={t("Apps", "应用")}>
-          <RemoteMcpSettings onlyPreset={hostConnectorForPlugin(selectedPlugin.id)!} port={remoteMcp} zh={zh} revision={mcpRevision} onChanged={refreshMcp} />
+          <RemoteMcpSettings onlyPreset={registeredPreset} displayName={selectedPlugin.name ?? selectedPlugin.id} port={remoteMcp} zh={zh} revision={mcpRevision} onChanged={refreshMcp} />
         </SettingsSection>}
       {renderPluginSettings?.(selectedPlugin)}
     </SettingsLayout>;

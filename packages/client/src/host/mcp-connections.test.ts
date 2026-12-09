@@ -184,6 +184,12 @@ it.each(["legacy", "modern", "repository"])("checks %s accounts with a real read
       throw new Error("Unexpected URL: " + url);
     },
   };
+  let definitions = options.presets!;
+  if (expanded) {
+    definitions = definitions.map(preset => ({ ...preset, fingerprint: "a".repeat(64) }));
+    options.loadPresets = async () => definitions;
+    delete options.presets;
+  }
   const harness = join(root, "remote-read.mjs");
   let testReadSeq = 0;
   async function lookupTool(id: string, tool: string) {
@@ -233,7 +239,7 @@ it.each(["legacy", "modern", "repository"])("checks %s accounts with a real read
     if (daemon) {
       await vi.waitFor(async () => { observation = await factory(); }, { timeout: 5000 });
     }
-    expect((await host.list()).presets).toEqual([{ id: "fixture-provider", browserLogin: true, readOnlyToolNames: dynamic ? undefined : ["get_me", "read_item"] }]);
+    expect((await host.list()).presets).toEqual([{ id: "fixture-provider", name: "Fixture provider", browserLogin: true, readOnlyToolNames: dynamic ? undefined : ["get_me", "read_item"] }]);
     await expect(host.connect({ preset: "fixture-provider", label: "Wrong", token: "fixture-invalid" })).rejects.toThrow();
     await expect(host.connect({ preset: "fixture-provider", label: "Lists only", token: "list-only" })).rejects.toThrow();
     expect((await host.list()).accounts).toHaveLength(0);
@@ -388,6 +394,22 @@ it.each(["legacy", "modern", "repository"])("checks %s accounts with a real read
       loseRefreshResponse = false;
       await host.reconnect(work!.id);
       expect((await host.list()).accounts[0]?.state).toBe("connected");
+      if (expanded) {
+        const before = definitions[0]!;
+        definitions = [];
+        expect(await readThroughKernel(work!.id)).not.toContain("work-sample");
+        await host.list();
+        expect(await lookupTool(work!.id, "read_item")).toBeUndefined();
+        definitions = [{ ...before, fingerprint: "b".repeat(64) }];
+        expect((await host.list()).accounts[0]?.state).toBe("needs-sign-in");
+        expect(await lookupTool(work!.id, "read_item")).toBeUndefined();
+        await host.reconnect(work!.id);
+        expect(await readThroughKernel(work!.id)).toContain("work-sample");
+        // The second account is isolated and still bound to its old declaration.
+        expect((await host.list()).accounts[1]?.state).toBe("needs-sign-in");
+        definitions = [before]; // Restore the fixture's original declaration.
+        await host.list();
+      }
     }
     await host.disconnect(work!.id);
     expect((await host.list()).accounts).toEqual([personal]);

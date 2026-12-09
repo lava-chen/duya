@@ -8,10 +8,12 @@ import { splitSkillDocument } from "../skill-document.js";
 import { parsePluginManifest } from "../manifest.js";
 import {
   MarketplaceArtifactSchema, MarketplaceCatalogSchema, MarketplacePluginIdSchema, MarketplaceVersionSchema,
-  hostConnectorForPlugin, MAX_MARKETPLACE_INDEX, type MarketplaceArtifact, type MarketplaceCatalog, type MarketplacePort, type MarketplaceSkillsPort,
+  hostConnectorForPlugin, MarketplaceConnectorSchema, MAX_MARKETPLACE_INDEX, type MarketplaceArtifact, type MarketplaceCatalog, type MarketplacePort, type MarketplaceSkillsPort,
 } from "../marketplace.js";
 
 export const OFFICIAL_MARKETPLACE_URL = "https://raw.githubusercontent.com/duya-ai/duya-marketplace/main/marketplace-v3.json";
+const officialV3 = new URL(OFFICIAL_MARKETPLACE_URL);
+const officialV4 = new URL("marketplace-v4.json", officialV3);
 const officialV2 = new URL("marketplace-v2.json", OFFICIAL_MARKETPLACE_URL);
 const officialV1 = new URL("marketplace-v1.json", OFFICIAL_MARKETPLACE_URL);
 const manifestFile = "duya-plugin.json";
@@ -27,7 +29,7 @@ class MarketplaceDownloadError extends Error {
 }
 type Installable = Extract<MarketplaceCatalog["plugins"][number], { availability: "installable" }>;
 
-function validateManifest(artifact: MarketplaceArtifact, listing: Installable) {
+function validateManifest(artifact: MarketplaceArtifact, listing: Installable, trustDeclaration: boolean) {
   const manifest = parsePluginManifest(artifact.manifest);
   const present = new Map(artifact.files.map(file => [file.path, file.bytes]));
   if (manifest.id !== listing.id || manifest.version !== listing.version || manifest.marketplace?.kind !== listing.kind ||
@@ -39,8 +41,9 @@ function validateManifest(artifact: MarketplaceArtifact, listing: Installable) {
   const ui = manifest.contributes?.ui;
   if (listing.kind === "connector") {
     const connector = hostConnectorForPlugin(listing.id, listing.publisher);
-    if (!connector || manifest.contributes?.connector !== connector ||
-        ui || manifest.assets || present.size) fail("Connector packages may reference only the reviewed host connector");
+    const declaration = manifest.contributes?.connector;
+    if (!connector || !declaration || (typeof declaration === "string" ? declaration !== connector : !trustDeclaration) ||
+        ui || manifest.assets || present.size) fail("Invalid host connector package or untrusted Marketplace declaration");
     return manifest;
   }
   if (manifest.contributes?.connector || !present.size) fail("Connector contribution requires a connector package");
@@ -86,7 +89,7 @@ async function readSmallJson(path: string) {
 
 export function createMarketplaceService(options: { dataDir: string; catalogUrl?: string; catalogFile?: string; fetch?: typeof fetch }): MarketplacePort & MarketplaceSkillsPort {
   const plugins = join(resolve(options.dataDir), "plugins");
-  const configuredUrl = options.catalogUrl ?? (process.env.DUYA_MARKETPLACE_CATALOG_URL?.trim() || OFFICIAL_MARKETPLACE_URL);
+  const configuredUrl = options.catalogUrl ?? (process.env.DUYA_MARKETPLACE_CATALOG_URL?.trim() || officialV4.href);
   const catalogFile = options.catalogFile ?? (options.catalogUrl === undefined ? process.env.DUYA_MARKETPLACE_CATALOG_FILE?.trim() : undefined);
   const catalog = catalogFile ? pathToFileURL(resolve(catalogFile)) : new URL(configuredUrl);
   if ((!catalogFile && catalog.protocol !== "https:") || catalog.username || catalog.password || catalog.search || catalog.hash) {
@@ -94,6 +97,7 @@ export function createMarketplaceService(options: { dataDir: string; catalogUrl?
   }
   const base = new URL("./", catalog);
   const fetcher = options.fetch ?? fetch;
+  const trustDeclaration = !catalogFile && catalog.href === officialV4.href;
   const inFlight = new Set<string>();
   async function download(url: URL, max: number, exact?: number) {
     if (url.origin !== base.origin || !url.pathname.startsWith(base.pathname)) fail("Marketplace download is outside the configured catalog source");
@@ -141,8 +145,12 @@ export function createMarketplaceService(options: { dataDir: string; catalogUrl?
   const load = async () => {
     try { return MarketplaceCatalogSchema.parse(json(await download(catalog, MAX_MARKETPLACE_INDEX))); }
     catch (error) {
-      if (configuredUrl !== OFFICIAL_MARKETPLACE_URL || catalogFile ||
+      if ((!trustDeclaration && configuredUrl !== OFFICIAL_MARKETPLACE_URL) || catalogFile ||
           !(error instanceof MarketplaceDownloadError) || error.status !== 404) throw error;
+      if (trustDeclaration) {
+        try { return MarketplaceCatalogSchema.parse(json(await download(officialV3, MAX_MARKETPLACE_INDEX))); }
+        catch (older) { if (!(older instanceof MarketplaceDownloadError) || older.status !== 404) throw older; }
+      }
       try {
         return MarketplaceCatalogSchema.parse(json(await download(officialV2, MAX_MARKETPLACE_INDEX)));
       } catch (older) {
@@ -154,7 +162,7 @@ export function createMarketplaceService(options: { dataDir: string; catalogUrl?
   async function loadForBrowsing(): Promise<MarketplaceCatalog> {
     try { return await load(); }
     catch (error) {
-      if (configuredUrl !== OFFICIAL_MARKETPLACE_URL || catalogFile ||
+      if ((!trustDeclaration && configuredUrl !== OFFICIAL_MARKETPLACE_URL) || catalogFile ||
           !(error instanceof MarketplaceDownloadError) || error.status !== 404) throw error;
     }
     // Before the official signed-off format is published, expose the known
@@ -198,7 +206,7 @@ export function createMarketplaceService(options: { dataDir: string; catalogUrl?
     const bytes = await download(new URL(listing.artifact.path, base), listing.artifact.bytes, listing.artifact.bytes);
     if (sha256(bytes) !== listing.artifact.sha256) fail("Marketplace package index checksum mismatch");
     const artifact = MarketplaceArtifactSchema.parse(json(bytes));
-    return { artifact, manifest: validateManifest(artifact, listing) };
+    return { artifact, manifest: validateManifest(artifact, listing, trustDeclaration) };
   }
   async function skillEntries(inputId: string, inputVersion: string) {
     const id = MarketplacePluginIdSchema.parse(inputId);
@@ -241,7 +249,8 @@ export function createMarketplaceService(options: { dataDir: string; catalogUrl?
         const { id, version, name, description, publisher, category, availability, kind, contributions, readme } = item;
         return { id, version, name, description, publisher, category, availability, kind, contributions, readme,
           ...(availability === "migration-required" ? { reason: item.reason } : {}),
-          installedVersion: await installed(id) };
+          installedVersion: await installed(id),
+          ...(index.schemaVersion === 3 && kind === "connector" && trustDeclaration ? { canUpdateConnector: true } : {}) };
       }));
     },
     async install(inputId, inputVersion) {
@@ -266,9 +275,11 @@ export function createMarketplaceService(options: { dataDir: string; catalogUrl?
           current === "0.1.0" && version === "0.2.0" &&
           (await readSmallJson(join(target, manifestFile)))?.marketplace &&
           parsePluginManifest(await readSmallJson(join(target, manifestFile))).marketplace?.kind === "skill-pack";
-        if (existing && !canMigrate) fail("Plug-in already exists; this version cannot replace a local install");
         await rejectDuplicate(id);
         const { artifact, manifest } = await readArtifact(listing);
+        const isDeclaration = typeof manifest.contributes?.connector === "object";
+        const canUpdate = canMigrate || Boolean(current && isDeclaration && listing.kind === "connector" && trustDeclaration);
+        if (existing && !canUpdate) fail("Plug-in already exists; this version cannot replace a local install");
         temporary = await mkdtemp(join(root, ".marketplace-stage-"));
         const staging = temporary;
         // Allocate only a small fixed number of concurrent bounded downloads.
@@ -286,20 +297,24 @@ export function createMarketplaceService(options: { dataDir: string; catalogUrl?
           const rejected = batch.find(result => result.status === "rejected");
           if (rejected?.status === "rejected") throw rejected.reason;
         }
-        await writeFile(join(staging, manifestFile), JSON.stringify(manifest), { flag: "wx", mode: 0o600 });
-        await writeFile(join(staging, receiptFile), JSON.stringify({ id, version, sha256: listing.artifact.sha256 }), { flag: "wx", mode: 0o600 });
+        const manifestText = JSON.stringify(manifest);
+        await writeFile(join(staging, manifestFile), manifestText, { flag: "wx", mode: 0o600 });
+        await writeFile(join(staging, receiptFile), JSON.stringify({ id, version, sha256: listing.artifact.sha256,
+          ...(isDeclaration && trustDeclaration ? { connectorSource: officialV4.href, manifestSha256: sha256(Buffer.from(manifestText)) } : {}) }),
+        { flag: "wx", mode: 0o600 });
         await rejectDuplicate(id);
-        if (canMigrate) {
+        if (canUpdate) {
           const latest = await optionalStat(target);
           if (!latest || latest.ino !== existing?.ino || latest.dev !== existing.dev || await installed(id) !== current) {
-            fail("The existing GitHub installation changed during the update");
+            fail("The existing plug-in installation changed during the update");
           }
           // Keep previous files outside the plugin search path; credentials are stored separately.
-          const backup = await mkdtemp(join(root, ".marketplace-github-backup-"));
+          const backup = await mkdtemp(join(root, canMigrate ? ".marketplace-github-backup-" : ".marketplace-replace-"));
           const preserved = join(backup, "previous");
           await rename(target, preserved);
           try { await rename(staging, target); }
           catch (error) { await rename(preserved, target); throw error; }
+          if (!canMigrate) await rm(backup, { recursive: true, force: true });
         } else {
           if (await optionalStat(target)) fail("Plug-in was installed by another process");
           await rename(staging, target);
@@ -347,4 +362,37 @@ export async function marketplaceSkillMounts(dataDir: string) {
     mounts.push({ virtual_path: `/agent/marketplace/${id}/skills`, host_path: skills, mode: "read_only" });
   }
   return mounts;
+}
+
+/** Read only enabled declarations installed and integrity-checked by the official installer. */
+export async function marketplaceConnectors(dataDir: string) {
+  const root = resolve(dataDir);
+  const plugins = join(root, "plugins");
+  if (!(await optionalStat(plugins))?.isDirectory()) return [];
+  const prefsPath = join(root, "plugins.json");
+  const prefs = await readSmallJson(prefsPath);
+  if (!prefs && await optionalStat(prefsPath)) return [];
+  const ids = (name: string) => {
+    const value = prefs?.[name];
+    return value === undefined ? [] : Array.isArray(value) && value.every(id => typeof id === "string") ? value as string[] : null;
+  };
+  const enabled = ids("enabled"), disabled = ids("disabled");
+  if (!enabled || !disabled) return [];
+  const found = [];
+  for (const entry of await readdir(plugins, { withFileTypes: true })) {
+    if (!entry.isDirectory() || !entry.name.startsWith("market-")) continue;
+    const pluginId = entry.name.slice("market-".length);
+    const id = hostConnectorForPlugin(pluginId);
+    if (!id || disabled.includes(pluginId) || (enabled.length && !enabled.includes(pluginId))) continue;
+    const dir = join(plugins, entry.name);
+    const receipt = await readSmallJson(join(dir, receiptFile));
+    if (receipt?.connectorSource !== officialV4.href || receipt.id !== pluginId) continue;
+    const raw = await readSmallJson(join(dir, manifestFile));
+    if (!raw || sha256(Buffer.from(JSON.stringify(raw))) !== receipt.manifestSha256) continue;
+    const parsed = MarketplaceConnectorSchema.safeParse((raw.contributes as { connector?: unknown })?.connector);
+    if (!parsed.success || raw.id !== pluginId || raw.version !== receipt.version) continue;
+    found.push({ id, name: typeof raw.name === "string" ? raw.name : id, declaration: parsed.data,
+      fingerprint: sha256(Buffer.from(JSON.stringify(parsed.data))) });
+  }
+  return found;
 }
