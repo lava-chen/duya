@@ -6,7 +6,12 @@ import { CODING_PROTOCOL_ID, CODING_TRAITS, type CodingControlState } from "../.
 export const spawnCapability: ToolCapability = { kind: "actor", action: "spawn" };
 
 const TASK_RESULT_INSTRUCTIONS =
-  "When finished, return a JSON object with summary, changed_files, verification, artifacts, and open_questions. The last four fields are arrays of strings.";
+  "When reviewing repository changes, prefer git_status and git_diff if available; do not substitute an unapproved shell. When finished, return a JSON object with summary, changed_files, verification, artifacts, and open_questions. The last four fields are arrays of strings.";
+
+function taskLabel(value: unknown, limit: number): string | undefined {
+  if (typeof value !== "string") return undefined;
+  return value.replace(/[\u0000-\u001f\u007f\u202a-\u202e\u2066-\u2069]+/gu, " ").replace(/\s+/gu, " ").trim().slice(0, limit) || undefined;
+}
 
 function delegatedPrompt(prompt: string, context?: string): string {
   return [prompt, ...(context ? [`Context:\n${context}`] : []), TASK_RESULT_INSTRUCTIONS].join("\n\n");
@@ -103,7 +108,7 @@ export const sendInputTool: ToolDefinition = {
   capability: { kind: "actor", action: "send", requires: ["list"] },
   definition: { name: "send_input", description: "Send a new task to a supervised reusable child agent.",
     inputSchema: { type: "object", properties: { child_actor_id: { type: "string" },
-      prompt: { type: "string" } }, required: ["child_actor_id", "prompt"] } },
+      prompt: { type: "string" }, taskBrief: { type: "string", maxLength: 140 } }, required: ["child_actor_id", "prompt"] } },
   async execute(input, ctx) {
     if (typeof input.child_actor_id !== "string" || !input.child_actor_id ||
         typeof input.prompt !== "string" || !input.prompt.trim() || input.prompt.length > 32000) {
@@ -122,7 +127,8 @@ export const sendInputTool: ToolDefinition = {
         idempotency_key: ctx.idempotencyKey, correlation_id: taskId,
         payload: { kind: "user_msg", content: [{ type: "text", text: delegatedPrompt(input.prompt.trim()) }],
           delegation: { task_id: taskId, mode: "reusable" } } });
-      return { kind: "done", ok: true, output: { child_actor_id: input.child_actor_id, task_id: taskId } };
+      return { kind: "done", ok: true, output: { child_actor_id: input.child_actor_id, task_id: taskId,
+        taskBrief: taskLabel(input.taskBrief, 140) ?? taskLabel(input.prompt, 140)! } };
     } catch (error) {
       return { kind: "done", ok: false, output: null, error: error instanceof Error ? error.message : String(error) };
     }
@@ -229,6 +235,8 @@ export function createSubagentExtension<
             type: "string",
             description: "Clear, self-contained task instruction sent as the child agent's initial message.",
           },
+          name: { type: "string", maxLength: 48, description: "A short, human-readable child name, e.g. Composer reviewer." },
+          taskBrief: { type: "string", maxLength: 140, description: "One line for the user describing this assignment." },
           slot: {
             type: "string",
             description: slotDescription,
@@ -326,6 +334,8 @@ export function createSubagentExtension<
           Boolean(resolvedSlot?.authority?.readOnlyWorkspace);
         const grants = buildDelegatedGrants(policy, await ctx.kernel.actors.capabilities(), ctx.actorId);
         const taskId = `task_${createHash("sha256").update(ctx.idempotencyKey).digest("hex")}`;
+        const name = taskLabel(input.name, 48);
+        const taskBrief = taskLabel(input.taskBrief, 140) ?? taskLabel(prompt, 140) ?? role;
         const { actorId } = await ctx.spawnAttenuated({
           harnessTemplate,
           ...(requestedSlot ? { slot: requestedSlot } : {}),
@@ -340,6 +350,8 @@ export function createSubagentExtension<
           budgetRatioBps: Math.max(1, Math.floor(ratio * 10_000)),
           supervision,
           metadata: {
+            ...(name ? { title: name } : {}),
+            task_brief: taskBrief,
             role,
             mode,
             ...(requestedSlot ? { slot: requestedSlot } : {}),
@@ -360,6 +372,8 @@ export function createSubagentExtension<
           output: {
             child_actor_id: actorId,
             task_id: taskId,
+            ...(name ? { name } : {}),
+            taskBrief,
             role,
             mode,
             harnessTemplate,

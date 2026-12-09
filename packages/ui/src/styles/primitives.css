@@ -89,7 +89,7 @@
   .duya-action-cell { display: inline-grid; place-items: center; width: var(--duya-action-cell-width); min-width: var(--duya-action-cell-width); font-size: .8em; color: var(--duya-text-secondary, var(--muted, GrayText)); }
   .duya-menu { overflow-y: auto; z-index: 1000; box-sizing: border-box; width: min(var(--duya-menu-width), calc(100vw - 2 * var(--duya-overlay-gutter))); padding: var(--duya-popover-pad); border: 0; border-radius: var(--duya-radius-popover); background: var(--duya-bg-surface, var(--main-bg, Canvas)); color: var(--duya-text-primary, var(--foreground, CanvasText)); box-shadow: inset 0 0 0 1px var(--duya-border-subtle, var(--border, #8885)), var(--duya-menu-shadow); }
   .duya-menu-item { box-sizing: border-box; display: flex; align-items: center; gap: var(--duya-space-2); width: 100%; min-height: var(--duya-row-height); padding: 0 var(--duya-row-pad-x); border: 0; border-radius: var(--duya-radius-item); color: inherit; background: transparent; text-align: start; font: inherit; cursor: pointer; }
-  .duya-menu-item:not(:disabled):hover, .duya-menu-item:focus-visible { background: var(--duya-bg-selected, #8883); }
+  .duya-menu-item:not(:disabled):is(:hover, [data-selected="true"], [aria-selected="true"]), .duya-menu-item:focus-visible { background: var(--duya-bg-selected, #8883); }
   .duya-menu-label { flex: 1; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
   .duya-menu-item kbd { color: var(--duya-text-secondary, var(--muted, GrayText)); font: inherit; font-size: .85em; }
   /* Trailing glyphs (check marks, submenu chevrons) stay quiet so the label leads. */

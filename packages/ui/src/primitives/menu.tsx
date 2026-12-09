@@ -35,17 +35,18 @@ function keepsMenuOpen(target: EventTarget | null): boolean {
 const MenuCloseContext = createContext<() => void>(() => {});
 
 /** A menu of actions with collision-aware positioning and managed focus. */
-export function Menu({ label, icon = "more", placement = "top-start", children, trigger, triggerClassName, panelClassName, anchor }: {
+export function Menu({ label, icon = "more", placement = "top-start", children, trigger, triggerClassName, panelClassName, anchor, onOpenChange }: {
   label: string; icon?: IconName; placement?: Placement; children: ReactNode;
   /** Replaces the default icon trigger, e.g. a text button showing the current value. */
   trigger?: ReactNode; triggerClassName?: string; panelClassName?: string;
   /** Align the popup with a wider surface while keeping the trigger focusable. */
   anchor?: HTMLElement | null;
+  onOpenChange?: (open: boolean) => void;
 }) {
   const [open, setOpen] = useState(false);
   const { refs, floatingStyles, context, elements, isPositioned } = useFloating({
     open,
-    onOpenChange: setOpen,
+    onOpenChange: value => { setOpen(value); onOpenChange?.(value); },
     placement,
     whileElementsMounted: autoUpdate,
     middleware: [
@@ -128,9 +129,9 @@ export function MenuItem({ children, icon, leading, shortcut, checked, keepOpen,
 }
 
 /** A row that opens a nested menu on hover, click, or ArrowRight. */
-export function MenuSubmenu({ label, icon, value, placement = "right-start", children }: {
+export function MenuSubmenu({ label, icon, value, placement = "right-start", selected, disabled, title, children }: {
   label: string; icon?: IconName; /** Current selection, shown muted before the chevron. */
-  value?: ReactNode; placement?: Placement; children: ReactNode;
+  value?: ReactNode; placement?: Placement; selected?: boolean; disabled?: boolean; title?: string; children: ReactNode;
 }) {
   const [open, setOpen] = useState(false);
   const focusOnOpen = useRef(false);
@@ -161,7 +162,7 @@ export function MenuSubmenu({ label, icon, value, placement = "right-start", chi
   return <>
     <button {...getReferenceProps()} ref={refs.setReference} type="button" role="menuitem"
       className="duya-menu-item" data-duya-role="menu-item" data-menu-keep-open
-      aria-haspopup="menu" aria-expanded={open}
+      aria-haspopup="menu" aria-expanded={open} aria-current={selected || undefined} disabled={disabled} title={title}
       onKeyDown={(event: KeyboardEvent<HTMLButtonElement>) => {
         if (event.key === "ArrowRight") {
           event.preventDefault();
@@ -176,7 +177,8 @@ export function MenuSubmenu({ label, icon, value, placement = "right-start", chi
       {icon && <Icon name={icon} />}
       <span className="duya-menu-label">{label}</span>
       {value && <span className="duya-menu-value">{value}</span>}
-      <Icon name="chevron" />
+      {selected && <Icon name="check" size="sm" />}
+      <Icon name="chevron" size="sm" />
     </button>
     {open && <FloatingPortal root={overlayRoot(elements.domReference) ?? undefined}>
       <div {...getFloatingProps({
@@ -216,10 +218,10 @@ export function MenuSectionLabel({ children }: { children: ReactNode }) {
  * Filter field for long menus. It stays a normal input: arrow keys still walk the
  * rows below, and a click inside it must not dismiss the menu.
  */
-export function MenuSearch({ value, onChange, placeholder, label, showIcon }: {
-  showIcon?: boolean; value: string; onChange(value: string): void; placeholder?: string; label: string;
+export function MenuSearch({ value, onChange, placeholder, label, showIcon, className }: {
+  showIcon?: boolean; className?: string; value: string; onChange(value: string): void; placeholder?: string; label: string;
 }) {
-  return <div className="duya-menu-search">
+  return <div className={className ? `duya-menu-search ${className}` : "duya-menu-search"}>
     {showIcon && <Icon name="search" />}
     <input type="search" value={value} autoFocus aria-label={label} placeholder={placeholder}
       onChange={event => onChange(event.target.value)}

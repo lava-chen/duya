@@ -37,6 +37,7 @@ export class ModelService {
   private readonly oauthDriverFactory?: (providerId: string) => OAuthInteractionDriver;
 
   private modelList: TuiModelOption[] = [];
+  private loadedModels: TuiModelOption[] = [];
   private providerList: ProviderDefinition[] = [];
   private accountList: AuthAccountMeta[] = [];
 
@@ -129,13 +130,18 @@ export class ModelService {
       ...m,
       ...(!canSelect(m.providerId) ? { profileIssue: `Configure a usable account for ${m.providerId} via /login, or select a saved profile.` } : {}),
     }));
-    const all: TuiModelOption[] = [...visibleSaved, ...catalogOptions
+    this.loadedModels = [...visibleSaved, ...catalogOptions
       .filter(m => scope === "all" || !m.profileIssue)
       .sort((a, b) => modelKey(a).localeCompare(modelKey(b)))];
-    const needle = filter.trim().toLowerCase();
-    this.modelList = needle ? all.filter(m =>
-      [modelKey(m), m.profileId, m.displayName].some(label => label?.toLowerCase().includes(needle))
-    ) : all;
+    return this.filterLoadedModels(filter);
+  }
+
+  filterLoadedModels(filter: string): TuiModelOption[] {
+    const words = filter.trim().toLowerCase().split(/\s+/).filter(Boolean);
+    this.modelList = words.length ? this.loadedModels.filter(model => {
+      const label = `${model.providerId}:${model.modelId} ${model.profileId ?? ""} ${model.displayName ?? ""}`.toLowerCase();
+      return words.every(word => label.includes(word));
+    }) : this.loadedModels;
     return this.modelList;
   }
 

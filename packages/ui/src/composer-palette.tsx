@@ -81,7 +81,7 @@ export function ComposerPopover({anchor,open,preferBelow,children,onOutside,onKe
   if(!open||!anchor)return null;
   const root=anchor.closest<HTMLElement>("[data-duya-shell], [data-duya-workbench]");
   return <FloatingPortal root={root ?? undefined}><div ref={refs.setFloating} style={floatingStyles} data-theme={theme}
-    data-placement={placement} onKeyDown={onKeyDown} className="duya-composer-palette">{children}</div></FloatingPortal>;
+    data-placement={placement} onKeyDown={onKeyDown} className="duya-menu duya-composer-palette">{children}</div></FloatingPortal>;
 }
 
 export function ComposerPaletteRow({icon,title,description,end,selected,disabled,id,option,onClick}:{
@@ -90,11 +90,11 @@ export function ComposerPaletteRow({icon,title,description,end,selected,disabled
 }) {
   return <button id={id} type="button" role={option?"option":undefined}
     aria-selected={option?Boolean(selected):undefined} disabled={disabled}
-    data-selected={selected||undefined} className="duya-composer-palette-row" onMouseDown={event=>event.preventDefault()} onClick={onClick}>
+    data-selected={selected||undefined} className="duya-menu-item duya-composer-palette-row" onMouseDown={event=>event.preventDefault()} onClick={onClick}>
     <Icon name={icon} size="sm" />
-    <span className="duya-composer-palette-title">{title}</span>
-    {description && <span className="duya-composer-palette-description" title={description}>{description}</span>}
-    {end && <span className="duya-composer-palette-end">{end}</span>}
+    <span className="duya-menu-label duya-composer-palette-title">{title}</span>
+    {description && <span className="duya-menu-value duya-composer-palette-description" title={description}>{description}</span>}
+    {end && <span className="duya-menu-value duya-composer-palette-end">{end}</span>}
   </button>;
 }
 
@@ -114,7 +114,7 @@ export function ComposerPalette({palette,onSelect,loadingLabel,emptyLabel,label,
   },[palette.id,palette.open,palette.selected,palette.items.length]);
   if(!palette.open || (hideEmpty&&!palette.items.length&&!palette.loading)) return null;
   return <div className="duya-composer-palette-list" id={palette.id} role="listbox" aria-label={label}>
-    {!palette.items.length && <div className="duya-composer-palette-status" role="status">{palette.loading?loadingLabel:emptyLabel}</div>}
+    {!palette.items.length && <div className="duya-menu-section" role="status">{palette.loading?loadingLabel:emptyLabel}</div>}
     {palette.items.map((item,index)=>{
       const candidate = item.kind==="mention"?item.candidate:undefined;
       const command = item.kind==="command"?item.command:undefined;

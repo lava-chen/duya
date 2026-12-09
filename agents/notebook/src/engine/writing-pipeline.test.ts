@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import type { NeuralAuditEvent } from "../protocol.js";
 import { requestNotebookReview } from "./notebook-model.js";
-import { runNeuralReflex } from "./neural-reflex.js";
+import { runNeuralReflex, buildFastReviewInput } from "./neural-reflex.js";
 import { NotebookScheduler } from "./scheduler.js";
 import { hasReviewBudget } from "./review-policy.js";
 import { runTierZero } from "./tier-zero.js";
@@ -21,6 +21,61 @@ describe("Notebook writing pipeline (offline)", () => {
     const input = { docId: "notebook", rev: 1, blockId: "line-1", targetText };
     expect(runTierZero(input, targetText, 0)?.edits.map(edit => edit.replacement)).toEqual([" ", " "]);
     expect(runTierZero(input, `\`\`\`md\n${targetText}\n\`\`\``, 6)).toBeNull();
+  });
+
+  it("uses the nearest completed paragraph as a bounded review checkpoint", () => {
+    const input = buildFastReviewInput(event("Distant chapter\n\nStable checkpoint context\n\nTarget paragraph with a typo", 5));
+    expect(input?.text).toContain("Stable checkpoint context");
+    expect(input?.text).not.toContain("Distant chapter");
+    expect(input?.text).toContain("Target paragraph with a typo");
+  });
+  it("sends the checkpoint delta and surrounding target to the fast model", async () => {
+    const request = vi.fn(async (_input: { text: string }) => ({ ops: [] }));
+    await runNeuralReflex({ ...event("Hello world."), change_from: 6, removed_text: "earth", changed_text: "world" }, request, signal);
+    const input = JSON.parse(request.mock.calls[0][0].text);
+    expect(input.target).toBe("Hello world.");
+    expect(input.changed_since_last_review).toEqual({ from: 6, removed: "earth", inserted: "world" });
+  });
+
+  it("offers one substantial style-matched rewrite of the changed sentence without writing it", async () => {
+    const readOnly = "先交代边界。";
+    const plain = "采用这个设计会让操作变得更简单一点。";
+    const rewrite = "这个设计的好处很直接：少做几步，就能办完同一件事。";
+    const unchangedAfter = "这里暂时不展开。";
+    const source = readOnly + plain + unchangedAfter;
+    const proposal = { expected_text: plain, replacement: rewrite, category: "expression", left_ctx: readOnly, right_ctx: unchangedAfter };
+    const request = vi.fn(async (_input: { system: string; text: string }) => ({
+      ops: [{ expected_text: readOnly, replacement: "先讲重点。", category: "expression" }, proposal, proposal],
+    }));
+    const result = await runNeuralReflex({
+      ...event("我习惯先讲取舍，再落到行动。\n\n" + source, 3), change_from: readOnly.length + plain.length - 1,
+      changed_text: "。", removed_text: "",
+    }, request, signal);
+    const input = request.mock.calls[0][0];
+    expect(input.system).toContain("author’s voice");
+    expect(JSON.parse(input.text)).toMatchObject({
+      editable_sentences: [plain], context: { previous_paragraph: "我习惯先讲取舍，再落到行动。" },
+    });
+    expect(result.patch).toBeUndefined();
+    expect(result.suggestions).toHaveLength(1);
+    expect(result.suggestions[0]).toMatchObject({ category: "expression", title: plain, note: rewrite,
+      patch: { tier: "L2_MARGIN", edits: [{ expected_text: plain, replacement: rewrite, category: "expression" }] } });
+  });
+
+  it("rejects out-of-scope, typo-only, number-changing and Markdown-breaking edits", async () => {
+    const target = "因为延迟降了 25%，所以体验好一点。";
+    const requestEvent = { ...event(target), change_from: 0, changed_text: target };
+    const cases = [
+      { expected_text: target, replacement: "延迟降低 50%，操作更流畅。", category: "expression" },
+      { expected_text: target, replacement: "[延迟降低 25%](https://example.com)。", category: "expression" },
+      { expected_text: "降了", replacement: "降低", category: "grammar" },
+    ];
+    for (const op of cases) {
+      expect(await runNeuralReflex(requestEvent, async () => ({ ops: [op] }), signal)).toEqual({ suggestions: [] });
+    }
+    const request = vi.fn();
+    await runNeuralReflex({ ...requestEvent, changed_text: "unrelated" }, request, signal);
+    expect(request).not.toHaveBeenCalled();
   });
 
   it("only sends the target and bounded context through the fast model seam", async () => {

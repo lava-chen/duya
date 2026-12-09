@@ -52,3 +52,36 @@ DUYA_CHROME=/usr/bin/google-chrome node scripts/coding/mentions/fedora.e2e.mjs
 
 The last command creates an isolated temporary Kernel and workspace, runs
 Chromium, and uses local fixture model and MCP responses.
+
+### Plan
+
+In a new Desktop or Web Coding session, select **Plan** beside the composer
+and send your task. The first message and Plan activation are committed
+together, before any model call. In an existing session use `/plan`.
+
+Plan exposes `read`, `grep`, `glob`, `ask_user`, and `submit_plan` subject to
+session grants. The Coding tool dispatcher refuses other model tool calls
+before execution. This does not change the Actor's Kernel grants or add an
+operating-system sandbox.
+
+When the model submits a draft, review it above the composer. **Refine plan**
+returns focus to the composer; sending feedback starts a new draft revision.
+**Start implementation** approves only the displayed revision and starts one
+normal turn. An outdated card cannot end Plan mode or start the model.
+
+In the TUI, use `/plan status` to see the current draft's approval command.
+`/plan approve <revision>` approves that draft; send a message to start work.
+`/plan off` exits without approving. Mode and approval survive parking.
+
+### Goal (experimental)
+
+In a Coding session, `/goal <objective>` authorizes up to three automatic
+turns, each with a ceiling of eight model calls (or the lower session limit).
+`/goal status`, `/goal pause`, `/goal resume`, and `/goal clear` manage the
+checkpointed objective. Goal uses the existing grants and approvals, not a
+different runtime or permission profile.
+
+Queued client input takes precedence at admission. A new ordinary user turn,
+a cancelled/failed Goal turn, a text-only result, or the turn limit prevents
+automatic continuation. A model reporting success stops for user review; the
+report is not a proof that the objective was achieved. Goal cannot run in Plan.

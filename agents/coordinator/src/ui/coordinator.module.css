@@ -2,7 +2,7 @@
   .shell { display: grid; position: relative; grid-template-columns: minmax(0, 1fr); block-size: 100%; min-block-size: 0; min-inline-size: 0;
     background: var(--duya-bg-stage); color: var(--duya-text-primary); font-family: var(--duya-font-sans); container-type: inline-size; }
   .shell > :global(.duya-split-pane) { min-block-size: 0; }
-  .main { display: flex; flex: 1; min-block-size: 0; min-inline-size: 0; flex-direction: column; }
+  .main { --coordinator-chat-width: var(--duya-reading-width); display: flex; flex: 1; min-block-size: 0; min-inline-size: 0; flex-direction: column; }
   .header { display: flex; gap: var(--duya-space-2); align-items: center; min-inline-size: 0; min-block-size: var(--duya-header-height);
     padding-inline: var(--duya-space-4); border-block-end: 1px solid var(--duya-border-subtle); }
   .header > strong, .header > select { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-inline-size: 0; }
@@ -11,8 +11,10 @@
   .phase[data-phase="active"] { color: var(--duya-accent); }
   .phase[data-phase="waiting_human"] { color: var(--duya-text-primary); font-weight: 600; }
   .panelToggle { margin-inline-start: auto; flex: none; }
-  .thread { flex: 1; min-block-size: 0; overflow-y: auto; padding: var(--duya-space-4); }
-  .entry, .empty { margin-inline: auto; max-inline-size: 50rem; }
+  .thread { flex: 1; min-block-size: 0; overflow-y: auto; padding-block: var(--duya-space-4); }
+  .thread, .composerDock { scrollbar-gutter: stable both-edges; padding-inline: var(--duya-space-4); }
+  .messageLane { inline-size: 100%; max-inline-size: var(--coordinator-chat-width); margin-inline: auto; }
+  .entry { margin-inline: auto; }
   .entry { margin-block-end: var(--duya-space-4); overflow-wrap: anywhere; }
   .entry[data-kind="error"], .entry[data-kind="question"] { border: 1px solid var(--duya-border-subtle); border-radius: var(--duya-radius-control); padding: var(--duya-space-3); background: var(--duya-bg-surface); }
   .entry[data-kind="error"] { border-inline-start: 2px solid var(--duya-danger, #d66569); }
@@ -20,14 +22,33 @@
   .entry p { margin-block: var(--duya-space-2); }
   .repeats, .entry summary, .empty p { font-size: var(--duya-type-meta-size); color: var(--duya-text-secondary); }
   .empty { padding-block: 12vh var(--duya-space-4); text-align: center; }
-  .composerDock { flex: none; align-self: center;
-    inline-size: min(50rem, calc(100% - 2 * var(--duya-space-4))); margin-block-end: var(--duya-space-4); }
+  .composerDock { flex: none; overflow: hidden; padding-block: var(--duya-space-1) var(--duya-space-4); }
   :is(.actions, .sessions, .panel) button:disabled { opacity: .48; cursor: default; }
   .panel { flex: 1; min-inline-size: 0; overflow-y: auto; }
   .panel > header { display: flex; justify-content: space-between; align-items: center; gap: var(--duya-space-2);
     padding-inline: var(--duya-space-3); min-block-size: var(--duya-header-height); border-block-end: 1px solid var(--duya-border-subtle); }
-  .entry[data-kind="user"] { max-inline-size: min(85%, 50rem); margin-inline-end: 0;
-    padding: var(--duya-space-2) var(--duya-space-3); background: var(--duya-bg-selected); border-radius: var(--duya-radius-item); }
+  .entry:is([data-kind="user"], [data-kind="reply"]) {
+    inline-size: fit-content;
+    max-inline-size: 85%;
+    padding: var(--duya-space-2) var(--duya-space-3);
+    border-radius: var(--duya-radius-composer);
+  }
+  .entry[data-kind="user"] {
+    margin-inline-end: 0;
+    background: color-mix(in srgb, var(--duya-accent) 15%, var(--duya-bg-stage));
+  }
+  .entry[data-kind="reply"] {
+    margin-inline-start: 0;
+    background: var(--duya-bg-surface);
+  }
+  .entry:is([data-kind="user"], [data-kind="reply"]) > :global(.duya-markdown) > :first-child { margin-block-start: 0; }
+  .entry:is([data-kind="user"], [data-kind="reply"]) > :global(.duya-markdown) > :last-child { margin-block-end: 0; }
+  .composerNotice {
+    margin: 0 0 var(--duya-space-2);
+    font-size: var(--duya-type-meta-size);
+    color: var(--duya-text-secondary);
+    overflow-wrap: anywhere;
+  }
   .panelSection { margin: var(--duya-space-3); font-size: var(--duya-type-control-size); }
   .panelMeta { color: var(--duya-text-secondary); }
   .agentConversation { display: grid; gap: var(--duya-space-2); margin-block-start: var(--duya-space-2); }
@@ -46,10 +67,10 @@
     border-radius: var(--duya-radius-control); padding: var(--duya-space-1) var(--duya-space-2); font: inherit; cursor: pointer;
   }
   .panelToggle:hover, .actions button:not(:disabled):hover, .panel > header button:hover, .sessions > button:hover { background: var(--duya-bg-selected); }
-  .sessions { display: grid; gap: var(--duya-space-1); padding: var(--duya-space-2); }
+  .sessions { display: grid; gap: var(--duya-space-1); padding: var(--duya-space-2); color: var(--duya-text-secondary); }
   .sessions h2, .sessions p, .panelEmpty { font-size: var(--duya-type-meta-size); color: var(--duya-text-secondary); }
   .sessions > button { text-align: start; border-color: transparent; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  .sessions > button[aria-current] { background: var(--duya-bg-selected); }
+  .sessions > button:is(:hover, :focus-visible, [aria-current]) { background: var(--duya-bg-selected); color: var(--duya-text-primary); }
   .projectsHeading { display: flex; align-items: center; justify-content: space-between; padding-inline-start: var(--duya-space-2); }
   .empty > button { display: block; margin: var(--duya-space-3) auto 0; }
   .newProjectDialog {

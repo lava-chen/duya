@@ -88,9 +88,10 @@ function InboxPanel({ projection, processJobSession, ctx, initialChild }: {
       reachable.push(row.actorId);
     }
   }
+  const childTask = children.find(task => task.actorId === childId);
   return <section aria-label={inboxTitle(locale)} className={styles.inbox} ref={listRef}>
     {childId && descendants.has(childId)
-      ? <SubagentTranscript key={childId} actorId={childId} ctx={ctx} zh={zh} back={() => setChildId(undefined)} />
+      ? <SubagentTranscript key={childId} actorId={childId} ctx={ctx} zh={zh} name={childTask?.name} taskBrief={childTask?.taskBrief} back={() => setChildId(undefined)} />
       : selected ? <div>
       <div className={styles.detailHeader}><IconButton icon="back" autoFocus label={zh ? "返回任务" : "Back to tasks"}
         onClick={() => {

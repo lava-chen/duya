@@ -8,7 +8,7 @@ function object(value: unknown): Record<string, unknown> | undefined {
     ? value as Record<string, unknown> : undefined;
 }
 
-function validJobId(jobId: unknown): jobId is string {
+export function validJobId(jobId: unknown): jobId is string {
   return typeof jobId === "string" && /^[a-zA-Z0-9_:-]{1,128}$/.test(jobId);
 }
 
@@ -20,7 +20,7 @@ export function processStartedEntry(
 ): DraftEntryInput | undefined {
   const request = object(input);
   const reply = object(output);
-  if (toolName !== "bash" || reply?.status !== "running" || !validJobId(reply.job_id) ||
+  if (!["bash", "run_shell"].includes(toolName) || reply?.status !== "running" || !validJobId(reply.job_id) ||
       !(request?.background === true || typeof reply.detached === "boolean")) return;
   const command = typeof request?.command === "string" ? request.command.trim().slice(0, 1000) : "";
   const data = {
@@ -103,14 +103,23 @@ export async function resolveCodingProcessResult(
   const signal = rt.abortSignal;
   // Only the running status is needed here. The UI independently consumes logs.
   let cursor: number | undefined;
+  const requestedWait = object(input)?.waitMs;
+  const waitMs = typeof requestedWait === "number" && Number.isSafeInteger(requestedWait)
+    ? Math.max(0, Math.min(requestedWait, 10_000)) : 1500;
+  const deadline = performance.now() + waitMs;
   for (;;) {
     if (signal.aborted) throw Object.assign(new Error("Shell wait cancelled"), { code: "CANCELLED", callId: result.callId });
     const snapshot = await readJob.call(rt.kernel, job.jobId, cursor);
     if (signal.aborted) throw Object.assign(new Error("Shell wait cancelled"), { code: "CANCELLED", callId: result.callId });
     if (snapshot.status !== "running") {
       result.ok = snapshot.status === "succeeded";
-      result.output = snapshot.output ?? { job_id: job.jobId, status: snapshot.status };
-      if (!result.ok) result.error = snapshot.error ?? `Shell job ${snapshot.status.replace("_", " ")}.`;
+      result.output = {
+        ...object(snapshot.output),
+        shell: "/bin/sh", job_id: job.jobId, cursor: 0, status: snapshot.status,
+        ...(snapshot.truncated ? { log_truncated: true } : {}),
+      };
+      if (!result.ok) result.error = snapshot.error ?? (snapshot.status === "failed" && typeof object(snapshot.output)?.exit_code === "number"
+        ? `exit code ${object(snapshot.output)?.exit_code}` : `Shell job ${snapshot.status.replace("_", " ")}.`);
       return;
     }
     if (snapshot.detached) {
@@ -121,9 +130,14 @@ export async function resolveCodingProcessResult(
       }] });
       return;
     }
+    const remaining = deadline - performance.now();
+    if (remaining <= 0) {
+      result.output = { job_id: job.jobId, cursor: 0, status: "running", detached: false, yielded: true, shell: "/bin/sh" };
+      return;
+    }
     cursor = snapshot.next_seq;
     try {
-      await wait(250, undefined, { signal });
+      await wait(Math.min(100, remaining), undefined, { signal });
     } catch (error) {
       if (!signal.aborted) throw error;
       throw Object.assign(new Error("Shell wait cancelled"), { code: "CANCELLED", callId: result.callId });

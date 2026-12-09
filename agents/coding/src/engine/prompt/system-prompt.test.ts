@@ -46,6 +46,14 @@ describe("renderCodingSystemPrompt", () => {
     expect(text).not.toMatch(/\d{4}-\d{2}-\d{2}/);
   });
 
+  it("includes short static shell job guidance without research-specific rules", () => {
+    const text = renderCodingSystemPrompt(ENV);
+    expect(text).toContain("use that ID and the log cursor with `bash_status`");
+    expect(text).toContain("Use `bash_wait` only when your next step depends");
+    expect(text).toContain("check for existing side effects before considering a retry");
+    expect(text).not.toContain("metrics.jsonl");
+  });
+
   it("guides scoped Grep and a file shortlist before exact Read", () => {
     const text = renderCodingSystemPrompt(ENV);
     expect(text).toContain("Use `grep` with a narrow path or glob for text");

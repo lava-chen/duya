@@ -18,8 +18,9 @@ export function formatSubagentToolCall(
   if (name === "spawn_agent") {
     const role = typeof input.role === "string" ? input.role : "explorer";
     const mode = typeof input.mode === "string" ? input.mode : "one_shot";
-    const prompt = typeof input.prompt === "string" ? input.prompt : "";
-    return [`  ${paint(palette.thinking, "> agent")} ${paint(palette.muted, truncateCols(terminalTaskText(`${role} · ${shortTaskMode(mode)} · ${prompt}`), width - 8))}`];
+    const label = typeof input.name === "string" ? input.name : role;
+    const prompt = typeof input.taskBrief === "string" ? input.taskBrief : typeof input.prompt === "string" ? input.prompt : "";
+    return [`  ${paint(palette.thinking, "> agent")} ${paint(palette.muted, truncateCols(terminalTaskText(`${label} · ${shortTaskMode(mode)} · ${prompt}`), width - 8))}`];
   }
   if (name === "wait_agent") {
     const count = Array.isArray(input.targets) ? input.targets.length : 0;
@@ -33,8 +34,9 @@ export function formatSubagentToolResult(
 ): string[] | null {
   const icon = paint(palette.success, "✓");
   if (name === "spawn_agent" && typeof out?.child_actor_id === "string") {
-    const role = typeof out.role === "string" ? terminalTaskText(out.role) : "Agent";
-    return [`  ${icon} ${paint(palette.muted, truncateCols(`${role} · ${shortTaskMode(out.mode)} · Started`, width))}`,
+    const role = terminalTaskText(typeof out.name === "string" ? out.name : typeof out.role === "string" ? out.role : "Agent");
+    const brief = typeof out.taskBrief === "string" ? ` · ${terminalTaskText(out.taskBrief)}` : "";
+    return [`  ${icon} ${paint(palette.muted, truncateCols(`${role} · ${shortTaskMode(out.mode)} · Started${brief}`, width))}`,
       ...childSwitchLine(out.child_actor_id, palette)];
   }
   if (name === "send_input" && typeof out?.child_actor_id === "string") {
@@ -47,8 +49,10 @@ export function formatSubagentToolResult(
       const status = { completed: "Done", failed: "Failed", cancelled: "Cancelled", budget_exhausted: "Budget exhausted" }[report.status];
       const glyph = report.status === "completed" ? icon : paint(palette.warning, "!");
       const summary = terminalTaskText(report.summary);
+      const name = Reflect.get(value, "name");
+      const from = typeof name === "string" ? `From ${terminalTaskText(name)} · ` : "";
       return [
-        `  ${glyph} ${paint(palette.muted, truncateCols(summary ? `${status} · ${summary}` : status, width))}`,
+        `  ${glyph} ${paint(palette.muted, truncateCols(summary ? `${from}${status} · ${summary}` : `${from}${status}`, width))}`,
         ...subagentReportGroups(report).flatMap(group => group.values.length > 0
           ? [`    ${paint(palette.muted, truncateCols(`${group.en}: ${terminalTaskText(group.values.join("; "))}`, width - 2))}`] : []),
         ...childSwitchLine(Reflect.get(value, "child_actor_id"), palette),

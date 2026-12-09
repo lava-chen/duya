@@ -177,3 +177,53 @@ describe("@duya/mcp/auth OAuth 2.1 & SSRF protection", () => {
     expect(received).toHaveLength(1);
   });
 });
+
+it.each([
+  { advertised: true, explicit: undefined, result: "cimd", allowDcr: true },
+  { advertised: true, explicit: "registered-client", result: "registered-client", allowDcr: true },
+  { advertised: false, explicit: undefined, result: "dcr-client", allowDcr: true },
+  { advertised: false, explicit: undefined, result: "blocked", allowDcr: false },
+  { advertised: true, explicit: undefined, result: "blocked", mismatch: true },
+])("selects the supported client identity ($result)", async ({ advertised, explicit, result, allowDcr, mismatch }) => {
+  const redirectUri = "http://127.0.0.1:43131/mcp/oauth-callback";
+  const idUrl = "https://www.duya.dev/oauth/desktop-client.json";
+  const loginCalls: string[] = [];
+  const transport: typeof fetch = async (input, init) => {
+    const url = String(input);
+    if (url.endsWith("/.well-known/oauth-protected-resource")) {
+      return Response.json({ resource: "https://mcp.example.com/mcp", authorization_servers: ["https://auth.example.com"] });
+    }
+    if (url.endsWith("/.well-known/oauth-authorization-server")) {
+      return Response.json({ issuer: "https://auth.example.com", authorization_endpoint: "https://auth.example.com/authorize",
+        token_endpoint: "https://auth.example.com/token", registration_endpoint: "https://auth.example.com/register",
+        client_id_metadata_document_supported: advertised });
+    }
+    loginCalls.push(url);
+    if (url.endsWith("/register")) return Response.json({ client_id: "dcr-client" });
+    if (url.endsWith("/token")) {
+      const form = new URLSearchParams(String(init?.body ?? ""));
+      expect(form.get("client_id")).toBe(result === "cimd" ? idUrl : result);
+      expect(form.get("client_secret")).toBeNull();
+      return Response.json({ access_token: "fixture-access" });
+    }
+    throw Error("Unexpected endpoint");
+  };
+  const coordinator = new McpOAuthCoordinator({ store: new InMemoryMcpTokenStore(), fetchImpl: transport });
+  const task = coordinator.login({
+    serverId: "fixture", serverUrl: "https://mcp.example.com/mcp", clientId: explicit,
+    clientMetadataDocument: { url: idUrl, redirectUris: [mismatch ? "http://127.0.0.1:1234/other" : redirectUri] },
+    allowDynamicRegistration: allowDcr,
+  }, { redirectUri, async authorize(req) {
+    const url = new URL(req.authorizationUrl);
+    expect(url.searchParams.get("client_id")).toBe(result === "cimd" ? idUrl : result);
+    expect(url.searchParams.get("code_challenge_method")).toBe("S256");
+    return { code: "fixture-code", state: req.state };
+  } });
+  if (result === "blocked") {
+    await expect(task).rejects.toThrow();
+    expect(loginCalls).toEqual([]);
+  } else {
+    expect((await task).clientId).toBe(result === "cimd" ? idUrl : result);
+    expect(loginCalls.some(url => url.endsWith("/register"))).toBe(result === "dcr-client");
+  }
+});

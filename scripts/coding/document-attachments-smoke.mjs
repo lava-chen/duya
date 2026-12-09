@@ -88,13 +88,27 @@ try {
         && f.getBoundingClientRect().bottom <= actions.getBoundingClientRect().top
         && card.getBoundingClientRect().right <= innerWidth;
     }), "the card wraps the draft preview, then text, then actions");
-    await page.getByRole("button", { name: "Remove image.png" }).click();
+    for (const name of ["image.png", "report.pdf", "values.csv", "notes.md"]) {
+      const remove = page.getByRole("button", { name: `Remove ${name}`, exact: true });
+      assert(await remove.evaluate(button => {
+        const tile = button.parentElement.parentElement.getBoundingClientRect();
+        const rect = button.getBoundingClientRect();
+        const css = getComputedStyle(button);
+        return rect.width === rect.height && parseFloat(css.borderRadius) >= rect.width / 2
+          && Math.abs(rect.top - tile.top) <= 4 && Math.abs(rect.right - tile.right) <= 4
+          && css.backgroundColor !== "rgba(0, 0, 0, 0)";
+      }), `${name} has a filled circular close button on the upper-right corner`);
+      await remove.click();
+      await remove.waitFor({ state: "detached" });
+      assert.equal(await page.getByRole("dialog").count(), 0, "removing an attachment does not open its preview");
+    }
     assert.equal(await image.count(), 0);
   };
   await validateDraftLayout();
   await page.setViewportSize({ width: 360, height: 720 });
   const expandedUrl = new URL(page.url());
   expandedUrl.searchParams.set("expanded", "1");
+  expandedUrl.searchParams.set("theme", "dark");
   await page.goto(expandedUrl.href);
   await validateDraftLayout();
   await page.setViewportSize({ width: 680, height: 600 });

@@ -85,6 +85,10 @@ function makeFakeSessionClient(processJobs?: OpenSessionHandle["processJobs"]) {
           calls.push(`steer:${actorId}:${JSON.stringify(payload)}`);
           return { seq: 2, actor_woken: false };
         },
+        async respondInteraction(id, value, cancelled) {
+          calls.push(`answer:${actorId}:${id}:${JSON.stringify(value)}:${Boolean(cancelled)}`);
+          return { seq: 3, actor_woken: true };
+        },
         async cancel(reason) {
           calls.push(`cancel:${actorId}:${reason}`);
           return { status: "ACTIVE" as const, cancel_gen: 1 };
@@ -504,6 +508,34 @@ describe("TuiController", () => {
     await controller.dispose();
   });
 
+  it("keeps ordinary TUI input separate from a background question", async () => {
+    const fake = makeFakeSessionClient();
+    const controller = new TuiController({
+      sessions: fake.client, harnessName: "test-harness", cwd: "/tmp/ws", grants: [], theme: "dark",
+    });
+    await controller.init();
+    try {
+      fake.getStore("actor_main").dispatch({
+        type: "entries_synced",
+        reply: { actor_id: "actor_main", cp_seq: 1, head_entry_id: "question", base_entry_id: null,
+          actor_last_entry_seq: 1, entries: [{ actor_id: "actor_main", entry_id: "question", entry_seq: 1,
+            parent_id: null, kind: "interaction.requested", created_at_ms: 100,
+            data: { kind: "interaction.requested", background: true, id: "q_background", uiKind: "coding.question",
+              toolCallId: "tool", toolName: "ask_user", payload: { questions: [{ id: "scope", question: "Which scope?" }] } },
+          }] },
+      });
+      await controller.handleInputLine("new task");
+      expect(fake.calls).toContain(
+        'send:actor_main:{"kind":"user_msg","content":[{"type":"text","text":"new task"}]}',
+      );
+      expect(fake.calls.some(call => call.startsWith("answer:"))).toBe(false);
+      await controller.handleInputLine("/answer yes");
+      expect(fake.calls).toContain('answer:actor_main:q_background:"yes":false');
+      await controller.handleInputLine("/answer --dismiss");
+      expect(fake.calls).toContain("answer:actor_main:q_background:null:true");
+    } finally { await controller.dispose(); }
+  });
+
   it("opens Marketplace as a host overlay without sending its keys to the Agent", async () => {
     const fake = makeFakeSessionClient();
     const listing = { id: "com.duya.documents", version: "0.2.0", name: "Documents", publisher: "Duya",
@@ -629,7 +661,7 @@ describe("TuiController", () => {
     expect(controller.getUiState().view).toBe("models");
     expect(controller.getUiState().modelScope).toBe("all");
     expect(controller.getModels().length).toBeGreaterThan(5);
-    expect(controller.render(80, 24)).toContain("Models (");
+    expect(controller.render(80, 24)).toContain("Switch model");
     await controller.handleKey({ name: "down" });
     await controller.handleKey({ name: "return" });
     expect(controller.getUiState().view).toBe("models");
@@ -661,10 +693,10 @@ describe("TuiController", () => {
       expect(controller.getUiState().view).toBe("models");
       expect(controller.getUiState().modelScope).toBe("ready");
       expect(controller.getModels()).toHaveLength(0);
-      expect(controller.render(80, 24)).toContain("[ready]");
+      expect(controller.render(80, 24)).toContain("No available models");
 
-      // Pressing 'f' toggles to 'all'
-      await controller.handleKey({ sequence: "f" });
+      // Browsing unavailable models is explicit; letters always search the picker.
+      await controller.handleInputLine("/model all");
       expect(controller.getUiState().modelScope).toBe("all");
       expect(controller.getModels().length).toBeGreaterThan(1000);
       await controller.handleKey({ name: "escape" });
@@ -693,7 +725,7 @@ describe("TuiController", () => {
       expect(await registry.listAccounts()).toHaveLength(0);
       await controller.handleInputLine("/model");
       expect(controller.getModels()).toHaveLength(0);
-      await controller.handleKey({ sequence: "f" });
+      await controller.handleInputLine("/model all");
       expect(controller.getModels().find(m => m.profileId === "my-claude"))
         .toMatchObject({ profileIssue: expect.stringContaining("needs a configured") });
 
@@ -739,7 +771,13 @@ describe("TuiController", () => {
     try {
       await registry.loginApiKey({ providerId: "openai", apiKey: "mock", fetchImpl: async () => Response.json({ data: [] }) });
       await controller.init("actor_main");
-      await controller.handleInputLine("/model openai:gpt-4o-mi");
+      controller.insertText("keep my draft");
+      await controller.handleKey({ name: "l", ctrl: true });
+      expect(controller.getUiState().view).toBe("models");
+      for (const char of "4o-minix") await controller.handleKey({sequence:char});
+      expect(controller.getModels()).toHaveLength(0);
+      await controller.handleKey({name:"backspace"});
+      expect(controller.getUiState().modelFilter).toBe("4o-mini");
       expect(controller.getModels()[0]).toMatchObject({ modelId: "gpt-4o-mini" });
       await controller.handleKey({ name: "return" });
       expect(controller.getUiState()).toMatchObject({ view: "models", notice: "Mount unavailable", activeModel: "openai:gpt-4o" });
@@ -747,6 +785,7 @@ describe("TuiController", () => {
       await controller.handleKey({ name: "return" });
       expect(controller.getUiState()).toMatchObject({ view: "session", activeModel: "openai:gpt-4o-mini" });
       expect(send).toHaveBeenCalledTimes(1);
+      expect(controller.editor.text).toBe("keep my draft");
       const [profile] = registry.listRegisteredProfiles();
       expect(profile?.id).toMatch(/^catalog-/);
       expect(mount.mock.calls).toEqual([[profile!.id], [profile!.id]]);
@@ -818,10 +857,10 @@ it("refreshes model service badges only while the picker is open", async () => {
     await controller.handleInputLine("/model");
     expect(controller.render(100, 24)).not.toContain("local:");
     await vi.advanceTimersByTimeAsync(1000);
-    expect(controller.render(100, 24)).toContain("default [local: loading model]");
-    expect(controller.render(100, 24)).not.toContain("other [local:");
+    expect(controller.render(100, 24)).toContain("default (local: loading model)");
+    expect(controller.render(100, 24)).not.toContain("other (local:");
     await vi.advanceTimersByTimeAsync(1000);
-    expect(controller.render(100, 24)).toContain("default [local: ready]");
+    expect(controller.render(100, 24)).toContain("default (local: ready)");
     await controller.handleKey({ name: "escape" });
     await vi.advanceTimersByTimeAsync(5000);
     expect(readStatus).toHaveBeenCalledTimes(3);

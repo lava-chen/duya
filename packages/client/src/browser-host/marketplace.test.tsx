@@ -1,7 +1,7 @@
 /** @vitest-environment jsdom */
 import React from "react";
 import type { MarketplaceListing } from "@duya/plugin";
-import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 import { PluginHub } from "./plugin-hub";
 
@@ -23,11 +23,34 @@ const hubProps = () => ({
   open: vi.fn(), connect: vi.fn(), refresh: vi.fn(), toggle: vi.fn(),
 });
 
-afterEach(cleanup);
+afterEach(() => {
+  cleanup();
+  vi.restoreAllMocks();
+  Reflect.deleteProperty(HTMLDialogElement.prototype, "showModal");
+  Reflect.deleteProperty(HTMLDialogElement.prototype, "close");
+});
 
 it("does not show Marketplace when the host has no catalog", () => {
   render(<PluginHub {...hubProps()} />);
-  expect(screen.queryByRole("button", { name: "Marketplace" })).not.toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: "Browse Marketplace" })).not.toBeInTheDocument();
+});
+
+it("switches between browsing and managing from the right of the search toolbar", async () => {
+  const list = vi.fn().mockResolvedValue([sandbox]);
+  render(<PluginHub {...hubProps()} marketplace={{ list, install: vi.fn() }} />);
+  const browse = screen.getByRole("button", { name: "Browse Marketplace", exact: true });
+  const toolbar = screen.getByRole("searchbox").closest(".duya-hub-toolbar");
+  expect(toolbar?.lastElementChild).toBe(browse);
+  expect(browse).not.toHaveAttribute("aria-pressed");
+  expect(within(screen.getByRole("group", { name: "Category" })).queryByRole("button", { name: "Browse Marketplace" })).not.toBeInTheDocument();
+  fireEvent.click(browse);
+  expect(await screen.findByRole("button", { name: "Details for Notes Panel" })).toBeInTheDocument();
+  const manage = within(toolbar as HTMLElement).getByRole("button", { name: "Manage", exact: true });
+  expect(toolbar?.lastElementChild).toBe(manage);
+  fireEvent.click(manage);
+  expect(screen.queryByRole("searchbox", { name: "Search the marketplace" })).not.toBeInTheDocument();
+  expect(within(toolbar as HTMLElement).getByRole("button", { name: "Browse Marketplace", exact: true })).toBeInTheDocument();
+  expect(list).toHaveBeenCalledTimes(1);
 });
 
 it("loads lazily, searches publishers, and installs only after explicit review", async () => {
@@ -36,7 +59,7 @@ it("loads lazily, searches publishers, and installs only after explicit review",
   const install = vi.fn().mockResolvedValue(undefined);
   render(<PluginHub {...props} marketplace={{ list, install }} marketplaceCanInstall />);
   expect(list).not.toHaveBeenCalled();
-  fireEvent.click(screen.getByRole("button", { name: "Marketplace" }));
+  fireEvent.click(screen.getByRole("button", { name: "Browse Marketplace" }));
   expect(await screen.findByRole("button", { name: "Details for Notes Panel" })).toBeInTheDocument();
   fireEvent.change(screen.getByRole("searchbox", { name: "Search the marketplace" }), { target: { value: "legacy labs" } });
   expect(screen.queryByRole("button", { name: "Details for Notes Panel" })).not.toBeInTheDocument();
@@ -60,7 +83,7 @@ it("loads lazily, searches publishers, and installs only after explicit review",
 it("shows a different installed version without offering to replace it", async () => {
   const install = vi.fn();
   render(<PluginHub {...hubProps()} marketplace={{ list: vi.fn().mockResolvedValue([skills]), install }} marketplaceCanInstall />);
-  fireEvent.click(screen.getByRole("button", { name: "Marketplace" }));
+  fireEvent.click(screen.getByRole("button", { name: "Browse Marketplace" }));
   fireEvent.click(await screen.findByRole("button", { name: "Details for Reference skills" }));
   const detail = screen.getByRole("region", { name: "Reference skills" });
   expect(within(detail).getByText("1.1.0")).toBeInTheDocument();
@@ -75,7 +98,7 @@ it("blocks installation remotely and preserves errors for a retry", async () => 
   const install = vi.fn().mockRejectedValueOnce(new Error("Release hash mismatch")).mockResolvedValue(undefined);
   const marketplace = { list: vi.fn().mockResolvedValue([sandbox]), install };
   const { rerender } = render(<PluginHub {...props} marketplace={marketplace} />);
-  fireEvent.click(screen.getByRole("button", { name: "Marketplace" }));
+  fireEvent.click(screen.getByRole("button", { name: "Browse Marketplace" }));
   fireEvent.click(await screen.findByRole("button", { name: "Details for Notes Panel" }));
   const detail = screen.getByRole("region", { name: "Notes Panel" });
   const button = within(detail).getByRole("button", { name: "Install" });
@@ -93,7 +116,7 @@ it("blocks installation remotely and preserves errors for a retry", async () => 
 it("shows a catalog error and retries without remounting the Plugin Hub", async () => {
   const list = vi.fn().mockRejectedValueOnce(new Error("Catalog unavailable")).mockResolvedValueOnce([sandbox]);
   render(<PluginHub {...hubProps()} marketplace={{ list, install: vi.fn() }} />);
-  fireEvent.click(screen.getByRole("button", { name: "Marketplace" }));
+  fireEvent.click(screen.getByRole("button", { name: "Browse Marketplace" }));
   expect(await screen.findByRole("alert")).toHaveTextContent("Catalog unavailable");
   fireEvent.click(screen.getByRole("button", { name: "Retry" }));
   expect(await screen.findByRole("button", { name: "Details for Notes Panel" })).toBeInTheDocument();
@@ -105,7 +128,7 @@ it("does not start a second install while the selected release is downloading", 
   const install = vi.fn(() => downloading);
   const props = hubProps();
   render(<PluginHub {...props} marketplace={{ list: vi.fn().mockResolvedValue([sandbox]), install }} marketplaceCanInstall />);
-  fireEvent.click(screen.getByRole("button", { name: "Marketplace" }));
+  fireEvent.click(screen.getByRole("button", { name: "Browse Marketplace" }));
   fireEvent.click(await screen.findByRole("button", { name: "Details for Notes Panel" }));
   const detail = screen.getByRole("region", { name: "Notes Panel" });
   const button = within(detail).getByRole("button", { name: "Install" });
@@ -114,7 +137,7 @@ it("does not start a second install while the selected release is downloading", 
   expect(install).toHaveBeenCalledTimes(1);
   expect(button).toBeDisabled();
   expect(within(detail).getByRole("button", { name: "Back to Marketplace" })).toBeDisabled();
-  finish();
+  await act(async () => finish());
   expect(await within(detail).findByRole("button", { name: "Installed" })).toBeDisabled();
 });
 
@@ -124,7 +147,7 @@ it("puts one package in every applicable facet and preserves its facet, search, 
     contributions: ["ui", "harness", "skill", "theme", "provider", "mcp"] as const,
   };
   render(<PluginHub {...hubProps()} marketplace={{ list: vi.fn().mockResolvedValue([sandbox, legacy, skills, mixed]), install: vi.fn() }} />);
-  fireEvent.click(screen.getByRole("button", { name: "Marketplace" }));
+  fireEvent.click(screen.getByRole("button", { name: "Browse Marketplace" }));
   await screen.findByRole("button", { name: "Details for Workbench Suite" });
   const facets = screen.getByRole("group", { name: "Marketplace contributions" });
   expect(within(facets).getByRole("button", { name: "All" })).toHaveAttribute("aria-pressed", "true");
@@ -164,7 +187,7 @@ it("renders the reviewed README inline without loading images, activating links,
       "[Project website](https://invalid.example/)\n\n<img src='https://invalid.example/pixel.png'>",
   };
   render(<PluginHub {...hubProps()} marketplace={{ list: vi.fn().mockResolvedValue([withReadme]), install: vi.fn() }} />);
-  fireEvent.click(screen.getByRole("button", { name: "Marketplace" }));
+  fireEvent.click(screen.getByRole("button", { name: "Browse Marketplace" }));
   fireEvent.click(await screen.findByRole("button", { name: "Details for Notes Panel" }));
   const readme = screen.getByRole("region", { name: "README" });
   expect(within(readme).getByRole("heading", { name: "Quick start" })).toBeVisible();
@@ -172,4 +195,199 @@ it("renders the reviewed README inline without loading images, activating links,
   expect(within(readme).getByText("Screenshot")).toBeVisible();
   expect(within(readme).getByText("Project website")).toBeVisible();
   expect(readme.querySelector("a, img")).toBeNull();
+});
+
+function mockNativeDialog() {
+  for (const [method, open] of [["showModal", true], ["close", false]] as const) {
+    Object.defineProperty(HTMLDialogElement.prototype, method, {
+      configurable: true, value(this: HTMLDialogElement) { this.open = open; },
+    });
+  }
+}
+
+const githubListing = { ...sandbox, id: "duya-official.github", publisher: "duya-official", name: "GitHub",
+  kind: "skill-pack" as const, readme: "# GitHub\n\nReview pull requests." };
+
+async function openGitHubMarketplace(remoteMcp: NonNullable<React.ComponentProps<typeof PluginHub>["remoteMcp"]>) {
+  const install = vi.fn().mockResolvedValue(undefined);
+  render(<PluginHub {...hubProps()} marketplace={{ list: vi.fn().mockResolvedValue([githubListing]), install }}
+    marketplaceCanInstall remoteMcp={remoteMcp} />);
+  fireEvent.click(screen.getByRole("button", { name: "Browse Marketplace" }));
+  fireEvent.click(await screen.findByRole("button", { name: "Details for GitHub" }));
+  return { install, app: within(screen.getByRole("region", { name: "Apps" })) };
+}
+
+it("opens first OAuth directly on install and exposes scoped tools, accounts and permissions", async () => {
+  mockNativeDialog();
+  let finish!: () => void;
+  let connected = false;
+  const connect = vi.fn(() => new Promise<void>(resolve => {
+    finish = () => { connected = true; resolve(); };
+  }));
+  const list = vi.fn(async () => ({
+    presets: [{ id: "github", browserLogin: true }],
+    accounts: [
+      { id: "other", preset: "other", label: "Other account", state: "connected" as const, auth: "oauth" as const,
+        tools: [{ name: "other_tool" }] },
+      ...(connected ? [{ id: "github-1", preset: "github", label: "GitHub", state: "connected" as const, auth: "oauth" as const,
+        tools: [{ name: "pull_request_read", description: "Read a pull request." }] }] : []),
+    ],
+  }));
+  const { install, app } = await openGitHubMarketplace({ list, connect, reconnect: vi.fn(), disconnect: vi.fn() });
+  fireEvent.click(screen.getByRole("button", { name: "Install", exact: true }));
+  const dialog = within(await screen.findByRole("dialog", { name: "Connect GitHub" }));
+  expect(connect).toHaveBeenCalledExactlyOnceWith({ preset: "github", label: "GitHub" });
+  expect(dialog.queryByLabelText(/account label/i)).not.toBeInTheDocument();
+  expect(dialog.getByRole("status")).toHaveTextContent("Waiting for GitHub authorization");
+  expect(dialog.queryByRole("button", { name: /access token|without connecting|browser/i })).not.toBeInTheDocument();
+  expect(install).not.toHaveBeenCalled();
+  await act(async () => finish());
+  await waitFor(() => expect(install).toHaveBeenCalledExactlyOnceWith("duya-official.github", "1.0.0"));
+  await waitFor(() => expect(app.getByRole("button", { name: "View GitHub tools" })).toHaveTextContent("Connected"));
+  fireEvent.click(app.getByRole("button", { name: "View GitHub tools" }));
+  const tools = within(await screen.findByRole("dialog", { name: "GitHub App" }));
+  expect(tools.getByText("pull_request_read")).toBeVisible();
+  expect(tools.getByText("Read a pull request.")).toBeVisible();
+  expect(tools.queryByText("other_tool")).not.toBeInTheDocument();
+  fireEvent.click(tools.getByRole("button", { name: "Close" }));
+  fireEvent.click(app.getByRole("button", { name: "GitHub options" }));
+  fireEvent.click(await screen.findByRole("menuitem", { name: "Manage accounts" }));
+  const accounts = within(await screen.findByRole("dialog", { name: "Connected accounts" }));
+  expect(accounts.getByRole("button", { name: "Manage account GitHub" })).toBeVisible();
+  expect(accounts.queryByText("Other account")).not.toBeInTheDocument();
+  fireEvent.click(accounts.getByRole("button", { name: "Connect another account" }));
+  expect(await screen.findByLabelText("Account label (optional)")).toHaveAttribute("placeholder", "GitHub 2");
+  expect(connect).toHaveBeenCalledTimes(1);
+  fireEvent.click(within(screen.getByRole("dialog", {name: "Connect GitHub"})).getByRole("button", {name: "Close"}));
+  fireEvent.click(within(screen.getByRole("dialog", {name: "Connected accounts"})).getByRole("button", {name: "Close"}));
+  fireEvent.click(app.getByRole("button", { name: "GitHub options" }));
+  fireEvent.click(await screen.findByRole("menuitem", { name: "Manage permissions" }));
+  expect(within(await screen.findByRole("dialog", { name: "Permissions" })).getByText("Read-only tools")).toBeVisible();
+});
+
+it("can install after a failed login and connect later from the app", async () => {
+  mockNativeDialog();
+  const connect = vi.fn().mockRejectedValueOnce(new Error("user declined")).mockResolvedValueOnce(undefined);
+  const list = vi.fn(async () => ({ presets: [{ id: "github", browserLogin: true }], accounts: [] }));
+  const { install, app } = await openGitHubMarketplace({ list, connect, reconnect: vi.fn(), disconnect: vi.fn() });
+  fireEvent.click(screen.getByRole("button", { name: "Install", exact: true }));
+  const dialog = within(await screen.findByRole("dialog", { name: "Connect GitHub" }));
+  await dialog.findByRole("alert");
+  expect(install).not.toHaveBeenCalled();
+  fireEvent.click(dialog.getByRole("button", { name: "Continue without connecting" }));
+  await waitFor(() => expect(install).toHaveBeenCalledTimes(1));
+  fireEvent.click(app.getByRole("button", { name: "GitHub options" }));
+  fireEvent.click(await screen.findByRole("menuitem", { name: "Manage accounts" }));
+  await act(async () => fireEvent.click(await screen.findByRole("button", { name: "Connect GitHub" })));
+  await waitFor(() => expect(connect).toHaveBeenCalledTimes(2));
+  expect(install).toHaveBeenCalledTimes(1);
+});
+
+it("does not show an actionable connection on a host without the connector port", async () => {
+  const github = { ...sandbox, id: "duya-official.github", publisher: "duya-official", name: "GitHub", kind: "skill-pack" as const };
+  const marketplace = { list: vi.fn().mockResolvedValue([github]), install: vi.fn() };
+  const props = hubProps();
+  const view = render(<PluginHub {...props} marketplace={marketplace} />);
+  fireEvent.click(screen.getByRole("button", { name: "Browse Marketplace" }));
+  fireEvent.click(await screen.findByRole("button", { name: "Details for GitHub" }));
+  const apps = within(screen.getByRole("region", { name: "Apps" }));
+  expect(apps.queryByRole("button")).not.toBeInTheDocument();
+  expect(apps.getByText(/Duya Desktop with a local Kernel/)).toBeVisible();
+  view.rerender(<PluginHub {...props} marketplace={marketplace} connected={false} remoteMcpNeedsConnection />);
+  expect(apps.getByText("Connect to the local Kernel before adding a GitHub account.")).toBeVisible();
+  expect(screen.getByRole("button", {name: "Connect to Kernel"})).toBeVisible();
+});
+
+it("uses the local skill rows with descriptions and loads remaining entries on demand", async () => {
+  const listSkills = vi.fn().mockResolvedValueOnce({ total: 6, items: Array.from({length: 5}, (_, i) =>
+    ({ key: `skill-${i}`, name: `Skill ${i}`, description: `Description for skill ${i}.` })) })
+    .mockResolvedValueOnce({total: 6, items: [{ key: "last", name: "Last skill", description: "The last description." }]});
+  const readSkill = vi.fn();
+  const pdf = { ...sandbox, name: "PDF", id: "acme.pdf", kind: "skill-pack" as const };
+  render(<PluginHub {...hubProps()} marketplace={{ list: vi.fn().mockResolvedValue([pdf]), install: vi.fn(), listSkills, readSkill }} />);
+  fireEvent.click(screen.getByRole("button", { name: "Browse Marketplace" }));
+  fireEvent.click(await screen.findByRole("button", { name: "Details for PDF" }));
+  const preview = await screen.findByRole("button", { name: "Preview Skill 0" });
+  expect(within(preview).getByText("Description for skill 0.")).toBeVisible();
+  expect(readSkill).not.toHaveBeenCalled();
+  expect(screen.queryByText("The last description.")).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "Show more (1)" }));
+  expect(await screen.findByText("The last description.")).toBeVisible();
+  expect(screen.getByText("Description for skill 0.")).toBeVisible();
+  expect(listSkills.mock.calls).toEqual([["acme.pdf", "1.0.0", 0], ["acme.pdf", "1.0.0", 5]]);
+});
+
+it("shows only mounted services in MCP and manages accounts in installed GitHub settings", async () => {
+  mockNativeDialog();
+  const id = "duya-connection-" + "a".repeat(24);
+  const list = vi.fn(async () => ({ presets: [{ id: "github", browserLogin: true }], accounts: [
+    { id, preset: "github", label: "Work", state: "connected" as const, auth: "oauth" as const,
+      tools: [{name:"pull_request_read", description:"Read a pull request."}, {name:"not_mounted"}] },
+    { id: "other-account", preset: "github", label: "Offline", state: "unavailable" as const, auth: "oauth" as const },
+  ] }));
+  const connect = vi.fn();
+  render(<PluginHub {...hubProps()} initialCategory="mcp"
+    plugins={[{ id: "duya-official.github", name: "GitHub", enabled: true }]}
+    loadMcp={async () => [{id, mounted: true, toolNames: ["pull_request_read", "list_branches"]}]}
+    remoteMcp={{ list, connect, reconnect: vi.fn(), disconnect: vi.fn() }} />);
+  fireEvent.click(await screen.findByRole("button", { name: "Details for GitHub · Work" }));
+  const mcp = within(await screen.findByRole("dialog", { name: "GitHub · Work" }));
+  expect(mcp.getByText("pull_request_read")).toBeVisible();
+  expect(mcp.getByText("Read a pull request.")).toBeVisible();
+  expect(mcp.getByText("List branches in a repository.")).toBeVisible();
+  expect(mcp.queryByText("not_mounted")).not.toBeInTheDocument();
+  expect(mcp.getByRole("group", { name: "MCP tools" })).toHaveTextContent("Read 2");
+  expect(screen.queryByText("Add an account")).not.toBeInTheDocument();
+  expect(screen.queryByText("Offline")).not.toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: "GitHub options" })).not.toBeInTheDocument();
+  fireEvent.click(mcp.getByRole("button", { name: "Close" }));
+  fireEvent.click(screen.getByRole("button", { name: "Plug-ins", exact: true }));
+  fireEvent.click(await screen.findByRole("button", { name: "Details for GitHub" }));
+  fireEvent.click(screen.getByRole("button", { name: "GitHub options" }));
+  fireEvent.click(await screen.findByRole("menuitem", { name: "Manage accounts" }));
+  const accounts = within(await screen.findByRole("dialog", { name: "Connected accounts" }));
+  expect(accounts.getByRole("button", { name: "Manage account Work" })).toBeVisible();
+  expect(accounts.getByRole("button", { name: "Connect another account" })).toBeVisible();
+  expect(connect).not.toHaveBeenCalled();
+});
+
+it("updates the legacy GitHub package as an app without a Skills section or a new login", async () => {
+  const install = vi.fn().mockResolvedValue(undefined);
+  const connect = vi.fn();
+  const listSkills = vi.fn();
+  const list = vi.fn(async () => ({ presets: [{ id: "github", browserLogin: true }], accounts: [
+    { id: "work", preset: "github", label: "Work", auth: "oauth" as const, state: "connected" as const },
+  ] }));
+  const item = { ...githubListing, kind: "connector" as const, version: "0.2.0", installedVersion: "0.1.0",
+    contributions: ["mcp" as const] };
+  render(<PluginHub {...hubProps()} marketplace={{ list: vi.fn().mockResolvedValue([item]), listSkills, install }}
+    marketplaceCanInstall remoteMcp={{ list, connect, reconnect: vi.fn(), disconnect: vi.fn() }} />);
+  fireEvent.click(screen.getByRole("button", { name: "Browse Marketplace" }));
+  fireEvent.click(await screen.findByRole("button", { name: "Details for GitHub" }));
+  const detail = within(screen.getByRole("region", { name: "GitHub", exact: true }));
+  expect(detail.getByRole("region", { name: "Apps" })).toBeVisible();
+  expect(detail.queryByRole("region", { name: "Skills" })).not.toBeInTheDocument();
+  fireEvent.click(detail.getByRole("button", { name: "Update", exact: true }));
+  await waitFor(() => expect(install).toHaveBeenCalledExactlyOnceWith("duya-official.github", "0.2.0"));
+  expect(listSkills).not.toHaveBeenCalled();
+  expect(connect).not.toHaveBeenCalled();
+});
+
+it("uses the host ClickUp account sign-in before installing its manifest-only marketplace package", async () => {
+  mockNativeDialog();
+  const clickup = { ...sandbox, id: "duya-official.clickup", publisher: "duya-official", name: "ClickUp",
+    kind: "connector" as const, contributions: ["mcp" as const] };
+  const connect = vi.fn().mockResolvedValue(undefined);
+  const install = vi.fn().mockResolvedValue(undefined);
+  render(<PluginHub {...hubProps()} marketplace={{ list: vi.fn().mockResolvedValue([clickup]), install }}
+    marketplaceCanInstall remoteMcp={{
+      list: vi.fn().mockResolvedValue({ presets: [{ id: "clickup", browserLogin: true }], accounts: [] }),
+      connect, reconnect: vi.fn(), disconnect: vi.fn(),
+    }} />);
+  fireEvent.click(screen.getByRole("button", { name: "Browse Marketplace" }));
+  fireEvent.click(await screen.findByRole("button", { name: "Details for ClickUp" }));
+  fireEvent.click(screen.getByRole("button", { name: "Install", exact: true }));
+  await waitFor(() => expect(install).toHaveBeenCalledExactlyOnceWith(clickup.id, clickup.version));
+  expect(connect.mock.calls[0]?.[0]).toMatchObject({ preset: "clickup" });
+  expect(connect.mock.invocationCallOrder[0]).toBeLessThan(install.mock.invocationCallOrder[0]!);
 });

@@ -1,5 +1,5 @@
 import { expect, it, vi } from "vitest";
-import type { CapabilityGrant, ChannelMessage } from "@duya-ai/protocol";
+import type { CapabilityGrant, ChannelMessage, StateEntryRecord } from "@duya-ai/protocol";
 import type { CodingControlState } from "../../protocol.js";
 import type { RuntimeHandle } from "../shared.js";
 import { createCodingActor } from "./actor.js";
@@ -64,9 +64,10 @@ function assignment(seq: number, taskId: string, profile?: unknown): ChannelMess
   } as ChannelMessage;
 }
 
-function workerRuntime(initial: CodingControlState, grants: CapabilityGrant[] | (() => CapabilityGrant[])) {
+function workerRuntime(initial: CodingControlState, grants: CapabilityGrant[] | (() => CapabilityGrant[]),
+  restored: StateEntryRecord[] = []) {
   let state = initial;
-  const entries: Record<string, unknown>[] = [];
+  const entries = [...restored];
   const send = vi.fn(async () => ({}));
   const invoke = vi.fn(async (_resource: string) => ({ call_id: "reply", output: {
     content: [{ type: "text", text: "Reviewed" }], stopReason: "end_turn",
@@ -74,15 +75,17 @@ function workerRuntime(initial: CodingControlState, grants: CapabilityGrant[] | 
   } }));
   const runtime = {
     actorId: "worker", get state() { return state; }, extensions: [], resources: { list: async () => [] },
-    mounts: [], kernel: { invoke, actors: { send, capabilities: async () => typeof grants === "function" ? grants() : grants } },
+    entries, mounts: [], kernel: { invoke, actors: { send, capabilities: async () => typeof grants === "function" ? grants() : grants } },
     readEntries: async () => entries,
     parkWithOutcome: async () => ({ status: "parked" }),
     commit: async (patch: { controlState?: CodingControlState; appendEntries?: Record<string, unknown>[] }) => {
       if (patch.controlState) state = structuredClone(patch.controlState);
-      for (const entry of patch.appendEntries ?? []) entries.push({ ...entry, entry_id: entry.entryId ?? String(entries.length) });
+      for (const entry of patch.appendEntries ?? []) {
+        entries.push({ ...entry, entry_id: entry.entryId ?? String(entries.length) } as StateEntryRecord);
+      }
     },
   };
-  return { get state() { return state; }, rt: runtime as unknown as RuntimeHandle<CodingControlState>, invoke, send };
+  return { get state() { return state; }, rt: runtime as unknown as RuntimeHandle<CodingControlState>, invoke, send, entries };
 }
 
 it("pins the authenticated spawn profile across later jobs and checkpoint recovery", async () => {
@@ -94,7 +97,7 @@ it("pins the authenticated spawn profile across later jobs and checkpoint recove
   expect(first.invoke.mock.calls.map(call => call[0])).toEqual(["/models/worker-model"]);
   expect(first.state.delegatedTask).toMatchObject({ taskId: "task-one", modelProfile: "worker-model" });
   const restarted = createCodingActor(options);
-  const next = workerRuntime(JSON.parse(JSON.stringify(first.state)), grants);
+  const next = workerRuntime(JSON.parse(JSON.stringify(first.state)), grants, first.entries);
   await restarted.onMessage(assignment(2, "task-two"), next.rt);
   expect(next.invoke.mock.calls.map(call => call[0])).toEqual(["/models/worker-model"]);
   expect(next.state.delegatedTask).toMatchObject({ taskId: "task-two", modelProfile: "worker-model" });
@@ -165,7 +168,7 @@ it("persists a rejected initial profile so even a follow-up after restart cannot
   expect(first.invoke).not.toHaveBeenCalled();
   expect(first.state.delegatedTask?.modelProfileRejected).toBe(true);
   const restarted = createCodingActor(opts);
-  const next = workerRuntime(JSON.parse(JSON.stringify(first.state)), grants);
+  const next = workerRuntime(JSON.parse(JSON.stringify(first.state)), grants, first.entries);
   await restarted.onMessage(assignment(2, "followup"), next.rt);
   expect(next.invoke).not.toHaveBeenCalled();
   expect(next.state.delegatedTask?.modelProfileRejected).toBe(true);
@@ -174,4 +177,64 @@ it("persists a rejected initial profile so even a follow-up after restart cannot
       task_id: "followup", status: "failed", summary: expect.stringContaining("Invalid explicit"),
     }) }),
   }));
+});
+
+const recoveryChild = "act_01M9AYKGZ7HTJQPPVWV3N8E35V";
+const failedChild = { task_id: "review-task", status: "failed", failure_code: "EFFECT_UNKNOWN", summary: "Lost receipt",
+  changed_files: [], verification: [], artifacts: [], open_questions: [] };
+
+it("wakes an idle supervisor with one verified failure and sends the cause to its model", async () => {
+  const actor = createCodingActor({ tools: [] });
+  const owner = workerRuntime({ ...actor.initialState(), childAgents: {
+    [recoveryChild]: { name: "Reviewer", role: "reviewer", taskId: "review-task", mode: "reusable" },
+  } }, [modelGrant("/models/*")]);
+  const report = {
+    seq: 7, priority: "normal", sender: { kind: "actor", id: recoveryChild },
+    idempotency_key: "subagent-result:review-task", correlation_id: "review-task",
+    payload: { kind: "coding.subagent_result", result: failedChild },
+  } as ChannelMessage;
+  await actor.onMessage(report, owner.rt);
+  expect(actor.hasIdleWork?.(owner.rt)).toBe(true);
+  await actor.onMessage({ ...report, seq: 8 }, owner.rt);
+  expect(owner.entries.filter(entry => entry.kind === "coding.subagent_report")).toHaveLength(1);
+  expect(await actor.runIdleWork?.(owner.rt, async () => false)).toBe(false);
+  expect(owner.invoke).not.toHaveBeenCalled();
+  expect(await actor.runIdleWork?.(owner.rt, async () => true)).toBe(true);
+  expect(owner.invoke).toHaveBeenCalledTimes(1);
+  expect(JSON.stringify(owner.invoke.mock.calls)).toContain("EFFECT_UNKNOWN");
+  expect(JSON.stringify(owner.invoke.mock.calls)).toContain("reuse_if_available");
+  expect(actor.hasIdleWork?.(owner.rt)).toBe(false);
+});
+
+it("recovers a terminal child without requiring the child to send a report; ignores spoofed exits", async () => {
+  const actor = createCodingActor({ tools: [] });
+  const owner = workerRuntime({ ...actor.initialState(), childAgents: {
+    [recoveryChild]: { role: "worker", taskId: "review-task", mode: "one_shot" },
+  } }, []);
+  owner.rt.kernel.actors.entries = vi.fn(async () => ({ entries: [{ kind: "coding.subagent_result", data: failedChild }] })) as never;
+  const exit = {
+    seq: 13, priority: "control", sender: { kind: "system", id: "kernel" },
+    idempotency_key: `child_exited:${recoveryChild}`,
+    payload: { kind: "child_exited", child_actor_id: recoveryChild, status: "FAILED" },
+  } as ChannelMessage;
+  await actor.onMessage({ ...exit, sender: { kind: "actor", id: "untrusted" } }, owner.rt);
+  expect(actor.hasIdleWork?.(owner.rt)).toBe(false);
+  await actor.onMessage(exit, owner.rt);
+  const report = owner.entries.find(entry => entry.kind === "coding.subagent_report");
+  expect(report?.data).toMatchObject({ continuation: "replacement_if_safe", failure_code: "EFFECT_UNKNOWN" });
+  expect(actor.hasIdleWork?.(owner.rt)).toBe(true);
+});
+
+it("records failures from a recovery assignment without waking another retry", async () => {
+  const actor = createCodingActor({ tools: [] });
+  const owner = workerRuntime({ ...actor.initialState(), childAgents: {
+    [recoveryChild]: { role: "worker", taskId: "review-task", mode: "reusable", triageAssignment: true },
+  } }, []);
+  await actor.onMessage({
+    seq: 7, priority: "normal", sender: { kind: "actor", id: recoveryChild },
+    idempotency_key: "subagent-result:review-task", correlation_id: "review-task",
+    payload: { kind: "coding.subagent_result", result: failedChild },
+  } as ChannelMessage, owner.rt);
+  expect(owner.entries.some(entry => entry.kind === "coding.subagent_report")).toBe(true);
+  expect(actor.hasIdleWork?.(owner.rt)).toBe(false);
 });

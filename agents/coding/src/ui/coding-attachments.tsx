@@ -185,7 +185,9 @@ export function DraftAttachments({ drafts, remove, disabled }: {
         ? <PdfAttachmentCard name={draft.name} bytes={draft.file.size} file={draft.file} zh={zh} />
         : draft.mimeType.startsWith("image/") ? <Preview file={draft.file} name={draft.name} />
           : <TextAttachmentCard name={draft.name} bytes={draft.file.size} file={draft.file} zh={zh} />}
-      <IconButton icon="close" disabled={disabled} label={zh ? "移除 " + draft.name : "Remove " + draft.name} onClick={() => remove(draft.key)} />
+      <span className={styles.draftRemove}>
+        <IconButton icon="close" disabled={disabled} label={zh ? "移除 " + draft.name : "Remove " + draft.name} onClick={() => remove(draft.key)} />
+      </span>
     </div>)}
   </div>;
 }

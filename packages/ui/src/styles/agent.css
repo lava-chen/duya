@@ -61,7 +61,7 @@
   .duya-diff span[data-diff="remove"] { color: var(--duya-danger, #b84242); }
   .duya-diff span:is([data-diff="hunk"],[data-diff="file"]) { color: var(--duya-accent); }
 
-  /* Floating composer card. */
+  /* Composer surface. */
   .duya-composer { display: flex; flex-direction: column; gap: var(--duya-space-2); min-inline-size: 0; }
   .duya-composer-above { display: flex; justify-content: center; }
   .duya-composer-card {
@@ -69,7 +69,6 @@
     padding: var(--duya-space-2) var(--duya-space-3);
     border: 1px solid var(--duya-border-subtle); border-radius: var(--duya-radius-composer);
     background: var(--duya-bg-elevated);
-    box-shadow: 0 1px 2px color-mix(in srgb, var(--duya-text-primary, #000) 8%, transparent);
   }
   .duya-composer-card:focus-within { border-color: color-mix(in srgb, var(--duya-text-secondary, #888) 60%, var(--duya-border-subtle)); }
   .duya-composer-card textarea {
@@ -128,6 +127,15 @@
   .duya-markdown-file-link {
     padding: 0; border: 0; background: transparent; font: inherit;
     cursor: pointer; text-decoration: underline; text-underline-offset: 2px;
+    text-align: start; overflow-wrap: anywhere;
   }
+  .duya-markdown-inline-code {
+    padding: .125em .25em; border-radius: var(--duya-radius-sm); background: var(--duya-bg-surface);
+    font-family: var(--duya-font-mono); font-size: .88em;
+  }
+  .duya-markdown-file-link .duya-markdown-inline-code {
+    padding: 0; background: transparent; color: inherit; font: inherit;
+  }
+  .duya-markdown-file-link:focus-visible { outline: 2px solid var(--duya-focus); outline-offset: 2px; }
   .duya-markdown :where(a, .duya-markdown-file-link) { color: var(--duya-link, var(--duya-accent)); text-underline-offset: 2px; }
 }

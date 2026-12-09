@@ -1,6 +1,23 @@
 @layer duya.plugin {
-  .drafts { display: flex; flex-wrap: wrap; gap: var(--duya-space-1); padding-inline: var(--duya-space-1); }
-  .draftItem { display: inline-flex; align-items: center; gap: var(--duya-space-1); min-inline-size: 0; max-inline-size: 100%; }
+  .drafts { display: flex; flex-wrap: wrap; gap: var(--duya-space-2); padding-inline: var(--duya-space-1); padding-block-start: var(--duya-space-1); }
+  .draftItem { position: relative; display: inline-flex; align-items: center; min-inline-size: 0; max-inline-size: 100%; }
+  .draftItem > .documentCard { padding-inline-end: calc(var(--duya-btn-icon-size) + var(--duya-space-1)); }
+  .draftRemove {
+    position: absolute; z-index: 1;
+    inset-block-start: calc(var(--duya-space-1) / -2);
+    inset-inline-end: calc(var(--duya-space-1) / -2);
+    display: grid;
+  }
+  .draftRemove > :global(.duya-icon-button) {
+    border-radius: var(--duya-radius-pill);
+    border: 1px solid var(--duya-bg-canvas);
+    color: var(--duya-on-accent);
+    background: light-dark(var(--duya-text-secondary), var(--duya-bg-elevated));
+  }
+  .draftRemove > :global(.duya-icon-button):hover:not(:disabled) {
+    background: light-dark(var(--duya-text-primary), var(--duya-bg-selected));
+  }
+  .draftRemove > :global(.duya-icon-button) > :global(.duya-icon) { --duya-icon-size: var(--duya-icon-size-sm); }
   .thumb { display: block; inline-size: calc(var(--duya-space-4) + var(--duya-btn-icon-size)); aspect-ratio: 1;
     object-fit: cover; border-radius: var(--duya-radius-control); }
   .selectable { position: relative; min-inline-size: 0; user-select: text; }

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Fedora PTY acceptance: build the CLI, then pass a local marketplace-v1.json."""
+"""Fedora PTY acceptance: build the CLI, then pass a local marketplace-v2.json."""
 import argparse
 import fcntl
 import json
@@ -64,7 +64,8 @@ def main() -> None:
     plugin_id = "duya-official.documents"
     documents = listings[plugin_id]
     github, theme = listings["duya-official.github"], listings["duya-official.theme-presets"]
-    assert documents["kind"] == github["kind"] == "skill-pack"
+    assert documents["kind"] == "skill-pack"
+    assert github["kind"] == "connector" and github["contributions"] == ["mcp"]
     assert theme["kind"] == "sandbox-view"
     version = documents["version"]
     cli = ["node", str(repo / "apps/cli/dist/index.js")]
@@ -92,7 +93,7 @@ def main() -> None:
         assert "migration required" not in results
         assert plugin_id in run("plugin", "marketplace", "list", "word")
         assert documents["publisher"] in run("plugin", "marketplace", "show", plugin_id)
-        assert "skill-pack" in run("plugin", "marketplace", "show", github["id"])
+        assert "connector" in run("plugin", "marketplace", "show", github["id"])
         assert "sandbox-view" in run("plugin", "marketplace", "show", theme["id"])
         print("PASS CLI lists exactly six installable plug-ins, including GitHub and Workbench themes details", flush=True)
 

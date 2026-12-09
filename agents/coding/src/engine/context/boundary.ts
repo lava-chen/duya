@@ -5,6 +5,13 @@ import { renderToolResultText } from "./observation-mask.js";
 
 /** Unmasked token estimate of one entry as it would appear in the view. */
 export function estimateEntryTokens(entry: StateEntryRecord): number {
+  if (entry.kind === "coding.subagent_report") {
+    const report = entry.data;
+    if (report && typeof report === "object" && !Array.isArray(report) &&
+        (report.status === "failed" || report.status === "budget_exhausted") && typeof report.summary === "string") {
+      return estimateTextTokens(report.summary.slice(0, 1200)) + 150;
+    }
+  }
   const data = entry.data as CodingStateEntryData | null;
   if (!data || typeof data !== "object") return 0;
   switch (data.kind) {

@@ -43,6 +43,7 @@ export interface PendingInteraction {
   toolCallId: string;
   toolName: string;
   payload: JsonValue;
+  background?: true;
 }
 
 export interface InteractionRequestedEntry extends CommonEntryEnvelope {
@@ -53,6 +54,14 @@ export interface InteractionRequestedEntry extends CommonEntryEnvelope {
   toolCallId: string;
   toolName: string;
   payload: JsonValue;
+  background?: true;
+}
+
+/** Closes a background request independently of the original tool receipt. */
+export interface BackgroundInteractionResolvedEntry extends CommonEntryEnvelope {
+  kind: "interaction.resolved";
+  id: string;
+  background: true;
 }
 
 export interface InteractionResponsePayload {

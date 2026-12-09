@@ -3,9 +3,30 @@ import { ipc, type DuyaHostApi } from "../shared/ipc-contract";
 
 const api: DuyaHostApi = {
   kernel: { getEndpoint: () => ipcRenderer.invoke(ipc.endpoint), restart: () => ipcRenderer.invoke(ipc.restart) },
+  modelCatalog: {
+    list: force => ipcRenderer.invoke(ipc.modelCatalog, force),
+    setEnabled: (key, enabled) => ipcRenderer.invoke(ipc.modelEnabled, key, enabled),
+    activate: id => ipcRenderer.invoke(ipc.modelActivate, id),
+  },
   marketplaceSkillMounts: () => ipcRenderer.invoke(ipc.marketplaceSkillMounts),
+  remoteMcp: {
+    list: () => ipcRenderer.invoke(ipc.remoteMcpList),
+    connect: input => ipcRenderer.invoke(ipc.remoteMcpConnect, input),
+    reconnect: (id, token) => ipcRenderer.invoke(ipc.remoteMcpReconnect, id, token),
+    setGitHubMode: (id, mode) => ipcRenderer.invoke(ipc.remoteMcpSetGitHubMode, id, mode),
+    disconnect: id => ipcRenderer.invoke(ipc.remoteMcpDisconnect, id),
+  },
   marketplace: { list: () => ipcRenderer.invoke(ipc.marketplaceList),
+    listSkills: (id, version, offset) => ipcRenderer.invoke(ipc.marketplaceListSkills, id, version, offset),
+    readSkill: (id, version, skill) => ipcRenderer.invoke(ipc.marketplaceReadSkill, id, version, skill),
     install: (id, version) => ipcRenderer.invoke(ipc.marketplaceInstall, id, version) },
+  skills: {
+    list: () => ipcRenderer.invoke(ipc.skillsList),
+    read: id => ipcRenderer.invoke(ipc.skillsRead, id),
+    open: (id, reveal) => ipcRenderer.invoke(ipc.skillsOpen, id, reveal),
+    uninstallPersonal: id => ipcRenderer.invoke(ipc.skillsUninstallPersonal, id),
+    setEnabled: (id, enabled) => ipcRenderer.invoke(ipc.skillsSetEnabled, id, enabled),
+  },
   dialog: { pickDirectory: () => ipcRenderer.invoke(ipc.pickDirectory) },
   shell: { openExternal: url => ipcRenderer.invoke(ipc.openExternal, url) },
   app: { getMeta: () => ipcRenderer.invoke(ipc.meta), setThemeSource: theme => ipcRenderer.invoke(ipc.theme, theme),

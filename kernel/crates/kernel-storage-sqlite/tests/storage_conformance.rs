@@ -59,6 +59,10 @@ fn spawn_and_activate(
         })
         .unwrap();
 
+    activate_actor(store, actor_id, now)
+}
+
+fn activate_actor(store: &SqliteStorage, actor_id: &str, now: i64) -> LeaseFence {
     let token = format!("tok-{actor_id}-1");
     let token_hash = sha256_hex(token.as_bytes());
     let claim = store
@@ -87,6 +91,80 @@ fn spawn_and_activate(
         connection_id: "conn-1".into(),
         now_ms: now + 20,
     }
+}
+
+#[test]
+fn grant_revocation_preserves_alternatives_and_denies_unconsumed_approval() {
+    use duya_protocol::{GrantPolicy, GrantSpec, TrapStatus};
+    let (_dir, store) = open_temp_store();
+    let grant = |policy| GrantSpec {
+        resource_pattern: "/fs".into(),
+        actions: vec!["write".into()],
+        policy,
+        constraints: Default::default(),
+        expires_at_ms: None,
+    };
+    spawn_and_activate(&store, "root", BudgetSpec::default(), 1_000);
+    let first = store.add_grant("root", grant(GrantPolicy::Allow), 1_030).unwrap();
+    let second = store.add_grant("root", grant(GrantPolicy::Allow), 1_031).unwrap();
+    store.create_actor(CreateActorParams {
+        actor_id: "child".into(),
+        parent_actor_id: Some("root".into()),
+        root_correlation_id: "corr-root".into(),
+        harness_spec: HarnessSpec::Template { name: "test".into() },
+        mounts: vec![],
+        environment: None,
+        grants: vec![grant(GrantPolicy::Ask)],
+        budget: BudgetSpec::default(),
+        supervision: SupervisionPolicy::default(),
+        metadata: json!({}),
+        max_consecutive_failures: 3,
+        now_ms: 1_040,
+    }).unwrap();
+    let child_grant = store.list_grants("child").unwrap().remove(0);
+    let fence = activate_actor(&store, "child", 1_050);
+    let mut invoke = BeginEffectParams {
+        fence,
+        idempotency_key: "write".into(),
+        resource: "/fs".into(),
+        action: "write".into(),
+        args: json!({"path": "/workspace/test"}),
+        side_effect: true,
+        budget_estimate: UsageTotals { invocations: 1, ..Default::default() },
+        ask_trap: true,
+        trap_kind: Some("permission_approval".into()),
+        trap_prompt: Some(json!({ "grant_id": child_grant.grant_id })),
+    };
+    let BeginEffectOutcome::TrapPending { trap_id } = store.begin_effect(invoke.clone()).unwrap() else {
+        panic!("expected permission approval");
+    };
+    store.resolve_trap(ResolveTrapParams {
+        trap_id,
+        decision: TrapDecision::Approve,
+        payload: None,
+        resolved_by: "client:test".into(),
+        now_ms: 1_080,
+    }).unwrap();
+
+    let outcome = store.revoke_grant("root", &first.grant_id, 1_090).unwrap();
+    assert_eq!(outcome.grants.len(), 1);
+    assert!(outcome.denied_traps.is_empty());
+    assert_eq!(store.list_grants("child").unwrap()[0].revoked_at_ms, None);
+
+    let outcome = store.revoke_grant("root", &second.grant_id, 1_100).unwrap();
+    assert_eq!(outcome.grants["child"], [child_grant.grant_id]);
+    assert_eq!(outcome.denied_traps[0].trap.status, TrapStatus::Denied);
+    assert_eq!(store.get_actor("child").unwrap().unwrap().reserved_usage.invocations, 0);
+
+    // A newly added grant has a different identity; it must not resurrect the
+    // old child grant or reuse the cancelled approval under the same effect key.
+    store.add_grant("root", grant(GrantPolicy::Allow), 1_110).unwrap();
+    let new_grant = store.add_grant("child", grant(GrantPolicy::Ask), 1_111).unwrap();
+    invoke.fence.now_ms = 1_120;
+    invoke.trap_prompt = Some(json!({ "grant_id": new_grant.grant_id }));
+    assert!(matches!(store.begin_effect(invoke).unwrap(),
+        BeginEffectOutcome::CachedError { error } if error.code == KernelErrorCode::TrapDenied));
+    assert_eq!(store.list_grants("child").unwrap()[0].revoked_at_ms, Some(1_100));
 }
 
 #[test]

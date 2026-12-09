@@ -1,3 +1,4 @@
+import type { CodingPlanInput } from "../../presentation/index.js";
 import type { MentionBinding, MentionSource } from "@duya/plugin/session";
 import type { CodingAttachmentDraft } from "../coding-attachments";
 import type { OpenSessionHandle } from "@duya/plugin/session";
@@ -96,18 +97,7 @@ export interface UiSidebarSectionRegistration {
   render(ctx: UiWorkbenchContext): ReactNode;
 }
 
-export interface UiRailActionRegistration {
-  readonly id: string;
-  readonly label: string;
-  readonly localizeLabel?: (locale: string) => string;
-  readonly icon?: IconName;
-  readonly order?: number;
-  /** Drawer page opened by this row. */
-  readonly pageId?: string;
-  /** Trailing badge, e.g. the number of changed files. */
-  readonly badge?: (ctx: UiWorkbenchContext) => ReactNode;
-  onSelect?(ctx: UiWorkbenchContext): Promise<void> | void;
-}
+export type UiRailActionRegistration = WorkbenchRailContribution<UiWorkbenchContext>;
 
 export interface UiShellRenderProps {
   readonly sidebarHost?: HostSidebar;
@@ -118,10 +108,14 @@ export interface UiShellRenderProps {
   readonly theme: UiThemeMode;
   readonly rawMode: boolean;
   readonly markdown: UiMarkdownService;
-  readonly newChat?: { readonly selectors: ReactNode; readonly pending: boolean; readonly mentionScope?: string; submit(text: string, attachments?: readonly CodingAttachmentDraft[], mentions?: readonly MentionBinding[]): Promise<boolean> };
+  readonly newChat?: { readonly selectors: ReactNode; readonly pending: boolean; readonly mentionScope?: string; readonly initialDraft?: { id: string; text: string }; submit(text: string, attachments?: readonly CodingAttachmentDraft[], mentions?: readonly MentionBinding[], model?: import("../workbench/runtime/models").NewSessionModel, plan?: CodingPlanInput): Promise<boolean> };
   readonly processJobSession?: ProcessJobSession;
   readonly permissionSession?: Pick<OpenSessionHandle<SessionProjection>, "actorId" | "approveTrap" | "denyTrap" | "readGrantPolicies" | "setGrantPolicies">;
   readonly composerCommands?: readonly {name:string; description:string; source?:string; argument?:string; run(argument:string):Promise<void>}[];
+  readonly onSetModelProfile?: (profileId: string) => Promise<void>;
+  readonly onSetThinkingLevel?: (effort: import("../workbench/runtime/models").ThinkingLevel) => Promise<void>;
+  readonly onLoadOlderEntries?: () => Promise<void>;
+  readonly onApprovePlan?: (revision: string) => Promise<void>;
   readonly onRunAgentCommand?: (name: string, argument: string) => Promise<void>;
   readonly onSend?: (text: string, attachments?: readonly CodingAttachmentDraft[], mentions?: readonly MentionBinding[]) => Promise<void> | void;
   readonly onSteer?: (text: string, attachments?: readonly CodingAttachmentDraft[], mentions?: readonly MentionBinding[]) => Promise<void> | void;

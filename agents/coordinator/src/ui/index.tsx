@@ -1,9 +1,11 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
+import { getSessionModelProfile, selectSessionModelProfile } from "@duya/agent-coding/presentation";
 import { MarkdownView } from "@duya/ui/agent";
-import { Button, Icon, IconButton } from "@duya/ui/primitives";
+import { Button, Icon, IconButton, Menu, MenuItem } from "@duya/ui/primitives";
 import { SplitPane } from "@duya/ui/workspace";
 import styles from "./coordinator.module.css";
+import { ProjectModelMenu } from "./project-model-menu.js";
 import { CoordinatorComposer } from "./coordinator-composer.js";
 import { NewProjectDialog } from "./new-project-dialog.js";
 import { buildProjectLaunch, coordinatorProjects, coordinatorProtocol, readProjectStyle, sameWorkspace, workspaceName, type ProjectStyle, type ProjectWorkspace } from "./project-launch.js";
@@ -118,6 +120,22 @@ export function CoordinatorProjectView({ host }: { host: HostContext }) {
     } catch (err) {
       host.notify(err instanceof Error ? err.message : String(err));
       return false;
+    } finally {
+      inFlight.current = false;
+      setSending(false);
+    }
+  };
+
+  const selectProjectModel = async (profileId: string) => {
+    const handle = handleRef.current;
+    if (!handle || handle.actorId !== activeId || inFlight.current || projection?.phase === "active") return;
+    inFlight.current = true;
+    setSending(true);
+    try {
+      await handle.allowSelectedModel?.(profileId);
+      await selectSessionModelProfile(handle, profileId, undefined, coordinatorProtocol);
+    } catch (error) {
+      host.notify(error instanceof Error ? error.message : String(error));
     } finally {
       inFlight.current = false;
       setSending(false);
@@ -252,33 +270,50 @@ export function CoordinatorProjectView({ host }: { host: HostContext }) {
         const el = event.currentTarget;
         following.current = el.scrollHeight - el.scrollTop - el.clientHeight < 48;
       }}>
-        {!timeline.length && <div className={styles.empty}>
-          <strong>{loadFailed ? t("Could not load the project", "无法加载项目") : loading || (activeId && !projection) ? t("Loading project…", "正在加载项目…")
-            : !activeId ? t("No project selected", "尚未打开项目") : t("What should we work on?", "想推进什么项目？")}</strong>
-          {!loading && !activeId && (canCreate
-            ? <Button type="button" onClick={() => setNewProjectOpen(true)}>{newProjectLabel}</Button>
-            : <p>{t("This host cannot create projects. Create a Coordinator session on the Kernel host.", "当前连接不支持新建项目。请在 Kernel 所在的设备上创建 Coordinator 会话。")}</p>)}
-        </div>}
-        {timeline.map(item => <article key={item.seq} className={styles.entry} data-kind={item.failure ? "error" : item.kind}>
-          {item.failure ? <>
-            <strong>{t("Planning failed", "规划失败")}{item.repeats > 1 && <span className={styles.repeats}> ×{item.repeats}</span>}</strong>
-            {/HTTP 400\b/u.test(item.message) && <p>{t("The model provider rejected the request (HTTP 400). Check the configured model and provider.", "模型服务拒绝了请求（HTTP 400）。请检查所选模型与服务配置。")}</p>}
-            <details><summary>{t("Technical details", "技术详情")}</summary><p>{item.message}</p></details>
-          </> : <MarkdownView source={item.message} />}
-          {item.options && item.options.length > 0 && <div className={styles.actions}>{item.options.map((option, index) =>
-            <button key={index} type="button" disabled={!projection || sending}
-              onClick={() => void sendPayload({ kind: "project.message", text: option })}>{option}</button>)}</div>}
-        </article>)}
+        <div className={styles.messageLane}>
+          {!timeline.length && <div className={styles.empty}>
+            <strong>{loadFailed ? t("Could not load the project", "无法加载项目") : loading || (activeId && !projection) ? t("Loading project…", "正在加载项目…")
+              : !activeId ? t("No project selected", "尚未打开项目") : t("What should we work on?", "想推进什么项目？")}</strong>
+            {!loading && !activeId && (canCreate
+              ? <Button type="button" onClick={() => setNewProjectOpen(true)}>{newProjectLabel}</Button>
+              : <p>{t("This host cannot create projects. Create a Coordinator session on the Kernel host.", "当前连接不支持新建项目。请在 Kernel 所在的设备上创建 Coordinator 会话。")}</p>)}
+          </div>}
+          {timeline.map(item => <article key={item.seq} className={styles.entry} data-coordinator-message={item.failure ? "error" : item.kind} data-kind={item.failure ? "error" : item.kind}>
+            {item.failure ? <>
+              <strong>{t("Planning failed", "规划失败")}{item.repeats > 1 && <span className={styles.repeats}> ×{item.repeats}</span>}</strong>
+              {/HTTP 400\b/u.test(item.message) && <p>{t("The model provider rejected the request (HTTP 400). Check the configured model and provider.", "模型服务拒绝了请求（HTTP 400）。请检查所选模型与服务配置。")}</p>}
+              <details><summary>{t("Technical details", "技术详情")}</summary><p>{item.message}</p></details>
+            </> : <MarkdownView source={item.message} />}
+            {item.options && item.options.length > 0 && <div className={styles.actions}>{item.options.map((option, index) =>
+              <button key={index} type="button" disabled={!projection || sending}
+                onClick={() => void sendPayload({ kind: "project.message", text: option })}>{option}</button>)}</div>}
+          </article>)}
+        </div>
       </div>
       <div className={styles.composerDock}>
-        <CoordinatorComposer value={input} onChange={value => {
-          if (activeId) setDrafts(current => ({ ...current, [activeId]: value }));
-        }}
-          onSubmit={text => void handleSubmit(text)}
-          label={t("Project instruction", "项目指令")}
-          submitLabel={t("Send", "发送")}
-          placeholder={t("Message Coordinator…", "给 Coordinator 发消息…")}
-          disabled={!projection || sending} />
+        <div className={styles.messageLane}>
+          {projection?.notice && <p role="status" className={styles.composerNotice}>{projection.notice.message}</p>}
+          <CoordinatorComposer value={input} onChange={value => {
+            if (activeId) setDrafts(current => ({ ...current, [activeId]: value }));
+          }}
+            onSubmit={text => void handleSubmit(text)}
+            label={t("Project instruction", "项目指令")}
+            submitLabel={t("Send", "发送")}
+            placeholder={t("Message Coordinator…", "给 Coordinator 发消息…")}
+            leading={host.openPluginCenter && projection ? (
+              <Menu label={t("Add context", "添加上下文")} icon="plus">
+                <MenuItem icon="plugin" onClick={() => host.openPluginCenter?.("mcp")}>
+                  {t("Manage MCP servers…", "管理 MCP 服务…")}
+                </MenuItem>
+              </Menu>
+            ) : undefined}
+            model={host.config?.models && projection?.actorId === activeId && (
+              <ProjectModelMenu key={activeId} config={host.config} zh={zh}
+                profile={getSessionModelProfile(projection) ?? "default"}
+                disabled={sending || projection.phase === "active"} select={selectProjectModel} />
+            )}
+            disabled={!projection || sending} />
+        </div>
       </div>
     </section>
   );

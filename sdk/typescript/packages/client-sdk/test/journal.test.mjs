@@ -66,3 +66,21 @@ test("captures the journal anchor before requesting entries and approvals", asyn
   });
   assert.deepEqual(calls, ["actor", "entries", "traps"]);
 });
+
+test("incremental actor snapshots do not skip capped entries", async () => {
+  const cursors = [];
+  const last = 1_220;
+  const initial = await readActorSnapshot({
+    actors: {
+      get: async () => ({actor:{last_journal_seq:5}}),
+      entries: async ({after_seq, limit}) => {
+        cursors.push(after_seq);
+        const end = Math.min(after_seq + limit, last);
+        return {actor_last_entry_seq:last, entries:Array.from({length:end-after_seq}, (_,idx)=>({entry_seq:after_seq+idx+1}))};
+      },
+    },
+    traps: {list: async () => ({traps:[]})},
+  },"actor",3);
+  assert.deepEqual(cursors,[3,503,1003]);
+  assert.deepEqual(initial.entries.entries.map(e=>e.entry_seq),Array.from({length:last-3},(_,i)=>i+4));
+});

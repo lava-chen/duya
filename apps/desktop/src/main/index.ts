@@ -3,12 +3,14 @@ import { join } from "node:path";
 import { registerHostIpc } from "./ipc";
 import { createKernelHost } from "./kernel-host";
 import { installMenu } from "./menu";
+import { desktopRemoteMcp } from "./remote-mcp";
 import { openWindow } from "./window";
 
 const binary = process.env.DUYA_KERNEL_BIN?.trim() || (app.isPackaged
   ? join(process.resourcesPath, "bin", "duya-kerneld")
   : join(__dirname, "../../../kernel/target/debug/duya-kerneld"));
 const kernel = createKernelHost(binary);
+const remoteMcp = desktopRemoteMcp(kernel);
 let window: BrowserWindow | undefined;
 let quitting = false;
 
@@ -22,7 +24,7 @@ else {
   app.on("second-instance", () => { if (app.isReady()) show(); });
   void app.whenReady().then(() => {
     installMenu();
-    registerHostIpc(() => window, kernel);
+    registerHostIpc(() => window, kernel, remoteMcp);
     show();
     app.on("activate", show);
   }).catch(error => { console.error("Could not start Duya:", error); app.exit(1); });
@@ -31,6 +33,6 @@ else {
     if (quitting) return;
     event.preventDefault();
     quitting = true;
-    void kernel.stop().finally(() => app.quit());
+    void remoteMcp.shutdown().catch(() => {}).then(() => kernel.stop()).finally(() => app.quit());
   });
 }

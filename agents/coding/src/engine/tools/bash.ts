@@ -18,18 +18,22 @@ function toFailure(err: unknown): ToolExecOutcome {
     kind: "done",
     ...(callId ? { callId } : {}),
     ok: false,
-    output: null,
+    output: err && typeof err === "object" && "code" in err && typeof err.code === "string"
+      ? { status: err.code === "CAPABILITY_DENIED" || err.code === "TRAP_DENIED" ? "denied" : "error", error_code: err.code }
+      : null,
     error: err instanceof Error ? err.message : String(err),
   };
 }
 
-function normalizeBashReply(output: unknown): { ok: boolean; output: unknown; error?: string } {
+export function normalizeBashReply(output: unknown): { ok: boolean; output: unknown; error?: string } {
   const out = (output ?? {}) as Partial<CodingBashOutput> & { job_id?: unknown; status?: unknown; detached?: unknown };
   if (typeof out.job_id === "string" && out.status === "running") {
-    return { ok: true, output: { job_id: out.job_id, status: "running", cursor: 0, ...(typeof out.detached === "boolean" ? { detached: out.detached } : {}) } };
+    return { ok: true, output: { job_id: out.job_id, status: "running", shell: "/bin/sh", cursor: 0, ...(typeof out.detached === "boolean" ? { detached: out.detached } : {}) } };
   }
-  if (out.exit_code === 0 && !out.timed_out) return { ok: true, output };
-  return { ok: false, output, error: out.timed_out ? "command timed out" : `exit code ${String(out.exit_code ?? "unknown")}` };
+  const status = out.timed_out ? "timed_out" : out.exit_code === 0 ? "succeeded" : "failed";
+  const result = { ...out, status, shell: "/bin/sh" };
+  if (status === "succeeded") return { ok: true, output: result };
+  return { ok: false, output: result, error: out.timed_out ? "command timed out" : `exit code ${String(out.exit_code ?? "unknown")}` };
 }
 
 export function createBashTool(defaultCwd = "/workspace"): ToolDefinition {
@@ -40,15 +44,16 @@ export function createBashTool(defaultCwd = "/workspace"): ToolDefinition {
     definition: {
       name: "bash",
       description:
-        "Execute a shell command inside the Kernel-confined workspace. With background=true, return a job ID immediately; use bash_status or bash_stop to manage it. Completion is visible in the session inbox.",
+        "Run a command with /bin/sh -c in the authorized workspace. Returns exit status and bounded stdout/stderr, or a job_id if a managed job is still running. Use bash_status, bash_wait, or bash_stop on that job ID.",
       inputSchema: {
         type: "object",
         properties: {
-          command: { type: "string", description: "Shell command passed to sh -c" },
-          cwd: { type: "string", description: `Mounted cwd (default ${defaultCwd})` },
-          timeoutMs: { type: "integer", description: "Optional timeout in ms" },
-          background: { type: "boolean", description: "Run as a managed background job" },
-        } satisfies Record<keyof CodingBashInput, { type: string; description: string }>,
+          command: { type: "string", minLength: 1, description: "Command passed to /bin/sh -c" },
+          cwd: { type: "string", description: "Absolute directory path in the authorized workspace (e.g. /workspace/src). Omit to use the session’s default working directory." },
+          timeoutMs: { type: "integer", minimum: 1, maximum: 3_600_000, description: "Maximum execution time in ms (default 60000)" },
+          waitMs: { type: "integer", minimum: 0, maximum: 10_000, description: "Time to wait before yielding a managed job ID (default 1500 ms, 0–10000). Does not stop the process." },
+          background: { type: "boolean", description: "Return a managed job ID immediately instead of waiting" },
+        } satisfies Record<keyof CodingBashInput, { type: string; description: string; minimum?: number; maximum?: number; minLength?: number }>,
         required: ["command"] satisfies Array<keyof CodingBashInput>,
       },
     },
@@ -56,10 +61,20 @@ export function createBashTool(defaultCwd = "/workspace"): ToolDefinition {
       return normalizeBashReply(reply.output);
     },
     async execute(input, ctx: ToolInvokeContext): Promise<ToolExecOutcome> {
-      const command = String(input.command ?? "");
+      if (typeof input.command !== "string" || !input.command.trim()) {
+        return { kind: "done", ok: false, output: null, error: "command must be a nonempty string" };
+      }
+      const command = input.command;
       const cwd = typeof input.cwd === "string" && input.cwd ? input.cwd : defaultCwd;
-      const timeoutMs = input.timeoutMs != null ? Number(input.timeoutMs) : 60_000;
+      const timeoutMs = input.timeoutMs ?? 60_000;
       const background = input.background === true;
+      if (typeof timeoutMs !== "number" || !Number.isSafeInteger(timeoutMs) || timeoutMs < 1 || timeoutMs > 3_600_000) {
+        return { kind: "done", ok: false, output: null, error: "timeoutMs must be an integer from 1 to 3600000" };
+      }
+      if (input.waitMs !== undefined &&
+          (typeof input.waitMs !== "number" || !Number.isSafeInteger(input.waitMs) || input.waitMs < 0 || input.waitMs > 10000)) {
+        return { kind: "done", ok: false, output: null, error: "waitMs must be an integer from 0 to 10000" };
+      }
       const args: Record<string, unknown> = {
         program: "/bin/sh",
         args: ["-c", command],
@@ -128,12 +143,33 @@ function integer(value: unknown, label: string, max: number): number {
   return value;
 }
 
+// Bound each model poll without skipping unread chunks. A chunk larger than
+// the whole page is clipped visibly; the next poll can still progress.
+function boundedLogPage<T extends { seq: number; text: string }>(chunks: readonly T[], cursor: number, limit: number) {
+  const kept: T[] = [];
+  let chars = 0;
+  let clipped = false;
+  for (const chunk of chunks) {
+    const length = JSON.stringify(chunk).length;
+    if (chars + length > limit) {
+      if (!kept.length) {
+        kept.push({ ...chunk, text: [...chunk.text].slice(-Math.max(1, Math.floor((limit - 96) / 6))).join("") });
+        clipped = true;
+      }
+      break;
+    }
+    kept.push(chunk);
+    chars += length;
+  }
+  return { chunks: kept, next_seq: kept.at(-1)?.seq ?? cursor, ...(clipped ? { chunk_truncated: true } : {}) };
+}
+
 export function createBashStatusTool(): ToolDefinition {
   return {
     readOnly: true,
     definition: {
       name: "bash_status",
-      description: "Read a job in this session and page through its logs. Pass the returned next_seq as cursor. A short wait only observes the job; it never stops it.",
+      description: "Read a job in this session and page through its logs. Pass the returned next_seq as cursor. If retry_next_turn is true, stop polling until a new turn. A short wait only observes the job; it never stops it.",
       inputSchema: {
         type: "object",
         properties: {
@@ -156,15 +192,55 @@ export function createBashStatusTool(): ToolDefinition {
           ctx.abortSignal?.throwIfAborted();
           const remaining = deadline - performance.now();
           if (status.status !== "running" || status.next_seq > cursor || status.log_gap || remaining <= 0) {
-            const { output, ...snapshot } = status;
-            // Output bytes come from the log cursor only, not from the terminal summary.
-            const result = output && typeof output === "object" && !Array.isArray(output)
-              ? { exit_code: output.exit_code, timed_out: output.timed_out }
-              : undefined;
-            return { kind: "done", ok: true, output: { job_id: id, ...snapshot, ...(result ? { result } : {}) } };
+            const { output, chunks: _chunks, ...snapshot } = status;
+            const terminal = output && typeof output === "object" && !Array.isArray(output) ? output : undefined;
+            const tail = (stream: JsonValue | undefined) => typeof stream === "string" ? [...stream].slice(-240).join("") : "";
+            const terminal_preview = terminal && cursor === 0
+              ? { stdout_tail: tail(terminal.stdout), stderr_tail: tail(terminal.stderr) } : undefined;
+            const page = boundedLogPage(status.chunks, cursor, Math.max(0, 3800 - JSON.stringify(terminal_preview ?? "").length));
+            const result = terminal ? { exit_code: terminal.exit_code, timed_out: terminal.timed_out,
+              duration_ms: terminal.duration_ms, output_incomplete: terminal.output_incomplete } : undefined;
+            return { kind: "done", ok: true, output: { job_id: id, page_from: cursor, ...snapshot, ...page,
+              ...(page.chunks.length === 0 ? { next_seq: snapshot.next_seq } : {}),
+              ...(terminal_preview ? { terminal_preview } : {}),
+              ...(result ? { result } : {}) } };
           }
           await sleep(Math.min(remaining, 100), undefined, { signal: ctx.abortSignal });
         }
+      } catch (err) {
+        ctx.abortSignal?.throwIfAborted();
+        return toFailure(err);
+      }
+    },
+  };
+}
+
+/** Opt in to continuing this turn when the exact owned job finishes. */
+export function createBashWaitTool(): ToolDefinition {
+  return {
+    definition: {
+      name: "bash_wait",
+      description: "Wait for one job owned by this session, then continue the current turn. Parks without polling or blocking the process. Do not use for jobs whose completion only needs an Inbox notice.",
+      inputSchema: { type: "object", properties: { job_id: jobIdSchema }, required: ["job_id"] },
+    },
+    async execute(input, ctx) {
+      try {
+        const id = jobId(input);
+        ctx.abortSignal?.throwIfAborted();
+        if (!ctx.kernel.readProcessJob) throw new Error("This Kernel does not support managed jobs");
+        // A non-owned job is rejected by the Kernel before a wait can be persisted.
+        const snapshot = await ctx.kernel.readProcessJob(id);
+        ctx.abortSignal?.throwIfAborted();
+        if (snapshot.status === "running") {
+          return { kind: "suspend", reason: "waiting_for_process_job", uiKind: "coding.wait_process", payload: { job_id: id } };
+        }
+        const payload = snapshot.output;
+        const result = payload && typeof payload === "object" && !Array.isArray(payload) ? payload : {};
+        return {
+          kind: "done", ok: snapshot.status === "succeeded",
+          output: { ...result, job_id: id, status: snapshot.status, cursor: 0, ...(snapshot.truncated ? { log_truncated: true } : {}) },
+          ...(snapshot.status !== "succeeded" ? { error: snapshot.error ?? `Shell job ${snapshot.status}.` } : {}),
+        };
       } catch (err) {
         ctx.abortSignal?.throwIfAborted();
         return toFailure(err);

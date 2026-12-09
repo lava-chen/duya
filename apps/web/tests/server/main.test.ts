@@ -1,5 +1,6 @@
+import { createHash } from "node:crypto";
 import { once } from "node:events";
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, it } from "vitest";
@@ -69,5 +70,44 @@ it("serves only the operator-selected, validated Marketplace catalog read-only",
   } finally {
     await new Promise<void>((resolve) => server.close(() => resolve()));
     await rm(directory, { recursive: true, force: true });
+  }
+});
+
+it("serves only verified skill documents through the read-only preview route", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "duya-web-skill-"));
+  const catalogFile = join(dir, "marketplace-v1.json");
+  const server = createWebServer(dir, catalogFile);
+  const id = "duya-official.pdf", version = "0.3.0";
+  const hash = (text: string) => createHash("sha256").update(text).digest("hex");
+  const md = "# PDF preview";
+  const index = JSON.stringify({ schemaVersion: 1,
+    manifest: { schemaVersion: 1, id, version, name: "PDF", assets: { skillsDir: "skills" }, marketplace: { publisher: "duya-official", kind: "skill-pack" } },
+    files: [{ path: "skills/pdf/SKILL.md", source: "docs/pdf.md", bytes: Buffer.byteLength(md), sha256: hash(md) }],
+  });
+  try {
+    await mkdir(join(dir, "docs"));
+    await writeFile(join(dir, "docs/pdf.md"), md);
+    await writeFile(join(dir, "docs/index.json"), index);
+    await writeFile(catalogFile, JSON.stringify({ schemaVersion: 1, id: "duya-official", name: "Official",
+      plugins: [{ id, version, name: "PDF", description: "PDF skill", publisher: "duya-official", kind: "skill-pack", availability: "installable",
+        artifact: { path: "docs/index.json", bytes: Buffer.byteLength(index), sha256: hash(index) } }],
+    }));
+    server.listen(0, "127.0.0.1");
+    await once(server, "listening");
+    const address = server.address();
+    if (!address || typeof address === "string") throw new Error("Server did not bind");
+    const url = `http://127.0.0.1:${address.port}/api/marketplace/skills?id=${id}&version=${version}`;
+    expect(await (await fetch(url)).json()).toEqual({ items: [{ key: "pdf", name: "pdf", description: "" }], total: 1 });
+    expect(await (await fetch(url + "&offset=1")).json()).toEqual({ items: [], total: 1 });
+    const remote = await fetch(url + "&skill=pdf");
+    expect(remote.headers.get("cross-origin-resource-policy")).toBe("same-origin");
+    expect(await remote.json()).toEqual(md);
+    expect((await fetch(url + "&skill=..%2Fpdf")).status).toBe(400);
+    expect((await fetch(url + "&source=https://example.com")).status).toBe(400);
+    expect((await fetch(url, { method: "POST" })).status).toBe(405);
+    expect((await fetch(url, { headers: { "sec-fetch-site": "cross-site" } })).status).toBe(403);
+  } finally {
+    await new Promise<void>(resolve => server.close(() => resolve()));
+    await rm(dir, { recursive: true, force: true });
   }
 });

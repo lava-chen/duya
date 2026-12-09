@@ -24,11 +24,15 @@
     line-height: var(--duya-field-line-height);
     padding: 3px var(--duya-row-pad-x);
   }
+  .duya-model-settings-actions { display: flex; align-items: center; justify-content: end; flex-wrap: wrap; gap: var(--duya-space-1); }
+  .duya-model-settings-actions input { flex: 1 1 8rem; min-inline-size: 0; }
   .duya-settings-choice { display: flex; align-items: center; justify-content: space-between; gap: var(--duya-space-2); }
   .duya-settings-control > * { min-inline-size: 0; max-inline-size: 100%; }
   .duya-settings-fields, .duya-settings-fields > label { display: grid; gap: 6px; }
   .duya-settings-fields { gap: 12px; }
   .duya-settings-fields :where(input, select) { min-inline-size: 0; }
+  .duya-settings-value { overflow-wrap: anywhere; text-align: end; }
+  .duya-settings-contributed { margin-block-start: var(--duya-space-4); }
   .duya-settings-actions { display: flex; justify-content: flex-end; gap: 8px; }
 }
 

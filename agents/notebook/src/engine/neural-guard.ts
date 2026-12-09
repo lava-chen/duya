@@ -15,7 +15,7 @@ export const SparseSpanSchema = z.strictObject({
   // Context is matched verbatim within the block and may consist of spaces.
   left_ctx: literalText.or(z.literal("")).optional(),
   right_ctx: literalText.or(z.literal("")).optional(),
-  category: z.enum(["inline_code", "latex", "ime", "grammar", "uncertain"]),
+  category: z.enum(["inline_code", "latex", "ime", "grammar", "uncertain", "expression"]),
 });
 export const SparseSpansSchema = z.array(SparseSpanSchema).min(1).max(8);
 export type SparseSpan = z.infer<typeof SparseSpanSchema>;
@@ -154,6 +154,11 @@ export function validateNeuralSpans(input: NeuralGuardInput): NeuralGuardResult 
         return reject("Invalid or unsupported inline math");
       }
       silent = standalone && preservesSimpleMath(expected_text, replacement.slice(1, -1));
+    } else if (category === "expression") {
+      const numbers = (text: string) => text.match(/[+-]?\p{N}+(?:[.,]\p{N}+)*(?:[%％])?/gu) ?? [];
+      if (JSON.stringify(numbers(expected_text)) !== JSON.stringify(numbers(replacement))) {
+        return reject("Expression rewrite changes numbers");
+      }
     } else if (category === "ime") {
       silent = isApprovedIme(expected_text, replacement, input.ime);
     }
@@ -163,7 +168,7 @@ export function validateNeuralSpans(input: NeuralGuardInput): NeuralGuardResult 
       to_offset: anchor.to,
       expected_text,
       replacement,
-      category: category === "ime" ? "typo" : markup ? category : "markdown",
+      category: category === "ime" ? "typo" : markup || category === "expression" ? category : "markdown",
     } });
   }
 

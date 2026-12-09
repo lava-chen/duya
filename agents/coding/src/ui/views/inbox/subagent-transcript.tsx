@@ -11,8 +11,8 @@ function Transcript({ handle, ctx }: { handle: Handle; ctx: UiWorkbenchContext }
   return <UiSessionTimeline projection={projection} theme={ctx.theme} rawMode={ctx.rawMode} />;
 }
 
-export function SubagentTranscript({ actorId, ctx, zh, back }: {
-  actorId: string; ctx: UiWorkbenchContext; zh: boolean; back(): void;
+export function SubagentTranscript({ actorId, ctx, zh, back, name, taskBrief }: {
+  actorId: string; ctx: UiWorkbenchContext; zh: boolean; back(): void; name?: string; taskBrief?: string;
 }) {
   const [handle, setHandle] = useState<Handle>();
   const [failed, setFailed] = useState(false);
@@ -35,8 +35,9 @@ export function SubagentTranscript({ actorId, ctx, zh, back }: {
   return <section aria-label={label}>
     <div className={styles.detailHeader}>
       <IconButton icon="back" autoFocus label={zh ? "返回后台任务" : "Back to background tasks"} onClick={back} />
-      <strong>{label}</strong>
+      <strong>{name || label}</strong>
     </div>
+    {taskBrief && <p className={styles.taskBrief}>{taskBrief}</p>}
     {handle ? <Transcript handle={handle} ctx={ctx} />
       : failed || !readSession ? <p role="alert">{zh ? "无法读取子 Agent 会话。" : "Could not read the subagent transcript."}</p>
       : <p role="status">{zh ? "正在读取会话…" : "Loading transcript…"}</p>}

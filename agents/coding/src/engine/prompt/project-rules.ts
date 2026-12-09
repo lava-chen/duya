@@ -27,7 +27,7 @@ export function projectRulePathsForWorkspace(cwd: string, roots: ReadonlyArray<s
 }
 
 /**
- * Loads scoped project rule files once at session initialization via Kernel `ctx.fs`.
+ * Loads the currently readable project rules through Kernel virtual FS.
  * Missing or unreadable paths are ignored so agents start cleanly in any sandbox.
  */
 export async function loadProjectRuleSnapshots(

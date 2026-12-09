@@ -113,6 +113,44 @@ describe("applyCodingOutputLimit (L0.5 admission)", () => {
     expect(artifact).toContain("line-50");
   });
 
+  it("does not write shell output to the workspace and preserves terminal evidence", async () => {
+    const { rt, written } = makeRuntime();
+    const result = await applyCodingOutputLimit({
+      toolCallId: "call_shell", toolName: "run_shell", ok: false,
+      output: { job_id: "job_abc", exit_code: 17, stdout: "a".repeat(7000) + "REAL_TAIL", stderr: "ERROR_TAIL" },
+    }, rt);
+    expect(result.output).toMatchObject({ job_id: "job_abc", exit_code: 17, preview_truncated: true, stderr: "ERROR_TAIL" });
+    expect(JSON.stringify(result.output)).toContain("REAL_TAIL");
+    expect(written.size).toBe(0);
+    expect(result.offloadedPath).toBeUndefined();
+  });
+
+  it("keeps terminal metadata after the turn shell preview budget is exhausted", async () => {
+    const { rt, written } = makeRuntime();
+    const narrowed = await applyCodingOutputLimit({
+      toolCallId: "after_budget", toolName: "bash", ok: false,
+      output: { job_id: "job_abc", exit_code: 17, stdout: "stdout", stderr: "stderr" },
+    }, rt, {}, 0);
+    expect(narrowed.output).toEqual({ job_id: "job_abc", exit_code: 17, stdout: "", stderr: "",
+      preview_truncated: true, preview_budget_exhausted: true });
+    expect(written.size).toBe(0);
+  });
+
+  it("does not skip unread cursor chunks when a turn budget limits polling", async () => {
+    const { rt, written } = makeRuntime();
+    const result = { toolCallId: "poll", toolName: "bash_status", ok: true,
+      output: { page_from: 10, next_seq: 12, chunks: [
+        { seq: 11, text: "a".repeat(80) }, { seq: 12, text: "b".repeat(150) },
+      ] } };
+    expect((await applyCodingOutputLimit(result, rt, {}, 155)).output).toMatchObject({
+      next_seq: 11, chunks: [result.output.chunks[0]], preview_truncated: true,
+    });
+    expect((await applyCodingOutputLimit(result, rt, {}, 5)).output).toMatchObject({
+      next_seq: 10, chunks: [], retry_next_turn: true,
+    });
+    expect(written.size).toBe(0);
+  });
+
   it.each(["read", "read_file", "grep", "search_files", "glob"])("exempts paged %s from secondary truncation", async (toolName) => {
     const { rt, written } = makeRuntime();
     const longText = Array.from({ length: 200 }, (_, i) => `${i + 1}: const x${i} = ${i};`).join("\n");

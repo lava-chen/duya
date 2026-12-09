@@ -1,7 +1,8 @@
-import { CodeBlock, FileBadge } from "./blocks";
+import { CodeBlock } from "./blocks";
 import React from "react";
 import ReactMarkdown, { defaultUrlTransform } from "react-markdown";
 import rehypeKatex from "rehype-katex";
+import remarkCjkFriendly from "remark-cjk-friendly/parseOnly";
 import remarkGfm from "remark-gfm";
 import remarkMath from "remark-math";
 
@@ -11,15 +12,6 @@ export interface MarkdownViewProps {
   inert?: boolean;
   resolveFileLink?: (href: string) => (() => void) | null | undefined;
   renderCodeFence?: (lang: string, code: string) => React.ReactNode;
-}
-
-const FILE_PATH = /^(?:\.{0,2}[\\/])?(?:[\w@.~-]+[\\/])*[\w@.~-]+(?:\.[A-Za-z][\w]{0,9})?$/;
-
-/** Inline code that reads as a path (a separator or a file extension) becomes a file badge. */
-function isFilePath(text: string) {
-  if (!text || text.length > 160 || /\s/.test(text)) return false;
-  if (!FILE_PATH.test(text)) return false;
-  return /[\\/]/.test(text) || /\.[A-Za-z][\w]{0,9}$/.test(text);
 }
 
 export function MarkdownView({
@@ -36,7 +28,7 @@ export function MarkdownView({
       <ReactMarkdown
         urlTransform={(url, key) => key === "href" && resolveFileLink?.(url) !== undefined
           ? url : defaultUrlTransform(url)}
-        remarkPlugins={[remarkGfm, remarkMath]}
+        remarkPlugins={[remarkGfm, remarkMath, remarkCjkFriendly]}
         rehypePlugins={[rehypeKatex]}
         components={{
           pre({ children }) {
@@ -63,13 +55,10 @@ export function MarkdownView({
                 </div>
               );
             }
-            if (isFilePath(rawCode)) {
-              return <FileBadge path={rawCode} />;
-            }
             return (
               <code
                 {...rest}
-                className="rounded bg-[var(--duya-bg-surface)] px-1 py-0.5 font-mono text-[0.88em] text-[var(--duya-text-primary)]"
+                className="duya-markdown-inline-code"
               >
                 {children}
               </code>

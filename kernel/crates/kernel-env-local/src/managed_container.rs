@@ -570,17 +570,20 @@ impl ManagedContainer {
                     let _ = stream.write_all(input.as_bytes()).await;
                 })
             });
-        let stdout = tokio::spawn(super::read_pipe(
+        let capture_stop = tokio_util::sync::CancellationToken::new();
+        let stdout = tokio::spawn(super::capture_pipe(
             child.stdout.take().map(super::ChildPipe::Out),
             "stdout",
             io.delta_tx.clone().filter(|_| req.stream),
             io.observe_output.clone(),
+            capture_stop.clone(),
         ));
-        let stderr = tokio::spawn(super::read_pipe(
+        let stderr = tokio::spawn(super::capture_pipe(
             child.stderr.take().map(super::ChildPipe::Err),
             "stderr",
             io.delta_tx.clone().filter(|_| req.stream),
             io.observe_output,
+            capture_stop.clone(),
         ));
         let wait = tokio::select! {
             status = child.wait() => status.map(|s| (s.code(), false)),
@@ -588,7 +591,8 @@ impl ManagedContainer {
                 let _ = child.kill().await;
                 guard.remove().await;
                 if let Some(stdin) = stdin { stdin.abort(); }
-                stdout.abort(); stderr.abort();
+                capture_stop.cancel();
+                let _ = tokio::join!(stdout, stderr);
                 return Err(KernelError::new(KernelErrorCode::Cancelled, "Managed container cancelled"));
             }
             _ = tokio::time::sleep(Duration::from_millis(wait_ms)) => {
@@ -602,11 +606,15 @@ impl ManagedContainer {
         }
         let (exit_code, timed_out) =
             wait.map_err(|err| unavailable(format!("Container wait failed: {err}")))?;
+        let (stdout, stderr) = super::drain_process_output(stdout, stderr, capture_stop).await;
         Ok(ProcessOutcome {
             exit_code,
             timed_out,
-            stdout: stdout.await.unwrap_or_default(),
-            stderr: stderr.await.unwrap_or_default(),
+            stdout: stdout.text,
+            stderr: stderr.text,
+            stdout_omitted_bytes: stdout.omitted_bytes,
+            stderr_omitted_bytes: stderr.omitted_bytes,
+            output_incomplete: stdout.incomplete || stderr.incomplete,
             duration_ms: start.elapsed().as_millis() as u64,
             sandbox: ProcessSandboxInfo {
                 backend: self.runtime.clone(),

@@ -1,3 +1,4 @@
+import { READ_ONLY_GIT_ENV } from "../tools/git-environment.js";
 import type { CapabilityGrant, GrantConstraints, GrantSpec } from "@duya-ai/protocol";
 
 export interface RoleRule {
@@ -11,18 +12,6 @@ export interface RolePolicy {
   readonly rules: readonly RoleRule[];
 }
 
-const safeGitEnv: Record<string, string> = {
-  GIT_CONFIG_NOSYSTEM: "1",
-  GIT_CONFIG_GLOBAL: "/dev/null",
-  GIT_CONFIG_COUNT: "2",
-  GIT_CONFIG_KEY_0: "core.fsmonitor",
-  GIT_CONFIG_VALUE_0: "false",
-  GIT_CONFIG_KEY_1: "core.hooksPath",
-  GIT_CONFIG_VALUE_1: "/dev/null",
-  GIT_OPTIONAL_LOCKS: "0",
-  GIT_PAGER: "cat",
-  GIT_TERMINAL_PROMPT: "0",
-};
 const readOnlyProcess: RoleRule = {
   resource: "/process",
   actions: ["run"],
@@ -36,8 +25,8 @@ const readOnlyProcess: RoleRule = {
     ],
     denied_args: ["-c", "--config-env", "--git-dir", "--work-tree", "--output", "--ext-diff", "--textconv", "--open-files-in-pager"],
     denied_arg_prefixes: ["-c", "--config-env", "--git-dir", "--work-tree", "--output", "--ext-diff", "--textconv", "--open-files-in-pager", "--exec", "--upload-pack", "--receive-pack"],
-    allowed_env_vars: Object.keys(safeGitEnv),
-    required_env_vars: safeGitEnv,
+    allowed_env_vars: Object.keys(READ_ONLY_GIT_ENV),
+    required_env_vars: READ_ONLY_GIT_ENV,
   },
 };
 const modelRule: RoleRule = { resource: "/models/*", actions: ["*"] };

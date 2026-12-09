@@ -1,5 +1,7 @@
+import { NotebookSettings, shouldRestoreLastNote } from "./notebook-settings.js";
 import { notebookAuthoringControls } from "./authoring-controls.js";
-import { notebookParagraphKeys } from "./writing-blocks.js";
+import { isBlockSelected, notebookParagraphKeys } from "./writing-blocks.js";
+import { moveReviewCheckpoints, reviewChange } from "./review-checkpoint.js";
 import { richLivePreview } from "./rich-live-preview.js";
 import "katex/dist/katex.min.css";
 import React, { useCallback, useDeferredValue, useEffect, useMemo, useRef, useState } from "react";
@@ -149,6 +151,7 @@ export function NotebookView({ host }: { host: HostContext }) {
   const fastQueue = useRef<FastReviewJob[]>([]);
   const flushFastQueue = useRef<() => void>(() => {});
   const revision = useRef(0);
+  const fastCheckpoints = useRef(new Map<number, string>());
   const lastSlowSnapshot = useRef("");
   const lastFastApplied = useRef(new Map<number, string>());
   const dismissed = useRef(new Set<string>());
@@ -328,8 +331,9 @@ export function NotebookView({ host }: { host: HostContext }) {
             const lines = event.snapshot.split("\n");
             const expected = lines.slice(event.line - 1, event.line_end ?? event.line).join("\n");
             const from = lines.slice(0, event.line - 1).reduce((offset, line) => offset + line.length + 1, 0);
-            const block = rebaseWritingBlock(view.state, from, expected, event.rev, revision.current, revHistoryRef.current);
+            const block = rebaseWritingBlock(view.state, from, expected, event.rev, revision.current, revHistoryRef.current, true);
             if (!block || userLockedBlocksRef.current.has(`line-${block.firstLine}`)) return;
+            if (!result.unavailable) fastCheckpoints.current.set(block.from, expected);
             const patch = result.patch;
             const id = `line-${block.firstLine}`;
             const rev = revision.current;
@@ -341,6 +345,14 @@ export function NotebookView({ host }: { host: HostContext }) {
               const applied = applyGardenerPatchToView({ view, patch: { ...patch, block_id: id, base_rev: rev }, blockStartAtBaseRev: block.from,
                 blockEndAtBaseRev: block.to, revHistory: revHistoryRef.current, userLockedBlocks: userLockedBlocksRef.current });
               if (applied.applied) lastFastApplied.current.set(block.firstLine, view.state.doc.line(block.firstLine).text);
+              else if (isBlockSelected(view.state, block)) {
+                addSuggestions(patch.edits.filter(edit => edit.expected_text && edit.replacement).map((edit, index) => ({
+                  suggestion_id: `${patch.patch_id}-${index}`, doc_id: noteId, base_rev: rev, block_id: id,
+                  line_number: block.firstLine, line_end: block.lastLine, title: edit.expected_text, note: edit.replacement,
+                  anchor: expected, category: edit.category,
+                  patch: { ...patch, patch_id: `${patch.patch_id}-${index}`, block_id: id, base_rev: rev, tier: "L2_MARGIN" as const, edits: [edit] },
+                })));
+              }
             }
             addSuggestions(result.suggestions.filter(item => item.doc_id === noteId && item.base_rev === event.rev &&
               item.anchor === expected && item.block_id === `line-${event.line}`).map(item => ({
@@ -368,9 +380,14 @@ export function NotebookView({ host }: { host: HostContext }) {
     if (!view || !handle || !crypto.randomUUID || view.composing || view.compositionStarted) return;
     const snapshot = view.state.doc.toString();
     if (snapshot.length > 120_000) return;
+    const targetText = tier === "fast" ? snapshot.split("\n").slice(line - 1, lineEnd).join("\n") : "";
+    const checkpointText = tier === "fast" ? fastCheckpoints.current.get(view.state.doc.line(line).from) ?? "" : "";
+    if (tier === "fast" && targetText === checkpointText) return;
+    const change = reviewChange(checkpointText, targetText);
     const event: NeuralAuditEvent = { type: "editor.audit", request_id: crypto.randomUUID(), tier,
       ...(activeModelRoutes.current && { model_profile: activeModelRoutes.current[tier] }),
-      doc_id: docId, rev: revision.current, title: noteTitle.current.slice(0, 240), snapshot, line,
+      doc_id: docId, rev: revision.current, title: noteTitle.current.slice(0, 240), snapshot,
+      ...(tier === "fast" && { changed_text: change.inserted, removed_text: change.removed, change_from: change.from }), line,
       ...(lineEnd === line ? {} : { line_end: lineEnd }),
       protected_terms: memoryRef.current.protected_terms.filter(term => term.length <= 160 && snapshot.includes(term)).slice(-120),
       preferred_review_kinds: profile.current.promoted.slice() };
@@ -405,7 +422,7 @@ export function NotebookView({ host }: { host: HostContext }) {
       while (fastQueue.current.length) {
         const item = fastQueue.current.shift()!;
         if (view !== item.view) continue;
-        const block = rebaseWritingBlock(view.state, item.from, item.expected, item.rev, revision.current, revHistoryRef.current);
+        const block = rebaseWritingBlock(view.state, item.from, item.expected, item.rev, revision.current, revHistoryRef.current, true);
         if (block && !userLockedBlocksRef.current.has(`line-${block.firstLine}`) &&
             requestAudit("fast", item.docId, block.firstLine, block.lastLine)) return;
       }
@@ -417,7 +434,7 @@ export function NotebookView({ host }: { host: HostContext }) {
     if (!view) return;
     afterComposition(view, () => {
       const block = rebaseWritingBlock(view.state, payload.blockStartPos, payload.targetText, payload.rev,
-        revision.current, revHistoryRef.current);
+        revision.current, revHistoryRef.current, true);
       const blockId = block && `line-${block.firstLine}`;
       if (!block || !blockId || userLockedBlocksRef.current.has(blockId)) return;
       const patch = runTierZero({ docId, rev: revision.current, blockId, targetText: payload.targetText,
@@ -458,6 +475,7 @@ export function NotebookView({ host }: { host: HostContext }) {
     userLockedBlocksRef.current.clear();
     revision.current = 0;
     lastFastApplied.current.clear();
+    fastCheckpoints.current.clear();
     lastSlowSnapshot.current = activeNote.content;
     setHoveredEdit(null);
     setCorrectionsOpen(false);
@@ -474,6 +492,7 @@ export function NotebookView({ host }: { host: HostContext }) {
         revision.current = rev;
         if (!isGardener) cancelAudits("slow");
         const currentState = viewRef.current?.state;
+        if (currentState) fastCheckpoints.current = moveReviewCheckpoints(previousDoc, currentState, changes, fastCheckpoints.current, !isGardener);
         setMarginSuggestions(previous => previous.flatMap(item => {
           if (item.base_rev === rev) return [item];
           // A sparse correction can survive edits to other paragraphs; a whole-note review cannot.
@@ -704,7 +723,8 @@ export function NotebookView({ host }: { host: HostContext }) {
     setModelDocId(undefined);
     // Old active state and per-note consent are not carried across workspaces.
     setReading(false);
-    const remembered = { folder: target.path, ...(restored && { note: restored.path }),
+    const nextRecent = restored?.path ?? (!shouldRestoreLastNote() && recentVault?.folder === target.path ? recentVault.note : undefined);
+    const remembered = { folder: target.path, ...(nextRecent && { note: nextRecent }),
       ...(recentVault?.folder === target.path && recentVault.autosave && { autosave: true }) };
     setAutosave(remembered.autosave === true);
     setRecentVault(remembered);
@@ -726,7 +746,7 @@ export function NotebookView({ host }: { host: HostContext }) {
         setVaultError(zh ? "上次笔记库的会话已结束，请重新选择文件夹。" : "The previous vault session ended. Choose the folder again.");
         return;
       }
-      await mountVault(target, resume?.note);
+      await mountVault(target, shouldRestoreLastNote() ? resume?.note : undefined);
     } catch {
       setVaultError(zh ? "无法打开这个笔记库，请检查目录权限后重试。" : "Could not open the vault. Check folder permissions and retry.");
     } finally {
@@ -1057,6 +1077,7 @@ export function NotebookView({ host }: { host: HostContext }) {
         const applied = applyBlockEdits(anchor, item.patch.edits);
         if (applied.ok) {
           view.dispatch({ changes: item.patch.edits.map(edit => ({ from: line.from + edit.from_offset, to: line.from + edit.to_offset, insert: edit.replacement })) });
+          if (item.category === "expression") fastCheckpoints.current.set(line.from, applied.text);
           if (item.category === "ime") {
             for (const edit of item.patch.edits) {
               const key = JSON.stringify([item.doc_id, item.block_id, line.text.slice(0, 120)]);
@@ -1451,17 +1472,20 @@ export function NotebookView({ host }: { host: HostContext }) {
             {(showMoreSuggestions ? marginSuggestions : marginSuggestions.slice(0, 2)).map((item) => (
               <div key={item.suggestion_id} className={styles.marginCard}>
                 <div className={styles.marginCardTitle}>
-                  <span>{item.title}</span>
+                  <span>{item.category === "expression" ? (zh ? "表达改写" : "Suggested rewrite") : item.title}</span>
                   <button type="button" className={styles.marginLineBadge}
                     aria-label={zh ? `定位到第 ${item.line_number} 行` : `Go to line ${item.line_number}`}
                     onClick={() => jumpToMarginNote(item)}>L{item.line_number}</button>
                 </div>
-                <p className={styles.marginCardNote}>{item.note}</p>
+                {item.category === "expression" ? <>
+                  <p className={styles.marginCardNote}><span>{zh ? "原文：" : "Before: "}</span>{item.title}</p>
+                  <p className={styles.marginRewrite}><span>{zh ? "建议：" : "After: "}</span>{item.note}</p>
+                </> : <p className={styles.marginCardNote}>{item.note}</p>}
                 {item.draft && <p className={styles.marginCardNote}>{item.draft}</p>}
                 <div className={styles.marginCardActions}>
                   {(item.patch || item.draft || item.feedback_key) && <button type="button" className={styles.marginBtn}
                     onClick={() => acceptMarginSuggestion(item)}>
-                    {item.draft ? (zh ? "替换指令" : "Replace directive") : item.patch ? (zh ? "应用" : "Apply") : (zh ? "有帮助" : "Helpful")}
+                    {item.draft ? (zh ? "替换指令" : "Replace directive") : item.patch ? (item.category === "expression" ? (zh ? "采用改写" : "Use rewrite") : (zh ? "应用" : "Apply")) : (zh ? "有帮助" : "Helpful")}
                   </button>}
                   <button
                     type="button"
@@ -1488,6 +1512,7 @@ export const notebookUi: AgentUiPlugin = {
   id: "builtin:duya-notebook",
   name: "Notebook",
   View: NotebookView,
+  SettingsView: NotebookSettings,
 };
 
 export default notebookUi;

@@ -39,6 +39,8 @@ export interface SessionProjection {
   actorSnapshotJournalSeq?: number;
   cpSeq: number;
   headEntryId: string | null;
+  baseEntryId?: string | null;
+  hasOlderEntries?: boolean;
   actorLastEntrySeq: number;
   lastJournalSeq: number;
   entries: StateEntryRecord[];
@@ -53,6 +55,7 @@ export type ProjectionAction =
   | { type: "delta"; push: KernelDeltaPush }
   | { type: "ephemeral"; push: KernelEphemeralPush }
   | { type: "entries_synced"; reply: ClientListActorEntriesReply }
+  | { type: "older_entries_synced"; entries: StateEntryRecord[]; hasOlderEntries: boolean }
   | { type: "journal_event"; event: JournalEvent }
   | { type: "traps_synced"; traps: TrapRecord[] }
   | { type: "actor_tree_synced"; tree: ActorTreeSnapshot }
@@ -119,6 +122,12 @@ export interface SessionProcessJobs {
   detach(jobId: string): Promise<void>;
 }
 
+/** Label for session-only model grants; consuming Harnesses exclude them from Worker delegation. */
+export function isSessionOnlyModelGrant(grant: Pick<CapabilityGrant, "constraints">): boolean {
+  const { extra } = grant.constraints;
+  return extra !== null && typeof extra === "object" && !Array.isArray(extra) && extra.mainSessionModel === true;
+}
+
 export interface OpenSessionHandle<S extends SessionProjection = SessionProjection> {
   readonly actorId: string;
   readonly protocol: string | null;
@@ -138,6 +147,8 @@ export interface OpenSessionHandle<S extends SessionProjection = SessionProjecti
   /** The host may expose grant policy updates for existing grants on this session. */
   readGrantPolicies?(): Promise<{ grants: CapabilityGrant[]; editable: boolean }>;
   setGrantPolicies?(policies: Readonly<Record<string, GrantPolicy>>): Promise<{ updated: boolean }>;
+  /** Explicit user selection. Grants only completion on this named, mounted model for the root session. */
+  allowSelectedModel?(profileId: string): Promise<void>;
   approveTrap(trapId: string): Promise<{ trap_status: TrapStatus }>;
   denyTrap(trapId: string): Promise<{ trap_status: TrapStatus }>;
   fork(opts?: { atCpSeq?: number | null }): Promise<{
@@ -147,6 +158,7 @@ export interface OpenSessionHandle<S extends SessionProjection = SessionProjecti
   }>;
   resync(): Promise<void>;
   syncEntries(): Promise<void>;
+  loadOlderEntries?(): Promise<void>;
   syncTraps(): Promise<void>;
   close(): Promise<void>;
 }

@@ -1,3 +1,4 @@
+import { displayViewImageResult, VIEW_IMAGE_TOOL } from "../../wire/view-image.js";
 import type { ConversationToolResultEntry } from "../../protocol.js";
 import { estimateTextTokens } from "./budget.js";
 
@@ -15,8 +16,9 @@ function safeJson(value: unknown): string {
 
 /** Model-facing text for a tool result; failures include both the error and any output (e.g. stderr). */
 export function renderToolResultText(data: ConversationToolResultEntry): string {
-  const output =
-    data.output === null || data.output === undefined
+  const output = data.toolName === VIEW_IMAGE_TOOL
+    ? data.ok ? safeJson(displayViewImageResult(data.output) ?? { notice: "Image bytes unavailable; run view_image again." }) : ""
+    : data.output === null || data.output === undefined
       ? ""
       : typeof data.output === "string"
         ? data.output

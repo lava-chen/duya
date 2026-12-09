@@ -34,7 +34,7 @@ use kernel_environment::{
 };
 
 use duya_protocol::{
-    ActorId, ActorSpawnReply, ActorStatus, ActorWaitBarrier, AlarmRecord, BootstrapReply, CallId,
+    ActorId, ActorSpawnReply, ActorStatus, ActorWaitBarrier, AlarmRecord, BootstrapReply, CallId, CapabilityGrant,
     CancelAlarmRequest, CancelTrapsReply, CancelTrapsRequest, ChildActorInfo, ClientControlSignal,
     ClientForkActorRequest, ClientSendChannelRequest, ClientSignalActorRequest,
     ClientSpawnActorRequest, CommitReply, CommitRequest, ConnectionId,
@@ -170,6 +170,18 @@ impl KernelHost {
 
     /// Spawns background scheduler tick loop for wake_at timers and expired leases.
     pub fn spawn_scheduler_loop(self: &Arc<Self>, shutdown: CancellationToken) {
+        let cleanup_host = Arc::clone(self);
+        let cleanup_shutdown = shutdown.clone();
+        tokio::spawn(async move {
+            let mut timer = tokio::time::interval(Duration::from_secs(60));
+            timer.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+            loop {
+                tokio::select! {
+                    _ = cleanup_shutdown.cancelled() => break,
+                    _ = timer.tick() => cleanup_host.prune_process_logs().await,
+                }
+            }
+        });
         let host = Arc::clone(self);
         tokio::spawn(async move {
             let mut ticker = tokio::time::interval(Duration::from_millis(150));
@@ -759,6 +771,23 @@ impl KernelHost {
         self.drivers.dispatch(resource, action, args, ctx).await
     }
 
+    async fn ensure_invoke_grant_current(
+        handle: &ActiveActorHandle,
+        matched: Option<&CapabilityGrant>,
+    ) -> Result<(), KernelError> {
+        let now = Self::now_ms();
+        if let Some(matched) = matched
+            && matched.expires_at_ms.is_none_or(|expiry| expiry > now)
+            && handle.grants.read().await.iter().any(|current| current == matched)
+        {
+            return Ok(());
+        }
+        Err(KernelError::new(
+            KernelErrorCode::CapabilityDenied,
+            "capability grant changed before dispatch",
+        ))
+    }
+
     pub async fn handle_invoke(
         self: &Arc<Self>,
         actor_id: &str,
@@ -927,6 +956,11 @@ impl KernelHost {
             req.args["timeout_ms"] = json!(timeout_ms);
         }
 
+        // Grant mutations and admissions share a linearization point. A stale
+        // policy snapshot cannot start a new effect after revoke has returned.
+        let grant_update = self.grant_updates.lock().await;
+        Self::ensure_invoke_grant_current(&handle, matched_grant).await?;
+
         // Pure reads skip the effect ledger. Bytes still count against the durable subtree budget.
         if fast_path && !ask_trap {
             let cancel = handle.shutdown.child_token();
@@ -948,6 +982,7 @@ impl KernelHost {
                 environment: resolved_env,
                 effective_policy,
             };
+            drop(grant_update);
             let outcome = self
                 .dispatch_environment(
                     remote_binding,
@@ -1010,11 +1045,10 @@ impl KernelHost {
             } else {
                 None
             },
-            trap_prompt: if ask_trap {
-                Some(json!({ "resource": req.resource, "action": req.action, "args": req.args }))
-            } else {
-                None
-            },
+            trap_prompt: Some(json!({
+                "resource": req.resource, "action": req.action, "args": req.args,
+                "grant_id": matched_grant_id,
+            })),
         })?;
         self.publish_new_journal_events(actor_id);
 
@@ -1044,6 +1078,7 @@ impl KernelHost {
                 handle
                     .in_flight_calls
                     .insert(call_id.clone(), cancel.clone());
+                drop(grant_update);
                 let wait_res = tokio::select! {
                     d = rx => d.ok(),
                     _ = cancel.cancelled() => None,
@@ -1053,6 +1088,8 @@ impl KernelHost {
 
                 match wait_res {
                     Some(TrapDecision::Approve) => {
+                        let _grant_update = self.grant_updates.lock().await;
+                        Self::ensure_invoke_grant_current(&handle, matched_grant).await?;
                         // Re-enter Phase 1 to atomically burn `consumed_at_ms` & move AWAITING_TRAP -> INTENT.
                         let fence_r = Self::make_fence(actor_id, epoch, conn_id);
                         match self.storage.begin_effect(BeginEffectParams {
@@ -1065,7 +1102,7 @@ impl KernelHost {
                             budget_estimate: estimate,
                             ask_trap: true,
                             trap_kind: None,
-                            trap_prompt: None,
+                            trap_prompt: Some(json!({ "grant_id": matched_grant_id })),
                         })? {
                             BeginEffectOutcome::Execute { .. } => {}
                             BeginEffectOutcome::CachedResult { result, usage } => {
@@ -1101,7 +1138,7 @@ impl KernelHost {
                     }
                 }
             }
-            BeginEffectOutcome::Execute { .. } => {}
+            BeginEffectOutcome::Execute { .. } => drop(grant_update),
         }
 
         // A background launch commits its owner marker and idempotent reply
@@ -2151,7 +2188,7 @@ impl KernelHost {
     }
 
     pub async fn handle_client_revoke_grant(
-        &self,
+        self: &Arc<Self>,
         actor_id: &str,
         grant_id: &str,
     ) -> Result<JsonValue, KernelError> {
@@ -2160,20 +2197,27 @@ impl KernelHost {
         let revoked = self
             .storage
             .revoke_grant(actor_id, &grant_id.to_string(), now)?;
-        if revoked {
-            self.cancel_background_processes(actor_id, Some(grant_id));
-        }
-        // Synchronously invalidate in-memory fast-path handle BEFORE replying (spec Invariant 5).
-        if revoked && let Some(h) = self.active.get(actor_id) {
-            let mut grants = h.grants.write().await;
-            for g in grants.iter_mut() {
-                if g.grant_id == grant_id {
-                    g.revoked_at_ms = Some(now);
+        for (affected_actor_id, grant_ids) in &revoked.grants {
+            let handle = self
+                .active
+                .get(affected_actor_id)
+                .map(|entry| Arc::clone(entry.value()));
+            if let Some(handle) = handle {
+                let mut grants = handle.grants.write().await;
+                for grant in grants.iter_mut().filter(|grant| grant_ids.contains(&grant.grant_id)) {
+                    grant.revoked_at_ms = Some(now);
                 }
             }
+            for id in grant_ids {
+                self.cancel_background_processes(affected_actor_id, Some(id));
+            }
+            self.publish_new_journal_events(affected_actor_id);
         }
-        self.publish_new_journal_events(actor_id);
-        Ok(json!({ "revoked": revoked }))
+        drop(_grant_update);
+        for out in &revoked.denied_traps {
+            self.notify_resolved_trap(out, TrapDecision::Deny).await;
+        }
+        Ok(json!({ "revoked": !revoked.grants.is_empty() }))
     }
 
     pub async fn handle_client_set_grant_policies(
@@ -2210,6 +2254,7 @@ impl KernelHost {
         client_id: &str,
         req: ResolveTrapRequest,
     ) -> Result<ResolveTrapReply, KernelError> {
+        let grant_update = self.grant_updates.lock().await;
         let out = self.storage.resolve_trap(ResolveTrapParams {
             trap_id: req.trap_id.clone(),
             decision: req.decision,
@@ -2217,26 +2262,31 @@ impl KernelHost {
             resolved_by: format!("client:{client_id}"),
             now_ms: Self::now_ms(),
         })?;
+        drop(grant_update);
+        self.notify_resolved_trap(&out, req.decision).await;
+        Ok(ResolveTrapReply {
+            trap_status: out.trap.status,
+        })
+    }
+
+    async fn notify_resolved_trap(
+        self: &Arc<Self>,
+        out: &kernel_core::ResolveTrapOutcome,
+        decision: TrapDecision,
+    ) {
         self.publish_new_journal_events(&out.trap.actor_id);
         if out.trap.kind == kernel_core::AUTO_WORKSPACE_APPLY_TRAP_KIND {
-            return Ok(ResolveTrapReply {
-                trap_status: out.trap.status,
-            });
+            return;
         }
-
         if let Some(h) = self.active.get(&out.trap.actor_id) {
-            if let Some((_, tx)) = h.trap_waiters.remove(&req.trap_id) {
-                let _ = tx.send(req.decision);
+            if let Some((_, tx)) = h.trap_waiters.remove(&out.trap.trap_id) {
+                let _ = tx.send(decision);
             }
             h.receive_notify.notify_waiters();
         }
         if out.should_wake {
             self.try_wake_actor(&out.trap.actor_id).await;
         }
-
-        Ok(ResolveTrapReply {
-            trap_status: out.trap.status,
-        })
     }
 
     pub async fn handle_client_register_provider(

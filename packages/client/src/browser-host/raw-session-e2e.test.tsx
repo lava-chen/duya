@@ -56,8 +56,9 @@ it("lists a neutral actor, shows its custom records and budget, and resolves tra
     await waitFor(() => expect(screen.getByRole("button", { name: "Open diagnostics" })).toBeEnabled());
     fireEvent.click(screen.getByRole("button", { name: "Open diagnostics" }));
     fireEvent.click(await screen.findByRole("button", { name: /^Neutral fixture/ }));
-    const details = await screen.findByRole("region", { name: "Actor records" });
-    expect(within(details).getByRole("heading").textContent).toBe(actor_id);
+    const details = await screen.findByRole("article", { name: "Actor records" });
+    expect(within(details).getByRole("heading", { level: 1 }).textContent).toBe("Neutral fixture");
+    expect(within(details).getByText(actor_id, { selector: "code" })).toBeTruthy();
     expect(details.textContent).toContain('"max_invocations": 25');
 
     const sender = await sessions.openSession(actor_id);

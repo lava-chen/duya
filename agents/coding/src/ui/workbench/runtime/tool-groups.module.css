@@ -75,3 +75,8 @@
   }
   .editLine mark { color: inherit; background: color-mix(in srgb, var(--edit-tone) 32%, transparent); }
 }
+
+@layer duya.plugin {
+  .group :global(.duya-tool-group > summary > span:first-child:empty) { display: none; }
+  .linkedSummary { min-inline-size: 0; overflow-wrap: anywhere; }
+}

@@ -1,4 +1,5 @@
 import { attachmentResolver } from "./attachment-store.js";
+import { createHash } from "node:crypto";
 import { spawn } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
@@ -61,12 +62,18 @@ async function buildDescriptors(
         spec.capabilities?.promptCacheTtlMs,
       ),
     };
+    // A stable revision lets a Harness detect replacement of a profile while a
+    // call is outstanding. Publish no account configuration or credentials.
+    const publicProfile = { ...p };
+    if ("apiKey" in publicProfile) delete publicProfile.apiKey;
+    const revision = createHash("sha256").update(JSON.stringify(publicProfile)).digest("hex");
     return {
       resource: `${prefix}${p.id}`,
       action: "complete",
       description: `${label.protocol} model completion (${label.upstreamModel})`,
       args_schema: {
         type: "object",
+        "x-duya-model-binding": `${label.protocol}:${label.upstreamModel}:${revision}`,
         [MODEL_CONTEXT_SCHEMA_KEY]: {
           ...(limits.contextWindow !== undefined ? { contextWindow: limits.contextWindow } : {}),
           ...(limits.maxOutputTokens !== undefined ? { maxOutputTokens: limits.maxOutputTokens } : {}),

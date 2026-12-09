@@ -290,7 +290,8 @@ export class McpOAuthCoordinator {
       cfg.serverId,
       allowLocal,
     );
-    const asMetaUrl = new URL("/.well-known/oauth-authorization-server", issuerUrl.origin);
+    const issuerPath = issuerUrl.pathname.replace(/\/+$/u, "");
+    const asMetaUrl = new URL(`/.well-known/oauth-authorization-server${issuerPath}`, issuerUrl.origin);
     const authServerMetadata = await fetchJsonSafe<McpAuthorizationServerMetadata>(
       this.fetchImpl,
       asMetaUrl.toString(),
@@ -300,7 +301,8 @@ export class McpOAuthCoordinator {
 
     if (
       !authServerMetadata?.authorization_endpoint ||
-      !authServerMetadata?.token_endpoint
+      !authServerMetadata?.token_endpoint ||
+      authServerMetadata.issuer?.replace(/\/+$/u, "") !== issuerUrl.href.replace(/\/+$/u, "")
     ) {
       throw new McpError({
         code: "auth_failed",
@@ -335,12 +337,24 @@ export class McpOAuthCoordinator {
     let clientId = cfg.clientId;
     let clientSecret = cfg.clientSecret;
 
+    if (!clientId && cfg.clientMetadataDocument && authServerMetadata.client_id_metadata_document_supported === true) {
+      const doc = cfg.clientMetadataDocument;
+      const identifier = validateOAuthEndpointUrl(doc.url, cfg.serverId);
+      if (cfg.clientSecret || identifier.pathname === "/" || identifier.username || identifier.password || identifier.hash ||
+          identifier.search || identifier.port || identifier.href !== doc.url ||
+          !doc.redirectUris.includes(driver.redirectUri)) {
+        throw new McpError({ code: "auth_failed", serverId: cfg.serverId,
+          message: "The client metadata document or its registered redirect URI is invalid." });
+      }
+      clientId = doc.url;
+      clientSecret = undefined; // CIMD identifies a public client; do not attach a static credential.
+    }
     if (!clientId) {
-      if (!authServerMetadata.registration_endpoint) {
+      if (cfg.allowDynamicRegistration === false || !authServerMetadata.registration_endpoint) {
         throw new McpError({
           code: "auth_failed",
           serverId: cfg.serverId,
-          message: "No clientId configured and server does not advertise Dynamic Client Registration",
+          message: "No compatible OAuth client identifier is configured for this service.",
         });
       }
       const dcr = await fetchJsonSafe<{ client_id?: string; client_secret?: string }>(
@@ -391,6 +405,7 @@ export class McpOAuthCoordinator {
       {
         serverId: cfg.serverId,
         authorizationUrl: authUrl.toString(),
+        issuer: authServerMetadata.issuer,
         state,
         redirectUri: driver.redirectUri,
       },

@@ -234,9 +234,8 @@ export class SessionShell {
     this.markdownDirty = false;
     this.scheduleReflow();
     const { aboveWidgets, belowWidgets } = this.renderWidgets(snap, ui.theme, ui.rawMode, width, palette);
-    const interactionLines = snap.pendingInteraction
-      ? this.registry.resolveInteractionLines(snap.pendingInteraction, snap.protocol, snap.traits, width, palette)
-      : [];
+    const interactionLines = [snap.pendingInteraction, snap.backgroundInteraction].flatMap(request =>
+      request ? this.registry.resolveInteractionLines(request, snap.protocol, snap.traits, width, palette) : []);
     const trap = snap.pendingTraps[0];
     const approvals: StyledLine[] = trap ? [
       { spans: [{ text: `${trap.resource}.${trap.action} ${compactJson(trap.prompt, Math.max(0, width - 20))}`, style: { fg: "warning" } }] },

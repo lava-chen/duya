@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { MarketplaceMetadataSchema } from "./marketplace.js";
+import { MarketplaceMetadataSchema, hostConnectorNames } from "./marketplace.js";
 
 export const TrustTierSchema = z.enum([
   "declarative",
@@ -38,6 +38,8 @@ export const PluginTuiContributionSchema = z.object({
 export type PluginTuiContribution = z.infer<typeof PluginTuiContributionSchema>;
 
 export const PluginUiContributionSchema = z.object({
+  // Trusted bundled UI may contribute only a settings section, without a workbench route.
+  settingsOnly: z.literal(true).optional(),
   entry: z.string().min(1),
   icon: z.string().max(512).regex(/^(?:[\w.-]+\/)*[\w.-]+\.png$/i)
     .refine(value => !value.split("/").some(part => part === "." || part === ".."))
@@ -48,6 +50,8 @@ export const PluginUiContributionSchema = z.object({
   trustTier: z
     .enum(["declarative", "in-process-trusted", "sandbox-iframe"])
     .default("sandbox-iframe"),
+}).refine(ui => !ui.settingsOnly || ui.trustTier === "in-process-trusted", {
+  path: ["settingsOnly"], message: "Settings-only UI requires a trusted bundled entry",
 });
 export type PluginUiContribution = z.infer<typeof PluginUiContributionSchema>;
 
@@ -162,6 +166,8 @@ export const PluginManifestSchema = z.object({
       tui: PluginTuiContributionSchema.optional(),
       ui: PluginUiContributionSchema.optional(),
       providers: z.array(PluginProviderContributionSchema).optional(),
+      // References a reviewed host-owned connector; packages cannot supply URLs or credentials.
+      connector: z.enum(hostConnectorNames).optional(),
       // Private child templates of explicitly trusted distribution plugins.
       workerHarnesses: z.array(z.object({
         name: z.string().min(1),

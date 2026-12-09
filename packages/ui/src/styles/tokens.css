@@ -66,7 +66,8 @@
     --duya-dialog-radius: calc(var(--duya-radius-control) + var(--duya-dialog-pad));
     --duya-menu-width: 200px;
     --duya-overlay-gutter: 12px;
-    --duya-menu-shadow: 0 8px 24px #0003;
+    /* Reserved for popovers; stationary surfaces rely on borders and surface color. */
+    --duya-menu-shadow: 0 2px 8px rgb(0 0 0 / 8%);
     --duya-hover-card-width: 16rem;
     --duya-tooltip-size: 13px;
     --duya-tooltip-radius: calc(var(--duya-radius-control) + var(--duya-space-1));

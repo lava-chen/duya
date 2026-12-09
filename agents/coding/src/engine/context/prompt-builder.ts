@@ -39,22 +39,28 @@ export interface BuildCodingRequestParams {
 export interface PreparedCodingModelContext {
   pinnedPrefix: string[];
   noticeEntry?: DraftEntryInput;
+  pinnedSources?: Record<string, string[]>;
 }
 
 export async function prepareCodingModelContext({
-  rt, entries, extensions = [], extraDynamicNotices = [],
+  rt, entries, extensions = [], extraDynamicNotices = [], capabilityFingerprint,
 }: Pick<BuildCodingRequestParams, "rt" | "entries" | "extensions"> & {
   extraDynamicNotices?: ReadonlyArray<string>;
+  capabilityFingerprint?: string;
 }): Promise<PreparedCodingModelContext> {
   const pinnedPrefix: string[] = [];
   const dynamicTail: string[] = [];
+  const pinnedSources: Record<string, string[]> = {};
   const append = (to: string[], from: ReadonlyArray<string>) => {
     for (const value of from) if (value.trim()) to.push(value.trim());
   };
   for (const extension of extensions) {
     if (!extension.contextSlots) continue;
     const patch = await extension.contextSlots({ state: rt.state, entries, mounts: rt.mounts });
-    append(pinnedPrefix, patch.pinnedPrefix ?? []);
+    const prefix: string[] = [];
+    append(prefix, patch.pinnedPrefix ?? []);
+    if (prefix.length) pinnedSources[`extension:${extension.name}`] = prefix;
+    pinnedPrefix.push(...prefix);
     append(dynamicTail, patch.dynamicTail ?? []);
   }
   append(dynamicTail, extraDynamicNotices);
@@ -62,22 +68,24 @@ export async function prepareCodingModelContext({
 
   // The loop calls this after draining tools/steers. Do not add model-visible text
   // ahead of outstanding tool results if this helper is used at a suspended boundary.
-  if (rt.state.pendingToolCalls?.length) return { pinnedPrefix };
+  if (rt.state.pendingToolCalls?.length) return { pinnedPrefix, ...(Object.keys(pinnedSources).length ? { pinnedSources } : {}) };
   const notices = [...new Set(dynamicTail)];
   const { conversationIndices } = layoutActiveWindow(entries);
   let previous: string[] | undefined;
   for (let i = conversationIndices.length - 1; i >= 0; i--) {
     const entry = asRuntimeContextEntry(entries[conversationIndices[i]!]!);
-    if (entry) {
+    if (entry && entry.capabilityFingerprint === capabilityFingerprint) {
       previous = entry.notices;
       break;
     }
   }
   if (notices.length === (previous?.length ?? 0) && notices.every((notice, index) => notice === previous?.[index])) {
-    return { pinnedPrefix };
+    return { pinnedPrefix, ...(Object.keys(pinnedSources).length ? { pinnedSources } : {}) };
   }
-  const data: CodingRuntimeContextEntry = { kind: CODING_RUNTIME_CONTEXT_ENTRY, notices };
-  return { pinnedPrefix, noticeEntry: { kind: data.kind, data } };
+  const data: CodingRuntimeContextEntry = { kind: CODING_RUNTIME_CONTEXT_ENTRY, notices,
+    ...(capabilityFingerprint !== undefined ? { capabilityFingerprint } : {}),
+  };
+  return { pinnedPrefix, pinnedSources, noticeEntry: { kind: data.kind, data } };
 }
 
 /**
@@ -140,9 +148,13 @@ export async function applyCodingModelHooks(
   request: ModelCompleteRequest,
   rt: RuntimeHandle<CodingControlState>,
   extensions: ReadonlyArray<HarnessExtension<CodingControlState>> = [],
+  onChange?: (name: string) => void,
 ): Promise<ModelCompleteRequest> {
   for (const ext of extensions) {
-    if (ext.hooks?.beforeModelCall) request = await ext.hooks.beforeModelCall(request, rt);
+    if (!ext.hooks?.beforeModelCall) continue;
+    const before = onChange ? JSON.stringify(request) : undefined;
+    request = await ext.hooks.beforeModelCall(request, rt);
+    if (onChange && before !== JSON.stringify(request)) onChange(ext.name);
   }
   return request;
 }

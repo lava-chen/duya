@@ -14,13 +14,14 @@
   },
   "dependencies": {
     "@duya-ai/protocol": "^0.1.0",
+    "@duya/plugin": "^0.1.0",
     "@floating-ui/react": "^0.27.19",
     "lucide-react": "^1.47.0",
     "react-markdown": "^10.1.0",
     "rehype-katex": "^7.0.1",
+    "remark-cjk-friendly": "2.3.4",
     "remark-gfm": "^4.0.1",
-    "remark-math": "^6.0.0",
-    "@duya/plugin": "^0.1.0"
+    "remark-math": "^6.0.0"
   },
   "peerDependencies": {
     "react": "^19.2.6",

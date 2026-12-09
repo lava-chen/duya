@@ -1,9 +1,16 @@
-import React, { useEffect, useState, type ReactNode } from "react";
+import React, { useEffect, useRef, useState, type ReactNode } from "react";
 import { Button, Dialog, Icon, IconButton, Menu, MenuItem, MenuSubmenu, Select, Switch } from "@duya/ui/primitives";
+import { SettingsGroup, SettingsLayout, SettingsRow, SettingsSection } from "@duya/ui/settings";
 import { PluginHubEmpty, PluginHubGroup, PluginHubItem, PluginHubList, PluginHubSearch } from "@duya/ui/shell";
 import { pluginIconSrc, type McpInventory, type PluginItem, type PluginSkill } from "./configuration";
-import type { MarketplacePort } from "@duya/plugin";
+import { hostConnectorForPlugin, type MarketplacePort } from "@duya/plugin";
+import { officialMarketplaceIcon } from "./marketplace-icons";
+import { RemoteMcpSettings } from "./remote-mcp-settings";
+import { McpToolList } from "./mcp-tool-list";
+import type { RemoteMcpAccount, RemoteMcpPort } from "../mcp-connection-port";
 import { Marketplace } from "./marketplace";
+import { SkillDetails, SkillRow, type SkillControls, type SkillPresentation, type SkillReference } from "./skill-hub";
+export type { SkillControls, SkillReference } from "./skill-hub";
 import type { WorkspaceSkill, workspaceSkillInventory } from "./workspace-skills";
 
 export const isLaunchablePlugin = (item: PluginItem) => item.enabled && Boolean(item.view);
@@ -11,11 +18,11 @@ const previewLimit = 5;
 type Category = "plugins" | "harnesses" | "mcp" | "skills" | "marketplace";
 type Scope = "all" | "builtin" | "installed";
 type McpScope = "all" | "configured" | "mounted";
-type SkillsScope = "all" | "plugin" | "workspace";
+type SkillsScope = "all" | "personal" | "plugin" | "workspace";
 type Status = "all" | "enabled" | "disabled";
 type Order = "asc" | "desc";
 type Grouping = "source" | "none";
-type Detail = { type: Category | "plugin-skill"; id: string } | { type: "add" | "mcp-help" | "skills-help" };
+type Detail = { type: Category | "plugin-skill"; id: string } | { type: "mcp-help" | "skills-help" };
 
 interface HubProps {
   initialCategory?: Exclude<Category, "marketplace">;
@@ -27,15 +34,19 @@ interface HubProps {
   refreshing: boolean;
   plugins: readonly PluginItem[];
   open(id: string): void;
+  renderPluginSettings?(item: PluginItem): ReactNode;
   connect(): void;
   refresh(): void;
   toggle(id: string, enabled: boolean): Promise<void>;
   loadMcp?: () => Promise<McpInventory[]>;
+  remoteMcp?: RemoteMcpPort;
+  remoteMcpNeedsConnection?: boolean;
   loadPluginSkills?: () => Promise<PluginSkill[]>;
+  skillControls?: (reference: SkillReference) => SkillControls | undefined;
   skills?: ReturnType<typeof workspaceSkillInventory>;
 }
 
-export function PluginHub({ zh, connected, connecting, refreshing, plugins, open, connect, refresh, toggle, loadMcp, skills, loadPluginSkills, marketplace, marketplaceCanInstall = false, initialCategory = "plugins" }: HubProps) {
+export function PluginHub({ zh, connected, connecting, refreshing, plugins, open, renderPluginSettings, connect, refresh, toggle, loadMcp, remoteMcp, remoteMcpNeedsConnection, skills, loadPluginSkills, skillControls, marketplace, marketplaceCanInstall = false, initialCategory = "plugins" }: HubProps) {
   const [category, setCategory] = useState<Category>(initialCategory);
   useEffect(() => {
     setCategory(initialCategory);
@@ -44,6 +55,8 @@ export function PluginHub({ zh, connected, connecting, refreshing, plugins, open
   const [scope, setScope] = useState<Scope>("all");
   const [mcpScope, setMcpScope] = useState<McpScope>("all");
   const [skillsScope, setSkillsScope] = useState<SkillsScope>("all");
+  const [skillsGroup, setSkillsGroup] = useState<"source" | "author">("source");
+  const [skillsSort, setSkillsSort] = useState<"name" | "author">("name");
   const [status, setStatus] = useState<Status>("all");
   const [order, setOrder] = useState<Order>("asc");
   const [grouping, setGrouping] = useState<Grouping>("source");
@@ -51,9 +64,12 @@ export function PluginHub({ zh, connected, connecting, refreshing, plugins, open
   const [detail, setDetail] = useState<Detail>();
   const [pending, setPending] = useState<string>();
   const [error, setError] = useState("");
+  const [pluginError, setPluginError] = useState<{ id: string; message: string }>();
   const [mcp, setMcp] = useState<McpInventory[]>();
+  const [mcpAccounts, setMcpAccounts] = useState<ReadonlyMap<string, RemoteMcpAccount>>(() => new Map());
   const [mcpError, setMcpError] = useState(false);
   const [mcpRevision, setMcpRevision] = useState(0);
+  const refreshMcp = () => setMcpRevision(value => value + 1);
   const [pluginSkills, setPluginSkills] = useState<PluginSkill[]>();
   const [pluginSkillError, setPluginSkillError] = useState(false);
   const [workspaces, setWorkspaces] = useState<Awaited<ReturnType<NonNullable<HubProps["skills"]>["workspaces"]>>>();
@@ -61,19 +77,33 @@ export function PluginHub({ zh, connected, connecting, refreshing, plugins, open
   const [workspaceSkills, setWorkspaceSkills] = useState<WorkspaceSkill[]>();
   const [skillError, setSkillError] = useState(false);
   const [skillRevision, setSkillRevision] = useState(0);
+  const skillRunning = useRef(false);
+  const [skillPending, setSkillPending] = useState<string>();
+  const [skillActionError, setSkillActionError] = useState<{ key: string; message: string }>();
+  const [skillEnabled, setSkillEnabled] = useState<ReadonlyMap<string, boolean>>(() => new Map());
+  const [marketFilters, setMarketFilters] = useState<HTMLDivElement | null>(null);
+  const [marketDetail, setMarketDetail] = useState(false);
   const [marketRevision, setMarketRevision] = useState(0);
   useEffect(() => { if (!marketplace && category === "marketplace") setCategory("plugins"); }, [marketplace, category]);
   const pluginCategory = category === "plugins" || category === "harnesses";
   const t = (en: string, cn: string) => zh ? cn : en;
 
   useEffect(() => {
-    if (category !== "mcp" || !loadMcp) return;
+    if (category !== "mcp" || !connected || !loadMcp) return;
     let alive = true;
     setMcp(undefined);
     setMcpError(false);
-    void loadMcp().then(items => { if (alive) setMcp(items); }, () => { if (alive) setMcpError(true); });
+    setMcpAccounts(new Map());
+    // Account metadata adds display names only; the Kernel inventory determines which services are mounted.
+    void (async () => {
+      const accounts = await remoteMcp?.list().then(value => value.accounts, () => []);
+      if (!alive) return;
+      setMcpAccounts(new Map(accounts?.map(account => [account.id, account])));
+      const items = await loadMcp();
+      if (alive) setMcp(items);
+    })().catch(() => { if (alive) setMcpError(true); });
     return () => { alive = false; };
-  }, [category, loadMcp, mcpRevision]);
+  }, [category, connected, loadMcp, remoteMcp, mcpRevision]);
 
   useEffect(() => {
     if (category !== "skills" || !skills) return;
@@ -118,35 +148,53 @@ export function PluginHub({ zh, connected, connecting, refreshing, plugins, open
     all: sourceLabel("all"), configured: t("Configuration file", "配置文件"), mounted: t("Kernel mounts", "Kernel 挂载"),
   };
   const skillSources: Record<SkillsScope, string> = {
-    all: sourceLabel("all"), plugin: t("Plug-in skills", "插件技能"), workspace: t("Workspace skills", "工作区技能"),
+    all: t("All", "全部"), personal: t("Local", "本地"), plugin: t("Plug-ins", "插件"), workspace: t("Workspace", "工作区"),
   };
   const sourceOptions = category === "mcp"
     ? (["all", "configured", "mounted"] as const).map(key => ({ key, label: mcpSources[key], selected: key === mcpScope, select: () => setMcpScope(key) }))
     : category === "skills"
-      ? (["all", "plugin", "workspace"] as const).map(key => ({ key, label: skillSources[key], selected: key === skillsScope, select: () => setSkillsScope(key) }))
+      ? (["all", "personal", "workspace", "plugin"] as const).map(key => ({ key, label: skillSources[key], selected: key === skillsScope, select: () => setSkillsScope(key) }))
       : (["all", "builtin", "installed"] as const).map(key => ({ key, label: sourceLabel(key), selected: key === scope, select: () => setScope(key) }));
   const selectedSource = sourceOptions.find(option => option.selected)?.label ?? sourceLabel("all");
-  const activeFilters = pluginCategory ? scope !== "all" || status !== "all" : category === "mcp" ? mcpScope !== "all" : skillsScope !== "all";
+  const activeFilters = pluginCategory ? scope !== "all" || status !== "all" : category === "mcp" ? mcpScope !== "all" : category === "skills" && skillsScope !== "all";
   const showPluginSkills = skillsScope !== "workspace";
-  const showWorkspaceSkills = skillsScope !== "plugin";
+  const showWorkspaceSkills = skillsScope === "workspace";
   const visiblePlugins = plugins.filter(item => (category !== "harnesses" || !!item.harness) && matches(item.name, item.description, item.id, item.harness)
     && (scope === "all" || Boolean(item.builtin) === (scope === "builtin"))
     && (status === "all" || item.enabled === (status === "enabled"))).sort((a, b) => compare(a.name, b.name));
-  const visibleMcp = (connected ? mcp ?? [] : []).filter(item => matches(item.id)
-    && (mcpScope === "all" || (mcpScope === "configured" ? item.enabled !== undefined : item.mounted))).sort((a, b) => compare(a.id, b.id));
+  const mcpName = (item: McpInventory) => {
+    const account = mcpAccounts.get(item.id);
+    return account ? `${account.preset === "github" ? "GitHub" : account.preset} · ${account.label}` : item.id;
+  };
+  const visibleMcp = (connected ? mcp ?? [] : []).filter(item => matches(item.id, mcpName(item))
+    && (mcpScope === "all" || (mcpScope === "configured" ? item.enabled !== undefined : item.mounted))).sort((a, b) => compare(mcpName(a), mcpName(b)));
   const visibleSkills = (workspaceSkills ?? []).filter(item => matches(item.name, item.description)).sort((a, b) => compare(a.name, b.name));
   const selectedSkill = detail?.type === "skills" ? workspaceSkills?.find(item => item.id === detail.id) : undefined;
   const selectedPluginSkill = detail?.type === "plugin-skill" ? pluginSkills?.find(item => item.id === detail.id) : undefined;
-  const visiblePluginSkills = (pluginSkills ?? []).filter(item => matches(item.name, item.description, item.plugin)).sort((a, b) => compare(a.name, b.name));
+  const author = (item: PluginSkill) => item.author || (item.local ? t("Personal", "个人") : t("Unknown author", "未知作者"));
+  const visiblePluginSkills = (pluginSkills ?? [])
+    .filter(item => (skillsScope !== "personal" || item.local) && (skillsScope !== "plugin" || !item.local)
+      && matches(item.name, item.description, item.plugin, item.author))
+    .sort((a, b) => (skillsSort === "author" ? compare(author(a), author(b)) : 0) || compare(a.name, b.name));
+  const pluginSkillGroups = new Map<string, PluginSkill[]>();
+  if (category === "skills" && showPluginSkills) {
+    for (const item of visiblePluginSkills) {
+      const name = skillsGroup === "author" ? author(item) : item.plugin;
+      const items = pluginSkillGroups.get(name);
+      if (items) items.push(item); else pluginSkillGroups.set(name, [item]);
+    }
+  }
   const selectedPlugin = detail?.type === "plugins" ? plugins.find(item => item.id === detail.id) : undefined;
   const selectedMcp = detail?.type === "mcp" ? mcp?.find(item => item.id === detail.id) : undefined;
+  const selectedMcpAccount = selectedMcp && mcpAccounts.get(selectedMcp.id);
+  const toolDescriptions = new Map(selectedMcpAccount?.tools?.map(tool => [tool.name, tool.description]));
   const mcpStatus = (item: McpInventory) => item.mounted ? t("Mounted", "已挂载") : item.enabled === false ? t("Disabled", "已停用") : t("Configured · not mounted", "已配置 · 未挂载");
-  const close = () => { setDetail(undefined); setError(""); };
+  const close = () => { setDetail(undefined); setError(""); setPluginError(undefined); };
   const changeEnabled = async (item: PluginItem) => {
-    setError("");
+    setPluginError(undefined);
     setPending(item.id);
     try { await toggle(item.id, !item.enabled); }
-    catch { setError(t("Couldn’t change the plug-in. Try again.", "未能更改插件状态，请重试。")); }
+    catch { setPluginError({ id: item.id, message: t("Couldn’t change the plug-in. Try again.", "未能更改插件状态，请重试。") }); }
     finally { setPending(undefined); }
   };
 
@@ -169,28 +217,114 @@ export function PluginHub({ zh, connected, connecting, refreshing, plugins, open
     </div>;
   }
   const pluginRow = (item: PluginItem) => <PluginHubItem key={item.id} title={item.name} description={category === "harnesses" ? item.harness : item.description}
-    status={!item.enabled ? stateLabel("disabled") : undefined} image={pluginIconSrc(item.iconData)} label={t(`Details for ${item.name}`, `查看 ${item.name} 详情`)}
-    onDetails={() => setDetail({ type: "plugins", id: item.id })}
+    status={!item.enabled ? stateLabel("disabled") : undefined}
+    image={pluginIconSrc(item.iconData) ?? officialMarketplaceIcon(item.id)}
+    icon={item.id === "duya-official.theme-presets" ? "appearance" : "plugin"} label={t(`Details for ${item.name}`, `查看 ${item.name} 详情`)}
+    onDetails={() => { setError(""); setDetail({ type: "plugins", id: item.id }); }}
     actions={[undefined, undefined, isLaunchablePlugin(item) && <IconButton icon="forward" label={t(`Open ${item.name}`, `打开 ${item.name}`)}
       disabled={!connected} onClick={() => open(item.id)} />]} />;
   const noResults = (text: string) => <p className="duya-hub-empty" role="status">{text}</p>;
+  function skillView(reference: SkillReference, item: WorkspaceSkill | PluginSkill) {
+    const key = JSON.stringify([reference.kind, reference.id, reference.kind === "workspace" ? reference.workspaceId : reference.plugin]);
+    const hostControls = skillControls?.(reference);
+    const controls = hostControls && { ...hostControls, enabled: skillEnabled.get(key) ?? hostControls.enabled ?? ("enabled" in item ? item.enabled : undefined) };
+    const presentation: SkillPresentation = {
+      name: item.name,
+      description: item.description,
+      controls,
+    };
+    const run = (action: () => void | Promise<void>) => {
+      if (skillRunning.current) return;
+      skillRunning.current = true;
+      setSkillActionError(undefined);
+      setSkillPending(key);
+      void Promise.resolve().then(action).catch(() => {
+        setSkillActionError({ key, message: t("Couldn’t complete this skill action. Try again.", "无法完成此技能操作，请重试。") });
+      }).finally(() => { skillRunning.current = false; setSkillPending(undefined); });
+    };
+    const changeEnabled = (next: boolean) => {
+      const mutate = controls?.setEnabled;
+      if (!mutate) return;
+      run(async () => {
+        await mutate(next);
+        setSkillEnabled(previous => new Map(previous).set(key, next));
+      });
+    };
+    return { key, presentation, run, changeEnabled };
+  }
+  function skillRow(reference: SkillReference, item: WorkspaceSkill | PluginSkill) {
+    const { key, presentation, run, changeEnabled } = skillView(reference, item);
+    return <SkillRow key={key} skill={presentation} t={t} run={run} changeEnabled={changeEnabled}
+      busy={skillPending === key} openDetails={() => {
+        setSkillActionError(undefined);
+        setDetail({ type: reference.kind === "plugin" ? "plugin-skill" : "skills", id: item.id });
+      }} />;
+  }
+  function renderSkillDetails(reference: SkillReference, item: WorkspaceSkill | PluginSkill) {
+    const { key, presentation, run, changeEnabled } = skillView(reference, item);
+    return <SkillDetails key={key} skill={presentation} t={t} run={run} changeEnabled={changeEnabled} busy={skillPending === key}
+      error={skillActionError?.key === key ? skillActionError.message : undefined} close={close} onUninstall={async () => {
+        await presentation.controls?.uninstall?.();
+        setSkillEnabled(previous => { const next = new Map(previous); next.delete(key); return next; });
+        close();
+        setSkillRevision(value => value + 1);
+      }} />;
+  }
   const sorting = <MenuSubmenu label={t("Sort by", "排序方式")} placement="left-start">
     <MenuItem checked={order === "asc"} onClick={() => setOrder("asc")}>{t("Name A–Z", "名称升序")}</MenuItem>
     <MenuItem checked={order === "desc"} onClick={() => setOrder("desc")}>{t("Name Z–A", "名称降序")}</MenuItem>
   </MenuSubmenu>;
 
-  return <PluginHubList title={t("Plugin Hub", "插件中心")} toolbar={<>
-    <PluginHubSearch label={category === "marketplace" ? t("Search the marketplace", "搜索插件市场") : t("Search plug-ins, harnesses, MCP, skills…", "搜索插件、Harness、MCP、技能…")} value={query} onChange={setQuery} />
+  if (selectedPlugin) {
+    const showPlugin = () => open(selectedPlugin.id);
+    return <SettingsLayout title={selectedPlugin.name}>
+      <Button className="duya-settings-nav-button duya-settings-back" onClick={close}>
+        <Icon name="back" />{t("Back to plug-ins", "返回插件列表")}
+      </Button>
+      <SettingsSection title={t("About", "插件信息")}>
+        {selectedPlugin.description && <p className="duya-settings-description">{selectedPlugin.description}</p>}
+        <SettingsGroup>
+          <SettingsRow title={t("Identifier", "标识符")} control={<span className="duya-settings-value">{selectedPlugin.id}</span>} />
+          {selectedPlugin.version && <SettingsRow title={t("Version", "版本")} control={<span className="duya-settings-value">{selectedPlugin.version}</span>} />}
+          <SettingsRow title={t("Source", "来源")} control={sourceLabel(selectedPlugin.builtin ? "builtin" : "installed")} />
+          {selectedPlugin.harness && <SettingsRow title="Harness" control={<span className="duya-settings-value">{selectedPlugin.harness}</span>} />}
+          <SettingsRow title={t("Status", "状态")} control={stateLabel(selectedPlugin.enabled ? "enabled" : "disabled")} />
+        </SettingsGroup>
+      </SettingsSection>
+      <SettingsSection title={t("Plug-in controls", "插件管理")}>
+        <SettingsGroup>
+          <SettingsRow title={<label htmlFor="duya-hub-enable">{t("Enable plug-in", "启用插件")}</label>}
+            control={<Switch id="duya-hub-enable" checked={selectedPlugin.enabled}
+              disabled={!connected || refreshing || pending !== undefined}
+              onChange={() => { void changeEnabled(selectedPlugin); }} />} />
+          {selectedPlugin.view && <SettingsRow title={t("Workbench", "工作台")}
+            control={<Button disabled={!connected || refreshing || pending !== undefined || !isLaunchablePlugin(selectedPlugin)}
+              onClick={showPlugin}>{t("Open plug-in", "打开插件")}</Button>} />}
+        </SettingsGroup>
+        {pluginError?.id === selectedPlugin.id && <p role="alert">{pluginError.message}</p>}
+      </SettingsSection>
+      {connected && remoteMcp && hostConnectorForPlugin(selectedPlugin.id) &&
+        <SettingsSection title={t("Apps", "应用")}>
+          <RemoteMcpSettings onlyPreset={hostConnectorForPlugin(selectedPlugin.id)!} port={remoteMcp} zh={zh} revision={mcpRevision} onChanged={refreshMcp} />
+        </SettingsSection>}
+      {renderPluginSettings?.(selectedPlugin)}
+    </SettingsLayout>;
+  }
+
+  return <PluginHubList title={t("Plugin Hub", "插件中心")} controlsHidden={category === "marketplace" && marketDetail} toolbar={<>
+    <PluginHubSearch label={category === "marketplace" ? t("Search the marketplace", "搜索插件市场") : category === "skills" ? t("Search skills", "搜索技能") : t("Search plug-ins, harnesses, MCP, skills…", "搜索插件、Harness、MCP、技能…")} value={query} onChange={setQuery} />
     {category === "marketplace" ? <Button className="duya-hub-primary" onClick={() => setMarketRevision(value => value + 1)}>
       <Icon name="refresh" size="sm" />{t("Refresh", "刷新")}</Button>
-    : pluginCategory
-      ? <Button className="duya-hub-primary" onClick={() => setDetail({ type: "add" })}><Icon name="plus" size="sm" />{t("Add plug-in", "添加插件")}</Button>
-      : <Button className="duya-hub-primary" disabled={!connected || (category === "mcp" && !mcp && !mcpError)}
-          onClick={() => category === "mcp" ? setMcpRevision(value => value + 1) : setSkillRevision(value => value + 1)}>
+    : category === "mcp" ? <Button className="duya-hub-primary" disabled={!connected || (category === "mcp" && !mcp && !mcpError)}
+          onClick={() => setMcpRevision(value => value + 1)}>
         <Icon name="refresh" size="sm" />{t("Refresh", "刷新")}
-      </Button>}
+      </Button> : null}
+    {marketplace && <Button className="duya-hub-primary"
+      onClick={() => setCategory(category === "marketplace" ? "plugins" : "marketplace")}>
+      {category === "marketplace" ? t("Manage", "管理") : t("Browse Marketplace", "浏览市场")}
+    </Button>}
   </>} filters={<>
-    <div className="duya-hub-filter-group" role="group" aria-label={t("Category", "分类")}>
+    {category === "marketplace" ? <div ref={setMarketFilters} /> : <div className="duya-hub-filter-group" role="group" aria-label={t("Category", "分类")}>
       <Menu placement="bottom-start" label={t("Filter by source", "按来源筛选")}
         triggerClassName="duya-hub-chip duya-hub-source" trigger={<><Icon name="computer" size="sm" />{selectedSource}<Icon name="chevronDown" size="sm" /></>}>
         {sourceOptions.map(({ key, label, selected, select }) => <MenuItem key={key} checked={selected} onClick={select}>{label}</MenuItem>)}
@@ -198,11 +332,7 @@ export function PluginHub({ zh, connected, connecting, refreshing, plugins, open
       {([
         ["plugins", t("Plug-ins", "插件")], ["harnesses", "Agent Harness"], ["mcp", "MCP"], ["skills", t("Skills", "技能")],
       ] as const).map(([key, label]) => <Button key={key} className="duya-hub-chip" aria-pressed={category === key} onClick={() => setCategory(key)}>{label}</Button>)}
-    </div>
-    {marketplace && <Button className="duya-hub-chip" aria-pressed={category === "marketplace"}
-      onClick={() => setCategory(category === "marketplace" ? "plugins" : "marketplace")}>
-      {category === "marketplace" ? t("Manage", "管理") : t("Marketplace", "插件市场")}
-    </Button>}
+    </div>}
     <Menu label={activeFilters ? t("View options (filtered)", "视图选项（已筛选）") : t("View options", "视图选项")} icon="listFilter" placement="bottom-end">
       {pluginCategory && <>
         <MenuSubmenu label={t("Group by", "分组方式")} placement="left-start">
@@ -213,15 +343,30 @@ export function PluginHub({ zh, connected, connecting, refreshing, plugins, open
           {(["all", "enabled", "disabled"] as const).map(key => <MenuItem key={key} checked={status === key} onClick={() => setStatus(key)}>{stateLabel(key)}</MenuItem>)}
         </MenuSubmenu>
       </>}
-      {sorting}
+      {category === "skills" ? <>
+        <MenuSubmenu label={t("Group by", "分组方式")} placement="left-start">
+          <MenuItem checked={skillsGroup === "source"} onClick={() => setSkillsGroup("source")}>{t("Source", "来源")}</MenuItem>
+          <MenuItem checked={skillsGroup === "author"} onClick={() => setSkillsGroup("author")}>{t("Author", "作者")}</MenuItem>
+        </MenuSubmenu>
+        <MenuSubmenu label={t("Filter by", "筛选方式")} placement="left-start">
+          {(["all", "personal", "workspace", "plugin"] as const).map(option =>
+            <MenuItem key={option} checked={skillsScope === option} onClick={() => setSkillsScope(option)}>{skillSources[option]}</MenuItem>)}
+        </MenuSubmenu>
+        <MenuSubmenu label={t("Sort by", "排序方式")} placement="left-start">
+          <MenuItem checked={skillsSort === "name"} onClick={() => setSkillsSort("name")}>{t("Name", "名称")}</MenuItem>
+          <MenuItem checked={skillsSort === "author"} onClick={() => setSkillsSort("author")}>{t("Author", "作者")}</MenuItem>
+        </MenuSubmenu>
+        <MenuItem onClick={() => setSkillRevision(value => value + 1)}>{t("Refresh", "刷新")}</MenuItem>
+      </> : sorting}
     </Menu>
   </>}>
     {!connected && <div className="duya-hub-connection">
       {connecting ? <span role="status">{t("Connecting to Kernel…", "正在连接 Kernel…")}</span>
         : <Button onClick={connect}>{t("Connect to Kernel", "连接 Kernel")}</Button>}
     </div>}
-    {category === "marketplace" && marketplace && <Marketplace port={marketplace} zh={zh} query={query} order={order}
-      revision={marketRevision} canInstall={marketplaceCanInstall} onInstalled={refresh} />}
+    {category === "marketplace" && marketplace && <Marketplace port={marketplace} zh={zh} query={query} order={order} filterMount={marketFilters}
+      revision={marketRevision} canInstall={marketplaceCanInstall} onInstalled={refresh} onDetail={setMarketDetail}
+      remoteMcp={connected ? remoteMcp : undefined} mcpNeedsConnection={remoteMcpNeedsConnection} mcpRevision={mcpRevision} onMcpChanged={refreshMcp} />}
     {pluginCategory && <>
       {grouping === "source"
         ? [group("builtin", sourceLabel("builtin"), visiblePlugins.filter(item => item.builtin), pluginRow),
@@ -231,8 +376,7 @@ export function PluginHub({ zh, connected, connecting, refreshing, plugins, open
         : term || activeFilters ? noResults(category === "harnesses" ? t("No matching Agent Harnesses.", "没有符合条件的 Agent Harness。") : t("No matching plug-ins.", "没有符合条件的插件。"))
           : <PluginHubEmpty title={category === "harnesses" ? t("No Agent Harnesses yet", "还没有 Agent Harness") : t("No plug-ins yet", "还没有插件")}
             description={category === "harnesses" ? t("Add a plug-in that declares an Agent Harness to run it in Duya.", "添加声明了 Agent Harness 的插件，就可以在 Duya 中运行它。")
-              : t("Add a local plug-in to extend the workbench.", "添加本地插件，为工作台扩展能力。")}>
-            <Button onClick={() => setDetail({ type: "add" })}>{t("How to add", "如何添加")}</Button>
+              : t("Browse the Marketplace for workbench extensions.", "可在插件市场查找工作台扩展。")}>
           </PluginHubEmpty>)}
     </>}
     {category === "mcp" && connected && (mcpError
@@ -243,14 +387,15 @@ export function PluginHub({ zh, connected, connecting, refreshing, plugins, open
             description={t("Configured and mounted MCP servers will appear here.", "已配置和已挂载的 MCP 服务器会在这里显示。")}>
             <Button onClick={() => setDetail({ type: "mcp-help" })}>{t("How to configure", "如何配置")}</Button>
           </PluginHubEmpty>
-          : group("mcp", t("MCP servers", "MCP 服务器"), visibleMcp, item => <PluginHubItem key={item.id} title={item.id} icon="kernel"
-            status={mcpStatus(item)} description={item.mounted ? t(`${item.toolNames.length} tools`, `${item.toolNames.length} 个工具`) : undefined} label={t(`Details for ${item.id}`, `查看 ${item.id} 详情`)}
+          : group("mcp", t("MCP servers", "MCP 服务器"), visibleMcp, item => <PluginHubItem key={item.id} title={mcpName(item)} icon="kernel"
+            status={mcpStatus(item)} description={item.mounted ? t(`${item.toolNames.length} tools`, `${item.toolNames.length} 个工具`) : undefined} label={t(`Details for ${mcpName(item)}`, `查看 ${mcpName(item)} 详情`)}
             onDetails={() => setDetail({ type: "mcp", id: item.id })} />))}
     {category === "skills" && connected && <>
       {showPluginSkills && (pluginSkillError ? <p role="alert">{t("Couldn’t read plug-in skills.", "无法读取插件自带的技能。")}</p>
-        : group("plugin-skills", t("Plug-in skills", "插件技能"), visiblePluginSkills, item => <PluginHubItem key={item.id}
-          title={item.name} description={item.description} status={item.plugin} icon="files" label={t(`Details for ${item.name}`, `查看 ${item.name} 详情`)}
-          onDetails={() => setDetail({ type: "plugin-skill", id: item.id })} />))}
+        : [...pluginSkillGroups].sort(([a, first], [b, second]) => Number(Boolean(second[0]?.local)) - Number(Boolean(first[0]?.local)) || compare(a, b)).map(([owner, items]) =>
+          group(`plugin-skills:${owner}`, owner, items, item => skillRow({ kind: "plugin", id: item.id, plugin: item.plugin, managed: item.enabled !== undefined }, item))))}
+      {showPluginSkills && showWorkspaceSkills && term && !!pluginSkills?.length && !visiblePluginSkills.length &&
+        noResults(t("No matching plug-in skills.", "没有符合条件的插件技能。"))}
       {showWorkspaceSkills && !!workspaces?.length && <label className="duya-hub-workspace">
         <span>{t("Workspace", "工作区")}</span>
         <Select value={workspace} onChange={event => { setWorkspaceSkills(undefined); setSkillError(false); setWorkspace(event.target.value); }}>
@@ -262,8 +407,8 @@ export function PluginHub({ zh, connected, connecting, refreshing, plugins, open
         ? noResults(t("Loading plug-in skills…", "正在读取插件技能…"))
         : !visiblePluginSkills.length && (term
           ? noResults(t("No matching plug-in skills.", "没有符合条件的插件技能。"))
-          : <PluginHubEmpty title={t("No plug-in skills yet", "还没有插件技能")}
-            description={t("Skills provided by installed plug-ins will appear here.", "已安装插件自带的技能会在这里显示。")}>
+          : <PluginHubEmpty title={skillsScope === "plugin" ? t("No plug-in skills yet", "还没有插件技能") : t("No skills yet", "还没有技能")}
+            description={skillsScope === "plugin" ? t("Skills provided by installed plug-ins will appear here.", "已安装插件自带的技能会在这里显示。") : t("Personal skills from ~/.agents/skills and installed plug-in skills appear here.", "这里显示 ~/.agents/skills 中的个人技能和已安装插件自带的技能。")}>
             <Button onClick={() => setDetail({ type: "skills-help" })}>{t("How to add", "如何添加")}</Button>
           </PluginHubEmpty>))}
       {showWorkspaceSkills && (!workspaces ? noResults(t("Loading workspaces…", "正在读取工作区…"))
@@ -276,67 +421,36 @@ export function PluginHub({ zh, connected, connecting, refreshing, plugins, open
               : !workspaceSkills ? noResults(t("Loading skills…", "正在读取技能…"))
                 : !visibleSkills.length ? term ? noResults(t("No matching workspace skills.", "没有符合条件的工作区技能。"))
                   : <PluginHubEmpty title={t("No workspace skills yet", "还没有工作区技能")}
-                    description={t("Add a SKILL.md under .duya/skills to make it discoverable in this workspace.", "在工作区的 .duya/skills 下放入 SKILL.md，就能在这里查看。")}>
+                    description={t("Add a SKILL.md under .agents/skills to make it discoverable in this workspace. Existing .duya/skills still work.", "在工作区的 .agents/skills 下放入 SKILL.md，即可在这里查看。已有的 .duya/skills 仍可使用。")}>
                     <Button onClick={() => setDetail({ type: "skills-help" })}>{t("How to add", "如何添加")}</Button>
                   </PluginHubEmpty>
-                  : group("skills", t("Workspace skills", "工作区技能"), visibleSkills, item => <PluginHubItem key={item.id} title={item.name}
-                    description={item.description} icon="files" label={t(`Details for ${item.name}`, `查看 ${item.name} 详情`)}
-                    onDetails={() => setDetail({ type: "skills", id: item.id })} />))}
+                  : group("skills", t("Workspace skills", "工作区技能"), visibleSkills,
+                    item => skillRow({ kind: "workspace", id: item.id, workspaceId: workspace }, item)))}
+      {!selectedSkill && !selectedPluginSkill && skillActionError && <p role="alert">{skillActionError.message}</p>}
     </>}
-    {selectedPluginSkill && <Dialog title={selectedPluginSkill.name} onClose={close}>
-      {selectedPluginSkill.description && <p>{selectedPluginSkill.description}</p>}
-      <dl className="duya-hub-metadata"><dt>{t("Plug-in", "插件")}</dt><dd>{selectedPluginSkill.plugin}</dd></dl>
-      <div className="duya-hub-dialog-actions"><Button onClick={close}>{t("Close", "关闭")}</Button></div>
-    </Dialog>}
-    {selectedSkill && <Dialog title={selectedSkill.name} onClose={close}>
-      {selectedSkill.description && <p>{selectedSkill.description}</p>}
-      <dl className="duya-hub-metadata"><dt>{t("Workspace file", "工作区文件")}</dt><dd>{selectedSkill.id}</dd></dl>
-      <div className="duya-hub-dialog-actions"><Button onClick={close}>{t("Close", "关闭")}</Button></div>
-    </Dialog>}
+    {selectedPluginSkill && renderSkillDetails({ kind: "plugin", id: selectedPluginSkill.id, plugin: selectedPluginSkill.plugin, managed: selectedPluginSkill.enabled !== undefined, name: selectedPluginSkill.name }, selectedPluginSkill)}
+    {selectedSkill && renderSkillDetails({ kind: "workspace", id: selectedSkill.id, workspaceId: workspace }, selectedSkill)}
     {(detail?.type === "mcp-help" || detail?.type === "skills-help") && <Dialog
       title={detail.type === "mcp-help" ? t("Configure MCP", "配置 MCP") : t("Add a skill", "添加技能")} onClose={close}>
       {detail.type === "mcp-help" ? <>
         <p>{t("Add the server to mcp.json in the connected Kernel’s data directory. Start it through an MCP-enabled Duya host, then refresh this list.", "把服务器加入所连接 Kernel 数据目录中的 mcp.json，通过支持 MCP 的 Duya 宿主启动，再刷新列表。")}</p>
         <p>{t("Configured does not mean mounted or authorized for an agent.", "已配置不等于已挂载，也不代表 Agent 已获得调用权限。")}</p>
       </> : <>
-        <p>{t("For a workspace skill, create one folder per skill under .duya/skills, and include a SKILL.md with its name, description and instructions.", "工作区技能放在 .duya/skills 下，每个技能一个目录，里面的 SKILL.md 写名称、说明和使用指引。")}</p>
+        <p>{t("Create one folder per workspace skill under .agents/skills. Include a SKILL.md with its name, description and instructions. Existing .duya/skills are still supported.", "工作区技能推荐放在 .agents/skills 下，每个技能一个目录，里面的 SKILL.md 写名称、说明和使用指引。已有的 .duya/skills 仍然兼容。")}</p>
         <p>{t("Plug-in authors can declare their skills directory under assets.skillsDir in the manifest.", "插件作者可以在清单里通过 assets.skillsDir 声明技能目录。")}</p>
       </>}
       <div className="duya-hub-dialog-actions"><Button onClick={close}>{t("Close", "关闭")}</Button></div>
     </Dialog>}
-    {detail?.type === "add" && <Dialog title={t("Add a local plug-in", "添加本地插件")} onClose={close}>
-      <p>{t("Place the plug-in folder (with its duya-plugin.json) in the connected Kernel’s plugins directory. Then refresh this list.", "将包含 duya-plugin.json 的插件目录放进所连接 Kernel 的 plugins 目录，再刷新列表。")}</p>
-      <div className="duya-hub-dialog-actions"><Button onClick={close}>{t("Close", "关闭")}</Button>
-        <Button className="duya-hub-primary" disabled={refreshing} onClick={() => { close(); if (connected) refresh(); else connect(); }}>
-          {connected ? t("Refresh plug-ins", "刷新插件") : t("Connect to Kernel", "连接 Kernel")}
-        </Button>
-      </div>
-    </Dialog>}
-    {selectedPlugin && <Dialog title={selectedPlugin.name} onClose={close}>
-      {selectedPlugin.description && <p>{selectedPlugin.description}</p>}
-      <dl className="duya-hub-metadata">
-        <dt>{t("Identifier", "标识符")}</dt><dd>{selectedPlugin.id}</dd>
-        <dt>{t("Source", "来源")}</dt><dd>{sourceLabel(selectedPlugin.builtin ? "builtin" : "installed")}</dd>
-        <dt>{t("Status", "状态")}</dt><dd>{stateLabel(selectedPlugin.enabled ? "enabled" : "disabled")}</dd>
-        {selectedPlugin.harness && <><dt>Agent Harness</dt><dd>{selectedPlugin.harness}</dd></>}
-        {(!selectedPlugin.view && selectedPlugin.enabled) && <><dt>{t("View", "界面")}</dt><dd>{t("No workbench view", "未提供工作台界面")}</dd></>}
-        <dt><label htmlFor="duya-hub-enable">{t("Enable plug-in", "启用插件")}</label></dt>
-        <dd><Switch id="duya-hub-enable" checked={selectedPlugin.enabled} disabled={!connected || refreshing || pending !== undefined}
-          onChange={() => { void changeEnabled(selectedPlugin); }} /></dd>
-      </dl>
-      {error && <p role="alert">{error}</p>}
-      <div className="duya-hub-dialog-actions"><Button onClick={close}>{t("Close", "关闭")}</Button>
-        {isLaunchablePlugin(selectedPlugin) && <Button className="duya-hub-primary" disabled={!connected || refreshing || pending !== undefined}
-          onClick={() => open(selectedPlugin.id)}>{t("Open plug-in", "打开插件")}</Button>}
-      </div>
-    </Dialog>}
-    {selectedMcp && <Dialog title={selectedMcp.id} onClose={close}>
-      <dl className="duya-hub-metadata">
-        <dt>{t("Status", "状态")}</dt><dd>{mcpStatus(selectedMcp)}</dd>
-        {selectedMcp.mounted && <><dt>{t("Discovered tools", "已发现工具")}</dt><dd>{selectedMcp.toolNames.length}</dd></>}
-      </dl>
-      {selectedMcp.toolNames.length > 0 && <ul aria-label={t("Tools", "工具")}>{selectedMcp.toolNames.map((name, i) => <li key={`${name}:${i}`}>{name}</li>)}</ul>}
-      <div className="duya-hub-dialog-actions"><Button onClick={close}>{t("Close", "关闭")}</Button></div>
+    {selectedMcp && <Dialog title={mcpName(selectedMcp)} onClose={close} className="duya-connector-tools"
+      leading={<span className="duya-hub-mark">
+        {selectedMcpAccount?.preset === "github" ? <img src={officialMarketplaceIcon("duya-official.github")} alt="" /> : <Icon name="kernel" />}
+      </span>}
+      trailing={<IconButton icon="close" label={t("Close", "关闭")} onClick={close} />}>
+      <p className="duya-connector-tool-status duya-settings-description">{mcpStatus(selectedMcp)}</p>
+      {selectedMcp.toolNames.length > 0
+        ? <McpToolList tools={selectedMcp.toolNames.map(name => ({ name, description: toolDescriptions.get(name) }))}
+            github={selectedMcpAccount?.preset === "github"} readOnly={selectedMcpAccount?.preset === "github"} zh={zh} />
+        : <p className="duya-settings-description">{t("No tools are currently available.", "当前没有可用工具。")}</p>}
     </Dialog>}
   </PluginHubList>;
 }

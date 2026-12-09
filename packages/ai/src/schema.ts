@@ -211,6 +211,7 @@ export interface AuthAccountMeta {
   status: "ready" | "expired" | "needs_reauth" | "error";
   /** Required for an API key registered to a custom compatible origin. */
   endpointOrigin?: string;
+  endpointBaseUrl?: string;
   expiresAt?: number;
 }
 

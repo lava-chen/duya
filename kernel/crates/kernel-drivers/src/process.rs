@@ -6,15 +6,15 @@ use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 use serde_json::json;
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::io::AsyncWriteExt;
+use tokio_util::sync::CancellationToken;
+use kernel_environment::process_output::{capture_pipe, drain_process_output};
 
 use duya_protocol::{JsonValue, KernelError, KernelErrorCode, ResourceDescriptor, UsageTotals};
 use kernel_environment::{ProcessIo, ProcessRequest, ProcessSandboxInfo};
 
 use crate::sandbox::{SandboxMode, build_command};
 use crate::{DispatchContext, DriverOutcome};
-
-const MAX_OUTPUT_BYTES: usize = 1024 * 1024;
 
 #[derive(Debug, Clone, Deserialize)]
 pub struct ProcessRunArgs {
@@ -59,6 +59,10 @@ pub struct ProcessRunResult {
     pub exit_code: Option<i32>,
     pub stdout: String,
     pub stderr: String,
+    pub stdout_omitted_bytes: u64,
+    pub stderr_omitted_bytes: u64,
+    pub output_truncated: bool,
+    pub output_incomplete: bool,
     pub timed_out: bool,
     pub sandboxed: bool,
     pub duration_ms: u64,
@@ -147,6 +151,10 @@ impl ProcessDriver {
                 exit_code: outcome.exit_code,
                 stdout: outcome.stdout,
                 stderr: outcome.stderr,
+                stdout_omitted_bytes: outcome.stdout_omitted_bytes,
+                stderr_omitted_bytes: outcome.stderr_omitted_bytes,
+                output_truncated: outcome.stdout_omitted_bytes > 0 || outcome.stderr_omitted_bytes > 0,
+                output_incomplete: outcome.output_incomplete,
                 timed_out: outcome.timed_out,
                 sandboxed: outcome.sandbox.sandboxed,
                 duration_ms: outcome.duration_ms,
@@ -220,10 +228,9 @@ impl ProcessDriver {
             None
         };
 
-        let out_task =
-            tokio::spawn(async move { read_pipe(stdout_pipe, "stdout", delta_tx_out).await });
-        let err_task =
-            tokio::spawn(async move { read_pipe(stderr_pipe, "stderr", delta_tx_err).await });
+        let capture_stop = CancellationToken::new();
+        let out_task = tokio::spawn(capture_pipe(stdout_pipe, "stdout", delta_tx_out, None, capture_stop.clone()));
+        let err_task = tokio::spawn(capture_pipe(stderr_pipe, "stderr", delta_tx_err, None, capture_stop.clone()));
 
         let sleep = tokio::time::sleep(Duration::from_millis(effective_timeout));
         tokio::pin!(sleep);
@@ -235,6 +242,8 @@ impl ProcessDriver {
             }
             _ = ctx.cancel.cancelled() => {
                 let _ = child.kill().await;
+                capture_stop.cancel();
+                let _ = tokio::join!(out_task, err_task);
                 return Err(KernelError::new(KernelErrorCode::Cancelled, "process cancelled"));
             }
             _ = &mut sleep => {
@@ -243,14 +252,17 @@ impl ProcessDriver {
             }
         };
 
-        let stdout = out_task.await.unwrap_or_default();
-        let stderr = err_task.await.unwrap_or_default();
+        let (stdout, stderr) = drain_process_output(out_task, err_task, capture_stop).await;
         let duration_ms = start.elapsed().as_millis() as u64;
 
         let res = ProcessRunResult {
             exit_code,
-            stdout,
-            stderr,
+            stdout: stdout.text,
+            stderr: stderr.text,
+            stdout_omitted_bytes: stdout.omitted_bytes,
+            stderr_omitted_bytes: stderr.omitted_bytes,
+            output_truncated: stdout.omitted_bytes > 0 || stderr.omitted_bytes > 0,
+            output_incomplete: stdout.incomplete || stderr.incomplete,
             timed_out,
             sandboxed,
             duration_ms,
@@ -270,35 +282,6 @@ impl ProcessDriver {
             read_bytes: 0,
         })
     }
-}
-
-async fn read_pipe(
-    pipe: Option<pipe_unify::ChildStdoutOrStderr>,
-    stream_name: &'static str,
-    delta_tx: Option<crate::DeltaSender>,
-) -> String {
-    let Some(mut p) = pipe else {
-        return String::new();
-    };
-    let mut collected = Vec::new();
-    let mut buf = [0u8; 4096];
-    loop {
-        match p.read(&mut buf).await {
-            Ok(0) | Err(_) => break,
-            Ok(n) => {
-                let chunk = &buf[..n];
-                if let Some(tx) = &delta_tx {
-                    let text = String::from_utf8_lossy(chunk).to_string();
-                    let _ = tx.send(json!({ "stream": stream_name, "chunk": text }));
-                }
-                if collected.len() < MAX_OUTPUT_BYTES {
-                    let take = n.min(MAX_OUTPUT_BYTES - collected.len());
-                    collected.extend_from_slice(&chunk[..take]);
-                }
-            }
-        }
-    }
-    String::from_utf8_lossy(&collected).to_string()
 }
 
 mod pipe_unify {

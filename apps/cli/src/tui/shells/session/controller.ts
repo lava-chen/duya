@@ -575,7 +575,6 @@ export class TuiController {
         activeProfile: getSessionModelProfile(projection) ?? "default",
         filter: this.ui.modelFilter,
         scope: this.ui.modelScope,
-        input: this.ui.input,
         rawMode: this.ui.rawMode,
         theme: this.ui.theme,
         notice: this.ui.notice,
@@ -844,7 +843,7 @@ export class TuiController {
       const arg = slash.argument.trim().slice("register".length).trim();
       if (!arg) {
         await this.loadModels("", "all");
-        this.ui = { ...this.ui, view: "models", modelScope: "all", modelFilter: "", selectedModelIdx: 0, notice: "Press 'a' on any model to register it as a profile" };
+        this.ui = { ...this.ui, view: "models", modelScope: "all", modelFilter: "", selectedModelIdx: 0, notice: "Use /login register <provider>:<model> to save a named profile." };
         this.notify();
         return;
       }
@@ -910,7 +909,7 @@ export class TuiController {
           modelScope: "all",
           modelFilter: "",
           selectedModelIdx: 0,
-          notice: "Press 'a' on any model to register it as a profile",
+          notice: "Use /login register <provider>:<model> to save a named profile.",
         };
         this.notify();
         return;
@@ -1059,6 +1058,20 @@ export class TuiController {
       this.notify();
       return;
     }
+    if (slash && command === "answer") {
+      const question = session.store.getSnapshot().backgroundInteraction;
+      if (!question) { this.showNotice("No background question to answer."); return; }
+      try {
+        const reply = slash.argument.trim();
+        const dismiss = reply === "--dismiss";
+        const value = dismiss ? null : this.formatInteractionResponse(question, reply);
+        await session.respondInteraction(question.id, value, dismiss);
+        this.showNotice(dismiss ? "Background question dismissed" : "Background answer sent");
+      } catch (error) {
+        this.showNotice(error instanceof Error ? error.message : "Could not answer the background question");
+      }
+      return;
+    }
     if (command === "cancel") {
       const pending = session.store.getSnapshot().pendingInteraction;
       if (pending) {
@@ -1194,6 +1207,15 @@ export class TuiController {
     this.updateInput();
   }
 
+  private updateModelSearch(filter: string): void {
+    const list = this.models.filterLoadedModels(filter);
+    const active = this.hub.getActive();
+    const profile = active ? getSessionModelProfile(active.store.getSnapshot()) ?? "default" : undefined;
+    const selectedModelIdx = Math.max(0, list.findIndex(model => model.profileId === profile));
+    this.ui = { ...this.ui, modelFilter: filter, selectedModelIdx, notice: null };
+    this.notify();
+  }
+
   private async openMarketplace(query?: string): Promise<void> {
     if (!this.marketplace) {
       this.showNotice("The local plug-in marketplace is unavailable on this host.");
@@ -1208,6 +1230,10 @@ export class TuiController {
   insertText(text: string): void {
     if (this.ui.view === "marketplace") {
       this.marketplace?.insertText(text);
+      return;
+    }
+    if (this.ui.view === "models") {
+      this.updateModelSearch((this.ui.modelFilter + text.replace(/[\u0000-\u001f\u007f]/g, " ")).slice(0, 200));
       return;
     }
     if (this.ui.view !== "session") return;
@@ -1336,6 +1362,11 @@ export class TuiController {
       return;
     }
 
+    if (this.ui.view === "session" && key.ctrl && key.name === "l" && !key.meta) {
+      await this.handleInputLine("/model");
+      return;
+    }
+
     if (this.ui.view === "session" && key.name === "left" && !key.ctrl && !key.meta &&
         !key.shift && this.editor.text.length === 0 && this.harnessChoices.length > 0) {
       await this.handleInputLine("/sessions");
@@ -1413,22 +1444,10 @@ export class TuiController {
         this.notify();
         return;
       }
-      if (key.name === "up" || key.sequence === "k") {
-        this.ui = {
-          ...this.ui,
-          selectedModelIdx: Math.max(0, this.ui.selectedModelIdx - 1),
-        };
-        this.notify();
-        return;
-      }
-      if (key.name === "down" || key.sequence === "j") {
-        this.ui = {
-          ...this.ui,
-          selectedModelIdx: Math.min(
-            Math.max(0, this.models.getModels().length - 1),
-            this.ui.selectedModelIdx + 1,
-          ),
-        };
+      if (key.name === "up" || key.name === "down") {
+        const delta = key.name === "up" ? -1 : 1;
+        this.ui = { ...this.ui, selectedModelIdx: Math.max(0, Math.min(
+          this.models.getModels().length - 1, this.ui.selectedModelIdx + delta)) };
         this.notify();
         return;
       }
@@ -1437,28 +1456,12 @@ export class TuiController {
         if (chosen) await this.selectModel(chosen);
         return;
       }
-      if (key.sequence === "a") {
-        const chosen = this.models.getModels()[this.ui.selectedModelIdx];
-        if (chosen?.profileId) this.showNotice(`Profile "${chosen.profileId}" is already saved. Press Enter to select it.`);
-        else if (chosen) await this.registerModel(chosen.providerId, chosen.modelId);
-        return;
-      }
-      if (key.sequence === "f") {
-        const nextScope: "ready" | "all" = this.ui.modelScope === "ready" ? "all" : "ready";
-        await this.loadModels(this.ui.modelFilter, nextScope);
-        this.ui = {
-          ...this.ui,
-          modelScope: nextScope,
-          selectedModelIdx: 0,
-          notice: `Models scope: ${nextScope}`,
-        };
-        this.notify();
-        return;
-      }
-      if (key.sequence === "r") {
-        await this.refreshModels();
-        return;
-      }
+      const query = this.ui.modelFilter;
+      const filter = key.name === "backspace" || key.name === "delete" ? Array.from(query).slice(0, -1).join("")
+        : key.ctrl && key.name === "u" ? ""
+          : !key.ctrl && !key.meta && key.sequence && /^[^\u0000-\u001f\u007f]+$/u.test(key.sequence)
+            ? (query + key.sequence).slice(0, 200) : query;
+      if (filter !== query) this.updateModelSearch(filter);
       return;
     }
 

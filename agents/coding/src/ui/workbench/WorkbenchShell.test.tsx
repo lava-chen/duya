@@ -326,3 +326,146 @@ it.each(["streaming", "approval"] as const)("changes permissions without waiting
   if (phase === "approval") expect(screen.getByRole("button", { name: "Allow once" })).toBeTruthy();
   expect(projection.turnStatus).toBe("streaming");
 });
+
+it("keeps a compact blank composer and starts Plan via the slash command", async () => {
+  const submit = vi.fn(async () => true);
+  render(<UiShellHost activated={activateUi({})} projection={null}
+    newChat={{ pending: false, selectors: null, submit }} />);
+  const field = screen.getByRole("textbox", { name: "Message input" });
+  const send = screen.getByRole("button", { name: "Send", exact: true });
+  expect(field.closest("form")?.getAttribute("data-variant")).toBe("compact");
+  expect(screen.queryByRole("button", { name: "Plan", exact: true })).toBeNull();
+  fireEvent.change(field, { target: { value: "/plan" } });
+  fireEvent.click(send);
+  await waitFor(() => expect(field.getAttribute("placeholder")).toMatch(/^Plan mode/));
+  expect(submit).not.toHaveBeenCalled();
+  fireEvent.change(field, { target: { value: "/plan off" } });
+  fireEvent.click(send);
+  await waitFor(() => expect(field.getAttribute("placeholder")).not.toMatch(/^Plan mode/));
+  expect(submit).not.toHaveBeenCalled();
+  fireEvent.change(field, { target: { value: "/plan" } });
+  fireEvent.click(send);
+  await waitFor(() => expect(field.getAttribute("placeholder")).toMatch(/^Plan mode/));
+  fireEvent.change(field, { target: { value: "Explore the docs" } });
+  fireEvent.click(send);
+  await waitFor(() => expect(submit).toHaveBeenCalledWith("Explore the docs", undefined, [], { action: "start" }));
+});
+
+it("reviews the current Plan card and sends one revision-bound implementation request", async () => {
+  const id = "actor_plan";
+  const store = fixtureSessionStore(id, "duya.coding/v1", "PARKED", ["duya.conversation/v1"]);
+  const send = vi.fn(async () => ({ seq: 9, actor_woken: true }));
+  const hub = fixtureSessionHub(() => ({ actorId: id, store, send }));
+  const snap = createInitialProjection(id, "duya.coding/v1", "PARKED");
+  snap.entries = [
+    { entry_id: "mode", actor_id: id, parent_id: null, kind: "coding.plan_state", entry_seq: 1,
+      data: { epoch: "a" }, created_at_ms: 1 },
+    { entry_id: "stale", actor_id: id, parent_id: "mode", kind: "conversation.tool_result", entry_seq: 2,
+      data: { toolName: "submit_plan", ok: true, output: { epoch: "previous", markdown: "Hidden draft" } }, created_at_ms: 2 },
+    { entry_id: "approved-revision", actor_id: id, parent_id: "stale", kind: "conversation.tool_result", entry_seq: 3,
+      data: { toolName: "submit_plan", ok: true, output: { epoch: "a", markdown: "Read the architecture first." } }, created_at_ms: 3 },
+  ];
+  await hub.openOrFocus(id);
+  render(<UiShellHost activated={activateUi({})} hub={hub} projection={snap} />);
+  const card = screen.getByRole("region", { name: "Plan review" });
+  expect(within(card).getByText("Read the architecture first.")).toBeTruthy();
+  expect(within(card).queryByText("Hidden draft")).toBeNull();
+  fireEvent.click(within(card).getByRole("button", { name: "Refine plan" }));
+  expect(document.activeElement).toBe(screen.getByRole("textbox", { name: "Message input" }));
+  fireEvent.click(within(card).getByRole("button", { name: "Start implementation" }));
+  await waitFor(() => expect(send).toHaveBeenCalledOnce());
+  expect(send).toHaveBeenCalledWith(expect.objectContaining({
+    kind: "user_msg", plan: { action: "approve", revision: "approved-revision" },
+  }), "coding-plan-approve:approved-revision");
+});
+
+it("renders the named child report once and leaves raw JSON to the inspector", () => {
+  const projection = createInitialProjection("parent", "duya.coding/v1", "PARKED");
+  const report = { child_actor_id: "child", task_id: "one", name: "Composer reviewer",
+    taskBrief: "Check the MCP picker", status: "completed", summary: "The picker reuses shared menu styles.",
+    changed_files: [], verification: ["Checked picker events"], artifacts: [], open_questions: [] };
+  projection.entries = [
+    {kind:"conversation.tool_result",data:{toolName:"wait_agent",ok:true,output:{results:[report]},toolCallId:"wait"}},
+    {kind:"coding.subagent_report",data:report},
+  ].map((entry,index)=>({...entry,actor_id:"parent",entry_id:`parent-${index}`,entry_seq:index+1,
+    parent_id:null,created_at_ms:index}));
+  const active = activateUi({});
+  const view = render(<UiShellHost activated={active} projection={projection} />);
+  expect(screen.getByText("From Composer reviewer")).toBeTruthy();
+  expect(screen.getAllByText("The picker reuses shared menu styles.")).toHaveLength(1);
+  expect(screen.getByText("Check the MCP picker")).toBeTruthy();
+  const child = createInitialProjection("child", "duya.coding/v1", "PARKED");
+  child.entries = [
+    {kind:"conversation.assistant_turn",data:{content:[{type:"text",text:JSON.stringify(report)}]}},
+    {kind:"coding.subagent_result",data:report},
+  ].map((entry,index)=>({...entry,actor_id:"child",entry_id:`child-${index}`,entry_seq:index+1,
+    parent_id:null,created_at_ms:index}));
+  view.rerender(<UiShellHost activated={active} projection={child} />);
+  expect(screen.queryByText(JSON.stringify(report))).toBeNull();
+  expect(screen.getAllByText(report.summary)).toHaveLength(1);
+  view.rerender(<UiShellHost activated={active} projection={child} rawMode />);
+  expect(screen.getByText("coding.subagent_result")).toBeTruthy();
+});
+
+it("automatically loads older pages when scrolling up and preserves the reading position", async () => {
+  const activated = activateUi({});
+  const recent = { ...createInitialProjection("history", "duya.coding/v1", "ACTIVE", ["duya.conversation/v1"]),
+    hasOlderEntries: true,
+    entries: [{ actor_id: "history", entry_id: "e2", entry_seq: 2, parent_id: "e1", created_at_ms: 2,
+      kind: "conversation.user_msg", data: { kind: "conversation.user_msg", content: [{ type: "text", text: "Newer message" }] } }],
+  } satisfies ReturnType<typeof createInitialProjection>;
+  const earlier = { ...recent, hasOlderEntries: false, entries: [{
+    ...recent.entries[0]!, entry_id: "e1", entry_seq: 1, parent_id: null,
+    data: {kind:"conversation.user_msg", content:[{type:"text",text:"Older message"}]},
+  }, ...recent.entries] };
+  const loadOlderEntries = vi.fn(async () => {});
+  const hub = fixtureSessionHub(actorId => ({ actorId, loadOlderEntries,
+    store: {getSnapshot: () => recent, subscribe: () => () => {}},
+  }));
+  await hub.openOrFocus("history");
+  const view = render(<UiShellHost activated={activated} hub={hub} projection={recent} />);
+  const scroll = view.container.querySelector<HTMLElement>("[data-duya-conversation-scroll]")!;
+  let height = 1500;
+  Object.defineProperty(scroll, "scrollHeight", {get:()=>height});
+  Object.defineProperty(scroll, "clientHeight", {get:()=>500});
+  scroll.scrollTop = 110;
+  fireEvent.scroll(scroll);
+  expect(loadOlderEntries).not.toHaveBeenCalled();
+  await act(async () => {
+    scroll.scrollTop = 20;
+    fireEvent.scroll(scroll);
+    fireEvent.scroll(scroll);
+    fireEvent.wheel(scroll, { deltaY: -120 });
+  });
+  expect(loadOlderEntries).toHaveBeenCalledTimes(1);
+  height = 1990;
+  view.rerender(<UiShellHost activated={activated} hub={hub} projection={earlier} />);
+  expect(screen.getByText("Older message")).toBeTruthy();
+  expect(screen.getByText("Newer message")).toBeTruthy();
+  expect(scroll.scrollTop).toBe(510);
+  expect(screen.queryByRole("button", {name:"Load earlier messages"})).toBeNull();
+});
+
+it("offers retry after a failed history page without auto-retrying every upward gesture", async () => {
+  const activated = activateUi({});
+  const projection = { ...createInitialProjection("history", "duya.coding/v1", "ACTIVE", ["duya.conversation/v1"]),
+    hasOlderEntries: true,
+    entries: [{ actor_id: "history", entry_id: "e2", entry_seq: 2, parent_id: "e1", created_at_ms: 2,
+      kind: "conversation.user_msg", data: { kind: "conversation.user_msg", content: [{ type: "text", text: "Recent" }] } }],
+  } satisfies ReturnType<typeof createInitialProjection>;
+  const loadOlderEntries = vi.fn().mockRejectedValueOnce(new Error("offline")).mockResolvedValue(undefined);
+  const hub = fixtureSessionHub(actorId => ({ actorId, loadOlderEntries,
+    store: {getSnapshot: () => projection, subscribe: () => () => {}},
+  }));
+  await hub.openOrFocus("history");
+  const view = render(<UiShellHost activated={activated} hub={hub} projection={projection} />);
+  const scroll = view.container.querySelector<HTMLElement>("[data-duya-conversation-scroll]")!;
+  fireEvent.wheel(scroll, { deltaY: 100 });
+  expect(loadOlderEntries).not.toHaveBeenCalled();
+  fireEvent.wheel(scroll, { deltaY: -120 });
+  const retry = await screen.findByRole("button", { name: "Could not load. Try again." });
+  fireEvent.wheel(scroll, { deltaY: -120 });
+  expect(loadOlderEntries).toHaveBeenCalledTimes(1);
+  await act(async () => { fireEvent.click(retry); });
+  expect(loadOlderEntries).toHaveBeenCalledTimes(2);
+});

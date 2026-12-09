@@ -60,7 +60,7 @@ export function WorkbenchTitleBar({ menu, sidebar, back, forward, title, actions
       <IconButton icon="forward" label={forward.label} disabled={!forward.onClick} onClick={forward.onClick} />
     </div>
     <div className="duya-window-main">
-      <span className="duya-window-title" title={title}>{title}</span>
+      {title && <span className="duya-window-title" title={title}>{title}</span>}
       {actions}
     </div>
   </header>;

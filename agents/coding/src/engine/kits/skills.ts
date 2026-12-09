@@ -5,6 +5,7 @@ import type { CommonControlState } from "../../protocol.js";
 export const DEFAULT_SKILLS_DIRS = [
   "/agent/skills",
   "/workspace/.duya/skills",
+  "/workspace/.agents/skills",
 ] as const;
 
 export interface SkillSummary {
@@ -54,6 +55,7 @@ function parseSkillFrontmatter(
 export async function loadSkills(
   fs: VirtualFsClient,
   dirs: ReadonlyArray<string> = DEFAULT_SKILLS_DIRS,
+  excluded: ReadonlySet<string> = new Set(),
 ): Promise<SkillSummary[]> {
   const seen = new Set<string>();
   const skills: SkillSummary[] = [];
@@ -70,6 +72,7 @@ export async function loadSkills(
     for (const entry of entries) {
       if (entry.kind !== "dir") continue;
       const skillPath = `${baseDir}/${entry.name}/SKILL.md`;
+      if (excluded.has(skillPath)) continue;
       try {
         const content = await fs.readText(skillPath);
         if (!content || !content.trim()) continue;

@@ -363,6 +363,7 @@ function createMockRuntime(
   opts: { onInvoke?: (resource: string, action: string, args: unknown) => Promise<unknown>; headEntryId?: string; modelPolicy?: "allow" | "ask" } = {},
 ) {
   let state = initial;
+  const entries: StateEntryRecord[] = [];
   const commits: Array<CommitPatch<CodingControlState>> = [];
   const writtenFiles = new Map<string, string>();
 
@@ -371,6 +372,7 @@ function createMockRuntime(
     headEntryId: opts.headEntryId ?? "e_head",
     abortSignal: new AbortController().signal,
     baseEntryId: null,
+    entries,
     mounts: [{ virtual_path: "/workspace", mode: "read_write" }],
     extensions: [],
     get state() {
@@ -401,6 +403,10 @@ function createMockRuntime(
     async emit() {},
     async commit(patch: CommitPatch<CodingControlState>) {
       commits.push(patch);
+      for (const draft of patch.appendEntries ?? []) {
+        const entry = makeEntry(entries.length + 1, draft.kind, draft.data as StateEntryRecord["data"]);
+        entries.push(draft.entryId ? { ...entry, entry_id: draft.entryId } : entry);
+      }
       if (patch.controlState) state = patch.controlState;
       return { cp_seq: commits.length, journal_seq: commits.length };
     },
@@ -456,7 +462,7 @@ describe("applyObservationMask & runEpochCompaction", () => {
     expect(seenPrompts).toHaveLength(1);
     expect(seenPrompts[0]!.system?.[0]?.text).toContain("## 4. Failed attempts");
 
-    const committedEntry = mock.commits[0]!.appendEntries![0]!.data as CodingCompactionEntry;
+    const committedEntry = mock.commits.at(-1)!.appendEntries![0]!.data as CodingCompactionEntry;
     expect(committedEntry.format).toBe("structured/v1");
     expect(committedEntry.epoch).toBe(1);
     expect(committedEntry.tailStartEntryId).toBe(entries[5]!.entry_id);
@@ -486,7 +492,7 @@ describe("applyObservationMask & runEpochCompaction", () => {
 
     const entryId = await runEpochCompaction(mock.rt, entries, { cutIndex: 3 });
     expect(entryId).toBeTruthy();
-    const data = mock.commits[0]!.appendEntries![0]!.data as CodingCompactionEntry;
+    const data = mock.commits.at(-1)!.appendEntries![0]!.data as CodingCompactionEntry;
     expect(data.degraded).toBe(true);
     expect(data.format).toBe("degraded/v1");
     expect(data.summary).toContain("upstream 503 overloaded");
@@ -521,17 +527,17 @@ describe("two-phase compaction", () => {
     await vi.waitFor(() => expect(mock.call).toHaveBeenCalledOnce());
     await new Promise(resolve => setImmediate(resolve));
     expect(mock.getState()).toMatchObject({ compactionEpoch: 0, compactionAnchorId: null, stagedCompaction: { state: "running" } });
-    expect(mock.commits).toHaveLength(1);
     expect(mock.commits[0]!.appendEntries).toBeUndefined();
+    expect(mock.commits[1]?.appendEntries?.at(-1)?.kind).toBe("coding.model_request");
     expect(JSON.stringify(projectCodingMessages(entries))).toBe(prompt);
     const next = [...entries, userEntry(15, "New user constraint that must remain verbatim")];
     expect(await tryInstallStagedCompaction(mock.rt, { ...view, entries: next }, fold)).toBe(true);
     expect(mock.call).toHaveBeenCalledOnce();
-    expect(mock.commits[1]).toMatchObject({ headEntryId: "e_14", appendEntries: [
+    expect(mock.commits.at(-2)).toMatchObject({ headEntryId: "e_14", appendEntries: [
       { kind: "coding.compaction_candidate", parentId: null, data: { summary: "Compact candidate with test outcomes." } },
     ] });
-    expect(mock.commits[2]!.appendEntries?.[0]?.data).toMatchObject({ delivery: "staged_ready", epoch: 1 });
-    const snapshot = mock.commits[2]!.appendEntries![0]!.data as unknown as StateEntryRecord["data"];
+    expect(mock.commits.at(-1)!.appendEntries?.[0]?.data).toMatchObject({ delivery: "staged_ready", epoch: 1 });
+    const snapshot = mock.commits.at(-1)!.appendEntries![0]!.data as unknown as StateEntryRecord["data"];
     expect(JSON.stringify(projectCodingMessages([...next, makeEntry(16, "conversation.compaction", snapshot)])))
       .toContain("New user constraint that must remain verbatim");
     expect(mock.getState().stagedCompaction).toBeUndefined();
@@ -562,7 +568,8 @@ describe("two-phase compaction", () => {
       expect(await tryInstallStagedCompaction(mock.rt, { ...view, entries: changed }, fold)).toBe(false);
       expect(mock.getState().compactionEpoch).toBe(0);
       expect(mock.getState().stagedCompaction?.state).toBe("discarded");
-      expect(mock.commits.every(patch => !patch.appendEntries)).toBe(true);
+      expect(mock.commits.flatMap(patch => patch.appendEntries ?? []).map(entry => entry.kind))
+        .not.toContain("coding.compaction_candidate");
       await discardStagedCompaction(mock.rt);
     }
   });
@@ -659,7 +666,9 @@ describe("provider-calibrated reassembly", () => {
     const chosen = chooseCompactionFit(mock.getState(), entries, { cutIndex: 1, policy, projection, fit })!;
     expect(await runEpochCompaction(mock.rt, entries, chosen)).toBeNull();
     expect(mock.getState().compactionEpoch).toBe(0);
-    expect(mock.commits).toHaveLength(0);
+    const auditKinds = mock.commits.flatMap(patch => patch.appendEntries ?? []).map(entry => entry.kind);
+    expect(auditKinds).toContain("coding.model_response");
+    expect(auditKinds).not.toContain("conversation.compaction");
     expect(await maskOversizedObservations(mock.rt, { entries, fixedTokens: 200, policy, projection, modelProfile: "default" })).toBe(true);
     expect(mock.getState().observationMaskBeforeEntryId).toBeTruthy();
     expect(invoke).toHaveBeenCalledOnce();

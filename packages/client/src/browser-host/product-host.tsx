@@ -1,10 +1,11 @@
+import type { RemoteMcpPort } from "../mcp-connection-port";
 import "@duya/ui/styles.css";
 import React, { Component, Suspense, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { AppMenu } from "./app-menu";
 import { createPortal } from "react-dom";
 import type { AgentUiPlugin, HostBridge, HostContext, HostSidebarNavigation, Theme } from "@duya/ui";
-import { configuration, pluginIconSrc, type Connected, type PluginItem, type SandboxView } from "./configuration";
-import { PluginHub, isLaunchablePlugin as isLaunchable } from "./plugin-hub";
+import { configuration, pluginIconSrc, type Connected, type LocalModelCatalog, type PluginItem, type PluginSkill, type SandboxView } from "./configuration";
+import { PluginHub, type SkillReference, isLaunchablePlugin as isLaunchable } from "./plugin-hub";
 import { resolveWorkbenchExtensions, useWorkbenchExtensions } from "./workbench-extensions";
 import { workspaceSkillInventory } from "./workspace-skills";
 import { Settings, settingsSections, type SettingsSection } from "./settings";
@@ -14,13 +15,13 @@ import { RawSessionView } from "./raw-session-view";
 import { DuyaSessionClient, UiSessionHub } from "../core/index.js";
 import { resolveContractBindings, type ContractBindingPlan, type MarketplacePort, type PluginManifest } from "@duya/plugin";
 import { Button, Icon, IconButton } from "@duya/ui/primitives";
-import { SettingsNavigation } from "@duya/ui/settings";
+import { SettingsGroup, SettingsNavigation, SettingsRow, SettingsSection as SettingsDetailSection } from "@duya/ui/settings";
 import { ActivityRail, HarnessSwitcher, PluginViewport, ShellBanner, ShellFrame, WorkbenchTitleBar, shellThemeOverrideCss } from "@duya/ui/shell";
 
 type ConnectionRequest = { restart: boolean; external?: { address: string; token: string } };
 export type ConnectHost = (request: ConnectionRequest) => Promise<(Connected & { canCreateLocalSessions?: boolean; canManageLocalPlugins?: boolean; contractPlan?: ContractBindingPlan }) | undefined>;
 export interface BundledUiPlugin {
-  manifest: Pick<PluginManifest, "id" | "name" | "description"> & { contributes?: { ui?: { icon?: string } }; agent?: { harnessName: string } };
+  manifest: Pick<PluginManifest, "id" | "name" | "description"> & { version?: string } & { contributes?: { ui?: { icon?: string; settingsOnly?: true } }; agent?: { harnessName: string } };
   readonly contractManifest?: PluginManifest;
   load: () => Promise<AgentUiPlugin>;
   assets?: Readonly<Record<string, string>>;
@@ -42,8 +43,46 @@ const isWorkbenchHarness = (item: PluginItem) => Boolean(item.harness) && isLaun
 const noSandboxSessions: Readonly<Record<string, SandboxSessionAdapter>> = {};
 const noBundledPlugins: readonly BundledUiPlugin[] = [];
 
-export function ProductHost({ connect, bridge, bundledPlugins = noBundledPlugins, sandboxSessions = noSandboxSessions, marketplace, marketplaceSkillMounts, target }: {
-  connect: ConnectHost; bridge: HostBridge; bundledPlugins?: readonly BundledUiPlugin[];
+function SelectedPluginSettings({ bundled, host, zh }: { bundled: BundledUiPlugin; host: HostContext; zh: boolean }) {
+  const [view, setView] = useState<{ plugin?: AgentUiPlugin; failed?: true }>();
+  const load = bundled.load;
+  useEffect(() => {
+    let live = true;
+    void load().then(plugin => {
+      if (live) setView(plugin.id === bundled.manifest.id ? { plugin } : { failed: true });
+    }, () => { if (live) setView({ failed: true }); });
+    return () => { live = false; };
+  }, [load, bundled.manifest.id]);
+  const required = bundled.contractManifest?.agent?.requires;
+  const label = zh ? "插件设置加载失败。" : "The plug-in settings failed to load.";
+  return <>
+    {required && (required.resources?.length || required.models?.length) ? <SettingsDetailSection
+      title={zh ? "声明的权限" : "Declared access"}>
+      <SettingsGroup>
+        {required.models?.length ? <SettingsRow title={zh ? "模型配置" : "Model profiles"} control={<span className="duya-settings-value">{required.models.join(", ")}</span>} /> : null}
+        {required.resources?.map(resource => <SettingsRow key={resource.resource} title={resource.resource}
+          description={resource.reason} control={<span className="duya-settings-value">{resource.actions.join(", ")}</span>} />)}
+      </SettingsGroup>
+    </SettingsDetailSection> : null}
+    {view?.failed && <p role="alert">{label}</p>}
+    {view?.plugin?.SettingsView && <div className="duya-settings-contributed" data-duya-plugin={bundled.manifest.id}>
+      <PluginBoundary key={bundled.manifest.id} message={label}>
+        <Suspense fallback={null}><view.plugin.SettingsView host={{ ...host, sidebar: undefined }} /></Suspense>
+      </PluginBoundary>
+    </div>}
+  </>;
+}
+
+type LocalSkillManager = {
+  list(): Promise<{ personal: Array<{ id: string; name: string; description: string }>; disabled: string[]; managedPlugins: string[] }>;
+  read(id: string): Promise<string>;
+  open(id: string, reveal?: boolean): Promise<void>;
+  setEnabled(id: string, enabled: boolean): Promise<void>;
+  uninstallPersonal?(id: string): Promise<void>;
+};
+
+export function ProductHost({ connect, bridge, modelCatalog, skillManager, remoteMcp, bundledPlugins = noBundledPlugins, sandboxSessions = noSandboxSessions, marketplace, marketplaceSkillMounts, target }: {
+  connect: ConnectHost; bridge: HostBridge; remoteMcp?: RemoteMcpPort; skillManager?: LocalSkillManager; modelCatalog?: LocalModelCatalog; bundledPlugins?: readonly BundledUiPlugin[];
   sandboxSessions?: Readonly<Record<string, SandboxSessionAdapter>>; marketplace?: MarketplacePort;
   marketplaceSkillMounts?: Parameters<typeof createSessionHost>[1]; target: "desktop" | "web";
 }) {
@@ -52,6 +91,7 @@ export function ProductHost({ connect, bridge, bundledPlugins = noBundledPlugins
   const [route, setRoute] = useState<string | null>(null);
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
   const [sidebarScrolled, setSidebarScrolled] = useState(false);
+  const [diagnosticsSidebar, setDiagnosticsSidebar] = useState<HTMLDivElement | null>(null);
   const [sidebarMount, setSidebarMount] = useState<HTMLDivElement | null>(null);
   const [titleActionsMount, setTitleActionsMount] = useState<HTMLDivElement | null>(null);
   const [history, setHistory] = useState<{ routes: Visit[]; index: number }>({ routes: [{ id: null }], index: 0 });
@@ -59,6 +99,7 @@ export function ProductHost({ connect, bridge, bundledPlugins = noBundledPlugins
   const lastSession = useRef(new Map<string, string>());
   const replay = useRef<{ id: string; sessionId: string } | undefined>(undefined);
   const [safeUi, setSafeUi] = useState(() => persisted("duya.safeUi", "false") === "true");
+  const [startDraft, setStartDraft] = useState<{ id: string; plugin: string; text: string }>();
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [settingsSection, setSettingsSection] = useState<SettingsSection>("models");
   const [view, setView] = useState<View>();
@@ -76,9 +117,9 @@ export function ProductHost({ connect, bridge, bundledPlugins = noBundledPlugins
   const [discovered, setDiscovered] = useState<PluginItem[]>([]);
   const plugins: PluginItem[] = [
     ...bundledPlugins.map(({ manifest, assets }) => ({
-      id: manifest.id, name: manifest.name ?? manifest.id, description: manifest.description,
+      id: manifest.id, name: manifest.name ?? manifest.id, description: manifest.description, version: manifest.version,
       enabled: !bundledDisabled.includes(manifest.id),
-      builtin: true, view: true, harness: manifest.agent?.harnessName,
+      builtin: true, view: manifest.contributes?.ui?.settingsOnly !== true, harness: manifest.agent?.harnessName,
       iconData: manifest.contributes?.ui?.icon ? assets?.[manifest.contributes.ui.icon] : undefined,
     })),
     ...discovered.filter(plugin => !builtins.has(plugin.id) && plugin.id !== rawRoute),
@@ -114,7 +155,10 @@ export function ProductHost({ connect, bridge, bundledPlugins = noBundledPlugins
     }).catch(e => { if (live) showError(e); }).finally(() => { if (live) setConnecting(false); });
     return () => { live = false; connected?.kernel.close(); };
   }, [connect, request]);
-  const config = useMemo(() => connection ? configuration(connection.kernel, target) : undefined, [connection, target]);
+  const config = useMemo(() => connection ? configuration(connection.kernel, target,
+    request.external || connection.canManageLocalPlugins === false ? undefined : modelCatalog) : undefined, [connection, target, request.external, modelCatalog]);
+  const [modelRevision, setModelRevision] = useState(0);
+  const modelConfig = useMemo(() => config?.agentModels && ({ ...config.agentModels }), [config, modelRevision]);
   const [inventorySource, setInventorySource] = useState<typeof config>();
   const inventoryReady = !connecting && inventorySource === config;
   useEffect(() => {
@@ -137,6 +181,39 @@ export function ProductHost({ connect, bridge, bundledPlugins = noBundledPlugins
   }, [config, refreshPlugins]);
 
   const skillInventory = useMemo(() => connection ? workspaceSkillInventory(new DuyaSessionClient(connection.kernel)) : undefined, [connection]);
+  const localSkills = !request.external && connection?.canManageLocalPlugins !== false ? skillManager : undefined;
+  const loadSkillInventory = useCallback(async (): Promise<PluginSkill[]> => {
+    const plugins = await config?.pluginSkills() ?? [];
+    if (!localSkills) return plugins;
+    const inventory = await localSkills.list();
+    const state = (id: string) => !inventory.disabled.includes(id);
+    return [
+      ...inventory.personal.map(item => ({ ...item, plugin: zh ? "个人" : "Personal", local: true, enabled: state(item.id) })),
+      ...plugins.map(item => {
+        const owner = item.id.split("/")[0]!;
+        return inventory.managedPlugins.includes(owner) ? { ...item, enabled: state(item.id), author: owner.split(".")[0] } : item;
+      }),
+    ];
+  }, [config, localSkills, zh]);
+  const codingId = bundledPlugins.find(plugin => plugin.manifest.agent?.harnessName === "duya-coding"
+    && !bundledDisabled.includes(plugin.manifest.id))?.manifest.id;
+  const skillControls = (reference: SkillReference) => {
+    if (reference.kind === "workspace") return skillInventory && { readMarkdown: () => skillInventory.read(reference.workspaceId, reference.id) };
+    if (!localSkills || !reference.managed) return;
+    return {
+      readMarkdown: () => localSkills.read(reference.id),
+      open: () => localSkills.open(reference.id),
+      reveal: () => localSkills.open(reference.id, true),
+      setEnabled: (enabled: boolean) => localSkills.setEnabled(reference.id, enabled),
+      uninstall: reference.id.startsWith("personal/") && localSkills.uninstallPersonal
+        ? () => localSkills.uninstallPersonal!(reference.id) : undefined,
+      trySkill: reference.name && codingId && connection?.canCreateLocalSessions ? () => {
+        const name = JSON.stringify(reference.name);
+        setStartDraft({ id: crypto.randomUUID(), plugin: codingId, text: zh ? `试用 ${name} 技能：` : `Try the ${name} skill: ` });
+        navigate(codingId);
+      } : undefined,
+    };
+  };
   const sessionHost = useMemo(() => connection && createSessionHost(connection.kernel,
     target === "desktop" && !request.external && connection.canManageLocalPlugins !== false ? marketplaceSkillMounts : undefined),
   [connection, target, request.external, marketplaceSkillMounts]);
@@ -180,6 +257,10 @@ export function ProductHost({ connect, bridge, bundledPlugins = noBundledPlugins
   const agentHost = useMemo<HostContext | undefined>(() => connection && sessionHost ? {
     sidebar: sidebarHost,
     workbenchViews: workbench.views,
+    newConversationDraft: startDraft && startDraft.plugin === route ? {
+      id: startDraft.id, text: startDraft.text,
+      acknowledge: () => setStartDraft(current => current?.id === startDraft.id ? undefined : current),
+    } : undefined,
     sessions: sessionHost, locale, theme: resolvedTheme, bridge, contractPlan,
     canCreateLocalSessions: connection.canCreateLocalSessions ?? false,
     notify: setNotice,
@@ -187,8 +268,8 @@ export function ProductHost({ connect, bridge, bundledPlugins = noBundledPlugins
       setPluginInitialCategory(section);setSettingsSection("plugins");setSidebarCollapsed(false);setSettingsOpen(true);
     },
     // Plug-in views manage models through the host, never by reaching into the Kernel client.
-    config: config?.agentModels,
-  } : undefined, [connection, sessionHost, locale, resolvedTheme, bridge, config, sidebarHost, contractPlan, workbench.views]);
+    config: modelConfig,
+  } : undefined, [connection, sessionHost, locale, resolvedTheme, bridge, modelConfig, sidebarHost, contractPlan, workbench.views, startDraft, route]);
 
   const pluginId = plugins.find(item => item.id === route && isLaunchable(item))?.id;
   const currentHarness = plugins.find(item => item.id === route && isWorkbenchHarness(item))?.id;
@@ -281,7 +362,7 @@ export function ProductHost({ connect, bridge, bundledPlugins = noBundledPlugins
   const titleBar = <WorkbenchTitleBar
     actions={<div ref={setTitleActionsMount} className="duya-window-actions" data-duya-workbench="title-actions" hidden={settingsOpen || !active}
       data-duya-plugin={settingsOpen ? undefined : active?.id} />}
-    title={settingsOpen ? t("Settings", "设置") : currentNavigation?.title ?? (route === rawRoute
+    title={settingsOpen ? "" : currentNavigation?.title ?? (route === rawRoute
       ? t("Kernel diagnostics", "Kernel 诊断") : plugins.find(item => item.id === route)?.name ?? t("Workbench", "工作台"))}
     sidebar={{ label: sidebarCollapsed ? t("Show sidebar", "展开侧栏") : t("Hide sidebar", "收起侧栏"),
       expanded: !sidebarCollapsed, scrolled: sidebarScrolled, onClick: toggleSidebar }}
@@ -296,7 +377,8 @@ export function ProductHost({ connect, bridge, bundledPlugins = noBundledPlugins
         backLabel={t("Back", "返回")} onBack={closeSettings}
         searchLabel={t("Search settings", "搜索设置")} emptyLabel={t("No matching settings", "未找到匹配的设置")}
         items={settingsSections.map(([id, en, cn]) => ({ id, label: t(en, cn), icon: <Icon name={id === "plugins" ? "plugin" : id} /> }))} />}
-      <div hidden={settingsOpen} data-duya-plugin={active?.id}>
+      {viewingRaw && <div ref={setDiagnosticsSidebar} />}
+      <div hidden={settingsOpen || viewingRaw} data-duya-plugin={active?.id}>
         <div ref={setSidebarMount} data-duya-workbench="sidebar-slot" />
       </div>
     </div>
@@ -323,21 +405,17 @@ export function ProductHost({ connect, bridge, bundledPlugins = noBundledPlugins
         <PluginHub initialCategory={needsHarness && pluginInitialCategory==="plugins" ? "harnesses" : pluginInitialCategory} zh={zh} connected={Boolean(connection)} connecting={connecting} refreshing={pluginsLoading}
           plugins={plugins} open={navigate} connect={() => openSettings("kernel")}
           refresh={() => setRefreshPlugins(value => value + 1)} toggle={toggle} loadMcp={config?.mcp}
-          skills={skillInventory} loadPluginSkills={config?.pluginSkills}
-          marketplace={marketplace}
-          marketplaceCanInstall={target === "desktop" && Boolean(connection) && !request.external && !connecting && connection?.canManageLocalPlugins !== false} />
-        {active?.SettingsView && agentHost && <div data-duya-plugin={active.id}><PluginBoundary key={active.id}
-          message={t("The plug-in settings failed to load.", "插件设置加载失败。")}>
-          <Suspense fallback={null}><active.SettingsView host={agentHost} /></Suspense>
-        </PluginBoundary></div>}
+          remoteMcpNeedsConnection={target === "desktop" && Boolean(remoteMcp) && !request.external && !connection}
+          remoteMcp={connection?.mode === "embedded" && !request.external && connection.canManageLocalPlugins !== false ? remoteMcp : undefined}
+          skills={skillInventory} loadPluginSkills={loadSkillInventory} skillControls={skillControls} marketplace={marketplace}
+          marketplaceCanInstall={target === "desktop" && Boolean(connection) && !request.external && !connecting && connection?.canManageLocalPlugins !== false} renderPluginSettings={item => {
+            const bundled = builtins.get(item.id);
+            return bundled && agentHost ? <SelectedPluginSettings key={item.id} bundled={bundled} host={agentHost} zh={zh} /> : null;
+          }} />
       </>}
-      {!settingsOpen && route === rawRoute && <>
-        <ShellBanner role="status">
-          {t("Kernel diagnostics", "Kernel 诊断")}{" "}
-          <Button onClick={() => { navigate(null); openSettings("kernel"); }}>{t("Back to Kernel settings", "返回 Kernel 设置")}</Button>
-        </ShellBanner>
-        {rawHub && <RawSessionView hub={rawHub} zh={zh} />}
-      </>}
+      {viewingRaw && (rawHub
+        ? <RawSessionView hub={rawHub} zh={zh} sidebar={diagnosticsSidebar} onBack={() => { navigate(null); openSettings("kernel"); }} />
+        : <ShellBanner role="status">{t("Kernel offline", "Kernel 未连接")}</ShellBanner>)}
       {settingsOpen && settingsSection !== "plugins" && <Settings section={settingsSection} zh={zh}
         safeUi={safeUi} setSafeUi={value=>{localStorage.setItem("duya.safeUi", String(value));setSafeUi(value);}} theme={theme} setTheme={value=>{localStorage.setItem("duya.theme",value);setThemeState(value);}}
         locale={lang} setLocale={value=>{localStorage.setItem("duya.locale",value);setLocaleState(value);}}
@@ -345,12 +423,13 @@ export function ProductHost({ connect, bridge, bundledPlugins = noBundledPlugins
         connectExternal={(address, token)=>setRequest({restart:false,external:{address,token}})} useLocal={()=>setRequest({restart:false})}
         palette={chosenPalette?.id ?? ""} palettes={workbench.presets}
         setPalette={value => { localStorage.setItem("duya.palette", value); setPalette(value); }}
-        openDiagnostics={connection ? () => navigate(rawRoute) : undefined}
-        loadModels={config?.models} saveModel={config?.saveModel}
+        openDiagnostics={connection ? () => { setSidebarCollapsed(false); navigate(rawRoute); } : undefined}
+        loadModels={config?.models} saveModel={config?.saveModel} connectModelProvider={config?.connectModelProvider}
+        setModelEnabled={config?.setModelEnabled} onModelsChanged={() => setModelRevision(value => value + 1)}
         saveModelWithApiKey={config?.saveModelWithApiKey} testModelApiKey={config?.testModelApiKey} />}
       {pluginId && <PluginViewport id={pluginId} hidden={settingsOpen}>
       {agentHost && <PluginBoundary key={pluginId} message={t("The plug-in view failed to load.", "插件界面加载失败。")}>
-        <Suspense fallback={<p>{t("Loading plug-in…", "正在加载插件…")}</p>}>{active ? <active.View host={agentHost} /> : sandbox && connection && <SandboxPluginFrame view={sandbox} kernel={connection.kernel}
+        <Suspense fallback={<p>{t("Loading plug-in…", "正在加载插件…")}</p>}>{active?.View ? <active.View host={agentHost} /> : sandbox && connection && <SandboxPluginFrame view={sandbox} kernel={connection.kernel}
           endpoint={connection.address} adapter={Object.hasOwn(sandboxSessions, pluginId) ? sandboxSessions[pluginId] : undefined} />}</Suspense>
       </PluginBoundary>}
       {failedView === pluginId && <ShellBanner role="alert">{t("The plug-in view failed to load.", "插件界面加载失败。")}</ShellBanner>}

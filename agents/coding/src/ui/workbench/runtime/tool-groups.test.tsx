@@ -281,3 +281,74 @@ it("counts lines written on the row and group without claiming a net diff", () =
   expect(screen.getAllByTitle("Write counts lines written, not net lines added")).toHaveLength(2);
   expect(screen.queryByText(/bytes_written/)).toBeNull();
 });
+
+it("keeps live and reloaded model audit entries out of chat and preserves tool grouping", () => {
+  const projection = createInitialProjection("actor", CODING_PROTOCOL_ID, "ACTIVE", [...CODING_TRAITS]);
+  const original = fixture();
+  projection.entries = original;
+  const activated = activateUi({});
+  const { container, rerender } = render(<UiSessionTimeline projection={projection} activated={activated} />);
+  const groupLabel = "Ran 1 command, Read README.md, 1 failed";
+  expect(screen.getByText(groupLabel)).toBeTruthy();
+
+  const auditEntries = ["coding.context_content", "coding.context_version", "coding.model_request", "coding.model_response"]
+    .map((kind, i) => ({ ...original[1]!, kind, entry_id: `audit-${i}`, data: { secret: "Model audit only" } }));
+  const reloaded = { ...projection, entries: [...original.slice(0, 2), ...auditEntries, ...original.slice(2)] };
+  rerender(<UiSessionTimeline projection={reloaded} activated={activated} />);
+
+  expect(screen.getByText(groupLabel)).toBeTruthy();
+  expect(screen.getByText("Before the tools")).toBeTruthy();
+  expect(screen.getByText("After the tools")).toBeTruthy();
+  expect(container.querySelectorAll("[data-duya-tool-run]")).toHaveLength(2);
+  expect(screen.queryByText(/Model audit only|coding\.model_request/)).toBeNull();
+
+  rerender(<UiSessionTimeline projection={reloaded} activated={activated} rawMode />);
+  expect(screen.queryByText(/Model audit only|coding\.model_request/)).toBeNull();
+});
+
+it("names spawned agents without presenting failed or pending requests as started", () => {
+  const [call, result] = fixture();
+  const projection = createInitialProjection("actor", CODING_PROTOCOL_ID, "ACTIVE", [...CODING_TRAITS]);
+  projection.entries = [
+    { ...call, data: { kind: "conversation.assistant_turn", content: [
+      { type: "tool_use", id: "ok", name: "spawn_agent", input: { name: "Draft name" } },
+      { type: "tool_use", id: "pending", name: "spawn_agent", input: { name: "Next worker" } },
+      { type: "tool_use", id: "failed", name: "spawn_agent", input: {} },
+    ] } },
+    { ...result, data: { kind: "conversation.tool_result", toolCallId: "ok", toolName: "spawn_agent",
+      ok: true, output: { name: "Architecture review", child_actor_id: "child" } } },
+    { ...result, entry_seq: 3, entry_id: "failed", data: { kind: "conversation.tool_result",
+      toolCallId: "failed", toolName: "spawn_agent", ok: false, error: "Permission denied", output: null } },
+  ];
+  render(<UiSessionTimeline projection={projection} activated={activateUi({})} />);
+  const summary = screen.getByText(/Started Architecture review, Starting Next worker, Could not start subagent/);
+  fireEvent.click(summary);
+  expect(screen.queryByText("spawn_agent")).toBeNull();
+  expect(screen.getByText("Architecture review")).toBeTruthy();
+  expect(screen.getByText("Next worker")).toBeTruthy();
+});
+
+it("opens the existing child panel from the collapsed tool summary using a successful receipt only", () => {
+  const [, result] = fixture();
+  const projection = createInitialProjection("actor", CODING_PROTOCOL_ID, "ACTIVE", [...CODING_TRAITS]);
+  projection.entries = [
+    { ...result, data: { kind: "conversation.tool_result", toolCallId: "ok", toolName: "spawn_agent",
+      ok: true, output: { name: "Architecture review", child_actor_id: "confirmed-child" } } },
+    { ...result, entry_id: "old", entry_seq: 3, data: { kind: "conversation.tool_result",
+      toolCallId: "old", toolName: "spawn_agent", ok: true, output: { name: "Old receipt" } } },
+    { ...result, entry_id: "failed", entry_seq: 4, data: { kind: "conversation.tool_result",
+      toolCallId: "failed", toolName: "spawn_agent", ok: false, output: { name: "Failed", child_actor_id: "ignore" } } },
+  ];
+  const openSubagent = vi.fn();
+  const view = render(<UiSessionTimeline projection={projection} activated={activateUi({})} openSubagent={openSubagent} />);
+  const group = view.container.querySelector(".duya-tool-group") as HTMLDetailsElement;
+  const summary = group.querySelector("summary")!;
+  const link = within(summary).getByRole("button", { name: "Open Architecture review child session" });
+  link.focus();
+  expect(document.activeElement).toBe(link);
+  fireEvent.click(link);
+  expect(openSubagent).toHaveBeenCalledExactlyOnceWith("confirmed-child");
+  expect(group.open).toBe(false);
+  expect(within(summary).getAllByRole("button")).toHaveLength(1);
+  expect(within(summary).getByText(/Started Old receipt/)).toBeTruthy();
+});

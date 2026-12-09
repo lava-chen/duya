@@ -203,7 +203,7 @@ it("opens running and finished child transcripts from Background tasks and retur
   const inbox = () => within(screen.getByRole("region", { name: "Background tasks", exact: true }));
   expect(inbox().getByRole("heading", { name: "Running 1" })).toBeTruthy();
   expect(inbox().getByRole("heading", { name: "Finished 1" })).toBeTruthy();
-  expect(inbox().getByText("Stored result.")).toBeTruthy();
+  expect(inbox().getByText("Stored result.", { selector: "summary span" })).toBeTruthy();
   expect(inbox().queryByText("Redundant legacy notice")).toBeNull();
   for (const [role, id] of [["explorer", "running"], ["worker", "finished"]]) {
     fireEvent.click(inbox().getByRole("button", { name: `Open ${role} child session` }));

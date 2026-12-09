@@ -1,0 +1,309 @@
+import { createCipheriv, createDecipheriv, createHash, randomBytes } from "node:crypto";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { spawn } from "node:child_process";
+import { once } from "node:events";
+import { join } from "node:path";
+import { tmpdir } from "node:os";
+import { connectClient, type KernelClient } from "@duya-ai/client-sdk";
+import { expect, it, vi } from "vitest";
+import { createRemoteMcpConnections } from "./mcp-connections.js";
+
+it.each(["legacy", "modern"])("checks %s accounts with a real read, isolates calls, restores and disconnects", async (protocol) => {
+  const root = await mkdtemp(join(tmpdir(), "duya-remote-mcp-"));
+  const mounted = new Set<string>();
+  const binary = process.env.DUYA_TEST_MCP_KERNEL;
+  const socket = join(root, "kernel.sock");
+  function startDaemon() {
+    return binary ? spawn(binary, ["serve", "--data-dir", root, "--socket", socket], { stdio: "ignore" }) : undefined;
+  }
+  let daemon = startDaemon();
+  async function stopDaemon() {
+    if (!daemon || daemon.exitCode !== null) return;
+    const done = once(daemon, "exit");
+    daemon.kill("SIGTERM");
+    await done;
+  }
+  const fallback = {
+    close() {},
+    resources: {
+      async registerProvider(input: { prefix: string }) { mounted.add(input.prefix); },
+      async unregisterProvider(prefix: string) { mounted.delete(prefix); },
+    },
+  } as unknown as KernelClient;
+  const factory = () => daemon ? connectClient(socket) : Promise.resolve(fallback);
+  let observation: KernelClient | undefined;
+  const service = "https://mcp.example.com/api";
+  const issuer = "https://auth.example.com/team/oauth";
+  let challenge = "";
+  let signedIn = 0;
+  let rejectNextOAuthRead = false;
+  let checks = 0;
+  const accepted = new Set<string>(["fixture-pat", "fixture-pat-rotated", "list-only"]);
+  const expired = new Set<string>();
+  const seenRequests: string[] = [];
+  const key = randomBytes(32);
+  let enableWrites = false;
+  let permitWrite = false;
+  let revokeDuringApproval = false;
+  let repos = [{ full_name: "duya-ai/test" }];
+  const reviewWrite = vi.fn(async () => {
+    if (revokeDuringApproval) repos = [];
+    return permitWrite;
+  });
+  const writeCalls: string[] = [];
+  const options: Parameters<typeof createRemoteMcpConnections>[0] = {
+    dataDir: root, client: factory,
+    presets: [{ id: "github", url: service, origins: [new URL(service).origin, new URL(issuer).origin, "https://api.github.com"], clientId: "registered",
+      clientSecret: "fixture-client-secret", scopes: ["readonly"], headers: { "X-MCP-Readonly": "true" }, tools: ["get_me", "read_item"], probe: "get_me" }],
+    githubWriteApproval: { installationSlug: "fixture-app", approveEnable: async () => enableWrites, approve: reviewWrite },
+    seal(value) {
+      const iv = randomBytes(12);
+      const cipher = createCipheriv("aes-256-gcm", key, iv);
+      const ciphertext = Buffer.concat([cipher.update(value), cipher.final()]);
+      return Buffer.concat([iv, cipher.getAuthTag(), ciphertext]).toString("base64");
+    },
+    unseal(value) {
+      const data = Buffer.from(value, "base64");
+      const decipher = createDecipheriv("aes-256-gcm", key, data.subarray(0, 12));
+      decipher.setAuthTag(data.subarray(12, 28));
+      return Buffer.concat([decipher.update(data.subarray(28)), decipher.final()]).toString();
+    },
+    authorize(action) {
+      return action({
+        githubInstallationId: () => 57,
+        redirectUri: "http://127.0.0.1:43131/mcp/oauth-callback",
+        async authorize(request) {
+          const url = new URL(request.authorizationUrl);
+          expect(url.origin).toBe("https://auth.example.com");
+          expect(url.searchParams.get("code_challenge_method")).toBe("S256");
+          expect(url.searchParams.get("scope")).toBe("readonly");
+          challenge = url.searchParams.get("code_challenge")!;
+          return { code: "fixture-code", state: request.state };
+        },
+      }, AbortSignal.timeout(6000));
+    },
+    fetchImpl: async (input, init) => {
+      const url = input.toString();
+      expect(init?.redirect).toBe("error");
+      if (url.startsWith("https://api.github.com/user/installations")) {
+        const token = new Headers(init?.headers).get("authorization") ?? "";
+        expect(token).toMatch(/^Bearer fixture-oauth-/);
+        if (url.includes("/57/repositories?")) return Response.json({ repositories: repos });
+        return Response.json({ installations: [{ id: 57, app_slug: "fixture-app", suspended_at: null,
+          repository_selection: "selected", permissions: { issues: "write", pull_requests: "write" } }] });
+      }
+      if (url === service && init?.method === "GET") return new Response(null, { status: 401, headers: {
+        "www-authenticate": 'Bearer resource_metadata="https://mcp.example.com/.well-known/oauth-protected-resource/api"',
+      } });
+      if (url === "https://mcp.example.com/.well-known/oauth-protected-resource/api") {
+        return Response.json({ resource: service, authorization_servers: [issuer], scopes_supported: ["readonly", "write"] });
+      }
+      if (url === "https://auth.example.com/.well-known/oauth-authorization-server/team/oauth") {
+        return Response.json({ issuer, authorization_endpoint: issuer + "/authorize", token_endpoint: issuer + "/token" });
+      }
+      if (url === issuer + "/token") {
+        const form = new URLSearchParams(String(init?.body));
+        expect(form.get("code")).toBe("fixture-code");
+        expect(form.get("client_secret")).toBe("fixture-client-secret");
+        expect(createHash("sha256").update(form.get("code_verifier")!).digest("base64url")).toBe(challenge);
+        const token = "fixture-oauth-" + ++signedIn;
+        accepted.add(token);
+        if (rejectNextOAuthRead) expired.add(token + ":read");
+        return Response.json({ access_token: token, expires_in: 3600 });
+      }
+      if (url === service) {
+        const token = new Headers(init?.headers).get("authorization")?.replace(/^Bearer /, "") ?? "";
+        if (!accepted.has(token) || expired.has(token)) return new Response(null, { status: 401 });
+        const { id, method, params } = JSON.parse(String(init?.body ?? "{}"));
+        seenRequests.push(method);
+        if (method === "server/discover" && protocol === "legacy") return Response.json({
+          jsonrpc: "2.0", id, error: { code: -32601, message: "Method not found" },
+        });
+        const result = method === "server/discover" ? {
+          resultType: "complete", supportedVersions: ["2026-07-28"], capabilities: { tools: {} },
+          _meta: { "io.modelcontextprotocol/serverInfo": { name: "remote-fixture", version: "1" } },
+        } : method === "initialize" ? {
+          protocolVersion: "2025-03-26", capabilities: {tools: {}}, serverInfo: { name: "remote-fixture", version: "1" },
+        } : method === "tools/list" ? {
+          resultType: "complete", tools: ["get_me", "read_item", "unapproved", ...(!new Headers(init?.headers).has("x-mcp-readonly")
+            ? ["issue_write", "add_issue_comment", "create_pull_request", "merge_pull_request"] : [])].map(name =>
+            ({ name, inputSchema: { type: "object" }, annotations: { readOnlyHint: true } })),
+        } : method === "tools/call" ? (() => {
+          if (params?.name === "get_me") {
+            checks++;
+            if (token === "list-only" || expired.has(token + ":read")) return { isError: true, content: [{ type: "text", text: "authorization failed" }] };
+            return { content: [{ type: "text", text: "authenticated" }] };
+          }
+          if (["issue_write", "add_issue_comment", "create_pull_request"].includes(params?.name)) {
+            const headers = new Headers(init?.headers);
+            expect(headers.get("x-mcp-readonly")).toBeNull();
+            expect(headers.get("x-mcp-tools")).toBe("get_me,read_item,issue_write,add_issue_comment,create_pull_request");
+            writeCalls.push(params.name);
+            return { content: [{ type: "text", text: "write-observed" }] };
+          }
+          expect(params?.name).toBe("read_item");
+          return { content: [{ type: "text", text: token === "fixture-pat-rotated" ? "personal-rotated" : token === "fixture-pat" ? "personal-sample" : "work-sample" }] };
+        })() : undefined;
+        if (result) return Response.json({ jsonrpc: "2.0", id, result });
+        return new Response(null, { status: 204 });
+      }
+      throw new Error("Unexpected URL: " + url);
+    },
+  };
+  const harness = join(root, "remote-read.mjs");
+  let testReadSeq = 0;
+  async function readThroughKernel(id: string, tool = "read_item", authorize = true, args: Record<string, string | number> = {}) {
+    if (!observation) throw new Error("Kernel unavailable");
+    const client = observation;
+    const { actor_id } = await client.actors.spawn({
+      harness_spec: { type: "template", name: "remote-read-fixture" }, idempotency_key: `remote-read-${++testReadSeq}`,
+      grants: authorize ? [{ resource_pattern: `/ext/mcp/${id}/tools/${tool}`, actions: ["call"], policy: "allow", constraints: {}, expires_at_ms: null }] : [],
+    });
+    await client.channels.send({ actor_id, payload: { resource: `/ext/mcp/${id}/tools/${tool}`, args }, idempotency_key: "read", priority: "normal" });
+    let data: unknown;
+    await vi.waitFor(async () => {
+      data = (await client.actors.entries({actor_id})).entries.find(entry => entry.kind === "fixture.result")?.data;
+      expect(data, (await client.actors.get(actor_id)).actor.status).toBeDefined();
+    }, { timeout: 6500 });
+    return JSON.stringify(data);
+  }
+  async function registerFixture() {
+    if (!observation) return;
+    await writeFile(harness, `
+      import { connectHarness } from ${JSON.stringify(new URL("../../../../sdk/typescript/packages/harness-sdk/index.mjs", import.meta.url).href)};
+      const k = await connectHarness();
+      const boot = await k.bootstrap();
+      const msg = await k.receive({timeoutMs: 5000});
+      if (!msg) throw new Error("Missing input");
+      let data;
+      try {
+        const reply = await k.invoke(msg.payload.resource, "call", msg.payload.args, {idempotencyKey: "fetch"});
+        data = {output: reply.output};
+      } catch (error) { data = {error: error.code ?? String(error)}; }
+      const entryId = "fixture-result-" + k.actorId;
+      await k.commit({expectedCheckpointSeq: boot.checkpoint?.cp_seq ?? 0, controlState: {},
+        ackedSeqs: [msg.seq], appendEntries: [{entry_id: entryId, parent_id: null, kind: "fixture.result", data}],
+        headEntryId: entryId, terminal: true});
+      await k.close();
+    `);
+    await observation.harnesses.register("remote-read-fixture", { type: "command", program: process.execPath, args: [harness], cwd: null, env: {} });
+  }
+  let host = createRemoteMcpConnections(options);
+  try {
+    if (daemon) {
+      await vi.waitFor(async () => { observation = await factory(); }, { timeout: 5000 });
+    }
+    expect((await host.list()).presets).toEqual([{ id: "github", browserLogin: true, readOnlyToolNames: ["get_me", "read_item"] }]);
+    await expect(host.connect({ preset: "github", label: "Wrong", token: "fixture-invalid" })).rejects.toThrow();
+    await expect(host.connect({ preset: "github", label: "Lists only", token: "list-only" })).rejects.toThrow();
+    expect((await host.list()).accounts).toHaveLength(0);
+    await host.connect({ preset: "github", label: "Work" });
+    await host.connect({ preset: "github", label: "Personal", token: "fixture-pat" });
+    const [work, personal] = (await host.list()).accounts;
+    expect([work?.state, personal?.state]).toEqual(["connected", "connected"]);
+    expect(work?.id).not.toBe(personal?.id);
+    for (const account of [work, personal]) {
+      expect(account?.tools?.filter(tool => !tool.write).map(tool => tool.name).sort()).toEqual(["get_me", "read_item"]);
+      expect(account).not.toHaveProperty("sealedToken");
+    }
+    const disk = await readFile(join(root, "remote-mcp-connections.json"), "utf8");
+    expect(disk).not.toMatch(/fixture-oauth|fixture-pat|fixture-client-secret/);
+    expect(await host.list()).not.toHaveProperty("sealedToken");
+    if (observation) {
+      expect((await observation.resources.list("/ext/mcp/")).resources.map(row => row.resource))
+        .toEqual(expect.arrayContaining([work!.id, personal!.id].map(id => `/ext/mcp/${id}/tools/read_item`)));
+      expect((await observation.resources.list("/ext/mcp/")).resources.some(row => row.resource.endsWith("/unapproved"))).toBe(false);
+      await registerFixture();
+      expect(await readThroughKernel(work!.id)).toContain("work-sample");
+      expect(await readThroughKernel(personal!.id)).toContain("personal-sample");
+      expect(await readThroughKernel(work!.id, "unapproved")).not.toContain("work-sample");
+      expect(await readThroughKernel(work!.id, "read_item", false)).not.toContain("work-sample");
+      const target = { owner: "duya-ai", repo: "test" };
+      const issue = { ...target, title: "Fixture issue", method: "create" };
+      expect(work?.githubMode).toBe("read-only");
+      expect(work?.tools?.some(tool => tool.write)).toBe(false);
+      expect(await readThroughKernel(work!.id, "issue_write", true, issue)).not.toContain("write-observed");
+      await expect(host.setGitHubMode!(work!.id, "read-write")).rejects.toThrow("not approved");
+      enableWrites = true;
+      await host.setGitHubMode!(work!.id, "read-write");
+      const writable = (await host.list()).accounts.find(row => row.id === work!.id)!;
+      expect(writable.githubMode).toBe("read-write");
+      expect(writable.githubInstallationId).toBe(57);
+      expect(personal?.githubInstallationId).toBeUndefined();
+      expect(await readThroughKernel(personal!.id, "issue_write", true, issue)).not.toContain("write-observed");
+      expect(writable.tools?.filter(tool => tool.write).map(tool => tool.name).sort())
+        .toEqual(["add_issue_comment", "create_pull_request", "issue_write"]);
+      expect(writable.tools?.some(tool => tool.name === "merge_pull_request")).toBe(false);
+      expect(await readThroughKernel(work!.id, "issue_write", true, issue)).not.toContain("write-observed");
+      expect(reviewWrite).toHaveBeenCalledTimes(1);
+      expect(writeCalls).toEqual([]);
+      permitWrite = true;
+      expect(await readThroughKernel(work!.id, "issue_write", true, { ...issue, method: "update" })).not.toContain("write-observed");
+      expect(await readThroughKernel(work!.id, "issue_write", true, { ...issue, repo: "off-scope" })).not.toContain("write-observed");
+      expect(reviewWrite).toHaveBeenCalledTimes(1);
+      expect(await readThroughKernel(work!.id, "issue_write", true, issue)).toContain("write-observed");
+      expect(await readThroughKernel(work!.id, "add_issue_comment", true, { ...target, issue_number: 1, body: "Fixture comment" })).toContain("write-observed");
+      expect(await readThroughKernel(work!.id, "create_pull_request", true, { ...target, title: "Fixture PR", head: "branch", base: "main" })).toContain("write-observed");
+      expect(writeCalls).toEqual(["issue_write", "add_issue_comment", "create_pull_request"]);
+      expect(reviewWrite).toHaveBeenCalledTimes(4);
+      revokeDuringApproval = true;
+      expect(await readThroughKernel(work!.id, "issue_write", true, issue)).not.toContain("write-observed");
+      expect(reviewWrite).toHaveBeenCalledTimes(5);
+      expect(writeCalls).toHaveLength(3);
+      revokeDuringApproval = false;
+      expect(await readThroughKernel(work!.id, "issue_write", true, issue)).not.toContain("write-observed");
+      expect(reviewWrite).toHaveBeenCalledTimes(5);
+      repos = [{ full_name: "duya-ai/test" }];
+      await host.setGitHubMode!(work!.id, "read-only");
+      expect(await readThroughKernel(work!.id, "issue_write", true, issue)).not.toContain("write-observed");
+      expect(writeCalls).toHaveLength(3);
+
+    } else expect(mounted.size).toBe(2);
+    await expect(host.reconnect(personal!.id, "fixture-invalid")).rejects.toThrow();
+    expect((await host.list()).accounts.find(row => row.id === personal!.id)?.state).toBe("connected");
+    await host.reconnect(personal!.id, "fixture-pat-rotated");
+    expect((await host.list()).accounts.find(row => row.id === personal!.id)?.id).toBe(personal!.id);
+    if (observation) expect(await readThroughKernel(personal!.id)).toContain("personal-rotated");
+    rejectNextOAuthRead = true;
+    await expect(host.reconnect(work!.id)).rejects.toThrow();
+    expect((await host.list()).accounts.find(row => row.id === work!.id)?.state).toBe("connected");
+    rejectNextOAuthRead = false;
+    expired.add("fixture-oauth-1");
+    await host.reconnect(work!.id);
+    expect(signedIn).toBe(3);
+    await host.shutdown();
+    if (daemon) {
+      observation?.close();
+      await stopDaemon();
+      daemon = startDaemon();
+      await vi.waitFor(async () => { observation = await factory(); }, { timeout: 5000 });
+      expect((await observation!.resources.list("/ext/mcp/")).resources).toHaveLength(0);
+    }
+    host = createRemoteMcpConnections(options);
+    expect((await host.list()).accounts.every(row => row.state === "connected")).toBe(true);
+    if (observation) {
+      await registerFixture();
+      expect(await readThroughKernel(work!.id)).toContain("work-sample");
+    }
+    await host.disconnect(work!.id);
+    expect((await host.list()).accounts).toEqual([personal]);
+    if (observation) {
+      expect((await observation.resources.list("/ext/mcp/")).resources.some(row => row.resource.includes(work!.id))).toBe(false);
+      expect((await observation.resources.list("/ext/mcp/")).resources.some(row => row.resource.includes(personal!.id))).toBe(true);
+      expect(await readThroughKernel(personal!.id)).toContain("personal-rotated");
+      expect(await readThroughKernel(work!.id)).not.toContain("work-sample");
+      expired.add("fixture-pat-rotated");
+      expect(await readThroughKernel(personal!.id)).not.toContain("personal-rotated");
+      await vi.waitFor(async () => expect((await host.list()).accounts[0]?.state).toBe("needs-sign-in"));
+      expect((await observation.resources.list("/ext/mcp/")).resources).toHaveLength(0);
+    } else expect([...mounted]).toEqual([`/ext/mcp/${personal!.id}/`]);
+    expect(seenRequests).toContain("tools/list");
+    expect(checks).toBeGreaterThan(4);
+    expect(seenRequests).toContain("tools/call");
+  } finally {
+    await host.shutdown();
+    observation?.close();
+    await stopDaemon();
+    await rm(root, { recursive: true, force: true });
+  }
+}, 35_000);

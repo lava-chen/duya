@@ -240,6 +240,25 @@ export class DuyaSessionClient<S extends SessionProjection = SessionProjection> 
       throw error;
     }
 
+    let olderRequest: Promise<void> | undefined;
+    let closed = false;
+    const loadOlderEntries = (): Promise<void> => {
+      if (olderRequest) return olderRequest;
+      const snapshot = store.getSnapshot();
+      const first = snapshot.entries[0];
+      const head = first?.parent_id;
+      if (closed || !snapshot.hasOlderEntries || !head || first.entry_id === snapshot.baseEntryId) return Promise.resolve();
+      olderRequest = (async () => {
+        const page = await observation.client.actors.entries({ actor_id: actorId, head_entry_id: head, limit: 150 });
+        if (closed || store.getSnapshot().entries[0]?.entry_id !== first.entry_id) return;
+        if (page.entries.at(-1)?.entry_id !== head) throw new Error("The older conversation page could not be read");
+        const oldest = page.entries[0];
+        store.dispatch({ type: "older_entries_synced", entries: page.entries,
+          hasOlderEntries: Boolean(oldest?.parent_id && oldest.entry_id !== page.base_entry_id) });
+      })().finally(() => { olderRequest = undefined; });
+      return olderRequest;
+    };
+
     return {
       actorId,
       protocol,
@@ -291,6 +310,40 @@ export class DuyaSessionClient<S extends SessionProjection = SessionProjection> 
         return { grants, editable: health.capabilities?.includes("grant-policy-update-v1") ?? false };
       },
       setGrantPolicies: policies => observation.client.resources.setGrantPolicies(actorId, policies),
+      allowSelectedModel: async profileId => {
+        if (store.getSnapshot().actor?.parent_actor_id !== null ||
+            !/^[a-z0-9][a-z0-9_.-]{0,127}$/i.test(profileId)) {
+          throw new Error("Select a configured model on a root session.");
+        }
+        const client = observation.client;
+        const resource = `/models/${profileId}`;
+        const [{ grants }, { resources }] = await Promise.all([
+          client.resources.grants(actorId), client.resources.list(resource),
+        ]);
+        if (!resources.some(row => row.resource === resource && row.action === "complete")) {
+          throw new Error("This model profile is not mounted on the connected Kernel.");
+        }
+        const live = grants.filter(row => row.revoked_at_ms == null &&
+          (row.expires_at_ms == null || row.expires_at_ms > Date.now()) &&
+          (row.actions.includes("complete") || row.actions.includes("*")));
+        const current = [resource, "/models/*", "*"].map(pattern =>
+          live.filter(row => row.resource_pattern === pattern)).find(rows => rows.length);
+        if (current?.some(row => row.policy === "deny")) throw new Error("This model is denied for the current session.");
+        if (current) return;
+        if (grants.some(row => row.resource_pattern === resource &&
+          (row.actions.includes("complete") || row.actions.includes("*")) &&
+          (row.revoked_at_ms != null || (row.expires_at_ms != null && row.expires_at_ms <= Date.now())))) {
+          throw new Error("The previous model grant is no longer valid. Reauthorize it separately.");
+        }
+        await client.resources.grant(actorId, {
+          resource_pattern: resource, actions: ["complete"], policy: "allow", expires_at_ms: null,
+          constraints: {
+            path_prefixes: null, allowed_hosts: null, allowed_methods: null, allowed_programs: null,
+            allowed_harnesses: null, max_timeout_ms: null, max_bytes: null, allowed_secrets: null,
+            extra: { mainSessionModel: true },
+          },
+        });
+      },
       approveTrap: async (trapId: string) => {
         const res = await observation.approve(trapId);
         await tree.sync();
@@ -312,8 +365,9 @@ export class DuyaSessionClient<S extends SessionProjection = SessionProjection> 
         await tree.reconnect(nextClient);
       },
       syncEntries: observation.syncEntries,
+      loadOlderEntries,
       syncTraps: tree.sync,
-      close: async () => { await Promise.all([observation.close(), tree.close()]); },
+      close: async () => { closed = true; await Promise.all([observation.close(), tree.close()]); },
     };
   }
 }

@@ -241,6 +241,14 @@ it("reopens an authorized recent vault and previews the last file without creati
   second.unmount();
   listSessionSummaries.mockResolvedValue([{ actorId: "vault", protocol: "duya.notebook/v1",
     title: "Notebook folder vault (files v1)", workspace: "/repo/vault", status: "IDLE" }]);
+  localStorage.setItem("duya.notebook.restore-last-note.v1", "false");
+  const blank = render(<NotebookView host={host} />);
+  fireEvent.click(screen.getByRole("button", { name: /继续上次笔记库/ }));
+  await waitFor(() => expect(screen.queryByRole("button", { name: /继续上次笔记库/ })).toBeNull());
+  expect(screen.queryByRole("tab", { name: "Note" })).toBeNull();
+  expect(readWorkspaceFile).toHaveBeenCalledTimes(1);
+  blank.unmount();
+  localStorage.removeItem("duya.notebook.restore-last-note.v1");
   render(<NotebookView host={host} />);
   fireEvent.click(screen.getByRole("button", { name: /继续上次笔记库/ }));
   expect((await screen.findByRole("tab", { name: "Note" })).getAttribute("aria-selected")).toBe("true");

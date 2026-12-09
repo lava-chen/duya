@@ -533,6 +533,7 @@ export function createHotColdZonePlugin(callbacks: ZoneTrackerCallbacks) {
       private continuationLine: number | undefined;
       private settleTimer: ReturnType<typeof setTimeout> | null = null;
       private idleTimer: ReturnType<typeof setTimeout> | null = null;
+      private sentenceTimer: ReturnType<typeof setTimeout> | null = null;
       private pendingSettle: WritingBlock | undefined;
 
       constructor(private view: EditorView) {
@@ -556,6 +557,29 @@ export function createHotColdZonePlugin(callbacks: ZoneTrackerCallbacks) {
           this.rev += 1;
           callbacks.onRevisionChange(this.rev, update.changes, isGardenerTx, update.startState.doc);
           if (!isGardenerTx) {
+            if (this.sentenceTimer) clearTimeout(this.sentenceTimer);
+            this.sentenceTimer = null;
+            let insertedText = "";
+            update.changes.iterChanges((_from, _to, _fromB, _toB, text) => { insertedText += text.toString(); });
+            const line = doc.lineAt(update.state.selection.main.head);
+            const beforeCursor = line.text.slice(0, update.state.selection.main.head - line.from);
+            const sentenceEnd = /[.!?。！？…]["'”’」』）》】)\]]*$/u;
+            const boundaryTyped = sentenceEnd.test(insertedText) || /^["'”’」』）》】)\]]+$/u.test(insertedText);
+            if (boundaryTyped && sentenceEnd.test(beforeCursor)) {
+              const snapshot = doc.toString();
+              const cursor = update.state.selection.main.head;
+              const settle = () => {
+                this.sentenceTimer = null;
+                if (this.view.state.doc.toString() !== snapshot || this.view.state.selection.main.head !== cursor) return;
+                if (this.view.composing || this.view.compositionStarted) {
+                  this.sentenceTimer = setTimeout(settle, 100);
+                  return;
+                }
+                const block = writingBlockAt(this.view.state.doc, cursor, this.view.state);
+                if (block) this.emitSettle(block);
+              };
+              this.sentenceTimer = setTimeout(settle, 700);
+            }
             const previousBlock = this.dirtyBlock;
             this.dirtyBlock = writingBlockAt(doc, splitLine ? doc.line(previousLine).to : update.state.selection.main.head, update.state)
               ?? (previousBlock && !update.changes.touchesRange(previousBlock.from, previousBlock.to)
@@ -643,6 +667,7 @@ export function createHotColdZonePlugin(callbacks: ZoneTrackerCallbacks) {
       destroy() {
         if (this.settleTimer) clearTimeout(this.settleTimer);
         if (this.idleTimer) clearTimeout(this.idleTimer);
+        if (this.sentenceTimer) clearTimeout(this.sentenceTimer);
       }
     },
   );

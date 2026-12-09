@@ -1,3 +1,4 @@
+import { displayViewImageResult, VIEW_IMAGE_TOOL } from "../presentation/index.js";
 import { AnsiOutput, ToolTimelineItem } from "@duya/ui/agent";
 import React, { useState } from "react";
 import {
@@ -167,6 +168,7 @@ function CodingQuestionCard({
       data-duya-interaction={req.uiKind}
       className="space-y-3 rounded-xl border border-[var(--border-strong)] bg-[var(--panel-surface)] p-3.5 text-xs text-[var(--text)]"
     >
+      {req.background && <div className="text-[var(--muted)]">Background question · Work can continue</div>}
       {parsed.questions.map((q) => {
         const selected = selectedById[q.id] ?? [];
         const custom = customById[q.id] ?? "";
@@ -261,7 +263,7 @@ export function createCodingUiExtension(): UiExtension {
         tier: "protocol",
         protocol: CODING_PROTOCOL_ID,
         renderToolCall: (name, input, _ctx, toolCallId) => {
-          if (!["read", "write", "edit", "bash", "grep", "glob"].includes(name)) {
+          if (!["read", "write", "edit", "bash", "grep", "glob", VIEW_IMAGE_TOOL].includes(name)) {
             return null;
           }
           const summary =
@@ -277,11 +279,12 @@ export function createCodingUiExtension(): UiExtension {
           );
         },
         renderToolResult: (entry) => {
-          if (!["read", "write", "edit", "bash", "grep", "glob"].includes(entry.toolName)) {
+          if (!["read", "write", "edit", "bash", "grep", "glob", VIEW_IMAGE_TOOL].includes(entry.toolName)) {
             return null;
           }
-          const text =
-            typeof entry.output === "string"
+          const text = entry.toolName === VIEW_IMAGE_TOOL
+            ? JSON.stringify(displayViewImageResult(entry.output) ?? {})
+            : typeof entry.output === "string"
               ? entry.output
               : JSON.stringify(entry.output ?? "");
           const preview = text.length > 240 ? `${text.slice(0, 237)}...` : text;

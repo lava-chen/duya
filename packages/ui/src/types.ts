@@ -23,6 +23,7 @@ export interface HostModelProfile {
   readonly accountId?: string;
   readonly baseUrl?: string;
   readonly legacy?: boolean;
+  readonly selectionOnly?: boolean;
 }
 
 export interface HostCatalogModel {
@@ -30,12 +31,21 @@ export interface HostCatalogModel {
   readonly modelId: string;
   readonly displayName?: string;
   readonly supportsTools?: boolean;
+  readonly accountId?: string;
+  readonly baseUrl?: string;
+  readonly enabled?: boolean;
+  readonly source?: "account" | "provider" | "builtin";
+  readonly supportsThinking?: boolean;
+  /** The reported limit for this route; not a selectable Provider request option. */
+  readonly contextWindow?: number;
+  readonly reasoningEfforts?: readonly string[];
 }
 
 export interface HostModels {
   readonly profiles: readonly HostModelProfile[];
-  readonly accounts: readonly { readonly accountId: string; readonly providerId: string; readonly label: string }[];
+  readonly accounts: readonly { readonly accountId: string; readonly providerId: string; readonly label: string; readonly baseUrl?: string }[];
   readonly catalog?: readonly HostCatalogModel[];
+  readonly disabledModels?: readonly string[];
 }
 
 export interface HostModelInput {
@@ -80,6 +90,7 @@ export interface HostMcpService {
 export interface HostConfigPort {
   models(): Promise<HostModels>;
   saveModel(input: HostModelInput): Promise<HostModels>;
+  activateModel?(input: HostModelInput): Promise<HostModels>;
   localEnvironments?: HostLocalEnvironmentPort;
   attachments?: HostAttachmentPort;
   listMcpServices?(): Promise<readonly HostMcpService[]>;
@@ -108,6 +119,8 @@ export interface HostWorkbenchView {
 }
 
 export interface HostContext {
+  /** A user-initiated, unsent draft offered to the currently selected trusted Harness. */
+  readonly newConversationDraft?: { id: string; text: string; acknowledge(): void };
   readonly workbenchViews?: readonly HostWorkbenchView[];
   /** Present only for trusted views mounted in a shared product sidebar. */
   readonly sidebar?: HostSidebar;
@@ -132,6 +145,6 @@ export interface AgentUiPlugin {
   };
   readonly shellMode?: "default" | "compact" | "immersive";
   readonly themeTokens?: ShellThemeTokens;
-  readonly View: ComponentType<{ host: HostContext }>;
+  readonly View?: ComponentType<{ host: HostContext }>;
   readonly SettingsView?: ComponentType<{ host: HostContext }>;
 }

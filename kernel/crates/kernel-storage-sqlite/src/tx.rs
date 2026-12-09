@@ -3,7 +3,7 @@
 //! Every function here runs inside an active SQLite transaction / SAVEPOINT on
 //! the dedicated writer thread (or on a read-only connection for pure queries).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, VecDeque};
 
 use rusqlite::{Connection, OptionalExtension, params};
 use serde_json::json;
@@ -13,7 +13,7 @@ use kernel_core::{
     AUTO_WORKSPACE_APPLY_TRAP_KIND, AcceptHelloOutcome, AcceptHelloParams, AdmitMessageOutcome,
     AdmitMessageParams, AutoWorkspaceApplyApproval, BeginEffectOutcome, BeginEffectParams,
     BootstrapSnapshot, CancelAlarmParams, CancelTrapsParams, ClaimLeaseOutcome, ClaimLeaseParams,
-    CommitOutcome, CommitParams, CreateActorParams, ForkActorParams, HandleCrashOutcome,
+    CommitOutcome, CommitParams, CreateActorParams, ForkActorParams, GrantRevocationOutcome, HandleCrashOutcome,
     HandleCrashParams, LeaseFence, PARK_WAKE_ALARM_KEY, ParkOutcome, ParkParams,
     ReconcileEffectParams, ResolveTrapOutcome, ResolveTrapParams, ScheduleAlarmParams,
     SettleEffectKind, SettleEffectParams, SignalActorOutcome, SignalActorParams, SpawnChildParams,
@@ -2235,6 +2235,16 @@ pub fn begin_effect(
                         )
                     })?;
 
+                if trap.kind == "permission_approval"
+                    && p.trap_prompt.as_ref().and_then(|prompt| prompt.get("grant_id"))
+                        != trap.prompt.get("grant_id")
+                {
+                    return Err(KernelError::new(
+                        KernelErrorCode::TrapDenied,
+                        "permission request is bound to a different grant; start a new invocation",
+                    ));
+                }
+
                 match trap.status {
                     TrapStatus::Open => {
                         return Ok(BeginEffectOutcome::TrapPending {
@@ -2896,6 +2906,8 @@ pub fn consume_auto_workspace_apply(
     Ok(trap.actor_id)
 }
 
+const GRANT_REVOCATION_RESOLVER: &str = "kernel:grant_revoked";
+
 /// Transaction B2: resolve a trap and write a scheduler message for Actor effects only.
 pub fn resolve_trap(
     conn: &Connection,
@@ -2908,7 +2920,14 @@ pub fn resolve_trap(
         )
     })?;
 
-    if trap.status != TrapStatus::Open {
+    let revoking_grant = p.resolved_by == GRANT_REVOCATION_RESOLVER;
+    if !(trap.status == TrapStatus::Open
+        || (revoking_grant
+            && p.decision == TrapDecision::Deny
+            && trap.kind == "permission_approval"
+            && trap.status == TrapStatus::Approved
+            && trap.consumed_at_ms.is_none()))
+    {
         return Err(KernelError::new(
             KernelErrorCode::InvalidArgument,
             format!("trap {} is already {:?}", p.trap_id, trap.status),
@@ -3029,7 +3048,11 @@ pub fn resolve_trap(
         conn,
         AdmitMessageParams {
             actor_id: trap.actor_id.clone(),
-            idempotency_key: format!("trap_resolved:{}", p.trap_id),
+            idempotency_key: if revoking_grant {
+                format!("grant_revoked:{}", p.trap_id)
+            } else {
+                format!("trap_resolved:{}", p.trap_id)
+            },
             priority: MessagePriority::Control,
             sender: SenderIdentity {
                 kind: SenderKind::System,
@@ -4348,13 +4371,99 @@ pub fn revoke_grant(
     actor_id: &str,
     grant_id: &GrantId,
     now_ms: TimestampMs,
-) -> Result<bool, KernelError> {
+) -> Result<GrantRevocationOutcome, KernelError> {
     let actor = get_actor(conn, actor_id)?.ok_or_else(|| {
         KernelError::new(
             KernelErrorCode::ActorNotFound,
             format!("actor not found: {actor_id}"),
         )
     })?;
+    let before = list_grants(conn, actor_id)?;
+    let mut revoked = BTreeMap::new();
+    if !revoke_actor_grant(conn, &actor, grant_id, now_ms)? {
+        return Ok(GrantRevocationOutcome::default());
+    }
+    revoked.insert(actor.actor_id.clone(), vec![grant_id.clone()]);
+    let mut pending = VecDeque::from([(actor.actor_id, before)]);
+    while let Some((parent_id, parent_before)) = pending.pop_front() {
+        let parent_after = list_grants(conn, &parent_id)?;
+        let mut stmt = conn
+            .prepare("SELECT actor_id FROM actors WHERE parent_actor_id = ?1")
+            .map_err(db_err)?;
+        let children = stmt
+            .query_map([&parent_id], |row| row.get::<_, ActorId>(0))
+            .map_err(db_err)?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(db_err)?;
+        for child_id in children {
+            let Some(child) = get_actor(conn, &child_id)? else { continue };
+            let child_before = list_grants(conn, &child_id)?;
+            let mut lost = Vec::new();
+            for grant in &child_before {
+                if grant.policy == GrantPolicy::Deny
+                    || grant.revoked_at_ms.is_some()
+                    || grant.expires_at_ms.is_some_and(|expiry| expiry <= now_ms)
+                {
+                    continue;
+                }
+                let spec = GrantSpec {
+                    resource_pattern: grant.resource_pattern.clone(),
+                    actions: grant.actions.clone(),
+                    policy: grant.policy,
+                    constraints: grant.constraints.clone(),
+                    expires_at_ms: grant.expires_at_ms,
+                };
+                // Keep grants that are still covered by another parent rule and
+                // grants that were independently provisioned by the trusted host.
+                if validate_child_grants(&parent_before, std::slice::from_ref(&spec), now_ms).is_ok()
+                    && validate_child_grants(&parent_after, &[spec], now_ms).is_err()
+                    && revoke_actor_grant(conn, &child, &grant.grant_id, now_ms)?
+                {
+                    lost.push(grant.grant_id.clone());
+                }
+            }
+            if !lost.is_empty() {
+                revoked.insert(child_id.clone(), lost);
+                pending.push_back((child_id, child_before));
+            }
+        }
+    }
+    let mut denied_traps = Vec::new();
+    for (id, grant_ids) in &revoked {
+        let mut stmt = conn.prepare(
+            "SELECT t.trap_id FROM traps t JOIN effect_intents e
+                 ON t.actor_id = e.actor_id AND t.effect_key = e.idempotency_key
+             WHERE t.actor_id = ?1 AND t.kind = 'permission_approval'
+                 AND t.status IN ('OPEN', 'APPROVED') AND t.consumed_at_ms IS NULL
+                 AND e.status = 'AWAITING_TRAP'",
+        ).map_err(db_err)?;
+        let ids = stmt.query_map([id], |row| row.get::<_, TrapId>(0))
+            .map_err(db_err)?.collect::<Result<Vec<_>, _>>().map_err(db_err)?;
+        for trap_id in ids {
+            if let Some(trap) = load_trap(conn, &trap_id)?
+                && trap.prompt.get("grant_id").and_then(JsonValue::as_str)
+                    .is_some_and(|grant| grant_ids.iter().any(|id| id == grant))
+            {
+                denied_traps.push(resolve_trap(conn, ResolveTrapParams {
+                    trap_id,
+                    decision: TrapDecision::Deny,
+                    payload: None,
+                    resolved_by: GRANT_REVOCATION_RESOLVER.into(),
+                    now_ms,
+                })?);
+            }
+        }
+    }
+    Ok(GrantRevocationOutcome { grants: revoked, denied_traps })
+}
+
+fn revoke_actor_grant(
+    conn: &Connection,
+    actor: &ActorRecord,
+    grant_id: &GrantId,
+    now_ms: TimestampMs,
+) -> Result<bool, KernelError> {
+    let actor_id = &actor.actor_id;
     let changed = conn
         .execute(
             "UPDATE capability_grants SET revoked_at_ms = ?3

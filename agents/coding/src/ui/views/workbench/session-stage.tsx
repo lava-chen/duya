@@ -1,14 +1,17 @@
+import { MarkdownView } from "@duya/ui/agent";
 import {EMPTY_MENTION_DRAFT, parseComposerCommand, type MentionDraft, type MentionSource} from "@duya/plugin/session";
 import {CodingMcpServices,CodingMentionSources} from "../../workbench/mention-sources";
 import { attachmentAccept, CodingAttachmentDrafts, CodingAttachments, DraftAttachments } from "../../coding-attachments";
-import React, { useContext, useEffect, useMemo, useRef, useState } from "react";
-import { Icon, IconButton, Menu, MenuItem, MenuSearch, MenuSeparator, MenuSubmenu } from "@duya/ui/primitives";
+import React, { useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { Icon, IconButton, Menu, MenuItem, MenuSearch, MenuSectionLabel, MenuSeparator, MenuSubmenu } from "@duya/ui/primitives";
 import { EmptyState } from "@duya/ui/workspace";
-import { getAgentCommands, getReasoningEffort, isSessionRunning } from "../../../presentation/index.js";
+import { getAgentCommands, getReasoningEffort, getSessionModelProfile, isSessionRunning, readPlanReview } from "../../../presentation/index.js";
+import { BACKGROUND_TASKS_PANEL } from "../../extensions/panel-ids";
+import { projectSubagentTasks } from "../../../presentation/subagents.js";
 import type { UiShellRenderProps } from "../../extensions/types";
 import { useUiLocale } from "../../workbench/runtime/locale";
 import { shellMessages } from "../../workbench/messages";
-import { useModelCatalog } from "../../workbench/runtime/models";
+import { useModelCatalog, type ModelOption, type ThinkingLevel } from "../../workbench/runtime/models";
 import { SessionApproval, SessionPermissionMenu } from "./session-permissions";
 import { CodingComposer } from "./coding-composer";
 import styles from "./conversation-stage.module.css";
@@ -16,22 +19,17 @@ import { ContextUsageMenu, McpInventoryContext } from "../../workbench/context-u
 import { UiSessionTimeline } from "../../workbench/runtime/activation";
 import { useConversationScroll } from "./use-conversation-scroll";
 
-/** Latest model profile used by the session, shown when the host exposes no model catalog. */
-function activeModelProfile(projection: UiShellRenderProps["projection"]): string | null {
-  const entries = projection?.entries ?? [];
-  for (let index = entries.length - 1; index >= 0; index--) {
-    const entry = entries[index];
-    if (entry.kind !== "conversation.assistant_turn") continue;
-    const profile = (entry.data as { modelProfile?: unknown }).modelProfile;
-    if (typeof profile === "string" && profile) return profile;
-  }
-  return null;
-}
-
 /** The default central view is replaceable independently of the shell layout. */
 export function SessionStage({
-  projection, sessions, registry, markdown, theme, rawMode, workspaceMeta, newChat, permissionSession, composerCommands, onRunAgentCommand, onSend, onSteer, onCancel, onCreateSession, onChooseWorkspace, onRespondInteraction, openPanel,
+  projection, sessions, registry, markdown, theme, rawMode, workspaceMeta, newChat, permissionSession, composerCommands, onSetModelProfile, onSetThinkingLevel, onLoadOlderEntries, onApprovePlan, onRunAgentCommand, onSend, onSteer, onCancel, onCreateSession, onChooseWorkspace, onRespondInteraction, openPanel,
 }: UiShellRenderProps) {
+  const [startInPlan, setStartInPlan] = useState(false);
+  const [sendingApproval, setSendingApproval] = useState(false);
+  const composerInput = useRef<HTMLDivElement>(null);
+  const drafting = Boolean(newChat);
+  useEffect(() => { if (!drafting) setStartInPlan(false); }, [drafting]);
+  const planReview = useMemo(() => readPlanReview(projection?.entries ?? []), [projection?.entries]);
+  const planDraft = planReview.active ? planReview.draft : undefined;
   const [draftsByScope,setDraftsByScope]=useState<Record<string,MentionDraft>>({});
   const oldMcpInventory = useContext(McpInventoryContext);
   const mcpServices=useContext(CodingMcpServices);
@@ -55,15 +53,18 @@ export function SessionStage({
     return () => { active = false; };
   }, [loadMcpInventory]);
   const [modelQuery, setModelQuery] = useState("");
-  const [effortError, setEffortError] = useState<{ actorId: string; message: string }>();
+  const [modelError, setModelError] = useState<{ scope: string; message: string }>();
+  const modelOperation = useRef(false);
+  const [modelBusy, setModelBusy] = useState(false);
   const locale = useUiLocale();
   const zh = locale.toLowerCase().startsWith("zh");
   const labels = shellMessages(zh ? "zh" : "en");
   const attachmentPort = useContext(CodingAttachments);
   const picker = useRef<HTMLInputElement>(null);
   const attachmentScope = newChat ? "new" : projection?.actorId ?? "none";
-  const scope=newChat?`new:${newChat.mentionScope??""}`:attachmentScope;
-  const draft=draftsByScope[scope]??EMPTY_MENTION_DRAFT;
+  const seed = newChat?.initialDraft;
+  const scope=newChat?(seed ? `launch:${seed.id}` : `new:${newChat.mentionScope??""}`):attachmentScope;
+  const draft=draftsByScope[scope]??(seed ? { text: seed.text, mentions: [] } : EMPTY_MENTION_DRAFT);
   const setDraft=(next:MentionDraft)=>setDraftsByScope(current=>({...current,[scope]:next}));
   const getSources=useContext(CodingMentionSources);
   const projectActorId=newChat?null:projection?.actorId??null;
@@ -88,41 +89,122 @@ export function SessionStage({
   } : undefined;
   const models = useModelCatalog();
   const running = Boolean(projection && isSessionRunning(projection));
-  const effort = useMemo(() => projection && onRunAgentCommand
-    ? getAgentCommands(projection).find(command => command.name === "effort" && !command.clientAction)
-    : undefined, [projection, onRunAgentCommand]);
-  const currentEffort = useMemo(() => projection ? getReasoningEffort(projection) : "default", [projection]);
+  const modelProfile = projection ? getSessionModelProfile(projection) : undefined;
+  const selection = newChat ? models.recentOption : modelProfile ? models.optionForProfile(modelProfile) : undefined;
+  const currentEffort = newChat ? models.recentEffort : projection ? getReasoningEffort(projection) : "default";
   const effortLabels: Record<string, string> = zh
-    ? { default: "模型默认", low: "低", medium: "中", high: "高", xhigh: "极高" }
-    : { default: "Model default", low: "Low", medium: "Medium", high: "High", xhigh: "Extra high" };
-  const effortControl = effort?.choices?.length && projection && onRunAgentCommand ? (
-    <MenuSubmenu label={labels.reasoningEffort} value={effortLabels[currentEffort] ?? currentEffort}>
-      {running && <div className={styles.menuStatus}>{labels.reasoningBusy}</div>}
-      {effort.choices.map(choice => (
-        <MenuItem key={choice.value} checked={choice.value === currentEffort} disabled={running}
-          title={choice.description} onClick={() => {
-            setEffortError(undefined);
-            void onRunAgentCommand(effort.name, choice.value).catch(error => {
-              setEffortError({ actorId: projection.actorId, message: error instanceof Error ? error.message : String(error) });
-            });
-          }}>{effortLabels[choice.value] ?? choice.value}</MenuItem>
-      ))}
+    ? { default: "模型推荐", low: "低", medium: "中", high: "高", xhigh: "极高" }
+    : { default: "Model-recommended", low: "Low", medium: "Medium", high: "High", xhigh: "Extra high" };
+  const modelScope = newChat ? "new" : projection?.actorId ?? "";
+  const modelErrorText = (cause: unknown) => cause instanceof Error ? cause.message : String(cause);
+  const editModel = async (action: () => Promise<void>) => {
+    if (modelOperation.current || submitPending.current || running) return;
+    modelOperation.current = true;
+    setModelBusy(true);
+    setModelError(undefined);
+    try { await action(); }
+    catch (cause) { setModelError({ scope: modelScope, message: modelErrorText(cause) }); }
+    finally { modelOperation.current = false; setModelBusy(false); }
+  };
+  const pickModel = (option: ModelOption, level: ThinkingLevel = "default") => {
+    const sameRoute = option.id === selection?.id;
+    if (sameRoute && level === currentEffort) return;
+    void editModel(async () => {
+      if (!newChat) {
+        if (!sameRoute) {
+          if (!onSetModelProfile) return;
+          await onSetModelProfile(await models.activate(option));
+        }
+        if ((!sameRoute || level !== currentEffort) && onSetThinkingLevel) await onSetThinkingLevel(level);
+      }
+      models.remember(option, level);
+    });
+  };
+  const publishedEffort = !newChat && projection && onRunAgentCommand
+    ? getAgentCommands(projection).find(command => command.name === "effort") : undefined;
+  const legacyEfforts = !models.available
+    ? (publishedEffort?.choices ?? []).map(choice => choice.value).filter((level): level is ThinkingLevel => Object.hasOwn(effortLabels, level)) : [];
+  const legacyEffortControl = legacyEfforts.length > 1 && onRunAgentCommand ? (
+    <MenuSubmenu label={labels.reasoningEffort} value={effortLabels[currentEffort] ?? currentEffort} disabled={running || modelBusy || sending} placement="left-start">
+      {legacyEfforts.map(level => <MenuItem key={level} checked={level === currentEffort}
+        onClick={() => void editModel(() => onRunAgentCommand("effort", level))}>{effortLabels[level]}</MenuItem>)}
     </MenuSubmenu>
   ) : null;
-  const modelProfile = useMemo(() => activeModelProfile(projection), [projection]);
   const activeWorkspace = sessions?.find(session => session.actorId === projection?.actorId)?.workspace ?? null;
   const activated = useMemo(() => ({
     registry, shell: null, markdown,
   }), [registry, markdown]);
-  // Nothing sent yet: the composer opens up and leads with the session context.
-  const expanded = Boolean(newChat) || !projection || projection.entries.length === 0;
+  const firstMessage = Boolean(newChat) || !projection || projection.entries.length === 0;
+  const expanded = !newChat && firstMessage;
 
   const { scrollRegion, timeline, atBottom, trackScroll, scrollToBottom } =
     useConversationScroll(attachmentScope, projection);
 
+  const historyAnchor = useRef<{ actorId: string; firstId: string; height: number } | undefined>(undefined);
+  const historyRequest = useRef<{ actorId: string; firstId: string; pending: boolean } | undefined>(undefined);
+  const previousHistoryScroll = useRef<{ actorId: string; top: number } | undefined>(undefined);
+  const [historyState, setHistoryState] = useState<{ actorId: string; loading: boolean; failed: boolean }>();
+  const historyActorId = projection?.actorId;
+  const oldestEntryId = projection?.entries[0]?.entry_id;
+  const hasOlderHistory = Boolean(projection?.hasOlderEntries && onLoadOlderEntries);
+  useLayoutEffect(() => {
+    const anchor = historyAnchor.current;
+    if (!anchor || historyActorId !== anchor.actorId || oldestEntryId === anchor.firstId) return;
+    historyAnchor.current = undefined;
+    const viewport = scrollRegion.current;
+    if (viewport) {
+      viewport.scrollTop += viewport.scrollHeight - anchor.height;
+      previousHistoryScroll.current = { actorId: anchor.actorId, top: viewport.scrollTop };
+      trackScroll();
+    }
+  }, [oldestEntryId, historyActorId, scrollRegion, trackScroll]);
+  const activeHistory = historyState?.actorId === historyActorId ? historyState : undefined;
+  const loadHistory = async (explicit = false) => {
+    const actorId = historyActorId;
+    const viewport = scrollRegion.current;
+    if (!hasOlderHistory || !onLoadOlderEntries || !actorId || !viewport || !oldestEntryId) return;
+    const previous = historyRequest.current;
+    if (previous?.actorId === actorId && (previous.pending || (!explicit && previous.firstId === oldestEntryId))) return;
+    const request = { actorId, firstId: oldestEntryId, pending: true };
+    historyRequest.current = request;
+    const anchor = { actorId, firstId: oldestEntryId, height: viewport.scrollHeight };
+    historyAnchor.current = anchor;
+    setHistoryState({ actorId, loading: true, failed: false });
+    try {
+      await onLoadOlderEntries();
+      if (historyRequest.current === request) setHistoryState(undefined);
+    } catch {
+      if (historyAnchor.current === anchor) historyAnchor.current = undefined;
+      if (historyRequest.current === request) setHistoryState({ actorId, loading: false, failed: true });
+    } finally {
+      request.pending = false;
+    }
+  };
+
+  const onHistoryScroll = (event: React.UIEvent<HTMLDivElement>) => {
+    trackScroll();
+    if (!historyActorId) return;
+    const viewport = event.currentTarget;
+    const top = viewport.scrollTop;
+    const previous = previousHistoryScroll.current;
+    const lastTop = previous?.actorId === historyActorId ? previous.top : viewport.scrollHeight - viewport.clientHeight;
+    previousHistoryScroll.current = { actorId: historyActorId, top };
+    if (top <= 96 && top < lastTop) void loadHistory();
+  };
+
   const agentCommands=projection&&onRunAgentCommand&&!running
     ? getAgentCommands(projection).filter(command=>!command.clientAction) : [];
-  const shellCommands=(composerCommands??[]).filter(item=>!agentCommands.some(command=>command.name===item.name));
+  const draftCommands: NonNullable<UiShellRenderProps["composerCommands"]> = newChat ? [{
+    name: "plan",
+    description: zh ? "先规划，不修改项目" : "Plan before making changes",
+    argument: "[off]",
+    async run(argument) {
+      if (argument && argument !== "off") throw new Error("Usage: /plan [off]");
+      setStartInPlan(argument !== "off");
+    },
+  }] : [];
+  const shellCommands=[...draftCommands,...(composerCommands??[])].filter((item,index,all)=>
+    all.findIndex(other=>other.name===item.name)===index && !agentCommands.some(command=>command.name===item.name));
   const commands=[...agentCommands.map(command=>({name:command.name,
     description:command.description??"",source:"Harness"})),...shellCommands];
 
@@ -130,7 +212,15 @@ export function SessionStage({
     const invocation=parseComposerCommand(text);
     if(!invocation) return false;
     const command=agentCommands.find(item=>item.name===invocation.name||item.aliases?.includes(invocation.name));
-    if(command&&onRunAgentCommand){await onRunAgentCommand(command.name,invocation.argument);return true;}
+    if(command&&onRunAgentCommand){
+      if (command.name === "effort" && invocation.argument && onSetThinkingLevel && selection) {
+        const level = invocation.argument as ThinkingLevel;
+        if (!selection.levels.includes(level)) throw new Error(zh ? "当前模型不支持这个思考等级。" : "The current model does not support this thinking level.");
+        await onSetThinkingLevel(level);
+        if (selection) models.remember(selection, level);
+      } else await onRunAgentCommand(command.name,invocation.argument);
+      return true;
+    }
     const local=shellCommands.find(item=>item.name===invocation.name);
     if(local){
       if(local.argument?.startsWith("<")&&!invocation.argument)throw new Error(`Expected ${local.argument}`);
@@ -141,7 +231,7 @@ export function SessionStage({
   };
 
   const submitDraft=({text,mentions}:MentionDraft)=>{
-    if (submitPending.current) return;
+    if (submitPending.current || modelOperation.current) return;
     submitPending.current=true;
     setSending(true);
     setAttachmentError(undefined);
@@ -152,14 +242,26 @@ export function SessionStage({
         setDraft(EMPTY_MENTION_DRAFT);return;
       }
       if(newChat){
-        if(!await (mentions.length?newChat.submit(text,drafts.length?drafts:undefined,mentions):
-          newChat.submit(text,drafts.length?drafts:undefined))) return;
+        let model: import("../../workbench/runtime/models").NewSessionModel | undefined;
+        if (models.canActivate) {
+          if (models.loading) throw new Error(zh ? "正在读取模型目录，请稍候。" : "Loading model options. Try again in a moment.");
+          if (!selection) throw new Error(zh ? "请先选择一个可用模型。" : "Choose an available model before sending.");
+          model = { profileId: await models.activate(selection), effort: models.recentEffort };
+        }
+        const plan = startInPlan ? { action: "start" as const } : undefined;
+        if (!await newChat.submit(text, drafts.length ? drafts : undefined, mentions.length ? mentions : undefined, model, plan)) return;
       }else{
+        if (models.canActivate && !models.loading && modelProfile?.startsWith("catalog-") && !selection) {
+          throw new Error(zh ? "当前会话的模型已不可用，请选择其他模型。" : "This session’s model is unavailable. Choose a model before sending.");
+        }
         const send=running&&onSteer?onSteer:onSend;
         if(!send)return;
         if(mentions.length)await send(text,drafts.length?drafts:undefined,mentions);
         else if(drafts.length)await send(text,drafts);
         else await send(text);
+        if (selection && !running && selection.levels.includes(currentEffort as ThinkingLevel)) {
+          models.remember(selection, currentEffort as ThinkingLevel);
+        }
       }
       setDraft(EMPTY_MENTION_DRAFT);
       for(const item of drafts)draftPort?.remove(attachmentScope,item.key);
@@ -182,6 +284,8 @@ export function SessionStage({
     </>
   );
   const approvals = projection?.pendingTraps.filter(trap => trap.kind === "permission_approval" && trap.status === "OPEN") ?? [];
+  const childNames = approvals.some(trap=>trap.actor_id !== projection?.actorId) && projection
+    ? new Map(projectSubagentTasks(projection).map(task=>[task.actorId,task.name])) : undefined;
   const meta = (
     <>
       {workspaceMeta?.branch ? <span><Icon name="branch" size="sm" />{workspaceMeta.branch}</span> : null}
@@ -193,54 +297,130 @@ export function SessionStage({
     </>
   );
 
-  const displayedModel = models.selectedName ?? (modelProfile && modelProfile !== "default" ? modelProfile : labels.model);
+  const displayedModel = selection?.name ?? (!newChat && modelProfile && modelProfile !== "default" ? modelProfile : labels.model);
   const modelNeedle = modelQuery.trim().toLowerCase();
   const visibleModels = models.options.filter(option => `${option.name} ${option.modelId} ${option.accountLabel}`.toLowerCase().includes(modelNeedle));
-  const modelSelector = models.available || effortControl ? (
-    <Menu label={labels.model} placement="top-end" triggerClassName={`duya-menu-trigger ${styles.modelTrigger}`}
+  const nameCounts = useMemo(() => {
+    const counts = new Map<string, number>();
+    for (const option of models.options) {
+      counts.set(option.name, (counts.get(option.name) ?? 0) + 1);
+      const accountKey = JSON.stringify([option.name, option.accountLabel]);
+      counts.set(accountKey, (counts.get(accountKey) ?? 0) + 1);
+    }
+    return counts;
+  }, [models.options]);
+  const canPick = models.canActivate && Boolean(newChat || onSetModelProfile);
+  const canSetEffort = Boolean(newChat || onSetThinkingLevel);
+  const busyPicker = models.loading || modelBusy || sending || running;
+  const modelSelector = models.available || legacyEffortControl ? (
+    <Menu label={labels.model} placement="top-end"
+      onOpenChange={open => { if (open && models.available) { setModelQuery(""); models.refresh(); } }}
+      triggerClassName={`duya-menu-trigger ${styles.modelTrigger}`}
       panelClassName={styles.modelPanel}
       trigger={<><span title={displayedModel}>{displayedModel}</span><Icon name="chevronDown" size="sm" /></>}>
-      {effortControl && <>{effortControl}{models.available && <MenuSeparator />}</>}
-      {models.options.length > 0 && !models.readOnly ? (
-        <>
-          <MenuSearch value={modelQuery} onChange={setModelQuery} label={labels.searchModels} placeholder={labels.searchModels} />
-          <MenuSeparator />
-          {visibleModels.map(option => (
-            <MenuItem key={option.id} checked={option.id === models.selectedId} disabled={models.loading} keepOpen
-              title={`${option.modelId} · ${option.accountLabel}`}
-              onClick={() => { void models.select(option.id); }}>
-              <span className={styles.optionName}>{option.name}</span>
-              <span className={styles.optionAccount}>{option.accountLabel}</span>
-            </MenuItem>
-          ))}
+      {legacyEffortControl}
+      {models.options.length > 0 && canPick ? <>
+        <MenuSearch value={modelQuery} onChange={setModelQuery} label={labels.searchModels}
+          placeholder={labels.searchModels} showIcon className="duya-composer-palette-header" />
+        <MenuSeparator />
+        <div className="duya-composer-palette-body" data-duya-model-options>
+          {visibleModels.map(option => {
+            const selected = option.id === selection?.id;
+            const duplicate = (nameCounts.get(option.name) ?? 0) > 1;
+            const sameAccountLabel = (nameCounts.get(JSON.stringify([option.name, option.accountLabel])) ?? 0) > 1;
+            const label = duplicate ? `${option.name} · ${sameAccountLabel ? option.modelId : option.accountLabel}` : option.name;
+            const title = `${option.modelId} · ${option.accountLabel}`;
+            if (!canSetEffort || option.levels.length < 2) {
+              return <MenuItem key={option.id} checked={selected} disabled={busyPicker} title={title}
+                onClick={() => pickModel(option)}>{label}</MenuItem>;
+            }
+            return <MenuSubmenu key={option.id} label={label} title={title} selected={selected} disabled={busyPicker}
+              value={selected && currentEffort !== "default" ? effortLabels[currentEffort] : undefined} placement="left-start">
+              {option.contextWindow && <>
+                <MenuSectionLabel>{zh ? "上下文窗口" : "Context window"}</MenuSectionLabel>
+                <MenuSectionLabel>{new Intl.NumberFormat(zh ? "zh-CN" : "en-US").format(option.contextWindow)} tokens</MenuSectionLabel>
+                <MenuSeparator />
+              </>}
+              <MenuSectionLabel>{labels.reasoningEffort}</MenuSectionLabel>
+              {option.levels.map(level => <MenuItem key={level} checked={selected && level === currentEffort}
+                disabled={busyPicker} onClick={() => pickModel(option, level)}>{effortLabels[level]}</MenuItem>)}
+            </MenuSubmenu>;
+          })}
           {!visibleModels.length && <div className={styles.menuStatus}>{labels.noModelsFound}</div>}
-        </>
-      ) : models.available && !models.loading && !models.error && (
-        <div className={styles.menuStatus}>{models.readOnly ? labels.readOnlyModel : labels.noModels}</div>
-      )}
-      {models.loading && <div className={styles.menuStatus} role="status">{labels.loadingModels}</div>}
+        </div>
+      </> : models.available && !models.loading && !models.error && <div className={styles.menuStatus}>
+        {!models.canActivate ? labels.readOnlyModel : labels.noModels}</div>}
+      {models.loading && !models.options.length && <div className={styles.menuStatus} role="status">{labels.loadingModels}</div>}
       {models.error && <div className={styles.menuStatus} role="alert">{models.error}</div>}
+      {newChat && models.recent && !models.loading && !selection && <div className={styles.menuStatus}>
+        {zh ? "上次使用的模型不可用，请重新选择。" : "The last-used model is unavailable. Select another model."}</div>}
+      {newChat && models.recent && selection && models.recentEffort !== models.recent.effort && <div className={styles.menuStatus}>
+        {zh ? "上次的思考等级不受支持，此次使用模型推荐等级。" : "The previous thinking level is unsupported. This draft uses the model’s recommended level."}</div>}
     </Menu>
   ) : modelProfile ? <span className={styles.modelChip}>{modelProfile}</span> : null;
 
+  const composerOverlaps = !newChat && !firstMessage && Boolean(onSend)
+    && !planReview.active && !approvals.length && modelError?.scope !== modelScope
+    && attachmentError?.scope !== attachmentScope && !attachmentDraft?.error;
+  const working = running && projection?.turnStatus !== "waiting_for_approval" && projection?.turnStatus !== "waiting_for_interaction";
   return (
     <>
-      {!newChat && <div className={styles.scrollRegion} ref={scrollRegion} onScroll={trackScroll}>
-        <div className={styles.timeline} ref={timeline}>
-          {projection
-            ? <UiSessionTimeline projection={projection} activated={activated} theme={theme} rawMode={rawMode} respondInteraction={onRespondInteraction} workspace={activeWorkspace}
-                openFile={openPanel ? (path, line) => openPanel("builtin.files", { path, line }) : undefined} />
-            : <EmptyState className={styles.empty}>{zh ? "没有活动会话" : "No active session"}</EmptyState>}
+      {!newChat && <div className={styles.conversationViewport} data-duya-composer-overlap={composerOverlaps || undefined} data-duya-working={working || undefined}>
+        <div className={styles.scrollRegion} data-duya-conversation-scroll ref={scrollRegion} onScroll={onHistoryScroll}
+          onWheel={event => {
+            // Already flush with the top (including a page shorter than the viewport).
+            if (!event.ctrlKey && event.deltaY < 0 && event.currentTarget.scrollTop <= 0) void loadHistory();
+          }}>
+          <div className={styles.timeline} ref={timeline}>
+            {hasOlderHistory && <div className={styles.olderHistory}>
+              {activeHistory?.loading ? <span role="status">{zh ? "正在加载更早的消息…" : "Loading earlier messages…"}</span>
+                : <button type="button" className={styles.olderHistoryText} data-retry={activeHistory?.failed || undefined}
+                    onClick={() => void loadHistory(true)}>
+                    {activeHistory?.failed ? (zh ? "加载失败，点此重试" : "Could not load. Try again.")
+                      : (zh ? "加载更早的消息" : "Load earlier messages")}
+                  </button>}
+            </div>}
+            {projection
+              ? <UiSessionTimeline projection={projection} activated={activated} theme={theme} rawMode={rawMode} respondInteraction={onRespondInteraction} workspace={activeWorkspace}
+                  openSubagent={openPanel ? actorId => openPanel(BACKGROUND_TASKS_PANEL, { actorId }) : undefined}
+                  openFile={openPanel ? (path, line) => openPanel("builtin.files", { path, line }) : undefined} />
+              : <EmptyState className={styles.empty}>{zh ? "没有活动会话" : "No active session"}</EmptyState>}
+          </div>
         </div>
+        {(!atBottom || working) && <div className={styles.scrollToBottom}>
+          {!atBottom
+            ? <IconButton icon="arrowDown" label={labels.scrollToBottom} onClick={scrollToBottom} />
+            : <span className={styles.workingDots} role="status" aria-label={labels.statusRunning}>
+                <i aria-hidden="true" /><i aria-hidden="true" /><i aria-hidden="true" />
+              </span>}
+        </div>}
       </div>}
       {(onSend || newChat) && (
-        <div className={newChat ? styles.newChatDock : styles.composerDock}>
-          <div className={styles.composerWidth}>
+        <div className={newChat ? styles.newChatDock : styles.composerDock} data-duya-composer-overlap={composerOverlaps || undefined}>
+          <div className={styles.composerWidth} ref={composerInput}>
+            {newChat && <h1 className={styles.newChatHeading}>{zh ? "想做点什么？" : "What would you like to do?"}</h1>}
+            {!newChat && planReview.active && <section className={styles.planCard} aria-label={zh ? "计划审阅" : "Plan review"}>
+              <strong>{zh ? "规划模式" : "Plan mode"}</strong>
+              {planDraft && <>
+                <div className={styles.planBody}><MarkdownView source={planDraft.markdown} inert /></div>
+                <div className={styles.planActions}>
+                  <button type="button" onClick={() => {
+                    composerInput.current?.querySelector<HTMLElement>('textarea, [contenteditable="true"]')?.focus();
+                  }}>{zh ? "继续修改" : "Refine plan"}</button>
+                  {onApprovePlan && <button type="button" disabled={running || sendingApproval}
+                    onClick={() => {
+                      setSendingApproval(true);
+                      void onApprovePlan(planDraft.revision).catch(error => setAttachmentError({
+                        scope: attachmentScope, message: error instanceof Error ? error.message : String(error),
+                      })).finally(() => setSendingApproval(false));
+                    }}>{zh ? "开始实施" : "Start implementation"}</button>}
+                </div>
+              </>}
+            </section>}
             {permissionSession && approvals.length > 0 && <div className={styles.approvalDock}>
-              {approvals.map(trap => <SessionApproval key={trap.trap_id} trap={trap} session={permissionSession} zh={zh} />)}
+              {approvals.map(trap => <SessionApproval key={trap.trap_id} trap={trap} session={permissionSession} zh={zh} subagentName={childNames?.get(trap.actor_id)} />)}
             </div>}
-            {effortError && effortError.actorId === projection?.actorId
-              && <div className={styles.menuStatus} role="alert">{effortError.message}</div>}
+            {modelError?.scope === modelScope && <div className={styles.menuStatus} role="alert">{modelError.message}</div>}
             {(attachmentError?.scope === attachmentScope || attachmentDraft?.error) && <p role="alert">
               {attachmentError?.scope === attachmentScope ? attachmentError.message : attachmentDraft?.error}
             </p>}
@@ -264,16 +444,14 @@ export function SessionStage({
                   message:error instanceof Error?error.message:String(error)}));
                 else submitDraft({text:`/${name}`,mentions:[]});
               }}}
-              disabled={newChat?.pending || sending}
+              disabled={newChat?.pending || sending || modelBusy}
               label={zh ? "消息输入" : "Message input"}
-              placeholder={expanded?(zh?"描述你想做什么，输入 / 使用命令，输入 @ 添加上下文":"Describe what to build. / for commands, @ for context.")
+              placeholder={firstMessage?(startInPlan?(zh?"规划模式：描述你要规划的任务…":"Plan mode: describe what to plan…")
+                :(zh?"描述你想做什么…":"Describe what you want to do…"))
                 :running?labels.composerSteer:labels.composerContinue}
               submitLabel={running && onSteer ? (zh ? "补充指令" : "Steer") : (zh ? "发送" : "Send")}
               stopLabel={zh ? "停止" : "Stop"}
               onStop={running && onCancel ? () => void onCancel() : undefined}
-              above={newChat || atBottom ? undefined : (
-                <IconButton icon="arrowDown" label={labels.scrollToBottom} onClick={scrollToBottom} />
-              )}
               contextMenu={{theme,attach:attach?()=>picker.current?.click():undefined,
                 mcp:loadMcpInventory?{services:mcpInventory,loading:mcpLoading,failed:mcpError,manage:mcpServices?.manage}:undefined}}
               trailing={modelSelector}
