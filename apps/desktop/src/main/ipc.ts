@@ -100,7 +100,7 @@ export function registerHostIpc(current: () => BrowserWindow | undefined, kernel
   handle(ipc.remoteMcpDisconnect, id => remote.disconnect(connectionId(id)));
   handle(ipc.endpoint, async () => {
     const endpoint = await kernel.getEndpoint();
-    if (endpoint.mode === "embedded") remote.restore();
+    if (endpoint.localConnectorHost) remote.restore();
     return endpoint;
   });
   handle(ipc.restart, async () => {

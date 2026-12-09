@@ -19,7 +19,7 @@ import { SettingsGroup, SettingsNavigation, SettingsRow, SettingsSection as Sett
 import { ActivityRail, HarnessSwitcher, PluginViewport, ShellBanner, ShellFrame, WorkbenchTitleBar, shellThemeOverrideCss } from "@duya/ui/shell";
 
 type ConnectionRequest = { restart: boolean; external?: { address: string; token: string } };
-export type ConnectHost = (request: ConnectionRequest) => Promise<(Connected & { canCreateLocalSessions?: boolean; canManageLocalPlugins?: boolean; contractPlan?: ContractBindingPlan }) | undefined>;
+export type ConnectHost = (request: ConnectionRequest) => Promise<(Connected & { canCreateLocalSessions?: boolean; canManageLocalPlugins?: boolean; canManageLocalConnectors?: boolean; contractPlan?: ContractBindingPlan }) | undefined>;
 export interface BundledUiPlugin {
   manifest: Pick<PluginManifest, "id" | "name" | "description"> & { version?: string } & { contributes?: { ui?: { icon?: string; settingsOnly?: true } }; agent?: { harnessName: string } };
   readonly contractManifest?: PluginManifest;
@@ -409,7 +409,8 @@ export function ProductHost({ connect, bridge, modelCatalog, skillManager, remot
           plugins={plugins} open={navigate} connect={() => openSettings("kernel")}
           refresh={() => setRefreshPlugins(value => value + 1)} toggle={toggle} loadMcp={config?.mcp}
           remoteMcpNeedsConnection={target === "desktop" && Boolean(remoteMcp) && !request.external && !connection}
-          remoteMcp={connection?.mode === "embedded" && !request.external && connection.canManageLocalPlugins !== false ? remoteMcp : undefined}
+          remoteMcp={connection && !request.external && connection.canManageLocalPlugins !== false &&
+            (connection.canManageLocalConnectors ?? connection.mode === "embedded") ? remoteMcp : undefined}
           skills={skillInventory} loadPluginSkills={loadSkillInventory} skillControls={skillControls} marketplace={marketplace}
           marketplaceCanInstall={target === "desktop" && Boolean(connection) && !request.external && !connecting && connection?.canManageLocalPlugins !== false} renderPluginSettings={item => {
             const bundled = builtins.get(item.id);

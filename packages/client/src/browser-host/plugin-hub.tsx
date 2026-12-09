@@ -22,7 +22,7 @@ type SkillsScope = "all" | "personal" | "plugin" | "workspace";
 type Status = "all" | "enabled" | "disabled";
 type Order = "asc" | "desc";
 type Grouping = "source" | "none";
-type Detail = { type: Category | "plugin-skill"; id: string } | { type: "mcp-help" | "skills-help" };
+type Detail = { type: Category | "plugin-skill" | "connector"; id: string } | { type: "mcp-help" | "skills-help" };
 
 interface HubProps {
   initialCategory?: Exclude<Category, "marketplace">;
@@ -67,6 +67,7 @@ export function PluginHub({ zh, connected, connecting, refreshing, plugins, open
   const [pluginError, setPluginError] = useState<{ id: string; message: string }>();
   const [mcp, setMcp] = useState<McpInventory[]>();
   const [mcpAccounts, setMcpAccounts] = useState<ReadonlyMap<string, RemoteMcpAccount>>(() => new Map());
+  const [mcpPresets, setMcpPresets] = useState<Awaited<ReturnType<RemoteMcpPort["list"]>>["presets"]>([]);
   const [mcpError, setMcpError] = useState(false);
   const [mcpRevision, setMcpRevision] = useState(0);
   const refreshMcp = () => setMcpRevision(value => value + 1);
@@ -89,17 +90,18 @@ export function PluginHub({ zh, connected, connecting, refreshing, plugins, open
   const t = (en: string, cn: string) => zh ? cn : en;
 
   useEffect(() => {
-    if (category !== "mcp" || !connected || !loadMcp) return;
+    if (category !== "mcp" || !connected) return;
     let alive = true;
     setMcp(undefined);
     setMcpError(false);
     setMcpAccounts(new Map());
     // Account metadata adds display names only; the Kernel inventory determines which services are mounted.
     void (async () => {
-      const accounts = await remoteMcp?.list().then(value => value.accounts, () => []);
+      const inventory = await remoteMcp?.list().catch(() => undefined);
       if (!alive) return;
-      setMcpAccounts(new Map(accounts?.map(account => [account.id, account])));
-      const items = await loadMcp();
+      setMcpAccounts(new Map(inventory?.accounts.map(account => [account.id, account])));
+      setMcpPresets(inventory?.presets ?? []);
+      const items = loadMcp ? await loadMcp() : [];
       if (alive) setMcp(items);
     })().catch(() => { if (alive) setMcpError(true); });
     return () => { alive = false; };
@@ -198,7 +200,16 @@ export function PluginHub({ zh, connected, connecting, refreshing, plugins, open
   }, [connected, remoteMcp, selectedPreset, mcpRevision]);
   const selectedMcp = detail?.type === "mcp" ? mcp?.find(item => item.id === detail.id) : undefined;
   const selectedMcpAccount = selectedMcp && mcpAccounts.get(selectedMcp.id);
-  const toolDescriptions = new Map(selectedMcpAccount?.tools?.map(tool => [tool.name, tool.description]));
+  const selectedConnector = detail?.type === "connector" && mcpPresets.find(item => item.id === detail.id);
+  const visibleConnectors = remoteMcp && mcpScope === "all" ? mcpPresets.filter(item => matches(item.id, item.name)) : [];
+  const connectorStatus = (preset: string) => {
+    const accounts = [...mcpAccounts.values()].filter(account => account.preset === preset);
+    const count = accounts.filter(account => account.state === "connected").length;
+    return count ? t(`${count} connected`, `${count} 个账号已连接`)
+      : accounts.some(account => account.state === "needs-sign-in") ? t("Sign-in required", "需要重新授权")
+        : accounts.length ? t("Unavailable", "暂不可用") : t("Not connected", "未连接");
+  };
+  const liveTools = new Map(selectedMcpAccount?.tools?.map(tool => [tool.name, tool]));
   const mcpStatus = (item: McpInventory) => item.mounted ? t("Mounted", "已挂载") : item.enabled === false ? t("Disabled", "已停用") : t("Configured · not mounted", "已配置 · 未挂载");
   const close = () => { setDetail(undefined); setError(""); setPluginError(undefined); };
   const changeEnabled = async (item: PluginItem) => {
@@ -328,6 +339,17 @@ export function PluginHub({ zh, connected, connecting, refreshing, plugins, open
     </SettingsLayout>;
   }
 
+  if (category === "mcp" && selectedConnector && remoteMcp) return (
+    <SettingsLayout title={selectedConnector.name ?? selectedConnector.id}>
+      <Button className="duya-settings-nav-button duya-settings-back" onClick={close}>
+        <Icon name="back" />{t("Back to MCP", "返回 MCP")}
+      </Button>
+      <SettingsSection title={t("App connector", "应用连接器")}>
+        <RemoteMcpSettings onlyPreset={selectedConnector.id} port={remoteMcp} zh={zh} revision={mcpRevision} onChanged={refreshMcp} />
+      </SettingsSection>
+    </SettingsLayout>
+  );
+
   return <PluginHubList title={t("Plugin Hub", "插件中心")} controlsHidden={category === "marketplace" && marketDetail} toolbar={<>
     <PluginHubSearch label={category === "marketplace" ? t("Search the marketplace", "搜索插件市场") : category === "skills" ? t("Search skills", "搜索技能") : t("Search plug-ins, harnesses, MCP, skills…", "搜索插件、Harness、MCP、技能…")} value={query} onChange={setQuery} />
     {category === "marketplace" ? <Button className="duya-hub-primary" onClick={() => setMarketRevision(value => value + 1)}>
@@ -396,10 +418,15 @@ export function PluginHub({ zh, connected, connecting, refreshing, plugins, open
               : t("Browse the Marketplace for workbench extensions.", "可在插件市场查找工作台扩展。")}>
           </PluginHubEmpty>)}
     </>}
+    {category === "mcp" && connected && group("apps", t("App connectors", "应用连接器"), visibleConnectors, item =>
+      <PluginHubItem key={item.id} title={item.name ?? item.id} status={connectorStatus(item.id)}
+        image={officialMarketplaceIcon(`duya-official.${item.id}`)}
+        label={t(`Manage ${item.name ?? item.id} connector`, `管理 ${item.name ?? item.id} 连接器`)}
+        onDetails={() => setDetail({ type: "connector", id: item.id })} />)}
     {category === "mcp" && connected && (mcpError
       ? <p className="duya-hub-empty" role="alert">{t("Couldn’t load mounted MCP servers. Try Refresh.", "无法读取已挂载的 MCP 服务器，请刷新重试。")}</p>
       : !mcp ? noResults(t("Loading mounted servers…", "正在读取已挂载的服务器…"))
-        : !visibleMcp.length ? term || (activeFilters && mcp.length > 0) ? noResults(t("No matching servers.", "没有符合条件的服务器。"))
+        : !visibleMcp.length ? visibleConnectors.length ? null : term || (activeFilters && mcp.length > 0) ? noResults(t("No matching servers.", "没有符合条件的服务器。"))
           : <PluginHubEmpty title={t("Connect tools with MCP", "通过 MCP 接入工具")}
             description={t("Configured and mounted MCP servers will appear here.", "已配置和已挂载的 MCP 服务器会在这里显示。")}>
             <Button onClick={() => setDetail({ type: "mcp-help" })}>{t("How to configure", "如何配置")}</Button>
@@ -465,7 +492,7 @@ export function PluginHub({ zh, connected, connecting, refreshing, plugins, open
       trailing={<IconButton icon="close" label={t("Close", "关闭")} onClick={close} />}>
       <p className="duya-connector-tool-status duya-settings-description">{mcpStatus(selectedMcp)}</p>
       {selectedMcp.toolNames.length > 0
-        ? <McpToolList tools={selectedMcp.toolNames.map(name => ({ name, description: toolDescriptions.get(name) }))}
+        ? <McpToolList tools={selectedMcp.toolNames.map(name => liveTools.get(name) ?? { name })}
             github={selectedMcpAccount?.preset === "github"} readOnly={selectedMcpAccount?.preset === "github"} zh={zh} />
         : <p className="duya-settings-description">{t("No tools are currently available.", "当前没有可用工具。")}</p>}
     </Dialog>}
