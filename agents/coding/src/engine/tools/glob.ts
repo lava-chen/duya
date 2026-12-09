@@ -3,6 +3,7 @@ import { globCapability } from "./filesystem.js";
 import { createWorkspaceScan, SEARCH_PATH_DESCRIPTION, validateWorkspaceSearchPath, walkWorkspaceFiles,
   type WalkReason, type WorkspaceKernel, type WorkspaceWalkOptions } from "./workspace-walk.js";
 
+import { createSearchProgress, type SearchProgress } from "./search-progress.js";
 import { compileWorkspaceGlob, MAX_WORKSPACE_GLOB, normalizeWorkspaceGlob } from "./workspace-glob.js";
 const MAX_RESULTS = 1000;
 const DEFAULT_RESULTS = 200;
@@ -51,7 +52,7 @@ function retainRanked(ranked: RankedPath[], item: RankedPath, limit: number) {
   if (ranked.length > limit) ranked.pop();
 }
 
-export async function globWorkspace(kernel: WorkspaceKernel, input: Record<string, unknown>, opts: WorkspaceWalkOptions = {}) {
+export async function globWorkspace(kernel: WorkspaceKernel, input: Record<string, unknown>, opts: WorkspaceWalkOptions & { progress?: SearchProgress } = {}) {
   const mode = input.mode === undefined ? "glob" : input.mode;
   if (mode !== "glob" && mode !== "fuzzy") throw new Error("mode must be glob or fuzzy");
   const pattern = normalizeWorkspaceGlob(input.pattern,"pattern",mode === "fuzzy");
@@ -60,51 +61,65 @@ export async function globWorkspace(kernel: WorkspaceKernel, input: Record<strin
   if (typeof maxResults !== "number" || !Number.isInteger(maxResults) || maxResults < 1 || maxResults > MAX_RESULTS) {
     throw new Error(`maxResults must be an integer from 1 to ${MAX_RESULTS}`);
   }
-  const matcher = mode === "glob" ? compileWorkspaceGlob(pattern) : undefined;
-  const score = mode === "fuzzy" ? fuzzyScorer(pattern) : undefined;
-  const ranked: RankedPath[] = [];
-  let fuzzyCount = 0;
-  const matches: string[] = [];
-  const reasons = new Set<WalkReason | "result_limit" | "output_budget">();
-  // Budget includes root/pattern strings (which may expand when JSON-escaped).
-  const base = Buffer.byteLength(JSON.stringify({root, pattern, matches, partial:false,truncated:false}));
-  if (base > MAX_OUTPUT_BYTES - 192) throw new Error("Search path or pattern is too large to return");
-  let bytes = base;
-  let stopped = false;
-  await walkWorkspaceFiles(root, createWorkspaceScan(kernel, opts), {
-    signal:opts.signal, canDescend: matcher?.canDescend, shouldStop: () => stopped,
-    onPartial: reason => { reasons.add(reason); },
-    visit(path, relative, name, parent) {
-      if (score) {
-        const rank = score(relative,name);
-        if (rank === undefined) return;
-        fuzzyCount++;
-        retainRanked(ranked,{path,score:rank},maxResults);
-        return;
+  opts.signal?.throwIfAborted();
+  const parents = pattern.split("/").slice(0, -1);
+  const wildcard = parents.findIndex(part => /[?*]/.test(part));
+  const prefix = parents.slice(0, wildcard < 0 ? parents.length : wildcard).join("/");
+  const scope = JSON.stringify([root, prefix]);
+  const key = JSON.stringify([root, pattern, mode, maxResults]);
+  const admission = opts.progress ? await opts.progress.before(key, opts.signal) : undefined;
+  if (admission && "skippedRepeat" in admission) return { root, pattern, matches: [], partial: true, truncated: true, ...admission };
+  try {
+    const matcher = mode === "glob" ? compileWorkspaceGlob(pattern) : undefined;
+    const score = mode === "fuzzy" ? fuzzyScorer(pattern) : undefined;
+    const ranked: RankedPath[] = [];
+    let fuzzyCount = 0;
+    const matches: string[] = [];
+    const reasons = new Set<WalkReason | "result_limit" | "output_budget">();
+    // Budget includes root/pattern strings (which may expand when JSON-escaped).
+    const base = Buffer.byteLength(JSON.stringify({root, pattern, matches, partial:false,truncated:false}));
+    if (base > MAX_OUTPUT_BYTES - 192) throw new Error("Search path or pattern is too large to return");
+    let bytes = base;
+    let stopped = false;
+    await walkWorkspaceFiles(root, createWorkspaceScan(kernel, opts), {
+      signal:opts.signal, canDescend: matcher?.canDescend, shouldStop: () => stopped,
+      onPartial: reason => { reasons.add(reason); },
+      visit(path, relative, name, parent) {
+        if (score) {
+          const rank = score(relative,name);
+          if (rank === undefined) return;
+          fuzzyCount++;
+          retainRanked(ranked,{path,score:rank},maxResults);
+          return;
+        }
+        if (!matcher?.matches(name,parent)) return;
+        const cost = Buffer.byteLength(JSON.stringify(path)) + 1;
+        if (matches.length >= maxResults) { reasons.add("result_limit"); stopped = true; }
+        else if (bytes + cost > MAX_OUTPUT_BYTES - 192) { reasons.add("output_budget"); stopped = true; }
+        else { matches.push(path); bytes += cost; }
+      },
+    });
+    if (score) {
+      // Don't stop at the first N fuzzy hits: a later page may have the exact name.
+      if (fuzzyCount > maxResults) reasons.add("result_limit");
+      for (const {path} of ranked) {
+        const cost = Buffer.byteLength(JSON.stringify(path)) + 1;
+        if (bytes + cost > MAX_OUTPUT_BYTES - 192) { reasons.add("output_budget"); break; }
+        matches.push(path);
+        bytes += cost;
       }
-      if (!matcher?.matches(name,parent)) return;
-      const cost = Buffer.byteLength(JSON.stringify(path)) + 1;
-      if (matches.length >= maxResults) { reasons.add("result_limit"); stopped = true; }
-      else if (bytes + cost > MAX_OUTPUT_BYTES - 192) { reasons.add("output_budget"); stopped = true; }
-      else { matches.push(path); bytes += cost; }
-    },
-  });
-  if (score) {
-    // Don't stop at the first N fuzzy hits: a later page may have the exact name.
-    if (fuzzyCount > maxResults) reasons.add("result_limit");
-    for (const {path} of ranked) {
-      const cost = Buffer.byteLength(JSON.stringify(path)) + 1;
-      if (bytes + cost > MAX_OUTPUT_BYTES - 192) { reasons.add("output_budget"); break; }
-      matches.push(path);
-      bytes += cost;
     }
+    const partial = reasons.size !== 0;
+    const scopeHint = opts.progress?.finish(key, scope, { matches, partial, reasons: [...reasons] });
+    return {root, pattern, matches, partial, truncated:partial,
+      ...(mode === "fuzzy" ? {mode} : {}), ...(partial ? {reasons:[...reasons]} : {}), ...(scopeHint ? {nextStep:scopeHint} : {})};
+  } finally {
+    admission?.release();
   }
-  const partial = reasons.size !== 0;
-  return {root, pattern, matches, partial, truncated:partial,
-    ...(mode === "fuzzy" ? {mode} : {}), ...(partial ? {reasons:[...reasons]} : {})};
 }
 
 export function createGlobTool(defaultRoot = "/workspace"): ToolDefinition {
+  const progress = createSearchProgress();
   return {
     capability: globCapability,
     readOnly: true,
@@ -124,7 +139,7 @@ export function createGlobTool(defaultRoot = "/workspace"): ToolDefinition {
     async execute(input, ctx): Promise<ToolExecOutcome> {
       try {
         const output = await globWorkspace(ctx.kernel,input,{
-          defaultRoot, signal:ctx.abortSignal, idempotencyKey:ctx.idempotencyKey, onStart:ctx.onStart,
+          defaultRoot, progress: progress(ctx), signal:ctx.abortSignal, idempotencyKey:ctx.idempotencyKey, onStart:ctx.onStart,
         });
         return {kind:"done",ok:true,output};
       } catch (err) {

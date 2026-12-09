@@ -1,5 +1,7 @@
 import { describe, expect, it } from "vitest";
-import { searchWorkspace } from "./grep.js";
+import { createGrepTool, searchWorkspace } from "./grep.js";
+import { invalidateSearchProgress } from "./search-progress.js";
+import type { ToolInvokeContext } from "../shared.js";
 
 type Entry = {name: string; kind: string};
 type Files = Record<string, string | string[] | Error>;
@@ -53,6 +55,38 @@ describe("shared workspace content search", () => {
       matches:[{path:coding + "/compaction.ts"}],partial:false,scannedFiles:1,
     });
     expect(f.calls.map(call => call.path)).toEqual([coding,coding + "/compaction.ts"]);
+  });
+  it("avoids repeated budget-limited I/O in one turn without blocking changed queries or paths", async () => {
+    const root = "/repo";
+    const f = fixture({"/repo/src/generated.ts": ["x".repeat(24 * 1024), "x".repeat(24 * 1024),
+      "x".repeat(24 * 1024), "x".repeat(24 * 1024), "x".repeat(24 * 1024), "x".repeat(24 * 1024)],
+      "/repo/source/actual.ts":"needle"}, {
+      "/repo/src": [[file("generated.ts")]], "/repo/source": [[file("actual.ts")]],
+    });
+    const tool = createGrepTool(root);
+    const execute = (input: Record<string, unknown>, activeTurnId = "turn-1") =>
+      tool.execute(input, {kernel: f.kernel, actorId:"actor", controlState:{activeTurnId}, idempotencyKey:"test"} as never);
+    await expect(execute({query:"needle",path:"./src/",glob:"./*.ts"})).resolves.toMatchObject({
+      ok:true,output:{matches:[],partial:true,reasons:["line_too_long"]},
+    });
+    f.calls.length = 0;
+    await expect(execute({query:"needle",path:"/repo/src",glob:"*.ts",isRegex:false,caseSensitive:true,mode:"lines",maxMatches:40}))
+      .resolves.toMatchObject({ok:true,output:{matches:[],partial:true,skippedRepeat:true,scannedFiles:0,scannedBytes:0}});
+    expect(f.calls).toHaveLength(0);
+    await expect(execute({query:"another",path:"src",glob:"*.ts"})).resolves.toMatchObject({
+      ok:true,output:{nextStep:expect.stringContaining("Different searches")},
+    });
+    expect(f.calls.length).toBeGreaterThan(0);
+    await expect(execute({query:"needle",path:"source",glob:"*.ts"})).resolves.toMatchObject({
+      ok:true,output:{matches:[{path:"/repo/source/actual.ts"}],partial:false},
+    });
+    invalidateSearchProgress(f.kernel as ToolInvokeContext["kernel"]);
+    await expect(execute({query:"needle",path:"src",glob:"*.ts"})).resolves.not.toMatchObject({
+      output:{skippedRepeat:true},
+    });
+    await expect(execute({query:"needle",path:"src",glob:"*.ts"},"turn-2")).resolves.not.toMatchObject({
+      output:{skippedRepeat:true},
+    });
   });
   it.each(["../outside", "src/../outside", "C:\\outside", "src\\native", ""])("rejects invalid relative path %j before Kernel access", async path => {
     const f = fixture({});

@@ -14,6 +14,7 @@ import {
 import type { JsonValue } from "@duya-ai/protocol";
 import type { CodingControlState, CodingPendingToolCall } from "../../protocol.js";
 import { applyCodingOutputLimit, isShellPreviewTool, shellPreviewChars, type OutputLimitOptions } from "../tools/output-limit.js";
+import { invalidateSearchProgress } from "../tools/search-progress.js";
 import { turnTransition } from "../../turn-state.js";
 import { parseAgentWait } from "../tools/agents.js";
 import { resolveCodingProcessResult, validJobId } from "./process-inbox.js";
@@ -102,8 +103,12 @@ export async function runCodingToolQueue(
     collectMultipleTraps: options.collectMultipleTraps !== false,
     endAfterTool: options.endAfterTool,
     onCallStart: (callId) => options.onCallStart?.(callId),
-    onToolComplete: result => resolveCodingProcessResult(rt, result,
-      pendingCalls.find(call => call.toolCallId === result.toolCallId)?.input, options.assistantEntryId),
+    onToolComplete: result => {
+      const completed = options.registry.get(result.toolName);
+      if (completed && !completed.readOnly) invalidateSearchProgress(rt.kernel);
+      return resolveCodingProcessResult(rt, result,
+        pendingCalls.find(call => call.toolCallId === result.toolCallId)?.input, options.assistantEntryId);
+    },
   });
 
   const extensions = options.extensions ?? rt.extensions;
