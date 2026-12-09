@@ -1733,6 +1733,17 @@ export function createCodingActor(
         return;
       }
 
+      // Fork only from the settled, pre-admission state. Do not replay steering,
+      // attachments/mentions, approvals, or another Harness's opaque input options.
+      const editForkCheckpoint = !options.adapter && msg.sender?.kind === "client" &&
+        payload.kind === "user_msg" && msg.priority === "normal" && !wasPreempted &&
+        payload.plan === undefined && !delegatedTask && !rt.state.activeTurnId &&
+        rt.state.phase === "idle" && !rt.state.pendingToolCalls.length && !rt.state.pendingSubagentTriage &&
+        !rt.state.pendingModelRequest && !rt.state.shellWait &&
+        !rt.state.backgroundInteraction && !rt.state.deferredQuestionAnswer &&
+        !rt.extensions.some(extension => extension.hooks?.hasIdleWork?.(rt.state)) &&
+        !mentions.length && content.length === 1 && content[0]?.type === "text"
+        ? rt.checkpointSeq : undefined;
       await rt.commit({
         controlState: {
           ...transition.controlState,
@@ -1767,6 +1778,7 @@ export function createCodingActor(
               channelSeq: msg.seq,
               content,
               ...(mentions.length?{mentions}:{}),
+              ...(editForkCheckpoint !== undefined ? { editForkCheckpoint } : {}),
               turnId,
               ...(delegatedTask ? { delegationTaskId: delegatedTask.taskId } : {}),
               ...(msg.priority === "steer" ? { isSteer: true } : {}),

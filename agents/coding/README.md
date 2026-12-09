@@ -29,6 +29,12 @@ runCodingAgent
 
 For a custom lifecycle, call `createCodingActor(options)` directly; it accepts custom tools and prompt configuration. The former `createCodingAgent` wrapper is now a deprecated compatibility alias of `createCodingActor`. Existing root exports, including registration helpers and context/tool primitives, remain available.
 
+## Conversation branches
+
+In the desktop or web Coding workbench, open **More actions → Fork conversation** to continue the completed history under a new actor without changing the original. For a plain message with a recorded pre-turn checkpoint, use its **Edit in a new branch** action to revise and send that message from the earlier point. Older or inherited entries without a same-actor checkpoint, steering messages, attachments and structured mentions are not eligible for edit-and-fork.
+
+A fork uses the same workspace. It does not undo file changes, replay prior tool calls, or copy private actor attachments. The CLI and TUI also support checkpoint forks through `duya session fork` and `/fork`, respectively.
+
 ## Desktop attachments
 
 Files in a draft and sent message are shown above the text, in attachment order. Images use small previews, PDF files have a first-page preview and paging controls, and text, Markdown, and CSV open in file previews.

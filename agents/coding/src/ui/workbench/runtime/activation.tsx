@@ -1,3 +1,4 @@
+import { SessionBranchProvider } from "./session-branch";
 import { isCodingModelContextEntryKind } from "../../../protocol.js";
 import { readSubagentReportView, subagentTimelineEntries } from "../../../presentation/subagents.js";
 import { SubagentTaskCard } from "../../subagent-task-card";
@@ -307,7 +308,7 @@ export function UiShellHost({
   }
 
   return (
-    <>
+    <SessionBranchProvider hub={hub} activeHandle={activeHandle} projection={projection} zh={zh} enabled={!newChat && !rawMode}>
       {active.shell.render({
         sidebarHost,
         projection,
@@ -349,6 +350,6 @@ export function UiShellHost({
         onToggleRawMode: propRawMode === undefined ? () => setCodingRawConversation(!rawMode) : undefined,
         onRespondInteraction: handleRespondInteraction,
       })}
-    </>
+    </SessionBranchProvider>
   );
 }

@@ -89,6 +89,8 @@ function SessionRow({ session, ctx, active, now, unread, archived }: {
             void ctx.selectSession?.(session.actorId);
           }}>
           <span className={styles.statusDot} data-state={bucket} title={statusLabel(labels, bucket)} aria-hidden="true" />
+          {session.forkedFromActorId &&
+            <span className={styles.forkIndicator} title={labels.forkedSession} aria-label={labels.forkedSession}><Icon name="branch" size="sm" /></span>}
           <span className={styles.sessionTitle}>{title}</span>
         </button>
       </ListRow>}

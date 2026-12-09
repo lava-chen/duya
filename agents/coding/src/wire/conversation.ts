@@ -56,6 +56,8 @@ export interface ConversationUserMsgEntry extends CommonEntryEnvelope {
   delegationTaskId?: string;
   isSteer?: boolean;
   expectedTurnId?: string;
+  /** Same-actor idle checkpoint before this plain user message. Omitted if unsuitable for editing. */
+  editForkCheckpoint?: number;
 }
 
 /** Advisory estimates from the exact request sent by Coding, separate from provider usage. */

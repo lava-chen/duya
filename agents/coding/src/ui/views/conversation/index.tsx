@@ -1,6 +1,8 @@
+import { SessionBranchContext } from "../../workbench/runtime/session-branch";
+import { IconButton } from "@duya/ui/primitives";
 import { AttachableSelection, ConversationAttachments, isLocalAttachment } from "../../coding-attachments";
 import { ThinkingBlock, ToolTimelineItem } from "@duya/ui/agent";
-import React, { type ReactNode } from "react";
+import React, { useContext, type ReactNode } from "react";
 import {
   AGENT_COMMANDS_ENTRY,
   AGENT_COMMAND_RESULT_ENTRY,
@@ -14,11 +16,20 @@ import {
   type ConversationToolResultEntry,
   type ConversationUserMsgEntry,
 } from "../../../protocol.js";
+import type { StateEntryRecord } from "@duya-ai/protocol";
 import type { UiExtension } from "../../extensions/types";
 import { useUiLocale } from "../../workbench/runtime/locale";
 import styles from "./system-note.module.css";
 import userStyles from "./user-message-text.module.css";
 import { UserMessageText } from "./user-message-text";
+
+function EditMessageAction({ entry }: { entry: StateEntryRecord }) {
+  const actions = useContext(SessionBranchContext);
+  const zh = useUiLocale().toLowerCase().startsWith("zh");
+  if (!actions?.canEdit(entry)) return null;
+  return <IconButton icon="branch" label={zh ? "编辑并创建分支" : "Edit in a new branch"}
+    onClick={() => actions.edit(entry)} />;
+}
 
 function compactValue(value: unknown): string {
   if (typeof value === "string") return value;
@@ -103,6 +114,7 @@ export function createConversationUiExtension(): UiExtension {
               data-duya-entry="conversation.user_msg"
               className="flex justify-end"
             >
+              <EditMessageAction entry={entry} />
               <div className={`min-w-0 max-w-[85%] rounded-2xl border px-3.5 py-2 text-sm text-[var(--text)] ${userStyles.bubble}`}>
                 {data.isSteer ? (
                   <span className="mr-2 rounded bg-[var(--warning-soft)] px-1.5 py-0.5 font-mono text-[10px] font-medium text-[var(--warning)]">

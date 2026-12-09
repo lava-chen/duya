@@ -1,0 +1,29 @@
+.dialog form { display: grid; gap: var(--duya-space-3); }
+.dialog p { margin: 0; color: var(--duya-text-secondary); }
+.dialog textarea {
+  box-sizing: border-box;
+  resize: vertical;
+  width: 100%;
+  color: var(--duya-text-primary);
+  background: var(--duya-bg-surface);
+  padding: var(--duya-space-2);
+  border: 1px solid var(--duya-border-subtle);
+  border-radius: var(--duya-radius-control);
+}
+.actions { display: flex; justify-content: flex-end; gap: var(--duya-space-2); }
+.actions button, .notice button {
+  cursor: pointer;
+  border: 1px solid var(--duya-border-subtle);
+  border-radius: var(--duya-radius-control);
+  padding: var(--duya-space-1) var(--duya-space-2);
+}
+.actions button[type="submit"] { color: var(--duya-accent); }
+.actions button:disabled { opacity: 0.55; cursor: default; }
+.notice {
+  position: fixed;
+  inset: auto var(--duya-space-4) var(--duya-space-4) auto;
+  z-index: 100;
+  padding: var(--duya-space-3);
+  background: var(--duya-bg-elevated);
+  border: 1px solid var(--duya-border-subtle);
+}

@@ -243,6 +243,49 @@ describe.skipIf(!kerneldExists)("Stage 1 Cross-Process E2E", () => {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   });
 
+  it("forks a previous Coding checkpoint and only resends the edited input on the new actor", async () => {
+    const host = await ensureLocalHost({
+      dataDir,
+      ephemeral: true,
+      harnesses: [resolveCodingAgentHarness({ idleMs: 120 })],
+      profiles: [{ id: "default", protocol: "openai", upstreamModel: "gpt-4o", baseUrl: mockBaseUrl, apiKey: "test" }],
+    });
+    try {
+      const client = host.sessions.withPresentation(codingPresentation);
+      const spawned = await client.createSession({
+        harnessSpec: { type: "template", name: host.defaultHarnessName! },
+        protocol: CODING_PROTOCOL_ID, traits: [...CODING_TRAITS],
+        mounts: [{ virtual_path: "/workspace", host_path: workspaceDir, mode: "read_only" }],
+        grants: [makeAllowGrant("/models/*"), makeAllowGrant("/fs")],
+      });
+      const original = await client.openSession(spawned.actor_id);
+      const prompt = (text: string) => ({ kind: "user_msg", content: [{ type: "text", text }] });
+      const messages = (session: typeof original) => session.store.getSnapshot().entries.flatMap(entry => {
+        if (entry.kind !== "conversation.user_msg") return [];
+        return [entry.data as Extract<CodingStateEntryData, { kind: "conversation.user_msg" }>];
+      });
+      const texts = (session: typeof original) => messages(session).map(msg => msg.content.find(b => b.type === "text")?.text);
+      await original.send(prompt("keep this first request"));
+      await waitFor(() => messages(original).length === 1 && original.store.getSnapshot().status === "PARKED", "first request parked");
+      await original.send(prompt("original second request"));
+      await waitFor(() => messages(original).length === 2 && original.store.getSnapshot().status === "PARKED", "second request parked");
+      const checkpoint = messages(original)[1]?.editForkCheckpoint;
+      expect(checkpoint).toEqual(expect.any(Number));
+      const spawnedBranch = await original.fork({ atCpSeq: checkpoint });
+      const branch = await client.openSession(spawnedBranch.actor_id);
+      try {
+        expect(texts(branch)).toEqual(["keep this first request"]);
+        await branch.send(prompt("revised second request"), "coding-edit-fork:test");
+        await waitFor(() => messages(branch).length === 2 && branch.store.getSnapshot().status === "PARKED", "branch request parked");
+        expect(texts(branch)).toEqual(["keep this first request", "revised second request"]);
+        expect(texts(original)).toEqual(["keep this first request", "original second request"]);
+      } finally {
+        await branch.close();
+        await original.close();
+      }
+    } finally { await host.dispose(); }
+  }, 25_000);
+
   it("runs streaming, /fs write+edit CAS, SIGKILL crash recovery, park+wake, and concurrent clients", async () => {
     const codingHarness = resolveCodingAgentHarness({ idleMs: 700 });
     const host1 = await ensureLocalHost({
