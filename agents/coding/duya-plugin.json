@@ -9,11 +9,15 @@
     "harnessName": "duya-coding",
     "version": "0.1.0",
     "description": "Duya built-in local-first coding agent",
+    "trustTier": "in-process-trusted",
     "entrypoint": {
       "program": "node",
       "args": [
         "./dist/engine/cli.js"
-      ]
+      ],
+      "optionalArgs": {
+        "mcpInstall": ["--enable-mcp-install"]
+      }
     },
     "protocol": {
       "id": "duya.coding/v1",
@@ -23,19 +27,21 @@
         "duya.interaction/v1"
       ]
     },
+    "client": {
+      "entry": "./dist/presentation/client.js"
+    },
+    "usesLocalSkills": true,
     "requires": {
       "models": [
-        "default"
+        "*"
       ],
       "resources": [
         {
           "resource": "/fs",
           "actions": [
-            "stat",
-            "read",
-            "readdir",
-            "write"
+            "*"
           ],
+          "policy": "allow",
           "reason": "Read, inspect, and atomically edit workspace files"
         },
         {
@@ -43,7 +49,16 @@
           "actions": [
             "run"
           ],
+          "policy": "ask",
           "reason": "Run build, test, and verification commands inside the workspace sandbox"
+        },
+        {
+          "resource": "/ext/mcp/*",
+          "actions": [
+            "*"
+          ],
+          "policy": "ask",
+          "reason": "Call user-configured MCP servers, gated by session approval"
         }
       ]
     }
@@ -84,6 +99,19 @@
     ]
   },
   "contributes": {
+    "agentCommands": [
+      {
+        "name": "permission",
+        "description": "Change this session's permissions",
+        "argument": "<ask|auto-approve>",
+        "required": true,
+        "choices": [
+          { "value": "ask", "description": "Ask before running Shell or MCP tools" },
+          { "value": "auto-approve", "description": "Run Shell and MCP tools without approval" }
+        ],
+        "clientAction": "permission-mode"
+      }
+    ],
     "tui": {
       "entry": "./dist/tui/index.js",
       "trustTier": "in-process-trusted"

@@ -5,9 +5,10 @@ import path from "node:path";
 import { parseArgs } from "node:util";
 import { readWorkspaces, repoRoot } from "../../../scripts/workspaces.mjs";
 
-const { values: { output, kernel } } = parseArgs({ options: {
+const { values: { output, kernel, "without-harnesses": withoutHarnesses } } = parseArgs({ options: {
   output: { type: "string" },
   kernel: { type: "string" },
+  "without-harnesses": { type: "boolean" },
 } });
 if (!output) throw new Error("Usage: npm run -w @duya/cli package -- --output <new-directory> [--kernel <binary>]");
 if (!["linux", "darwin"].includes(process.platform)) {
@@ -23,9 +24,10 @@ await mkdir(path.dirname(destination), { recursive: true });
 const staging = await mkdtemp(path.join(path.dirname(destination), ".duya-cli-"));
 const workspaces = readWorkspaces();
 const cli = workspaces.get("@duya/cli");
+const excludedHarnessPackages = new Set(withoutHarnesses ? cli.manifest.duya?.bundledPlugins : []);
 const runtimeWorkspaces = new Set();
 function visit(name) {
-  if (runtimeWorkspaces.has(name) || !workspaces.has(name)) return;
+  if (runtimeWorkspaces.has(name) || excludedHarnessPackages.has(name) || !workspaces.has(name)) return;
   runtimeWorkspaces.add(name);
   const { manifest } = workspaces.get(name);
   for (const deps of [manifest.dependencies, manifest.optionalDependencies, manifest.peerDependencies]) {
@@ -75,6 +77,20 @@ try {
     ...[...runtimeWorkspaces].flatMap(name => ["--workspace", name])], { cwd: app, stdio: "inherit" });
   if (install.error) throw install.error;
   if (install.status !== 0) throw new Error(`Installing locked CLI runtime dependencies failed (${install.status ?? install.signal}).`);
+
+  if (withoutHarnesses) {
+    const { dependencies, duya, ...manifest } = cli.manifest;
+    const { defaultHarness: _defaultHarness, ...distribution } = duya;
+    await writeFile(path.join(app, cli.directory, "package.json"), JSON.stringify({
+      ...manifest,
+      dependencies: Object.fromEntries(Object.entries(dependencies).filter(([name]) => !excludedHarnessPackages.has(name))),
+      duya: { ...distribution, bundledPlugins: [] },
+    }, null, 2) + "\n");
+    for (const name of excludedHarnessPackages) {
+      await rm(path.join(app, "node_modules", name), { force: true });
+      await rm(path.join(app, workspaces.get(name).directory), { recursive: true, force: true });
+    }
+  }
 
   await writeFile(path.join(staging, "VERSION"), `${cli.manifest.version}\n`);
   await copyFile(path.join(repoRoot, cli.directory, "install.sh"), path.join(staging, "install.sh"));

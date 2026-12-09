@@ -90,7 +90,7 @@ def main():
         subprocess.run([node, "--input-type=module", "-e", """
             import { accessSync } from 'node:fs';
             import { resolveCliDistribution } from './apps/cli/dist/distribution.js';
-            const distribution = resolveCliDistribution();
+            const distribution = await resolveCliDistribution();
             const { loadTuiPluginsFromDisk } = await import('./apps/cli/dist/tui/runtime/plugin-loader.js');
             const loaded = await loadTuiPluginsFromDisk({
               bundledPluginDirs: distribution.bundledPluginDirs,

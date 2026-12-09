@@ -146,6 +146,69 @@ export interface InteractionPresentation {
   payload: JsonValue;
 }
 
+/** One background job as a host needs to see it. */
+export interface TuiSessionJob {
+  readonly jobId: string;
+  readonly status: string;
+  readonly detached: boolean | undefined;
+}
+
+export interface TuiSessionCapabilityRegistration {
+  readonly protocol: string;
+  readonly id: string;
+  /** Reads a display value from the session projection. */
+  read?(projection: unknown): string | undefined;
+  /** Reads the session's background jobs, newest first. */
+  jobs?(projection: unknown, actorId: string): readonly TuiSessionJob[];
+  /** Performs the capability against a live session. */
+  run?(session: TuiSessionCapabilityTarget, argument: string): Promise<void>;
+  /** Slash command this capability contributes to the host menu. */
+  command?: { readonly id: string; readonly description: string; readonly argument?: string };
+}
+
+/** The live-session surface a session capability may use. */
+export interface TuiSessionCapabilityTarget {
+  readonly actorId: string;
+  readonly protocol: string | null;
+  readonly store: {
+    getSnapshot(): unknown;
+    subscribe(listener: () => void): () => void;
+  };
+  send(payload: JsonValue, idempotencyKey?: string): Promise<unknown>;
+}
+
+export interface TuiInteractionHandlerRegistration {
+  readonly uiKind: string;
+  handle(
+    session: TuiSessionCapabilityTarget,
+    pending: InteractionPresentation,
+    userInput: string,
+  ): Promise<{ value: JsonValue; cancelled?: boolean; notice: string } | undefined>;
+}
+
+/**
+ * A host-side effect an agent may request but never perform.
+ *
+ * The host keeps an allowlist of these identifiers and runs the effect itself,
+ * so declaring one never grants an agent the ability to run it.
+ */
+export type TuiHostEffect = "user-mcp-install";
+
+export interface TuiHostAuthorizedInteractionRegistration {
+  readonly protocol: string;
+  readonly uiKind: string;
+  readonly toolName: string;
+  /** The host-side effect this interaction requests. The host runs it, not the agent. */
+  readonly effect: TuiHostEffect;
+  /** Words the user must type. Defaults to `INSTALL` / `SKIP`. */
+  readonly approveWord?: string;
+  readonly declineWord?: string;
+  /** Parses an untrusted payload, or returns undefined when it is invalid. */
+  parse(payload: JsonValue): { id: string; transport: unknown } | undefined;
+  /** Renders the proposal for the user's review. */
+  describe(payload: JsonValue): string;
+}
+
 export interface WidgetPresentation {
   key: string;
   placement?: "aboveEditor" | "belowEditor";
@@ -228,6 +291,30 @@ export interface TuiExtensionApi {
   registerCodeFenceRenderer?(reg: CodeFenceRendererRegistration): void;
   registerImageRenderer?(reg: ImageRendererRegistration): void;
   registerLinkHandler?(reg: LinkHandlerRegistration): void;
+  /**
+   * Contributes a session-scoped capability for one protocol.
+   *
+   * Lets a host drive agent-specific session state (model profile, reasoning
+   * effort, background jobs) through declared capabilities instead of importing
+   * the agent. This is a general gap: every harness that owns session state
+   * needs it, not just one agent.
+   */
+  registerSessionCapability?(reg: TuiSessionCapabilityRegistration): void;
+  /**
+   * Contributes a handler for one interaction `uiKind`.
+   *
+   * The host resolves it by `uiKind`, so it never needs to know an agent's
+   * interaction kinds or their payload shapes.
+   */
+  registerInteractionHandler?(reg: TuiInteractionHandlerRegistration): void;
+  /**
+   * Declares an interaction whose approval the host must perform.
+   *
+   * The agent supplies the proposal shape and its parser; the host keeps the
+   * authorization decision and performs the effect. Declaring this therefore
+   * never lets an agent perform the effect itself.
+   */
+  registerHostAuthorizedInteraction?(reg: TuiHostAuthorizedInteractionRegistration): void;
 }
 
 export interface TuiExtension {

@@ -13,6 +13,8 @@ import type { ConversationStateEntryData } from "../../../agents/coding/src/prot
 import { bindCliAgentClientAction, resolveCliDistribution } from "./distribution.js";
 import { runJsonMode } from "./modes/json.js";
 import { runPrintMode } from "./modes/print.js";
+import { activateTui } from "./tui/runtime/activation.js";
+import { loadTuiPluginsFromDisk } from "./tui/runtime/plugin-loader.js";
 import { TuiController } from "./tui/shells/session/controller.js";
 
 async function waitFor<T>(
@@ -372,7 +374,7 @@ describe.skipIf(!kerneldExists)("Stage 2 Cross-Process CLI/TUI E2E", () => {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   });
 
-  async function startHost(dist: ReturnType<typeof resolveCliDistribution>) {
+  async function startHost(dist: Awaited<ReturnType<typeof resolveCliDistribution>>) {
     const harnesses = dist.harnesses.map((h) => ({
       ...h,
       spec: { ...h.spec, args: [...h.spec.args, "--idle-ms", "1500"] },
@@ -395,17 +397,22 @@ describe.skipIf(!kerneldExists)("Stage 2 Cross-Process CLI/TUI E2E", () => {
   }
 
   it("exercises Trap approval, /fork branching, mid-turn Steer, and Esc Cancel via TuiController", async () => {
-    const dist = resolveCliDistribution();
+    const dist = await resolveCliDistribution();
     const host = await startHost(dist);
+    const loaded = await loadTuiPluginsFromDisk({ bundledPluginDirs: dist.bundledPluginDirs });
+    const { registry: extensions } = activateTui({
+      plan: loaded.plan, extraExtensions: loaded.extensions, capabilities: { images: null, hyperlinks: false },
+    });
     const controller = new TuiController({
-      sessions: host.sessions.withPresentation(dist.presentation),
+      resolveComposerInput: protocol => extensions.resolveComposerInput(protocol),
+      sessions: host.sessions.withPresentation(dist.agentClients.get(dist.defaultProtocol!)!.presentation),
       harnessName: host.defaultHarnessName!,
       defaultProtocol: dist.defaultProtocol,
       defaultTraits: dist.defaultTraits,
       cwd: workspaceDir,
       grants: dist.grants,
       agentClientCommands: dist.agentClientCommands,
-      runAgentClientAction: bindCliAgentClientAction(host),
+      runAgentClientAction: bindCliAgentClientAction(host, dist),
     });
 
     try {
@@ -563,9 +570,9 @@ describe.skipIf(!kerneldExists)("Stage 2 Cross-Process CLI/TUI E2E", () => {
   }, 35_000);
 
   it("runs Goal continuations without synthetic user messages and stops for review or no progress", async () => {
-    const dist = resolveCliDistribution();
+    const dist = await resolveCliDistribution();
     const host = await startHost(dist);
-    const hub = new UiSessionHub({ client: host.sessions.withPresentation(dist.presentation) });
+    const hub = new UiSessionHub({ client: host.sessions.withPresentation(dist.agentClients.get(dist.defaultProtocol!)!.presentation) });
     const cwd = fs.mkdtempSync(path.join(tmpDir, "goal-"));
     fs.writeFileSync(path.join(cwd, "goal-probe.txt"), "Verification fixture.");
     try {
@@ -612,9 +619,9 @@ describe.skipIf(!kerneldExists)("Stage 2 Cross-Process CLI/TUI E2E", () => {
   }, 25_000);
 
   it("resumes a parked Goal after Kernel restart and gives queued user input precedence", async () => {
-    const dist = resolveCliDistribution();
+    const dist = await resolveCliDistribution();
     let host = await startHost(dist);
-    let hub = new UiSessionHub({ client: host.sessions.withPresentation(dist.presentation) });
+    let hub = new UiSessionHub({ client: host.sessions.withPresentation(dist.agentClients.get(dist.defaultProtocol!)!.presentation) });
     const cwd = fs.mkdtempSync(path.join(tmpDir, "goal-restart-"));
     fs.writeFileSync(path.join(cwd, "goal-probe.txt"), "Verification fixture.");
     try {
@@ -634,7 +641,7 @@ describe.skipIf(!kerneldExists)("Stage 2 Cross-Process CLI/TUI E2E", () => {
       await hub.dispose();
       await host.dispose();
       host = await startHost(dist);
-      hub = new UiSessionHub({ client: host.sessions.withPresentation(dist.presentation) });
+      hub = new UiSessionHub({ client: host.sessions.withPresentation(dist.agentClients.get(dist.defaultProtocol!)!.presentation) });
       session = await hub.openOrFocus(actorId);
       await waitFor(() => session.store.getSnapshot().pendingInteraction?.id === question.id, "same recovered question");
       await session.respondInteraction(question.id, { answers: { continue: "Yes" } });
@@ -660,9 +667,9 @@ describe.skipIf(!kerneldExists)("Stage 2 Cross-Process CLI/TUI E2E", () => {
   }, 30_000);
 
   it("keeps Plan restrictions across park and approves only the reviewed revision", async () => {
-    const dist = resolveCliDistribution();
+    const dist = await resolveCliDistribution();
     const host = await startHost(dist);
-    const hub = new UiSessionHub({ client: host.sessions.withPresentation(dist.presentation) });
+    const hub = new UiSessionHub({ client: host.sessions.withPresentation(dist.agentClients.get(dist.defaultProtocol!)!.presentation) });
     const cwd = fs.mkdtempSync(path.join(tmpDir, "plan-"));
     try {
       const actorId = await hub.createAndFocus({
@@ -723,9 +730,9 @@ describe.skipIf(!kerneldExists)("Stage 2 Cross-Process CLI/TUI E2E", () => {
   }, 25_000);
 
   it("applies live session permissions without resolving an open approval", async () => {
-    const dist = resolveCliDistribution();
+    const dist = await resolveCliDistribution();
     const host = await startHost(dist);
-    const hub = new UiSessionHub({ client: host.sessions.withPresentation(dist.presentation) });
+    const hub = new UiSessionHub({ client: host.sessions.withPresentation(dist.agentClients.get(dist.defaultProtocol!)!.presentation) });
     const cwd = fs.mkdtempSync(path.join(tmpDir, "live-permissions-"));
     const output = path.join(cwd, "trap.txt");
     try {
@@ -775,11 +782,11 @@ describe.skipIf(!kerneldExists)("Stage 2 Cross-Process CLI/TUI E2E", () => {
   });
 
   it("keeps a streaming Coding actor subscribed when another session takes focus", async () => {
-    const dist = resolveCliDistribution();
+    const dist = await resolveCliDistribution();
     const host = await startHost(dist);
     const hub = new UiSessionHub({
-      client: host.sessions.withPresentation(dist.presentation),
-      keepAlive: dist.presentation.keepAlive,
+      client: host.sessions.withPresentation(dist.agentClients.get(dist.defaultProtocol!)!.presentation),
+      keepAlive: dist.agentClients.get(dist.defaultProtocol!)!.presentation.keepAlive,
       maxIdleHandles: 0,
     });
     const input = {
@@ -812,7 +819,7 @@ describe.skipIf(!kerneldExists)("Stage 2 Cross-Process CLI/TUI E2E", () => {
     const run = promisify(execFile);
     const cli = path.resolve(import.meta.dirname, "../dist/index.js");
     if (!fs.existsSync(cli)) await run("npm", ["run", "-w", "@duya/cli", "build"]);
-    const dist = resolveCliDistribution();
+    const dist = await resolveCliDistribution();
     const host = await startHost(dist);
     fs.writeFileSync(path.join(dataDir, "models.json"), JSON.stringify({ profiles: host.profiles }));
     const options = { env: { ...process.env, DUYA_DATA_DIR: dataDir }, timeout: 7_000 };
@@ -832,7 +839,7 @@ describe.skipIf(!kerneldExists)("Stage 2 Cross-Process CLI/TUI E2E", () => {
     explorerToolNames.length = 0;
     const run = promisify(execFile);
     const cli = path.resolve(import.meta.dirname, "../dist/index.js");
-    const dist = resolveCliDistribution();
+    const dist = await resolveCliDistribution();
     const host = await startHost(dist);
     fs.writeFileSync(path.join(dataDir, "models.json"), JSON.stringify({ profiles: host.profiles }));
     const options = { env: { ...process.env, DUYA_DATA_DIR: dataDir }, timeout: 15_000 };
@@ -874,9 +881,9 @@ describe.skipIf(!kerneldExists)("Stage 2 Cross-Process CLI/TUI E2E", () => {
     await git(["add","--","README.md"]);
     await git(["-c","user.name=Fixture","-c","user.email=fixture@example.invalid","commit","--quiet","-m","fixture"]);
     fs.writeFileSync(path.join(root,"README.md"),"edited review fixture\n");
-    const dist = resolveCliDistribution();
+    const dist = await resolveCliDistribution();
     const host = await startHost(dist);
-    const sessions = host.sessions.withPresentation(dist.presentation);
+    const sessions = host.sessions.withPresentation(dist.agentClients.get(dist.defaultProtocol!)!.presentation);
     try {
       const {actor_id}=await sessions.createSession({
         harnessSpec:{type:"template",name:dist.defaultHarnessName},protocol:dist.defaultProtocol,
@@ -907,9 +914,9 @@ describe.skipIf(!kerneldExists)("Stage 2 Cross-Process CLI/TUI E2E", () => {
 
   it("keeps the built JSON CLI attached while a child awaits external approval", async () => {
     const cli = path.resolve(import.meta.dirname, "../dist/index.js");
-    const dist = resolveCliDistribution();
+    const dist = await resolveCliDistribution();
     const host = await startHost(dist);
-    const sessions = host.sessions.withPresentation(dist.presentation);
+    const sessions = host.sessions.withPresentation(dist.agentClients.get(dist.defaultProtocol!)!.presentation);
     fs.writeFileSync(path.join(dataDir, "models.json"), JSON.stringify({ profiles: host.profiles }));
     const before = new Set((await sessions.listSessions()).map(actor => actor.actor_id));
     let stdout = "";
@@ -949,12 +956,12 @@ describe.skipIf(!kerneldExists)("Stage 2 Cross-Process CLI/TUI E2E", () => {
   }, 35_000);
 
   it("completes two tasks on a reusable child and kills it", async () => {
-    const dist = resolveCliDistribution();
+    const dist = await resolveCliDistribution();
     const host = await startHost(dist);
     const output = vi.spyOn(process.stdout, "write").mockImplementation(() => true);
     try {
-      await runJsonMode({ host: { ...host, sessions: host.sessions.withPresentation(dist.presentation) },
-        codec: dist.codec, cwd: workspaceDir, prompt: "multi_reusable", harnessName: dist.defaultHarnessName,
+      await runJsonMode({ host: { ...host, sessions: host.sessions.withPresentation(dist.agentClients.get(dist.defaultProtocol!)!.presentation) },
+        codecs: new Map([...dist.agentClients].map(([protocol, client]) => [protocol, client.codec])), cwd: workspaceDir, prompt: "multi_reusable", harnessName: dist.defaultHarnessName,
         protocol: dist.defaultProtocol, traits: dist.defaultTraits, grants: dist.grants });
       const events = output.mock.calls.map(([line]) => JSON.parse(String(line)));
       const serialized = JSON.stringify(events);
@@ -979,9 +986,9 @@ describe.skipIf(!kerneldExists)("Stage 2 Cross-Process CLI/TUI E2E", () => {
   }, 30_000);
 
   it("persists a named report after the parent has ended its turn without wait_agent", async () => {
-    const dist = resolveCliDistribution();
+    const dist = await resolveCliDistribution();
     const host = await startHost(dist);
-    const sessions = host.sessions.withPresentation(dist.presentation);
+    const sessions = host.sessions.withPresentation(dist.agentClients.get(dist.defaultProtocol!)!.presentation);
     try {
       const { actor_id } = await sessions.createSession({ harnessSpec: { type: "template", name: dist.defaultHarnessName },
         protocol: dist.defaultProtocol, traits: [...dist.defaultTraits], grants: dist.grants,
@@ -1006,9 +1013,9 @@ describe.skipIf(!kerneldExists)("Stage 2 Cross-Process CLI/TUI E2E", () => {
 
   it("reclaims an idle reusable child when its parent turn is cancelled", async () => {
     releaseCancelHold = null;
-    const dist = resolveCliDistribution();
+    const dist = await resolveCliDistribution();
     const host = await startHost(dist);
-    const sessions = host.sessions.withPresentation(dist.presentation);
+    const sessions = host.sessions.withPresentation(dist.agentClients.get(dist.defaultProtocol!)!.presentation);
     try {
       const { actor_id } = await sessions.createSession({ harnessSpec: { type: "template", name: dist.defaultHarnessName },
         protocol: dist.defaultProtocol, traits: [...dist.defaultTraits], grants: dist.grants,
@@ -1037,9 +1044,9 @@ describe.skipIf(!kerneldExists)("Stage 2 Cross-Process CLI/TUI E2E", () => {
   }, 30_000);
 
   it("recovers a budget-exhausted child through authorized bounded entries", async () => {
-    const dist = resolveCliDistribution();
+    const dist = await resolveCliDistribution();
     const host = await startHost(dist);
-    const sessions = host.sessions.withPresentation(dist.presentation);
+    const sessions = host.sessions.withPresentation(dist.agentClients.get(dist.defaultProtocol!)!.presentation);
     try {
       const { actor_id } = await sessions.createSession({ harnessSpec: { type: "template", name: dist.defaultHarnessName },
         protocol: dist.defaultProtocol, traits: [...dist.defaultTraits], grants: dist.grants, budget: { max_steps: 100 },
@@ -1057,9 +1064,9 @@ describe.skipIf(!kerneldExists)("Stage 2 Cross-Process CLI/TUI E2E", () => {
   }, 30_000);
 
   it("approves a child trap from the parent session and resumes the child", async () => {
-    const dist = resolveCliDistribution();
+    const dist = await resolveCliDistribution();
     const host = await startHost(dist);
-    const sessions = host.sessions.withPresentation(dist.presentation);
+    const sessions = host.sessions.withPresentation(dist.agentClients.get(dist.defaultProtocol!)!.presentation);
     try {
       const { actor_id } = await sessions.createSession({ harnessSpec: { type: "template", name: dist.defaultHarnessName },
         protocol: dist.defaultProtocol, traits: [...dist.defaultTraits], grants: dist.grants,
@@ -1078,12 +1085,12 @@ describe.skipIf(!kerneldExists)("Stage 2 Cross-Process CLI/TUI E2E", () => {
   }, 30_000);
 
   it("returns wait(any) when the first of two child tasks completes", async () => {
-    const dist = resolveCliDistribution();
+    const dist = await resolveCliDistribution();
     const host = await startHost(dist);
     const output = vi.spyOn(process.stdout, "write").mockImplementation(() => true);
     try {
-      await runJsonMode({ host: { ...host, sessions: host.sessions.withPresentation(dist.presentation) },
-        codec: dist.codec, cwd: workspaceDir, prompt: "multi_any", harnessName: dist.defaultHarnessName,
+      await runJsonMode({ host: { ...host, sessions: host.sessions.withPresentation(dist.agentClients.get(dist.defaultProtocol!)!.presentation) },
+        codecs: new Map([...dist.agentClients].map(([protocol, client]) => [protocol, client.codec])), cwd: workspaceDir, prompt: "multi_any", harnessName: dist.defaultHarnessName,
         protocol: dist.defaultProtocol, traits: dist.defaultTraits, grants: dist.grants });
       const events = output.mock.calls.map(([line]) => JSON.parse(String(line)));
       const result = events.find((event) => event.type === "entry" && event.entry?.kind === "conversation.tool_result" &&
@@ -1095,9 +1102,9 @@ describe.skipIf(!kerneldExists)("Stage 2 Cross-Process CLI/TUI E2E", () => {
   }, 30_000);
 
   it("reopens a pending question, sends its answer, and completes the original turn", async () => {
-    const dist = resolveCliDistribution();
+    const dist = await resolveCliDistribution();
     const host = await startHost(dist);
-    const sessions = host.sessions.withPresentation(dist.presentation);
+    const sessions = host.sessions.withPresentation(dist.agentClients.get(dist.defaultProtocol!)!.presentation);
     try {
       const { actor_id } = await sessions.createSession({
         harnessSpec: { type: "template", name: dist.defaultHarnessName },
@@ -1132,9 +1139,9 @@ describe.skipIf(!kerneldExists)("Stage 2 Cross-Process CLI/TUI E2E", () => {
 
   it("continues independent tools, recovers a background question after Kernel restart, and admits an answer once", async () => {
     fs.writeFileSync(path.join(workspaceDir, "background-question.txt"), "independent work fixture\n");
-    const dist = resolveCliDistribution();
+    const dist = await resolveCliDistribution();
     let host = await startHost(dist);
-    let sessions = host.sessions.withPresentation(dist.presentation);
+    let sessions = host.sessions.withPresentation(dist.agentClients.get(dist.defaultProtocol!)!.presentation);
     try {
       const { actor_id } = await sessions.createSession({
         harnessSpec: { type: "template", name: dist.defaultHarnessName },
@@ -1156,7 +1163,7 @@ describe.skipIf(!kerneldExists)("Stage 2 Cross-Process CLI/TUI E2E", () => {
 
       await host.dispose();
       host = await startHost(dist);
-      sessions = host.sessions.withPresentation(dist.presentation);
+      sessions = host.sessions.withPresentation(dist.agentClients.get(dist.defaultProtocol!)!.presentation);
       const reopened = await sessions.openSession(actor_id);
       try {
         expect(reopened.store.getSnapshot().backgroundInteraction?.id).toBe(question.id);
@@ -1181,9 +1188,9 @@ describe.skipIf(!kerneldExists)("Stage 2 Cross-Process CLI/TUI E2E", () => {
 
   it("injects a background answer at the next safe model boundary in the same turn", async () => {
     fs.writeFileSync(path.join(workspaceDir, "background-question.txt"), "independent work fixture\n");
-    const dist = resolveCliDistribution();
+    const dist = await resolveCliDistribution();
     const host = await startHost(dist);
-    const sessions = host.sessions.withPresentation(dist.presentation);
+    const sessions = host.sessions.withPresentation(dist.agentClients.get(dist.defaultProtocol!)!.presentation);
     try {
       const { actor_id } = await sessions.createSession({
         harnessSpec: { type: "template", name: dist.defaultHarnessName },
@@ -1212,13 +1219,13 @@ describe.skipIf(!kerneldExists)("Stage 2 Cross-Process CLI/TUI E2E", () => {
   }, 30_000);
 
   it("reports required approval in ask mode and completes the same command in auto-approve", async () => {
-    const ask = resolveCliDistribution();
-    const fullAccess = resolveCliDistribution("auto-approve");
+    const ask = await resolveCliDistribution();
+    const fullAccess = await resolveCliDistribution("auto-approve");
     const host = await startHost(ask);
     const cwd = fs.mkdtempSync(path.join(tmpDir, "permissions-"));
     const base = {
-      host: { ...host, sessions: host.sessions.withPresentation(ask.presentation) },
-      codec: ask.codec,
+      host: { ...host, sessions: host.sessions.withPresentation(ask.agentClients.get(ask.defaultProtocol!)!.presentation) },
+      codecs: new Map([...ask.agentClients].map(([protocol, client]) => [protocol, client.codec])),
       cwd,
       prompt: "run_bash_trap",
       harnessName: ask.defaultHarnessName,

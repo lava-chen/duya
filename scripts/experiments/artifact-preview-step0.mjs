@@ -117,7 +117,7 @@ try {
   const web = await browser.newPage();
   await web.goto("http://127.0.0.1:" + server.address().port);
   const env = { ...process.env, DUYA_DATA_ROOT: data, DUYA_KERNEL_BIN: join(repo, "kernel/target/debug/duya-kerneld") };
-  for (const key of ["DUYA_WORKBENCH_DEV", "DUYA_KERNEL_WS_URL", "DUYA_KERNEL_WS_TOKEN", "DUYA_KERNEL_SOCKET", "DUYA_DEV_LOCAL_CODING"]) delete env[key];
+  for (const key of ["DUYA_WORKBENCH_DEV", "DUYA_KERNEL_WS_URL", "DUYA_KERNEL_WS_TOKEN", "DUYA_KERNEL_SOCKET", "DUYA_DEV_LOCAL_HARNESSES"]) delete env[key];
   desktop = await _electron.launch({ args: [join(repo, "apps/desktop/dist-electron/main.cjs"), `--user-data-dir=${root}/profile`, "--headless", "--ozone-platform=headless"], env, timeout: 20000 });
   const electron = await desktop.firstWindow();
   await electron.waitForLoadState("domcontentloaded");

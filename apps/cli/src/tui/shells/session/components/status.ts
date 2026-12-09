@@ -1,19 +1,24 @@
-import type { SessionRequestContext } from "@duya/plugin/session";
-import { isSessionRunning, type SessionProjection } from "@duya/agent-coding/presentation";
+import type { SessionProjection, SessionRequestContext } from "@duya/plugin/session";
 import { type SessionSummary } from "@duya/client";
 import type { StyledLine } from "../../../engine/index.js";
 import { ANSI, paint, truncateCols, visibleWidth, type AnsiPalette, type ThemeName } from "../../../theme.js";
 
 export function renderHeaderLines(params: {
   projection: SessionProjection;
+  /**
+   * Whether the agent is processing a turn.
+   *
+   * Supplied by the caller from the agent's declared `activity`, so this
+   * component never interprets an agent's turn-state entry kinds.
+   */
+  running: boolean;
   sessions: ReadonlyArray<SessionSummary>;
   rawMode: boolean;
   theme: ThemeName;
   cols: number;
   palette: AnsiPalette;
 }): [string, string] {
-  const { projection, sessions, rawMode, theme, cols, palette } = params;
-  const running = isSessionRunning(projection);
+  const { projection, running, sessions, rawMode, theme, cols, palette } = params;
   const summary = sessions.find((s) => s.actorId === projection.actorId);
   const protoLabel = projection.protocol ?? "unknown (raw)";
   const modeTag = rawMode ? " [RAW]" : "";

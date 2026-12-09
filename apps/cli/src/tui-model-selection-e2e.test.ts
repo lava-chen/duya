@@ -7,6 +7,8 @@ import { describe, expect, it } from "vitest";
 import { ensureLocalHost, formatModelProfileLabel, HostModelRegistryService, resolveKerneldBinary } from "@duya/client/host";
 import { getSessionModelProfile, isSessionRunning } from "@duya/agent-coding/presentation";
 import { resolveCliDistribution } from "./distribution.js";
+import { activateTui } from "./tui/runtime/activation.js";
+import { loadTuiPluginsFromDisk } from "./tui/runtime/plugin-loader.js";
 import { TuiController } from "./tui/shells/session/controller.js";
 
 describe.skipIf(!fs.existsSync(resolveKerneldBinary()))("TUI model selection through Kernel", () => {
@@ -66,13 +68,19 @@ describe.skipIf(!fs.existsSync(resolveKerneldBinary()))("TUI model selection thr
         id: "openai", family: "openai-chat", baseUrl: origin + "/primary/v1",
       }, { id: "openai-compatible", family: "openai-chat", baseUrl: origin + "/strata/v1" }] });
       await registry.loginApiKey({ providerId: "openai", apiKey: "mock-catalog-key", fetchImpl: async () => Response.json({ data: [] }) });
-      const dist = resolveCliDistribution();
+      const dist = await resolveCliDistribution();
       host = await ensureLocalHost({ dataDir, ephemeral: true, harnesses: dist.harnesses,
         defaultHarnessName: dist.defaultHarnessName, runtime: registry.runtime });
       const readModelServiceStatus = () => host!.client.call("models.services.status", {});
+      const loaded = await loadTuiPluginsFromDisk({ bundledPluginDirs: dist.bundledPluginDirs });
+      const { registry: extensions } = activateTui({
+        plan: loaded.plan, extraExtensions: loaded.extensions, capabilities: { images: null, hyperlinks: false },
+      });
       const options = {
+        resolveComposerInput: (protocol: string | null) => extensions.resolveComposerInput(protocol),
+        resolveSessionCapability: (protocol: string | null, id: string) => extensions.resolveSessionCapability(protocol, id),
         readModelServiceStatus,
-        sessions: host.sessions.withPresentation(dist.presentation), cwd,
+        sessions: host.sessions.withPresentation(dist.agentClients.get(dist.defaultProtocol!)!.presentation), cwd,
         harnessName: host.defaultHarnessName!, defaultProtocol: dist.defaultProtocol,
         defaultTraits: dist.defaultTraits, grants: dist.grants,
         registry, mountModelProfile: host.mountModelProfile,

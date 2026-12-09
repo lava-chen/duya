@@ -9,17 +9,22 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { createLocalWorkspaceBinding } from "@duya/client";
-import { resolveKerneldBinary } from "@duya/client/host";
+import { ensureLocalHost, resolveKerneldBinary } from "@duya/client/host";
 import { connectClient } from "@duya-ai/client-sdk";
 import { buildCodingGrants } from "@duya/agent-coding/permissions";
 import { encodeCodingInput } from "@duya/agent-coding/presentation";
 import { buildAgentSessionGrants, resolveContractBindings } from "@duya/plugin";
-import { discoverPluginsInDir, resolvePluginEntryPath } from "@duya/plugin/node";
+import { discoverPluginsInDir, resolveLocalHarnesses, resolvePluginEntryPath } from "@duya/plugin/node";
 import { preparePluginDev } from "../../apps/desktop/scripts/prepare-plugin-dev.mjs";
 
 const scratch = await mkdtemp(join(tmpdir(), "duya-coord-native-"));
 const folder = join(scratch, "workspace");
 const dataDir = join(scratch, "state");
+const packagedCli = process.env.DUYA_TEST_PACKAGED_CLI;
+const artifactDirectory = process.env.DUYA_TEST_HARNESS_ARTIFACTS;
+if (Boolean(packagedCli) !== Boolean(artifactDirectory)) {
+  throw new Error("Set DUYA_TEST_PACKAGED_CLI and DUYA_TEST_HARNESS_ARTIFACTS together.");
+}
 const marker = "README_CONTENT_FROM_REAL_KERNEL_FS";
 let host;
 let rootId;
@@ -328,13 +333,17 @@ async function startHost() {
     catch { return false; }
     finally { probe?.close(); }
   });
-  const instance = await preparePluginDev({
+  const options = {
     dataDir, socketPath, ephemeral: true, durability: "full", mcpServers: [],
     profiles: [
       { id: "default", protocol: "openai", upstreamModel: defaultModel, baseUrl: modelUrl, apiKey: "test" },
       { id: altProfile, protocol: "openai", upstreamModel: altModel, baseUrl: modelUrl, apiKey: "test" },
     ],
-  });
+  };
+  const local = packagedCli ? resolveLocalHarnesses({ dataDir }) : null;
+  const instance = local
+    ? await ensureLocalHost({ ...options, harnesses: [...local.agents, ...local.workers], defaultHarnessName: local.defaultHarnessName })
+    : await preparePluginDev(options);
   assert(instance.registeredHarnesses.includes("duya-coordinator"));
   assert(instance.registeredHarnesses.includes("duya-coding"));
   return instance;
@@ -382,6 +391,13 @@ async function children() {
 
 try {
   await mkdir(folder);
+  if (packagedCli) {
+    for (const name of ["coding", "coordinator", "notebook"]) {
+      execFileSync(join(packagedCli, "runtime/node"), [
+        join(packagedCli, "app/cli.cjs"), "plugin", "install-local", join(artifactDirectory, name), "--trust",
+      ], { cwd: folder, env: { ...process.env, DUYA_DATA_DIR: dataDir }, stdio: "inherit" });
+    }
+  }
   await mkdir(join(folder,"review"));
   await writeFile(join(folder, "README.md"), marker + "\n");
   const git = (...args) => execFileSync("git", ["-C", folder, ...args]);
@@ -392,10 +408,11 @@ try {
   await once(upstream, "listening");
   modelUrl = `http://127.0.0.1:${upstream.address().port}/v1`;
   host = await startHost();
-  const plugins = ["coordinator", "coding"].flatMap(name =>
+  const installed = packagedCli ? resolveLocalHarnesses({ dataDir }) : null;
+  const plugins = installed?.plugins ?? ["coordinator", "coding"].flatMap(name =>
     discoverPluginsInDir(new URL(`../../agents/${name}/`, import.meta.url).pathname, "bundled").plugins);
   const manifest = plugins.find(item => item.manifest.id === "builtin:duya-coordinator").manifest;
-  const resolution = resolveContractBindings({ plugins, resolveEntryPath: resolvePluginEntryPath });
+  const resolution = installed?.resolution ?? resolveContractBindings({ plugins, resolveEntryPath: resolvePluginEntryPath });
   const grants = buildAgentSessionGrants(manifest, resolution.plan, {
     defaultResourcePolicy: "ask",
     resourcePolicies: { "/fs": "allow", "/actors": "allow" },

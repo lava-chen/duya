@@ -1,5 +1,5 @@
 import type { TuiModelProfile } from "../controller.js";
-import type { SessionProjection } from "@duya/agent-coding/presentation";
+import type { SessionProjection } from "@duya/plugin/session";
 import type { SessionSummary } from "@duya/client";
 import { renderComposerLine } from "../components/composer.js";
 import { renderFooterLine, renderHeaderLines } from "../components/status.js";
@@ -8,6 +8,8 @@ import { ANSI, paint, themeFor, truncateCols, type ThemeName } from "../../../th
 
 export function renderSettingsView(params: {
   projection: SessionProjection;
+  /** Whether the agent is processing a turn, from its declared `activity`. */
+  running: boolean;
   sessions: ReadonlyArray<SessionSummary>;
   keybindings: ReadonlyArray<KeybindingDef>;
   mouse?: boolean;
@@ -26,6 +28,7 @@ export function renderSettingsView(params: {
 
   const [header, sep] = renderHeaderLines({
     projection: params.projection,
+    running: params.running,
     sessions: params.sessions,
     rawMode: params.rawMode,
     theme: params.theme,
