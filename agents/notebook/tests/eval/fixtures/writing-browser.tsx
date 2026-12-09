@@ -5,7 +5,7 @@ import type { HostContext } from "@duya/ui";
 import "@duya/ui/styles.css";
 import { ActivityRail, PluginViewport, ShellFrame, WorkbenchTitleBar } from "@duya/ui/shell";
 import type { NeuralAuditEvent, NeuralAuditResult } from "../../../src/protocol.js";
-import { NotebookView } from "../../../src/ui/index.js";
+import { NotebookView, notebookUi } from "../../../src/ui/index.js";
 
 const original = {
   "docs/Draft.md": "# 水文笔记\r\n\r\n这里开始写作。\r\n",
@@ -134,6 +134,7 @@ const host = {
   }) },
   locale: "zh-CN", theme, notify() {},
 } as unknown as HostContext;
+const NotebookPreferences = notebookUi.SettingsView!;
 function HostedNotebook() {
   const [mount, setMount] = useState<HTMLDivElement | null>(null);
   const [titleActionsMount, setTitleActionsMount] = useState<HTMLDivElement | null>(null);
@@ -149,6 +150,7 @@ function HostedNotebook() {
     <PluginViewport id="builtin:duya-notebook" hidden={settings}>
       {mount && <NotebookView host={{ ...host, sidebar: { mount, titleActionsMount: titleActionsMount ?? undefined, reportNavigation() {} } }} />}
     </PluginViewport>
+    {settings && <div className="duya-settings-page"><NotebookPreferences host={host} /></div>}
   </ShellFrame>;
 }
 const hosted = new URLSearchParams(location.search).has("hosted");
