@@ -274,7 +274,7 @@ describe("NotebookView UI & CodeMirror harness", () => {
   });
 });
 
-it("reviews the checkpoint delta on punctuation and only replaces prose after explicit acceptance", async () => {
+it.each(["accept", "dismiss", "stale"] as const)("reviews the checkpoint delta and handles an inline rewrite: %s", async (action) => {
   localStorage.clear();
   const requests: NeuralAuditEvent[] = [];
   let notify = () => {};
@@ -321,11 +321,30 @@ it("reviews the checkpoint delta on punctuation and only replaces prose after ex
       notify();
     });
     expect(view.state.doc.toString()).toBe(initial + added);
-    fireEvent.click(screen.getByRole("button", { name: "页边建议" }));
-    expect(await screen.findByText("表达改写")).toBeVisible();
-    expect(screen.getByText(rewritten, { exact: false })).toBeVisible();
-    fireEvent.click(screen.getByRole("button", { name: "采用改写" }));
+    const rewrite = await screen.findByRole("group", { name: "行内改写建议" });
+    expect(view.dom).toContainElement(rewrite);
+    expect(rewrite).toHaveTextContent(rewritten);
+    expect(screen.getByRole("button", { name: "页边建议" })).toHaveAttribute("aria-expanded", "false");
+    const apply = screen.getByRole("button", { name: "采用改写" });
+    if (action === "stale") {
+      await type(initial.length, initial.length + 1, "旧");
+      expect(screen.queryByRole("group", { name: "行内改写建议" })).not.toBeInTheDocument();
+      // Even a previously captured button cannot apply the old span.
+      fireEvent.click(apply);
+      expect(view.state.doc.toString()).toBe(initial + "旧" + added.slice(1));
+      return;
+    }
+    if (action === "dismiss") {
+      fireEvent.click(screen.getByRole("button", { name: "忽略" }));
+      expect(view.state.doc.toString()).toBe(initial + added);
+      expect(screen.queryByRole("group", { name: "行内改写建议" })).not.toBeInTheDocument();
+      return;
+    }
+    fireEvent.click(apply);
     expect(view.state.doc.toString()).toBe(initial + rewritten);
+    expect(screen.queryByRole("group", { name: "行内改写建议" })).not.toBeInTheDocument();
+    await act(async () => { expect(undo(view)).toBe(true); });
+    expect(view.state.doc.toString()).toBe(initial + added);
   } finally { unmount(); }
 });
 
