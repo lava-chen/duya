@@ -5,12 +5,17 @@ const brokerEndpoint = "https://www.duya.dev/api/connectors/github/token";
 export function githubBrokerFetch(direct: typeof fetch, exchange: typeof fetch = fetch): typeof fetch {
   return async (input, init) => {
     const url = input instanceof Request ? input.url : input.toString();
-    if (url !== githubTokenEndpoint || init?.method !== "POST" || typeof init.body !== "string") {
-      return direct(input, init);
+    // The official profile forwards read-only discovery directly. Every
+    // credential-bearing POST must traverse the one fixed server-side broker.
+    const method = init?.method ?? (input instanceof Request ? input.method : "GET");
+    if (method === "GET") return direct(input, init);
+    if (method !== "POST" || url !== githubTokenEndpoint || typeof init?.body !== "string") {
+      throw new Error("Unapproved GitHub authorization endpoint.");
     }
     const form = new URLSearchParams(init.body);
-    // Tokens for the old test app (or another registered client) stay on their original route.
-    if (form.get("client_id") !== officialClientId || form.has("client_secret")) return direct(input, init);
+    if (form.getAll("client_id").length !== 1 || form.get("client_id") !== officialClientId || form.has("client_secret")) {
+      throw new Error("The credential is not for the official Duya GitHub App. Sign in again.");
+    }
     const grant = form.get("grant_type");
     const fields = grant === "authorization_code"
       ? { grant_type: grant, code: form.get("code"), code_verifier: form.get("code_verifier") }

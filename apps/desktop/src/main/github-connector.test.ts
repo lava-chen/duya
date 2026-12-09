@@ -16,16 +16,17 @@ test("forwards only the official app's code and PKCE proof to the fixed broker",
   expect(JSON.parse(options?.body as string)).toEqual({ grant_type: "authorization_code", code: "test-code", code_verifier: "test-proof" });
 });
 
-test("refreshes official tokens without sending other apps' tokens to the broker", async () => {
+test("exchanges only the official client's refresh against the fixed endpoint", async () => {
   const direct = vi.fn<typeof fetch>().mockResolvedValue(new Response());
   const exchange = vi.fn<typeof fetch>().mockResolvedValue(new Response());
   const fetcher = githubBrokerFetch(direct, exchange);
-  for (const client_id of ["old-client", officialClientId]) {
-    await fetcher(endpoint, request({ client_id, grant_type: "refresh_token", refresh_token: client_id }));
-  }
-  expect(direct).toHaveBeenCalledTimes(1);
+  const refresh = (client_id: string) => request({ client_id, grant_type: "refresh_token", refresh_token: "synthetic" });
+  await fetcher(endpoint, refresh(officialClientId));
+  await expect(fetcher(endpoint, refresh("old-client"))).rejects.toThrow("Sign in again");
+  await expect(fetcher("https://github.com/other", refresh(officialClientId))).rejects.toThrow("Unapproved");
+  expect(direct).not.toHaveBeenCalled();
   expect(exchange).toHaveBeenCalledTimes(1);
-  expect(JSON.parse(exchange.mock.calls[0]![1]?.body as string)).toEqual({ grant_type: "refresh_token", refresh_token: officialClientId });
+  expect(JSON.parse(exchange.mock.calls[0]![1]?.body as string)).toEqual({ grant_type: "refresh_token", refresh_token: "synthetic" });
 });
 
 test("only the exact loopback callback can consume a unique matching state", () => {

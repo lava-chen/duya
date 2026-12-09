@@ -39,24 +39,17 @@ export function desktopRemoteMcp(kernel: ReturnType<typeof createKernelHost>): R
   function get() {
     if (running) return running;
     const dataDir = kernel.localPluginDataDir(); // Never attach local credentials to an external Kernel.
-    // Normal installations always use the official App and the website token broker;
-    // only an explicitly opted-in private lab can use a separate local credential.
-    const labEnabled = process.env.DUYA_GITHUB_WRITE_PREVIEW === "1";
-    const labId = labEnabled ? process.env.DUYA_GITHUB_MCP_CLIENT_ID?.trim() : undefined;
-    const clientSecret = labId && labId !== officialClientId ? process.env.DUYA_GITHUB_MCP_CLIENT_SECRET?.trim() : undefined;
-    const testClientId = clientSecret ? labId : undefined;
-    const useOfficial = !testClientId;
-    // Do not expose write tools by default or rely on a caller-supplied repo list.
-    const officialPilot = useOfficial && process.env.DUYA_GITHUB_INSTALLATION_PILOT === "1";
-    const installationSlug = testClientId ? "duya-connector-write-lab" : officialPilot ? "duya-github-connector" : undefined;
+    // The official App uses only the production broker, never a local secret.
+    // The installation pilot is not enabled in normal Desktop launches.
+    const officialPilot = process.env.DUYA_GITHUB_INSTALLATION_PILOT === "1";
+    const installationSlug = officialPilot ? "duya-github-connector" : undefined;
     releaseOwner = acquireConnectorOwner(dataDir);
     try { return running = createRemoteMcpConnections({
       dataDir,
       presets: [{
         id: "github", allowPersonalToken: false, url: "https://api.githubcopilot.com/mcp/",
         origins: ["https://api.githubcopilot.com", "https://github.com", "https://api.github.com"],
-        clientId: testClientId || (useOfficial ? officialClientId : undefined),
-        clientSecret: testClientId ? clientSecret : undefined, oauthFetch: useOfficial ? githubBrokerFetch : undefined, scopes: ["offline_access"],
+        clientId: officialClientId, oauthFetch: githubBrokerFetch, scopes: ["offline_access"],
         headers: { "X-MCP-Readonly": "true" },
         // Do not rely on server-supplied readOnlyHint or expose arbitrary commands.
         tools: ["get_me", "get_file_contents", "get_commit", "list_commits", "list_branches",
@@ -66,7 +59,7 @@ export function desktopRemoteMcp(kernel: ReturnType<typeof createKernelHost>): R
       }, clickUpPreset],
       githubWriteApproval: installationSlug ? {
         installationSlug,
-        tools: officialPilot ? ["issue_write", "add_issue_comment"] : undefined,
+        tools: ["issue_write", "add_issue_comment"],
         approveEnable: account => confirmGitHubWrite("Enable GitHub write mode?",
           `Account: ${account}\nGitHub still limits which repositories this App can access. Duya asks before each write.`, "Enable"),
         approve: (account, review, signal) => confirmGitHubWrite(
