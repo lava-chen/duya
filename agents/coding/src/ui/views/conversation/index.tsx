@@ -179,7 +179,10 @@ export function createConversationUiExtension(): UiExtension {
                   </span>
                 ) : null}
                 <ConversationAttachments actorId={entry.actor_id} attachments={attachments} hasText={Boolean(text)} />
-                {text && <UserMessageText markdown={ctx.markdown} source={text} />}
+                {text && <AttachableSelection actorId={entry.actor_id} name="User selection.txt"
+                  origin={{ kind: "user_message_selection", entryId: entry.entry_id }}>
+                  <UserMessageText markdown={ctx.markdown} source={text} />
+                </AttachableSelection>}
               </div>
               <MessageActions entry={entry} text={data.content.flatMap(block => block.type === "text" ? [block.text] : []).join("\n\n")} user />
             </div>

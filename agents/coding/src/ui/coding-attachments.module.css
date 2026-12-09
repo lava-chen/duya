@@ -59,3 +59,96 @@
   .csvPreview td { padding: var(--duya-space-1) var(--duya-space-2); border: 1px solid var(--duya-border-subtle); white-space: pre-wrap; }
   .imageDialog pre { user-select: text; overflow: auto; }
 }
+
+@layer duya.plugin {
+  .quoteAction {
+    position: absolute;
+    z-index: 3;
+    display: inline-flex;
+    align-items: center;
+    gap: var(--duya-space-1);
+    transform: translateY(calc(-100% - var(--duya-space-1)));
+    white-space: nowrap;
+    border: 1px solid var(--duya-border-subtle);
+    border-radius: var(--duya-radius-control);
+    background: var(--duya-bg-elevated);
+    color: var(--duya-text-primary);
+    box-shadow: var(--duya-menu-shadow);
+    user-select: none;
+  }
+  .quoteAction[data-below] { transform: translateY(var(--duya-space-1)); }
+
+  .quoteGroup { position: relative; max-inline-size: 100%; }
+  .quoteChip {
+    --quote-close-size: calc(var(--duya-btn-icon-size) - var(--duya-space-1));
+    display: inline-flex;
+    align-items: center;
+    gap: var(--duya-space-1);
+    padding: 2px;
+    border: 1px solid var(--duya-border-subtle);
+    border-radius: min(var(--duya-radius-popover), calc(var(--coding-composer-endcap) - var(--coding-composer-inset) - 1px));
+    background: var(--duya-bg-surface);
+  }
+  .quoteChip > button:first-child {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--duya-space-1);
+    min-block-size: var(--quote-close-size);
+    padding-inline: var(--duya-space-2);
+    border: 0;
+    border-radius: inherit;
+    background: transparent;
+    color: var(--duya-text-primary);
+    font: inherit;
+    font-size: var(--duya-type-meta-size);
+    cursor: pointer;
+  }
+  .quoteChip > button:first-child:hover, .quoteChip > button:first-child[aria-expanded="true"] {
+    background: var(--duya-bg-selected);
+  }
+  .quoteChip > :global(.duya-icon-button) {
+    width: var(--quote-close-size);
+    height: var(--quote-close-size);
+    border-radius: var(--duya-radius-pill);
+    background: var(--duya-bg-elevated);
+  }
+  .quotePanel {
+    position: absolute;
+    z-index: 5;
+    inset-inline-start: 0;
+    inset-block-end: calc(100% + var(--coding-composer-inset, 0px) + var(--duya-space-2));
+    box-sizing: border-box;
+    inline-size: min(30rem, calc(100vw - 3rem));
+    max-inline-size: var(--coding-quote-panel-width, 30rem);
+    max-block-size: min(42dvh, 23rem);
+    overflow: auto;
+    overscroll-behavior: contain;
+    border: 1px solid var(--duya-border-subtle);
+    border-radius: var(--duya-radius-popover);
+    background: var(--duya-bg-elevated);
+    box-shadow: var(--duya-menu-shadow);
+    padding: var(--duya-space-3);
+  }
+  .quoteItem + .quoteItem {
+    border-block-start: 1px solid var(--duya-border-subtle);
+    margin-block-start: var(--duya-space-2);
+    padding-block-start: var(--duya-space-2);
+  }
+  .quoteHeader { display: flex; align-items: center; gap: var(--duya-space-1); color: var(--duya-text-secondary); }
+  .quoteHeader > span { flex: 1; font-size: var(--duya-type-meta-size); }
+  .quoteText { white-space: pre-wrap; overflow-wrap: anywhere; font-size: var(--duya-type-body-size); user-select: text; }
+  .quoteItem > textarea {
+    display: block;
+    box-sizing: border-box;
+    inline-size: 100%;
+    min-block-size: 6rem;
+    margin-block-end: var(--duya-space-2);
+    padding: var(--duya-space-2);
+    border: 1px solid var(--duya-border-subtle);
+    border-radius: var(--duya-radius-control);
+    background: var(--duya-bg-canvas);
+    color: inherit;
+    font: inherit;
+    resize: vertical;
+  }
+}
