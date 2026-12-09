@@ -2,6 +2,7 @@ import fs from "node:fs";
 import http from "node:http";
 import os from "node:os";
 import path from "node:path";
+import { stripVTControlCharacters } from "node:util";
 import { describe, expect, it } from "vitest";
 import { ensureLocalHost, formatModelProfileLabel, HostModelRegistryService, resolveKerneldBinary } from "@duya/client/host";
 import { getSessionModelProfile, isSessionRunning } from "@duya/agent-coding/presentation";
@@ -83,8 +84,9 @@ describe.skipIf(!fs.existsSync(resolveKerneldBinary()))("TUI model selection thr
       await controller.handleInputLine("/model");
       expect(controller.getModels().find(x => x.profileId === "strata-qwen4"))
         .toMatchObject({ modelId: "qwen4-35b-a3b-compact", capabilities: { contextWindow: 32768 } });
-      await expect.poll(() => controller!.render(150, 24)).toContain("strata-qwen4 [local: standby]");
-      expect(controller.render(150, 24)).not.toContain("default [local:");
+      const renderText = () => stripVTControlCharacters(controller!.render(150, 24));
+      await expect.poll(renderText).toContain("strata-qwen4 (local: standby)");
+      expect(renderText()).not.toMatch(/default[^\n]*local:/u);
       expect(healthChecks).toBe(0); // Reading state must not probe or load the backend.
       await controller.handleKey({ name: "down" });
       await controller.handleKey({ name: "return" });
@@ -105,7 +107,7 @@ describe.skipIf(!fs.existsSync(resolveKerneldBinary()))("TUI model selection thr
 
       expect(healthChecks).toBeGreaterThan(0);
       await controller.handleInputLine("/model");
-      await expect.poll(() => controller!.render(150, 24)).toContain("strata-qwen4 [local: ready]");
+      await expect.poll(renderText).toContain("strata-qwen4 (local: ready)");
       await controller.handleKey({ name: "escape" });
 
       const secondActorId = await controller.createAndSwitchSession();

@@ -10,10 +10,10 @@ const api: DuyaHostApi = {
   },
   marketplaceSkillMounts: () => ipcRenderer.invoke(ipc.marketplaceSkillMounts),
   remoteMcp: {
-    list: () => ipcRenderer.invoke(ipc.remoteMcpList),
+    list: refreshPreset => ipcRenderer.invoke(ipc.remoteMcpList, refreshPreset),
     connect: input => ipcRenderer.invoke(ipc.remoteMcpConnect, input),
     reconnect: (id, token) => ipcRenderer.invoke(ipc.remoteMcpReconnect, id, token),
-    setGitHubMode: (id, mode) => ipcRenderer.invoke(ipc.remoteMcpSetGitHubMode, id, mode),
+    setWriteMode: (id, mode) => ipcRenderer.invoke(ipc.remoteMcpSetWriteMode, id, mode),
     disconnect: id => ipcRenderer.invoke(ipc.remoteMcpDisconnect, id),
   },
   marketplace: { list: () => ipcRenderer.invoke(ipc.marketplaceList),

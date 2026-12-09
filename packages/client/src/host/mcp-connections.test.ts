@@ -8,7 +8,7 @@ import { connectClient, type KernelClient } from "@duya-ai/client-sdk";
 import { expect, it, vi } from "vitest";
 import { createRemoteMcpConnections } from "./mcp-connections.js";
 
-it.each(["legacy", "modern"])("checks %s accounts with a real read, isolates calls, restores and disconnects", async (protocol) => {
+it.each(["legacy", "modern", "repository"])("checks %s accounts with a real read, isolates calls, restores and disconnects", async (protocol) => {
   const root = await mkdtemp(join(tmpdir(), "duya-remote-mcp-"));
   const mounted = new Set<string>();
   const binary = process.env.DUYA_TEST_MCP_KERNEL;
@@ -46,30 +46,31 @@ it.each(["legacy", "modern"])("checks %s accounts with a real read, isolates cal
   const seenRequests: string[] = [];
   const key = randomBytes(32);
   let enableWrites = false;
-  const issueOnly = protocol === "modern";
-  let extraWriteGrant = !issueOnly;
-  let expandDuringEnable = false;
-  let permitWrite = false;
+  const dynamic = protocol !== "legacy";
+  const expanded = protocol === "repository";
+  const modern = dynamic;
+  const fixtureWrites = ["issue_write", "push_files", "actions_run_trigger"];
+  let newCatalog = false;
+  let permitSensitive = false;
   let revokeDuringApproval = false;
-  let repos = [{ full_name: "duya-ai/test" }];
-  const reviewWrite = vi.fn(async () => {
-    if (revokeDuringApproval) repos = [];
-    return permitWrite;
+  let providerAllowsWrites = true;
+  let checkoutHost: ReturnType<typeof createRemoteMcpConnections> | undefined;
+  let checkoutAccount: string | undefined;
+  const reviewSensitive = vi.fn(async (_provider: string, _account: string, _review: import("./mcp-connections.js").RemoteMcpToolReview) => {
+    if (revokeDuringApproval) await checkoutHost!.setWriteMode!(checkoutAccount!, "read-only");
+    return permitSensitive;
   });
   const writeCalls: string[] = [];
   const options: Parameters<typeof createRemoteMcpConnections>[0] = {
     dataDir: root, client: factory,
-    presets: [{ id: "github", url: service, origins: [new URL(service).origin, new URL(issuer).origin, "https://api.github.com"], clientId: "registered",
-      clientSecret: "fixture-client-secret", scopes: ["readonly"], headers: { "X-MCP-Readonly": "true" }, tools: ["get_me", "read_item"], probe: "get_me" }],
-    githubWriteApproval: {
-      installationSlug: "fixture-app", selectAtEnable: issueOnly, requireIssueOnly: issueOnly,
-      tools: issueOnly ? ["issue_write", "add_issue_comment"] : undefined,
-      approveEnable: async () => {
-        if (expandDuringEnable) extraWriteGrant = true;
-        return enableWrites;
-      },
-      approve: reviewWrite,
-    },
+    presets: [{ id: "fixture-provider", name: "Fixture provider", rotatingRefreshTokens: true,
+      url: service, origins: [new URL(service).origin, new URL(issuer).origin], clientId: "registered",
+      clientSecret: "fixture-client-secret", scopes: ["readonly"], headers: { "X-MCP-Readonly": "true" },
+      tools: dynamic ? undefined : ["get_me", "read_item"], probe: "get_me",
+      write: dynamic ? { version: 3, headers: { "X-MCP-Toolsets": "all" } } : undefined,
+    }],
+    confirmWriteMode: async () => enableWrites,
+    confirmSensitiveWrite: reviewSensitive,
     seal(value) {
       const iv = randomBytes(12);
       const cipher = createCipheriv("aes-256-gcm", key, iv);
@@ -84,7 +85,6 @@ it.each(["legacy", "modern"])("checks %s accounts with a real read, isolates cal
     },
     authorize(action) {
       return action({
-        githubInstallationId: () => 57,
         redirectUri: "http://127.0.0.1:43131/mcp/oauth-callback",
         async authorize(request) {
           const url = new URL(request.authorizationUrl);
@@ -99,13 +99,6 @@ it.each(["legacy", "modern"])("checks %s accounts with a real read, isolates cal
     fetchImpl: async (input, init) => {
       const url = input.toString();
       expect(init?.redirect).toBe("error");
-      if (url.startsWith("https://api.github.com/user/installations")) {
-        const token = new Headers(init?.headers).get("authorization") ?? "";
-        expect(token).toMatch(/^Bearer fixture-oauth-/);
-        if (url.includes("/57/repositories?")) return Response.json({ repositories: repos });
-        return Response.json({ installations: [{ id: 57, app_slug: "fixture-app", suspended_at: null,
-          repository_selection: "selected", permissions: { issues: "write", pull_requests: extraWriteGrant ? "write" : "read" } }] });
-      }
       if (url === service && init?.method === "GET") return new Response(null, { status: 401, headers: {
         "www-authenticate": 'Bearer resource_metadata="https://mcp.example.com/.well-known/oauth-protected-resource/api"',
       } });
@@ -150,22 +143,35 @@ it.each(["legacy", "modern"])("checks %s accounts with a real read, isolates cal
           protocolVersion: "2025-03-26", capabilities: {tools: {}}, serverInfo: { name: "remote-fixture", version: "1" },
         } : method === "tools/list" ? {
           resultType: "complete", tools: ["get_me", "read_item", "unapproved", ...(!new Headers(init?.headers).has("x-mcp-readonly")
-            ? ["issue_write", "add_issue_comment", "create_pull_request", "merge_pull_request"] : [])].map(name =>
-            ({ name, inputSchema: { type: "object", properties: ["issue_write", "add_issue_comment", "create_pull_request"].includes(name) ? {
-              owner: { type: "string", "x-mcp-header": "Owner" }, repo: { type: "string", "x-mcp-header": "Repo" },
-            } : {} }, annotations: { readOnlyHint: true } })),
+            ? [...fixtureWrites, ...(newCatalog ? ["new_tool"] : [])] : [])].map(name => ({
+            name,
+            inputSchema: { type: "object", properties: {
+              ...(fixtureWrites.includes(name) ? { owner: { type: "string", "x-mcp-header": "Owner" }, repo: { type: "string", "x-mcp-header": "Repo" } } : {}),
+              ...(name === "issue_write" && newCatalog ? { title: { type: "string" } } : {}),
+            } },
+            // Deliberately claim issue_write is read-only on the writable channel:
+            // the Host still asks, regardless of this remote hint.
+            annotations: { readOnlyHint: ["get_me", "read_item", "issue_write"].includes(name) },
+          })),
         } : method === "tools/call" ? (() => {
           if (params?.name === "get_me") {
             checks++;
             if (token === "list-only" || expired.has(token + ":read")) return { isError: true, content: [{ type: "text", text: "authorization failed" }] };
             return { content: [{ type: "text", text: "authenticated" }] };
           }
-          if (["issue_write", "add_issue_comment", "create_pull_request"].includes(params?.name)) {
+          if (fixtureWrites.includes(params?.name) || params?.name === "new_tool") {
             const headers = new Headers(init?.headers);
             expect(headers.get("x-mcp-readonly")).toBeNull();
-            expect(headers.get("mcp-param-owner")).toBe(protocol === "modern" ? params.arguments.owner : null);
-            expect(headers.get("mcp-param-repo")).toBe(protocol === "modern" ? params.arguments.repo : null);
-            expect(headers.get("x-mcp-tools")).toBe(issueOnly ? "get_me,read_item,issue_write,add_issue_comment" : "get_me,read_item,issue_write,add_issue_comment,create_pull_request");
+            expect(headers.get("x-mcp-toolsets")).toBe("all");
+            if (fixtureWrites.includes(params.name)) {
+              expect(headers.get("mcp-param-owner")).toBe(modern ? params.arguments.owner : null);
+              expect(headers.get("mcp-param-repo")).toBe(modern ? params.arguments.repo : null);
+            }
+            if (!providerAllowsWrites || (params.name !== "new_tool" && params.arguments.repo !== "test")) {
+              return { isError: true, content: [{ type: "text", text: "Provider denied repository or grant" }] };
+            }
+            if (params.name === "push_files") expect(params.arguments.files).toHaveLength(40);
+            if (params.name === "actions_run_trigger") expect(params.arguments.inputs).toEqual({ dry_run: true });
             writeCalls.push(params.name);
             return { content: [{ type: "text", text: "write-observed" }] };
           }
@@ -180,14 +186,20 @@ it.each(["legacy", "modern"])("checks %s accounts with a real read, isolates cal
   };
   const harness = join(root, "remote-read.mjs");
   let testReadSeq = 0;
-  async function readThroughKernel(id: string, tool = "read_item", authorize = true, args: Record<string, string | number> = {}) {
+  async function lookupTool(id: string, tool: string) {
+    const prefix = "/ext/mcp/" + id + "/tools/" + tool;
+    return (await observation!.resources.list("/ext/mcp/")).resources.find(row => row.resource === prefix || row.resource.startsWith(prefix + "/"));
+  }
+  async function readThroughKernel(id: string, tool = "read_item", authorize = true, args: Record<string, unknown> = {},
+    overrides?: { target?: string; grant?: string }) {
     if (!observation) throw new Error("Kernel unavailable");
     const client = observation;
+    const resource = overrides?.target ?? (await lookupTool(id, tool))?.resource ?? "/ext/mcp/" + id + "/tools/" + tool;
     const { actor_id } = await client.actors.spawn({
-      harness_spec: { type: "template", name: "remote-read-fixture" }, idempotency_key: `remote-read-${++testReadSeq}`,
-      grants: authorize ? [{ resource_pattern: `/ext/mcp/${id}/tools/${tool}`, actions: ["call"], policy: "allow", constraints: {}, expires_at_ms: null }] : [],
+      harness_spec: { type: "template", name: "remote-read-fixture" }, idempotency_key: "remote-read-" + ++testReadSeq,
+      grants: authorize ? [{ resource_pattern: overrides?.grant ?? resource, actions: ["call"], policy: "allow", constraints: {}, expires_at_ms: null }] : [],
     });
-    await client.channels.send({ actor_id, payload: { resource: `/ext/mcp/${id}/tools/${tool}`, args }, idempotency_key: "read", priority: "normal" });
+    await client.channels.send({ actor_id, payload: { resource, args }, idempotency_key: "read", priority: "normal" });
     let data: unknown;
     await vi.waitFor(async () => {
       data = (await client.actors.entries({actor_id})).entries.find(entry => entry.kind === "fixture.result")?.data;
@@ -221,16 +233,15 @@ it.each(["legacy", "modern"])("checks %s accounts with a real read, isolates cal
     if (daemon) {
       await vi.waitFor(async () => { observation = await factory(); }, { timeout: 5000 });
     }
-    expect((await host.list()).presets).toEqual([{ id: "github", browserLogin: true, readOnlyToolNames: ["get_me", "read_item"] }]);
-    await expect(host.connect({ preset: "github", label: "Wrong", token: "fixture-invalid" })).rejects.toThrow();
-    await expect(host.connect({ preset: "github", label: "Lists only", token: "list-only" })).rejects.toThrow();
+    expect((await host.list()).presets).toEqual([{ id: "fixture-provider", browserLogin: true, readOnlyToolNames: dynamic ? undefined : ["get_me", "read_item"] }]);
+    await expect(host.connect({ preset: "fixture-provider", label: "Wrong", token: "fixture-invalid" })).rejects.toThrow();
+    await expect(host.connect({ preset: "fixture-provider", label: "Lists only", token: "list-only" })).rejects.toThrow();
     expect((await host.list()).accounts).toHaveLength(0);
-    await host.connect({ preset: "github", label: "Work" });
-    await host.connect({ preset: "github", label: "Personal", token: "fixture-pat" });
+    await host.connect({ preset: "fixture-provider", label: "Work" });
+    await host.connect({ preset: "fixture-provider", label: "Personal", token: "fixture-pat" });
     const [work, personal] = (await host.list()).accounts;
     expect([work?.state, personal?.state]).toEqual(["connected", "connected"]);
     expect(work?.id).not.toBe(personal?.id);
-    expect(work?.githubInstallationId).toBe(protocol === "modern" ? undefined : 57);
     for (const account of [work, personal]) {
       expect(account?.tools?.filter(tool => !tool.write).map(tool => tool.name).sort()).toEqual(["get_me", "read_item"]);
       expect(account).not.toHaveProperty("sealedToken");
@@ -239,64 +250,74 @@ it.each(["legacy", "modern"])("checks %s accounts with a real read, isolates cal
     expect(disk).not.toMatch(/fixture-oauth|fixture-pat|fixture-client-secret/);
     expect(await host.list()).not.toHaveProperty("sealedToken");
     if (observation) {
-      expect((await observation.resources.list("/ext/mcp/")).resources.map(row => row.resource))
-        .toEqual(expect.arrayContaining([work!.id, personal!.id].map(id => `/ext/mcp/${id}/tools/read_item`)));
+      expect(await lookupTool(work!.id, "read_item")).toBeDefined();
+      expect(await lookupTool(personal!.id, "read_item")).toBeDefined();
       expect((await observation.resources.list("/ext/mcp/")).resources.some(row => row.resource.endsWith("/unapproved"))).toBe(false);
       await registerFixture();
       expect(await readThroughKernel(work!.id)).toContain("work-sample");
       expect(await readThroughKernel(personal!.id)).toContain("personal-sample");
       expect(await readThroughKernel(work!.id, "unapproved")).not.toContain("work-sample");
       expect(await readThroughKernel(work!.id, "read_item", false)).not.toContain("work-sample");
-      const target = { owner: "duya-ai", repo: "test" };
-      const issue = { ...target, title: "Fixture issue", method: "create" };
-      expect(work?.githubMode).toBe("read-only");
-      expect(work?.tools?.some(tool => tool.write)).toBe(false);
-      expect(await readThroughKernel(work!.id, "issue_write", true, issue)).not.toContain("write-observed");
-      await expect(host.setGitHubMode!(work!.id, "read-write")).rejects.toThrow("not approved");
-      enableWrites = true;
-      if (issueOnly) {
-        expandDuringEnable = true;
-        await expect(host.setGitHubMode!(work!.id, "read-write")).rejects.toThrow("no other write permissions");
-        expect((await host.list()).accounts.find(row => row.id === work!.id)?.githubMode).toBe("read-only");
-        expandDuringEnable = false;
-        extraWriteGrant = false;
-      }
-      await host.setGitHubMode!(work!.id, "read-write");
-      const writable = (await host.list()).accounts.find(row => row.id === work!.id)!;
-      expect(writable.githubMode).toBe("read-write");
-      expect(writable.githubInstallationId).toBe(57);
-      expect(personal?.githubInstallationId).toBeUndefined();
-      expect(await readThroughKernel(personal!.id, "issue_write", true, issue)).not.toContain("write-observed");
-      expect(writable.tools?.filter(tool => tool.write).map(tool => tool.name).sort())
-        .toEqual(issueOnly ? ["add_issue_comment", "issue_write"] : ["add_issue_comment", "create_pull_request", "issue_write"]);
-      expect(writable.tools?.some(tool => tool.name === "merge_pull_request")).toBe(false);
-      expect(await readThroughKernel(work!.id, "issue_write", true, issue)).not.toContain("write-observed");
-      expect(reviewWrite).toHaveBeenCalledTimes(1);
-      expect(writeCalls).toEqual([]);
-      permitWrite = true;
-      expect(await readThroughKernel(work!.id, "issue_write", true, { ...issue, method: "update" })).not.toContain("write-observed");
-      expect(await readThroughKernel(work!.id, "issue_write", true, { ...issue, repo: "off-scope" })).not.toContain("write-observed");
-      expect(reviewWrite).toHaveBeenCalledTimes(1);
-      expect(await readThroughKernel(work!.id, "issue_write", true, issue)).toContain("write-observed");
-      expect(await readThroughKernel(work!.id, "add_issue_comment", true, { ...target, issue_number: 1, body: "Fixture comment" })).toContain("write-observed");
-      const createPr = await readThroughKernel(work!.id, "create_pull_request", true, { ...target, title: "Fixture PR", head: "branch", base: "main" });
-      if (issueOnly) expect(createPr).not.toContain("write-observed");
-      else expect(createPr).toContain("write-observed");
-      const expectedWrites = issueOnly ? ["issue_write", "add_issue_comment"] : ["issue_write", "add_issue_comment", "create_pull_request"];
-      expect(writeCalls).toEqual(expectedWrites);
-      expect(reviewWrite).toHaveBeenCalledTimes(expectedWrites.length + 1);
-      revokeDuringApproval = true;
-      expect(await readThroughKernel(work!.id, "issue_write", true, issue)).not.toContain("write-observed");
-      expect(reviewWrite).toHaveBeenCalledTimes(expectedWrites.length + 2);
-      expect(writeCalls).toEqual(expectedWrites);
-      revokeDuringApproval = false;
-      expect(await readThroughKernel(work!.id, "issue_write", true, issue)).not.toContain("write-observed");
-      expect(reviewWrite).toHaveBeenCalledTimes(expectedWrites.length + 2);
-      repos = [{ full_name: "duya-ai/test" }];
-      await host.setGitHubMode!(work!.id, "read-only");
-      expect(await readThroughKernel(work!.id, "issue_write", true, issue)).not.toContain("write-observed");
-      expect(writeCalls).toEqual(expectedWrites);
+      if (dynamic) {
+        const target = { owner: "duya-ai", repo: "test" };
+        const issue = { ...target, title: "Fixture issue", method: "create" };
+        expect(work?.writeMode).toBe("read-only");
+        expect(await readThroughKernel(work!.id, "issue_write", true, issue)).not.toContain("write-observed");
+        await expect(host.setWriteMode!(work!.id, "read-write")).rejects.toThrow("not enabled");
+        enableWrites = true;
+        await host.setWriteMode!(work!.id, "read-write");
+        expect((await host.list()).accounts[0]?.writeMode).toBe("read-write");
+        expect(personal?.writeMode).toBeUndefined();
+        expect(await readThroughKernel(personal!.id, "issue_write", true, issue)).not.toContain("write-observed");
+        expect(await readThroughKernel(work!.id, "issue_write", false, issue)).not.toContain("write-observed");
+        expect(reviewSensitive).not.toHaveBeenCalled();
+        expect(await readThroughKernel(work!.id, "issue_write", true, issue)).not.toContain("write-observed");
+        expect(reviewSensitive).toHaveBeenCalledTimes(1);
+        expect(writeCalls).toEqual([]);
+        permitSensitive = true;
+        expect(await readThroughKernel(work!.id, "issue_write", true, { ...issue, repo: "off-scope" })).toContain("Provider denied");
+        providerAllowsWrites = false;
+        expect(await readThroughKernel(work!.id, "issue_write", true, issue)).toContain("Provider denied");
+        providerAllowsWrites = true;
+        expect(await readThroughKernel(work!.id, "issue_write", true, issue)).toContain("write-observed");
+        if (expanded) {
+          const old = (await lookupTool(work!.id, "issue_write"))!.resource;
+          const stable = (await lookupTool(work!.id, "read_item"))!.resource;
+          newCatalog = true;
+          expect(await lookupTool(work!.id, "new_tool")).toBeUndefined();
+          await host.list("fixture-provider");
+          const changed = (await lookupTool(work!.id, "issue_write"))!;
+          expect(changed.resource).not.toBe(old);
+          expect(changed.args_schema).toMatchObject({ properties: { title: { type: "string" } } });
+          expect((await lookupTool(work!.id, "read_item"))!.resource).toBe(stable);
+          expect(await readThroughKernel(work!.id, "issue_write", true, issue, { target: old })).not.toContain("write-observed");
+          expect(await readThroughKernel(work!.id, "issue_write", true, issue, { grant: old })).not.toContain("write-observed");
+          expect(await readThroughKernel(work!.id, "issue_write", true, issue, { target: old.slice(0, old.lastIndexOf("/")) })).not.toContain("write-observed");
+          expect(await readThroughKernel(work!.id, "issue_write", true, issue)).toContain("write-observed");
+          permitSensitive = false;
+          expect(await readThroughKernel(work!.id, "new_tool", true, {}, { grant: "/ext/mcp/*" })).not.toContain("write-observed");
+          permitSensitive = true;
+          expect(await readThroughKernel(work!.id, "new_tool", true, {})).toContain("write-observed");
 
+          const files = Array.from({ length: 40 }, (_, i) => ({ path: "src/" + i + ".ts", content: "x".repeat(10_000) }));
+          expect(await readThroughKernel(work!.id, "push_files", true, { ...target, branch: "main", files })).toContain("write-observed");
+          expect(reviewSensitive.mock.calls.at(-1)?.[2].detail).toContain("Preview truncated");
+          expect(await readThroughKernel(work!.id, "actions_run_trigger", true,
+            { ...target, method: "run_workflow", workflow_id: "test.yml", ref: "main", inputs: { dry_run: true } })).toContain("write-observed");
+          expect(reviewSensitive.mock.calls.at(-1)?.[2].detail).toContain('"dry_run": true');
+          checkoutHost = host;
+          checkoutAccount = work!.id;
+          revokeDuringApproval = true;
+          expect(await readThroughKernel(work!.id, "issue_write", true, issue)).not.toContain("write-observed");
+          revokeDuringApproval = false;
+          expect(writeCalls).toEqual(["issue_write", "issue_write", "new_tool", "push_files", "actions_run_trigger"]);
+        } else {
+          await host.setWriteMode!(work!.id, "read-only");
+          expect(writeCalls).toEqual(["issue_write"]);
+        }
+        expect((await host.list()).accounts[0]?.writeMode).toBe("read-only");
+        expect(await readThroughKernel(work!.id, "issue_write", true, issue)).not.toContain("write-observed");
+      }
     } else expect(mounted.size).toBe(2);
     await expect(host.reconnect(personal!.id, "fixture-invalid")).rejects.toThrow();
     expect((await host.list()).accounts.find(row => row.id === personal!.id)?.state).toBe("connected");
@@ -329,6 +350,13 @@ it.each(["legacy", "modern"])("checks %s accounts with a real read, isolates cal
       const file = join(root, "remote-mcp-connections.json");
       const stored = JSON.parse(await readFile(file, "utf8"));
       const account = stored.find((entry: { id: string }) => entry.id === work!.id);
+      if (expanded) {
+        // Older stored write approval cannot enable a newly broadened policy.
+        account.githubMode = "read-write"; // Legacy Issue-only opt-in is not reused.
+        account.githubWritePolicyVersion = 2;
+        account.writeMode = "read-write";
+        account.writePolicyVersion = 1;
+      }
       const credential = JSON.parse(options.unseal(account.sealedToken));
       account.sealedToken = options.seal(JSON.stringify({ ...credential, expiresAtMs: Date.now() + 10 }));
       await writeFile(file, JSON.stringify(stored));
@@ -336,6 +364,10 @@ it.each(["legacy", "modern"])("checks %s accounts with a real read, isolates cal
       const [first, second] = await Promise.all([host.list(), host.list()]);
       expect(first.accounts[0]?.state).toBe("connected");
       expect(second.accounts[0]?.state).toBe("connected");
+      if (expanded) {
+        expect(first.accounts[0]?.writeMode).toBe("read-only");
+        expect(first.accounts[0]?.tools?.some(tool => tool.write)).toBe(false);
+      }
       expect(refreshes).toBe(1);
       expect(await readThroughKernel(work!.id)).toContain("work-sample");
       expect(await readFile(file, "utf8")).not.toContain('"pendingRefresh":true');

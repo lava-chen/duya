@@ -76,6 +76,7 @@ export * from "./wire/artifacts.js";
 export * from "./wire/conversation.js";
 export * from "./wire/interaction.js";
 export * from "./wire/mcp-install.js";
+export { isCodingModelContextEntryKind } from "./wire/model-context.js";
 
 export * from "./wire/commands.js";
 export { CODING_MCP_INSTALL_KIND, parseMcpInstallProposal } from "./wire/mcp-install.js";

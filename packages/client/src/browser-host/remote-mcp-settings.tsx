@@ -24,6 +24,17 @@ export function RemoteMcpSettings({ port, zh, revision, onChanged, onlyPreset, i
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [listError, setListError] = useState(false);
+  const [refreshState, setRefreshState] = useState<"busy" | "failed">();
+  const refreshTools = async () => {
+    if (refreshState === "busy") return;
+    setRefreshState("busy");
+    try {
+      const result = await port.list(onlyPreset);
+      if (alive.current) { setInventory(result); setRefreshState(undefined); }
+    } catch {
+      if (alive.current) setRefreshState("failed");
+    }
+  };
   useEffect(() => {
     let live = true;
     void port.list().then(result => { if (live) { setInventory(result); setListError(false); } }, () => {
@@ -60,17 +71,9 @@ export function RemoteMcpSettings({ port, zh, revision, onChanged, onlyPreset, i
             ? t("Another Duya process owns these connections.", "另一个 Duya 进程正在管理这些连接。")
             : message.includes("EADDRINUSE")
             ? t("Another sign-in is using the local callback port. Close that Duya window and retry.", "另一个登录流程占用了本地回调端口。关闭对应的 Duya 窗口后重试。")
-            : message.includes("GitHub Issue-only pilot requires")
-              ? t("This installation grants more than Issue writes, or is missing Issues write. Duya left it read-only. An app administrator must adjust the grants before you can enable writes.", "此安装授予了 Issue 之外的写权限，或尚未授予 Issue 写权限。Duya 已保持只读，请联系 App 管理员调整授权。")
-            : message.includes("Multiple eligible GitHub installations")
-              ? t("More than one GitHub installation is eligible. This version cannot select one safely.", "找到了多个符合条件的 GitHub 安装，当前版本无法安全地自动选定。")
-            : message.includes("Install the Duya GitHub App on selected repositories")
-              ? t("Install the official GitHub App on selected repositories and approve Issues write first.", "请先在 GitHub 仅为选中的仓库安装官方 App，并批准 Issues 写入。")
-            : message.includes("GitHub write access was not approved")
-              ? t("Write access wasn’t enabled. Bring Duya to the front and confirm the prompt.", "写入权限未启用。请把 Duya 切到前台并确认提示。")
-              : message.includes("Invalid GitHub write scope")
-                ? t("Enter up to 16 repositories in owner/repo format.", "请输入最多 16 个 owner/repo 格式的仓库。")
-                : t("Couldn’t complete this connection. Try again, or install without connecting.", "连接未完成。可以重试，或先安装后连接。"));
+            : message.includes("Connector writes were not enabled")
+              ? t("Write access was not enabled.", "未启用写入权限。")
+              : t("Couldn’t complete this connection. Try again, or install without connecting.", "连接未完成。可以重试，或先安装后连接。"));
     } finally { operation.current = false; setBusy(false); }
   };
   const status = (account: RemoteMcpAccount) => account.state === "connected" ? t("Connected", "已连接")
@@ -83,7 +86,7 @@ export function RemoteMcpSettings({ port, zh, revision, onChanged, onlyPreset, i
   const connected = accounts.filter(row => row.state === "connected");
   const availableTools = [...new Map(connected.flatMap(row => row.tools ?? [])
     .map(tool => [tool.name, tool] as const)).values()].sort((a, b) => a.name.localeCompare(b.name));
-  const hasWrites = availableTools.some(tool => tool.write);
+  const hasWrites = connected.some(account => account.writeMode === "read-write");
   const previewTools: RemoteMcpTool[] = connected.length ? [] : (presets[0]?.readOnlyToolNames ?? []).map(name => ({ name }));
   const displayedTools = connected.length ? availableTools : previewTools;
   const defaultLabel = (id: string) => {
@@ -138,6 +141,12 @@ export function RemoteMcpSettings({ port, zh, revision, onChanged, onlyPreset, i
       </> : <p role="status" className="duya-settings-description">{!inventory && !listError
         ? t("Loading tools…", "正在加载工具…") : connected.length ? t("No tools are currently available.", "当前没有可用工具。")
           : t("Connect an account to see its available tools.", "连接账户后即可查看可用工具。")}</p>)}
+      {panel === "tools" && connected.length > 0 && <>
+        <Button disabled={refreshState === "busy"} onClick={() => void refreshTools()}>
+          {refreshState === "busy" ? t("Refreshing…", "正在刷新…") : t("Refresh tools", "刷新工具")}
+        </Button>
+        {refreshState === "failed" && <p role="alert">{t("Couldn’t refresh the tool list.", "无法刷新工具列表。")}</p>}
+      </>}
       {panel === "tools" && !connected.length && <Button onClick={() => setPanel("accounts")}>{t("Manage accounts", "管理账户")}</Button>}
       {panel === "accounts" && <div className="duya-hub-list">
         {accounts.map(row => <PluginHubItem key={row.id} title={row.label} status={status(row)}
@@ -154,10 +163,10 @@ export function RemoteMcpSettings({ port, zh, revision, onChanged, onlyPreset, i
           : t("This connection is unavailable on this host.", "此宿主不支持该连接。")}</p>}
       </div>}
       {panel === "permissions" && <SettingsGroup>
-        <p className="duya-settings-description">{t("GitHub authorization controls repository access. Duya still applies the current session’s approval rules.", "可访问的仓库取决于 GitHub 授权；调用工具仍遵循当前会话的审批规则。")}</p>
-        <SettingsRow title={hasWrites ? t("Writes require approval", "写入需逐次确认") : t("Read-only tools", "仅限只读工具")}
+        <p className="duya-settings-description">{t(`${appName} controls account access. Duya still applies the current session’s approval rules.`, `访问范围由 ${appName} 授权决定；调用工具遵循当前会话的审批规则。`)}</p>
+        <SettingsRow title={hasWrites ? t("Read-write mode", "读写模式") : t("Read-only tools", "仅限只读工具")}
           description={hasWrites
-            ? t("Writes are limited to the repositories enabled on each account.", "仅可写入对应账号已启用的仓库。")
+            ? t("Writes are limited by the provider grants for that account.", "写入范围取决于服务方为该账号授予的权限。")
             : t("No write tools are currently exposed.", "当前没有开放写入工具。")}
           control={<Icon name="check" />} />
       </SettingsGroup>}
@@ -173,7 +182,7 @@ export function RemoteMcpSettings({ port, zh, revision, onChanged, onlyPreset, i
         </p>}
         {accounts.length > 0 && !installing && <label>{t("Account label (optional)", "账号标签（选填）")}<Input value={label} maxLength={80}
           placeholder={defaultLabel(preset)} disabled={busy} onChange={event => setLabel(event.currentTarget.value)} /></label>}
-        {busy && <p role="status">{t("Waiting for GitHub authorization…", "正在等待 GitHub 授权…")}</p>}
+        {busy && <p role="status">{t(`Waiting for ${appName} authorization…`, `正在等待 ${appName} 授权…`)}</p>}
         {!browserLogin && <p className="duya-settings-description">
           {t("Browser sign-in is unavailable in this Duya installation.", "当前 Duya 不支持浏览器授权。")}
         </p>}
@@ -199,12 +208,12 @@ export function RemoteMcpSettings({ port, zh, revision, onChanged, onlyPreset, i
         {detail.auth === "pat" && <SettingsRow title={t("Check connection", "检查连接")}
           control={<Button disabled={busy} onClick={() => void onAction(() => port.reconnect(detail.id))}>{t("Check now", "立即检查")}</Button>} />}
       </SettingsGroup>
-      {detail.githubMode && port.setGitHubMode && <SettingsGroup>
-        <SettingsRow title={detail.githubMode === "read-write" ? t("Issue write enabled", "已启用 Issue 写入") : t("Read only", "只读模式")}
-          description={t("GitHub manages repository access. Duya asks before each write.", "仓库范围由 GitHub 管理。Duya 每次写入前都会确认。")}
+      {detail.writeMode && port.setWriteMode && <SettingsGroup>
+        <SettingsRow title={detail.writeMode === "read-write" ? t("Repository writes enabled", "已启用仓库写入") : t("Read only", "只读模式")}
+          description={t("The provider controls account access. Session permissions still apply. Calls in read-write mode require confirmation.", "服务方管理账号访问范围。会话权限仍然有效；读写模式下每次调用都需要确认。")}
           control={<Button disabled={busy} onClick={() => void onAction(() =>
-            port.setGitHubMode!(detail.id, detail.githubMode === "read-write" ? "read-only" : "read-write"))}>
-            {detail.githubMode === "read-write" ? t("Switch to read only", "切换为只读") : t("Enable Issue writes", "启用 Issue 写入")}
+            port.setWriteMode!(detail.id, detail.writeMode === "read-write" ? "read-only" : "read-write"))}>
+            {detail.writeMode === "read-write" ? t("Switch to read only", "切换为只读") : t("Enable repository writes", "启用仓库写入")}
           </Button>} />
       </SettingsGroup>}
       {detail.auth === "pat" && <form className="duya-settings-fields" onSubmit={event => {

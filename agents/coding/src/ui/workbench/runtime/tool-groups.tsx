@@ -2,8 +2,7 @@ import { displayViewImageResult, VIEW_IMAGE_TOOL } from "../../../presentation/i
 import React from "react";
 import { AnsiOutput, ToolTimelineGroup, ToolTimelineItem } from "@duya/ui/agent";
 import type { StateEntryRecord } from "@duya-ai/protocol";
-import { isConversationEntryData, type ConversationToolResultEntry } from "../../../protocol.js";
-import { isCodingModelContextEntryKind } from "../../../wire/model-context.js";
+import { isCodingModelContextEntryKind, isConversationEntryData, type ConversationToolResultEntry } from "../../../protocol.js";
 import type { EphemeralCallState } from "../../../presentation/projection";
 import type { UiRenderContext } from "../../extensions/rendering";
 import styles from "./tool-groups.module.css";

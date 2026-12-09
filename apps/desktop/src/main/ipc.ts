@@ -78,7 +78,7 @@ export function registerHostIpc(current: () => BrowserWindow | undefined, kernel
     if (typeof id !== "string" || typeof version !== "string") throw new Error("Invalid marketplace selection");
     return localMarketplace().install(id, version);
   });
-  handle(ipc.remoteMcpList, () => remote.list());
+  handle(ipc.remoteMcpList, preset => remote.list(typeof preset === "string" ? preset : undefined));
   handle(ipc.remoteMcpConnect, (value) => {
     const input = value as Record<string, unknown> | null;
     if (!input || typeof input.preset !== "string" || typeof input.label !== "string" ||
@@ -93,9 +93,9 @@ export function registerHostIpc(current: () => BrowserWindow | undefined, kernel
     if (token !== undefined && typeof token !== "string") throw new Error("Invalid replacement token.");
     return remote.reconnect(connectionId(id), token);
   });
-  handle(ipc.remoteMcpSetGitHubMode, (id, mode) => {
-    if (mode !== "read-only" && mode !== "read-write") throw new Error("Invalid GitHub account mode.");
-    return remote.setGitHubMode!(connectionId(id), mode);
+  handle(ipc.remoteMcpSetWriteMode, (id, mode) => {
+    if (mode !== "read-only" && mode !== "read-write") throw new Error("Invalid MCP account write mode.");
+    return remote.setWriteMode!(connectionId(id), mode);
   });
   handle(ipc.remoteMcpDisconnect, id => remote.disconnect(connectionId(id)));
   handle(ipc.endpoint, async () => {

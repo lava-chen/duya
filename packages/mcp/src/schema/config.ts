@@ -51,6 +51,8 @@ export interface McpServerConfig {
   trustReadOnlyHints?: boolean;
   /** Host-only capability policy: expose exactly these tool names, no prompts or resources. */
   restrictToTools?: readonly string[];
+  /** Host-only: publish only discovered tools and bind exact grants to each live definition. */
+  connectorToolMode?: "read-only" | "read-write";
   /** A host-approved, zero-argument read required before advertising this connector. */
   readinessProbeTool?: string;
   /**

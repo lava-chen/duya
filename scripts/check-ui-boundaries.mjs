@@ -19,6 +19,7 @@ const visualDependencies = new Set([
   "react-markdown",
   "remark-gfm",
   "remark-math",
+  "remark-cjk-friendly/parseOnly", // Browser-only Markdown parsing for CJK emphasis.
   "rehype-katex",
 ]);
 
