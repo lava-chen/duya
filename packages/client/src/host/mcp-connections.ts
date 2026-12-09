@@ -388,6 +388,10 @@ export function createRemoteMcpConnections(options: Options): RemoteMcpPort & { 
         installationId = await verifyGitHubInstallation(safeFetch(presets.get("github")!), token, approval.installationSlug,
           installationId, undefined, undefined, approval.requireIssueOnly);
         if (!await approval.approveEnable(row.label)) throw new Error("GitHub write access was not approved.");
+        // Permission approval can outlive the GitHub installation grant.
+        const currentToken = await binding.coordinator.resolveAccessToken(binding.config);
+        await verifyGitHubInstallation(safeFetch(presets.get("github")!), currentToken, approval.installationSlug,
+          installationId, undefined, undefined, approval.requireIssueOnly);
       }
       const persistMode = (nextMode: "read-only" | "read-write") => {
         const task = tokenWrites.then(() => {

@@ -39,7 +39,8 @@ export async function verifyGitHubInstallation(
   const selected = (row: Page) => row.app_slug === slug && row.suspended_at === null && row.repository_selection === "selected";
   const issueOnly = (row: Page) => {
     const grants = row.permissions as Page | undefined;
-    return grants?.issues === "write" && Object.entries(grants).every(([key, value]) => key === "issues" || value !== "write");
+    return grants?.issues === "write" &&
+      Object.entries(grants).every(([key, value]) => key === "issues" || value === "read" || value === "none");
   };
   let installation = await find("/user/installations", "installations", row =>
     isGitHubInstallationId(row.id) && selected(row) &&

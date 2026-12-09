@@ -61,7 +61,7 @@ export function RemoteMcpSettings({ port, zh, revision, onChanged, onlyPreset, i
             : message.includes("EADDRINUSE")
             ? t("Another sign-in is using the local callback port. Close that Duya window and retry.", "另一个登录流程占用了本地回调端口。关闭对应的 Duya 窗口后重试。")
             : message.includes("GitHub Issue-only pilot requires")
-              ? t("Keep the GitHub App’s Issues permission writable and remove other write permissions before turning this on.", "开启前请只保留 GitHub App 的 Issues 写权限，其他项目不要设为可写。")
+              ? t("This installation grants more than Issue writes, or is missing Issues write. Duya left it read-only. An app administrator must adjust the grants before you can enable writes.", "此安装授予了 Issue 之外的写权限，或尚未授予 Issue 写权限。Duya 已保持只读，请联系 App 管理员调整授权。")
             : message.includes("Multiple eligible GitHub installations")
               ? t("More than one GitHub installation is eligible. This version cannot select one safely.", "找到了多个符合条件的 GitHub 安装，当前版本无法安全地自动选定。")
             : message.includes("Install the Duya GitHub App on selected repositories")

@@ -46,6 +46,9 @@ it.each(["legacy", "modern"])("checks %s accounts with a real read, isolates cal
   const seenRequests: string[] = [];
   const key = randomBytes(32);
   let enableWrites = false;
+  const issueOnly = protocol === "modern";
+  let extraWriteGrant = !issueOnly;
+  let expandDuringEnable = false;
   let permitWrite = false;
   let revokeDuringApproval = false;
   let repos = [{ full_name: "duya-ai/test" }];
@@ -58,7 +61,15 @@ it.each(["legacy", "modern"])("checks %s accounts with a real read, isolates cal
     dataDir: root, client: factory,
     presets: [{ id: "github", url: service, origins: [new URL(service).origin, new URL(issuer).origin, "https://api.github.com"], clientId: "registered",
       clientSecret: "fixture-client-secret", scopes: ["readonly"], headers: { "X-MCP-Readonly": "true" }, tools: ["get_me", "read_item"], probe: "get_me" }],
-    githubWriteApproval: { installationSlug: "fixture-app", selectAtEnable: protocol === "modern", approveEnable: async () => enableWrites, approve: reviewWrite },
+    githubWriteApproval: {
+      installationSlug: "fixture-app", selectAtEnable: issueOnly, requireIssueOnly: issueOnly,
+      tools: issueOnly ? ["issue_write", "add_issue_comment"] : undefined,
+      approveEnable: async () => {
+        if (expandDuringEnable) extraWriteGrant = true;
+        return enableWrites;
+      },
+      approve: reviewWrite,
+    },
     seal(value) {
       const iv = randomBytes(12);
       const cipher = createCipheriv("aes-256-gcm", key, iv);
@@ -93,7 +104,7 @@ it.each(["legacy", "modern"])("checks %s accounts with a real read, isolates cal
         expect(token).toMatch(/^Bearer fixture-oauth-/);
         if (url.includes("/57/repositories?")) return Response.json({ repositories: repos });
         return Response.json({ installations: [{ id: 57, app_slug: "fixture-app", suspended_at: null,
-          repository_selection: "selected", permissions: { issues: "write", pull_requests: "write" } }] });
+          repository_selection: "selected", permissions: { issues: "write", pull_requests: extraWriteGrant ? "write" : "read" } }] });
       }
       if (url === service && init?.method === "GET") return new Response(null, { status: 401, headers: {
         "www-authenticate": 'Bearer resource_metadata="https://mcp.example.com/.well-known/oauth-protected-resource/api"',
@@ -154,7 +165,7 @@ it.each(["legacy", "modern"])("checks %s accounts with a real read, isolates cal
             expect(headers.get("x-mcp-readonly")).toBeNull();
             expect(headers.get("mcp-param-owner")).toBe(protocol === "modern" ? params.arguments.owner : null);
             expect(headers.get("mcp-param-repo")).toBe(protocol === "modern" ? params.arguments.repo : null);
-            expect(headers.get("x-mcp-tools")).toBe("get_me,read_item,issue_write,add_issue_comment,create_pull_request");
+            expect(headers.get("x-mcp-tools")).toBe(issueOnly ? "get_me,read_item,issue_write,add_issue_comment" : "get_me,read_item,issue_write,add_issue_comment,create_pull_request");
             writeCalls.push(params.name);
             return { content: [{ type: "text", text: "write-observed" }] };
           }
@@ -243,15 +254,21 @@ it.each(["legacy", "modern"])("checks %s accounts with a real read, isolates cal
       expect(await readThroughKernel(work!.id, "issue_write", true, issue)).not.toContain("write-observed");
       await expect(host.setGitHubMode!(work!.id, "read-write")).rejects.toThrow("not approved");
       enableWrites = true;
+      if (issueOnly) {
+        expandDuringEnable = true;
+        await expect(host.setGitHubMode!(work!.id, "read-write")).rejects.toThrow("no other write permissions");
+        expect((await host.list()).accounts.find(row => row.id === work!.id)?.githubMode).toBe("read-only");
+        expandDuringEnable = false;
+        extraWriteGrant = false;
+      }
       await host.setGitHubMode!(work!.id, "read-write");
       const writable = (await host.list()).accounts.find(row => row.id === work!.id)!;
       expect(writable.githubMode).toBe("read-write");
       expect(writable.githubInstallationId).toBe(57);
-      expect(writable.githubInstallationId).toBe(57);
       expect(personal?.githubInstallationId).toBeUndefined();
       expect(await readThroughKernel(personal!.id, "issue_write", true, issue)).not.toContain("write-observed");
       expect(writable.tools?.filter(tool => tool.write).map(tool => tool.name).sort())
-        .toEqual(["add_issue_comment", "create_pull_request", "issue_write"]);
+        .toEqual(issueOnly ? ["add_issue_comment", "issue_write"] : ["add_issue_comment", "create_pull_request", "issue_write"]);
       expect(writable.tools?.some(tool => tool.name === "merge_pull_request")).toBe(false);
       expect(await readThroughKernel(work!.id, "issue_write", true, issue)).not.toContain("write-observed");
       expect(reviewWrite).toHaveBeenCalledTimes(1);
@@ -262,20 +279,23 @@ it.each(["legacy", "modern"])("checks %s accounts with a real read, isolates cal
       expect(reviewWrite).toHaveBeenCalledTimes(1);
       expect(await readThroughKernel(work!.id, "issue_write", true, issue)).toContain("write-observed");
       expect(await readThroughKernel(work!.id, "add_issue_comment", true, { ...target, issue_number: 1, body: "Fixture comment" })).toContain("write-observed");
-      expect(await readThroughKernel(work!.id, "create_pull_request", true, { ...target, title: "Fixture PR", head: "branch", base: "main" })).toContain("write-observed");
-      expect(writeCalls).toEqual(["issue_write", "add_issue_comment", "create_pull_request"]);
-      expect(reviewWrite).toHaveBeenCalledTimes(4);
+      const createPr = await readThroughKernel(work!.id, "create_pull_request", true, { ...target, title: "Fixture PR", head: "branch", base: "main" });
+      if (issueOnly) expect(createPr).not.toContain("write-observed");
+      else expect(createPr).toContain("write-observed");
+      const expectedWrites = issueOnly ? ["issue_write", "add_issue_comment"] : ["issue_write", "add_issue_comment", "create_pull_request"];
+      expect(writeCalls).toEqual(expectedWrites);
+      expect(reviewWrite).toHaveBeenCalledTimes(expectedWrites.length + 1);
       revokeDuringApproval = true;
       expect(await readThroughKernel(work!.id, "issue_write", true, issue)).not.toContain("write-observed");
-      expect(reviewWrite).toHaveBeenCalledTimes(5);
-      expect(writeCalls).toHaveLength(3);
+      expect(reviewWrite).toHaveBeenCalledTimes(expectedWrites.length + 2);
+      expect(writeCalls).toEqual(expectedWrites);
       revokeDuringApproval = false;
       expect(await readThroughKernel(work!.id, "issue_write", true, issue)).not.toContain("write-observed");
-      expect(reviewWrite).toHaveBeenCalledTimes(5);
+      expect(reviewWrite).toHaveBeenCalledTimes(expectedWrites.length + 2);
       repos = [{ full_name: "duya-ai/test" }];
       await host.setGitHubMode!(work!.id, "read-only");
       expect(await readThroughKernel(work!.id, "issue_write", true, issue)).not.toContain("write-observed");
-      expect(writeCalls).toHaveLength(3);
+      expect(writeCalls).toEqual(expectedWrites);
 
     } else expect(mounted.size).toBe(2);
     await expect(host.reconnect(personal!.id, "fixture-invalid")).rejects.toThrow();

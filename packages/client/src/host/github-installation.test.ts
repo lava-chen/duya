@@ -55,3 +55,9 @@ test("does not guess between multiple eligible GitHub installations", async () =
     .rejects.toThrow("Multiple eligible");
   expect(fetcher).toHaveBeenCalledTimes(1);
 });
+
+test.each(["admin", "unexpected", "write"])("denies a non-Issue %s grant even for a previously bound account", async grant => {
+  const expanded = { ...install, permissions: { ...install.permissions, contents: grant } };
+  await expect(verifyGitHubInstallation(fixture(expanded), token, "lab", 57, undefined, target, true))
+    .rejects.toThrow("no other write permissions");
+});
