@@ -6,6 +6,7 @@ import {
 import type { ChannelMessage, JsonValue, UserJournalEventDraft } from "@duya-ai/protocol";
 import { COORDINATOR_PROTOCOL_ID } from "../protocol.js";
 import { actionsByName, event, jobEvent, modelTools, PendingApproval, sendAgent } from "./native-tools.js";
+import { changeProjectConstraints } from "./project-constraints.js";
 import { j, object, restoreProject, spec, type Project } from "./project-store.js";
 
 const SYSTEM = [
@@ -49,7 +50,7 @@ async function routeInput(msg: ChannelMessage, rt: CodingRuntime) {
     const target = spec.agent.safeParse(payload.actor_id);
     if (text.success && target.success) {
       try {
-        await sendAgent(rt.kernel,project,target.data,text.data,keyFor(`direct:${msg.seq}`),events);
+        await sendAgent(rt.kernel,project,target.data,text.data,keyFor(`direct:${msg.seq}`),events,msg.created_at_ms);
       } catch (err) {
         events.push(event("coordinator.notice",{message:`Could not send to agent: ${errorText(err)}`}));
       }
@@ -63,6 +64,16 @@ async function routeInput(msg: ChannelMessage, rt: CodingRuntime) {
       : payload.kind === "project.start" ? payload.goal : payload.text;
     const text = spec.text.safeParse(content);
     if (!text.success) { await rt.commit({ackedSeqs:[msg.seq]}); return null; }
+    const constraint = msg.priority === "normal"
+      ? changeProjectConstraints(project.constraints,text.data,msg.seq,msg.created_at_ms) : undefined;
+    if (constraint) {
+      if (constraint.ledger) project.constraints = constraint.ledger;
+      events.push(event("coordinator.user_message",{message:text.data,project_id:project.projectId}),
+        event("coordinator.reply",{message:constraint.message,project_id:project.projectId,source:"project_constraint"}));
+      if (constraint.changed) events.push(event("coordinator.constraint.updated",constraint.changed));
+      await rt.commit({controlState:withProject(rt,project),events,ackedSeqs:[msg.seq]});
+      return null;
+    }
     project.needsVisibleReply = true;
     project.waitingForAnswer = false;
     delete project.summary;

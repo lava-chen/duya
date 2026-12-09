@@ -1,3 +1,4 @@
+import { isProjectConstraintCommand } from "../engine/project-constraints.js";
 import type { ActorRecord, JournalEvent, TrapRecord } from "@duya-ai/protocol";
 import type {
   ChildPeekRequest,
@@ -205,6 +206,7 @@ export function createCoordinatorProtocolExtension(): TuiProtocolExtension<Coord
     id: "builtin.protocol.coordinator",
     order: 10,
     slashCommands: [
+      { id: "constraint", argument: "<set|remove|list>", description: "Manage temporary constraints for future assignments" },
       { id: "tasks", description: "Switch right inspector to Tasks tab" },
       { id: "outputs", description: "Show Agents or legacy workflow outputs" },
       { id: "memory", description: "Show project documents or legacy context" },
@@ -590,7 +592,7 @@ export function createCoordinatorProtocolExtension(): TuiProtocolExtension<Coord
         return true;
       }
 
-      if (trimmed.startsWith("/")) {
+      if (trimmed.startsWith("/") && !isProjectConstraintCommand(trimmed)) {
         return false;
       }
 
