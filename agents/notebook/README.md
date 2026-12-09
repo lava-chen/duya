@@ -16,7 +16,7 @@ In the local Desktop workbench, open the note and click the sparkle icon. Select
 
 For a host that cannot create local sessions, use a provisioned Notebook actor:
 
-1. In the host's model settings, configure tool-capable profiles named `notebook-fast` (low latency) and `notebook-slow` (semantic review). These can point to local or remote providers. There is no automatic fallback to a different profile.
+1. Add an enabled, tool-capable model in **Settings → Models**. In **Settings → Plugins → Notebook → Notebook models**, choose a model for writing assistance, optionally select a different one for full review, and save. You can also pick models from a note. Saving the preference does not send note content or change an already enabled session; grant consent in the note before using AI. There is no automatic fallback to a different profile.
 2. Connect Notebook to that Kernel. A host that permits local sessions can start a registered `duya-notebook` template. For an externally managed Kernel, start a session once from the source checkout:
 
    ```sh

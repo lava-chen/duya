@@ -1356,7 +1356,7 @@ export function NotebookView({ host }: { host: HostContext }) {
         {legacy && topBar}
 
         {confirmModel && noteId && <NotebookModelSelectionPanel key={noteId} config={modelPickerConfig}
-          current={modelSelection} active={modelEnabled} zh={zh} onDisable={disableModel}
+          current={modelEnabled ? modelSelection : undefined} active={modelEnabled} zh={zh} onDisable={disableModel}
           onDismiss={() => setConfirmModel(false)} onApply={models => {
             setConfirmModel(false);
             if (modelEnabled && models?.fast === modelSelection?.fast && models?.slow === modelSelection?.slow) return;

@@ -6,7 +6,13 @@ import { join } from "node:path";
 import { createServer } from "vite";
 import { chromium } from "playwright";
 
-const origin = await createServer({ configFile: false, server: { host: "127.0.0.1", port: 0, watch: null }, logLevel: "error" });
+const fixture = "agents/notebook/tests/eval/fixtures/writing-browser.html";
+const origin = await createServer({
+  configFile: false,
+  optimizeDeps: { entries: [fixture] },
+  server: { host: "127.0.0.1", port: 0, watch: null },
+  logLevel: "error",
+});
 await origin.listen();
 const { port } = origin.httpServer.address();
 const screenshots = process.env.NOTEBOOK_SCREENSHOTS;
@@ -29,7 +35,7 @@ try {
     const button = (name, exact = true) => page.getByRole("button", { name, exact });
     const source = () => page.evaluate(() => window.fixture.source());
     const before = "# 水文笔记\n\n这里开始写作。\n";
-    await page.goto(`http://127.0.0.1:${port}/agents/notebook/tests/eval/fixtures/writing-browser.html?theme=${theme}${hosted ? "&hosted" : ""}`);
+    await page.goto(`http://127.0.0.1:${port}/${fixture}?theme=${theme}${hosted ? "&hosted" : ""}`);
     await button("打开文件夹作为笔记库").waitFor();
     await capture("01-start");
     await button("打开文件夹作为笔记库").click();
@@ -52,6 +58,12 @@ try {
       assert(tabBounds.width > 40, "leave room for the active tab at narrow desktop widths");
       await header.getByRole("button", { name: "设置", exact: true }).click();
       assert.equal(await tabs.isVisible(), false);
+      const notebookSettings = page.getByRole("region", { name: "Notebook 模型" });
+      await notebookSettings.getByRole("combobox", { name: "写作辅助模型" }).selectOption("existing-writing");
+      await notebookSettings.getByRole("button", { name: "保存", exact: true }).click();
+      await notebookSettings.getByRole("button", { name: "已保存" }).waitFor();
+      assert.equal(await page.evaluate(() => window.fixture.modelOpens), 0);
+      await capture("02-notebook-model-settings");
       await header.getByRole("button", { name: "设置", exact: true }).click();
       assert.equal(await tabs.getByRole("tab", { name: "Draft" }).getAttribute("aria-selected"), "true");
       await tabs.getByRole("tab", { name: "Draft" }).press("Control+n");
@@ -165,7 +177,8 @@ try {
     await page.getByRole("tab", { name: "Reference", exact: true }).click();
     await button("Notebook 模型").click();
     const model = page.getByRole("combobox", { name: "模型", exact: true });
-    await model.selectOption("existing-writing");
+    if (hosted) assert.equal(await model.inputValue(), "existing-writing");
+    else await model.selectOption("existing-writing");
     assert.equal(await page.evaluate(() => window.fixture.auditRequests), 0);
     await button("同意并启用").click();
     await page.waitForFunction(() => window.fixture.modelOpens > 0);
