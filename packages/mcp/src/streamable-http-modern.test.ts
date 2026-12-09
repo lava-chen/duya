@@ -89,6 +89,45 @@ describe("Streamable HTTP 2026-07-28", () => {
     expect(captured.some((p) => p.method === "DELETE")).toBe(false);
   });
 
+  it("mirrors discovered tool parameters without including unannotated data", async () => {
+    const captured: CapturedPost[] = [];
+    let repoHeader = "Repo";
+    const transport = makeTransport((post) => {
+      if (post.body.method === "server/discover") {
+        return jsonResponse({ jsonrpc: "2.0", id: post.body.id, result: DISCOVER_OK });
+      }
+      if (post.body.method === "tools/list") {
+        return jsonResponse({ jsonrpc: "2.0", id: post.body.id, result: { resultType: "complete", tools: [{
+          name: "issue_write", inputSchema: { type: "object", properties: {
+            owner: { type: "string", "x-mcp-header": "Owner" },
+            repo: { type: "string", "x-mcp-header": repoHeader },
+            body: { type: "string" },
+            opts: { type: "object", properties: {
+              enabled: { type: "boolean", "x-mcp-header": "Enabled" },
+              number: { type: "integer", "x-mcp-header": "Number" },
+            } },
+          } },
+        }] } });
+      }
+      const args = post.body.params?.arguments as Record<string, unknown>;
+      expect(post.headers["mcp-param-owner"]).toBe(args.owner);
+      expect(post.headers["mcp-param-repo"]).toMatch(/^=\?base64\?/);
+      expect(post.headers["mcp-param-number"]).toBe("42");
+      expect(post.headers["mcp-param-enabled"]).toBeUndefined();
+      expect(post.headers["mcp-param-body"]).toBeUndefined();
+      return jsonResponse({ jsonrpc: "2.0", id: post.body.id, result: { resultType: "complete", content: [] } });
+    }, captured);
+    const session = new McpClientSession({ serverId: "http-srv", transport });
+    await session.connect();
+    await session.discoverCatalog();
+    await session.callTool("issue_write", { owner: "org", repo: "测试", body: "issue body", opts: { number: 42, enabled: null } });
+    repoHeader = "OWNER"; // Case-insensitive duplicate, from a refreshed server catalog.
+    await session.listAllTools();
+    await expect(session.callTool("issue_write", { owner: "org", repo: "repo" })).rejects.toThrow("tool parameter header");
+    expect(captured.filter(p => p.body.method === "tools/call")).toHaveLength(1);
+    await session.close();
+  });
+
   it("base64-encodes a header-unsafe tool name with the sentinel", async () => {
     const captured: CapturedPost[] = [];
     const transport = makeTransport((post) => {

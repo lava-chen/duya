@@ -140,7 +140,9 @@ it.each(["legacy", "modern"])("checks %s accounts with a real read, isolates cal
         } : method === "tools/list" ? {
           resultType: "complete", tools: ["get_me", "read_item", "unapproved", ...(!new Headers(init?.headers).has("x-mcp-readonly")
             ? ["issue_write", "add_issue_comment", "create_pull_request", "merge_pull_request"] : [])].map(name =>
-            ({ name, inputSchema: { type: "object" }, annotations: { readOnlyHint: true } })),
+            ({ name, inputSchema: { type: "object", properties: ["issue_write", "add_issue_comment", "create_pull_request"].includes(name) ? {
+              owner: { type: "string", "x-mcp-header": "Owner" }, repo: { type: "string", "x-mcp-header": "Repo" },
+            } : {} }, annotations: { readOnlyHint: true } })),
         } : method === "tools/call" ? (() => {
           if (params?.name === "get_me") {
             checks++;
@@ -150,6 +152,8 @@ it.each(["legacy", "modern"])("checks %s accounts with a real read, isolates cal
           if (["issue_write", "add_issue_comment", "create_pull_request"].includes(params?.name)) {
             const headers = new Headers(init?.headers);
             expect(headers.get("x-mcp-readonly")).toBeNull();
+            expect(headers.get("mcp-param-owner")).toBe(protocol === "modern" ? params.arguments.owner : null);
+            expect(headers.get("mcp-param-repo")).toBe(protocol === "modern" ? params.arguments.repo : null);
             expect(headers.get("x-mcp-tools")).toBe("get_me,read_item,issue_write,add_issue_comment,create_pull_request");
             writeCalls.push(params.name);
             return { content: [{ type: "text", text: "write-observed" }] };
