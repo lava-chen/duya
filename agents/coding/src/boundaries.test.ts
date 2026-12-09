@@ -85,7 +85,7 @@ describe("@duya/agent-coding architecture boundaries", () => {
     const tuiSource = fs.readFileSync(path.join(SRC_DIR, "tui", "index.ts"), "utf8");
     const publicTuiDependencies = [
       "@duya-ai/protocol", "@duya/tui", "../protocol.js",
-      "../presentation/mention-inventory.js", "../presentation/index.js",
+      "../presentation/mention-inventory.js", "../presentation/index.js", "../wire/model-context.js",
     ];
     for (const specifier of extractImportSpecifiers(tuiSource)) {
       expect(

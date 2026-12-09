@@ -15,12 +15,14 @@ it("runs /compact through the shared command contract and persists a summary wit
   } as unknown as BootstrapReply;
   const kernel = {
     actorId: "coding", abortSignal: new AbortController().signal,
+    actors: { async capabilities() { return []; } },
+    async listResources() { return []; },
     async bootstrap() { return boot; },
     async pollSteer() { return []; },
     async receive() {
       if (received) return null;
       received = true;
-      return { seq: 2, priority: "normal", payload: { kind: "agent_command", command: "compact", argument: "" } } as ChannelMessage;
+      return { seq: 2, priority: "normal", sender: { kind: "client", id: "test" }, payload: { kind: "agent_command", command: "compact", argument: "" } } as ChannelMessage;
     },
     async invoke(resource: string, action: string, args: unknown) {
       if (resource === "/fs") throw new Error("missing");
@@ -48,12 +50,13 @@ it("persists effort and includes it in the next model call", async () => {
   const commits: Array<{ controlState?: Record<string, unknown>; appendEntries?: Array<{ kind: string; data: unknown }> }> = [];
   const requests: Array<Record<string, unknown>> = [];
   const messages = [
-    { seq: 1, priority: "normal", payload: { kind: "agent_command", command: "effort", argument: "high" } },
-    { seq: 2, priority: "normal", payload: { kind: "user_msg", content: [{ type: "text", text: "Hello" }] } },
+    { seq: 1, priority: "normal", sender: { kind: "client", id: "test" }, payload: { kind: "agent_command", command: "effort", argument: "high" } },
+    { seq: 2, priority: "normal", sender: { kind: "client", id: "test" }, payload: { kind: "user_msg", content: [{ type: "text", text: "Hello" }] } },
   ];
   const kernel = {
     actorId: "coding", abortSignal: new AbortController().signal,
     actors: { async capabilities() { return []; } },
+    async listResources() { return []; },
     async bootstrap() { return { checkpoint: null, entries: [], unresolved_effects: [], pending_traps: [], mounts: [], grants: [] }; },
     async pollSteer() { return []; },
     async receive() { return messages.shift() ?? null; },

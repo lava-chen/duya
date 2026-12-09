@@ -35,6 +35,30 @@ In the desktop or web Coding workbench, **More actions → Fork conversation** b
 
 A fork uses the same workspace. It does not undo file changes, replay prior tool calls, or copy private actor attachments. The CLI and TUI also support checkpoint forks through `duya session fork` and `/fork`, respectively.
 
+## Read-only Code Mode
+
+In standard Coding sessions, `code_mode` runs an async JavaScript body in a
+QuickJS-WASM Worker. Use an explicit JSON `return`. The only guest tool
+references are `builtin:read`, `builtin:glob`, and `builtin:grep`; the live
+registry and original schemas still apply. Plan mode, writes, shell, MCP and
+nested Code Mode are unavailable. If a subcall needs approval, the run stops
+and clears its pending approval; request that tool normally instead.
+
+For example, one model tool invocation can find files and aggregate part of
+their contents without adding each result to the model conversation:
+
+```js
+const { matches } = await tools.call("builtin:glob", { pattern: "src/**/*.ts", maxResults: 8 });
+const pages = await Promise.all(matches.map(path =>
+  tools.call("builtin:read", { path, startLine: 1, endLine: 5 })));
+return { files: pages.length, bytes: pages.reduce((sum, page) => sum + page.bytesRead, 0) };
+```
+
+Defaults: 60 seconds, 64 MiB QuickJS heap, 100 calls, 8 concurrent calls, and
+32 KiB each for the script and JSON result. Hosts can set `enableCodeMode: false`
+or pass `codeModeLimits` within V1's hard caps. Only the outer result is sent
+to the model. The Actor records bounded child-call metadata, not raw files.
+
 ## Desktop attachments
 
 Files in a draft and sent message are shown above the text, in attachment order. Images use small previews, PDF files have a first-page preview and paging controls, and text, Markdown, and CSV open in file previews.

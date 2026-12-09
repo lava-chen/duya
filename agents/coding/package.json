@@ -80,7 +80,8 @@
     "@xterm/xterm": "^6.0.0",
     "ajv": "^8.20.0",
     "lowlight": "^3.3.0",
-    "pdfjs-dist": "6.5.438"
+    "pdfjs-dist": "6.5.438",
+    "quickjs-emscripten": "0.31.0"
   },
   "peerDependencies": {
     "@duya/tui": "^0.1.0"
