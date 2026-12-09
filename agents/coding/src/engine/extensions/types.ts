@@ -273,6 +273,8 @@ export interface ToolInvokeContext {
   readonly idempotencyKey: string;
   readonly actorId?: string;
   readonly controlState?: CommonControlState;
+  /** Current Actor history; supplied only to the built-in history tool. */
+  readonly conversationHistory?: Pick<RuntimeHandle, "actorId" | "headEntryId" | "baseEntryId" | "readEntries">;
   readonly toolCallId?: string;
   readonly fs?: VirtualFsClient;
   readonly resources?: ResourceDiscoveryClient;

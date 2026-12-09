@@ -1,3 +1,4 @@
+import { isCodingConversationHistoryTool } from "../tools/conversation-history.js";
 import type { EffectIntentRecord, JsonValue } from "@duya-ai/protocol";
 import type {
   RuntimeHandle,
@@ -165,6 +166,10 @@ export async function executeTool<TControl extends CommonControlState>(
     idempotencyKey: options.idempotencyKey,
     actorId: rt.actorId,
     controlState: rt.state,
+    ...(isCodingConversationHistoryTool(tool) ? { conversationHistory: {
+      actorId: rt.actorId, headEntryId: rt.headEntryId, baseEntryId: rt.baseEntryId,
+      readEntries: (query) => rt.readEntries(query),
+    } } : {}),
     toolCallId: call.toolCallId,
     fs: rt.fs,
     resources: rt.resources,

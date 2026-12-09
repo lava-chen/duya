@@ -1,3 +1,4 @@
+import { createConversationHistoryTool } from "./tools/conversation-history.js";
 import { codingMentionResolvers } from "./mentions/index.js";
 export type { CodingMentionResolver } from "./mentions/index.js";
 import {
@@ -22,6 +23,7 @@ import {
   DEFAULT_SKILLS_DIRS,
   type McpExtensionOptions,
 } from "./kits/index.js";
+import { loadDisabledSkillPaths, SKILL_PREFERENCES_MOUNT } from "./kits/skills.js";
 import { resolveProfileBudget } from "./context/budget.js";
 import { runCodingCompaction } from "./context/compaction.js";
 import {
@@ -185,25 +187,13 @@ export async function createCodingAgentDefinition(
     options.outputLimit?.artifactDir || options.outputLimit?.offloadDir || workspaceCwd === "/workspace"
       ? options.outputLimit
       : { ...options.outputLimit, artifactDir: `${workspaceCwd}/.duya/artifacts` };
-  const discoverSkills = async (fs: typeof ctx.fs) => {
-    const disabledSkillPaths = new Set<string>();
-    if (ctx.mounts.some(mount => mount.mode === "read_only" && mount.virtual_path === "/agent/skill-preferences")) {
-      const raw = await fs.readText("/agent/skill-preferences/disabled.json").catch(() => undefined);
-      if (raw) {
-        try {
-          const entries: unknown = JSON.parse(raw);
-          if (Array.isArray(entries) && entries.length <= 256) for (const id of entries) {
-            if (typeof id !== "string") continue;
-            const match = /^(personal|[a-z0-9-]+\.[a-z0-9-]+)\/([\p{L}\p{N}_][\p{L}\p{N}_. -]{0,127})$/u.exec(id);
-            if (!match) continue;
-            const base = match[1] === "personal" ? "/agent/personal-skills" : `/agent/marketplace/${match[1]}/skills`;
-            disabledSkillPaths.add(`${base}/${match[2]}/SKILL.md`);
-          }
-        } catch { /* Ignore malformed local preferences. */ }
-      }
-    }
-    return loadSkills(fs, [...(skillDirs ?? DEFAULT_SKILLS_DIRS), ...(personalSkills ? ["/agent/personal-skills"] : []), ...marketSkillDirs], disabledSkillPaths);
-  };
+  const hasSkillPreferences = ctx.mounts.some(mount =>
+    mount.mode === "read_only" && mount.virtual_path === SKILL_PREFERENCES_MOUNT);
+  const discoverSkills = async (fs: typeof ctx.fs) => loadSkills(
+    fs,
+    [...(skillDirs ?? DEFAULT_SKILLS_DIRS), ...(personalSkills ? ["/agent/personal-skills"] : []), ...marketSkillDirs],
+    hasSkillPreferences ? await loadDisabledSkillPaths(fs) : undefined,
+  );
 
   const mcpExt = options.enableMcp !== false
     ? await createMcpExtension<CodingControlState>(ctx.resources, options.mcpOptions)
@@ -246,7 +236,10 @@ export async function createCodingAgentDefinition(
       : undefined;
 
   const extensions: HarnessExtension<CodingControlState>[] = [
-    ...(!options.adapter ? [createPlanExtension(), createGoalExtension()] : []),
+    ...(!options.adapter ? [
+      createPlanExtension(), createGoalExtension(),
+      { name: "coding.conversation-history", tools: [createConversationHistoryTool()] },
+    ] : []),
     ...(enableTodo ? [createTodoExtension<CodingControlState>(options.todoOptions)] : []),
     ...(enableQuestion ? [createQuestionExtension<CodingControlState>(options.questionOptions)] : []),
     ...(enableSubagents ? [createSubagentExtension<CodingControlState>(mergedSubagentOptions)] : []),
@@ -333,7 +326,7 @@ export async function createCodingAgentDefinition(
         await discardStagedCompaction(rt);
         const entries = await rt.readEntries({ stopAtEntryId: rt.state.compactionAnchorId ?? rt.baseEntryId ?? null });
         const policy = await resolveProfileBudget(rt.resources, rt.state.modelProfile, options.compaction);
-        const anchor = await runCodingCompaction(rt, entries, { policy });
+        const anchor = await runCodingCompaction(rt, entries, { policy, projection: { archivedHistoryEnabled: !options.adapter } });
         return anchor ? "Coding context compacted" : "No conversation to compact";
       },
     }],
