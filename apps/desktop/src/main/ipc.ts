@@ -78,7 +78,7 @@ export function registerHostIpc(current: () => BrowserWindow | undefined, kernel
     if (typeof id !== "string" || typeof version !== "string") throw new Error("Invalid marketplace selection");
     return localMarketplace().install(id, version);
   });
-  handle(ipc.remoteMcpList, () => remote.list());
+  handle(ipc.remoteMcpList, preset => remote.list(typeof preset === "string" ? preset : undefined));
   handle(ipc.remoteMcpConnect, (value) => {
     const input = value as Record<string, unknown> | null;
     if (!input || typeof input.preset !== "string" || typeof input.label !== "string" ||

@@ -123,6 +123,7 @@ function specsEqual(a: McpRuntimeServerSpec, b: McpRuntimeServerSpec): boolean {
 }
 
 interface ManagedServerEntry {
+  catalogRequest?: object;
   toolBindings: Map<string, { signature: string; binding: string }>;
   spec: McpRuntimeServerSpec;
   state: McpServerState;
@@ -370,7 +371,7 @@ export class McpManager {
 
   async listResources(serverId: string, signal?: AbortSignal): Promise<McpResource[]> {
     const entry = this.requireEnabledEntry(serverId);
-    if (entry.spec.restrictToTools) return [];
+    if (entry.spec.restrictToTools || entry.spec.connectorToolMode) return [];
     const session = await this.ensureConnectedSession(entry, signal);
     entry.inflightCalls++;
     this.clearIdleTimer(entry);
@@ -384,7 +385,7 @@ export class McpManager {
 
   async listResourceTemplates(serverId: string, signal?: AbortSignal): Promise<McpResourceTemplate[]> {
     const entry = this.requireEnabledEntry(serverId);
-    if (entry.spec.restrictToTools) return [];
+    if (entry.spec.restrictToTools || entry.spec.connectorToolMode) return [];
     const session = await this.ensureConnectedSession(entry, signal);
     entry.inflightCalls++;
     this.clearIdleTimer(entry);
@@ -402,7 +403,7 @@ export class McpManager {
     signal?: AbortSignal,
   ): Promise<{ contents: McpResourceContent[] }> {
     const entry = this.requireEnabledEntry(serverId);
-    if (entry.spec.restrictToTools) throw new McpError({ code: "server_not_ready", serverId, message: "This connector only exposes tools." });
+    if (entry.spec.restrictToTools || entry.spec.connectorToolMode) throw new McpError({ code: "server_not_ready", serverId, message: "This connector only exposes tools." });
     const session = await this.ensureConnectedSession(entry, signal);
     entry.inflightCalls++;
     this.clearIdleTimer(entry);
@@ -416,7 +417,7 @@ export class McpManager {
 
   async listPrompts(serverId: string, signal?: AbortSignal): Promise<McpPrompt[]> {
     const entry = this.requireEnabledEntry(serverId);
-    if (entry.spec.restrictToTools) return [];
+    if (entry.spec.restrictToTools || entry.spec.connectorToolMode) return [];
     const session = await this.ensureConnectedSession(entry, signal);
     entry.inflightCalls++;
     this.clearIdleTimer(entry);
@@ -435,7 +436,7 @@ export class McpManager {
     signal?: AbortSignal,
   ): Promise<McpGetPromptResult> {
     const entry = this.requireEnabledEntry(serverId);
-    if (entry.spec.restrictToTools) throw new McpError({ code: "server_not_ready", serverId, message: "This connector only exposes tools." });
+    if (entry.spec.restrictToTools || entry.spec.connectorToolMode) throw new McpError({ code: "server_not_ready", serverId, message: "This connector only exposes tools." });
     const session = await this.ensureConnectedSession(entry, signal);
     entry.inflightCalls++;
     this.clearIdleTimer(entry);
@@ -667,7 +668,8 @@ export class McpManager {
         const discovered = await session.discoverCatalog(signal);
         const probe = entry.spec.readinessProbeTool;
         if (probe) {
-          if (!entry.spec.restrictToTools?.includes(probe) || !discovered.tools.some(tool => tool.name === probe)) {
+          if ((entry.spec.restrictToTools && !entry.spec.restrictToTools.includes(probe)) ||
+              !discovered.tools.some(tool => tool.name === probe)) {
             throw new McpError({ code: "server_not_ready", serverId: entry.spec.id, message: "The connection check tool is unavailable." });
           }
           const result = await session.callTool(probe, {}, { signal, sideEffect: true, timeoutMs: entry.spec.startupTimeoutMs });
@@ -787,9 +789,12 @@ export class McpManager {
 
   private setCatalog(entry: ManagedServerEntry, discovered: McpDiscoveredCatalog): McpDiscoveredCatalog {
     const policy = entry.spec.restrictToTools;
-    const catalog = policy ? { ...discovered,
+    const catalog = policy || entry.spec.connectorToolMode ? { ...discovered,
       capabilities: discovered.capabilities.tools ? { tools: discovered.capabilities.tools } : {},
-      tools: discovered.tools.filter(tool => policy.includes(tool.name)),
+      tools: discovered.tools.filter(tool =>
+        (!policy || policy.includes(tool.name)) &&
+        (entry.spec.connectorToolMode !== "read-only" ||
+          (tool.annotations?.readOnlyHint === true && tool.annotations.destructiveHint !== true))),
       prompts: [], resources: [], resourceTemplates: [] } : discovered;
     const bindings = new Map<string, { signature: string; binding: string }>();
     for (const tool of catalog.tools) {
@@ -813,15 +818,24 @@ export class McpManager {
     entry.refreshTimer.unref?.();
   }
 
+  /** Re-discover tools on demand, including for servers without list_changed. */
+  async refreshCatalog(serverId: string): Promise<void> {
+    const entry = this.requireEnabledEntry(serverId);
+    const session = await this.ensureConnectedSession(entry);
+    const request = entry.catalogRequest = {};
+    const discovered = await session.discoverCatalog();
+    if (entry.catalogRequest !== request || this.servers.get(serverId) !== entry || entry.session !== session ||
+        entry.disposed || this.closed) return;
+    const catalog = this.setCatalog(entry, discovered);
+    entry.updatedAtMs = Date.now();
+    if (this.options.descriptorCache) await this.options.descriptorCache.set(entry.spec.id, catalog);
+    this.emit({ type: "catalog_changed", serverId, catalog });
+  }
+
   private async refreshCatalogNow(entry: ManagedServerEntry): Promise<void> {
     if (entry.disposed || this.closed || !entry.session?.isReady) return;
     try {
-      const catalog = this.setCatalog(entry, await entry.session.discoverCatalog());
-      entry.updatedAtMs = Date.now();
-      if (this.options.descriptorCache) {
-        await this.options.descriptorCache.set(entry.spec.id, catalog);
-      }
-      this.emit({ type: "catalog_changed", serverId: entry.spec.id, catalog });
+      await this.refreshCatalog(entry.spec.id);
     } catch (err) {
       this.options.logger?.warn?.("Failed to refresh MCP catalog after list_changed", {
         serverId: entry.spec.id,

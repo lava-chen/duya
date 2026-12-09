@@ -131,8 +131,8 @@ export function buildMcpServerPrefix(serverId: string): string {
   return `${MCP_KERNEL_ROOT_PREFIX}${serverId}/`;
 }
 
-export function buildMcpToolResource(serverId: string, rawToolName: string): string {
-  return `${buildMcpServerPrefix(serverId)}tools/${encodeMcpToolSegment(rawToolName)}`;
+export function buildMcpToolResource(serverId: string, rawToolName: string, binding?: string | null): string {
+  return `${buildMcpServerPrefix(serverId)}tools/${encodeMcpToolSegment(rawToolName)}${binding ? "/" + binding : ""}`;
 }
 
 export function buildMcpResourcesResource(serverId: string): string {
@@ -144,7 +144,7 @@ export function buildMcpPromptsResource(serverId: string): string {
 }
 
 export type ParsedMcpResourceUri =
-  | { kind: "tool"; serverId: string; toolName: string; encodedToolName: string }
+  | { kind: "tool"; serverId: string; toolName: string; encodedToolName: string; binding?: string }
   | { kind: "resources"; serverId: string }
   | { kind: "prompts"; serverId: string };
 
@@ -165,10 +165,12 @@ export function parseMcpResourceUri(resource: string): ParsedMcpResourceUri | nu
   if (parts.length === 2 && parts[1] === "prompts") {
     return { kind: "prompts", serverId };
   }
-  if (parts.length === 3 && parts[1] === "tools" && parts[2]) {
+  const binding = parts[3];
+  if ((parts.length === 3 || (parts.length === 4 && /^[a-f0-9]{64}$/u.test(binding ?? ""))) &&
+      parts[1] === "tools" && parts[2]) {
     try {
       const toolName = decodeMcpToolSegment(parts[2]);
-      return { kind: "tool", serverId, toolName, encodedToolName: parts[2] };
+      return { kind: "tool", serverId, toolName, encodedToolName: parts[2], ...(binding ? { binding } : {}) };
     } catch {
       return null;
     }

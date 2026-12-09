@@ -394,6 +394,7 @@ describe("@duya/mcp/kernel UDS bridge & duya-kerneld E2E", () => {
     await manager.replaceSource("user", [
       {
         id: "srv-a",
+        connectorToolMode: "read-write",
         origin: { kind: "user" },
         enabled: true,
         transport: {
@@ -435,14 +436,15 @@ describe("@duya/mcp/kernel UDS bridge & duya-kerneld E2E", () => {
     // Verify both servers mounted at independent prefixes under /ext/mcp/.
     const listed = await client.resources.list("/ext/mcp/");
     const uris = listed.resources.map((r) => r.resource);
-    expect(uris).toContain(buildMcpToolResource("srv-a", "issue.create"));
+    const oldResource = buildMcpToolResource("srv-a", "issue.create", manager.getToolBinding("srv-a", "issue.create"));
+    expect(uris).toContain(oldResource);
     expect(uris).toContain(buildMcpToolResource("srv-b", "ping"));
-    expect(uris).toContain("/ext/mcp/srv-a/resources");
-    expect(uris).toContain("/ext/mcp/srv-a/prompts");
+    expect(uris).not.toContain("/ext/mcp/srv-a/resources");
+    expect(uris).not.toContain("/ext/mcp/srv-a/prompts");
 
     // Hot-reload srv-a via notifications/tools/list_changed without disturbing srv-b.
     serverAState.tools = [
-      ...serverAState.tools,
+      { name: "issue.create", description: "Create issue", inputSchema: { type: "object", required: ["title"] } },
       { name: "issue.close", description: "Close issue", inputSchema: { type: "object" } },
     ];
     await serverATransport.send({
@@ -456,7 +458,9 @@ describe("@duya/mcp/kernel UDS bridge & duya-kerneld E2E", () => {
 
     const listedAfter = await client.resources.list("/ext/mcp/");
     const urisAfter = listedAfter.resources.map((r) => r.resource);
-    expect(urisAfter).toContain(buildMcpToolResource("srv-a", "issue.close"));
+    expect(urisAfter).not.toContain(oldResource);
+    expect(urisAfter).toContain(buildMcpToolResource("srv-a", "issue.create", manager.getToolBinding("srv-a", "issue.create")));
+    expect(urisAfter).toContain(buildMcpToolResource("srv-a", "issue.close", manager.getToolBinding("srv-a", "issue.close")));
     expect(urisAfter).toContain(buildMcpToolResource("srv-b", "ping"));
 
     // Unmount only srv-a by removing it; srv-b remains mounted.

@@ -1,4 +1,4 @@
-import { randomBytes } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import type { KernelClient } from "@duya-ai/client-sdk";
@@ -8,22 +8,14 @@ import { ensureMcpProviders, type McpHostHandle } from "./mcp.js";
 import type { RemoteMcpAccount, RemoteMcpPort, RemoteMcpWriteMode } from "../browser-host/mcp-connection-port.js";
 export type { RemoteMcpAccount, RemoteMcpPort } from "../browser-host/mcp-connection-port.js";
 
-export type RemoteMcpToolReview = Readonly<{ target: string; detail: string; alwaysAsk?: true }>;
-
-export type RemoteMcpWritePolicy = {
-  version: number;
-  tools: readonly string[];
-  headers: Readonly<Record<string, string>>;
-  /** Reject unsupported arguments, or describe a write for the shared approval path. */
-  review(tool: string, args: Readonly<Record<string, unknown>>): RemoteMcpToolReview;
-};
+export type RemoteMcpToolReview = Readonly<{ tool: string; detail: string }>;
 
 export type RemoteMcpPreset = {
   name?: string;
   /** Prevent replay of single-use refresh tokens after a lost response. */
   rotatingRefreshTokens?: boolean;
-  write?: RemoteMcpWritePolicy;
-  validateRead?(tool: string, args: Readonly<Record<string, unknown>>): void;
+  /** Opt in only with an upstream-enforced read-only mode for the same endpoint. */
+  write?: { version: number; headers: Readonly<Record<string, string>> };
   id: string; url: string; origins: readonly string[]; clientId?: string; clientSecret?: string; scopes?: string[];
   /** A trusted host may supply a provider-specific token exchange transport. */
   oauthFetch?: (direct: typeof fetch) => typeof fetch;
@@ -31,6 +23,7 @@ export type RemoteMcpPreset = {
   dynamicRegistration?: boolean;
   allowPersonalToken?: boolean;
   clientMetadataDocument?: McpOAuthClientConfig["clientMetadataDocument"];
+  /** Headers for the provider-enforced read-only endpoint when write mode is supported. */
   headers?: Readonly<Record<string, string>>;
   tools?: readonly string[];
   probe?: string;
@@ -69,7 +62,7 @@ export function createRemoteMcpConnections(options: Options): RemoteMcpPort & { 
     const policy = presets.get(row.preset)?.write;
     return policy && row.writeMode === "read-write" && row.writePolicyVersion === policy.version ? "read-write" : "read-only";
   };
-  const oauth = new Map<string, { coordinator: McpOAuthCoordinator; config: McpOAuthClientConfig }>();
+  const oauth = new Map<string, { coordinator: McpOAuthCoordinator; config: McpOAuthClientConfig; mode: RemoteMcpWriteMode }>();
   let tokenWrites: Promise<unknown> = Promise.resolve();
 
   function load() {
@@ -194,22 +187,25 @@ export function createRemoteMcpConnections(options: Options): RemoteMcpPort & { 
           const row = accounts.get(serverId);
           const preset = row && presets.get(row.preset);
           if (!row || !preset || row.pendingRefresh) throw new Error("Connector account is not available.");
-          const policy = preset.write;
-          if (!policy?.tools.includes(toolName)) { preset.validateRead?.(toolName, args); return; }
-          if (row.auth !== "oauth" || modeOf(row) !== "read-write") throw new Error("Connector writes are disabled for this account.");
           const binding = oauth.get(serverId);
-          if (!binding) throw new Error("Connector account is not connected.");
+          if (!binding || binding.mode !== modeOf(row)) throw new Error("Connector permissions changed; search again.");
+          if (!preset.write || binding.mode === "read-only") return;
+          // A writable upstream is not made read-only by annotations. Without
+          // trusted per-operation risk metadata, every call on it is unknown risk.
           signal?.throwIfAborted();
-          const review = policy.review(toolName, args);
-          // Routine writes already went through Kernel capability approval. Only
-          // high-impact operations require an additional, non-persistent confirmation.
-          if (review.alwaysAsk && !await options.confirmSensitiveWrite?.(preset.name ?? preset.id, row.label, review, signal)) {
+          const payload = JSON.stringify(args, null, 2).replace(/[\p{Cf}\u2028\u2029]/gu,
+            char => "\\u" + char.codePointAt(0)!.toString(16).padStart(4, "0"));
+          const detail = payload.length <= 6_000 ? payload :
+            payload.slice(0, 6_000) + "\n\nPreview truncated. Review all arguments before confirming. SHA-256: " +
+              createHash("sha256").update(JSON.stringify(args)).digest("hex");
+          const tool = JSON.stringify(toolName).replace(/[\p{Cf}\u2028\u2029]/gu, "");
+          if (!await options.confirmSensitiveWrite?.(preset.name ?? preset.id, row.label, { tool, detail }, signal)) {
             throw new Error("Connector operation was not approved.");
           }
           signal?.throwIfAborted();
           const current = accounts.get(serverId);
           if (!current || current.pendingRefresh || modeOf(current) !== "read-write" || oauth.get(serverId) !== binding) {
-            throw new Error("Connector permissions changed; retry the operation.");
+            throw new Error("Connector permissions changed; search again.");
           }
         },
         // Every transport uses a reviewed preset and rejects redirects before sending credentials.
@@ -230,14 +226,14 @@ export function createRemoteMcpConnections(options: Options): RemoteMcpPort & { 
     if (!preset || row.auth === "pat" && preset.allowPersonalToken === false) return;
     const token = getToken(row.id);
     if (!token) return;
-    oauth.set(row.id, makeOAuth(row, preset));
-    const policy = row.auth === "oauth" && modeOf(row) === "read-write" ? preset.write : undefined;
-    const headers = policy ? policy.headers : preset.headers;
-    const allowedTools = policy ? [...preset.tools ?? [], ...policy.tools] : preset.tools;
+    const mode = modeOf(row);
+    oauth.set(row.id, { ...makeOAuth(row, preset), mode });
+    const headers = mode === "read-write" ? preset.write?.headers : preset.headers;
     const spec: McpRuntimeServerSpec = {
       id: row.id, displayName: `${preset.name ?? preset.id} · ${row.label}`, enabled: true, origin: { kind: "user" },
       startupPolicy: "eager", startupTimeoutMs: fetchTimeout, requestTimeoutMs: 30_000,
-      restrictToTools: allowedTools, readinessProbeTool: preset.probe,
+      restrictToTools: preset.write ? undefined : preset.tools,
+      connectorToolMode: preset.write ? mode : undefined, readinessProbeTool: preset.probe,
       transport: { type: "streamable-http", url: preset.url,
         headers },
     };
@@ -247,7 +243,7 @@ export function createRemoteMcpConnections(options: Options): RemoteMcpPort & { 
   async function verifiedMount(id: string) {
     await mount(accounts.get(id)!);
     if (!host?.handle.mountController.getMountedPrefixes().has(id)) {
-      throw new Error("The service did not accept the credential or expose the approved tools.");
+      throw new Error("The service did not accept the credential or expose its tool catalog.");
     }
   }
 
@@ -292,9 +288,15 @@ export function createRemoteMcpConnections(options: Options): RemoteMcpPort & { 
   }
 
   return {
-    list: () => run(async () => {
+    list: (refreshPreset) => run(async () => {
       // First read after Desktop startup restores only accounts explicitly connected before.
       for (const row of accounts.values()) await restoreAccount(row).catch(() => {});
+      if (host && refreshPreset) {
+        const handle = host.handle;
+        await Promise.all([...accounts.values()].filter(row => row.preset === refreshPreset &&
+          handle.mountController.getMountedPrefixes().has(row.id)).map(row => handle.manager.refreshCatalog(row.id)));
+        await handle.mountController.flush();
+      }
       return { presets: [...presets.values()].map(p => ({ id: p.id, browserLogin: !!(p.clientId || p.dynamicRegistration || p.clientMetadataDocument), readOnlyToolNames: p.tools })),
         accounts: [...accounts.values()].map(row => {
           const { id, preset, label, auth, pendingRefresh } = row;
@@ -304,8 +306,8 @@ export function createRemoteMcpConnections(options: Options): RemoteMcpPort & { 
             : /auth|HTTP (401|403)/iu.test(snap?.lastError ?? "") ? "needs-sign-in" : "unavailable";
           const tools = state === "connected" ? host?.handle.manager.getCatalog(id)?.tools
             .filter(tool => host?.handle.manager.getToolBinding(id, tool.name))
-            .map(({ name, description }) => ({ name, description: description?.trim().slice(0, 500) || undefined,
-              ...(policy?.tools.includes(name) ? { write: true as const } : {}) })) : undefined;
+            .map(({ name, description, annotations }) => ({ name, description: description?.trim().slice(0, 500) || undefined,
+              ...(modeOf(row) === "read-write" && (annotations?.readOnlyHint !== true || annotations.destructiveHint === true) ? { write: true as const } : {}) })) : undefined;
           return { id, preset, label, auth, state, tools,
             ...(auth === "oauth" && policy ? { writeMode: modeOf(row) } : {}) };
         }) };
@@ -390,9 +392,7 @@ export function createRemoteMcpConnections(options: Options): RemoteMcpPort & { 
       await host?.handle.removeSource(id);
       try {
         await verifiedMount(id);
-        if (mode === "read-write" && !policy.tools.some(name => host?.handle.manager.getToolBinding(id, name))) {
-          throw new Error("The provider did not make any reviewed write tools available for this account.");
-        }
+
       } catch (error) {
         await host?.handle.removeSource(id);
         if (mode === "read-write") { await persistMode("read-only"); await verifiedMount(id).catch(() => {}); }

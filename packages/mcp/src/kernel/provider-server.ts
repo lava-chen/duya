@@ -196,8 +196,14 @@ export async function startMcpProviderServer(
                 message: "Invalid MCP tool binding.",
               });
             }
+            if (Boolean(parsed.binding) !== Boolean(spec?.connectorToolMode) ||
+                (parsed.binding && expectedBinding !== undefined && parsed.binding !== expectedBinding)) {
+              throw new McpError({ code: "tool_not_found", serverId: parsed.serverId, toolName: parsed.toolName,
+                message: "MCP tool definition changed; search again before calling it." });
+            }
+            const binding = parsed.binding ?? expectedBinding;
             const raw = await options.manager.callTool(parsed.serverId, parsed.toolName, toolArgs, {
-              ...(typeof expectedBinding === "string" ? { expectedBinding } : {}),
+              ...(typeof binding === "string" ? { expectedBinding: binding } : {}),
               signal: ac.signal,
               onProgress: wantStream
                 ? (progress) => {

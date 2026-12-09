@@ -24,6 +24,17 @@ export function RemoteMcpSettings({ port, zh, revision, onChanged, onlyPreset, i
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [listError, setListError] = useState(false);
+  const [refreshState, setRefreshState] = useState<"busy" | "failed">();
+  const refreshTools = async () => {
+    if (refreshState === "busy") return;
+    setRefreshState("busy");
+    try {
+      const result = await port.list(onlyPreset);
+      if (alive.current) { setInventory(result); setRefreshState(undefined); }
+    } catch {
+      if (alive.current) setRefreshState("failed");
+    }
+  };
   useEffect(() => {
     let live = true;
     void port.list().then(result => { if (live) { setInventory(result); setListError(false); } }, () => {
@@ -62,9 +73,7 @@ export function RemoteMcpSettings({ port, zh, revision, onChanged, onlyPreset, i
             ? t("Another sign-in is using the local callback port. Close that Duya window and retry.", "另一个登录流程占用了本地回调端口。关闭对应的 Duya 窗口后重试。")
             : message.includes("Connector writes were not enabled")
               ? t("Write access was not enabled.", "未启用写入权限。")
-              : message.includes("did not make any reviewed write tools")
-                ? t("This account has no available write tools. Duya kept it read-only.", "此账号没有可用的写入工具，Duya 已保持只读。")
-                : t("Couldn’t complete this connection. Try again, or install without connecting.", "连接未完成。可以重试，或先安装后连接。"));
+              : t("Couldn’t complete this connection. Try again, or install without connecting.", "连接未完成。可以重试，或先安装后连接。"));
     } finally { operation.current = false; setBusy(false); }
   };
   const status = (account: RemoteMcpAccount) => account.state === "connected" ? t("Connected", "已连接")
@@ -77,7 +86,7 @@ export function RemoteMcpSettings({ port, zh, revision, onChanged, onlyPreset, i
   const connected = accounts.filter(row => row.state === "connected");
   const availableTools = [...new Map(connected.flatMap(row => row.tools ?? [])
     .map(tool => [tool.name, tool] as const)).values()].sort((a, b) => a.name.localeCompare(b.name));
-  const hasWrites = availableTools.some(tool => tool.write);
+  const hasWrites = connected.some(account => account.writeMode === "read-write");
   const previewTools: RemoteMcpTool[] = connected.length ? [] : (presets[0]?.readOnlyToolNames ?? []).map(name => ({ name }));
   const displayedTools = connected.length ? availableTools : previewTools;
   const defaultLabel = (id: string) => {
@@ -132,6 +141,12 @@ export function RemoteMcpSettings({ port, zh, revision, onChanged, onlyPreset, i
       </> : <p role="status" className="duya-settings-description">{!inventory && !listError
         ? t("Loading tools…", "正在加载工具…") : connected.length ? t("No tools are currently available.", "当前没有可用工具。")
           : t("Connect an account to see its available tools.", "连接账户后即可查看可用工具。")}</p>)}
+      {panel === "tools" && connected.length > 0 && <>
+        <Button disabled={refreshState === "busy"} onClick={() => void refreshTools()}>
+          {refreshState === "busy" ? t("Refreshing…", "正在刷新…") : t("Refresh tools", "刷新工具")}
+        </Button>
+        {refreshState === "failed" && <p role="alert">{t("Couldn’t refresh the tool list.", "无法刷新工具列表。")}</p>}
+      </>}
       {panel === "tools" && !connected.length && <Button onClick={() => setPanel("accounts")}>{t("Manage accounts", "管理账户")}</Button>}
       {panel === "accounts" && <div className="duya-hub-list">
         {accounts.map(row => <PluginHubItem key={row.id} title={row.label} status={status(row)}
@@ -149,7 +164,7 @@ export function RemoteMcpSettings({ port, zh, revision, onChanged, onlyPreset, i
       </div>}
       {panel === "permissions" && <SettingsGroup>
         <p className="duya-settings-description">{t(`${appName} controls account access. Duya still applies the current session’s approval rules.`, `访问范围由 ${appName} 授权决定；调用工具遵循当前会话的审批规则。`)}</p>
-        <SettingsRow title={hasWrites ? t("Writes follow session permissions", "写入遵循会话权限") : t("Read-only tools", "仅限只读工具")}
+        <SettingsRow title={hasWrites ? t("Read-write mode", "读写模式") : t("Read-only tools", "仅限只读工具")}
           description={hasWrites
             ? t("Writes are limited by the provider grants for that account.", "写入范围取决于服务方为该账号授予的权限。")
             : t("No write tools are currently exposed.", "当前没有开放写入工具。")}
@@ -195,7 +210,7 @@ export function RemoteMcpSettings({ port, zh, revision, onChanged, onlyPreset, i
       </SettingsGroup>
       {detail.writeMode && port.setWriteMode && <SettingsGroup>
         <SettingsRow title={detail.writeMode === "read-write" ? t("Repository writes enabled", "已启用仓库写入") : t("Read only", "只读模式")}
-          description={t("The provider controls account access. Session tool permissions apply, and Duya asks again for high-impact operations.", "服务方管理账号访问范围。写入遵循会话权限，高影响操作额外确认。")}
+          description={t("The provider controls account access. Session permissions still apply. Calls in read-write mode require confirmation.", "服务方管理账号访问范围。会话权限仍然有效；读写模式下每次调用都需要确认。")}
           control={<Button disabled={busy} onClick={() => void onAction(() =>
             port.setWriteMode!(detail.id, detail.writeMode === "read-write" ? "read-only" : "read-write"))}>
             {detail.writeMode === "read-write" ? t("Switch to read only", "切换为只读") : t("Enable repository writes", "启用仓库写入")}

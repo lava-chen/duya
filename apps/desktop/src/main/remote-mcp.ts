@@ -1,6 +1,6 @@
 import { createServer } from "node:http";
 import { BrowserWindow, dialog, safeStorage, shell } from "electron";
-import { clickUpPreset, createRemoteMcpConnections, githubReadTools, githubRepositoryWritePolicy, validateGitHubRead, type RemoteMcpPort } from "@duya/client/host";
+import { clickUpPreset, createRemoteMcpConnections, type RemoteMcpPort } from "@duya/client/host";
 import { connectClient } from "@duya-ai/client-sdk";
 import { acquireConnectorOwner } from "./connector-owner";
 import type { createKernelHost } from "./kernel-host";
@@ -47,14 +47,15 @@ export function desktopRemoteMcp(kernel: ReturnType<typeof createKernelHost>): R
         url: "https://api.githubcopilot.com/mcp/",
         origins: ["https://api.githubcopilot.com", "https://github.com", "https://api.github.com"],
         clientId: officialClientId, oauthFetch: githubBrokerFetch, scopes: ["offline_access"],
-        headers: { "X-MCP-Readonly": "true" },
-        tools: githubReadTools, probe: "get_me",
-        write: githubRepositoryWritePolicy, validateRead: validateGitHubRead,
+        // GitHub owns the catalog and enforces the read-only request mode.
+        headers: { "X-MCP-Toolsets": "all", "X-MCP-Readonly": "true" },
+        probe: "get_me",
+        write: { version: 3, headers: { "X-MCP-Toolsets": "all" } },
       }, clickUpPreset],
       confirmWriteMode: (provider, account) => confirmConnectorWrite(`Enable ${provider} writes?`,
-        `Account: ${account}\n${provider} controls account access. Session tool permissions still apply, and high-impact operations ask again.`, "Enable"),
+        `Account: ${account}\n${provider} controls account access. Session tool permissions still apply. Calls in read-write mode require confirmation.`, "Enable"),
       confirmSensitiveWrite: (provider, account, review, signal) => confirmConnectorWrite(
-        `Confirm a high-impact ${provider} operation in ${review.target}?`,
+        `Confirm ${provider} tool ${review.tool}?`,
         `Account: ${account}\n\n${review.detail}`, "Confirm operation", signal),
       client: () => connectClient(kernel.localSocketPath()),
       seal: text => { credentialsReady(); return safeStorage.encryptString(text).toString("base64"); },
@@ -116,7 +117,7 @@ export function desktopRemoteMcp(kernel: ReturnType<typeof createKernelHost>): R
     }
   }
   return {
-    list: () => get().list(),
+    list: refreshPreset => get().list(refreshPreset),
     connect: input => get().connect(input),
     reconnect: (id, token) => get().reconnect(id, token),
     setWriteMode: (id, mode) => get().setWriteMode!(id, mode),
