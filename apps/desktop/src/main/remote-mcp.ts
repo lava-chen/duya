@@ -1,12 +1,11 @@
-import { randomBytes } from "node:crypto";
 import { createServer } from "node:http";
 import { BrowserWindow, dialog, safeStorage, shell } from "electron";
-import { clickUpPreset, createRemoteMcpConnections, type RemoteMcpPort } from "@duya/client/host";
+import { clickUpPreset, createRemoteMcpConnections, githubReadTools, githubRepositoryWritePolicy, validateGitHubRead, type RemoteMcpPort } from "@duya/client/host";
 import { connectClient } from "@duya-ai/client-sdk";
 import { acquireConnectorOwner } from "./connector-owner";
 import type { createKernelHost } from "./kernel-host";
 
-import { githubBrokerFetch, githubInstallationStart, inspectGithubInstallationCallback, inspectGithubLoopbackCallback, officialClientId } from "./github-connector";
+import { githubBrokerFetch, inspectGithubLoopbackCallback, officialClientId } from "./github-connector";
 
 const callbackPath = "/mcp/oauth-callback";
 const completedUrl = "https://www.duya.dev/connectors/github/return";
@@ -15,14 +14,14 @@ const callbackHeaders = { "cache-control": "no-store", "referrer-policy": "no-re
 export function desktopRemoteMcp(kernel: ReturnType<typeof createKernelHost>): RemoteMcpPort & { restore(): void; shutdown(): Promise<void> } {
   let lifecycle = new AbortController();
   let prompting = false;
-  async function confirmGitHubWrite(message: string, detail: string, button: string, signal?: AbortSignal): Promise<boolean> {
+  async function confirmConnectorWrite(message: string, detail: string, button: string, signal?: AbortSignal): Promise<boolean> {
     const window = BrowserWindow.getFocusedWindow() ?? BrowserWindow.getAllWindows().find(win => win.isVisible() && !win.isDestroyed());
     if (prompting || !window || window.isDestroyed() || signal?.aborted || lifecycle.signal.aborted) return false;
     prompting = true;
     try {
       const active = signal ? AbortSignal.any([signal, lifecycle.signal]) : lifecycle.signal;
       const { response } = await dialog.showMessageBox(window, {
-        type: "warning", title: "GitHub write permission", message, detail,
+        type: "warning", title: "Connector write permission", message, detail,
         buttons: ["Cancel", button], defaultId: 0, cancelId: 0, noLink: true, signal: active,
       });
       return response === 1 && !active.aborted;
@@ -40,42 +39,23 @@ export function desktopRemoteMcp(kernel: ReturnType<typeof createKernelHost>): R
     if (running) return running;
     const dataDir = kernel.localPluginDataDir(); // Never attach local credentials to an external Kernel.
     // The official App uses only the production broker, never a local secret.
-    // The installation pilot is not enabled in normal Desktop launches.
-    const officialPilot = process.env.DUYA_GITHUB_INSTALLATION_PILOT === "1";
-    const installationSlug = "duya-github-connector";
     releaseOwner = acquireConnectorOwner(dataDir);
     try { return running = createRemoteMcpConnections({
       dataDir,
       presets: [{
-        id: "github", allowPersonalToken: false, url: "https://api.githubcopilot.com/mcp/",
+        id: "github", name: "GitHub", allowPersonalToken: false, rotatingRefreshTokens: true,
+        url: "https://api.githubcopilot.com/mcp/",
         origins: ["https://api.githubcopilot.com", "https://github.com", "https://api.github.com"],
         clientId: officialClientId, oauthFetch: githubBrokerFetch, scopes: ["offline_access"],
         headers: { "X-MCP-Readonly": "true" },
-        // Do not rely on server-supplied readOnlyHint or expose arbitrary commands.
-        tools: ["get_me", "get_file_contents", "get_commit", "list_commits", "list_branches",
-          "issue_read", "list_issues", "search_issues", "pull_request_read", "list_pull_requests",
-          "search_pull_requests", "search_repositories", "search_code", "get_repository_tree", "list_tags", "get_tag",
-          "list_releases", "get_latest_release", "get_release_by_tag", "actions_list", "actions_get",
-          "list_discussions", "get_discussion", "get_discussion_comments", "list_discussion_categories",
-          "projects_list", "projects_get"],
-        probe: "get_me",
+        tools: githubReadTools, probe: "get_me",
+        write: githubRepositoryWritePolicy, validateRead: validateGitHubRead,
       }, clickUpPreset],
-      githubWriteApproval: {
-        installationSlug,
-        ...(officialPilot ? { tools: ["issue_write", "add_issue_comment"], requireIssueOnly: true } : {
-          tools: ["issue_write", "add_issue_comment", "create_branch", "create_or_update_file", "push_files",
-            "create_pull_request", "pull_request_review_write", "merge_pull_request", "actions_run_trigger", "discussion_comment_write"],
-          remoteToolsets: ["default", "repos", "issues", "pull_requests", "actions", "discussions", "projects"],
-          policyVersion: 2,
-        }),
-        selectAtEnable: !officialPilot,
-        approveEnable: account => confirmGitHubWrite("Enable GitHub repository writes?",
-          `Account: ${account}\nOnly reviewed tools and selected repositories are eligible. Duya asks before each write.`, "Enable"),
-        approve: (account, review, signal) => confirmGitHubWrite(
-          review.highImpact ? `Confirm a high-impact GitHub operation in ${review.repository}?`
-            : `Approve a GitHub write to ${review.repository}?`,
-          `Account: ${account}\n\n${review.detail}`, review.highImpact ? "Confirm operation" : "Approve once", signal),
-      },
+      confirmWriteMode: (provider, account) => confirmConnectorWrite(`Enable ${provider} writes?`,
+        `Account: ${account}\n${provider} controls account access. Session tool permissions still apply, and high-impact operations ask again.`, "Enable"),
+      confirmSensitiveWrite: (provider, account, review, signal) => confirmConnectorWrite(
+        `Confirm a high-impact ${provider} operation in ${review.target}?`,
+        `Account: ${account}\n\n${review.detail}`, "Confirm operation", signal),
       client: () => connectClient(kernel.localSocketPath()),
       seal: text => { credentialsReady(); return safeStorage.encryptString(text).toString("base64"); },
       unseal: binary => { credentialsReady(); return safeStorage.decryptString(Buffer.from(binary, "base64")); },
@@ -94,35 +74,19 @@ export function desktopRemoteMcp(kernel: ReturnType<typeof createKernelHost>): R
         const callbackOrigin = new URL(`http://127.0.0.1:${address.port}`);
         const redirectUri = new URL(callbackPath, callbackOrigin).href;
         let redirectIssued = false;
-        let installationId: number | undefined;
-        const setupUrl = new URL("/mcp/github-installation", callbackOrigin);
 
         try {
           return await operation({
             redirectUri,
-            githubInstallationId: () => installationId,
             authorize: ({ authorizationUrl, state, issuer }, abort) => {
               const active = abort ?? signal;
               active.throwIfAborted();
               const authorization = new URL(authorizationUrl);
               const github = authorization.origin === "https://github.com";
-              const setupState = github && officialPilot ? randomBytes(32).toString("base64url") : undefined;
-              const browserUrl = setupState && installationSlug ? githubInstallationStart(installationSlug, setupState).href : authorizationUrl;
               return new Promise((resolve, reject) => {
                 const onAbort = () => reject(new Error("MCP sign-in was cancelled or timed out."));
                 active.addEventListener("abort", onAbort, { once: true });
                 server.on("request", (req, res) => {
-                  if (setupState && !installationId && !active.aborted) {
-                    const id = inspectGithubInstallationCallback(
-                      { method: req.method, host: req.headers.host, target: req.url }, setupUrl, setupState);
-                    if (id) {
-                      installationId = id;
-                      res.writeHead(303, { ...callbackHeaders, location: authorizationUrl }).end();
-                      return;
-                    }
-                    res.writeHead(404, callbackHeaders).end();
-                    return;
-                  }
                   const checked = redirectIssued || active.aborted ? null : inspectGithubLoopbackCallback(
                     { method: req.method, host: req.headers.host, target: req.url }, new URL(redirectUri), state, issuer);
                   if (!checked) { res.writeHead(404, callbackHeaders).end(); return; }
@@ -133,7 +97,7 @@ export function desktopRemoteMcp(kernel: ReturnType<typeof createKernelHost>): R
                   if (checked.code) resolve({ code: checked.code, state });
                   else reject(new Error("The authorization server did not return a valid code."));
                 });
-                void shell.openExternal(browserUrl).catch(() => {
+                void shell.openExternal(authorizationUrl).catch(() => {
                   active.removeEventListener("abort", onAbort);
                   reject(new Error("Could not open the sign-in page."));
                 });
@@ -155,7 +119,7 @@ export function desktopRemoteMcp(kernel: ReturnType<typeof createKernelHost>): R
     list: () => get().list(),
     connect: input => get().connect(input),
     reconnect: (id, token) => get().reconnect(id, token),
-    setGitHubMode: (id, mode) => get().setGitHubMode!(id, mode),
+    setWriteMode: (id, mode) => get().setWriteMode!(id, mode),
     disconnect: id => get().disconnect(id),
     restore: () => { try { void get().list().catch(() => {}); } catch { /* external Kernel */ } },
     async shutdown() {

@@ -36,7 +36,7 @@ export interface DuyaHostApi {
 }
 export const ipc = {
   remoteMcpList: "remote-mcp:list", remoteMcpConnect: "remote-mcp:connect",
-  remoteMcpSetGitHubMode: "remote-mcp:github-mode",
+  remoteMcpSetWriteMode: "remote-mcp:write-mode",
   remoteMcpReconnect: "remote-mcp:reconnect", remoteMcpDisconnect: "remote-mcp:disconnect",
   endpoint: "kernel:getEndpoint", restart: "kernel:restart",
   modelCatalog: "models:catalog", modelEnabled: "models:enabled", modelActivate: "models:activate",

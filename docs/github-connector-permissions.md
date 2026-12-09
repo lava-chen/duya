@@ -7,8 +7,8 @@ Audit date: 2026-12-09. Public source snapshot: [github/github-mcp-server at 0f0
 1. [Official remote server](https://github.com/github/github-mcp-server/blob/0f01201313c2858dd127010aa04262747054463c/docs/remote-server.md#optional-headers) accepts `X-MCP-Tools` (individual names), `X-MCP-Toolsets`, and `X-MCP-Readonly`. Unknown toolsets may be ignored; unknown explicit tool names can fail startup. Request explicit reviewed names and mount only their intersection with live discovery and the locally reviewed policy; verify a minimum baseline and let optional tools be absent without breaking read-only access. Do not send `all`. `X-MCP-Readonly` is valuable defense in depth for a read-only session, not a substitute for the host allowlist or GitHub permissions.
 2. The [typed local inventory](https://github.com/github/github-mcp-server/blob/0f01201313c2858dd127010aa04262747054463c/pkg/github/tools.go#L224) puts `get_me` under **context**, not repos/issues/PRs. Include it explicitly when selecting narrow groups. The [scope-filtering documentation](https://github.com/github/github-mcp-server/blob/0f01201313c2858dd127010aa04262747054463c/docs/scope-filtering.md) describes different behavior for classic PATs, fine-grained tokens and remote OAuth challenges. A listed or hinted-read-only tool must not be promoted to authorization, and a scope challenge must not silently broaden an official installation.
 3. [GitHub App permissions](https://docs.github.com/en/apps/creating-github-apps/registering-a-github-app/choosing-permissions-for-a-github-app) and [user-token authority](https://docs.github.com/en/apps/creating-github-apps/authenticating-with-a-github-app/authenticating-as-a-user-for-a-github-app) define the intersection of the signed-in user's permission and the App's installation access. Public reads can behave differently from private reads; read identities, local allowlists and installation selection are separate from token possession and a displayed MCP catalog.
-4. [Installation REST](https://docs.github.com/en/rest/apps/installations): confirm server-returned installation for authenticated user and expected App identity, and freshly verify target repository via paginated `GET /user/installations/{id}/repositories` before write dispatch. An `installation_id` callback alone is never proof of a user's authority. Recheck active account, cancellation, target and scope after the native approval callback, and after workspace/installation changes. A `403`, `404`, suspended installation, invalid response, or failure to verify is not a bypass or reason to continue. Do not log credentials, callback parameters or tool bodies.
-5. App permission labels below are backend requirements, **not recommended blanket grants**. Scope per operation and per exact account/repository independently. Important cases have multiple endpoint branches under one tool name, so classify the actual `method` and all target fields. For public content or account tools, a repo-scoped permission cannot stand in for user's explicit intention. A timeout on a mutation is not evidence of no effect; reconcile before another attempt.
+4. GitHub verifies effective repository and organization access on each tool request. Duya does not infer additional grants, duplicate installation checks, or override provider denial. The signed-in account and current tool binding must still match after any Duya approval dialog.
+5. Scope the locally reviewed tool and argument variant rather than granting additional account permissions. Do not log credentials, callback parameters, or write bodies. A timeout on a mutation is not evidence of no effect; reconcile before another attempt.
 
 ## Reviewed surface matrix
 
@@ -38,25 +38,23 @@ Risk levels: **R** read with ordinary data-visibility controls; **S** sensitive 
 - At audit time the locally reviewed Duya write policy source has three names: `issue_write`, `add_issue_comment`, `create_pull_request`. All other names are candidates/excluded, not implementation claims. Previously recorded passing tests used a real Kernel and fixtures for writes; earlier native OAuth logged in but failed tool mount. Only the parent run can supply later sanitized live acceptance evidence. Do not infer success from policy source, a listed schema, a mocked tool result, or a successful OAuth redirect alone.
 - Release proof for **each** promoted write requires the disposable private app/repo, exact live `tools/list` availability, trusted approval bound to exact action/args (and an independent REST verification of effect), plus negative tests: denied approval, unselected repo, different user/installation, revoked scope, stale auth/abort and no retry on uncertain results. Read-only operation after an unsupported write-schema selection is a separately testable fallback, not a way to silently ignore denial. Explicit audit row per new tool/method should name provider support, token type, API minimum grant, policy level, tested evidence and unresolved constraints.
 
-## Repository collaboration candidate
+## Repository collaboration
 
-Desktop read-only remains the initial state. The expanded repository-write policy requires
-a fresh opt-in; its policy revision does not inherit the earlier Issue-only approval.
-A write binds to a verified selected-repository installation, exact repository, supported tool and method,
-and is revalidated after native approval. Ambiguous installations, incompatible permissions, and
-tools not present in the live catalog do not gain access. Opt-in no longer requires removing unrelated
-App grants; the Host checks the grant needed by the exact operation and does not expose the raw credential.
+Desktop read-only is the initial state. Repository-write opt-in is versioned; an
+older Issue-only opt-in cannot silently enable the new policy. GitHub applies
+the signed-in account's installation, repository, and organization permissions.
+Duya's Kernel applies the usual MCP tool grants to routine operations. The
+connector uses a shared non-persistent native confirmation only if the provider
+adapter classifies the specific request as high impact.
 
-- Reviewed repository writes: create branch; create/update files or commit a small, fully previewed file batch;
-  create an Issue or comment; create a same-repository PR; add a commit-bound PR review; add a repository-bound
-  top-level Discussion comment. File batches have hard limits so approval cannot hide content.
-- High impact: a merge requires the reviewed head SHA; approve/request-changes reviews pin the commit;
-  changes under `.github/workflows/` require both Contents and Workflows write grants;
-  CI rerun/cancel names the existing run. These operations receive a dedicated high-impact confirmation.
-- Not enabled: arbitrary workflow dispatch/production deployment, unbound node-ID mutations, repository
-  deletion/administration, permission and secret changes, or project-wide writes. Projects and Releases
-  are discovery/read only and depend on what the authenticated hosted server advertises. Signed log/artifact
-  URLs are excluded. Users do not receive write access over an all-repositories installation.
-- This candidate is not live OAuth or production-write acceptance. Validate with an independent account and the
-  disposable private repository, then independently verify each resulting mutation. Do not run destructive
-  tests against existing user or production repositories.
+- Reviewed writes: create branch; create/update a file or commit a bounded file
+  batch; create an Issue or comment; create a same-repository PR; add a
+  commit-bound PR review; add a repository-bound Discussion comment.
+- High impact: merge with the expected head SHA, reviews that approve or request
+  changes, writes to workflow files or outside a Duya work branch, CI rerun or
+  cancel by run ID. GitHub enforces the needed grants; the dialog cannot widen them.
+- Not enabled: arbitrary workflow dispatch, deployment, repository administration,
+  permission or secret changes, unbound node-ID mutations, or project-wide writes.
+  Projects and Releases are read-only and depend on hosted tool availability.
+- The live service may expose a different set of tools than the public source.
+  Do not equate a simulated provider test or browser redirect with live authorization.

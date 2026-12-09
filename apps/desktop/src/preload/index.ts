@@ -13,7 +13,7 @@ const api: DuyaHostApi = {
     list: () => ipcRenderer.invoke(ipc.remoteMcpList),
     connect: input => ipcRenderer.invoke(ipc.remoteMcpConnect, input),
     reconnect: (id, token) => ipcRenderer.invoke(ipc.remoteMcpReconnect, id, token),
-    setGitHubMode: (id, mode) => ipcRenderer.invoke(ipc.remoteMcpSetGitHubMode, id, mode),
+    setWriteMode: (id, mode) => ipcRenderer.invoke(ipc.remoteMcpSetWriteMode, id, mode),
     disconnect: id => ipcRenderer.invoke(ipc.remoteMcpDisconnect, id),
   },
   marketplace: { list: () => ipcRenderer.invoke(ipc.marketplaceList),

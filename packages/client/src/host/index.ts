@@ -12,3 +12,4 @@ export * from "./providers.js";
 export * from "./model-catalog.js";
 export * from "./mcp-connections.js";
 export * from "./clickup-connector.js";
+export { githubReadTools, githubRepositoryWritePolicy, validateGitHubRead } from "./github-write-policy.js";

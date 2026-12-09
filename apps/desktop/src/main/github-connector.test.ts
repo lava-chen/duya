@@ -1,5 +1,5 @@
 import { expect, test, vi } from "vitest";
-import { githubBrokerFetch, githubInstallationStart, inspectGithubInstallationCallback, inspectGithubLoopbackCallback, officialClientId } from "./github-connector";
+import { githubBrokerFetch, inspectGithubLoopbackCallback, officialClientId } from "./github-connector";
 
 const endpoint = "https://github.com/login/oauth/access_token";
 const request = (body: Record<string, string>) => ({ method: "POST", body: new URLSearchParams(body).toString() });
@@ -39,19 +39,4 @@ test("only the exact loopback callback can consume a unique matching state", () 
   expect(inspectGithubLoopbackCallback({ ...valid, target: valid.target + "&iss=https://elsewhere.example" }, target, "valid")).toBeNull();
   expect(inspectGithubLoopbackCallback({ ...valid, target: valid.target + "&code=other" }, target, "valid")).toEqual({});
   expect(inspectGithubLoopbackCallback({ ...valid, target: valid.target + "&error=access_denied" }, target, "valid")).toEqual({});
-});
-
-test("keeps GitHub repository selection separate from OAuth and checks its unique state", () => {
-  const start = githubInstallationStart("duya-connector-write-lab", "install-nonce");
-  expect(start.href).toBe("https://github.com/apps/duya-connector-write-lab/installations/new?state=install-nonce");
-  const callback = new URL("http://127.0.0.1:43131/mcp/github-installation");
-  const valid = { method: "GET", host: callback.host,
-    target: callback.pathname + "?state=install-nonce&installation_id=57&setup_action=install" };
-  expect(inspectGithubInstallationCallback(valid, callback, "install-nonce")).toBe(57);
-  expect(inspectGithubInstallationCallback(valid, callback, "oauth-nonce")).toBeNull();
-  for (const target of [valid.target + "&installation_id=12", valid.target + "&state=second",
-    valid.target.replace("setup_action=install", "setup_action=request"), valid.target.replace("=57", "=9007199254740993"),
-    "https://github.com" + valid.target, valid.target.replace("/github-installation", "/oauth-callback")]) {
-    expect(inspectGithubInstallationCallback({ ...valid, target }, callback, "install-nonce")).toBeNull();
-  }
 });

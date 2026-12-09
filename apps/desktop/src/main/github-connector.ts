@@ -47,28 +47,3 @@ export function inspectGithubLoopbackCallback(
   if (url.searchParams.has("error") || codes.length !== 1 || !codes[0] || codes[0].length > 4096) return {};
   return { code: codes[0] };
 }
-
-export function githubInstallationStart(slug: string, state: string): URL {
-  if (!/^[a-z0-9][a-z0-9-]{0,98}$/u.test(slug)) throw new Error("Invalid GitHub App slug.");
-  const url = new URL("https://github.com/apps/" + slug + "/installations/new");
-  url.searchParams.set("state", state);
-  return url;
-}
-
-export function inspectGithubInstallationCallback(
-  input: { method?: string; host?: string; target?: string },
-  callback: URL,
-  expectedState: string,
-): number | null {
-  if (input.method !== "GET" || input.host !== callback.host) return null;
-  let url: URL;
-  try { url = new URL(input.target ?? "/", callback); } catch { return null; }
-  if (url.origin !== callback.origin || url.pathname !== callback.pathname) return null;
-  const states = url.searchParams.getAll("state");
-  const installations = url.searchParams.getAll("installation_id");
-  const actions = url.searchParams.getAll("setup_action");
-  if (states.length !== 1 || states[0] !== expectedState || installations.length !== 1 ||
-    actions.length !== 1 || !["install", "update"].includes(actions[0]!) || !/^\d{1,16}$/u.test(installations[0]!)) return null;
-  const id = Number(installations[0]);
-  return Number.isSafeInteger(id) && id > 0 ? id : null;
-}

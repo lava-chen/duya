@@ -4,14 +4,26 @@ import path from "node:path";
 import type { KernelClient } from "@duya-ai/client-sdk";
 import type { McpRuntimeServerSpec } from "@duya/mcp";
 import { McpOAuthCoordinator, type McpAuthInteractionDriver, type McpOAuthClientConfig, type McpTokenRecord } from "@duya/mcp/auth";
-import { githubRepository, githubBaselineWriteTools, githubWriteTools, reviewGitHubWrite, type GitHubWriteReview, type GitHubWriteTool } from "./github-write-policy.js";
-import { isGitHubInstallationId, verifyGitHubInstallation } from "./github-installation.js";
-export type { GitHubWriteReview } from "./github-write-policy.js";
 import { ensureMcpProviders, type McpHostHandle } from "./mcp.js";
-import type { RemoteMcpAccount, RemoteMcpPort } from "../browser-host/mcp-connection-port.js";
+import type { RemoteMcpAccount, RemoteMcpPort, RemoteMcpWriteMode } from "../browser-host/mcp-connection-port.js";
 export type { RemoteMcpAccount, RemoteMcpPort } from "../browser-host/mcp-connection-port.js";
 
+export type RemoteMcpToolReview = Readonly<{ target: string; detail: string; alwaysAsk?: true }>;
+
+export type RemoteMcpWritePolicy = {
+  version: number;
+  tools: readonly string[];
+  headers: Readonly<Record<string, string>>;
+  /** Reject unsupported arguments, or describe a write for the shared approval path. */
+  review(tool: string, args: Readonly<Record<string, unknown>>): RemoteMcpToolReview;
+};
+
 export type RemoteMcpPreset = {
+  name?: string;
+  /** Prevent replay of single-use refresh tokens after a lost response. */
+  rotatingRefreshTokens?: boolean;
+  write?: RemoteMcpWritePolicy;
+  validateRead?(tool: string, args: Readonly<Record<string, unknown>>): void;
   id: string; url: string; origins: readonly string[]; clientId?: string; clientSecret?: string; scopes?: string[];
   /** A trusted host may supply a provider-specific token exchange transport. */
   oauthFetch?: (direct: typeof fetch) => typeof fetch;
@@ -23,28 +35,20 @@ export type RemoteMcpPreset = {
   tools?: readonly string[];
   probe?: string;
 };
-type RecordV1 = { id: string; preset: string; label: string; auth: "oauth" | "pat"; sealedToken: string; githubInstallationId?: number; githubMode?: "read-only" | "read-write"; githubWritePolicyVersion?: number; pendingRefresh?: true };
-type InteractionDriver = McpAuthInteractionDriver & { githubInstallationId?(): number | undefined };
+type RecordV1 = {
+  id: string; preset: string; label: string; auth: "oauth" | "pat"; sealedToken: string;
+  writeMode?: RemoteMcpWriteMode; writePolicyVersion?: number; pendingRefresh?: true;
+};
 type Options = {
   dataDir: string;
   presets: readonly RemoteMcpPreset[];
   client(): Promise<KernelClient>;
   seal(plaintext: string): string;
   unseal(ciphertext: string): string;
-  authorize<T>(operation: (driver: InteractionDriver, signal: AbortSignal) => Promise<T>): Promise<T>;
+  authorize<T>(operation: (driver: McpAuthInteractionDriver, signal: AbortSignal) => Promise<T>): Promise<T>;
   fetchImpl?: typeof fetch;
-  githubWriteApproval?: {
-    installationSlug: string;
-    tools?: readonly GitHubWriteTool[];
-    selectAtEnable?: boolean;
-    requireIssueOnly?: boolean;
-    /** Bumping this revision invalidates old write opt-ins instead of silently growing authority. */
-    policyVersion?: number;
-    /** Remote feature availability varies; local allowlist stays authoritative. */
-    remoteToolsets?: readonly string[];
-    approveEnable(account: string): Promise<boolean>;
-    approve(account: string, review: GitHubWriteReview, signal?: AbortSignal): Promise<boolean>;
-  };
+  confirmWriteMode?(provider: string, account: string): Promise<boolean>;
+  confirmSensitiveWrite?(provider: string, account: string, review: RemoteMcpToolReview, signal?: AbortSignal): Promise<boolean>;
 };
 
 const ownerPattern = /^duya-connection-[a-f0-9]{24}$/u;
@@ -60,11 +64,11 @@ export function createRemoteMcpConnections(options: Options): RemoteMcpPort & { 
   let closed = false;
   const accounts = new Map<string, RecordV1>();
   let loaded = false;
-  const writeTools = options.githubWriteApproval?.tools ?? githubBaselineWriteTools;
-  const version = options.githubWriteApproval?.policyVersion;
-  const modeOf = (row: RecordV1) =>
-    row.githubMode === "read-write" && row.githubWritePolicyVersion === version ? "read-write" : "read-only";
   const presets = new Map(options.presets.map(preset => [preset.id, preset]));
+  const modeOf = (row: RecordV1): RemoteMcpWriteMode => {
+    const policy = presets.get(row.preset)?.write;
+    return policy && row.writeMode === "read-write" && row.writePolicyVersion === policy.version ? "read-write" : "read-only";
+  };
   const oauth = new Map<string, { coordinator: McpOAuthCoordinator; config: McpOAuthClientConfig }>();
   let tokenWrites: Promise<unknown> = Promise.resolve();
 
@@ -78,9 +82,8 @@ export function createRemoteMcpConnections(options: Options): RemoteMcpPort & { 
       for (const row of parsed) {
         if (!row || typeof row.id !== "string" || !ownerPattern.test(row.id) || typeof row.label !== "string" ||
           typeof row.preset !== "string" || !["pat", "oauth"].includes(row.auth) || typeof row.sealedToken !== "string" ||
-          (row.githubInstallationId !== undefined && !isGitHubInstallationId(row.githubInstallationId)) ||
-          (row.githubMode !== undefined && row.githubMode !== "read-only" && row.githubMode !== "read-write") ||
-          (row.githubWritePolicyVersion !== undefined && (!Number.isSafeInteger(row.githubWritePolicyVersion) || row.githubWritePolicyVersion < 1)) ||
+          (row.writeMode !== undefined && row.writeMode !== "read-only" && row.writeMode !== "read-write") ||
+          (row.writePolicyVersion !== undefined && (!Number.isSafeInteger(row.writePolicyVersion) || row.writePolicyVersion < 1)) ||
           (row.pendingRefresh !== undefined && row.pendingRefresh !== true) || accounts.has(row.id)) throw new Error("Invalid connection store.");
         accounts.set(row.id, row);
       }
@@ -157,9 +160,9 @@ export function createRemoteMcpConnections(options: Options): RemoteMcpPort & { 
       } : {
         read: async id => getToken(id),
         modify: (id, fn) => changeToken(id, fn),
-        // A GitHub exchange may rotate the credential even if the response never arrives.
+        // A provider may rotate the credential even if the response never arrives.
         // Leave a durable marker before sending it, so a dead process never replays it.
-        prepareRefresh: row.preset === "github" ? async id => {
+        prepareRefresh: preset.rotatingRefreshTokens ? async id => {
           const next = new Map(accounts);
           next.set(id, { ...next.get(id)!, pendingRefresh: true });
           write(next);
@@ -189,37 +192,24 @@ export function createRemoteMcpConnections(options: Options): RemoteMcpPort & { 
         oauthFor: spec => oauth.get(spec.id),
         beforeToolCall: async ({ serverId, toolName, args, signal }) => {
           const row = accounts.get(serverId);
-          if (row?.preset === "github" && toolName === "actions_get" &&
-              !["get_workflow", "get_workflow_run", "get_workflow_job", "get_workflow_run_usage"].includes(String(args.method))) {
-            throw new Error("This GitHub Actions query is not enabled; signed URLs and artifact downloads are excluded.");
-          }
-          if (!githubWriteTools.includes(toolName as GitHubWriteTool)) return;
-          if (!options.githubWriteApproval || !writeTools.includes(toolName as GitHubWriteTool) || row?.preset !== "github" || row.auth !== "oauth" || modeOf(row) !== "read-write") {
-            throw new Error("GitHub writes are disabled for this account.");
-          }
-          const { installationSlug: native, requireIssueOnly } = options.githubWriteApproval;
-          const initialBinding = oauth.get(serverId);
-          // Parse and validate arguments before network or UI activity.
-          const repo = typeof args.owner === "string" && typeof args.repo === "string"
-            ? githubRepository(args.owner + "/" + args.repo) : undefined;
-          const review = reviewGitHubWrite(toolName as GitHubWriteTool, args, repo ? [repo] : []);
-          const recheck = async () => {
-            const binding = oauth.get(serverId);
-            if (!binding || !row.githubInstallationId) throw new Error("GitHub installation is not authorized.");
-            const token = await binding.coordinator.resolveAccessToken(binding.config, { signal });
-            await verifyGitHubInstallation(safeFetch(presets.get(row.preset)!), token, native, row.githubInstallationId, signal, review, requireIssueOnly);
-          };
-          await recheck();
+          const preset = row && presets.get(row.preset);
+          if (!row || !preset || row.pendingRefresh) throw new Error("Connector account is not available.");
+          const policy = preset.write;
+          if (!policy?.tools.includes(toolName)) { preset.validateRead?.(toolName, args); return; }
+          if (row.auth !== "oauth" || modeOf(row) !== "read-write") throw new Error("Connector writes are disabled for this account.");
+          const binding = oauth.get(serverId);
+          if (!binding) throw new Error("Connector account is not connected.");
           signal?.throwIfAborted();
-          if (!await options.githubWriteApproval.approve(row.label, review, signal)) {
-            throw new Error("GitHub write was not approved.");
+          const review = policy.review(toolName, args);
+          // Routine writes already went through Kernel capability approval. Only
+          // high-impact operations require an additional, non-persistent confirmation.
+          if (review.alwaysAsk && !await options.confirmSensitiveWrite?.(preset.name ?? preset.id, row.label, review, signal)) {
+            throw new Error("Connector operation was not approved.");
           }
-          signal?.throwIfAborted();
-          await recheck(); // GitHub selection can change while the approval dialog is open.
           signal?.throwIfAborted();
           const current = accounts.get(serverId);
-          if (!current || modeOf(current) !== "read-write" || oauth.get(serverId) !== initialBinding || current.githubInstallationId !== row.githubInstallationId) {
-            throw new Error("GitHub permissions changed; retry the operation.");
+          if (!current || current.pendingRefresh || modeOf(current) !== "read-write" || oauth.get(serverId) !== binding) {
+            throw new Error("Connector permissions changed; retry the operation.");
           }
         },
         // Every transport uses a reviewed preset and rejects redirects before sending credentials.
@@ -241,19 +231,11 @@ export function createRemoteMcpConnections(options: Options): RemoteMcpPort & { 
     const token = getToken(row.id);
     if (!token) return;
     oauth.set(row.id, makeOAuth(row, preset));
-    const writeEnabled = options.githubWriteApproval && row.preset === "github" && row.auth === "oauth" && row.githubInstallationId && modeOf(row) === "read-write";
-    const headers = { ...preset.headers };
-    const allowedTools = writeEnabled ? [...preset.tools ?? [], ...writeTools] : preset.tools;
-    if (writeEnabled) {
-      delete headers["X-MCP-Readonly"];
-      // Request the exact reviewed list from GitHub, including the context
-      // tool get_me used by our readiness probe.
-      const remoteSets = options.githubWriteApproval?.remoteToolsets;
-      if (remoteSets?.length) headers["X-MCP-Toolsets"] = remoteSets.join(",");
-      else headers["X-MCP-Tools"] = allowedTools!.join(",");
-    }
+    const policy = row.auth === "oauth" && modeOf(row) === "read-write" ? preset.write : undefined;
+    const headers = policy ? policy.headers : preset.headers;
+    const allowedTools = policy ? [...preset.tools ?? [], ...policy.tools] : preset.tools;
     const spec: McpRuntimeServerSpec = {
-      id: row.id, displayName: `${preset.id === "github" ? "GitHub" : preset.id} · ${row.label}`, enabled: true, origin: { kind: "user" },
+      id: row.id, displayName: `${preset.name ?? preset.id} · ${row.label}`, enabled: true, origin: { kind: "user" },
       startupPolicy: "eager", startupTimeoutMs: fetchTimeout, requestTimeoutMs: 30_000,
       restrictToTools: allowedTools, readinessProbeTool: preset.probe,
       transport: { type: "streamable-http", url: preset.url,
@@ -295,18 +277,10 @@ export function createRemoteMcpConnections(options: Options): RemoteMcpPort & { 
         return driver.authorize(request, abort);
       },
       }, { wwwAuthenticateHeader: challenge, signal });
-      const slug = row.preset === "github" && options.githubWriteApproval?.installationSlug;
-      let githubInstallationId: number | undefined;
-      if (slug && !options.githubWriteApproval?.selectAtEnable) {
-        const installationId = driver.githubInstallationId?.();
-        if (!isGitHubInstallationId(installationId)) throw new Error("GitHub did not confirm the repository selection.");
-        await verifyGitHubInstallation(safeFetch(preset), newToken.accessToken, slug, installationId, signal);
-        githubInstallationId = installationId;
-      }
       signal.throwIfAborted();
-      // A fresh grant never silently retains write mode or an older installation.
+      // A fresh grant never silently retains write mode.
       await changeToken(row.id, async () => newToken, {
-        id: row.id, preset: row.preset, label: row.label, auth: row.auth, githubInstallationId,
+        id: row.id, preset: row.preset, label: row.label, auth: row.auth,
       }, committed);
     });
   }
@@ -323,18 +297,17 @@ export function createRemoteMcpConnections(options: Options): RemoteMcpPort & { 
       for (const row of accounts.values()) await restoreAccount(row).catch(() => {});
       return { presets: [...presets.values()].map(p => ({ id: p.id, browserLogin: !!(p.clientId || p.dynamicRegistration || p.clientMetadataDocument), readOnlyToolNames: p.tools })),
         accounts: [...accounts.values()].map(row => {
-          const { id, preset, label, auth, githubInstallationId, pendingRefresh } = row;
+          const { id, preset, label, auth, pendingRefresh } = row;
+          const policy = presets.get(preset)?.write;
           const snap = host?.handle.listServers().find(item => item.id === id);
           const state: RemoteMcpAccount["state"] = pendingRefresh ? "needs-sign-in" : host?.handle.mountController.getMountedPrefixes().has(id) ? "connected"
             : /auth|HTTP (401|403)/iu.test(snap?.lastError ?? "") ? "needs-sign-in" : "unavailable";
           const tools = state === "connected" ? host?.handle.manager.getCatalog(id)?.tools
             .filter(tool => host?.handle.manager.getToolBinding(id, tool.name))
             .map(({ name, description }) => ({ name, description: description?.trim().slice(0, 500) || undefined,
-              ...(preset === "github" && githubWriteTools.includes(name as GitHubWriteTool) ? { write: true as const } : {}) })) : undefined;
+              ...(policy?.tools.includes(name) ? { write: true as const } : {}) })) : undefined;
           return { id, preset, label, auth, state, tools,
-            ...(preset === "github" && auth === "oauth" && options.githubWriteApproval?.installationSlug &&
-              (githubInstallationId || options.githubWriteApproval.selectAtEnable) ?
-              { githubInstallationId, githubMode: modeOf(row) } : {}) };
+            ...(auth === "oauth" && policy ? { writeMode: modeOf(row) } : {}) };
         }) };
     }),
     connect: input => run(async () => {
@@ -389,47 +362,38 @@ export function createRemoteMcpConnections(options: Options): RemoteMcpPort & { 
         throw error;
       }
     }),
-    setGitHubMode: (id, mode) => run(async () => {
+    setWriteMode: (id, mode) => run(async () => {
       const row = accounts.get(id);
-      const approval = options.githubWriteApproval;
-      if (!approval || row?.preset !== "github" || row.auth !== "oauth" || (!row.githubInstallationId && !approval.selectAtEnable) ||
-          (mode !== "read-only" && mode !== "read-write")) throw new Error("GitHub writable installation is not authorized.");
-      if (modeOf(row) === mode) return;
-      let installationId = row.githubInstallationId;
-      if (mode === "read-write") {
-        const binding = oauth.get(id);
-        if (!binding) throw new Error("GitHub account is not connected.");
-        const token = await binding.coordinator.resolveAccessToken(binding.config);
-        installationId = await verifyGitHubInstallation(safeFetch(presets.get("github")!), token, approval.installationSlug,
-          installationId, undefined, undefined, approval.requireIssueOnly, approval.remoteToolsets ? writeTools : undefined);
-        if (!await approval.approveEnable(row.label)) throw new Error("GitHub write access was not approved.");
-        // Permission approval can outlive the GitHub installation grant.
-        const currentToken = await binding.coordinator.resolveAccessToken(binding.config);
-        await verifyGitHubInstallation(safeFetch(presets.get("github")!), currentToken, approval.installationSlug,
-          installationId, undefined, undefined, approval.requireIssueOnly, approval.remoteToolsets ? writeTools : undefined);
+      const preset = row && presets.get(row.preset);
+      const policy = preset?.write;
+      if (!row || !preset || !policy || row.auth !== "oauth" || (mode !== "read-only" && mode !== "read-write")) {
+        throw new Error("This connector does not support write mode.");
       }
-      const persistMode = (nextMode: "read-only" | "read-write") => {
+      if (modeOf(row) === mode) return;
+      if (mode === "read-write") {
+        if (!oauth.has(id) || row.pendingRefresh) throw new Error("Connector account is not connected.");
+        if (!await options.confirmWriteMode?.(preset.name ?? preset.id, row.label)) throw new Error("Connector writes were not enabled.");
+      }
+      const persistMode = (nextMode: RemoteMcpWriteMode) => {
         const task = tokenWrites.then(() => {
           const latest = accounts.get(id);
-          if (!latest) throw new Error("GitHub account is not connected.");
+          if (!latest) throw new Error("Connector account is not connected.");
           const next = new Map(accounts);
-          next.set(id, { ...latest, githubInstallationId: installationId, githubMode: nextMode, githubWritePolicyVersion: nextMode === "read-write" ? version : undefined });
+          next.set(id, { ...latest, writeMode: nextMode, writePolicyVersion: nextMode === "read-write" ? policy.version : undefined });
           write(next);
         });
         tokenWrites = task.catch(() => {});
         return task;
       };
-      // Persist denial before remounting even if GitHub is offline.
+      // Persist revocation before remounting even if the service is offline.
       await persistMode(mode);
       await host?.handle.removeSource(id);
       try {
         await verifiedMount(id);
-        const isMounted = (name: GitHubWriteTool) => Boolean(host?.handle.manager.getToolBinding(id, name));
-        if (mode === "read-write" && !(approval.remoteToolsets ? writeTools.some(isMounted) : writeTools.every(isMounted))) {
-          throw new Error("GitHub did not make any reviewed write tools available.");
+        if (mode === "read-write" && !policy.tools.some(name => host?.handle.manager.getToolBinding(id, name))) {
+          throw new Error("The provider did not make any reviewed write tools available for this account.");
         }
-      }
-      catch (error) {
+      } catch (error) {
         await host?.handle.removeSource(id);
         if (mode === "read-write") { await persistMode("read-only"); await verifiedMount(id).catch(() => {}); }
         throw error;

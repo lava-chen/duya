@@ -1,27 +1,17 @@
+import type { RemoteMcpWritePolicy } from "./mcp-connections.js";
+
 const MAX_TITLE = 256;
 const MAX_BODY = 4_000;
 const MAX_REF = 256;
 const repoPart = /^[a-zA-Z0-9_.-]{1,100}$/u;
 const control = /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f\u202a-\u202e\u2066-\u2069]/u;
 
-export const githubBaselineWriteTools = ["issue_write", "add_issue_comment", "create_pull_request"] as const;
-export const githubWriteTools = [...githubBaselineWriteTools, "create_branch", "create_or_update_file", "push_files",
+export const githubWriteTools = ["issue_write", "add_issue_comment", "create_pull_request", "create_branch", "create_or_update_file", "push_files",
   "pull_request_review_write", "merge_pull_request", "actions_run_trigger", "discussion_comment_write"] as const;
 export type GitHubWriteTool = typeof githubWriteTools[number];
 export type GitHubWriteReview = Readonly<{
-  tool: GitHubWriteTool; repository: string; detail: string; highImpact?: true; touchesWorkflow?: true;
+  tool: GitHubWriteTool; repository: string; detail: string; highImpact?: true;
 }>;
-
-const requiredGrants: Record<GitHubWriteTool, readonly string[]> = {
-  issue_write: ["issues"], add_issue_comment: ["issues", "pull_requests"],
-  create_pull_request: ["pull_requests"], pull_request_review_write: ["pull_requests"],
-  create_branch: ["contents"], create_or_update_file: ["contents"], push_files: ["contents"],
-  merge_pull_request: ["contents"], actions_run_trigger: ["actions"], discussion_comment_write: ["discussions"],
-};
-
-export function hasGitHubWriteGrant(grants: Record<string, unknown> | undefined, tool: GitHubWriteTool, touchesWorkflow = false) {
-  return requiredGrants[tool].some(key => grants?.[key] === "write") && (!touchesWorkflow || grants?.workflows === "write");
-}
 
 export function githubRepository(raw: string): string | undefined {
   const parts = raw.trim().split("/");
@@ -41,11 +31,11 @@ function only(args: Readonly<Record<string, unknown>>, keys: readonly string[]) 
   if (Object.keys(args).some(key => !keys.includes(key))) throw new Error("Unexpected GitHub write argument.");
 }
 
-export function reviewGitHubWrite(tool: GitHubWriteTool, args: Readonly<Record<string, unknown>>, allowed: readonly string[]): GitHubWriteReview {
+export function reviewGitHubWrite(tool: GitHubWriteTool, args: Readonly<Record<string, unknown>>): GitHubWriteReview {
   const owner = text(args.owner, 100), repo = text(args.repo, 100);
   if (!repoPart.test(owner) || !repoPart.test(repo)) throw new Error("Invalid GitHub repository.");
   const repository = githubRepository(owner + "/" + repo);
-  if (!repository || !allowed.includes(repository)) throw new Error("GitHub write access is not enabled for this repository.");
+  if (!repository) throw new Error("Invalid GitHub repository.");
   const checkRef = (value: unknown, optional = false) => {
     const ref = text(value, MAX_REF, optional);
     if ((!ref && !optional) || ref !== ref.trim() || /[:\s\\\[~^?*]|\.\.|@\{/u.test(ref)) {
@@ -91,7 +81,6 @@ export function reviewGitHubWrite(tool: GitHubWriteTool, args: Readonly<Record<s
     const branch = checkRef(args.branch);
     const highImpact = touchesWorkflow || files.some(file => /^\.github\/actions\//iu.test(file.path)) || !branch.startsWith("duya/");
     return { tool, repository, ...(highImpact ? { highImpact: true as const } : {}),
-      ...(touchesWorkflow ? { touchesWorkflow: true as const } : {}),
       detail: `Write to ${branch}\nCommit: ${text(args.message, MAX_TITLE)}${args.sha === undefined ? "" : `\nExpected blob: ${sha(args.sha)}`}\n\n${preview}` };
   }
   if (tool === "merge_pull_request") {
@@ -141,3 +130,31 @@ export function reviewGitHubWrite(tool: GitHubWriteTool, args: Readonly<Record<s
   if (args.draft !== undefined && typeof args.draft !== "boolean") throw new Error("Invalid draft status.");
   return { tool, repository, detail: `Create ${args.draft ? "draft " : ""}pull request: ${text(args.title, MAX_TITLE)}\nFrom: ${head}\nInto: ${base}\n\n${body}` };
 }
+
+export const githubReadTools = [
+  "get_me", "get_file_contents", "get_commit", "list_commits", "list_branches",
+  "issue_read", "list_issues", "search_issues", "pull_request_read", "list_pull_requests",
+  "search_pull_requests", "search_repositories", "search_code", "get_repository_tree", "list_tags", "get_tag",
+  "list_releases", "get_latest_release", "get_release_by_tag", "actions_list", "actions_get",
+  "list_discussions", "get_discussion", "get_discussion_comments", "list_discussion_categories",
+  "projects_list", "projects_get",
+] as const;
+
+export function validateGitHubRead(tool: string, args: Readonly<Record<string, unknown>>) {
+  if (tool === "actions_get" &&
+      !["get_workflow", "get_workflow_run", "get_workflow_job", "get_workflow_run_usage"].includes(String(args.method))) {
+    throw new Error("This GitHub Actions query is not enabled; signed URLs and artifact downloads are excluded.");
+  }
+}
+
+export const githubRepositoryWritePolicy: RemoteMcpWritePolicy = {
+  version: 1,
+  tools: githubWriteTools,
+  headers: { "X-MCP-Toolsets": "default,repos,issues,pull_requests,actions,discussions,projects" },
+  review(tool, args) {
+    const known = githubWriteTools.find(name => name === tool);
+    if (!known) throw new Error("Unsupported GitHub write tool.");
+    const review = reviewGitHubWrite(known, args);
+    return { target: review.repository, detail: review.detail, ...(review.highImpact ? { alwaysAsk: true } : {}) };
+  },
+};

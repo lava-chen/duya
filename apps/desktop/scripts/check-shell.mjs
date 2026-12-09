@@ -32,7 +32,7 @@ assert.deepEqual(channels, [
   "kernel:getEndpoint", "kernel:restart",
   "marketplace:install", "marketplace:list", "marketplace:listSkills", "marketplace:readSkill", "marketplace:skillMounts",
   "models:activate", "models:catalog", "models:enabled",
-  "remote-mcp:connect", "remote-mcp:disconnect", "remote-mcp:github-mode", "remote-mcp:list", "remote-mcp:reconnect",
+  "remote-mcp:connect", "remote-mcp:disconnect", "remote-mcp:list", "remote-mcp:reconnect", "remote-mcp:write-mode",
   "shell:openExternal", "skills:list", "skills:open", "skills:read", "skills:setEnabled", "skills:uninstallPersonal",
 ]);
 assert.doesNotMatch(bridge, /stream|journal|workbench-kernel|file:|git:|pty:/);
