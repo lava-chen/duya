@@ -49,6 +49,10 @@ export interface McpServerConfig {
    * protect mutations. Set true only for trusted servers whose `readOnlyHint` annotations are honored.
    */
   trustReadOnlyHints?: boolean;
+  /** Host-only capability policy: expose exactly these tool names, no prompts or resources. */
+  restrictToTools?: readonly string[];
+  /** A host-approved, zero-argument read required before advertising this connector. */
+  readinessProbeTool?: string;
   /**
    * Default false: timed-out/disconnected side-effect tools are never marked retryable unless
    * both the server sets `idempotentHint: true` and this flag is explicitly enabled.

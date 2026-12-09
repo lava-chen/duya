@@ -3,10 +3,11 @@ import type { MarketplacePort } from "@duya/plugin";
 import { app, BrowserWindow, dialog, ipcMain, nativeTheme, shell, type IpcMainInvokeEvent } from "electron";
 import { ipc, type Theme } from "../shared/ipc-contract";
 import type { createKernelHost } from "./kernel-host";
+import type { desktopRemoteMcp } from "./remote-mcp";
 import { runDesktopMenuAction } from "./menu-actions";
 import { rendererUrl } from "./window";
 
-export function registerHostIpc(current: () => BrowserWindow | undefined, kernel: ReturnType<typeof createKernelHost>): void {
+export function registerHostIpc(current: () => BrowserWindow | undefined, kernel: ReturnType<typeof createKernelHost>, remote: ReturnType<typeof desktopRemoteMcp>): void {
   const handle = (channel: string, run: (...args: unknown[]) => unknown) => {
     ipcMain.handle(channel, (event: IpcMainInvokeEvent, ...args: unknown[]) => {
       const win = current();
@@ -27,8 +28,36 @@ export function registerHostIpc(current: () => BrowserWindow | undefined, kernel
     if (typeof id !== "string" || typeof version !== "string") throw new Error("Invalid marketplace selection");
     return localMarketplace().install(id, version);
   });
-  handle(ipc.endpoint, () => kernel.getEndpoint());
-  handle(ipc.restart, () => kernel.restart());
+  handle(ipc.remoteMcpList, () => remote.list());
+  handle(ipc.remoteMcpConnect, (value) => {
+    const input = value as Record<string, unknown> | null;
+    if (!input || typeof input.preset !== "string" || typeof input.label !== "string" ||
+      (input.token !== undefined && typeof input.token !== "string")) throw new Error("Invalid MCP connection.");
+    return remote.connect({ preset: input.preset, label: input.label, token: input.token });
+  });
+  const connectionId = (value: unknown) => {
+    if (typeof value !== "string" || !/^duya-connection-[a-f0-9]{24}$/u.test(value)) throw new Error("Invalid connection ID.");
+    return value;
+  };
+  handle(ipc.remoteMcpReconnect, (id, token) => {
+    if (token !== undefined && typeof token !== "string") throw new Error("Invalid replacement token.");
+    return remote.reconnect(connectionId(id), token);
+  });
+  handle(ipc.remoteMcpSetGitHubMode, (id, mode) => {
+    if (mode !== "read-only" && mode !== "read-write") throw new Error("Invalid GitHub account mode.");
+    return remote.setGitHubMode!(connectionId(id), mode);
+  });
+  handle(ipc.remoteMcpDisconnect, id => remote.disconnect(connectionId(id)));
+  handle(ipc.endpoint, async () => {
+    const endpoint = await kernel.getEndpoint();
+    if (endpoint.mode === "embedded") remote.restore();
+    return endpoint;
+  });
+  handle(ipc.restart, async () => {
+    await remote.shutdown();
+    try { return await kernel.restart(); }
+    finally { remote.restore(); }
+  });
   handle(ipc.pickDirectory, async () => {
     const owner = current();
     if (!owner) return null;

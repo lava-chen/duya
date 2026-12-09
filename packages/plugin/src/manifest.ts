@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { MarketplaceMetadataSchema } from "./marketplace.js";
+import { MarketplaceMetadataSchema, hostConnectorNames } from "./marketplace.js";
 
 export const TrustTierSchema = z.enum([
   "declarative",
@@ -162,6 +162,7 @@ export const PluginManifestSchema = z.object({
       tui: PluginTuiContributionSchema.optional(),
       ui: PluginUiContributionSchema.optional(),
       providers: z.array(PluginProviderContributionSchema).optional(),
+      connector: z.enum(hostConnectorNames).optional(),
       // Private child templates of explicitly trusted distribution plugins.
       workerHarnesses: z.array(z.object({
         name: z.string().min(1),

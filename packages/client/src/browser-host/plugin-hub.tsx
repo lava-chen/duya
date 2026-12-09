@@ -1,3 +1,6 @@
+import { hostConnectorForPlugin } from "@duya/plugin";
+import type { RemoteMcpPort } from "./mcp-connection-port";
+import { RemoteMcpSettings } from "./remote-mcp-settings";
 import React, { useEffect, useState, type ReactNode } from "react";
 import { Button, Dialog, Icon, IconButton, Menu, MenuItem, MenuSubmenu, Select, Switch } from "@duya/ui/primitives";
 import { PluginHubEmpty, PluginHubGroup, PluginHubItem, PluginHubList, PluginHubSearch } from "@duya/ui/shell";
@@ -20,6 +23,7 @@ type Detail = { type: Category | "plugin-skill"; id: string } | { type: "add" | 
 interface HubProps {
   initialCategory?: Exclude<Category, "marketplace">;
   marketplace?: MarketplacePort;
+  remoteMcp?: RemoteMcpPort;
   marketplaceCanInstall?: boolean;
   zh: boolean;
   connected: boolean;
@@ -35,7 +39,7 @@ interface HubProps {
   skills?: ReturnType<typeof workspaceSkillInventory>;
 }
 
-export function PluginHub({ zh, connected, connecting, refreshing, plugins, open, connect, refresh, toggle, loadMcp, skills, loadPluginSkills, marketplace, marketplaceCanInstall = false, initialCategory = "plugins" }: HubProps) {
+export function PluginHub({ zh, connected, connecting, refreshing, plugins, open, connect, refresh, toggle, loadMcp, skills, loadPluginSkills, marketplace, remoteMcp, marketplaceCanInstall = false, initialCategory = "plugins" }: HubProps) {
   const [category, setCategory] = useState<Category>(initialCategory);
   useEffect(() => {
     setCategory(initialCategory);
@@ -138,6 +142,7 @@ export function PluginHub({ zh, connected, connecting, refreshing, plugins, open
   const selectedSkill = detail?.type === "skills" ? workspaceSkills?.find(item => item.id === detail.id) : undefined;
   const selectedPluginSkill = detail?.type === "plugin-skill" ? pluginSkills?.find(item => item.id === detail.id) : undefined;
   const visiblePluginSkills = (pluginSkills ?? []).filter(item => matches(item.name, item.description, item.plugin)).sort((a, b) => compare(a.name, b.name));
+  const connectorRev = marketRevision;
   const selectedPlugin = detail?.type === "plugins" ? plugins.find(item => item.id === detail.id) : undefined;
   const selectedMcp = detail?.type === "mcp" ? mcp?.find(item => item.id === detail.id) : undefined;
   const mcpStatus = (item: McpInventory) => item.mounted ? t("Mounted", "已挂载") : item.enabled === false ? t("Disabled", "已停用") : t("Configured · not mounted", "已配置 · 未挂载");
@@ -221,7 +226,7 @@ export function PluginHub({ zh, connected, connecting, refreshing, plugins, open
         : <Button onClick={connect}>{t("Connect to Kernel", "连接 Kernel")}</Button>}
     </div>}
     {category === "marketplace" && marketplace && <Marketplace port={marketplace} zh={zh} query={query} order={order}
-      revision={marketRevision} canInstall={marketplaceCanInstall} onInstalled={refresh} />}
+      revision={marketRevision} canInstall={marketplaceCanInstall} onInstalled={refresh} remoteMcp={remoteMcp} />}
     {pluginCategory && <>
       {grouping === "source"
         ? [group("builtin", sourceLabel("builtin"), visiblePlugins.filter(item => item.builtin), pluginRow),
@@ -314,6 +319,9 @@ export function PluginHub({ zh, connected, connecting, refreshing, plugins, open
     </Dialog>}
     {selectedPlugin && <Dialog title={selectedPlugin.name} onClose={close}>
       {selectedPlugin.description && <p>{selectedPlugin.description}</p>}
+      {selectedPlugin.enabled && remoteMcp && hostConnectorForPlugin(selectedPlugin.id) && <RemoteMcpSettings
+        key={selectedPlugin.id} onlyPreset={hostConnectorForPlugin(selectedPlugin.id)!} zh={zh} port={remoteMcp}
+        revision={connectorRev} onChanged={refresh} />}
       <dl className="duya-hub-metadata">
         <dt>{t("Identifier", "标识符")}</dt><dd>{selectedPlugin.id}</dd>
         <dt>{t("Source", "来源")}</dt><dd>{sourceLabel(selectedPlugin.builtin ? "builtin" : "installed")}</dd>

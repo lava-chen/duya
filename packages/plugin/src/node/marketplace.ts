@@ -7,10 +7,12 @@ import { readWorkbenchUiDeclaration } from "../workbench-ui.js";
 import { parsePluginManifest } from "../manifest.js";
 import {
   MarketplaceArtifactSchema, MarketplaceCatalogSchema, MarketplacePluginIdSchema, MarketplaceVersionSchema,
-  MAX_MARKETPLACE_INDEX, type MarketplaceArtifact, type MarketplaceCatalog, type MarketplacePort,
+  hostConnectorForPlugin, MAX_MARKETPLACE_INDEX, type MarketplaceArtifact, type MarketplaceCatalog, type MarketplacePort,
 } from "../marketplace.js";
 
-export const OFFICIAL_MARKETPLACE_URL = "https://raw.githubusercontent.com/duya-ai/duya-marketplace/main/marketplace-v1.json";
+export const OFFICIAL_MARKETPLACE_URL = "https://raw.githubusercontent.com/duya-ai/duya-marketplace/main/marketplace-v3.json";
+const officialV2 = new URL("marketplace-v2.json", OFFICIAL_MARKETPLACE_URL);
+const officialV1 = new URL("marketplace-v1.json", OFFICIAL_MARKETPLACE_URL);
 const manifestFile = "duya-plugin.json";
 const receiptFile = ".duya-marketplace.json";
 function fail(message: string): never { throw new Error(message); }
@@ -34,6 +36,13 @@ function validateManifest(artifact: MarketplaceArtifact, listing: Installable) {
       manifest.contributes?.tui || manifest.contributes?.themes?.length) fail("This marketplace format does not install executable host contributions");
 
   const ui = manifest.contributes?.ui;
+  if (listing.kind === "connector") {
+    const connector = hostConnectorForPlugin(listing.id, listing.publisher);
+    if (!connector || manifest.contributes?.connector !== connector ||
+        ui || manifest.assets || present.size) fail("Connector packages may reference only the reviewed host connector");
+    return manifest;
+  }
+  if (manifest.contributes?.connector || !present.size) fail("Connector contribution requires a connector package");
   const hasSkills = manifest.assets?.skillsDir === "skills";
   const skills = hasSkills ? artifact.files.filter(file => /^skills\/[A-Za-z0-9_-]+\//u.test(file.path)) : [];
   if (manifest.assets?.skillsDir && !hasSkills) fail("Unsupported Marketplace skill root");
@@ -128,7 +137,19 @@ export function createMarketplaceService(options: { dataDir: string; catalogUrl?
     if (exact !== undefined && count !== exact) fail("Marketplace download size does not match the index");
     return Buffer.concat(chunks, count);
   }
-  const load = async () => MarketplaceCatalogSchema.parse(json(await download(catalog, MAX_MARKETPLACE_INDEX)));
+  const load = async () => {
+    try { return MarketplaceCatalogSchema.parse(json(await download(catalog, MAX_MARKETPLACE_INDEX))); }
+    catch (error) {
+      if (configuredUrl !== OFFICIAL_MARKETPLACE_URL || catalogFile ||
+          !(error instanceof MarketplaceDownloadError) || error.status !== 404) throw error;
+      try {
+        return MarketplaceCatalogSchema.parse(json(await download(officialV2, MAX_MARKETPLACE_INDEX)));
+      } catch (older) {
+        if (!(older instanceof MarketplaceDownloadError) || older.status !== 404) throw older;
+        return MarketplaceCatalogSchema.parse(json(await download(officialV1, MAX_MARKETPLACE_INDEX)));
+      }
+    }
+  };
   async function loadForBrowsing(): Promise<MarketplaceCatalog> {
     try { return await load(); }
     catch (error) {
@@ -172,6 +193,12 @@ export function createMarketplaceService(options: { dataDir: string; catalogUrl?
           (await readSmallJson(join(plugins, entry.name, "manifest.json")))?.id === id) fail("A local plug-in already uses this ID");
     }
   }
+  async function readArtifact(listing: Installable) {
+    const bytes = await download(new URL(listing.artifact.path, base), listing.artifact.bytes, listing.artifact.bytes);
+    if (sha256(bytes) !== listing.artifact.sha256) fail("Marketplace package index checksum mismatch");
+    const artifact = MarketplaceArtifactSchema.parse(json(bytes));
+    return { artifact, manifest: validateManifest(artifact, listing) };
+  }
   return {
     async list() {
       const index = await loadForBrowsing();
@@ -197,15 +224,16 @@ export function createMarketplaceService(options: { dataDir: string; catalogUrl?
         await mkdir(plugins, { recursive: true, mode: 0o700 });
         if (!(await lstat(plugins)).isDirectory()) fail("Plug-in directory must not be a symbolic link");
         const target = targetFor(id);
-        if (await optionalStat(target)) {
-          if (await installed(id) === version) return;
-          return fail("Plug-in already exists; this version cannot replace a local install");
-        }
+        const existing = await optionalStat(target);
+        const current = existing ? await installed(id) : undefined;
+        if (current === version) return;
+        const canMigrate = listing.kind === "connector" && id === "duya-official.github" &&
+          current === "0.1.0" && version === "0.2.0" &&
+          (await readSmallJson(join(target, manifestFile)))?.marketplace &&
+          parsePluginManifest(await readSmallJson(join(target, manifestFile))).marketplace?.kind === "skill-pack";
+        if (existing && !canMigrate) fail("Plug-in already exists; this version cannot replace a local install");
         await rejectDuplicate(id);
-        const indexBytes = await download(new URL(listing.artifact.path, base), listing.artifact.bytes, listing.artifact.bytes);
-        if (sha256(indexBytes) !== listing.artifact.sha256) fail("Marketplace package index checksum mismatch");
-        const artifact = MarketplaceArtifactSchema.parse(json(indexBytes));
-        const manifest = validateManifest(artifact, listing);
+        const { artifact, manifest } = await readArtifact(listing);
         temporary = await mkdtemp(join(root, ".marketplace-stage-"));
         const staging = temporary;
         // Allocate only a small fixed number of concurrent bounded downloads.
@@ -226,8 +254,21 @@ export function createMarketplaceService(options: { dataDir: string; catalogUrl?
         await writeFile(join(staging, manifestFile), JSON.stringify(manifest), { flag: "wx", mode: 0o600 });
         await writeFile(join(staging, receiptFile), JSON.stringify({ id, version, sha256: listing.artifact.sha256 }), { flag: "wx", mode: 0o600 });
         await rejectDuplicate(id);
-        if (await optionalStat(target)) fail("Plug-in was installed by another process");
-        await rename(staging, target);
+        if (canMigrate) {
+          const latest = await optionalStat(target);
+          if (!latest || latest.ino !== existing?.ino || latest.dev !== existing.dev || await installed(id) !== current) {
+            fail("The existing GitHub installation changed during the update");
+          }
+          // Keep previous files outside the plugin search path; credentials are stored separately.
+          const backup = await mkdtemp(join(root, ".marketplace-github-backup-"));
+          const preserved = join(backup, "previous");
+          await rename(target, preserved);
+          try { await rename(staging, target); }
+          catch (error) { await rename(preserved, target); throw error; }
+        } else {
+          if (await optionalStat(target)) fail("Plug-in was installed by another process");
+          await rename(staging, target);
+        }
         temporary = undefined;
       } finally {
         try { if (temporary) await rm(temporary, { recursive: true, force: true }); }
