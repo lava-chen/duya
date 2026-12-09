@@ -46,6 +46,15 @@ export default defineConfig(({ command }) => ({
     minify: 'terser',
     cssMinify: true,
     rollupOptions: {
+      onwarn(warning, warn) {
+        // Zod's explanatory prose mentions @__PURE__; these are not optimizer hints.
+        if (
+          warning.code === 'INVALID_ANNOTATION' &&
+          /\/node_modules\/zod\/v4\/core\/(?:regexes|util)\.js$/.test(warning.id?.replaceAll('\\', '/') ?? '') &&
+          /esbuild will not drop a `@__PURE__` call|Wrapped in a `@__PURE__` IIFE/.test(warning.message)
+        ) return;
+        warn(warning);
+      },
       input: {
         // Main DUYA renderer entry.
         main: path.resolve(__dirname, 'index.html'),

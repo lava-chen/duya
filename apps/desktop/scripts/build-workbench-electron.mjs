@@ -19,6 +19,11 @@ await build({
   platform: "node",
   format: "cjs",
   target: "node22",
+  // Bundled modules share the output file as their runtime module location.
+  // Preserve that URL when compiling ESM source to Electron's CJS entrypoints.
+  define: { "import.meta.url": "__duyaBundleModuleUrl" },
+  banner: { js: 'const __duyaBundleModuleUrl = require("node:url").pathToFileURL(__filename).href;' },
+  logOverride: { "empty-import-meta": "error" },
   sourcemap: true,
   bundle: true,
   external: ["electron"],
