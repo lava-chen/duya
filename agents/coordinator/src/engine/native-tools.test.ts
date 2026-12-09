@@ -138,3 +138,25 @@ it("injects current constraints into initial delegation without changing grant s
   expect(JSON.stringify(options)).not.toContain("Old instructions.");
   expect(c.project.agents[0]?.workspaceScope).toBe("/workspace");
 });
+
+it("verifies only an owned worker and uses a read-only Kernel capability for artifacts",async()=>{
+  const c=fixture();
+  const entries=vi.fn(async()=>({entries:[{
+    entry_id:"receipt",kind:"coding.subagent_result",
+    data:{task_id:"job:exact",summary:"Report",status:"completed",artifacts:["report.md"]},
+  }]}));
+  c.conn.actors.entries=entries as unknown as HarnessConnection["actors"]["entries"];
+  const verify=actionsByName.get("verify_worker_result")!;
+  await expect(verify.run({agent_id:"unowned",job_id:"job:exact"},c)).rejects.toThrow();
+  expect(entries).not.toHaveBeenCalled();
+  expect(c.invoke).not.toHaveBeenCalled();
+  c.project.agents.push({id:"worker",label:"Worker",harness:"coding",mode:"worker",status:"PARKED",lastJobId:"job:exact",workspaceScope:"/workspace/project"});
+  c.invoke.mockResolvedValue({output:{exists:true,kind:"file"}});
+  await expect(verify.run({agent_id:"worker",job_id:"job:exact"},c)).resolves.toMatchObject({
+    state:"committed_result",artifact_checks:[{state:"present_now"}],
+  });
+  expect(entries).toHaveBeenCalledWith(expect.objectContaining({actor_id:"worker"}));
+  expect(c.invoke).toHaveBeenCalledWith("/fs","stat",{path:"/workspace/project/report.md",compute_etag:false},
+    expect.objectContaining({sideEffect:false,onTrap:"return_pending"}));
+  expect(c.events).toEqual([]);
+});

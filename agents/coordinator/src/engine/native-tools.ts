@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { WRITE_DESCRIPTION, WRITE_INPUT_SCHEMA, prepareWrite, writeConflict, EDIT_DESCRIPTION, EDIT_INPUT_SCHEMA, prepareVersionedEdit, GREP_DESCRIPTION, GREP_PROPERTIES, READ_PAGE_BYTES, READ_TEXT_DESCRIPTION, readTextPage, searchWorkspace } from "@duya/agent-coding";
 import { z } from "zod";
 import { createVirtualFsClient, filterGrantedTools, type HarnessConnection, type InvokeResult } from "@duya-ai/harness-sdk";
@@ -8,6 +9,7 @@ import { isSessionOnlyModelGrant } from "@duya/plugin/session";
 import { isWorkerModelProfile } from "../worker-model-profile.js";
 import { ensureTaskWorktree, inspectWorktreeDiff } from "../worktree.js";
 import { projectConstraintPrefix } from "./project-constraints.js";
+import { readWorkerEvidence } from "./worker-evidence.js";
 import { j, object, spec, taskFields, type Project, type Task } from "./project-store.js";
 
 export class PendingApproval extends Error {
@@ -296,6 +298,17 @@ const actions = [
     if(!worker.worktree) throw new Error("This agent has no isolated worktree");
     return inspectWorktreeDiff(conn,worker.worktree,project.projectId,worker.id,1);
   }),
+  tool("verify_worker_result","Read the committed receipt for the worker's exact current job_id, not the latest unrelated result. Checks declared artifact existence via the Kernel when the workspace mapping is known; reported tests and task quality still need verification.",z.object({
+    agent_id:spec.agent,job_id:spec.id,
+  }),({agent_id,job_id},{conn,project,key})=>readWorkerEvidence(conn.actors,agent(project,agent_id),job_id,async path=>{
+    try {
+      const statKey = createHash("sha256").update(path).digest("hex").slice(0, 24);
+      return await capabilityCall(conn,"/fs","stat",j({path,compute_etag:false}),`${key}:artifact:${statKey}`,false);
+    } catch (err) {
+      if (err instanceof PendingApproval || conn.abortSignal?.aborted || object(err).code === "CANCELLED") throw err;
+      return null;
+    }
+  })),
   tool("read_agent_transcript","Read bounded entries for a project agent only, optionally continuing after an entry sequence.",z.object({
     agent_id:spec.agent,after_seq:z.number().int().min(0).optional(),limit:size(50),
   }),({agent_id,after_seq,limit},{conn,project})=>{
