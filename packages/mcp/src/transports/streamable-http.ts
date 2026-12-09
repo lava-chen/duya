@@ -104,6 +104,53 @@ function encodeHeaderValue(value: string): string {
   return `=?base64?${b64}?=`;
 }
 
+function record(value: unknown): Record<string, unknown> | undefined {
+  return value !== null && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : undefined;
+}
+
+function isProtocolHeader(name: string): boolean {
+  return name === "mcp-protocol-version" || name === "mcp-method" || name === "mcp-name" || name.startsWith("mcp-param-");
+}
+
+/** Mirrors only schema-designated parameters from the actual wire arguments. */
+function parameterHeaders(schema: Record<string, unknown>, args: unknown, serverId: string): Record<string, string> {
+  const headers: Record<string, string> = {};
+  const seen = new Set<string>();
+  let totalBytes = 0;
+  const invalid = () => new McpError({ code: "invalid_config", serverId, retryable: false,
+    message: "Invalid or oversized MCP tool parameter header." });
+  const visit = (properties: Record<string, unknown>, values: Record<string, unknown> | undefined, depth: number) => {
+    if (depth > 16) throw invalid();
+    for (const [key, definition] of Object.entries(properties)) {
+      const property = record(definition);
+      if (!property) continue;
+      const value = values && Object.hasOwn(values, key) ? values[key] : undefined;
+      if (Object.hasOwn(property, "x-mcp-header")) {
+        const suffix = property["x-mcp-header"];
+        if (typeof suffix !== "string" || !/^[!#$%&'*+.^_`|~A-Za-z0-9-]{1,128}$/.test(suffix) ||
+            !["string", "integer", "boolean"].includes(String(property.type))) throw invalid();
+        const header = "mcp-param-" + suffix.toLowerCase();
+        if (seen.has(header) || seen.size >= 32) throw invalid();
+        seen.add(header);
+        if (value === undefined || value === null) continue;
+        if (!(typeof value === "string" && property.type === "string") &&
+            !(typeof value === "boolean" && property.type === "boolean") &&
+            !(typeof value === "number" && property.type === "integer" && Number.isSafeInteger(value))) throw invalid();
+        const encoded = encodeHeaderValue(String(value));
+        totalBytes += Buffer.byteLength(header + encoded);
+        if (totalBytes > 8192) throw invalid();
+        headers[header] = encoded;
+      } else {
+        const children = record(property.properties);
+        if (children) visit(children, record(value), depth + 1);
+      }
+    }
+  };
+  const properties = record(schema.properties);
+  if (properties) visit(properties, record(args), 0);
+  return headers;
+}
+
 /**
  * Reads a response body with a hard byte ceiling so an unbounded body cannot exhaust memory.
  */
@@ -294,6 +341,7 @@ export class StreamableHttpTransport implements McpTransport {
   private async buildHeaders(
     overrideBearer?: string,
     message?: JsonRpcMessage,
+    toolSchema?: Record<string, unknown>,
   ): Promise<Record<string, string>> {
     const headers: Record<string, string> = {
       "content-type": "application/json",
@@ -312,13 +360,17 @@ export class StreamableHttpTransport implements McpTransport {
       }
     }
 
+    if (this.isModern && message && "method" in message && message.method === "tools/call" && toolSchema) {
+      Object.assign(headers, parameterHeaders(toolSchema, message.params?.arguments, this.options.serverId));
+    }
+
     const baseHeaders = this.options.resolvedHeaders ?? this.options.config.headers;
     if (baseHeaders) {
       for (const [k, v] of Object.entries(baseHeaders)) {
         const key = k.toLowerCase();
         // Protocol-owned headers must not be overridable by user config: a mismatch between the
         // header and the body makes the server reject the request with -32020 HeaderMismatch.
-        if (key === "mcp-protocol-version" || key === "mcp-method" || key === "mcp-name") continue;
+        if (isProtocolHeader(key)) continue;
         headers[key] = v;
       }
     }
@@ -332,7 +384,8 @@ export class StreamableHttpTransport implements McpTransport {
     } else if (this.options.getAuthHeaders) {
       const authHeaders = await this.options.getAuthHeaders();
       for (const [k, v] of Object.entries(authHeaders)) {
-        headers[k.toLowerCase()] = v;
+        const key = k.toLowerCase();
+        if (!isProtocolHeader(key)) headers[key] = v;
       }
     }
     if (this.sessionId) {
@@ -341,7 +394,7 @@ export class StreamableHttpTransport implements McpTransport {
     return headers;
   }
 
-  async send(message: JsonRpcMessage, signal?: AbortSignal): Promise<void> {
+  async send(message: JsonRpcMessage, signal?: AbortSignal, toolSchema?: Record<string, unknown>): Promise<void> {
     if (this.closed) {
       throw new McpError({
         code: "transport_error",
@@ -358,7 +411,7 @@ export class StreamableHttpTransport implements McpTransport {
       );
     }
 
-    let res = await this.postOnce(message, await this.buildHeaders(usedToken, message), signal);
+    let res = await this.postOnce(message, await this.buildHeaders(usedToken, message, toolSchema), signal);
 
     // Bounded single 401 refresh + retry (strictly before any response body/delta is consumed).
     if (res.status === 401 && this.options.oauth && usedToken) {
@@ -367,7 +420,7 @@ export class StreamableHttpTransport implements McpTransport {
         this.options.oauth.config,
         { forceRefresh: true, rejectedToken: usedToken, signal },
       );
-      res = await this.postOnce(message, await this.buildHeaders(refreshedToken, message), signal);
+      res = await this.postOnce(message, await this.buildHeaders(refreshedToken, message, toolSchema), signal);
     }
 
     // Legacy only: 2026-07-28 removed protocol-level sessions entirely.

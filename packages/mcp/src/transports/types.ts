@@ -20,7 +20,7 @@ export interface McpStreamHandle {
 export interface McpTransport {
   readonly type: "stdio" | "streamable-http" | "in-memory";
   start(handlers: McpTransportHandlers, signal?: AbortSignal): Promise<void>;
-  send(message: JsonRpcMessage, signal?: AbortSignal): Promise<void>;
+  send(message: JsonRpcMessage, signal?: AbortSignal, toolSchema?: Record<string, unknown>): Promise<void>;
   close(): Promise<void>;
   getStderrTail?(): string | null;
   /**

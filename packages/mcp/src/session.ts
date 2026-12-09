@@ -137,6 +137,7 @@ export class McpClientSession {
   private readonly progressCallbacks = new Map<string, (p: McpProgressNotification) => void>();
   private readonly subscriptionHandlers = new Map<JsonRpcId, (note: JsonRpcNotification) => void>();
   private readonly openStreams = new Set<McpStreamHandle>();
+  private readonly listedToolSchemas = new Map<string, McpTool["inputSchema"]>();
   private initialized = false;
   private closed = false;
 
@@ -414,7 +415,10 @@ export class McpClientSession {
   }
 
   async listAllTools(signal?: AbortSignal): Promise<McpTool[]> {
-    return this.collectPaginated<McpTool>("tools/list", "tools", signal);
+    const tools = await this.collectPaginated<McpTool>("tools/list", "tools", signal);
+    this.listedToolSchemas.clear();
+    for (const tool of tools) this.listedToolSchemas.set(tool.name, tool.inputSchema);
+    return tools;
   }
 
   async listAllResources(signal?: AbortSignal): Promise<McpResource[]> {
@@ -882,7 +886,8 @@ export class McpClientSession {
       // Mark dispatched right before writing to transport so an ambiguous mid-write failure
       // on a side-effecting tool is conservatively treated as non-retryable.
       pendingEntry.dispatched = true;
-      void this.options.transport.send(msg, opts.signal).catch((err: unknown) => {
+      const toolSchema = method === "tools/call" && opts.toolName ? this.listedToolSchemas.get(opts.toolName) : undefined;
+      void this.options.transport.send(msg, opts.signal, toolSchema).catch((err: unknown) => {
         if (!this.pending.has(id)) return;
         cleanup();
         if (err instanceof McpError) {
