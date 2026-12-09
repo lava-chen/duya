@@ -58,7 +58,7 @@ it.each(["legacy", "modern"])("checks %s accounts with a real read, isolates cal
     dataDir: root, client: factory,
     presets: [{ id: "github", url: service, origins: [new URL(service).origin, new URL(issuer).origin, "https://api.github.com"], clientId: "registered",
       clientSecret: "fixture-client-secret", scopes: ["readonly"], headers: { "X-MCP-Readonly": "true" }, tools: ["get_me", "read_item"], probe: "get_me" }],
-    githubWriteApproval: { installationSlug: "fixture-app", approveEnable: async () => enableWrites, approve: reviewWrite },
+    githubWriteApproval: { installationSlug: "fixture-app", selectAtEnable: protocol === "modern", approveEnable: async () => enableWrites, approve: reviewWrite },
     seal(value) {
       const iv = randomBytes(12);
       const cipher = createCipheriv("aes-256-gcm", key, iv);
@@ -219,6 +219,7 @@ it.each(["legacy", "modern"])("checks %s accounts with a real read, isolates cal
     const [work, personal] = (await host.list()).accounts;
     expect([work?.state, personal?.state]).toEqual(["connected", "connected"]);
     expect(work?.id).not.toBe(personal?.id);
+    expect(work?.githubInstallationId).toBe(protocol === "modern" ? undefined : 57);
     for (const account of [work, personal]) {
       expect(account?.tools?.filter(tool => !tool.write).map(tool => tool.name).sort()).toEqual(["get_me", "read_item"]);
       expect(account).not.toHaveProperty("sealedToken");
@@ -245,6 +246,7 @@ it.each(["legacy", "modern"])("checks %s accounts with a real read, isolates cal
       await host.setGitHubMode!(work!.id, "read-write");
       const writable = (await host.list()).accounts.find(row => row.id === work!.id)!;
       expect(writable.githubMode).toBe("read-write");
+      expect(writable.githubInstallationId).toBe(57);
       expect(writable.githubInstallationId).toBe(57);
       expect(personal?.githubInstallationId).toBeUndefined();
       expect(await readThroughKernel(personal!.id, "issue_write", true, issue)).not.toContain("write-observed");

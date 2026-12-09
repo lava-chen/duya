@@ -39,3 +39,19 @@ test("rejects unselected, revoked, suspended and insufficient grants", async () 
   await expect(verifyGitHubInstallation(fixture(), token, "lab", 57, undefined, { ...target, tool: "create_pull_request" }))
     .rejects.toThrow("required write permission");
 });
+
+test("finds a unique Issue-only installation using the signed-in GitHub user", async () => {
+  await expect(verifyGitHubInstallation(fixture(), token, "lab", undefined, undefined, undefined, true)).resolves.toBe(57);
+  const broad = { ...install, permissions: { ...install.permissions, workflows: "write" } };
+  await expect(verifyGitHubInstallation(fixture(broad), token, "lab", undefined, undefined, undefined, true))
+    .rejects.toThrow("no other write permissions");
+  await expect(verifyGitHubInstallation(fixture(broad), token, "lab", 57, undefined, target, true))
+    .rejects.toThrow("no other write permissions");
+});
+
+test("does not guess between multiple eligible GitHub installations", async () => {
+  const fetcher = vi.fn<typeof fetch>().mockResolvedValueOnce(Response.json({ installations: [install, { ...install, id: 58 }] }));
+  await expect(verifyGitHubInstallation(fetcher, token, "lab", undefined, undefined, undefined, true))
+    .rejects.toThrow("Multiple eligible");
+  expect(fetcher).toHaveBeenCalledTimes(1);
+});

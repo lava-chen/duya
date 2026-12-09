@@ -7,11 +7,13 @@ type Page = Record<string, unknown>;
 
 /** Check GitHub's current user-and-installation intersection, never OAuth callback claims. */
 export async function verifyGitHubInstallation(
-  fetcher: typeof fetch, token: string, slug: string, id: number, signal?: AbortSignal,
+  fetcher: typeof fetch, token: string, slug: string, id: number | undefined, signal?: AbortSignal,
   target?: { repository: string; tool: GitHubWriteTool },
-): Promise<void> {
+  requireIssueOnly = false,
+): Promise<number> {
   const deadline = AbortSignal.any([AbortSignal.timeout(15_000), ...(signal ? [signal] : [])]);
-  async function find(path: string, collection: string, match: (entry: Page) => boolean): Promise<Page | undefined> {
+  async function find(path: string, collection: string, match: (entry: Page) => boolean, unique = false): Promise<Page | undefined> {
+    let matched: Page | undefined;
     for (let page = 1; page <= 10; page++) {
       const response = await fetcher("https://api.github.com" + path + "?per_page=100&page=" + page, {
         redirect: "error", cache: "no-store", signal: deadline,
@@ -24,23 +26,42 @@ export async function verifyGitHubInstallation(
       const result = await response.json() as Page;
       const rows = result?.[collection];
       if (!Array.isArray(rows) || rows.length > 100) throw new Error("Invalid GitHub installation response.");
-      const found = rows.find(entry => entry && typeof entry === "object" && match(entry));
-      if (found) return found;
-      if (!response.headers.get("link")?.includes('rel="next"')) return undefined;
+      for (const entry of rows) {
+        if (!entry || typeof entry !== "object" || !match(entry)) continue;
+        if (!unique) return entry;
+        if (matched && matched.id !== entry.id) throw new Error("Multiple eligible GitHub installations; choose one on GitHub before enabling writes.");
+        matched = entry;
+      }
+      if (!response.headers.get("link")?.includes('rel="next"')) return matched;
     }
     throw new Error("GitHub installation verification exceeded its page limit.");
   }
-  const installation = await find("/user/installations", "installations", row => row.id === id && row.app_slug === slug);
-  if (!installation || installation.suspended_at !== null || installation.repository_selection !== "selected") {
+  const selected = (row: Page) => row.app_slug === slug && row.suspended_at === null && row.repository_selection === "selected";
+  const issueOnly = (row: Page) => {
+    const grants = row.permissions as Page | undefined;
+    return grants?.issues === "write" && Object.entries(grants).every(([key, value]) => key === "issues" || value !== "write");
+  };
+  let installation = await find("/user/installations", "installations", row =>
+    isGitHubInstallationId(row.id) && selected(row) &&
+    (id === undefined ? (!requireIssueOnly || issueOnly(row)) : row.id === id),
+    id === undefined);
+  if (!installation && id === undefined && requireIssueOnly) {
+    installation = await find("/user/installations", "installations", selected);
+  }
+  if (!installation || !isGitHubInstallationId(installation.id)) {
     throw new Error("Install the Duya GitHub App on selected repositories before enabling writes.");
   }
   const permissions = installation.permissions as Page | undefined;
+  if (requireIssueOnly && !issueOnly(installation)) {
+    throw new Error("GitHub Issue-only pilot requires Issues write and no other write permissions.");
+  }
   if (target && (target.tool === "create_pull_request" ? permissions?.pull_requests !== "write" :
     target.tool === "issue_write" ? permissions?.issues !== "write" :
     permissions?.issues !== "write" && permissions?.pull_requests !== "write")) {
     throw new Error("This GitHub installation has not granted the required write permission.");
   }
-  const repo = await find("/user/installations/" + id + "/repositories", "repositories", row =>
+  const repo = await find("/user/installations/" + installation.id + "/repositories", "repositories", row =>
     typeof row.full_name === "string" && (!target || githubRepository(row.full_name) === target.repository));
   if (!repo) throw new Error("GitHub has not granted access to this repository.");
+  return installation.id;
 }

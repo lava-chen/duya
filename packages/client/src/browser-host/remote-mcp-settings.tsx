@@ -59,6 +59,12 @@ export function RemoteMcpSettings({ port, zh, revision, onChanged, onlyPreset, i
             ? t("Another Duya process owns these connections.", "另一个 Duya 进程正在管理这些连接。")
             : message.includes("EADDRINUSE")
             ? t("Another sign-in is using the local callback port. Close that Duya window and retry.", "另一个登录流程占用了本地回调端口。关闭对应的 Duya 窗口后重试。")
+            : message.includes("GitHub Issue-only pilot requires")
+              ? t("Keep the GitHub App’s Issues permission writable and remove other write permissions before turning this on.", "开启前请只保留 GitHub App 的 Issues 写权限，其他项目不要设为可写。")
+            : message.includes("Multiple eligible GitHub installations")
+              ? t("More than one GitHub installation is eligible. This version cannot select one safely.", "找到了多个符合条件的 GitHub 安装，当前版本无法安全地自动选定。")
+            : message.includes("Install the Duya GitHub App on selected repositories")
+              ? t("Install the official GitHub App on selected repositories and approve Issues write first.", "请先在 GitHub 仅为选中的仓库安装官方 App，并批准 Issues 写入。")
             : message.includes("GitHub write access was not approved")
               ? t("Write access wasn’t enabled. Bring Duya to the front and confirm the prompt.", "写入权限未启用。请把 Duya 切到前台并确认提示。")
               : message.includes("Invalid GitHub write scope")
@@ -190,11 +196,11 @@ export function RemoteMcpSettings({ port, zh, revision, onChanged, onlyPreset, i
           control={<Button disabled={busy} onClick={() => void onAction(() => port.reconnect(detail.id))}>{t("Check now", "立即检查")}</Button>} />}
       </SettingsGroup>
       {detail.githubMode && port.setGitHubMode && <SettingsGroup>
-        <SettingsRow title={detail.githubMode === "read-write" ? t("Read and write", "读写模式") : t("Read only", "只读模式")}
+        <SettingsRow title={detail.githubMode === "read-write" ? t("Issue write enabled", "已启用 Issue 写入") : t("Read only", "只读模式")}
           description={t("GitHub manages repository access. Duya asks before each write.", "仓库范围由 GitHub 管理。Duya 每次写入前都会确认。")}
           control={<Button disabled={busy} onClick={() => void onAction(() =>
             port.setGitHubMode!(detail.id, detail.githubMode === "read-write" ? "read-only" : "read-write"))}>
-            {detail.githubMode === "read-write" ? t("Switch to read only", "切换为只读") : t("Enable writes", "启用写入")}
+            {detail.githubMode === "read-write" ? t("Switch to read only", "切换为只读") : t("Enable Issue writes", "启用 Issue 写入")}
           </Button>} />
       </SettingsGroup>}
       {detail.auth === "pat" && <form className="duya-settings-fields" onSubmit={event => {

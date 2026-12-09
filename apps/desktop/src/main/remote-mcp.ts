@@ -16,7 +16,7 @@ export function desktopRemoteMcp(kernel: ReturnType<typeof createKernelHost>): R
   let lifecycle = new AbortController();
   let prompting = false;
   async function confirmGitHubWrite(message: string, detail: string, button: string, signal?: AbortSignal): Promise<boolean> {
-    const window = BrowserWindow.getFocusedWindow();
+    const window = BrowserWindow.getFocusedWindow() ?? BrowserWindow.getAllWindows().find(win => win.isVisible() && !win.isDestroyed());
     if (prompting || !window || window.isDestroyed() || signal?.aborted || lifecycle.signal.aborted) return false;
     prompting = true;
     try {
@@ -42,7 +42,7 @@ export function desktopRemoteMcp(kernel: ReturnType<typeof createKernelHost>): R
     // The official App uses only the production broker, never a local secret.
     // The installation pilot is not enabled in normal Desktop launches.
     const officialPilot = process.env.DUYA_GITHUB_INSTALLATION_PILOT === "1";
-    const installationSlug = officialPilot ? "duya-github-connector" : undefined;
+    const installationSlug = "duya-github-connector";
     releaseOwner = acquireConnectorOwner(dataDir);
     try { return running = createRemoteMcpConnections({
       dataDir,
@@ -57,16 +57,18 @@ export function desktopRemoteMcp(kernel: ReturnType<typeof createKernelHost>): R
           "search_pull_requests", "search_repositories", "search_code"],
         probe: "get_me",
       }, clickUpPreset],
-      githubWriteApproval: installationSlug ? {
+      githubWriteApproval: {
         installationSlug,
         tools: ["issue_write", "add_issue_comment"],
+        selectAtEnable: !officialPilot,
+        requireIssueOnly: true,
         approveEnable: account => confirmGitHubWrite("Enable GitHub write mode?",
-          `Account: ${account}\nGitHub still limits which repositories this App can access. Duya asks before each write.`, "Enable"),
+          `Account: ${account}\nOnly creating Issues and adding comments are enabled. Duya asks before each write.`, "Enable"),
         approve: (account, review, signal) => confirmGitHubWrite(
           `Approve a GitHub write to ${review.repository}?`, `Account: ${account}
 
 ${review.detail}`, "Approve once", signal),
-      } : undefined,
+      },
       client: () => connectClient(kernel.localSocketPath()),
       seal: text => { credentialsReady(); return safeStorage.encryptString(text).toString("base64"); },
       unseal: binary => { credentialsReady(); return safeStorage.decryptString(Buffer.from(binary, "base64")); },
@@ -97,7 +99,7 @@ ${review.detail}`, "Approve once", signal),
               active.throwIfAborted();
               const authorization = new URL(authorizationUrl);
               const github = authorization.origin === "https://github.com";
-              const setupState = github && installationSlug ? randomBytes(32).toString("base64url") : undefined;
+              const setupState = github && officialPilot ? randomBytes(32).toString("base64url") : undefined;
               const browserUrl = setupState && installationSlug ? githubInstallationStart(installationSlug, setupState).href : authorizationUrl;
               return new Promise((resolve, reject) => {
                 const onAbort = () => reject(new Error("MCP sign-in was cancelled or timed out."));
