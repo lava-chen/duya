@@ -3,7 +3,7 @@ import { isCancelledError, type ToolDefinition, type ToolExecOutcome, type ToolI
 import { grepCapability } from "./filesystem.js";
 
 import { createWorkspaceScan, rethrowWorkspaceControl, validateWorkspaceSearchPath, walkWorkspaceFiles,
-  WorkspaceScanBudget, workspaceErrorCode, type WalkReason, type WorkspaceKernel, type WorkspaceWalkOptions } from "./workspace-walk.js";
+  SEARCH_PATH_DESCRIPTION, WorkspaceScanBudget, workspaceErrorCode, type WalkReason, type WorkspaceKernel, type WorkspaceWalkOptions } from "./workspace-walk.js";
 import { compileWorkspaceGlob, MAX_WORKSPACE_GLOB, normalizeWorkspaceGlob } from "./workspace-glob.js";
 
 const MAX_MATCHES = 100;
@@ -16,11 +16,11 @@ const MAX_SCAN_BYTES = 12 * 1024 * 1024;
 const REGEX_MS = 450;
 
 export const GREP_DESCRIPTION =
-  "Search authorized UTF-8 files by literal text (default) or regex. By default returns paths, line numbers and short snippets; use mode=files for just paths, stopping each file on its first match. If partial is true, narrow path before concluding that text is absent. Use glob to restrict file paths before opening files; use Read for surrounding lines. Directory search skips common dependency/build directories; it does not apply .gitignore.";
+  "Search authorized UTF-8 files by literal text (default) or regex. By default returns paths, line numbers and short snippets; use mode=files for just paths, stopping each file on its first match. An empty partial result is not evidence of absence. Follow nextStep rather than repeating the same scan. Use glob to restrict file paths before opening files; use Read for surrounding lines. Directory search skips common dependency/build directories; it does not apply .gitignore.";
 
 export const GREP_PROPERTIES = {
   query: { type: "string", minLength: 1, maxLength: MAX_QUERY, description: "Text or a single-line JavaScript regex" },
-  path: { type: "string", minLength: 1, maxLength: 1024, description: "Authorized directory or file. Omit to search the current workspace." },
+  path: { type: "string", minLength: 1, maxLength: 1024, description: "Directory or regular file. " + SEARCH_PATH_DESCRIPTION },
   isRegex: { type: "boolean", description: "Treat query as a regular expression (default false)" },
   caseSensitive: { type: "boolean", description: "Match case (default true)" },
   glob: { type: "string", minLength: 1, maxLength: MAX_WORKSPACE_GLOB, description: "Only open files matching this case-sensitive pattern. Paths like src/**/*.ts are relative to the search directory; *.ts matches any depth. For a single-file search, this matches its name." },
@@ -238,11 +238,16 @@ export async function searchWorkspace(kernel: WorkspaceKernel, input: Record<str
     if (worker) await worker.terminate();
   }
   const partial = reasons.size > 0;
+  const nextStep = reasons.has("regex_timeout")
+    ? "Regex timed out. Try literal text or a simpler regex in a narrower directory."
+    : reasons.has("line_too_long") || reasons.has("file_budget") || reasons.has("scan_budget")
+      ? "Coverage is incomplete. Do not repeat this scan unchanged. Scope to the likely source directory, filter by file type (e.g. *.ts), or use glob to locate candidate files and read them."
+      : "Coverage or results are incomplete. Narrow the path or glob; inspect known files with read. Do not treat zero matches as absence.";
   return {
     matches, scannedFiles, binaryFiles, scannedBytes, partial, truncated: partial,
     ...(pathsOnly ? {mode:"files" as const} : {}),
     ...(glob === undefined ? {} : {glob}),
-    ...(partial ? { reasons: [...reasons] } : {}),
+    ...(partial ? { reasons: [...reasons], nextStep } : {}),
   };
 }
 

@@ -32,6 +32,39 @@ function fixture(files: Files, dirs: Record<string, Entry[][]> = {}) {
 const file = (name: string): Entry => ({name,kind:"file"});
 
 describe("shared workspace content search", () => {
+  it("reports an incomplete scan and finds the target by changing to its relative source directory", async () => {
+    const root = "/repo/duya";
+    const packages = root + "/packages";
+    const coding = root + "/agents/coding/src";
+    const f = fixture({
+      [packages + "/generated.js"]: [...Array.from({length: 170}, () => "x".repeat(24 * 1024)), "x".repeat(16 * 1024), "x"],
+      [coding + "/compaction.ts"]: "const conversation_history = oldTranscript;",
+    }, {
+      [root]: [[{name:"packages",kind:"dir"},{name:"agents",kind:"dir"}]],
+      [packages]: [[file("generated.js")]],
+      [coding]: [[file("compaction.ts")]],
+    });
+    const partial = await searchWorkspace(f.kernel, {query:"conversation_history",glob:"packages/**/*"}, {defaultRoot:root});
+    expect(partial).toMatchObject({matches:[],partial:true,reasons:expect.arrayContaining(["line_too_long","file_budget"]),
+      nextStep: expect.stringContaining("Do not repeat this scan unchanged")});
+    f.calls.length = 0;
+    const input = {path:"agents/coding/src",query:"conversation_history",glob:"*.ts",mode:"files"};
+    expect(await searchWorkspace(f.kernel, input, {defaultRoot:root})).toMatchObject({
+      matches:[{path:coding + "/compaction.ts"}],partial:false,scannedFiles:1,
+    });
+    expect(f.calls.map(call => call.path)).toEqual([coding,coding + "/compaction.ts"]);
+  });
+  it.each(["../outside", "src/../outside", "C:\\outside", "src\\native", ""])("rejects invalid relative path %j before Kernel access", async path => {
+    const f = fixture({});
+    await expect(searchWorkspace(f.kernel, {path,query:"needle"})).rejects.toThrow("workspace-relative");
+    expect(f.calls).toEqual([]);
+  });
+  it("does not grant access to a relative path denied by Kernel", async () => {
+    const f = fixture({"/workspace/denied": new Error("capability denied")}, {"/workspace/allowed": [[]]});
+    await expect(searchWorkspace(f.kernel, {path:"denied",query:"needle"})).rejects.toThrow("capability denied");
+    expect(f.calls.map(call => call.path)).toEqual(["/workspace/denied","/workspace/denied"]);
+  });
+
   it("pages directory and file results and joins a match spanning pages", async () => {
     const f = fixture({"/workspace/later.ts":["first\r\n" + "界".repeat(1000)+"NE", "EDLE\r\n"]},
       {"/workspace":[[],[file("later.ts")]]});

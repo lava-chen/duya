@@ -19,6 +19,15 @@ function fixture(dirs:Record<string,Entry[][]|Error>) {
 
 describe("authorized workspace glob",()=>{
   const repo="/workspace";
+  it("uses the actor's workspace for relative paths, including .", async () => {
+    const {kernel,calls} = fixture({"/repo/": [[]],"/repo": [[d("packages")]], "/repo/packages": [[f("a.ts")]]});
+    expect(await globWorkspace(kernel, {path:"./packages/",pattern:"*.ts"}, {defaultRoot:"/repo/"}))
+      .toMatchObject({root:"/repo/packages",matches:["/repo/packages/a.ts"],partial:false});
+    expect(await globWorkspace(kernel, {path:".",pattern:"*.ts"}, {defaultRoot:"/repo/"}))
+      .toMatchObject({root:"/repo",matches:["/repo/packages/a.ts"],partial:false});
+    expect(calls.map(call => call.path)).toEqual(["/repo/packages","/repo","/repo/packages"]);
+  });
+
   it("anchors slash paths, includes zero or many globstar levels and prunes unrelated trees",async()=>{
     const {kernel,calls}=fixture({
       [repo]:[[d("src"),d("packages"),f("root.ts")]],

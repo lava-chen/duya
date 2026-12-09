@@ -58,7 +58,8 @@ describe("renderCodingSystemPrompt", () => {
     const text = renderCodingSystemPrompt(ENV);
     expect(text).toContain("Use `grep` with a narrow path or glob for text");
     expect(text).toContain('shortlist with `mode: "files"` before reading');
-    expect(text).toContain("narrow the scope before concluding there are no matches");
+    expect(text).toContain("use `glob` to locate likely files rather than guessing a subtree");
+    expect(text).toContain("instead of repeating the same scan");
   });
 
   it("suggests ripgrep only for broad searches with existing shell access", () => {

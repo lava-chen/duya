@@ -1,6 +1,6 @@
 import { isCancelledError, type ToolDefinition, type ToolExecOutcome } from "../shared.js";
 import { globCapability } from "./filesystem.js";
-import { createWorkspaceScan, validateWorkspaceSearchPath, walkWorkspaceFiles,
+import { createWorkspaceScan, SEARCH_PATH_DESCRIPTION, validateWorkspaceSearchPath, walkWorkspaceFiles,
   type WalkReason, type WorkspaceKernel, type WorkspaceWalkOptions } from "./workspace-walk.js";
 
 import { compileWorkspaceGlob, MAX_WORKSPACE_GLOB, normalizeWorkspaceGlob } from "./workspace-glob.js";
@@ -115,7 +115,7 @@ export function createGlobTool(defaultRoot = "/workspace"): ToolDefinition {
         type: "object", additionalProperties:false, required:["pattern"],
         properties: {
           pattern: {type:"string",minLength:1,maxLength:MAX_WORKSPACE_GLOB,description:"Relative glob (e.g. src/**/*.ts) or approximate name/path in fuzzy mode (e.g. modsel)"},
-          path: {type:"string",minLength:1,maxLength:1024,description:"Absolute authorized directory. Omit to use the current workspace."},
+          path: {type:"string",minLength:1,maxLength:1024,description:"Directory. " + SEARCH_PATH_DESCRIPTION},
           mode: {type:"string",enum:["glob","fuzzy"],description:"Exact glob (default) or case-insensitive ranked file-name/path search."},
           maxResults: {type:"integer",minimum:1,maximum:MAX_RESULTS,description:"Maximum number of paths (default 200); output is also byte-limited."},
         },
