@@ -258,9 +258,11 @@ export async function applyCodingOutputLimit(
 ): Promise<ToolExecResult> {
   const limit = resolveOutputLimit(options);
   if (isShellPreviewTool(result.toolName)) return limitShellPreview(result, limit, remainingShellChars);
-  // Tool search already bounds its own JSON; truncating a schema or reference makes it unusable.
+  // Tool search and archived history bound their own JSON; do not break cursors
+  // or write retrieved conversation text out to a workspace artifact.
   if (result.toolName === VIEW_IMAGE_TOOL && result.ok && viewImageReceipt(result.output)) return result;
-  if (result.toolName === "tool_search" || limit.exemptTools.has(result.toolName)) return result;
+  if (result.toolName === "tool_search" || result.toolName === "conversation_history" ||
+      limit.exemptTools.has(result.toolName)) return result;
 
   const output = result.output;
   const measured = typeof output === "string" ? output : safeJson(output);

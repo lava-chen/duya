@@ -18,7 +18,8 @@ import {
   discardStagedCompaction, maybeStageCompaction, tryInstallStagedCompaction,
 } from "./staged-compaction.js";
 import { estimatePromptDensity } from "./budget.js";
-import { projectCodingMessages } from "./projector.js";
+import { projectCodingMessages, renderSnapshotText } from "./projector.js";
+import { SKILL_CATALOG_WINDOW } from "./skill-catalog-window.js";
 
 function makeEntry(
   seq: number,
@@ -449,7 +450,7 @@ describe("applyObservationMask & runEpochCompaction", () => {
             content: [
               {
                 type: "text",
-                text: "## 1. Goal and hard constraints\n- Refactor module A\n## 2. Completed milestones\n- Read f1.ts\n## 3. Key findings and exact references\n- /workspace/f1.ts\n## 4. Failed attempts (never drop)\n- none\n## 5. Blockers and open questions\n- none\n## 6. Immediate next step\n- Continue with f3.ts",
+                text: "## 1. Goal and hard constraints\n- Refactor module A\n## 2. Completed milestones\n- Read f1.ts\n## 3. Key findings and exact references\n- /workspace/f1.ts\n## 4. Failed attempts (never drop)\n- none\n## 5. Blockers and open questions\n- none\n## 6. Immediate next step\n- Continue with f3.ts\nRECALL 1 {\"topic\":\"CLI requirements\",\"keywords\":[\"module A\",\"breaking CLI\"]}\nRECALL 999 {\"topic\":\"not a message\",\"keywords\":[\"invalid\",\"id\"]}",
               },
             ],
           },
@@ -457,13 +458,18 @@ describe("applyObservationMask & runEpochCompaction", () => {
       },
     });
 
-    const entryId = await runEpochCompaction(mock.rt, entries, { cutIndex: 5 });
+    const entryId = await runEpochCompaction(mock.rt, entries, { cutIndex: 5, projection: { archivedHistoryEnabled: true } });
     expect(entryId).toBeTruthy();
     expect(seenPrompts).toHaveLength(1);
     expect(seenPrompts[0]!.system?.[0]?.text).toContain("## 4. Failed attempts");
 
     const committedEntry = mock.commits.at(-1)!.appendEntries![0]!.data as CodingCompactionEntry;
     expect(committedEntry.format).toBe("structured/v1");
+    expect(JSON.stringify(seenPrompts[0]!.messages)).toContain("[Message 1] Refactor module A");
+    expect(committedEntry.recallHints).toEqual([{ entryId: "e_1", topic: "CLI requirements", keywords: ["module A", "breaking CLI"] }]);
+    expect(committedEntry.summary).not.toContain("RECALL");
+    expect(renderSnapshotText(committedEntry, true)).toContain("use conversation_history");
+    expect(renderSnapshotText(committedEntry)).not.toContain("conversation_history");
     expect(committedEntry.epoch).toBe(1);
     expect(committedEntry.tailStartEntryId).toBe(entries[5]!.entry_id);
     expect(committedEntry.pinnedUserMessages).toEqual(["Refactor module A without breaking CLI"]);
@@ -481,6 +487,7 @@ describe("applyObservationMask & runEpochCompaction", () => {
         error: "exit code 1",
         offloadedPath: "/workspace/.duya/artifacts/actor_1/tc_1.log",
       }),
+      makeEntry(30, SKILL_CATALOG_WINDOW, { anchor: null, key: "fixture-window", text: "<skills>stable</skills>", items: [] }),
       assistantEntry(4, [{ type: "text", text: "tail" }]),
     ];
 
@@ -490,16 +497,21 @@ describe("applyObservationMask & runEpochCompaction", () => {
       },
     });
 
-    const entryId = await runEpochCompaction(mock.rt, entries, { cutIndex: 3 });
+    const entryId = await runEpochCompaction(mock.rt, entries, { cutIndex: 4, projection: { archivedHistoryEnabled: true } });
     expect(entryId).toBeTruthy();
     const data = mock.commits.at(-1)!.appendEntries![0]!.data as CodingCompactionEntry;
     expect(data.degraded).toBe(true);
     expect(data.format).toBe("degraded/v1");
+    expect(data.recallHints).toBeUndefined();
+    expect(renderSnapshotText(data, true)).not.toContain("conversation_history");
     expect(data.summary).toContain("upstream 503 overloaded");
     expect(data.summary).toContain("npm test");
     expect(data.summary).toContain("/workspace/.duya/artifacts/actor_1/tc_1.log");
     expect(data.summary).toContain("exit code 1");
-    expect(mock.getState().compactionAnchorId).toBe(entries[3]!.entry_id);
+    expect(mock.getState().compactionAnchorId).toBe(entries[4]!.entry_id);
+    expect(mock.commits.at(-1)!.appendEntries![1]).toMatchObject({
+      kind: SKILL_CATALOG_WINDOW, data: { anchor: "e_4", key: "fixture-window", text: "<skills>stable</skills>" },
+    });
   });
 });
 

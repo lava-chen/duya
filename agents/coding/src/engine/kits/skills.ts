@@ -8,6 +8,26 @@ export const DEFAULT_SKILLS_DIRS = [
   "/workspace/.agents/skills",
 ] as const;
 
+/** Host settings affect discoverability and loading, not Kernel file grants. */
+export const SKILL_PREFERENCES_MOUNT = "/agent/skill-preferences";
+
+export async function loadDisabledSkillPaths(fs: Pick<VirtualFsClient, "readText">): Promise<Set<string>> {
+  const paths = new Set<string>();
+  const raw = await fs.readText(`${SKILL_PREFERENCES_MOUNT}/disabled.json`).catch(() => undefined);
+  if (!raw) return paths;
+  try {
+    const entries: unknown = JSON.parse(raw);
+    if (Array.isArray(entries) && entries.length <= 256) for (const id of entries) {
+      if (typeof id !== "string") continue;
+      const match = /^(personal|[a-z0-9-]+\.[a-z0-9-]+)\/([\p{L}\p{N}_][\p{L}\p{N}_. -]{0,127})$/u.exec(id);
+      if (!match) continue;
+      const base = match[1] === "personal" ? "/agent/personal-skills" : `/agent/marketplace/${match[1]}/skills`;
+      paths.add(`${base}/${match[2]}/SKILL.md`);
+    }
+  } catch { /* Ignore malformed local preferences. */ }
+  return paths;
+}
+
 export interface SkillSummary {
   name: string;
   description: string;

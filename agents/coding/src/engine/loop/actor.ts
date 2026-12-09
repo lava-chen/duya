@@ -54,6 +54,7 @@ import {
 } from "../context/notices.js";
 import { applyCodingModelHooks, buildCodingModelRequest, prepareCodingModelContext } from "../context/prompt-builder.js";
 import { projectCodingMessages } from "../context/projector.js";
+import { planSkillCatalogWindow } from "../context/skill-catalog-window.js";
 import {
   buildCodingRuntimeNotices,
   detectDuyaSurface,
@@ -70,6 +71,7 @@ import {
   type CodingPendingTrapRef,
 } from "../../protocol.js";
 import { createCodingTools, type OutputLimitOptions } from "../tools/index.js";
+import { isCodingConversationHistoryTool } from "../tools/conversation-history.js";
 import { resolveOutputLimit } from "../tools/output-limit.js";
 import { renderProjectMemoryPrompt } from "../prompt/project-memory.js";
 import { createMemoryTools, memoryResource } from "../tools/memory.js";
@@ -489,6 +491,7 @@ export function createCodingActor(
             tool.capability.targets.some(t=>t.resource===g.resource_pattern && g.actions.includes(t.action)))) && codingToolVisible(
           tool.capability, grants, rt.mounts, rt.workspace, options.defaultCwd ?? "/workspace",
         ));
+        projectionOptions.archivedHistoryEnabled = !options.adapter && isCodingConversationHistoryTool(registry.get("conversation_history"));
         if (rt.state.capabilityFingerprint !== fingerprint) {
           const previous = rt.state.capabilityFingerprint;
           const visibleTools = registry.list().map((tool) => tool.definition.name);
@@ -612,20 +615,36 @@ export function createCodingActor(
             ...(liveSkills ? { skills: liveSkills } : {}),
           };
           const capabilitySections = options.systemPrompt === undefined ? buildCodingCapabilitySections(capabilities) : [];
-          const capabilityParts = capabilitySections.map(({ id, body }) => ({
+          const liveCapabilityParts = capabilitySections.map(({ id, body }) => ({
             id, text: `<${id}>\n${body.trim()}\n</${id}>`,
           }));
-          const capabilityText = capabilityParts.map(part => part.text).join("\n\n");
           const liveRules = options.systemPrompt === undefined ? await options.loadProjectRules?.(rt) : undefined;
           const projectRules = options.systemPrompt === undefined ? liveRules?.text ?? promptLayers.projectRules : "";
 
+          let capabilityParts = liveCapabilityParts;
           const admitContext = async () => {
+            const skillsPart = liveCapabilityParts.find(part => part.id === "skills");
+            const skills = !options.adapter && options.systemPrompt === undefined
+              ? liveSkills ?? options.prompt?.capabilities?.skills : undefined;
+            const window = skills === undefined ? undefined : planSkillCatalogWindow({
+              entries: activeEntries, anchor: rt.state.compactionAnchorId ?? rt.baseEntryId ?? null,
+              upstreamPrefix: [base.global.trim(), base.session.trim()],
+              accessFingerprint, skills, rendered: skillsPart?.text ?? "",
+            });
+            capabilityParts = window
+              ? liveCapabilityParts.filter(part => part.id !== "skills")
+              : liveCapabilityParts;
+            if (window?.text) capabilityParts = [{ id: "skills", text: window.text }, ...capabilityParts];
             const context = await prepareCodingModelContext({
-              rt, entries: activeEntries, extensions: rt.extensions, extraDynamicNotices: notices,
+              rt, entries: activeEntries, extensions: rt.extensions,
+              extraDynamicNotices: window?.notice ? [...notices, window.notice] : notices,
               capabilityFingerprint: accessFingerprint,
             });
-            if (context.noticeEntry) {
-              await rt.commit({ appendEntries: [context.noticeEntry] });
+            const appendEntries = [window?.snapshot, context.noticeEntry].filter(
+              (entry): entry is DraftEntryInput => entry !== undefined,
+            );
+            if (appendEntries.length) {
+              await rt.commit({ appendEntries });
               activeEntries = await rt.readEntries({ stopAtEntryId: rt.state.compactionAnchorId ?? rt.baseEntryId ?? null });
             }
             return context;
@@ -651,7 +670,7 @@ export function createCodingActor(
             globalSystemPrompt: base.global,
             sessionSystemPrompt: [
               base.session,
-              capabilityText,
+              capabilityParts.map(part => part.text).join("\n\n"),
               base.sessionSuffix,
               memoryPrompt,
             ].filter(Boolean).join("\n\n"),

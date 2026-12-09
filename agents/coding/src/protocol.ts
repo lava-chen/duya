@@ -241,6 +241,8 @@ export interface CodingControlState extends ConversationControlState {
 export interface CodingCompactionEntry extends ConversationCompactionEntry {
   /** Absolute path claims passed the source-history check. */
   groundedPaths?: true;
+  /** Validated references into this Actor's folded, model-visible conversation. */
+  recallHints?: { entryId: string; topic: string; keywords: string[] }[];
   delivery?: "staged_ready" | "staged_join" | "synchronous";
   blockingMs?: number;
   format?: "structured/v1" | "degraded/v1";

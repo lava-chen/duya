@@ -4,6 +4,7 @@ import type { HarnessConnection } from "@duya-ai/harness-sdk";
 import type { ModelCompleteRequest } from "@duya/ai/schema";
 import { createCodingActor } from "../loop/actor.js";
 import { runHarnessShell } from "../runtime/shell.js";
+import { SKILL_CATALOG_WINDOW } from "./skill-catalog-window.js";
 import { CONTEXT_CONTENT, CONTEXT_VERSION, MODEL_REQUEST, rebuildModelRequest, type DurableModelRequest } from "./durable-request.js";
 
 type Checkpoint = NonNullable<BootstrapReply["checkpoint"]>;
@@ -95,7 +96,9 @@ function fixture() {
       project = "Revised project rules";
       skills = [{ ...skills[0]!, description: "Revised skill" }];
     },
+    changeSkill() { skills = [{ ...skills[0]!, description: "Revised skill" }]; },
     removeSkill() { skills = []; },
+    restoreInitialSkill() { skills = [{ name: "typescript", description: "Initial skill", location: "/workspace/skill/SKILL.md" }]; },
     changeGrant() { effectiveGrant = { ...effectiveGrant, grant_id: "changed" }; },
     entries: () => entries,
     requests: () => entries.filter(entry => entry.kind === MODEL_REQUEST).map(entry => entry.data as unknown as DurableModelRequest),
@@ -116,15 +119,65 @@ describe("durable Coding model context", () => {
     const [first, second] = f.calls.map(call => call.request.system);
     expect(first?.[0]).toEqual(second?.[0]);
     expect(first?.[1]).toMatchObject({ text: expect.stringContaining("Initial skill") });
-    expect(second?.[1]).toMatchObject({ text: expect.stringContaining("Revised skill") });
+    expect(second?.[1]).toEqual(first?.[1]);
+    expect(JSON.stringify(f.calls[1]?.request.messages)).toContain("Revised skill");
     expect(second?.[1]).toMatchObject({ text: expect.stringContaining("CLI") });
     expect(second?.[2]).toMatchObject({ text: "Revised project rules" });
     expect(f.entries().filter(entry => entry.kind === CONTEXT_VERSION).at(-1)?.data).toMatchObject({
-      changes: expect.arrayContaining([{ source: "skills", operation: "replace", content: expect.any(String) },
-        { source: "projectRules", operation: "replace", content: expect.any(String) }]),
+      changes: [{ source: "projectRules", operation: "replace", content: expect.any(String) }],
     });
     await f.run({ input: "third", surface: "web", promptRevision: "web-v2" });
     expect(f.calls.at(-1)?.request.system?.[1]).toMatchObject({ text: expect.stringContaining("web app") });
+    expect(f.calls.at(-1)?.request.system?.[1]).toMatchObject({ text: expect.stringContaining("Revised skill") });
+    expect(f.entries().filter(entry => entry.kind === SKILL_CATALOG_WINDOW)).toHaveLength(2);
+  });
+
+  it("preserves exact early request arrays across a lease restart, description changes, and disable", async () => {
+    const f = fixture();
+    await f.run({ input: "first request" });
+    expect(f.entries().findIndex(e => e.kind === SKILL_CATALOG_WINDOW)).toBeLessThan(
+      f.entries().findIndex(e => e.kind === MODEL_REQUEST),
+    );
+    const first = f.calls[0]!.request;
+    f.changeSkill();
+    await f.run({ input: "change description" });
+    const second = f.calls[1]!.request;
+    expect(JSON.stringify(second.system)).toBe(JSON.stringify(first.system));
+    expect(second.tools).toEqual(first.tools);
+    expect(second.messages.slice(0, first.messages.length)).toEqual(first.messages);
+    expect(JSON.stringify(second.messages)).toContain("Revised skill");
+
+    f.removeSkill();
+    await f.run({ input: "disable skill" });
+    const third = f.calls[2]!.request;
+    expect(JSON.stringify(third.system)).toBe(JSON.stringify(first.system));
+    // The cache marker itself is intentionally moved to the latest user message.
+    expect(third.messages.slice(0, second.messages.length).map(message => message.content))
+      .toEqual(second.messages.map(message => message.content));
+    expect(JSON.stringify(third.messages.at(-1))).toContain("Unavailable Skills must not be loaded");
+    expect(JSON.stringify(third.messages.at(-1))).toContain("typescript");
+    expect(f.entries().filter(e => e.kind === SKILL_CATALOG_WINDOW)).toHaveLength(1);
+
+    f.changeGrant();
+    await f.run({ input: "revoke underlying access" });
+    expect(JSON.stringify(f.calls.at(-1)!.request)).not.toContain("Initial skill");
+    expect(JSON.stringify(f.calls.at(-1)!.request)).not.toContain("Revised skill");
+    expect(f.entries().filter(e => e.kind === SKILL_CATALOG_WINDOW)).toHaveLength(2);
+  });
+
+  it("does not leak skill changes from an abandoned branch on rewind", async () => {
+    const f = fixture();
+    await f.run({ input: "root" });
+    const branch = f.save();
+    f.changeSkill();
+    await f.run({ input: "changes on abandoned branch" });
+    expect(JSON.stringify(f.calls.at(-1)!.request)).toContain("Revised skill");
+    f.restore(branch);
+    f.restoreInitialSkill();
+    await f.run({ input: "alternate branch" });
+    expect(JSON.stringify(f.calls.at(-1)!.request)).not.toContain("Revised skill");
+    expect(JSON.stringify(f.calls.at(-1)!.request)).not.toContain("changes on abandoned branch");
+    expect(f.entries().filter(e => e.kind === SKILL_CATALOG_WINDOW)).toHaveLength(1);
   });
 
   it.each(["before_provider", "after_provider"] as const)("recovers the exact request after lease loss %s", async crash => {
