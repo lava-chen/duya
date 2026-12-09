@@ -1,4 +1,4 @@
-import { githubRepository, type GitHubWriteTool } from "./github-write-policy.js";
+import { githubRepository, hasGitHubWriteGrant, type GitHubWriteTool } from "./github-write-policy.js";
 
 export const isGitHubInstallationId = (id: unknown): id is number =>
   typeof id === "number" && Number.isSafeInteger(id) && id > 0;
@@ -8,8 +8,8 @@ type Page = Record<string, unknown>;
 /** Check GitHub's current user-and-installation intersection, never OAuth callback claims. */
 export async function verifyGitHubInstallation(
   fetcher: typeof fetch, token: string, slug: string, id: number | undefined, signal?: AbortSignal,
-  target?: { repository: string; tool: GitHubWriteTool },
-  requireIssueOnly = false,
+  target?: { repository: string; tool: GitHubWriteTool; touchesWorkflow?: boolean },
+  requireIssueOnly = false, eligibleTools?: readonly GitHubWriteTool[],
 ): Promise<number> {
   const deadline = AbortSignal.any([AbortSignal.timeout(15_000), ...(signal ? [signal] : [])]);
   async function find(path: string, collection: string, match: (entry: Page) => boolean, unique = false): Promise<Page | undefined> {
@@ -42,9 +42,10 @@ export async function verifyGitHubInstallation(
     return grants?.issues === "write" &&
       Object.entries(grants).every(([key, value]) => key === "issues" || value === "read" || value === "none");
   };
+  const hasGrant = (row: Page) => !eligibleTools || eligibleTools.some(tool => hasGitHubWriteGrant(row.permissions as Page | undefined, tool));
   let installation = await find("/user/installations", "installations", row =>
     isGitHubInstallationId(row.id) && selected(row) &&
-    (id === undefined ? (!requireIssueOnly || issueOnly(row)) : row.id === id),
+    (id === undefined ? (!requireIssueOnly || issueOnly(row)) && hasGrant(row) : row.id === id),
     id === undefined);
   if (!installation && id === undefined && requireIssueOnly) {
     installation = await find("/user/installations", "installations", selected);
@@ -56,9 +57,7 @@ export async function verifyGitHubInstallation(
   if (requireIssueOnly && !issueOnly(installation)) {
     throw new Error("GitHub Issue-only pilot requires Issues write and no other write permissions.");
   }
-  if (target && (target.tool === "create_pull_request" ? permissions?.pull_requests !== "write" :
-    target.tool === "issue_write" ? permissions?.issues !== "write" :
-    permissions?.issues !== "write" && permissions?.pull_requests !== "write")) {
+  if (!hasGrant(installation) || target && !hasGitHubWriteGrant(permissions, target.tool, target.touchesWorkflow)) {
     throw new Error("This GitHub installation has not granted the required write permission.");
   }
   const repo = await find("/user/installations/" + installation.id + "/repositories", "repositories", row =>

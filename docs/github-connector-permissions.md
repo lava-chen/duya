@@ -37,3 +37,26 @@ Risk levels: **R** read with ordinary data-visibility controls; **S** sensitive 
 - A GitHub REST operation existing does not imply an analogous Remote MCP tool. Do not promise arbitrary REST/GraphQL execution, Git push, uninstall/permission changes, organization administration, arbitrary workflow editing, or full release lifecycle via the MCP connection. Snapshot shows release **read** tools. Release creation/edit/removal and generic Git-ref deletion are not established by this snapshot/hosted docs; treat as unverified or excluded, not as a release claim.
 - At audit time the locally reviewed Duya write policy source has three names: `issue_write`, `add_issue_comment`, `create_pull_request`. All other names are candidates/excluded, not implementation claims. Previously recorded passing tests used a real Kernel and fixtures for writes; earlier native OAuth logged in but failed tool mount. Only the parent run can supply later sanitized live acceptance evidence. Do not infer success from policy source, a listed schema, a mocked tool result, or a successful OAuth redirect alone.
 - Release proof for **each** promoted write requires the disposable private app/repo, exact live `tools/list` availability, trusted approval bound to exact action/args (and an independent REST verification of effect), plus negative tests: denied approval, unselected repo, different user/installation, revoked scope, stale auth/abort and no retry on uncertain results. Read-only operation after an unsupported write-schema selection is a separately testable fallback, not a way to silently ignore denial. Explicit audit row per new tool/method should name provider support, token type, API minimum grant, policy level, tested evidence and unresolved constraints.
+
+## Repository collaboration candidate
+
+Desktop read-only remains the initial state. The expanded repository-write policy requires
+a fresh opt-in; its policy revision does not inherit the earlier Issue-only approval.
+A write binds to a verified selected-repository installation, exact repository, supported tool and method,
+and is revalidated after native approval. Ambiguous installations, incompatible permissions, and
+tools not present in the live catalog do not gain access. Opt-in no longer requires removing unrelated
+App grants; the Host checks the grant needed by the exact operation and does not expose the raw credential.
+
+- Reviewed repository writes: create branch; create/update files or commit a small, fully previewed file batch;
+  create an Issue or comment; create a same-repository PR; add a commit-bound PR review; add a repository-bound
+  top-level Discussion comment. File batches have hard limits so approval cannot hide content.
+- High impact: a merge requires the reviewed head SHA; approve/request-changes reviews pin the commit;
+  changes under `.github/workflows/` require both Contents and Workflows write grants;
+  CI rerun/cancel names the existing run. These operations receive a dedicated high-impact confirmation.
+- Not enabled: arbitrary workflow dispatch/production deployment, unbound node-ID mutations, repository
+  deletion/administration, permission and secret changes, or project-wide writes. Projects and Releases
+  are discovery/read only and depend on what the authenticated hosted server advertises. Signed log/artifact
+  URLs are excluded. Users do not receive write access over an all-repositories installation.
+- This candidate is not live OAuth or production-write acceptance. Validate with an independent account and the
+  disposable private repository, then independently verify each resulting mutation. Do not run destructive
+  tests against existing user or production repositories.

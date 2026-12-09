@@ -54,20 +54,27 @@ export function desktopRemoteMcp(kernel: ReturnType<typeof createKernelHost>): R
         // Do not rely on server-supplied readOnlyHint or expose arbitrary commands.
         tools: ["get_me", "get_file_contents", "get_commit", "list_commits", "list_branches",
           "issue_read", "list_issues", "search_issues", "pull_request_read", "list_pull_requests",
-          "search_pull_requests", "search_repositories", "search_code"],
+          "search_pull_requests", "search_repositories", "search_code", "get_repository_tree", "list_tags", "get_tag",
+          "list_releases", "get_latest_release", "get_release_by_tag", "actions_list", "actions_get",
+          "list_discussions", "get_discussion", "get_discussion_comments", "list_discussion_categories",
+          "projects_list", "projects_get"],
         probe: "get_me",
       }, clickUpPreset],
       githubWriteApproval: {
         installationSlug,
-        tools: ["issue_write", "add_issue_comment"],
+        ...(officialPilot ? { tools: ["issue_write", "add_issue_comment"], requireIssueOnly: true } : {
+          tools: ["issue_write", "add_issue_comment", "create_branch", "create_or_update_file", "push_files",
+            "create_pull_request", "pull_request_review_write", "merge_pull_request", "actions_run_trigger", "discussion_comment_write"],
+          remoteToolsets: ["default", "repos", "issues", "pull_requests", "actions", "discussions", "projects"],
+          policyVersion: 2,
+        }),
         selectAtEnable: !officialPilot,
-        requireIssueOnly: true,
-        approveEnable: account => confirmGitHubWrite("Enable GitHub write mode?",
-          `Account: ${account}\nOnly creating Issues and adding comments are enabled. Duya asks before each write.`, "Enable"),
+        approveEnable: account => confirmGitHubWrite("Enable GitHub repository writes?",
+          `Account: ${account}\nOnly reviewed tools and selected repositories are eligible. Duya asks before each write.`, "Enable"),
         approve: (account, review, signal) => confirmGitHubWrite(
-          `Approve a GitHub write to ${review.repository}?`, `Account: ${account}
-
-${review.detail}`, "Approve once", signal),
+          review.highImpact ? `Confirm a high-impact GitHub operation in ${review.repository}?`
+            : `Approve a GitHub write to ${review.repository}?`,
+          `Account: ${account}\n\n${review.detail}`, review.highImpact ? "Confirm operation" : "Approve once", signal),
       },
       client: () => connectClient(kernel.localSocketPath()),
       seal: text => { credentialsReady(); return safeStorage.encryptString(text).toString("base64"); },

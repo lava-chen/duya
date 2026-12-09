@@ -4,9 +4,24 @@ const MAX_REF = 256;
 const repoPart = /^[a-zA-Z0-9_.-]{1,100}$/u;
 const control = /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f\u202a-\u202e\u2066-\u2069]/u;
 
-export const githubWriteTools = ["issue_write", "add_issue_comment", "create_pull_request"] as const;
+export const githubBaselineWriteTools = ["issue_write", "add_issue_comment", "create_pull_request"] as const;
+export const githubWriteTools = [...githubBaselineWriteTools, "create_branch", "create_or_update_file", "push_files",
+  "pull_request_review_write", "merge_pull_request", "actions_run_trigger", "discussion_comment_write"] as const;
 export type GitHubWriteTool = typeof githubWriteTools[number];
-export type GitHubWriteReview = Readonly<{ tool: GitHubWriteTool; repository: string; detail: string }>;
+export type GitHubWriteReview = Readonly<{
+  tool: GitHubWriteTool; repository: string; detail: string; highImpact?: true; touchesWorkflow?: true;
+}>;
+
+const requiredGrants: Record<GitHubWriteTool, readonly string[]> = {
+  issue_write: ["issues"], add_issue_comment: ["issues", "pull_requests"],
+  create_pull_request: ["pull_requests"], pull_request_review_write: ["pull_requests"],
+  create_branch: ["contents"], create_or_update_file: ["contents"], push_files: ["contents"],
+  merge_pull_request: ["contents"], actions_run_trigger: ["actions"], discussion_comment_write: ["discussions"],
+};
+
+export function hasGitHubWriteGrant(grants: Record<string, unknown> | undefined, tool: GitHubWriteTool, touchesWorkflow = false) {
+  return requiredGrants[tool].some(key => grants?.[key] === "write") && (!touchesWorkflow || grants?.workflows === "write");
+}
 
 export function githubRepository(raw: string): string | undefined {
   const parts = raw.trim().split("/");
@@ -27,8 +42,86 @@ function only(args: Readonly<Record<string, unknown>>, keys: readonly string[]) 
 }
 
 export function reviewGitHubWrite(tool: GitHubWriteTool, args: Readonly<Record<string, unknown>>, allowed: readonly string[]): GitHubWriteReview {
-  const repository = githubRepository(text(args.owner, 100) + "/" + text(args.repo, 100));
+  const owner = text(args.owner, 100), repo = text(args.repo, 100);
+  if (!repoPart.test(owner) || !repoPart.test(repo)) throw new Error("Invalid GitHub repository.");
+  const repository = githubRepository(owner + "/" + repo);
   if (!repository || !allowed.includes(repository)) throw new Error("GitHub write access is not enabled for this repository.");
+  const checkRef = (value: unknown, optional = false) => {
+    const ref = text(value, MAX_REF, optional);
+    if ((!ref && !optional) || ref !== ref.trim() || /[:\s\\\[~^?*]|\.\.|@\{/u.test(ref)) {
+      throw new Error("Only same-repository GitHub branches are supported.");
+    }
+    return ref;
+  };
+  const sha = (value: unknown) => {
+    if (typeof value !== "string" || !/^[0-9a-f]{40}$/iu.test(value)) throw new Error("An exact GitHub commit or blob SHA is required.");
+    return value;
+  };
+  const positive = (value: unknown) => {
+    if (typeof value !== "number" || !Number.isSafeInteger(value) || value < 1) throw new Error("Invalid GitHub object number.");
+    return value;
+  };
+  const filePath = (value: unknown) => {
+    const path = text(value, 512);
+    if (path !== path.trim() || path.includes("\\") || path.includes("%") || path.split("/").some(part =>
+      !part || part === "." || part === ".." || part !== part.trim())) throw new Error("Invalid GitHub repository path.");
+    return path;
+  };
+  const workflowPath = (path: string) => /^\.github\/workflows\//iu.test(path);
+  if (tool === "create_branch") {
+    only(args, ["owner", "repo", "branch", "from_branch"]);
+    return { tool, repository, detail: `Create branch ${checkRef(args.branch)} from ${checkRef(args.from_branch, true) || "the repository default branch"}` };
+  }
+  if (tool === "create_or_update_file" || tool === "push_files") {
+    only(args, tool === "push_files" ? ["owner", "repo", "branch", "message", "files"] :
+      ["owner", "repo", "branch", "message", "path", "content", "sha"]);
+    const entries: unknown = tool === "push_files" ? args.files : [{ path: args.path, content: args.content }];
+    if (!Array.isArray(entries) || entries.length < 1 || entries.length > 8) throw new Error("Provide up to 8 files per approved write.");
+    const files = entries.map(entry => {
+      if (!entry || typeof entry !== "object" || Array.isArray(entry)) throw new Error("Invalid GitHub file.");
+      const row = entry as Record<string, unknown>;
+      only(row, ["path", "content"]);
+      if (typeof row.content !== "string") throw new Error("A complete file body is required.");
+      return { path: filePath(row.path), content: text(row.content, MAX_BODY, true) };
+    });
+    if (new Set(files.map(file => file.path.toLowerCase())).size !== files.length) throw new Error("Duplicate GitHub paths.");
+    const preview = files.map(file => `${file.path} (complete content):\n${file.content}`).join("\n\n");
+    if (preview.length > MAX_BODY) throw new Error("The file changes are too large to preview in a single approval.");
+    const touchesWorkflow = files.some(file => workflowPath(file.path));
+    const branch = checkRef(args.branch);
+    const highImpact = touchesWorkflow || files.some(file => /^\.github\/actions\//iu.test(file.path)) || !branch.startsWith("duya/");
+    return { tool, repository, ...(highImpact ? { highImpact: true as const } : {}),
+      ...(touchesWorkflow ? { touchesWorkflow: true as const } : {}),
+      detail: `Write to ${branch}\nCommit: ${text(args.message, MAX_TITLE)}${args.sha === undefined ? "" : `\nExpected blob: ${sha(args.sha)}`}\n\n${preview}` };
+  }
+  if (tool === "merge_pull_request") {
+    only(args, ["owner", "repo", "pullNumber", "expectedHeadSha", "merge_method"]);
+    if (args.merge_method !== "merge" && args.merge_method !== "squash" && args.merge_method !== "rebase") {
+      throw new Error("An explicit GitHub merge method is required.");
+    }
+    return { tool, repository, highImpact: true,
+      detail: `Merge PR #${positive(args.pullNumber)} (${args.merge_method})\nExact head: ${sha(args.expectedHeadSha)}` };
+  }
+  if (tool === "pull_request_review_write") {
+    only(args, ["owner", "repo", "method", "pullNumber", "event", "commitID", "body"]);
+    if (args.method !== "create" || (args.event !== "COMMENT" && args.event !== "APPROVE" && args.event !== "REQUEST_CHANGES")) {
+      throw new Error("Only a new, commit-bound PR review is supported.");
+    }
+    return { tool, repository, ...(args.event !== "COMMENT" ? { highImpact: true as const } : {}),
+      detail: `${args.event} review on PR #${positive(args.pullNumber)}\nExact commit: ${sha(args.commitID)}\n\n${text(args.body, MAX_BODY, args.event === "APPROVE")}` };
+  }
+  if (tool === "discussion_comment_write") {
+    only(args, ["owner", "repo", "method", "discussionNumber", "body"]);
+    if (args.method !== "add") throw new Error("Only a repository-bound, top-level discussion comment is supported.");
+    return { tool, repository, detail: `Comment on discussion #${positive(args.discussionNumber)}\n\n${text(args.body, MAX_BODY)}` };
+  }
+  if (tool === "actions_run_trigger") {
+    only(args, ["owner", "repo", "method", "run_id"]);
+    if (args.method !== "rerun_workflow_run" && args.method !== "rerun_failed_jobs" && args.method !== "cancel_workflow_run") {
+      throw new Error("Only rerun or cancel of a known workflow run is supported; direct workflow dispatch is not enabled.");
+    }
+    return { tool, repository, highImpact: true, detail: `${args.method} on workflow run #${positive(args.run_id)}` };
+  }
   const body = text(args.body, MAX_BODY, tool !== "add_issue_comment");
   if (tool === "issue_write") {
     only(args, ["owner", "repo", "method", "title", "body"]);
@@ -44,11 +137,7 @@ export function reviewGitHubWrite(tool: GitHubWriteTool, args: Readonly<Record<s
   }
   if (tool !== "create_pull_request") throw new Error("Unsupported GitHub write tool.");
   only(args, ["owner", "repo", "title", "body", "base", "head", "draft"]);
-  const head = text(args.head, MAX_REF), base = text(args.base, MAX_REF);
-  // A cross-fork source is a second repository; this approval covers only owner/repo.
-  for (const ref of [head, base]) {
-    if (ref.includes(":") || ref !== ref.trim()) throw new Error("Only same-repository GitHub branches are supported.");
-  }
+  const head = checkRef(args.head), base = checkRef(args.base);
   if (args.draft !== undefined && typeof args.draft !== "boolean") throw new Error("Invalid draft status.");
   return { tool, repository, detail: `Create ${args.draft ? "draft " : ""}pull request: ${text(args.title, MAX_TITLE)}\nFrom: ${head}\nInto: ${base}\n\n${body}` };
 }
