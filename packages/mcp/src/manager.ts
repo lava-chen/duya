@@ -27,7 +27,7 @@ import type {
 import { assertValidServerId } from "./schema/uri.js";
 import { McpClientSession } from "./session.js";
 import { StdioTransport } from "./transports/stdio.js";
-import { StreamableHttpTransport } from "./transports/streamable-http.js";
+import { StreamableHttpTransport, type StreamableHttpTransportOptions } from "./transports/streamable-http.js";
 import type { McpLogger, McpTransport } from "./transports/types.js";
 
 export interface McpInMemoryTransportSpec {
@@ -72,6 +72,9 @@ export interface McpManagerOptions {
   secretResolver?: McpSecretResolver;
   getRoots?: () => Promise<McpRoot[]>;
   fetchImpl?: typeof fetch;
+  oauthFor?: (spec: McpRuntimeServerSpec) => StreamableHttpTransportOptions["oauth"];
+  /** Trusted Host policy invoked immediately before a tool request leaves the process. */
+  beforeToolCall?: (call: { serverId: string; toolName: string; args: Readonly<Record<string, unknown>>; signal?: AbortSignal }) => Promise<void>;
   logger?: McpLogger;
   maxReconnectAttempts?: number;
   baseReconnectDelayMs?: number;
@@ -311,6 +314,9 @@ export class McpManager {
     } = {},
   ): Promise<McpCallToolResult> {
     const entry = this.requireEnabledEntry(serverId);
+    if (entry.spec.restrictToTools && !entry.spec.restrictToTools.includes(toolName)) {
+      throw new McpError({ code: "tool_not_found", serverId, toolName, message: "MCP tool is not enabled for this connector." });
+    }
     const assertBinding = () => {
       if (opts.expectedBinding !== undefined && (
         this.servers.get(serverId) !== entry || this.getToolBinding(serverId, toolName) !== opts.expectedBinding
@@ -335,12 +341,27 @@ export class McpManager {
     entry.inflightCalls++;
     this.clearIdleTimer(entry);
     try {
+      await this.options.beforeToolCall?.({ serverId, toolName, args, signal: opts.signal });
+      opts.signal?.throwIfAborted();
+      assertBinding();
+      if (this.servers.get(serverId) !== entry || entry.session !== session || entry.disposed || !entry.spec.enabled) {
+        throw new McpError({ code: "cancelled", serverId, toolName, message: "The MCP connection changed while authorizing the request." });
+      }
       return await session.callTool(toolName, args, {
         timeoutMs,
         signal: opts.signal,
         sideEffect,
         onProgress: opts.onProgress,
       });
+    } catch (error) {
+      // A resource-specific 403 need not invalidate an account; a confirmed 401 does.
+      if (entry.spec.readinessProbeTool && error instanceof McpError && error.code === "auth_required" &&
+          this.servers.get(serverId) === entry && entry.session === session) {
+        entry.lastError = "MCP account authentication required.";
+        await this.teardownSession(entry);
+        this.setState(entry, "failed");
+      }
+      throw error;
     } finally {
       entry.inflightCalls = Math.max(0, entry.inflightCalls - 1);
       this.scheduleIdleParkIfEligible(entry);
@@ -349,6 +370,7 @@ export class McpManager {
 
   async listResources(serverId: string, signal?: AbortSignal): Promise<McpResource[]> {
     const entry = this.requireEnabledEntry(serverId);
+    if (entry.spec.restrictToTools) return [];
     const session = await this.ensureConnectedSession(entry, signal);
     entry.inflightCalls++;
     this.clearIdleTimer(entry);
@@ -362,6 +384,7 @@ export class McpManager {
 
   async listResourceTemplates(serverId: string, signal?: AbortSignal): Promise<McpResourceTemplate[]> {
     const entry = this.requireEnabledEntry(serverId);
+    if (entry.spec.restrictToTools) return [];
     const session = await this.ensureConnectedSession(entry, signal);
     entry.inflightCalls++;
     this.clearIdleTimer(entry);
@@ -379,6 +402,7 @@ export class McpManager {
     signal?: AbortSignal,
   ): Promise<{ contents: McpResourceContent[] }> {
     const entry = this.requireEnabledEntry(serverId);
+    if (entry.spec.restrictToTools) throw new McpError({ code: "server_not_ready", serverId, message: "This connector only exposes tools." });
     const session = await this.ensureConnectedSession(entry, signal);
     entry.inflightCalls++;
     this.clearIdleTimer(entry);
@@ -392,6 +416,7 @@ export class McpManager {
 
   async listPrompts(serverId: string, signal?: AbortSignal): Promise<McpPrompt[]> {
     const entry = this.requireEnabledEntry(serverId);
+    if (entry.spec.restrictToTools) return [];
     const session = await this.ensureConnectedSession(entry, signal);
     entry.inflightCalls++;
     this.clearIdleTimer(entry);
@@ -410,6 +435,7 @@ export class McpManager {
     signal?: AbortSignal,
   ): Promise<McpGetPromptResult> {
     const entry = this.requireEnabledEntry(serverId);
+    if (entry.spec.restrictToTools) throw new McpError({ code: "server_not_ready", serverId, message: "This connector only exposes tools." });
     const session = await this.ensureConnectedSession(entry, signal);
     entry.inflightCalls++;
     this.clearIdleTimer(entry);
@@ -569,12 +595,12 @@ export class McpManager {
     }
 
     const startupPolicy: McpStartupPolicy = entry.spec.startupPolicy ?? "eager";
-    if (!forceConnect && startupPolicy === "on-demand" && this.options.descriptorCache) {
+    if (!forceConnect && !entry.spec.readinessProbeTool && startupPolicy === "on-demand" && this.options.descriptorCache) {
       const cached = await this.options.descriptorCache.get(entry.spec.id);
       if (cached) {
-        this.setCatalog(entry, cached);
+        const catalog = this.setCatalog(entry, cached);
         this.setState(entry, "idle");
-        this.emit({ type: "catalog_changed", serverId: entry.spec.id, catalog: cached });
+        this.emit({ type: "catalog_changed", serverId: entry.spec.id, catalog });
         return;
       }
     }
@@ -635,19 +661,28 @@ export class McpManager {
       });
 
       this.setState(entry, "initializing");
-      await session.connect(signal);
-      if (entry.disposed || this.closed) {
+      let catalog: McpDiscoveredCatalog;
+      try {
+        await session.connect(signal);
+        const discovered = await session.discoverCatalog(signal);
+        const probe = entry.spec.readinessProbeTool;
+        if (probe) {
+          if (!entry.spec.restrictToTools?.includes(probe) || !discovered.tools.some(tool => tool.name === probe)) {
+            throw new McpError({ code: "server_not_ready", serverId: entry.spec.id, message: "The connection check tool is unavailable." });
+          }
+          const result = await session.callTool(probe, {}, { signal, sideEffect: true, timeoutMs: entry.spec.startupTimeoutMs });
+          if (result.isError) throw new McpError({ code: "auth_failed", serverId: entry.spec.id,
+            message: "MCP account authorization check failed." });
+        }
+        if (entry.disposed || this.closed) {
+          throw new McpError({ code: "cancelled", serverId: entry.spec.id, message: "MCP server disposed during connect" });
+        }
+        catalog = this.setCatalog(entry, discovered);
+      } catch (error) {
         await session.close().catch(() => {});
-        throw new McpError({
-          code: "cancelled",
-          serverId: entry.spec.id,
-          message: "MCP server disposed during connect",
-        });
+        throw error;
       }
-
-      const catalog = await session.discoverCatalog(signal);
       entry.session = session;
-      this.setCatalog(entry, catalog);
       entry.lastError = null;
       entry.reconnectAttempts = 0;
       this.removeIssuesFor(entry.spec.id, "connect_failed");
@@ -709,6 +744,7 @@ export class McpManager {
       serverId: spec.id,
       config: spec.transport,
       resolvedHeaders: resolved,
+      oauth: this.options.oauthFor?.(spec),
       fetchImpl: this.options.fetchImpl,
     });
   }
@@ -749,7 +785,12 @@ export class McpManager {
     return { resolved, secretValues };
   }
 
-  private setCatalog(entry: ManagedServerEntry, catalog: McpDiscoveredCatalog): void {
+  private setCatalog(entry: ManagedServerEntry, discovered: McpDiscoveredCatalog): McpDiscoveredCatalog {
+    const policy = entry.spec.restrictToTools;
+    const catalog = policy ? { ...discovered,
+      capabilities: discovered.capabilities.tools ? { tools: discovered.capabilities.tools } : {},
+      tools: discovered.tools.filter(tool => policy.includes(tool.name)),
+      prompts: [], resources: [], resourceTemplates: [] } : discovered;
     const bindings = new Map<string, { signature: string; binding: string }>();
     for (const tool of catalog.tools) {
       const signature = JSON.stringify(tool);
@@ -759,6 +800,7 @@ export class McpManager {
     }
     entry.catalog = catalog;
     entry.toolBindings = bindings;
+    return catalog;
   }
 
   private scheduleCatalogRefresh(entry: ManagedServerEntry): void {
@@ -774,8 +816,7 @@ export class McpManager {
   private async refreshCatalogNow(entry: ManagedServerEntry): Promise<void> {
     if (entry.disposed || this.closed || !entry.session?.isReady) return;
     try {
-      const catalog = await entry.session.discoverCatalog();
-      this.setCatalog(entry, catalog);
+      const catalog = this.setCatalog(entry, await entry.session.discoverCatalog());
       entry.updatedAtMs = Date.now();
       if (this.options.descriptorCache) {
         await this.options.descriptorCache.set(entry.spec.id, catalog);

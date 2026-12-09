@@ -191,3 +191,25 @@ it("renders the reviewed README inline without loading images, activating links,
   expect(within(readme).getByText("Project website")).toBeVisible();
   expect(readme.querySelector("a, img")).toBeNull();
 });
+
+it("starts the official GitHub browser connection from Install without requesting a secret", async () => {
+  // jsdom does not implement the native dialog methods.
+  HTMLDialogElement.prototype.showModal ??= function () { this.setAttribute("open", ""); };
+  HTMLDialogElement.prototype.close ??= function () { this.removeAttribute("open"); };
+  const github = { id: "duya-official.github", publisher: "duya-official", version: "0.2.0", name: "GitHub",
+    description: "Official connector", kind: "connector", availability: "installable" } satisfies MarketplaceListing;
+  let finish!: () => void;
+  const connect = vi.fn(() => new Promise<void>(resolve => { finish = resolve; }));
+  const install = vi.fn().mockResolvedValue(undefined);
+  const remoteMcp = { list: vi.fn().mockResolvedValue({ presets: [{ id: "github", browserLogin: true }], accounts: [] }),
+    connect, reconnect: vi.fn(), disconnect: vi.fn() };
+  render(<PluginHub {...hubProps()} marketplace={{ list: vi.fn().mockResolvedValue([github]), install }} marketplaceCanInstall remoteMcp={remoteMcp} />);
+  fireEvent.click(screen.getByRole("button", { name: "Browse Marketplace" }));
+  fireEvent.click(await screen.findByRole("button", { name: "Details for GitHub" }));
+  fireEvent.click(screen.getByRole("button", { name: "Install", exact: true }));
+  await waitFor(() => expect(connect).toHaveBeenCalledExactlyOnceWith({ preset: "github", label: "GitHub" }));
+  expect(install).not.toHaveBeenCalled();
+  expect(screen.queryByLabelText(/personal access token|secret|client id/i)).not.toBeInTheDocument();
+  finish();
+  await waitFor(() => expect(install).toHaveBeenCalledExactlyOnceWith("duya-official.github", "0.2.0"));
+});

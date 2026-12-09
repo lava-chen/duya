@@ -12,4 +12,4 @@ void window.duyaHost?.app.getMeta().then(({ platform }) => {
 }).catch(() => {});
 const mount = document.getElementById("root");
 if (!mount) throw new Error("Desktop root not found");
-createRoot(mount).render(<ProductHost target="desktop" connect={connect} bridge={bridge} marketplace={window.duyaHost?.marketplace} marketplaceSkillMounts={window.duyaHost?.marketplaceSkillMounts} bundledPlugins={bundledPlugins} />);
+createRoot(mount).render(<ProductHost target="desktop" connect={connect} bridge={bridge} marketplace={window.duyaHost?.marketplace} remoteMcp={window.duyaHost?.remoteMcp} marketplaceSkillMounts={window.duyaHost?.marketplaceSkillMounts} bundledPlugins={bundledPlugins} />);

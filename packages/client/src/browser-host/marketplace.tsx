@@ -1,3 +1,6 @@
+import { hostConnectorForPlugin } from "@duya/plugin";
+import type { RemoteMcpPort } from "../mcp-connection-port";
+import { RemoteMcpSettings } from "./remote-mcp-settings";
 import React, { useEffect, useId, useRef, useState } from "react";
 import type { MarketplaceListing, MarketplacePort } from "@duya/plugin";
 import { MarkdownView } from "@duya/ui/agent";
@@ -12,6 +15,7 @@ type Props = {
   order: "asc" | "desc";
   revision: number;
   canInstall: boolean;
+  remoteMcp?: RemoteMcpPort;
   onInstalled(): void;
 };
 
@@ -34,7 +38,7 @@ function errorText(error: unknown, fallback: string) {
   return error instanceof Error && error.message ? error.message.slice(0, 500) : fallback;
 }
 
-export function Marketplace({ port, zh, query, order, revision, canInstall, onInstalled }: Props) {
+export function Marketplace({ port, zh, query, order, revision, canInstall, onInstalled, remoteMcp }: Props) {
   const t = (en: string, cn: string) => zh ? cn : en;
   const facets: Record<Facet, string> = {
     all: t("All", "全部"), harness: "Harness", appearance: t("Appearance", "外观"), capabilities: t("Capabilities", "能力"),
@@ -53,6 +57,8 @@ export function Marketplace({ port, zh, query, order, revision, canInstall, onIn
   const [installError, setInstallError] = useState("");
   const [selected, setSelected] = useState<{ port: MarketplacePort; id: string; version: string }>();
   const [facet, setFacet] = useState<Facet>("all");
+  const [connectingRelease, setConnectingRelease] = useState<string>();
+  const [accountRevision, setAccountRevision] = useState(0);
   const [pending, setPending] = useState(false);
   const [retry, setRetry] = useState(0);
   const installing = useRef(false);
@@ -105,13 +111,18 @@ export function Marketplace({ port, zh, query, order, revision, canInstall, onIn
         ...Array.from(contributions, tag => contributionLabel[tag])].some(value => value?.toLocaleLowerCase().includes(term));
   }).sort((a, b) => (order === "asc" ? 1 : -1) * a.name.localeCompare(b.name, zh ? "zh" : "en", { numeric: true }));
   const installed = (item: MarketplaceListing) => item.installedVersion === item.version;
-  const versionConflict = (item: MarketplaceListing) => Boolean(item.installedVersion) && !installed(item);
+  const isGitHubMigration = (item: MarketplaceListing) => item.id === "duya-official.github" &&
+    item.kind === "connector" && item.installedVersion === "0.1.0" && item.version === "0.2.0";
+  const versionConflict = (item: MarketplaceListing) => Boolean(item.installedVersion) && !installed(item) && !isGitHubMigration(item);
   const needsMigration = (item: MarketplaceListing) => item.kind === "legacy" || item.availability === "migration-required";
   const statusLabel = (item: MarketplaceListing) => installed(item) ? t("Installed", "已安装")
     : needsMigration(item) ? t("Migration required", "待迁移")
       : versionConflict(item) ? t("Different version installed", "已安装其他版本") : t("Available", "可安装");
   const kindLabel = (item: MarketplaceListing) => item.kind === "skill-pack" ? t("Skill pack", "技能包")
+    : item.kind === "connector" ? t("App Connector", "应用连接器")
     : item.kind === "sandbox-view" ? t("Sandboxed view", "沙盒界面") : t("Legacy plug-in", "旧格式插件");
+
+  const connector = detail?.kind === "connector" ? hostConnectorForPlugin(detail.id, detail.publisher) : undefined;
 
   async function install(item: MarketplaceListing) {
     if (!current || !canInstall || installing.current || needsMigration(item) || installed(item) || versionConflict(item)) return;
@@ -127,6 +138,7 @@ export function Marketplace({ port, zh, query, order, revision, canInstall, onIn
           ...entry, installedVersion: item.version,
         } : entry),
       } : previous);
+      setConnectingRelease(undefined);
       onInstalled();
     } catch (cause) {
       if (activeRequest.current === port) setInstallError(errorText(cause, t("Could not install the plug-in.", "无法安装插件。")));
@@ -170,7 +182,7 @@ export function Marketplace({ port, zh, query, order, revision, canInstall, onIn
       </div>
     </div>
     {detail && <section aria-labelledby={titleId}>
-      <Button className="duya-settings-nav-button duya-settings-back" disabled={pending}
+      <Button className="duya-settings-nav-button duya-settings-back" disabled={pending || connectingRelease === detailKey}
         onClick={() => { setSelected(undefined); setInstallError(""); }}>
         <Icon name="back" />{t("Back to Marketplace", "返回插件市场")}
       </Button>
@@ -186,8 +198,11 @@ export function Marketplace({ port, zh, query, order, revision, canInstall, onIn
           {detail.installedVersion && <SettingsRow title={t("Installed version", "已安装版本")} control={detail.installedVersion} />}
           <SettingsRow title={t("Status", "状态")} description={statusLabel(detail)}
             control={!needsMigration(detail) && <Button className="duya-hub-primary"
-              disabled={!current || pending || !canInstall || installed(detail) || versionConflict(detail)}
-              onClick={() => { void install(detail); }}>
+              disabled={!current || pending || connectingRelease === detailKey || !canInstall || installed(detail) || versionConflict(detail)}
+              onClick={() => {
+                if (connector && remoteMcp) setConnectingRelease(detailKey);
+                else void install(detail);
+              }}>
               {pending ? t("Installing…", "安装中…") : installed(detail) ? t("Installed", "已安装")
                 : versionConflict(detail) ? t("Update unavailable", "暂不可更新") : t("Install", "安装")}
             </Button>} />
@@ -200,6 +215,11 @@ export function Marketplace({ port, zh, query, order, revision, canInstall, onIn
         {error !== undefined && <p role="alert">{error || t("The catalog could not be refreshed.", "未能刷新市场目录。")}</p>}
         {installError && <p role="alert">{installError}</p>}
       </SettingsSection>
+      {connector && remoteMcp && (installed(detail) || connectingRelease === detailKey) && <RemoteMcpSettings
+        key={detailKey} port={remoteMcp} zh={zh} onlyPreset={connector} revision={accountRevision}
+        onChanged={() => setAccountRevision(value => value + 1)} installing={!installed(detail) && connectingRelease === detailKey}
+        onInstall={() => { setConnectingRelease(undefined); void install(detail); }}
+        onCancelInstall={() => setConnectingRelease(undefined)} />}
       {!!detailContributions?.size && <div role="group" aria-label={t("Declared contributions", "声明的贡献")}>
         <p className="duya-settings-description">{t("Declared in the catalog. Installation does not grant permissions or enable connections.",
           "以下内容由目录声明。安装不会授予权限或启用连接。")}</p>

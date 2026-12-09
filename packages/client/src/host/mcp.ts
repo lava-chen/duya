@@ -4,6 +4,7 @@ import {
   McpManager,
   type McpDescriptorCache,
   type McpLogger,
+  type McpManagerOptions,
   type McpRuntimeServerSpec,
   type McpSecretResolver,
   type McpServerSnapshot,
@@ -24,6 +25,8 @@ export interface EnsureMcpProvidersOptions {
   descriptorCache?: McpDescriptorCache;
   secretResolver?: McpSecretResolver;
   fetchImpl?: typeof fetch;
+  oauthFor?: McpManagerOptions["oauthFor"];
+  beforeToolCall?: McpManagerOptions["beforeToolCall"];
   logger?: McpLogger;
 }
 
@@ -54,6 +57,8 @@ export async function ensureMcpProviders(
     descriptorCache: options.descriptorCache,
     secretResolver: options.secretResolver,
     fetchImpl: options.fetchImpl,
+    oauthFor: options.oauthFor,
+    beforeToolCall: options.beforeToolCall,
     logger: options.logger,
   });
 

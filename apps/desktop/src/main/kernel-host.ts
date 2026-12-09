@@ -91,6 +91,10 @@ export function createKernelHost(executable: string) {
     const token = randomBytes(32).toString("hex");
     const env = { ...process.env };
     delete env.DUYA_KERNEL_WS_TOKEN;
+    // Connector OAuth configuration belongs to Desktop Main, not to the Kernel or its children.
+    delete env.DUYA_GITHUB_MCP_CLIENT_ID;
+    delete env.DUYA_GITHUB_MCP_CLIENT_SECRET;
+
     const running = spawn(executable, ["serve", "--data-dir", root, "--socket", socket, "--ws-listen", "127.0.0.1:0", "--ws-token-stdin"], {
       env,
       stdio: ["pipe", "pipe", "pipe"],
@@ -146,6 +150,10 @@ export function createKernelHost(executable: string) {
 
   return {
     getEndpoint,
+    localSocketPath() {
+      if (external()) throw new Error("Connect to a local Kernel first.");
+      return process.env.DUYA_KERNEL_SOCKET?.trim() || join(root, "kernel.sock");
+    },
     localPluginDataDir() {
       if (external()) throw new Error("Install plug-ins from the machine running the external Kernel.");
       return root;

@@ -14,6 +14,8 @@ export interface McpTokenRecord {
  * `delete` MUST serialize against `modify`.
  */
 export interface McpTokenStore {
+  /** Optional durable recovery marker written within the current modify callback. */
+  prepareRefresh?(key: string): Promise<void>;
   read(accountKey: string): Promise<McpTokenRecord | null>;
   modify(
     accountKey: string,
@@ -25,6 +27,7 @@ export interface McpTokenStore {
 export interface McpAuthAuthorizeRequest {
   readonly serverId: string;
   readonly authorizationUrl: string;
+  readonly issuer?: string;
   readonly state: string;
   readonly redirectUri: string;
 }
@@ -53,6 +56,7 @@ export interface McpAuthorizationServerMetadata {
   authorization_endpoint: string;
   token_endpoint: string;
   registration_endpoint?: string;
+  client_id_metadata_document_supported?: boolean;
   code_challenge_methods_supported?: string[];
 }
 
@@ -62,6 +66,10 @@ export interface McpOAuthClientConfig {
   accountKey?: string;
   clientId?: string;
   clientSecret?: string;
+  /** Explicit Host-pinned public document and redirect URIs; never inferred from server input. */
+  clientMetadataDocument?: { url: string; redirectUris: readonly string[] };
+  /** False prevents falling back to registration for managed presets. */
+  allowDynamicRegistration?: boolean;
   scopes?: string[];
   allowInsecureLocalhost?: boolean;
 }

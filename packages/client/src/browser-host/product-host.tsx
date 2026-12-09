@@ -1,3 +1,4 @@
+import type { RemoteMcpPort } from "../mcp-connection-port";
 import "@duya/ui/styles.css";
 import React, { Component, Suspense, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { AppMenu } from "./app-menu";
@@ -42,9 +43,9 @@ const isWorkbenchHarness = (item: PluginItem) => Boolean(item.harness) && isLaun
 const noSandboxSessions: Readonly<Record<string, SandboxSessionAdapter>> = {};
 const noBundledPlugins: readonly BundledUiPlugin[] = [];
 
-export function ProductHost({ connect, bridge, bundledPlugins = noBundledPlugins, sandboxSessions = noSandboxSessions, marketplace, marketplaceSkillMounts, target }: {
+export function ProductHost({ connect, bridge, bundledPlugins = noBundledPlugins, sandboxSessions = noSandboxSessions, remoteMcp, marketplace, marketplaceSkillMounts, target }: {
   connect: ConnectHost; bridge: HostBridge; bundledPlugins?: readonly BundledUiPlugin[];
-  sandboxSessions?: Readonly<Record<string, SandboxSessionAdapter>>; marketplace?: MarketplacePort;
+  sandboxSessions?: Readonly<Record<string, SandboxSessionAdapter>>; marketplace?: MarketplacePort; remoteMcp?: RemoteMcpPort;
   marketplaceSkillMounts?: Parameters<typeof createSessionHost>[1]; target: "desktop" | "web";
 }) {
   const builtins = useMemo(() => new Map(bundledPlugins.map(plugin => [plugin.manifest.id, plugin])), [bundledPlugins]);
@@ -325,6 +326,7 @@ export function ProductHost({ connect, bridge, bundledPlugins = noBundledPlugins
           refresh={() => setRefreshPlugins(value => value + 1)} toggle={toggle} loadMcp={config?.mcp}
           skills={skillInventory} loadPluginSkills={config?.pluginSkills}
           marketplace={marketplace}
+          remoteMcp={connection?.mode === "embedded" && !request.external && connection.canManageLocalPlugins !== false ? remoteMcp : undefined}
           marketplaceCanInstall={target === "desktop" && Boolean(connection) && !request.external && !connecting && connection?.canManageLocalPlugins !== false} />
         {active?.SettingsView && agentHost && <div data-duya-plugin={active.id}><PluginBoundary key={active.id}
           message={t("The plug-in settings failed to load.", "插件设置加载失败。")}>
