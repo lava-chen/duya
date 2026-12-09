@@ -25,6 +25,7 @@
     "dist/permissions.*",
     "dist/protocol.*",
     "dist/registration.*",
+    "dist/turn-state.*",
     "duya-plugin.json",
     "assets/icon.png",
     "README.md",
