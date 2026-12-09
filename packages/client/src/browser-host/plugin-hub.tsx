@@ -1,5 +1,5 @@
 import { hostConnectorForPlugin } from "@duya/plugin";
-import type { RemoteMcpPort } from "../mcp-connection-port";
+import type { RemoteMcpPort } from "./mcp-connection-port";
 import { RemoteMcpSettings } from "./remote-mcp-settings";
 import React, { useEffect, useState, type ReactNode } from "react";
 import { Button, Dialog, Icon, IconButton, Menu, MenuItem, MenuSubmenu, Select, Switch } from "@duya/ui/primitives";

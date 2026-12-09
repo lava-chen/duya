@@ -1,6 +1,6 @@
 import React from "react";
 import { Icon } from "@duya/ui/primitives";
-import type { RemoteMcpTool } from "../mcp-connection-port";
+import type { RemoteMcpTool } from "./mcp-connection-port";
 
 // UI summaries for the documented GitHub tools. The mounted inventory alone controls which tools are listed.
 // https://github.com/github/github-mcp-server

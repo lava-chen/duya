@@ -2,7 +2,7 @@ import React, { useEffect, useRef, useState } from "react";
 import { Button, Dialog, Icon, IconButton, Input, Menu, MenuItem } from "@duya/ui/primitives";
 import { PluginHubItem } from "@duya/ui/shell";
 import { SettingsGroup, SettingsRow } from "@duya/ui/settings";
-import type { RemoteMcpAccount, RemoteMcpPort, RemoteMcpTool } from "../mcp-connection-port";
+import type { RemoteMcpAccount, RemoteMcpPort, RemoteMcpTool } from "./mcp-connection-port";
 import { McpToolList } from "./mcp-tool-list";
 
 export function RemoteMcpSettings({ port, zh, revision, onChanged, onlyPreset, installing, onInstall, onCancelInstall }: {

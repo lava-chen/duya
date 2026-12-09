@@ -1,5 +1,5 @@
 import { hostConnectorForPlugin } from "@duya/plugin";
-import type { RemoteMcpPort } from "../mcp-connection-port";
+import type { RemoteMcpPort } from "./mcp-connection-port";
 import { RemoteMcpSettings } from "./remote-mcp-settings";
 import React, { useEffect, useId, useRef, useState } from "react";
 import type { MarketplaceListing, MarketplacePort } from "@duya/plugin";

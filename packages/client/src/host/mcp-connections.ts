@@ -8,8 +8,8 @@ import { githubRepository, githubWriteTools, reviewGitHubWrite, type GitHubWrite
 import { isGitHubInstallationId, verifyGitHubInstallation } from "./github-installation.js";
 export type { GitHubWriteReview } from "./github-write-policy.js";
 import { ensureMcpProviders, type McpHostHandle } from "./mcp.js";
-import type { RemoteMcpAccount, RemoteMcpPort } from "../mcp-connection-port.js";
-export type { RemoteMcpAccount, RemoteMcpPort } from "../mcp-connection-port.js";
+import type { RemoteMcpAccount, RemoteMcpPort } from "../browser-host/mcp-connection-port.js";
+export type { RemoteMcpAccount, RemoteMcpPort } from "../browser-host/mcp-connection-port.js";
 
 export type RemoteMcpPreset = {
   id: string; url: string; origins: readonly string[]; clientId?: string; clientSecret?: string; scopes?: string[];

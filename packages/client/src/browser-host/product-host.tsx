@@ -1,4 +1,4 @@
-import type { RemoteMcpPort } from "../mcp-connection-port";
+import type { RemoteMcpPort } from "./mcp-connection-port";
 import "@duya/ui/styles.css";
 import React, { Component, Suspense, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { AppMenu } from "./app-menu";
