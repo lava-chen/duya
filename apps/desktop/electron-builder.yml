@@ -26,7 +26,7 @@ files:
   - dist/**/*
   - "!node_modules"
   - "!dist/node_modules"
-afterSign: apps/desktop/scripts/after-sign.js
+afterSign: scripts/after-sign.js
 
 mac:
   icon: assets/macos/icon.icns
