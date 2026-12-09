@@ -119,6 +119,7 @@ const executableCommands: readonly SlashMenuItem[] = [
   { id: "auto", argument: "[list|review|apply|patch|discard]", description: "Review isolated auto workspaces" },
   { id: "jobs", description: "Show recent Bash jobs" },
   { id: "marketplace", argument: "[query]", description: "Browse and install plug-ins" },
+  { id: "answer", argument: "<reply|--dismiss>", required: true, description: "Respond to a background question" },
   { id: "cancel", description: "Cancel the current turn" },
   { id: "approve", description: "Approve the pending request" },
   { id: "deny", description: "Deny the pending request" },

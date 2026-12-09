@@ -9,7 +9,6 @@
     min-inline-size: 0;
   }
 
-  .above,
   .context {
     display: flex;
     align-items: center;
@@ -20,7 +19,6 @@
     color: var(--duya-text-secondary);
   }
 
-  .above { justify-content: center; }
   .context { flex-wrap: wrap; gap: var(--duya-space-3); }
 
   /* Icons are block-level after the Tailwind preflight, so each entry aligns itself. */
@@ -35,6 +33,7 @@
   }
 
   .card {
+    box-sizing: border-box;
     position: relative;
     display: grid;
     grid-template-columns: auto minmax(0, 1fr) fit-content(51%);
@@ -91,6 +90,7 @@
   }
 
   .field {
+    box-sizing: border-box;
     flex: 1;
     inline-size: 100%;
     min-inline-size: 0;
@@ -98,7 +98,7 @@
     min-block-size: var(--coding-composer-action-size);
     max-block-size: min(190px, 30vh);
     margin: 0;
-    padding: calc(var(--duya-space-1) / 2) 0;
+    padding: max(0px, calc((var(--coding-composer-action-size) - var(--duya-field-line-height)) / 2)) 0;
     border: 0;
     outline: none;
     resize: none;
@@ -159,8 +159,8 @@
     padding: 0;
     border: 0;
     border-radius: 50%;
-    background: var(--duya-text-primary);
-    color: var(--duya-bg-elevated);
+    background: var(--duya-accent);
+    color: var(--duya-on-accent);
     cursor: pointer;
   }
 

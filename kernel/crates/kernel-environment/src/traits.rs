@@ -54,6 +54,12 @@ pub struct ProcessOutcome {
     pub exit_code: Option<i32>,
     pub stdout: String,
     pub stderr: String,
+    #[serde(default)]
+    pub stdout_omitted_bytes: u64,
+    #[serde(default)]
+    pub stderr_omitted_bytes: u64,
+    #[serde(default)]
+    pub output_incomplete: bool,
     pub timed_out: bool,
     pub duration_ms: u64,
     pub sandbox: ProcessSandboxInfo,

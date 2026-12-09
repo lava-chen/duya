@@ -1,7 +1,7 @@
 @layer duya.plugin {
   /* Fixed tracks keep long session titles from widening the implicit auto column. */
   .sessions, .group { display: grid; grid-template-columns: minmax(0, 1fr); min-inline-size: 0; }
-  .sessions { gap: 2px; }
+  .sessions { gap: 2px; color: var(--duya-text-secondary); }
   .group { gap: 1px; }
   .sessions > *, .group > * { min-inline-size: 0; }
 
@@ -20,15 +20,15 @@
     padding-inline: var(--duya-row-pad-x);
     border: 0;
     border-radius: var(--duya-radius-item);
-    background: transparent;
-    color: inherit;
+    background: var(--duya-bg-selected);
+    color: var(--duya-text-primary);
     font: inherit;
     text-align: start;
     cursor: pointer;
   }
 
-  .topAction:not(:disabled):is(:hover, [aria-expanded="true"], [data-current]) {
-    background: var(--duya-bg-selected);
+  .topAction:not(:disabled):is(:hover, [aria-expanded="true"]) {
+    background: color-mix(in srgb, var(--duya-bg-selected) 92%, var(--duya-text-primary));
   }
 
   .topAction:disabled { color: var(--duya-text-secondary); cursor: default; }
@@ -53,6 +53,8 @@
     cursor: pointer;
   }
 
+  .rowButton:is(:hover, :focus-visible, [aria-current="true"]) { color: var(--duya-text-primary); }
+
   .sessionTitle {
     font-size: var(--duya-type-control-size);
     line-height: var(--duya-type-control-leading);
@@ -70,7 +72,41 @@
     background: var(--duya-text-secondary);
     opacity: .45;
   }
-  .statusDot[data-state="running"] { background: var(--duya-accent); opacity: 1; }
+  .statusDot[data-state="running"] { position: relative; background: var(--duya-accent); opacity: 1; }
+
+  @media (prefers-reduced-motion: no-preference) {
+    .statusDot[data-state="running"] { background: transparent; }
+
+    .statusDot[data-state="running"]::before {
+      content: "";
+      position: absolute;
+      inset: 0;
+      border-radius: inherit;
+      background: var(--duya-accent);
+      pointer-events: none;
+      animation: sessionActivityBeat 1.35s ease-in-out infinite;
+    }
+
+    .statusDot[data-state="running"]::after {
+      content: "";
+      position: absolute;
+      inset: -1px;
+      border: 1px solid var(--duya-accent);
+      border-radius: inherit;
+      pointer-events: none;
+      animation: sessionActivityPulse 1.35s ease-out infinite;
+    }
+  }
+
+  @keyframes sessionActivityBeat {
+    0%, 100% { transform: scale(1); filter: brightness(1); }
+    42% { transform: scale(1.45); filter: brightness(1.45); }
+  }
+
+  @keyframes sessionActivityPulse {
+    0% { opacity: .85; transform: scale(.9); }
+    75%, 100% { opacity: 0; transform: scale(2.15); }
+  }
   .statusDot[data-state="failed"] { background: var(--duya-danger, #b84242); opacity: 1; }
   .statusDot[data-state="draft"] { background: transparent; box-shadow: inset 0 0 0 1px var(--duya-text-secondary); }
   .statusDot[data-state="ended"] { opacity: .25; }
@@ -80,6 +116,8 @@
 
   /* Rows keep the shared three-column trailing grid so controls line up with the header. */
   .sessionRow { position: relative; min-inline-size: 0; }
+  /* Titles already truncate independently; don't crop the leading activity pulse. */
+  .sessionRow :global(.duya-list-row) > :global(.duya-list-label) { overflow: visible; }
 
   .sessionTime {
     color: var(--duya-text-secondary);

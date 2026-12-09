@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { DARK_PALETTE, stripAnsi, type RendererRegistration, type TuiRenderContext } from "@duya/tui";
 import { CODING_PROTOCOL_ID, CODING_QUESTION_UI_KIND, CODING_TRAITS } from "../protocol.js";
+import { CODING_MODEL_CONTEXT_ENTRY_KINDS } from "../wire/model-context.js";
 import { createCodingTuiExtension } from "./index.js";
 
 function collectRegistrations() {
@@ -34,6 +35,17 @@ function makeCtx(): TuiRenderContext {
 }
 
 describe("@duya/agent-coding TUI extension", () => {
+  it("suppresses durable model audit Entries in normal conversation mode", () => {
+    const { renderers } = collectRegistrations();
+    for (const kind of CODING_MODEL_CONTEXT_ENTRY_KINDS) {
+      const renderer = renderers.find(entry => entry.entryKind === kind);
+      expect(renderer?.renderEntry?.({
+        kind, entry_id: "audit", actor_id: "actor", entry_seq: 1, parent_id: null, created_at_ms: 1,
+        data: { content: "Diagnostics only" },
+      }, makeCtx())).toEqual([]);
+    }
+  });
+
   it("registers coding protocol traits and renders edit diffs, bash, and todo_write", () => {
     const { renderers, traitsMap } = collectRegistrations();
     expect(traitsMap.get(CODING_PROTOCOL_ID)).toEqual([...CODING_TRAITS]);
@@ -116,17 +128,17 @@ it("renders task start, wait and structured result with the full child switch ta
     stripAnsi((blocks ?? []).flatMap(b => b.render(100)).map(line => line.spans.map(span => span.text).join("")).join("\n"));
   const started = text(results?.renderToolResult?.({
     kind: "conversation.tool_result", toolCallId: "start", toolName: "spawn_agent", ok: true,
-    output: { child_actor_id: actorId, role: "explorer", mode: "reusable" },
+    output: { child_actor_id: actorId, role: "explorer", mode: "reusable", name:"Picker review", taskBrief:"Check MCP selection" },
   }, makeCtx()));
-  expect(started).toContain("explorer · Reusable · Started");
+  expect(started).toContain("Picker review · Reusable · Started · Check MCP selection");
   expect(started).toContain(`/switch ${actorId}`);
   expect(text(calls?.renderToolCall?.("wait_agent", { targets: [{}] }, makeCtx()))).toContain("Waiting for 1 task");
   const done = text(results?.renderToolResult?.({
     kind: "conversation.tool_result", toolCallId: "wait", toolName: "wait_agent", ok: true,
-    output: { results: [{ child_actor_id: actorId, task_id: "task",
+    output: { results: [{ child_actor_id: actorId, task_id: "task", name:"Picker review",
       status: "completed", summary: "Done with scan", verification: ["Checked main.ts"], open_questions: ["Coverage?"] }] },
   }, makeCtx()));
-  expect(done).toContain("Done · Done with scan");
+  expect(done).toContain("From Picker review · Done · Done with scan");
   expect(done).toContain("Verification: Checked main.ts");
   expect(done).toContain("Open questions: Coverage?");
   expect(done).toContain(`/switch ${actorId}`);

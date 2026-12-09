@@ -1,10 +1,12 @@
 import type { ToolDefinition } from "../shared.js";
-import { createBashStatusTool, createBashStopTool, createBashTool } from "./bash.js";
+import { createBashStatusTool, createBashStopTool, createBashTool, createBashWaitTool } from "./bash.js";
 import { createProcessTool } from "./shell.js";
 import { createEditTool } from "./edit.js";
+import { createGitReviewTools } from "./git-review.js";
 import { createGlobTool } from "./glob.js";
 import { createGrepTool } from "./grep.js";
 import { createReadTool } from "./read.js";
+import { createViewImageTool } from "./view-image.js";
 import { createWriteTool } from "./write.js";
 
 export interface CodingToolsOptions {
@@ -21,6 +23,7 @@ export function createCodingTools(options: CodingToolsOptions = {}): ToolDefinit
   const defaultCwd = options.defaultCwd ?? "/workspace";
   const tools: ToolDefinition[] = [
     createReadTool(),
+    createViewImageTool(),
     createWriteTool(),
     createEditTool(),
     ...(options.includeSearchTools !== false
@@ -29,7 +32,9 @@ export function createCodingTools(options: CodingToolsOptions = {}): ToolDefinit
     createBashTool(defaultCwd),
     createBashStatusTool(),
     createBashStopTool(),
+    createBashWaitTool(),
     createProcessTool(defaultCwd),
+    ...createGitReviewTools(defaultCwd),
   ];
   return tools;
 }
@@ -41,6 +46,7 @@ export {
   createGlobTool,
   createGrepTool,
   createReadTool,
+  createViewImageTool,
   createWriteTool,
 };
 export { applyCodingOutputLimit, type OutputLimitOptions } from "./output-limit.js";

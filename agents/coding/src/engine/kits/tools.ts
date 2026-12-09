@@ -93,6 +93,7 @@ export interface ToolSuspendedCall {
   readonly toolCallId: string;
   readonly toolName: string;
   readonly reason: string;
+  readonly background?: true;
   readonly payload: JsonValue;
 }
 
@@ -278,6 +279,7 @@ export async function executeToolBatch<TControl extends CommonControlState>(
           toolCallId: call.toolCallId,
           toolName: call.toolName,
           reason: outcome.reason,
+          ...(outcome.background ? { background: true } : {}),
           payload: outcome.payload,
         },
       };

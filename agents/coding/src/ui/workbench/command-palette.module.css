@@ -13,7 +13,6 @@
     border-radius: var(--duya-radius-md);
     background: var(--duya-bg-elevated);
     color: var(--duya-text-primary);
-    box-shadow: 0 18px 48px #0004;
     user-select: none;
   }
   .palette[open] { display: flex; flex-direction: column; }

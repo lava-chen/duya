@@ -5,6 +5,7 @@ export interface SubagentResult {
   task_id: string;
   status: "completed" | "failed" | "cancelled" | "budget_exhausted";
   summary: string;
+  failure_code?: string;
   changed_files: string[];
   verification: string[];
   artifacts: string[];
@@ -63,6 +64,7 @@ export function findSubagentResult(
       task_id: taskId,
       status: data.status as SubagentResult["status"],
       summary: data.summary,
+      ...(typeof data.failure_code === "string" ? { failure_code: data.failure_code } : {}),
       changed_files: data.changed_files as string[],
       verification: data.verification as string[],
       artifacts: data.artifacts as string[],
@@ -109,6 +111,13 @@ export async function recoverSubagentResult(
     if (!block || typeof block !== "object" || Array.isArray(block)) return [];
     return block.type === "text" && typeof block.text === "string" ? [block.text] : [];
   }).join("\n").slice(0, MAX_SUMMARY_CHARS) : "";
+  const lastFailure = typeof turnId === "string" ? [...entries].reverse().find(entry => {
+    if (entry.kind !== "common.system_note") return false;
+    const detail = entryData(entry)?.detail;
+    return detail && typeof detail === "object" && !Array.isArray(detail) && detail.turnId === turnId && typeof detail.code === "string";
+  }) : undefined;
+  const detail = entryData(lastFailure)?.detail;
+  const failureCode = detail && typeof detail === "object" && !Array.isArray(detail) && typeof detail.code === "string" ? detail.code : undefined;
   const terminal = snapshot.terminal_reason;
   const terminalData = terminal && typeof terminal === "object" && !Array.isArray(terminal) ? terminal : null;
   const terminalReason = typeof terminalData?.reason === "string" ? terminalData.reason : null;
@@ -119,6 +128,7 @@ export async function recoverSubagentResult(
     task_id: taskId,
     status,
     summary: (text ? `${reason}\n${text}` : reason).slice(0, MAX_SUMMARY_CHARS),
+    ...(failureCode ? { failure_code: failureCode } : {}),
     changed_files: [], verification: [], artifacts: [], open_questions: [],
     ...(snapshot.usage ?? failure.usage ? { usage: snapshot.usage ?? failure.usage } : {}),
   };

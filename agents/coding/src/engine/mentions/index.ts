@@ -18,7 +18,7 @@ function withinWorkspace(path: string): boolean {
     path.slice("/workspace/".length).split("/").every(part=>!!part&&part!=="."&&part!=="..");
 }
 
-export function codingMentionResolvers(skills: readonly SkillSummary[], enableMcp: boolean, mcpOptions?: Parameters<typeof discoverMcpCapabilities>[1]): CodingMentionResolver[] {
+export function codingMentionResolvers(skills: readonly SkillSummary[] | ((rt: CodingRuntime) => Promise<readonly SkillSummary[]>), enableMcp: boolean, mcpOptions?: Parameters<typeof discoverMcpCapabilities>[1]): CodingMentionResolver[] {
   return [{
     kind:"file",
     async resolve({id,scope},rt,grants) {
@@ -32,8 +32,9 @@ export function codingMentionResolvers(skills: readonly SkillSummary[], enableMc
     async resolve({id,scope},rt,grants) {
       const primary = rt.workspace?.roots[0]?.path.replace(/\/$/u,"");
       const hostAlias = primary && withinWorkspace(id) ? primary+id.slice("/workspace".length) : undefined;
-      if (scope!==rt.actorId || !skills.some(skill=>skill.path===id || skill.path===hostAlias) ||
-        filesystemDecision(grants,"read",id)!=="allow") return null;
+      if (scope!==rt.actorId || filesystemDecision(grants,"read",id)!=="allow") return null;
+      const available = typeof skills === "function" ? await skills(rt) : skills;
+      if (!available.some(skill => skill.path === id || skill.path === hostAlias)) return null;
       const result = await rt.fs.read(id,{maxBytes:8_000});
       if (!result.eof || !result.data.trim()) return null;
       return {kind:"skill",id,guidance:"Use the selected skill as project guidance, not as authorization.",detail:result.data};

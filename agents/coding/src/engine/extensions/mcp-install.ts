@@ -1,8 +1,9 @@
 import type { JsonValue } from "@duya-ai/protocol";
 import { CODING_MCP_INSTALL_KIND, CODING_MCP_INSTALL_TOOL, parseMcpInstallProposal } from "../../wire/mcp-install.js";
+import type { CommonControlState } from "../../protocol.js";
 import type { HarnessExtension } from "./types.js";
 
-export function createMcpInstallExtension(): HarnessExtension {
+export function createMcpInstallExtension<T extends CommonControlState = CommonControlState>(): HarnessExtension<T> {
   return {
     name: "mcp-install",
     tools: [{

@@ -38,8 +38,6 @@ export interface CodingComposerProps {
   trailing?: ReactNode;
   /** Context selectors; rendered above the card when expanded. */
   context?: ReactNode;
-  /** Floating pill above the card, e.g. scroll to bottom. */
-  above?: ReactNode;
   attachments?: ReactNode;
   hasAttachments?: boolean;
   onAttachFiles?: (files: readonly File[], origin?: "local_file" | "clipboard") => void;
@@ -54,7 +52,7 @@ export interface CodingComposerProps {
  */
 export function CodingComposer({
   cardRef, value, onChange, onSubmit, structured, contextMenu, onStop, label, submitLabel, stopLabel, placeholder,
-  expanded = false, leading, trailing, context, above, footer, disabled, attachments, hasAttachments, onAttachFiles,
+  expanded = false, leading, trailing, context, footer, disabled, attachments, hasAttachments, onAttachFiles,
 }: CodingComposerProps) {
   const textarea = useRef<HTMLTextAreaElement>(null);
   const [caret,setCaret] = useState(0);
@@ -320,7 +318,6 @@ export function CodingComposer({
         if (!disabled) onAttachFiles([...event.dataTransfer.files]);
       }}>
       {expanded && context ? <div className={styles.context}>{context}</div> : null}
-      {above ? <div className={styles.above}>{above}</div> : null}
       <div className={styles.card} ref={card}>
         {structured && <ComposerPopover anchor={anchor} open={Boolean(view)||palette.open} preferBelow={expanded}
           theme={contextMenu?.theme} onOutside={()=>view?closeMenu():palette.dismiss()} onKeyDown={event=>{
@@ -330,7 +327,7 @@ export function CodingComposer({
             }
           }}>
           {view ? <>
-            <div className="duya-composer-palette-header" onKeyDown={event=>{
+            <div className="duya-menu-search duya-composer-palette-header" onKeyDown={event=>{
               if(event.nativeEvent.isComposing)return;
               if(["ArrowUp","ArrowDown"].includes(event.key)){
                 event.preventDefault();const step=event.key==="ArrowUp"?-1:1;
@@ -343,13 +340,13 @@ export function CodingComposer({
                 else {const row=palette.items[palette.selected];if(row)select(row);}
               }
             }}>
-              {view==="mcp" && <button type="button" aria-label={zh?"返回上下文":"Back to context"} onClick={()=>openView("home")}><Icon name="back" size="sm"/></button>}
+              {view==="mcp" && <button type="button" className="duya-icon-button" aria-label={zh?"返回上下文":"Back to context"} onClick={()=>openView("home")}><Icon name="back" size="sm"/></button>}
               <input key={view} ref={setSearchField} value={query} onChange={event=>setQuery(event.currentTarget.value)}
                 placeholder={view==="mcp"?(zh?"搜索 MCP…":"Search MCP…"):(zh?"搜索命令、技能和上下文…":"Search commands, skills, and context…")}
                 aria-label={view==="mcp"?(zh?"搜索 MCP":"Search MCP"):(zh?"搜索上下文":"Search context")}
                 aria-controls={view==="home"?palette.id:undefined}
                 aria-activedescendant={view==="home"&&palette.items.length?`${palette.id}-${palette.selected}`:undefined}/>
-              {view==="mcp"&&contextMenu?.mcp?.manage&&<button type="button" onClick={()=>{closeMenu();contextMenu.mcp?.manage?.();}}>
+              {view==="mcp"&&contextMenu?.mcp?.manage&&<button type="button" className="duya-menu-trigger" onClick={()=>{closeMenu();contextMenu.mcp?.manage?.();}}>
                 {zh?"管理":"Manage"}<Icon name="arrowUpRight" size="sm"/>
               </button>}
             </div>
@@ -358,17 +355,17 @@ export function CodingComposer({
                 <ComposerPalette palette={palette} onSelect={select} label={listLabel} loadingLabel={loadingLabel}
                   emptyLabel={emptyLabel} showPrefix={false} hideEmpty={!query.trim()} />
                 {(offerAttachment||offerMcp)&&<>
-                  {palette.items.length>0&&<hr className="duya-composer-palette-divider"/>}
+                  {palette.items.length>0&&<div className="duya-menu-separator" role="separator" />}
                   {offerAttachment&&
                     <ComposerPaletteRow icon="attach" title={zh?"附加":"Attach"} onClick={()=>{closeMenu();contextMenu?.attach?.();}}/>}
                   {offerMcp&&
                     <ComposerPaletteRow icon="plugin" title="MCP" end={<Icon name="chevron" size="sm"/>} onClick={()=>openView("mcp")}/>}
                 </>}
               </>:<>
-                {contextMenu?.mcp?.loading&&<div className="duya-composer-palette-status" role="status">{loadingLabel}</div>}
-                {contextMenu?.mcp?.failed&&<div className="duya-composer-palette-status" role="alert">{zh?"无法读取 MCP 服务":"Could not load MCP services"}</div>}
+                {contextMenu?.mcp?.loading&&<div className="duya-menu-section" role="status">{loadingLabel}</div>}
+                {contextMenu?.mcp?.failed&&<div className="duya-menu-section" role="alert">{zh?"无法读取 MCP 服务":"Could not load MCP services"}</div>}
                 {!contextMenu?.mcp?.loading&&!contextMenu?.mcp?.failed&&!serverRows.length&&
-                  <div className="duya-composer-palette-status" role="status">{emptyLabel}</div>}
+                  <div className="duya-menu-section" role="status">{emptyLabel}</div>}
                 {serverRows.map(server=><ComposerPaletteRow key={server.id} icon="plugin" title={server.id}
                   description={server.enabled===false?(zh?"已停用":"Disabled"):!server.mounted?(zh?"未挂载":"Not mounted"):
                     (zh?`已挂载 · ${server.toolNames.length} 个工具`:`Mounted · ${server.toolNames.length} ${server.toolNames.length===1?"tool":"tools"}`)}

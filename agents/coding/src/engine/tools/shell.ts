@@ -3,7 +3,7 @@ import { isCancelledError, type ToolDefinition, type ToolExecOutcome } from "../
 import { mountAllows, processDecision } from "./registry.js";
 
 /** Run an executable with an argv array, without passing it through a shell. */
-export function createProcessTool(defaultCwd = "/workspace"): ToolDefinition {
+export function createProcessTool(defaultCwd = "/workspace", fixedEnv?: Readonly<Record<string, string>>): ToolDefinition {
   return {
     capability: { kind: "process", mode: "direct" },
     readOnly: false,
@@ -37,7 +37,7 @@ export function createProcessTool(defaultCwd = "/workspace"): ToolDefinition {
         return { kind: "done", ok: false, output: null, error: "Working directory is outside the mounted workspace" };
       }
       const grants = await ctx.kernel.actors.capabilities();
-      const envCandidates = [
+      const envCandidates = fixedEnv ? [fixedEnv] : [
         {},
         ...grants.map((grant) => Object.fromEntries(Object.entries(grant.constraints.required_env_vars ?? {})
           .filter((entry): entry is [string, string] => typeof entry[1] === "string"))),
@@ -45,7 +45,16 @@ export function createProcessTool(defaultCwd = "/workspace"): ToolDefinition {
       const env = envCandidates.find((candidate) =>
         processDecision(grants, input.program as string, input.args as string[], cwd, timeout, Date.now(), candidate) !== "deny");
       if (!env) {
-        return { kind: "done", ok: false, output: null, error: "Process invocation denied" };
+        const now = Date.now();
+        const candidates = grants.filter(grant => grant.revoked_at_ms == null &&
+          (grant.expires_at_ms == null || grant.expires_at_ms > now) &&
+          ["/process", "*"].includes(grant.resource_pattern) && grant.actions.some(action => action === "run" || action === "*"));
+        const live = candidates.filter(grant => grant.policy !== "deny");
+        const detail = !live.length ? "This session has no active process grant."
+          : !live.some(grant => !grant.constraints.allowed_programs || grant.constraints.allowed_programs.includes(input.program as string))
+            ? "This executable is outside the allowed programs for this session."
+            : "The request does not match the process policy (arguments, workspace, environment, or timeout).";
+        return { kind: "done", ok: false, output: null, error: `Process invocation denied. ${detail}` };
       }
       const args = { program: input.program, args: input.args, cwd, timeout_ms: timeout, env };
       try {

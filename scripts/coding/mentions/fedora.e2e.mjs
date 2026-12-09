@@ -162,11 +162,25 @@ try {
     const bottom=Math.min(page.viewportSize().height,Math.max(menu.y+menu.height,card.y+card.h)+12);
     await page.screenshot({path:`${process.env.DUYA_PALETTE_CAPTURE}-${name}.png`,clip:{x:left,y:top,width:right-left,height:bottom-top}});
   };
+  const triggerStyle=await trigger.evaluate(node=>{
+    const style=getComputedStyle(node);
+    return {radius:style.borderRadius,width:style.width,height:style.height};
+  });
+  assert.equal(triggerStyle.radius,"50%","the composer trigger keeps its original shape");
+  assert.equal(triggerStyle.width,triggerStyle.height,"the composer trigger keeps its original proportions");
   await trigger.click();
   const search=page.getByRole("textbox",{name:"Search context"});
   await search.waitFor();
   assert(await search.evaluate(node=>document.activeElement===node),"search is focused on opening");
   await checkPanel("top");
+  const density=await panel.evaluate(node=>{
+    const style=getComputedStyle(node);
+    return {radius:style.borderRadius,row:node.querySelector(".duya-composer-palette-row").getBoundingClientRect().height,
+      expected:parseFloat(style.getPropertyValue("--duya-row-height")),
+      sharedMenu:node.classList.contains("duya-menu")};
+  });
+  assert(density.sharedMenu && Math.abs(density.row-density.expected)<1,
+    "composer menu rows use the original shared menu density");
   await capture("compact");
   await search.fill("rev");
   await page.getByRole("option",{name:/review.*SKILL/}).waitFor();
@@ -204,6 +218,104 @@ try {
   await page.getByRole("button",{name:"MCP",exact:true}).click();
   assert.equal(await panel.evaluate(node=>getComputedStyle(node).colorScheme),"dark");
   await capture("dark");
+  const blank=new URL("/scripts/coding/mentions/index.html?newChat",server.resolvedUrls.local[0]);
+  await page.goto(blank.href);
+  const firstMessage=page.getByRole("textbox",{name:"Message input"});
+  await firstMessage.waitFor();
+  const geometry = () => firstMessage.evaluate(node => {
+    const card=node.parentElement;
+    const field=node.getBoundingClientRect();
+    const send=card.querySelector('button[type="submit"]').getBoundingClientRect();
+    return {variant:node.closest("form").dataset.variant, height:card.getBoundingClientRect().height,
+      offset:Math.abs(field.top+field.height/2-send.top-send.height/2)};
+  });
+  const compact = await geometry();
+  assert.equal(compact.variant,"compact");
+  assert(compact.offset<1,"single-line draft stays vertically centered");
+  assert.equal(await page.getByRole("button",{name:"Plan",exact:true}).count(),0);
+  await firstMessage.fill("First line\nSecond line");
+  const multiline = await geometry();
+  assert.equal(multiline.variant,"multiline");
+  assert(multiline.height>compact.height,"draft expands only after text needs another line");
+  await firstMessage.fill("");
+  assert.equal((await geometry()).height,compact.height,"clearing returns to original height");
+  const heading=page.getByRole("heading",{name:"What would you like to do?",level:1});
+  await heading.waitFor();
+  const sidebarToggle=page.getByRole("button",{name:"Toggle sidebar"});
+  if (await sidebarToggle.getAttribute("aria-expanded")==="true") await sidebarToggle.click();
+  for (const [width,height] of [[380,420],[1200,800]]) {
+    await page.setViewportSize({width,height});
+    const position=await firstMessage.evaluate(node=>{
+      const form=node.closest("form");
+      const group=form.parentElement;
+      const dock=group.parentElement;
+      const dockRect=dock.getBoundingClientRect(), groupRect=group.getBoundingClientRect();
+      const css=getComputedStyle(dock);
+      const top=dockRect.top+parseFloat(css.paddingTop);
+      const bottom=dockRect.bottom-parseFloat(css.paddingBottom);
+      const position=(groupRect.top-top)/(bottom-top-groupRect.height);
+      return {position, top, dockBottom:bottom, group:groupRect.toJSON(), tracks:css.gridTemplateRows, bottom:groupRect.bottom, headingAbove:group.querySelector("h1").getBoundingClientRect().bottom<form.getBoundingClientRect().top};
+    });
+    assert(Math.abs(position.position-0.618)<0.01,`spare height follows the golden split: ${JSON.stringify(position)}`);
+    assert(position.bottom<height && position.headingAbove,"the title and composer remain visible as a group");
+  }
+  for (const theme of ["light","dark"]) {
+    await page.mouse.move(1190,10);
+    blank.searchParams.set("theme",theme);
+    await page.goto(blank.href);
+    await heading.waitFor();
+    if (await sidebarToggle.getAttribute("aria-expanded")==="false") await sidebarToggle.click();
+    await page.mouse.move(1190,10);
+    const read=page.getByRole("button",{name:"Read session",exact:true}).getByText("Read session");
+    const unread=page.getByRole("button",{name:"Unread session",exact:true}).getByText("Unread session");
+    const color=locator=>locator.evaluate(node=>getComputedStyle(node).color);
+    const newChatButton=page.getByRole("button",{name:"New chat",exact:true});
+    const fill=await newChatButton.evaluate(node=>getComputedStyle(node).backgroundColor);
+    assert.notEqual(fill,"rgba(0, 0, 0, 0)","New chat has a persistent button fill");
+    assert.notEqual(await color(read),await color(heading),"read sidebar titles are visually quieter than content");
+    assert.equal(await color(unread),await color(heading),"unread status still uses the prominent color");
+    await read.hover();
+    assert.equal(await color(read),await color(heading),"hovered sidebar titles return to the prominent color");
+    if (process.env.DUYA_PALETTE_CAPTURE) await page.screenshot({path:`${process.env.DUYA_PALETTE_CAPTURE}-welcome-${theme}.png`});
+  }
+  const scrollPage=new URL("/scripts/coding/mentions/index.html?scroll",server.resolvedUrls.local[0]);
+  for (const theme of ["light","dark"]) {
+    scrollPage.searchParams.set("theme",theme);
+    await page.goto(scrollPage.href);
+    const viewport=page.locator("[data-duya-conversation-scroll]");
+    const down=page.getByRole("button",{name:"Scroll to bottom",exact:true});
+    const editor=page.getByRole("textbox",{name:"Message input"});
+    const composerBefore=await editor.boundingBox();
+    const viewportBefore=await viewport.boundingBox();
+    assert(await viewport.evaluate(node=>node.scrollHeight>node.clientHeight*2));
+    await viewport.evaluate(node=>{node.scrollTop=20;});
+    await down.waitFor();
+    assert.deepEqual(await editor.boundingBox(),composerBefore,"scroll control must not move the composer");
+    assert.deepEqual(await viewport.boundingBox(),viewportBefore,"scroll control must not shrink the conversation");
+    const overlay=await down.evaluate(button=>{
+      const wrapper=button.parentElement, scroller=wrapper.previousElementSibling;
+      const rect=button.getBoundingClientRect(), box=scroller.getBoundingClientRect();
+      const y=rect.top+rect.height/2;
+      return {transparent:getComputedStyle(wrapper).backgroundColor==="rgba(0, 0, 0, 0)",
+        overlayOnMessages:rect.bottom<box.bottom,
+        bothSidesClickable:[rect.left-28,rect.right+28].every(x=>scroller.contains(document.elementFromPoint(x,y)))};
+    });
+    assert.deepEqual(overlay,{transparent:true,overlayOnMessages:true,bothSidesClickable:true});
+    await down.click();
+    await down.waitFor({state:"detached"});
+    assert(await viewport.evaluate(node=>node.scrollHeight-node.scrollTop-node.clientHeight<2));
+  }
+  await page.goto(new URL("/scripts/coding/mentions/index.html?subagent",server.resolvedUrls.local[0]).href);
+  const parentReport=page.locator('[data-duya-timeline="parent-fixture"]').locator("[data-duya-subagent-report]");
+  await parentReport.getByText("From Composer reviewer",{exact:true}).waitFor();
+  await parentReport.getByText("Check the MCP picker",{exact:true}).waitFor();
+  await parentReport.getByRole("button",{name:"Open Composer reviewer child session"}).click();
+  const transcript=page.getByRole("region",{name:"Subagent transcript"});
+  await transcript.getByText("The picker reuses shared menu styles.",{exact:true}).waitFor();
+  assert.equal(await transcript.getByText("The picker reuses shared menu styles.",{exact:true}).count(),1);
+  assert(!/child_actor_id|coding\.subagent_result/.test(await transcript.innerText()));
+  await transcript.getByRole("button",{name:"Back to background tasks"}).click();
+  await page.getByRole("region",{name:"Background tasks"}).getByText("Composer reviewer",{exact:true}).waitFor();
   assert.deepEqual(errors,[]);
   console.log("Chromium + Fedora Kernel: plugin slash dispatch, file pick/undo and structured clipboard, stable offsets, persisted references, explicit skill, MCP intent without a tool call, plain @ text, wrong-session rejection, in-flight steer, full-width context and MCP subpages passed.");
 } finally {

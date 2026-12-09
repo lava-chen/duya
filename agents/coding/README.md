@@ -68,6 +68,14 @@ versions. Long lines can continue through the cursor without needing shell
 access. Binary pages return metadata, not Base64. Line totals are only
 reported when known, and direct seeks into very large files are bounded.
 
+Use `view_image` to inspect a local screenshot, diagram, or photo with a
+vision-capable model. Supply an absolute mounted path; normal Kernel file
+permissions and approvals apply. PNG, JPEG and still WebP are supported up to
+512 KiB and 16 megapixels (8192 pixels per side); make a smaller copy if needed.
+Image bytes are recorded as a bounded tool observation and sent to the active
+model only for recent observations in the current turn. They are not pasted as
+Base64 into text or exported as a tool-output log.
+
 Pass the exact `version` from Read to `edit` (also Coordinator's `edit_file`).
 The Kernel reads the full matching UTF-8 version, then guards the write against
 concurrent changes and keeps the file's ordinary permission bits. Supply exact,
@@ -87,6 +95,30 @@ text limit. Use Edit for local changes; for mechanical bulk changes, preview a
 formatter or script's scope and verify the diff. Do not treat Shell as a
 fallback for version conflicts, permission denials, or the Edit size limit.
 
+Shell commands run through Kernel's authorized `/bin/sh`. `timeoutMs`
+limits execution; `waitMs` (1,500 ms by default) only limits how long a
+managed local job occupies the turn. Short commands return their exit result.
+Running jobs return the original job ID: inspect retained output with
+`bash_status` and its cursor, or request cancellation with `bash_stop`.
+Use `bash_wait` only when the active turn should park and continue after
+that specific job finishes; otherwise completion is an Inbox notice.
+Call `bash_wait({ job_id })` only if the current turn depends on that job.
+The Harness parks and continues once after the same owned job completes;
+without an explicit wait, completion stays in the Inbox.
+For environments without managed jobs the command still waits synchronously.
+
+Long output keeps bounded previews of both stdout and stderr, including
+their tails. The automatic model previews also share a per-turn budget.
+Neither Coding nor Coordinator writes a full shell log into the workspace.
+Kernel retains a rolling buffer per managed job (64 KiB / 256 chunks,
+whichever is reached first), keeping at most 32 completed buffers for up
+to 24 hours. A missing cursor range or unfinished pipe drain is explicit.
+The short result already committed to conversation history is separate
+from the rolling log. A Kernel restart does not replay interrupted jobs.
+If the outcome of a synchronous shell invocation is unknown after an
+interruption, inspect side effects before considering a retry; Coding
+does not mark the command as unexecuted by assumption.
+
 
 ## Background Bash
 
@@ -97,6 +129,8 @@ Use `bash_status({ job_id, cursor?, wait_ms? })` to read status and a page of ou
 Live output is bounded. Completed output is kept for the most recent 32 jobs under the Kernel data directory, with a 64 KiB / 256-chunk cap per job. Reconnecting a client does not launch the command again. After a Kernel crash, an interrupted job can become `unknown`: the command is not replayed and live output that had not been saved may be unavailable.
 
 ## Slash commands
+
+[Durable Model Context](docs/durable-model-context.md) describes request persistence, recovery and Actor Tree diagnostics.
 
 The Coding Agent declares `/compact` in its Harness definition. Clients discover it through the live session catalog and send a structured command; its handler summarizes the active coding context and records the new compaction anchor. It runs after the current turn finishes and reports an error while awaiting tool approval. An empty conversation returns a notice without calling the model.
 
@@ -230,3 +264,15 @@ before files are opened. For example, search with `path: "/workspace"` and
 The same pattern syntax applies as in Glob. Results describe that scope, not
 the whole project. Run `npm run eval:grep-filter` for a deterministic real
 Kernel comparison on a read-only snapshot of Duya project files.
+
+
+### Questions while the agent works
+
+`ask_user` takes `waitMode: "wait"` (default) when the answer is required
+before the current turn can proceed, or `waitMode: "background"` when
+independent work can continue. Background questions get a pending receipt,
+not an answer; replies arrive as a separate user input at a safe model
+boundary, or wake an idle session. There is one outstanding background
+question request per session. Use its desktop card, or `/answer <reply>`
+in the TUI (`/answer --dismiss` to dismiss). Regular composer input still
+goes to the conversation. Permission approvals keep their existing behavior.

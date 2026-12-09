@@ -12,6 +12,7 @@ import {
 } from "./wire/conversation.js";
 import {
   INTERACTION_TRAIT_ID,
+  type BackgroundInteractionResolvedEntry,
   type InteractionRequestedEntry,
   type InteractionResponsePayload,
   type PendingInteraction,
@@ -107,6 +108,7 @@ export interface CodingBashInput {
   command: string;
   cwd?: string;
   timeoutMs?: number;
+  waitMs?: number;
   background?: boolean;
 }
 
@@ -164,6 +166,8 @@ export interface CodingCompactionStage {
 }
 
 export interface CodingControlState extends ConversationControlState {
+  modelContextVersion?: string | null;
+  pendingModelRequest?: string | null;
   subagentInbox?: CodingSubagentInbox;
   /** Identity and lifecycle mode of the currently delegated child task. */
   delegatedTask?: {
@@ -175,12 +179,18 @@ export interface CodingControlState extends ConversationControlState {
   } | null;
   /** Direct children managed by each turn, retained until cancellation or completion. */
   managedChildren?: Record<string, string[]>;
-  childAgents?: Record<string, { role: string; mode: "one_shot" | "reusable"; taskId: string }>;
+  childAgents?: Record<string, { role: string; mode: "one_shot" | "reusable"; taskId: string; name?: string; taskBrief?: string; reportedTaskId?: string; triageAssignment?: true }>;
+  /** An unhandled child failure that reached the supervisor while idle. */
+  pendingSubagentTriage?: boolean;
   /** Durable turn identity remains available after the turn terminates. */
   turnId?: string | null;
   turnStatus?: TurnStatus;
   /** Fingerprint of the capability snapshot used for the last model request. */
   capabilityFingerprint?: string;
+  /** Shell preview budget for the current turn, checkpointed beside tool results. */
+  shellPreview?: { turnId: string; chars: number };
+  /** Opt-in process continuation associated with one pending tool in this turn. */
+  shellWait?: { turnId: string; jobId: string; toolCallId: string };
   /** Most recent change notice, retained across actor leases. */
   capabilityNotice?: string;
   /** Startup guidance remains pinned across leases of the same provider binding. */
@@ -192,11 +202,16 @@ export interface CodingControlState extends ConversationControlState {
   schemaVersion: 1;
   /** Committed model calls in this turn, carried over across traps and restarts. */
   activeTurnSteps?: number;
+  /** Model-call ceiling for a durable internal continuation, bound to its turn ID. */
+  internalTurn?: { id: string; maxModelSteps: number; kind?: "subagent_triage" };
   /** Multi-trap barrier state owned exclusively by Coding Agent (never in CommonControlState). */
   pendingTraps?: CodingPendingTrapRef[];
   trapBarrierMode?: "all" | "any";
   /** Opaque interaction awaiting client response (`awaiting_input`), owned by generic suspension primitive. */
   pendingInteraction?: PendingInteraction | null;
+  /** A background question is independent of the active turn and its blocking interactions. */
+  backgroundInteraction?: PendingInteraction | null;
+  deferredQuestionAnswer?: { id: string; channelSeq: number; text: string };
   /** Coding Agent's own compaction anchor pointer (owned in TControl, never forced on RuntimeHandle). */
   compactionAnchorId?: string | null;
   /**
@@ -256,6 +271,7 @@ export const CODING_RUNTIME_CONTEXT_ENTRY = "coding.runtime_context" as const;
 export interface CodingRuntimeContextEntry extends CommonEntryEnvelope {
   kind: typeof CODING_RUNTIME_CONTEXT_ENTRY;
   notices: string[];
+  capabilityFingerprint?: string;
 }
 
 export type CodingStateEntryData =
@@ -263,6 +279,7 @@ export type CodingStateEntryData =
   | CodingCompactionEntry
   | ArtifactEntry
   | InteractionRequestedEntry
+  | BackgroundInteractionResolvedEntry
   | CodingTurnStateEntry
   | CommonSystemNoteEntry
   | CodingInboxItem

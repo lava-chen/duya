@@ -1,10 +1,111 @@
 @layer duya.plugin {
-  .scrollRegion {
+  .conversationViewport {
+    position: relative;
+    display: flex;
     flex: 1;
     min-block-size: 0;
+    min-inline-size: 0;
+  }
+
+  .scrollToBottom {
+    position: absolute;
+    z-index: 1;
+    inset-block-end: var(--duya-space-2);
+    inset-inline: 0;
+    display: grid;
+    place-items: center;
+    box-sizing: border-box;
+    inline-size: var(--duya-btn-icon-size);
+    block-size: var(--duya-btn-icon-size);
+    margin-inline: auto;
+    border: 1px solid var(--duya-border-subtle);
+    border-radius: var(--duya-radius-pill);
+    color: var(--duya-text-secondary);
+    background: var(--duya-bg-canvas);
+    pointer-events: none;
+  }
+
+  .scrollToBottom > :global(.duya-icon-button) {
+    pointer-events: auto;
+    inline-size: 100%;
+    block-size: 100%;
+    border-radius: inherit;
+  }
+  .scrollToBottom > :global(.duya-icon-button):hover {
+    background: var(--duya-bg-selected);
+    color: var(--duya-text-primary);
+  }
+
+  .workingDots {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: var(--duya-space-1);
+  }
+
+  .workingDots i {
+    inline-size: var(--duya-space-1);
+    block-size: var(--duya-space-1);
+    border-radius: 50%;
+    background: currentColor;
+  }
+
+  @media (prefers-reduced-motion: no-preference) {
+    .workingDots i { animation: conversationDotBounce 1.2s ease-in-out infinite; }
+    .workingDots i:nth-child(2) { animation-delay: .15s; }
+    .workingDots i:nth-child(3) { animation-delay: .3s; }
+  }
+
+  @keyframes conversationDotBounce {
+    0%, 60%, 100% { transform: translateY(0); opacity: .5; }
+    30% { transform: translateY(calc(-1 * var(--duya-space-1))); opacity: 1; }
+  }
+
+  .scrollRegion {
+    overflow-anchor: none;
+    flex: 1;
+    min-block-size: 0;
+    min-inline-size: 0;
     overflow-x: hidden;
     overflow-y: auto;
   }
+
+  .olderHistory {
+    display: flex;
+    justify-content: center;
+    color: var(--duya-text-secondary);
+    font-size: var(--duya-type-meta-size);
+    line-height: var(--duya-type-meta-leading);
+  }
+
+  .olderHistoryText:not([data-retry]):not(:focus-visible) {
+    position: absolute;
+    clip-path: inset(50%);
+    inline-size: 1px;
+    block-size: 1px;
+    overflow: hidden;
+    white-space: nowrap;
+  }
+
+  .olderHistoryText {
+    appearance: none;
+    padding: 0;
+    border: 0;
+    background: transparent;
+    box-shadow: none;
+    color: var(--duya-text-secondary);
+    font: inherit;
+    font-size: 0.8125rem;
+    cursor: pointer;
+  }
+
+  .olderHistoryText:hover:not(:disabled),
+  .olderHistoryText:focus-visible {
+    text-decoration: underline;
+    text-underline-offset: 0.16em;
+  }
+
+  .olderHistoryText:disabled { cursor: default; }
 
   /* Centered reading column: the conversation never stretches to the window width. */
   .timeline {
@@ -23,13 +124,56 @@
     padding-block-end: var(--duya-space-3);
   }
 
+  .conversationViewport[data-duya-composer-overlap],
+  .composerDock[data-duya-composer-overlap] {
+    /* Match the compact form endcap: border + inset + half the action size. */
+    --coding-dock-overlap: calc(1px + var(--duya-space-2) + var(--duya-btn-icon-size) / 2);
+  }
+
+  .conversationViewport[data-duya-working] {
+    --coding-timeline-end-pad: max(var(--duya-space-5, 24px), calc(var(--duya-btn-icon-size) + var(--duya-space-3)));
+  }
+
+  .conversationViewport[data-duya-working] .timeline,
+  .conversationViewport[data-duya-composer-overlap] .timeline {
+    padding-block-end: calc(var(--coding-timeline-end-pad, var(--duya-space-5, 24px)) + var(--coding-dock-overlap, 0px));
+  }
+
+  .conversationViewport[data-duya-composer-overlap] .scrollToBottom {
+    inset-block-end: calc(var(--duya-space-2) + var(--coding-dock-overlap));
+  }
+
+  .composerDock[data-duya-composer-overlap] {
+    position: relative;
+    z-index: 2;
+    margin-block-start: calc(-1 * var(--coding-dock-overlap));
+    /* Only the form paints a background. The top corners reveal the timeline. */
+    background: transparent;
+    pointer-events: none;
+  }
+
+  .composerDock[data-duya-composer-overlap] .composerWidth { pointer-events: auto; }
+
   .newChatDock {
     display: grid;
-    align-content: center;
+    /* Center the title, composer, and selectors as a single group. */
+    grid-template-rows: minmax(0, 1fr) auto minmax(0, 1fr);
     flex: 1;
     min-block-size: 0;
     overflow-y: auto;
     padding: var(--duya-space-3);
+  }
+
+  .newChatDock > .composerWidth { grid-row: 2; }
+
+  .newChatHeading {
+    margin: 0 0 var(--duya-space-4);
+    text-align: center;
+    font-family: var(--duya-font-sans);
+    font-size: var(--duya-type-title-size);
+    line-height: var(--duya-type-title-leading);
+    font-weight: var(--duya-weight-heading);
+    color: var(--duya-text-primary);
   }
 
   .composerWidth {
@@ -69,38 +213,21 @@
   }
 
   .modelPanel {
+    --duya-menu-width: 17rem;
     user-select: none;
-  }
-
-  .modelPanel { --duya-menu-width: 20rem; }
-  .modelPanel :global(.duya-menu-search) {
-    position: sticky;
-    top: 0;
-    background: var(--duya-bg-surface);
-    z-index: 1;
-  }
-
-  .modelPanel :global(.duya-menu-label) {
     display: flex;
-    align-items: baseline;
-    gap: var(--duya-space-2);
+    flex-direction: column;
   }
 
-  .optionName,
-  .optionAccount {
-    min-inline-size: 0;
-    overflow: hidden;
-    text-overflow: ellipsis;
-  }
+  .modelPanel:focus { outline: none; }
+  .modelPanel :global([data-duya-model-options]) { max-block-size: min(16rem, 45dvh); }
+  .modelPanel :global(.duya-composer-palette-header > .duya-icon) { color: var(--duya-text-secondary); }
 
-  .optionAccount,
   .menuStatus {
     color: var(--duya-text-secondary);
     font-size: var(--duya-type-meta-size);
     line-height: var(--duya-type-meta-leading);
   }
-
-  .optionAccount { margin-inline-start: auto; }
 
   .menuStatus {
     padding: var(--duya-space-2) var(--duya-row-pad-x);
@@ -117,4 +244,37 @@
     text-overflow: ellipsis;
     white-space: nowrap;
   }
+}
+
+.planCard {
+  border: 1px solid var(--border);
+  border-radius: .65rem;
+  margin-bottom: .55rem;
+  padding: .65rem .8rem;
+  font-size: .85em;
+}
+
+.planBody {
+  max-height: min(36vh, 18rem);
+  overflow: auto;
+  margin-block: .45rem;
+}
+
+.planActions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: .35rem;
+}
+
+.planActions button {
+  border: 1px solid var(--border);
+  padding: .2rem .55rem;
+  border-radius: .35rem;
+  font: inherit;
+}
+
+.planActions button:last-child:not(:disabled) {
+  background: var(--accent);
+  color: var(--accent-foreground, var(--background));
 }

@@ -19,8 +19,9 @@ Kernel connection. Web does not install Marketplace packages; use a connected
 Duya Desktop or the local CLI for installation.
 
 The browser uses a same-origin, read-only catalog route. By default the Web
-server reads the official v1 catalog; it never downloads packages or handles
+server reads the official v1 catalog; it never installs packages or handles
 Kernel credentials. For testing, a local operator can set
 `DUYA_MARKETPLACE_CATALOG_FILE` to an absolute path to a valid
-`marketplace-v1.json` before starting the Web server. Browser requests cannot
-choose another source. No change to the browser's CSP is required.
+`marketplace-v1.json` before starting the Web server. The same-origin Marketplace API
+serves skill names and read-only previews after verifying the selected package
+index and the requested `SKILL.md`. Browser requests cannot choose another source. No change to the browser's CSP is required.

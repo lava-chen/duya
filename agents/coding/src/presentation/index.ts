@@ -1,3 +1,5 @@
+import type { CodingPlanInput } from "../wire/plan.js";
+export { readPlanReview, type CodingPlanInput } from "../wire/plan.js";
 import type { ContentBlock } from "@duya/ai/schema";
 import type { JsonValue, StateEntryRecord } from "@duya-ai/protocol";
 import { parseMentionBindings, type MentionBinding } from "@duya/plugin/session";
@@ -12,6 +14,7 @@ export type { AgentCommandDescriptor, PendingInteraction } from "../protocol.js"
 
 export function encodeCodingInput(text: string, options?: {
   mentions?: readonly MentionBinding[];
+  plan?: CodingPlanInput;
   steer?: boolean; expectedTurnId?: string; attachments?: readonly Extract<ContentBlock, { type: "blob_ref" }>[];
 }): JsonValue {
   const content = [...(text.length ? [{ type: "text" as const, text }] : []), ...(options?.attachments ?? [])];
@@ -19,7 +22,7 @@ export function encodeCodingInput(text: string, options?: {
   const references = mentions.length ? {mentions: mentions as unknown as JsonValue} : {};
   return options?.steer
     ? { kind: "steer", content, ...references, ...(options.expectedTurnId ? { expectedTurnId: options.expectedTurnId } : {}) }
-    : { kind: "user_msg", content, ...references };
+    : { kind: "user_msg", content, ...references, ...(options?.plan ? { plan: options.plan } : {}) };
 }
 
 export function readTurnCompletion(entry: StateEntryRecord) {
@@ -71,3 +74,4 @@ export const codingCodec: SessionCodec = {
   },
 };
 export { projectSubagentTasks, type SubagentTaskView } from "./subagents.js";
+export { displayViewImageResult, VIEW_IMAGE_TOOL } from "../wire/view-image.js";

@@ -87,3 +87,18 @@ it("keeps tracked tasks, agent registry, documents, and notifications independen
     workerNotices: [{ seq: 7, actorId: "worker", status: "READY", message: "Done reviewing" }],
   });
 });
+
+it("separates public replies from model transcript and runtime status", () => {
+  let state = coordinatorPresentation.initialize("act_coord", "duya.coordinator/v1", "ACTIVE");
+  const apply = (event: ReturnType<typeof evt>) => {
+    state = coordinatorPresentation.reduce(state, { type: "journal_event", event });
+  };
+  apply(evt(1, "coordinator.started", { runtime: "native" }));
+  apply(evt(2, "conversation.assistant_turn", { content: [{ type: "text", text: "private draft" }] }));
+  apply(evt(3, "coordinator.reply", { message: "Visible reply", source: "send_message" }));
+  apply(evt(4, "coordinator.notice", { message: "Actual runtime status" }));
+  expect(state.replies).toEqual([{ seq: 3, message: "Visible reply" }]);
+  expect(state.notice?.message).toBe("Actual runtime status");
+  apply(evt(5, "coordinator.user_message", { message: "Try again" }));
+  expect(state.notice).toBeUndefined();
+});

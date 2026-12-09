@@ -1,10 +1,12 @@
 import crypto from "node:crypto";
 import { estimateRequestTokens } from "@duya/ai/catalog";
 import type { ModelCompleteRequest } from "@duya/ai/schema";
-import { invokeModel, isCancelledError, type RuntimeHandle } from "../shared.js";
+import { invokeModel, isCancelledError, type DraftEntryInput, type RuntimeHandle } from "../shared.js";
 import type { JsonValue, StateEntryRecord } from "@duya-ai/protocol";
 import type { CodingCompactionEntry, CodingControlState, CodingStateEntryData } from "../../protocol.js";
 import { formatArtifactContent, writeToolArtifact } from "../tools/output-limit.js";
+import { findCompactionRequest, modelAccessFingerprint, modelBinding, modelResponseEntry, persistModelRequest, requireModelRequestAccess, resumeModelRequest, type DurableModelRequest } from "./durable-request.js";
+import { captureRequestContext } from "./request-stats.js";
 import { findSafeBoundary, listSafeCutPositions, estimateEntryTokens } from "./boundary.js";
 import { groundSnapshotSummary } from "./snapshot-grounding.js";
 import { renderToolResultText, shouldMaskToolResult } from "./observation-mask.js";
@@ -471,6 +473,7 @@ export async function generateEpochCompaction(
   rt: RuntimeHandle<CodingControlState>, prepared: EpochPreparation,
   signal?: AbortSignal,
   onUsage?: (tokens: number) => void,
+  staged?: { admitted(record: DurableModelRequest): void; responded(entry: DraftEntryInput): void },
 ): Promise<CodingCompactionEntry | null> {
   const { folded, segments, previous, policy, lastFoldedId, tailStartEntryId, epoch, profile, summaryInputLimit } = prepared;
   const previousSummary = previous?.summary ?? "";
@@ -482,6 +485,9 @@ export async function generateEpochCompaction(
   const chunks = segments.length > 0 && chunkRoom >= 64
     ? chunkSegments(segments, chunkRoom) : [];
 
+  // Speculation must not append to the Actor head while foreground tools or
+  // input are committing. Multi-request folds stay in the foreground.
+  if (staged && chunks.length !== 1) return null;
   let summary = previousSummary;
   let degradedReason: string | null = segments.length > 0 && chunks.length === 0
     ? "insufficient snapshot input budget" : null;
@@ -502,17 +508,36 @@ export async function generateEpochCompaction(
       break;
     }
     try {
-      const { response } = await invokeModel(
-        rt,
-        profile,
-        request,
-        {
-          idempotencyKey: signal ? `precompact:${epoch}:${lastFoldedId}:${index}` : `compact:${lastFoldedId}:${index}`,
+      const profileBinding = await modelBinding(rt, profile);
+      const accessFingerprint = await modelAccessFingerprint(rt);
+      const slot = signal ? undefined : `compact:${epoch}:${profile}:${lastFoldedId}:${index}`;
+      const saved = slot ? findCompactionRequest(rt, slot) : undefined;
+      const prepared = saved
+        ? { record: saved, request: resumeModelRequest(rt, saved, accessFingerprint, profileBinding) }
+        : await persistModelRequest(rt, request, {
+          profile, accessFingerprint, modelBinding: profileBinding, slot, stream: false,
+          purpose: signal ? "staged_compaction" : "compaction",
+          sourceEntries: folded.map(entry => entry.entry_id),
+          estimates: captureRequestContext(request, resolveContextBudget(), estimateRequestTokens(request),
+            request.maxTokens, () => false),
+        });
+      requireModelRequestAccess(prepared.record, await modelAccessFingerprint(rt), await modelBinding(rt, prepared.record.profile));
+      staged?.admitted(prepared.record);
+      const { callId, response } = await invokeModel(
+        rt, prepared.record.profile, prepared.request, {
+          idempotencyKey: prepared.record.idempotencyKey,
+          requireReconciliation: true,
           ...(signal ? { signal, timeoutMs: 18_000, maxAttempts: 1 } : {}),
           stream: false,
           emitDeltas: false,
         },
       );
+      const entry = modelResponseEntry(prepared.record, callId, response);
+      if (staged) staged.responded(entry);
+      else if (!rt.entries.some(item => item.kind === entry.kind &&
+        (item.data as { requestId?: string } | null)?.requestId === prepared.record.requestId)) {
+        await rt.commit({ appendEntries: [entry] });
+      }
       const usage = response.usage;
       if (usage) onUsage?.((usage.inputTokens ?? 0) + (usage.cacheReadTokens ?? 0) +
         (usage.cacheWriteTokens ?? 0) + (usage.outputTokens ?? 0));

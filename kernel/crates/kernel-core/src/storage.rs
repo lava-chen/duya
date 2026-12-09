@@ -20,6 +20,12 @@ pub struct ProcessJobState {
     pub outcome: Option<JsonValue>,
 }
 
+#[derive(Debug, Default)]
+pub struct GrantRevocationOutcome {
+    pub grants: BTreeMap<ActorId, Vec<GrantId>>,
+    pub denied_traps: Vec<ResolveTrapOutcome>,
+}
+
 /// 4-tuple lease validation input required on every fenced harness mutation.
 #[derive(Debug, Clone)]
 pub struct LeaseFence {
@@ -452,7 +458,7 @@ pub trait KernelStorage: Send + Sync {
         actor_id: &str,
         grant_id: &GrantId,
         now_ms: TimestampMs,
-    ) -> Result<bool, KernelError>;
+    ) -> Result<GrantRevocationOutcome, KernelError>;
     fn list_grants(&self, actor_id: &str) -> Result<Vec<CapabilityGrant>, KernelError>;
     fn set_grant_policies(
         &self,

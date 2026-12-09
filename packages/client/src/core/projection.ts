@@ -23,13 +23,22 @@ export function reduceSessionProjection(state: SessionProjection, action: Projec
     case "entries_synced": {
       const { reply } = action;
       const ids = new Set(state.entries.map(entry => entry.entry_id));
+      const first = state.entries[0] ?? reply.entries[0];
+      const base = reply.cp_seq >= state.cpSeq ? reply.base_entry_id : state.baseEntryId;
       return {
         ...state,
         cpSeq: Math.max(state.cpSeq, reply.cp_seq),
         headEntryId: reply.cp_seq >= state.cpSeq ? reply.head_entry_id : state.headEntryId,
+        baseEntryId: base,
+        hasOlderEntries: Boolean(first?.parent_id && first.entry_id !== base),
         actorLastEntrySeq: Math.max(state.actorLastEntrySeq, reply.actor_last_entry_seq),
         entries: [...state.entries, ...reply.entries.filter(entry => !ids.has(entry.entry_id))],
       };
+    }
+    case "older_entries_synced": {
+      const ids = new Set(state.entries.map(entry => entry.entry_id));
+      return { ...state, hasOlderEntries: action.hasOlderEntries,
+        entries: [...action.entries.filter(entry => !ids.has(entry.entry_id)), ...state.entries] };
     }
     case "journal_event":
       return { ...state, lastJournalSeq: Math.max(state.lastJournalSeq, action.event.seq) };

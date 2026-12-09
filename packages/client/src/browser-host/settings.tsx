@@ -1,16 +1,16 @@
-import { ModelPicker } from "@duya/ui/agent";
 import { Button, Icon, IconButton, Input, Menu, MenuItem, Select, Switch } from "@duya/ui/primitives";
 import { SettingsDialog, SettingsGroup, SettingsLayout, SettingsRow, SettingsSection as Section } from "@duya/ui/settings";
-import React, { useEffect, useState } from "react";
-import type { ModelInput, ModelKeyInput, Models } from "./configuration";
+import React, { useEffect, useMemo, useState } from "react";
+import { PluginHubEmpty, PluginHubGroup, PluginHubItem, PluginHubList, PluginHubSearch } from "@duya/ui/shell";
+import { modelAvailabilityKey, type ModelInput, type ModelKeyInput, type Models } from "./configuration";
 import { ModelProviderIcon } from "./model-provider-icons";
 import { modelProviders, ProviderPicker, providerName } from "./model-provider-picker";
-import type { Theme } from "@duya/ui";
+import type { HostCatalogModel, Theme } from "@duya/ui";
 
 export type SettingsSection = "models" | "kernel" | "appearance" | "plugins";
 
 export const settingsSections: ReadonlyArray<readonly [SettingsSection, string, string]> = [
-  ["models", "Models & providers", "模型与 Provider"],
+  ["models", "Models", "模型"],
   ["kernel", "Kernel", "Kernel"],
   ["appearance", "Appearance", "外观"],
   ["plugins", "Plug-ins", "插件"],
@@ -28,12 +28,15 @@ type SettingsProps = {
   connectExternal(address: string, token: string): void;
   useLocal(): void;
   openDiagnostics?: () => void;
-  loadModels?: () => Promise<Models>; saveModel?: (input: ModelInput) => Promise<Models>;
+  loadModels?: (force?: boolean) => Promise<Models>; saveModel?: (input: ModelInput) => Promise<Models>;
+  connectModelProvider?: (input: ModelKeyInput) => Promise<Models>;
+  setModelEnabled?: (key: string, enabled: boolean) => Promise<void>;
+  onModelsChanged?(): void;
   testModelApiKey?: (input: ModelKeyInput) => Promise<{ ok: true }>;
   saveModelWithApiKey?: (input: ModelInput & { apiKey: string }) => Promise<Models>;
 };
 
-const emptyProfile = { id: "default", modelId: "", accountId: "", baseUrl: "" };
+const emptyProfile = { id: "", modelId: "", accountId: "", baseUrl: "" };
 const message = (error: unknown) => error instanceof Error ? error.message : String(error);
 
 function SettingsChoice<T extends string>({ label, value, options, onChange }: {
@@ -50,7 +53,7 @@ export function Settings(props: SettingsProps) {
   const { zh, loadModels, saveModel } = props;
   const t = (en: string, cn: string) => zh ? cn : en;
   const [models, setModels] = useState<Models>();
-  const [catalog, setCatalog] = useState<NonNullable<Models["catalog"]>>([]);
+  const [builtinCatalog, setBuiltinCatalog] = useState<NonNullable<Models["catalog"]>>([]);
   const [providerStep, setProviderStep] = useState<string>();
   const [customStep, setCustomStep] = useState(false);
   const [apiKey, setApiKey] = useState("");
@@ -62,41 +65,90 @@ export function Settings(props: SettingsProps) {
   const [loadError, setLoadError] = useState("");
   const [editError, setEditError] = useState("");
   const [pending, setPending] = useState(false);
-  const [defaultError, setDefaultError] = useState("");
-  const [selectingDefault, setSelectingDefault] = useState(false);
+  const [search, setSearch] = useState("");
+  const [busyModel, setBusyModel] = useState<string>();
+  const [details, setDetails] = useState<HostCatalogModel & { id?: string }>();
   const [externalOpen, setExternalOpen] = useState(false);
   const [endpoint, setEndpoint] = useState("");
   const [token, setToken] = useState("");
   const [editor, setEditor] = useState<{ editing: boolean; profile: typeof emptyProfile }>();
+  const [modelSearch, setModelSearch] = useState("");
+  const [modelRevision, setModelRevision] = useState(0);
 
   useEffect(() => {
     let live = true;
     setModels(undefined); setLoadError("");
-    if (loadModels) void loadModels().then(
+    if (loadModels && props.section === "models") void loadModels().then(
       result => { if (live) setModels(result); },
       error => { if (live) setLoadError(message(error)); },
     );
     return () => { live = false; };
-  }, [loadModels]);
+  }, [loadModels, props.section]);
+
+  // Old Kernels keep the proven per-route form; account-only connect needs no new ABI.
+  const connectProvider = models?.accountOnlySupported ? props.connectModelProvider : undefined;
 
   const browsingProviders = Boolean(editor && !editor.editing);
   useEffect(() => {
     if (!browsingProviders) return;
     let live = true;
     void import("@duya/ai/catalog/builtin").then(({ BUILTIN_MODEL_SPECS }) => {
-      if (live) setCatalog(BUILTIN_MODEL_SPECS);
+      if (live) setBuiltinCatalog(BUILTIN_MODEL_SPECS.map(({ providerId, modelId, displayName }) => ({ providerId, modelId, displayName })));
     }).catch(() => { /* Existing ready accounts can still use a manually entered model ID. */ });
     return () => { live = false; };
   }, [browsingProviders]);
 
   const accounts = models?.accounts ?? [];
   const profiles = models?.profiles ?? [];
-  const defaultProfile = profiles.find(profile => profile.id === "default");
-  const namedProfiles = profiles.filter(profile => profile.id !== "default" && !profile.legacy && profile.accountId);
-  const matchesDefault = namedProfiles.find(profile => defaultProfile && profile.providerId === defaultProfile.providerId
-    && profile.accountId === defaultProfile.accountId && profile.modelId === defaultProfile.modelId && profile.baseUrl === defaultProfile.baseUrl);
-  const modelCatalog = models?.catalog?.length ? [...new Map([...catalog, ...models.catalog].map(item => [JSON.stringify([item.providerId, item.modelId]), item])).values()] : catalog;
-  const providers = modelProviders(accounts, modelCatalog);
+  const saved = profiles.filter(profile => profile.id !== "default" && !profile.selectionOnly);
+  // The runtime inventory is scoped to ready accounts. The Add dialog also needs
+  // the unconnected providers and must not publish their models to chat pickers.
+  const modelCatalog = useMemo(() => {
+    const connected = models?.catalog ?? [];
+    const discoveredProviders = new Set(connected.map(model => model.providerId));
+    return [...connected, ...builtinCatalog.filter(model => !discoveredProviders.has(model.providerId))];
+  }, [models?.catalog, builtinCatalog]);
+  const query = search.trim().toLowerCase();
+  const fits = (item: HostCatalogModel) => !query || [item.displayName, item.providerId, item.modelId, item.accountId].some(field => field?.toLowerCase().includes(query));
+  const sourceLabel = (item: HostCatalogModel) => item.source === "account" ? t("Listed by the connected account", "来自已连接账号的目录")
+    : item.source === "provider" ? t("Provider catalog · account access unverified", "提供商目录 · 未逐项验证账号权限")
+      : item.source === "builtin" ? t("Built-in catalog · account access unverified", "内置目录 · 未逐项验证账号权限") : t("Custom model", "自定义模型");
+  const isEnabled = (item: HostCatalogModel) => !models?.disabledModels?.includes(modelAvailabilityKey(item)) && (models?.disabledModels !== undefined || item.enabled !== false);
+  const switchFor = (item: HostCatalogModel) => {
+    const key = modelAvailabilityKey(item);
+    const setModelEnabled = props.setModelEnabled;
+    return <Switch aria-label={t(`Enable ${item.modelId}`, `启用 ${item.modelId}`)} checked={isEnabled(item)}
+      title={!setModelEnabled ? t("This connection does not support changing model availability", "此连接不支持修改模型可用状态") : undefined}
+      disabled={!setModelEnabled || busyModel !== undefined} onChange={event => {
+        if (!setModelEnabled) return;
+        const enabled = event.currentTarget.checked;
+        setBusyModel(key); setLoadError("");
+        void setModelEnabled(key, enabled).then(() => {
+          setModels(current => current && ({ ...current,
+            disabledModels: enabled ? (current.disabledModels ?? []).filter(id => id !== key) : [...new Set([...(current.disabledModels ?? []), key])],
+            catalog: current.catalog?.map(row => modelAvailabilityKey(row) === key ? { ...row, enabled } : row),
+          }));
+          props.onModelsChanged?.();
+        }).catch(error => setLoadError(message(error))).finally(() => setBusyModel(undefined));
+      }} />;
+  };
+  const connectedEntries = accounts.map(connected => ({
+    connected,
+    entries: (models?.catalog ?? []).filter(item => item.providerId === connected.providerId &&
+      (!item.accountId || item.accountId === connected.accountId)).map(item => ({ ...item, accountId: connected.accountId })),
+  }));
+  const visibleModels = connectedEntries.flatMap(({ entries }) => entries).filter(fits)
+    .sort((a, b) => (a.displayName ?? a.modelId).localeCompare(b.displayName ?? b.modelId));
+  const visibleCustomModels = saved.filter(fits);
+  const detailProfile = details?.id ? saved.find(item => item.id === details.id) : undefined;
+  const providers = modelProviders(accounts, modelCatalog, models?.apiKeyProviders);
+  const modelLabel = (profile: (typeof profiles)[number]) =>
+    modelCatalog.find(item => item.providerId === profile.providerId && item.modelId === profile.modelId)?.displayName ?? profile.modelId;
+  const needle = modelSearch.trim().toLowerCase();
+  const visibleProfiles = profiles.filter(profile => profile.id !== "default" && [
+    modelLabel(profile), profile.modelId, profile.providerId, profile.id,
+    accounts.find(item => item.accountId === profile.accountId)?.label,
+  ].some(value => value?.toLowerCase().includes(needle)));
   const stepAccounts = providerStep ? accounts.filter(item => item.providerId === providerStep) : accounts;
   const account = accounts.find(a => a.accountId === editor?.profile.accountId);
   const [, title, chineseTitle] = settingsSections.find(([id]) => id === props.section)!;
@@ -108,47 +160,66 @@ export function Settings(props: SettingsProps) {
   const updateProfile = (value: Partial<typeof emptyProfile>) =>
     setEditor(previous => previous && { ...previous, profile: { ...previous.profile, ...value } });
 
+  const editProfile = (item: (typeof profiles)[number]) => {
+    setNotice(""); setEditError(""); backFromProvider();
+    setEditor({ editing: true, profile: { id: item.id, modelId: item.modelId,
+      accountId: item.accountId ?? "", baseUrl: item.baseUrl ?? "" } });
+  };
+
   const keyProvider = customStep ? "openai-compatible"
     : providerStep && !stepAccounts.length && models?.apiKeyProviders?.includes(providerStep)
       ? providerStep : undefined;
 
-  return <SettingsLayout title={t(title, chineseTitle)}>
-    {props.section === "models" && <Section title={t("Profiles", "模型配置")}>
-      <SettingsGroup>
-        {namedProfiles.length > 0 && <SettingsRow title={t("Default model", "默认模型")}
-          description={defaultProfile ? `${defaultProfile.providerId} / ${defaultProfile.modelId}` : undefined}
-          control={<ModelPicker label={t("Default model", "默认模型")} value={matchesDefault?.id ?? ""}
-            placeholder={t("Choose a saved profile", "选择已有配置")}
-            options={namedProfiles.map(profile => ({ id: profile.id, name: profile.id }))}
-            disabled={selectingDefault || defaultProfile?.legacy || !saveModel}
-            onChange={id => {
-              const profile = namedProfiles.find(item => item.id === id);
-              if (!profile?.accountId || !saveModel) return;
-              setSelectingDefault(true); setDefaultError(""); setNotice("");
-              void saveModel({ id: "default", providerId: profile.providerId, modelId: profile.modelId, accountId: profile.accountId, baseUrl: profile.baseUrl })
-                .then(value => { setModels(value); setNotice(t("Default model saved.", "默认模型已保存。")); })
-                .catch(error => setDefaultError(message(error))).finally(() => setSelectingDefault(false));
-            }} />} />}
+  const modelCount = visibleModels.length + visibleCustomModels.length;
+  const unavailable = !loadModels ? t("Connect to Kernel to manage models.", "连接 Kernel 后可管理模型。")
+    : !models && !loadError ? t("Reading connected model catalogs…", "正在读取已连接的模型目录…")
+    : query && !modelCount ? t("No matching models.", "没有匹配的模型。") : undefined;
 
-        <SettingsRow title={t("Model profiles", "模型配置")}
-          description={!loadModels ? t("Connect to Kernel to manage models.", "连接 Kernel 后可管理模型。")
-            : models && !accounts.length ? props.saveModelWithApiKey
-              ? t("Add a provider or custom endpoint.", "添加提供商或自定义地址。")
-              : t("Add a provider account in Duya CLI first.", "请先在 Duya CLI 添加 Provider 账户。") : undefined} control={<Button disabled={!models || !saveModel} onClick={() => {
-            setNotice(""); setEditError("");
-            backFromProvider();
-            setEditor({ editing: false, profile: { ...emptyProfile, id: models?.profiles.some(p => p.id === "default") ? "" : "default" } });
-          }}>{t("Add model", "添加模型")}</Button>} />
-        {models?.profiles.map(item => <SettingsRow key={item.id} title={item.id} description={`${item.providerId} / ${item.modelId}`} control={!item.legacy && <Button aria-label={t(`Edit ${item.id}`, `编辑 ${item.id}`)} onClick={() => {
-            setNotice(""); setEditError("");
-            backFromProvider();
-            setEditor({ editing: true, profile: { id: item.id, modelId: item.modelId, accountId: item.accountId ?? "", baseUrl: item.baseUrl ?? "" } });
-          }}>{t("Edit", "编辑")}</Button>} />)}
-      </SettingsGroup>
-      {defaultError && <p role="alert">{defaultError}</p>}
+  return <>
+    {props.section === "models" && <PluginHubList title={t(title, chineseTitle)} toolbar={<>
+      <PluginHubSearch label={t("Search models", "搜索模型")} value={search} onChange={setSearch} />
+      <IconButton icon="refresh" label={t("Refresh models", "刷新模型")} disabled={!loadModels}
+        onClick={() => { if (loadModels) void loadModels(true).then(result => { setModels(result); setLoadError(""); props.onModelsChanged?.(); }, error => setLoadError(message(error))); }} />
+      <Button className="duya-hub-primary" disabled={!models || !saveModel} onClick={() => {
+        setNotice(""); setEditError(""); backFromProvider(); setEditor({ editing: false, profile: { ...emptyProfile } });
+      }}>{t("Add model", "加入模型")}</Button>
+    </>}>
+      {modelCount > 0 && <PluginHubGroup title={t("Available models", "可用模型")} count={modelCount}>
+        {[...visibleModels, ...visibleCustomModels].map((item) => {
+          const name = !("id" in item) ? item.displayName ?? item.modelId : item.modelId;
+          return <PluginHubItem key={"id" in item ? `profile:${item.id}` : modelAvailabilityKey(item)} title={name}
+            mark={<ModelProviderIcon providerId={item.providerId} />} label={name}
+            onDetails={() => setDetails(item)} actions={[undefined, undefined, switchFor(item)]} />;
+        })}
+      </PluginHubGroup>}
+      {unavailable && <p className="duya-hub-empty" role="status">{unavailable}</p>}
+      {models && !query && !accounts.length && !saved.length && !loadError &&
+        <PluginHubEmpty title={t("No models yet", "还没有模型")}
+          description={t("Connect a provider to populate this list.", "连接提供商后，模型会自动出现在这里。")} />}
+      {!query && connectedEntries.filter(({ entries }) => !entries.length).map(({ connected }) =>
+        <p className="duya-hub-empty" key={connected.accountId}>
+          {t("Model catalog not available", "未取得模型目录")} · {connected.label}
+        </p>)}
       {loadError && <p role="alert">{loadError}</p>}
       {notice && <p role="status">{notice}</p>}
-    </Section>}
+    </PluginHubList>}
+    {details && <SettingsDialog title={details.displayName ?? details.modelId} onClose={() => setDetails(undefined)}>
+      <SettingsGroup>
+        <SettingsRow title={t("Model ID", "模型 ID")} control={<span>{details.modelId}</span>} />
+        <SettingsRow title={t("Provider", "提供商")} control={<span>{providerName(details.providerId)}</span>} />
+        <SettingsRow title={t("Catalog source", "目录来源")} description={sourceLabel(details)} />
+        <SettingsRow title={t("Tools", "工具调用")} control={<span>{details.supportsTools === undefined ? t("Unknown", "未知")
+          : details.supportsTools ? t("Supported", "支持") : t("Not supported", "不支持")}</span>} />
+        {details.reasoningEfforts?.length ? <SettingsRow title={t("Reasoning effort", "思考程度")}
+          description={details.reasoningEfforts.join(", ")} /> : null}
+        {details.accountId && <SettingsRow title={t("Account", "账号")}
+          control={<span>{accounts.find(account => account.accountId === details.accountId)?.label ?? details.accountId}</span>} />}
+        <SettingsRow title={t("Show in model pickers", "在模型选择器中显示")} control={switchFor(details)} />
+        {detailProfile && !detailProfile.legacy && <SettingsRow title={t("Configuration", "配置")}
+          control={<Button onClick={() => { setDetails(undefined); editProfile(detailProfile); }}>{t("Edit", "编辑")}</Button>} />}
+      </SettingsGroup>
+    </SettingsDialog>}
+    {props.section !== "models" && <SettingsLayout title={t(title, chineseTitle)}>
     {props.section === "kernel" && <Section title={t("Connection", "连接")}>
       <SettingsGroup>
         <SettingsRow title={t("Connection", "连接")} description={<span role="status">
@@ -180,6 +251,7 @@ export function Settings(props: SettingsProps) {
           control={<Switch aria-label={t("Safe UI", "安全界面模式")} checked={props.safeUi} onChange={event => props.setSafeUi(event.target.checked)} />} />
       </SettingsGroup>
     </Section>}
+    </SettingsLayout>}
     {editor && <SettingsDialog title={editor.editing ? t("Edit model profile", "编辑模型配置") : t("Add model", "添加模型")} onClose={closeEditor}
       trailing={<IconButton icon="close" label={t("Close", "关闭")} disabled={pending || testingKey} onClick={closeEditor} />}>
       {!editor.editing && !providerStep && !customStep ? <ProviderPicker providers={providers} catalog={modelCatalog} zh={zh}
@@ -188,24 +260,26 @@ export function Settings(props: SettingsProps) {
           updateProfile({ accountId: "", modelId: "", baseUrl: "" });
         } : undefined} onSelect={id => {
         setProviderStep(id);
-        updateProfile({ accountId: accounts.find(item => item.providerId === id)?.accountId ?? "", modelId: "", baseUrl: "" });
+        const candidate = accounts.find(item => item.providerId === id);
+        updateProfile({ accountId: candidate?.accountId ?? "", modelId: "", baseUrl: candidate?.baseUrl ?? "" });
       }} /> : <>
       {!editor.editing && (providerStep || customStep) && <div className="duya-model-setup-heading">
         <Button disabled={pending || testingKey} onClick={backFromProvider}>{t("Back", "返回")}</Button>
         <ModelProviderIcon providerId={providerStep} />
         <strong>{customStep ? t("Custom configuration", "自定义配置") : providerName(providerStep!)}</strong>
       </div>}
-      {keyProvider && props.saveModelWithApiKey ? <form className="duya-settings-fields" onSubmit={async event => {
+      {keyProvider && (connectProvider || props.saveModelWithApiKey) ? <form className="duya-settings-fields" onSubmit={async event => {
         event.preventDefault();
-        if (!props.saveModelWithApiKey || pending || testingKey || !keyVerified) return;
+        if ((!connectProvider && !props.saveModelWithApiKey) || pending || testingKey || !keyVerified) return;
         setPending(true); setEditError("");
         try {
-          setModels(await props.saveModelWithApiKey({
-            id: editor.profile.id.trim(), modelId: editor.profile.modelId.trim(),
-            baseUrl: customStep ? editor.profile.baseUrl.trim() : undefined,
-            accountId: "", providerId: keyProvider, apiKey: apiKey.trim(),
-          }));
-          setEditor(undefined); backFromProvider(); setNotice(t("Model profile saved.", "模型配置已保存。"));
+          const connection = { baseUrl: customStep ? editor.profile.baseUrl.trim() : undefined,
+            providerId: keyProvider, apiKey: apiKey.trim() };
+          setModels(await (connectProvider ? connectProvider(connection) : props.saveModelWithApiKey!({
+            ...connection, id: editor.profile.id.trim(), modelId: editor.profile.modelId.trim(), accountId: "",
+          })));
+          props.onModelsChanged?.();
+          setEditor(undefined); backFromProvider(); setNotice(t("Provider connected.", "已连接提供商。"));
         } catch (error) {
           setEditError(message(error));
         } finally { setPending(false); }
@@ -230,15 +304,15 @@ export function Settings(props: SettingsProps) {
           </Button>
         </div>
         {keyVerified && <p role="status">{t("Connection verified.", "连接成功。")}</p>}
-        <label>{t("Profile ID", "配置 ID")}<Input value={editor.profile.id} onChange={event => updateProfile({ id: event.target.value })} required /></label>
+        {!connectProvider && <>{props.connectModelProvider && <p>{t("Update the local Kernel to connect an account without specifying a model.", "更新本地 Kernel 后，可直接连接账号，无需填写模型。")}</p>}<label>{t("Profile ID", "配置 ID")}<Input value={editor.profile.id} onChange={event => updateProfile({ id: event.target.value })} required /></label>
         <label>{t("Model ID", "模型 ID")}<Input list={customStep ? undefined : "duya-model-api-key-catalog"} value={editor.profile.modelId}
           onChange={event => updateProfile({ modelId: event.target.value })} required /></label>
         {!customStep && <datalist id="duya-model-api-key-catalog">{modelCatalog.filter(model => model.providerId === keyProvider)
-          .map(model => <option key={model.modelId} value={model.modelId} label={model.displayName} />)}</datalist>}
+          .map(model => <option key={model.modelId} value={model.modelId} label={model.displayName} />)}</datalist>}</>}
         {editError && <p role="alert">{editError}</p>}
         <div className="duya-settings-actions">
           <Button onClick={closeEditor} disabled={pending || testingKey}>{t("Cancel", "取消")}</Button>
-          <Button type="submit" disabled={pending || testingKey || !keyVerified}>{t("Save profile", "保存配置")}</Button>
+          <Button type="submit" disabled={pending || testingKey || !keyVerified}>{connectProvider ? t("Connect provider", "连接提供商") : t("Save profile", "保存配置")}</Button>
         </div>
       </form> : !editor.editing && !stepAccounts.length ? <p role="status">{t("Connect an account for this provider in Duya CLI (/login), then reopen Settings.", "请先在 Duya CLI 使用 /login 连接此提供商的账户，再重新打开设置。")}</p> :
       <form className="duya-settings-fields" onSubmit={async event => {
@@ -247,18 +321,19 @@ export function Settings(props: SettingsProps) {
         setPending(true); setEditError("");
         try {
           setModels(await saveModel({ ...editor.profile, providerId: account.providerId }));
+          props.onModelsChanged?.();
           setEditor(undefined); setNotice(t("Model profile saved.", "模型配置已保存。"));
         } catch (error) { setEditError(message(error)); } finally { setPending(false); }
       }}>
         <label>{t("Profile ID", "配置 ID")}<Input value={editor.profile.id} onChange={e => updateProfile({ id: e.target.value })} readOnly={editor.editing} required /></label>
-        <label>{t("Provider account", "Provider 账户")}<Select value={editor.profile.accountId} disabled={editor.editing && Boolean(editor.profile.baseUrl)} onChange={e => updateProfile({ accountId: e.target.value })} required>
+        <label>{t("Provider account", "Provider 账户")}<Select value={editor.profile.accountId} disabled={editor.editing && Boolean(editor.profile.baseUrl)} onChange={e => updateProfile({ accountId: e.target.value, baseUrl: accounts.find(item => item.accountId === e.target.value)?.baseUrl ?? "" })} required>
           <option value="">{t("Choose an account", "选择账户")}</option>
           {stepAccounts.map(a => <option key={a.accountId} value={a.accountId}>{a.providerId} · {a.label}</option>)}
         </Select></label>
         <label>{t("Model ID", "模型 ID")}<Input value={editor.profile.modelId} list="duya-settings-model-ids" onChange={e => updateProfile({ modelId: e.target.value })} required /></label>
         <datalist id="duya-settings-model-ids">{modelCatalog.filter(item => item.providerId === account?.providerId).map(item =>
           <option key={item.modelId} value={item.modelId}>{item.displayName}</option>)}</datalist>
-        {editor.editing && editor.profile.baseUrl && <label>{t("Base URL", "Base URL")}<Input value={editor.profile.baseUrl} readOnly /></label>}
+        {editor.profile.baseUrl && <label>{t("Base URL", "Base URL")}<Input value={editor.profile.baseUrl} readOnly /></label>}
         {editError && <p role="alert">{editError}</p>}
         <div className="duya-settings-actions">
           <Button onClick={closeEditor} disabled={pending}>{t("Cancel", "取消")}</Button>
@@ -281,5 +356,5 @@ export function Settings(props: SettingsProps) {
         </div>
       </form>
     </SettingsDialog>}
-  </SettingsLayout>;
+  </>;
 }

@@ -59,6 +59,7 @@ export interface CoordinatorSessionProjection extends SessionProjection {
   readonly documents: Readonly<Record<string, string>>;
   readonly workerNotices: readonly CoordinatorWorkerNotice[];
   readonly replies: readonly CoordinatorReplyItem[];
+  readonly notice?: CoordinatorReplyItem;
   readonly questions: readonly CoordinatorQuestionItem[];
   readonly tasks: Readonly<Record<string, CoordinatorTaskView>>;
 }
@@ -112,7 +113,7 @@ function reduceJournalEvent(
     }
     case "coordinator.user_message": {
       const message = typeof p.message === "string" ? p.message : "";
-      return { ...state, lastJournalSeq, userMessages: message
+      return { ...state, lastJournalSeq, notice: undefined, userMessages: message
         ? [...state.userMessages, { seq: event.seq, message }] : state.userMessages };
     }
     case "coordinator.task.updated": {
@@ -138,15 +139,26 @@ function reduceJournalEvent(
         seq: event.seq, actorId: p.actor_id, status: p.status, message: p.message,
       }] };
     }
+    case "coordinator.notice":
+      return { ...state, lastJournalSeq, notice: typeof p.message === "string" && p.message
+        ? { seq: event.seq, message: p.message } : state.notice };
     case "coordinator.reply": {
       const message = typeof p.message === "string" ? p.message : "";
       if (!message) return state;
+      // Older native sessions recorded runtime fallbacks as replies.
+      if (state.native && p.source !== "send_message" && (message.startsWith("Could not send to agent: ")
+        || message === "The current turn was stopped."
+        || message === "The turn failed. Check the project model or retry your message."
+        || message === "The model finished without sending a reply. Send a message to retry.")) {
+        return { ...state, lastJournalSeq, notice: { seq: event.seq, message } };
+      }
       if (state.replies.some((r) => r.seq === event.seq)) return state;
       const projectId = typeof p.project_id === "string" ? p.project_id : state.projectId;
       return {
         ...state,
         projectId,
         replies: [...state.replies, { seq: event.seq, message }],
+        notice: undefined,
         lastJournalSeq: Math.max(state.lastJournalSeq, event.seq),
       };
     }

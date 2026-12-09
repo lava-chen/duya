@@ -1,10 +1,14 @@
-import { createMarketplaceService, marketplaceSkillMounts } from "@duya/plugin/node";
-import type { MarketplacePort } from "@duya/plugin";
+import { desktopModelCatalog, mountPersistedModelProfile } from "@duya/client/host";
+import { connectClient } from "@duya-ai/client-sdk";
+import { createMarketplaceService } from "@duya/plugin/node";
+import type { MarketplacePort, MarketplaceSkillsPort } from "@duya/plugin";
+import { dirname } from "node:path";
 import { app, BrowserWindow, dialog, ipcMain, nativeTheme, shell, type IpcMainInvokeEvent } from "electron";
 import { ipc, type Theme } from "../shared/ipc-contract";
 import type { createKernelHost } from "./kernel-host";
 import type { desktopRemoteMcp } from "./remote-mcp";
 import { runDesktopMenuAction } from "./menu-actions";
+import { desktopSkills } from "./skills";
 import { rendererUrl } from "./window";
 
 export function registerHostIpc(current: () => BrowserWindow | undefined, kernel: ReturnType<typeof createKernelHost>, remote: ReturnType<typeof desktopRemoteMcp>): void {
@@ -17,13 +21,59 @@ export function registerHostIpc(current: () => BrowserWindow | undefined, kernel
       return run(...args);
     });
   };
-  let marketplace: MarketplacePort | undefined;
+  let marketplace: (MarketplacePort & MarketplaceSkillsPort) | undefined;
   const localMarketplace = () => {
     const dataDir = kernel.localPluginDataDir();
     return marketplace ??= createMarketplaceService({ dataDir });
   };
-  handle(ipc.marketplaceSkillMounts, () => marketplaceSkillMounts(kernel.localPluginDataDir()));
+  const skills = () => desktopSkills(kernel.localPluginDataDir());
+  handle(ipc.marketplaceSkillMounts, () => skills().mounts());
+  const skillId = (id: unknown) => {
+    if (typeof id !== "string" || id.length > 256) throw new Error("Invalid skill ID");
+    return id;
+  };
+  handle(ipc.skillsList, () => skills().list());
+  handle(ipc.skillsRead, async id => (await skills().resolve(skillId(id))).markdown);
+  handle(ipc.skillsOpen, async (id, reveal) => {
+    const { path } = await skills().resolve(skillId(id));
+    if (reveal === true) { shell.showItemInFolder(path); return; }
+    const error = await shell.openPath(path);
+    if (error) throw new Error(error);
+  });
+  handle(ipc.skillsUninstallPersonal, async id => {
+    const target = skillId(id);
+    if (!target.startsWith("personal/")) throw new Error("Only user-owned skills can be removed individually");
+    const { path } = await skills().resolve(target);
+    await shell.trashItem(dirname(path));
+  });
+  handle(ipc.skillsSetEnabled, (id, enabled) => {
+    if (typeof enabled !== "boolean") throw new Error("Invalid skill preference");
+    return skills().setEnabled(skillId(id), enabled);
+  });
+  let catalog: ReturnType<typeof desktopModelCatalog> | undefined;
+  const localCatalog = () => catalog ??= desktopModelCatalog(kernel.localPluginDataDir());
+  handle(ipc.modelCatalog, force => localCatalog().list(force === true));
+  handle(ipc.modelEnabled, (key, enabled) => {
+    if (typeof key !== "string" || typeof enabled !== "boolean") throw new Error("Invalid model preference");
+    return localCatalog().setEnabled(key, enabled);
+  });
+  handle(ipc.modelActivate, async (id) => {
+    if (typeof id !== "string" || !/^[\w.-]{1,80}$/u.test(id) || id === "default") throw new Error("Invalid session model profile");
+    const dataDir = kernel.localPluginDataDir();
+    const client = await connectClient(kernel.localSocketPath());
+    try { await mountPersistedModelProfile(client, dataDir, id); }
+    finally { client.close(); }
+  });
   handle(ipc.marketplaceList, () => localMarketplace().list());
+  handle(ipc.marketplaceListSkills, (id, version, offset) => {
+    if (typeof id !== "string" || typeof version !== "string") throw new Error("Invalid marketplace selection");
+    if (offset !== undefined && typeof offset !== "number") throw new Error("Invalid skill offset");
+    return localMarketplace().listSkills(id, version, offset);
+  });
+  handle(ipc.marketplaceReadSkill, (id, version, skill) => {
+    if (typeof id !== "string" || typeof version !== "string" || typeof skill !== "string") throw new Error("Invalid marketplace selection");
+    return localMarketplace().readSkill(id, version, skill);
+  });
   handle(ipc.marketplaceInstall, (id, version) => {
     if (typeof id !== "string" || typeof version !== "string") throw new Error("Invalid marketplace selection");
     return localMarketplace().install(id, version);

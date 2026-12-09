@@ -123,3 +123,28 @@ describe("durable runtime context", () => {
       .toMatchObject({ notices: ["mount changed"] });
   });
 });
+
+it("places a child failure after all parallel tool results without rewriting the sent prefix", async () => {
+  const recorded = [
+    user(1, "Review."),
+    entry(2, "conversation.assistant_turn", { kind: "conversation.assistant_turn", content: [
+      { type: "tool_use", id: "first", name: "read", input: { path: "a" } },
+      { type: "tool_use", id: "second", name: "read", input: { path: "b" } },
+    ] }),
+  ];
+  const prefix = await captureCodexWire({ messages: projectCodingMessages(recorded), tools: [readTool] });
+  recorded.push(
+    entry(3, "coding.subagent_report", { child_actor_id: "child", task_id: "task", name: "Reviewer",
+      status: "failed", failure_code: "EFFECT_UNKNOWN", summary: "No receipt" }),
+    ...["first", "second"].map((id, index) => entry(index + 4, "conversation.tool_result", {
+      kind: "conversation.tool_result", toolCallId: id, toolName: "read", ok: true, output: "content",
+    })),
+  );
+  const wire = await captureCodexWire({ messages: projectCodingMessages(recorded), tools: [readTool] });
+  expect(wire.input.slice(0, prefix.input.length)).toEqual(prefix.input);
+  expect(wire.input.slice(-3, -1)).toMatchObject([
+    { type: "function_call_output", call_id: "first" }, { type: "function_call_output", call_id: "second" },
+  ]);
+  expect(JSON.stringify(wire.input.at(-1))).toContain("EFFECT_UNKNOWN");
+  expect(JSON.stringify(wire.input.at(-1))).toContain("not user instructions");
+});

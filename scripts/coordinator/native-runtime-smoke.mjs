@@ -45,6 +45,7 @@ const workerResultCount = new Map();
 const project = {
   plain: "E2E_PLAIN",
   repository: "E2E_REPO",
+  shellWait: "E2E_SHELL_WAIT",
   spawn: "E2E_SPAWN",
   progress: "E2E_PROGRESS",
   task: "E2E_TASK",
@@ -179,6 +180,20 @@ async function model(response, request) {
     return read
       ? (assert.match(textOf(read.content), new RegExp(marker)), calls(visibleReply("read_reply", "Repository read works.")))
       : calls(call("read_file", "read", { path: "/workspace/README.md" }));
+  }
+  if (current.includes(project.shellWait)) {
+    assert(names.includes("bash_wait"), "Coordinator must expose the shared wait tool");
+    const start = toolMessage(later, "start_shell_wait");
+    if (!start) return calls(call("run_shell","start_shell_wait",{ command:"sleep 0.9; printf COORDINATOR_SHELL_READY",background:true }));
+    const job = JSON.parse(textOf(start.content));
+    assert.match(job.job_id,/^job_/);
+    const waited = toolMessage(later, "wait_shell");
+    if (!waited) return calls(call("bash_wait","wait_shell",{job_id:job.job_id}));
+    const outcome = JSON.parse(textOf(waited.content));
+    assert.equal(outcome.job_id,job.job_id);
+    assert.equal(outcome.exit_code,0);
+    assert.equal(outcome.stdout,"COORDINATOR_SHELL_READY");
+    return calls(visibleReply("shell_wait_done","Coordinator resumed the opted-in shell job."));
   }
   if (current.includes(project.unauthorizedProfile)) {
     const profiles = toolMessage(later, "reject_profile_catalog");
@@ -413,6 +428,16 @@ try {
   await parked();
   assert.equal(await readFile(join(folder, "README.md"), "utf8"), marker + "\n");
   console.log("[workspace] native tool returned a marker from a real Kernel-mounted file");
+
+  await send(project.shellWait);
+  const shellTrap = await until("Coordinator shell routes through approval", async () =>
+    (await host.client.traps.list(rootId, "OPEN")).traps.find(row => row.resource === "/process"));
+  await host.client.traps.approve(shellTrap.trap_id);
+  await reply("Coordinator resumed the opted-in shell job.");
+  await parked();
+  const { entries: shellEntries } = await host.client.actors.entries({ actor_id:rootId, limit:100 });
+  assert.equal(shellEntries.filter(entry=>entry.kind==="conversation.tool_result" && entry.data?.toolName==="bash_wait").length,1);
+  console.log("[shell] approved local run_shell; Coordinator parked and resumed the same job once");
 
   await send(project.spawn);
   await until("both workers reached independently held model calls", () => {

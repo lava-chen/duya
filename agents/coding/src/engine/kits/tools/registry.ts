@@ -31,19 +31,35 @@ export function sortExtensions<TControl extends CommonControlState>(
 export class ToolRegistry {
   private readonly tools = new Map<string, ToolDefinition>();
   private staticCount: number | null = null;
+  private extensionTools = new Map<string, ToolDefinition>();
+  private originalTools = new Map<string, ToolDefinition | undefined>();
+  private policy: () => ((tool: ToolDefinition) => boolean) | undefined = () => undefined;
   private isVisible: (tool: ToolDefinition) => boolean = () => true;
   /**
    * Tool definitions sent to the model, snapshotted at the first call of the
-   * session. Execution is still gated per call by `get()` visibility plus
-   * Kernel enforcement, so the sent schema can stay stable while permissions
-   * change underneath it.
+   * session. Subsequent requests keep the relative order of visible tools.
    */
   private sessionToolDefs: ModelToolDef[] | null = null;
   /** Length of the initial session snapshot (the frozen static prefix). */
-  private sessionStaticCount = 0;
+  private sessionStaticNames = new Set<string>();
 
   setVisibility(predicate: (tool: ToolDefinition) => boolean): void {
     this.isVisible = predicate;
+  }
+
+  setToolPolicy(policy: () => ((tool: ToolDefinition) => boolean) | undefined): void {
+    this.policy = policy;
+  }
+
+  hasToolPolicy(): boolean {
+    return this.policy() !== undefined;
+  }
+
+  policyAllowsName(name: string): boolean {
+    const policy = this.policy();
+    if (!policy) return true;
+    const tool = this.tools.get(name);
+    return tool !== undefined && policy(tool);
   }
 
   register(tool: ToolDefinition): void {
@@ -64,13 +80,31 @@ export class ToolRegistry {
   registerFromExtensions<TControl extends CommonControlState>(
     extensions: ReadonlyArray<HarnessExtension<TControl>>,
   ): void {
-    for (const ext of sortExtensions(extensions)) {
-      if (!ext.tools || ext.tools.length === 0) continue;
-      const sortedTools = [...ext.tools].sort((a, b) =>
-        a.definition.name.localeCompare(b.definition.name),
-      );
-      this.registerAll(sortedTools);
+    if (this.staticCount !== null) throw new Error("Extension tools must be registered before freezing the static prefix");
+    this.refreshExtensionTools(extensions);
+  }
+
+  /** Refresh snapshots from live extensions while retaining the cache order. */
+  refreshExtensionTools<TControl extends CommonControlState>(
+    extensions: ReadonlyArray<HarnessExtension<TControl>>,
+  ): void {
+    const current = new Map<string, ToolDefinition>();
+    for (const extension of sortExtensions(extensions)) {
+      const tools = [...(extension.tools ?? [])].sort((a, b) => a.definition.name.localeCompare(b.definition.name));
+      for (const tool of tools) current.set(tool.definition.name, tool);
     }
+    for (const name of this.extensionTools.keys()) {
+      if (current.has(name)) continue;
+      const original = this.originalTools.get(name);
+      if (original) this.tools.set(name, original);
+      else this.tools.delete(name);
+      this.originalTools.delete(name);
+    }
+    for (const [name, tool] of current) {
+      if (!this.extensionTools.has(name)) this.originalTools.set(name, this.tools.get(name));
+      this.tools.set(name, tool);
+    }
+    this.extensionTools = current;
   }
 
   /**
@@ -105,47 +139,52 @@ export class ToolRegistry {
   staticPrefixEndIndex(): number {
     // Snapshot the session list first so the boundary is measured in the same
     // coordinates as the tools actually sent to the model.
-    this.modelToolDefs();
-    return this.sessionStaticCount > 0 ? this.sessionStaticCount - 1 : -1;
+    if (this.hasToolPolicy()) return this.list().length - 1;
+    const definitions = this.modelToolDefs();
+    const firstDeferred = definitions.findIndex(tool => !this.sessionStaticNames.has(tool.name));
+    return (firstDeferred < 0 ? definitions.length : firstDeferred) - 1;
   }
 
   get(name: string): ToolDefinition | undefined {
     const tool = this.tools.get(name);
-    return tool && this.isVisible(tool) ? tool : undefined;
+    return tool && this.isVisible(tool) && this.policyAllowsName(name) ? tool : undefined;
   }
 
   has(name: string): boolean {
     return this.get(name) !== undefined;
   }
 
+  allowsModelDefinition(name: string): boolean {
+    return (this.hasToolPolicy() || this.tools.has(name)) ? this.has(name) : true;
+  }
+
   list(): ToolDefinition[] {
-    return [...this.tools.values()].filter(this.isVisible);
+    const policy = this.policy();
+    return [...this.tools.values()].filter(tool => this.isVisible(tool) && (!policy || policy(tool)));
   }
 
   /**
    * Tool definitions sent to the model. The first call snapshots the currently
    * visible tools; later calls only append tools that became visible since, at
-   * the tail. A tool that loses visibility stays in the sent schema (the model
-   * may still name it, but execution is refused by `get()` and the Kernel),
-   * and a redefined tool keeps the session-first definition. This keeps the
-   * tools prefix — which Anthropic places before system and messages — stable
-   * within a session, so an approval, permission or MCP change cannot rewrite
-   * the cached prefix mid-session.
+   * the tail. Retained tools keep their original order, revoked tools disappear,
+   * and revised tools expose their current schema.
    */
   modelToolDefs(): ModelToolDef[] {
     const visible = this.list().map((t) => t.definition);
+    // A stricter mode must never expose the normal schema or overwrite its snapshot.
+    if (this.hasToolPolicy()) return visible;
     if (this.sessionToolDefs === null) {
       this.sessionToolDefs = visible;
-      this.sessionStaticCount = visible.length;
+      this.sessionStaticNames = new Set(visible.map(tool => tool.name));
       return [...this.sessionToolDefs];
     }
-    const known = new Set(this.sessionToolDefs.map((d) => d.name));
-    for (const def of visible) {
-      if (!known.has(def.name)) {
-        this.sessionToolDefs.push(def);
-        known.add(def.name);
-      }
-    }
+    const active = new Map(visible.map(def => [def.name, def]));
+    const ordered = this.sessionToolDefs.flatMap(def => {
+      const current = active.get(def.name);
+      active.delete(def.name);
+      return current ? [current] : [];
+    });
+    this.sessionToolDefs = [...ordered, ...active.values()];
     return [...this.sessionToolDefs];
   }
 }

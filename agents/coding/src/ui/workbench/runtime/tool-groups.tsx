@@ -1,11 +1,14 @@
+import { displayViewImageResult, VIEW_IMAGE_TOOL } from "../../../presentation/index.js";
 import React from "react";
 import { AnsiOutput, ToolTimelineGroup, ToolTimelineItem } from "@duya/ui/agent";
 import type { StateEntryRecord } from "@duya-ai/protocol";
 import { isConversationEntryData, type ConversationToolResultEntry } from "../../../protocol.js";
+import { isCodingModelContextEntryKind } from "../../../wire/model-context.js";
 import type { EphemeralCallState } from "../../../presentation/projection";
 import type { UiRenderContext } from "../../extensions/rendering";
 import styles from "./tool-groups.module.css";
 import { EditCounts, EditPreview, editPreview, writePreview } from "./edit-preview";
+import { SubagentNameLink } from "../../subagent-name-link";
 import { workspaceFilePath } from "../workspace-file-path";
 
 type ToolRow = {
@@ -45,6 +48,7 @@ export function groupCodingTools(entries: readonly StateEntryRecord[]): DurableS
     segments.push({ kind: "entry", key, entry });
   };
   for (const entry of entries) {
+    if (isCodingModelContextEntryKind(entry.kind)) continue;
     const data = entry.data;
     if (!isConversationEntryData(data) || entry.kind !== data.kind) {
       // Internal metadata must not fragment consecutive operations or appear in chat.
@@ -145,6 +149,14 @@ function unchangedFileTool(row:ToolRow) {
 }
 
 function labelFor(row: ToolRow, zh: boolean) {
+  if (row.name === "spawn_agent") {
+    const output = row.result?.ok ? record(row.result.output) : undefined;
+    const subject = [text(output, "name"), text(row.input, "name"), text(output, "role"), text(row.input, "role")]
+      .map(value => value?.trim()).find(Boolean) ?? (zh ? "子 Agent" : "subagent");
+    const word = row.result?.ok ? (zh ? "已启动" : "Started")
+      : row.result ? (zh ? "未能启动" : "Could not start") : (zh ? "正在启动" : "Starting");
+    return { word, subject };
+  }
   const word = unchangedFileTool(row) ? (zh ? "无需改动" : "No changes") : tools[row.name]?.[zh ? 0 : 1] ?? row.name;
   const input = inputLabel(row);
   const subject = input && ["read", "write", "edit"].includes(row.name)
@@ -153,15 +165,27 @@ function labelFor(row: ToolRow, zh: boolean) {
   return { word, subject };
 }
 
-function summaryFor(rows: ToolRow[], zh: boolean) {
+function spawnedActorId(row: ToolRow) {
+  return row.name === "spawn_agent" && row.result?.ok
+    ? text(record(row.result.output), "child_actor_id")?.trim() : undefined;
+}
+
+function summaryFor(rows: ToolRow[], zh: boolean, openSubagent?: (id: string) => void) {
   const buckets = new Map<string, ToolRow[]>();
   for (const row of rows) {
-    const category = unchangedFileTool(row) ? "unchanged-file-tool" : Object.hasOwn(tools, row.name) ? row.name : "other";
+    const category = unchangedFileTool(row) ? "unchanged-file-tool" : (row.name === "spawn_agent" || Object.hasOwn(tools, row.name)) ? row.name : "other";
     const existing = buckets.get(category) ?? [];
     existing.push(row);
     buckets.set(category, existing);
   }
   const parts = Array.from(buckets, ([name, items]) => {
+    if (name === "spawn_agent") return items.map(item => {
+      const { word, subject } = labelFor(item, zh);
+      const id = spawnedActorId(item);
+      return id && openSubagent && subject
+        ? <React.Fragment key={item.key}>{word} <SubagentNameLink name={subject} chinese={zh} open={() => openSubagent(id)} /></React.Fragment>
+        : `${word} ${subject}`;
+    });
     if (name === "other") return zh ? `其他 ${items.length} 项` : `${items.length} other ${items.length === 1 ? "tool" : "tools"}`;
     if (name === "unchanged-file-tool") return zh ? `${items.length} 项无需改动` : `${items.length} unchanged`;
     const word = tools[name][zh ? 0 : 1];
@@ -174,10 +198,11 @@ function summaryFor(rows: ToolRow[], zh: boolean) {
   const pending = rows.filter(row => !row.result).length;
   if (failed) parts.push(zh ? `${failed} 项失败` : `${failed} failed`);
   if (pending) parts.push(zh ? `${pending} 项待完成` : `${pending} pending`);
-  return parts.join(zh ? " · " : ", ");
+  return parts.flat().map((part, index) => <React.Fragment key={index}>{index ? (zh ? " · " : ", ") : null}{part}</React.Fragment>);
 }
 
 function outputFor(result: ConversationToolResultEntry): string {
+  if (result.toolName === VIEW_IMAGE_TOOL) return JSON.stringify(displayViewImageResult(result.output) ?? {}, null, 2);
   const output = result.output;
   const value = record(output);
   if (result.toolName === "bash") {
@@ -189,11 +214,12 @@ function outputFor(result: ConversationToolResultEntry): string {
   return output == null ? "" : JSON.stringify(output, null, 2);
 }
 
-export function CodingToolGroup({ rows, zh, ctx, workspace, openFile }: {
+export function CodingToolGroup({ rows, zh, ctx, workspace, openFile, openSubagent }: {
   rows: ToolRow[]; zh: boolean; ctx: UiRenderContext; workspace?: string | null;
   openFile?: (path: string, line?: number) => void;
+  openSubagent?: (id: string) => void;
 }) {
-  const summary = summaryFor(rows, zh);
+  const summary = summaryFor(rows, zh, openSubagent);
   const writtenHint = zh ? "Write 统计写入内容行数，不代表文件净增行数" : "Write counts lines written, not net lines added";
   const edits = rows.map(row => {
     if (row.result?.ok === false || unchangedFileTool(row)) return;
@@ -208,20 +234,26 @@ export function CodingToolGroup({ rows, zh, ctx, workspace, openFile }: {
     return sum;
   }, { additions: 0, removals: 0 });
   return <div className={styles.group} data-duya-tool-run data-failed={rows.some(row => row.result?.ok === false) || undefined}>
-    <ToolTimelineGroup summary={summary} meta={totals.additions || totals.removals ? <EditCounts {...totals} hint={rows.some(row => row.name === "write" && row.result?.ok) ? writtenHint : undefined} /> : undefined}>
+    <ToolTimelineGroup summary="" meta={<><span className={styles.linkedSummary}>{summary}</span>
+      {(totals.additions || totals.removals) ? <EditCounts {...totals} hint={rows.some(row => row.name === "write" && row.result?.ok) ? writtenHint : undefined} /> : undefined}</>}>
       {rows.map((row, index) => {
         const result = row.result;
         const failed = result?.ok === false;
         const { word, subject } = labelFor(row, zh);
         const command = row.name === "bash" ? text(row.input, "command", "cmd") : undefined;
+        const spawn = row.name === "spawn_agent";
+        const brief = spawn ? text(result?.ok ? record(result.output) : undefined, "taskBrief") ?? text(row.input, "taskBrief") : undefined;
         const known = Object.hasOwn(tools, row.name);
         const toolPath = ["read", "write", "edit"].includes(row.name) ? inputLabel(row) : undefined;
         const file = workspace && toolPath ? workspaceFilePath(toolPath, workspace) : undefined;
         const from = row.name === "read" ? row.input?.startLine : undefined;
         const line = typeof from === "number" && Number.isSafeInteger(from) && from > 0 ? from : undefined;
         const edit = edits[index];
-        return <ToolTimelineItem key={row.key} meta={edit?.exact && (edit.additions || edit.removals)
-          ? <EditCounts {...edit} hint={row.name === "write" ? writtenHint : undefined} /> : undefined} label={word} summary={subject}
+        const actorId = spawnedActorId(row);
+        const link = actorId && subject && openSubagent
+          ? <SubagentNameLink name={subject} chinese={zh} open={() => openSubagent(actorId)} /> : undefined;
+        return <ToolTimelineItem key={row.key} meta={link ?? (edit?.exact && (edit.additions || edit.removals)
+          ? <EditCounts {...edit} hint={row.name === "write" ? writtenHint : undefined} /> : undefined)} label={word} summary={link ? undefined : subject}
           status={failed ? "error" : result ? "success" : "pending"}
           statusLabel={failed ? (zh ? "失败" : "Failed") : undefined} defaultOpen={false}>
           {!edit && file && openFile && <button type="button" className={styles.fileLink} onClick={() => openFile(file, line)}
@@ -229,7 +261,9 @@ export function CodingToolGroup({ rows, zh, ctx, workspace, openFile }: {
           {command && <pre className={styles.command}><code>{command}</code></pre>}
           {failed && result.error && <div className={styles.error}>{result.error}</div>}
           {edit && <EditPreview preview={edit} write={row.name === "write"} path={toolPath} open={file && openFile ? () => openFile(file) : undefined} zh={zh} />}
-          {!edit && (result ? (
+          {spawn && brief && <div>{brief}</div>}
+          {spawn && !brief && result?.ok && <span>{zh ? "子 Agent 已启动。" : "Subagent started."}</span>}
+          {!edit && (!spawn || !result) && (result ? (
             known ? <AnsiOutput text={outputFor(result) || (zh ? "无输出" : "No output")} />
               : ctx.renderToolResult(result)
           ) : <span>{zh ? "暂无结果" : "No result yet"}</span>)}

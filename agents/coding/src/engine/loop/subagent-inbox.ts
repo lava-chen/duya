@@ -1,5 +1,6 @@
 import type { ChannelMessage, JsonValue } from "@duya-ai/protocol";
 import type { CodingControlState, CodingInboxItem, CodingSubagentReceipt as SubagentReceipt } from "../../protocol.js";
+import type { SubagentResult } from "../subagents/results.js";
 import type { DraftEntryInput, ToolExecResult } from "../shared.js";
 
 export const SUBAGENT_WAIT_TOOL = "wait_agent";
@@ -77,4 +78,39 @@ export function terminalResult(content: readonly { type: string; text?: string }
   const summary = content.filter(block => block.type === "text").map(block => block.text ?? "").join("\n").trim().slice(0, 2000);
   return { kind: "coding.subagent_result", status: stopped || !summary ? "failed" : "completed",
     summary: summary || "Child returned no final answer." };
+}
+
+/** The envelope identifies the sender; only the current supervised assignment can report. */
+export function childReportEntry(msg: ChannelMessage, state: CodingControlState): DraftEntryInput | undefined {
+  if (msg.sender.kind !== "actor") return;
+  const actorId = msg.sender.id;
+  const child = state.childAgents?.[actorId];
+  const payload = msg.payload;
+  if (!child || !payload || typeof payload !== "object" || Array.isArray(payload)) return;
+  const result = payload.result;
+  if (child.reportedTaskId === child.taskId || !result || typeof result !== "object" || Array.isArray(result) || result.task_id !== child.taskId ||
+      msg.correlation_id !== child.taskId || msg.idempotency_key !== `subagent-result:${child.taskId}` ||
+      typeof result.summary !== "string" || !["completed", "failed", "cancelled", "budget_exhausted"].includes(String(result.status))) return;
+  return buildChildReport(actorId, child, result);
+}
+
+export function buildChildReport(
+  actorId: string,
+  child: NonNullable<CodingControlState["childAgents"]>[string],
+  result: Record<string, unknown> | SubagentResult,
+  terminal = false,
+): DraftEntryInput {
+  const strings = (field: unknown) => Array.isArray(field)
+    ? field.slice(0, 20).filter((item): item is string => typeof item === "string").map(item => item.slice(0, 250)) : [];
+  return { kind: "coding.subagent_report", data: {
+    child_actor_id: actorId, task_id: child.taskId, role: child.role, mode: child.mode,
+    ...(child.name ? { name: child.name } : {}), ...(child.taskBrief ? { taskBrief: child.taskBrief } : {}),
+    summary: String(result.summary).slice(0, 4000), status: String(result.status),
+    ...(typeof result.failure_code === "string" && /^[A-Z][A-Z0-9_]{0,63}$/u.test(result.failure_code)
+      ? { failure_code: result.failure_code } : {}),
+    continuation: terminal || child.mode === "one_shot" ? "replacement_if_safe" : "reuse_if_available",
+
+    changed_files: strings(result.changed_files), verification: strings(result.verification),
+    artifacts: strings(result.artifacts), open_questions: strings(result.open_questions),
+  } };
 }

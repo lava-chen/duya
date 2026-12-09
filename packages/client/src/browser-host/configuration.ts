@@ -1,9 +1,9 @@
-import type { HostAttachmentSnapshot, HostConfigPort, HostLocalEnvironmentPreset, HostModels } from "@duya/ui";
+import type { HostAttachmentSnapshot, HostCatalogModel, HostConfigPort, HostLocalEnvironmentPreset, HostModels } from "@duya/ui";
 import type { KernelClient } from "@duya-ai/client-sdk/ws";
 import type { KernelClientError } from "@duya-ai/client-sdk/ws";
 import { sandboxScopes, type SandboxScope } from "./sandbox/permissioned-kernel-bridge";
 
-export type PluginItem = { id: string; name: string; description?: string; enabled: boolean; view?: boolean; builtin?: boolean; iconData?: string; harness?: string };
+export type PluginItem = { id: string; name: string; description?: string; version?: string; enabled: boolean; view?: boolean; builtin?: boolean; iconData?: string; harness?: string };
 /** Keep icon transport local and inert at the privileged shell boundary. */
 export function pluginIconSrc(value: unknown): string | undefined {
   return typeof value === "string" && value.length <= 44_000
@@ -45,7 +45,7 @@ export function mountedMcp(resources: readonly { resource: string }[]): MountedM
   }));
 }
 
-export type PluginSkill = { id: string; name: string; description: string; plugin: string };
+export type PluginSkill = { id: string; name: string; description: string; plugin: string; local?: boolean; author?: string; enabled?: boolean };
 
 export type SandboxView = {
   id: string;
@@ -55,26 +55,44 @@ export type SandboxView = {
   assets?: Record<string, string>;
   scopes?: SandboxScope[];
 };
-export type Models = HostModels & { apiKeyProviders?: readonly string[] };
+export type Models = HostModels & { apiKeyProviders?: readonly string[]; accountOnlySupported?: boolean };
 export type ModelKeyInput = { providerId: string; apiKey: string; baseUrl?: string };
 export type ModelInput = { id: string; modelId: string; providerId: string; accountId: string; baseUrl?: string };
 export type Connected = { kernel: KernelClient; mode: "embedded" | "external"; address: string };
 
-async function withModelCatalog(models: Models): Promise<Models> {
+export type LocalModelCatalog = {
+  list(force?: boolean): Promise<{ catalog: HostCatalogModel[]; disabledModels: string[] }>;
+  setEnabled(key: string, enabled: boolean): Promise<void>;
+  activate(id: string): Promise<void>;
+};
+
+export function modelAvailabilityKey(item: Pick<HostCatalogModel,"providerId"|"accountId"|"modelId"|"baseUrl">) {
+  return JSON.stringify([item.providerId, item.accountId ?? null, item.modelId, item.baseUrl ?? null]);
+}
+
+async function withModelCatalog(models: Models, local?: LocalModelCatalog, force = false): Promise<Models> {
+  // Remote Kernel credentials stay remote. Show a catalog fallback without claiming
+  // that a vendor has verified access to every bundled model.
+  if (local) {
+    const scoped = await local.list(force);
+    const valid = new Set(models.accounts.map(entry => JSON.stringify([entry.providerId, entry.accountId])));
+    return { ...models, ...scoped, catalog: scoped.catalog.filter(entry => valid.has(JSON.stringify([entry.providerId, entry.accountId]))) };
+  }
   const providers = new Set(models.accounts.map(account => account.providerId));
   if (!providers.size) return models;
   const { BUILTIN_MODEL_SPECS } = await import("@duya/ai/catalog/builtin");
-  return { ...models, catalog: BUILTIN_MODEL_SPECS.filter(spec => providers.has(spec.providerId)).map(spec => ({
-    providerId: spec.providerId,
-    modelId: spec.modelId,
-    displayName: spec.displayName,
-    supportsTools: spec.capabilities?.supportsTools,
-  })) };
+  const specs = BUILTIN_MODEL_SPECS.filter(spec => providers.has(spec.providerId));
+  return { ...models, catalog: models.accounts.flatMap(account => specs.filter(spec => spec.providerId === account.providerId).map(spec => ({
+    providerId: spec.providerId, accountId: account.accountId, modelId: spec.modelId,
+    displayName: spec.displayName, supportsTools: spec.capabilities?.supportsTools, contextWindow: spec.capabilities?.contextWindow,
+    supportsThinking: spec.capabilities?.thinking?.supported, reasoningEfforts: spec.capabilities?.thinking?.effortLevels,
+    source: "builtin" as const,
+  }))) };
 }
 
-export function configuration(kernel: KernelClient, target: "desktop" | "web") {
-  const models = () => kernel.call<Models>("config.models.list", {});
-  const saveModel = (input: ModelInput) => kernel.call<Models>("config.models.save", input);
+export function configuration(kernel: KernelClient, target: "desktop" | "web", local?: LocalModelCatalog) {
+  const models = (force = false) => kernel.call<Models>("config.models.list", {}).then(data => withModelCatalog(data, local, force));
+  const saveModel = (input: ModelInput) => kernel.call<Models>("config.models.save", input).then(data => withModelCatalog(data, local));
   const mcp = async () => {
     const [{ resources }, configured] = await Promise.all([
       kernel.call<{ resources: { resource: string }[] }>("resources.list", { prefix: mcpPrefix }),
@@ -86,13 +104,23 @@ export function configuration(kernel: KernelClient, target: "desktop" | "web") {
     return mergeMcp(mountedMcp(resources), configured);
   };
   const agentModels: HostConfigPort = {
-    models: () => models().then(withModelCatalog),
+    models: () => models(),
     listMcpServices: mcp,
     registeredMcpTools: async () => {
       const { resources } = await kernel.call<{ resources: { resource: string }[] }>("resources.list", { prefix: mcpPrefix });
       return mountedMcp(resources);
     },
-    saveModel: input => saveModel(input).then(withModelCatalog),
+    saveModel,
+    activateModel: local ? async input => {
+      if (input.id === "default") throw new Error("Choose an independent session model profile.");
+      const current = await models();
+      if (current.disabledModels?.includes(modelAvailabilityKey(input))) throw new Error("This model is disabled.");
+      const existing = current.profiles.find(row => row.id === input.id);
+      if (existing && modelAvailabilityKey(existing) !== modelAvailabilityKey(input)) throw new Error("The model profile refers to a different account or endpoint.");
+      if (!existing) await kernel.call("config.models.save", {...input, selectionOnly: true});
+      await local.activate(input.id);
+      return models();
+    } : undefined,
     attachments: {
       put: (actorId, mimeType, base64) => kernel.call<HostAttachmentSnapshot>("config.attachments.put", { actorId, mimeType, base64 }),
       get: (actorId, id) => kernel.call<HostAttachmentSnapshot & { base64: string }>("config.attachments.get", { actorId, id }),
@@ -128,7 +156,9 @@ export function configuration(kernel: KernelClient, target: "desktop" | "web") {
       return { ...view, scopes: sandboxScopes.filter(scope => Array.isArray(view.scopes) && view.scopes.includes(scope)) };
     },
     models, saveModel, agentModels,
+    setModelEnabled: local ? (key: string, enabled: boolean) => local.setEnabled(key, enabled) : undefined,
+    connectModelProvider: (input: ModelKeyInput) => kernel.call<Models>("config.models.save_with_api_key", input).then(data => withModelCatalog(data, local, true)),
     testModelApiKey: (input: ModelKeyInput) => kernel.call<{ ok: true }>("config.models.test_api_key", input),
-    saveModelWithApiKey: (input: ModelInput & { apiKey: string }) => kernel.call<Models>("config.models.save_with_api_key", input),
+    saveModelWithApiKey: (input: ModelInput & { apiKey: string }) => kernel.call<Models>("config.models.save_with_api_key", input).then(data => withModelCatalog(data, local, true)),
   };
 }

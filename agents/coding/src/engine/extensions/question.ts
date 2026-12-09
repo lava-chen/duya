@@ -93,10 +93,11 @@ export function createQuestionExtension<
     definition: {
       name: "ask_user",
       description:
-        "Pause and ask the user one or more structured questions when requirements or decisions cannot be inferred from the workspace.",
+        "Ask structured questions. Use wait (default) when the answer is required before continuing; use background only if independent work can continue. Only one background question request may be pending. Its receipt is not an answer; the actual user reply arrives separately.",
       inputSchema: {
         type: "object",
         properties: {
+          waitMode: { type: "string", enum: ["wait", "background"], description: "Pause for the answer, or continue independent work while the question is pending." },
           questions: {
             type: "array",
             minItems: 1,
@@ -129,17 +130,26 @@ export function createQuestionExtension<
       input: Record<string, unknown>,
       ctx: ToolInvokeContext,
     ): Promise<ToolExecOutcome> {
+      if (input.waitMode !== undefined && input.waitMode !== "wait" && input.waitMode !== "background") {
+        return { kind: "done", ok: false, output: null, error: "waitMode must be wait or background" };
+      }
       const parsed = parseQuestions(input.questions);
       if ("error" in parsed) {
         return { kind: "done", ok: false, output: null, error: parsed.error };
       }
 
+      if (input.waitMode === "background" && (parsed.questions.length > 5
+        || new Set(parsed.questions.map(q => q.id)).size !== parsed.questions.length
+        || JSON.stringify(parsed.questions).length > 8_192)) {
+        return { kind: "done", ok: false, output: null, error: "Use up to five distinct questions within 8192 characters" };
+      }
       const questionsJson = parsed.questions as unknown as JsonValue;
       return {
         kind: "suspend",
         reason: "awaiting_user_input",
+        ...(input.waitMode === "background" ? { background: true } : {}),
         uiKind: CODING_QUESTION_UI_KIND,
-        id: `q_${ctx.toolCallId ?? ctx.idempotencyKey}`,
+        id: input.waitMode === "background" ? `q_background_${ctx.idempotencyKey}` : `q_${ctx.toolCallId ?? ctx.idempotencyKey}`,
         payload: {
           questions: questionsJson,
         },

@@ -88,7 +88,13 @@ export type MarketplaceListing = Omit<MarketplaceCatalog["plugins"][number], "ar
   reason?: string;
   installedVersion?: string;
 };
-export interface MarketplacePort {
+export type MarketplaceSkill = { key: string; name: string; description: string };
+export type MarketplaceSkillPage = { items: MarketplaceSkill[]; total: number };
+export interface MarketplaceSkillsPort {
+  listSkills(id: string, version: string, offset?: number): Promise<MarketplaceSkillPage>;
+  readSkill(id: string, version: string, skill: string): Promise<string>;
+}
+export interface MarketplacePort extends Partial<MarketplaceSkillsPort> {
   list(): Promise<MarketplaceListing[]>;
   install(id: string, version: string): Promise<void>;
 }

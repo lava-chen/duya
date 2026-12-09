@@ -6,7 +6,7 @@ import { ModelProviderIcon } from "./model-provider-icons";
 type Provider = { id: string; ready: boolean; accountCount: number; modelCount: number };
 type Scope = "all" | "ready" | "catalog";
 
-export function modelProviders(accounts: Models["accounts"], catalog: NonNullable<Models["catalog"]>): Provider[] {
+export function modelProviders(accounts: Models["accounts"], catalog: NonNullable<Models["catalog"]>, apiKeyProviders: readonly string[] = []): Provider[] {
   const providers = new Map<string, Provider>();
   const ensure = (id: string) => {
     const provider = providers.get(id) ?? { id, ready: false, accountCount: 0, modelCount: 0 };
@@ -19,6 +19,7 @@ export function modelProviders(accounts: Models["accounts"], catalog: NonNullabl
     provider.accountCount++;
   }
   for (const model of catalog) ensure(model.providerId).modelCount++;
+  for (const id of apiKeyProviders) ensure(id);
   return [...providers.values()].sort((a, b) => Number(b.ready) - Number(a.ready) || a.id.localeCompare(b.id));
 }
 

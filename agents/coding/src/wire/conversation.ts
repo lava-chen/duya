@@ -64,6 +64,17 @@ export type CodingRequestContext = {
   system: number;
   tools: number;
   mcpTools: number;
+  inputTokens?: number;
+  guardedInput?: number;
+  breakdown?: {
+    systemPrompt: number;
+    projectRules: number;
+    skills: number;
+    memory: number;
+    conversation: number;
+    runtimeContext: number;
+    attachments: number;
+  };
   window?: number;
   inputLimit?: number;
   outputLimit?: number;
@@ -79,6 +90,7 @@ export interface ConversationAssistantTurnEntry extends CommonEntryEnvelope {
   stopReason: ModelStopReason | "cancelled";
   usage?: TokenUsage;
   codingContext?: CodingRequestContext;
+  modelRequestId?: string;
 }
 
 export interface ConversationToolResultEntry extends CommonEntryEnvelope {

@@ -4,6 +4,7 @@ import { createVirtualFsClient, filterGrantedTools, type HarnessConnection, type
 import type { ModelMessage, ModelToolDef } from "@duya/ai/schema";
 import type { GrantSpec, JsonValue, ResourceDescriptor, UserJournalEventDraft } from "@duya-ai/protocol";
 import { assertInheritedEnvironment, listWorkerModels, resolveWorkerModel } from "./worker-launch.js";
+import { isSessionOnlyModelGrant } from "@duya/plugin/session";
 import { isWorkerModelProfile } from "../worker-model-profile.js";
 import { ensureTaskWorktree, inspectWorktreeDiff } from "../worktree.js";
 import { j, object, spec, taskFields, type Project, type Task } from "./project-store.js";
@@ -80,7 +81,7 @@ function capabilityCall(conn: HarnessConnection, resource: string, action: strin
 }
 const actions = [
   tool("send_message","Send a user-visible message. end_turn defaults to true. Use false to report progress and continue working.",z.object({message:spec.text,end_turn:z.boolean().optional()}),({message,end_turn},c)=>{
-    c.events.push(event("coordinator.reply",{message,project_id:c.project.projectId}));
+    c.events.push(event("coordinator.reply",{message,project_id:c.project.projectId,source:"send_message"}));
     c.project.summary=message;
     c.project.needsVisibleReply=false;
     if(end_turn !== false) {
@@ -168,8 +169,12 @@ const actions = [
       return {...object(output),changed:true,replacements:turn.preparedEdit.replacements??1};
     },
   },
-  tool("run_shell","Run a command in the authorized workspace, subject to the session sandbox and approval. Use concise output.",z.object({command:spec.text,cwd:workspace.optional()}),
-    ({command,cwd},{conn,key})=>capabilityCall(conn,"/process","run",{program:"/bin/sh",args:["-c",command],cwd:cwd??"/workspace"},key,true)),
+  tool("run_shell","Run /bin/sh in the authorized workspace. Long commands yield a job ID; use bash_status to read it, bash_stop to stop it, or bash_wait to continue when it exits.",
+    z.object({command:spec.text,cwd:workspace.optional(),timeoutMs:size(3_600_000),waitMs:z.number().int().min(0).max(10_000).optional(),background:z.boolean().optional()}),
+    ({command,cwd,timeoutMs,background},{conn,key})=>capabilityCall(conn,"/process","run",{
+      program:"/bin/sh",args:["-c",command],cwd:cwd??"/workspace",timeout_ms:timeoutMs??60_000,
+      ...(background ? {background:true} : {detachable:true}),
+    },key,true)),
   tool("list_tasks","Return independent project tracking records. This never schedules work.",z.object({}),(_,{project})=>project.tasks),
   tool("create_tasks","Create planning records; this does not start any agents.",z.object({tasks:z.array(z.object(taskFields)).min(1).max(16)}),({tasks},{project,key,events})=>{
     if(project.tasks.length+tasks.length>100) throw new Error("Project task limit reached");
@@ -238,6 +243,7 @@ const actions = [
     },fs,project.projectId,`${conn.actorId}:${key}`,1,{updateGitExclude:false}):undefined;
     const job=`job:${key}`;
     const grants:GrantSpec[] = parentGrants.flatMap(g=>{
+      if (isSessionOnlyModelGrant(g)) return [];
       if(g.policy==="deny" || g.revoked_at_ms!==null || (g.expires_at_ms!==null && g.expires_at_ms<=Date.now())) return [];
       const resource=g.resource_pattern;
       if(selectedModel && resource.startsWith("/models/"))return [];

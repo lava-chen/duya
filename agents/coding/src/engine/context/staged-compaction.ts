@@ -1,7 +1,8 @@
 import { createHash, randomUUID } from "node:crypto";
 import type { StateEntryRecord } from "@duya-ai/protocol";
 import type { CodingCompactionEntry, CodingCompactionStage, CodingControlState } from "../../protocol.js";
-import type { RuntimeHandle } from "../extensions/types.js";
+import type { DraftEntryInput, RuntimeHandle } from "../extensions/types.js";
+import { modelAccessFingerprint, modelBinding, type DurableModelRequest } from "./durable-request.js";
 import { estimatePromptDensity, resolveContextBudget } from "./budget.js";
 import {
   chooseCompactionFit, compactionInstallTarget, estimateInstalledCompaction, estimateViewTokens, generateEpochCompaction, installEpochCompaction, planCodingCompaction,
@@ -14,6 +15,8 @@ type Flight = {
   meta: CodingCompactionStage;
   controller: AbortController;
   result?: CodingCompactionEntry | null;
+  responseEntry?: DraftEntryInput;
+  request?: DurableModelRequest;
   generatedTokens: number;
   promise: Promise<CodingCompactionEntry | null>;
   options: RunEpochCompactionOptions;
@@ -90,7 +93,7 @@ export async function maybeStageCompaction(rt: Runtime, view: View, expectedGrow
     }) - policy.summaryMaxTokens),
     state: "running", attempt, triggerTokens: preview.projectedTokens };
 
-  // This is a foreground CAS, with no entries and no prompt/history change. Generation never commits.
+  // Reserve the stage before the request admission advances the Actor head.
   try {
     await rt.commit({ expectedHeadId: rt.headEntryId, controlState: { ...rt.state, stagedCompaction: meta } });
   } catch { return; }
@@ -98,18 +101,32 @@ export async function maybeStageCompaction(rt: Runtime, view: View, expectedGrow
   const signal = AbortSignal.any([controller.signal, rt.abortSignal, AbortSignal.timeout(specConfig.timeoutMs)]);
   const flight: Flight = { meta, controller, generatedTokens: 0, promise: Promise.resolve(null), options };
   flights.set(rt, flight);
-  flight.promise = generateEpochCompaction(rt, prepared, signal, tokens => { flight.generatedTokens += tokens; }).catch(() => null).then(result => {
+  let admitted!: () => void;
+  const admission = new Promise<void>(resolve => { admitted = resolve; });
+  flight.promise = generateEpochCompaction(rt, prepared, signal, tokens => { flight.generatedTokens += tokens; }, {
+    admitted: request => { flight.request = request; admitted(); },
+    responded: entry => { flight.responseEntry = entry; },
+  }).catch(() => null).then(result => {
     flight.result = signal.aborted ? null : result;
     return flight.result;
-  });
+  }).finally(admitted);
+  await admission;
 }
 
 /** Save a provisional body on a detached DAG branch without advancing the conversation head. */
 async function persistCandidate(rt: Runtime, flight: Flight, data: CodingCompactionEntry): Promise<boolean> {
+  const request = flight.request;
+  if (!request || !sameEpoch(rt, flight.meta) || rt.state.stagedCompaction?.sourceDigest !== flight.meta.sourceDigest ||
+      request.accessFingerprint !== await modelAccessFingerprint(rt) || request.modelBinding !== await modelBinding(rt, request.profile)) {
+    return false;
+  }
   if (flight.meta.entryId) return true;
-  if (!sameEpoch(rt, flight.meta) || rt.state.stagedCompaction?.sourceDigest !== flight.meta.sourceDigest) return false;
   const entryId = `e_${randomUUID()}`;
   const meta = { ...flight.meta, state: "ready" as const, entryId, generatedTokens: flight.generatedTokens };
+  if (flight.responseEntry) {
+    await rt.commit({ appendEntries: [flight.responseEntry] });
+    flight.responseEntry = undefined;
+  }
   const head = rt.headEntryId;
   try {
     await rt.commit({
@@ -135,6 +152,7 @@ export async function discardStagedCompaction(rt: Runtime): Promise<void> {
     const generatedTokens = flight?.generatedTokens ?? meta.generatedTokens ?? 0;
     await rt.commit({ expectedHeadId: rt.headEntryId,
       controlState: { ...rt.state, stagedCompaction: { ...meta, state: "discarded", generatedTokens } },
+      ...(flight?.responseEntry ? { appendEntries: [flight.responseEntry] } : {}),
       events: [{ event_type: "coding.compaction_stage_discarded", payload: { generated_tokens: generatedTokens } }],
     });
   } catch { /* Best-effort metadata: no foreground behavior depends on it. */ }
@@ -152,8 +170,7 @@ export async function settleStagedCompactionBeforePark(rt: Runtime): Promise<voi
 export async function deferStagedCompaction(rt: Runtime): Promise<void> {
   const flight = flights.get(rt);
   if (!flight) return;
-  if (!flight.result || !sameEpoch(rt, flight.meta)) await discardStagedCompaction(rt);
-  else await persistCandidate(rt, flight, flight.result);
+  if (!flight.result || !(await persistCandidate(rt, flight, flight.result))) await discardStagedCompaction(rt);
 }
 
 export async function tryInstallStagedCompaction(

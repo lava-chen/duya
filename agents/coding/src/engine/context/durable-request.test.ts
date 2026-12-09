@@ -1,0 +1,208 @@
+import { describe, expect, it, vi } from "vitest";
+import type { BootstrapReply, ChannelMessage, StateEntryRecord } from "@duya-ai/protocol";
+import type { HarnessConnection } from "@duya-ai/harness-sdk";
+import type { ModelCompleteRequest } from "@duya/ai/schema";
+import { createCodingActor } from "../loop/actor.js";
+import { runHarnessShell } from "../runtime/shell.js";
+import { CONTEXT_CONTENT, CONTEXT_VERSION, MODEL_REQUEST, rebuildModelRequest, type DurableModelRequest } from "./durable-request.js";
+
+type Checkpoint = NonNullable<BootstrapReply["checkpoint"]>;
+const actorId = "actor-durable";
+
+function fixture() {
+  let checkpoint: Checkpoint | null = null;
+  let entries: StateEntryRecord[] = [];
+  const provider = vi.fn((request: ModelCompleteRequest) => ({
+    content: [{ type: "text", text: `reply ${request.messages.length}` }],
+    stopReason: "end_turn",
+    usage: { inputTokens: 20, outputTokens: 4, cacheReadTokens: 10 },
+  }));
+  const ledger = new Map<string, { request: unknown; output: ReturnType<typeof provider> }>();
+  const calls: Array<{ key: string; request: ModelCompleteRequest }> = [];
+  const recoverEffect = vi.fn();
+  let effectiveGrant = { grant_id: "original", resource_pattern: "*", actions: ["*"], policy: "allow" };
+  let seq = 0;
+  let project = "Initial project rules";
+  let skills = [{ name: "typescript", description: "Initial skill", location: "/workspace/skill/SKILL.md" }];
+  const run = async (options: {
+    input?: string; surface?: "cli" | "web"; crash?: "before_provider" | "after_provider"; promptRevision?: string;
+    fork?: string; unknown?: boolean; attachment?: boolean;
+  } = {}) => {
+    const currentActor = options.fork ?? actorId;
+    let crashed = false;
+    let msg = options.input ? {
+      seq: ++seq, sender: { kind: "client", id: "test" }, priority: "normal",
+      payload: { kind: "user_msg", content: [{ type: "text", text: options.input },
+        ...(options.attachment ? [{ type: "blob_ref", uri: "duya-attachment:test", mimeType: "text/plain", bytes: 12 }] : []),
+      ] },
+    } as ChannelMessage : null;
+    const kernel = {
+      actorId: currentActor,
+      abortSignal: new AbortController().signal,
+      actors: { async capabilities() { return [effectiveGrant]; } },
+      async listResources() { return []; },
+      async bootstrap() {
+        return { checkpoint, entries, mounts: [{ virtual_path: "/workspace", mode: "read_only" }],
+          unresolved_effects: options.unknown ? [{
+            idempotency_key: calls.at(-1)?.key, status: "UNKNOWN", resource: "/models/default", action: "complete",
+          }] : [] };
+      },
+      resolveEffect: recoverEffect,
+      async pollSteer() { return []; },
+      async receive() { const next = msg; msg = null; return next; },
+      async invoke(_resource: string, _action: string, request: ModelCompleteRequest, params: { idempotencyKey: string; sideEffect: boolean }) {
+        expect(params.sideEffect).toBe(true);
+        const key = currentActor + params.idempotencyKey;
+        calls.push({ key: params.idempotencyKey, request });
+        expect(entries.at(-1)?.kind === MODEL_REQUEST || ledger.has(key) || options.unknown).toBe(true);
+        if (options.crash === "before_provider") { crashed = true; throw new Error("lease lost"); }
+        if (options.unknown) throw Object.assign(new Error("provider outcome unknown"), { code: "EFFECT_UNKNOWN" });
+        let settled = ledger.get(key);
+        if (settled) expect(request).toEqual(settled.request);
+        else {
+          settled = { request, output: provider(request) };
+          ledger.set(key, settled);
+        }
+        if (options.crash === "after_provider") { crashed = true; throw new Error("lease lost"); }
+        return { call_id: "call-" + key, output: settled.output };
+      },
+      async commit(patch: Parameters<HarnessConnection["commit"]>[0]) {
+        if (crashed) throw new Error("lease lost");
+        for (const draft of patch.appendEntries ?? []) {
+          entries.push({ ...draft, actor_id: currentActor, created_at_ms: 0, entry_seq: entries.length + 1 });
+        }
+        const next = (checkpoint?.cp_seq ?? 0) + 1;
+        checkpoint = { actor_id: currentActor, cp_seq: next, parent_cp_seq: checkpoint?.cp_seq ?? null,
+          head_entry_id: patch.headEntryId === undefined ? checkpoint?.head_entry_id ?? null : patch.headEntryId,
+          base_entry_id: null, control_state: patch.controlState ?? checkpoint!.control_state, created_at_ms: 0 };
+        return { cp_seq: next, journal_seq: next };
+      },
+      async park() { return { parked: true, cp_seq: (checkpoint?.cp_seq ?? 0) + 1 }; },
+      async close() {},
+    } as unknown as HarnessConnection;
+    return runHarnessShell(kernel, createCodingActor({
+      prompt: { environment: { surface: options.surface ?? "cli" } },
+      promptRevision: options.promptRevision,
+      loadProjectRules: async () => ({ text: project, paths: project ? ["/workspace/AGENTS.md"] : [] }),
+      loadPromptSkills: async () => skills,
+      runtimeNotices: false,
+      tools: [],
+    }));
+  };
+  return {
+    run, calls, provider, recoverEffect,
+    changeResources() {
+      project = "Revised project rules";
+      skills = [{ ...skills[0]!, description: "Revised skill" }];
+    },
+    removeSkill() { skills = []; },
+    changeGrant() { effectiveGrant = { ...effectiveGrant, grant_id: "changed" }; },
+    entries: () => entries,
+    requests: () => entries.filter(entry => entry.kind === MODEL_REQUEST).map(entry => entry.data as unknown as DurableModelRequest),
+    save: () => ({ checkpoint, entries: [...entries] }),
+    restore(snapshot: { checkpoint: Checkpoint | null; entries: StateEntryRecord[] }) {
+      checkpoint = snapshot.checkpoint;
+      entries = [...snapshot.entries];
+    },
+  };
+}
+
+describe("durable Coding model context", () => {
+  it("keeps the base across leases and upgrades, records live changes, and allows explicit revision", async () => {
+    const f = fixture();
+    await f.run({ input: "first" });
+    f.changeResources();
+    await f.run({ input: "second", surface: "web" });
+    const [first, second] = f.calls.map(call => call.request.system);
+    expect(first?.[0]).toEqual(second?.[0]);
+    expect(first?.[1]).toMatchObject({ text: expect.stringContaining("Initial skill") });
+    expect(second?.[1]).toMatchObject({ text: expect.stringContaining("Revised skill") });
+    expect(second?.[1]).toMatchObject({ text: expect.stringContaining("CLI") });
+    expect(second?.[2]).toMatchObject({ text: "Revised project rules" });
+    expect(f.entries().filter(entry => entry.kind === CONTEXT_VERSION).at(-1)?.data).toMatchObject({
+      changes: expect.arrayContaining([{ source: "skills", operation: "replace", content: expect.any(String) },
+        { source: "projectRules", operation: "replace", content: expect.any(String) }]),
+    });
+    await f.run({ input: "third", surface: "web", promptRevision: "web-v2" });
+    expect(f.calls.at(-1)?.request.system?.[1]).toMatchObject({ text: expect.stringContaining("web app") });
+  });
+
+  it.each(["before_provider", "after_provider"] as const)("recovers the exact request after lease loss %s", async crash => {
+    const f = fixture();
+    await expect(f.run({ input: "continue", crash })).rejects.toThrow("lease lost");
+    f.changeResources();
+    await f.run({ surface: "web" });
+    expect(f.calls[1]).toEqual(f.calls[0]);
+    expect(f.provider).toHaveBeenCalledOnce();
+    expect(f.requests()).toHaveLength(1);
+    const request = f.requests()[0]!;
+    expect(rebuildModelRequest(f.entries(), request)).toEqual(f.calls[0]!.request);
+    expect(() => rebuildModelRequest(f.entries(), { ...request, hash: "broken" })).toThrow("hash mismatch");
+    expect(f.entries().find(entry => entry.kind === "conversation.assistant_turn")?.data).toMatchObject({
+      modelRequestId: request.requestId, usage: { inputTokens: 20, cacheReadTokens: 10 },
+    });
+  });
+
+  it("leaves an uncertain billable effect for reconciliation and rejects replay after grant changes", async () => {
+    const uncertain = fixture();
+    await expect(uncertain.run({ input: "billable request", crash: "after_provider" })).rejects.toThrow("lease lost");
+    await uncertain.run({ unknown: true });
+    expect(uncertain.recoverEffect).not.toHaveBeenCalled();
+    expect(uncertain.provider).toHaveBeenCalledOnce();
+    expect(uncertain.entries().at(-2)?.data).toMatchObject({ code: "EFFECT_UNKNOWN" });
+
+    const revoked = fixture();
+    await expect(revoked.run({ input: "revoked context", crash: "before_provider" })).rejects.toThrow("lease lost");
+    revoked.changeGrant();
+    await revoked.run();
+    expect(revoked.calls).toHaveLength(1);
+    expect(revoked.provider).not.toHaveBeenCalled();
+
+    const removed = fixture();
+    await expect(removed.run({ input: "skill context", crash: "before_provider" })).rejects.toThrow("lease lost");
+    removed.removeSkill();
+    await removed.run();
+    expect(removed.calls).toHaveLength(1);
+    expect(removed.provider).not.toHaveBeenCalled();
+  });
+
+  it("inherits durable context on a fork, uses a new effect key and restores checkpoint ancestry", async () => {
+    const f = fixture();
+    await f.run({ input: "parent turn" });
+    const snapshot = f.save();
+    const [parent] = f.requests();
+    await f.run({ input: "fork turn", fork: "fork", surface: "web" });
+    const child = f.requests().at(-1)!;
+    expect(child).toMatchObject({ contextVersion: parent!.contextVersion, actorId: "fork" });
+    expect(child.idempotencyKey).not.toBe(parent!.idempotencyKey);
+    f.restore(snapshot);
+    await f.run({ input: "rewound branch" });
+    expect(f.requests()).toHaveLength(2);
+    expect(JSON.stringify(f.calls.at(-1)?.request)).not.toContain("fork turn");
+    expect(rebuildModelRequest(f.entries(), parent!)).toEqual(f.calls[0]!.request);
+  });
+
+  it("preserves an attachment reference in history without reusing the parent actor's attachment on a fork", async () => {
+    const f = fixture();
+    await f.run({ input: "parent attachment", attachment: true });
+    const parent = f.requests()[0]!;
+    expect(parent.estimates.breakdown?.attachments).toBeGreaterThan(0);
+    await f.run({ input: "child input", fork: "child" });
+    const replay = rebuildModelRequest(f.entries(), parent);
+    expect(JSON.stringify(replay)).toContain("duya-attachment:test");
+    expect(JSON.stringify(f.calls.at(-1)?.request)).toContain("Attachment is scoped to the source actor");
+    expect(JSON.stringify(f.calls.at(-1)?.request)).not.toContain("duya-attachment:test");
+  });
+
+  it("stores unchanged system parts only once and preserves cache markers", async () => {
+    const f = fixture();
+    for (let i = 0; i < 35; i++) await f.run({ input: `turn ${i}` });
+    const requests = f.requests();
+    expect(requests).toHaveLength(35);
+    for (const item of requests) expect(item.parts.system).toEqual(requests[0]!.parts.system);
+    const [global] = requests[0]!.parts.system as string[];
+    expect(f.entries().filter(entry => entry.kind === CONTEXT_CONTENT &&
+      (entry.data as { hash?: string })?.hash === global)).toHaveLength(1);
+    expect(f.calls.at(-1)?.request.system?.[0]).toMatchObject({ cacheHint: "prefix_boundary" });
+  });
+});

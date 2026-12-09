@@ -29,14 +29,34 @@ export function actorBudget(actor) {
   };
 }
 
+const ENTRY_PAGE_LIMIT = 500;
+
+async function readEntriesThroughWatermark(client, actorId, afterSeq) {
+  const read = cursor => client.actors.entries({ actor_id: actorId,
+    ...(cursor === undefined ? {} : { after_seq: cursor }), limit: ENTRY_PAGE_LIMIT });
+  let page = await read(afterSeq);
+  // The initial fetch intentionally shows the latest page. Incremental pages
+  // instead start at the oldest unseen entry; their watermark is not a cursor.
+  if (afterSeq === undefined) return page;
+  const entries = [...page.entries];
+  const target = page.actor_last_entry_seq;
+  let cursor = afterSeq;
+  while (page.entries.length === ENTRY_PAGE_LIMIT) {
+    const last = page.entries.at(-1).entry_seq;
+    if (last >= target) return { ...page, actor_last_entry_seq: last, entries };
+    if (last <= cursor) throw new Error("Actor entries cursor did not advance");
+    cursor = last;
+    page = await read(cursor);
+    entries.push(...page.entries);
+  }
+  return { ...page, entries };
+}
+
 export async function readActorSnapshot(client, actorId, afterSeq) {
   // Anchor the journal before fetching state that the watch can replay.
   const { actor } = await client.actors.get(actorId);
   const [entries, { traps }] = await Promise.all([
-    client.actors.entries({
-      actor_id: actorId,
-      ...(afterSeq === undefined ? {} : { after_seq: afterSeq }),
-    }),
+    readEntriesThroughWatermark(client, actorId, afterSeq),
     client.traps.list(actorId, "OPEN"),
   ]);
   return { actor, entries, traps };
@@ -78,7 +98,7 @@ export async function observeActor(initialClient, actorId, handlers = {}, option
   }
 
   async function syncEntries() {
-    setEntries(await client.actors.entries({ actor_id: actorId, after_seq: entryCursor }));
+    setEntries(await readEntriesThroughWatermark(client, actorId, entryCursor));
   }
 
   async function syncTraps() {

@@ -699,7 +699,12 @@ Crash/abort mapping:
 ### 8.4 Capability engine, constraints, and delegation
 
 - Precedence: most-specific pattern wins; ties resolve `deny > ask > allow`;
-  default is `deny`. Expired/revoked grants are ignored.
+  default is `deny`. Expired/revoked grants are ignored. Explicit revocation
+  atomically removes descendant grants that lost their parent coverage; another
+  covering parent grant preserves them. It does not revoke independent host
+  grants that were outside that coverage. Pending or unconsumed approvals bound
+  to any revoked grant are denied and cannot authorize later calls. Returning
+  from revoke fences future admissions but does not undo committed effects.
 - `GrantConstraints` (section 2.2) enforce virtual `path_prefixes`, HTTP
   `allowed_hosts`/`allowed_methods`, `allowed_programs`, `allowed_harnesses`,
   `max_timeout_ms`, `max_bytes`, and `allowed_secrets` before dispatch.

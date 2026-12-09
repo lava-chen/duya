@@ -226,6 +226,12 @@ export function codingToolVisible(
   if (capability.kind === "filesystem") {
     return filesystemToolVisible(grants, mounts, workspace, capability.actions);
   }
+  if (capability.mode === "fixed") {
+    const { cwd, program, args, env, timeoutMs } = capability;
+    if (capability.requiresFilesystemRead && filesystemDecision(grants, "read", cwd) !== "allow") return false;
+    return mountAllows(mounts, workspace, cwd, false) &&
+      args.some(argv => processDecision(grants, program, argv, cwd, timeoutMs, Date.now(), env) !== "deny");
+  }
   const shell = capability.mode === "shell";
   const paths = new Set([defaultCwd, ...mounts.map((mount) => mount.virtual_path)]);
   if (workspace) {

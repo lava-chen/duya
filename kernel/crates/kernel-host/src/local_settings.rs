@@ -343,7 +343,7 @@ impl LocalSettings {
             let meta = entry.get("meta")?;
             if entry.get("credential").is_none_or(Value::is_null) || meta["status"] == "needs_reauth" { return None; }
             let id = meta["accountId"].as_str()?;
-            Some(json!({"accountId":id,"providerId":meta["providerId"].as_str()?,"label":meta["label"].as_str().unwrap_or(id)}))
+            Some(json!({"accountId":id,"providerId":meta["providerId"].as_str()?,"label":meta["label"].as_str().unwrap_or(id), "baseUrl":meta["endpointBaseUrl"].as_str()}))
         }).collect())
     }
 
@@ -370,7 +370,7 @@ impl LocalSettings {
                     "providerId":m["providerId"].as_str().or_else(|| m["protocol"].as_str())?,
                     "modelId":m["modelId"].as_str().or_else(|| m["upstreamModel"].as_str())?,
                     "accountId":m["accountId"].as_str(), "baseUrl":m["baseUrlOverride"].as_str(),
-                    "legacy":m["accountId"].as_str().is_none()
+                    "legacy":m["accountId"].as_str().is_none(), "selectionOnly":m["selectionOnly"].as_bool().unwrap_or(false)
                 }))
             })
             .collect();
@@ -378,6 +378,7 @@ impl LocalSettings {
             "profiles": profiles,
             "accounts": self.accounts()?,
             "apiKeyProviders": MODEL_API_KEY_PROBES.iter().map(|(id, _)| *id).collect::<Vec<_>>(),
+            "accountOnlySupported": true,
         }))
     }
 
@@ -437,6 +438,9 @@ impl LocalSettings {
         profile["providerId"] = json!(provider);
         profile["modelId"] = json!(model);
         profile["accountId"] = json!(account);
+        if input["selectionOnly"].as_bool() == Some(true) && pos.is_none() {
+            profile["selectionOnly"] = json!(true);
+        }
         if let Some(base) = base {
             profile["baseUrlOverride"] = json!(base);
         } else if let Some(m) = profile.as_object_mut() {
@@ -471,11 +475,16 @@ impl LocalSettings {
             return Err(invalid("Use the default endpoint for a named API key provider"));
         };
         let account_id = if endpoint.is_some() { format!("custom-{}", ulid::Ulid::new()) } else { provider.to_owned() };
-        let profile_id = field(input, "id")?;
-        let preferences = self.model_preferences(&json!({
-            "id": profile_id, "modelId": field(input, "modelId")?, "accountId": account_id,
-            "providerId": provider, "baseUrl": endpoint.as_ref().map(url::Url::as_str),
-        }), true)?;
+        let (profile_id, preferences) = if input.get("id").is_none() && input.get("modelId").is_none() {
+            (None, None)
+        } else {
+            let id = field(input, "id")?;
+            let profiles = self.model_preferences(&json!({
+                "id": id, "modelId": field(input, "modelId")?, "accountId": account_id,
+                "providerId": provider, "baseUrl": endpoint.as_ref().map(url::Url::as_str),
+            }), true)?;
+            (Some(id), Some(profiles))
+        };
         let account_path = self.root.join("accounts.json");
         let mut accounts = read(&account_path, json!({}))?;
         let map = accounts.as_object_mut().ok_or_else(|| invalid("Invalid provider accounts"))?;
@@ -487,18 +496,20 @@ impl LocalSettings {
         }
         let mut meta = json!({
             "accountId": account_id, "providerId": provider,
-            "label": if endpoint.is_some() { profile_id.to_owned() } else { format!("{provider} API Key") },
+            "label": if let Some(ref endpoint) = endpoint { profile_id.unwrap_or(endpoint.host_str().unwrap_or(provider)).to_owned() } else { format!("{provider} API Key") },
             "authType": "api_key", "status": "ready",
         });
         if let Some(endpoint) = endpoint {
             meta["endpointOrigin"] = json!(endpoint.origin().ascii_serialization());
+            meta["endpointBaseUrl"] = json!(endpoint.as_str());
         }
         map.insert(account_id.clone(), json!({
             "meta": meta,
             "credential": { "type": "api_key", "key": key },
         }));
         write(&account_path, &accounts)?;
-        if let Err(error) = write(&self.root.join("models.json"), &preferences) {
+        if let Some(preferences) = preferences
+            && let Err(error) = write(&self.root.join("models.json"), &preferences) {
             // Remove only the newly created account. Do not replace unrelated account edits.
             if let Ok(mut latest) = read(&account_path, json!({}))
                 && let Some(map) = latest.as_object_mut()
@@ -849,6 +860,22 @@ mod plugin_icon_tests {
         assert!(test_model_api_key(json!({
             "providerId": "openai-codex", "apiKey": "fixture-key",
         })).await.is_err());
+    }
+
+    #[test]
+    fn provider_connection_without_model_does_not_create_a_profile() {
+        let dir = tempfile::tempdir().unwrap();
+        let settings = LocalSettings::new(String::new(), dir.path().to_path_buf());
+        let result = settings.dispatch("config.models.save_with_api_key", json!({
+            "providerId": "openai-compatible",
+            "baseUrl": "https://models.example.invalid/edge/v1",
+            "apiKey": "fixture-only-key",
+        })).unwrap();
+        assert_eq!(result["accountOnlySupported"], true);
+        assert_eq!(result["accounts"][0]["baseUrl"], "https://models.example.invalid/edge/v1");
+        assert_eq!(result["profiles"], json!([]));
+        assert!(!dir.path().join("models.json").exists());
+        assert!(!result.to_string().contains("fixture-only-key"));
     }
 
     #[test]

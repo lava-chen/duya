@@ -7,6 +7,7 @@
 
 pub mod policy;
 pub mod process_env;
+pub mod process_output;
 pub mod traits;
 
 pub use policy::{

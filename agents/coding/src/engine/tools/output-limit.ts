@@ -1,3 +1,4 @@
+import { VIEW_IMAGE_TOOL, viewImageReceipt } from "../../wire/view-image.js";
 import type { RuntimeHandle, ToolExecResult } from "../shared.js";
 import type { CodingControlState } from "../../protocol.js";
 import { artifactPathFor } from "../context/observation-mask.js";
@@ -158,6 +159,92 @@ export async function writeToolArtifact(
   }
 }
 
+export function isShellPreviewTool(name: string): boolean {
+  return name === "bash" || name === "run_shell" || name === "process" || name === "bash_status" || name === "bash_wait";
+}
+
+export function shellPreviewChars(output: unknown): number {
+  if (typeof output === "string") return safeJson(output).length;
+  if (!output || typeof output !== "object" || Array.isArray(output)) return 0;
+  const record = output as Record<string, unknown>;
+  return ["stdout", "stderr"].reduce((sum, key) =>
+    sum + (typeof record[key] === "string" ? safeJson(record[key]).length : 0),
+    (Array.isArray(record.chunks) && record.chunks.length ? safeJson(record.chunks).length : 0)
+      + (record.terminal_preview ? safeJson(record.terminal_preview).length : 0));
+}
+
+function limitShellPreview(result: ToolExecResult, limit: ResolvedOutputLimit, remainingChars?: number): ToolExecResult {
+  const chars = Math.max(0, Math.min(Math.floor(limit.maxInlineTokens * CHARS_PER_TOKEN) - 600, remainingChars ?? Infinity));
+  const output = result.output;
+  if (typeof output === "string") {
+    return { ...result, output: truncateLines(output, { ...limit, maxInlineTokens: chars / CHARS_PER_TOKEN }, "") };
+  }
+  if (!output || typeof output !== "object" || Array.isArray(output)) return result;
+  const copy: Record<string, unknown> = { ...output };
+  if (result.toolName === "bash_status" && Array.isArray(copy.chunks)) {
+    if (shellPreviewChars(copy) <= chars) return result;
+    const page: unknown[] = [];
+    const previewChars = copy.terminal_preview ? safeJson(copy.terminal_preview).length : 0;
+    if (previewChars > chars) delete copy.terminal_preview;
+    let used = 2 + (copy.terminal_preview ? previewChars : 0);
+    for (const chunk of copy.chunks) {
+      const length = safeJson(chunk).length + 1;
+      if (used + length > chars) break;
+      used += length;
+      page.push(chunk);
+    }
+    const last = page.at(-1) as { seq?: number } | undefined;
+    return { ...result, output: { ...copy, chunks: page,
+      next_seq: last?.seq ?? (copy.chunks.length ? copy.page_from : copy.next_seq),
+      preview_truncated: true,
+      ...(!page.length && copy.chunks.length ? { preview_budget_exhausted: true, retry_next_turn: true } : {}),
+    } };
+  }
+  const streams = ["stdout", "stderr"].filter(key => typeof copy[key] === "string" && copy[key] !== "");
+  if (!streams.length) return result;
+  const splitLines = Math.max(1, Math.floor(limit.maxInlineLines / streams.length));
+  const clip = (text: string, room: number, lines: number): string => {
+    if (!room) return "";
+    if (safeJson(text).length <= room && text.split("\n").length <= lines) return text;
+    const parts = text.split("\n");
+    const head = parts.slice(0, Math.min(8, Math.floor(lines / 5))).join("\n");
+    const tail = parts.slice(-Math.max(1, lines - 9)).join("\n");
+    const mark = "\n… [preview omitted] …\n";
+    if (room < 80) return "";
+    const take = (value: string, fromEnd: boolean, max: number): string => {
+      const points = [...value];
+      if (fromEnd) points.reverse();
+      let used = 0;
+      let end = 0;
+      for (const ch of points) {
+        const size = safeJson(ch).length - 2;
+        if (used + size > max) break;
+        used += size;
+        end++;
+      }
+      const keep = points.slice(0, end);
+      return (fromEnd ? keep.reverse() : keep).join("");
+    };
+    const headRoom = Math.floor(room * .15);
+    return take(head, false, headRoom) + mark + take(tail, true, room - headRoom - safeJson(mark).length - 2);
+  };
+  let changed = false;
+  const total = shellPreviewChars(output);
+  const totalLines = streams.reduce((sum, key) => sum + String(copy[key]).split("\n").length, 0);
+  if (total <= chars && totalLines <= limit.maxInlineLines) return result;
+  let remaining = chars;
+  for (const [idx, key] of streams.entries()) {
+    const text = String(copy[key]);
+    const preview = clip(text, Math.floor(remaining / (streams.length - idx)), splitLines);
+    if (preview !== text) changed = true;
+    copy[key] = preview;
+    remaining = Math.max(0, remaining - safeJson(preview).length);
+  }
+  if (changed) copy.preview_truncated = true;
+  if (chars === 0) copy.preview_budget_exhausted = true;
+  return { ...result, output: copy };
+}
+
 /**
  * L0.5 admission control, applied synchronously to every tool result before it is
  * persisted. Oversized outputs are saved in full as a line-addressable artifact and
@@ -167,9 +254,12 @@ export async function applyCodingOutputLimit(
   result: ToolExecResult,
   rt: RuntimeHandle<CodingControlState>,
   options: OutputLimitOptions = {},
+  remainingShellChars?: number,
 ): Promise<ToolExecResult> {
   const limit = resolveOutputLimit(options);
+  if (isShellPreviewTool(result.toolName)) return limitShellPreview(result, limit, remainingShellChars);
   // Tool search already bounds its own JSON; truncating a schema or reference makes it unusable.
+  if (result.toolName === VIEW_IMAGE_TOOL && result.ok && viewImageReceipt(result.output)) return result;
   if (result.toolName === "tool_search" || limit.exemptTools.has(result.toolName)) return result;
 
   const output = result.output;

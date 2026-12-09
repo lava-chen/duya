@@ -9,5 +9,6 @@ export * from "./mcp-config.js";
 export * from "./model-registry.js";
 export * from "./oauth-driver.js";
 export * from "./providers.js";
+export * from "./model-catalog.js";
 export * from "./mcp-connections.js";
 export * from "./clickup-connector.js";

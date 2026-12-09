@@ -289,7 +289,7 @@ describe("Sovereign @duya/agent-coding actor", () => {
     expect(sysParts[0]?.cacheHint).toBe("prefix_boundary");
     expect(JSON.stringify(modelRequests[0]!.system)).not.toContain("<project_memory>");
     const tools = modelRequests[0]!.tools!;
-    expect(tools.map((t) => t.name)).toEqual(["read", "write", "edit", "grep", "glob", "bash", "bash_status", "bash_stop", "process"]);
+    expect(tools.map((t) => t.name)).toEqual(["read", "view_image", "write", "edit", "grep", "glob", "bash", "bash_status", "bash_stop", "bash_wait", "process", "git_status", "git_diff"]);
     expect(tools[tools.length - 1]?.cacheHint).toBe("prefix_boundary");
 
     // Static system prefix (L1+L2) must not contain runtime cwd/date/environment metadata.
@@ -1111,7 +1111,7 @@ describe("Sovereign @duya/agent-coding actor", () => {
       kind: "done",
       ok: true,
       output: { child_actor_id: "act_sub_1", task_id: expect.stringMatching(/^task_/),
-        role: "reviewer", mode: "one_shot", harnessTemplate: "duya-coding" },
+        role: "reviewer", mode: "one_shot", taskBrief: "audit tests", harnessTemplate: "duya-coding" },
     });
     expect(capturedSpec).toMatchObject({
       harnessTemplate: "duya-coding",

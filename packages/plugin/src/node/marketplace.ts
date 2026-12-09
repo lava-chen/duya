@@ -4,10 +4,11 @@ import { lstat, mkdir, mkdtemp, open, readFile, readdir, realpath, rename, rm, w
 import { dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { readWorkbenchUiDeclaration } from "../workbench-ui.js";
+import { splitSkillDocument } from "../skill-document.js";
 import { parsePluginManifest } from "../manifest.js";
 import {
   MarketplaceArtifactSchema, MarketplaceCatalogSchema, MarketplacePluginIdSchema, MarketplaceVersionSchema,
-  hostConnectorForPlugin, MAX_MARKETPLACE_INDEX, type MarketplaceArtifact, type MarketplaceCatalog, type MarketplacePort,
+  hostConnectorForPlugin, MAX_MARKETPLACE_INDEX, type MarketplaceArtifact, type MarketplaceCatalog, type MarketplacePort, type MarketplaceSkillsPort,
 } from "../marketplace.js";
 
 export const OFFICIAL_MARKETPLACE_URL = "https://raw.githubusercontent.com/duya-ai/duya-marketplace/main/marketplace-v3.json";
@@ -83,7 +84,7 @@ async function readSmallJson(path: string) {
   } catch { return undefined; }
 }
 
-export function createMarketplaceService(options: { dataDir: string; catalogUrl?: string; catalogFile?: string; fetch?: typeof fetch }): MarketplacePort {
+export function createMarketplaceService(options: { dataDir: string; catalogUrl?: string; catalogFile?: string; fetch?: typeof fetch }): MarketplacePort & MarketplaceSkillsPort {
   const plugins = join(resolve(options.dataDir), "plugins");
   const configuredUrl = options.catalogUrl ?? (process.env.DUYA_MARKETPLACE_CATALOG_URL?.trim() || OFFICIAL_MARKETPLACE_URL);
   const catalogFile = options.catalogFile ?? (options.catalogUrl === undefined ? process.env.DUYA_MARKETPLACE_CATALOG_FILE?.trim() : undefined);
@@ -199,7 +200,41 @@ export function createMarketplaceService(options: { dataDir: string; catalogUrl?
     const artifact = MarketplaceArtifactSchema.parse(json(bytes));
     return { artifact, manifest: validateManifest(artifact, listing) };
   }
+  async function skillEntries(inputId: string, inputVersion: string) {
+    const id = MarketplacePluginIdSchema.parse(inputId);
+    const version = MarketplaceVersionSchema.parse(inputVersion);
+    const index = await load();
+    const listing = index.plugins.find(item => item.id === id && item.version === version);
+    if (listing?.availability !== "installable") return fail("This version is not available for preview");
+    const { artifact, manifest } = await readArtifact(listing);
+    const entries = new Map<string, MarketplaceArtifact["files"][number]>();
+    if (manifest.assets?.skillsDir === "skills") for (const file of artifact.files) {
+      const name = /^skills\/([A-Za-z0-9_-]+)\/SKILL\.md$/u.exec(file.path)?.[1];
+      if (name && file.bytes > 0 && file.bytes <= 65536) entries.set(name, file);
+    }
+    return entries;
+  }
+  async function readSkillEntry(entry: MarketplaceArtifact["files"][number]) {
+    const data = await download(new URL(entry.source, base), 65536, entry.bytes);
+    if (sha256(data) !== entry.sha256) fail("Marketplace file checksum mismatch");
+    return readUtf8.decode(data);
+  }
   return {
+    async listSkills(id, version, offset = 0) {
+      if (!Number.isSafeInteger(offset) || offset < 0 || offset > 512) return fail("Invalid Marketplace skill offset");
+      const entries = [...await skillEntries(id, version)].sort(([a], [b]) => a.localeCompare(b, "en"));
+      const items = await Promise.all(entries.slice(offset, offset + 5).map(async ([key, entry]) => {
+        const { name, description } = splitSkillDocument(await readSkillEntry(entry));
+        return { key, name: name?.slice(0, 120) || key, description: description?.replace(/\s+/gu, " ").slice(0, 500) ?? "" };
+      }));
+      return { items, total: entries.length };
+    },
+    async readSkill(id, version, skill) {
+      if (typeof skill !== "string" || !/^[A-Za-z0-9_-]{1,220}$/u.test(skill)) return fail("Invalid Marketplace skill");
+      const entry = (await skillEntries(id, version)).get(skill);
+      if (!entry) return fail("Unknown Marketplace skill");
+      return readSkillEntry(entry);
+    },
     async list() {
       const index = await loadForBrowsing();
       return Promise.all(index.plugins.map(async item => {

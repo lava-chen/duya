@@ -201,6 +201,15 @@ export function validateGardenerPatch(input: ValidatePatchInput): ValidatePatchR
     return { accepted: false, reason: syntax.reason };
   }
 
+  if (patch.edits.some(edit => edit.category === "expression")) {
+    const [edit] = patch.edits;
+    if (patch.tier !== "L2_MARGIN" || patch.edits.length !== 1 || !edit.expected_text.trim() ||
+        !edit.replacement.trim() || edit.expected_text.length > 256 || edit.replacement.length > 256 ||
+        /[\r\n]/.test(edit.expected_text + edit.replacement)) {
+      return { accepted: false, reason: "Expression rewrites require explicit review of one bounded span" };
+    }
+    return { accepted: true, effectiveTier: "L2_MARGIN", patchedText: applied.text };
+  }
   const diff = evaluateDiffGuard(currentBlockText, applied.text);
   if (diff.decision === "REJECT") {
     return { accepted: false, reason: diff.reason };

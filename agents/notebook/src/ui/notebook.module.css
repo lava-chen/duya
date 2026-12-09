@@ -362,6 +362,16 @@
     color: var(--duya-text-secondary);
   }
 
+  .marginRewrite {
+    margin: 0;
+    border-inline-start: 2px solid var(--duya-accent);
+    padding-inline-start: var(--duya-space-2);
+    color: var(--duya-text-primary);
+    font-size: var(--duya-type-meta-size);
+    line-height: 1.5;
+    overflow-wrap: anywhere;
+  }
+
   .marginCardActions {
     display: flex;
     justify-content: flex-end;
@@ -620,7 +630,7 @@
   .outlineCard { position: absolute; inset: 0 auto auto 0; min-inline-size: 11rem; max-inline-size: min(18rem, 70vw);
     max-block-size: min(55vh, 22rem); overflow: auto; margin: 0; padding: 4px; list-style: none;
     background: var(--duya-bg-elevated); border: 1px solid var(--duya-border-subtle); border-radius: var(--duya-radius-item);
-    box-shadow: 0 6px 18px #0003; }
+    box-shadow: var(--duya-menu-shadow); }
   .outlineCard[hidden] { display: none; }
   .outlineCard button { display: block; inline-size: 100%; min-inline-size: 0; border: 0; background: transparent; text-align: start;
     color: var(--duya-text-primary); cursor: pointer; font-size: var(--duya-type-meta-size); padding: 4px 8px;

@@ -20,20 +20,27 @@ const MAX_LOG_BYTES: usize = 64 * 1024;
 const MAX_LOG_CHUNKS: usize = 256;
 const CHUNKS_PER_PAGE: usize = 16;
 const MAX_FINISHED_LOGS: usize = 32;
+const LOG_TTL: Duration = Duration::from_secs(24 * 60 * 60);
 const MAX_LOG_FILE_BYTES: u64 = 512 * 1024;
 
 type JobLog = Arc<SyncMutex<LogState>>;
 
 #[derive(Default)]
-pub(super) struct FinishedJobLogs(SyncMutex<VecDeque<(String, JobLog)>>);
+pub(super) struct FinishedJobLogs(SyncMutex<VecDeque<(String, Instant, JobLog)>>);
 
 impl FinishedJobLogs {
     fn insert(&self, job_id: String, log: JobLog) {
         let mut logs = self.0.lock().expect("job log cache lock");
-        logs.push_back((job_id, log));
+        logs.retain(|(_, finished, _)| finished.elapsed() < LOG_TTL);
+        logs.push_back((job_id, Instant::now(), log));
         if logs.len() > MAX_FINISHED_LOGS {
             logs.pop_front();
         }
+    }
+
+    fn prune(&self) {
+        self.0.lock().expect("job log cache lock")
+            .retain(|(_, finished, _)| finished.elapsed() < LOG_TTL);
     }
 
     fn get(&self, job_id: &str) -> Option<JobLog> {
@@ -41,7 +48,7 @@ impl FinishedJobLogs {
             .lock()
             .expect("job log cache lock")
             .iter()
-            .find_map(|(id, log)| (id == job_id).then(|| Arc::clone(log)))
+            .find_map(|(id, finished, log)| (id == job_id && finished.elapsed() < LOG_TTL).then(|| Arc::clone(log)))
     }
 }
 
@@ -159,6 +166,7 @@ struct StoredLog {
 impl StoredLog {
     fn read(dir: &Path, job_id: &str) -> Option<LogState> {
         let file = std::fs::File::open(dir.join(format!("{job_id}.json"))).ok()?;
+        if expired_log(&file.metadata().ok()?) { return None; }
         let mut bytes = Vec::new();
         file.take(MAX_LOG_FILE_BYTES + 1)
             .read_to_end(&mut bytes)
@@ -201,25 +209,57 @@ impl StoredLog {
             let _ = std::fs::remove_file(&temp);
         }
         result?;
-        let mut logs = std::fs::read_dir(dir)?
-            .filter_map(Result::ok)
-            .filter_map(|entry| {
-                let name = entry.file_name().into_string().ok()?;
-                let id = name.strip_prefix("job_")?.strip_suffix(".json")?;
-                (id.len() == 26 && id.parse::<Ulid>().is_ok()).then(|| entry.path())
-            })
-            .collect::<Vec<_>>();
-        // Generated IDs are ULIDs, so descending names retain recent launches.
-        logs.sort_unstable();
-        let expired = logs.len().saturating_sub(MAX_FINISHED_LOGS);
-        for path in logs.into_iter().take(expired) {
-            if let Err(error) = std::fs::remove_file(path)
-                && error.kind() != std::io::ErrorKind::NotFound
-            {
-                return Err(error);
+        prune_log_directory(dir)
+    }
+}
+
+fn expired_log(metadata: &std::fs::Metadata) -> bool {
+    metadata.modified().ok().and_then(|time| time.elapsed().ok()).is_some_and(|age| age >= LOG_TTL)
+}
+
+fn prune_log_directory(dir: &Path) -> std::io::Result<()> {
+    let entries = match std::fs::read_dir(dir) {
+        Ok(entries) => entries,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(e) => return Err(e),
+    };
+    let remove = |path: &Path| match std::fs::remove_file(path) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e),
+        _ => Ok(()),
+    };
+    let mut kept = Vec::new();
+    for entry in entries.filter_map(Result::ok) {
+        let name = entry.file_name();
+        let Some((id, ext)) = name.to_str().and_then(|name| name.strip_prefix("job_")).and_then(|name| name.rsplit_once('.')) else { continue };
+        if id.len() != 26 || id.parse::<Ulid>().is_err() || !matches!(ext, "json" | "tmp") {
+            continue;
+        }
+        let Ok(metadata) = entry.metadata() else { continue };
+        if !metadata.is_file() { continue; }
+        if expired_log(&metadata) {
+            remove(&entry.path())?;
+        } else if ext == "json" {
+            kept.push((metadata.modified().ok(), entry.path()));
+        }
+    }
+    kept.sort_unstable();
+    let excess = kept.len().saturating_sub(MAX_FINISHED_LOGS);
+    for (_, path) in kept.into_iter().take(excess) {
+        remove(&path)?;
+    }
+    std::fs::File::open(dir)?.sync_all()
+}
+
+impl KernelHost {
+    pub(super) async fn prune_process_logs(&self) {
+        self.finished_process_logs.prune();
+        if let Some(dir) = self.config.process_job_log_dir.clone() {
+            match tokio::task::spawn_blocking(move || prune_log_directory(&dir)).await {
+                Ok(Ok(())) => {}
+                Ok(Err(error)) => warn!(%error, "could not prune process output"),
+                Err(error) => warn!(%error, "process output cleanup did not complete"),
             }
         }
-        std::fs::File::open(dir)?.sync_all()
     }
 }
 
@@ -296,11 +336,11 @@ fn bounded_result(mut output: JsonValue) -> JsonValue {
         if let Some(text) = output[key].as_str()
             && text.len() > MAX_MAILBOX_OUTPUT_BYTES
         {
-            let mut end = MAX_MAILBOX_OUTPUT_BYTES;
-            while !text.is_char_boundary(end) {
-                end -= 1;
+            let mut start = text.len() - MAX_MAILBOX_OUTPUT_BYTES;
+            while !text.is_char_boundary(start) {
+                start += 1;
             }
-            output[key] = json!(&text[..end]);
+            output[key] = json!(&text[start..]);
             truncated = true;
         }
     }
@@ -337,7 +377,6 @@ struct ProcessExecution {
     cancel: CancellationToken,
     log: JobLog,
     deadline: Option<TimestampMs>,
-    include_terminal_output: bool,
 }
 
 impl KernelHost {
@@ -427,7 +466,7 @@ impl KernelHost {
             if let Some(error) = outcome.get("error") {
                 response["error"] = error.clone();
             }
-            if outcome["truncated"] == json!(true) {
+            if outcome["truncated"] == json!(true) || outcome["result"]["output_incomplete"] == json!(true) {
                 response["truncated"] = json!(true);
             }
         }
@@ -610,7 +649,6 @@ impl KernelHost {
             cancel: cancel.clone(),
             log: Arc::clone(&log),
             deadline,
-            include_terminal_output: !launch.detached,
         };
         let usage = UsageTotals {
             invocations: 1,
@@ -732,16 +770,12 @@ impl KernelHost {
                 };
                 let result = ProcessRunResult {
                     exit_code: outcome.exit_code,
-                    stdout: if execution.include_terminal_output {
-                        outcome.stdout
-                    } else {
-                        String::new()
-                    },
-                    stderr: if execution.include_terminal_output {
-                        outcome.stderr
-                    } else {
-                        String::new()
-                    },
+                    stdout: outcome.stdout,
+                    stderr: outcome.stderr,
+                    stdout_omitted_bytes: outcome.stdout_omitted_bytes,
+                    stderr_omitted_bytes: outcome.stderr_omitted_bytes,
+                    output_truncated: outcome.stdout_omitted_bytes > 0 || outcome.stderr_omitted_bytes > 0,
+                    output_incomplete: outcome.output_incomplete,
                     timed_out: outcome.timed_out,
                     sandboxed: outcome.sandbox.sandboxed,
                     duration_ms: outcome.duration_ms,
@@ -845,6 +879,26 @@ mod tests {
         assert_eq!((page.len(), cursor, gap), (1, 2, false));
         assert_eq!(page[0].text, "second");
         std::fs::remove_dir_all(temp_dir).unwrap();
+    }
+
+    #[test]
+    fn expired_retained_output_and_orphan_temp_are_deleted() {
+        let dir = std::env::temp_dir().join(format!("duya-log-expired-{}", Ulid::new()));
+        std::fs::create_dir(&dir).unwrap();
+        let id = format!("job_{}", Ulid::new());
+        let json = dir.join(format!("{id}.json"));
+        let partial = dir.join(format!("{id}.tmp"));
+        let unrelated = dir.join("keep");
+        for path in [&json, &partial, &unrelated] {
+            let file = std::fs::File::create(path).unwrap();
+            file.set_times(std::fs::FileTimes::new().set_modified(
+                SystemTime::now() - LOG_TTL - Duration::from_secs(60),
+            )).unwrap();
+        }
+        assert!(StoredLog::read(&dir, &id).is_none());
+        prune_log_directory(&dir).unwrap();
+        assert!(!json.exists() && !partial.exists() && unrelated.exists());
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

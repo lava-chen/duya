@@ -13,11 +13,11 @@ use std::sync::Arc;
 use std::task::{Context, Poll};
 use std::time::{Duration, Instant};
 
-use serde_json::json;
-use tokio::io::{AsyncRead, AsyncReadExt, AsyncWriteExt, ReadBuf};
-use tokio::sync::mpsc;
+use tokio::io::{AsyncRead, AsyncWriteExt, ReadBuf};
+use tokio_util::sync::CancellationToken;
+use kernel_environment::process_output::{capture_pipe, drain_process_output};
 
-use duya_protocol::{EnvironmentSpec, JsonValue, KernelError, KernelErrorCode, NetworkAccess};
+use duya_protocol::{EnvironmentSpec, KernelError, KernelErrorCode, NetworkAccess};
 use kernel_environment::{
     BoxFuture, EffectivePolicy, Environment, EnvironmentCapabilities, EnvironmentProvider,
     ProcessIo, ProcessOutcome, ProcessRequest, ProcessSandboxInfo, SandboxBackend,
@@ -26,8 +26,6 @@ use kernel_environment::{
 
 pub use bwrap::{BwrapBackend, find_bwrap_binary};
 pub use scratch::{ActorScratch, ScratchManager};
-
-const MAX_OUTPUT_BYTES: usize = 1024 * 1024;
 
 #[cfg(target_os = "linux")]
 fn egress_entropy_error(error: std::io::Error) -> KernelError {
@@ -177,15 +175,9 @@ impl Environment for LocalEnvironment {
                 None
             };
 
-            let observes_job = io.observe_output.is_some();
-            let observe_stdout = io.observe_output.clone();
-            let observe_stderr = io.observe_output;
-            let out_task = tokio::spawn(async move {
-                read_pipe(stdout_pipe, "stdout", delta_tx_out, observe_stdout).await
-            });
-            let err_task = tokio::spawn(async move {
-                read_pipe(stderr_pipe, "stderr", delta_tx_err, observe_stderr).await
-            });
+            let capture_stop = CancellationToken::new();
+            let out_task = tokio::spawn(capture_pipe(stdout_pipe, "stdout", delta_tx_out, io.observe_output.clone(), capture_stop.clone()));
+            let err_task = tokio::spawn(capture_pipe(stderr_pipe, "stderr", delta_tx_err, io.observe_output, capture_stop.clone()));
 
             let effective_timeout = req.timeout_ms.unwrap_or(60_000);
             let sleep = tokio::time::sleep(Duration::from_millis(effective_timeout));
@@ -198,12 +190,8 @@ impl Environment for LocalEnvironment {
                 }
                 _ = io.cancel.cancelled() => {
                     let _ = child.kill().await;
-                    if observes_job {
-                        out_task.abort();
-                        err_task.abort();
-                        let _ = out_task.await;
-                        let _ = err_task.await;
-                    }
+                    capture_stop.cancel();
+                    let _ = tokio::join!(out_task, err_task);
                     return Err(KernelError::new(KernelErrorCode::Cancelled, "process cancelled"));
                 }
                 _ = &mut sleep => {
@@ -212,14 +200,16 @@ impl Environment for LocalEnvironment {
                 }
             };
 
-            let stdout = out_task.await.unwrap_or_default();
-            let stderr = err_task.await.unwrap_or_default();
+            let (stdout, stderr) = drain_process_output(out_task, err_task, capture_stop).await;
             let duration_ms = start.elapsed().as_millis() as u64;
 
             Ok(ProcessOutcome {
                 exit_code,
-                stdout,
-                stderr,
+                stdout: stdout.text,
+                stderr: stderr.text,
+                stdout_omitted_bytes: stdout.omitted_bytes,
+                stderr_omitted_bytes: stderr.omitted_bytes,
+                output_incomplete: stdout.incomplete || stderr.incomplete,
                 timed_out,
                 duration_ms,
                 sandbox: ProcessSandboxInfo {
@@ -311,39 +301,6 @@ impl EnvironmentProvider for LocalEnvironmentProvider {
             }
         })
     }
-}
-
-async fn read_pipe(
-    pipe: Option<ChildPipe>,
-    stream_name: &'static str,
-    delta_tx: Option<mpsc::UnboundedSender<JsonValue>>,
-    observe_output: Option<kernel_environment::ProcessOutputObserver>,
-) -> String {
-    let Some(mut p) = pipe else {
-        return String::new();
-    };
-    let mut collected = Vec::new();
-    let mut buf = [0u8; 4096];
-    loop {
-        match p.read(&mut buf).await {
-            Ok(0) | Err(_) => break,
-            Ok(n) => {
-                let chunk = &buf[..n];
-                if let Some(observe) = &observe_output {
-                    observe(stream_name, chunk);
-                }
-                if let Some(tx) = &delta_tx {
-                    let text = String::from_utf8_lossy(chunk).to_string();
-                    let _ = tx.send(json!({ "stream": stream_name, "chunk": text }));
-                }
-                if collected.len() < MAX_OUTPUT_BYTES {
-                    let take = n.min(MAX_OUTPUT_BYTES - collected.len());
-                    collected.extend_from_slice(&chunk[..take]);
-                }
-            }
-        }
-    }
-    String::from_utf8_lossy(&collected).to_string()
 }
 
 enum ChildPipe {

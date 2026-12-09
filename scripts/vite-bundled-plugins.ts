@@ -39,9 +39,9 @@ export function bundledUiPlugins(root: string, target: "desktop" | "web"): Plugi
         const index = entries.length;
         if (icon) imports.push(`import icon${index} from ${JSON.stringify(icon.replaceAll("\\", "/") + "?inline")};`);
         const metadata = {
-          id: manifest.id, name: manifest.name, description: manifest.description,
+          id: manifest.id, name: manifest.name, description: manifest.description, version: manifest.version,
           agent: manifest.agent && { harnessName: manifest.agent.harnessName ?? manifest.agent.name },
-          contributes: { ui: { icon: ui.icon } },
+          contributes: { ui: { icon: ui.icon, settingsOnly: ui.settingsOnly } },
         };
         entries.push(`{
           manifest: ${JSON.stringify(metadata)},

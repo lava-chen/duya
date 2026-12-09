@@ -1,3 +1,4 @@
+import { displayViewImageResult, VIEW_IMAGE_TOOL } from "../../../presentation/index.js";
 import React from "react";
 import type { SessionSummary } from "@duya/plugin/session";
 import type { SessionProjection } from "../../../presentation/projection";
@@ -71,8 +72,8 @@ function SessionDetails({ projection, ctx }: { projection: SessionProjection; ct
       {processes.length ? processes.map((process) => <details key={process.callId}><summary>{process.callId} · Running</summary><pre className="whitespace-pre-wrap break-words">{process.stdout}{process.stderr}</pre></details>) : <p className="text-[var(--muted)]">None</p>}
     </section>
     <section><h3 className="font-medium">Tool calls</h3>
-      {calls.map((call) => { const result = results.get(call.id); return <details key={call.id}><summary>{call.name} · {result ? result.ok === true ? "OK" : result.ok === false ? "Error" : "Unknown" : "Pending"}</summary><div>Input</div><pre className="whitespace-pre-wrap break-words">{JSON.stringify(call.input, null, 2)}</pre>{result && <><div>Output</div><pre className="whitespace-pre-wrap break-words">{JSON.stringify(result.error ?? result.output, null, 2)}</pre></>}</details>; })}
-      {orphanResults.map(([id, result]) => <details key={id}><summary>{typeof result.toolName === "string" ? result.toolName : id} · {result.ok === true ? "OK" : result.ok === false ? "Error" : "Unknown"}</summary><pre className="whitespace-pre-wrap break-words">{JSON.stringify(result.error ?? result.output, null, 2)}</pre></details>)}
+      {calls.map((call) => { const result = results.get(call.id); return <details key={call.id}><summary>{call.name} · {result ? result.ok === true ? "OK" : result.ok === false ? "Error" : "Unknown" : "Pending"}</summary><div>Input</div><pre className="whitespace-pre-wrap break-words">{JSON.stringify(call.input, null, 2)}</pre>{result && <><div>Output</div><pre className="whitespace-pre-wrap break-words">{JSON.stringify(result.error ?? (result.toolName === VIEW_IMAGE_TOOL ? displayViewImageResult(result.output) : result.output), null, 2)}</pre></>}</details>; })}
+      {orphanResults.map(([id, result]) => <details key={id}><summary>{typeof result.toolName === "string" ? result.toolName : id} · {result.ok === true ? "OK" : result.ok === false ? "Error" : "Unknown"}</summary><pre className="whitespace-pre-wrap break-words">{JSON.stringify(result.error ?? (result.toolName === VIEW_IMAGE_TOOL ? displayViewImageResult(result.output) : result.output), null, 2)}</pre></details>)}
       {liveCalls.map((call) => <details key={call.id}><summary>{call.name} · Running</summary><pre className="whitespace-pre-wrap break-words">{call.argsText}</pre></details>)}
       {!calls.length && !orphanResults.length && !liveCalls.length && <p className="text-[var(--muted)]">None</p>}
     </section>

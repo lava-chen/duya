@@ -1,0 +1,90 @@
+@layer duya.host {
+  .duya-dialog.duya-skill-detail {
+    --duya-dialog-width: 46rem;
+    --duya-dialog-pad: clamp(1rem, 2.5vw, 1.5rem);
+    background: var(--duya-bg-elevated);
+    max-block-size: min(88dvh, 56rem);
+  }
+  .duya-skill-detail::backdrop { background: color-mix(in srgb, var(--duya-scrim) 70%, transparent); }
+
+  .duya-skill-detail .duya-dialog-header {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    row-gap: var(--duya-space-3);
+    margin-block-end: var(--duya-space-1);
+  }
+
+  .duya-skill-emblem {
+    grid-area: 1 / 1;
+    display: grid;
+    place-items: center;
+    inline-size: 2.5rem;
+    block-size: 2.5rem;
+    border-radius: var(--duya-radius-pill);
+    border: 1px solid var(--duya-border-subtle);
+    color: var(--duya-text-secondary);
+  }
+
+  .duya-skill-detail .duya-dialog-header h2 {
+    grid-area: 2 / 1 / 3 / -1;
+    font-size: 1.32em;
+    font-weight: 650;
+    line-height: 1.27;
+    overflow-wrap: anywhere;
+  }
+
+  .duya-skill-detail .duya-dialog-header h2::after {
+    content: " Skill" / "";
+    color: var(--duya-text-secondary);
+    font-weight: 400;
+  }
+
+  .duya-skill-detail--zh .duya-dialog-header h2::after { content: " 技能" / ""; }
+
+  .duya-skill-controls {
+    grid-area: 1 / 2;
+    display: flex;
+    align-items: center;
+    gap: var(--duya-space-1);
+  }
+
+  .duya-skill-description {
+    color: var(--duya-text-secondary);
+    margin: 0;
+    max-block-size: min(17rem, 29dvh);
+    overflow: auto;
+    line-height: 1.55;
+    white-space: pre-line;
+    overflow-wrap: anywhere;
+  }
+
+  .duya-skill-instructions {
+    margin-block-start: var(--duya-space-4);
+    min-block-size: min(7rem, 16dvh);
+    max-block-size: min(38dvh, 22rem);
+    overflow: auto;
+    overscroll-behavior: contain;
+    user-select: text;
+    background: color-mix(in srgb, var(--duya-bg-canvas) 78%, var(--duya-bg-surface));
+    border: 1px solid var(--duya-border-subtle);
+    border-radius: var(--duya-radius-md);
+    padding: var(--duya-space-3) var(--duya-space-4);
+    font-size: .94em;
+  }
+
+  .duya-skill-detail .duya-hub-dialog-actions { align-items: center; }
+  .duya-skill-detail .duya-skill-uninstall {
+    margin-inline-end: auto;
+    border: 0;
+    border-radius: var(--duya-radius-pill);
+    color: var(--duya-danger);
+    background: color-mix(in srgb, var(--duya-danger) 14%, transparent);
+  }
+  .duya-skill-detail .duya-skill-uninstall:not(:disabled):hover {
+    background: color-mix(in srgb, var(--duya-danger) 22%, transparent);
+  }
+  .duya-skill-detail .duya-skill-try {
+    min-block-size: 2rem;
+    font-size: .94em;
+  }
+}

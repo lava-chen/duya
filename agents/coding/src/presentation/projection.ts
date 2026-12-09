@@ -65,6 +65,7 @@ export interface SessionProjection extends KernelSessionProjection {
   notifications: ReadonlyArray<SessionNotification>;
   nextNotifySeq: number;
   pendingInteraction: PendingInteraction | null;
+  backgroundInteraction?: PendingInteraction | null;
 }
 
 export function isSessionRunning(proj: SessionProjection): boolean {
@@ -224,7 +225,7 @@ function applyEntriesSynced(
     .find(entry => entry.kind === "coding.turn_state" && isCodingTurnState(entry.data));
   const turn = turnEntry && isCodingTurnState(turnEntry.data) ? turnEntry.data : undefined;
   for (const entry of reply.entries) {
-    if (isInteractionRequestedEntry(entry.data)) {
+    if (isInteractionRequestedEntry(entry.data) && entry.data.background !== true) {
       nextInteraction = {
         id: entry.data.id,
         uiKind: entry.data.uiKind,
@@ -246,11 +247,28 @@ function applyEntriesSynced(
     }
   }
 
+  let backgroundInteraction = state.backgroundInteraction ?? null;
+  const latestBackground = [...merged].reverse().find(({ actor_id, data }) => {
+    if (actor_id !== state.actorId || !data || typeof data !== "object" || Array.isArray(data)) return false;
+    return data.background === true && (data.kind === "interaction.requested" || data.kind === "interaction.resolved");
+  });
+  if (latestBackground) {
+    const data = latestBackground.data;
+    backgroundInteraction = isInteractionRequestedEntry(data) ? {
+      id: data.id, uiKind: data.uiKind, assistantEntryId: data.assistantEntryId ?? "",
+      toolCallId: data.toolCallId, toolName: data.toolName, payload: data.payload, background: true,
+    } : null;
+  }
+
   const context = latestRequestContext(merged);
+  const base = reply.cp_seq >= state.cpSeq ? reply.base_entry_id : state.baseEntryId;
+  const first = merged[0];
   return {
     ...state,
     cpSeq: Math.max(state.cpSeq, reply.cp_seq),
     headEntryId: reply.head_entry_id ?? state.headEntryId,
+    baseEntryId: base,
+    hasOlderEntries: Boolean(first?.parent_id && first.entry_id !== base),
     actorLastEntrySeq: Math.max(state.actorLastEntrySeq, reply.actor_last_entry_seq),
     entries: merged,
     requestContext: context?.input === undefined ? undefined : {
@@ -258,6 +276,7 @@ function applyEntriesSynced(
     },
     ephemeralByCallId: nextEphemeral,
     pendingInteraction: nextInteraction,
+    backgroundInteraction,
     ...(turn ? { turnId: turn.turnId, turnStatus: turn.status, durableTurnSeen: true } : {}),
     ...(nextInteraction !== null ? { running: false } : {}),
   };
@@ -438,6 +457,12 @@ function reduceProjection(
       return applyEphemeral(state, action.push);
     case "entries_synced":
       return applyEntriesSynced(state, action.reply);
+    case "older_entries_synced": {
+      const ids = new Set(state.entries.map(entry => entry.entry_id));
+      // Older entries are only for presentation, never replay live interaction state.
+      return { ...state, hasOlderEntries: action.hasOlderEntries,
+        entries: [...action.entries.filter(entry => !ids.has(entry.entry_id)), ...state.entries] };
+    }
     case "journal_event":
       return applyJournalEvent(state, action.event);
     case "traps_synced":
@@ -477,7 +502,7 @@ export function codingSessionActivity(proj: SessionProjection): "running" | "wai
 export const codingPresentation: SessionPresentation<SessionProjection> = {
   initialize: createInitialProjection,
   reduce: reduceSessionProjection,
-  keepAlive: state => isSessionRunning(state) || state.pendingInteraction !== null,
+  keepAlive: state => isSessionRunning(state) || state.pendingInteraction !== null || !!state.backgroundInteraction,
   interactionPayload(id, value, cancelled) {
     return { kind: "interaction_response", id, value, ...(cancelled ? { cancelled: true } : {}) };
   },

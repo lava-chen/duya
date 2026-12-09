@@ -44,3 +44,48 @@ it("restores an installed Harness instead of showing the Hub", async () => {
   await waitFor(() => expect(fallback.container.querySelector("[data-duya-shell]")).toHaveAttribute("data-active-plugin", "a"));
   expect(localStorage.getItem("duya.lastHarness")).toBe("a");
 });
+
+it("opens selected plug-in settings without switching workbenches and persists its enable switch", async () => {
+  vi.stubGlobal("matchMedia", vi.fn(() => ({ matches: false, addEventListener() {}, removeEventListener() {} })));
+  localStorage.setItem("duya.lastHarness", "coding");
+  let disabled: string[] = [];
+  const call = vi.fn(async (operation: string, params?: { id?: string; enabled?: boolean }) => {
+    if (operation === "config.plugins.preferences") return { disabled };
+    if (operation === "config.plugins.toggle") {
+      disabled = params?.enabled ? [] : [params!.id!];
+      return [];
+    }
+    return [];
+  });
+  const plugins = [
+    { id: "coding", name: "Coding" }, { id: "notebook", name: "Notebook" },
+  ].map(({ id, name }) => ({
+    manifest: { id, name, version: "0.1.0", agent: { harnessName: id } },
+    load: vi.fn(async () => ({
+      id, name, View: () => <p>{name} workbench</p>,
+      SettingsView: () => <p>{name} preferences</p>,
+    })),
+  }));
+  const connect: React.ComponentProps<typeof ProductHost>["connect"] = async () => ({
+    mode: "embedded", address: "fixture", kernel: { call, close: vi.fn() } as never,
+  });
+  render(<ProductHost target="desktop" connect={connect} bridge={{ openExternal: vi.fn() }} bundledPlugins={plugins} />);
+  await screen.findByText("Coding workbench");
+  fireEvent.click(screen.getByRole("button", { name: "Switch Harness" }));
+  fireEvent.click(await screen.findByRole("menuitem", { name: "Plugin Hub" }));
+  expect(screen.queryByText("Coding preferences")).toBeNull();
+  fireEvent.click(await screen.findByRole("button", { name: /Details for Notebook/ }));
+  expect(await screen.findByRole("heading", { name: "Notebook", level: 1 })).toBeTruthy();
+  expect(screen.queryByRole("dialog")).toBeNull();
+  expect(screen.getByText("0.1.0")).toBeTruthy();
+  expect(await screen.findByText("Notebook preferences")).toBeTruthy();
+  expect(screen.queryByText("Coding preferences")).toBeNull();
+  expect(screen.queryByText("Notebook workbench")).toBeNull();
+  expect(screen.getByText("Coding workbench")).toBeTruthy();
+  fireEvent.click(screen.getByRole("switch", { name: "Enable plug-in" }));
+  await waitFor(() => expect(screen.getByRole("switch", { name: "Enable plug-in" })).not.toBeChecked());
+  expect(call).toHaveBeenCalledWith("config.plugins.toggle", { id: "notebook", enabled: false, target: "desktop", bundled: true });
+  fireEvent.click(screen.getByRole("button", { name: "Back to plug-ins" }));
+  expect(screen.getByRole("heading", { name: "Plugin Hub" })).toBeTruthy();
+  expect(screen.queryByText("Notebook preferences")).toBeNull();
+});

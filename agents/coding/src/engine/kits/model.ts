@@ -17,6 +17,8 @@ export interface InvokeModelOptions {
   onDelta?: (data: JsonValue, chunkIndex: number) => void;
   /** Emit ephemeral `model.delta` events to `rt.emit()` while streaming. Default: true. */
   emitDeltas?: boolean;
+  /** Provider billing may have occurred before the Kernel observed a disconnect. */
+  requireReconciliation?: boolean;
 }
 
 export interface InvokeModelResult {
@@ -56,6 +58,7 @@ export async function invokeModel<TControl extends CommonControlState & Pick<Cod
       request as unknown as JsonValue,
       {
         idempotencyKey: options.idempotencyKey ?? null,
+        sideEffect: options.requireReconciliation ?? null,
         stream: options.stream ?? true,
         timeoutMs: options.timeoutMs ?? null,
         signal: options.signal ? AbortSignal.any([rt.abortSignal, options.signal]) : rt.abortSignal,

@@ -1,7 +1,7 @@
 import { expect, it } from "vitest";
 import type { ChannelMessage } from "@duya-ai/protocol";
 import type { CodingControlState } from "../../protocol.js";
-import { delegatedTask, readReceipt, recordSpawns, terminalResult, waitResult } from "./subagent-inbox.js";
+import { childReportEntry, delegatedTask, readReceipt, recordSpawns, terminalResult, waitResult } from "./subagent-inbox.js";
 
 const actorId = "act_01ARZ3NDEKTSV4RRFFQ69G5FAV";
 const msg = {
@@ -36,4 +36,18 @@ it("uses a bounded tool result rather than a synthetic user message", () => {
   });
   expect(delegatedTask({ ...msg, seq: 1, idempotency_key: "init:spawn", sender: { kind: "client", id: "client" } },
     { delegatedCodingTask: true })).toBe(false);
+});
+
+it("attributes the report to the verified child and exact assignment", () => {
+  const state = { childAgents: { [actorId]: {
+    taskId: "current", name: "Composer reviewer", taskBrief: "Check the picker", role: "reviewer", mode: "reusable",
+  } } } as unknown as CodingControlState;
+  const message = { ...msg, sender: { kind: "actor", id: actorId }, correlation_id: "current",
+    idempotency_key: "subagent-result:current",
+    payload: {kind:"coding.subagent_result", result: {task_id:"current", status:"completed",
+      summary:"Reviewed.", name:"Not the real sender", child_actor_id:"other"}} } as ChannelMessage;
+  expect(childReportEntry(message,state)).toMatchObject({ kind:"coding.subagent_report",
+    data:{child_actor_id:actorId, task_id:"current", name:"Composer reviewer", taskBrief:"Check the picker", summary:"Reviewed."}});
+  expect(childReportEntry({...message,correlation_id:"previous"},state)).toBeUndefined();
+  expect(childReportEntry({...message,sender:{kind:"actor",id:"other"}},state)).toBeUndefined();
 });

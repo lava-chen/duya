@@ -1,7 +1,9 @@
+import { CodingSettings } from "./coding-settings";
 import {CodingMcpServices,CodingMentionSources, codingWorkspaceSources} from "./workbench/mention-sources";
 import type { MentionBinding } from "@duya/plugin/session";
 import { McpInventoryContext } from "./workbench/context-usage";
 import "./workbench/workbench.css";
+import type { NewSessionModel } from "./workbench/runtime/models";
 import { CodingAttachmentDraftProvider, CodingAttachments, prepareCodingAttachments, uploadCodingAttachments, type CodingAttachmentDraft } from "./coding-attachments";
 import styles from "./coding-view.module.css";
 import { Dialog } from "@duya/ui/primitives";
@@ -11,7 +13,7 @@ import type { HostContext, AgentUiPlugin, HostLocalEnvironmentInput, HostLocalEn
 import { createBuiltinUiExtensions, type UiFileEntry } from "./views";
 import { activateUi, ModelCatalogProvider, UiExtensionProvider, UiShellHost } from "./workbench/runtime";
 import type { SessionHubPort } from "@duya/plugin/session";
-import { encodeCodingInput } from "../presentation/index.js";
+import { encodeCodingInput, selectSessionModelProfile, setSessionReasoningEffort, type CodingPlanInput } from "../presentation/index.js";
 import { NewChatContext } from "./new-chat-context";
 import { codingPresentation, type SessionProjection } from "../presentation/projection.js";
 import type { PolicyOverrides, SecurityProfile } from "@duya-ai/protocol";
@@ -74,6 +76,14 @@ function CodingView({ host }: { host: HostContext }) {
   const [presetId, setPresetId] = useState<string>();
   const selectedPreset = environmentPresets.find(preset => preset.id === presetId);
   const [newChatOpen, setNewChatOpen] = useState(false);
+  const [launchDraft, setLaunchDraft] = useState<{ id: string; text: string }>();
+  useEffect(() => {
+    const seed = host.newConversationDraft;
+    if (!seed || !host.canCreateLocalSessions) return;
+    setLaunchDraft({ id: seed.id, text: seed.text });
+    setNewChatOpen(true);
+    seed.acknowledge();
+  }, [host.newConversationDraft, host.canCreateLocalSessions]);
   const launch = useRef<{ signature: string; id: string } | undefined>(undefined);
   const [attempt, setAttempt] = useState(0);
   const creating = useRef(false);
@@ -143,7 +153,7 @@ function CodingView({ host }: { host: HostContext }) {
   }, [host.config?.attachments, host.sessions]);
   const attachmentPort = attachmentReady ? host.config?.attachments : undefined;
 
-  const create = useCallback(async (prompt: string, drafts: readonly CodingAttachmentDraft[] = [], mentions: readonly MentionBinding[] = []): Promise<boolean> => {
+  const create = useCallback(async (prompt: string, drafts: readonly CodingAttachmentDraft[] = [], mentions: readonly MentionBinding[] = [], model?: NewSessionModel, plan?: CodingPlanInput): Promise<boolean> => {
     if (!host.canCreateLocalSessions || !hub || creating.current || loadingConfig || (configFile && !sandboxConfig)) return false;
     creating.current = true;
     setPendingCreate(true);
@@ -173,7 +183,7 @@ function CodingView({ host }: { host: HostContext }) {
         };
       }
       // Retry the same submit without spawning a duplicate on a lost response.
-      const signature = JSON.stringify([environment, prompt, drafts.map(draft => draft.key), mentions]);
+      const signature = JSON.stringify([environment, prompt, drafts.map(draft => draft.key), mentions, model, plan]);
       if (launch.current?.signature !== signature) {
         launch.current = { signature, id: crypto.randomUUID() };
       }
@@ -190,9 +200,14 @@ function CodingView({ host }: { host: HostContext }) {
       });
       await hub.refreshSummaries();
       const handle = await hub.openOrFocus(created.actor_id);
+      if (model) {
+        await selectSessionModelProfile(handle, model.profileId);
+        if (model.effort !== "default") await setSessionReasoningEffort(handle, model.effort);
+      }
       const attachments = await uploadCodingAttachments(attachmentPort, created.actor_id, drafts, prepared, zh);
-      await handle.send(encodeCodingInput(prompt, { attachments, mentions }), `new-chat-send:${requestId}`);
+      await handle.send(encodeCodingInput(prompt, { attachments, mentions, plan }), `new-chat-send:${requestId}`);
       launch.current = undefined;
+      setLaunchDraft(undefined);
       setNewChatOpen(false);
       return true;
     } catch (cause) {
@@ -205,7 +220,7 @@ function CodingView({ host }: { host: HostContext }) {
   }, [host, hub, client, workspace, selectedPreset, profile, sandboxConfig, loadingConfig, configFile, chooseDirectory, zh, attachmentPort]);
 
   const openNew = useCallback(() => {
-    if (!creating.current) { setError(""); setNewChatOpen(true); }
+    if (!creating.current) { setError(""); setLaunchDraft(undefined); setNewChatOpen(true); }
   }, []);
 
   const chooseWorkspace = useCallback(() => {
@@ -253,6 +268,7 @@ function CodingView({ host }: { host: HostContext }) {
   const selectSession = async (actorId: string) => {
     if (!hub || creating.current) return;
     await hub.openOrFocus(actorId);
+    setLaunchDraft(undefined);
     setNewChatOpen(false);
     setError("");
   };
@@ -266,6 +282,7 @@ function CodingView({ host }: { host: HostContext }) {
           newChat={drafting ? {
             pending: pendingCreate || loadingConfig || Boolean(configFile && !sandboxConfig),
             submit: create,
+            initialDraft: launchDraft,
             mentionScope: JSON.stringify([workspace,selectedPreset?.id]),
             selectors: <NewChatContext zh={zh} workspace={workspace}
               recents={workspace ? [...new Set([workspace, ...recent])] : recent}
@@ -315,6 +332,6 @@ function CodingView({ host }: { host: HostContext }) {
   </WorkbenchSurface>;
 }
 
-export const codingUi: AgentUiPlugin = { id: manifest.id, name: manifest.name, shellMode: "compact", workbench: { points: codingWorkbenchPoints, themeTokens: true }, View: CodingView };
+export const codingUi: AgentUiPlugin = { id: manifest.id, name: manifest.name, shellMode: "compact", workbench: { points: codingWorkbenchPoints, themeTokens: true }, View: CodingView, SettingsView: CodingSettings };
 
 export default codingUi;

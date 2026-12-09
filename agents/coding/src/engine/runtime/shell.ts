@@ -294,13 +294,22 @@ export async function runHarnessShell<TControl extends CommonControlState>(
       return chainReversed;
     },
 
-    async drainInbox(predicate?: (msg: ChannelMessage) => boolean): Promise<ChannelMessage[]> {
+    async drainInbox(predicate?: (msg: ChannelMessage) => boolean, options?: { includeReady?: boolean }): Promise<ChannelMessage[]> {
       // Pull any queued high-priority steers from Kernel into local buffer first.
       const polled = await kernel.pollSteer();
       if (polled.length > 0) {
         pendingQueue.push(...polled);
       }
 
+      if (options?.includeReady && predicate && !pendingQueue.some(predicate)) {
+        // Bounded non-blocking probes. Preserve unmatched messages for normal dispatch.
+        for (let i = 0; i < 4; i++) {
+          const ready = await kernel.receive({ timeoutMs: 0 });
+          if (!ready) break;
+          pendingQueue.push(ready);
+          if (predicate(ready) || ready.priority !== "normal") break;
+        }
+      }
       if (!predicate) {
         return pendingQueue.splice(0, pendingQueue.length);
       }
@@ -588,6 +597,19 @@ export async function runHarnessShell<TControl extends CommonControlState>(
       if (steers.length > 0) {
         pendingQueue.push(...steers);
         continue;
+      }
+
+      if (strategy.hasIdleWork?.(rt) && strategy.runIdleWork) {
+        const inboxStillEmpty = async () => {
+          const steers = await kernel.pollSteer();
+          if (steers.length) pendingQueue.push(...steers);
+          const ready = await kernel.receive({ timeoutMs: 0 });
+          if (ready) pendingQueue.push(ready);
+          return pendingQueue.length === 0;
+        };
+        if (!await inboxStillEmpty()) continue;
+        const ran = await strategy.runIdleWork(rt, inboxStillEmpty);
+        if (ran || pendingQueue.length || exited) continue;
       }
 
       const msg = await kernel.receive({ timeoutMs: idleTimeoutMs });

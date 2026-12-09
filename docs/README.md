@@ -28,3 +28,5 @@ These docs describe the current source checkout. Use the [release history](relea
 - [Background jobs design](background-jobs-design.md): design history. For current user controls and limits, use the [task guide](coding-tasks.md).
 
 - [CLI installer and preview channel](cli-installer.md)
+
+- [Plug-in marketplace](plugin-marketplace.md): catalog, package format, desktop and TUI installation.

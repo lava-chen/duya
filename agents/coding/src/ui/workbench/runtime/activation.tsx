@@ -1,7 +1,11 @@
+import { isCodingModelContextEntryKind } from "../../../wire/model-context.js";
+import { readSubagentReportView, subagentTimelineEntries } from "../../../presentation/subagents.js";
+import { SubagentTaskCard } from "../../subagent-task-card";
+import { setCodingRawConversation, useCodingRawConversation } from "../../coding-settings";
 import type { MentionBinding } from "@duya/plugin/session";
 import { CodingAttachments, uploadCodingAttachments, type CodingAttachmentDraft } from "../../coding-attachments";
 import type { HostSidebar } from "@duya/ui";
-import { encodeCodingInput, sendAgentCommand } from "../../../presentation/index.js";
+import { encodeCodingInput, selectSessionModelProfile, sendAgentCommand, setSessionReasoningEffort } from "../../../presentation/index.js";
 import { MessageList } from "@duya/ui/agent";
 import { CODING_PROTOCOL_ID } from "../../../protocol.js";
 import { markdownWorkspaceFile } from "../workspace-file-path";
@@ -11,7 +15,6 @@ import React, {
   Fragment,
   useContext,
   useMemo,
-  useState,
   useSyncExternalStore,
   type ReactNode,
 } from "react";
@@ -80,6 +83,7 @@ export function UiExtensionProvider({ activated, locale = "en", children }: {
 export interface UiSessionTimelineProps {
   readonly workspace?: string | null;
   readonly openFile?: (path: string, line?: number) => void;
+  readonly openSubagent?: (actorId: string) => void;
   readonly projection: SessionProjection;
   readonly activated?: ActivatedUi;
   readonly theme?: UiThemeMode;
@@ -104,6 +108,7 @@ export function UiSessionTimeline({
   respondInteraction,
   workspace,
   openFile,
+  openSubagent,
 }: UiSessionTimelineProps) {
   const ctxActivated = useUiExtensionContext();
   const fallbackActivated = useMemo(
@@ -139,13 +144,14 @@ export function UiSessionTimeline({
 
   const groupedCoding = !rawMode && projection.protocol === CODING_PROTOCOL_ID;
   const durable = useMemo(
-    () => groupedCoding ? groupCodingTools(projection.entries) : null,
+    () => groupedCoding ? groupCodingTools(subagentTimelineEntries(projection.entries)) : null,
     [projection.entries, groupedCoding],
   );
 
   const ephemeral = Object.values(projection.ephemeralByCallId);
   const segments = durable ? appendStreamingTools(durable, ephemeral.filter(call => call.kind === "model"))
-    : projection.entries.map(entry => ({ kind: "entry" as const, entry, key: entry.entry_id }));
+    : projection.entries.filter(entry => !isCodingModelContextEntryKind(entry.kind))
+      .map(entry => ({ kind: "entry" as const, entry, key: entry.entry_id }));
 
   const aboveWidgets: ReactNode[] = [];
   const belowWidgets: ReactNode[] = [];
@@ -156,18 +162,31 @@ export function UiSessionTimeline({
     else aboveWidgets.push(node);
   }
 
+  const renderEntry = (entry: (typeof projection.entries)[number]) => {
+    if (groupedCoding && (entry.kind === "coding.subagent_report" || entry.kind === "coding.subagent_result")) {
+      const task = readSubagentReportView(entry);
+      if (task) return <SubagentTaskCard task={task} chinese={zh} inConversation
+        incoming={entry.kind === "coding.subagent_report"}
+        openSession={entry.kind === "coding.subagent_report" ? openSubagent : undefined} />;
+    }
+    return active.registry.resolveEntryNode(entry, renderCtx);
+  };
+
   return (
     <MessageList data-duya-timeline={projection.actorId}>
       {segments.map(segment => segment.kind === "entry"
-        ? <Fragment key={segment.key}>{active.registry.resolveEntryNode(segment.entry, renderCtx)}</Fragment>
+        ? <Fragment key={segment.key}>{renderEntry(segment.entry)}</Fragment>
         : segment.kind === "model" ? <Fragment key={segment.key}>{active.registry.resolveEphemeralNode(segment.stream, renderCtx)}</Fragment>
-        : <CodingToolGroup key={segment.key} rows={segment.rows} zh={zh} ctx={renderCtx} workspace={workspace} openFile={openFile} />)}
+        : <CodingToolGroup key={segment.key} rows={segment.rows} zh={zh} ctx={renderCtx} workspace={workspace} openFile={openFile} openSubagent={openSubagent} />)}
       {ephemeral.filter(eph => !groupedCoding || eph.kind !== "model").map((eph) =>
         active.registry.resolveEphemeralNode(eph, renderCtx),
       )}
       {aboveWidgets}
       {projection.pendingInteraction
-        ? active.registry.resolveInteractionNode(projection.pendingInteraction, renderCtx)
+        ? <Fragment key={projection.pendingInteraction.id}>{active.registry.resolveInteractionNode(projection.pendingInteraction, renderCtx)}</Fragment>
+        : null}
+      {projection.backgroundInteraction
+        ? <Fragment key={projection.backgroundInteraction.id}>{active.registry.resolveInteractionNode(projection.backgroundInteraction, renderCtx)}</Fragment>
         : null}
       {belowWidgets}
     </MessageList>
@@ -235,7 +254,7 @@ export function UiShellHost({
     [propActivated, ctxActivated],
   );
   const active = propActivated ?? ctxActivated ?? fallbackActivated!;
-  const [localRawMode, setLocalRawMode] = useState(false);
+  const localRawMode = useCodingRawConversation();
   const rawMode = propRawMode ?? localRawMode;
 
   const hubSnapshot = useSyncExternalStore(
@@ -301,6 +320,18 @@ export function UiShellHost({
         markdown: active.markdown,
         processJobSession: activeHandle?.actorId === projection?.actorId ? activeHandle ?? undefined : undefined,
         permissionSession: activeHandle?.actorId === projection?.actorId ? activeHandle ?? undefined : undefined,
+        onLoadOlderEntries: activeHandle?.actorId === projection?.actorId ? activeHandle?.loadOlderEntries : undefined,
+        onApprovePlan: activeHandle?.actorId === projection?.actorId && activeHandle
+          ? async (revision) => {
+              const prompt = zh ? "开始实施已批准的计划。" : "Implement the approved plan.";
+              await activeHandle.send(encodeCodingInput(prompt, { plan: { action: "approve", revision } }),
+                `coding-plan-approve:${revision}`);
+            }
+          : undefined,
+        onSetModelProfile: activeHandle?.actorId === projection?.actorId && activeHandle
+          ? profileId => selectSessionModelProfile(activeHandle, profileId) : undefined,
+        onSetThinkingLevel: activeHandle?.actorId === projection?.actorId && activeHandle
+          ? effort => setSessionReasoningEffort(activeHandle, effort) : undefined,
         onRunAgentCommand: activeHandle
           ? async (name, argument) => { await sendAgentCommand(activeHandle, name, argument); }
           : undefined,
@@ -315,7 +346,7 @@ export function UiShellHost({
             : undefined),
         onChooseWorkspace,
         hostActions,
-        onToggleRawMode: () => setLocalRawMode((v) => !v),
+        onToggleRawMode: propRawMode === undefined ? () => setCodingRawConversation(!rawMode) : undefined,
         onRespondInteraction: handleRespondInteraction,
       })}
     </>

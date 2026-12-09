@@ -8,6 +8,7 @@ This is the unprivileged, declarative pilot, not an SDK for executing third-part
 
 **Isolation and cleanup.** Views are regenerated as escaped, static iframe documents with an empty sandbox, no bridge, no scripts, no resource grants, and a restrictive child CSP. ProductHost never injects plugin CSS into the shell: theme contributions are filtered by the existing Design Token allowlist, only for an opted-in Harness, with plug-in IDs ordering precedence deterministically. Safe UI disables installed contributions. On session change each mount gets a fresh iframe; on disable, host/route change or failed load no old view is retained, and Coding closes any orphaned plug-in drawer. The inventory probe is bounded to the first 24 eligible IDs; each entry resolves independently so a slow load does not block a different plugin. This is not a production-scale discovery index.
 
+**Distribution.** The existing Marketplace installer can now atomically install a sandbox view and a read-only skill directory together, without adding a catalog kind. Such mixed packages require the static declaration and cannot add scripts/styles as declared assets, scopes, providers, or Worker/TUI contributions. Existing standalone sandbox packages and skill-only packs retain their existing behavior.
 
 **Verification.** From the repository root, build Desktop and Web, then run:
 
@@ -17,7 +18,7 @@ DUYA_SMOKE_WORKBENCH_EXTENSION=1 DUYA_SMOKE_WORKBENCH_WEB=1 \
 node apps/desktop/scripts/smoke-shell.mjs
 ```
 
-The fixture uses a temporary Kernel data directory. Electron and Chrome verify the same installed declaration, actual panel and sidebar text, sandbox attributes, and computed accent; Electron checks teardown and restoration of the original theme. Focused tests additionally cover malformed/permissioned declarations, a stale load completing after disable, session changes, independent load failures.
+The fixture uses a temporary Kernel data directory. Electron and Chrome verify the same installed declaration, actual panel and sidebar text, sandbox attributes, and computed accent; Electron checks teardown and restoration of the original theme. Focused tests additionally cover malformed/permissioned declarations, a stale load completing after disable, session changes, independent load failures, and atomic mixed installs.
 
 ## Consumer migration gates
 

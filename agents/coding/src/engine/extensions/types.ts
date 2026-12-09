@@ -152,7 +152,7 @@ export interface RuntimeHandle<TControl extends CommonControlState = CommonContr
    * Selectively drains unacked messages from the local pending inbox + Kernel steer queue
    * matching `predicate` (non-matching messages stay buffered and unacked).
    */
-  drainInbox(predicate?: (msg: ChannelMessage) => boolean): Promise<ChannelMessage[]>;
+  drainInbox(predicate?: (msg: ChannelMessage) => boolean, options?: { includeReady?: boolean }): Promise<ChannelMessage[]>;
 
   /** Backwards-compatible alias for `drainInbox((m) => m.priority === "steer")`. */
   drainSteers(): Promise<ChannelMessage[]>;
@@ -231,6 +231,8 @@ export interface ExecutionStrategy<TControl extends CommonControlState = CommonC
   onResume?(rt: RuntimeHandle<TControl>): Promise<void>;
   /** Finish optional, process-local work before the idle checkpoint releases the lease. */
   onBeforeIdlePark?(rt: RuntimeHandle<TControl>): Promise<void>;
+  hasIdleWork?(rt: RuntimeHandle<TControl>): boolean;
+  runIdleWork?(rt: RuntimeHandle<TControl>, inboxStillEmpty: () => Promise<boolean>): Promise<boolean>;
   /** Invoked on each channel message (`user_msg` / `steer` / `trap_resolved` / `child_exited` / custom). */
   onMessage(msg: ChannelMessage, rt: RuntimeHandle<TControl>): Promise<void>;
 }
@@ -304,6 +306,7 @@ export type ToolExecOutcome =
   | {
       kind: "suspend";
       reason: string;
+      background?: true;
       uiKind: string;
       id?: string;
       payload: JsonValue;
@@ -358,7 +361,21 @@ export interface HarnessExtension<TControl extends CommonControlState = CommonCo
   commands?: AgentCommand<TControl>[];
   tools?: ToolDefinition[];
   contextSlots?(ctx: ContextSlotInput<TControl>): Promise<ContextSlotPatch>;
+  /** A turn-scoped restriction; extensions can only narrow the registry. */
+  toolPolicy?(state: TControl): ((tool: ToolDefinition) => boolean) | undefined;
   hooks?: {
+    /** Suggest one internal continuation, not a synthetic user inbox message. */
+    hasIdleWork?(state: TControl): boolean;
+    nextIdleTurn?(rt: RuntimeHandle<TControl>, turnId: string): Promise<{
+      state: TControl;
+      entries?: DraftEntryInput[];
+      maxModelSteps: number;
+    } | undefined>;
+    /** Prepare state and entries for the same atomic commit as an authenticated user turn. */
+    admitUserInput?(message: ChannelMessage, state: TControl, rt: RuntimeHandle<TControl>): Promise<{
+      state: TControl;
+      entries?: DraftEntryInput[];
+    } | undefined>;
     beforeModelCall?(
       req: ModelCompleteRequest,
       rt: RuntimeHandle<TControl>,

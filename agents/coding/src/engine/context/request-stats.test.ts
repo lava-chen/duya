@@ -20,3 +20,23 @@ it("accounts for every estimated input token and only reports known model window
   expect(stats.messages + stats.system + stats.tools + stats.mcpTools).toBe(total);
   expect(captureRequestContext(request, resolveContextBudget(), total, undefined, () => false)).not.toHaveProperty("window");
 });
+
+it("attributes live context and attachments without double-counting request totals", () => {
+  const request: ModelCompleteRequest = {
+    system: [{ text: "Base\n\nRules\n\nSkills\n\nMemory\n\nExtension" }],
+    messages: [{ role: "user", content: [
+      { type: "text", text: "Inspect this" },
+      { type: "blob_ref", uri: "duya-attachment:test", mimeType: "text/plain", bytes: 12 },
+      { type: "text", text: "<coding_runtime_update>\nNew workspace notice\n</coding_runtime_update>" },
+    ] }],
+  };
+  const total = estimateRequestTokens(request);
+  const stats = captureRequestContext(request, resolveContextBudget(), total, undefined, () => false, [
+    { text: "Rules", category: "projectRules" }, { text: "Skills", category: "skills" },
+    { text: "Memory", category: "memory" }, { text: "Extension", category: "runtimeContext" },
+  ]);
+  for (const key of ["projectRules", "skills", "memory", "runtimeContext", "attachments", "conversation"] as const) {
+    expect(stats.breakdown?.[key]).toBeGreaterThan(0);
+  }
+  expect(Object.values(stats.breakdown!).reduce((sum, value) => sum + value, 0)).toBe(total);
+});

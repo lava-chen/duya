@@ -16,7 +16,7 @@ use kernel_core::{
     AcceptHelloOutcome, AcceptHelloParams, AdmitMessageOutcome, AdmitMessageParams,
     AutoWorkspaceApplyApproval, BeginEffectOutcome, BeginEffectParams, BootstrapSnapshot,
     CancelAlarmParams, CancelTrapsParams, ClaimLeaseOutcome, ClaimLeaseParams, CommitOutcome,
-    CommitParams, CreateActorParams, ForkActorParams, HandleCrashOutcome, HandleCrashParams,
+    CommitParams, CreateActorParams, ForkActorParams, GrantRevocationOutcome, HandleCrashOutcome, HandleCrashParams,
     KernelStorage, LeaseFence, ParkOutcome, ParkParams, ReconcileEffectParams, ResolveTrapOutcome,
     ResolveTrapParams, ScheduleAlarmParams, SettleEffectParams, SignalActorOutcome,
     SignalActorParams,
@@ -534,7 +534,7 @@ impl KernelStorage for SqliteStorage {
         actor_id: &str,
         grant_id: &GrantId,
         now_ms: TimestampMs,
-    ) -> Result<bool, KernelError> {
+    ) -> Result<GrantRevocationOutcome, KernelError> {
         let aid = actor_id.to_string();
         let gid = grant_id.clone();
         self.exec_write(move |c| run_isolated(c, |c| tx::revoke_grant(c, &aid, &gid, now_ms)))

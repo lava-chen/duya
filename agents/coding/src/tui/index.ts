@@ -1,5 +1,6 @@
+import { CODING_MODEL_CONTEXT_ENTRY_KINDS } from "../wire/model-context.js";
 import {codingMcpSource,codingWorkspaceSources} from "../presentation/mention-inventory.js";
-import {encodeCodingInput} from "../presentation/index.js";
+import {displayViewImageResult, encodeCodingInput, VIEW_IMAGE_TOOL} from "../presentation/index.js";
 export { getCodingTuiBashJobs } from "./process-jobs.js";
 import type { ConversationToolResultEntry, PendingInteraction } from "../protocol.js";
 import { formatSubagentToolCall, formatSubagentToolResult } from "./subagents.js";
@@ -97,6 +98,10 @@ function formatCodingToolResult(
   const subagent = formatSubagentToolResult(data.toolName, out, width, palette);
   if (subagent) return subagent;
 
+  if (data.toolName === VIEW_IMAGE_TOOL) {
+    const image = displayViewImageResult(data.output);
+    if (image) return [`${icon} ${image.mimeType} · ${image.width}×${image.height} · ${image.bytes} bytes`];
+  }
   if (data.toolName === "read" && out && typeof out.bytes_read === "number") {
     return [`  ${icon} ${paint(palette.muted, `read ${out.bytes_read} bytes`)}`];
   }
@@ -131,6 +136,7 @@ function renderCodingQuestionInteraction(req: PendingInteraction, cols: number):
     questions?: Array<{
       id?: string;
       question?: string;
+      multiSelect?: boolean;
       options?: Array<{ label?: string }>;
     }>;
   } | null;
@@ -148,8 +154,8 @@ function renderCodingQuestionInteraction(req: PendingInteraction, cols: number):
   const lines: StyledLine[] = [
     {
       spans: [
-        { text: "[question] ", style: { fg: "warning", bold: true } },
-        { text: truncateCols(first.question, Math.max(20, cols - 12)), style: { fg: "text" } },
+        { text: req.background ? "[background question] " : "[question] ", style: { fg: "warning", bold: true } },
+        { text: truncateCols(first.question, Math.max(3, cols - (req.background ? 23 : 12))), style: { fg: "text" } },
       ],
     },
   ];
@@ -161,10 +167,17 @@ function renderCodingQuestionInteraction(req: PendingInteraction, cols: number):
       ],
     });
   }
+  const structured = req.background && (questions.length > 1 || first.multiSelect);
+  if (structured) {
+    const fields = questions.map(q => `${q.id ?? "?"}: ${q.question ?? ""}`).join(" · ");
+    lines.push({ spans: [{ text: truncateCols(fields, cols), style: { fg: "muted" } }] });
+  }
   lines.push({
     spans: [
       {
-        text: "  Enter answer (or choice number) and press Enter, or /cancel",
+        text: req.background ? (structured ? "  /answer <JSON by question ID> · /answer --dismiss"
+          : "  /answer <reply or choice number> · /answer --dismiss")
+          : "  Enter answer (or choice number) and press Enter, or /cancel",
         style: { fg: "muted" },
       },
     ],
@@ -179,11 +192,27 @@ function formatCodingQuestionResponse(
   const payload = pending.payload as {
     questions?: Array<{
       id?: string;
+      multiSelect?: boolean;
       options?: Array<{ label?: string }>;
     }>;
   } | null;
-  const first = Array.isArray(payload?.questions) ? payload.questions[0] : undefined;
+  const questions = Array.isArray(payload?.questions) ? payload.questions : [];
+  const first = questions[0];
   if (!first?.id) return undefined;
+  if (pending.background && (questions.length > 1 || first.multiSelect)) {
+    let value: JsonValue;
+    try { value = JSON.parse(raw) as JsonValue; }
+    catch { throw new Error("Reply with a JSON object keyed by the question IDs (arrays for multiple choices)."); }
+    if (!value || typeof value !== "object" || Array.isArray(value)) throw new Error("Expected a JSON object keyed by question IDs.");
+    for (const question of questions) {
+      const answer = question.id ? value[question.id] : null;
+      const nonempty = (part: unknown) => typeof part === "string" && part.trim().length > 0;
+      if (question.multiSelect ? !Array.isArray(answer) || !answer.length || !answer.every(nonempty) : !nonempty(answer)) {
+        throw new Error(`Missing answer for ${question.id}`);
+      }
+    }
+    return value;
+  }
 
   let chosen = raw;
   if (/^\d+$/.test(raw) && Array.isArray(first.options)) {
@@ -213,6 +242,14 @@ export function createCodingTuiExtension(): TuiExtension {
         encode:({text,mentions},opts)=>encodeCodingInput(text,{...opts,mentions}),
       });
       api.registerProtocolTraits?.(CODING_PROTOCOL_ID, CODING_TRAITS);
+      for (const entryKind of CODING_MODEL_CONTEXT_ENTRY_KINDS) {
+        api.registerRenderer({
+          id: `duya.${entryKind}`,
+          tier: "protocol",
+          entryKind,
+          renderEntry: () => [],
+        });
+      }
       api.registerRenderer({
         id: "duya.coding.turn_state",
         tier: "protocol",
@@ -243,6 +280,16 @@ export function createCodingTuiExtension(): TuiExtension {
         entryKind: "coding.inbox.item",
         // Task views consume these records independently of the conversation timeline.
         renderEntry: () => [],
+      });
+      api.registerRenderer({
+        id: "duya.coding.subagent_report",
+        tier: "protocol",
+        protocol: CODING_PROTOCOL_ID,
+        entryKind: "coding.subagent_report",
+        renderEntry: (entry, ctx) => {
+          const lines = formatSubagentToolResult("wait_agent", {results:[entry.data]}, Math.max(20, ctx.cols - 6), ctx.palette);
+          return lines ? makeToolBlock(entry.entry_id, entry.entry_id, lines) : null;
+        },
       });
       api.registerRenderer({
         id: "duya.coding.tool_call",

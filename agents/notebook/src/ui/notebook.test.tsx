@@ -273,6 +273,61 @@ describe("NotebookView UI & CodeMirror harness", () => {
   });
 });
 
+it("reviews the checkpoint delta on punctuation and only replaces prose after explicit acceptance", async () => {
+  localStorage.clear();
+  const requests: NeuralAuditEvent[] = [];
+  let notify = () => {};
+  let results: NeuralAuditResult[] = [];
+  const host = createMockHost();
+  const { container, unmount } = render(<NotebookView host={{ ...host, canCreateLocalSessions: true, sessions: {
+    withPresentation: () => ({
+      listSessionSummaries: async () => [], createSession: async () => ({ actor_id: "notebook" }),
+      openSession: async () => ({ close: async () => {}, send: async (value: NeuralAuditEvent) => {
+        if (value.type === "editor.audit") requests.push(value);
+      }, store: { getSnapshot: () => ({ auditResults: results }),
+        subscribe: (callback: () => void) => { notify = callback; return () => {}; },
+      } }),
+    }),
+  } as unknown as HostContext["sessions"] }} />);
+  try {
+    fireEvent.click(screen.getByRole("button", { name: "启用 AI" }));
+    fireEvent.click(screen.getByRole("button", { name: "同意并启用" }));
+    await waitFor(() => expect(screen.getByText("就绪")).toBeVisible());
+    const view = EditorView.findFromDOM(container.querySelector(".cm-editor") as HTMLElement)!;
+    const initial = "现在先说明取舍。";
+    const added = "这个流程其实可以少做几步。";
+    const rewritten = "这一流程可以省掉几步操作。";
+    const type = async (from: number, to: number, insert: string) => act(async () => {
+      view.dispatch({ changes: { from, to, insert }, selection: { anchor: from + insert.length } });
+    });
+    await type(0, view.state.doc.length, initial);
+    await waitFor(() => expect(requests).toHaveLength(1), { timeout: 2500 });
+    await act(async () => {
+      results = [{ request_id: requests[0].request_id, suggestions: [] }];
+      notify();
+    });
+    await type(initial.length, initial.length, added);
+    await waitFor(() => expect(requests).toHaveLength(2), { timeout: 2500 });
+    const event = requests[1];
+    expect(event).toMatchObject({ changed_text: added, removed_text: "", change_from: initial.length });
+    const patch = { patch_id: "rewrite-1", doc_id: event.doc_id, base_rev: event.rev, block_id: "line-1",
+      tier: "L2_MARGIN" as const, edits: [{ from_offset: initial.length, to_offset: initial.length + added.length,
+        expected_text: added, replacement: rewritten, category: "expression" as const }] };
+    await act(async () => {
+      results = [{ request_id: event.request_id, suggestions: [{ suggestion_id: "rewrite-1", doc_id: event.doc_id,
+        base_rev: event.rev, block_id: "line-1", line_number: 1, anchor: initial + added,
+        title: added, note: rewritten, category: "expression", patch }] }];
+      notify();
+    });
+    expect(view.state.doc.toString()).toBe(initial + added);
+    fireEvent.click(screen.getByRole("button", { name: "页边建议" }));
+    expect(await screen.findByText("表达改写")).toBeVisible();
+    expect(screen.getByText(rewritten, { exact: false })).toBeVisible();
+    fireEvent.click(screen.getByRole("button", { name: "采用改写" }));
+    expect(view.state.doc.toString()).toBe(initial + rewritten);
+  } finally { unmount(); }
+});
+
 it("queues a just-finished paragraph while another fast review is still running", async () => {
   localStorage.clear();
   const requests: NeuralAuditEvent[] = [];

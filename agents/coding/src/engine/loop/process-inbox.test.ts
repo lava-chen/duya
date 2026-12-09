@@ -64,3 +64,17 @@ it("uses the real exit result rather than the launch receipt for a foreground Ba
   await resolveCodingProcessResult(rt, result, { command: "exit 2" });
   expect(result).toMatchObject({ ok: false, output: { exit_code: 2, stderr: "failed" } });
 });
+
+it("yields the same foreground job ID without cancelling when the wait budget is zero", async () => {
+  const { resolveCodingProcessResult } = await import("./process-inbox.js");
+  const rt = {
+    abortSignal: new AbortController().signal,
+    async commit() {},
+    kernel: { async readProcessJob() {
+      return { status: "running", detached: false, next_seq: 5, chunks: [] };
+    } },
+  } as unknown as Parameters<typeof resolveCodingProcessResult>[0];
+  const result = { toolCallId: "tool", toolName: "run_shell", ok: true, output: { job_id: "job_123", status: "running", detached: false } };
+  await resolveCodingProcessResult(rt, result, { command: "sleep 10", waitMs: 0 });
+  expect(result.output).toMatchObject({ job_id: "job_123", status: "running", yielded: true });
+});

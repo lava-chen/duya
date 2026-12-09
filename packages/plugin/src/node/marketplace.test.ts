@@ -42,6 +42,31 @@ function fixture(opts: { manifest?: object; files?: Array<{ path: string; source
 }
 
 describe("Marketplace v1", () => {
+  it("lists only packaged skill documents, checks preview integrity, and writes nothing", async () => {
+    const second = "skills/check/SKILL.md";
+    const secondBody = "# Verify this document";
+    const file = (path: string, contents: string) => ({ path, source: "plugins/documents/" + path,
+      bytes: Buffer.byteLength(contents), sha256: hash(contents) });
+    const { service, routes, fetchMock } = fixture({
+      files: [file(path, asset), file(second, secondBody), file("skills/docx/run.sh", "echo test")],
+    });
+    routes["/official/plugins/documents/" + second] = secondBody;
+    expect(await service.listSkills(id, version)).toEqual({
+      total: 2, items: [
+        { key: "check", name: "check", description: "" },
+        { key: "docx", name: "docx", description: "Office test." },
+      ],
+    });
+    expect(fetchMock.mock.calls).toHaveLength(4); // Only the two selected SKILL.md files, not scripts.
+    expect((await service.listSkills(id, version, 1)).items.map(entry => entry.key)).toEqual(["docx"]);
+    expect(await service.readSkill(id, version, "check")).toBe(secondBody);
+    await expect(service.readSkill(id, version, "../run")).rejects.toThrow("Invalid Marketplace skill");
+    await expect(service.readSkill(id, version, "run")).rejects.toThrow("Unknown Marketplace skill");
+    routes["/official/plugins/documents/" + second] = secondBody.replace("Verify", "Modify");
+    await expect(service.readSkill(id, version, "check")).rejects.toThrow("checksum");
+    expect(await readdir(dataDir)).toEqual([]);
+  });
+
   it("installs into the existing plug-in directory, deduplicates the same version and respects enabled preferences", async () => {
     const { service, fetchMock } = fixture();
     const [listing] = await service.list();
@@ -129,6 +154,20 @@ describe("Marketplace v1", () => {
     }] }).success).toBe(false);
   });
 
+  it("uses the previous capability catalog only when the new official URL returns 404", async () => {
+    const current = new URL(OFFICIAL_MARKETPLACE_URL);
+    const older = new URL("marketplace-v2.json", current);
+    const testFetch = vi.fn<typeof fetch>(async input => String(input) === older.href
+      ? Response.json({ schemaVersion: 2, id: "duya-official", name: "Official", plugins: [] })
+      : new Response(null, { status: 404 }));
+    const service = createMarketplaceService({ dataDir, catalogUrl: current.href, fetch: testFetch });
+    await expect(service.list()).resolves.toEqual([]);
+    expect(testFetch.mock.calls.map(([request]) => String(request))).toEqual([current.href, older.href]);
+    testFetch.mockReset().mockResolvedValue(new Response(null, { status: 403 }));
+    await expect(service.list()).rejects.toThrow("403");
+    expect(testFetch).toHaveBeenCalledTimes(1);
+  });
+
   it("browses the old official catalog on 404 but will not install from it", async () => {
     const testFetch = vi.fn<typeof fetch>(async input => {
       const path = new URL(String(input)).pathname;
@@ -140,5 +179,64 @@ describe("Marketplace v1", () => {
     expect((await service.list())[0]).toMatchObject({ id, version, kind: "legacy", availability: "migration-required" });
     await expect(service.install(id, version)).rejects.toThrow("404");
     expect(await readdir(dataDir)).toEqual([]);
+  });
+});
+
+describe("Marketplace host-owned connectors", () => {
+  const github = "duya-official.github";
+  const githubDir = () => join(dataDir, "plugins", "market-" + github);
+  const manifest = { schemaVersion: 1, id: github, name: "GitHub", version: "0.2.0",
+    marketplace: { publisher: "duya-official", kind: "connector" }, contributes: { connector: "github" } };
+  function connector(extra: object = {}, files: unknown[] = [], schemaVersion = 2) {
+    const body = JSON.stringify({ schemaVersion: 1, manifest: { ...manifest, ...extra }, files });
+    const index = { schemaVersion, id: "duya-official", name: "Official", plugins: [{
+      id: github, version: manifest.version, name: "GitHub", description: "Read repositories.", publisher: "duya-official",
+      kind: "connector", contributions: ["mcp"], availability: "installable",
+      artifact: { path: "github.json", bytes: Buffer.byteLength(body), sha256: hash(body) },
+    }] };
+    const fetcher = vi.fn<typeof fetch>(async url => new URL(String(url)).pathname.endsWith("github.json")
+      ? new Response(body) : Response.json(index));
+    return createMarketplaceService({ dataDir, catalogUrl: url, fetch: fetcher });
+  }
+
+  it("installs the connector manifest without downloading executable files or mounting skills", async () => {
+    const service = connector();
+    await service.install(github, manifest.version);
+    expect(JSON.parse(await readFile(join(githubDir(), "duya-plugin.json"), "utf8"))).toEqual(manifest);
+    expect((await readdir(githubDir())).sort()).toEqual([".duya-marketplace.json", "duya-plugin.json"]);
+    expect(await service.listSkills(github, manifest.version)).toEqual({ total: 0, items: [] });
+    expect(await marketplaceSkillMounts(dataDir)).toEqual([]);
+  });
+
+  it("migrates a recognized Marketplace skill pack and does not touch account storage", async () => {
+    const old = { ...manifest, version: "0.1.0", marketplace: { ...manifest.marketplace, kind: "skill-pack" },
+      contributes: undefined, assets: { skillsDir: "skills" } };
+    await mkdir(join(githubDir(), dirname(path)), { recursive: true });
+    await writeFile(join(githubDir(), "duya-plugin.json"), JSON.stringify(old));
+    await writeFile(join(githubDir(), ".duya-marketplace.json"), JSON.stringify({ id: github, version: old.version, sha256: hash("old") }));
+    await writeFile(join(githubDir(), path), asset);
+    const account = join(dataDir, "remote-mcp-connections.json");
+    await writeFile(account, "account-fixture");
+    await connector().install(github, manifest.version);
+    expect(await marketplaceSkillMounts(dataDir)).toEqual([]);
+    expect(await readFile(account, "utf8")).toBe("account-fixture");
+    const backup = (await readdir(dataDir)).find(name => name.startsWith(".marketplace-github-backup-"))!;
+    expect(await readFile(join(dataDir, backup, "previous", path), "utf8")).toBe(asset);
+  });
+
+  it("does not replace a local plug-in posing as the previous marketplace version", async () => {
+    await mkdir(githubDir(), { recursive: true });
+    const original = JSON.stringify({ ...manifest, version: "0.1.0" });
+    await writeFile(join(githubDir(), "duya-plugin.json"), original);
+    await expect(connector().install(github, manifest.version)).rejects.toThrow("cannot replace");
+    expect(await readFile(join(githubDir(), "duya-plugin.json"), "utf8")).toBe(original);
+  });
+
+  it("rejects unreviewed modes, payloads, and v1 connectors", async () => {
+    await expect(connector({ contributes: { connector: "custom" } }).install(github, manifest.version)).rejects.toThrow();
+    await expect(connector({ contributes: { connector: "clickup" } }).install(github, manifest.version)).rejects.toThrow("host connector");
+    await expect(connector({}, [{ path: "run.js", source: "run.js", bytes: 4, sha256: hash("evil") }])
+      .install(github, manifest.version)).rejects.toThrow("host connector");
+    await expect(connector({}, [], 1).list()).rejects.toThrow("Unsupported host-owned connector");
   });
 });

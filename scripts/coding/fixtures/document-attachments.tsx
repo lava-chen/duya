@@ -13,6 +13,7 @@ import { appendAttachments, CodingAttachments, DraftAttachments, uploadCodingAtt
 const config = (window as unknown as { fixture: { wsUrl: string; token: string; actorId: string; pdf: number[]; scan: number[] } }).fixture;
 
 async function start() {
+  document.documentElement.dataset.theme = new URLSearchParams(location.search).get("theme") === "dark" ? "dark" : "light";
   const client = await connectWsClient(config.wsUrl, { token: config.token });
   const port: HostAttachmentPort = {
     put: (actorId, mimeType, base64) => client.call("config.attachments.put", { actorId, mimeType, base64 }),

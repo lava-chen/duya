@@ -1,4 +1,5 @@
 import { filterGrantedTools, type HarnessConnection } from "@duya-ai/harness-sdk";
+import { isSessionOnlyModelGrant } from "@duya/plugin/session";
 import type { CapabilityGrant, GrantSpec } from "@duya-ai/protocol";
 import { isWorkerModelProfile } from "../worker-model-profile.js";
 
@@ -7,7 +8,7 @@ const completion = (id: string) => ({resource:modelResource(id),action:"complete
 export async function listWorkerModels(conn: Pick<HarnessConnection,"listResources">, grants: readonly CapabilityGrant[]) {
   const descriptors = await conn.listResources("/models/");
   return [...new Set(filterGrantedTools(descriptors.filter(item => item.action === "complete" &&
-    item.resource.startsWith("/models/") && isWorkerModelProfile(item.resource.slice("/models/".length))), grants)
+    item.resource.startsWith("/models/") && isWorkerModelProfile(item.resource.slice("/models/".length))), grants.filter(grant => !isSessionOnlyModelGrant(grant)))
     .map(item => item.resource.slice("/models/".length)))].sort();
 }
 
@@ -17,7 +18,7 @@ export async function resolveWorkerModel(
   const denied = () => new Error(`Worker model profile is not available to this project: ${id}`);
   if (!isWorkerModelProfile(id) || !(await listWorkerModels(conn, grants)).includes(id)) throw denied();
   const { resource, action } = completion(id);
-  const active = grants.filter(g => g.revoked_at_ms == null && (g.expires_at_ms == null || g.expires_at_ms > Date.now())
+  const active = grants.filter(g => !isSessionOnlyModelGrant(g) && g.revoked_at_ms == null && (g.expires_at_ms == null || g.expires_at_ms > Date.now())
     && (g.actions.includes(action) || g.actions.includes("*")));
   // Match the same precedence as filterGrantedTools. Narrow the winning rule,
   // rather than replacing an exact approval rule with a wildcard allow.

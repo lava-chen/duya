@@ -1,7 +1,8 @@
+import { splitSkillDocument } from "@duya/plugin";
 import type { DuyaSessionClient } from "../core/index.js";
 
 export type WorkspaceSkill = { id: string; name: string; description: string };
-const skillsPath = ".duya/skills";
+const skillsPaths = [".duya/skills", ".agents/skills"] as const;
 const directoryEntry = /^[^/\\\0]+$/u;
 
 export function workspaceSkillInventory(client: Pick<DuyaSessionClient, "listSessions" | "listWorkspaceFiles" | "readWorkspaceFile">) {
@@ -24,6 +25,8 @@ export function workspaceSkillInventory(client: Pick<DuyaSessionClient, "listSes
     async list(actorId: string) {
       const items: WorkspaceSkill[] = [];
       let examined = 0;
+      const seen = new Set<string>();
+      for (const skillsPath of skillsPaths) {
       let cursor: string | null = null;
       for (let page = 0; page < 4; page++) {
         const listing: Awaited<ReturnType<DuyaSessionClient["listWorkspaceFiles"]>> = await client.listWorkspaceFiles(actorId, skillsPath, cursor ?? undefined).catch(error => {
@@ -38,12 +41,23 @@ export function workspaceSkillInventory(client: Pick<DuyaSessionClient, "listSes
             if (missing(error)) return "";
             throw error;
           });
-          if (raw.trim()) items.push({ id: path, ...skillMetadata(raw, entry.name) });
+          const meta = skillMetadata(raw, entry.name);
+          if (raw.trim() && !seen.has(meta.name)) {
+            seen.add(meta.name);
+            items.push({ id: path, ...meta });
+          }
         }
         if (!listing.next_cursor || listing.next_cursor === cursor) break;
         cursor = listing.next_cursor;
       }
+      }
       return items;
+    },
+    read(actorId: string, path: string) {
+      const [prefix, directory, name, file, ...extra] = path.split("/");
+      if (!skillsPaths.some(base => base === `${prefix}/${directory}`) || extra.length || file !== "SKILL.md" ||
+          !name || !directoryEntry.test(name) || [".", ".."].includes(name)) throw new Error("Invalid workspace skill");
+      return client.readWorkspaceFile(actorId, path);
     },
   };
 }
@@ -55,12 +69,9 @@ function missing(error: unknown): boolean {
 }
 
 export function skillMetadata(raw: string, fallback: string) {
-  const text = raw.slice(0, 8192).trim();
-  const metadata = /^---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)/u.exec(text)?.[1];
-  const field = (name: "name" | "description") => metadata?.split(/\r?\n/u)
-    .find(line => line.startsWith(`${name}:`))?.slice(name.length + 1).trim().replace(/^["']|["']$/gu, "");
+  const { name, description, body } = splitSkillDocument(raw);
   return {
-    name: (field("name") || fallback).slice(0, 160),
-    description: (metadata ? field("description") ?? "" : text.split(/\r?\n/u).find(line => line.trim() && !line.startsWith("#")) ?? "").trim().slice(0, 280),
+    name: (name || fallback).slice(0, 160),
+    description: (description ?? (body === raw ? body.slice(0,8192).split(/\r?\n/u).find(line => line.trim() && !line.startsWith("#")) : "") ?? "").trim().slice(0, 280),
   };
 }

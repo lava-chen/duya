@@ -103,8 +103,8 @@ export function SessionPermissionMenu({ session, zh }: {
   </span>;
 }
 
-export function SessionApproval({ trap, session, zh }: {
-  trap: TrapRecord; session: PermissionSession; zh: boolean;
+export function SessionApproval({ trap, session, zh, subagentName }: {
+  trap: TrapRecord; session: PermissionSession; zh: boolean; subagentName?: string;
 }) {
   const [pending, setPending] = useState(false);
   const [resolved, setResolved] = useState(false);
@@ -137,7 +137,7 @@ export function SessionApproval({ trap, session, zh }: {
   return <section className={styles.approval} aria-label={t("Tool approval", "工具审批")}>
     <strong>{t("Approval required", "需要批准")}</strong>
     <span>{trap.resource} · {trap.action}</span>
-    {trap.actor_id !== session.actorId && <small>{t("Subagent", "子 Agent")} · {trap.actor_id}</small>}
+    {trap.actor_id !== session.actorId && <small title={trap.actor_id}>{t("Subagent", "子 Agent")} · {subagentName || trap.actor_id}</small>}
     {command && <CodeBlock className={styles.args}>{command}</CodeBlock>}
     {args != null && <details className={styles.details} open={!command || undefined}>
       <summary>{t("Tool arguments", "工具参数")}</summary>

@@ -7,7 +7,7 @@ import os from "node:os";
 import path from "node:path";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { ensureLocalHost, resolveKerneldBinary } from "@duya/client/host";
-import { encodeCodingInput, getAgentCommands, isSessionRunning } from "@duya/agent-coding/presentation";
+import { encodeCodingInput, getAgentCommands, isSessionRunning, readPlanReview, sendAgentCommand } from "@duya/agent-coding/presentation";
 import { codingGrantPolicyChanges } from "../../../agents/coding/src/permissions.js";
 import type { ConversationStateEntryData } from "../../../agents/coding/src/protocol.js";
 import { bindCliAgentClientAction, resolveCliDistribution } from "./distribution.js";
@@ -38,8 +38,11 @@ describe.skipIf(!kerneldExists)("Stage 2 Cross-Process CLI/TUI E2E", () => {
   let mockServer: http.Server;
   let mockBaseUrl: string;
   let releaseBackgroundHold: (() => void) | undefined;
+  let releaseGoalHold: (() => void) | undefined;
+  let releaseQuestionHold: (() => void) | undefined;
   let releasePermissionHold: (() => void) | undefined;
   let releaseCancelHold: (() => void) | null = null;
+  const planRequests: { stage: string; names: string[]; context: string }[] = [];
   const explorerToolNames: string[][] = [];
 
   beforeAll(async () => {
@@ -67,7 +70,7 @@ describe.skipIf(!kerneldExists)("Stage 2 Cross-Process CLI/TUI E2E", () => {
         : (content ?? []).map((part) => part.type === "text" ? part.text ?? "" : "").join("\n");
       // Runtime notices can append another user message after a tool result.
       // Match the test scenario rather than assuming the final user message is the prompt.
-      const scenarios = ["hold_background_turn", "ask_coding_question", "run_bash_trap", "live_permission_tool", "steer_during_tool", "my_steer_note", "after_fork_prompt", "slow_cancel_turn", "multi_parent", "multi_child", "multi_reusable", "multi_second", "multi_cancel", "multi_budget_parent", "multi_approval_parent", "multi_approval_child", "multi_any"];
+      const scenarios = ["goal_fixture_interrupt", "goal_fixture_restart", "manual_after_goal", "goal_fixture_read", "goal_fixture_text_only", "plan_fixture_draft", "plan_fixture_implement", "hold_background_turn", "ask_coding_question", "ask_background_question", "run_bash_trap", "live_permission_tool", "steer_during_tool", "my_steer_note", "after_fork_prompt", "slow_cancel_turn", "multi_parent", "multi_child", "multi_reusable", "multi_async_report", "review_git_parent", "review_git_child", "multi_second", "multi_cancel", "multi_budget_parent", "multi_approval_parent", "multi_approval_child", "multi_any"];
       const lastUserIdx = messages.findLastIndex((m) => m.role === "user" && scenarios.some((scenario) => textOf(m.content).includes(scenario)));
       const lastUserText = lastUserIdx >= 0 ? textOf(messages[lastUserIdx]!.content) : "";
       // Compaction snapshots pin earlier user text; the newest scenario appears last.
@@ -88,7 +91,45 @@ describe.skipIf(!kerneldExists)("Stage 2 Cross-Process CLI/TUI E2E", () => {
         res.write(`data: ${JSON.stringify(obj)}\n\n`);
       };
 
-      if (lastUser === "multi_any") {
+      if (lastUser.startsWith("goal_fixture_")) {
+        const automatic = lastUserText.includes("started Goal turn");
+        const continuation = lastUserText.includes("started Goal turn 2");
+        if (automatic && lastUser === "goal_fixture_restart" && !continuation && toolsAfterUser === 0) {
+          sendChunk({ choices: [{ delta: { tool_calls: [{ index: 0, id: "goal_restart_question", function: {
+            name: "ask_user", arguments: JSON.stringify({ questions: [{ id: "continue", question: "Continue verification?" }] }),
+          } }] }, finish_reason: "tool_calls" }] });
+        } else if (automatic && lastUser === "goal_fixture_interrupt" && !continuation && toolsAfterUser === 0) {
+          const hold = new Promise<void>(resolve => { releaseGoalHold = resolve; });
+          sendChunk({ choices: [{ delta: { content: "Checking the marker." } }] });
+          await hold;
+          sendChunk({ choices: [{ delta: { tool_calls: [{ index: 0, id: "goal_interrupt_read", function: {
+            name: "read", arguments: JSON.stringify({ path: "/workspace/goal-probe.txt" }),
+          } }] }, finish_reason: "tool_calls" }] });
+        } else if (automatic && (lastUser === "goal_fixture_read" || (lastUser === "goal_fixture_restart" && continuation)) && toolsAfterUser === 0) {
+          const name = continuation ? "goal_report" : "read";
+          const args = continuation ? { status: "done", evidence: "Read the verification fixture." } : { path: "/workspace/goal-probe.txt" };
+          sendChunk({ choices: [{ delta: { tool_calls: [
+            { index: 0, id: continuation ? "goal_report_2" : "goal_read_1", function: { name, arguments: JSON.stringify(args) } },
+          ] }, finish_reason: "tool_calls" }] });
+        } else {
+          sendChunk({ choices: [{ delta: { content: "Goal fixture finished." }, finish_reason: "stop" }] });
+        }
+      } else if (lastUser.startsWith("plan_fixture_")) {
+        planRequests.push({ stage: lastUser, names: body.tools.flatMap(tool => tool.function?.name ?? []),
+          context: JSON.stringify(messages) });
+        if (lastUser === "plan_fixture_draft" && toolsAfterUser === 0) {
+          sendChunk({ choices: [{ delta: { tool_calls: [
+            { index: 0, id: "plan_wrong_bash", function: {
+              name: "bash", arguments: JSON.stringify({ command: "echo blocked > plan-marker.txt" }),
+            } },
+            { index: 1, id: "plan_submit", function: {
+              name: "submit_plan", arguments: JSON.stringify({ markdown: "1. Inspect README.\n2. Run the relevant tests." }),
+            } },
+          ] }, finish_reason: "tool_calls" }] });
+        } else {
+          sendChunk({ choices: [{ delta: { content: "Plan fixture finished." }, finish_reason: "stop" }] });
+        }
+      } else if (lastUser === "multi_any") {
         const toolMessages = messages.slice(lastUserIdx + 1).filter((message) => message.role === "tool");
         const tool = (index: number, id: string, name: string, args: unknown) => ({
           index, id, function: { name, arguments: JSON.stringify(args) },
@@ -114,19 +155,41 @@ describe.skipIf(!kerneldExists)("Stage 2 Cross-Process CLI/TUI E2E", () => {
           } }] } }] });
           sendChunk({ choices: [{ finish_reason: "tool_calls", delta: {} }] });
         } else sendChunk({ choices: [{ delta: { content: "Child approval completed." }, finish_reason: "stop" }] });
+      } else if (lastUser === "review_git_parent" || lastUser === "review_git_child") {
+        const toolMessages = messages.slice(lastUserIdx + 1).filter(message=>message.role==="tool");
+        const tool = (index:number, name:string, args:unknown) => ({
+          index, id:`review-git-${name}`, function:{name,arguments:JSON.stringify(args)},
+        });
+        let calls: ReturnType<typeof tool>[] = [];
+        if (lastUser === "review_git_child" && !toolMessages.length) {
+          calls = [tool(0,"git_status",{}),tool(1,"git_diff",{path:"README.md"}),
+            tool(2,"process",{program:"/usr/bin/touch",args:["SHOULD_NOT_EXIST"]})];
+        } else if (lastUser === "review_git_parent") {
+          if (!toolMessages.length) calls = [tool(0,"spawn_agent",{
+            name:"Git reviewer", prompt:"review_git_child", role:"reviewer", mode:"one_shot",
+          })];
+          else if (toolMessages.length === 1) {
+            const spawned=JSON.parse(textOf(toolMessages[0]!.content));
+            calls = [tool(0,"wait_agent",{mode:"all", targets:[{child_actor_id:spawned.child_actor_id,task_id:spawned.task_id}]})];
+          }
+        }
+        if (calls.length) {
+          sendChunk({choices:[{delta:{tool_calls:calls},finish_reason:"tool_calls"}]});
+        } else sendChunk({choices:[{delta:{content:"Git review fixture completed."},finish_reason:"stop"}]});
       } else if (lastUser === "multi_second") {
         sendChunk({ choices: [{ delta: { content: "Reusable second task complete." }, finish_reason: "stop" }] });
-      } else if (lastUser === "multi_reusable" || lastUser === "multi_cancel") {
+      } else if (lastUser === "multi_reusable" || lastUser === "multi_cancel" || lastUser === "multi_async_report") {
         const toolMessages = messages.slice(lastUserIdx + 1).filter((message) => message.role === "tool");
         const call = (id: string, name: string, args: unknown) => {
           sendChunk({ choices: [{ delta: { tool_calls: [{ index: 0, id, function: { name, arguments: JSON.stringify(args) } }] } }] });
           sendChunk({ choices: [{ finish_reason: "tool_calls", delta: {} }] });
         };
         if (toolMessages.length === 0) {
-          call("reuse_spawn", "spawn_agent", { prompt: "multi_child", role: "explorer", mode: "reusable" });
+          call("reuse_spawn", "spawn_agent", { name: "Fixture reviewer", taskBrief: "Check the fixture", prompt: "multi_child", role: "explorer", mode: "reusable" });
         } else {
           const spawned = JSON.parse(textOf(toolMessages[0]!.content));
-          if (toolMessages.length === 1) call("reuse_wait_1", "wait_agent", { mode: "all", targets: [{
+          if (lastUser === "multi_async_report") sendChunk({ choices: [{ delta: { content: "Working in the background." }, finish_reason: "stop" }] });
+          else if (toolMessages.length === 1) call("reuse_wait_1", "wait_agent", { mode: "all", targets: [{
             child_actor_id: spawned.child_actor_id, task_id: spawned.task_id,
           }] });
           else if (toolMessages.length === 2 && lastUser === "multi_cancel") {
@@ -177,6 +240,24 @@ describe.skipIf(!kerneldExists)("Stage 2 Cross-Process CLI/TUI E2E", () => {
         sendChunk({ choices: [{ delta: { content: "Background " } }] });
         await new Promise<void>(resolve => { releaseBackgroundHold = resolve; });
         sendChunk({ choices: [{ delta: { content: "finished." }, finish_reason: "stop" }] });
+      } else if (lastUser === "ask_background_question") {
+        const requestText = messages.map(message => textOf(message.content)).join("\n");
+        if (toolsAfterUser === 0) {
+          sendChunk({ choices: [{ delta: { tool_calls: [
+            { index: 0, id: "background_1", function: { name: "ask_user",
+              arguments: JSON.stringify({ waitMode: "background", questions: [{ id: "scope", question: "Which scope?" }] }) } },
+            { index: 1, id: "background_read", function: { name: "read", arguments: JSON.stringify({ path: "/workspace/background-question.txt" }) } },
+          ] }, finish_reason: "tool_calls" }] });
+        } else if (lastUserText.includes("hold_question") && toolsAfterUser === 2) {
+          const hold = new Promise<void>(resolve => { releaseQuestionHold = resolve; });
+          await hold;
+          sendChunk({ choices: [{ delta: { tool_calls: [
+            { index: 0, id: "background_read_again", function: { name: "read", arguments: JSON.stringify({ path: "/workspace/background-question.txt" }) } },
+          ] }, finish_reason: "tool_calls" }] });
+        } else {
+          sendChunk({ choices: [{ delta: { content: requestText.includes("BACKGROUND_ANSWER_UNIQUE")
+            ? "Background answer received." : "Independent work complete." }, finish_reason: "stop" }] });
+        }
       } else if (lastUser.includes("ask_coding_question")) {
         if (toolsAfterUser === 0) {
           sendChunk({ choices: [{ delta: { tool_calls: [{ index: 0, id: "question_1", function: {
@@ -481,6 +562,166 @@ describe.skipIf(!kerneldExists)("Stage 2 Cross-Process CLI/TUI E2E", () => {
     }
   }, 35_000);
 
+  it("runs Goal continuations without synthetic user messages and stops for review or no progress", async () => {
+    const dist = resolveCliDistribution();
+    const host = await startHost(dist);
+    const hub = new UiSessionHub({ client: host.sessions.withPresentation(dist.presentation) });
+    const cwd = fs.mkdtempSync(path.join(tmpDir, "goal-"));
+    fs.writeFileSync(path.join(cwd, "goal-probe.txt"), "Verification fixture.");
+    try {
+      const actorId = await hub.createAndFocus({
+        harnessSpec: { type: "template", name: dist.defaultHarnessName },
+        protocol: dist.defaultProtocol, traits: [...dist.defaultTraits], grants: dist.grants,
+        mounts: [{ virtual_path: "/workspace", host_path: cwd, mode: "read_write" }],
+      });
+      const session = hub.getActive()!;
+      const snapshot = () => session.store.getSnapshot();
+      const goalState = (status: string) => snapshot().entries.find(entry => {
+        const data = entry.data as { goal?: { status?: string } };
+        return entry.kind === "coding.goal_state" && data.goal?.status === status;
+      });
+      await session.send({ kind: "agent_command", command: "goal", argument: "goal_fixture_read" });
+      const outcome = await waitFor(
+        () => goalState("review") || goalState("blocked") || goalState("paused") || goalState("limit"),
+        "Goal review or early stop",
+      ).catch(error => {
+        throw new Error(`${String(error)}; entries: ${JSON.stringify(snapshot().entries.map(entry => ({ kind: entry.kind, data: entry.data }))).slice(-6000)}`);
+      });
+      expect(outcome.data, JSON.stringify(snapshot().entries.map(entry => ({ kind: entry.kind, data: entry.data }))).slice(-6500)).toMatchObject({ goal: { status: "review" } });
+      expect(snapshot().entries.filter(entry => entry.kind === "coding.goal_turn")).toHaveLength(2);
+      expect(snapshot().entries.filter(entry => entry.kind === "conversation.user_msg")).toHaveLength(0);
+      expect(snapshot().entries).toEqual(expect.arrayContaining([expect.objectContaining({
+        kind: "conversation.tool_result", data: expect.objectContaining({ toolName: "read", ok: true }),
+      })]));
+
+      await sendAgentCommand(session, "goal", "goal_fixture_text_only");
+      await waitFor(() => goalState("blocked"), "Goal stopped after a text-only turn");
+      expect(snapshot().entries.filter(entry => entry.kind === "coding.goal_turn")).toHaveLength(3);
+      await sendAgentCommand(session, "plan", "on");
+      await waitFor(() => readPlanReview(snapshot().entries).active, "Plan mode activated");
+      const { seq } = await sendAgentCommand(session, "goal", "resume");
+      await waitFor(() => snapshot().entries.find(entry => {
+        const data = entry.data as { channelSeq?: number; ok?: boolean };
+        return entry.kind === "common.command_result" && data.channelSeq === seq && data.ok === false;
+      }), "Plan prevents Goal resume");
+      expect(snapshot().entries.filter(entry => entry.kind === "coding.goal_turn")).toHaveLength(3);
+    } finally {
+      await hub.dispose();
+      await host.dispose();
+    }
+  }, 25_000);
+
+  it("resumes a parked Goal after Kernel restart and gives queued user input precedence", async () => {
+    const dist = resolveCliDistribution();
+    let host = await startHost(dist);
+    let hub = new UiSessionHub({ client: host.sessions.withPresentation(dist.presentation) });
+    const cwd = fs.mkdtempSync(path.join(tmpDir, "goal-restart-"));
+    fs.writeFileSync(path.join(cwd, "goal-probe.txt"), "Verification fixture.");
+    try {
+      const actorId = await hub.createAndFocus({
+        harnessSpec: { type: "template", name: dist.defaultHarnessName },
+        protocol: dist.defaultProtocol, traits: [...dist.defaultTraits], grants: dist.grants,
+        mounts: [{ virtual_path: "/workspace", host_path: cwd, mode: "read_write" }],
+      });
+      let session = hub.getActive()!;
+      const entries = () => session.store.getSnapshot().entries;
+      const turns = () => entries().filter(entry => entry.kind === "coding.goal_turn");
+      const goalState = (status: string) => entries().find(entry =>
+        entry.kind === "coding.goal_state" && (entry.data as { goal?: { status?: string } }).goal?.status === status);
+      await session.send({ kind: "agent_command", command: "goal", argument: "goal_fixture_restart" });
+      const question = await waitFor(() => session.store.getSnapshot().pendingInteraction, "Goal asked before restarting");
+      expect(turns()).toHaveLength(1);
+      await hub.dispose();
+      await host.dispose();
+      host = await startHost(dist);
+      hub = new UiSessionHub({ client: host.sessions.withPresentation(dist.presentation) });
+      session = await hub.openOrFocus(actorId);
+      await waitFor(() => session.store.getSnapshot().pendingInteraction?.id === question.id, "same recovered question");
+      await session.respondInteraction(question.id, { answers: { continue: "Yes" } });
+      await waitFor(() => goalState("review"), "recovered Goal finished for review");
+      expect(turns()).toHaveLength(2);
+      expect(entries().filter(entry => entry.kind === "conversation.tool_result" &&
+        (entry.data as { toolName?: string }).toolName === "ask_user")).toHaveLength(1);
+
+      releaseGoalHold = undefined;
+      await sendAgentCommand(session, "goal", "goal_fixture_interrupt");
+      const release = await waitFor(() => releaseGoalHold, "Goal model started");
+      await session.send(encodeCodingInput("manual_after_goal"));
+      release();
+      await waitFor(() => goalState("paused"), "queued user message paused automatic continuation");
+      await waitFor(() => !isSessionRunning(session.store.getSnapshot()), "manual turn finished");
+      expect(turns()).toHaveLength(3);
+      expect(entries().filter(entry => entry.kind === "conversation.user_msg")).toHaveLength(1);
+    } finally {
+      releaseGoalHold?.();
+      await hub.dispose();
+      await host.dispose();
+    }
+  }, 30_000);
+
+  it("keeps Plan restrictions across park and approves only the reviewed revision", async () => {
+    const dist = resolveCliDistribution();
+    const host = await startHost(dist);
+    const hub = new UiSessionHub({ client: host.sessions.withPresentation(dist.presentation) });
+    const cwd = fs.mkdtempSync(path.join(tmpDir, "plan-"));
+    try {
+      const actorId = await hub.createAndFocus({
+        harnessSpec: { type: "template", name: dist.defaultHarnessName },
+        protocol: dist.defaultProtocol, traits: [...dist.defaultTraits], grants: dist.grants,
+        mounts: [{ virtual_path: "/workspace", host_path: cwd, mode: "read_write" }],
+      });
+      const session = hub.getActive()!;
+      const snapshot = () => session.store.getSnapshot();
+      async function plan(args: string) {
+        const { seq } = await sendAgentCommand(session, "plan", args);
+        const result = await waitFor(() => snapshot().entries.find(entry => {
+          const data = entry.data as { channelSeq?: number };
+          return entry.kind === "common.command_result" && data.channelSeq === seq;
+        }), `Plan command ${args}`);
+        return result.data as { ok: boolean; text: string };
+      }
+      await session.send(encodeCodingInput("plan_fixture_draft", { plan: { action: "start" } }));
+      const draft = await waitFor(() => snapshot().entries.find(entry => {
+        const data = entry.data as { toolName?: string; ok?: boolean };
+        return entry.kind === "conversation.tool_result" && data.toolName === "submit_plan" && data.ok;
+      }), "durable plan draft");
+      await waitFor(() => !isSessionRunning(snapshot()), "finished planning");
+      expect(planRequests.find(request => request.stage === "plan_fixture_draft")?.names.sort())
+        .toEqual(["ask_user", "glob", "grep", "read", "submit_plan"]);
+      expect(snapshot().entries).toEqual(expect.arrayContaining([expect.objectContaining({
+        kind: "conversation.tool_result", data: expect.objectContaining({ toolName: "bash", ok: false }),
+      })]));
+      expect(snapshot().pendingTraps).toHaveLength(0);
+      expect(fs.existsSync(path.join(cwd, "plan-marker.txt"))).toBe(false);
+      expect(readPlanReview(snapshot().entries)).toMatchObject({ active: true, draft: { revision: draft.entry_id } });
+      const parkDeadline = Date.now() + 5_000;
+      while ((await host.client.actors.get(actorId)).actor.status !== "PARKED") {
+        if (Date.now() > parkDeadline) throw new Error("Plan actor did not park");
+        await new Promise(resolve => setTimeout(resolve, 40));
+      }
+      const { seq } = await session.send(encodeCodingInput("plan_fixture_implement", {
+        plan: { action: "approve", revision: "stale" },
+      }));
+      await waitFor(() => snapshot().entries.find(entry => {
+        const data = entry.data as { detail?: { channelSeq?: number } };
+        return entry.kind === "common.system_note" && data.detail?.channelSeq === seq;
+      }), "stale draft rejected");
+      expect(planRequests.some(request => request.stage === "plan_fixture_implement")).toBe(false);
+      expect((await plan("status")).text).toContain(`/plan approve ${draft.entry_id}`);
+      await session.send(encodeCodingInput("plan_fixture_implement", {
+        plan: { action: "approve", revision: draft.entry_id },
+      }));
+      const implementation = await waitFor(() => planRequests.find(request =>
+        request.stage === "plan_fixture_implement"), "approved implementation turn");
+      expect(implementation.names).toContain("write");
+      expect(implementation.context).toContain("The user approved this project plan");
+      expect(readPlanReview(snapshot().entries)).toEqual({ active: false });
+    } finally {
+      await hub.dispose();
+      await host.dispose();
+    }
+  }, 25_000);
+
   it("applies live session permissions without resolving an open approval", async () => {
     const dist = resolveCliDistribution();
     const host = await startHost(dist);
@@ -624,6 +865,46 @@ describe.skipIf(!kerneldExists)("Stage 2 Cross-Process CLI/TUI E2E", () => {
     }
   }, 40_000);
 
+  it("allows a read-only reviewer to inspect real Git status and diff without allowing general process execution", async () => {
+    const root = fs.mkdtempSync(path.join(tmpDir,"review-git-"));
+    const run = promisify(execFile);
+    const git = (args:string[]) => run("/usr/bin/git",args,{cwd:root});
+    await git(["init","--quiet"]);
+    fs.writeFileSync(path.join(root,"README.md"),"initial\n");
+    await git(["add","--","README.md"]);
+    await git(["-c","user.name=Fixture","-c","user.email=fixture@example.invalid","commit","--quiet","-m","fixture"]);
+    fs.writeFileSync(path.join(root,"README.md"),"edited review fixture\n");
+    const dist = resolveCliDistribution();
+    const host = await startHost(dist);
+    const sessions = host.sessions.withPresentation(dist.presentation);
+    try {
+      const {actor_id}=await sessions.createSession({
+        harnessSpec:{type:"template",name:dist.defaultHarnessName},protocol:dist.defaultProtocol,
+        traits:[...dist.defaultTraits],grants:dist.grants.map(grant=>
+          grant.resource_pattern==="/process" && grant.policy==="ask" ? {...grant,policy:"allow" as const} : grant),
+        mounts:[{virtual_path:"/workspace",host_path:root,mode:"read_write"}],
+      });
+      const parent=await sessions.openSession(actor_id);
+      try {
+        await parent.send(encodeCodingInput("review_git_parent"));
+        const spawn=await waitFor(()=>parent.store.getSnapshot().entries.find(entry=>
+          entry.kind==="conversation.tool_result" && (entry.data as {toolName?:string}).toolName==="spawn_agent"),"reviewer spawn");
+        const child=(spawn.data as {output:{child_actor_id:string}}).output.child_actor_id;
+        await waitFor(()=>parent.store.getSnapshot().entries.find(entry=>
+          entry.kind==="conversation.tool_result" && (entry.data as {toolName?:string}).toolName==="wait_agent"),"reviewer completion");
+        const entries=(await host.client.actors.entries({actor_id:child,limit:100})).entries;
+        const tools=entries.filter(entry=>entry.kind==="conversation.tool_result")
+          .map(entry=>entry.data as {toolName:string;ok:boolean;output?:unknown;error?:string});
+        expect(tools.find(entry=>entry.toolName==="git_status")?.ok).toBe(true);
+        expect(JSON.stringify(tools.find(entry=>entry.toolName==="git_status")?.output)).toContain("README.md");
+        expect(tools.find(entry=>entry.toolName==="git_diff")?.ok).toBe(true);
+        expect(JSON.stringify(tools.find(entry=>entry.toolName==="git_diff")?.output)).toContain("+edited review fixture");
+        expect(tools.find(entry=>entry.toolName==="process")).toMatchObject({ok:false,error:expect.stringContaining("outside the allowed programs")});
+        expect(fs.existsSync(path.join(root,"SHOULD_NOT_EXIST"))).toBe(false);
+      } finally { await parent.close(); }
+    } finally { await host.dispose(); }
+  }, 30_000);
+
   it("keeps the built JSON CLI attached while a child awaits external approval", async () => {
     const cli = path.resolve(import.meta.dirname, "../dist/index.js");
     const dist = resolveCliDistribution();
@@ -680,6 +961,13 @@ describe.skipIf(!kerneldExists)("Stage 2 Cross-Process CLI/TUI E2E", () => {
       expect(serialized).toContain("Child result integrated.");
       expect(serialized).toContain("Reusable second task complete.");
       expect(serialized).toContain("Reusable tasks integrated.");
+      const spawn = events.find(event=>event.type==="entry" && event.entry?.kind==="conversation.tool_result"
+        && event.entry.data?.toolName==="spawn_agent");
+      expect(spawn?.entry.data.output).toMatchObject({ name:"Fixture reviewer", taskBrief:"Check the fixture" });
+      const reports = events.flatMap(event=>event.type==="entry" && event.entry?.kind==="conversation.tool_result"
+        && event.entry.data?.toolName==="wait_agent" ? event.entry.data.output.results : []);
+      expect(reports).toHaveLength(2);
+      expect(reports.every(report=>report.name==="Fixture reviewer")).toBe(true);
       const kill = events.find((event) => event.type === "entry" && event.entry?.kind === "conversation.tool_result" &&
         event.entry.data?.toolName === "cancel_agent");
       expect(kill?.entry.data).toMatchObject({ ok: true, output: { status: "TERMINATED" } });
@@ -688,6 +976,32 @@ describe.skipIf(!kerneldExists)("Stage 2 Cross-Process CLI/TUI E2E", () => {
       output.mockRestore();
       await host.dispose();
     }
+  }, 30_000);
+
+  it("persists a named report after the parent has ended its turn without wait_agent", async () => {
+    const dist = resolveCliDistribution();
+    const host = await startHost(dist);
+    const sessions = host.sessions.withPresentation(dist.presentation);
+    try {
+      const { actor_id } = await sessions.createSession({ harnessSpec: { type: "template", name: dist.defaultHarnessName },
+        protocol: dist.defaultProtocol, traits: [...dist.defaultTraits], grants: dist.grants,
+        mounts: [{ virtual_path: "/workspace", host_path: workspaceDir, mode: "read_write" }] });
+      const parent = await sessions.openSession(actor_id);
+      try {
+        await parent.send(encodeCodingInput("multi_async_report"));
+        const report = await waitFor(() => parent.store.getSnapshot().entries.find(entry =>
+          entry.kind === "coding.subagent_report"), "asynchronous child report", 7000).catch(async error => {
+            const list = await host.client.actors.list({});
+            const entries = await Promise.all(list.actors.map(async row => ({ id:row.actor_id,status:row.status,
+              entries:(await host.client.actors.entries({actor_id:row.actor_id})).entries.map(entry=>[entry.kind,entry.data]) })));
+            throw new Error(JSON.stringify(entries), {cause:error});
+          });
+        expect(report.data).toMatchObject({ name: "Fixture reviewer", taskBrief: "Check the fixture", summary: "Child result integrated." });
+        const entries = parent.store.getSnapshot().entries;
+        expect(entries.filter(entry => entry.kind === "conversation.user_msg")).toHaveLength(1);
+        expect(entries.some(entry=>entry.kind==="conversation.tool_result" && (entry.data as {toolName?:string}).toolName==="wait_agent")).toBe(false);
+      } finally { await parent.close(); }
+    } finally { await host.dispose(); }
   }, 30_000);
 
   it("reclaims an idle reusable child when its parent turn is cancelled", async () => {
@@ -815,6 +1129,87 @@ describe.skipIf(!kerneldExists)("Stage 2 Cross-Process CLI/TUI E2E", () => {
       await host.dispose();
     }
   });
+
+  it("continues independent tools, recovers a background question after Kernel restart, and admits an answer once", async () => {
+    fs.writeFileSync(path.join(workspaceDir, "background-question.txt"), "independent work fixture\n");
+    const dist = resolveCliDistribution();
+    let host = await startHost(dist);
+    let sessions = host.sessions.withPresentation(dist.presentation);
+    try {
+      const { actor_id } = await sessions.createSession({
+        harnessSpec: { type: "template", name: dist.defaultHarnessName },
+        protocol: dist.defaultProtocol, traits: [...dist.defaultTraits], grants: dist.grants,
+        mounts: [{ virtual_path: "/workspace", host_path: workspaceDir, mode: "read_write" }],
+      });
+      const first = await sessions.openSession(actor_id);
+      let question;
+      try {
+        await first.send(encodeCodingInput("ask_background_question"));
+        question = await waitFor(() => first.store.getSnapshot().backgroundInteraction, "background question");
+        await waitFor(() => first.store.getSnapshot().turnStatus === "completed", "first turn completed without answer");
+        const snapshot = first.store.getSnapshot();
+        expect(snapshot.pendingInteraction).toBeNull();
+        expect(snapshot.backgroundInteraction?.id).toBe(question.id);
+        expect(snapshot.entries.find(entry => entry.kind === "conversation.tool_result" &&
+          (entry.data as { toolCallId?: string }).toolCallId === "background_read")?.data).toMatchObject({ ok: true });
+      } finally { await first.close(); }
+
+      await host.dispose();
+      host = await startHost(dist);
+      sessions = host.sessions.withPresentation(dist.presentation);
+      const reopened = await sessions.openSession(actor_id);
+      try {
+        expect(reopened.store.getSnapshot().backgroundInteraction?.id).toBe(question.id);
+        await reopened.respondInteraction(question.id, { scope: "BACKGROUND_ANSWER_UNIQUE" });
+        await waitFor(() => reopened.store.getSnapshot().entries.find(entry =>
+          entry.kind === "conversation.assistant_turn" && JSON.stringify(entry.data).includes("Background answer received.")),
+          "model got the background answer");
+        await reopened.respondInteraction(question.id, { scope: "DUPLICATE_BACKGROUND_ANSWER" });
+        // A later normal message acts as an inbox barrier after the duplicate.
+        await reopened.send(encodeCodingInput("after_fork_prompt"));
+        await waitFor(() => reopened.store.getSnapshot().entries.some(entry =>
+          entry.kind === "conversation.user_msg" && JSON.stringify(entry.data).includes("after_fork_prompt")), "following message admitted");
+        const entries = reopened.store.getSnapshot().entries;
+        expect(reopened.store.getSnapshot().backgroundInteraction).toBeNull();
+        expect(entries.filter(entry => entry.kind === "conversation.user_msg" && JSON.stringify(entry.data).includes("BACKGROUND_ANSWER_UNIQUE"))).toHaveLength(1);
+        expect(JSON.stringify(entries)).not.toContain("DUPLICATE_BACKGROUND_ANSWER");
+        expect(entries.filter(entry => entry.kind === "conversation.tool_result" &&
+          (entry.data as { toolCallId?: string }).toolCallId === "background_1")).toHaveLength(1);
+      } finally { await reopened.close(); }
+    } finally { await host.dispose(); }
+  }, 30_000);
+
+  it("injects a background answer at the next safe model boundary in the same turn", async () => {
+    fs.writeFileSync(path.join(workspaceDir, "background-question.txt"), "independent work fixture\n");
+    const dist = resolveCliDistribution();
+    const host = await startHost(dist);
+    const sessions = host.sessions.withPresentation(dist.presentation);
+    try {
+      const { actor_id } = await sessions.createSession({
+        harnessSpec: { type: "template", name: dist.defaultHarnessName },
+        protocol: dist.defaultProtocol, traits: [...dist.defaultTraits], grants: dist.grants,
+        mounts: [{ virtual_path: "/workspace", host_path: workspaceDir, mode: "read_write" }],
+      });
+      const session = await sessions.openSession(actor_id);
+      try {
+        await session.send(encodeCodingInput("ask_background_question hold_question"));
+        const question = await waitFor(() => session.store.getSnapshot().backgroundInteraction, "background question during active turn");
+        const release = await waitFor(() => releaseQuestionHold, "independent model step is in flight");
+        const originalTurn = session.store.getSnapshot().turnId;
+        await session.respondInteraction(question.id, { scope: "BACKGROUND_ANSWER_UNIQUE" });
+        release();
+        await waitFor(() => session.store.getSnapshot().entries.find(entry =>
+          entry.kind === "conversation.assistant_turn" && JSON.stringify(entry.data).includes("Background answer received.")),
+          "same turn received the answer");
+        expect(session.store.getSnapshot().turnId).toBe(originalTurn);
+        expect(session.store.getSnapshot().backgroundInteraction).toBeNull();
+      } finally {
+        releaseQuestionHold?.();
+        releaseQuestionHold = undefined;
+        await session.close();
+      }
+    } finally { await host.dispose(); }
+  }, 30_000);
 
   it("reports required approval in ask mode and completes the same command in auto-approve", async () => {
     const ask = resolveCliDistribution();

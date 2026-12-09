@@ -8,6 +8,7 @@ export const EditCategorySchema = z.enum([
   "latex",
   "inline_code",
   "markdown",
+  "expression",
 ]);
 export type EditCategory = z.infer<typeof EditCategorySchema>;
 
@@ -96,6 +97,9 @@ export const NeuralAuditEventSchema = z.object({
   rev: z.number().int().nonnegative(),
   title: z.string().max(240),
   snapshot: z.string().max(120_000),
+  changed_text: z.string().max(120_000).optional(),
+  removed_text: z.string().max(120_000).optional(),
+  change_from: z.number().int().nonnegative().optional(),
   line: z.number().int().positive(),
   line_end: z.number().int().positive().optional(),
   protected_terms: z.array(z.string().max(160)).max(120),

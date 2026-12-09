@@ -10,6 +10,7 @@
   }
 
   .card {
+    box-sizing: border-box;
     position: relative;
     display: grid;
     grid-template-columns: minmax(0, 1fr) auto;
@@ -21,6 +22,18 @@
     border: 1px solid var(--duya-border-subtle);
     background: var(--duya-bg-canvas);
     min-block-size: calc(var(--coordinator-composer-action-size) + 2 * var(--duya-space-2) + 2px);
+  }
+
+  .card[data-with-leading="true"] {
+    grid-template-columns: auto minmax(0, 1fr) auto;
+    .field { grid-area: 1 / 2; }
+    .trailing { grid-column: 3; }
+  }
+
+  .leading {
+    grid-area: 1 / 1;
+    display: flex;
+    align-items: center;
   }
 
   .card:focus-within {
@@ -43,11 +56,11 @@
   /* Compact uses one grid row; the same DOM nodes move to a full-width editor
      above a separate action row when the draft wraps. */
   .field { grid-area: 1 / 1; }
-  .send { grid-area: 1 / 2; }
+  .trailing { grid-area: 1 / 2; }
 
   .composer[data-variant="multiline"] {
     .field:not(.measureField) { grid-area: 1 / 1 / 2 / -1; }
-    .send { grid-row: 2; }
+    .trailing, .leading { grid-row: 2; }
   }
 
   .composer[data-variant="multiline"] .field:not(.measureField) {
@@ -55,6 +68,7 @@
   }
 
   .field {
+    box-sizing: border-box;
     flex: 1;
     inline-size: 100%;
     min-inline-size: 0;
@@ -62,7 +76,7 @@
     min-block-size: var(--coordinator-composer-action-size);
     max-block-size: min(190px, 30vh);
     margin: 0;
-    padding: calc(var(--duya-space-1) / 2) 0;
+    padding: max(0px, calc((var(--coordinator-composer-action-size) - var(--duya-field-line-height)) / 2)) 0;
     border: 0;
     outline: none;
     resize: none;
@@ -89,6 +103,20 @@
     overflow: hidden;
   }
 
+  .trailing {
+    display: flex;
+    align-items: center;
+    gap: var(--duya-space-1);
+    justify-self: end;
+  }
+
+  .modelTrigger {
+    max-inline-size: min(12rem, 34vw);
+    min-block-size: var(--coordinator-composer-action-size);
+    font-size: var(--duya-type-control-size);
+    line-height: var(--duya-type-control-leading);
+  }
+
   .send {
     display: inline-grid;
     place-items: center;
@@ -98,8 +126,8 @@
     padding: 0;
     border: 0;
     border-radius: 50%;
-    background: var(--duya-text-primary);
-    color: var(--duya-bg-elevated);
+    background: var(--duya-accent);
+    color: var(--duya-on-accent);
     cursor: pointer;
   }
 

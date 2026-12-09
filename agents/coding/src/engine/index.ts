@@ -5,6 +5,8 @@ import {
   type ConsumerBindingPlan,
 } from "@duya/plugin";
 import { discardStagedCompaction } from "./context/staged-compaction.js";
+import { createGoalExtension } from "./extensions/goal.js";
+import { createPlanExtension } from "./extensions/plan.js";
 import { createMcpInstallExtension } from "./extensions/mcp-install.js";
 import {
   runAgent,
@@ -37,6 +39,7 @@ import {
 import { createCodingActor, type CodingActorOptions } from "./loop/actor.js";
 import {
   loadProjectRuleSnapshots,
+  renderCodingProjectRules,
   type CodingPromptCapabilities,
   type CodingPromptOptions,
 } from "./prompt/index.js";
@@ -51,6 +54,8 @@ import { projectRulePathsForWorkspace } from "./prompt/project-rules.js";
 import { codingPermissionCommand } from "../permissions.js";
 
 export * from "../protocol.js";
+export { MODEL_REQUEST, rebuildModelRequest, type DurableModelRequest } from "./context/durable-request.js";
+export { createPlanExtension } from "./extensions/plan.js";
 export { createCodingTools, type CodingToolsOptions } from "./tools/index.js";
 export { RolePolicies, buildRoleGrants, defaultRolePolicies, type RolePolicy, type RoleRule } from "./subagents/roles.js";
 export {
@@ -170,39 +175,44 @@ export async function createCodingAgentDefinition(
       : undefined;
   const skillDirs =
     ctx.workspace || workspaceCwd !== "/workspace"
-      ? ["/agent/skills", ...workspaceRoots.map((root) => `${root.replace(/\/$/, "")}/.duya/skills`)]
+      ? ["/agent/skills", ...workspaceRoots.flatMap((root) => [".duya/skills", ".agents/skills"].map(dir => `${root.replace(/\/$/, "")}/${dir}`))]
       : undefined;
   // Consume only explicitly mounted read-only Marketplace skill roots.
   const marketSkillDirs = ctx.mounts.filter(mount => mount.mode === "read_only" &&
     /^\/agent\/marketplace\/[a-z0-9-]+\.[a-z0-9-]+\/skills$/u.test(mount.virtual_path)).map(mount => mount.virtual_path);
+  const personalSkills = ctx.mounts.some(mount => mount.mode === "read_only" && mount.virtual_path === "/agent/personal-skills");
   const resolvedOutputLimit =
     options.outputLimit?.artifactDir || options.outputLimit?.offloadDir || workspaceCwd === "/workspace"
       ? options.outputLimit
       : { ...options.outputLimit, artifactDir: `${workspaceCwd}/.duya/artifacts` };
+  const discoverSkills = async (fs: typeof ctx.fs) => {
+    const disabledSkillPaths = new Set<string>();
+    if (ctx.mounts.some(mount => mount.mode === "read_only" && mount.virtual_path === "/agent/skill-preferences")) {
+      const raw = await fs.readText("/agent/skill-preferences/disabled.json").catch(() => undefined);
+      if (raw) {
+        try {
+          const entries: unknown = JSON.parse(raw);
+          if (Array.isArray(entries) && entries.length <= 256) for (const id of entries) {
+            if (typeof id !== "string") continue;
+            const match = /^(personal|[a-z0-9-]+\.[a-z0-9-]+)\/([\p{L}\p{N}_][\p{L}\p{N}_. -]{0,127})$/u.exec(id);
+            if (!match) continue;
+            const base = match[1] === "personal" ? "/agent/personal-skills" : `/agent/marketplace/${match[1]}/skills`;
+            disabledSkillPaths.add(`${base}/${match[2]}/SKILL.md`);
+          }
+        } catch { /* Ignore malformed local preferences. */ }
+      }
+    }
+    return loadSkills(fs, [...(skillDirs ?? DEFAULT_SKILLS_DIRS), ...(personalSkills ? ["/agent/personal-skills"] : []), ...marketSkillDirs], disabledSkillPaths);
+  };
 
-  const [projectRules, skills, mcpExt] = await Promise.all([
-    loadProjectRuleSnapshots(ctx.fs, projectRulePaths),
-    loadSkills(ctx.fs, [...(skillDirs ?? DEFAULT_SKILLS_DIRS), ...marketSkillDirs]),
-    options.enableMcp !== false
-      ? createMcpExtension<CodingControlState>(ctx.resources, options.mcpOptions)
-      : Promise.resolve(null),
-  ]);
+  const mcpExt = options.enableMcp !== false
+    ? await createMcpExtension<CodingControlState>(ctx.resources, options.mcpOptions)
+    : null;
 
   const baseCapabilities = options.prompt?.capabilities ?? {};
   const enableMcpInstall = mcpExt !== null && options.enableMcpInstall === true;
   const capabilities: CodingPromptCapabilities = {
     ...baseCapabilities,
-    ...(baseCapabilities.skills !== undefined
-      ? {}
-      : skills.length > 0
-        ? {
-            skills: skills.map((s) => ({
-              name: s.name,
-              description: s.description,
-              location: s.path,
-            })),
-          }
-        : {}),
     ...(baseCapabilities.mcp !== undefined
       ? { mcp: { ...baseCapabilities.mcp, installApproval: enableMcpInstall } }
       : mcpExt
@@ -218,11 +228,6 @@ export async function createCodingAgentDefinition(
   const resolvedPrompt: CodingPromptOptions = {
     ...options.prompt,
     capabilities,
-    ...(options.prompt?.projectRules !== undefined
-      ? {}
-      : projectRules.length > 0
-        ? { projectRules }
-        : {}),
   };
 
   const contractPlan =
@@ -241,11 +246,12 @@ export async function createCodingAgentDefinition(
       : undefined;
 
   const extensions: HarnessExtension<CodingControlState>[] = [
+    ...(!options.adapter ? [createPlanExtension(), createGoalExtension()] : []),
     ...(enableTodo ? [createTodoExtension<CodingControlState>(options.todoOptions)] : []),
     ...(enableQuestion ? [createQuestionExtension<CodingControlState>(options.questionOptions)] : []),
     ...(enableSubagents ? [createSubagentExtension<CodingControlState>(mergedSubagentOptions)] : []),
     ...(mcpExt ? [mcpExt] : []),
-    ...(enableMcpInstall ? [createMcpInstallExtension()] : []),
+    ...(enableMcpInstall ? [createMcpInstallExtension<CodingControlState>()] : []),
     ...(options.extraExtensions ?? []),
   ];
 
@@ -255,11 +261,23 @@ export async function createCodingAgentDefinition(
     strategy: createCodingActor({
       ...options,
       defaultCwd: workspaceCwd,
-      mentionResolvers: [...codingMentionResolvers(skills, mcpExt !== null, options.mcpOptions), ...(options.mentionResolvers ?? [])],
+      mentionResolvers: [...codingMentionResolvers(rt => discoverSkills(rt.fs), mcpExt !== null, options.mcpOptions), ...(options.mentionResolvers ?? [])],
       ...(resolvedOutputLimit ? { outputLimit: resolvedOutputLimit } : {}),
       modelProfile,
       maxSteps: options.maxSteps ?? configuredMaxSteps,
       prompt: resolvedPrompt,
+      promptRevision: options.promptRevision ?? (typeof ctx.config.promptRevision === "string" ? ctx.config.promptRevision : undefined),
+      ...(options.prompt?.projectRules === undefined ? {
+        loadProjectRules: async rt => {
+          const rules = await loadProjectRuleSnapshots(rt.fs, projectRulePaths);
+          return { text: renderCodingProjectRules(rules), paths: rules.map(rule => rule.path) };
+        },
+      } : {}),
+      ...(baseCapabilities.skills === undefined ? {
+        loadPromptSkills: async rt => (await discoverSkills(rt.fs)).map(skill => ({
+          name: skill.name, description: skill.description, location: skill.path,
+        })),
+      } : {}),
       // Explicit caller input wins over host config; either disables `prompt`.
       systemPrompt: options.systemPrompt ?? configSystemPrompt,
     }),
@@ -334,6 +352,8 @@ export function runCodingAgent(
 
 export type { RunAgentOptions, HarnessExtension } from "./shared.js";
 
+export { createBashStatusTool, createBashStopTool, createBashWaitTool, normalizeBashReply } from "./tools/bash.js";
+export { SHELL_USAGE_GUIDANCE } from "./prompt/shell-guidance.js";
 export { READ_PAGE_BYTES, READ_TEXT_DESCRIPTION, readTextPage } from "./tools/read.js";
 
 export { GREP_DESCRIPTION, GREP_PROPERTIES, searchWorkspace } from "./tools/grep.js";
@@ -341,4 +361,4 @@ export { GREP_DESCRIPTION, GREP_PROPERTIES, searchWorkspace } from "./tools/grep
 export { EDIT_DESCRIPTION, EDIT_INPUT_SCHEMA, prepareVersionedEdit } from "./tools/edit.js";
 
 export { WRITE_DESCRIPTION, WRITE_INPUT_SCHEMA, prepareWrite, writeConflict } from "./tools/write.js";
-export { FILE_CHANGE_GUIDANCE, SEARCH_COMMAND_GUIDANCE } from "./prompt/file-change-guidance.js";
+export { FILE_CHANGE_GUIDANCE } from "./prompt/file-change-guidance.js";

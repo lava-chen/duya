@@ -1,4 +1,4 @@
-import type { ActorStatus } from "@duya-ai/protocol";
+import type { ActorStatus, StateEntryRecord } from "@duya-ai/protocol";
 import type { SessionProjection } from "./projection.js";
 
 export type SubagentTaskMode = "one_shot" | "reusable";
@@ -17,6 +17,8 @@ export interface SubagentTaskReport {
 export interface SubagentTaskView {
   readonly actorId: string;
   readonly role: string;
+  readonly name?: string;
+  taskBrief?: string;
   readonly mode: SubagentTaskMode;
   taskId: string | null;
   readonly status: ActorStatus;
@@ -72,6 +74,8 @@ export function projectSubagentTasks(projection: SessionProjection): SubagentTas
     const meta = record(actor?.metadata);
     if (!actor || !meta || typeof meta.role !== "string" || (meta.mode !== "one_shot" && meta.mode !== "reusable")) return [];
     return [{ actorId: id, role: meta.role, mode: meta.mode,
+      ...(typeof meta.title === "string" ? { name: meta.title } : {}),
+      ...(typeof meta.task_brief === "string" ? { taskBrief: meta.task_brief } : {}),
       taskId: typeof meta.task_id === "string" ? meta.task_id : null, status: actor.status,
       state: actorState(actor.status), report: null }];
   });
@@ -86,6 +90,7 @@ export function projectSubagentTasks(projection: SessionProjection): SubagentTas
       const task = byId.get(output.child_actor_id);
       if (task && task.mode === "reusable" && task.taskId !== output.task_id) {
         task.taskId = output.task_id;
+        task.taskBrief = typeof output.taskBrief === "string" ? output.taskBrief : undefined;
         task.report = null;
         task.state = actorState(task.status);
       }
@@ -102,5 +107,107 @@ export function projectSubagentTasks(projection: SessionProjection): SubagentTas
       }
     }
   }
+  for (const entry of projection.entries) {
+    if (entry.actor_id !== projection.actorId || entry.kind !== "coding.subagent_report") continue;
+    const data = record(entry.data);
+    const task = typeof data?.child_actor_id === "string" ? byId.get(data.child_actor_id) : undefined;
+    const report = parseSubagentTaskReport(data);
+    if (task && task.taskId === data?.task_id && report) {
+      task.report = report;
+      task.state = report.status;
+    }
+  }
   return tasks;
+}
+
+export function readSubagentReportView(entry: StateEntryRecord): SubagentTaskView | undefined {
+  const data = record(entry.data);
+  const report = parseSubagentTaskReport(data);
+  if (!data || !report || typeof data.task_id !== "string") return;
+  return {
+    actorId: typeof data.child_actor_id === "string" ? data.child_actor_id : entry.actor_id,
+    role: typeof data.role === "string" ? data.role : "Subagent",
+    ...(typeof data.name === "string" && data.name.trim() ? { name: data.name } : {}),
+    ...(typeof data.taskBrief === "string" && data.taskBrief.trim() ? { taskBrief: data.taskBrief } : {}),
+    taskId: data.task_id, mode: data.mode === "reusable" ? "reusable" : "one_shot",
+    status: "PARKED", state: report.status, report,
+  };
+}
+
+/** Keep debug history intact. In the normal view, present exactly one result per child/task. */
+export function subagentTimelineEntries(entries: readonly StateEntryRecord[]): readonly StateEntryRecord[] {
+  if (!entries.some(entry => ["coding.subagent_result", "coding.subagent_report", "conversation.tool_result"].includes(entry.kind))) return entries;
+  const visible: StateEntryRecord[] = [];
+  const delivered = new Set<string>();
+  const assignments = new Map<string, NonNullable<ReturnType<typeof record>>>();
+  function report(entry: StateEntryRecord) {
+    const task = readSubagentReportView(entry);
+    if (!task) return;
+    const key = JSON.stringify([task.actorId,task.taskId]);
+    if (delivered.has(key)) return;
+    delivered.add(key);
+    visible.push(entry);
+  }
+  for (const entry of entries) {
+    const data = record(entry.data);
+    if (entry.kind === "coding.subagent_report") {
+      report(entry);
+      continue;
+    }
+    if (entry.kind === "coding.subagent_result") {
+      const task = readSubagentReportView(entry);
+      if (task?.report) {
+        // The result immediately follows the delegated turn's textual answer. Hide
+        // only a matching report body, leaving thinking and other tool blocks intact.
+        for (let index=visible.length-1; index>=0; index--) {
+          const prior=visible[index]!;
+          if (prior.actor_id !== entry.actor_id) continue;
+          if (prior.kind === "conversation.user_msg" || prior.kind === "coding.subagent_result") break;
+          if (prior.kind !== "conversation.assistant_turn") continue;
+          const meta=record(prior.data);
+          if (!Array.isArray(meta?.content)) break;
+          const blocks=meta.content.map(record);
+          const text=blocks.flatMap(block=>block?.type==="text" && typeof block.text==="string" ? [block.text] : []).join("\n").trim();
+          if (!text) continue;
+          let summary=text;
+          try {
+            const fenced=/^```(?:json)?[ \t]*\r?\n([\s\S]*?)\r?\n```$/i.exec(text);
+            const parsed=record(JSON.parse(fenced?.[1] ?? text));
+            if (typeof parsed?.summary==="string") summary=parsed.summary;
+          } catch { /* Plain-text reports are valid. */ }
+          if (summary.slice(0,4000).trim() === task.report.summary.trim()) {
+            const remaining=meta.content.filter(block=>record(block)?.type!=="text");
+            if (remaining.length) visible[index] = { ...prior, data: { ...prior.data as object, content: remaining } };
+            else visible.splice(index,1);
+          }
+          break;
+        }
+      }
+      report(entry);
+      continue;
+    }
+    if (entry.kind === "conversation.tool_result" && data?.ok === true) {
+      const output=record(data.output);
+      if (typeof output?.child_actor_id === "string" && typeof output.task_id === "string") {
+        const prior = assignments.get(output.child_actor_id);
+        if (data.toolName === "spawn_agent" || data.toolName === "send_input") {
+          assignments.set(output.child_actor_id,{...prior,...output});
+        }
+      }
+      visible.push(entry);
+      if (data.toolName === "wait_agent" && Array.isArray(output?.results)) {
+        for (const [index, value] of output.results.entries()) {
+          const result=record(value);
+          if (typeof result?.child_actor_id !== "string") continue;
+          const assignment=assignments.get(result.child_actor_id);
+          const info=assignment?.task_id===result.task_id ? assignment : undefined;
+          report({ ...entry, entry_id: `${entry.entry_id}:report:${index}`, kind: "coding.subagent_report",
+            data: { ...info, ...value as object } as StateEntryRecord["data"] });
+        }
+      }
+      continue;
+    }
+    visible.push(entry);
+  }
+  return visible;
 }

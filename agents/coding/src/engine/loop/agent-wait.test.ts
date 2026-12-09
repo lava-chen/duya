@@ -35,7 +35,7 @@ it.each(["parked", "ready", "interrupted"] as const)("persists a child wait and 
     expect(state.turnStatus).toBe("executing_tools");
     expect(state.pendingToolCalls).toEqual([]);
     expect(committed).toContainEqual(expect.objectContaining({ kind: "conversation.tool_result", data: expect.objectContaining({
-      output: { results: [{ child_actor_id: "child", ...result }] },
+      output: { results: [{ child_actor_id: "child", ...result, role: "explorer", mode: "one_shot" }] },
     }) }));
   } else {
     expect(state.turnStatus).toBe("waiting_for_actors");

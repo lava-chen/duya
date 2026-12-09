@@ -4,6 +4,7 @@ import { PluginHubItem } from "@duya/ui/shell";
 import { SettingsGroup, SettingsRow } from "@duya/ui/settings";
 import type { RemoteMcpAccount, RemoteMcpPort, RemoteMcpTool } from "./mcp-connection-port";
 import { McpToolList } from "./mcp-tool-list";
+import { officialMarketplaceIcon } from "./marketplace-icons";
 
 export function RemoteMcpSettings({ port, zh, revision, onChanged, onlyPreset, installing, onInstall, onCancelInstall }: {
   port: RemoteMcpPort; zh: boolean; revision: number; onChanged(): void; onlyPreset: string;
@@ -110,7 +111,7 @@ export function RemoteMcpSettings({ port, zh, revision, onChanged, onlyPreset, i
   return <>
     {listError && <p className="duya-hub-empty" role="alert">{t("Could not read remote MCP connections.", "无法读取远程 MCP 连接。")}</p>}
     <div className="duya-hub-list">
-      <PluginHubItem title={appName}
+      <PluginHubItem title={appName} image={officialMarketplaceIcon(`duya-official.${onlyPreset}`)}
         label={t(`View ${appName} tools`, `查看 ${appName} 工具`)}
         description={connected.length ? t(`${availableTools.length} ${availableTools.length === 1 ? "tool" : "tools"} · ${hasWrites ? "Writes require approval" : "Read-only"}`, `${availableTools.length} 个工具 · ${hasWrites ? "写入需确认" : "只读"}`) : undefined}
         status={!inventory ? undefined : connected.length ? t("Connected", "已连接") : t("Not connected", "未连接")}
@@ -122,7 +123,9 @@ export function RemoteMcpSettings({ port, zh, revision, onChanged, onlyPreset, i
     {panel && !preset && !detail && <Dialog title={panel === "tools" ? t(`${appName} App`, `${appName} 应用`)
       : panel === "accounts" ? t("Connected accounts", "已连接的账户") : t("Permissions", "权限")}
       onClose={hidePanel} trailing={closeButton(hidePanel)} className={panel === "tools" ? "duya-connector-tools" : panel === "accounts" ? "duya-connector-accounts" : undefined}
-      >
+      leading={panel === "tools" && <span className="duya-hub-mark">
+        <img src={officialMarketplaceIcon(`duya-official.${onlyPreset}`)} alt="" />
+      </span>}>
       {panel === "tools" && (displayedTools.length ? <>
         {previewTools.length > 0 && <p className="duya-settings-description">{t("Supported tools. The available list is confirmed after sign-in.", "这是应用支持的工具，实际可用项以登录后的列表为准。")}</p>}
         <McpToolList tools={displayedTools} github={onlyPreset === "github"} readOnly zh={zh} />
@@ -132,6 +135,7 @@ export function RemoteMcpSettings({ port, zh, revision, onChanged, onlyPreset, i
       {panel === "tools" && !connected.length && <Button onClick={() => setPanel("accounts")}>{t("Manage accounts", "管理账户")}</Button>}
       {panel === "accounts" && <div className="duya-hub-list">
         {accounts.map(row => <PluginHubItem key={row.id} title={row.label} status={status(row)}
+          image={officialMarketplaceIcon(`duya-official.${onlyPreset}`)}
           label={t(`Manage account ${row.label}`, `管理账户 ${row.label}`)} onDetails={() => selectAccount(row)}
           actions={[undefined, undefined, <IconButton key="account-options" icon="more"
             label={t(`Options for ${row.label}`, `${row.label} 的更多选项`)} onClick={() => selectAccount(row)} />]} />)}
@@ -163,7 +167,7 @@ export function RemoteMcpSettings({ port, zh, revision, onChanged, onlyPreset, i
         </p>}
         {accounts.length > 0 && !installing && <label>{t("Account label (optional)", "账号标签（选填）")}<Input value={label} maxLength={80}
           placeholder={defaultLabel(preset)} disabled={busy} onChange={event => setLabel(event.currentTarget.value)} /></label>}
-        {busy && <p role="status">{t(`Waiting for ${name(preset)} authorization…`, `正在等待 ${name(preset)} 授权…`)}</p>}
+        {busy && <p role="status">{t("Waiting for GitHub authorization…", "正在等待 GitHub 授权…")}</p>}
         {!browserLogin && <p className="duya-settings-description">
           {t("Browser sign-in is unavailable in this Duya installation.", "当前 Duya 不支持浏览器授权。")}
         </p>}

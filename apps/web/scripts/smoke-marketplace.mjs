@@ -45,13 +45,20 @@ try {
   await detail.getByRole("region", { name: "README", exact: true }).waitFor();
   await detail.getByText("Install from a connected Duya Desktop or the local CLI.").waitFor();
   assert.equal(await detail.getByRole("button", { name: "Install", exact: true }).isDisabled(), true);
+  const skillList = detail.getByRole("region", { name: /^Skills \d/ });
+  await skillList.getByRole("button", { name: /^Preview / }).first().click();
+  const preview = page.getByRole("dialog");
+  await preview.getByRole("region", { name: "Skill instructions" }).waitFor();
+  await preview.locator(".duya-skill-instructions").locator(".duya-markdown").waitFor();
+  await page.keyboard.press("Escape");
+  await preview.waitFor({ state: "hidden" });
   await detail.getByRole("button", { name: "Back to Marketplace", exact: true }).click();
   await details.waitFor();
   assert.equal(await hub.getByRole("button", { name: "Appearance", exact: true }).getAttribute("aria-pressed"), "true");
   await manage.click();
   await browse.waitFor();
   await toolbar.getByRole("searchbox", { name: "Search plug-ins, harnesses, MCP, skills…" }).waitFor();
-  assert.deepEqual(catalogRequests, [["/api/marketplace/catalog", "GET"]]);
+  assert.deepEqual(catalogRequests, [["/api/marketplace/catalog", "GET"], ["/api/marketplace/skills", "GET"], ["/api/marketplace/skills", "GET"]]);
   assert.deepEqual(unexpected, []);
   process.stdout.write("Web Marketplace smoke passed: same-origin browse without Kernel, contribution filter, inline README, no installation.\n");
 } finally {

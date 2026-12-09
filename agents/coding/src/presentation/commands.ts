@@ -52,26 +52,46 @@ export async function selectSessionModelProfile(
   session: Pick<OpenSessionHandle, "actorId" | "protocol" | "store" | "send">,
   profileId: string,
   timeoutMs = 8_000,
+  composedProtocol?: string,
 ): Promise<void> {
   // Fresh Coding actors advertise their commands only on first activation.
-  if (session.protocol !== CODING_PROTOCOL_ID) {
+  // A caller with a known Coding-composed protocol may select before first activation.
+  if (session.protocol !== CODING_PROTOCOL_ID && (!composedProtocol || session.protocol !== composedProtocol)) {
     throw new Error("This session does not support switching model profiles");
   }
-  const { seq } = await session.send({ kind: AGENT_COMMAND_MESSAGE, command: CODING_SELECT_MODEL_COMMAND, argument: profileId });
+  await confirmSessionCommand(session, CODING_SELECT_MODEL_COMMAND, profileId, timeoutMs);
+}
+
+export async function setSessionReasoningEffort(
+  session: Pick<OpenSessionHandle, "actorId" | "protocol" | "store" | "send">,
+  effort: "default" | "low" | "medium" | "high" | "xhigh",
+  timeoutMs = 8_000,
+): Promise<void> {
+  if (session.protocol !== CODING_PROTOCOL_ID) throw new Error("This session does not support thinking-level changes");
+  await confirmSessionCommand(session, "effort", effort, timeoutMs);
+}
+
+async function confirmSessionCommand(
+  session: Pick<OpenSessionHandle, "actorId" | "store" | "send">,
+  command: string,
+  argument: string,
+  timeoutMs: number,
+) {
+  const { seq } = await session.send({ kind: AGENT_COMMAND_MESSAGE, command, argument });
   await new Promise<void>((resolve, reject) => {
     const timer = setTimeout(() => {
       unsubscribe();
-      reject(new Error("Model switch was not confirmed. Check the session before sending another message."));
+      reject(new Error("Model settings were not confirmed. Check the session before sending another message."));
     }, timeoutMs);
     const check = () => {
       const entry = session.store.getSnapshot().entries.find(e =>
         e.actor_id === session.actorId && e.kind === AGENT_COMMAND_RESULT_ENTRY && e.data && typeof e.data === "object" &&
-        !Array.isArray(e.data) && e.data.command === CODING_SELECT_MODEL_COMMAND && e.data.channelSeq === seq);
+        !Array.isArray(e.data) && e.data.command === command && e.data.channelSeq === seq);
       if (!entry?.data || typeof entry.data !== "object" || Array.isArray(entry.data)) return;
       clearTimeout(timer);
       unsubscribe();
       if (entry.data.ok === true) resolve();
-      else reject(new Error(typeof entry.data.text === "string" ? entry.data.text : "Model switch rejected"));
+      else reject(new Error(typeof entry.data.text === "string" ? entry.data.text : "Model setting rejected"));
     };
     const unsubscribe = session.store.subscribe(check);
     check();
