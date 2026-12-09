@@ -928,6 +928,8 @@ export function createCodingActor(
                 usage: response.usage,
                 codingContext: record.estimates,
                 modelRequestId: record.requestId,
+                ...(!options.adapter && !rt.state.delegatedTask && toolCalls.length === 0 && response.stopReason === "end_turn"
+                  ? { forkCheckpoint: rt.checkpointSeq + 1 } : {}),
               },
             },
           ],

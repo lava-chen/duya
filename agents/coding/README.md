@@ -31,7 +31,7 @@ For a custom lifecycle, call `createCodingActor(options)` directly; it accepts c
 
 ## Conversation branches
 
-In the desktop or web Coding workbench, open **More actions → Fork conversation** to continue the completed history under a new actor without changing the original. For a plain message with a recorded pre-turn checkpoint, use its **Edit in a new branch** action to revise and send that message from the earlier point. Older or inherited entries without a same-actor checkpoint, steering messages, attachments and structured mentions are not eligible for edit-and-fork.
+In the desktop or web Coding workbench, **More actions → Fork conversation** branches at the current settled checkpoint. In the message toolbar, **Fork from here** branches at the selected completed reply (or the completed reply to the selected user message). For plain user messages with a pre-turn checkpoint, **Rewind** starts a new branch before the message without sending anything, and **Edit** sends the revised text only in that new branch. Historical or inherited messages without an eligible checkpoint still support copying, but cannot branch at an inferred point. **Pin** keeps a local bookmark for an assistant reply in the current conversation; it does not add model context.
 
 A fork uses the same workspace. It does not undo file changes, replay prior tool calls, or copy private actor attachments. The CLI and TUI also support checkpoint forks through `duya session fork` and `/fork`, respectively.
 

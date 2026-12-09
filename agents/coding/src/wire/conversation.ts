@@ -93,6 +93,8 @@ export interface ConversationAssistantTurnEntry extends CommonEntryEnvelope {
   usage?: TokenUsage;
   codingContext?: CodingRequestContext;
   modelRequestId?: string;
+  /** Same-actor idle checkpoint committed with this completed assistant reply. */
+  forkCheckpoint?: number;
 }
 
 export interface ConversationToolResultEntry extends CommonEntryEnvelope {

@@ -2,7 +2,7 @@ import { SessionBranchContext } from "../../workbench/runtime/session-branch";
 import { IconButton } from "@duya/ui/primitives";
 import { AttachableSelection, ConversationAttachments, isLocalAttachment } from "../../coding-attachments";
 import { ThinkingBlock, ToolTimelineItem } from "@duya/ui/agent";
-import React, { useContext, type ReactNode } from "react";
+import React, { useContext, useState, type ReactNode } from "react";
 import {
   AGENT_COMMANDS_ENTRY,
   AGENT_COMMAND_RESULT_ENTRY,
@@ -23,12 +23,70 @@ import styles from "./system-note.module.css";
 import userStyles from "./user-message-text.module.css";
 import { UserMessageText } from "./user-message-text";
 
-function EditMessageAction({ entry }: { entry: StateEntryRecord }) {
+export function messageAnchor(id: string) {
+  return "duya-coding-message-" + id;
+}
+
+function MessageActions({ entry, text, user = false }: { entry: StateEntryRecord; text: string; user?: boolean }) {
+  const actions = useContext(SessionBranchContext);
+  const locale = useUiLocale();
+  const zh = locale.toLowerCase().startsWith("zh");
+  const [copyStatus, setCopyStatus] = useState<"copied" | "failed">();
+  const edit = actions?.canEdit(entry);
+  const fork = actions?.canForkFrom(entry);
+  const pinned = !user && Boolean(actions?.pinned.includes(entry.entry_id));
+  const copy = text.trim() && <IconButton icon={copyStatus === "copied" ? "check" : "copy"}
+    label={copyStatus === "copied" ? (zh ? "已复制" : "Copied") : (zh ? "复制消息" : "Copy message")}
+    onClick={() => void (async () => {
+      try { await navigator.clipboard.writeText(text); setCopyStatus("copied"); }
+      catch { setCopyStatus("failed"); }
+    })()} />;
+  const forkButton = fork && <IconButton icon="branch" label={zh ? "从这里创建分支" : "Fork from here"}
+    onClick={() => actions?.forkFrom(entry)} />;
+  const timestamp = entry.created_at_ms > 0 && Number.isFinite(entry.created_at_ms) ? new Date(entry.created_at_ms) : null;
+  const validTime = timestamp && Number.isFinite(timestamp.getTime()) ? timestamp : null;
+  const date = validTime?.toDateString() === new Date().toDateString()
+    ? validTime.toLocaleTimeString(locale, { hour: "2-digit", minute: "2-digit" })
+    : validTime?.toLocaleDateString(locale, { month: "short", day: "numeric" });
+  const time = date && <time dateTime={validTime?.toISOString()} title={validTime?.toLocaleString(locale)}>{date}</time>;
+  return <div className={userStyles.messageActions} data-message-actions={user ? "user" : "assistant"}
+    role="group" aria-label={zh ? "消息操作" : "Message actions"}>
+    {user ? <>
+      {time}{forkButton}
+      {edit && <>
+        <IconButton icon="rewind" label={zh ? "从此消息前重开" : "Rewind before this message"} onClick={() => actions?.rewind(entry)} />
+        <IconButton icon="pencil" label={zh ? "编辑并创建分支" : "Edit in a new branch"} onClick={() => actions?.edit(entry)} />
+      </>}
+      {copy}
+    </> : <>
+      {copy}{forkButton}
+      {actions && <IconButton icon="pin" label={pinned ? (zh ? "取消固定消息" : "Unpin message") : (zh ? "固定消息" : "Pin message")}
+        aria-pressed={pinned} onClick={() => actions.togglePin(entry)} />}
+      {time}
+    </>}
+    {copyStatus === "failed" && <span role="status">{zh ? "复制失败" : "Could not copy"}</span>}
+  </div>;
+}
+
+export function PinnedConversationMessages({ entries }: { entries: readonly StateEntryRecord[] }) {
   const actions = useContext(SessionBranchContext);
   const zh = useUiLocale().toLowerCase().startsWith("zh");
-  if (!actions?.canEdit(entry)) return null;
-  return <IconButton icon="branch" label={zh ? "编辑并创建分支" : "Edit in a new branch"}
-    onClick={() => actions.edit(entry)} />;
+  if (!actions?.pinned.length) return null;
+  const byId = new Map(entries.map(entry => [entry.entry_id, entry]));
+  return <details className={userStyles.pinnedMessages}>
+    <summary>{zh ? "已固定消息" : "Pinned messages"} · {actions.pinned.length}</summary>
+    <ul>{actions.pinned.map(id => {
+      const entry = byId.get(id);
+      if (!entry) return <li key={id}>{zh ? "请加载更早的消息以定位" : "Load earlier messages to jump to this pin."}</li>;
+      const text = (entry.data as unknown as ConversationAssistantTurnEntry).content
+        ?.flatMap(block => block.type === "text" ? [block.text] : []).join(" ").trim() ?? "";
+      return <li key={id}><button type="button" onClick={() => {
+        const target = document.getElementById(messageAnchor(id));
+        target?.scrollIntoView({ block: "center" });
+        target?.focus({ preventScroll: true });
+      }}>{text.slice(0, 110)}{text.length > 110 ? "…" : ""}</button></li>;
+    })}</ul>
+  </details>;
 }
 
 function compactValue(value: unknown): string {
@@ -112,10 +170,9 @@ export function createConversationUiExtension(): UiExtension {
             <div
               key={entry.entry_id}
               data-duya-entry="conversation.user_msg"
-              className="flex justify-end"
+              className={userStyles.userMessage}
             >
-              <EditMessageAction entry={entry} />
-              <div className={`min-w-0 max-w-[85%] rounded-2xl border px-3.5 py-2 text-sm text-[var(--text)] ${userStyles.bubble}`}>
+              <div className={userStyles.bubble}>
                 {data.isSteer ? (
                   <span className="mr-2 rounded bg-[var(--warning-soft)] px-1.5 py-0.5 font-mono text-[10px] font-medium text-[var(--warning)]">
                     steer
@@ -124,6 +181,7 @@ export function createConversationUiExtension(): UiExtension {
                 <ConversationAttachments actorId={entry.actor_id} attachments={attachments} hasText={Boolean(text)} />
                 {text && <UserMessageText markdown={ctx.markdown} source={text} />}
               </div>
+              <MessageActions entry={entry} text={data.content.flatMap(block => block.type === "text" ? [block.text] : []).join("\n\n")} user />
             </div>
           );
         },
@@ -161,10 +219,13 @@ export function createConversationUiExtension(): UiExtension {
           return (
             <div
               key={entry.entry_id}
+              id={messageAnchor(entry.entry_id)} tabIndex={-1}
               data-duya-entry="conversation.assistant_turn"
               className="space-y-2"
             >
               {parts}
+              {data.stopReason === "end_turn" && data.content.some(block => block.type === "text" && block.text.trim()) &&
+                <MessageActions entry={entry} text={data.content.flatMap(block => block.type === "text" ? [block.text] : []).join("\n\n")} />}
             </div>
           );
         },

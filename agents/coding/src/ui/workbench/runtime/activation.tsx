@@ -1,3 +1,4 @@
+import { PinnedConversationMessages } from "../../views/conversation";
 import { SessionBranchProvider } from "./session-branch";
 import { isCodingModelContextEntryKind } from "../../../protocol.js";
 import { readSubagentReportView, subagentTimelineEntries } from "../../../presentation/subagents.js";
@@ -175,6 +176,7 @@ export function UiSessionTimeline({
 
   return (
     <MessageList data-duya-timeline={projection.actorId}>
+      {groupedCoding && <PinnedConversationMessages entries={projection.entries} />}
       {segments.map(segment => segment.kind === "entry"
         ? <Fragment key={segment.key}>{renderEntry(segment.entry)}</Fragment>
         : segment.kind === "model" ? <Fragment key={segment.key}>{active.registry.resolveEphemeralNode(segment.stream, renderCtx)}</Fragment>

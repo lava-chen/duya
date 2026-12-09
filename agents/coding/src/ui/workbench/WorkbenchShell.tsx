@@ -354,7 +354,7 @@ export function WorkbenchShell(props: WorkbenchShellProps) {
 
   const moreMenu = (
           <Menu label={labels.more} placement="bottom-end">
-            {branchActions && <MenuItem icon="branch" onClick={branchActions.fork}>
+            {branchActions?.canFork && <MenuItem icon="branch" onClick={branchActions.fork}>
               {locale.toLowerCase().startsWith("zh") ? "创建会话分支" : "Fork conversation"}
             </MenuItem>}
             {hostedToolbar && <MenuItem icon="search" onClick={() => { store.openCommandPalette(); }}>{labels.openCommands}</MenuItem>}

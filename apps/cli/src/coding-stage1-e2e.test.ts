@@ -269,6 +269,15 @@ describe.skipIf(!kerneldExists)("Stage 1 Cross-Process E2E", () => {
       await waitFor(() => messages(original).length === 1 && original.store.getSnapshot().status === "PARKED", "first request parked");
       await original.send(prompt("original second request"));
       await waitFor(() => messages(original).length === 2 && original.store.getSnapshot().status === "PARKED", "second request parked");
+      const firstReply = original.store.getSnapshot().entries.find(entry => entry.kind === "conversation.assistant_turn");
+      const answerCheckpoint = (firstReply?.data as Extract<CodingStateEntryData, { kind: "conversation.assistant_turn" }>)?.forkCheckpoint;
+      expect(answerCheckpoint).toEqual(expect.any(Number));
+      const answerFork = await original.fork({ atCpSeq: answerCheckpoint });
+      const answerSession = await client.openSession(answerFork.actor_id);
+      try {
+        expect(texts(answerSession)).toEqual(["keep this first request"]);
+        expect(answerSession.store.getSnapshot().entries.some(entry => entry.entry_id === firstReply?.entry_id)).toBe(true);
+      } finally { await answerSession.close(); }
       const checkpoint = messages(original)[1]?.editForkCheckpoint;
       expect(checkpoint).toEqual(expect.any(Number));
       const spawnedBranch = await original.fork({ atCpSeq: checkpoint });

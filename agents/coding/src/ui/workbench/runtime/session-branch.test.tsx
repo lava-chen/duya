@@ -16,12 +16,12 @@ if (!HTMLDialogElement.prototype.showModal) {
   HTMLDialogElement.prototype.close = function () { this.removeAttribute("open"); };
 }
 
-afterEach(cleanup);
+afterEach(() => { cleanup(); localStorage.clear(); vi.unstubAllGlobals(); });
 
-function message(id: string, checkpoint?: number, actorId = "source"): StateEntryRecord {
+function message(id: string, checkpoint?: number, actorId = "source", turnId?: string): StateEntryRecord {
   return { actor_id: actorId, entry_id: id, parent_id: null, entry_seq: 1, created_at_ms: 0,
     kind: "conversation.user_msg",
-    data: { kind: "conversation.user_msg", content: [{ type: "text", text: id }], channelSeq: 1,
+    data: { kind: "conversation.user_msg", content: [{ type: "text", text: id }], channelSeq: 1, ...(turnId ? { turnId } : {}),
       ...(checkpoint !== undefined ? { editForkCheckpoint: checkpoint } : {}) } };
 }
 
@@ -29,7 +29,10 @@ async function renderWorkbench({running = false, stillActive = false, forkError 
   const current: SessionProjection = {
     ...createInitialProjection("source", CODING_PROTOCOL_ID, running || stillActive ? "ACTIVE" : "PARKED", [CONVERSATION_TRAIT_ID]),
     running, turnStatus: running ? "streaming" : "completed", durableTurnSeen: true,
-    cpSeq: 12, entries: [message("older"), message("keep the original", 6), message("inherited", 3, "parent")],
+    cpSeq: 12, entries: [message("older"), message("keep the original", 6, "source", "turn-1"), message("inherited", 3, "parent"),
+      { actor_id: "source", entry_id: "reply-1", parent_id: null, entry_seq: 2, created_at_ms: 0,
+        kind: "conversation.assistant_turn", data: { turnId: "turn-1", stopReason: "end_turn", forkCheckpoint: 9,
+          content: [{ type: "text", text: "Here is the answer." }] } }],
   };
   const child = createInitialProjection("fork", CODING_PROTOCOL_ID);
   const fork = vi.fn<OpenSessionHandle<SessionProjection>["fork"]>().mockImplementation(async () => {
@@ -77,6 +80,48 @@ describe("Coding conversation branches", () => {
     expect(fork).toHaveBeenCalledExactlyOnceWith({ atCpSeq: 6 });
     expect(sendOriginal).not.toHaveBeenCalled();
     expect(hub.getSnapshot().activeActorId).toBe("fork");
+  });
+
+  it.each(["user", "assistant"])("forks from the marked completed turn for a %s message", async kind => {
+    const {hub, fork, sendFork} = await renderWorkbench();
+    const footer = document.querySelector<HTMLElement>(`[data-message-actions="${kind}"]` + ":has(button[aria-label='Fork from here'])")!;
+    fireEvent.click(within(footer).getByRole("button", { name: "Fork from here" }));
+    fireEvent.click(within(screen.getByRole("dialog", { name: "Fork conversation" })).getByRole("button", { name: "Create branch" }));
+    await waitFor(() => expect(hub.getSnapshot().activeActorId).toBe("fork"));
+    expect(fork).toHaveBeenCalledOnce();
+    expect(fork).toHaveBeenCalledWith({ atCpSeq: 9 });
+    expect(sendFork).not.toHaveBeenCalled();
+  });
+
+  it("rewinds before the message in a separate branch without sending or changing the source", async () => {
+    const {hub, fork, sendOriginal, sendFork} = await renderWorkbench();
+    fireEvent.click(screen.getByRole("button", { name: "Rewind before this message" }));
+    fireEvent.click(within(screen.getByRole("dialog", { name: "Rewind before this message" })).getByRole("button", { name: "Create branch" }));
+    await waitFor(() => expect(hub.getSnapshot().activeActorId).toBe("fork"));
+    expect(fork).toHaveBeenCalledWith({ atCpSeq: 6 });
+    expect(sendOriginal).not.toHaveBeenCalled();
+    expect(sendFork).not.toHaveBeenCalled();
+  });
+
+  it("copies only visible reply text and keeps the pin per conversation", async () => {
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    const saved = Object.getOwnPropertyDescriptor(navigator, "clipboard");
+    Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText } });
+    try {
+      await renderWorkbench();
+      const footer = document.querySelector<HTMLElement>('[data-message-actions="assistant"]')!;
+      fireEvent.click(within(footer).getByRole("button", { name: "Copy message" }));
+      await within(footer).findByRole("button", { name: "Copied" });
+      expect(writeText).toHaveBeenCalledWith("Here is the answer.");
+      fireEvent.click(within(footer).getByRole("button", { name: "Pin message" }));
+      expect(screen.getByText("Pinned messages · 1")).toBeInTheDocument();
+      expect(JSON.parse(localStorage.getItem("duya.coding.message-pins:source")!)).toEqual(["reply-1"]);
+      fireEvent.click(within(footer).getByRole("button", { name: "Unpin message" }));
+      expect(screen.queryByText("Pinned messages · 1")).not.toBeInTheDocument();
+    } finally {
+      if (saved) Object.defineProperty(navigator, "clipboard", saved);
+      else Reflect.deleteProperty(navigator, "clipboard");
+    }
   });
 
   it("does not retry a fork automatically if its result is unknown", async () => {
