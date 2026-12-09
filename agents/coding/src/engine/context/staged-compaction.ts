@@ -24,7 +24,7 @@ type Flight = {
 
 const flights = new WeakMap<Runtime, Flight>();
 const now = () => performance.now();
-const specConfig = { timeoutMs: 18_000, triggerRatio: 0.8 };
+const SPECULATIVE_TIMEOUT_MS = 18_000;
 
 function digest(entries: readonly StateEntryRecord[]): string {
   return createHash("sha256").update(JSON.stringify(entries.map(entry => entry.entry_id))).digest("hex");
@@ -51,6 +51,14 @@ function provisionalEntry(prepared: NonNullable<ReturnType<typeof prepareEpochCo
     pinnedUserMessages: prepared.pinnedUserMessages };
 }
 
+/** Ask the existing planner for a safe cut and L1 preview without changing the view. */
+function previewStagedCompaction(rt: Runtime, view: View, nowMs: number) {
+  return planCodingCompaction({
+    ...view, state: rt.state, modelProfile: rt.state.modelProfile, nowMs,
+    policy: { ...view.policy, hardTriggerRatio: 0, postMaskTargetRatio: 0 },
+  });
+}
+
 export async function maybeStageCompaction(rt: Runtime, view: View, expectedGrowthTokens = 0): Promise<void> {
   const policy = resolveCompactionPolicy(view.policy);
   const epoch = rt.state.compactionEpoch ?? 0;
@@ -61,11 +69,10 @@ export async function maybeStageCompaction(rt: Runtime, view: View, expectedGrow
   const attempt = sameAttemptScope ? (previous.attempt ?? 1) + 1 : 1;
   if (sameAttemptScope && (previous.state !== "discarded" || attempt > 2 || previous.triggerTokens === undefined)) return;
 
-  const input = { ...view, state: rt.state, modelProfile: rt.state.modelProfile, nowMs: Date.now() };
-  // Ask the existing planner for its safe cut and L1 preview, without actually changing the view.
-  const preview = planCodingCompaction({ ...input, policy: { ...view.policy, hardTriggerRatio: 0, postMaskTargetRatio: 0 } });
+  const nowMs = Date.now();
+  const preview = previewStagedCompaction(rt, view, nowMs);
   if (preview.action !== "fold" ||
-      preview.projectedTokens + expectedGrowthTokens < policy.budget * policy.hardTriggerRatio * specConfig.triggerRatio) return;
+      preview.projectedTokens + expectedGrowthTokens < Math.ceil(policy.budget * policy.precomputeTriggerRatio)) return;
   if (sameAttemptScope && preview.projectedTokens < previous.triggerTokens! + Math.max(1_500, Math.round(policy.budget * 0.10))) return;
   const options = chooseCompactionFit(rt.state, view.entries, {
     cutIndex: preview.cutIndex, policy: view.policy, projection: view.projection, fit: createFit(rt, view),
@@ -77,12 +84,12 @@ export async function maybeStageCompaction(rt: Runtime, view: View, expectedGrow
   // constrained or potentially expiring allow is insufficient to start.
   const resource = prepared.profile.startsWith("/models/") ? prepared.profile : `/models/${prepared.profile}`;
   const grants = (await rt.kernel.actors.capabilities()).filter(grant =>
-    grant.revoked_at_ms === null && (grant.expires_at_ms === null || grant.expires_at_ms > input.nowMs) &&
+    grant.revoked_at_ms === null && (grant.expires_at_ms === null || grant.expires_at_ms > nowMs) &&
     (grant.actions.includes("complete") || grant.actions.includes("*")) &&
     (grant.resource_pattern === "*" || grant.resource_pattern === resource ||
       (grant.resource_pattern.endsWith("/*") && resource.startsWith(grant.resource_pattern.slice(0, -1)))));
   if (grants.some(grant => grant.policy !== "allow") || !grants.some(grant => grant.policy === "allow" &&
-      (grant.expires_at_ms === null || grant.expires_at_ms > input.nowMs + specConfig.timeoutMs) &&
+      (grant.expires_at_ms === null || grant.expires_at_ms > nowMs + SPECULATIVE_TIMEOUT_MS) &&
       Object.values(grant.constraints).every(value => value == null))) return;
 
   const meta: CodingCompactionStage = { version: 1, epoch, modelProfile: rt.state.modelProfile, sourceHeadId: rt.headEntryId,
@@ -98,7 +105,7 @@ export async function maybeStageCompaction(rt: Runtime, view: View, expectedGrow
     await rt.commit({ expectedHeadId: rt.headEntryId, controlState: { ...rt.state, stagedCompaction: meta } });
   } catch { return; }
   const controller = new AbortController();
-  const signal = AbortSignal.any([controller.signal, rt.abortSignal, AbortSignal.timeout(specConfig.timeoutMs)]);
+  const signal = AbortSignal.any([controller.signal, rt.abortSignal, AbortSignal.timeout(SPECULATIVE_TIMEOUT_MS)]);
   const flight: Flight = { meta, controller, generatedTokens: 0, promise: Promise.resolve(null), options };
   flights.set(rt, flight);
   let admitted!: () => void;
@@ -171,6 +178,28 @@ export async function deferStagedCompaction(rt: Runtime): Promise<void> {
   const flight = flights.get(rt);
   if (!flight) return;
   if (!flight.result || !(await persistCandidate(rt, flight, flight.result))) await discardStagedCompaction(rt);
+}
+
+/** At the soft line, adopt already-finished work without waiting for an in-flight summary. */
+export async function tryInstallReadyStagedCompaction(rt: Runtime, view: View): Promise<boolean> {
+  const flight = flights.get(rt);
+  if (!flight?.result || rt.abortSignal.aborted) return false;
+  const policy = resolveCompactionPolicy(view.policy);
+  if (!policy.enabled || !policy.precompute) return false;
+
+  const preview = previewStagedCompaction(rt, view, Date.now());
+  if (preview.action !== "fold" || preview.projectedTokens < Math.ceil(policy.budget * policy.precomputeTriggerRatio)) {
+    return false;
+  }
+  const cutIndex = view.entries.findIndex(entry => entry.entry_id === flight.meta.tailStartEntryId);
+  // Do not invalidate a still-valid candidate just because the soft path cannot use it yet.
+  if (cutIndex <= 0 || cutIndex > preview.cutIndex) return false;
+  const options = { policy: view.policy, projection: view.projection, cutIndex, reason: "auto" as const,
+    maskRetained: flight.options.maskRetained, fit: createFit(rt, view) };
+  const installedTokens = estimateInstalledCompaction(view.entries, flight.result, options);
+  // Avoid consuming cache to install a snapshot that saves almost nothing.
+  if (preview.projectedTokens - installedTokens < Math.max(64, Math.ceil(policy.budget * 0.02))) return false;
+  return tryInstallStagedCompaction(rt, view, options);
 }
 
 export async function tryInstallStagedCompaction(

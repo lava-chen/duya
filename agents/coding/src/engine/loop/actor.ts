@@ -43,7 +43,7 @@ import {
   type ViewProjectionOptions,
 } from "../context/compaction.js";
 import {
-  deferStagedCompaction, discardStagedCompaction, maybeStageCompaction,
+  deferStagedCompaction, discardStagedCompaction, maybeStageCompaction, tryInstallReadyStagedCompaction,
   settleStagedCompactionBeforePark, tryInstallStagedCompaction,
 } from "../context/staged-compaction.js";
 import {
@@ -580,7 +580,11 @@ export function createCodingActor(
         const pendingRequest = pendingModelRequest(rt);
         const profile = pendingRequest?.profile ?? pinned ?? rt.state.modelProfile;
         const binding = await modelBinding(rt, profile);
-        const policy = await resolveProfileBudget(rt.resources, profile, options.compaction);
+        // Alternate Harness adapters keep their previous staging defaults.
+        const compactionPolicy = options.adapter && options.compaction?.precomputeTriggerRatio === undefined
+          ? { ...options.compaction, precomputeTriggerRatio: resolveCompactionPolicy(options.compaction).hardTriggerRatio * 0.8 }
+          : options.compaction;
+        const policy = await resolveProfileBudget(rt.resources, profile, compactionPolicy);
         const context = resolveContextBudget(policy);
         for (const t of registry.list()) {
           if (t.readOnly) readOnlyTools.add(t.definition.name);
@@ -702,7 +706,9 @@ export function createCodingActor(
             admittedContext = await admitContext();
             draft = await assemble();
           };
-          if (decision.action === "mask") {
+          if (!options.adapter && decision.action !== "mask" && !hard && await tryInstallReadyStagedCompaction(rt, compactionView)) {
+            await reread();
+          } else if (decision.action === "mask") {
             const applied = await applyObservationMask(rt, activeEntries, decision.maskBeforeEntryId, {
               projection: projectionOptions, artifactDir,
             });

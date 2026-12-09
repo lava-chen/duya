@@ -46,6 +46,8 @@ export interface CodingCompactionPolicy extends WorkingBudgetConfig {
   enabled?: boolean;
   /** Precompute below the hard watermark when a known model window is available. */
   precompute?: boolean;
+  /** Background summary trigger after a projected mask, as a share of the working input budget. Default 0.60. */
+  precomputeTriggerRatio?: number;
   /** Hard watermark that forces L1/L2. Default 0.90. */
   hardTriggerRatio?: number;
   /** If L1 masking cannot bring the view below this ratio, escalate to an L2 snapshot. Default 0.80. */
@@ -75,6 +77,7 @@ export interface CodingCompactionPolicy extends WorkingBudgetConfig {
 }
 
 const DEFAULTS = {
+  precomputeTriggerRatio: 0.60,
   hardTriggerRatio: 0.90,
   postMaskTargetRatio: 0.80,
   cacheTtlMs: 300_000,
@@ -98,10 +101,15 @@ type ResolvedPolicy = Required<Omit<CodingCompactionPolicy, "maxWindowChars" | "
 
 export function resolveCompactionPolicy(policy: CodingCompactionPolicy = {}): ResolvedPolicy {
   const context = resolveContextBudget(policy);
+  const hardTriggerRatio = policy.hardTriggerRatio ?? DEFAULTS.hardTriggerRatio;
+  const requestedPrecompute = policy.precomputeTriggerRatio;
+  const precomputeTriggerRatio = requestedPrecompute !== undefined && Number.isFinite(requestedPrecompute) &&
+    requestedPrecompute > 0 && requestedPrecompute < 1 ? requestedPrecompute : DEFAULTS.precomputeTriggerRatio;
   return {
     enabled: policy.enabled ?? true,
     precompute: policy.precompute ?? true,
-    hardTriggerRatio: policy.hardTriggerRatio ?? DEFAULTS.hardTriggerRatio,
+    precomputeTriggerRatio: Math.min(precomputeTriggerRatio, hardTriggerRatio),
+    hardTriggerRatio,
     postMaskTargetRatio: policy.postMaskTargetRatio ?? DEFAULTS.postMaskTargetRatio,
     cacheTtlMs: policy.cacheTtlMs ?? DEFAULTS.cacheTtlMs,
     opportunisticRatio: policy.opportunisticRatio ?? DEFAULTS.opportunisticRatio,

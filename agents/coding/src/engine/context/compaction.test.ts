@@ -11,11 +11,12 @@ import {
   estimateInstalledCompaction,
   maskOversizedObservations,
   planCodingCompaction,
+  resolveCompactionPolicy,
   runEpochCompaction,
   type CodingCompactionPolicy,
 } from "./compaction.js";
 import {
-  discardStagedCompaction, maybeStageCompaction, tryInstallStagedCompaction,
+  discardStagedCompaction, maybeStageCompaction, tryInstallReadyStagedCompaction, tryInstallStagedCompaction,
 } from "./staged-compaction.js";
 import { estimatePromptDensity } from "./budget.js";
 import { projectCodingMessages, renderSnapshotText } from "./projector.js";
@@ -609,9 +610,43 @@ describe("two-phase compaction", () => {
     expect(recovered.commits[0]!.events?.[0]?.payload).toEqual({ generated_tokens: 116 });
   });
 
+  it("defaults to 60% of the working budget for staging without moving the 90% foreground line", async () => {
+    const mock = fixture(async () => response);
+    const short = { ...view, entries: entries.slice(0, 6) };
+    const effective = resolveCompactionPolicy(short.policy);
+    const split = { ...short, state: mock.getState(), nowMs: 1000 };
+    const forecast = planCodingCompaction({ ...split, policy: { ...short.policy, hardTriggerRatio: 0, postMaskTargetRatio: 0 } });
+    expect(forecast.action).toBe("fold");
+    if (forecast.action !== "fold") throw new Error("fixture must have a safe fold");
+    expect(effective).toMatchObject({ precomputeTriggerRatio: 0.60, opportunisticRatio: 0.70, hardTriggerRatio: 0.90 });
+    const needed = Math.ceil(effective.budget * 0.60) - forecast.projectedTokens;
+    expect(needed).toBeGreaterThan(1);
+    await maybeStageCompaction(mock.rt, short, needed - 1);
+    expect(mock.call).not.toHaveBeenCalled();
+    await maybeStageCompaction(mock.rt, short, needed);
+    await vi.waitFor(() => expect(mock.call).toHaveBeenCalledOnce());
+    expect(mock.getState().compactionEpoch).toBe(0);
+    expect(planCodingCompaction({ ...split, fixedTokens: short.fixedTokens + needed }).action).toBe("none");
+    await discardStagedCompaction(mock.rt);
+  });
+
+  it("does not wait at the soft line, but commits a finished candidate on the next safe request", async () => {
+    let release!: (value: typeof response) => void;
+    const mock = fixture(() => new Promise(resolve => { release = resolve; }));
+    await maybeStageCompaction(mock.rt, view);
+    expect(await tryInstallReadyStagedCompaction(mock.rt, view)).toBe(false);
+    expect(mock.getState().compactionEpoch).toBe(0);
+    release(response);
+    await new Promise(resolve => setImmediate(resolve));
+    expect(await tryInstallReadyStagedCompaction(mock.rt, view)).toBe(true);
+    expect(mock.getState().compactionEpoch).toBe(1);
+    expect(mock.call).toHaveBeenCalledOnce();
+    expect(mock.commits.at(-1)!.appendEntries?.[0]?.data).toMatchObject({ delivery: "staged_ready" });
+  });
+
   it("uses bounded read-batch lookahead without moving the official epoch", async () => {
     const mock = fixture(async () => response);
-    const smaller = { ...view, entries: entries.slice(0, 8) };
+    const smaller = { ...view, entries: entries.slice(0, 6) };
     await maybeStageCompaction(mock.rt, smaller);
     expect(mock.call).not.toHaveBeenCalled();
     await maybeStageCompaction(mock.rt, smaller, 2_500);
