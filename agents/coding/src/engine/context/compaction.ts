@@ -490,7 +490,7 @@ export async function generateEpochCompaction(
 ): Promise<CodingCompactionEntry | null> {
   const { folded, previous, policy, lastFoldedId, tailStartEntryId, epoch, profile, summaryInputLimit } = prepared;
   const recallEnabled = prepared.projection?.archivedHistoryEnabled === true;
-  const labels = recallEnabled ? labelRecallSources(folded, rt.actorId) : new Map<string, number>();
+  const labels = recallEnabled ? labelRecallSources(folded, rt.actorId, prepared.projection?.archiveRecallSource) : new Map<string, number>();
   const recallSources = new Map([...labels].map(([entryId, label]) => [label, entryId]));
   const segments = labels.size ? renderHistorySegments(projectCodingMessages(folded, {
     ...prepared.projection, historyOnly: true, snapshotLabels: labels,

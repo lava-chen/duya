@@ -5,10 +5,10 @@ type RecallHint = NonNullable<CodingCompactionEntry["recallHints"]>[number];
 const MAX_HINTS = 6;
 
 /** Number only readable text entries owned by this Actor; never labels foreign ones or tool output. */
-export function labelRecallSources(folded: readonly StateEntryRecord[], actorId: string): Map<string, number> {
+export function labelRecallSources(folded: readonly StateEntryRecord[], actorId: string, isReadable?: (entry: StateEntryRecord) => boolean): Map<string, number> {
   const labels = new Map<string, number>();
   for (const entry of folded) {
-    if (entry.actor_id !== actorId ||
+    if (entry.actor_id !== actorId || (isReadable && !isReadable(entry)) ||
         (entry.kind !== "conversation.user_msg" && entry.kind !== "conversation.assistant_turn")) continue;
     const data = entry.data;
     if (!data || typeof data !== "object" || Array.isArray(data) || data.kind !== entry.kind ||
