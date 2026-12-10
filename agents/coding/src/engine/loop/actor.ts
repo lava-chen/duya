@@ -71,7 +71,7 @@ import {
   type CodingPendingTrapRef,
 } from "../../protocol.js";
 import { createCodingTools, type OutputLimitOptions } from "../tools/index.js";
-import { isCodingConversationHistoryTool } from "../tools/conversation-history.js";
+import { CONVERSATION_HISTORY_TOOL, conversationHistoryAllowed, conversationHistoryProjection, isCodingConversationHistoryTool } from "../tools/conversation-history.js";
 import { resolveOutputLimit } from "../tools/output-limit.js";
 import { renderProjectMemoryPrompt } from "../prompt/project-memory.js";
 import { createMemoryTools, memoryResource } from "../tools/memory.js";
@@ -486,12 +486,13 @@ export function createCodingActor(
           loadedFingerprint = fingerprint;
         }
         registry.refreshExtensionTools(rt.extensions);
-        registry.setVisibility((tool) => (!tool.definition.name.startsWith("memory_") ||
+        registry.setVisibility((tool) => (!isCodingConversationHistoryTool(tool) ||
+          conversationHistoryAllowed(tool, rt.state, rt.baseEntryId)) && (!tool.definition.name.startsWith("memory_") ||
           grants.some(g=>g.policy!=="deny" && tool.capability?.kind==="resources" &&
             tool.capability.targets.some(t=>t.resource===g.resource_pattern && g.actions.includes(t.action)))) && codingToolVisible(
           tool.capability, grants, rt.mounts, rt.workspace, options.defaultCwd ?? "/workspace",
         ));
-        projectionOptions.archivedHistoryEnabled = !options.adapter && isCodingConversationHistoryTool(registry.get("conversation_history"));
+        Object.assign(projectionOptions, conversationHistoryProjection(rt, registry.get(CONVERSATION_HISTORY_TOOL) ?? null));
         if (rt.state.capabilityFingerprint !== fingerprint) {
           const previous = rt.state.capabilityFingerprint;
           const visibleTools = registry.list().map((tool) => tool.definition.name);
@@ -1644,7 +1645,7 @@ export function createCodingActor(
           stopAtEntryId: rt.state.compactionAnchorId ?? rt.baseEntryId ?? null,
         });
         const policy = await resolveProfileBudget(rt.resources, rt.state.modelProfile, options.compaction);
-        await runCodingCompaction(rt, activeEntries, { policy });
+        await runCodingCompaction(rt, activeEntries, { policy, projection: conversationHistoryProjection(rt) });
         await rt.commit({ ackedSeqs: [msg.seq] });
         return;
       }
@@ -1713,6 +1714,7 @@ export function createCodingActor(
             data: {
               kind: "conversation.user_msg",
               channelSeq: msg.seq,
+              ...(options.adapter && msg.sender ? { senderKind: msg.sender.kind } : {}),
               content,
               ...(mentions.length?{mentions}:{}),
               turnId,

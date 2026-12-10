@@ -6,6 +6,7 @@ import {
 import type { ChannelMessage, JsonValue, UserJournalEventDraft } from "@duya-ai/protocol";
 import { COORDINATOR_PROTOCOL_ID } from "../protocol.js";
 import { actionsByName, event, jobEvent, modelTools, PendingApproval, sendAgent } from "./native-tools.js";
+import { coordinatorHistoryReply, createCoordinatorHistoryTool } from "./conversation-history.js";
 import { j, object, restoreProject, spec, type Project } from "./project-store.js";
 
 const SYSTEM = [
@@ -156,7 +157,12 @@ function wrapTool(action: NonNullable<ReturnType<typeof actionsByName.get>>, run
       if (batch.preparedWrite?.key === key) delete batch.preparedWrite;
       // The result and project mutations commit together; a crash before the
       // shared transcript checkpoint must not publish the same mutation again.
-      await rt.commit({controlState:withProject(rt,project),events});
+      const visibleReply = events.find(item => item.event_type === "coordinator.reply");
+      const replyText = visibleReply ? object(visibleReply.payload).message : undefined;
+      await rt.commit({
+        controlState:withProject(rt,project),events,
+        ...(typeof replyText === "string" ? {appendEntries:[coordinatorHistoryReply(replyText)]} : {}),
+      });
       return {kind:"done",...(action.def.name === "run_shell" ? normalizeBashReply(output) : {ok:true,output})};
     },
   };
@@ -208,7 +214,7 @@ export function runCoordinator(options: RunAgentOptions = {}): Promise<void> {
     enableTodo:false, enableQuestion:false, enableSubagents:false, collectMultipleTraps:false,
     extraExtensions:[{
       name:"project-coordinator",
-      tools:[...Array.from(actionsByName.values(), action=>wrapTool(action,()=>runtime)), createBashStatusTool(), createBashStopTool(), createBashWaitTool()],
+      tools:[createCoordinatorHistoryTool(), ...Array.from(actionsByName.values(), action=>wrapTool(action,()=>runtime)), createBashStatusTool(), createBashStopTool(), createBashWaitTool()],
       hooks:{
         async beforeModelCall(request,rt) {
           const names = new Set((await modelTools(rt.kernel)).map(tool=>tool.name));

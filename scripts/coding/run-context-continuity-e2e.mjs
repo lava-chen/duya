@@ -7,6 +7,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { connectClient } from "../../sdk/typescript/packages/client-sdk/index.mjs";
 
+const coordinator = process.argv.includes("--coordinator");
 const root = await mkdtemp(join(tmpdir(), "duya-context-continuity-"));
 const socket = join(root, "kernel.sock");
 const dataDir = join(root, "data");
@@ -30,7 +31,7 @@ async function start() {
   daemon.stderr.on("data", chunk => { logs += chunk; });
   exited = new Promise(resolve => daemon.once("exit", resolve));
   client = await until("kernel socket", () => connectClient(socket).catch(() => null));
-  await client.harnesses.register("context-continuity", { type: "command", program: process.execPath, args: [fixture, trace], cwd: null, env: {} });
+  await client.harnesses.register("context-continuity", { type: "command", program: process.execPath, args: [fixture, trace, coordinator ? "coordinator" : "coding"], cwd: null, env: {} });
 }
 async function stop() {
   client?.close(); daemon?.kill(); await exited;
@@ -70,36 +71,43 @@ try {
   const entries = async () => (await client.actors.entries({ actor_id })).entries;
   const user = async (n, extra = "") => {
     await send("step-" + n, { kind: "user_msg", content: [{ type: "text", text: "STEP" + n + extra }] });
-    await until("done-" + n, async () => (await entries()).find(entry => entry.kind === "conversation.assistant_turn" &&
-      entry.data.content.some(block => block.type === "text" && block.text === "done-" + n)));
+    await until("done-" + n, async () => (await entries()).find(entry => coordinator
+      ? entry.kind === "coordinator.history_reply" && entry.data.text.startsWith("done-" + n)
+      : entry.kind === "conversation.assistant_turn" &&
+        entry.data.content.some(block => block.type === "text" && block.text === "done-" + n)));
   };
   await user(1, " exact release decision: ORBIT-713");
-  const a = (await traceRows())[0];
-  assert.match(JSON.stringify(a.wire), /ORIGINAL_DESCRIPTION/);
-  await writeFile(skill, description("UPDATED_DESCRIPTION"));
-  const beforeSecond = (await traceRows()).length;
-  await user(2);
-  const b = (await traceRows())[beforeSecond];
-  samePrefix(a.wire, b.wire);
-  assert.match(JSON.stringify(b.wire.input.at(-1)), /UPDATED_DESCRIPTION/);
+  if (!coordinator) {
+    const a = (await traceRows())[0];
+    assert.match(JSON.stringify(a.wire), /ORIGINAL_DESCRIPTION/);
+    await writeFile(skill, description("UPDATED_DESCRIPTION"));
+    const beforeSecond = (await traceRows()).length;
+    await user(2);
+    const b = (await traceRows())[beforeSecond];
+    samePrefix(a.wire, b.wire);
+    assert.match(JSON.stringify(b.wire.input.at(-1)), /UPDATED_DESCRIPTION/);
 
-  // Force a real Kernel/Actor restart before the Skill change is consumed again.
-  await stop();
-  await start();
-  await writeFile(prefs, JSON.stringify(["personal/fixture"]));
-  const beforeThird = (await traceRows()).length;
-  await user(3);
-  const c = (await traceRows())[beforeThird];
-  assert.notEqual(c.pid, b.pid);
-  samePrefix(b.wire, c.wire);
-  assert.match(JSON.stringify(c.wire.input.at(-1)), /unavailable.*fixture/i);
-
+    // Force a real Kernel/Actor restart before the Skill change is consumed again.
+    await stop();
+    await start();
+    await writeFile(prefs, JSON.stringify(["personal/fixture"]));
+    const beforeThird = (await traceRows()).length;
+    await user(3);
+    const c = (await traceRows())[beforeThird];
+    assert.notEqual(c.pid, b.pid);
+    samePrefix(b.wire, c.wire);
+    assert.match(JSON.stringify(c.wire.input.at(-1)), /unavailable.*fixture/i);
+  } else {
+    await user(2);
+    await user(3);
+  }
   await send("manual-compact", { kind: "agent_command", command: "compact", argument: "" });
   const snapshot = await until("real compaction", async () => (await entries()).find(entry => entry.kind === "conversation.compaction"));
   assert.equal(snapshot.data.format, "structured/v1");
   const original = (await entries()).find(entry => entry.kind === "conversation.user_msg" &&
     entry.data.content.some(block => block.type === "text" && block.text.includes("ORBIT-713")));
-  assert.equal(snapshot.data.recallHints[0].entryId, original.entry_id);
+  if (coordinator) assert.equal(snapshot.data.recallHints[0].entryId, original.entry_id);
+  else assert.ok(!snapshot.data.recallHints?.length);
   const beforeFourth = (await traceRows()).length;
   await user(4);
   const d = (await traceRows())[beforeFourth];
@@ -111,8 +119,14 @@ try {
   const readIds = latest.filter(e => e.kind === "conversation.assistant_turn")
     .flatMap(e => e.data.content).filter(b => b.type === "tool_use" && /^read-[45]$/u.test(b.id))
     .map(b => b.input.message_id);
-  assert.deepEqual(readIds, [original.entry_id, original.entry_id]);
-  console.log("PASS real Kernel: stable serialized prefix after Skill edits and after restart, immediate managed Skill disable, actual fold, stable archived search/read IDs after restart (simulated provider).");
+  if (coordinator) {
+    const reply = latest.find(e => e.kind === "coordinator.history_reply" && e.data.text.includes("ORBIT-713"));
+    assert.deepEqual(readIds, [reply.entry_id, reply.entry_id]);
+    console.log("PASS real Kernel + Coordinator: archived user text and sent reply, not internal draft, stable read after restart (simulated provider).");
+  } else {
+    assert.deepEqual(readIds, []);
+    console.log("PASS real Kernel + Coding: stable Skill prefix after edits/restart, immediate skill disable, compaction without history tool/hints (simulated provider).");
+  }
 } catch (error) {
   console.error(logs.slice(-4500));
   throw error;
