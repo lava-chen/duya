@@ -1,3 +1,6 @@
+import { createCodeModeExtension } from "./extensions/code-mode/index.js";
+import type { CodeModeLimits } from "./extensions/code-mode/types.js";
+import { createCodingTools } from "./tools/index.js";
 import { conversationHistoryProjection } from "./tools/conversation-history.js";
 import { codingMentionResolvers } from "./mentions/index.js";
 export type { CodingMentionResolver } from "./mentions/index.js";
@@ -131,6 +134,9 @@ export interface CodingAgentOptions extends CodingActorOptions {
   idleParkMs?: number;
   /** Discover Kernel-granted MCP capabilities. Default true. */
   enableMcp?: boolean;
+  /** Built-in read-only Code Mode is enabled for standard Coding sessions by default. */
+  enableCodeMode?: boolean;
+  codeModeLimits?: Partial<CodeModeLimits>;
   enableMcpInstall?: boolean;
   mcpOptions?: McpExtensionOptions;
   /** Mount `todo` extension (`todo_write`). Default true. */
@@ -236,7 +242,11 @@ export async function createCodingAgentDefinition(
         }
       : undefined;
 
+  const codeModeTools = !options.adapter && !options.tools && options.enableCodeMode !== false
+    ? createCodingTools({ defaultCwd: workspaceCwd, includeSearchTools: options.includeSearchTools })
+    : undefined;
   const extensions: HarnessExtension<CodingControlState>[] = [
+    ...(codeModeTools ? [createCodeModeExtension(codeModeTools, options.codeModeLimits)] : []),
     ...(!options.adapter ? [createPlanExtension(), createGoalExtension()] : []),
     ...(enableTodo ? [createTodoExtension<CodingControlState>(options.todoOptions)] : []),
     ...(enableQuestion ? [createQuestionExtension<CodingControlState>(options.questionOptions)] : []),
@@ -251,6 +261,7 @@ export async function createCodingAgentDefinition(
     traits: [...(options.adapter?.identity?.traits ?? CODING_TRAITS)],
     strategy: createCodingActor({
       ...options,
+      ...(codeModeTools ? { tools: codeModeTools } : {}),
       defaultCwd: workspaceCwd,
       mentionResolvers: [...codingMentionResolvers(rt => discoverSkills(rt.fs), mcpExt !== null, options.mcpOptions), ...(options.mentionResolvers ?? [])],
       ...(resolvedOutputLimit ? { outputLimit: resolvedOutputLimit } : {}),

@@ -25,6 +25,7 @@ const artifactDirectory = process.env.DUYA_TEST_HARNESS_ARTIFACTS;
 if (Boolean(packagedCli) !== Boolean(artifactDirectory)) {
   throw new Error("Set DUYA_TEST_PACKAGED_CLI and DUYA_TEST_HARNESS_ARTIFACTS together.");
 }
+const constraintsOnly = process.argv.includes("--constraints-only");
 const marker = "README_CONTENT_FROM_REAL_KERNEL_FS";
 let host;
 let rootId;
@@ -146,6 +147,15 @@ async function model(response, request) {
     }
     const name = workers.find(value => textOf(messages[index].content).includes(workerMarker(value)));
     assert(name);
+    if (constraintsOnly) {
+      const jobPrompt = textOf(messages[index].content);
+      if (name === "FIRST") assert(jobPrompt.includes("Regression constraint marker A"));
+      if (name === "PEER") assert(!jobPrompt.includes("Regression constraint marker A"));
+      if (name === "SECOND") {
+        assert(jobPrompt.includes("Regression constraint marker B"));
+        assert(!jobPrompt.includes("Regression constraint marker A"));
+      }
+    }
     startedWorkers.add(name);
     upstreamModelByWorker.set(name, request.model);
     const expectedModel = ["FIRST", "SECOND"].includes(name) ? altModel : defaultModel;
@@ -389,7 +399,7 @@ async function children() {
   return (await host.client.actors.list({ parent_actor_id: rootId })).actors;
 }
 
-try {
+try { acceptance: {
   await mkdir(folder);
   if (packagedCli) {
     for (const name of ["coding", "coordinator", "notebook"]) {
@@ -456,6 +466,11 @@ try {
   assert.equal(shellEntries.filter(entry=>entry.kind==="conversation.tool_result" && entry.data?.toolName==="bash_wait").length,1);
   console.log("[shell] approved local run_shell; Coordinator parked and resumed the same job once");
 
+  if (constraintsOnly) {
+    await send("/constraint set /workspace/src smoke 30m Regression constraint marker A");
+    await until("constraint A saved", () => events("coordinator.constraint.updated").length === 1);
+    await parked();
+  }
   await send(project.spawn);
   await until("both workers reached independently held model calls", () => {
     const failure = events("coordinator.worker.message").find(event => event.payload?.status === "failed");
@@ -506,6 +521,11 @@ try {
   assert.deepEqual(trackedEvents[0].payload.task.agentIds, [firstAgentId]);
   assert.equal((await children()).length, 2, "creating a Task cannot spawn an Agent");
   console.log("[tracker] separate task associated to Worker, no new Actor");
+  if (constraintsOnly) {
+    await send("/constraint set /workspace/src smoke 30m Regression constraint marker B");
+    await until("constraint B saved", () => events("coordinator.constraint.updated").length === 2);
+    await parked();
+  }
   await send(project.followup);
   await reply("Follow-up assigned to existing worker.");
   await reply("Integrated Worker-SECOND-complete");
@@ -517,6 +537,11 @@ try {
   assert.equal(upstreamModelByWorker.get("PEER"), defaultModel);
   console.log("[reuse] same Worker used its distinct, exact-granted upstream route for both messages");
 
+  if (constraintsOnly) {
+    assert.deepEqual(modelErrors, []);
+    console.log("[constraints] actual Worker model inputs: first scoped constraint, sibling excluded, replacement on reuse");
+    break acceptance;
+  }
   const file = join(folder, "change.txt");
   const writeSeq = (await send(project.write)).seq;
   await until("first continuation is in-flight after the filesystem effect", () => suspendedWriteModel);
@@ -608,7 +633,7 @@ try {
   assert.deepEqual(modelErrors, []);
   assert(rootModelRequests.length > 6);
   console.log("Coordinator native runtime: plain chat, real workspace read, concurrent workers and user chat, park/wake, reusable worker, independent tracker, Kernel restart and duplicate delivery passed.");
-} finally {
+} } finally {
   for (const gate of workerGates.values()) gate.resolve();
   crashGate.resolve();
   await host?.dispose();

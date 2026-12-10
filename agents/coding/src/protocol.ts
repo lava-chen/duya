@@ -203,6 +203,8 @@ export interface CodingControlState extends ConversationControlState {
   schemaVersion: 1;
   /** Committed model calls in this turn, carried over across traps and restarts. */
   activeTurnSteps?: number;
+  /** At most one length recovery per turn; checkpointed before another model request. */
+  outputRecovery?: { turnId: string; pending: boolean } | null;
   /** Model-call ceiling for a durable internal continuation, bound to its turn ID. */
   internalTurn?: { id: string; maxModelSteps: number; kind?: "subagent_triage" };
   /** Multi-trap barrier state owned exclusively by Coding Agent (never in CommonControlState). */

@@ -1,13 +1,12 @@
-import { isCodingConversationHistoryTool } from "../tools/conversation-history.js";
+import { createToolInvoker } from "./tool-invoker.js";
+export { executeTool } from "./tool-invoker.js";
 import type { EffectIntentRecord, JsonValue } from "@duya-ai/protocol";
 import type {
   RuntimeHandle,
   ToolDefinition,
-  ToolExecOutcome,
   ToolExecResult,
-  ToolUiContext,
 } from "../extensions/types.js";
-import { UI_EVENTS, type CommonControlState, type CommonPendingTrapRef } from "../../protocol.js";
+import type { CommonControlState, CommonPendingTrapRef } from "../../protocol.js";
 
 /**
  * Deterministic idempotency key convention for tool calls, closing the
@@ -124,82 +123,6 @@ export function buildPreResolvedEffectsMap(
 }
 
 /**
- * Executes a single tool invocation with deterministic idempotency key and
- * ephemeral delta forwarding.
- */
-export async function executeTool<TControl extends CommonControlState>(
-  rt: RuntimeHandle<TControl>,
-  tool: ToolDefinition,
-  call: ToolBatchCall,
-  options: {
-    idempotencyKey: string;
-    onStart?: (callId: string) => void;
-  },
-): Promise<ToolExecOutcome> {
-  let activeCallId: string | undefined;
-  const ui: ToolUiContext = {
-    async setWidget(key, content, widgetOpts) {
-      await rt.emit({
-        topic: UI_EVENTS.WIDGET,
-        payload: {
-          key,
-          ...(widgetOpts?.placement ? { placement: widgetOpts.placement } : {}),
-          content,
-        },
-      });
-    },
-    async setStatus(key, text) {
-      await rt.emit({
-        topic: UI_EVENTS.STATUS,
-        payload: { key, text },
-      });
-    },
-    async notify(message, level) {
-      await rt.emit({
-        topic: UI_EVENTS.NOTIFY,
-        payload: { message, ...(level ? { level } : {}) },
-      });
-    },
-  };
-  return tool.execute(call.input, {
-    kernel: rt.kernel,
-    idempotencyKey: options.idempotencyKey,
-    actorId: rt.actorId,
-    controlState: rt.state,
-    ...(isCodingConversationHistoryTool(tool) ? { conversationHistory: {
-      actorId: rt.actorId, headEntryId: rt.headEntryId, baseEntryId: rt.baseEntryId,
-      readEntries: (query) => rt.readEntries(query),
-    } } : {}),
-    toolCallId: call.toolCallId,
-    fs: rt.fs,
-    resources: rt.resources,
-    abortSignal: rt.abortSignal,
-    mounts: rt.mounts,
-    workspace: rt.workspace,
-    spawnAttenuated: (spec) => rt.spawnAttenuated(spec),
-    ui,
-    onStart: (callId) => {
-      activeCallId = callId;
-      options.onStart?.(callId);
-    },
-    onDelta: (data: JsonValue) => {
-      // Best-effort ephemeral telemetry; never crash the actor on emit rejection.
-      void rt.emit({
-        topic: "tool.delta",
-        ...(activeCallId ? { correlationId: activeCallId } : {}),
-        coalesce: true,
-        payload: {
-          toolCallId: call.toolCallId,
-          toolName: call.toolName,
-          data,
-        },
-      }).catch(() => {});
-    },
-    emit: (event) => rt.emit(event),
-  });
-}
-
-/**
  * Pure batch tool-execution primitive.
  *
  * - Runs consecutive `readOnly: true` tools concurrently when `parallelReadOnly` is enabled.
@@ -213,6 +136,7 @@ export async function executeToolBatch<TControl extends CommonControlState>(
   registry: ToolLookup,
   options: ExecuteToolBatchOptions,
 ): Promise<ToolBatchResult> {
+  const invoker = createToolInvoker(rt, registry);
   const completed: ToolExecResult[] = [];
   const pendingTraps: ToolPendingTrap[] = [];
   const suspended: ToolSuspendedCall[] = [];
@@ -240,8 +164,11 @@ export async function executeToolBatch<TControl extends CommonControlState>(
       return { kind: "result", result };
     }
 
-    const tool = registry.get(call.toolName);
-    if (!tool) {
+    const outcome = await invoker.invoke(call.toolName, call.input, {
+      idempotencyKey: key, toolCallId: call.toolCallId, assistantEntryId: options.assistantEntryId,
+      onStart: (callId) => options.onCallStart?.(callId, call),
+    });
+    if (!outcome) {
       const result: ToolExecResult = {
         toolCallId: call.toolCallId,
         toolName: call.toolName,
@@ -252,11 +179,6 @@ export async function executeToolBatch<TControl extends CommonControlState>(
       await options.onToolComplete?.(result);
       return { kind: "result", result };
     }
-
-    const outcome = await executeTool(rt, tool, call, {
-      idempotencyKey: key,
-      onStart: (callId) => options.onCallStart?.(callId, call),
-    });
 
     if (outcome.kind === "trap_pending") {
       return {

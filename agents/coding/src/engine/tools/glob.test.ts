@@ -1,5 +1,5 @@
 import {describe,expect,it} from "vitest";
-import {globWorkspace} from "./glob.js";
+import {createGlobTool,globWorkspace} from "./glob.js";
 
 const f=(name:string)=>({name,kind:"file"});
 const d=(name:string)=>({name,kind:"dir"});
@@ -19,6 +19,15 @@ function fixture(dirs:Record<string,Entry[][]|Error>) {
 
 describe("authorized workspace glob",()=>{
   const repo="/workspace";
+  it("uses the actor's workspace for relative paths, including .", async () => {
+    const {kernel,calls} = fixture({"/repo/": [[]],"/repo": [[d("packages")]], "/repo/packages": [[f("a.ts")]]});
+    expect(await globWorkspace(kernel, {path:"./packages/",pattern:"*.ts"}, {defaultRoot:"/repo/"}))
+      .toMatchObject({root:"/repo/packages",matches:["/repo/packages/a.ts"],partial:false});
+    expect(await globWorkspace(kernel, {path:".",pattern:"*.ts"}, {defaultRoot:"/repo/"}))
+      .toMatchObject({root:"/repo",matches:["/repo/packages/a.ts"],partial:false});
+    expect(calls.map(call => call.path)).toEqual(["/repo/packages","/repo","/repo/packages"]);
+  });
+
   it("anchors slash paths, includes zero or many globstar levels and prunes unrelated trees",async()=>{
     const {kernel,calls}=fixture({
       [repo]:[[d("src"),d("packages"),f("root.ts")]],
@@ -59,6 +68,29 @@ describe("authorized workspace glob",()=>{
     expect(out.matches.length).toBeGreaterThan(0);
     expect(out.reasons).toEqual(["output_budget"]);
     expect(Buffer.byteLength(JSON.stringify(out))).toBeLessThanOrEqual(8192);
+  });
+  it("skips a repeated budget-limited empty scan but does not cache a complete empty result",async()=>{
+    let scans = 0;
+    const kernel = {async invoke() { scans++; return {output:{entries:[],scan_version:"v1",scan_limited:true}}; }};
+    const tool = createGlobTool("/repo");
+    const execute = (input: Record<string,unknown>) =>
+      tool.execute(input,{kernel, actorId:"actor",controlState:{activeTurnId:"turn"},idempotencyKey:"test"} as never);
+    const parallel = await Promise.all([
+      execute({path:"src",pattern:"*.ts"}),
+      ...Array.from({length:3}, () => execute({path:"/repo/src/",pattern:"./*.ts",mode:"glob",maxResults:200})),
+    ]);
+    expect(parallel[0]).toMatchObject({output:{matches:[],partial:true}});
+    for (const result of parallel.slice(1)) {
+      expect(result).toMatchObject({output:{matches:[],partial:true,skippedRepeat:true}});
+    }
+    expect(scans).toBe(1);
+
+    const complete = fixture({"/complete":[[]]});
+    const completeTool = createGlobTool("/complete");
+    for(let i=0;i<2;i++) await expect(completeTool.execute({pattern:"*.ts"},
+      {kernel:complete.kernel,actorId:"actor",controlState:{activeTurnId:"turn"},idempotencyKey:"test"} as never))
+      .resolves.toMatchObject({output:{matches:[],partial:false}});
+    expect(complete.calls).toHaveLength(2);
   });
   it("retains collected hits and reports scan exhaustion instead of false absence",async()=>{
     const {kernel,calls}=fixture({[repo]:[[f("first.ts"),...Array.from({length:200},(_,i)=>d("a"+i))],

@@ -2,7 +2,7 @@ import type { RemoteMcpPort } from "@duya/client/host";
 import type { MarketplacePort, MarketplaceSkillsPort } from "@duya/plugin";
 import type { HostCatalogModel, HostMenuAction } from "@duya/ui";
 
-export type KernelEndpoint = { wsUrl: string; token: string; mode: "embedded" | "external" };
+export type KernelEndpoint = { wsUrl: string; token: string; mode: "embedded" | "external"; localConnectorHost?: true };
 export type DesktopMenuAction = HostMenuAction;
 export type Theme = "system" | "light" | "dark";
 

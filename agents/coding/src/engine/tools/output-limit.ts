@@ -266,6 +266,11 @@ export async function applyCodingOutputLimit(
 
   const output = result.output;
   const measured = typeof output === "string" ? output : safeJson(output);
+  // Preserve the built-in bounded Code Mode envelope; its 64 KiB hard JSON result
+  // cap plus diagnostic overhead is already lower than this defensive check.
+  if (result.toolName === "code_mode" && output && typeof output === "object" &&
+      !Array.isArray(output) && "ok" in output && output.ok === result.ok &&
+      Buffer.byteLength(measured) <= 72 * 1024) return result;
   const stringFields =
     output && typeof output === "object" && !Array.isArray(output)
       ? Object.entries(output as Record<string, unknown>).filter(

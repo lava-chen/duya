@@ -86,6 +86,7 @@ export function RemoteMcpSettings({ port, zh, revision, onChanged, onlyPreset, d
   const presets = inventory?.presets.filter(row => row.id === onlyPreset) ?? [];
   const accounts = inventory?.accounts.filter(row => row.preset === onlyPreset) ?? [];
   const connected = accounts.filter(row => row.state === "connected");
+  const signInRequired = accounts.some(row => row.state === "needs-sign-in");
   const availableTools = [...new Map(connected.flatMap(row => row.tools ?? [])
     .map(tool => [tool.name, tool] as const)).values()].sort((a, b) => a.name.localeCompare(b.name));
   const hasWrites = connected.some(account => account.writeMode === "read-write");
@@ -127,12 +128,22 @@ export function RemoteMcpSettings({ port, zh, revision, onChanged, onlyPreset, d
       <PluginHubItem title={appName} image={officialMarketplaceIcon(`duya-official.${onlyPreset}`)}
         label={t(`View ${appName} tools`, `查看 ${appName} 工具`)}
         description={connected.length ? t(`${availableTools.length} ${availableTools.length === 1 ? "tool" : "tools"} · ${hasWrites ? "Writes require approval" : "Read-only"}`, `${availableTools.length} 个工具 · ${hasWrites ? "写入需确认" : "只读"}`) : undefined}
-        status={!inventory ? undefined : connected.length ? t("Connected", "已连接") : t("Not connected", "未连接")}
+        status={busy && preset ? t("Authorizing…", "正在授权…")
+          : !inventory ? undefined : connected.length ? t("Connected", "已连接")
+            : signInRequired ? t("Sign-in required", "需要重新授权")
+              : accounts.length ? t("Unavailable", "暂不可用") : t("Not connected", "未连接")}
         onDetails={() => setPanel("tools")} actions={[<Menu key="app-menu" label={t(`${appName} options`, `${appName} 更多选项`)} placement="bottom-end">
           <MenuItem onClick={() => setPanel("accounts")}>{t("Manage accounts", "管理账户")}</MenuItem>
           <MenuItem onClick={() => setPanel("permissions")}>{t("Manage permissions", "权限管理")}</MenuItem>
         </Menu>]} />
     </div>
+    {!panel && !preset && !detail && !busy && !installing && presets.some(row => row.browserLogin) && (
+      <div className="duya-hub-dialog-actions">
+        <Button onClick={() => accounts.length ? setPanel("accounts") : openAccount(onlyPreset)}>
+          {accounts.length ? t("Manage accounts", "管理账户") : addLabel(onlyPreset)}
+        </Button>
+      </div>
+    )}
     {panel && !preset && !detail && <Dialog title={panel === "tools" ? t(`${appName} App`, `${appName} 应用`)
       : panel === "accounts" ? t("Connected accounts", "已连接的账户") : t("Permissions", "权限")}
       onClose={hidePanel} trailing={closeButton(hidePanel)} className={panel === "tools" ? "duya-connector-tools" : panel === "accounts" ? "duya-connector-accounts" : undefined}

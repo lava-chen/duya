@@ -227,3 +227,10 @@
   .contextTrigger:hover:not(:disabled),
   .contextTrigger[aria-expanded="true"] {background:var(--duya-bg-selected);color:var(--duya-text-primary);}
 }
+
+@layer duya.plugin {
+  .card { container-type: inline-size; }
+  .attachmentRow {
+    --coding-quote-panel-width: max(0px, calc(100cqi - 2 * var(--duya-space-1)));
+  }
+}

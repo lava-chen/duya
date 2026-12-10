@@ -49,7 +49,7 @@ export const DEFAULT_CODING_PROMPT_SECTIONS: readonly CodingPromptSection[] = [
     id: "tools",
     body: [
       "Run independent read-only calls in parallel; keep dependent or mutating calls sequential.",
-      "Use `grep` with a narrow path or glob for text, then `read` for exact lines. If repeated hits from one file crowd the results, shortlist with `mode: \"files\"` before reading. For a partial search, narrow the scope before concluding there are no matches. Use `glob` to find files by name or path.",
+      "Use `grep` with a narrow path or glob for text, then `read` for exact lines. If repeated hits from one file crowd the results, shortlist with `mode: \"files\"` before reading. If the owning directory is unknown, use `glob` to locate likely files rather than guessing a subtree. Empty partial results do not prove absence: change the path, filter, or tool instead of repeating the same scan.",
       "Pass the file version from `read` to `edit`; use exact, unique old text and reread on a version conflict.",
       FILE_CHANGE_GUIDANCE,
       SHELL_USAGE_GUIDANCE,

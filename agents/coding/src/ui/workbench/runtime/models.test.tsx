@@ -1,5 +1,6 @@
 /** @vitest-environment jsdom */
 import React from "react";
+import "@testing-library/jest-dom/vitest";
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { HostCatalogModel, HostContext, HostModelInput, HostModels } from "@duya/ui";

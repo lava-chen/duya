@@ -20,6 +20,23 @@ function sseResponse(events: string[]): Response {
 }
 
 describe("openAiResponsesAdapter", () => {
+  it.each(["json", "sse"] as const)("distinguishes genuine output limits from other incomplete %s responses", async format => {
+    function run(reason: string | undefined) {
+      const profile: ModelProfileConfig = { id:"test",protocol:"openai",upstreamModel:"gpt-5.2",apiKey:"fixture" };
+      const item = { type:"function_call", id:"item", call_id:"fake", name:"write", arguments:'{"path":"file"}' };
+      const response = { status:"incomplete", output:[item], incomplete_details:{reason} };
+      return openAiResponsesAdapter.complete(profile, {messages:[]}, {
+        fetchImpl: async () => format === "json" ? Response.json(response) : sseResponse([
+          `data: ${JSON.stringify({type:"response.output_item.added", output_index:0, item})}\n\n`,
+          `data: ${JSON.stringify({type:"response.incomplete", response})}\n\n`,
+        ]),
+      });
+    }
+    await expect(run("max_output_tokens")).resolves.toMatchObject({stopReason:"max_tokens"});
+    await expect(run("content_filter")).rejects.toMatchObject({code:"protocol_error",retryable:false});
+    await expect(run(undefined)).rejects.toMatchObject({code:"protocol_error",retryable:false});
+  });
+
   it("resolves standard OpenAI and Codex Responses endpoints", () => {
     expect(resolveResponsesUrl(undefined)).toBe("https://api.openai.com/v1/responses");
     expect(resolveResponsesUrl("https://api.openai.com/v1")).toBe("https://api.openai.com/v1/responses");

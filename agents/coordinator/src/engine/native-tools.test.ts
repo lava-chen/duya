@@ -93,3 +93,70 @@ it("reports progress without stopping, and ends only on an explicit reply or que
   await actionsByName.get("ask_question")!.run({question:"Which scope?",options:["A","B"]},c);
   expect(c.project).toMatchObject({endTurn:true,waitingForAnswer:true,phase:"waiting_human"});
 });
+
+it("includes only current scoped user constraints in the actual Worker payload and pins retry bytes", async () => {
+  const c=fixture();
+  const now = Date.now();
+  const clock = vi.spyOn(Date,"now").mockReturnValue(now);
+  try {
+    c.project.agents.push({id:"worker",label:"Worker",harness:"test",mode:"worker",status:"PARKED",workspaceScope:"/workspace/src"});
+    c.project.constraints={schemaVersion:1,entries:[
+      {key:"freeze",scope:"project",revision:4,supersedes:2,expiresAt:now+60_000,text:"Read only."},
+      {key:"draft",scope:"/workspace/docs",revision:5,expiresAt:now+60_000,text:"Preview unpublished docs."},
+    ]};
+    c.project.toolBatch={assistantId:"assistant",results:{}};
+    const send=actionsByName.get("send_to_agent")!;
+    await send.run({agent_id:"worker",message:"Inspect source."},c);
+    const first=vi.mocked(c.conn.actors.send).mock.calls[0]![0];
+    expect(JSON.stringify(first.payload)).toContain("Read only.");
+    expect(JSON.stringify(first.payload)).not.toContain("unpublished docs");
+    expect(c.checkpoint).toHaveBeenCalledTimes(1);
+    clock.mockReturnValue(now+90_000);
+    // A resumed attempt with the same effect key cannot change the request bytes.
+    const restarted={...c,project:restoreProject(JSON.parse(JSON.stringify(c.project)),"coordinator-id")};
+    await send.run({agent_id:"worker",message:"Inspect source."},restarted);
+    expect(vi.mocked(c.conn.actors.send).mock.calls[1]![0]).toEqual(first);
+    await send.run({agent_id:"worker",message:"Inspect source."},{...restarted,key:"new-call"});
+    expect(JSON.stringify(vi.mocked(c.conn.actors.send).mock.calls[2]![0].payload)).not.toContain("Read only.");
+  } finally { clock.mockRestore(); }
+});
+
+it("injects current constraints into initial delegation without changing grant selection", async () => {
+  const c=fixture();
+  const delegate=vi.fn(async (_slot: string, _args: unknown)=>({child_actor_id:"worker",harness_template:"coding"}));
+  const conn={...c.conn,contracts:{get:()=>({kind:"harness"})},actors:{...c.conn.actors,delegate}} as unknown as HarnessConnection;
+  const now=Date.now();
+  c.project.constraints={schemaVersion:1,entries:[
+    {key:"test",scope:"/workspace/src",revision:1,expiresAt:now+60_000,text:"Write a regression test first."},
+    {key:"old",scope:"project",revision:2,expiresAt:now-1,text:"Old instructions."},
+  ]};
+  c.project.toolBatch={assistantId:"assistant",results:{}};
+  await actionsByName.get("create_agent")!.run({name:"Worker",mode:"worker",prompt:"Inspect source."},{...c,conn});
+  const [,options]=delegate.mock.calls[0]!;
+  expect(options).toMatchObject({readOnlyWorkspace:true,mounts:[{virtual_path:"/workspace",from_parent_path:"/workspace",mode:"read_only"}]});
+  expect(JSON.stringify(options)).toContain("Write a regression test first.");
+  expect(JSON.stringify(options)).not.toContain("Old instructions.");
+  expect(c.project.agents[0]?.workspaceScope).toBe("/workspace");
+});
+
+it("verifies only an owned worker and uses a read-only Kernel capability for artifacts",async()=>{
+  const c=fixture();
+  const entries=vi.fn(async()=>({entries:[{
+    entry_id:"receipt",kind:"coding.subagent_result",
+    data:{task_id:"job:exact",summary:"Report",status:"completed",artifacts:["report.md"]},
+  }]}));
+  c.conn.actors.entries=entries as unknown as HarnessConnection["actors"]["entries"];
+  const verify=actionsByName.get("verify_worker_result")!;
+  await expect(verify.run({agent_id:"unowned",job_id:"job:exact"},c)).rejects.toThrow();
+  expect(entries).not.toHaveBeenCalled();
+  expect(c.invoke).not.toHaveBeenCalled();
+  c.project.agents.push({id:"worker",label:"Worker",harness:"coding",mode:"worker",status:"PARKED",lastJobId:"job:exact",workspaceScope:"/workspace/project"});
+  c.invoke.mockResolvedValue({output:{exists:true,kind:"file"}});
+  await expect(verify.run({agent_id:"worker",job_id:"job:exact"},c)).resolves.toMatchObject({
+    state:"committed_result",artifact_checks:[{state:"present_now"}],
+  });
+  expect(entries).toHaveBeenCalledWith(expect.objectContaining({actor_id:"worker"}));
+  expect(c.invoke).toHaveBeenCalledWith("/fs","stat",{path:"/workspace/project/report.md",compute_etag:false},
+    expect.objectContaining({sideEffect:false,onTrap:"return_pending"}));
+  expect(c.events).toEqual([]);
+});

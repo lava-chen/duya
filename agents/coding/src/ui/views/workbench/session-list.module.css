@@ -55,6 +55,7 @@
 
   .rowButton:is(:hover, :focus-visible, [aria-current="true"]) { color: var(--duya-text-primary); }
 
+  .forkIndicator { display: inline-flex; flex: none; color: var(--duya-text-secondary); }
   .sessionTitle {
     font-size: var(--duya-type-control-size);
     line-height: var(--duya-type-control-leading);

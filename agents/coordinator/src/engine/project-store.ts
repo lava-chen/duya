@@ -1,3 +1,4 @@
+import type { ProjectConstraintLedger } from "./project-constraints.js";
 import { z } from "zod";
 import type { ChannelMessage, JsonValue } from "@duya-ai/protocol";
 
@@ -26,12 +27,13 @@ export type Task = {
 };
 export type ProjectAgent = {
   id: string; label: string; harness: string; mode: "worker" | "subagent";
-  status: string; modelProfile?: string; worktree?: string; lastJobId?: string;
+  status: string; modelProfile?: string; worktree?: string; lastJobId?: string; workspaceScope?: string;
 };
 export type Project = {
   runtime: "coding"; projectId: string; tasks: Task[]; agents: ProjectAgent[];
   documents: Array<{path:string;content:string}>;
   inputSeq?: number;
+  constraints?: ProjectConstraintLedger;
   phase: "idle" | "active" | "waiting_human";
   waitingForAnswer: boolean;
   needsVisibleReply: boolean;
@@ -45,6 +47,7 @@ export type Project = {
     preparedWrite?: {key:string;kind:"replace";args:JsonValue};
     preparedEdit?: {key:string;args:JsonValue;replacements?:number};
     stopIntents?: string[];
+    constraintPrefixes?: Record<string,string>;
   };
 };
 export const j = (value: unknown) => value as JsonValue;

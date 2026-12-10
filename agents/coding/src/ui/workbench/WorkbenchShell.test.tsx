@@ -3,6 +3,7 @@
  */
 import { fixtureSessionHub, fixtureSessionStore } from "../testing";
 import React from "react";
+import "@testing-library/jest-dom/vitest";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { type SessionSummary } from "@duya/plugin/session";
@@ -183,7 +184,7 @@ it("sends the published effort command and shows only the confirmed agent result
   expect(send).toHaveBeenCalledExactlyOnceWith({ kind: "agent_command", command: "effort", argument: "high" });
 
   await openEffort();
-  expect((await screen.findByRole("menuitemcheckbox", { name: "Model default", exact: true })).getAttribute("aria-checked")).toBe("true");
+  expect((await screen.findByRole("menuitemcheckbox", { name: "Model-recommended", exact: true })).getAttribute("aria-checked")).toBe("true");
   view.unmount();
 
   snapshot.entries.push({
@@ -348,7 +349,7 @@ it("keeps a compact blank composer and starts Plan via the slash command", async
   await waitFor(() => expect(field.getAttribute("placeholder")).toMatch(/^Plan mode/));
   fireEvent.change(field, { target: { value: "Explore the docs" } });
   fireEvent.click(send);
-  await waitFor(() => expect(submit).toHaveBeenCalledWith("Explore the docs", undefined, [], { action: "start" }));
+  await waitFor(() => expect(submit).toHaveBeenCalledWith("Explore the docs", undefined, undefined, undefined, { action: "start" }));
 });
 
 it("reviews the current Plan card and sends one revision-bound implementation request", async () => {
@@ -391,9 +392,11 @@ it("renders the named child report once and leaves raw JSON to the inspector", (
     parent_id:null,created_at_ms:index}));
   const active = activateUi({});
   const view = render(<UiShellHost activated={active} projection={projection} />);
-  expect(screen.getByText("From Composer reviewer")).toBeTruthy();
-  expect(screen.getAllByText("The picker reuses shared menu styles.")).toHaveLength(1);
-  expect(screen.getByText("Check the MCP picker")).toBeTruthy();
+  const reports = view.container.querySelectorAll("[data-duya-subagent-report]");
+  expect(reports).toHaveLength(1);
+  expect(reports[0]!.querySelector("strong")).toHaveTextContent("From Composer reviewer");
+  expect(reports[0]!.querySelector("summary")).toHaveTextContent("The picker reuses shared menu styles.");
+  expect(within(reports[0] as HTMLElement).getByText("Check the MCP picker")).toBeTruthy();
   const child = createInitialProjection("child", "duya.coding/v1", "PARKED");
   child.entries = [
     {kind:"conversation.assistant_turn",data:{content:[{type:"text",text:JSON.stringify(report)}]}},
@@ -402,7 +405,9 @@ it("renders the named child report once and leaves raw JSON to the inspector", (
     parent_id:null,created_at_ms:index}));
   view.rerender(<UiShellHost activated={active} projection={child} />);
   expect(screen.queryByText(JSON.stringify(report))).toBeNull();
-  expect(screen.getAllByText(report.summary)).toHaveLength(1);
+  const childReports = view.container.querySelectorAll("[data-duya-subagent-report]");
+  expect(childReports).toHaveLength(1);
+  expect(childReports[0]!.querySelector("summary")).toHaveTextContent(report.summary);
   view.rerender(<UiShellHost activated={active} projection={child} rawMode />);
   expect(screen.getByText("coding.subagent_result")).toBeTruthy();
 });

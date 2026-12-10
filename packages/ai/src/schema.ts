@@ -22,6 +22,7 @@ export type AttachmentOrigin =
   | { kind: "local_file" | "clipboard" }
   | { kind: "workspace_selection"; path: string }
   | { kind: "agent_reply_selection"; entryId: string }
+  | { kind: "user_message_selection"; entryId: string }
   | { kind: "mcp_resource"; serverId: string; uri: string };
 
 export type ContentBlock =
