@@ -1,4 +1,4 @@
-import { createConversationHistoryTool } from "./tools/conversation-history.js";
+import { conversationHistoryProjection } from "./tools/conversation-history.js";
 import { codingMentionResolvers } from "./mentions/index.js";
 export type { CodingMentionResolver } from "./mentions/index.js";
 import {
@@ -57,6 +57,7 @@ import { codingPermissionCommand } from "../permissions.js";
 
 export * from "../protocol.js";
 export { MODEL_REQUEST, rebuildModelRequest, type DurableModelRequest } from "./context/durable-request.js";
+export { createConversationHistoryTool } from "./tools/conversation-history.js";
 export { createPlanExtension } from "./extensions/plan.js";
 export { createCodingTools, type CodingToolsOptions } from "./tools/index.js";
 export { RolePolicies, buildRoleGrants, defaultRolePolicies, type RolePolicy, type RoleRule } from "./subagents/roles.js";
@@ -236,10 +237,7 @@ export async function createCodingAgentDefinition(
       : undefined;
 
   const extensions: HarnessExtension<CodingControlState>[] = [
-    ...(!options.adapter ? [
-      createPlanExtension(), createGoalExtension(),
-      { name: "coding.conversation-history", tools: [createConversationHistoryTool()] },
-    ] : []),
+    ...(!options.adapter ? [createPlanExtension(), createGoalExtension()] : []),
     ...(enableTodo ? [createTodoExtension<CodingControlState>(options.todoOptions)] : []),
     ...(enableQuestion ? [createQuestionExtension<CodingControlState>(options.questionOptions)] : []),
     ...(enableSubagents ? [createSubagentExtension<CodingControlState>(mergedSubagentOptions)] : []),
@@ -326,7 +324,7 @@ export async function createCodingAgentDefinition(
         await discardStagedCompaction(rt);
         const entries = await rt.readEntries({ stopAtEntryId: rt.state.compactionAnchorId ?? rt.baseEntryId ?? null });
         const policy = await resolveProfileBudget(rt.resources, rt.state.modelProfile, options.compaction);
-        const anchor = await runCodingCompaction(rt, entries, { policy, projection: { archivedHistoryEnabled: !options.adapter } });
+        const anchor = await runCodingCompaction(rt, entries, { policy, projection: conversationHistoryProjection(rt) });
         return anchor ? "Coding context compacted" : "No conversation to compact";
       },
     }],

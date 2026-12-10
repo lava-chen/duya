@@ -30,6 +30,7 @@ export interface CodingProjectionOptions {
   /** Skip the snapshot block and the trailing cache hint (used to render history for the summarizer). */
   readonly historyOnly?: boolean;
   archivedHistoryEnabled?: boolean;
+  archiveRecallSource?: (entry: StateEntryRecord) => boolean;
   /** Local entry labels, only for a trusted compaction request, never the main conversation. */
   readonly snapshotLabels?: ReadonlyMap<string, number>;
 }
