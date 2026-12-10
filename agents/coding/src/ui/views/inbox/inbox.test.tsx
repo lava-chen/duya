@@ -1,5 +1,6 @@
 /** @vitest-environment jsdom */
 import React from "react";
+import "@testing-library/jest-dom/vitest";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 import type { ProcessJobSnapshot, SessionProcessJobs } from "@duya/plugin/session";

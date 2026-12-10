@@ -61,8 +61,9 @@ describe("@duya/agent-coding architecture boundaries", () => {
     expect(DEFAULT_CODING_HARNESS_NAME).toBe("duya-coding");
     expect(codingAgentManifest.protocol.id).toBe(CODING_PROTOCOL_ID);
     expect(codingAgentManifest.protocol.traits).toEqual([...CODING_TRAITS]);
-    expect(codingAgentManifest.requires?.models).toEqual(["default"]);
-    expect(codingAgentManifest.requires?.resources?.map((r) => r.resource)).toEqual(["/fs", "/process"]);
+    expect(codingAgentManifest.requires?.models).toEqual(["*"]);
+    expect(codingAgentManifest.requires?.resources?.map((r) => r.resource)).toEqual(["/fs", "/process", "/ext/mcp/*"]);
+    expect(codingAgentManifest.requires?.resources?.find(r => r.resource === "/ext/mcp/*")?.policy).toBe("ask");
     const { plugins, diagnostics } = discoverPluginsInDir(PKG_DIR, "bundled");
     expect(diagnostics).toEqual([]);
     expect(plugins).toHaveLength(1);
@@ -85,7 +86,7 @@ describe("@duya/agent-coding architecture boundaries", () => {
     const tuiSource = fs.readFileSync(path.join(SRC_DIR, "tui", "index.ts"), "utf8");
     const publicTuiDependencies = [
       "@duya-ai/protocol", "@duya/tui", "../protocol.js",
-      "../presentation/mention-inventory.js", "../presentation/index.js",
+      "../presentation/commands.js", "../presentation/mention-inventory.js", "../presentation/index.js", "../wire/model-context.js", "../wire/commands.js", "../wire/mcp-install.js",
     ];
     for (const specifier of extractImportSpecifiers(tuiSource)) {
       expect(

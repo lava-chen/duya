@@ -1,11 +1,13 @@
 import type { TuiModelOption } from "../../../runtime/model-service.js";
-import type { SessionProjection } from "@duya/agent-coding/presentation";
+import type { SessionProjection } from "@duya/plugin/session";
 import type { SessionSummary } from "@duya/client";
 import { renderFooterLine, renderHeaderLines } from "../components/status.js";
 import { ANSI, paint, themeFor, truncateCols, type ThemeName } from "../../../theme.js";
 
 export function renderModelsView(params: {
   projection: SessionProjection;
+  /** Whether the agent is processing a turn, from its declared `activity`. */
+  running: boolean;
   sessions: ReadonlyArray<SessionSummary>;
   models: ReadonlyArray<TuiModelOption>;
   modelServiceBadges?: ReadonlyMap<string, string>;
@@ -25,6 +27,7 @@ export function renderModelsView(params: {
 
   const [header, sep] = renderHeaderLines({
     projection: params.projection,
+    running: params.running,
     sessions: params.sessions,
     rawMode: params.rawMode,
     theme: params.theme,

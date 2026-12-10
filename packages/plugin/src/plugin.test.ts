@@ -159,7 +159,7 @@ describe("@duya/plugin manifest, plan resolution, and Node loader", () => {
     expect(untrustedResult.diagnostics.some((d) => d.code === "DUPLICATE_PLUGIN_ID")).toBe(true);
     expect(untrustedResult.diagnostics.some((d) => d.code === "UNTRUSTED_IN_PROCESS")).toBe(true);
 
-    // Now trust ext.one via workspace plugins.json
+    // Workspace preferences can select a shell, while execution requires user approval.
     writeFileSync(
       join(cwd, ".duya", "plugins.json"),
       JSON.stringify({
@@ -167,6 +167,11 @@ describe("@duya/plugin manifest, plan resolution, and Node loader", () => {
         activeShell: "builtin.coding",
       }),
     );
+    const workspaceTrust = buildClientActivationPlanFromDisk({ target: "tui", dataDir, cwd });
+    expect(workspaceTrust.plan.uiExtensions).toEqual([]);
+    writeFileSync(join(dataDir, "plugins.json"), JSON.stringify({
+      trusted: [`ext.one@${wsPluginOne}`],
+    }));
     const trustedResult = buildClientActivationPlanFromDisk({
       target: "tui",
       dataDir,
@@ -448,18 +453,14 @@ describe("contract slot resolution", () => {
   }, "alt-worker");
 
   function workerBinding(plugins: DiscoveredPlugin[], config?: Parameters<typeof resolveContractBindings>[0]["config"]) {
-    const resolved = resolveContractBindings({
-      plugins,
-      config,
-      pinnedPluginIds: ["builtin:duya-coding"],
-    });
+    const resolved = resolveContractBindings({ plugins, config });
     return { resolved, binding: resolved.bindings.find((entry) => entry.slot === "worker") };
   }
 
   it("keeps several contract ids on one harness and prefers the declared plugin over priority", () => {
     const { resolved, binding } = workerBinding([coding, alt]);
     expect(binding).toMatchObject({ providerPluginId: "builtin:duya-coding", harnessName: "duya-coding" });
-    expect(resolved.externalHarnesses.map((entry) => entry.harnessName)).toEqual(["alt-worker"]);
+    expect(resolved.harnessTemplates.map((entry) => entry.harnessName)).toEqual(["duya-coding", "alt-worker"]);
     expect(resolved.diagnostics).toEqual([]);
   });
 
@@ -479,7 +480,7 @@ describe("contract slot resolution", () => {
     });
     expect(disabled.resolved.diagnostics.map((entry) => entry.code)).toEqual(["CONTRACT_BINDING_DISABLED"]);
     expect(disabled.binding?.providerPluginId).toBe("builtin:duya-coding");
-    expect(disabled.resolved.externalHarnesses).toEqual([]);
+    expect(disabled.resolved.harnessTemplates.map((entry) => entry.harnessName)).toEqual(["duya-coding"]);
 
     const mismatched = contractPlugin("fixture:alt-worker", {
       provides: [{ kind: "harness", id: "duya.harness.worker/v2", harnessName: "alt-worker", priority: 200, trustTier: "kernel-provider" }],
@@ -487,7 +488,7 @@ describe("contract slot resolution", () => {
     const version = workerBinding([coding, mismatched], { contractBindings: { [worker]: "fixture:alt-worker" } });
     expect(version.resolved.diagnostics.map((entry) => entry.code)).toEqual(["CONTRACT_BINDING_VERSION_MISMATCH"]);
     expect(version.binding?.providerPluginId).toBe("builtin:duya-coding");
-    expect(version.resolved.externalHarnesses.map((entry) => entry.trustTier)).toEqual(["kernel-provider"]);
+    expect(version.resolved.harnessTemplates.map((entry) => entry.trustTier)).toEqual(["in-process-trusted", "kernel-provider"]);
   });
 
   it("rejects sandbox and iframe trust tiers without dropping the host binding", () => {
@@ -497,7 +498,7 @@ describe("contract slot resolution", () => {
     const resolved = workerBinding([coding, sandbox], { contractBindings: { [worker]: "fixture:alt-worker" } });
     expect(resolved.resolved.diagnostics.map((entry) => entry.code)).toEqual(["HARNESS_TRUST_REJECTED"]);
     expect(resolved.binding?.providerPluginId).toBe("builtin:duya-coding");
-    expect(resolved.resolved.externalHarnesses).toEqual([]);
+    expect(resolved.resolved.harnessTemplates.map((entry) => entry.harnessName)).toEqual(["duya-coding"]);
     expect(formatContractDiagnostic(resolved.resolved.diagnostics[0]!)).toContain("\"code\":\"HARNESS_TRUST_REJECTED\"");
   });
 
@@ -562,7 +563,7 @@ describe("contract slot resolution", () => {
       consumes: [{ slot: "worker", capability: "duya.harness.worker/v1.1", optional: false }],
     }, "consumer");
 
-    const resolved = resolveContractBindings({ plugins: [coding, providerV12, consumerV11], pinnedPluginIds: ["builtin:duya-coding"] });
+    const resolved = resolveContractBindings({ plugins: [coding, providerV12, consumerV11] });
     const consumerSlot = resolved.plan.consumers["ext:consumer"]?.slots.worker;
     expect(consumerSlot).toMatchObject({
       capability: "duya.harness.worker/v1.1",
@@ -584,7 +585,6 @@ describe("contract slot resolution", () => {
 
     const resolved = resolveContractBindings({
       plugins: [coding, coord, alt, alt2],
-      pinnedPluginIds: ["builtin:duya-coding"],
       config: {
         contractBindings: { [worker]: "fixture:alt-worker" },
         slotBindings: {
@@ -616,7 +616,6 @@ describe("contract slot resolution", () => {
 
     const resolved = resolveContractBindings({
       plugins: [coding, top, leaf],
-      pinnedPluginIds: ["builtin:duya-coding"],
     });
 
     expect(resolved.plan.activePluginIds).toEqual(["builtin:duya-coding"]);
@@ -624,7 +623,7 @@ describe("contract slot resolution", () => {
       expect.objectContaining({ pluginId: "ext:mid", reason: "required_contract_missing" }),
       expect.objectContaining({ pluginId: "ext:top", reason: "required_contract_missing" }),
     ]);
-    expect(resolved.externalHarnesses).toEqual([]);
+    expect(resolved.harnessTemplates.map((entry) => entry.harnessName)).toEqual(["duya-coding"]);
     expect(resolved.plan.consumers["ext:top"]).toBeUndefined();
     expect(resolved.diagnostics.filter((d) => d.code === "CONTRACT_REQUIRED_MISSING")).toHaveLength(2);
   });
@@ -653,7 +652,7 @@ describe("contract slot resolution", () => {
       harnessName: "mid-healthy",
     });
     expect(resolved.diagnostics.map((d) => d.code)).toContain("CONTRACT_BINDING_INACTIVE");
-    expect(resolved.externalHarnesses.map((h) => h.pluginId)).toEqual(["ext:mid-healthy", "ext:top"]);
+    expect(resolved.harnessTemplates.map((h) => h.pluginId)).toEqual(["ext:mid-healthy", "ext:top"]);
   });
 
   it("detects and deactivates required dependency cycles while breaking optional cycles with a warning", () => {
@@ -758,14 +757,8 @@ describe("contract slot resolution", () => {
       }),
     };
 
-    const resolvedA = resolveContractBindings({
-      plugins: [coding, dreaming, coordinator],
-      pinnedPluginIds: ["builtin:duya-coding"],
-    });
-    const resolvedB = resolveContractBindings({
-      plugins: [coordinator, dreaming, coding],
-      pinnedPluginIds: ["builtin:duya-coding"],
-    });
+    const resolvedA = resolveContractBindings({ plugins: [coding, dreaming, coordinator] });
+    const resolvedB = resolveContractBindings({ plugins: [coordinator, dreaming, coding] });
 
     // Deterministic versioned Binding Plan regardless of discovery order.
     expect(resolvedA.plan.schemaVersion).toBe(CONTRACT_BINDING_PLAN_SCHEMA_VERSION);
@@ -773,7 +766,11 @@ describe("contract slot resolution", () => {
     expect(parseContractBindingPlan(resolvedA.plan)).toEqual(resolvedA.plan);
 
     // Dreaming is active and bound, but never registered as a spawnable harness.
-    expect(resolvedA.externalHarnesses.map((h) => h.harnessName)).toEqual(["duya-coordinator"]);
+    // Bundled plugins are templates on the same footing as external ones, so
+    // duya-coding appears here too rather than being excluded by privilege.
+    expect(resolvedA.harnessTemplates.map((h) => h.harnessName))
+      .toEqual(["duya-coding", "duya-coordinator"]);
+    expect(resolvedA.harnessTemplates.map((h) => h.harnessName)).not.toContain("duya-dreaming");
 
     const env = buildHarnessContractEnv(resolvedA.plan, "ext:coordinator");
     expect(env[HARNESS_CONTRACT_BINDINGS_ENV]).toBeDefined();

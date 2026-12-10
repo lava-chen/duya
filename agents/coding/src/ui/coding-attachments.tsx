@@ -93,9 +93,14 @@ type AttachmentDraftPort = {
   byScope: Readonly<Record<string, AttachmentDraftState>>;
   add(scope: string, files: readonly File[], origin?: AttachmentOrigin): void;
   remove(scope: string, key: string): void;
-  selection?: { owner: string; text: string; top: number };
+  replaceText(scope: string, key: string, text: string): void;
+  selection?: { owner: string; text: string; top: number; left: number; below: boolean };
   clearSelection(): void;
 };
+export const ConversationQuoteTarget = createContext<{ scope: string; disabled: boolean; focus(): void } | undefined>(undefined);
+const isConversationQuote = (origin: AttachmentOrigin) =>
+  origin.kind === "agent_reply_selection" || origin.kind === "user_message_selection";
+
 export const CodingAttachmentDrafts = createContext<AttachmentDraftPort | undefined>(undefined);
 
 export function CodingAttachmentDraftProvider({ children, locale }: { children: ReactNode; locale: string }) {
@@ -118,9 +123,14 @@ export function CodingAttachmentDraftProvider({ children, locale }: { children: 
       const hiddenElements = clone.querySelectorAll("[aria-hidden='true']");
       hiddenElements.forEach(hidden => hidden.remove());
       const text = owner.dataset.duyaSelectionKind === "workspace_selection" ? (clone.textContent ?? "") : picked.toString();
-      const top = typeof range.getBoundingClientRect === "function"
-        ? Math.max(0, range.getBoundingClientRect().top - owner.getBoundingClientRect().top) : 0;
-      setSelection(text.trim() ? { owner: owner.dataset.duyaAttachmentSelection!, text, top } : undefined);
+      const box = owner.getBoundingClientRect();
+      const firstLine = typeof range.getClientRects === "function"
+        ? Array.from(range.getClientRects()).find(rect => rect.width > 0 && rect.height > 0) : undefined;
+      const above = owner.closest("[data-duya-conversation-scroll]")?.getBoundingClientRect().top ?? 0;
+      const below = firstLine ? firstLine.top - above < 38 : false;
+      const top = firstLine ? (below ? firstLine.bottom : firstLine.top) - box.top : 0;
+      const left = firstLine ? firstLine.left - box.left : 0;
+      setSelection(text.trim() ? { owner: owner.dataset.duyaAttachmentSelection!, text, top, left, below } : undefined);
     };
     document.addEventListener("selectionchange", changed);
     return () => document.removeEventListener("selectionchange", changed);
@@ -134,6 +144,21 @@ export function CodingAttachmentDraftProvider({ children, locale }: { children: 
         const drafts = current[scope]?.drafts ?? [];
         try { return { ...current, [scope]: { drafts: appendAttachments(drafts, files, locale.startsWith("zh"), origin) } }; }
         catch (error) { return { ...current, [scope]: { drafts, error: error instanceof Error ? error.message : String(error) } }; }
+      });
+    },
+    replaceText(scope, key, text) {
+      setByScope(current => {
+        const existing = current[scope]?.drafts ?? [];
+        const draft = existing.find(item => item.key === key && isConversationQuote(item.origin));
+        if (!draft) return current;
+        try {
+          const others = existing.filter(item => item.key !== key);
+          const [replacement] = appendAttachments(others, [new File([text], draft.name, { type: "text/plain" })],
+            locale.startsWith("zh"), draft.origin).slice(-1);
+          return { ...current, [scope]: { drafts: existing.map(item => item.key === key ? { ...replacement!, key } : item) } };
+        } catch (error) {
+          return { ...current, [scope]: { drafts: existing, error: error instanceof Error ? error.message : String(error) } };
+        }
       });
     },
     remove(scope, key) {
@@ -152,14 +177,22 @@ export function AttachableSelection({ children, actorId, name, origin }: {
   const zh = useUiLocale().startsWith("zh");
   const owner = useId();
   const selected = drafts?.selection;
+  const target = useContext(ConversationQuoteTarget);
+  const quote = isConversationQuote(origin);
+  const action = selected?.owner === owner && port && drafts && (!quote || (target && !target.disabled));
   return <div className={styles.selectable}>
     <div data-duya-attachment-selection={owner} data-duya-selection-kind={origin.kind}>{children}</div>
-    {port && drafts && selected?.owner === owner && <Button style={{ insetBlockStart: selected.top }}
-      className={styles.selectionAction} onMouseDown={event => event.preventDefault()} onClick={() => {
-        drafts.add(actorId, [new File([selected.text], name, { type: "text/plain" })], origin);
+    {action && selected && <Button style={{
+      insetBlockStart: selected.top,
+      ...(quote && { left: `clamp(0px, ${selected.left}px, max(0px, 100% - 9rem))` }),
+    }} className={quote ? styles.quoteAction : styles.selectionAction} data-below={selected.below || undefined}
+      onMouseDown={event => event.preventDefault()} onClick={() => {
+        drafts.add(quote ? target!.scope : actorId, [new File([selected.text], name, { type: "text/plain" })], origin);
         window.getSelection()?.removeAllRanges();
         drafts.clearSelection();
-      }}><Icon name="attach" size="sm" /> {zh ? "附上选中内容" : "Attach selection"}</Button>}
+        if (quote) target?.focus();
+      }}><Icon name={quote ? "chat" : "attach"} size="sm" /> {quote
+        ? (zh ? "添加到对话" : "Add to conversation") : (zh ? "附上选中内容" : "Attach selection")}</Button>}
   </div>;
 }
 
@@ -174,13 +207,85 @@ function Preview({ file, name }: { file: File; name: string }) {
   return url ? <img className={styles.thumb} src={url} alt={name} draggable={false} /> : <Icon name="file" />;
 }
 
-export function DraftAttachments({ drafts, remove, disabled }: {
-  drafts: readonly CodingAttachmentDraft[]; remove(key: string): void; disabled?: boolean;
+function DraftQuotes({ quotes, remove, replaceText, disabled, zh }: {
+  quotes: readonly CodingAttachmentDraft[]; remove(key: string): void;
+  replaceText?(key: string, text: string): void; disabled?: boolean; zh: boolean;
+}) {
+  const [open, setOpen] = useState(false);
+  const [values, setValues] = useState<Record<string, string | null>>({});
+  const [editing, setEditing] = useState<{ key: string; text: string }>();
+  const root = useRef<HTMLDivElement>(null);
+  const trigger = useRef<HTMLButtonElement>(null);
+  const panelId = useId();
+  useEffect(() => {
+    if (!open) return;
+    let current = true;
+    const readerList = quotes.filter(item => !Object.hasOwn(values, item.key)).map(item => {
+      const reader = new FileReader();
+      reader.onload = () => { if (current) setValues(old => ({ ...old, [item.key]: String(reader.result) })); };
+      reader.onerror = () => { if (current) setValues(old => ({ ...old, [item.key]: null })); };
+      reader.readAsText(item.file);
+      return reader;
+    });
+    return () => { current = false; readerList.forEach(reader => { if (reader.readyState === 1) reader.abort(); }); };
+  }, [open, quotes, values]);
+  useEffect(() => {
+    if (!open) return;
+    const outside = (event: PointerEvent) => {
+      if (event.target instanceof Node && !root.current?.contains(event.target)) { setOpen(false); setEditing(undefined); }
+    };
+    document.addEventListener("pointerdown", outside, true);
+    return () => document.removeEventListener("pointerdown", outside, true);
+  }, [open]);
+  if (!quotes.length) return null;
+  const label = zh ? `${quotes.length} 条引用` : `${quotes.length} ${quotes.length === 1 ? "quote" : "quotes"}`;
+  return <div className={styles.quoteGroup} ref={root} onKeyDown={event => {
+    if (event.key !== "Escape" || !open) return;
+    event.stopPropagation();
+    setOpen(false); setEditing(undefined); trigger.current?.focus();
+  }}>
+    <div className={styles.quoteChip}>
+      <button ref={trigger} type="button" aria-expanded={open} aria-controls={open ? panelId : undefined}
+        onClick={() => { setOpen(!open); setEditing(undefined); }}>
+        <Icon name="chat" size="sm" />{label}
+      </button>
+      {quotes.length === 1 && <IconButton icon="close" label={zh ? "移除引用" : "Remove quote"} disabled={disabled}
+        onClick={() => remove(quotes[0]!.key)} />}
+    </div>
+    {open && <div id={panelId} className={styles.quotePanel} aria-label={zh ? "对话引用" : "Conversation quotes"}>
+      {quotes.map((item, index) => <section className={styles.quoteItem} key={item.key}>
+        <div className={styles.quoteHeader}>
+          <span>{index + 1}. {zh ? "所选文本" : "Selected text"}</span>
+          {replaceText && editing?.key !== item.key && <IconButton icon="pencil" label={zh ? "编辑引用" : "Edit quote"}
+            disabled={disabled || typeof values[item.key] !== "string"}
+            onClick={() => setEditing({ key: item.key, text: values[item.key]! })} />}
+          <IconButton icon="close" label={zh ? "删除这条引用" : "Delete this quote"} disabled={disabled}
+            onClick={() => { if (editing?.key === item.key) setEditing(undefined); remove(item.key); trigger.current?.focus(); }} />
+        </div>
+        {editing?.key === item.key ? <>
+          <textarea autoFocus value={editing.text} aria-label={zh ? "引用文字" : "Quote text"}
+            onChange={event => setEditing({ key: item.key, text: event.target.value })} />
+          <Button type="button" disabled={disabled || !editing.text.trim() || new TextEncoder().encode(editing.text).length > 65_536}
+            onClick={() => {
+              replaceText?.(item.key, editing.text);
+              setValues(old => { const next = { ...old }; delete next[item.key]; return next; });
+              setEditing(undefined);
+            }}>{zh ? "保存" : "Save"}</Button>
+        </> : <div className={styles.quoteText}>{values[item.key] === null ? (zh ? "无法预览" : "Preview unavailable") : values[item.key] ?? (zh ? "加载中…" : "Loading…")}</div>}
+      </section>)}
+    </div>}
+  </div>;
+}
+
+export function DraftAttachments({ drafts, remove, replaceText, disabled }: {
+  drafts: readonly CodingAttachmentDraft[]; remove(key: string): void; replaceText?(key: string, text: string): void; disabled?: boolean;
 }) {
   const zh = useUiLocale().startsWith("zh");
   if (!drafts.length) return null;
   return <div className={styles.drafts} aria-label={zh ? "待发送附件" : "Draft attachments"}>
-    {drafts.map(draft => <div className={styles.draftItem} key={draft.key}>
+    <DraftQuotes quotes={drafts.filter(draft => isConversationQuote(draft.origin))} remove={remove}
+      replaceText={replaceText} disabled={disabled} zh={zh} />
+    {drafts.filter(draft => !isConversationQuote(draft.origin)).map(draft => <div className={styles.draftItem} key={draft.key}>
       {draft.mimeType === PDF_MIME
         ? <PdfAttachmentCard name={draft.name} bytes={draft.file.size} file={draft.file} zh={zh} />
         : draft.mimeType.startsWith("image/") ? <Preview file={draft.file} name={draft.name} />

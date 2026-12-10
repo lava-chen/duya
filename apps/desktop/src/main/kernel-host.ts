@@ -44,7 +44,9 @@ function localEndpoint(root: string, socket: string): KernelEndpoint | undefined
     const url = new URL(info.wsUrl);
     if (url.protocol !== "ws:" || !["127.0.0.1", "[::1]"].includes(url.hostname) || !url.port ||
         url.username || url.password || url.search || url.hash || url.pathname !== "/") return;
-    return { wsUrl: url.href, token: info.token, mode: "external" };
+    // It is not Desktop-owned for restart purposes, but the verified local
+    // socket and descriptor identify the same host used by connector IPC.
+    return { wsUrl: url.href, token: info.token, mode: "external", localConnectorHost: true };
   } catch { return; }
   finally { if (fd !== undefined) closeSync(fd); }
 }
@@ -117,7 +119,7 @@ export function createKernelHost(executable: string) {
         clearTimeout(timeout);
         running.stdout?.off("data", onData);
         running.stdout?.resume();
-        resolve({ wsUrl: `ws://127.0.0.1:${found[1]}/`, token, mode: "embedded" });
+        resolve({ wsUrl: `ws://127.0.0.1:${found[1]}/`, token, mode: "embedded", localConnectorHost: true });
       };
       running.stdout?.on("data", onData);
       running.once("error", () => reject(new Error("Could not start the Kernel binary.")));

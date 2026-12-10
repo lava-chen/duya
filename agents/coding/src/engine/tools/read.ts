@@ -1,3 +1,4 @@
+import { posix } from "node:path";
 import type { JsonValue } from "@duya-ai/protocol";
 import {
   isCancelledError,
@@ -6,6 +7,7 @@ import {
   type ToolInvokeContext,
 } from "../shared.js";
 import { readCapability } from "./filesystem.js";
+import { loadDisabledSkillPaths, SKILL_PREFERENCES_MOUNT } from "../kits/skills.js";
 
 export const DEFAULT_READ_PAGE_LINES = 400;
 export const MAX_READ_RANGE_LINES = 2_000;
@@ -130,6 +132,15 @@ export function createReadTool(): ToolDefinition {
     definition: { name: "read", description: READ_TEXT_DESCRIPTION, inputSchema: READ_TEXT_INPUT_SCHEMA },
     async execute(input, ctx: ToolInvokeContext): Promise<ToolExecOutcome> {
       try {
+        const path = typeof input.path === "string" && input.path.startsWith("/") ? posix.normalize(input.path) : "";
+        // A disabled managed Skill cannot be loaded as an instruction via read,
+        // even if an earlier catalog still names it. Ordinary workspace reads
+        // and real filesystem permissions remain the Kernel's responsibility.
+        if (ctx.fs && path.startsWith("/agent/") && path.endsWith("/SKILL.md") &&
+          ctx.mounts?.some(mount => mount.mode === "read_only" && mount.virtual_path === SKILL_PREFERENCES_MOUNT) &&
+          (await loadDisabledSkillPaths(ctx.fs)).has(path)) {
+          return { kind: "done", ok: false, output: null, error: "This Skill is disabled. Choose an available Skill or ask the user to re-enable it." };
+        }
         const page = await readTextPage(ctx.kernel, input, {
           idempotencyKey: ctx.idempotencyKey, onStart: ctx.onStart, signal: ctx.abortSignal,
         });

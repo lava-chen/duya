@@ -1,5 +1,43 @@
 @layer duya.plugin {
+  .messageActions {
+    display: flex;
+    align-items: center;
+    gap: var(--duya-space-1);
+    margin-block-start: var(--duya-space-1);
+    color: var(--duya-text-secondary);
+    font-size: var(--duya-type-meta-size);
+  }
+  .messageActions time { padding-inline: var(--duya-space-2); white-space: nowrap; }
+  .messageActions :global(.duya-icon-button) {
+    inline-size: 1.65rem;
+    block-size: 1.65rem;
+    min-inline-size: 0;
+    padding: 0;
+  }
+  .messageActions :global(.duya-icon-button) svg { inline-size: .95rem; block-size: .95rem; }
+  .messageActions :global(.duya-icon-button)[aria-pressed="true"] { color: var(--duya-accent); }
+  .pinnedMessages {
+    margin-block-end: var(--duya-space-3);
+    color: var(--duya-text-secondary);
+    font-size: var(--duya-type-meta-size);
+  }
+  .pinnedMessages summary, .pinnedMessages button { cursor: pointer; }
+  .pinnedMessages button { text-align: start; overflow-wrap: anywhere; }
+
+  .userMessage {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-end;
+    min-inline-size: 0;
+  }
   .bubble {
+    min-inline-size: 0;
+    max-inline-size: 85%;
+    border: 1px solid;
+    border-radius: var(--duya-radius-panel, 1rem);
+    padding: var(--duya-space-2) var(--duya-space-3);
+    font-size: var(--duya-type-control-size);
+    color: var(--duya-text-primary);
     background: color-mix(in srgb, var(--duya-accent) 10%, var(--duya-bg-surface));
     border-color: color-mix(in srgb, var(--duya-accent) 26%, var(--duya-border-subtle));
   }

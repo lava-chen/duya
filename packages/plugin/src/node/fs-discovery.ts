@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import { existsSync, readdirSync, readFileSync, realpathSync, statSync } from "node:fs";
-import { isAbsolute, join, relative, resolve, sep } from "node:path";
+import { basename, isAbsolute, join, relative, resolve, sep } from "node:path";
+import { inspectLocalHarnessArtifact, localHarnessDirectoryName } from "./harness-artifact.js";
 import {
   parsePluginManifest,
   parsePluginUserConfig,
@@ -172,31 +173,32 @@ export function mergePluginUserConfigs(
     ...(override.activeShell ?? base.activeShell
       ? { activeShell: override.activeShell ?? base.activeShell }
       : {}),
+    ...(override.defaultHarness ?? base.defaultHarness
+      ? { defaultHarness: override.defaultHarness ?? base.defaultHarness }
+      : {}),
     ...(bindings ? { bindings } : {}),
     ...(contractBindings ? { contractBindings } : {}),
     ...(slotBindings ? { slotBindings } : {}),
   };
 }
 
-export interface BuildActivationPlanFromDiskOptions {
-  readonly target: ClientTarget;
+export interface DiscoverLocalPluginsOptions {
   readonly dataDir?: string;
   readonly cwd?: string;
   readonly bundledPluginDirs?: ReadonlyArray<string>;
   readonly pluginDirs?: ReadonlyArray<{ readonly dir: string; readonly source: string }>;
   readonly configPaths?: ReadonlyArray<string>;
   readonly configOverride?: PluginUserConfig;
+}
+
+export interface BuildActivationPlanFromDiskOptions extends DiscoverLocalPluginsOptions {
+  readonly target: ClientTarget;
   readonly allowUntrustedInProcess?: boolean;
   readonly trustedSources?: ReadonlyArray<string>;
 }
 
-/**
- * Discovers plugins and `plugins.json` configuration from disk, then produces
- * a validated `ClientActivationPlan` for the requested client target.
- */
-export function buildClientActivationPlanFromDisk(
-  options: BuildActivationPlanFromDiskOptions,
-): ActivationPlanResult {
+/** Collects the ordered plugin roots and merges their configuration for local clients. */
+export function discoverLocalPlugins(options: DiscoverLocalPluginsOptions) {
   const diagnostics: ActivationDiagnostic[] = [];
 
   const configPaths =
@@ -210,7 +212,9 @@ export function buildClientActivationPlanFromDisk(
   for (const cfgPath of configPaths) {
     const loaded = loadPluginUserConfig(cfgPath);
     diagnostics.push(...loaded.diagnostics);
-    mergedConfig = mergePluginUserConfigs(mergedConfig, loaded.config);
+    const { trusted: _trusted, ...preferences } = loaded.config;
+    const workspaceConfig = options.cwd && resolve(cfgPath) === resolve(options.cwd, ".duya", "plugins.json");
+    mergedConfig = mergePluginUserConfigs(mergedConfig, workspaceConfig ? preferences : loaded.config);
   }
   if (options.configOverride) {
     mergedConfig = mergePluginUserConfigs(mergedConfig, options.configOverride);
@@ -231,14 +235,43 @@ export function buildClientActivationPlanFromDisk(
     plugins.push(...discovered.plugins);
   }
 
+  return { plugins, config: mergedConfig, diagnostics };
+}
+
+/** Workspace execution approval is bound to the selected checkout's plugin directory. */
+export function canExecuteLocalPlugin(
+  plugin: DiscoveredPlugin,
+  config: PluginUserConfig,
+  trustedSources: readonly string[] = ["bundled"],
+): boolean {
+  if (trustedSources.includes(plugin.source)) return true;
+  const approvals = config.trusted ?? [];
+  if (plugin.source === "user" && basename(plugin.pluginDir) === localHarnessDirectoryName(plugin.manifest.id)) {
+    if (!approvals.some(value => value.startsWith(`${plugin.manifest.id}@sha256-`))) return false;
+    try {
+      return approvals.includes(inspectLocalHarnessArtifact(plugin.pluginDir).approval);
+    } catch {
+      return false;
+    }
+  }
+  if (plugin.source !== "workspace" && approvals.includes(plugin.manifest.id)) return true;
+  try {
+    return approvals.includes(`${plugin.manifest.id}@${realpathSync(plugin.pluginDir)}`);
+  } catch {
+    return false;
+  }
+}
+
+export function buildClientActivationPlanFromDisk(options: BuildActivationPlanFromDiskOptions): ActivationPlanResult {
+  const { plugins, config, diagnostics } = discoverLocalPlugins(options);
   const resolved = resolveClientActivationPlan({
     target: options.target,
     plugins,
-    config: mergedConfig,
+    config,
     resolveEntryPath: resolvePluginEntryPath,
     computeIntegrity: computeFileIntegrity,
     allowUntrustedInProcess: options.allowUntrustedInProcess,
-    trustedSources: options.trustedSources ?? ["bundled"],
+    isExecutionAuthorized: plugin => canExecuteLocalPlugin(plugin, config, options.trustedSources),
   });
 
   return {

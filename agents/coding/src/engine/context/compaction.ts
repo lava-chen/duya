@@ -9,6 +9,8 @@ import { findCompactionRequest, modelAccessFingerprint, modelBinding, modelRespo
 import { captureRequestContext } from "./request-stats.js";
 import { findSafeBoundary, listSafeCutPositions, estimateEntryTokens } from "./boundary.js";
 import { groundSnapshotSummary } from "./snapshot-grounding.js";
+import { labelRecallSources, mergeRecallHints, parseRecallHints } from "./recall-hints.js";
+import { carrySkillCatalogThroughDegradedCompaction } from "./skill-catalog-window.js";
 import { renderToolResultText, shouldMaskToolResult } from "./observation-mask.js";
 import {
   estimateMessagesTokens,
@@ -44,6 +46,8 @@ export interface CodingCompactionPolicy extends WorkingBudgetConfig {
   enabled?: boolean;
   /** Precompute below the hard watermark when a known model window is available. */
   precompute?: boolean;
+  /** Background summary trigger after a projected mask, as a share of the working input budget. Default 0.60. */
+  precomputeTriggerRatio?: number;
   /** Hard watermark that forces L1/L2. Default 0.90. */
   hardTriggerRatio?: number;
   /** If L1 masking cannot bring the view below this ratio, escalate to an L2 snapshot. Default 0.80. */
@@ -73,6 +77,7 @@ export interface CodingCompactionPolicy extends WorkingBudgetConfig {
 }
 
 const DEFAULTS = {
+  precomputeTriggerRatio: 0.60,
   hardTriggerRatio: 0.90,
   postMaskTargetRatio: 0.80,
   cacheTtlMs: 300_000,
@@ -96,10 +101,15 @@ type ResolvedPolicy = Required<Omit<CodingCompactionPolicy, "maxWindowChars" | "
 
 export function resolveCompactionPolicy(policy: CodingCompactionPolicy = {}): ResolvedPolicy {
   const context = resolveContextBudget(policy);
+  const hardTriggerRatio = policy.hardTriggerRatio ?? DEFAULTS.hardTriggerRatio;
+  const requestedPrecompute = policy.precomputeTriggerRatio;
+  const precomputeTriggerRatio = requestedPrecompute !== undefined && Number.isFinite(requestedPrecompute) &&
+    requestedPrecompute > 0 && requestedPrecompute < 1 ? requestedPrecompute : DEFAULTS.precomputeTriggerRatio;
   return {
     enabled: policy.enabled ?? true,
     precompute: policy.precompute ?? true,
-    hardTriggerRatio: policy.hardTriggerRatio ?? DEFAULTS.hardTriggerRatio,
+    precomputeTriggerRatio: Math.min(precomputeTriggerRatio, hardTriggerRatio),
+    hardTriggerRatio,
     postMaskTargetRatio: policy.postMaskTargetRatio ?? DEFAULTS.postMaskTargetRatio,
     cacheTtlMs: policy.cacheTtlMs ?? DEFAULTS.cacheTtlMs,
     opportunisticRatio: policy.opportunisticRatio ?? DEFAULTS.opportunisticRatio,
@@ -361,7 +371,9 @@ function extractText(content: ReadonlyArray<{ type: string; text?: string }>): s
 interface EpochPreparation {
   folded: ReadonlyArray<StateEntryRecord>;
   segments: ReturnType<typeof renderHistorySegments>;
+  projection?: CodingProjectionOptions;
   previous: CodingCompactionEntry | null;
+  previousActorId?: string;
   tailStartEntryId: string | null;
   lastFoldedId: string;
   pinnedUserMessages: string[];
@@ -392,7 +404,8 @@ export function prepareEpochCompaction(
   const summaryWindow = resolveContextBudget(options.policy);
   const summaryInputLimit = Math.floor((summaryWindow.window - summaryWindow.safetyTokens - policy.summaryMaxTokens) /
     (options.fit?.density ?? 1));
-  return { folded, segments, previous, policy, summaryInputLimit, epoch: (state.compactionEpoch ?? 0) + 1, profile: state.modelProfile,
+  return { folded, segments, previous, policy, summaryInputLimit, projection: options.projection,
+    previousActorId: entries[snapshotIndex]?.actor_id, epoch: (state.compactionEpoch ?? 0) + 1, profile: state.modelProfile,
     tailStartEntryId: cutIndex === undefined ? null : (entries[cutIndex]?.entry_id ?? null),
     lastFoldedId: folded[folded.length - 1]!.entry_id,
     pinnedUserMessages: mergePinnedUserMessages(previous?.pinnedUserMessages ?? [], folded, policy.pinnedUserMessageTokens) };
@@ -475,7 +488,13 @@ export async function generateEpochCompaction(
   onUsage?: (tokens: number) => void,
   staged?: { admitted(record: DurableModelRequest): void; responded(entry: DraftEntryInput): void },
 ): Promise<CodingCompactionEntry | null> {
-  const { folded, segments, previous, policy, lastFoldedId, tailStartEntryId, epoch, profile, summaryInputLimit } = prepared;
+  const { folded, previous, policy, lastFoldedId, tailStartEntryId, epoch, profile, summaryInputLimit } = prepared;
+  const recallEnabled = prepared.projection?.archivedHistoryEnabled === true;
+  const labels = recallEnabled ? labelRecallSources(folded, rt.actorId, prepared.projection?.archiveRecallSource) : new Map<string, number>();
+  const recallSources = new Map([...labels].map(([entryId, label]) => [label, entryId]));
+  const segments = labels.size ? renderHistorySegments(projectCodingMessages(folded, {
+    ...prepared.projection, historyOnly: true, snapshotLabels: labels,
+  })) : prepared.segments;
   const previousSummary = previous?.summary ?? "";
   const chunkRoom = Math.min(
     Math.floor(summaryInputLimit * policy.summaryChunkRatio),
@@ -489,6 +508,7 @@ export async function generateEpochCompaction(
   // input are committing. Multi-request folds stay in the foreground.
   if (staged && chunks.length !== 1) return null;
   let summary = previousSummary;
+  let recallHints: NonNullable<CodingCompactionEntry["recallHints"]> = [];
   let degradedReason: string | null = segments.length > 0 && chunks.length === 0
     ? "insufficient snapshot input budget" : null;
   for (let index = 0; index < chunks.length; index++) {
@@ -546,7 +566,10 @@ export async function generateEpochCompaction(
         degradedReason = !text ? "empty summary" : `incomplete summary (${response.stopReason})`;
         break;
       }
-      summary = groundSnapshotSummary(text, { sourceSegments: segments,
+      const parsed = parseRecallHints(text, recallSources);
+      if (!parsed.summary) { degradedReason = "empty summary after recall extraction"; break; }
+      recallHints = mergeRecallHints(recallHints, parsed.hints);
+      summary = groundSnapshotSummary(parsed.summary, { sourceSegments: segments,
         previousSummary: previous?.groundedPaths ? previousSummary : undefined });
     } catch (err) {
       if (isCancelledError(err)) throw err;
@@ -568,7 +591,9 @@ export async function generateEpochCompaction(
     epoch,
     tailStartEntryId,
     pinnedUserMessages: prepared.pinnedUserMessages,
-    ...(degraded ? { degraded: true } : {}),
+    ...(degraded ? { degraded: true } : recallEnabled ? {
+      recallHints: mergeRecallHints(prepared.previousActorId === rt.actorId ? previous?.recallHints ?? [] : [], recallHints),
+    } : {}),
   };
 }
 
@@ -583,17 +608,21 @@ export async function installEpochCompaction(
       { projection: options.projection })) return null;
   }
   const entryId = `e_${crypto.randomUUID()}`;
+  const anchor = data.tailStartEntryId ?? entryId;
+  const retainedCatalog = data.degraded && options.entries
+    ? carrySkillCatalogThroughDegradedCompaction(options.entries, rt.state.compactionAnchorId ?? rt.baseEntryId ?? null, anchor)
+    : undefined;
   await rt.commit({
     expectedHeadId: rt.headEntryId,
     controlState: {
       ...rt.state,
       stagedCompaction: undefined,
-      compactionAnchorId: data.tailStartEntryId ?? entryId,
+      compactionAnchorId: anchor,
       compactionEpoch: data.epoch,
       observationMaskBeforeEntryId: options.maskRetained ? entryId : options.fit?.currentMask ?? null,
       lastViewRewriteEntryId: entryId,
     },
-    appendEntries: [{ entryId, kind: "conversation.compaction", data }],
+    appendEntries: [{ entryId, kind: "conversation.compaction", data }, ...(retainedCatalog ? [retainedCatalog] : [])],
     events: [{ event_type: "coding.compaction_installed", payload: {
       delivery: data.delivery ?? "synchronous", blocking_ms: data.blockingMs ?? 0,
       ...(options.fit && options.entries ? { projected_input_tokens: estimateInstalledCompaction(options.entries, data, options),

@@ -1,9 +1,11 @@
+import { SessionBranchContext } from "./runtime/session-branch";
 import { PaneResizeHandle } from "@duya/ui/workspace";
 import { createPortal } from "react-dom";
 import { IconButton, ListItemLabel, ListRow, Menu, MenuItem } from "@duya/ui/primitives";
 import React, {
   Component,
   useCallback,
+  useContext,
   useEffect,
   useId,
   useMemo,
@@ -89,6 +91,7 @@ export function WorkbenchShell(props: WorkbenchShellProps) {
   } = props;
   const sessions = useSessionTitles(rawSessions, projection, readSession);
   const locale = useUiLocale();
+  const branchActions = useContext(SessionBranchContext);
   const labels = shellMessages(locale);
   const titleActions = sidebarHost?.titleActionsMount;
   const hostedToolbar = Boolean(titleActions);
@@ -351,6 +354,9 @@ export function WorkbenchShell(props: WorkbenchShellProps) {
 
   const moreMenu = (
           <Menu label={labels.more} placement="bottom-end">
+            {branchActions?.canFork && <MenuItem icon="branch" onClick={branchActions.fork}>
+              {locale.toLowerCase().startsWith("zh") ? "创建会话分支" : "Fork conversation"}
+            </MenuItem>}
             {hostedToolbar && <MenuItem icon="search" onClick={() => { store.openCommandPalette(); }}>{labels.openCommands}</MenuItem>}
             {onToggleRawMode && (
               <MenuItem icon="inspector" aria-pressed={rawMode} onClick={onToggleRawMode}>{labels.toggleRaw}</MenuItem>

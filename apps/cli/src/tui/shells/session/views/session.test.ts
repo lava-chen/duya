@@ -75,7 +75,6 @@ describe("TUI views, theme, and CJK width", () => {
         data: { type: "text_delta", text: "Looking into it..." },
       },
     });
-    proj = { ...proj, turnId: "t1", turnStatus: "waiting_for_actors", durableTurnSeen: true };
     proj = reduceSessionProjection(proj, {
       type: "traps_synced",
       traps: [
@@ -102,6 +101,7 @@ describe("TUI views, theme, and CJK width", () => {
     const out = stripAnsi(
       renderSessionView({
         projection: proj,
+        running: true,
         sessions: [],
         input: "",
         scrollOffset: 0,
@@ -206,6 +206,7 @@ describe("TUI views, theme, and CJK width", () => {
     const rawOut = stripAnsi(
       renderSessionView({
         projection: proj,
+        running: false,
         sessions: [],
         input: "",
         scrollOffset: 0,

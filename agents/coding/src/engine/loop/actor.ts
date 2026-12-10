@@ -43,7 +43,7 @@ import {
   type ViewProjectionOptions,
 } from "../context/compaction.js";
 import {
-  deferStagedCompaction, discardStagedCompaction, maybeStageCompaction,
+  deferStagedCompaction, discardStagedCompaction, maybeStageCompaction, tryInstallReadyStagedCompaction,
   settleStagedCompactionBeforePark, tryInstallStagedCompaction,
 } from "../context/staged-compaction.js";
 import {
@@ -54,6 +54,7 @@ import {
 } from "../context/notices.js";
 import { applyCodingModelHooks, buildCodingModelRequest, prepareCodingModelContext } from "../context/prompt-builder.js";
 import { projectCodingMessages } from "../context/projector.js";
+import { planSkillCatalogWindow } from "../context/skill-catalog-window.js";
 import {
   buildCodingRuntimeNotices,
   detectDuyaSurface,
@@ -70,6 +71,7 @@ import {
   type CodingPendingTrapRef,
 } from "../../protocol.js";
 import { createCodingTools, type OutputLimitOptions } from "../tools/index.js";
+import { CONVERSATION_HISTORY_TOOL, conversationHistoryAllowed, conversationHistoryProjection, isCodingConversationHistoryTool } from "../tools/conversation-history.js";
 import { resolveOutputLimit } from "../tools/output-limit.js";
 import { renderProjectMemoryPrompt } from "../prompt/project-memory.js";
 import { createMemoryTools, memoryResource } from "../tools/memory.js";
@@ -484,11 +486,13 @@ export function createCodingActor(
           loadedFingerprint = fingerprint;
         }
         registry.refreshExtensionTools(rt.extensions);
-        registry.setVisibility((tool) => (!tool.definition.name.startsWith("memory_") ||
+        registry.setVisibility((tool) => (!isCodingConversationHistoryTool(tool) ||
+          conversationHistoryAllowed(tool, rt.state, rt.baseEntryId)) && (!tool.definition.name.startsWith("memory_") ||
           grants.some(g=>g.policy!=="deny" && tool.capability?.kind==="resources" &&
             tool.capability.targets.some(t=>t.resource===g.resource_pattern && g.actions.includes(t.action)))) && codingToolVisible(
           tool.capability, grants, rt.mounts, rt.workspace, options.defaultCwd ?? "/workspace",
         ));
+        Object.assign(projectionOptions, conversationHistoryProjection(rt, registry.get(CONVERSATION_HISTORY_TOOL) ?? null));
         if (rt.state.capabilityFingerprint !== fingerprint) {
           const previous = rt.state.capabilityFingerprint;
           const visibleTools = registry.list().map((tool) => tool.definition.name);
@@ -548,6 +552,7 @@ export function createCodingActor(
         // A response and its step are committed atomically. Resume pending tools
         // first, including those from the last admitted model call.
         const activeTurnSteps = rt.state.activeTurnSteps ?? 0;
+        const recovery = rt.state.outputRecovery?.turnId === rt.state.activeTurnId ? rt.state.outputRecovery : null;
         if (maxSteps !== undefined && activeTurnSteps >= maxSteps) break;
 
         // Inject only after finishing the assistant's preceding tool batch.
@@ -577,7 +582,11 @@ export function createCodingActor(
         const pendingRequest = pendingModelRequest(rt);
         const profile = pendingRequest?.profile ?? pinned ?? rt.state.modelProfile;
         const binding = await modelBinding(rt, profile);
-        const policy = await resolveProfileBudget(rt.resources, profile, options.compaction);
+        // Alternate Harness adapters keep their previous staging defaults.
+        const compactionPolicy = options.adapter && options.compaction?.precomputeTriggerRatio === undefined
+          ? { ...options.compaction, precomputeTriggerRatio: resolveCompactionPolicy(options.compaction).hardTriggerRatio * 0.8 }
+          : options.compaction;
+        const policy = await resolveProfileBudget(rt.resources, profile, compactionPolicy);
         const context = resolveContextBudget(policy);
         for (const t of registry.list()) {
           if (t.readOnly) readOnlyTools.add(t.definition.name);
@@ -612,20 +621,36 @@ export function createCodingActor(
             ...(liveSkills ? { skills: liveSkills } : {}),
           };
           const capabilitySections = options.systemPrompt === undefined ? buildCodingCapabilitySections(capabilities) : [];
-          const capabilityParts = capabilitySections.map(({ id, body }) => ({
+          const liveCapabilityParts = capabilitySections.map(({ id, body }) => ({
             id, text: `<${id}>\n${body.trim()}\n</${id}>`,
           }));
-          const capabilityText = capabilityParts.map(part => part.text).join("\n\n");
           const liveRules = options.systemPrompt === undefined ? await options.loadProjectRules?.(rt) : undefined;
           const projectRules = options.systemPrompt === undefined ? liveRules?.text ?? promptLayers.projectRules : "";
 
+          let capabilityParts = liveCapabilityParts;
           const admitContext = async () => {
+            const skillsPart = liveCapabilityParts.find(part => part.id === "skills");
+            const skills = !options.adapter && options.systemPrompt === undefined
+              ? liveSkills ?? options.prompt?.capabilities?.skills : undefined;
+            const window = skills === undefined ? undefined : planSkillCatalogWindow({
+              entries: activeEntries, anchor: rt.state.compactionAnchorId ?? rt.baseEntryId ?? null,
+              upstreamPrefix: [base.global.trim(), base.session.trim()],
+              accessFingerprint, skills, rendered: skillsPart?.text ?? "",
+            });
+            capabilityParts = window
+              ? liveCapabilityParts.filter(part => part.id !== "skills")
+              : liveCapabilityParts;
+            if (window?.text) capabilityParts = [{ id: "skills", text: window.text }, ...capabilityParts];
             const context = await prepareCodingModelContext({
-              rt, entries: activeEntries, extensions: rt.extensions, extraDynamicNotices: notices,
+              rt, entries: activeEntries, extensions: rt.extensions,
+              extraDynamicNotices: window?.notice ? [...notices, window.notice] : notices,
               capabilityFingerprint: accessFingerprint,
             });
-            if (context.noticeEntry) {
-              await rt.commit({ appendEntries: [context.noticeEntry] });
+            const appendEntries = [window?.snapshot, context.noticeEntry].filter(
+              (entry): entry is DraftEntryInput => entry !== undefined,
+            );
+            if (appendEntries.length) {
+              await rt.commit({ appendEntries });
               activeEntries = await rt.readEntries({ stopAtEntryId: rt.state.compactionAnchorId ?? rt.baseEntryId ?? null });
             }
             return context;
@@ -651,7 +676,7 @@ export function createCodingActor(
             globalSystemPrompt: base.global,
             sessionSystemPrompt: [
               base.session,
-              capabilityText,
+              capabilityParts.map(part => part.text).join("\n\n"),
               base.sessionSuffix,
               memoryPrompt,
             ].filter(Boolean).join("\n\n"),
@@ -683,7 +708,9 @@ export function createCodingActor(
             admittedContext = await admitContext();
             draft = await assemble();
           };
-          if (decision.action === "mask") {
+          if (!options.adapter && decision.action !== "mask" && !hard && await tryInstallReadyStagedCompaction(rt, compactionView)) {
+            await reread();
+          } else if (decision.action === "mask") {
             const applied = await applyObservationMask(rt, activeEntries, decision.maskBeforeEntryId, {
               projection: projectionOptions, artifactDir,
             });
@@ -713,9 +740,14 @@ export function createCodingActor(
           const changesByHook: string[] = [];
           const hookedRequest = await applyCodingModelHooks(structuredClone(mentioned), rt, rt.extensions,
             name => changesByHook.push(name));
-          const modelReq = hookedRequest.tools
-            ? { ...hookedRequest, tools: hookedRequest.tools.filter(tool => registry.allowsModelDefinition(tool.name)) }
-            : hookedRequest;
+          const modelReq: ModelCompleteRequest = {
+            ...hookedRequest,
+            ...(hookedRequest.tools ? { tools: hookedRequest.tools.filter(tool => registry.allowsModelDefinition(tool.name)) } : {}),
+            ...(recovery?.pending ? { messages: [...hookedRequest.messages, {
+              role: "user", content: [{ type: "text", text:
+                "[Runtime recovery] The previous generation hit the output limit and was discarded. Continue from the confirmed history, do not repeat completed actions, and keep the next response concise. If a tool is required, emit only one short complete call; split large changes into steps." }],
+            }] } : {}),
+          };
           const outputLimit = context.knownWindow || policy.maxOutputTokens || policy.outputReserveTokens
             ? Math.min(modelReq.maxTokens ?? context.outputReserve, context.outputReserve)
             : modelReq.maxTokens;
@@ -816,6 +848,51 @@ export function createCodingActor(
           emitDeltas: options.adapter?.emitModelDeltas,
           onStart: (id) => { activeCallId = id; },
         });
+        if (response.stopReason === "max_tokens") {
+          // Provider adapters may surface usable-looking blocks even when the
+          // turn stopped in the middle of a parallel tool batch. None is admitted.
+          const turnId = rt.state.activeTurnId;
+          if (!turnId) throw Object.assign(new Error("Model output reached the token limit."), { code: "MODEL_OUTPUT_TRUNCATED" });
+          const retry = !recovery && (maxSteps === undefined || activeTurnSteps + 1 < maxSteps);
+          const transition = turnTransition(rt.state, turnId, retry ? "streaming" : "failed");
+          const message = recovery
+            ? "The model reached its output limit again. Incomplete output was discarded and none of its tool calls ran. Send a shorter next step to continue from the saved results."
+            : "The model reached its output limit without room for a recovery attempt. Incomplete output was discarded and none of its tool calls ran. Send a shorter next step to continue.";
+          const code = "MODEL_OUTPUT_TRUNCATED";
+          await rt.commit({
+            controlState: {
+              ...transition.controlState,
+              phase: retry ? "running" : "idle",
+              turnCount: rt.state.turnCount + 1,
+              activeTurnId: retry ? turnId : null,
+              activeTurnSteps: retry ? activeTurnSteps + 1 : 0,
+              activeAssistantEntryId: null,
+              pendingToolCalls: [],
+              pendingTrap: null,
+              pendingTraps: [],
+              pendingModelRequest: null,
+              lastModelCallAtMs: Date.now(),
+              outputRecovery: retry ? { turnId, pending: true } : null,
+            },
+            appendEntries: [transition.entry, {
+              kind: MODEL_RESPONSE,
+              // Correlating the discarded response also clears its ephemeral UI stream.
+              data: { requestId: record.requestId, sourceCallId: callId, callId, stopReason: response.stopReason,
+                status: "discarded", code, retry, ...(response.usage ? { usage: response.usage as unknown as JsonValue } : {}) },
+            }, ...(!retry ? [{
+              kind: "common.system_note",
+              data: { kind: "common.system_note", reason: "error", detail: { code, message, turnId } },
+            }] : [])],
+            events: retry ? [] : [{ event_type: CONVERSATION_EVENTS.TURN_FAILED,
+              payload: { code, message, turn_id: turnId } }],
+          });
+          if (retry) {
+            await drainAndCommitSteers(rt);
+            continue;
+          }
+          await finishDelegatedTask(rt);
+          return;
+        }
         const toolCalls = extractToolCalls(response.content);
         const assistantEntryId = `e_${crypto.randomUUID()}`;
         const turnId = rt.state.activeTurnId;
@@ -834,6 +911,7 @@ export function createCodingActor(
             pendingTraps: [],
             lastModelCallAtMs: Date.now(),
             pendingModelRequest: null,
+            outputRecovery: toolCalls.length > 0 && recovery ? { ...recovery, pending: false } : null,
             startupMemory: undefined,
           },
           appendEntries: [
@@ -851,6 +929,8 @@ export function createCodingActor(
                 usage: response.usage,
                 codingContext: record.estimates,
                 modelRequestId: record.requestId,
+                ...(!options.adapter && !rt.state.delegatedTask && toolCalls.length === 0 && response.stopReason === "end_turn"
+                  ? { forkCheckpoint: rt.checkpointSeq + 1 } : {}),
               },
             },
           ],
@@ -1619,7 +1699,7 @@ export function createCodingActor(
           stopAtEntryId: rt.state.compactionAnchorId ?? rt.baseEntryId ?? null,
         });
         const policy = await resolveProfileBudget(rt.resources, rt.state.modelProfile, options.compaction);
-        await runCodingCompaction(rt, activeEntries, { policy });
+        await runCodingCompaction(rt, activeEntries, { policy, projection: conversationHistoryProjection(rt) });
         await rt.commit({ ackedSeqs: [msg.seq] });
         return;
       }
@@ -1656,6 +1736,17 @@ export function createCodingActor(
         return;
       }
 
+      // Fork only from the settled, pre-admission state. Do not replay steering,
+      // attachments/mentions, approvals, or another Harness's opaque input options.
+      const editForkCheckpoint = !options.adapter && msg.sender?.kind === "client" &&
+        payload.kind === "user_msg" && msg.priority === "normal" && !wasPreempted &&
+        payload.plan === undefined && !delegatedTask && !rt.state.activeTurnId &&
+        rt.state.phase === "idle" && !rt.state.pendingToolCalls.length && !rt.state.pendingSubagentTriage &&
+        !rt.state.pendingModelRequest && !rt.state.shellWait &&
+        !rt.state.backgroundInteraction && !rt.state.deferredQuestionAnswer &&
+        !rt.extensions.some(extension => extension.hooks?.hasIdleWork?.(rt.state)) &&
+        !mentions.length && content.length === 1 && content[0]?.type === "text"
+        ? rt.checkpointSeq : undefined;
       await rt.commit({
         controlState: {
           ...transition.controlState,
@@ -1688,8 +1779,10 @@ export function createCodingActor(
             data: {
               kind: "conversation.user_msg",
               channelSeq: msg.seq,
+              ...(options.adapter && msg.sender ? { senderKind: msg.sender.kind } : {}),
               content,
               ...(mentions.length?{mentions}:{}),
+              ...(editForkCheckpoint !== undefined ? { editForkCheckpoint } : {}),
               turnId,
               ...(delegatedTask ? { delegationTaskId: delegatedTask.taskId } : {}),
               ...(msg.priority === "steer" ? { isSteer: true } : {}),

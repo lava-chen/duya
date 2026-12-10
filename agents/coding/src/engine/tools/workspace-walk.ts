@@ -28,11 +28,26 @@ export function rethrowWorkspaceControl(error: unknown, signal?: AbortSignal) {
   if (["CANCELLED", "LEASE_EXPIRED", "STALE_EPOCH", "ACTOR_TERMINATED", "QUOTA_EXCEEDED"].includes(workspaceErrorCode(error) ?? "")) throw error;
 }
 
+export const SEARCH_PATH_DESCRIPTION =
+  "Omit for the current workspace, pass a workspace-relative path (e.g. src/lib), or use an absolute authorized path. Parent segments (..) are not supported.";
+
 export function validateWorkspaceSearchPath(input: unknown, defaultRoot = "/workspace"): string {
   const path = input === undefined ? defaultRoot : input;
-  if (typeof path !== "string" || !path.startsWith("/") || path.length > 1024 ||
-      path.includes("\0") || path.split("/").includes("..")) throw new Error("Use an absolute authorized workspace path");
-  return path.replace(/\/+$/, "") || "/";
+  const valid = (value: unknown): value is string => typeof value === "string" &&
+    value.length > 0 && value.length <= 1024 && !value.includes("\0") && !value.split("/").includes("..");
+  const error = "Use a workspace-relative or absolute authorized path, without parent (..) segments";
+  if (!valid(path)) throw new Error(error);
+  if (path.startsWith("/")) return path.replace(/\/+$/, "") || "/";
+  // The base comes from the actor's workspace, never the host process CWD.
+  // Kernel /fs independently enforces grants, mount boundaries and link handling.
+  if (!valid(defaultRoot) || !defaultRoot.startsWith("/") || path.includes("\\") || /^[a-zA-Z]:/.test(path)) {
+    throw new Error(error);
+  }
+  const base = defaultRoot.replace(/\/+$/, "");
+  const suffix = path.split("/").filter(part => part !== "." && part !== "").join("/");
+  const absolute = (suffix ? `${base}/${suffix}` : base) || "/";
+  if (absolute.length > 1024) throw new Error(error);
+  return absolute;
 }
 
 export function createWorkspaceScan(kernel: WorkspaceKernel, opts: WorkspaceWalkOptions, overBudget = () => false) {

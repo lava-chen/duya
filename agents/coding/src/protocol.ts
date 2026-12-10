@@ -203,6 +203,8 @@ export interface CodingControlState extends ConversationControlState {
   schemaVersion: 1;
   /** Committed model calls in this turn, carried over across traps and restarts. */
   activeTurnSteps?: number;
+  /** At most one length recovery per turn; checkpointed before another model request. */
+  outputRecovery?: { turnId: string; pending: boolean } | null;
   /** Model-call ceiling for a durable internal continuation, bound to its turn ID. */
   internalTurn?: { id: string; maxModelSteps: number; kind?: "subagent_triage" };
   /** Multi-trap barrier state owned exclusively by Coding Agent (never in CommonControlState). */
@@ -241,6 +243,8 @@ export interface CodingControlState extends ConversationControlState {
 export interface CodingCompactionEntry extends ConversationCompactionEntry {
   /** Absolute path claims passed the source-history check. */
   groundedPaths?: true;
+  /** Validated references into this Actor's folded, model-visible conversation. */
+  recallHints?: { entryId: string; topic: string; keywords: string[] }[];
   delivery?: "staged_ready" | "staged_join" | "synchronous";
   blockingMs?: number;
   format?: "structured/v1" | "degraded/v1";

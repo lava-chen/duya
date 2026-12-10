@@ -1,7 +1,7 @@
 import { MarkdownView } from "@duya/ui/agent";
 import {EMPTY_MENTION_DRAFT, parseComposerCommand, type MentionDraft, type MentionSource} from "@duya/plugin/session";
 import {CodingMcpServices,CodingMentionSources} from "../../workbench/mention-sources";
-import { attachmentAccept, CodingAttachmentDrafts, CodingAttachments, DraftAttachments } from "../../coding-attachments";
+import { attachmentAccept, CodingAttachmentDrafts, CodingAttachments, ConversationQuoteTarget, DraftAttachments } from "../../coding-attachments";
 import React, { useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Icon, IconButton, Menu, MenuItem, MenuSearch, MenuSectionLabel, MenuSeparator, MenuSubmenu } from "@duya/ui/primitives";
 import { EmptyState } from "@duya/ui/workspace";
@@ -13,6 +13,7 @@ import { useUiLocale } from "../../workbench/runtime/locale";
 import { shellMessages } from "../../workbench/messages";
 import { useModelCatalog, type ModelOption, type ThinkingLevel } from "../../workbench/runtime/models";
 import { SessionApproval, SessionPermissionMenu } from "./session-permissions";
+import { PinnedConversationMessages } from "../conversation";
 import { CodingComposer } from "./coding-composer";
 import styles from "./conversation-stage.module.css";
 import { ContextUsageMenu, McpInventoryContext } from "../../workbench/context-usage";
@@ -381,9 +382,16 @@ export function SessionStage({
                   </button>}
             </div>}
             {projection
-              ? <UiSessionTimeline projection={projection} activated={activated} theme={theme} rawMode={rawMode} respondInteraction={onRespondInteraction} workspace={activeWorkspace}
+              ? <ConversationQuoteTarget.Provider value={onSend ? {
+                  scope: attachmentScope,
+                  disabled: sending || modelBusy,
+                  focus: () => composerInput.current?.querySelector<HTMLTextAreaElement>('textarea:not([aria-hidden="true"])')?.focus({ preventScroll: true }),
+                } : undefined}>
+                {!rawMode && <PinnedConversationMessages entries={projection.entries} />}
+                <UiSessionTimeline projection={projection} activated={activated} theme={theme} rawMode={rawMode} respondInteraction={onRespondInteraction} workspace={activeWorkspace}
                   openSubagent={openPanel ? actorId => openPanel(BACKGROUND_TASKS_PANEL, { actorId }) : undefined}
                   openFile={openPanel ? (path, line) => openPanel("builtin.files", { path, line }) : undefined} />
+              </ConversationQuoteTarget.Provider>
               : <EmptyState className={styles.empty}>{zh ? "没有活动会话" : "No active session"}</EmptyState>}
           </div>
         </div>
@@ -429,7 +437,7 @@ export function SessionStage({
                 attach([...(event.currentTarget.files ?? [])]);
                 event.currentTarget.value = "";
               }} />}
-            <CodingComposer key={scope} attachments={<DraftAttachments drafts={drafts} disabled={sending || newChat?.pending} remove={key => {
+            <CodingComposer key={scope} attachments={<DraftAttachments key={attachmentScope} drafts={drafts} replaceText={(key, text) => draftPort?.replaceText(attachmentScope, key, text)} disabled={sending || newChat?.pending} remove={key => {
                 draftPort?.remove(attachmentScope, key);
                 setAttachmentError(undefined);
               }} />} hasAttachments={drafts.length > 0} onAttachFiles={attach} value={draft.text} onChange={text=>setDraft({text,mentions:[]})} expanded={expanded}

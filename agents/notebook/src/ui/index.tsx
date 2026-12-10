@@ -1,4 +1,5 @@
 import { NotebookSettings, shouldRestoreLastNote } from "./notebook-settings.js";
+import { inlineRewritesField, isInlineRewrite, showInlineRewrites } from "./inline-rewrites.js";
 import { notebookAuthoringControls } from "./authoring-controls.js";
 import { isBlockSelected, notebookParagraphKeys } from "./writing-blocks.js";
 import { moveReviewCheckpoints, reviewChange } from "./review-checkpoint.js";
@@ -6,7 +7,7 @@ import { richLivePreview } from "./rich-live-preview.js";
 import "katex/dist/katex.min.css";
 import React, { useCallback, useDeferredValue, useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import { defaultKeymap, history, historyField, historyKeymap } from "@codemirror/commands";
+import { defaultKeymap, history, historyField, historyKeymap, isolateHistory } from "@codemirror/commands";
 import { markdown, markdownLanguage } from "@codemirror/lang-markdown";
 import { type ChangeDesc, type Text, EditorState, Transaction } from "@codemirror/state";
 import { EditorView, keymap } from "@codemirror/view";
@@ -556,6 +557,7 @@ export function NotebookView({ host }: { host: HostContext }) {
           },
         }),
         shimmerField,
+        inlineRewritesField,
         correctionHistoryField,
         EditorView.updateListener.of(update => {
           const previous = update.startState.field(correctionHistoryField);
@@ -1053,6 +1055,7 @@ export function NotebookView({ host }: { host: HostContext }) {
 
   const acceptMarginSuggestion = (item: MarginSuggestion) => {
     const view = viewRef.current;
+    if (view?.composing || view?.compositionStarted || view?.state.readOnly) return;
     if (!view || item.doc_id !== noteId || revision.current !== item.base_rev || item.line_number > view.state.doc.lines) {
       removeSuggestion(item);
       return;
@@ -1063,12 +1066,16 @@ export function NotebookView({ host }: { host: HostContext }) {
     const anchor = view.state.doc.sliceString(line.from, view.state.doc.line(lastLine).to);
     if (item.anchor !== anchor) { removeSuggestion(item); return; }
     const snapshot = view.state.doc.toString();
+    let appliedEdit = false;
     if (item.draft || item.patch) {
       const protectedRanges = findMarkdownProtectedRanges(snapshot);
       if (item.draft && /^\s*(?:\/\/ai|\?\?)\s+\S/.test(line.text) &&
           !protectedRanges.some(range => range.from < line.to && range.to > line.from)) {
         const draft = item.draft.replace(/[\\`*_{}<>\[\]()#!|~$]/g, "\\$&").trim();
-        if (draft) view.dispatch({ changes: { from: line.from, to: line.to, insert: draft } });
+        if (draft) {
+          view.dispatch({ changes: { from: line.from, to: line.to, insert: draft }, annotations: isolateHistory.of("full") });
+          appliedEdit = true;
+        }
       } else if (item.patch?.tier === "L2_MARGIN" && item.patch.doc_id === noteId &&
           item.patch.base_rev === item.base_rev && item.patch.block_id === `line-${line.number}` &&
           !item.patch.edits.some(edit => protectedRanges.some(range => range.from < line.from + edit.to_offset && range.to > line.from + edit.from_offset) ||
@@ -1076,7 +1083,11 @@ export function NotebookView({ host }: { host: HostContext }) {
                 anchor.indexOf(term, Math.max(0, edit.from_offset - term.length + 1)) < edit.to_offset))) {
         const applied = applyBlockEdits(anchor, item.patch.edits);
         if (applied.ok) {
-          view.dispatch({ changes: item.patch.edits.map(edit => ({ from: line.from + edit.from_offset, to: line.from + edit.to_offset, insert: edit.replacement })) });
+          view.dispatch({
+            changes: item.patch.edits.map(edit => ({ from: line.from + edit.from_offset, to: line.from + edit.to_offset, insert: edit.replacement })),
+            annotations: [gardenerOrigin.of("duya-gardener"), isolateHistory.of("full"), Transaction.userEvent.of("input.rewrite")],
+          });
+          appliedEdit = true;
           if (item.category === "expression") fastCheckpoints.current.set(line.from, applied.text);
           if (item.category === "ime") {
             for (const edit of item.patch.edits) {
@@ -1089,13 +1100,25 @@ export function NotebookView({ host }: { host: HostContext }) {
       }
     }
     const feedback = feedbackTarget(item);
-    if (feedback && feedback.kind !== "inline_draft") {
+    if (feedback && feedback.kind !== "inline_draft" && (!(item.patch || item.draft) || appliedEdit)) {
       profile.current = promoteWritingPreference(acceptWritingSuggestion(profile.current, feedback), feedback.kind);
       saveWritingProfile(profile.current);
     }
     removeSuggestion(item);
   };
 
+  const rewriteActions = useRef({ accept: acceptMarginSuggestion, dismiss: dismissMarginSuggestion });
+  rewriteActions.current = { accept: acceptMarginSuggestion, dismiss: dismissMarginSuggestion };
+  useEffect(() => {
+    const view = viewRef.current;
+    if (!view) return;
+    showInlineRewrites(view, !reading && modelEnabled ? marginSuggestions.filter(item =>
+      item.doc_id === noteId && item.base_rev === revision.current).filter(isInlineRewrite) : [], zh,
+    item => { rewriteActions.current.accept(item); view.focus(); },
+    item => { rewriteActions.current.dismiss(item); view.focus(); });
+  }, [marginSuggestions, modelEnabled, reading, noteId, zh]);
+
+  const marginNotes = marginSuggestions.filter(item => !isInlineRewrite(item));
   const jumpToMarginNote = (item: MarginSuggestion) => {
     const view = viewRef.current;
     if (!view || item.doc_id !== noteId || item.base_rev !== revision.current || item.line_number > view.state.doc.lines) return;
@@ -1257,7 +1280,7 @@ export function NotebookView({ host }: { host: HostContext }) {
                 setCorrectionsOpen(value => !value);
                 setMarginOpen(false);
               }}><History size={15} /></button>}
-            {(modelEnabled || marginSuggestions.length > 0) && (
+            {(modelEnabled || marginNotes.length > 0) && (
               <button
                 type="button"
                 ref={marginButton}
@@ -1267,7 +1290,7 @@ export function NotebookView({ host }: { host: HostContext }) {
                 onClick={() => { setShowMoreSuggestions(false); setCorrectionsOpen(false); setMarginOpen(v => !v); }}
               >
                 <ListChecks size={14} />
-                {marginSuggestions.length > 0 && <span>{marginSuggestions.length}</span>}
+                {marginNotes.length > 0 && <span>{marginNotes.length}</span>}
               </button>
             )}</>}
           </div>
@@ -1445,7 +1468,7 @@ export function NotebookView({ host }: { host: HostContext }) {
         </div>
       </aside>}
 
-      {activeNote && marginOpen && (modelEnabled || marginSuggestions.length > 0) && (
+      {activeNote && marginOpen && (modelEnabled || marginNotes.length > 0) && (
         <aside className={styles.marginRail} aria-label={zh ? "页边建议" : "Margin notes"}
           onKeyDown={event => {
             if (event.key !== "Escape") return;
@@ -1468,24 +1491,21 @@ export function NotebookView({ host }: { host: HostContext }) {
             {modelEnabled && <button type="button" className={styles.marginBtn}
               disabled={!currentCanReview || !handleRef.current || trackStatus === "slow_track"}
               onClick={() => runSlowTrackOrLocal(activeNote.id, true)}>{zh ? "检查全文" : "Review this note"}</button>}
-            {!marginSuggestions.length && <p className={styles.marginCardNote} role="status">{reviewHint}</p>}
-            {(showMoreSuggestions ? marginSuggestions : marginSuggestions.slice(0, 2)).map((item) => (
+            {!marginNotes.length && <p className={styles.marginCardNote} role="status">{reviewHint}</p>}
+            {(showMoreSuggestions ? marginNotes : marginNotes.slice(0, 2)).map((item) => (
               <div key={item.suggestion_id} className={styles.marginCard}>
                 <div className={styles.marginCardTitle}>
-                  <span>{item.category === "expression" ? (zh ? "表达改写" : "Suggested rewrite") : item.title}</span>
+                  <span>{item.title}</span>
                   <button type="button" className={styles.marginLineBadge}
                     aria-label={zh ? `定位到第 ${item.line_number} 行` : `Go to line ${item.line_number}`}
                     onClick={() => jumpToMarginNote(item)}>L{item.line_number}</button>
                 </div>
-                {item.category === "expression" ? <>
-                  <p className={styles.marginCardNote}><span>{zh ? "原文：" : "Before: "}</span>{item.title}</p>
-                  <p className={styles.marginRewrite}><span>{zh ? "建议：" : "After: "}</span>{item.note}</p>
-                </> : <p className={styles.marginCardNote}>{item.note}</p>}
+                <p className={styles.marginCardNote}>{item.note}</p>
                 {item.draft && <p className={styles.marginCardNote}>{item.draft}</p>}
                 <div className={styles.marginCardActions}>
                   {(item.patch || item.draft || item.feedback_key) && <button type="button" className={styles.marginBtn}
                     onClick={() => acceptMarginSuggestion(item)}>
-                    {item.draft ? (zh ? "替换指令" : "Replace directive") : item.patch ? (item.category === "expression" ? (zh ? "采用改写" : "Use rewrite") : (zh ? "应用" : "Apply")) : (zh ? "有帮助" : "Helpful")}
+                    {item.draft ? (zh ? "替换指令" : "Replace directive") : item.patch ? (zh ? "应用" : "Apply") : (zh ? "有帮助" : "Helpful")}
                   </button>}
                   <button
                     type="button"
@@ -1497,7 +1517,7 @@ export function NotebookView({ host }: { host: HostContext }) {
                 </div>
               </div>
             ))}
-            {marginSuggestions.length > 2 && <button type="button" className={styles.marginBtn} aria-expanded={showMoreSuggestions}
+            {marginNotes.length > 2 && <button type="button" className={styles.marginBtn} aria-expanded={showMoreSuggestions}
               onClick={() => setShowMoreSuggestions(open => !open)}>
               {showMoreSuggestions ? (zh ? "收起" : "Show fewer") : (zh ? "显示其余建议" : "Show more suggestions")}
             </button>}

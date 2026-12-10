@@ -3,12 +3,13 @@ import readline from "node:readline";
 import { createLocalWorkspaceBinding } from "@duya/client";
 import { type OpenSessionHandle } from "../agent-session.js";
 import type { PresentedHost } from "../agent-session.js";
-import type { CliDistributionContext } from "../distribution.js";
+import type { AgentSessionCodec } from "@duya/plugin/node";
 import type { GrantSpec } from "@duya-ai/protocol";
 
 export interface PrintModeOptions {
   host: PresentedHost;
-  codec: CliDistributionContext["codec"];
+  /** Agent-supplied codecs keyed by protocol id. */
+  codecs: ReadonlyMap<string, AgentSessionCodec>;
   cwd: string;
   environment?: EnvironmentBinding;
   prompt: string | null;
@@ -19,7 +20,7 @@ export interface PrintModeOptions {
   traits?: ReadonlyArray<string>;
 }
 
-async function runSingleTurn(session: OpenSessionHandle, promptText: string, codec: PrintModeOptions["codec"]): Promise<void> {
+async function runSingleTurn(session: OpenSessionHandle, promptText: string, codec: AgentSessionCodec): Promise<void> {
   const printedLengths = new Map<string, number>();
   const initial = session.store.getSnapshot();
   const baselineEntries = initial.entries.length;
@@ -41,10 +42,10 @@ async function runSingleTurn(session: OpenSessionHandle, promptText: string, cod
       const newEntries = snap.entries.slice(baselineEntries);
       const turn = channelSeq === undefined ? undefined : codec.submittedTurn(newEntries, channelSeq);
       const doneTurn = turn?.status === "completed" ? turn.assistant : undefined;
-      if (doneTurn?.kind === "assistant") {
+      if (doneTurn?.kind === "assistant" && doneTurn.data) {
         const { data } = doneTurn;
         const text = (data.content ?? []).flatMap(block => block.type === "text" ? [block.text] : []).join("");
-        process.stdout.write(text.slice(printedLengths.get(data.sourceCallId) ?? 0));
+        process.stdout.write(text.slice(printedLengths.get(data.sourceCallId ?? "") ?? 0));
         process.stdout.write("\n");
         unsub();
         resolve();
@@ -112,9 +113,18 @@ export async function runPrintMode(options: PrintModeOptions): Promise<void> {
   }
 
   const session = await options.host.sessions.openSession(actorId);
+  const sessionProtocol = session.store.getSnapshot().protocol ?? "";
+  const codec = options.codecs.get(sessionProtocol);
+  if (!codec) {
+    await session.close();
+    throw new Error(
+      `No agent client module for protocol "${sessionProtocol || "(none)"}". ` +
+      "Install an agent plugin that declares `agent.client`, or open the session in a client that renders raw entries.",
+    );
+  }
   try {
     if (options.prompt !== null) {
-      await runSingleTurn(session, options.prompt, options.codec);
+      await runSingleTurn(session, options.prompt, codec);
     } else {
       process.stderr.write(`Duya CLI (actor=${actorId}, cwd=${options.cwd})\n`);
       const rl = readline.createInterface({ input: process.stdin, output: process.stdout });
@@ -122,7 +132,7 @@ export async function runPrintMode(options: PrintModeOptions): Promise<void> {
         const text = line.trim();
         if (!text) continue;
         if (text === "/exit" || text === "/quit") break;
-        await runSingleTurn(session, text, options.codec);
+        await runSingleTurn(session, text, codec);
       }
     }
   } finally {

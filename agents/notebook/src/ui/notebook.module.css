@@ -362,15 +362,36 @@
     color: var(--duya-text-secondary);
   }
 
-  .marginRewrite {
-    margin: 0;
+  .inlineRewriteSource {
+    text-decoration: underline wavy var(--duya-accent);
+    text-underline-offset: 3px;
+  }
+
+  .inlineRewrite {
+    box-sizing: border-box;
+    inline-size: fit-content;
+    max-inline-size: 100%;
+    margin-block: var(--duya-space-1) var(--duya-space-2);
+    padding: var(--duya-space-2) var(--duya-space-3);
+    background: var(--duya-bg-elevated);
+    border: 1px solid var(--duya-border-subtle);
     border-inline-start: 2px solid var(--duya-accent);
-    padding-inline-start: var(--duya-space-2);
-    color: var(--duya-text-primary);
+    border-radius: var(--duya-radius-control);
     font-size: var(--duya-type-meta-size);
     line-height: 1.5;
     overflow-wrap: anywhere;
   }
+
+  .inlineRewriteDiff, .inlineRewriteActions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--duya-space-2);
+  }
+  .inlineRewriteDiff { align-items: baseline; }
+  .inlineRewriteDiff del { color: var(--duya-text-secondary); }
+  .inlineRewriteDiff ins { color: var(--duya-text-primary); text-decoration: none; }
+  .inlineRewriteActions { margin-block-start: var(--duya-space-1); }
+  .inlineRewriteActions > button:first-child { color: var(--duya-accent); }
 
   .marginCardActions {
     display: flex;

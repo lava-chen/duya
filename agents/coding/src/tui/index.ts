@@ -2,6 +2,14 @@ import { CODING_MODEL_CONTEXT_ENTRY_KINDS } from "../wire/model-context.js";
 import {codingMcpSource,codingWorkspaceSources} from "../presentation/mention-inventory.js";
 import {displayViewImageResult, encodeCodingInput, VIEW_IMAGE_TOOL} from "../presentation/index.js";
 export { getCodingTuiBashJobs } from "./process-jobs.js";
+import { getCodingTuiBashJobs as readBashJobs } from "./process-jobs.js";
+import {
+  getReasoningEffort,
+  getSessionModelProfile,
+  selectSessionModelProfile,
+  setSessionReasoningEffort,
+} from "../presentation/commands.js";
+import { CODING_SELECT_MODEL_COMMAND } from "../wire/commands.js";
 import type { ConversationToolResultEntry, PendingInteraction } from "../protocol.js";
 import { formatSubagentToolCall, formatSubagentToolResult } from "./subagents.js";
 import type { JsonValue } from "@duya-ai/protocol";
@@ -16,6 +24,7 @@ import {
   type StyledLine,
   type TuiExtension,
   type TuiRenderContext,
+  type TuiSessionCapabilityTarget,
 } from "@duya/tui";
 import {
   CODING_MCP_INSTALL_KIND,
@@ -28,6 +37,7 @@ import {
   type CodingEditInput,
   type CodingEditOutput,
 } from "../protocol.js";
+import { CODING_MCP_INSTALL_TOOL } from "../wire/mcp-install.js";
 
 function makeToolBlock(id: string, key: string, lines: string[]): DocumentBlock[] {
   return [{ id, key, render: () => legacyLines(lines) }];
@@ -242,6 +252,60 @@ export function createCodingTuiExtension(): TuiExtension {
         encode:({text,mentions},opts)=>encodeCodingInput(text,{...opts,mentions}),
       });
       api.registerProtocolTraits?.(CODING_PROTOCOL_ID, CODING_TRAITS);
+
+      // Session capabilities: the host drives Coding's own session state through
+      // these instead of importing Coding to read or change it. The SDK target is
+      // deliberately generic, so Coding narrows it to its own projection here.
+      type CodingSession = Parameters<typeof selectSessionModelProfile>[0];
+      const asCodingSession = (session: TuiSessionCapabilityTarget): CodingSession =>
+        session as unknown as CodingSession;
+
+      api.registerSessionCapability?.({
+        protocol: CODING_PROTOCOL_ID,
+        id: "model-profile",
+        read: (projection) =>
+          getSessionModelProfile(projection as Parameters<typeof getSessionModelProfile>[0]),
+      });
+      api.registerSessionCapability?.({
+        protocol: CODING_PROTOCOL_ID,
+        id: "reasoning-effort",
+        read: (projection) =>
+          getReasoningEffort(projection as Parameters<typeof getReasoningEffort>[0]),
+      });
+      api.registerSessionCapability?.({
+        protocol: CODING_PROTOCOL_ID,
+        id: "select-model",
+        run: (session, argument) => selectSessionModelProfile(asCodingSession(session), argument),
+      });
+      api.registerSessionCapability?.({
+        protocol: CODING_PROTOCOL_ID,
+        id: "select-effort",
+        command: { id: "effort", description: "Set reasoning effort", argument: "level" },
+        run: (session, argument) =>
+          setSessionReasoningEffort(
+            asCodingSession(session),
+            argument as Parameters<typeof setSessionReasoningEffort>[1],
+          ),
+      });
+      api.registerSessionCapability?.({
+        protocol: CODING_PROTOCOL_ID,
+        id: "jobs",
+        command: { id: "jobs", description: "Show background Bash jobs" },
+        jobs: (projection, actorId) =>
+          readBashJobs((projection as { entries: never[] }).entries, actorId),
+      });
+
+      // The user, not Coding, authorizes an MCP install. Coding only declares the
+      // proposal shape and which host effect it needs; the host keeps the
+      // decision and performs the effect itself.
+      api.registerHostAuthorizedInteraction?.({
+        protocol: CODING_PROTOCOL_ID,
+        uiKind: CODING_MCP_INSTALL_KIND,
+        toolName: CODING_MCP_INSTALL_TOOL,
+        effect: "user-mcp-install",
+        parse: (payload) => parseMcpInstallProposal(payload),
+        describe: (payload) => JSON.stringify(parseMcpInstallProposal(payload) ?? null),
+      });
       for (const entryKind of CODING_MODEL_CONTEXT_ENTRY_KINDS) {
         api.registerRenderer({
           id: `duya.${entryKind}`,

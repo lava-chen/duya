@@ -49,6 +49,7 @@
       "@duya/agent-coding",
       "@duya/agent-coordinator",
       "@duya/agent-dreaming"
-    ]
+    ],
+    "defaultHarness": "duya-coding"
   }
 }

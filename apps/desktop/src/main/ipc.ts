@@ -100,7 +100,7 @@ export function registerHostIpc(current: () => BrowserWindow | undefined, kernel
   handle(ipc.remoteMcpDisconnect, id => remote.disconnect(connectionId(id)));
   handle(ipc.endpoint, async () => {
     const endpoint = await kernel.getEndpoint();
-    if (endpoint.mode === "embedded") remote.restore();
+    if (endpoint.localConnectorHost) remote.restore();
     return endpoint;
   });
   handle(ipc.restart, async () => {
@@ -121,7 +121,7 @@ export function registerHostIpc(current: () => BrowserWindow | undefined, kernel
     await shell.openExternal(url.href);
   });
   handle(ipc.meta, () => ({ version: app.getVersion(), platform: process.platform, isDev: !app.isPackaged,
-    localCodingDev: !app.isPackaged && process.env.DUYA_DEV_LOCAL_CODING === "1" && !process.env.DUYA_KERNEL_WS_URL,
+    localHarnessDev: !app.isPackaged && process.env.DUYA_DEV_LOCAL_HARNESSES === "1" && !process.env.DUYA_KERNEL_WS_URL,
     localMarketplace: !process.env.DUYA_KERNEL_WS_URL }));
   handle(ipc.menuAction, (action) => {
     const owner = current();

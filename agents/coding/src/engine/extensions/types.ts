@@ -1,3 +1,4 @@
+import type { CodeModeHost } from "./code-mode/types.js";
 import type { ModelCompleteRequest, ModelToolDef } from "@duya/ai/schema";
 import type { ToolCapability } from "../tools/capability.js";
 import type { HarnessConnection, InvokeResult, ResourceDiscoveryClient, VirtualFsClient } from "@duya-ai/harness-sdk";
@@ -273,6 +274,10 @@ export interface ToolInvokeContext {
   readonly idempotencyKey: string;
   readonly actorId?: string;
   readonly controlState?: CommonControlState;
+  /** Narrow host port given only to the registered built-in Code Mode implementation. */
+  readonly codeMode?: CodeModeHost;
+  /** Current Actor history; supplied only to the built-in history tool. */
+  readonly conversationHistory?: Pick<RuntimeHandle, "actorId" | "headEntryId" | "baseEntryId" | "readEntries">;
   readonly toolCallId?: string;
   readonly fs?: VirtualFsClient;
   readonly resources?: ResourceDiscoveryClient;

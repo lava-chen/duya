@@ -97,7 +97,7 @@ describe("coding spawn harness allow list and slot delegation", () => {
     const spawnGrant = grants.find(
       (rule) => rule.resource_pattern === "/actors" && rule.actions.includes("spawn"),
     );
-    expect(spawnGrant?.constraints.allowed_harnesses).toEqual(["duya-coding", "alt-worker"]);
+    expect(spawnGrant?.constraints.allowed_harnesses).toEqual(["alt-worker", "duya-coding"]);
     expect(grants.find((rule) => rule.resource_pattern === "/ext/memory/dreaming")).toBeUndefined();
   });
 

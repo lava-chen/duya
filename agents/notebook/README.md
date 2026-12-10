@@ -25,7 +25,7 @@ For a host that cannot create local sessions, use a provisioned Notebook actor:
    ```
 
    This registers the template and starts an actor with `complete` grants for only those two model profiles. It does not send any note content. Reuse the session rather than running the command for every note.
-3. In Notebook, click **Enable AI**, read the data-sharing notice, and explicitly opt in. Consent is scoped to the current note and is not persisted. Enter after a paragraph, or pause briefly after sentence punctuation, to ask for a rewrite of the sentences changed since the last review. The fast model receives the current block and a small sample of nearby prose to match your voice; use **Margin suggestions** to compare and adopt a rewrite. It never replaces your prose automatically. Whole-note review is separate and can send the full note. When assistance is off or a request fails, local editing and rules continue to work.
+3. In Notebook, click **Enable AI**, read the data-sharing notice, and explicitly opt in. Consent is scoped to the current note and is not persisted. Enter after a paragraph, or pause briefly after sentence punctuation, to ask for a rewrite of the sentences changed since the last review. The fast model receives the current block and a small sample of nearby prose to match your voice; Notebook underlines the candidate span and shows the proposed wording below the paragraph. Click **Use rewrite** to replace the original in one undoable edit, or **Dismiss** to keep it. Whole-note review is separate, can send the full note, and leaves questions and other advisory feedback in **Margin notes**. When assistance is off or a request fails, local editing and rules continue to work.
 
 ## Behavior
 

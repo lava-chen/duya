@@ -6,6 +6,15 @@ import { SessionShell } from "./session-shell.js";
 
 export const SESSION_SHELL_ID = "builtin.session";
 
+/**
+ * The conversation trait that the built-in session shell renders natively.
+ *
+ * A harness that composes this trait gets the host's session shell; one that
+ * ships its own protocol extension gets that extension instead. Routing is
+ * decided by declared traits, never by a hardcoded agent protocol id.
+ */
+const CONVERSATION_TRAIT_ID = "duya.conversation/v1";
+
 function shouldUseProtocolHost(
   ctx: TuiShellContext,
   protocol: string | null,
@@ -15,13 +24,13 @@ function shouldUseProtocolHost(
   if (!protocol) return false;
   const exactOrFallback = ctx.registry.resolveProtocolExtension(protocol, traits);
   if (!exactOrFallback) return false;
-  if (exactOrFallback.protocol === protocol && protocol !== "duya.conversation/v1") {
+  if (exactOrFallback.protocol === protocol && protocol !== CONVERSATION_TRAIT_ID) {
     return true;
   }
+  // Traits may be registered by the extension rather than present on the actor.
+  const resolvedTraits = ctx.registry.resolveTraits(protocol, traits);
   const isConversationCapable =
-    protocol === "duya.coding/v1" ||
-    protocol === "duya.conversation/v1" ||
-    traits.includes("duya.conversation/v1");
+    protocol === CONVERSATION_TRAIT_ID || resolvedTraits.includes(CONVERSATION_TRAIT_ID);
   return !isConversationCapable;
 }
 
@@ -32,6 +41,7 @@ function createSessionShellInstance(ctx: TuiShellContext): TuiShellInstance {
     listComposerResources:ctx.listComposerResources,
     getPluginCommands:()=>ctx.registry.getCommands(),
     resolveComposerInput: protocol=>ctx.registry.resolveComposerInput(protocol),
+    resolveSessionCapability: (protocol, id) => ctx.registry.resolveSessionCapability(protocol, id),
     harnessName: ctx.defaultHarnessName ?? "",
     defaultProtocol: ctx.defaultProtocol ?? null,
     defaultTraits: ctx.defaultTraits ? [...ctx.defaultTraits] : [],
@@ -41,7 +51,6 @@ function createSessionShellInstance(ctx: TuiShellContext): TuiShellInstance {
     grants: ctx.grants,
     harnessChoices: ctx.harnessChoices,
     agentClientCommands: ctx.agentClientCommands,
-    agentClientCommandProtocol: ctx.agentClientCommandProtocol,
     runAgentClientAction: ctx.runAgentClientAction,
     runHostInteraction: ctx.runHostInteraction,
     provisionAutoWorkspace: ctx.provisionAutoWorkspace,

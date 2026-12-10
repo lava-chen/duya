@@ -19,7 +19,7 @@ import { SettingsGroup, SettingsNavigation, SettingsRow, SettingsSection as Sett
 import { ActivityRail, HarnessSwitcher, PluginViewport, ShellBanner, ShellFrame, WorkbenchTitleBar, shellThemeOverrideCss } from "@duya/ui/shell";
 
 type ConnectionRequest = { restart: boolean; external?: { address: string; token: string } };
-export type ConnectHost = (request: ConnectionRequest) => Promise<(Connected & { canCreateLocalSessions?: boolean; canManageLocalPlugins?: boolean; contractPlan?: ContractBindingPlan }) | undefined>;
+export type ConnectHost = (request: ConnectionRequest) => Promise<(Connected & { canCreateLocalSessions?: boolean; canManageLocalPlugins?: boolean; canManageLocalConnectors?: boolean; contractPlan?: ContractBindingPlan }) | undefined>;
 export interface BundledUiPlugin {
   manifest: Pick<PluginManifest, "id" | "name" | "description"> & { version?: string } & { contributes?: { ui?: { icon?: string; settingsOnly?: true } }; agent?: { harnessName: string } };
   readonly contractManifest?: PluginManifest;
@@ -195,8 +195,9 @@ export function ProductHost({ connect, bridge, modelCatalog, skillManager, remot
       }),
     ];
   }, [config, localSkills, zh]);
-  const codingId = bundledPlugins.find(plugin => plugin.manifest.agent?.harnessName === "duya-coding"
-    && !bundledDisabled.includes(plugin.manifest.id))?.manifest.id;
+  const skillHarnesses = useMemo(() => bundledPlugins.filter(plugin => plugin.contractManifest?.agent?.usesLocalSkills
+    && !bundledDisabled.includes(plugin.manifest.id)), [bundledPlugins, bundledDisabled]);
+  const skillHarnessId = (skillHarnesses.find(plugin => plugin.manifest.id === route) ?? skillHarnesses[0])?.manifest.id;
   const skillControls = (reference: SkillReference) => {
     if (reference.kind === "workspace") return skillInventory && { readMarkdown: () => skillInventory.read(reference.workspaceId, reference.id) };
     if (!localSkills || !reference.managed) return;
@@ -207,16 +208,18 @@ export function ProductHost({ connect, bridge, modelCatalog, skillManager, remot
       setEnabled: (enabled: boolean) => localSkills.setEnabled(reference.id, enabled),
       uninstall: reference.id.startsWith("personal/") && localSkills.uninstallPersonal
         ? () => localSkills.uninstallPersonal!(reference.id) : undefined,
-      trySkill: reference.name && codingId && connection?.canCreateLocalSessions ? () => {
+      trySkill: reference.name && skillHarnessId && connection?.canCreateLocalSessions ? () => {
         const name = JSON.stringify(reference.name);
-        setStartDraft({ id: crypto.randomUUID(), plugin: codingId, text: zh ? `试用 ${name} 技能：` : `Try the ${name} skill: ` });
-        navigate(codingId);
+        setStartDraft({ id: crypto.randomUUID(), plugin: skillHarnessId, text: zh ? `试用 ${name} 技能：` : `Try the ${name} skill: ` });
+        navigate(skillHarnessId);
       } : undefined,
     };
   };
   const sessionHost = useMemo(() => connection && createSessionHost(connection.kernel,
-    target === "desktop" && !request.external && connection.canManageLocalPlugins !== false ? marketplaceSkillMounts : undefined),
-  [connection, target, request.external, marketplaceSkillMounts]);
+    target === "desktop" && !request.external && connection.canManageLocalPlugins !== false ? marketplaceSkillMounts : undefined,
+    ({ harnessSpec, protocol }) => harnessSpec.type === "template" && skillHarnesses.some(plugin =>
+      plugin.manifest.agent?.harnessName === harnessSpec.name && plugin.contractManifest?.agent?.protocol.id === protocol)),
+  [connection, target, request.external, marketplaceSkillMounts, skillHarnesses]);
   const viewingRaw = !settingsOpen && route === rawRoute;
   const rawHub = useMemo(() => connection && viewingRaw && new UiSessionHub({
     client: new DuyaSessionClient(connection.kernel),
@@ -406,7 +409,8 @@ export function ProductHost({ connect, bridge, modelCatalog, skillManager, remot
           plugins={plugins} open={navigate} connect={() => openSettings("kernel")}
           refresh={() => setRefreshPlugins(value => value + 1)} toggle={toggle} loadMcp={config?.mcp}
           remoteMcpNeedsConnection={target === "desktop" && Boolean(remoteMcp) && !request.external && !connection}
-          remoteMcp={connection?.mode === "embedded" && !request.external && connection.canManageLocalPlugins !== false ? remoteMcp : undefined}
+          remoteMcp={connection && !request.external && connection.canManageLocalPlugins !== false &&
+            (connection.canManageLocalConnectors ?? connection.mode === "embedded") ? remoteMcp : undefined}
           skills={skillInventory} loadPluginSkills={loadSkillInventory} skillControls={skillControls} marketplace={marketplace}
           marketplaceCanInstall={target === "desktop" && Boolean(connection) && !request.external && !connecting && connection?.canManageLocalPlugins !== false} renderPluginSettings={item => {
             const bundled = builtins.get(item.id);

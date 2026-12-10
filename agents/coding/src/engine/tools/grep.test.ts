@@ -1,5 +1,7 @@
 import { describe, expect, it } from "vitest";
-import { searchWorkspace } from "./grep.js";
+import { createGrepTool, searchWorkspace } from "./grep.js";
+import { invalidateSearchProgress } from "./search-progress.js";
+import type { ToolInvokeContext } from "../shared.js";
 
 type Entry = {name: string; kind: string};
 type Files = Record<string, string | string[] | Error>;
@@ -32,6 +34,71 @@ function fixture(files: Files, dirs: Record<string, Entry[][]> = {}) {
 const file = (name: string): Entry => ({name,kind:"file"});
 
 describe("shared workspace content search", () => {
+  it("reports an incomplete scan and finds the target by changing to its relative source directory", async () => {
+    const root = "/repo/duya";
+    const packages = root + "/packages";
+    const coding = root + "/agents/coding/src";
+    const f = fixture({
+      [packages + "/generated.js"]: [...Array.from({length: 170}, () => "x".repeat(24 * 1024)), "x".repeat(16 * 1024), "x"],
+      [coding + "/compaction.ts"]: "const conversation_history = oldTranscript;",
+    }, {
+      [root]: [[{name:"packages",kind:"dir"},{name:"agents",kind:"dir"}]],
+      [packages]: [[file("generated.js")]],
+      [coding]: [[file("compaction.ts")]],
+    });
+    const partial = await searchWorkspace(f.kernel, {query:"conversation_history",glob:"packages/**/*"}, {defaultRoot:root});
+    expect(partial).toMatchObject({matches:[],partial:true,reasons:expect.arrayContaining(["line_too_long","file_budget"]),
+      nextStep: expect.stringContaining("Do not repeat this scan unchanged")});
+    f.calls.length = 0;
+    const input = {path:"agents/coding/src",query:"conversation_history",glob:"*.ts",mode:"files"};
+    expect(await searchWorkspace(f.kernel, input, {defaultRoot:root})).toMatchObject({
+      matches:[{path:coding + "/compaction.ts"}],partial:false,scannedFiles:1,
+    });
+    expect(f.calls.map(call => call.path)).toEqual([coding,coding + "/compaction.ts"]);
+  });
+  it("avoids repeated budget-limited I/O in one turn without blocking changed queries or paths", async () => {
+    const root = "/repo";
+    const f = fixture({"/repo/src/generated.ts": ["x".repeat(24 * 1024), "x".repeat(24 * 1024),
+      "x".repeat(24 * 1024), "x".repeat(24 * 1024), "x".repeat(24 * 1024), "x".repeat(24 * 1024)],
+      "/repo/source/actual.ts":"needle"}, {
+      "/repo/src": [[file("generated.ts")]], "/repo/source": [[file("actual.ts")]],
+    });
+    const tool = createGrepTool(root);
+    const execute = (input: Record<string, unknown>, activeTurnId = "turn-1") =>
+      tool.execute(input, {kernel: f.kernel, actorId:"actor", controlState:{activeTurnId}, idempotencyKey:"test"} as never);
+    await expect(execute({query:"needle",path:"./src/",glob:"./*.ts"})).resolves.toMatchObject({
+      ok:true,output:{matches:[],partial:true,reasons:["line_too_long"]},
+    });
+    f.calls.length = 0;
+    await expect(execute({query:"needle",path:"/repo/src",glob:"*.ts",isRegex:false,caseSensitive:true,mode:"lines",maxMatches:40}))
+      .resolves.toMatchObject({ok:true,output:{matches:[],partial:true,skippedRepeat:true,scannedFiles:0,scannedBytes:0}});
+    expect(f.calls).toHaveLength(0);
+    await expect(execute({query:"another",path:"src",glob:"*.ts"})).resolves.toMatchObject({
+      ok:true,output:{nextStep:expect.stringContaining("Different searches")},
+    });
+    expect(f.calls.length).toBeGreaterThan(0);
+    await expect(execute({query:"needle",path:"source",glob:"*.ts"})).resolves.toMatchObject({
+      ok:true,output:{matches:[{path:"/repo/source/actual.ts"}],partial:false},
+    });
+    invalidateSearchProgress(f.kernel as ToolInvokeContext["kernel"]);
+    await expect(execute({query:"needle",path:"src",glob:"*.ts"})).resolves.not.toMatchObject({
+      output:{skippedRepeat:true},
+    });
+    await expect(execute({query:"needle",path:"src",glob:"*.ts"},"turn-2")).resolves.not.toMatchObject({
+      output:{skippedRepeat:true},
+    });
+  });
+  it.each(["../outside", "src/../outside", "C:\\outside", "src\\native", ""])("rejects invalid relative path %j before Kernel access", async path => {
+    const f = fixture({});
+    await expect(searchWorkspace(f.kernel, {path,query:"needle"})).rejects.toThrow("workspace-relative");
+    expect(f.calls).toEqual([]);
+  });
+  it("does not grant access to a relative path denied by Kernel", async () => {
+    const f = fixture({"/workspace/denied": new Error("capability denied")}, {"/workspace/allowed": [[]]});
+    await expect(searchWorkspace(f.kernel, {path:"denied",query:"needle"})).rejects.toThrow("capability denied");
+    expect(f.calls.map(call => call.path)).toEqual(["/workspace/denied","/workspace/denied"]);
+  });
+
   it("pages directory and file results and joins a match spanning pages", async () => {
     const f = fixture({"/workspace/later.ts":["first\r\n" + "界".repeat(1000)+"NE", "EDLE\r\n"]},
       {"/workspace":[[],[file("later.ts")]]});

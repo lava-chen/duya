@@ -1,38 +1,22 @@
-import { codingPresentation, encodeCodingInput, readSubmittedTurn, readTurnCompletion } from "@duya/agent-coding/presentation";
 import { existsSync } from "node:fs";
 import { createRequire } from "node:module";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import codingPluginJson from "@duya/agent-coding/duya-plugin.json" with { type: "json" };
-import { codingAgentManifest, resolveCodingAgentHarness } from "@duya/agent-coding/registration";
-import {
-  buildCodingGrants,
-  codingGrantPolicyChanges,
-  codingPermissionCommand,
-  type CodingPermissionMode,
-} from "@duya/agent-coding/permissions";
 import type { HarnessCommandRegistration, LocalHostHandle } from "@duya/client/host";
-import type { AgentCommandDescriptor } from "@duya/agent-coding/presentation";
+import type { AgentCommandDescriptor } from "@duya/plugin";
 import type { GrantSpec } from "@duya-ai/protocol";
 import {
   buildAgentSessionGrants,
   formatContractDiagnostic,
-  parsePluginManifest,
-  resolveContractBindings,
   type ContractBindingPlan,
   type ContractDiagnostic,
   type ContractResolution,
-  type DiscoveredPlugin,
-  type PluginUserConfig,
 } from "@duya/plugin";
 import {
-  buildPluginHarnessCommand,
-  discoverPluginsInDir,
-  loadPluginUserConfig,
-  mergePluginUserConfigs,
-  resolveActiveHarnessRegistrations,
-  resolveBundledWorkerHarnesses,
-  resolvePluginEntryPath,
+  collectAgentCommands,
+  loadAgentClientModules,
+  resolveLocalHarnesses,
+  type AgentClientModule,
 } from "@duya/plugin/node";
 import type { TuiAgentClientAction } from "./tui/extensions/types.js";
 import pkg from "../package.json" with { type: "json" };
@@ -43,14 +27,19 @@ const CLI_PACKAGE_ROOT = path.resolve(fileURLToPath(new URL("..", import.meta.ur
 interface CliDistributionManifest {
   readonly duya?: {
     readonly bundledPlugins?: ReadonlyArray<string>;
+    readonly defaultHarness?: string;
   };
 }
 
 /**
- * Resolves bundled plugin directories from:
- * 1. `DUYA_BUNDLED_PLUGINS_DIR` env override (empty string disables bundled plugins),
+ * Resolves pre-installed plugin directories from:
+ * 1. `DUYA_BUNDLED_PLUGINS_DIR` env override (empty string disables them),
  * 2. `<cliRoot>/bundled-plugins` (standalone packaged layout), and
  * 3. `package.json` `duya.bundledPlugins` package names resolved via Node module resolution.
+ *
+ * This list is a distribution concern only: pre-installed plugins enter the
+ * same discovery, activation, and registration path as user and workspace
+ * plugins and gain no runtime privilege from being listed here.
  */
 export function resolveBundledPluginDirs(): string[] {
   const envOverride = process.env.DUYA_BUNDLED_PLUGINS_DIR;
@@ -87,134 +76,118 @@ export function resolveBundledPluginDirs(): string[] {
   return [...new Set(dirs)];
 }
 
+/** Host-side permission posture applied to every agent's `ask` baseline grants. */
+export type HostPermissionMode = "ask" | "auto-approve";
+
 export interface CliDistributionContext {
-  readonly presentation: typeof codingPresentation;
-  readonly codec: { encodeInput: typeof encodeCodingInput; turnCompletion: typeof readTurnCompletion; submittedTurn: typeof readSubmittedTurn };
   readonly bundledPluginDirs: ReadonlyArray<string>;
   readonly harnesses: HarnessCommandRegistration[];
-  readonly grants: GrantSpec[];
-  /** Per-harness Kernel session grants derived for every active registered harness (built-in and external). */
   readonly harnessGrants: Readonly<Record<string, GrantSpec[]>>;
   readonly harnessProtocols: ReadonlyMap<string, { id: string; traits?: ReadonlyArray<string> }>;
-  readonly agentClientCommands: ReadonlyArray<AgentCommandDescriptor>;
-  readonly defaultHarnessName: string;
-  readonly defaultProtocol: string;
+  readonly agentClientCommands: ReadonlyMap<string, readonly AgentCommandDescriptor[]>;
+  readonly approvalGatedResources: ReadonlyMap<string, readonly {
+    resource: string;
+    actions: readonly string[];
+  }[]>;
+  /** Grants of the resolved default harness, or an empty list when none is active. */
+  readonly grants: GrantSpec[];
+  readonly defaultHarnessName: string | null;
+  readonly defaultProtocol: string | null;
   readonly defaultTraits: ReadonlyArray<string>;
+  /** Agent-owned host client modules keyed by protocol id. */
+  readonly agentClients: ReadonlyMap<string, AgentClientModule>;
   readonly bindingPlan: ContractBindingPlan;
   readonly contractResolution: ContractResolution;
+  readonly diagnostics: ReadonlyArray<ContractDiagnostic>;
 }
 
 export interface ResolveCliDistributionOptions {
-  enableMcpInstall?: boolean;
+  /** Names of `agent.entrypoint.optionalArgs` groups the host enables for this run. */
+  enableOptionalArgs?: readonly string[];
   /** When set, `<dataDir>/plugins` and `plugins.json` join contract resolution. */
   dataDir?: string;
   /** When set, `<cwd>/.duya/plugins` and `plugins.json` join contract resolution. */
   cwd?: string;
 }
 
-const codingPluginManifest = parsePluginManifest(codingPluginJson);
-const codingPluginDir = path.dirname(require.resolve("@duya/agent-coding/duya-plugin.json"));
-
-export function resolveCliDistribution(
-  permissionMode: CodingPermissionMode = "ask",
+export async function resolveCliDistribution(
+  permissionMode: HostPermissionMode = "ask",
   options: ResolveCliDistributionOptions = {},
-): CliDistributionContext {
+): Promise<CliDistributionContext> {
   const bundledPluginDirs = resolveBundledPluginDirs();
-  const bundled = bundledPluginDirs.flatMap(dir => discoverPluginsInDir(dir, "bundled").plugins);
-  const bundledById = new Map(bundled.map(plugin => [plugin.manifest.id, plugin]));
-  // The stock Coding product adapter is the default; all other entries are
-  // described by their plugin manifests, not by CLI module imports.
-  bundledById.set(codingPluginManifest.id, { pluginDir: codingPluginDir, source: "bundled", manifest: codingPluginManifest });
-  const loaded = loadContractPlugins(options, new Set(bundledById.keys()));
-  const activeBundled = [...bundledById.values()].filter(({ manifest }) =>
-    manifest.id === codingPluginManifest.id || (
-      !(loaded.config.disabled ?? []).includes(manifest.id) &&
-      (!loaded.config.enabled?.length || loaded.config.enabled.includes(manifest.id))
-    ));
-  const reservedWorkers = new Set(activeBundled.flatMap(plugin =>
-    (plugin.manifest.contributes?.workerHarnesses ?? []).map(worker => worker.name)));
-  const external = loaded.plugins.filter(({ manifest }) => {
-    const name = manifest.agent?.harnessName ?? manifest.agent?.name;
-    const conflict = (name && reservedWorkers.has(name)) || manifest.contracts?.provides?.some(offer =>
-      offer.kind === "harness" && offer.harnessName && reservedWorkers.has(offer.harnessName));
-    if (conflict) loaded.diagnostics.push({
-      level: "warn", code: "HARNESS_NAME_CONFLICT", pluginId: manifest.id,
-      message: `Plugin "${manifest.id}" cannot claim a distribution-owned worker template.`,
+  const { plugins, agents: resolved, workers, defaultHarnessName, resolution: contractResolution, diagnostics } =
+    resolveLocalHarnesses({
+      ...options,
+      bundledPluginDirs,
+      defaultHarness: (pkg as CliDistributionManifest).duya?.defaultHarness,
     });
-    return !conflict;
-  });
-  const plugins: DiscoveredPlugin[] = [...activeBundled, ...external];
-  const contractResolution = resolveContractBindings({
-    plugins,
-    config: loaded.config,
-    pinnedPluginIds: activeBundled.map(plugin => plugin.manifest.id),
-    resolveEntryPath: resolvePluginEntryPath,
-  });
-  const diagnostics = [...loaded.diagnostics, ...contractResolution.diagnostics];
-  const defaultHarness = resolveCodingAgentHarness({
-    enableMcpInstall: options.enableMcpInstall,
-  });
-  const baseRegistrations = Object.fromEntries(activeBundled.flatMap<readonly [string, Omit<NonNullable<ReturnType<typeof buildPluginHarnessCommand>>, "pluginId">]>(plugin => {
-    const { manifest, pluginDir } = plugin;
-    if (manifest.id === codingPluginManifest.id) return [[manifest.id, defaultHarness] as const];
-    const reg = buildPluginHarnessCommand(pluginDir, manifest);
-    return reg ? [[manifest.id, reg] as const] : [];
-  }));
-  const resolved = resolveActiveHarnessRegistrations({
-    plugins,
-    resolution: contractResolution,
-    baseRegistrations,
-  });
-  const workers = resolveBundledWorkerHarnesses(activeBundled, resolved);
-  const workerOwners = new Map(workers.map(({ name, pluginId }) => [name, pluginId]));
-  const activeRegistrations = resolved;
+
   const harnesses: HarnessCommandRegistration[] = [
-    ...activeRegistrations.map(({ name, spec, contractSlots }) => ({
+    ...resolved.map(({ name, spec, contractSlots }) => ({
       name, spec, ...(contractSlots ? { contractSlots } : {}),
     })),
     ...workers.map(({ name, spec }) => ({ name, spec })),
   ];
-  const codingGrants = buildCodingGrants(permissionMode, {
-    contractPlan: contractResolution.plan,
-    consumerPluginId: codingPluginManifest.id,
-  });
+
   const pluginsById = new Map(plugins.map((plugin) => [plugin.manifest.id, plugin]));
-  const defaultResourcePolicy = permissionMode === "auto-approve" ? "allow" : "ask";
+  const workerOwners = new Map(workers.map(({ name, pluginId }) => [name, pluginId]));
+  const activeIds = new Set(resolved.map(({ pluginId }) => pluginId));
+
   const harnessGrants: Record<string, GrantSpec[]> = Object.create(null);
+  const approvalGatedResources = new Map<string, { resource: string; actions: readonly string[] }[]>();
   const harnessProtocols = new Map<string, { id: string; traits?: ReadonlyArray<string> }>();
-  for (const reg of activeRegistrations) {
-    if (reg.pluginId === codingPluginManifest.id) {
-      harnessGrants[reg.name] = codingGrants;
-      harnessProtocols.set(reg.name, codingAgentManifest.protocol);
-      continue;
-    }
+  for (const reg of resolved) {
     const plugin = pluginsById.get(reg.pluginId);
     if (!plugin?.manifest.agent) continue;
     harnessProtocols.set(reg.name, plugin.manifest.agent.protocol);
+    approvalGatedResources.set(reg.name, (plugin.manifest.agent.requires?.resources ?? [])
+      .filter(requirement => requirement.policy === "ask"));
     harnessGrants[reg.name] = buildAgentSessionGrants(
       plugin.manifest,
       contractResolution.plan,
       {
-        defaultResourcePolicy,
+        defaultResourcePolicy: permissionMode === "auto-approve" ? "allow" : "ask",
+        // The manifest may mark a resource approval-gated, but the host running
+        // in auto-approve owns the actual decision and grants it outright.
+        approvalGatedPolicy: permissionMode === "auto-approve" ? "allow" : "ask",
         resourcePolicies: { "/fs": "allow" },
-        baseAllowedHarnesses: [...workerOwners].filter(([, owner]) => owner === reg.pluginId).map(([name]) => name),
+        baseAllowedHarnesses: [...workerOwners]
+          .filter(([, owner]) => owner === reg.pluginId)
+          .map(([name]) => name),
       },
     );
   }
+
+  const defaultProtocol = defaultHarnessName ? harnessProtocols.get(defaultHarnessName) ?? null : null;
+
+  const clientModules = await loadAgentClientModules(plugins, activeIds);
+  diagnostics.push(...clientModules.diagnostics.map((diagnostic) => ({ ...diagnostic })));
+
+  const commandResult = collectAgentCommands(plugins, activeIds);
+  diagnostics.push(...commandResult.diagnostics.map((diagnostic) => ({ ...diagnostic })));
+
+  const agentClientCommands = new Map<string, AgentCommandDescriptor[]>();
+  for (const { protocolId, descriptor } of commandResult.commands) {
+    const commands = agentClientCommands.get(protocolId) ?? [];
+    commands.push(descriptor);
+    agentClientCommands.set(protocolId, commands);
+  }
+
   return {
-    presentation: codingPresentation,
-    codec: { encodeInput: encodeCodingInput, turnCompletion: readTurnCompletion, submittedTurn: readSubmittedTurn },
     bundledPluginDirs,
     harnesses,
-    grants: codingGrants,
     harnessGrants,
     harnessProtocols,
-    agentClientCommands: [codingPermissionCommand],
-    defaultHarnessName: defaultHarness.name,
-    defaultProtocol: codingAgentManifest.protocol.id,
-    defaultTraits: codingAgentManifest.protocol.traits ?? [],
+    agentClientCommands,
+    approvalGatedResources,
+    grants: defaultHarnessName ? harnessGrants[defaultHarnessName] ?? [] : [],
+    defaultHarnessName,
+    defaultProtocol: defaultProtocol?.id ?? null,
+    defaultTraits: defaultProtocol?.traits ?? [],
+    agentClients: clientModules.byProtocol,
     bindingPlan: contractResolution.plan,
     contractResolution: { ...contractResolution, diagnostics },
+    diagnostics,
   };
 }
 
@@ -223,63 +196,25 @@ export { formatContractDiagnostic };
 /** Fail closed when plugin preferences cannot be read during automatic work. */
 export function dreamingPluginActive(dataDir: string, cwd: string): boolean {
   try {
-    const resolved = resolveCliDistribution("ask", { dataDir, cwd });
-    return !resolved.contractResolution.diagnostics.some(diagnostic => diagnostic.code === "INVALID_PLUGIN_CONFIG") &&
-      resolved.bindingPlan.activePluginIds.includes("builtin:duya-dreaming");
+    const { diagnostics, resolution } = resolveLocalHarnesses({ dataDir, cwd, bundledPluginDirs: resolveBundledPluginDirs() });
+    return !diagnostics.some(diagnostic => diagnostic.code === "INVALID_PLUGIN_CONFIG") &&
+      resolution.plan.activePluginIds.includes("builtin:duya-dreaming");
   } catch {
     return false;
   }
 }
 
-function loadContractPlugins(options: ResolveCliDistributionOptions, reservedIds: ReadonlySet<string>): {
-  plugins: DiscoveredPlugin[];
-  config: PluginUserConfig;
-  diagnostics: ContractDiagnostic[];
-} {
-  const diagnostics: ContractDiagnostic[] = [];
-  const plugins: DiscoveredPlugin[] = [];
-  let config: PluginUserConfig = {};
-  const roots: Array<{ dir: string; source: string; configPath: string }> = [];
-  if (options.dataDir) {
-    roots.push({
-      dir: path.join(options.dataDir, "plugins"),
-      source: "user",
-      configPath: path.join(options.dataDir, "plugins.json"),
-    });
-  }
-  if (options.cwd) {
-    roots.push({
-      dir: path.join(options.cwd, ".duya", "plugins"),
-      source: "workspace",
-      configPath: path.join(options.cwd, ".duya", "plugins.json"),
-    });
-  }
-  for (const root of roots) {
-    const loaded = loadPluginUserConfig(root.configPath);
-    diagnostics.push(...loaded.diagnostics);
-    config = mergePluginUserConfigs(config, loaded.config);
-    const discovered = discoverPluginsInDir(root.dir, root.source);
-    diagnostics.push(...discovered.diagnostics);
-    for (const plugin of discovered.plugins) {
-      if (reservedIds.has(plugin.manifest.id)) {
-        diagnostics.push({
-          level: "warn",
-          code: "PINNED_PLUGIN_OVERRIDE_IGNORED",
-          pluginId: plugin.manifest.id,
-          message: `Ignored "${plugin.manifest.id}" from ${plugin.source}; the built-in manifest stays pinned.`,
-        });
-        continue;
-      }
-      plugins.push(plugin);
-    }
-  }
-  return { plugins, config, diagnostics };
-}
-
-export function bindCliAgentClientAction(host: LocalHostHandle): TuiAgentClientAction {
+/**
+ * Binds host-implemented agent client actions.
+ *
+ * The host owns the action registry; an agent can only reference an action id
+ * through `contributes.agentCommands[].clientAction`. `permission-mode` flips the
+ * policy of this session's approval-gated grants, which is a host operation on
+ * grants the Kernel already issued.
+ */
+export function bindCliAgentClientAction(host: LocalHostHandle, distribution: CliDistributionContext): TuiAgentClientAction {
   return async (action, session, argument) => {
-    if (action !== codingPermissionCommand.clientAction ||
-      session.store.getSnapshot().protocol !== codingAgentManifest.protocol.id) {
+    if (action !== "permission-mode") {
       throw new Error("This Agent client action is unavailable");
     }
     if (argument !== "ask" && argument !== "auto-approve") {
@@ -288,8 +223,39 @@ export function bindCliAgentClientAction(host: LocalHostHandle): TuiAgentClientA
     if (session.environment?.environment.kind === "managed_container") {
       throw new Error("Auto sessions keep isolated workspace operations automatic and require separate approval for host operations.");
     }
+    const { actor } = await host.client.actors.get(session.actorId);
+    const requirements = actor.harness_spec.type === "template"
+      ? distribution.approvalGatedResources.get(actor.harness_spec.name)
+      : undefined;
+    if (!requirements?.length) throw new Error("This Harness has no approval-gated resources.");
     const { grants } = await host.client.resources.grants(session.actorId);
-    await host.client.resources.setGrantPolicies(session.actorId, codingGrantPolicyChanges(grants, argument));
+    const changes = approvalGrantPolicyChanges(grants, argument, requirements);
+    await host.client.resources.setGrantPolicies(session.actorId, changes);
     return `Permissions set to ${argument}`;
   };
+}
+
+/**
+ * Flips the policy of grants the host issued with an `ask` baseline.
+ *
+ * Only unconstrained, unrevoked, non-expiring grants qualify, so a session's
+ * contract-scoped or path-constrained grants are never silently widened.
+ */
+export function approvalGrantPolicyChanges(
+  grants: ReadonlyArray<{ grant_id: string; resource_pattern: string; actions: readonly string[]; policy: string; revoked_at_ms: number | null; expires_at_ms: number | null; constraints: Record<string, unknown> }>,
+  mode: HostPermissionMode,
+  requirements: readonly { resource: string; actions: readonly string[] }[],
+): Record<string, "ask" | "allow"> {
+  const policy = mode === "ask" ? "ask" : "allow";
+  const changes: Record<string, "ask" | "allow"> = {};
+  for (const grant of grants) {
+    if (grant.revoked_at_ms !== null || grant.expires_at_ms !== null) continue;
+    if (grant.policy !== "ask" && grant.policy !== "allow") continue;
+    if (!Object.values(grant.constraints).every((constraint) => constraint === null)) continue;
+    if (!requirements.some(rule => rule.resource === grant.resource_pattern
+      && grant.actions.length === rule.actions.length
+      && grant.actions.every(action => rule.actions.includes(action)))) continue;
+    changes[grant.grant_id] = policy;
+  }
+  return changes;
 }

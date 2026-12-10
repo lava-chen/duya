@@ -4,7 +4,7 @@ import { DuyaSessionClient, UiSessionHub, createLocalWorkspaceBinding, parseSand
 
 export function createSessionHost(kernel: KernelClient, skillMounts?: () => Promise<readonly {
   virtual_path: string; host_path: string; mode: "read_only";
-}[]>): SessionHostPort {
+}[]>, acceptsLocalSkills?: (input: Parameters<SessionPort["createSession"]>[0]) => boolean): SessionHostPort {
   const sessions = new DuyaSessionClient(kernel);
   const port = <S extends SessionProjection>(presentation: SessionPresentation<S>): SessionPort<S> => {
     const original = sessionPort(sessions.withPresentation(presentation));
@@ -16,9 +16,9 @@ export function createSessionHost(kernel: KernelClient, skillMounts?: () => Prom
         const a = left.replace(/\/+$/u, ""), b = right.replace(/\/+$/u, "");
         return a === b || a.startsWith(b + "/") || b.startsWith(a + "/");
       };
-      const coding = input.harnessSpec.type === "template" && input.harnessSpec.name === "duya-coding" && input.protocol === "duya.coding/v1";
       const extra = (await skillMounts()).filter(mount =>
-        (coding || mount.virtual_path.startsWith("/agent/marketplace/")) && !supplied.some(current => overlaps(current.virtual_path, mount.virtual_path)));
+        (acceptsLocalSkills?.(input) || mount.virtual_path.startsWith("/agent/marketplace/")) &&
+        !supplied.some(current => overlaps(current.virtual_path, mount.virtual_path)));
       return extra.length ? original.createSession({ ...input, mounts: [...supplied, ...extra] })
         : original.createSession(input);
     } };

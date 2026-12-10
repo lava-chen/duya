@@ -2,7 +2,7 @@ import type { RemoteMcpPort } from "@duya/client/host";
 import type { MarketplacePort, MarketplaceSkillsPort } from "@duya/plugin";
 import type { HostCatalogModel, HostMenuAction } from "@duya/ui";
 
-export type KernelEndpoint = { wsUrl: string; token: string; mode: "embedded" | "external" };
+export type KernelEndpoint = { wsUrl: string; token: string; mode: "embedded" | "external"; localConnectorHost?: true };
 export type DesktopMenuAction = HostMenuAction;
 export type Theme = "system" | "light" | "dark";
 
@@ -29,7 +29,7 @@ export interface DuyaHostApi {
   dialog: { pickDirectory(): Promise<string | null> };
   shell: { openExternal(url: string): Promise<void> };
   app: {
-    getMeta(): Promise<{ version: string; platform: string; isDev: boolean; localCodingDev: boolean; localMarketplace: boolean }>;
+    getMeta(): Promise<{ version: string; platform: string; isDev: boolean; localHarnessDev: boolean; localMarketplace: boolean }>;
     setThemeSource(source: Theme): Promise<void>;
     runMenuAction(action: DesktopMenuAction): Promise<void>;
   };

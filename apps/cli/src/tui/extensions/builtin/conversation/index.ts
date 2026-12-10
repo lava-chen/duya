@@ -1,9 +1,5 @@
-import {
-  codingPresentation,
-  encodeCodingInput,
-  isSessionRunning,
-  type SessionProjection,
-} from "@duya/agent-coding/presentation";
+import { rawPresentation } from "@duya/client";
+import type { ProjectionAction, SessionProjection } from "@duya/plugin/session";
 import type { StyledLine } from "../../../engine/index.js";
 import type {
   TuiExtension,
@@ -27,6 +23,16 @@ export interface ConversationProtocolState {
   readonly unreadUpdates: number;
   readonly loading: boolean;
   readonly error: string | null;
+}
+
+/**
+ * Protocol-level activity for the generic conversation extension.
+ *
+ * This extension deliberately has no agent turn semantics, so it reads the
+ * Kernel actor status rather than importing an agent's turn-state entries.
+ */
+function isActorActive(projection: SessionProjection): boolean {
+  return projection.status === "ACTIVE" || projection.status === "STARTING";
 }
 
 function makeKey(prefix: string): string {
@@ -57,7 +63,7 @@ export function createConversationProtocolExtension(
       ctx: TuiProtocolAttachContext<ConversationProtocolState>,
     ): Promise<TuiProtocolSession<ConversationProtocolState>> {
       let state: ConversationProtocolState = {
-        projection: codingPresentation.initialize(
+        projection: rawPresentation.initialize(
           ctx.actorId,
           ctx.protocol ?? CONVERSATION_PROTOCOL_ID,
           "CREATED",
@@ -80,10 +86,10 @@ export function createConversationProtocolExtension(
       };
 
       const dispatchProjection = (
-        action: Parameters<typeof codingPresentation.reduce>[1],
+        action: ProjectionAction,
         countUpdate = false,
       ) => {
-        const nextProj = codingPresentation.reduce(state.projection, action);
+        const nextProj = rawPresentation.reduce(state.projection, action);
         if (nextProj !== state.projection) {
           state = {
             ...state,
@@ -107,15 +113,15 @@ export function createConversationProtocolExtension(
           if (closed) return;
           entryCursor = Math.max(entryCursor, entriesReply.actor_last_entry_seq);
           journalCursor = Math.max(journalCursor, actor.last_journal_seq);
-          let nextProj = codingPresentation.reduce(state.projection, {
+          let nextProj = rawPresentation.reduce(state.projection, {
             type: "actor_synced",
             actor,
           });
-          nextProj = codingPresentation.reduce(nextProj, {
+          nextProj = rawPresentation.reduce(nextProj, {
             type: "entries_synced",
             reply: entriesReply,
           });
-          nextProj = codingPresentation.reduce(nextProj, {
+          nextProj = rawPresentation.reduce(nextProj, {
             type: "traps_synced",
             traps: trapsReply.traps,
           });
@@ -241,7 +247,9 @@ export function createConversationProtocolExtension(
 
     renderHeader(state, layout): StyledLine[] {
       const proj = state.projection;
-      const running = isSessionRunning(proj);
+      // The generic extension has no agent turn semantics; it renders whatever
+      // the projection declares and never imports an agent to interpret it.
+      const running = isActorActive(proj);
       const modeLabel = layout.readonlyMode ? "Read-Only" : "Interactive";
       const statusText = running ? "RUNNING" : proj.status;
       const headerText = `${proj.actorId.slice(0, 12)} · ${proj.protocol ?? CONVERSATION_PROTOCOL_ID} · ${statusText} · cp:${proj.cpSeq} · ${modeLabel}`;
@@ -368,7 +376,7 @@ export function createConversationProtocolExtension(
         ctx.setState((prev) => ({ ...prev, scrollOffset: 0, unreadUpdates: 0 }));
         return true;
       }
-      if (!ctx.readonlyMode && isSessionRunning(state.projection) && key.name === "escape") {
+      if (!ctx.readonlyMode && isActorActive(state.projection) && key.name === "escape") {
         return false;
       }
       return false;
@@ -388,4 +396,4 @@ export function createConversationProtocolTuiExtension(
   };
 }
 
-export { encodeCodingInput, makeKey };
+export { makeKey };

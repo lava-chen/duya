@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { WRITE_DESCRIPTION, WRITE_INPUT_SCHEMA, prepareWrite, writeConflict, EDIT_DESCRIPTION, EDIT_INPUT_SCHEMA, prepareVersionedEdit, GREP_DESCRIPTION, GREP_PROPERTIES, READ_PAGE_BYTES, READ_TEXT_DESCRIPTION, readTextPage, searchWorkspace } from "@duya/agent-coding";
 import { z } from "zod";
 import { createVirtualFsClient, filterGrantedTools, type HarnessConnection, type InvokeResult } from "@duya-ai/harness-sdk";
@@ -7,6 +8,8 @@ import { assertInheritedEnvironment, listWorkerModels, resolveWorkerModel } from
 import { isSessionOnlyModelGrant } from "@duya/plugin/session";
 import { isWorkerModelProfile } from "../worker-model-profile.js";
 import { ensureTaskWorktree, inspectWorktreeDiff } from "../worktree.js";
+import { projectConstraintPrefix } from "./project-constraints.js";
+import { readWorkerEvidence } from "./worker-evidence.js";
 import { j, object, spec, taskFields, type Project, type Task } from "./project-store.js";
 
 export class PendingApproval extends Error {
@@ -38,16 +41,26 @@ function agent(project:Project,id:string) {
   if (!found) throw new Error("No such project agent");
   return found;
 }
-export async function sendAgent(conn:HarnessConnection, project:Project, id:string, message:string, key:string, events:UserJournalEventDraft[]) {
+export async function sendAgent(conn:HarnessConnection, project:Project, id:string, message:string, key:string, events:UserJournalEventDraft[], asOf = Date.now(), pinnedPrefix?: string) {
   const target = agent(project,id);
   if (target.mode !== "worker") throw new Error("Only reusable workers accept follow-up messages");
   if (["FAILED","TERMINATED"].includes(target.status)) throw new Error("Agent has terminated");
   const job = `job:${key}`;
-  await conn.actors.send({target_actor_id:id,payload:j(messagePayload(message,job,target.mode)),
+  await conn.actors.send({target_actor_id:id,payload:j(messagePayload((pinnedPrefix ?? projectConstraintPrefix(project.constraints,target.workspaceScope,asOf)) + message,job,target.mode)),
     idempotency_key:key, correlation_id:job});
   target.lastJobId = job; target.status = "ACTIVE";
   events.push(event("coordinator.agent.updated",{agent:target}));
   return {actor_id:id, job_id:job, sent:true};
+}
+async function constraintPrefix(project: Project, key: string, scope: string | undefined, checkpoint: () => Promise<void>) {
+  const batch = project.toolBatch;
+  if (batch?.constraintPrefixes && Object.hasOwn(batch.constraintPrefixes,key)) return batch.constraintPrefixes[key]!;
+  const prefix = projectConstraintPrefix(project.constraints,scope,Date.now());
+  if (!batch || !project.constraints) return prefix;
+  // Persist exact assignment bytes before issuing the idempotent delegation/send.
+  (batch.constraintPrefixes ??= {})[key] = prefix;
+  await checkpoint();
+  return prefix;
 }
 const list = async ({conn,project}:Context) => {
   const live = await conn.actors.list({limit:200});
@@ -218,7 +231,7 @@ const actions = [
     name:spec.title,mode:z.enum(["worker","subagent"]),prompt:spec.text,scope:z.enum(["read_only","worktree"]).optional(),slot:z.enum(["coding_worker","reviewer"]).optional(),
     model_profile:z.string().refine(isWorkerModelProfile).optional(),
     environment_id:z.string().trim().min(1).max(160).optional(), workspace_scope:workspace.optional(),
-  }),async ({name,mode,prompt,scope,slot,model_profile,environment_id,workspace_scope},{conn,project,key,events,environmentId})=>{
+  }),async ({name,mode,prompt,scope,slot,model_profile,environment_id,workspace_scope},{conn,project,key,events,environmentId,checkpoint})=>{
     assertInheritedEnvironment(environment_id,environmentId);
     if(project.agents.length>=64) throw new Error("Project agent limit reached");
     const boundSlot = slot??"coding_worker"; const binding=conn.contracts.get(boundSlot);
@@ -258,18 +271,21 @@ const actions = [
       path_prefixes:null,allowed_hosts:null,allowed_methods:null,allowed_programs:null,allowed_harnesses:null,max_timeout_ms:null,
       max_bytes:null,allowed_secrets:null,extra:null,
     },expires_at_ms:null});
+    const workspaceScope = workspace_scope ?? "/workspace";
+    const assignment = await constraintPrefix(project,key,workspaceScope,checkpoint) + prompt;
     const spawned=await conn.actors.delegate(boundSlot,{
-      idempotencyKey:key,initialMessage:j(messagePayload(prompt,job,mode,model_profile)),readOnlyWorkspace:!worktree,grants,
+      idempotencyKey:key,initialMessage:j(messagePayload(assignment,job,mode,model_profile)),readOnlyWorkspace:!worktree,grants,
       mounts:[{virtual_path:"/workspace",from_parent_path:worktree??workspace_scope??"/workspace",mode:worktree?"read_write":"read_only"}],
       metadata:{title:name,coordinator_project:project.projectId,coordinator_mode:mode,...(model_profile&&{coordinator_model_profile:model_profile})},
     });
-    const row={id:spawned.child_actor_id,label:name,harness:spawned.harness_template,mode,status:"ACTIVE",...(worktree&&{worktree}),...(model_profile&&{modelProfile:model_profile}),lastJobId:job};
+    const row={id:spawned.child_actor_id,label:name,harness:spawned.harness_template,mode,status:"ACTIVE",...(worktree&&{worktree}),...(model_profile&&{modelProfile:model_profile}),lastJobId:job,workspaceScope};
     if(!project.agents.some(a=>a.id===row.id)) project.agents.push(row);
     events.push(event("coordinator.agent.updated",{agent:row}));
     return {...row,actor_id:row.id};
   }),
   tool("send_to_agent","Send follow-up work or a message to a reusable project worker without waiting for it.",z.object({agent_id:spec.agent,message:spec.text}),
-    ({agent_id,message},{conn,project,key,events})=>sendAgent(conn,project,agent_id,message,key,events)),
+    async ({agent_id,message},{conn,project,key,events,checkpoint})=>sendAgent(conn,project,agent_id,message,key,events,
+      undefined,await constraintPrefix(project,key,agent(project,agent_id).workspaceScope,checkpoint))),
   tool("stop_agent","Request a soft stop of the current turn of a project agent. The reusable worker is not deleted.",z.object({agent_id:spec.agent}),async ({agent_id},{conn,project,key,checkpoint})=>{
     agent(project,agent_id);
     if(!project.toolBatch || project.toolBatch.stopIntents?.includes(key)) throw new Error("Stop request could not be safely replayed; check the agent status");
@@ -282,6 +298,17 @@ const actions = [
     if(!worker.worktree) throw new Error("This agent has no isolated worktree");
     return inspectWorktreeDiff(conn,worker.worktree,project.projectId,worker.id,1);
   }),
+  tool("verify_worker_result","Read the committed receipt for the worker's exact current job_id, not the latest unrelated result. Checks declared artifact existence via the Kernel when the workspace mapping is known; reported tests and task quality still need verification.",z.object({
+    agent_id:spec.agent,job_id:spec.id,
+  }),({agent_id,job_id},{conn,project,key})=>readWorkerEvidence(conn.actors,agent(project,agent_id),job_id,async path=>{
+    try {
+      const statKey = createHash("sha256").update(path).digest("hex").slice(0, 24);
+      return await capabilityCall(conn,"/fs","stat",j({path,compute_etag:false}),`${key}:artifact:${statKey}`,false);
+    } catch (err) {
+      if (err instanceof PendingApproval || conn.abortSignal?.aborted || object(err).code === "CANCELLED") throw err;
+      return null;
+    }
+  })),
   tool("read_agent_transcript","Read bounded entries for a project agent only, optionally continuing after an entry sequence.",z.object({
     agent_id:spec.agent,after_seq:z.number().int().min(0).optional(),limit:size(50),
   }),({agent_id,after_seq,limit},{conn,project})=>{

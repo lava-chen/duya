@@ -1,13 +1,35 @@
 import type { ContractSlotBindingRecord } from "@duya-ai/protocol";
-import type { PluginManifest } from "../manifest.js";
+import { isHarnessTemplateTrustTier, type PluginManifest } from "../manifest.js";
 import type { DiscoveredPlugin } from "../plan.js";
 import {
   buildHarnessContractEnv,
+  resolveContractBindings,
   toKernelContractSlots,
   type ContractBindingPlan,
+  type ContractDiagnostic,
   type ContractResolution,
 } from "../resolve-contracts.js";
-import { resolvePluginEntryPath } from "./fs-discovery.js";
+import { canExecuteLocalPlugin, discoverLocalPlugins, resolvePluginEntryPath, type DiscoverLocalPluginsOptions } from "./fs-discovery.js";
+
+export function resolveLocalHarnesses(options: DiscoverLocalPluginsOptions & {
+  readonly defaultHarness?: string;
+  readonly enableOptionalArgs?: readonly string[];
+}) {
+  const { plugins, config, diagnostics } = discoverLocalPlugins(options);
+  const resolution = resolveContractBindings({
+    plugins, config, resolveEntryPath: resolvePluginEntryPath,
+    isExecutionAuthorized: plugin => canExecuteLocalPlugin(plugin, config),
+  });
+  const agents = resolveActiveHarnessRegistrations({ plugins, resolution, enableOptionalArgs: options.enableOptionalArgs });
+  const { workers, diagnostics: workerDiagnostics } = resolveWorkerHarnesses(plugins, agents);
+  const defaultHarnessName = [config.defaultHarness, options.defaultHarness]
+    .find(candidate => agents.some(agent => agent.name === candidate)) ?? agents[0]?.name ?? null;
+  return {
+    plugins: [...new Map(plugins.map(plugin => [plugin.manifest.id, plugin])).values()],
+    agents, workers, defaultHarnessName, resolution,
+    diagnostics: [...diagnostics, ...resolution.diagnostics, ...workerDiagnostics],
+  };
+}
 
 export interface ResolvedHarnessCommandSpec {
   readonly type: "command";
@@ -30,6 +52,12 @@ export interface BuildPluginHarnessCommandOptions {
   readonly nodeProgram?: string;
   readonly extraArgs?: readonly string[];
   readonly env?: Readonly<Record<string, string>>;
+  /**
+   * Names of `agent.entrypoint.optionalArgs` groups the host wants enabled.
+   * Unknown group names are ignored so a host feature can target several
+   * agents without knowing which of them implement it.
+   */
+  readonly enableOptionalArgs?: readonly string[];
 }
 
 /**
@@ -54,6 +82,10 @@ export function buildPluginHarnessCommand(
     } else {
       args.push(arg);
     }
+  }
+  for (const group of options.enableOptionalArgs ?? []) {
+    const groupArgs = entry.optionalArgs?.[group];
+    if (groupArgs) args.push(...groupArgs);
   }
   if (options.extraArgs && options.extraArgs.length > 0) {
     args.push(...options.extraArgs);
@@ -109,18 +141,21 @@ export interface ResolveActiveHarnessRegistrationsParams {
   readonly plugins: readonly DiscoveredPlugin[];
   readonly resolution: ContractResolution;
   /**
-   * Optional pre-built registrations for pinned/built-in plugins keyed by plugin id.
-   * Built-in registrations still receive the exact same contract binding injection
-   * and activation gate as external harnesses.
+   * Optional pre-built registrations keyed by plugin id for hosts that must
+   * override the manifest-declared command (e.g. injecting host-owned flags).
+   * Overrides receive the exact same contract binding injection and activation
+   * gate as manifest-derived registrations.
    */
   readonly baseRegistrations?: Readonly<Record<string, Omit<ResolvedHarnessRegistration, "pluginId">>>;
   readonly nodeProgram?: string;
+  readonly enableOptionalArgs?: readonly string[];
 }
 
 /**
- * Produces Kernel harness command registrations for all active built-in and
- * external agent plugins, uniformly injecting each consumer's versioned
- * `ConsumerBindingPlan` into `spec.env`.
+ * Produces Kernel harness command registrations for all active agent plugins,
+ * uniformly injecting each consumer's versioned `ConsumerBindingPlan` into
+ * `spec.env`. Distribution origin grants no privilege: a plugin only needs an
+ * active, trust-allowlisted harness template to be registered.
  */
 export function resolveActiveHarnessRegistrations(
   params: ResolveActiveHarnessRegistrationsParams,
@@ -146,7 +181,7 @@ export function resolveActiveHarnessRegistrations(
     );
   }
 
-  for (const candidate of params.resolution.externalHarnesses) {
+  for (const candidate of params.resolution.harnessTemplates) {
     if (!activeSet.has(candidate.pluginId) || registeredPluginIds.has(candidate.pluginId)) {
       continue;
     }
@@ -155,6 +190,7 @@ export function resolveActiveHarnessRegistrations(
     const command = buildPluginHarnessCommand(plugin.pluginDir, plugin.manifest, {
       harnessName: candidate.harnessName,
       nodeProgram: params.nodeProgram,
+      enableOptionalArgs: params.enableOptionalArgs,
     });
     if (!command) continue;
     registeredPluginIds.add(candidate.pluginId);
@@ -166,26 +202,81 @@ export function resolveActiveHarnessRegistrations(
   return registered;
 }
 
-/** Resolve private worker entrypoints without exposing them as interactive Agents. */
-export function resolveBundledWorkerHarnesses(
+export interface ResolveWorkerHarnessesResult {
+  readonly workers: ResolvedHarnessRegistration[];
+  readonly diagnostics: ContractDiagnostic[];
+}
+
+/**
+ * Resolves private worker entrypoints contributed by any active plugin whose
+ * agent trust tier allows harness templates.
+ *
+ * Workers stay private: they are never exposed as interactive Agents, and a
+ * plugin can never claim a worker name already owned by another plugin or by an
+ * interactive harness. Declaring a worker grants no extra permission; spawn
+ * rights still come from Contract Slot authority and Kernel grants.
+ */
+export function resolveWorkerHarnesses(
   plugins: readonly DiscoveredPlugin[],
   active: readonly Pick<ResolvedHarnessRegistration, "pluginId" | "name">[],
-): ResolvedHarnessRegistration[] {
+): ResolveWorkerHarnessesResult {
   const activeIds = new Set(active.map(registration => registration.pluginId));
   const names = new Set(active.map(registration => registration.name));
   const workers: ResolvedHarnessRegistration[] = [];
-  for (const plugin of plugins) {
-    if (plugin.source !== "bundled" || !activeIds.has(plugin.manifest.id)) continue;
-    for (const worker of plugin.manifest.contributes?.workerHarnesses ?? []) {
-      const entry = resolvePluginEntryPath(plugin.pluginDir, worker.entry);
-      if (!entry || names.has(worker.name)) continue;
+  const diagnostics: ContractDiagnostic[] = [];
+
+  const pluginsById = new Map(plugins.map(plugin => [plugin.manifest.id, plugin]));
+  for (const plugin of pluginsById.values()) {
+    const { manifest, pluginDir } = plugin;
+    const declared = manifest.contributes?.workerHarnesses ?? [];
+    if (declared.length === 0) continue;
+
+    if (!activeIds.has(manifest.id)) {
+      diagnostics.push({
+        level: "warn",
+        code: "WORKER_HARNESS_SKIPPED",
+        pluginId: manifest.id,
+        message: `Skipped ${declared.length} worker template(s) from "${manifest.id}" because the plugin is not active.`,
+      });
+      continue;
+    }
+    if (!isHarnessTemplateTrustTier(manifest.agent?.trustTier)) {
+      diagnostics.push({
+        level: "warn",
+        code: "WORKER_HARNESS_TRUST_REJECTED",
+        pluginId: manifest.id,
+        message: `Skipped worker templates from "${manifest.id}": agent trust tier "${manifest.agent?.trustTier ?? "unset"}" cannot register harness templates.`,
+      });
+      continue;
+    }
+    for (const worker of declared) {
+      if (names.has(worker.name)) {
+        diagnostics.push({
+          level: "warn",
+          code: "WORKER_HARNESS_NAME_CONFLICT",
+          pluginId: manifest.id,
+          message: `Worker template "${worker.name}" from "${manifest.id}" is already registered by another plugin or harness.`,
+        });
+        continue;
+      }
+      const entry = resolvePluginEntryPath(pluginDir, worker.entry);
+      if (!entry) {
+        diagnostics.push({
+          level: "warn",
+          code: "WORKER_HARNESS_ENTRY_UNRESOLVED",
+          pluginId: manifest.id,
+          message: `Worker template "${worker.name}" from "${manifest.id}" has a missing or escaping entry "${worker.entry}".`,
+        });
+        continue;
+      }
       names.add(worker.name);
       workers.push({
-        pluginId: plugin.manifest.id,
+        pluginId: manifest.id,
         name: worker.name,
         spec: { type: "command", program: process.execPath, args: [entry], cwd: null, env: {} },
       });
     }
   }
-  return workers;
+
+  return { workers, diagnostics };
 }

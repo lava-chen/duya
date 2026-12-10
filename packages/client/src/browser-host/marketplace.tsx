@@ -289,9 +289,6 @@ export function Marketplace({ port, zh, query, order, revision, filterMount, can
         "当前不支持在应用内升级，已安装版本不会被替换。")}</p>}
       {error !== undefined && <p role="alert">{error || t("The catalog could not be refreshed.", "未能刷新市场目录。")}</p>}
       {installError && <p role="alert">{installError}</p>}
-      {intro && <section aria-label="README" className="duya-market-intro">
-        <MarkdownView inert source={intro.slice(0, 8000)} />
-      </section>}
       {app && <SettingsSection title={t("Apps", "应用")}>
         {remoteMcp ? <RemoteMcpSettings key={app} port={remoteMcp} zh={zh} revision={mcpRevision} onChanged={onMcpChanged} onlyPreset={app} displayName={detail.name}
             installRequiresRegistry={detail.canUpdateConnector} installing={installConnector === detailKey}
@@ -305,6 +302,9 @@ export function Marketplace({ port, zh, query, order, revision, filterMount, can
                   "添加 GitHub 账号需要使用连接本地 Kernel 的 Duya 桌面端。网页和远程 Kernel 会话只能浏览此应用。")}</p></div>
             </div>}
       </SettingsSection>}
+      {intro && <section aria-label="README" className="duya-market-intro">
+        <MarkdownView inert source={intro.slice(0, 8000)} />
+      </section>}
       {detailContributions?.has("skill") && <MarketplaceSkills key={detailKey} port={port} item={detail} zh={zh} />}
       {detail.kind !== "connector" && detailContributions && [...detailContributions].some(tag => tag !== "skill") && <div className="duya-market-contributions" role="group" aria-label={t("Declared contributions", "声明的贡献")}>
         {groupKeys.map(group => {

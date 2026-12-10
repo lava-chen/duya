@@ -15,11 +15,9 @@ it("renders semantic Markdown, resizes, commits once and clears a switched sessi
   snap.entries = [
     { actor_id: 'actor', entry_id: 'message', entry_seq: 1, parent_id: null, kind: 'conversation.assistant_turn', created_at_ms: 0,
       data: { kind: 'conversation.assistant_turn', sourceCallId: 'call', modelProfile: 'test', stopReason: 'end_turn', content: [{ type: 'text', text: '# Title\n\n**bold** 与 中文\n\n> quote' }] } },
-    { actor_id: 'actor', entry_id: 'effort', entry_seq: 2, parent_id: 'message', kind: 'common.command_result', created_at_ms: 1,
-      data: { kind: 'common.command_result', command: 'effort', ok: true, text: 'Reasoning effort: high.' } },
   ];
   const ui = { theme: 'dark', rawMode: false, scrollOffset: 0, view: 'session', activeModel: 'openai:gpt-5' };
-  const controller = { getUiState: () => ui, getActiveSession: () => ({ actorId: snap.actorId, store: { getSnapshot: () => snap } }), getSessions: () => [], getSlashMenu: () => undefined, setScrollLimit: vi.fn(), editor: new EditorBuffer() } as unknown as TuiController;
+  const controller = { getUiState: () => ui, getActiveSession: () => ({ actorId: snap.actorId, store: { getSnapshot: () => snap } }), getSessionValue: (id: string) => id === "reasoning-effort" ? "high" : undefined, getSessions: () => [], getSlashMenu: () => undefined, setScrollLimit: vi.fn(), editor: new EditorBuffer() } as unknown as TuiController;
   const shell = new SessionShell(controller);
   try {
     const first = shell.render(80, 24, true, true);
@@ -40,7 +38,7 @@ it("renders semantic Markdown, resizes, commits once and clears a switched sessi
 it('updates immutable stream projections and drops cancelled stream content', () => {
   let snap = createInitialProjection('actor', TEST_PROTOCOL_ID, 'ACTIVE', TEST_TRAITS);
   const ui = { theme: 'dark', rawMode: false, scrollOffset: 0, view: 'session' };
-  const controller = { getUiState: () => ui, getActiveSession: () => ({ actorId: snap.actorId, store: { getSnapshot: () => snap } }), getSessions: () => [], getSlashMenu: () => undefined, setScrollLimit: vi.fn(), editor: new EditorBuffer() } as unknown as TuiController;
+  const controller = { getUiState: () => ui, getActiveSession: () => ({ actorId: snap.actorId, store: { getSnapshot: () => snap } }), getSessionValue: () => undefined, getSessions: () => [], getSlashMenu: () => undefined, setScrollLimit: vi.fn(), editor: new EditorBuffer() } as unknown as TuiController;
   const shell = new SessionShell(controller);
   const stream = (value: string, chunk: number) => {
     snap = { ...snap, ephemeralByCallId: { call: { callId: 'call', actorId: 'actor', kind: 'model', text: value, thinking: '', toolCalls: {}, stdout: '', stderr: '', rawChunks: [], lastChunkIndex: chunk } } };
@@ -62,7 +60,7 @@ it('resolves file links against the active session workspace when switching proj
   snap.entries = [{ actor_id: 'actor', entry_id: 'entry', entry_seq: 1, parent_id: null, kind: 'conversation.assistant_turn', created_at_ms: 0,
     data: { kind: 'conversation.assistant_turn', sourceCallId: 'call', modelProfile: 'test', stopReason: 'end_turn', content: [{ type: 'text', text: '[config](src/a.ts:12)' }] } }];
   let workspace = '/tmp/first-project';
-  const controller = { getUiState: () => ({ theme: 'dark', rawMode: false, scrollOffset: 0, view: 'session' }), getActiveSession: () => ({ actorId: snap.actorId, store: { getSnapshot: () => snap } }), getSessions: () => [{ actorId: snap.actorId, workspace }], getSlashMenu: () => undefined, setScrollLimit: vi.fn(), editor: new EditorBuffer() } as unknown as TuiController;
+  const controller = { getUiState: () => ({ theme: 'dark', rawMode: false, scrollOffset: 0, view: 'session' }), getActiveSession: () => ({ actorId: snap.actorId, store: { getSnapshot: () => snap } }), getSessionValue: () => undefined, getSessions: () => [{ actorId: snap.actorId, workspace }], getSlashMenu: () => undefined, setScrollLimit: vi.fn(), editor: new EditorBuffer() } as unknown as TuiController;
   const shell = new SessionShell(controller, undefined, { cwd: '/tmp/initial', hyperlinks: true });
   try {
     const links = () => shell.render(80, 24, true, true).lines.flatMap((line) => line.spans).filter((span) => span.href);
@@ -77,7 +75,7 @@ it('degrades to raw rendering when no protocol plugin is loaded and traits is em
   snap.entries = [{ actor_id: 'actor', entry_id: 'entry_1', entry_seq: 1, parent_id: null, kind: 'conversation.assistant_turn', created_at_ms: 0,
     data: { kind: 'conversation.assistant_turn', sourceCallId: 'call', modelProfile: 'test', stopReason: 'end_turn', content: [{ type: 'text', text: 'raw fallback' }] } }];
   const ui = { theme: 'dark', rawMode: false, scrollOffset: 0, view: 'session' };
-  const controller = { getUiState: () => ui, getActiveSession: () => ({ actorId: snap.actorId, store: { getSnapshot: () => snap } }), getSessions: () => [], getSlashMenu: () => undefined, setScrollLimit: vi.fn(), editor: new EditorBuffer() } as unknown as TuiController;
+  const controller = { getUiState: () => ui, getActiveSession: () => ({ actorId: snap.actorId, store: { getSnapshot: () => snap } }), getSessionValue: () => undefined, getSessions: () => [], getSlashMenu: () => undefined, setScrollLimit: vi.fn(), editor: new EditorBuffer() } as unknown as TuiController;
   const shell = new SessionShell(controller);
   try {
     const rendered = text(shell.render(80, 24, true, true).lines);
@@ -91,8 +89,8 @@ it("shows a keyboard-only cancel hint while the active turn is running", () => {
     turnStatus: "waiting_for_actors" as const, durableTurnSeen: true, turnId: "t1" };
   const controller = {
     getUiState: () => ({ theme: "dark", rawMode: false, scrollOffset: 0, view: "session" }),
-    getActiveSession: () => ({ actorId: snap.actorId, store: { getSnapshot: () => snap } }),
-    getSessions: () => [], getSlashMenu: () => undefined, setScrollLimit: vi.fn(), editor: new EditorBuffer(),
+    getActiveSession: () => ({ actorId: snap.actorId, store: { getSnapshot: () => snap, activity: () => "running" } }),
+    getSessionValue: () => undefined, getSessions: () => [], getSlashMenu: () => undefined, setScrollLimit: vi.fn(), editor: new EditorBuffer(),
   } as unknown as TuiController;
   const shell = new SessionShell(controller);
   try {
@@ -108,7 +106,7 @@ it("shows context from the session projection in the built-in footer, even witho
   const controller = {
     getUiState: () => ({ theme: "dark", rawMode: false, scrollOffset: 0, view: "session", activeModel: "openai:gpt-5" }),
     getActiveSession: () => ({ actorId: snap.actorId, store: { getSnapshot: () => snap }, environment: { profile: "workspace" } }),
-    getSessions: () => [], getSlashMenu: () => undefined, setScrollLimit: vi.fn(), editor: new EditorBuffer(),
+    getSessionValue: () => undefined, getSessions: () => [], getSlashMenu: () => undefined, setScrollLimit: vi.fn(), editor: new EditorBuffer(),
   } as unknown as TuiController;
   const shell = new SessionShell(controller);
   const footer = (width: number) => text([shell.render(width, 24, true, true).lines.at(-1)!]);

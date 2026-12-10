@@ -11,14 +11,16 @@ import {
   estimateInstalledCompaction,
   maskOversizedObservations,
   planCodingCompaction,
+  resolveCompactionPolicy,
   runEpochCompaction,
   type CodingCompactionPolicy,
 } from "./compaction.js";
 import {
-  discardStagedCompaction, maybeStageCompaction, tryInstallStagedCompaction,
+  discardStagedCompaction, maybeStageCompaction, tryInstallReadyStagedCompaction, tryInstallStagedCompaction,
 } from "./staged-compaction.js";
 import { estimatePromptDensity } from "./budget.js";
-import { projectCodingMessages } from "./projector.js";
+import { projectCodingMessages, renderSnapshotText } from "./projector.js";
+import { SKILL_CATALOG_WINDOW } from "./skill-catalog-window.js";
 
 function makeEntry(
   seq: number,
@@ -449,7 +451,7 @@ describe("applyObservationMask & runEpochCompaction", () => {
             content: [
               {
                 type: "text",
-                text: "## 1. Goal and hard constraints\n- Refactor module A\n## 2. Completed milestones\n- Read f1.ts\n## 3. Key findings and exact references\n- /workspace/f1.ts\n## 4. Failed attempts (never drop)\n- none\n## 5. Blockers and open questions\n- none\n## 6. Immediate next step\n- Continue with f3.ts",
+                text: "## 1. Goal and hard constraints\n- Refactor module A\n## 2. Completed milestones\n- Read f1.ts\n## 3. Key findings and exact references\n- /workspace/f1.ts\n## 4. Failed attempts (never drop)\n- none\n## 5. Blockers and open questions\n- none\n## 6. Immediate next step\n- Continue with f3.ts\nRECALL 1 {\"topic\":\"CLI requirements\",\"keywords\":[\"module A\",\"breaking CLI\"]}\nRECALL 999 {\"topic\":\"not a message\",\"keywords\":[\"invalid\",\"id\"]}",
               },
             ],
           },
@@ -457,13 +459,18 @@ describe("applyObservationMask & runEpochCompaction", () => {
       },
     });
 
-    const entryId = await runEpochCompaction(mock.rt, entries, { cutIndex: 5 });
+    const entryId = await runEpochCompaction(mock.rt, entries, { cutIndex: 5, projection: { archivedHistoryEnabled: true } });
     expect(entryId).toBeTruthy();
     expect(seenPrompts).toHaveLength(1);
     expect(seenPrompts[0]!.system?.[0]?.text).toContain("## 4. Failed attempts");
 
     const committedEntry = mock.commits.at(-1)!.appendEntries![0]!.data as CodingCompactionEntry;
     expect(committedEntry.format).toBe("structured/v1");
+    expect(JSON.stringify(seenPrompts[0]!.messages)).toContain("[Message 1] Refactor module A");
+    expect(committedEntry.recallHints).toEqual([{ entryId: "e_1", topic: "CLI requirements", keywords: ["module A", "breaking CLI"] }]);
+    expect(committedEntry.summary).not.toContain("RECALL");
+    expect(renderSnapshotText(committedEntry, true)).toContain("use conversation_history");
+    expect(renderSnapshotText(committedEntry)).not.toContain("conversation_history");
     expect(committedEntry.epoch).toBe(1);
     expect(committedEntry.tailStartEntryId).toBe(entries[5]!.entry_id);
     expect(committedEntry.pinnedUserMessages).toEqual(["Refactor module A without breaking CLI"]);
@@ -481,6 +488,7 @@ describe("applyObservationMask & runEpochCompaction", () => {
         error: "exit code 1",
         offloadedPath: "/workspace/.duya/artifacts/actor_1/tc_1.log",
       }),
+      makeEntry(30, SKILL_CATALOG_WINDOW, { anchor: null, key: "fixture-window", text: "<skills>stable</skills>", items: [] }),
       assistantEntry(4, [{ type: "text", text: "tail" }]),
     ];
 
@@ -490,16 +498,21 @@ describe("applyObservationMask & runEpochCompaction", () => {
       },
     });
 
-    const entryId = await runEpochCompaction(mock.rt, entries, { cutIndex: 3 });
+    const entryId = await runEpochCompaction(mock.rt, entries, { cutIndex: 4, projection: { archivedHistoryEnabled: true } });
     expect(entryId).toBeTruthy();
     const data = mock.commits.at(-1)!.appendEntries![0]!.data as CodingCompactionEntry;
     expect(data.degraded).toBe(true);
     expect(data.format).toBe("degraded/v1");
+    expect(data.recallHints).toBeUndefined();
+    expect(renderSnapshotText(data, true)).not.toContain("conversation_history");
     expect(data.summary).toContain("upstream 503 overloaded");
     expect(data.summary).toContain("npm test");
     expect(data.summary).toContain("/workspace/.duya/artifacts/actor_1/tc_1.log");
     expect(data.summary).toContain("exit code 1");
-    expect(mock.getState().compactionAnchorId).toBe(entries[3]!.entry_id);
+    expect(mock.getState().compactionAnchorId).toBe(entries[4]!.entry_id);
+    expect(mock.commits.at(-1)!.appendEntries![1]).toMatchObject({
+      kind: SKILL_CATALOG_WINDOW, data: { anchor: "e_4", key: "fixture-window", text: "<skills>stable</skills>" },
+    });
   });
 });
 
@@ -597,9 +610,43 @@ describe("two-phase compaction", () => {
     expect(recovered.commits[0]!.events?.[0]?.payload).toEqual({ generated_tokens: 116 });
   });
 
+  it("defaults to 60% of the working budget for staging without moving the 90% foreground line", async () => {
+    const mock = fixture(async () => response);
+    const short = { ...view, entries: entries.slice(0, 6) };
+    const effective = resolveCompactionPolicy(short.policy);
+    const split = { ...short, state: mock.getState(), nowMs: 1000 };
+    const forecast = planCodingCompaction({ ...split, policy: { ...short.policy, hardTriggerRatio: 0, postMaskTargetRatio: 0 } });
+    expect(forecast.action).toBe("fold");
+    if (forecast.action !== "fold") throw new Error("fixture must have a safe fold");
+    expect(effective).toMatchObject({ precomputeTriggerRatio: 0.60, opportunisticRatio: 0.70, hardTriggerRatio: 0.90 });
+    const needed = Math.ceil(effective.budget * 0.60) - forecast.projectedTokens;
+    expect(needed).toBeGreaterThan(1);
+    await maybeStageCompaction(mock.rt, short, needed - 1);
+    expect(mock.call).not.toHaveBeenCalled();
+    await maybeStageCompaction(mock.rt, short, needed);
+    await vi.waitFor(() => expect(mock.call).toHaveBeenCalledOnce());
+    expect(mock.getState().compactionEpoch).toBe(0);
+    expect(planCodingCompaction({ ...split, fixedTokens: short.fixedTokens + needed }).action).toBe("none");
+    await discardStagedCompaction(mock.rt);
+  });
+
+  it("does not wait at the soft line, but commits a finished candidate on the next safe request", async () => {
+    let release!: (value: typeof response) => void;
+    const mock = fixture(() => new Promise(resolve => { release = resolve; }));
+    await maybeStageCompaction(mock.rt, view);
+    expect(await tryInstallReadyStagedCompaction(mock.rt, view)).toBe(false);
+    expect(mock.getState().compactionEpoch).toBe(0);
+    release(response);
+    await new Promise(resolve => setImmediate(resolve));
+    expect(await tryInstallReadyStagedCompaction(mock.rt, view)).toBe(true);
+    expect(mock.getState().compactionEpoch).toBe(1);
+    expect(mock.call).toHaveBeenCalledOnce();
+    expect(mock.commits.at(-1)!.appendEntries?.[0]?.data).toMatchObject({ delivery: "staged_ready" });
+  });
+
   it("uses bounded read-batch lookahead without moving the official epoch", async () => {
     const mock = fixture(async () => response);
-    const smaller = { ...view, entries: entries.slice(0, 8) };
+    const smaller = { ...view, entries: entries.slice(0, 6) };
     await maybeStageCompaction(mock.rt, smaller);
     expect(mock.call).not.toHaveBeenCalled();
     await maybeStageCompaction(mock.rt, smaller, 2_500);

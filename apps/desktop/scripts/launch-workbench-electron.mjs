@@ -22,7 +22,7 @@ const dispose = async () => {
   await handle?.dispose().catch(error => console.error("Desktop dev host cleanup failed:", error));
 };
 const electron = spawn(require("electron"), [main, ...process.argv.slice(2)], {
-  env: { ...process.env, DUYA_WORKBENCH_DEV: "1", DUYA_DEV_LOCAL_CODING: devHost ? "1" : "0" },
+  env: { ...process.env, DUYA_WORKBENCH_DEV: "1", DUYA_DEV_LOCAL_HARNESSES: devHost ? "1" : "0" },
   stdio: "inherit",
 });
 for (const signal of ["SIGINT", "SIGTERM"]) {

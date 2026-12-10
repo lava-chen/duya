@@ -258,12 +258,19 @@ export async function applyCodingOutputLimit(
 ): Promise<ToolExecResult> {
   const limit = resolveOutputLimit(options);
   if (isShellPreviewTool(result.toolName)) return limitShellPreview(result, limit, remainingShellChars);
-  // Tool search already bounds its own JSON; truncating a schema or reference makes it unusable.
+  // Tool search and archived history bound their own JSON; do not break cursors
+  // or write retrieved conversation text out to a workspace artifact.
   if (result.toolName === VIEW_IMAGE_TOOL && result.ok && viewImageReceipt(result.output)) return result;
-  if (result.toolName === "tool_search" || limit.exemptTools.has(result.toolName)) return result;
+  if (result.toolName === "tool_search" || result.toolName === "conversation_history" ||
+      limit.exemptTools.has(result.toolName)) return result;
 
   const output = result.output;
   const measured = typeof output === "string" ? output : safeJson(output);
+  // Preserve the built-in bounded Code Mode envelope; its 64 KiB hard JSON result
+  // cap plus diagnostic overhead is already lower than this defensive check.
+  if (result.toolName === "code_mode" && output && typeof output === "object" &&
+      !Array.isArray(output) && "ok" in output && output.ok === result.ok &&
+      Buffer.byteLength(measured) <= 72 * 1024) return result;
   const stringFields =
     output && typeof output === "object" && !Array.isArray(output)
       ? Object.entries(output as Record<string, unknown>).filter(

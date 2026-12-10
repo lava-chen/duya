@@ -4,4 +4,5 @@ export * from "./dependencies.js";
 export * from "./resolve-contracts.js";
 export * from "./marketplace.js";
 export * from "./workbench-ui.js";
+export * from "./agent-commands.js";
 export { splitSkillDocument } from "./skill-document.js";

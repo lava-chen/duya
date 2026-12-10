@@ -6,9 +6,14 @@ export const DEFAULT_MIN_MASK_TOKENS = 200;
 /** Failed results keep a prefix: error text is exactly the evidence that prevents retry loops. */
 const FAILED_RESULT_KEEP_CHARS = 400;
 
-function safeJson(value: unknown): string {
+function safeJson(value: unknown, canonical = false): string {
   try {
-    return JSON.stringify(value) ?? "";
+    // Actor storage can reorder object keys when a worker restarts. The new
+    // archive's short JSON receipts must serialize the same way on both sides.
+    return JSON.stringify(value, canonical ? (_key, part: unknown) => {
+      if (!part || typeof part !== "object" || Array.isArray(part)) return part;
+      return Object.fromEntries(Object.entries(part).sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0));
+    } : undefined) ?? "";
   } catch {
     return String(value);
   }
@@ -22,7 +27,7 @@ export function renderToolResultText(data: ConversationToolResultEntry): string 
       ? ""
       : typeof data.output === "string"
         ? data.output
-        : safeJson(data.output);
+        : safeJson(data.output, data.toolName === "conversation_history");
   let text: string;
   if (data.ok) {
     text = output;

@@ -6,7 +6,7 @@ import { constants, homedir } from "node:os";
 import { formatModelProfileLabel, HostModelRegistryService } from "@duya/client/host";
 import type { PresentedHost } from "../agent-session.js";
 import type { GrantSpec } from "@duya-ai/protocol";
-import type { AgentCommandDescriptor } from "@duya/agent-coding/presentation";
+import type { AgentCommandDescriptor } from "@duya/plugin";
 import {
   AltOverlaySurface,
   FocusStack,
@@ -24,6 +24,7 @@ import type {
   TuiExtension,
   TuiHarnessChoice,
 } from "./extensions/types.js";
+import type { TuiExtensionRegistry } from "./runtime/registry.js";
 import { connectClient, type KernelClient } from "@duya-ai/client-sdk";
 import { LinkClick } from "./links/click.js";
 import type { LinkTarget } from "./links/target.js";
@@ -42,10 +43,9 @@ export interface RunTuiAppOptions {
   startNewSession?: boolean;
   actorId?: string | null;
   grants: GrantSpec[];
-  agentClientCommandProtocol?: string;
-  agentClientCommands?: ReadonlyArray<AgentCommandDescriptor>;
+  agentClientCommands?: ReadonlyMap<string, readonly AgentCommandDescriptor[]>;
   runAgentClientAction?: TuiAgentClientAction;
-  runHostInteraction?: TuiHostInteraction;
+  runHostInteraction?: (registry: TuiExtensionRegistry) => TuiHostInteraction;
   provisionAutoWorkspace?: TuiAutoWorkspace;
   autoReview?: TuiAutoReview;
   marketplace?: MarketplacePort;
@@ -137,9 +137,8 @@ export async function runTuiApp(options: RunTuiAppOptions): Promise<void> {
     grants: options.grants,
     harnessChoices: options.harnessChoices,
     agentClientCommands: options.agentClientCommands,
-    agentClientCommandProtocol: options.agentClientCommandProtocol,
     runAgentClientAction: options.runAgentClientAction,
-    runHostInteraction: options.runHostInteraction,
+    runHostInteraction: options.runHostInteraction?.(activated.registry),
     provisionAutoWorkspace: options.provisionAutoWorkspace,
     autoReview: options.autoReview,
     marketplace: options.marketplace,

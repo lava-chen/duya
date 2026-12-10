@@ -1,0 +1,17 @@
+{
+  "schemaVersion": 1,
+  "id": "example.echo",
+  "version": "1.0.0",
+  "name": "Echo",
+  "agent": {
+    "name": "Echo",
+    "harnessName": "example-echo",
+    "version": "1.0.0",
+    "trustTier": "in-process-trusted",
+    "entrypoint": { "program": "node", "args": ["./echo.mjs"] },
+    "protocol": { "id": "example.echo/v1" }
+  },
+  "contributes": {
+    "workerHarnesses": [{ "name": "example-echo-worker", "entry": "./echo.mjs" }]
+  }
+}

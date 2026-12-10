@@ -3,7 +3,8 @@ import { isCancelledError, type ToolDefinition, type ToolExecOutcome, type ToolI
 import { grepCapability } from "./filesystem.js";
 
 import { createWorkspaceScan, rethrowWorkspaceControl, validateWorkspaceSearchPath, walkWorkspaceFiles,
-  WorkspaceScanBudget, workspaceErrorCode, type WalkReason, type WorkspaceKernel, type WorkspaceWalkOptions } from "./workspace-walk.js";
+  SEARCH_PATH_DESCRIPTION, WorkspaceScanBudget, workspaceErrorCode, type WalkReason, type WorkspaceKernel, type WorkspaceWalkOptions } from "./workspace-walk.js";
+import { createSearchProgress, type SearchProgress } from "./search-progress.js";
 import { compileWorkspaceGlob, MAX_WORKSPACE_GLOB, normalizeWorkspaceGlob } from "./workspace-glob.js";
 
 const MAX_MATCHES = 100;
@@ -16,11 +17,11 @@ const MAX_SCAN_BYTES = 12 * 1024 * 1024;
 const REGEX_MS = 450;
 
 export const GREP_DESCRIPTION =
-  "Search authorized UTF-8 files by literal text (default) or regex. By default returns paths, line numbers and short snippets; use mode=files for just paths, stopping each file on its first match. If partial is true, narrow path before concluding that text is absent. Use glob to restrict file paths before opening files; use Read for surrounding lines. Directory search skips common dependency/build directories; it does not apply .gitignore.";
+  "Search authorized UTF-8 files by literal text (default) or regex. By default returns paths, line numbers and short snippets; use mode=files for just paths, stopping each file on its first match. An empty partial result is not evidence of absence. Follow nextStep rather than repeating the same scan. Use glob to restrict file paths before opening files; use Read for surrounding lines. Directory search skips common dependency/build directories; it does not apply .gitignore.";
 
 export const GREP_PROPERTIES = {
   query: { type: "string", minLength: 1, maxLength: MAX_QUERY, description: "Text or a single-line JavaScript regex" },
-  path: { type: "string", minLength: 1, maxLength: 1024, description: "Authorized directory or file. Omit to search the current workspace." },
+  path: { type: "string", minLength: 1, maxLength: 1024, description: "Directory or regular file. " + SEARCH_PATH_DESCRIPTION },
   isRegex: { type: "boolean", description: "Treat query as a regular expression (default false)" },
   caseSensitive: { type: "boolean", description: "Match case (default true)" },
   glob: { type: "string", minLength: 1, maxLength: MAX_WORKSPACE_GLOB, description: "Only open files matching this case-sensitive pattern. Paths like src/**/*.ts are relative to the search directory; *.ts matches any depth. For a single-file search, this matches its name." },
@@ -86,7 +87,7 @@ function snippet(path: string, line: Line, index: number, length: number): Match
   };
 }
 
-export async function searchWorkspace(kernel: WorkspaceKernel, input: Record<string, unknown>, opts: WorkspaceWalkOptions = {}) {
+export async function searchWorkspace(kernel: WorkspaceKernel, input: Record<string, unknown>, opts: WorkspaceWalkOptions & { progress?: SearchProgress } = {}) {
   const { query, isRegex, caseSensitive = true, maxMatches = 40, mode = "lines" } = input;
   if (typeof query !== "string" || !query.length || query.length > MAX_QUERY || /[\r\n\0]/.test(query)) {
     throw new Error(`query must contain 1–${MAX_QUERY} characters on one line`);
@@ -105,6 +106,9 @@ export async function searchWorkspace(kernel: WorkspaceKernel, input: Record<str
   const limitMatches: number = maxMatches;
   if (isRegex) new RegExp(query, caseSensitive ? "" : "i");
   const literal = !isRegex && !caseSensitive ? new RegExp(query.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), "iu") : undefined;
+  opts.signal?.throwIfAborted();
+  const scope = JSON.stringify([root, glob]);
+  const key = JSON.stringify([scope, query, Boolean(isRegex), caseSensitive, mode, maxMatches]);
   const { signal } = opts;
   const reasons = new Set<Reason>();
   const matches: Match[] = [];
@@ -220,6 +224,9 @@ export async function searchWorkspace(kernel: WorkspaceKernel, input: Record<str
     if (omitted) { reasons.add(omitted); stop = true; }
   }
 
+  const admission = opts.progress ? await opts.progress.before(key, opts.signal) : undefined;
+  if (admission && "skippedRepeat" in admission) return { matches: [], scannedFiles: 0, binaryFiles: 0,
+    scannedBytes: 0, partial: true, truncated: true, ...admission };
   try {
     await walkWorkspaceFiles(root, invoke, {
       signal, canDescend: matcher?.canDescend, shouldStop: () => stop,
@@ -234,19 +241,26 @@ export async function searchWorkspace(kernel: WorkspaceKernel, input: Record<str
         await scanFile(root, true);
       },
     });
+    const partial = reasons.size > 0;
+    const nextStep = reasons.has("regex_timeout")
+      ? "Regex timed out. Try literal text or a simpler regex in a narrower directory."
+      : reasons.has("line_too_long") || reasons.has("file_budget") || reasons.has("scan_budget")
+        ? "Coverage is incomplete. Do not repeat this scan unchanged. Scope to the likely source directory, filter by file type (e.g. *.ts), or use glob to locate candidate files and read them."
+        : "Coverage or results are incomplete. Narrow the path or glob; inspect known files with read. Do not treat zero matches as absence.";
+    const scopeHint = opts.progress?.finish(key, scope, { matches, partial, reasons: [...reasons] });
+    return {
+      matches, scannedFiles, binaryFiles, scannedBytes, partial, truncated: partial,
+      ...(pathsOnly ? {mode:"files" as const} : {}),
+      ...(glob === undefined ? {} : {glob}),
+      ...(partial ? { reasons: [...reasons], nextStep: scopeHint ?? nextStep } : {}),
+    };
   } finally {
-    if (worker) await worker.terminate();
+    try { if (worker) await worker.terminate(); } finally { admission?.release(); }
   }
-  const partial = reasons.size > 0;
-  return {
-    matches, scannedFiles, binaryFiles, scannedBytes, partial, truncated: partial,
-    ...(pathsOnly ? {mode:"files" as const} : {}),
-    ...(glob === undefined ? {} : {glob}),
-    ...(partial ? { reasons: [...reasons] } : {}),
-  };
 }
 
 export function createGrepTool(defaultRoot = "/workspace"): ToolDefinition {
+  const progress = createSearchProgress();
   return {
     capability: grepCapability,
     readOnly: true,
@@ -257,7 +271,7 @@ export function createGrepTool(defaultRoot = "/workspace"): ToolDefinition {
     async execute(input, ctx): Promise<ToolExecOutcome> {
       try {
         const output = await searchWorkspace(ctx.kernel, input, {
-          defaultRoot, signal: ctx.abortSignal, idempotencyKey: ctx.idempotencyKey, onStart: ctx.onStart,
+          defaultRoot, progress: progress(ctx), signal: ctx.abortSignal, idempotencyKey: ctx.idempotencyKey, onStart: ctx.onStart,
         });
         return { kind: "done", ok: true, output };
       } catch (err) {

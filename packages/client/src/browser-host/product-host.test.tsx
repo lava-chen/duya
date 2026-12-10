@@ -4,7 +4,11 @@ import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-li
 import { afterEach, expect, it, vi } from "vitest";
 import { ProductHost } from "./product-host";
 
-afterEach(() => { cleanup(); localStorage.clear(); vi.unstubAllGlobals(); });
+afterEach(() => {
+  cleanup(); localStorage.clear(); vi.unstubAllGlobals();
+  Reflect.deleteProperty(HTMLDialogElement.prototype, "showModal");
+  Reflect.deleteProperty(HTMLDialogElement.prototype, "close");
+});
 
 it("mounts only one Plugin Hub in settings, including from the Harness switcher", async () => {
   vi.stubGlobal("matchMedia", vi.fn(() => ({ matches: false, addEventListener() {}, removeEventListener() {} })));
@@ -88,4 +92,30 @@ it("opens selected plug-in settings without switching workbenches and persists i
   fireEvent.click(screen.getByRole("button", { name: "Back to plug-ins" }));
   expect(screen.getByRole("heading", { name: "Plugin Hub" })).toBeTruthy();
   expect(screen.queryByText("Notebook preferences")).toBeNull();
+});
+
+it.each([true, false])("permits connector account UI for an attached local Kernel, not a remote one (%s)", async local => {
+  vi.stubGlobal("matchMedia", vi.fn(() => ({ matches: false, addEventListener() {}, removeEventListener() {} })));
+  const prototype = HTMLDialogElement.prototype;
+  for (const [method, open] of [["showModal", true], ["close", false]] as const) {
+    Object.defineProperty(prototype, method, { configurable: true, value(this: HTMLDialogElement) { this.open = open; } });
+  }
+  const call = vi.fn(async (operation: string) => operation === "resources.list" ? { resources: [] }
+    : operation === "config.plugins.preferences" ? { disabled: [] } : []);
+  const list = vi.fn().mockResolvedValue({ presets: [{ id: "github", name: "GitHub", browserLogin: true }], accounts: [] });
+  const connectAccount = vi.fn().mockResolvedValue(undefined);
+  render(<ProductHost target="desktop" connect={async () => ({
+    mode: "external", address: "fixture", canManageLocalConnectors: local, kernel: { call, close: vi.fn() } as never,
+  })} bridge={{ openExternal: vi.fn() }}
+    remoteMcp={{ list, connect: connectAccount, reconnect: vi.fn(), disconnect: vi.fn() }} />);
+  fireEvent.click(await screen.findByRole("button", { name: "MCP", exact: true }));
+  if (!local) {
+    expect(await screen.findByText("Connect tools with MCP")).toBeVisible();
+    expect(list).not.toHaveBeenCalled();
+    expect(screen.queryByRole("button", { name: "Manage GitHub connector" })).not.toBeInTheDocument();
+    return;
+  }
+  fireEvent.click(await screen.findByRole("button", { name: "Manage GitHub connector" }));
+  fireEvent.click(await screen.findByRole("button", { name: "Connect GitHub" }));
+  await waitFor(() => expect(connectAccount).toHaveBeenCalledWith({ preset: "github", label: "GitHub" }));
 });

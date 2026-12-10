@@ -1,4 +1,3 @@
-import { isSessionRunning } from "@duya/agent-coding/presentation";
 import { type CreateSessionInput, type SessionSummary } from "@duya/client";
 import { type DuyaSessionClient, type OpenSessionHandle } from "../../agent-session.js";
 
@@ -115,9 +114,12 @@ export class SessionHub {
   private isKeepalive(actorId: string, entry: ManagedSessionEntry): boolean {
     if (actorId === this.activeActorId) return true;
     if (this.pinned.has(actorId)) return true;
-    const snap = entry.handle.store.getSnapshot();
-    if (isSessionRunning(snap)) return true;
-    if ((snap as { pendingInteraction?: unknown }).pendingInteraction != null) return true;
+    // The agent declares what "running" and "awaiting interaction" mean, so the
+    // hub never has to interpret an agent's turn-state entry kinds.
+    const activity = entry.handle.store.activity?.();
+    if (activity === "running" || activity === "waiting") return true;
+    if (entry.handle.store.keepAlive?.()) return true;
+    if ((entry.handle.store.pendingInteractions?.().length ?? 0) > 0) return true;
     return false;
   }
 

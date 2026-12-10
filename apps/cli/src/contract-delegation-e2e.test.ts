@@ -372,6 +372,7 @@ describe.skipIf(!kerneldExists || !cliExists)("Coordinator -> Coding cross-proce
       "Duya runtime contract delegation verified\n",
     );
     writeMinimalCoordinatorPlugin(dataDir);
+    fs.writeFileSync(path.join(dataDir, "plugins.json"), JSON.stringify({ trusted: ["fixture:coordinator"] }));
 
     mockServer = http.createServer(async (req, res) => {
       if (req.method !== "POST" || req.url !== "/v1/chat/completions") {
@@ -466,7 +467,7 @@ describe.skipIf(!kerneldExists || !cliExists)("Coordinator -> Coding cross-proce
   it(
     "delegates from a minimal Coordinator to a real Coding Actor and enforces Kernel slot ceilings and anti-bypass",
     async () => {
-      const dist = resolveCliDistribution("auto-approve", { dataDir });
+      const dist = await resolveCliDistribution("auto-approve", { dataDir });
       expect(dist.contractResolution.diagnostics).toEqual([]);
       expect(dist.harnesses.map((h) => h.name)).toEqual([
         "duya-coding",

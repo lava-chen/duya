@@ -1,3 +1,7 @@
+import { createCodeModeExtension } from "./extensions/code-mode/index.js";
+import type { CodeModeLimits } from "./extensions/code-mode/types.js";
+import { createCodingTools } from "./tools/index.js";
+import { conversationHistoryProjection } from "./tools/conversation-history.js";
 import { codingMentionResolvers } from "./mentions/index.js";
 export type { CodingMentionResolver } from "./mentions/index.js";
 import {
@@ -22,6 +26,7 @@ import {
   DEFAULT_SKILLS_DIRS,
   type McpExtensionOptions,
 } from "./kits/index.js";
+import { loadDisabledSkillPaths, SKILL_PREFERENCES_MOUNT } from "./kits/skills.js";
 import { resolveProfileBudget } from "./context/budget.js";
 import { runCodingCompaction } from "./context/compaction.js";
 import {
@@ -55,6 +60,7 @@ import { codingPermissionCommand } from "../permissions.js";
 
 export * from "../protocol.js";
 export { MODEL_REQUEST, rebuildModelRequest, type DurableModelRequest } from "./context/durable-request.js";
+export { createConversationHistoryTool } from "./tools/conversation-history.js";
 export { createPlanExtension } from "./extensions/plan.js";
 export { createCodingTools, type CodingToolsOptions } from "./tools/index.js";
 export { RolePolicies, buildRoleGrants, defaultRolePolicies, type RolePolicy, type RoleRule } from "./subagents/roles.js";
@@ -128,6 +134,9 @@ export interface CodingAgentOptions extends CodingActorOptions {
   idleParkMs?: number;
   /** Discover Kernel-granted MCP capabilities. Default true. */
   enableMcp?: boolean;
+  /** Built-in read-only Code Mode is enabled for standard Coding sessions by default. */
+  enableCodeMode?: boolean;
+  codeModeLimits?: Partial<CodeModeLimits>;
   enableMcpInstall?: boolean;
   mcpOptions?: McpExtensionOptions;
   /** Mount `todo` extension (`todo_write`). Default true. */
@@ -185,25 +194,13 @@ export async function createCodingAgentDefinition(
     options.outputLimit?.artifactDir || options.outputLimit?.offloadDir || workspaceCwd === "/workspace"
       ? options.outputLimit
       : { ...options.outputLimit, artifactDir: `${workspaceCwd}/.duya/artifacts` };
-  const discoverSkills = async (fs: typeof ctx.fs) => {
-    const disabledSkillPaths = new Set<string>();
-    if (ctx.mounts.some(mount => mount.mode === "read_only" && mount.virtual_path === "/agent/skill-preferences")) {
-      const raw = await fs.readText("/agent/skill-preferences/disabled.json").catch(() => undefined);
-      if (raw) {
-        try {
-          const entries: unknown = JSON.parse(raw);
-          if (Array.isArray(entries) && entries.length <= 256) for (const id of entries) {
-            if (typeof id !== "string") continue;
-            const match = /^(personal|[a-z0-9-]+\.[a-z0-9-]+)\/([\p{L}\p{N}_][\p{L}\p{N}_. -]{0,127})$/u.exec(id);
-            if (!match) continue;
-            const base = match[1] === "personal" ? "/agent/personal-skills" : `/agent/marketplace/${match[1]}/skills`;
-            disabledSkillPaths.add(`${base}/${match[2]}/SKILL.md`);
-          }
-        } catch { /* Ignore malformed local preferences. */ }
-      }
-    }
-    return loadSkills(fs, [...(skillDirs ?? DEFAULT_SKILLS_DIRS), ...(personalSkills ? ["/agent/personal-skills"] : []), ...marketSkillDirs], disabledSkillPaths);
-  };
+  const hasSkillPreferences = ctx.mounts.some(mount =>
+    mount.mode === "read_only" && mount.virtual_path === SKILL_PREFERENCES_MOUNT);
+  const discoverSkills = async (fs: typeof ctx.fs) => loadSkills(
+    fs,
+    [...(skillDirs ?? DEFAULT_SKILLS_DIRS), ...(personalSkills ? ["/agent/personal-skills"] : []), ...marketSkillDirs],
+    hasSkillPreferences ? await loadDisabledSkillPaths(fs) : undefined,
+  );
 
   const mcpExt = options.enableMcp !== false
     ? await createMcpExtension<CodingControlState>(ctx.resources, options.mcpOptions)
@@ -245,7 +242,11 @@ export async function createCodingAgentDefinition(
         }
       : undefined;
 
+  const codeModeTools = !options.adapter && !options.tools && options.enableCodeMode !== false
+    ? createCodingTools({ defaultCwd: workspaceCwd, includeSearchTools: options.includeSearchTools })
+    : undefined;
   const extensions: HarnessExtension<CodingControlState>[] = [
+    ...(codeModeTools ? [createCodeModeExtension(codeModeTools, options.codeModeLimits)] : []),
     ...(!options.adapter ? [createPlanExtension(), createGoalExtension()] : []),
     ...(enableTodo ? [createTodoExtension<CodingControlState>(options.todoOptions)] : []),
     ...(enableQuestion ? [createQuestionExtension<CodingControlState>(options.questionOptions)] : []),
@@ -260,6 +261,7 @@ export async function createCodingAgentDefinition(
     traits: [...(options.adapter?.identity?.traits ?? CODING_TRAITS)],
     strategy: createCodingActor({
       ...options,
+      ...(codeModeTools ? { tools: codeModeTools } : {}),
       defaultCwd: workspaceCwd,
       mentionResolvers: [...codingMentionResolvers(rt => discoverSkills(rt.fs), mcpExt !== null, options.mcpOptions), ...(options.mentionResolvers ?? [])],
       ...(resolvedOutputLimit ? { outputLimit: resolvedOutputLimit } : {}),
@@ -333,7 +335,7 @@ export async function createCodingAgentDefinition(
         await discardStagedCompaction(rt);
         const entries = await rt.readEntries({ stopAtEntryId: rt.state.compactionAnchorId ?? rt.baseEntryId ?? null });
         const policy = await resolveProfileBudget(rt.resources, rt.state.modelProfile, options.compaction);
-        const anchor = await runCodingCompaction(rt, entries, { policy });
+        const anchor = await runCodingCompaction(rt, entries, { policy, projection: conversationHistoryProjection(rt) });
         return anchor ? "Coding context compacted" : "No conversation to compact";
       },
     }],
