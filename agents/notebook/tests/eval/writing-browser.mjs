@@ -239,8 +239,11 @@ try {
     await page.keyboard.press("Escape");
     await notes.waitFor({ state: "detached" });
 
+    const callsBeforeSwitch = await page.evaluate(() => window.fixture.auditRequests);
     await button("Links").click();
     await page.getByRole("tab", { name: "Links" }).waitFor();
+    assert.equal(await button("Notebook 模型").getAttribute("aria-pressed"), "true");
+    assert.equal(await page.evaluate(() => window.fixture.auditRequests), callsBeforeSwitch);
     const localLink = page.locator(".cm-live-link").filter({ hasText: "打开参考" });
     await localLink.click();
     assert((await page.locator(".cm-content").innerText()).includes("(Reference.md#参考)"));
@@ -269,6 +272,13 @@ try {
     await page.getByRole("tab", { name: "Draft", exact: true }).waitFor({ state: "detached" });
     await button("Draft").click();
     await page.waitForFunction(() => window.fixture.source() === "# 外部更新\n");
+    await page.reload();
+    await page.getByRole("tab", { name: "Draft" }).waitFor();
+    await page.waitForFunction(() => document.querySelector('button[aria-label="Notebook 模型"]')?.getAttribute("aria-pressed") === "true");
+    assert.equal(await page.evaluate(() => window.fixture.auditRequests), 0);
+    await button("Notebook 模型").click();
+    await page.getByRole("dialog", { name: "Notebook AI" }).getByRole("button", { name: "关闭 AI" }).click();
+    assert.equal(await button("Notebook 模型").getAttribute("aria-pressed"), "false");
     assert.deepEqual(pageErrors, []);
     console.log(`OK ${theme}: folder → IME → local check → tab → restore correction → save → reload → preview → conflict → opt-in auto-save → delayed model / IME → links`);
     await context.close();

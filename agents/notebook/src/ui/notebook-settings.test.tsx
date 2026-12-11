@@ -123,8 +123,12 @@ describe("Notebook model preferences", () => {
     expect(createSession).not.toHaveBeenCalled();
   });
 
-  it("restores consent only for the previously approved note and exact account route", async () => {
+  it("restores a global AI choice across notes and vaults without sending content on open", async () => {
     localStorage.setItem("duya.notebook.recent-folder.v1", JSON.stringify({ folder: "/vault", note: "First.md" }));
+    localStorage.setItem("duya.notebook.note-ai.v1", JSON.stringify([{
+      scope: JSON.stringify(["vault", "First.md"]), selection: { fast: "proof", slow: "proof" },
+      fastRoute: JSON.stringify(["openai", "local", "proof", null]), slowRoute: JSON.stringify(["openai", "local", "proof", null]),
+    }]));
     const { host } = fixture();
     const models = await host.config!.models();
     const send = vi.fn(async () => {});
@@ -134,7 +138,8 @@ describe("Notebook model preferences", () => {
       config: { ...host.config!, models: () => listModels() },
       bridge: { ...host.bridge, chooseDirectory: vi.fn(async () => "/vault") },
       sessions: { withPresentation: () => ({
-        listSessionSummaries: async () => [{ actorId: "vault", protocol: "duya.notebook/v1", title: "Notebook folder vault (files v1)", workspace: "/vault", status: "IDLE" }],
+        listSessionSummaries: async () => [{ actorId: "vault", protocol: "duya.notebook/v1", title: "Notebook folder vault (files v1)", workspace: "/vault", status: "IDLE" },
+          { actorId: "other-vault", protocol: "duya.notebook/v1", title: "Notebook folder vault (files v1)", workspace: "/other-vault", status: "IDLE" }],
         createSession: vi.fn(async () => ({ actor_id: "writing" })),
         openSession: vi.fn(async () => ({ send, close: async () => {}, store: { subscribe: () => () => {} } })),
         readWorkspaceFile: vi.fn(async () => "Local note"),
@@ -153,12 +158,14 @@ describe("Notebook model preferences", () => {
     await vi.waitFor(() => expect(ai.getAttribute("aria-pressed")).toBe("true"));
     fireEvent.click(screen.getByRole("button", { name: "Other" }));
     await screen.findByRole("tab", { name: "Other" });
-    expect(ai.getAttribute("aria-pressed")).toBe("false");
+    expect(ai.getAttribute("aria-pressed")).toBe("true");
     fireEvent.click(screen.getByRole("tab", { name: "First" }));
     await vi.waitFor(() => expect(ai.getAttribute("aria-pressed")).toBe("true"));
     expect(send).not.toHaveBeenCalled();
     first.unmount();
+    localStorage.setItem("duya.notebook.folder-history.v1", JSON.stringify([{ folder: "/other-vault", note: "Other.md" }]));
     const restarted = render(<NotebookView host={local} />);
+    await screen.findByRole("tab", { name: "Other" });
     const resumed = await screen.findByRole("button", { name: "Notebook 模型" });
     await vi.waitFor(() => expect(resumed.getAttribute("aria-pressed")).toBe("true"));
     expect(send).not.toHaveBeenCalled();
@@ -170,6 +177,15 @@ describe("Notebook model preferences", () => {
     const changed = await screen.findByRole("button", { name: "Notebook 模型" });
     expect(changed.getAttribute("aria-pressed")).toBe("false");
     expect(send).not.toHaveBeenCalled();
+    cleanup();
+    listModels = originalRoutes;
+    render(<NotebookView host={local} />);
+    const again = await screen.findByRole("button", { name: "Notebook 模型" });
+    await vi.waitFor(() => expect(again.getAttribute("aria-pressed")).toBe("true"));
+    fireEvent.click(again);
+    fireEvent.click(within(screen.getByRole("dialog", { name: "Notebook AI" })).getByRole("button", { name: "关闭 AI" }));
+    expect(again.getAttribute("aria-pressed")).toBe("false");
+    expect(localStorage.getItem("duya.notebook.ai-consent.v1")).toBeNull();
   });
 
   it("reports missing or failed model discovery, and lets users retry without opening a session", async () => {

@@ -27,7 +27,7 @@ import {
   type NotebookSessionProjection,
 } from "../presentation.js";
 import type { MarginSuggestion, NeuralAuditEvent, NotebookNote, WritingMemory } from "../protocol.js";
-import { NotebookModelSelectionPanel, rememberNoteModelConsent, restoreNoteModelConsent } from "./model-selection.js";
+import { NotebookModelSelectionPanel, rememberNotebookAiConsent, restoreNotebookAiConsent } from "./model-selection.js";
 import { notebookModelGrants, type NotebookModelSelection } from "../engine/notebook-model.js";
 import { FAST_AUDIT_TIMEOUT_MS, FAST_DEBOUNCE_MS, canReviewWholeNote, hasReviewBudget } from "../engine/review-policy.js";
 import { runTierZero } from "../engine/tier-zero.js";
@@ -136,7 +136,6 @@ export function NotebookView({ host }: { host: HostContext }) {
   const [personalIme] = useState(() => ({ current: loadPersonalIme() }));
   const [confirmModel, setConfirmModel] = useState(false);
   const [showMoreSuggestions, setShowMoreSuggestions] = useState(false);
-  const [modelDocId, setModelDocId] = useState<string>();
   const [modelSelection, setModelSelection] = useState<NotebookModelSelection>();
   const [modelState, setModelState] = useState<"off" | "connecting" | "ready" | "unavailable">("off");
   const [marginOpen, setMarginOpen] = useState(false);
@@ -268,22 +267,20 @@ export function NotebookView({ host }: { host: HostContext }) {
   }, []);
 
   const noteId = activeNote?.id;
-  const noteScope = vault && activeNote?.path ? JSON.stringify([vault.actorId, activeNote.path]) : undefined;
-  const modelScope = noteScope ?? noteId;
   const modelPickerConfig = host.canCreateLocalSessions ? host.config : undefined;
-  const modelEnabled = Boolean(modelScope && modelDocId === modelScope && consentedClient === sessionClient);
+  const notebookAiEnabled = consentedClient === sessionClient;
+  const modelEnabled = Boolean(noteId && notebookAiEnabled);
   useEffect(() => {
-    if (!noteScope || !modelPickerConfig || confirmModel || modelEnabled) return;
+    if (!modelPickerConfig || confirmModel || notebookAiEnabled) return;
     let live = true;
-    // A remembered consent may restore the same route, but opening the note itself sends no text.
-    void restoreNoteModelConsent(modelPickerConfig, noteScope, () => live).then(restored => {
+    // Restore only the globally approved route. Opening a document does not send text.
+    void restoreNotebookAiConsent(modelPickerConfig, () => live).then(restored => {
       if (!live || !restored) return;
       setModelSelection(restored);
       setConsentedClient(sessionClient);
-      setModelDocId(noteScope);
     }).catch(() => { /* Disconnected or changed models require a fresh choice. */ });
     return () => { live = false; };
-  }, [noteScope, modelPickerConfig, sessionClient, confirmModel, modelEnabled]);
+  }, [modelPickerConfig, sessionClient, confirmModel, notebookAiEnabled]);
   const noteTitle = useRef("");
   noteTitle.current = activeNote?.title ?? "";
 
@@ -745,8 +742,7 @@ export function NotebookView({ host }: { host: HostContext }) {
     setActiveNoteId(restored?.id ?? "");
     setLinkedHeading(undefined);
     setConfirmModel(false);
-    setModelDocId(undefined);
-    // Old active state and per-note consent are not carried across workspaces.
+    // Reset the editor view; the Notebook AI setting applies across vaults.
     setReading(false);
     const nextRecent = restored?.path ?? (!restoreNote ? rememberedVault?.note : undefined);
     const remembered = { folder: target.path, ...(nextRecent && { note: nextRecent }),
@@ -1120,8 +1116,7 @@ export function NotebookView({ host }: { host: HostContext }) {
       await changeVaultFile(sessionClient, target, path, action, next);
       if (vaultScope.current !== vault) return;
       if (target !== vault) { vaultScope.current = target; setVault(target); }
-      rememberNoteModelConsent(JSON.stringify([vault.actorId, path]));
-      if (path === activeNoteId) disableModel();
+      if (path === activeNoteId) cancelAudits();
       if (next) {
         // Update the open tab and its on-disk baseline without reopening or losing other drafts.
         const moveKey = <T,>(map: Map<string, T>) => {
@@ -1336,17 +1331,17 @@ export function NotebookView({ host }: { host: HostContext }) {
       : (zh ? "已保存" : "Saved"));
   const readingLabel = reading ? (zh ? "编辑" : "Edit") : (zh ? "阅读预览" : "Reading view");
   const modelToggleLabel = modelPickerConfig ? (zh ? "Notebook 模型" : "Notebook model")
-    : modelEnabled ? (zh ? "关闭 AI" : "Turn off AI") : (zh ? "启用 AI" : "Enable AI");
+    : notebookAiEnabled ? (zh ? "关闭 AI" : "Turn off AI") : (zh ? "启用 AI" : "Enable AI");
   const disableModel = () => {
-    if (noteScope) rememberNoteModelConsent(noteScope);
+    rememberNotebookAiConsent();
+    setConsentedClient(undefined);
     cancelAudits();
     handleRef.current = null;
-    setModelDocId(undefined);
     setMarginSuggestions([]);
     setConfirmModel(false);
   };
   const Toolbar = legacy ? "header" : "div";
-  const topBar = (!host.sidebar || activeNote) && (
+  const topBar = (!host.sidebar || activeNote || modelPickerConfig) && (
         <Toolbar className={styles.topBar} data-inline={!legacy}>
           <div className={styles.topBarLeft}>
             {!host.sidebar && <button
@@ -1396,16 +1391,16 @@ export function NotebookView({ host }: { host: HostContext }) {
               }}>
               {reading ? <Pencil size={15} /> : <BookOpen size={15} />}
             </button>}
-            {activeNote && <><Button className={styles.aiTrigger} aria-pressed={modelEnabled}
+            <Button className={styles.aiTrigger} aria-pressed={notebookAiEnabled}
               aria-label={modelToggleLabel} aria-haspopup="dialog" aria-expanded={confirmModel}
-              title={modelEnabled ? (zh ? "AI 已开启" : "AI on") : (zh ? "AI 未开启" : "AI off")}
+              title={notebookAiEnabled ? (zh ? "AI 已开启" : "AI on") : (zh ? "AI 未开启" : "AI off")}
               onClick={() => setConfirmModel(true)}>
               <Sparkles size={15} aria-hidden="true" /><span>AI</span>
               <span className={styles.aiTriggerState} aria-hidden="true">
-                {modelEnabled ? (zh ? "开启" : "On") : (zh ? "关闭" : "Off")}
+                {notebookAiEnabled ? (zh ? "开启" : "On") : (zh ? "关闭" : "Off")}
               </span>
             </Button>
-            {(legacy || modelEnabled) && <div className={styles.ambientStatus} title={modelState === "unavailable"
+            {activeNote && <>{(legacy || modelEnabled) && <div className={styles.ambientStatus} title={modelState === "unavailable"
               ? (zh ? "检查所选模型与 Kernel 的模型服务" : "Check the selected model and the Kernel model provider")
               : statusLabel}>
               <span
@@ -1519,18 +1514,17 @@ export function NotebookView({ host }: { host: HostContext }) {
         </div>}
         {legacy && topBar}
 
-        {confirmModel && noteId && <NotebookModelSelectionPanel key={noteId} config={modelPickerConfig}
-          current={modelEnabled ? modelSelection : undefined} active={modelEnabled} zh={zh} onDisable={disableModel}
+        {confirmModel && <NotebookModelSelectionPanel config={modelPickerConfig}
+          current={notebookAiEnabled ? modelSelection : undefined} active={notebookAiEnabled} zh={zh} onDisable={disableModel}
           onDismiss={() => setConfirmModel(false)} onApply={(models, consent) => {
-            if (noteScope && consent) rememberNoteModelConsent(noteScope, consent);
+            if (consent) rememberNotebookAiConsent(consent);
             setConfirmModel(false);
-            if (modelEnabled && models?.fast === modelSelection?.fast && models?.slow === modelSelection?.slow) return;
+            if (notebookAiEnabled && models?.fast === modelSelection?.fast && models?.slow === modelSelection?.slow) return;
             cancelAudits();
             handleRef.current = null;
             setMarginSuggestions([]);
             setModelSelection(models);
             setConsentedClient(sessionClient);
-            setModelDocId(modelScope);
           }} />}
 
         {fileMenu && <ContextMenu label={zh ? "笔记文件操作" : "Note file actions"} {...fileMenu} onClose={() => setFileMenu(undefined)}>

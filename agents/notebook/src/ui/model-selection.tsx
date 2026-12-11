@@ -83,29 +83,28 @@ async function resolveOption(config: HostConfigPort, option: ModelOption, prefer
   return id;
 }
 
-const noteConsentKey = "duya.notebook.note-ai.v1";
-export type NoteModelConsent = { selection: NotebookModelSelection; fastRoute: string; slowRoute: string };
-type SavedConsent = NoteModelConsent & { scope: string };
+// Do not migrate the old per-note grants into a global grant.
+const notebookAiConsentKey = "duya.notebook.ai-consent.v1";
+export type NotebookAiConsent = { selection: NotebookModelSelection; fastRoute: string; slowRoute: string };
 
-function savedConsents(): SavedConsent[] {
+function savedNotebookAiConsent(): NotebookAiConsent | undefined {
   try {
-    const saved: unknown = JSON.parse(localStorage.getItem(noteConsentKey) ?? "[]");
-    return Array.isArray(saved) ? saved.slice(0, 64).filter(entry =>
-      typeof entry?.scope === "string" && typeof entry.fastRoute === "string" && typeof entry.slowRoute === "string" &&
-      NotebookModelProfileIdSchema.safeParse(entry.selection?.fast).success &&
-      NotebookModelProfileIdSchema.safeParse(entry.selection?.slow).success) : [];
-  } catch { return []; }
+    const saved = JSON.parse(localStorage.getItem(notebookAiConsentKey) ?? "null");
+    if (typeof saved?.fastRoute === "string" && typeof saved?.slowRoute === "string" &&
+        NotebookModelProfileIdSchema.safeParse(saved.selection?.fast).success &&
+        NotebookModelProfileIdSchema.safeParse(saved.selection?.slow).success) return saved;
+  } catch { /* No saved consent. */ }
 }
 
-export function rememberNoteModelConsent(scope: string, consent?: NoteModelConsent) {
+export function rememberNotebookAiConsent(consent?: NotebookAiConsent) {
   try {
-    const rest = savedConsents().filter(value => value.scope !== scope);
-    localStorage.setItem(noteConsentKey, JSON.stringify((consent ? [{ scope, ...consent }, ...rest] : rest).slice(0, 64)));
+    if (consent) localStorage.setItem(notebookAiConsentKey, JSON.stringify(consent));
+    else localStorage.removeItem(notebookAiConsentKey);
   } catch { /* Browsing without local storage keeps only the current choice. */ }
 }
 
-export async function restoreNoteModelConsent(config: HostConfigPort, scope: string, live: () => boolean) {
-  const saved = savedConsents().find(entry => entry.scope === scope);
+export async function restoreNotebookAiConsent(config: HostConfigPort, live: () => boolean) {
+  const saved = savedNotebookAiConsent();
   if (!saved) return;
   const models = await config.models();
   const options = available(models, Boolean(config.activateModel));
@@ -113,9 +112,8 @@ export async function restoreNoteModelConsent(config: HostConfigPort, scope: str
     options.find(option => option.profileIds.includes(id) && routeKey(option.route) === route);
   const fast = match(saved.selection.fast, saved.fastRoute);
   const slow = match(saved.selection.slow, saved.slowRoute);
-  if (!fast || !slow || !live()) return;
-  const unchanged = () => live() && savedConsents().some(entry =>
-    entry.scope === scope && JSON.stringify(entry) === JSON.stringify(saved));
+  const unchanged = () => live() && JSON.stringify(savedNotebookAiConsent()) === JSON.stringify(saved);
+  if (!fast || !slow || !unchanged()) return;
   if (await resolveOption(config, fast, saved.selection.fast) !== saved.selection.fast || !unchanged()) return;
   if (saved.selection.slow !== saved.selection.fast && await resolveOption(config, slow, saved.selection.slow) !== saved.selection.slow) return;
   if (unchanged()) return saved.selection;
@@ -233,7 +231,7 @@ export function NotebookModelSelectionPanel({ config, current, active, zh, onApp
   current?: NotebookModelSelection;
   active: boolean;
   zh: boolean;
-  onApply(models?: NotebookModelSelection, consent?: NoteModelConsent): void;
+  onApply(models?: NotebookModelSelection, consent?: NotebookAiConsent): void;
   onDismiss(): void;
   onDisable(): void;
 }) {
@@ -251,7 +249,7 @@ export function NotebookModelSelectionPanel({ config, current, active, zh, onApp
     if (!config) { onApply(); return; }
     if (!selection) return;
     setApplyFailed(false);
-    let result: NoteModelConsent;
+    let result: NotebookAiConsent;
     try { result = await resolve(); } catch { setApplyFailed(true); return; }
     try { storeChoice(result.selection); } catch { /* Optional preference. */ }
     onApply(result.selection, result);
@@ -279,7 +277,7 @@ export function NotebookModelSelectionPanel({ config, current, active, zh, onApp
         </details>
       </>}
     </>}
-    <p>{t("快校会发送已完成的段落和少量邻文；主动全文审阅可能发送整篇笔记。此选择只对当前笔记生效，换模型或关闭 AI 可随时调整。", "Proofreading sends completed blocks and a little context. A full review you request may send the entire note. This choice applies to the current note only and can be changed at any time.")}</p>
+    <p>{t("快校会发送已完成的段落和少量邻文；主动全文审阅可能发送整篇笔记。开启后，Notebook 中所有笔记库的 Markdown 都会沿用此设置，直到你关闭 AI。打开笔记本身不会发送内容。", "Proofreading sends completed blocks and a little context. A full review you request may send the entire note. This enables AI for Markdown notes across all vaults opened in Notebook until you turn it off. Opening a note alone sends no content.")}</p>
     {applyFailed && <p role="alert">{t("无法启用所选模型。请检查模型设置后重试。", "Could not activate the selected model. Check model settings and retry.")}</p>}
   </Dialog>;
 }
