@@ -34,3 +34,4 @@ await build({
 await build({ ...config, entryPoints: { preload: "src/preload/index.ts" } });
 
 await copyFile(path.resolve(appRoot, "../../agents/coding/dist/engine/isolated.bundle.gz"), path.join(outdir, "coding-isolated.gz"));
+await copyFile(path.resolve(appRoot, "../../agents/dreaming/dist/reflect-worker.bundle.mjs"), path.join(outdir, "reflect-worker.mjs"));

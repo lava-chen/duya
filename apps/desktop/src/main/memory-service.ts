@@ -1,6 +1,6 @@
 import { constants, openSync, closeSync, fstatSync, readFileSync, lstatSync, mkdirSync, realpathSync } from "node:fs";
 import { isAbsolute, join, relative, sep } from "node:path";
-import { createHash } from "node:crypto";
+import { randomUUID, createHash } from "node:crypto";
 import manifest from "@duya/agent-dreaming/duya-plugin.json";
 import codingManifest from "@duya/agent-coding/duya-plugin.json";
 import { isolatedCodingSpec } from "@duya/agent-coding/isolation";
@@ -11,10 +11,16 @@ import { scopedStoreId, type MemoryScope } from "@duya/agent-dreaming/scope";
 import { InfrastructureServices } from "@duya/plugin/node";
 import { buildAgentSessionGrants, parsePluginManifest, resolveContractBindings, toKernelContractSlots } from "@duya/plugin";
 import type { CreateSessionInput } from "@duya/plugin/session";
-import { ensureLocalHost, type LocalHostHandle } from "@duya/client/host";
+import { ensureLocalHost, resolveDreamModel, mountApprovedDreamModel, type LocalHostHandle } from "@duya/client/host";
 import { createLocalWorkspaceBinding } from "@duya/client";
 import type { JsonValue } from "@duya-ai/protocol";
 import type { createKernelHost } from "./kernel-host";
+
+import { codingEvidenceProjection } from "@duya/agent-coding/session-evidence";
+import { memoryEvidence, type Admission } from "./memory-evidence";
+import { checkAutoDream } from "@duya/agent-dreaming/auto-scheduler";
+import { destinationApproval, parseAutoDreamPolicy } from "@duya/agent-dreaming/auto-policy";
+import { reflectionModelPrefix } from "@duya/agent-dreaming/reflect-runtime";
 
 const record = (value: unknown): Record<string, unknown> =>
   value && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : {};
@@ -100,6 +106,92 @@ export function desktopPluginServices(kernel: ReturnType<typeof createKernelHost
   }
   const config = () => readPreferences(data());
   const active = () => !disabled(config()).includes(providerManifest.id);
+  const projection = new Map([[consumer.id, codingEvidenceProjection]]);
+  const admissionDirectory = () => join(root(), "sessions");
+  function evidence() {
+    createPrivateDirectory(root());
+    createPrivateDirectory(admissionDirectory());
+    return memoryEvidence(admissionDirectory(), row => {
+      const prefs = config(), selection = memoryAuth(prefs, row.harness);
+      let canonical: string;
+      try { canonical = realpathSync(row.workspace); } catch { return false; }
+      return !disabled(prefs).some(id => id === providerManifest.id || id === row.harness) &&
+        settings(prefs, row.harness).revision === row.revision && selection.enabled === true &&
+        selection.providerId === providerManifest.id && selection.contribute === true && selection.workspace === row.workspace &&
+        canonical === row.workspace;
+    }, projection);
+  }
+  const reflection = (prefs = config()) => record(record(settings(prefs, providerManifest.id).value).reflection);
+  function policy(scopeId: string, prefs = config()) {
+    const opts = reflection(prefs);
+    return parseAutoDreamPolicy({
+      enabled: opts.automatic === true, model_profile: opts.modelProfile || undefined,
+      min_idle_hours: 1 / 60, min_new_sessions: 1, min_interval_hours: opts.intervalHours ?? 24,
+      egress_policy: "approved_destination", destination_approval: record(opts.destinations)[scopeId],
+    });
+  }
+  let autoJob: Promise<void> | undefined;
+  let autoStop = new AbortController();
+  let autoTimer: NodeJS.Timeout | undefined;
+  async function runScope(next: LocalHostHandle, path: string, scope: MemoryScope, explicit = false) {
+    const source = evidence();
+    const current = store(scope);
+    const prefs = config();
+    const selected = policy(current.projectId, prefs);
+    const used = new Set<Admission>();
+    const hostPolicy = () => active() && !autoStop.signal.aborted &&
+      settings(config(), providerManifest.id).revision === settings(prefs, providerManifest.id).revision &&
+      [...used].every(row => source.current(row));
+    if (!source.sources(path).length) return;
+    if (!explicit && (!selected.enabled || Date.now() < current.autoDream.status(Date.now(), selected).next_check_ms)) return;
+    const health = await next.client.health();
+    let route: Awaited<ReturnType<typeof resolveDreamModel>>;
+    return checkAutoDream(current, selected, {
+      client: next.client, socket: kernel.localSocketPath(), policyCurrent: hostPolicy,
+      async model(id) {
+        if (!health.capabilities?.includes("connection-scoped-providers-v1")) return;
+        route = await resolveDreamModel(next.client, data(), id);
+        return route;
+      },
+      async foregroundBusy() {
+        const rows = await Promise.all(["ACTIVE", "STARTING"].map(status =>
+          next.client.actors.list({ status: status as "ACTIVE" | "STARTING", limit: 100 })));
+        return rows.some(({ actors }) => actors.length >= 100 || actors.some(actor =>
+          record(actor.metadata).protocol !== "duya.dreaming.reflect/v1"));
+      },
+      export: (after, idle, now) => source.export(next.client.actors, path, current.projectId, after, idle, now, used),
+      async cleanup({ actor_id, run_key }) {
+        const direct = actor_id ? (await next.client.actors.get(actor_id)).actor : undefined;
+        const actor = direct ?? (await next.client.actors.list({limit: 100})).actors.find(row => row.root_correlation_id === run_key);
+        if (!actor) return;
+        if (actor.root_correlation_id !== run_key || actor.harness_spec.type !== "template" ||
+            !actor.harness_spec.name.startsWith("duya-reflect-")) throw new Error("Reflection recovery could not verify the job identity.");
+        if (!["FAILED", "TERMINATED"].includes(actor.status)) await next.client.actors.kill(actor.actor_id, "expired reflection lease");
+      },
+      mountModel(lease, authorized) {
+        if (!route) throw new Error("Reflection model is unavailable.");
+        return mountApprovedDreamModel(next.client, data(), reflectionModelPrefix(lease.key), route, authorized);
+      },
+      bundle: () => readFileSync(join(__dirname, "reflect-worker.mjs"), "utf8"),
+      program: nodeExecutable(), retryWaitingMs: 30_000,
+    }, { run: true, explicit, signal: autoStop.signal });
+  }
+  function runBackground() {
+    if (autoJob) return;
+    autoJob = (async () => {
+      if (!active() || reflection().automatic !== true || autoStop.signal.aborted) return;
+      const scopes = [...operatorScopes(true).values()].filter(scope => scope.path);
+      if (!scopes.length) return;
+      const { host: next } = await ensure();
+      let failed = false;
+      for (const { path, scope } of scopes) {
+        try { await runScope(next, path!, scope); } catch { failed = true; }
+      }
+      latestError = failed ? "Background reflection could not complete; see task status." : undefined;
+    })().catch(() => { latestError = "Background reflection could not complete; see task status."; })
+      .finally(() => { autoJob = undefined; });
+  }
+
   const releaseStores = () => { for (const store of openStores.values()) store.close(); openStores.clear(); };
   async function ensure() {
     if (!active()) throw new Error("The selected memory provider is disabled.");
@@ -132,10 +224,10 @@ export function desktopPluginServices(kernel: ReturnType<typeof createKernelHost
         }]]));
         timer = setInterval(() => {
           try {
-            if (!active()) { firstAuthorizedRevision++; void infrastructure?.reconcile([]).catch(() => {
+            if (!active()) { firstAuthorizedRevision++; const job = autoJob; void Promise.resolve(job).then(() => infrastructure?.reconcile([])).catch(() => {
               latestError = "Could not stop the memory provider.";
             }); }
-          } catch { firstAuthorizedRevision++; void infrastructure?.reconcile([]).catch(() => {}); }
+          } catch { firstAuthorizedRevision++; void Promise.resolve(autoJob).then(() => infrastructure?.reconcile([])).catch(() => {}); }
         }, 700);
         timer.unref();
         return next;
@@ -168,7 +260,7 @@ export function desktopPluginServices(kernel: ReturnType<typeof createKernelHost
     if (auth.enabled !== true || typeof auth.providerId !== "string" ||
         disabled(preferences).some(id => id === auth.providerId || id === adapter.id)) return null;
     if (auth.providerId !== providerManifest.id) throw new Error("The selected memory provider is not available in this Host.");
-    if (auth.readPersonal !== true && auth.readWorkspace !== true) return null;
+    if (auth.readPersonal !== true && auth.readWorkspace !== true && auth.contribute !== true) return null;
     const environment = input.environment;
     if (!environment || environment.environment.kind !== "local" ||
         !["workspace", "read_only"].includes(environment.profile) ||
@@ -197,7 +289,8 @@ export function desktopPluginServices(kernel: ReturnType<typeof createKernelHost
       throw new Error("The workspace must not overlap the Host's private data.");
     }
     const boundWorkspace = auth.readWorkspace === true && typeof auth.workspace === "string" && auth.workspace === workspace;
-    if (!boundWorkspace && auth.readPersonal !== true) return null;
+    const contribute = auth.contribute === true && auth.workspace === workspace && projection.has(adapter.id);
+    if (!boundWorkspace && auth.readPersonal !== true && !contribute) return null;
     const revision = settings(preferences, adapter.id).revision;
     const activeGeneration = firstAuthorizedRevision;
     const authorized = () => {
@@ -224,28 +317,45 @@ export function desktopPluginServices(kernel: ReturnType<typeof createKernelHost
         scope, store: store(scope), actions, isAuthorized: authorized,
       }));
       const isolated = isolatedCodingSpec(readFileSync(join(__dirname, "coding-isolated.gz")), { program: nodeExecutable() });
-      const session = await createMemoryContractSession({
+      const grants = buildAgentSessionGrants(adapter, granted).filter(grant =>
+        grant.resource_pattern === "/fs" || grant.resource_pattern.startsWith("/models/")).map(grant =>
+        grant.resource_pattern === "/fs" && mountMode === "read_only" ? { ...grant, actions: ["read", "stat", "readdir"] } : grant);
+      const spawn = (name: string, authorizedGrants: typeof grants, receipt?: unknown) => {
+        if (!authorized()) throw new Error("Memory authorization changed before spawn.");
+        return host.sessions.createSession({
+          harnessSpec: { type: "template", name }, protocol: adapter.agent!.protocol.id,
+          traits: [...adapter.agent!.protocol.traits ?? []],
+          metadata: receipt ? { duya_memory_session: JSON.parse(JSON.stringify(receipt)) as JsonValue } : {},
+          mounts: [{ virtual_path: "/workspace", host_path: workspace, mode: mountMode }],
+          environment, grants: authorizedGrants, idempotencyKey: launchKey,
+        });
+      };
+      async function startContributionOnly() {
+        const template = `duya-memory-${randomUUID()}`;
+        await host.client.harnesses.register(template, isolated);
+        try { return { template, actor: await spawn(template, grants) }; }
+        catch (error) { await host.client.harnesses.unregister(template).catch(() => {}); throw error; }
+      }
+      const session = bindings.length ? await createMemoryContractSession({
         registry: provider.bindings, resource: provider.resource, selection: { providerPluginId: providerManifest.id, slots },
         spec: isolated, environment, protectedPaths: [dataRoot, root()],
-        grants: buildAgentSessionGrants(adapter, granted).filter(grant =>
-          grant.resource_pattern === "/fs" || grant.resource_pattern.startsWith("/models/")).map(grant =>
-          grant.resource_pattern === "/fs" && mountMode === "read_only" ? { ...grant, actions: ["read", "stat", "readdir"] } : grant),
-        bindings,
+        grants, bindings,
         register: (name, spec, slots) => host.client.harnesses.register(name, spec, { contractSlots: slots }),
         unregister: name => host.client.harnesses.unregister(name),
         kill: id => host.client.actors.kill(id),
-        spawn: (name, grants, receipt) => {
-          if (!authorized()) throw new Error("Memory authorization changed before spawn.");
-          // No renderer-provided mount, grant, executable, receipt or environment override crosses this boundary.
-          return host.sessions.createSession({
-            harnessSpec: { type: "template", name }, protocol: adapter.agent!.protocol.id,
-            traits: [...adapter.agent!.protocol.traits ?? []],
-            metadata: { duya_memory_session: JSON.parse(JSON.stringify(receipt)) as JsonValue },
-            mounts: [{ virtual_path: "/workspace", host_path: workspace, mode: mountMode }],
-            environment, grants, idempotencyKey: launchKey,
-          });
-        },
-      });
+        spawn,
+      }) : await startContributionOnly();
+      if (contribute) {
+        try {
+          if (!Number.isSafeInteger(revision) || !authorized()) throw new Error("Invalid contribution authorization revision.");
+          evidence().admission({ actor: session.actor.actor_id, template: session.template, workspace,
+            profile: environmentProfile, harness: adapter.id, revision: revision as number });
+        } catch (error) {
+          await host.client.actors.kill(session.actor.actor_id).catch(() => {});
+          await host.client.harnesses.unregister(session.template).catch(() => {});
+          throw error;
+        }
+      }
       ownedTemplates.add(session.template);
       return session.actor;
     })();
@@ -255,12 +365,12 @@ export function desktopPluginServices(kernel: ReturnType<typeof createKernelHost
     return task;
   }
 
-  function operatorScopes() {
+  function operatorScopes(contributorsOnly = false) {
     const prefs = config();
     const scopes = new Map<string, { path?: string; scope: MemoryScope }>([["personal", { scope: userScope() }]]);
     for (const adapter of adapters.values()) {
       const auth = memoryAuth(prefs, adapter.id);
-      if (auth.enabled !== true || auth.providerId !== providerManifest.id || auth.readWorkspace !== true ||
+      if (auth.enabled !== true || auth.providerId !== providerManifest.id || (contributorsOnly ? auth.contribute !== true : auth.readWorkspace !== true && auth.contribute !== true) ||
           disabled(prefs).includes(adapter.id) || typeof auth.workspace !== "string" || !isAbsolute(auth.workspace)) continue;
       try {
         const path = realpathSync(auth.workspace);
@@ -274,18 +384,92 @@ export function desktopPluginServices(kernel: ReturnType<typeof createKernelHost
   }
 
   return {
+    start() {
+      if (process.platform !== "linux" || autoTimer) return;
+      if (autoStop.signal.aborted) autoStop = new AbortController();
+      autoTimer = setInterval(runBackground, 15000);
+      autoTimer.unref();
+      runBackground();
+    },
+    keepRunning() {
+      try { return active() && reflection().automatic === true; } catch { return false; }
+    },
     createSession,
     async operation(id: unknown, operation: unknown, payload: unknown) {
+      if (typeof id === "string" && operation === "status" && projection.has(id)) {
+        return { sessionEvidence: process.platform === "linux" };
+      }
       if (id !== providerManifest.id) throw new Error("Unknown trusted plug-in service.");
-      if (operation === "status") return { enabled: active(), registered: !!running && active(),
-        automaticSupported: false, error: latestError };
+      if (operation === "status") {
+        const enabled = active();
+        const jobs = enabled && reflection().automatic === true ? [...operatorScopes().values()].filter(scope => scope.path).map(({ path, scope }) => {
+          const current = store(scope);
+          const status = current.autoDream.status(Date.now(), policy(current.projectId));
+          return { path, running: !!status.running, decision: status.last_decision, lastSuccess: status.last_success_ms };
+        }) : [];
+        return { enabled, registered: !!running && enabled, automaticSupported: process.platform === "linux", jobs, error: latestError };
+      }
+      if (operation === "preview-destinations") {
+        const opts = record(payload);
+        if (!active() || typeof opts.profile !== "string") throw new Error("Choose a model profile.");
+        const { host: next } = await ensure();
+        const route = await resolveDreamModel(next.client, data(), opts.profile);
+        if (!route?.available) throw new Error("This model route is not available for background reflection.");
+        const scopes = [...operatorScopes(true).values()].filter(scope => scope.path);
+        if (!scopes.length) throw new Error("Authorize a contributing workspace first.");
+        return { service: route.destination.provider, model: route.destination.model,
+          endpoint: route.destination.endpoint, local: Boolean(route.destination.localService), paths: scopes.map(scope => scope.path),
+          approvals: Object.fromEntries(scopes.map(({ scope }) => {
+            const id = scopedStoreId(scope);
+            return [id, destinationApproval(id, route.destination)];
+          })) };
+      }
       if (!active()) throw new Error("Enable the memory plugin before managing memories.");
       if (operation === "scopes") return [...operatorScopes()].map(([id, value]) => ({ id, path: value.path }));
-      if (!["list", "set-rule", "revoke-entry"].includes(String(operation))) throw new Error("Unknown memory operation.");
+      if (!["list", "set-rule", "revoke-entry", "review", "approve", "reject", "history", "sources", "exclude-source", "preview-source"].includes(String(operation))) throw new Error("Unknown memory operation.");
       const args = record(payload);
       const scope = operatorScopes().get(typeof args.scopeId === "string" ? args.scopeId : "personal");
       if (!scope) throw new Error("The workspace is no longer authorized.");
       const current = store(scope.scope);
+      if (operation === "history") return scope.path ? current.autoDream.history() : [];
+      if (operation === "sources") return scope.path ? evidence().sources(scope.path) : [];
+      if (operation === "exclude-source" && scope.path && typeof args.actor === "string") return evidence().exclude(args.actor, scope.path);
+      if (operation === "review" || operation === "approve" || operation === "reject" || operation === "preview-source") {
+        if (!scope.path) return null;
+        const status = current.autoDream.status(Date.now(), policy(current.projectId));
+        if (typeof status.pending_candidate_id !== "string") return operation === "review" ? { status } : null;
+        if (operation === "reject" && args.candidate_id === status.pending_candidate_id) return current.autoDream.reject(status.pending_candidate_id);
+        const candidate = current.review(status.pending_candidate_id);
+        const allowed = candidate.changes.every(change => change.entry.input_refs.every(ref =>
+          evidence().canReview(ref.session_id, scope.path!)));
+        if (!allowed) {
+          if (operation === "review") return { status, unavailable: true };
+          throw new Error("The candidate's source permission changed.");
+        }
+        if (operation === "review") return { status, candidate };
+        if (operation === "preview-source" && args.candidateId === candidate.candidate_id &&
+            typeof args.sessionId === "string" && typeof args.entryId === "string" &&
+            candidate.changes.some(change => change.entry.evidence_refs.some(ref =>
+              ref.session_id === args.sessionId && ref.entry_id === args.entryId))) {
+          const { host: next } = await ensure();
+          const reader = evidence();
+          const rows = new Set<Admission>();
+          const { evidence: excerpt } = await reader.export(next.client.actors, scope.path, current.projectId,
+            new Map(), 0, Date.now(), rows, args.sessionId);
+          if (!active() || ![...rows].every(row => reader.current(row))) throw new Error("The source permission changed.");
+          const stillPending = current.autoDream.status(Date.now(), policy(current.projectId)).pending_candidate_id;
+          if (stillPending !== candidate.candidate_id) throw new Error("The reviewed candidate changed.");
+          const entries = excerpt.sessions.flatMap(session => session.segments.flatMap(segment =>
+            segment.turns.flatMap(turn => turn.entries)));
+          return entries.find(entry => entry.entry_id === args.entryId)?.text ?? null;
+        }
+        if (operation === "approve" && typeof args.candidate_id === "string" && args.candidate_id === candidate.candidate_id &&
+          typeof args.candidate_digest === "string" && typeof args.base_version === "number" && typeof args.revocation_epoch === "number") {
+          return current.publish({ candidate_id: args.candidate_id, candidate_digest: args.candidate_digest,
+            base_version: args.base_version, revocation_epoch: args.revocation_epoch });
+        }
+        throw new Error("Review the current candidate before changing it.");
+      }
       if (operation === "list") return current.show().entries.slice(0, 250);
       if (operation === "set-rule" && typeof args.key === "string" && typeof args.value === "string") {
         return current.setRule(args.key, args.value);
@@ -294,8 +478,11 @@ export function desktopPluginServices(kernel: ReturnType<typeof createKernelHost
       throw new Error("Invalid memory operation payload.");
     },
     async stop() {
+      autoStop.abort();
+      if (autoTimer) { clearInterval(autoTimer); autoTimer = undefined; }
+      await autoJob;
       generation++;
-      if (timer) clearInterval(timer);
+      if (timer) { clearInterval(timer); timer = undefined; }
       await pendingHost?.catch(() => {});
       await infrastructure?.close();
       for (const name of ownedTemplates) await host?.client.harnesses.unregister(name).catch(() => {});

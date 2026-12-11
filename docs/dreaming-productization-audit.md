@@ -44,3 +44,29 @@
 - 仍未完成：后台整理、通用 Session Evidence、贡献/提议运行时、UI 审核及手动整理、非 Coding 的 Desktop 隔离适配、其它客户端的统一会话入口、现有会话的跨 Host 重启恢复。相关 UI 控制保持不可用，不把保存偏好当作运行时生效。当前不是产品级全链路通过。
 
 复跑：构建 Kernel 与 Desktop，运行 `node apps/desktop/scripts/smoke-memory-settings.mjs`。HUD 截图指定 `DUYA_MEMORY_SCREENSHOTS`。只有准备好已授权的真实本机模型服务时才设置 `DUYA_MEMORY_REAL_MODEL_HOST_DIR`；不设置则不调用模型。测试仅写临时隔离数据目录。
+
+### Desktop session contribution, reflection and review
+
+- Coding opt-in is separate from memory read. The trusted Linux Desktop Host admits only newly launched, isolated sessions in the explicitly selected workspace. It stores Actor/template/workspace/authorization-revision identity, not transcript text. The generic evidence boundary validates a trusted projection, emits `duya.session-evidence/v1`, redacts credentials, preserves source entry IDs, and feeds the existing extractor through a compatibility adapter. Only settled turns contribute; unapproved actors are never read. An exclusion tombstone prevents launch replay from re-admitting a session. Authorization is rechecked during export, before inference, at staging and again at review.
+- To try: enable Dreaming in Plug-ins; in Coding → Memory select Dreaming, choose the workspace, and grant session contribution (and workspace reads if desired). In Dreaming → Reflection choose a registered model profile, enable automatic reflection, set the interval and confirm any remote model destination. The model sees only positive-selected conversation text; attachments, tool output and hidden reasoning are not exported. An idle completed session can be reflected after the configured interval; a saved periodic schedule continues after closing the window while Desktop is running. Quit stops the app, not just its window.
+- In Memory workbench choose the workspace to inspect task history and draft changes, open authorized source excerpts, approve or reject the candidate, or permanently exclude individual sessions. The current version and revocation epoch must still match at publication. Default is manual publication; the existing automatic engine does not provide an automatic publication policy. New permissions do not retroactively admit sessions, and saving a new Harness authorization revision invalidates older admissions.
+- The session-evidence boundary can accept another trusted Harness projection, but the bundled production registration currently supplies only Coding. Web, CLI and TUI have not yet adopted Desktop’s trusted admission and scheduler. Proposals from the foreground Harness are not enabled in Desktop. No executable Marketplace distribution changes were made.
+
+Smoke commands (use an isolated profile; the two cases use synthetic prompts):
+```sh
+npm run build:packages
+npm run -w @duya/desktop typecheck:source
+npm run architecture:check
+npm run sdk:check-boundaries
+npm run build:electron
+npm run -w @duya/desktop build:renderer -- --minify false
+DUYA_SMOKE_HEADLESS=1 node apps/desktop/scripts/smoke-memory-settings.mjs
+DUYA_MEMORY_REAL_MODEL_HOST_DIR="$HOME/.duya" node apps/desktop/scripts/smoke-memory-reflection.mjs
+```
+
+The live smoke is not an acceptance of arbitrary provider configurations. It uses
+native Electron and the real local Rust Kernel, an isolated temporary workspace
+and the operator's existing authenticated model provider through a controlled
+loopback adapter. Credentials are neither copied nor exposed to the renderer.
+The Desktop settings and workbench use normal UI controls. The synthetic chat is
+sent through the corresponding trusted session entry point and Kernel channel.

@@ -70,7 +70,7 @@ function SelectedPluginSettings({ bundled, host, zh, settingsFor, providers }: {
       </SettingsGroup>
     </SettingsDetailSection> : null}
     {settings && bundled.contractManifest && <HarnessMemorySettings manifest={bundled.contractManifest}
-      providers={providers} settings={settings} locale={host.locale} chooseDirectory={host.bridge.chooseDirectory} />}
+      providers={providers} settings={settings} locale={host.locale} chooseDirectory={host.bridge.chooseDirectory} service={host.pluginService} />}
     {view?.failed && <p role="alert">{label}</p>}
     {view?.plugin?.SettingsView && <div className="duya-settings-contributed" data-duya-plugin={bundled.manifest.id}>
       <PluginBoundary key={bundled.manifest.id} message={label}>

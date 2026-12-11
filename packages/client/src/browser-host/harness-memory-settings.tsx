@@ -20,13 +20,13 @@ function parse(value: unknown): Preference {
 }
 
 export function HarnessMemorySettings(props: { manifest: PluginManifest; providers: readonly PluginManifest[];
-  settings: HostPluginSettingsPort; locale: string; chooseDirectory?: () => Promise<string | null> }) {
+  settings: HostPluginSettingsPort; locale: string; service?: (operation: string) => Promise<unknown>; chooseDirectory?: () => Promise<string | null> }) {
   const uses = props.manifest.contracts?.consumes?.map(slot => slot.capability) ?? [];
   if (!props.manifest.agent || !uses.some(id => id === READ || id === PROPOSE)) return null;
   return <MemorySettings {...props} supportsRead={uses.includes(READ)} supportsProposal={uses.includes(PROPOSE)} />;
 }
 
-function MemorySettings({ providers, settings, locale, chooseDirectory, supportsRead, supportsProposal }: Parameters<typeof HarnessMemorySettings>[0] &
+function MemorySettings({ providers, settings, locale, service, chooseDirectory, supportsRead, supportsProposal }: Parameters<typeof HarnessMemorySettings>[0] &
   { supportsRead: boolean; supportsProposal: boolean }) {
   const t = (zh: string, en: string) => locale.toLowerCase().startsWith("zh") ? zh : en;
   const [snapshot, setSnapshot] = useState<HostPluginSettingsSnapshot>();
@@ -35,6 +35,15 @@ function MemorySettings({ providers, settings, locale, chooseDirectory, supports
   const [saved, setSaved] = useState(false);
   const [busy, setBusy] = useState(false);
   const [reload, setReload] = useState(0);
+  const [acceptsEvidence, setAcceptsEvidence] = useState(false);
+  useEffect(() => {
+    let live = true;
+    setAcceptsEvidence(false);
+    void service?.("status").then(status => {
+      if (live) setAcceptsEvidence((status as { sessionEvidence?: boolean })?.sessionEvidence === true);
+    }, () => {});
+    return () => { live = false; };
+  }, [service]);
   useEffect(() => {
     let live = true;
     void settings.load().then(value => {
@@ -75,7 +84,9 @@ function MemorySettings({ providers, settings, locale, chooseDirectory, supports
         </Select>} />
         {supportsRead && toggle("readPersonal", t("读取个人记忆", "Read personal memory"), !draft.enabled || !selectionSupportsRead)}
         {supportsRead && toggle("readWorkspace", t("读取工作区记忆", "Read workspace memory"), !draft.enabled || !selectionSupportsRead)}
-        {toggle("contribute", t("允许整理会话", "Allow session contribution"), true, t("当前 Host 尚未接通会话导出。", "Session export is not available on this Host."))}
+        {toggle("contribute", t("允许整理会话", "Allow session contribution"), !acceptsEvidence || !draft.enabled || !selected,
+          acceptsEvidence ? t("仅整理保存授权后在这个工作区新建的会话。", "Only new sessions in this authorized workspace can contribute.")
+            : t("当前 Host 尚未接通会话导出。", "Session export is not available on this Host."))}
         {supportsProposal && toggle("propose", t("提出记忆更新", "Propose memory updates"), true, t("当前 Host 尚未接通提议的会话证据。", "Proposal evidence is not available on this Host."))}
         {(draft.readWorkspace || draft.contribute || draft.propose) && <SettingsRow title={t("授权工作区", "Authorized workspace")}
           description={draft.workspace || t("未选择工作区", "No workspace selected")}

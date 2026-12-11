@@ -24,6 +24,7 @@ files:
   - dist-electron/main.cjs
   - dist-electron/preload.cjs
   - dist-electron/coding-isolated.gz
+  - dist-electron/reflect-worker.mjs
   - dist/**/*
   - "!node_modules"
   - "!dist/node_modules"

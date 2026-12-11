@@ -16,7 +16,7 @@ import { parseReflectionModelResource, reflectionJobPrefix, reflectionJobResourc
 type Client=ReflectionClient;
 export { reflectionJobPrefix, reflectionModelPrefix } from "./reflection-checkpoint.mts";
 export async function runReflectionActor(client:Client,store:MemoryStore,evidence:unknown,
-  options:{bundle:string;profile:string;goal?:string;timeoutMs?:number;
+  options:{bundle:string;program?:string;profile:string;goal?:string;timeoutMs?:number;
     /** Recover a known Actor using the same freshly authorized operator input; never spawn on resume. */
     resumeActorId?:string;
     approvedCodingPlan?:ExtractionPlan;
@@ -33,7 +33,7 @@ export async function runReflectionActor(client:Client,store:MemoryStore,evidenc
     throw new Error("Automatic reflection requires a new, privately bound Actor with a frozen plan");
   const profile=identifier(options.profile,"local model profile");
   const goal=prose(options.goal??"Capture useful durable lessons, resolve evidenced conflicts, or synthesize a wiki topic","goal",400);
-  const spec=isolatedSpec(options.bundle);
+  const spec=isolatedSpec(options.bundle,options.program);
   const name=options.templateName === undefined ? "duya-reflect-"+digest(spec).slice(0,24) :
     identifier(options.templateName,"reflection template");
   if (!name.startsWith("duya-reflect-")) throw new Error("Invalid reflection template");

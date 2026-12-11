@@ -4,25 +4,28 @@ import { Button, Input, Select, Switch } from "@duya/ui/primitives";
 import { SettingsGroup, SettingsRow, SettingsSection } from "@duya/ui/settings";
 import manifest from "../../duya-plugin.json";
 
-type Setup = { modelProfile: string; automatic: boolean; intervalHours: number; review: "manual" };
+type Setup = { modelProfile: string; automatic: boolean; intervalHours: number; review: "manual"; destinations: Record<string, string> };
 function parse(value: unknown): Setup {
   const data = value && typeof value === "object" ? value as Partial<Setup> : {};
   return { modelProfile: typeof data.modelProfile === "string" ? data.modelProfile : "",
     automatic: data.automatic === true, intervalHours: typeof data.intervalHours === "number" ? data.intervalHours : 24,
-    review: "manual" };
+    review: "manual", destinations: data.destinations ?? {} };
 }
 
 function DreamingSettings({ host }: { host: HostContext }) {
   const t = (zh: string, en: string) => host.locale.toLowerCase().startsWith("zh") ? zh : en;
   const [state, setState] = useState<HostPluginSettingsSnapshot>();
   const [setup, setSetup] = useState(() => parse(undefined));
-  const [status, setStatus] = useState<{ enabled?: boolean; registered?: boolean; automaticSupported?: boolean; error?: string }>();
+  const [status, setStatus] = useState<{ enabled?: boolean; registered?: boolean; automaticSupported?: boolean; error?: string;
+    jobs?: { path: string; running: boolean; decision: string | null; lastSuccess: number | null }[] }>();
   const service = host.pluginService;
   const [models, setModels] = useState<HostModels>();
   const [error, setError] = useState("");
   const [saved, setSaved] = useState(false);
   const [busy, setBusy] = useState(false);
   const [reload, setReload] = useState(0);
+  type Destination = { service: string; model: string; endpoint: string; local: boolean; paths: string[]; approvals: Record<string, string> };
+  const [destination, setDestination] = useState<Destination>();
   const settings = host.pluginSettings;
   const config = host.config;
   useEffect(() => {
@@ -50,13 +53,24 @@ function DreamingSettings({ host }: { host: HostContext }) {
     !models.disabledModels?.includes(JSON.stringify([profile.providerId, profile.accountId ?? null,
       profile.modelId, profile.baseUrl ?? null]))) ?? [];
   const selected = profiles.some(profile => profile.id === setup.modelProfile);
-  const edit = (patch: Partial<Setup>) => { setSaved(false); setSetup(value => ({ ...value, ...patch })); };
-  async function save() {
+  const edit = (patch: Partial<Setup>) => { setSaved(false); setDestination(undefined); setSetup(value => ({ ...value, ...patch })); };
+  async function save(approved?: Destination) {
     if (!settings || !state || busy || (setup.automatic && !selected)) return;
     setBusy(true);
     try {
-      const next = await settings.save(state.revision, { ...state.value, reflection: setup });
-      setState(next); setSaved(true); setError("");
+      let destinations = {};
+      if (setup.automatic) {
+        if (!service) return;
+        const route = await service("preview-destinations", { profile: setup.modelProfile }) as Destination;
+        if (!route.local && Object.entries(route.approvals).some(([scope, digest]) =>
+            (approved?.approvals ?? setup.destinations)[scope] !== digest)) {
+          setDestination(route);
+          return;
+        }
+        destinations = route.approvals;
+      }
+      const next = await settings.save(state.revision, { ...state.value, reflection: { ...setup, destinations } });
+      setState(next); setSetup(parse(next.value.reflection)); setDestination(undefined); setSaved(true); setError("");
     } catch (cause) { setError(cause instanceof Error ? cause.message : t("保存失败。", "Could not save.")); }
     finally { setBusy(false); }
   }
@@ -86,9 +100,17 @@ function DreamingSettings({ host }: { host: HostContext }) {
               value={setup.intervalHours} onChange={event => edit({ intervalHours: Number(event.currentTarget.value) })}>
               {[1, 6, 12, 24, 48, 168].map(hours => <option key={hours} value={hours}>{hours} {t("小时", "hours")}</option>)}
             </Select>} />
+          {status?.jobs?.map(job => <SettingsRow key={job.path} title={job.path}
+            description={job.lastSuccess ? new Date(job.lastSuccess).toLocaleString(host.locale) : t("尚未完成整理", "No completed reflection")}
+            control={<span className="duya-settings-value">{job.running ? t("整理中", "Reflecting") : job.decision ?? "—"}</span>} />)}
           <SettingsRow title={t("审核策略", "Review policy")} control={<span className="duya-settings-value">{t("人工审核后发布", "Publish after review")}</span>} />
           <SettingsRow title={t("保存整理设置", "Save reflection settings")}
             control={<Button disabled={busy || (setup.automatic && !selected)} onClick={() => void save()}>{saved ? t("已保存", "Saved") : t("保存", "Save")}</Button>} />
+          {destination && <SettingsRow title={t("确认整理模型的数据去向", "Confirm reflection data destination")}
+            description={<>{t("系统会向以下模型发送已获授权且经筛选的会话文本：", "Filtered, authorized conversation text will be sent to:")}
+              <br />{destination.service} · {destination.model}<br />{destination.endpoint}
+              {destination.paths.map(path => <div key={path}>{path}</div>)}</>}
+            control={<Button disabled={busy} onClick={() => void save(destination)}>{t("确认并启用", "Confirm and enable")}</Button>} />}
           {error && <SettingsRow title={<span role="alert">{error}</span>}
             control={<Button onClick={() => setReload(value => value + 1)}>{t("重新读取", "Reload")}</Button>} />}
         </>}
@@ -98,10 +120,20 @@ function DreamingSettings({ host }: { host: HostContext }) {
 
 type Note = { entry_id: string; key: string; value: string; author_kind: string;
   evidence_refs?: { session_id: string; entry_id: string; quote?: string }[] };
+type Review = { candidate_id: string; candidate_digest: string; base_version: number; revocation_epoch: number };
+type ReviewState = { status: { running?: unknown; last_decision?: string; last_success_ms?: number; pending_candidate_id?: string;
+  last_outcome?: { outcome?: string; failure?: string } }; unavailable?: boolean;
+  candidate?: Review & { changes: { type: string; previous?: Note; entry: Note }[] } };
+
 function MemoryWorkbench({ host }: { host: HostContext }) {
   const t = (zh: string, en: string) => host.locale.toLowerCase().startsWith("zh") ? zh : en;
   const port = host.pluginService;
   const [notes, setNotes] = useState<Note[]>([]);
+  const [review, setReview] = useState<ReviewState>();
+  const [history, setHistory] = useState<{ finished: number; outcome: string; failure: string | null }[]>([]);
+  const [sources, setSources] = useState<{ actor: string; harness: string }[]>([]);
+  const [exclude, setExclude] = useState<string>();
+  const [source, setSource] = useState<{ scopeId: string; candidateId: string; label: string; text: string }>();
   const [scopes, setScopes] = useState<{ id: string; path?: string }[]>([]);
   const [scopeId, setScopeId] = useState("personal");
   const [query, setQuery] = useState("");
@@ -118,14 +150,33 @@ function MemoryWorkbench({ host }: { host: HostContext }) {
       if (live && Array.isArray(visible)) setScopes(visible);
       if (live && Array.isArray(result)) setNotes(result as Note[]);
     }, () => { if (live) setError(t("无法读取记忆。", "Could not load memory.")); });
-    return () => { live = false; };
+    function loadReview() {
+      void port!("review", { scopeId }).then(value => { if (live) setReview(value as ReviewState ?? undefined); },
+        () => { if (live) setReview(undefined); });
+      void port!("history", { scopeId }).then(value => { if (live && Array.isArray(value)) setHistory(value); },
+        () => { if (live) setHistory([]); });
+      void port!("sources", { scopeId }).then(value => { if (live && Array.isArray(value)) setSources(value); },
+        () => { if (live) setSources([]); });
+    }
+    loadReview();
+    const timer = setInterval(loadReview, 4000);
+    return () => { live = false; clearInterval(timer); };
   }, [port, scopeId, revision, host.locale]);
+  async function showSource(ref: { session_id: string; entry_id: string }, candidateId: string) {
+    if (!port) return;
+    setError(""); setSource(undefined);
+    try {
+      const text = await port("preview-source", { scopeId, candidateId, sessionId: ref.session_id, entryId: ref.entry_id });
+      setSource({ scopeId, candidateId, label: ref.session_id + " / " + ref.entry_id,
+        text: typeof text === "string" ? text : t("来源暂不可读。", "Source unavailable.") });
+    } catch (cause) { setError(cause instanceof Error ? cause.message : t("无法读取来源。", "Could not read source.")); }
+  }
   async function run(op: string, payload: object) {
     if (!port || busy) return;
     setBusy(true); setError("");
     try {
       await port(op, { ...payload, scopeId });
-      setRevision(previous => previous + 1); setPending(undefined);
+      setRevision(previous => previous + 1); setPending(undefined); setExclude(undefined);
       if (op === "set-rule") { setKey(""); setValue(""); }
     } catch (cause) { setError(cause instanceof Error ? cause.message : t("操作失败。", "The operation failed.")); }
     finally { setBusy(false); }
@@ -136,7 +187,7 @@ function MemoryWorkbench({ host }: { host: HostContext }) {
         <SettingsGroup>
           <SettingsRow title={t("记忆范围", "Memory scope")} control={<Select aria-label={t("记忆范围", "Memory scope")} value={scopeId}
             disabled={busy} onChange={event => {
-              setNotes([]); setKey(""); setValue(""); setError(""); setPending(undefined); setScopeId(event.currentTarget.value);
+              setNotes([]); setKey(""); setValue(""); setError(""); setPending(undefined); setReview(undefined); setSources([]); setSource(undefined); setHistory([]); setExclude(undefined); setScopeId(event.currentTarget.value);
             }}>
             <option value="personal">{t("个人记忆", "Personal memory")}</option>
             {scopes.filter(scope => scope.path).map(scope => <option key={scope.id} value={scope.id}>{scope.path}</option>)}
@@ -165,6 +216,43 @@ function MemoryWorkbench({ host }: { host: HostContext }) {
         {error && <p role="alert">{error}</p>}
       </>}
     </SettingsSection>
+    {port && scopeId !== "personal" && <SettingsSection title={t("整理与审核", "Reflection and review")}>
+      <SettingsGroup>
+        <SettingsRow title={review?.status.running ? t("正在整理", "Reflecting") : t("整理状态", "Reflection status")}
+          description={<>{review?.status.last_decision ?? "—"}{review?.status.last_success_ms ? <><br />{
+            new Date(review.status.last_success_ms).toLocaleString(host.locale)}</> : null}
+            {review?.status.last_outcome?.failure && <><br />{review.status.last_outcome.failure}</>}</>} />
+        {review?.unavailable && <SettingsRow title={t("来源授权已变化，此候选不可发布。", "Source permission changed. This candidate cannot be published.")} />}
+        {review?.candidate?.changes.map(change => <SettingsRow key={change.entry.entry_id}
+          title={change.entry.key} description={<>{change.previous && <div><del>{change.previous.value}</del></div>}
+            <div>{change.entry.value}</div>{change.type === "conflict_needs_review" &&
+              <div>{t("有冲突，批准时不会覆盖原记忆。", "Conflict: approval will not overwrite the existing memory.")}</div>}
+            {change.entry.evidence_refs?.map(ref => <div key={ref.session_id + "/" + ref.entry_id}>
+              <Button onClick={() => void showSource(ref, review.candidate!.candidate_id)}>
+                {t("查看来源", "View source")} · {ref.entry_id.slice(0, 12)}</Button></div>)}</>} />)}
+        {source?.scopeId === scopeId && source?.candidateId === review?.candidate?.candidate_id &&
+          <SettingsRow title={source.label} description={<span style={{ whiteSpace: "pre-wrap" }}>{source.text}</span>}
+            control={<Button onClick={() => setSource(undefined)}>{t("关闭来源", "Close source")}</Button>} />}
+        {!!review?.status.pending_candidate_id && <SettingsRow title={t("审核候选", "Review candidate")}
+          control={<div style={{ display: "flex", gap: 6 }}>
+            <Button disabled={busy || !review.candidate} onClick={() => {
+              if (!review.candidate) return;
+              const { changes: _changes, ...approval } = review.candidate;
+              void run("approve", approval);
+            }}>{t("批准并发布", "Approve and publish")}</Button>
+            <Button disabled={busy} onClick={() => void run("reject", { candidate_id: review.status.pending_candidate_id })}>
+              {t("拒绝", "Reject")}</Button>
+          </div>} />}
+      </SettingsGroup>
+      {!!history.length && <SettingsGroup>{history.map((row, index) => <SettingsRow key={row.finished + ":" + index}
+        title={new Date(row.finished).toLocaleString(host.locale)} description={row.failure ?? undefined}
+        control={<span className="duya-settings-value">{row.outcome}</span>} />)}</SettingsGroup>}
+      {!!sources.length && <SettingsGroup>{sources.map(source => <SettingsRow key={source.actor} title={source.harness}
+        description={source.actor} control={exclude === source.actor
+          ? <div style={{ display: "flex", gap: 6 }}><Button disabled={busy} onClick={() => void run("exclude-source", { actor: source.actor })}>
+            {t("确认排除", "Confirm exclusion")}</Button><Button onClick={() => setExclude(undefined)}>{t("取消", "Cancel")}</Button></div>
+          : <Button disabled={busy} onClick={() => setExclude(source.actor)}>{t("排除会话", "Exclude session")}</Button>} />)}</SettingsGroup>}
+    </SettingsSection>}
   </main>;
 }
 export default { id: manifest.id, name: manifest.name, SettingsView: DreamingSettings, View: MemoryWorkbench } satisfies AgentUiPlugin;

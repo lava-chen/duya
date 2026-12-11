@@ -114,7 +114,7 @@ export function registerHostIpc(current: () => BrowserWindow | undefined, kernel
     await services.stop();
     await remote.shutdown();
     try { return await kernel.restart(); }
-    finally { remote.restore(); }
+    finally { remote.restore(); services.start(); }
   });
   handle(ipc.pickDirectory, async () => {
     const owner = current();

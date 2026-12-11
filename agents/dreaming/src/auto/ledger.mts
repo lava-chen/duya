@@ -79,6 +79,14 @@ export class AutoDreamLedger {
     };
   }
 
+  history() {
+    return this.transaction(() => this.db.prepare(`SELECT a.finished_ms,a.outcome,d.failure
+      FROM auto_dream_runs a JOIN dream_runs d USING(run_key)
+      WHERE a.finished_ms IS NOT NULL ORDER BY a.finished_ms DESC, a.run_key LIMIT 20`).all(), false)
+      .map(row => ({ finished: Number(row.finished_ms), outcome: String(row.outcome),
+        failure: row.failure === null ? null : String(row.failure) }));
+  }
+
   beginScan(now: number, policy: AutoDreamPolicy, explicit: boolean) {
     return this.transaction(() => {
       const gate = this.timeGate(now, policy, explicit);

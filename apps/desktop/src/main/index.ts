@@ -27,10 +27,11 @@ else {
   void app.whenReady().then(() => {
     installMenu();
     registerHostIpc(() => window, kernel, remoteMcp, services);
+    services.start();
     show();
     app.on("activate", show);
   }).catch(error => { console.error("Could not start Duya:", error); app.exit(1); });
-  app.on("window-all-closed", () => { if (process.platform !== "darwin") app.quit(); });
+  app.on("window-all-closed", () => { if (process.platform !== "darwin" && !services.keepRunning()) app.quit(); });
   app.on("before-quit", event => {
     if (quitting) return;
     event.preventDefault();
