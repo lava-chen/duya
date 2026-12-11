@@ -34,6 +34,16 @@ async function detail(page, name) {
   await page.getByRole("button", { name: `Details for ${name}`, exact: true }).click();
   return page.getByRole("main");
 }
+async function spawnAuthorized(page) {
+  return page.evaluate(cwd => window.duyaHost.protectedSession({
+        harnessSpec: { type: "template", name: "duya-coding" }, protocol: "duya.coding/v1",
+        environment: { environment: { kind: "local", id: "local:default" },
+          workspace: { cwd, alias: "/workspace", roots: [{ path: cwd, mode: "read_write" }] },
+          profile: "workspace", overrides: { network: null, read_roots: [], write_roots: [],
+            deny_read: ["**/.env"], env: null, caches: null, env_vars: {} } },
+        idempotencyKey: "new-chat:" + crypto.randomUUID(),
+      }), workspace);
+}
 try {
   await mkdir(data, { mode: 0o700 });
   await mkdir(workspace, { mode: 0o700 });
@@ -90,14 +100,7 @@ try {
         endpoint: { type: "unix_socket", path: join(realModelDir, "model-provider.sock") } });
       // The isolated test profile deliberately has no OAuth credentials. Use
       // the same trusted Desktop IPC that the normal composer delegates to.
-      const created = await page.evaluate(cwd => window.duyaHost.protectedSession({
-        harnessSpec: { type: "template", name: "duya-coding" }, protocol: "duya.coding/v1",
-        environment: { environment: { kind: "local", id: "local:default" },
-          workspace: { cwd, alias: "/workspace", roots: [{ path: cwd, mode: "read_write" }] },
-          profile: "workspace", overrides: { network: null, read_roots: [], write_roots: [],
-            deny_read: ["**/.env"], env: null, caches: null, env_vars: {} } },
-        idempotencyKey: "new-chat:" + crypto.randomUUID(),
-      }), workspace);
+      const created = await spawnAuthorized(page);
       assert.ok(created, "Desktop Host did not bind the authorized Memory Contract");
       const { actor } = await test.actors.get(created.actor_id);
       assert.ok(actor.metadata?.duya_memory_session?.bindings?.some(binding => binding.scopeKind === "user"));
@@ -124,6 +127,21 @@ try {
   await workbench.getByRole("button", { name: "Revoke", exact: true }).click();
   await workbench.getByRole("button", { name: "Confirm revoke", exact: true }).click();
   await expect(workbench.getByText("Use the green review notebook. The verification phrase is GREEN-NOTEBOOK-47.", { exact: true })).toHaveCount(0);
+  const [left, right] = await Promise.all([spawnAuthorized(page), spawnAuthorized(page)]);
+  assert.ok(left && right && left.actor_id !== right.actor_id, "Two protected Desktop sessions should coexist");
+  const check = await connectClient(join(data, "kernel.sock"));
+  try {
+    const first = (await check.actors.get(left.actor_id)).actor.metadata.duya_memory_session;
+    const second = (await check.actors.get(right.actor_id)).actor.metadata.duya_memory_session;
+    assert.equal(first.resource, second.resource, "Desktop sessions should reuse the same registered provider");
+    dream = await detail(page, "Dreaming");
+    const active = dream.getByRole("switch", { name: "Enable plug-in" });
+    await expect(active).toBeChecked();
+    await active.click();
+    await expect(active).not.toBeChecked();
+    await expect.poll(async () => (await check.resources.list(first.resource)).resources.length).toBe(0);
+    assert.equal(await spawnAuthorized(page), null, "Disabled plug-in must not bind new sessions");
+  } finally { check.close(); }
   console.log("PASS real Electron, real Kernel preferences and restart, real MemoryStore write and revoke");
 } finally {
   try { await app?.close(); } finally { await rm(root, { force: true, recursive: true }); }
