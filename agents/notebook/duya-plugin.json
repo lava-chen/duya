@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "id": "builtin:duya-notebook",
   "version": "0.1.0",
-  "description": "UI-first Obsidian-like Markdown editor with ambient AI gardening harness",
+  "description": "Local Markdown editor. AI proofreading is on by default and sends finished passages to the configured model; you can turn it off in Notebook settings.",
   "name": "Notebook",
   "agent": {
     "name": "notebook",

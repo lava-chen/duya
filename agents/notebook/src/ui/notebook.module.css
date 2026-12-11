@@ -223,27 +223,6 @@
     color: var(--duya-text-primary);
   }
 
-  .modelConsent {
-    font-size: var(--duya-type-control-size);
-  }
-
-  .aiTrigger[aria-pressed="true"] {
-    color: var(--duya-accent);
-    border-color: var(--duya-accent);
-  }
-
-  .aiTriggerState {
-    color: var(--duya-text-secondary);
-    font-size: var(--duya-type-meta-size);
-  }
-
-  .modelConsent :is(label, details) { margin-block-end: var(--duya-space-2); }
-  .modelConsent label { display: flex; align-items: center; flex-wrap: wrap; gap: var(--duya-space-2); min-inline-size: 0; }
-  .modelConsent select { max-inline-size: 100%; min-inline-size: 0; background: var(--duya-bg-canvas);
-    color: inherit; border: 1px solid var(--duya-border-subtle); border-radius: var(--duya-radius-control);
-    padding: var(--duya-space-1) var(--duya-space-2); }
-  .modelConsent > p { margin: 0 0 var(--duya-space-2); }
-
   .paperScroll {
     flex: 1;
     overflow-y: auto;

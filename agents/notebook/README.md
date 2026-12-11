@@ -11,22 +11,11 @@ Notebook edits Markdown in CodeMirror. Folder vaults save ordinary Markdown file
 - On an empty line, use the gutter **+** or type **/** to insert a heading, list, quote, code block, equation, or diagram. Use the arrow keys and Enter to choose, or Escape to keep typing.
 - Select plain text for the floating formatting tools. Existing links and protected Markdown syntax are left alone. The command menu never sends content to a model.
 
-## Enable for a note
+## Writing assistance
 
-In the local Desktop workbench, open a note and click **AI** in the upper-right corner. Select an available model in the dialog and confirm the data-sharing notice. The same model serves both tracks unless you pick a separate full-review model under Advanced. Notebook activates the selected route without changing Coding. Notebook remembers the explicitly approved model routes and the global AI switch across vaults. Turning AI off revokes that approval everywhere in Notebook.
+Notebook enables AI by default. It uses the saved Notebook model or, when there is only one usable model, that model automatically. With several candidates and no saved choice, select one under **Settings → Plugins → Notebook → Notebook models**. That is also where you can switch off AI across vaults or set a separate full-review model. Model settings do not change Coding or send note content. If the saved route is no longer available, Notebook does not silently send text to a different provider.
 
-For a host that cannot create local sessions, use a provisioned Notebook actor:
-
-1. Add an enabled, tool-capable model in **Settings → Models**. In **Settings → Plugins → Notebook → Notebook models**, choose a model for writing assistance, optionally select a different one for full review, and save. You can also pick models from a note. Saving the preference does not send note content or change an already enabled session; grant consent in the note before using AI. There is no automatic fallback to a different profile.
-2. Connect Notebook to that Kernel. A host that permits local sessions can start a registered `duya-notebook` template. For an externally managed Kernel, start a session once from the source checkout:
-
-   ```sh
-   npm run -w @duya/agent-notebook build
-   node scripts/notebook/start-session.mjs /path/to/kernel.sock
-   ```
-
-   This registers the template and starts an actor with `complete` grants for only those two model profiles. It does not send any note content. Reuse the session rather than running the command for every note.
-3. In Notebook, click **Enable AI**, read the data-sharing notice, and explicitly opt in. The notice covers Markdown notes across all Notebook vaults until you turn AI off. Reopening a note or switching vaults does not itself send any content. A changed account or model route requires fresh approval. Enter after a paragraph, or pause briefly after sentence punctuation, to ask for a rewrite of the sentences changed since the last review. The fast model receives the current block and a small sample of nearby prose to match your voice; Guarded replacements apply directly and can be reverted from Recent corrections. Uncertain edits stay as suggestions. When AI is connected, Notebook avoids running local prose rewriting over the same paragraph. Whole-note review is separate, can send the full note, and can apply one guarded correction directly and leaves uncertain or advisory feedback in **Margin notes**. When assistance is off or a request fails, local editing and rules continue to work.
+Opening an existing note does not send its contents. The next completed sentence or paragraph can send that passage and limited surrounding context to the selected model. Explicit full review or a draft directive can send more, up to the full note. If no usable model is connected, offline editing and autosave still work.
 
 ## Behavior
 

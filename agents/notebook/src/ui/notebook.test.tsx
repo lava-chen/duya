@@ -8,6 +8,7 @@ import { EditorView } from "@codemirror/view";
 import { history, undo } from "@codemirror/commands";
 import type { HostContext } from "@duya/ui";
 import { NotebookView } from "./index.js";
+import { NotebookSettings } from "./notebook-settings.js";
 import { applyGardenerPatchToView, createHotColdZonePlugin, shimmerField } from "./cm-live-preview.js";
 import type { NeuralAuditEvent, NeuralAuditResult, GardenerPatch } from "../protocol.js";
 for (const [method, open] of [["showModal", true], ["close", false]] as const) {
@@ -32,6 +33,8 @@ function createMockHost(): HostContext {
     locale: "zh-CN",
     theme: "light",
     canCreateLocalSessions: false,
+    config: { models: async () => ({ profiles: [{ id: "notebook", modelId: "Writer", providerId: "example" }], accounts: [] }),
+      saveModel: vi.fn() },
     notify: vi.fn(),
   };
 }
@@ -85,7 +88,7 @@ describe("NotebookView UI & CodeMirror harness", () => {
     unmount();
   });
 
-  it("requires consent and skips local prose rewrites when AI is connected", async () => {
+  it("automatically starts AI without sending on open and cancels review when disabled in settings", async () => {
     localStorage.clear();
     const listSessionSummaries = vi.fn(async () => []);
     const createSession = vi.fn(async () => ({ actor_id: "notebook" }));
@@ -95,18 +98,18 @@ describe("NotebookView UI & CodeMirror harness", () => {
     const { container, unmount } = render(<NotebookView host={{ ...host, canCreateLocalSessions: true, sessions: {
       withPresentation: () => ({ listSessionSummaries, createSession, openSession }),
     } as unknown as HostContext["sessions"] }} />);
-    fireEvent.click(screen.getByRole("button", { name: "启用 AI" }));
-    expect(listSessionSummaries).not.toHaveBeenCalled();
-    fireEvent.click(screen.getByRole("button", { name: "同意并启用" }));
+    expect(screen.queryByRole("button", { name: "启用 AI" })).toBeNull();
     await waitFor(() => expect(openSession).toHaveBeenCalledWith("notebook"));
+    expect(send).not.toHaveBeenCalled();
     const view = EditorView.findFromDOM(container.querySelector(".cm-editor") as HTMLElement)!;
     await typeAndEnter(view, "调用API进行文本处理");
     await waitFor(() => expect(send).toHaveBeenCalledWith(expect.objectContaining({ type: "editor.audit", tier: "fast",
       snapshot: "调用API进行文本处理\n", rev: 2, line: 1 })), { timeout: 1500 });
     const sent = send.mock.calls[0][0] as NeuralAuditEvent;
-    fireEvent.click(screen.getByRole("button", { name: "关闭 AI" }));
-    fireEvent.click(within(screen.getByRole("dialog")).getByRole("button", { name: "关闭 AI" }));
+    const settings = render(<NotebookSettings host={{ ...host, canCreateLocalSessions: true }} />);
+    fireEvent.click(screen.getByRole("switch", { name: "AI 写作辅助" }));
     expect(send).toHaveBeenCalledWith({ type: "editor.cancel_audit", request_id: sent.request_id });
+    settings.unmount();
     unmount();
   });
 
@@ -123,9 +126,7 @@ describe("NotebookView UI & CodeMirror harness", () => {
         } }),
       }),
     } as unknown as HostContext["sessions"] }} />);
-    fireEvent.click(screen.getByRole("button", { name: "启用 AI" }));
-    fireEvent.click(screen.getByRole("button", { name: "同意并启用" }));
-    await waitFor(() => expect(screen.queryByText("连接中")).toBeNull());
+    await waitFor(() => expect(screen.getByRole("button", { name: "页边建议" })).toBeTruthy());
 
     const editor = EditorView.findFromDOM(container.querySelector(".cm-editor") as HTMLElement)!;
     const prose = "开始讲解\nUse x^2 here";
@@ -296,9 +297,7 @@ it.each(["accept", "dismiss", "stale"] as const)("reviews the checkpoint delta a
     }),
   } as unknown as HostContext["sessions"] }} />);
   try {
-    fireEvent.click(screen.getByRole("button", { name: "启用 AI" }));
-    fireEvent.click(screen.getByRole("button", { name: "同意并启用" }));
-    await waitFor(() => expect(screen.getByText("就绪")).toBeVisible());
+    await waitFor(() => expect(screen.getByRole("button", { name: "页边建议" })).toBeVisible());
     const view = EditorView.findFromDOM(container.querySelector(".cm-editor") as HTMLElement)!;
     const initial = "现在先说明取舍。";
     const added = "这个流程其实可以少做几步。";
@@ -367,9 +366,7 @@ it("shows explicit full-review replacements in the document without applying the
     }),
   } as unknown as HostContext["sessions"] }} />);
   try {
-    fireEvent.click(screen.getByRole("button", { name: "启用 AI" }));
-    fireEvent.click(screen.getByRole("button", { name: "同意并启用" }));
-    await waitFor(() => expect(screen.getByText("就绪")).toBeVisible());
+    await waitFor(() => expect(screen.getByRole("button", { name: "页边建议" })).toBeVisible());
     const view = EditorView.findFromDOM(container.querySelector(".cm-editor") as HTMLElement)!;
     const duplicate = "不要重复写这一段内容";
     const original = `${duplicate}\n\n${duplicate}`;
@@ -415,9 +412,7 @@ it("queues a just-finished paragraph while another fast review is still running"
     }),
   } as unknown as HostContext["sessions"] }} />);
   try {
-    fireEvent.click(screen.getByRole("button", { name: "启用 AI" }));
-    fireEvent.click(screen.getByRole("button", { name: "同意并启用" }));
-    await waitFor(() => expect(screen.getByText("就绪")).toBeTruthy());
+    await waitFor(() => expect(screen.getByRole("button", { name: "页边建议" })).toBeTruthy());
     const view = EditorView.findFromDOM(container.querySelector(".cm-editor") as HTMLElement)!;
     await typeAndEnter(view, "A first complete paragraph");
     await waitFor(() => expect(requests).toHaveLength(1));
@@ -440,13 +435,13 @@ it("queues a just-finished paragraph while another fast review is still running"
   } finally { unmount(); }
 });
 
-it("selects a configured model inside Notebook, grants only that profile, and routes newly consented requests", async () => {
+it("switches models from plugin settings and grants only the selected profiles", async () => {
   localStorage.clear();
   const createSession = vi.fn(async () => ({ actor_id: "chosen" }));
   const send = vi.fn(async (_event: unknown) => {});
   const saveModel = vi.fn();
   const host = createMockHost();
-  const { container } = render(<NotebookView host={{ ...host, canCreateLocalSessions: true,
+  const configured: HostContext = { ...host, canCreateLocalSessions: true,
     config: { models: async () => ({
       profiles: [
         { id: "writing", modelId: "Writer", providerId: "example", accountId: "active" },
@@ -461,13 +456,14 @@ it("selects a configured model inside Notebook, grants only that profile, and ro
       listSessionSummaries: async () => [{ actorId: "legacy", protocol: "duya.notebook/v1", title: "Notebook writing assistance", status: "IDLE" }],
       createSession, openSession: async () => ({ send, close: async () => {}, store: { subscribe: () => () => {} } }),
     }) } as unknown as HostContext["sessions"],
-  }} />);
-  fireEvent.click(screen.getByRole("button", { name: "Notebook 模型" }));
-  const field = await screen.findByRole("combobox", { name: "模型", exact: true });
+  };
+  const { container } = render(<NotebookView host={configured} />);
+  render(<NotebookSettings host={configured} />);
+  const field = await screen.findByRole("combobox", { name: "写作辅助模型" });
   expect(screen.queryByRole("option", { name: /Unavailable|Text only/ })).toBeNull();
   fireEvent.change(field, { target: { value: "writing" } });
   expect(createSession).not.toHaveBeenCalled();
-  fireEvent.click(screen.getByRole("button", { name: "同意并启用" }));
+  fireEvent.click(screen.getByRole("button", { name: "保存" }));
   await waitFor(() => expect(createSession).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
     grants: [expect.objectContaining({ resource_pattern: "/models/writing", actions: ["complete"] })],
   })));
@@ -476,11 +472,9 @@ it("selects a configured model inside Notebook, grants only that profile, and ro
   await waitFor(() => expect(send).toHaveBeenCalledWith(expect.objectContaining({
     type: "editor.audit", tier: "fast", model_profile: "writing",
   })));
-  fireEvent.click(screen.getByRole("button", { name: "Notebook 模型" }));
-  fireEvent.click(await screen.findByText("高级"));
-  fireEvent.click(screen.getByRole("checkbox", { name: "为全文审阅单独选择模型" }));
+  fireEvent.click(screen.getByRole("switch", { name: "为全文审阅单独选择模型" }));
   fireEvent.change(screen.getByRole("combobox", { name: "全文审阅模型" }), { target: { value: "review" } });
-  fireEvent.click(screen.getByRole("button", { name: "确认切换" }));
+  fireEvent.click(screen.getByRole("button", { name: "保存" }));
   await waitFor(() => expect(createSession).toHaveBeenLastCalledWith(expect.objectContaining({
     grants: [
       expect.objectContaining({ resource_pattern: "/models/writing" }),

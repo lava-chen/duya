@@ -42,7 +42,7 @@ describe("Notebook model preferences", () => {
   beforeEach(() => localStorage.clear());
   afterEach(() => { cleanup(); localStorage.clear(); vi.unstubAllGlobals(); });
 
-  it("saves the default fast/full review routes from settings and applies them only after note consent", async () => {
+  it("saves the default fast/full review routes from settings and applies them automatically without sending on open", async () => {
     const { host, createSession, openSession } = fixture();
     const settings = render(<NotebookSettings host={host} />);
     expect(screen.getByRole("heading", { name: "Notebook 模型" })).toBeTruthy();
@@ -58,11 +58,7 @@ describe("Notebook model preferences", () => {
     settings.unmount();
 
     render(<NotebookView host={host} />);
-    fireEvent.click(screen.getByRole("button", { name: "Notebook 模型" }));
-    expect((await screen.findByRole<HTMLSelectElement>("combobox", { name: "快校模型" })).value).toBe("proof");
-    expect(screen.getByRole<HTMLSelectElement>("combobox", { name: "全文审阅模型" }).value).toBe("review");
-    expect(createSession).not.toHaveBeenCalled();
-    fireEvent.click(screen.getByRole("button", { name: "同意并启用" }));
+    expect(screen.queryByRole("button", { name: "Notebook 模型" })).toBeNull();
     await vi.waitFor(() => expect(openSession).toHaveBeenCalledWith("notebook-session"));
     expect(createSession).toHaveBeenCalledWith(expect.objectContaining({
       grants: expect.arrayContaining([
@@ -148,44 +144,44 @@ describe("Notebook model preferences", () => {
         ] })),
       }) } as unknown as HostContext["sessions"],
     };
+    const settings = render(<NotebookSettings host={local} />);
+    expect((screen.getByRole("switch", { name: "AI 写作辅助" }) as HTMLInputElement).checked).toBe(true);
+    fireEvent.change(await screen.findByRole("combobox", { name: "写作辅助模型" }), { target: { value: "proof" } });
+    fireEvent.click(screen.getByRole("button", { name: "保存" }));
+    await screen.findByRole("button", { name: "已保存" });
+    settings.unmount();
     const first = render(<NotebookView host={local} />);
-    const ai = await screen.findByRole("button", { name: "Notebook 模型" });
-    expect(ai.getAttribute("aria-pressed")).toBe("false");
-    fireEvent.click(ai);
-    const modal = screen.getByRole("dialog", { name: "Notebook AI" });
-    fireEvent.change(await within(modal).findByRole("combobox", { name: "模型" }), { target: { value: "proof" } });
-    fireEvent.click(within(modal).getByRole("button", { name: "同意并启用" }));
-    await vi.waitFor(() => expect(ai.getAttribute("aria-pressed")).toBe("true"));
+    await screen.findByRole("tab", { name: "First" });
+    await screen.findByRole("button", { name: "页边建议" });
     fireEvent.click(screen.getByRole("button", { name: "Other" }));
     await screen.findByRole("tab", { name: "Other" });
-    expect(ai.getAttribute("aria-pressed")).toBe("true");
     fireEvent.click(screen.getByRole("tab", { name: "First" }));
-    await vi.waitFor(() => expect(ai.getAttribute("aria-pressed")).toBe("true"));
+    await screen.findByRole("button", { name: "页边建议" });
     expect(send).not.toHaveBeenCalled();
     first.unmount();
     localStorage.setItem("duya.notebook.folder-history.v1", JSON.stringify([{ folder: "/other-vault", note: "Other.md" }]));
     const restarted = render(<NotebookView host={local} />);
     await screen.findByRole("tab", { name: "Other" });
-    const resumed = await screen.findByRole("button", { name: "Notebook 模型" });
-    await vi.waitFor(() => expect(resumed.getAttribute("aria-pressed")).toBe("true"));
+    await screen.findByRole("button", { name: "页边建议" });
     expect(send).not.toHaveBeenCalled();
     restarted.unmount();
 
     listModels = async () => ({ ...models, profiles: models.profiles.map(profile => profile.id === "proof"
       ? { ...profile, modelId: "redirected" } : profile) });
-    render(<NotebookView host={local} />);
-    const changed = await screen.findByRole("button", { name: "Notebook 模型" });
-    expect(changed.getAttribute("aria-pressed")).toBe("false");
+    const changed = render(<NotebookView host={local} />);
+    await screen.findByRole("tab", { name: "Other" });
+    expect(screen.queryByRole("button", { name: "页边建议" })).toBeNull();
     expect(send).not.toHaveBeenCalled();
-    cleanup();
+    changed.unmount();
+
     listModels = originalRoutes;
     render(<NotebookView host={local} />);
-    const again = await screen.findByRole("button", { name: "Notebook 模型" });
-    await vi.waitFor(() => expect(again.getAttribute("aria-pressed")).toBe("true"));
-    fireEvent.click(again);
-    fireEvent.click(within(screen.getByRole("dialog", { name: "Notebook AI" })).getByRole("button", { name: "关闭 AI" }));
-    expect(again.getAttribute("aria-pressed")).toBe("false");
-    expect(localStorage.getItem("duya.notebook.ai-consent.v1")).toBeNull();
+    await screen.findByRole("button", { name: "页边建议" });
+    render(<NotebookSettings host={local} />);
+    fireEvent.click(screen.getByRole("switch", { name: "AI 写作辅助" }));
+    expect(screen.queryByRole("button", { name: "页边建议" })).toBeNull();
+    expect(localStorage.getItem("duya.notebook.ai-enabled.v1")).toBe("false");
+    expect(send).not.toHaveBeenCalled();
   });
 
   it("reports missing or failed model discovery, and lets users retry without opening a session", async () => {

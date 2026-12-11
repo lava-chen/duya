@@ -1,10 +1,9 @@
-import React, { useEffect, useId, useRef, useState } from "react";
+import React, { useEffect, useId, useRef, useState, useSyncExternalStore } from "react";
 import type { HostCatalogModel, HostConfigPort, HostModelInput, HostModels } from "@duya/ui";
-import { Button, Dialog, Select, Switch } from "@duya/ui/primitives";
+import { Button, Select, Switch } from "@duya/ui/primitives";
 import { SettingsGroup, SettingsRow, SettingsSection } from "@duya/ui/settings";
 import { NotebookModelProfileIdSchema } from "../protocol.js";
 import type { NotebookModelSelection } from "../engine/notebook-model.js";
-import styles from "./notebook.module.css";
 
 const choiceKey = "duya.notebook.model-selection.v1";
 
@@ -83,51 +82,71 @@ async function resolveOption(config: HostConfigPort, option: ModelOption, prefer
   return id;
 }
 
-// Do not migrate the old per-note grants into a global grant.
-const notebookAiConsentKey = "duya.notebook.ai-consent.v1";
-export type NotebookAiConsent = { selection: NotebookModelSelection; fastRoute: string; slowRoute: string };
+const enabledKey = "duya.notebook.ai-enabled.v1";
+// Retain previously saved model route bindings across upgrades.
+const bindingKey = "duya.notebook.ai-consent.v1";
+const settingsEvent = "duya:notebook-ai-settings";
+type ModelBinding = { selection: NotebookModelSelection; fastRoute: string; slowRoute: string };
 
-function savedNotebookAiConsent(): NotebookAiConsent | undefined {
+function readSetting(key: string) {
+  try { return localStorage.getItem(key); } catch { return null; }
+}
+
+function snapshotSettings() {
+  return JSON.stringify([readSetting(enabledKey), readSetting(choiceKey), readSetting(bindingKey)]);
+}
+
+function subscribeSettings(onChange: () => void) {
+  window.addEventListener(settingsEvent, onChange);
+  window.addEventListener("storage", onChange);
+  return () => {
+    window.removeEventListener(settingsEvent, onChange);
+    window.removeEventListener("storage", onChange);
+  };
+}
+
+export function useNotebookAiSettings() {
+  const version = useSyncExternalStore(subscribeSettings, snapshotSettings, () => "[null,null,null]");
+  return { version, enabled: readSetting(enabledKey) !== "false" };
+}
+
+function storedBinding(): ModelBinding | undefined {
   try {
-    const saved = JSON.parse(localStorage.getItem(notebookAiConsentKey) ?? "null");
+    const saved = JSON.parse(readSetting(bindingKey) ?? "null");
     if (typeof saved?.fastRoute === "string" && typeof saved?.slowRoute === "string" &&
         NotebookModelProfileIdSchema.safeParse(saved.selection?.fast).success &&
         NotebookModelProfileIdSchema.safeParse(saved.selection?.slow).success) return saved;
-  } catch { /* No saved consent. */ }
+  } catch { /* No saved binding. */ }
 }
 
-export function rememberNotebookAiConsent(consent?: NotebookAiConsent) {
-  try {
-    if (consent) localStorage.setItem(notebookAiConsentKey, JSON.stringify(consent));
-    else localStorage.removeItem(notebookAiConsentKey);
-  } catch { /* Browsing without local storage keeps only the current choice. */ }
+export async function resolveNotebookAiModels(config: HostConfigPort, live: () => boolean) {
+  const bound = storedBinding();
+  const preferred = previousChoice() ?? bound?.selection;
+  const options = available(await config.models(), Boolean(config.activateModel));
+  const match = (id: string, pinned?: string) =>
+    options.find(option => option.profileIds.includes(id) && (!pinned || routeKey(option.route) === pinned));
+  // Never guess between distinct providers or silently switch a saved endpoint.
+  const only = options.length === 1 ? options[0] : undefined;
+  const fast = preferred ? match(preferred.fast, bound?.selection.fast === preferred.fast ? bound.fastRoute : undefined) : only;
+  const slow = preferred ? match(preferred.slow, bound?.selection.slow === preferred.slow ? bound.slowRoute : undefined) : only;
+  if (!fast || !slow || !live()) return;
+  const fastId = await resolveOption(config, fast, preferred?.fast ?? fast.id);
+  if (!live()) return;
+  const slowId = fast === slow ? fastId : await resolveOption(config, slow, preferred?.slow ?? slow.id);
+  if (live()) return { fast: fastId, slow: slowId };
 }
 
-export async function restoreNotebookAiConsent(config: HostConfigPort, live: () => boolean) {
-  const saved = savedNotebookAiConsent();
-  if (!saved) return;
-  const models = await config.models();
-  const options = available(models, Boolean(config.activateModel));
-  const match = (id: string, route: string) =>
-    options.find(option => option.profileIds.includes(id) && routeKey(option.route) === route);
-  const fast = match(saved.selection.fast, saved.fastRoute);
-  const slow = match(saved.selection.slow, saved.slowRoute);
-  const unchanged = () => live() && JSON.stringify(savedNotebookAiConsent()) === JSON.stringify(saved);
-  if (!fast || !slow || !unchanged()) return;
-  if (await resolveOption(config, fast, saved.selection.fast) !== saved.selection.fast || !unchanged()) return;
-  if (saved.selection.slow !== saved.selection.fast && await resolveOption(config, slow, saved.selection.slow) !== saved.selection.slow) return;
-  if (unchanged()) return saved.selection;
+function storeChoice(binding: ModelBinding): void {
+  localStorage.setItem(choiceKey, JSON.stringify(binding.selection));
+  localStorage.setItem(bindingKey, JSON.stringify(binding));
+  window.dispatchEvent(new Event(settingsEvent));
 }
 
-function storeChoice(models: NotebookModelSelection): void {
-  localStorage.setItem(choiceKey, JSON.stringify(models));
-}
-
-function useModelSelection(config?: HostConfigPort, current?: NotebookModelSelection) {
+function useModelSelection(config?: HostConfigPort) {
   const [models, setModels] = useState<HostModels>();
   const [failed, setFailed] = useState(false);
   const [retry, setRetry] = useState(0);
-  const [initial] = useState(() => current ?? previousChoice());
+  const [initial] = useState(() => previousChoice() ?? storedBinding()?.selection);
   const [fast, setFast] = useState(initial?.fast ?? "");
   const [slow, setSlow] = useState(initial?.slow ?? "");
   const [split, setSplit] = useState(Boolean(initial && initial.fast !== initial.slow));
@@ -152,7 +171,7 @@ function useModelSelection(config?: HostConfigPort, current?: NotebookModelSelec
     connected.current = config;
     return () => { connected.current = undefined; };
   }, [config]);
-  async function resolve(): Promise<NotebookModelSelection> {
+  async function resolve(): Promise<ModelBinding> {
     if (!config || !selection || !fastOption || !slowOption || saving.current) throw new Error("Select an available model");
     saving.current = true;
     setPending(true);
@@ -185,10 +204,18 @@ function useModelSelection(config?: HostConfigPort, current?: NotebookModelSelec
 export function NotebookModelSettings({ config, zh }: { config?: HostConfigPort; zh: boolean }) {
   const t = (cn: string, en: string) => zh ? cn : en;
   const id = useId();
+  const { enabled } = useNotebookAiSettings();
+  const [switchFailed, setSwitchFailed] = useState(false);
   const { models, failed, options, optionFor, selection, resolve, pending, fast, setFast, slow, setSlow, split, toggleSplit, retry } = useModelSelection(config);
   const [saved, setSaved] = useState(previousChoice);
   const [saveFailed, setSaveFailed] = useState(false);
-  const unchanged = selection && saved?.fast === selection.fast && saved?.slow === selection.slow;
+  const binding = storedBinding();
+  const pinned = (id: string, route: string | undefined) => {
+    const option = optionFor(id);
+    return option && routeKey(option.route) === route;
+  };
+  const unchanged = selection && saved?.fast === selection.fast && saved?.slow === selection.slow &&
+    pinned(selection.fast, binding?.fastRoute) && pinned(selection.slow, binding?.slowRoute);
   const select = (track: string, value: string, update: (id: string) => void) =>
     <Select id={id + track} disabled={pending} value={optionFor(value)?.id ?? ""}
       onChange={event => { setSaveFailed(false); update(event.currentTarget.value); }}>
@@ -197,6 +224,17 @@ export function NotebookModelSettings({ config, zh }: { config?: HostConfigPort;
     </Select>;
   return <SettingsSection title={t("Notebook 模型", "Notebook models")}>
     <SettingsGroup>
+      <SettingsRow title={<label htmlFor={id + "enabled"}>{t("AI 写作辅助", "AI writing assistance")}</label>}
+        description={t("默认开启。回车或句末停顿会将刚写完的段落和少量邻文交给所选模型；主动全文检查或输入草稿指令可能发送整篇。仅打开笔记不会发送内容。",
+          "On by default. At a paragraph or sentence break, Notebook sends the completed passage and limited context to your selected model. Requesting full review or a draft may send the entire note. Opening a note does not send its contents.")}
+        control={<Switch id={id + "enabled"} checked={enabled} onChange={() => {
+          try {
+            localStorage.setItem(enabledKey, String(!enabled));
+            window.dispatchEvent(new Event(settingsEvent));
+            setSwitchFailed(false);
+          } catch { setSwitchFailed(true); }
+        }} />} />
+      {switchFailed && <SettingsRow title={<span role="alert">{t("无法保存 AI 开关。", "Could not save the AI setting.")}</span>} />}
       {!config ? <SettingsRow title={t("未连接到 Kernel", "Kernel not connected")}
         description={t("连接后即可选择 Notebook 使用的模型。", "Connect to choose the models Notebook uses.")} />
         : failed ? <SettingsRow title={<span role="alert">{t("读取模型列表失败", "Could not load models")}</span>}
@@ -206,78 +244,22 @@ export function NotebookModelSettings({ config, zh }: { config?: HostConfigPort;
           description={t("请先在「设置 → 模型」添加已启用且支持工具调用的模型。", "Add an enabled model that supports tool calling in Settings → Models.")} />
         : <>
           <SettingsRow title={<label htmlFor={id + "fast"}>{split ? t("快校模型", "Proofreading model") : t("写作辅助模型", "Writing assistance model")}</label>}
-            description={t("从已连接账号的可用模型中选择。", "Choose an available model from your connected accounts.")}
+            description={t("从已连接账号的可用模型中选择。只有一个可用模型时，Notebook 自动使用它。", "Choose a model from your connected accounts. If only one model is available, Notebook uses it automatically.")}
             control={select("fast", fast, setFast)} />
           <SettingsRow title={<label htmlFor={id + "split"}>{t("为全文审阅单独选择模型", "Use a different model for full review")}</label>}
             control={<Switch id={id + "split"} checked={split} disabled={pending} onChange={() => { setSaveFailed(false); toggleSplit(!split); }} />} />
           {split && <SettingsRow title={<label htmlFor={id + "slow"}>{t("全文审阅模型", "Full-review model")}</label>}
             control={select("slow", slow, setSlow)} />}
           <SettingsRow title={t("保存 Notebook 偏好", "Save Notebook preferences")}
-            description={t("下次为笔记启用 AI 时会预选此设置。保存不会开启 AI、发送笔记或切换正在使用的模型。",
-              "Notebook preselects this next time you enable AI. Saving doesn’t enable AI, send notes, or switch an active model.")}
+            description={t("保存后立即切换 Notebook 使用的模型，保存本身不会发送笔记内容。",
+              "Saving changes the model Notebook uses. It does not send note contents.")}
             control={<Button disabled={pending || !selection || Boolean(unchanged)} onClick={async () => {
               if (!selection) return;
-              try { const { selection: resolved } = await resolve(); storeChoice(resolved); setSaved(resolved); setSaveFailed(false); }
+              try { const binding = await resolve(); storeChoice(binding); setSaved(binding.selection); setSaveFailed(false); }
               catch { setSaveFailed(true); }
             }}>{unchanged ? t("已保存", "Saved") : t("保存", "Save")}</Button>} />
           {saveFailed && <SettingsRow title={<span role="alert">{t("无法保存模型偏好。", "Could not save model preferences.")}</span>} />}
         </>}
     </SettingsGroup>
   </SettingsSection>;
-}
-
-export function NotebookModelSelectionPanel({ config, current, active, zh, onApply, onDismiss, onDisable }: {
-  config?: HostConfigPort;
-  current?: NotebookModelSelection;
-  active: boolean;
-  zh: boolean;
-  onApply(models?: NotebookModelSelection, consent?: NotebookAiConsent): void;
-  onDismiss(): void;
-  onDisable(): void;
-}) {
-  const t = (cn: string, en: string) => zh ? cn : en;
-  const { models, failed, options, optionFor, selection, resolve, pending, fast, setFast, slow, setSlow, split, toggleSplit, retry } = useModelSelection(config, current);
-  const [applyFailed, setApplyFailed] = useState(false);
-  const field = (label: string, value: string, change: (id: string) => void) => <label>
-    {label}
-    <select disabled={pending} value={optionFor(value)?.id ?? ""} onChange={event => change(event.currentTarget.value)}>
-      <option value="" disabled>{t("选择可用模型", "Choose an available model")}</option>
-      {options.map(option => <option key={option.id} value={option.id}>{option.label}</option>)}
-    </select>
-  </label>;
-  const apply = async () => {
-    if (!config) { onApply(); return; }
-    if (!selection) return;
-    setApplyFailed(false);
-    let result: NotebookAiConsent;
-    try { result = await resolve(); } catch { setApplyFailed(true); return; }
-    try { storeChoice(result.selection); } catch { /* Optional preference. */ }
-    onApply(result.selection, result);
-  };
-  return <Dialog title={t("Notebook AI", "Notebook AI")} className={styles.modelConsent}
-    closeLabel={t("关闭弹窗", "Close dialog")} closeDisabled={pending} onClose={onDismiss}
-    footer={<>
-      {active && <Button disabled={pending} onClick={onDisable}>{t("关闭 AI", "Turn off AI")}</Button>}
-      <Button disabled={pending} onClick={onDismiss}>{t("取消", "Cancel")}</Button>
-      <Button className="duya-dialog-primary" disabled={pending || Boolean(config && !selection)} onClick={() => void apply()}>
-        {active ? t("确认切换", "Switch model") : t("同意并启用", "Allow and enable")}
-      </Button>
-    </>}>
-    {config && <>
-      {failed ? <p role="alert">{t("读取模型列表失败。", "Could not load models.")}{" "}
-        <button type="button" className={styles.marginBtn} onClick={retry}>{t("重试", "Retry")}</button></p>
-      : !models ? <p role="status">{t("正在读取模型…", "Loading models…")}</p>
-      : !options.length ? <p>{t("还没有可用的模型。请先在「设置 → 模型」添加支持工具调用的模型。", "No usable models. Add a model that supports tool calling in Settings → Models.")}</p>
-      : <>
-        {field(split ? t("快校模型", "Proofreading model") : t("模型", "Model"), fast, setFast)}
-        <details open={split || undefined}>
-          <summary>{t("高级", "Advanced")}</summary>
-          <label><input type="checkbox" checked={split} disabled={pending} onChange={event => toggleSplit(event.currentTarget.checked)} />{t("为全文审阅单独选择模型", "Use a different model for full review")}</label>
-          {split && field(t("全文审阅模型", "Full-review model"), slow, setSlow)}
-        </details>
-      </>}
-    </>}
-    <p>{t("快校会发送已完成的段落和少量邻文；主动全文审阅或输入草稿指令可能发送整篇笔记。开启后，Notebook 中所有笔记库的 Markdown 都会沿用此设置，直到你关闭 AI。打开笔记本身不会发送内容。", "Proofreading sends completed blocks and a little context. Requesting a full review or typing a draft directive may send the entire note. This enables AI for Markdown notes across all vaults opened in Notebook until you turn it off. Opening a note alone sends no content.")}</p>
-    {applyFailed && <p role="alert">{t("无法启用所选模型。请检查模型设置后重试。", "Could not activate the selected model. Check model settings and retry.")}</p>}
-  </Dialog>;
 }
