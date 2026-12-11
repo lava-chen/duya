@@ -486,8 +486,8 @@ export function createCodingActor(
         }
         const contractSlots = rt.kernel.contracts?.list?.() ?? {};
         const hasMemoryContract = Object.values(contractSlots).some(slot =>
-          (slot.resolved_capability ?? slot.capability) === "duya.memory.read/v1" &&
-          slot.kind !== "harness" && typeof slot.resource === "string" && slot.resource.length > 0);
+          ["duya.memory.read/v1", "duya.memory.propose/v1", "duya.memory.trace/v1"].includes(
+            slot.resolved_capability ?? slot.capability) && slot.kind === "resource" && typeof slot.resource === "string" && slot.resource.length > 0);
         if (hasMemoryContract) await memoryAdapter?.discover();
         const discoveredMemory = memoryAdapter?.bindings() ?? [];
         const memoryAccess = (base: string, bindings: readonly DiscoveredMemoryBinding[]) => hashText(JSON.stringify([base,

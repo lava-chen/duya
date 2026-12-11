@@ -15,7 +15,10 @@ authenticated Kernel invocation; the Host must keep that socket inaccessible
 to Harness processes and their subprocesses.
 
 `bindings` lists only the calling Actor's bindings and the actions authorized
-for each. A binding consists of an opaque `binding_id`, a scope kind and an
+for each. A proposal-only or trace-only consumer discovers routing metadata
+through its own contract's optional `bindings` action; it does not acquire a
+read slot or access to startup summaries and published notes. Existing clients
+continue to discover through the read slot when it is authorized. A binding consists of an opaque `binding_id`, a scope kind and an
 opaque scope ID. Every other operation requires that ID. IDs are routing keys,
 not file paths or proof of authorization. A caller can use several bindings,
 but results from different bindings are never implicitly combined; callers

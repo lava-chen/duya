@@ -57,7 +57,6 @@ export function memoryContractPlan(resource: string, bindings: readonly MemoryBi
   if (!bindings.length) throw new Error("No authorized memory bindings");
   const read = ["startup", "wiki", "page", "note"].filter(action =>
     bindings.some(binding => binding.actions.has(action as "startup" | "wiki" | "page" | "note")));
-  if (!read.length) throw new Error("A memory session requires an authorized read action");
   const actions = ["bindings", ...read];
   const slots: Record<string, ContractSlotBindingRecord> = { ...baseSlots };
   const slot = (name: string, capability: string, allowed: string[]) => {
@@ -65,13 +64,14 @@ export function memoryContractPlan(resource: string, bindings: readonly MemoryBi
     slots[name] = { slot: name, capability, resolved_capability: capability, kind: "resource",
       provider_plugin_id: "builtin:duya-dreaming", resource, actions: [...allowed], optional: true };
   };
-  slot("memory", "duya.memory.read/v1", actions);
+  if (read.length) slot("memory", "duya.memory.read/v1", actions);
   for (const action of ["trace", "propose"] as const) {
     if (bindings.some(binding => binding.actions.has(action))) {
       actions.push(action);
-      slot(`memory_${action}`, `duya.memory.${action}/v1`, [action]);
+      slot(`memory_${action}`, `duya.memory.${action}/v1`, read.length ? [action] : ["bindings", action]);
     }
   }
+  if (actions.length === 1) throw new Error("No authorized memory actions");
   return { slots, actions };
 }
 
@@ -170,11 +170,6 @@ export async function restoreMemoryContractSession(options: {
   const { grants } = await options.getGrants(options.actorId);
   assertMemoryExecution(options.spec, actor.environment ?? undefined, options.protectedPaths, grants);
   if (!resource.startsWith("/ext/") || resource.endsWith("/")) throw new Error("Invalid memory resource");
-  const memorySlot = contractSlots.memory;
-  if (!memorySlot || memorySlot.resource !== resource || memorySlot.kind !== "resource" ||
-      memorySlot.resolved_capability !== "duya.memory.read/v1" || memorySlot.provider_plugin_id !== "builtin:duya-dreaming") {
-    throw new Error("Invalid memory session contract");
-  }
   const bindings = await options.authorize(actor);
   if (!bindings.length) throw new Error("Memory session is no longer authorized");
   const baseSlots = Object.fromEntries(Object.entries(contractSlots).filter(([name]) =>
@@ -189,12 +184,11 @@ export async function restoreMemoryContractSession(options: {
   const required = new Set(["bindings", ...bindings.flatMap(binding => [...binding.actions])]);
   const effective = grants.map(grant => grant.policy === "ask" ? { ...grant, policy: "deny" as const } : grant);
   for (const action of required) {
-    const slot = action === "trace" || action === "propose" ? contractSlots[`memory_${action}`] : memorySlot;
-    if (!slot || slot.resource !== resource || slot.kind !== "resource" ||
-        slot.provider_plugin_id !== "builtin:duya-dreaming" || !slot.actions?.includes(action) ||
-        (slot.authority?.allowed_actions?.length && !slot.authority.allowed_actions.includes(action)) ||
-        (action !== "bindings" && action !== "startup" && action !== "wiki" && action !== "page" && action !== "note" &&
-          slot.resolved_capability !== `duya.memory.${action}/v1`) ||
+    const candidates = action === "bindings"
+      ? [contractSlots.memory, contractSlots.memory_trace, contractSlots.memory_propose]
+      : [action === "trace" || action === "propose" ? contractSlots[`memory_${action}`] : contractSlots.memory];
+    if (!candidates.some(slot => slot?.actions?.includes(action) &&
+        (!slot.authority?.allowed_actions?.length || slot.authority.allowed_actions.includes(action))) ||
         !filterGrantedTools([{ resource, action }], effective).length) {
       throw new Error("Memory session grant is no longer authorized");
     }

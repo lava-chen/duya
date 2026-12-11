@@ -7,8 +7,8 @@
   "contracts": {
     "provides": [
       { "kind": "resource", "id": "duya.memory.read/v1", "actions": ["bindings", "startup", "wiki", "page", "note"], "trustTier": "kernel-provider" },
-      { "kind": "resource", "id": "duya.memory.propose/v1", "actions": ["propose"], "trustTier": "kernel-provider" },
-      { "kind": "resource", "id": "duya.memory.trace/v1", "actions": ["trace"], "trustTier": "kernel-provider" }
+      { "kind": "resource", "id": "duya.memory.propose/v1", "actions": ["bindings", "propose"], "trustTier": "kernel-provider" },
+      { "kind": "resource", "id": "duya.memory.trace/v1", "actions": ["bindings", "trace"], "trustTier": "kernel-provider" }
     ]
   }
 }

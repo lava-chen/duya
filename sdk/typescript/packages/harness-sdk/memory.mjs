@@ -68,19 +68,28 @@ export function createMemoryAdapter(connection, { timeoutMs = 3000 } = {}) {
     }
     if (revision !== discoveryRevision) return publicBindings();
     const next = [];
-    for (const [slotName, slot] of slots) {
-      if (!contract(slot, MEMORY_READ_CONTRACT) || !slotPermits(slot, "bindings") || !permits(grants, slot.resource, "bindings")) continue;
+    // Prefer the read slot when present to preserve existing public binding IDs.
+    // Proposal-only and trace-only providers can list routing metadata themselves.
+    const discovery = [...slots].sort(([, a], [, b]) =>
+      Number(contract(b, MEMORY_READ_CONTRACT)) - Number(contract(a, MEMORY_READ_CONTRACT)));
+    const visited = new Set();
+    for (const [slotName, slot] of discovery) {
+      if (![MEMORY_READ_CONTRACT, MEMORY_PROPOSE_CONTRACT, MEMORY_TRACE_CONTRACT].some(cap => contract(slot, cap)) ||
+          !slotPermits(slot, "bindings") || !permits(grants, slot.resource, "bindings")) continue;
+      const provider = JSON.stringify([slot.provider_plugin_id, slot.resource]);
+      if (visited.has(provider)) continue;
       let reply;
       try { reply = await invokeSlot(slotName, "bindings", {}); }
       catch (error) { if (error?.code === "CANCELLED" || error?.name === "AbortError") throw error; continue; }
       if (revision !== discoveryRevision) return publicBindings();
       if (reply.effect_status === "trap_pending" || !Array.isArray(reply.output?.bindings) || reply.output.bindings.length > 100) continue;
+      visited.add(provider);
       for (const row of reply.output.bindings) {
         if (!validBinding(row)) continue;
         const routes = {};
         for (const action of row.actions) {
           const candidate = slots.find(([, target]) => contract(target, capabilityFor(action)) &&
-            target.resource === slot.resource && slotPermits(target, action) && permits(grants, target.resource, action));
+            target.resource === slot.resource && target.provider_plugin_id === slot.provider_plugin_id && slotPermits(target, action) && permits(grants, target.resource, action));
           if (candidate) routes[action] = candidate[0];
         }
         if (!Object.keys(routes).length) continue;

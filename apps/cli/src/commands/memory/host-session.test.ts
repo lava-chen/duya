@@ -52,6 +52,28 @@ describe("Host memory session", () => {
     expect(unregister).toHaveBeenCalledOnce();
   });
 
+  it("plans and restores proposal-only authorization without a memory read slot", async () => {
+    const registry = new MemoryBindingRegistry();
+    const proposeOnly = { ...request, actions: new Set(["propose"] as const) };
+    let createdGrant!: GrantSpec;
+    const session = await createMemoryContractSession({ registry, resource: "/ext/test/memory", spec: isolated,
+      bindings: [proposeOnly], grants: [], register: async () => {}, unregister: async () => {},
+      spawn: async (_name, grants) => { createdGrant = grants.at(-1)!; return { actor_id: "act_test" }; },
+      kill: async () => {} });
+    expect(session.receipt.contractSlots.memory).toBeUndefined();
+    expect(session.receipt.contractSlots.memory_propose?.actions).toEqual(["bindings", "propose"]);
+    expect(createdGrant.actions).toEqual(["bindings", "propose"]);
+    registry.unbind("act_test");
+    const actor = { actor_id: "act_test", status: "PARKED", harness_spec: { type: "template", name: session.template },
+      environment: null, metadata: { duya_memory_session: session.receipt } } as unknown as ActorRecord;
+    const grant = { ...createdGrant, grant_id: "grant", actor_id: "act_test", revoked_at_ms: null, created_at_ms: 0 } as CapabilityGrant;
+    await restoreMemoryContractSession({ actorId: actor.actor_id, registry, receipt: session.receipt,
+      contractSlots: session.receipt.contractSlots, spec: isolated, getActor: async () => ({ actor }),
+      getGrants: async () => ({ grants: [grant] }), authorize: async () => [proposeOnly], register: async () => {} });
+    expect(registry.bindings.get("act_test")?.get("demo")?.actions).toEqual(new Set(["propose"]));
+    await session.close();
+  });
+
   it("kills a newly created actor and unregisters its template if binding fails", async () => {
     const registry = new MemoryBindingRegistry();
     const unregister = vi.fn(async () => {});

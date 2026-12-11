@@ -133,3 +133,22 @@ test("requires both an independent proposal contract and an effective grant", as
     session_id: "s", entry_id: "e", quote: "quote" });
   assert.equal(withSlot.calls.at(-1).slot, "proposal");
 });
+
+test("proposal-only providers discover and invoke without any read slot or actions", async () => {
+  const { adapter, calls } = fixture([row("alpha")], [grant(["bindings", "propose"])],
+    { memory: undefined, submit: { ...propose, actions: ["bindings", "propose"] } });
+  assert.deepEqual((await adapter.discover()).map(binding => binding.actions), [["propose"]]);
+  assert.deepEqual(adapter.tools().map(tool => tool.name), ["memory_propose"]);
+  await assert.rejects(adapter.startup(), error => error.code === "PERMISSION_DENIED");
+  await adapter.invoke("propose", {});
+  assert.deepEqual(calls.map(call => [call.slot, call.action]), [["submit", "bindings"], ["submit", "propose"]]);
+});
+
+test("does not derive proposal routes from a different provider on the same resource", async () => {
+  const { adapter } = fixture([row("alpha")], [grant(["bindings", "wiki", "propose"])], {
+    memory: { ...read, provider_plugin_id: "fixture:reader" },
+    proposal: { ...propose, provider_plugin_id: "fixture:other" },
+  });
+  await adapter.discover();
+  assert.deepEqual(adapter.tools().map(tool => tool.name), ["memory_wiki"]);
+});

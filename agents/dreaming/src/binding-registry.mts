@@ -37,7 +37,8 @@ export class MemoryBindingRegistry {
         return authorized;
       } : undefined;
       next.set(item.bindingId, { ...item, scope: { ...item.scope }, actions: new Set(item.actions),
-        ...(isAuthorized ? { isAuthorized } : {}), startup: item.store.readStartupSummary() });
+        ...(isAuthorized ? { isAuthorized } : {}), startup: item.actions.has("startup") ? item.store.readStartupSummary()
+          : { version: 0, epoch: item.store.currentRevocationEpoch(), summary: "" } });
     }
     this.#actors.set(actorId, next);
   }

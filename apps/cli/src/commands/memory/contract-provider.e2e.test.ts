@@ -80,6 +80,31 @@ it.skipIf(!available)("uses a real Kernel and an independent Harness to route sc
     expect(result.propose).toBe("CAPABILITY_DENIED");
     expect(result.databaseAccess).toBe(false);
     await session.close();
+    const proposalSession = await createMemoryContractSession({
+      registry: bindings, resource, grants: [], spec: isolatedSpec(built.outputFiles[0]!.text),
+      bindings: [{ ...requested[0]!, actions: new Set(["propose"] as const), readEvidence: () => ({
+        format: "duya.dreaming.synthetic/v1", project_id: stores[0]!.projectId, sessions: [{ session_id: "session",
+          segments: [{ segment_id: "segment", complete: true, turns: [{ turn_id: "turn", complete: true,
+            entries: [{ entry_id: "entry", text: "Run the isolated test suite before release." }] }] }] }],
+      }) }],
+      register: (name, spec, contractSlots) => host.client.harnesses.register(name, spec, { contractSlots }),
+      unregister: name => host.client.harnesses.unregister(name),
+      spawn: (name, grants) => host.client.actors.spawn({ harness_spec: { type: "template", name },
+        mounts: [], grants, correlation_id: "memory-proposal-e2e", idempotency_key: "memory-proposal-e2e", metadata: {} }),
+      kill: id => host.client.actors.kill(id),
+    });
+    const proposalActor = proposalSession.actor.actor_id;
+    try {
+      await host.client.channels.send({ actor_id: proposalActor, priority: "normal", idempotency_key: "start",
+        payload: { mode: "proposal" } });
+      await expect.poll(async () => (await host.client.actors.get(proposalActor)).actor.status,
+        { timeout: 10_000 }).toBe("TERMINATED");
+      const outcome = (await host.client.actors.entries({ actor_id: proposalActor, after_seq: 0, limit: 10 })).entries[0]!.data;
+      expect(outcome).not.toHaveProperty("error");
+      expect(outcome).toMatchObject({ tools: ["memory_propose"], read: "PERMISSION_DENIED",
+        proposal: { candidate_id: expect.any(String) } });
+      expect(stores[0]!.show().entries.map(entry => entry.key)).not.toContain("release.tests");
+    } finally { await proposalSession.close(); }
     await host.reconcileInfrastructure!([]);
     expect(pluginClosed).toBe(true);
     expect(() => bindings.bind(actorId, requested)).toThrow();
