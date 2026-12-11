@@ -5,7 +5,7 @@ import { isBlockSelected, notebookParagraphKeys } from "./writing-blocks.js";
 import { moveReviewCheckpoints, reviewChange } from "./review-checkpoint.js";
 import { richLivePreview } from "./rich-live-preview.js";
 import "katex/dist/katex.min.css";
-import React, { useCallback, useDeferredValue, useEffect, useMemo, useRef, useState } from "react";
+import React, { useCallback, useDeferredValue, useEffect, useEffectEvent, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { defaultKeymap, history, historyField, historyKeymap, isolateHistory } from "@codemirror/commands";
 import { markdown, markdownLanguage } from "@codemirror/lang-markdown";
@@ -14,6 +14,7 @@ import { EditorView, keymap } from "@codemirror/view";
 import type { AgentUiPlugin, HostContext } from "@duya/ui";
 import { NotebookMarkdown } from "./notebook-markdown.js";
 import { DocumentOutline, markdownOutline, type Heading } from "./document-outline.js";
+import { Button, Dialog } from "@duya/ui/primitives";
 import { TreeView, type TreeItem } from "@duya/ui/workspace";
 import { bindFolderVault, editorText, findFolderVault, listVaultFolder, noteFilename, saveVaultNote, vaultText, type FolderVault, type VaultFile } from "./folder-vault.js";
 import type { OpenSessionHandle } from "@duya/plugin/session";
@@ -50,7 +51,7 @@ import { applyBlockEdits } from "../guardrails.js";
 import { acceptWritingSuggestion, dismissWritingSuggestion, isWritingSuggestionCoolingDown, promoteWritingPreference, REVIEW_KINDS, type WritingSuggestionKind } from "../memory/writing-profile.js";
 import styles from "./notebook.module.css";
 import { headingKey, resolveNotebookLink } from "./vault-links.js";
-import { readRecentVault, writeRecentVault, type RecentVault } from "./vault-recent.js";
+import { readVaultHistory, writeRecentVault, type RecentVault } from "./vault-recent.js";
 import {
   loadLocalMemory,
   loadWritingProfile,
@@ -94,7 +95,9 @@ export function NotebookView({ host }: { host: HostContext }) {
   const [notes, setNotes] = useState<NotebookNote[]>(() => canChooseFolder ? [] : loadLocalVault());
   const [activeNoteId, setActiveNoteId] = useState<string>(() => canChooseFolder ? "" : loadLocalVault()[0]?.id ?? "");
   const [vault, setVault] = useState<FolderVault>();
-  const [recentVault, setRecentVault] = useState(readRecentVault);
+  const [vaultHistory, setVaultHistory] = useState(readVaultHistory);
+  const [vaultChooser, setVaultChooser] = useState(false);
+  const autoRestored = useRef(false);
   const [folders, setFolders] = useState<Record<string, VaultFile[]>>({});
   const [expandedFolders, setExpandedFolders] = useState<string[]>([]);
   const [workingFolder, setWorkingFolder] = useState("");
@@ -665,8 +668,11 @@ export function NotebookView({ host }: { host: HostContext }) {
     return () => window.removeEventListener("beforeunload", beforeUnload);
   }, [dirty]);
 
-  const mountVault = async (target: FolderVault, recentNote?: string) => {
+  const mountVault = async (target: FolderVault, rememberedVault?: RecentVault, live = () => true) => {
+    const restoreNote = shouldRestoreLastNote();
+    const recentNote = restoreNote ? rememberedVault?.note : undefined;
     const entries = await listVaultFolder(sessionClient, target, "");
+    if (!live()) return;
     // Opening a folder is asynchronous; never discard edits made while it was loading.
     if (dirtyRef.current) {
       setVaultError(zh ? "切换笔记库前，请先保存打开的笔记。" : "Save open notes before switching vaults.");
@@ -682,7 +688,7 @@ export function NotebookView({ host }: { host: HostContext }) {
         restored = { id: recentNote, path: recentNote, content: editorText(diskSource),
           title: recentNote.split("/").at(-1)!.replace(/\.md$/i, ""), rev: 0, updatedAt: new Date().toISOString() };
       } catch {
-        setVaultError(zh ? "上次的笔记已移动或无法读取，笔记库仍可使用。" : "The last note moved or could not be read. The vault is still open.");
+        if (live()) setVaultError(zh ? "上次的笔记已移动或无法读取，笔记库仍可使用。" : "The last note moved or could not be read. The vault is still open.");
       }
     }
     if (restored) {
@@ -701,6 +707,7 @@ export function NotebookView({ host }: { host: HostContext }) {
       setVaultError(zh ? "切换笔记库前，请先保存打开的笔记。" : "Save open notes before switching vaults.");
       return;
     }
+    if (!live()) return;
     selection.current++;
     vaultScope.current = target;
     setLegacy(false);
@@ -725,15 +732,14 @@ export function NotebookView({ host }: { host: HostContext }) {
     setModelDocId(undefined);
     // Old active state and per-note consent are not carried across workspaces.
     setReading(false);
-    const nextRecent = restored?.path ?? (!shouldRestoreLastNote() && recentVault?.folder === target.path ? recentVault.note : undefined);
+    const nextRecent = restored?.path ?? (!restoreNote ? rememberedVault?.note : undefined);
     const remembered = { folder: target.path, ...(nextRecent && { note: nextRecent }),
-      ...(recentVault?.folder === target.path && recentVault.autosave && { autosave: true }) };
+      ...(rememberedVault?.autosave && { autosave: true }) };
     setAutosave(remembered.autosave === true);
-    setRecentVault(remembered);
-    writeRecentVault(remembered);
+    setVaultHistory(writeRecentVault(remembered));
   };
 
-  const openVault = async (resume?: RecentVault) => {
+  const openVault = async (resume?: RecentVault, live = () => true) => {
     if ((!resume && !host.bridge.chooseDirectory) || actionBusy.current) return;
     if (dirtyRef.current) { setVaultError(zh ? "切换笔记库前，请先保存打开的笔记。" : "Save open notes before switching vaults."); return; }
     actionBusy.current = true;
@@ -741,26 +747,44 @@ export function NotebookView({ host }: { host: HostContext }) {
     setVaultError("");
     try {
       const path = resume?.folder ?? await host.bridge.chooseDirectory?.();
-      if (!path || path === vault?.path) return;
+      if (!live() || !path || path === vault?.path) return;
       // A remembered path is not authorization. Only the native picker may bind a new folder.
       const target = resume ? await findFolderVault(sessionClient, path) : await bindFolderVault(host, sessionClient, path);
+      if (!live()) return;
       if (!target) {
         setVaultError(zh ? "上次笔记库的会话已结束，请重新选择文件夹。" : "The previous vault session ended. Choose the folder again.");
         return;
       }
-      await mountVault(target, shouldRestoreLastNote() ? resume?.note : undefined);
+      await mountVault(target, resume ?? vaultHistory.find(item => item.folder === path), live);
     } catch {
-      setVaultError(zh ? "无法打开这个笔记库，请检查目录权限后重试。" : "Could not open the vault. Check folder permissions and retry.");
+      if (live()) setVaultError(zh ? "无法打开这个笔记库，请检查目录权限后重试。" : "Could not open the vault. Check folder permissions and retry.");
     } finally {
       actionBusy.current = false;
       setVaultBusy(false);
     }
   };
 
+  const restoreVault = useEffectEvent((live: () => boolean) => {
+    if (autoRestored.current || vaultScope.current || dirtyRef.current || actionBusy.current) return;
+    autoRestored.current = true;
+    const last = vaultHistory[0];
+    if (last) void openVault(last, live);
+  });
+  useEffect(() => {
+    if (!canChooseFolder) return;
+    let live = true;
+    queueMicrotask(() => { if (live) restoreVault(() => live); });
+    return () => { live = false; };
+  }, [canChooseFolder]);
+
+  const showVaultChooser = () => {
+    if (vaultHistory.length) setVaultChooser(true);
+    else void openVault();
+  };
+
   const rememberNavigation = (folder: string, note: string | undefined, automatic: boolean) => {
     const value = { folder, ...(note && { note }), ...(automatic && { autosave: true }) };
-    setRecentVault(value);
-    writeRecentVault(value);
+    setVaultHistory(writeRecentVault(value));
   };
 
   const refreshFolder = async (target: FolderVault, path: string) => {
@@ -1160,7 +1184,7 @@ export function NotebookView({ host }: { host: HostContext }) {
     <aside className={styles.vaultRail} aria-label={zh ? "笔记库" : "Vault notes"}>
       <div className={styles.vaultHeader}>
         <span title={vault?.path}>{vault?.path.split(/[\\/]/).filter(Boolean).at(-1) ?? (zh ? "笔记库" : "Vault")}</span>
-        {canChooseFolder && <button type="button" className={styles.iconBtn} disabled={vaultBusy} onClick={() => void openVault()}
+        {canChooseFolder && <button type="button" className={styles.iconBtn} disabled={vaultBusy} onClick={showVaultChooser}
           aria-label={zh ? "打开文件夹" : "Open folder"}><FolderOpen size={15} /></button>}
         <button type="button" className={styles.iconBtn} onClick={handleCreateNote} disabled={!legacy && (!vault || vaultBusy)} title={zh ? "新建笔记" : "New note"} aria-label={zh ? "新建笔记" : "New note"}>
           <Plus size={14} />
@@ -1175,10 +1199,7 @@ export function NotebookView({ host }: { host: HostContext }) {
           </button>
         ))}
       </div>
-      <div className={styles.vaultFooter}>
-        <span>{vault ? (workingFolder || (zh ? "根目录" : "Root folder")) : (zh ? "保护词表" : "Protected")}</span>
-        {!vault && <span>{memory.protected_terms.length}</span>}
-      </div>
+      {vault && <div className={styles.vaultFooter}>{workingFolder || (zh ? "根目录" : "Root folder")}</div>}
     </aside>
   );
 
@@ -1391,12 +1412,27 @@ export function NotebookView({ host }: { host: HostContext }) {
             setModelDocId(noteId);
           }} />}
 
+        {vaultChooser && <Dialog title={zh ? "最近打开的笔记库" : "Recent vaults"} onClose={() => setVaultChooser(false)}
+          trailing={<Button onClick={() => setVaultChooser(false)} aria-label={zh ? "关闭" : "Close"}><X size={16} /></Button>}>
+          <ul className={styles.recentVaults}>
+            {vaultHistory.map(entry => <li key={entry.folder}>
+              <Button title={entry.folder} onClick={() => { setVaultChooser(false); void openVault(entry); }}>
+                <Folder size={16} aria-hidden="true" />
+                <span>{entry.folder.split(/[\\/]/).filter(Boolean).at(-1) ?? entry.folder}</span>
+                {entry.folder === vault?.path && <small>{zh ? "当前" : "Current"}</small>}
+                <small className={styles.recentVaultPath}>{entry.folder}</small>
+              </Button>
+            </li>)}
+          </ul>
+          <Button onClick={() => { setVaultChooser(false); void openVault(); }}>
+            <FolderOpen size={16} aria-hidden="true" />{zh ? "打开新文件夹…" : "Open new folder…"}
+          </Button>
+        </Dialog>}
+
         {!activeNote && !legacy && <div className={styles.emptyCanvas}>
           {!vault ? <>
-            {recentVault && <button type="button" disabled={vaultBusy} title={recentVault.folder} onClick={() => void openVault(recentVault)}>
-              <FileText size={16} />{zh ? "继续上次笔记库" : "Reopen last vault"} · {recentVault.folder.split(/[\\/]/).filter(Boolean).at(-1)}
-            </button>}
-            <button type="button" disabled={vaultBusy} onClick={() => void openVault()}><FolderOpen size={16} />{zh ? "打开文件夹作为笔记库" : "Open folder as vault"}</button>
+            {vaultBusy && <p role="status">{zh ? "正在打开笔记库…" : "Opening vault…"}</p>}
+            <button type="button" disabled={vaultBusy} onClick={showVaultChooser}><FolderOpen size={16} />{zh ? "打开文件夹作为笔记库" : "Open folder as vault"}</button>
             <button type="button" onClick={() => { const local = loadLocalVault(); setLegacy(true); setNotes(local); setActiveNoteId(local[0]?.id ?? ""); }}>{zh ? "浏览旧本地笔记" : "Browse previous local notes"}</button>
           </> : <>
             <button type="button" onClick={() => setNewName("")}><Plus size={16} />{zh ? "新建笔记" : "New note"}<kbd>Ctrl+N</kbd></button>

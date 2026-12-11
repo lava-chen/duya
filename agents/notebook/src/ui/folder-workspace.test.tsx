@@ -9,6 +9,12 @@ import { markdownOutline } from "./document-outline.js";
 
 // jsdom does not provide the layout APIs CodeMirror uses on its first frame.
 beforeEach(() => {
+  localStorage.clear();
+  for (const [name, open] of [["showModal", true], ["close", false]] as const) {
+    if (!HTMLDialogElement.prototype[name]) Object.defineProperty(HTMLDialogElement.prototype, name, {
+      configurable: true, value(this: HTMLDialogElement) { this.open = open; },
+    });
+  }
   if (!Range.prototype.getClientRects) {
     Object.defineProperty(Range.prototype, "getClientRects", { configurable: true, value: () => [] });
   }
@@ -152,6 +158,7 @@ it("keeps a draft typed while another vault is loading", async () => {
   fireEvent.click(await screen.findByRole("button", { name: "Note" }));
   await screen.findByRole("tab", { name: "Note" });
   fireEvent.click(screen.getByRole("button", { name: "打开文件夹", exact: true }));
+  fireEvent.click(screen.getByRole("button", { name: "打开新文件夹…" }));
   await waitFor(() => expect(resolveOther).toBeTypeOf("function"));
   const view = EditorView.findFromDOM(container.querySelector(".cm-editor") as HTMLElement)!;
   act(() => view.dispatch({ changes: { from: view.state.doc.length, insert: "下去" } }));
@@ -234,7 +241,6 @@ it("reopens an authorized recent vault and previews the last file without creati
   first.unmount();
   // A path alone must never mint access to a folder.
   const second = render(<NotebookView host={host} />);
-  fireEvent.click(screen.getByRole("button", { name: /继续上次笔记库/ }));
   expect((await screen.findByRole("alert")).textContent).toContain("请重新选择文件夹");
   expect(createSession).toHaveBeenCalledTimes(1);
   expect(readWorkspaceFile).toHaveBeenCalledTimes(1);
@@ -243,19 +249,51 @@ it("reopens an authorized recent vault and previews the last file without creati
     title: "Notebook folder vault (files v1)", workspace: "/repo/vault", status: "IDLE" }]);
   localStorage.setItem("duya.notebook.restore-last-note.v1", "false");
   const blank = render(<NotebookView host={host} />);
-  fireEvent.click(screen.getByRole("button", { name: /继续上次笔记库/ }));
-  await waitFor(() => expect(screen.queryByRole("button", { name: /继续上次笔记库/ })).toBeNull());
+  await screen.findByRole("button", { name: "docs" });
   expect(screen.queryByRole("tab", { name: "Note" })).toBeNull();
   expect(readWorkspaceFile).toHaveBeenCalledTimes(1);
   blank.unmount();
   localStorage.removeItem("duya.notebook.restore-last-note.v1");
   render(<NotebookView host={host} />);
-  fireEvent.click(screen.getByRole("button", { name: /继续上次笔记库/ }));
   expect((await screen.findByRole("tab", { name: "Note" })).getAttribute("aria-selected")).toBe("true");
   expect(screen.getByRole("button", { name: "docs" }).getAttribute("aria-expanded")).toBe("true");
   expect(screen.getByRole("button", { name: "Note" }).getAttribute("aria-current")).toBe("true");
   expect(createSession).toHaveBeenCalledTimes(1);
   expect(chooseDirectory).toHaveBeenCalledTimes(1);
+});
+
+it("switches between recent authorized vaults without prompting, and uses the picker only for new folders", async () => {
+  localStorage.clear();
+  localStorage.setItem("duya.notebook.folder-history.v1", JSON.stringify([
+    { folder: "/repo/first" }, { folder: "/repo/second" },
+  ]));
+  const chooseDirectory = vi.fn(async () => "/repo/new");
+  const createSession = vi.fn(async () => ({ actor_id: "new" }));
+  const listSessionSummaries = async () => ["first", "second"].map(name => ({
+    actorId: name, protocol: "duya.notebook/v1", title: "Notebook folder vault (files v1)", workspace: `/repo/${name}`, status: "IDLE",
+  }));
+  const host = {
+    sessions: { workspaceBinding: vi.fn(), withPresentation: () => ({
+      createSession, listSessionSummaries,
+      listWorkspaceFiles: async (actorId: string) => ({ next_cursor: null, entries: [{ name: `${actorId}.md`, kind: "file" }] }),
+    }) }, bridge: { chooseDirectory },
+    locale: "zh-CN", theme: "dark", canCreateLocalSessions: true, notify() {},
+  } as unknown as HostContext;
+  render(<NotebookView host={host} />);
+  await screen.findByRole("button", { name: "first" });
+  expect(screen.queryByText("保护词表")).toBeNull();
+  expect(chooseDirectory).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByRole("button", { name: "打开文件夹" }));
+  const recent = screen.getByRole("dialog", { name: "最近打开的笔记库" });
+  fireEvent.click(within(recent).getByRole("button", { name: /second/ }));
+  await screen.findByRole("button", { name: "second" });
+  expect(chooseDirectory).not.toHaveBeenCalled();
+  expect(createSession).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByRole("button", { name: "打开文件夹" }));
+  fireEvent.click(screen.getByRole("button", { name: "打开新文件夹…" }));
+  await screen.findByRole("button", { name: "new" });
+  expect(chooseDirectory).toHaveBeenCalledTimes(1);
+  expect(createSession).toHaveBeenCalledTimes(1);
 });
 
 it("creates the outline from real Markdown and ignores front matter and display-math internals", () => {

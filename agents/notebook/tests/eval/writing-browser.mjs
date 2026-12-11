@@ -113,11 +113,17 @@ try {
     await capture("04-saved");
 
     await page.reload();
-    await button(/继续上次笔记库/, false).click();
     await page.getByRole("tab", { name: "Draft" }).waitFor();
     assert((await source()).endsWith("继续写"));
     assert.equal(await page.evaluate(() => window.fixture.created), 0);
     assert.equal(await button("docs").getAttribute("aria-expanded"), "true");
+    assert.equal(await page.getByText("保护词表", { exact: true }).count(), 0);
+    await button("打开文件夹").click();
+    const recentVaults = page.getByRole("dialog", { name: "最近打开的笔记库" });
+    await recentVaults.getByText("当前", { exact: true }).waitFor();
+    assert.equal(await recentVaults.getByRole("button", { name: "打开新文件夹…" }).count(), 1);
+    await recentVaults.press("Escape");
+    await recentVaults.waitFor({ state: "hidden" });
     await button("阅读预览").click();
     await page.getByRole("heading", { name: "水文笔记" }).waitFor();
     await capture("05-reopened-preview");

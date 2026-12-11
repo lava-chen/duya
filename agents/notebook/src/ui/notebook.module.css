@@ -91,6 +91,30 @@
     justify-content: space-between;
   }
 
+  .recentVaults {
+    list-style: none;
+    margin: 0 0 var(--duya-space-3);
+    padding: 0;
+    display: grid;
+    gap: var(--duya-space-1);
+    max-block-size: min(42vh, 22rem);
+    overflow: auto;
+  }
+
+  .recentVaults button {
+    inline-size: 100%;
+    justify-content: flex-start;
+  }
+
+  .recentVaultPath {
+    min-inline-size: 0;
+    margin-inline-start: auto;
+    color: var(--duya-text-secondary);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
   /* Center Single-Paper Canvas */
   .canvasColumn {
     grid-column: 2;
