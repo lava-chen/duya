@@ -32,9 +32,11 @@
             "stat",
             "read",
             "readdir",
-            "write"
+            "write",
+            "rename",
+            "mkdir"
           ],
-          "reason": "Read and write local Markdown vault notes and .duya/writing-memory.json"
+          "reason": "Read and write local Markdown notes; rename notes or move them to the vault trash."
         }
       ]
     }

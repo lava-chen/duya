@@ -3,30 +3,77 @@ import type { HostContext } from "@duya/ui";
 import type { NotebookSessionProjection } from "../presentation.js";
 
 export interface VaultFile { name: string; kind: "dir" | "file"; path: string }
-export type FolderVault = { path: string; actorId: string };
+export type FolderVault = { path: string; actorId: string; manageFiles?: true };
 export type VaultClient = SessionPort<NotebookSessionProjection>;
 
+const VAULT_TITLE = "Notebook folder vault (files v1)";
+const MANAGED_VAULT_TITLE = "Notebook folder vault (files v2)";
+
 export async function findFolderVault(client: VaultClient, path: string): Promise<FolderVault | undefined> {
-  const existing = (await client.listSessionSummaries()).find(session =>
-    session.protocol === "duya.notebook/v1" && session.title === "Notebook folder vault (files v1)" &&
-    session.workspace === path && !["STOPPING", "FAILED", "TERMINATED"].includes(session.status));
-  if (existing) return { path, actorId: existing.actorId };
+  const candidates = (await client.listSessionSummaries()).filter(session =>
+    session.protocol === "duya.notebook/v1" && [VAULT_TITLE, MANAGED_VAULT_TITLE].includes(session.title ?? "") &&
+    session.workspace === path && (!session.environmentKind || session.environmentKind === "local") &&
+    (!session.harnessName || session.harnessName === "duya-notebook") && !["STOPPING", "FAILED", "TERMINATED"].includes(session.status));
+  const existing = candidates.find(session => session.title === MANAGED_VAULT_TITLE) ?? candidates[0];
+  if (existing) return { path, actorId: existing.actorId, ...(existing.title === MANAGED_VAULT_TITLE && { manageFiles: true }) };
 }
 
-export async function bindFolderVault(host: HostContext, client: VaultClient, path: string): Promise<FolderVault> {
+export async function bindFolderVault(host: HostContext, client: VaultClient, path: string, needFileManagement = false): Promise<FolderVault> {
   const existing = await findFolderVault(client, path);
-  if (existing) return existing;
+  if (existing && (!needFileManagement || existing.manageFiles)) return existing;
   const actor = await client.createSession({
     harnessSpec: { type: "template", name: "duya-notebook" },
-    protocol: "duya.notebook/v1", metadata: { title: "Notebook folder vault (files v1)" },
+    protocol: "duya.notebook/v1", metadata: { title: MANAGED_VAULT_TITLE },
     mounts: [{ virtual_path: "/workspace", host_path: path, mode: "read_write" }],
     environment: host.sessions.workspaceBinding(path),
-    grants: [{ resource_pattern: "/fs", actions: ["write"], policy: "allow", constraints: {
+    grants: [{ resource_pattern: "/fs", actions: ["write", "stat", "rename", "mkdir"], policy: "allow", constraints: {
       path_prefixes: ["/workspace", path], allowed_hosts: null, allowed_methods: null, allowed_programs: null,
       allowed_harnesses: null, max_timeout_ms: null, max_bytes: null, allowed_secrets: null, extra: null,
     }, expires_at_ms: null }],
   });
-  return { path, actorId: actor.actor_id };
+  return { path, actorId: actor.actor_id, manageFiles: true };
+}
+
+/** Reuse the exact active vault, never an arbitrary remembered or supplied path. */
+export async function upgradeFolderVault(host: HostContext, client: VaultClient, vault: FolderVault): Promise<FolderVault> {
+  if (!host.canCreateLocalSessions) throw new Error("Local vault access required");
+  const current = await findFolderVault(client, vault.path);
+  if (!current || (current.actorId !== vault.actorId && !current.manageFiles)) throw new Error("Vault is no longer open");
+  if (current.manageFiles) return current;
+  // Confirm that the original authorized viewer can still list this vault. A stale path alone is insufficient.
+  await client.listWorkspaceFiles(vault.actorId, "");
+  return bindFolderVault(host, client, current.path, true);
+}
+
+export function renameNoteFilename(name: string): string | undefined {
+  const stem = name.trim().replace(/\.md$/i, "").trim();
+  if (!stem || stem.startsWith(".") || /[\/\\<>:"|?*]|[\u0000-\u001f]/.test(stem)
+      || /[. ]$/.test(stem) || new TextEncoder().encode(stem).length > 235) return;
+  return `${stem}.md`;
+}
+
+export async function changeVaultFile(client: VaultClient, vault: FolderVault, path: string, action: "rename" | "trash", target?: string) {
+  if (!vault.manageFiles) throw new Error("Folder authorization required");
+  const id = crypto.randomUUID();
+  const handle = await client.openSession(vault.actorId);
+  try {
+    await new Promise<void>((resolve, reject) => {
+      const timer = setTimeout(() => finish(new Error("File change not confirmed. Refresh the vault before retrying.")), 8000);
+      const unsubscribe = handle.store.subscribe(() => {
+        const result = handle.store.getSnapshot().vaultFiles?.find(item => item.id === id);
+        if (result) finish(result.ok ? undefined : new Error(result.reason ?? "File change denied"));
+      });
+      function finish(error?: Error) {
+        clearTimeout(timer);
+        unsubscribe();
+        if (error) reject(error); else resolve();
+      }
+      void handle.send({ type: "vault.file", id, path, action, ...(target && { target }) }, id)
+        .catch(error => finish(error instanceof Error ? error : new Error(String(error))));
+    });
+  } finally {
+    await handle.close().catch(() => {});
+  }
 }
 
 export async function listVaultFolder(client: VaultClient, vault: FolderVault, parent: string): Promise<VaultFile[]> {

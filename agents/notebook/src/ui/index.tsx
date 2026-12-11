@@ -14,9 +14,9 @@ import { EditorView, keymap } from "@codemirror/view";
 import type { AgentUiPlugin, HostContext } from "@duya/ui";
 import { NotebookMarkdown } from "./notebook-markdown.js";
 import { DocumentOutline, markdownOutline, type Heading } from "./document-outline.js";
-import { Button, Dialog } from "@duya/ui/primitives";
+import { Button, ContextMenu, Dialog, Input, MenuItem, MenuSeparator } from "@duya/ui/primitives";
 import { TreeView, type TreeItem } from "@duya/ui/workspace";
-import { bindFolderVault, editorText, findFolderVault, listVaultFolder, untitledNoteFilename, saveVaultNote, vaultText, type FolderVault, type VaultFile } from "./folder-vault.js";
+import { bindFolderVault, changeVaultFile, editorText, findFolderVault, listVaultFolder, renameNoteFilename, upgradeFolderVault, untitledNoteFilename, saveVaultNote, vaultText, type FolderVault, type VaultFile } from "./folder-vault.js";
 import type { OpenSessionHandle } from "@duya/plugin/session";
 import type { JsonValue } from "@duya-ai/protocol";
 import { BookOpen, ChevronRight, HardDrive, FileText, Folder, FolderOpen, History, ListChecks, PanelLeft, Pencil, Plus, Save, Sparkles, X } from "lucide-react";
@@ -97,6 +97,9 @@ export function NotebookView({ host }: { host: HostContext }) {
   const [vault, setVault] = useState<FolderVault>();
   const [vaultHistory, setVaultHistory] = useState(readVaultHistory);
   const [vaultChooser, setVaultChooser] = useState(false);
+  const [fileMenu, setFileMenu] = useState<{ path: string; x: number; y: number; trigger: HTMLElement }>();
+  const [fileOperation, setFileOperation] = useState<{ path: string; action: "rename" | "trash"; title: string }>();
+  const [fileOperationError, setFileOperationError] = useState("");
   const autoRestored = useRef(false);
   const [folders, setFolders] = useState<Record<string, VaultFile[]>>({});
   const [expandedFolders, setExpandedFolders] = useState<string[]>([]);
@@ -1071,6 +1074,95 @@ export function NotebookView({ host }: { host: HostContext }) {
     ...(entry.kind === "dir" ? { children: expandedFolders.includes(entry.path) ? treeItems(entry.path) : [] } : {}),
   }));
 
+  const copyNotePath = async (path: string) => {
+    if (!vault) return;
+    const sep = /^[A-Za-z]:[\\/]|^\\\\/.test(vault.path) ? "\\" : "/";
+    const absolute = vault.path.replace(/[\\/]+$/, "") + sep + path.replaceAll("/", sep);
+    try {
+      await navigator.clipboard.writeText(absolute);
+      setVaultNotice(zh ? "已复制文件路径。" : "File path copied.");
+    } catch {
+      setVaultError(zh ? "无法复制文件路径。" : "Could not copy file path.");
+    }
+  };
+
+  const applyFileOperation = async () => {
+    if (!vault || !fileOperation || actionBusy.current) return;
+    const { path, action, title } = fileOperation;
+    if (dirtyPaths.has(path)) {
+      setFileOperationError(zh ? "请先保存这份笔记的改动。" : "Save this note’s changes first.");
+      return;
+    }
+    const parent = path.includes("/") ? path.slice(0, path.lastIndexOf("/")) : "";
+    const filename = action === "rename" ? renameNoteFilename(title) : undefined;
+    if (action === "rename" && !filename) {
+      setFileOperationError(zh ? "请输入有效的文件名。" : "Enter a valid file name.");
+      return;
+    }
+    const next = filename ? (parent ? `${parent}/${filename}` : filename) : undefined;
+    if (next === path) { setFileOperation(undefined); return; }
+    actionBusy.current = true;
+    setVaultBusy(true);
+    setFileOperationError("");
+    setVaultNotice("");
+    try {
+      if (next) {
+        const entries = await listVaultFolder(sessionClient, vault, parent);
+        const key = filename!.normalize("NFC").toLowerCase();
+        if (entries.some(item => item.path !== path && item.name.normalize("NFC").toLowerCase() === key)
+            || notes.some(note => note.path === next)) {
+          setFileOperationError(zh ? "这个目录已有同名文件。" : "A file with that name already exists.");
+          return;
+        }
+      }
+      const target = vault.manageFiles ? vault : await upgradeFolderVault(host, sessionClient, vault);
+      if (vaultScope.current !== vault) return;
+      await changeVaultFile(sessionClient, target, path, action, next);
+      if (vaultScope.current !== vault) return;
+      if (target !== vault) { vaultScope.current = target; setVault(target); }
+      rememberNoteModelConsent(JSON.stringify([vault.actorId, path]));
+      if (path === activeNoteId) disableModel();
+      if (next) {
+        // Update the open tab and its on-disk baseline without reopening or losing other drafts.
+        const moveKey = <T,>(map: Map<string, T>) => {
+          const item = map.get(path);
+          if (item !== undefined) map.set(next, item);
+          map.delete(path);
+        };
+        moveKey(editorTabs.current);
+        moveKey(tabScroll.current);
+        moveKey(tabReadingMode.current);
+        setNotes(prev => prev.map(note => note.id === path ? { ...note, id: next, path: next, title: filename!.slice(0, -3) } : note));
+        setTabs(prev => prev.map(tab => tab === path ? next : tab));
+        setBaseline(prev => {
+          if (!Object.hasOwn(prev, path)) return prev;
+          const updated = { ...prev, [next]: prev[path] };
+          delete updated[path];
+          return updated;
+        });
+        if (activeNoteId === path) setActiveNoteId(next);
+        if (activeNoteId === path || vaultHistory.find(entry => entry.folder === vault.path)?.note === path) {
+          rememberNavigation(vault.path, next, autosave);
+        }
+      } else {
+        if (tabs.includes(path) || notes.some(note => note.id === path)) closeTab(path, true);
+        if (vaultHistory.find(entry => entry.folder === vault.path)?.note === path) {
+          const remaining = tabs.filter(tab => tab !== path);
+          const selectionAfterClose = activeNoteId === path ? remaining[Math.max(0, tabs.indexOf(path) - 1)] : activeNote?.path;
+          rememberNavigation(vault.path, selectionAfterClose || undefined, autosave);
+        }
+      }
+      setFileOperation(undefined);
+      setVaultNotice(next ? (zh ? "已重命名。" : "Note renamed.") : (zh ? "已移到笔记库的 .trash 目录。" : "Moved to the vault’s .trash folder."));
+      await refreshFolder(target, parent).catch(() => {});
+    } catch {
+      setFileOperationError(zh ? "操作未确认。请检查文件和目录权限，刷新后再试。" : "File change was not confirmed. Check the vault and refresh before retrying.");
+    } finally {
+      actionBusy.current = false;
+      setVaultBusy(false);
+    }
+  };
+
   const handleCreateNote = () => {
     if (!legacy) { void createFile(); return; }
     const id = `note-${Date.now()}.md`;
@@ -1223,7 +1315,8 @@ export function NotebookView({ host }: { host: HostContext }) {
       </div>
       <div className={styles.vaultList} ref={treeRef} tabIndex={-1}>
         {vault && <TreeView items={treeItems("")} label={zh ? "文件树" : "File tree"} selected={activeNoteId}
-          expanded={expandedFolders} onToggle={toggleFolder} onSelect={path => void openFile(path)} />}
+          expanded={expandedFolders} onToggle={toggleFolder} onSelect={path => void openFile(path)}
+          onItemMenu={(path, x, y, trigger) => setFileMenu({ path, x, y, trigger })} />}
         {legacy && notes.map((note) => (
           <button key={note.id} type="button" className={`${styles.vaultItem} ${note.id === activeNote?.id ? styles.vaultItemActive : ""}`} onClick={() => setActiveNoteId(note.id)}>
             <span className={styles.vaultItemTitle}>{note.title || note.id}</span>
@@ -1439,6 +1532,34 @@ export function NotebookView({ host }: { host: HostContext }) {
             setConsentedClient(sessionClient);
             setModelDocId(modelScope);
           }} />}
+
+        {fileMenu && <ContextMenu label={zh ? "笔记文件操作" : "Note file actions"} {...fileMenu} onClose={() => setFileMenu(undefined)}>
+          <MenuItem disabled={vaultBusy} onClick={() => {
+            setFileOperationError("");
+            setFileOperation({ path: fileMenu.path, action: "rename", title: fileMenu.path.split("/").at(-1)!.replace(/\.md$/i, "") });
+          }}>{zh ? "重命名" : "Rename"}</MenuItem>
+          <MenuItem onClick={() => void copyNotePath(fileMenu.path)}>{zh ? "复制路径" : "Copy path"}</MenuItem>
+          <MenuSeparator />
+          <MenuItem disabled={vaultBusy} onClick={() => {
+            setFileOperationError("");
+            setFileOperation({ path: fileMenu.path, action: "trash", title: "" });
+          }}>{zh ? "删除" : "Delete"}</MenuItem>
+        </ContextMenu>}
+        {fileOperation && <Dialog
+          title={fileOperation.action === "rename" ? (zh ? "重命名笔记" : "Rename note") : (zh ? "删除笔记？" : "Delete note?")}
+          closeLabel={zh ? "关闭弹窗" : "Close dialog"} closeDisabled={vaultBusy}
+          onClose={() => setFileOperation(undefined)}
+          footer={<><Button disabled={vaultBusy} onClick={() => setFileOperation(undefined)}>{zh ? "取消" : "Cancel"}</Button>
+            <Button className="duya-dialog-primary" disabled={vaultBusy} onClick={() => void applyFileOperation()}>
+              {fileOperation.action === "rename" ? (zh ? "重命名" : "Rename") : (zh ? "移到废纸篓" : "Move to trash")}
+            </Button></>}>
+          {fileOperation.action === "rename" ? <form onSubmit={event => { event.preventDefault(); void applyFileOperation(); }}>
+            <label>{zh ? "新名称" : "New name"}<Input data-duya-dialog-focus disabled={vaultBusy} value={fileOperation.title}
+              onChange={event => setFileOperation({ ...fileOperation, title: event.target.value })} /></label>
+          </form> : <p>{zh ? `「${fileOperation.path}」将移到笔记库的 .trash 目录，可手动恢复。`
+            : `“${fileOperation.path}” will move to the vault’s .trash folder and can be restored manually.`}</p>}
+          {fileOperationError && <p role="alert">{fileOperationError}</p>}
+        </Dialog>}
 
         {vaultChooser && <Dialog title={zh ? "最近打开的笔记库" : "Recent vaults"} onClose={() => setVaultChooser(false)}
           closeLabel={zh ? "关闭" : "Close"} footer={<Button onClick={() => { setVaultChooser(false); void openVault(); }}>

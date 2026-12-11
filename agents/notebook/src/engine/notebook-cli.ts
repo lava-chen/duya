@@ -144,6 +144,36 @@ async function handleEvent(
       break;
     }
 
+    case "vault.file": {
+      const from = `/workspace/${event.path}`;
+      const parent = (path: string) => path.split("/").slice(0, -1).join("/");
+      let ok = false;
+      let reason = "invalid_path";
+      try {
+        const stat = await createVirtualFsClient(conn).stat(from);
+        if (!stat?.exists || stat.kind !== "file") throw new Error("not_a_note_file");
+        let target: string;
+        if (event.action === "rename") {
+          if (!event.target || event.target === event.path || parent(event.path) !== parent(event.target)) throw new Error("invalid_destination");
+          target = `/workspace/${event.target}`;
+        } else {
+          const folder = `/workspace/.trash/notebook/${event.id}`;
+          const mkdir = await conn.invoke("/fs", "mkdir", { path: folder, recursive: true },
+            { idempotencyKey: `notebook-trash-folder:${event.id}`, onTrap: "return_pending" });
+          if (mkdir.effect_status !== "settled") throw new Error("trash_directory_unavailable");
+          target = `${folder}/${event.path.split("/").at(-1)}`;
+        }
+        const moved = await conn.invoke("/fs", "rename", { from, to: target, overwrite: false },
+          { idempotencyKey: `notebook-vault-file:${event.id}`, onTrap: "return_pending" });
+        ok = moved.effect_status === "settled";
+        if (!ok) reason = "file_change_not_settled";
+      } catch (error) {
+        reason = error instanceof Error ? error.message : "file_change_failed";
+      }
+      await emitJournal(conn, state, "notebook.vault.file", { id: event.id, ok, ...(!ok ? { reason } : {}) });
+      break;
+    }
+
     case "doc.save": {
       const vfs = createVirtualFsClient(conn);
       if (!event.guard) {
@@ -228,7 +258,7 @@ export async function runNotebookHarness(): Promise<void> {
       const result = await conn.commit({ expectedCheckpointSeq: state.cpSeq, ackedSeqs: [msg.seq] });
       state.cpSeq = result.cp_seq;
     });
-    if (!event) continue;
+    if (!event || (event.type === "vault.file" && msg.sender.kind !== "client")) continue;
     if (event.type === "editor.cancel_audit") scheduler.cancel(event.request_id);
     else if (event.type === "editor.audit") {
       void scheduler.submit(event, conn.abortSignal).then(result => {

@@ -106,6 +106,36 @@ export function Menu({ label, icon = "more", placement = "top-start", children, 
   </>;
 }
 
+/** Pointer- or keyboard-anchored action list using the same visuals as Menu. */
+export function ContextMenu({ label, x, y, trigger, onClose, children }: {
+  label: string; x: number; y: number; trigger: HTMLElement; onClose(): void; children: ReactNode;
+}) {
+  const { refs, context, floatingStyles, isPositioned } = useFloating({
+    open: true, onOpenChange: open => { if (!open) onClose(); },
+    strategy: "fixed", placement: "bottom-start",
+    middleware: [flip({ padding: 8 }), shift({ padding: 8 })],
+    whileElementsMounted: autoUpdate,
+  });
+  const { setReference, setPositionReference } = refs;
+  useLayoutEffect(() => {
+    setReference(trigger);
+    setPositionReference({ contextElement: trigger, getBoundingClientRect: () => new DOMRect(x, y, 0, 0) });
+  }, [trigger, x, y, setReference, setPositionReference]);
+  const dismiss = useDismiss(context, { ancestorScroll: true });
+  const role = useRole(context, { role: "menu" });
+  const { getFloatingProps } = useInteractions([dismiss, role]);
+  return <FloatingPortal root={overlayRoot(trigger) ?? undefined}>
+    <FloatingFocusManager context={context} modal={false}>
+      <div {...getFloatingProps({ "aria-label": label, onKeyDown: navigateMenu,
+        onClick: event => { if (!keepsMenuOpen(event.target)) onClose(); } })}
+        ref={refs.setFloating} style={{ ...floatingStyles, visibility: isPositioned ? undefined : "hidden" }}
+        className="duya-menu" data-duya-role="menu">
+        <MenuCloseContext.Provider value={onClose}>{children}</MenuCloseContext.Provider>
+      </div>
+    </FloatingFocusManager>
+  </FloatingPortal>;
+}
+
 type MenuItemProps = Omit<ComponentPropsWithoutRef<"button">, "className" | "style"> & {
   icon?: IconName;
   leading?: ReactNode;

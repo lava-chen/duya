@@ -86,6 +86,13 @@ export const DocSaveEventSchema = z.object({
   content: z.string(),
 });
 
+export const VaultPathSchema = z.string().min(4).max(4096).refine(path => /\.md$/i.test(path) &&
+  !/[\\\u0000-\u001f]/.test(path) && path.split("/").every(part => part.length > 0 && !part.startsWith(".")));
+const VaultFileEventSchema = z.object({
+  type: z.literal("vault.file"), id: z.string().uuid(), action: z.enum(["rename", "trash"]),
+  path: VaultPathSchema, target: VaultPathSchema.optional(),
+});
+
 export const NotebookModelProfileIdSchema = z.string().regex(/^[a-zA-Z0-9_.-]{1,80}$/).refine(id => id !== "." && id !== "..");
 
 export const NeuralAuditEventSchema = z.object({
@@ -122,6 +129,7 @@ export const EditorEventSchema = z.discriminatedUnion("type", [
   EditorDocIdleEventSchema,
   EditorPatchRevertedEventSchema,
   DocSaveEventSchema,
+  VaultFileEventSchema,
 ]);
 export type EditorEvent = z.infer<typeof EditorEventSchema>;
 

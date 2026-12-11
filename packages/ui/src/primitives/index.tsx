@@ -7,6 +7,6 @@ export { Dialog } from "./dialog";
 export { ActionCell, ListItemLabel, ListRow, ListSectionHeader } from "./list";
 export { Icon, type IconName } from "./icon";
 export { IconButton } from "./icon-button";
-export { Menu, MenuItem, MenuSearch, MenuSectionLabel, MenuSeparator, MenuSubmenu } from "./menu";
+export { ContextMenu, Menu, MenuItem, MenuSearch, MenuSectionLabel, MenuSeparator, MenuSubmenu } from "./menu";
 export { Tooltip } from "./tooltip";
 export { HoverCard, type HoverCardDetail } from "./hover-card";

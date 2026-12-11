@@ -14,6 +14,7 @@ const original = {
 };
 
 let saves: Array<{ id: string; ok: boolean }> = [];
+let fileChanges: Array<{ id: string; ok: boolean }> = [];
 let evaluations: NeuralAuditResult[] = [];
 let currentAudit: NeuralAuditEvent | undefined;
 const listeners = new Set<() => void>();
@@ -73,12 +74,12 @@ const fixture = {
 const port = {
   workspaceBinding: () => ({}),
   listSessionSummaries: async () => localStorage.getItem("browser-fixture:bound") ? [{
-    actorId: "vault", protocol: "duya.notebook/v1", title: "Notebook folder vault (files v1)", workspace: "/fixture/my-notes", status: "IDLE",
+    actorId: "vault", protocol: "duya.notebook/v1", title: localStorage.getItem("browser-fixture:bound") ?? "", workspace: "/fixture/my-notes", status: "IDLE",
   }] : [],
   createSession: async ({ metadata }: { metadata: { title: string } }) => {
     fixture.created++;
     if (metadata.title.startsWith("Notebook writing assistance")) return { actor_id: "model" };
-    localStorage.setItem("browser-fixture:bound", "1");
+    localStorage.setItem("browser-fixture:bound", metadata.title);
     return { actor_id: "vault" };
   },
   listWorkspaceFiles: async (_: string, folder: string) => {
@@ -97,10 +98,10 @@ const port = {
     return {
       close: async () => {},
     store: {
-      getSnapshot: () => ({ vaultSaves: saves, auditResults: evaluations }),
+      getSnapshot: () => ({ vaultSaves: saves, vaultFiles: fileChanges, auditResults: evaluations }),
       subscribe: (listener: () => void) => { listeners.add(listener); return () => listeners.delete(listener); },
     },
-    send: async (event: { type: string; doc_id: string; content: string; guard: { id: string; etag: string }; request_id: string }) => {
+    send: async (event: { type: string; action?: string; id: string; path: string; target?: string; doc_id: string; content: string; guard: { id: string; etag: string }; request_id: string }) => {
       if (event.type === "doc.save") {
         fixture.writes++;
         let current: string | undefined;
@@ -108,6 +109,14 @@ const port = {
         const ok = event.guard.etag === null ? current === undefined : current !== undefined && await hash(current) === event.guard.etag;
         if (ok) localStorage.setItem(diskKey(event.doc_id), event.content);
         saves = [...saves, { id: event.guard.id, ok }];
+      } else if (event.type === "vault.file") {
+        const source = localStorage.getItem(diskKey(event.path));
+        const allowed = source !== null && (event.action === "trash" || Boolean(event.target && !files().includes(event.target)));
+        if (allowed) {
+          localStorage.setItem(diskKey(event.action === "trash" ? `.trash/notebook/${event.id}/${event.path.split("/").at(-1)}` : event.target!), source);
+          localStorage.removeItem(diskKey(event.path));
+        }
+        fileChanges = [...fileChanges, { id: event.id, ok: allowed }];
       } else if (event.type === "editor.audit") {
         fixture.auditRequests++;
         const audit = event as unknown as NeuralAuditEvent;

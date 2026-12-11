@@ -71,6 +71,19 @@ try {
       await fresh.waitFor();
       assert.equal(await fresh.getAttribute("aria-selected"), "true");
       assert.equal(await page.evaluate(() => window.fixture.disk("docs/未命名.md")), "");
+      await page.getByRole("list", { name: "文件树" }).getByRole("button", { name: "未命名", exact: true }).click({ button: "right" });
+      const fileActions = page.getByRole("menu", { name: "笔记文件操作" });
+      assert.equal(await fileActions.getByRole("menuitem", { name: "复制路径" }).count(), 1);
+      await fileActions.getByRole("menuitem", { name: "重命名" }).click();
+      const rename = page.getByRole("dialog", { name: "重命名笔记" });
+      await rename.getByRole("textbox", { name: "新名称" }).fill("短笔记");
+      await rename.getByRole("button", { name: "重命名", exact: true }).click();
+      await tabs.getByRole("tab", { name: "短笔记", exact: true }).waitFor();
+      assert.equal(await page.evaluate(() => window.fixture.disk("docs/短笔记.md")), "");
+      await page.getByRole("list", { name: "文件树" }).getByRole("button", { name: "短笔记", exact: true }).click({ button: "right" });
+      await fileActions.getByRole("menuitem", { name: "删除" }).click();
+      await page.getByRole("dialog", { name: "删除笔记？" }).getByRole("button", { name: "移到废纸篓" }).click();
+      await tabs.getByRole("tab", { name: "短笔记", exact: true }).waitFor({ state: "hidden" });
       await tabs.getByRole("tab", { name: "Draft" }).click();
     } else {
       assert.equal(await page.getByRole("tablist", { name: "笔记标签页" }).count(), 1);

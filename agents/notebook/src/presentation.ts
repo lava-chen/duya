@@ -19,6 +19,7 @@ export type GardenerTrackStatus = "idle" | "fast_track" | "slow_track";
 export interface NotebookSessionProjection extends SessionProjection {
   readonly trackStatus: GardenerTrackStatus;
   readonly vaultSaves: readonly { id: string; ok: boolean; reason?: string }[];
+  readonly vaultFiles: readonly { id: string; ok: boolean; reason?: string }[];
   readonly auditResults: readonly NeuralAuditResult[];
   readonly patches: readonly GardenerPatch[];
   readonly marginSuggestions: readonly MarginSuggestion[];
@@ -40,6 +41,10 @@ function reduceJournalEvent(
     case "notebook.vault.saved": {
       if (typeof p.id !== "string" || typeof p.ok !== "boolean") return state;
       return { ...state, vaultSaves: [...state.vaultSaves.slice(-31), { id: p.id, ok: p.ok, reason: typeof p.reason === "string" ? p.reason : undefined }] };
+    }
+    case "notebook.vault.file": {
+      if (typeof p.id !== "string" || typeof p.ok !== "boolean") return state;
+      return { ...state, vaultFiles: [...state.vaultFiles.slice(-31), { id: p.id, ok: p.ok, reason: typeof p.reason === "string" ? p.reason : undefined }] };
     }
     case "notebook.audit.completed": {
       const result = NeuralAuditResultSchema.safeParse(p);
@@ -131,6 +136,7 @@ export const notebookPresentation: SessionPresentation<NotebookSessionProjection
       trackStatus: "idle",
       auditResults: [],
       vaultSaves: [],
+      vaultFiles: [],
       patches: [],
       marginSuggestions: [],
       memory: {
