@@ -118,6 +118,15 @@ export interface HostWorkbenchView {
   render(sessionId: string | null): ReactNode;
 }
 
+export interface HostPluginSettingsSnapshot {
+  readonly revision: number;
+  readonly value: Record<string, unknown>;
+}
+export interface HostPluginSettingsPort {
+  load(): Promise<HostPluginSettingsSnapshot>;
+  save(revision: number, value: Record<string, unknown>): Promise<HostPluginSettingsSnapshot>;
+}
+
 export interface HostContext {
   /** A user-initiated, unsent draft offered to the currently selected trusted Harness. */
   readonly newConversationDraft?: { id: string; text: string; acknowledge(): void };
@@ -134,6 +143,9 @@ export interface HostContext {
   readonly notify: (text: string) => void;
   readonly openPluginCenter?: (section:"plugins"|"mcp"|"skills") => void;
   readonly config?: HostConfigPort;
+  /** The Host binds this port to the currently selected trusted plugin. */
+  readonly pluginSettings?: HostPluginSettingsPort;
+  readonly pluginService?: (operation: string, payload?: unknown) => Promise<unknown>;
 }
 
 export interface AgentUiPlugin {

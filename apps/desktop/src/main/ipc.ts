@@ -1,3 +1,5 @@
+import type { desktopPluginServices } from "./memory-service";
+import type { CreateSessionInput } from "@duya/plugin/session";
 import { desktopModelCatalog, mountPersistedModelProfile } from "@duya/client/host";
 import { connectClient } from "@duya-ai/client-sdk";
 import { createMarketplaceService } from "@duya/plugin/node";
@@ -11,7 +13,7 @@ import { runDesktopMenuAction } from "./menu-actions";
 import { desktopSkills } from "./skills";
 import { rendererUrl } from "./window";
 
-export function registerHostIpc(current: () => BrowserWindow | undefined, kernel: ReturnType<typeof createKernelHost>, remote: ReturnType<typeof desktopRemoteMcp>): void {
+export function registerHostIpc(current: () => BrowserWindow | undefined, kernel: ReturnType<typeof createKernelHost>, remote: ReturnType<typeof desktopRemoteMcp>, services: ReturnType<typeof desktopPluginServices>): void {
   const handle = (channel: string, run: (...args: unknown[]) => unknown) => {
     ipcMain.handle(channel, (event: IpcMainInvokeEvent, ...args: unknown[]) => {
       const win = current();
@@ -21,6 +23,11 @@ export function registerHostIpc(current: () => BrowserWindow | undefined, kernel
       return run(...args);
     });
   };
+  handle(ipc.pluginService, (id, operation, payload) => services.operation(id, operation, payload));
+  handle(ipc.protectedSession, input => {
+    if (!input || typeof input !== "object" || Array.isArray(input)) throw new Error("Invalid session request.");
+    return services.createSession(input as CreateSessionInput);
+  });
   let marketplace: (MarketplacePort & MarketplaceSkillsPort) | undefined;
   const localMarketplace = () => {
     const dataDir = kernel.localPluginDataDir();
@@ -104,6 +111,7 @@ export function registerHostIpc(current: () => BrowserWindow | undefined, kernel
     return endpoint;
   });
   handle(ipc.restart, async () => {
+    await services.stop();
     await remote.shutdown();
     try { return await kernel.restart(); }
     finally { remote.restore(); }

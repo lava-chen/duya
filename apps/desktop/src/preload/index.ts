@@ -3,6 +3,8 @@ import { ipc, type DuyaHostApi } from "../shared/ipc-contract";
 
 const api: DuyaHostApi = {
   kernel: { getEndpoint: () => ipcRenderer.invoke(ipc.endpoint), restart: () => ipcRenderer.invoke(ipc.restart) },
+  pluginService: (id, operation, payload) => ipcRenderer.invoke(ipc.pluginService, id, operation, payload),
+  protectedSession: input => ipcRenderer.invoke(ipc.protectedSession, input),
   modelCatalog: {
     list: force => ipcRenderer.invoke(ipc.modelCatalog, force),
     setEnabled: (key, enabled) => ipcRenderer.invoke(ipc.modelEnabled, key, enabled),

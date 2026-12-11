@@ -33,3 +33,14 @@
 - `6ab967c72`：显式 CLI 试点使用 Manifest 解析出的活动 Memory Contract、已隔离的 Coding 程序和 Host 绑定。非本地支持的 Provider 不会被悄悄替换；一进程一会话的试点退出时撤下授权、Actor 和临时模板。
 
 这不是最终的产品路径。常驻平台服务、桌面/网页共用的会话配置与持久化用户授权、插件设置、Memory 工作台及其真实 Desktop 验收仍未完成。不能把带真实 Kernel 的 CLI 用例（使用测试模型）写成真实模型或 Desktop 验收。生产 UI 的下一步是把现有 Session 创建入口和插件生命周期接到同一个可信 Host 服务，再令插件 UI 消费它，而不是从渲染层直接读数据库或授予资源。
+
+## Desktop 批次：持久化设置、受保护会话与工作台
+
+- 通过已有的本机授权配置通道保存绑定到插件 ID 的偏好，带修订号检查。Desktop/Web 的可信设置在连接同一个本机 Kernel 时使用同一个配置文件，未新增配置数据库。Kernel 不解释记忆字段。
+- Dreaming 使用 Bundled Manifest 声明 UI，通过 Plugin Hub 管理其启停。通用 Harness 设置组件从消费/提供 Contract 判定是否展示 Memory 区域。
+- Linux Desktop 的 Coding 新会话可使用已启用、已明确授权的个人或单工作区读取绑定；Main 重建受保护环境和权限，不采用渲染层提供的权限、挂载或元数据。复用已经提交的 MCP 保护租约，Provider 随可信插件服务启停。已授予读权限与自动整理、提议是不同能力。
+- Memory 工作台可读取、搜索和撤销已发布条目、编辑显式用户规则；Host 只提供操作接口，渲染层不能打开底层 SQLite。工作区范围来自当前已配置的授权。
+- 真实 Electron、Kernel 验证了标准插件启用、设置保存、重启读回、写入与撤销。单独使用现有真实模型服务，在隔离 Kernel 通过 Desktop 的创建会话 IPC 验证了 Coding 能返回只保存在个人记忆中的合成验证短语。验收未复制或打印 OAuth 凭据；没有把默认模型从测试 UI 中重写成全局默认。
+- 仍未完成：后台整理、通用 Session Evidence、贡献/提议运行时、UI 审核及手动整理、非 Coding 的 Desktop 隔离适配、其它客户端的统一会话入口、现有会话的跨 Host 重启恢复。相关 UI 控制保持不可用，不把保存偏好当作运行时生效。当前不是产品级全链路通过。
+
+复跑：构建 Kernel 与 Desktop，运行 `node apps/desktop/scripts/smoke-memory-settings.mjs`。HUD 截图指定 `DUYA_MEMORY_SCREENSHOTS`。只有准备好已授权的真实本机模型服务时才设置 `DUYA_MEMORY_REAL_MODEL_HOST_DIR`；不设置则不调用模型。测试仅写临时隔离数据目录。

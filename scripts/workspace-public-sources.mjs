@@ -30,7 +30,7 @@ export function workspacePublicSources(root = process.cwd()) {
           } else if (key !== subpath) continue;
           const target = typeof entry === 'string' ? entry : entry.import ?? entry.default ?? entry.require;
           if (typeof target !== 'string') continue;
-          const source = path.resolve(pkg.base, target.replaceAll('*', capture).replace(/^\.\/dist\//, './src/').replace(/\.js$/, '.ts'));
+          const source = path.resolve(pkg.base, target.replaceAll('*', capture).replace(/^\.\/dist\//, './src/').replace(/\.js$/, '.ts').replace(/\.mjs$/, '.mts'));
           if (!fs.existsSync(source)) return { errors: [{ text: `Missing source for ${specifier}: ${source}` }] };
           return { path: source };
         }

@@ -23,6 +23,7 @@ files:
   - package.json
   - dist-electron/main.cjs
   - dist-electron/preload.cjs
+  - dist-electron/coding-isolated.gz
   - dist/**/*
   - "!node_modules"
   - "!dist/node_modules"

@@ -1,3 +1,4 @@
+import type { HostPluginSettingsPort, HostPluginSettingsSnapshot } from "@duya/ui";
 import type { HostAttachmentSnapshot, HostCatalogModel, HostConfigPort, HostLocalEnvironmentPreset, HostModels } from "@duya/ui";
 import type { KernelClient } from "@duya-ai/client-sdk/ws";
 import type { KernelClientError } from "@duya-ai/client-sdk/ws";
@@ -139,6 +140,10 @@ export function configuration(kernel: KernelClient, target: "desktop" | "web", l
     plugins: () => kernel.call("config.plugins.list", { target }) as Promise<PluginItem[]>,
     toggle: (id: string, enabled: boolean, bundled = false) =>
       kernel.call("config.plugins.toggle", { id, enabled, target, bundled }) as Promise<PluginItem[]>,
+    settingsFor: (id: string): HostPluginSettingsPort => ({
+      load: () => kernel.call<HostPluginSettingsSnapshot>("config.plugins.settings.get", { id }),
+      save: (revision, value) => kernel.call<HostPluginSettingsSnapshot>("config.plugins.settings.save", { id, revision, value }),
+    }),
     async bundledDisabled(): Promise<string[]> {
       try {
         const result = await kernel.call<{ disabled: string[] }>("config.plugins.preferences", {});

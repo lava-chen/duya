@@ -16,6 +16,7 @@
     "package": "npm pack --ignore-scripts"
   },
   "dependencies": {
+    "@duya/agent-dreaming": "^0.1.0",
     "@duya/agent-coding": "^0.1.0",
     "@duya/agent-coordinator": "^0.1.0",
     "@duya/agent-notebook": "^0.1.0",
@@ -40,6 +41,7 @@
   "duya": {
     "bundledPlugins": [
       "@duya/agent-coding",
+      "@duya/agent-dreaming",
       "@duya/agent-coordinator",
       "@duya/agent-notebook"
     ]

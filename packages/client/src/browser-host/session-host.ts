@@ -4,13 +4,18 @@ import { DuyaSessionClient, UiSessionHub, createLocalWorkspaceBinding, parseSand
 
 export function createSessionHost(kernel: KernelClient, skillMounts?: () => Promise<readonly {
   virtual_path: string; host_path: string; mode: "read_only";
-}[]>, acceptsLocalSkills?: (input: Parameters<SessionPort["createSession"]>[0]) => boolean): SessionHostPort {
+}[]>, acceptsLocalSkills?: (input: Parameters<SessionPort["createSession"]>[0]) => boolean,
+  protectedSession?: (input: Parameters<SessionPort["createSession"]>[0]) =>
+    Promise<Awaited<ReturnType<SessionPort["createSession"]>> | null>): SessionHostPort {
   const sessions = new DuyaSessionClient(kernel);
   const port = <S extends SessionProjection>(presentation: SessionPresentation<S>): SessionPort<S> => {
     const original = sessionPort(sessions.withPresentation(presentation));
-    if (!skillMounts) return original;
+    if (!skillMounts && !protectedSession) return original;
     return { ...original, createSession: async input => {
       if (input.environment && input.environment.environment.kind !== "local") return original.createSession(input);
+      const secured = await protectedSession?.(input);
+      if (secured) return secured;
+      if (!skillMounts) return original.createSession(input);
       const supplied = input.mounts ?? [];
       const overlaps = (left: string, right: string) => {
         const a = left.replace(/\/+$/u, ""), b = right.replace(/\/+$/u, "");

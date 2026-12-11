@@ -1,3 +1,4 @@
+import type { CreateSessionInput, SessionPort } from "@duya/plugin/session";
 import type { RemoteMcpPort } from "@duya/client/host";
 import type { MarketplacePort, MarketplaceSkillsPort } from "@duya/plugin";
 import type { HostCatalogModel, HostMenuAction } from "@duya/ui";
@@ -11,6 +12,8 @@ export interface DuyaHostApi {
     getEndpoint(): Promise<KernelEndpoint>;
     restart(): Promise<KernelEndpoint>;
   };
+  pluginService(id: string, operation: string, payload?: unknown): Promise<unknown>;
+  protectedSession(input: CreateSessionInput): Promise<Awaited<ReturnType<SessionPort["createSession"]>> | null>;
   marketplace: MarketplacePort & MarketplaceSkillsPort;
   remoteMcp: RemoteMcpPort;
   modelCatalog: {
@@ -38,6 +41,7 @@ export const ipc = {
   remoteMcpList: "remote-mcp:list", remoteMcpConnect: "remote-mcp:connect",
   remoteMcpSetWriteMode: "remote-mcp:write-mode",
   remoteMcpReconnect: "remote-mcp:reconnect", remoteMcpDisconnect: "remote-mcp:disconnect",
+  pluginService: "plugins:service", protectedSession: "sessions:protectedCreate",
   endpoint: "kernel:getEndpoint", restart: "kernel:restart",
   modelCatalog: "models:catalog", modelEnabled: "models:enabled", modelActivate: "models:activate",
   marketplaceSkillMounts: "marketplace:skillMounts",

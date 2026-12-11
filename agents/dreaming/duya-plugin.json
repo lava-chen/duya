@@ -4,6 +4,13 @@
   "version": "0.1.0",
   "name": "Dreaming",
   "description": "Approved semantic memory and reflection infrastructure",
+  "contributes": {
+    "ui": {
+      "entry": "./src/ui/index.tsx",
+      "trustTier": "in-process-trusted",
+      "targets": ["desktop", "web"]
+    }
+  },
   "contracts": {
     "provides": [
       { "kind": "resource", "id": "duya.memory.read/v1", "actions": ["bindings", "startup", "wiki", "page", "note"], "trustTier": "kernel-provider" },

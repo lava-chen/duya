@@ -1,9 +1,10 @@
+import { HarnessMemorySettings } from "./harness-memory-settings";
 import type { RemoteMcpPort } from "./mcp-connection-port";
 import "@duya/ui/styles.css";
 import React, { Component, Suspense, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { AppMenu } from "./app-menu";
 import { createPortal } from "react-dom";
-import type { AgentUiPlugin, HostBridge, HostContext, HostSidebarNavigation, Theme } from "@duya/ui";
+import type { AgentUiPlugin, HostBridge, HostContext, HostPluginSettingsPort, HostSidebarNavigation, Theme } from "@duya/ui";
 import { configuration, pluginIconSrc, type Connected, type LocalModelCatalog, type PluginItem, type PluginSkill, type SandboxView } from "./configuration";
 import { PluginHub, type SkillReference, isLaunchablePlugin as isLaunchable } from "./plugin-hub";
 import { resolveWorkbenchExtensions, useWorkbenchExtensions } from "./workbench-extensions";
@@ -43,7 +44,11 @@ const isWorkbenchHarness = (item: PluginItem) => Boolean(item.harness) && isLaun
 const noSandboxSessions: Readonly<Record<string, SandboxSessionAdapter>> = {};
 const noBundledPlugins: readonly BundledUiPlugin[] = [];
 
-function SelectedPluginSettings({ bundled, host, zh }: { bundled: BundledUiPlugin; host: HostContext; zh: boolean }) {
+function SelectedPluginSettings({ bundled, host, zh, settingsFor, providers }: {
+  bundled: BundledUiPlugin; host: HostContext; zh: boolean; settingsFor?: (id: string) => HostPluginSettingsPort;
+  providers: readonly PluginManifest[];
+}) {
+  const settings = useMemo(() => settingsFor?.(bundled.manifest.id), [settingsFor, bundled.manifest.id]);
   const [view, setView] = useState<{ plugin?: AgentUiPlugin; failed?: true }>();
   const load = bundled.load;
   useEffect(() => {
@@ -64,10 +69,12 @@ function SelectedPluginSettings({ bundled, host, zh }: { bundled: BundledUiPlugi
           description={resource.reason} control={<span className="duya-settings-value">{resource.actions.join(", ")}</span>} />)}
       </SettingsGroup>
     </SettingsDetailSection> : null}
+    {settings && bundled.contractManifest && <HarnessMemorySettings manifest={bundled.contractManifest}
+      providers={providers} settings={settings} locale={host.locale} chooseDirectory={host.bridge.chooseDirectory} />}
     {view?.failed && <p role="alert">{label}</p>}
     {view?.plugin?.SettingsView && <div className="duya-settings-contributed" data-duya-plugin={bundled.manifest.id}>
       <PluginBoundary key={bundled.manifest.id} message={label}>
-        <Suspense fallback={null}><view.plugin.SettingsView host={{ ...host, sidebar: undefined }} /></Suspense>
+        <Suspense fallback={null}><view.plugin.SettingsView host={{ ...host, sidebar: undefined, pluginSettings: settings }} /></Suspense>
       </PluginBoundary>
     </div>}
   </>;
@@ -81,10 +88,11 @@ type LocalSkillManager = {
   uninstallPersonal?(id: string): Promise<void>;
 };
 
-export function ProductHost({ connect, bridge, modelCatalog, skillManager, remoteMcp, bundledPlugins = noBundledPlugins, sandboxSessions = noSandboxSessions, marketplace, marketplaceSkillMounts, target }: {
+export function ProductHost({ connect, bridge, modelCatalog, skillManager, remoteMcp, bundledPlugins = noBundledPlugins, sandboxSessions = noSandboxSessions, marketplace, marketplaceSkillMounts, protectedSession, pluginService, target }: {
   connect: ConnectHost; bridge: HostBridge; remoteMcp?: RemoteMcpPort; skillManager?: LocalSkillManager; modelCatalog?: LocalModelCatalog; bundledPlugins?: readonly BundledUiPlugin[];
   sandboxSessions?: Readonly<Record<string, SandboxSessionAdapter>>; marketplace?: MarketplacePort;
-  marketplaceSkillMounts?: Parameters<typeof createSessionHost>[1]; target: "desktop" | "web";
+  marketplaceSkillMounts?: Parameters<typeof createSessionHost>[1]; protectedSession?: Parameters<typeof createSessionHost>[3];
+  pluginService?: (id: string, operation: string, payload?: unknown) => Promise<unknown>; target: "desktop" | "web";
 }) {
   const builtins = useMemo(() => new Map(bundledPlugins.map(plugin => [plugin.manifest.id, plugin])), [bundledPlugins]);
   const [bundledDisabled, setBundledDisabled] = useState<string[]>([]);
@@ -218,8 +226,9 @@ export function ProductHost({ connect, bridge, modelCatalog, skillManager, remot
   const sessionHost = useMemo(() => connection && createSessionHost(connection.kernel,
     target === "desktop" && !request.external && connection.canManageLocalPlugins !== false ? marketplaceSkillMounts : undefined,
     ({ harnessSpec, protocol }) => harnessSpec.type === "template" && skillHarnesses.some(plugin =>
-      plugin.manifest.agent?.harnessName === harnessSpec.name && plugin.contractManifest?.agent?.protocol.id === protocol)),
-  [connection, target, request.external, marketplaceSkillMounts, skillHarnesses]);
+      plugin.manifest.agent?.harnessName === harnessSpec.name && plugin.contractManifest?.agent?.protocol.id === protocol),
+    target === "desktop" && !request.external ? protectedSession : undefined),
+  [connection, target, request.external, marketplaceSkillMounts, protectedSession, skillHarnesses]);
   const viewingRaw = !settingsOpen && route === rawRoute;
   const rawHub = useMemo(() => connection && viewingRaw && new UiSessionHub({
     client: new DuyaSessionClient(connection.kernel),
@@ -272,7 +281,8 @@ export function ProductHost({ connect, bridge, modelCatalog, skillManager, remot
     },
     // Plug-in views manage models through the host, never by reaching into the Kernel client.
     config: modelConfig,
-  } : undefined, [connection, sessionHost, locale, resolvedTheme, bridge, modelConfig, sidebarHost, contractPlan, workbench.views, startDraft, route]);
+    pluginService: !request.external && route && pluginService ? (operation, payload) => pluginService(route, operation, payload) : undefined,
+  } : undefined, [connection, sessionHost, locale, resolvedTheme, bridge, modelConfig, sidebarHost, contractPlan, workbench.views, startDraft, route, request.external, pluginService]);
 
   const pluginId = plugins.find(item => item.id === route && isLaunchable(item))?.id;
   const currentHarness = plugins.find(item => item.id === route && isWorkbenchHarness(item))?.id;
@@ -414,7 +424,13 @@ export function ProductHost({ connect, bridge, modelCatalog, skillManager, remot
           skills={skillInventory} loadPluginSkills={loadSkillInventory} skillControls={skillControls} marketplace={marketplace}
           marketplaceCanInstall={target === "desktop" && Boolean(connection) && !request.external && !connecting && connection?.canManageLocalPlugins !== false} renderPluginSettings={item => {
             const bundled = builtins.get(item.id);
-            return bundled && agentHost ? <SelectedPluginSettings key={item.id} bundled={bundled} host={agentHost} zh={zh} /> : null;
+            return bundled && agentHost ? <SelectedPluginSettings key={item.id} bundled={bundled} host={{
+              ...agentHost, pluginService: !request.external && pluginService ?
+                (operation, payload) => pluginService(item.id, operation, payload) : undefined,
+            }} zh={zh}
+              settingsFor={!request.external || target === "web" ? config?.settingsFor : undefined}
+              providers={bundledPlugins.flatMap(plugin => plugin.contractManifest && !bundledDisabled.includes(plugin.manifest.id)
+                ? [plugin.contractManifest] : [])} /> : null;
           }} />
       </>}
       {viewingRaw && (rawHub

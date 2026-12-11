@@ -1,3 +1,4 @@
+import { copyFile } from "node:fs/promises";
 import { build } from "esbuild";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -8,25 +9,28 @@ const outdir = process.argv[2]
   ? path.resolve(process.argv[2])
   : path.join(appRoot, "dist-electron");
 
-await build({
+const config = {
   absWorkingDir: appRoot,
-  entryPoints: {
-    main: "src/main/index.ts",
-    preload: "src/preload/index.ts",
-  },
   outdir,
   outExtension: { ".js": ".cjs" },
   platform: "node",
   format: "cjs",
   target: "node22",
-  // Bundled modules share the output file as their runtime module location.
-  // Preserve that URL when compiling ESM source to Electron's CJS entrypoints.
-  define: { "import.meta.url": "__duyaBundleModuleUrl" },
-  banner: { js: 'const __duyaBundleModuleUrl = require("node:url").pathToFileURL(__filename).href;' },
   logOverride: { "empty-import-meta": "error" },
   sourcemap: true,
   bundle: true,
   external: ["electron"],
   plugins: [workspacePublicSources(path.resolve(appRoot, "../.."))],
   logLevel: "info",
+};
+await build({
+  ...config,
+  entryPoints: { main: "src/main/index.ts" },
+  // The main CJS bundle preserves package-relative URL behavior.
+  define: { "import.meta.url": "__duyaBundleModuleUrl" },
+  banner: { js: 'const __duyaBundleModuleUrl = require("node:url").pathToFileURL(__filename).href;' },
 });
+// Sandbox preloads cannot import node:url. Keep Node shims out of this entry.
+await build({ ...config, entryPoints: { preload: "src/preload/index.ts" } });
+
+await copyFile(path.resolve(appRoot, "../../agents/coding/dist/engine/isolated.bundle.gz"), path.join(outdir, "coding-isolated.gz"));

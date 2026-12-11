@@ -1,0 +1,170 @@
+import React, { useEffect, useState } from "react";
+import type { AgentUiPlugin, HostContext, HostModels, HostPluginSettingsSnapshot } from "@duya/ui";
+import { Button, Input, Select, Switch } from "@duya/ui/primitives";
+import { SettingsGroup, SettingsRow, SettingsSection } from "@duya/ui/settings";
+import manifest from "../../duya-plugin.json";
+
+type Setup = { modelProfile: string; automatic: boolean; intervalHours: number; review: "manual" };
+function parse(value: unknown): Setup {
+  const data = value && typeof value === "object" ? value as Partial<Setup> : {};
+  return { modelProfile: typeof data.modelProfile === "string" ? data.modelProfile : "",
+    automatic: data.automatic === true, intervalHours: typeof data.intervalHours === "number" ? data.intervalHours : 24,
+    review: "manual" };
+}
+
+function DreamingSettings({ host }: { host: HostContext }) {
+  const t = (zh: string, en: string) => host.locale.toLowerCase().startsWith("zh") ? zh : en;
+  const [state, setState] = useState<HostPluginSettingsSnapshot>();
+  const [setup, setSetup] = useState(() => parse(undefined));
+  const [status, setStatus] = useState<{ enabled?: boolean; registered?: boolean; automaticSupported?: boolean; error?: string }>();
+  const service = host.pluginService;
+  const [models, setModels] = useState<HostModels>();
+  const [error, setError] = useState("");
+  const [saved, setSaved] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [reload, setReload] = useState(0);
+  const settings = host.pluginSettings;
+  const config = host.config;
+  useEffect(() => {
+    if (!settings || !config) return;
+    let open = true;
+    void Promise.all([settings.load(), config.models()]).then(([snapshot, available]) => {
+      if (open) { setState(snapshot); setSetup(parse(snapshot.value.reflection)); setModels(available); setError(""); }
+    }, () => { if (open) setError(t("无法读取已保存的设置。", "Could not load saved settings.")); });
+    return () => { open = false; };
+  }, [settings, config, reload, host.locale]);
+  useEffect(() => {
+    if (!service) return;
+    let live = true;
+    const poll = () => { void service("status").then(value => {
+      if (live) setStatus(value as typeof status);
+    }, () => { if (live) setStatus(undefined); }); };
+    poll();
+    const timer = setInterval(poll, 2500);
+    return () => { live = false; clearInterval(timer); };
+  }, [service]);
+  const profiles = models?.profiles.filter(profile =>
+    !profile.selectionOnly &&
+    (!profile.accountId || models.accounts.some(account => account.accountId === profile.accountId &&
+      account.providerId === profile.providerId)) &&
+    !models.disabledModels?.includes(JSON.stringify([profile.providerId, profile.accountId ?? null,
+      profile.modelId, profile.baseUrl ?? null]))) ?? [];
+  const selected = profiles.some(profile => profile.id === setup.modelProfile);
+  const edit = (patch: Partial<Setup>) => { setSaved(false); setSetup(value => ({ ...value, ...patch })); };
+  async function save() {
+    if (!settings || !state || busy || (setup.automatic && !selected)) return;
+    setBusy(true);
+    try {
+      const next = await settings.save(state.revision, { ...state.value, reflection: setup });
+      setState(next); setSaved(true); setError("");
+    } catch (cause) { setError(cause instanceof Error ? cause.message : t("保存失败。", "Could not save.")); }
+    finally { setBusy(false); }
+  }
+  return <SettingsSection title={t("自动整理", "Reflection")}>
+    <SettingsGroup>
+      <SettingsRow title={t("服务状态", "Service status")}
+        control={<span className="duya-settings-value">{!status ? t("未连接", "Not connected")
+          : !status.enabled ? t("已禁用", "Disabled") : status.registered ? t("记忆读取已就绪", "Memory reads ready")
+          : t("等待会话", "Waiting for a session")}</span>} description={status?.error} />
+      {!settings || !config ? <SettingsRow title={t("连接本机 Host 后可配置", "Connect to the local Host to configure")} />
+        : !state ? <SettingsRow title={error || t("正在读取设置…", "Loading settings…")}
+          control={error && <Button onClick={() => setReload(value => value + 1)}>{t("重试", "Retry")}</Button>} /> : <>
+          <SettingsRow title={t("整理模型", "Reflection model")} control={
+            <Select aria-label={t("整理模型", "Reflection model")} disabled={busy} value={setup.modelProfile}
+              onChange={event => edit({ modelProfile: event.currentTarget.value })}>
+              <option value="">{t("选择已注册的模型配置", "Choose a registered model profile")}</option>
+              {setup.modelProfile && !selected && <option disabled value={setup.modelProfile}>{setup.modelProfile} · {t("不可用", "Unavailable")}</option>}
+              {profiles.map(profile => <option key={profile.id} value={profile.id}>{profile.modelId} · {profile.providerId} · {profile.id}</option>)}
+            </Select>} />
+          <SettingsRow title={t("自动整理", "Automatic reflection")}
+            description={!status?.automaticSupported ? t("当前 Host 尚未接通后台整理。", "Automatic reflection is not available on this Host.")
+              : t("会话来源在各 Harness 的「长期记忆」中授权。", "Authorize session sources in each Harness’s Memory settings.")}
+            control={<Switch aria-label={t("自动整理", "Automatic reflection")} checked={setup.automatic} disabled={busy || !status?.automaticSupported || (!selected && !setup.automatic)}
+              onChange={event => edit({ automatic: event.currentTarget.checked })} />} />
+          <SettingsRow title={t("整理周期", "Reflection interval")}
+            control={<Select aria-label={t("整理周期", "Reflection interval")} disabled={busy || !setup.automatic}
+              value={setup.intervalHours} onChange={event => edit({ intervalHours: Number(event.currentTarget.value) })}>
+              {[1, 6, 12, 24, 48, 168].map(hours => <option key={hours} value={hours}>{hours} {t("小时", "hours")}</option>)}
+            </Select>} />
+          <SettingsRow title={t("审核策略", "Review policy")} control={<span className="duya-settings-value">{t("人工审核后发布", "Publish after review")}</span>} />
+          <SettingsRow title={t("保存整理设置", "Save reflection settings")}
+            control={<Button disabled={busy || (setup.automatic && !selected)} onClick={() => void save()}>{saved ? t("已保存", "Saved") : t("保存", "Save")}</Button>} />
+          {error && <SettingsRow title={<span role="alert">{error}</span>}
+            control={<Button onClick={() => setReload(value => value + 1)}>{t("重新读取", "Reload")}</Button>} />}
+        </>}
+    </SettingsGroup>
+  </SettingsSection>;
+}
+
+type Note = { entry_id: string; key: string; value: string; author_kind: string;
+  evidence_refs?: { session_id: string; entry_id: string; quote?: string }[] };
+function MemoryWorkbench({ host }: { host: HostContext }) {
+  const t = (zh: string, en: string) => host.locale.toLowerCase().startsWith("zh") ? zh : en;
+  const port = host.pluginService;
+  const [notes, setNotes] = useState<Note[]>([]);
+  const [scopes, setScopes] = useState<{ id: string; path?: string }[]>([]);
+  const [scopeId, setScopeId] = useState("personal");
+  const [query, setQuery] = useState("");
+  const [key, setKey] = useState("");
+  const [value, setValue] = useState("");
+  const [pending, setPending] = useState<string>();
+  const [error, setError] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [revision, setRevision] = useState(0);
+  useEffect(() => {
+    if (!port) return;
+    let live = true;
+    void Promise.all([port("list", { scopeId }), port("scopes")]).then(([result, visible]) => {
+      if (live && Array.isArray(visible)) setScopes(visible);
+      if (live && Array.isArray(result)) setNotes(result as Note[]);
+    }, () => { if (live) setError(t("无法读取记忆。", "Could not load memory.")); });
+    return () => { live = false; };
+  }, [port, scopeId, revision, host.locale]);
+  async function run(op: string, payload: object) {
+    if (!port || busy) return;
+    setBusy(true); setError("");
+    try {
+      await port(op, { ...payload, scopeId });
+      setRevision(previous => previous + 1); setPending(undefined);
+      if (op === "set-rule") { setKey(""); setValue(""); }
+    } catch (cause) { setError(cause instanceof Error ? cause.message : t("操作失败。", "The operation failed.")); }
+    finally { setBusy(false); }
+  }
+  return <main aria-label={t("记忆工作台", "Memory workbench")} style={{ maxWidth: 760, margin: "0 auto", padding: 24 }}>
+    <SettingsSection title={t("已发布记忆", "Published memory")}>
+      {!port ? <SettingsGroup><SettingsRow title={t("请使用可信本机 Host", "Requires the trusted local Host")} /></SettingsGroup> : <>
+        <SettingsGroup>
+          <SettingsRow title={t("记忆范围", "Memory scope")} control={<Select aria-label={t("记忆范围", "Memory scope")} value={scopeId}
+            disabled={busy} onChange={event => {
+              setNotes([]); setKey(""); setValue(""); setError(""); setPending(undefined); setScopeId(event.currentTarget.value);
+            }}>
+            <option value="personal">{t("个人记忆", "Personal memory")}</option>
+            {scopes.filter(scope => scope.path).map(scope => <option key={scope.id} value={scope.id}>{scope.path}</option>)}
+          </Select>} />
+          <SettingsRow title={t("搜索记忆", "Search memory")} control={<Input aria-label={t("搜索记忆", "Search memory")}
+            value={query} onChange={e => setQuery(e.currentTarget.value)} />} />
+          <SettingsRow title={t("记忆键", "Memory key")} control={<Input aria-label={t("记忆键", "Memory key")} value={key}
+            onChange={e => setKey(e.currentTarget.value)} placeholder="workflow.preferences" />} />
+          <SettingsRow title={t("记忆内容", "Memory content")} control={<Input aria-label={t("记忆内容", "Memory content")}
+            value={value} onChange={e => setValue(e.currentTarget.value)} />} />
+          <SettingsRow title={t("写入规则", "Write a rule")}
+            control={<Button disabled={busy || !key.trim() || !value.trim()} onClick={() => void run("set-rule", { key: key.trim(), value: value.trim() })}>
+              {t("保存", "Save")}</Button>} />
+        </SettingsGroup>
+        <SettingsGroup>{notes.filter(note => (note.key + " " + note.value).toLocaleLowerCase().includes(query.toLocaleLowerCase())).map(note =>
+          <SettingsRow key={note.entry_id} title={note.key}
+            description={<>{note.value}{note.evidence_refs?.map(ref =>
+              <span key={ref.session_id + ref.entry_id}><br />{ref.session_id} / {ref.entry_id}{ref.quote ? ": " + ref.quote : ""}</span>)}</>}
+            control={<div style={{ display: "flex", gap: 6 }}>
+              {note.author_kind === "user" && <Button disabled={busy} onClick={() => { setKey(note.key); setValue(note.value); }}>{t("编辑", "Edit")}</Button>}
+              {pending === note.entry_id ? <>
+                <Button disabled={busy} onClick={() => void run("revoke-entry", { entryId: note.entry_id })}>{t("确认撤销", "Confirm revoke")}</Button>
+                <Button onClick={() => setPending(undefined)}>{t("取消", "Cancel")}</Button>
+              </> : <Button disabled={busy} onClick={() => setPending(note.entry_id)}>{t("撤销", "Revoke")}</Button>}
+            </div>} />)}</SettingsGroup>
+        {error && <p role="alert">{error}</p>}
+      </>}
+    </SettingsSection>
+  </main>;
+}
+export default { id: manifest.id, name: manifest.name, SettingsView: DreamingSettings, View: MemoryWorkbench } satisfies AgentUiPlugin;
