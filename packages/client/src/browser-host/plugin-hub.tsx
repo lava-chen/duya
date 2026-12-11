@@ -35,6 +35,7 @@ interface HubProps {
   plugins: readonly PluginItem[];
   open(id: string): void;
   renderPluginSettings?(item: PluginItem): ReactNode;
+  renderPluginAccess?(item: PluginItem): ReactNode;
   connect(): void;
   refresh(): void;
   toggle(id: string, enabled: boolean): Promise<void>;
@@ -46,7 +47,7 @@ interface HubProps {
   skills?: ReturnType<typeof workspaceSkillInventory>;
 }
 
-export function PluginHub({ zh, connected, connecting, refreshing, plugins, open, renderPluginSettings, connect, refresh, toggle, loadMcp, remoteMcp, remoteMcpNeedsConnection, skills, loadPluginSkills, skillControls, marketplace, marketplaceCanInstall = false, initialCategory = "plugins" }: HubProps) {
+export function PluginHub({ zh, connected, connecting, refreshing, plugins, open, renderPluginSettings, renderPluginAccess, connect, refresh, toggle, loadMcp, remoteMcp, remoteMcpNeedsConnection, skills, loadPluginSkills, skillControls, marketplace, marketplaceCanInstall = false, initialCategory = "plugins" }: HubProps) {
   const [category, setCategory] = useState<Category>(initialCategory);
   useEffect(() => {
     setCategory(initialCategory);
@@ -309,6 +310,7 @@ export function PluginHub({ zh, connected, connecting, refreshing, plugins, open
       <Button className="duya-settings-nav-button duya-settings-back" onClick={close}>
         <Icon name="back" />{t("Back to plug-ins", "返回插件列表")}
       </Button>
+      {renderPluginSettings?.(selectedPlugin)}
       <SettingsSection title={t("About", "插件信息")}>
         {selectedPlugin.description && <p className="duya-settings-description">{selectedPlugin.description}</p>}
         <SettingsGroup>
@@ -335,7 +337,7 @@ export function PluginHub({ zh, connected, connecting, refreshing, plugins, open
         <SettingsSection title={t("Apps", "应用")}>
           <RemoteMcpSettings onlyPreset={registeredPreset} displayName={selectedPlugin.name ?? selectedPlugin.id} port={remoteMcp} zh={zh} revision={mcpRevision} onChanged={refreshMcp} />
         </SettingsSection>}
-      {renderPluginSettings?.(selectedPlugin)}
+      {renderPluginAccess?.(selectedPlugin)}
     </SettingsLayout>;
   }
 

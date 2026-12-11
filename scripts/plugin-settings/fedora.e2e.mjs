@@ -41,6 +41,10 @@ try {
   assert.equal(await page.getByText("Notebook workspace").count(), 0);
   const restore = page.getByRole("switch", { name: "Restore the last note" });
   assert(await restore.isChecked());
+  const identifier = page.getByText("Identifier", { exact: true });
+  const settingsBox = await restore.boundingBox();
+  const metadataBox = await identifier.boundingBox();
+  assert(settingsBox && metadataBox && settingsBox.y < metadataBox.y, "Notebook settings must appear above plug-in metadata");
   await restore.click();
   assert.equal(await restore.isChecked(), false);
   await page.getByRole("switch", { name: "Enable plug-in" }).click();

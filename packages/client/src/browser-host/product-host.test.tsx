@@ -82,7 +82,9 @@ it("opens selected plug-in settings without switching workbenches and persists i
   expect(await screen.findByRole("heading", { name: "Notebook", level: 1 })).toBeTruthy();
   expect(screen.queryByRole("dialog")).toBeNull();
   expect(screen.getByText("0.1.0")).toBeTruthy();
-  expect(await screen.findByText("Notebook preferences")).toBeTruthy();
+  const preferences = await screen.findByText("Notebook preferences");
+  expect(preferences.compareDocumentPosition(screen.getByText("Identifier")) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  expect(preferences.compareDocumentPosition(screen.getByRole("switch", { name: "Enable plug-in" })) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
   expect(screen.queryByText("Coding preferences")).toBeNull();
   expect(screen.queryByText("Notebook workbench")).toBeNull();
   expect(screen.getByText("Coding workbench")).toBeTruthy();

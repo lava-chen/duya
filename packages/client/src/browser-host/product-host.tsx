@@ -44,6 +44,18 @@ const isWorkbenchHarness = (item: PluginItem) => Boolean(item.harness) && isLaun
 const noSandboxSessions: Readonly<Record<string, SandboxSessionAdapter>> = {};
 const noBundledPlugins: readonly BundledUiPlugin[] = [];
 
+function DeclaredPluginAccess({ manifest, zh }: { manifest?: PluginManifest; zh: boolean }) {
+  const required = manifest?.agent?.requires;
+  return required && (required.resources?.length || required.models?.length) ? <SettingsDetailSection
+      title={zh ? "声明的权限" : "Declared access"}>
+      <SettingsGroup>
+        {required.models?.length ? <SettingsRow title={zh ? "模型配置" : "Model profiles"} control={<span className="duya-settings-value">{required.models.join(", ")}</span>} /> : null}
+        {required.resources?.map(resource => <SettingsRow key={resource.resource} title={resource.resource}
+          description={resource.reason} control={<span className="duya-settings-value">{resource.actions.join(", ")}</span>} />)}
+      </SettingsGroup>
+    </SettingsDetailSection> : null;
+}
+
 function SelectedPluginSettings({ bundled, host, zh, settingsFor, providers }: {
   bundled: BundledUiPlugin; host: HostContext; zh: boolean; settingsFor?: (id: string) => HostPluginSettingsPort;
   providers: readonly PluginManifest[];
@@ -58,25 +70,16 @@ function SelectedPluginSettings({ bundled, host, zh, settingsFor, providers }: {
     }, () => { if (live) setView({ failed: true }); });
     return () => { live = false; };
   }, [load, bundled.manifest.id]);
-  const required = bundled.contractManifest?.agent?.requires;
   const label = zh ? "插件设置加载失败。" : "The plug-in settings failed to load.";
   return <>
-    {required && (required.resources?.length || required.models?.length) ? <SettingsDetailSection
-      title={zh ? "声明的权限" : "Declared access"}>
-      <SettingsGroup>
-        {required.models?.length ? <SettingsRow title={zh ? "模型配置" : "Model profiles"} control={<span className="duya-settings-value">{required.models.join(", ")}</span>} /> : null}
-        {required.resources?.map(resource => <SettingsRow key={resource.resource} title={resource.resource}
-          description={resource.reason} control={<span className="duya-settings-value">{resource.actions.join(", ")}</span>} />)}
-      </SettingsGroup>
-    </SettingsDetailSection> : null}
-    {settings && bundled.contractManifest && <HarnessMemorySettings manifest={bundled.contractManifest}
-      providers={providers} settings={settings} locale={host.locale} chooseDirectory={host.bridge.chooseDirectory} service={host.pluginService} />}
     {view?.failed && <p role="alert">{label}</p>}
     {view?.plugin?.SettingsView && <div className="duya-settings-contributed" data-duya-plugin={bundled.manifest.id}>
       <PluginBoundary key={bundled.manifest.id} message={label}>
         <Suspense fallback={null}><view.plugin.SettingsView host={{ ...host, sidebar: undefined, pluginSettings: settings }} /></Suspense>
       </PluginBoundary>
     </div>}
+    {settings && bundled.contractManifest && <HarnessMemorySettings manifest={bundled.contractManifest}
+      providers={providers} settings={settings} locale={host.locale} chooseDirectory={host.bridge.chooseDirectory} service={host.pluginService} />}
   </>;
 }
 
@@ -431,7 +434,7 @@ export function ProductHost({ connect, bridge, modelCatalog, skillManager, remot
               settingsFor={!request.external || target === "web" ? config?.settingsFor : undefined}
               providers={bundledPlugins.flatMap(plugin => plugin.contractManifest && !bundledDisabled.includes(plugin.manifest.id)
                 ? [plugin.contractManifest] : [])} /> : null;
-          }} />
+          }} renderPluginAccess={item => <DeclaredPluginAccess manifest={builtins.get(item.id)?.contractManifest} zh={zh} />} />
       </>}
       {viewingRaw && (rawHub
         ? <RawSessionView hub={rawHub} zh={zh} sidebar={diagnosticsSidebar} onBack={() => { navigate(null); openSettings("kernel"); }} />
