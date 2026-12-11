@@ -1,21 +1,41 @@
 @layer duya.plugin {
-  .addGutter { inline-size: 22px; }
-  .addGutter button {
-    opacity: 0; inline-size: 19px; block-size: 19px; line-height: 1; font-size: 15px; display: grid; place-items: center;
-    background: transparent; border: 0; border-radius: var(--duya-radius-control); color: inherit; cursor: pointer;
+  .addGutter { inline-size: 46px; }
+  .blockControls {
+    display: flex; align-items: center; gap: 1px; inline-size: 44px; min-block-size: 25px;
+    opacity: 0; pointer-events: none;
   }
-  .addGutter button:is(:hover,:focus-visible) { opacity: 1; color: var(--duya-text-primary); background: var(--duya-bg-selected); }
-  .authoring:focus-within .addGutter button[data-current="true"] { opacity: .62; }
-  .menu { padding: 4px; max-block-size: min(42vh, 260px); overflow-y: auto; inline-size: 11.5rem; }
+  .addGutter :global(.cm-gutterElement):hover > .blockControls,
+  .blockControls:is([data-hovered="true"], :focus-within),
+  .authoring:focus-within .blockControls[data-current="true"] { opacity: 1; pointer-events: auto; }
+  .blockControls button {
+    inline-size: 20px; block-size: 21px; display: grid; place-items: center;
+    line-height: 1; font-size: 17px; padding: 0; background: transparent; border: 0;
+    border-radius: var(--duya-radius-control); color: inherit; cursor: pointer;
+  }
+  .blockControls button:is(:hover,:focus-visible) { color: var(--duya-text-primary); background: var(--duya-bg-selected); }
+  .blockControls .grip[draggable="true"] { cursor: grab; }
+  .blockControls .grip[draggable="true"]:active { cursor: grabbing; }
+  .grip::before {
+    content: ""; inline-size: 8px; block-size: 12px;
+    background: radial-gradient(circle, currentColor 1px, transparent 1.25px) top left / 4px 4px;
+  }
+  .dropLine {
+    position: fixed; block-size: 2px; background: var(--duya-text-accent, #4b80db);
+    pointer-events: none; z-index: 10;
+  }
+  .menu { padding: 4px; inline-size: min(15rem, calc(100vw - 24px)); }
+  .menuRows { max-block-size: min(42vh, 275px); overflow-y: auto; overscroll-behavior: contain; }
+  .menuFooter { border-block-start: 1px solid var(--duya-border-subtle); margin-block-start: 4px; color: var(--duya-text-secondary); }
   .menuLabel { color: var(--duya-text-secondary); padding: 4px 7px; font-size: var(--duya-type-meta-size); }
   .menu button, .formatBar button {
     background: transparent; border: 0; border-radius: var(--duya-radius-control);
     color: inherit; font: inherit; cursor: pointer;
   }
-  .menu button { width: 100%; display: flex; align-items: center; gap: 6px; padding: 5px 6px; text-align: start; }
+  .menu button { width: 100%; display: flex; align-items: center; gap: 8px; padding: 5px 7px; text-align: start; }
   .menu button:is(:hover,:focus-visible,[data-selected="true"]), .formatBar button:is(:hover,:focus-visible) {
     background: var(--duya-bg-selected);
   }
+  .menu kbd { margin-inline-start: auto; color: var(--duya-text-secondary); font-size: .78em; }
   .marker { inline-size: 23px; color: var(--duya-text-secondary); flex: none; text-align: center; }
   .formatBar { display: flex; gap: 2px; padding: 3px; }
   .formatBar button { min-inline-size: 27px; padding: 4px; font-weight: 600; }
@@ -28,3 +48,7 @@
   border: 1px solid var(--duya-border-subtle);
   border-radius: var(--duya-radius-control); box-shadow: var(--duya-menu-shadow);
 }
+
+.authoring :global(.cm-line).blockSelected { background: color-mix(in srgb, var(--duya-text-accent, #4b80db) 18%, transparent); }
+/* Keep native copy/replace behavior, but paint one selection instead of two. */
+.selecting :global(.cm-content) ::selection { background: transparent; }

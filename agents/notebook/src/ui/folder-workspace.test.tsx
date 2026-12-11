@@ -195,6 +195,7 @@ describe("saving through the guarded file port", () => {
     await screen.findByRole("tab", { name: "Note" });
     expect(screen.queryByRole("button", { name: "保存", exact: true })).toBeNull();
     expect(screen.queryByRole("button", { name: "自动保存" })).toBeNull();
+    await screen.findByRole("textbox", { name: "笔记正文" });
     const view = EditorView.findFromDOM(container.querySelector(".cm-editor") as HTMLElement)!;
     act(() => view.dispatch({ changes: { from: view.state.doc.length, insert: "旧稿\n" } }));
     await waitFor(() => expect(written).toHaveLength(1), { timeout: 3000 });

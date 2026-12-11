@@ -1,6 +1,8 @@
 import { Prec, StateEffect, StateField, type EditorState, type Text } from "@codemirror/state";
-import { EditorView, GutterMarker, gutter, keymap, showTooltip, type Tooltip } from "@codemirror/view";
+import { EditorView, keymap, showTooltip, type Tooltip } from "@codemirror/view";
 import { findMarkdownProtectedRanges, type TextSpan } from "../engine/doc-state-mirror.js";
+import { blockAt, editorBlocks } from "./editor-blocks.js";
+import { notebookBlockControls } from "./block-gutter.js";
 import styles from "./authoring-controls.module.css";
 
 const ranges = new WeakMap<Text, readonly TextSpan[]>();
@@ -16,17 +18,21 @@ const inserts = [
   { id: "text", en: "Text", zh: "正文", marker: "Aa", insert: "" },
   { id: "heading", en: "Heading", zh: "标题", marker: "H1", insert: "# " },
   { id: "heading2", en: "Heading 2", zh: "二级标题", marker: "H2", insert: "## " },
+  { id: "heading3", en: "Heading 3", zh: "三级标题", marker: "H3", insert: "### " },
   { id: "bullet", en: "Bulleted list", zh: "无序列表", marker: "•", insert: "- " },
   { id: "number", en: "Numbered list", zh: "编号列表", marker: "1.", insert: "1. " },
   { id: "todo", en: "To-do list", zh: "待办清单", marker: "☐", insert: "- [ ] " },
   { id: "quote", en: "Quote", zh: "引用", marker: "❝", insert: "> " },
+  { id: "divider", en: "Divider", zh: "分隔线", marker: "—", insert: "***" },
+  { id: "table", en: "Table", zh: "表格", marker: "▦", insert: "|   |   |\n| --- | --- |\n|   |   |", cursor: 2 },
   { id: "code", en: "Code block", zh: "代码块", marker: "</>", insert: "```\n\n```", cursor: 4 },
   { id: "math", en: "Math block", zh: "公式块", marker: "∑", insert: "$$\n\n$$", cursor: 3 },
   { id: "mermaid", en: "Mermaid diagram", zh: "Mermaid 图", marker: "◇", insert: "```mermaid\nflowchart TD\n\n```", cursor: 24 },
 ] as const;
 
 type Insert = typeof inserts[number];
-type Menu = { from: number; to: number; choices: readonly Insert[]; selected: number };
+type Menu = { from: number; to: number; choices: readonly Insert[]; selected: number; after?: boolean; prefix?: string; suffix?: string };
+const openInsert = StateEffect.define<Menu>();
 const dismiss = StateEffect.define<true>();
 const chooseIndex = StateEffect.define<number>();
 
@@ -43,8 +49,11 @@ function slashMenu(state: EditorState, selected = 0): Menu | null {
 }
 
 function addBlock(view: EditorView, item: Insert, menu: Menu) {
-  const anchor = menu.from + ("cursor" in item ? item.cursor : item.insert.length);
-  view.dispatch({ changes: { from: menu.from, to: menu.to, insert: item.insert }, selection: { anchor }, userEvent: "input" });
+  const prefix = menu.prefix ?? "";
+  const suffix = item.insert ? menu.suffix ?? "" : "";
+  const anchor = menu.from + prefix.length + ("cursor" in item ? item.cursor : item.insert.length);
+  view.dispatch({ changes: { from: menu.from, to: menu.to, insert: prefix + item.insert + suffix },
+    selection: { anchor }, effects: dismiss.of(true), userEvent: "input", scrollIntoView: true });
   view.focus();
 }
 
@@ -60,14 +69,24 @@ export function notebookAuthoringControls(zh: boolean) {
     create: () => null,
     update(previous, tr) {
       if (tr.effects.some(effect => effect.is(dismiss))) return null;
+      const opened = tr.effects.find(effect => effect.is(openInsert));
+      if (opened?.is(openInsert)) return opened.value;
       const effect = tr.effects.find(effect => effect.is(chooseIndex));
       if (effect?.is(chooseIndex) && previous) return { ...previous, selected: effect.value };
       if (tr.docChanged && tr.isUserEvent("input.type.compose")) return null;
       if (tr.docChanged && tr.isUserEvent("input")) return slashMenu(tr.state);
+      if (tr.selection && previous?.after) return null;
       if (tr.docChanged || tr.selection) return previous && !tr.docChanged && slashMenu(tr.state)?.from === previous.from
         ? slashMenu(tr.state, previous.selected) : null;
       return previous;
     },
+  });
+
+  const { selectedBlock, extension: blockControls } = notebookBlockControls(zh, {
+    openMenu: openBlockMenu,
+    closeMenu: dismiss.of(true),
+    opening: effect => effect.is(openInsert),
+    isProtected: protectedText,
   });
 
   const tooltipState = StateField.define<Tooltip | null>({
@@ -85,11 +104,19 @@ export function notebookAuthoringControls(zh: boolean) {
             dom.className = styles.menu;
             dom.setAttribute("aria-label", zh ? "插入内容" : "Insert content");
             dom.setAttribute("role", "group");
-            const heading = doc.createElement("div");
-            heading.className = styles.menuLabel;
-            heading.textContent = zh ? "插入内容" : "Insert content";
-            dom.append(heading);
+            const rows = doc.createElement("div");
+            rows.className = styles.menuRows;
+            let lastGroup = "";
             menu.choices.forEach((item, i) => {
+              const group = ["code", "math", "mermaid"].includes(item.id)
+                ? (zh ? "代码与公式" : "Code & math") : (zh ? "基本区块" : "Basic blocks");
+              if (lastGroup !== group) {
+                const heading = doc.createElement("div");
+                heading.className = styles.menuLabel;
+                heading.textContent = group;
+                rows.append(heading);
+                lastGroup = group;
+              }
               const button = doc.createElement("button");
               button.type = "button";
               button.dataset.selected = String(i === menu.selected);
@@ -99,19 +126,39 @@ export function notebookAuthoringControls(zh: boolean) {
               icon.textContent = item.marker;
               icon.setAttribute("aria-hidden", "true");
               button.append(icon, zh ? item.zh : item.en);
+              const shortcut = ({ heading: "#", heading2: "##", heading3: "###", bullet: "-", number: "1.", todo: "- [ ]", quote: ">", divider: "***", table: "| |", code: "```", math: "$$" } as Record<string, string>)[item.id];
+              if (shortcut) {
+                const hint = doc.createElement("kbd");
+                hint.textContent = shortcut;
+                hint.setAttribute("aria-hidden", "true");
+                button.append(hint);
+              }
               button.onmousedown = event => event.preventDefault();
               button.onclick = () => {
                 if (view.state.field(menuState) === menu) addBlock(view, item, menu);
               };
-              dom.append(button);
+              rows.append(button);
             });
+            const footer = doc.createElement("div");
+            footer.className = styles.menuFooter;
+            const close = doc.createElement("button");
+            close.type = "button";
+            close.textContent = zh ? "关闭菜单" : "Close menu";
+            close.onmousedown = event => event.preventDefault();
+            close.onclick = () => { view.dispatch({ effects: dismiss.of(true) }); view.focus(); };
+            const esc = doc.createElement("kbd");
+            esc.textContent = "Esc";
+            close.append(esc);
+            footer.append(close);
+            dom.append(rows, footer);
             return { dom, mount() {
               const row = dom.querySelector<HTMLElement>('[data-selected="true"]');
-              if (row) dom.scrollTop = Math.max(0, row.offsetTop + row.offsetHeight - dom.clientHeight);
+              if (row) rows.scrollTop = Math.max(0, row.offsetTop - rows.offsetTop + row.offsetHeight - rows.clientHeight);
             } };
           },
         };
       }
+      if (tr.state.field(selectedBlock)) return null;
       if (!tr.docChanged && !tr.selection) return previous && !tr.startState.field(menuState) ? previous : null;
       const selection = tr.state.selection.main;
       const { from, to } = selection;
@@ -151,26 +198,18 @@ export function notebookAuthoringControls(zh: boolean) {
     provide: field => showTooltip.from(field),
   });
 
-  class AddBlock extends GutterMarker {
-    constructor(readonly from: number, readonly active = false) { super(); }
-    eq(other: AddBlock) { return this.from === other.from && this.active === other.active; }
-    toDOM(view: EditorView) {
-      const button = view.dom.ownerDocument.createElement("button");
-      button.type = "button";
-      button.dataset.current = String(this.active);
-      button.tabIndex = -1; // Keyboard access is the equivalent slash command.
-      button.title = zh ? "插入块（也可输入 /）" : "Insert block (or type /)";
-      button.setAttribute("aria-label", button.title);
-      button.textContent = "+";
-      button.onmousedown = event => event.preventDefault();
-      button.onclick = () => {
-        const line = view.state.doc.lineAt(this.from);
-        if (line.from !== this.from || line.length || protectedText(view.state.doc, line.from, line.from + 1)) return;
-        view.dispatch({ changes: { from: line.from, insert: "/" }, selection: { anchor: line.from + 1 }, userEvent: "input" });
-        view.focus();
-      };
-      return button;
-    }
+  function openBlockMenu(view: EditorView, from: number) {
+    if (view.state.readOnly || view.compositionStarted) return false;
+    const { doc } = view.state;
+    const span = blockAt(doc, from);
+    const line = doc.lineAt(from);
+    if (span?.incomplete || (!span && (line.length || line.from < editorBlocks(doc).start || protectedText(doc, line.from, line.from + 1)))) return false;
+    const pos = span?.to ?? line.from;
+    view.dispatch({ effects: openInsert.of({ from: pos, to: pos, choices: inserts, selected: 0,
+      after: true, prefix: span ? "\n\n" : "",
+      suffix: span && pos < doc.length && !/^\n[ \t]*\n/.test(doc.sliceString(pos)) ? "\n" : "" }) });
+    view.focus();
+    return true;
   }
 
   function move(view: EditorView, by: number) {
@@ -181,23 +220,19 @@ export function notebookAuthoringControls(zh: boolean) {
   }
 
   return [
-    menuState, tooltipState,
+    menuState, blockControls, tooltipState,
     EditorView.editorAttributes.of({ class: styles.authoring }),
-    EditorView.contentAttributes.of({ "aria-label": zh ? "笔记正文" : "Note content" }),
-    gutter({
-      class: styles.addGutter,
-      lineMarker: (view, block) => {
-        if (block.from !== block.to || protectedText(view.state.doc, block.from, block.from + 1)) return null;
-        return new AddBlock(block.from, view.state.selection.main.head === block.from);
-      },
-      lineMarkerChange: update => update.docChanged || update.selectionSet,
-      initialSpacer: () => new AddBlock(0),
+    EditorView.contentAttributes.of({
+      "aria-label": zh ? "笔记正文" : "Note content",
+      "aria-keyshortcuts": "Alt+Shift+Enter Control+Shift+Enter Meta+Shift+Enter Alt+ArrowUp Alt+ArrowDown",
     }),
     Prec.highest(keymap.of([
       { key: "ArrowDown", run: view => move(view, 1) },
       { key: "ArrowUp", run: view => move(view, -1) },
+      { key: "Mod-Shift-Enter", run: view => openBlockMenu(view, view.state.selection.main.head) },
       { key: "Escape", run(view) {
-        if (!view.state.field(menuState) || view.compositionStarted) return false;
+        if (view.compositionStarted) return false;
+        if (!view.state.field(menuState)) return false;
         view.dispatch({ effects: dismiss.of(true) });
         return true;
       } },
