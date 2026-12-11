@@ -1,6 +1,35 @@
 import type { CapabilityGrant, JsonValue } from "@duya-ai/protocol";
+import type { MemoryAdapter } from "@duya-ai/harness-sdk/memory";
+import type { MemoryInputs } from "@duya-ai/harness-sdk/memory-contract";
 import { isCancelledError, type ToolDefinition } from "../shared.js";
 import { resourceCapability } from "./mcp.js";
+
+/** Coding owns tool presentation; discovery and routing stay in the public SDK. */
+export function createContractMemoryTools(adapter: MemoryAdapter): ToolDefinition[] {
+  return adapter.tools().map(definition => {
+    const action = definition.name.slice("memory_".length) as Exclude<keyof MemoryInputs, "bindings" | "startup">;
+    return {
+      definition,
+      readOnly: action !== "propose",
+      capability: { kind: "resources", targets: adapter.bindings().filter(binding => binding.actions.includes(action))
+        .map(binding => ({ resource: binding.resource, action })) },
+      async execute(args, ctx) {
+        try {
+          const route = adapter.route(action, args as never);
+          const result = await adapter.invoke(action, args as never, { idempotencyKey: ctx.idempotencyKey,
+            onTrap: "return_pending", onStart: ctx.onStart, signal: ctx.abortSignal });
+          if (result.effect_status === "trap_pending") return { kind: "trap_pending", callId: result.call_id,
+            trapId: result.trap_id ?? "", idempotencyKey: ctx.idempotencyKey, resource: route.resource,
+            action, args: route.args as Record<string, unknown> };
+          return { kind: "done", callId: result.call_id, ok: true, output: result.output };
+        } catch (error) {
+          if (isCancelledError(error)) throw error;
+          return { kind: "done", ok: false, output: null, error: "Memory request denied or unavailable" };
+        }
+      },
+    };
+  });
+}
 
 export function memoryResource(grants: readonly CapabilityGrant[]): string | undefined {
   return grants.find(grant => grant.policy !== "deny" &&

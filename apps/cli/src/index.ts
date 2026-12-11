@@ -37,6 +37,7 @@ interface ParsedCli {
   actorId: string | null;
   harness: string | null;
   memoryProject: string | null;
+  memoryUnavailableInHost: boolean;
   permissions: HostPermissionMode;
   inline: boolean;
   theme?: ThemeName;
@@ -145,6 +146,8 @@ function parseCli(argv: string[]): ParsedCli {
   if (harness !== null && (!startsSession || actorId || memoryProject !== null)) {
     throw new Error("--harness requires a new TUI, run, or session new invocation");
   }
+  const memoryUnavailableInHost = memoryProject !== null && profile === "host";
+  if (memoryUnavailableInHost) memoryProject = null;
   if (memoryProject !== null && (command !== "run" || !prompt || actorId || roots.length ||
       sandboxConfig || environmentTarget || (profile !== undefined && profile !== "read_only"))) {
     throw new Error("--memory-project requires a fresh local read-only run --prompt with no extra roots, actor, or sandbox overrides.");
@@ -166,7 +169,7 @@ function parseCli(argv: string[]): ParsedCli {
       deny_read: [...environment.overrides.deny_read, ...(overrides.deny_read ?? [])],
     };
   }
-  return { command, rest, prompt, json, cwd, actorId, harness, memoryProject, permissions, inline, theme, environment, startNewSession };
+  return { command, rest, prompt, json, cwd, actorId, harness, memoryProject, memoryUnavailableInHost, permissions, inline, theme, environment, startNewSession };
 }
 
 function printHelp(): void {
@@ -249,6 +252,7 @@ async function main(): Promise<void> {
     return;
   }
   const opts = parseCli(argv);
+  if (opts.memoryUnavailableInHost) process.stderr.write("Memory is unavailable for the host security profile.\n");
   if (opts.command === "help") {
     printHelp();
     return;
@@ -303,7 +307,7 @@ async function main(): Promise<void> {
     dataDir,
     harnesses: dist.harnesses,
     ...(dist.defaultHarnessName ? { defaultHarnessName: dist.defaultHarnessName } : {}),
-    ...(project ? { sandbox: "enforce" as const } : {}),
+    ...(project ? { sandbox: "enforce" as const, allowStdioMcp: false } : {}),
     ...(withDreamingService ? { infrastructure: {
       activePluginIds: initiallyDreamingActive ? ["builtin:duya-dreaming"] : [],
       factories: new Map([["builtin:duya-dreaming", async (context, signal) => {
@@ -432,7 +436,7 @@ async function main(): Promise<void> {
               socketPath: host.socketPath,
               harnesses: dist.harnesses,
               ...(dist.defaultHarnessName ? { defaultHarnessName: dist.defaultHarnessName } : {}),
-              ...(project ? { sandbox: "enforce" as const } : {}),
+              ...(project ? { sandbox: "enforce" as const, allowStdioMcp: false } : {}),
             });
             return nextHost.client;
           },

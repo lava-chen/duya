@@ -157,6 +157,26 @@ describe("semantic memory contract provider", () => {
     } finally { rmSync(dir, { recursive: true, force: true }); }
   });
 
+  it("releases Host resources when the activation signal is aborted", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "dream-plugin-abort-"));
+    const controller = new AbortController();
+    const socketPath = join(dir, "provider.sock");
+    const stop = vi.fn(async () => {});
+    const unregisterProvider = vi.fn(async () => {});
+    const closeStores = vi.fn(async () => {});
+    try {
+      const plugin = await activateDreamingPlugin({ registerProvider: async () => {}, unregisterProvider,
+        startServices: async () => stop, closeStores },
+      { prefix: "/ext/test/", resource: "/ext/test/memory", socketPath, bindings: new Map(), signal: controller.signal });
+      controller.abort();
+      await vi.waitFor(() => expect(closeStores).toHaveBeenCalledOnce());
+      expect(existsSync(socketPath)).toBe(false);
+      await plugin.close();
+      expect(stop).toHaveBeenCalledOnce();
+      expect(unregisterProvider).toHaveBeenCalledOnce();
+    } finally { rmSync(dir, { recursive: true, force: true }); }
+  });
+
   it("retries shutdown without closing stores under a still-registered provider", async () => {
     const dir = mkdtempSync(join(tmpdir(), "dream-close-failure-"));
     let fail = true;

@@ -25,7 +25,7 @@ export function matchesCodingWorkspace(actor: CodingActorRecord, sessionId: stri
   const scope = metadata?.[MEMORY_SCOPE_METADATA];
   return !(actor.actor_id !== sessionId || actor.harness_spec.type !== "template" || actor.harness_spec.name !== "duya-coding" ||
       metadata?.protocol !== "duya.coding/v1" || (scope !== undefined && scope !== scopeId) ||
-      binding?.environment.kind !== "local" ||
+      binding?.environment.kind !== "local" || binding.profile === "host" ||
       binding.workspace.cwd !== project.workspace || binding.workspace.roots.length !== 1 ||
       binding.workspace.roots[0]?.path !== project.workspace ||
       actor.mounts.some(mount => mount.virtual_path === "/workspace" && mount.host_path !== project.workspace));

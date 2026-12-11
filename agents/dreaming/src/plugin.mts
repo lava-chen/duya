@@ -26,7 +26,12 @@ export async function activateDreamingPlugin(host: DreamingPluginHost, options: 
   let storesClosed = false;
   let stopServices: (() => Promise<void>) | undefined;
   let closing: Promise<void> | undefined;
+  const onAbort = () => {
+    // Explicit close still reports failures and retries teardown to the Host.
+    void close().catch(() => {});
+  };
   const close = () => closing ??= (async () => {
+    options.signal?.removeEventListener("abort", onAbort);
     abort.abort();
     if (stopServices) { await stopServices(); stopServices = undefined; }
     if (registered) { await host.unregisterProvider(options.prefix); registered = false; }
@@ -43,6 +48,7 @@ export async function activateDreamingPlugin(host: DreamingPluginHost, options: 
     signal.throwIfAborted();
     stopServices = await host.startServices(signal);
     signal.throwIfAborted();
+    options.signal?.addEventListener("abort", onAbort, { once: true });
     return { close };
   } catch (error) {
     try { await close(); } catch (cleanupError) {

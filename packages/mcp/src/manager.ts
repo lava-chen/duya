@@ -67,6 +67,8 @@ export type McpManagerEvent =
   | { type: "log_message"; serverId: string; log: McpLogNotification };
 
 export interface McpManagerOptions {
+  /** Set by the trusted Host when it cannot run local MCP commands in isolation. */
+  allowStdio?: boolean;
   trustStore?: McpTrustStore;
   descriptorCache?: McpDescriptorCache;
   secretResolver?: McpSecretResolver;
@@ -190,6 +192,9 @@ export class McpManager {
     for (const spec of specs) {
       try {
         assertValidServerId(spec.id);
+        if (this.options.allowStdio === false && spec.transport.type === "stdio") {
+          throw new Error("Local stdio MCP is disabled by this Host's isolation policy.");
+        }
         valid.push(spec);
       } catch (err) {
         sourceIssues.push({
@@ -724,6 +729,10 @@ export class McpManager {
       return spec.transport.createTransport();
     }
     if (spec.transport.type === "stdio") {
+      if (this.options.allowStdio === false) {
+        throw new McpError({ code: "transport_error", serverId: spec.id,
+          message: "Local stdio MCP is disabled by this Host's isolation policy." });
+      }
       const { resolved, secretValues } = await this.resolveRecordSecrets(
         spec.transport.env,
         spec.id,

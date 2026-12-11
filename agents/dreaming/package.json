@@ -5,6 +5,10 @@
   "type": "module",
   "exports": {
     "./duya-plugin.json": "./duya-plugin.json",
+    "./host-service": "./dist/host/service.mjs",
+    "./host-project": "./dist/host/project.mjs",
+    "./host-session": "./dist/host-session.mjs",
+    "./binding-registry": "./dist/binding-registry.mjs",
     "./contract-provider": "./dist/contract-provider.mjs",
     "./plugin": "./dist/plugin.mjs",
     "./model": "./dist/model.mjs",

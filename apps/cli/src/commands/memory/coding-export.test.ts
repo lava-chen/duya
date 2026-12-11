@@ -55,6 +55,7 @@ it("retains only completed turns, safe message types and stable evidence IDs", a
 it.each([
   actor("bad", "PARKED"),
   actor("bad", "TERMINATED", "/repo/other"),
+  { ...actor("bad"), environment: createLocalWorkspaceBinding(workspace, "host") },
   { ...actor("bad"), metadata: { protocol: "duya.coding/v1", duya_memory_scope: "wrong-owner" } },
 ])(
   "rejects nonterminal or cross-workspace actors before fetching any transcript", async bad => {

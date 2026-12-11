@@ -10,6 +10,8 @@ export interface MemoryBinding {
   binding_id: string;
   scope: { kind: string; id: string };
   actions: MemoryAction[];
+  /** Current revocation generation, if the provider supports safe startup caching. */
+  revocation_epoch?: number;
 }
 export type MemoryAction = "startup" | "wiki" | "page" | "note" | "trace" | "propose";
 export interface MemoryReference { session_id: string; entry_id: string }

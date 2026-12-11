@@ -30,7 +30,8 @@
     "assets/icon.png",
     "README.md",
     "dist/presentation",
-    "dist/wire"
+    "dist/wire",
+    "dist/isolation.*"
   ],
   "bin": {
     "duya-agent-coding": "./dist/engine/cli.js"
@@ -63,10 +64,14 @@
     "./presentation": {
       "types": "./dist/presentation/index.d.ts",
       "import": "./dist/presentation/index.js"
+    },
+    "./isolation": {
+      "types": "./dist/isolation.d.ts",
+      "import": "./dist/isolation.js"
     }
   },
   "scripts": {
-    "build": "tsc -b",
+    "build": "tsc -b && node scripts/build-isolated.mjs",
     "typecheck": "tsc --noEmit",
     "test": "vitest run"
   },
@@ -97,6 +102,7 @@
     "@tailwindcss/postcss": "^4.3.5",
     "@tailwindcss/typography": "^0.5.19",
     "@types/node": "^22.10.0",
+    "esbuild": "^0.27.7",
     "postcss": "^8.5.9",
     "typescript": "^5.3.3",
     "vitest": "^5.0.5"

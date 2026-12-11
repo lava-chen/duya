@@ -21,6 +21,12 @@ not by opening the database or depending on the Dreaming Harness.
    access, plus inference. It receives a short, fixed summary when there is
    material to include and can look up Wiki pages and notes on demand.
 
+   The CLI Host for an explicit memory session does not start local stdio MCP
+   servers. If another process already owns the shared local MCP provider,
+   close that Host before retrying; the CLI cannot verify its process isolation.
+   This guard does not disable HTTP connector transports or sandbox unrelated
+   programs running under the same OS account.
+
 The default data directory is `~/.duya` unless `DUYA_DATA_DIR` is set.
 The database lives at `memory/<id>.sqlite`; look in `memory/<id>/published/`
 for `MEMORY.md`, `summary.md`, generated notes and Wiki, and `MANIFEST.json`.

@@ -3,6 +3,7 @@ import { admitMentions, appendMentionContext, type CodingMentionResolver } from 
 import { buildChildReport, childReportEntry, delegatedTask as isLegacyDelegation, readReceipt, subagentInboxEntry, terminalResult, waitResult } from "./subagent-inbox.js";
 import { processInboxEntry, resolveCodingProcessResult } from "./process-inbox.js";
 import { recoverEffect } from "@duya-ai/harness-sdk";
+import { createMemoryAdapter, type DiscoveredMemoryBinding } from "@duya-ai/harness-sdk/memory";
 import crypto from "node:crypto";
 import { estimateMessagesTokens, estimateRequestTokens } from "@duya/ai/catalog";
 import type { ContentBlock } from "@duya/ai/schema";
@@ -74,7 +75,7 @@ import { createCodingTools, type OutputLimitOptions } from "../tools/index.js";
 import { CONVERSATION_HISTORY_TOOL, conversationHistoryAllowed, conversationHistoryProjection, isCodingConversationHistoryTool } from "../tools/conversation-history.js";
 import { resolveOutputLimit } from "../tools/output-limit.js";
 import { renderProjectMemoryPrompt } from "../prompt/project-memory.js";
-import { createMemoryTools, memoryResource } from "../tools/memory.js";
+import { createContractMemoryTools, createMemoryTools, memoryResource } from "../tools/memory.js";
 import { codingToolVisible } from "../tools/registry.js";
 import { turnTransition } from "../../turn-state.js";
 import { requirePinnedModelGrant } from "../subagents/model-profile.js";
@@ -433,6 +434,8 @@ export function createCodingActor(
     startWithPendingTools: boolean,
   ): Promise<void> {
     const registry = buildToolRegistry(baseTools, rt.extensions, () => rt.state);
+    const memoryAdapter = typeof (rt.kernel as { contracts?: { list?: unknown } }).contracts?.list === "function"
+      ? createMemoryAdapter(rt.kernel) : undefined;
     const automation = rt.state.internalTurn;
     const maxSteps = automation && automation.id === rt.state.activeTurnId
       ? Math.min(configuredMaxSteps ?? Infinity, automation.maxModelSteps) : configuredMaxSteps;
@@ -473,23 +476,34 @@ export function createCodingActor(
         const pinned = rt.state.delegatedTask?.modelProfile;
         if (pinned) requirePinnedModelGrant(pinned, grants);
         const fingerprint = hashText(JSON.stringify(grants));
-        const accessFingerprint = await modelAccessFingerprint(rt, grants);
-        projectionOptions.capabilityFingerprint = accessFingerprint;
+        const baseAccessFingerprint = await modelAccessFingerprint(rt, grants);
         if (fingerprint !== loadedFingerprint) {
           for (const extension of rt.extensions) {
             const refreshable = extension as HarnessExtension<CodingControlState> & { refresh?: (snapshot: typeof grants) => Promise<void> };
             if (extension.name === "mcp" && refreshable.refresh) await refreshable.refresh(grants);
           }
-          // Require an explicit scoped memory grant; broad fallback grants do not opt in.
-          const resource = memoryResource(grants);
-          if (resource) registry.activateDeferred(createMemoryTools(resource));
           loadedFingerprint = fingerprint;
         }
-        registry.refreshExtensionTools(rt.extensions);
+        const contractSlots = rt.kernel.contracts?.list?.() ?? {};
+        const hasMemoryContract = Object.values(contractSlots).some(slot =>
+          (slot.resolved_capability ?? slot.capability) === "duya.memory.read/v1" &&
+          slot.kind !== "harness" && typeof slot.resource === "string" && slot.resource.length > 0);
+        if (hasMemoryContract) await memoryAdapter?.discover();
+        const discoveredMemory = memoryAdapter?.bindings() ?? [];
+        const memoryAccess = (base: string, bindings: readonly DiscoveredMemoryBinding[]) => hashText(JSON.stringify([base,
+          bindings.map(binding => JSON.stringify([binding.binding_id, binding.resource, binding.scope.kind, binding.scope.id,
+            [...binding.actions].sort(), binding.revocation_epoch ?? null])).sort()]));
+        const accessFingerprint = hasMemoryContract ? memoryAccess(baseAccessFingerprint, discoveredMemory) : baseAccessFingerprint;
+        projectionOptions.capabilityFingerprint = accessFingerprint;
+        const legacyResource = hasMemoryContract ? undefined : memoryResource(grants);
+        const memoryTools = hasMemoryContract && memoryAdapter ? createContractMemoryTools(memoryAdapter) :
+          legacyResource ? createMemoryTools(legacyResource).filter(tool => grants.some(g =>
+            g.policy === "allow" && tool.capability?.kind === "resources" &&
+            tool.capability.targets.some(t => t.resource === g.resource_pattern && g.actions.includes(t.action)))) : [];
+        const memoryNames = new Set(memoryTools.map(tool => tool.definition.name));
+        registry.refreshExtensionTools([...rt.extensions, { name: "coding-memory-contract", tools: memoryTools }]);
         registry.setVisibility((tool) => (!isCodingConversationHistoryTool(tool) ||
-          conversationHistoryAllowed(tool, rt.state, rt.baseEntryId)) && (!tool.definition.name.startsWith("memory_") ||
-          grants.some(g=>g.policy!=="deny" && tool.capability?.kind==="resources" &&
-            tool.capability.targets.some(t=>t.resource===g.resource_pattern && g.actions.includes(t.action)))) && codingToolVisible(
+          conversationHistoryAllowed(tool, rt.state, rt.baseEntryId)) && (!tool.definition.name.startsWith("memory_") || memoryNames.has(tool.definition.name)) && codingToolVisible(
           tool.capability, grants, rt.mounts, rt.workspace, options.defaultCwd ?? "/workspace",
         ));
         Object.assign(projectionOptions, conversationHistoryProjection(rt, registry.get(CONVERSATION_HISTORY_TOOL) ?? null));
@@ -657,21 +671,63 @@ export function createCodingActor(
           };
           let admittedContext = await admitContext();
           const visibleToolNames = new Set(registry.list().map(tool => tool.definition.name));
-          const startupResource = memoryResource(grants);
-          let startupMemory: string | undefined;
-          if (startupResource && grants.some(grant =>
-            grant.resource_pattern === startupResource && grant.policy === "allow" && grant.actions.includes("startup"),
-          )) {
-            const reply = await rt.kernel.invoke(startupResource, "startup", {}, { onTrap: "return_pending",
-              idempotencyKey: `coding-memory-startup:${accessFingerprint}:${rt.kernel.epoch}` });
-            const value = reply.output;
-            const summary = value && typeof value === "object" && !Array.isArray(value) ? value.summary : undefined;
-            if (typeof summary !== "string" || Buffer.byteLength(summary) > 4096 || summary.split("\n").length > 61) {
-              throw new Error("Invalid project memory startup summary");
+          const startupBindings = hasMemoryContract ? discoveredMemory.filter(binding => binding.actions.includes("startup") &&
+            binding.revocation_epoch !== undefined) : [];
+          const startupKey = startupBindings.length ? JSON.stringify(startupBindings.map(binding =>
+            [binding.binding_id, binding.resource, binding.scope.kind, binding.scope.id, binding.revocation_epoch]).sort()) : legacyResource;
+          let memoryPrompt = "";
+          if (startupKey && rt.state.startupMemory?.resource === startupKey) {
+            memoryPrompt = rt.state.startupMemory.prompt;
+          } else if (startupKey && !rt.state.startupMemory) {
+            const summaries: string[] = [];
+            let startupAvailable = true;
+            let startupAttempted = false;
+            try {
+              if (startupBindings.length && memoryAdapter) {
+                startupAttempted = true;
+                const perBinding = Math.max(1, Math.floor(2048 / startupBindings.length));
+                let remaining = 2048;
+                for (const binding of [...startupBindings].sort((a, b) => a.binding_id < b.binding_id ? -1 : a.binding_id > b.binding_id ? 1 : 0)) {
+                  const label = startupBindings.length === 1 ? "" : `[${binding.scope.kind}:${binding.scope.id}]\n`;
+                  const overhead = Buffer.byteLength(label) + (summaries.length ? 2 : 0);
+                  if (remaining <= overhead) break;
+                  const budget = Math.min(perBinding, remaining - overhead);
+                  const reply = await memoryAdapter.startup({ binding_id: binding.binding_id, max_bytes: budget },
+                    { idempotencyKey: `coding-memory-startup:${hashText(binding.binding_id)}` });
+                  const value = reply.output;
+                  const summary = value && typeof value === "object" && !Array.isArray(value) ? value.summary : undefined;
+                  const epoch = value && typeof value === "object" && !Array.isArray(value) ? value.revocation_epoch : undefined;
+                  if (epoch !== binding.revocation_epoch || typeof summary !== "string" || Buffer.byteLength(summary) > budget) {
+                    throw new Error("Invalid or expired memory summary");
+                  }
+                  if (summary) {
+                    summaries.push(label + summary);
+                    remaining -= overhead + Buffer.byteLength(summary);
+                  }
+                }
+              } else if (legacyResource && grants.some(grant => grant.resource_pattern === legacyResource &&
+                  grant.policy === "allow" && grant.actions.includes("startup"))) {
+                startupAttempted = true;
+                const reply = await rt.kernel.invoke(legacyResource, "startup", {}, { onTrap: "return_pending",
+                  idempotencyKey: `coding-memory-startup:${accessFingerprint}:${rt.kernel.epoch}` });
+                const value = reply.output;
+                const summary = value && typeof value === "object" && !Array.isArray(value) ? value.summary : undefined;
+                if (typeof summary !== "string" || Buffer.byteLength(summary) > 4096 || summary.split("\n").length > 61) throw new Error("Invalid memory summary");
+                if (summary) summaries.push(summary);
+              }
+            } catch (error) {
+              if (isCancelledError(error)) throw error;
+              summaries.length = 0;
+              startupAvailable = false;
             }
-            startupMemory = summary;
+            memoryPrompt = renderProjectMemoryPrompt(visibleToolNames,
+              startupAvailable && startupAttempted ? summaries.join("\n\n") : undefined);
+            if (startupAvailable) {
+              await rt.commit({ controlState: { ...rt.state, startupMemory: { resource: startupKey, prompt: memoryPrompt } } });
+            }
+          } else if (!startupKey && !rt.state.startupMemory) {
+            memoryPrompt = renderProjectMemoryPrompt(visibleToolNames);
           }
-          const memoryPrompt = renderProjectMemoryPrompt(visibleToolNames, startupMemory);
           const assemble = () => buildCodingModelRequest({
             globalSystemPrompt: base.global,
             sessionSystemPrompt: [
@@ -840,7 +896,10 @@ export function createCodingActor(
         const compactionView = { entries: activeEntries, fixedTokens, policy, projection: projectionOptions };
         // Admission and dispatch are separate commits/syscalls; revoke access
         // if it changed while hooks, budgeting or persistence were running.
-        requireModelRequestAccess(record, await modelAccessFingerprint(rt), await modelBinding(rt, profile));
+        if (hasMemoryContract) await memoryAdapter?.discover();
+        const freshBaseAccess = await modelAccessFingerprint(rt);
+        const freshAccess = hasMemoryContract ? memoryAccess(freshBaseAccess, memoryAdapter?.bindings() ?? []) : freshBaseAccess;
+        requireModelRequestAccess(record, freshAccess, await modelBinding(rt, profile));
         const { callId, response } = await invokeModel(rt, profile, request, {
           idempotencyKey: record.idempotencyKey,
           requireReconciliation: true,
@@ -912,7 +971,6 @@ export function createCodingActor(
             lastModelCallAtMs: Date.now(),
             pendingModelRequest: null,
             outputRecovery: toolCalls.length > 0 && recovery ? { ...recovery, pending: false } : null,
-            startupMemory: undefined,
           },
           appendEntries: [
             ...(transition ? [transition.entry] : []),

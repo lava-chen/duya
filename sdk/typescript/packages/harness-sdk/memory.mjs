@@ -1,0 +1,129 @@
+import { filterGrantedTools } from "./mechanisms.mjs";
+import { MEMORY_ACTION_SCHEMAS, MEMORY_PROPOSE_CONTRACT, MEMORY_READ_CONTRACT, MEMORY_TRACE_CONTRACT } from "./memory-contract.mjs";
+
+const readActions = ["startup", "wiki", "page", "note"];
+const allActions = [...readActions, "trace", "propose"];
+const capabilityFor = action => action === "trace" ? MEMORY_TRACE_CONTRACT :
+  action === "propose" ? MEMORY_PROPOSE_CONTRACT : MEMORY_READ_CONTRACT;
+
+function permits(grants, resource, action) {
+  // An ask policy is not an existing authorization, even if a broader allow exists.
+  const effective = grants.map(grant => grant.policy === "ask" ? { ...grant, policy: "deny" } : grant);
+  return filterGrantedTools([{ resource, action }], effective).length !== 0;
+}
+function slotPermits(slot, action) {
+  const ceiling = slot.authority?.allowed_actions;
+  return (!Array.isArray(slot.actions) || slot.actions.includes(action)) &&
+    (!Array.isArray(ceiling) || ceiling.length === 0 || ceiling.includes(action));
+}
+function contract(slot, capability) {
+  return slot?.kind === "resource" && typeof slot.resource === "string" && slot.resource.length > 0 &&
+    (slot.resolved_capability ?? slot.capability) === capability;
+}
+function validBinding(row) {
+  const id = value => typeof value === "string" && /^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$/.test(value);
+  return row && typeof row === "object" && id(row.binding_id) && row.scope && id(row.scope.kind) && id(row.scope.id) &&
+    Array.isArray(row.actions) && row.actions.length <= allActions.length && row.actions.every(action => allActions.includes(action)) &&
+    (row.revocation_epoch === undefined || (Number.isSafeInteger(row.revocation_epoch) && row.revocation_epoch >= 0));
+}
+
+export class MemoryAdapterError extends Error {
+  constructor(code, message = "Memory service unavailable", options) {
+    super(message, options);
+    this.name = "MemoryAdapterError";
+    this.code = code;
+  }
+}
+function translate(error) {
+  if (error?.code === "CANCELLED" || error?.name === "AbortError") throw error;
+  const detail = error?.details?.memory_code;
+  if (["PERMISSION_DENIED", "SCOPE_DENIED", "VERSION_EXPIRED", "INVALID_ARGUMENT", "PLUGIN_DISABLED", "PROVIDER_UNAVAILABLE"].includes(detail)) {
+    return new MemoryAdapterError(detail, "Memory request was rejected", { cause: error });
+  }
+  const code = error?.code;
+  if (["CAPABILITY_DENIED", "TRAP_DENIED", "UNAUTHORIZED"].includes(code)) return new MemoryAdapterError("PERMISSION_DENIED", undefined, { cause: error });
+  if (code === "VERSION_CONFLICT") return new MemoryAdapterError("VERSION_EXPIRED", undefined, { cause: error });
+  if (code === "INVALID_ARGUMENT") return new MemoryAdapterError("INVALID_ARGUMENT", undefined, { cause: error });
+  return new MemoryAdapterError("PROVIDER_UNAVAILABLE", undefined, { cause: error });
+}
+
+/** Protocol adapter only: callers own injection, tool policy and context decisions. */
+export function createMemoryAdapter(connection, { timeoutMs = 3000 } = {}) {
+  let bindings = [];
+  let discoveryRevision = 0;
+  const invokeSlot = async (slot, action, args, options) => {
+    try { return await connection.contracts.invoke(slot, action, args, { timeoutMs, onTrap: "return_pending", ...options }); }
+    catch (error) { throw translate(error); }
+  };
+  async function discover() {
+    const revision = ++discoveryRevision;
+    bindings = [];
+    let grants, slots;
+    try {
+      grants = await connection.actors.capabilities();
+      slots = Object.entries(connection.contracts.list());
+    } catch (error) {
+      if (error?.code === "CANCELLED" || error?.name === "AbortError") throw error;
+      return publicBindings();
+    }
+    if (revision !== discoveryRevision) return publicBindings();
+    const next = [];
+    for (const [slotName, slot] of slots) {
+      if (!contract(slot, MEMORY_READ_CONTRACT) || !slotPermits(slot, "bindings") || !permits(grants, slot.resource, "bindings")) continue;
+      let reply;
+      try { reply = await invokeSlot(slotName, "bindings", {}); }
+      catch (error) { if (error?.code === "CANCELLED" || error?.name === "AbortError") throw error; continue; }
+      if (revision !== discoveryRevision) return publicBindings();
+      if (reply.effect_status === "trap_pending" || !Array.isArray(reply.output?.bindings) || reply.output.bindings.length > 100) continue;
+      for (const row of reply.output.bindings) {
+        if (!validBinding(row)) continue;
+        const routes = {};
+        for (const action of row.actions) {
+          const candidate = slots.find(([, target]) => contract(target, capabilityFor(action)) &&
+            target.resource === slot.resource && slotPermits(target, action) && permits(grants, target.resource, action));
+          if (candidate) routes[action] = candidate[0];
+        }
+        if (!Object.keys(routes).length) continue;
+        next.push({ binding_id: `${slotName}:${row.binding_id}`, scope: { ...row.scope }, resource: slot.resource,
+          actions: Object.keys(routes), provider_binding_id: row.binding_id, routes,
+          ...(row.revocation_epoch === undefined ? {} : { revocation_epoch: row.revocation_epoch }) });
+      }
+    }
+    // A duplicate route ID is ambiguous and must never select an arbitrary scope.
+    const counts = new Map();
+    for (const row of next) counts.set(row.binding_id, (counts.get(row.binding_id) ?? 0) + 1);
+    if (revision === discoveryRevision) bindings = next.filter(row => counts.get(row.binding_id) === 1);
+    return publicBindings();
+  }
+  const publicBindings = () => bindings.map(({ binding_id, scope, actions, resource, revocation_epoch }) =>
+    ({ binding_id, scope: { ...scope }, actions: [...actions], resource,
+      ...(revocation_epoch === undefined ? {} : { revocation_epoch }) }));
+  function route(action, input) {
+    const choices = bindings.filter(binding => binding.actions.includes(action));
+    const requested = input?.binding_id;
+    const selected = requested === undefined && choices.length === 1 ? choices[0] :
+      choices.find(binding => binding.binding_id === requested);
+    if (!selected) throw new MemoryAdapterError("PERMISSION_DENIED", "Memory binding is unavailable or ambiguous");
+    const { binding_id: _id, ...args } = input ?? {};
+    return { slot: selected.routes[action], resource: selected.resource, action,
+      args: { ...args, binding_id: selected.provider_binding_id } };
+  }
+  async function invoke(action, input, options) {
+    const selected = route(action, input);
+    return invokeSlot(selected.slot, action, selected.args, options);
+  }
+  function tools() {
+    return ["wiki", "page", "note", "trace", "propose"].flatMap(action => {
+      const choices = bindings.filter(binding => binding.actions.includes(action));
+      if (!choices.length) return [];
+      const schema = structuredClone(MEMORY_ACTION_SCHEMAS[action].input);
+      if (choices.length === 1) {
+        delete schema.properties.binding_id;
+        schema.required = schema.required.filter(key => key !== "binding_id");
+      } else schema.properties.binding_id = { type: "string", enum: choices.map(binding => binding.binding_id) };
+      return [{ name: `memory_${action}`, description: `Use authorized semantic memory: ${action}.`, inputSchema: schema }];
+    });
+  }
+  return { discover, bindings: publicBindings,
+    route, invoke, startup: (input = {}, options) => invoke("startup", input, options), tools };
+}

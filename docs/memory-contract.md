@@ -20,6 +20,12 @@ opaque scope ID. Every other operation requires that ID. IDs are routing keys,
 not file paths or proof of authorization. A caller can use several bindings,
 but results from different bindings are never implicitly combined; callers
 that aggregate them retain the binding identity alongside each result.
+Providers can include `revocation_epoch` in each binding. It is the current
+generation for that scope and changes when memory is revoked. A client that
+caches startup text must compare this generation before each new model request
+and discard its cached text if the generation changes or cannot be verified.
+Providers that omit this additive v1 field remain usable for retrieval; Coding
+does not inject their startup text into a persistent session prompt.
 
 | Action | Request | Result |
 | --- | --- | --- |
@@ -36,7 +42,8 @@ approved version so an ongoing session can discover newly approved memory.
 Revocation takes precedence over a previously issued snapshot: a snapshot not
 yet returned must be cleared, and a later request for a previously returned
 snapshot fails with `VERSION_EXPIRED`. A prompt already delivered to a model
-cannot be recalled. Providers enforce byte limits in addition to the JSON
+cannot be recalled. A check before dispatch cannot recall a request already
+in flight. Providers enforce byte limits in addition to the JSON
 Schema character limits.
 
 Errors have the following semantic codes: `PERMISSION_DENIED` for a denied

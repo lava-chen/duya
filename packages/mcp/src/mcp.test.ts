@@ -473,6 +473,27 @@ process.stdin.on("data", (chunk) => {
     expect(tools.map((t) => t.name)).toEqual(["http_echo"]);
     await session.close();
     expect(deletedSession).toBe("sess-123");
+
+    const manager = new McpManager({ allowStdio: false, fetchImpl: fakeFetch });
+    cleanups.push(() => manager.close());
+    const local = {
+      id: "local-stdio", enabled: true, startupPolicy: "eager" as const,
+      origin: { kind: "user" as const },
+      transport: { type: "stdio" as const, command: process.execPath, args: ["--version"] },
+    };
+    await manager.replaceSource("user", [local, {
+      id: "remote-http", enabled: true, startupPolicy: "eager",
+      origin: { kind: "user" },
+      transport: { type: "streamable-http", url: "https://example.com/mcp" },
+    }]);
+    expect(manager.getSnapshot(local.id)).toBeNull();
+    expect(manager.getIssues()).toContainEqual(expect.objectContaining({
+      serverId: local.id, message: expect.stringContaining("isolation policy"),
+    }));
+    expect(manager.getCatalog("remote-http")?.tools.map(tool => tool.name)).toEqual(["http_echo"]);
+    await manager.upsertServer({ ...local, id: "late-stdio" });
+    expect(manager.getSnapshot("late-stdio")).toBeNull();
+    expect(manager.getCatalog("remote-http")?.tools.map(tool => tool.name)).toEqual(["http_echo"]);
   });
 
   it("handles multi-source precedence (user shadows plugin) and emits server_shadowed issue", async () => {

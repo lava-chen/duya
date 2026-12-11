@@ -1272,3 +1272,95 @@ it("advertises and runs only explicitly granted Memory Provider actions in a Cod
   expect(memorySystems).toHaveLength(2);
   expect(memorySystems[0]).toEqual(memorySystems[1]);
 });
+
+it.each(["stable", "unavailable", "revoked", "revoked_before_dispatch", "scope_changed_before_dispatch",
+  "actions_changed_before_dispatch", "no_generation", "provider_changed", "many_bindings"])("handles contract memory across turns: %s", async (scenario) => {
+  const resource = "/ext/scoped/runtime";
+  const grant = { ...testGrant, grant_id: "memory-contract", resource_pattern: resource,
+    actions: ["bindings", "startup", "wiki"], policy: "allow" as const };
+  const slot = { slot: "memory", capability: "duya.memory.read/v1", resolved_capability: "duya.memory.read/v1",
+    kind: "resource", provider_plugin_id: "dreaming", resource, actions: grant.actions, optional: true };
+  const messages = [makeMsg(1, { kind: "user_msg", content: [{ type: "text", text: "first" }] }),
+    makeMsg(2, { kind: "user_msg", content: [{ type: "text", text: "second" }] })];
+  const systems: string[] = [];
+  let startupCalls = 0;
+  let epoch = 0;
+  let bindingCalls = 0;
+  let scopeId = "alpha";
+  let actions = ["startup", "wiki"];
+  let summary = "The original project summary.";
+  const kernel = {
+    actorId: "actor_coding_1", abortSignal: new AbortController().signal,
+    actors: { async capabilities() { return [testGrant, grant]; } },
+    contracts: { list: () => ({ memory: slot }), async invoke(_slot: string, action: string, args: JsonValue) {
+      if (action === "bindings") {
+        if (++bindingCalls === 2) {
+          if (scenario === "revoked_before_dispatch") epoch = 1;
+          if (scenario === "scope_changed_before_dispatch") scopeId = "beta";
+          if (scenario === "actions_changed_before_dispatch") actions = ["wiki"];
+        }
+        return { call_id: "bindings", effect_status: "confirmed", output: {
+          bindings: scenario === "many_bindings" ? Array.from({ length: 30 }, (_, index) => ({
+            binding_id: `project${index}`, scope: { kind: "project", id: `scope${index}${"x".repeat(100)}` },
+            actions: ["startup", "wiki"], revocation_epoch: epoch,
+          })) : [{ binding_id: "project", scope: { kind: "project", id: scopeId }, actions,
+            ...(scenario === "no_generation" ? {} : { revocation_epoch: epoch }) }] } };
+      }
+      if (action === "startup") { startupCalls++; if (scenario === "unavailable" && startupCalls === 1) throw new Error("provider unavailable");
+        return { call_id: "startup", effect_status: "confirmed", output: {
+        version: "1", revocation_epoch: epoch, summary: scenario === "many_bindings"
+          ? "x".repeat((args as { max_bytes: number }).max_bytes) : summary } }; }
+      throw new Error("unexpected memory action");
+    } },
+    async bootstrap() { return emptyBoot(); }, async listResources() { return []; }, async pollSteer() { return []; },
+    async receive() { return messages.shift() ?? null; },
+    async invoke(_resource: string, _action: string, args: JsonValue) {
+      const request = args as unknown as ModelCompleteRequest;
+      systems.push(JSON.stringify(request.system));
+      expect(request.tools?.filter(tool => tool.name.startsWith("memory_")).map(tool => tool.name)).toEqual(["memory_wiki"]);
+      summary = "A later approved summary.";
+      if (scenario === "revoked") epoch = 1;
+      if (scenario === "provider_changed") {
+        slot.resource = "/ext/scoped/replacement";
+        grant.resource_pattern = slot.resource;
+      }
+      return { call_id: `model-${systems.length}`, effect_status: "confirmed", trap_id: null, output: {
+        content: [{ type: "text", text: "done" }], stopReason: "end_turn", usage: { inputTokens: 64, outputTokens: 10 }, model: "test" } };
+    },
+    async commit() { return { cp_seq: 1, journal_seq: 1 }; }, async park() { return { parked: true, cp_seq: 2 }; }, async close() {},
+  } as unknown as HarnessConnection;
+  await runHarnessShell(kernel, createCodingActor({ runtimeNotices: false }), { idleTimeoutMs: 5 });
+  const changedBeforeDispatch = scenario.endsWith("_before_dispatch");
+  expect(systems).toHaveLength(changedBeforeDispatch ? 1 : 2);
+  if (scenario === "no_generation") {
+    expect(systems[0]).not.toContain("The original project summary.");
+    expect(systems[1]).not.toContain("A later approved summary.");
+  } else if (changedBeforeDispatch) {
+    expect(systems[0]).not.toContain("The original project summary.");
+  } else if (scenario === "unavailable") {
+    expect(systems[0]).not.toContain("The original project summary.");
+    expect(systems[1]).toContain("A later approved summary.");
+  } else if (scenario === "many_bindings") {
+    const strings: string[] = [];
+    const collect = (value: unknown) => {
+      if (typeof value === "string") strings.push(value);
+      else if (Array.isArray(value)) value.forEach(collect);
+      else if (value && typeof value === "object") Object.values(value).forEach(collect);
+    };
+    collect(JSON.parse(systems[0]!));
+    const memory = strings.find(value => value.includes("<project_memory>"))!;
+    const content = memory.slice(memory.indexOf("[project:"), memory.indexOf("</project_memory>")).trimEnd();
+    expect(Buffer.byteLength(content)).toBeLessThanOrEqual(2048);
+    expect(systems[1]).toEqual(systems[0]);
+  } else if (scenario === "revoked" || scenario === "provider_changed") {
+    expect(systems[0]).toContain("The original project summary.");
+    expect(systems[1]).not.toContain("The original project summary.");
+    expect(systems[1]).not.toContain("A later approved summary.");
+  } else {
+    expect(systems[0]).toContain("The original project summary.");
+    expect(systems[1]).toContain("The original project summary.");
+    expect(systems[1]).not.toContain("A later approved summary.");
+  }
+  if (scenario === "many_bindings") expect(startupCalls).toBeGreaterThan(1);
+  else expect(startupCalls).toBe(scenario === "unavailable" ? 2 : scenario === "no_generation" ? 0 : 1);
+});

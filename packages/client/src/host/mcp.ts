@@ -19,6 +19,7 @@ import {
 export interface EnsureMcpProvidersOptions {
   client: KernelClient;
   dataDir: string;
+  allowStdio?: boolean;
   servers?: ReadonlyArray<McpRuntimeServerSpec>;
   socketPath?: string;
   trustStore?: McpTrustStore;
@@ -53,6 +54,7 @@ export async function ensureMcpProviders(
 ): Promise<McpHostHandle> {
   const socketPath = options.socketPath ?? path.join(options.dataDir, "mcp-provider.sock");
   const manager = new McpManager({
+    allowStdio: options.allowStdio,
     trustStore: options.trustStore,
     descriptorCache: options.descriptorCache,
     secretResolver: options.secretResolver,

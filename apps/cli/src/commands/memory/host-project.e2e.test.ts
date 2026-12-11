@@ -137,10 +137,22 @@ ${failure.stderr ?? ""}`);
       expect((await host!.client.resources.grants(actor)).grants
         .map(g => g.resource_pattern).sort()).toEqual([expect.stringMatching(/^\/ext\/memory-[a-f0-9]{32}\/project$/), "/fs", "/models/*"]);
       expect((await host!.client.resources.list("/ext/memory")).resources).toEqual([]);
+      // This one-shot reader must park while the normal Coding idle timeout is
+      // still far away, so Kernel restart does not recover idle memory readers.
+      await expect.poll(async () => (await host!.client.actors.get(actor)).actor.status,
+        { timeout: 4_000, interval: 50 }).toBe("PARKED");
     }
     expect(await memory("init")).toMatchObject({ directory: publishDir, entry_count: 0 });
     await setRule("memory marker: purple canoe");
     host = await boot();
+    requests.length = 0;
+    const hostProfile = await run(workspace, "--memory-project", "alpha", "--profile", "host");
+    expect(hostProfile.stderr).toContain("Memory is unavailable for the host security profile.");
+    expect(requests[0]?.tools?.map(tool => tool.function?.name)).not.toContain("memory_wiki");
+    expect(JSON.stringify(requests[0]?.messages)).not.toContain("purple canoe");
+    const hostProfileActor = actorId(hostProfile.stdout);
+    expect((await host.client.actors.get(hostProfileActor)).actor.environment?.profile).toBe("host");
+    await host.client.actors.kill(hostProfileActor);
     await expect(run(unrelated, "--memory-project", "alpha")).rejects.toThrow("not authorized for this workspace");
     await expect(run(workspace, "--memory-project", "unauthorized")).rejects.toThrow("not uniquely authorized");
     await readFromNewActor();
@@ -278,8 +290,11 @@ ${failure.stderr ?? ""}`);
     expect(await beta("auto", "run")).toEqual({ decision: "skip", reason: "disabled" });
     const deadline = Date.now() + 35_000;
     while (Date.now() < deadline) {
-      const { actors } = await host.client.actors.list({ status: "ACTIVE" });
-      if (actors.length === 0) break;
+      const [active, starting] = await Promise.all([
+        host.client.actors.list({ status: "ACTIVE" }),
+        host.client.actors.list({ status: "STARTING" }),
+      ]);
+      if (active.actors.length === 0 && starting.actors.length === 0) break;
       await delay(100);
     }
     const parked = (await host.client.actors.get(foreign)).actor;
@@ -291,7 +306,11 @@ ${failure.stderr ?? ""}`);
     const initial = await readFile(betaPublished, "utf8");
     expect(await beta("auto", "destination")).toMatchObject({ profile: "dream-fixture", available: true, localService: "fixture" });
     await beta("auto", "enable");
-    expect(await beta("auto", "check")).toMatchObject({ decision: "eligible", sessions: 1 });
+    const betaCheck = await beta("auto", "check");
+    const busyActors = betaCheck.reason === "foreground_busy" ? await Promise.all([
+      host.client.actors.list({ status: "ACTIVE" }), host.client.actors.list({ status: "STARTING" }),
+    ]) : undefined;
+    expect(betaCheck, JSON.stringify({ betaCheck, busyActors })).toMatchObject({ decision: "eligible", sessions: 1 });
     reflectionRequests.length = 0;
     reflectionActions.push({ action: "read", ...foreignRef }, {
       action: "finish", claims: [{

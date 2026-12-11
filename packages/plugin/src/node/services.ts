@@ -14,6 +14,12 @@ export class InfrastructureServices {
     this.factories = new Map(factories);
   }
 
+  /** Trusted product hosts may use a live service's public host interface. */
+  get(id: string): unknown {
+    const entry = this.live.get(id);
+    return entry && !entry.controller.signal.aborted ? entry.service : undefined;
+  }
+
   reconcile(activePluginIds: readonly string[]): Promise<void> {
     if (this.disposed) return Promise.reject(new Error("Infrastructure services are disposed"));
     this.desired = new Set(activePluginIds);

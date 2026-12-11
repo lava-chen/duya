@@ -18,8 +18,8 @@ const note = object({
 const version = { version: string, revocation_epoch: integer };
 const binding = object({
   binding_id: identifier, scope: object({ kind: identifier, id: identifier }),
-  actions: array({ enum: ["startup", "wiki", "page", "note", "trace", "propose"] }, 6),
-});
+  actions: array({ enum: ["startup", "wiki", "page", "note", "trace", "propose"] }, 6), revocation_epoch: integer,
+}, ["binding_id", "scope", "actions"]);
 const query = { type: "string", maxLength: 512 };
 const routed = properties => object({ binding_id: identifier, ...properties });
 const result = properties => object({ ...version, ...properties });

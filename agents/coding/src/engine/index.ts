@@ -339,7 +339,13 @@ export async function createCodingAgentDefinition(
         return anchor ? "Coding context compacted" : "No conversation to compact";
       },
     }],
-    idleParkMs: options.idleParkMs,
+    // The CLI gives each one-shot memory reader a private provider. Do not
+    // leave the reader active after its turn for the normal interactive grace period.
+    idleParkMs: ctx.workspace?.roots.length === 1 && ctx.workspace.roots[0]?.mode === "read_only" &&
+      ctx.startupGrants?.some(grant => grant.policy === "allow" && grant.actions.includes("startup") &&
+        /^\/ext\/memory-[a-f0-9]{32}\/project$/.test(grant.resource_pattern))
+      ? Math.min(options.idleParkMs ?? 250, 250)
+      : options.idleParkMs,
   };
 }
 

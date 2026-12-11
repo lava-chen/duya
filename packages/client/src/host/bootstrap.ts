@@ -60,6 +60,8 @@ export interface EnsureLocalHostOptions {
   mcpServers?: ReadonlyArray<McpRuntimeServerSpec>;
   /** Start the embedded MCP provider even when no initial servers are configured (e.g. for dynamic plugins). */
   enableMcp?: boolean;
+  /** Keep Host-spawned MCP processes out of protected local sessions. */
+  allowStdioMcp?: boolean;
   mcpTrustStore?: McpTrustStore;
   mcpDescriptorCache?: McpDescriptorCache;
   mcpSecretResolver?: McpSecretResolver;
@@ -85,6 +87,7 @@ export interface LocalHostHandle {
   refreshUserMcp?(id: string): Promise<boolean>;
   mountModelProfile?(id: string): Promise<void>;
   reconcileInfrastructure?(activePluginIds: readonly string[]): Promise<void>;
+  infrastructureService?(pluginId: string): unknown;
   dispose(): Promise<void>;
 }
 
@@ -155,25 +158,40 @@ export async function ensureLocalHost(
   });
 
   const client = await connectClient(daemon.socketPath);
-  const providers = await ensureModelProviders({
-    client,
-    dataDir,
-    profiles,
-    runtime: options.runtime,
-    ephemeral: options.ephemeral,
-    fetchImpl: options.fetchImpl,
-  });
-
   const currentMcpSpecs = () => options.mcpServers ?? loadMcpServers(dataDir);
   const startMcp = (servers: ReadonlyArray<McpRuntimeServerSpec>) => startOwnedMcp({
     client, dataDir, servers,
+    allowStdio: options.allowStdioMcp,
     trustStore: options.mcpTrustStore,
     descriptorCache: options.mcpDescriptorCache,
     secretResolver: options.mcpSecretResolver,
     fetchImpl: options.fetchImpl,
   });
   const mcpServers = currentMcpSpecs();
-  let mcp = (options.enableMcp === true || mcpServers.length > 0) ? await startMcp(mcpServers) : null;
+  // Reserve the shared provider even when empty: an unverified owner may
+  // already run stdio servers, and must not be treated as a protected Host.
+  const requireOwnedMcp = options.allowStdioMcp === false;
+  let mcp: McpHostHandle | null = null;
+  let providers: Awaited<ReturnType<typeof ensureModelProviders>>;
+  try {
+    if (requireOwnedMcp || options.enableMcp === true || mcpServers.length > 0) {
+      mcp = await startMcp(mcpServers);
+    }
+    if (requireOwnedMcp && !mcp) {
+      throw new Error("Cannot verify isolation for the existing local MCP Host. Close the other Duya Host and retry.");
+    }
+    providers = await ensureModelProviders({
+      client, dataDir, profiles, runtime: options.runtime,
+      ephemeral: options.ephemeral, fetchImpl: options.fetchImpl,
+    });
+  } catch (error) {
+    try { await mcp?.stop(); }
+    finally {
+      client.close();
+      if (options.ephemeral) await daemon.stop();
+    }
+    throw error;
+  }
   let mcpOps: Promise<unknown> = Promise.resolve();
   let disposed = false;
   function refreshUserMcp(id: string): Promise<boolean> {
@@ -231,6 +249,7 @@ export async function ensureLocalHost(
     refreshUserMcp,
     mountModelProfile: id => mountPersistedModelProfile(client, dataDir, id, options.runtime),
     reconcileInfrastructure: activePluginIds => infrastructure.reconcile(activePluginIds),
+    infrastructureService: pluginId => infrastructure.get(pluginId),
     async dispose(): Promise<void> {
       disposed = true;
       await mcpOps;

@@ -11,9 +11,11 @@ describe("infrastructure plugin services", () => {
     await services.reconcile(["builtin:dreaming"]);
     await services.reconcile(["builtin:dreaming"]);
     expect(factory).toHaveBeenCalledOnce();
+    expect(services.get("builtin:dreaming")).toEqual({ close });
     const signal = factory.mock.calls[0]![0];
     const disabling = services.reconcile([]);
     expect(signal.aborted).toBe(true);
+    expect(services.get("builtin:dreaming")).toBeUndefined();
     await disabling;
     expect(close).toHaveBeenCalledOnce();
     await services.close();

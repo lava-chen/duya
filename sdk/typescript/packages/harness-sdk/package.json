@@ -25,6 +25,8 @@
     "index.d.ts",
     "memory-contract.mjs",
     "memory-contract.d.ts",
+    "memory.mjs",
+    "memory.d.ts",
     "README.md"
   ],
   "exports": {
@@ -35,6 +37,10 @@
     "./memory-contract": {
       "types": "./memory-contract.d.ts",
       "import": "./memory-contract.mjs"
+    },
+    "./memory": {
+      "types": "./memory.d.ts",
+      "import": "./memory.mjs"
     }
   },
   "dependencies": {

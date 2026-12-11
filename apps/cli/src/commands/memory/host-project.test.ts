@@ -1,8 +1,10 @@
 import { afterAll, describe, expect, it } from "vitest";
-import { mkdtemp, mkdir, writeFile, chmod, symlink, rm } from "node:fs/promises";
+import { mkdtemp, mkdir, writeFile, chmod, symlink, link, unlink, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { loadHostMemoryProject } from "./host-project.js";
+import { authorizeHostMemoryActorProject, hostProjectMemoryBinding, loadHostMemoryProject, openHostMemoryStore } from "./host-project.js";
+import { createLocalWorkspaceBinding } from "@duya/client";
+import type { ActorRecord } from "@duya-ai/protocol";
 
 describe("trusted project memory policy", () => {
   const dirs: string[] = [];
@@ -39,6 +41,14 @@ describe("trusted project memory policy", () => {
     await expect(loadHostMemoryProject(data, "demo", workspace)).rejects.toThrow("more than one project policy");
   });
 
+  it("rejects a workspace nested inside the protected memory directory", async () => {
+    const { data, policy, rule } = await fixture();
+    const workspace = path.join(data, "memory", "nested-workspace");
+    await mkdir(workspace);
+    await writeFile(policy, JSON.stringify({ projects: [{ ...rule, workspace }] }));
+    await expect(loadHostMemoryProject(data, "demo", workspace)).rejects.toThrow("must not overlap");
+  });
+
   it("rejects weak permissions and database aliases", async () => {
     const { data, workspace, policy, db } = await fixture();
     await chmod(policy, 0o644);
@@ -46,5 +56,50 @@ describe("trusted project memory policy", () => {
     await chmod(policy, 0o600);
     await symlink(db, db + "-wal");
     await expect(loadHostMemoryProject(data, "demo", workspace)).rejects.toThrow("sidecar");
+  });
+
+  it("rejects a database hard link reachable from the workspace", async () => {
+    const { data, workspace, db } = await fixture();
+    const alias = path.join(workspace, "alias.sqlite");
+    await link(db, alias);
+    await expect(loadHostMemoryProject(data, "demo", workspace)).rejects.toThrow("without hard links");
+    await unlink(alias);
+    await expect(loadHostMemoryProject(data, "demo", workspace)).resolves.toMatchObject({ database: db });
+  });
+
+  it("rechecks Actor workspace and Harness authorization against the current Host policy", async () => {
+    const { data, workspace, other, policy, rule } = await fixture();
+    const actor = { harness_spec: { type: "template", name: "allowed-harness" },
+      environment: createLocalWorkspaceBinding(workspace), metadata: {},
+      mounts: [{ virtual_path: "/workspace", host_path: workspace, mode: "read_write" }] } as unknown as ActorRecord;
+    const allowed = (candidate: Pick<ActorRecord, "harness_spec">) => candidate.harness_spec.type === "template" &&
+      candidate.harness_spec.name === "allowed-harness";
+    await expect(authorizeHostMemoryActorProject(data, actor, allowed)).resolves.toMatchObject({ workspace });
+    await expect(authorizeHostMemoryActorProject(data, actor, () => false)).resolves.toBeUndefined();
+    await expect(authorizeHostMemoryActorProject(data, { ...actor, environment: createLocalWorkspaceBinding(workspace, "host") }, allowed))
+      .resolves.toBeUndefined();
+    await expect(authorizeHostMemoryActorProject(data, { ...actor,
+      mounts: [{ virtual_path: "/workspace", host_path: other, mode: "read_write" }] }, allowed)).resolves.toBeUndefined();
+    await expect(authorizeHostMemoryActorProject(data, { ...actor, metadata: { duya_memory_scope: "wrong" } }, allowed))
+      .resolves.toBeUndefined();
+    await writeFile(policy, JSON.stringify({ projects: [] }));
+    await expect(authorizeHostMemoryActorProject(data, actor, allowed)).resolves.toBeUndefined();
+    await writeFile(policy, JSON.stringify({ projects: [rule] }));
+    await expect(authorizeHostMemoryActorProject(data, actor, allowed)).resolves.toMatchObject({ workspace });
+  });
+
+  it("invalidates an authorized project binding when Host policy changes", async () => {
+    const { data, workspace, policy, rule } = await fixture();
+    const project = await loadHostMemoryProject(data, "demo", workspace);
+    const store = openHostMemoryStore(project);
+    try {
+      const binding = hostProjectMemoryBinding(project, store, { bindingId: "project", scopeId: "demo",
+        actions: new Set(["startup", "wiki"]) });
+      expect(binding.isAuthorized?.()).toBe(true);
+      await writeFile(policy, JSON.stringify({ projects: [] }));
+      expect(binding.isAuthorized?.()).toBe(false);
+      await writeFile(policy, JSON.stringify({ projects: [rule] }));
+      expect(binding.isAuthorized?.()).toBe(true);
+    } finally { store.close(); }
   });
 });

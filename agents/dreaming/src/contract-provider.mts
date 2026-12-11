@@ -15,6 +15,8 @@ export type ContractMemoryBinding = {
   actions: ReadonlySet<Action>;
   store: MemoryStore;
   startup: { version: number; epoch: number; summary: string; served?: boolean };
+  /** Host policy check; a false or failed check permanently revokes this binding. */
+  isAuthorized?: () => boolean;
   readEvidence?: () => unknown;
 };
 
@@ -45,14 +47,15 @@ export function createContractMemoryProvider(bindings: ReadonlyMap<string, Reado
     try { args = fields(raw, "memory request"); } catch { throw new MemoryProviderError("INVALID_ARGUMENT"); }
     if (action === "bindings") {
       keys(args, []);
-      return { bindings: [...actorBindings.values()].map(binding => ({
+      return { bindings: [...actorBindings.values()].filter(binding => !binding.isAuthorized || binding.isAuthorized()).map(binding => ({
         binding_id: binding.bindingId, scope: { kind: binding.scope.kind, id: binding.scopeId },
-        actions: [...binding.actions].sort(),
+        actions: [...binding.actions].sort(), revocation_epoch: binding.store.currentRevocationEpoch(),
       })) };
     }
     const bindingId = inputId(args.binding_id, "binding_id");
     const binding = actorBindings.get(bindingId);
-    if (!binding || binding.bindingId !== bindingId || !binding.actions.has(action as Action)) {
+    if (!binding || binding.bindingId !== bindingId || !binding.actions.has(action as Action) ||
+        (binding.isAuthorized && !binding.isAuthorized())) {
       throw new MemoryProviderError("PERMISSION_DENIED");
     }
     const { store, scope } = binding;

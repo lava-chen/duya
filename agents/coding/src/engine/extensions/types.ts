@@ -6,6 +6,7 @@ import type {
   AlarmRecord,
   AlarmTrigger,
   BudgetSpec,
+  CapabilityGrant,
   ChannelMessage,
   EffectIntentRecord,
   GrantSpec,
@@ -217,6 +218,7 @@ export interface SetupContext<TControl extends CommonControlState = CommonContro
   readonly fs: VirtualFsClient;
   readonly resources: ResourceDiscoveryClient;
   readonly mounts: ReadonlyArray<VisibleMount>;
+  readonly startupGrants?: readonly CapabilityGrant[];
   readonly workspace?: VisibleWorkspace | null;
   readonly initialState: TControl | null;
 }

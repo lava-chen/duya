@@ -82,6 +82,12 @@
     ],
     "consumes": [
       {
+        "slot": "memory",
+        "capability": "duya.memory.read/v1",
+        "kind": "resource",
+        "optional": true
+      },
+      {
         "slot": "worker",
         "capability": "duya.harness.worker/v1",
         "preferredPlugins": ["builtin:duya-coding"],
