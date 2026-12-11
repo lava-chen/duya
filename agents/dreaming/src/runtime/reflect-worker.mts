@@ -42,7 +42,8 @@ async function run(k:HarnessConnection) {
   const receipt=(candidate:unknown)=>commit("dreaming.reflection.receipt",{candidate_id:identifier(candidate,"candidate receipt")});
   if(staged.candidate_id) return receipt(staged.candidate_id);
   const messages:Message[]=[{role:"user",content:[{type:"text",
-    text:prose(`${start.goal}\nAvailable session IDs: ${json(start.sessions)}`,"reflection goal",2048)}]}];
+    text:prose(`${start.goal}\nAvailable session IDs: ${json(start.sessions)}\nEvidence refs: ${json(start.evidence_refs ?? [])}`,
+      "reflection goal",4096)}]}];
   function append(p:ReflectionProjection,data:unknown){
     // Search text supplied by a model can contain a quote. The canonical
     // conversation retains only the action kind, plus exact authorized refs.
@@ -58,17 +59,26 @@ async function run(k:HarnessConnection) {
   for(let step=state.steps.length;step<16;step++){
     if(k.abortSignal.aborted)throw new Error("Reflection cancelled");
     if(!await fresh(`before-model-${step}`))return revoked();
-    const response=await k.invoke(modelResource ?? "/models/"+profile,"complete",{
-      system:reflectionPrompt,messages,maxTokens:1024,temperature:0,
-    },{idempotencyKey:`${key}-${step}-model`,stream:false,timeoutMs:30000});
-    if(!await fresh(`after-model-${step}`))return revoked();
-    const content=fields(response.output,"model response").content;
-    if(!Array.isArray(content))throw new Error("Missing reflection model text");
-    const responseText=content.map(x=>x?.type==="text"&&typeof x.text==="string"?x.text:"").join("");
-    const text=responseText.trim().replace(/^```(?:json)?\s*([\s\S]*?)\s*```$/,"$1");
-    if(Buffer.byteLength(text)>6400)throw new Error("Reflection tool payload exceeds budget");
-    const action=fields(JSON.parse(text),"reflection action");
-    if(!["search","read","notes","finish"].includes(String(action.action)))throw new Error("Unknown reflection model action");
+    let action: Record<string, unknown> | undefined;
+    for (let retry = 0; retry < 2; retry++) {
+      const response=await k.invoke(modelResource ?? "/models/"+profile,"complete",{
+        system:reflectionPrompt,
+        messages: retry ? [...messages, {role:"user",content:[{type:"text",
+          text:"Invalid response format. Return only one JSON object with an action field. Do not explain or write tool-call syntax."}]}] : messages,
+        maxTokens:1024,temperature:0,
+      },{idempotencyKey:`${key}-${step}-model${retry ? "-format-retry" : ""}`,stream:false,timeoutMs:30000});
+      if(!await fresh(`after-model-${step}-${retry}`))return revoked();
+      const content=fields(response.output,"model response").content;
+      if(!Array.isArray(content))throw new Error("Missing reflection model text");
+      const responseText=content.map(x=>x?.type==="text"&&typeof x.text==="string"?x.text:"").join("");
+      const text=responseText.trim().replace(/^```(?:json)?\s*([\s\S]*?)\s*```$/,"$1");
+      if(Buffer.byteLength(text)>6400)throw new Error("Reflection tool payload exceeds budget");
+      try {
+        const value=fields(JSON.parse(text),"reflection action");
+        if(["search","read","notes","finish"].includes(String(value.action))) { action=value; break; }
+      } catch { /* Retry only model format errors; never retry external effects in this branch. */ }
+    }
+    if(!action)throw new Error("Invalid reflection model action");
     if(action.action==="finish"){
       // Reconstitute citation authorization before staging. A replacement
       // controller may own the live provider while this worker stayed active.
