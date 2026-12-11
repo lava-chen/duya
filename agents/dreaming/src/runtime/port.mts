@@ -15,5 +15,6 @@ export interface DreamingClient {
 }
 export interface ReflectionClient extends DreamingClient {
   actors:DreamingClient["actors"]&{kill(actorId:string,reason:string):Promise<unknown>};
+  effects?:{list(actorId:string,status:"FAILED"):Promise<{effects:readonly {error:{code:string}|null}[]}>};
   resources:{registerProvider(spec:RegisterProviderRequest):Promise<unknown>;unregisterProvider(prefix:string):Promise<unknown>};
 }

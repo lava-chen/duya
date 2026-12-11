@@ -138,7 +138,7 @@ health_path = "/v1/models"
 command = ["/usr/bin/false"]
 on_exit = "stop"
 startup_timeout_ms = 5000
-load_timeout_ms = 5000
+load_timeout_ms = 25000
 max_concurrency = 1
 `, { mode: 0o600 });
   await writeFile(join(data, "plugins.json"), JSON.stringify({ disabled: ["builtin:duya-dreaming"],
@@ -195,6 +195,9 @@ max_concurrency = 1
   await reopened.getByRole("combobox", { name: "Memory scope" }).selectOption({ label: workspace });
   await expect(reopened.getByRole("button", { name: "Approve and publish" })).toBeEnabled({ timeout: 30000 });
   if (images) await page.screenshot({ path: join(images, "model-generated-review.png") });
+  await reopened.getByRole("button", { name: /View source/ }).first().click();
+  await expect(reopened.getByRole("button", { name: "Close source" })).toBeVisible();
+  if (images) await page.screenshot({ path: join(images, "review-source-evidence.png") });
   await reopened.getByRole("button", { name: "Approve and publish" }).click();
   const published = reopened.getByRole("heading", { name: "Published memory" }).locator("../..");
   await expect(published.getByText(/purple canoe/i)).toBeVisible();
@@ -206,7 +209,7 @@ max_concurrency = 1
   }, { timeout: 60000 }).toMatch(/purple canoe/i);
   console.log("PASS fresh Coding session recalled automatically produced memory");
   if (images) await page.screenshot({ path: join(images, "published-workspace-memory.png") });
-  const originalSource = reopened.getByText(session, { exact: true }).locator("..");
+  const originalSource = reopened.locator(".duya-settings-row").filter({ has: reopened.getByText(session, { exact: true }) });
   await originalSource.getByRole("button", { name: "Exclude session", exact: true }).click();
   await reopened.getByRole("button", { name: "Confirm exclusion", exact: true }).click();
   await expect(reopened.getByText(session, { exact: true })).toHaveCount(0);

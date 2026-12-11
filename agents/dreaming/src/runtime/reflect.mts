@@ -14,6 +14,11 @@ import type { AutoLease } from "../auto/ledger.mts";
 import { parseReflectionModelResource, reflectionJobPrefix, reflectionJobResource } from "./reflection-checkpoint.mts";
 
 type Client=ReflectionClient;
+export class ReflectionFailure extends Error {
+  constructor(readonly reason: "model_timeout" | "driver_error" | "actor_failed" | "reflection_timeout") {
+    super("Reflection failed: " + reason);
+  }
+}
 export { reflectionJobPrefix, reflectionModelPrefix } from "./reflection-checkpoint.mts";
 export async function runReflectionActor(client:Client,store:MemoryStore,evidence:unknown,
   options:{bundle:string;program?:string;profile:string;goal?:string;timeoutMs?:number;
@@ -87,7 +92,14 @@ export async function runReflectionActor(client:Client,store:MemoryStore,evidenc
     for(;Date.now()<end;await delay(75, undefined, { signal: options.signal })){
       options.signal?.throwIfAborted();
       const {actor}=await client.actors.get(actor_id);
-      if(actor.status==="FAILED"){terminal=true;throw new Error("Reflection actor failed");}
+      if(actor.status==="FAILED"){
+        terminal=true;
+        const errors=(await client.effects?.list(actor_id,"FAILED").catch(()=>undefined))?.effects ?? [];
+        // Never persist effect requests or raw provider exception strings.
+        const codes=errors.map(effect=>effect.error?.code);
+        throw new ReflectionFailure(codes.includes("DRIVER_TIMEOUT") ? "model_timeout" :
+          codes.includes("DRIVER_ERROR") ? "driver_error" : "actor_failed");
+      }
       if(actor.status!=="TERMINATED")continue;
       terminal=true;
       const event=await readTerminalEvent(client,actor);
@@ -104,7 +116,7 @@ export async function runReflectionActor(client:Client,store:MemoryStore,evidenc
       const committed = options.automatic ? session.commit() : result;
       return {...committed,actor_id};
     }
-    throw new Error("Reflection timed out");
+    throw new ReflectionFailure("reflection_timeout");
   }finally{
     if(actorId&&bound){
       bindings.delete(actorId);

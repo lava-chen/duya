@@ -202,11 +202,11 @@ export class AutoDreamLedger {
     this.db.prepare("UPDATE dream_runs SET status='FAILED',failure=? WHERE run_key=? AND status!='COMPLETED'").run(failure, key);
   }
 
-  fail(lease: AutoLease, now: number, cancelled: boolean) {
+  fail(lease: AutoLease, now: number, cancelled: boolean, reason?: "model_timeout" | "driver_error" | "actor_failed" | "reflection_timeout") {
     this.transaction(() => {
       if (!this.db.prepare("SELECT 1 FROM auto_dream_runs WHERE run_key=? AND outcome IS NULL AND lease_until_ms>?").get(lease.key, now)) return;
       const outcome = cancelled ? "cancelled" : "failed";
-      this.finishFailure(lease.key, now, outcome, outcome);
+      this.finishFailure(lease.key, now, outcome, cancelled ? outcome : reason ?? outcome);
       this.checked(now, outcome);
     });
   }

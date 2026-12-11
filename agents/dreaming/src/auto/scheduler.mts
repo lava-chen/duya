@@ -1,6 +1,6 @@
 import { digest } from "../model.mts";
 import type { MemoryStore } from "../store.mts";
-import { runReflectionActor } from "../runtime/reflect.mts";
+import { ReflectionFailure, runReflectionActor } from "../runtime/reflect.mts";
 import type { ReflectionClient } from "../runtime/port.mts";
 import type { AutoCutoff, AutoLease } from "./ledger.mts";
 import { authorizeAutoModel, AUTO_LEASE_MS, AUTO_SCAN_INTERVAL_MS, type AutoDecision, type AutoDreamPolicy, type AutoSkipReason, type ModelDestination } from "./policy.mts";
@@ -106,7 +106,7 @@ export async function checkAutoDream(store: MemoryStore, policy: AutoDreamPolicy
     });
     return { decision: "completed", run_key: lease.key, candidate_id: result.changes.length ? result.candidate_id : null };
   } catch (error) {
-    ledger.fail(lease, Date.now(), signal.aborted);
+    ledger.fail(lease, Date.now(), signal.aborted, error instanceof ReflectionFailure ? error.reason : undefined);
     if (signal.aborted) return { decision: "skip", reason: "cancelled" };
     throw error;
   } finally {

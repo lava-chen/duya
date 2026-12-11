@@ -128,6 +128,13 @@ type ReviewState = { status: { running?: unknown; last_decision?: string; last_s
 function MemoryWorkbench({ host }: { host: HostContext }) {
   const t = (zh: string, en: string) => host.locale.toLowerCase().startsWith("zh") ? zh : en;
   const port = host.pluginService;
+  const failureText = (code: string) => ({
+    model_timeout: t("模型响应超时", "The model did not respond in time"),
+    driver_error: t("模型服务失败", "The model provider returned an error"),
+    actor_failed: t("整理任务异常退出", "The reflection task stopped unexpectedly"),
+    reflection_timeout: t("整理任务超时", "The reflection task timed out"),
+    failed: t("整理失败", "Reflection failed"), cancelled: t("整理已取消", "Reflection cancelled"),
+  })[code] ?? t("整理任务未完成", "Reflection did not finish");
   const [notes, setNotes] = useState<Note[]>([]);
   const [review, setReview] = useState<ReviewState>();
   const [history, setHistory] = useState<{ finished: number; outcome: string; failure: string | null }[]>([]);
@@ -221,7 +228,7 @@ function MemoryWorkbench({ host }: { host: HostContext }) {
         <SettingsRow title={review?.status.running ? t("正在整理", "Reflecting") : t("整理状态", "Reflection status")}
           description={<>{review?.status.last_decision ?? "—"}{review?.status.last_success_ms ? <><br />{
             new Date(review.status.last_success_ms).toLocaleString(host.locale)}</> : null}
-            {review?.status.last_outcome?.failure && <><br />{review.status.last_outcome.failure}</>}</>} />
+            {review?.status.last_outcome?.failure && <><br />{failureText(review.status.last_outcome.failure)}</>}</>} />
         {review?.unavailable && <SettingsRow title={t("来源授权已变化，此候选不可发布。", "Source permission changed. This candidate cannot be published.")} />}
         {review?.candidate?.changes.map(change => <SettingsRow key={change.entry.entry_id}
           title={change.entry.key} description={<>{change.previous && <div><del>{change.previous.value}</del></div>}
@@ -245,7 +252,7 @@ function MemoryWorkbench({ host }: { host: HostContext }) {
           </div>} />}
       </SettingsGroup>
       {!!history.length && <SettingsGroup>{history.map((row, index) => <SettingsRow key={row.finished + ":" + index}
-        title={new Date(row.finished).toLocaleString(host.locale)} description={row.failure ?? undefined}
+        title={new Date(row.finished).toLocaleString(host.locale)} description={row.failure ? failureText(row.failure) : undefined}
         control={<span className="duya-settings-value">{row.outcome}</span>} />)}</SettingsGroup>}
       {!!sources.length && <SettingsGroup>{sources.map(source => <SettingsRow key={source.actor} title={source.harness}
         description={source.actor} control={exclude === source.actor
