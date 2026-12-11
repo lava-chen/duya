@@ -51,7 +51,7 @@ function complete(messages, maxTokens) {
       if (nl < 0) return;
       try {
         const reply = JSON.parse(received.slice(0, nl));
-        if (!reply.ok) return failed(new Error("Configured real model returned " + reply.error?.code + ": " + reply.error?.details?.aiCode + " " + String(reply.error?.message ?? "").slice(0, 140)));
+        if (!reply.ok) return failed(new Error("Configured real model returned " + reply.error?.code + ": " + reply.error?.details?.aiCode));
         conn.destroy();
         yes(reply.result.output);
       } catch (error) { failed(error); }
