@@ -1,3 +1,4 @@
+import { acquireMcpExecutionLease } from "./mcp-execution-lease.js";
 import fs from "node:fs";
 import path from "node:path";
 import { randomUUID } from "node:crypto";
@@ -134,11 +135,15 @@ export async function testUserMcp(dataDir: string, id: string) {
   if (matches.length !== 1) throw new Error(matches.length ? "Duplicate MCP IDs; fix the configuration first." : "MCP server not found.");
   const server = matches[0]!;
   if (!server.enabled) throw new Error("MCP server is disabled. Enable it before testing.");
+  const release = server.transport.type === "stdio" ? acquireMcpExecutionLease(dataDir, "stdio") : undefined;
   const manager = new McpManager({ maxReconnectAttempts: 0 });
   try {
     await manager.replaceSource("mcp-test", [{ ...server, startupPolicy: "eager", startupTimeoutMs: 8_000, requestTimeoutMs: 8_000 }]);
     const status = manager.getSnapshots()[0];
     if (status?.state !== "ready") throw new Error("MCP connection or discovery failed. Check the endpoint, command and authentication.");
     return { id, toolCount: status.toolCount, protocolVersion: status.protocolVersion };
-  } finally { await manager.close(); }
+  } finally {
+    await manager.close();
+    release?.();
+  }
 }

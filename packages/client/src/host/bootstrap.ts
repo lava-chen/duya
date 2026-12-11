@@ -22,7 +22,8 @@ import {
 } from "./config.js";
 import { ensureKernelDaemon } from "./daemon.js";
 import type { McpHostHandle } from "./mcp.js";
-import { startOwnedMcp } from "./mcp-owner.js";
+import { hasProtectedMcpOwner, startOwnedMcp } from "./mcp-owner.js";
+import { acquireMcpExecutionLease } from "./mcp-execution-lease.js";
 import { ensureModelProviders, mountPersistedModelProfile } from "./providers.js";
 
 export interface HarnessCommandRegistration {
@@ -168,16 +169,25 @@ export async function ensureLocalHost(
     fetchImpl: options.fetchImpl,
   });
   const mcpServers = currentMcpSpecs();
-  // Reserve the shared provider even when empty: an unverified owner may
-  // already run stdio servers, and must not be treated as a protected Host.
-  const requireOwnedMcp = options.allowStdioMcp === false;
+  const protectedMcp = options.allowStdioMcp === false;
+  let releaseProtection: (() => void) | undefined;
+  // Protection belongs to this client, even when a different compatible client owns the provider.
+  // Otherwise the first owner's shutdown could let stdio start under a surviving protected client.
   let mcp: McpHostHandle | null = null;
   let providers: Awaited<ReturnType<typeof ensureModelProviders>>;
   try {
-    if (requireOwnedMcp || options.enableMcp === true || mcpServers.length > 0) {
+    if (protectedMcp) releaseProtection = acquireMcpExecutionLease(dataDir, "protected");
+    if (protectedMcp || options.enableMcp === true || mcpServers.length > 0) {
       mcp = await startMcp(mcpServers);
     }
-    if (requireOwnedMcp && !mcp) {
+    if (protectedMcp && !mcp) {
+      // Another protected client may still be binding the shared UDS.
+      for (let attempt = 0; attempt < 10 && !mcp && !await hasProtectedMcpOwner(dataDir); attempt++) {
+        await new Promise(resolve => setTimeout(resolve, 45));
+        mcp = await startMcp(mcpServers);
+      }
+    }
+    if (protectedMcp && !mcp && !await hasProtectedMcpOwner(dataDir)) {
       throw new Error("Cannot verify isolation for the existing local MCP Host. Close the other Duya Host and retry.");
     }
     providers = await ensureModelProviders({
@@ -187,6 +197,7 @@ export async function ensureLocalHost(
   } catch (error) {
     try { await mcp?.stop(); }
     finally {
+      releaseProtection?.();
       client.close();
       if (options.ephemeral) await daemon.stop();
     }
@@ -206,13 +217,6 @@ export async function ensureLocalHost(
     return operation;
   }
 
-  for (const registration of orderedHarnesses) {
-    await client.harnesses.register(
-      registration.name,
-      registration.spec,
-      registration.contractSlots ? { contractSlots: registration.contractSlots } : undefined,
-    );
-  }
 
   const registeredHarnesses = orderedHarnesses.map((r) => r.name);
   const defaultHarnessName =
@@ -223,12 +227,20 @@ export async function ensureLocalHost(
   const infrastructure = new InfrastructureServices(new Map([...options.infrastructure?.factories ?? []].map(([id, factory]) =>
     [id, ((signal: AbortSignal) => factory({ client, dataDir, socketPath: daemon.socketPath }, signal)) satisfies InfrastructureServiceFactory])));
   try {
+    for (const registration of orderedHarnesses) {
+      await client.harnesses.register(
+        registration.name,
+        registration.spec,
+        registration.contractSlots ? { contractSlots: registration.contractSlots } : undefined,
+      );
+    }
     await infrastructure.reconcile(options.infrastructure?.activePluginIds ?? []);
   } catch (error) {
     const failures: unknown[] = [error];
     try { await infrastructure.close(); } catch (failure) { failures.push(failure); }
     try { await mcp?.stop(); } catch (failure) { failures.push(failure); }
     try { if (options.ephemeral) await providers.stop(); } catch (failure) { failures.push(failure); }
+    releaseProtection?.();
     client.close();
     try { if (options.ephemeral) await daemon.stop(); } catch (failure) { failures.push(failure); }
     if (failures.length > 1) throw new AggregateError(failures, "Host service activation and cleanup failed");
@@ -260,6 +272,7 @@ export async function ensureLocalHost(
           finally { if (options.ephemeral) await providers.stop(); }
         }
       } finally {
+        releaseProtection?.();
         client.close();
         if (options.ephemeral) {
           await daemon.stop();

@@ -197,7 +197,7 @@ export function createRemoteMcpConnections(options: Options): RemoteMcpPort & { 
     const client = await options.client();
     try {
       const handle = await ensureMcpProviders({
-        client, dataDir: options.dataDir, socketPath: path.join(options.dataDir, "remote-mcp-provider.sock"),
+        client, dataDir: options.dataDir, allowStdio: false, socketPath: path.join(options.dataDir, "remote-mcp-provider.sock"),
         oauthFor: spec => oauth.get(spec.id),
         beforeToolCall: async ({ serverId, toolName, args, signal }) => {
           const row = accounts.get(serverId);

@@ -70,7 +70,10 @@ it.skipIf(!available)("runs isolated Coding with writable workspace and scoped c
     }] });
     host = await boot();
     expect(host.mcp).not.toBeNull();
-    await expect(boot()).rejects.toThrow("Cannot verify isolation for the existing local MCP Host");
+    const second = await boot();
+    try {
+      expect(second.mcp).toBeNull();
+    } finally { await second.dispose(); }
     await host.mcp!.replaceSource("late-plugin", [{
       id: "local-stdio", enabled: true, startupPolicy: "eager", origin: { kind: "user" },
       transport: { type: "stdio", command: process.execPath, args: ["--version"] },
