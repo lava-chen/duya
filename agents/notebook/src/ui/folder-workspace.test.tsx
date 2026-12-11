@@ -193,12 +193,11 @@ describe("saving through the guarded file port", () => {
     fireEvent.click(screen.getByRole("button", { name: "打开文件夹作为笔记库" }));
     fireEvent.click(await screen.findByRole("button", { name: "Note" }));
     await screen.findByRole("tab", { name: "Note" });
-    const save = screen.getByRole<HTMLButtonElement>("button", { name: "保存" });
-    expect(save.disabled).toBe(true);
+    expect(screen.queryByRole("button", { name: "保存", exact: true })).toBeNull();
+    expect(screen.queryByRole("button", { name: "自动保存" })).toBeNull();
     const view = EditorView.findFromDOM(container.querySelector(".cm-editor") as HTMLElement)!;
     act(() => view.dispatch({ changes: { from: view.state.doc.length, insert: "旧稿\n" } }));
-    fireEvent.click(save);
-    await waitFor(() => expect(written).toHaveLength(1));
+    await waitFor(() => expect(written).toHaveLength(1), { timeout: 3000 });
     expect(written[0].content).toBe(original + "旧稿\r\n");
     expect(written[0].guard.etag).toBe("sha256:" + createHash("sha256").update(original).digest("hex"));
     expect(screen.getByRole("status").textContent).toContain("保存中");
@@ -206,10 +205,8 @@ describe("saving through the guarded file port", () => {
     confirmed = [{ id: written[0].guard.id, ok: true }];
     await act(async () => signalSaved());
     expect(view.state.doc.toString()).toMatch(/旧稿\n续写$/);
-    await waitFor(() => expect(save.disabled).toBe(false));
-    expect(screen.getByRole("status").textContent).toContain("未保存");
-    fireEvent.click(save);
-    await waitFor(() => expect(written).toHaveLength(2));
+    await waitFor(() => expect(screen.getByRole("status").textContent).toContain("待自动保存"));
+    await waitFor(() => expect(written).toHaveLength(2), { timeout: 3000 });
     expect(written[1].guard.etag).toBe("sha256:" + createHash("sha256").update(written[0].content).digest("hex"));
     confirmed = [{ id: written[1].guard.id, ok: false }];
     await act(async () => signalSaved());

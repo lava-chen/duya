@@ -48,13 +48,14 @@ try {
       assert.equal(await tabs.count(), 1);
       assert.equal(await page.locator('[data-duya-slot="viewport"] [role="tablist"]').count(), 0);
       const plus = header.getByRole("button", { name: "新建标签页" });
-      const save = header.getByRole("button", { name: "保存", exact: true });
-      const [titleBounds, plusBounds, saveBounds, tabBounds] = await Promise.all([
-        header.boundingBox(), plus.boundingBox(), save.boundingBox(), tabs.boundingBox(),
+      assert.equal(await header.getByRole("button", { name: "保存", exact: true }).count(), 0);
+      assert.equal(await header.getByRole("button", { name: "自动保存", exact: true }).count(), 0);
+      const [titleBounds, plusBounds, tabBounds] = await Promise.all([
+        header.boundingBox(), plus.boundingBox(), tabs.boundingBox(),
       ]);
       const inside = box => box.x >= titleBounds.x && box.y >= titleBounds.y
         && box.x + box.width <= titleBounds.x + titleBounds.width && box.y + box.height <= titleBounds.y + titleBounds.height;
-      assert(inside(plusBounds) && inside(saveBounds) && inside(tabBounds));
+      assert(inside(plusBounds) && inside(tabBounds));
       assert(tabBounds.width > 40, "leave room for the active tab at narrow desktop widths");
       await header.getByRole("button", { name: "设置", exact: true }).click();
       assert.equal(await tabs.isVisible(), false);
@@ -123,7 +124,6 @@ try {
     await history.getByRole("button", { name: "还原" }).first().click();
     assert((await source()).includes("调用 API处理数据"));
     await history.getByRole("button", { name: "关闭校对记录" }).click();
-    await button("保存").click();
     await page.waitForFunction(() => window.fixture.disk("docs/Draft.md").endsWith("继续写"));
     assert((await page.evaluate(() => window.fixture.disk("docs/Draft.md"))).includes("调用 API处理数据\r\n\r\n"));
     await capture("04-saved");
@@ -173,16 +173,13 @@ try {
     assert((await page.evaluate(path => window.fixture.disk(path), copied)).endsWith("又写一段"));
     assert.equal(await page.evaluate(() => window.fixture.disk("docs/Draft.md")), "# 外部更新\n");
 
-    // Auto-save is opt-in, saves an inactive edited tab, and never retries a stale write in a loop.
+    // Auto-save saves an inactive edited tab and never retries a stale write in a loop.
     await button("Reference").click();
     await page.getByRole("tab", { name: "Reference" }).waitFor();
-    assert.equal(await button("自动保存").getAttribute("aria-pressed"), "false");
-    await button("自动保存").click();
     await page.locator(".cm-content").focus();
     await page.keyboard.press("Control+End");
     await page.keyboard.insertText(" 自动写回");
     assert((await source()).endsWith(" 自动写回"), `unexpected reference draft: ${JSON.stringify(await source())}`);
-    assert.equal(await button("自动保存").getAttribute("aria-pressed"), "true");
     await page.getByRole("tab", { name: "Draft", exact: true }).click();
     try {
       await page.waitForFunction(() => window.fixture.disk("Reference.md").endsWith(" 自动写回"), undefined, { timeout: 6500 });
@@ -280,7 +277,7 @@ try {
     await page.getByRole("dialog", { name: "Notebook AI" }).getByRole("button", { name: "关闭 AI" }).click();
     assert.equal(await button("Notebook 模型").getAttribute("aria-pressed"), "false");
     assert.deepEqual(pageErrors, []);
-    console.log(`OK ${theme}: folder → IME → local check → tab → restore correction → save → reload → preview → conflict → opt-in auto-save → delayed model / IME → links`);
+    console.log(`OK ${theme}: folder → IME → local check → tab → restore correction → save → reload → preview → conflict → automatic save → delayed model / IME → links`);
     await context.close();
   }
 } finally {

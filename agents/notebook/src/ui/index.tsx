@@ -19,7 +19,7 @@ import { TreeView, type TreeItem } from "@duya/ui/workspace";
 import { bindFolderVault, changeVaultFile, editorText, findFolderVault, listVaultFolder, renameNoteFilename, upgradeFolderVault, untitledNoteFilename, saveVaultNote, vaultText, type FolderVault, type VaultFile } from "./folder-vault.js";
 import type { OpenSessionHandle } from "@duya/plugin/session";
 import type { JsonValue } from "@duya-ai/protocol";
-import { BookOpen, ChevronRight, HardDrive, FileText, Folder, FolderOpen, History, ListChecks, PanelLeft, Pencil, Plus, Save, Sparkles, X } from "lucide-react";
+import { BookOpen, ChevronRight, FileText, Folder, FolderOpen, History, ListChecks, PanelLeft, Pencil, Plus, Sparkles, X } from "lucide-react";
 import { runWholeDocGardener } from "../engine/local-reflex.js";
 import {
   notebookPresentation,
@@ -116,7 +116,6 @@ export function NotebookView({ host }: { host: HostContext }) {
   const dirtyRef = useRef(false);
   const [savingPath, setSavingPath] = useState<string>();
   const [failedSaves, setFailedSaves] = useState<ReadonlySet<string>>(() => new Set());
-  const [autosave, setAutosave] = useState(false);
   const [vaultBusy, setVaultBusy] = useState(false);
   const [focusOnOpen, setFocusOnOpen] = useState<string>();
   const [reading, setReading] = useState(false);
@@ -745,9 +744,7 @@ export function NotebookView({ host }: { host: HostContext }) {
     // Reset the editor view; the Notebook AI setting applies across vaults.
     setReading(false);
     const nextRecent = restored?.path ?? (!restoreNote ? rememberedVault?.note : undefined);
-    const remembered = { folder: target.path, ...(nextRecent && { note: nextRecent }),
-      ...(rememberedVault?.autosave && { autosave: true }) };
-    setAutosave(remembered.autosave === true);
+    const remembered = { folder: target.path, ...(nextRecent && { note: nextRecent }) };
     setVaultHistory(writeRecentVault(remembered));
   };
 
@@ -794,8 +791,8 @@ export function NotebookView({ host }: { host: HostContext }) {
     else void openVault();
   };
 
-  const rememberNavigation = (folder: string, note: string | undefined, automatic: boolean) => {
-    const value = { folder, ...(note && { note }), ...(automatic && { autosave: true }) };
+  const rememberNavigation = (folder: string, note: string | undefined) => {
+    const value = { folder, ...(note && { note }) };
     setVaultHistory(writeRecentVault(value));
   };
 
@@ -825,7 +822,7 @@ export function NotebookView({ host }: { host: HostContext }) {
       : path && !activeNoteId && prev.includes("") ? prev.map(tab => tab === "" ? path : tab)
       : [...prev, path]);
     setActiveNoteId(path);
-    if (vault && path) rememberNavigation(vault.path, path, autosave);
+    if (vault && path) rememberNavigation(vault.path, path);
     setConfirmModel(false);
     setReading(tabReadingMode.current.get(path) ?? false);
   };
@@ -905,7 +902,7 @@ export function NotebookView({ host }: { host: HostContext }) {
   }, [sessionClient]);
 
   const saveActive = async () => {
-    if (!vault || !activeNote || viewRef.current?.compositionStarted) return;
+    if (!vault || !activeNote || viewRef.current?.composing || viewRef.current?.compositionStarted) return;
     const prior = baseline[activeNote.id];
     if (prior === undefined) return;
     const draft = viewRef.current?.state.doc.toString() ?? activeNote.content;
@@ -913,7 +910,7 @@ export function NotebookView({ host }: { host: HostContext }) {
   };
 
   useEffect(() => {
-    if (!vault || !autosave || vaultBusy) return;
+    if (!vault || vaultBusy) return;
     const note = notes.find(item => dirtyPaths.has(item.id) && !failedSaves.has(item.id));
     if (!note) return;
     let timer: ReturnType<typeof setTimeout>;
@@ -929,7 +926,7 @@ export function NotebookView({ host }: { host: HostContext }) {
     };
     timer = setTimeout(saveWhenIdle, 1800);
     return () => clearTimeout(timer);
-  }, [vault, vaultBusy, autosave, baseline, notes, dirtyPaths, activeNoteId, failedSaves, saveNote]);
+  }, [vault, vaultBusy, baseline, notes, dirtyPaths, activeNoteId, failedSaves, saveNote]);
 
   const copyDraft = async () => {
     const draft = viewRef.current?.state.doc.toString() ?? activeNote?.content;
@@ -1027,7 +1024,7 @@ export function NotebookView({ host }: { host: HostContext }) {
       const next = remaining[Math.max(0, tabs.indexOf(id) - 1)] ?? "";
       setActiveNoteId(next);
       setReading(tabReadingMode.current.get(next) ?? false);
-      if (vault && next) rememberNavigation(vault.path, next, autosave);
+      if (vault && next) rememberNavigation(vault.path, next);
     }
     if (id) {
       if (activeNoteId === id) discardedEditorNote.current = id;
@@ -1137,14 +1134,14 @@ export function NotebookView({ host }: { host: HostContext }) {
         });
         if (activeNoteId === path) setActiveNoteId(next);
         if (activeNoteId === path || vaultHistory.find(entry => entry.folder === vault.path)?.note === path) {
-          rememberNavigation(vault.path, next, autosave);
+          rememberNavigation(vault.path, next);
         }
       } else {
         if (tabs.includes(path) || notes.some(note => note.id === path)) closeTab(path, true);
         if (vaultHistory.find(entry => entry.folder === vault.path)?.note === path) {
           const remaining = tabs.filter(tab => tab !== path);
           const selectionAfterClose = activeNoteId === path ? remaining[Math.max(0, tabs.indexOf(path) - 1)] : activeNote?.path;
-          rememberNavigation(vault.path, selectionAfterClose || undefined, autosave);
+          rememberNavigation(vault.path, selectionAfterClose || undefined);
         }
       }
       setFileOperation(undefined);
@@ -1327,7 +1324,7 @@ export function NotebookView({ host }: { host: HostContext }) {
   const activeSaveState = activeNote && (savingPath === activeNote.id
     ? (zh ? "保存中" : "Saving")
     : fileDirty(activeNote.id)
-      ? activeSaveFailed ? (zh ? "保存失败" : "Save failed") : (zh ? "有未保存改动" : "Unsaved changes")
+      ? activeSaveFailed ? (zh ? "保存失败" : "Save failed") : (zh ? "待自动保存" : "Auto-save pending")
       : (zh ? "已保存" : "Saved"));
   const readingLabel = reading ? (zh ? "编辑" : "Edit") : (zh ? "阅读预览" : "Reading view");
   const modelToggleLabel = modelPickerConfig ? (zh ? "Notebook 模型" : "Notebook model")
@@ -1365,20 +1362,8 @@ export function NotebookView({ host }: { host: HostContext }) {
           </div>
 
           <div className={styles.topBarRight}>
-            {vault && activeNote && <>
-              <button type="button" className={styles.iconBtn} onClick={() => void saveActive()}
-                disabled={vaultBusy || !fileDirty(activeNote.id)}
-                aria-label={zh ? "保存" : "Save"} title={zh ? "保存 (Ctrl/⌘+S)" : "Save (Ctrl/⌘+S)"}><Save size={15} /></button>
-              <button type="button" className={styles.iconBtn} aria-pressed={autosave}
-                aria-label={zh ? "自动保存" : "Auto-save"} title={autosave
-                  ? (zh ? "自动保存已开启：仅写入当前笔记库" : "Auto-save on: writes to this vault only")
-                  : (zh ? "开启自动保存：停止输入后写回本地 Markdown" : "Enable auto-save after typing stops")}
-                onClick={() => {
-                  setAutosave(!autosave);
-                  rememberNavigation(vault.path, activeNote.path, !autosave);
-                }}><HardDrive size={14} /></button>
-              <span className={styles.saveState} role="status" aria-live={autosave ? "off" : "polite"} data-failed={activeSaveFailed}>{activeSaveState}</span>
-            </>}
+            {vault && activeNote &&
+              <span className={styles.saveState} role="status" aria-live="off" data-failed={activeSaveFailed}>{activeSaveState}</span>}
             {activeNote && <button type="button" className={styles.iconBtn} aria-pressed={reading}
               aria-label={readingLabel} title={readingLabel} onClick={() => {
                 const previousOffset = paperScroll.current?.scrollTop;

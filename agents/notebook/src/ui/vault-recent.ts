@@ -5,7 +5,6 @@ const historyLimit = 12;
 export interface RecentVault {
   readonly folder: string;
   readonly note?: string;
-  readonly autosave?: boolean;
 }
 
 function parseVault(value: unknown): RecentVault | undefined {
@@ -14,7 +13,7 @@ function parseVault(value: unknown): RecentVault | undefined {
   const note = "note" in value && typeof value.note === "string" && value.note.length <= 4096 &&
     !/[\\\u0000-\u001f]/.test(value.note) && /\.md$/i.test(value.note) &&
     value.note.split("/").every(segment => segment.length && !segment.startsWith(".")) ? value.note : undefined;
-  return { folder: value.folder, ...(note && { note }), ...("autosave" in value && value.autosave === true && { autosave: true }) };
+  return { folder: value.folder, ...(note && { note }) };
 }
 
 function read(key: string): unknown {
