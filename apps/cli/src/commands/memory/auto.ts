@@ -29,6 +29,7 @@ async function autoDreamHost(client: KernelClient, dataDir: string, socket: stri
   const health = await client.health();
   const supported = health.capabilities?.includes("connection-scoped-providers-v1");
   let route: Awaited<ReturnType<typeof resolveDreamModel>>;
+  const canContribute = (id: string) => pluginActive() && project.contribution?.allows("duya-coding", id) === true;
   return {
     client, socket,
     policyCurrent: () => pluginActive() && (project.automatic?.current() ?? false),
@@ -49,7 +50,7 @@ async function autoDreamHost(client: KernelClient, dataDir: string, socket: stri
           actor.metadata.protocol === "duya.dreaming.reflect/v1")));
     },
     async export(after, idle, now) {
-      const eligible = (await recentActors(client)).filter(actor =>
+      const eligible = (await recentActors(client)).filter(actor => canContribute(actor.actor_id) &&
         (actor.status === "PARKED" || actor.status === "TERMINATED") &&
         actor.parent_actor_id === null && actor.fork_source === null && now - actor.updated_at_ms >= idle &&
         matchesCodingWorkspace(actor, actor.actor_id, project, store.projectId));
@@ -64,7 +65,7 @@ async function autoDreamHost(client: KernelClient, dataDir: string, socket: stri
       let bytes = 0;
       for (const actor of eligible.slice(0, 30)) {
         const item = await collectCodingEvidence(client.actors, project, store.projectId, [actor.actor_id], {
-          after, minIdleMs: idle, now,
+          after, minIdleMs: idle, now, authorize: canContribute,
         });
         if (!item.cutoffs.length) continue;
         bytes += Buffer.byteLength(JSON.stringify(item.evidence.sessions[0]));

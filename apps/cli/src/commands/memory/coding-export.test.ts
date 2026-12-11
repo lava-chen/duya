@@ -107,3 +107,13 @@ it("freezes complete PARKED turns and preserves their window boundary after resu
   fork = true;
   expect((await collect()).cutoffs).toEqual([]);
 });
+
+it("contribution denied skips journal access rather than treating a read grant as consent", async () => {
+  const entries = vi.fn();
+  const get = vi.fn(async () => ({ actor: actor("session") }));
+  const result = await collectCodingEvidence({ get, entries }, project, "scope", ["session"],
+    { now: 10_000, minIdleMs: 0, after: new Map(), authorize: () => false });
+  expect(get).not.toHaveBeenCalled();
+  expect(entries).not.toHaveBeenCalled();
+  expect(result.evidence.sessions).toEqual([]);
+});

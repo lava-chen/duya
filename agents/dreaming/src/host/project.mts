@@ -18,8 +18,26 @@ export type HostMemoryProject = {
   database: string;
   scope: Extract<MemoryScope, { kind: "project" }>;
   automatic?: { policy: AutoDreamPolicy; current: () => boolean };
-
+  contribution?: { allows(harness: string, actorId: string): boolean };
 };
+
+function parseContribution(value: unknown) {
+  if (value === undefined) return { harnesses: new Set<string>(), excluded: new Set<string>() };
+  if (!value || typeof value !== "object" || Array.isArray(value)) throw new Error("Invalid memory contribution policy.");
+  const config = value as Record<string, unknown>;
+  if (Object.keys(config).some(key => key !== "harnesses" && key !== "excluded_sessions")) {
+    throw new Error("Unknown memory contribution policy field.");
+  }
+  const ids = (input: unknown, limit: number) => {
+    if (input === undefined) return new Set<string>();
+    if (!Array.isArray(input) || input.length > limit ||
+        input.some(id => typeof id !== "string" || !/^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$/.test(id))) {
+      throw new Error("Invalid memory contribution identifiers.");
+    }
+    return new Set<string>(input);
+  };
+  return { harnesses: ids(config.harnesses, 64), excluded: ids(config.excluded_sessions, 4096) };
+}
 
 function privateOwner(stats: { uid: number; mode: number }): boolean {
   return process.getuid !== undefined && stats.uid === process.getuid() && (stats.mode & 0o077) === 0;
@@ -90,7 +108,7 @@ export async function loadHostMemoryProject(dataDir: string, project: string, cw
   if (!IDENTIFIER.test(project)) throw new Error("Invalid memory project identifier.");
   const data = await realpath(dataDir);
   const config = readProjectPolicy(data);
-  const rows = config.projects.filter((row): row is { id: string; owner: string; workspace: string; auto_dream?: unknown } =>
+  const rows = config.projects.filter((row): row is { id: string; owner: string; workspace: string; auto_dream?: unknown; memory_contribution?: unknown } =>
     !!row && typeof row === "object" && row.id === project);
   const row = rows.length === 1 ? rows[0] : undefined;
   if (!row || typeof row.owner !== "string" || !IDENTIFIER.test(row.owner) ||
@@ -143,15 +161,15 @@ export async function loadHostMemoryProject(dataDir: string, project: string, cw
       throw new Error("Memory database sidecar is not an owner-controlled regular file.");
     }
   }
+  const { harnesses, excluded } = parseContribution(row.memory_contribution);
+  const current = () => {
+    try { return readProjectPolicy(data).digest === config.digest; }
+    catch { return false; }
+  };
   return {
     workspace, directory, database, scope: { kind: "project", owner: row.owner, project },
-    automatic: {
-      policy: parseAutoDreamPolicy(row.auto_dream),
-      current: () => {
-        try { return readProjectPolicy(data).digest === config.digest; }
-        catch { return false; }
-      },
-    },
+    automatic: { policy: parseAutoDreamPolicy(row.auto_dream), current },
+    contribution: { allows: (harness, actorId) => current() && harnesses.has(harness) && !excluded.has(actorId) },
   };
 }
 

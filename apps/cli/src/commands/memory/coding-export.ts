@@ -116,6 +116,7 @@ type ExportOptions = {
   now: number;
   minIdleMs: number;
   after: ReadonlyMap<string, number>;
+  authorize?: (sessionId: string) => boolean;
 };
 function idle(actor: CodingActorRecord, options: ExportOptions) {
   if (actor.parent_actor_id !== null || actor.fork_source !== null || actor.updated_at_ms === undefined ||
@@ -134,6 +135,7 @@ export async function collectCodingEvidence(actors: ActorReader, project: HostMe
   const snapshots = new Map<string, CodingActorRecord>();
   // Validate the entire selection before reading a single transcript.
   for (const id of sessionIds) {
+    if (options?.authorize && !options.authorize(id)) continue;
     const actor = (await actors.get(id)).actor;
     if (!matchesCodingWorkspace(actor, id, project, scopeId)) {
       throw new Error(`Session ${id} is outside the authorized Coding project workspace`);
@@ -153,6 +155,7 @@ export async function collectCodingEvidence(actors: ActorReader, project: HostMe
     let upper: number | undefined;
     let changed = false;
     for (;;) {
+      if (options?.authorize && !options.authorize(id)) { changed = true; break; }
       const page = await actors.entries({ actor_id: id, after_seq: after, limit: 16,
         ...(head ? { head_entry_id: head } : {}) });
       if (page.actor_id !== id) throw new Error("Coding evidence stream changed actors");
@@ -174,9 +177,9 @@ export async function collectCodingEvidence(actors: ActorReader, project: HostMe
     }
     const selected = collector.result();
     if (options) {
-      if (changed || !selected.turns.length || (before.status === "PARKED" && selected.active)) continue;
+      if (changed || (options.authorize && !options.authorize(id)) || !selected.turns.length || (before.status === "PARKED" && selected.active)) continue;
       const { actor: current } = await actors.get(id);
-      if (!matchesCodingWorkspace(current, id, project, scopeId) || !idle(current, options) ||
+      if ((options.authorize && !options.authorize(id)) || !matchesCodingWorkspace(current, id, project, scopeId) || !idle(current, options) ||
           current.status !== before.status || current.latest_cp_seq !== before.latest_cp_seq ||
           current.last_channel_seq !== before.last_channel_seq || current.updated_at_ms !== before.updated_at_ms) continue;
     } else if (!selected.turns.length) {

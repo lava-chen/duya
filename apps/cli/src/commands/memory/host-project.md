@@ -81,7 +81,11 @@ Use `${DUYA_DATA_DIR:-$HOME/.duya}` in place of `$DUYA_DATA_DIR` when it is unse
 ## Auto-Dreaming
 
 Add an `auto_dream` object to the existing owner-only project row. Auto-Dreaming
-starts disabled. Give it a dedicated profile explicitly registered in
+starts disabled. Automatic contribution also defaults to denied, regardless of
+whether a session can read memory or propose a note. The owner-only
+`memory_contribution` policy permits named Harness templates in this workspace
+and can exclude specific sessions. Explicitly reviewed manual exports use
+their existing, separate selection/approval flow. Give Auto-Dreaming a dedicated profile explicitly registered in
 `$DUYA_DATA_DIR/models.json`. For local-only operation, configure the profile in
 an owner-controlled `model-services.toml` service with mode `managed` or
 `auto-start`, an endpoint that matches the registered profile, and
@@ -95,6 +99,10 @@ loopback address does not establish local-only authorization.
   "id": "duya",
   "owner": "local-owner",
   "workspace": "/home/lavachen/Projects/duya",
+  "memory_contribution": {
+    "harnesses": ["duya-coding"],
+    "excluded_sessions": []
+  },
   "auto_dream": {
     "enabled": false,
     "model_profile": "local-reflection",

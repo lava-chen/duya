@@ -88,6 +88,22 @@ describe("trusted project memory policy", () => {
     await expect(authorizeHostMemoryActorProject(data, actor, allowed)).resolves.toMatchObject({ workspace });
   });
 
+  it("defaults to no contribution and applies independent per-Harness and per-session policy", async () => {
+    const { data, workspace, policy, rule } = await fixture();
+    const load = () => loadHostMemoryProject(data, "demo", workspace);
+    expect((await load()).contribution?.allows("duya-coding", "act_A")).toBe(false);
+    await writeFile(policy, JSON.stringify({ projects: [{ ...rule,
+      memory_contribution: { harnesses: ["duya-coding"], excluded_sessions: ["act_B"] } }] }));
+    const project = await load();
+    expect(project.contribution?.allows("duya-coding", "act_A")).toBe(true);
+    expect(project.contribution?.allows("other-harness", "act_A")).toBe(false);
+    expect(project.contribution?.allows("duya-coding", "act_B")).toBe(false);
+    await writeFile(policy, JSON.stringify({ projects: [rule] }));
+    expect(project.contribution?.allows("duya-coding", "act_A")).toBe(false);
+    await writeFile(policy, JSON.stringify({ projects: [{ ...rule, memory_contribution: { harnesses: "*" } }] }));
+    await expect(load()).rejects.toThrow("Invalid memory contribution identifiers");
+  });
+
   it("invalidates an authorized project binding when Host policy changes", async () => {
     const { data, workspace, policy, rule } = await fixture();
     const project = await loadHostMemoryProject(data, "demo", workspace);
