@@ -4,6 +4,8 @@ import { fields, identifier, prose } from "../model.mts";
 import { reflectionPrompt } from "../reflection.mts";
 import { parseReflectionCheckpoint, parseReflectionModelResource, parseReflectionResource, projectReflectionStep, type ReflectionCheckpoint, type ReflectionProjection } from "./reflection-checkpoint.mts";
 
+import { parseReflectionAction } from "./reflection-action.mts";
+
 type Message={role:string;content:{type:"text";text:string}[]};
 const json=(v:unknown)=>JSON.parse(JSON.stringify(v)) as JsonValue;
 
@@ -68,15 +70,8 @@ async function run(k:HarnessConnection) {
         maxTokens:1024,temperature:0,
       },{idempotencyKey:`${key}-${step}-model${retry ? "-format-retry" : ""}`,stream:false,timeoutMs:30000});
       if(!await fresh(`after-model-${step}-${retry}`))return revoked();
-      const content=fields(response.output,"model response").content;
-      if(!Array.isArray(content))throw new Error("Missing reflection model text");
-      const responseText=content.map(x=>x?.type==="text"&&typeof x.text==="string"?x.text:"").join("");
-      const text=responseText.trim().replace(/^```(?:json)?\s*([\s\S]*?)\s*```$/,"$1");
-      if(Buffer.byteLength(text)>6400)throw new Error("Reflection tool payload exceeds budget");
-      try {
-        const value=fields(JSON.parse(text),"reflection action");
-        if(["search","read","notes","finish"].includes(String(value.action))) { action=value; break; }
-      } catch { /* Retry only model format errors; never retry external effects in this branch. */ }
+      action = parseReflectionAction(response.output);
+      if (action) break;
     }
     if(!action)throw new Error("Invalid reflection model action");
     if(action.action==="finish"){
