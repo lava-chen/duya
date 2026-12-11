@@ -44,10 +44,13 @@ export async function listVaultFolder(client: VaultClient, vault: FolderVault, p
   return entries.sort((a, b) => a.kind === b.kind ? a.name.localeCompare(b.name) : a.kind === "dir" ? -1 : 1);
 }
 
-export function noteFilename(name: string): string | undefined {
-  const value = name.trim();
-  if (!value || value.startsWith(".") || /[\/\\\u0000-\u001f]/.test(value) || new TextEncoder().encode(value).length > 235) return;
-  return /\.md$/i.test(value) ? value : `${value}.md`;
+/** Pick a display-friendly name; the guarded create still enforces no overwrite. */
+export function untitledNoteFilename(title: string, names: Iterable<string>): string {
+  const used = new Set(Array.from(names, name => name.normalize("NFC").toLowerCase()));
+  for (let suffix = 0; ; suffix++) {
+    const name = suffix ? `${title} ${suffix}.md` : `${title}.md`;
+    if (!used.has(name.normalize("NFC").toLowerCase())) return name;
+  }
 }
 
 /** CodeMirror edits LF text; the original bytes remain the disk-write validator. */

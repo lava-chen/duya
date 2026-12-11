@@ -296,6 +296,48 @@ it("switches between recent authorized vaults without prompting, and uses the pi
   expect(createSession).toHaveBeenCalledTimes(1);
 });
 
+it("creates and opens a unique blank Markdown note under the latest selected folder", async () => {
+  const disk = new Map([["docs/未命名.md", "既有文章"]]);
+  const writes: Array<{ doc_id: string; content: string; guard: { etag: string | null } }> = [];
+  let listener = () => {};
+  let saves: Array<{ id: string; ok: boolean }> = [];
+  const host = {
+    sessions: { workspaceBinding: vi.fn(), withPresentation: () => ({
+      createSession: async () => ({ actor_id: "vault" }), listSessionSummaries: async () => [],
+      listWorkspaceFiles: async (_: string, parent: string) => ({
+        next_cursor: null,
+        entries: parent === "docs" ? [...disk.keys()].filter(key => key.startsWith("docs/")).map(key => ({ name: key.slice(5), kind: "file" }))
+          : [{ name: "docs", kind: "dir" }, { name: "Root.md", kind: "file" }],
+      }),
+      openSession: async () => ({
+        close: async () => {},
+        store: { getSnapshot: () => ({ vaultSaves: saves }), subscribe: (callback: () => void) => { listener = callback; return () => {}; } },
+        send: async (event: typeof writes[number] & { guard: { id: string } }) => {
+          writes.push(event);
+          const ok = event.guard.etag === null && !disk.has(event.doc_id);
+          if (ok) disk.set(event.doc_id, event.content);
+          saves = [{ id: event.guard.id, ok }];
+          listener();
+        },
+      }),
+    }) }, bridge: { chooseDirectory: async () => "/repo/vault" },
+    locale: "zh-CN", theme: "dark", canCreateLocalSessions: true, notify() {},
+  } as unknown as HostContext;
+  const { container } = render(<NotebookView host={host} />);
+  fireEvent.click(screen.getByRole("button", { name: "打开文件夹作为笔记库" }));
+  fireEvent.click(await screen.findByRole("button", { name: "docs" }));
+  fireEvent.click(screen.getByRole("button", { name: "新建笔记", exact: true }));
+  expect((await screen.findByRole("tab", { name: "未命名 1" })).getAttribute("aria-selected")).toBe("true");
+  expect(screen.queryByRole("textbox", { name: "笔记名称" })).toBeNull();
+  const editor = container.querySelector(".cm-content");
+  await waitFor(() => expect(document.activeElement).toBe(editor));
+  fireEvent.keyDown(editor!, { key: "n", ctrlKey: true });
+  expect((await screen.findByRole("tab", { name: "未命名 2" })).getAttribute("aria-selected")).toBe("true");
+  expect(writes.map(({ doc_id, guard }) => [doc_id, guard.etag])).toEqual([["docs/未命名 1.md", null], ["docs/未命名 2.md", null]]);
+  expect(disk.get("docs/未命名.md")).toBe("既有文章");
+  expect(disk.get("docs/未命名 2.md")).toBe("");
+});
+
 it("creates the outline from real Markdown and ignores front matter and display-math internals", () => {
   const note = ["---", "title: Rain", "# fake YAML heading", "---", "", "# 真正的标题 **重点**", "",
     "$$", "# fake math heading", "$$", "", "第二段", "跨行标题", "==========", "", "> ## 引用标题"].join("\n");

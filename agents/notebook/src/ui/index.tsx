@@ -16,7 +16,7 @@ import { NotebookMarkdown } from "./notebook-markdown.js";
 import { DocumentOutline, markdownOutline, type Heading } from "./document-outline.js";
 import { Button, Dialog } from "@duya/ui/primitives";
 import { TreeView, type TreeItem } from "@duya/ui/workspace";
-import { bindFolderVault, editorText, findFolderVault, listVaultFolder, noteFilename, saveVaultNote, vaultText, type FolderVault, type VaultFile } from "./folder-vault.js";
+import { bindFolderVault, editorText, findFolderVault, listVaultFolder, untitledNoteFilename, saveVaultNote, vaultText, type FolderVault, type VaultFile } from "./folder-vault.js";
 import type { OpenSessionHandle } from "@duya/plugin/session";
 import type { JsonValue } from "@duya-ai/protocol";
 import { BookOpen, ChevronRight, HardDrive, FileText, Folder, FolderOpen, History, ListChecks, PanelLeft, Pencil, Plus, Save, Sparkles, X } from "lucide-react";
@@ -115,7 +115,6 @@ export function NotebookView({ host }: { host: HostContext }) {
   const [failedSaves, setFailedSaves] = useState<ReadonlySet<string>>(() => new Set());
   const [autosave, setAutosave] = useState(false);
   const [vaultBusy, setVaultBusy] = useState(false);
-  const [newName, setNewName] = useState<string>();
   const [focusOnOpen, setFocusOnOpen] = useState<string>();
   const [reading, setReading] = useState(false);
   const [outlineLine, setOutlineLine] = useState<number>();
@@ -741,7 +740,6 @@ export function NotebookView({ host }: { host: HostContext }) {
     setVaultNotice("");
     setCloseConfirmation(undefined);
     setActiveNoteId(restored?.id ?? "");
-    setNewName(undefined);
     setLinkedHeading(undefined);
     setConfirmModel(false);
     setModelDocId(undefined);
@@ -809,6 +807,7 @@ export function NotebookView({ host }: { host: HostContext }) {
 
   const toggleFolder = (path: string) => {
     if (!vault) return;
+    selection.current++;
     setWorkingFolder(path);
     if (expandedFolders.includes(path)) setExpandedFolders(prev => prev.filter(item => item !== path));
     else {
@@ -969,22 +968,39 @@ export function NotebookView({ host }: { host: HostContext }) {
   };
 
   const createFile = async () => {
-    const filename = noteFilename(newName ?? "");
     if (!vault || actionBusy.current) return;
-    if (!filename) { setVaultError(zh ? "请输入有效的笔记名称。" : "Enter a valid note name."); return; }
-    const path = workingFolder ? `${workingFolder}/${filename}` : filename;
+    const parent = workingFolder;
+    const request = ++selection.current;
+    const prefix = parent ? `${parent}/` : "";
     actionBusy.current = true;
     setVaultBusy(true);
     setVaultError("");
+    setVaultNotice("");
     try {
+      const entries = await listVaultFolder(sessionClient, vault, parent);
+      const unsavedNames = notes.flatMap(note => {
+        const name = note.path.startsWith(prefix) ? note.path.slice(prefix.length) : "";
+        return name && !name.includes("/") ? [name] : [];
+      });
+      const name = untitledNoteFilename(zh ? "未命名" : "Untitled", [...entries.map(entry => entry.name), ...unsavedNames]);
+      const path = `${prefix}${name}`;
+      // null requires a new file. An external creator racing this write never gets overwritten.
       await saveVaultNote(sessionClient, vault, path, "", null);
-      setNewName(undefined);
-      setFocusOnOpen(path);
-      await openFile(path);
-      await refreshFolder(vault, workingFolder);
-      if (workingFolder) setExpandedFolders(prev => prev.includes(workingFolder) ? prev : [...prev, workingFolder]);
+      if (vaultScope.current !== vault) return;
+      setFolders(prev => ({ ...prev, [parent]: [...entries, { name, kind: "file", path }] }));
+      if (parent) setExpandedFolders(prev => prev.includes(parent) ? prev : [...prev, parent]);
+      if (selection.current === request) {
+        setNotes(prev => prev.some(note => note.id === path) ? prev : [...prev, {
+          id: path, path, content: "", title: name.slice(0, -3), rev: 0, updatedAt: new Date().toISOString(),
+        }]);
+        setBaseline(prev => ({ ...prev, [path]: "" }));
+        setFocusOnOpen(path);
+        showTab(path);
+      }
+      await refreshFolder(vault, parent).catch(() => {});
     } catch {
-      setVaultError(zh ? "未创建：同名文件可能已存在，或目录不可写。" : "Not created: the file already exists or the folder isn't writable.");
+      if (vaultScope.current === vault) setVaultError(zh ? "无法新建笔记，请确认目录仍存在且可写，刷新后重试。"
+        : "Could not create a note. Check that the folder exists and is writable, then refresh and retry.");
     } finally {
       actionBusy.current = false;
       setVaultBusy(false);
@@ -1056,7 +1072,7 @@ export function NotebookView({ host }: { host: HostContext }) {
   }));
 
   const handleCreateNote = () => {
-    if (!legacy) { if (vault) setNewName(""); return; }
+    if (!legacy) { void createFile(); return; }
     const id = `note-${Date.now()}.md`;
     const next: NotebookNote = {
       id,
@@ -1374,7 +1390,7 @@ export function NotebookView({ host }: { host: HostContext }) {
         if (!["s", "n", "o"].includes(key)) return;
         event.preventDefault();
         if (key === "s") void saveActive();
-        else if (key === "n") setNewName("");
+        else if (key === "n") handleCreateNote();
         else focusFileTree();
       }}>
       {host.sidebar ? vaultSidebar && createPortal(vaultSidebar, host.sidebar.mount) : vaultSidebar}
@@ -1408,12 +1424,6 @@ export function NotebookView({ host }: { host: HostContext }) {
             {zh ? "丢弃并关闭" : "Discard and close"}
           </button>
         </div>}
-        {newName !== undefined && <form className={styles.createFile} onSubmit={event => { event.preventDefault(); void createFile(); }}>
-          <label>{zh ? "笔记名称" : "Note name"} <input autoFocus value={newName} onChange={event => setNewName(event.target.value)} /></label>
-          <button type="submit" disabled={vaultBusy}>{zh ? "创建" : "Create"}</button>
-          <button type="button" disabled={vaultBusy} onClick={() => setNewName(undefined)}>{zh ? "取消" : "Cancel"}</button>
-          <small>{workingFolder || (zh ? "根目录" : "Root folder")}</small>
-        </form>}
         {legacy && topBar}
 
         {confirmModel && noteId && <NotebookModelSelectionPanel key={noteId} config={modelPickerConfig}
@@ -1452,7 +1462,7 @@ export function NotebookView({ host }: { host: HostContext }) {
             <button type="button" disabled={vaultBusy} onClick={showVaultChooser}><FolderOpen size={16} />{zh ? "打开文件夹作为笔记库" : "Open folder as vault"}</button>
             <button type="button" onClick={() => { const local = loadLocalVault(); setLegacy(true); setNotes(local); setActiveNoteId(local[0]?.id ?? ""); }}>{zh ? "浏览旧本地笔记" : "Browse previous local notes"}</button>
           </> : <>
-            <button type="button" onClick={() => setNewName("")}><Plus size={16} />{zh ? "新建笔记" : "New note"}<kbd>Ctrl+N</kbd></button>
+            <button type="button" disabled={vaultBusy} onClick={handleCreateNote}><Plus size={16} />{zh ? "新建笔记" : "New note"}<kbd>Ctrl+N</kbd></button>
             <button type="button" onClick={focusFileTree}><Folder size={16} />{zh ? "从文件树打开" : "Browse files"}<kbd>Ctrl+O</kbd></button>
           </>}
         </div>}

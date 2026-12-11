@@ -611,11 +611,6 @@
   .treeItem > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .vaultList :global(button[aria-expanded="true"]) .treeItem svg { rotate: 90deg; }
   .vaultHeader > span { flex: 1; min-inline-size: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  .createFile { display: flex; flex-wrap: wrap; align-items: center; gap: var(--duya-space-2);
-    padding: var(--duya-space-2); border-block-end: 1px solid var(--duya-border-subtle); }
-  .createFile input { color: var(--duya-text-primary); background: var(--duya-bg-surface);
-    border: 1px solid var(--duya-border-subtle); border-radius: var(--duya-radius-control); padding: 4px 8px; }
-  .createFile small { color: var(--duya-text-secondary); }
   .saveState { color: var(--duya-text-secondary); font-size: var(--duya-type-meta-size); white-space: nowrap; }
   .saveState[data-failed="true"] { color: var(--duya-danger); }
   .canvasColumn { container-type: inline-size; }

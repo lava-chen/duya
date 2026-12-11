@@ -67,8 +67,11 @@ try {
       await header.getByRole("button", { name: "设置", exact: true }).click();
       assert.equal(await tabs.getByRole("tab", { name: "Draft" }).getAttribute("aria-selected"), "true");
       await tabs.getByRole("tab", { name: "Draft" }).press("Control+n");
-      await page.getByRole("textbox", { name: "笔记名称" }).waitFor();
-      await button("取消").click();
+      const fresh = tabs.getByRole("tab", { name: "未命名", exact: true });
+      await fresh.waitFor();
+      assert.equal(await fresh.getAttribute("aria-selected"), "true");
+      assert.equal(await page.evaluate(() => window.fixture.disk("docs/未命名.md")), "");
+      await tabs.getByRole("tab", { name: "Draft" }).click();
     } else {
       assert.equal(await page.getByRole("tablist", { name: "笔记标签页" }).count(), 1);
     }
