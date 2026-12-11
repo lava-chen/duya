@@ -1,5 +1,5 @@
-import React, { useEffect, useId, useState } from "react";
-import type { HostConfigPort, HostModels } from "@duya/ui";
+import React, { useEffect, useId, useRef, useState } from "react";
+import type { HostCatalogModel, HostConfigPort, HostModelInput, HostModels } from "@duya/ui";
 import { Button, Select, Switch } from "@duya/ui/primitives";
 import { SettingsGroup, SettingsRow, SettingsSection } from "@duya/ui/settings";
 import { NotebookModelProfileIdSchema } from "../protocol.js";
@@ -16,19 +16,71 @@ function previousChoice(): NotebookModelSelection | undefined {
   } catch { /* No saved preference. */ }
 }
 
-function available(models: HostModels) {
+type Route = Pick<HostCatalogModel, "providerId" | "modelId" | "accountId" | "baseUrl">;
+type ModelOption = { id: string; label: string; profileIds: string[]; route: Route };
+
+const routeKey = ({ providerId, accountId, modelId, baseUrl }: Route) =>
+  JSON.stringify([providerId, accountId ?? null, modelId, baseUrl ?? null]);
+
+function available(models: HostModels, canActivate: boolean) {
   const disabled = new Set(models.disabledModels);
-  return models.profiles.flatMap(profile => {
-    if (disabled.has(JSON.stringify([profile.providerId, profile.accountId ?? null, profile.modelId, profile.baseUrl ?? null]))) return [];
-    if (!NotebookModelProfileIdSchema.safeParse(profile.id).success) return [];
-    if (profile.accountId && !models.accounts.some(account =>
-      account.accountId === profile.accountId && account.providerId === profile.providerId)) return [];
-    const spec = models.catalog?.find(item => item.providerId === profile.providerId && item.modelId === profile.modelId
-      && (!item.accountId || item.accountId === profile.accountId)
-      && (item.baseUrl ?? undefined) === (profile.baseUrl ?? undefined));
-    if (spec?.supportsTools === false || spec?.enabled === false) return [];
-    return [{ id: profile.id, label: `${spec?.displayName ?? profile.modelId} · ${profile.providerId} · ${profile.id}` }];
-  });
+  const options = new Map<string, ModelOption>();
+  const findSpec = (route: Route) => models.catalog?.find(item => routeKey(item) === routeKey(route))
+    ?? models.catalog?.find(item => !item.accountId && item.providerId === route.providerId
+      && item.modelId === route.modelId && item.baseUrl === route.baseUrl);
+  const add = (route: Route, profileId?: string) => {
+    const key = routeKey(route);
+    const spec = findSpec(route);
+    if (disabled.has(key) || spec?.supportsTools === false || spec?.enabled === false) return;
+    const account = models.accounts.find(item => item.accountId === route.accountId && item.providerId === route.providerId);
+    if (route.accountId && !account) return;
+    const existing = options.get(key);
+    if (existing) {
+      if (profileId) existing.profileIds.push(profileId);
+      return;
+    }
+    options.set(key, {
+      id: profileId ?? key,
+      label: `${spec?.displayName ?? route.modelId} · ${account?.label ?? route.providerId}`,
+      profileIds: profileId ? [profileId] : [],
+      route,
+    });
+  };
+  for (const profile of models.profiles) {
+    if (NotebookModelProfileIdSchema.safeParse(profile.id).success) add(profile, profile.id);
+  }
+  if (canActivate) {
+    for (const account of models.accounts) {
+      for (const model of models.catalog ?? []) {
+        if (model.providerId === account.providerId && (!model.accountId || model.accountId === account.accountId)) {
+          add({ providerId: model.providerId, modelId: model.modelId, accountId: account.accountId, baseUrl: model.baseUrl });
+        }
+      }
+    }
+  }
+  return [...options.values()];
+}
+
+async function resolveOption(config: HostConfigPort, option: ModelOption, preferred: string): Promise<string> {
+  const existing = option.profileIds.includes(preferred) ? preferred : option.profileIds[0];
+  const { providerId, accountId, modelId, baseUrl } = option.route;
+  if (!accountId || !config.activateModel) {
+    if (existing) return existing;
+    throw new Error("Model activation unavailable");
+  }
+  const key = routeKey(option.route);
+  let id = existing !== "default" ? existing : option.profileIds.find(value => value !== "default");
+  if (!id) {
+    const hash = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(key));
+    id = "catalog-" + Array.from(new Uint8Array(hash), byte => byte.toString(16).padStart(2, "0")).join("");
+  }
+  const input: HostModelInput = { id, providerId, accountId, modelId, baseUrl };
+  const result = await config.activateModel(input);
+  if (!result.profiles.some(profile => profile.id === id && routeKey(profile) === key)
+      || !available(result, true).some(candidate => routeKey(candidate.route) === key)) {
+    throw new Error("Model activation was not confirmed");
+  }
+  return id;
 }
 
 function storeChoice(models: NotebookModelSelection): void {
@@ -52,28 +104,59 @@ function useModelSelection(config?: HostConfigPort, current?: NotebookModelSelec
     return () => { live = false; };
   }, [config, retry]);
 
-  const options = models ? available(models) : [];
-  const selection = config && options.some(option => option.id === fast)
-    && (!split || options.some(option => option.id === slow)) ? { fast, slow: split ? slow : fast } : undefined;
+  const options = models && config ? available(models, Boolean(config.activateModel)) : [];
+  const optionFor = (value: string) => options.find(option => option.id === value || option.profileIds.includes(value));
+  const fastOption = optionFor(fast);
+  const slowOption = split ? optionFor(slow) : fastOption;
+  const selection = config && fastOption && slowOption ? { fast, slow: split ? slow : fast } : undefined;
+  const [pending, setPending] = useState(false);
+  const saving = useRef(false);
+  const connected = useRef(config);
+  useEffect(() => {
+    connected.current = config;
+    return () => { connected.current = undefined; };
+  }, [config]);
+  async function resolve(): Promise<NotebookModelSelection> {
+    if (!config || !selection || !fastOption || !slowOption || saving.current) throw new Error("Select an available model");
+    saving.current = true;
+    setPending(true);
+    try {
+      const resolvedFast = await resolveOption(config, fastOption, selection.fast);
+      if (connected.current !== config) throw new Error("Model connection changed");
+      const resolvedSlow = fastOption === slowOption ? resolvedFast : await resolveOption(config, slowOption, selection.slow);
+      if (connected.current !== config) throw new Error("Model connection changed");
+      // Keep a newly created route selectable without reloading the catalog or firing a model request.
+      for (const [requested, actual] of [[fastOption, resolvedFast], [slowOption, resolvedSlow]] as const) {
+        setModels(previous => previous && !previous.profiles.some(profile => profile.id === actual)
+          ? { ...previous, profiles: [...previous.profiles, { ...requested.route, id: actual }] } : previous);
+      }
+      setFast(resolvedFast);
+      setSlow(resolvedSlow);
+      return { fast: resolvedFast, slow: resolvedSlow };
+    } finally {
+      saving.current = false;
+      setPending(false);
+    }
+  }
   const toggleSplit = (checked: boolean) => {
     setSplit(checked);
     if (!slow) setSlow(fast);
   };
-  return { models, failed, options, selection, fast, setFast, slow, setSlow, split, toggleSplit,
+  return { models, failed, options, optionFor, selection, resolve, pending, fast, setFast, slow, setSlow, split, toggleSplit,
     retry: () => setRetry(value => value + 1) };
 }
 
 export function NotebookModelSettings({ config, zh }: { config?: HostConfigPort; zh: boolean }) {
   const t = (cn: string, en: string) => zh ? cn : en;
   const id = useId();
-  const { models, failed, options, selection, fast, setFast, slow, setSlow, split, toggleSplit, retry } = useModelSelection(config);
+  const { models, failed, options, optionFor, selection, resolve, pending, fast, setFast, slow, setSlow, split, toggleSplit, retry } = useModelSelection(config);
   const [saved, setSaved] = useState(previousChoice);
   const [saveFailed, setSaveFailed] = useState(false);
   const unchanged = selection && saved?.fast === selection.fast && saved?.slow === selection.slow;
   const select = (track: string, value: string, update: (id: string) => void) =>
-    <Select id={id + track} value={options.some(option => option.id === value) ? value : ""}
+    <Select id={id + track} disabled={pending} value={optionFor(value)?.id ?? ""}
       onChange={event => { setSaveFailed(false); update(event.currentTarget.value); }}>
-      <option value="" disabled>{t("选择已配置的模型", "Choose a configured model")}</option>
+      <option value="" disabled>{t("选择可用模型", "Choose an available model")}</option>
       {options.map(option => <option key={option.id} value={option.id}>{option.label}</option>)}
     </Select>;
   return <SettingsSection title={t("Notebook 模型", "Notebook models")}>
@@ -87,18 +170,18 @@ export function NotebookModelSettings({ config, zh }: { config?: HostConfigPort;
           description={t("请先在「设置 → 模型」添加已启用且支持工具调用的模型。", "Add an enabled model that supports tool calling in Settings → Models.")} />
         : <>
           <SettingsRow title={<label htmlFor={id + "fast"}>{split ? t("快校模型", "Proofreading model") : t("写作辅助模型", "Writing assistance model")}</label>}
-            description={t("从 Kernel 已配置的模型中选择。", "Choose a model already configured in Kernel.")}
+            description={t("从已连接账号的可用模型中选择。", "Choose an available model from your connected accounts.")}
             control={select("fast", fast, setFast)} />
           <SettingsRow title={<label htmlFor={id + "split"}>{t("为全文审阅单独选择模型", "Use a different model for full review")}</label>}
-            control={<Switch id={id + "split"} checked={split} onChange={() => { setSaveFailed(false); toggleSplit(!split); }} />} />
+            control={<Switch id={id + "split"} checked={split} disabled={pending} onChange={() => { setSaveFailed(false); toggleSplit(!split); }} />} />
           {split && <SettingsRow title={<label htmlFor={id + "slow"}>{t("全文审阅模型", "Full-review model")}</label>}
             control={select("slow", slow, setSlow)} />}
           <SettingsRow title={t("保存 Notebook 偏好", "Save Notebook preferences")}
             description={t("下次为笔记启用 AI 时会预选此设置。保存不会开启 AI、发送笔记或切换正在使用的模型。",
               "Notebook preselects this next time you enable AI. Saving doesn’t enable AI, send notes, or switch an active model.")}
-            control={<Button disabled={!selection || Boolean(unchanged)} onClick={() => {
+            control={<Button disabled={pending || !selection || Boolean(unchanged)} onClick={async () => {
               if (!selection) return;
-              try { storeChoice(selection); setSaved(selection); setSaveFailed(false); }
+              try { const resolved = await resolve(); storeChoice(resolved); setSaved(resolved); setSaveFailed(false); }
               catch { setSaveFailed(true); }
             }}>{unchanged ? t("已保存", "Saved") : t("保存", "Save")}</Button>} />
           {saveFailed && <SettingsRow title={<span role="alert">{t("无法保存模型偏好。", "Could not save model preferences.")}</span>} />}
@@ -117,16 +200,17 @@ export function NotebookModelSelectionPanel({ config, current, active, zh, onApp
   onDisable(): void;
 }) {
   const t = (cn: string, en: string) => zh ? cn : en;
-  const { models, failed, options, selection, fast, setFast, slow, setSlow, split, toggleSplit, retry } = useModelSelection(config, current);
+  const { models, failed, options, optionFor, selection, resolve, pending, fast, setFast, slow, setSlow, split, toggleSplit, retry } = useModelSelection(config, current);
+  const [applyFailed, setApplyFailed] = useState(false);
   const field = (label: string, value: string, change: (id: string) => void) => <label>
     {label}
-    <select value={options.some(option => option.id === value) ? value : ""} onChange={event => change(event.currentTarget.value)}>
-      <option value="" disabled>{t("选择已配置的模型", "Choose a configured model")}</option>
+    <select disabled={pending} value={optionFor(value)?.id ?? ""} onChange={event => change(event.currentTarget.value)}>
+      <option value="" disabled>{t("选择可用模型", "Choose an available model")}</option>
       {options.map(option => <option key={option.id} value={option.id}>{option.label}</option>)}
     </select>
   </label>;
   return <div className={styles.modelConsent} role="group" aria-label={t("启用模型辅助", "Enable model assistance")}
-    onKeyDown={event => { if (event.key === "Escape") onDismiss(); }}>
+    onKeyDown={event => { if (event.key === "Escape" && !pending) onDismiss(); }}>
     {config && <>
       {failed ? <p role="alert">{t("读取模型列表失败。", "Could not load models.")}{" "}
         <button type="button" className={styles.marginBtn} onClick={retry}>{t("重试", "Retry")}</button></p>
@@ -136,20 +220,23 @@ export function NotebookModelSelectionPanel({ config, current, active, zh, onApp
         {field(split ? t("快校模型", "Proofreading model") : t("模型", "Model"), fast, setFast)}
         <details open={split || undefined}>
           <summary>{t("高级", "Advanced")}</summary>
-          <label><input type="checkbox" checked={split} onChange={event => toggleSplit(event.currentTarget.checked)} />{t("为全文审阅单独选择模型", "Use a different model for full review")}</label>
+          <label><input type="checkbox" checked={split} disabled={pending} onChange={event => toggleSplit(event.currentTarget.checked)} />{t("为全文审阅单独选择模型", "Use a different model for full review")}</label>
           {split && field(t("全文审阅模型", "Full-review model"), slow, setSlow)}
         </details>
       </>}
     </>}
     <p>{t("快校会把已完成的段落和少量邻文发给所选模型；全文审阅可能发送整篇笔记。仅为当前笔记启用。", "Proofreading sends completed blocks and a little context to the selected model. Full review may send the entire note. Enabled for this note only.")}</p>
-    <button type="button" className={styles.marginBtn} disabled={Boolean(config && !selection)} onClick={() => {
-      if (config && !selection) return;
-      if (selection) {
-        try { storeChoice(selection); } catch { /* Optional preference. */ }
-      }
-      onApply(selection);
+    <button type="button" className={styles.marginBtn} disabled={pending || Boolean(config && !selection)} onClick={async () => {
+      if (!config) { onApply(); return; }
+      if (!selection) return;
+      setApplyFailed(false);
+      let resolved: NotebookModelSelection;
+      try { resolved = await resolve(); } catch { setApplyFailed(true); return; }
+      try { storeChoice(resolved); } catch { /* Optional preference. */ }
+      onApply(resolved);
     }}>{active ? t("确认切换", "Switch model") : t("同意并启用", "Allow and enable")}</button>
-    <button type="button" className={styles.marginBtn} onClick={onDismiss}>{t("取消", "Cancel")}</button>
-    {active && <button type="button" className={styles.marginBtn} onClick={onDisable}>{t("关闭 AI", "Turn off AI")}</button>}
+    {applyFailed && <p role="alert">{t("无法启用所选模型。请检查模型设置后重试。", "Could not activate the selected model. Check model settings and retry.")}</p>}
+    <button type="button" className={styles.marginBtn} disabled={pending} onClick={onDismiss}>{t("取消", "Cancel")}</button>
+    {active && <button type="button" className={styles.marginBtn} disabled={pending} onClick={onDisable}>{t("关闭 AI", "Turn off AI")}</button>}
   </div>;
 }

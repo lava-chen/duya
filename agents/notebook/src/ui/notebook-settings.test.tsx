@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 import React from "react";
+import { webcrypto } from "node:crypto";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import type { HostContext, HostModels } from "@duya/ui";
@@ -33,7 +34,7 @@ function fixture() {
 
 describe("Notebook model preferences", () => {
   beforeEach(() => localStorage.clear());
-  afterEach(() => { cleanup(); localStorage.clear(); });
+  afterEach(() => { cleanup(); localStorage.clear(); vi.unstubAllGlobals(); });
 
   it("saves the default fast/full review routes from settings and applies them only after note consent", async () => {
     const { host, createSession, openSession } = fixture();
@@ -45,7 +46,7 @@ describe("Notebook model preferences", () => {
     fireEvent.click(screen.getByRole("switch", { name: "为全文审阅单独选择模型" }));
     fireEvent.change(screen.getByRole("combobox", { name: "全文审阅模型" }), { target: { value: "review" } });
     fireEvent.click(screen.getByRole("button", { name: "保存" }));
-    expect(screen.getByRole<HTMLButtonElement>("button", { name: "已保存" }).disabled).toBe(true);
+    expect((await screen.findByRole<HTMLButtonElement>("button", { name: "已保存" })).disabled).toBe(true);
     expect(host.config?.saveModel).not.toHaveBeenCalled();
     expect(createSession).not.toHaveBeenCalled();
     settings.unmount();
@@ -70,6 +71,7 @@ describe("Notebook model preferences", () => {
     const settings = render(<NotebookSettings host={host} />);
     fireEvent.change(await screen.findByRole("combobox", { name: "写作辅助模型" }), { target: { value: "proof" } });
     fireEvent.click(screen.getByRole("button", { name: "保存" }));
+    await screen.findByRole("button", { name: "已保存" });
     settings.unmount();
     const again = render(<NotebookSettings host={host} />);
     expect((await screen.findByRole<HTMLSelectElement>("combobox", { name: "写作辅助模型" })).value).toBe("proof");
@@ -80,6 +82,39 @@ describe("Notebook model preferences", () => {
     }) } }} />);
     expect((await screen.findByRole<HTMLSelectElement>("combobox", { name: "写作辅助模型" })).value).toBe("");
     expect(screen.getByRole<HTMLButtonElement>("button", { name: "保存" }).disabled).toBe(true);
+  });
+
+  it("lists eligible catalog routes that have no profile and creates only the selected route", async () => {
+    vi.stubGlobal("crypto", webcrypto);
+    const { host, createSession } = fixture();
+    const original = await host.config!.models();
+    const models: HostModels = {
+      ...original,
+      profiles: [...original.profiles, { ...original.profiles[0]!, id: "proof-duplicate" }],
+      catalog: [...original.catalog!,
+        { providerId: "openai", accountId: "local", modelId: "new", displayName: "New model", supportsTools: true },
+        { providerId: "openai", accountId: "local", modelId: "off", enabled: false },
+        { providerId: "openai", accountId: "gone", modelId: "unavailable" },
+      ],
+    };
+    const activateModel = vi.fn<NonNullable<NonNullable<HostContext["config"]>["activateModel"]>>()
+      .mockRejectedValueOnce(new Error("model not accessible"))
+      .mockImplementation(async route => ({ ...models, profiles: [...models.profiles, route] }));
+    render(<NotebookSettings host={{ ...host, config: { ...host.config!, models: async () => models, activateModel } }} />);
+    const select = await screen.findByRole<HTMLSelectElement>("combobox", { name: "写作辅助模型" });
+    const options = within(select).getAllByRole<HTMLOptionElement>("option");
+    expect(options.map(option => option.textContent)).toEqual(["选择可用模型", "proof · Local account", "review · Local account", "New model · Local account"]);
+    fireEvent.change(select, { target: { value: options[3]!.value } });
+    expect(activateModel).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole("button", { name: "保存" }));
+    expect(await screen.findByRole("alert")).toBeTruthy();
+    expect(localStorage.getItem("duya.notebook.model-selection.v1")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "保存" }));
+    await screen.findByRole("button", { name: "已保存" });
+    expect(activateModel).toHaveBeenLastCalledWith({ id: expect.stringMatching(/^catalog-[a-f0-9]{64}$/), providerId: "openai", accountId: "local", modelId: "new", baseUrl: undefined });
+    expect(activateModel).toHaveBeenCalledTimes(2);
+    expect(localStorage.getItem("duya.notebook.model-selection.v1")).toContain("catalog-");
+    expect(createSession).not.toHaveBeenCalled();
   });
 
   it("reports missing or failed model discovery, and lets users retry without opening a session", async () => {
