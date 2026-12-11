@@ -277,7 +277,7 @@ export function NotebookModelSelectionPanel({ config, current, active, zh, onApp
         </details>
       </>}
     </>}
-    <p>{t("快校会发送已完成的段落和少量邻文；主动全文审阅可能发送整篇笔记。开启后，Notebook 中所有笔记库的 Markdown 都会沿用此设置，直到你关闭 AI。打开笔记本身不会发送内容。", "Proofreading sends completed blocks and a little context. A full review you request may send the entire note. This enables AI for Markdown notes across all vaults opened in Notebook until you turn it off. Opening a note alone sends no content.")}</p>
+    <p>{t("快校会发送已完成的段落和少量邻文；主动全文审阅或输入草稿指令可能发送整篇笔记。开启后，Notebook 中所有笔记库的 Markdown 都会沿用此设置，直到你关闭 AI。打开笔记本身不会发送内容。", "Proofreading sends completed blocks and a little context. Requesting a full review or typing a draft directive may send the entire note. This enables AI for Markdown notes across all vaults opened in Notebook until you turn it off. Opening a note alone sends no content.")}</p>
     {applyFailed && <p role="alert">{t("无法启用所选模型。请检查模型设置后重试。", "Could not activate the selected model. Check model settings and retry.")}</p>}
   </Dialog>;
 }

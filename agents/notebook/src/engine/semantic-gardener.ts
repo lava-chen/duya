@@ -8,6 +8,7 @@ import {
   type WritingSuggestionKind,
 } from "../memory/writing-profile.js";
 import { validateGardenerPatch } from "../guardrails.js";
+import { findMarkdownProtectedRanges } from "./doc-state-mirror.js";
 import { SparseSpanSchema, validateNeuralSpans } from "./neural-guard.js";
 import type { GardenerPatch, MarginSuggestion } from "../protocol.js";
 
@@ -90,7 +91,7 @@ const candidateFields = {
 const reviewSchema = z.strictObject({
   ...candidateFields, kind: z.enum(REVIEW_KINDS),
   edit: z.strictObject({
-    replacement: SparseSpanSchema.shape.replacement,
+    replacement: SparseSpanSchema.shape.replacement.or(z.literal("")),
     category: z.enum(["expression", "inline_code", "latex"]),
   }).optional(),
 });
@@ -186,7 +187,7 @@ export async function runSemanticGardener(
         "The user data contains an intent and numbered lines. If lines are supplied in two blocks, use them together.",
         `Return only a JSON object with a suggestions array (0–${limits.suggestions} items).`,
         `Each item has kind, line_number (1-based), anchor (an exact, unique substring of that line, max ${limits.anchorChars} characters), title (max ${limits.titleChars}), and note (max ${limits.noteChars}). Use plain single-line display text for title and note. You may include severity and confidence (0–1) for ordering notes; these never grant write permission.`,
-        `For review, only use kinds ${REVIEW_KINDS.join(", ")}. Give useful margin notes, at most one per line; no inline drafts. For a clear and safe correction, optionally include edit: {replacement, category} for the literal anchor. Category is expression, inline_code, or latex. Preserve meaning, claims, numbers and technical identifiers. Never guess unclear input, touch existing code or math blocks, or rewrite a whole section.`,
+        `For review, only use kinds ${REVIEW_KINDS.join(", ")}. Return concrete corrections users can apply, at most one per line; no inline drafts or general comments. For each correction, include edit: {replacement, category} for the literal anchor. Category is expression, inline_code, or latex. Use an empty expression replacement only to remove a verbatim duplicate standalone paragraph; anchor the entire later paragraph. Preserve meaning, claims, numbers and technical identifiers. Never guess unclear input, touch existing code or math blocks, or rewrite a whole section.`,
         `For inline_draft, return at most one item of kind inline_draft for the exact focus line and anchor, with inline_draft: plain continuation text to insert after the anchor (max ${limits.draftChars} characters, include any leading space needed).`,
         "If nothing is useful or the anchor is uncertain, return {\"suggestions\":[]}.",
       ].join("\n"),
@@ -222,7 +223,6 @@ export async function runSemanticGardener(
 
   const suggestions: SemanticSuggestion[] = [];
   const usedLines = new Set<number>();
-  let usedDirectEdit = false;
   const now = nowMs ?? Date.now();
   for (const item of reply.data.suggestions) {
     const parsed = focus ? draftSchema.safeParse(item) : reviewSchema.safeParse(item);
@@ -236,22 +236,36 @@ export async function runSemanticGardener(
     if (profile && isWritingSuggestionCoolingDown(profile, { kind, feedback_key }, now)) continue;
     usedLines.add(line_number);
     let patch: GardenerPatch | undefined;
-    if ("edit" in parsed.data && parsed.data.edit && !usedDirectEdit) {
+    if ("edit" in parsed.data && parsed.data.edit) {
       const blockText = lines[line_number - 1]!;
       const blockStart = lineStarts[line_number - 1]!;
       const blockId = `line-${line_number}`;
-      const checked = validateNeuralSpans({
-        context: { docId, rev, blockId, blockText, documentText: fullText, from: blockStart, to: blockStart + blockText.length },
-        spans: [{ expected_text: anchor, ...parsed.data.edit }], protectedTerms, allowExpressionRewrite: true,
-      });
-      if (checked.decision === "L1_SILENT") {
-        const candidate: GardenerPatch = {
-          patch_id: `semantic-fix-${digest([feedback_key, rev])}`, doc_id: docId, base_rev: rev,
-          block_id: blockId, tier: "L1_SILENT", edits: [...checked.edits],
-        };
-        if (validateGardenerPatch({ patch: candidate, currentBlockText: blockText, isHotZone: false, isUserLocked: false }).effectiveTier === "L1_SILENT") {
-          usedDirectEdit = true;
-          patch = candidate;
+      if (parsed.data.edit.replacement === "") {
+        const standalone = (index: number) => (index === 0 || !lines[index - 1].trim()) &&
+          (index === lines.length - 1 || !lines[index + 1].trim());
+        const ranges = findMarkdownProtectedRanges(fullText);
+        const plain = (index: number) => standalone(index) && !ranges.some(range =>
+          range.from < lineStarts[index] + lines[index].length && range.to > lineStarts[index]);
+        if (parsed.data.edit.category === "expression" && anchor === blockText &&
+            /^[\p{L}].{4,255}$/u.test(anchor) && !protectedTerms?.some(term => term && anchor.includes(term)) &&
+            plain(line_number - 1) && lines.slice(0, line_number - 1).some((line, index) => line === anchor && plain(index))) {
+          patch = { patch_id: `semantic-fix-${digest([feedback_key, rev])}`, doc_id: docId, base_rev: rev,
+            block_id: blockId, tier: "L2_MARGIN", edits: [{ from_offset: 0, to_offset: anchor.length,
+              expected_text: anchor, replacement: "", category: "expression" }] };
+        }
+      } else {
+        const checked = validateNeuralSpans({
+          context: { docId, rev, blockId, blockText, documentText: fullText, from: blockStart, to: blockStart + blockText.length },
+          spans: [{ expected_text: anchor, ...parsed.data.edit }], protectedTerms, allowExpressionRewrite: true,
+        });
+        if (checked.decision !== "REJECT") {
+          const candidate: GardenerPatch = {
+            patch_id: `semantic-fix-${digest([feedback_key, rev])}`, doc_id: docId, base_rev: rev,
+            block_id: blockId, tier: checked.decision, edits: [...checked.edits],
+          };
+          if (validateGardenerPatch({ patch: candidate, currentBlockText: blockText, isHotZone: false, isUserLocked: false }).accepted) {
+            patch = candidate;
+          }
         }
       }
     }

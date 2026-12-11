@@ -1,7 +1,7 @@
 import { NotebookSettings, shouldRestoreLastNote } from "./notebook-settings.js";
 import { inlineRewritesField, isInlineRewrite, showInlineRewrites } from "./inline-rewrites.js";
 import { notebookAuthoringControls } from "./authoring-controls.js";
-import { isBlockSelected, notebookParagraphKeys } from "./writing-blocks.js";
+import { notebookParagraphKeys } from "./writing-blocks.js";
 import { moveReviewCheckpoints, reviewChange } from "./review-checkpoint.js";
 import { richLivePreview } from "./rich-live-preview.js";
 import "katex/dist/katex.min.css";
@@ -29,10 +29,8 @@ import {
 import type { MarginSuggestion, NeuralAuditEvent, NotebookNote, WritingMemory } from "../protocol.js";
 import { NotebookModelSelectionPanel, rememberNotebookAiConsent, restoreNotebookAiConsent } from "./model-selection.js";
 import { notebookModelGrants, type NotebookModelSelection } from "../engine/notebook-model.js";
-import { FAST_AUDIT_TIMEOUT_MS, FAST_DEBOUNCE_MS, canReviewWholeNote, hasReviewBudget } from "../engine/review-policy.js";
-import { runTierZero } from "../engine/tier-zero.js";
+import { FAST_AUDIT_TIMEOUT_MS, FAST_DEBOUNCE_MS, canReviewWholeNote } from "../engine/review-policy.js";
 import {
-  applyGardenerPatchToView,
   createHotColdZonePlugin,
   correctionHistoryField,
   displayMathField,
@@ -45,7 +43,7 @@ import {
   type RevisionRecord,
   type ShimmerSpan,
 } from "./cm-live-preview.js";
-import { blockImeRule, personalImeRules, recordImeAcceptance } from "../memory/personal-ime.js";
+import { blockImeRule, recordImeAcceptance } from "../memory/personal-ime.js";
 import { findMarkdownProtectedRanges } from "../engine/doc-state-mirror.js";
 import { applyBlockEdits } from "../guardrails.js";
 import { acceptWritingSuggestion, dismissWritingSuggestion, isWritingSuggestionCoolingDown, promoteWritingPreference, REVIEW_KINDS, type WritingSuggestionKind } from "../memory/writing-profile.js";
@@ -159,7 +157,6 @@ export function NotebookView({ host }: { host: HostContext }) {
   const revision = useRef(0);
   const fastCheckpoints = useRef(new Map<number, string>());
   const lastSlowSnapshot = useRef("");
-  const lastFastApplied = useRef(new Map<number, string>());
   const dismissed = useRef(new Set<string>());
   const userLockedBlocksRef = useRef<Set<string>>(new Set());
   const memoryRef = useRef<WritingMemory>(memory);
@@ -301,7 +298,7 @@ export function NotebookView({ host }: { host: HostContext }) {
       let actors = modelActors.current.get(sessionClient);
       if (!actors) { actors = new Map<string, string>(); modelActors.current.set(sessionClient, actors); }
       const previousActor = actors.get(key);
-      const assistTitle = modelSelection ? "Notebook writing assistance (direct edits v2)" : "Notebook writing assistance";
+      const assistTitle = "Notebook writing assistance (inline review v3)";
       const existing = sessions.find(s => s.protocol === "duya.notebook/v1" &&
         s.title === assistTitle && (s.actorId === previousActor || !modelSelection) &&
         !["STOPPING", "FAILED", "TERMINATED"].includes(s.status));
@@ -344,19 +341,12 @@ export function NotebookView({ host }: { host: HostContext }) {
                 lastSlowSnapshot.current = event.snapshot;
                 setLastReviewedRevision(event.rev);
               }
-              const current = result.suggestions.filter(item => item.doc_id === noteId && item.base_rev === event.rev);
-              const direct = current.find(item => item.patch?.tier === "L1_SILENT");
-              if (direct?.patch && direct.line_number <= view.state.doc.lines) {
-                const line = view.state.doc.line(direct.line_number);
-                const blocked = findMarkdownProtectedRanges(event.snapshot).some(range => direct.patch!.edits.some(edit =>
-                  range.from < line.from + edit.to_offset && range.to > line.from + edit.from_offset));
-                if (!blocked && applyGardenerPatchToView({ view, patch: direct.patch, blockStartAtBaseRev: line.from,
-                  blockEndAtBaseRev: line.to, revHistory: revHistoryRef.current, userLockedBlocks: userLockedBlocksRef.current }).applied) {
-                  // Other suggestions were computed on the previous revision.
-                  return;
-                }
-              }
-              addSuggestions(current);
+              addSuggestions(result.suggestions.flatMap(item => {
+                if (item.doc_id !== noteId || item.base_rev !== event.rev || (!item.patch && !item.draft) ||
+                    item.line_number < 1 || item.line_number > view.state.doc.lines) return [];
+                const line = view.state.doc.line(item.line_number);
+                return [{ ...item, anchor: line.text, ...(item.patch && { patch: { ...item.patch, tier: "L2_MARGIN" as const } }) }];
+              }));
             });
             continue;
           }
@@ -371,22 +361,13 @@ export function NotebookView({ host }: { host: HostContext }) {
             const patch = result.patch;
             const id = `line-${block.firstLine}`;
             const rev = revision.current;
-            const currentProtectedRanges = patch ? findMarkdownProtectedRanges(view.state.doc.toString()) : [];
-            if (patch?.tier === "L1_SILENT" && patch.doc_id === noteId && patch.base_rev === event.rev &&
-                patch.block_id === `line-${event.line}` &&
-                !patch.edits.some(edit => currentProtectedRanges.some(range =>
-                  range.from < block.from + edit.to_offset && range.to > block.from + edit.from_offset))) {
-              const applied = applyGardenerPatchToView({ view, patch: { ...patch, block_id: id, base_rev: rev }, blockStartAtBaseRev: block.from,
-                blockEndAtBaseRev: block.to, revHistory: revHistoryRef.current, userLockedBlocks: userLockedBlocksRef.current });
-              if (applied.applied) lastFastApplied.current.set(block.firstLine, view.state.doc.line(block.firstLine).text);
-              else if (isBlockSelected(view.state, block)) {
-                addSuggestions(patch.edits.filter(edit => edit.expected_text && edit.replacement).map((edit, index) => ({
-                  suggestion_id: `${patch.patch_id}-${index}`, doc_id: noteId, base_rev: rev, block_id: id,
-                  line_number: block.firstLine, line_end: block.lastLine, title: edit.expected_text, note: edit.replacement,
-                  anchor: expected, category: edit.category,
-                  patch: { ...patch, patch_id: `${patch.patch_id}-${index}`, block_id: id, base_rev: rev, tier: "L2_MARGIN" as const, edits: [edit] },
-                })));
-              }
+            if (patch && patch.doc_id === noteId && patch.base_rev === event.rev && patch.block_id === `line-${event.line}`) {
+              addSuggestions([{
+                suggestion_id: patch.patch_id, doc_id: noteId, base_rev: rev, block_id: id,
+                line_number: block.firstLine, line_end: block.lastLine, title: patch.edits[0].expected_text,
+                note: patch.edits[0].replacement, anchor: expected, category: patch.edits[0].category,
+                patch: { ...patch, block_id: id, base_rev: rev, tier: "L2_MARGIN" },
+              }]);
             }
             addSuggestions(result.suggestions.filter(item => item.doc_id === noteId && item.base_rev === event.rev &&
               item.anchor === expected && item.block_id === `line-${event.line}`).map(item => ({
@@ -463,7 +444,7 @@ export function NotebookView({ host }: { host: HostContext }) {
     }, FAST_DEBOUNCE_MS);
   };
 
-  const applyPatchOrLocal = useCallback((payload: BlockSettlePayload, docId: string) => {
+  const queueFastReview = useCallback((payload: BlockSettlePayload, docId: string) => {
     const view = viewRef.current;
     if (!view) return;
     afterComposition(view, () => {
@@ -471,13 +452,8 @@ export function NotebookView({ host }: { host: HostContext }) {
         revision.current, revHistoryRef.current, true);
       const blockId = block && `line-${block.firstLine}`;
       if (!block || !blockId || userLockedBlocksRef.current.has(blockId)) return;
-      const patch = modelStateRef.current === "ready" && handleRef.current ? undefined : runTierZero({ docId, rev: revision.current, blockId, targetText: payload.targetText,
-        protectedTerms: memoryRef.current.protected_terms, personalIme: personalImeRules(personalIme.current) }, view.state.doc.toString(), block.from);
-      if (patch) applyGardenerPatchToView({ view, patch, blockStartAtBaseRev: block.from, blockEndAtBaseRev: block.to,
-        revHistory: revHistoryRef.current, userLockedBlocks: userLockedBlocksRef.current });
       if (!handleRef.current) return;
-      const target = view.state.doc.sliceString(view.state.doc.line(block.firstLine).from, view.state.doc.line(block.lastLine).to);
-      if (block.firstLine === block.lastLine && lastFastApplied.current.get(block.firstLine) === target) return;
+      const target = payload.targetText;
       const rev = revision.current;
       // A burst of completed blocks must not cancel the prior request while the author keeps typing.
       const queued = fastQueue.current.filter(item => item.view === view && (item.from !== block.from || item.expected !== target));
@@ -493,7 +469,7 @@ export function NotebookView({ host }: { host: HostContext }) {
     afterComposition(view, () => {
       if (capturedRev !== revision.current) return;
       const text = view.state.doc.toString();
-      const shouldReview = canReviewWholeNote(text) && (manual || hasReviewBudget(lastSlowSnapshot.current, text));
+      const shouldReview = canReviewWholeNote(text) && (manual || (lastSlowSnapshot.current !== text && /(?:^|\n)\s*(?:\/\/ai|\?\?)\s+\S/.test(text)));
       if (modelStateRef.current === "ready" && handleRef.current) {
         if (shouldReview) requestAudit("slow", docId, 1);
         return;
@@ -513,7 +489,6 @@ export function NotebookView({ host }: { host: HostContext }) {
     revHistoryRef.current = [];
     userLockedBlocksRef.current.clear();
     revision.current = 0;
-    lastFastApplied.current.clear();
     fastCheckpoints.current.clear();
     lastSlowSnapshot.current = activeNote.content;
     setHoveredEdit(null);
@@ -535,7 +510,7 @@ export function NotebookView({ host }: { host: HostContext }) {
         setMarginSuggestions(previous => previous.flatMap(item => {
           if (item.base_rev === rev) return [item];
           // A sparse correction can survive edits to other paragraphs; a whole-note review cannot.
-          if (!currentState || item.base_rev !== rev - 1 || !item.patch || !item.anchor ||
+          if (!currentState || item.base_rev !== rev - 1 || !item.patch || !item.anchor || item.patch.patch_id.startsWith("semantic-") ||
               item.line_number < 1 || item.line_number > previousDoc.lines) return [];
           const from = previousDoc.line(item.line_number).from;
           const block = rebaseWritingBlock(currentState, from, item.anchor, rev - 1, rev, [{ rev, changes }]);
@@ -557,7 +532,7 @@ export function NotebookView({ host }: { host: HostContext }) {
         }
       },
       onBlockSettled(payload) {
-        applyPatchOrLocal(payload, noteId);
+        queueFastReview(payload, noteId);
       },
       onDocIdle() {
         runSlowTrackOrLocal(noteId);
@@ -1216,7 +1191,7 @@ export function NotebookView({ host }: { host: HostContext }) {
 
   const acceptMarginSuggestion = (item: MarginSuggestion) => {
     const view = viewRef.current;
-    if (view?.composing || view?.compositionStarted || view?.state.readOnly) return;
+    if (view?.composing || view?.compositionStarted || view?.state.readOnly || !modelEnabled) return;
     if (!view || item.doc_id !== noteId || revision.current !== item.base_rev || item.line_number > view.state.doc.lines) {
       removeSuggestion(item);
       return;
@@ -1237,7 +1212,7 @@ export function NotebookView({ host }: { host: HostContext }) {
           view.dispatch({ changes: { from: line.from, to: line.to, insert: draft }, annotations: isolateHistory.of("full") });
           appliedEdit = true;
         }
-      } else if (item.patch?.tier === "L2_MARGIN" && item.patch.doc_id === noteId &&
+      } else if (item.patch?.tier === "L2_MARGIN" && !userLockedBlocksRef.current.has(item.block_id) && item.patch.doc_id === noteId &&
           item.patch.base_rev === item.base_rev && item.patch.block_id === `line-${line.number}` &&
           !item.patch.edits.some(edit => protectedRanges.some(range => range.from < line.from + edit.to_offset && range.to > line.from + edit.from_offset) ||
               memoryRef.current.protected_terms.some(term => term && anchor.indexOf(term, Math.max(0, edit.from_offset - term.length + 1)) >= 0 &&
@@ -1249,7 +1224,9 @@ export function NotebookView({ host }: { host: HostContext }) {
             annotations: [gardenerOrigin.of("duya-gardener"), isolateHistory.of("full"), Transaction.userEvent.of("input.rewrite")],
           });
           appliedEdit = true;
-          if (item.category === "expression") fastCheckpoints.current.set(line.from, applied.text);
+          if (line.from === rebaseWritingBlock(view.state, line.from, applied.text, revision.current, revision.current, [], true)?.from) {
+            fastCheckpoints.current.set(line.from, applied.text);
+          }
           if (item.category === "ime") {
             for (const edit of item.patch.edits) {
               const key = JSON.stringify([item.doc_id, item.block_id, line.text.slice(0, 120)]);
@@ -1279,6 +1256,7 @@ export function NotebookView({ host }: { host: HostContext }) {
     item => { rewriteActions.current.dismiss(item); view.focus(); });
   }, [marginSuggestions, modelEnabled, reading, noteId, zh]);
 
+  const inlineCount = marginSuggestions.filter(isInlineRewrite).length;
   const marginNotes = marginSuggestions.filter(item => !isInlineRewrite(item));
   const jumpToMarginNote = (item: MarginSuggestion) => {
     const view = viewRef.current;
@@ -1295,7 +1273,7 @@ export function NotebookView({ host }: { host: HostContext }) {
 
   const currentCanReview = canReviewWholeNote(activeNote?.content ?? "");
   const reviewHint = modelState === "unavailable"
-    ? (zh ? "模型暂不可用，本地规则仍在运行。" : "The model is unavailable. Local rules still work.")
+    ? (zh ? "模型暂不可用，正文不会被自动修改。" : "The model is unavailable. The document will not be changed.")
     : !currentCanReview
       ? (zh ? "全文检查只支持 16,000 字符、400 行以内的笔记。" : "Full-note review supports up to 16,000 characters and 400 lines.")
       : trackStatus === "slow_track" ? (zh ? "正在检查…" : "Reviewing…")
@@ -1304,7 +1282,7 @@ export function NotebookView({ host }: { host: HostContext }) {
 
   const statusLabel =
     modelEnabled && modelState === "connecting" ? (zh ? "连接中" : "Connecting")
-      : modelEnabled && modelState === "unavailable" ? (zh ? "仅本地规则" : "Local rules only")
+      : modelEnabled && modelState === "unavailable" ? (zh ? "模型暂不可用" : "Model unavailable")
       : trackStatus === "fast_track"
       ? zh
         ? "整理段落"
@@ -1439,7 +1417,7 @@ export function NotebookView({ host }: { host: HostContext }) {
                 onClick={() => { setShowMoreSuggestions(false); setCorrectionsOpen(false); setMarginOpen(v => !v); }}
               >
                 <ListChecks size={14} />
-                {marginNotes.length > 0 && <span>{marginNotes.length}</span>}
+                {marginSuggestions.length > 0 && <span>{marginSuggestions.length}</span>}
               </button>
             )}</>}
           </div>
@@ -1676,7 +1654,8 @@ export function NotebookView({ host }: { host: HostContext }) {
             {modelEnabled && <button type="button" className={styles.marginBtn}
               disabled={!currentCanReview || !handleRef.current || trackStatus === "slow_track"}
               onClick={() => runSlowTrackOrLocal(activeNote.id, true)}>{zh ? "检查全文" : "Review this note"}</button>}
-            {!marginNotes.length && <p className={styles.marginCardNote} role="status">{reviewHint}</p>}
+            {!marginNotes.length && <p className={styles.marginCardNote} role="status">{inlineCount && !reading
+              ? (zh ? "修改已标在正文中，点「应用」即可替换。" : "Edits are marked in the editor. Select Apply to replace the text.") : reviewHint}</p>}
             {(showMoreSuggestions ? marginNotes : marginNotes.slice(0, 2)).map((item) => (
               <div key={item.suggestion_id} className={styles.marginCard}>
                 <div className={styles.marginCardTitle}>

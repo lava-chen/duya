@@ -51,6 +51,20 @@ describe("runSemanticGardener", () => {
   });
 
 
+  it("can propose removing a verbatim duplicate paragraph, not a unique or protected one", async () => {
+    const anchor = "This is a duplicate paragraph.";
+    const request = reply({ ...valid, line_number: 3, anchor, edit: { replacement: "", category: "expression" } });
+    const fullText = `${anchor}\n\n${anchor}`;
+    const [duplicate] = await run(request, { ...snapshot, fullText });
+    expect(duplicate.patch).toMatchObject({ tier: "L2_MARGIN", edits: [
+      { expected_text: anchor, replacement: "", from_offset: 0, to_offset: anchor.length },
+    ] });
+    const [unique] = await run(request, { ...snapshot, fullText: `Different context.\n\n${anchor}` });
+    expect(unique.patch).toBeUndefined();
+    const [protectedNote] = await run(request, { ...snapshot, fullText, protectedTerms: ["duplicate"] });
+    expect(protectedNote.patch).toBeUndefined();
+  });
+
   it("passes untrusted document lines as data with the injected signal and returns revision-bound L2 only", async () => {
     const request = vi.fn(reply(valid));
     const controller = new AbortController();

@@ -71,7 +71,7 @@ describe("NotebookView UI & CodeMirror harness", () => {
     expect(sidebarMount.childElementCount).toBe(0);
   });
 
-  it("runs Tier 0 after Enter without opening any model session", async () => {
+  it("does not rewrite the document or contact a model when AI is off", async () => {
     localStorage.clear();
     const list = vi.fn(async () => []);
     const host = createMockHost();
@@ -80,7 +80,7 @@ describe("NotebookView UI & CodeMirror harness", () => {
     } as unknown as HostContext["sessions"] }} />);
     const view = EditorView.findFromDOM(container.querySelector(".cm-editor") as HTMLElement)!;
     await typeAndEnter(view, "调用API进行文本处理");
-    expect(view.state.doc.toString()).toBe("调用 API 进行文本处理\n");
+    expect(view.state.doc.toString()).toBe("调用API进行文本处理\n");
     expect(list).not.toHaveBeenCalled();
     unmount();
   });
@@ -141,6 +141,7 @@ describe("NotebookView UI & CodeMirror harness", () => {
     });
     await waitFor(() => expect(send).toHaveBeenCalledWith(expect.objectContaining({ type: "editor.audit", tier: "fast",
       line: 1, line_end: 2 })), { timeout: 1600 });
+    await waitFor(() => expect(send).toHaveBeenCalled());
     const event = send.mock.calls[0][0] as NeuralAuditEvent;
     await act(async () => {
       editor.dispatch({ changes: { from: editor.state.doc.length, insert: "新的段落" }, selection: { anchor: editor.state.doc.length + 4 } });
@@ -151,13 +152,10 @@ describe("NotebookView UI & CodeMirror harness", () => {
       } }];
       notify();
     });
+    expect(editor.state.doc.toString()).toBe("开始讲解\nUse x^2 here\n\n新的段落");
+    fireEvent.click(await screen.findByRole("button", { name: "应用" }));
     expect(editor.state.doc.toString()).toBe("开始讲解\nUse $x^2$ here\n\n新的段落");
     expect(editor.state.doc.lineAt(editor.state.selection.main.head).text).toBe("新的段落");
-    const marks: string[] = [];
-    editor.state.field(shimmerField).between(0, editor.state.doc.length, (from, to) => {
-      marks.push(editor.state.doc.sliceString(from, to));
-    });
-    expect(marks).toEqual(["$x^2$"]);
     unmount();
   });
 
@@ -332,7 +330,7 @@ it.each(["accept", "dismiss", "stale"] as const)("reviews the checkpoint delta a
     expect(view.dom).toContainElement(rewrite);
     expect(rewrite).toHaveTextContent(rewritten);
     expect(screen.getByRole("button", { name: "页边建议" })).toHaveAttribute("aria-expanded", "false");
-    const apply = screen.getByRole("button", { name: "采用改写" });
+    const apply = screen.getByRole("button", { name: "应用" });
     if (action === "stale") {
       await type(initial.length, initial.length + 1, "旧");
       expect(screen.queryByRole("group", { name: "行内改写建议" })).not.toBeInTheDocument();
@@ -352,6 +350,51 @@ it.each(["accept", "dismiss", "stale"] as const)("reviews the checkpoint delta a
     expect(screen.queryByRole("group", { name: "行内改写建议" })).not.toBeInTheDocument();
     await act(async () => { expect(undo(view)).toBe(true); });
     expect(view.state.doc.toString()).toBe(initial + added);
+  } finally { unmount(); }
+});
+
+it("shows explicit full-review replacements in the document without applying them", async () => {
+  localStorage.clear();
+  let notify = () => {};
+  let results: NeuralAuditResult[] = [];
+  const send = vi.fn(async (_message: unknown) => {});
+  const host = createMockHost();
+  const { container, unmount } = render(<NotebookView host={{ ...host, canCreateLocalSessions: true, sessions: {
+    withPresentation: () => ({ listSessionSummaries: async () => [], createSession: async () => ({ actor_id: "notebook" }),
+      openSession: async () => ({ send, close: async () => {}, store: { getSnapshot: () => ({ auditResults: results }),
+        subscribe: (callback: () => void) => { notify = callback; return () => {}; },
+      } }),
+    }),
+  } as unknown as HostContext["sessions"] }} />);
+  try {
+    fireEvent.click(screen.getByRole("button", { name: "启用 AI" }));
+    fireEvent.click(screen.getByRole("button", { name: "同意并启用" }));
+    await waitFor(() => expect(screen.getByText("就绪")).toBeVisible());
+    const view = EditorView.findFromDOM(container.querySelector(".cm-editor") as HTMLElement)!;
+    const duplicate = "不要重复写这一段内容";
+    const original = `${duplicate}\n\n${duplicate}`;
+    await act(async () => { view.dispatch({ changes: { from: 0, to: view.state.doc.length, insert: original } }); });
+    fireEvent.click(screen.getByRole("button", { name: "页边建议" }));
+    fireEvent.click(screen.getByRole("button", { name: "检查全文" }));
+    await waitFor(() => expect(send).toHaveBeenCalled());
+    const event = send.mock.calls[0][0] as NeuralAuditEvent;
+    expect(event.tier).toBe("slow");
+    await act(async () => {
+      const patch = { patch_id: "semantic-fix-duplicate", doc_id: event.doc_id, base_rev: event.rev, block_id: "line-3",
+        tier: "L2_MARGIN" as const, edits: [{ from_offset: 0, to_offset: duplicate.length, expected_text: duplicate,
+          replacement: "", category: "expression" as const }] };
+      results = [{ request_id: event.request_id, suggestions: [{ suggestion_id: "duplicate", doc_id: event.doc_id,
+        base_rev: event.rev, block_id: "line-3", line_number: 3, anchor: duplicate, title: "内容重复",
+        note: "删除重复段落", category: "consistency", patch }] }];
+      notify();
+    });
+    expect(view.state.doc.toString()).toBe(original);
+    const inline = await screen.findByRole("group", { name: "行内改写建议" });
+    expect(inline).toHaveTextContent("删除此处");
+    fireEvent.click(within(inline).getByRole("button", { name: "应用" }));
+    expect(view.state.doc.toString()).toBe(duplicate + "\n\n");
+    await act(async () => { expect(undo(view)).toBe(true); });
+    expect(view.state.doc.toString()).toBe(original);
   } finally { unmount(); }
 });
 

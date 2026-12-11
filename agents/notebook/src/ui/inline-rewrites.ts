@@ -6,7 +6,7 @@ import styles from "./notebook.module.css";
 type Rewrite = MarginSuggestion & { patch: NonNullable<MarginSuggestion["patch"]> };
 
 export function isInlineRewrite(item: MarginSuggestion): item is Rewrite {
-  return item.category === "expression" && item.patch?.tier === "L2_MARGIN" && item.patch.edits.length > 0;
+  return item.patch?.tier === "L2_MARGIN" && item.patch.edits.length > 0;
 }
 
 class RewriteWidget extends WidgetType {
@@ -44,7 +44,7 @@ class RewriteWidget extends WidgetType {
     const actions = doc.createElement("div");
     actions.className = styles.inlineRewriteActions;
     for (const [label, run] of [
-      [this.zh ? "采用改写" : "Use rewrite", this.accept],
+      [this.zh ? "应用" : "Apply", this.accept],
       [this.zh ? "忽略" : "Dismiss", this.dismiss],
     ] as const) {
       const button = doc.createElement("button");
