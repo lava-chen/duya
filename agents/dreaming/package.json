@@ -28,7 +28,8 @@
     "./redact": "./dist/redact.mjs",
     "./auto-scheduler": "./dist/auto/scheduler.mjs",
     "./auto-policy": "./dist/auto/policy.mjs",
-    "./reflect-runtime": "./dist/runtime/reflect.mjs"
+    "./reflect-runtime": "./dist/runtime/reflect.mjs",
+    "./session-evidence": "./dist/host/session-evidence.mjs"
   },
   "scripts": {
     "build": "tsc -p tsconfig.build.json && esbuild src/kernel-worker.mts --bundle --platform=node --target=node22 --format=esm --minify --outfile=dist/kernel-worker.bundle.mjs && esbuild src/runtime/reflect-worker.mts --bundle --platform=node --target=node22 --format=esm --minify --outfile=dist/reflect-worker.bundle.mjs"

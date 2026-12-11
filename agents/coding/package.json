@@ -68,6 +68,10 @@
     "./isolation": {
       "types": "./dist/isolation.d.ts",
       "import": "./dist/isolation.js"
+    },
+    "./session-evidence": {
+      "types": "./dist/engine/evidence/session.d.ts",
+      "import": "./dist/engine/evidence/session.js"
     }
   },
   "scripts": {
