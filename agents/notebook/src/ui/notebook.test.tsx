@@ -2,7 +2,7 @@
 import "@testing-library/jest-dom/vitest";
 import React from "react";
 import { describe, expect, it, vi } from "vitest";
-import { act, render, screen, fireEvent, waitFor } from "@testing-library/react";
+import { act, render, screen, fireEvent, waitFor, within } from "@testing-library/react";
 import { EditorState } from "@codemirror/state";
 import { EditorView } from "@codemirror/view";
 import { history, undo } from "@codemirror/commands";
@@ -10,6 +10,12 @@ import type { HostContext } from "@duya/ui";
 import { NotebookView } from "./index.js";
 import { applyGardenerPatchToView, createHotColdZonePlugin, shimmerField } from "./cm-live-preview.js";
 import type { NeuralAuditEvent, NeuralAuditResult, GardenerPatch } from "../protocol.js";
+for (const [method, open] of [["showModal", true], ["close", false]] as const) {
+  if (!HTMLDialogElement.prototype[method]) Object.defineProperty(HTMLDialogElement.prototype, method, {
+    configurable: true, value(this: HTMLDialogElement) { this.open = open; },
+  });
+}
+
 
 function createMockHost(): HostContext {
   return {
@@ -99,6 +105,7 @@ describe("NotebookView UI & CodeMirror harness", () => {
       snapshot: "调用 API 进行文本处理\n", rev: 3, line: 1 })), { timeout: 1500 });
     const sent = send.mock.calls[0][0] as NeuralAuditEvent;
     fireEvent.click(screen.getByRole("button", { name: "关闭 AI" }));
+    fireEvent.click(within(screen.getByRole("dialog")).getByRole("button", { name: "关闭 AI" }));
     expect(send).toHaveBeenCalledWith({ type: "editor.cancel_audit", request_id: sent.request_id });
     unmount();
   });

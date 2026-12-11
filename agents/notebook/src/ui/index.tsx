@@ -27,7 +27,7 @@ import {
   type NotebookSessionProjection,
 } from "../presentation.js";
 import type { MarginSuggestion, NeuralAuditEvent, NotebookNote, WritingMemory } from "../protocol.js";
-import { NotebookModelSelectionPanel } from "./model-selection.js";
+import { NotebookModelSelectionPanel, rememberNoteModelConsent, restoreNoteModelConsent } from "./model-selection.js";
 import { notebookModelGrants, type NotebookModelSelection } from "../engine/notebook-model.js";
 import { FAST_AUDIT_TIMEOUT_MS, FAST_DEBOUNCE_MS, canReviewWholeNote, hasReviewBudget } from "../engine/review-policy.js";
 import { runTierZero } from "../engine/tier-zero.js";
@@ -266,7 +266,22 @@ export function NotebookView({ host }: { host: HostContext }) {
   }, []);
 
   const noteId = activeNote?.id;
-  const modelEnabled = Boolean(noteId && modelDocId === noteId && consentedClient === sessionClient);
+  const noteScope = vault && activeNote?.path ? JSON.stringify([vault.actorId, activeNote.path]) : undefined;
+  const modelScope = noteScope ?? noteId;
+  const modelPickerConfig = host.canCreateLocalSessions ? host.config : undefined;
+  const modelEnabled = Boolean(modelScope && modelDocId === modelScope && consentedClient === sessionClient);
+  useEffect(() => {
+    if (!noteScope || !modelPickerConfig || confirmModel || modelEnabled) return;
+    let live = true;
+    // A remembered consent may restore the same route, but opening the note itself sends no text.
+    void restoreNoteModelConsent(modelPickerConfig, noteScope, () => live).then(restored => {
+      if (!live || !restored) return;
+      setModelSelection(restored);
+      setConsentedClient(sessionClient);
+      setModelDocId(noteScope);
+    }).catch(() => { /* Disconnected or changed models require a fresh choice. */ });
+    return () => { live = false; };
+  }, [noteScope, modelPickerConfig, sessionClient, confirmModel, modelEnabled]);
   const noteTitle = useRef("");
   noteTitle.current = activeNote?.title ?? "";
 
@@ -1211,10 +1226,10 @@ export function NotebookView({ host }: { host: HostContext }) {
       ? activeSaveFailed ? (zh ? "保存失败" : "Save failed") : (zh ? "有未保存改动" : "Unsaved changes")
       : (zh ? "已保存" : "Saved"));
   const readingLabel = reading ? (zh ? "编辑" : "Edit") : (zh ? "阅读预览" : "Reading view");
-  const modelPickerConfig = host.canCreateLocalSessions ? host.config : undefined;
   const modelToggleLabel = modelPickerConfig ? (zh ? "Notebook 模型" : "Notebook model")
     : modelEnabled ? (zh ? "关闭 AI" : "Turn off AI") : (zh ? "启用 AI" : "Enable AI");
   const disableModel = () => {
+    if (noteScope) rememberNoteModelConsent(noteScope);
     cancelAudits();
     handleRef.current = null;
     setModelDocId(undefined);
@@ -1272,13 +1287,15 @@ export function NotebookView({ host }: { host: HostContext }) {
               }}>
               {reading ? <Pencil size={15} /> : <BookOpen size={15} />}
             </button>}
-            {activeNote && <><button type="button" className={styles.iconBtn} aria-pressed={modelEnabled} aria-label={modelToggleLabel} aria-expanded={confirmModel} title={modelSelection && modelEnabled ? `${modelToggleLabel} · ${modelSelection.fast}` : modelToggleLabel}
-              onClick={() => {
-                if (modelEnabled && !modelPickerConfig) disableModel();
-                else setConfirmModel(value => !value);
-              }}>
-              <Sparkles size={15} />
-            </button>
+            {activeNote && <><Button className={styles.aiTrigger} aria-pressed={modelEnabled}
+              aria-label={modelToggleLabel} aria-haspopup="dialog" aria-expanded={confirmModel}
+              title={modelEnabled ? (zh ? "AI 已开启" : "AI on") : (zh ? "AI 未开启" : "AI off")}
+              onClick={() => setConfirmModel(true)}>
+              <Sparkles size={15} aria-hidden="true" /><span>AI</span>
+              <span className={styles.aiTriggerState} aria-hidden="true">
+                {modelEnabled ? (zh ? "开启" : "On") : (zh ? "关闭" : "Off")}
+              </span>
+            </Button>
             {(legacy || modelEnabled) && <div className={styles.ambientStatus} title={modelState === "unavailable"
               ? (zh ? "检查所选模型与 Kernel 的模型服务" : "Check the selected model and the Kernel model provider")
               : statusLabel}>
@@ -1401,7 +1418,8 @@ export function NotebookView({ host }: { host: HostContext }) {
 
         {confirmModel && noteId && <NotebookModelSelectionPanel key={noteId} config={modelPickerConfig}
           current={modelEnabled ? modelSelection : undefined} active={modelEnabled} zh={zh} onDisable={disableModel}
-          onDismiss={() => setConfirmModel(false)} onApply={models => {
+          onDismiss={() => setConfirmModel(false)} onApply={(models, consent) => {
+            if (noteScope && consent) rememberNoteModelConsent(noteScope, consent);
             setConfirmModel(false);
             if (modelEnabled && models?.fast === modelSelection?.fast && models?.slow === modelSelection?.slow) return;
             cancelAudits();
@@ -1409,11 +1427,13 @@ export function NotebookView({ host }: { host: HostContext }) {
             setMarginSuggestions([]);
             setModelSelection(models);
             setConsentedClient(sessionClient);
-            setModelDocId(noteId);
+            setModelDocId(modelScope);
           }} />}
 
         {vaultChooser && <Dialog title={zh ? "最近打开的笔记库" : "Recent vaults"} onClose={() => setVaultChooser(false)}
-          trailing={<Button onClick={() => setVaultChooser(false)} aria-label={zh ? "关闭" : "Close"}><X size={16} /></Button>}>
+          closeLabel={zh ? "关闭" : "Close"} footer={<Button onClick={() => { setVaultChooser(false); void openVault(); }}>
+            <FolderOpen size={16} aria-hidden="true" />{zh ? "打开新文件夹…" : "Open new folder…"}
+          </Button>}>
           <ul className={styles.recentVaults}>
             {vaultHistory.map(entry => <li key={entry.folder}>
               <Button title={entry.folder} onClick={() => { setVaultChooser(false); void openVault(entry); }}>
@@ -1424,9 +1444,6 @@ export function NotebookView({ host }: { host: HostContext }) {
               </Button>
             </li>)}
           </ul>
-          <Button onClick={() => { setVaultChooser(false); void openVault(); }}>
-            <FolderOpen size={16} aria-hidden="true" />{zh ? "打开新文件夹…" : "Open new folder…"}
-          </Button>
         </Dialog>}
 
         {!activeNote && !legacy && <div className={styles.emptyCanvas}>

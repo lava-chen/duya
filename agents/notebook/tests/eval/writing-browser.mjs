@@ -182,7 +182,9 @@ try {
     // A synthetic model reply arrives while IME owns the next block.
     await page.getByRole("tab", { name: "Reference", exact: true }).click();
     await button("Notebook 模型").click();
-    const model = page.getByRole("combobox", { name: "模型", exact: true });
+    const aiDialog = page.getByRole("dialog", { name: "Notebook AI" });
+    await aiDialog.waitFor();
+    const model = aiDialog.getByRole("combobox", { name: "模型", exact: true });
     if (hosted) assert.equal(await model.inputValue(), "existing-writing");
     else await model.selectOption("existing-writing");
     assert.equal(await page.evaluate(() => window.fixture.auditRequests), 0);

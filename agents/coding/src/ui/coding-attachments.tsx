@@ -379,7 +379,7 @@ function ConversationImage({ actorId, reference }: { actorId: string; reference:
       }} /> : <Icon name="file" />}
     </button>
     {open && src && !failed && <Dialog title={name} onClose={() => setOpen(false)} className={styles.imageDialog}
-      trailing={<IconButton icon="close" label={zh ? "关闭预览" : "Close preview"} onClick={() => setOpen(false)} />}>
+      closeLabel={zh ? "关闭预览" : "Close preview"}>
       <img src={src} alt={name} draggable={false} />
     </Dialog>}
   </>;

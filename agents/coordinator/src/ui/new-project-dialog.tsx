@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from "react";
-import { Button, Dialog, Icon, IconButton, Input, Menu, MenuItem, MenuSearch, MenuSectionLabel, MenuSeparator } from "@duya/ui/primitives";
+import { Button, Dialog, Icon, Input, Menu, MenuItem, MenuSearch, MenuSectionLabel, MenuSeparator } from "@duya/ui/primitives";
 import { isWorkerModelProfile } from "../worker-model-profile.js";
 import type { HostContext, HostLocalEnvironmentPreset, HostModelProfile } from "@duya/ui";
 import type { SessionSummary } from "@duya/plugin/session";
@@ -64,7 +64,7 @@ export function NewProjectDialog({ host, projects, zh, onClose, onOpenExisting, 
   };
   const close = () => { if (!lock.current && !choosing) onClose(); };
   return <Dialog title={t("Create project", "创建项目")} className={styles.newProjectDialog} onClose={close}
-    trailing={<IconButton icon="close" label={t("Close", "关闭")} disabled={busy || choosing} onClick={close} />}>
+    closeLabel={t("Close", "关闭")} closeDisabled={busy || choosing}>
     <form onKeyDown={event => {
       if (event.key === "Enter" && (event.target as HTMLElement).matches('input[type="search"]')) event.preventDefault();
     }} onSubmit={event => {

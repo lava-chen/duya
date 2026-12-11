@@ -70,12 +70,12 @@ export function AppMenu({ bridge, zh, collapsed, toggleSidebar, settings, home, 
         </>}
       </MenuSubmenu>
     </Menu>
-    {showShortcuts && <Dialog title={t("Keyboard Shortcuts", "键盘快捷键")} onClose={() => setShowShortcuts(false)}>
+    {showShortcuts && <Dialog title={t("Keyboard Shortcuts", "键盘快捷键")} onClose={() => setShowShortcuts(false)} closeLabel={t("Close dialog", "关闭弹窗")}
+      footer={<Button onClick={() => setShowShortcuts(false)}>{t("Close", "关闭")}</Button>}>
       <dl className="duya-app-shortcuts">
         {[...editItems.map(([, label, shortcut]) => [label, shortcut]), [t("Close Window", "关闭窗口"), key("W")]]
           .map(([label, shortcut]) => <div key={label}><dt>{label}</dt><dd><kbd>{shortcut}</kbd></dd></div>)}
       </dl>
-      <Button onClick={() => setShowShortcuts(false)}>{t("Close", "关闭")}</Button>
     </Dialog>}
   </>;
 }

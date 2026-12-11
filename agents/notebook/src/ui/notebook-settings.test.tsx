@@ -6,6 +6,12 @@ import { cleanup, fireEvent, render, screen, within } from "@testing-library/rea
 import type { HostContext, HostModels } from "@duya/ui";
 import { NotebookView } from "./index.js";
 import { NotebookSettings } from "./notebook-settings.js";
+for (const [method, open] of [["showModal", true], ["close", false]] as const) {
+  if (!HTMLDialogElement.prototype[method]) Object.defineProperty(HTMLDialogElement.prototype, method, {
+    configurable: true, value(this: HTMLDialogElement) { this.open = open; },
+  });
+}
+
 
 function fixture() {
   const models: HostModels = {
@@ -115,6 +121,55 @@ describe("Notebook model preferences", () => {
     expect(activateModel).toHaveBeenCalledTimes(2);
     expect(localStorage.getItem("duya.notebook.model-selection.v1")).toContain("catalog-");
     expect(createSession).not.toHaveBeenCalled();
+  });
+
+  it("restores consent only for the previously approved note and exact account route", async () => {
+    localStorage.setItem("duya.notebook.recent-folder.v1", JSON.stringify({ folder: "/vault", note: "First.md" }));
+    const { host } = fixture();
+    const models = await host.config!.models();
+    const send = vi.fn(async () => {});
+    const originalRoutes = () => Promise.resolve(models);
+    let listModels = originalRoutes;
+    const local: HostContext = { ...host,
+      config: { ...host.config!, models: () => listModels() },
+      bridge: { ...host.bridge, chooseDirectory: vi.fn(async () => "/vault") },
+      sessions: { withPresentation: () => ({
+        listSessionSummaries: async () => [{ actorId: "vault", protocol: "duya.notebook/v1", title: "Notebook folder vault (files v1)", workspace: "/vault", status: "IDLE" }],
+        createSession: vi.fn(async () => ({ actor_id: "writing" })),
+        openSession: vi.fn(async () => ({ send, close: async () => {}, store: { subscribe: () => () => {} } })),
+        readWorkspaceFile: vi.fn(async () => "Local note"),
+        listWorkspaceFiles: vi.fn(async () => ({ next_cursor: null, entries: [
+          { name: "First.md", kind: "file" }, { name: "Other.md", kind: "file" },
+        ] })),
+      }) } as unknown as HostContext["sessions"],
+    };
+    const first = render(<NotebookView host={local} />);
+    const ai = await screen.findByRole("button", { name: "Notebook 模型" });
+    expect(ai.getAttribute("aria-pressed")).toBe("false");
+    fireEvent.click(ai);
+    const modal = screen.getByRole("dialog", { name: "Notebook AI" });
+    fireEvent.change(await within(modal).findByRole("combobox", { name: "模型" }), { target: { value: "proof" } });
+    fireEvent.click(within(modal).getByRole("button", { name: "同意并启用" }));
+    await vi.waitFor(() => expect(ai.getAttribute("aria-pressed")).toBe("true"));
+    fireEvent.click(screen.getByRole("button", { name: "Other" }));
+    await screen.findByRole("tab", { name: "Other" });
+    expect(ai.getAttribute("aria-pressed")).toBe("false");
+    fireEvent.click(screen.getByRole("tab", { name: "First" }));
+    await vi.waitFor(() => expect(ai.getAttribute("aria-pressed")).toBe("true"));
+    expect(send).not.toHaveBeenCalled();
+    first.unmount();
+    const restarted = render(<NotebookView host={local} />);
+    const resumed = await screen.findByRole("button", { name: "Notebook 模型" });
+    await vi.waitFor(() => expect(resumed.getAttribute("aria-pressed")).toBe("true"));
+    expect(send).not.toHaveBeenCalled();
+    restarted.unmount();
+
+    listModels = async () => ({ ...models, profiles: models.profiles.map(profile => profile.id === "proof"
+      ? { ...profile, modelId: "redirected" } : profile) });
+    render(<NotebookView host={local} />);
+    const changed = await screen.findByRole("button", { name: "Notebook 模型" });
+    expect(changed.getAttribute("aria-pressed")).toBe("false");
+    expect(send).not.toHaveBeenCalled();
   });
 
   it("reports missing or failed model discovery, and lets users retry without opening a session", async () => {

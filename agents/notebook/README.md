@@ -12,7 +12,7 @@ Notebook edits Markdown in CodeMirror. Folder vaults save ordinary Markdown file
 
 ## Enable for a note
 
-In the local Desktop workbench, open the note and click the sparkle icon. Select an existing Duya model profile and confirm the data-sharing notice. The same profile serves both tracks unless you pick a separate full-review profile under Advanced. Switching inside Notebook does not change Coding or register a new profile; the last choice is remembered, but consent is not.
+In the local Desktop workbench, open a note and click **AI** in the upper-right corner. Select an available model in the dialog and confirm the data-sharing notice. The same model serves both tracks unless you pick a separate full-review model under Advanced. Notebook activates the selected route without changing Coding. For a folder vault, it remembers the approved note and exact model routes; turning AI off removes that note’s approval.
 
 For a host that cannot create local sessions, use a provisioned Notebook actor:
 
@@ -25,7 +25,7 @@ For a host that cannot create local sessions, use a provisioned Notebook actor:
    ```
 
    This registers the template and starts an actor with `complete` grants for only those two model profiles. It does not send any note content. Reuse the session rather than running the command for every note.
-3. In Notebook, click **Enable AI**, read the data-sharing notice, and explicitly opt in. Consent is scoped to the current note and is not persisted. Enter after a paragraph, or pause briefly after sentence punctuation, to ask for a rewrite of the sentences changed since the last review. The fast model receives the current block and a small sample of nearby prose to match your voice; Notebook underlines the candidate span and shows the proposed wording below the paragraph. Click **Use rewrite** to replace the original in one undoable edit, or **Dismiss** to keep it. Whole-note review is separate, can send the full note, and leaves questions and other advisory feedback in **Margin notes**. When assistance is off or a request fails, local editing and rules continue to work.
+3. In Notebook, click **Enable AI**, read the data-sharing notice, and explicitly opt in. Consent applies only to this note and the approved model routes. A previously approved vault note can restore the same selection on reopening, but reopening alone sends no note content. Enter after a paragraph, or pause briefly after sentence punctuation, to ask for a rewrite of the sentences changed since the last review. The fast model receives the current block and a small sample of nearby prose to match your voice; Notebook underlines the candidate span and shows the proposed wording below the paragraph. Click **Use rewrite** to replace the original in one undoable edit, or **Dismiss** to keep it. Whole-note review is separate, can send the full note, and leaves questions and other advisory feedback in **Margin notes**. When assistance is off or a request fails, local editing and rules continue to work.
 
 ## Behavior
 

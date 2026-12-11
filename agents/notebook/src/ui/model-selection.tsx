@@ -1,6 +1,6 @@
 import React, { useEffect, useId, useRef, useState } from "react";
 import type { HostCatalogModel, HostConfigPort, HostModelInput, HostModels } from "@duya/ui";
-import { Button, Select, Switch } from "@duya/ui/primitives";
+import { Button, Dialog, Select, Switch } from "@duya/ui/primitives";
 import { SettingsGroup, SettingsRow, SettingsSection } from "@duya/ui/settings";
 import { NotebookModelProfileIdSchema } from "../protocol.js";
 import type { NotebookModelSelection } from "../engine/notebook-model.js";
@@ -83,6 +83,44 @@ async function resolveOption(config: HostConfigPort, option: ModelOption, prefer
   return id;
 }
 
+const noteConsentKey = "duya.notebook.note-ai.v1";
+export type NoteModelConsent = { selection: NotebookModelSelection; fastRoute: string; slowRoute: string };
+type SavedConsent = NoteModelConsent & { scope: string };
+
+function savedConsents(): SavedConsent[] {
+  try {
+    const saved: unknown = JSON.parse(localStorage.getItem(noteConsentKey) ?? "[]");
+    return Array.isArray(saved) ? saved.slice(0, 64).filter(entry =>
+      typeof entry?.scope === "string" && typeof entry.fastRoute === "string" && typeof entry.slowRoute === "string" &&
+      NotebookModelProfileIdSchema.safeParse(entry.selection?.fast).success &&
+      NotebookModelProfileIdSchema.safeParse(entry.selection?.slow).success) : [];
+  } catch { return []; }
+}
+
+export function rememberNoteModelConsent(scope: string, consent?: NoteModelConsent) {
+  try {
+    const rest = savedConsents().filter(value => value.scope !== scope);
+    localStorage.setItem(noteConsentKey, JSON.stringify((consent ? [{ scope, ...consent }, ...rest] : rest).slice(0, 64)));
+  } catch { /* Browsing without local storage keeps only the current choice. */ }
+}
+
+export async function restoreNoteModelConsent(config: HostConfigPort, scope: string, live: () => boolean) {
+  const saved = savedConsents().find(entry => entry.scope === scope);
+  if (!saved) return;
+  const models = await config.models();
+  const options = available(models, Boolean(config.activateModel));
+  const match = (id: string, route: string) =>
+    options.find(option => option.profileIds.includes(id) && routeKey(option.route) === route);
+  const fast = match(saved.selection.fast, saved.fastRoute);
+  const slow = match(saved.selection.slow, saved.slowRoute);
+  if (!fast || !slow || !live()) return;
+  const unchanged = () => live() && savedConsents().some(entry =>
+    entry.scope === scope && JSON.stringify(entry) === JSON.stringify(saved));
+  if (await resolveOption(config, fast, saved.selection.fast) !== saved.selection.fast || !unchanged()) return;
+  if (saved.selection.slow !== saved.selection.fast && await resolveOption(config, slow, saved.selection.slow) !== saved.selection.slow) return;
+  if (unchanged()) return saved.selection;
+}
+
 function storeChoice(models: NotebookModelSelection): void {
   localStorage.setItem(choiceKey, JSON.stringify(models));
 }
@@ -132,7 +170,7 @@ function useModelSelection(config?: HostConfigPort, current?: NotebookModelSelec
       }
       setFast(resolvedFast);
       setSlow(resolvedSlow);
-      return { fast: resolvedFast, slow: resolvedSlow };
+      return { selection: { fast: resolvedFast, slow: resolvedSlow }, fastRoute: routeKey(fastOption.route), slowRoute: routeKey(slowOption.route) };
     } finally {
       saving.current = false;
       setPending(false);
@@ -181,7 +219,7 @@ export function NotebookModelSettings({ config, zh }: { config?: HostConfigPort;
               "Notebook preselects this next time you enable AI. Saving doesn’t enable AI, send notes, or switch an active model.")}
             control={<Button disabled={pending || !selection || Boolean(unchanged)} onClick={async () => {
               if (!selection) return;
-              try { const resolved = await resolve(); storeChoice(resolved); setSaved(resolved); setSaveFailed(false); }
+              try { const { selection: resolved } = await resolve(); storeChoice(resolved); setSaved(resolved); setSaveFailed(false); }
               catch { setSaveFailed(true); }
             }}>{unchanged ? t("已保存", "Saved") : t("保存", "Save")}</Button>} />
           {saveFailed && <SettingsRow title={<span role="alert">{t("无法保存模型偏好。", "Could not save model preferences.")}</span>} />}
@@ -195,7 +233,7 @@ export function NotebookModelSelectionPanel({ config, current, active, zh, onApp
   current?: NotebookModelSelection;
   active: boolean;
   zh: boolean;
-  onApply(models?: NotebookModelSelection): void;
+  onApply(models?: NotebookModelSelection, consent?: NoteModelConsent): void;
   onDismiss(): void;
   onDisable(): void;
 }) {
@@ -209,8 +247,24 @@ export function NotebookModelSelectionPanel({ config, current, active, zh, onApp
       {options.map(option => <option key={option.id} value={option.id}>{option.label}</option>)}
     </select>
   </label>;
-  return <div className={styles.modelConsent} role="group" aria-label={t("启用模型辅助", "Enable model assistance")}
-    onKeyDown={event => { if (event.key === "Escape" && !pending) onDismiss(); }}>
+  const apply = async () => {
+    if (!config) { onApply(); return; }
+    if (!selection) return;
+    setApplyFailed(false);
+    let result: NoteModelConsent;
+    try { result = await resolve(); } catch { setApplyFailed(true); return; }
+    try { storeChoice(result.selection); } catch { /* Optional preference. */ }
+    onApply(result.selection, result);
+  };
+  return <Dialog title={t("Notebook AI", "Notebook AI")} className={styles.modelConsent}
+    closeLabel={t("关闭弹窗", "Close dialog")} closeDisabled={pending} onClose={onDismiss}
+    footer={<>
+      {active && <Button disabled={pending} onClick={onDisable}>{t("关闭 AI", "Turn off AI")}</Button>}
+      <Button disabled={pending} onClick={onDismiss}>{t("取消", "Cancel")}</Button>
+      <Button className="duya-dialog-primary" disabled={pending || Boolean(config && !selection)} onClick={() => void apply()}>
+        {active ? t("确认切换", "Switch model") : t("同意并启用", "Allow and enable")}
+      </Button>
+    </>}>
     {config && <>
       {failed ? <p role="alert">{t("读取模型列表失败。", "Could not load models.")}{" "}
         <button type="button" className={styles.marginBtn} onClick={retry}>{t("重试", "Retry")}</button></p>
@@ -225,18 +279,7 @@ export function NotebookModelSelectionPanel({ config, current, active, zh, onApp
         </details>
       </>}
     </>}
-    <p>{t("快校会把已完成的段落和少量邻文发给所选模型；全文审阅可能发送整篇笔记。仅为当前笔记启用。", "Proofreading sends completed blocks and a little context to the selected model. Full review may send the entire note. Enabled for this note only.")}</p>
-    <button type="button" className={styles.marginBtn} disabled={pending || Boolean(config && !selection)} onClick={async () => {
-      if (!config) { onApply(); return; }
-      if (!selection) return;
-      setApplyFailed(false);
-      let resolved: NotebookModelSelection;
-      try { resolved = await resolve(); } catch { setApplyFailed(true); return; }
-      try { storeChoice(resolved); } catch { /* Optional preference. */ }
-      onApply(resolved);
-    }}>{active ? t("确认切换", "Switch model") : t("同意并启用", "Allow and enable")}</button>
+    <p>{t("快校会发送已完成的段落和少量邻文；主动全文审阅可能发送整篇笔记。此选择只对当前笔记生效，换模型或关闭 AI 可随时调整。", "Proofreading sends completed blocks and a little context. A full review you request may send the entire note. This choice applies to the current note only and can be changed at any time.")}</p>
     {applyFailed && <p role="alert">{t("无法启用所选模型。请检查模型设置后重试。", "Could not activate the selected model. Check model settings and retry.")}</p>}
-    <button type="button" className={styles.marginBtn} disabled={pending} onClick={onDismiss}>{t("取消", "Cancel")}</button>
-    {active && <button type="button" className={styles.marginBtn} disabled={pending} onClick={onDisable}>{t("关闭 AI", "Turn off AI")}</button>}
-  </div>;
+  </Dialog>;
 }

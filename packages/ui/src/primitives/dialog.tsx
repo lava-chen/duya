@@ -1,7 +1,11 @@
 import React, { useEffect, useId, useRef, type ReactNode } from "react";
 
-export function Dialog({ title, onClose, children, className, leading, trailing }: {
-  title: string; onClose(): void; children: ReactNode; className?: string; leading?: ReactNode; trailing?: ReactNode;
+import { Button } from "./button";
+import { Icon } from "./icon";
+
+export function Dialog({ title, onClose, children, className, leading, trailing, footer, closeLabel, closeDisabled }: {
+  title: string; onClose(): void; children: ReactNode; className?: string; leading?: ReactNode; trailing?: ReactNode; footer?: ReactNode;
+  closeLabel?: string; closeDisabled?: boolean;
 }) {
   const ref = useRef<HTMLDialogElement>(null);
   const id = useId();
@@ -13,10 +17,12 @@ export function Dialog({ title, onClose, children, className, leading, trailing 
   }, []);
   const heading = <h2 id={id}>{title}</h2>;
   return <dialog ref={ref} className={className ? `duya-dialog ${className}` : "duya-dialog"} aria-labelledby={id}
-    onCancel={event => { event.preventDefault(); onClose(); }}>
-    {leading || trailing ? <header className="duya-dialog-header">
-      {leading}{heading}{trailing}
+    onCancel={event => { event.preventDefault(); if (!closeDisabled) onClose(); }}>
+    {leading || trailing || closeLabel ? <header className="duya-dialog-header">
+      {leading}{heading}{trailing}{closeLabel && <Button aria-label={closeLabel} className="duya-dialog-close"
+        disabled={closeDisabled} onClick={onClose}><Icon name="close" size="sm" /></Button>}
     </header> : heading}
     {children}
+    {footer && <footer className="duya-dialog-footer">{footer}</footer>}
   </dialog>;
 }
