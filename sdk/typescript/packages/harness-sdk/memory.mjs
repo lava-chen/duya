@@ -3,6 +3,13 @@ import { MEMORY_ACTION_SCHEMAS, MEMORY_PROPOSE_CONTRACT, MEMORY_READ_CONTRACT, M
 
 const readActions = ["startup", "wiki", "page", "note"];
 const allActions = [...readActions, "trace", "propose"];
+const toolDescriptions = {
+  wiki: "Search approved memory with ordinary query text. Results contain exact topic IDs for memory_page.",
+  page: "Read a topic by its exact topic ID from memory_wiki or the startup map. Do not pass free-text search terms.",
+  note: "Read a published note by its exact entry ID from memory_page or the startup map.",
+  trace: "Search evidence the Host has explicitly authorized. Use a short focused query.",
+  propose: "Stage a memory update for review using an exact authorized source quote. Does not publish.",
+};
 const capabilityFor = action => action === "trace" ? MEMORY_TRACE_CONTRACT :
   action === "propose" ? MEMORY_PROPOSE_CONTRACT : MEMORY_READ_CONTRACT;
 
@@ -130,7 +137,7 @@ export function createMemoryAdapter(connection, { timeoutMs = 3000 } = {}) {
         delete schema.properties.binding_id;
         schema.required = schema.required.filter(key => key !== "binding_id");
       } else schema.properties.binding_id = { type: "string", enum: choices.map(binding => binding.binding_id) };
-      return [{ name: `memory_${action}`, description: `Use authorized semantic memory: ${action}.`, inputSchema: schema }];
+      return [{ name: `memory_${action}`, description: toolDescriptions[action], inputSchema: schema }];
     });
   }
   return { discover, bindings: publicBindings,

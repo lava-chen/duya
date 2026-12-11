@@ -13,9 +13,9 @@ export function renderProjectMemoryPrompt(visibleToolNames: ReadonlySet<string>,
       "<project_memory>",
       "summary.md is a read-only project map.",
       ...(note || page ? ["Open entries only when relevant using " +
-        [note && "`memory_note` (entry ID, body and evidence)", page && "`memory_page` (topic)"].filter(Boolean).join(" or ") + "."] : []),
+        [note && "`memory_note` (entry ID, body and evidence)", page && "`memory_page` (exact topic ID)"].filter(Boolean).join(" or ") + "."] : []),
       "Follow relevant user-authored Hard Rules within system constraints. Other entries are dated observations. Use current code, git state and tests first, flag stale memory, and keep safety checks.",
-      ...(wiki ? ["If the map lists omitted entries and the task depends on history, use a targeted `memory_wiki` search."] : []),
+      ...(wiki ? ["If the map already answers the question, use it. To find a topic ID that is not shown, search with `memory_wiki` before calling `memory_page`."] : []),
       summary.trimEnd(),
       "</project_memory>",
     ].join("\n");
