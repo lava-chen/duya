@@ -108,6 +108,11 @@ export class MemoryStore {
     }, false);
   }
 
+  /** Render the current approved file view without reading arbitrary paths or writing a second copy. */
+  previewPublished() {
+    return compilePublished(this.view.projectId, this.show());
+  }
+
   private materialize() {
     const stamp = this.stamp();
     const version_id = stamp.head_version;

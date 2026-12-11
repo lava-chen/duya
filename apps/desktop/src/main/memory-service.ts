@@ -426,7 +426,7 @@ export function desktopPluginServices(kernel: ReturnType<typeof createKernelHost
       }
       if (!active()) throw new Error("Enable the memory plugin before managing memories.");
       if (operation === "scopes") return [...operatorScopes()].map(([id, value]) => ({ id, path: value.path }));
-      if (!["list", "set-rule", "revoke-entry", "review", "approve", "reject", "history", "sources", "exclude-source", "preview-source"].includes(String(operation))) throw new Error("Unknown memory operation.");
+      if (!["list", "published-files", "published-file", "set-rule", "revoke-entry", "review", "approve", "reject", "history", "sources", "exclude-source", "preview-source"].includes(String(operation))) throw new Error("Unknown memory operation.");
       const args = record(payload);
       const scope = operatorScopes().get(typeof args.scopeId === "string" ? args.scopeId : "personal");
       if (!scope) throw new Error("The workspace is no longer authorized.");
@@ -469,6 +469,32 @@ export function desktopPluginServices(kernel: ReturnType<typeof createKernelHost
             base_version: args.base_version, revocation_epoch: args.revocation_epoch });
         }
         throw new Error("Review the current candidate before changing it.");
+      }
+      if (operation === "published-files" || operation === "published-file") {
+        // The authorized scope above is the sole input to the canonical Markdown renderer.
+        // Do not interpret a renderer-supplied name as a local file path.
+        const { manifest, files } = current.previewPublished();
+        const version = manifest.version_id, epoch = manifest.revocation_epoch;
+        if (operation === "published-files") {
+          const offset = args.offset ?? 0;
+          if (typeof offset !== "number" || !Number.isSafeInteger(offset) || offset < 0 ||
+              (offset > 0 && (args.version !== version || args.epoch !== epoch))) {
+            throw new Error("The memory view changed. Refresh its file list.");
+          }
+          const names = [...files.keys()].sort((a, b) => {
+            const rank = (path: string) => path === "summary.md" ? 0 : path === "MEMORY.md" ? 1 : path === "rules.md" ? 2 : 3;
+            return rank(a) - rank(b) || a.localeCompare(b);
+          });
+          return { version, epoch, entries: manifest.entry_count, paths: names.slice(offset, offset + 100),
+            nextOffset: offset + 100 < names.length ? offset + 100 : null };
+        }
+        if (args.version !== version || args.epoch !== epoch || typeof args.path !== "string") {
+          throw new Error("The memory view changed. Refresh its file list.");
+        }
+        const content = files.get(args.path);
+        if (content === undefined) throw new Error("This file does not exist in the approved memory view.");
+        if (Buffer.byteLength(content) > 256 * 1024) throw new Error("This file is too large to preview.");
+        return { path: args.path, content };
       }
       if (operation === "list") return current.show().entries.slice(0, 250);
       if (operation === "set-rule" && typeof args.key === "string" && typeof args.value === "string") {

@@ -2,6 +2,8 @@ import React, { useEffect, useState } from "react";
 import type { AgentUiPlugin, HostContext, HostModels, HostPluginSettingsSnapshot } from "@duya/ui";
 import { Button, Input, Select, Switch } from "@duya/ui/primitives";
 import { SettingsGroup, SettingsRow, SettingsSection } from "@duya/ui/settings";
+import { TabBar } from "@duya/ui/workspace";
+import { PublishedMemoryFiles } from "./published-files.js";
 import manifest from "../../duya-plugin.json";
 
 type Setup = { modelProfile: string; automatic: boolean; intervalHours: number; review: "manual"; destinations: Record<string, string> };
@@ -20,6 +22,7 @@ function DreamingSettings({ host }: { host: HostContext }) {
     jobs?: { path: string; running: boolean; decision: string | null; lastSuccess: number | null }[] }>();
   const service = host.pluginService;
   const [models, setModels] = useState<HostModels>();
+  const [catalogError, setCatalogError] = useState(false);
   const [error, setError] = useState("");
   const [saved, setSaved] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -31,9 +34,18 @@ function DreamingSettings({ host }: { host: HostContext }) {
   useEffect(() => {
     if (!settings || !config) return;
     let open = true;
-    void Promise.all([settings.load(), config.models()]).then(([snapshot, available]) => {
-      if (open) { setState(snapshot); setSetup(parse(snapshot.value.reflection)); setModels(available); setError(""); }
-    }, () => { if (open) setError(t("无法读取已保存的设置。", "Could not load saved settings.")); });
+    setState(undefined); setModels(undefined); setError(""); setCatalogError(false);
+    void settings.load().then(snapshot => {
+      if (open) { setState(snapshot); setSetup(parse(snapshot.value.reflection)); }
+    }, (cause: unknown) => {
+      if (!open) return;
+      const missing = cause instanceof Error && cause.message.includes("Unknown configuration operation");
+      setError(missing ? t("当前连接的 Kernel 版本不支持插件设置，请在更新后重新连接。",
+        "The connected Kernel does not support plug-in settings. Update it and reconnect.")
+        : t("无法读取已保存的设置。", "Could not load saved settings."));
+    });
+    void config.models().then(available => { if (open) setModels(available); },
+      () => { if (open) setCatalogError(true); });
     return () => { open = false; };
   }, [settings, config, reload, host.locale]);
   useEffect(() => {
@@ -83,8 +95,12 @@ function DreamingSettings({ host }: { host: HostContext }) {
       {!settings || !config ? <SettingsRow title={t("连接本机 Host 后可配置", "Connect to the local Host to configure")} />
         : !state ? <SettingsRow title={error || t("正在读取设置…", "Loading settings…")}
           control={error && <Button onClick={() => setReload(value => value + 1)}>{t("重试", "Retry")}</Button>} /> : <>
-          <SettingsRow title={t("整理模型", "Reflection model")} control={
-            <Select aria-label={t("整理模型", "Reflection model")} disabled={busy} value={setup.modelProfile}
+          {catalogError && <SettingsRow title={<span role="alert">{t("模型列表读取失败，已保存的设置不受影响。",
+            "Could not load models. Your saved settings were not changed.")}</span>}
+            control={<Button onClick={() => setReload(value => value + 1)}>{t("重试", "Retry")}</Button>} />}
+          <SettingsRow title={t("整理模型", "Reflection model")} description={!models && !catalogError
+            ? t("正在读取模型列表…", "Loading models…") : undefined} control={
+            <Select aria-label={t("整理模型", "Reflection model")} disabled={busy || !models} value={setup.modelProfile}
               onChange={event => edit({ modelProfile: event.currentTarget.value })}>
               <option value="">{t("选择已注册的模型配置", "Choose a registered model profile")}</option>
               {setup.modelProfile && !selected && <option disabled value={setup.modelProfile}>{setup.modelProfile} · {t("不可用", "Unavailable")}</option>}
@@ -143,6 +159,7 @@ function MemoryWorkbench({ host }: { host: HostContext }) {
   const [source, setSource] = useState<{ scopeId: string; candidateId: string; label: string; text: string }>();
   const [scopes, setScopes] = useState<{ id: string; path?: string }[]>([]);
   const [scopeId, setScopeId] = useState("personal");
+  const [tab, setTab] = useState<"files" | "notes" | "review">("files");
   const [query, setQuery] = useState("");
   const [key, setKey] = useState("");
   const [value, setValue] = useState("");
@@ -153,10 +170,14 @@ function MemoryWorkbench({ host }: { host: HostContext }) {
   useEffect(() => {
     if (!port) return;
     let live = true;
-    void Promise.all([port("list", { scopeId }), port("scopes")]).then(([result, visible]) => {
+    const fail = () => { if (live) setError(t("无法读取记忆。", "Could not load memory.")); };
+    void port("scopes").then(visible => {
       if (live && Array.isArray(visible)) setScopes(visible);
+    }, fail);
+    if (tab === "notes") void port("list", { scopeId }).then(result => {
       if (live && Array.isArray(result)) setNotes(result as Note[]);
-    }, () => { if (live) setError(t("无法读取记忆。", "Could not load memory.")); });
+    }, fail);
+    if (tab !== "review") return () => { live = false; };
     function loadReview() {
       void port!("review", { scopeId }).then(value => { if (live) setReview(value as ReviewState ?? undefined); },
         () => { if (live) setReview(undefined); });
@@ -168,7 +189,7 @@ function MemoryWorkbench({ host }: { host: HostContext }) {
     loadReview();
     const timer = setInterval(loadReview, 4000);
     return () => { live = false; clearInterval(timer); };
-  }, [port, scopeId, revision, host.locale]);
+  }, [port, scopeId, revision, tab, host.locale]);
   async function showSource(ref: { session_id: string; entry_id: string }, candidateId: string) {
     if (!port) return;
     setError(""); setSource(undefined);
@@ -188,17 +209,29 @@ function MemoryWorkbench({ host }: { host: HostContext }) {
     } catch (cause) { setError(cause instanceof Error ? cause.message : t("操作失败。", "The operation failed.")); }
     finally { setBusy(false); }
   }
-  return <main aria-label={t("记忆工作台", "Memory workbench")} style={{ maxWidth: 760, margin: "0 auto", padding: 24 }}>
-    <SettingsSection title={t("已发布记忆", "Published memory")}>
+  return <main aria-label={t("记忆工作台", "Memory workbench")} style={{ maxWidth: 1000, margin: "0 auto", padding: 24 }}>
+    <SettingsSection title={t("记忆工作台", "Memory workbench")}>
       {!port ? <SettingsGroup><SettingsRow title={t("请使用可信本机 Host", "Requires the trusted local Host")} /></SettingsGroup> : <>
         <SettingsGroup>
           <SettingsRow title={t("记忆范围", "Memory scope")} control={<Select aria-label={t("记忆范围", "Memory scope")} value={scopeId}
             disabled={busy} onChange={event => {
-              setNotes([]); setKey(""); setValue(""); setError(""); setPending(undefined); setReview(undefined); setSources([]); setSource(undefined); setHistory([]); setExclude(undefined); setScopeId(event.currentTarget.value);
+              setNotes([]); setKey(""); setValue(""); setError(""); setPending(undefined); setReview(undefined); setSources([]); setSource(undefined); setHistory([]); setExclude(undefined);
+              if (event.currentTarget.value === "personal" && tab === "review") setTab("files");
+              setScopeId(event.currentTarget.value);
             }}>
             <option value="personal">{t("个人记忆", "Personal memory")}</option>
             {scopes.filter(scope => scope.path).map(scope => <option key={scope.id} value={scope.id}>{scope.path}</option>)}
           </Select>} />
+        </SettingsGroup>
+        <TabBar label={t("记忆视图", "Memory views")} selected={tab}
+          items={[{ id: "files", label: t("生成文件", "Generated files") },
+            { id: "notes", label: t("记忆条目", "Memory entries") },
+            ...scopeId === "personal" ? [] : [{ id: "review", label: t("审核与来源", "Review and sources") }]]}
+          onSelect={id => { if (id === "files" || id === "notes" || id === "review") setTab(id); }} />
+        {tab === "files" && <PublishedMemoryFiles key={scopeId} port={port} scopeId={scopeId}
+          revision={revision} zh={host.locale.toLowerCase().startsWith("zh")} />}
+        {tab === "notes" && <SettingsSection title={t("已发布记忆", "Published memory")}>
+        <SettingsGroup>
           <SettingsRow title={t("搜索记忆", "Search memory")} control={<Input aria-label={t("搜索记忆", "Search memory")}
             value={query} onChange={e => setQuery(e.currentTarget.value)} />} />
           <SettingsRow title={t("记忆键", "Memory key")} control={<Input aria-label={t("记忆键", "Memory key")} value={key}
@@ -220,10 +253,11 @@ function MemoryWorkbench({ host }: { host: HostContext }) {
                 <Button onClick={() => setPending(undefined)}>{t("取消", "Cancel")}</Button>
               </> : <Button disabled={busy} onClick={() => setPending(note.entry_id)}>{t("撤销", "Revoke")}</Button>}
             </div>} />)}</SettingsGroup>
+        </SettingsSection>}
         {error && <p role="alert">{error}</p>}
       </>}
     </SettingsSection>
-    {port && scopeId !== "personal" && <SettingsSection title={t("整理与审核", "Reflection and review")}>
+    {tab === "review" && port && scopeId !== "personal" && <SettingsSection title={t("整理与审核", "Reflection and review")}>
       <SettingsGroup>
         <SettingsRow title={review?.status.running ? t("正在整理", "Reflecting") : t("整理状态", "Reflection status")}
           description={<>{review?.status.last_decision ?? "—"}{review?.status.last_success_ms ? <><br />{

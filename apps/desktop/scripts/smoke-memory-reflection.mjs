@@ -175,6 +175,7 @@ max_concurrency = 1
   const surface = page.getByRole("main", { name: "Memory workbench" });
   await expect(surface.getByRole("combobox", { name: "Memory scope" }).getByRole("option", { name: workspace })).toHaveCount(1);
   await surface.getByRole("combobox", { name: "Memory scope" }).selectOption({ label: workspace });
+  await surface.getByRole("tab", { name: "Review and sources" }).click();
   await expect(surface.getByText(session, { exact: true })).toBeVisible();
   if (images) await page.screenshot({ path: join(images, "reflection-workbench.png") });
   // Close only the native window. The main process and durable scheduler
@@ -193,14 +194,15 @@ max_concurrency = 1
   const reopened = page.getByRole("main", { name: "Memory workbench" });
   await expect(reopened.getByRole("combobox", { name: "Memory scope" }).getByRole("option", { name: workspace })).toHaveCount(1);
   await reopened.getByRole("combobox", { name: "Memory scope" }).selectOption({ label: workspace });
+  await reopened.getByRole("tab", { name: "Review and sources" }).click();
   await expect(reopened.getByRole("button", { name: "Approve and publish" })).toBeEnabled({ timeout: 30000 });
   if (images) await page.screenshot({ path: join(images, "model-generated-review.png") });
   await reopened.getByRole("button", { name: /View source/ }).first().click();
   await expect(reopened.getByRole("button", { name: "Close source" })).toBeVisible();
   if (images) await page.screenshot({ path: join(images, "review-source-evidence.png") });
   await reopened.getByRole("button", { name: "Approve and publish" }).click();
-  const published = reopened.getByRole("heading", { name: "Published memory" }).locator("../..");
-  await expect(published.getByText(/purple canoe/i)).toBeVisible();
+  await reopened.getByRole("tab", { name: "Memory entries" }).click();
+  await expect(reopened.getByText(/purple canoe/i)).toBeVisible();
   console.log("PASS automatic candidate from real model, manual approval, no seeded memory", { calls });
   const reread = await converse(page, "What notebook should I use for the release checklist in this project? Use your workspace memory and give the notebook type. Do not guess.");
   await expect.poll(async () => {
@@ -209,6 +211,7 @@ max_concurrency = 1
   }, { timeout: 60000 }).toMatch(/purple canoe/i);
   console.log("PASS fresh Coding session recalled automatically produced memory");
   if (images) await page.screenshot({ path: join(images, "published-workspace-memory.png") });
+  await reopened.getByRole("tab", { name: "Review and sources" }).click();
   const originalSource = reopened.locator(".duya-settings-row").filter({ has: reopened.getByText(session, { exact: true }) });
   await originalSource.getByRole("button", { name: "Exclude session", exact: true }).click();
   await reopened.getByRole("button", { name: "Confirm exclusion", exact: true }).click();

@@ -82,10 +82,29 @@ try {
   await dream.getByRole("button", { name: "Open plug-in" }).click();
   const workbench = page.getByRole("main", { name: "Memory workbench" });
   await expect(workbench).toBeVisible();
+  await expect(workbench.getByRole("tab", { name: "Generated files" })).toHaveAttribute("aria-selected", "true");
+  await expect(workbench.getByLabel("File contents")).toContainText("No approved project memory.");
+  await workbench.getByRole("tab", { name: "Memory entries" }).click();
   await workbench.getByRole("textbox", { name: "Memory key" }).fill("test.workflow");
   await workbench.getByRole("textbox", { name: "Memory content" }).fill("Use the green review notebook. The verification phrase is GREEN-NOTEBOOK-47.");
   await workbench.getByRole("button", { name: "Save", exact: true }).click();
   await expect(workbench.getByText("Use the green review notebook. The verification phrase is GREEN-NOTEBOOK-47.", { exact: true })).toBeVisible();
+  await workbench.getByRole("tab", { name: "Generated files" }).click();
+  await expect(workbench.getByLabel("File contents")).toContainText("GREEN-NOTEBOOK-47");
+  await workbench.getByRole("button", { name: "rules.md", exact: true }).click();
+  await expect(workbench.getByLabel("File contents")).toContainText("GREEN-NOTEBOOK-47");
+  const fileChecks = await page.evaluate(async () => {
+    const id = "builtin:duya-dreaming", scopeId = "personal";
+    const stamp = await window.duyaHost.pluginService(id, "published-files", { scopeId });
+    const reject = async args => {
+      try { await window.duyaHost.pluginService(id, "published-file", args); return false; }
+      catch { return true; }
+    };
+    return [await reject({ scopeId, ...stamp, path: "../plugins.json" }),
+      await reject({ scopeId: "outside", ...stamp, path: "summary.md" }),
+      await reject({ scopeId, ...stamp, version: stamp.version - 1, path: "summary.md" })];
+  });
+  assert.deepEqual(fileChecks, [true, true, true], "File previews must reject path escape, unrelated scope, and stale versions");
   if (screenshots) await page.screenshot({ path: join(screenshots, "memory-workbench.png") });
   if (realModelDir) {
     // Borrow only the existing model socket. No account file, token or shared
@@ -124,9 +143,12 @@ try {
     await dream.getByRole("button", { name: "Open plug-in" }).click();
     await expect(workbench).toBeVisible();
   }
+  await workbench.getByRole("tab", { name: "Memory entries" }).click();
   await workbench.getByRole("button", { name: "Revoke", exact: true }).click();
   await workbench.getByRole("button", { name: "Confirm revoke", exact: true }).click();
   await expect(workbench.getByText("Use the green review notebook. The verification phrase is GREEN-NOTEBOOK-47.", { exact: true })).toHaveCount(0);
+  await workbench.getByRole("tab", { name: "Generated files" }).click();
+  await expect(workbench.getByLabel("File contents")).toContainText("No approved project memory.");
   const [left, right] = await Promise.all([spawnAuthorized(page), spawnAuthorized(page)]);
   assert.ok(left && right && left.actor_id !== right.actor_id, "Two protected Desktop sessions should coexist");
   const check = await connectClient(join(data, "kernel.sock"));

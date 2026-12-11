@@ -31,8 +31,11 @@ it("renders approved state and removes stale pages and orphan generations on rev
     const receipt = store.publish(candidate);
     const manifest = JSON.parse(read("MANIFEST.json"));
     expect(manifest).toMatchObject({ version_id: receipt.version_id, entry_count: 3, revocation_epoch: 0 });
+    const preview = store.previewPublished();
+    expect(preview.manifest).toEqual(manifest);
     for (const file of manifest.files) {
       expect(createHash("sha256").update(read(file.path)).digest("hex")).toBe(file.sha256);
+      expect(preview.files.get(file.path)).toBe(read(file.path));
     }
     const note = readdirSync(join(published, "notes"))[0]!;
     expect(read("notes/" + note)).toContain("Approval requires test results.");
@@ -47,6 +50,7 @@ it("renders approved state and removes stale pages and orphan generations on rev
 
     store.revokeEntry(logicalId("build.testing"));
     expect(readdirSync(join(published, "notes"))).toEqual([]);
+    expect(store.previewPublished().files.has("notes/" + note)).toBe(false);
     expect(read("summary.md")).not.toContain("build.testing");
     expect(read("MEMORY.md")).not.toContain("build.testing");
     store.revokeSource(refs[1]);
@@ -64,6 +68,8 @@ it("renders approved state and removes stale pages and orphan generations on rev
     const summaryPath = join(published, "summary.md");
     rmSync(summaryPath);
     writeFileSync(summaryPath, "Untrusted manual edit");
+    expect(store.previewPublished().files.get("summary.md")).toContain("Check the current test.");
+    expect(read("summary.md")).toBe("Untrusted manual edit");
     expect(store.readStartupSummary().summary).toContain("Check the current test.");
     expect(store.show().entries).toHaveLength(1);
   } finally {
