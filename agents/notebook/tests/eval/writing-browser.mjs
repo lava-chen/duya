@@ -124,8 +124,10 @@ try {
     await history.getByRole("button", { name: "还原" }).first().click();
     assert((await source()).includes("调用 API处理数据"));
     await history.getByRole("button", { name: "关闭校对记录" }).click();
-    await page.waitForFunction(() => window.fixture.disk("docs/Draft.md").endsWith("继续写"));
-    assert((await page.evaluate(() => window.fixture.disk("docs/Draft.md"))).includes("调用 API处理数据\r\n\r\n"));
+    await page.waitForFunction(() => {
+      const text = window.fixture.disk("docs/Draft.md");
+      return text.endsWith("继续写") && text.includes("调用 API处理数据\r\n\r\n");
+    });
     await capture("04-saved");
 
     await page.reload();

@@ -1,4 +1,5 @@
 import katex from "katex";
+import { isBoundedExpressionRewrite } from "../guardrails.js";
 import { z } from "zod";
 import type { GardenerEdit, PatchTier } from "../protocol.js";
 import { findMarkdownProtectedRanges, findUniqueSpan, type DocBlockContext, type TextSpan } from "./doc-state-mirror.js";
@@ -24,6 +25,7 @@ export interface NeuralGuardInput {
   readonly context: DocBlockContext;
   readonly spans: unknown;
   readonly protectedTerms?: readonly string[];
+  readonly allowExpressionRewrite?: boolean;
   readonly ime?: {
     /** Exact, context-independent corrections approved locally, never model-supplied. */
     readonly approvedReplacements: ReadonlyMap<string, string>;
@@ -159,6 +161,7 @@ export function validateNeuralSpans(input: NeuralGuardInput): NeuralGuardResult 
       if (JSON.stringify(numbers(expected_text)) !== JSON.stringify(numbers(replacement))) {
         return reject("Expression rewrite changes numbers");
       }
+      silent = input.allowExpressionRewrite === true && parsed.data.length === 1 && isBoundedExpressionRewrite(expected_text, replacement);
     } else if (category === "ime") {
       silent = isApprovedIme(expected_text, replacement, input.ime);
     }

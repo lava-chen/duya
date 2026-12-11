@@ -85,7 +85,7 @@ describe("NotebookView UI & CodeMirror harness", () => {
     unmount();
   });
 
-  it("requires consent and sends Tier 1 the applied Tier 0 snapshot", async () => {
+  it("requires consent and skips local prose rewrites when AI is connected", async () => {
     localStorage.clear();
     const listSessionSummaries = vi.fn(async () => []);
     const createSession = vi.fn(async () => ({ actor_id: "notebook" }));
@@ -102,7 +102,7 @@ describe("NotebookView UI & CodeMirror harness", () => {
     const view = EditorView.findFromDOM(container.querySelector(".cm-editor") as HTMLElement)!;
     await typeAndEnter(view, "调用API进行文本处理");
     await waitFor(() => expect(send).toHaveBeenCalledWith(expect.objectContaining({ type: "editor.audit", tier: "fast",
-      snapshot: "调用 API 进行文本处理\n", rev: 3, line: 1 })), { timeout: 1500 });
+      snapshot: "调用API进行文本处理\n", rev: 2, line: 1 })), { timeout: 1500 });
     const sent = send.mock.calls[0][0] as NeuralAuditEvent;
     fireEvent.click(screen.getByRole("button", { name: "关闭 AI" }));
     fireEvent.click(within(screen.getByRole("dialog")).getByRole("button", { name: "关闭 AI" }));

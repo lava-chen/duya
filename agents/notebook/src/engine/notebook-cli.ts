@@ -235,6 +235,7 @@ export async function runNotebookHarness(): Promise<void> {
     const suggestions = await runSemanticGardener({ docId: event.doc_id, rev: event.rev, fullText: event.snapshot,
       profile: { version: 1, evidence: [], dismissals: [], promoted: event.preferred_review_kinds ?? [] },
       stableDocumentPrefix: prefixLines.length ? `${prefixLines.join("\n")}\n` : undefined,
+      protectedTerms: event.protected_terms,
       intent: focus < 0 ? { kind: "review" } : { kind: "inline_draft", lineNumber: focus + 1, anchor: lines[focus] },
     }, async (messages, abort, prefix) => JSON.stringify(await requestNotebookReview(conn, "slow", {
       system: messages[0].content, prefix, text: messages[1].content, schema: SEMANTIC_GARDENER_OUTPUT_SCHEMA,

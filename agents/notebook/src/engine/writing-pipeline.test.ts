@@ -56,10 +56,9 @@ describe("Notebook writing pipeline (offline)", () => {
     expect(JSON.parse(input.text)).toMatchObject({
       editable_sentences: [plain], context: { previous_paragraph: "我习惯先讲取舍，再落到行动。" },
     });
-    expect(result.patch).toBeUndefined();
-    expect(result.suggestions).toHaveLength(1);
-    expect(result.suggestions[0]).toMatchObject({ category: "expression", title: plain, note: rewrite,
-      patch: { tier: "L2_MARGIN", edits: [{ expected_text: plain, replacement: rewrite, category: "expression" }] } });
+    expect(result.suggestions).toHaveLength(0);
+    expect(result.patch).toMatchObject({ tier: "L1_SILENT",
+      edits: [{ expected_text: plain, replacement: rewrite, category: "expression" }] });
   });
 
   it("rejects out-of-scope, typo-only, number-changing and Markdown-breaking edits", async () => {

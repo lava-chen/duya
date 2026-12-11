@@ -35,6 +35,22 @@ const run = (request: SemanticGardenerRequest, input: SemanticGardenerInput = sn
   runSemanticGardener(input, request, new AbortController().signal);
 
 describe("runSemanticGardener", () => {
+  it("offers a directly applicable bounded rewrite but never changes quantities or protected terms", async () => {
+    const anchor = "因为延迟降低了 25%，所以响应速度更快。";
+    const replacement = "延迟降低 25%，响应也更快。";
+    const input = { ...snapshot, fullText: `概述\r\n${anchor}\r\n其他内容` };
+    const correction = { ...valid, anchor, edit: { replacement, category: "expression" } };
+    const [safe] = await run(reply(correction), input);
+    expect(safe.patch).toMatchObject({ tier: "L1_SILENT", doc_id: snapshot.docId, edits: [
+      { expected_text: anchor, replacement },
+    ] });
+    const [unsafe] = await run(reply({ ...correction, edit: { ...correction.edit, replacement: replacement.replace("25", "50") } }), input);
+    expect(unsafe.patch).toBeUndefined();
+    const [protectedNote] = await run(reply(correction), { ...input, protectedTerms: ["响应速度"] });
+    expect(protectedNote.patch).toBeUndefined();
+  });
+
+
   it("passes untrusted document lines as data with the injected signal and returns revision-bound L2 only", async () => {
     const request = vi.fn(reply(valid));
     const controller = new AbortController();

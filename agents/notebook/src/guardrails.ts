@@ -181,6 +181,15 @@ export interface ValidatePatchResult {
   readonly reason?: string;
 }
 
+/** Restrict automatic prose edits to a bounded span with unchanged numbers and identifiers. */
+export function isBoundedExpressionRewrite(before: string, after: string): boolean {
+  const facts = (text: string) => text.match(/[+-]?\p{N}+(?:[.,]\p{N}+)*(?:[%％])?|\b(?:[A-Z]{2,}[A-Za-z0-9]*|[A-Za-z]+_[A-Za-z0-9_]+|[A-Za-z]+[0-9][A-Za-z0-9]*|[A-Za-z]+[a-z][A-Z][A-Za-z0-9]*)\b/gu) ?? [];
+  return before.trim().length >= 6 && after.trim().length >= 4 && before.length <= 256 && after.length <= 256 &&
+    after.length >= before.length * 0.42 && after.length <= before.length * 2.35 &&
+    !/[\r\n`$<>\[\]\\]/.test(before + after) &&
+    JSON.stringify(facts(before)) === JSON.stringify(facts(after));
+}
+
 export function validateGardenerPatch(input: ValidatePatchInput): ValidatePatchResult {
   const { patch, currentBlockText, isHotZone, isUserLocked } = input;
 
@@ -203,12 +212,15 @@ export function validateGardenerPatch(input: ValidatePatchInput): ValidatePatchR
 
   if (patch.edits.some(edit => edit.category === "expression")) {
     const [edit] = patch.edits;
-    if (patch.tier !== "L2_MARGIN" || patch.edits.length !== 1 || !edit.expected_text.trim() ||
+    if (patch.edits.length !== 1 || !edit.expected_text.trim() ||
         !edit.replacement.trim() || edit.expected_text.length > 256 || edit.replacement.length > 256 ||
         /[\r\n]/.test(edit.expected_text + edit.replacement)) {
-      return { accepted: false, reason: "Expression rewrites require explicit review of one bounded span" };
+      return { accepted: false, reason: "Expression rewrites must target one bounded span" };
     }
-    return { accepted: true, effectiveTier: "L2_MARGIN", patchedText: applied.text };
+    if (patch.tier === "L1_SILENT" && !isBoundedExpressionRewrite(edit.expected_text, edit.replacement)) {
+      return { accepted: false, reason: "Expression rewrite is not safe to apply directly" };
+    }
+    return { accepted: true, effectiveTier: patch.tier, patchedText: applied.text };
   }
   const diff = evaluateDiffGuard(currentBlockText, applied.text);
   if (diff.decision === "REJECT") {

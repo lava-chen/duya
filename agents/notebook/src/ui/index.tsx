@@ -137,6 +137,8 @@ export function NotebookView({ host }: { host: HostContext }) {
   const [showMoreSuggestions, setShowMoreSuggestions] = useState(false);
   const [modelSelection, setModelSelection] = useState<NotebookModelSelection>();
   const [modelState, setModelState] = useState<"off" | "connecting" | "ready" | "unavailable">("off");
+  const modelStateRef = useRef(modelState);
+  modelStateRef.current = modelState;
   const [marginOpen, setMarginOpen] = useState(false);
   const marginButton = useRef<HTMLButtonElement>(null);
   const [lastReviewedRevision, setLastReviewedRevision] = useState<number>();
@@ -299,15 +301,15 @@ export function NotebookView({ host }: { host: HostContext }) {
       let actors = modelActors.current.get(sessionClient);
       if (!actors) { actors = new Map<string, string>(); modelActors.current.set(sessionClient, actors); }
       const previousActor = actors.get(key);
+      const assistTitle = modelSelection ? "Notebook writing assistance (direct edits v2)" : "Notebook writing assistance";
       const existing = sessions.find(s => s.protocol === "duya.notebook/v1" &&
-        (s.actorId === previousActor ||
-          (!modelSelection && s.title === "Notebook writing assistance")) &&
+        s.title === assistTitle && (s.actorId === previousActor || !modelSelection) &&
         !["STOPPING", "FAILED", "TERMINATED"].includes(s.status));
       const actorId = existing?.actorId ?? (host.canCreateLocalSessions ? (await sessionClient.createSession({
         harnessSpec: { type: "template", name: "duya-notebook" },
         protocol: "duya.notebook/v1",
         grants: notebookModelGrants(modelSelection),
-        metadata: { title: modelSelection ? "Notebook writing assistance (selected models)" : "Notebook writing assistance" },
+        metadata: { title: assistTitle },
         idempotencyKey: `notebook-model:${crypto.randomUUID()}`,
       })).actor_id : undefined);
       if (actorId && !disposed) actors.set(key, actorId);
@@ -335,12 +337,27 @@ export function NotebookView({ host }: { host: HostContext }) {
           if (!view || event.doc_id !== noteId) continue;
           setModelState(result.unavailable ? "unavailable" : "ready");
           if (event.tier === "slow") {
-            if (revision.current !== event.rev || view.state.doc.toString() !== event.snapshot) continue;
-            if (!result.unavailable) {
-              lastSlowSnapshot.current = event.snapshot;
-              setLastReviewedRevision(event.rev);
-            }
-            addSuggestions(result.suggestions.filter(item => item.doc_id === noteId && item.base_rev === event.rev));
+            afterComposition(view, () => {
+              if (disposed || handleRef.current !== handle || revision.current !== event.rev ||
+                  view.state.doc.toString() !== event.snapshot) return;
+              if (!result.unavailable) {
+                lastSlowSnapshot.current = event.snapshot;
+                setLastReviewedRevision(event.rev);
+              }
+              const current = result.suggestions.filter(item => item.doc_id === noteId && item.base_rev === event.rev);
+              const direct = current.find(item => item.patch?.tier === "L1_SILENT");
+              if (direct?.patch && direct.line_number <= view.state.doc.lines) {
+                const line = view.state.doc.line(direct.line_number);
+                const blocked = findMarkdownProtectedRanges(event.snapshot).some(range => direct.patch!.edits.some(edit =>
+                  range.from < line.from + edit.to_offset && range.to > line.from + edit.from_offset));
+                if (!blocked && applyGardenerPatchToView({ view, patch: direct.patch, blockStartAtBaseRev: line.from,
+                  blockEndAtBaseRev: line.to, revHistory: revHistoryRef.current, userLockedBlocks: userLockedBlocksRef.current }).applied) {
+                  // Other suggestions were computed on the previous revision.
+                  return;
+                }
+              }
+              addSuggestions(current);
+            });
             continue;
           }
           afterComposition(view, () => {
@@ -454,7 +471,7 @@ export function NotebookView({ host }: { host: HostContext }) {
         revision.current, revHistoryRef.current, true);
       const blockId = block && `line-${block.firstLine}`;
       if (!block || !blockId || userLockedBlocksRef.current.has(blockId)) return;
-      const patch = runTierZero({ docId, rev: revision.current, blockId, targetText: payload.targetText,
+      const patch = modelStateRef.current === "ready" && handleRef.current ? undefined : runTierZero({ docId, rev: revision.current, blockId, targetText: payload.targetText,
         protectedTerms: memoryRef.current.protected_terms, personalIme: personalImeRules(personalIme.current) }, view.state.doc.toString(), block.from);
       if (patch) applyGardenerPatchToView({ view, patch, blockStartAtBaseRev: block.from, blockEndAtBaseRev: block.to,
         revHistory: revHistoryRef.current, userLockedBlocks: userLockedBlocksRef.current });
@@ -476,10 +493,15 @@ export function NotebookView({ host }: { host: HostContext }) {
     afterComposition(view, () => {
       if (capturedRev !== revision.current) return;
       const text = view.state.doc.toString();
+      const shouldReview = canReviewWholeNote(text) && (manual || hasReviewBudget(lastSlowSnapshot.current, text));
+      if (modelStateRef.current === "ready" && handleRef.current) {
+        if (shouldReview) requestAudit("slow", docId, 1);
+        return;
+      }
       addSuggestions(runWholeDocGardener(docId, revision.current, text).map(item => ({
         ...item, anchor: view.state.doc.line(item.line_number).text, category: item.suggestion_id.split("-")[1],
       })));
-      if (canReviewWholeNote(text) && (manual || hasReviewBudget(lastSlowSnapshot.current, text))) requestAudit("slow", docId, 1);
+      if (shouldReview) requestAudit("slow", docId, 1);
     });
   }, [requestAudit, addSuggestions, afterComposition]);
 
