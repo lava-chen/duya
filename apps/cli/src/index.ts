@@ -398,7 +398,7 @@ async function main(): Promise<void> {
           if (opts.json && opts.prompt !== null) await runJsonMode({ ...options, prompt: opts.prompt });
           else await runPrintMode(options);
         };
-        if (memory && project) await memory.withHostMemoryProject(host, presentedHost, dist, project, run);
+        if (memory && project) await memory.withHostMemoryProject(host, presentedHost, dist, project, dreamingActive, run);
         else await run(presentedHost);
         triggerDreaming?.();
         return;

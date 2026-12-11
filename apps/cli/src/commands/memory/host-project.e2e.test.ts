@@ -348,6 +348,28 @@ ${failure.stderr ?? ""}`);
     const projectRequests = requests.map(request => JSON.stringify(system(request)));
     expect(projectRequests.some(message => message.includes("alpha workspace only") && !message.includes("acceptance.auto"))).toBe(true);
     expect(projectRequests.some(message => message.includes("acceptance.auto") && !message.includes("alpha workspace only"))).toBe(true);
+    requests.length = 0;
+    const preferences = path.join(dataDir, "plugins.json");
+    let atForegroundModel!: () => void;
+    let resumeForegroundModel!: () => void;
+    const foregroundReached = new Promise<void>(resolve => { atForegroundModel = resolve; });
+    const foregroundResume = new Promise<void>(resolve => { resumeForegroundModel = resolve; });
+    holdNext = async () => { atForegroundModel(); await foregroundResume; };
+    const duringDisable = run(workspace, "--memory-project", "alpha");
+    try {
+      await Promise.race([foregroundReached, duringDisable.then(() => { throw new Error("Memory request never reached the model"); })]);
+      expect(JSON.stringify(system(requests[0]!))).toContain("alpha workspace only");
+      await writeFile(preferences, JSON.stringify({ disabled: ["builtin:duya-dreaming"] }), { mode: 0o600 });
+      resumeForegroundModel();
+      await duringDisable;
+      expect(requests.length).toBeGreaterThan(1);
+      expect(requests.slice(1).every(request => !JSON.stringify(system(request)).includes("alpha workspace only"))).toBe(true);
+      expect(requests.slice(1).every(request => !request.tools?.some(tool => tool.function?.name === "memory_page"))).toBe(true);
+    } finally {
+      resumeForegroundModel();
+      await rm(preferences, { force: true });
+    }
+
   } finally {
     await host?.dispose();
     server.close();

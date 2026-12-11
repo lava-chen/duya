@@ -27,6 +27,7 @@ export async function withHostMemoryProject<T>(
   presented: PresentedHost,
   distribution: Pick<CliDistributionContext, "defaultHarnessName" | "defaultProtocol" | "bindingPlan">,
   project: HostMemoryProject,
+  providerEnabled: () => boolean,
   run: (boundHost: PresentedHost) => Promise<T>,
 ): Promise<T> {
   const consumer = Object.values(distribution.bindingPlan.consumers).find(plan =>
@@ -36,7 +37,7 @@ export async function withHostMemoryProject<T>(
   const offer = selected?.length === 1 ? selected[0] : undefined;
   // The composition root has one actual service factory. A different resolved
   // provider must not be silently mapped to this store.
-  if (!consumer || !offer || offer.providerPluginId !== manifest.id) {
+  if (!providerEnabled() || !consumer || !offer || offer.providerPluginId !== manifest.id) {
     throw new Error("The selected Memory Provider has no active local runtime for this session.");
   }
   const selection = { providerPluginId: offer.providerPluginId,
@@ -68,7 +69,7 @@ export async function withHostMemoryProject<T>(
       sessions: {
         ...presented.sessions,
         createSession: async input => {
-          if (closeSession || input.harnessSpec.type !== "template" ||
+          if (!providerEnabled() || closeSession || input.harnessSpec.type !== "template" ||
               input.harnessSpec.name !== distribution.defaultHarnessName ||
               input.protocol !== distribution.defaultProtocol ||
               input.environment?.environment.kind !== "local" ||
@@ -82,13 +83,14 @@ export async function withHostMemoryProject<T>(
             workspace: { ...input.environment.workspace, roots: [{ path: project.workspace, mode: "read_only" as const }] },
             overrides: { ...input.environment.overrides,
               deny_read: [...input.environment.overrides.deny_read, ...protectedPaths] } };
+          const binding = hostProjectMemoryBinding(project, store, {
+            bindingId: "project", scopeId: project.scope.project, actions: READ_ACTIONS,
+          });
           const session = await createMemoryContractSession({
             registry: activeService.bindings, resource: activeService.resource, selection,
             environment, protectedPaths, spec,
             grants: [...(input.grants ?? []).filter(grant => grant.resource_pattern === "/models/*"), filesystemGrant],
-            bindings: [hostProjectMemoryBinding(project, store, {
-              bindingId: "project", scopeId: project.scope.project, actions: READ_ACTIONS,
-            })],
+            bindings: [{ ...binding, isAuthorized: () => providerEnabled() && binding.isAuthorized?.() === true }],
             register: (name, executable, contractSlots) => host.client.harnesses.register(name, executable, { contractSlots }),
             unregister: name => host.client.harnesses.unregister(name),
             kill: actorId => host.client.actors.kill(actorId),
