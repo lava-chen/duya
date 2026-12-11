@@ -332,6 +332,8 @@ impl LocalSettings {
                 Ok(json!({"disabled": ids(&prefs, "disabled")?}))
             }
             "config.plugins.toggle" => self.toggle_plugin(&payload),
+            "config.plugins.settings.get" => self.plugin_settings(&payload, false),
+            "config.plugins.settings.save" => self.plugin_settings(&payload, true),
             "config.plugins.open" => self.open_plugin(&payload),
             _ => Err(invalid("Unknown configuration operation")),
         }
@@ -776,6 +778,46 @@ impl LocalSettings {
         Ok(json!(items))
     }
 
+    // Settings are opaque to the Kernel. The trusted plug-in service validates
+    // its own schema and decides which effects any saved preference can enable.
+    fn plugin_settings(&self, input: &Value, save: bool) -> Result<Value, KernelError> {
+        let id = field(input, "id")?;
+        if id.len() > 128 || !id.as_bytes().first().is_some_and(u8::is_ascii_alphanumeric)
+            || !id.bytes().all(|b| b.is_ascii_alphanumeric() || b":._-".contains(&b)) {
+            return Err(invalid("Invalid plug-in ID"));
+        }
+        let mut prefs = self.plugin_file()?;
+        let stored = prefs.get("settings");
+        if stored.is_some_and(|value| !value.is_object()) {
+            return Err(invalid("Invalid plug-in settings"));
+        }
+        let current = stored.and_then(|map| map.get(id)).cloned()
+            .unwrap_or_else(|| json!({"revision": 0, "value": {}}));
+        let revision = current["revision"].as_u64()
+            .filter(|rev| *rev < 9_007_199_254_740_991)
+            .ok_or_else(|| invalid("Invalid plug-in settings revision"))?;
+        if !current["value"].is_object() {
+            return Err(invalid("Invalid plug-in settings value"));
+        }
+        if !save { return Ok(current); }
+        if input["revision"].as_u64() != Some(revision) {
+            return Err(invalid("Plug-in settings changed in another client. Reload before saving."));
+        }
+        let value = input.get("value").filter(|value| value.is_object())
+            .ok_or_else(|| invalid("Plug-in settings must be an object"))?;
+        if serde_json::to_vec(value).map_or(true, |bytes| bytes.len() > 16 * 1024) {
+            return Err(invalid("Plug-in settings are too large"));
+        }
+        let next = json!({"revision": revision + 1, "value": value});
+        if stored.is_none() { prefs["settings"] = json!({}); }
+        prefs["settings"][id] = next.clone();
+        if serde_json::to_vec(&prefs).map_or(true, |bytes| bytes.len() > 512 * 1024) {
+            return Err(invalid("Plug-in preferences are too large"));
+        }
+        write(&self.root.join("plugins.json"), &prefs)?;
+        Ok(next)
+    }
+
     fn toggle_plugin(&self, input: &Value) -> Result<Value, KernelError> {
         let id = field(input, "id")?;
         if id.len() > 256 {
@@ -814,6 +856,22 @@ impl LocalSettings {
 
 #[cfg(test)]
 mod plugin_icon_tests {
+    #[test]
+    fn plugin_settings_use_revision_checks_and_preserve_other_namespaces() {
+        let root = tempfile::tempdir().unwrap();
+        let settings = LocalSettings::new(String::new(), root.path().to_path_buf());
+        settings.dispatch("config.plugins.toggle", json!({"id":"fixture:other","enabled":false,"bundled":true})).unwrap();
+        let key = json!({"id":"fixture:a"});
+        assert_eq!(settings.dispatch("config.plugins.settings.get", key.clone()).unwrap()["revision"], 0);
+        assert!(settings.dispatch("config.plugins.settings.save", json!({"id":"fixture:a","revision":0,"value":{"choice":"one"}})).is_ok());
+        assert!(settings.dispatch("config.plugins.settings.save", json!({"id":"fixture:a","revision":0,"value":{"choice":"stale"}})).is_err());
+        assert!(settings.dispatch("config.plugins.settings.save", json!({"id":"../outside","revision":0,"value":{}})).is_err());
+        let reload = LocalSettings::new(String::new(), root.path().to_path_buf());
+        assert_eq!(reload.dispatch("config.plugins.settings.get", key).unwrap(), json!({"revision":1,"value":{"choice":"one"}}));
+        assert_eq!(reload.dispatch("config.plugins.settings.get", json!({"id":"fixture:other"})).unwrap()["value"], json!({}));
+        assert_eq!(reload.dispatch("config.plugins.preferences", json!({})).unwrap()["disabled"], json!(["fixture:other"]));
+    }
+
     use super::*;
 
     #[test]
