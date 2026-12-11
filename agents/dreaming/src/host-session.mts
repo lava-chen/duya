@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import manifest from "../duya-plugin.json" with { type: "json" };
 import type { ActorRecord, CapabilityGrant, ContractSlotBindingRecord, EnvironmentBinding, GrantSpec, HarnessSpec } from "@duya-ai/protocol";
 import { filterGrantedTools } from "@duya-ai/harness-sdk";
 import { MemoryBindingRegistry, type MemoryBindingRequest } from "./binding-registry.mts";
@@ -50,9 +51,18 @@ export function readMemorySessionReceipt(metadata: unknown): MemorySessionReceip
   return structuredClone(raw) as unknown as MemorySessionReceipt;
 }
 
+export type MemorySlotSelection = {
+  providerPluginId: string;
+  /** Active Contract offers for this consumer from the trusted Host, not Actor metadata. */
+  slots: Readonly<Record<string, ContractSlotBindingRecord>>;
+};
+const capabilityIds = ["duya.memory.read/v1", "duya.memory.trace/v1", "duya.memory.propose/v1"];
+const isMemorySlot = (slot: ContractSlotBindingRecord) => slot.kind === "resource" &&
+  capabilityIds.includes(slot.resolved_capability);
+
 /** Derive slots from current Host authorization, never from an Actor's receipt. */
 export function memoryContractPlan(resource: string, bindings: readonly MemoryBindingRequest[],
-  baseSlots: Readonly<Record<string, ContractSlotBindingRecord>> = {}) {
+  baseSlots: Readonly<Record<string, ContractSlotBindingRecord>> = {}, selection?: MemorySlotSelection) {
   if (!resource.startsWith("/ext/") || resource.endsWith("/")) throw new Error("Invalid memory resource");
   if (!bindings.length) throw new Error("No authorized memory bindings");
   const read = ["startup", "wiki", "page", "note"].filter(action =>
@@ -60,9 +70,21 @@ export function memoryContractPlan(resource: string, bindings: readonly MemoryBi
   const actions = ["bindings", ...read];
   const slots: Record<string, ContractSlotBindingRecord> = { ...baseSlots };
   const slot = (name: string, capability: string, allowed: string[]) => {
-    if (slots[name]) throw new Error(`Memory contract slot already exists: ${name}`);
-    slots[name] = { slot: name, capability, resolved_capability: capability, kind: "resource",
-      provider_plugin_id: "builtin:duya-dreaming", resource, actions: [...allowed], optional: true };
+    if (selection) {
+      const matches = Object.values(selection.slots).filter(slot => isMemorySlot(slot) &&
+        slot.resolved_capability === capability && slot.provider_plugin_id === selection.providerPluginId);
+      const selected = matches.length === 1 ? matches[0] : undefined;
+      if (!selected || allowed.some(action => !selected.actions?.includes(action) ||
+          (selected.authority?.allowed_actions?.length && !selected.authority.allowed_actions.includes(action)))) {
+        throw new Error(`Selected provider does not offer the authorized actions for ${capability}`);
+      }
+      if (slots[selected.slot]) throw new Error(`Memory contract slot already exists: ${selected.slot}`);
+      slots[selected.slot] = { ...selected, resource, actions: [...allowed] };
+    } else {
+      if (slots[name]) throw new Error(`Memory contract slot already exists: ${name}`);
+      slots[name] = { slot: name, capability, resolved_capability: capability, kind: "resource",
+        provider_plugin_id: manifest.id, resource, actions: [...allowed], optional: true };
+    }
   };
   if (read.length) slot("memory", "duya.memory.read/v1", actions);
   for (const action of ["trace", "propose"] as const) {
@@ -85,6 +107,7 @@ export async function createMemoryContractSession<T extends { actor_id: string }
   protectedPaths?: readonly string[];
   grants: readonly GrantSpec[];
   contractSlots?: Readonly<Record<string, ContractSlotBindingRecord>>;
+  selection?: MemorySlotSelection;
   bindings: readonly MemoryBindingRequest[];
   register(name: string, spec: HarnessSpec, slots: Record<string, ContractSlotBindingRecord>): Promise<unknown>;
   unregister(name: string): Promise<unknown>;
@@ -92,7 +115,7 @@ export async function createMemoryContractSession<T extends { actor_id: string }
   kill(actorId: string): Promise<unknown>;
 }): Promise<{ actor: T; template: string; receipt: MemorySessionReceipt; close(): Promise<void> }> {
   assertMemoryExecution(options.spec, options.environment, options.protectedPaths, options.grants);
-  const { slots, actions } = memoryContractPlan(options.resource, options.bindings, options.contractSlots);
+  const { slots, actions } = memoryContractPlan(options.resource, options.bindings, options.contractSlots, options.selection);
   const grant: GrantSpec = { resource_pattern: options.resource, actions, policy: "allow", expires_at_ms: null,
     constraints: { path_prefixes: null, allowed_hosts: null, allowed_methods: null, allowed_programs: null,
       allowed_harnesses: null, max_timeout_ms: null, max_bytes: null, allowed_secrets: null, extra: null } };
@@ -149,6 +172,7 @@ export async function restoreMemoryContractSession(options: {
   actorId: string; receipt: MemorySessionReceipt; spec: HarnessSpec;
   /** Recomputed from current Host policy, not copied from Actor metadata. */
   contractSlots: Readonly<Record<string, ContractSlotBindingRecord>>;
+  selection?: MemorySlotSelection;
   registry: MemoryBindingRegistry; protectedPaths?: readonly string[];
   getActor(id: string): Promise<{ actor: ActorRecord }>;
   getGrants(id: string): Promise<{ grants: CapabilityGrant[] }>;
@@ -172,9 +196,8 @@ export async function restoreMemoryContractSession(options: {
   if (!resource.startsWith("/ext/") || resource.endsWith("/")) throw new Error("Invalid memory resource");
   const bindings = await options.authorize(actor);
   if (!bindings.length) throw new Error("Memory session is no longer authorized");
-  const baseSlots = Object.fromEntries(Object.entries(contractSlots).filter(([name]) =>
-    name !== "memory" && name !== "memory_trace" && name !== "memory_propose"));
-  const currentPlan = memoryContractPlan(resource, bindings, baseSlots);
+  const baseSlots = Object.fromEntries(Object.entries(contractSlots).filter(([, slot]) => !isMemorySlot(slot)));
+  const currentPlan = memoryContractPlan(resource, bindings, baseSlots, options.selection);
   if (canonical(currentPlan.slots) !== canonical(contractSlots)) throw new Error("Memory session contracts changed");
   const scopeKeys = bindings.map(binding => ({ bindingId: binding.bindingId, scopeKind: binding.scope.kind,
     scopeId: binding.scopeId, scopeKey: scopedStoreId(binding.scope) }));
@@ -184,9 +207,9 @@ export async function restoreMemoryContractSession(options: {
   const required = new Set(["bindings", ...bindings.flatMap(binding => [...binding.actions])]);
   const effective = grants.map(grant => grant.policy === "ask" ? { ...grant, policy: "deny" as const } : grant);
   for (const action of required) {
-    const candidates = action === "bindings"
-      ? [contractSlots.memory, contractSlots.memory_trace, contractSlots.memory_propose]
-      : [action === "trace" || action === "propose" ? contractSlots[`memory_${action}`] : contractSlots.memory];
+    const capability = action === "trace" || action === "propose" ? `duya.memory.${action}/v1` : "duya.memory.read/v1";
+    const candidates = Object.values(contractSlots).filter(slot => isMemorySlot(slot) &&
+      slot.resource === resource && (action === "bindings" || slot.resolved_capability === capability));
     if (!candidates.some(slot => slot?.actions?.includes(action) &&
         (!slot.authority?.allowed_actions?.length || slot.authority.allowed_actions.includes(action))) ||
         !filterGrantedTools([{ resource, action }], effective).length) {

@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import { MemoryBindingRegistry } from "@duya/agent-dreaming/binding-registry";
-import { createMemoryContractSession, readMemorySessionReceipt, restoreMemoryContractSession } from "@duya/agent-dreaming/host-session";
+import { createMemoryContractSession, memoryContractPlan, readMemorySessionReceipt, restoreMemoryContractSession } from "@duya/agent-dreaming/host-session";
 import { scopedStoreId, type MemoryScope } from "@duya/agent-dreaming/scope";
 import type { MemoryStore } from "@duya/agent-dreaming/store";
 import type { ActorRecord, CapabilityGrant, ContractSlotBindingRecord, GrantSpec, HarnessSpec } from "@duya-ai/protocol";
@@ -72,6 +72,22 @@ describe("Host memory session", () => {
       getGrants: async () => ({ grants: [grant] }), authorize: async () => [proposeOnly], register: async () => {} });
     expect(registry.bindings.get("act_test")?.get("demo")?.actions).toEqual(new Set(["propose"]));
     await session.close();
+  });
+
+  it("binds the declared slot and rejects the wrong Provider or an insufficient offer", () => {
+    const scopeRequest = { ...request, actions: new Set(["propose"] as const) };
+    const capability = "duya.memory.propose/v1";
+    const offer: ContractSlotBindingRecord = { slot: "suggestions", kind: "resource", capability,
+      resolved_capability: capability, provider_plugin_id: "fixture:provider", actions: ["bindings", "propose"], optional: true };
+    const selection = { providerPluginId: "fixture:provider", slots: { suggestions: offer } };
+    const plan = memoryContractPlan("/ext/example/memory", [scopeRequest], {}, selection);
+    expect(plan).toEqual({ slots: { suggestions: { ...offer, resource: "/ext/example/memory" } },
+      actions: ["bindings", "propose"] });
+    expect(() => memoryContractPlan("/ext/example/memory", [scopeRequest], {},
+      { ...selection, providerPluginId: "fixture:other" })).toThrow("Selected provider");
+    expect(() => memoryContractPlan("/ext/example/memory", [scopeRequest], {}, {
+      ...selection, slots: { suggestions: { ...offer, actions: ["bindings"] } },
+    })).toThrow("Selected provider");
   });
 
   it("kills a newly created actor and unregisters its template if binding fails", async () => {

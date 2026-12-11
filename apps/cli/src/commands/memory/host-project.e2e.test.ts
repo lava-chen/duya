@@ -135,12 +135,12 @@ ${failure.stderr ?? ""}`);
       const { actor: record } = await host!.client.actors.get(actor);
       expect(record.environment?.workspace.roots).toEqual([{ path: workspace, mode: "read_only" }]);
       expect((await host!.client.resources.grants(actor)).grants
-        .map(g => g.resource_pattern).sort()).toEqual([expect.stringMatching(/^\/ext\/memory-[a-f0-9]{32}\/project$/), "/fs", "/models/*"]);
-      expect((await host!.client.resources.list("/ext/memory")).resources).toEqual([]);
-      // This one-shot reader must park while the normal Coding idle timeout is
-      // still far away, so Kernel restart does not recover idle memory readers.
+        .map(g => g.resource_pattern).sort()).toEqual([expect.stringMatching(/^\/ext\/dreaming-[a-f0-9]{32}\/memory$/), "/fs", "/models/*"]);
+      const resource = (record.metadata as { duya_memory_session: { resource: string } }).duya_memory_session.resource;
+      expect((await host!.client.resources.list(resource)).resources).toEqual([]);
+      // Once the process closes, its private provider and one-shot template are gone.
       await expect.poll(async () => (await host!.client.actors.get(actor)).actor.status,
-        { timeout: 4_000, interval: 50 }).toBe("PARKED");
+        { timeout: 4_000, interval: 50 }).toBe("TERMINATED");
     }
     expect(await memory("init")).toMatchObject({ directory: publishDir, entry_count: 0 });
     await setRule("memory marker: purple canoe");
@@ -171,7 +171,8 @@ ${failure.stderr ?? ""}`);
       await Promise.race([ready, first.then(() => { throw new Error("Model did not reach gate"); })]);
       await setRule("memory marker: sea kayak");
       await run(workspace, "--memory-project", "alpha");
-      expect((await host.client.resources.list("/ext/memory")).resources).toHaveLength(4);
+      const resources = (await host.client.resources.list("/ext/dreaming-")).resources;
+      expect(resources.some(resource => resource.action === "bindings")).toBe(true);
     } finally { release(); }
     await first;
     expect(requests).toHaveLength(4);
@@ -306,6 +307,11 @@ ${failure.stderr ?? ""}`);
     const initial = await readFile(betaPublished, "utf8");
     expect(await beta("auto", "destination")).toMatchObject({ profile: "dream-fixture", available: true, localService: "fixture" });
     await beta("auto", "enable");
+    expect(await beta("auto", "run")).toMatchObject({ decision: "skip", reason: "no_increment" });
+    const policyFile = path.join(dataDir, "memory-projects.json");
+    const policy = JSON.parse(await readFile(policyFile, "utf8"));
+    policy.projects[1].memory_contribution = { harnesses: ["duya-coding"] };
+    await writeFile(policyFile, JSON.stringify(policy));
     const betaCheck = await beta("auto", "check");
     const busyActors = betaCheck.reason === "foreground_busy" ? await Promise.all([
       host.client.actors.list({ status: "ACTIVE" }), host.client.actors.list({ status: "STARTING" }),
@@ -332,6 +338,16 @@ ${failure.stderr ?? ""}`);
     requests.length = 0;
     await run(unrelated, "--memory-project", "beta");
     expect(JSON.stringify(system(requests[0]!))).toContain("acceptance.auto");
+    requests.length = 0;
+    await memory("rule", "set", "scope.isolation", "memory marker: alpha workspace only");
+    const [alphaRead, betaRead] = await Promise.all([
+      run(workspace, "--memory-project", "alpha"),
+      run(unrelated, "--memory-project", "beta"),
+    ]);
+    expect(actorId(alphaRead.stdout)).not.toBe(actorId(betaRead.stdout));
+    const projectRequests = requests.map(request => JSON.stringify(system(request)));
+    expect(projectRequests.some(message => message.includes("alpha workspace only") && !message.includes("acceptance.auto"))).toBe(true);
+    expect(projectRequests.some(message => message.includes("acceptance.auto") && !message.includes("alpha workspace only"))).toBe(true);
   } finally {
     await host?.dispose();
     server.close();
