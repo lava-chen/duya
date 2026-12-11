@@ -111,11 +111,11 @@ export function Composer({ value, onChange, onSubmit, onStop, label, submitLabel
     {below ? <div className="duya-composer-meta">{below}</div> : null}
   </form>;
 }
-export function ModelPicker({ value, options, onChange, label, placeholder, disabled }: {
+export function ModelPicker({ id, value, options, onChange, label, placeholder, disabled }: {
   value: string; options: readonly { id: string; name: string; disabled?: boolean }[];
-  onChange(value: string): void; label: string; placeholder?: string; disabled?: boolean;
+  onChange(value: string): void; id?: string; label?: string; placeholder?: string; disabled?: boolean;
 }) {
-  return <Select aria-label={label} value={value} onChange={event => onChange(event.target.value)} disabled={disabled}>
+  return <Select id={id} aria-label={label} value={value} onChange={event => onChange(event.target.value)} disabled={disabled}>
     {placeholder && <option value="" disabled>{placeholder}</option>}
     {options.map(option => <option key={option.id} value={option.id} disabled={option.disabled}>{option.name}</option>)}
   </Select>;

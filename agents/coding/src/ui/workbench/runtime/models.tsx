@@ -1,16 +1,11 @@
 import React, { createContext, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import type { HostCatalogModel, HostConfigPort, HostContext, HostModelInput, HostModels } from "@duya/ui";
+import { activateCatalogModel, catalogModelOptions, modelRouteKey } from "@duya/ui";
+import type { HostContext, HostModelInput, HostModels } from "@duya/ui";
 
 const STORAGE = "duya.coding.recent-model.v1";
 const ALL_EFFORTS = ["low", "medium", "high", "xhigh"] as const;
 export type ThinkingLevel = "default" | typeof ALL_EFFORTS[number];
 type ModelRoute = Omit<HostModelInput, "id">;
-type CatalogEntry = HostCatalogModel & {
-  accountId?: string; baseUrl?: string; enabled?: boolean; reasoningEfforts?: readonly string[]; supportsThinking?: boolean;
-};
-type CatalogResponse = HostModels & { disabledModels?: readonly string[] };
-type Activator = HostConfigPort & { activateModel?(input: HostModelInput): Promise<HostModels> };
-
 export interface ModelOption extends ModelRoute {
   readonly id: string;
   readonly name: string;
@@ -22,9 +17,7 @@ export interface ModelOption extends ModelRoute {
 type RecentSelection = ModelRoute & { effort: ThinkingLevel };
 export type NewSessionModel = { profileId: string; effort: ThinkingLevel };
 
-export function modelOptionKey(route: ModelRoute): string {
-  return JSON.stringify([route.providerId, route.accountId, route.modelId, route.baseUrl ?? null]);
-}
+export const modelOptionKey = modelRouteKey;
 
 function validEffort(level: unknown): level is ThinkingLevel {
   return level === "default" || ALL_EFFORTS.some(value => value === level);
@@ -47,45 +40,19 @@ function persistRecent(option: ModelOption, effort: ThinkingLevel): RecentSelect
   return item;
 }
 
-export function buildModelOptions(models: CatalogResponse): ModelOption[] {
-  const accounts = new Map(models.accounts.map(account => [account.accountId, account]));
-  const catalog: readonly CatalogEntry[] = models.catalog ?? [];
-  const disabled = new Set(models.disabledModels ?? []);
-  const list = new Map<string, ModelOption>();
-  const add = (route: ModelRoute, accountLabel: string, entry?: CatalogEntry) => {
-    const id = modelOptionKey(route);
-    if (list.has(id) || disabled.has(id) || entry?.enabled === false || entry?.supportsTools === false) return;
+export function buildModelOptions(models: HostModels, canActivate = true): ModelOption[] {
+  return catalogModelOptions(models, canActivate).flatMap(({ id, route, name, accountLabel, spec }) => {
+    if (!route.accountId) return [];
     const levels: ThinkingLevel[] = ["default"];
-    if (entry?.supportsThinking !== false) {
+    if (spec?.supportsThinking !== false) {
       for (const effort of ALL_EFFORTS) {
-        if (entry?.reasoningEfforts?.includes(effort) || (!entry?.reasoningEfforts && entry?.supportsThinking === true)) levels.push(effort);
+        if (spec?.reasoningEfforts?.includes(effort) || (!spec?.reasoningEfforts && spec?.supportsThinking === true)) levels.push(effort);
       }
     }
-    const contextWindow = entry?.contextWindow;
-    list.set(id, { ...route, id, name: entry?.displayName ?? route.modelId, accountLabel, levels,
-      ...(contextWindow && Number.isSafeInteger(contextWindow) && contextWindow > 0 ? { contextWindow } : {}) });
-  };
-  for (const profile of models.profiles) {
-    const account = profile.accountId && accounts.get(profile.accountId);
-    if (!account || profile.legacy || account.providerId !== profile.providerId) continue;
-    const baseUrl = profile.baseUrl ?? undefined;
-    const entry = catalog.find(item => item.providerId === profile.providerId && item.modelId === profile.modelId
-      && (!item.accountId || item.accountId === account.accountId)
-      && (item.baseUrl ?? undefined) === baseUrl);
-    add({ providerId: profile.providerId, accountId: account.accountId, modelId: profile.modelId, baseUrl }, account.label, entry);
-  }
-  for (const account of models.accounts) {
-    for (const entry of catalog) {
-      if (entry.providerId !== account.providerId || (entry.accountId && entry.accountId !== account.accountId)) continue;
-      add({ providerId: account.providerId, accountId: account.accountId, modelId: entry.modelId, baseUrl: entry.baseUrl }, account.label, entry);
-    }
-  }
-  return [...list.values()];
-}
-
-async function routeId(option: ModelOption): Promise<string> {
-  const bytes = await globalThis.crypto.subtle.digest("SHA-256", new TextEncoder().encode(modelOptionKey(option)));
-  return "catalog-" + Array.from(new Uint8Array(bytes), byte => byte.toString(16).padStart(2, "0")).join("");
+    const contextWindow = spec?.contextWindow;
+    return [{ ...route, accountId: route.accountId, id, name, accountLabel, levels,
+      ...(contextWindow && Number.isSafeInteger(contextWindow) && contextWindow > 0 ? { contextWindow } : {}) }];
+  });
 }
 
 export interface ModelCatalog {
@@ -111,7 +78,7 @@ const ModelCatalogContext = createContext<ModelCatalog>(EMPTY);
 export const useModelCatalog = () => useContext(ModelCatalogContext);
 
 export function ModelCatalogProvider({ host, children }: { host: HostContext; children: ReactNode }) {
-  const config: Activator | undefined = host.config;
+  const config = host.config;
   const [models, setModels] = useState<HostModels>();
   const current = useRef<HostModels>();
   const [error, setError] = useState("");
@@ -130,7 +97,7 @@ export function ModelCatalogProvider({ host, children }: { host: HostContext; ch
     return () => { live = false; };
   }, [config, revision]);
 
-  const options = useMemo(() => models ? buildModelOptions(models) : [], [models]);
+  const options = useMemo(() => models ? buildModelOptions(models, Boolean(config?.activateModel)) : [], [models, config]);
   const recentOption = recent && options.find(option => option.id === modelOptionKey(recent));
   const value: ModelCatalog = {
     available: Boolean(config), canActivate: Boolean(config?.activateModel), loading, error, options, recent, recentOption,
@@ -144,19 +111,13 @@ export function ModelCatalogProvider({ host, children }: { host: HostContext; ch
       })) : undefined;
     },
     async activate(option) {
-      const activate = config?.activateModel;
-      if (!activate || !options.some(candidate => candidate.id === option.id)) throw new Error("This account or model is not available. Refresh the model picker.");
-      const id = await routeId(option);
-      const result = await activate({ id, providerId: option.providerId, accountId: option.accountId, modelId: option.modelId, baseUrl: option.baseUrl });
-      const profile = result.profiles.find(profile => profile.id === id);
-      if (profile?.accountId !== option.accountId || profile.providerId !== option.providerId ||
-          profile.modelId !== option.modelId || (profile.baseUrl ?? undefined) !== option.baseUrl) {
-        throw new Error("The selected model route was not confirmed. No message was sent.");
+      const candidate = current.current && catalogModelOptions(current.current, true).find(row => row.id === option.id);
+      if (!config?.activateModel || !candidate) throw new Error("This account or model is not available. Refresh the model picker.");
+      const { id, models: result } = await activateCatalogModel(config, candidate);
+      if (result) {
+        current.current = result;
+        setModels(result);
       }
-      const freshOptions = buildModelOptions(result);
-      current.current = result;
-      setModels(result);
-      if (!freshOptions.some(candidate => candidate.id === option.id)) throw new Error("The selected model is no longer available.");
       return id;
     },
   };

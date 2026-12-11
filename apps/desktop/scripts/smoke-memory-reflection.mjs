@@ -59,7 +59,7 @@ function complete(messages, maxTokens) {
   });
 }
 const proxy = createServer(async (req, res) => {
-  if (req.method === "GET" && req.url === "/v1/models") return res.writeHead(200).end('{"data":[]}');
+  if (req.method === "GET" && req.url === "/v1/models") return res.writeHead(200, { "content-type": "application/json" }).end('{"data":[{"id":"live-review","object":"model"}]}');
   if (req.method !== "POST" || req.url !== "/v1/chat/completions" || req.headers.authorization !== "Bearer " + token) return res.writeHead(403).end();
   try {
     let body = "";
@@ -127,13 +127,21 @@ try {
   const listed = await operator.resources.list("/models/");
   assert.ok(listed.resources.some(row => row.resource === "/models/default" && row.action === "complete"));
   await new Promise(ok => proxy.listen(0, "127.0.0.1", ok));
-  const profile = { id: option, upstreamModel: "live-review", protocol: "openai", baseUrl: `http://127.0.0.1:${proxy.address().port}/v1`, apiKey: token };
-  const defaultProfile = { ...profile, id: "default" };
+  const origin = `http://127.0.0.1:${proxy.address().port}`;
+  const baseUrl = origin + "/v1";
+  const profile = { id: option, providerId: "openai-compatible", accountId: "reflection-smoke",
+    modelId: option, baseUrlOverride: baseUrl };
+  const defaultProfile = { id: "default", upstreamModel: option, protocol: "openai", baseUrl, apiKey: token };
+  await writeFile(join(data, "accounts.json"), JSON.stringify({ "reflection-smoke": {
+    meta: { accountId: "reflection-smoke", providerId: profile.providerId, label: "Reflection smoke", authType: "api_key",
+      status: "ready", endpointOrigin: origin, endpointBaseUrl: baseUrl },
+    credential: { type: "api_key", key: token },
+  } }), { mode: 0o600 });
   await writeFile(join(data, "models.json"), JSON.stringify({ profiles: [defaultProfile, profile] }), { mode: 0o600 });
   await writeFile(join(data, "model-services.toml"), `[providers.live]
 profiles = ["${option}"]
 mode = "auto-start"
-endpoint = "${profile.baseUrl}"
+endpoint = "${baseUrl}"
 health_path = "/v1/models"
 command = ["/usr/bin/false"]
 on_exit = "stop"
@@ -161,7 +169,7 @@ max_concurrency = 1
   await settings.getByRole("button", { name: "Back to plug-ins" }).click();
   await page.getByRole("button", { name: "Details for Dreaming", exact: true }).click();
   settings = page.getByRole("main");
-  await settings.getByRole("combobox", { name: "Reflection model" }).selectOption(option);
+  await settings.getByRole("combobox", { name: "Reflection model" }).selectOption({ label: option + " · Reflection smoke" });
   await settings.getByRole("switch", { name: "Automatic reflection" }).click();
   await settings.getByRole("button", { name: "Save", exact: true }).click();
   await expect(settings.getByRole("button", { name: "Saved", exact: true })).toBeVisible();

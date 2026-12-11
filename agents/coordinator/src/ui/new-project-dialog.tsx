@@ -1,7 +1,8 @@
 import React, { useEffect, useRef, useState } from "react";
 import { Button, Dialog, Icon, Input, Menu, MenuItem, MenuSearch, MenuSectionLabel, MenuSeparator } from "@duya/ui/primitives";
 import { isWorkerModelProfile } from "../worker-model-profile.js";
-import type { HostContext, HostLocalEnvironmentPreset, HostModelProfile } from "@duya/ui";
+import { activateCatalogModel, catalogModelOptions } from "@duya/ui";
+import type { CatalogModelOption, HostContext, HostLocalEnvironmentPreset } from "@duya/ui";
 import type { SessionSummary } from "@duya/plugin/session";
 import { projectIcons, projectColors, sameWorkspace, workspaceName, type ProjectStyle, type ProjectWorkspace } from "./project-launch.js";
 import styles from "./coordinator.module.css";
@@ -16,7 +17,7 @@ export function NewProjectDialog({ host, projects, zh, onClose, onOpenExisting, 
 }) {
   const t = (en: string, cn: string) => zh ? cn : en;
   const [presets, setPresets] = useState<readonly HostLocalEnvironmentPreset[]>([]);
-  const [workerModels, setWorkerModels] = useState<readonly HostModelProfile[]>([]);
+  const [workerModels, setWorkerModels] = useState<readonly CatalogModelOption[]>([]);
   const [workerProfiles, setWorkerProfiles] = useState<string[]>([]);
   const [title, setTitle] = useState("");
   const [workspace, setWorkspace] = useState<ProjectWorkspace>();
@@ -39,7 +40,10 @@ export function NewProjectDialog({ host, projects, zh, onClose, onOpenExisting, 
   useEffect(() => {
     let alive = true;
     void modelsPort?.models?.().then(models => {
-      if (alive) setWorkerModels(models.profiles.filter(model => model.id !== "default" && isWorkerModelProfile(model.id)));
+      if (alive) setWorkerModels(catalogModelOptions(models, Boolean(modelsPort.activateModel)).flatMap(option => {
+        const profileIds = option.profileIds.filter(id => id !== "default" && isWorkerModelProfile(id));
+        return (modelsPort.activateModel && option.route.accountId) || profileIds.length ? [{ ...option, profileIds }] : [];
+      }));
     }).catch(() => {});
     return () => { alive = false; };
   }, [modelsPort]);
@@ -78,7 +82,18 @@ export function NewProjectDialog({ host, projects, zh, onClose, onOpenExisting, 
       lock.current = true;
       setBusy(true);
       setError("");
-      void onCreate(name, workspace, lastRequest.current.id, appearance, workerProfiles).catch(cause => {
+      const requestId = lastRequest.current.id;
+      void (async () => {
+        const granted: string[] = [];
+        for (const route of workerProfiles) {
+          const option = workerModels.find(model => model.id === route);
+          if (!modelsPort || !option) throw new Error(t("A selected Worker model is unavailable.", "选中的 Worker 模型已不可用。"));
+          const { id } = await activateCatalogModel(modelsPort, option, option.profileIds[0]);
+          if (id === "default" || !isWorkerModelProfile(id)) throw new Error("Invalid Worker model route.");
+          granted.push(id);
+        }
+        await onCreate(name, workspace, requestId, appearance, granted);
+      })().catch(cause => {
         setError(cause instanceof Error ? cause.message : String(cause));
       }).finally(() => { lock.current = false; setBusy(false); });
     }}>
@@ -127,7 +142,7 @@ export function NewProjectDialog({ host, projects, zh, onClose, onOpenExisting, 
       </div>
       {!existing && workerModels.length > 0 && <details className={styles.workerModels}>
         <summary>{t("Allowed Worker models", "允许 Worker 使用的模型")}{workerProfiles.length ? ` · ${workerProfiles.length}` : ""}</summary>
-        <p>{t("Only selected additional profiles are available to this project. The Coordinator still uses its default model.",
+        <p>{t("Only selected additional models are available to this project. The Coordinator still uses its default model.",
           "只给此项目额外授权选中的模型，Coordinator 仍使用原来的默认模型。")}</p>
         <div className={styles.workerModelList}>
           {workerModels.map(model => <label key={model.id}>
@@ -135,7 +150,7 @@ export function NewProjectDialog({ host, projects, zh, onClose, onOpenExisting, 
               checked={workerProfiles.includes(model.id)}
               onChange={event=>{ const checked = event.currentTarget.checked; setWorkerProfiles(current => checked
                 ? [...current, model.id] : current.filter(id=>id!==model.id)); }} />
-            <span>{model.id}<small>{model.modelId}</small></span>
+            <span>{model.name}<small>{model.accountLabel}</small></span>
           </label>)}
         </div>
       </details>}

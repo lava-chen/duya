@@ -1,4 +1,6 @@
+import { startModelProviderServer } from "@duya/ai/provider";
 import { connectClient } from "@duya-ai/client-sdk";
+import { createServer } from "node:http";
 import { _electron, expect } from "@playwright/test";
 import assert from "node:assert/strict";
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
@@ -15,7 +17,13 @@ const workspace = join(root, "workspace");
 const env = { ...process.env, DUYA_DATA_ROOT: data, DUYA_DEV_LOCAL_HARNESSES: "1",
   DUYA_KERNEL_BIN: process.env.DUYA_KERNEL_BIN ?? resolve(appDir, "../../kernel/target/debug/duya-kerneld") };
 for (const key of ["DUYA_WORKBENCH_DEV", "DUYA_KERNEL_WS_URL", "DUYA_KERNEL_WS_TOKEN", "DUYA_KERNEL_SOCKET"]) delete env[key];
-let app;
+if (process.env.DUYA_MEMORY_SMOKE_HMR === "1") env.DUYA_WORKBENCH_DEV = "1";
+let app, modelService;
+const catalog = Array.from({ length: 9 }, (_, i) => ({ id: `review-model-${i}`, object: "model" }));
+const provider = createServer((req, res) => {
+  if (req.method !== "GET" || req.url !== "/v1/models") { res.writeHead(405).end(); return; }
+  res.writeHead(200, { "Content-Type": "application/json" }).end(JSON.stringify({ object: "list", data: catalog }));
+});
 const launch = async () => {
   app = await _electron.launch({
     args: [join(appDir, "dist-electron/main.cjs"), `--user-data-dir=${join(root, "profile")}`, "--lang=en-US",
@@ -49,21 +57,36 @@ try {
   await mkdir(workspace, { mode: 0o700 });
   await writeFile(join(data, "local-environments.json"), JSON.stringify([{ id: "dream-smoke", name: "Memory smoke workspace",
     cwd: workspace, roots: [{ path: workspace, mode: "read_write" }], envVars: {} }]), { mode: 0o600 });
-  // No model invocation is made. This non-secret registered route tests picker and persistence only.
-  await writeFile(join(data, "models.json"), JSON.stringify({ profiles: [{
-    id: "settings-smoke", upstreamModel: "local-review-model", protocol: "openai", baseUrl: "http://127.0.0.1:1/v1",
-  }] }), { mode: 0o600 });
+  // Supply an isolated provider catalog with no saved model profiles.
+  await new Promise(resolve => provider.listen(0, "127.0.0.1", resolve));
   await writeFile(join(data, "plugins.json"), JSON.stringify({ disabled: ["builtin:duya-dreaming"] }), { mode: 0o600 });
+  const origin = `http://127.0.0.1:${provider.address().port}`;
+  await writeFile(join(data, "accounts.json"), JSON.stringify({ "fixture-models": {
+    meta: { accountId: "fixture-models", providerId: "openai-compatible", label: "Fixture models", authType: "api_key",
+      status: "ready", endpointOrigin: origin, endpointBaseUrl: origin + "/v1" },
+    credential: { type: "api_key", key: "fixture-only-model-catalog" },
+  } }), { mode: 0o600 });
+  modelService = await startModelProviderServer({
+    socketPath: join(data, "model-provider.sock"), prefix: "/models/", profiles: [],
+  });
   let page = await launch();
   let dream = await detail(page, "Dreaming");
   const toggle = dream.getByRole("switch", { name: "Enable plug-in" });
   await expect(toggle).not.toBeChecked();
   await toggle.click();
   await expect(toggle).toBeChecked();
-  await dream.getByRole("combobox", { name: "Reflection model" }).selectOption("settings-smoke");
+  const picker = dream.getByRole("combobox", { name: "Reflection model" });
+  await expect(picker.locator("option")).toHaveCount(10);
+  const pickedValue = await picker.locator("option").filter({ hasText: /review-model-8/ }).getAttribute("value");
+  assert.ok(pickedValue);
+  await picker.selectOption(pickedValue);
   await dream.getByRole("button", { name: "Save", exact: true }).click();
   await expect(dream.getByRole("button", { name: "Saved", exact: true })).toBeVisible();
-  assert.equal((await preferences()).settings["builtin:duya-dreaming"].value.reflection.modelProfile, "settings-smoke");
+  const chosen = (await preferences()).settings["builtin:duya-dreaming"].value.reflection.modelProfile;
+  assert.match(chosen, /^catalog-[a-f0-9]{64}$/);
+  const { profiles } = JSON.parse(await readFile(join(data, "models.json"), "utf8"));
+  assert.equal(profiles.length, 1);
+  assert.equal(profiles[0].modelId, "review-model-8");
   if (screenshots) await page.screenshot({ path: join(screenshots, "dreaming-settings.png") });
   await dream.getByRole("button", { name: "Back to plug-ins" }).click();
   await page.getByRole("button", { name: "Details for Coding", exact: true }).click();
@@ -78,7 +101,7 @@ try {
   await app.close(); app = undefined;
   page = await launch();
   dream = await detail(page, "Dreaming");
-  await expect(dream.getByRole("combobox", { name: "Reflection model" })).toHaveValue("settings-smoke");
+  await expect(dream.getByRole("combobox", { name: "Reflection model" })).toHaveValue(pickedValue);
   await dream.getByRole("button", { name: "Open plug-in" }).click();
   const workbench = page.getByRole("main", { name: "Memory workbench" });
   await expect(workbench).toBeVisible();
@@ -166,5 +189,10 @@ try {
   } finally { check.close(); }
   console.log("PASS real Electron, real Kernel preferences and restart, real MemoryStore write and revoke");
 } finally {
-  try { await app?.close(); } finally { await rm(root, { force: true, recursive: true }); }
+  try { await app?.close(); } finally {
+    await modelService?.close();
+    provider.closeAllConnections();
+    await new Promise(resolve => provider.close(resolve));
+    await rm(root, { force: true, recursive: true });
+  }
 }

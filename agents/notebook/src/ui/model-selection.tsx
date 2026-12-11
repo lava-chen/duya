@@ -1,6 +1,7 @@
 import React, { useEffect, useId, useRef, useState, useSyncExternalStore } from "react";
-import type { HostCatalogModel, HostConfigPort, HostModelInput, HostModels } from "@duya/ui";
-import { Button, Select, Switch } from "@duya/ui/primitives";
+import { ModelPicker, activateCatalogModel, catalogModelOptions, modelRouteKey as routeKey } from "@duya/ui";
+import type { CatalogModelOption, HostConfigPort, HostModels } from "@duya/ui";
+import { Button, Switch } from "@duya/ui/primitives";
 import { SettingsGroup, SettingsRow, SettingsSection } from "@duya/ui/settings";
 import { NotebookModelProfileIdSchema } from "../protocol.js";
 import type { NotebookModelSelection } from "../engine/notebook-model.js";
@@ -15,71 +16,18 @@ function previousChoice(): NotebookModelSelection | undefined {
   } catch { /* No saved preference. */ }
 }
 
-type Route = Pick<HostCatalogModel, "providerId" | "modelId" | "accountId" | "baseUrl">;
-type ModelOption = { id: string; label: string; profileIds: string[]; route: Route };
+type ModelOption = CatalogModelOption & { label: string };
 
-const routeKey = ({ providerId, accountId, modelId, baseUrl }: Route) =>
-  JSON.stringify([providerId, accountId ?? null, modelId, baseUrl ?? null]);
-
-function available(models: HostModels, canActivate: boolean) {
-  const disabled = new Set(models.disabledModels);
-  const options = new Map<string, ModelOption>();
-  const findSpec = (route: Route) => models.catalog?.find(item => routeKey(item) === routeKey(route))
-    ?? models.catalog?.find(item => !item.accountId && item.providerId === route.providerId
-      && item.modelId === route.modelId && item.baseUrl === route.baseUrl);
-  const add = (route: Route, profileId?: string) => {
-    const key = routeKey(route);
-    const spec = findSpec(route);
-    if (disabled.has(key) || spec?.supportsTools === false || spec?.enabled === false) return;
-    const account = models.accounts.find(item => item.accountId === route.accountId && item.providerId === route.providerId);
-    if (route.accountId && !account) return;
-    const existing = options.get(key);
-    if (existing) {
-      if (profileId) existing.profileIds.push(profileId);
-      return;
-    }
-    options.set(key, {
-      id: profileId ?? key,
-      label: `${spec?.displayName ?? route.modelId} · ${account?.label ?? route.providerId}`,
-      profileIds: profileId ? [profileId] : [],
-      route,
-    });
-  };
-  for (const profile of models.profiles) {
-    if (NotebookModelProfileIdSchema.safeParse(profile.id).success) add(profile, profile.id);
-  }
-  if (canActivate) {
-    for (const account of models.accounts) {
-      for (const model of models.catalog ?? []) {
-        if (model.providerId === account.providerId && (!model.accountId || model.accountId === account.accountId)) {
-          add({ providerId: model.providerId, modelId: model.modelId, accountId: account.accountId, baseUrl: model.baseUrl });
-        }
-      }
-    }
-  }
-  return [...options.values()];
+function available(models: HostModels, canActivate: boolean): ModelOption[] {
+  return catalogModelOptions(models, canActivate).flatMap(option => {
+    const profileIds = option.profileIds.filter(id => NotebookModelProfileIdSchema.safeParse(id).success);
+    return canActivate || profileIds.length ? [{ ...option, profileIds, id: profileIds[0] ?? option.id,
+      label: `${option.name} · ${option.accountLabel}` }] : [];
+  });
 }
 
-async function resolveOption(config: HostConfigPort, option: ModelOption, preferred: string): Promise<string> {
-  const existing = option.profileIds.includes(preferred) ? preferred : option.profileIds[0];
-  const { providerId, accountId, modelId, baseUrl } = option.route;
-  if (!accountId || !config.activateModel) {
-    if (existing) return existing;
-    throw new Error("Model activation unavailable");
-  }
-  const key = routeKey(option.route);
-  let id = existing !== "default" ? existing : option.profileIds.find(value => value !== "default");
-  if (!id) {
-    const hash = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(key));
-    id = "catalog-" + Array.from(new Uint8Array(hash), byte => byte.toString(16).padStart(2, "0")).join("");
-  }
-  const input: HostModelInput = { id, providerId, accountId, modelId, baseUrl };
-  const result = await config.activateModel(input);
-  if (!result.profiles.some(profile => profile.id === id && routeKey(profile) === key)
-      || !available(result, true).some(candidate => routeKey(candidate.route) === key)) {
-    throw new Error("Model activation was not confirmed");
-  }
-  return id;
+async function resolveOption(config: HostConfigPort, option: ModelOption, preferred: string) {
+  return (await activateCatalogModel(config, { ...option, id: routeKey(option.route) }, preferred)).id;
 }
 
 const enabledKey = "duya.notebook.ai-enabled.v1";
@@ -217,11 +165,10 @@ export function NotebookModelSettings({ config, zh }: { config?: HostConfigPort;
   const unchanged = selection && saved?.fast === selection.fast && saved?.slow === selection.slow &&
     pinned(selection.fast, binding?.fastRoute) && pinned(selection.slow, binding?.slowRoute);
   const select = (track: string, value: string, update: (id: string) => void) =>
-    <Select id={id + track} disabled={pending} value={optionFor(value)?.id ?? ""}
-      onChange={event => { setSaveFailed(false); update(event.currentTarget.value); }}>
-      <option value="" disabled>{t("选择可用模型", "Choose an available model")}</option>
-      {options.map(option => <option key={option.id} value={option.id}>{option.label}</option>)}
-    </Select>;
+    <ModelPicker id={id + track} disabled={pending} value={optionFor(value)?.id ?? ""}
+      placeholder={t("选择可用模型", "Choose an available model")}
+      options={options.map(option => ({ id: option.id, name: option.label }))}
+      onChange={next => { setSaveFailed(false); update(next); }} />;
   return <SettingsSection title={t("Notebook 模型", "Notebook models")}>
     <SettingsGroup>
       <SettingsRow title={<label htmlFor={id + "enabled"}>{t("AI 写作辅助", "AI writing assistance")}</label>}

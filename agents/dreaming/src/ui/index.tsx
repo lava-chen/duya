@@ -1,4 +1,5 @@
 import React, { useEffect, useState } from "react";
+import { ModelPicker, activateCatalogModel, catalogModelOptions } from "@duya/ui";
 import type { AgentUiPlugin, HostContext, HostModels, HostPluginSettingsSnapshot } from "@duya/ui";
 import { Button, Input, Select, Switch } from "@duya/ui/primitives";
 import { SettingsGroup, SettingsRow, SettingsSection } from "@duya/ui/settings";
@@ -22,6 +23,7 @@ function DreamingSettings({ host }: { host: HostContext }) {
     jobs?: { path: string; running: boolean; decision: string | null; lastSuccess: number | null }[] }>();
   const service = host.pluginService;
   const [models, setModels] = useState<HostModels>();
+  const [chosenRoute, setChosenRoute] = useState<string>();
   const [catalogError, setCatalogError] = useState(false);
   const [error, setError] = useState("");
   const [saved, setSaved] = useState(false);
@@ -34,7 +36,7 @@ function DreamingSettings({ host }: { host: HostContext }) {
   useEffect(() => {
     if (!settings || !config) return;
     let open = true;
-    setState(undefined); setModels(undefined); setError(""); setCatalogError(false);
+    setState(undefined); setModels(undefined); setChosenRoute(undefined); setError(""); setCatalogError(false);
     void settings.load().then(snapshot => {
       if (open) { setState(snapshot); setSetup(parse(snapshot.value.reflection)); }
     }, (cause: unknown) => {
@@ -58,22 +60,26 @@ function DreamingSettings({ host }: { host: HostContext }) {
     const timer = setInterval(poll, 2500);
     return () => { live = false; clearInterval(timer); };
   }, [service]);
-  const profiles = models?.profiles.filter(profile =>
-    !profile.selectionOnly &&
-    (!profile.accountId || models.accounts.some(account => account.accountId === profile.accountId &&
-      account.providerId === profile.providerId)) &&
-    !models.disabledModels?.includes(JSON.stringify([profile.providerId, profile.accountId ?? null,
-      profile.modelId, profile.baseUrl ?? null]))) ?? [];
-  const selected = profiles.some(profile => profile.id === setup.modelProfile);
+  const options = models ? catalogModelOptions(models, Boolean(config?.activateModel)) : [];
+  const selected = chosenRoute ? options.find(option => option.id === chosenRoute)
+    : options.find(option => option.profileIds.includes(setup.modelProfile));
   const edit = (patch: Partial<Setup>) => { setSaved(false); setDestination(undefined); setSetup(value => ({ ...value, ...patch })); };
   async function save(approved?: Destination) {
-    if (!settings || !state || busy || (setup.automatic && !selected)) return;
+    if (!settings || !state || !config || busy || (setup.automatic && !selected) || (chosenRoute && !selected)) return;
     setBusy(true);
     try {
       let destinations = {};
+      let modelProfile = setup.modelProfile;
+      if (selected && chosenRoute) {
+        const preferred = selected.profileIds.includes(modelProfile) ? modelProfile
+          : selected.profileIds.find(id => id !== "default");
+        const selection = await activateCatalogModel(config, selected, preferred);
+        modelProfile = selection.id;
+        if (selection.models) setModels(selection.models);
+      }
       if (setup.automatic) {
         if (!service) return;
-        const route = await service("preview-destinations", { profile: setup.modelProfile }) as Destination;
+        const route = await service("preview-destinations", { profile: modelProfile }) as Destination;
         if (!route.local && Object.entries(route.approvals).some(([scope, digest]) =>
             (approved?.approvals ?? setup.destinations)[scope] !== digest)) {
           setDestination(route);
@@ -81,8 +87,8 @@ function DreamingSettings({ host }: { host: HostContext }) {
         }
         destinations = route.approvals;
       }
-      const next = await settings.save(state.revision, { ...state.value, reflection: { ...setup, destinations } });
-      setState(next); setSetup(parse(next.value.reflection)); setDestination(undefined); setSaved(true); setError("");
+      const next = await settings.save(state.revision, { ...state.value, reflection: { ...setup, modelProfile, destinations } });
+      setState(next); setSetup(parse(next.value.reflection)); setChosenRoute(undefined); setDestination(undefined); setSaved(true); setError("");
     } catch (cause) { setError(cause instanceof Error ? cause.message : t("保存失败。", "Could not save.")); }
     finally { setBusy(false); }
   }
@@ -100,12 +106,15 @@ function DreamingSettings({ host }: { host: HostContext }) {
             control={<Button onClick={() => setReload(value => value + 1)}>{t("重试", "Retry")}</Button>} />}
           <SettingsRow title={t("整理模型", "Reflection model")} description={!models && !catalogError
             ? t("正在读取模型列表…", "Loading models…") : undefined} control={
-            <Select aria-label={t("整理模型", "Reflection model")} disabled={busy || !models} value={setup.modelProfile}
-              onChange={event => edit({ modelProfile: event.currentTarget.value })}>
-              <option value="">{t("选择已注册的模型配置", "Choose a registered model profile")}</option>
-              {setup.modelProfile && !selected && <option disabled value={setup.modelProfile}>{setup.modelProfile} · {t("不可用", "Unavailable")}</option>}
-              {profiles.map(profile => <option key={profile.id} value={profile.id}>{profile.modelId} · {profile.providerId} · {profile.id}</option>)}
-            </Select>} />
+            <ModelPicker label={t("整理模型", "Reflection model")} disabled={busy || !models || !options.length}
+              value={selected?.id ?? (setup.modelProfile ? "unavailable" : "")}
+              placeholder={models && !options.length ? t("没有可用的模型", "No available models")
+                : t("选择可用模型", "Choose an available model")}
+              options={[
+                ...(setup.modelProfile && !selected ? [{ id: "unavailable", name: t("原选模型已不可用", "Previous model unavailable"), disabled: true }] : []),
+                ...options.map(option => ({ id: option.id, name: `${option.name} · ${option.accountLabel}` })),
+              ]}
+              onChange={id => { setChosenRoute(id); edit({}); }} />} />
           <SettingsRow title={t("自动整理", "Automatic reflection")}
             description={!status?.automaticSupported ? t("当前 Host 尚未接通后台整理。", "Automatic reflection is not available on this Host.")
               : t("会话来源在各 Harness 的「长期记忆」中授权。", "Authorize session sources in each Harness’s Memory settings.")}
@@ -121,7 +130,7 @@ function DreamingSettings({ host }: { host: HostContext }) {
             control={<span className="duya-settings-value">{job.running ? t("整理中", "Reflecting") : job.decision ?? "—"}</span>} />)}
           <SettingsRow title={t("审核策略", "Review policy")} control={<span className="duya-settings-value">{t("人工审核后发布", "Publish after review")}</span>} />
           <SettingsRow title={t("保存整理设置", "Save reflection settings")}
-            control={<Button disabled={busy || (setup.automatic && !selected)} onClick={() => void save()}>{saved ? t("已保存", "Saved") : t("保存", "Save")}</Button>} />
+            control={<Button disabled={busy || (setup.automatic && !selected) || (Boolean(chosenRoute) && !selected)} onClick={() => void save()}>{saved ? t("已保存", "Saved") : t("保存", "Save")}</Button>} />
           {destination && <SettingsRow title={t("确认整理模型的数据去向", "Confirm reflection data destination")}
             description={<>{t("系统会向以下模型发送已获授权且经筛选的会话文本：", "Filtered, authorized conversation text will be sent to:")}
               <br />{destination.service} · {destination.model}<br />{destination.endpoint}

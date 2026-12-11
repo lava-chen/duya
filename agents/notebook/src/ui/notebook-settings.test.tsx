@@ -23,7 +23,8 @@ function fixture() {
       { id: "sign-out", providerId: "openai", modelId: "sign-out", accountId: "gone" },
     ],
     accounts: [{ accountId: "local", label: "Local account", providerId: "openai" }],
-    catalog: [{ providerId: "openai", accountId: "local", modelId: "no-tools", supportsTools: false }],
+    catalog: [...["proof", "review", "disabled"].map(modelId => ({ providerId: "openai", accountId: "local", modelId })),
+      { providerId: "openai", accountId: "local", modelId: "no-tools", supportsTools: false }],
     disabledModels: [JSON.stringify(["openai", "local", "disabled", null])],
   };
   const createSession = vi.fn(async () => ({ actor_id: "notebook-session" }));

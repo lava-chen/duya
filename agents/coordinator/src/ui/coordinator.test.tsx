@@ -125,7 +125,9 @@ it("creates a named project from a local folder without sending anything until t
       { id:"default",modelId:"main",providerId:"example",accountId:"configured" },
       { id:"review-model",modelId:"review",providerId:"example",accountId:"configured" },
       { id:"unused-model",modelId:"unused",providerId:"example",accountId:"configured" },
-    ], accounts:[] }) },
+    ], accounts:[{ providerId: "example", accountId: "configured", label: "Example" }],
+      catalog: [{ providerId: "example", modelId: "main" }, { providerId: "example", modelId: "review" },
+        { providerId: "example", modelId: "unused" }] }) },
     sidebar: { mount, reportNavigation: vi.fn() },
     sessions: { workspaceBinding, withPresentation: () => ({
       listSessionSummaries: async () => [{ actorId: "worker", protocol: "duya.coordinator/v1", parentActorId: "other", title: "子任务" }],
@@ -150,7 +152,7 @@ it("creates a named project from a local folder without sending anything until t
     fireEvent.click(await screen.findByRole("menuitem", { name: "打开文件夹…" }));
     await within(dialog).findByText("hydro");
     fireEvent.click(await within(dialog).findByText("允许 Worker 使用的模型"));
-    fireEvent.click(within(dialog).getByRole("checkbox", { name: /review-model/ }));
+    fireEvent.click(within(dialog).getByRole("checkbox", { name: /review Example/ }));
     fireEvent.click(confirm);
     await waitFor(() => expect(openSession).toHaveBeenCalledExactlyOnceWith("project-new"));
     expect(within(mount).getByRole("button", { name: "降水融合" }).getAttribute("aria-current")).toBe("page");
