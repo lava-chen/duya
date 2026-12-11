@@ -2,6 +2,7 @@ import { attachmentResolver } from "./attachment-store.js";
 import { createHash } from "node:crypto";
 import { spawn } from "node:child_process";
 import fs from "node:fs";
+import { createConnection } from "node:net";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { builtinProviders, ModelRuntime } from "@duya/ai";
@@ -102,6 +103,7 @@ export async function mountPersistedModelProfile(
   const [descriptor] = await buildDescriptors("/models/", [profile], runtime);
   if (!descriptor) throw new Error("Cannot describe the selected model");
   const socketPath = path.join(dataDir, "model-provider.sock");
+  if (!await providerSocketResponds(socketPath)) throw new Error("The local model service is not running. Reconnect to the local Kernel and retry.");
   await client.resources.registerProvider({
     prefix: "/models/",
     endpoint: { type: "unix_socket", path: socketPath },
@@ -177,6 +179,16 @@ function stopStaleWorkerProcess(dataDir: string): void {
   }
 }
 
+function providerSocketResponds(socketPath: string): Promise<boolean> {
+  return new Promise(resolve => {
+    const socket = createConnection(socketPath);
+    const done = (ready: boolean) => { socket.destroy(); resolve(ready); };
+    socket.setTimeout(500, () => done(false));
+    socket.once("connect", () => done(true));
+    socket.once("error", () => done(false));
+  });
+}
+
 async function waitForFile(filePath: string, timeoutMs = 5000): Promise<void> {
   const deadline = Date.now() + timeoutMs;
   while (Date.now() < deadline) {
@@ -206,7 +218,8 @@ export async function ensureModelProviders(
   const descriptors = await buildDescriptors(prefix, options.profiles, runtime);
   const mounted = await inspectMountedProfiles(options.client, prefix, descriptors);
   const workerCurrent = useLocal || isDetachedWorkerCurrent(options.dataDir, workerPath);
-  if (mounted.matches && workerCurrent) {
+  const socketPath = path.join(options.dataDir, "model-provider.sock");
+  if (mounted.matches && workerCurrent && await providerSocketResponds(socketPath)) {
     return {
       prefix,
       socketPath: null,
@@ -222,7 +235,6 @@ export async function ensureModelProviders(
     stopStaleWorkerProcess(options.dataDir);
   }
 
-  const socketPath = path.join(options.dataDir, "model-provider.sock");
   let stopLocal: (() => Promise<void>) | null = null;
 
   if (useLocal) {
@@ -268,7 +280,7 @@ export async function ensureModelProviders(
     if (code === "PROVIDER_CONFLICT" || String(err).includes("PROVIDER_CONFLICT")) {
       if (stopLocal) await stopLocal().catch(() => {});
       const retryMounted = await inspectMountedProfiles(options.client, prefix, descriptors);
-      if (retryMounted.matches) {
+      if (retryMounted.matches && await providerSocketResponds(socketPath)) {
         return {
           prefix,
           socketPath: null,

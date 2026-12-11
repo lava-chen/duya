@@ -279,6 +279,19 @@ describe("Host account-backed model profiles & provider runtime wiring", () => {
     });
     expect(reused.socketPath).toBeNull();
     expect(events).toEqual(["unregister:/models/", "register:/models/"]);
+
+    // Retained registrations cannot stand in for a listening provider.
+    const retained = currentResources;
+    await handle.stop();
+    currentResources = retained;
+    events.length = 0;
+    const recovered = await ensureModelProviders({
+      client: mockClient, dataDir: dir, ephemeral: true,
+      profiles: [{ id: "default", providerId: "openai-codex", modelId: "gpt-6.2-sol", accountId: "openai-codex" }],
+    });
+    cleanups.push(() => recovered.stop());
+    expect(recovered.socketPath).not.toBeNull();
+    expect(events).toEqual(["unregister:/models/", "register:/models/"]);
   });
 
   it("advertises the provider prompt-cache TTL on mounted DeepSeek descriptors", async () => {
