@@ -24,17 +24,27 @@ through `memory_wiki`, `memory_page` and `memory_note` check revocations on ever
 call. A summary already given to the model stays in that Actor's prefix. Start
 a new Actor to see an updated map.
 
-The memory opt-in keeps the foreground run read-only, with project files,
-configured inference and approved memory lookups. Each foreground run has a
-separate read-only provider binding and pinned version. The owning connection
-releases its provider on exit, including a crash, on a current Kernel. Other
-clients and reflection jobs keep their own bindings.
+The pilot resolves the selected Memory Contract before it creates the Coding
+Actor. The program runs isolated, with read-only project files, configured
+inference and approved memory lookups. Each foreground run has its own
+provider binding and pinned version. It closes the one-shot Actor and removes
+the template on normal exit; the owning connection releases the provider after
+a crash on a current Kernel. Other clients and reflection jobs keep their
+own bindings. This command does not yet support resuming a pilot reader.
+
+Protected local Hosts keep a shared execution lease. A verified HTTP-only MCP
+owner can serve multiple callers; a stdio owner cannot start while a protected
+lease remains. Unknown owners are not accepted. A stdio owner that exits
+uncleanly leaves a conservative interlock until an operator verifies the old
+processes are gone and clears it during maintenance. This coordinates hosts
+using the same data directory; it is not a sandbox for arbitrary other OS
+processes or executors from older Duya versions.
 
 ## Reflect over explicitly selected sessions
 
 1. Run `duya session list` and select 3–5 `TERMINATED` Coding sessions for
    the authorized workspace. The manual preview requires closed sessions.
-   Auto-Dreaming can also use eligible `PARKED` roots. A single export accepts up to 10 distinct IDs. Older sessions
+   Use regular Coding sessions for evidence; the one-shot Contract pilot does not yet declare a trusted exporter identity. Auto-Dreaming can also use eligible `PARKED` roots. A single export accepts up to 10 distinct IDs. Older sessions
    inherit scope only through the unique owner/project policy for the canonical
    workspace. A recorded memory scope must also match when present.
 2. Preview with a configured Kernel model profile. The preview reports the exact
