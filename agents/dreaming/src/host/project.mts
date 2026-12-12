@@ -185,4 +185,3 @@ export function hostProjectMemoryBinding(project: HostMemoryProject, store: Memo
   if (store.projectId !== scopedStoreId(project.scope)) throw new Error("Memory project store does not match its scope");
   return { ...options, scope: project.scope, store, isAuthorized: () => project.automatic?.current() === true };
 }
-

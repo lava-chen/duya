@@ -20,6 +20,7 @@ See the [installer guide](docs/cli-installer.md) for installation paths and trou
 
 | Goal | Guide |
 | --- | --- |
+| Install the CLI/TUI preview (Linux or macOS) | [CLI 0.1.0-rc.1](https://github.com/lava-chen/duya/releases/tag/cli%2Fv0.1.0-rc.1) · [Install alongside an existing copy](docs/clients.md#release-packages) |
 | Build from source and get a first reply | [Quickstart](docs/quickstart.md) |
 | Set up Desktop, TUI, or Web | [Client guide](docs/clients.md) |
 | Run a background Bash job or delegate to a child | [Coding task guide](docs/coding-tasks.md) |
