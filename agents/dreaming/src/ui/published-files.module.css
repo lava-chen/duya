@@ -1,0 +1,76 @@
+@layer components {
+  .browser {
+    container-type: inline-size;
+    margin-block-start: var(--duya-space-3);
+    border: 1px solid var(--duya-border-subtle);
+    border-radius: var(--duya-radius-control);
+    background: var(--duya-bg-canvas);
+    overflow: clip;
+    font-family: var(--duya-font-sans, system-ui, sans-serif);
+  }
+  .toolbar, .documentHeader {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--duya-space-3);
+    padding: var(--duya-space-3) var(--duya-space-4);
+    border-block-end: 1px solid var(--duya-border-subtle);
+  }
+  .meta, .layerDescription {
+    color: var(--duya-text-secondary);
+    font-size: var(--duya-type-meta-size);
+  }
+  .notice { margin: 0; padding: var(--duya-space-3) var(--duya-space-4); }
+  .layout { display: grid; grid-template-columns: minmax(9rem, 25%) minmax(0, 1fr); }
+  .sidebar {
+    padding: var(--duya-space-4);
+    border-inline-end: 1px solid var(--duya-border-subtle);
+    background: var(--duya-bg-surface);
+    max-block-size: 70vh;
+    overflow: auto;
+  }
+  .layer + .layer { margin-block-start: var(--duya-space-4); }
+  .layer h3 { margin: 0 0 var(--duya-space-1); font-size: var(--duya-type-control-size); }
+  .layer p, .layer ul { margin: 0; }
+  .layer ul { padding: 0; list-style: none; }
+  .layerDescription { display: block; margin-block-start: var(--duya-space-1); }
+  .sidebar .file {
+    display: block;
+    inline-size: 100%;
+    border-color: transparent;
+    background: transparent;
+    box-shadow: none;
+    font: inherit;
+    font-size: var(--duya-type-control-size);
+    text-align: start;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .sidebar .file:hover { background: var(--duya-bg-canvas); }
+  .sidebar .file[aria-pressed="true"] {
+    background: var(--duya-bg-selected);
+    color: var(--duya-text-primary);
+    font-weight: 600;
+  }
+  .document, .location { min-inline-size: 0; }
+  .documentHeader h2 { margin: 0; font-size: var(--duya-type-body-size); overflow-wrap: anywhere; }
+  .reader {
+    max-inline-size: var(--duya-reading-width, 72ch);
+    margin-inline: auto;
+    padding: var(--duya-space-4);
+    max-block-size: 62vh;
+    overflow: auto;
+    overflow-wrap: anywhere;
+    user-select: text;
+  }
+  .reader > pre { margin: 0; white-space: pre-wrap; }
+  @container (max-width: 520px) {
+    .layout { grid-template-columns: minmax(0, 1fr); }
+    .sidebar {
+      max-block-size: 14rem;
+      border-inline-end: 0;
+      border-block-end: 1px solid var(--duya-border-subtle);
+    }
+  }
+}
