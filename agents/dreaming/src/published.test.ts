@@ -113,5 +113,31 @@ it("counts fixed headings and omissions against the line cap", () => {
   }));
   const text = compilePublished("demo", { version_id: 8, revocation_epoch: 0, entries }).files.get("summary.md")!;
   expect(text.trimEnd().split("\n")).toHaveLength(60);
-  expect(text).toContain("(+44 more approved entries in MEMORY.md;");
+  const count = text.split("\n").filter(line => line.startsWith("- [")).length;
+  expect(text).toContain(`(+${entries.length - count} more approved entries in MEMORY.md;`);
+});
+
+it("pins at most three approved multi-session observations, leaving uncorroborated and volatile bodies on demand", () => {
+  function entry(key: string, value: string, category: Memory["category"], sessions: string[]): Memory {
+    return { key, entry_id: logicalId(key), category, value, author_kind: "dream", observed_at: null,
+      evidence_refs: sessions.map(session_id => ({ session_id, entry_id: "event" })), input_refs: [] };
+  }
+  const entries = [
+    entry("z.utc", "Use the UTC window start.", "convention", ["one", "two", "three"]),
+    entry("b.foo", "Second verified observation.", "pitfall", ["one", "two"]),
+    entry("c.foo", "Third verified observation.", "convention", ["one", "two"]),
+    entry("d.foo", "Fourth verified observation.", "convention", ["one", "two"]),
+    entry("a.repeated", "The same session is not corroboration.", "convention", ["one", "one"]),
+    entry("a.status", "An experiment is running.", "status", ["one", "two", "three"]),
+  ];
+  const output = compilePublished("demo", { version_id: 1, revocation_epoch: 0, entries });
+  const summary = output.files.get("summary.md")!;
+  expect(summary.indexOf("Use the UTC window start.")).toBeLessThan(summary.indexOf("## Topic Map"));
+  expect(summary).toContain("Second verified observation.");
+  expect(summary).toContain("Third verified observation.");
+  for (const needle of ["Fourth verified observation.", "The same session is not corroboration.", "An experiment is running."]) {
+    expect(summary).not.toContain(needle);
+    expect([...output.files.values()].some(value => value.includes(needle))).toBe(true);
+  }
+  expect(summary).toContain("[a.status]");
 });

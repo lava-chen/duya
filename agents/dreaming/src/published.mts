@@ -31,6 +31,8 @@ function inline(text: string, limit = 160) {
   return clipped.replace(/[\[\]<>\\`*_&!]/g, "\\$&");
 }
 
+const PIN_LIMIT = 3;
+
 function compileSummary(header: string, groups: ReadonlyMap<Category, Memory[]>) {
   const rules = groups.get("Hard Rules")!;
   const topics = [
@@ -38,48 +40,60 @@ function compileSummary(header: string, groups: ReadonlyMap<Category, Memory[]>)
     ...[...groups.get("Pitfalls")!, ...groups.get("Conventions")!].sort((a, b) => compare(a.key, b.key)),
     ...groups.get("Scoped Statuses")!,
   ];
-  const lines = [header, "## Hard Rules (User-Authored — Must Follow)"];
-  const topicHeading = "## Topic Map (Open On Demand)";
+  if (!rules.length && !topics.length) {
+    return { text: header + "\nNo approved project memory.\n", truncated: false };
+  }
+
+  // Show bodies only for approved, non-volatile notes corroborated by multiple sessions.
+  // Count direct citations, not the wider dependency set used for revocation.
+  const supportingSessions = (entry: Memory) => new Set(entry.evidence_refs.map(ref => ref.session_id)).size;
+  const pinned = topics.filter(entry => entry.category !== "status" && supportingSessions(entry) >= 2)
+    .sort((a, b) => supportingSessions(b) - supportingSessions(a) || compare(a.key, b.key))
+    .slice(0, PIN_LIMIT);
+  const pinnedIds = new Set(pinned.map(entry => entry.entry_id));
+  const sections = [
+    { heading: "## Hard Rules (User-Authored — Must Follow)", entries: rules, bodyLimit: 240 },
+    { heading: "## Pinned Observations (Verify Against Current State)", entries: pinned, bodyLimit: 160 },
+    { heading: "## Topic Map (Open On Demand)", entries: topics.filter(entry => !pinnedIds.has(entry.entry_id)), bodyLimit: 0 },
+  ];
+  const rows = sections.flatMap(({ heading, entries, bodyLimit }) =>
+    entries.map((entry, i) => ({ entry, heading: i === 0 ? heading : "", bodyLimit })));
+  const lines = [header];
   const omitted = (count: number) => `(+${count} more approved entries in MEMORY.md; use project memory tools to inspect)`;
-  const rows = [...rules, ...topics];
-  if (rows.length === 0) return { text: header + "\nNo approved project memory.\n", truncated: false };
 
   let included = 0;
-  for (const entry of rows) {
+  for (const { entry, heading, bodyLimit } of rows) {
     const rule = entry.author_kind === "user";
-    const key = entry.key;
-    const pointer = rule ? "rules.md" : entry.entry_id;
     const date = rule ? "" : ` (as of ${entry.observed_at?.slice(0, 10) ?? "unknown"})`;
-    const lead = `- [${key}] `;
-    const tail = date + " -> " + pointer;
-    const needsHeading = included === rules.length;
-    const headingPending = included < rules.length || needsHeading;
+    const lead = `- [${entry.key}]`;
+    const tail = date + " -> " + (rule ? "rules.md" : entry.entry_id);
     const after = rows.length - included - 1;
-    const remaining = after ? [omitted(after)] : [];
-    const extra = [...(headingPending ? [topicHeading] : []), ...remaining];
-    const available = MAX_BYTES - Buffer.byteLength([...lines, ...extra, lead + tail, ""].join("\n"));
-    const remainingLines = MAX_LINES - lines.length - extra.length - 1;
-    if (remainingLines < 0 || available < 3) break;
-    const compact = entry.value.replace(/\s+/gu, " ").trim();
-    const description = rule ? compact : compact.match(/^.*?(?:[。！？]|[.!?](?=\s|$))/u)?.[0] ?? compact;
-    let budget = available;
+    const additions = heading ? [heading] : [];
+    const reserve = after ? [omitted(after)] : [];
+    const remainingLines = MAX_LINES - lines.length - additions.length - reserve.length - 1;
+    let available = MAX_BYTES - Buffer.byteLength([...lines, ...additions, lead + tail, ...reserve, ""].join("\n"));
+    if (available < 0 || remainingLines < 0) break;
+
     if (rule) {
-      // Reserve the shortest complete lines of as many later rules as fit.
+      // Leave room for later explicit rules before any automatic pins or titles.
       for (const later of rules.slice(included + 1, included + 1 + remainingLines)) {
         const minimum = Buffer.byteLength(`- [${later.key}] … -> rules.md\n`);
-        if (budget - minimum < 3) break;
-        budget -= minimum;
+        if (available - minimum < 4) break;
+        available -= minimum;
       }
     }
-    // Tighten without splitting a UTF-8 code point or a Markdown escape.
-    let limit = rule ? 240 : 160;
-    let summary = inline(description, limit);
-    while (Buffer.byteLength(summary) > budget) summary = inline(description, --limit);
-    if (needsHeading) lines.push(topicHeading);
-    lines.push(lead + summary + tail);
+    let body = "";
+    if (bodyLimit && available >= 4) {
+      const compact = entry.value.replace(/\s+/gu, " ").trim();
+      const description = rule ? compact : compact.match(/^.*?(?:[。！？]|[.!?](?=\s|$))/u)?.[0] ?? compact;
+      let limit = bodyLimit;
+      let preview = inline(description, limit);
+      while (Buffer.byteLength(preview) + 1 > available) preview = inline(description, --limit);
+      if (preview) body = " " + preview;
+    }
+    lines.push(...additions, lead + body + tail);
     included++;
   }
-  if (included <= rules.length) lines.push(topicHeading);
   if (included < rows.length) lines.push(omitted(rows.length - included));
   return { text: lines.join("\n") + "\n", truncated: included < rows.length };
 }

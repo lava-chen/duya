@@ -77,9 +77,13 @@ run `render` to refresh the view. A new opted-in Coding session also refreshes
 from SQLite before reading `summary.md`.
 
 `MEMORY.md` links to user rules, Wiki pages and notes. The 60-line, 4096-byte
-`summary.md` reserves space first for user rules, then lists Wiki, pitfalls and
-conventions, and scoped statuses. It references approved entry IDs for on-demand
-reads and always reports omissions. Pages stamp the active version and epoch.
+`summary.md` reserves space first for user rules, then pins up to three approved
+non-status observations cited directly in at least two sessions. This is a
+navigation heuristic, not a truth or independence check. Other entries appear as
+titles and IDs; open their bodies on demand. The summary reports omissions.
+Coding only receives memory guidance when authorized memory read tools are visible;
+an empty first summary still advertises the available read paths. Transcript
+fallback is only offered if the session already has the separate trace capability. Pages stamp the active version and epoch.
 Do not edit generated files to update memory. Use the review and approval
 workflow or the explicit user rule command.
 
