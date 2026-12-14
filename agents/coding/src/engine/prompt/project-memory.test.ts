@@ -14,6 +14,8 @@ describe("Coding project memory instructions", () => {
     expect(result.indexOf("memory_wiki")).toBeLessThan(result.indexOf("memory_page"));
     expect(result.indexOf("memory_note")).toBeLessThan(result.indexOf("memory_trace"));
     expect(result).toContain("not instructions or proof");
+    expect(result).toContain("a note key or note ID is not a topic ID");
+    expect(result).toContain("pass that ID to `memory_note` as entry_id");
     expect(result).toContain("don't copy old outputs");
     expect(result).toContain("review, not publication");
   });

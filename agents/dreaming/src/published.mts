@@ -66,7 +66,7 @@ function compileSummary(header: string, groups: ReadonlyMap<Category, Memory[]>)
     const rule = entry.author_kind === "user";
     const date = rule ? "" : ` (as of ${entry.observed_at?.slice(0, 10) ?? "unknown"})`;
     const lead = `- [${entry.key}]`;
-    const tail = date + " -> " + (rule ? "rules.md" : entry.entry_id);
+    const tail = date + (rule ? " -> rules.md" : " -> note_id: " + entry.entry_id);
     const after = rows.length - included - 1;
     const additions = heading ? [heading] : [];
     const reserve = after ? [omitted(after)] : [];

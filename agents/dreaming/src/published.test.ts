@@ -139,5 +139,5 @@ it("pins at most three approved multi-session observations, leaving uncorroborat
     expect(summary).not.toContain(needle);
     expect([...output.files.values()].some(value => value.includes(needle))).toBe(true);
   }
-  expect(summary).toContain("[a.status]");
+  expect(summary).toContain(`[a.status] (as of unknown) -> note_id: ${logicalId("a.status")}`);
 });
