@@ -121,3 +121,27 @@ it.each([true, false])("permits connector account UI for an attached local Kerne
   fireEvent.click(await screen.findByRole("button", { name: "Connect GitHub" }));
   await waitFor(() => expect(connectAccount).toHaveBeenCalledWith({ preset: "github", label: "GitHub" }));
 });
+
+it("opens an enabled standalone bundled workbench from the switcher without treating it as a Harness", async () => {
+  vi.stubGlobal("matchMedia", vi.fn(() => ({ matches: false, addEventListener() {}, removeEventListener() {} })));
+  const call = vi.fn(async (operation: string) => operation === "config.plugins.preferences" ? { disabled: ["hidden"] } : []);
+  const plugins = [
+    { manifest: { id: "coding", name: "Coding", agent: { harnessName: "coding" } },
+      load: async () => ({ id: "coding", name: "Coding", View: () => <p>Coding workbench</p> }) },
+    { manifest: { id: "memory", name: "Dreaming" },
+      load: async () => ({ id: "memory", name: "Dreaming", View: () => <p>Memory workbench</p> }) },
+    { manifest: { id: "hidden", name: "Disabled workbench" }, load: vi.fn() },
+    { manifest: { id: "settings", name: "Settings-only", contributes: { ui: { settingsOnly: true as const } } }, load: vi.fn() },
+  ];
+  render(<ProductHost target="desktop" connect={async () => ({
+    mode: "embedded", address: "fixture", kernel: { call, close: vi.fn() } as never,
+  })} bridge={{ openExternal: vi.fn() }} bundledPlugins={plugins} />);
+  await screen.findByText("Coding workbench");
+  fireEvent.click(screen.getByRole("button", { name: "Switch Harness" }));
+  const item = await screen.findByRole("menuitemcheckbox", { name: "Dreaming" });
+  expect(screen.queryByText("Settings-only")).toBeNull();
+  expect(screen.queryByText("Disabled workbench")).toBeNull();
+  fireEvent.click(item);
+  await screen.findByText("Memory workbench");
+  expect(localStorage.getItem("duya.lastHarness")).toBe("coding");
+});

@@ -1,4 +1,6 @@
 import React, { useEffect, useState } from "react";
+import { createPortal } from "react-dom";
+import styles from "./published-files.module.css";
 import { ModelPicker, activateCatalogModel, catalogModelOptions } from "@duya/ui";
 import type { AgentUiPlugin, HostContext, HostModels, HostPluginSettingsSnapshot } from "@duya/ui";
 import { Button, Input, Select, Switch } from "@duya/ui/primitives";
@@ -219,27 +221,30 @@ function MemoryWorkbench({ host }: { host: HostContext }) {
     } catch (cause) { setError(cause instanceof Error ? cause.message : t("操作失败。", "The operation failed.")); }
     finally { setBusy(false); }
   }
+  const scopeControls = <>
+    <SettingsGroup>
+      <SettingsRow title={t("记忆范围", "Memory scope")} control={<Select aria-label={t("记忆范围", "Memory scope")} value={scopeId}
+        disabled={busy} onChange={event => {
+          setNotes([]); setKey(""); setValue(""); setError(""); setPending(undefined); setReview(undefined); setSources([]); setSource(undefined); setHistory([]); setExclude(undefined);
+          if (event.currentTarget.value === "personal" && tab === "review") setTab("files");
+          setScopeId(event.currentTarget.value);
+        }}>
+        <option value="personal">{t("个人记忆", "Personal memory")}</option>
+        {scopes.filter(scope => scope.path).map(scope => <option key={scope.id} value={scope.id}>{scope.path}</option>)}
+      </Select>} />
+    </SettingsGroup>
+    <TabBar label={t("记忆视图", "Memory views")} selected={tab}
+      items={[{ id: "files", label: t("生成文件", "Generated files") },
+        { id: "notes", label: t("记忆条目", "Memory entries") },
+        ...scopeId === "personal" ? [] : [{ id: "review", label: t("审核与来源", "Review and sources") }]]}
+      onSelect={id => { if (id === "files" || id === "notes" || id === "review") setTab(id); }} />
+  </>;
   return <main aria-label={t("记忆工作台", "Memory workbench")} style={{ maxWidth: 1000, margin: "0 auto", padding: 24 }}>
     <SettingsSection title={t("记忆工作台", "Memory workbench")}>
       {!port ? <SettingsGroup><SettingsRow title={t("请使用可信本机 Host", "Requires the trusted local Host")} /></SettingsGroup> : <>
-        <SettingsGroup>
-          <SettingsRow title={t("记忆范围", "Memory scope")} control={<Select aria-label={t("记忆范围", "Memory scope")} value={scopeId}
-            disabled={busy} onChange={event => {
-              setNotes([]); setKey(""); setValue(""); setError(""); setPending(undefined); setReview(undefined); setSources([]); setSource(undefined); setHistory([]); setExclude(undefined);
-              if (event.currentTarget.value === "personal" && tab === "review") setTab("files");
-              setScopeId(event.currentTarget.value);
-            }}>
-            <option value="personal">{t("个人记忆", "Personal memory")}</option>
-            {scopes.filter(scope => scope.path).map(scope => <option key={scope.id} value={scope.id}>{scope.path}</option>)}
-          </Select>} />
-        </SettingsGroup>
-        <TabBar label={t("记忆视图", "Memory views")} selected={tab}
-          items={[{ id: "files", label: t("生成文件", "Generated files") },
-            { id: "notes", label: t("记忆条目", "Memory entries") },
-            ...scopeId === "personal" ? [] : [{ id: "review", label: t("审核与来源", "Review and sources") }]]}
-          onSelect={id => { if (id === "files" || id === "notes" || id === "review") setTab(id); }} />
+        {host.sidebar ? createPortal(<div className={styles.sidebarControls}>{scopeControls}</div>, host.sidebar.mount) : scopeControls}
         {tab === "files" && <PublishedMemoryFiles key={scopeId} port={port} scopeId={scopeId}
-          revision={revision} zh={host.locale.toLowerCase().startsWith("zh")} />}
+          revision={revision} sidebarMount={host.sidebar?.mount} zh={host.locale.toLowerCase().startsWith("zh")} />}
         {tab === "notes" && <SettingsSection title={t("已发布记忆", "Published memory")}>
         <SettingsGroup>
           <SettingsRow title={t("搜索记忆", "Search memory")} control={<Input aria-label={t("搜索记忆", "Search memory")}

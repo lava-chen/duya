@@ -29,3 +29,19 @@ it("renders approved Markdown by layer and keeps original text available", async
   await screen.findByText(manifest);
   expect(screen.queryByRole("button", { name: "View source" })).toBeNull();
 });
+
+it("moves file navigation into the Desktop sidebar without duplicating it", async () => {
+  const sidebar = document.createElement("div");
+  document.body.append(sidebar);
+  const port = vi.fn(async (op: string, args?: unknown) => op === "published-files"
+    ? { version: 1, epoch: 0, entries: 1, paths: ["summary.md", "wiki/canal.md"], nextOffset: null }
+    : { path: (args as { path: string }).path, content: "## Canal memory" });
+  const view = render(<PublishedMemoryFiles port={port} scopeId="personal" revision={0} zh={false} sidebarMount={sidebar} />);
+  try {
+    const navigation = await within(sidebar).findByRole("navigation", { name: "Memory files navigation" });
+    expect(within(view.container).queryByRole("navigation")).toBeNull();
+    fireEvent.click(within(navigation).getByRole("button", { name: "canal.md" }));
+    await within(view.container).findByRole("heading", { name: "Canal memory" });
+    expect(port).toHaveBeenLastCalledWith("published-file", { scopeId: "personal", path: "wiki/canal.md", version: 1, epoch: 0 });
+  } finally { view.unmount(); sidebar.remove(); }
+});

@@ -56,6 +56,11 @@ function MemorySettings({ providers, settings, locale, service, chooseDirectory,
     ((supportsRead && offer.id === READ) || (supportsProposal && offer.id === PROPOSE))));
   const selected = eligible.find(provider => provider.id === draft.providerId);
   const selectionSupportsRead = selected?.contracts?.provides?.some(offer => offer.id === READ);
+  const single = eligible.length === 1 ? eligible[0] : undefined;
+  const canStartPersonal = !draft.providerId && !!single && supportsRead &&
+    !!single.contracts?.provides?.some(offer => offer.id === READ);
+  const hasWorkspaceAccess = draft.readWorkspace || draft.contribute || draft.propose;
+  const [expanded, setExpanded] = useState(false);
   const edit = (patch: Partial<Preference>) => { setSaved(false); setDraft(current => ({ ...current, ...patch })); };
   const toggle = (key: "enabled" | "readPersonal" | "readWorkspace" | "contribute" | "propose", label: string, disabled = false, description?: string) =>
     <SettingsRow title={label} description={description} control={<Switch aria-label={label} checked={draft[key]} disabled={busy || disabled}
@@ -74,28 +79,61 @@ function MemorySettings({ providers, settings, locale, service, chooseDirectory,
     <SettingsGroup>
       {!snapshot ? <SettingsRow title={error || t("正在读取授权…", "Loading permissions…")} control={error ?
         <Button onClick={() => setReload(value => value + 1)}>{t("重试", "Retry")}</Button> : undefined} /> : <>
-        {toggle("enabled", t("使用长期记忆", "Use long-term memory"))}
-        <SettingsRow title={t("记忆提供方", "Memory provider")} control={<Select aria-label={t("记忆提供方", "Memory provider")}
-          disabled={!draft.enabled || busy} value={draft.providerId} onChange={event =>
-            edit({ providerId: event.currentTarget.value, readPersonal: false, readWorkspace: false, contribute: false, propose: false })}>
-          <option value="">{t("选择提供方", "Choose a provider")}</option>
-          {draft.providerId && !selected && <option disabled value={draft.providerId}>{draft.providerId} · {t("不可用", "Unavailable")}</option>}
-          {eligible.map(provider => <option key={provider.id} value={provider.id}>{provider.name ?? provider.id}</option>)}
-        </Select>} />
-        {supportsRead && toggle("readPersonal", t("读取个人记忆", "Read personal memory"), !draft.enabled || !selectionSupportsRead)}
-        {supportsRead && toggle("readWorkspace", t("读取工作区记忆", "Read workspace memory"), !draft.enabled || !selectionSupportsRead)}
-        {toggle("contribute", t("允许整理会话", "Allow session contribution"), !acceptsEvidence || !draft.enabled || !selected,
-          acceptsEvidence ? t("仅整理保存授权后在这个工作区新建的会话。", "Only new sessions in this authorized workspace can contribute.")
-            : t("当前 Host 尚未接通会话导出。", "Session export is not available on this Host."))}
-        {supportsProposal && toggle("propose", t("提出记忆更新", "Propose memory updates"), true, t("当前 Host 尚未接通提议的会话证据。", "Proposal evidence is not available on this Host."))}
-        {(draft.readWorkspace || draft.contribute || draft.propose) && <SettingsRow title={t("授权工作区", "Authorized workspace")}
-          description={draft.workspace || t("未选择工作区", "No workspace selected")}
-          control={<Button disabled={!chooseDirectory || busy} onClick={() => { void chooseDirectory?.().then(value => {
-            if (value) edit({ workspace: value });
-          }, () => setError(t("无法选择工作区。", "Could not select workspace."))); }}>{t("选择文件夹", "Choose folder")}</Button>} />}
-        <SettingsRow title={t("保存记忆授权", "Save memory permissions")}
-          control={<Button disabled={busy || (draft.enabled && (!selected ||
-            ((draft.readWorkspace || draft.contribute || draft.propose) && !draft.workspace)))}
+        <SettingsRow title={t("使用长期记忆", "Use long-term memory")}
+          description={draft.enabled
+            ? t("授权在保存后生效。", "Permissions take effect after saving.")
+            : canStartPersonal
+              ? t(`开启并保存后，从 ${single?.name ?? single?.id} 读取个人记忆，不会整理会话。`,
+                `After enabling and saving, read personal memory from ${single?.name ?? single?.id} without contributing sessions.`)
+              : draft.providerId && hasWorkspaceAccess
+                ? t("重新开启会恢复上次所选的工作区权限。保存前可以检查或取消。", "Re-enabling restores the previous workspace choices. Review or clear them before saving.")
+                : t("开启后可选择读取范围；不会自动授权整理会话。", "Choose what to read after enabling. Session contribution is not authorized automatically.")}
+          control={<Switch aria-label={t("使用长期记忆", "Use long-term memory")} checked={draft.enabled} disabled={busy}
+            onChange={event => {
+              const enabled = event.currentTarget.checked;
+              edit(enabled && !draft.providerId && single
+                ? { enabled, providerId: single.id, readPersonal: canStartPersonal } : { enabled });
+            }} />} />
+        {draft.enabled && <>
+          {selected && single?.id === selected.id ? <SettingsRow title={t("记忆来源", "Memory source")}
+            description={selected.name ?? selected.id} /> :
+            <SettingsRow title={t("记忆来源", "Memory source")}
+              description={eligible.length ? undefined : t("先在插件中心启用一个记忆插件。", "Enable a memory plug-in in Plugin Hub first.")}
+              control={<Select aria-label={t("记忆来源", "Memory source")} disabled={busy || !eligible.length}
+                value={draft.providerId} onChange={event =>
+                  edit({ providerId: event.currentTarget.value, readPersonal: false, readWorkspace: false, contribute: false, propose: false })}>
+                <option value="">{t("选择记忆插件", "Choose a memory plug-in")}</option>
+                {draft.providerId && !selected && <option disabled value={draft.providerId}>{draft.providerId} · {t("不可用", "Unavailable")}</option>}
+                {eligible.map(provider => <option key={provider.id} value={provider.id}>{provider.name ?? provider.id}</option>)}
+              </Select>} />}
+          {supportsRead && selectionSupportsRead && toggle("readPersonal", t("读取个人记忆", "Read personal memory"), false,
+            t("新会话可使用你已发布的个人记忆。", "New sessions can use your published personal memory."))}
+          {selected && (selectionSupportsRead || acceptsEvidence || hasWorkspaceAccess) &&
+            <SettingsRow title={t("工作区权限", "Workspace permissions")}
+              description={hasWorkspaceAccess
+                ? t("已选择工作区权限，可分别调整读取和整理。", "Workspace access is selected. Reading and contribution can be adjusted separately.")
+                : t("可选。只想用个人记忆，不需要配置。", "Optional. Skip this to use personal memory only.")}
+              control={<Button aria-expanded={expanded} onClick={() => setExpanded(value => !value)}>
+                {expanded ? t("收起", "Hide") : t("配置", "Configure")}</Button>} />}
+          {expanded && selected && <>
+            {supportsRead && selectionSupportsRead && toggle("readWorkspace", t("读取工作区记忆", "Read workspace memory"))}
+            {(acceptsEvidence || draft.contribute) && toggle("contribute", t("允许整理新会话", "Allow session contribution"),
+              !acceptsEvidence && !draft.contribute,
+              t("只整理授权后在所选工作区新建的会话，不等于读取工作区记忆。",
+                "Only new sessions in the selected workspace contribute. This does not grant read access."))}
+            {supportsProposal && draft.propose && toggle("propose", t("提出记忆更新", "Propose memory updates"), false,
+              t("当前仅可撤销现有选择。", "The existing selection can only be revoked here."))}
+            {hasWorkspaceAccess && <SettingsRow title={t("授权工作区", "Authorized workspace")}
+              description={draft.workspace || t("请选择一个文件夹。", "Select a folder.")}
+              control={<Button disabled={!chooseDirectory || busy} onClick={() => { void chooseDirectory?.().then(value => {
+                if (value) edit({ workspace: value });
+              }, () => setError(t("无法选择工作区。", "Could not select workspace."))); }}>{t("选择文件夹", "Choose folder")}</Button>} />}
+          </>}
+        </>}
+        <SettingsRow title={t("保存更改", "Save changes")}
+          description={draft.enabled && hasWorkspaceAccess && !draft.workspace
+            ? t("工作区权限需要先选择文件夹。", "Choose a folder before saving workspace permissions.") : undefined}
+          control={<Button disabled={busy || (draft.enabled && (!selected || (hasWorkspaceAccess && !draft.workspace)))}
             onClick={() => void save()}>{saved ? t("已保存", "Saved") : t("保存", "Save")}</Button>} />
         {error && <SettingsRow title={<span role="alert">{error}</span>}
           control={<Button onClick={() => setReload(value => value + 1)}>{t("重新读取", "Reload")}</Button>} />}

@@ -1,4 +1,5 @@
 import React, { useEffect, useState } from "react";
+import { createPortal } from "react-dom";
 import { MarkdownView, type HostContext } from "@duya/ui";
 import { Button } from "@duya/ui/primitives";
 import styles from "./published-files.module.css";
@@ -6,8 +7,8 @@ import styles from "./published-files.module.css";
 type Port = NonNullable<HostContext["pluginService"]>;
 type Index = { version: number; epoch: number; entries: number; paths: string[]; nextOffset: number | null };
 
-export function PublishedMemoryFiles({ port, scopeId, revision, zh }: {
-  port: Port; scopeId: string; revision: number; zh: boolean;
+export function PublishedMemoryFiles({ port, scopeId, revision, zh, sidebarMount }: {
+  port: Port; scopeId: string; revision: number; zh: boolean; sidebarMount?: HTMLElement;
 }) {
   const t = (cn: string, en: string) => zh ? cn : en;
   const [refresh, setRefresh] = useState(0);
@@ -69,6 +70,20 @@ export function PublishedMemoryFiles({ port, scopeId, revision, zh }: {
   const canRender=selected.endsWith(".md");
   // Remove only the generated metadata header. Keep the original unchanged in source view.
   const markdown=visibleFile?.content.replace(/^<!-- READ-ONLY MATERIALIZED VIEW [^\n]* -->\r?\n/, "");
+  const navigation=index && <nav className={sidebarMount ? styles.hostSidebar : styles.sidebar} aria-label={t("记忆文件导航", "Memory files navigation")}>
+        {groups.map(({ title, description, match }) => {
+          const paths=index.paths.filter(match);
+          return <section key={title} className={styles.layer} aria-label={title}>
+            <h3>{title}</h3>
+            {paths.length ? <ul>{paths.map(path => <li key={path}><Button title={path} className={styles.file}
+              aria-pressed={selected === path} onClick={() => { setSelected(path); setRaw(false); }}>
+              {path.split("/").at(-1)}</Button></li>)}</ul> : <p className={styles.meta}>{index.nextOffset === null
+              ? t("暂无文件", "No files yet") : t("已加载列表中暂无文件", "No files in the loaded list")}</p>}
+            <span className={styles.layerDescription}>{description}</span>
+          </section>;
+        })}
+        {index.nextOffset !== null && <Button disabled={loadingMore} onClick={() => void more()}>{t("加载更多", "Load more")}</Button>}
+  </nav>;
   return <section className={styles.browser} aria-label={t("生成文件", "Generated files")}>
     <header className={styles.toolbar}>
       <div><strong>{t("已发布文件", "Published files")}</strong>
@@ -87,21 +102,8 @@ export function PublishedMemoryFiles({ port, scopeId, revision, zh }: {
     {index && index.entries === 0 && <p className={styles.notice}>
       {t("尚未发布记忆。待审核的候选发布后，才会出现在这里。", "No published memory yet. Candidates appear here after approval.")}
     </p>}
-    {index && <div className={styles.layout}>
-      <nav className={styles.sidebar} aria-label={t("记忆文件导航", "Memory files navigation")}>
-        {groups.map(({ title, description, match }) => {
-          const paths=index.paths.filter(match);
-          return <section key={title} className={styles.layer} aria-label={title}>
-            <h3>{title}</h3>
-            {paths.length ? <ul>{paths.map(path => <li key={path}><Button title={path} className={styles.file}
-              aria-pressed={selected === path} onClick={() => { setSelected(path); setRaw(false); }}>
-              {path.split("/").at(-1)}</Button></li>)}</ul> : <p className={styles.meta}>{index.nextOffset === null
-              ? t("暂无文件", "No files yet") : t("已加载列表中暂无文件", "No files in the loaded list")}</p>}
-            <span className={styles.layerDescription}>{description}</span>
-          </section>;
-        })}
-        {index.nextOffset !== null && <Button disabled={loadingMore} onClick={() => void more()}>{t("加载更多", "Load more")}</Button>}
-      </nav>
+    {index && <div className={sidebarMount ? undefined : styles.layout}>
+      {sidebarMount ? createPortal(navigation, sidebarMount) : navigation}
       <div className={styles.document}>
         <header className={styles.documentHeader}>
           <div className={styles.location}>

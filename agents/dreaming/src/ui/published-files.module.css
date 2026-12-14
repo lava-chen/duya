@@ -29,12 +29,21 @@
     max-block-size: 70vh;
     overflow: auto;
   }
+  .sidebarControls { min-inline-size: 0; padding: var(--duya-space-3); }
+  .sidebarControls :global(.duya-settings-row) { flex-wrap: wrap; }
+  .sidebarControls select {
+    min-inline-size: 0;
+    inline-size: 100%;
+    max-inline-size: 100%;
+    text-overflow: ellipsis;
+  }
+  .hostSidebar { padding: 0 var(--duya-space-3) var(--duya-space-3); }
   .layer + .layer { margin-block-start: var(--duya-space-4); }
   .layer h3 { margin: 0 0 var(--duya-space-1); font-size: var(--duya-type-control-size); }
   .layer p, .layer ul { margin: 0; }
   .layer ul { padding: 0; list-style: none; }
   .layerDescription { display: block; margin-block-start: var(--duya-space-1); }
-  .sidebar .file {
+  .layer .file {
     display: block;
     inline-size: 100%;
     border-color: transparent;
@@ -47,8 +56,8 @@
     overflow: hidden;
     text-overflow: ellipsis;
   }
-  .sidebar .file:hover { background: var(--duya-bg-canvas); }
-  .sidebar .file[aria-pressed="true"] {
+  .layer .file:hover { background: var(--duya-bg-canvas); }
+  .layer .file[aria-pressed="true"] {
     background: var(--duya-bg-selected);
     color: var(--duya-text-primary);
     font-weight: 600;

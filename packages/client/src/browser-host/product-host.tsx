@@ -402,7 +402,7 @@ export function ProductHost({ connect, bridge, modelCatalog, skillManager, remot
       <HarnessSwitcher current={pluginId} label={t("Switch Harness", "切换 Harness")} fallback={t("Harnesses", "Harness")}
         hub={{ label: t("Plugin Hub", "插件中心"), open: () => openSettings("plugins") }}
         configureLabel={t("Configure a new Harness…", "配置新 Harness…")} onConfigure={() => openSettings("plugins")}
-        options={plugins.filter(isWorkbenchHarness).map(item => ({
+        options={plugins.filter(item => isWorkbenchHarness(item) || (item.builtin && isLaunchable(item))).map(item => ({
           id: item.id, label: item.name, icon: "plugin", iconSrc: pluginIconSrc(item.iconData),
         }))} onSelect={navigate} />
       <IconButton icon="settings" label={t("Settings", "设置")} onClick={() => openSettings()} />
