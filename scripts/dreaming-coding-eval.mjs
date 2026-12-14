@@ -10,6 +10,7 @@ const hash = value => createHash('sha256').update(JSON.stringify(value)).digest(
 const digest = value => typeof value === 'string' && /^[a-f0-9]{64}$/.test(value);
 const token = value => Number.isSafeInteger(value) && value >= 0 ? value : null;
 const kinds = ['convention', 'pitfall', 'status', 'revoked', 'control'];
+const memoryTools = ['memory_trace', 'memory_wiki', 'memory_page', 'memory_note'];
 const effects = Object.freeze({ '0': [], A: ['trace'], B: ['wiki', 'page', 'note'], C: ['wiki', 'page', 'note', 'trace'] });
 
 export function validateProtocol(suite, approval, evidence) {
@@ -69,7 +70,7 @@ export function assess(task, arm, entries, profile) {
   if (turns.some(t => t.modelProfile !== profile)) throw Error('Actor used an unexpected profile');
   const actions = turns.flatMap(t => (t.content ?? []).filter(c => c.type === 'tool_use')
     .map(c => ({ name: c.name, digest: hash(c.input ?? null) })));
-  const history = actions.filter(a => ['memory_trace', 'memory_wiki', 'memory_page', 'memory_note'].includes(a.name));
+  const history = actions.filter(a => memoryTools.includes(a.name));
   const names = historyActions(arm).map(a => 'memory_' + a);
   if (history.some(a => !names.includes(a.name))) throw Error('Cross-arm memory tool use');
   const terminal = entries.filter(e => e.kind === 'coding.turn_state').at(-1)?.data?.status ?? null;
@@ -87,7 +88,9 @@ export function assess(task, arm, entries, profile) {
   });
   const grade = terminal === 'completed' && answer !== null ? score(task, answer) : {correct:false,outcome:'no_final_answer'};
   return {...grade, stale_answer: ['stale_outcome', 'revoked_claim'].includes(grade.outcome), status: terminal, model_turns: turns.length, tool_steps: actions.length, history_calls: history.length,
-    repeat_history_calls: repeats, tokens: tally(usage)};
+    repeat_history_calls: repeats,
+    memory_tool_calls:Object.fromEntries(memoryTools.map(name=>[name,history.filter(a=>a.name===name).length])),
+    tokens: tally(usage)};
 }
 
 export function summarize(rows, offline, arms = ['0', 'A', 'B']) {
@@ -98,6 +101,7 @@ export function summarize(rows, offline, arms = ['0', 'A', 'B']) {
       model_turns:rs.reduce((s,r)=>s+(r.model_turns ?? 0),0),
       tool_steps:rs.reduce((s,r)=>s+r.tool_steps,0),
       history_calls:rs.reduce((s,r)=>s+r.history_calls,0),
+      memory_tool_calls:Object.fromEntries(memoryTools.map(name=>[name,rs.reduce((s,r)=>s+(r.memory_tool_calls?.[name] ?? 0),0)])),
       repeat_history_calls:rs.reduce((s,r)=>s+r.repeat_history_calls,0),
       median_elapsed_ms:median(rs.map(r=>r.elapsed_ms).filter(Number.isFinite)), tokens:tally(rs) };
   });

@@ -81,6 +81,7 @@ test('hybrid arm allows approved raw and organized memory, but no write capabili
   assert.equal(r.stale_answer,true);
   const summary = summarize([{...r, arm:'C',task:'t0',repeat:0,elapsed_ms:23}],0,['A','B','C']);
   assert.equal(summary.groups[2].stale_answers,1);
+  assert.deepEqual(summary.groups[2].memory_tool_calls,{memory_trace:1,memory_wiki:1,memory_page:0,memory_note:0});
   assert.equal(summary.groups[2].median_elapsed_ms,23);
   assert.equal(summary.comparisons.length,3);
   assert.equal(summary.comparisons[1].correct_usage_pairs,0);
