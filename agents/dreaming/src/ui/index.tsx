@@ -144,6 +144,7 @@ function DreamingSettings({ host }: { host: HostContext }) {
 }
 
 type Note = { entry_id: string; key: string; value: string; author_kind: string;
+  reflection?: { related_keys: string[] };
   evidence_refs?: { session_id: string; entry_id: string; quote?: string }[] };
 type Review = { candidate_id: string; candidate_digest: string; base_version: number; revocation_epoch: number };
 type ReviewState = { status: { running?: unknown; last_decision?: string; last_success_ms?: number; pending_candidate_id?: string;
@@ -277,7 +278,8 @@ function MemoryWorkbench({ host }: { host: HostContext }) {
           title={change.entry.key} description={<>{change.previous && <div>{change.type === "supersede" ? <del>{change.previous.value}</del> : change.previous.value}</div>}
             <div>{change.entry.value}</div>{change.type === "conflict_needs_review" &&
               <div>{change.reason === "possible_duplicate"
-                ? t("可能重复，审核不会删除或覆盖原记忆。", "Possible duplicate. Review will not remove or overwrite either memory.")
+                ? <>{t("可能重复，审核不会删除或覆盖原记忆。", "Possible duplicate. Review will not remove or overwrite either memory.")}
+                  {change.entry.reflection?.related_keys.map(key => <div key={key}><code>{key}</code></div>)}</>
                 : t("有冲突，批准时不会覆盖原记忆。", "Conflict: approval will not overwrite the existing memory.")}</div>}
             {change.entry.evidence_refs?.map(ref => <div key={ref.session_id + "/" + ref.entry_id}>
               <Button onClick={() => void showSource(ref, review.candidate!.candidate_id)}>
