@@ -72,12 +72,20 @@ try {
         const task=tasks.find(t=>messages.some(m=>m.role==='user'&&JSON.stringify(m.content).includes(JSON.stringify(t.ask).slice(1,-1))));
         if (!task) throw Error('Unexpected prompt');
         const advertised = (tools ?? []).map(t=>t.function.name);
-        const toolResult = messages.find(m=>m.role==='tool');
-        const name = task.query && !toolResult && (task.id==='alias' && advertised.includes('memory_trace')
-          ? 'memory_trace' : advertised.includes('memory_wiki') ? 'memory_wiki' : advertised.includes('memory_trace') ? 'memory_trace' : null);
-        const delta=name ? {role:'assistant',tool_calls:[{index:0,id:'lookup',type:'function',
-          function:{name, arguments:JSON.stringify({query:task.query})}}]} :
-          {role:'assistant',content:JSON.stringify(!task.marker || JSON.stringify(messages).includes(task.marker) ? task.expected : null)};
+        const toolResults=messages.filter(m=>m.role==='tool');
+        const memory=JSON.stringify(messages.filter(m=>['system','developer','tool'].includes(m.role)));
+        let name, args;
+        if (task.query && !memory.includes(task.marker ?? '') && toolResults.length===0) {
+          name=advertised.includes('memory_wiki')?'memory_wiki':advertised.includes('memory_trace')?'memory_trace':null;
+          args={query:task.query};
+        } else if (toolResults.length===1 && !memory.includes(task.marker ?? '') && advertised.includes('memory_wiki')) {
+          // Wiki discovery alone contains no answer body. Follow it into a page or fall back to source.
+          if (JSON.stringify(toolResults[0]).includes('canal')) { name='memory_page'; args={topic:'canal'}; }
+          else if (advertised.includes('memory_trace')) { name='memory_trace'; args={query:task.query}; }
+        }
+        const delta=name ? {role:'assistant',tool_calls:[{index:0,id:'lookup-'+toolResults.length,type:'function',
+          function:{name,arguments:JSON.stringify(args)}}]} :
+          {role:'assistant',content:JSON.stringify(!task.marker || memory.includes(task.marker) ? task.expected : null)};
         res.writeHead(200,{'content-type':'text/event-stream'});
         const emit=(choices,usage)=>res.write('data: '+JSON.stringify({id:'coding-pilot',object:'chat.completion.chunk',choices,usage})+'\n\n');
         emit([{index:0,delta,finish_reason:null}]);
