@@ -355,7 +355,7 @@ ${failure.stderr ?? ""}`);
       { action: "notes", query: "acceptance.auto" }, { action: "finish", claims: [] });
     expect(await beta("auto", "run")).toMatchObject({ decision: "completed", candidate_id: null });
     expect(reflectionRequests).toHaveLength(3);
-    const initialMaintenance = reflectionRequests[0]!.messages.map(m => m.content).join("\n");
+    const initialMaintenance = JSON.stringify(reflectionRequests[0]!.messages.filter(m => m.role === "user"));
     expect(initialMaintenance).toContain("Optional maintenance target");
     expect(initialMaintenance).toContain("acceptance.auto");
     expect(initialMaintenance).toContain(laterUser.entry_id);
