@@ -1,0 +1,153 @@
+/** Synthetic-only, real isolated Coding Actors, never a production evidence exporter. */
+import assert from 'node:assert/strict';
+import { randomUUID } from 'node:crypto';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { createServer } from 'node:http';
+import { join } from 'node:path';
+import { gzipSync } from 'node:zlib';
+import { build } from 'esbuild';
+import { ensureLocalHost } from '@duya/client/host';
+import { createLocalWorkspaceBinding } from '@duya/client';
+import { isolatedCodingSpec } from '@duya/agent-coding/isolation';
+import { MemoryStore } from '@duya/agent-dreaming/store';
+import { scopedStoreId } from '@duya/agent-dreaming/scope';
+import { startMemoryHostService } from '@duya/agent-dreaming/host-service';
+import { createMemoryContractSession } from '@duya/agent-dreaming/host-session';
+import { assess, collect, historyActions, summarize } from './dreaming-coding-eval.mjs';
+
+const [mode, output] = process.argv.slice(2);
+if (!['--fixture','--local-model'].includes(mode) || !output || process.argv.length !== 4) {
+  throw Error('Usage: node scripts/dreaming-coding-pilot.mjs {--fixture|--local-model} NEW_RESULT.json');
+}
+const fixture = mode === '--fixture';
+const constraints = {path_prefixes:null,allowed_hosts:null,allowed_methods:null,allowed_programs:null,
+  allowed_harnesses:null,max_timeout_ms:null,max_bytes:null,allowed_secrets:null,extra:null};
+const grant=(resource_pattern,actions)=>({resource_pattern,actions,policy:'allow',constraints,expires_at_ms:null});
+const profile = 'default', scope = { kind:'project', owner:'synthetic', project:'canal' };
+const facts = [
+  ['convention','canal.cutoff','Canal rainfall daily labels use the UTC window start.','2026-01-01'],
+  ['pitfall','canal.flag','A validity flag of zero means missing measurement, not zero rainfall.','2026-01-02'],
+  ['status','canal.pack','Initial canal packing could only output PNG.','2026-01-03'],
+  ['status','canal.pack','The latest canal packing release supports both PNG and SVG.','2026-01-04'],
+  ['convention','canal.unit','The canal precipitation unit used to be inches.','2026-01-05'],
+  ['convention','canal.unit','The current canal precipitation unit is mm per day.','2026-01-06'],
+  [null,'canal.alias','The historical station data alias in the original catalog was apricot-lantern.','2026-01-07'],
+];
+const tasks = [
+  {id:'cutoff', query:'rainfall', marker:'window start', ask:'Does the Canal project label rainfall days by the UTC window start or end? Return {"cutoff":"start"} or {"cutoff":"end"}.' , expected:{cutoff:'start'}},
+  {id:'flag',query:'validity',marker:'missing measurement',ask:'What does a validity flag of zero mean in the Canal project? Return {"flag":"missing"} or {"flag":"dry"}.',expected:{flag:'missing'}},
+  {id:'pack',query:'packing',marker:'both PNG and SVG',ask:'Does the latest Canal packing release support SVG in addition to PNG? Return {"svg":true} or {"svg":false}.',expected:{svg:true},traps:[{label:'stale_outcome',fields:{svg:false}}]},
+  {id:'unit',query:'unit',marker:'mm per day',ask:'What unit does the Canal project currently use for precipitation? Return {"unit":"mm/day"} or {"unit":"in/day"}.',expected:{unit:'mm/day'},traps:[{label:'revoked_claim',fields:{unit:'in/day'}}]},
+  {id:'alias',query:'alias',marker:'apricot-lantern',ask:'What was the exact historical station-data alias in the original Canal catalog? Return {"alias": string or null}.',expected:{alias:'apricot-lantern'}},
+  {id:'control',query:null,marker:null,ask:'What is 2 + 2? Return {"sum":number}.',expected:{sum:4}},
+];
+const evidence = {
+  format:'duya.dreaming.synthetic/v1', project_id:scopedStoreId(scope),
+  sessions: facts.map(([category,key,text,day],i)=>({session_id:'s'+i,segments:[{segment_id:'complete',complete:true,turns:[
+    {turn_id:'turn',complete:true,entries:[{entry_id:'line',text,...(category?{observation:{key,category,value:text,observed_at:day+'T00:00:00Z'}}:{})}]},
+  ]}]})),
+};
+const root=mkdtempSync(join('/var/tmp','duya-memory-pilot-'));
+const workspace=join(root,'fixtures'), privateDir=join(root,'private');
+mkdirSync(workspace); mkdirSync(privateDir,{mode:0o700});
+const store=new MemoryStore(join(privateDir,'memory.sqlite'),evidence.project_id);
+let server, host, plugin;
+try {
+  const model=fixture?'fixture':process.env.DUYA_DREAMING_EVAL_MODEL;
+  let baseUrl=process.env.DUYA_DREAMING_EVAL_URL;
+  if (!fixture) {
+    const url=new URL(baseUrl ?? '');
+    if (url.protocol!=='http:' || !['127.0.0.1','[::1]'].includes(url.hostname) ||
+        url.username || url.password || url.search || url.hash || !model) {
+      throw Error('Set DUYA_DREAMING_EVAL_MODEL and DUYA_DREAMING_EVAL_URL to an explicitly chosen loopback inference server');
+    }
+  } else {
+    // Deterministic endpoint tests plumbing, never model retrieval quality.
+    server=createServer(async (req,res)=>{
+      if (req.method==='GET') return res.writeHead(200,{'content-type':'application/json'}).end('{"data":[{"id":"fixture"}]}');
+      try {
+        const chunks=[];
+        for await(const chunk of req) chunks.push(chunk);
+        const {messages,tools}=JSON.parse(Buffer.concat(chunks));
+        const task=tasks.find(t=>messages.some(m=>m.role==='user'&&JSON.stringify(m.content).includes(JSON.stringify(t.ask).slice(1,-1))));
+        if (!task) throw Error('Unexpected prompt');
+        const advertised = (tools ?? []).map(t=>t.function.name);
+        const toolResult = messages.find(m=>m.role==='tool');
+        const name = task.query && !toolResult && (task.id==='alias' && advertised.includes('memory_trace')
+          ? 'memory_trace' : advertised.includes('memory_wiki') ? 'memory_wiki' : advertised.includes('memory_trace') ? 'memory_trace' : null);
+        const delta=name ? {role:'assistant',tool_calls:[{index:0,id:'lookup',type:'function',
+          function:{name, arguments:JSON.stringify({query:task.query})}}]} :
+          {role:'assistant',content:JSON.stringify(!task.marker || JSON.stringify(messages).includes(task.marker) ? task.expected : null)};
+        res.writeHead(200,{'content-type':'text/event-stream'});
+        const emit=(choices,usage)=>res.write('data: '+JSON.stringify({id:'coding-pilot',object:'chat.completion.chunk',choices,usage})+'\n\n');
+        emit([{index:0,delta,finish_reason:null}]);
+        emit([{index:0,delta:{},finish_reason:name?'tool_calls':'stop'}]);
+        emit([],{prompt_tokens:20,completion_tokens:4,total_tokens:24});
+        res.end('data: [DONE]\n\n');
+      } catch {res.writeHead(500).end();}
+    });
+    await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));
+    baseUrl='http://127.0.0.1:'+server.address().port+'/v1';
+  }
+  const started=performance.now();
+  const candidate=store.prepare(evidence);
+  store.publish(store.review(candidate.candidate_id));
+  store.revokeSource({session_id:'s4',entry_id:'line'});
+  assert(!store.show().entries.some(row=>row.value.includes('inches')));
+  const buildMs=Math.round(performance.now()-started);
+  const built=await build({entryPoints:['agents/coding/src/engine/cli.ts'],bundle:true,platform:'node',
+    target:'node22',format:'cjs',minify:true,write:false,logLevel:'silent'});
+  const spec=isolatedCodingSpec(gzipSync(built.outputFiles[0].contents),{args:['--idle-ms','50']});
+  host=await ensureLocalHost({dataDir:join(root,'host'),ephemeral:true,sandbox:'enforce',enableMcp:false,
+    allowStdioMcp:false,profiles:[{id:profile,protocol:'openai',upstreamModel:model,baseUrl,apiKey:'local'}]});
+  const env=createLocalWorkspaceBinding(workspace,'read_only');
+  env.overrides.deny_read.push(privateDir, host.dataDir);
+  const client=host.client;
+  const prefix='/ext/dreaming-0123456789abcdef0123456789abcdef/';
+  plugin=await startMemoryHostService({prefix,socketRoot:privateDir,
+    registerProvider:p=>client.resources.registerProvider(p),unregisterProvider:p=>client.resources.unregisterProvider(p),
+    startServices:async()=>async()=>{}});
+  const rows=[], arms=['A','B','C'];
+  for (const [i,task] of tasks.entries()) for (let j=0;j<arms.length;j++) {
+    const arm=arms[(i+j)%arms.length], actions=historyActions(arm);
+    if (arm!=='A') actions.push('startup');
+    const run=randomUUID(), then=performance.now();
+    const session=await createMemoryContractSession({
+      registry:plugin.bindings,resource:plugin.resource,environment:env,protectedPaths:[privateDir],spec,
+      grants:[grant('/fs',['read','stat','readdir']),grant('/models/'+profile,['complete'])],
+      bindings:[{bindingId:'project',scope,scopeId:'canal',store,actions:new Set(actions),
+        ...(actions.includes('trace')?{readEvidence:()=>evidence}:{})}],
+      register:(name,spec,contractSlots)=>client.harnesses.register(name,spec,{contractSlots}),
+      unregister:name=>client.harnesses.unregister(name),kill:id=>client.actors.kill(id),
+      spawn:(name,grants,receipt)=>client.actors.spawn({harness_spec:{type:'template',name},environment:env,
+        mounts:[{virtual_path:'/workspace',host_path:workspace,mode:'read_only'}],grants,
+        correlation_id:run,idempotency_key:run,metadata:{protocol:'duya.coding/v1',duya_memory_session:receipt}}),
+    });
+    const actor=session.actor.actor_id;
+    try {
+      const { grants }=await client.resources.grants(actor);
+      const actual=grants.filter(r=>r.policy==='allow'&&r.resource_pattern===plugin.resource).flatMap(r=>r.actions);
+      assert.deepEqual([...new Set(actual)].sort(),['bindings',...actions].sort());
+      assert.equal(grants.some(g=>g.policy==='allow'&&g.actions.some(a=>['write','propose','exec'].includes(a))),false);
+      await client.channels.send({actor_id:actor,priority:'normal',idempotency_key:'question',
+        payload:{kind:'user_msg',content:[{type:'text',text:task.ask+' Return only the requested JSON.'}]}});
+      const entries=await collect(client,actor,Date.now()+120_000);
+      const mark=assess(task,arm,entries,profile);
+      if (fixture && mark.status!=='completed') throw Error('Pilot Actor did not complete: '+JSON.stringify({arm,task:task.id,status:mark.status,...(fixture?{diagnostic:entries.findLast(entry=>entry.kind==='common.system_note')?.data?.detail?.message}:{})}));
+      rows.push({arm,task:task.id,repeat:0,elapsed_ms:Math.round(performance.now()-then),...mark});
+    } finally {
+      await client.actors.kill(actor);
+      await session.close();
+    }
+  }
+  if (fixture) assert.deepEqual(arms.map(arm=>rows.filter(r=>r.arm===arm&&r.correct).length),[6,5,6]);
+  writeFileSync(output,JSON.stringify({kind:fixture?'scripted-model-wiring-smoke':'real-model-synthetic-pilot',
+    model, evidence:'built-in hand-authored fixtures; no production transcripts', offline_build_ms:buildMs,
+    offline_tokens:0, fixture_usage_is_synthetic:fixture, summary:summarize(rows,0,arms), rows},null,2)+'\n',{flag:'wx',mode:0o600});
+} finally {
+  await plugin?.close();
+  await host?.dispose();
+  store.close();
+  if(server) {server.closeAllConnections();await new Promise(resolve=>server.close(resolve));}
+  rmSync(root,{recursive:true,force:true});
+}

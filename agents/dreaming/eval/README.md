@@ -91,3 +91,46 @@ counts and repeated exact lookups; no answer body, tool arguments, or source
 text is copied to the result. Missing usage remains null. A formal report is
 not claimable from a mocked local receipt test. Keep the E2E runs and approved
 dataset provenance privately available for reviewers.
+
+### Isolated Coding comparison on built-in synthetic evidence
+
+Use a Linux host with bubblewrap and a built `duya-kerneld`. This pilot starts
+a fresh temporary Host, the real isolated Coding process and the same scoped
+Memory Contract used by the application. It never reads user sessions or
+starts installed connectors. Six frozen questions cover conventions, an
+obsolete status, a revoked claim, a fact found only in the transcript, and a
+no-memory control. Each question uses a new read-only Actor per arm; arm
+order rotates, and no arm can write or propose memory.
+
+- A: only authorized trace search.
+- B: bounded approved startup summary and Wiki/note tools, no transcript access.
+- C: the same summary and Wiki/note tools plus authorized trace search.
+
+Run the scripted wiring check first, then optionally point the same pilot at
+an independently running local OpenAI-compatible chat-completions server
+that implements tool calling. Use a direct local inference server, not a
+forwarding gateway. No model is installed or started by the pilot.
+
+```sh
+node scripts/build-packages.mjs --target @duya/client --target @duya/agent-coding --target @duya/agent-dreaming
+export DUYA_KERNELD_BIN=/absolute/path/to/duya-kerneld
+node scripts/dreaming-coding-pilot.mjs --fixture /tmp/dreaming-wiring-new.json
+DUYA_DREAMING_EVAL_URL=http://127.0.0.1:18876/v1 \
+DUYA_DREAMING_EVAL_MODEL=qwen4-35b-a3b-compact \
+node scripts/dreaming-coding-pilot.mjs --local-model /tmp/dreaming-real-model-new.json
+```
+
+Results contain correctness, explicit stale/revoked traps, model turns,
+retrieval calls, elapsed time and provider-reported token counts, not raw
+answers or transcripts. Token counts in `--fixture` are fabricated by the
+fixture to test accounting and cannot be cited as model costs. The pilot's
+memory is deterministically extracted from pre-labelled synthetic entries;
+its zero model build tokens are not a Dreaming cost estimate. Correctness
+on six synthetic tasks is a smoke signal, not a benchmark or a claim about
+production memory quality. A real C1 comparison still requires user-reviewed
+production evidence and the authorized bridge described above.
+
+The formal bridge runner can include arm C with the optional final
+`--hybrid` flag. Its bridge must explicitly support launching C with both
+authorized trace and approved Wiki/note capabilities. It still rejects raw
+synthetic evidence and captures no answer bodies.

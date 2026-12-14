@@ -10,7 +10,7 @@ const hash = value => createHash('sha256').update(JSON.stringify(value)).digest(
 const digest = value => typeof value === 'string' && /^[a-f0-9]{64}$/.test(value);
 const token = value => Number.isSafeInteger(value) && value >= 0 ? value : null;
 const kinds = ['convention', 'pitfall', 'status', 'revoked', 'control'];
-const effects = Object.freeze({ '0': [], A: ['trace'], B: ['wiki', 'page', 'note'] });
+const effects = Object.freeze({ '0': [], A: ['trace'], B: ['wiki', 'page', 'note'], C: ['wiki', 'page', 'note', 'trace'] });
 
 export function validateProtocol(suite, approval, evidence) {
   const tasks = suite?.tasks;
@@ -40,10 +40,14 @@ export function validateProtocol(suite, approval, evidence) {
       approval.session_ids.some(x => typeof x !== 'string' || !x) ||
       hash([...approval.session_ids].sort()) !== hash([...evidence.session_ids].sort())) throw Error('C1 authorization or provenance mismatch');
 }
-export const historyActions = arm => [...effects[arm]];
+export function historyActions(arm) {
+  if (!Object.hasOwn(effects, arm)) throw Error('Unknown evaluation arm');
+  return [...effects[arm]];
+}
 export function validateGrants(arm, grants) {
   // A dedicated, read-only evaluation session. All other resources stay out.
-  const groups = { '/ext/memory/project': effects[arm], '/fs': ['read', 'stat', 'readdir'] };
+  const actions = historyActions(arm);
+  const groups = { '/ext/memory/project': actions, '/fs': ['read', 'stat', 'readdir'] };
   const got = new Set();
   for (const g of grants) {
     if (!['allow', 'deny'].includes(g.policy)) throw Error('Implicit or interactive grants are unsupported');
@@ -66,7 +70,7 @@ export function assess(task, arm, entries, profile) {
   const actions = turns.flatMap(t => (t.content ?? []).filter(c => c.type === 'tool_use')
     .map(c => ({ name: c.name, digest: hash(c.input ?? null) })));
   const history = actions.filter(a => ['memory_trace', 'memory_wiki', 'memory_page', 'memory_note'].includes(a.name));
-  const names = effects[arm].map(a => 'memory_' + a);
+  const names = historyActions(arm).map(a => 'memory_' + a);
   if (history.some(a => !names.includes(a.name))) throw Error('Cross-arm memory tool use');
   const terminal = entries.filter(e => e.kind === 'coding.turn_state').at(-1)?.data?.status ?? null;
   const final = turns.at(-1)?.content?.filter(c => c.type === 'text').map(c => c.text).join('') ?? '';
@@ -82,37 +86,53 @@ export function assess(task, arm, entries, profile) {
     return {tokens: {input, output, cached, cacheable: null, total: input === null || output === null ? null : input + output}};
   });
   const grade = terminal === 'completed' && answer !== null ? score(task, answer) : {correct:false,outcome:'no_final_answer'};
-  return {...grade, status: terminal, tool_steps: actions.length, history_calls: history.length,
+  return {...grade, stale_answer: ['stale_outcome', 'revoked_claim'].includes(grade.outcome), status: terminal, model_turns: turns.length, tool_steps: actions.length, history_calls: history.length,
     repeat_history_calls: repeats, tokens: tally(usage)};
 }
 
-export function summarize(rows, offline) {
-  const groups = ['0','A','B'].map(arm => {
+export function summarize(rows, offline, arms = ['0', 'A', 'B']) {
+  const groups = arms.map(arm => {
     const rs = rows.filter(row => row.arm === arm);
     return { arm, trials:rs.length, correct:rs.filter(r => r.correct).length,
+      stale_answers:rs.filter(r => r.stale_answer).length,
+      model_turns:rs.reduce((s,r)=>s+(r.model_turns ?? 0),0),
       tool_steps:rs.reduce((s,r)=>s+r.tool_steps,0),
       history_calls:rs.reduce((s,r)=>s+r.history_calls,0),
-      repeat_history_calls:rs.reduce((s,r)=>s+r.repeat_history_calls,0), tokens:tally(rs) };
+      repeat_history_calls:rs.reduce((s,r)=>s+r.repeat_history_calls,0),
+      median_elapsed_ms:median(rs.map(r=>r.elapsed_ms).filter(Number.isFinite)), tokens:tally(rs) };
   });
-  const pairs = rows.filter(row => row.arm === 'A').flatMap(a => {
-    const b = rows.find(row => row.arm === 'B' && row.task === a.task && row.repeat === a.repeat);
-    return b ? [[a,b]] : [];
-  });
-  const comparable = pairs.filter(([a,b]) => a.correct && b.correct &&
-    Number.isFinite(a.tokens.total) && Number.isFinite(b.tokens.total));
-  const mean = comparable.length ? comparable.reduce((s,[a,b])=>s+a.tokens.total-b.tokens.total,0)/comparable.length : null;
-  return { groups, correct_usage_pairs:comparable.length, break_even_tasks:comparePair(offline,mean,0),
-    regressions:pairs.filter(([a,b])=>a.correct&&!b.correct).map(([a,b])=>({task:b.task,repeat:b.repeat,outcome:b.outcome,history_calls:b.history_calls})) };
+  function compare(baseline, candidate) {
+    const pairs = rows.filter(row => row.arm === baseline).flatMap(a => {
+      const b = rows.find(row => row.arm === candidate && row.task === a.task && row.repeat === a.repeat);
+      return b ? [[a,b]] : [];
+    });
+    const comparable = pairs.filter(([a,b]) => a.correct && b.correct &&
+      Number.isFinite(a.tokens.total) && Number.isFinite(b.tokens.total));
+    const mean = comparable.length ? comparable.reduce((s,[a,b])=>s+a.tokens.total-b.tokens.total,0)/comparable.length : null;
+    return { baseline, candidate, paired_trials:pairs.length, correct_usage_pairs:comparable.length,
+      mean_tokens_saved_on_jointly_correct:mean, break_even_tasks:baseline === 'A' ? comparePair(offline,mean,0) : null,
+      regressions:pairs.filter(([a,b])=>a.correct&&!b.correct).map(([,b])=>({task:b.task,repeat:b.repeat,outcome:b.outcome,history_calls:b.history_calls})) };
+  }
+  const primary = compare('A', 'B');
+  return { groups, correct_usage_pairs:primary.correct_usage_pairs, break_even_tasks:primary.break_even_tasks,
+    regressions:primary.regressions, comparisons:arms.includes('C') ? [primary, compare('A','C'), compare('B','C')] : [primary] };
 }
 
-async function collect(client, actor, deadline) {
+function median(samples) {
+  if (!samples.length) return null;
+  const sorted = [...samples].sort((a,b)=>a-b), i = Math.floor(sorted.length/2);
+  return sorted.length%2 ? sorted[i] : (sorted[i-1]+sorted[i])/2;
+}
+
+export async function collect(client, actor, deadline) {
   let cursor = 0;
   const entries = [];
   while (Date.now() < deadline && entries.length < 4000) {
     const page = await client.actors.entries({actor_id: actor, after_seq: cursor, limit: 200});
     for (const e of page.entries) {
-      if (e.seq <= cursor) throw Error('Non-monotonic journal');
-      cursor = e.seq;
+      const seq = e.entry_seq ?? e.seq;
+      if (!Number.isSafeInteger(seq) || seq <= cursor) throw Error('Non-monotonic journal');
+      cursor = seq;
       entries.push(e);
     }
     if (page.entries.length < 200 && entries.some(e => e.kind === 'coding.turn_state' &&
@@ -122,10 +142,11 @@ async function collect(client, actor, deadline) {
   return entries;
 }
 
-async function main([suitePath, approvalPath, bridgePath, output]) {
-  if (!suitePath || !approvalPath || !bridgePath || !output) {
-    throw Error('Usage: node coding-eval.mjs SUITE.json APPROVAL.json TRUSTED_C1_BRIDGE.mjs NEW_OUTPUT_DIR');
+async function main([suitePath, approvalPath, bridgePath, output, ...flags]) {
+  if (!suitePath || !approvalPath || !bridgePath || !output || flags.length > 1 || flags.some(f => f !== '--hybrid')) {
+    throw Error('Usage: node coding-eval.mjs SUITE.json APPROVAL.json TRUSTED_C1_BRIDGE.mjs NEW_OUTPUT_DIR [--hybrid]');
   }
+  const hybrid = flags.includes('--hybrid');
   const suite = JSON.parse(readFileSync(suitePath, 'utf8'));
   const approval = JSON.parse(readFileSync(approvalPath, 'utf8'));
   // This local module is trusted operator code, not an uploaded untrusted artifact.
@@ -140,7 +161,7 @@ async function main([suitePath, approvalPath, bridgePath, output]) {
     const rows = [], actorIds = new Set();
     for (const [i, challenge] of suite.tasks.entries()) {
       for (let repeat = 0; repeat < (challenge.repeat ?? 1); repeat++) {
-        for (const arm of order(i + repeat)) {
+        for (const arm of order(i + repeat, hybrid)) {
           const started = performance.now();
           const actor = await bridge.launchActor({ arm, actions: historyActions(arm), profile: approval.profile });
           if (typeof actor !== 'string' || actorIds.has(actor)) throw Error('Each trial needs a fresh Actor');
@@ -170,7 +191,7 @@ async function main([suitePath, approvalPath, bridgePath, output]) {
               manifest_digest:approval.manifest_digest, model:approval.model,
               version_id:approval.version_id, offline_tokens:bridge.evidence.offline_tokens,
               human_review_seconds:bridge.evidence.human_review_seconds,
-              summary:summarize(rows,bridge.evidence.offline_tokens), rows}, null, 2)+'\n', {mode:0o600});
+              summary:summarize(rows,bridge.evidence.offline_tokens,order(0, hybrid)), rows}, null, 2)+'\n', {mode:0o600});
             chmodSync(tmp, 0o600);
             renameSync(tmp, target);
           } finally { await bridge.releaseActor(actor); }

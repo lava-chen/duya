@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { assess, summarize, validateGrants, validateProtocol } from './dreaming-coding-eval.mjs';
+import { assess, collect, summarize, validateGrants, validateProtocol } from './dreaming-coding-eval.mjs';
 
 const digest = '1'.repeat(64);
 const suite = {project_id:'p',tasks:['convention','pitfall','status','revoked','control','control'].map((kind,i)=>({
@@ -64,4 +64,36 @@ test('paired finance counts only jointly correct trials and retains regressions'
   assert.equal(r.correct_usage_pairs,1);
   assert.equal(r.break_even_tasks,3);
   assert.deepEqual(r.regressions.map(x=>x.task),['regression']);
+});
+
+test('hybrid arm allows approved raw and organized memory, but no write capability', () => {
+  const actions = ['trace','wiki','page','note'];
+  validateGrants('C',[grant('/ext/memory/project', actions)]);
+  assert.throws(() => validateGrants('C',[grant('/ext/memory/project',['wiki','page','note'])]), /Wrong memory authority/);
+  assert.throws(() => validateGrants('C',[grant('/ext/memory/project',[...actions,'propose'])]), /Unexpected authority/);
+  const known = {...suite.tasks[0], traps:[{label:'stale_outcome',fields:{safe:false}}]};
+  const r = assess(known,'C',[
+    turn([tool('memory_wiki',{query:'foo'}),tool('memory_trace',{query:'foo'})]),
+    turn([{type:'text',text:'{"safe":false}'}]),done,
+  ],'fake-model');
+  assert.equal(r.history_calls,2);
+  assert.equal(r.model_turns,2);
+  assert.equal(r.stale_answer,true);
+  const summary = summarize([{...r, arm:'C',task:'t0',repeat:0,elapsed_ms:23}],0,['A','B','C']);
+  assert.equal(summary.groups[2].stale_answers,1);
+  assert.equal(summary.groups[2].median_elapsed_ms,23);
+  assert.equal(summary.comparisons.length,3);
+  assert.equal(summary.comparisons[1].correct_usage_pairs,0);
+});
+
+test('collect advances the actual Kernel entry_seq cursor between pages', async () => {
+  const offsets = [];
+  const entries = await collect({actors:{entries:async ({after_seq}) => {
+    offsets.push(after_seq);
+    return {entries: after_seq===0
+      ? Array.from({length:200}, (_,i)=>({entry_seq:i+1,kind:'fixture'}))
+      : [{entry_seq:201,...done}]};
+  }}}, 'actor', Date.now()+1000);
+  assert.deepEqual(offsets,[0,200]);
+  assert.equal(entries.length,201);
 });
