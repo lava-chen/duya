@@ -100,13 +100,28 @@ Memory Contract used by the application. It never reads user sessions or
 starts installed connectors. Six frozen questions cover conventions, an
 obsolete status, a revoked claim, a fact found only in the transcript, and a
 no-memory control. Each question uses a new read-only Actor per arm; arm
-order rotates, and no arm can write or propose memory. All arms have the same
-8 model-step and 120-second wall-clock limits per trial; failed trials count.
+order rotates, and no arm can write or propose memory. The retrieval arms share an 8-model-step limit. All arms have a
+120-second wall-clock limit per trial; failed trials count.
 The output is updated atomically after each trial and marks incomplete runs.
 
 - A: only authorized trace search.
 - B: bounded approved startup summary and Wiki/note tools, no transcript access.
 - C: the same summary and Wiki/note tools plus authorized trace search.
+- O (oracle): the same Coding Harness and question, with one exact current
+  excerpt from the synthetic source supplied in the question, **no** Memory
+  Contract binding, no advertised tools of any kind, and one model step. The arithmetic control gets no excerpt.
+  This arm is only a test control; it does not change production prompts or grants.
+
+Each trial records whether the answer marker exists in the published snapshot,
+whether a successful memory tool result contained it, and whether the oracle
+excerpt was supplied. Stored does not mean visible: A cannot read the snapshot,
+and B cannot search raw evidence. The tool flag describes journaled results,
+not necessarily what the provider saw, and does not count startup context.
+These flags are fixture-specific evidence proxies, not a general relevance
+classifier. Use the oracle to separate failure to use a given excerpt from
+failure to acquire it. Compare different models only over the same frozen
+snapshot and questions. A second model needs a separately authorized direct
+loopback inference server; this pilot is not a bridge to hosted APIs.
 
 Run the scripted wiring check first, then optionally point the same pilot at
 an independently running local OpenAI-compatible chat-completions server

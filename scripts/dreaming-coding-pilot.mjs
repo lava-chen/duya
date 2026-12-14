@@ -51,6 +51,12 @@ const evidence = {
     {turn_id:'turn',complete:true,entries:[{entry_id:'line',text,...(category?{observation:{key,category,value:text,observed_at:day+'T00:00:00Z'}}:{})}]},
   ]}]})),
 };
+// Ground truth is drawn from the original synthetic records, not the scoring JSON.
+const oracleEvidence=new Map(tasks.filter(task=>task.marker).map(task=>{
+  const sources=facts.filter(([, ,value])=>value.includes(task.marker));
+  assert.equal(sources.length,1,'Each memory question needs one current oracle source');
+  return [task.id,sources[0][2]];
+}));
 const root=mkdtempSync(join('/var/tmp','duya-memory-pilot-'));
 const workspace=join(root,'fixtures'), privateDir=join(root,'private');
 mkdirSync(workspace); mkdirSync(privateDir,{mode:0o700});
@@ -77,7 +83,10 @@ try {
         if (!task) throw Error('Unexpected prompt');
         const advertised = (tools ?? []).map(t=>t.function.name);
         const toolResults=messages.filter(m=>m.role==='tool');
-        const memory=JSON.stringify(messages.filter(m=>['system','developer','tool'].includes(m.role)));
+        const oracle=messages.find(m=>m.role==='user'&&JSON.stringify(m.content).includes('Reference excerpt (synthetic):'));
+        if (oracle && (advertised.length!==0 ||
+            !JSON.stringify(oracle.content).includes(oracleEvidence.get(task.id)))) throw Error('Invalid oracle trial');
+        const memory=JSON.stringify(messages.filter(m=>m===oracle||['system','developer','tool'].includes(m.role)));
         let name, args;
         if (task.query && !memory.includes(task.marker ?? '') && toolResults.length===0) {
           name=advertised.includes('memory_wiki')?'memory_wiki':advertised.includes('memory_trace')?'memory_trace':null;
@@ -107,13 +116,18 @@ try {
   store.revokeSource({session_id:'s4',entry_id:'line'});
   assert(!store.show().entries.some(row=>row.value.includes('inches')));
   const buildMs=Math.round(performance.now()-started);
-  const built=await build({
-    stdin:{contents:`import { runCodingAgent } from './index.ts';
-      runCodingAgent({modelProfile:'default',idleParkMs:50,maxSteps:${maxSteps}})
-        .catch(error=>{console.error(error);process.exitCode=1;});`,
-      resolveDir:join(process.cwd(),'agents/coding/src/engine'),sourcefile:'dreaming-eval-entry.ts'},
-    bundle:true,platform:'node',target:'node22',format:'cjs',minify:true,write:false,logLevel:'silent'});
-  const spec=isolatedCodingSpec(gzipSync(built.outputFiles[0].contents));
+  const buildSpec=async (oracle)=>{
+    const built=await build({
+      stdin:{contents:`import { runCodingAgent } from './index.ts';
+        runCodingAgent({modelProfile:'default',idleParkMs:50,maxSteps:${oracle?1:maxSteps},
+          ${oracle?`extraExtensions:[{name:'oracle-tool-free',toolPolicy:()=>()=>false,
+            hooks:{beforeModelCall:async (req)=>({...req,tools:[]})}}]`:''}})
+          .catch(error=>{console.error(error);process.exitCode=1;});`,
+        resolveDir:join(process.cwd(),'agents/coding/src/engine'),sourcefile:'dreaming-eval-entry.ts'},
+      bundle:true,platform:'node',target:'node22',format:'cjs',minify:true,write:false,logLevel:'silent'});
+    return isolatedCodingSpec(gzipSync(built.outputFiles[0].contents));
+  };
+  const [spec,oracleSpec]=await Promise.all([buildSpec(false),buildSpec(true)]);
   host=await ensureLocalHost({dataDir:join(root,'host'),ephemeral:true,sandbox:'enforce',enableMcp:false,
     allowStdioMcp:false,profiles:[{id:profile,protocol:'openai',upstreamModel:model,baseUrl,apiKey:'local'}]});
   const env=createLocalWorkspaceBinding(workspace,'read_only');
@@ -123,45 +137,71 @@ try {
   plugin=await startMemoryHostService({prefix,socketRoot:privateDir,
     registerProvider:p=>client.resources.registerProvider(p),unregisterProvider:p=>client.resources.unregisterProvider(p),
     startServices:async()=>async()=>{}});
-  const rows=[], arms=['A','B','C'];
+  const approved=store.show().entries;
+  const rows=[], arms=['A','B','C','O'];
   const expected_trials=selectedTasks.length*arms.length;
   const checkpoint=(initial=false)=>{
     const target=initial?output:output+'.'+randomUUID()+'.tmp';
     const report={kind:fixture?'scripted-model-wiring-smoke':'real-model-synthetic-pilot',
       model,evidence:'built-in hand-authored fixtures; no production transcripts',offline_build_ms:buildMs,
       offline_tokens:0,fixture_usage_is_synthetic:fixture,complete:rows.length===expected_trials,
-      expected_trials,task_ids:selectedTasks.map(([,task])=>task.id),max_model_steps_per_trial:maxSteps,summary:summarize(rows,0,arms),rows};
+      expected_trials,task_ids:selectedTasks.map(([,task])=>task.id),max_model_steps_per_trial:maxSteps,oracle_max_model_steps:1,summary:summarize(rows,0,arms),rows};
     writeFileSync(target,JSON.stringify(report,null,2)+'\n',{flag:'wx',mode:0o600});
     if (!initial) renameSync(target,output);
   };
   checkpoint(true);
   for (const [i,task] of selectedTasks) for (let j=0;j<arms.length;j++) {
-    const arm=arms[(i+j)%arms.length], actions=historyActions(arm);
-    if (arm!=='A') actions.push('startup');
+    const arm=arms[(i+j)%arms.length], oracle=arm==='O';
+    const actions=historyActions(oracle?'0':arm);
+    if (arm==='B'||arm==='C') actions.push('startup');
     const run=randomUUID(), then=performance.now();
-    const session=await createMemoryContractSession({
+    const grants=[grant('/fs',['read','stat','readdir']),grant('/models/'+profile,['complete'])];
+    const spawn=async (name, grants, receipt)=>client.actors.spawn({
+      harness_spec:{type:'template',name},environment:env,
+      mounts:[{virtual_path:'/workspace',host_path:workspace,mode:'read_only'}],grants,
+      correlation_id:run,idempotency_key:run,
+      metadata:{protocol:'duya.coding/v1',...(receipt?{duya_memory_session:receipt}:{})},
+    });
+    const session=oracle?await (async()=>{
+      const name='duya-oracle-'+run;
+      await client.harnesses.register(name,oracleSpec);
+      try {
+        return {actor:await spawn(name,grants),close:()=>client.harnesses.unregister(name)};
+      } catch (error) {
+        await client.harnesses.unregister(name);
+        throw error;
+      }
+    })():await createMemoryContractSession({
       registry:plugin.bindings,resource:plugin.resource,environment:env,protectedPaths:[privateDir],spec,
-      grants:[grant('/fs',['read','stat','readdir']),grant('/models/'+profile,['complete'])],
+      grants,
       bindings:[{bindingId:'project',scope,scopeId:'canal',store,actions:new Set(actions),
         ...(actions.includes('trace')?{readEvidence:()=>evidence}:{})}],
       register:(name,spec,contractSlots)=>client.harnesses.register(name,spec,{contractSlots}),
       unregister:name=>client.harnesses.unregister(name),kill:id=>client.actors.kill(id),
-      spawn:(name,grants,receipt)=>client.actors.spawn({harness_spec:{type:'template',name},environment:env,
-        mounts:[{virtual_path:'/workspace',host_path:workspace,mode:'read_only'}],grants,
-        correlation_id:run,idempotency_key:run,metadata:{protocol:'duya.coding/v1',duya_memory_session:receipt}}),
+      spawn,
     });
     const actor=session.actor.actor_id;
     try {
       const { grants }=await client.resources.grants(actor);
       const actual=grants.filter(r=>r.policy==='allow'&&r.resource_pattern===plugin.resource).flatMap(r=>r.actions);
-      assert.deepEqual([...new Set(actual)].sort(),['bindings',...actions].sort());
+      assert.deepEqual([...new Set(actual)].sort(),(oracle?[]:['bindings',...actions]).sort());
       assert.equal(grants.some(g=>g.policy==='allow'&&g.actions.some(a=>['write','propose','exec'].includes(a))),false);
+      const reference=oracle?oracleEvidence.get(task.id):undefined;
+      const question=task.ask+' Return only the requested JSON.'+
+        (reference?'\n\nReference excerpt (synthetic):\n'+reference:'');
       await client.channels.send({actor_id:actor,priority:'normal',idempotency_key:'question',
-        payload:{kind:'user_msg',content:[{type:'text',text:task.ask+' Return only the requested JSON.'}]}});
+        payload:{kind:'user_msg',content:[{type:'text',text:question}]}});
       const entries=await collect(client,actor,Date.now()+120_000);
-      const mark=assess(task,arm,entries,profile);
+      const mark=assess(task,oracle?'0':arm,entries,profile);
+      const stored=task.marker
+        ? approved.some(row=>row.value.includes(task.marker)) : null;
+      const returned=task.marker&&!oracle
+        ? entries.some(e=>e.kind==='conversation.tool_result'&&e.data?.ok&&
+          ['memory_wiki','memory_page','memory_note','memory_trace'].includes(e.data.toolName)&&
+          JSON.stringify(e.data.output??null).includes(task.marker)) : null;
       if (fixture && mark.status!=='completed') throw Error('Pilot Actor did not complete: '+JSON.stringify({arm,task:task.id,status:mark.status,...(fixture?{diagnostic:entries.findLast(entry=>entry.kind==='common.system_note')?.data?.detail?.message}:{})}));
-      rows.push({arm,task:task.id,repeat:0,elapsed_ms:Math.round(performance.now()-then),...mark});
+      rows.push({arm,task:task.id,repeat:0,elapsed_ms:Math.round(performance.now()-then),...mark,approved_memory_contains_evidence:stored,
+        memory_tool_returned_evidence:returned,oracle_evidence_supplied:!!reference});
       checkpoint();
     } finally {
       await client.actors.kill(actor);
@@ -171,7 +211,15 @@ try {
   if (fixture) {
     const aliasSelected=selectedTasks.some(([,task])=>task.id==='alias');
     assert.deepEqual(arms.map(arm=>rows.filter(r=>r.arm===arm&&r.correct).length),
-      [selectedTasks.length,selectedTasks.length-Number(aliasSelected),selectedTasks.length]);
+      [selectedTasks.length,selectedTasks.length-Number(aliasSelected),selectedTasks.length,selectedTasks.length]);
+    for (const row of rows) {
+      assert.equal(row.oracle_evidence_supplied,row.arm==='O'&&row.task!=='control');
+      if (row.arm==='O') assert.equal(row.tool_steps,0);
+      if (row.task==='alias') {
+        assert.equal(row.approved_memory_contains_evidence,false);
+        assert.equal(row.memory_tool_returned_evidence,row.arm==='O'?null:row.arm!=='B');
+      }
+    }
   }
 
 } finally {
