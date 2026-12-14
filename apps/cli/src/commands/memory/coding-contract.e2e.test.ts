@@ -103,6 +103,7 @@ it.skipIf(!available)("runs isolated Coding with writable workspace and scoped c
     expect(requests.length).toBeGreaterThanOrEqual(2);
     expect(requests[0]?.tools?.some(tool => tool.function?.name?.startsWith("memory_"))).toBe(false);
     expect(JSON.stringify(requests[0]?.messages)).not.toContain("purple canoe");
+    expect(JSON.stringify(requests[0]?.messages)).not.toContain("<project_memory>");
     await host.client.actors.kill(withoutMemory.actor_id);
     await host.client.harnesses.unregister("duya-coding-without-memory-e2e");
     requests.length = 0;
@@ -154,6 +155,8 @@ it.skipIf(!available)("runs isolated Coding with writable workspace and scoped c
     }
     expect(requests.length).toBeGreaterThanOrEqual(2);
     expect(JSON.stringify(requests[0]?.messages)).toContain("purple canoe");
+    expect(JSON.stringify(requests[0]?.messages)).toContain("<project_memory>");
+    expect(JSON.stringify(requests[0]?.messages)).not.toContain("memory_trace");
     expect(requests[0]?.tools?.map(tool => tool.function?.name)).toEqual(expect.arrayContaining(["bash", "memory_wiki", "memory_page", "memory_note"]));
     expect(readFileSync(join(workspace, "marker"), "utf8")).toBe("workspace-ok");
     const shellResult = entries.find(entry => entry.kind === "conversation.tool_result" &&

@@ -18,6 +18,18 @@ describe("Coding project memory instructions", () => {
     expect(result).toContain("review, not publication");
   });
 
+  it("offers authorized trace fallback both with an approved summary and before the first memory", () => {
+    const tools = new Set(["memory_wiki", "memory_note", "memory_trace"]);
+    for (const summary of ["", "An approved project fact."]) {
+      const result = renderProjectMemoryPrompt(tools, summary);
+      expect(result).toContain("<project_memory>");
+      expect(result).toContain("stale, or contradictory");
+      expect(result).toContain("memory_trace");
+      expect(renderProjectMemoryPrompt(new Set(["memory_wiki"]), summary)).not.toContain("memory_trace");
+      expect(renderProjectMemoryPrompt(new Set(["read"]), summary)).toBe("");
+    }
+  });
+
   it("renders only the available read path if the provider grants trace alone", () => {
     const result = renderProjectMemoryPrompt(new Set(["memory_trace"]));
     expect(result).toContain("memory_trace");

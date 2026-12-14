@@ -195,7 +195,7 @@ export interface CodingControlState extends ConversationControlState {
   /** Most recent change notice, retained across actor leases. */
   capabilityNotice?: string;
   /** Startup guidance remains pinned across leases of the same provider binding. */
-  startupMemory?: { resource: string; prompt: string };
+  startupMemory?: { resource: string; summary?: string; prompt?: string };
   reasoningEffort?: "low" | "medium" | "high" | "xhigh" | null;
   protocol: string;
   /** Namespaced, opaque state for a composed Harness, checkpointed with the turn. */

@@ -1274,7 +1274,7 @@ it("advertises and runs only explicitly granted Memory Provider actions in a Cod
 });
 
 it.each(["stable", "unavailable", "revoked", "revoked_before_dispatch", "scope_changed_before_dispatch",
-  "actions_changed_before_dispatch", "no_generation", "provider_changed", "many_bindings"])("handles contract memory across turns: %s", async (scenario) => {
+  "actions_changed_before_dispatch", "no_generation", "provider_changed", "many_bindings", "empty", "no_binding"])("handles contract memory across turns: %s", async (scenario) => {
   const resource = "/ext/scoped/runtime";
   const grant = { ...testGrant, grant_id: "memory-contract", resource_pattern: resource,
     actions: ["bindings", "startup", "wiki"], policy: "allow" as const };
@@ -1288,7 +1288,7 @@ it.each(["stable", "unavailable", "revoked", "revoked_before_dispatch", "scope_c
   let bindingCalls = 0;
   let scopeId = "alpha";
   let actions = ["startup", "wiki"];
-  let summary = "The original project summary.";
+  let summary = scenario === "empty" ? "" : "The original project summary.";
   const kernel = {
     actorId: "actor_coding_1", abortSignal: new AbortController().signal,
     actors: { async capabilities() { return [testGrant, grant]; } },
@@ -1300,7 +1300,7 @@ it.each(["stable", "unavailable", "revoked", "revoked_before_dispatch", "scope_c
           if (scenario === "actions_changed_before_dispatch") actions = ["wiki"];
         }
         return { call_id: "bindings", effect_status: "confirmed", output: {
-          bindings: scenario === "many_bindings" ? Array.from({ length: 30 }, (_, index) => ({
+          bindings: scenario === "no_binding" ? [] : scenario === "many_bindings" ? Array.from({ length: 30 }, (_, index) => ({
             binding_id: `project${index}`, scope: { kind: "project", id: `scope${index}${"x".repeat(100)}` },
             actions: ["startup", "wiki"], revocation_epoch: epoch,
           })) : [{ binding_id: "project", scope: { kind: "project", id: scopeId }, actions,
@@ -1317,7 +1317,7 @@ it.each(["stable", "unavailable", "revoked", "revoked_before_dispatch", "scope_c
     async invoke(_resource: string, _action: string, args: JsonValue) {
       const request = args as unknown as ModelCompleteRequest;
       systems.push(JSON.stringify(request.system));
-      expect(request.tools?.filter(tool => tool.name.startsWith("memory_")).map(tool => tool.name)).toEqual(["memory_wiki"]);
+      expect(request.tools?.filter(tool => tool.name.startsWith("memory_")).map(tool => tool.name)).toEqual(scenario === "no_binding" ? [] : ["memory_wiki"]);
       summary = "A later approved summary.";
       if (scenario === "revoked") epoch = 1;
       if (scenario === "provider_changed") {
@@ -1332,7 +1332,13 @@ it.each(["stable", "unavailable", "revoked", "revoked_before_dispatch", "scope_c
   await runHarnessShell(kernel, createCodingActor({ runtimeNotices: false }), { idleTimeoutMs: 5 });
   const changedBeforeDispatch = scenario.endsWith("_before_dispatch");
   expect(systems).toHaveLength(changedBeforeDispatch ? 1 : 2);
-  if (scenario === "no_generation") {
+  if (scenario === "no_binding") {
+    expect(systems.every(system => !system.includes("<project_memory>"))).toBe(true);
+  } else if (scenario === "empty") {
+    expect(systems[0]).toContain("<project_memory>");
+    expect(systems[0]).toContain("memory_wiki");
+    expect(systems[1]).toEqual(systems[0]);
+  } else if (scenario === "no_generation") {
     expect(systems[0]).not.toContain("The original project summary.");
     expect(systems[1]).not.toContain("A later approved summary.");
   } else if (changedBeforeDispatch) {
@@ -1362,5 +1368,5 @@ it.each(["stable", "unavailable", "revoked", "revoked_before_dispatch", "scope_c
     expect(systems[1]).not.toContain("A later approved summary.");
   }
   if (scenario === "many_bindings") expect(startupCalls).toBeGreaterThan(1);
-  else expect(startupCalls).toBe(scenario === "unavailable" ? 2 : scenario === "no_generation" ? 0 : 1);
+  else expect(startupCalls).toBe(scenario === "unavailable" ? 2 : ["no_generation", "no_binding"].includes(scenario) ? 0 : 1);
 });

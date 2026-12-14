@@ -670,15 +670,18 @@ export function createCodingActor(
             return context;
           };
           let admittedContext = await admitContext();
-          const visibleToolNames = new Set(registry.list().map(tool => tool.definition.name));
+          const visibleToolNames = new Set(registry.list().map(tool => tool.definition.name).filter(name => memoryNames.has(name)));
           const startupBindings = hasMemoryContract ? discoveredMemory.filter(binding => binding.actions.includes("startup") &&
             binding.revocation_epoch !== undefined) : [];
+          const legacyStartupResource = legacyResource && grants.some(grant => grant.resource_pattern === legacyResource &&
+            grant.policy === "allow" && grant.actions.includes("startup")) ? legacyResource : undefined;
           const startupKey = startupBindings.length ? JSON.stringify(startupBindings.map(binding =>
-            [binding.binding_id, binding.resource, binding.scope.kind, binding.scope.id, binding.revocation_epoch]).sort()) : legacyResource;
+            [binding.binding_id, binding.resource, binding.scope.kind, binding.scope.id, binding.revocation_epoch]).sort()) : legacyStartupResource;
           let memoryPrompt = "";
           if (startupKey && rt.state.startupMemory?.resource === startupKey) {
-            memoryPrompt = rt.state.startupMemory.prompt;
-          } else if (startupKey && !rt.state.startupMemory) {
+            // Freeze data, not the instructions for tools whose grants can change.
+            memoryPrompt = renderProjectMemoryPrompt(visibleToolNames, rt.state.startupMemory.summary);
+          } else if (startupKey && visibleToolNames.size && !rt.state.startupMemory) {
             const summaries: string[] = [];
             let startupAvailable = true;
             let startupAttempted = false;
@@ -705,10 +708,9 @@ export function createCodingActor(
                     remaining -= overhead + Buffer.byteLength(summary);
                   }
                 }
-              } else if (legacyResource && grants.some(grant => grant.resource_pattern === legacyResource &&
-                  grant.policy === "allow" && grant.actions.includes("startup"))) {
+              } else if (legacyStartupResource) {
                 startupAttempted = true;
-                const reply = await rt.kernel.invoke(legacyResource, "startup", {}, { onTrap: "return_pending",
+                const reply = await rt.kernel.invoke(legacyStartupResource, "startup", {}, { onTrap: "return_pending",
                   idempotencyKey: `coding-memory-startup:${accessFingerprint}:${rt.kernel.epoch}` });
                 const value = reply.output;
                 const summary = value && typeof value === "object" && !Array.isArray(value) ? value.summary : undefined;
@@ -720,12 +722,13 @@ export function createCodingActor(
               summaries.length = 0;
               startupAvailable = false;
             }
-            memoryPrompt = renderProjectMemoryPrompt(visibleToolNames,
-              startupAvailable && startupAttempted ? summaries.join("\n\n") : undefined);
+            const summary = startupAvailable && startupAttempted ? summaries.join("\n\n") : undefined;
+            memoryPrompt = renderProjectMemoryPrompt(visibleToolNames, summary);
             if (startupAvailable) {
-              await rt.commit({ controlState: { ...rt.state, startupMemory: { resource: startupKey, prompt: memoryPrompt } } });
+              await rt.commit({ controlState: { ...rt.state, startupMemory: { resource: startupKey, summary } } });
             }
-          } else if (!startupKey && !rt.state.startupMemory) {
+          } else {
+            // An expired snapshot must not come back, but current read paths may still be authorized.
             memoryPrompt = renderProjectMemoryPrompt(visibleToolNames);
           }
           const assemble = () => buildCodingModelRequest({
