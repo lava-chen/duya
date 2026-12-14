@@ -139,3 +139,31 @@ The formal bridge runner can include arm C with the optional final
 `--hybrid` flag. Its bridge must explicitly support launching C with both
 authorized trace and approved Wiki/note capabilities. It still rejects raw
 synthetic evidence and captures no answer bodies.
+
+### 2026-12-14 Fedora pilot results
+
+Real isolated Coding Actors and Kernel, local Strata Qwen4-35B-A3B-Compact.
+Six synthetic questions per arm, with identical read-only project inputs and an
+eight-model-call cap. No user transcripts or external model endpoint. The
+approved snapshot was built from the fixture, not by model reflection.
+
+| Arm at `9355598d9` | Correct | Model calls | Total provider tokens | Cached input | Median latency |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| A: authorized original evidence only | 5/6 | 17 | 82,033 | 47,835 | 7.37 s |
+| B: approved startup/notes/Wiki only | 3/6 | 35 | 202,022 | 153,789 | 12.19 s |
+| C: both | 5/6 | 24 | 134,315 | 99,794 | 10.00 s |
+
+Total includes provider-reported cached input; cache execution was not
+independently isolated. No stale trap answer was scored. Misses reached the
+step cap without a final answer. A and C both found the alias present only
+in evidence; C recovered the unit answer that A missed, but missed the
+validity flag that A got right.
+
+On the validity-flag question, B and C confused note keys with Wiki topic IDs
+and kept getting empty pages. After the guidance and startup map were clarified
+(`d044f5bb4`), the targeted rerun at `35a9afe0e` scored 3/3: A 2 calls
+(9,566 tokens; trace), B 2 (10,952; one note), C 3 (16,739; page + note).
+Before the fix B and C were incorrect at 8 calls each (44,192 and 45,112
+tokens). Only that case was rerun. This is evidence about tool discoverability
+on one model and a small fixture, not a production speed/quality claim or a
+real-model acceptance test of background note consolidation.
