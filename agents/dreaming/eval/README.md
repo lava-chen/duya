@@ -182,3 +182,13 @@ Before the fix B and C were incorrect at 8 calls each (44,192 and 45,112
 tokens). Only that case was rerun. This is evidence about tool discoverability
 on one model and a small fixture, not a production speed/quality claim or a
 real-model acceptance test of background note consolidation.
+
+### Exact-evidence control smoke check
+
+A real Qwen run on the UTC cutoff case answered correctly on all four arms.
+The tool-free oracle required one model request and zero tool calls; the
+three retrieval arms needed four model requests each in that rerun. In an
+exploratory run where the oracle still exposed ordinary Coding tools, the
+same question instead exhausted eight steps taking tool actions. That run
+does not measure reading ability. These are single-case diagnostics, not
+cross-model results or a latency comparison.
