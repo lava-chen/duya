@@ -148,7 +148,7 @@ type Note = { entry_id: string; key: string; value: string; author_kind: string;
 type Review = { candidate_id: string; candidate_digest: string; base_version: number; revocation_epoch: number };
 type ReviewState = { status: { running?: unknown; last_decision?: string; last_success_ms?: number; pending_candidate_id?: string;
   last_outcome?: { outcome?: string; failure?: string } }; unavailable?: boolean;
-  candidate?: Review & { changes: { type: string; previous?: Note; entry: Note }[] } };
+  candidate?: Review & { changes: { type: string; reason?: string; previous?: Note; entry: Note }[] } };
 
 function MemoryWorkbench({ host }: { host: HostContext }) {
   const t = (zh: string, en: string) => host.locale.toLowerCase().startsWith("zh") ? zh : en;
@@ -274,9 +274,11 @@ function MemoryWorkbench({ host }: { host: HostContext }) {
             {review?.status.last_outcome?.failure && <><br />{failureText(review.status.last_outcome.failure)}</>}</>} />
         {review?.unavailable && <SettingsRow title={t("来源授权已变化，此候选不可发布。", "Source permission changed. This candidate cannot be published.")} />}
         {review?.candidate?.changes.map(change => <SettingsRow key={change.entry.entry_id}
-          title={change.entry.key} description={<>{change.previous && <div><del>{change.previous.value}</del></div>}
+          title={change.entry.key} description={<>{change.previous && <div>{change.type === "supersede" ? <del>{change.previous.value}</del> : change.previous.value}</div>}
             <div>{change.entry.value}</div>{change.type === "conflict_needs_review" &&
-              <div>{t("有冲突，批准时不会覆盖原记忆。", "Conflict: approval will not overwrite the existing memory.")}</div>}
+              <div>{change.reason === "possible_duplicate"
+                ? t("可能重复，审核不会删除或覆盖原记忆。", "Possible duplicate. Review will not remove or overwrite either memory.")
+                : t("有冲突，批准时不会覆盖原记忆。", "Conflict: approval will not overwrite the existing memory.")}</div>}
             {change.entry.evidence_refs?.map(ref => <div key={ref.session_id + "/" + ref.entry_id}>
               <Button onClick={() => void showSource(ref, review.candidate!.candidate_id)}>
                 {t("查看来源", "View source")} · {ref.entry_id.slice(0, 12)}</Button></div>)}</>} />)}

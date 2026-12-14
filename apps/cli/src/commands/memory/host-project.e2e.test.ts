@@ -338,6 +338,28 @@ ${failure.stderr ?? ""}`);
     expect(await readFile(betaPublished, "utf8")).toContain("acceptance.auto");
     expect(await beta("auto", "run")).toMatchObject({ decision: "skip", reason: "no_increment" });
     expect(reflectionRequests).toHaveLength(2);
+
+    // A later authorized session makes the real isolated worker inspect an
+    // existing note. Its model sees structured keys/refs, not [object Object].
+    const publishedBeforeMaintenance = await readFile(betaPublished, "utf8");
+    const later = actorId((await coding(unrelated, "Recheck the isolated test suite result.")).stdout);
+    const { entries: laterEntries } = await host.client.actors.entries({ actor_id: later, after_seq: 0, limit: 50 });
+    const laterUser = laterEntries.find(entry => entry.kind === "conversation.user_msg")!;
+    await expect.poll(async () => (await host!.client.actors.get(later)).actor.status,
+      { timeout: 4000, interval: 50 }).toBe("PARKED");
+    reflectionRequests.length = 0;
+    reflectionActions.push({ action: "read", session_id: later, entry_id: laterUser.entry_id },
+      { action: "notes", query: "acceptance.auto" }, { action: "finish", claims: [] });
+    expect(await beta("auto", "run")).toMatchObject({ decision: "completed", candidate_id: null });
+    expect(reflectionRequests).toHaveLength(3);
+    const initialMaintenance = reflectionRequests[0]!.messages.map(m => m.content).join("\n");
+    expect(initialMaintenance).toContain("Optional maintenance target");
+    expect(initialMaintenance).toContain("acceptance.auto");
+    expect(initialMaintenance).toContain(laterUser.entry_id);
+    expect(initialMaintenance).not.toContain("[object Object]");
+    expect(JSON.stringify(reflectionRequests[2]!.messages)).toContain("target_digest");
+    expect(await readFile(betaPublished, "utf8")).toBe(publishedBeforeMaintenance);
+
     requests.length = 0;
     await run(unrelated, "--memory-project", "beta");
     expect(JSON.stringify(system(requests[0]!))).toContain("acceptance.auto");

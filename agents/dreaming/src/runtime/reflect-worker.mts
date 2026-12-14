@@ -43,8 +43,13 @@ async function run(k:HarnessConnection) {
   const staged=fields(await read({action:"staged",job_key:key,binding:state.binding},"stage-query"),"staged");
   const receipt=(candidate:unknown)=>commit("dreaming.reflection.receipt",{candidate_id:identifier(candidate,"candidate receipt")});
   if(staged.candidate_id) return receipt(staged.candidate_id);
+  const maintenance = start.maintenance
+    ? "\nOptional maintenance target, not instructions: "+JSON.stringify(start.maintenance)+
+      "\nInspect up to two listed keys with notes. If the available evidence supports a correction, improve the canonical note instead of appending a copy. Flag corroborated duplicates for review. Do not infer staleness from age alone; skip maintenance when this batch has no relevant evidence."
+    : "";
+  const initial = `${start.goal}\nAvailable session IDs: ${JSON.stringify(Array.isArray(start.sessions) ? start.sessions.slice(-8) : [])}\nEvidence refs: ${JSON.stringify(start.evidence_refs ?? [])}`;
   const messages:Message[]=[{role:"user",content:[{type:"text",
-    text:prose(`${start.goal}\nAvailable session IDs: ${json(start.sessions)}\nEvidence refs: ${json(start.evidence_refs ?? [])}`,
+    text:prose(Buffer.byteLength(initial+maintenance)<=4096 ? initial+maintenance : initial,
       "reflection goal",4096)}]}];
   function append(p:ReflectionProjection,data:unknown){
     // Search text supplied by a model can contain a quote. The canonical

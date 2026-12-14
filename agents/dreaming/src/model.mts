@@ -16,7 +16,7 @@ export type Memory = Omit<Observation, "observed_at"> & { observed_at: string | 
 export type Change =
   | { type: "add"; entry: Memory }
   | { type: "supersede"; previous: Memory; entry: Memory }
-  | { type: "conflict_needs_review"; previous: Memory; entry: Memory; reason: "user_rule" | "contradictory_evidence" };
+  | { type: "conflict_needs_review"; previous: Memory; entry: Memory; reason: "user_rule" | "contradictory_evidence" | "possible_duplicate" };
 export type Review = { candidate_id: string; candidate_digest: string; base_version: number; revocation_epoch: number };
 export type Candidate = Review & { changes: Change[] };
 export type Stamp = { head_version: number; revocation_epoch: number };

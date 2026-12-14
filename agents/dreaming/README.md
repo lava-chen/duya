@@ -224,6 +224,21 @@ for hierarchy reads; a previously issued startup context cannot be remotely reca
   live in `runtime/ledger.mts`; candidate review and revocation remain transactional
   in the store facade.
 
+### Maintaining existing published memory
+
+Automatic reflection also receives a bounded maintenance hint: one existing
+topic and up to five approved Dreaming note keys, preferring keys related to
+the latest authorized evidence. It can inspect those notes and propose a
+cited correction (including to an existing Wiki synthesis) or a possible
+duplicate for review. Exact duplicate additions matching an inspected entry
+are skipped. A possible duplicate is advisory: approving its candidate never
+overwrites or deletes either entry. A correction still requires independently
+observed evidence and the exact digest of the inspected note; age alone is
+not evidence. User rules are not included in the maintenance hint and cannot
+be overwritten by reflection. The hint grants no new access, does not reopen
+older transcripts outside the frozen evidence plan, and creates no separate
+background service.
+
 ### Retention and safety
 
 Revocation is immediate for subsequent reads of current and older versions, not

@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { promisify } from "node:util";
 import { afterEach, expect, it, vi } from "vitest";
 import { MemoryStore } from "../store.mts";
+import { createReflectionSession, reflect } from "../reflection.mts";
 import { digest, refKey } from "../model.mts";
 import { checkAutoDream, type AutoDreamHost } from "./scheduler.mts";
 import { AUTO_LEASE_MS, destinationApproval, parseAutoDreamPolicy, type ModelDestination } from "./policy.mts";
@@ -85,6 +86,39 @@ it("defers materialization until receipt and advances consumption only after a r
     expect(store.show().head_version).toBe(1);
     expect(store.autoDream.watermarks().get("session")).toBe(4);
     expect(store.autoDream.status(Date.now(), policy).pending_candidate_id).toBeNull();
+  } finally { store.close(); }
+});
+
+it("offers the automatic actor one bounded old topic and stages a supported update under the same lease", async () => {
+  const { store } = create();
+  try {
+    const old = { ...ref, session_id: "older", quote: "Use unittest for the isolated suite." };
+    const priorInput = { format: "duya.dreaming.synthetic/v1", project_id: "demo",
+      sessions: [{ session_id: old.session_id, segments: [{ segment_id: "old", complete: true,
+        turns: [{ turn_id: "old", complete: true, entries: [{ entry_id: old.entry_id, text: old.quote }] }] }] }] };
+    const replies = [{ action: "read", ...old }, { action: "finish", claims: [
+      { ...claims[0]!, value: old.quote, evidence: [old] },
+    ] }];
+    store.publish(await reflect(store, priorInput, async () => replies.shift()));
+    const args = options(store);
+    const lease = store.autoDream.claim(args)!;
+    store.autoDream.assign(lease, "actor-1", Date.now());
+    const session = createReflectionSession(store, undefined, { key: lease.key, goal: "Audit", profile: "reflect" },
+      args.plan, { lease, authorized: () => true });
+    expect(session.step({ action: "start", job_key: lease.key })).toMatchObject({
+      maintenance: { topic: "testing", note_keys: ["testing.tools"] },
+      evidence_refs: [ref],
+    });
+    const [prior] = session.step({ action: "notes", query: "testing.tools" }) as { key: string; target_digest: string }[];
+    expect(session.step({ action: "read", ...old })).toBeNull(); // No reopening older transcript data.
+    session.step({ action: "read", ...ref });
+    session.step({ action: "finish", claims: [{ ...claims[0]!, kind: "correct",
+      checks: { target_key: prior!.key, target_digest: prior!.target_digest } }] });
+    const draft = session.commit();
+    expect(store.show().entries[0]?.value).toBe(old.quote);
+    expect(store.review(draft.candidate_id).changes[0]).toMatchObject({ type: "supersede" });
+    store.publish(draft);
+    expect(store.show().entries[0]?.value).toBe(claims[0]!.value);
   } finally { store.close(); }
 });
 

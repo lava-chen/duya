@@ -2,7 +2,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { createReflectionSession, reflect } from "./reflection.mts";
+import { createReflectionSession, reflect, pickMaintenanceTopic } from "./reflection.mts";
 import { createMemoryProvider } from "./provider.mts";
 import { openMemoryHierarchy } from "./hierarchy.mts";
 import { digest, logicalId } from "./model.mts";
@@ -80,6 +80,50 @@ describe("evidence-based dreaming",()=>{
       expect(()=>invoke("worker","reflect_read",action)).toThrow(/base changed/);
     expect(()=>invoke("worker","reflect_stage",fin())).toThrow(/base changed/);
     expect(() => session.result()).toThrow(/base changed/);
+  }));
+  it("stages a cited correction to an existing Wiki page without dropping its synthesis",()=>setup(async s=>{
+    s.publish(await reflect(s,scenario,script(read(0),read(1),fin(claim()))));
+    const prior=s.show().entries[0]!;
+    const fresh={session_id:"fresh",entry_id:"report",quote:"A subsequent restart did not restore the deployment state."};
+    const extra={...scenario,sessions:[{session_id:fresh.session_id,segments:[{
+      segment_id:"s",complete:true,turns:[{turn_id:"t",complete:true,entries:[{entry_id:fresh.entry_id,text:fresh.quote}]}],
+    }]}]};
+    const correction={...claim([fresh]),kind:"correct",value:"The checkpoint probe passed but deployment recovery remains unverified.",
+      checks:{target_key:prior.key,target_digest:digest(prior)}};
+    const candidate=await reflect(s,extra,script({action:"notes",query:"wiki.checkpoints"}, {action:"read",...fresh},fin(correction)));
+    expect(candidate.changes[0]).toMatchObject({type:"supersede",previous:{entry_id:prior.entry_id}});
+    expect(s.show().entries[0]?.value).toBe(prior.value);
+    s.publish(candidate);
+    expect(openMemoryHierarchy(s,"test").page("checkpoints")?.synthesis[0]?.value).toContain("remains unverified");
+  }));
+  it("flags a possible duplicate for review but does not erase or update either entry",()=>setup(async s=>{
+    const old={kind:"note",key:"restart.one",category:"convention",value:"Restart was reported pending.",evidence:[refs[0]!],related_keys:[]};
+    const other={...old,key:"restart.two",value:"Pending was the reported restart status."};
+    s.publish(await reflect(s,scenario,script(read(0),fin(old,other))));
+    const entries=s.show().entries;
+    const target=entries.find(e=>e.key===old.key)!;
+    const duplicate={...old,kind:"duplicate",related_keys:[other.key],checks:{target_key:target.key,target_digest:digest(target)}};
+    await expect(reflect(s,scenario,script(read(0),{action:"notes",query:old.key},fin(duplicate))))
+      .rejects.toThrow(/Related note not inspected/);
+    const candidate=await reflect(s,scenario,script(read(0),{action:"notes",query:old.key},{action:"notes",query:other.key},fin(duplicate)));
+    expect(candidate.changes).toMatchObject([{type:"conflict_needs_review",reason:"possible_duplicate"}]);
+    expect(s.publish(candidate).published).toBe(false);
+    expect(s.show().entries).toEqual(entries);
+    const repeat=await reflect(s,scenario,script(read(0),{action:"notes",query:old.key},fin({...old,key:"restart.three"})));
+    expect(repeat.changes).toEqual([]);
+  }));
+  it("limits the recurring audit to one existing topic and five notes, never a user rule",()=>setup(async s=>{
+    const old={kind:"note",key:"restart.one",category:"convention",value:"Restart was reported pending.",evidence:[refs[0]!],related_keys:[]};
+    s.setRule("restart.manual","The operator's explicit rule.");
+    s.publish(await reflect(s,scenario,script(read(0),read(1),fin(claim(),
+      ...Array.from({length:8},(_,i)=>({...old,key:"checkpoints.note"+i,value:"Reported state "+i}))))));
+    const entries=s.show().entries;
+    const group=pickMaintenanceTopic(entries,"fixed");
+    expect(group).toEqual(pickMaintenanceTopic([...entries].reverse(),"fixed"));
+    expect(group?.topic).toBe("checkpoints");
+    expect(group?.note_keys).toHaveLength(5);
+    expect(group?.note_keys[0]).toBe("wiki.checkpoints");
+    expect(group?.note_keys).not.toContain("restart.manual");
   }));
   it("foreground Memory Provider enforces actor scope and stages claims without publishing",()=>setup(s=>{
     const invoke=createMemoryProvider(new Map([["a",{store:s,readEvidence:()=>scenario,allowProposal:true}],["readonly",{store:s}]]));
