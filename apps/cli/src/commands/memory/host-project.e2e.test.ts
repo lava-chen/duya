@@ -345,8 +345,11 @@ ${failure.stderr ?? ""}`);
     const later = actorId((await coding(unrelated, "Recheck the isolated test suite result.")).stdout);
     const { entries: laterEntries } = await host.client.actors.entries({ actor_id: later, after_seq: 0, limit: 50 });
     const laterUser = laterEntries.find(entry => entry.kind === "conversation.user_msg")!;
+    // The completed dialogue is already durable. End this fixture session
+    // explicitly instead of waiting for the global idle-park timeout again.
+    await host.client.actors.kill(later);
     await expect.poll(async () => (await host!.client.actors.get(later)).actor.status,
-      { timeout: 4000, interval: 50 }).toBe("PARKED");
+      { timeout: 4000, interval: 50 }).toBe("TERMINATED");
     reflectionRequests.length = 0;
     reflectionActions.push({ action: "read", session_id: later, entry_id: laterUser.entry_id },
       { action: "notes", query: "acceptance.auto" }, { action: "finish", claims: [] });
