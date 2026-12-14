@@ -122,6 +122,9 @@ DUYA_DREAMING_EVAL_MODEL=qwen4-35b-a3b-compact \
 node scripts/dreaming-coding-pilot.mjs --local-model /tmp/dreaming-real-model-new.json
 ```
 
+Use the optional trailing `--task flag` to rerun just one synthetic case
+with the same arm order, budget, and evidence.
+
 Results contain correctness, explicit stale/revoked traps, model turns,
 retrieval calls, elapsed time and provider-reported token counts, not raw
 answers or transcripts. Token counts in `--fixture` are fabricated by the

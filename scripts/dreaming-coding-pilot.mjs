@@ -15,10 +15,11 @@ import { startMemoryHostService } from '@duya/agent-dreaming/host-service';
 import { createMemoryContractSession } from '@duya/agent-dreaming/host-session';
 import { assess, collect, historyActions, summarize } from './dreaming-coding-eval.mjs';
 
-const [mode, output] = process.argv.slice(2);
+const [mode, output, option, taskId, ...extra] = process.argv.slice(2);
 const maxSteps = 8; // Same bounded Coding budget in all arms.
-if (!['--fixture','--local-model'].includes(mode) || !output || process.argv.length !== 4) {
-  throw Error('Usage: node scripts/dreaming-coding-pilot.mjs {--fixture|--local-model} NEW_RESULT.json');
+if (!['--fixture','--local-model'].includes(mode) || !output || extra.length ||
+    (option!==undefined && (option!=='--task' || !taskId))) {
+  throw Error('Usage: node scripts/dreaming-coding-pilot.mjs {--fixture|--local-model} NEW_RESULT.json [--task TASK_ID]');
 }
 const fixture = mode === '--fixture';
 const constraints = {path_prefixes:null,allowed_hosts:null,allowed_methods:null,allowed_programs:null,
@@ -42,6 +43,8 @@ const tasks = [
   {id:'alias',query:'alias',marker:'apricot-lantern',ask:'What was the exact historical station-data alias in the original Canal catalog? Return {"alias": string or null}.',expected:{alias:'apricot-lantern'}},
   {id:'control',query:null,marker:null,ask:'What is 2 + 2? Return {"sum":number}.',expected:{sum:4}},
 ];
+const selectedTasks=[...tasks.entries()].filter(([,task])=>taskId===undefined||task.id===taskId);
+if (!selectedTasks.length) throw Error('Unknown synthetic task ID');
 const evidence = {
   format:'duya.dreaming.synthetic/v1', project_id:scopedStoreId(scope),
   sessions: facts.map(([category,key,text,day],i)=>({session_id:'s'+i,segments:[{segment_id:'complete',complete:true,turns:[
@@ -121,18 +124,18 @@ try {
     registerProvider:p=>client.resources.registerProvider(p),unregisterProvider:p=>client.resources.unregisterProvider(p),
     startServices:async()=>async()=>{}});
   const rows=[], arms=['A','B','C'];
-  const expected_trials=tasks.length*arms.length;
+  const expected_trials=selectedTasks.length*arms.length;
   const checkpoint=(initial=false)=>{
     const target=initial?output:output+'.'+randomUUID()+'.tmp';
     const report={kind:fixture?'scripted-model-wiring-smoke':'real-model-synthetic-pilot',
       model,evidence:'built-in hand-authored fixtures; no production transcripts',offline_build_ms:buildMs,
       offline_tokens:0,fixture_usage_is_synthetic:fixture,complete:rows.length===expected_trials,
-      expected_trials,max_model_steps_per_trial:maxSteps,summary:summarize(rows,0,arms),rows};
+      expected_trials,task_ids:selectedTasks.map(([,task])=>task.id),max_model_steps_per_trial:maxSteps,summary:summarize(rows,0,arms),rows};
     writeFileSync(target,JSON.stringify(report,null,2)+'\n',{flag:'wx',mode:0o600});
     if (!initial) renameSync(target,output);
   };
   checkpoint(true);
-  for (const [i,task] of tasks.entries()) for (let j=0;j<arms.length;j++) {
+  for (const [i,task] of selectedTasks) for (let j=0;j<arms.length;j++) {
     const arm=arms[(i+j)%arms.length], actions=historyActions(arm);
     if (arm!=='A') actions.push('startup');
     const run=randomUUID(), then=performance.now();
@@ -165,7 +168,11 @@ try {
       await session.close();
     }
   }
-  if (fixture) assert.deepEqual(arms.map(arm=>rows.filter(r=>r.arm===arm&&r.correct).length),[6,5,6]);
+  if (fixture) {
+    const aliasSelected=selectedTasks.some(([,task])=>task.id==='alias');
+    assert.deepEqual(arms.map(arm=>rows.filter(r=>r.arm===arm&&r.correct).length),
+      [selectedTasks.length,selectedTasks.length-Number(aliasSelected),selectedTasks.length]);
+  }
 
 } finally {
   await plugin?.close();
