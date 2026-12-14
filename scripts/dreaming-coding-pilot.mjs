@@ -16,6 +16,7 @@ import { createMemoryContractSession } from '@duya/agent-dreaming/host-session';
 import { assess, collect, historyActions, summarize } from './dreaming-coding-eval.mjs';
 
 const [mode, output] = process.argv.slice(2);
+const maxSteps = 8; // Same bounded Coding budget in all arms.
 if (!['--fixture','--local-model'].includes(mode) || !output || process.argv.length !== 4) {
   throw Error('Usage: node scripts/dreaming-coding-pilot.mjs {--fixture|--local-model} NEW_RESULT.json');
 }
@@ -103,9 +104,13 @@ try {
   store.revokeSource({session_id:'s4',entry_id:'line'});
   assert(!store.show().entries.some(row=>row.value.includes('inches')));
   const buildMs=Math.round(performance.now()-started);
-  const built=await build({entryPoints:['agents/coding/src/engine/cli.ts'],bundle:true,platform:'node',
-    target:'node22',format:'cjs',minify:true,write:false,logLevel:'silent'});
-  const spec=isolatedCodingSpec(gzipSync(built.outputFiles[0].contents),{args:['--idle-ms','50']});
+  const built=await build({
+    stdin:{contents:`import { runCodingAgent } from './index.ts';
+      runCodingAgent({modelProfile:'default',idleParkMs:50,maxSteps:${maxSteps}})
+        .catch(error=>{console.error(error);process.exitCode=1;});`,
+      resolveDir:join(process.cwd(),'agents/coding/src/engine'),sourcefile:'dreaming-eval-entry.ts'},
+    bundle:true,platform:'node',target:'node22',format:'cjs',minify:true,write:false,logLevel:'silent'});
+  const spec=isolatedCodingSpec(gzipSync(built.outputFiles[0].contents));
   host=await ensureLocalHost({dataDir:join(root,'host'),ephemeral:true,sandbox:'enforce',enableMcp:false,
     allowStdioMcp:false,profiles:[{id:profile,protocol:'openai',upstreamModel:model,baseUrl,apiKey:'local'}]});
   const env=createLocalWorkspaceBinding(workspace,'read_only');
@@ -122,7 +127,7 @@ try {
     const report={kind:fixture?'scripted-model-wiring-smoke':'real-model-synthetic-pilot',
       model,evidence:'built-in hand-authored fixtures; no production transcripts',offline_build_ms:buildMs,
       offline_tokens:0,fixture_usage_is_synthetic:fixture,complete:rows.length===expected_trials,
-      expected_trials,summary:summarize(rows,0,arms),rows};
+      expected_trials,max_model_steps_per_trial:maxSteps,summary:summarize(rows,0,arms),rows};
     writeFileSync(target,JSON.stringify(report,null,2)+'\n',{flag:'wx',mode:0o600});
     if (!initial) renameSync(target,output);
   };

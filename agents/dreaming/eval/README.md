@@ -100,7 +100,9 @@ Memory Contract used by the application. It never reads user sessions or
 starts installed connectors. Six frozen questions cover conventions, an
 obsolete status, a revoked claim, a fact found only in the transcript, and a
 no-memory control. Each question uses a new read-only Actor per arm; arm
-order rotates, and no arm can write or propose memory.
+order rotates, and no arm can write or propose memory. All arms have the same
+8 model-step and 120-second wall-clock limits per trial; failed trials count.
+The output is updated atomically after each trial and marks incomplete runs.
 
 - A: only authorized trace search.
 - B: bounded approved startup summary and Wiki/note tools, no transcript access.
