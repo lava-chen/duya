@@ -1,7 +1,7 @@
 /** Synthetic-only, real isolated Coding Actors, never a production evidence exporter. */
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { join } from 'node:path';
 import { gzipSync } from 'node:zlib';
@@ -116,6 +116,17 @@ try {
     registerProvider:p=>client.resources.registerProvider(p),unregisterProvider:p=>client.resources.unregisterProvider(p),
     startServices:async()=>async()=>{}});
   const rows=[], arms=['A','B','C'];
+  const expected_trials=tasks.length*arms.length;
+  const checkpoint=(initial=false)=>{
+    const target=initial?output:output+'.'+randomUUID()+'.tmp';
+    const report={kind:fixture?'scripted-model-wiring-smoke':'real-model-synthetic-pilot',
+      model,evidence:'built-in hand-authored fixtures; no production transcripts',offline_build_ms:buildMs,
+      offline_tokens:0,fixture_usage_is_synthetic:fixture,complete:rows.length===expected_trials,
+      expected_trials,summary:summarize(rows,0,arms),rows};
+    writeFileSync(target,JSON.stringify(report,null,2)+'\n',{flag:'wx',mode:0o600});
+    if (!initial) renameSync(target,output);
+  };
+  checkpoint(true);
   for (const [i,task] of tasks.entries()) for (let j=0;j<arms.length;j++) {
     const arm=arms[(i+j)%arms.length], actions=historyActions(arm);
     if (arm!=='A') actions.push('startup');
@@ -143,15 +154,14 @@ try {
       const mark=assess(task,arm,entries,profile);
       if (fixture && mark.status!=='completed') throw Error('Pilot Actor did not complete: '+JSON.stringify({arm,task:task.id,status:mark.status,...(fixture?{diagnostic:entries.findLast(entry=>entry.kind==='common.system_note')?.data?.detail?.message}:{})}));
       rows.push({arm,task:task.id,repeat:0,elapsed_ms:Math.round(performance.now()-then),...mark});
+      checkpoint();
     } finally {
       await client.actors.kill(actor);
       await session.close();
     }
   }
   if (fixture) assert.deepEqual(arms.map(arm=>rows.filter(r=>r.arm===arm&&r.correct).length),[6,5,6]);
-  writeFileSync(output,JSON.stringify({kind:fixture?'scripted-model-wiring-smoke':'real-model-synthetic-pilot',
-    model, evidence:'built-in hand-authored fixtures; no production transcripts', offline_build_ms:buildMs,
-    offline_tokens:0, fixture_usage_is_synthetic:fixture, summary:summarize(rows,0,arms), rows},null,2)+'\n',{flag:'wx',mode:0o600});
+
 } finally {
   await plugin?.close();
   await host?.dispose();
