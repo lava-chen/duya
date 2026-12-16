@@ -5,14 +5,14 @@ use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::process::Stdio;
 use std::sync::Arc;
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicI64, AtomicU64, Ordering};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use dashmap::DashMap;
 use serde_json::json;
 use tokio::io::{AsyncBufReadExt, BufReader};
 use tokio::process::Command;
-use tokio::sync::{Mutex, Notify, RwLock, mpsc};
+use tokio::sync::{Notify, RwLock, mpsc};
 use tokio_util::sync::CancellationToken;
 use tracing::{debug, info, warn};
 use ulid::Ulid;
@@ -21,8 +21,8 @@ use kernel_core::{
     AcceptHelloParams, AdmitMessageParams, BeginEffectOutcome, BeginEffectParams,
     CancelAlarmParams, CancelTrapsParams, CapabilityDecision, ClaimLeaseParams, CommitParams,
     CreateActorParams, ForkActorParams, HandleCrashParams, KernelStorage, LeaseFence, ParkOutcome,
-    ParkParams, ReconcileEffectParams, ResolveTrapParams, ScheduleAlarmParams, SettleEffectKind,
-    SettleEffectParams, SignalActorOutcome, SignalActorParams, SpawnChildParams,
+    ParkParams, ReconcileEffectParams, ResolveTrapParams, RewindActorParams, ScheduleAlarmParams,
+    SettleEffectKind, SettleEffectParams, SignalActorOutcome, SignalActorParams, SpawnChildParams,
     capability::ConstraintCheckContext, compute_request_hash, evaluate_capability, sha256_hex,
     validate_child_mounts, validate_slot_grants_ceiling,
 };
@@ -34,9 +34,10 @@ use kernel_environment::{
 };
 
 use duya_protocol::{
-    ActorId, ActorSpawnReply, ActorStatus, ActorWaitBarrier, AlarmRecord, BootstrapReply, CallId, CapabilityGrant,
-    CancelAlarmRequest, CancelTrapsReply, CancelTrapsRequest, ChildActorInfo, ClientControlSignal,
-    ClientForkActorRequest, ClientSendChannelRequest, ClientSignalActorRequest,
+    ActorId, ActorRewindReply, ActorSpawnReply, ActorStatus, ActorWaitBarrier, AlarmRecord,
+    BootstrapReply, CallId, CapabilityGrant, CancelAlarmRequest, CancelTrapsReply,
+    CancelTrapsRequest, ChildActorInfo, ClientControlSignal, ClientForkActorRequest,
+    ClientRewindActorRequest, ClientSendChannelRequest, ClientSignalActorRequest,
     ClientSpawnActorRequest, CommitReply, CommitRequest, ConnectionId,
     DEFAULT_HEARTBEAT_INTERVAL_MS, DEFAULT_LEASE_TTL_MS, DEFAULT_MAX_CONSECUTIVE_FAILURES,
     EffectIntentRecord, EmitRequest, GrantId, GrantPolicy, GrantSpec, HarnessSpec, HeartbeatReply,
@@ -90,7 +91,7 @@ pub struct KernelHost {
     pub environments: Arc<EnvironmentRegistry>,
     pub compile_opts: CompileOptions,
     pub active: DashMap<ActorId, Arc<ActiveActorHandle>>,
-    actor_processes: DashMap<ActorId, CancellationToken>,
+    actor_processes: DashMap<ActorId, (LeaseEpoch, CancellationToken)>,
     background_processes: DashMap<String, BackgroundProcess>,
     background_shutdown: CancellationToken,
     finished_process_logs: FinishedJobLogs,
@@ -99,7 +100,7 @@ pub struct KernelHost {
     pub broadcaster: Arc<WatchBroadcaster>,
     pub start_time: Instant,
     /// Serializes policy changes with initializing active actor handles.
-    grant_updates: Mutex<()>,
+    grant_updates: RwLock<()>,
     /// Tracks last published journal seq per actor so new DB journal rows push live to watchers.
     last_published_seq: DashMap<ActorId, JournalSeq>,
 }
@@ -134,7 +135,7 @@ impl KernelHost {
             templates: HarnessTemplateRegistry::default(),
             broadcaster: Arc::new(WatchBroadcaster::new()),
             start_time: Instant::now(),
-            grant_updates: Mutex::new(()),
+            grant_updates: RwLock::new(()),
             last_published_seq: DashMap::new(),
         })
     }
@@ -201,39 +202,43 @@ impl KernelHost {
         self.terminating
             .retain(|_, handle| !handle.in_flight_calls.is_empty());
         // Finish persisted termination work before waking any more actors.
-        match self.storage.reap_actors(now) {
-            Ok(actors) => {
-                for actor_id in actors {
-                    self.notify_killed_actor(&actor_id);
-                    self.publish_new_journal_events(&actor_id);
-                    if let Ok(Some(actor)) = self.storage.get_actor(&actor_id)
-                        && let Some(parent) = actor.parent_actor_id
-                    {
-                        self.publish_new_journal_events(&parent);
-                        if let Some(handle) = self.active.get(&parent) {
-                            handle.receive_notify.notify_waiters();
+        match self.storage.has_reapable_actors(now) {
+            Ok(true) => match self.storage.reap_actors(now) {
+                Ok(actors) => {
+                    for actor_id in actors {
+                        self.notify_killed_actor(&actor_id);
+                        self.publish_new_journal_events(&actor_id);
+                        if let Ok(Some(actor)) = self.storage.get_actor(&actor_id)
+                            && let Some(parent) = actor.parent_actor_id
+                        {
+                            self.publish_new_journal_events(&parent);
+                            if let Some(handle) = self.active.get(&parent) {
+                                handle.receive_notify.notify_waiters();
+                            }
                         }
-                    }
-                    if !self.actor_processes.contains_key(&actor_id)
-                        && !self.has_background_processes(&actor_id)
-                        && !self
-                            .terminating
-                            .get(&actor_id)
-                            .is_some_and(|handle| !handle.in_flight_calls.is_empty())
-                    {
-                        self.terminating.remove(&actor_id);
-                        self.environments.cleanup_actor(&actor_id).await;
-                        if let Err(error) = kernel_env_local::cleanup_local_scratch(&actor_id) {
-                            warn!(%actor_id, %error, "could not remove actor scratch");
-                            continue;
-                        }
-                        if let Err(error) = self.storage.complete_actor_cleanup(&actor_id) {
-                            warn!(%actor_id, %error, "could not commit actor cleanup");
+                        if !self.actor_processes.contains_key(&actor_id)
+                            && !self.has_background_processes(&actor_id)
+                            && !self
+                                .terminating
+                                .get(&actor_id)
+                                .is_some_and(|handle| !handle.in_flight_calls.is_empty())
+                        {
+                            self.terminating.remove(&actor_id);
+                            self.environments.cleanup_actor(&actor_id).await;
+                            if let Err(error) = kernel_env_local::cleanup_local_scratch(&actor_id) {
+                                warn!(%actor_id, %error, "could not remove actor scratch");
+                                continue;
+                            }
+                            if let Err(error) = self.storage.complete_actor_cleanup(&actor_id) {
+                                warn!(%actor_id, %error, "could not commit actor cleanup");
+                            }
                         }
                     }
                 }
-            }
-            Err(error) => warn!(%error, "could not reap actors"),
+                Err(error) => warn!(%error, "could not reap actors"),
+            },
+            Ok(false) => {}
+            Err(error) => warn!(%error, "could not check reapable actors"),
         }
         // 1. Reclaim expired leases.
         if let Ok(expired) = self.storage.find_expired_lease_actors(now) {
@@ -251,7 +256,9 @@ impl KernelHost {
             }
         }
         // 2. Fire due persistent alarms (unified clock including `__park_wake__`).
-        if let Ok(alarm_actors) = self.storage.fire_due_alarms(now) {
+        if matches!(self.storage.has_due_alarms(now), Ok(true))
+            && let Ok(alarm_actors) = self.storage.fire_due_alarms(now)
+        {
             for actor_id in alarm_actors {
                 self.publish_new_journal_events(&actor_id);
                 if let Some(h) = self.active.get(&actor_id) {
@@ -326,13 +333,14 @@ impl KernelHost {
 
         let process_stop = CancellationToken::new();
         self.actor_processes
-            .insert(actor_id.to_string(), process_stop.clone());
+            .insert(actor_id.to_string(), (claim.epoch, process_stop.clone()));
         if !self.storage.get_actor(actor_id).is_ok_and(|actor| {
             actor.is_some_and(|actor| {
                 actor.status == ActorStatus::Starting && actor.lease_epoch == claim.epoch
             })
         }) {
-            self.actor_processes.remove(actor_id);
+            self.actor_processes
+                .remove_if(actor_id, |_, (ep, _)| *ep == claim.epoch);
             return;
         }
 
@@ -440,7 +448,8 @@ impl KernelHost {
                             host.terminating.insert(aid.clone(), handle);
                         }
                     }
-                    host.actor_processes.remove(&aid);
+                    host.actor_processes
+                        .remove_if(&aid, |_, (ep, _)| *ep == epoch);
                     let reason = match status {
                         Ok(s) => format!("process exited ({s})"),
                         Err(e) => format!("process wait error: {e}"),
@@ -456,7 +465,8 @@ impl KernelHost {
                 });
             }
             Err(err) => {
-                self.actor_processes.remove(actor_id);
+                self.actor_processes
+                    .remove_if(actor_id, |_, (ep, _)| *ep == claim.epoch);
                 warn!(%actor_id, %program, error = %err, "failed to spawn harness");
                 let _ = self.storage.handle_crash(HandleCrashParams {
                     actor_id: actor_id.to_string(),
@@ -485,7 +495,7 @@ impl KernelHost {
         }
         let token_hash = sha256_hex(req.lease_token.as_bytes());
         // Loading the initial grants and publishing the handle must see the same policy.
-        let _grant_update = self.grant_updates.lock().await;
+        let _grant_update = self.grant_updates.read().await;
         let now = Self::now_ms();
         let accepted = self.storage.accept_hello(AcceptHelloParams {
             actor_id: req.actor_id.clone(),
@@ -507,7 +517,9 @@ impl KernelHost {
             actor_id: req.actor_id.clone(),
             epoch: accepted.epoch,
             connection_id: connection_id.clone(),
-            lease_expires_at_ms: std::sync::atomic::AtomicI64::new(accepted.lease_expires_at_ms),
+            lease_expires_at_ms: AtomicI64::new(accepted.lease_expires_at_ms),
+            pending_read_bytes: AtomicU64::new(0),
+            has_read_byte_budget: accepted.has_read_byte_budget,
             mounts: RwLock::new(actor.mounts),
             environment: RwLock::new(actor.environment),
             grants: RwLock::new(grants),
@@ -540,8 +552,10 @@ impl KernelHost {
         if !handle.in_flight_calls.is_empty() {
             self.terminating.insert(actor_id.to_string(), handle);
         }
-        if let Some(process) = self.actor_processes.get(actor_id) {
-            process.cancel();
+        if let Some(process) = self.actor_processes.get(actor_id)
+            && process.value().0 == epoch
+        {
+            process.value().1.cancel();
         }
         let _ = self.storage.handle_crash(HandleCrashParams {
             actor_id: actor_id.to_string(),
@@ -958,7 +972,7 @@ impl KernelHost {
 
         // Grant mutations and admissions share a linearization point. A stale
         // policy snapshot cannot start a new effect after revoke has returned.
-        let grant_update = self.grant_updates.lock().await;
+        let grant_update = self.grant_updates.read().await;
         Self::ensure_invoke_grant_current(&handle, matched_grant).await?;
 
         // Pure reads skip the effect ledger. Bytes still count against the durable subtree budget.
@@ -997,14 +1011,20 @@ impl KernelHost {
             let outcome = outcome?;
 
             if outcome.read_bytes > 0 {
-                let fence = Self::make_fence(actor_id, epoch, conn_id);
-                let allowed = self.storage.charge_read_bytes(&fence, outcome.read_bytes)?;
-                self.publish_new_journal_events(actor_id);
-                if !allowed {
-                    return Err(KernelError::new(
-                        KernelErrorCode::QuotaExceeded,
-                        "read byte budget exhausted",
-                    ));
+                if !handle.has_read_byte_budget {
+                    handle
+                        .pending_read_bytes
+                        .fetch_add(outcome.read_bytes, Ordering::Relaxed);
+                } else {
+                    let fence = Self::make_fence(actor_id, epoch, conn_id);
+                    let allowed = self.storage.charge_read_bytes(&fence, outcome.read_bytes)?;
+                    self.publish_new_journal_events(actor_id);
+                    if !allowed {
+                        return Err(KernelError::new(
+                            KernelErrorCode::QuotaExceeded,
+                            "read byte budget exhausted",
+                        ));
+                    }
                 }
             }
 
@@ -1088,7 +1108,7 @@ impl KernelHost {
 
                 match wait_res {
                     Some(TrapDecision::Approve) => {
-                        let _grant_update = self.grant_updates.lock().await;
+                        let _grant_update = self.grant_updates.read().await;
                         Self::ensure_invoke_grant_current(&handle, matched_grant).await?;
                         // Re-enter Phase 1 to atomically burn `consumed_at_ms` & move AWAITING_TRAP -> INTENT.
                         let fence_r = Self::make_fence(actor_id, epoch, conn_id);
@@ -1341,7 +1361,12 @@ impl KernelHost {
     ) -> Result<CommitReply, KernelError> {
         self.verify_fast_path_handle(actor_id, epoch, conn_id)?;
         let fence = Self::make_fence(actor_id, epoch, conn_id);
-        let out = self.storage.commit(CommitParams {
+        let pending = self
+            .active
+            .get(actor_id)
+            .map(|h| h.pending_read_bytes.swap(0, Ordering::AcqRel))
+            .unwrap_or(0);
+        let out = match self.storage.commit(CommitParams {
             fence,
             expected_checkpoint_seq: req.expected_checkpoint_seq,
             control_state: req.control_state,
@@ -1349,11 +1374,21 @@ impl KernelHost {
             head_entry_id: req.head_entry_id,
             base_entry_id: req.base_entry_id,
             acked_seqs: req.acked_seqs,
-            flush_read_bytes: 0,
+            flush_read_bytes: pending,
             events: req.events,
             terminal: req.terminal,
             terminal_result: req.terminal_result,
-        })?;
+        }) {
+            Ok(out) => out,
+            Err(err) => {
+                if pending > 0
+                    && let Some(h) = self.active.get(actor_id)
+                {
+                    h.pending_read_bytes.fetch_add(pending, Ordering::Relaxed);
+                }
+                return Err(err);
+            }
+        };
         self.publish_new_journal_events(actor_id);
         for cid in &out.cascaded_actor_ids {
             self.notify_killed_actor(cid);
@@ -1375,9 +1410,26 @@ impl KernelHost {
         request: duya_protocol::ActorExitRequest,
     ) -> Result<CommitReply, KernelError> {
         self.verify_fast_path_handle(actor_id, epoch, conn_id)?;
-        let outcome = self
-            .storage
-            .exit_actor(Self::make_fence(actor_id, epoch, conn_id), request)?;
+        let pending = self
+            .active
+            .get(actor_id)
+            .map(|h| h.pending_read_bytes.swap(0, Ordering::AcqRel))
+            .unwrap_or(0);
+        let outcome = match self.storage.exit_actor(
+            Self::make_fence(actor_id, epoch, conn_id),
+            request,
+            pending,
+        ) {
+            Ok(outcome) => outcome,
+            Err(err) => {
+                if pending > 0
+                    && let Some(h) = self.active.get(actor_id)
+                {
+                    h.pending_read_bytes.fetch_add(pending, Ordering::Relaxed);
+                }
+                return Err(err);
+            }
+        };
         self.publish_new_journal_events(actor_id);
         for child_id in outcome.cascaded_actor_ids {
             self.notify_killed_actor(&child_id);
@@ -1399,7 +1451,12 @@ impl KernelHost {
     ) -> Result<ParkOutcome, KernelError> {
         self.verify_fast_path_handle(actor_id, epoch, conn_id)?;
         let fence = Self::make_fence(actor_id, epoch, conn_id);
-        let out = self.storage.try_park(ParkParams {
+        let pending = self
+            .active
+            .get(actor_id)
+            .map(|h| h.pending_read_bytes.swap(0, Ordering::AcqRel))
+            .unwrap_or(0);
+        let out = match self.storage.try_park(ParkParams {
             fence,
             expected_checkpoint_seq: req.expected_checkpoint_seq,
             control_state: req.control_state,
@@ -1407,12 +1464,22 @@ impl KernelHost {
             head_entry_id: req.head_entry_id,
             base_entry_id: req.base_entry_id,
             acked_seqs: req.acked_seqs,
-            flush_read_bytes: 0,
+            flush_read_bytes: pending,
             wake_at_ms: req.wake_at_ms,
             wait_traps: req.wait_traps,
             wait_actors,
             reason: req.reason,
-        })?;
+        }) {
+            Ok(out) => out,
+            Err(err) => {
+                if pending > 0
+                    && let Some(h) = self.active.get(actor_id)
+                {
+                    h.pending_read_bytes.fetch_add(pending, Ordering::Relaxed);
+                }
+                return Err(err);
+            }
+        };
         self.publish_new_journal_events(actor_id);
 
         if let ParkOutcome::Parked {
@@ -1422,7 +1489,9 @@ impl KernelHost {
         } = &out
         {
             if !terminated {
-                self.active.remove(actor_id);
+                self.active.remove_if(actor_id, |_, h| h.epoch == epoch);
+                self.actor_processes
+                    .remove_if(actor_id, |_, (ep, _)| *ep == epoch);
             }
             for id in cascaded_actor_ids {
                 self.notify_killed_actor(id);
@@ -2009,6 +2078,27 @@ impl KernelHost {
         })
     }
 
+    pub async fn handle_client_rewind(
+        self: &Arc<Self>,
+        req: ClientRewindActorRequest,
+    ) -> Result<ActorRewindReply, KernelError> {
+        let out = self.storage.rewind_actor(RewindActorParams {
+            actor_id: req.actor_id.clone(),
+            to_cp_seq: req.to_cp_seq,
+            expected_checkpoint_seq: req.expected_checkpoint_seq,
+            idempotency_key: req.idempotency_key,
+            now_ms: Self::now_ms(),
+        })?;
+        if !out.deduplicated {
+            if out.evicted_active_lease {
+                // Storage has already bumped lease_epoch and moved status to PARKED, so stopping the idle harness cannot trip handle_crash.
+                self.stop_actor_harness(&req.actor_id);
+            }
+            self.publish_new_journal_events(&req.actor_id);
+        }
+        Ok(out.reply)
+    }
+
     pub async fn handle_client_send_channel(
         self: &Arc<Self>,
         client_id: &str,
@@ -2057,7 +2147,11 @@ impl KernelHost {
             h.receive_notify.notify_waiters();
         }
         if should_wake {
-            self.try_wake_actor(actor_id).await;
+            let host = Arc::clone(self);
+            let id = actor_id.to_string();
+            tokio::spawn(async move {
+                host.try_wake_actor(&id).await;
+            });
         }
     }
 
@@ -2068,7 +2162,7 @@ impl KernelHost {
 
     fn stop_actor_harness(&self, actor_id: &str) {
         if let Some(process) = self.actor_processes.get(actor_id) {
-            process.cancel();
+            process.value().1.cancel();
         }
         if let Some((_, h)) = self.active.remove(actor_id) {
             let _ = h.push_tx.send(WireFrame::Push {
@@ -2177,7 +2271,7 @@ impl KernelHost {
         actor_id: &str,
         grant: GrantSpec,
     ) -> Result<JsonValue, KernelError> {
-        let _grant_update = self.grant_updates.lock().await;
+        let _grant_update = self.grant_updates.write().await;
         let rec = self.storage.add_grant(actor_id, grant, Self::now_ms())?;
         // Synchronously update in-memory fast-path handle (spec Invariant 5).
         if let Some(h) = self.active.get(actor_id) {
@@ -2192,7 +2286,7 @@ impl KernelHost {
         actor_id: &str,
         grant_id: &str,
     ) -> Result<JsonValue, KernelError> {
-        let _grant_update = self.grant_updates.lock().await;
+        let _grant_update = self.grant_updates.write().await;
         let now = Self::now_ms();
         let revoked = self
             .storage
@@ -2225,7 +2319,7 @@ impl KernelHost {
         actor_id: &str,
         policies: BTreeMap<GrantId, GrantPolicy>,
     ) -> Result<JsonValue, KernelError> {
-        let _grant_update = self.grant_updates.lock().await;
+        let _grant_update = self.grant_updates.write().await;
         let handle = self
             .active
             .get(actor_id)
@@ -2254,7 +2348,7 @@ impl KernelHost {
         client_id: &str,
         req: ResolveTrapRequest,
     ) -> Result<ResolveTrapReply, KernelError> {
-        let grant_update = self.grant_updates.lock().await;
+        let grant_update = self.grant_updates.write().await;
         let out = self.storage.resolve_trap(ResolveTrapParams {
             trap_id: req.trap_id.clone(),
             decision: req.decision,
@@ -2331,6 +2425,7 @@ impl KernelHost {
                 "attachments-v1".into(),
                 "remote-environment-v1".into(),
                 "harness-sandbox-v1".into(),
+                "actor-rewind-v1".into(),
             ],
             durability_mode: self.config.durability_mode.clone(),
             active_actors: self.active.len() as u64,

@@ -151,6 +151,7 @@ export class KernelClient {
   actors = {
     spawn: (req) => this.call("actors.spawn", req),
     fork: (req) => this.call("actors.fork", req),
+    rewind: (req) => this.call("actors.rewind", req),
     get: (actorId) => this.call("actors.get", { actor_id: actorId }),
     entries: (req) => this.call("actors.entries", req),
     list: (opts = {}) => this.call("actors.list", opts),

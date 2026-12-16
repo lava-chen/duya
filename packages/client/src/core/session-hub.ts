@@ -129,7 +129,7 @@ export class UiSessionHub<S extends SessionProjection = SessionProjection> {
       if (discovered && !this.summaries.some(s => s.actorId === actorId)) this.summaries = [...this.summaries, discovered];
       existing.lastAccessedMs = Date.now();
       this.activeActorId = actorId;
-      await this.evictIdleHandles();
+      void this.evictIdleHandles().catch(() => {});
       this.emitChange();
       return existing.handle;
     }
@@ -182,8 +182,8 @@ export class UiSessionHub<S extends SessionProjection = SessionProjection> {
     for (const { actorId, entry } of toEvict) {
       this.entries.delete(actorId);
       entry.unsub();
-      await entry.handle.close().catch(() => {});
     }
+    await Promise.allSettled(toEvict.map(({ entry }) => entry.handle.close()));
   }
 
   async dispose(): Promise<void> {

@@ -16,7 +16,7 @@ class UdsTransport {
   constructor(socketPath) {
     this._socketPath = socketPath;
     this._socket = null;
-    this._buffer = "";
+    this._parts = [];
   }
 
   async connect(onFrame, onClose) {
@@ -27,11 +27,17 @@ class UdsTransport {
     });
     this._socket.setEncoding("utf8");
     this._socket.on("data", (chunk) => {
-      this._buffer += chunk;
+      // Scan each chunk once, even for multi-megabyte snapshots.
+      let start = 0;
       let nl;
-      while ((nl = this._buffer.indexOf("\n")) !== -1) {
-        const line = this._buffer.slice(0, nl);
-        this._buffer = this._buffer.slice(nl + 1);
+      while ((nl = chunk.indexOf("\n", start)) !== -1) {
+        let line = chunk.slice(start, nl);
+        start = nl + 1;
+        if (this._parts.length) {
+          this._parts.push(line);
+          line = this._parts.join("");
+          this._parts.length = 0;
+        }
         if (!line.trim()) continue;
         try {
           onFrame(JSON.parse(line));
@@ -39,6 +45,7 @@ class UdsTransport {
           // Ignore malformed lines
         }
       }
+      if (start < chunk.length) this._parts.push(chunk.slice(start));
     });
     this._socket.on("close", () => onClose());
   }

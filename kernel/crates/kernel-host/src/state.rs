@@ -2,7 +2,7 @@
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
-use std::sync::atomic::AtomicI64;
+use std::sync::atomic::{AtomicI64, AtomicU64};
 
 use dashmap::DashMap;
 use tokio::sync::{Notify, RwLock, broadcast, mpsc};
@@ -20,6 +20,8 @@ pub struct ActiveActorHandle {
     pub epoch: LeaseEpoch,
     pub connection_id: ConnectionId,
     pub lease_expires_at_ms: AtomicI64,
+    pub pending_read_bytes: AtomicU64,
+    pub has_read_byte_budget: bool,
     pub mounts: RwLock<Vec<MountSpec>>,
     pub environment: RwLock<Option<EnvironmentBinding>>,
     pub grants: RwLock<Vec<CapabilityGrant>>,

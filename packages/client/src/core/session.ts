@@ -1,9 +1,10 @@
+import { parseMcpResourceUri } from "@duya/mcp/schema";
 import { observeActor, observeActorTree, readActorSnapshot, type KernelClient } from "@duya-ai/client-sdk/ws";
 import {
   ACTOR_PROTOCOL_METADATA_KEY, ACTOR_TRAITS_METADATA_KEY,
   type CreateSessionInput, type OpenSessionHandle as SessionHandlePort,
   type SessionPort, type SessionPresentation, type SessionProjection, type SessionSummary,
-  type ProcessJobSnapshot, type WorkspaceReviewList, type WorkspaceReviewPatch, type WorkspaceReviewQuery,
+  type ProcessJobSnapshot, type SessionMcpTarget, type WorkspaceReviewList, type WorkspaceReviewPatch, type WorkspaceReviewQuery,
 } from "@duya/plugin/session";
 import { rawPresentation } from "./projection.js";
 import type {
@@ -157,6 +158,31 @@ export class DuyaSessionClient<S extends SessionProjection = SessionProjection> 
   }
 
 
+  async readWorkspaceArtifact(actorId: string, entryId: string, signal?: AbortSignal): Promise<Uint8Array> {
+    let offset = 0;
+    let etag: string | undefined;
+    let bytes: Uint8Array | undefined;
+    do {
+      signal?.throwIfAborted();
+      const result = await this.kernel.call("workspace.artifacts.read", { actor_id: actorId, entry_id: entryId, offset }) as {
+        data: string; encoding: string; bytes_read: number; total_size: number; eof: boolean; etag: string;
+      };
+      signal?.throwIfAborted();
+      if (result.encoding !== "base64" || typeof result.etag !== "string" ||
+          !Number.isSafeInteger(result.total_size) || result.total_size < 0 || result.total_size > 16 * 1024 * 1024) {
+        throw new Error("Invalid artifact payload");
+      }
+      if (!bytes) { bytes = new Uint8Array(result.total_size); etag = result.etag; }
+      const part = atob(result.data);
+      if (etag !== result.etag || bytes.length !== result.total_size || part.length !== result.bytes_read ||
+          offset + part.length > bytes.length || result.eof !== (offset + part.length === bytes.length) ||
+          (!result.eof && part.length === 0)) throw new Error("Artifact changed during preview");
+      for (let index = 0; index < part.length; index++) bytes[offset + index] = part.charCodeAt(index);
+      offset += part.length;
+      if (result.eof) return bytes;
+    } while (true);
+  }
+
   async listWorkspaceReview(actorId: string, query: WorkspaceReviewQuery = {}): Promise<WorkspaceReviewList> {
     return await this.kernel.call("workspace.review.list", {
       actor_id: actorId, base: query.base ?? null, ignore_whitespace: query.ignoreWhitespace ?? false,
@@ -229,6 +255,18 @@ export class DuyaSessionClient<S extends SessionProjection = SessionProjection> 
     });
   }
 
+  async rewindSession(
+    actorId: string,
+    opts: { toCpSeq: number; expectedCheckpointSeq?: number; idempotencyKey?: string },
+  ) {
+    return this.kernel.actors.rewind({
+      actor_id: actorId,
+      to_cp_seq: opts.toCpSeq,
+      ...(opts.expectedCheckpointSeq !== undefined ? { expected_checkpoint_seq: opts.expectedCheckpointSeq } : {}),
+      idempotency_key: opts.idempotencyKey ?? makeIdempotencyKey("rewind"),
+    });
+  }
+
   async openSession(actorId: string): Promise<OpenSessionHandle<S>> {
     const initial = await readActorSnapshot(this.kernel, actorId);
     const { actor } = initial;
@@ -238,7 +276,7 @@ export class DuyaSessionClient<S extends SessionProjection = SessionProjection> 
     const store = new SessionStore(actorId, protocol, actor.status, traits, presentation);
     const observation = await observeActor(this.kernel, actorId, {
       onActor: actor => store.dispatch({ type: "actor_synced", actor }),
-      onEntries: reply => store.dispatch({ type: "entries_synced", reply }),
+      onEntries: (reply, opts) => store.dispatch({ type: "entries_synced", reply, replace: opts?.replace }),
       onTraps: traps => {
         if (!store.getSnapshot().actorTree) store.dispatch({ type: "traps_synced", traps });
       },
@@ -253,7 +291,7 @@ export class DuyaSessionClient<S extends SessionProjection = SessionProjection> 
       tree = await observeActorTree(this.kernel, actorId, {
         onSnapshot: snapshot => store.dispatch({ type: "actor_tree_synced", tree: snapshot }),
         onError: error => store.dispatch({ type: "actor_tree_error", error: error instanceof Error ? error.message : String(error) }),
-      });
+      }, { initialActor: initial.actor, initialOpenTraps: initial.traps });
     } catch (error) {
       await observation.close().catch(() => {});
       throw error;
@@ -284,6 +322,18 @@ export class DuyaSessionClient<S extends SessionProjection = SessionProjection> 
       traits,
       store,
       get environment() { return observation.actor.environment ?? null; },
+      async readMcpCallTargets(effectKeys) {
+        if (closed || !effectKeys.length || effectKeys.length > 256) return {};
+        const allowed = new Set(effectKeys);
+        const observationClient = observation.client;
+        const { effects } = await observationClient.effects.list(actorId);
+        if (closed || observation.client !== observationClient) return {};
+        return Object.fromEntries(effects.flatMap(effect => {
+          if (effect.actor_id !== actorId || effect.action !== "call" || !allowed.has(effect.idempotency_key)) return [];
+          const target = parseMcpResourceUri(effect.resource);
+          return target?.kind === "tool" ? [[effect.idempotency_key, { server: target.serverId, tool: target.toolName } satisfies SessionMcpTarget] as const] : [];
+        }));
+      },
       processJobs: {
         read: async (jobId, afterSeq) => await observation.client.call("process.jobs.read", {
           actor_id: actorId, job_id: jobId, ...(afterSeq === undefined ? {} : { after_seq: afterSeq }),
@@ -379,6 +429,20 @@ export class DuyaSessionClient<S extends SessionProjection = SessionProjection> 
           at_cp_seq: opts?.atCpSeq ?? null,
           idempotency_key: makeIdempotencyKey("fork"),
         }),
+      rewind: async (opts: { toCpSeq: number; expectedCheckpointSeq?: number; idempotencyKey?: string }) => {
+        const reply = await observation.client.actors.rewind({
+          actor_id: actorId,
+          to_cp_seq: opts.toCpSeq,
+          ...(opts.expectedCheckpointSeq !== undefined ? { expected_checkpoint_seq: opts.expectedCheckpointSeq } : {}),
+          idempotency_key: opts.idempotencyKey ?? makeIdempotencyKey("rewind"),
+        });
+        await Promise.all([
+          observation.syncActor(),
+          observation.syncEntries({ replace: true }),
+          tree.sync(),
+        ]);
+        return reply;
+      },
       resync: async nextClient => {
         await observation.reconnect(nextClient);
         await tree.reconnect(nextClient);
@@ -398,6 +462,7 @@ export function sessionPort<S extends SessionProjection>(client: DuyaSessionClie
     listSessionSummaries: options => client.listSessionSummaries(options),
     listWorkspaceFiles: (id, path, cursor) => client.listWorkspaceFiles(id, path, cursor),
     readWorkspaceFile: (id, path) => client.readWorkspaceFile(id, path),
+    readWorkspaceArtifact: (id, entryId, signal) => client.readWorkspaceArtifact(id, entryId, signal),
     listWorkspaceReview: (id, query) => client.listWorkspaceReview(id, query),
     readWorkspaceReview: (id, path, query) => client.readWorkspaceReview(id, path, query),
     async openSession(actorId) {

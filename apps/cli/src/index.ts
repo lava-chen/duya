@@ -179,7 +179,7 @@ function printHelp(): void {
       "  duya [tui] [--actor <id>] [--cwd <dir>] [--theme dark|light] [--permissions ask|auto-approve] [--inline]",
       "  duya run --prompt <text> [--print|--json] [--harness <registered-name> | --actor <id>] [--cwd <dir>] [--permissions ask|auto-approve]",
       "  duya run --prompt <text> --memory-project <authorized-id> [--cwd <dir>]",
-      "  duya session <list|new|show|fork|cancel> [...]",
+      "  duya session <list|new|show|fork|rewind|cancel> [...]",
       "  duya tui --harness <registered-name> [--cwd <dir>]",
       "  duya session new --harness <registered-name> [--cwd <dir>]",
       "  New sessions: --profile workspace|host|read_only|strict --root <directory> (repeatable)",

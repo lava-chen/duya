@@ -6,6 +6,7 @@
   "required": [
     "actor",
     "actor_exit_req",
+    "actor_rewind_reply",
     "alarm_record",
     "bootstrap_reply",
     "cancel_alarm_req",
@@ -17,6 +18,7 @@
     "client_fork_req",
     "client_list_entries_reply",
     "client_list_entries_req",
+    "client_rewind_req",
     "client_spawn_req",
     "commit_req",
     "effect_failure_event",
@@ -60,6 +62,9 @@
     "actor_exit_req": {
       "$ref": "#/definitions/ActorExitRequest"
     },
+    "actor_rewind_reply": {
+      "$ref": "#/definitions/ActorRewindReply"
+    },
     "alarm_record": {
       "$ref": "#/definitions/AlarmRecord"
     },
@@ -92,6 +97,9 @@
     },
     "client_list_entries_req": {
       "$ref": "#/definitions/ClientListActorEntriesRequest"
+    },
+    "client_rewind_req": {
+      "$ref": "#/definitions/ClientRewindActorRequest"
     },
     "client_spawn_req": {
       "$ref": "#/definitions/ClientSpawnActorRequest"
@@ -356,6 +364,14 @@
         "supervision": {
           "$ref": "#/definitions/SupervisionPolicy"
         },
+        "timeline_gen": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint64",
+          "minimum": 0.0
+        },
         "updated_at_ms": {
           "type": "integer",
           "format": "int64"
@@ -369,6 +385,51 @@
             "null"
           ],
           "format": "int64"
+        }
+      }
+    },
+    "ActorRewindReply": {
+      "type": "object",
+      "required": [
+        "actor_id",
+        "cp_seq",
+        "journal_seq",
+        "rewound_to_cp_seq",
+        "status"
+      ],
+      "properties": {
+        "actor_id": {
+          "type": "string"
+        },
+        "base_entry_id": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "cp_seq": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0.0
+        },
+        "head_entry_id": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "journal_seq": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0.0
+        },
+        "rewound_to_cp_seq": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0.0
+        },
+        "status": {
+          "$ref": "#/definitions/ActorStatus"
         }
       }
     },
@@ -1147,6 +1208,35 @@
             "null"
           ],
           "format": "uint32",
+          "minimum": 0.0
+        }
+      }
+    },
+    "ClientRewindActorRequest": {
+      "type": "object",
+      "required": [
+        "actor_id",
+        "idempotency_key",
+        "to_cp_seq"
+      ],
+      "properties": {
+        "actor_id": {
+          "type": "string"
+        },
+        "expected_checkpoint_seq": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint64",
+          "minimum": 0.0
+        },
+        "idempotency_key": {
+          "type": "string"
+        },
+        "to_cp_seq": {
+          "type": "integer",
+          "format": "uint64",
           "minimum": 0.0
         }
       }

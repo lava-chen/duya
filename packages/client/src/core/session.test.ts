@@ -121,6 +121,15 @@ describe("DuyaSessionClient", () => {
           status: "CREATED" as const,
           cp_seq: 1,
         }),
+        rewind: async (req: { actor_id: string; to_cp_seq: number }) => ({
+          actor_id: req.actor_id,
+          status: "PARKED" as const,
+          cp_seq: 3,
+          rewound_to_cp_seq: req.to_cp_seq,
+          head_entry_id: null,
+          base_entry_id: null,
+          journal_seq: 10,
+        }),
         signal: async () => ({ status: "ACTIVE" as const, cancel_gen: 1 }),
       },
       traps: {
@@ -198,6 +207,32 @@ describe("DuyaSessionClient", () => {
 
     const forked = await handle.fork({ atCpSeq: 1 });
     expect(forked.actor_id).toBe("a_new_fork");
+
+    // Rewind triggers full replacement sync of entries and updates timeline_gen cleanly.
+    currentActor = { ...currentActor, latest_cp_seq: 3, timeline_gen: 1, last_journal_seq: 10 };
+    entryCalls.length = 0;
+    let rewoundEntries = true;
+    const origEntries = fakeKernel.actors.entries;
+    fakeKernel.actors.entries = async (req) => {
+      if (rewoundEntries && req.after_seq == null) {
+        entryCalls.push({ after_seq: req.after_seq });
+        return {
+          actor_id: req.actor_id,
+          cp_seq: 3,
+          head_entry_id: null,
+          base_entry_id: null,
+          actor_last_entry_seq: 2,
+          entries: [],
+        };
+      }
+      return origEntries(req);
+    };
+    const rewound = await handle.rewind!({ toCpSeq: 0, expectedCheckpointSeq: 2 });
+    rewoundEntries = false;
+    expect(rewound.cp_seq).toBe(3);
+    expect(entryCalls).toEqual([{ after_seq: undefined }]);
+    expect(handle.store.getSnapshot().entries).toEqual([]);
+    expect(handle.store.getSnapshot().headEntryId).toBeNull();
 
     await handle.close();
   });

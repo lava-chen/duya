@@ -1,5 +1,6 @@
 import type {
   ActorRecord,
+  ActorRewindReply,
   ActorStatus,
   BudgetSpec,
   UsageTotals,
@@ -7,6 +8,7 @@ import type {
   ClientForkActorRequest,
   ClientListActorEntriesReply,
   ClientListActorEntriesRequest,
+  ClientRewindActorRequest,
   ClientSpawnActorRequest,
   ContractSlotBindingRecord,
   EffectIntentRecord,
@@ -114,11 +116,14 @@ export interface ActorTreeObservation {
 export declare function observeActorTree(client: KernelClient, rootId: string, handlers?: {
   onSnapshot?(snapshot: ActorTreeSnapshot): void;
   onError?(error: unknown): void;
+}, options?: {
+  initialActor?: ActorRecord;
+  initialOpenTraps?: TrapRecord[];
 }): Promise<ActorTreeObservation>;
 
 export interface ActorObservationHandlers {
   onActor?(actor: ActorRecord): void;
-  onEntries?(entries: ClientListActorEntriesReply): void;
+  onEntries?(entries: ClientListActorEntriesReply, opts?: { replace?: boolean }): void;
   onTraps?(traps: TrapRecord[]): void;
   onEvent?(event: JournalEvent): void;
   onDelta?(push: KernelDeltaPush): void;
@@ -142,7 +147,7 @@ export interface ActorObservation {
   readonly actor: ActorRecord;
   readonly budget: ActorBudgetSnapshot;
   syncActor(): Promise<void>;
-  syncEntries(): Promise<void>;
+  syncEntries(opts?: { replace?: boolean }): Promise<void>;
   syncTraps(): Promise<void>;
   cancel(reason?: string | null): Promise<ActorSignalResult>;
   kill(reason?: string | null): Promise<ActorSignalResult>;
@@ -184,6 +189,7 @@ export declare class KernelClient {
       source_actor_id: string;
       idempotency_key: string;
     }): Promise<{ actor_id: string; status: ActorStatus; cp_seq: number }>;
+    rewind(req: ClientRewindActorRequest): Promise<ActorRewindReply>;
     get(actorId: string): Promise<{ actor: ActorRecord }>;
     entries(
       req: ClientListActorEntriesRequest | ListActorEntriesArgs,

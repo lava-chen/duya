@@ -468,6 +468,31 @@ pub struct ClientForkActorRequest {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, TS)]
+pub struct ClientRewindActorRequest {
+    pub actor_id: ActorId,
+    #[ts(type = "number")]
+    pub to_cp_seq: CheckpointSeq,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional, type = "number")]
+    pub expected_checkpoint_seq: Option<CheckpointSeq>,
+    pub idempotency_key: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, TS)]
+pub struct ActorRewindReply {
+    pub actor_id: ActorId,
+    pub status: ActorStatus,
+    #[ts(type = "number")]
+    pub cp_seq: CheckpointSeq,
+    #[ts(type = "number")]
+    pub rewound_to_cp_seq: CheckpointSeq,
+    pub head_entry_id: Option<EntryId>,
+    pub base_entry_id: Option<EntryId>,
+    #[ts(type = "number")]
+    pub journal_seq: JournalSeq,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, TS)]
 pub struct ClientSignalActorRequest {
     pub actor_id: ActorId,
     pub signal: ClientControlSignal,
@@ -636,6 +661,8 @@ pub struct ProtocolSchemaBundle {
     pub effect_failure_event: EffectFailureEvent,
     pub client_spawn_req: ClientSpawnActorRequest,
     pub client_fork_req: ClientForkActorRequest,
+    pub client_rewind_req: ClientRewindActorRequest,
+    pub actor_rewind_reply: ActorRewindReply,
     pub client_list_entries_req: ClientListActorEntriesRequest,
     pub client_list_entries_reply: ClientListActorEntriesReply,
     pub register_provider_req: RegisterProviderRequest,

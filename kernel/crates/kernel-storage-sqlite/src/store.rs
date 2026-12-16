@@ -18,8 +18,8 @@ use kernel_core::{
     CancelAlarmParams, CancelTrapsParams, ClaimLeaseOutcome, ClaimLeaseParams, CommitOutcome,
     CommitParams, CreateActorParams, ForkActorParams, GrantRevocationOutcome, HandleCrashOutcome, HandleCrashParams,
     KernelStorage, LeaseFence, ParkOutcome, ParkParams, ReconcileEffectParams, ResolveTrapOutcome,
-    ResolveTrapParams, ScheduleAlarmParams, SettleEffectParams, SignalActorOutcome,
-    SignalActorParams,
+    ResolveTrapParams, ScheduleAlarmParams, SettleEffectKind, SettleEffectParams, SignalActorOutcome,
+    SignalActorParams, compute_request_hash,
 };
 
 use duya_protocol::{
@@ -195,7 +195,10 @@ fn open_writer_connection(
          PRAGMA synchronous = {};
          PRAGMA auto_vacuum = INCREMENTAL;
          PRAGMA foreign_keys = ON;
-         PRAGMA busy_timeout = 5000;",
+         PRAGMA busy_timeout = 5000;
+         PRAGMA temp_store = MEMORY;
+         PRAGMA cache_size = -16384;
+         PRAGMA mmap_size = 67108864;",
         durability.as_pragma_str()
     );
     conn.execute_batch(&pragmas).map_err(db_err)?;
@@ -211,7 +214,10 @@ fn open_reader_connection(path: &Path) -> Result<Connection, KernelError> {
     conn.execute_batch(
         "PRAGMA query_only = ON;
          PRAGMA foreign_keys = ON;
-         PRAGMA busy_timeout = 5000;",
+         PRAGMA busy_timeout = 5000;
+         PRAGMA temp_store = MEMORY;
+         PRAGMA cache_size = -16384;
+         PRAGMA mmap_size = 67108864;",
     )
     .map_err(db_err)?;
     Ok(conn)
@@ -236,18 +242,24 @@ fn writer_loop(conn: Connection, rx: mpsc::Receiver<WriteTask>, max_group_size: 
         }
 
         let mut notifiers: Vec<Box<dyn FnOnce() + Send>> = Vec::with_capacity(batch.len());
-        for (idx, task) in batch.into_iter().enumerate() {
-            let sp = format!("sp_{idx}");
-            if conn.execute_batch(&format!("SAVEPOINT {sp};")).is_err() {
-                let _ = conn.execute_batch("ROLLBACK;");
-                return;
+        if batch.len() == 1 {
+            if let Some(task) = batch.into_iter().next() {
+                notifiers.push(task(&conn));
             }
-            // Note: each task catches its own domain Result; if a task returns Err,
-            // we still need to roll back any partial SQL it ran. We detect rollback
-            // via the wrapper helper below.
-            let notify = task(&conn);
-            let _ = conn.execute_batch(&format!("RELEASE SAVEPOINT {sp};"));
-            notifiers.push(notify);
+        } else {
+            for (idx, task) in batch.into_iter().enumerate() {
+                let sp = format!("sp_{idx}");
+                if conn.execute_batch(&format!("SAVEPOINT {sp};")).is_err() {
+                    let _ = conn.execute_batch("ROLLBACK;");
+                    return;
+                }
+                // Note: each task catches its own domain Result; if a task returns Err,
+                // we still need to roll back any partial SQL it ran. We detect rollback
+                // via the wrapper helper below.
+                let notify = task(&conn);
+                let _ = conn.execute_batch(&format!("RELEASE SAVEPOINT {sp};"));
+                notifiers.push(notify);
+            }
         }
 
         if conn.execute_batch("COMMIT;").is_err() {
@@ -305,6 +317,13 @@ impl KernelStorage for SqliteStorage {
 
     fn fork_actor(&self, params: ForkActorParams) -> Result<ActorRecord, KernelError> {
         self.exec_write(move |c| run_isolated(c, |c| tx::fork_actor(c, params)))
+    }
+
+    fn rewind_actor(
+        &self,
+        params: kernel_core::RewindActorParams,
+    ) -> Result<kernel_core::RewindActorOutcome, KernelError> {
+        self.exec_write(move |c| run_isolated(c, |c| tx::rewind_actor(c, params)))
     }
 
     fn get_actor(&self, actor_id: &str) -> Result<Option<ActorRecord>, KernelError> {
@@ -401,6 +420,9 @@ impl KernelStorage for SqliteStorage {
         &self,
         fence: &LeaseFence,
     ) -> Result<Option<ChannelMessage>, KernelError> {
+        if !self.exec_read(|c| tx::has_pending_deliverable_message(c, fence))? {
+            return Ok(None);
+        }
         let f = fence.clone();
         self.exec_write(move |c| run_isolated(c, |c| tx::deliver_next_message(c, &f)))
     }
@@ -410,6 +432,9 @@ impl KernelStorage for SqliteStorage {
         fence: &LeaseFence,
         limit: u32,
     ) -> Result<Vec<ChannelMessage>, KernelError> {
+        if !self.exec_read(|c| tx::has_pending_steer_messages(c, fence, limit))? {
+            return Ok(Vec::new());
+        }
         let f = fence.clone();
         self.exec_write(move |c| run_isolated(c, |c| tx::poll_steer(c, &f, limit)))
     }
@@ -420,11 +445,20 @@ impl KernelStorage for SqliteStorage {
     }
 
     fn begin_effect(&self, params: BeginEffectParams) -> Result<BeginEffectOutcome, KernelError> {
-        self.exec_write(move |c| run_isolated(c, |c| tx::begin_effect(c, params)))
+        let req_hash = compute_request_hash(&params.resource, &params.action, &params.args);
+        self.exec_write(move |c| {
+            run_isolated(c, |c| tx::begin_effect_with_hash(c, params, &req_hash))
+        })
     }
 
     fn settle_effect(&self, params: SettleEffectParams) -> Result<EffectIntentRecord, KernelError> {
-        self.exec_write(move |c| run_isolated(c, |c| tx::settle_effect(c, params)))
+        let pre_encoded = match &params.outcome {
+            SettleEffectKind::Settled { result } => Some(crate::codec::encode_json_blob(result)?),
+            _ => None,
+        };
+        self.exec_write(move |c| {
+            run_isolated(c, |c| tx::settle_effect_with_encoded(c, params, pre_encoded))
+        })
     }
 
     fn reconcile_effect(
@@ -478,6 +512,10 @@ impl KernelStorage for SqliteStorage {
         self.exec_read(|c| tx::list_alarms(c, fence))
     }
 
+    fn has_due_alarms(&self, now_ms: TimestampMs) -> Result<bool, KernelError> {
+        self.exec_read(|c| tx::has_due_alarms(c, now_ms))
+    }
+
     fn fire_due_alarms(&self, now_ms: TimestampMs) -> Result<Vec<String>, KernelError> {
         self.exec_write(move |c| run_isolated(c, |c| tx::fire_due_alarms(c, now_ms)))
     }
@@ -494,8 +532,11 @@ impl KernelStorage for SqliteStorage {
         &self,
         fence: LeaseFence,
         request: duya_protocol::ActorExitRequest,
+        flush_read_bytes: u64,
     ) -> Result<CommitOutcome, KernelError> {
-        self.exec_write(move |c| run_isolated(c, |c| tx::exit_actor(c, fence, request)))
+        self.exec_write(move |c| {
+            run_isolated(c, |c| tx::exit_actor(c, fence, request, flush_read_bytes))
+        })
     }
 
     fn try_park(&self, params: ParkParams) -> Result<ParkOutcome, KernelError> {
@@ -604,6 +645,10 @@ impl KernelStorage for SqliteStorage {
         status: Option<duya_protocol::TrapStatus>,
     ) -> Result<Vec<duya_protocol::TrapRecord>, KernelError> {
         self.exec_read(|c| tx::list_traps(c, actor_id, status))
+    }
+
+    fn has_reapable_actors(&self, now_ms: TimestampMs) -> Result<bool, KernelError> {
+        self.exec_read(|c| tx::has_reapable_actors(c, now_ms))
     }
 
     fn reap_actors(&self, now_ms: TimestampMs) -> Result<Vec<ActorId>, KernelError> {

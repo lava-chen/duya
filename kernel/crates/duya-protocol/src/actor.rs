@@ -334,6 +334,9 @@ pub struct ActorRecord {
     pub last_journal_seq: JournalSeq,
     #[ts(type = "number")]
     pub latest_cp_seq: CheckpointSeq,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional, type = "number")]
+    pub timeline_gen: Option<u64>,
     #[ts(type = "number | null")]
     pub wake_at_ms: Option<TimestampMs>,
     pub pause_requested: bool,

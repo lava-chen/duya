@@ -534,7 +534,7 @@ impl KernelHost {
         launch: BackgroundLaunch<'_>,
     ) -> Result<InvokeReply, KernelError> {
         let actor_id = &launch.fence.actor_id;
-        let _guard = self.grant_updates.lock().await;
+        let _guard = self.grant_updates.read().await;
         let handle = self.verify_fast_path_handle(
             actor_id,
             launch.fence.epoch,

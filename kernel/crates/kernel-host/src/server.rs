@@ -16,14 +16,14 @@ use ulid::Ulid;
 
 use duya_protocol::{
     ActorStatus, CancelAlarmRequest, CancelTrapsRequest, ClientForkActorRequest,
-    ClientListActorEntriesRequest, ClientSendChannelRequest, ClientSignalActorRequest,
-    ClientSpawnActorRequest, CommitRequest, EffectResolution, EffectStatus, EmitRequest, GrantId,
-    GrantPolicy, GrantSpec, HarnessSpec, HelloRequest, InvokeRequest, JsonValue, KernelError,
-    KernelErrorCode, LeaseEpoch, MAX_FRAME_BYTES, ParkRequest, PushEvent, RegisterProviderRequest,
-    ResolveEffectRequest, ResolveTrapRequest, ScheduleAlarmRequest, SetSecretRequest,
-    SyscallCancelActorRequest, SyscallListActorsRequest, SyscallSendRequest, SyscallSpawnRequest,
-    SyscallWaitActorsRequest, TrapStatus, UsageTotals, WatchJournalReply, WatchJournalRequest,
-    WireFrame,
+    ClientListActorEntriesRequest, ClientRewindActorRequest, ClientSendChannelRequest,
+    ClientSignalActorRequest, ClientSpawnActorRequest, CommitRequest, EffectResolution,
+    EffectStatus, EmitRequest, GrantId, GrantPolicy, GrantSpec, HarnessSpec, HelloRequest,
+    InvokeRequest, JsonValue, KernelError, KernelErrorCode, LeaseEpoch, MAX_FRAME_BYTES,
+    ParkRequest, PushEvent, RegisterProviderRequest, ResolveEffectRequest, ResolveTrapRequest,
+    ScheduleAlarmRequest, SetSecretRequest, SyscallCancelActorRequest, SyscallListActorsRequest,
+    SyscallSendRequest, SyscallSpawnRequest, SyscallWaitActorsRequest, TrapStatus, UsageTotals,
+    WatchJournalReply, WatchJournalRequest, WireFrame,
 };
 use kernel_core::{AutoWorkspaceApplyApproval, ReconcileEffectParams};
 
@@ -363,6 +363,13 @@ async fn handle_ws_connection(
                         "process jobs require a protected control plane",
                     ),
                 );
+            }
+            continue;
+        }
+        if auth.is_some() && op == "workspace.artifacts.read" {
+            match crate::workspace_files::read_artifact(&host, payload).await {
+                Ok(value) => send_ok(&out_tx, id, value),
+                Err(error) => send_err(&out_tx, id, error),
             }
             continue;
         }
@@ -1045,6 +1052,10 @@ async fn dispatch_client_op(
         "actors.fork" => {
             let req: ClientForkActorRequest = parse(payload)?;
             Ok(serde_json::to_value(host.handle_client_fork(req).await?).unwrap())
+        }
+        "actors.rewind" => {
+            let req: ClientRewindActorRequest = parse(payload)?;
+            Ok(serde_json::to_value(host.handle_client_rewind(req).await?).unwrap())
         }
         "actors.get" => {
             let aid = payload
