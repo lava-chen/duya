@@ -37,6 +37,34 @@ describe("openAiResponsesAdapter", () => {
     await expect(run(undefined)).rejects.toMatchObject({code:"protocol_error",retryable:false});
   });
 
+  it("returns and cancels the stream after response.completed without waiting for EOF", async () => {
+    const profile: ModelProfileConfig = { id: "test", protocol: "openai", upstreamModel: "gpt-5.2", apiKey: "fixture" };
+    let cancelled = false;
+    let controller: ReadableStreamDefaultController<Uint8Array> | undefined;
+    const stream = new ReadableStream<Uint8Array>({
+      start(value) {
+        controller = value;
+        const events = [
+          { type: "response.output_item.added", output_index: 0, item: { type: "message", id: "msg" } },
+          { type: "response.output_text.delta", output_index: 0, delta: "done" },
+          { type: "response.completed", response: { status: "completed", usage: { input_tokens: 10, output_tokens: 2 } } },
+        ];
+        value.enqueue(new TextEncoder().encode(events.map(event => `data: ${JSON.stringify(event)}\n\n`).join("")));
+      },
+      cancel() { cancelled = true; },
+    });
+    // Bound the reproduction if the adapter incorrectly waits for transport closure.
+    const rescue = setTimeout(() => { if (!cancelled) controller?.close(); }, 150);
+    try {
+      const result = await openAiResponsesAdapter.complete(profile, { messages: [] }, {
+        fetchImpl: async () => new Response(stream, { headers: { "content-type": "text/event-stream" } }),
+      });
+      expect(result.content).toEqual([{ type: "text", text: "done" }]);
+      expect(result.usage.outputTokens).toBe(2);
+      expect(cancelled).toBe(true);
+    } finally { clearTimeout(rescue); }
+  });
+
   it("resolves standard OpenAI and Codex Responses endpoints", () => {
     expect(resolveResponsesUrl(undefined)).toBe("https://api.openai.com/v1/responses");
     expect(resolveResponsesUrl("https://api.openai.com/v1")).toBe("https://api.openai.com/v1/responses");

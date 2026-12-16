@@ -668,6 +668,9 @@ export const openAiResponsesAdapter: ModelAdapter = {
               }
             }
           }
+          // The response is terminal even if a relay leaves HTTP open.
+          // Exiting the SSE iterator releases/cancels the body.
+          break;
         }
       }
     }

@@ -25,6 +25,7 @@ const PROBE_INTERVAL: Duration = Duration::from_millis(100);
 const STOP_GRACE: Duration = Duration::from_secs(8);
 const RESTART_COOLDOWN: Duration = Duration::from_secs(1);
 const MAX_HEALTH_BODY: usize = 1024 * 1024;
+const HEALTH_CACHE_TTL: Duration = Duration::from_secs(5);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
@@ -220,6 +221,7 @@ impl Drop for OwnedProcess {
 struct Inner {
     child: Option<OwnedProcess>,
     failed_until: Option<Instant>,
+    last_healthy_at: Option<Instant>,
 }
 
 /// One instance per provider, shared by every caller for that provider.
@@ -293,6 +295,7 @@ impl ModelService {
             inner: Arc::new(Mutex::new(Inner {
                 child: None,
                 failed_until: None,
+                last_healthy_at: None,
             })),
             state,
             generation: Arc::new(AtomicU64::new(0)),
@@ -373,6 +376,7 @@ impl ModelService {
             }
         }
         inner.failed_until = None;
+        inner.last_healthy_at = None;
         self.state.send_replace(ServiceState::Standby);
     }
 }
@@ -428,7 +432,16 @@ async fn ensure_ready_locked(
 ) -> Result<(), String> {
     // Reap before probing so a descendant of a dead process isn't mistaken for an external service.
     if reap_exited(&mut inner).await? {
+        inner.last_healthy_at = None;
         state.send_replace(ServiceState::Disconnected);
+    }
+    if *state.borrow() == ServiceState::Connected
+        && inner
+            .last_healthy_at
+            .is_some_and(|at| at.elapsed() < HEALTH_CACHE_TTL)
+        && (config.mode != ServiceMode::Managed || inner.child.is_some())
+    {
+        return Ok(());
     }
     let deadline = Instant::now() + Duration::from_millis(config.startup_timeout_ms);
     let initially_healthy = match config.mode {
@@ -438,17 +451,21 @@ async fn ensure_ready_locked(
     // A launcher might exit while its initially healthy endpoint is being probed.
     let exited_during_probe = reap_exited(&mut inner).await?;
     if exited_during_probe {
+        inner.last_healthy_at = None;
         state.send_replace(ServiceState::Disconnected);
     }
     if initially_healthy && !exited_during_probe {
         if config.mode == ServiceMode::Managed && inner.child.is_none() {
+            inner.last_healthy_at = None;
             state.send_replace(ServiceState::Disconnected);
             return Err("managed endpoint is already served by an unowned process".into());
         }
+        inner.last_healthy_at = Some(Instant::now());
         mark_connected(&state, &generation);
         return Ok(());
     }
     if config.mode == ServiceMode::External {
+        inner.last_healthy_at = None;
         state.send_replace(ServiceState::Disconnected);
         return Err("external service is unavailable".into());
     }
@@ -485,6 +502,7 @@ async fn ensure_ready_locked(
     match start {
         Ok(()) => {
             inner.failed_until = None;
+            inner.last_healthy_at = Some(Instant::now());
             if let Some(child) = inner.child.as_mut() {
                 let id = child.id;
                 // Only a successfully started service may outlive us.
@@ -502,6 +520,7 @@ async fn ensure_ready_locked(
                 child.stop().await;
             }
             inner.failed_until = Some(Instant::now() + RESTART_COOLDOWN);
+            inner.last_healthy_at = None;
             state.send_replace(ServiceState::Disconnected);
             Err(error)
         }
@@ -534,6 +553,7 @@ fn watch_child(owner: Weak<Mutex<Inner>>, state: watch::Sender<ServiceState>, id
             }
             if reap_exited(&mut inner).await.unwrap_or(false) {
                 inner.failed_until = Some(Instant::now() + RESTART_COOLDOWN);
+                inner.last_healthy_at = None;
                 state.send_replace(ServiceState::Disconnected);
                 break;
             }
@@ -900,5 +920,37 @@ mod tests {
         let mut cfg = config("http://localhost".into());
         cfg.health_path = r"/\elsewhere".into();
         assert!(ModelService::new(cfg).is_err());
+    }
+
+    #[tokio::test]
+    async fn ensure_ready_caches_health_probe_within_ttl() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let hits = Arc::new(AtomicU64::new(0));
+        let hits_srv = Arc::clone(&hits);
+        let server = tokio::spawn(async move {
+            for _ in 0..2 {
+                let Ok((mut socket, _)) = listener.accept().await else {
+                    break;
+                };
+                hits_srv.fetch_add(1, Ordering::Relaxed);
+                let mut buf = [0; 1024];
+                let _ = socket.read(&mut buf).await;
+                let body = r#"{"data":[{"id":"ready"}]}"#;
+                let reply = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    body.len(),
+                    body
+                );
+                let _ = socket.write_all(reply.as_bytes()).await;
+            }
+        });
+
+        let service = ModelService::new(config(format!("http://{addr}"))).unwrap();
+        service.ensure_ready().await.unwrap();
+        service.ensure_ready().await.unwrap();
+        service.ensure_ready().await.unwrap();
+        assert_eq!(hits.load(Ordering::Relaxed), 1);
+        server.abort();
     }
 }

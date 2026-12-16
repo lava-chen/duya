@@ -92,8 +92,13 @@ async function withModelCatalog(models: Models, local?: LocalModelCatalog, force
 }
 
 export function configuration(kernel: KernelClient, target: "desktop" | "web", local?: LocalModelCatalog) {
+  // Remember already-activated profiles per route key so repeated session sends avoid redundant IPC/UDS mounts.
+  const activatedProfileKeys = new Map<string, string>();
   const models = (force = false) => kernel.call<Models>("config.models.list", {}).then(data => withModelCatalog(data, local, force));
-  const saveModel = (input: ModelInput) => kernel.call<Models>("config.models.save", input).then(data => withModelCatalog(data, local));
+  const saveModel = (input: ModelInput) => {
+    activatedProfileKeys.clear();
+    return kernel.call<Models>("config.models.save", input).then(data => withModelCatalog(data, local));
+  };
   const mcp = async () => {
     const [{ resources }, configured] = await Promise.all([
       kernel.call<{ resources: { resource: string }[] }>("resources.list", { prefix: mcpPrefix }),
@@ -115,12 +120,32 @@ export function configuration(kernel: KernelClient, target: "desktop" | "web", l
     activateModel: local ? async input => {
       if (input.id === "default") throw new Error("Choose an independent session model profile.");
       const current = await models();
-      if (current.disabledModels?.includes(modelAvailabilityKey(input))) throw new Error("This model is disabled.");
+      const key = modelAvailabilityKey(input);
+      if (current.disabledModels?.includes(key)) throw new Error("This model is disabled.");
       const existing = current.profiles.find(row => row.id === input.id);
-      if (existing && modelAvailabilityKey(existing) !== modelAvailabilityKey(input)) throw new Error("The model profile refers to a different account or endpoint.");
-      if (!existing) await kernel.call("config.models.save", {...input, selectionOnly: true});
-      await local.activate(input.id);
-      return models();
+      if (existing && modelAvailabilityKey(existing) !== key) throw new Error("The model profile refers to a different account or endpoint.");
+      if (!existing) {
+        activatedProfileKeys.delete(input.id);
+        await kernel.call("config.models.save", {...input, selectionOnly: true});
+      }
+      if (activatedProfileKeys.get(input.id) !== key) {
+        await local.activate(input.id);
+        activatedProfileKeys.set(input.id, key);
+      }
+      return existing ? current : {
+        ...current,
+        profiles: [
+          ...current.profiles,
+          {
+            id: input.id,
+            providerId: input.providerId,
+            accountId: input.accountId,
+            modelId: input.modelId,
+            ...(input.baseUrl ? { baseUrl: input.baseUrl } : {}),
+            selectionOnly: true,
+          },
+        ],
+      };
     } : undefined,
     attachments: {
       put: (actorId, mimeType, base64) => kernel.call<HostAttachmentSnapshot>("config.attachments.put", { actorId, mimeType, base64 }),
@@ -161,9 +186,18 @@ export function configuration(kernel: KernelClient, target: "desktop" | "web", l
       return { ...view, scopes: sandboxScopes.filter(scope => Array.isArray(view.scopes) && view.scopes.includes(scope)) };
     },
     models, saveModel, agentModels,
-    setModelEnabled: local ? (key: string, enabled: boolean) => local.setEnabled(key, enabled) : undefined,
-    connectModelProvider: (input: ModelKeyInput) => kernel.call<Models>("config.models.save_with_api_key", input).then(data => withModelCatalog(data, local, true)),
+    setModelEnabled: local ? (key: string, enabled: boolean) => {
+      activatedProfileKeys.clear();
+      return local.setEnabled(key, enabled);
+    } : undefined,
+    connectModelProvider: (input: ModelKeyInput) => {
+      activatedProfileKeys.clear();
+      return kernel.call<Models>("config.models.save_with_api_key", input).then(data => withModelCatalog(data, local, true));
+    },
     testModelApiKey: (input: ModelKeyInput) => kernel.call<{ ok: true }>("config.models.test_api_key", input),
-    saveModelWithApiKey: (input: ModelInput & { apiKey: string }) => kernel.call<Models>("config.models.save_with_api_key", input).then(data => withModelCatalog(data, local, true)),
+    saveModelWithApiKey: (input: ModelInput & { apiKey: string }) => {
+      activatedProfileKeys.clear();
+      return kernel.call<Models>("config.models.save_with_api_key", input).then(data => withModelCatalog(data, local, true));
+    },
   };
 }
