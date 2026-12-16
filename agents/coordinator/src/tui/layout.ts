@@ -144,7 +144,7 @@ export function renderCoordinatorActionPill(
   }
   if (parts.length === 0) {
     const hint = state.native
-      ? "/tasks · /agents · /documents · /peek <agent_id> · /tell <agent_id>"
+      ? "/tasks · /agents · /documents · /peek <id> · /diff <id> · /apply <id> · /steer <id>"
       : layout.width >= COORDINATOR_WIDE_MIN_COLS
         ? "Tab Focus Tasks · Ctrl+V/v Verbose · Enter Peek · d Diff · /tasks /outputs /memory"
         : "Tab Drawer · /tasks /outputs /memory · /verbose · /peek <id> · /diff <id>";
@@ -524,12 +524,48 @@ export function renderCoordinatorInspector(
       content.push({ spans: [{ text: state.native ? "(no tasks yet)" : "(no tasks scheduled)", style: { fg: "muted" } }] });
     }
   } else if (state.native && state.activeTab === "outputs") {
-    for (const agent of Object.values(state.agents)) {
-      content.push({ spans: [{ text: truncateCols(`${agent.label} · ${agent.status} [${agent.mode}]`, width), style: { fg: "accent" } }] });
-      content.push({ spans: [{ text: truncateCols(`  ${agent.id} · ${agent.harness}${agent.modelProfile ? ` · ${agent.modelProfile}` : ""}`, width), style: { fg: "muted" } }] });
+    const visibleAgents = Object.values(state.agents).filter((a) => !a.archived);
+    const coordTok = (state.actor?.usage.input_tokens ?? 0) + (state.actor?.usage.output_tokens ?? 0);
+    const workerTok = Object.values(state.childActors).reduce((sum, a) => sum + a.usage.input_tokens + a.usage.output_tokens, 0);
+    if (coordTok + workerTok > 0) {
+      const tot = coordTok + workerTok;
+      content.push({
+        spans: [{
+          text: truncateCols(
+            `Tokens ${formatCompactNumber(tot)} (Coord ${Math.round((coordTok / tot) * 100)}% / Workers ${Math.round((workerTok / tot) * 100)}%)`,
+            width,
+          ),
+          style: { fg: "muted" },
+        }],
+      });
     }
-    if (!content.length) content.push({ spans: [{ text: "(no agents yet)", style: { fg: "muted" } }] });
+    for (const agent of visibleAgents) {
+      const childUsage = state.childActors[agent.id]?.usage;
+      const tokStr = childUsage ? ` · ${formatCompactNumber(childUsage.input_tokens + childUsage.output_tokens)} tok` : "";
+      const wtTag = agent.worktree ? (agent.worktreeApplied ? " [wt:applied]" : " [wt]") : "";
+      const stallTag = agent.stallReason ? ` [STALLED: ${agent.stallReason}]` : "";
+      content.push({
+        spans: [{
+          text: truncateCols(`${agent.label} · ${agent.status} [${agent.mode}]${wtTag}${stallTag}`, width),
+          style: { fg: agent.stallReason || agent.status === "FAILED" ? "warning" : "accent" },
+        }],
+      });
+      content.push({
+        spans: [{
+          text: truncateCols(`  ${agent.id} · ${agent.harness}${agent.modelProfile ? ` · ${agent.modelProfile}` : ""}${tokStr}`, width),
+          style: { fg: "muted" },
+        }],
+      });
+    }
+    if (!visibleAgents.length) content.push({ spans: [{ text: "(no agents yet)", style: { fg: "muted" } }] });
   } else if (state.native && state.activeTab === "memory") {
+    if (state.constraints.length > 0) {
+      content.push({ spans: [{ text: truncateCols(`ACTIVE CONSTRAINTS (${state.constraints.length})`, width), style: { fg: "warning", bold: true } }] });
+      for (const row of state.constraints) {
+        content.push({ spans: [{ text: truncateCols(`  ${row.scope} · ${row.key}: ${row.text}`, width), style: { fg: "text" } }] });
+      }
+      content.push({ spans: [{ text: "" }] });
+    }
     const documents = state.selectedDocument
       ? Object.entries(state.documents).filter(([path]) => path === state.selectedDocument)
       : Object.entries(state.documents);
@@ -538,7 +574,7 @@ export function renderCoordinatorInspector(
       for (const line of wrapPlainText(text, Math.max(10, width - 2)).slice(0, state.selectedDocument ? Math.max(1, height - 4) : 4))
         content.push({ spans: [{ text: `  ${line}`, style: { fg: "muted" } }] });
     }
-    if (!content.length) content.push({ spans: [{ text: "(no documents yet)", style: { fg: "muted" } }] });
+    if (!documents.length && !state.constraints.length) content.push({ spans: [{ text: "(no documents yet)", style: { fg: "muted" } }] });
   } else if (state.activeTab === "outputs") {
     const tasksWithOut = Object.values(state.tasks).filter(
       (t) =>
@@ -645,8 +681,8 @@ export function renderCoordinatorInspector(
       {
         text: truncateCols(
           state.native
-            ? state.activeTab === "outputs" ? "/peek <agent_id> · /tell <agent_id> <message>"
-              : state.activeTab === "memory" ? "/documents · /doc <path>" : "↑↓ Select · v Verbose"
+            ? state.activeTab === "outputs" ? "/peek <id> · /tell <id> <msg> · /steer <id> <msg> · /diff <id>"
+              : state.activeTab === "memory" ? "/documents · /doc <path> · /constraints" : "↑↓ Select · v Verbose"
             : state.activeTab === "tasks"
             ? "↑↓ Select · Enter Peek · d Diff · v Verbose"
             : state.activeTab === "outputs"

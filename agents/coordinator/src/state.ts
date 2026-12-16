@@ -1,3 +1,7 @@
+/**
+ * @deprecated Retired wave-scheduler state machine kept only for legacy tests.
+ * Native Coordinator runtime lives in `engine/native-coordinator.ts` and `engine/project-store.ts`.
+ */
 import type { JsonValue } from "@duya-ai/protocol";
 import {
   COORDINATOR_PROTOCOL_ID,

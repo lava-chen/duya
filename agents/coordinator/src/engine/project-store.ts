@@ -1,3 +1,5 @@
+import type { ProjectDocument } from "./project-document.js";
+import type { ProjectBrief } from "../project-brief.js";
 import type { ProjectConstraintLedger } from "./project-constraints.js";
 import { z } from "zod";
 import type { ChannelMessage, JsonValue } from "@duya-ai/protocol";
@@ -25,14 +27,85 @@ export type Task = {
   id: string; title: string; description: string; status: string; priority: string;
   agentIds: string[]; notes: string[]; references: string[]; dependsOn: string[];
 };
+
+export type ProjectJobStatus = "running" | "reported" | "verified" | "closed" | "failed" | "cancelled";
+export type ProjectJobUsage = {
+  input_tokens: number;
+  output_tokens: number;
+  cost_micros_usd: number;
+  invocations: number;
+  read_bytes: number;
+};
+export type ProjectJobRecord = {
+  /** Coordinator inbox seq, not journal seq. Never inferred for legacy jobs. */
+  sourceMessageSeq?: number;
+  jobId: string;
+  goal: string;
+  doneWhen?: string[];
+  userWords?: string;
+  status: ProjectJobStatus;
+  startedAtMs: number;
+  updatedAtMs: number;
+  reportedAtMs?: number;
+  closedAtMs?: number;
+  summary?: string;
+  changedFiles?: string[];
+  verification?: string[];
+  artifacts?: string[];
+  artifactEvidence?: import("../artifact-evidence.js").ArtifactEvidence;
+  openQuestions?: string[];
+  failureCode?: string;
+  usage?: ProjectJobUsage;
+  reviewAgentId?: string;
+  reviewJobId?: string;
+  reviewVerdict?: string;
+  closeNote?: string;
+};
+
+export type QueuedAgentRequest = {
+  sourceMessageSeq?: number;
+  key: string;
+  name: string;
+  mode: "worker" | "subagent";
+  prompt: string;
+  scope?: "read_only" | "worktree";
+  slot?: "coding_worker" | "reviewer";
+  modelProfile?: string;
+  workspaceScope?: string;
+  goal?: string;
+  doneWhen?: string[];
+  userWords?: string;
+  enqueuedAtMs: number;
+};
+
 export type ProjectAgent = {
   id: string; label: string; harness: string; mode: "worker" | "subagent";
   status: string; modelProfile?: string; worktree?: string; lastJobId?: string; workspaceScope?: string;
+  activeJobIds?: string[];
+  jobs?: Record<string, ProjectJobRecord>;
+  startedAtMs?: number;
+  lastActivityAtMs?: number;
+  consecutiveErrors?: number;
+  lastErrorFingerprint?: string;
+  stallReason?: string;
+  archived?: boolean;
+  worktreeApplied?: boolean;
+  worktreeCleaned?: boolean;
+  lastDiffStat?: string;
+  changedFiles?: string[];
 };
+
 export type Project = {
   runtime: "coding"; projectId: string; tasks: Task[]; agents: ProjectAgent[];
-  documents: Array<{path:string;content:string}>;
+  documents: ProjectDocument[];
   inputSeq?: number;
+  /** Only a published human input can originate new assignments. A worker
+   * notification may carry provenance for a reply, not for unrelated work. */
+  sourceMessageSeq?: number;
+  replySourceMessageSeq?: number;
+  brief?: ProjectBrief;
+  memory?: import("../project-memory.js").ProjectMemoryState;
+  suggestedThreads?: import("../suggested-thread.js").SuggestedThread[];
   constraints?: ProjectConstraintLedger;
   phase: "idle" | "active" | "waiting_human";
   waitingForAnswer: boolean;
@@ -41,6 +114,13 @@ export type Project = {
   endingToolCallId?: string;
   summary?: string;
   deferred: ChannelMessage[];
+  defaultWorkerModelProfile?: string;
+  maxConcurrentAgents?: number;
+  pendingQueue?: QueuedAgentRequest[];
+  frozenTools?: { epoch: number; names: string[] };
+  turnDirectRounds?: number;
+  turnDirectStepId?: string;
+  documentIndex?: Array<{ path: string; bytes: number; sha256: string }>;
   toolBatch?: {
     assistantId: string;
     results: Record<string, JsonValue>;

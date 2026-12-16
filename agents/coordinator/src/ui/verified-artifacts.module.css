@@ -1,0 +1,15 @@
+@layer duya.plugin {
+  .files { padding: var(--duya-space-3); font-size: var(--duya-type-meta-size); }
+  .files h3 { font: inherit; color: var(--duya-text-secondary); margin: 0 0 var(--duya-space-2); }
+  .list { display: flex; gap: var(--duya-space-2); overflow-x: auto; }
+  .list button {
+    flex: none; display: grid; gap: var(--duya-space-1); max-inline-size: min(100%, 14rem);
+    border: 1px solid var(--duya-border-subtle); border-radius: var(--duya-radius-control);
+    background: transparent; color: inherit; padding: var(--duya-space-2); text-align: start; cursor: pointer; font: inherit;
+  }
+  .list button:is(:hover, [aria-expanded="true"]):enabled { background: var(--duya-bg-surface); }
+  .list :is(small, span) { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .list small { color: var(--duya-text-secondary); font: inherit; }
+  .preview { margin-block-start: var(--duya-space-2); overflow-wrap: anywhere; }
+  .preview pre { max-block-size: 16rem; overflow: auto; white-space: pre-wrap; }
+}

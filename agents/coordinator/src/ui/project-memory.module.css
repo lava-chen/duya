@@ -1,0 +1,40 @@
+@layer duya.plugin {
+  .folder {
+    margin: var(--duya-space-2) var(--duya-space-3);
+    min-inline-size: 0;
+    font-size: var(--duya-type-control-size);
+    line-height: var(--duya-type-control-leading);
+  }
+  .folder summary { cursor: pointer; padding-block: var(--duya-space-1); }
+  .folder summary :global(.duya-icon) { vertical-align: middle; margin-inline: var(--duya-space-1); }
+  .folder summary strong { color: var(--duya-accent); margin-inline-start: var(--duya-space-2); }
+  .folder h4, .folder p {
+    color: var(--duya-text-secondary);
+    margin: var(--duya-space-2) var(--duya-space-2) var(--duya-space-1);
+    font-size: var(--duya-type-meta-size);
+    font-weight: var(--duya-weight-emphasis);
+  }
+  .folder .row {
+    display: flex;
+    gap: var(--duya-space-2);
+    align-items: center;
+    padding: var(--duya-space-1) var(--duya-space-2);
+    inline-size: 100%;
+    min-block-size: var(--duya-field-height);
+    font: inherit;
+    color: inherit;
+    text-align: start;
+    border: none;
+    background: transparent;
+    border-radius: var(--duya-radius-control);
+    cursor: pointer;
+  }
+  .folder .row:hover { background: var(--duya-bg-selected); }
+  .row span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .row :global(.duya-icon) { flex: none; }
+  .line { display: flex; align-items: center; }
+  .content { overflow-wrap: anywhere; }
+  .content .path { font-family: var(--duya-font-mono); }
+  .content .forget { color: var(--duya-danger); margin-inline-end: auto; }
+  .content summary { cursor: pointer; }
+}

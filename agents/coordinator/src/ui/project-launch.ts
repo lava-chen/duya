@@ -38,13 +38,20 @@ export function workspaceName(path: string): string {
   return path.split(/[\\/]/).filter(Boolean).at(-1) ?? path;
 }
 
+export const terminalProjectStatus = (status: string | null | undefined): boolean =>
+  status === "FAILED" || status === "TERMINATED";
+
+export function activeProjectForWorkspace(projects: readonly SessionSummary[], path: string): SessionSummary | undefined {
+  return projects.find(project => !terminalProjectStatus(project.status) && sameWorkspace(project.workspace, path));
+}
+
 export function sameWorkspace(a: string | null, b: string): boolean {
   const normalize = (path: string) => path.replace(/\\/g, "/").replace(/\/+$/u, "") || "/";
   return a !== null && normalize(a) === normalize(b);
 }
 
 export function buildProjectLaunch(
-  host: Pick<HostContext, "sessions" | "contractPlan">, workspace: ProjectWorkspace, title: string, requestId: string, appearance?: ProjectStyle, workerProfiles: readonly string[] = [],
+  host: Pick<HostContext, "sessions" | "contractPlan">, workspace: ProjectWorkspace, title: string, requestId: string, appearance?: ProjectStyle, workerProfiles: readonly string[] = [], defaultWorkerProfile?: string,
 ): CreateSessionInput {
   const { path, preset } = workspace;
   const environment = host.sessions.workspaceBinding(path, "workspace");
@@ -67,6 +74,8 @@ export function buildProjectLaunch(
   if (ownModelRule) for (const id of extraProfiles) grants.push({
     ...ownModelRule, resource_pattern:`/models/${id}`, actions:["complete"],
   });
+  const defaultWorker = defaultWorkerProfile && extraProfiles.includes(defaultWorkerProfile)
+    ? defaultWorkerProfile : undefined;
   return {
     harnessSpec: { type: "template", name: manifest.agent!.harnessName ?? manifest.agent!.name },
     protocol: coordinatorProtocol,
@@ -74,7 +83,11 @@ export function buildProjectLaunch(
     environment,
     mounts: [{ virtual_path: "/workspace", host_path: path, mode: "read_write" }],
     grants,
-    metadata: { title: title.trim(), ...(appearance && (appearance.icon !== "plugin" || appearance.color !== "neutral") ? { coordinatorAppearance: appearance } : {}) },
+    metadata: {
+      title: title.trim(),
+      ...(appearance && (appearance.icon !== "plugin" || appearance.color !== "neutral") ? { coordinatorAppearance: appearance } : {}),
+      ...(defaultWorker ? { defaultWorkerModelProfile: defaultWorker } : {}),
+    },
     idempotencyKey: `coordinator-project:${requestId}`,
   };
 }

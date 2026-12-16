@@ -1,3 +1,6 @@
+/**
+ * @deprecated Retired wave-scheduler worker loop kept only for legacy tests.
+ */
 import {
   connectHarness,
   createVirtualFsClient,

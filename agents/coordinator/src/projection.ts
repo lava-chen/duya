@@ -1,3 +1,7 @@
+/**
+ * @deprecated Retired wave-scheduler workspace Markdown projector kept only for legacy tests.
+ * Native Coordinator documents use `write_project_document` and Kernel entries.
+ */
 import type { VirtualFsClient } from "@duya-ai/harness-sdk";
 import {
   COORDINATOR_CONTEXT_PATH,

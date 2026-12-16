@@ -1,0 +1,46 @@
+@layer duya.plugin {
+  .home {
+    flex: 1;
+    min-block-size: 0;
+    overflow-y: auto;
+    padding: clamp(24px, 5cqi, 64px);
+    color: var(--duya-text-primary);
+  }
+  .home h1 { margin: 0 0 clamp(24px, 5cqi, 50px); font-size: clamp(21px, 3cqi, 32px); }
+  .layout {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) minmax(0, .9fr);
+    align-items: center;
+    gap: clamp(24px, 5cqi, 72px);
+    max-inline-size: 1120px;
+  }
+  .intro h2 { font-size: clamp(19px, 2.8cqi, 29px); line-height: 1.25; margin: 18px 0 10px; }
+  .intro p { color: var(--duya-text-secondary); line-height: 1.55; }
+  .intro ul { list-style: none; margin: 20px 0 26px; padding: 0; display: grid; gap: 14px; }
+  .intro .create {
+    display: inline-flex; align-items: center; gap: 7px;
+    background: var(--duya-accent); color: var(--duya-on-accent); border-color: transparent;
+  }
+  .intro .create:hover { filter: brightness(.95); }
+  .intro li { display: flex; align-items: start; gap: 10px; line-height: 1.45; }
+  .intro li > svg, .job > svg { flex: none; color: var(--duya-text-secondary); }
+  .mark {
+    display: inline-grid; inline-size: 36px; block-size: 36px; place-items: center;
+    border-radius: var(--duya-radius-item); background: var(--duya-bg-surface);
+  }
+  .preview {
+    min-inline-size: 0; margin: 0; padding: clamp(14px, 3cqi, 32px);
+    border: 1px solid var(--duya-border-subtle); border-radius: var(--duya-radius-md);
+    background: var(--duya-bg-surface); font-size: var(--duya-type-body-size); line-height: 1.5;
+  }
+  .preview figcaption { color: var(--duya-text-secondary); font-size: var(--duya-type-meta-size); }
+  .preview p { overflow-wrap: anywhere; margin-block: 14px 0; }
+  .preview .user {
+    margin-inline-start: auto; inline-size: fit-content; max-inline-size: 95%; padding: 8px 12px;
+    border-radius: var(--duya-radius-composer); background: color-mix(in srgb, var(--duya-accent) 15%, var(--duya-bg-stage));
+  }
+  .preview .job { margin-block-start: 5px; display: flex; align-items: center; gap: 6px; color: var(--duya-text-secondary); font-size: var(--duya-type-meta-size); }
+  @container (max-width: 630px) {
+    .layout { grid-template-columns: 1fr; align-items: start; gap: 24px; }
+  }
+}

@@ -15,10 +15,10 @@ The Coordinator can search, read and edit authorized repository files directly. 
 
 | Layer | Implementation |
 | --- | --- |
-| Native Tool Calling | `src/engine/native-coordinator.ts` calls the public `runCodingAgent` factory with a Coordinator prompt, project tools and input/reply policy. The factory owns the model/tool loop; there is no separate Coordinator scheduler or JSON Actions parser. Only `send_message` publishes an assistant chat bubble; `ask_question` creates a separate interactive card. |
-| Agent collaboration | `src/engine/native-tools.ts` uses Kernel-trusted plugin contract slots, narrow grants, parent-derived mounts and scoped channels. Worker mode reuses the same Actor; Subagent mode is one-shot. Results and authenticated Kernel exit notifications enter the inbox and wake a parked Coordinator. A Coding parent can also delegate through its Coordinator slot and receives one durable, correlated result. |
-| Task and project state | Project-local tracker, Agent references and named Markdown documents live under the Coordinator namespace of the shared durable checkpoint. Journal events project those records into UI and TUI. Old workspace Markdown is not rewritten by the native runtime. User Memory remains a separate, Actor-bound provider; dynamic tools are discovered on demand within granted namespaces. |
-| Transcript and recovery | Transcript and tool results live in Kernel entries. Context budgeting and compaction reuse the Coding engine. The project transcript tool searches the conversation view. Checkpoints commit inbox acknowledgments and project changes; committed per-tool results are reused after restart. Stable per-call keys bind side effects, worker spawn and dispatch; unsettled effects are not blindly retried with new keys. |
+| Native Tool Calling | `src/engine/native-coordinator.ts` calls the public `runCodingAgent` factory with a Coordinator prompt, project tools, `<coordinator-state>` runtime notices (`src/engine/state-block.ts`), direct-round delegation budget (`src/engine/round-budget.ts`), and compaction-window tool freezing. Only `send_message` publishes an assistant chat bubble; `ask_question` creates a separate interactive card. |
+| Agent collaboration | `src/engine/native-tools.ts` uses Kernel-trusted plugin contract slots, narrow grants, parent-derived mounts, FIFO concurrency queueing (`maxConcurrentAgents`), live `steer` follow-ups, and non-overlapping `supersede_agent_id` handovers. Turn-boundary report batching (`src/engine/report-format.ts`) merges concurrent worker completions into a single delivery with head/tail truncation above 4k tokens. `review_agent_result` copies runtime-preserved `goal`, `done_when`, `user_words`, receipt, and worktree diff to the read-only `reviewer` slot without coordinator paraphrasing; `close_job` enforces explicit closure authority. Worktree review/apply/cleanup (`read_agent_worktree_diff`, `apply_agent_worktree`, `cleanup_agent_worktree`) are wired into native tools, UI, and TUI. |
+| Task and project state | Project-local tracker, Agent/job ledger, active constraints, and named Markdown documents live under the Coordinator namespace of the shared durable checkpoint. Journal events project those records into UI and TUI (`src/presentation.ts`, `src/ui/`, `src/tui/`). User Memory remains a separate, Actor-bound provider; dynamic tools are discovered on demand within granted namespaces. |
+| Transcript and recovery | Transcript and tool results live in Kernel entries. Async pre-compaction triggers at `0.60 L_max` with Coordinator-specific snapshot preservation (`src/engine/compaction-prompt.ts`), while `AGENTS.md` project rules load automatically. Checkpoints commit inbox acknowledgments and project changes; `child_exited` failures recover structured child evidence via `recoverSubagentResult`. |
 | Safety boundary | Kernel owns Actor scheduling, supervised children, channels, effect state, approvals and sandboxing. Coordinator depends on the public Coding Agent package, Harness SDK and model schema. It does not depend on private Coding modules or a client package, read the Kernel database, or change the Kernel ABI. |
 
 ### Start a new project
@@ -37,7 +37,8 @@ The new runtime keeps the existing client protocol. Start a new Coordinator proj
 ```sh
 npm run -w @duya/agent-coordinator build
 npm test -- agents/coordinator/src
-node scripts/coordinator/native-runtime-smoke.mjs
+node scripts/coordinator/native-runtime-smoke.mjs --constraints-only
+node scripts/coordinator/efficiency-eval.mjs
 DUYA_CHROME=/path/to/chromium node scripts/coordinator/desktop-project-smoke.mjs
 ```
 

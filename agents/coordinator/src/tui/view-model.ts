@@ -1,4 +1,4 @@
-import { parseProjectAgent, parseTrackedTask, type CoordinatorAgentView } from "../presentation.js";
+import { parseProjectAgent, parseTrackedTask, type CoordinatorAgentView, type CoordinatorConstraintView, type CoordinatorWorktreeDiffView } from "../presentation.js";
 import type { ActorRecord, JournalEvent, JsonValue, TrapRecord } from "@duya-ai/protocol";
 import {
   COORDINATOR_CONTEXT_PATH,
@@ -181,7 +181,10 @@ export interface CoordinatorViewState {
   readonly wave: number;
   readonly native: boolean;
   readonly agents: Readonly<Record<string, CoordinatorAgentView>>;
+  readonly childActors: Readonly<Record<string, ActorRecord>>;
   readonly documents: Readonly<Record<string, string>>;
+  readonly constraints: readonly CoordinatorConstraintView[];
+  readonly agentWorktreeDiffs: Readonly<Record<string, CoordinatorWorktreeDiffView>>;
   readonly selectedDocument?: string;
   readonly tasks: Readonly<Record<string, CoordinatorTaskVm>>;
   readonly taskGroups: CoordinatorTaskGroups;
@@ -790,14 +793,50 @@ function mapTrapsToVm(
     });
 }
 
+function deriveNativePendingActions(
+  agents: Readonly<Record<string, CoordinatorAgentView>>,
+  openTraps: readonly CoordinatorTrapVm[],
+  pendingProjectQuestion: CoordinatorViewState["pendingProjectQuestion"],
+): CoordinatorPendingAction[] {
+  const base = derivePendingActions({}, openTraps, pendingProjectQuestion, {
+    actionNeeded: [], readyForReview: [], inProgress: [], done: [],
+  });
+  for (const agent of Object.values(agents)) {
+    if (agent.archived) continue;
+    if (agent.status === "FAILED" || agent.stallReason) {
+      base.push({
+        id: `agent-blocked:${agent.id}`,
+        kind: "blocked",
+        priority: 3,
+        taskId: agent.id,
+        actorId: agent.id,
+        title: `Agent Attention (${agent.label})`,
+        detail: agent.stallReason ? `Stalled: ${agent.stallReason}` : `Status: ${agent.status}`,
+        hint: `/peek ${agent.id} · /steer ${agent.id} · /stop ${agent.id}`,
+      });
+    } else if (agent.worktree && !agent.worktreeApplied && !agent.worktreeCleaned) {
+      const filesCount = agent.changedFiles?.length ?? 0;
+      base.push({
+        id: `agent-review:${agent.id}`,
+        kind: "review",
+        priority: 4,
+        taskId: agent.id,
+        actorId: agent.id,
+        title: `Worktree Ready (${agent.label})`,
+        detail: `${filesCount > 0 ? `${filesCount} changed file(s) · ` : ""}${agent.worktree}`,
+        hint: "[d] Diff · [a] Apply",
+      });
+    }
+  }
+  base.sort((a, b) => a.priority - b.priority || a.id.localeCompare(b.id));
+  return base;
+}
+
 function finalizeDerived(state: CoordinatorViewState): CoordinatorViewState {
   const { taskGroups, orderedTaskIds } = deriveTaskGroups(state.tasks, state.openTraps);
-  const pendingActions = derivePendingActions(
-    state.native ? {} : state.tasks,
-    state.openTraps,
-    state.pendingProjectQuestion,
-    state.native ? { actionNeeded: [], readyForReview: [], inProgress: [], done: [] } : taskGroups,
-  );
+  const pendingActions = state.native
+    ? deriveNativePendingActions(state.agents, state.openTraps, state.pendingProjectQuestion)
+    : derivePendingActions(state.tasks, state.openTraps, state.pendingProjectQuestion, taskGroups);
   const selectedTaskId =
     state.selectedTaskId && state.tasks[state.selectedTaskId]
       ? state.selectedTaskId
@@ -832,7 +871,10 @@ export function createInitialCoordinatorViewState(actorId: string): CoordinatorV
     wave: 0,
     native: false,
     agents: {},
+    childActors: {},
     documents: {},
+    constraints: [],
+    agentWorktreeDiffs: {},
     tasks: {},
     taskGroups: { actionNeeded: [], readyForReview: [], inProgress: [], done: [] },
     orderedTaskIds: [],
@@ -1068,6 +1110,43 @@ function reduceJournalEvent(
     case "coordinator.document.updated": {
       if (event.actor_id !== state.actorId || typeof p.path !== "string" || typeof p.content !== "string") break;
       next = { ...next, native: true, documents: { ...next.documents, [p.path]: p.content } };
+      break;
+    }
+    case "coordinator.constraints.synced": {
+      if (event.actor_id !== state.actorId) break;
+      const entries = Array.isArray(p.entries)
+        ? p.entries.map(asObj).flatMap((row) =>
+            typeof row.key === "string" && typeof row.scope === "string" && typeof row.text === "string"
+              && typeof row.expiresAt === "number" && typeof row.revision === "number"
+              ? [{ key: row.key, scope: row.scope, text: row.text, expiresAt: row.expiresAt, revision: row.revision }]
+              : [],
+          )
+        : next.constraints;
+      next = { ...next, native: true, constraints: entries };
+      break;
+    }
+    case "coordinator.agent.worktree_diff": {
+      if (event.actor_id !== state.actorId || typeof p.actor_id !== "string") break;
+      const diffView: CoordinatorWorktreeDiffView = {
+        changedFiles: asStringArray(p.changed_files),
+        diffStat: typeof p.diff_stat === "string" ? p.diff_stat : "",
+        patch: typeof p.patch === "string" ? p.patch : "",
+        ...(typeof p.worktree_path === "string" ? { worktreePath: p.worktree_path } : {}),
+      };
+      next = {
+        ...next,
+        native: true,
+        agentWorktreeDiffs: { ...next.agentWorktreeDiffs, [p.actor_id]: diffView },
+        ...(next.diffViewer?.taskId === p.actor_id ? {
+          diffViewer: {
+            ...next.diffViewer,
+            worktreePath: diffView.worktreePath ?? next.diffViewer.worktreePath,
+            files: diffView.changedFiles.map((file) => ({ path: file, status: "modified", additions: null, removals: null })),
+            patchLines: diffView.patch ? diffView.patch.split("\n") : [],
+            loading: false,
+          },
+        } : {}),
+      };
       break;
     }
     case "coordinator.worker.message": {
@@ -1696,9 +1775,13 @@ export function reduceCoordinatorViewState(
 ): CoordinatorViewState {
   switch (action.type) {
     case "hydrate": {
+      const childActors = action.childActors
+        ? Object.fromEntries(action.childActors.map((child) => [child.actor_id, child]))
+        : state.childActors;
       let next: CoordinatorViewState = {
         ...state,
         actor: action.actor,
+        childActors,
         budget: deriveBudgetState(action.actor, action.childActors),
         connectionState: "connected",
         lastError: null,
@@ -1731,8 +1814,12 @@ export function reduceCoordinatorViewState(
       });
     }
     case "traps_synced": {
+      const childActors = action.childActors
+        ? Object.fromEntries(action.childActors.map((child) => [child.actor_id, child]))
+        : state.childActors;
       return finalizeDerived({
         ...state,
+        childActors,
         openTraps: mapTrapsToVm(action.traps, state.tasks, state.timeline),
         ...(action.childActors && state.actor
           ? { budget: deriveBudgetState(state.actor, action.childActors) }
