@@ -28,6 +28,7 @@ files:
   - dist/**/*
   - "!node_modules"
   - "!dist/node_modules"
+afterPack: scripts/after-pack.cjs
 afterSign: scripts/after-sign.js
 
 mac:

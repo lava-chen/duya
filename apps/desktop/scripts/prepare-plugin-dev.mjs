@@ -21,6 +21,7 @@ export async function preparePluginDev(options = {}) {
     socketPath: process.env.DUYA_KERNEL_SOCKET?.trim() || undefined,
     harnesses: [...agents, ...workers],
     defaultHarnessName,
+    deferWorkspaceCodegraph: true,
     ...options,
   });
 }
