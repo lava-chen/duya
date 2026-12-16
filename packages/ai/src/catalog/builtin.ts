@@ -6,8 +6,8 @@ import {
   type ModelFamilyRule,
 } from "./index.js";
 import { GENERATED_BUILTIN_MODELS } from "./data.generated.js";
-import type { ModelProtocol } from "../registry.js";
-import type { ModelSpec, ResolvedModelSpec } from "../schema.js";
+import type { ModelProtocol } from "./legacy.js";
+import type { ModelSpec, ResolvedModelSpec } from "../core/schema.js";
 
 const ANTHROPIC_BUILTIN_MODELS: readonly ModelSpec[] = [
   {

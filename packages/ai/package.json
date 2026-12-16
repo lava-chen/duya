@@ -27,17 +27,33 @@
       "types": "./dist/index.d.ts",
       "import": "./dist/index.js"
     },
+    "./decisions": {
+      "types": "./dist/integration/compat/decisions.d.ts",
+      "import": "./dist/integration/compat/decisions.js"
+    },
+    "./realtime": {
+      "types": "./dist/integration/compat/realtime.d.ts",
+      "import": "./dist/integration/compat/realtime.js"
+    },
+    "./action/dexter": {
+      "types": "./dist/providers/dexter/action.d.ts",
+      "import": "./dist/providers/dexter/action.js"
+    },
+    "./inference": {
+      "types": "./dist/runtime/inference-api.d.ts",
+      "import": "./dist/runtime/inference-api.js"
+    },
     "./schema": {
-      "types": "./dist/schema.d.ts",
-      "import": "./dist/schema.js"
+      "types": "./dist/core/schema.d.ts",
+      "import": "./dist/core/schema.js"
     },
     "./provider": {
-      "types": "./dist/kernel-provider.d.ts",
-      "import": "./dist/kernel-provider.js"
+      "types": "./dist/integration/kernel/provider.d.ts",
+      "import": "./dist/integration/kernel/provider.js"
     },
     "./usage": {
-      "types": "./dist/usage.d.ts",
-      "import": "./dist/usage.js"
+      "types": "./dist/usage/index.d.ts",
+      "import": "./dist/usage/index.js"
     },
     "./catalog": {
       "types": "./dist/catalog/index.d.ts",
@@ -52,12 +68,12 @@
       "import": "./dist/auth/index.js"
     },
     "./kernel": {
-      "types": "./dist/kernel-provider.d.ts",
-      "import": "./dist/kernel-provider.js"
+      "types": "./dist/integration/kernel/provider.d.ts",
+      "import": "./dist/integration/kernel/provider.js"
     },
     "./model-call": {
-      "types": "./dist/model-call.d.ts",
-      "import": "./dist/model-call.js"
+      "types": "./dist/runtime/model-call.d.ts",
+      "import": "./dist/runtime/model-call.js"
     }
   },
   "scripts": {
@@ -67,7 +83,8 @@
     "sync-catalog": "node scripts/sync-catalog.mjs"
   },
   "dependencies": {
-    "@duya-ai/protocol": "^0.1.0"
+    "@duya-ai/protocol": "^0.1.0",
+    "@msgpack/msgpack": "3.1.3"
   },
   "devDependencies": {
     "typescript": "^5.3.3",

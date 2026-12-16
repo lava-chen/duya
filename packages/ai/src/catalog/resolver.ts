@@ -17,7 +17,7 @@ import {
   type CatalogCacheStore,
 } from "./cache.js";
 import type { DiscoverModelsContext, DiscoverModelsResult } from "./discovery.js";
-import type { ModelProfile, ModelSpec, ResolvedModelSpec } from "../schema.js";
+import type { ModelProfile, ModelSpec, ResolvedModelSpec } from "../core/schema.js";
 
 export const DEFAULT_CATALOG_TTL_MS = 24 * 60 * 60 * 1000;
 
@@ -42,7 +42,7 @@ export interface ModelLookupQuery {
   accountId?: string;
   baseUrlOverride?: string;
   profile?: Partial<ModelProfile>;
-  specOverride?: Partial<Omit<ModelSpec, "providerId" | "modelId">>;
+  specOverride?: Partial<Omit<ModelSpec, "providerId" | "modelId" | "interfaces">>;
 }
 
 export interface ListModelsOptions {
@@ -199,7 +199,8 @@ export class ModelCatalogResolver {
       const userIdx = buildModelIndex(globalUserMatches);
       const hit = resolveModelFromIndex(userIdx, query.providerId, query.modelId);
       if (hit.matchKind !== "unknown") {
-        merged = mergeModelSpec(merged, { ...hit, source: "user_override", matchKind: hit.matchKind });
+        const { interfaces: _interfaces, ...override } = hit;
+        merged = mergeModelSpec(merged, { ...override, source: "user_override", matchKind: hit.matchKind });
         resolvedSource = "user_override";
         matchKind = hit.matchKind;
       }
@@ -224,8 +225,9 @@ export class ModelCatalogResolver {
     }
 
     if (query.specOverride) {
+      const { interfaces: _interfaces, ...override } = query.specOverride as Partial<ModelSpec>;
       merged = mergeModelSpec(merged, {
-        ...query.specOverride,
+        ...override,
         providerId: query.providerId,
         modelId: query.modelId,
         source: query.specOverride.source ?? "user_override",
@@ -278,8 +280,9 @@ export class ModelCatalogResolver {
       for (const model of models) {
         const key = buildModelKey(model.providerId, model.modelId);
         const existing = mergedByKey.get(key);
+        const { interfaces: _interfaces, ...override } = model;
         const next = mergeModelSpec(existing, {
-          ...model,
+          ...override,
           source,
           matchKind: "exact",
         });

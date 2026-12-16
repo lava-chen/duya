@@ -16,7 +16,7 @@
     "kernel:build": "cargo build --manifest-path kernel/Cargo.toml -p kerneld --bin duya-kerneld",
     "perf:kernel-host": "npm run kernel:build && node scripts/build-packages.mjs --target @duya/client && node scripts/performance/run.mjs",
     "kernel:conformance": "npm run kernel:build && node kernel/scripts/run-p0-e2e.mjs && node kernel/scripts/run-p1-e2e.mjs && node kernel/scripts/run-actor-lifecycle-e2e.mjs && node kernel/scripts/run-grant-revocation-e2e.mjs",
-    "architecture:check": "node scripts/check-agent-boundaries.mjs && node scripts/check-ui-boundaries.mjs && node scripts/check-tui-boundaries.mjs",
+    "architecture:check": "node scripts/check-ai-boundaries.mjs && node --test scripts/check-ai-boundaries.test.mjs && node scripts/check-agent-boundaries.mjs && node scripts/check-ui-boundaries.mjs && node scripts/check-tui-boundaries.mjs",
     "sdk:check-boundaries": "node scripts/check-kernel-sdk-boundaries.mjs",
     "build:packages": "node scripts/build-packages.mjs",
     "verify:packages": "node scripts/verify-packages-standalone.mjs",

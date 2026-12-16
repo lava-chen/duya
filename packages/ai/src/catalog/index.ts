@@ -8,7 +8,7 @@ import type {
   ModelSpec,
   ResolvedModelSpec,
   TokenUsage,
-} from "../schema.js";
+} from "../core/schema.js";
 
 /** Legacy spec shape retained for transitional profile callers. */
 export interface BuiltinModelSpec {
@@ -96,6 +96,7 @@ export function mergeModelSpec(
   const aliases = override.aliases ?? base?.aliases;
   const displayName = override.displayName ?? base?.displayName;
   const canonicalFamily = override.canonicalFamily ?? base?.canonicalFamily;
+  const interfaces = override.interfaces ?? base?.interfaces;
   const source = override.source ?? base?.source;
   const matchKind = override.matchKind ?? base?.matchKind;
 
@@ -107,6 +108,7 @@ export function mergeModelSpec(
     ...(canonicalFamily !== undefined ? { canonicalFamily } : {}),
     ...(capabilities !== undefined ? { capabilities } : {}),
     ...(pricing !== undefined ? { pricing } : {}),
+    ...(interfaces !== undefined ? { interfaces } : {}),
     ...(source !== undefined ? { source } : {}),
     ...(matchKind !== undefined ? { matchKind } : {}),
   };
@@ -169,8 +171,9 @@ export function resolveModelFromIndex(
   for (const rule of familyRules) {
     if (rule.providerId && rule.providerId.toLowerCase() !== normalizedProvider) continue;
     if (!rule.matchPattern.test(lowerModel)) continue;
+    const { interfaces: _interfaces, ...estimate } = rule.spec;
     return {
-      ...rule.spec,
+      ...estimate,
       providerId: normalizedProvider,
       modelId: normalizedModel,
       canonicalFamily: rule.canonicalFamily,
@@ -234,8 +237,9 @@ export function profileToSpecOverride(
 
   const mergedPricing = mergeModelPricing(profile.specOverride?.pricing, flatPricing);
 
+  const { interfaces: _interfaces, ...override } = (profile.specOverride ?? {}) as Partial<ModelSpec>;
   return {
-    ...profile.specOverride,
+    ...override,
     providerId: profile.providerId,
     modelId: profile.modelId,
     ...(capabilities !== undefined ? { capabilities } : {}),

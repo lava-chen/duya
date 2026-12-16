@@ -1,4 +1,4 @@
-import type { AuthAccountMeta } from "../schema.js";
+import type { AuthAccountMeta } from "../core/schema.js";
 
 export type AuthCredential =
   | { type: "api_key"; key: string }

@@ -1,4 +1,4 @@
-import { AIError } from "../errors.js";
+import { AIError } from "../core/errors.js";
 import type { AccountStore, AuthAccount, AuthCredential, OAuthStrategy } from "./types.js";
 
 /** Instance belongs to one Host. Store.modify additionally locks across Host processes. */
