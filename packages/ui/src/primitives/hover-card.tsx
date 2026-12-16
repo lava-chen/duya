@@ -3,12 +3,13 @@ import { autoUpdate, flip, FloatingPortal, hide, offset, safePolygon, shift, use
 import { Icon, type IconName } from "./icon";
 import { overlayRoot } from "./overlay-root";
 
-export type HoverCardDetail = { icon: IconName; text: string; secondary?: string };
+export type HoverCardDetail = { icon: IconName; text: string; secondary?: string; key?: string; tone?: "open" | "draft" | "closed" | "merged" };
 
 /** Context for a focusable row without interrupting its click or quick actions. */
-export function HoverCard({ title, details = [], children, ...props }: Omit<HTMLAttributes<HTMLDivElement>, "children"> & {
+export function HoverCard({ title, details = [], children, disabled, ...props }: Omit<HTMLAttributes<HTMLDivElement>, "children"> & {
   title: string;
   details?: readonly HoverCardDetail[];
+  disabled?: boolean;
   children(descriptionId: string | undefined): ReactNode;
 }) {
   const id = useId();
@@ -22,6 +23,7 @@ export function HoverCard({ title, details = [], children, ...props }: Omit<HTML
   const dismiss = useDismiss(context);
   const { getReferenceProps, getFloatingProps } = useInteractions([hover, focus, dismiss]);
   const visible = open && !middlewareData.hide?.referenceHidden;
+  if (disabled) return <div {...props}>{children(undefined)}</div>;
 
   return <>
     <div {...getReferenceProps(props)} ref={refs.setReference}>{children(visible ? id : undefined)}</div>
@@ -29,7 +31,7 @@ export function HoverCard({ title, details = [], children, ...props }: Omit<HTML
       <div {...getFloatingProps()} ref={refs.setFloating} id={id} role="tooltip" className="duya-hover-card"
         style={{ ...floatingStyles, visibility: visible && isPositioned ? undefined : "hidden" }}>
         <strong>{title}</strong>
-        {details.map(({ icon, text, secondary }) => <div key={icon} className="duya-hover-card-detail">
+        {details.map(({ icon, text, secondary, key, tone }) => <div key={key ?? icon} className="duya-hover-card-detail" data-pr-state={tone}>
           <Icon name={icon} size="sm" /><span>{text}{secondary && <small>{secondary}</small>}</span>
         </div>)}
       </div>

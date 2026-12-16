@@ -8,6 +8,9 @@ const ITEM_SELECTOR = '[role="menuitem"], [role="menuitemcheckbox"], [role="menu
 
 function navigateMenu(event: KeyboardEvent<HTMLElement>) {
   const { key, currentTarget } = event;
+  if (event.defaultPrevented || event.nativeEvent.isComposing) return;
+  // Home/End edit the query; only vertical arrows leave the search field.
+  if (event.target instanceof HTMLInputElement && (key === "Home" || key === "End")) return;
   if (!["ArrowDown", "ArrowUp", "Home", "End"].includes(key)) return;
   const items = Array.from(currentTarget.querySelectorAll<HTMLButtonElement>(`:is(${ITEM_SELECTOR}):not(:disabled)`));
   if (!items.length) return;
@@ -44,9 +47,17 @@ export function Menu({ label, icon = "more", placement = "top-start", children, 
   onOpenChange?: (open: boolean) => void;
 }) {
   const [open, setOpen] = useState(false);
+  // A portaled row can close through both its submenu and its parent.
+  const openRef = useRef(false);
+  const changeOpen = (value: boolean) => {
+    if (openRef.current === value) return;
+    openRef.current = value;
+    setOpen(value);
+    onOpenChange?.(value);
+  };
   const { refs, floatingStyles, context, elements, isPositioned } = useFloating({
     open,
-    onOpenChange: value => { setOpen(value); onOpenChange?.(value); },
+    onOpenChange: changeOpen,
     placement,
     whileElementsMounted: autoUpdate,
     middleware: [
@@ -79,14 +90,14 @@ export function Menu({ label, icon = "more", placement = "top-start", children, 
     if (event.key === "Escape" && open && elements.domReference?.closest("dialog[open]")) {
       // Stop the native dialog cancel while the nested menu owns Escape.
       event.preventDefault();
-      setOpen(false);
+      changeOpen(false);
     }
   };
   const menuProps = getFloatingProps({
     "aria-label": label,
     onKeyDown: (event: KeyboardEvent<HTMLElement>) => { onDialogEscape(event); navigateMenu(event); },
     onClick: (event: React.MouseEvent) => {
-      if (!keepsMenuOpen(event.target)) setOpen(false);
+      if (!keepsMenuOpen(event.target)) changeOpen(false);
     },
   });
 
@@ -99,7 +110,7 @@ export function Menu({ label, icon = "more", placement = "top-start", children, 
     {open && <FloatingPortal root={overlayRoot(elements.domReference) ?? undefined}>
       <FloatingFocusManager context={context} modal={false}>
         <div {...menuProps} ref={refs.setFloating} style={{ ...floatingStyles, visibility: isPositioned ? undefined : "hidden" }} className={panelClassName ? `duya-menu ${panelClassName}` : "duya-menu"} data-duya-role="menu">
-          <MenuCloseContext.Provider value={() => setOpen(false)}>{children}</MenuCloseContext.Provider>
+          <MenuCloseContext.Provider value={() => changeOpen(false)}>{children}</MenuCloseContext.Provider>
         </div>
       </FloatingFocusManager>
     </FloatingPortal>}

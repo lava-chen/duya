@@ -2,6 +2,8 @@ import React, { useId, useState, type ReactNode } from "react";
 import { Button } from "../primitives/button";
 import { Dialog } from "../primitives/dialog";
 import { Input } from "../primitives/input";
+import { Select } from "../primitives/select";
+import { Switch } from "../primitives/switch";
 
 import { Icon } from "../primitives/icon";
 
@@ -23,11 +25,21 @@ export function SettingsSection({ title, children }: { title: string; children: 
 export function SettingsGroup({ children }: { children: ReactNode }) {
   return <div className="duya-settings-group">{children}</div>;
 }
+const directControls = new Set<React.ReactElement["type"]>([Input, Select, Switch, Button, "input", "select", "textarea", "button"]);
+
 export function SettingsRow({ title, description, control }: { title: ReactNode; description?: ReactNode; control?: ReactNode }) {
+  const descriptionId = useId();
+  // Only direct form controls are known to forward ARIA props. Composite controls own their semantics.
+  if (description && React.isValidElement<React.AriaAttributes>(control)
+    && directControls.has(control.type)) {
+    control = React.cloneElement(control, {
+      "aria-describedby": [control.props["aria-describedby"], descriptionId].filter(Boolean).join(" "),
+    });
+  }
   return <div className="duya-settings-row">
     <div className="duya-settings-copy">
       <div>{title}</div>
-      {description && <div className="duya-settings-description">{description}</div>}
+      {description && <div className="duya-settings-description" id={descriptionId}>{description}</div>}
     </div>
     {control && <div className="duya-settings-control">{control}</div>}
   </div>;

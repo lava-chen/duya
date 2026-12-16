@@ -16,6 +16,7 @@ const visualDependencies = new Set([
   "react-dom",
   "@floating-ui/react",
   "lucide-react",
+  "lowlight", // Browser-only tokenization for syntax-highlighted text.
   "react-markdown",
   "remark-gfm",
   "remark-math",
@@ -52,7 +53,6 @@ const codingUiDependencies = new Set([
   "@xterm/xterm",
   "@xterm/addon-fit",
   "@xterm/xterm/css/xterm.css",
-  "lowlight", // Browser-safe syntax highlighting for read-only source previews.
   "@duya/ui",
   "@duya/ui/primitives",
   "@duya/ui/settings",

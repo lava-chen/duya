@@ -143,6 +143,8 @@ export interface HostContext {
   readonly notify: (text: string) => void;
   readonly openPluginCenter?: (section:"plugins"|"mcp"|"skills") => void;
   readonly config?: HostConfigPort;
+  /** A trusted Host send may have restarted the local Kernel; refresh only if the endpoint changed. */
+  readonly refreshLocalConnection?: (address: string) => void;
   /** The Host binds this port to the currently selected trusted plugin. */
   readonly pluginSettings?: HostPluginSettingsPort;
   readonly pluginService?: (operation: string, payload?: unknown) => Promise<unknown>;

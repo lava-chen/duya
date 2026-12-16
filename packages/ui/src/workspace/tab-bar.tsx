@@ -11,6 +11,7 @@ export function TabBar({ label, items, selected, onSelect }: {
     {items.map(tab => <button type="button" key={tab.id} id={`${rootId}-${tab.id}`} role="tab"
       aria-selected={selected === tab.id} aria-controls={tab.panelId} disabled={tab.disabled}
       tabIndex={tabStop?.id === tab.id ? 0 : -1} onClick={() => onSelect(tab.id)} onKeyDown={event => {
+        if (event.defaultPrevented || event.metaKey || event.ctrlKey || event.altKey || event.shiftKey) return;
         const index = available.findIndex(item => item.id === tab.id);
         const key = event.key;
         const rtl = getComputedStyle(event.currentTarget).direction === "rtl";
@@ -19,6 +20,7 @@ export function TabBar({ label, items, selected, onSelect }: {
           : arrow ? available[(index + arrow + available.length) % available.length] : undefined;
         if (!next) return;
         event.preventDefault();
+        if (next.id === tab.id) return;
         event.currentTarget.ownerDocument.getElementById(`${rootId}-${next.id}`)?.focus();
         onSelect(next.id);
       }}>{tab.label}</button>)}

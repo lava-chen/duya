@@ -1,10 +1,46 @@
 /** @vitest-environment jsdom */
+import "@testing-library/jest-dom/vitest";
 import React from "react";
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 import { MarkdownView } from "./markdown";
 
-afterEach(cleanup);
+afterEach(() => {
+  cleanup();
+  vi.unstubAllGlobals();
+});
+
+it("renders short unlabelled fences as code blocks, separate from inline code", () => {
+  const { container } = render(<MarkdownView source={"Inline: `x`\n\n```\nx\n```"} />);
+  expect(container.querySelector(".duya-markdown-inline-code")?.textContent).toBe("x");
+  expect(container.querySelector(".duya-markdown-code-block pre code")?.textContent).toBe("x");
+  expect(screen.getAllByRole("button")).toHaveLength(2);
+});
+
+it("hides the language, toggles wrapping, and copies the original code", async () => {
+  const writeText = vi.fn().mockResolvedValue(undefined);
+  vi.stubGlobal("navigator", { clipboard: { writeText } });
+  const code = "html,\nbody {\n  color: red;\n}";
+  const { container } = render(<MarkdownView source={"```css\n" + code + "\n```"} />);
+  expect(screen.queryByText("css")).toBeNull();
+  const block = container.querySelector(".duya-markdown-code-block")!;
+  expect(block.querySelector(".hljs-selector-tag")?.textContent).toBe("html");
+  const wrap = screen.getByRole("button", { name: "Word wrap" });
+  expect(wrap).toHaveAttribute("aria-pressed", "true");
+  fireEvent.click(wrap);
+  expect(wrap).toHaveAttribute("aria-pressed", "false");
+  expect(block).toHaveAttribute("data-wrap", "false");
+  fireEvent.click(screen.getByRole("button", { name: "Copy code" }));
+  await screen.findByRole("button", { name: "Copied" });
+  expect(writeText).toHaveBeenCalledWith(code);
+});
+
+it("keeps unsupported fenced languages as literal text without showing the label", () => {
+  const { container } = render(<MarkdownView source={"~~~unknown-language\n<b>safe</b>\n~~~"} />);
+  expect(container.querySelector("pre code")?.textContent).toBe("<b>safe</b>");
+  expect(container.querySelector("pre code b")).toBeNull();
+  expect(screen.queryByText("unknown-language")).toBeNull();
+});
 
 it("keeps native list semantics, nested bullets, and a non-default numbering start", () => {
   const { container } = render(<MarkdownView source={[
@@ -47,7 +83,7 @@ it("uses CJK emphasis rules without processing escaped or code-contained markers
   expect(container.querySelector(".katex")).not.toBeNull();
   expect(screen.getByText("**原样保留。**")).toHaveClass("duya-markdown-inline-code");
   expect(screen.getByText("**字面星号**")).toBeTruthy();
-  expect(screen.getByText("**代码不加粗。**正文")).toBeTruthy();
+  expect(container.querySelector("pre code")?.textContent).toBe("**代码不加粗。**正文");
 });
 
 it("shows complete workspace link labels as clickable prose and leaves bare code as code", () => {
