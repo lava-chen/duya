@@ -25,16 +25,43 @@ function inferProtocol(): ModelProtocol {
   return "openai";
 }
 
+// Validated by (mtimeMs, size) so repeated profile lookups avoid re-reading and re-parsing models.json.
+const registeredProfilesCache = new Map<
+  string,
+  { mtimeMs: number; size: number; profiles: RegisteredModelProfile[] }
+>();
+
 export function loadRegisteredProfiles(dataDir: string): RegisteredModelProfile[] {
   const modelsPath = path.join(dataDir, "models.json");
-  if (!fs.existsSync(modelsPath)) return [];
+  let stat: fs.Stats;
+  try {
+    stat = fs.statSync(modelsPath);
+  } catch {
+    registeredProfilesCache.delete(modelsPath);
+    return [];
+  }
+  const cached = registeredProfilesCache.get(modelsPath);
+  if (cached && cached.mtimeMs === stat.mtimeMs && cached.size === stat.size) {
+    return cached.profiles.map((p) => ({ ...p }));
+  }
   try {
     const raw = JSON.parse(fs.readFileSync(modelsPath, "utf8")) as
       | RegisteredModelProfile[]
       | { profiles?: RegisteredModelProfile[] };
     const list = Array.isArray(raw) ? raw : raw.profiles;
-    return Array.isArray(list) ? list : [];
+    if (!Array.isArray(list)) {
+      registeredProfilesCache.delete(modelsPath);
+      return [];
+    }
+    const stored = list.map((p) => ({ ...p }));
+    registeredProfilesCache.set(modelsPath, {
+      mtimeMs: stat.mtimeMs,
+      size: stat.size,
+      profiles: stored,
+    });
+    return stored.map((p) => ({ ...p }));
   } catch {
+    registeredProfilesCache.delete(modelsPath);
     return [];
   }
 }
@@ -48,6 +75,16 @@ export function saveRegisteredProfiles(
   const tmp = `${modelsPath}.${process.pid}.${Date.now()}.tmp`;
   fs.writeFileSync(tmp, JSON.stringify({ profiles }, null, 2), "utf8");
   fs.renameSync(tmp, modelsPath);
+  try {
+    const stat = fs.statSync(modelsPath);
+    registeredProfilesCache.set(modelsPath, {
+      mtimeMs: stat.mtimeMs,
+      size: stat.size,
+      profiles: profiles.map((p) => ({ ...p })),
+    });
+  } catch {
+    registeredProfilesCache.delete(modelsPath);
+  }
 }
 
 const PREFERRED_PROVIDER_ORDER = [

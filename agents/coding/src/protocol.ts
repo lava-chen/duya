@@ -1,5 +1,10 @@
 /** Coding Agent's private persisted records, messages and presentation events. */
 import type { JsonValue } from "@duya-ai/protocol";
+import {
+  CODING_PERMISSION_STATE_ENTRY,
+  type CodingPermissionState,
+} from "./permissions/types.js";
+export * from "./permissions/types.js";
 import { ARTIFACTS_TRAIT_ID, type ArtifactEntry } from "./wire/artifacts.js";
 import {
   CONVERSATION_TRAIT_ID,
@@ -166,7 +171,14 @@ export interface CodingCompactionStage {
   entryId?: string;
 }
 
+export interface McpDisclosureWindow {
+  anchor: string | null;
+  inline: Array<{ name: string; resource: string; binding: string; signature: string }>;
+}
+
 export interface CodingControlState extends ConversationControlState {
+  /** Model presentation only. Execution always resolves current grants and tools. */
+  mcpDisclosureWindow?: McpDisclosureWindow;
   modelContextVersion?: string | null;
   pendingModelRequest?: string | null;
   subagentInbox?: CodingSubagentInbox;
@@ -212,6 +224,10 @@ export interface CodingControlState extends ConversationControlState {
   trapBarrierMode?: "all" | "any";
   /** Opaque interaction awaiting client response (`awaiting_input`), owned by generic suspension primitive. */
   pendingInteraction?: PendingInteraction | null;
+  /** Coding Harness-owned permission mode and remembered rules. */
+  permissions?: CodingPermissionState;
+  /** Single toolCallId pre-approved once by the user for immediate execution after resume. */
+  approvedOnceToolCallId?: string | null;
   /** A background question is independent of the active turn and its blocking interactions. */
   backgroundInteraction?: PendingInteraction | null;
   deferredQuestionAnswer?: { id: string; channelSeq: number; text: string };
@@ -279,6 +295,11 @@ export interface CodingRuntimeContextEntry extends CommonEntryEnvelope {
   capabilityFingerprint?: string;
 }
 
+export interface CodingPermissionStateEntry extends CommonEntryEnvelope {
+  kind: typeof CODING_PERMISSION_STATE_ENTRY;
+  state: CodingPermissionState;
+}
+
 export type CodingStateEntryData =
   | Exclude<ConversationStateEntryData, ConversationCompactionEntry>
   | CodingCompactionEntry
@@ -288,7 +309,8 @@ export type CodingStateEntryData =
   | CodingTurnStateEntry
   | CommonSystemNoteEntry
   | CodingInboxItem
-  | CodingRuntimeContextEntry;
+  | CodingRuntimeContextEntry
+  | CodingPermissionStateEntry;
 
 export type CodingChannelPayload = ConversationChannelPayload | InteractionResponsePayload;
 

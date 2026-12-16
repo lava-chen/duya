@@ -10,6 +10,8 @@ import { parseMcpResourceUri } from "../schema/uri.js";
 export interface StartMcpProviderServerOptions {
   socketPath: string;
   manager: McpManager;
+  /** Optional Host policy for all operations on a scoped provider, using Kernel dispatch metadata. */
+  authorizeInvocation?: (actorId: string, serverId: string) => Promise<void> | undefined;
 }
 
 export interface McpProviderServerHandle {
@@ -177,6 +179,16 @@ export async function startMcpProviderServer(
         let chunkIndex = 0;
 
         const execute = async (): Promise<JsonValue> => {
+          const actorId = typeof payload.actor_id === "string" ? payload.actor_id : "";
+          const specAtDispatch = options.manager.getServerSpec(parsed.serverId);
+          const check = options.authorizeInvocation?.(actorId, parsed.serverId);
+          if (check) {
+            await check;
+            if (specAtDispatch !== options.manager.getServerSpec(parsed.serverId)) {
+              throw new McpError({ code: "server_not_ready", serverId: parsed.serverId,
+                message: "MCP server changed. Discover its tools again." });
+            }
+          }
           if (parsed.kind === "tool") {
             if (action !== "call") {
               throw new McpError({

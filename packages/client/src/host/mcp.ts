@@ -1,4 +1,6 @@
 import path from "node:path";
+import { realpath, stat } from "node:fs/promises";
+import { openIsolatedCodegraph, scopedCodegraphRoot } from "./isolated-codegraph.js";
 import type { KernelClient } from "@duya-ai/client-sdk";
 import {
   McpManager,
@@ -6,6 +8,7 @@ import {
   type McpLogger,
   type McpManagerOptions,
   type McpRuntimeServerSpec,
+  McpError,
   type McpSecretResolver,
   type McpServerSnapshot,
   type McpTrustStore,
@@ -20,6 +23,8 @@ export interface EnsureMcpProvidersOptions {
   client: KernelClient;
   dataDir: string;
   allowStdio?: boolean;
+  /** Enabled only by the lease-owning local Host. */
+  enableWorkspaceStdio?: boolean;
   servers?: ReadonlyArray<McpRuntimeServerSpec>;
   socketPath?: string;
   trustStore?: McpTrustStore;
@@ -53,8 +58,23 @@ export async function ensureMcpProviders(
   options: EnsureMcpProvidersOptions,
 ): Promise<McpHostHandle> {
   const socketPath = options.socketPath ?? path.join(options.dataDir, "mcp-provider.sock");
+  const scopedWorkspaces = new WeakMap<McpRuntimeServerSpec, { path: string; identity: string }>();
+  const identity = async (folder: string) => {
+    const info = await stat(folder, { bigint: true });
+    return `${info.dev}:${info.ino}`;
+  };
   const manager = new McpManager({
     allowStdio: options.allowStdio,
+    isolatedStdio: options.enableWorkspaceStdio ? async (spec, signal) => {
+      const folder = await scopedCodegraphRoot(options.dataDir, spec);
+      const before = await identity(folder);
+      const transport = await openIsolatedCodegraph(options.dataDir, spec, signal);
+      try {
+        if (await identity(folder) !== before) throw new Error("The authorized MCP workspace changed.");
+        scopedWorkspaces.set(spec, { path: folder, identity: before });
+        return transport;
+      } catch (error) { await transport.close(); throw error; }
+    } : undefined,
     trustStore: options.trustStore,
     descriptorCache: options.descriptorCache,
     secretResolver: options.secretResolver,
@@ -67,6 +87,22 @@ export async function ensureMcpProviders(
   const server: McpProviderServerHandle = await startMcpProviderServer({
     socketPath,
     manager,
+    authorizeInvocation: (actorId, serverId) => {
+      const spec = manager.getServerSpec(serverId);
+      if (spec?.transport.type !== "stdio" || spec.transport.workspaceIsolation === undefined) return;
+      return (async () => {
+        const expected = scopedWorkspaces.get(spec);
+        const binding = actorId && (await options.client.actors.get(actorId)).actor.environment;
+        const tolerated = new Set(["**/.env", "**/.env.*", options.dataDir, path.join(options.dataDir, "dm")]);
+        if (expected && binding && binding.environment.kind === "local" &&
+            (binding.profile === "workspace" || binding.profile === "read_only") &&
+            binding.workspace.roots.length === 1 && binding.workspace.roots[0]?.path === expected.path &&
+            binding.workspace.cwd && binding.overrides.deny_read.every(rule => tolerated.has(rule)) &&
+            await realpath(binding.workspace.cwd).catch(() => "") === expected.path &&
+            await identity(expected.path).catch(() => "") === expected.identity) return;
+        throw new McpError({ code: "invalid_config", serverId, message: "This MCP server is available only to its authorized workspace." });
+      })();
+    },
   });
 
   const mountController = new McpKernelMountController({

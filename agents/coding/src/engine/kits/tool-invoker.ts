@@ -1,6 +1,6 @@
 import { codeModeReadScope } from "../extensions/code-mode/policy.js";
 import type { CodeModeHost } from "../extensions/code-mode/types.js";
-import { Ajv, type ValidateFunction } from "ajv";
+import type { Ajv, ValidateFunction } from "ajv";
 import type { JsonValue } from "@duya-ai/protocol";
 import { UI_EVENTS, type CommonControlState } from "../../protocol.js";
 import { isCodingConversationHistoryTool } from "../tools/conversation-history.js";
@@ -41,14 +41,26 @@ export interface ToolInvoker {
 
 const validators = new WeakMap<object, ValidateFunction>();
 const descriptions = new WeakMap<ToolDefinition, ToolDescription>();
-function validate(tool: ToolDefinition, args: Record<string, unknown>): string | undefined {
+let ajvPromise: Promise<Ajv> | undefined;
+
+function getAjv(): Promise<Ajv> {
+  return (ajvPromise ??= import("ajv").then(
+    ({ Ajv }) => new Ajv({ strict: false, ownProperties: true, addUsedSchema: false }),
+  ));
+}
+
+async function validate(tool: ToolDefinition, args: Record<string, unknown>): Promise<string | undefined> {
   const schema = tool.definition.inputSchema;
   if (!schema || typeof schema !== "object") return "Tool schema unavailable";
   try {
     let validator = validators.get(schema);
     if (!validator) {
-      validator = new Ajv({ strict: false, ownProperties: true, addUsedSchema: false }).compile(schema);
-      validators.set(schema, validator);
+      const ajv = await getAjv();
+      validator = validators.get(schema);
+      if (!validator) {
+        validator = ajv.compile(schema);
+        validators.set(schema, validator);
+      }
     }
     if (!validator(args)) {
       const error = validator.errors?.[0];
@@ -123,7 +135,7 @@ export function createToolInvoker<TControl extends CommonControlState>(
     async invoke(ref, args, context) {
       const tool = resolve(fromRef(ref));
       if (!tool) return undefined;
-      const error = options.validateSchema ? validate(tool, args) : undefined;
+      const error = options.validateSchema ? await validate(tool, args) : undefined;
       if (error) return { kind: "done", ok: false, output: null, error };
       const allowed = context.scope ? undefined : codeModeReadScope(tool);
       const codeMode: CodeModeHost | undefined = allowed && context.assistantEntryId ? {

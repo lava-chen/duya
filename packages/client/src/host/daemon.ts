@@ -130,6 +130,8 @@ export async function ensureKernelDaemon(
   }
 
   const deadline = Date.now() + (options.startupTimeoutMs ?? 8000);
+  // Probe fast local starts early, then bound polling on slower machines.
+  let pollMs = 4;
   while (Date.now() < deadline) {
     if (earlyExitError) throw earlyExitError;
     if (await probeKernel(socketPath)) {
@@ -154,7 +156,8 @@ export async function ensureKernelDaemon(
         },
       };
     }
-    await new Promise((r) => setTimeout(r, 40));
+    await new Promise((r) => setTimeout(r, pollMs));
+    pollMs = Math.min(pollMs * 2, 40);
   }
 
   if (ephemeral && child.exitCode === null) child.kill("SIGKILL");
