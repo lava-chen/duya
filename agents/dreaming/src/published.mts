@@ -19,10 +19,11 @@ function group(entry: Memory): Category {
   return entry.category === "status" ? "Scoped Statuses" : "Conventions";
 }
 
-function page(entry: Memory) {
+export function publishedMemoryPath(entry: Memory) {
   const slug = entry.key.replaceAll(/[^a-zA-Z0-9_-]/g, "-") + "-" + digest(entry.key);
   return entry.author_kind === "user" ? "rules.md" : (group(entry) === "Wiki" ? "wiki/" : "notes/") + slug + ".md";
 }
+const page = publishedMemoryPath;
 
 function inline(text: string, limit = 160) {
   const compact = text.replace(/[\p{C}\s]+/gu, " ").trim();

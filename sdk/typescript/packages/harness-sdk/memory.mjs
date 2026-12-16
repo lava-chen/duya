@@ -62,12 +62,12 @@ export function createMemoryAdapter(connection, { timeoutMs = 3000 } = {}) {
     try { return await connection.contracts.invoke(slot, action, args, { timeoutMs, onTrap: "return_pending", ...options }); }
     catch (error) { throw translate(error); }
   };
-  async function discover() {
+  async function discover(preFetchedGrants) {
     const revision = ++discoveryRevision;
     bindings = [];
     let grants, slots;
     try {
-      grants = await connection.actors.capabilities();
+      grants = preFetchedGrants ?? (await connection.actors.capabilities());
       slots = Object.entries(connection.contracts.list());
     } catch (error) {
       if (error?.code === "CANCELLED" || error?.name === "AbortError") throw error;
@@ -79,19 +79,36 @@ export function createMemoryAdapter(connection, { timeoutMs = 3000 } = {}) {
     // Proposal-only and trace-only providers can list routing metadata themselves.
     const discovery = [...slots].sort(([, a], [, b]) =>
       Number(contract(b, MEMORY_READ_CONTRACT)) - Number(contract(a, MEMORY_READ_CONTRACT)));
-    const visited = new Set();
+    const providerGroups = [];
+    const byProvider = new Map();
     for (const [slotName, slot] of discovery) {
       if (![MEMORY_READ_CONTRACT, MEMORY_PROPOSE_CONTRACT, MEMORY_TRACE_CONTRACT].some(cap => contract(slot, cap)) ||
           !slotPermits(slot, "bindings") || !permits(grants, slot.resource, "bindings")) continue;
       const provider = JSON.stringify([slot.provider_plugin_id, slot.resource]);
-      if (visited.has(provider)) continue;
-      let reply;
-      try { reply = await invokeSlot(slotName, "bindings", {}); }
-      catch (error) { if (error?.code === "CANCELLED" || error?.name === "AbortError") throw error; continue; }
-      if (revision !== discoveryRevision) return publicBindings();
-      if (reply.effect_status === "trap_pending" || !Array.isArray(reply.output?.bindings) || reply.output.bindings.length > 100) continue;
-      visited.add(provider);
-      for (const row of reply.output.bindings) {
+      let group = byProvider.get(provider);
+      if (!group) {
+        group = [];
+        byProvider.set(provider, group);
+        providerGroups.push(group);
+      }
+      group.push([slotName, slot]);
+    }
+    const resolvedGroups = await Promise.all(providerGroups.map(async (group) => {
+      for (const [slotName, slot] of group) {
+        let reply;
+        try { reply = await invokeSlot(slotName, "bindings", {}); }
+        catch (error) { if (error?.code === "CANCELLED" || error?.name === "AbortError") throw error; continue; }
+        if (revision !== discoveryRevision) return null;
+        if (reply.effect_status === "trap_pending" || !Array.isArray(reply.output?.bindings) || reply.output.bindings.length > 100) continue;
+        return { slotName, slot, rows: reply.output.bindings };
+      }
+      return null;
+    }));
+    if (revision !== discoveryRevision) return publicBindings();
+    for (const resolved of resolvedGroups) {
+      if (!resolved) continue;
+      const { slotName, slot, rows } = resolved;
+      for (const row of rows) {
         if (!validBinding(row)) continue;
         const routes = {};
         for (const action of row.actions) {

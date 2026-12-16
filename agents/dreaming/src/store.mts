@@ -2,7 +2,7 @@ import { DatabaseSync } from "node:sqlite";
 import { join, resolve } from "node:path";
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
-import { compilePublished, replacePublished } from "./published.mts";
+import { compilePublished, publishedMemoryPath, replacePublished } from "./published.mts";
 import { reflectionChanges } from "./reflection.mts";
 import { buildDiff } from "./diff.mts";
 import { DEFAULT_WINDOW_BYTES, DeterministicExtractor, inputRefs, runExtractor, splitWindows, stripRevoked, windowDigest, type Extractor } from "./extract.mts";
@@ -111,6 +111,47 @@ export class MemoryStore {
   /** Render the current approved file view without reading arbitrary paths or writing a second copy. */
   previewPublished() {
     return compilePublished(this.view.projectId, this.show());
+  }
+
+  /** Recent changes to still-readable entries, newest publication first.
+   * A revocation is shown as an event count, never as old text or source identifiers. */
+  publishedOverview() {
+    return this.transaction(() => {
+      const { head_version: version, revocation_epoch: revocations } = this.stamp();
+      const masks = this.masks();
+      const current = this.active(version, masks);
+      const live = new Map(current.map(entry => [entry.entry_id, entry]));
+      const seen = new Set<string>();
+      type ChangePreview = { kind: "added" | "updated"; version: number; key: string; path: string;
+        value: string; previous?: string; sources: { session: string; entry: string }[] };
+      const changes: ChangePreview[] = [];
+      const clip = (value: string, limit: number) => value.length > limit ? value.slice(0, limit) + "…" : value;
+      let id = version;
+      let after = current;
+      for (let depth = 0; id > 0 && depth < 8 && changes.length < 10; depth++) {
+        const row = this.db.prepare("SELECT parent_version FROM versions WHERE version_id=?").get(id);
+        if (typeof row?.parent_version !== "number") break;
+        const before = this.active(row.parent_version, masks);
+        const previous = new Map(before.map(entry => [entry.entry_id, entry]));
+        for (const entry of after) {
+          if (changes.length >= 10) break;
+          const liveEntry = live.get(entry.entry_id);
+          if (!liveEntry || seen.has(entry.entry_id) || digest(liveEntry) !== digest(entry)) continue;
+          const old = previous.get(entry.entry_id);
+          if (old && digest(old) === digest(entry)) continue;
+          seen.add(entry.entry_id);
+          changes.push({ kind: old ? "updated" : "added", version: id, key: entry.key, path: publishedMemoryPath(entry),
+            value: clip(entry.value, 1200), previous: old ? clip(old.value, 1200) : undefined,
+            sources: entry.evidence_refs.slice(0, 6).map(ref => ({
+              session: ref.session_id, entry: ref.entry_id,
+            })),
+          });
+        }
+        id = row.parent_version;
+        after = before;
+      }
+      return { version, revocations, changes };
+    }, false);
   }
 
   private materialize() {

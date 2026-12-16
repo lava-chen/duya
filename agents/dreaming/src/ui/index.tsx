@@ -3,10 +3,11 @@ import { createPortal } from "react-dom";
 import styles from "./published-files.module.css";
 import { ModelPicker, activateCatalogModel, catalogModelOptions } from "@duya/ui";
 import type { AgentUiPlugin, HostContext, HostModels, HostPluginSettingsSnapshot } from "@duya/ui";
-import { Button, Input, Select, Switch } from "@duya/ui/primitives";
+import { Button, Input, ListItemLabel, ListRow, ListSectionHeader, Select, Switch } from "@duya/ui/primitives";
 import { SettingsGroup, SettingsRow, SettingsSection } from "@duya/ui/settings";
 import { TabBar } from "@duya/ui/workspace";
 import { PublishedMemoryFiles } from "./published-files.js";
+import { DreamingOverview } from "./overview.js";
 import manifest from "../../duya-plugin.json";
 
 type Setup = { modelProfile: string; automatic: boolean; intervalHours: number; review: "manual"; destinations: Record<string, string> };
@@ -89,7 +90,7 @@ function DreamingSettings({ host }: { host: HostContext }) {
         }
         destinations = route.approvals;
       }
-      const next = await settings.save(state.revision, { ...state.value, reflection: { ...setup, modelProfile, destinations } });
+      const next = await settings.save(state.revision, { ...state.value, reflection: { ...state.value.reflection, ...setup, modelProfile, destinations } });
       setState(next); setSetup(parse(next.value.reflection)); setChosenRoute(undefined); setDestination(undefined); setSaved(true); setError("");
     } catch (cause) { setError(cause instanceof Error ? cause.message : t("保存失败。", "Could not save.")); }
     finally { setBusy(false); }
@@ -171,7 +172,8 @@ function MemoryWorkbench({ host }: { host: HostContext }) {
   const [source, setSource] = useState<{ scopeId: string; candidateId: string; label: string; text: string }>();
   const [scopes, setScopes] = useState<{ id: string; path?: string }[]>([]);
   const [scopeId, setScopeId] = useState("personal");
-  const [tab, setTab] = useState<"files" | "notes" | "review">("files");
+  const [tab, setTab] = useState<"overview" | "files" | "notes" | "review">("overview");
+  const [openPath, setOpenPath] = useState<string>();
   const [query, setQuery] = useState("");
   const [key, setKey] = useState("");
   const [value, setValue] = useState("");
@@ -184,7 +186,14 @@ function MemoryWorkbench({ host }: { host: HostContext }) {
     let live = true;
     const fail = () => { if (live) setError(t("无法读取记忆。", "Could not load memory.")); };
     void port("scopes").then(visible => {
-      if (live && Array.isArray(visible)) setScopes(visible);
+      if (live && Array.isArray(visible)) {
+        const available = visible as { id: string; path?: string }[];
+        setScopes(available);
+        if (scopeId !== "personal" && !available.some(scope => scope.id === scopeId)) {
+          setScopeId("personal"); setTab("overview"); setOpenPath(undefined);
+          setSource(undefined); setPending(undefined); setExclude(undefined);
+        }
+      }
     }, fail);
     if (tab === "notes") void port("list", { scopeId }).then(result => {
       if (live && Array.isArray(result)) setNotes(result as Note[]);
@@ -221,30 +230,55 @@ function MemoryWorkbench({ host }: { host: HostContext }) {
     } catch (cause) { setError(cause instanceof Error ? cause.message : t("操作失败。", "The operation failed.")); }
     finally { setBusy(false); }
   }
-  const scopeControls = <>
-    <SettingsGroup>
-      <SettingsRow title={t("记忆范围", "Memory scope")} control={<Select aria-label={t("记忆范围", "Memory scope")} value={scopeId}
-        disabled={busy} onChange={event => {
-          setNotes([]); setKey(""); setValue(""); setError(""); setPending(undefined); setReview(undefined); setSources([]); setSource(undefined); setHistory([]); setExclude(undefined);
-          if (event.currentTarget.value === "personal" && tab === "review") setTab("files");
-          setScopeId(event.currentTarget.value);
-        }}>
-        <option value="personal">{t("个人记忆", "Personal memory")}</option>
-        {scopes.filter(scope => scope.path).map(scope => <option key={scope.id} value={scope.id}>{scope.path}</option>)}
-      </Select>} />
-    </SettingsGroup>
-    <TabBar label={t("记忆视图", "Memory views")} selected={tab}
-      items={[{ id: "files", label: t("生成文件", "Generated files") },
-        { id: "notes", label: t("记忆条目", "Memory entries") },
-        ...scopeId === "personal" ? [] : [{ id: "review", label: t("审核与来源", "Review and sources") }]]}
-      onSelect={id => { if (id === "files" || id === "notes" || id === "review") setTab(id); }} />
-  </>;
-  return <main aria-label={t("记忆工作台", "Memory workbench")} style={{ maxWidth: 1000, margin: "0 auto", padding: 24 }}>
-    <SettingsSection title={t("记忆工作台", "Memory workbench")}>
-      {!port ? <SettingsGroup><SettingsRow title={t("请使用可信本机 Host", "Requires the trusted local Host")} /></SettingsGroup> : <>
-        {host.sidebar ? createPortal(<div className={styles.sidebarControls}>{scopeControls}</div>, host.sidebar.mount) : scopeControls}
-        {tab === "files" && <PublishedMemoryFiles key={scopeId} port={port} scopeId={scopeId}
-          revision={revision} sidebarMount={host.sidebar?.mount} zh={host.locale.toLowerCase().startsWith("zh")} />}
+  const views = [
+    { id: "overview", label: t("概览", "Overview"), icon: "hub" },
+    { id: "files", label: t("生成文件", "Generated files"), icon: "files" },
+    { id: "notes", label: t("记忆条目", "Memory entries"), icon: "archive" },
+    ...scopeId === "personal" ? [] : [{ id: "review", label: t("审核与来源", "Review and sources"), icon: "inspector" } as const],
+  ] as const;
+  const scopeLabel = t("记忆范围", "Memory scope");
+  const viewLabel = t("记忆视图", "Memory views");
+  const openFile = (path: string) => { setOpenPath(path); setTab("files"); };
+  const selectView = (id: typeof tab) => { setOpenPath(undefined); setTab(id); };
+  const scopePicker = <Select aria-label={scopeLabel} value={scopeId}
+    disabled={busy} onChange={event => {
+      setNotes([]); setKey(""); setValue(""); setError(""); setPending(undefined); setReview(undefined); setSources([]); setSource(undefined); setHistory([]); setExclude(undefined);
+      setOpenPath(undefined);
+      if (tab === "review") setTab("overview");
+      setScopeId(event.currentTarget.value);
+    }}>
+    <option value="personal">{t("个人记忆", "Personal memory")}</option>
+    {scopes.filter(scope => scope.path).map(scope => <option key={scope.id} value={scope.id}>{scope.path}</option>)}
+  </Select>;
+  const sidebar = host.sidebar && createPortal(<div className={styles.sidebarControls}>
+    <ListSectionHeader>{scopeLabel}</ListSectionHeader>
+    <div className={styles.scopePicker}>{scopePicker}</div>
+    <nav aria-label={viewLabel}>
+      {views.map(({ id, label, icon }) => <ListRow selected={tab === id} key={id}>
+        <button type="button" className={styles.railButton} aria-current={tab === id ? "page" : undefined} onClick={() => selectView(id)}>
+          <ListItemLabel icon={icon}>{label}</ListItemLabel>
+        </button>
+      </ListRow>)}
+    </nav>
+  </div>, host.sidebar.mount);
+  return <main aria-label={t("记忆工作台", "Memory workbench")} className={styles.workbench}>
+    {!port ? <SettingsSection title={t("记忆工作台", "Memory workbench")}>
+      <SettingsGroup><SettingsRow title={t("请使用可信本机 Host", "Requires the trusted local Host")} /></SettingsGroup>
+    </SettingsSection> : <>
+        {sidebar ?? <>
+          <SettingsGroup><SettingsRow title={scopeLabel} control={scopePicker} /></SettingsGroup>
+          <TabBar label={viewLabel} selected={tab} items={views}
+            onSelect={id => { if (id === "overview" || id === "files" || id === "notes" || id === "review") selectView(id); }} />
+        </>}
+        {(tab === "files" || tab === "overview") && <PublishedMemoryFiles key={scopeId} port={port} scopeId={scopeId}
+          revision={revision} sidebarMount={host.sidebar?.mount} zh={host.locale.toLowerCase().startsWith("zh")}
+          initialPath={openPath} onOpenFile={openFile}
+          overview={tab === "overview" ? <DreamingOverview key={scopeId} port={port} scopeId={scopeId}
+            revision={revision} locale={host.locale} openFile={openFile} openReview={() => selectView("review")}
+            chooseDirectory={host.bridge?.chooseDirectory}
+            onOnboardingChanged={() => setRevision(previous => previous + 1)}
+            openOnboardingReview={id => { setScopeId(id); selectView("review"); }}
+            openSettings={host.openPluginCenter ? () => host.openPluginCenter?.("plugins") : undefined} /> : undefined} />}
         {tab === "notes" && <SettingsSection title={t("已发布记忆", "Published memory")}>
         <SettingsGroup>
           <SettingsRow title={t("搜索记忆", "Search memory")} control={<Input aria-label={t("搜索记忆", "Search memory")}
@@ -271,7 +305,6 @@ function MemoryWorkbench({ host }: { host: HostContext }) {
         </SettingsSection>}
         {error && <p role="alert">{error}</p>}
       </>}
-    </SettingsSection>
     {tab === "review" && port && scopeId !== "personal" && <SettingsSection title={t("整理与审核", "Reflection and review")}>
       <SettingsGroup>
         <SettingsRow title={review?.status.running ? t("正在整理", "Reflecting") : t("整理状态", "Reflection status")}
