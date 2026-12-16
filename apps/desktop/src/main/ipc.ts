@@ -4,7 +4,8 @@ import { desktopModelCatalog, mountPersistedModelProfile } from "@duya/client/ho
 import { connectClient } from "@duya-ai/client-sdk";
 import { createMarketplaceService } from "@duya/plugin/node";
 import type { MarketplacePort, MarketplaceSkillsPort } from "@duya/plugin";
-import { dirname } from "node:path";
+import { lstatSync } from "node:fs";
+import { dirname, join } from "node:path";
 import { app, BrowserWindow, dialog, ipcMain, nativeTheme, shell, type IpcMainInvokeEvent } from "electron";
 import { ipc, type Theme } from "../shared/ipc-contract";
 import type { createKernelHost } from "./kernel-host";
@@ -12,6 +13,13 @@ import type { desktopRemoteMcp } from "./remote-mcp";
 import { runDesktopMenuAction } from "./menu-actions";
 import { desktopSkills } from "./skills";
 import { rendererUrl } from "./window";
+import { desktopCodingTitles } from "./coding-titles";
+import { desktopCodingArtifactActions } from "./coding-artifact-actions";
+import { desktopCodingPermissions } from "./coding-permissions";
+import { desktopCodingGit, desktopCodingOpenFolder } from "./coding-session-git";
+import { desktopCoordinatorGit } from "./coordinator-thread-git";
+import coordinatorManifest from "@duya/agent-coordinator/duya-plugin.json";
+import codingManifest from "@duya/agent-coding/duya-plugin.json";
 
 export function registerHostIpc(current: () => BrowserWindow | undefined, kernel: ReturnType<typeof createKernelHost>, remote: ReturnType<typeof desktopRemoteMcp>, services: ReturnType<typeof desktopPluginServices>): void {
   const handle = (channel: string, run: (...args: unknown[]) => unknown) => {
@@ -23,7 +31,6 @@ export function registerHostIpc(current: () => BrowserWindow | undefined, kernel
       return run(...args);
     });
   };
-  handle(ipc.pluginService, (id, operation, payload) => services.operation(id, operation, payload));
   handle(ipc.protectedSession, input => {
     if (!input || typeof input !== "object" || Array.isArray(input)) throw new Error("Invalid session request.");
     return services.createSession(input as CreateSessionInput);
@@ -59,17 +66,87 @@ export function registerHostIpc(current: () => BrowserWindow | undefined, kernel
   });
   let catalog: ReturnType<typeof desktopModelCatalog> | undefined;
   const localCatalog = () => catalog ??= desktopModelCatalog(kernel.localPluginDataDir());
+  // Cache mounted session model profiles per Kernel socket & config/provider stamps to skip redundant UDS registrations.
+  const mountedProfiles = new Map<string, {
+    socketPath: string;
+    socketIno: string;
+    modelsMtimeMs: number;
+    modelsSize: number;
+    providerMtimeMs: number;
+    providerSize: number;
+    providerSocketIno: string;
+  }>();
+  const fileStamp = (filePath: string) => {
+    try {
+      const stat = lstatSync(filePath);
+      return { mtimeMs: stat.mtimeMs, size: stat.size, ino: String(stat.ino) };
+    } catch {
+      return { mtimeMs: -1, size: -1, ino: "" };
+    }
+  };
+  const codingTitles = desktopCodingTitles({
+    dataDir: kernel.localPluginDataDir, socket: kernel.localSocketPath,
+    protocol: codingManifest.agent.protocol.id, catalog: localCatalog,
+  });
+  const codingPermissions = desktopCodingPermissions(kernel.localPluginDataDir);
+  const codingGit = desktopCodingGit(kernel.getEndpoint, codingManifest.agent.protocol.id, kernel.localPluginDataDir);
+  const codingOpenFolder = desktopCodingOpenFolder(kernel.getEndpoint, codingManifest.agent.protocol.id, kernel.localPluginDataDir, path => shell.openPath(path));
+  const codingArtifact = desktopCodingArtifactActions(kernel.getEndpoint, codingManifest.agent.protocol.id, kernel.localPluginDataDir,
+    path => shell.openPath(path), path => shell.showItemInFolder(path));
+  const coordinatorGit = desktopCoordinatorGit(kernel.getEndpoint, coordinatorManifest.agent.protocol.id);
+  handle(ipc.pluginService, (id, operation, payload) => {
+    if (id === coordinatorManifest.id && operation === "coordinator-thread-git") return coordinatorGit(payload);
+    if (id === codingManifest.id && typeof operation === "string") {
+      if (operation.startsWith("coding-title-")) return codingTitles(operation, payload);
+      if (operation.startsWith("coding-permissions-")) return codingPermissions(operation, payload);
+      if (operation === "coding-session-git") return codingGit(payload);
+      if (operation === "coding-artifact-local-action") return codingArtifact(payload);
+      if (operation === "coding-session-open-folder") return codingOpenFolder(payload);
+    }
+    return services.operation(id, operation, payload);
+  });
   handle(ipc.modelCatalog, force => localCatalog().list(force === true));
   handle(ipc.modelEnabled, (key, enabled) => {
     if (typeof key !== "string" || typeof enabled !== "boolean") throw new Error("Invalid model preference");
+    mountedProfiles.clear();
     return localCatalog().setEnabled(key, enabled);
   });
   handle(ipc.modelActivate, async (id) => {
     if (typeof id !== "string" || !/^[\w.-]{1,80}$/u.test(id) || id === "default") throw new Error("Invalid session model profile");
     const dataDir = kernel.localPluginDataDir();
-    const client = await connectClient(kernel.localSocketPath());
-    try { await mountPersistedModelProfile(client, dataDir, id); }
-    finally { client.close(); }
+    const socketPath = kernel.localSocketPath();
+    const modelsStamp = fileStamp(join(dataDir, "models.json"));
+    const providerStamp = fileStamp(join(dataDir, "model-provider.json"));
+    const providerSocketStamp = fileStamp(join(dataDir, "model-provider.sock"));
+    const socketStamp = fileStamp(socketPath);
+    const cached = mountedProfiles.get(id);
+    if (
+      cached &&
+      cached.socketPath === socketPath &&
+      cached.socketIno === socketStamp.ino &&
+      socketStamp.ino !== "" &&
+      cached.modelsMtimeMs === modelsStamp.mtimeMs &&
+      cached.modelsSize === modelsStamp.size &&
+      cached.providerMtimeMs === providerStamp.mtimeMs &&
+      cached.providerSize === providerStamp.size &&
+      cached.providerSocketIno === providerSocketStamp.ino &&
+      providerSocketStamp.ino !== ""
+    ) {
+      return;
+    }
+    const client = await connectClient(socketPath);
+    try {
+      await mountPersistedModelProfile(client, dataDir, id);
+      mountedProfiles.set(id, {
+        socketPath,
+        socketIno: socketStamp.ino,
+        modelsMtimeMs: modelsStamp.mtimeMs,
+        modelsSize: modelsStamp.size,
+        providerMtimeMs: providerStamp.mtimeMs,
+        providerSize: providerStamp.size,
+        providerSocketIno: providerSocketStamp.ino,
+      });
+    } finally { client.close(); }
   });
   handle(ipc.marketplaceList, () => localMarketplace().list());
   handle(ipc.marketplaceListSkills, (id, version, offset) => {
@@ -111,6 +188,7 @@ export function registerHostIpc(current: () => BrowserWindow | undefined, kernel
     return endpoint;
   });
   handle(ipc.restart, async () => {
+    mountedProfiles.clear();
     await services.stop();
     await remote.shutdown();
     try { return await kernel.restart(); }
