@@ -95,10 +95,14 @@ const VaultFileEventSchema = z.object({
 
 export const NotebookModelProfileIdSchema = z.string().regex(/^[a-zA-Z0-9_.-]{1,80}$/).refine(id => id !== "." && id !== "..");
 
+export const AuditModeSchema = z.enum(["ambient", "polish", "tighten", "clarify", "proofread"]);
+export type AuditMode = z.infer<typeof AuditModeSchema>;
+
 export const NeuralAuditEventSchema = z.object({
   type: z.literal("editor.audit"),
   request_id: z.string().uuid(),
   tier: z.enum(["fast", "slow"]),
+  mode: AuditModeSchema.optional(),
   model_profile: NotebookModelProfileIdSchema.optional(),
   doc_id: z.string().min(1).max(256),
   rev: z.number().int().nonnegative(),
@@ -107,6 +111,10 @@ export const NeuralAuditEventSchema = z.object({
   changed_text: z.string().max(120_000).optional(),
   removed_text: z.string().max(120_000).optional(),
   change_from: z.number().int().nonnegative().optional(),
+  selection: z.object({
+    from: z.number().int().nonnegative(),
+    to: z.number().int().positive(),
+  }).refine(s => s.to > s.from).optional(),
   line: z.number().int().positive(),
   line_end: z.number().int().positive().optional(),
   protected_terms: z.array(z.string().max(160)).max(120),

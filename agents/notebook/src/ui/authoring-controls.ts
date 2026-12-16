@@ -1,5 +1,5 @@
 import { Prec, StateEffect, StateField, type EditorState, type Text } from "@codemirror/state";
-import { EditorView, keymap, showTooltip, type Tooltip } from "@codemirror/view";
+import { EditorView, keymap, placeholder, showTooltip, type Tooltip } from "@codemirror/view";
 import { findMarkdownProtectedRanges, type TextSpan } from "../engine/doc-state-mirror.js";
 import { blockAt, editorBlocks } from "./editor-blocks.js";
 import { notebookBlockControls } from "./block-gutter.js";
@@ -14,27 +14,37 @@ function protectedText(doc: Text, from: number, to: number) {
   return spans.some(span => span.from < to && span.to > from);
 }
 
-const inserts = [
-  { id: "text", en: "Text", zh: "正文", marker: "Aa", insert: "" },
-  { id: "heading", en: "Heading", zh: "标题", marker: "H1", insert: "# " },
-  { id: "heading2", en: "Heading 2", zh: "二级标题", marker: "H2", insert: "## " },
-  { id: "heading3", en: "Heading 3", zh: "三级标题", marker: "H3", insert: "### " },
-  { id: "bullet", en: "Bulleted list", zh: "无序列表", marker: "•", insert: "- " },
-  { id: "number", en: "Numbered list", zh: "编号列表", marker: "1.", insert: "1. " },
-  { id: "todo", en: "To-do list", zh: "待办清单", marker: "☐", insert: "- [ ] " },
-  { id: "quote", en: "Quote", zh: "引用", marker: "❝", insert: "> " },
-  { id: "divider", en: "Divider", zh: "分隔线", marker: "—", insert: "***" },
-  { id: "table", en: "Table", zh: "表格", marker: "▦", insert: "|   |   |\n| --- | --- |\n|   |   |", cursor: 2 },
-  { id: "code", en: "Code block", zh: "代码块", marker: "</>", insert: "```\n\n```", cursor: 4 },
-  { id: "math", en: "Math block", zh: "公式块", marker: "∑", insert: "$$\n\n$$", cursor: 3 },
-  { id: "mermaid", en: "Mermaid diagram", zh: "Mermaid 图", marker: "◇", insert: "```mermaid\nflowchart TD\n\n```", cursor: 24 },
-] as const;
+const inserts: ReadonlyArray<{
+  readonly id: string;
+  readonly en: string;
+  readonly zh: string;
+  readonly marker: string;
+  readonly insert: string;
+  readonly cursor?: number;
+  readonly keywords?: readonly string[];
+}> = [
+  { id: "text", en: "Text", zh: "正文", marker: "Aa", insert: "", keywords: ["p", "paragraph"] },
+  { id: "heading", en: "Heading", zh: "标题", marker: "H1", insert: "# ", keywords: ["h1"] },
+  { id: "heading2", en: "Heading 2", zh: "二级标题", marker: "H2", insert: "## ", keywords: ["h2"] },
+  { id: "heading3", en: "Heading 3", zh: "三级标题", marker: "H3", insert: "### ", keywords: ["h3"] },
+  { id: "bullet", en: "Bulleted list", zh: "无序列表", marker: "•", insert: "- ", keywords: ["ul", "list"] },
+  { id: "number", en: "Numbered list", zh: "编号列表", marker: "1.", insert: "1. ", keywords: ["ol", "list"] },
+  { id: "todo", en: "To-do list", zh: "待办清单", marker: "☐", insert: "- [ ] ", keywords: ["task", "checkbox"] },
+  { id: "quote", en: "Quote", zh: "引用", marker: "❝", insert: "> ", keywords: ["bq", "blockquote"] },
+  { id: "divider", en: "Divider", zh: "分隔线", marker: "—", insert: "***", keywords: ["hr", "line"] },
+  { id: "table", en: "Table", zh: "表格", marker: "▦", insert: "|   |   |\n| --- | --- |\n|   |   |", cursor: 2, keywords: ["grid"] },
+  { id: "code", en: "Code block", zh: "代码块", marker: "</>", insert: "```\n\n```", cursor: 4, keywords: ["fence"] },
+  { id: "math", en: "Math block", zh: "公式块", marker: "∑", insert: "$$\n\n$$", cursor: 3, keywords: ["latex", "formula"] },
+  { id: "mermaid", en: "Mermaid diagram", zh: "Mermaid 图", marker: "◇", insert: "```mermaid\nflowchart TD\n\n```", cursor: 24, keywords: ["diagram", "flowchart"] },
+  { id: "ai", en: "AI draft prompt", zh: "AI 起草指令", marker: "✦", insert: "//ai ", keywords: ["ai", "draft", "prompt", "write"] },
+];
 
 type Insert = typeof inserts[number];
 type Menu = { from: number; to: number; choices: readonly Insert[]; selected: number; after?: boolean; prefix?: string; suffix?: string };
 const openInsert = StateEffect.define<Menu>();
 const dismiss = StateEffect.define<true>();
 const chooseIndex = StateEffect.define<number>();
+export const refreshAuthoringControls = StateEffect.define<true>();
 
 function slashMenu(state: EditorState, selected = 0): Menu | null {
   const cursor = state.selection.main;
@@ -44,7 +54,8 @@ function slashMenu(state: EditorState, selected = 0): Menu | null {
   const match = /^\/([\p{L}\p{N}-]{0,24})$/u.exec(line.text);
   if (!match || protectedText(state.doc, line.from, line.to)) return null;
   const query = match[1].toLowerCase();
-  const choices = inserts.filter(item => [item.id, item.en, item.zh].some(text => text.toLowerCase().includes(query)));
+  const choices = inserts.filter(item =>
+    [item.id, item.en, item.zh, ...(item.keywords ?? [])].some(text => text.toLowerCase().includes(query)));
   return choices.length ? { from: line.from, to: line.to, choices, selected: Math.max(0, Math.min(selected, choices.length - 1)) } : null;
 }
 
@@ -57,14 +68,113 @@ function addBlock(view: EditorView, item: Insert, menu: Menu) {
   view.focus();
 }
 
-const formats = [
-  { en: "Bold", zh: "加粗", marker: "B", wrap: "**" },
-  { en: "Italic", zh: "斜体", marker: "I", wrap: "*" },
-  { en: "Inline code", zh: "行内代码", marker: "</>", wrap: "`" },
-  { en: "Inline math", zh: "行内公式", marker: "ƒ", wrap: "$" },
-] as const;
+const formats: ReadonlyArray<
+  | { readonly id: string; readonly en: string; readonly zh: string; readonly marker: string; readonly wrap: string }
+  | { readonly id: "link"; readonly en: string; readonly zh: string; readonly marker: string }
+> = [
+  { id: "bold", en: "Bold", zh: "加粗", marker: "B", wrap: "**" },
+  { id: "italic", en: "Italic", zh: "斜体", marker: "I", wrap: "*" },
+  { id: "strike", en: "Strikethrough", zh: "删除线", marker: "S", wrap: "~~" },
+  { id: "code", en: "Inline code", zh: "行内代码", marker: "</>", wrap: "`" },
+  { id: "math", en: "Inline math", zh: "行内公式", marker: "ƒ", wrap: "$" },
+  { id: "link", en: "Link", zh: "链接", marker: "↗" },
+];
 
-export function notebookAuthoringControls(zh: boolean) {
+function hasSurroundingWrap(doc: Text, from: number, to: number, wrap: string): boolean {
+  const len = wrap.length;
+  if (from < len || to + len > doc.length) return false;
+  if (doc.sliceString(from - len, from) !== wrap || doc.sliceString(to, to + len) !== wrap) return false;
+  if (wrap === "*") {
+    // Avoid mistaking bold `**` markers for italic `*` unless `***` is active.
+    const leftDouble = from >= 2 && doc.sliceString(from - 2, from) === "**" &&
+      (from < 3 || doc.sliceString(from - 3, from) !== "***");
+    const rightDouble = to + 2 <= doc.length && doc.sliceString(to, to + 2) === "**" &&
+      (to + 3 > doc.length || doc.sliceString(to, to + 3) !== "***");
+    if (leftDouble && rightDouble) return false;
+  }
+  return true;
+}
+
+function toggleInlineFormat(view: EditorView, wrap: string): boolean {
+  const { state } = view;
+  if (state.readOnly || view.compositionStarted || state.selection.ranges.length !== 1) return false;
+  const { from, to } = state.selection.main;
+  const { doc } = state;
+  if (doc.lineAt(from).number !== doc.lineAt(to).number) return false;
+
+  if (hasSurroundingWrap(doc, from, to, wrap)) {
+    const len = wrap.length;
+    view.dispatch({
+      changes: [{ from: from - len, to: from, insert: "" }, { from: to, to: to + len, insert: "" }],
+      selection: { anchor: from - len, head: to - len },
+      userEvent: "input",
+    });
+    return true;
+  }
+
+  if (from === to) {
+    if (protectedText(doc, from, from)) return false;
+    view.dispatch({
+      changes: { from, to, insert: wrap + wrap },
+      selection: { anchor: from + wrap.length },
+      userEvent: "input",
+    });
+    return true;
+  }
+
+  if (protectedText(doc, from, to)) return false;
+  const selected = state.sliceDoc(from, to);
+  if (selected.length > wrap.length * 2 && selected.startsWith(wrap) && selected.endsWith(wrap) &&
+      (wrap !== "*" || !selected.startsWith("**") || selected.startsWith("***"))) {
+    const unwrapped = selected.slice(wrap.length, -wrap.length);
+    view.dispatch({
+      changes: { from, to, insert: unwrapped },
+      selection: { anchor: from, head: from + unwrapped.length },
+      userEvent: "input",
+    });
+    return true;
+  }
+
+  const insert = wrap + selected + wrap;
+  view.dispatch({
+    changes: { from, to, insert },
+    selection: { anchor: from + wrap.length, head: to + wrap.length },
+    userEvent: "input",
+  });
+  return true;
+}
+
+function insertMarkdownLink(view: EditorView): boolean {
+  const { state } = view;
+  if (state.readOnly || view.compositionStarted || state.selection.ranges.length !== 1) return false;
+  const { from, to } = state.selection.main;
+  const { doc } = state;
+  if (doc.lineAt(from).number !== doc.lineAt(to).number || protectedText(doc, from, to)) return false;
+  const selected = state.sliceDoc(from, to);
+  if (selected.includes("[") || selected.includes("]")) return false;
+  if (from === to) {
+    view.dispatch({
+      changes: { from, to, insert: "[](url)" },
+      selection: { anchor: from + 1 },
+      userEvent: "input",
+    });
+    return true;
+  }
+  const insert = `[${selected}](url)`;
+  view.dispatch({
+    changes: { from, to, insert },
+    selection: { anchor: from + selected.length + 3, head: from + selected.length + 6 },
+    userEvent: "input",
+  });
+  return true;
+}
+
+export interface AuthoringAiActions {
+  ready(): boolean;
+  run(mode: "polish" | "tighten", from: number, to: number): void;
+}
+
+export function notebookAuthoringControls(zh: boolean, options?: { ai?: AuthoringAiActions }) {
   const menuState = StateField.define<Menu | null>({
     create: () => null,
     update(previous, tr) {
@@ -108,8 +218,10 @@ export function notebookAuthoringControls(zh: boolean) {
             rows.className = styles.menuRows;
             let lastGroup = "";
             menu.choices.forEach((item, i) => {
-              const group = ["code", "math", "mermaid"].includes(item.id)
-                ? (zh ? "代码与公式" : "Code & math") : (zh ? "基本区块" : "Basic blocks");
+              const group = item.id === "ai"
+                ? (zh ? "AI 写作" : "AI writing")
+                : ["code", "math", "mermaid"].includes(item.id)
+                  ? (zh ? "代码与公式" : "Code & math") : (zh ? "基本区块" : "Basic blocks");
               if (lastGroup !== group) {
                 const heading = doc.createElement("div");
                 heading.className = styles.menuLabel;
@@ -126,7 +238,7 @@ export function notebookAuthoringControls(zh: boolean) {
               icon.textContent = item.marker;
               icon.setAttribute("aria-hidden", "true");
               button.append(icon, zh ? item.zh : item.en);
-              const shortcut = ({ heading: "#", heading2: "##", heading3: "###", bullet: "-", number: "1.", todo: "- [ ]", quote: ">", divider: "***", table: "| |", code: "```", math: "$$" } as Record<string, string>)[item.id];
+              const shortcut = ({ heading: "#", heading2: "##", heading3: "###", bullet: "-", number: "1.", todo: "- [ ]", quote: ">", divider: "***", table: "| |", code: "```", math: "$$", ai: "//ai" } as Record<string, string>)[item.id];
               if (shortcut) {
                 const hint = doc.createElement("kbd");
                 hint.textContent = shortcut;
@@ -153,13 +265,18 @@ export function notebookAuthoringControls(zh: boolean) {
             dom.append(rows, footer);
             return { dom, mount() {
               const row = dom.querySelector<HTMLElement>('[data-selected="true"]');
-              if (row) rows.scrollTop = Math.max(0, row.offsetTop - rows.offsetTop + row.offsetHeight - rows.clientHeight);
+              if (!row) return;
+              const rowTop = row.offsetTop - rows.offsetTop;
+              const rowBottom = rowTop + row.offsetHeight;
+              if (rowTop < rows.scrollTop) rows.scrollTop = rowTop;
+              else if (rowBottom > rows.scrollTop + rows.clientHeight) rows.scrollTop = rowBottom - rows.clientHeight;
             } };
           },
         };
       }
       if (tr.state.field(selectedBlock)) return null;
-      if (!tr.docChanged && !tr.selection) return previous && !tr.startState.field(menuState) ? previous : null;
+      const forceRefresh = tr.effects.some(effect => effect.is(refreshAuthoringControls));
+      if (!forceRefresh && !tr.docChanged && !tr.selection) return previous && !tr.startState.field(menuState) ? previous : null;
       const selection = tr.state.selection.main;
       const { from, to } = selection;
       if (from === to || tr.state.selection.ranges.length !== 1 ||
@@ -167,6 +284,11 @@ export function notebookAuthoringControls(zh: boolean) {
           protectedText(tr.state.doc, from, to)) return null;
       const selected = tr.state.sliceDoc(from, to);
       if (!selected || selected !== selected.trim()) return null;
+      const applicable = formats.filter(item => "wrap" in item
+        ? !selected.includes(item.wrap[0])
+        : !selected.includes("[") && !selected.includes("]"));
+      const showAi = Boolean(options?.ai?.ready() && selected.length >= 4);
+      if (!applicable.length && !showAi) return null;
       return {
         pos: from, end: to, above: true,
         create(view) {
@@ -174,8 +296,7 @@ export function notebookAuthoringControls(zh: boolean) {
           dom.className = styles.formatBar;
           dom.setAttribute("role", "group");
           dom.setAttribute("aria-label", zh ? "文字格式" : "Text formatting");
-          for (const item of formats) {
-            if (selected.includes(item.wrap[0])) continue;
+          for (const item of applicable) {
             const button = view.dom.ownerDocument.createElement("button");
             button.type = "button";
             button.textContent = item.marker;
@@ -185,11 +306,37 @@ export function notebookAuthoringControls(zh: boolean) {
             button.onclick = () => {
               const current = view.state.selection.main;
               if (current.from !== from || current.to !== to || view.state.sliceDoc(from, to) !== selected) return;
-              const insert = item.wrap + selected + item.wrap;
-              view.dispatch({ changes: { from, to, insert }, selection: { anchor: from + insert.length }, userEvent: "input" });
+              if ("wrap" in item) toggleInlineFormat(view, item.wrap);
+              else insertMarkdownLink(view);
               view.focus();
             };
             dom.append(button);
+          }
+          if (showAi && options?.ai) {
+            if (applicable.length) {
+              const sep = view.dom.ownerDocument.createElement("span");
+              sep.className = styles.formatSep;
+              sep.setAttribute("aria-hidden", "true");
+              dom.append(sep);
+            }
+            for (const [mode, label] of [
+              ["polish", zh ? "润色" : "Polish"],
+              ["tighten", zh ? "精简" : "Tighten"],
+            ] as const) {
+              const button = view.dom.ownerDocument.createElement("button");
+              button.type = "button";
+              button.className = styles.formatAiBtn;
+              button.textContent = label;
+              button.setAttribute("aria-label", label);
+              button.onmousedown = event => event.preventDefault();
+              button.onclick = () => {
+                const current = view.state.selection.main;
+                if (current.from !== from || current.to !== to || view.state.sliceDoc(from, to) !== selected) return;
+                options.ai?.run(mode, from, to);
+                view.focus();
+              };
+              dom.append(button);
+            }
           }
           return { dom };
         },
@@ -221,6 +368,7 @@ export function notebookAuthoringControls(zh: boolean) {
 
   return [
     menuState, blockControls, tooltipState,
+    placeholder(zh ? "开始写作，输入 / 插入区块…" : "Start writing, or type / to insert a block…"),
     EditorView.editorAttributes.of({ class: styles.authoring }),
     EditorView.contentAttributes.of({
       "aria-label": zh ? "笔记正文" : "Note content",
@@ -230,6 +378,11 @@ export function notebookAuthoringControls(zh: boolean) {
       { key: "ArrowDown", run: view => move(view, 1) },
       { key: "ArrowUp", run: view => move(view, -1) },
       { key: "Mod-Shift-Enter", run: view => openBlockMenu(view, view.state.selection.main.head) },
+      { key: "Mod-b", run: view => toggleInlineFormat(view, "**") },
+      { key: "Mod-i", run: view => toggleInlineFormat(view, "*") },
+      { key: "Mod-Shift-x", run: view => toggleInlineFormat(view, "~~") },
+      { key: "Mod-`", run: view => toggleInlineFormat(view, "`") },
+      { key: "Mod-k", run: view => insertMarkdownLink(view) },
       { key: "Escape", run(view) {
         if (view.compositionStarted) return false;
         if (!view.state.field(menuState)) return false;

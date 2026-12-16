@@ -107,4 +107,39 @@ describe("Notebook writing controls", () => {
     view.dispatch({ selection: { anchor: 5, head: 10 } });
     expect(within(view.dom).queryByRole("group", { name: "文字格式" })).toBeNull();
   });
+
+  it("toggles bold, italic, strikethrough, and link with keyboard shortcuts and unwraps cleanly", () => {
+    const view = open("hello world");
+    view.dispatch({ selection: { anchor: 0, head: 5 } });
+    fireEvent.keyDown(view.contentDOM, { key: "b", ctrlKey: true });
+    expect(view.state.doc.toString()).toBe("**hello** world");
+    fireEvent.keyDown(view.contentDOM, { key: "b", ctrlKey: true });
+    expect(view.state.doc.toString()).toBe("hello world");
+
+    fireEvent.keyDown(view.contentDOM, { key: "i", ctrlKey: true });
+    expect(view.state.doc.toString()).toBe("*hello* world");
+    fireEvent.keyDown(view.contentDOM, { key: "i", ctrlKey: true });
+    expect(view.state.doc.toString()).toBe("hello world");
+
+    fireEvent.keyDown(view.contentDOM, { key: "x", ctrlKey: true, shiftKey: true });
+    expect(view.state.doc.toString()).toBe("~~hello~~ world");
+    fireEvent.keyDown(view.contentDOM, { key: "x", ctrlKey: true, shiftKey: true });
+    expect(view.state.doc.toString()).toBe("hello world");
+
+    fireEvent.keyDown(view.contentDOM, { key: "k", ctrlKey: true });
+    expect(view.state.doc.toString()).toBe("[hello](url) world");
+    expect(view.state.sliceDoc(view.state.selection.main.from, view.state.selection.main.to)).toBe("url");
+  });
+
+  it("matches slash menu items by keyword aliases and hides empty format bars", () => {
+    const view = open();
+    view.dispatch({ changes: { from: 0, insert: "/h2" }, selection: { anchor: 3 }, userEvent: "input.type" });
+    expect(within(view.dom).getByRole("button", { name: "二级标题" })).toBeTruthy();
+
+    view.dispatch({ changes: { from: 0, to: 3, insert: "/task" }, selection: { anchor: 5 }, userEvent: "input.type" });
+    expect(within(view.dom).getByRole("button", { name: "待办清单" })).toBeTruthy();
+
+    view.dispatch({ changes: { from: 0, to: 5, insert: "*~`$[" }, selection: { anchor: 0, head: 5 } });
+    expect(within(view.dom).queryByRole("group", { name: "文字格式" })).toBeNull();
+  });
 });

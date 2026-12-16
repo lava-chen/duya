@@ -484,3 +484,234 @@ it("switches models from plugin settings and grants only the selected profiles",
   })));
   expect(saveModel).not.toHaveBeenCalled();
 });
+
+it("supports in-note find & replace, Ctrl+E reading toggle, live theme reconfiguration, and word count footer", async () => {
+  localStorage.clear();
+  const host = createMockHost();
+  const { container, rerender, unmount } = render(<NotebookView host={host} />);
+  const view = () => EditorView.findFromDOM(container.querySelector(".cm-editor") as HTMLElement)!;
+  act(() => {
+    view().dispatch({
+      changes: { from: 0, to: view().state.doc.length, insert: "---\ntitle: Test\n---\n\n***\n\n```ts\nconst n = 1;\n```\n\n- [ ] todo item\n\nalpha beta alpha" },
+      selection: { anchor: 0 },
+    });
+  });
+
+  // Live preview renders HR and interactive task checkbox
+  expect(container.querySelector(".cm-live-hr")).toBeTruthy();
+  expect(screen.getByText(/词/)).toBeTruthy();
+  const checkbox = await screen.findByRole("checkbox", { name: "切换待办状态" });
+  fireEvent.mouseDown(checkbox);
+  expect(view().state.doc.toString()).toContain("- [x] todo item");
+
+  // Ctrl+F / Ctrl+H find and replace
+  fireEvent.keyDown(view().contentDOM, { key: "h", ctrlKey: true });
+  const findInput = await screen.findByRole("textbox", { name: "查找内容" });
+  fireEvent.change(findInput, { target: { value: "alpha" } });
+  expect(screen.getByText("1 / 2")).toBeTruthy();
+  const replaceInput = screen.getByRole("textbox", { name: "替换为" });
+  fireEvent.change(replaceInput, { target: { value: "omega" } });
+  fireEvent.click(screen.getByRole("button", { name: "全部替换" }));
+  expect(view().state.doc.toString()).toContain("omega beta omega");
+  fireEvent.keyDown(findInput, { key: "Escape" });
+  expect(screen.queryByRole("search", { name: "在笔记中查找与替换" })).toBeNull();
+
+  // Ctrl+E toggles reading view and theme switch preserves undo history
+  fireEvent.keyDown(view().contentDOM, { key: "e", ctrlKey: true });
+  expect(screen.getByRole("button", { name: "编辑" }).getAttribute("aria-pressed")).toBe("true");
+  fireEvent.keyDown(container.firstElementChild!, { key: "e", ctrlKey: true });
+  expect(screen.getByRole("button", { name: "阅读预览" }).getAttribute("aria-pressed")).toBe("false");
+
+  rerender(<NotebookView host={{ ...host, theme: "dark" }} />);
+  await act(async () => { expect(undo(view())).toBe(true); });
+  expect(view().state.doc.toString()).toContain("alpha beta alpha");
+  unmount();
+});
+
+it("lists inline rewrites in the margin notes rail with jump-to-line and dismiss-all", async () => {
+  localStorage.clear();
+  const requests: NeuralAuditEvent[] = [];
+  let notify = () => {};
+  let results: NeuralAuditResult[] = [];
+  const host = createMockHost();
+  const { container, unmount } = render(<NotebookView host={{ ...host, canCreateLocalSessions: true, sessions: {
+    withPresentation: () => ({
+      listSessionSummaries: async () => [], createSession: async () => ({ actor_id: "notebook" }),
+      openSession: async () => ({ close: async () => {}, send: async (value: NeuralAuditEvent) => {
+        if (value.type === "editor.audit") requests.push(value);
+      }, store: { getSnapshot: () => ({ auditResults: results }),
+        subscribe: (callback: () => void) => { notify = callback; return () => {}; },
+      } }),
+    }),
+  } as unknown as HostContext["sessions"] }} />);
+  try {
+    await waitFor(() => expect(screen.getByRole("button", { name: "页边建议" })).toBeTruthy());
+    const view = EditorView.findFromDOM(container.querySelector(".cm-editor") as HTMLElement)!;
+    const line1 = "第一段句子需要改进。";
+    const line3 = "//ai 补充例子";
+    await act(async () => {
+      view.dispatch({ changes: { from: 0, to: view.state.doc.length, insert: `${line1}\n\n${line3}` }, selection: { anchor: line1.length + 2 } });
+    });
+    fireEvent.click(screen.getByRole("button", { name: "页边建议" }));
+    fireEvent.click(screen.getByRole("button", { name: "检查全文" }));
+    await waitFor(() => expect(requests).toHaveLength(1));
+    const event = requests[0];
+    await act(async () => {
+      results = [{
+        request_id: event.request_id,
+        suggestions: [
+          {
+            suggestion_id: "s1", doc_id: event.doc_id, base_rev: event.rev, block_id: "line-1",
+            line_number: 1, anchor: line1, title: line1, note: "这段可以更简练。", category: "expression",
+            patch: { patch_id: "p1", doc_id: event.doc_id, base_rev: event.rev, block_id: "line-1",
+              tier: "L2_MARGIN", edits: [{ from_offset: 0, to_offset: line1.length, expected_text: line1, replacement: "第一段更精炼。", category: "expression" }] },
+          },
+          {
+            suggestion_id: "s2", doc_id: event.doc_id, base_rev: event.rev, block_id: "line-3",
+            line_number: 3, anchor: line3, title: "补充例子", note: "可以加一个具体例子。", category: "inline_draft",
+            draft: "例如在降水预报场景中验证误差分布。",
+          },
+        ],
+      }];
+      notify();
+    });
+    const margin = await screen.findByRole("complementary", { name: "页边建议" });
+    expect(within(margin).getByText("行内改写")).toBeTruthy();
+    expect(within(margin).getByText("补充例子")).toBeTruthy();
+    expect(within(margin).getByRole("button", { name: "定位到第 1 行" })).toBeTruthy();
+    fireEvent.click(within(margin).getByRole("button", { name: "全部忽略" }));
+    expect(within(margin).queryByText("行内改写")).toBeNull();
+    expect(within(margin).queryByText("补充例子")).toBeNull();
+  } finally {
+    unmount();
+  }
+});
+
+it("triggers inline_draft immediately on Enter for //ai directives and replaces via inline draft preview", async () => {
+  localStorage.clear();
+  const requests: NeuralAuditEvent[] = [];
+  let notify = () => {};
+  let results: NeuralAuditResult[] = [];
+  const host = createMockHost();
+  const { container, unmount } = render(<NotebookView host={{ ...host, canCreateLocalSessions: true, sessions: {
+    withPresentation: () => ({
+      listSessionSummaries: async () => [], createSession: async () => ({ actor_id: "notebook" }),
+      openSession: async () => ({ close: async () => {}, send: async (value: NeuralAuditEvent) => {
+        if (value.type === "editor.audit") requests.push(value);
+      }, store: { getSnapshot: () => ({ auditResults: results }),
+        subscribe: (callback: () => void) => { notify = callback; return () => {}; },
+      } }),
+    }),
+  } as unknown as HostContext["sessions"] }} />);
+  try {
+    await waitFor(() => expect(screen.getByRole("button", { name: "页边建议" })).toBeTruthy());
+    const view = EditorView.findFromDOM(container.querySelector(".cm-editor") as HTMLElement)!;
+    const directive = "//ai 总结核心结论";
+    await typeAndEnter(view, directive);
+    await waitFor(() => expect(requests).toHaveLength(1), { timeout: 2000 });
+    expect(requests[0].tier).toBe("slow");
+    const event = requests[0];
+    await act(async () => {
+      results = [{
+        request_id: event.request_id,
+        suggestions: [{
+          suggestion_id: "draft-1", doc_id: event.doc_id, base_rev: event.rev, block_id: "line-1",
+          line_number: 1, anchor: directive, title: "生成结论", note: "按指令起草", category: "inline_draft",
+          draft: "综上，增量缓存与局部校验降低了整体延迟。",
+        }],
+      }];
+      notify();
+    });
+    const card = await screen.findByRole("group", { name: "AI 草稿预览" });
+    expect(card).toHaveTextContent("综上，增量缓存与局部校验降低了整体延迟。");
+    fireEvent.click(within(card).getByRole("button", { name: "替换指令" }));
+    expect(view.state.doc.toString()).toBe("综上，增量缓存与局部校验降低了整体延迟。\n");
+  } finally {
+    unmount();
+  }
+});
+
+it("runs selection tighten from format bar, accepts via Alt+Enter, protects terms, and supports margin polish/retry", async () => {
+  localStorage.clear();
+  const requests: NeuralAuditEvent[] = [];
+  let notify = () => {};
+  let results: NeuralAuditResult[] = [];
+  const host = createMockHost();
+  const { container, unmount } = render(<NotebookView host={{ ...host, canCreateLocalSessions: true, sessions: {
+    withPresentation: () => ({
+      listSessionSummaries: async () => [], createSession: async () => ({ actor_id: "notebook" }),
+      openSession: async () => ({ close: async () => {}, send: async (value: NeuralAuditEvent) => {
+        if (value.type === "editor.audit") requests.push(value);
+      }, store: { getSnapshot: () => ({ auditResults: results }),
+        subscribe: (callback: () => void) => { notify = callback; return () => {}; },
+      } }),
+    }),
+  } as unknown as HostContext["sessions"] }} />);
+  try {
+    await waitFor(() => expect(screen.getByRole("button", { name: "页边建议" })).toBeTruthy());
+    const view = EditorView.findFromDOM(container.querySelector(".cm-editor") as HTMLElement)!;
+    const text = "这个设计可以进一步精简多余步骤。";
+    await act(async () => {
+      view.dispatch({ changes: { from: 0, to: view.state.doc.length, insert: text }, selection: { anchor: 4, head: 15 } });
+    });
+    const tightenBtn = await screen.findByRole("button", { name: "精简" });
+    fireEvent.click(tightenBtn);
+    await waitFor(() => expect(requests).toHaveLength(1));
+    expect(requests[0]).toMatchObject({ tier: "fast", mode: "tighten", selection: { from: 4, to: 15 } });
+    const req1 = requests[0];
+    await act(async () => {
+      results = [{
+        request_id: req1.request_id,
+        suggestions: [{
+          suggestion_id: "sel-1", doc_id: req1.doc_id, base_rev: req1.rev, block_id: "line-1",
+          line_number: 1, anchor: text, title: "可以进一步精简多余步骤", note: "去掉重复修饰", category: "expression",
+          patch: { patch_id: "p-sel-1", doc_id: req1.doc_id, base_rev: req1.rev, block_id: "line-1", tier: "L2_MARGIN",
+            edits: [{ from_offset: 4, to_offset: 15, expected_text: "可以进一步精简多余步骤", replacement: "能省去多余步骤", category: "expression" }] },
+        }],
+      }];
+      notify();
+    });
+    const inline = await screen.findByRole("group", { name: "行内改写建议" });
+    expect(inline).toHaveTextContent("去掉重复修饰");
+    fireEvent.keyDown(view.contentDOM, { key: "Enter", altKey: true });
+    expect(view.state.doc.toString()).toBe("这个设计能省去多余步骤。");
+
+    // Protect term from inline card and test margin polish + retry recovery
+    fireEvent.click(screen.getByRole("button", { name: "页边建议" }));
+    fireEvent.click(screen.getByRole("button", { name: "润色当前段" }));
+    await waitFor(() => expect(requests).toHaveLength(2));
+    expect(requests[1]).toMatchObject({ tier: "fast", mode: "polish" });
+    const req2 = requests[1];
+    await act(async () => {
+      results = [{
+        request_id: req2.request_id,
+        suggestions: [{
+          suggestion_id: "p-protect", doc_id: req2.doc_id, base_rev: req2.rev, block_id: "line-1",
+          line_number: 1, anchor: view.state.doc.toString(), title: "多余步骤", note: "更换词组", category: "expression",
+          patch: { patch_id: "p-prot", doc_id: req2.doc_id, base_rev: req2.rev, block_id: "line-1", tier: "L2_MARGIN",
+            edits: [{ from_offset: 7, to_offset: 11, expected_text: "多余步骤", replacement: "繁琐环节", category: "expression" }] },
+        }],
+      }];
+      notify();
+    });
+    const protectCard = await screen.findByRole("group", { name: "行内改写建议" });
+    fireEvent.click(within(protectCard).getByRole("button", { name: "保护此词" }));
+    expect(screen.queryByRole("group", { name: "行内改写建议" })).toBeNull();
+    expect(JSON.parse(localStorage.getItem("duya.notebook.memory.v1") ?? "{}").protected_terms).toContain("多余步骤");
+
+    // Simulate unavailable model and recover via Retry
+    fireEvent.click(screen.getByRole("button", { name: "润色当前段" }));
+    await waitFor(() => expect(requests).toHaveLength(3));
+    const req3 = requests[2];
+    await act(async () => {
+      results = [{ request_id: req3.request_id, suggestions: [], unavailable: true }];
+      notify();
+    });
+    const retryBtn = await screen.findByRole("button", { name: "重试" });
+    fireEvent.click(retryBtn);
+    expect(screen.queryByRole("button", { name: "重试" })).toBeNull();
+    expect(screen.getByText("就绪")).toBeTruthy();
+  } finally {
+    unmount();
+  }
+});

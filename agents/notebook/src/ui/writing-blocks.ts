@@ -76,13 +76,17 @@ function insertParagraphBreak(view: EditorView, soft: boolean): boolean {
   const { state } = view;
   const { main, ranges } = state.selection;
   if (view.compositionStarted || state.readOnly || ranges.length !== 1 || !main.empty || state.doc.length > 120_000) return false;
-  const source = state.doc.toString();
-  const node = markdown.parse(source).resolveInner(main.head, -1);
-  let block = node;
+  // Reuse CodeMirror's incremental syntax tree through the cursor before falling back to a full parse.
+  const through = Math.min(state.doc.length, main.head + 1);
+  const liveTree = syntaxTree(state);
+  const tree = (liveTree.type.name === "Document" && (liveTree.length >= through ? liveTree : ensureSyntaxTree(state, through, 5)))
+    || markdown.parse(state.doc.toString());
+  let block = tree.resolveInner(main.head, -1);
   while (block.parent && block.parent.name !== "Document") block = block.parent;
   if (block.name !== "Paragraph") return false;
-  if (findMarkdownProtectedRanges(source).some(range =>
-    range.from < main.head && main.head < range.to)) return false;
+  const source = state.doc.toString();
+  if ((source.includes("$") || source.includes("`") || source.includes("[") || source.includes("---")) &&
+      findMarkdownProtectedRanges(source).some(range => range.from < main.head && main.head < range.to)) return false;
   view.dispatch({
     changes: { from: main.head, insert: soft ? "\n" : "\n\n" },
     selection: { anchor: main.head + (soft ? 1 : 2) },

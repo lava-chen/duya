@@ -52,6 +52,8 @@ export function DocumentOutline({ headings, active, jump, zh }: {
   const marks = Math.min(10, headings.length);
   const activeIndex = Math.max(0, headings.findIndex(heading => heading.line === active));
   const activeMark = Math.floor(activeIndex * marks / headings.length);
+  const markLevels = Array.from({ length: marks }, (_, i) =>
+    headings[Math.min(headings.length - 1, Math.floor(i * headings.length / marks))]?.level ?? 1);
   return <nav className={styles.outline} aria-label={zh ? "文档目录" : "Document outline"}
     onMouseEnter={() => setOpen(true)}
     onMouseLeave={event => {
@@ -69,7 +71,9 @@ export function DocumentOutline({ headings, active, jump, zh }: {
     <button type="button" ref={trigger} className={styles.outlineTrigger}
       aria-label={zh ? "查看文档目录" : "Show document outline"} aria-expanded={open} aria-controls={id}
       onClick={event => { if (event.detail === 0) setOpen(value => !value); else setOpen(true); }}>
-      {Array.from({ length: marks }, (_, i) => <span key={i} aria-hidden="true" data-active={i === activeMark} />)}
+      {Array.from({ length: marks }, (_, i) => (
+        <span key={i} aria-hidden="true" data-active={i === activeMark} data-level={markLevels[i]} />
+      ))}
     </button>
     <ol className={styles.outlineCard} id={id} hidden={!open}>
       {headings.map((heading, index) => <li key={heading.line} style={{ "--outline-depth": Math.max(0, heading.level - 1) } as React.CSSProperties}>

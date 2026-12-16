@@ -1,7 +1,7 @@
 import { NotebookSettings, shouldRestoreLastNote } from "./notebook-settings.js";
-import { inlineRewritesField, isInlineRewrite, showInlineRewrites } from "./inline-rewrites.js";
-import { notebookAuthoringControls } from "./authoring-controls.js";
-import { notebookParagraphKeys } from "./writing-blocks.js";
+import { inlineRewritesField, isInlineCard, isInlineRewrite, showInlineRewrites } from "./inline-rewrites.js";
+import { notebookAuthoringControls, refreshAuthoringControls } from "./authoring-controls.js";
+import { notebookParagraphKeys, writingBlockAt } from "./writing-blocks.js";
 import { moveReviewCheckpoints, reviewChange } from "./review-checkpoint.js";
 import { richLivePreview } from "./rich-live-preview.js";
 import "katex/dist/katex.min.css";
@@ -9,27 +9,27 @@ import React, { useCallback, useDeferredValue, useEffect, useEffectEvent, useMem
 import { createPortal } from "react-dom";
 import { defaultKeymap, history, historyField, historyKeymap, isolateHistory } from "@codemirror/commands";
 import { markdown, markdownLanguage } from "@codemirror/lang-markdown";
-import { type ChangeDesc, type Text, EditorState, Transaction } from "@codemirror/state";
+import { Compartment, type ChangeDesc, type Text, EditorState, Transaction } from "@codemirror/state";
 import { EditorView, keymap } from "@codemirror/view";
 import type { AgentUiPlugin, HostContext } from "@duya/ui";
 import { NotebookMarkdown } from "./notebook-markdown.js";
 import { DocumentOutline, markdownOutline, type Heading } from "./document-outline.js";
 import { Button, ContextMenu, Dialog, Input, MenuItem, MenuSeparator } from "@duya/ui/primitives";
 import { TreeView, type TreeItem } from "@duya/ui/workspace";
-import { bindFolderVault, changeVaultFile, editorText, findFolderVault, listVaultFolder, renameNoteFilename, upgradeFolderVault, untitledNoteFilename, saveVaultNote, vaultText, type FolderVault, type VaultFile } from "./folder-vault.js";
+import { bindFolderVault, changeVaultFile, collectVaultNotes, editorText, findFolderVault, listVaultFolder, renameNoteFilename, upgradeFolderVault, untitledNoteFilename, saveVaultNote, vaultText, type FolderVault, type VaultFile } from "./folder-vault.js";
 import type { OpenSessionHandle } from "@duya/plugin/session";
 import type { JsonValue } from "@duya-ai/protocol";
-import { BookOpen, ChevronRight, FileText, Folder, FolderOpen, History, ListChecks, PanelLeft, Pencil, Plus, X } from "lucide-react";
+import { ArrowDown, ArrowUp, BookOpen, ChevronRight, FileText, Folder, FolderOpen, History, ListChecks, PanelLeft, Pencil, Plus, RefreshCw, Replace, Search, X } from "lucide-react";
 import { runWholeDocGardener } from "../engine/local-reflex.js";
 import {
   notebookPresentation,
   type GardenerTrackStatus,
   type NotebookSessionProjection,
 } from "../presentation.js";
-import type { MarginSuggestion, NeuralAuditEvent, NotebookNote, WritingMemory } from "../protocol.js";
+import type { AuditMode, MarginSuggestion, NeuralAuditEvent, NotebookNote, WritingMemory } from "../protocol.js";
 import { resolveNotebookAiModels, useNotebookAiSettings } from "./model-selection.js";
 import { notebookModelGrants, type NotebookModelSelection } from "../engine/notebook-model.js";
-import { FAST_AUDIT_TIMEOUT_MS, FAST_DEBOUNCE_MS, canReviewWholeNote } from "../engine/review-policy.js";
+import { FAST_AUDIT_TIMEOUT_MS, FAST_DEBOUNCE_MS, SLOW_AUDIT_TIMEOUT_MS, canReviewWholeNote } from "../engine/review-policy.js";
 import {
   createHotColdZonePlugin,
   correctionHistoryField,
@@ -43,8 +43,9 @@ import {
   type RevisionRecord,
   type ShimmerSpan,
 } from "./cm-live-preview.js";
+import { findMatches, noteSearchField, replaceAllMatches, replaceCurrentMatch, setNoteSearch } from "./note-search.js";
 import { blockImeRule, recordImeAcceptance } from "../memory/personal-ime.js";
-import { findMarkdownProtectedRanges } from "../engine/doc-state-mirror.js";
+import { findMarkdownProtectedRanges, markdownFrontMatterLength } from "../engine/doc-state-mirror.js";
 import { applyBlockEdits } from "../guardrails.js";
 import { acceptWritingSuggestion, dismissWritingSuggestion, isWritingSuggestionCoolingDown, promoteWritingPreference, REVIEW_KINDS, type WritingSuggestionKind } from "../memory/writing-profile.js";
 import styles from "./notebook.module.css";
@@ -87,6 +88,17 @@ function suggestionKey(item: MarginSuggestion): string {
   return JSON.stringify([item.doc_id, item.category ?? item.title, item.anchor ?? item.line_number, item.category ? "" : item.title]);
 }
 
+function countNotebookWords(text: string): { chars: number; words: number; readingMinutes: number } {
+  const body = text.slice(markdownFrontMatterLength(text));
+  const cjk = (body.match(/[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}]/gu) ?? []).length;
+  const nonCjk = (body.replace(/[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}]/gu, " ")
+    .match(/[\p{L}\p{N}_'-]+/gu) ?? []).length;
+  const words = cjk + nonCjk;
+  const chars = body.replace(/\s+/g, "").length;
+  const readingMinutes = words === 0 ? 0 : Math.max(1, Math.ceil(words / 300));
+  return { chars, words, readingMinutes };
+}
+
 export function NotebookView({ host }: { host: HostContext }) {
   const canChooseFolder = Boolean(host.bridge.chooseDirectory && host.canCreateLocalSessions);
   const [legacy, setLegacy] = useState(!canChooseFolder);
@@ -96,8 +108,22 @@ export function NotebookView({ host }: { host: HostContext }) {
   const [vaultHistory, setVaultHistory] = useState(readVaultHistory);
   const [vaultChooser, setVaultChooser] = useState(false);
   const [fileMenu, setFileMenu] = useState<{ path: string; x: number; y: number; trigger: HTMLElement }>();
+  const [tabMenu, setTabMenu] = useState<{ path: string; x: number; y: number; trigger: HTMLElement }>();
   const [fileOperation, setFileOperation] = useState<{ path: string; action: "rename" | "trash"; title: string }>();
   const [fileOperationError, setFileOperationError] = useState("");
+  const [quickOpen, setQuickOpen] = useState(false);
+  const [quickQuery, setQuickQuery] = useState("");
+  const [quickFiles, setQuickFiles] = useState<VaultFile[]>([]);
+  const [quickLoading, setQuickLoading] = useState(false);
+  const [quickIndex, setQuickIndex] = useState(0);
+  const [searchOpen, setSearchOpen] = useState(false);
+  const [replaceOpen, setReplaceOpen] = useState(false);
+  const [searchQuery, setSearchQuery] = useState("");
+  const [replaceText, setReplaceText] = useState("");
+  const [caseSensitive, setCaseSensitive] = useState(false);
+  const [searchIndex, setSearchIndex] = useState(0);
+  const [selectionChars, setSelectionChars] = useState(0);
+  const searchInputRef = useRef<HTMLInputElement>(null);
   const autoRestored = useRef(false);
   const [folders, setFolders] = useState<Record<string, VaultFile[]>>({});
   const [expandedFolders, setExpandedFolders] = useState<string[]>([]);
@@ -119,7 +145,10 @@ export function NotebookView({ host }: { host: HostContext }) {
   const [reading, setReading] = useState(false);
   const [outlineLine, setOutlineLine] = useState<number>();
   const [linkedHeading, setLinkedHeading] = useState<{ path: string; heading: string }>();
+  const linkedHeadingRef = useRef(linkedHeading);
+  linkedHeadingRef.current = linkedHeading;
   const onNotebookLink = useRef<(href: string) => void>(() => {});
+  const resolveLinkRef = useRef<(href: string) => (() => void) | null>(() => null);
   const paperScroll = useRef<HTMLDivElement>(null);
   const previewBody = useRef<HTMLElement>(null);
   const selection = useRef(0);
@@ -127,6 +156,7 @@ export function NotebookView({ host }: { host: HostContext }) {
   const actionBusy = useRef(false);
   const treeRef = useRef<HTMLDivElement>(null);
   const zh = host.locale.toLowerCase().startsWith("zh");
+  const modKey = typeof navigator !== "undefined" && /Mac|iPhone|iPad|iPod/i.test(navigator.platform || navigator.userAgent) ? "⌘" : "Ctrl+";
   const [memory, setMemory] = useState<WritingMemory>(() => loadLocalMemory());
   const [vaultOpen, setVaultOpen] = useState(true);
   const [profile] = useState(() => ({ current: loadWritingProfile() }));
@@ -135,6 +165,9 @@ export function NotebookView({ host }: { host: HostContext }) {
   const [modelState, setModelState] = useState<"off" | "connecting" | "ready" | "unavailable">("off");
   const modelStateRef = useRef(modelState);
   modelStateRef.current = modelState;
+  const [needsModelChoice, setNeedsModelChoice] = useState(false);
+  const [modelRetry, setModelRetry] = useState(0);
+  const [draftingDirective, setDraftingDirective] = useState(false);
   const [marginOpen, setMarginOpen] = useState(false);
   const marginButton = useRef<HTMLButtonElement>(null);
   const [lastReviewedRevision, setLastReviewedRevision] = useState<number>();
@@ -147,6 +180,9 @@ export function NotebookView({ host }: { host: HostContext }) {
 
   const editorContainerRef = useRef<HTMLDivElement | null>(null);
   const viewRef = useRef<EditorView | null>(null);
+  const themeLocaleCompartment = useRef(new Compartment());
+  const selectionAiRef = useRef<(mode: "polish" | "tighten", from: number, to: number) => void>(() => {});
+  const hoverHideTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const revHistoryRef = useRef<RevisionRecord[]>([]);
   const pendingAudits = useRef(new Map<NeuralAuditEvent["tier"], { event: NeuralAuditEvent; timeout: ReturnType<typeof setTimeout> }>());
   const fastTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
@@ -234,6 +270,7 @@ export function NotebookView({ host }: { host: HostContext }) {
       void handleRef.current?.send({ type: "editor.cancel_audit", request_id: event.request_id }).catch(() => {});
       pendingAudits.current.delete(kind);
     }
+    if (!tier || tier === "slow") setDraftingDirective(false);
     setTrackStatus(pendingAudits.current.has("slow") ? "slow_track" : pendingAudits.current.has("fast") ? "fast_track" : "idle");
     if (tier === "fast") flushFastQueue.current();
   }, []);
@@ -271,10 +308,17 @@ export function NotebookView({ host }: { host: HostContext }) {
   useEffect(() => {
     setModelBinding(undefined);
     setMarginSuggestions([]);
+    setNeedsModelChoice(false);
     if (!modelPickerConfig || !ai.enabled || !noteId) return;
     let live = true;
     void resolveNotebookAiModels(modelPickerConfig, () => live).then(selection => {
-      if (live && selection) setModelBinding({ config: modelPickerConfig, version: ai.version, selection });
+      if (!live) return;
+      if (selection) {
+        setModelBinding({ config: modelPickerConfig, version: ai.version, selection });
+        setNeedsModelChoice(false);
+      } else {
+        setNeedsModelChoice(true);
+      }
     }).catch(() => { /* Local editing is still available. */ });
     return () => { live = false; };
   }, [modelPickerConfig, Boolean(noteId), ai.enabled, ai.version]);
@@ -327,6 +371,8 @@ export function NotebookView({ host }: { host: HostContext }) {
           if (event.tier === "fast") {
             if (result.unavailable) fastQueue.current = [];
             else flushFastQueue.current();
+          } else {
+            setDraftingDirective(false);
           }
           setTrackStatus(pendingAudits.current.has("slow") ? "slow_track" : pendingAudits.current.has("fast") ? "fast_track" : "idle");
           const view = viewRef.current;
@@ -364,7 +410,7 @@ export function NotebookView({ host }: { host: HostContext }) {
               addSuggestions([{
                 suggestion_id: patch.patch_id, doc_id: noteId, base_rev: rev, block_id: id,
                 line_number: block.firstLine, line_end: block.lastLine, title: patch.edits[0].expected_text,
-                note: patch.edits[0].replacement, anchor: expected, category: patch.edits[0].category,
+                note: patch.note || patch.edits[0].replacement, anchor: expected, category: patch.edits[0].category,
                 patch: { ...patch, block_id: id, base_rev: rev, tier: "L2_MARGIN" },
               }]);
             }
@@ -386,25 +432,42 @@ export function NotebookView({ host }: { host: HostContext }) {
       unsubscribe?.();
       void close?.().catch(() => {});
     };
-  }, [modelEnabled, noteId, modelSelection, sessionClient, host.canCreateLocalSessions, addSuggestions, cancelAudits, afterComposition]);
+  }, [modelEnabled, noteId, modelSelection, modelRetry, sessionClient, host.canCreateLocalSessions, addSuggestions, cancelAudits, afterComposition]);
 
-  const requestAudit = useCallback((tier: NeuralAuditEvent["tier"], docId: string, line: number, lineEnd = line) => {
+  const requestAudit = useCallback((
+    tier: NeuralAuditEvent["tier"],
+    docId: string,
+    line: number,
+    lineEnd = line,
+    options?: { mode?: AuditMode; selection?: { from: number; to: number }; drafting?: boolean },
+  ) => {
     const view = viewRef.current;
     const handle = handleRef.current;
     if (!view || !handle || !crypto.randomUUID || view.composing || view.compositionStarted) return;
     const snapshot = view.state.doc.toString();
     if (snapshot.length > 120_000) return;
+    const explicitMode = options?.mode && options.mode !== "ambient" ? options.mode : undefined;
     const targetText = tier === "fast" ? snapshot.split("\n").slice(line - 1, lineEnd).join("\n") : "";
     const checkpointText = tier === "fast" ? fastCheckpoints.current.get(view.state.doc.line(line).from) ?? "" : "";
-    if (tier === "fast" && targetText === checkpointText) return;
+    if (tier === "fast" && !explicitMode && targetText === checkpointText) return;
     const change = reviewChange(checkpointText, targetText);
-    const event: NeuralAuditEvent = { type: "editor.audit", request_id: crypto.randomUUID(), tier,
+    const event: NeuralAuditEvent = {
+      type: "editor.audit",
+      request_id: crypto.randomUUID(),
+      tier,
+      ...(explicitMode && { mode: explicitMode }),
       ...(activeModelRoutes.current && { model_profile: activeModelRoutes.current[tier] }),
-      doc_id: docId, rev: revision.current, title: noteTitle.current.slice(0, 240), snapshot,
-      ...(tier === "fast" && { changed_text: change.inserted, removed_text: change.removed, change_from: change.from }), line,
+      doc_id: docId,
+      rev: revision.current,
+      title: noteTitle.current.slice(0, 240),
+      snapshot,
+      ...(tier === "fast" && !options?.selection && { changed_text: change.inserted, removed_text: change.removed, change_from: change.from }),
+      ...(options?.selection && { selection: options.selection }),
+      line,
       ...(lineEnd === line ? {} : { line_end: lineEnd }),
       protected_terms: memoryRef.current.protected_terms.filter(term => term.length <= 160 && snapshot.includes(term)).slice(-120),
-      preferred_review_kinds: profile.current.promoted.slice() };
+      preferred_review_kinds: profile.current.promoted.slice(),
+    };
     const previous = pendingAudits.current.get(tier);
     if (previous) {
       clearTimeout(previous.timeout);
@@ -417,10 +480,12 @@ export function NotebookView({ host }: { host: HostContext }) {
       void handle.send({ type: "editor.cancel_audit", request_id: event.request_id }).catch(() => {});
       pendingAudits.current.delete(tier);
       if (tier === "fast") fastQueue.current = [];
+      else setDraftingDirective(false);
       setModelState("unavailable");
       setTrackStatus(pendingAudits.current.has("slow") ? "slow_track" : pendingAudits.current.has("fast") ? "fast_track" : "idle");
     };
-    pendingAudits.current.set(tier, { event, timeout: setTimeout(fail, tier === "fast" ? FAST_AUDIT_TIMEOUT_MS : 20_000) });
+    if (tier === "slow") setDraftingDirective(Boolean(options?.drafting));
+    pendingAudits.current.set(tier, { event, timeout: setTimeout(fail, tier === "fast" ? FAST_AUDIT_TIMEOUT_MS : SLOW_AUDIT_TIMEOUT_MS) });
     setTrackStatus(tier === "fast" ? "fast_track" : "slow_track");
     void handle.send(event as unknown as JsonValue).catch(fail);
     return true;
@@ -453,13 +518,20 @@ export function NotebookView({ host }: { host: HostContext }) {
       if (!block || !blockId || userLockedBlocksRef.current.has(blockId)) return;
       if (!handleRef.current) return;
       const target = payload.targetText;
+      // Trigger an inline draft immediately when a //ai or ?? directive settles.
+      if (/^\s*(?:\/\/ai|\?\?)\s+\S/.test(target) &&
+          !findMarkdownProtectedRanges(view.state.doc.toString()).some(range => range.from < block.to && range.to > block.from) &&
+          canReviewWholeNote(view.state.doc.toString())) {
+        requestAudit("slow", docId, block.firstLine, block.firstLine, { drafting: true });
+        return;
+      }
       const rev = revision.current;
       // A burst of completed blocks must not cancel the prior request while the author keeps typing.
       const queued = fastQueue.current.filter(item => item.view === view && (item.from !== block.from || item.expected !== target));
       fastQueue.current = [...queued.slice(-5), { view, docId, from: block.from, expected: target, rev }];
       flushFastQueue.current();
     });
-  }, [afterComposition]);
+  }, [afterComposition, requestAudit]);
 
   const runSlowTrackOrLocal = useCallback((docId: string, manual = false) => {
     const view = viewRef.current;
@@ -493,6 +565,8 @@ export function NotebookView({ host }: { host: HostContext }) {
     setHoveredEdit(null);
     setCorrectionsOpen(false);
     setMarginOpen(false);
+    setSearchOpen(false);
+    setSelectionChars(0);
     setLastReviewedRevision(undefined);
     setOutlineLine(undefined);
     setMarginSuggestions([]);
@@ -570,16 +644,29 @@ export function NotebookView({ host }: { host: HostContext }) {
         }),
         shimmerField,
         inlineRewritesField,
+        noteSearchField,
         correctionHistoryField,
         EditorView.updateListener.of(update => {
           const previous = update.startState.field(correctionHistoryField);
           const next = update.state.field(correctionHistoryField);
           if (previous !== next) setCorrections(next);
+          if (update.selectionSet || update.docChanged) {
+            const sel = update.state.selection.main;
+            const len = sel.empty ? 0 : update.state.sliceDoc(sel.from, sel.to).replace(/\s+/g, "").length;
+            setSelectionChars(prev => (prev === len ? prev : len));
+          }
         }),
         displayMathField,
         livePreviewPlugin,
-        richLivePreview(host.theme, zh),
-        notebookAuthoringControls(zh),
+        themeLocaleCompartment.current.of([
+          richLivePreview(host.theme, zh, href => resolveLinkRef.current(href)),
+          notebookAuthoringControls(zh, {
+            ai: {
+              ready: () => modelStateRef.current === "ready" && Boolean(handleRef.current),
+              run: (mode, from, to) => selectionAiRef.current(mode, from, to),
+            },
+          }),
+        ]),
         zonePlugin,
     ];
     const cached = editorTabs.current.get(noteId);
@@ -598,6 +685,7 @@ export function NotebookView({ host }: { host: HostContext }) {
       const target = e.target as HTMLElement | null;
       const shimmerEl = target?.closest?.(".duya-gardener-shimmer") as HTMLElement | null;
       if (!shimmerEl) return;
+      clearTimeout(hoverHideTimer.current);
       const id = shimmerEl.dataset.correctionId;
       const originalText = shimmerEl.dataset.orig;
       const replacementText = shimmerEl.dataset.repl;
@@ -609,27 +697,71 @@ export function NotebookView({ host }: { host: HostContext }) {
         id,
         originalText,
         replacementText,
-        x: rect.left,
+        x: Math.max(8, Math.min(rect.left, window.innerWidth - 280)),
         y: Math.max(8, rect.top - 36),
       });
     };
 
+    const handleMouseOut = (e: MouseEvent) => {
+      const target = e.target as HTMLElement | null;
+      if (!target?.closest?.(".duya-gardener-shimmer")) return;
+      const related = e.relatedTarget as HTMLElement | null;
+      if (related?.closest?.(".duya-gardener-shimmer") || related?.closest?.("[data-notebook-revert-pill]")) return;
+      clearTimeout(hoverHideTimer.current);
+      hoverHideTimer.current = setTimeout(() => setHoveredEdit(null), 160);
+    };
+
     container.addEventListener("mouseover", handleMouseOver);
+    container.addEventListener("mouseout", handleMouseOut);
 
     return () => {
       cancelAnimationFrame(scroll);
+      clearTimeout(hoverHideTimer.current);
       // Keep cursor and undo history when switching open tabs, but never when reopening a changed file.
       if (discardedEditorNote.current !== noteId) editorTabs.current.set(noteId, {
         source: view.state.doc.toString(), state: view.state.toJSON({ history: historyField, corrections: correctionHistoryField }),
       });
       cancelAudits();
       container.removeEventListener("mouseover", handleMouseOver);
+      container.removeEventListener("mouseout", handleMouseOut);
       view.destroy();
       viewRef.current = null;
     };
     // Re-create editor only when switching notes
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [activeNote?.id]);
+
+  useEffect(() => {
+    const view = viewRef.current;
+    if (!view || view.state.selection.main.empty) return;
+    queueMicrotask(() => {
+      if (viewRef.current === view) view.dispatch({ effects: refreshAuthoringControls.of(true) });
+    });
+  }, [modelState]);
+
+  useEffect(() => {
+    const view = viewRef.current;
+    if (!view) return;
+    view.dispatch({
+      effects: themeLocaleCompartment.current.reconfigure([
+        richLivePreview(host.theme, zh, href => resolveLinkRef.current(href)),
+        notebookAuthoringControls(zh, {
+          ai: {
+            ready: () => modelStateRef.current === "ready" && Boolean(handleRef.current),
+            run: (mode, from, to) => selectionAiRef.current(mode, from, to),
+          },
+        }),
+      ]),
+    });
+  }, [host.theme, zh]);
+
+  useEffect(() => {
+    if (!activeNote?.id) return;
+    const frame = requestAnimationFrame(() => updateOutline());
+    return () => cancelAnimationFrame(frame);
+    // Recompute active heading highlight when switching notes or toggling reading preview.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [activeNote?.id, reading]);
 
   const restoreCorrection = (id: string) => {
     const view = viewRef.current;
@@ -861,6 +993,7 @@ export function NotebookView({ host }: { host: HostContext }) {
     };
   };
   onNotebookLink.current = href => resolveLink(href)?.();
+  resolveLinkRef.current = resolveLink;
 
   useEffect(() => {
     if (!linkedHeading || activeNote?.path !== linkedHeading.path || deferredSource !== activeNote.content) return;
@@ -927,9 +1060,94 @@ export function NotebookView({ host }: { host: HostContext }) {
     if (draft === undefined) return;
     try {
       await navigator.clipboard.writeText(draft);
-      setVaultError(zh ? "草稿已复制。原文件未被覆盖。" : "Draft copied. The file was not overwritten.");
+      setVaultNotice(zh ? "草稿已复制。原文件未被覆盖。" : "Draft copied. The file was not overwritten.");
     } catch {
       setVaultError(zh ? "未能复制草稿。文章仍在编辑器中。" : "Could not copy the draft. It is still open in the editor.");
+    }
+  };
+
+  useEffect(() => {
+    if (!vaultNotice) return;
+    const timer = setTimeout(() => setVaultNotice(""), 4000);
+    return () => clearTimeout(timer);
+  }, [vaultNotice]);
+
+  const reloadActiveFromDisk = async () => {
+    if (!vault || !activeNote || actionBusy.current) return;
+    actionBusy.current = true;
+    setVaultBusy(true);
+    setVaultError("");
+    setVaultNotice("");
+    try {
+      const disk = await sessionClient.readWorkspaceFile(vault.actorId, activeNote.path);
+      if (vaultScope.current !== vault) return;
+      const nextContent = editorText(disk);
+      discardedEditorNote.current = activeNote.id;
+      editorTabs.current.delete(activeNote.id);
+      setBaseline(prev => ({ ...prev, [activeNote.id]: disk }));
+      setNotes(prev => prev.map(note => note.id === activeNote.id
+        ? { ...note, content: nextContent, rev: 0, updatedAt: new Date().toISOString() }
+        : note));
+      setFailedSaves(prev => {
+        if (!prev.has(activeNote.id)) return prev;
+        const next = new Set(prev);
+        next.delete(activeNote.id);
+        return next;
+      });
+      const view = viewRef.current;
+      if (view) {
+        view.dispatch({
+          changes: { from: 0, to: view.state.doc.length, insert: nextContent },
+          selection: { anchor: 0 },
+          annotations: isolateHistory.of("full"),
+        });
+      }
+      setVaultNotice(zh ? "已从磁盘重新加载。" : "Reloaded from disk.");
+    } catch {
+      setVaultError(zh ? "无法读取磁盘文件，请检查文件是否仍存在。" : "Could not read the file from disk.");
+    } finally {
+      actionBusy.current = false;
+      setVaultBusy(false);
+    }
+  };
+
+  const refreshVault = async () => {
+    if (!vault || actionBusy.current) return;
+    setVaultBusy(true);
+    setVaultError("");
+    try {
+      const targets = ["", ...expandedFolders];
+      const updates = await Promise.all(targets.map(async dir => [dir, await listVaultFolder(sessionClient, vault, dir)] as const));
+      if (vaultScope.current !== vault) return;
+      setFolders(prev => ({ ...prev, ...Object.fromEntries(updates) }));
+    } catch {
+      if (vaultScope.current === vault) setVaultError(zh ? "无法刷新笔记库目录。" : "Could not refresh the vault folder.");
+    } finally {
+      setVaultBusy(false);
+    }
+  };
+
+  const openQuickSwitcher = async () => {
+    if (!vault) return;
+    setQuickOpen(true);
+    setQuickQuery("");
+    setQuickIndex(0);
+    setQuickLoading(true);
+    try {
+      const files = await collectVaultNotes(sessionClient, vault);
+      if (vaultScope.current === vault) setQuickFiles(files);
+    } catch {
+      if (vaultScope.current === vault) {
+        const seen = new Set<string>();
+        const fallback = Object.values(folders).flat().filter(entry => {
+          if (entry.kind !== "file" || seen.has(entry.path)) return false;
+          seen.add(entry.path);
+          return true;
+        }).sort((a, b) => a.path.localeCompare(b.path));
+        setQuickFiles(fallback);
+      }
+    } finally {
+      setQuickLoading(false);
     }
   };
 
@@ -1115,7 +1333,15 @@ export function NotebookView({ host }: { host: HostContext }) {
           if (item !== undefined) map.set(next, item);
           map.delete(path);
         };
-        moveKey(editorTabs.current);
+        if (path === activeNoteId && viewRef.current) {
+          discardedEditorNote.current = path;
+          editorTabs.current.set(next, {
+            source: viewRef.current.state.doc.toString(),
+            state: viewRef.current.state.toJSON({ history: historyField, corrections: correctionHistoryField }),
+          });
+        } else {
+          moveKey(editorTabs.current);
+        }
         moveKey(tabScroll.current);
         moveKey(tabReadingMode.current);
         setNotes(prev => prev.map(note => note.id === path ? { ...note, id: next, path: next, title: filename!.slice(0, -3) } : note));
@@ -1242,19 +1468,172 @@ export function NotebookView({ host }: { host: HostContext }) {
     removeSuggestion(item);
   };
 
-  const rewriteActions = useRef({ accept: acceptMarginSuggestion, dismiss: dismissMarginSuggestion });
-  rewriteActions.current = { accept: acceptMarginSuggestion, dismiss: dismissMarginSuggestion };
+  const protectTerm = (term: string, item: MarginSuggestion) => {
+    const cleaned = term.trim();
+    if (!cleaned) return;
+    setMemory(prev => ({
+      ...prev,
+      protected_terms: [...new Set([...prev.protected_terms, cleaned])].slice(-120),
+    }));
+    dismissMarginSuggestion(item);
+    setVaultNotice(zh ? `已保护「${cleaned}」` : `Protected “${cleaned}”`);
+  };
+
+  selectionAiRef.current = (mode, from, to) => {
+    const view = viewRef.current;
+    if (!view || !noteId || modelStateRef.current !== "ready" || !handleRef.current) return;
+    const block = writingBlockAt(view.state.doc, from, view.state);
+    const firstLine = block?.firstLine ?? view.state.doc.lineAt(from).number;
+    const lastLine = block?.lastLine ?? view.state.doc.lineAt(to).number;
+    const blockFrom = block?.from ?? view.state.doc.line(firstLine).from;
+    const blockTo = block?.to ?? view.state.doc.line(lastLine).to;
+    if (from < blockFrom || to > blockTo || from >= to) return;
+    requestAudit("fast", noteId, firstLine, lastLine, {
+      mode,
+      selection: { from: from - blockFrom, to: to - blockFrom },
+    });
+  };
+
+  const polishCurrentParagraph = () => {
+    const view = viewRef.current;
+    if (!view || !noteId || modelStateRef.current !== "ready" || !handleRef.current) return;
+    const head = view.state.selection.main.head;
+    const block = writingBlockAt(view.state.doc, head, view.state);
+    const firstLine = block?.firstLine ?? view.state.doc.lineAt(head).number;
+    const lastLine = block?.lastLine ?? firstLine;
+    requestAudit("fast", noteId, firstLine, lastLine, { mode: "polish" });
+  };
+
+  const rewriteActions = useRef({ accept: acceptMarginSuggestion, dismiss: dismissMarginSuggestion, protect: protectTerm });
+  rewriteActions.current = { accept: acceptMarginSuggestion, dismiss: dismissMarginSuggestion, protect: protectTerm };
+  useEffect(() => {
+    const view = viewRef.current;
+    if (!view || view.state.selection.main.empty) return;
+    queueMicrotask(() => {
+      if (viewRef.current === view) view.dispatch({ effects: refreshAuthoringControls.of(true) });
+    });
+  }, [modelState]);
+
   useEffect(() => {
     const view = viewRef.current;
     if (!view) return;
     showInlineRewrites(view, !reading && modelEnabled ? marginSuggestions.filter(item =>
-      item.doc_id === noteId && item.base_rev === revision.current).filter(isInlineRewrite) : [], zh,
+      item.doc_id === noteId && item.base_rev === revision.current).filter(isInlineCard) : [], zh,
     item => { rewriteActions.current.accept(item); view.focus(); },
-    item => { rewriteActions.current.dismiss(item); view.focus(); });
+    item => { rewriteActions.current.dismiss(item); view.focus(); },
+    (term, item) => { rewriteActions.current.protect(term, item); view.focus(); });
   }, [marginSuggestions, modelEnabled, reading, noteId, zh]);
 
-  const inlineCount = marginSuggestions.filter(isInlineRewrite).length;
-  const marginNotes = marginSuggestions.filter(item => !isInlineRewrite(item));
+  const sortedSuggestions = useMemo(() => [...marginSuggestions].sort((a, b) => a.line_number - b.line_number), [marginSuggestions]);
+  const dismissAllSuggestions = () => {
+    for (const item of marginSuggestions) dismissMarginSuggestion(item);
+  };
+
+  const searchMatches = useMemo(() => {
+    if (!searchOpen || !searchQuery || !activeNote || !viewRef.current) return [];
+    return findMatches(viewRef.current.state.doc, searchQuery, caseSensitive);
+  }, [searchOpen, searchQuery, caseSensitive, activeNote?.content, activeNote?.id]);
+
+  const activeSearchIndex = searchMatches.length
+    ? ((searchIndex % searchMatches.length) + searchMatches.length) % searchMatches.length
+    : 0;
+
+  useEffect(() => {
+    const view = viewRef.current;
+    if (!view || view.state.selection.main.empty) return;
+    queueMicrotask(() => {
+      if (viewRef.current === view) view.dispatch({ effects: refreshAuthoringControls.of(true) });
+    });
+  }, [modelState]);
+
+  useEffect(() => {
+    const view = viewRef.current;
+    if (!view) return;
+    view.dispatch({
+      effects: setNoteSearch.of(searchOpen && searchQuery ? { query: searchQuery, caseSensitive, activeIndex: activeSearchIndex } : null),
+    });
+  }, [searchOpen, searchQuery, caseSensitive, activeSearchIndex, searchMatches, activeNote?.id]);
+
+  const openFind = (withReplace: boolean) => {
+    if (!activeNote) return;
+    if (reading) {
+      tabReadingMode.current.set(activeNote.id, false);
+      setReading(false);
+    }
+    const view = viewRef.current;
+    if (view) {
+      const sel = view.state.selection.main;
+      if (!sel.empty && sel.to - sel.from <= 120) {
+        const selected = view.state.sliceDoc(sel.from, sel.to);
+        if (!selected.includes("\n")) setSearchQuery(selected);
+      }
+    }
+    setSearchOpen(true);
+    setReplaceOpen(withReplace);
+    setSearchIndex(0);
+    requestAnimationFrame(() => {
+      searchInputRef.current?.focus();
+      searchInputRef.current?.select();
+    });
+  };
+
+  const closeFind = () => {
+    setSearchOpen(false);
+    viewRef.current?.focus();
+  };
+
+  const stepSearchMatch = (delta: number) => {
+    if (!searchMatches.length) return;
+    const next = ((activeSearchIndex + delta) % searchMatches.length + searchMatches.length) % searchMatches.length;
+    setSearchIndex(next);
+    const match = searchMatches[next];
+    if (match && viewRef.current) {
+      viewRef.current.dispatch({
+        selection: { anchor: match.from, head: match.to },
+        effects: EditorView.scrollIntoView(match.from, { y: "center" }),
+      });
+    }
+  };
+
+  const toggleReadingMode = () => {
+    if (!activeNote) return;
+    const previousOffset = paperScroll.current?.scrollTop;
+    const nextReading = !reading;
+    tabReadingMode.current.set(activeNote.id, nextReading);
+    setReading(nextReading);
+    if (nextReading) setSearchOpen(false);
+    requestAnimationFrame(() => {
+      if (paperScroll.current && previousOffset !== undefined) paperScroll.current.scrollTop = previousOffset;
+      if (!nextReading) viewRef.current?.focus();
+    });
+  };
+
+  const closeOtherTabs = (keepId: string) => {
+    const others = tabs.filter(id => id !== keepId);
+    const clean = others.filter(id => !id || !dirtyPaths.has(id));
+    for (const id of clean) {
+      if (!id) continue;
+      editorTabs.current.delete(id);
+      tabScroll.current.delete(id);
+      tabReadingMode.current.delete(id);
+    }
+    const kept = tabs.filter(id => id === keepId || !clean.includes(id));
+    setTabs(kept.length ? kept : [keepId]);
+    setNotes(prev => prev.filter(entry => !clean.includes(entry.id)));
+    setBaseline(prev => Object.fromEntries(Object.entries(prev).filter(([path]) => !clean.includes(path))));
+    showTab(keepId);
+    if (clean.length < others.length) {
+      setVaultNotice(zh ? "已保留未保存的标签页。" : "Kept tabs with unsaved changes.");
+    }
+  };
+
+  const quickMatches = useMemo(() => {
+    const q = quickQuery.trim().toLowerCase();
+    if (!q) return quickFiles;
+    return quickFiles.filter(entry => entry.path.toLowerCase().includes(q));
+  }, [quickFiles, quickQuery]);
+
+  const wordStats = useMemo(() => activeNote ? countNotebookWords(deferredSource) : undefined, [activeNote?.id, deferredSource]);
   const jumpToMarginNote = (item: MarginSuggestion) => {
     const view = viewRef.current;
     if (!view || item.doc_id !== noteId || item.base_rev !== revision.current || item.line_number > view.state.doc.lines) return;
@@ -1285,9 +1664,9 @@ export function NotebookView({ host }: { host: HostContext }) {
         ? "整理段落"
         : "Polishing"
       : trackStatus === "slow_track"
-        ? zh
-          ? "巡检全文"
-          : "Reviewing"
+        ? draftingDirective
+          ? (zh ? "起草中" : "Drafting")
+          : (zh ? "巡检全文" : "Reviewing")
         : zh
           ? "就绪"
           : "Ambient";
@@ -1296,23 +1675,34 @@ export function NotebookView({ host }: { host: HostContext }) {
     <aside className={styles.vaultRail} aria-label={zh ? "笔记库" : "Vault notes"}>
       <div className={styles.vaultHeader}>
         <span title={vault?.path}>{vault?.path.split(/[\\/]/).filter(Boolean).at(-1) ?? (zh ? "笔记库" : "Vault")}</span>
+        {vault && <button type="button" className={styles.iconBtn} disabled={vaultBusy} onClick={() => void openQuickSwitcher()}
+          title={`${zh ? "快速打开笔记" : "Quick open note"} (${modKey}P)`} aria-label={zh ? "快速打开笔记" : "Quick open note"}><Search size={14} /></button>}
+        {vault && <button type="button" className={styles.iconBtn} disabled={vaultBusy} onClick={() => void refreshVault()}
+          title={zh ? "刷新目录" : "Refresh folder"} aria-label={zh ? "刷新目录" : "Refresh folder"}><RefreshCw size={14} /></button>}
         {canChooseFolder && <button type="button" className={styles.iconBtn} disabled={vaultBusy} onClick={showVaultChooser}
           aria-label={zh ? "打开文件夹" : "Open folder"}><FolderOpen size={15} /></button>}
-        <button type="button" className={styles.iconBtn} onClick={handleCreateNote} disabled={!legacy && (!vault || vaultBusy)} title={zh ? "新建笔记" : "New note"} aria-label={zh ? "新建笔记" : "New note"}>
+        <button type="button" className={styles.iconBtn} onClick={handleCreateNote} disabled={!legacy && (!vault || vaultBusy)} title={`${zh ? "新建笔记" : "New note"} (${modKey}N)`} aria-label={zh ? "新建笔记" : "New note"}>
           <Plus size={14} />
         </button>
       </div>
       <div className={styles.vaultList} ref={treeRef} tabIndex={-1}>
-        {vault && <TreeView items={treeItems("")} label={zh ? "文件树" : "File tree"} selected={activeNoteId}
+        {vault && (folders[""]?.length ? <TreeView items={treeItems("")} label={zh ? "文件树" : "File tree"} selected={activeNoteId}
           expanded={expandedFolders} onToggle={toggleFolder} onSelect={path => void openFile(path)}
-          onItemMenu={(path, x, y, trigger) => setFileMenu({ path, x, y, trigger })} />}
+          onItemMenu={(path, x, y, trigger) => setFileMenu({ path, x, y, trigger })} />
+          : !vaultBusy && <p className={styles.vaultEmpty}>{zh ? "目录中还没有 Markdown 笔记，点击上方 + 新建。" : "No Markdown notes here yet. Use + above to create one."}</p>)}
         {legacy && notes.map((note) => (
           <button key={note.id} type="button" className={`${styles.vaultItem} ${note.id === activeNote?.id ? styles.vaultItemActive : ""}`} onClick={() => setActiveNoteId(note.id)}>
             <span className={styles.vaultItemTitle}>{note.title || note.id}</span>
           </button>
         ))}
       </div>
-      {vault && <div className={styles.vaultFooter}>{workingFolder || (zh ? "根目录" : "Root folder")}</div>}
+      {vault && <div className={styles.vaultFooter}>
+        <span>{workingFolder || (zh ? "根目录" : "Root folder")}</span>
+        {workingFolder && <button type="button" className={styles.vaultFolderBtn}
+          aria-label={zh ? "切回根目录" : "Switch to root folder"}
+          title={zh ? "切回根目录" : "Switch to root folder"}
+          onClick={() => setWorkingFolder("")}><X size={12} /></button>}
+      </div>}
     </aside>
   );
 
@@ -1352,15 +1742,7 @@ export function NotebookView({ host }: { host: HostContext }) {
             {vault && activeNote &&
               <span className={styles.saveState} role="status" aria-live="off" data-failed={activeSaveFailed}>{activeSaveState}</span>}
             {activeNote && <button type="button" className={styles.iconBtn} aria-pressed={reading}
-              aria-label={readingLabel} title={readingLabel} onClick={() => {
-                const previousOffset = paperScroll.current?.scrollTop;
-                tabReadingMode.current.set(activeNote.id, !reading);
-                setReading(!reading);
-                requestAnimationFrame(() => {
-                  if (paperScroll.current && previousOffset !== undefined) paperScroll.current.scrollTop = previousOffset;
-                  if (reading) viewRef.current?.focus();
-                });
-              }}>
+              aria-label={readingLabel} title={`${readingLabel} (${modKey}E)`} onClick={toggleReadingMode}>
               {reading ? <Pencil size={15} /> : <BookOpen size={15} />}
             </button>}
             {activeNote && <>{(legacy || modelEnabled) && <div className={styles.ambientStatus} title={modelState === "unavailable"
@@ -1385,7 +1767,7 @@ export function NotebookView({ host }: { host: HostContext }) {
                 setCorrectionsOpen(value => !value);
                 setMarginOpen(false);
               }}><History size={15} /></button>}
-            {(modelEnabled || marginNotes.length > 0) && (
+            {(modelEnabled || marginSuggestions.length > 0) && (
               <button
                 type="button"
                 ref={marginButton}
@@ -1417,8 +1799,17 @@ export function NotebookView({ host }: { host: HostContext }) {
   const tabBar = !legacy && (
     <div className={styles.tabStrip} data-hosted={hostedTabs} data-duya-titlebar-fill={hostedTabs || undefined}>
       <div ref={tabList} role="tablist" aria-label={zh ? "笔记标签页" : "Notebook tabs"}>
-        {tabs.map(tab => <div key={tab} className={styles.tab} data-selected={tab === activeNoteId}>
-          <button role="tab" aria-selected={tab === activeNoteId} type="button" onClick={() => {
+        {tabs.map(tab => <div key={tab} className={styles.tab} data-selected={tab === activeNoteId}
+          onAuxClick={event => {
+            if (event.button !== 1) return;
+            event.preventDefault();
+            closeTab(tab);
+          }}
+          onContextMenu={tab ? event => {
+            event.preventDefault();
+            setTabMenu({ path: tab, x: event.clientX, y: event.clientY, trigger: event.currentTarget });
+          } : undefined}>
+          <button role="tab" aria-selected={tab === activeNoteId} type="button" title={tab || undefined} onClick={() => {
             selection.current++;
             showTab(tab);
           }}>{tab ? notes.find(note => note.id === tab)?.title ?? tab : zh ? "新标签页" : "New tab"}</button>
@@ -1434,14 +1825,38 @@ export function NotebookView({ host }: { host: HostContext }) {
   );
 
   return (
-    <div className={styles.shell} data-vault-inline={!host.sidebar && vaultOpen} data-theme={host.theme} data-duya-plugin="builtin:duya-notebook"
+    <div className={styles.shell} data-vault-inline={!host.sidebar && vaultOpen} data-hosted-titlebar={hostedTabs || undefined} data-theme={host.theme} data-duya-plugin="builtin:duya-notebook"
       onKeyDown={event => {
-        if (!vault || event.nativeEvent.isComposing || (!event.ctrlKey && !event.metaKey) || event.altKey || event.shiftKey) return;
+        if (!event.nativeEvent.isComposing && event.altKey && !event.ctrlKey && !event.metaKey && !event.shiftKey && event.key === "Enter") {
+          const view = viewRef.current;
+          if (view && !reading && modelEnabled) {
+            const candidates = marginSuggestions.filter(item =>
+              item.doc_id === noteId && item.base_rev === revision.current && isInlineCard(item));
+            if (candidates.length) {
+              event.preventDefault();
+              const cursorLine = view.state.doc.lineAt(view.state.selection.main.head).number;
+              const nearest = candidates.reduce((best, item) =>
+                Math.abs(item.line_number - cursorLine) < Math.abs(best.line_number - cursorLine) ? item : best);
+              acceptMarginSuggestion(nearest);
+              view.focus();
+            }
+          }
+          return;
+        }
+        if (event.nativeEvent.isComposing || (!event.ctrlKey && !event.metaKey) || event.altKey || event.shiftKey) return;
         const key = event.key.toLowerCase();
-        if (!["s", "n", "o"].includes(key)) return;
+        if (["f", "h", "e"].includes(key) && activeNote) {
+          event.preventDefault();
+          if (key === "f") openFind(false);
+          else if (key === "h") openFind(true);
+          else toggleReadingMode();
+          return;
+        }
+        if (!vault || !["s", "n", "o", "p"].includes(key)) return;
         event.preventDefault();
         if (key === "s") void saveActive();
         else if (key === "n") handleCreateNote();
+        else if (key === "p") void openQuickSwitcher();
         else focusFileTree();
       }}>
       {host.sidebar ? vaultSidebar && createPortal(vaultSidebar, host.sidebar.mount) : vaultSidebar}
@@ -1453,15 +1868,23 @@ export function NotebookView({ host }: { host: HostContext }) {
           <span role="alert">{vaultError || (zh
             ? "未保存：文件可能已在外部修改，或目录不可写。编辑内容仍保留。"
             : "Not saved: the file may have changed outside Notebook or be unwritable. Your draft is still open.")}</span>
-          {activeSaveFailed && <>
+          {activeSaveFailed ? <>
             <button type="button" className={styles.marginBtn} onClick={() => void saveRecoveryCopy()} disabled={vaultBusy}>
               {zh ? "另存副本" : "Save a copy"}
             </button>
             <button type="button" className={styles.marginBtn}
               onClick={() => void copyDraft()}>{zh ? "复制草稿" : "Copy draft"}</button>
-          </>}
+            <button type="button" className={styles.marginBtn} onClick={() => void reloadActiveFromDisk()} disabled={vaultBusy}>
+              {zh ? "重新加载" : "Reload from disk"}
+            </button>
+          </> : <button type="button" className={styles.iconBtn} aria-label={zh ? "关闭提示" : "Dismiss error"}
+            onClick={() => setVaultError("")}><X size={13} /></button>}
         </div>}
-        {vaultNotice && <p role="status" className={styles.vaultNotice}>{vaultNotice}</p>}
+        {vaultNotice && <div role="status" className={styles.vaultNotice}>
+          <span>{vaultNotice}</span>
+          <button type="button" className={styles.iconBtn} aria-label={zh ? "关闭通知" : "Dismiss notice"}
+            onClick={() => setVaultNotice("")}><X size={13} /></button>
+        </div>}
         {closeConfirmation && <div className={styles.closeConfirmation} role="group"
           aria-label={zh ? "关闭未保存的笔记" : "Close an unsaved note"}
           onKeyDown={event => { if (event.key === "Escape") setCloseConfirmation(undefined); }}>
@@ -1505,6 +1928,55 @@ export function NotebookView({ host }: { host: HostContext }) {
           {fileOperationError && <p role="alert">{fileOperationError}</p>}
         </Dialog>}
 
+        {tabMenu && <ContextMenu label={zh ? "标签页操作" : "Tab actions"} {...tabMenu} onClose={() => setTabMenu(undefined)}>
+          <MenuItem onClick={() => closeTab(tabMenu.path)}>{zh ? "关闭标签页" : "Close tab"}</MenuItem>
+          {tabs.length > 1 && <MenuItem onClick={() => closeOtherTabs(tabMenu.path)}>{zh ? "关闭其他标签页" : "Close other tabs"}</MenuItem>}
+          <MenuSeparator />
+          <MenuItem onClick={() => void copyNotePath(tabMenu.path)}>{zh ? "复制路径" : "Copy path"}</MenuItem>
+          <MenuItem disabled={vaultBusy} onClick={() => {
+            setFileOperationError("");
+            setFileOperation({ path: tabMenu.path, action: "rename", title: tabMenu.path.split("/").at(-1)!.replace(/\.md$/i, "") });
+          }}>{zh ? "重命名" : "Rename"}</MenuItem>
+        </ContextMenu>}
+        {quickOpen && <Dialog title={zh ? "快速打开笔记" : "Quick open note"} onClose={() => setQuickOpen(false)}
+          closeLabel={zh ? "关闭" : "Close"}>
+          <div className={styles.quickOpenBody} onKeyDown={event => {
+            if (!quickMatches.length) return;
+            if (event.key === "ArrowDown") {
+              event.preventDefault();
+              setQuickIndex(i => (i + 1) % quickMatches.length);
+            } else if (event.key === "ArrowUp") {
+              event.preventDefault();
+              setQuickIndex(i => (i - 1 + quickMatches.length) % quickMatches.length);
+            } else if (event.key === "Enter") {
+              event.preventDefault();
+              const chosen = quickMatches[Math.min(quickIndex, quickMatches.length - 1)];
+              if (chosen) { setQuickOpen(false); void openFile(chosen.path); }
+            }
+          }}>
+            <Input data-duya-dialog-focus value={quickQuery}
+              placeholder={zh ? "输入文件名或路径过滤…" : "Filter notes by name or path…"}
+              aria-label={zh ? "搜索笔记" : "Filter notes"}
+              onChange={event => { setQuickQuery(event.target.value); setQuickIndex(0); }} />
+            <ul className={styles.quickOpenList} role="listbox" aria-label={zh ? "匹配的笔记" : "Matching notes"}>
+              {quickLoading ? <li className={styles.quickOpenEmpty}>{zh ? "正在扫描目录…" : "Scanning vault…"}</li>
+                : !quickMatches.length ? <li className={styles.quickOpenEmpty}>{zh ? "没有匹配的笔记" : "No matching notes"}</li>
+                : quickMatches.slice(0, 60).map((entry, index) => {
+                  const dir = entry.path.includes("/") ? entry.path.slice(0, entry.path.lastIndexOf("/")) : "";
+                  const selected = index === Math.min(quickIndex, quickMatches.length - 1);
+                  return <li key={entry.path}>
+                    <button type="button" role="option" aria-selected={selected}
+                      className={selected ? styles.quickOpenItemActive : undefined}
+                      onClick={() => { setQuickOpen(false); void openFile(entry.path); }}>
+                      <FileText size={14} aria-hidden="true" />
+                      <span>{entry.name.replace(/\.md$/i, "")}</span>
+                      {dir && <small className={styles.recentVaultPath}>{dir}</small>}
+                    </button>
+                  </li>;
+                })}
+            </ul>
+          </div>
+        </Dialog>}
         {vaultChooser && <Dialog title={zh ? "最近打开的笔记库" : "Recent vaults"} onClose={() => setVaultChooser(false)}
           closeLabel={zh ? "关闭" : "Close"} footer={<Button onClick={() => { setVaultChooser(false); void openVault(); }}>
             <FolderOpen size={16} aria-hidden="true" />{zh ? "打开新文件夹…" : "Open new folder…"}
@@ -1527,9 +1999,58 @@ export function NotebookView({ host }: { host: HostContext }) {
             <button type="button" disabled={vaultBusy} onClick={showVaultChooser}><FolderOpen size={16} />{zh ? "打开文件夹作为笔记库" : "Open folder as vault"}</button>
             <button type="button" onClick={() => { const local = loadLocalVault(); setLegacy(true); setNotes(local); setActiveNoteId(local[0]?.id ?? ""); }}>{zh ? "浏览旧本地笔记" : "Browse previous local notes"}</button>
           </> : <>
-            <button type="button" disabled={vaultBusy} onClick={handleCreateNote}><Plus size={16} />{zh ? "新建笔记" : "New note"}<kbd>Ctrl+N</kbd></button>
-            <button type="button" onClick={focusFileTree}><Folder size={16} />{zh ? "从文件树打开" : "Browse files"}<kbd>Ctrl+O</kbd></button>
+            <button type="button" disabled={vaultBusy} onClick={handleCreateNote}><Plus size={16} />{zh ? "新建笔记" : "New note"}<kbd>{modKey}N</kbd></button>
+            <button type="button" onClick={focusFileTree}><Folder size={16} />{zh ? "从文件树打开" : "Browse files"}<kbd>{modKey}O</kbd></button>
           </>}
+        </div>}
+        {activeNote && searchOpen && !reading && <div className={styles.searchBar} role="search" aria-label={zh ? "在笔记中查找与替换" : "Find and replace in note"}
+          onKeyDown={event => {
+            if (event.key === "Escape") { event.stopPropagation(); closeFind(); }
+          }}>
+          <div className={styles.searchRow}>
+            <input ref={searchInputRef} type="text" className={styles.searchInput} value={searchQuery}
+              aria-label={zh ? "查找内容" : "Find text"}
+              placeholder={zh ? "查找…" : "Find…"}
+              onChange={event => { setSearchQuery(event.target.value); setSearchIndex(0); }}
+              onKeyDown={event => {
+                if (event.key === "Enter") { event.preventDefault(); stepSearchMatch(event.shiftKey ? -1 : 1); }
+              }} />
+            <span className={styles.searchCount} aria-live="polite">
+              {searchMatches.length ? `${activeSearchIndex + 1} / ${searchMatches.length}` : "0 / 0"}
+            </span>
+            <button type="button" className={`${styles.iconBtn} ${caseSensitive ? styles.iconBtnActive : ""}`}
+              aria-pressed={caseSensitive} aria-label={zh ? "区分大小写" : "Match case"} title={zh ? "区分大小写" : "Match case"}
+              onClick={() => { setCaseSensitive(value => !value); setSearchIndex(0); }}>Aa</button>
+            <button type="button" className={styles.iconBtn} disabled={!searchMatches.length}
+              aria-label={zh ? "上一个匹配" : "Previous match"} onClick={() => stepSearchMatch(-1)}><ArrowUp size={13} /></button>
+            <button type="button" className={styles.iconBtn} disabled={!searchMatches.length}
+              aria-label={zh ? "下一个匹配" : "Next match"} onClick={() => stepSearchMatch(1)}><ArrowDown size={13} /></button>
+            <button type="button" className={`${styles.iconBtn} ${replaceOpen ? styles.iconBtnActive : ""}`}
+              aria-pressed={replaceOpen} aria-label={zh ? "切换替换" : "Toggle replace"} title={zh ? "替换" : "Replace"}
+              onClick={() => setReplaceOpen(value => !value)}><Replace size={13} /></button>
+            <button type="button" className={styles.iconBtn} aria-label={zh ? "关闭查找" : "Close find"} onClick={closeFind}><X size={13} /></button>
+          </div>
+          {replaceOpen && <div className={styles.searchRow}>
+            <input type="text" className={styles.searchInput} value={replaceText}
+              aria-label={zh ? "替换为" : "Replace with"}
+              placeholder={zh ? "替换为…" : "Replace…"}
+              onChange={event => setReplaceText(event.target.value)}
+              onKeyDown={event => {
+                if (event.key === "Enter" && searchMatches[activeSearchIndex] && viewRef.current) {
+                  event.preventDefault();
+                  replaceCurrentMatch(viewRef.current, searchMatches[activeSearchIndex], replaceText);
+                }
+              }} />
+            <button type="button" className={styles.marginBtn} disabled={!searchMatches.length}
+              onClick={() => {
+                const match = searchMatches[activeSearchIndex];
+                if (match && viewRef.current) replaceCurrentMatch(viewRef.current, match, replaceText);
+              }}>{zh ? "替换" : "Replace"}</button>
+            <button type="button" className={styles.marginBtn} disabled={!searchMatches.length}
+              onClick={() => {
+                if (viewRef.current) replaceAllMatches(viewRef.current, searchMatches, replaceText);
+              }}>{zh ? "全部替换" : "Replace all"}</button>
+          </div>}
         </div>}
         {activeNote && <div className={styles.paperScroll} ref={paperScroll} onScroll={event => {
           tabScroll.current.set(activeNote.id, event.currentTarget.scrollTop);
@@ -1546,11 +2067,27 @@ export function NotebookView({ host }: { host: HostContext }) {
             {reading && <article ref={previewBody} className={styles.reading}><NotebookMarkdown source={activeNote.content} theme={host.theme} zh={zh} resolveLink={resolveLink} /></article>}
           </div>
         </div>}
+        {activeNote && wordStats && <footer className={styles.statusBar}>
+          <span>{selectionChars > 0
+            ? (zh ? `已选 ${selectionChars} / ${wordStats.words} 词` : `${selectionChars} selected · ${wordStats.words} words`)
+            : (zh
+              ? `${wordStats.words} 词${wordStats.readingMinutes ? ` · 约 ${wordStats.readingMinutes} 分钟` : ""}`
+              : `${wordStats.words} words${wordStats.readingMinutes ? ` · ~${wordStats.readingMinutes} min read` : ""}`)}</span>
+          {needsModelChoice && <span className={styles.statusHint}>{zh ? "在设置中选择模型以启用 AI" : "Choose a model in Settings for AI"}</span>}
+          {!reading && <button type="button" className={styles.statusAction}
+            aria-label={zh ? "在笔记中查找" : "Find in note"}
+            onClick={() => openFind(false)}>
+            <Search size={12} aria-hidden="true" />
+            <kbd>{modKey}F</kbd>
+          </button>}
+        </footer>}
 
         {hoveredEdit && (
           <div
+            data-notebook-revert-pill=""
             className={styles.revertPill}
             style={{ left: hoveredEdit.x, top: hoveredEdit.y }}
+            onMouseEnter={() => clearTimeout(hoverHideTimer.current)}
             onMouseLeave={() => setHoveredEdit(null)}
           >
             <span className={styles.revertDiffOld}>{hoveredEdit.originalText}</span>
@@ -1596,7 +2133,7 @@ export function NotebookView({ host }: { host: HostContext }) {
         </div>
       </aside>}
 
-      {activeNote && marginOpen && (modelEnabled || marginNotes.length > 0) && (
+      {activeNote && marginOpen && (modelEnabled || marginSuggestions.length > 0) && (
         <aside className={styles.marginRail} aria-label={zh ? "页边建议" : "Margin notes"}
           onKeyDown={event => {
             if (event.key !== "Escape") return;
@@ -1616,20 +2153,41 @@ export function NotebookView({ host }: { host: HostContext }) {
             </button>
           </div>
           <div className={styles.marginList}>
-            {modelEnabled && <button type="button" className={styles.marginBtn}
-              disabled={!currentCanReview || !handleRef.current || trackStatus === "slow_track"}
-              onClick={() => runSlowTrackOrLocal(activeNote.id, true)}>{zh ? "检查全文" : "Review this note"}</button>}
-            {!marginNotes.length && <p className={styles.marginCardNote} role="status">{inlineCount && !reading
-              ? (zh ? "修改已标在正文中，点「应用」即可替换。" : "Edits are marked in the editor. Select Apply to replace the text.") : reviewHint}</p>}
-            {(showMoreSuggestions ? marginNotes : marginNotes.slice(0, 2)).map((item) => (
-              <div key={item.suggestion_id} className={styles.marginCard}>
+            {modelEnabled && <div className={styles.marginToolbar}>
+              <button type="button" className={styles.marginBtn}
+                disabled={!currentCanReview || !handleRef.current || trackStatus === "slow_track"}
+                onClick={() => runSlowTrackOrLocal(activeNote.id, true)}>{zh ? "检查全文" : "Review this note"}</button>
+              {!reading && <button type="button" className={styles.marginBtn}
+                disabled={modelState !== "ready" || !handleRef.current || trackStatus === "fast_track"}
+                onClick={polishCurrentParagraph}>{zh ? "润色当前段" : "Polish paragraph"}</button>}
+              {modelState === "unavailable" && <button type="button" className={styles.marginBtn}
+                onClick={() => {
+                  if (handleRef.current) setModelState("ready");
+                  else setModelRetry(value => value + 1);
+                }}>{zh ? "重试" : "Retry"}</button>}
+            </div>}
+            {marginSuggestions.length >= 2 && <button type="button" className={styles.marginBtn}
+              onClick={dismissAllSuggestions}>{zh ? "全部忽略" : "Dismiss all"}</button>}
+            {!sortedSuggestions.length && <p className={styles.marginCardNote} role="status">{reviewHint}</p>}
+            {(showMoreSuggestions ? sortedSuggestions : sortedSuggestions.slice(0, 2)).map((item) => {
+              const inline = isInlineRewrite(item);
+              const firstEdit = inline ? item.patch.edits[0] : undefined;
+              const showRationale = inline && item.note.trim() && item.note.trim() !== firstEdit?.replacement?.trim() && item.note.trim() !== firstEdit?.expected_text?.trim();
+              return <div key={item.suggestion_id} className={styles.marginCard}>
                 <div className={styles.marginCardTitle}>
-                  <span>{item.title}</span>
+                  <span>{inline ? (zh ? "行内改写" : "Inline edit") : item.title}</span>
                   <button type="button" className={styles.marginLineBadge}
                     aria-label={zh ? `定位到第 ${item.line_number} 行` : `Go to line ${item.line_number}`}
                     onClick={() => jumpToMarginNote(item)}>L{item.line_number}</button>
                 </div>
-                <p className={styles.marginCardNote}>{item.note}</p>
+                {inline ? <>
+                  <div className={styles.inlineRewriteDiff}>
+                    <del>{firstEdit?.expected_text}</del>
+                    <span aria-hidden="true">→</span>
+                    <ins>{firstEdit?.replacement || (zh ? "删除此处" : "Remove this text")}</ins>
+                  </div>
+                  {showRationale && <p className={styles.marginCardNote}>{item.note}</p>}
+                </> : <p className={styles.marginCardNote}>{item.note}</p>}
                 {item.draft && <p className={styles.marginCardNote}>{item.draft}</p>}
                 <div className={styles.marginCardActions}>
                   {(item.patch || item.draft || item.feedback_key) && <button type="button" className={styles.marginBtn}
@@ -1644,9 +2202,9 @@ export function NotebookView({ host }: { host: HostContext }) {
                     {zh ? "知道了" : "Dismiss"}
                   </button>
                 </div>
-              </div>
-            ))}
-            {marginNotes.length > 2 && <button type="button" className={styles.marginBtn} aria-expanded={showMoreSuggestions}
+              </div>;
+            })}
+            {sortedSuggestions.length > 2 && <button type="button" className={styles.marginBtn} aria-expanded={showMoreSuggestions}
               onClick={() => setShowMoreSuggestions(open => !open)}>
               {showMoreSuggestions ? (zh ? "收起" : "Show fewer") : (zh ? "显示其余建议" : "Show more suggestions")}
             </button>}

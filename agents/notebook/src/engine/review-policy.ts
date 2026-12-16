@@ -9,8 +9,10 @@ export function canReviewWholeNote(text: string): boolean {
 }
 
 // A whole structured model reply must fit, not just the time to first token.
-export const FAST_MODEL_TIMEOUT_MS = 4_000;
-export const FAST_AUDIT_TIMEOUT_MS = FAST_MODEL_TIMEOUT_MS + 1_500;
+export const FAST_MODEL_TIMEOUT_MS = 9_000;
+export const FAST_AUDIT_TIMEOUT_MS = FAST_MODEL_TIMEOUT_MS + 2_000;
+export const SLOW_MODEL_TIMEOUT_MS = 30_000;
+export const SLOW_AUDIT_TIMEOUT_MS = SLOW_MODEL_TIMEOUT_MS + 5_000;
 
 export function hasReviewBudget(before: string, after: string): boolean {
   if (before === after) return false;

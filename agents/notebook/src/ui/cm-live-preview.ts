@@ -301,6 +301,50 @@ export const displayMathField = StateField.define<DecorationSet>({
   provide: (field) => EditorView.decorations.from(field),
 });
 
+const skippedLineCache = new WeakMap<Text, { skipped: ReadonlySet<number>; codeLines: ReadonlySet<number> }>();
+
+function getSkippedLines(doc: Text) {
+  const cached = skippedLineCache.get(doc);
+  if (cached) return cached;
+  const skipped = new Set<number>();
+  const codeLines = new Set<number>();
+  const source = doc.toString();
+  if (source.includes("```") || source.includes("~~~") || source.includes("$$")) {
+    let inFence = false;
+    let mathStartLine = -1;
+    for (let n = 1; n <= doc.lines; n++) {
+      const trimmed = doc.line(n).text.trim();
+      if (/^(?:`{3,}|~{3,})/.test(trimmed)) {
+        skipped.add(n);
+        codeLines.add(n);
+        inFence = !inFence;
+        continue;
+      }
+      if (inFence) {
+        skipped.add(n);
+        codeLines.add(n);
+        continue;
+      }
+      if (trimmed === "$$") {
+        skipped.add(n);
+        if (mathStartLine === -1) {
+          mathStartLine = n;
+        } else {
+          for (let k = mathStartLine; k <= n; k++) skipped.add(k);
+          mathStartLine = -1;
+        }
+        continue;
+      }
+      if (mathStartLine !== -1) {
+        skipped.add(n);
+      }
+    }
+  }
+  const result = { skipped, codeLines };
+  skippedLineCache.set(doc, result);
+  return result;
+}
+
 function buildLivePreviewDecorations(view: EditorView): DecorationSet {
   const { state } = view;
   const doc = state.doc;
@@ -309,40 +353,7 @@ function buildLivePreviewDecorations(view: EditorView): DecorationSet {
   const activeEndLine = doc.lineAt(sel.to).number;
 
   const rich = inactiveNotebookBlocks(state);
-  // Determine fenced code blocks & display math blocks so single-line ViewPlugin skips them
-  const skippedLines = new Set<number>();
-  let inFence = false;
-  let mathStartLine = -1;
-
-  const source = doc.toString();
-  if (source.includes("```") || source.includes("~~~") || source.includes("$$")) {
-    for (let n = 1; n <= doc.lines; n++) {
-      const trimmed = doc.line(n).text.trim();
-      if (/^(?:`{3,}|~{3,})/.test(trimmed)) {
-        skippedLines.add(n);
-        inFence = !inFence;
-        continue;
-      }
-      if (inFence) {
-        skippedLines.add(n);
-        continue;
-      }
-      if (trimmed === "$$") {
-        skippedLines.add(n);
-        if (mathStartLine === -1) {
-          mathStartLine = n;
-        } else {
-          for (let k = mathStartLine; k <= n; k++) skippedLines.add(k);
-          mathStartLine = -1;
-        }
-        continue;
-      }
-      if (mathStartLine !== -1) {
-        skippedLines.add(n);
-      }
-    }
-  }
-
+  const { skipped: skippedLines, codeLines } = getSkippedLines(doc);
 
   const decorations: Array<{ from: number; to: number; dec: Decoration }> = [];
 
@@ -352,7 +363,13 @@ function buildLivePreviewDecorations(view: EditorView): DecorationSet {
       const line = doc.lineAt(pos);
       pos = line.to + 1;
 
-      if (skippedLines.has(line.number) || rich.some(block => line.from >= block.from && line.to <= block.to)) continue;
+      if (rich.some(block => line.from >= block.from && line.to <= block.to)) continue;
+      if (skippedLines.has(line.number)) {
+        if (codeLines.has(line.number)) {
+          decorations.push({ from: line.from, to: line.from, dec: Decoration.line({ class: "cm-live-codeblock" }) });
+        }
+        continue;
+      }
       const editing = line.number >= activeStartLine && line.number <= activeEndLine;
 
       const text = line.text;
@@ -369,6 +386,21 @@ function buildLivePreviewDecorations(view: EditorView): DecorationSet {
         if (!editing) decorations.push({
           from: line.from,
           to: line.from + headingMatch[0].length,
+          dec: Decoration.replace({}),
+        });
+      }
+
+      // Blockquote (> ): keep border styling active while editing to prevent horizontal shift.
+      const quoteMatch = /^>\s?/.exec(text);
+      if (quoteMatch) {
+        decorations.push({
+          from: line.from,
+          to: line.from,
+          dec: Decoration.line({ class: "cm-live-quote" }),
+        });
+        if (!editing) decorations.push({
+          from: line.from,
+          to: line.from + quoteMatch[0].length,
           dec: Decoration.replace({}),
         });
       }
@@ -391,19 +423,14 @@ function buildLivePreviewDecorations(view: EditorView): DecorationSet {
       }
       if (editing) continue;
 
-      // Blockquote (> )
-      const quoteMatch = /^>\s?/.exec(text);
-      if (quoteMatch) {
-        decorations.push({
-          from: line.from,
-          to: line.from,
-          dec: Decoration.line({ class: "cm-live-quote" }),
-        });
-        decorations.push({
-          from: line.from,
-          to: line.from + quoteMatch[0].length,
-          dec: Decoration.replace({}),
-        });
+      // Horizontal rule (*** / --- / ___), avoiding Setext heading underlines right below text.
+      if (/^ {0,3}(?:(?:\*[ \t]*){3,}|(?:-[ \t]*){3,}|(?:_[ \t]*){3,})$/.test(text) &&
+          (text.trimStart().startsWith("*") || line.number === 1 || !doc.line(line.number - 1).text.trim())) {
+        decorations.push(
+          { from: line.from, to: line.from, dec: Decoration.line({ class: "cm-live-hr" }) },
+          { from: line.from, to: line.to, dec: Decoration.replace({}) },
+        );
+        continue;
       }
 
       // Task checkbox (- [ ] or - [x])

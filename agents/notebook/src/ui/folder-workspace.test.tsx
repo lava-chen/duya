@@ -345,3 +345,125 @@ it("creates the outline from real Markdown and ignores front matter and display-
     { level: 2, line: 16, text: "引用标题" },
   ]);
 });
+
+it("refreshes vault folders, resets working folder to root, and quick-opens notes with Ctrl+P", async () => {
+  let rootEntries: Array<{ name: string; kind: "dir" | "file" }> = [
+    { name: "docs", kind: "dir" },
+    { name: "Root.md", kind: "file" },
+  ];
+  const host = {
+    sessions: { workspaceBinding: vi.fn(), withPresentation: () => ({
+      createSession: async () => ({ actor_id: "vault" }),
+      listSessionSummaries: async () => [],
+      listWorkspaceFiles: async (_: string, parent: string) => ({
+        next_cursor: null,
+        entries: parent === "docs" ? [{ name: "Guide.md", kind: "file" }] : rootEntries,
+      }),
+      readWorkspaceFile: async (_: string, path: string) => `# ${path}`,
+    }) },
+    bridge: { chooseDirectory: async () => "/repo/vault" },
+    locale: "zh-CN", theme: "dark", canCreateLocalSessions: true, notify() {},
+  } as unknown as HostContext;
+  render(<NotebookView host={host} />);
+  fireEvent.click(screen.getByRole("button", { name: "打开文件夹作为笔记库" }));
+  fireEvent.click(await screen.findByRole("button", { name: "docs" }));
+  expect(screen.getByRole("button", { name: "切回根目录" })).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", { name: "切回根目录" }));
+  expect(screen.queryByRole("button", { name: "切回根目录" })).toBeNull();
+
+  rootEntries = [...rootEntries, { name: "Added.md", kind: "file" }];
+  fireEvent.click(screen.getByRole("button", { name: "刷新目录" }));
+  expect(await screen.findByRole("button", { name: "Added" })).toBeTruthy();
+
+  fireEvent.keyDown(screen.getByLabelText("笔记库"), { key: "p", ctrlKey: true });
+  const quickDialog = await screen.findByRole("dialog", { name: "快速打开笔记" });
+  const filter = within(quickDialog).getByRole("textbox", { name: "搜索笔记" });
+  await waitFor(() => expect(within(quickDialog).getByRole("option", { name: /Guide/ })).toBeTruthy());
+  fireEvent.change(filter, { target: { value: "Guide" } });
+  fireEvent.keyDown(filter, { key: "Enter" });
+  expect((await screen.findByRole("tab", { name: "Guide" })).getAttribute("aria-selected")).toBe("true");
+});
+
+it("preserves editor undo history when renaming the active note and supports conflict recovery", async () => {
+  const { webcrypto } = await import("node:crypto");
+  vi.stubGlobal("crypto", webcrypto);
+  vi.stubGlobal("navigator", { ...navigator, clipboard: { writeText: vi.fn(async () => {}) } });
+  let disk = "# Disk\n";
+  let nextSaveOk = false;
+  let signalFile = () => {};
+  let fileResults: Array<{ id: string; ok: boolean; reason?: string }> = [];
+  let signalSave = () => {};
+  let saveResults: Array<{ id: string; ok: boolean }> = [];
+  let files: Array<{ name: string; kind: "dir" | "file" }> = [{ name: "Draft.md", kind: "file" }];
+  const host = {
+    sessions: { workspaceBinding: vi.fn(), withPresentation: () => ({
+      createSession: async () => ({ actor_id: "vault" }),
+      listSessionSummaries: async () => [{ actorId: "vault", protocol: "duya.notebook/v1",
+        title: "Notebook folder vault (files v2)", workspace: "/repo/vault", status: "IDLE" }],
+      listWorkspaceFiles: async () => ({ next_cursor: null, entries: files }),
+      readWorkspaceFile: async () => disk,
+      openSession: async () => ({
+        close: async () => {},
+        send: async (event: { type: string; id?: string; guard?: { id: string }; target?: string }) => {
+          if (event.type === "vault.file" && event.id) {
+            if (event.target) files = [{ name: event.target, kind: "file" }];
+            fileResults = [{ id: event.id, ok: true }];
+            signalFile();
+          } else if (event.type === "doc.save" && event.guard) {
+            saveResults = [{ id: event.guard.id, ok: nextSaveOk }];
+            signalSave();
+          }
+        },
+        store: {
+          getSnapshot: () => ({ vaultFiles: fileResults, vaultSaves: saveResults }),
+          subscribe: (listener: () => void) => {
+            const prevF = signalFile;
+            const prevS = signalSave;
+            signalFile = () => { prevF(); listener(); };
+            signalSave = () => { prevS(); listener(); };
+            return () => {};
+          },
+        },
+      }),
+    }) },
+    bridge: { chooseDirectory: async () => "/repo/vault" },
+    locale: "zh-CN", theme: "dark", canCreateLocalSessions: true, notify() {},
+  } as unknown as HostContext;
+  try {
+    const { container } = render(<NotebookView host={host} />);
+    fireEvent.click(screen.getByRole("button", { name: "打开文件夹作为笔记库" }));
+    const fileBtn = await screen.findByRole("button", { name: "Draft" });
+    fireEvent.click(fileBtn);
+    await screen.findByRole("tab", { name: "Draft" });
+    const view = () => EditorView.findFromDOM(container.querySelector(".cm-editor") as HTMLElement)!;
+
+    // Type an edit, save is mocked to fail, test copy-draft notice + reload-from-disk.
+    act(() => view().dispatch({ changes: { from: view().state.doc.length, insert: "Unsaved" } }));
+    fireEvent.keyDown(view().contentDOM, { key: "s", ctrlKey: true });
+    const copyBtn = await screen.findByRole("button", { name: "复制草稿" });
+    fireEvent.click(copyBtn);
+    await waitFor(() => expect(screen.getByText(/草稿已复制/)).toBeTruthy());
+    expect(screen.getByRole("alert").textContent).not.toContain("草稿已复制");
+
+    disk = "# External\n";
+    fireEvent.click(screen.getByRole("button", { name: "重新加载" }));
+    await waitFor(() => expect(view().state.doc.toString()).toBe("# External\n"));
+    expect(screen.queryByRole("button", { name: "重新加载" })).toBeNull();
+    fireEvent.click(await screen.findByRole("button", { name: "关闭通知" }));
+
+    // Type, save cleanly, then rename active note: tab updates and undo still reverts the edit.
+    nextSaveOk = true;
+    act(() => view().dispatch({ changes: { from: view().state.doc.length, insert: "Typed" } }));
+    fireEvent.keyDown(view().contentDOM, { key: "s", ctrlKey: true });
+    await waitFor(() => expect(screen.getByRole("status").textContent).toBe("已保存"));
+    fireEvent.contextMenu(await screen.findByRole("button", { name: "Draft" }));
+    fireEvent.click(await screen.findByRole("menuitem", { name: "重命名" }));
+    fireEvent.change(screen.getByRole("textbox", { name: "新名称" }), { target: { value: "Renamed" } });
+    fireEvent.click(screen.getByRole("button", { name: "重命名", exact: true }));
+    expect((await screen.findByRole("tab", { name: "Renamed" })).getAttribute("aria-selected")).toBe("true");
+    fireEvent.keyDown(view().contentDOM, { key: "z", ctrlKey: true });
+    expect(view().state.doc.toString()).toBe("# External\n");
+  } finally {
+    vi.unstubAllGlobals();
+  }
+});
