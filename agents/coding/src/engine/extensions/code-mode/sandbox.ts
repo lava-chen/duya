@@ -1,4 +1,9 @@
-import { Worker } from "node:worker_threads";
+import path from "node:path";
+import { pathToFileURL } from "node:url";
+import { Worker, type WorkerOptions } from "node:worker_threads";
+
+declare const __DUYA_EMBEDDED_CODE_MODE_WORKER__: string | undefined;
+declare const __DUYA_CLI_BUNDLED__: boolean | undefined;
 
 export type SandboxOperation = "search" | "describe" | "call";
 
@@ -31,13 +36,23 @@ export async function runCodeSandbox(code: string, options: SandboxOptions): Pro
   const controller = new AbortController();
   let worker: Worker;
   try {
-    worker = new Worker(new URL("./sandbox-worker.mjs", import.meta.url), {
+    const workerOptions: WorkerOptions = {
       workerData: { code, deadline: Date.now() + options.timeoutMs, memoryLimitBytes: options.memoryLimitBytes,
         maxResultBytes: options.maxResultBytes, rpcBytes: RPC_BYTES },
       execArgv: [],
       env: {},
       resourceLimits: { maxOldGenerationSizeMb: 48, maxYoungGenerationSizeMb: 8, stackSizeMb: 2 },
-    });
+    };
+    // Only the trusted, build-time Worker program is evaluated by Node.
+    // The model script is data and is still executed exclusively by QuickJS.
+    worker = typeof __DUYA_EMBEDDED_CODE_MODE_WORKER__ === "string"
+      ? new Worker(__DUYA_EMBEDDED_CODE_MODE_WORKER__, { ...workerOptions, eval: true })
+      : new Worker(
+          typeof __DUYA_CLI_BUNDLED__ === "boolean" && __DUYA_CLI_BUNDLED__
+            ? pathToFileURL(path.resolve(__dirname, "extensions/code-mode/sandbox-worker.mjs"))
+            : new URL("./sandbox-worker.mjs", import.meta.url),
+          workerOptions,
+        );
   } catch {
     return failure("worker_error", "Could not start the Code Mode worker.");
   }

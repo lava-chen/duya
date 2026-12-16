@@ -154,7 +154,10 @@ export interface RuntimeHandle<TControl extends CommonControlState = CommonContr
    * Selectively drains unacked messages from the local pending inbox + Kernel steer queue
    * matching `predicate` (non-matching messages stay buffered and unacked).
    */
-  drainInbox(predicate?: (msg: ChannelMessage) => boolean, options?: { includeReady?: boolean }): Promise<ChannelMessage[]>;
+  drainInbox(
+    predicate?: (msg: ChannelMessage) => boolean,
+    options?: { includeReady?: boolean; maxReady?: number },
+  ): Promise<ChannelMessage[]>;
 
   /** Backwards-compatible alias for `drainInbox((m) => m.priority === "steer")`. */
   drainSteers(): Promise<ChannelMessage[]>;
@@ -296,6 +299,7 @@ export interface ToolInvokeContext {
 export type ToolExecOutcome =
   | {
       kind: "done";
+      mcpTarget?: { server: string; tool: string };
       callId?: string;
       ok: boolean;
       output: unknown;
@@ -320,6 +324,7 @@ export type ToolExecOutcome =
     };
 
 export interface ToolExecResult {
+  mcpTarget?: { server: string; tool: string };
   readonly toolCallId: string;
   readonly toolName: string;
   readonly callId?: string;
@@ -334,6 +339,10 @@ export interface ToolDefinition {
   readonly capability?: ToolCapability;
   /** Marks tools that have no side effects and can safely execute in parallel batches. */
   readonly readOnly?: boolean;
+  /** Optional MCP/permission metadata exposed to the Coding Harness policy gate. */
+  readonly permissionMeta?: {
+    readonly mcp?: { readonly server: string; readonly tool: string; readonly readOnly: boolean };
+  };
   /** Whether resuming an approved trap for this tool should request streaming deltas. */
   readonly streamOnTrapResume?: boolean;
   /** Retry an idempotent compound tool after its nested Kernel effect is approved. */

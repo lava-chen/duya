@@ -6,6 +6,7 @@ const IGNORED_DIRS = new Set([".git", "node_modules", "dist", "target", ".next"]
 const PAGE_SIZE = 512;
 const MAX_CALLS = 800;
 const MAX_DIRECTORIES = 4096;
+const MAX_WALK_CONCURRENCY = 12;
 const SEARCH_MS = 8000;
 
 export type WorkspaceKernel = Pick<ToolInvokeContext["kernel"], "invoke">;
@@ -77,62 +78,159 @@ export async function walkWorkspaceFiles(root: string, invoke: ScanInvoke, confi
   onRootError?: (err: unknown) => Promise<void>;
   canDescend?: (relative: string, name: string, parent: string) => boolean;
 }): Promise<void> {
-  const directories = [{path:root,relative:""}];
-  try {
-    for (let i = 0; i < directories.length && !config.shouldStop(); i++) {
-      const dir = directories[i]!;
-      const seen = new Set<string>();
-      let cursor: string | undefined, version: string | undefined;
-      do {
-        let page: Record<string, unknown>;
+  type DirEntry = { path: string; relative: string };
+  type FileItem = { path: string; relative: string; name: string; parent: string };
+  type DirResult = {
+    files: FileItem[];
+    subdirs: DirEntry[];
+    partials: WalkReason[];
+    rootError?: unknown;
+    fatalError?: unknown;
+  };
+
+  let level: DirEntry[] = [{ path: root, relative: "" }];
+  let totalDirs = 1;
+  let isRootLevel = true;
+
+  const readDirPages = async (dir: DirEntry, isRoot: boolean, isStopped: () => boolean): Promise<DirResult> => {
+    const files: FileItem[] = [];
+    const subdirs: DirEntry[] = [];
+    const partials: WalkReason[] = [];
+    const seen = new Set<string>();
+    let cursor: string | undefined;
+    let version: string | undefined;
+
+    do {
+      if (isStopped()) break;
+      let page: Record<string, unknown>;
+      try {
+        page = await invoke("readdir", {
+          path: dir.path,
+          limit: PAGE_SIZE,
+          scan: true,
+          ...(cursor ? { cursor, ...(version ? { scan_version: version } : {}) } : {}),
+        });
+      } catch (err) {
         try {
-          page = await invoke("readdir", {path:dir.path,limit:PAGE_SIZE,scan:true,
-            ...(cursor ? {cursor,...(version ? {scan_version:version} : {})} : {})});
-        } catch (err) {
           rethrowWorkspaceControl(err, config.signal);
-          if (err instanceof WorkspaceScanBudget || err instanceof TypeError) throw err;
-          if (workspaceErrorCode(err) === "VERSION_CONFLICT") {
-            config.onPartial("directory_changed");
-            break;
-          }
-          if (i === 0 && !cursor) {
-            if (!config.onRootError) throw err;
-            await config.onRootError(err);
-          } else config.onPartial("unreadable");
+        } catch (controlErr) {
+          return { files, subdirs, partials, fatalError: controlErr };
+        }
+        if (err instanceof WorkspaceScanBudget || err instanceof TypeError) {
+          return { files, subdirs, partials, fatalError: err };
+        }
+        if (workspaceErrorCode(err) === "VERSION_CONFLICT") {
+          partials.push("directory_changed");
           break;
         }
-        if (!Array.isArray(page.entries) || page.entries.length > PAGE_SIZE) throw new TypeError("Invalid filesystem directory page");
-        const stamp = typeof page.scan_version === "string" && page.scan_version ? page.scan_version : undefined;
-        if (cursor && version && stamp !== version) {
-          config.onPartial("directory_changed");
-          break;
+        if (isRoot && !cursor) {
+          return { files, subdirs, partials, rootError: err };
         }
-        if (!cursor) version = stamp;
-        if (!version && (cursor || page.next_cursor != null)) config.onPartial("directory_unverified");
-        if (page.scan_limited === true) config.onPartial("directory_budget");
-        if (typeof page.skipped_names === "number" && page.skipped_names > 0) config.onPartial("unrepresentable_names");
-        for (const entry of page.entries) {
-          if (config.shouldStop()) break;
+        partials.push("unreadable");
+        break;
+      }
+
+      if (!Array.isArray(page.entries) || page.entries.length > PAGE_SIZE) {
+        return { files, subdirs, partials, fatalError: new TypeError("Invalid filesystem directory page") };
+      }
+      const stamp = typeof page.scan_version === "string" && page.scan_version ? page.scan_version : undefined;
+      if (cursor && version && stamp !== version) {
+        partials.push("directory_changed");
+        break;
+      }
+      if (!cursor) version = stamp;
+      if (!version && (cursor || page.next_cursor != null)) partials.push("directory_unverified");
+      if (page.scan_limited === true) partials.push("directory_budget");
+      if (typeof page.skipped_names === "number" && page.skipped_names > 0) partials.push("unrepresentable_names");
+
+      for (const entry of page.entries) {
+        if (isStopped()) break;
+        try {
           config.signal?.throwIfAborted();
-          const name: unknown = entry?.name;
-          if (typeof name !== "string" || !name || name === "." || name === ".." || /[\/\0]/.test(name)) {
-            config.onPartial("unreadable"); continue;
+        } catch (abortErr) {
+          return { files, subdirs, partials, fatalError: abortErr };
+        }
+        const name: unknown = entry?.name;
+        if (typeof name !== "string" || !name || name === "." || name === ".." || /[\/\0]/.test(name)) {
+          partials.push("unreadable");
+          continue;
+        }
+        const path = `${dir.path === "/" ? "" : dir.path}/${name}`;
+        const relative = dir.relative ? `${dir.relative}/${name}` : name;
+        if (entry.kind === "dir" && !IGNORED_DIRS.has(name) && (config.canDescend?.(relative, name, dir.relative) ?? true)) {
+          subdirs.push({ path, relative });
+        } else if (entry.kind === "file") {
+          files.push({ path, relative, name, parent: dir.relative });
+        } else if (entry.kind !== "dir" && entry.kind !== "other") {
+          partials.push("unreadable");
+        }
+      }
+
+      if (page.next_cursor == null) break;
+      if (typeof page.next_cursor !== "string" || !page.next_cursor || seen.has(page.next_cursor)) {
+        return { files, subdirs, partials, fatalError: new TypeError("Invalid filesystem directory cursor") };
+      }
+      cursor = page.next_cursor;
+      seen.add(cursor);
+    } while (!isStopped());
+
+    return { files, subdirs, partials };
+  };
+
+  try {
+    while (level.length > 0 && !config.shouldStop()) {
+      const batch = level;
+      const nextLevel: DirEntry[] = [];
+      let localStop = false;
+      const isStopped = () => localStop || config.shouldStop();
+
+      const resolvers: Array<(res: DirResult) => void> = new Array(batch.length);
+      const promises: Array<Promise<DirResult>> = batch.map(
+        (_, i) => new Promise<DirResult>((resolve) => { resolvers[i] = resolve; }),
+      );
+
+      let cursorIdx = 0;
+      const rootFlag = isRootLevel;
+      const workers = Array.from({ length: Math.min(MAX_WALK_CONCURRENCY, batch.length) }, async () => {
+        while (!isStopped()) {
+          const idx = cursorIdx++;
+          if (idx >= batch.length) return;
+          const res = await readDirPages(batch[idx]!, rootFlag && idx === 0, isStopped);
+          resolvers[idx]!(res);
+        }
+      });
+
+      try {
+        for (let i = 0; i < batch.length && !config.shouldStop(); i++) {
+          const res = await promises[i]!;
+          if (config.shouldStop()) break;
+          if (res.fatalError !== undefined) throw res.fatalError;
+          if (res.rootError !== undefined) {
+            if (!config.onRootError) throw res.rootError;
+            await config.onRootError(res.rootError);
+            continue;
           }
-          const path = `${dir.path === "/" ? "" : dir.path}/${name}`;
-          const relative = dir.relative ? `${dir.relative}/${name}` : name;
-          if (entry.kind === "dir" && !IGNORED_DIRS.has(name) && (config.canDescend?.(relative,name,dir.relative) ?? true)) {
-            if (directories.length >= MAX_DIRECTORIES) config.onPartial("directory_budget");
-            else directories.push({path,relative});
-          } else if (entry.kind === "file") await config.visit(path,relative,name,dir.relative);
-          else if (entry.kind !== "dir" && entry.kind !== "other") config.onPartial("unreadable");
+          for (const reason of res.partials) config.onPartial(reason);
+          for (const sub of res.subdirs) {
+            if (totalDirs >= MAX_DIRECTORIES) config.onPartial("directory_budget");
+            else {
+              totalDirs++;
+              nextLevel.push(sub);
+            }
+          }
+          for (const file of res.files) {
+            if (config.shouldStop()) break;
+            config.signal?.throwIfAborted();
+            await config.visit(file.path, file.relative, file.name, file.parent);
+          }
         }
-        if (page.next_cursor == null) break;
-        if (typeof page.next_cursor !== "string" || !page.next_cursor || seen.has(page.next_cursor)) {
-          throw new TypeError("Invalid filesystem directory cursor");
-        }
-        cursor = page.next_cursor;
-        seen.add(cursor);
-      } while (!config.shouldStop());
+      } finally {
+        localStop = true;
+        await Promise.allSettled(workers);
+      }
+
+      level = nextLevel;
+      isRootLevel = false;
     }
   } catch (err) {
     rethrowWorkspaceControl(err, config.signal);

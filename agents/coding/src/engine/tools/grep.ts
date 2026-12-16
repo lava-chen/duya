@@ -14,6 +14,7 @@ const OUTPUT_BYTES = 8 * 1024;
 const MAX_LINE_CHARS = 128 * 1024;
 const MAX_FILE_BYTES = 4 * 1024 * 1024;
 const MAX_SCAN_BYTES = 12 * 1024 * 1024;
+const MAX_READ_CONCURRENCY = 12;
 const REGEX_MS = 450;
 
 export const GREP_DESCRIPTION =
@@ -118,12 +119,18 @@ export async function searchWorkspace(kernel: WorkspaceKernel, input: Record<str
   let stop = false;
 
   const invoke = createWorkspaceScan(kernel, opts, () => scannedBytes >= MAX_SCAN_BYTES);
+  let regexQueue: Promise<unknown> = Promise.resolve();
 
   async function find(lines: Line[], limit: number): Promise<Hit[]> {
     if (!lines.length) return [];
     if (isRegex) {
-      worker ??= new Worker(REGEX_WORKER, { eval: true, workerData: {query, caseSensitive}, execArgv: [] });
-      return regexBatch(worker, lines, limit, signal);
+      // Serialize access to the single Worker while keeping /fs.read batches concurrent.
+      const run = regexQueue.then(() => {
+        worker ??= new Worker(REGEX_WORKER, { eval: true, workerData: {query, caseSensitive}, execArgv: [] });
+        return regexBatch(worker, lines, limit, signal);
+      });
+      regexQueue = run.then(() => undefined, () => undefined);
+      return run;
     }
     const result: Hit[] = [];
     for (let i = 0; i < lines.length; i++) {
@@ -136,13 +143,28 @@ export async function searchWorkspace(kernel: WorkspaceKernel, input: Record<str
     return result;
   }
 
-  async function scanFile(path: string, direct = false) {
+  type FileScanResult = {
+    staged: Match[];
+    stagedBytes: number;
+    omitted?: Reason;
+    reasons: Reason[];
+    scannedFiles: number;
+    binaryFiles: number;
+    fatalError?: unknown;
+    stopSearch?: boolean;
+  };
+
+  async function readAndMatchFile(path: string, direct = false): Promise<FileScanResult> {
     let cursor: string | undefined, expectedOffset = 0, version: string | undefined;
     let lineNo = 1, carry = "", oversized = false, fileScanned = 0;
     const staged: Match[] = [];
+    const localReasons: Reason[] = [];
     let stagedBytes = 0, omitted: Reason | undefined;
+    let localScannedFiles = 0, localBinaryFiles = 0;
+    let stopSearch = false;
     try {
       do {
+        if (!direct && stop) break;
         const maxBytes = Math.min(PAGE_BYTES, MAX_FILE_BYTES - fileScanned, MAX_SCAN_BYTES - scannedBytes);
         if (maxBytes < 4) throw new SearchLimit(fileScanned >= MAX_FILE_BYTES - 3 ? "file_budget" : "scan_budget");
         const page = await invoke("read", { path, text_page: {
@@ -168,15 +190,18 @@ export async function searchWorkspace(kernel: WorkspaceKernel, input: Record<str
         version = page.version;
         scannedBytes += page.scanned_bytes;
         fileScanned += page.scanned_bytes;
-        if (!cursor) scannedFiles++;
-        if (page.encoding === "binary") { binaryFiles++; return; }
+        if (!cursor) localScannedFiles++;
+        if (page.encoding === "binary") {
+          localBinaryFiles++;
+          return { staged: [], stagedBytes: 0, reasons: localReasons, scannedFiles: localScannedFiles, binaryFiles: localBinaryFiles };
+        }
 
         const text = page.offset === 0 ? page.data.replace(/^\uFEFF/, "") : page.data;
         const chunks = text.split("\n");
         const lines: Line[] = [];
         const add = (part: string) => {
           if (oversized || carry.length + part.length > MAX_LINE_CHARS) {
-            if (!oversized) reasons.add("line_too_long");
+            if (!oversized) localReasons.push("line_too_long");
             oversized = true;
             carry = "";
           } else carry += part;
@@ -191,11 +216,12 @@ export async function searchWorkspace(kernel: WorkspaceKernel, input: Record<str
         add(chunks.at(-1)!);
         if (page.eof && (carry.length || oversized)) finish(false);
 
-        for (const [row, index, length] of await find(lines, pathsOnly ? 1 : limitMatches - matches.length - staged.length + 1)) {
-          if (matches.length + staged.length >= limitMatches) { omitted = "match_limit"; break; }
+        const remainingNeed = pathsOnly ? 1 : limitMatches - staged.length + 1;
+        for (const [row, index, length] of await find(lines, remainingNeed)) {
+          if (staged.length >= limitMatches) { omitted = "match_limit"; break; }
           const match = pathsOnly ? {path} : snippet(path, lines[row]!, index, length);
           const bytes = Buffer.byteLength(JSON.stringify(match)) + 1;
-          if (resultBytes + stagedBytes + bytes > OUTPUT_BYTES - 512) { omitted = "output_budget"; break; }
+          if (stagedBytes + bytes > OUTPUT_BYTES - 512) { omitted = "output_budget"; break; }
           staged.push(match);
           stagedBytes += bytes;
         }
@@ -206,23 +232,94 @@ export async function searchWorkspace(kernel: WorkspaceKernel, input: Record<str
         cursor = page.next_cursor;
       } while (true);
     } catch (err) {
-      rethrowWorkspaceControl(err, signal);
-      if (err instanceof TypeError) throw err;
-      if (err instanceof WorkspaceScanBudget) { reasons.add("scan_budget"); stop = true; }
+      try {
+        rethrowWorkspaceControl(err, signal);
+      } catch (controlErr) {
+        return { staged: [], stagedBytes: 0, reasons: localReasons, scannedFiles: localScannedFiles, binaryFiles: localBinaryFiles, fatalError: controlErr };
+      }
+      if (err instanceof TypeError) {
+        return { staged: [], stagedBytes: 0, reasons: localReasons, scannedFiles: localScannedFiles, binaryFiles: localBinaryFiles, fatalError: err };
+      }
+      if (err instanceof WorkspaceScanBudget) { localReasons.push("scan_budget"); stopSearch = true; }
       else if (err instanceof SearchLimit) {
-        reasons.add(err.reason);
-        if (err.reason === "scan_budget" || err.reason === "regex_timeout") stop = true;
-        if (err.reason === "file_changed") return;
-      } else if (direct) throw err;
-      else {
-        reasons.add(workspaceErrorCode(err) === "VERSION_CONFLICT" || (err instanceof Error && /file changed/i.test(err.message)) ? "file_changed" : "unreadable");
-        return; // Do not publish staged data from an inconsistent/revoked file.
+        localReasons.push(err.reason);
+        if (err.reason === "scan_budget" || err.reason === "regex_timeout") stopSearch = true;
+        if (err.reason === "file_changed") {
+          return { staged: [], stagedBytes: 0, reasons: localReasons, scannedFiles: localScannedFiles, binaryFiles: localBinaryFiles };
+        }
+      } else if (direct) {
+        return { staged: [], stagedBytes: 0, reasons: localReasons, scannedFiles: localScannedFiles, binaryFiles: localBinaryFiles, fatalError: err };
+      } else {
+        localReasons.push(workspaceErrorCode(err) === "VERSION_CONFLICT" || (err instanceof Error && /file changed/i.test(err.message)) ? "file_changed" : "unreadable");
+        return { staged: [], stagedBytes: 0, reasons: localReasons, scannedFiles: localScannedFiles, binaryFiles: localBinaryFiles }; // Do not publish staged data from an inconsistent/revoked file.
       }
     }
-    matches.push(...staged);
-    resultBytes += stagedBytes;
-    if (omitted) { reasons.add(omitted); stop = true; }
+    return { staged, stagedBytes, omitted, reasons: localReasons, scannedFiles: localScannedFiles, binaryFiles: localBinaryFiles, stopSearch };
   }
+
+  function commitFileResult(res: FileScanResult) {
+    if (res.fatalError !== undefined) throw res.fatalError;
+    if (stop) return;
+    scannedFiles += res.scannedFiles;
+    binaryFiles += res.binaryFiles;
+    for (const r of res.reasons) reasons.add(r);
+    if (res.stopSearch) stop = true;
+    for (const match of res.staged) {
+      if (matches.length >= limitMatches) { reasons.add("match_limit"); stop = true; return; }
+      const bytes = Buffer.byteLength(JSON.stringify(match)) + 1;
+      if (resultBytes + bytes > OUTPUT_BYTES - 512) { reasons.add("output_budget"); stop = true; return; }
+      matches.push(match);
+      resultBytes += bytes;
+    }
+    if (res.omitted) { reasons.add(res.omitted); stop = true; }
+  }
+
+  type QueuedFile = { promise: Promise<FileScanResult>; settled: boolean; result?: FileScanResult };
+  const queuedFiles: QueuedFile[] = [];
+  let inFlightReads = 0;
+  const readWaiters: Array<() => void> = [];
+  const acquireReadSlot = async () => {
+    while (inFlightReads >= MAX_READ_CONCURRENCY) {
+      await new Promise<void>((resolve) => readWaiters.push(resolve));
+    }
+    inFlightReads++;
+  };
+  const releaseReadSlot = () => {
+    inFlightReads--;
+    const next = readWaiters.shift();
+    if (next) next();
+  };
+  const drainSettledPrefix = () => {
+    while (queuedFiles.length > 0 && queuedFiles[0]!.settled) {
+      const head = queuedFiles.shift()!;
+      commitFileResult(head.result!);
+    }
+  };
+  const enqueueFile = async (path: string) => {
+    drainSettledPrefix();
+    if (stop) return;
+    await acquireReadSlot();
+    drainSettledPrefix();
+    if (stop) {
+      releaseReadSlot();
+      return;
+    }
+    const entry: QueuedFile = { promise: undefined as unknown as Promise<FileScanResult>, settled: false };
+    entry.promise = readAndMatchFile(path).then((res) => {
+      entry.settled = true;
+      entry.result = res;
+      return res;
+    }).finally(releaseReadSlot);
+    queuedFiles.push(entry);
+  };
+  const flushQueuedFiles = async () => {
+    while (queuedFiles.length > 0) {
+      const head = queuedFiles.shift()!;
+      const res = await head.promise;
+      commitFileResult(res);
+      if (stop) break;
+    }
+  };
 
   const admission = opts.progress ? await opts.progress.before(key, opts.signal) : undefined;
   if (admission && "skippedRepeat" in admission) return { matches: [], scannedFiles: 0, binaryFiles: 0,
@@ -230,7 +327,7 @@ export async function searchWorkspace(kernel: WorkspaceKernel, input: Record<str
   try {
     await walkWorkspaceFiles(root, invoke, {
       signal, canDescend: matcher?.canDescend, shouldStop: () => stop,
-      visit: (path, _relative, name, parent) => !matcher || matcher.matches(name,parent) ? scanFile(path) : undefined,
+      visit: (path, _relative, name, parent) => !matcher || matcher.matches(name,parent) ? enqueueFile(path) : undefined,
       onPartial: reason => { reasons.add(reason); },
       onRootError: async error => {
         if (matcher && !matcher.matches(root.slice(root.lastIndexOf("/") + 1), "")) {
@@ -238,9 +335,10 @@ export async function searchWorkspace(kernel: WorkspaceKernel, input: Record<str
           if (error instanceof Error && /ENOTDIR|not a directory|\(os error 20\)/i.test(error.message)) return;
           throw error;
         }
-        await scanFile(root, true);
+        commitFileResult(await readAndMatchFile(root, true));
       },
     });
+    await flushQueuedFiles();
     const partial = reasons.size > 0;
     const nextStep = reasons.has("regex_timeout")
       ? "Regex timed out. Try literal text or a simpler regex in a narrower directory."
@@ -255,6 +353,7 @@ export async function searchWorkspace(kernel: WorkspaceKernel, input: Record<str
       ...(partial ? { reasons: [...reasons], nextStep: scopeHint ?? nextStep } : {}),
     };
   } finally {
+    await Promise.allSettled(queuedFiles.map((entry) => entry.promise));
     try { if (worker) await worker.terminate(); } finally { admission?.release(); }
   }
 }

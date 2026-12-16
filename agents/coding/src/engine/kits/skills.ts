@@ -77,38 +77,47 @@ export async function loadSkills(
   dirs: ReadonlyArray<string> = DEFAULT_SKILLS_DIRS,
   excluded: ReadonlySet<string> = new Set(),
 ): Promise<SkillSummary[]> {
-  const seen = new Set<string>();
-  const skills: SkillSummary[] = [];
+  const dirListings = await Promise.all(
+    dirs.map(async (dir) => {
+      const baseDir = dir.replace(/\/+$/, "");
+      try {
+        const entries = await fs.readdir(baseDir);
+        return { baseDir, entries };
+      } catch {
+        return { baseDir, entries: [] };
+      }
+    }),
+  );
 
-  for (const dir of dirs) {
-    const baseDir = dir.replace(/\/+$/, "");
-    let entries;
-    try {
-      entries = await fs.readdir(baseDir);
-    } catch {
-      continue;
-    }
-
+  const candidates: Array<{ name: string; skillPath: string }> = [];
+  for (const { baseDir, entries } of dirListings) {
     for (const entry of entries) {
       if (entry.kind !== "dir") continue;
       const skillPath = `${baseDir}/${entry.name}/SKILL.md`;
       if (excluded.has(skillPath)) continue;
-      try {
-        const content = await fs.readText(skillPath);
-        if (!content || !content.trim()) continue;
-        const meta = parseSkillFrontmatter(entry.name, content);
-        if (seen.has(meta.name)) continue;
-        seen.add(meta.name);
-        skills.push({
-          name: meta.name,
-          description: meta.description,
-          path: skillPath,
-          content,
-        });
-      } catch {
-        // Ignore unreadable skill entry.
-      }
+      candidates.push({ name: entry.name, skillPath });
     }
+  }
+
+  const contents = await Promise.all(
+    candidates.map(({ skillPath }) => fs.readText(skillPath).catch(() => undefined)),
+  );
+
+  const seen = new Set<string>();
+  const skills: SkillSummary[] = [];
+  for (let i = 0; i < candidates.length; i++) {
+    const content = contents[i];
+    if (!content || !content.trim()) continue;
+    const { name: fallbackName, skillPath } = candidates[i]!;
+    const meta = parseSkillFrontmatter(fallbackName, content);
+    if (seen.has(meta.name)) continue;
+    seen.add(meta.name);
+    skills.push({
+      name: meta.name,
+      description: meta.description,
+      path: skillPath,
+      content,
+    });
   }
 
   return skills;

@@ -70,6 +70,8 @@ export interface CodingCompactionPolicy extends WorkingBudgetConfig {
   summaryChunkRatio?: number;
   /** Budget for verbatim user messages carried in the snapshot. Default 4000 tokens. */
   pinnedUserMessageTokens?: number;
+  /** Optional custom system prompt for the epoch compaction summarizer. */
+  snapshotSystemPrompt?: string;
   /** @deprecated Character thresholds are replaced by token budgets; ignored by the planner. */
   maxWindowChars?: number;
   /** @deprecated Ignored by the planner; the safe-boundary search decides what can be folded. */
@@ -91,8 +93,9 @@ const DEFAULTS = {
   pinnedUserMessageTokens: 4_000,
 } as const;
 
-type ResolvedPolicy = Required<Omit<CodingCompactionPolicy, "maxWindowChars" | "minEntries" | keyof WorkingBudgetConfig>> & {
+type ResolvedPolicy = Required<Omit<CodingCompactionPolicy, "maxWindowChars" | "minEntries" | "snapshotSystemPrompt" | keyof WorkingBudgetConfig>> & {
   budget: number;
+  snapshotSystemPrompt?: string;
   // cacheTtlMs comes from ModelContextLimits via WorkingBudgetConfig, so the
   // Omit above strips it; it is a policy input (not a budget input), so it is
   // resolved through explicitly and must stay required here.
@@ -120,6 +123,7 @@ export function resolveCompactionPolicy(policy: CodingCompactionPolicy = {}): Re
     summaryMaxTokens: Math.min(policy.summaryMaxTokens ?? DEFAULTS.summaryMaxTokens, context.outputReserve),
     summaryChunkRatio: policy.summaryChunkRatio ?? DEFAULTS.summaryChunkRatio,
     pinnedUserMessageTokens: policy.pinnedUserMessageTokens ?? DEFAULTS.pinnedUserMessageTokens,
+    ...(policy.snapshotSystemPrompt?.trim() ? { snapshotSystemPrompt: policy.snapshotSystemPrompt.trim() } : {}),
     budget: context.budget,
   };
 }
@@ -496,9 +500,10 @@ export async function generateEpochCompaction(
     ...prepared.projection, historyOnly: true, snapshotLabels: labels,
   })) : prepared.segments;
   const previousSummary = previous?.summary ?? "";
+  const snapshotSystemPrompt = policy.snapshotSystemPrompt?.trim() || SNAPSHOT_SYSTEM_PROMPT;
   const chunkRoom = Math.min(
     Math.floor(summaryInputLimit * policy.summaryChunkRatio),
-    summaryInputLimit - estimateTextTokens(SNAPSHOT_SYSTEM_PROMPT) -
+    summaryInputLimit - estimateTextTokens(snapshotSystemPrompt) -
       estimateTextTokens(buildSnapshotUserPrompt(previousSummary, "")) - 32,
   );
   const chunks = segments.length > 0 && chunkRoom >= 64
@@ -513,7 +518,7 @@ export async function generateEpochCompaction(
     ? "insufficient snapshot input budget" : null;
   for (let index = 0; index < chunks.length; index++) {
     const request: ModelCompleteRequest = {
-      system: [{ text: SNAPSHOT_SYSTEM_PROMPT }],
+      system: [{ text: snapshotSystemPrompt }],
       messages: [{
         role: "user",
         content: [{

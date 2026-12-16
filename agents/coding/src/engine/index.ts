@@ -4,10 +4,7 @@ import { createCodingTools } from "./tools/index.js";
 import { conversationHistoryProjection } from "./tools/conversation-history.js";
 import { codingMentionResolvers } from "./mentions/index.js";
 export type { CodingMentionResolver } from "./mentions/index.js";
-import {
-  readConsumerBindingPlanFromEnv,
-  type ConsumerBindingPlan,
-} from "@duya/plugin";
+import type { ConsumerBindingPlan } from "@duya/plugin";
 import { discardStagedCompaction } from "./context/staged-compaction.js";
 import { createGoalExtension } from "./extensions/goal.js";
 import { createPlanExtension } from "./extensions/plan.js";
@@ -49,11 +46,15 @@ import {
   type CodingPromptOptions,
 } from "./prompt/index.js";
 import {
+  CODING_PERMISSION_STATE_ENTRY,
   CODING_PROTOCOL_ID,
   CODING_SELECT_MODEL_COMMAND,
   CODING_MODEL_PROFILE_ENTRY,
   CODING_TRAITS,
+  normalizePermissionMode,
+  parsePermissionRuleList,
   type CodingControlState,
+  type CodingPermissionState,
 } from "../protocol.js";
 import { projectRulePathsForWorkspace } from "./prompt/project-rules.js";
 import { codingPermissionCommand } from "../permissions.js";
@@ -64,6 +65,7 @@ export { createConversationHistoryTool } from "./tools/conversation-history.js";
 export { createPlanExtension } from "./extensions/plan.js";
 export { createCodingTools, type CodingToolsOptions } from "./tools/index.js";
 export { RolePolicies, buildRoleGrants, defaultRolePolicies, type RolePolicy, type RoleRule } from "./subagents/roles.js";
+export { recoverSubagentResult, type SubagentResult } from "./subagents/results.js";
 export {
   createQuestionExtension,
   type QuestionExtensionOptions,
@@ -172,6 +174,25 @@ export async function createCodingAgentDefinition(
     typeof ctx.config.systemPrompt === "string" && ctx.config.systemPrompt.trim().length > 0
       ? ctx.config.systemPrompt
       : undefined;
+  const configReasoningEffort =
+    ctx.config.reasoningEffort === "low" ||
+    ctx.config.reasoningEffort === "medium" ||
+    ctx.config.reasoningEffort === "high" ||
+    ctx.config.reasoningEffort === "xhigh"
+      ? ctx.config.reasoningEffort
+      : undefined;
+  let configPermissions: CodingPermissionState | undefined;
+  if (ctx.config.initialPermissions && typeof ctx.config.initialPermissions === "object" && !Array.isArray(ctx.config.initialPermissions)) {
+    const raw = ctx.config.initialPermissions as Record<string, unknown>;
+    const mode = normalizePermissionMode(raw.mode);
+    if (mode) {
+      configPermissions = {
+        mode,
+        sessionRules: [],
+        persistedRules: parsePermissionRuleList(raw.persistedRules),
+      };
+    }
+  }
 
   const enableTodo = options.enableTodo !== false;
   const enableQuestion = options.enableQuestion !== false;
@@ -203,7 +224,11 @@ export async function createCodingAgentDefinition(
   );
 
   const mcpExt = options.enableMcp !== false
-    ? await createMcpExtension<CodingControlState>(ctx.resources, options.mcpOptions)
+    ? await createMcpExtension<CodingControlState>(ctx.resources, {
+        ...options.mcpOptions,
+        deferInitialDiscovery: options.mcpOptions?.deferInitialDiscovery ?? true,
+        disclosure: options.adapter ? "search-only" : options.mcpOptions?.disclosure ?? "hybrid",
+      })
     : null;
 
   const baseCapabilities = options.prompt?.capabilities ?? {};
@@ -230,7 +255,9 @@ export async function createCodingAgentDefinition(
   const contractPlan =
     options.contractBindings !== undefined
       ? options.contractBindings
-      : readConsumerBindingPlanFromEnv();
+      : process.env.AGENT_CONTRACT_BINDINGS?.trim()
+        ? (await import("@duya/plugin")).readConsumerBindingPlanFromEnv()
+        : null;
   const mergedSubagentOptions: SubagentExtensionOptions | undefined =
     options.subagentOptions || contractPlan
       ? {
@@ -266,6 +293,16 @@ export async function createCodingAgentDefinition(
       mentionResolvers: [...codingMentionResolvers(rt => discoverSkills(rt.fs), mcpExt !== null, options.mcpOptions), ...(options.mentionResolvers ?? [])],
       ...(resolvedOutputLimit ? { outputLimit: resolvedOutputLimit } : {}),
       modelProfile,
+      ...(options.initialReasoningEffort !== undefined
+        ? { initialReasoningEffort: options.initialReasoningEffort }
+        : configReasoningEffort !== undefined
+          ? { initialReasoningEffort: configReasoningEffort }
+          : {}),
+      ...(options.initialPermissions !== undefined
+        ? { initialPermissions: options.initialPermissions }
+        : configPermissions !== undefined
+          ? { initialPermissions: configPermissions }
+          : {}),
       maxSteps: options.maxSteps ?? configuredMaxSteps,
       prompt: resolvedPrompt,
       promptRevision: options.promptRevision ?? (typeof ctx.config.promptRevision === "string" ? ctx.config.promptRevision : undefined),
@@ -284,7 +321,24 @@ export async function createCodingAgentDefinition(
       systemPrompt: options.systemPrompt ?? configSystemPrompt,
     }),
     extensions,
-    commands: [codingPermissionCommand, {
+    commands: [{
+      ...codingPermissionCommand,
+      async execute(argument, rt, message) {
+        if (message.sender.kind !== "client") throw new Error("Only a client can switch permissions");
+        const nextMode = normalizePermissionMode(argument.trim());
+        if (!nextMode) throw new Error("Usage: /permission <ask|auto|full-pass>");
+        const current = rt.state.permissions ?? { mode: "auto", sessionRules: [], persistedRules: [] };
+        const nextPermissions: CodingPermissionState = { ...current, mode: nextMode };
+        await rt.commit({
+          controlState: { ...rt.state, permissions: nextPermissions },
+          appendEntries: [{
+            kind: CODING_PERMISSION_STATE_ENTRY,
+            data: { kind: CODING_PERMISSION_STATE_ENTRY, state: nextPermissions },
+          }],
+        });
+        return `Permission mode: ${nextMode}`;
+      },
+    }, {
       name: CODING_SELECT_MODEL_COMMAND,
       internal: true,
       description: "Use a saved model profile for this session",
@@ -345,7 +399,7 @@ export async function createCodingAgentDefinition(
       ctx.startupGrants?.some(grant => grant.policy === "allow" && grant.actions.includes("startup") &&
         /^\/ext\/memory-[a-f0-9]{32}\/project$/.test(grant.resource_pattern))
       ? Math.min(options.idleParkMs ?? 250, 250)
-      : options.idleParkMs,
+      : (options.idleParkMs ?? 300_000),
   };
 }
 

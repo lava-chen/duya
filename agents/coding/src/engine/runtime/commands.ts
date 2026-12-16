@@ -1,20 +1,29 @@
-import type { ChannelMessage, JsonValue } from "@duya-ai/protocol";
+import type { ChannelMessage, JsonValue, StateEntryRecord } from "@duya-ai/protocol";
 import { AGENT_COMMANDS_ENTRY, AGENT_COMMAND_RESULT_ENTRY, AGENT_COMMAND_COMPLETED_EVENT, AGENT_COMMAND_MESSAGE, parseAgentCommands, validateCommandArgument } from "../../wire/commands.js";
-import { isCancelledError, type AgentCommand, type RuntimeHandle } from "../extensions/types.js";
+import { isCancelledError, type AgentCommand, type DraftEntryInput, type RuntimeHandle } from "../extensions/types.js";
 import type { CommonControlState } from "../../protocol.js";
 
-export async function publishCommands<T extends CommonControlState>(rt: RuntimeHandle<T>, commands: AgentCommand<T>[]): Promise<void> {
+export function pendingCommandsEntry<T extends CommonControlState>(
+  entries: ReadonlyArray<StateEntryRecord>,
+  commands: AgentCommand<T>[],
+): DraftEntryInput | null {
   const descriptors = parseAgentCommands(commands.filter(command => !command.internal));
-  const previous = [...rt.entries].reverse().find((e) => e.kind === AGENT_COMMANDS_ENTRY);
+  const previous = [...entries].reverse().find((e) => e.kind === AGENT_COMMANDS_ENTRY);
   const data = { kind: AGENT_COMMANDS_ENTRY, commands: descriptors };
   if (previous?.data && typeof previous.data === "object" && !Array.isArray(previous.data)) {
     try {
-      if (JSON.stringify(parseAgentCommands(previous.data.commands)) === JSON.stringify(descriptors)) return;
+      if (JSON.stringify(parseAgentCommands(previous.data.commands)) === JSON.stringify(descriptors)) return null;
     } catch {
       // Replace catalogs written by incompatible harness versions.
     }
   }
-  await rt.commit({ appendEntries: [{ kind: AGENT_COMMANDS_ENTRY, data }] });
+  return { kind: AGENT_COMMANDS_ENTRY, data };
+}
+
+export async function publishCommands<T extends CommonControlState>(rt: RuntimeHandle<T>, commands: AgentCommand<T>[]): Promise<void> {
+  const entry = pendingCommandsEntry(rt.entries, commands);
+  if (!entry) return;
+  await rt.commit({ appendEntries: [entry] });
 }
 
 /** Commands are handled by the harness, never interpreted as model input. */

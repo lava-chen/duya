@@ -1,5 +1,5 @@
 import { parentPort, workerData } from "node:worker_threads";
-import { getQuickJS, RELEASE_SYNC } from "quickjs-emscripten";
+import { getQuickJS, newQuickJSWASMModuleFromVariant, newVariant, RELEASE_SYNC } from "quickjs-emscripten";
 
 const port = parentPort;
 const MAX_RPC_REQUESTS = 1024;
@@ -49,7 +49,11 @@ const PROGRAM = `(function(runRpc, sendLog, sendDone, sendFailure, code) {
 })`;
 
 async function main() {
-  const qjs = await getQuickJS(RELEASE_SYNC);
+  const qjs = typeof __DUYA_CODE_MODE_WASM_BASE64__ === "string"
+    ? await newQuickJSWASMModuleFromVariant(newVariant(RELEASE_SYNC, {
+      wasmBinary: Uint8Array.from(Buffer.from(__DUYA_CODE_MODE_WASM_BASE64__, "base64")).buffer,
+    }))
+    : await getQuickJS();
   const rt = qjs.newRuntime();
   const vm = rt.newContext();
   const inflight = new Map();
@@ -161,5 +165,6 @@ async function main() {
   port.postMessage({ ...result, logs: logs.map(item => item.text) });
 }
 
-await main().catch(() => port.postMessage({ kind: "fail", code: "worker_error", message: "Code Mode could not initialize or clean up its sandbox." }));
-port.close();
+void main()
+  .catch(() => port.postMessage({ kind: "fail", code: "worker_error", message: "Code Mode could not initialize or clean up its sandbox." }))
+  .finally(() => port.close());

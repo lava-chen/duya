@@ -22,6 +22,7 @@
     "dist/engine",
     "dist/tui",
     "dist/index.*",
+    "dist/permissions",
     "dist/permissions.*",
     "dist/protocol.*",
     "dist/registration.*",
@@ -34,7 +35,7 @@
     "dist/isolation.*"
   ],
   "bin": {
-    "duya-agent-coding": "./dist/engine/cli.js"
+    "duya-agent-coding": "./dist/engine/cli.cjs"
   },
   "exports": {
     "./ui": "./src/ui/index.tsx",
@@ -75,7 +76,7 @@
     }
   },
   "scripts": {
-    "build": "tsc -b && node scripts/build-isolated.mjs",
+    "build": "tsc -b && node scripts/build-cli.mjs && node scripts/build-isolated.mjs",
     "typecheck": "tsc --noEmit",
     "test": "vitest run"
   },

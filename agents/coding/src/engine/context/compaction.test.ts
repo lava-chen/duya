@@ -720,4 +720,20 @@ describe("provider-calibrated reassembly", () => {
     expect(mock.getState().observationMaskBeforeEntryId).toBeTruthy();
     expect(invoke).toHaveBeenCalledOnce();
   });
+
+  it("uses custom snapshotSystemPrompt when provided in CodingCompactionPolicy", async () => {
+    let capturedSystem: unknown;
+    const customPrompt = "Custom coordinator compaction instructions.";
+    const mock = createMockRuntime(baseState(), {
+      onInvoke: async (_resource, _action, args) => {
+        capturedSystem = (args as { system?: unknown }).system;
+        return { call_id: "summary", output: { content: [{ type: "text", text: "Goal: keep coordinator jobs." }] } };
+      },
+    });
+    const customPolicy: CodingCompactionPolicy = { ...policy, snapshotSystemPrompt: customPrompt };
+    expect(resolveCompactionPolicy(customPolicy).snapshotSystemPrompt).toBe(customPrompt);
+    const chosen = chooseCompactionFit(mock.getState(), entries, { cutIndex: 1, policy: customPolicy, projection, fit });
+    await runEpochCompaction(mock.rt, entries, chosen!);
+    expect(capturedSystem).toEqual([{ text: customPrompt }]);
+  });
 });

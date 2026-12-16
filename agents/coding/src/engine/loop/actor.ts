@@ -27,7 +27,7 @@ import {
   validateSteerTurn,
 } from "../kits/index.js";
 import { CONVERSATION_EVENTS } from "../../protocol.js";
-import type { ChannelMessage, EffectIntentRecord, JsonValue } from "@duya-ai/protocol";
+import type { CapabilityGrant, ChannelMessage, EffectIntentRecord, JsonValue, ResourceDescriptor, StateEntryRecord } from "@duya-ai/protocol";
 import { buildCodingCapabilitySections } from "../prompt/sections.js";
 import { getContextBase, hashText, MODEL_RESPONSE, modelAccessFingerprint, modelBinding, pendingModelRequest, persistModelRequest, requireModelRequestAccess, resumeModelRequest, type DurableModelRequest } from "../context/durable-request.js";
 import { captureRequestContext, type PrefixSource } from "../context/request-stats.js";
@@ -65,17 +65,30 @@ import {
   type CodingSystemPromptLayers,
 } from "../prompt/index.js";
 import {
+  CODING_APPROVAL_UI_KIND,
+  CODING_PERMISSION_STATE_ENTRY,
   CODING_PROTOCOL_ID,
+  CODING_SET_PERMISSION_MODE_MESSAGE,
+  CODING_SYNC_PERMISSIONS_MESSAGE,
   CODING_TRAITS,
+  createPermissionRule,
+  normalizePermissionMode,
+  parseCodingApprovalPayload,
+  parseCodingApprovalResponse,
+  parseCodingPermissionState,
+  parsePermissionRuleList,
   type CodingControlState,
   type CodingPendingToolCall,
   type CodingPendingTrapRef,
+  type CodingPermissionState,
 } from "../../protocol.js";
+import { addOrReplacePermissionRule } from "../../permissions/evaluator.js";
 import { createCodingTools, type OutputLimitOptions } from "../tools/index.js";
 import { CONVERSATION_HISTORY_TOOL, conversationHistoryAllowed, conversationHistoryProjection, isCodingConversationHistoryTool } from "../tools/conversation-history.js";
 import { resolveOutputLimit } from "../tools/output-limit.js";
 import { renderProjectMemoryPrompt } from "../prompt/project-memory.js";
 import { createContractMemoryTools, createMemoryTools, memoryResource } from "../tools/memory.js";
+import type { McpHarnessExtension } from "../kits/mcp.js";
 import { codingToolVisible } from "../tools/registry.js";
 import { turnTransition } from "../../turn-state.js";
 import { requirePinnedModelGrant } from "../subagents/model-profile.js";
@@ -109,6 +122,8 @@ export interface CodingActorAdapter {
     controlState?: CodingControlState;
     events?: CommitPatch<CodingControlState>["events"];
     alreadyAcknowledged?: boolean;
+    /** Additional Kernel channel sequences coalesced into this admitted turn. */
+    extraAckedSeqs?: readonly number[];
     /** Authenticated project notification, not a delegated user message. */
     trustedNotification?: boolean;
   }>;
@@ -124,11 +139,17 @@ export interface CodingActorOptions {
   adapter?: CodingActorAdapter;
   mentionResolvers?: readonly CodingMentionResolver[];
   modelProfile?: string;
+  initialReasoningEffort?: "low" | "medium" | "high" | "xhigh" | null;
+  initialPermissions?: CodingPermissionState;
   /**
    * Full replacement for the rendered system prompt.
    * When set, `prompt` is ignored.
    */
   systemPrompt?: string;
+  /** Load workspace project rules (`AGENTS.md`) even when `systemPrompt` is explicitly supplied. */
+  includeProjectRules?: boolean;
+  /** Tool names whose execution/reads trigger background compaction staging (default `["read", "bash"]`). */
+  stagingTriggerTools?: readonly string[];
   /** Static prompt customizations used when `systemPrompt` is not set. */
   prompt?: CodingPromptOptions;
   /** Explicit base prompt revision. Changing it opts an existing actor into new instructions. */
@@ -199,6 +220,10 @@ function activePendingTraps(state: CodingControlState): CodingPendingTrapRef[] {
     return state.pendingTraps;
   }
   return state.pendingTrap ? [state.pendingTrap] : [];
+}
+
+function mcpExtension(rt: CodingRuntime): Partial<McpHarnessExtension<CodingControlState>> | undefined {
+  return rt.extensions.find(extension => extension.name === "mcp") as McpHarnessExtension<CodingControlState> | undefined;
 }
 
 function buildToolRegistry(
@@ -477,18 +502,82 @@ export function createCodingActor(
         if (pinned) requirePinnedModelGrant(pinned, grants);
         const fingerprint = hashText(JSON.stringify(grants));
         const baseAccessFingerprint = await modelAccessFingerprint(rt, grants);
-        if (fingerprint !== loadedFingerprint) {
-          for (const extension of rt.extensions) {
-            const refreshable = extension as HarnessExtension<CodingControlState> & { refresh?: (snapshot: typeof grants) => Promise<void> };
-            if (extension.name === "mcp" && refreshable.refresh) await refreshable.refresh(grants);
-          }
-          loadedFingerprint = fingerprint;
-        }
+        const mcp = mcpExtension(rt);
         const contractSlots = rt.kernel.contracts?.list?.() ?? {};
         const hasMemoryContract = Object.values(contractSlots).some(slot =>
           ["duya.memory.read/v1", "duya.memory.propose/v1", "duya.memory.trace/v1"].includes(
             slot.resolved_capability ?? slot.capability) && slot.kind === "resource" && typeof slot.resource === "string" && slot.resource.length > 0);
-        if (hasMemoryContract) await memoryAdapter?.discover();
+        const discoverMemory = memoryAdapter
+          ? (memoryAdapter.discover as (grants?: readonly CapabilityGrant[]) => Promise<DiscoveredMemoryBinding[]>)
+          : undefined;
+
+        const pendingRequestPre = runToolsFirst ? undefined : pendingModelRequest(rt);
+        const preProfile = pendingRequestPre?.profile ?? pinned ?? rt.state.modelProfile;
+        const preModelResource = preProfile.startsWith("/models/") ? preProfile : `/models/${preProfile}`;
+        const needMcpRefresh = Boolean(mcp && (mcp.hybrid || fingerprint !== loadedFingerprint));
+        const needPreSkills = !runToolsFirst && !pendingRequestPre && options.systemPrompt === undefined;
+        const needPreRules = !runToolsFirst && !pendingRequestPre &&
+          (options.systemPrompt === undefined || options.includeProjectRules === true);
+        const needPreResumeSources = Boolean(
+          pendingRequestPre &&
+          (pendingRequestPre.workspaceSources?.rules.length || pendingRequestPre.workspaceSources?.skills.length),
+        );
+
+        const [
+          prefetchedModelResources,
+          _mcpRefreshed,
+          _memoryDiscovered,
+          prefetchedSkills,
+          prefetchedRules,
+          prefetchedNotices,
+          prefetchedPendingRules,
+          prefetchedPendingSkills,
+        ] = await Promise.all([
+          runToolsFirst
+            ? Promise.resolve(undefined)
+            : (rt.resources?.list(preModelResource).catch(() => [] as ResourceDescriptor[]) ?? Promise.resolve([] as ResourceDescriptor[])),
+          needMcpRefresh
+            ? mcp!.refresh!(grants).then(() => { loadedFingerprint = fingerprint; })
+            : Promise.resolve(),
+          hasMemoryContract && discoverMemory
+            ? discoverMemory(grants)
+            : Promise.resolve([] as DiscoveredMemoryBinding[]),
+          needPreSkills && options.loadPromptSkills ? options.loadPromptSkills(rt) : Promise.resolve(undefined),
+          needPreRules && options.loadProjectRules ? options.loadProjectRules(rt) : Promise.resolve(undefined),
+          !runToolsFirst && !pendingRequestPre ? resolveRuntimeNotices(rt, runtimeNotices) : Promise.resolve(undefined),
+          needPreResumeSources && options.loadProjectRules ? options.loadProjectRules(rt) : Promise.resolve(undefined),
+          needPreResumeSources && options.loadPromptSkills ? options.loadPromptSkills(rt) : Promise.resolve(undefined),
+        ]);
+
+        let stagedState: CodingControlState = rt.state;
+        const stagedEntries: DraftEntryInput[] = [];
+        let stateDirty = false;
+        const rtView = (): RuntimeHandle<CodingControlState> =>
+          stateDirty
+            ? (Object.create(rt, { state: { get: () => stagedState, enumerable: true } }) as RuntimeHandle<CodingControlState>)
+            : rt;
+        const flushStaged = async () => {
+          if (!stateDirty && stagedEntries.length === 0) return;
+          const entriesToCommit = stagedEntries.splice(0, stagedEntries.length);
+          const nextState = stagedState;
+          stateDirty = false;
+          await rt.commit({
+            controlState: nextState,
+            ...(entriesToCommit.length ? { appendEntries: entriesToCommit } : {}),
+          });
+          stagedState = rt.state;
+        };
+
+        const prepareMcpWindow = () => {
+          if (!mcp?.hybrid || !mcp.prepareWindow) return;
+          const previous = stagedState.mcpDisclosureWindow;
+          const window = mcp.prepareWindow(stagedState.compactionAnchorId ?? rt.baseEntryId ?? null, previous);
+          if (window && window !== previous) {
+            stagedState = { ...stagedState, mcpDisclosureWindow: window };
+            stateDirty = true;
+          }
+        };
+        prepareMcpWindow();
         const discoveredMemory = memoryAdapter?.bindings() ?? [];
         const memoryAccess = (base: string, bindings: readonly DiscoveredMemoryBinding[]) => hashText(JSON.stringify([base,
           bindings.map(binding => JSON.stringify([binding.binding_id, binding.resource, binding.scope.kind, binding.scope.id,
@@ -501,14 +590,16 @@ export function createCodingActor(
             g.policy === "allow" && tool.capability?.kind === "resources" &&
             tool.capability.targets.some(t => t.resource === g.resource_pattern && g.actions.includes(t.action)))) : [];
         const memoryNames = new Set(memoryTools.map(tool => tool.definition.name));
-        registry.refreshExtensionTools([...rt.extensions, { name: "coding-memory-contract", tools: memoryTools }]);
+        const refreshRegistry = () =>
+          registry.refreshExtensionTools([...rt.extensions, { name: "coding-memory-contract", tools: memoryTools }]);
+        refreshRegistry();
         registry.setVisibility((tool) => (!isCodingConversationHistoryTool(tool) ||
-          conversationHistoryAllowed(tool, rt.state, rt.baseEntryId)) && (!tool.definition.name.startsWith("memory_") || memoryNames.has(tool.definition.name)) && codingToolVisible(
+          conversationHistoryAllowed(tool, stagedState, rt.baseEntryId)) && (!tool.definition.name.startsWith("memory_") || memoryNames.has(tool.definition.name)) && codingToolVisible(
           tool.capability, grants, rt.mounts, rt.workspace, options.defaultCwd ?? "/workspace",
         ));
         Object.assign(projectionOptions, conversationHistoryProjection(rt, registry.get(CONVERSATION_HISTORY_TOOL) ?? null));
-        if (rt.state.capabilityFingerprint !== fingerprint) {
-          const previous = rt.state.capabilityFingerprint;
+        if (stagedState.capabilityFingerprint !== fingerprint) {
+          const previous = stagedState.capabilityFingerprint;
           const visibleTools = registry.list().map((tool) => tool.definition.name);
           const permissions = grants.map((grant) => ({
             resource: grant.resource_pattern,
@@ -520,26 +611,33 @@ export function createCodingActor(
           const notice = previous
             ? `<capability_change>${JSON.stringify({ visibleTools, permissions })}</capability_change>`
             : undefined;
-          await rt.commit({
-            controlState: {
-              ...rt.state,
-              capabilityFingerprint: fingerprint,
-              ...(notice ? { capabilityNotice: notice } : {}),
-            },
-            ...(notice ? { appendEntries: [{
+          stagedState = {
+            ...stagedState,
+            capabilityFingerprint: fingerprint,
+            ...(notice ? { capabilityNotice: notice } : {}),
+          };
+          stateDirty = true;
+          if (notice) {
+            stagedEntries.push({
+              entryId: `e_${crypto.randomUUID()}`,
               kind: "common.system_note",
               data: { kind: "common.system_note", reason: "config_changed", detail: {
                 type: "capabilities_changed", visibleTools, permissions,
               } },
-            }] } : {}),
-          });
+            });
+          }
         }
+        let ranTools = false;
         if (runToolsFirst) {
           runToolsFirst = false;
-          if (rt.state.activeTurnId && rt.state.turnStatus !== "executing_tools") {
-            const transition = turnTransition(rt.state, rt.state.activeTurnId, "executing_tools");
-            await rt.commit({ controlState: transition.controlState, appendEntries: [transition.entry] });
+          ranTools = true;
+          if (stagedState.activeTurnId && stagedState.turnStatus !== "executing_tools") {
+            const transition = turnTransition(stagedState, stagedState.activeTurnId, "executing_tools");
+            stagedState = transition.controlState;
+            stateDirty = true;
+            stagedEntries.push({ entryId: `e_${crypto.randomUUID()}`, ...transition.entry });
           }
+          await flushStaged();
           const queueStatus = await runCodingToolQueue(rt, {
             assistantEntryId: rt.state.activeAssistantEntryId ?? "unknown",
             registry,
@@ -556,51 +654,116 @@ export function createCodingActor(
           if (queueStatus !== "done") return;
           if (await finishAtAdapterBoundary()) return;
           await drainAndCommitSteers(rt);
+          stagedState = rt.state;
+          stateDirty = false;
         }
 
-        if (rt.state.activeTurnId && rt.state.turnStatus !== "streaming") {
-          const transition = turnTransition(rt.state, rt.state.activeTurnId, "streaming");
-          await rt.commit({ controlState: transition.controlState, appendEntries: [transition.entry] });
+        if (stagedState.activeTurnId && stagedState.turnStatus !== "streaming") {
+          const transition = turnTransition(stagedState, stagedState.activeTurnId, "streaming");
+          stagedState = transition.controlState;
+          stateDirty = true;
+          stagedEntries.push({ entryId: `e_${crypto.randomUUID()}`, ...transition.entry });
         }
 
         // A response and its step are committed atomically. Resume pending tools
         // first, including those from the last admitted model call.
-        const activeTurnSteps = rt.state.activeTurnSteps ?? 0;
-        const recovery = rt.state.outputRecovery?.turnId === rt.state.activeTurnId ? rt.state.outputRecovery : null;
-        if (maxSteps !== undefined && activeTurnSteps >= maxSteps) break;
+        const activeTurnSteps = stagedState.activeTurnSteps ?? 0;
+        const recovery = stagedState.outputRecovery?.turnId === stagedState.activeTurnId ? stagedState.outputRecovery : null;
+        if (maxSteps !== undefined && activeTurnSteps >= maxSteps) {
+          await flushStaged();
+          break;
+        }
 
         // Inject only after finishing the assistant's preceding tool batch.
-        if (rt.state.backgroundInteraction && !rt.state.pendingToolCalls.length) {
+        if (stagedState.backgroundInteraction && !stagedState.pendingToolCalls.length) {
           const answers = await rt.drainInbox(msg => msg.sender?.kind === "client" && msg.priority === "normal" &&
-            isInteractionResponsePayload(msg.payload) && msg.payload.id === rt.state.backgroundInteraction?.id,
+            isInteractionResponsePayload(msg.payload) && msg.payload.id === stagedState.backgroundInteraction?.id,
           { includeReady: true });
-          for (const msg of answers) {
-            if (isInteractionResponsePayload(msg.payload) && msg.payload.id === rt.state.backgroundInteraction?.id) {
-              await admitBackgroundAnswer(rt, msg, msg.payload, [msg.seq]);
-            } else await rt.commit({ ackedSeqs: [msg.seq] });
+          if (answers.length > 0) {
+            await flushStaged();
+            for (const msg of answers) {
+              if (isInteractionResponsePayload(msg.payload) && msg.payload.id === rt.state.backgroundInteraction?.id) {
+                await admitBackgroundAnswer(rt, msg, msg.payload, [msg.seq]);
+              } else await rt.commit({ ackedSeqs: [msg.seq] });
+            }
+            stagedState = rt.state;
+            stateDirty = false;
           }
         }
-        const answer = rt.state.deferredQuestionAnswer;
-        if (answer && rt.state.activeTurnId && !rt.state.pendingToolCalls.length) {
-          await rt.commit({
-            controlState: { ...rt.state, deferredQuestionAnswer: undefined },
-            appendEntries: [questionAnswerEntry(answer, rt.state.activeTurnId)],
-          });
+        const answer = stagedState.deferredQuestionAnswer;
+        const activeTurnId = stagedState.activeTurnId;
+        if (answer && activeTurnId && !stagedState.pendingToolCalls.length) {
+          stagedState = { ...stagedState, deferredQuestionAnswer: undefined };
+          stateDirty = true;
+          stagedEntries.push({ entryId: `e_${crypto.randomUUID()}`, ...questionAnswerEntry(answer, activeTurnId) });
+        }
+
+        const pendingRequest = ranTools ? pendingModelRequest(rt) : pendingRequestPre;
+        const profile = pendingRequest?.profile ?? pinned ?? stagedState.modelProfile;
+        const modelResource = profile.startsWith("/models/") ? profile : `/models/${profile}`;
+
+        let modelResources = prefetchedModelResources;
+        let liveSkills = prefetchedSkills;
+        let liveRules = prefetchedRules;
+        let notices = prefetchedNotices;
+        let pendingRules = prefetchedPendingRules;
+        let pendingSkills = prefetchedPendingSkills;
+        if (ranTools) {
+          const needSkills = !pendingRequest && options.systemPrompt === undefined;
+          const needRules = !pendingRequest && (options.systemPrompt === undefined || options.includeProjectRules === true);
+          const needResumeSources = Boolean(
+            pendingRequest &&
+            (pendingRequest.workspaceSources?.rules.length || pendingRequest.workspaceSources?.skills.length),
+          );
+          [
+            modelResources,
+            liveSkills,
+            liveRules,
+            notices,
+            pendingRules,
+            pendingSkills,
+          ] = await Promise.all([
+            rt.resources?.list(modelResource).catch(() => [] as ResourceDescriptor[]) ?? Promise.resolve([] as ResourceDescriptor[]),
+            needSkills && options.loadPromptSkills ? options.loadPromptSkills(rt) : Promise.resolve(undefined),
+            needRules && options.loadProjectRules ? options.loadProjectRules(rt) : Promise.resolve(undefined),
+            !pendingRequest ? resolveRuntimeNotices(rtView(), runtimeNotices) : Promise.resolve(undefined),
+            needResumeSources && options.loadProjectRules ? options.loadProjectRules(rt) : Promise.resolve(undefined),
+            needResumeSources && options.loadPromptSkills ? options.loadPromptSkills(rt) : Promise.resolve(undefined),
+          ]);
         }
 
         // Lazy O(window) DAG read anchored at Coding Agent's own compactionAnchorId.
-        let activeEntries = await rt.readEntries({
-          stopAtEntryId: rt.state.compactionAnchorId ?? rt.baseEntryId ?? null,
+        const persistedEntries = await rt.readEntries({
+          stopAtEntryId: stagedState.compactionAnchorId ?? rt.baseEntryId ?? null,
         });
+        let nextLocalSeq = (persistedEntries.at(-1)?.entry_seq ?? 0) + 1;
+        let lastLocalId = persistedEntries.at(-1)?.entry_id ?? rt.headEntryId;
+        const toSyntheticRecord = (draft: DraftEntryInput): StateEntryRecord => {
+          const id = draft.entryId ?? `e_${crypto.randomUUID()}`;
+          draft.entryId = id;
+          const rec: StateEntryRecord = {
+            actor_id: rt.actorId,
+            entry_id: id,
+            entry_seq: nextLocalSeq++,
+            parent_id: lastLocalId ?? null,
+            kind: draft.kind,
+            data: draft.data as JsonValue,
+            created_at_ms: 0,
+          };
+          lastLocalId = id;
+          return rec;
+        };
+        let activeEntries: StateEntryRecord[] = [
+          ...persistedEntries,
+          ...stagedEntries.map(toSyntheticRecord),
+        ];
 
-        const pendingRequest = pendingModelRequest(rt);
-        const profile = pendingRequest?.profile ?? pinned ?? rt.state.modelProfile;
-        const binding = await modelBinding(rt, profile);
-        // Alternate Harness adapters keep their previous staging defaults.
+        const binding = await modelBinding(rt, profile, modelResources);
+        // Alternate Harness adapters keep their previous staging defaults unless configured explicitly.
         const compactionPolicy = options.adapter && options.compaction?.precomputeTriggerRatio === undefined
           ? { ...options.compaction, precomputeTriggerRatio: resolveCompactionPolicy(options.compaction).hardTriggerRatio * 0.8 }
           : options.compaction;
-        const policy = await resolveProfileBudget(rt.resources, profile, compactionPolicy);
+        const policy = await resolveProfileBudget(rt.resources, profile, compactionPolicy, modelResources);
         const context = resolveContextBudget(policy);
         for (const t of registry.list()) {
           if (t.readOnly) readOnlyTools.add(t.definition.name);
@@ -609,6 +772,7 @@ export function createCodingActor(
         let request: ModelCompleteRequest;
         let fixedTokens: number;
         if (pendingRequest) {
+          await flushStaged();
           record = pendingRequest;
           if (record.requiredTools?.some(name => !registry.has(name))) {
             throw Object.assign(new Error("A tool in the outstanding request is unavailable"),
@@ -616,8 +780,8 @@ export function createCodingActor(
           }
           if (record.workspaceSources?.rules.length || record.workspaceSources?.skills.length) {
             const current = {
-              rules: (await options.loadProjectRules?.(rt))?.paths ?? [],
-              skills: (await options.loadPromptSkills?.(rt))?.map(skill => skill.location) ?? [],
+              rules: pendingRules?.paths ?? [],
+              skills: pendingSkills?.map(skill => skill.location) ?? [],
             };
             if (record.workspaceSources.rules.some(path => !current.rules.includes(path)) ||
               record.workspaceSources.skills.some(path => !current.skills.includes(path))) {
@@ -628,9 +792,7 @@ export function createCodingActor(
           request = resumeModelRequest(rt, pendingRequest, accessFingerprint, binding);
           fixedTokens = estimateRequestTokens({ ...request, messages: [] });
         } else {
-          const notices = await resolveRuntimeNotices(rt, runtimeNotices);
           const base = getContextBase(rt, configuredBase);
-          const liveSkills = options.systemPrompt === undefined ? await options.loadPromptSkills?.(rt) : undefined;
           const capabilities = { ...options.prompt?.capabilities, surfaceMode: undefined,
             ...(liveSkills ? { skills: liveSkills } : {}),
           };
@@ -638,8 +800,8 @@ export function createCodingActor(
           const liveCapabilityParts = capabilitySections.map(({ id, body }) => ({
             id, text: `<${id}>\n${body.trim()}\n</${id}>`,
           }));
-          const liveRules = options.systemPrompt === undefined ? await options.loadProjectRules?.(rt) : undefined;
-          const projectRules = options.systemPrompt === undefined ? liveRules?.text ?? promptLayers.projectRules : "";
+          const includeRules = options.systemPrompt === undefined || options.includeProjectRules === true;
+          const projectRules = includeRules ? liveRules?.text ?? promptLayers.projectRules : "";
 
           let capabilityParts = liveCapabilityParts;
           const admitContext = async () => {
@@ -647,7 +809,7 @@ export function createCodingActor(
             const skills = !options.adapter && options.systemPrompt === undefined
               ? liveSkills ?? options.prompt?.capabilities?.skills : undefined;
             const window = skills === undefined ? undefined : planSkillCatalogWindow({
-              entries: activeEntries, anchor: rt.state.compactionAnchorId ?? rt.baseEntryId ?? null,
+              entries: activeEntries, anchor: stagedState.compactionAnchorId ?? rt.baseEntryId ?? null,
               upstreamPrefix: [base.global.trim(), base.session.trim()],
               accessFingerprint, skills, rendered: skillsPart?.text ?? "",
             });
@@ -655,17 +817,29 @@ export function createCodingActor(
               ? liveCapabilityParts.filter(part => part.id !== "skills")
               : liveCapabilityParts;
             if (window?.text) capabilityParts = [{ id: "skills", text: window.text }, ...capabilityParts];
+            const catalog = registry.has("tool_search") ? mcp?.catalogNotice?.() : undefined;
+            const wasListed = mcp?.hybrid && !catalog && activeEntries.some(entry => entry.kind === "coding.runtime_context" &&
+              entry.data && typeof entry.data === "object" && !Array.isArray(entry.data) &&
+              Array.isArray(entry.data.notices) && entry.data.notices.some(text => typeof text === "string" &&
+                text.startsWith("MCP discovery directory (")));
+            const mcpNotice = catalog ?? (wasListed
+              ? "MCP discovery directory is no longer shown. Do not rely on older listings; use tool_search only when it is in the current tool list."
+              : undefined);
             const context = await prepareCodingModelContext({
-              rt, entries: activeEntries, extensions: rt.extensions,
-              extraDynamicNotices: window?.notice ? [...notices, window.notice] : notices,
+              rt: rtView(), entries: activeEntries, extensions: rt.extensions,
+              extraDynamicNotices: [...(notices ?? []), ...(window?.notice ? [window.notice] : []), ...(mcpNotice ? [mcpNotice] : [])],
               capabilityFingerprint: accessFingerprint,
             });
             const appendEntries = [window?.snapshot, context.noticeEntry].filter(
               (entry): entry is DraftEntryInput => entry !== undefined,
             );
-            if (appendEntries.length) {
-              await rt.commit({ appendEntries });
-              activeEntries = await rt.readEntries({ stopAtEntryId: rt.state.compactionAnchorId ?? rt.baseEntryId ?? null });
+            for (const entry of appendEntries) {
+              const stamped: DraftEntryInput = {
+                ...entry,
+                entryId: entry.entryId ?? `e_${crypto.randomUUID()}`,
+              };
+              stagedEntries.push(stamped);
+              activeEntries.push(toSyntheticRecord(stamped));
             }
             return context;
           };
@@ -678,10 +852,10 @@ export function createCodingActor(
           const startupKey = startupBindings.length ? JSON.stringify(startupBindings.map(binding =>
             [binding.binding_id, binding.resource, binding.scope.kind, binding.scope.id, binding.revocation_epoch]).sort()) : legacyStartupResource;
           let memoryPrompt = "";
-          if (startupKey && rt.state.startupMemory?.resource === startupKey) {
+          if (startupKey && stagedState.startupMemory?.resource === startupKey) {
             // Freeze data, not the instructions for tools whose grants can change.
-            memoryPrompt = renderProjectMemoryPrompt(visibleToolNames, rt.state.startupMemory.summary);
-          } else if (startupKey && visibleToolNames.size && !rt.state.startupMemory) {
+            memoryPrompt = renderProjectMemoryPrompt(visibleToolNames, stagedState.startupMemory.summary);
+          } else if (startupKey && visibleToolNames.size && !stagedState.startupMemory) {
             const summaries: string[] = [];
             let startupAvailable = true;
             let startupAttempted = false;
@@ -725,7 +899,8 @@ export function createCodingActor(
             const summary = startupAvailable && startupAttempted ? summaries.join("\n\n") : undefined;
             memoryPrompt = renderProjectMemoryPrompt(visibleToolNames, summary);
             if (startupAvailable) {
-              await rt.commit({ controlState: { ...rt.state, startupMemory: { resource: startupKey, summary } } });
+              stagedState = { ...stagedState, startupMemory: { resource: startupKey, summary } };
+              stateDirty = true;
             }
           } else {
             // An expired snapshot must not come back, but current read paths may still be authorized.
@@ -740,7 +915,7 @@ export function createCodingActor(
               memoryPrompt,
             ].filter(Boolean).join("\n\n"),
             projectRulesPrompt: projectRules,
-            rt,
+            rt: rtView(),
             entries: activeEntries,
             tools: registry.modelToolDefs(),
             staticToolPrefixEndIndex: registry.staticPrefixEndIndex(),
@@ -750,34 +925,48 @@ export function createCodingActor(
             deferHooks: true,
           });
           let draft = await assemble();
-          const conversationTokens = estimateMessagesTokens(projectCodingMessages(activeEntries, {
-            ...projectionOptions,
-            maskBeforeEntryId: rt.state.observationMaskBeforeEntryId ?? null,
-          }));
+          const conversationTokens = estimateMessagesTokens(draft.messages);
           fixedTokens = Math.max(0, estimateRequestTokens(draft) - conversationTokens);
           const compactionView = { entries: activeEntries, fixedTokens, policy, projection: projectionOptions };
           const decision = planCodingCompaction({
-            ...compactionView, state: rt.state, nowMs: Date.now(), modelProfile: profile,
+            ...compactionView, state: stagedState, nowMs: Date.now(), modelProfile: profile,
           });
 
           let rejectedFold = false;
           const hard = decision.viewTokens >= decision.budget * resolveCompactionPolicy(policy).hardTriggerRatio;
           const reread = async () => {
-            activeEntries = await rt.readEntries({ stopAtEntryId: rt.state.compactionAnchorId ?? rt.baseEntryId ?? null });
+            stagedState = rt.state;
+            stateDirty = false;
+            prepareMcpWindow();
+            refreshRegistry();
+            const rereadPersisted = await rt.readEntries({ stopAtEntryId: stagedState.compactionAnchorId ?? rt.baseEntryId ?? null });
+            nextLocalSeq = (rereadPersisted.at(-1)?.entry_seq ?? 0) + 1;
+            lastLocalId = rereadPersisted.at(-1)?.entry_id ?? rt.headEntryId;
+            activeEntries = [...rereadPersisted, ...stagedEntries.map(toSyntheticRecord)];
             admittedContext = await admitContext();
             draft = await assemble();
           };
-          if (!options.adapter && decision.action !== "mask" && !hard && await tryInstallReadyStagedCompaction(rt, compactionView)) {
+          const hasActiveStagedCompaction =
+            stagedState.stagedCompaction?.state === "running" || stagedState.stagedCompaction?.state === "ready";
+          if ((!options.adapter || options.compaction?.precompute === true) && decision.action !== "mask" && !hard &&
+              hasActiveStagedCompaction && await (async () => {
+                await flushStaged();
+                return tryInstallReadyStagedCompaction(rt, compactionView);
+              })()) {
             await reread();
           } else if (decision.action === "mask") {
+            await flushStaged();
             const applied = await applyObservationMask(rt, activeEntries, decision.maskBeforeEntryId, {
               projection: projectionOptions, artifactDir,
             });
+            stagedState = rt.state;
+            stateDirty = false;
             if (applied) draft = await assemble();
             else rejectedFold = hard;
           } else if (decision.action === "fold" && (
-            !rt.state.stagedCompaction || rt.state.stagedCompaction.state === "discarded" || hard
+            !stagedState.stagedCompaction || stagedState.stagedCompaction.state === "discarded" || hard
           )) {
+            await flushStaged();
             const fold = chooseCompactionFit(rt.state, activeEntries, {
               cutIndex: decision.cutIndex, policy, projection: projectionOptions, reason: "auto", blockingStartedAt: performance.now(),
               fit: { fixedTokens, currentMask: rt.state.observationMaskBeforeEntryId,
@@ -788,16 +977,24 @@ export function createCodingActor(
             if (installed || (hard && await maskOversizedObservations(rt, { ...compactionView, modelProfile: profile }))) {
               await reread();
             } else {
+              stagedState = rt.state;
+              stateDirty = false;
               rejectedFold = hard;
             }
           } else if (decision.action === "none" && decision.reason === "no_safe_boundary" && hard) {
+            await flushStaged();
             if (await maskOversizedObservations(rt, { ...compactionView, modelProfile: profile })) await reread();
           }
 
-          await deferStagedCompaction(rt);
-          const mentioned = await appendMentionContext(draft, rt, mentionResolvers, activeEntries);
+          if (stagedState.stagedCompaction?.state === "running" || stagedState.stagedCompaction?.state === "ready") {
+            await flushStaged();
+            await deferStagedCompaction(rt);
+            stagedState = rt.state;
+            stateDirty = false;
+          }
+          const mentioned = await appendMentionContext(draft, rtView(), mentionResolvers, activeEntries);
           const changesByHook: string[] = [];
-          const hookedRequest = await applyCodingModelHooks(structuredClone(mentioned), rt, rt.extensions,
+          const hookedRequest = await applyCodingModelHooks(structuredClone(mentioned), rtView(), rt.extensions,
             name => changesByHook.push(name));
           const modelReq: ModelCompleteRequest = {
             ...hookedRequest,
@@ -817,17 +1014,19 @@ export function createCodingActor(
             const message = rejectedFold
               ? "Could not compact below the safe input watermark. Narrow the tool output or start a new session with smaller attachments."
               : `Coding context exceeds the estimated input limit (${context.inputLimit} tokens). Compact the session or start a new session with smaller attachments.`;
-            const turnId = rt.state.activeTurnId;
-            const transition = turnId ? turnTransition(rt.state, turnId, "failed") : null;
+            const turnId = stagedState.activeTurnId;
+            const transition = turnId ? turnTransition(stagedState, turnId, "failed") : null;
+            const budgetEntries = stagedEntries.splice(0, stagedEntries.length);
+            stateDirty = false;
             await rt.commit({
               controlState: {
-                ...(transition?.controlState ?? rt.state),
+                ...(transition?.controlState ?? stagedState),
                 phase: "idle",
                 activeTurnId: null,
                 activeTurnSteps: 0,
                 activeAssistantEntryId: null,
               },
-              appendEntries: [...(transition ? [transition.entry] : []), {
+              appendEntries: [...budgetEntries, ...(transition ? [transition.entry] : []), {
                 kind: "common.system_note",
                 data: {
                   kind: "common.system_note",
@@ -847,7 +1046,7 @@ export function createCodingActor(
           const finalRequest = {
             ...modelReq,
             ...(outputLimit !== undefined ? { maxTokens: outputLimit } : {}),
-            ...(rt.state.reasoningEffort ? { reasoningEffort: rt.state.reasoningEffort } : {}),
+            ...(stagedState.reasoningEffort ? { reasoningEffort: stagedState.reasoningEffort } : {}),
           };
           const mcpNames = new Set(rt.extensions.filter(extension => extension.name === "mcp")
             .flatMap(extension => (extension.tools ?? []).map(tool => tool.definition.name)));
@@ -866,8 +1065,12 @@ export function createCodingActor(
           const extensionSources = Object.fromEntries(Object.entries(admittedContext.pinnedSources ?? {})
             .map(([name, texts]) => [name, texts.filter(inSystem)] as const)
             .filter(([, texts]) => texts.length));
+          const prependEntries = stagedEntries.splice(0, stagedEntries.length);
+          stateDirty = false;
           ({ record, request } = await persistModelRequest(rt, finalRequest, {
             profile, accessFingerprint, modelBinding: binding, isMcp,
+            controlState: stagedState,
+            prependEntries,
             workspaceSources: { rules: liveRules?.paths ?? [], skills: liveSkills?.map(skill => skill.location) ?? [] },
             requiredTools: finalRequest.tools?.filter(tool => registry.has(tool.name)).map(tool => tool.name),
             stream: options.adapter?.emitModelDeltas !== false, purpose: "turn",
@@ -876,7 +1079,7 @@ export function createCodingActor(
               { text: memoryPrompt, category: "memory" },
               ...capabilityParts.flatMap<PrefixSource>(({ id, text }) => id === "skills" || id === "memory" ? [{ text, category: id }] : []),
               ...admittedContext.pinnedPrefix.map(text => ({ text, category: "runtimeContext" as const })),
-            ], guardedInput),
+            ], guardedInput, name => registry.get(name)?.permissionMeta?.mcp),
             context: { base, sources: {
               ...(inSystem(projectRules.trim()) ? { projectRules } : {}),
               ...Object.fromEntries(capabilityParts.filter(part => inSystem(part.text)).map(({ id, text }) => [id, text])),
@@ -899,10 +1102,16 @@ export function createCodingActor(
         const compactionView = { entries: activeEntries, fixedTokens, policy, projection: projectionOptions };
         // Admission and dispatch are separate commits/syscalls; revoke access
         // if it changed while hooks, budgeting or persistence were running.
-        if (hasMemoryContract) await memoryAdapter?.discover();
-        const freshBaseAccess = await modelAccessFingerprint(rt);
-        const freshAccess = hasMemoryContract ? memoryAccess(freshBaseAccess, memoryAdapter?.bindings() ?? []) : freshBaseAccess;
-        requireModelRequestAccess(record, freshAccess, await modelBinding(rt, profile));
+        const [freshAccess, freshModelResources] = await Promise.all([
+          rt.kernel.actors.capabilities().then(async (freshGrants) => {
+            const freshBindings = hasMemoryContract && discoverMemory ? await discoverMemory(freshGrants) : [];
+            const freshBaseAccess = await modelAccessFingerprint(rt, freshGrants);
+            return hasMemoryContract ? memoryAccess(freshBaseAccess, freshBindings) : freshBaseAccess;
+          }),
+          rt.resources?.list(modelResource).catch(() => [] as ResourceDescriptor[]) ?? Promise.resolve([] as ResourceDescriptor[]),
+        ]);
+        requireModelRequestAccess(record, freshAccess, await modelBinding(rt, profile, freshModelResources));
+        activeCallId = undefined;
         const { callId, response } = await invokeModel(rt, profile, request, {
           idempotencyKey: record.idempotencyKey,
           requireReconciliation: true,
@@ -1009,9 +1218,10 @@ export function createCodingActor(
 
         // A parallel file-read batch can add several thousand tokens in one
         // step. Stage before execution and overlap only with tool work or idle.
-        const fileReads = toolCalls.filter(call => call.toolName === "read").length;
+        const stagingTools = new Set(options.stagingTriggerTools ?? ["read", "bash"]);
+        const fileReads = toolCalls.filter(call => call.toolName === "read" || (stagingTools.has(call.toolName) && call.toolName !== "bash" && call.toolName !== "run_shell")).length;
         if (!rt.state.delegatedTask && (!toolCalls.length || fileReads > 0 || toolCalls.some(call =>
-          call.toolName === "bash" && call.input.background !== true))) {
+          stagingTools.has(call.toolName) && call.input.background !== true))) {
           const entries = await rt.readEntries({ stopAtEntryId: rt.state.compactionAnchorId ?? rt.baseEntryId ?? null });
           await maybeStageCompaction(rt, { ...compactionView, entries }, Math.min(7_500, fileReads * 2_500)).catch(() => {});
         }
@@ -1133,10 +1343,11 @@ export function createCodingActor(
           controlState: { ...transition.controlState, phase: "idle", activeTurnId: null, activeTurnSteps: 0,
             activeAssistantEntryId: null, pendingModelRequest: null, pendingToolCalls: [], pendingTrap: null, pendingTraps: [], pendingInteraction: null },
           appendEntries: [transition.entry, ...(pendingRequestId ? [{
-            kind: MODEL_RESPONSE, data: { requestId: pendingRequestId, status: "failed", ...(typeof code === "string" ? { code } : {}) },
+            kind: MODEL_RESPONSE, data: { requestId: pendingRequestId, status: "failed",
+              ...(activeCallId ? { sourceCallId: activeCallId } : {}), ...(typeof code === "string" ? { code } : {}) },
           }] : []), { kind: "common.system_note", data: {
             kind: "common.system_note", reason: "error", detail: { turnId: transition.controlState.turnId, message,
-              ...(typeof code === "string" ? { code } : {}) },
+              ...(pendingRequestId ? { stage: "model" } : {}), ...(typeof code === "string" ? { code } : {}) },
           } }],
           events: [{ event_type: CONVERSATION_EVENTS.TURN_FAILED, payload: { turn_id: transition.controlState.turnId, message } }],
         });
@@ -1198,6 +1409,8 @@ export function createCodingActor(
         pendingTraps: [],
         trapBarrierMode,
         pendingInteraction: null,
+        permissions: options.initialPermissions ?? { mode: "auto", sessionRules: [], persistedRules: [] },
+        reasoningEffort: options.initialReasoningEffort ?? null,
         compactionAnchorId: null,
         observationMaskBeforeEntryId: null,
         compactionEpoch: 0,
@@ -1324,7 +1537,9 @@ export function createCodingActor(
       const routed = await options.adapter?.routeInput?.(msg, rt);
       if (routed === null) return;
       if (routed) msg = routed.message;
-      const ackedSeqs = routed?.alreadyAcknowledged ? [] : [msg.seq];
+      const ackedSeqs = routed?.alreadyAcknowledged
+        ? [...(routed.extraAckedSeqs ?? [])]
+        : [msg.seq, ...(routed?.extraAckedSeqs ?? [])];
       const payload = (msg.payload ?? {}) as Record<string, unknown>;
       const traps = activePendingTraps(rt.state);
       const pendingInteraction = rt.state.pendingInteraction ?? null;
@@ -1389,6 +1604,7 @@ export function createCodingActor(
       }
 
       let delegatedTask = rt.state.delegatedTask;
+      let delegatedPermissions: CodingPermissionState | undefined;
       let delegationProfileError: string | undefined;
       if (!routed?.trustedNotification && payload.kind === "user_msg" && msg.sender?.kind === "actor") {
         const raw = payload.delegation;
@@ -1404,6 +1620,9 @@ export function createCodingActor(
           const followup = delegatedTask?.mode === "reusable" && delegation.mode === "reusable" &&
             delegatedTask.parentActorId === msg.sender.id && msg.correlation_id === delegation.task_id;
           if (!initial && !followup) { await rt.commit({ ackedSeqs: [msg.seq] }); return; }
+          if (initial && delegation.permissions !== undefined) {
+            delegatedPermissions = parseCodingPermissionState(delegation.permissions);
+          }
           let pinnedProfile = delegatedTask?.modelProfile;
           let rejectedPin = delegatedTask?.modelProfileRejected === true;
           if (Object.hasOwn(delegation, "model_profile")) {
@@ -1455,6 +1674,59 @@ export function createCodingActor(
         return;
       }
 
+      // Client-only permission mode switch (allowed in any phase).
+      if (payload.kind === CODING_SET_PERMISSION_MODE_MESSAGE) {
+        if (msg.sender?.kind !== "client") {
+          await rt.commit({ ackedSeqs: [msg.seq] });
+          return;
+        }
+        const nextMode = normalizePermissionMode(payload.mode);
+        if (!nextMode) {
+          await rt.commit({ ackedSeqs: [msg.seq] });
+          return;
+        }
+        const current = rt.state.permissions ?? { mode: "auto", sessionRules: [], persistedRules: [] };
+        const nextPermissions: CodingPermissionState = { ...current, mode: nextMode };
+        await rt.commit({
+          controlState: { ...rt.state, permissions: nextPermissions },
+          appendEntries: [{
+            kind: CODING_PERMISSION_STATE_ENTRY,
+            data: { kind: CODING_PERMISSION_STATE_ENTRY, state: nextPermissions } as unknown as JsonValue,
+          }],
+          ackedSeqs: [msg.seq],
+        });
+        await resumeInterruptedWait(rt);
+        return;
+      }
+
+      // Client-only permission rules & default mode sync (at session start or from settings).
+      if (payload.kind === CODING_SYNC_PERMISSIONS_MESSAGE) {
+        if (msg.sender?.kind !== "client") {
+          await rt.commit({ ackedSeqs: [msg.seq] });
+          return;
+        }
+        const current = rt.state.permissions ?? { mode: "auto", sessionRules: [], persistedRules: [] };
+        const nextMode = payload.mode !== undefined ? (normalizePermissionMode(payload.mode) ?? current.mode) : current.mode;
+        const nextPersisted = payload.persistedRules !== undefined
+          ? parsePermissionRuleList(payload.persistedRules)
+          : current.persistedRules;
+        const nextPermissions: CodingPermissionState = {
+          mode: nextMode,
+          sessionRules: current.sessionRules,
+          persistedRules: nextPersisted,
+        };
+        await rt.commit({
+          controlState: { ...rt.state, permissions: nextPermissions },
+          appendEntries: [{
+            kind: CODING_PERMISSION_STATE_ENTRY,
+            data: { kind: CODING_PERMISSION_STATE_ENTRY, state: nextPermissions } as unknown as JsonValue,
+          }],
+          ackedSeqs: [msg.seq],
+        });
+        await resumeInterruptedWait(rt);
+        return;
+      }
+
       // Resume suspended tool interaction when client sends `interaction_response`.
       if (pendingInteraction && isInteractionResponsePayload(payload)) {
         if (payload.id !== pendingInteraction.id) {
@@ -1476,6 +1748,92 @@ export function createCodingActor(
             ],
             ackedSeqs: [msg.seq],
           });
+          return;
+        }
+
+        if (pendingInteraction.uiKind === CODING_APPROVAL_UI_KIND) {
+          if (msg.sender?.kind !== "client") {
+            await rt.commit({ ackedSeqs: [msg.seq] });
+            return;
+          }
+          const approval = parseCodingApprovalResponse(payload.value, payload.cancelled);
+          if (!approval || approval.decision === "deny") {
+            const remainingCalls = rt.state.pendingToolCalls.filter(
+              (tc) => tc.toolCallId !== pendingInteraction.toolCallId,
+            );
+            const deniedEntry: DraftEntryInput = {
+              kind: "conversation.tool_result",
+              data: {
+                kind: "conversation.tool_result",
+                toolCallId: pendingInteraction.toolCallId,
+                toolName: pendingInteraction.toolName,
+                ok: false,
+                output: { status: "denied" },
+                error: "Permission denied by user",
+              },
+            };
+            await rt.commit({
+              controlState: {
+                ...rt.state,
+                phase: "running",
+                pendingToolCalls: remainingCalls,
+                pendingInteraction: null,
+              },
+              appendEntries: [deniedEntry],
+              ackedSeqs: [msg.seq],
+            });
+            await runCodingLoop(rt, remainingCalls.length > 0);
+            return;
+          }
+
+          const currentPerms = rt.state.permissions ?? { mode: "auto", sessionRules: [], persistedRules: [] };
+          let nextPerms: CodingPermissionState = currentPerms;
+          let stateChanged = false;
+          if (approval.decision === "allow_session" || approval.decision === "allow_always") {
+            const approvalPayload = parseCodingApprovalPayload(pendingInteraction.payload);
+            const fallback = approvalPayload?.proposedRule;
+            const matcher = approval.rule?.matcher ?? fallback?.matcher;
+            const label = approval.rule?.label ?? fallback?.label;
+            if (matcher && label) {
+              if (approval.decision === "allow_session") {
+                const sessionRule = createPermissionRule("allow", matcher, "session", label);
+                nextPerms = {
+                  ...currentPerms,
+                  sessionRules: addOrReplacePermissionRule(currentPerms.sessionRules, sessionRule),
+                };
+                stateChanged = true;
+              } else if (fallback?.allowPersist !== false) {
+                const scope = approval.rule?.scope === "global" ? "global" : "workspace";
+                const persistedRule = createPermissionRule("allow", matcher, scope, label);
+                nextPerms = {
+                  ...currentPerms,
+                  persistedRules: addOrReplacePermissionRule(currentPerms.persistedRules, persistedRule),
+                };
+                stateChanged = true;
+              }
+            }
+          }
+
+          await rt.commit({
+            controlState: {
+              ...rt.state,
+              phase: "running",
+              pendingInteraction: null,
+              approvedOnceToolCallId: pendingInteraction.toolCallId,
+              ...(stateChanged ? { permissions: nextPerms } : {}),
+            },
+            ...(stateChanged
+              ? {
+                  appendEntries: [{
+                    kind: CODING_PERMISSION_STATE_ENTRY,
+                    data: { kind: CODING_PERMISSION_STATE_ENTRY, state: nextPerms } as unknown as JsonValue,
+                  }],
+                }
+              : {}),
+            ackedSeqs: [msg.seq],
+          });
+
+          await runCodingLoop(rt, true);
           return;
         }
 
@@ -1529,6 +1887,13 @@ export function createCodingActor(
         const remainingCalls = rt.state.pendingToolCalls.filter(
           (tc) => tc.toolCallId !== target.toolCallId,
         );
+        const pinnedMcp = rt.state.mcpDisclosureWindow?.inline.some(entry => entry.name === target.toolName);
+        if (pinnedMcp && decision === "approve") {
+          const mcp = mcpExtension(rt);
+          await mcp?.refresh?.(await rt.kernel.actors.capabilities());
+          const window = rt.state.mcpDisclosureWindow!;
+          mcp?.prepareWindow?.(window.anchor, window);
+        }
         const registry = buildToolRegistry(baseTools, rt.extensions, () => rt.state);
         const tool = registry.get(target.toolName);
         if (decision === "approve" && tool?.retryOnApproval) {
@@ -1551,6 +1916,7 @@ export function createCodingActor(
         const appendEntries: DraftEntryInput[] = [];
         try {
           if (decision === "approve") {
+            if (pinnedMcp && !tool) throw new Error("This MCP definition is no longer available. Use tool_search for the current tool.");
             if (!registry.policyAllowsName(target.toolName)) throw new Error("Tool is disabled by the active session policy");
             const res = await rt.kernel.invoke(target.resource, target.action, target.args as JsonValue, {
               idempotencyKey: target.idempotencyKey,
@@ -1797,7 +2163,7 @@ export function createCodingActor(
         return;
       }
 
-      // Fork only from the settled, pre-admission state. Do not replay steering,
+      // Fork/rewind only from the settled, pre-admission state. Do not replay steering,
       // attachments/mentions, approvals, or another Harness's opaque input options.
       const editForkCheckpoint = !options.adapter && msg.sender?.kind === "client" &&
         payload.kind === "user_msg" && msg.priority === "normal" && !wasPreempted &&
@@ -1805,13 +2171,13 @@ export function createCodingActor(
         rt.state.phase === "idle" && !rt.state.pendingToolCalls.length && !rt.state.pendingSubagentTriage &&
         !rt.state.pendingModelRequest && !rt.state.shellWait &&
         !rt.state.backgroundInteraction && !rt.state.deferredQuestionAnswer &&
-        !rt.extensions.some(extension => extension.hooks?.hasIdleWork?.(rt.state)) &&
-        !mentions.length && content.length === 1 && content[0]?.type === "text"
+        !rt.extensions.some(extension => extension.hooks?.hasIdleWork?.(rt.state))
         ? rt.checkpointSeq : undefined;
       await rt.commit({
         controlState: {
           ...transition.controlState,
           ...(delegatedTask ? { delegatedTask } : {}),
+          ...(delegatedPermissions ? { permissions: delegatedPermissions } : {}),
           ...(msg.sender?.kind === "client" && payload.kind === "user_msg" ? { pendingSubagentTriage: false } : {}),
           ...(delegatedTask?.modelProfile ? { modelProfile: delegatedTask.modelProfile } : {}),
           ...(!delegatedTask && isLegacyDelegation(msg, payload) && msg.causation_ref?.startsWith(`${msg.sender.id}:`)

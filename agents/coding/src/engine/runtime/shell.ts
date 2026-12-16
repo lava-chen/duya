@@ -28,7 +28,7 @@ import type {
 } from "../extensions/types.js";
 import type { CommonControlState, CommonPendingTrapRef } from "../../protocol.js";
 import { createResourceDiscoveryClient, createTrapBarrier, createVirtualFsClient } from "@duya-ai/harness-sdk";
-import { dispatchCommand, publishCommands } from "./commands.js";
+import { dispatchCommand, pendingCommandsEntry } from "./commands.js";
 
 export interface RunHarnessShellOptions<TControl extends CommonControlState> {
   /** Idle receive timeout before attempting cooperative park (ms). Default: 30_000. */
@@ -183,7 +183,15 @@ export async function runHarnessShell<TControl extends CommonControlState>(
     0,
   );
   const pendingQueue: ChannelMessage[] = [];
+  let pendingCommandCatalog: DraftEntryInput | null = null;
   let exited = false;
+
+  function takePendingCommandCatalog(hasExplicitHead: boolean): DraftEntryInput | null {
+    if (!pendingCommandCatalog || hasExplicitHead) return null;
+    const entry = pendingCommandCatalog;
+    pendingCommandCatalog = null;
+    return entry;
+  }
 
   function appendLocalEntries(drafts: StateEntryDraft[], nextHead: string | null): void {
     if (drafts.length > 0) {
@@ -294,20 +302,33 @@ export async function runHarnessShell<TControl extends CommonControlState>(
       return chainReversed;
     },
 
-    async drainInbox(predicate?: (msg: ChannelMessage) => boolean, options?: { includeReady?: boolean }): Promise<ChannelMessage[]> {
+    async drainInbox(
+      predicate?: (msg: ChannelMessage) => boolean,
+      options?: { includeReady?: boolean; maxReady?: number },
+    ): Promise<ChannelMessage[]> {
       // Pull any queued high-priority steers from Kernel into local buffer first.
       const polled = await kernel.pollSteer();
       if (polled.length > 0) {
         pendingQueue.push(...polled);
       }
 
-      if (options?.includeReady && predicate && !pendingQueue.some(predicate)) {
-        // Bounded non-blocking probes. Preserve unmatched messages for normal dispatch.
-        for (let i = 0; i < 4; i++) {
-          const ready = await kernel.receive({ timeoutMs: 0 });
-          if (!ready) break;
-          pendingQueue.push(ready);
-          if (predicate(ready) || ready.priority !== "normal") break;
+      if (options?.includeReady && predicate) {
+        if (typeof options.maxReady === "number" && options.maxReady > 0) {
+          // Bounded non-blocking batch probe to coalesce already-queued inbox items.
+          for (let i = 0; i < options.maxReady; i++) {
+            const ready = await kernel.receive({ timeoutMs: 0 });
+            if (!ready) break;
+            pendingQueue.push(ready);
+            if (ready.priority === "steer" || (ready.priority !== "normal" && !predicate(ready))) break;
+          }
+        } else if (!pendingQueue.some(predicate)) {
+          // Bounded non-blocking probes. Preserve unmatched messages for normal dispatch.
+          for (let i = 0; i < 4; i++) {
+            const ready = await kernel.receive({ timeoutMs: 0 });
+            if (!ready) break;
+            pendingQueue.push(ready);
+            if (predicate(ready) || ready.priority !== "normal") break;
+          }
         }
       }
       if (!predicate) {
@@ -339,22 +360,32 @@ export async function runHarnessShell<TControl extends CommonControlState>(
         );
       }
       const nextState = patch.controlState ?? state;
-      const hookedDrafts = await applyBeforeCommitHooks(patch.appendEntries, rt);
+      const commandCatalog = takePendingCommandCatalog(patch.headEntryId !== undefined);
+      const hookedDrafts = await applyBeforeCommitHooks(
+        commandCatalog ? [commandCatalog, ...(patch.appendEntries ?? [])] : patch.appendEntries,
+        rt,
+      );
       const { drafts, nextHead: chainedHead } = buildDagDrafts(hookedDrafts, headEntryId);
       const resolvedHead = patch.headEntryId !== undefined ? patch.headEntryId : chainedHead;
       const shouldSendHead = drafts.length > 0 || patch.headEntryId !== undefined;
 
-      const res = await kernel.commit({
-        expectedCheckpointSeq: cpSeq,
-        controlState: nextState as unknown as JsonValue,
-        appendEntries: drafts,
-        ...(shouldSendHead ? { headEntryId: resolvedHead } : {}),
-        ...(patch.baseEntryId !== undefined ? { baseEntryId: patch.baseEntryId } : {}),
-        ackedSeqs: patch.ackedSeqs ?? [],
-        events: patch.events ?? [],
-        terminal: Boolean(patch.terminal),
-        ...(patch.terminalResult !== undefined ? { terminalResult: patch.terminalResult } : {}),
-      });
+      let res;
+      try {
+        res = await kernel.commit({
+          expectedCheckpointSeq: cpSeq,
+          controlState: nextState as unknown as JsonValue,
+          appendEntries: drafts,
+          ...(shouldSendHead ? { headEntryId: resolvedHead } : {}),
+          ...(patch.baseEntryId !== undefined ? { baseEntryId: patch.baseEntryId } : {}),
+          ackedSeqs: patch.ackedSeqs ?? [],
+          events: patch.events ?? [],
+          terminal: Boolean(patch.terminal),
+          ...(patch.terminalResult !== undefined ? { terminalResult: patch.terminalResult } : {}),
+        });
+      } catch (err) {
+        if (commandCatalog && !pendingCommandCatalog) pendingCommandCatalog = commandCatalog;
+        throw err;
+      }
       cpSeq = res.cp_seq;
       state = nextState;
       if (patch.baseEntryId !== undefined) {
@@ -409,7 +440,11 @@ export async function runHarnessShell<TControl extends CommonControlState>(
       }
 
       const nextState = patch.controlState ?? state;
-      const hookedDrafts = await applyBeforeCommitHooks(patch.appendEntries, rt);
+      const commandCatalog = takePendingCommandCatalog(patch.headEntryId !== undefined);
+      const hookedDrafts = await applyBeforeCommitHooks(
+        commandCatalog ? [commandCatalog, ...(patch.appendEntries ?? [])] : patch.appendEntries,
+        rt,
+      );
       const { drafts, nextHead: chainedHead } = buildDagDrafts(hookedDrafts, headEntryId);
       const resolvedHead = patch.headEntryId !== undefined ? patch.headEntryId : chainedHead;
       const shouldSendHead = drafts.length > 0 || patch.headEntryId !== undefined;
@@ -459,6 +494,7 @@ export async function runHarnessShell<TControl extends CommonControlState>(
           messages: raced,
         };
       } catch (err) {
+        if (commandCatalog && !pendingCommandCatalog) pendingCommandCatalog = commandCatalog;
         if (isCasConflictError(err)) {
           return { status: "cas_conflict" };
         }
@@ -581,7 +617,9 @@ export async function runHarnessShell<TControl extends CommonControlState>(
     if (boot.unresolved_effects.length > 0) {
       await strategy.onUnresolvedEffects?.(boot.unresolved_effects, rt);
     }
-    if (!exited && options.commands !== undefined) await publishCommands(rt, commands);
+    if (!exited && options.commands !== undefined) {
+      pendingCommandCatalog = pendingCommandsEntry(entries, commands);
+    }
     if (!exited && strategy.onResume) {
       await strategy.onResume(rt);
     }

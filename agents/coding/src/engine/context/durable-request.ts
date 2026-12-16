@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from "node:crypto";
 import type { ModelCompleteRequest, ModelCompleteResponse } from "@duya/ai/schema";
-import type { JsonValue, StateEntryRecord } from "@duya-ai/protocol";
+import type { JsonValue, ResourceDescriptor, StateEntryRecord } from "@duya-ai/protocol";
 import type { CodingControlState } from "../../protocol.js";
 import type { CodingRequestContext } from "../../wire/conversation.js";
 import type { DraftEntryInput, RuntimeHandle } from "../extensions/types.js";
@@ -269,6 +269,8 @@ interface RecordOptions {
   isMcp?: (name: string) => boolean;
   workspaceSources?: DurableModelRequest["workspaceSources"];
   requiredTools?: string[];
+  controlState?: CodingControlState;
+  prependEntries?: DraftEntryInput[];
   context?: {
     base: ContextBase;
     sources: Record<string, unknown>;
@@ -282,8 +284,9 @@ export async function persistModelRequest(
   const { byId, byHash, originals } = index(rt);
   const { put, appendEntries } = writer(byHash);
   const head = rt.headEntryId;
+  const baseState = options.controlState ?? rt.state;
   const parts = splitRequest(request, put, originals);
-  let contextVersion = rt.state.modelContextVersion ?? null;
+  let contextVersion = baseState.modelContextVersion ?? null;
   if (options.context) {
     const previous = contextVersion ? byId.get(contextVersion) : undefined;
     const prior = previous?.data as unknown as ContextVersion | undefined;
@@ -308,7 +311,7 @@ export async function persistModelRequest(
     }
     if (!prior || base !== prior.base || changes.length) {
       const data: ContextVersion = {
-        v: 1, harness: rt.state.protocol, promptRevision: options.context.base.revision,
+        v: 1, harness: baseState.protocol, promptRevision: options.context.base.revision,
         base, previous: contextVersion, changes, sources,
       };
       contextVersion = `e_${randomUUID()}`;
@@ -321,14 +324,14 @@ export async function persistModelRequest(
     actorId: rt.actorId,
     requestId,
     idempotencyKey: `coding-model:${requestId}`,
-    turnId: rt.state.activeTurnId,
+    turnId: baseState.activeTurnId,
     purpose: options.purpose,
     profile: options.profile,
     stream: options.stream,
     accessFingerprint: options.accessFingerprint,
     sourceHead: head,
-    compactionAnchor: rt.state.compactionAnchorId ?? null,
-    observationMask: rt.state.observationMaskBeforeEntryId ?? null,
+    compactionAnchor: baseState.compactionAnchorId ?? null,
+    observationMask: baseState.observationMaskBeforeEntryId ?? null,
     contextVersion,
     ...(options.sourceEntries ? { sourceEntries: options.sourceEntries } : {}),
     ...(options.slot ? { slot: options.slot } : {}),
@@ -340,12 +343,16 @@ export async function persistModelRequest(
     estimates: options.estimates,
   };
   appendEntries.push({ entryId: requestId, kind: MODEL_REQUEST, data: record as unknown as JsonValue });
+  const allEntries = options.prependEntries?.length
+    ? [...options.prependEntries, ...appendEntries]
+    : appendEntries;
+  const nextControlState = options.purpose === "turn"
+    ? { ...baseState, modelContextVersion: contextVersion, pendingModelRequest: requestId }
+    : options.controlState;
   await rt.commit({
     expectedHeadId: head,
-    ...(options.purpose === "turn" ? {
-      controlState: { ...rt.state, modelContextVersion: contextVersion, pendingModelRequest: requestId },
-    } : {}),
-    appendEntries,
+    ...(nextControlState ? { controlState: nextControlState } : {}),
+    appendEntries: allEntries,
   });
   const persisted = index(rt);
   const entry = persisted.byId.get(requestId);
@@ -354,16 +361,20 @@ export async function persistModelRequest(
       saved.idempotencyKey !== record.idempotencyKey || saved.actorId !== rt.actorId) {
     throw new Error("Durable model request did not survive commit");
   }
-  return { record: saved, request: verifyRequest(persisted.byHash, saved) };
+  return { record: saved, request };
 }
 
 export function findCompactionRequest(rt: Runtime, slot: string): DurableModelRequest | undefined {
   return index(rt).bySlot.get(slot);
 }
 
-export async function modelBinding(rt: Runtime, profile: string): Promise<string | undefined> {
+export async function modelBinding(
+  rt: Runtime,
+  profile: string,
+  preFetchedResources?: readonly ResourceDescriptor[],
+): Promise<string | undefined> {
   const resource = profile.startsWith("/models/") ? profile : `/models/${profile}`;
-  const available = await rt.resources?.list(resource).catch(() => []) ?? [];
+  const available = preFetchedResources ?? (await rt.resources?.list(resource).catch(() => []) ?? []);
   const match = available.find(descriptor => descriptor.resource === resource && descriptor.action === "complete");
   const binding = fields(match?.args_schema)?.["x-duya-model-binding"];
   return typeof binding === "string" ? binding : match?.description ?? undefined;

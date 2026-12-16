@@ -17,8 +17,22 @@ it("accounts for every estimated input token and only reports known model window
   const stats = captureRequestContext(request, resolveContextBudget({ contextWindow: 200_000 }), total, 1000, name => name === "catalog");
   expect(stats).toMatchObject({ window: 200_000, outputLimit: 1000 });
   expect(stats.mcpTools).toBeGreaterThan(0);
+  expect(stats.mcpToolDetails).toEqual([{ name: "catalog", tokens: stats.mcpTools }]);
+  const identified = captureRequestContext(request, resolveContextBudget(), total, undefined,
+    name => name === "catalog", [], undefined, () => ({ server: "docs", tool: "search" }));
+  expect(identified.mcpToolDetails).toEqual([{ name: "catalog", server: "docs", tool: "search", tokens: stats.mcpTools }]);
   expect(stats.messages + stats.system + stats.tools + stats.mcpTools).toBe(total);
   expect(captureRequestContext(request, resolveContextBudget(), total, undefined, () => false)).not.toHaveProperty("window");
+});
+
+it("sums every injected MCP definition independently of tool calls", () => {
+  const request: ModelCompleteRequest = { messages: [], tools: [
+    { name: "one", description: "First", inputSchema: { type: "object" } },
+    { name: "two", description: "Second", inputSchema: { type: "object", properties: { query: { type: "string" } } } },
+  ] };
+  const stats = captureRequestContext(request, resolveContextBudget(), estimateRequestTokens(request), undefined, () => true);
+  expect(stats.mcpToolDetails).toHaveLength(2);
+  expect(stats.mcpToolDetails!.reduce((sum, item) => sum + item.tokens, 0)).toBe(stats.mcpTools);
 });
 
 it("attributes live context and attachments without double-counting request totals", () => {
