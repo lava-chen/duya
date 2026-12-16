@@ -15,12 +15,8 @@ describe("Coding plugin views", () => {
       widgetsByKey: {
         todo: {
           key: "todo",
-          content: {
-            items: [
-              { content: "Wire registry", status: "completed" },
-              { content: "Add tests", status: "in_progress" },
-            ],
-          },
+          content: ["[x] registry: Wire registry", "[~] tests: Add tests",
+            "[ ] ship: Run full suite after changes", "[-] legacy: Obsolete step"],
         },
       },
       pendingInteraction: {
@@ -49,11 +45,15 @@ describe("Coding plugin views", () => {
       <UiSessionTimeline activated={activateUi({extraExtensions:[createCodingUiExtension()]})} projection={snap} respondInteraction={respondInteraction} />,
     );
 
-    expect(screen.getByText("Tasks")).toBeTruthy();
-    expect(screen.getByText("1/2")).toBeTruthy();
-    expect(screen.getByText("Wire registry")).toBeTruthy();
+    const todo = screen.getByRole("list", { name: "Tasks" });
+    expect(todo.textContent).toBe("Wire registryAdd testsRun full suite after changesObsolete step");
+    for (const status of ["Completed", "In progress", "Pending", "Cancelled"]) {
+      expect(screen.getByRole("img", { name: status })).toBeTruthy();
+    }
 
     fireEvent.click(screen.getByText("Full"));
+    expect(respondInteraction).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole("button", { name: "Submit" }));
     expect(respondInteraction).toHaveBeenCalledWith("q_1", { mode: "Full" });
   });
 
@@ -90,14 +90,47 @@ describe("Coding plugin views", () => {
       <UiSessionTimeline activated={activateUi({extraExtensions:[createCodingUiExtension()]})} projection={snap} respondInteraction={respondInteraction} />,
     );
 
+    expect(screen.getByRole("status").textContent).toBe("1/2");
+    expect(screen.queryByText("Staging")).toBeNull();
     fireEvent.click(screen.getByText("Web"));
     fireEvent.click(screen.getByText("CLI"));
+    fireEvent.click(screen.getByRole("button", { name: "Continue" }));
+    expect(respondInteraction).not.toHaveBeenCalled();
+    expect(screen.getByRole("status").textContent).toBe("2/2");
+    expect(document.activeElement?.textContent).toBe("Target environment");
+    fireEvent.click(screen.getByRole("button", { name: "Previous question" }));
+    expect(screen.getByRole("button", { name: "Web" }).getAttribute("aria-pressed")).toBe("true");
+    expect(screen.getByRole("button", { name: "CLI" }).getAttribute("aria-pressed")).toBe("true");
+    fireEvent.click(screen.getByRole("button", { name: "Next question" }));
     fireEvent.click(screen.getByText("Staging"));
-    fireEvent.click(screen.getByText("Send"));
+    fireEvent.click(screen.getByRole("button", { name: "Submit" }));
     expect(respondInteraction).toHaveBeenCalledWith("q_2", {
       targets: ["Web", "CLI"],
       env: "Staging",
     });
+  });
+
+  it("opens a focused custom answer without treating the click as a submission", () => {
+    const snap = {
+      ...createInitialProjection("coding_custom", "duya.coding/v1", "ACTIVE"),
+      pendingInteraction: {
+        id: "q_custom", uiKind: "coding.question", assistantEntryId: "e", toolCallId: "call", toolName: "ask_user",
+        payload: { questions: [{ id: "mode", question: "Choose mode", options: [{ label: "Fast" }] }] },
+      },
+    };
+    const respondInteraction = vi.fn();
+    render(<UiSessionTimeline activated={activateUi({ extraExtensions: [createCodingUiExtension()] })}
+      projection={snap} respondInteraction={respondInteraction} />);
+    expect(screen.queryByRole("textbox", { name: "Choose mode" })).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Fast" }));
+    fireEvent.click(screen.getByRole("button", { name: "Write a different answer" }));
+    const answer = screen.getByRole("textbox", { name: "Choose mode" });
+    expect(document.activeElement).toBe(answer);
+    fireEvent.change(answer, { target: { value: "Verify the schema only" } });
+    expect(screen.getByRole("button", { name: "Fast" }).getAttribute("aria-pressed")).toBe("false");
+    expect(respondInteraction).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole("button", { name: "Submit" }));
+    expect(respondInteraction).toHaveBeenCalledExactlyOnceWith("q_custom", { mode: "Verify the schema only" });
   });
 
 });

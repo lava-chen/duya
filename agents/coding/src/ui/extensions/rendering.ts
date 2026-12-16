@@ -13,6 +13,8 @@ export interface UiMarkdownRenderProps {
   readonly streaming?: boolean;
   readonly baseDirectory?: string | null;
   readonly resolveFileLink?: (href: string) => (() => void) | null | undefined;
+  readonly allowArtifacts?: boolean;
+  readonly renderArtifact?: (href: string, label: string, image: boolean, standalone?: boolean) => ReactNode;
   readonly renderCodeFence?: (lang: string, code: string) => ReactNode | null;
 }
 

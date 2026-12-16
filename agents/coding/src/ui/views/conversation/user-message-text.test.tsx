@@ -7,9 +7,11 @@ import { CODING_PROTOCOL_ID, CODING_TRAITS } from "../../../protocol.js";
 import { CodingAttachments } from "../../coding-attachments";
 import { createInitialProjection } from "../../../presentation/projection";
 
-afterEach(cleanup);
+afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
 
-it("renders headings and code in user messages through the same markdown service", () => {
+it("renders headings and code in user messages through the same markdown service", async () => {
+  const writeText = vi.fn().mockResolvedValue(undefined);
+  vi.stubGlobal("navigator", { platform: navigator.platform, userAgent: navigator.userAgent, clipboard: { writeText } });
   const projection = createInitialProjection("user-markdown", CODING_PROTOCOL_ID, "ACTIVE", [...CODING_TRAITS]);
   projection.entries = [{ actor_id: projection.actorId, entry_id: "m", entry_seq: 1, parent_id: null, created_at_ms: 1,
     kind: "conversation.user_msg", data: { kind: "conversation.user_msg", content: [
@@ -19,7 +21,12 @@ it("renders headings and code in user messages through the same markdown service
   const { container } = render(<UiSessionTimeline projection={projection} activated={activateUi({})} />);
   expect(screen.getByRole("heading", { name: "My plan" })).toBeTruthy();
   expect(container.querySelector("strong")?.textContent).toBe("Important");
-  expect(screen.getByText("echo sample").closest("code")).toBeTruthy();
+  const code = container.querySelector("pre code");
+  expect(code?.textContent).toBe("echo sample");
+  expect(code?.querySelector(".hljs-built_in")?.textContent).toBe("echo");
+  fireEvent.click(screen.getByRole("button", { name: "Copy code" }));
+  await screen.findByRole("button", { name: "Copied" });
+  expect(writeText).toHaveBeenCalledWith("echo sample");
   expect(screen.queryByRole("button", { name: "Show more" })).toBeNull();
 });
 
@@ -45,6 +52,10 @@ it("loads saved image previews above the text without opening ordinary files or 
     <UiSessionTimeline projection={projection} activated={activateUi({})} />
   </CodingAttachments.Provider>);
   const group = screen.getByRole("group", { name: "Message attachments" });
+  const bubble = screen.getByText("Compare these").closest("[data-duya-user-bubble]");
+  expect(bubble).toBeTruthy();
+  expect(group.parentElement).toBe(bubble?.parentElement);
+  expect(bubble?.contains(group)).toBe(false);
   expect(group.compareDocumentPosition(screen.getByText("Compare these")) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
   await waitFor(() => expect(group.querySelectorAll("img")).toHaveLength(2));
   expect(get.mock.calls).toEqual([["attached", png], ["attached", jpg]]);
@@ -56,4 +67,37 @@ it("loads saved image previews above the text without opening ordinary files or 
   fireEvent.click(screen.getByRole("button", { name: "Preview notes.txt" }));
   expect(await screen.findByText("abc")).toBeTruthy();
   expect(get).toHaveBeenLastCalledWith("attached", txt);
+});
+
+
+it("renders attachment-only messages without an empty bubble, and saved quotes as a single-line preview", async () => {
+  const projection = createInitialProjection("actor", CODING_PROTOCOL_ID, "ACTIVE", [...CODING_TRAITS]);
+  const imageId = "d".repeat(64), quoteId = "e".repeat(64);
+  projection.entries = [
+    { actor_id: "actor", entry_id: "p", entry_seq: 1, parent_id: null, created_at_ms: 1,
+      kind: "conversation.user_msg", data: { kind: "conversation.user_msg", content: [
+        { type: "blob_ref", uri: `duya-attachment:${imageId}`, mimeType: "image/png", name: "only.png", bytes: 3 },
+      ] }},
+    { actor_id: "actor", entry_id: "q", entry_seq: 2, parent_id: "p", created_at_ms: 2,
+      kind: "conversation.user_msg", data: { kind: "conversation.user_msg", content: [
+        { type: "blob_ref", uri: `duya-attachment:${quoteId}`, mimeType: "text/plain", name: "User selection.txt",
+          attachmentOrigin: { kind: "user_message_selection", entryId: "original" } },
+        { type: "text", text: "Use this excerpt" },
+      ] }},
+  ];
+  const get = vi.fn(async (_: string, id: string) => {
+    const text = id === imageId ? "abc" : "Selected paragraph\nwith a new line";
+    return { id, mimeType: id === imageId ? "image/png" : "text/plain", base64: btoa(text), bytes: text.length };
+  });
+  const { container } = render(<CodingAttachments.Provider value={{ get, put: vi.fn() }}>
+    <UiSessionTimeline projection={projection} activated={activateUi({})} />
+  </CodingAttachments.Provider>);
+  const imageOnly = container.querySelector("#duya-coding-message-p")!;
+  expect(imageOnly.querySelector("[data-duya-user-bubble]")).toBeNull();
+  expect(within(imageOnly as HTMLElement).getByRole("button", { name: "Preview only.png" })).toBeTruthy();
+  const quote = await screen.findByText("Selected paragraph with a new line");
+  const reply = screen.getByText("Use this excerpt");
+  expect(quote.closest("[data-duya-user-attachments]")?.parentElement).toBe(reply.closest("[data-duya-user-bubble]")?.parentElement);
+  fireEvent.click(screen.getByRole("button", { name: "Preview User selection.txt" }));
+  expect(await screen.findByRole("dialog", { name: "User selection.txt" })).toBeTruthy();
 });

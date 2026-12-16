@@ -1,6 +1,7 @@
 import type { ToolDefinition } from "../shared.js";
 import { createBashStatusTool, createBashStopTool, createBashTool, createBashWaitTool } from "./bash.js";
 import { createProcessTool } from "./shell.js";
+import { createDeliverFileTool } from "./deliver-file.js";
 import { createEditTool } from "./edit.js";
 import { createGitReviewTools } from "./git-review.js";
 import { createGlobTool } from "./glob.js";
@@ -35,6 +36,7 @@ export function createCodingTools(options: CodingToolsOptions = {}): ToolDefinit
     createBashWaitTool(),
     createProcessTool(defaultCwd),
     ...createGitReviewTools(defaultCwd),
+    createDeliverFileTool(),
   ];
   return tools;
 }

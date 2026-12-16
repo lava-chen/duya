@@ -1,0 +1,15 @@
+@layer duya.plugin {
+  .form, .question, .choices { display: grid; min-inline-size: 0; }
+  .form, .question { gap: var(--duya-space-2); }
+  .header { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: start; gap: var(--duya-space-2); }
+  .header > strong { padding-block: var(--duya-space-1); }
+  .pager { display: flex; align-items: center; gap: var(--duya-space-1); }
+  .progress { color: var(--duya-text-secondary); font-size: var(--duya-type-meta-size); font-variant-numeric: tabular-nums; white-space: nowrap; }
+  .custom .choiceLabel { color: var(--duya-text-secondary); font-weight: var(--duya-weight-regular); }
+  .hint { color: var(--duya-text-secondary); padding-inline: var(--duya-space-1); }
+  .footer { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: var(--duya-space-2); }
+  .footer .footerActions { flex-wrap: nowrap; }
+  .footerActions button { padding-inline: var(--duya-space-2); }
+  .answer { min-inline-size: 0; inline-size: 100%; }
+  .error { margin: 0; color: var(--duya-danger); }
+}

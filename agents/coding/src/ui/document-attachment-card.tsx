@@ -10,6 +10,7 @@ interface DocumentSource {
   file?: File;
   read?: () => Promise<ArrayBuffer>;
   zh: boolean;
+  compact?: boolean;
 }
 
 const fileSize = (bytes?: number) => bytes !== undefined && bytes >= 0 && Number.isFinite(bytes)
@@ -20,7 +21,7 @@ function CardInfo({ name, details }: { name: string; details: string }) {
   return <span className={styles.documentInfo}><strong title={name}>{name}</strong><small>{details}</small></span>;
 }
 
-export function PdfAttachmentCard({ name, bytes, file, read, zh }: DocumentSource) {
+export function PdfAttachmentCard({ name, bytes, file, read, zh, compact }: DocumentSource) {
   const tile = useRef<HTMLButtonElement>(null);
   const thumb = useRef<HTMLCanvasElement>(null);
   const pageCanvas = useRef<HTMLCanvasElement>(null);
@@ -36,7 +37,7 @@ export function PdfAttachmentCard({ name, bytes, file, read, zh }: DocumentSourc
   const close = () => { setOpen(false); setPreview(undefined); };
 
   useEffect(() => {
-    if (attempt || !canRead || !tile.current) return;
+    if (compact || attempt || !canRead || !tile.current) return;
     if (typeof IntersectionObserver === "undefined") { setAttempt(1); return; }
     const observer = new IntersectionObserver(entries => {
       if (entries.some(entry => entry.isIntersecting)) {
@@ -46,10 +47,10 @@ export function PdfAttachmentCard({ name, bytes, file, read, zh }: DocumentSourc
     }, { rootMargin: "100px" });
     observer.observe(tile.current);
     return () => observer.disconnect();
-  }, [attempt, canRead]);
+  }, [attempt, canRead, compact]);
 
   useEffect(() => {
-    if (!attempt || (!file && !read)) return;
+    if (compact || !attempt || (!file && !read)) return;
     const abort = new AbortController();
     let task: PDFDocumentLoadingTask | undefined;
     setThumbnailReady(false);
@@ -75,7 +76,7 @@ export function PdfAttachmentCard({ name, bytes, file, read, zh }: DocumentSourc
       void task?.destroy().catch(() => {});
     });
     return () => { clearTimeout(delay); abort.abort(); void task?.destroy().catch(() => {}); };
-  }, [attempt, file, read]);
+  }, [attempt, file, read, compact]);
 
   useEffect(() => {
     if (!open || (!file && !read)) return;
@@ -113,17 +114,19 @@ export function PdfAttachmentCard({ name, bytes, file, read, zh }: DocumentSourc
 
   const info = ["PDF", pageCount ? (zh ? `${pageCount} 页` : `${pageCount} pages`) : "", fileSize(bytes), file ? (zh ? "模型仅接收文字" : "Text only for model") : ""].filter(Boolean).join(" · ");
   return <>
-    <button ref={tile} type="button" className={styles.documentCard} disabled={!canRead}
+    <button ref={tile} type="button" className={compact ? styles.sentReference : styles.documentCard} disabled={!canRead}
       aria-label={zh ? `预览 ${name}` : `Preview ${name}`} onClick={() => {
         setPage(1);
         setOpen(true);
         if (!attempt) setAttempt(1);
       }}>
-      <span className={styles.pdfThumb} aria-hidden="true">
-        {!thumbnailReady && <Icon name="file" />}
-        <canvas ref={thumb} hidden={!thumbnailReady} />
-      </span>
-      <CardInfo name={name} details={info} />
+      {compact ? <><Icon name="file" size="sm" /><span title={name}>{name}</span></> : <>
+        <span className={styles.pdfThumb} aria-hidden="true">
+          {!thumbnailReady && <Icon name="file" />}
+          <canvas ref={thumb} hidden={!thumbnailReady} />
+        </span>
+        <CardInfo name={name} details={info} />
+      </>}
     </button>
     {open && <Dialog title={name} onClose={close} className={styles.imageDialog}
       trailing={<IconButton icon="close" label={zh ? "关闭预览" : "Close preview"} onClick={close} />}>
@@ -166,10 +169,31 @@ export function tablePreview(source: string): { rows: string[][]; truncated: boo
   return { rows, truncated };
 }
 
-export function TextAttachmentCard({ name, bytes, file, read, zh }: DocumentSource) {
+export function TextAttachmentCard({ name, bytes, file, read, zh, compact, excerpt }: DocumentSource & { excerpt?: boolean }) {
   const [open, setOpen] = useState(false);
   const [text, setText] = useState<string>();
   const [failed, setFailed] = useState(false);
+  const chip = useRef<HTMLButtonElement>(null);
+  const [visible, setVisible] = useState(false);
+  const [snippet, setSnippet] = useState<{ read: DocumentSource["read"]; text: string }>();
+  useEffect(() => {
+    if (!excerpt || !read || !chip.current || visible) return;
+    if (typeof IntersectionObserver === "undefined") { setVisible(true); return; }
+    const observer = new IntersectionObserver(entries => {
+      if (entries.some(entry => entry.isIntersecting)) { observer.disconnect(); setVisible(true); }
+    }, { rootMargin: "120px" });
+    observer.observe(chip.current);
+    return () => observer.disconnect();
+  }, [excerpt, read, visible]);
+  useEffect(() => {
+    if (!excerpt || !read || !visible) return;
+    let live = true;
+    void read().then(bytes => {
+      const text = new TextDecoder().decode(new Uint8Array(bytes).subarray(0, 1200)).replace(/\s+/gu," ").trim().slice(0, 140);
+      if (live) setSnippet({ read, text });
+    }).catch(() => {});
+    return () => { live = false; };
+  }, [excerpt, read, visible]);
   const markdown = /\.(md|markdown)$/i.test(name);
   const csv = /\.csv$/i.test(name);
   const label = csv ? "CSV" : markdown ? "Markdown" : name.split(".").length > 1 ? name.split(".").at(-1)!.toUpperCase().slice(0, 12) : (zh ? "文件" : "File");
@@ -187,10 +211,14 @@ export function TextAttachmentCard({ name, bytes, file, read, zh }: DocumentSour
   const table = csv && text !== undefined ? tablePreview(text) : undefined;
   const close = () => setOpen(false);
   return <>
-    <button type="button" className={styles.documentCard} disabled={!canRead}
+    <button ref={chip} type="button" className={compact ? styles.sentReference : styles.documentCard} disabled={!canRead}
       aria-label={zh ? `预览 ${name}` : `Preview ${name}`} onClick={() => setOpen(true)}>
+      {compact ? <><Icon name={excerpt ? "chat" : "file"} size="sm" /><span title={name}>
+        {(snippet && snippet.read === read && snippet.text) || name}
+      </span></> : <>
       <span className={styles.pdfThumb} aria-hidden="true"><Icon name="file" /></span>
       <CardInfo name={name} details={[label, fileSize(bytes), !canRead ? (zh ? "仅附件" : "Attachment only") : ""].filter(Boolean).join(" · ")} />
+      </>}
     </button>
     {open && <Dialog title={name} onClose={close} className={styles.imageDialog}
       trailing={<IconButton icon="close" label={zh ? "关闭预览" : "Close preview"} onClick={close} />}>

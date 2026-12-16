@@ -7,3 +7,5 @@ export const CodingMcpServices=createContext<{
   list?:()=>Promise<readonly import("@duya/ui").HostMcpService[]>;
   manage?:()=>void;
 } | undefined>(undefined);
+
+/** Desktop may offer an explicitly reviewed browser excerpt for a selected draft. */

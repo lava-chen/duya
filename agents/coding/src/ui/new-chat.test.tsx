@@ -1,5 +1,6 @@
 /** @vitest-environment jsdom */
 import React from "react";
+import "@testing-library/jest-dom/vitest";
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 import type { HostContext } from "@duya/ui";
@@ -7,8 +8,37 @@ import type { CreateSessionInput, SessionSummary } from "@duya/plugin/session";
 import type { EnvironmentBinding } from "@duya-ai/protocol";
 import { codingUi } from "./index";
 import { fixtureSessionHub, fixtureSessionStore } from "./testing";
+import { rememberWorkspace } from "./last-workspace";
 
-afterEach(cleanup);
+if (!HTMLDialogElement.prototype.showModal) {
+  HTMLDialogElement.prototype.showModal = function () { this.setAttribute("open", ""); };
+  HTMLDialogElement.prototype.close = function () { this.removeAttribute("open"); };
+}
+afterEach(() => { cleanup(); localStorage.clear(); });
+
+it.each([{ presetId: undefined, valid: true }, { presetId: "research", valid: true }, { presetId: "missing", valid: false }])(
+  "restores the selected workspace without creating a session ($presetId)",
+  async ({ presetId, valid }) => {
+    rememberWorkspace("/fixture/project", presetId);
+    const hub = fixtureSessionHub(actorId => ({ actorId, store: fixtureSessionStore(actorId, "duya.coding/v1") }), []);
+    const createSession = vi.fn();
+    const host = {
+      canCreateLocalSessions: true, theme: "dark", locale: "en", notify: vi.fn(), bridge: {},
+      sessions: { withPresentation: () => ({ createSession, openSession: vi.fn() }), createHub: () => hub },
+      config: { models: async () => ({ profiles: [], accounts: [] }), localEnvironments: { list: async () => [
+        { id: "research", name: "Research", cwd: "/fixture/other",
+          roots: [{ path: "/fixture/project", mode: "read_only" }, { path: "/fixture/other", mode: "read_write" }], envVars: {} },
+      ] } },
+    } as unknown as HostContext;
+    const View = codingUi.View;
+    render(<View host={host} />);
+    await waitFor(() => expect(screen.getByRole("button", { name: "Workspace", exact: true }).textContent)
+      .toContain(valid ? "project" : "Choose workspace"));
+    if (presetId === "research") await waitFor(() =>
+      expect(screen.getByRole("button", { name: "Environment", exact: true }).textContent).toContain("Research"));
+    expect(createSession).not.toHaveBeenCalled();
+  },
+);
 
 it("selects local workspace in the draft without spawning until the first message", async () => {
   const recent: SessionSummary = {
@@ -54,12 +84,14 @@ it("selects local workspace in the draft without spawning until the first messag
   fireEvent.click(local);
   fireEvent.click(screen.getByRole("button", { name: "Workspace", exact: true }));
   expect(await screen.findByRole("menuitemcheckbox", { name: "recent-project" })).toBeTruthy();
-  fireEvent.click(screen.getByRole("menuitem", { name: "Open folder…" }));
+  fireEvent.click(await screen.findByRole("menuitem", { name: "Open folder…" }));
   await waitFor(() => expect(screen.getByRole("button", { name: "Workspace", exact: true }).textContent).toContain("selected-project"));
+  expect(JSON.parse(localStorage.getItem("duya.coding.last-workspace.v1")!)).toEqual({ path: directory });
   expect(pick).toHaveBeenCalledTimes(1);
   expect(createSession).not.toHaveBeenCalled();
   fireEvent.change(screen.getByRole("textbox", { name: "Message input" }), { target: { value: "First prompt" } });
   fireEvent.click(screen.getByRole("button", { name: "Send", exact: true }));
+  expect(screen.getByRole("status", { name: "Starting session" })).toBeInTheDocument();
   await waitFor(() => expect(send).toHaveBeenCalledTimes(1));
 
   expect(workspaceBinding).toHaveBeenCalledWith(directory, "workspace");
@@ -98,6 +130,7 @@ it("binds all preset roots and variables only when sending the first prompt", as
   fireEvent.click(await screen.findByRole("button", { name: "Environment", exact: true }));
   fireEvent.click(await screen.findByRole("menuitemcheckbox", { name: "Research" }));
   expect(screen.getByRole("button", { name: "Workspace", exact: true }).textContent).toContain("notes");
+  expect(JSON.parse(localStorage.getItem("duya.coding.last-workspace.v1")!)).toEqual({ path: "/notes", presetId: "research" });
   expect(createSession).not.toHaveBeenCalled();
   fireEvent.change(screen.getByRole("textbox", { name: "Message input" }), { target: { value: "First prompt" } });
   fireEvent.click(screen.getByRole("button", { name: "Send", exact: true }));
@@ -109,4 +142,72 @@ it("binds all preset roots and variables only when sending the first prompt", as
     }),
     mounts: [{ virtual_path: "/workspace", host_path: "/notes", mode: "read_only" }],
   }));
+});
+
+it("shows a local MCP conflict before sending, opens its config, and keeps the draft editable", async () => {
+  const hub = fixtureSessionHub(actorId => ({ actorId, store: fixtureSessionStore(actorId, "duya.coding/v1") }), []);
+  const createSession = vi.fn();
+  let status: unknown = { reason: "stdio-conflict", servers: ["codegraph"] };
+  const pluginService = vi.fn(async (operation: string) => operation === "session-launch-blocker" ? status : undefined);
+  const host = {
+    canCreateLocalSessions: true, theme: "dark", locale: "en", notify: vi.fn(), bridge: {}, pluginService,
+    sessions: { withPresentation: () => ({ createSession, openSession: vi.fn() }), createHub: () => hub },
+  } as unknown as HostContext;
+  const View = codingUi.View;
+  render(<View host={host} />);
+
+  expect(await screen.findByText(/Local MCP \(codegraph\)/)).toBeTruthy();
+  const input = screen.getByRole("textbox", { name: "Message input" });
+  fireEvent.change(input, { target: { value: "Keep this draft" } });
+  const send = screen.getByRole("button", { name: "Send", exact: true });
+  expect(screen.queryByRole("dialog")).toBeNull();
+  expect(send).toBeDisabled();
+  expect(input).toHaveValue("Keep this draft");
+  fireEvent.click(screen.getByRole("button", { name: "Open MCP configuration" }));
+  expect(pluginService).toHaveBeenCalledWith("open-local-mcp-config");
+  expect(createSession).not.toHaveBeenCalled();
+
+  status = null;
+  fireEvent.focus(window);
+  await waitFor(() => expect(send).toBeEnabled());
+  expect(input).toHaveValue("Keep this draft");
+  expect(screen.queryByText(/Local MCP \(codegraph\)/)).toBeNull();
+});
+
+it.each(["ask", "trusted", "restricted"])("honors folder trust (%s) when picking a project without a session or restart", async state => {
+  const hub = fixtureSessionHub(actorId => ({ actorId, store: fixtureSessionStore(actorId, "duya.coding/v1") }), []);
+  const createSession = vi.fn();
+  const folder = "/workspace/trust-test";
+  const pluginService = vi.fn(async (op: string) => op === "workspace-trust-status" ? state : undefined);
+  const host = {
+    canCreateLocalSessions: true, theme: "dark", locale: "en", notify: vi.fn(), pluginService,
+    bridge: { chooseDirectory: async () => folder },
+    sessions: { withPresentation: () => ({ createSession, openSession: vi.fn() }), createHub: () => hub },
+  } as unknown as HostContext;
+  render(<codingUi.View host={host} />);
+  fireEvent.click(await screen.findByRole("button", { name: "Workspace", exact: true }));
+  fireEvent.click(await screen.findByRole("menuitem", { name: "Open folder…" }));
+  await waitFor(() => expect(pluginService).toHaveBeenCalledWith("workspace-trust-status", folder));
+  if (state === "trusted") {
+    await waitFor(() => expect(pluginService).toHaveBeenCalledWith("prepare-workspace-tools", folder));
+  } else {
+    expect(pluginService).not.toHaveBeenCalledWith("prepare-workspace-tools", folder);
+  }
+  if (state === "ask") {
+    const trust = await screen.findByRole("dialog", { name: "Trust this folder?" });
+    expect(trust).toHaveTextContent(folder);
+    fireEvent.click(screen.getByRole("button", { name: "Trust this folder", exact: true }));
+    await waitFor(() => expect(trust).not.toBeInTheDocument());
+    expect(pluginService).toHaveBeenCalledWith("workspace-trust-decide", { path: folder, trust: true });
+  } else {
+    if (state === "trusted") {
+      fireEvent.click(screen.getByRole("button", { name: "Workspace", exact: true }));
+      await screen.findByRole("menuitem", { name: "Revoke folder trust" });
+    } else {
+      await screen.findByText("Local project tools are off for this folder.");
+    }
+    expect(pluginService.mock.calls.map(([op]) => op)).not.toContain("workspace-trust-decide");
+  }
+  expect(screen.queryByRole("dialog")).toBeNull();
+  expect(createSession).not.toHaveBeenCalled();
 });

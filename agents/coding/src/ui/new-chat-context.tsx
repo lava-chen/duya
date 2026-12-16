@@ -4,7 +4,7 @@ import type { HostLocalEnvironmentInput, HostLocalEnvironmentPreset } from "@duy
 import { LocalEnvironmentDialog } from "./local-environment-dialog";
 import styles from "./new-chat-context.module.css";
 
-export function NewChatContext({ zh, workspace, recents, chooseWorkspace, onWorkspace, presets = [], selectedPreset, onPreset, savePreset, chooseFolder }: {
+export function NewChatContext({ zh, workspace, recents, chooseWorkspace, onWorkspace, presets = [], selectedPreset, onPreset, savePreset, chooseFolder, revokeTrust }: {
   zh: boolean;
   workspace: string;
   recents: readonly string[];
@@ -15,6 +15,7 @@ export function NewChatContext({ zh, workspace, recents, chooseWorkspace, onWork
   onPreset?(preset?: HostLocalEnvironmentPreset): void;
   savePreset?(input: HostLocalEnvironmentInput): Promise<void>;
   chooseFolder?: () => Promise<string | null>;
+  revokeTrust?: () => void;
 }) {
   const [dialog, setDialog] = useState<"create" | HostLocalEnvironmentPreset>();
   const [envQuery, setEnvQuery] = useState("");
@@ -62,6 +63,7 @@ export function NewChatContext({ zh, workspace, recents, chooseWorkspace, onWork
         {chooseWorkspace && !selectedPreset && <MenuSeparator />}
       </> : <MenuSectionLabel>{workspaceQuery.trim() ? t("No matching workspace", "没有匹配的工作区") : t("No recent workspaces", "暂无最近工作区")}</MenuSectionLabel>}
       {chooseWorkspace && !selectedPreset && <MenuItem icon="folderPlus" onClick={chooseWorkspace}>{t("Open folder…", "打开文件夹…")}</MenuItem>}
+      {revokeTrust && <MenuItem onClick={revokeTrust}>{t("Revoke folder trust", "撤销文件夹信任")}</MenuItem>}
     </Menu>
     {dialog && savePreset && <LocalEnvironmentDialog zh={zh} preset={dialog === "create" ? undefined : dialog}
       recent={recents} chooseFolder={chooseFolder} close={() => setDialog(undefined)}

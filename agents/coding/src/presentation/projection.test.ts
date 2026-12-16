@@ -19,6 +19,24 @@ describe("reduceSessionProjection (R4, R5, C2)", () => {
     expect(next.entries.some(entry => entry.kind === "conversation.assistant_turn")).toBe(false);
   });
 
+  it("clears a timed-out model's partial tool call without hiding a different live call", () => {
+    const initial = createInitialProjection("actor", "duya.coding/v1", "ACTIVE", [CONVERSATION_TRAIT_ID]);
+    const delta = (state: typeof initial, call_id: string, chunk_index: number) => reduceSessionProjection(state, {
+      type: "delta", push: { frame: "push", kind: "delta", actor_id: "actor", call_id, chunk_index,
+        data: { type: "tool_call_delta", toolCallId: "incomplete", name: "grep", argsDelta: "{" } },
+    });
+    const running = delta(delta(initial, "c_timeout", 0), "c_live", 0);
+    expect(running.ephemeralByCallId.c_timeout?.toolCalls.incomplete?.name).toBe("grep");
+    const ended = reduceSessionProjection(running, { type: "journal_event", event: {
+      actor_id: "actor", epoch: 1, seq: 42, event_type: "EFFECT_UNKNOWN",
+      correlation_id: null, causation_ref: null, payload: { call_id: "c_timeout", reason: "timeout_mid_side_effect" },
+      created_at_ms: 1,
+    } });
+    expect(ended.ephemeralByCallId.c_timeout).toBeUndefined();
+    expect(ended.ephemeralByCallId.c_live).toBeDefined();
+    expect(delta(ended, "c_timeout", 1)).toBe(ended);
+  });
+
   it("deduplicates ephemeral deltas atomically via sourceCallId and uses actor_last_entry_seq (R4)", () => {
     let state = createInitialProjection("child-1", "duya.coding/v1", "ACTIVE", [CONVERSATION_TRAIT_ID]);
     expect(state.traits).toEqual([CONVERSATION_TRAIT_ID]);
@@ -415,5 +433,62 @@ describe("reduceSessionProjection (R4, R5, C2)", () => {
     });
     expect(Object.keys(state.ephemeralByCallId)).toEqual(["call_epoch2"]);
     expect(state.ephemeralByCallId.call_epoch2?.text).toBe("Hey! What can I help you with?");
+  });
+
+  it("replaces projection entries and resets turn/interaction state on rewind", () => {
+    let state = createInitialProjection("a1", "duya.coding/v1", "ACTIVE");
+    state = reduceSessionProjection(state, {
+      type: "entries_synced",
+      reply: {
+        actor_id: "a1",
+        cp_seq: 2,
+        head_entry_id: "e_turn",
+        base_entry_id: null,
+        actor_last_entry_seq: 2,
+        entries: [
+          {
+            actor_id: "a1",
+            entry_id: "e_msg",
+            entry_seq: 1,
+            parent_id: null,
+            kind: "conversation.user_msg",
+            data: { kind: "conversation.user_msg", content: [{ type: "text", text: "hi" }] },
+            created_at_ms: 100,
+          },
+          {
+            actor_id: "a1",
+            entry_id: "e_turn",
+            entry_seq: 2,
+            parent_id: "e_msg",
+            kind: "coding.turn_state",
+            data: { kind: "coding.turn_state", turnId: "t1", status: "waiting_for_interaction" },
+            created_at_ms: 110,
+          },
+        ],
+      },
+    });
+    expect(state.turnId).toBe("t1");
+    expect(state.turnStatus).toBe("waiting_for_interaction");
+    expect(state.running).toBe(true);
+
+    // Rewind to cp_seq = 0 replaces entries with [] and resets headEntryId, turnStatus, and running.
+    state = reduceSessionProjection(state, {
+      type: "entries_synced",
+      replace: true,
+      reply: {
+        actor_id: "a1",
+        cp_seq: 3,
+        head_entry_id: null,
+        base_entry_id: null,
+        actor_last_entry_seq: 2,
+        entries: [],
+      },
+    });
+    expect(state.entries).toEqual([]);
+    expect(state.headEntryId).toBeNull();
+    expect(state.turnId).toBeNull();
+    expect(state.turnStatus).toBe("idle");
+    expect(state.running).toBe(false);
+    expect(state.pendingInteraction).toBeNull();
   });
 });

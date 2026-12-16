@@ -1,8 +1,8 @@
 @layer duya.plugin {
-  .group :global(.duya-tool-group > summary) { padding-inline: 0 var(--duya-space-1); min-block-size: var(--duya-row-height); }
-  .group :global(.duya-tool-group > summary .duya-icon) { margin-inline-start: 0; rotate: -90deg; }
-  .group :global(.duya-tool-group[open] > summary .duya-icon) { transform: none; rotate: 0deg; }
-  .group[data-failed] :global(.duya-tool-group > summary .duya-icon) { color: var(--duya-danger); }
+  .group :global(.duya-tool-group > summary) { padding-inline: 0 var(--duya-space-3); min-block-size: var(--duya-row-height); }
+  .group :global(.duya-tool-group > summary .duya-icon:last-child) { margin-inline-start: 0; rotate: -90deg; }
+  .group :global(.duya-tool-group[open] > summary .duya-icon:last-child) { transform: none; rotate: 0deg; }
+  .group[data-failed] :global(.duya-tool-group > summary .duya-icon:last-child) { color: var(--duya-danger); }
 
   .group :global(.duya-tool-group-body) {
     padding: 0;
@@ -16,7 +16,9 @@
     min-block-size: calc(var(--duya-row-height) + var(--duya-space-1));
     padding-inline: var(--duya-space-3);
   }
-  .group :global(.duya-tool-group-body > .duya-tool-item > summary)::after { content: "›"; flex: none; }
+  .group :global(.duya-tool-group-body > .duya-tool-item > summary :is(.duya-tool-item-icon, .duya-tool-item-label, .duya-tool-item-summary)) { order: -2; }
+  .group :global(.duya-tool-group-body > .duya-tool-item > summary .duya-tool-item-summary) { flex: 0 1 auto; }
+  .group :global(.duya-tool-group-body > .duya-tool-item > summary)::after { content: "›"; flex: none; order: -1; }
   .group :global(.duya-tool-group-body > .duya-tool-item[open] > summary)::after { rotate: 90deg; }
   .group :global(.duya-tool-group-body > .duya-tool-item .duya-tool-item-icon:empty) { display: none; }
   .group :global(.duya-tool-group-body > .duya-tool-item > .duya-tool-item-body) {
@@ -79,4 +81,12 @@
 @layer duya.plugin {
   .group :global(.duya-tool-group > summary > span:first-child:empty) { display: none; }
   .linkedSummary { min-inline-size: 0; overflow-wrap: anywhere; }
+}
+
+@layer duya.plugin {
+  .group :global(.duya-tool-item[data-status="pending"] .duya-tool-item-status) { color: var(--duya-text-secondary); }
+}
+
+@layer duya.plugin {
+  .mcpResults { margin: 0; padding-inline-start: var(--duya-space-4); overflow-wrap: anywhere; }
 }

@@ -1,15 +1,21 @@
 import { displayViewImageResult, VIEW_IMAGE_TOOL } from "../presentation/index.js";
-import { AnsiOutput, ToolTimelineItem } from "@duya/ui/agent";
-import React, { useState } from "react";
+import { AnsiOutput, TaskChecklist, ToolTimelineItem, type TaskChecklistItem, type TaskChecklistStatus } from "@duya/ui/agent";
+import React, { useLayoutEffect, useRef, useState } from "react";
 import {
+  CODING_APPROVAL_UI_KIND,
   CODING_PROTOCOL_ID,
   CODING_QUESTION_UI_KIND,
   CODING_TRAITS,
   type CodingQuestionItem,
   type CodingQuestionOption,
 } from "../protocol.js";
+import { CodingPermissionApprovalCard } from "./views";
 import type { PendingInteraction } from "../protocol.js";
 import type { UiExtension, UiRenderContext } from "./extensions/rendering";
+import { Button, Icon, IconButton, Input } from "@duya/ui/primitives";
+import { ComposerCardChoice } from "@duya/ui";
+import { useUiLocale } from "./workbench/runtime/locale";
+import questionStyles from "./question-card.module.css";
 
 function strField(input: Record<string, unknown>, ...keys: string[]): string | undefined {
   for (const key of keys) {
@@ -19,20 +25,30 @@ function strField(input: Record<string, unknown>, ...keys: string[]): string | u
   return undefined;
 }
 
-interface TodoItemData {
-  content: string;
-  status: string;
+const todoMarkers = { " ": "pending", "~": "in_progress", x: "completed", "-": "cancelled" } as const;
+const todoStates = new Set<string>(Object.values(todoMarkers));
+
+function parseTodoItems(raw: unknown): TaskChecklistItem[] {
+  if (!Array.isArray(raw)) return [];
+  return raw.flatMap(value => {
+    if (typeof value === "string") {
+      // todo_write uses these lines for the TUI too; keep old widget snapshots readable.
+      const match = /^\[([ x~-])\] .+?: ([\s\S]+)$/.exec(value);
+      if (!match?.[2]?.trim()) return [];
+      return [{ status: todoMarkers[match[1] as keyof typeof todoMarkers], content: match[2] }];
+    }
+    if (!value || typeof value !== "object" || Array.isArray(value)) return [];
+    const { content, status } = value as Record<string, unknown>;
+    return typeof content === "string" && content.trim() && typeof status === "string" && todoStates.has(status)
+      ? [{ content, status: status as TaskChecklistStatus }] : [];
+  });
 }
 
-function parseTodoItems(raw: unknown): TodoItemData[] {
-  if (!Array.isArray(raw)) return [];
-  return raw
-    .filter((x): x is Record<string, unknown> => Boolean(x && typeof x === "object"))
-    .filter((x) => typeof x.content === "string")
-    .map((x) => ({
-      content: String(x.content),
-      status: typeof x.status === "string" ? x.status : "pending",
-    }));
+function CodingTodoList({ widgetKey, items }: { widgetKey: string; items: TaskChecklistItem[] }) {
+  const zh = useUiLocale().toLowerCase().startsWith("zh");
+  return <TaskChecklist widgetKey={widgetKey} items={items} label={zh ? "任务清单" : "Tasks"}
+    statusLabels={zh ? { pending: "待处理", in_progress: "进行中", completed: "已完成", cancelled: "已取消" }
+      : { pending: "Pending", in_progress: "In progress", completed: "Completed", cancelled: "Cancelled" }} />;
 }
 
 interface ParsedQuestionPayload {
@@ -104,145 +120,145 @@ function CodingQuestionCard({
   const parsed = parseQuestionPayload(req.payload);
   const [selectedById, setSelectedById] = useState<Record<string, string[]>>({});
   const [customById, setCustomById] = useState<Record<string, string>>({});
+  const [customOpen, setCustomOpen] = useState<Record<string, boolean>>({});
+  const [page, setPage] = useState(0);
+  const titleRef = useRef<HTMLElement>(null);
+  const focusQuestion = useRef(false);
+  useLayoutEffect(() => {
+    if (focusQuestion.current) {
+      titleRef.current?.focus();
+      focusQuestion.current = false;
+    }
+  }, [page]);
+  const [pending, setPending] = useState(false);
+  const [submitted, setSubmitted] = useState(false);
+  const [error, setError] = useState(false);
+  const inFlight = useRef(false);
+  const zh = useUiLocale().toLowerCase().startsWith("zh");
+  const t = (en: string, cn: string) => zh ? cn : en;
 
-  if (!parsed) return null;
-
-  const isSingleImmediate =
-    parsed.questions.length === 1 && !parsed.questions[0]!.multiSelect;
+  if (!parsed || submitted) return null;
+  const disabled = pending || !ctx.respondInteraction;
 
   const toggleOption = (q: CodingQuestionItem, label: string) => {
-    if (isSingleImmediate) {
-      const response = parsed.legacy ? { answer: label } : { [q.id]: label };
-      void ctx.respondInteraction?.(req.id, response);
-      return;
+    if (!q.multiSelect) {
+      setCustomById(prev => ({ ...prev, [q.id]: "" }));
+      setCustomOpen(prev => ({ ...prev, [q.id]: false }));
     }
-    setSelectedById((prev) => {
+    setSelectedById(prev => {
       const current = prev[q.id] ?? [];
-      if (q.multiSelect) {
-        const next = current.includes(label)
-          ? current.filter((v) => v !== label)
-          : [...current, label];
-        return { ...prev, [q.id]: next };
-      }
-      return { ...prev, [q.id]: [label] };
+      return { ...prev, [q.id]: !q.multiSelect ? [label] : current.includes(label)
+        ? current.filter(value => value !== label) : [...current, label] };
     });
   };
 
-  const resolveAnswerForQuestion = (
-    q: CodingQuestionItem,
-  ): string | string[] | null => {
+  const answers = Object.fromEntries(parsed.questions.map(q => {
     const selected = selectedById[q.id] ?? [];
     const custom = (customById[q.id] ?? "").trim();
-    if (q.multiSelect) {
-      const combined = custom ? [...selected, custom] : selected;
-      return combined.length > 0 ? combined : null;
-    }
-    if (custom) return custom;
-    return selected[0] ?? null;
-  };
+    return [q.id, q.multiSelect ? (custom ? [...selected, custom] : selected) : custom || selected[0]];
+  }));
+  const canSubmit = Object.values(answers).every(value => Boolean(value?.length));
+  const q = parsed.questions[page] ?? parsed.questions[0]!;
+  const last = page === parsed.questions.length - 1;
+  const multiple = parsed.questions.length > 1;
+  const canAdvance = last ? canSubmit : Boolean(answers[q.id]?.length);
 
-  const canSubmitMulti = parsed.questions.every(
-    (q) => resolveAnswerForQuestion(q) !== null,
-  );
+  function goTo(next: number) {
+    if (disabled || next === page || next < 0 || next >= (parsed?.questions.length ?? 0)) return;
+    focusQuestion.current = true;
+    setPage(next);
+  }
 
-  const submitAll = () => {
-    if (isSingleImmediate) {
-      const q = parsed.questions[0]!;
-      const custom = (customById[q.id] ?? "").trim();
-      if (!custom) return;
-      const response = parsed.legacy ? { answer: custom } : { [q.id]: custom };
-      void ctx.respondInteraction?.(req.id, response);
-      return;
+  function advance() {
+    if (disabled || !canAdvance) return;
+    if (last) void respond(false);
+    else goTo(page + 1);
+  }
+
+  async function respond(cancelled: boolean) {
+    if (!parsed || !ctx.respondInteraction || inFlight.current || submitted || (!cancelled && !canSubmit)) return;
+    inFlight.current = true;
+    setPending(true);
+    setError(false);
+    try {
+      if (cancelled) await ctx.respondInteraction(req.id, null, true);
+      else await ctx.respondInteraction(req.id, parsed.legacy ? { answer: answers[parsed.questions[0]!.id]! }
+        : Object.fromEntries(Object.entries(answers).filter((pair): pair is [string, string | string[]] => pair[1] !== undefined)));
+      setSubmitted(true);
+    } catch {
+      setError(true);
+    } finally {
+      inFlight.current = false;
+      setPending(false);
     }
-    if (!canSubmitMulti) return;
-    const answers: Record<string, string | string[]> = {};
-    for (const q of parsed.questions) {
-      const val = resolveAnswerForQuestion(q);
-      if (val !== null) answers[q.id] = val;
-    }
-    void ctx.respondInteraction?.(req.id, answers);
-  };
+  }
 
   return (
-    <div
-      data-duya-interaction={req.uiKind}
-      className="space-y-3 rounded-xl border border-[var(--border-strong)] bg-[var(--panel-surface)] p-3.5 text-xs text-[var(--text)]"
-    >
-      {req.background && <div className="text-[var(--muted)]">Background question · Work can continue</div>}
-      {parsed.questions.map((q) => {
-        const selected = selectedById[q.id] ?? [];
-        const custom = customById[q.id] ?? "";
-        return (
-          <div key={q.id} className="space-y-2">
-            <div className="font-medium text-[var(--text)]">{q.question}</div>
-            {q.options && q.options.length > 0 ? (
-              <div className="flex flex-col gap-1.5">
-                {q.options.map((opt) => {
-                  const isSelected = selected.includes(opt.label);
-                  return (
-                    <button
-                      key={opt.label}
-                      type="button"
-                      aria-pressed={isSingleImmediate ? undefined : isSelected}
-                      onClick={() => toggleOption(q, opt.label)}
-                      className={`flex flex-col items-start rounded-lg border px-3 py-2 text-left transition-colors ${
-                        isSelected
-                          ? "border-[var(--accent)] bg-[var(--surface-hover)]"
-                          : "border-[var(--border)] bg-[var(--surface)] hover:border-[var(--accent)] hover:bg-[var(--surface-hover)]"
-                      }`}
-                    >
-                      <span className="font-medium text-[var(--text)]">{opt.label}</span>
-                      {opt.description ? (
-                        <span className="mt-0.5 text-[11px] text-[var(--muted)]">
-                          {opt.description}
-                        </span>
-                      ) : null}
-                    </button>
-                  );
-                })}
-              </div>
-            ) : null}
-            <input
-              type="text"
-              value={custom}
-              onChange={(e) =>
-                setCustomById((prev) => ({ ...prev, [q.id]: e.target.value }))
-              }
-              onKeyDown={(e) => {
-                if (e.key === "Enter" && isSingleImmediate) {
-                  e.preventDefault();
-                  submitAll();
-                }
-              }}
-              aria-label={q.question}
-              placeholder="Other answer…"
-              className="w-full min-w-0 rounded-lg border border-[var(--border)] bg-[var(--main-bg)] px-2.5 py-1.5 text-xs text-[var(--text)] outline-none focus:border-[var(--accent)]"
-            />
-          </div>
-        );
-      })}
-      <div className="flex items-center justify-end gap-2">
-        <button
-          type="button"
-          onClick={() => void ctx.respondInteraction?.(req.id, null, true)}
-          className="rounded-lg border border-[var(--border)] bg-[var(--surface)] px-2.5 py-1.5 text-[var(--muted)] hover:text-[var(--text)]"
-        >
-          Cancel
-        </button>
-        <button
-          type="button"
-          disabled={
-            isSingleImmediate
-              ? !(customById[parsed.questions[0]!.id] ?? "").trim()
-              : !canSubmitMulti
-          }
-          onClick={submitAll}
-          className="rounded-lg bg-[var(--accent)] px-3 py-1.5 font-medium text-white disabled:opacity-50"
-        >
-          Send
-        </button>
+    <form data-duya-interaction={req.uiKind} className={questionStyles.form} onSubmit={event => {
+      event.preventDefault();
+      advance();
+    }}>
+      {req.background && <small className={questionStyles.hint}>{t("Background question", "后台询问")}</small>}
+      <div key={q.id} className={questionStyles.question}>
+        <header className={questionStyles.header}>
+          <strong ref={titleRef} tabIndex={-1} className="duya-composer-card-title">{q.question}</strong>
+          {multiple && <div className={questionStyles.pager}>
+            <IconButton icon="chevronLeft" label={t("Previous question", "上一题")} disabled={disabled || page === 0} onClick={() => goTo(page - 1)} />
+            <span role="status" className={questionStyles.progress}>{page + 1}/{parsed.questions.length}</span>
+            <IconButton icon="chevron" label={t("Next question", "下一题")} disabled={disabled || last} onClick={() => goTo(page + 1)} />
+          </div>}
+        </header>
+          {Boolean(q.options?.length) && <div className={questionStyles.choices} role="group" aria-label={q.question}
+            onKeyDown={event => {
+              if (event.key !== "ArrowDown" && event.key !== "ArrowUp") return;
+              const rows = [...event.currentTarget.querySelectorAll("button:not(:disabled)")];
+              const index = rows.indexOf(event.target as Element);
+              if (index < 0) return;
+              event.preventDefault();
+              rows[(index + (event.key === "ArrowDown" ? 1 : rows.length - 1)) % rows.length]?.focus();
+            }}>
+            {q.options?.map((opt, index) => (
+              <ComposerCardChoice key={opt.label} index={index + 1} disabled={disabled}
+                aria-pressed={Boolean(selectedById[q.id]?.includes(opt.label))}
+                shortcut={selectedById[q.id]?.includes(opt.label) ? "↑ ↓" : undefined}
+                onKeyDown={event => {
+                  if (event.key !== "Enter" || event.nativeEvent.isComposing || event.repeat) return;
+                  if (!q.multiSelect && canAdvance && selectedById[q.id]?.includes(opt.label)) {
+                    event.preventDefault();
+                    advance();
+                  }
+                }}
+                onClick={() => toggleOption(q, opt.label)}>
+                {opt.label}{opt.description && <small>{opt.description}</small>}
+              </ComposerCardChoice>
+            ))}
+          </div>}
       </div>
-    </div>
+      {error && <p role="alert" className={questionStyles.error}>{t("Could not submit. Try again.", "未能提交，请重试。")}</p>}
+      <div className={questionStyles.footer}>
+        {Boolean(q.options?.length) && !customOpen[q.id] && <ComposerCardChoice className={questionStyles.custom}
+          index={<Icon name="pencil" size="sm" />} disabled={disabled}
+          onClick={() => setCustomOpen(prev => ({ ...prev, [q.id]: true }))}>
+          <span className={questionStyles.choiceLabel}>{t("Write a different answer", "填写其他答案")}</span>
+        </ComposerCardChoice>}
+        {(!q.options?.length || customOpen[q.id]) && <Input type="text" onKeyDown={event => {
+            if (event.key === "Enter" && event.nativeEvent.isComposing) event.preventDefault();
+          }} autoFocus={Boolean(customOpen[q.id])}
+            value={customById[q.id] ?? ""} disabled={disabled} className={questionStyles.answer}
+            onChange={event => {
+              const value = event.currentTarget.value;
+              setCustomById(prev => ({ ...prev, [q.id]: value }));
+              if (!q.multiSelect && value.trim()) setSelectedById(prev => ({ ...prev, [q.id]: [] }));
+            }}
+            aria-label={q.question} placeholder={q.options?.length ? t("Other answer…", "其他答案…") : t("Type your answer…", "输入答案…")} />}
+        <div className={`duya-composer-card-actions ${questionStyles.footerActions}`}>
+          <Button className="duya-composer-card-action" tone="quiet" type="button" disabled={disabled} onClick={() => void respond(true)}>{(multiple ? t("Skip all", "全部跳过") : t("Skip", "跳过"))}</Button>
+          <Button type="submit" disabled={disabled || !canAdvance} className="duya-composer-card-action" tone="primary">
+            {pending ? t("Submitting…", "提交中…") : last ? t("Submit", "提交") : t("Continue", "继续")}<kbd aria-hidden="true">↵</kbd>
+          </Button>
+        </div>
+      </div>
+    </form>
   );
 }
 
@@ -322,51 +338,7 @@ export function createCodingUiExtension(): UiExtension {
               : payload.content,
           );
           if (items.length === 0) return null;
-          const doneCount = items.filter((item) => item.status === "completed").length;
-          return (
-            <div
-              key={`coding:widget:${key}`}
-              data-duya-widget={key}
-              className="rounded-lg border border-[var(--border)] bg-[var(--panel-surface)] px-3 py-2 text-xs"
-            >
-              <div className="flex items-center justify-between font-medium text-[var(--text)]">
-                <span>Tasks</span>
-                <span className="font-mono text-[var(--muted)]">
-                  {doneCount}/{items.length}
-                </span>
-              </div>
-              <ul className="mt-1.5 space-y-1">
-                {items.map((item, idx) => (
-                  <li key={`${idx}:${item.content}`} className="flex items-center gap-2">
-                    <span
-                      className={
-                        item.status === "completed"
-                          ? "text-[var(--success)]"
-                          : item.status === "in_progress"
-                            ? "text-[var(--accent)]"
-                            : "text-[var(--muted)]"
-                      }
-                    >
-                      {item.status === "completed"
-                        ? "●"
-                        : item.status === "in_progress"
-                          ? "◐"
-                          : "○"}
-                    </span>
-                    <span
-                      className={
-                        item.status === "completed"
-                          ? "text-[var(--muted)] line-through"
-                          : "text-[var(--text)]"
-                      }
-                    >
-                      {item.content}
-                    </span>
-                  </li>
-                ))}
-              </ul>
-            </div>
-          );
+          return <CodingTodoList key={`coding:widget:${key}`} widgetKey={key} items={items} />;
         },
       });
 
@@ -377,6 +349,16 @@ export function createCodingUiExtension(): UiExtension {
         uiKind: CODING_QUESTION_UI_KIND,
         renderInteraction: (req, ctx) => (
           <CodingQuestionCard key={`coding:q:${req.id}`} req={req} ctx={ctx} />
+        ),
+      });
+
+      api.registerRenderer({
+        id: "builtin.ui.coding.permission_approval",
+        tier: "protocol",
+        protocol: CODING_PROTOCOL_ID,
+        uiKind: CODING_APPROVAL_UI_KIND,
+        renderInteraction: (req, ctx) => (
+          <CodingPermissionApprovalCard key={`coding:perm:${req.id}`} req={req} ctx={ctx} />
         ),
       });
     },

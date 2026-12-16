@@ -29,6 +29,14 @@ export function latestRequestContext(entries: readonly StateEntryRecord[]) {
   const input = reportedInput ?? estimatedInput;
   const window = count(estimate?.window) || undefined;
   const inputLimit = count(estimate?.inputLimit);
+  const mcpToolDetails = Array.isArray(estimate?.mcpToolDetails) ? estimate.mcpToolDetails.flatMap(value => {
+    const item = record(value);
+    const tokens = count(item?.tokens);
+    if (typeof item?.name !== "string" || !item.name || tokens === undefined) return [];
+    const target = typeof item.server === "string" && item.server && typeof item.tool === "string" && item.tool
+      ? { server: item.server, tool: item.tool } : {};
+    return [{ name: item.name, ...target, tokens }];
+  }) : undefined;
   return {
     input,
     reportedInput,
@@ -36,6 +44,7 @@ export function latestRequestContext(entries: readonly StateEntryRecord[]) {
     estimatedInput,
     cache,
     categories,
+    mcpToolDetails,
     window,
     inputLimit,
     outputLimit: count(estimate?.outputLimit),

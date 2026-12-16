@@ -25,6 +25,10 @@
     pointer-events: none;
   }
 
+  .scrollToBottom[data-variant="working"] {
+    inline-size: calc(var(--duya-btn-icon-size) + var(--duya-space-4));
+  }
+
   .scrollToBottom > :global(.duya-icon-button) {
     pointer-events: auto;
     inline-size: 100%;
@@ -166,6 +170,8 @@
 
   .newChatDock > .composerWidth { grid-row: 2; }
 
+  .newChatHeading .workingDots { min-block-size: 1lh; }
+
   .newChatHeading {
     margin: 0 0 var(--duya-space-4);
     text-align: center;
@@ -180,14 +186,6 @@
     inline-size: 100%;
     max-inline-size: var(--duya-reading-width);
     margin-inline: auto;
-  }
-
-  .approvalDock {
-    display: grid;
-    gap: var(--duya-space-2);
-    max-block-size: min(35vh, 20rem);
-    overflow-y: auto;
-    margin-block-end: var(--duya-space-2);
   }
 
   .composerWidth .sessionControls {
@@ -246,35 +244,8 @@
   }
 }
 
-.planCard {
-  border: 1px solid var(--border);
-  border-radius: .65rem;
-  margin-bottom: .55rem;
-  padding: .65rem .8rem;
-  font-size: .85em;
-}
-
 .planBody {
   max-height: min(36vh, 18rem);
   overflow: auto;
   margin-block: .45rem;
-}
-
-.planActions {
-  display: flex;
-  flex-wrap: wrap;
-  justify-content: flex-end;
-  gap: .35rem;
-}
-
-.planActions button {
-  border: 1px solid var(--border);
-  padding: .2rem .55rem;
-  border-radius: .35rem;
-  font: inherit;
-}
-
-.planActions button:last-child:not(:disabled) {
-  background: var(--accent);
-  color: var(--accent-foreground, var(--background));
 }

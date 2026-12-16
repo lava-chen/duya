@@ -30,16 +30,26 @@
     align-items: flex-end;
     min-inline-size: 0;
   }
+  .userMessage > .messageActions {
+    margin-block-start: 0;
+    padding-block-start: var(--duya-space-1);
+  }
+  .userMessage > .messageActions time { padding-inline: 0 var(--duya-space-2); }
+  @media (hover: hover) and (pointer: fine) {
+    /* Keep the invisible row hittable without shifting the conversation. */
+    .userMessage:not(:focus-within):not(:has(> .bubble:hover, > [data-duya-user-attachments]:hover, > .messageActions:hover))
+      > .messageActions {
+      opacity: 0;
+    }
+  }
   .bubble {
     min-inline-size: 0;
     max-inline-size: 85%;
-    border: 1px solid;
     border-radius: var(--duya-radius-panel, 1rem);
     padding: var(--duya-space-2) var(--duya-space-3);
     font-size: var(--duya-type-control-size);
     color: var(--duya-text-primary);
     background: color-mix(in srgb, var(--duya-accent) 10%, var(--duya-bg-surface));
-    border-color: color-mix(in srgb, var(--duya-accent) 26%, var(--duya-border-subtle));
   }
   .viewport {
     max-block-size: min(11rem, 32vh);

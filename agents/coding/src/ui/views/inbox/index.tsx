@@ -6,13 +6,11 @@ import type { SessionProjection } from "../../../presentation/projection";
 import { BACKGROUND_TASKS_PANEL } from "../../extensions/panel-ids";
 import type { ProcessJobSession, UiExtension, UiWorkbenchContext } from "../../extensions/types";
 import { useUiLocale } from "../../workbench/runtime/locale";
-import { inboxItems, processJobId, type InboxItem, type Status } from "../../workbench/runtime/inbox-items";
+import { inboxItems, inboxStatusLabel, processJobId, type InboxItem } from "../../workbench/runtime/inbox-items";
 import { SubagentTranscript } from "./subagent-transcript";
 import { LiveJob } from "./live-job";
 import styles from "./inbox.module.css";
 
-const enStatus: Record<Status, string> = { running: "Running", succeeded: "Succeeded", failed: "Failed", cancelled: "Cancelled", unknown: "Unknown", timed_out: "Timed out" };
-const zhStatus: Record<Status, string> = { running: "运行中", succeeded: "已完成", failed: "失败", cancelled: "已取消", unknown: "状态未知", timed_out: "已超时" };
 const inboxTitle = (locale: string) => locale.toLowerCase().startsWith("zh") ? "后台任务" : "Background tasks";
 
 function formatDuration(ms: number): string {
@@ -30,11 +28,12 @@ function backgroundTasks(projection: SessionProjection | null) {
   return { children, items: durable.filter(item => !receipts.has(item.id)), receipts };
 }
 
-function InboxPanel({ projection, processJobSession, ctx, initialChild }: {
+function InboxPanel({ projection, processJobSession, ctx, initialChild, initialJob }: {
   projection: SessionProjection | null;
   processJobSession?: ProcessJobSession;
   ctx: UiWorkbenchContext;
   initialChild?: string;
+  initialJob?: string;
 }) {
   const locale = useUiLocale();
   const zh = locale.toLowerCase().startsWith("zh");
@@ -52,7 +51,7 @@ function InboxPanel({ projection, processJobSession, ctx, initialChild }: {
   const finished = items.filter(item => item.status !== "running");
   const selected = items.find(item => item.id === activeId);
   const timestamp = new Intl.DateTimeFormat(zh ? "zh-CN" : "en", { dateStyle: "medium", timeStyle: "short" });
-  const statusText = (item: InboxItem) => (zh ? zhStatus : enStatus)[item.status];
+  const statusText = (item: InboxItem) => inboxStatusLabel(item.status, zh);
   const meta = (item: InboxItem) => item.status === "succeeded" && item.durationMs !== undefined ? formatDuration(item.durationMs) : statusText(item);
   const detail = (item: InboxItem, hasLiveLog = false) => {
     const date = new Date(item.atMs);
@@ -72,7 +71,7 @@ function InboxPanel({ projection, processJobSession, ctx, initialChild }: {
     <li key={key} className={styles.groupHeading}><h3>{title} <small>{count}</small></h3></li>;
   const taskRow = (item: InboxItem) => <li key={`job:${item.id}`} className={styles.item}>
     {item.source === "bash" ? <BashDetails item={item} processJobSession={processJobSession} zh={zh}
-      summary={row(item, "chevron")} detail={detail(item, Boolean(processJobSession?.processJobs && processJobId(item)))} />
+      initialOpen={item.id === initialJob} summary={row(item, "chevron")} detail={detail(item, Boolean(processJobSession?.processJobs && processJobId(item)))} />
       : <button type="button" className={styles.row} id={`${listId}-${item.id}`} onClick={() => setActiveId(item.id)}>{row(item, "chevron")}</button>}
   </li>;
   // A panel link may refer to a nested child from the inspector as well as
@@ -119,8 +118,9 @@ export function createInboxUiExtension(): UiExtension {
     api.registerPanelPage?.({ id: BACKGROUND_TASKS_PANEL, title: "Background tasks", localizeTitle: inboxTitle, icon: "backgroundTasks",
       render: (tab, ctx) => {
         const child = typeof tab.params?.actorId === "string" ? tab.params.actorId : undefined;
-        return <InboxPanel key={`${ctx.activeActorId}:${child ?? ""}`} projection={ctx.activeProjection}
-          processJobSession={ctx.processJobSession} ctx={ctx} initialChild={child} />;
+        const job = typeof tab.params?.jobId === "string" ? tab.params.jobId : undefined;
+        return <InboxPanel key={JSON.stringify([ctx.activeActorId, child, job])} projection={ctx.activeProjection}
+          processJobSession={ctx.processJobSession} ctx={ctx} initialChild={child} initialJob={job} />;
       } });
     api.registerRailAction?.({ id: BACKGROUND_TASKS_PANEL, label: "Background tasks", localizeLabel: inboxTitle, pageId: BACKGROUND_TASKS_PANEL, icon: "backgroundTasks",
       badge: ctx => {
@@ -131,13 +131,13 @@ export function createInboxUiExtension(): UiExtension {
   } };
 }
 
-function BashDetails({ item, processJobSession, zh, summary, detail }: {
-  item: InboxItem; processJobSession?: ProcessJobSession; zh: boolean; summary: React.ReactNode; detail: React.ReactNode;
+function BashDetails({ item, processJobSession, zh, summary, detail, initialOpen }: {
+  item: InboxItem; processJobSession?: ProcessJobSession; zh: boolean; summary: React.ReactNode; detail: React.ReactNode; initialOpen: boolean;
 }) {
-  const [open, setOpen] = useState(false);
+  const [open, setOpen] = useState(initialOpen);
   const jobId = processJobId(item);
   const jobs = processJobSession?.processJobs;
-  return <details onToggle={event => setOpen(event.currentTarget.open)}>
+  return <details open={open} onToggle={event => setOpen(event.currentTarget.open)}>
     <summary className={styles.row}>{summary}</summary>
     {detail}
     {open && jobs && jobId &&

@@ -216,3 +216,43 @@ it("opens running and finished child transcripts from Background tasks and retur
     expect(readSession).toHaveBeenLastCalledWith(id);
   }
 });
+
+it("opens the exact detached job from Session Tail rather than another job", () => {
+  const projection = createInitialProjection("active", "duya.coding/v1");
+  projection.entries = ["Build docs", "Train model"].map((label, seq) => ({
+    actor_id: "active", entry_id: String(seq), entry_seq: seq + 1, parent_id: null, kind: "coding.inbox.item", created_at_ms: seq,
+    data: { kind: "coding.inbox.item", id: "bash:" + seq, label, source: "bash", status: "succeeded", detail: label + " result", atMs: seq, detached: true },
+  }));
+  render(<UiShellHost activated={activateUi({})} projection={projection} sidebarHost={{
+    mount: document.createElement("div"), titleActionsMount: document.createElement("div"), reportNavigation() {},
+  }} />);
+  fireEvent.click(screen.getByRole("button", { name: "Show workspace rail" }));
+  const rail = screen.getByRole("complementary", { name: "Session Rail" });
+  fireEvent.click(within(rail).getByRole("button", { name: /Train model/ }));
+  const inbox = screen.getByRole("region", { name: "Background tasks" });
+  expect(within(inbox).getByText("Train model result").closest("details")?.open).toBe(true);
+  expect(within(inbox).getByText("Build docs result").closest("details")?.open).toBe(false);
+});
+
+it("opens the selected child in the existing transcript viewer without replacing the parent conversation", async () => {
+  const protocol = "duya.coding/v1";
+  const root = fixtureSessionStore("root", protocol, "ACTIVE", []);
+  const projection = root.getSnapshot();
+  projection.actorTree = { nodes: {
+    root: { children: ["worker"] },
+    worker: { actor: { status: "ACTIVE", metadata: { role: "worker", mode: "one_shot", title: "Check figures" } } },
+  } } as typeof projection.actorTree;
+  const hub = fixtureSessionHub((actorId: string) => ({ actorId, store: root }));
+  await hub.openOrFocus("root");
+  const readSession = vi.fn(async () => ({
+    store: fixtureSessionStore("worker", protocol, "ACTIVE", []), close: vi.fn(async () => {}),
+  }));
+  render(<UiShellHost activated={activateUi({})} hub={hub} readSession={readSession} sidebarHost={{
+    mount: document.createElement("div"), titleActionsMount: document.createElement("div"), reportNavigation() {},
+  }} />);
+  fireEvent.click(screen.getByRole("button", { name: "Show workspace rail" }));
+  fireEvent.click(within(screen.getByRole("complementary", { name: "Session Rail" })).getByRole("button", { name: /Check figures/ }));
+  expect(await screen.findByRole("region", { name: "Subagent transcript" })).toBeTruthy();
+  expect(readSession).toHaveBeenCalledWith("worker");
+  expect(hub.getSnapshot().activeActorId).toBe("root");
+});

@@ -55,3 +55,5 @@ export function createBuiltinUiRegistry(
   registry.registerExtensions([...createBuiltinUiExtensions(), ...extraExtensions]);
   return registry;
 }
+
+export { CodingPermissionHostContext, CodingPermissionApprovalCard } from "./workbench/index";

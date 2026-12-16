@@ -1,9 +1,10 @@
+import { ComposerCard, ComposerCardStack } from "@duya/ui";
 import { MarkdownView } from "@duya/ui/agent";
 import {EMPTY_MENTION_DRAFT, parseComposerCommand, type MentionDraft, type MentionSource} from "@duya/plugin/session";
 import {CodingMcpServices,CodingMentionSources} from "../../workbench/mention-sources";
 import { attachmentAccept, CodingAttachmentDrafts, CodingAttachments, ConversationQuoteTarget, DraftAttachments } from "../../coding-attachments";
 import React, { useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { Icon, IconButton, Menu, MenuItem, MenuSearch, MenuSectionLabel, MenuSeparator, MenuSubmenu } from "@duya/ui/primitives";
+import { Button, Icon, IconButton, Menu, MenuItem, MenuSearch, MenuSectionLabel, MenuSeparator, MenuSubmenu } from "@duya/ui/primitives";
 import { EmptyState } from "@duya/ui/workspace";
 import { getAgentCommands, getReasoningEffort, getSessionModelProfile, isSessionRunning, readPlanReview } from "../../../presentation/index.js";
 import { BACKGROUND_TASKS_PANEL } from "../../extensions/panel-ids";
@@ -17,7 +18,8 @@ import { PinnedConversationMessages } from "../conversation";
 import { CodingComposer } from "./coding-composer";
 import styles from "./conversation-stage.module.css";
 import { ContextUsageMenu, McpInventoryContext } from "../../workbench/context-usage";
-import { UiSessionTimeline } from "../../workbench/runtime/activation";
+import { UiComposerInteractions, UiSessionTimeline } from "../../workbench/runtime/activation";
+import { SessionBranchContext } from "../../workbench/runtime/session-branch";
 import { useConversationScroll } from "./use-conversation-scroll";
 
 /** The default central view is replaceable independently of the shell layout. */
@@ -67,6 +69,18 @@ export function SessionStage({
   const scope=newChat?(seed ? `launch:${seed.id}` : `new:${newChat.mentionScope??""}`):attachmentScope;
   const draft=draftsByScope[scope]??(seed ? { text: seed.text, mentions: [] } : EMPTY_MENTION_DRAFT);
   const setDraft=(next:MentionDraft)=>setDraftsByScope(current=>({...current,[scope]:next}));
+  const branchActions = useContext(SessionBranchContext);
+  const lastRestoredDraftSeq = useRef(0);
+  useEffect(() => {
+    const restored = branchActions?.restoredDraft;
+    if (newChat || !restored || !projection || restored.actorId !== projection.actorId ||
+        restored.seq <= lastRestoredDraftSeq.current) return;
+    lastRestoredDraftSeq.current = restored.seq;
+    setDraftsByScope(current => ({ ...current, [scope]: { text: restored.text, mentions: [] } }));
+    const focusComposer = () => composerInput.current?.querySelector<HTMLTextAreaElement>('textarea:not([aria-hidden="true"])')?.focus({ preventScroll: true });
+    if (typeof requestAnimationFrame === "function") requestAnimationFrame(focusComposer);
+    else focusComposer();
+  }, [branchActions?.restoredDraft, newChat, projection, scope]);
   const getSources=useContext(CodingMentionSources);
   const projectActorId=newChat?null:projection?.actorId??null;
   const sources=useMemo<readonly MentionSource[]>(()=>[
@@ -140,6 +154,29 @@ export function SessionStage({
 
   const { scrollRegion, timeline, atBottom, trackScroll, scrollToBottom } =
     useConversationScroll(attachmentScope, projection);
+
+  const firstOutput = useRef<{ start: number; actorId?: string } | null>(null);
+  useLayoutEffect(() => {
+    const pending = firstOutput.current;
+    if (!pending || !projection || newChat) return;
+    if (pending.actorId && pending.actorId !== projection.actorId) {
+      firstOutput.current = null;
+      return;
+    }
+    pending.actorId = projection.actorId;
+    // Measure the DOM commit, excluding the user's echo and the startup indicator.
+    const output = timeline.current?.querySelector(
+      '[data-duya-ephemeral="model"], [data-duya-tool-run], [data-duya-entry="conversation.assistant_turn"]',
+    );
+    if (output?.textContent?.trim()) {
+      firstOutput.current = null;
+      const name = "duya.coding.submit-to-first-output-dom";
+      performance.clearMeasures?.(name);
+      performance.measure?.(name, { start: pending.start });
+    } else if (projection.status === "FAILED" || projection.status === "TERMINATED") {
+      firstOutput.current = null;
+    }
+  }, [newChat, projection, sending, timeline]);
 
   const historyAnchor = useRef<{ actorId: string; firstId: string; height: number } | undefined>(undefined);
   const historyRequest = useRef<{ actorId: string; firstId: string; pending: boolean } | undefined>(undefined);
@@ -233,6 +270,8 @@ export function SessionStage({
 
   const submitDraft=({text,mentions}:MentionDraft)=>{
     if (submitPending.current || modelOperation.current) return;
+    const submittedAt = performance.now();
+    firstOutput.current = null;
     submitPending.current=true;
     setSending(true);
     setAttachmentError(undefined);
@@ -251,6 +290,7 @@ export function SessionStage({
         }
         const plan = startInPlan ? { action: "start" as const } : undefined;
         if (!await newChat.submit(text, drafts.length ? drafts : undefined, mentions.length ? mentions : undefined, model, plan)) return;
+        firstOutput.current = { start: submittedAt };
       }else{
         if (models.canActivate && !models.loading && modelProfile?.startsWith("catalog-") && !selection) {
           throw new Error(zh ? "当前会话的模型已不可用，请选择其他模型。" : "This session’s model is unavailable. Choose a model before sending.");
@@ -292,7 +332,7 @@ export function SessionStage({
       {workspaceMeta?.branch ? <span><Icon name="branch" size="sm" />{workspaceMeta.branch}</span> : null}
       {workspaceMeta?.environment ? <span>{workspaceMeta.environment}</span> : null}
       {(permissionSession || projection) && <span className={styles.sessionControls}>
-        {permissionSession && <SessionPermissionMenu key={`permissions:${permissionSession.actorId}`} session={permissionSession} zh={zh} />}
+        {permissionSession && <SessionPermissionMenu key={`permissions:${permissionSession.actorId}`} session={permissionSession} projection={projection} zh={zh} />}
         {projection && <ContextUsageMenu key={`context:${projection.actorId}`} projection={projection} locale={locale} onRun={onRunAgentCommand} />}
       </span>}
     </>
@@ -360,8 +400,10 @@ export function SessionStage({
     </Menu>
   ) : modelProfile ? <span className={styles.modelChip}>{modelProfile}</span> : null;
 
+  const interactionsInComposer = !newChat && Boolean(onSend);
+  const hasQuestions = Boolean(projection?.pendingInteraction || projection?.backgroundInteraction);
   const composerOverlaps = !newChat && !firstMessage && Boolean(onSend)
-    && !planReview.active && !approvals.length && modelError?.scope !== modelScope
+    && !planReview.active && !approvals.length && !hasQuestions && modelError?.scope !== modelScope
     && attachmentError?.scope !== attachmentScope && !attachmentDraft?.error;
   const working = running && projection?.turnStatus !== "waiting_for_approval" && projection?.turnStatus !== "waiting_for_interaction";
   return (
@@ -388,14 +430,14 @@ export function SessionStage({
                   focus: () => composerInput.current?.querySelector<HTMLTextAreaElement>('textarea:not([aria-hidden="true"])')?.focus({ preventScroll: true }),
                 } : undefined}>
                 {!rawMode && <PinnedConversationMessages entries={projection.entries} />}
-                <UiSessionTimeline projection={projection} activated={activated} theme={theme} rawMode={rawMode} respondInteraction={onRespondInteraction} workspace={activeWorkspace}
+                <UiSessionTimeline projection={projection} activated={activated} theme={theme} rawMode={rawMode} respondInteraction={onRespondInteraction} interactionsInComposer={interactionsInComposer} workspace={activeWorkspace} readMcpCallTargets={permissionSession?.readMcpCallTargets}
                   openSubagent={openPanel ? actorId => openPanel(BACKGROUND_TASKS_PANEL, { actorId }) : undefined}
                   openFile={openPanel ? (path, line) => openPanel("builtin.files", { path, line }) : undefined} />
               </ConversationQuoteTarget.Provider>
               : <EmptyState className={styles.empty}>{zh ? "没有活动会话" : "No active session"}</EmptyState>}
           </div>
         </div>
-        {(!atBottom || working) && <div className={styles.scrollToBottom}>
+        {(!atBottom || working) && <div className={styles.scrollToBottom} data-variant={atBottom ? "working" : undefined}>
           {!atBottom
             ? <IconButton icon="arrowDown" label={labels.scrollToBottom} onClick={scrollToBottom} />
             : <span className={styles.workingDots} role="status" aria-label={labels.statusRunning}>
@@ -406,28 +448,11 @@ export function SessionStage({
       {(onSend || newChat) && (
         <div className={newChat ? styles.newChatDock : styles.composerDock} data-duya-composer-overlap={composerOverlaps || undefined}>
           <div className={styles.composerWidth} ref={composerInput}>
-            {newChat && <h1 className={styles.newChatHeading}>{zh ? "想做点什么？" : "What would you like to do?"}</h1>}
-            {!newChat && planReview.active && <section className={styles.planCard} aria-label={zh ? "计划审阅" : "Plan review"}>
-              <strong>{zh ? "规划模式" : "Plan mode"}</strong>
-              {planDraft && <>
-                <div className={styles.planBody}><MarkdownView source={planDraft.markdown} inert /></div>
-                <div className={styles.planActions}>
-                  <button type="button" onClick={() => {
-                    composerInput.current?.querySelector<HTMLElement>('textarea, [contenteditable="true"]')?.focus();
-                  }}>{zh ? "继续修改" : "Refine plan"}</button>
-                  {onApprovePlan && <button type="button" disabled={running || sendingApproval}
-                    onClick={() => {
-                      setSendingApproval(true);
-                      void onApprovePlan(planDraft.revision).catch(error => setAttachmentError({
-                        scope: attachmentScope, message: error instanceof Error ? error.message : String(error),
-                      })).finally(() => setSendingApproval(false));
-                    }}>{zh ? "开始实施" : "Start implementation"}</button>}
-                </div>
-              </>}
-            </section>}
-            {permissionSession && approvals.length > 0 && <div className={styles.approvalDock}>
-              {approvals.map(trap => <SessionApproval key={trap.trap_id} trap={trap} session={permissionSession} zh={zh} subagentName={childNames?.get(trap.actor_id)} />)}
-            </div>}
+            {newChat && <h1 className={styles.newChatHeading}>
+              {sending ? <span className={styles.workingDots} role="status" aria-label={zh ? "正在启动会话" : "Starting session"}>
+                <i aria-hidden="true" /><i aria-hidden="true" /><i aria-hidden="true" />
+              </span> : zh ? "想做点什么？" : "What would you like to do?"}
+            </h1>}
             {modelError?.scope === modelScope && <div className={styles.menuStatus} role="alert">{modelError.message}</div>}
             {(attachmentError?.scope === attachmentScope || attachmentDraft?.error) && <p role="alert">
               {attachmentError?.scope === attachmentScope ? attachmentError.message : attachmentDraft?.error}
@@ -437,6 +462,30 @@ export function SessionStage({
                 attach([...(event.currentTarget.files ?? [])]);
                 event.currentTarget.value = "";
               }} />}
+            {newChat?.notice}
+            {!newChat && <ComposerCardStack key={`requests:${scope}`} data-duya-composer-cards>
+              {permissionSession && approvals.map(trap => <SessionApproval key={trap.trap_id} trap={trap} session={permissionSession} zh={zh} subagentName={childNames?.get(trap.actor_id)} />)}
+              {projection && hasQuestions && <UiComposerInteractions projection={projection} activated={activated} theme={theme}
+                rawMode={rawMode} respondInteraction={onRespondInteraction} />}
+              {planReview.active && <ComposerCard aria-label={zh ? "计划审阅" : "Plan review"}>
+                <strong className="duya-composer-card-title">{zh ? "规划模式" : "Plan mode"}</strong>
+                {planDraft && <>
+                  <div className={styles.planBody}><MarkdownView source={planDraft.markdown} inert /></div>
+                  <div className="duya-composer-card-actions">
+                    <Button className="duya-composer-card-action" tone="quiet" type="button" onClick={() => {
+                      composerInput.current?.querySelector<HTMLElement>('textarea, [contenteditable="true"]')?.focus();
+                    }}>{zh ? "继续修改" : "Refine plan"}</Button>
+                    {onApprovePlan && <Button className="duya-composer-card-action" tone="primary" type="button" disabled={running || sendingApproval}
+                      onClick={() => {
+                        setSendingApproval(true);
+                        void onApprovePlan(planDraft.revision).catch(error => setAttachmentError({
+                          scope: attachmentScope, message: error instanceof Error ? error.message : String(error),
+                        })).finally(() => setSendingApproval(false));
+                      }}>{zh ? "开始实施" : "Start implementation"}</Button>}
+                  </div>
+                </>}
+              </ComposerCard>}
+            </ComposerCardStack>}
             <CodingComposer key={scope} attachments={<DraftAttachments key={attachmentScope} drafts={drafts} replaceText={(key, text) => draftPort?.replaceText(attachmentScope, key, text)} disabled={sending || newChat?.pending} remove={key => {
                 draftPort?.remove(attachmentScope, key);
                 setAttachmentError(undefined);
@@ -453,6 +502,7 @@ export function SessionStage({
                 else submitDraft({text:`/${name}`,mentions:[]});
               }}}
               disabled={newChat?.pending || sending || modelBusy}
+              submitDisabled={newChat?.blocked}
               label={zh ? "消息输入" : "Message input"}
               placeholder={firstMessage?(startInPlan?(zh?"规划模式：描述你要规划的任务…":"Plan mode: describe what to plan…")
                 :(zh?"描述你想做什么…":"Describe what you want to do…"))

@@ -1,5 +1,5 @@
 import React, { createContext, useRef, useState, type ReactNode } from "react";
-import { Dialog } from "@duya/ui/primitives";
+import { Button, Dialog } from "@duya/ui/primitives";
 import type { StateEntryRecord } from "@duya-ai/protocol";
 import type { OpenSessionHandle, SessionHubPort } from "@duya/plugin/session";
 import { CODING_PROTOCOL_ID, type ConversationAssistantTurnEntry, type ConversationUserMsgEntry } from "../../../protocol.js";
@@ -28,36 +28,52 @@ export function editableMessage(entry: StateEntryRecord, actorId: string, cpSeq:
 }
 
 function messageCheckpoint(entry: StateEntryRecord, projection: SessionProjection): number | undefined {
-  if (entry.actor_id !== projection.actorId) return;
-  if (entry.kind === "conversation.user_msg") {
-    const user = entry.data as unknown as ConversationUserMsgEntry;
-    if (!user?.turnId || user.isSteer || user.delegationTaskId) return;
-    const answer = projection.entries.find(candidate => candidate.entry_seq > entry.entry_seq &&
-      candidate.actor_id === entry.actor_id && candidate.kind === "conversation.assistant_turn" &&
-      (candidate.data as unknown as ConversationAssistantTurnEntry | null)?.turnId === user.turnId &&
-      (candidate.data as unknown as ConversationAssistantTurnEntry | null)?.forkCheckpoint !== undefined);
-    return answer && messageCheckpoint(answer, projection);
-  }
-  if (entry.kind !== "conversation.assistant_turn") return;
+  if (entry.actor_id !== projection.actorId || entry.kind !== "conversation.assistant_turn") return;
   const reply = entry.data as unknown as ConversationAssistantTurnEntry | null;
   const checkpoint = reply?.forkCheckpoint;
   if (reply?.stopReason === "end_turn" && typeof checkpoint === "number" && Number.isSafeInteger(checkpoint) &&
       checkpoint > 0 && checkpoint <= projection.cpSeq) return checkpoint;
 }
 
-type Target = { entryId: string; checkpoint: number; type: "edit" | "rewind" | "fork" };
-type BranchRequest = { actorId: string; checkpoint: number; target?: Target; original?: string };
+function nextOpKey(prefix: string): string {
+  const suffix = typeof globalThis.crypto?.randomUUID === "function"
+    ? globalThis.crypto.randomUUID()
+    : `${Date.now()}-${Math.random().toString(36).slice(2)}`;
+  return `${prefix}:${suffix}`;
+}
+
+export type RestoredComposerDraft = { seq: number; actorId: string; text: string };
+type ForkRequest = { actorId: string; checkpoint: number; entryId?: string };
+type InlineEditState = {
+  actorId: string;
+  entryId: string;
+  checkpoint: number;
+  text: string;
+  key: string;
+};
+
 type BranchActions = {
   fork(): void;
   canFork: boolean;
+  editLast(): void;
+  canEditLast: boolean;
+  blockedReason?: string;
   canEdit(entry: StateEntryRecord): boolean;
   canForkFrom(entry: StateEntryRecord): boolean;
-  edit(entry: StateEntryRecord): void;
-  rewind(entry: StateEntryRecord): void;
+  startEdit(entry: StateEntryRecord): void;
+  editingEntryId?: string;
+  editText: string;
+  editBusy: boolean;
+  editError: string;
+  setEditText(text: string): void;
+  cancelEdit(): void;
+  submitEdit(): Promise<void>;
   forkFrom(entry: StateEntryRecord): void;
+  restoredDraft?: RestoredComposerDraft;
   pinned: readonly string[];
   togglePin(entry: StateEntryRecord): void;
 };
+
 function localPins(actorId: string | undefined): string[] {
   if (!actorId) return [];
   try {
@@ -65,6 +81,7 @@ function localPins(actorId: string | undefined): string[] {
     return Array.isArray(data) ? data.filter((id): id is string => typeof id === "string").slice(-24) : [];
   } catch { return []; }
 }
+
 export const SessionBranchContext = createContext<BranchActions | undefined>(undefined);
 
 export function SessionBranchProvider({ children, hub, activeHandle, projection, zh, enabled = true }: {
@@ -75,111 +92,201 @@ export function SessionBranchProvider({ children, hub, activeHandle, projection,
   zh: boolean;
   enabled?: boolean;
 }) {
-  const [request, setRequest] = useState<BranchRequest>();
-  const [text, setText] = useState("");
+  const [forkRequest, setForkRequest] = useState<ForkRequest>();
+  const [editing, setEditing] = useState<InlineEditState>();
   const [busy, setBusy] = useState(false);
-  const [error, setError] = useState("");
+  const [dialogError, setDialogError] = useState("");
+  const [editError, setEditError] = useState("");
+  const [noticeError, setNoticeError] = useState("");
+  const [restoredDraft, setRestoredDraft] = useState<RestoredComposerDraft>();
+  const draftSeq = useRef(0);
   const inFlight = useRef(false);
-  const canOpen = Boolean(enabled && hub && activeHandle && projection && activeHandle.actorId === projection.actorId && typeof activeHandle.fork === "function" &&
+
+  const sessionReady = Boolean(enabled && activeHandle && projection && activeHandle.actorId === projection.actorId &&
     canBranch(projection) && projection.entries.length > 0);
+  const canFork = Boolean(sessionReady && hub && typeof activeHandle?.fork === "function");
+  const canRewindSession = Boolean(sessionReady && typeof activeHandle?.rewind === "function");
+  const lastUser = projection?.entries.findLast(entry => entry.kind === "conversation.user_msg" && entry.actor_id === projection.actorId);
+  const lastEditable = projection && lastUser && editableMessage(lastUser, projection.actorId, projection.cpSeq);
+  const waiting = projection && (projection.running || isSessionRunning(projection) || projection.pendingTraps.length ||
+    projection.pendingInteraction || projection.backgroundInteraction);
+  const blockedReason = !sessionReady
+    ? (waiting ? (zh ? "等当前任务结束后可操作" : "Available when the current turn finishes")
+      : (zh ? "此会话暂不可回退或创建分支" : "Editing and branching are unavailable for this conversation"))
+    : undefined;
+
   const actorId = enabled ? projection?.actorId : undefined;
   const [pinsState, setPinsState] = useState<{ actorId: string; ids: string[] }>();
   const pinned = pinsState?.actorId === actorId && pinsState ? pinsState.ids : localPins(actorId);
+  const savePins = (targetActorId: string, ids: string[]) => {
+    try { localStorage.setItem("duya.coding.message-pins:" + targetActorId, JSON.stringify(ids)); } catch { /* keep in memory */ }
+    setPinsState({ actorId: targetActorId, ids });
+  };
+  const prunePins = (targetActorId: string, entries: readonly StateEntryRecord[]) => {
+    const existing = new Set(entries.map(e => e.entry_id));
+    const currentPins = pinsState?.actorId === targetActorId ? pinsState.ids : localPins(targetActorId);
+    const next = currentPins.filter(id => existing.has(id));
+    if (next.length !== currentPins.length) savePins(targetActorId, next);
+  };
   const togglePin = (entry: StateEntryRecord) => {
     if (!actorId || entry.kind !== "conversation.assistant_turn") return;
     const ids = pinned.includes(entry.entry_id)
       ? pinned.filter(id => id !== entry.entry_id) : [...pinned, entry.entry_id].slice(-24);
-    try { localStorage.setItem("duya.coding.message-pins:" + actorId, JSON.stringify(ids)); } catch { /* keep in memory */ }
-    setPinsState({ actorId, ids });
+    savePins(actorId, ids);
   };
-  const open = (target?: Target, original?: string) => {
-    if (!canOpen || !projection) return;
-    setRequest({ actorId: projection.actorId, checkpoint: target?.checkpoint ?? projection.cpSeq, target, original });
-    setText(original ?? "");
-    setError("");
+
+  const restoreDraft = (targetActorId: string, text: string) => {
+    const seq = ++draftSeq.current;
+    setRestoredDraft({ seq, actorId: targetActorId, text });
   };
-  async function submit() {
-    if (inFlight.current || !request || !hub || !activeHandle || activeHandle.actorId !== request.actorId) return;
+
+  const openFork = (checkpoint: number, entryId?: string) => {
+    if (!canFork || !projection) return;
+    setForkRequest({ actorId: projection.actorId, checkpoint, entryId });
+    setDialogError("");
+    setNoticeError("");
+  };
+
+  const startEdit = (entry: StateEntryRecord) => {
+    if (!canRewindSession || !projection || inFlight.current) return;
+    const message = editableMessage(entry, projection.actorId, projection.cpSeq);
+    if (!message) return;
+    setForkRequest(undefined);
+    setEditError("");
+    setNoticeError("");
+    setEditing({
+      actorId: projection.actorId,
+      entryId: entry.entry_id,
+      checkpoint: message.checkpoint,
+      text: message.text,
+      key: nextOpKey(`coding-edit:${entry.entry_id}`),
+    });
+  };
+
+  async function submitFork() {
+    if (inFlight.current || !forkRequest || !hub || !activeHandle || activeHandle.actorId !== forkRequest.actorId) return;
     const current = activeHandle.store.getSnapshot();
-    const target = request.target;
-    const entry = target && current.entries.find(e => e.entry_id === target.entryId);
-    const checkpoint = target && entry && (target.type === "fork"
-      ? messageCheckpoint(entry, current) : editableMessage(entry, current.actorId, current.cpSeq)?.checkpoint);
-    if (!canBranch(current) || (target && checkpoint !== target.checkpoint)) {
-      setError(zh ? "会话状态已变化，请关闭后重试。" : "The conversation changed. Close this dialog and try again.");
+    const entry = forkRequest.entryId ? current.entries.find(e => e.entry_id === forkRequest.entryId) : undefined;
+    const checkpoint = forkRequest.entryId ? (entry && messageCheckpoint(entry, current)) : current.cpSeq;
+    if (!canBranch(current) || checkpoint !== forkRequest.checkpoint) {
+      setDialogError(zh ? "会话状态已变化，请关闭后重试。" : "The conversation changed. Close this dialog and try again.");
       return;
     }
-    if (target?.type === "edit" && (!text.trim() || request.original === text)) return;
-    setError("");
+    setDialogError("");
     setBusy(true);
     inFlight.current = true;
     let forkId: string | undefined;
     try {
-      const fork = await activeHandle.fork({ atCpSeq: request.checkpoint });
+      const fork = await activeHandle.fork({ atCpSeq: forkRequest.checkpoint });
       forkId = fork.actor_id;
-      if (hub.getActive()?.actorId !== request.actorId) throw new Error("Session focus changed");
-      const branch = await hub.openOrFocus(fork.actor_id);
-      if (target?.type === "edit") await branch.send(encodeCodingInput(text), `coding-edit-fork:${target.entryId}`);
-      setRequest(undefined);
+      if (hub.getActive()?.actorId !== forkRequest.actorId) throw new Error("Session focus changed");
+      await hub.openOrFocus(fork.actor_id);
+      setForkRequest(undefined);
     } catch {
       if (forkId) {
-        setRequest(undefined);
-        setError(zh ? "分支已创建，但未能打开或发送。请在新会话里确认消息状态后继续。" :
-          "The branch was created, but could not be opened or sent. Check the new conversation before sending again.");
-      } else setError(zh ? "无法确认创建分支。请先检查会话列表，再尝试。" :
-        "Could not confirm the branch was created. Check the conversation list before trying again.");
+        setForkRequest(undefined);
+        setNoticeError(zh ? "分支已创建，但未能打开。请从会话列表打开新分支。" :
+          "The branch was created, but could not be opened. Check the conversation list.");
+      } else {
+        setDialogError(zh ? "无法确认创建分支。请先检查会话列表，再尝试。" :
+          "Could not confirm the branch was created. Check the conversation list before trying again.");
+      }
     } finally {
       inFlight.current = false;
       setBusy(false);
     }
   }
+
+  async function submitEdit() {
+    if (inFlight.current || !editing || !activeHandle || activeHandle.actorId !== editing.actorId || !activeHandle.rewind) return;
+    if (!editing.text.trim()) return;
+    const current = activeHandle.store.getSnapshot();
+    const entry = current.entries.find(e => e.entry_id === editing.entryId);
+    const target = entry && editableMessage(entry, current.actorId, current.cpSeq);
+    if (!canBranch(current) || !target || target.checkpoint !== editing.checkpoint) {
+      setEditError(zh ? "会话状态已变化，请取消后重试。" : "The conversation changed. Cancel and try again.");
+      return;
+    }
+    setEditError("");
+    setBusy(true);
+    inFlight.current = true;
+    let rewound = false;
+    try {
+      await activeHandle.rewind({
+        toCpSeq: editing.checkpoint,
+        expectedCheckpointSeq: current.cpSeq,
+        idempotencyKey: editing.key,
+      });
+      rewound = true;
+      prunePins(editing.actorId, activeHandle.store.getSnapshot().entries);
+      await activeHandle.send(encodeCodingInput(editing.text), `${editing.key}:send`);
+      setEditing(undefined);
+    } catch {
+      if (rewound) {
+        setEditing(undefined);
+        restoreDraft(editing.actorId, editing.text);
+        setNoticeError(zh ? "对话已回退，但消息未能发送。内容已保留在输入框，可直接重发。" :
+          "Conversation rewound, but the message could not be sent. Your draft is restored in the input.");
+      } else {
+        setEditError(zh ? "无法回退并发送，请重试。" : "Could not rewind and send this message. Try again.");
+      }
+    } finally {
+      inFlight.current = false;
+      setBusy(false);
+    }
+  }
+
+  const activeEditing = editing && (busy || (editing.actorId === projection?.actorId && canRewindSession)) ? editing : undefined;
+
   const actions: BranchActions | undefined = enabled && projection ? {
-    fork: () => open(), canFork: canOpen,
-    canEdit: entry => canOpen && Boolean(editableMessage(entry, projection.actorId, projection.cpSeq)),
-    canForkFrom: entry => canOpen && messageCheckpoint(entry, projection) !== undefined,
-    edit: entry => {
-      const message = editableMessage(entry, projection.actorId, projection.cpSeq);
-      if (message) open({ type: "edit", entryId: entry.entry_id, checkpoint: message.checkpoint }, message.text);
+    fork: () => openFork(projection.cpSeq),
+    canFork,
+    canEditLast: Boolean(canRewindSession && lastEditable),
+    blockedReason,
+    editLast: () => {
+      if (!lastUser || !lastEditable || !canRewindSession) return;
+      startEdit(lastUser);
+      const target = document.getElementById("duya-coding-message-" + lastUser.entry_id);
+      target?.scrollIntoView?.({ block: "center" });
     },
-    rewind: entry => {
-      const message = editableMessage(entry, projection.actorId, projection.cpSeq);
-      if (message) open({ type: "rewind", entryId: entry.entry_id, checkpoint: message.checkpoint });
-    },
+    canEdit: entry => canRewindSession && Boolean(editableMessage(entry, projection.actorId, projection.cpSeq)),
+    canForkFrom: entry => canFork && messageCheckpoint(entry, projection) !== undefined,
+    startEdit,
+    editingEntryId: activeEditing?.entryId,
+    editText: activeEditing?.text ?? "",
+    editBusy: busy && Boolean(activeEditing),
+    editError: activeEditing ? editError : "",
+    setEditText: text => { if (!busy) setEditing(cur => cur ? { ...cur, text } : cur); },
+    cancelEdit: () => { if (!busy) { setEditing(undefined); setEditError(""); } },
+    submitEdit,
     forkFrom: entry => {
       const checkpoint = messageCheckpoint(entry, projection);
-      if (checkpoint !== undefined) open({ type: "fork", entryId: entry.entry_id, checkpoint });
+      if (checkpoint !== undefined) openFork(checkpoint, entry.entry_id);
     },
-    pinned, togglePin,
+    restoredDraft,
+    pinned,
+    togglePin,
   } : undefined;
-  const editing = request?.target?.type === "edit";
-  const rewinding = request?.target?.type === "rewind";
+
   return <SessionBranchContext.Provider value={actions}>
     {children}
-    {request && (busy || request.actorId === projection?.actorId) && (
-      <Dialog title={editing ? (zh ? "编辑消息并创建分支" : "Edit message in a new branch")
-        : rewinding ? (zh ? "从此消息前重开" : "Rewind before this message") : (zh ? "创建会话分支" : "Fork conversation")} onClose={() => { if (!busy) setRequest(undefined); }}
-        className={styles.dialog}>
-        <form onSubmit={event => { event.preventDefault(); void submit(); }}>
-          <p>{editing
-            ? (zh ? "从这条消息之前另开会话并发送改写。原会话不会改变。" : "Start before this message and send the revision. The original conversation is unchanged.")
-            : (zh ? "从选定位置另开会话，原会话不变。" : "Start a new conversation from the selected point. The original stays unchanged.")}</p>
-          <p>{zh ? "分支继续使用当前工作区，不会还原文件或外部操作。" : "The workspace is shared. Files and external actions are not rolled back."}</p>
-          {editing && <textarea aria-label={zh ? "修改后的消息" : "Revised message"} value={text} data-duya-dialog-focus
-            disabled={busy} rows={5} onChange={event => setText(event.target.value)} />}
-          {error && <div role="alert">{error}</div>}
-          <div className={styles.actions}>
-            <button type="button" disabled={busy} onClick={() => setRequest(undefined)}>{zh ? "取消" : "Cancel"}</button>
-            <button type="submit" disabled={busy || !canOpen || Boolean(editing && (!text.trim() || text === request.original))}
-              data-duya-dialog-focus={!editing || undefined}>
-              {busy ? (zh ? "正在创建…" : "Creating…")
-                : editing ? (zh ? "创建分支并发送" : "Fork and send") : (zh ? "创建分支" : "Create branch")}
-            </button>
+    {forkRequest && (busy || forkRequest.actorId === projection?.actorId) && (
+      <Dialog title={zh ? "创建会话分支" : "Fork conversation"}
+        onClose={() => { if (!busy) setForkRequest(undefined); }} className={styles.dialog}>
+        <form onSubmit={event => { event.preventDefault(); void submitFork(); }}>
+          <p>{zh ? "从选定位置另开独立会话，原会话和工作区文件保持不变。" : "Start a separate conversation from this point. The original conversation and workspace files stay unchanged."}</p>
+          {dialogError && <div role="alert">{dialogError}</div>}
+          <div className="duya-dialog-footer">
+            <Button type="button" tone="neutral" disabled={busy} onClick={() => setForkRequest(undefined)}>{zh ? "取消" : "Cancel"}</Button>
+            <Button type="submit" tone="primary" disabled={busy || !canFork} data-duya-dialog-focus>
+              {busy ? (zh ? "正在创建…" : "Creating…") : (zh ? "创建分支" : "Create branch")}
+            </Button>
           </div>
         </form>
       </Dialog>
     )}
-    {!request && error && <div className={styles.notice} role="alert">{error}{" "}
-      <button type="button" onClick={() => setError("")}>{zh ? "关闭" : "Dismiss"}</button>
+    {!forkRequest && noticeError && <div className={styles.notice} role="alert">{noticeError}{" "}
+      <Button type="button" tone="quiet" onClick={() => setNoticeError("")}>{zh ? "关闭" : "Dismiss"}</Button>
     </div>}
   </SessionBranchContext.Provider>;
 }

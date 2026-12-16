@@ -5,6 +5,10 @@ const INBOX_KIND = "coding.inbox.item";
 const STATUS = ["running", "succeeded", "failed", "cancelled", "unknown", "timed_out"] as const;
 export type Status = CodingInboxItem["status"];
 export type InboxItem = Omit<CodingInboxItem, "kind">;
+const enStatus: Record<Status, string> = { running: "Running", succeeded: "Succeeded", failed: "Failed", cancelled: "Cancelled", unknown: "Unknown", timed_out: "Timed out" };
+const zhStatus: Record<Status, string> = { running: "运行中", succeeded: "已完成", failed: "失败", cancelled: "已取消", unknown: "状态未知", timed_out: "已超时" };
+export const inboxStatusLabel = (status: Status, zh: boolean) => (zh ? zhStatus : enStatus)[status];
+
 
 export function inboxItems(projection: SessionProjection | null): InboxItem[] {
   if (!projection) return [];

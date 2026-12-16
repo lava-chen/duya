@@ -1,8 +1,36 @@
 @layer duya.plugin {
   .rail { padding-inline: var(--duya-space-3); }
-  .rail section { padding-block: var(--duya-space-3); }
-  .rail section + section { border-block-start: 1px solid var(--duya-border-subtle); }
-  .rail h2 { margin: 0 0 var(--duya-space-2); font-size: .86rem; font-weight: 550; }
+  .sectionAction { display: flex; justify-content: flex-end; margin-block-start: var(--duya-space-2); }
+  .workspaceRow small { color: var(--duya-text-secondary); font: inherit; }
+  .rail > details { position: relative; padding-block: var(--duya-space-3); }
+  .rail > details + details { border-block-start: 1px solid color-mix(in srgb, var(--duya-border-subtle) 60%, transparent); }
+  .rail > details > summary {
+    display: flex; align-items: center; justify-content: space-between; gap: var(--duya-space-2);
+    min-block-size: var(--duya-row-height); cursor: pointer; list-style: none; font-size: .86rem; font-weight: 550;
+  }
+  .rail > details > summary::-webkit-details-marker { display: none; }
+  .rail > details > summary > span { display: inline-flex; align-items: center; gap: var(--duya-space-1); }
+  .rail > details > summary > small { color: var(--duya-text-secondary); font-weight: normal; }
+  .headerActions { position: absolute; inset-block-start: var(--duya-space-3); inset-inline-end: 0; display: flex; gap: 2px; }
+  .headerActions :global(.duya-icon-button) {
+    --duya-btn-icon-size: var(--duya-row-height);
+    color: var(--duya-text-secondary);
+  }
+  .sectionAction .compactAction { min-block-size: 26px; padding: 3px 9px; border: 0; background: var(--duya-bg-surface); }
+  .sectionAction .compactAction:not(:disabled):hover { background: var(--duya-bg-selected); }
+  .rail .environmentRow { padding-inline: var(--duya-space-2); }
+  .workspaceRow {
+    display: flex; align-items: center; gap: var(--duya-space-2); inline-size: 100%;
+    min-block-size: var(--duya-row-height); padding-inline: var(--duya-space-2);
+    border: 0; background: transparent; color: inherit; cursor: pointer;
+    border-radius: var(--duya-radius-item); text-align: start; font: inherit;
+  }
+  .workspaceRow:is(:hover, [aria-expanded="true"]) { background: var(--duya-bg-surface); }
+  .workspaceRow:focus-visible, button.changeHeader:focus-visible { outline: 2px solid var(--duya-focus); outline-offset: -2px; }
+  .workspaceRow > span { min-inline-size: 0; flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .workspaceRow > :global(.duya-icon) { flex: none; color: var(--duya-text-secondary); }
+  .workspaceMenu { --duya-menu-width: 15rem; }
+  .sectionBody { padding-block-start: var(--duya-space-2); }
   .rail p, .usage > div {
     display: flex;
     align-items: center;
@@ -16,4 +44,46 @@
   .usage { margin: 0 0 var(--duya-space-2); }
   .usage > div { justify-content: space-between; }
   .usage dd { margin: 0; white-space: nowrap; font-variant-numeric: tabular-nums; }
+  .changeHeader {
+    display: flex; align-items: center; gap: var(--duya-space-2); width: 100%;
+    min-block-size: var(--duya-row-height); padding-inline: var(--duya-space-2);
+    border: 0; border-radius: var(--duya-radius-item); color: inherit; background: transparent; text-align: start;
+  }
+  button.changeHeader { cursor: pointer; }
+  button.changeHeader:hover { background: var(--duya-bg-surface); }
+  .changeHeader > :global(.duya-icon) { flex: none; color: var(--duya-text-secondary); }
+  .changeHeader .changeFiles { flex: 0 1 auto; color: var(--duya-text-secondary); min-inline-size: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .changeFiles, .stats { font-size: var(--duya-type-control-size); }
+  .stats { display: inline-flex; gap: 4px; font-variant-numeric: tabular-nums; }
+  .stats > :first-child, .prBadge[data-state="open"], [data-pr-state="open"] > :global(.duya-icon) { color: var(--duya-success); }
+  .stats > :last-child, [data-pr-state="closed"] > :global(.duya-icon), .prBadge[data-state="closed"] { color: var(--duya-danger); }
+  [data-pr-state="merged"] > :global(.duya-icon), .prBadge[data-state="merged"] { color: var(--duya-violet); }
+  .prBadge, .refresh, .linkRow, .prRow {
+    display: inline-flex; align-items: center; gap: var(--duya-space-1); min-inline-size: 0;
+    border: 0; background: transparent; color: inherit; font: inherit; cursor: pointer; text-align: start;
+  }
+  .prBadge, .refresh { min-block-size: var(--duya-row-height); border-radius: var(--duya-radius-control); }
+  .prBadge { white-space: nowrap; color: var(--duya-text-secondary); padding-inline: 3px; }
+  .refresh { margin-inline-start: auto; color: var(--duya-text-secondary); }
+  .linkRow, .prRow { display: flex; inline-size: 100%; border-radius: var(--duya-radius-control); min-block-size: var(--duya-row-height); }
+  .prBadge:hover, .refresh:hover, .linkRow:hover, .prRow:hover { background: var(--duya-bg-selected); }
+  .linkRow > span, .prRow strong, .prRow small { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; display: block; }
+  .prGroup:not(:first-child) { margin-block-start: var(--duya-space-1); }
+  .prItem { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: start; }
+  .prItem :global(.duya-icon-button) { color: var(--duya-text-secondary); }
+  .prRow { align-items: start; padding-block: var(--duya-space-2); gap: var(--duya-space-2); }
+  .prRow > span:nth-child(2) { flex: 1; display: grid; min-inline-size: 0; }
+  .prRow strong { font-weight: var(--duya-weight-regular); }
+  .prRow small { color: var(--duya-text-secondary); font-size: inherit; }
+  .prMeta { display: flex; align-items: center; min-inline-size: 0; gap: var(--duya-space-2); }
+  .prMeta .stats { flex: none; }
+  .rail > details[data-session-tail-section="changes"] > summary { font-weight: var(--duya-weight-regular); }
+  @media (hover: hover) and (pointer: fine) {
+    .rail > details[data-session-tail-section="changes"]:not(:hover):not(:focus-within) .headerActions { opacity: 0; }
+  }
+  .rail .activityRow { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; gap: var(--duya-space-2); }
+  .activityRow small { color: var(--duya-text-secondary); white-space: nowrap; }
+  .activityRow small[data-activity-tone="waiting"] { color: var(--duya-warning); }
+  .activityRow small[data-activity-tone="failed"] { color: var(--duya-danger); }
+  .activityRow small[data-activity-tone="running"] { color: var(--duya-accent); }
 }

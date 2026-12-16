@@ -6,9 +6,12 @@ import type {
 import { applyUiSlotPush } from "@duya/plugin/session";
 import {
   AGENT_COMMAND_COMPLETED_EVENT,
+  CODING_PERMISSION_STATE_ENTRY,
   extractSourceCallId,
   isInteractionRequestedEntry,
+  parseCodingPermissionState,
   UI_EVENTS,
+  type CodingPermissionState,
   type PendingInteraction,
   type UiNotifyPayload,
   type UiWidgetPayload,
@@ -43,12 +46,14 @@ export interface SessionProjection extends KernelSessionProjection {
   /** Legacy histories need journal projection until their first durable turn record. */
   durableTurnSeen?: boolean;
   ephemeralByCallId: Record<string, EphemeralCallState>;
+  unknownCallIds?: readonly string[];
   widgetsByKey: Record<string, UiWidgetPayload>;
   statusesByKey: Record<string, string>;
   notifications: ReadonlyArray<SessionNotification>;
   nextNotifySeq: number;
   pendingInteraction: PendingInteraction | null;
   backgroundInteraction?: PendingInteraction | null;
+  permissionState?: CodingPermissionState;
 }
 
 export function isSessionRunning(proj: SessionProjection): boolean {
@@ -100,6 +105,7 @@ function applyDelta(
   state: SessionProjection,
   push: KernelDeltaPush,
 ): SessionProjection {
+  if (push.actor_id === state.actorId && state.unknownCallIds?.includes(push.call_id)) return state;
   const prev = state.ephemeralByCallId[push.call_id] ?? {
     callId: push.call_id,
     actorId: push.actor_id,
@@ -180,9 +186,10 @@ function applyDelta(
 function applyEntriesSynced(
   state: SessionProjection,
   reply: ClientListActorEntriesReply,
+  replace = false,
 ): SessionProjection {
-  const seen = new Set(state.entries.map((e) => e.entry_id));
-  const merged = [...state.entries];
+  const seen = replace ? new Set<string>() : new Set(state.entries.map((e) => e.entry_id));
+  const merged = replace ? [] : [...state.entries];
   for (const entry of reply.entries) {
     if (!seen.has(entry.entry_id)) {
       seen.add(entry.entry_id);
@@ -190,24 +197,26 @@ function applyEntriesSynced(
     }
   }
 
-  let nextEphemeral = state.ephemeralByCallId;
+  let nextEphemeral = replace ? {} : state.ephemeralByCallId;
   let copied = false;
-  for (const entry of reply.entries) {
-    const sourceCallId = extractSourceCallId(entry.data);
-    if (sourceCallId && sourceCallId in nextEphemeral) {
-      if (!copied) {
-        nextEphemeral = { ...nextEphemeral };
-        copied = true;
+  if (!replace) {
+    for (const entry of reply.entries) {
+      const sourceCallId = extractSourceCallId(entry.data);
+      if (sourceCallId && sourceCallId in nextEphemeral) {
+        if (!copied) {
+          nextEphemeral = { ...nextEphemeral };
+          copied = true;
+        }
+        delete nextEphemeral[sourceCallId];
       }
-      delete nextEphemeral[sourceCallId];
     }
   }
 
-  let nextInteraction = state.pendingInteraction;
+  let nextInteraction = replace ? null : state.pendingInteraction;
   const turnEntry = merged.filter(entry => entry.actor_id === state.actorId).sort((a, b) => b.entry_seq - a.entry_seq)
     .find(entry => entry.kind === "coding.turn_state" && isCodingTurnState(entry.data));
   const turn = turnEntry && isCodingTurnState(turnEntry.data) ? turnEntry.data : undefined;
-  for (const entry of reply.entries) {
+  for (const entry of (replace ? merged : reply.entries)) {
     if (isInteractionRequestedEntry(entry.data) && entry.data.background !== true) {
       nextInteraction = {
         id: entry.data.id,
@@ -230,7 +239,7 @@ function applyEntriesSynced(
     }
   }
 
-  let backgroundInteraction = state.backgroundInteraction ?? null;
+  let backgroundInteraction = replace ? null : (state.backgroundInteraction ?? null);
   const latestBackground = [...merged].reverse().find(({ actor_id, data }) => {
     if (actor_id !== state.actorId || !data || typeof data !== "object" || Array.isArray(data)) return false;
     return data.background === true && (data.kind === "interaction.requested" || data.kind === "interaction.resolved");
@@ -243,13 +252,27 @@ function applyEntriesSynced(
     } : null;
   }
 
+  let permissionState = replace ? undefined : state.permissionState;
+  for (let i = merged.length - 1; i >= 0; i--) {
+    const entry = merged[i]!;
+    if (entry.actor_id === state.actorId && entry.kind === CODING_PERMISSION_STATE_ENTRY &&
+        entry.data && typeof entry.data === "object" && !Array.isArray(entry.data)) {
+      const parsed = parseCodingPermissionState((entry.data as Record<string, unknown>).state);
+      if (parsed) {
+        permissionState = parsed;
+        break;
+      }
+    }
+  }
+
   const context = latestRequestContext(merged);
-  const base = reply.cp_seq >= state.cpSeq ? reply.base_entry_id : state.baseEntryId;
+  const base = replace || reply.cp_seq >= state.cpSeq ? reply.base_entry_id : state.baseEntryId;
   const first = merged[0];
   return {
     ...state,
+    permissionState,
     cpSeq: Math.max(state.cpSeq, reply.cp_seq),
-    headEntryId: reply.head_entry_id ?? state.headEntryId,
+    headEntryId: replace ? reply.head_entry_id : (reply.head_entry_id ?? state.headEntryId),
     baseEntryId: base,
     hasOlderEntries: Boolean(first?.parent_id && first.entry_id !== base),
     actorLastEntrySeq: Math.max(state.actorLastEntrySeq, reply.actor_last_entry_seq),
@@ -260,7 +283,10 @@ function applyEntriesSynced(
     ephemeralByCallId: nextEphemeral,
     pendingInteraction: nextInteraction,
     backgroundInteraction,
-    ...(turn ? { turnId: turn.turnId, turnStatus: turn.status, durableTurnSeen: true } : {}),
+    ...(turn
+      ? { turnId: turn.turnId, turnStatus: turn.status, durableTurnSeen: true }
+      : replace ? { turnId: null, turnStatus: "idle" as const, durableTurnSeen: false } : {}),
+    ...(replace ? { running: false } : {}),
     ...(nextInteraction !== null ? { running: false } : {}),
   };
 }
@@ -331,12 +357,18 @@ function applyJournalEvent(
 ): SessionProjection {
   const lastJournalSeq = Math.max(state.lastJournalSeq, event.seq);
   let nextEphemeral = state.ephemeralByCallId;
+  let unknownCallIds = state.unknownCallIds;
+  if (event.actor_id === state.actorId && event.event_type === "ACTOR_LEASE_GRANTED") unknownCallIds = undefined;
   if (
     event.event_type === "EFFECT_FAILED" ||
-    event.event_type === "EFFECT_CANCELLED"
+    event.event_type === "EFFECT_CANCELLED" ||
+    (event.actor_id === state.actorId && event.event_type === "EFFECT_UNKNOWN")
   ) {
     const payload = event.payload as Record<string, unknown> | null;
     const callId = payload && typeof payload.call_id === "string" ? payload.call_id : null;
+    if (callId && event.event_type === "EFFECT_UNKNOWN") {
+      unknownCallIds = [...(unknownCallIds ?? []).filter(id => id !== callId), callId].slice(-64);
+    }
     if (callId && callId in nextEphemeral) {
       nextEphemeral = { ...nextEphemeral };
       delete nextEphemeral[callId];
@@ -347,7 +379,8 @@ function applyJournalEvent(
       event.event_type === "ACTOR_CRASH_BACKOFF" ||
       event.event_type === "ACTOR_FAILED" ||
       event.event_type === "ACTOR_PARKED" ||
-      event.event_type === "ACTOR_TERMINATED")
+      event.event_type === "ACTOR_TERMINATED" ||
+      event.event_type === "CHECKPOINT_REWOUND")
   ) {
     if (Object.keys(nextEphemeral).length > 0) {
       nextEphemeral = {};
@@ -366,6 +399,7 @@ function applyJournalEvent(
       event.event_type === "ACTOR_FAILED" ||
       event.event_type === "ACTOR_TERMINATED" ||
       event.event_type === "ACTOR_CANCELLED" ||
+      event.event_type === "CHECKPOINT_REWOUND" ||
       event.event_type === "TRAP_RAISED" ||
       event.event_type === CONVERSATION_EVENTS.TURN_CANCELLED ||
       event.event_type === CONVERSATION_EVENTS.TURN_FAILED
@@ -385,6 +419,7 @@ function applyJournalEvent(
     running: nextRunning,
     lastJournalSeq,
     ephemeralByCallId: nextEphemeral,
+    unknownCallIds,
   };
 }
 
@@ -412,7 +447,7 @@ function reduceProjection(
     case "ephemeral":
       return applyEphemeral(state, action.push);
     case "entries_synced":
-      return applyEntriesSynced(state, action.reply);
+      return applyEntriesSynced(state, action.reply, Boolean(action.replace));
     case "older_entries_synced": {
       const ids = new Set(state.entries.map(entry => entry.entry_id));
       // Older entries are only for presentation, never replay live interaction state.

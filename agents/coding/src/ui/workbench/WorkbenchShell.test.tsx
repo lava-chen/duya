@@ -11,6 +11,8 @@ import { createInitialProjection } from "../../presentation/projection";
 import { buildCodingGrants } from "../../permissions";
 import type { UiExtension } from "../extensions/types";
 import { activateUi, UiShellHost } from "./runtime/activation";
+import { sessionViewStore } from "../views/workbench/session-view-state";
+import { createCodingUiExtension } from "../coding-extension";
 
 if (!HTMLDialogElement.prototype.showModal) {
   HTMLDialogElement.prototype.showModal = function () { this.setAttribute("open", ""); };
@@ -22,6 +24,38 @@ afterEach(() => {
 });
 
 describe("@duya/ui extension-driven WorkbenchShell & SandboxIframeHost", () => {
+  it("keeps the original grouping and filter controls when a status returns no sessions", async () => {
+    const saved = sessionViewStore.getState();
+    try {
+      sessionViewStore.update({ statusFilter: [], workspaceFilter: [], groupBy: "workspace", collapsedGroups: [] });
+      const sessions: SessionSummary[] = [{
+        actorId: "actor_filter", protocol: "duya.coding/v1", traits: ["duya.conversation/v1"],
+        status: "PARKED", title: "Only chat", workspace: "/filter-fixture",
+        cpSeq: 1, parentActorId: null, forkedFromActorId: null, createdAtMs: 100, updatedAtMs: 100,
+      }];
+      render(<UiShellHost activated={activateUi({})} projection={null} sessions={sessions} />);
+      expect(screen.getByRole("button", { name: "Only chat" })).toBeTruthy();
+      const openStatus = async (name: string) => {
+        fireEvent.click(screen.getByRole("button", { name }));
+        const root = await screen.findByRole("menu", { name });
+        expect(within(root).getByRole("menuitem", { name: /Group by/ })).toBeTruthy();
+        fireEvent.keyDown(within(root).getByRole("menuitem", { name: "Status" }), { key: "ArrowRight" });
+        return within(await screen.findByRole("menu", { name: "Status" })).getByRole("menuitemcheckbox", { name: "Failed" });
+      };
+      fireEvent.click(await openStatus("Filter filter-fixture"));
+      expect(screen.getByText("No matching sessions")).toBeTruthy();
+      expect(screen.queryByRole("button", { name: "Only chat" })).toBeNull();
+      const selected = await openStatus("Filter sessions");
+      expect(selected).toHaveAttribute("aria-checked", "true");
+      fireEvent.click(selected);
+      expect(screen.getByRole("button", { name: "Only chat" })).toBeTruthy();
+      expect(sessionViewStore.getState().groupBy).toBe("workspace");
+    } finally {
+      cleanup();
+      sessionViewStore.update(saved);
+    }
+  });
+
   it("renders sidebar sections, opens the workspace drawer from extensions, and runs command palette", async () => {
     const customExt: UiExtension = {
       name: "ext.custom-workbench",
@@ -245,10 +279,17 @@ it("only renders one permission control when switching sessions and composer lay
       kind: "conversation.user_msg", data: { kind: "conversation.user_msg", content: [{ type: "text", text: actorId }] },
     }];
   }
+  for (const actorId of ["a", "b"]) {
+    stores.get(actorId)!.getSnapshot().permissionState = {
+      mode: actorId === "b" ? "ask" : "full-pass",
+      sessionRules: [],
+      persistedRules: [],
+    };
+  }
   const hub = fixtureSessionHub(actorId => ({
     actorId, store: stores.get(actorId)!, send: vi.fn(),
     readGrantPolicies: async () => ({
-      editable: true, grants: buildCodingGrants(actorId === "b" ? "ask" : "auto-approve").map((grant, i) => ({
+      editable: true, grants: buildCodingGrants(actorId === "b" ? "ask" : "auto-approve", { kernelGrantPolicy: actorId === "b" ? "ask" : "allow" }).map((grant, i) => ({
         ...grant, actor_id: actorId, grant_id: String(i), revoked_at_ms: null, created_at_ms: 1,
       })),
     }),
@@ -257,7 +298,7 @@ it("only renders one permission control when switching sessions and composer lay
   const switchTo = async (actorId: string) => {
     await act(async () => { await hub.openOrFocus(actorId); });
     await waitFor(() => expect(screen.getByRole("button", { name: "Permission mode" }).textContent)
-      .toBe(actorId === "b" ? "Ask for approval" : "Auto-approve"));
+      .toBe(actorId === "b" ? "Ask" : "Full Pass"));
   };
   render(<UiShellHost hub={hub} activated={activated} />);
   for (const actorId of ["a", "b", "c", "a", "b"]) await switchTo(actorId);
@@ -294,34 +335,36 @@ it.each(["streaming", "approval"] as const)("changes permissions without waiting
       effect_key: "effect", request_hash: "hash", prompt: {},
     }];
   }
-  let grants = buildCodingGrants().map((grant, i) => ({
+  let grants = buildCodingGrants("ask", { kernelGrantPolicy: "ask" }).map((grant, i) => ({
     ...grant, actor_id: actorId, grant_id: String(i), revoked_at_ms: null, created_at_ms: 1,
   }));
   const approveTrap = vi.fn();
   const denyTrap = vi.fn();
+  const send = vi.fn(async () => ({ seq: 1 }));
   const write = vi.fn(async (policies: Record<string, typeof grants[number]["policy"]>) => {
     grants = grants.map(grant => ({ ...grant, policy: policies[grant.grant_id] ?? grant.policy }));
     return { updated: true };
   });
+  projection.permissionState = { mode: "ask", sessionRules: [], persistedRules: [] };
   const hub = fixtureSessionHub(() => ({
-    actorId, store, send: vi.fn(), approveTrap, denyTrap,
+    actorId, store, send, approveTrap, denyTrap,
     readGrantPolicies: async () => ({ grants, editable: true }), setGrantPolicies: write,
   }));
   await hub.openOrFocus(actorId);
   render(<UiShellHost hub={hub} activated={activateUi({})} />);
 
   const trigger = screen.getByRole("button", { name: "Permission mode" });
-  await waitFor(() => expect(trigger.textContent).toBe("Ask for approval"));
+  await waitFor(() => expect(trigger.textContent).toBe("Ask"));
   fireEvent.click(trigger);
-  fireEvent.click(await screen.findByRole("menuitemcheckbox", { name: /Auto-approve/i }));
-  expect(write).not.toHaveBeenCalled();
-  fireEvent.click(screen.getByRole("button", { name: "Enable auto-approval", exact: true }));
-  await waitFor(() => expect(trigger.textContent).toBe("Auto-approve"));
+  fireEvent.click(await screen.findByRole("menuitemcheckbox", { name: /^Full Pass\b/i }));
+  expect(send).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByRole("button", { name: "Enable Full Pass", exact: true }));
+  await waitFor(() => expect(trigger.textContent).toBe("Full Pass"));
 
   fireEvent.click(trigger);
-  fireEvent.click(await screen.findByRole("menuitemcheckbox", { name: /Ask for approval/i }));
-  await waitFor(() => expect(trigger.textContent).toBe("Ask for approval"));
-  expect(write).toHaveBeenCalledTimes(2);
+  fireEvent.click(await screen.findByRole("menuitemcheckbox", { name: /^Ask\b/i }));
+  await waitFor(() => expect(trigger.textContent).toBe("Ask"));
+  expect(send).toHaveBeenCalledTimes(2);
   expect(approveTrap).not.toHaveBeenCalled();
   expect(denyTrap).not.toHaveBeenCalled();
   if (phase === "approval") expect(screen.getByRole("button", { name: "Allow once" })).toBeTruthy();
@@ -473,4 +516,93 @@ it("offers retry after a failed history page without auto-retrying every upward 
   expect(loadOlderEntries).toHaveBeenCalledTimes(1);
   await act(async () => { fireEvent.click(retry); });
   expect(loadOlderEntries).toHaveBeenCalledTimes(2);
+});
+
+it("focuses the original Agent question through Session Tail without submitting a response", () => {
+  const projection = createInitialProjection("actor_q", "duya.coding/v1", "ACTIVE");
+  projection.pendingInteraction = {
+    id: "active_question", uiKind: "coding.question", assistantEntryId: "e", toolCallId: "call", toolName: "ask_user",
+    payload: { questions: [{ id: "mode", question: "Choose mode", options: [{ label: "Fast" }, { label: "Full" }] }] },
+  };
+  const respond = vi.fn();
+  const { container } = render(<UiShellHost
+    activated={activateUi({ extraExtensions: [createCodingUiExtension()] })}
+    projection={projection} onRespondInteraction={respond} sidebarHost={{
+      mount: document.createElement("div"), titleActionsMount: document.createElement("div"), reportNavigation() {},
+    }} />);
+  fireEvent.click(screen.getByRole("button", { name: "Show workspace rail" }));
+  const rail = screen.getByRole("complementary", { name: "Session Rail" });
+  fireEvent.click(within(rail).getByRole("button", { name: /Agent question/ }));
+  const target = container.querySelector('[data-duya-pending-target="question:active_question"]')!;
+  expect(document.activeElement).toBe(target);
+  expect(target).toHaveTextContent("Choose mode");
+  expect(respond).not.toHaveBeenCalled();
+});
+
+it("stacks live approvals and questions directly above the composer without replacing its draft", async () => {
+  const activated = activateUi({ extraExtensions: [createCodingUiExtension()] });
+  const actorId = "actor_with_dock";
+  const store = fixtureSessionStore(actorId, "duya.coding/v1", "ACTIVE", ["duya.conversation/v1"]);
+  const projection = store.getSnapshot();
+  projection.pendingInteraction = {
+    id: "active-question", uiKind: "coding.question", assistantEntryId: "e", toolCallId: "call", toolName: "ask_user",
+    payload: { questions: [{ id: "mode", question: "Choose mode", options: [{ label: "Fast" }, { label: "Full" }] }] },
+  };
+  projection.backgroundInteraction = projection.pendingInteraction;
+  projection.pendingTraps = [{
+    actor_id: actorId, trap_id: "dock-approval", status: "OPEN", kind: "permission_approval",
+    resource: "/process", action: "run", epoch: 1, created_at_ms: 1,
+    effect_key: "effect", request_hash: "hash", prompt: { args: { command: "printf hello" } },
+  }];
+  const respond = vi.fn();
+  const hub = fixtureSessionHub(() => ({ actorId, store, send: vi.fn(), approveTrap: vi.fn(), denyTrap: vi.fn() }));
+  await hub.openOrFocus(actorId);
+  const { container } = render(<UiShellHost hub={hub} activated={activated} onRespondInteraction={respond} />);
+  const dock = container.querySelector("[data-duya-composer-cards]")!;
+  const composer = screen.getByRole("textbox", { name: "Message input" });
+  expect(dock.nextElementSibling).toBe(composer.closest("form"));
+  expect(dock.children).toHaveLength(2);
+  expect(dock.children[0]).toHaveAttribute("data-duya-pending-target", "approval:dock-approval");
+  expect(container.querySelector("[data-duya-timeline] [data-duya-interaction]")).toBeNull();
+  fireEvent.change(composer, { target: { value: "Keep this draft" } });
+  const card = within(dock.children[1] as HTMLElement);
+  const fast = card.getByRole("button", { name: "Fast" });
+  fast.focus();
+  fireEvent.keyDown(fast, { key: "ArrowDown" });
+  expect(card.getByRole("button", { name: "Full" })).toHaveFocus();
+  fireEvent.click(card.getByRole("button", { name: "Full" }));
+  expect(respond).not.toHaveBeenCalled();
+  fireEvent.click(card.getByRole("button", { name: "Submit" }));
+  await waitFor(() => expect(respond).toHaveBeenCalledExactlyOnceWith("active-question", { mode: "Full" }));
+  expect(composer).toHaveValue("Keep this draft");
+});
+
+it("times the first real Coding output once, excluding startup and an empty session", async () => {
+  const activated = activateUi({});
+  const measure = vi.fn();
+  const original = performance.measure;
+  performance.measure = measure;
+  try {
+    const view = render(<UiShellHost activated={activated} projection={null}
+      newChat={{ pending: false, selectors: null, submit: async () => true }} />);
+    const field = screen.getByRole("textbox", { name: "Message input" });
+    fireEvent.change(field, { target: { value: "Read the repo" } });
+    fireEvent.click(screen.getByRole("button", { name: "Send", exact: true }));
+    await waitFor(() => expect(field).toHaveValue(""));
+    const projection = createInitialProjection("new", "duya.coding/v1", "ACTIVE", ["duya.conversation/v1"]);
+    view.rerender(<UiShellHost activated={activated} projection={projection} />);
+    const name = "duya.coding.submit-to-first-output-dom";
+    const measurements = () => measure.mock.calls.filter(([key]) => key === name);
+    expect(measurements()).toHaveLength(0);
+    const live = { callId: "live", actorId: "new", kind: "model" as const, text: "", thinking: "Reading files",
+      toolCalls: {}, stdout: "", stderr: "", rawChunks: [], lastChunkIndex: 0 };
+    for (const thinking of ["Reading files", "Reading files now"]) {
+      view.rerender(<UiShellHost activated={activated} projection={{ ...projection,
+        ephemeralByCallId: { live: { ...live, thinking } } }} />);
+      expect(screen.getByText(thinking)).toBeVisible();
+      expect(measurements()).toHaveLength(1);
+    }
+  } finally {
+    performance.measure = original;
+  }
 });
