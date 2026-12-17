@@ -3,6 +3,7 @@
 
 mod harness_sandbox;
 pub mod host;
+mod inference_reverse;
 mod local_settings;
 mod remote_environment;
 mod workspace_files;

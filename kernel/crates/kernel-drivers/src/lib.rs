@@ -45,6 +45,8 @@ pub struct DispatchContext {
     pub call_id: String,
     pub mounts: Vec<MountSpec>,
     pub stream: bool,
+    /// Host-classified effects may need reconciliation when a reply is lost.
+    pub side_effect: bool,
     pub timeout_ms: Option<u64>,
     pub cancel: CancellationToken,
     pub delta_tx: Option<DeltaSender>,

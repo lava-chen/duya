@@ -986,6 +986,7 @@ impl KernelHost {
                 call_id: call_id.clone(),
                 mounts,
                 stream: false,
+                side_effect,
                 timeout_ms: req.timeout_ms,
                 cancel,
                 delta_tx: None,
@@ -1219,6 +1220,7 @@ impl KernelHost {
                 call_id: call_id.clone(),
                 mounts,
                 stream: req.stream,
+                side_effect,
                 timeout_ms: req.timeout_ms,
                 cancel,
                 delta_tx,
@@ -1288,7 +1290,7 @@ impl KernelHost {
                         reason: if err.code == KernelErrorCode::DriverTimeout {
                             "timeout_mid_side_effect".into()
                         } else {
-                            "unconfirmed_remote_side_effect".into()
+                            "unconfirmed_side_effect".into()
                         },
                     }
                 } else {

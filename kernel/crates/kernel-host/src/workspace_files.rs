@@ -238,6 +238,7 @@ async fn read_request(
             mode: MountMode::ReadOnly,
         }],
         stream: false,
+        side_effect: false,
         timeout_ms: None,
         cancel: CancellationToken::new(),
         delta_tx: None,
