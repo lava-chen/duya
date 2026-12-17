@@ -11,6 +11,7 @@ import type { AuthAccountMeta, ProviderDefinition } from "@duya/ai";
 import type { OAuthInteractionDriver } from "@duya/ai/auth";
 import { createLocalWorkspaceBinding, type SessionSummary } from "@duya/client";
 import {
+  AGENT_COMMANDS_ENTRY,
   buildAgentCommandMessage,
   readAgentCommands,
   validateCommandArgument,
@@ -663,14 +664,19 @@ export class TuiController {
 
   private getSessionCommands(projection: import("@duya/plugin/session").SessionProjection): AgentCommandDescriptor[] {
     const installed = projection.protocol ? this.agentClientCommands.get(projection.protocol) ?? [] : [];
+    // Before a fresh actor publishes a catalog, the installed manifest is
+    // the only source. Once published, the actor owns its commands; keep
+    // manifest-bound client actions, but don't resurrect withdrawn commands.
+    if (!projection.entries.some(entry => entry.kind === AGENT_COMMANDS_ENTRY)) return [...installed];
+    const clientActions = installed.filter(command => command.clientAction);
     const commands = readAgentCommands(projection.entries).filter(command =>
-      !command.clientAction && !installed.some(candidate => candidate.name === command.name));
-    return [...installed, ...commands];
+      !command.clientAction && !clientActions.some(candidate => candidate.name === command.name));
+    return [...clientActions, ...commands];
   }
 
   /** Sends an agent command through the shared `common.commands` protocol. */
   private async dispatchAgentCommand(session: OpenSessionHandle, name: string, argument: string): Promise<void> {
-    const commands = readAgentCommands(session.store.getSnapshot().entries);
+    const commands = this.getSessionCommands(session.store.getSnapshot());
     await session.send(buildAgentCommandMessage(commands, name, argument));
   }
 

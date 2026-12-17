@@ -420,11 +420,20 @@ describe.skipIf(!kerneldExists)("Stage 2 Cross-Process CLI/TUI E2E", () => {
       const parentActorId = controller.getActiveProjection().actorId;
       controller.insertText("/permission");
       await controller.handleKey({ name: "return" });
-      expect(controller.getSlashMenu()?.items.map((item) => item.id)).toEqual(["ask", "auto-approve"]);
+      expect(controller.getSlashMenu()?.items.map((item) => item.id)).toEqual(["ask", "auto", "full-pass"]);
       await controller.handleKey({ name: "return" });
-      expect(controller.getUiState().notice).toBe("Permissions set to ask");
+      const permission = (mode: string) => waitFor(() => {
+        const states = controller.getActiveProjection().entries.filter(entry => entry.kind === "coding.permission_state");
+        return (states.at(-1)?.data as { state?: { mode?: string } } | undefined)?.state?.mode === mode;
+      }, `Coding permission mode ${mode}`);
+      await permission("ask");
 
-      // 1. Trap approval on /process (policy: "ask")
+      // Exercise the Kernel approval independently from the Coding policy.
+      const live = controller.getActiveSession()!;
+      const { grants: limits } = await live.readGrantPolicies!();
+      await live.setGrantPolicies!(codingGrantPolicyChanges(limits, "ask"));
+      await live.send({ kind: "coding_set_permission_mode", mode: "full-pass" });
+      await permission("full-pass");
       await controller.handleInputLine("run_bash_trap");
       const openTrap = await waitFor(
         () => controller.getActiveProjection().pendingTraps[0],
@@ -447,14 +456,17 @@ describe.skipIf(!kerneldExists)("Stage 2 Cross-Process CLI/TUI E2E", () => {
 
       // Use the live Agent command catalog to switch the same actor.
       expect(getAgentCommands(controller.getActiveProjection()).find((command) => command.name === "permission"))
-        .toMatchObject({ clientAction: "coding-permission" });
+        .toMatchObject({ choices: expect.arrayContaining([expect.objectContaining({ value: "full-pass" })]) });
       controller.insertText("/permission");
       await controller.handleKey({ name: "return" });
       expect(controller.getSlashMenu()).toMatchObject({ path: ["permission"] });
-      expect(controller.getSlashMenu()?.items.map((item) => item.id)).toEqual(["ask", "auto-approve"]);
+      expect(controller.getSlashMenu()?.items.map((item) => item.id)).toEqual(["ask", "auto", "full-pass"]);
       await controller.handleKey({ name: "down" });
       await controller.handleKey({ name: "return" });
-      expect(controller.getUiState().notice).toBe("Permissions set to auto-approve");
+      await permission("auto");
+      await controller.handleInputLine("/permission full-pass");
+      await permission("full-pass");
+      await live.setGrantPolicies!(codingGrantPolicyChanges(limits, "full-pass"));
       expect(controller.getActiveProjection().actorId).toBe(parentActorId);
 
       let { grants } = await host.client.resources.grants(parentActorId);
@@ -475,19 +487,24 @@ describe.skipIf(!kerneldExists)("Stage 2 Cross-Process CLI/TUI E2E", () => {
         (entry.data as { ok?: boolean }).ok === true
       ), "command executed without a new approval");
       expect(controller.getActiveProjection().pendingTraps).toHaveLength(0);
+      // /permission adjusts the agent policy, not the Kernel resource grants.
       await controller.handleInputLine("/permission ask");
-      expect(controller.getUiState().notice).toBe("Permissions set to ask");
+      await permission("ask");
       ({ grants } = await host.client.resources.grants(parentActorId));
       expect(grants.filter((grant) => ["/process", "/ext/mcp/*"].includes(grant.resource_pattern))
-        .map((grant) => grant.policy)).toEqual(["ask", "ask"]);
+        .map((grant) => grant.policy)).toEqual(["allow", "allow"]);
+      await controller.handleInputLine("/permission full-pass");
+      await permission("full-pass");
 
       // Harness-owned command discovery and execution through the real Kernel channel.
       expect(getAgentCommands(controller.getActiveProjection()).map((c) => c.name)).toContain("compact");
       const userCount = controller.getActiveProjection().entries.filter((e) => e.kind === "conversation.user_msg").length;
       await controller.handleInputLine("/compact");
-      await waitFor(() => controller.getActiveProjection().entries.find((e) => e.kind === "common.command_result"), "compact command result");
+      const compact = await waitFor(() => controller.getActiveProjection().entries.find((entry) =>
+        entry.kind === "common.command_result" && (entry.data as { command?: string }).command === "compact"),
+        "compact command result");
+      expect(compact.data).toMatchObject({ command: "compact", ok: true });
       const compactEntries = controller.getActiveProjection().entries;
-      expect(compactEntries.find((e) => e.kind === "common.command_result")?.data).toMatchObject({ command: "compact", ok: true });
       expect(compactEntries.find((e) => e.kind === "conversation.compaction")?.data).toMatchObject({ summary: "Coding session handoff summary." });
       expect(compactEntries.filter((e) => e.kind === "conversation.user_msg")).toHaveLength(userCount);
 
@@ -742,6 +759,8 @@ describe.skipIf(!kerneldExists)("Stage 2 Cross-Process CLI/TUI E2E", () => {
         mounts: [{ virtual_path: "/workspace", host_path: cwd, mode: "read_write" }],
       });
       const session = hub.getActive()!;
+      // This test is about the Kernel ceiling, not the agent's own prompts.
+      await session.send({ kind: "coding_set_permission_mode", mode: "full-pass" });
       const changePolicy = async (mode: "ask" | "auto-approve") => {
         const { grants } = await session.readGrantPolicies!();
         expect(await session.setGrantPolicies!(codingGrantPolicyChanges(grants, mode))).toEqual({ updated: true });
@@ -1220,7 +1239,6 @@ describe.skipIf(!kerneldExists)("Stage 2 Cross-Process CLI/TUI E2E", () => {
 
   it("reports required approval in ask mode and completes the same command in auto-approve", async () => {
     const ask = await resolveCliDistribution();
-    const fullAccess = await resolveCliDistribution("auto-approve");
     const host = await startHost(ask);
     const cwd = fs.mkdtempSync(path.join(tmpDir, "permissions-"));
     const base = {
@@ -1236,17 +1254,21 @@ describe.skipIf(!kerneldExists)("Stage 2 Cross-Process CLI/TUI E2E", () => {
     const output = vi.spyOn(process.stdout, "write").mockImplementation(() => true);
     try {
       await expect(runPrintMode({ ...base, grants: ask.grants }))
-        .rejects.toThrow(/Approval required for \/process:run.*--actor/);
+        .rejects.toThrow(/Input required for bash.*--actor/);
       await runJsonMode({ ...base, grants: ask.grants });
       const askEvents = output.mock.calls.map(([line]) => JSON.parse(String(line)));
-      expect(askEvents.at(-1)).toMatchObject({ type: "approval_required", resource: "/process", action: "run" });
+      expect(askEvents.at(-1)).toMatchObject({ type: "interaction_required", toolName: "bash" });
       expect(fs.existsSync(path.join(cwd, "trap.txt"))).toBe(false);
 
       output.mockClear();
-      await runJsonMode({ ...base, grants: fullAccess.grants });
-      const fullEvents = output.mock.calls.map(([line]) => JSON.parse(String(line)));
+      const cli = path.resolve(import.meta.dirname, "../dist/index.js");
+      if (!fs.existsSync(cli)) await promisify(execFile)("npm", ["run", "-w", "@duya/cli", "build"]);
+      fs.writeFileSync(path.join(dataDir, "models.json"), JSON.stringify({ profiles: host.profiles }));
+      const command = await promisify(execFile)(process.execPath, [cli, "run", "--json", "--prompt", "run_bash_trap",
+        "--cwd", cwd, "--permissions", "auto-approve"], { env: { ...process.env, DUYA_DATA_DIR: dataDir }, timeout: 12_000 });
+      const fullEvents = command.stdout.trim().split("\n").map(line => JSON.parse(line));
       expect(fullEvents.at(-1)).toMatchObject({ type: "done" });
-      expect(fullEvents.some((event) => event.type === "approval_required")).toBe(false);
+      expect(fullEvents.some((event) => ["approval_required", "interaction_required"].includes(event.type))).toBe(false);
       expect(fs.readFileSync(path.join(cwd, "trap.txt"), "utf8").trim()).toBe("trap-ok");
     } finally {
       output.mockRestore();

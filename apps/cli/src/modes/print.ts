@@ -18,6 +18,8 @@ export interface PrintModeOptions {
   harnessName?: string | null;
   protocol?: string | null;
   traits?: ReadonlyArray<string>;
+  /** Optional host setup for a newly created session, never for a resumed actor. */
+  configureNewSession?: (session: OpenSessionHandle) => Promise<void>;
 }
 
 async function runSingleTurn(session: OpenSessionHandle, promptText: string, codec: AgentSessionCodec): Promise<void> {
@@ -25,6 +27,7 @@ async function runSingleTurn(session: OpenSessionHandle, promptText: string, cod
   const initial = session.store.getSnapshot();
   const baselineEntries = initial.entries.length;
   const existingTraps = new Set(initial.pendingTraps.map((trap) => trap.trap_id));
+  const existingInteractions = new Set((session.store.pendingInteractions?.() ?? []).map(request => request.id));
   let channelSeq: number | undefined;
 
   await new Promise<void>((resolve, reject) => {
@@ -64,6 +67,14 @@ async function runSingleTurn(session: OpenSessionHandle, promptText: string, cod
         process.stdout.write("\n[cancelled]\n");
         unsub();
         resolve();
+        return;
+      }
+
+      const interaction = channelSeq === undefined ? undefined :
+        session.store.pendingInteractions?.().find(request => !request.background && !existingInteractions.has(request.id));
+      if (interaction) {
+        unsub();
+        reject(new Error(`Input required for ${interaction.toolName}. Open the session with duya tui --actor ${session.actorId}`));
         return;
       }
 
@@ -123,6 +134,7 @@ export async function runPrintMode(options: PrintModeOptions): Promise<void> {
     );
   }
   try {
+    if (!options.actorId) await options.configureNewSession?.(session);
     if (options.prompt !== null) {
       await runSingleTurn(session, options.prompt, codec);
     } else {

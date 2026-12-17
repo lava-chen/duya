@@ -395,8 +395,17 @@ async function main(): Promise<void> {
             protocol: selectedHarness?.id ?? dist.defaultProtocol,
             traits: selectedHarness ? selectedHarness.traits ?? [] : dist.defaultTraits,
           };
-          if (opts.json && opts.prompt !== null) await runJsonMode({ ...options, prompt: opts.prompt });
-          else await runPrintMode(options);
+          // The explicit CLI opt-in applies only to a new stock Coding session.
+          // Kernel grants and sandbox still cap every operation.
+          const configureNewSession = !project && opts.permissions === "auto-approve" &&
+            options.harnessName === "duya-coding" && options.protocol === "duya.coding/v1"
+            ? async (session: import("./agent-session.js").OpenSessionHandle) => {
+              if (session.protocol === "duya.coding/v1") {
+                await session.send({ kind: "coding_set_permission_mode", mode: "full-pass" });
+              }
+            } : undefined;
+          if (opts.json && opts.prompt !== null) await runJsonMode({ ...options, configureNewSession, prompt: opts.prompt });
+          else await runPrintMode({ ...options, configureNewSession });
         };
         if (memory && project) await memory.withHostMemoryProject(host, presentedHost, dist, project, dreamingActive, run);
         else await run(presentedHost);
