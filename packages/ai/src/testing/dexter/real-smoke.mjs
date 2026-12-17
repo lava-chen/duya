@@ -69,7 +69,7 @@ function spawnServer(python, runtimeDir, checkpoint, key) {
   return { child, status, exit, lines };
 }
 
-function wireSocket(port, key) {
+export function wireSocket(port, key) {
   if (!Number.isInteger(port) || port < 1 || port > 65535 || !/^[0-9a-f]{64}$/u.test(key)) throw new Error("Invalid local socket parameters.");
   const socket = new WebSocket(`ws://127.0.0.1:${port}/ws`, {
     headers: { Authorization: `Bearer ${key}` },
@@ -139,7 +139,9 @@ function syntheticJpeg(capture, color) {
   ], { timeout: 3000, maxBuffer: 256 * 1024 });
 }
 
-export async function exercise(port, key, makeFrame = syntheticJpeg) {
+export async function exercise(port, key, makeFrame = syntheticJpeg, firstTarget = "red") {
+  if (firstTarget !== "red" && firstTarget !== "blue") throw new Error("Invalid synthetic target.");
+  const secondTarget = firstTarget === "red" ? "blue" : "red";
   const wire = wireSocket(port, key);
   const session = new DexterPredictionEpisode(bytes => wire.socket.send(bytes));
   let lastAcceptedBytes;
@@ -177,7 +179,7 @@ export async function exercise(port, key, makeFrame = syntheticJpeg) {
     const warmMs = performance.now() - warmBegin;
     const first = "duya_synthetic_a";
     const second = "duya_synthetic_b";
-    session.begin(first, "Move the pointer toward the center of the red circle.");
+    session.begin(first, `Move the pointer toward the center of the ${firstTarget} circle.`);
     await accept("session_ready", reply => reply.session_id === first);
     const predict = async (id, frame, start, expiredChunk) => {
       const started = performance.now();
@@ -197,16 +199,16 @@ export async function exercise(port, key, makeFrame = syntheticJpeg) {
       }
       throw new Error("Dexter returned no accepted prediction.");
     };
-    const firstStats = await predict(first, frameA, 1);
+    const firstStats = await predict(first, firstTarget === "red" ? frameA : frameB, 1);
     const oldBytes = lastAcceptedBytes;
-    session.reset(second, "Move the pointer toward the center of the blue circle.");
+    session.reset(second, `Move the pointer toward the center of the ${secondTarget} circle.`);
     if (session.receive(oldBytes) !== undefined) throw new Error("Old-episode action chunk accepted during reset.");
     await accept("session_ended", reply => reply.session_id === first);
     await accept("session_ready", reply => reply.session_id === second);
     if (session.receive(oldBytes) !== undefined) throw new Error("Old-episode action chunk accepted after reset.");
     const results = [firstStats];
     for (let i = 1; i <= 5; i++) {
-      results.push(await predict(second, frameB, i, i === 1 ? oldBytes : lastAcceptedBytes));
+      results.push(await predict(second, secondTarget === "blue" ? frameB : frameA, i, i === 1 ? oldBytes : lastAcceptedBytes));
     }
     return {
       stage: "predictions", capture: negotiated, control_hz: controlHz,
@@ -221,9 +223,9 @@ export async function exercise(port, key, makeFrame = syntheticJpeg) {
   }
 }
 
-async function main() {
+export async function runDexterSmoke(args = process.argv.slice(2), firstTarget = "red", runProbe = exercise) {
   if (process.platform !== "linux") throw new Error("This preflight is Linux/Fedora-only.");
-  const [mode, source, python, checkpoint] = process.argv.slice(2);
+  const [mode, source, python, checkpoint] = args;
   if (!(mode === "--preflight" && !source) && !(mode === "--run" && source && python && checkpoint)) {
     throw new Error("Usage: node real-smoke.mjs --preflight | --run <pinned-source> <isolated-python3.13> <verified-checkpoint>");
   }
@@ -266,7 +268,7 @@ async function main() {
         throw new Error("Invalid local server startup message.");
       }
       console.log(JSON.stringify(info));
-      const observations = await exercise(info.port, key);
+      const observations = await runProbe(info.port, key, undefined, firstTarget);
       console.log(JSON.stringify({
         ...observations, upstream_commit: DEXTER_UPSTREAM_COMMIT, checkpoint_sha256: CHECKPOINT_SHA,
       }));
@@ -286,5 +288,5 @@ async function main() {
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
-  await main();
+  await runDexterSmoke();
 }

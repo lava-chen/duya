@@ -189,3 +189,7 @@ docs-local/
 # Plan 572: Swift AX helper build artifacts (source + build script are committed)
 resources/ax-helper/bin/
 resources/ax-helper/.build/
+
+# Duya Live third-party inference server & standalone desktop provider target
+third_party/
+agents/live/native/desktop-provider/target/

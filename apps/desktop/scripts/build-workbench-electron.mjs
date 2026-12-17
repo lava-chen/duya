@@ -1,4 +1,4 @@
-import { copyFile } from "node:fs/promises";
+import { copyFile, mkdir } from "node:fs/promises";
 import { build } from "esbuild";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -35,3 +35,9 @@ await build({ ...config, entryPoints: { preload: "src/preload/index.ts" } });
 
 await copyFile(path.resolve(appRoot, "../../agents/coding/dist/engine/isolated.bundle.gz"), path.join(outdir, "coding-isolated.gz"));
 await copyFile(path.resolve(appRoot, "../../agents/dreaming/dist/reflect-worker.bundle.mjs"), path.join(outdir, "reflect-worker.mjs"));
+
+const liveDir = path.join(outdir, "live");
+await mkdir(liveDir, { recursive: true });
+for (const asset of ["preload.cjs", "index.html", "renderer.js", "pcm-worklet.js", "style.css", "sample.html", "sample.js", "sample-preload.cjs"]) {
+  await copyFile(path.join(appRoot, "live", asset), path.join(liveDir, asset));
+}

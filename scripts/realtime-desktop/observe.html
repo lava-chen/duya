@@ -1,0 +1,19 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; media-src blob:">
+<title>Duya Live · 本地观察</title>
+<link rel="stylesheet" href="style.css">
+<script defer src="observe.js"></script>
+<main>
+  <header><p>DUYA / LIVE</p><h1>本地观察</h1></header>
+  <p>只预览随演示打开的测试窗口，不采集其他应用、桌面或声音。画面不会上传或保存。</p>
+  <label><input type="checkbox" id="consent"> 允许本次共享「Duya · 测试时钟」</label>
+  <div class="actions">
+    <button id="start" disabled>开始观察</button>
+    <button id="stop" disabled>停止</button>
+  </div>
+  <p id="status" role="status">等待授权</p>
+  <video id="preview" autoplay muted playsinline hidden></video>
+</main>
+</html>

@@ -1,0 +1,257 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Duya Live Benchmark B1 — Moving Targets</title>
+  <style>
+    html, body {
+      margin: 0;
+      padding: 0;
+      width: 100%;
+      height: 100%;
+      overflow: hidden;
+      background: #0f1117;
+      color: #e6edf3;
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      user-select: none;
+    }
+    canvas {
+      display: block;
+      width: 100vw;
+      height: 100vh;
+      cursor: crosshair;
+    }
+    #hud {
+      position: fixed;
+      top: 12px;
+      left: 12px;
+      padding: 10px 14px;
+      background: rgba(15, 17, 23, 0.85);
+      border: 1px solid #30363d;
+      border-radius: 6px;
+      font-size: 13px;
+      line-height: 1.5;
+      pointer-events: none;
+    }
+    #controls {
+      position: fixed;
+      top: 12px;
+      right: 12px;
+      display: flex;
+      gap: 8px;
+    }
+    button {
+      background: #21262d;
+      color: #e6edf3;
+      border: 1px solid #30363d;
+      border-radius: 6px;
+      padding: 6px 12px;
+      cursor: pointer;
+      font: inherit;
+      font-size: 12px;
+    }
+    button:hover { background: #30363d; }
+    #summary {
+      position: fixed;
+      bottom: 16px;
+      left: 16px;
+      right: 16px;
+      max-height: 36vh;
+      overflow: auto;
+      background: rgba(15, 17, 23, 0.95);
+      border: 1px solid #30363d;
+      border-radius: 6px;
+      padding: 12px;
+      font-size: 12px;
+      display: none;
+      white-space: pre-wrap;
+    }
+  </style>
+</head>
+<body>
+  <canvas id="arena"></canvas>
+  <div id="hud">Loading…</div>
+  <div id="controls">
+    <button id="restartBtn" type="button">Restart</button>
+    <button id="exportBtn" type="button">Export JSON</button>
+  </div>
+  <pre id="summary"></pre>
+
+  <script>
+    (() => {
+      const params = new URLSearchParams(window.location.search);
+      const seed = Number(params.get("seed") ?? 42) >>> 0;
+      const speedPxPerSec = Math.max(20, Number(params.get("speed") ?? 260));
+      const durationSec = Math.max(5, Number(params.get("duration") ?? 60));
+      const boxSize = 60;
+      const colors = ["#58a6ff", "#3fb950", "#f78166", "#d2a8ff", "#ffa657"];
+
+      function mulberry32(a) {
+        return function () {
+          let t = (a += 0x6d2b79f5);
+          t = Math.imul(t ^ (t >>> 15), t | 1);
+          t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+          return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+        };
+      }
+
+      const canvas = document.getElementById("arena");
+      const ctx = canvas.getContext("2d");
+      const hud = document.getElementById("hud");
+      const summaryEl = document.getElementById("summary");
+      const exportBtn = document.getElementById("exportBtn");
+      const restartBtn = document.getElementById("restartBtn");
+
+      let rng = mulberry32(seed);
+      let startTime = 0;
+      let lastFrameTime = 0;
+      let finished = false;
+      let hits = 0;
+      let misses = 0;
+      let events = [];
+      let target = null;
+
+      function resize() {
+        const dpr = window.devicePixelRatio || 1;
+        canvas.width = Math.floor(window.innerWidth * dpr);
+        canvas.height = Math.floor(window.innerHeight * dpr);
+        ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      }
+
+      function spawnTarget(nowMs) {
+        const maxX = Math.max(10, window.innerWidth - boxSize);
+        const maxY = Math.max(10, window.innerHeight - boxSize);
+        const angle = rng() * Math.PI * 2;
+        const color = colors[Math.floor(rng() * colors.length)];
+        target = {
+          x: rng() * maxX,
+          y: rng() * maxY,
+          vx: Math.cos(angle) * speedPxPerSec,
+          vy: Math.sin(angle) * speedPxPerSec,
+          color,
+          spawnedAtMs: nowMs,
+        };
+      }
+
+      function buildResult() {
+        const total = hits + misses;
+        return {
+          benchmark: "B1_moving_targets",
+          seed,
+          speed_px_per_sec: speedPxPerSec,
+          duration_sec: durationSec,
+          box_size_px: boxSize,
+          hits,
+          misses,
+          hit_rate: total > 0 ? Number((hits / total).toFixed(4)) : 0,
+          click_events: events,
+        };
+      }
+
+      function finishRun() {
+        finished = true;
+        const result = buildResult();
+        window.__DUYA_BENCHMARK_RESULT__ = result;
+        summaryEl.style.display = "block";
+        summaryEl.textContent = JSON.stringify(result, null, 2);
+      }
+
+      function resetRun() {
+        rng = mulberry32(seed);
+        hits = 0;
+        misses = 0;
+        events = [];
+        finished = false;
+        summaryEl.style.display = "none";
+        startTime = performance.now();
+        lastFrameTime = startTime;
+        window.__DUYA_BENCHMARK_RESULT__ = null;
+        spawnTarget(0);
+      }
+
+      function tick(now) {
+        const elapsedMs = now - startTime;
+        const dt = Math.min(0.05, (now - lastFrameTime) / 1000);
+        lastFrameTime = now;
+
+        if (!finished && elapsedMs >= durationSec * 1000) {
+          finishRun();
+        }
+
+        if (!finished && target) {
+          target.x += target.vx * dt;
+          target.y += target.vy * dt;
+          const maxX = Math.max(0, window.innerWidth - boxSize);
+          const maxY = Math.max(0, window.innerHeight - boxSize);
+          if (target.x <= 0) { target.x = 0; target.vx = Math.abs(target.vx); }
+          if (target.x >= maxX) { target.x = maxX; target.vx = -Math.abs(target.vx); }
+          if (target.y <= 0) { target.y = 0; target.vy = Math.abs(target.vy); }
+          if (target.y >= maxY) { target.y = maxY; target.vy = -Math.abs(target.vy); }
+        }
+
+        ctx.fillStyle = "#0f1117";
+        ctx.fillRect(0, 0, window.innerWidth, window.innerHeight);
+
+        if (target && !finished) {
+          ctx.fillStyle = target.color;
+          ctx.fillRect(target.x, target.y, boxSize, boxSize);
+        }
+
+        const remainingSec = Math.max(0, durationSec - elapsedMs / 1000).toFixed(1);
+        hud.textContent = `B1 Moving Targets | seed=${seed} | speed=${speedPxPerSec}px/s | t=${remainingSec}s | hits=${hits} | misses=${misses}`;
+        requestAnimationFrame(tick);
+      }
+
+      canvas.addEventListener("pointerdown", (ev) => {
+        if (finished || !target) return;
+        const nowMs = Number((performance.now() - startTime).toFixed(3));
+        const x = ev.clientX;
+        const y = ev.clientY;
+        const inside =
+          x >= target.x &&
+          x <= target.x + boxSize &&
+          y >= target.y &&
+          y <= target.y + boxSize;
+        if (inside) {
+          hits += 1;
+          events.push({
+            t_ms: nowMs,
+            hit: true,
+            click_xy: [Math.round(x), Math.round(y)],
+            target_xy: [Math.round(target.x), Math.round(target.y)],
+            reaction_ms: Number((nowMs - target.spawnedAtMs).toFixed(3)),
+          });
+          spawnTarget(nowMs);
+        } else {
+          misses += 1;
+          events.push({
+            t_ms: nowMs,
+            hit: false,
+            click_xy: [Math.round(x), Math.round(y)],
+            target_xy: [Math.round(target.x), Math.round(target.y)],
+          });
+        }
+      });
+
+      exportBtn.addEventListener("click", () => {
+        const data = JSON.stringify(buildResult(), null, 2);
+        const blob = new Blob([data], { type: "application/json" });
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement("a");
+        a.href = url;
+        a.download = `moving_targets_seed${seed}.json`;
+        a.click();
+        URL.revokeObjectURL(url);
+      });
+
+      restartBtn.addEventListener("click", resetRun);
+      window.addEventListener("resize", resize);
+
+      resize();
+      resetRun();
+      requestAnimationFrame(tick);
+    })();
+  </script>
+</body>
+</html>

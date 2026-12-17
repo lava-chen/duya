@@ -7,7 +7,7 @@ export type UiThemeMode = "light" | "dark";
 
 export type HostMenuAction =
   | "undo" | "redo" | "cut" | "copy" | "paste" | "selectAll"
-  | "zoomIn" | "zoomOut" | "resetZoom" | "closeWindow" | "about";
+  | "zoomIn" | "zoomOut" | "resetZoom" | "closeWindow" | "live" | "about";
 
 export interface HostBridge {
   readonly menu?: { readonly platform: string; run(action: HostMenuAction): Promise<void> };

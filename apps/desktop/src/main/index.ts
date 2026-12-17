@@ -7,6 +7,9 @@ import { installMenu } from "./menu";
 import { desktopRemoteMcp } from "./remote-mcp";
 import { openWindow } from "./window";
 
+// Secure custom schemes must be registered before Electron becomes ready.
+require("../../live/workbench.cjs").registerLive();
+
 const binary = process.env.DUYA_KERNEL_BIN?.trim() || (app.isPackaged
   ? join(process.resourcesPath, "bin", "duya-kerneld")
   : join(__dirname, "../../../kernel/target/debug/duya-kerneld"));

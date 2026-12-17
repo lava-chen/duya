@@ -22,6 +22,7 @@ directories:
 files:
   - package.json
   - dist-electron/main.cjs
+  - dist-electron/live/**/*
   - dist-electron/preload.cjs
   - dist-electron/coding-isolated.gz
   - dist-electron/reflect-worker.mjs

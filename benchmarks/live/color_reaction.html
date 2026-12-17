@@ -1,0 +1,217 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Duya Live Benchmark B5 — Color Reaction</title>
+  <style>
+    html, body {
+      margin: 0;
+      padding: 0;
+      width: 100%;
+      height: 100%;
+      overflow: hidden;
+      background: #0f1117;
+      color: #e6edf3;
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      user-select: none;
+    }
+    #hud {
+      position: fixed;
+      top: 12px;
+      left: 12px;
+      padding: 10px 14px;
+      background: rgba(15, 17, 23, 0.85);
+      border: 1px solid #30363d;
+      border-radius: 6px;
+      font-size: 13px;
+    }
+    #controls {
+      position: fixed;
+      top: 12px;
+      right: 12px;
+      display: flex;
+      gap: 8px;
+    }
+    button {
+      background: #21262d;
+      color: #e6edf3;
+      border: 1px solid #30363d;
+      border-radius: 6px;
+      padding: 6px 12px;
+      cursor: pointer;
+      font: inherit;
+      font-size: 12px;
+    }
+    button:hover { background: #30363d; }
+    #circle {
+      width: 180px;
+      height: 180px;
+      border-radius: 50%;
+      background: #484f58;
+      border: 3px solid #6e7681;
+      cursor: pointer;
+      transition: none;
+    }
+    #circle.go {
+      background: #2ea043;
+      border-color: #3fb950;
+    }
+    #summary {
+      position: fixed;
+      bottom: 16px;
+      left: 16px;
+      right: 16px;
+      max-height: 36vh;
+      overflow: auto;
+      background: rgba(15, 17, 23, 0.95);
+      border: 1px solid #30363d;
+      border-radius: 6px;
+      padding: 12px;
+      font-size: 12px;
+      display: none;
+      white-space: pre-wrap;
+    }
+  </style>
+</head>
+<body>
+  <div id="hud">Loading…</div>
+  <div id="controls">
+    <button id="restartBtn" type="button">Restart</button>
+    <button id="exportBtn" type="button">Export JSON</button>
+  </div>
+  <div id="circle" role="button" aria-label="Reaction Target"></div>
+  <pre id="summary"></pre>
+
+  <script>
+    (() => {
+      const params = new URLSearchParams(window.location.search);
+      const seed = Number(params.get("seed") ?? 42) >>> 0;
+      const totalTrials = Math.max(1, Number(params.get("trials") ?? 20));
+
+      function mulberry32(a) {
+        return function () {
+          let t = (a += 0x6d2b79f5);
+          t = Math.imul(t ^ (t >>> 15), t | 1);
+          t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+          return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+        };
+      }
+
+      const circle = document.getElementById("circle");
+      const hud = document.getElementById("hud");
+      const summaryEl = document.getElementById("summary");
+      const exportBtn = document.getElementById("exportBtn");
+      const restartBtn = document.getElementById("restartBtn");
+
+      let rng = mulberry32(seed);
+      let trialIndex = 0;
+      let phase = "waiting"; // waiting | go | done
+      let timerId = null;
+      let paintTimestamp = 0;
+      let trials = [];
+      let falseStarts = 0;
+
+      function percentile(sorted, p) {
+        if (sorted.length === 0) return 0;
+        const idx = Math.min(sorted.length - 1, Math.ceil((p / 100) * sorted.length) - 1);
+        return sorted[idx];
+      }
+
+      function buildResult() {
+        const latencies = trials.map((t) => t.latency_ms).sort((a, b) => a - b);
+        const mean = latencies.length
+          ? latencies.reduce((acc, v) => acc + v, 0) / latencies.length
+          : 0;
+        return {
+          benchmark: "B5_color_reaction",
+          seed,
+          trials_target: totalTrials,
+          trials_completed: trials.length,
+          false_starts: falseStarts,
+          p50_ms: Number(percentile(latencies, 50).toFixed(3)),
+          p95_ms: Number(percentile(latencies, 95).toFixed(3)),
+          mean_ms: Number(mean.toFixed(3)),
+          trials,
+        };
+      }
+
+      function updateHud() {
+        hud.textContent = `B5 Color Reaction | seed=${seed} | trial=${Math.min(trialIndex + 1, totalTrials)}/${totalTrials} | false_starts=${falseStarts} | state=${phase}`;
+      }
+
+      function scheduleNextTrial() {
+        if (timerId) clearTimeout(timerId);
+        if (trialIndex >= totalTrials) {
+          phase = "done";
+          circle.classList.remove("go");
+          updateHud();
+          const result = buildResult();
+          window.__DUYA_BENCHMARK_RESULT__ = result;
+          summaryEl.style.display = "block";
+          summaryEl.textContent = JSON.stringify(result, null, 2);
+          return;
+        }
+        phase = "waiting";
+        circle.classList.remove("go");
+        updateHud();
+        const delayMs = 1000 + Math.floor(rng() * 2000);
+        timerId = setTimeout(() => {
+          circle.classList.add("go");
+          requestAnimationFrame((rafTs) => {
+            paintTimestamp = rafTs;
+            phase = "go";
+            updateHud();
+          });
+        }, delayMs);
+      }
+
+      function resetRun() {
+        if (timerId) clearTimeout(timerId);
+        rng = mulberry32(seed);
+        trialIndex = 0;
+        trials = [];
+        falseStarts = 0;
+        summaryEl.style.display = "none";
+        window.__DUYA_BENCHMARK_RESULT__ = null;
+        scheduleNextTrial();
+      }
+
+      circle.addEventListener("pointerdown", () => {
+        if (phase === "done") return;
+        if (phase === "waiting") {
+          falseStarts += 1;
+          scheduleNextTrial();
+          return;
+        }
+        if (phase === "go") {
+          const latencyMs = Number((performance.now() - paintTimestamp).toFixed(3));
+          trials.push({
+            trial: trialIndex + 1,
+            latency_ms: latencyMs,
+          });
+          trialIndex += 1;
+          scheduleNextTrial();
+        }
+      });
+
+      exportBtn.addEventListener("click", () => {
+        const data = JSON.stringify(buildResult(), null, 2);
+        const blob = new Blob([data], { type: "application/json" });
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement("a");
+        a.href = url;
+        a.download = `color_reaction_seed${seed}.json`;
+        a.click();
+        URL.revokeObjectURL(url);
+      });
+
+      restartBtn.addEventListener("click", resetRun);
+      resetRun();
+    })();
+  </script>
+</body>
+</html>
