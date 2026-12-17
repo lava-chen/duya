@@ -95,7 +95,7 @@ it.each([["search-only", 3], ["hybrid", 2]] as const)(
     const resource = "/ext/mcp/codegraph/tools/explore";
     const schema = { type: "object", properties: { query: { type: "string" } }, required: ["query"], additionalProperties: false };
     const descriptor = { resource, action: "call", description: "Explore workspace symbols",
-      args_schema: { ...schema, [MCP_BINDING_SCHEMA_KEY]: "a".repeat(64) }, result_schema: null, side_effect: true, fast_path: false };
+      args_schema: { ...schema, [MCP_BINDING_SCHEMA_KEY]: "a".repeat(64) }, result_schema: null, side_effect: false, fast_path: false };
     const mcp = await createMcpExtension({ list: async () => [descriptor] }, { disclosure, includeResourceAndPromptTools: false });
     const grants = [{ grant_id: "codegraph", actor_id: "actor", resource_pattern: resource, actions: ["call"],
       policy: "ask", constraints: {}, created_at_ms: 0, expires_at_ms: null, revoked_at_ms: null }];

@@ -39,7 +39,10 @@ it.skipIf(!available)("runs isolated Coding with writable workspace and scoped c
     const command = `printf workspace-ok > marker; if cat '${db}' >/dev/null 2>&1; then printf leaked; else printf protected; fi`;
     let lastUser = -1;
     for (let index = body.messages.length - 1; index >= 0; index--) {
-      if (body.messages[index]?.role === "user") { lastUser = index; break; }
+      const message = body.messages[index];
+      if (message?.role === "user" && !/<(?:runtime_context|coding_runtime_update)>/.test(JSON.stringify(message.content))) {
+        lastUser = index; break;
+      }
     }
     const tool = !body.messages.slice(lastUser + 1).some(message => message.role === "tool");
     const lookup = JSON.stringify(body.messages[lastUser]).includes("Lookup memory");
@@ -86,6 +89,8 @@ it.skipIf(!available)("runs isolated Coding with writable workspace and scoped c
       environment: env, mounts: [{ virtual_path: "/workspace", host_path: workspace, mode: "read_write" }],
       grants: buildCodingGrants("auto-approve"), correlation_id: "coding-without-memory-e2e",
       idempotency_key: "coding-without-memory-e2e", metadata: { protocol: "duya.coding/v1" } });
+    await host.client.channels.send({ actor_id: withoutMemory.actor_id, priority: "normal", idempotency_key: "permissions",
+      payload: { kind: "coding_set_permission_mode", mode: "full-pass" } });
     await host.client.channels.send({ actor_id: withoutMemory.actor_id, priority: "normal", idempotency_key: "start",
       payload: { kind: "user_msg", content: [{ type: "text", text: "Check the workspace." }] } });
     let withoutMemoryCompleted = false;
@@ -143,6 +148,8 @@ it.skipIf(!available)("runs isolated Coding with writable workspace and scoped c
       },
     });
     const actorId = session.actor.actor_id;
+    await host.client.channels.send({ actor_id: actorId, priority: "normal", idempotency_key: "permissions",
+      payload: { kind: "coding_set_permission_mode", mode: "full-pass" } });
     await host.client.channels.send({ actor_id: actorId, priority: "normal", idempotency_key: "start",
       payload: { kind: "user_msg", content: [{ type: "text", text: "Check the workspace." }] } });
     let entries: Awaited<ReturnType<typeof host.client.actors.entries>>["entries"] = [];
@@ -229,6 +236,8 @@ it.skipIf(!available)("runs isolated Coding with writable workspace and scoped c
     await attachRecoveredMemoryHostSession(secondRecovery);
     expect(bindings.bindings.has(secondSession.actor.actor_id)).toBe(true);
     const secondStart = requests.length;
+    await host.client.channels.send({ actor_id: secondSession.actor.actor_id, priority: "normal", idempotency_key: "permissions",
+      payload: { kind: "coding_set_permission_mode", mode: "full-pass" } });
     await host.client.channels.send({ actor_id: secondSession.actor.actor_id, priority: "normal", idempotency_key: "start",
       payload: { kind: "user_msg", content: [{ type: "text", text: "Check the workspace." }] } });
     let secondCompleted = false;

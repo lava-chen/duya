@@ -130,6 +130,18 @@ describe.skipIf(!kerneldExists)("Stage 1 Cross-Process E2E", () => {
             usage: { prompt_tokens: 100, completion_tokens: 20 },
           });
         } else if (toolCount === 1) {
+          sendChunk({ choices: [{ delta: { tool_calls: [{
+            index: 0, id: "call_read",
+            function: { name: "read", arguments: JSON.stringify({ path: "/workspace/hello.txt" }) },
+          }] } }] });
+          sendChunk({ choices: [{ finish_reason: "tool_calls", delta: {} }] });
+        } else if (toolCount === 2) {
+          const receipt = messageText(messages.findLast(message => message.role === "tool"));
+          const version = /text-v1:[0-9a-f]{64}/u.exec(receipt)?.[0];
+          if (!version) {
+            res.end();
+            return;
+          }
           sendChunk({
             choices: [
               {
@@ -142,6 +154,7 @@ describe.skipIf(!kerneldExists)("Stage 1 Cross-Process E2E", () => {
                         name: "edit",
                         arguments: JSON.stringify({
                           path: "/workspace/hello.txt",
+                          version,
                           oldText: "world",
                           newText: "duya",
                         }),
@@ -398,7 +411,7 @@ describe.skipIf(!kerneldExists)("Stage 1 Cross-Process E2E", () => {
       const healthAfterHost2 = await host1.client.health();
       expect(healthAfterHost2.mounted_providers).toBeGreaterThanOrEqual(1);
 
-      // Gate 3: SIGKILL mid-model-call -> Kernel respawns -> reconciles EFFECT_UNKNOWN -> finishes turn!
+      // Gate 3: SIGKILL mid-model-call -> Kernel respawns -> preserves the unknown request without replay; an explicit new turn recovers
       await session.send({
         kind: "user_msg",
         content: [{ type: "text", text: "crash_recovery" }],
@@ -415,17 +428,19 @@ describe.skipIf(!kerneldExists)("Stage 1 Cross-Process E2E", () => {
       expect(Number.isInteger(harnessPid) && harnessPid > 0).toBe(true);
       process.kill(harnessPid, "SIGKILL");
 
-      const recoveredTurn = await waitFor(() => {
-        const snap = session.store.getSnapshot();
-        return snap.entries.find((e) => {
-          if (e.kind !== "conversation.assistant_turn") return false;
-          const d = e.data as Extract<CodingStateEntryData, { kind: "conversation.assistant_turn" }>;
-          return d.content.some(
-            (b) => b.type === "text" && b.text.includes("Recovered cleanly!"),
-          );
-        });
-      }, "crash recovery turn", 20_000);
-      expect(recoveredTurn).toBeDefined();
+      await waitFor(() => session.store.getSnapshot().entries.some(e =>
+        e.kind === "common.system_note" &&
+        (e.data as { detail?: { code?: string } } | null)?.detail?.code === "EFFECT_UNKNOWN"
+      ), "unknown model outcome recorded after restart", 20_000);
+      expect(session.store.getSnapshot().entries.some(e =>
+        e.kind === "conversation.assistant_turn" && JSON.stringify(e.data).includes("Recovered cleanly!")
+      )).toBe(false);
+
+      // A fresh user message can wake the same session without resending the lost request.
+      await session.send({ kind: "user_msg", content: [{ type: "text", text: "follow_up_after_park" }] });
+      await waitFor(() => session.store.getSnapshot().entries.filter(e =>
+        e.kind === "conversation.assistant_turn" && JSON.stringify(e.data).includes("Woke with full context!")
+      ).length === 2, "explicit new turn after restart");
       expect(fs.readFileSync(path.join(workspaceDir, "crash.txt"), "utf8")).toBe(
         "persisted-before-kill",
       );

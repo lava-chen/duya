@@ -242,7 +242,7 @@ describe.skipIf(!kerneldExists)("Full Coding Agent <-> duya-kerneld <-> @duya/mc
         expect(trap.action).toBe("call");
         expect(seenToolDefinitions).toHaveLength(2);
         expect(seenToolDefinitions[0]).toContain("call_capability");
-        expect(seenToolDefinitions[0]).not.toContain("mcp__tracker__issue_create");
+        expect(seenToolDefinitions[0]).toContain("mcp__tracker__issue_create"); // Hybrid discloses a small namespace, but still traps before issuing the call.
         expect(seenToolDefinitions[1]).toBe(seenToolDefinitions[0]);
         expect(calledTools).toHaveLength(0);
 

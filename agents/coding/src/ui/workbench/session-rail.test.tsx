@@ -151,8 +151,8 @@ it("keeps compact review controls separate from the Changes disclosure and copie
     const changes = container.querySelector<HTMLDetailsElement>('details[data-session-tail-section="changes"]')!;
     changes.open = true;
     const changedFiles = await screen.findByRole("button", { name: /Review changed files/ });
-    expect(changedFiles.querySelector(".lucide-file-diff")).toBeTruthy();
-    fireEvent.click(await screen.findByRole("button", { name: "Open changes", exact: true }));
+    expect(changedFiles.querySelector(".lucide-square-diff")).toBeTruthy();
+    fireEvent.click(changedFiles);
     expect(openChanges).toHaveBeenCalledOnce();
     expect(changes.open).toBe(true);
   } finally {

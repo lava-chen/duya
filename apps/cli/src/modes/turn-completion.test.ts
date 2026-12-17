@@ -8,15 +8,15 @@ const codec = { encodeInput: encodeCodingInput, turnCompletion: readTurnCompleti
 it.each(["print", "json"] as const)("%s waits for the submitted turn, not a parked actor or another turn", async mode => {
   const output = vi.spyOn(process.stdout, "write").mockImplementation(() => true);
   const errors = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
-  let listener = () => {};
-  const snapshot = { entries: [] as unknown[], pendingTraps: [] as Array<{ actor_id: string; trap_id: string; resource: string; action: string }>, ephemeralByCallId: {} };
+  let listener: (() => void) | undefined;
+  const snapshot = { protocol: "duya.coding/v1", entries: [] as unknown[], pendingTraps: [] as Array<{ actor_id: string; trap_id: string; resource: string; action: string }>, ephemeralByCallId: {} };
   const session = {
     actorId: "a",
     store: { getSnapshot: () => snapshot, subscribe: (fn: () => void) => { listener = fn; return () => {}; } },
     send: async () => ({ seq: 7, actor_woken: true }), close: async () => {},
   };
   const host = { sessions: { openSession: async () => session } };
-  const options = { host, codec, cwd: "/tmp", actorId: "a", grants: [], prompt: "go" } as never;
+  const options = { host, codecs: new Map([[snapshot.protocol, codec]]), cwd: "/tmp", actorId: "a", grants: [], prompt: "go" } as never;
   let finished = false;
   try {
     const task = (mode === "print" ? runPrintMode(options) : runJsonMode(options)).then(() => { finished = true; });
@@ -30,8 +30,8 @@ it.each(["print", "json"] as const)("%s waits for the submitted turn, not a park
     push(3, { kind: "coding.turn_state", turnId: "other", status: "completed" });
     push(4, { kind: "conversation.assistant_turn", turnId: "other", stopReason: "end_turn", content: [] });
     snapshot.pendingTraps.push({ actor_id: "child", trap_id: "trap", resource: "/fs", action: "write" });
-    listener();
-    listener();
+    listener!();
+    listener!();
     await Promise.resolve();
     expect(finished).toBe(false);
     if (mode === "print") expect(errors.mock.calls.filter(([line]) => String(line).includes("Approval required"))).toHaveLength(1);
@@ -39,7 +39,7 @@ it.each(["print", "json"] as const)("%s waits for the submitted turn, not a park
     snapshot.pendingTraps.length = 0;
     push(5, { kind: "coding.turn_state", turnId: "ours", status: "completed" });
     push(6, { kind: "conversation.assistant_turn", turnId: "ours", stopReason: "end_turn", content: [{ type: "text", text: "done" }] });
-    listener();
+    listener!();
     await task;
     expect(finished).toBe(true);
   } finally { output.mockRestore(); errors.mockRestore(); }
