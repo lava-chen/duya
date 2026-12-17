@@ -28,7 +28,7 @@ function weightUrl(recipe: ModelRecipeV1): URL {
 }
 
 function allowedBlobHost(host: string): boolean {
-  return host === "huggingface.co" || host === "hf.co" || host === "cas-bridge.xethub.hf.co"
+  return host === "huggingface.co" || host === "hf.co" || host === "cas-bridge.xethub.hf.co" || host === "us.aws.cdn.hf.co"
     || /^cdn-lfs(?:-[a-z0-9]+)*\.huggingface\.co$/.test(host)
     || /^cdn-lfs(?:-[a-z0-9]+)*\.hf\.co$/.test(host);
 }

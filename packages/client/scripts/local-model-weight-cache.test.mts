@@ -70,3 +70,18 @@ test("rejects an unexpected redirect before contacting that origin", async t => 
   assert.equal(calls, 1);
   assert.deepEqual(await readdir(root), []);
 });
+
+test("follows the observed Hugging Face regional CDN without credentials", async t => {
+  const root = await mkdtemp(join(tmpdir(), "duya-test-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const hosts: string[] = [];
+  await cacheModelWeights(root, recipe, {}, async (url, options) => {
+    assert.equal(options?.credentials, "omit");
+    assert.equal(options?.redirect, "manual");
+    hosts.push(new URL(String(url)).hostname);
+    return hosts.length === 1
+      ? new Response(null, { status: 302, headers: { location: "https://us.aws.cdn.hf.co/test" } })
+      : new Response(payload);
+  });
+  assert.deepEqual(hosts, ["huggingface.co", "us.aws.cdn.hf.co"]);
+});
