@@ -66,6 +66,8 @@ describe("OpenAI Decisions", () => {
     { ...answer, probabilities: [{ value: "technical", probability: 1 }, { value: "technical", probability: 0 }] },
     { ...answer, probabilities: [{ value: "technical", probability: "0.95" }, { value: "unknown", probability: 0.05 }] },
     { ...answer, probabilities: [{ value: "technical", probability: 1 }] },
+    { ...answer, probabilities: [{ value: "technical", probability: 0.8 }, { value: "unknown", probability: 0.4 }] },
+    { ...answer, probabilities: [{ value: "technical", probability: 0.62 }, { value: "unknown", probability: 0.24 }] },
   ])("returns unknown for invalid selection and malformed probabilities", async (bad) => {
     const fetch = vi.fn<typeof globalThis.fetch>().mockResolvedValue(wire(bad));
     await expect(decideOpenAI(request, { apiKey: key, fetch })).resolves.toEqual({ type: "unknown", reason: "invalid_response" });

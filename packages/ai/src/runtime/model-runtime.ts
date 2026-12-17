@@ -18,9 +18,10 @@ import {
   type RefreshCatalogResult,
 } from "../catalog/resolver.js";
 import { AIError } from "../core/errors.js";
-import { decideOpenAI } from "../providers/openai/decision.js";
-import type { DecisionResult } from "../inference/decision/protocol.js";
-import type { OpenAIDecisionRequest as DecisionRequest } from "../providers/openai/decision-types.js";
+import type { DecisionRequest, DecisionResult } from "../inference/decision/protocol.js";
+import { DecisionBatch, type DecisionFeatures } from "../inference/decision/batch.js";
+import { awaitLease } from "./lease.js";
+import { prepareDecisionBatch } from "../inference/decision/validate-batch.js";
 import type { RealtimeAdapter, RealtimeSession } from "../inference/realtime/protocol.js";
 import type {
   ApiFamily,
@@ -398,16 +399,55 @@ export class ModelRuntime {
   /** A bounded observation, not authority to authorize or execute an action. */
   async decide(
     profile: ModelProfile,
-    request: Omit<DecisionRequest, "model">,
+    request: DecisionRequest,
     opts: { signal?: AbortSignal; fetch?: typeof fetch } = {},
   ): Promise<DecisionResult> {
     opts.signal?.throwIfAborted();
-    if (profile.providerId !== "openai" || !this.providers.has("openai") ||
-        profile.modelId !== "gpt-6-luna" || profile.baseUrlOverride !== undefined) {
-      throw new AIError("invalid_request", "Decisions requires a first-party OpenAI gpt-6-luna profile");
+    const pinned = { ...profile };
+    const single = this.providers.get(pinned.providerId)?.decision?.single;
+    if (pinned.baseUrlOverride !== undefined || !single?.supportsModel(pinned.modelId)) {
+      throw new AIError("invalid_request", "This model profile does not support first-party single-question Decisions");
     }
-    const apiKey = await this.firstPartyApiKey(profile, opts.signal);
-    return decideOpenAI({ ...request, model: "gpt-6-luna" }, { ...opts, apiKey });
+    const apiKey = await this.firstPartyApiKey(pinned, opts.signal);
+    return single.decide(pinned.modelId, request, { ...opts, apiKey });
+  }
+
+  decisionBatchFeatures(profile: ModelProfile): DecisionFeatures | undefined {
+    return profile.baseUrlOverride === undefined && profile.providerOptions === undefined
+      ? this.providers.get(profile.providerId)?.decision?.batch?.features(profile.modelId)
+      : undefined;
+  }
+
+  /** Host composition: batch calls always resolve an explicitly authorized v2 route. */
+  registerDecisionBatchRoute(profile: ModelProfile, route: ProviderRoute, options: { fetch?: typeof fetch } = {}): void {
+    const provider = this.providers.get(profile.providerId)?.decision;
+    const batch = provider?.batch;
+    const features = this.decisionBatchFeatures(profile);
+    if (!batch || !features || route.capabilityId !== DecisionBatch.id || route.endpoint !== provider?.endpoint
+      || route.profileId !== profile.id || route.accountId !== profile.accountId
+      || route.model.providerId !== profile.providerId || route.model.modelId !== profile.modelId) {
+      throw new AIError("invalid_request", "Decision batch profile does not match the registered route");
+    }
+    const pinned = { ...profile };
+    const fetchImpl = options.fetch;
+    this.capabilities.register(DecisionBatch, route, ({ lease }) => ({
+      features,
+      decideBatch: async (request, callOptions) => {
+        if (callOptions?.extension !== undefined || callOptions?.previousState !== undefined) {
+          throw new AIError("invalid_request", "Provider extensions and previous state are unsupported");
+        }
+        const signal = callOptions?.signal ? AbortSignal.any([lease.signal, callOptions.signal]) : lease.signal;
+        signal.throwIfAborted();
+        const copy = prepareDecisionBatch(request, features);
+        const result = await awaitLease(signal, async () => {
+          const apiKey = await this.firstPartyApiKey(pinned, signal);
+          return batch.decide(pinned.modelId, copy, { apiKey, fetch: fetchImpl, signal });
+        });
+        signal.throwIfAborted();
+        if (result.usage) lease.reportUsage?.(result.usage.measurements);
+        return result;
+      },
+    }));
   }
 
   private async firstPartyApiKey(profile: ModelProfile, signal?: AbortSignal): Promise<string> {

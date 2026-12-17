@@ -19,6 +19,11 @@ import {
 } from "../catalog/discovery.js";
 import { createGeminiLiveAdapter } from "./google/realtime.js";
 import { createOpenAIRealtimeAdapter } from "./openai/realtime.js";
+import { decideOpenAI, OPENAI_DECISION_ENDPOINT, OPENAI_DECISION_MODEL } from "./openai/decision.js";
+import { decideOpenAIBatch, openAIDecisionBatchFeatures } from "./openai/decision-batch.js";
+import { decideOpenRouter, openRouterDecisionFeatures, OPENROUTER_DECISION_ENDPOINT } from "./openrouter/decision.js";
+import type { DecisionProviderDefinition } from "./shared/decision-provider.js";
+
 import type { OAuthStrategy } from "../auth/types.js";
 import type { RealtimeAdapter } from "../inference/realtime/protocol.js";
 import type { ApiFamily, ModelCompleteRequest } from "../core/schema.js";
@@ -35,6 +40,7 @@ export interface ProviderDefinition {
   baseUrl: string;
   oauth?: OAuthStrategy;
   realtime?: RealtimeProviderDefinition;
+  decision?: DecisionProviderDefinition;
   buildHeaders?(token: string, authType?: "api_key" | "oauth"): Record<string, string | null>;
   transformBody?(body: Record<string, unknown>, request: ModelCompleteRequest): Record<string, unknown>;
   discoverModels?(ctx: DiscoverModelsContext): Promise<DiscoverModelsResult>;
@@ -194,6 +200,14 @@ export const builtinProviders: readonly ProviderDefinition[] = [
     baseUrl: "https://api.openai.com/v1",
     oauth: openAIChatGPTOAuth(),
     discoverModels: discoverOpenAiModels,
+    decision: {
+      endpoint: OPENAI_DECISION_ENDPOINT,
+      batch: { features: openAIDecisionBatchFeatures, decide: decideOpenAIBatch },
+      single: {
+        supportsModel: modelId => modelId === OPENAI_DECISION_MODEL,
+        decide: (_modelId, request, options) => decideOpenAI({ ...request, model: OPENAI_DECISION_MODEL }, options),
+      },
+    },
     realtime: {
       supportsModel: (modelId) => modelId === "gpt-realtime-2.1",
       createAdapter: (apiKey) => createOpenAIRealtimeAdapter({ apiKey }),
@@ -237,6 +251,10 @@ export const builtinProviders: readonly ProviderDefinition[] = [
     baseUrl: "https://openrouter.ai/api/v1",
     oauth: openRouterOAuth(),
     discoverModels: discoverOpenRouterModels,
+    decision: {
+      endpoint: OPENROUTER_DECISION_ENDPOINT,
+      batch: { features: openRouterDecisionFeatures, decide: decideOpenRouter },
+    },
   },
   {
     id: "qwen-token-plan",

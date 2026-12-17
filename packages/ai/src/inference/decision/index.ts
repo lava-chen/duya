@@ -11,3 +11,5 @@ export interface DecisionService<ProviderOptions = never> {
 }
 
 export const Decision = defineCapability<DecisionService>("duya.decision@1");
+
+export * from "./batch.js";
