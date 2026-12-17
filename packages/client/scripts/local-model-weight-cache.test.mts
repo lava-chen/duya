@@ -57,3 +57,16 @@ test("cancelling from a progress notification does not publish the payload", asy
     { signal: abort.signal, onProgress() { abort.abort(); } }, async () => new Response(payload)), { name: "AbortError" });
   assert.deepEqual(await readdir(root), []);
 });
+
+test("rejects an unexpected redirect before contacting that origin", async t => {
+  const root = await mkdtemp(join(tmpdir(), "duya-test-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  let calls = 0;
+  await assert.rejects(() => cacheModelWeights(root, recipe, {}, async (_url, options) => {
+    calls += 1;
+    assert.equal(options?.redirect, "manual");
+    return new Response(null, { status: 302, headers: { location: "http://127.0.0.1:8000/secret" } });
+  }), /outside the allowed/);
+  assert.equal(calls, 1);
+  assert.deepEqual(await readdir(root), []);
+});

@@ -27,6 +27,29 @@ function weightUrl(recipe: ModelRecipeV1): URL {
   return new URL(`https://huggingface.co/${recipe.source.repository}/resolve/${recipe.source.revision}/${path.join("/")}`);
 }
 
+function allowedBlobHost(host: string): boolean {
+  return host === "huggingface.co" || host === "hf.co" || host === "cas-bridge.xethub.hf.co"
+    || /^cdn-lfs(?:-[a-z0-9]+)*\.huggingface\.co$/.test(host)
+    || /^cdn-lfs(?:-[a-z0-9]+)*\.hf\.co$/.test(host);
+}
+
+async function fetchBlob(url: URL, fetchImpl: typeof fetch, signal?: AbortSignal): Promise<Response> {
+  for (let hop = 0; hop <= 4; hop++) {
+    if (url.protocol !== "https:" || url.port || url.username || url.password || !allowedBlobHost(url.hostname)) {
+      // Avoid putting a signed CDN URL in an error or log.
+      throw new Error("Model download redirected outside the allowed Hugging Face HTTPS origins");
+    }
+    const response = await fetchImpl(url, { signal, credentials: "omit", redirect: "manual" });
+    if (![301, 302, 303, 307, 308].includes(response.status)) return response;
+    const location = response.headers.get("location");
+    await response.body?.cancel();
+    if (!location || hop === 4) break;
+    try { url = new URL(location, url); }
+    catch { throw new Error("Invalid model download redirect"); }
+  }
+  throw new Error("Model download redirect did not resolve");
+}
+
 async function verify(file: string, expectedBytes: number, expectedSha256: string, signal?: AbortSignal): Promise<boolean> {
   signal?.throwIfAborted();
   const info = await lstat(file).catch((error: NodeJS.ErrnoException) => {
@@ -59,7 +82,7 @@ export async function cacheModelWeights(
   try {
     const partial = join(working, "weights.gguf");
     // Hugging Face may redirect immutable blobs to its HTTPS CDN. Never attach auth.
-    const response = await fetchImpl(url, { signal, credentials: "omit" });
+    const response = await fetchBlob(url, fetchImpl, signal);
     if (!response.ok || response.status !== 200 || !response.body || (response.url && !response.url.startsWith("https://"))) {
       await response.body?.cancel();
       throw new Error(`Model download failed (HTTP ${response.status})`);
