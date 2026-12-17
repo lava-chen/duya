@@ -15,6 +15,21 @@
     font-size: .78rem;
   }
 
+  .launchNotice {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: flex-start;
+    gap: var(--duya-space-3);
+    margin-block-end: var(--duya-space-2);
+    padding: var(--duya-space-3);
+    border: 1px solid var(--duya-border-subtle);
+    border-radius: var(--duya-radius-item);
+    background: var(--duya-bg-surface);
+    font-size: var(--duya-type-control-size);
+  }
+  .launchNotice > div { flex: 1 1 17rem; min-inline-size: 0; overflow-wrap: anywhere; }
+  .launchNotice p { margin: var(--duya-space-1) 0 0; color: var(--duya-text-secondary); }
+
   .isolationOptions { display: grid; gap: var(--duya-space-3); font-size: .8125rem; }
   .isolationOptions label { display: grid; gap: var(--duya-space-1); }
   .isolationOptions p { margin: 0; color: var(--duya-text-secondary); }

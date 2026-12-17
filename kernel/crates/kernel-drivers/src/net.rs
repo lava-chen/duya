@@ -315,6 +315,7 @@ mod tests {
             call_id: "c1".into(),
             mounts: vec![],
             stream: false,
+            side_effect: false,
             timeout_ms: Some(5000),
             cancel: CancellationToken::new(),
             delta_tx: None,

@@ -1,0 +1,103 @@
+{
+  "schemaVersion": 1,
+  "id": "builtin:duya-live",
+  "version": "0.1.0",
+  "name": "Live",
+  "description": "OS-agnostic desktop automation and visual computer-use harness",
+  "agent": {
+    "name": "live",
+    "harnessName": "duya-live",
+    "version": "0.1.0",
+    "description": "Event-driven desktop automation harness backed by /ext/desktop/* provider",
+    "trustTier": "in-process-trusted",
+    "entrypoint": {
+      "program": "node",
+      "args": ["./dist/engine/index.js"]
+    },
+    "protocol": {
+      "id": "duya.live/v1",
+      "traits": [
+        "duya.conversation/v1",
+        "duya.interaction/v1"
+      ]
+    },
+    "requires": {
+      "models": ["*"],
+      "resources": [
+        {
+          "resource": "/ext/desktop/observe",
+          "actions": ["snapshot", "capabilities"],
+          "policy": "allow",
+          "reason": "Observe desktop state, display geometry, and UI tree"
+        },
+        {
+          "resource": "/ext/desktop/session",
+          "actions": ["acquire", "renew", "release"],
+          "policy": "allow",
+          "reason": "Acquire and release exclusive provider-enforced desktop control sessions"
+        },
+        {
+          "resource": "/ext/desktop/hud",
+          "actions": ["update", "clear"],
+          "policy": "allow",
+          "reason": "Render or clear desktop HUD Ink overlays during an authorized Live session"
+        },
+        {
+          "resource": "/ext/desktop/semantic",
+          "actions": ["execute"],
+          "policy": "allow",
+          "reason": "Perform scoped, verified semantic UI interactions"
+        },
+        {
+          "resource": "/ext/desktop/motor",
+          "actions": ["run"],
+          "policy": "allow",
+          "reason": "Run bounded micro-motor GUI tasks inside session scope"
+        },
+        {
+          "resource": "/ext/desktop/sensitive",
+          "actions": ["execute"],
+          "policy": "ask",
+          "reason": "Require human trap approval before sensitive or unverified desktop mutations"
+        },
+        {
+          "resource": "/actors",
+          "actions": ["list", "wait", "cancel", "send"],
+          "reason": "Delegate coding subtasks to the Coding Harness when appropriate"
+        }
+      ]
+    }
+  },
+  "contracts": {
+    "provides": [
+      {
+        "kind": "harness",
+        "id": "duya.harness.live/v1",
+        "harnessName": "duya-live",
+        "priority": 100,
+        "trustTier": "in-process-trusted"
+      }
+    ],
+    "consumes": [
+      {
+        "slot": "coding_worker",
+        "capability": "duya.harness.worker/v1",
+        "preferredPlugins": ["builtin:duya-coding"],
+        "optional": true,
+        "authority": {
+          "maxSpawnDepth": 2
+        }
+      }
+    ]
+  },
+  "contributes": {
+    "providers": [
+      {
+        "resource": "/ext/desktop/",
+        "command": "duya-live-desktopd",
+        "args": ["--backend", "auto"],
+        "trustTier": "kernel-provider"
+      }
+    ]
+  }
+}

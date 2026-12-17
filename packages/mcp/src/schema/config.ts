@@ -18,6 +18,8 @@ export type McpStartupPolicy = "eager" | "on-demand";
 
 export interface McpStdioTransportConfig {
   type: "stdio";
+  /** Explicitly authorize one workspace for a Host-supported isolated MCP adapter. */
+  workspaceIsolation?: { root: string };
   command: string;
   args?: string[];
   cwd?: string;
@@ -162,6 +164,7 @@ export function computeServerTrustFingerprint(
       command: transport.command,
       args: transport.args ?? [],
       cwd: transport.cwd ?? null,
+      workspaceIsolation: transport.workspaceIsolation ?? null,
     });
   }
   if (transport.type === "streamable-http") {

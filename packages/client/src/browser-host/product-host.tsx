@@ -284,8 +284,11 @@ export function ProductHost({ connect, bridge, modelCatalog, skillManager, remot
     },
     // Plug-in views manage models through the host, never by reaching into the Kernel client.
     config: modelConfig,
+    refreshLocalConnection: target === "desktop" && !request.external ? address => {
+      if (address !== connection.address) setTimeout(() => setRequest(previous => previous.external ? previous : { restart: false }), 0);
+    } : undefined,
     pluginService: !request.external && route && pluginService ? (operation, payload) => pluginService(route, operation, payload) : undefined,
-  } : undefined, [connection, sessionHost, locale, resolvedTheme, bridge, modelConfig, sidebarHost, contractPlan, workbench.views, startDraft, route, request.external, pluginService]);
+  } : undefined, [connection, sessionHost, locale, resolvedTheme, bridge, modelConfig, sidebarHost, contractPlan, workbench.views, startDraft, route, request.external, pluginService, target]);
 
   const pluginId = plugins.find(item => item.id === route && isLaunchable(item))?.id;
   const currentHarness = plugins.find(item => item.id === route && isWorkbenchHarness(item))?.id;

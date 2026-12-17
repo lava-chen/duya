@@ -1,4 +1,7 @@
-import React, { useState } from "react";
+import React, { useRef, useState } from "react";
+import { Button } from "@duya/ui/primitives";
+import { useUiLocale } from "../../workbench/runtime/locale";
+import styles from "../../question-card.module.css";
 import {
   INTERACTION_TRAIT_ID,
   type PendingInteraction,
@@ -13,6 +16,27 @@ function GenericInteractionPrompt({
   ctx: UiRenderContext;
 }) {
   const [answer, setAnswer] = useState("");
+  const [pending, setPending] = useState(false);
+  const [finished, setFinished] = useState(false);
+  const [failed, setFailed] = useState(false);
+  const busy = useRef(false);
+  const zh = useUiLocale().toLowerCase().startsWith("zh");
+  async function respond(cancelled: boolean) {
+    if (busy.current || finished || !ctx.respondInteraction || (!cancelled && !answer.trim())) return;
+    busy.current = true;
+    setPending(true);
+    setFailed(false);
+    try {
+      if (cancelled) await ctx.respondInteraction(req.id, null, true);
+      else await ctx.respondInteraction(req.id, answer);
+      setFinished(true);
+    } catch {
+      setFailed(true);
+    } finally {
+      busy.current = false;
+      setPending(false);
+    }
+  }
   const payloadObj =
     req.payload && typeof req.payload === "object" && !Array.isArray(req.payload)
       ? (req.payload as Record<string, unknown>)
@@ -24,43 +48,22 @@ function GenericInteractionPrompt({
         ? payloadObj.question
         : req.uiKind;
 
+  if (finished) return null;
+  const disabled = pending || !ctx.respondInteraction;
   return (
-    <form
-      data-duya-interaction={req.uiKind}
-      className="space-y-2 rounded-xl border border-[var(--border-strong)] bg-[var(--panel-surface)] p-3 text-xs text-[var(--text)]"
-      onSubmit={(event) => {
-        event.preventDefault();
-        if (!answer.trim()) return;
-        void ctx.respondInteraction?.(req.id, answer);
-      }}
-    >
-      <div className="flex items-center justify-between gap-2">
-        <span className="font-medium text-[var(--text)]">{prompt}</span>
-        <span className="font-mono text-[10px] text-[var(--muted)]">{req.uiKind}</span>
-      </div>
-      <div className="flex items-center gap-2">
-        <input
-          type="text"
-          value={answer}
-          onChange={(e) => setAnswer(e.target.value)}
-          aria-label={prompt}
-          placeholder="Type response…"
-          className="min-w-0 flex-1 rounded-lg border border-[var(--border)] bg-[var(--main-bg)] px-2.5 py-1.5 text-xs text-[var(--text)] outline-none focus:border-[var(--accent)]"
-        />
-        <button
-          type="submit"
-          className="rounded-lg bg-[var(--accent)] px-3 py-1.5 font-medium text-white disabled:opacity-50"
-          disabled={!answer.trim()}
-        >
-          Submit
-        </button>
-        <button
-          type="button"
-          onClick={() => void ctx.respondInteraction?.(req.id, null, true)}
-          className="rounded-lg border border-[var(--border)] bg-[var(--surface)] px-2.5 py-1.5 text-[var(--muted)] hover:text-[var(--text)]"
-        >
-          Cancel
-        </button>
+    <form data-duya-interaction={req.uiKind} className={styles.form} onSubmit={event => {
+      event.preventDefault();
+      void respond(false);
+    }}>
+      <strong>{prompt}</strong>
+      <input type="text" value={answer} onChange={event => setAnswer(event.target.value)} disabled={disabled}
+        aria-label={prompt} placeholder={zh ? "输入答案…" : "Type your answer…"} className={styles.answer} />
+      {failed && <p role="alert" className={styles.error}>{zh ? "未能提交，请重试。" : "Could not submit. Try again."}</p>}
+      <div className={styles.actions}>
+        <Button type="button" onClick={() => void respond(true)} disabled={disabled}>{zh ? "跳过" : "Skip"}</Button>
+        <Button type="submit" className={styles.primary} disabled={disabled || !answer.trim()}>
+          {pending ? (zh ? "提交中…" : "Submitting…") : (zh ? "提交" : "Submit")}
+        </Button>
       </div>
     </form>
   );

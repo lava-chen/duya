@@ -8,6 +8,23 @@ import { compilePublished } from "./published.mts";
 import { reflect } from "./reflection.mts";
 import { MemoryStore } from "./store.mts";
 
+it("builds recent change previews from approved versions and redacts revoked notes in the timeline", () => {
+  const dir = mkdtempSync(join(tmpdir(), "memory-overview-"));
+  const store = new MemoryStore(join(dir, "test.sqlite"), "test");
+  try {
+    expect(store.publishedOverview()).toEqual({ version: 0, revocations: 0, changes: [] });
+    store.setRule("private.note", "do not surface after revocation");
+    store.setRule("testing", "previous");
+    const head = store.setRule("testing", "current").version_id;
+    store.revokeEntry(logicalId("private.note"));
+    expect(store.publishedOverview()).toMatchObject({ version: head, revocations: 1, changes: [
+      { kind: "updated", version: head, key: "testing", path: "rules.md", value: "current", previous: "previous" },
+    ] });
+    expect(JSON.stringify(store.publishedOverview())).not.toContain("private.note");
+    expect(JSON.stringify(store.publishedOverview())).not.toContain("do not surface");
+  } finally { store.close(); rmSync(dir, { recursive: true, force: true }); }
+});
+
 it("renders approved state and removes stale pages and orphan generations on revoke and rollback", async () => {
   const dir = mkdtempSync(join(tmpdir(), "memory-view-"));
   const store = new MemoryStore(join(dir, "test.sqlite"), "test", { directory: join(dir, "view"), projectId: "test" });
@@ -33,6 +50,9 @@ it("renders approved state and removes stale pages and orphan generations on rev
     expect(manifest).toMatchObject({ version_id: receipt.version_id, entry_count: 3, revocation_epoch: 0 });
     const preview = store.previewPublished();
     expect(preview.manifest).toEqual(manifest);
+    expect(store.publishedOverview().changes.find(change => change.key === "wiki.testing")).toMatchObject({
+      kind: "added", path: expect.stringMatching(/^wiki\//), sources: [{ session: "first", entry: "trace" }, { session: "second", entry: "trace" }],
+    });
     for (const file of manifest.files) {
       expect(createHash("sha256").update(read(file.path)).digest("hex")).toBe(file.sha256);
       expect(preview.files.get(file.path)).toBe(read(file.path));
@@ -54,6 +74,7 @@ it("renders approved state and removes stale pages and orphan generations on rev
     expect(read("summary.md")).not.toContain("build.testing");
     expect(read("MEMORY.md")).not.toContain("build.testing");
     store.revokeSource(refs[1]);
+    expect(store.publishedOverview().changes.some(change => change.key === "wiki.testing")).toBe(false);
     expect(readdirSync(join(published, "wiki"))).toEqual([]);
     expect(read("summary.md")).not.toContain("wiki.testing");
     expect(read("MEMORY.md")).not.toContain("wiki.testing");

@@ -91,6 +91,30 @@ export async function listVaultFolder(client: VaultClient, vault: FolderVault, p
   return entries.sort((a, b) => a.kind === b.kind ? a.name.localeCompare(b.name) : a.kind === "dir" ? -1 : 1);
 }
 
+/** Breadth-first scan of Markdown files across non-hidden vault folders for quick navigation. */
+export async function collectVaultNotes(
+  client: VaultClient,
+  vault: FolderVault,
+  maxFiles = 500,
+  maxDepth = 6,
+): Promise<VaultFile[]> {
+  const results: VaultFile[] = [];
+  const queue: Array<{ path: string; depth: number }> = [{ path: "", depth: 0 }];
+  while (queue.length && results.length < maxFiles) {
+    const { path, depth } = queue.shift()!;
+    const entries = await listVaultFolder(client, vault, path);
+    for (const entry of entries) {
+      if (entry.kind === "file") {
+        results.push(entry);
+        if (results.length >= maxFiles) break;
+      } else if (depth < maxDepth) {
+        queue.push({ path: entry.path, depth: depth + 1 });
+      }
+    }
+  }
+  return results.sort((a, b) => a.path.localeCompare(b.path));
+}
+
 /** Pick a display-friendly name; the guarded create still enforces no overwrite. */
 export function untitledNoteFilename(title: string, names: Iterable<string>): string {
   const used = new Set(Array.from(names, name => name.normalize("NFC").toLowerCase()));

@@ -99,7 +99,21 @@ export function reduceSessionProjection(state: SessionProjection, action: Projec
     case "ephemeral":
       return applyUiSlotPush(state, action.push.topic, action.push.payload);
     case "entries_synced": {
-      const { reply } = action;
+      const { reply, replace } = action;
+      if (replace) {
+        const first = reply.entries[0];
+        const base = reply.base_entry_id;
+        return {
+          ...state,
+          cpSeq: Math.max(state.cpSeq, reply.cp_seq),
+          headEntryId: reply.head_entry_id,
+          baseEntryId: base,
+          hasOlderEntries: Boolean(first?.parent_id && first.entry_id !== base),
+          actorLastEntrySeq: Math.max(state.actorLastEntrySeq, reply.actor_last_entry_seq),
+          ephemeralByCallId: {},
+          entries: [...reply.entries],
+        };
+      }
       const ids = new Set(state.entries.map(entry => entry.entry_id));
       const first = state.entries[0] ?? reply.entries[0];
       const base = reply.cp_seq >= state.cpSeq ? reply.base_entry_id : state.baseEntryId;

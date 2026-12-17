@@ -12,8 +12,15 @@ import {
   type ToolPendingTrap,
 } from "../shared.js";
 import type { JsonValue } from "@duya-ai/protocol";
-import type { CodingControlState, CodingPendingToolCall } from "../../protocol.js";
+import {
+  CODING_APPROVAL_UI_KIND,
+  type CodingApprovalPayload,
+  type CodingControlState,
+  type CodingPendingToolCall,
+} from "../../protocol.js";
+import { evaluateToolPermission } from "../../permissions/evaluator.js";
 import { applyCodingOutputLimit, isShellPreviewTool, shellPreviewChars, type OutputLimitOptions } from "../tools/output-limit.js";
+import { deliveredFileEntry } from "../tools/deliver-file.js";
 import { invalidateSearchProgress } from "../tools/search-progress.js";
 import { turnTransition } from "../../turn-state.js";
 import { parseAgentWait } from "../tools/agents.js";
@@ -68,6 +75,7 @@ export function toToolResultEntry(result: ToolExecResult): DraftEntryInput {
       ...(result.callId ? { sourceCallId: result.callId } : {}),
       toolCallId: result.toolCallId,
       toolName: result.toolName,
+      ...(result.mcpTarget ? { mcpTarget: result.mcpTarget } : {}),
       ok: result.ok,
       output: result.output,
       ...(result.error ? { error: result.error } : {}),
@@ -102,6 +110,64 @@ export async function runCodingToolQueue(
     parallelReadOnly: true,
     collectMultipleTraps: options.collectMultipleTraps !== false,
     endAfterTool: options.endAfterTool,
+    beforeExecute: (call, tool) => {
+      if (rt.state.approvedOnceToolCallId === call.toolCallId) {
+        return undefined;
+      }
+      const permState = rt.state.permissions ?? { mode: "auto", sessionRules: [], persistedRules: [] };
+      const command = call.toolName === "bash" && typeof call.input.command === "string"
+        ? call.input.command
+        : call.toolName === "process" && typeof call.input.program === "string"
+          ? [call.input.program, ...(Array.isArray(call.input.args) ? call.input.args.filter((a): a is string => typeof a === "string") : [])].join(" ")
+          : undefined;
+      const mcpMeta = tool.permissionMeta?.mcp;
+      const decision = evaluateToolPermission(
+        {
+          toolName: call.toolName,
+          readOnly: tool.readOnly,
+          ...(command !== undefined ? { command } : {}),
+          ...(mcpMeta ? { mcpTarget: mcpMeta } : {}),
+        },
+        permState,
+        { sandboxed: true },
+      );
+      if (decision.outcome === "allow") return undefined;
+      if (decision.outcome === "deny") {
+        return {
+          kind: "done",
+          ok: false,
+          output: { status: "denied" },
+          error: decision.reason,
+        };
+      }
+      if (rt.state.delegatedTask != null) {
+        return {
+          kind: "done",
+          ok: false,
+          output: { status: "denied" },
+          error: `Action requires user approval in the main session: ${decision.summary}`,
+        };
+      }
+      const kind: CodingApprovalPayload["kind"] = decision.mcpTarget ? "mcp" : command !== undefined ? "shell" : "tool";
+      const payload: CodingApprovalPayload = {
+        kind,
+        title: kind === "shell" ? "Run this command?" : kind === "mcp" ? "Allow this MCP call?" : "Allow this action?",
+        summary: decision.summary,
+        reason: decision.reason,
+        risk: decision.risk,
+        ...(decision.command !== undefined ? { command: decision.command } : {}),
+        ...(decision.mcpTarget ? { mcpTarget: decision.mcpTarget } : {}),
+        ...(kind !== "shell" ? { args: call.input } : {}),
+        ...(decision.proposedRule ? { proposedRule: decision.proposedRule } : {}),
+      };
+      return {
+        kind: "suspend",
+        id: `perm_${call.toolCallId}`,
+        uiKind: CODING_APPROVAL_UI_KIND,
+        reason: "Waiting for permission approval",
+        payload: payload as unknown as JsonValue,
+      };
+    },
     onCallStart: (callId) => options.onCallStart?.(callId),
     onToolComplete: result => {
       const completed = options.registry.get(result.toolName);
@@ -113,13 +179,12 @@ export async function runCodingToolQueue(
 
   const extensions = options.extensions ?? rt.extensions;
   const shellPreview = turnShellPreview(rt.state);
-  const finalizedResults: ToolExecResult[] = [];
-  for (const raw of batch.completed) {
-    finalizedResults.push(
-      await finalizeCodingToolResult(raw, rt, extensions, options.outputLimit, shellPreview),
-    );
-  }
-  const completedEntries: DraftEntryInput[] = finalizedResults.map(toToolResultEntry);
+  const finalizedResults = await Promise.all(
+    batch.completed.map((raw) =>
+      finalizeCodingToolResult(raw, rt, extensions, options.outputLimit, shellPreview),
+    ),
+  );
+  const completedEntries: DraftEntryInput[] = finalizedResults.flatMap(result => [toToolResultEntry(result), ...deliveredFileEntry(result)]);
   const completedIds = new Set(finalizedResults.map((r) => r.toolCallId));
   const remainingCalls = pendingCalls.filter((tc) => !completedIds.has(tc.toolCallId));
   const turnId = rt.state.activeTurnId;
@@ -146,6 +211,7 @@ export async function runCodingToolQueue(
   }
   const batchState = {
     ...rt.state,
+    ...(rt.state.approvedOnceToolCallId && completedIds.has(rt.state.approvedOnceToolCallId) ? { approvedOnceToolCallId: null } : {}),
     ...(rt.state.shellWait && completedIds.has(rt.state.shellWait.toolCallId) ? { shellWait: undefined } : {}),
     ...(shellPreview ? { shellPreview } : {}),
     ...(turnId && managed.size ? { managedChildren: { ...rt.state.managedChildren, [turnId]: [...managed] }, childAgents } : {}),
@@ -232,7 +298,8 @@ export async function runCodingToolQueue(
       });
       return rt.state.pendingToolCalls.length ? runCodingToolQueue(rt, options) : "done";
     }
-    const transition = turnTransition(batchState, rt.state.activeTurnId!, "waiting_for_interaction");
+    const isApproval = suspended.uiKind === CODING_APPROVAL_UI_KIND;
+    const transition = turnTransition(batchState, rt.state.activeTurnId!, isApproval ? "waiting_for_approval" : "waiting_for_interaction");
     const pendingInteraction: PendingInteraction = {
       id: suspended.id,
       uiKind: suspended.uiKind,

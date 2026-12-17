@@ -39,6 +39,7 @@ export function AppMenu({ bridge, zh, collapsed, toggleSidebar, settings, home, 
   return <>
     <Menu label={t("App menu", "App 菜单")} icon="menu" placement="bottom-start"
       triggerClassName="duya-icon-button duya-app-menu-trigger" panelClassName="duya-app-menu">
+      {bridge.menu && <MenuItem onClick={() => run("live")}>Duya Live</MenuItem>}
       <MenuSubmenu label={t("File", "文件")}>
         <MenuItem onClick={settings}>{t("Settings", "设置")}</MenuItem>
         {bridge.menu && <><MenuSeparator /><MenuItem shortcut={key("W")} onClick={() => run("closeWindow")}>{t("Close Window", "关闭窗口")}</MenuItem></>}

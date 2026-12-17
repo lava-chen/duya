@@ -5,6 +5,7 @@ import {
   profileToSpecOverride,
   resolveModelFromIndex,
   type ModelFamilyRule,
+  type ModelIndex,
 } from "./index.js";
 import { BUILTIN_FAMILY_RULES, BUILTIN_MODEL_SPECS } from "./builtin.js";
 import {
@@ -16,7 +17,7 @@ import {
   type CatalogCacheStore,
 } from "./cache.js";
 import type { DiscoverModelsContext, DiscoverModelsResult } from "./discovery.js";
-import type { ModelProfile, ModelSpec, ResolvedModelSpec } from "../schema.js";
+import type { ModelProfile, ModelSpec, ResolvedModelSpec } from "../core/schema.js";
 
 export const DEFAULT_CATALOG_TTL_MS = 24 * 60 * 60 * 1000;
 
@@ -41,7 +42,7 @@ export interface ModelLookupQuery {
   accountId?: string;
   baseUrlOverride?: string;
   profile?: Partial<ModelProfile>;
-  specOverride?: Partial<Omit<ModelSpec, "providerId" | "modelId">>;
+  specOverride?: Partial<Omit<ModelSpec, "providerId" | "modelId" | "interfaces">>;
 }
 
 export interface ListModelsOptions {
@@ -81,6 +82,11 @@ export class ModelCatalogResolver {
   private readonly ttlMs: number;
   private readonly now: () => number;
   private readonly refreshFlights = new Map<string, Promise<void>>();
+  // Builtin catalog is immutable per resolver instance; index lazily per provider to avoid scanning BUILTIN_MODEL_SPECS on every lookup.
+  private readonly builtinIndexes = new Map<string, ModelIndex>();
+  private readonly builtinSpecsByProvider = new Map<string, readonly ModelSpec[]>();
+  // Keyed by snapshot object identity so cached FileCatalogCacheStore reads reuse the same ModelIndex.
+  private readonly snapshotIndexes = new WeakMap<CachedCatalogSnapshot, ModelIndex>();
 
   constructor(options: ModelCatalogResolverOptions = {}) {
     this.store = options.store ?? new InMemoryCatalogCacheStore();
@@ -101,6 +107,35 @@ export class ModelCatalogResolver {
     if (this.store.deleteByPrefix) {
       await this.store.deleteByPrefix(prefix);
     }
+  }
+
+  private getBuiltinSpecs(providerId: string): readonly ModelSpec[] {
+    const key = providerId.toLowerCase();
+    let specs = this.builtinSpecsByProvider.get(key);
+    if (!specs) {
+      specs = this.builtinCatalog.filter((m) => m.providerId.toLowerCase() === key);
+      this.builtinSpecsByProvider.set(key, specs);
+    }
+    return specs;
+  }
+
+  private getBuiltinIndex(providerId: string): ModelIndex {
+    const key = providerId.toLowerCase();
+    let index = this.builtinIndexes.get(key);
+    if (!index) {
+      index = buildModelIndex(this.getBuiltinSpecs(key));
+      this.builtinIndexes.set(key, index);
+    }
+    return index;
+  }
+
+  private getSnapshotIndex(snapshot: CachedCatalogSnapshot): ModelIndex {
+    let index = this.snapshotIndexes.get(snapshot);
+    if (!index) {
+      index = buildModelIndex(snapshot.models);
+      this.snapshotIndexes.set(snapshot, index);
+    }
+    return index;
   }
 
   private async readScope(scopeKey: string): Promise<CachedCatalogSnapshot | undefined> {
@@ -126,9 +161,7 @@ export class ModelCatalogResolver {
         ? await this.readScope(accountCatalogScopeKey(query.accountId, query.providerId, effectiveBaseUrl))
         : undefined;
 
-    const builtinIndex = buildModelIndex(
-      this.builtinCatalog.filter((m) => m.providerId.toLowerCase() === query.providerId.toLowerCase()),
-    );
+    const builtinIndex = this.getBuiltinIndex(query.providerId);
     const builtinMatch = resolveModelFromIndex(
       builtinIndex,
       query.providerId,
@@ -146,7 +179,7 @@ export class ModelCatalogResolver {
       source: "provider_discovered" | "account_discovered",
     ) => {
       if (!snapshot || snapshot.models.length === 0) return;
-      const idx = buildModelIndex(snapshot.models);
+      const idx = this.getSnapshotIndex(snapshot);
       const hit = resolveModelFromIndex(idx, query.providerId, query.modelId);
       if (hit.matchKind === "unknown") return;
       merged = mergeModelSpec(merged, { ...hit, source, matchKind: hit.matchKind });
@@ -166,7 +199,8 @@ export class ModelCatalogResolver {
       const userIdx = buildModelIndex(globalUserMatches);
       const hit = resolveModelFromIndex(userIdx, query.providerId, query.modelId);
       if (hit.matchKind !== "unknown") {
-        merged = mergeModelSpec(merged, { ...hit, source: "user_override", matchKind: hit.matchKind });
+        const { interfaces: _interfaces, ...override } = hit;
+        merged = mergeModelSpec(merged, { ...override, source: "user_override", matchKind: hit.matchKind });
         resolvedSource = "user_override";
         matchKind = hit.matchKind;
       }
@@ -191,8 +225,9 @@ export class ModelCatalogResolver {
     }
 
     if (query.specOverride) {
+      const { interfaces: _interfaces, ...override } = query.specOverride as Partial<ModelSpec>;
       merged = mergeModelSpec(merged, {
-        ...query.specOverride,
+        ...override,
         providerId: query.providerId,
         modelId: query.modelId,
         source: query.specOverride.source ?? "user_override",
@@ -245,8 +280,9 @@ export class ModelCatalogResolver {
       for (const model of models) {
         const key = buildModelKey(model.providerId, model.modelId);
         const existing = mergedByKey.get(key);
+        const { interfaces: _interfaces, ...override } = model;
         const next = mergeModelSpec(existing, {
-          ...model,
+          ...override,
           source,
           matchKind: "exact",
         });
@@ -262,9 +298,7 @@ export class ModelCatalogResolver {
       const baseUrl =
         options.providerId && options.baseUrlOverride ? options.baseUrlOverride : provider.baseUrl;
 
-      const builtinForProvider = this.builtinCatalog.filter(
-        (m) => m.providerId.toLowerCase() === provider.id.toLowerCase(),
-      );
+      const builtinForProvider = this.getBuiltinSpecs(provider.id);
       const providerSnap = await this.readScope(providerCatalogScopeKey(provider.id, baseUrl));
       const accountSnap = options.accountId
         ? await this.readScope(accountCatalogScopeKey(options.accountId, provider.id, baseUrl))

@@ -213,9 +213,12 @@ export function createCoordinatorProtocolExtension(): TuiProtocolExtension<Coord
       { id: "peek", argument: "<agent_id>", description: "Open the selected Agent’s transcript" },
       { id: "agents", description: "List project Agents" },
       { id: "tell", argument: "<agent_id> <message>", description: "Message a project Agent" },
+      { id: "steer", argument: "<agent_id> <message>", description: "Live-steer an active project Worker" },
+      { id: "stop", argument: "<agent_id>", description: "Soft-stop an active project Agent" },
+      { id: "constraints", description: "Show active project constraints" },
       { id: "documents", description: "List project documents" },
       { id: "doc", argument: "<path>", description: "View a project document" },
-      { id: "diff", argument: "<task_id>", description: "Legacy: inspect gate receipt and worktree diff" },
+      { id: "diff", argument: "<id>", description: "Inspect worktree diff for an Agent or legacy task" },
       {
         id: "resolve",
         argument: "<task_id> <accept_existing|retry|abort> [note]",
@@ -223,8 +226,8 @@ export function createCoordinatorProtocolExtension(): TuiProtocolExtension<Coord
       },
       { id: "cancel", argument: "[task_id]", description: "Cancel a task or active turn" },
       { id: "verbose", argument: "[on|off]", description: "Toggle Simplified / Verbose timeline details" },
-      { id: "apply", argument: "<task_id>", description: "Legacy: apply verified worktree changes to main" },
-      { id: "cleanup", argument: "<task_id>", description: "Legacy: clean up a task worktree" },
+      { id: "apply", argument: "<id>", description: "Apply reviewed worktree changes to main" },
+      { id: "cleanup", argument: "<id>", description: "Clean up a worktree" },
       { id: "approve", argument: "[trap_id]", description: "Approve pending trap" },
       { id: "deny", argument: "[trap_id]", description: "Deny pending trap" },
     ],
@@ -453,8 +456,40 @@ export function createCoordinatorProtocolExtension(): TuiProtocolExtension<Coord
         });
         return true;
       }
-      if (state.native && /^(?:\/diff|\/apply|\/cleanup|\/resolve|\/cancel\s+\S)(?:\s|$)/u.test(trimmed)) {
-        ctx.showNotice("This command applies to legacy scheduled tasks. Use the Agent or project tools instead.");
+      if (trimmed === "/steer" || trimmed.startsWith("/steer ")) {
+        const [, id, msgText] = /^\/steer\s+(\S+)\s+([\s\S]+)$/u.exec(trimmed) ?? [];
+        if (!id || !msgText || !Object.hasOwn(state.agents, id)) { ctx.showNotice("Usage: /steer <project_agent_id> <message>"); return true; }
+        await submitGuarded(ctx, `steer:${id}`, async () => {
+          if (!activeHost) throw new Error("Coordinator host disconnected");
+          await activeHost.sendChannel({
+            actor_id: ctx.actorId, payload: { kind: "project.agent.steer", actor_id: id, text: msgText },
+            priority: "normal", idempotency_key: makeIdempotencyKey(`steer:${id}`),
+          });
+        });
+        return true;
+      }
+      if (trimmed === "/stop" || trimmed.startsWith("/stop ")) {
+        const id = trimmed.slice("/stop".length).trim();
+        if (!id || !Object.hasOwn(state.agents, id)) { ctx.showNotice("Usage: /stop <project_agent_id>"); return true; }
+        await submitGuarded(ctx, `stop:${id}`, async () => {
+          if (!activeHost) throw new Error("Coordinator host disconnected");
+          await activeHost.sendChannel({
+            actor_id: ctx.actorId, payload: { kind: "project.agent.stop", actor_id: id },
+            priority: "normal", idempotency_key: makeIdempotencyKey(`stop:${id}`),
+          });
+        });
+        return true;
+      }
+      if (trimmed === "/constraints") {
+        if (!state.constraints.length) {
+          ctx.showNotice("No active project constraints. Use /constraint set ... to add one.");
+        } else {
+          ctx.showNotice(state.constraints.map(c => `${c.scope} · ${c.key}: ${c.text}`).join(" | "));
+        }
+        return true;
+      }
+      if (state.native && /^(?:\/resolve|\/cancel\s+\S)(?:\s|$)/u.test(trimmed)) {
+        ctx.showNotice("This command applies to legacy scheduled tasks. Use /stop <agent_id> or project tools instead.");
         return true;
       }
       if (trimmed === "/tasks" || trimmed === "/outputs" || trimmed === "/memory") {
@@ -496,12 +531,39 @@ export function createCoordinatorProtocolExtension(): TuiProtocolExtension<Coord
       }
 
       if (trimmed.startsWith("/diff")) {
-        const taskId = trimmed.slice("/diff".length).trim() || state.selectedTaskId || "";
-        if (!taskId) {
+        const targetId = trimmed.slice("/diff".length).trim() || state.selectedTaskId || "";
+        if (state.native) {
+          const agent = Object.hasOwn(state.agents, targetId)
+            ? state.agents[targetId]
+            : Object.values(state.agents).find((a) => a.worktree && !a.worktreeCleaned);
+          if (!agent) { ctx.showNotice("Usage: /diff <agent_id>"); return true; }
+          const cached = state.agentWorktreeDiffs[agent.id];
+          ctx.setState((prev) => reduceCoordinatorViewState(prev, {
+            type: "open_diff",
+            state: {
+              taskId: agent.id,
+              worktreePath: cached?.worktreePath ?? agent.worktree,
+              files: (cached?.changedFiles ?? agent.changedFiles ?? []).map((f) => ({ path: f, status: "modified", additions: null, removals: null })),
+              patchLines: cached?.patch ? cached.patch.split("\n") : [],
+              scrollOffset: 0,
+              loading: !cached,
+            },
+          }));
+          if (activeHost) {
+            await activeHost.sendChannel({
+              actor_id: ctx.actorId,
+              payload: { kind: "project.agent.worktree", actor_id: agent.id, action: "diff" },
+              priority: "normal",
+              idempotency_key: makeIdempotencyKey(`wt:diff:${agent.id}`),
+            }).catch(() => {});
+          }
+          return true;
+        }
+        if (!targetId) {
           ctx.showNotice("Usage: /diff <task_id>");
           return true;
         }
-        await openDiffForTask(ctx, taskId);
+        await openDiffForTask(ctx, targetId);
         return true;
       }
 
@@ -555,14 +617,16 @@ export function createCoordinatorProtocolExtension(): TuiProtocolExtension<Coord
         const [cmd, taskId] = trimmed.split(/\s+/);
         const action = cmd!.slice(1) as "apply" | "cleanup";
         if (!taskId) {
-          ctx.showNotice(`Usage: /${action} <task_id>`);
+          ctx.showNotice(`Usage: /${action} <${state.native ? "agent_id" : "task_id"}>`);
           return true;
         }
         await submitGuarded(ctx, `worktree:${taskId}`, async () => {
           if (!activeHost) throw new Error("Coordinator host disconnected");
           await activeHost.sendChannel({
             actor_id: ctx.actorId,
-            payload: { kind: "project.worktree", task_id: taskId, action },
+            payload: state.native
+              ? { kind: "project.agent.worktree", actor_id: taskId, action }
+              : { kind: "project.worktree", task_id: taskId, action },
             priority: "normal",
             idempotency_key: makeIdempotencyKey(`wt:${action}:${taskId}`),
           });
@@ -691,7 +755,31 @@ export function createCoordinatorProtocolExtension(): TuiProtocolExtension<Coord
           ctx.prefillComposer(`@${intent.taskId} `);
           return true;
         case "open_diff":
-          await openDiffForTask(ctx, intent.taskId);
+          if (state.native) {
+            const agent = state.agents[intent.taskId];
+            const cached = state.agentWorktreeDiffs[intent.taskId];
+            ctx.setState((prev) => reduceCoordinatorViewState(prev, {
+              type: "open_diff",
+              state: {
+                taskId: intent.taskId,
+                worktreePath: cached?.worktreePath ?? agent?.worktree,
+                files: (cached?.changedFiles ?? agent?.changedFiles ?? []).map((f) => ({ path: f, status: "modified", additions: null, removals: null })),
+                patchLines: cached?.patch ? cached.patch.split("\n") : [],
+                scrollOffset: 0,
+                loading: !cached,
+              },
+            }));
+            if (activeHost) {
+              await activeHost.sendChannel({
+                actor_id: ctx.actorId,
+                payload: { kind: "project.agent.worktree", actor_id: intent.taskId, action: "diff" },
+                priority: "normal",
+                idempotency_key: makeIdempotencyKey(`wt:diff:${intent.taskId}`),
+              }).catch(() => {});
+            }
+          } else {
+            await openDiffForTask(ctx, intent.taskId);
+          }
           return true;
         case "close_diff":
           ctx.setState((prev) => reduceCoordinatorViewState(prev, { type: "close_diff" }));
@@ -744,11 +832,9 @@ export function createCoordinatorProtocolExtension(): TuiProtocolExtension<Coord
             if (!activeHost) throw new Error("Coordinator host disconnected");
             await activeHost.sendChannel({
               actor_id: ctx.actorId,
-              payload: {
-                kind: "project.worktree",
-                task_id: intent.taskId,
-                action: intent.action,
-              },
+              payload: state.native
+                ? { kind: "project.agent.worktree", actor_id: intent.taskId, action: intent.action }
+                : { kind: "project.worktree", task_id: intent.taskId, action: intent.action },
               priority: "normal",
               idempotency_key: makeIdempotencyKey(`wt:${intent.action}:${intent.taskId}`),
             });

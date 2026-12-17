@@ -13,6 +13,7 @@ export function captureRequestContext(
   isMcp: (name: string) => boolean,
   sources: readonly PrefixSource[] = [],
   guardedInput?: number,
+  mcpTarget?: (name: string) => { server: string; tool: string } | undefined,
 ): CodingRequestContext {
   const messages = estimateMessagesTokens(request.messages);
   const system = estimateRequestTokens({ system: request.system, messages: [] });
@@ -49,6 +50,11 @@ export function captureRequestContext(
     system,
     tools: Math.max(0, inputTokens - messages - system - mcpTools),
     mcpTools,
+    mcpToolDetails: mcp.map(tool => {
+      const target = mcpTarget?.(tool.name);
+      return { name: tool.name, ...(target ? { server: target.server, tool: target.tool } : {}),
+        tokens: estimateRequestTokens({ messages: [], tools: [tool] }) };
+    }),
     inputTokens,
     ...(guardedInput !== undefined ? { guardedInput } : {}),
     breakdown: {

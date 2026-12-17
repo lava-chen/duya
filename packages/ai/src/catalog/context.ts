@@ -1,4 +1,4 @@
-import type { ContentBlock, ModelCompleteRequest, ModelMessage } from "../schema.js";
+import type { ContentBlock, ModelCompleteRequest, ModelMessage } from "../core/schema.js";
 
 /** Public limits advertised on a model completion capability, never credentials. */
 export interface ModelContextLimits {

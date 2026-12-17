@@ -1,7 +1,7 @@
 import { SessionBranchContext } from "./runtime/session-branch";
 import { PaneResizeHandle } from "@duya/ui/workspace";
 import { createPortal } from "react-dom";
-import { IconButton, ListItemLabel, ListRow, Menu, MenuItem } from "@duya/ui/primitives";
+import { Button, Dialog, IconButton, ListItemLabel, ListRow, Menu, MenuItem } from "@duya/ui/primitives";
 import React, {
   Component,
   useCallback,
@@ -25,7 +25,7 @@ import type {
 import { useUiLocale } from "./runtime/locale";
 import styles from "./workbench-layout.module.css";
 import { shellMessages } from "./messages";
-import { useSessionTitles } from "./session-title";
+import { CodingTitles, useSessionTitles } from "./session-title";
 import { SessionRail } from "./session-rail";
 import { CommandPalette, type PaletteItem } from "./command-palette";
 import { BACKGROUND_TASKS_PANEL } from "../extensions/panel-ids";
@@ -89,7 +89,8 @@ export function WorkbenchShell(props: WorkbenchShellProps) {
     hostActions,
     store: externalStore,
   } = props;
-  const sessions = useSessionTitles(rawSessions, projection, readSession);
+  const titleService = useContext(CodingTitles);
+  const sessions = useSessionTitles(rawSessions, projection, readSession, titleService);
   const locale = useUiLocale();
   const branchActions = useContext(SessionBranchContext);
   const labels = shellMessages(locale);
@@ -102,6 +103,14 @@ export function WorkbenchShell(props: WorkbenchShellProps) {
   const [drawerWidth, setDrawerWidth] = useState<number>();
   const drawerId = useId();
   const shellBody = useRef<HTMLDivElement>(null);
+  const stageRoot = useRef<HTMLElement>(null);
+  function focusPending(key: string) {
+    const target = Array.from(stageRoot.current?.querySelectorAll<HTMLElement>("[data-duya-pending-target]") ?? [])
+      .find(node => node.dataset.duyaPendingTarget === key);
+    if (!target) return;
+    target.focus({ preventScroll: true });
+    target.scrollIntoView?.({ block: "nearest" });
+  }
   const clampDrawer = (width: number) => setDrawerWidth(Math.min(900, Math.max(240, Math.round(width))));
   const [shortcutNotice, setShortcutNotice] = useState<{ actorId: string; text: string; error?: boolean }>();
   const shortcutScope = useRef(processJobSession);
@@ -218,6 +227,23 @@ export function WorkbenchShell(props: WorkbenchShellProps) {
   const workspace = session?.workspace;
   const workspaceName = workspace?.split(/[\\/]/).filter(Boolean).at(-1) || workspace || null;
   const title = props.newChat ? labels.newSession : session?.title || labels.codingSession;
+  const zh = locale.toLowerCase().startsWith("zh");
+  const renameLabel = zh ? "重命名会话" : "Rename conversation";
+  const [rename, setRename] = useState<{ id: string; draft: string }>();
+  const [renameError, setRenameError] = useState(false);
+  const [renameBusy, setRenameBusy] = useState(false);
+  const saveTitle = async () => {
+    if (!titleService || !rename || renameBusy || !rename.draft.trim()) return;
+    setRenameBusy(true);
+    setRenameError(false);
+    try {
+      const result = await titleService.request("coding-title-rename", { id: rename.id, title: rename.draft });
+      if (typeof result !== "string") throw new Error("Title could not be saved.");
+      titleService.changed();
+      setRename(undefined);
+    } catch { setRenameError(true); }
+    finally { setRenameBusy(false); }
+  };
   useEffect(() => () => reportNavigation?.(), [reportNavigation]);
   useEffect(() => {
     reportNavigation?.({ title, sessionId: projection?.actorId, openSession });
@@ -256,6 +282,7 @@ export function WorkbenchShell(props: WorkbenchShellProps) {
   const railActions = registry.getRailActions();
   const panelPages = registry.getPanelPages();
   const commands = registry.getCommands();
+  const hasInbox = panelPages.some(page => page.id === BACKGROUND_TASKS_PANEL);
   const railPageIds = new Set(railActions.map((action) => action.pageId).filter(Boolean));
   const railVisible = !props.newChat && state.railOpen && (hostedToolbar ? Boolean(projection) : railActions.length > 0);
   const overviewVisible = hostedToolbar && railVisible && !state.drawer;
@@ -354,9 +381,20 @@ export function WorkbenchShell(props: WorkbenchShellProps) {
 
   const moreMenu = (
           <Menu label={labels.more} placement="bottom-end">
-            {branchActions?.canFork && <MenuItem icon="branch" onClick={branchActions.fork}>
-              {locale.toLowerCase().startsWith("zh") ? "创建会话分支" : "Fork conversation"}
-            </MenuItem>}
+            {titleService && session && !session.parentActorId && !props.newChat && <MenuItem onClick={() => {
+              setRenameError(false);
+              setRename({ id: session.actorId, draft: session.title ?? "" });
+            }}>{renameLabel}</MenuItem>}
+            {branchActions && <>
+              <MenuItem icon="branch" disabled={!branchActions.canFork} title={branchActions.blockedReason} onClick={branchActions.fork}>
+                {zh ? "创建会话分支" : "Fork conversation"}
+              </MenuItem>
+              <MenuItem icon="pencil" disabled={!branchActions.canEditLast}
+                title={branchActions.blockedReason ?? (!branchActions.canEditLast
+                  ? (zh ? "上一条消息没有可编辑的还原点" : "The last message has no editable checkpoint") : undefined)}
+                onClick={branchActions.editLast}>{zh ? "编辑上一条消息" : "Edit last message"}</MenuItem>
+              {branchActions.blockedReason && <span className="duya-menu-label" role="note">{branchActions.blockedReason}</span>}
+            </>}
             {hostedToolbar && <MenuItem icon="search" onClick={() => { store.openCommandPalette(); }}>{labels.openCommands}</MenuItem>}
             {onToggleRawMode && (
               <MenuItem icon="inspector" aria-pressed={rawMode} onClick={onToggleRawMode}>{labels.toggleRaw}</MenuItem>
@@ -420,6 +458,17 @@ export function WorkbenchShell(props: WorkbenchShellProps) {
       data-drawer={!railVisible ? "none" : state.drawer ? "open" : overviewVisible ? "session" : "nav"}
     >
       {attachedToolbar}
+      {rename && <Dialog title={renameLabel} onClose={() => { if (!renameBusy) setRename(undefined); }}>
+        <form onSubmit={event => { event.preventDefault(); void saveTitle(); }}>
+          <input className="duya-input" autoFocus aria-label={renameLabel} maxLength={96} value={rename.draft}
+            onChange={event => setRename({ ...rename, draft: event.currentTarget.value })} />
+          {renameError && <p role="alert">{zh ? "标题未保存，请重试。" : "Title was not saved. Try again."}</p>}
+          <div className="duya-settings-actions">
+            <Button disabled={renameBusy} onClick={() => setRename(undefined)}>{zh ? "取消" : "Cancel"}</Button>
+            <Button type="submit" disabled={renameBusy || !rename.draft.trim()}>{zh ? "保存" : "Save"}</Button>
+          </div>
+        </form>
+      </Dialog>}
       {shortcutNotice && shortcutNotice.actorId === projection?.actorId &&
         <span className={styles.shortcutNotice} data-error={shortcutNotice.error} role={shortcutNotice.error ? "alert" : "status"}>{shortcutNotice.text}</span>}
       <header className={styles.header} data-hosted={hostedToolbar || undefined}>
@@ -459,7 +508,7 @@ export function WorkbenchShell(props: WorkbenchShellProps) {
       <div className={styles.body} ref={shellBody}>
         {sidebar && (sidebarHost ? createPortal(sidebar, sidebarHost.mount) : sidebar)}
 
-        <main className={styles.stage} inert={railVisible && isWidePane && widePaneExpanded}>
+        <main ref={stageRoot} className={styles.stage} inert={railVisible && isWidePane && widePaneExpanded}>
           {stage?.render({
             ...props,
             composerCommands: commands.flatMap(command=>command.run?[{
@@ -506,7 +555,12 @@ export function WorkbenchShell(props: WorkbenchShellProps) {
             ) : overviewVisible && projection ? (
               <div className={styles.drawerBody}>
                 <SessionRail key={projection.actorId} projection={projection} workspace={workspace} branch={branch}
-                  locale={locale} onRun={props.onRunAgentCommand} />
+                  locale={locale} onRun={props.onRunAgentCommand} focusPending={focusPending} canFocusApproval={Boolean(props.permissionSession)} processJobSession={processJobSession}
+                  openChild={hasInbox && readSession ? actorId => workbenchCtx.openPanel(BACKGROUND_TASKS_PANEL, undefined, { actorId }) : undefined}
+                  openJob={hasInbox ? jobId => workbenchCtx.openPanel(BACKGROUND_TASKS_PANEL, undefined, jobId ? { jobId } : undefined) : undefined}
+                  openWorkspaceFiles={panelPages.some(page => page.id === "builtin.files") ? () => workbenchCtx.openPanel("builtin.files") : undefined}
+                  openFile={path => workbenchCtx.openPanel("builtin.files", undefined, { path })}
+                  openChanges={panelPages.some(page => page.id === "builtin.code-review") ? () => workbenchCtx.openPanel("builtin.code-review") : undefined} />
               </div>
             ) : (
               <>

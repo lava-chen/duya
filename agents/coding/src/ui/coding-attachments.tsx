@@ -73,19 +73,26 @@ export async function uploadCodingAttachments(
     }
     return result;
   };
-  const blocks: Extract<ContentBlock, { type: "blob_ref" }>[] = [];
-  for (const draft of drafts) {
+  return Promise.all(drafts.map(async draft => {
     const text = extracted.get(draft.key);
     if (draft.mimeType === PDF_MIME && !text?.byteLength) throw new Error("PDF has no extractable text.");
-    const original = await put(draft.mimeType, await draft.file.arrayBuffer());
+    const originalPromise = put(draft.mimeType, await draft.file.arrayBuffer());
     // Model providers, including older workers, receive only the actor-scoped
     // text snapshot. The original PDF is referenced exclusively by the UI.
-    const result = text ? await put("text/plain", Uint8Array.from(text).buffer) : original;
-    blocks.push({ type: "blob_ref", uri: localUri + result.id, sha256: result.id,
-      name: draft.name, attachmentOrigin: draft.origin, mimeType: result.mimeType, bytes: result.bytes,
-      ...(text && { pdfPreview: { sha256: original.id, bytes: original.bytes } }) });
-  }
-  return blocks;
+    const [original, result] = text
+      ? await Promise.all([originalPromise, put("text/plain", Uint8Array.from(text).buffer)])
+      : [await originalPromise, await originalPromise];
+    return {
+      type: "blob_ref" as const,
+      uri: localUri + result.id,
+      sha256: result.id,
+      name: draft.name,
+      attachmentOrigin: draft.origin,
+      mimeType: result.mimeType,
+      bytes: result.bytes,
+      ...(text && { pdfPreview: { sha256: original.id, bytes: original.bytes } }),
+    };
+  }));
 }
 
 type AttachmentDraftState = { drafts: readonly CodingAttachmentDraft[]; error?: string };
@@ -308,7 +315,7 @@ export function ConversationAttachments({ actorId, attachments, hasText }: {
 }) {
   const zh = useUiLocale().startsWith("zh");
   if (!attachments.length) return null;
-  return <div className={styles.imageStrip} data-before-text={hasText} role="group"
+  return <div className={styles.imageStrip} data-duya-user-attachments data-before-text={hasText} role="group"
     aria-label={zh ? "消息附件" : "Message attachments"}>
     {attachments.map((reference, index) => isPreviewableImage(reference)
       ? <ConversationImage key={`${actorId}:${reference.uri}:${reference.mimeType}:${index}`} actorId={actorId} reference={reference} />
@@ -402,7 +409,9 @@ function ConversationDocument({ actorId, reference }: { actorId: string; referen
     return bytes.buffer;
   }, [actorId, port, previewId, mimeType]);
   const name = reference.name ?? (zh ? "附件" : "Attachment");
-  if (pdf) return <PdfAttachmentCard name={name} bytes={pdf.bytes} read={port ? read : undefined} zh={zh} />;
-  return <TextAttachmentCard name={name} bytes={reference.bytes}
+  if (pdf) return <PdfAttachmentCard compact name={name} bytes={pdf.bytes} read={port ? read : undefined} zh={zh} />;
+  const origin = reference.attachmentOrigin;
+  const quote = origin != null && (isConversationQuote(origin) || origin.kind === "workspace_selection");
+  return <TextAttachmentCard compact excerpt={quote} name={name} bytes={reference.bytes}
     read={port && reference.mimeType === "text/plain" ? read : undefined} zh={zh} />;
 }

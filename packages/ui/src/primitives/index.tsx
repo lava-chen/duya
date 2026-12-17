@@ -10,3 +10,4 @@ export { IconButton } from "./icon-button";
 export { ContextMenu, Menu, MenuItem, MenuSearch, MenuSectionLabel, MenuSeparator, MenuSubmenu } from "./menu";
 export { Tooltip } from "./tooltip";
 export { HoverCard, type HoverCardDetail } from "./hover-card";
+export { Disclosure } from "./disclosure";

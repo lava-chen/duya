@@ -1,3 +1,7 @@
+/**
+ * @deprecated Retired wave-scheduler verification module kept only for legacy tests.
+ * Native Coordinator verification uses `verify_worker_result` and `review_agent_result`.
+ */
 import type { HarnessConnection, VirtualFsClient } from "@duya-ai/harness-sdk";
 import type { JsonValue } from "@duya-ai/protocol";
 import { sha256Hex, type TaskRecord } from "./protocol.js";

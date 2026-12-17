@@ -1,6 +1,6 @@
 import type { EnvironmentBinding } from "@duya-ai/protocol";
 import { createLocalWorkspaceBinding } from "@duya/client";
-import type { PresentedHost } from "../agent-session.js";
+import type { OpenSessionHandle, PresentedHost } from "../agent-session.js";
 import type { AgentSessionCodec } from "@duya/plugin/node";
 import type { GrantSpec } from "@duya-ai/protocol";
 
@@ -16,6 +16,8 @@ export interface JsonModeOptions {
   harnessName?: string | null;
   protocol?: string | null;
   traits?: ReadonlyArray<string>;
+  /** Optional host setup for a newly created session, never for a resumed actor. */
+  configureNewSession?: (session: OpenSessionHandle) => Promise<void>;
 }
 
 function emitJson(obj: unknown): void {
@@ -52,11 +54,13 @@ export async function runJsonMode(options: JsonModeOptions): Promise<void> {
   }
   const initial = session.store.getSnapshot();
   const existingTraps = new Set(initial.pendingTraps.map((trap) => trap.trap_id));
+  const existingInteractions = new Set((session.store.pendingInteractions?.() ?? []).map(request => request.id));
   let emittedEntries = initial.entries.length;
   const emittedDeltaLens = new Map<string, number>();
   let channelSeq: number | undefined;
 
   try {
+    if (!options.actorId) await options.configureNewSession?.(session);
     await new Promise<void>((resolve, reject) => {
       const baselineEntries = emittedEntries;
       const update = () => {
@@ -89,6 +93,15 @@ export async function runJsonMode(options: JsonModeOptions): Promise<void> {
             ? turn.assistant.data.stopReason
             : turn.status;
           emitJson({ type: "done", actorId, turnId: turn.turnId, stopReason, entryCount: snap.entries.length });
+          unsub();
+          resolve();
+          return;
+        }
+
+        const interaction = channelSeq === undefined ? undefined :
+          session.store.pendingInteractions?.().find(request => !request.background && !existingInteractions.has(request.id));
+        if (interaction) {
+          emitJson({ type: "interaction_required", actorId, interactionId: interaction.id, uiKind: interaction.uiKind, toolName: interaction.toolName });
           unsub();
           resolve();
           return;

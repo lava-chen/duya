@@ -39,7 +39,7 @@ export function ToolTimelineGroup({ summary, meta, children, defaultOpen = false
   summary: string; meta?: ReactNode; children: ReactNode; defaultOpen?: boolean;
 }) {
   return <details className="duya-tool-group" open={defaultOpen || undefined}>
-    <summary><span>{summary}</span>{meta}<Icon name="chevronDown" size="sm" /></summary>
+    <summary>{summary && <span>{summary}</span>}{meta}<Icon name="chevronDown" size="sm" /></summary>
     <div className="duya-tool-group-body">{children}</div>
   </details>;
 }

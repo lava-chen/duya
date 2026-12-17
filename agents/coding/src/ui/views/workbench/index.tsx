@@ -1,4 +1,4 @@
-import React, { useCallback, useMemo } from "react";
+import React, { useCallback, useEffect, useMemo, useState } from "react";
 import {
   HoverCard, Icon, IconButton, ListItemLabel, ListRow, ListSectionHeader, type HoverCardDetail,
   Menu, MenuItem, MenuSectionLabel, MenuSeparator, MenuSubmenu,
@@ -8,6 +8,7 @@ import type { UiExtension, UiWorkbenchContext } from "../../extensions/types";
 import styles from "./session-list.module.css";
 import { shellMessages } from "../../workbench/messages";
 import { useUiLocale } from "../../workbench/runtime/locale";
+import { SessionPullBadge, useSessionGit } from "../../workbench/session-git";
 import { codingSessionActivity } from "../../../presentation/projection";
 import { SessionStage } from "./session-stage";
 import {
@@ -62,7 +63,11 @@ function SessionRow({ session, ctx, active, now, unread, archived }: {
   session: SessionSummary; ctx: UiWorkbenchContext; active: boolean;
   now: number; unread: boolean; archived: boolean;
 }) {
-  const labels = shellMessages(useUiLocale());
+  const locale = useUiLocale();
+  const zh = locale.toLowerCase().startsWith("zh");
+  const labels = shellMessages(locale);
+  const git = useSessionGit();
+  const hasPulls = Boolean(git?.saved[session.actorId]?.pulls.length);
   const title = session.title?.trim() || labels.newSession;
   const bucket = statusBucket(session);
   const environment = session.environmentKind === "local" ? labels.environmentLocal
@@ -71,7 +76,7 @@ function SessionRow({ session, ctx, active, now, unread, archived }: {
     ? [{ icon: "folder", text: session.workspace, secondary: environment }]
     : environment ? [{ icon: "computer", text: environment }] : [];
   return (
-    <HoverCard className={styles.sessionRow} data-active={active || undefined} data-unread={unread || undefined} title={title} details={details}>
+    <HoverCard className={styles.sessionRow} data-active={active || undefined} data-unread={unread || undefined} title={title} details={details} disabled={hasPulls}>
       {descriptionId => <ListRow selected={active} actions={[
         <span key="copy" className={styles.quick}>
           <IconButton icon="copy" label={labels.copySessionId}
@@ -81,7 +86,8 @@ function SessionRow({ session, ctx, active, now, unread, archived }: {
           <IconButton icon="archive" label={archived ? labels.unarchiveSession : labels.archiveSession}
             onClick={() => sessionViewStore.toggleArchived(session.actorId)} />
         </span>,
-        <span key="time" className={styles.sessionTime}>{relativeTime(session.updatedAtMs, now)}</span>,
+        hasPulls ? <SessionPullBadge key="pulls" id={session.actorId} zh={zh} />
+          : <span key="time" className={styles.sessionTime}>{relativeTime(session.updatedAtMs, now)}</span>,
       ]}>
         <button type="button" className={styles.rowButton} aria-describedby={descriptionId} aria-current={active ? "true" : undefined}
           onClick={() => {
@@ -98,10 +104,16 @@ function SessionRow({ session, ctx, active, now, unread, archived }: {
   );
 }
 
-function SessionsSidebar({ ctx }: { ctx: UiWorkbenchContext }) {
+const SessionsSidebar = React.memo(function SessionsSidebar({ ctx }: { ctx: UiWorkbenchContext }) {
   const labels = shellMessages(useUiLocale());
   const view = useSessionViewState();
-  const now = Date.now();
+  const [now, setNow] = useState(() => Math.floor(Date.now() / 60_000) * 60_000);
+  useEffect(() => {
+    const timer = setInterval(() => {
+      setNow(Math.floor(Date.now() / 60_000) * 60_000);
+    }, 60_000);
+    return () => clearInterval(timer);
+  }, []);
   const sessions = useMemo(() => ctx.sessions.filter(row => !row.parentActorId).map(row => {
     const active = ctx.activeProjection;
     return active?.actorId === row.actorId
@@ -198,6 +210,14 @@ function SessionsSidebar({ ctx }: { ctx: UiWorkbenchContext }) {
       </MenuItem>
   </>);
 
+  const viewMenu = (label: string) => (
+    <Menu label={label} icon="listFilter" placement="right-start">
+      {layoutActions}
+      <MenuSeparator />
+      {filterActions}
+    </Menu>
+  );
+
   return (
     <div className={styles.sessions}>
       <nav className={styles.sessionActions} aria-label={labels.sessionActions}>
@@ -209,7 +229,9 @@ function SessionsSidebar({ ctx }: { ctx: UiWorkbenchContext }) {
       </nav>
 
       {groups.length === 0 ? (
-        <p className={styles.empty}>{labels.noSessions}</p>
+        <ListSectionHeader actions={[undefined, undefined, viewMenu(labels.filterSessions)]}>
+          <span className={styles.empty}>{sessions.length ? labels.noMatchingSessions : labels.noSessions}</span>
+        </ListSectionHeader>
       ) : groups.map((group) => {
         const collapsed = view.collapsedGroups.includes(group.key);
         const showAll = view.expandedGroups.includes(group.key);
@@ -218,14 +240,14 @@ function SessionsSidebar({ ctx }: { ctx: UiWorkbenchContext }) {
         return (
           <div key={group.key} className={styles.group} data-collapsed={collapsed || undefined}>
             <div className={styles.groupHeader} data-duya-group-header>
-              <ListSectionHeader actions={[undefined, undefined,
+              <ListSectionHeader actions={[undefined,
                 <span key="filter" className={styles.groupFilter}>
-                  <Menu label={labels.filterGroup.replace("{name}", label)} icon="listFilter" placement="right-start">
-                    {layoutActions}
-                    <MenuSeparator />
-                    {filterActions}
-                  </Menu>
+                  {viewMenu(labels.filterGroup.replace("{name}", label))}
                 </span>,
+                group.kind === "workspace" && group.value ? <span key="create" className={styles.groupFilter}>
+                  <IconButton icon="plus" label={`${labels.newChat} — ${label}`} disabled={!ctx.createSession}
+                    onClick={() => void ctx.createSession?.(undefined, group.value)} />
+                </span> : undefined,
               ]}>
                 <button type="button" className={styles.groupToggle} aria-expanded={!collapsed}
                   data-duya-session-group={group.key}
@@ -257,7 +279,7 @@ function SessionsSidebar({ ctx }: { ctx: UiWorkbenchContext }) {
       })}
     </div>
   );
-}
+});
 
 /**
  * Built-in workbench contributions (workspace-grouped session sidebar, inspector
@@ -332,3 +354,6 @@ export function createWorkbenchUiExtension(): UiExtension {
     },
   };
 }
+
+export { CodingPermissionHostContext } from "./permission-context";
+export { CodingPermissionApprovalCard } from "./session-permissions";

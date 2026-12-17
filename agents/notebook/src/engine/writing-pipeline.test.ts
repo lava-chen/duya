@@ -220,3 +220,56 @@ it("preserves date notation, section identifiers, and quantities while spacing L
   const patch = runTierZero({ docId: "notebook", rev: 1, blockId: "line-1", targetText }, targetText, 0);
   expect(patch?.edits.map(item => targetText.slice(item.from_offset - 1, item.from_offset + 1))).toEqual(["用A", "I处"]);
 });
+
+it("accepts unique anchors without left_ctx/right_ctx and keeps only safe rationale", async () => {
+  const target = "采用这个设计会让整体操作流程变得更简单一些。";
+  const replacement = "这个设计能把操作流程精简几步。";
+  const clean = await runNeuralReflex(
+    event(target),
+    async () => ({ ops: [{ expected_text: target, replacement, category: "expression", reason: "表达更直接紧凑" }] }),
+    signal,
+  );
+  expect(clean.patch?.note).toBe("表达更直接紧凑");
+
+  const unsafeReason = await runNeuralReflex(
+    event(target),
+    async () => ({ ops: [{ expected_text: target, replacement, category: "expression", reason: "See https://example.com" }] }),
+    signal,
+  );
+  expect(unsafeReason.patch).toBeDefined();
+  expect(unsafeReason.patch?.note).toBeUndefined();
+});
+
+it("allows ime typos in editable mode as L2_MARGIN while keeping silent writes blocked", async () => {
+  const target = "使用编缉器处理数据。";
+  const result = await runNeuralReflex(
+    { ...event(target), change_from: 0, changed_text: target },
+    async () => ({ ops: [{ expected_text: "编缉器", replacement: "编辑器", category: "ime", reason: "常见同音错字" }] }),
+    signal,
+  );
+  expect(result.patch).toBeUndefined();
+  expect(result.suggestions).toHaveLength(1);
+  expect(result.suggestions[0]).toMatchObject({ note: "常见同音错字", patch: { tier: "L2_MARGIN" } });
+});
+
+it("supports explicit mode with selection span and never deduplicates explicit runs against ambient", async () => {
+  const target = "前言部分。采用这个设计会让整体操作变得稍微冗余一些。结尾。";
+  const from = target.indexOf("采用");
+  const to = target.indexOf("结尾");
+  const selected = target.slice(from, to);
+  const replacement = "这一设计可以减少多余步骤。";
+  const res = await runNeuralReflex(
+    { ...event(target), mode: "tighten", selection: { from, to } },
+    async () => ({ ops: [{ expected_text: selected, replacement, category: "expression", reason: "删去冗余修饰" }] }),
+    signal,
+  );
+  expect(res.patch).toBeUndefined();
+  expect(res.suggestions).toHaveLength(1);
+  expect(res.suggestions[0]).toMatchObject({ note: "删去冗余修饰", patch: { tier: "L2_MARGIN", edits: [{ expected_text: selected, replacement }] } });
+
+  const run = vi.fn(async () => ({ suggestions: [] }));
+  const scheduler = new NotebookScheduler(run);
+  await scheduler.submit(event("hello"), signal);
+  await scheduler.submit({ ...event("hello"), mode: "polish" }, signal);
+  expect(run).toHaveBeenCalledTimes(2);
+});

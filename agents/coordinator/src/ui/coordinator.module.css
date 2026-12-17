@@ -5,12 +5,26 @@
   .main { --coordinator-chat-width: var(--duya-reading-width); display: flex; flex: 1; min-block-size: 0; min-inline-size: 0; flex-direction: column; }
   .header { display: flex; gap: var(--duya-space-2); align-items: center; min-inline-size: 0; min-block-size: var(--duya-header-height);
     padding-inline: var(--duya-space-4); border-block-end: 1px solid var(--duya-border-subtle); }
+  .header > strong, .panel > header strong { font-size: var(--duya-type-control-size); font-weight: 550; }
   .header > strong, .header > select { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-inline-size: 0; }
   .header select { background: var(--duya-bg-stage); color: inherit; border-color: var(--duya-border-subtle); }
-  .phase { font-size: var(--duya-type-meta-size); color: var(--duya-text-secondary); white-space: nowrap; }
-  .phase[data-phase="active"] { color: var(--duya-accent); }
-  .phase[data-phase="waiting_human"] { color: var(--duya-text-primary); font-weight: 600; }
-  .panelToggle { margin-inline-start: auto; flex: none; }
+  .phase { margin-inline-start: auto; color: var(--duya-text-secondary); font-size: var(--duya-type-meta-size); }
+  .header .panelToggle {
+    display: inline-flex; align-items: center; gap: var(--duya-space-2); min-inline-size: 0;
+    margin-inline-start: auto; max-inline-size: 65%; font-size: var(--duya-type-meta-size);
+    color: var(--duya-text-secondary); white-space: nowrap; background: transparent; border-color: transparent;
+  }
+  .header .panelToggle:is([aria-expanded="true"], :hover) { background: var(--duya-bg-selected); color: var(--duya-text-primary); }
+  .header .panelToggle[data-attention] { color: var(--duya-accent); }
+  .panelToggle > :global(.duya-icon), .progress { flex: none; }
+  .progress { font-variant-numeric: tabular-nums; }
+  .activityLabel, .job summary strong { min-inline-size: 0; text-overflow: ellipsis; overflow: hidden; white-space: nowrap; }
+  .jobs { margin-block: var(--duya-space-2); }
+  .job { border-block-start: 1px solid var(--duya-border-subtle); padding-block-start: var(--duya-space-2); }
+  .job summary { cursor: pointer; }
+  .job summary strong { display: inline-block; max-inline-size: 55%; vertical-align: bottom; margin-inline: var(--duya-space-1); }
+  .job summary span { color: var(--duya-text-secondary); }
+  .job p, .job ul { margin-block: var(--duya-space-2); }
   .thread { flex: 1; min-block-size: 0; overflow-y: auto; padding-block: var(--duya-space-4); }
   .thread, .composerDock { scrollbar-gutter: stable both-edges; padding-inline: var(--duya-space-4); }
   .messageLane { inline-size: 100%; max-inline-size: var(--coordinator-chat-width); margin-inline: auto; }
@@ -24,7 +38,7 @@
   .empty { padding-block: 12vh var(--duya-space-4); text-align: center; }
   .composerDock { flex: none; overflow: hidden; padding-block: var(--duya-space-1) var(--duya-space-4); }
   :is(.actions, .sessions, .panel) button:disabled { opacity: .48; cursor: default; }
-  .panel { flex: 1; min-inline-size: 0; overflow-y: auto; }
+  .panel { flex: 1; min-inline-size: 0; overflow-y: auto; background: var(--duya-bg-stage); }
   .panel > header { display: flex; justify-content: space-between; align-items: center; gap: var(--duya-space-2);
     padding-inline: var(--duya-space-3); min-block-size: var(--duya-header-height); border-block-end: 1px solid var(--duya-border-subtle); }
   .entry:is([data-kind="user"], [data-kind="reply"]) {
@@ -39,38 +53,122 @@
   }
   .entry[data-kind="reply"] {
     margin-inline-start: 0;
-    background: var(--duya-bg-surface);
+    padding: 0; max-inline-size: 100%;
   }
   .entry:is([data-kind="user"], [data-kind="reply"]) > :global(.duya-markdown) > :first-child { margin-block-start: 0; }
   .entry:is([data-kind="user"], [data-kind="reply"]) > :global(.duya-markdown) > :last-child { margin-block-end: 0; }
+  .messageJobs {
+    list-style: none; padding: 0;
+    margin: calc(-1 * var(--duya-space-3)) 0 var(--duya-space-4);
+  }
+  .messageJobs[data-grouped] li + li { margin-block-start: 4px; }
+  .messageJobs[data-grouped] .messageJob { gap: var(--duya-space-2); }
+  .messageJobs li { display: flex; align-items: flex-start; }
+  .messageJobs li::before {
+    content: ""; flex: none; inline-size: 10px; block-size: 10px; margin-block-start: 3px;
+    border-inline-start: 1px solid var(--duya-border-subtle);
+    border-block-end: 1px solid var(--duya-border-subtle); border-end-start-radius: 10px;
+  }
+  .messageJobs[data-anchor="user"] :is(li, .messageJob) { flex-direction: row-reverse; }
+  .messageJobs[data-anchor="user"] li::before { transform: scaleX(-1); }
+  .messageJob {
+    display: flex; align-items: center; gap: var(--duya-space-2); min-inline-size: 0;
+    padding: var(--duya-space-1) var(--duya-space-2); border: 0; border-radius: var(--duya-radius-control);
+    background: transparent; color: var(--duya-text-secondary); text-align: start; cursor: pointer;
+    font: inherit; font-size: var(--duya-type-meta-size); line-height: var(--duya-type-meta-leading);
+  }
+  .messageJob:is(:hover, :focus-visible) { background: var(--duya-bg-selected); color: var(--duya-text-primary); }
+  .messageJob > :global(.duya-icon) { flex: none; }
+  .jobGoal, .jobOwner { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .jobOwner { flex: 0 1 auto; max-inline-size: 24%; }
+  .jobState { flex: none; }
+  .messageJob[data-status="failed"] .jobState { color: var(--duya-danger); }
+  .runningDots { display: inline-flex; flex: none; gap: 3px; }
+  .runningDots i { inline-size: 3px; block-size: 3px; background: currentColor; border-radius: 50%; }
+  @media (prefers-reduced-motion: no-preference) {
+    .runningDots i { animation: jobPulse 1.25s ease-in-out infinite; }
+    .runningDots i:nth-child(2) { animation-delay: .14s; }
+    .runningDots i:nth-child(3) { animation-delay: .28s; }
+    .runningDots i:nth-child(4) { animation-delay: .42s; }
+  }
+  @keyframes jobPulse { 0%, 75%, 100% { opacity: .36; } 32% { opacity: 1; } }
   .composerNotice {
     margin: 0 0 var(--duya-space-2);
     font-size: var(--duya-type-meta-size);
     color: var(--duya-text-secondary);
     overflow-wrap: anywhere;
   }
-  .panelSection { margin: var(--duya-space-3); font-size: var(--duya-type-control-size); }
+  .panelSection { margin: var(--duya-space-4); font-size: var(--duya-type-meta-size); color: var(--duya-text-secondary); font-weight: 500; }
   .panelMeta { color: var(--duya-text-secondary); }
+  .threadGroup { padding: var(--duya-space-2); }
+  .threadGroup[data-group] > summary {
+    display: flex; align-items: center; gap: var(--duya-space-1); list-style: none;
+  }
+  .threadGroup[open] > summary > :global(.duya-icon) { transform: rotate(90deg); }
+  .threadIndicator { grid-column: 1; grid-row: 1 / span 2; inline-size: 15px; margin-block-start: 2px; color: var(--duya-text-secondary); }
+  .threadGroup[data-group="waiting"] .threadIndicator { color: var(--duya-warning); }
+  .threadGroup[data-group="working"] .threadIndicator { color: var(--duya-text-primary); }
+  .threadGroup > summary, .workerTools > summary {
+    cursor: pointer; color: var(--duya-text-secondary); font-size: var(--duya-type-meta-size);
+    padding: var(--duya-space-2);
+  }
+  .threadGroup > summary:hover, .workerTools > summary:hover { color: var(--duya-text-primary); }
+  .threadRow {
+    display: grid; grid-template-columns: 15px minmax(0, 1fr); gap: 2px 10px; inline-size: 100%; text-align: start; cursor: pointer;
+    padding: var(--duya-space-2); border: none; border-radius: var(--duya-radius-control);
+    font: inherit; color: var(--duya-text-primary); background: transparent;
+  }
+  .threadRow:is(:hover, :focus-visible) { background: var(--duya-bg-selected); }
+  .threadRow > strong { line-height: 1.45; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-size: var(--duya-type-control-size); font-weight: 500; }
+  .threadRow > span {
+    color: var(--duya-text-secondary); font-size: var(--duya-type-meta-size); line-height: 1.45;
+    white-space: normal; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow-wrap: anywhere;
+  }
+  .workerTools { padding-inline: var(--duya-space-3); max-block-size: 35%; overflow: auto; font-size: var(--duya-type-meta-size); }
+  .workerTools > summary { padding-inline: 0; }
+  .workerPanel { display: flex; flex-direction: column; overflow-wrap: anywhere; }
+  .workerPanel > header strong { flex: 1; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+  .workerPanel .jobs { padding-inline: var(--duya-space-3); max-block-size: 35%; overflow: auto; font-size: var(--duya-type-meta-size); }
+  .workerPanel .job { border: 0; padding: 0; }
+  .workerPanel .job summary strong { display: inline; white-space: normal; }
+  .workerPanel .agentConversation {
+    flex: 1; min-block-size: 0; display: flex; flex-direction: column; margin: 0; padding: var(--duya-space-3);
+    border-block-start: 1px solid var(--duya-border-subtle);
+  }
+  .workerPanel .agentTranscript, .workerPanel .agentConversation > p {
+    flex: 1; min-block-size: 0; max-block-size: none; padding: 0; margin: 0; list-style: none; align-content: start;
+  }
+  .workerPanel .agentTranscript > li[data-author="user"] {
+    justify-self: end; max-inline-size: 90%; border-radius: var(--duya-radius-composer);
+    padding: var(--duya-space-2) var(--duya-space-3); background: color-mix(in srgb, var(--duya-accent) 15%, var(--duya-bg-stage));
+  }
   .agentConversation { display: grid; gap: var(--duya-space-2); margin-block-start: var(--duya-space-2); }
   .agentTranscript { display: grid; gap: var(--duya-space-2); max-block-size: 18rem; overflow-y: auto; padding-inline-start: var(--duya-space-4); }
-  .panelEmpty, .task { margin: var(--duya-space-3); }
-  .task { padding: var(--duya-space-3); font-size: var(--duya-type-meta-size); overflow-wrap: anywhere; background: var(--duya-bg-surface);
-    border: 1px solid var(--duya-border-subtle); border-radius: var(--duya-radius-control); }
+  .task { margin: var(--duya-space-4); font-size: var(--duya-type-meta-size); overflow-wrap: anywhere; }
+  .task summary { cursor: pointer; }
+  .task p { margin-block: var(--duya-space-1); }
   .taskHead { display: flex; gap: var(--duya-space-2); justify-content: space-between; }
-  .taskHead > strong { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  .taskHead > span { flex: none; }
+  .taskHead > strong { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 500; font-size: var(--duya-type-control-size); }
+  .taskHead > span { flex: none; color: var(--duya-text-secondary); }
   .task details { margin-block-start: var(--duya-space-2); }
   .task ul { padding-inline-start: var(--duya-space-4); }
   .actions { display: flex; flex-wrap: wrap; gap: var(--duya-space-1); margin-block-start: var(--duya-space-2); }
-  .panelToggle, .actions button, .panel > header button, .sessions > button {
+  .actions button, .panel > header > button, .sessions > button {
     color: inherit; background: transparent; border: 1px solid var(--duya-border-subtle);
     border-radius: var(--duya-radius-control); padding: var(--duya-space-1) var(--duya-space-2); font: inherit; cursor: pointer;
   }
-  .panelToggle:hover, .actions button:not(:disabled):hover, .panel > header button:hover, .sessions > button:hover { background: var(--duya-bg-selected); }
+  .panel > header > button { border-color: transparent; color: var(--duya-text-secondary); }
+  .actions button:not(:disabled):hover, .panel > header > button:hover, .sessions > button:hover { background: var(--duya-bg-selected); }
   .sessions { display: grid; gap: var(--duya-space-1); padding: var(--duya-space-2); color: var(--duya-text-secondary); }
-  .sessions h2, .sessions p, .panelEmpty { font-size: var(--duya-type-meta-size); color: var(--duya-text-secondary); }
+  .sessions h2, .sessions p { font-size: var(--duya-type-meta-size); color: var(--duya-text-secondary); }
   .sessions > button { text-align: start; border-color: transparent; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .sessions > button:is(:hover, :focus-visible, [aria-current]) { background: var(--duya-bg-selected); color: var(--duya-text-primary); }
+  .sessions > .sessionActivity {
+    display: flex; gap: var(--duya-space-1); align-items: center; min-inline-size: 0;
+    padding-inline-start: var(--duya-space-4); font-size: var(--duya-type-meta-size);
+  }
+  .sessions > .sessionActivity[data-attention] { color: var(--duya-accent); }
+  .sessionActivity .progress { margin-inline-start: auto; }
   .projectsHeading { display: flex; align-items: center; justify-content: space-between; padding-inline-start: var(--duya-space-2); }
   .empty > button { display: block; margin: var(--duya-space-3) auto 0; }
   .newProjectDialog {
@@ -147,6 +245,11 @@
   .workerModelList { display: grid; gap: var(--duya-space-2); max-block-size: 112px; overflow: auto; }
   .workerModelList label { display: flex; align-items: center; gap: var(--duya-space-2); }
   .workerModelList small { margin-inline-start: var(--duya-space-2); color: var(--duya-text-secondary); }
+  .defaultWorkerSelect { display: flex; align-items: center; justify-content: space-between; gap: var(--duya-space-2); margin-block-start: var(--duya-space-2); font-size: var(--duya-type-meta-size); }
+  .defaultWorkerSelect select { background: var(--duya-bg-stage); color: inherit; border: 1px solid var(--duya-border-subtle); border-radius: var(--duya-radius-control); padding: 2px 6px; }
+  .usageBar { margin: var(--duya-space-4); font-size: var(--duya-type-meta-size); color: var(--duya-text-secondary); }
+  .stallBadge { color: var(--duya-danger, #d66569); font-weight: 600; }
+  .worktreePatch { max-block-size: 14rem; overflow: auto; white-space: pre-wrap; font-size: var(--duya-type-meta-size); }
   .newProjectDialog .projectNote, .newProjectDialog .projectError { padding-block-end: 14px; font-size: var(--duya-type-meta-size); line-height: var(--duya-type-meta-leading); }
   .newProjectDialog .projectError { color: var(--duya-danger); overflow-wrap: anywhere; }
   @media (max-height: 435px) {
@@ -154,10 +257,39 @@
     .projectIdentity { padding-block: 8px; gap: 2px; }
     .workspacePick, .projectDialogFooter { min-block-size: 54px; }
   }
-  @container (max-width: 630px) {
+  @container (min-width: 540px) and (max-width: 720px) {
+    .thread, .composerDock { padding-inline: var(--duya-space-2); scrollbar-gutter: auto; }
+    .jobOwner { display: none; }
+  }
+  @container (max-width: 539px) {
     .shell > :global(.duya-split-pane) > :global(.duya-split-handle) { visibility: hidden; }
     .shell > :global(.duya-split-pane) > :global(.duya-split-content):first-child { grid-column: 1 / -1; }
     .panel { position: absolute; z-index: 3; inset: 0 0 0 auto; inline-size: min(20rem, 80%);
       background: var(--duya-bg-stage); border-inline-start: 1px solid var(--duya-border-subtle); }
+  }
+
+  .sessions > .projectNavRow { display: flex; align-items: center; gap: var(--duya-space-2); min-block-size: 32px; }
+  .projectNavRow > span { min-inline-size: 0; overflow: hidden; text-overflow: ellipsis; }
+  .projectNavRow > :global(.duya-icon) { flex: none; color: var(--duya-text-secondary); }
+  .header .panelToggle[data-compact] { position: relative; inline-size: 32px; padding-inline: 0; justify-content: center; }
+  .header .panelToggle[data-compact] > .activityLabel {
+    position: absolute; inline-size: 1px; block-size: 1px; overflow: hidden; clip-path: inset(50%);
+  }
+  .header .panelToggle[data-compact][data-attention]:not([aria-expanded="true"])::after {
+    content: ""; position: absolute; inset: 5px 5px auto auto;
+    inline-size: 5px; block-size: 5px; border-radius: 50%; background: currentColor;
+  }
+
+  .terminalBanner {
+    display: flex; align-items: center; justify-content: space-between; gap: var(--duya-space-3); flex-wrap: wrap;
+    padding: var(--duya-space-3) var(--duya-space-4); border-block-end: 1px solid var(--duya-border-subtle);
+    background: var(--duya-bg-surface);
+  }
+  .terminalBanner p { margin: var(--duya-space-1) 0 0; color: var(--duya-text-secondary); }
+  .projectNavRow small { flex: none; margin-inline-start: auto; font-size: var(--duya-type-meta-size); color: var(--duya-text-secondary); }
+
+  .turnLoading {
+    display: flex; align-items: center; gap: var(--duya-space-2); min-block-size: 24px;
+    padding-block: var(--duya-space-1); color: var(--duya-text-secondary); font-size: var(--duya-type-meta-size);
   }
 }

@@ -1,4 +1,4 @@
-import { AIError } from "../errors.js";
+import { AIError } from "../core/errors.js";
 
 export function base64url(bytes: Uint8Array): string {
   return btoa(String.fromCharCode(...bytes))

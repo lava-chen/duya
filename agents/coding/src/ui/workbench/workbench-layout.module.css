@@ -1,4 +1,10 @@
 @layer duya.plugin {
+  /* Match the conversation title area to its stage, not the navigation column. */
+  :global([data-duya-shell][data-active-plugin="builtin:duya-coding"] > .duya-window-titlebar > .duya-window-main) {
+    align-self: stretch;
+    background: var(--duya-bg-stage);
+  }
+
   .workbench {
     --coding-sidebar-width: 0px;
     --coding-drawer-width: 0px;
@@ -28,6 +34,7 @@
     block-size: var(--duya-header-height);
     border-block-end: 1px solid var(--duya-border-subtle);
     padding-inline: var(--duya-space-2);
+    background: var(--duya-bg-stage);
   }
 
   .headerLeft, .headerRight { display: flex; align-items: center; gap: 2px; min-inline-size: 0; }
@@ -89,7 +96,7 @@
     min-inline-size: 0;
     min-block-size: 0;
     overflow: hidden;
-    background: var(--duya-bg-sidebar);
+    background: var(--duya-bg-stage);
   }
 
   .drawerHeader {

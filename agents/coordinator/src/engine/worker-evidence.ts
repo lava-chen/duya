@@ -1,22 +1,22 @@
+import { maxArtifactChecks, validArtifactPath } from "../artifact-evidence.js";
 import type { HarnessActors } from "@duya-ai/harness-sdk";
 import { object, type ProjectAgent } from "./project-store.js";
 
 const maxPages = 3;
 const pageSize = 100;
-const maxArtifacts = 8;
 const statuses = new Set(["completed", "failed", "cancelled", "budget_exhausted"]);
 const strings = (input: unknown, maxItems = 12, maxChars = 160) => Array.isArray(input) ? input.slice(0, maxItems)
   .filter((value): value is string => typeof value === "string" && value.length <= maxChars) : [];
 
 function artifactPath(worker: ProjectAgent, value: string) {
   const root = worker.worktree ?? worker.workspaceScope;
-  if (!root || (root !== "/workspace" && !root.startsWith("/workspace/"))) return;
+  // Cleanup deletes worktree; never reinterpret its receipt against the project root.
+  if (worker.worktreeCleaned || !root) return;
   const relative = value.startsWith("/workspace/") ? value.slice("/workspace/".length) : value;
   // Interpret lexical paths in the child's workspace only. Kernel /fs
   // enforces the parent authority when resolving paths.
-  if (!relative || /[\\:\u0000-\u001f\u007f]/u.test(relative) ||
-      relative.split("/").some(segment => segment === "" || segment === "." || segment === "..")) return;
-  return `${root}/${relative}`;
+  const path = `${root}/${relative}`;
+  return validArtifactPath(path) ? path : undefined;
 }
 
 export async function readWorkerEvidence(
@@ -26,8 +26,10 @@ export async function readWorkerEvidence(
   probe: (path: string) => Promise<unknown>,
 ) {
   const identity = { actor_id: worker.id, job_id: jobId };
-  if (worker.lastJobId !== jobId) {
-    return { ...identity, state: "stale_job", current_job_id: worker.lastJobId ?? null };
+  const trackedJob = worker.jobs?.[jobId];
+  const isActive = worker.activeJobIds?.includes(jobId) === true;
+  if ((trackedJob && trackedJob.jobId !== jobId) || (worker.lastJobId !== jobId && !trackedJob && !isActive)) {
+    return { ...identity, state: "stale_job" as const, current_job_id: worker.lastJobId ?? null };
   }
   let head: string | null = null;
   let receipt: { entryId: string; data: Record<string, unknown> } | undefined;
@@ -53,10 +55,10 @@ export async function readWorkerEvidence(
     if (goal !== undefined || !parent || parent === head) break;
     head = parent;
   }
-  if (!receipt) return { ...identity, state: "no_committed_result_in_read_window" };
+  if (!receipt) return { ...identity, state: "no_committed_result_in_read_window" as const };
   const claims = [...new Set(strings(receipt.data.artifacts, 20, 250))];
   const artifactChecks = [];
-  for (const claimedPath of claims.slice(0, maxArtifacts)) {
+  for (const claimedPath of claims.slice(0, maxArtifactChecks)) {
     const path = artifactPath(worker, claimedPath);
     if (receipt.data.status !== "completed" || !path) {
       artifactChecks.push({ claimed_path: claimedPath, state: "not_checked" });
@@ -67,14 +69,37 @@ export async function readWorkerEvidence(
       : value.exists === true && value.kind === "file" ? "present_now"
         : value.exists === true ? "not_a_regular_file" : "not_checked" });
   }
+  if (trackedJob && trackedJob.status === "reported") {
+    trackedJob.status = receipt.data.status === "completed" ? "verified"
+      : receipt.data.status === "cancelled" ? "cancelled" : "failed";
+    trackedJob.updatedAtMs = Date.now();
+  }
+  if (trackedJob && (trackedJob.status === "verified" || trackedJob.status === "closed") && !worker.worktreeCleaned) {
+    const root = worker.worktree ?? worker.workspaceScope;
+    const paths = [...new Set(artifactChecks.flatMap(check =>
+      check.state === "present_now" && check.path ? [check.path] : []))];
+    if (root && paths.length && receipt.entryId) {
+      trackedJob.artifactEvidence = { actorId: worker.id, jobId, receiptEntryId: receipt.entryId, root, paths };
+    } else {
+      delete trackedJob.artifactEvidence;
+    }
+  }
   return {
-    ...identity, state: "committed_result", worker_status: receipt.data.status,
+    ...identity, state: "committed_result" as const, worker_status: receipt.data.status,
     receipt_entry_id: receipt.entryId, goal: goal ?? null,
+    ...(trackedJob ? {
+      tracked_goal: trackedJob.goal,
+      done_when: trackedJob.doneWhen ?? [],
+      user_words: trackedJob.userWords ?? null,
+      job_status: trackedJob.status,
+      review_job_id: trackedJob.reviewJobId ?? null,
+      review_verdict: trackedJob.reviewVerdict ?? null,
+    } : {}),
     summary: (receipt.data.summary as string).slice(0, 4_000),
     reported_changed_files: strings(receipt.data.changed_files),
     claimed_verification: strings(receipt.data.verification),
     open_questions: strings(receipt.data.open_questions),
-    artifact_checks: artifactChecks, omitted_artifact_checks: Math.max(0, claims.length - maxArtifacts),
+    artifact_checks: artifactChecks, omitted_artifact_checks: Math.max(0, claims.length - maxArtifactChecks),
     check_scope: "Artifact checks show current existence only. They do not establish authorship, contents, test execution, or acceptance.",
   };
 }

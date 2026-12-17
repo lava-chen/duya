@@ -553,7 +553,8 @@ package and trust domain from `@duya-ai/harness-sdk`).
 
 - `harnesses.register({ name, spec: HarnessSpec::Command })` / `harnesses.unregister({ name })` — in-memory named harness template registry used by `actors.spawn` and untrusted `syscall.spawn`.
 - `actors.spawn({ harness_spec, mounts?: MountSpec[], grants[], budget?, supervision?, metadata?, correlation_id?, idempotency_key })` / `actors.get` / `actors.list` / `actors.signal` (`CANCEL` | `PAUSE` | `RESUME` | `KILL`).
-- `actors.fork({ source_actor_id, at_cp_seq?, ... })` -> $O(1)$ zero-copy fork with a fresh `actor_id`, clean `channel_messages`, clean `effect_intents`, and independent `budget` (replaces destructive in-place rewind).
+- `actors.fork({ source_actor_id, at_cp_seq?, ... })` -> $O(1)$ zero-copy fork with a fresh `actor_id`, clean `channel_messages`, clean `effect_intents`, and independent `budget`.
+- `actors.rewind({ actor_id, to_cp_seq, expected_checkpoint_seq?, idempotency_key })` -> durable in-place rewind appending a checkpoint copying `to_cp_seq`, advancing `timeline_gen` for `effect_intents` isolation, rejecting unacked channel messages, and emitting `CHECKPOINT_REWOUND`.
 - `channels.send({ actor_id, payload, priority: "normal"|"steer", correlation_id?, idempotency_key })`.
 - `journal.watch({ actor_id, from_seq, include_ephemeral, include_children? })` / `journal.unwatch`.
 - `resources.register_provider({ prefix, endpoint, descriptors?, disconnect_with_owner? })` / `resources.unregister_provider({ prefix })` — mounts user-space providers at `/models/*` or `/ext/*` (`PROVIDER_CONFLICT` on overlap).
@@ -1219,8 +1220,6 @@ Pydantic models; CI gates on `just codegen --check`.
 - product-specific DB tables (projects, tasks, bots, marketplaces, UI state);
 - persisted plaintext secrets in `kernel.db` or readable secret APIs
   (`secret.read` / `secret.get`);
-- in-place `actors.rewind` in v1 (use $O(1)$ `actors.fork` for clean effect
-  isolation; in-place rewind would require `timeline_gen`-scoped ledgers);
 - in-process JS/Python/WASM plugin or driver execution inside `duya-kerneld`;
 - `StdioCommand` wire framing for harnesses or external providers;
 - direct kernel protocol adapters for unmodified external harnesses (Pi, Codex,

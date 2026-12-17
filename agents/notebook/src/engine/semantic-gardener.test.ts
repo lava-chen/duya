@@ -179,6 +179,13 @@ describe("runSemanticGardener", () => {
     expect(await run(reply({ ...draft, anchor }), input)).toMatchObject([{ anchor, to_offset: anchor.length }]);
   });
 
+  it("allows inline_draft replies up to 480 characters and rejects longer drafts", async () => {
+    const input = { ...snapshot, fullText: snapshot.fullText.replace("velocity needs a definition.", draft.anchor), intent: draftIntent };
+    const medium = "a".repeat(360);
+    expect(await run(reply({ ...draft, inline_draft: medium }), input)).toMatchObject([{ inline_draft: medium }]);
+    expect(await run(reply({ ...draft, inline_draft: "a".repeat(limits.draftChars + 1) }), input)).toEqual([]);
+  });
+
   it("keeps stable document lines in a cacheable prefix and preserves absolute line numbers", async () => {
     const request = vi.fn(reply(valid));
     const stableDocumentPrefix = "Overview\r\n🙋 The term velocity needs a definition.\r\n";

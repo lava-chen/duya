@@ -935,6 +935,7 @@ mod tests {
             call_id: "c1".into(),
             mounts,
             stream: false,
+            side_effect: false,
             timeout_ms: None,
             cancel: CancellationToken::new(),
             delta_tx: None,

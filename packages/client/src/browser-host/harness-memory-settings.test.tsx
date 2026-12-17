@@ -13,7 +13,7 @@ it("makes the single-provider setup personal-only and preserves a separate works
   const providers = [{ id: "memory", name: "Dreaming", contracts: {
     provides: [{ kind: "resource", id: capability, trustTier: "kernel-provider" }],
   } }] as unknown as PluginManifest[];
-  const save = vi.fn(async (_revision, value) => ({ revision: 2, value }));
+  const save = vi.fn(async (revision: number, value) => ({ revision: revision + 1, value }));
   render(<HarnessMemorySettings manifest={manifest} providers={providers} locale="en"
     service={async () => ({ sessionEvidence: true })}
     chooseDirectory={async () => "/work"}
@@ -24,18 +24,41 @@ it("makes the single-provider setup personal-only and preserves a separate works
   expect(screen.queryByRole("combobox", { name: "Memory source" })).toBeNull();
   expect(screen.getByRole("switch", { name: "Read personal memory" })).toBeChecked();
   expect(screen.queryByRole("switch", { name: "Allow session contribution" })).toBeNull();
-  expect(save).not.toHaveBeenCalled();
-  fireEvent.click(screen.getByRole("button", { name: "Save", exact: true }));
-  await screen.findByRole("button", { name: "Saved" });
+  expect(screen.queryByRole("button", { name: "Save", exact: true })).toBeNull();
   expect(save).toHaveBeenLastCalledWith(1, { memory: { providerId: "memory", enabled: true,
     readPersonal: true, readWorkspace: false, contribute: false, propose: false, workspace: "" } });
+  await waitFor(() => expect(master).toBeEnabled());
   fireEvent.click(screen.getByRole("button", { name: "Configure", exact: true }));
-  fireEvent.click(screen.getByRole("switch", { name: "Allow session contribution" }));
-  expect(screen.getByRole("switch", { name: "Read workspace memory" })).not.toBeChecked();
-  expect(screen.getByRole("button", { name: "Save", exact: true })).toBeDisabled();
+  const contribute = screen.getByRole("switch", { name: "Allow session contribution" });
+  expect(contribute).toBeDisabled();
   fireEvent.click(screen.getByRole("button", { name: "Choose folder" }));
-  await waitFor(() => expect(screen.getByRole("button", { name: "Save", exact: true })).toBeEnabled());
-  fireEvent.click(screen.getByRole("button", { name: "Save", exact: true }));
-  await waitFor(() => expect(save).toHaveBeenLastCalledWith(2, { memory: { providerId: "memory", enabled: true,
-    readPersonal: true, readWorkspace: false, contribute: true, propose: false, workspace: "/work" } }));
+  await waitFor(() => expect(contribute).toBeEnabled());
+  expect(contribute).not.toBeChecked();
+  expect(save).toHaveBeenLastCalledWith(2, { memory: { providerId: "memory", enabled: true,
+    readPersonal: true, readWorkspace: false, contribute: false, propose: false, workspace: "/work" } });
+  fireEvent.click(contribute);
+  expect(screen.getByRole("switch", { name: "Read workspace memory" })).not.toBeChecked();
+  await waitFor(() => expect(master).toBeEnabled());
+  expect(save).toHaveBeenLastCalledWith(3, { memory: { providerId: "memory", enabled: true,
+    readPersonal: true, readWorkspace: false, contribute: true, propose: false, workspace: "/work" } });
+  fireEvent.click(master);
+  await waitFor(() => expect(master).toBeEnabled());
+  expect(master).not.toBeChecked();
+  expect(save).toHaveBeenLastCalledWith(4, { memory: expect.objectContaining({ enabled: false }) });
+});
+
+it("restores the last persisted settings when autosave fails", async () => {
+  const capability = "duya.memory.read/v1";
+  const manifest = { agent: {}, contracts: { consumes: [{ capability }] } } as unknown as PluginManifest;
+  const providers = [{ id: "memory", contracts: { provides: [
+    { kind: "resource", id: capability, trustTier: "kernel-provider" },
+  ] } }] as unknown as PluginManifest[];
+  const save = vi.fn(async () => { throw new Error("revision conflict"); });
+  render(<HarnessMemorySettings manifest={manifest} providers={providers} locale="en"
+    settings={{ load: async () => ({ revision: 1, value: {} }), save }} />);
+  const master = await screen.findByRole("switch", { name: "Use long-term memory" });
+  fireEvent.click(master);
+  await screen.findByRole("alert");
+  expect(master).not.toBeChecked();
+  expect(master).toBeEnabled();
 });

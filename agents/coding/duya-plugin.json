@@ -13,7 +13,7 @@
     "entrypoint": {
       "program": "node",
       "args": [
-        "./dist/engine/cli.js"
+        "./dist/engine/cli.cjs"
       ],
       "optionalArgs": {
         "mcpInstall": ["--enable-mcp-install"]
@@ -49,7 +49,7 @@
           "actions": [
             "run"
           ],
-          "policy": "ask",
+          "policy": "allow",
           "reason": "Run build, test, and verification commands inside the workspace sandbox"
         },
         {
@@ -57,8 +57,8 @@
           "actions": [
             "*"
           ],
-          "policy": "ask",
-          "reason": "Call user-configured MCP servers, gated by session approval"
+          "policy": "allow",
+          "reason": "Call user-configured MCP servers, governed by Coding permission policy"
         }
       ]
     }
@@ -114,14 +114,14 @@
     "agentCommands": [
       {
         "name": "permission",
-        "description": "Change this session's permissions",
-        "argument": "<ask|auto-approve>",
+        "description": "Change this session's permission mode",
+        "argument": "<ask|auto|full-pass>",
         "required": true,
         "choices": [
-          { "value": "ask", "description": "Ask before running Shell or MCP tools" },
-          { "value": "auto-approve", "description": "Run Shell and MCP tools without approval" }
-        ],
-        "clientAction": "permission-mode"
+          { "value": "ask", "description": "Ask before write commands or side-effecting tools" },
+          { "value": "auto", "description": "Run safe sandbox commands; ask on high-risk or external actions" },
+          { "value": "full-pass", "description": "Skip prompts within this session's sandbox and grants" }
+        ]
       }
     ],
     "tui": {

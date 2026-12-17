@@ -51,11 +51,12 @@ export async function resolveProfileBudget<T extends WorkingBudgetConfig>(
   resources: { list(prefix?: string): Promise<ResourceDescriptor[]> },
   modelProfile: string,
   overrides?: T,
+  preFetchedResources?: readonly ResourceDescriptor[],
 ): Promise<T & ModelContextLimits> {
   const resource = modelProfile.startsWith("/models/") ? modelProfile : `/models/${modelProfile}`;
   let limits: ModelContextLimits = {};
   try {
-    const descriptors = await resources.list(resource);
+    const descriptors = preFetchedResources ?? (await resources.list(resource));
     const match = descriptors.find((entry) => entry.resource === resource && entry.action === "complete");
     limits = readModelContextLimits(match?.args_schema);
   } catch {

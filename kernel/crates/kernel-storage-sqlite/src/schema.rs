@@ -4,7 +4,7 @@ use rusqlite::Connection;
 
 use duya_protocol::{KernelError, KernelErrorCode};
 
-pub const SCHEMA_VERSION: i32 = 6;
+pub const SCHEMA_VERSION: i32 = 7;
 
 pub const SCHEMA_V1_DDL: &str = r#"
 CREATE TABLE IF NOT EXISTS actors (
@@ -226,6 +226,66 @@ ALTER TABLE process_jobs ADD COLUMN outcome_json TEXT;
 CREATE INDEX idx_process_jobs_finished ON process_jobs(finished_at_ms, job_id) WHERE finished_at_ms IS NOT NULL;
 "#;
 
+const SCHEMA_V7_MIGRATION: &str = r#"
+ALTER TABLE actors ADD COLUMN timeline_gen INTEGER NOT NULL DEFAULT 0;
+
+CREATE TABLE IF NOT EXISTS actor_rewinds (
+    actor_id          TEXT NOT NULL REFERENCES actors(actor_id),
+    idempotency_key   TEXT NOT NULL,
+    request_hash      TEXT NOT NULL,
+    new_cp_seq        INTEGER NOT NULL,
+    rewound_to_cp_seq INTEGER NOT NULL,
+    head_entry_id     TEXT,
+    base_entry_id     TEXT,
+    journal_seq       INTEGER NOT NULL,
+    created_at_ms     INTEGER NOT NULL,
+    PRIMARY KEY (actor_id, idempotency_key)
+);
+
+CREATE TABLE effect_intents_v7 (
+    actor_id            TEXT NOT NULL REFERENCES actors(actor_id),
+    timeline_gen        INTEGER NOT NULL DEFAULT 0,
+    idempotency_key     TEXT NOT NULL,
+    intent_epoch        INTEGER NOT NULL,
+    attempt_count       INTEGER NOT NULL DEFAULT 1,
+    resource            TEXT NOT NULL,
+    action              TEXT NOT NULL,
+    side_effect         INTEGER NOT NULL CHECK (side_effect IN (0, 1)),
+    request_hash        TEXT NOT NULL,
+    status              TEXT NOT NULL CHECK (status IN ('INTENT','AWAITING_TRAP','SETTLED','FAILED','CANCELLED','UNKNOWN','INTERRUPTED_RETRYABLE')),
+    retryable           INTEGER NOT NULL DEFAULT 0 CHECK (retryable IN (0, 1)),
+    reserved_json       TEXT NOT NULL DEFAULT '{}',
+    result_encoding     TEXT NOT NULL DEFAULT 'raw' CHECK (result_encoding IN ('raw', 'zstd')),
+    result_bytes        BLOB,
+    error_json          TEXT,
+    usage_json          TEXT,
+    reconciled_by       TEXT,
+    created_at_ms       INTEGER NOT NULL,
+    settled_at_ms       INTEGER,
+    reconciled_at_ms    INTEGER,
+    PRIMARY KEY (actor_id, timeline_gen, idempotency_key)
+);
+
+INSERT INTO effect_intents_v7 (
+    actor_id, timeline_gen, idempotency_key, intent_epoch, attempt_count, resource, action,
+    side_effect, request_hash, status, retryable, reserved_json,
+    result_encoding, result_bytes, error_json, usage_json, reconciled_by,
+    created_at_ms, settled_at_ms, reconciled_at_ms
+)
+SELECT
+    actor_id, 0, idempotency_key, intent_epoch, attempt_count, resource, action,
+    side_effect, request_hash, status, retryable, reserved_json,
+    result_encoding, result_bytes, error_json, usage_json, reconciled_by,
+    created_at_ms, settled_at_ms, reconciled_at_ms
+FROM effect_intents;
+
+DROP TABLE effect_intents;
+ALTER TABLE effect_intents_v7 RENAME TO effect_intents;
+CREATE INDEX idx_effects_unresolved
+    ON effect_intents(actor_id, timeline_gen, status)
+    WHERE status IN ('INTENT', 'AWAITING_TRAP', 'UNKNOWN');
+"#;
+
 pub fn migrate(conn: &Connection) -> Result<(), KernelError> {
     let current: i32 = conn
         .pragma_query_value(None, "user_version", |row| row.get(0))
@@ -260,6 +320,9 @@ pub fn migrate(conn: &Connection) -> Result<(), KernelError> {
             }
             if current < 6 {
                 conn.execute_batch(SCHEMA_V6_MIGRATION)?;
+            }
+            if current < 7 {
+                conn.execute_batch(SCHEMA_V7_MIGRATION)?;
             }
             conn.pragma_update(None, "user_version", SCHEMA_VERSION)?;
             conn.execute_batch("COMMIT;")

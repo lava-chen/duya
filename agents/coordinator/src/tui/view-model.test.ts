@@ -374,4 +374,19 @@ it("renders native Agents and project documents separately from unscheduled trac
   apply(makeEvent(7, "coordinator.task.deleted", { id: "t1" }));
   expect(state.tasks).toEqual({});
   expect(Object.keys(state.agents)).toEqual(["a1"]);
+
+  // Native pending actions & constraints sync
+  apply(makeEvent(8, "coordinator.constraints.synced", {
+    entries: [{ key: "ro", scope: "project", text: "Read only", expiresAt: Date.now() + 60_000, revision: 1 }],
+  }));
+  apply(makeEvent(9, "coordinator.agent.updated", {
+    agent: { id: "a2", label: "Editor", harness: "duya-coding", mode: "subagent", status: "PARKED", worktree: "/workspace/.duya/worktrees/a2", changedFiles: ["a.ts"] },
+  }));
+  apply(makeEvent(10, "coordinator.agent.worktree_diff", {
+    actor_id: "a2", worktree_path: "/workspace/.duya/worktrees/a2", changed_files: ["a.ts"], diff_stat: "1 file", patch: "+hi",
+  }));
+  expect(state.constraints).toHaveLength(1);
+  expect(state.pendingActions).toHaveLength(1);
+  expect(state.pendingActions[0]).toMatchObject({ kind: "review", taskId: "a2" });
+  expect(renderTab("memory")).toContain("ACTIVE CONSTRAINTS (1)");
 });

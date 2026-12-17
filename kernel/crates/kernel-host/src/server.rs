@@ -16,18 +16,19 @@ use ulid::Ulid;
 
 use duya_protocol::{
     ActorStatus, CancelAlarmRequest, CancelTrapsRequest, ClientForkActorRequest,
-    ClientListActorEntriesRequest, ClientSendChannelRequest, ClientSignalActorRequest,
-    ClientSpawnActorRequest, CommitRequest, EffectResolution, EffectStatus, EmitRequest, GrantId,
-    GrantPolicy, GrantSpec, HarnessSpec, HelloRequest, InvokeRequest, JsonValue, KernelError,
-    KernelErrorCode, LeaseEpoch, MAX_FRAME_BYTES, ParkRequest, PushEvent, RegisterProviderRequest,
-    ResolveEffectRequest, ResolveTrapRequest, ScheduleAlarmRequest, SetSecretRequest,
-    SyscallCancelActorRequest, SyscallListActorsRequest, SyscallSendRequest, SyscallSpawnRequest,
-    SyscallWaitActorsRequest, TrapStatus, UsageTotals, WatchJournalReply, WatchJournalRequest,
-    WireFrame,
+    ClientListActorEntriesRequest, ClientRewindActorRequest, ClientSendChannelRequest,
+    ClientSignalActorRequest, ClientSpawnActorRequest, CommitRequest, EffectResolution,
+    EffectStatus, EmitRequest, GrantId, GrantPolicy, GrantSpec, HarnessSpec, HelloRequest,
+    InvokeRequest, JsonValue, KernelError, KernelErrorCode, LeaseEpoch, MAX_FRAME_BYTES,
+    ParkRequest, PushEvent, RegisterProviderRequest, ResolveEffectRequest, ResolveTrapRequest,
+    ScheduleAlarmRequest, SetSecretRequest, SyscallCancelActorRequest, SyscallListActorsRequest,
+    SyscallSendRequest, SyscallSpawnRequest, SyscallWaitActorsRequest, TrapStatus, UsageTotals,
+    WatchJournalReply, WatchJournalRequest, WireFrame,
 };
 use kernel_core::{AutoWorkspaceApplyApproval, ReconcileEffectParams};
 
 use crate::host::KernelHost;
+use crate::inference_reverse::{self, ReverseInference};
 use crate::state::LiveBroadcastItem;
 
 /// Runs the UDS server until `shutdown` is cancelled.
@@ -366,6 +367,13 @@ async fn handle_ws_connection(
             }
             continue;
         }
+        if auth.is_some() && op == "workspace.artifacts.read" {
+            match crate::workspace_files::read_artifact(&host, payload).await {
+                Ok(value) => send_ok(&out_tx, id, value),
+                Err(error) => send_err(&out_tx, id, error),
+            }
+            continue;
+        }
         if auth.is_some() && matches!(op.as_str(), "workspace.files.list" | "workspace.files.read")
         {
             match crate::workspace_files::read(&host, op == "workspace.files.list", payload).await {
@@ -433,13 +441,13 @@ async fn handle_ws_connection(
             });
             continue;
         }
-        if !is_client_op(&op) {
+        if op == inference_reverse::REGISTER || !is_client_op(&op) {
             send_err(
                 &out_tx,
                 id,
                 KernelError::new(
                     KernelErrorCode::Unauthorized,
-                    "WebSocket endpoint accepts client control-plane operations only",
+                    "operation unavailable on WebSocket control plane",
                 ),
             );
             continue;
@@ -523,6 +531,8 @@ async fn handle_connection(
     let mut reader = BufReader::new(read_half);
     let mut line_buf = Vec::new();
     let mut role = ConnRole::Unbound;
+    let reverse = ReverseInference::new();
+    let mut inference_owner = false;
     let watch_tokens: Arc<DashMap<String, CancellationToken>> = Arc::new(DashMap::new());
 
     loop {
@@ -569,6 +579,13 @@ async fn handle_connection(
             }
         };
 
+        if let WireFrame::Reply { ref id, .. } = frame {
+            if inference_owner && line_buf.len() <= 512 * 1024 {
+                reverse.reply(&id.clone(), frame);
+            }
+            continue;
+        }
+
         let WireFrame::Call {
             id,
             epoch,
@@ -578,6 +595,18 @@ async fn handle_connection(
         else {
             continue;
         };
+
+        if inference_owner {
+            send_err(
+                &out_tx,
+                id,
+                KernelError::new(
+                    KernelErrorCode::Unauthorized,
+                    "inference owner connection only accepts kernel replies",
+                ),
+            );
+            continue;
+        }
 
         if is_process_jobs_client_op(&op) && !jobs_authorized {
             send_err(
@@ -643,6 +672,39 @@ async fn handle_connection(
             }
         }
 
+        if op == inference_reverse::REGISTER {
+            if !jobs_authorized || !matches!(role, ConnRole::Client) || inference_owner {
+                send_err(
+                    &out_tx,
+                    id,
+                    KernelError::new(
+                        KernelErrorCode::Unauthorized,
+                        "inference mount requires the protected local owner connection",
+                    ),
+                );
+                continue;
+            }
+            let result = async {
+                let req: RegisterProviderRequest = parse(payload)?;
+                inference_reverse::validate(&req)?;
+                host.handle_client_register_provider(
+                    req,
+                    Some(conn_id.clone()),
+                    Some(reverse.dispatcher(&host, out_tx.clone())),
+                )
+                .await
+            }
+            .await;
+            match result {
+                Ok(value) => {
+                    inference_owner = true;
+                    send_ok(&out_tx, id, value);
+                }
+                Err(error) => send_err(&out_tx, id, error),
+            }
+            continue;
+        }
+
         if matches!(role, ConnRole::Client) && op == "resources.register_provider" {
             match dispatch_client_op(
                 &host,
@@ -690,6 +752,7 @@ async fn handle_connection(
         });
     }
 
+    reverse.close();
     // Connection closed: clean up watches, connection-scoped providers, or active harness lease.
     for entry in watch_tokens.iter() {
         entry.value().cancel();
@@ -722,7 +785,8 @@ fn is_client_op(op: &str) -> bool {
     ) {
         return false;
     }
-    op.starts_with("actors.")
+    op == inference_reverse::REGISTER
+        || op.starts_with("actors.")
         || op.starts_with("channels.")
         || op.starts_with("journal.")
         || op.starts_with("harnesses.")
@@ -887,9 +951,27 @@ async fn dispatch_harness_op(
         }
         "invoke" => {
             let req: InvokeRequest = parse(payload)?;
-            let reply = host
-                .handle_invoke(actor_id, epoch, conn_id, call_id.to_string(), req)
-                .await?;
+            let reply = if req.resource.starts_with(inference_reverse::PREFIX) {
+                let actor = host.storage.get_actor(actor_id)?.ok_or_else(|| {
+                    KernelError::new(
+                        KernelErrorCode::Unauthorized,
+                        "inference actor no longer exists",
+                    )
+                })?;
+                inference_reverse::INVOCATION_IDENTITY
+                    .scope(
+                        inference_reverse::InvocationIdentity {
+                            actor_id: actor_id.to_owned(),
+                            epoch,
+                            cancel_gen: actor.cancel_gen,
+                        },
+                        host.handle_invoke(actor_id, epoch, conn_id, call_id.to_string(), req),
+                    )
+                    .await?
+            } else {
+                host.handle_invoke(actor_id, epoch, conn_id, call_id.to_string(), req)
+                    .await?
+            };
             Ok(serde_json::to_value(reply).unwrap())
         }
         "cancel_call" => {
@@ -1045,6 +1127,10 @@ async fn dispatch_client_op(
         "actors.fork" => {
             let req: ClientForkActorRequest = parse(payload)?;
             Ok(serde_json::to_value(host.handle_client_fork(req).await?).unwrap())
+        }
+        "actors.rewind" => {
+            let req: ClientRewindActorRequest = parse(payload)?;
+            Ok(serde_json::to_value(host.handle_client_rewind(req).await?).unwrap())
         }
         "actors.get" => {
             let aid = payload
@@ -1249,6 +1335,12 @@ async fn dispatch_client_op(
         }
         "resources.register_provider" => {
             let req: RegisterProviderRequest = parse(payload)?;
+            if inference_reverse::reserved_prefix(&req.prefix) {
+                return Err(KernelError::new(
+                    KernelErrorCode::Unauthorized,
+                    "inference mount is reserved for the local owner connection",
+                ));
+            }
             host.handle_client_register_provider(req, Some(client_id.to_string()), None)
                 .await
         }
@@ -1259,6 +1351,12 @@ async fn dispatch_client_op(
                 .ok_or_else(|| {
                     KernelError::new(KernelErrorCode::InvalidArgument, "missing prefix")
                 })?;
+            if inference_reverse::reserved_prefix(prefix) {
+                return Err(KernelError::new(
+                    KernelErrorCode::Unauthorized,
+                    "inference mount ends with its owner connection",
+                ));
+            }
             let removed = host.drivers.providers.unregister(prefix).await?;
             Ok(json!({ "unregistered": removed }))
         }
@@ -1451,9 +1549,13 @@ async fn dispatch_client_op(
                 .get("endpoint")
                 .and_then(JsonValue::as_str)
                 .unwrap_or_default();
-            Ok(json!({ "matches": host.drivers.providers.model_services.matches_serial_local_route(profile, endpoint) }))
+            Ok(
+                json!({ "matches": host.drivers.providers.model_services.matches_serial_local_route(profile, endpoint) }),
+            )
         }
-        "models.services.status" => Ok(json!({ "providers": host.drivers.providers.model_services.status() })),
+        "models.services.status" => {
+            Ok(json!({ "providers": host.drivers.providers.model_services.status() }))
+        }
         "kernel.health" => Ok(serde_json::to_value(host.handle_health().await).unwrap()),
         other => Err(KernelError::new(
             KernelErrorCode::InvalidArgument,

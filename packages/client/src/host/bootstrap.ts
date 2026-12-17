@@ -23,6 +23,7 @@ import {
 import { ensureKernelDaemon } from "./daemon.js";
 import type { McpHostHandle } from "./mcp.js";
 import { hasProtectedMcpOwner, startOwnedMcp } from "./mcp-owner.js";
+import { isWorkspaceCodegraph } from "./isolated-codegraph.js";
 import { acquireMcpExecutionLease } from "./mcp-execution-lease.js";
 import { ensureModelProviders, mountPersistedModelProfile } from "./providers.js";
 
@@ -63,6 +64,8 @@ export interface EnsureLocalHostOptions {
   enableMcp?: boolean;
   /** Keep Host-spawned MCP processes out of protected local sessions. */
   allowStdioMcp?: boolean;
+  /** Desktop owns Codegraph activation after the user has trusted a workspace. */
+  deferWorkspaceCodegraph?: boolean;
   mcpTrustStore?: McpTrustStore;
   mcpDescriptorCache?: McpDescriptorCache;
   mcpSecretResolver?: McpSecretResolver;
@@ -159,7 +162,8 @@ export async function ensureLocalHost(
   });
 
   const client = await connectClient(daemon.socketPath);
-  const currentMcpSpecs = () => options.mcpServers ?? loadMcpServers(dataDir);
+  const currentMcpSpecs = () => (options.mcpServers ?? loadMcpServers(dataDir))
+    .filter(server => !options.deferWorkspaceCodegraph || !isWorkspaceCodegraph(server));
   const startMcp = (servers: ReadonlyArray<McpRuntimeServerSpec>) => startOwnedMcp({
     client, dataDir, servers,
     allowStdio: options.allowStdioMcp,

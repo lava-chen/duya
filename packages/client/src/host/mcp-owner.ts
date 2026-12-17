@@ -57,13 +57,18 @@ export async function startOwnedMcp(options: EnsureMcpProvidersOptions): Promise
   const marker = socketPath + ".protected";
   try {
     if (await socketState(socketPath) !== "free") return null;
-    // A controlled owner may share its endpoint; a stdio owner must hold the writer for its full lifetime.
-    const release = acquireMcpExecutionLease(options.dataDir, options.allowStdio === false ? "protected" : "stdio");
+    // A protected owner can never hot-reload into unsandboxed execution. Invalid
+    // isolation configs are rejected by the trusted launcher, not retried as legacy stdio.
+    const protectedOwner = options.allowStdio === false || !(options.servers ?? []).some(spec =>
+      spec.enabled !== false && spec.transport.type === "stdio" && spec.transport.workspaceIsolation === undefined);
+    const release = acquireMcpExecutionLease(options.dataDir, protectedOwner ? "protected" : "stdio");
     let provider: McpHostHandle | undefined;
     try {
       fs.rmSync(marker, { force: true });
-      provider = await ensureMcpProviders({ ...options, socketPath });
-      if (options.allowStdio === false) {
+      provider = await ensureMcpProviders({
+        ...options, socketPath, allowStdio: !protectedOwner, enableWorkspaceStdio: true,
+      });
+      if (protectedOwner) {
         const tmp = marker + "." + randomUUID();
         try {
           writeFileSync(tmp, socketIdentity(socketPath), { mode: 0o600, flag: "wx" });

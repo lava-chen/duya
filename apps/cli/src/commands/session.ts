@@ -76,6 +76,17 @@ export async function runSessionCommand(
     return;
   }
 
+  if (sub === "rewind") {
+    const actorId = argv[1];
+    const cpArg = argv[2] !== undefined ? Number(argv[2]) : Number.NaN;
+    if (!actorId || !Number.isInteger(cpArg) || cpArg < 0) {
+      throw new Error("Usage: duya session rewind <actor_id> <cp_seq>");
+    }
+    const rewound = await host.sessions.rewindSession(actorId, { toCpSeq: cpArg });
+    process.stdout.write(`${JSON.stringify(rewound)}\n`);
+    return;
+  }
+
   if (sub === "cancel") {
     const actorId = argv[1];
     if (!actorId) throw new Error("Usage: duya session cancel <actor_id>");

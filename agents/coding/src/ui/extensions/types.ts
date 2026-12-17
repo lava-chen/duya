@@ -73,7 +73,7 @@ export interface UiWorkbenchContext {
   ): string;
   closePanel(tabId: string): void;
   selectSession?(actorId: string): Promise<void> | void;
-  createSession?(prompt?: string): Promise<void> | void;
+  createSession?(prompt?: string, workspace?: string): Promise<void> | void;
   toggleRawMode?(): void;
   /** Opens the host workspace picker; absent when the host owns workspace selection. */
   chooseWorkspace?(): void;
@@ -108,9 +108,9 @@ export interface UiShellRenderProps {
   readonly theme: UiThemeMode;
   readonly rawMode: boolean;
   readonly markdown: UiMarkdownService;
-  readonly newChat?: { readonly selectors: ReactNode; readonly pending: boolean; readonly mentionScope?: string; readonly initialDraft?: { id: string; text: string }; submit(text: string, attachments?: readonly CodingAttachmentDraft[], mentions?: readonly MentionBinding[], model?: import("../workbench/runtime/models").NewSessionModel, plan?: CodingPlanInput): Promise<boolean> };
+  readonly newChat?: { readonly selectors: ReactNode; readonly pending: boolean; readonly blocked?: boolean; readonly notice?: ReactNode; readonly mentionScope?: string; readonly initialDraft?: { id: string; text: string }; submit(text: string, attachments?: readonly CodingAttachmentDraft[], mentions?: readonly MentionBinding[], model?: import("../workbench/runtime/models").NewSessionModel, plan?: CodingPlanInput): Promise<boolean> };
   readonly processJobSession?: ProcessJobSession;
-  readonly permissionSession?: Pick<OpenSessionHandle<SessionProjection>, "actorId" | "approveTrap" | "denyTrap" | "readGrantPolicies" | "setGrantPolicies">;
+  readonly permissionSession?: Pick<OpenSessionHandle<SessionProjection>, "actorId" | "send" | "approveTrap" | "denyTrap" | "readGrantPolicies" | "setGrantPolicies" | "readMcpCallTargets">;
   readonly composerCommands?: readonly {name:string; description:string; source?:string; argument?:string; run(argument:string):Promise<void>}[];
   readonly onSetModelProfile?: (profileId: string) => Promise<void>;
   readonly onSetThinkingLevel?: (effort: import("../workbench/runtime/models").ThinkingLevel) => Promise<void>;
@@ -121,7 +121,7 @@ export interface UiShellRenderProps {
   readonly onSteer?: (text: string, attachments?: readonly CodingAttachmentDraft[], mentions?: readonly MentionBinding[]) => Promise<void> | void;
   readonly onCancel?: () => Promise<void> | void;
   readonly onSelectSession?: (actorId: string) => Promise<void> | void;
-  readonly onCreateSession?: (prompt?: string) => Promise<void> | void;
+  readonly onCreateSession?: (prompt?: string, workspace?: string) => Promise<void> | void;
   readonly onToggleRawMode?: () => void;
   readonly onChooseWorkspace?: () => void;
   /** Opens a workspace panel from inside the stage, e.g. the composer's context menu. */

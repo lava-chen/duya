@@ -352,3 +352,66 @@ it("opens the existing child panel from the collapsed tool summary using a succe
   expect(within(summary).getAllByRole("button")).toHaveLength(1);
   expect(within(summary).getByText(/Started Old receipt/)).toBeTruthy();
 });
+
+
+it("keeps Skill and Code Mode journals in diagnostics, not the normal timeline", () => {
+  const entries = fixture();
+  const audit = ["coding.skill_catalog_window", "codemode.started", "codemode.invocation.completed", "codemode.failed"];
+  entries.splice(2, 0, ...audit.map((kind, i) => ({ ...entries[1], entry_id: `audit-${i}`, kind,
+    data: { kind, marker: "audited-only" } })));
+  const projection = createInitialProjection("actor", CODING_PROTOCOL_ID, "ACTIVE", [...CODING_TRAITS]);
+  projection.entries = entries;
+  const activated = activateUi({});
+  const view = render(<UiSessionTimeline projection={projection} activated={activated} />);
+  for (const kind of audit) expect(view.container.querySelector(`[data-duya-entry="${kind}"]`)).toBeNull();
+  expect(groupCodingTools(entries).map(s => s.kind)).toEqual(["entry", "tools", "entry", "tools"]);
+  view.rerender(<UiSessionTimeline projection={projection} activated={activated} rawMode />);
+  for (const kind of audit) expect(view.container.querySelector(`[data-duya-entry="${kind}"]`)).not.toBeNull();
+});
+
+it("shows both MCP forms with real target and status, hiding discovery handles and schemas", () => {
+  const projection = createInitialProjection("actor", CODING_PROTOCOL_ID, "ACTIVE", [...CODING_TRAITS]);
+  const [turn, result] = fixture();
+  projection.entries = [
+    { ...turn, data: { kind: "conversation.assistant_turn", content: [
+      { type: "tool_use", id: "search", name: "tool_search", input: { query: "issues" } },
+    ] } },
+    { ...result, data: { kind: "conversation.tool_result", toolCallId: "search", toolName: "tool_search", ok: true,
+      output: { matched: [{ tool_ref: "opaque-handle", namespace: "github", name: "list_issues", inputSchema: { secretSchemaField: true } }] } } },
+    { ...turn, entry_id: "calls", data: { kind: "conversation.assistant_turn", content: [
+      { type: "tool_use", id: "direct", name: "mcp__github__read_issue", input: { id: 2 } },
+      { type: "tool_use", id: "deferred", name: "call_capability", input: { tool_ref: "opaque-handle", arguments: { state: "open" } } },
+    ] } },
+    { ...result, entry_id: "failure", data: { kind: "conversation.tool_result", toolCallId: "deferred", toolName: "call_capability",
+      mcpTarget: { server: "github", tool: "list_open_issues" }, ok: false, error: "Service unavailable" } },
+  ];
+  render(<UiSessionTimeline projection={projection} activated={activateUi({})} />);
+  expect(screen.getByText(/Call read issue · Call list open issues · 2 calls/)).toBeTruthy();
+  expect(screen.getByText("Call read issue")).toBeTruthy();
+  expect(screen.getByText("Call list open issues")).toBeTruthy();
+  expect(screen.getByText("github / read_issue")).toBeTruthy();
+  expect(screen.getByText("github / list_open_issues")).toBeTruthy();
+  expect(screen.getAllByText("Arguments").every(label => label.closest("details.duya-disclosure") !== null)).toBe(true);
+  expect(screen.getByText("Awaiting result")).toBeTruthy();
+  expect(screen.getAllByText("Failed")).toHaveLength(1);
+  expect(screen.queryByText(/opaque-handle|secretSchemaField|call_capability|mcp__github/)).toBeNull();
+});
+
+it("recovers historical hashed MCP aliases from the exact session effect, not the query text", async () => {
+  const projection = createInitialProjection("actor", CODING_PROTOCOL_ID, "ACTIVE", [...CODING_TRAITS]);
+  const [turn, result] = fixture();
+  const alias = "mcp__codegraph-0ddbacd1de0bc9b30ac4202a051e28904e5dd847_9cc341d1";
+  projection.entries = [
+    { ...turn, data: { kind: "conversation.assistant_turn", content: [
+      { type: "tool_use", id: "old", name: alias, input: { query: "This query is not the tool name" } },
+    ] } },
+    { ...result, data: { kind: "conversation.tool_result", toolCallId: "old", toolName: alias,
+      ok: true, output: "Found references" } },
+  ];
+  const read = vi.fn(async () => ({ "tool:e1:old": { server: "codegraph-0ddbacd1de0bc9b30ac4202a051e28904e5dd847", tool: "codegraph_explore" } }));
+  render(<UiSessionTimeline projection={projection} activated={activateUi({})} readMcpCallTargets={read} />);
+  expect(await screen.findAllByText("Call codegraph explore")).toHaveLength(2);
+  expect(screen.getByText("codegraph-0ddbacd1de0bc9b30ac4202a051e28904e5dd847 / codegraph_explore")).toBeTruthy();
+  expect(read).toHaveBeenCalledExactlyOnceWith(["tool:e1:old"]);
+  expect(screen.queryByText(alias)).toBeNull();
+});

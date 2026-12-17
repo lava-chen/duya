@@ -1,6 +1,7 @@
 import { expect, it, vi } from "vitest";
 import type { HarnessConnection } from "@duya-ai/harness-sdk";
 import { actionsByName, modelTools } from "./native-tools.js";
+import { activeProjectTranscript, visibleHistoryEntries } from "./conversation-history.js";
 import { restoreProject } from "./project-store.js";
 
 function fixture() {
@@ -159,4 +160,124 @@ it("verifies only an owned worker and uses a read-only Kernel capability for art
   expect(c.invoke).toHaveBeenCalledWith("/fs","stat",{path:"/workspace/project/report.md",compute_etag:false},
     expect.objectContaining({sideEffect:false,onTrap:"return_pending"}));
   expect(c.events).toEqual([]);
+});
+
+it("supports structured done_when/user_words briefs, default worker model, concurrency queueing, and non-overlapping supersede", async()=>{
+  const c=fixture();
+  const delegate=vi.fn(async (_slot:string,_args:unknown)=>({child_actor_id:`worker_${delegate.mock.calls.length}`,harness_template:"coding"}));
+  const cancel=vi.fn(async ()=>({}));
+  const listResources=vi.fn(async ()=>[{resource:"/models/flash",action:"complete",description:"",side_effect:false}]);
+  const capabilities=vi.fn(async ()=>[{
+    grant_id:"m",actor_id:"root",resource_pattern:"/models/flash",actions:["complete"],policy:"allow",
+    constraints:{path_prefixes:null,allowed_hosts:null,allowed_methods:null,allowed_programs:null,allowed_harnesses:null,max_timeout_ms:null,max_bytes:null,allowed_secrets:null,extra:null},
+    revoked_at_ms:null,expires_at_ms:null,created_at_ms:1,
+  }]);
+  const conn={...c.conn,listResources,contracts:{get:()=>({kind:"harness"})},actors:{...c.conn.actors,delegate,cancel,capabilities}} as unknown as HarnessConnection;
+  c.project.defaultWorkerModelProfile="flash";
+  c.project.maxConcurrentAgents=1;
+  c.project.toolBatch={assistantId:"assistant",results:{}};
+  const create=actionsByName.get("create_agent")!;
+  const first=await create.run({
+    name:"Worker A",mode:"worker",prompt:"Build module",
+    goal:"Implement module A",done_when:["passes unit tests","no lint errors"],user_words:"Please keep API minimal",
+  },{...c,conn}) as {actor_id:string;modelProfile:string};
+  expect(first.modelProfile).toBe("flash");
+  expect(JSON.stringify(delegate.mock.calls[0]![1])).toContain("Acceptance criteria (done_when):");
+  expect(JSON.stringify(delegate.mock.calls[0]![1])).toContain("Please keep API minimal");
+
+  // Second create hits concurrency cap=1 and enters pendingQueue
+  const queued=await create.run({name:"Worker B",mode:"subagent",prompt:"Review"},{...c,conn,key:"k2"}) as {queued:boolean;queue_position:number};
+  expect(queued).toMatchObject({queued:true,queue_position:1});
+  expect(c.project.pendingQueue).toHaveLength(1);
+
+  // Supersede closes Worker A cleanly before spawning replacement
+  c.project.maxConcurrentAgents=5;
+  await create.run({name:"Worker A2",mode:"worker",prompt:"Replacement",supersede_agent_id:first.actor_id},{...c,conn,key:"k3"});
+  expect(cancel).toHaveBeenCalledWith({child_actor_id:first.actor_id,force:false});
+  expect(c.project.agents.find(a=>a.id===first.actor_id)?.archived).toBe(true);
+});
+
+it("supports live steer without overwriting lastJobId, zero-paraphrase reviewer dispatch, and closure gating", async()=>{
+  const c=fixture();
+  const delegate=vi.fn(async ()=>({child_actor_id:"rev_1",harness_template:"coding"}));
+  const list=vi.fn(async ()=>[{child_actor_id:"rev_1",status:"ACTIVE"}]);
+  const entries=vi.fn(async()=>({entries:[{
+    entry_id:"r1",kind:"coding.subagent_result",
+    data:{task_id:"job:1",summary:"Implemented fix",status:"completed",changed_files:["src/a.ts"],verification:["vitest passed"],artifacts:[]},
+  }]}));
+  const conn={...c.conn,contracts:{get:(slot:string)=>slot==="reviewer"?{kind:"harness",authority:{read_only_workspace:true}}:null},
+    actors:{...c.conn.actors,delegate,list,entries}} as unknown as HarnessConnection;
+  c.project.agents.push({
+    id:"w1",label:"Coder",harness:"coding",mode:"worker",status:"ACTIVE",lastJobId:"job:1",activeJobIds:["job:1"],workspaceScope:"/workspace",
+    jobs:{"job:1":{jobId:"job:1",goal:"Fix parser",doneWhen:["Handle empty input"],userWords:"Fix empty crash",status:"reported",startedAtMs:1,updatedAtMs:2}},
+  });
+  c.project.toolBatch={assistantId:"assistant",results:{}};
+  const steered=await actionsByName.get("send_to_agent")!.run({agent_id:"w1",message:"Also check EOF",mode:"steer"},{...c,conn,key:"steer1"});
+  expect(steered).toMatchObject({mode:"steer",job_id:"job:1"});
+  expect(vi.mocked(conn.actors.send)).toHaveBeenCalledWith(expect.objectContaining({priority:"steer",correlation_id:"job:1"}));
+  expect(c.project.agents[0]?.lastJobId).toBe("job:1");
+
+  const rev=await actionsByName.get("review_agent_result")!.run({agent_id:"w1",job_id:"job:1"},{...c,conn,key:"rev1"});
+  expect(rev).toMatchObject({reviewer_actor_id:"rev_1"});
+  expect(JSON.stringify(delegate.mock.calls[0]![1])).toContain("Handle empty input");
+  expect(JSON.stringify(delegate.mock.calls[0]![1])).toContain("Fix empty crash");
+
+  // Closure blocks while reviewer is still ACTIVE
+  await expect(actionsByName.get("close_job")!.run({agent_id:"w1",job_id:"job:1",status:"accepted"},{...c,conn})).rejects.toThrow(/Wait for active review job/);
+  list.mockResolvedValueOnce([{child_actor_id:"rev_1",status:"TERMINATED"}]);
+  await expect(actionsByName.get("close_job")!.run({agent_id:"w1",job_id:"job:1",status:"accepted",note:"Verified"},{...c,conn})).resolves.toMatchObject({closed:true,outcome:"accepted"});
+  expect(c.project.agents[0]?.jobs?.["job:1"]?.status).toBe("closed");
+});
+
+it("applies and cleans up an owned agent worktree and lists active constraints", async()=>{
+  const c=fixture();
+  const now=Date.now();
+  c.project.constraints={schemaVersion:1,entries:[
+    {key:"ci",scope:"project",revision:1,expiresAt:now+60_000,text:"Keep tests green"},
+    {key:"old",scope:"project",revision:2,expiresAt:now-1,text:"Expired"},
+  ]};
+  expect(await actionsByName.get("list_constraints")!.run({},c)).toMatchObject({constraints:[{key:"ci",text:"Keep tests green"}]});
+
+  c.project.agents.push({id:"wt1",label:"Editor",harness:"coding",mode:"subagent",status:"PARKED",worktree:"/workspace/.duya/worktrees/wt1"});
+  c.invoke.mockImplementation(async (_res:string,_act:string,args:Record<string,unknown>)=>{
+    const cmd=Array.isArray(args.args)?args.args:[];
+    if(cmd[0]==="status" && args.cwd==="/workspace/.duya/worktrees/wt1") return {output:{exit_code:0,stdout:" M src/app.ts\n",stderr:""}};
+    if(cmd[0]==="status" && args.cwd==="/workspace") return {output:{exit_code:0,stdout:"",stderr:""}};
+    if(args.path==="/workspace/.duya/worktrees/wt1/src/app.ts" && _act==="stat") return {output:{exists:true,kind:"file"}};
+    if(args.path==="/workspace/.duya/worktrees/wt1/src/app.ts" && _act==="read") return {output:{data:"updated\n",eof:true}};
+    if(_act==="write") return {output:{bytes_written:8}};
+    return {output:{exit_code:0,stdout:"",stderr:""}};
+  });
+  const applied=await actionsByName.get("apply_agent_worktree")!.run({agent_id:"wt1"},c);
+  expect(applied).toEqual({applied_files:["src/app.ts"]});
+  expect(c.project.agents[0]?.worktreeApplied).toBe(true);
+  await actionsByName.get("cleanup_agent_worktree")!.run({agent_id:"wt1"},c);
+  expect(c.project.agents[0]?.worktreeCleaned).toBe(true);
+  expect(c.project.agents[0]?.worktree).toBeUndefined();
+});
+
+
+it("searches only successful visible question cards and keeps matches beyond the first 2,000 characters", async () => {
+  const c = fixture();
+  const input = { question: "Q".repeat(2050), options: ["First", "Workspace"] };
+  await actionsByName.get("ask_question")!.run(input, c);
+  expect(visibleHistoryEntries(c.events)).toEqual([expect.objectContaining({
+    data: expect.objectContaining({ text: input.question + "\n1. First\n2. Workspace" }),
+  })]);
+  const rows = [
+    { kind: "conversation.user_msg", senderKind: "actor", content: [{ type: "text", text: "Workspace worker" }] },
+    { kind: "conversation.assistant_turn", content: [
+      { type: "tool_use", id: "failed", name: "ask_question", input: { question: "Workspace draft" } },
+      { type: "tool_use", id: "ok", name: "ask_question", input },
+    ] },
+    { kind: "conversation.tool_result", toolCallId: "failed", toolName: "ask_question", ok: false, output: null },
+    { kind: "conversation.tool_result", toolCallId: "ok", toolName: "ask_question", ok: true, output: { waiting_for_user: true } },
+  ];
+  const history = activeProjectTranscript(rows.map(data => ({ actor_id: "a", kind: data.kind, data })) as
+    Parameters<typeof activeProjectTranscript>[0], "a");
+  const search = actionsByName.get("search_project_transcript")!;
+  expect(await search.run({ query: "Workspace" }, { ...c, history })).toEqual([
+    expect.objectContaining({ role: "assistant", text: expect.stringContaining("2. Workspace") }),
+  ]);
+  expect(await search.run({ query: "draft" }, { ...c, history })).toEqual([]);
 });

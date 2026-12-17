@@ -23,6 +23,7 @@ These docs describe the current source checkout. Use the [release history](relea
 ## Architecture and reference
 
 - [Repository architecture](architecture.md): package boundaries and product entry points.
+- [Coding responsiveness and Kernel/Host benchmarks](agent-performance.md)
 - [Kernel specification](../kernel/docs/spec.md): normative protocol and lifecycle; [environment and isolation](../kernel/docs/rfc-0002-harness-isolation.md): execution and trust boundaries.
 - [Coding Agent reliability](coding-agent-reliability.md): model context, turn budgets, and recovery guarantees.
 - [Attachments and context inputs](coding-context-inputs.md), [GUI workbench](ui-workbench.md), and [terminal rendering](cli-tui.md): implementation notes.

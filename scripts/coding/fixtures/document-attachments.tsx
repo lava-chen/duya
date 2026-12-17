@@ -31,6 +31,7 @@ async function start() {
   function App() {
     const [entry, setEntry] = useState<Awaited<ReturnType<typeof uploadCodingAttachments>>>();
     const [failure, setFailure] = useState("");
+    const [draftText, setDraftText] = useState("");
     const [pendingDrafts, setPendingDrafts] = useState(previewDrafts);
     const projection = createInitialProjection(config.actorId, CODING_PROTOCOL_ID, "ACTIVE", [...CODING_TRAITS]);
     if (entry) projection.entries = [{
@@ -38,11 +39,11 @@ async function start() {
       kind: "conversation.user_msg", data: { kind: "conversation.user_msg", content: [{type:"text",text:"Review these files"}, ...entry] },
     }];
     return <CodingAttachments.Provider value={port}>
-      {!entry && <CodingComposer label="Attachment fixture input" submitLabel="Send fixture" value="" onSubmit={() => {}} onChange={() => {}}
+      {!entry && <CodingComposer label="Attachment fixture input" submitLabel="Send fixture" value={draftText} onSubmit={() => {}} onChange={setDraftText}
         leading={<button type="button">Add fixture attachments</button>} expanded={location.search.includes("expanded")}
         hasAttachments={pendingDrafts.length > 0} attachments={<DraftAttachments drafts={pendingDrafts}
           remove={key => setPendingDrafts(current => current.filter(draft => draft.key !== key))} />} />}
-      <button type="button" onClick={() => void uploadCodingAttachments(port, config.actorId, drafts).then(blocks => {
+      <button type="button" onClick={() => void uploadCodingAttachments(port, config.actorId, previewDrafts).then(blocks => {
         Object.assign(window, { storedBlocks: blocks });
         setEntry(blocks);
       }, error => setFailure(error.message))}>Save attachments</button>

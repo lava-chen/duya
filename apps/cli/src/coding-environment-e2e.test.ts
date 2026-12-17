@@ -165,11 +165,19 @@ describe.skipIf(!kerneldExists || !bwrapExists)("Environment-first Workspace & T
       };
 
       if (promptText.includes("gate1_repo_tests")) {
-        if (toolResults.length === 0) {
+        const results = toolResults.map(row => {
+          try { return JSON.parse(extractText(row.content)) as { job_id?: string; status?: string }; }
+          catch { return {}; }
+        });
+        const last = results.at(-1);
+        const completed = results.filter(result => result.status !== "running").length;
+        if (last?.status === "running" && last.job_id) {
+          sendToolCall(`call_wait_${toolResults.length}`, "bash_wait", { job_id: last.job_id });
+        } else if (completed === 0) {
           sendToolCall("call_vitest", "bash", {
             command: "npx vitest run agents/coding/src/coding-actor.test.ts",
           });
-        } else if (toolResults.length === 1) {
+        } else if (completed === 1) {
           sendToolCall("call_cargo", "bash", {
             // Keep the compilation inside this sandbox even when the host has
             // an out-of-workspace symlink for Cargo's default target directory.
@@ -278,6 +286,8 @@ describe.skipIf(!kerneldExists || !bwrapExists)("Environment-first Workspace & T
 
     const session = await host.sessions.openSession(spawned.actor_id);
     try {
+      // Keep the inner Coding policy out of these Kernel sandbox assertions.
+      await session.send({ kind: "coding_set_permission_mode", mode: "full-pass" });
       await session.send({
         kind: "user_msg",
         content: [{ type: "text", text: "gate1_repo_tests" }],
@@ -297,8 +307,10 @@ describe.skipIf(!kerneldExists || !bwrapExists)("Environment-first Workspace & T
         .entries.filter((e) => e.kind === "conversation.tool_result")
         .map((e) => e.data as Extract<CodingStateEntryData, { kind: "conversation.tool_result" }>);
 
-      expect(toolResults).toHaveLength(2);
-      for (const tr of toolResults) {
+      const completed = toolResults.filter(tr =>
+        typeof tr.output !== "object" || tr.output === null || !("status" in tr.output) || tr.output.status !== "running");
+      expect(completed).toHaveLength(2);
+      for (const tr of completed) {
         expect(tr.ok, `tool ${tr.toolCallId} failed: ${JSON.stringify(tr)}`).toBe(true);
         if (typeof tr.output === "string") {
           expect(tr.output).toContain('"exit_code": 0');
@@ -329,6 +341,8 @@ describe.skipIf(!kerneldExists || !bwrapExists)("Environment-first Workspace & T
 
     const session = await host.sessions.openSession(spawned.actor_id);
     try {
+      // Keep the inner Coding policy out of these Kernel sandbox assertions.
+      await session.send({ kind: "coding_set_permission_mode", mode: "full-pass" });
       await session.send({
         kind: "user_msg",
         content: [{ type: "text", text: "gate1_boundaries" }],
@@ -389,6 +403,8 @@ describe.skipIf(!kerneldExists || !bwrapExists)("Environment-first Workspace & T
 
     const session = await host.sessions.openSession(spawned.actor_id);
     try {
+      // Keep the inner Coding policy out of these Kernel sandbox assertions.
+      await session.send({ kind: "coding_set_permission_mode", mode: "full-pass" });
       await session.send({
         kind: "user_msg",
         content: [{ type: "text", text: "gate2_trap_approval" }],

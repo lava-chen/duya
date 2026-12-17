@@ -28,6 +28,7 @@
     "./redact": "./dist/redact.mjs",
     "./auto-scheduler": "./dist/auto/scheduler.mjs",
     "./auto-policy": "./dist/auto/policy.mjs",
+    "./auto-publish-policy": "./dist/auto/publish-policy.mjs",
     "./reflect-runtime": "./dist/runtime/reflect.mjs",
     "./session-evidence": "./dist/host/session-evidence.mjs"
   },

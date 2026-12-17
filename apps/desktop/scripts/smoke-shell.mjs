@@ -20,6 +20,7 @@ let codingHost;
 let fixtureRequests = 0;
 let nextToolCall;
 let nextSpawn;
+let nextQuestion;
 let daemonLog = "";
 let smokeKernelToken;
 const mode = process.env.DUYA_SMOKE_MODE ?? "embedded";
@@ -76,9 +77,10 @@ try {
       fetchImpl: async (url) => {
         fixtureRequests += 1;
         const endpoint = new URL(String(url));
-        if (nextToolCall || nextSpawn) {
-          const toolName = nextSpawn ? "spawn_agent" : "bash";
-          const args = JSON.stringify(nextSpawn ?? { command: nextToolCall });
+        if (nextToolCall || nextSpawn || nextQuestion) {
+          const toolName = nextQuestion ? "ask_user" : nextSpawn ? "spawn_agent" : "bash";
+          const args = JSON.stringify(nextQuestion ?? nextSpawn ?? { command: nextToolCall });
+          nextQuestion = undefined;
           nextSpawn = undefined;
           nextToolCall = undefined;
           const id = "call_" + randomBytes(8).toString("hex");
@@ -317,6 +319,8 @@ try {
         && Math.abs(box.bottom - right.top - right.height / 2 - radius) < 1);
     })).toBe(true);
 
+    await win.getByRole("button", { name: "Model", exact: true }).click();
+    await win.locator('[data-duya-model-options] [title^="gpt-4.1-mini ·"]').click();
     await composer.fill("Respond briefly.");
     await composer.selectText();
     assert.equal(await composer.evaluate(el => el.value.slice(el.selectionStart, el.selectionEnd)), "Respond briefly.");
@@ -541,21 +545,31 @@ try {
       console.log("PASS embedded plug-in: native Coding panel, sidebar, theme, and disable cleanup");
     }
     const permissionMode = win.getByRole("button", { name: "Permission mode", exact: true });
-    await expect(permissionMode).toHaveText(/Ask for approval/);
+    await expect(permissionMode).toHaveText("Ask");
     await expect(permissionMode).toHaveCSS("font-size", "13px");
-    const readProcessPolicy = async () => (await codingHost.client.resources.grants(summary.actorId)).grants.find(grant => grant.resource_pattern === "/process").policy;
+    const readPolicy = async resource => (await codingHost.client.resources.grants(summary.actorId)).grants
+      .find(grant => grant.resource_pattern === resource).policy;
+    const readProcessPolicy = () => readPolicy("/process");
+    const readMcpPolicy = () => readPolicy("/ext/mcp/*");
     await permissionMode.click();
-    await win.getByRole("menuitemcheckbox", { name: /^Auto-approve/ }).click();
-    const permissionDialog = win.getByRole("dialog", { name: "Enable auto-approval?" });
+    await win.getByRole("menuitemcheckbox", { name: /^Auto\b/ }).click();
+    const permissionDialog = win.getByRole("dialog", { name: "Switch to Auto?" });
     await expect(permissionDialog).toBeVisible();
     await expect.poll(async () => permissionDialog.evaluate(node => {
       const rect = node.getBoundingClientRect();
       return Math.hypot(rect.x + rect.width / 2 - innerWidth / 2, rect.y + rect.height / 2 - innerHeight / 2);
     })).toBeLessThan(2);
     assert.equal(await readProcessPolicy(), "ask");
-    await permissionDialog.getByRole("button", { name: "Enable auto-approval" }).click();
-    await expect(permissionMode).toHaveText(/Auto-approve/);
+    await permissionDialog.getByRole("button", { name: "Enable Auto" }).click();
+    await expect(permissionMode).toHaveText("Auto");
     assert.equal(await readProcessPolicy(), "allow");
+    assert.equal(await readMcpPolicy(), "ask");
+    await permissionMode.click();
+    await win.getByRole("menuitemcheckbox", { name: /^Full Pass/ }).click();
+    await win.getByRole("dialog", { name: "Switch to Full Pass?" }).getByRole("button", { name: "Enable Full Pass" }).click();
+    await expect(permissionMode).toHaveText("Full Pass");
+    assert.equal(await readProcessPolicy(), "allow");
+    assert.equal(await readMcpPolicy(), "allow");
     await composer.fill("Verify new permission mode.");
     await win.getByRole("button", { name: "Send", exact: true }).click();
     await expect(win.getByText("Session permissions updated", { exact: true })).toBeVisible();
@@ -563,9 +577,10 @@ try {
     await expect(win.getByText("Desktop Coding harness response", { exact: true })).toHaveCount(2);
     await expect(win.getByRole("button", { name: "Send", exact: true })).toBeVisible();
     await permissionMode.click();
-    await win.getByRole("menuitemcheckbox", { name: /^Ask for approval/ }).click();
-    await expect(permissionMode).toHaveText(/Ask for approval/);
+    await win.getByRole("menuitemcheckbox", { name: /^Ask\b/ }).click();
+    await expect(permissionMode).toHaveText("Ask");
     assert.equal(await readProcessPolicy(), "ask");
+    assert.equal(await readMcpPolicy(), "ask");
 
     const approval = win.getByRole("region", { name: "Tool approval" });
     for (const [button, status] of [["Deny", "DENIED"], ["Allow once", "APPROVED"]]) {
@@ -591,17 +606,73 @@ try {
         const prose = timeline?.querySelector('[data-duya-entry="conversation.assistant_turn"] [data-duya-markdown]');
         return Boolean(prose && Math.abs(node.firstElementChild.getBoundingClientRect().left - prose.getBoundingClientRect().left) < 1);
       }), true);
-
+      await expect(approval.getByText("Run this command?", { exact: true })).toBeVisible();
       await expect(approval.getByText(command, { exact: true })).toBeVisible();
       const [trap] = (await codingHost.client.traps.list(summary.actorId, "OPEN")).traps;
       assert.ok(trap);
-      await approval.getByRole("button", { name: button, exact: true }).click();
+      const submitApproval = approval.getByRole("button", { name: "Submit", exact: true });
+      await expect(submitApproval).toBeDisabled();
+      const choice = approval.getByRole("button", { name: button, exact: true });
+      await choice.click();
+      await expect(choice).toHaveAttribute("aria-pressed", "true");
+      assert.equal((await codingHost.client.traps.list(summary.actorId, "OPEN")).traps[0]?.trap_id, trap.trap_id);
+      if (process.env.DUYA_COMPOSER_APPROVAL_SCREENSHOT && status === "DENIED")
+        await win.screenshot({ path: process.env.DUYA_COMPOSER_APPROVAL_SCREENSHOT, animations: "disabled" });
+      await submitApproval.click();
       await expect(approval).toHaveCount(0);
       await expect.poll(async () => (await codingHost.client.traps.list(summary.actorId)).traps
         .find(item => item.trap_id === trap.trap_id)?.status).toBe(status);
       // A ready Coding session can keep its actor lease; the UI becomes sendable after the turn finishes.
       await expect(win.getByRole("button", { name: "Send", exact: true })).toBeVisible({ timeout: 15_000 });
     }
+    nextQuestion = { questions: [
+      { id: "mode", question: "Which review mode?", options: [{ label: "Fast" }, { label: "Full" }] },
+      { id: "scope", question: "What should the review cover?", options: [{ label: "Current changes" }, { label: "Whole project" }] },
+    ] };
+    await composer.fill("Ask a review question.");
+    await win.getByRole("button", { name: "Send", exact: true }).click();
+    const question = win.locator('[data-duya-composer-cards] [data-duya-interaction="coding.question"]');
+    await expect(question).toBeVisible();
+    await expect(win.locator('[data-duya-timeline] [data-duya-interaction="coding.question"]')).toHaveCount(0);
+    await expect(win.locator("[data-duya-timeline]").getByText(/"uiKind": "coding.question"/)).toHaveCount(0);
+    assert.equal(await question.evaluate(node => {
+      const dock = node.closest("[data-duya-composer-cards]");
+      const input = dock?.nextElementSibling?.getBoundingClientRect();
+      const card = node.closest(".duya-composer-request-card")?.getBoundingClientRect();
+      return Boolean(input && card && card.bottom <= input.top &&
+        Math.abs(card.left - input.left) < 1 && Math.abs(card.width - input.width) < 1);
+    }), true);
+    await composer.fill("Preserve this draft.");
+    await question.getByRole("button", { name: "Full", exact: true }).click();
+    await expect(question.getByRole("button", { name: "Full", exact: true })).toHaveAttribute("aria-pressed", "true");
+    if (process.env.DUYA_COMPOSER_CARD_SCREENSHOT) await win.screenshot({ path: process.env.DUYA_COMPOSER_CARD_SCREENSHOT, animations: "disabled" });
+    await expect(question.getByRole("status")).toHaveText("1/2");
+    const continueButton = question.getByRole("button", { name: "Continue", exact: true });
+    const otherAnswer = question.getByRole("button", { name: "Write a different answer", exact: true });
+    async function expectSameRow(left) {
+      const [a, b] = await Promise.all([left.boundingBox(), continueButton.boundingBox()]);
+      assert.ok(a && b && a.x < b.x && Math.abs((a.y + a.height / 2) - (b.y + b.height / 2)) < 2);
+    }
+    await expectSameRow(otherAnswer);
+    await otherAnswer.click();
+    await expectSameRow(question.getByRole("textbox", { name: "Which review mode?" }));
+    await question.getByRole("button", { name: "Full", exact: true }).click();
+    await question.getByRole("button", { name: "Continue", exact: true }).click();
+    await expect(question.getByRole("status")).toHaveText("2/2");
+    await question.getByRole("button", { name: "Previous question", exact: true }).click();
+    await expect(question.getByRole("button", { name: "Full", exact: true })).toHaveAttribute("aria-pressed", "true");
+    await question.getByRole("button", { name: "Continue", exact: true }).click();
+    await question.getByRole("button", { name: "Current changes", exact: true }).click();
+    await question.getByRole("button", { name: "Submit", exact: true }).click();
+    await expect(question).toHaveCount(0);
+    await expect(composer).toHaveValue("Preserve this draft.");
+    await expect(win.getByText("Desktop Coding harness response", { exact: true }).last()).toBeVisible();
+    await expect.poll(async () => (await codingHost.client.actors.entries({ actor_id: summary.actorId })).entries.some(
+      entry => entry.kind === "conversation.tool_result" && entry.data.toolName === "ask_user" &&
+        JSON.stringify(entry.data.output).includes('"mode":"Full"') &&
+        JSON.stringify(entry.data.output).includes('"scope":"Current changes"'))).toBe(true);
+    console.log("PASS Desktop composer cards: real Kernel question and draft preservation");
+    await composer.fill("");
     const backgroundButton = win.getByRole("button", { name: "Background tasks", exact: true });
     await backgroundButton.click();
     const narrowTasks = win.getByRole("region", { name: "Background tasks", exact: true });

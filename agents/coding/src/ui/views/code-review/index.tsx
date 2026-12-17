@@ -309,7 +309,7 @@ export function createCodeReviewUiExtension(port?: UiReviewPort): UiExtension {
   return { name: "builtin.ui.code-review", register(api) {
     api.registerPanelPage?.({ id: "builtin.code-review", title: "Changes", localizeTitle: label, icon: "changes",
       render: (_tab, ctx) => <ReviewPanel port={port} ctx={ctx} /> });
-    api.registerRailAction?.({ id: "builtin.rail.code-review", label: "Changes", localizeLabel: label, icon: "changes", pageId: "builtin.code-review", order: 20 });
+    api.registerRailAction?.({ id: "builtin.rail.code-review", label: "Changes", localizeLabel: label, icon: "squareDiff", pageId: "builtin.code-review", order: 20 });
     api.registerCommand?.({ id: "code-review", description: "Open code review", localizeDescription: locale => reviewMessages(locale).command,
       run: ctx => { ctx.openPanel("builtin.code-review"); } });
   } };

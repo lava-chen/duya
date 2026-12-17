@@ -79,6 +79,11 @@ try {
     const image = page.getByRole("img", { name: "image.png" });
     await image.waitFor();
     const field = page.getByRole("textbox", { name: "Attachment fixture input" });
+    await field.fill("Check the enabled send color");
+    assert.deepEqual(await page.getByRole("button", { name: "Send fixture" }).evaluate(button => {
+      const css = getComputedStyle(button);
+      return [button.disabled, css.backgroundColor, css.color];
+    }), [false, "rgb(20, 109, 206)", "rgb(255, 255, 255)"]);
     assert(await field.evaluate(f => {
       const card = f.parentElement;
       const row = card.querySelector('[data-slot="attachments"]');
@@ -115,9 +120,25 @@ try {
   await page.getByRole("button", { name: "Save attachments" }).click();
   const attachments = page.getByRole("group", { name: "Message attachments" });
   const pdf = attachments.getByRole("button", { name: "Preview report.pdf" });
-  await pdf.locator("canvas").waitFor({ timeout: 12_000 });
-  assert((await pdf.getByText(/2 pages/).count()) === 1);
-  assert((await pdf.boundingBox()).y < (await page.getByText("Review these files").boundingBox()).y);
+  await pdf.waitFor();
+  for (const width of [680, 360]) {
+    await page.setViewportSize({ width, height: 680 });
+    const group = await attachments.boundingBox();
+    const bubbleNode = page.locator("[data-duya-user-bubble]");
+    const bubble = await bubbleNode.boundingBox();
+    assert.equal(await bubbleNode.evaluate(node => getComputedStyle(node).borderTopWidth), "0px");
+    assert(group && bubble && group.y + group.height <= bubble.y);
+    assert(Math.abs(group.x + group.width - bubble.x - bubble.width) < 2);
+  }
+  await page.setViewportSize({ width: 680, height: 600 });
+  const image = attachments.getByRole("button", { name: "Preview image.png" });
+  await image.locator("img").waitFor();
+  assert.equal(await image.evaluate(tile => getComputedStyle(tile, "::after").borderTopWidth), "1px");
+  await image.click();
+  const large = page.getByRole("dialog", { name: "image.png" }).getByRole("img", { name: "image.png" });
+  await large.waitFor();
+  assert.equal(await large.evaluate(node => node.naturalWidth), 1);
+  await page.keyboard.press("Escape");
   const blocks = await page.evaluate(() => window.storedBlocks);
   assert.equal(blocks[0].mimeType, "text/plain");
   const original = await settings.call("config.attachments.get", { actorId: actor_id, id: blocks[0].pdfPreview.sha256 });
@@ -155,7 +176,7 @@ try {
   await page.getByRole("alert").filter({ hasText: "No searchable text" }).waitFor();
   assert.deepEqual(external, []);
   assert.deepEqual(errors, []);
-  console.log("Coding loaded; draft attachments inside the composer at desktop and narrow widths; PDF thumbnail/pages, actor-scoped original+text, scan rejection, Markdown without network requests and CSV preview passed.");
+  console.log("Coding loaded; draft attachments inside the composer at desktop and narrow widths; compact saved PDF reference and preview pages, actor-scoped original+text, scan rejection, Markdown without network requests and CSV preview passed.");
 } finally {
   await browser?.close();
   settings?.close();

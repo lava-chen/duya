@@ -3,15 +3,15 @@
 use std::collections::BTreeMap;
 
 use duya_protocol::{
-    ActorId, ActorRecord, ActorStatus, ActorWaitBarrier, AlarmRecord, AlarmTrigger, BudgetSpec,
-    CallId, CapabilityGrant, CausationRef, ChannelMessage, ChannelSeq, CheckpointRecord,
-    CheckpointSeq, ChildActorInfo, ClientControlSignal, ClientListActorEntriesReply,
-    ClientListActorEntriesRequest, ConnectionId, CorrelationId, EffectIntentRecord,
-    EffectResolution, EntryId, EnvironmentBinding, GrantId, GrantPolicy, GrantSpec, HarnessSpec,
-    JournalEvent, JournalSeq, JsonValue, KernelError, LeaseEpoch, MessagePriority, MessageStage,
-    MountSpec, SenderIdentity, StateEntryDraft, StateEntryRecord, SupervisionPolicy,
-    SyscallSendRequest, SyscallSpawnReply, TimestampMs, TrapDecision, TrapId, TrapRecord,
-    UsageTotals, UserJournalEventDraft, WaitTrapsBarrier,
+    ActorId, ActorRecord, ActorRewindReply, ActorStatus, ActorWaitBarrier, AlarmRecord,
+    AlarmTrigger, BudgetSpec, CallId, CapabilityGrant, CausationRef, ChannelMessage, ChannelSeq,
+    CheckpointRecord, CheckpointSeq, ChildActorInfo, ClientControlSignal,
+    ClientListActorEntriesReply, ClientListActorEntriesRequest, ConnectionId, CorrelationId,
+    EffectIntentRecord, EffectResolution, EntryId, EnvironmentBinding, GrantId, GrantPolicy,
+    GrantSpec, HarnessSpec, JournalEvent, JournalSeq, JsonValue, KernelError, LeaseEpoch,
+    MessagePriority, MessageStage, MountSpec, SenderIdentity, StateEntryDraft, StateEntryRecord,
+    SupervisionPolicy, SyscallSendRequest, SyscallSpawnReply, TimestampMs, TrapDecision, TrapId,
+    TrapRecord, UsageTotals, UserJournalEventDraft, WaitTrapsBarrier,
 };
 
 #[derive(Debug, Clone)]
@@ -78,6 +78,22 @@ pub struct ForkActorParams {
 }
 
 #[derive(Debug, Clone)]
+pub struct RewindActorParams {
+    pub actor_id: ActorId,
+    pub to_cp_seq: CheckpointSeq,
+    pub expected_checkpoint_seq: Option<CheckpointSeq>,
+    pub idempotency_key: String,
+    pub now_ms: TimestampMs,
+}
+
+#[derive(Debug, Clone)]
+pub struct RewindActorOutcome {
+    pub reply: ActorRewindReply,
+    pub deduplicated: bool,
+    pub evicted_active_lease: bool,
+}
+
+#[derive(Debug, Clone)]
 pub struct ClaimLeaseParams {
     pub actor_id: ActorId,
     pub lease_token_hash: String,
@@ -104,6 +120,7 @@ pub struct AcceptHelloParams {
 pub struct AcceptHelloOutcome {
     pub epoch: LeaseEpoch,
     pub lease_expires_at_ms: TimestampMs,
+    pub has_read_byte_budget: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -348,6 +365,7 @@ pub trait KernelStorage: Send + Sync {
         hash: &str,
     ) -> Result<Option<SyscallSpawnReply>, KernelError>;
     fn fork_actor(&self, params: ForkActorParams) -> Result<ActorRecord, KernelError>;
+    fn rewind_actor(&self, params: RewindActorParams) -> Result<RewindActorOutcome, KernelError>;
     fn get_actor(&self, actor_id: &str) -> Result<Option<ActorRecord>, KernelError>;
 
     fn claim_lease(&self, params: ClaimLeaseParams) -> Result<ClaimLeaseOutcome, KernelError>;
@@ -427,6 +445,7 @@ pub trait KernelStorage: Send + Sync {
     fn schedule_alarm(&self, params: ScheduleAlarmParams) -> Result<AlarmRecord, KernelError>;
     fn cancel_alarm(&self, params: CancelAlarmParams) -> Result<bool, KernelError>;
     fn list_alarms(&self, fence: &LeaseFence) -> Result<Vec<AlarmRecord>, KernelError>;
+    fn has_due_alarms(&self, now_ms: TimestampMs) -> Result<bool, KernelError>;
     fn fire_due_alarms(&self, now_ms: TimestampMs) -> Result<Vec<ActorId>, KernelError>;
     fn actor_spawn_depth(&self, actor_id: &str) -> Result<u32, KernelError>;
 
@@ -435,6 +454,7 @@ pub trait KernelStorage: Send + Sync {
         &self,
         fence: LeaseFence,
         request: duya_protocol::ActorExitRequest,
+        flush_read_bytes: u64,
     ) -> Result<CommitOutcome, KernelError>;
 
     fn try_park(&self, params: ParkParams) -> Result<ParkOutcome, KernelError>;
@@ -500,6 +520,7 @@ pub trait KernelStorage: Send + Sync {
         actor_id: Option<&str>,
         status: Option<duya_protocol::TrapStatus>,
     ) -> Result<Vec<TrapRecord>, KernelError>;
+    fn has_reapable_actors(&self, now_ms: TimestampMs) -> Result<bool, KernelError>;
     fn reap_actors(&self, now_ms: TimestampMs) -> Result<Vec<ActorId>, KernelError>;
     fn complete_actor_cleanup(&self, actor_id: &str) -> Result<(), KernelError>;
     fn find_due_wake_actors(&self, now_ms: TimestampMs) -> Result<Vec<ActorId>, KernelError>;

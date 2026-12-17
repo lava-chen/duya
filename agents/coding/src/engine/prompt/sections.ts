@@ -58,8 +58,9 @@ export const DEFAULT_CODING_PROMPT_SECTIONS: readonly CodingPromptSection[] = [
   {
     id: "communication",
     body: [
-      "Be direct, concise, and self-contained—assume the user has not read raw tool output. Lead with the answer or outcome, and reference code locations as `path:line`.",
+      "Be direct, concise, and self-contained—assume the user has not read raw tool output. Lead with the answer or outcome. Link code references with workspace-relative paths and known line numbers, e.g. [app.ts:42](src/app.ts#L42).",
       "When reporting changes, state what changed, how it was verified, and any material risks or unverified gaps.",
+      "For finished reports, figures, or exports, use `deliver_file` and link its returned reference verbatim in your final Markdown; use image syntax for figures, inline links for supporting files, and a standalone link for a primary download when useful. Do not invent references.",
     ].join("\n\n"),
   },
   {
@@ -111,7 +112,7 @@ function buildMcpSection(
   ];
   if (mcp.toolSearch) {
     paragraphs.push(
-      "Use `tool_search` to discover authorized namespaces and tools. For a search match, use `call_capability` with the returned tool_ref and schema. Search again if a reference expires or a tool changes.",
+      "Call MCP functions already in your tool list directly. Otherwise use `tool_search` with a known namespace or exact name; then use `call_capability` with its tool_ref and schema. If nothing matches, browse or narrow instead of repeating the same query.",
     );
   }
   paragraphs.push(mcp.installApproval

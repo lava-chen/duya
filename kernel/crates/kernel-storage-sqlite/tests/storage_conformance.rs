@@ -16,8 +16,8 @@ use duya_protocol::{
 use kernel_core::{
     AcceptHelloParams, AdmitMessageParams, BeginEffectOutcome, BeginEffectParams, ClaimLeaseParams,
     CommitParams, CreateActorParams, ForkActorParams, HandleCrashParams, KernelStorage, LeaseFence,
-    ParkOutcome, ParkParams, ReconcileEffectParams, ResolveTrapParams, SettleEffectKind,
-    SettleEffectParams, SignalActorParams, sha256_hex,
+    ParkOutcome, ParkParams, ReconcileEffectParams, ResolveTrapParams, RewindActorParams,
+    ScheduleAlarmParams, SettleEffectKind, SettleEffectParams, SignalActorParams, sha256_hex,
 };
 use kernel_storage_sqlite::{DurabilityMode, SqliteStorage, SqliteStorageConfig};
 
@@ -2489,4 +2489,674 @@ fn host_workspace_patch_approval_is_scoped_one_shot_and_does_not_wake_actor() {
     let mut late = request;
     late.now_ms = 320_000;
     assert!(store.consume_auto_workspace_apply(expired, late).is_err());
+}
+
+#[test]
+fn rewind_actor_restores_checkpoint_isolates_effects_and_cleans_stale_state() {
+    use duya_protocol::AlarmTrigger;
+
+    let (_dir, store) = open_temp_store();
+    let actor_id = "rewind-actor";
+    let fence1 = spawn_and_activate(&store, actor_id, BudgetSpec::default(), 1_000);
+
+    // Commit cp=1 (entry e1) and cp=2 (entry e2) with a settled effect using key "eff-1".
+    let e1 = Ulid::new().to_string();
+    let e2 = Ulid::new().to_string();
+    store
+        .commit(CommitParams {
+            fence: fence1.clone(),
+            expected_checkpoint_seq: 0,
+            control_state: Some(json!({ "turn": 1 })),
+            append_entries: vec![StateEntryDraft {
+                entry_id: e1.clone(),
+                parent_id: None,
+                kind: "conversation.user_msg".into(),
+                data: json!({ "text": "msg1" }),
+            }],
+            head_entry_id: Some(Some(e1.clone())),
+            base_entry_id: None,
+            acked_seqs: vec![],
+            flush_read_bytes: 0,
+            events: vec![],
+            terminal: false,
+            terminal_result: None,
+        })
+        .unwrap();
+
+    assert!(matches!(
+        store
+            .begin_effect(BeginEffectParams {
+                fence: fence1.clone(),
+                idempotency_key: "eff-1".into(),
+                resource: "/models/default".into(),
+                action: "complete".into(),
+                args: json!({ "prompt": "v1" }),
+                side_effect: true,
+                budget_estimate: UsageTotals {
+                    invocations: 1,
+                    ..Default::default()
+                },
+                ask_trap: false,
+                trap_kind: None,
+                trap_prompt: None,
+            })
+            .unwrap(),
+        BeginEffectOutcome::Execute { .. }
+    ));
+    store
+        .settle_effect(SettleEffectParams {
+            fence: fence1.clone(),
+            call_id: "call-1".into(),
+            idempotency_key: "eff-1".into(),
+            outcome: SettleEffectKind::Settled {
+                result: json!({ "ok": "old" }),
+            },
+            actual_usage: UsageTotals {
+                invocations: 1,
+                ..Default::default()
+            },
+        })
+        .unwrap();
+
+    store
+        .commit(CommitParams {
+            fence: fence1.clone(),
+            expected_checkpoint_seq: 1,
+            control_state: Some(json!({ "turn": 2 })),
+            append_entries: vec![StateEntryDraft {
+                entry_id: e2.clone(),
+                parent_id: Some(e1.clone()),
+                kind: "conversation.user_msg".into(),
+                data: json!({ "text": "msg2" }),
+            }],
+            head_entry_id: Some(Some(e2.clone())),
+            base_entry_id: None,
+            acked_seqs: vec![],
+            flush_read_bytes: 0,
+            events: vec![],
+            terminal: false,
+            terminal_result: None,
+        })
+        .unwrap();
+
+    // Schedule an alarm and admit a stale unacked message that must be cleared on rewind.
+    store
+        .schedule_alarm(ScheduleAlarmParams {
+            fence: fence1.clone(),
+            key: "stale-alarm".into(),
+            trigger: AlarmTrigger::Delay { delay_ms: 60_000 },
+            payload: json!({}),
+        })
+        .unwrap();
+    store
+        .admit_message(AdmitMessageParams {
+            actor_id: actor_id.into(),
+            idempotency_key: "stale-msg".into(),
+            priority: MessagePriority::Normal,
+            sender: SenderIdentity {
+                kind: SenderKind::Client,
+                id: "ui".into(),
+            },
+            correlation_id: None,
+            causation_ref: None,
+            payload: json!({ "text": "discarded" }),
+            now_ms: 1_110,
+        })
+        .unwrap();
+
+    // Expected checkpoint mismatch is rejected.
+    assert_eq!(
+        store
+            .rewind_actor(RewindActorParams {
+                actor_id: actor_id.into(),
+                to_cp_seq: 1,
+                expected_checkpoint_seq: Some(99),
+                idempotency_key: "rw-bad-cas".into(),
+                now_ms: 1_200,
+            })
+            .unwrap_err()
+            .code,
+        KernelErrorCode::CheckpointConflict
+    );
+
+    // Out-of-range target checkpoint is rejected.
+    assert_eq!(
+        store
+            .rewind_actor(RewindActorParams {
+                actor_id: actor_id.into(),
+                to_cp_seq: 5,
+                expected_checkpoint_seq: Some(2),
+                idempotency_key: "rw-bad-target".into(),
+                now_ms: 1_200,
+            })
+            .unwrap_err()
+            .code,
+        KernelErrorCode::InvalidArgument
+    );
+
+    // Rewind on idle ACTIVE actor to cp_seq=1 evicts lease, bumps epoch, and sets PARKED.
+    let out = store
+        .rewind_actor(RewindActorParams {
+            actor_id: actor_id.into(),
+            to_cp_seq: 1,
+            expected_checkpoint_seq: Some(2),
+            idempotency_key: "rw-1".into(),
+            now_ms: 1_200,
+        })
+        .unwrap();
+    assert!(!out.deduplicated);
+    assert!(out.evicted_active_lease);
+    assert_eq!(out.reply.status, ActorStatus::Parked);
+    assert_eq!(out.reply.cp_seq, 3);
+    assert_eq!(out.reply.rewound_to_cp_seq, 1);
+    assert_eq!(out.reply.head_entry_id.as_deref(), Some(e1.as_str()));
+
+    // Idempotent retry returns the same reply without creating another checkpoint.
+    let retry = store
+        .rewind_actor(RewindActorParams {
+            actor_id: actor_id.into(),
+            to_cp_seq: 1,
+            expected_checkpoint_seq: Some(2),
+            idempotency_key: "rw-1".into(),
+            now_ms: 1_205,
+        })
+        .unwrap();
+    assert!(retry.deduplicated);
+    assert_eq!(retry.reply.cp_seq, 3);
+
+    // Reusing the same idempotency_key with different params fails with EffectConflict.
+    assert_eq!(
+        store
+            .rewind_actor(RewindActorParams {
+                actor_id: actor_id.into(),
+                to_cp_seq: 0,
+                expected_checkpoint_seq: Some(2),
+                idempotency_key: "rw-1".into(),
+                now_ms: 1_210,
+            })
+            .unwrap_err()
+            .code,
+        KernelErrorCode::EffectConflict
+    );
+
+    // Old-epoch handle_crash after eviction is a clean no-op and keeps consecutive_failures == 0.
+    let crash = store
+        .handle_crash(HandleCrashParams {
+            actor_id: actor_id.into(),
+            expected_epoch: fence1.epoch,
+            reason: "evicted_harness_disconnect".into(),
+            now_ms: 1_220,
+        })
+        .unwrap();
+    assert_eq!(crash.status, ActorStatus::Parked);
+    assert_eq!(crash.consecutive_failures, 0);
+
+    // Entries view reflects only e1.
+    let listed = store
+        .list_actor_entries(&ClientListActorEntriesRequest {
+            actor_id: actor_id.into(),
+            head_entry_id: None,
+            after_seq: None,
+            limit: None,
+        })
+        .unwrap();
+    assert_eq!(listed.cp_seq, 3);
+    assert_eq!(listed.entries.len(), 1);
+    assert_eq!(listed.entries[0].entry_id, e1);
+
+    // Next message wakes actor cleanly; stale unacked message & alarms are gone.
+    let admit = store
+        .admit_message(AdmitMessageParams {
+            actor_id: actor_id.into(),
+            idempotency_key: "fresh-msg".into(),
+            priority: MessagePriority::Normal,
+            sender: SenderIdentity {
+                kind: SenderKind::Client,
+                id: "ui".into(),
+            },
+            correlation_id: None,
+            causation_ref: None,
+            payload: json!({ "text": "revised" }),
+            now_ms: 1_250,
+        })
+        .unwrap();
+    assert!(admit.should_wake);
+
+    let fence2 = activate_actor(&store, actor_id, 1_300);
+    assert!(fence2.epoch > fence1.epoch);
+    let boot = store.bootstrap(&fence2).unwrap();
+    assert_eq!(boot.checkpoint.as_ref().unwrap().control_state, json!({ "turn": 1 }));
+    assert_eq!(boot.entries.len(), 1);
+    assert_eq!(boot.entries[0].entry_id, e1);
+    assert_eq!(boot.actor.timeline_gen, Some(1));
+
+    // Only "fresh-msg" is deliverable; "stale-msg" was rejected.
+    let delivered = store.deliver_next_message(&fence2).unwrap().unwrap();
+    assert_eq!(delivered.idempotency_key, "fresh-msg");
+    assert!(store.deliver_next_message(&fence2).unwrap().is_none());
+
+    // Alarms from discarded timeline were deleted.
+    assert!(store.list_alarms(&fence2).unwrap().is_empty());
+
+    // Reusing "eff-1" with DIFFERENT args in new timeline_gen executes freshly (no EffectConflict or stale cache).
+    assert!(matches!(
+        store
+            .begin_effect(BeginEffectParams {
+                fence: fence2.clone(),
+                idempotency_key: "eff-1".into(),
+                resource: "/models/default".into(),
+                action: "complete".into(),
+                args: json!({ "prompt": "v2" }),
+                side_effect: false,
+                budget_estimate: UsageTotals {
+                    invocations: 1,
+                    ..Default::default()
+                },
+                ask_trap: false,
+                trap_kind: None,
+                trap_prompt: None,
+            })
+            .unwrap(),
+        BeginEffectOutcome::Execute { .. }
+    ));
+
+    // In-flight INTENT effect blocks rewind until settled/cancelled.
+    assert_eq!(
+        store
+            .rewind_actor(RewindActorParams {
+                actor_id: actor_id.into(),
+                to_cp_seq: 0,
+                expected_checkpoint_seq: Some(3),
+                idempotency_key: "rw-blocked".into(),
+                now_ms: 1_350,
+            })
+            .unwrap_err()
+            .code,
+        KernelErrorCode::EffectConflict
+    );
+
+    // Settle effect, park actor, then rewind to cp_seq = 0.
+    store
+        .settle_effect(SettleEffectParams {
+            fence: fence2.clone(),
+            call_id: "call-2".into(),
+            idempotency_key: "eff-1".into(),
+            outcome: SettleEffectKind::Settled {
+                result: json!({ "ok": "new" }),
+            },
+            actual_usage: UsageTotals {
+                invocations: 1,
+                ..Default::default()
+            },
+        })
+        .unwrap();
+    let park = store
+        .try_park(ParkParams {
+            fence: fence2.clone(),
+            expected_checkpoint_seq: 3,
+            control_state: None,
+            append_entries: vec![],
+            head_entry_id: None,
+            base_entry_id: None,
+            acked_seqs: vec![delivered.seq],
+            flush_read_bytes: 0,
+            wake_at_ms: None,
+            wait_traps: None,
+            wait_actors: None,
+            reason: Some("idle".into()),
+        })
+        .unwrap();
+    assert!(matches!(park, ParkOutcome::Parked { .. }));
+
+    let rw0 = store
+        .rewind_actor(RewindActorParams {
+            actor_id: actor_id.into(),
+            to_cp_seq: 0,
+            expected_checkpoint_seq: Some(4),
+            idempotency_key: "rw-zero".into(),
+            now_ms: 1_400,
+        })
+        .unwrap();
+    assert!(!rw0.evicted_active_lease);
+    assert_eq!(rw0.reply.cp_seq, 5);
+    assert_eq!(rw0.reply.rewound_to_cp_seq, 0);
+    assert_eq!(rw0.reply.head_entry_id, None);
+    let listed0 = store
+        .list_actor_entries(&ClientListActorEntriesRequest {
+            actor_id: actor_id.into(),
+            head_entry_id: None,
+            after_seq: None,
+            limit: None,
+        })
+        .unwrap();
+    assert!(listed0.entries.is_empty());
+    assert_eq!(listed0.head_entry_id, None);
+
+    // Rewound actor can commit new entries cleanly from cp_seq = 5 with head = None.
+    let fence3 = activate_actor(&store, actor_id, 1_500);
+    let e3 = Ulid::new().to_string();
+    let committed = store
+        .commit(CommitParams {
+            fence: fence3,
+            expected_checkpoint_seq: 5,
+            control_state: Some(json!({ "turn": 1 })),
+            append_entries: vec![StateEntryDraft {
+                entry_id: e3.clone(),
+                parent_id: None,
+                kind: "conversation.user_msg".into(),
+                data: json!({ "text": "restarted" }),
+            }],
+            head_entry_id: Some(Some(e3.clone())),
+            base_entry_id: None,
+            acked_seqs: vec![],
+            flush_read_bytes: 0,
+            events: vec![],
+            terminal: false,
+            terminal_result: None,
+        })
+        .unwrap();
+    assert_eq!(committed.cp_seq, 6);
+    let listed3 = store
+        .list_actor_entries(&ClientListActorEntriesRequest {
+            actor_id: actor_id.into(),
+            head_entry_id: None,
+            after_seq: None,
+            limit: None,
+        })
+        .unwrap();
+    assert_eq!(listed3.entries.len(), 1);
+    assert_eq!(listed3.entries[0].entry_id, e3);
+}
+
+#[test]
+fn rewind_actor_rejects_unknown_effects_and_open_traps() {
+    let (_dir, store) = open_temp_store();
+    let actor_id = "rewind-guard";
+    let fence = spawn_and_activate(&store, actor_id, BudgetSpec::default(), 2_000);
+
+    // Raise an OPEN trap via ask_trap=true.
+    assert!(matches!(
+        store
+            .begin_effect(BeginEffectParams {
+                fence: fence.clone(),
+                idempotency_key: "trap-eff".into(),
+                resource: "/fs".into(),
+                action: "write".into(),
+                args: json!({ "path": "/workspace/a.txt" }),
+                side_effect: true,
+                budget_estimate: UsageTotals::default(),
+                ask_trap: true,
+                trap_kind: Some("permission_approval".into()),
+                trap_prompt: Some(json!({ "grant_id": "g1" })),
+            })
+            .unwrap(),
+        BeginEffectOutcome::TrapPending { .. }
+    ));
+
+    assert_eq!(
+        store
+            .rewind_actor(RewindActorParams {
+                actor_id: actor_id.into(),
+                to_cp_seq: 0,
+                expected_checkpoint_seq: None,
+                idempotency_key: "rw-trap".into(),
+                now_ms: 2_100,
+            })
+            .unwrap_err()
+            .code,
+        KernelErrorCode::EffectConflict
+    );
+
+    // Deny the trap, then park and mark an effect UNKNOWN by crashing/reclaiming an INTENT.
+    let traps = store.list_traps(Some(actor_id), None).unwrap();
+    store
+        .resolve_trap(ResolveTrapParams {
+            trap_id: traps[0].trap_id.clone(),
+            decision: TrapDecision::Deny,
+            payload: None,
+            resolved_by: "client:ui".into(),
+            now_ms: 2_150,
+        })
+        .unwrap();
+
+    assert!(matches!(
+        store
+            .begin_effect(BeginEffectParams {
+                fence: fence.clone(),
+                idempotency_key: "unk-eff".into(),
+                resource: "/fs".into(),
+                action: "write".into(),
+                args: json!({ "path": "/workspace/b.txt" }),
+                side_effect: true,
+                budget_estimate: UsageTotals::default(),
+                ask_trap: false,
+                trap_kind: None,
+                trap_prompt: None,
+            })
+            .unwrap(),
+        BeginEffectOutcome::Execute { .. }
+    ));
+    store
+        .settle_effect(SettleEffectParams {
+            fence: fence.clone(),
+            call_id: "call-unk".into(),
+            idempotency_key: "unk-eff".into(),
+            outcome: SettleEffectKind::Unknown {
+                reason: "timeout".into(),
+            },
+            actual_usage: UsageTotals::default(),
+        })
+        .unwrap();
+
+    assert_eq!(
+        store
+            .rewind_actor(RewindActorParams {
+                actor_id: actor_id.into(),
+                to_cp_seq: 0,
+                expected_checkpoint_seq: None,
+                idempotency_key: "rw-unk".into(),
+                now_ms: 2_200,
+            })
+            .unwrap_err()
+            .code,
+        KernelErrorCode::EffectUnknown
+    );
+}
+
+#[test]
+fn accept_hello_reports_read_byte_budget_across_ancestors() {
+    let (_dir, store) = open_temp_store();
+    let parent = spawn_and_activate(&store, "parent-no-budget", BudgetSpec::default(), 1_000);
+    // Parent without max_read_bytes -> false.
+    let child_id = "child-no-budget";
+    store
+        .create_actor(CreateActorParams {
+            actor_id: child_id.into(),
+            parent_actor_id: Some(parent.actor_id.clone()),
+            root_correlation_id: "corr-child".into(),
+            harness_spec: HarnessSpec::Template {
+                name: "test-harness".into(),
+            },
+            mounts: vec![],
+            environment: None,
+            grants: vec![],
+            budget: BudgetSpec::default(),
+            supervision: SupervisionPolicy::default(),
+            metadata: json!({}),
+            max_consecutive_failures: 3,
+            now_ms: 1_050,
+        })
+        .unwrap();
+    let child_tok = sha256_hex(b"tok-child-no");
+    store
+        .claim_lease(ClaimLeaseParams {
+            actor_id: child_id.into(),
+            lease_token_hash: child_tok.clone(),
+            ttl_ms: 15_000,
+            now_ms: 1_060,
+        })
+        .unwrap();
+    let hello_no = store
+        .accept_hello(AcceptHelloParams {
+            actor_id: child_id.into(),
+            lease_token_hash: child_tok,
+            connection_id: "conn-c1".into(),
+            ttl_ms: 15_000,
+            now_ms: 1_070,
+        })
+        .unwrap();
+    assert!(!hello_no.has_read_byte_budget);
+
+    // Ancestor with max_read_bytes -> child inherits has_read_byte_budget = true.
+    let budgeted_parent = spawn_and_activate(
+        &store,
+        "parent-budget",
+        BudgetSpec {
+            max_read_bytes: Some(4096),
+            ..Default::default()
+        },
+        1_100,
+    );
+    let child_with_id = "child-inherited-budget";
+    store
+        .create_actor(CreateActorParams {
+            actor_id: child_with_id.into(),
+            parent_actor_id: Some(budgeted_parent.actor_id),
+            root_correlation_id: "corr-child2".into(),
+            harness_spec: HarnessSpec::Template {
+                name: "test-harness".into(),
+            },
+            mounts: vec![],
+            environment: None,
+            grants: vec![],
+            budget: BudgetSpec::default(),
+            supervision: SupervisionPolicy::default(),
+            metadata: json!({}),
+            max_consecutive_failures: 3,
+            now_ms: 1_110,
+        })
+        .unwrap();
+    let child_tok2 = sha256_hex(b"tok-child-yes");
+    store
+        .claim_lease(ClaimLeaseParams {
+            actor_id: child_with_id.into(),
+            lease_token_hash: child_tok2.clone(),
+            ttl_ms: 15_000,
+            now_ms: 1_120,
+        })
+        .unwrap();
+    let hello_yes = store
+        .accept_hello(AcceptHelloParams {
+            actor_id: child_with_id.into(),
+            lease_token_hash: child_tok2,
+            connection_id: "conn-c2".into(),
+            ttl_ms: 15_000,
+            now_ms: 1_130,
+        })
+        .unwrap();
+    assert!(hello_yes.has_read_byte_budget);
+}
+
+#[test]
+fn exit_actor_flushes_pending_read_bytes_and_idle_checks_work() {
+    let (_dir, store) = open_temp_store();
+    let fence = spawn_and_activate(&store, "exit-flush-actor", BudgetSpec::default(), 2_000);
+
+    // Idle checks must return false initially and empty inbox/steer must return empty.
+    assert!(!store.has_reapable_actors(2_020).unwrap());
+    assert!(!store.has_due_alarms(2_020).unwrap());
+    assert!(store.deliver_next_message(&fence).unwrap().is_none());
+    assert!(store.poll_steer(&fence, 10).unwrap().is_empty());
+
+    // Schedule future alarm: not due yet, then due.
+    store
+        .schedule_alarm(ScheduleAlarmParams {
+            fence: fence.clone(),
+            key: "a1".into(),
+            trigger: duya_protocol::AlarmTrigger::At {
+                timestamp_ms: 3_000,
+            },
+            payload: json!({ "k": 1 }),
+        })
+        .unwrap();
+    assert!(!store.has_due_alarms(2_999).unwrap());
+    assert!(store.has_due_alarms(3_000).unwrap());
+    assert_eq!(store.fire_due_alarms(3_000).unwrap(), Vec::<String>::new());
+    assert!(!store.has_due_alarms(3_000).unwrap());
+
+    // exit_actor flushes read bytes even with empty entries / None control_state.
+    store
+        .exit_actor(
+            fence,
+            duya_protocol::ActorExitRequest {
+                expected_checkpoint_seq: 0,
+                reason: duya_protocol::ActorExitReason::Completed,
+            },
+            2048,
+        )
+        .unwrap();
+    let actor = store.get_actor("exit-flush-actor").unwrap().unwrap();
+    assert_eq!(actor.usage.read_bytes, 2048);
+    assert_eq!(actor.status, ActorStatus::Terminated);
+    // actor_cleanup row was queued by terminalize, so has_reapable_actors must be true.
+    assert!(store.has_reapable_actors(3_010).unwrap());
+    assert_eq!(
+        store.reap_actors(3_010).unwrap(),
+        vec!["exit-flush-actor".to_string()]
+    );
+    store.complete_actor_cleanup("exit-flush-actor").unwrap();
+    assert!(!store.has_reapable_actors(3_020).unwrap());
+}
+
+#[test]
+fn settle_effect_pre_encoded_zstd_and_direct_record_match() {
+    let (_dir, store) = open_temp_store();
+    let fence = spawn_and_activate(&store, "settle-zstd-actor", BudgetSpec::default(), 4_000);
+
+    let big_payload = json!({ "blob": "x".repeat(8192) });
+    store
+        .begin_effect(BeginEffectParams {
+            fence: fence.clone(),
+            idempotency_key: "k-big".into(),
+            resource: "/fs".into(),
+            action: "write".into(),
+            args: json!({ "path": "/tmp/x" }),
+            side_effect: true,
+            budget_estimate: UsageTotals {
+                invocations: 1,
+                ..Default::default()
+            },
+            ask_trap: false,
+            trap_kind: None,
+            trap_prompt: None,
+        })
+        .unwrap();
+
+    let settled = store
+        .settle_effect(SettleEffectParams {
+            fence: fence.clone(),
+            call_id: "c-big".into(),
+            idempotency_key: "k-big".into(),
+            outcome: SettleEffectKind::Settled {
+                result: big_payload.clone(),
+            },
+            actual_usage: UsageTotals {
+                invocations: 1,
+                input_tokens: 10,
+                ..Default::default()
+            },
+        })
+        .unwrap();
+    assert_eq!(settled.status, EffectStatus::Settled);
+    assert_eq!(settled.result.as_ref(), Some(&big_payload));
+    assert_eq!(settled.settled_at_ms, Some(fence.now_ms));
+    assert_eq!(settled.reserved, UsageTotals::default());
+
+    let from_db = store
+        .list_effects("settle-zstd-actor", Some(EffectStatus::Settled))
+        .unwrap();
+    assert_eq!(from_db.len(), 1);
+    assert_eq!(from_db[0].result, settled.result);
+    assert_eq!(from_db[0].usage, settled.usage);
+    assert_eq!(from_db[0].settled_at_ms, settled.settled_at_ms);
 }

@@ -10,6 +10,11 @@ const aliases: Record<string, string> = { sh: "bash", shell: "bash", js: "javasc
 
 function NotebookCode({ lang, code, zh }: { lang: string; code: string; zh: boolean }) {
   const [copied, setCopied] = useState(false);
+  useEffect(() => {
+    if (!copied) return;
+    const timer = setTimeout(() => setCopied(false), 2000);
+    return () => clearTimeout(timer);
+  }, [copied]);
   const content = useMemo(() => {
     const language = aliases[lang] ?? lang;
     if (code.length > 30_000 || !highlight.registered(language)) return code;

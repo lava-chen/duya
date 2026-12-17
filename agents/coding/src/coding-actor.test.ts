@@ -289,7 +289,7 @@ describe("Sovereign @duya/agent-coding actor", () => {
     expect(sysParts[0]?.cacheHint).toBe("prefix_boundary");
     expect(JSON.stringify(modelRequests[0]!.system)).not.toContain("<project_memory>");
     const tools = modelRequests[0]!.tools!;
-    expect(tools.map((t) => t.name)).toEqual(["read", "view_image", "write", "edit", "grep", "glob", "bash", "bash_status", "bash_stop", "bash_wait", "process", "git_status", "git_diff"]);
+    expect(tools.map((t) => t.name)).toEqual(["read", "view_image", "write", "edit", "grep", "glob", "bash", "bash_status", "bash_stop", "bash_wait", "process", "git_status", "git_diff", "deliver_file"]);
     expect(tools[tools.length - 1]?.cacheHint).toBe("prefix_boundary");
 
     // Static system prefix (L1+L2) must not contain runtime cwd/date/environment metadata.
@@ -339,6 +339,58 @@ describe("Sovereign @duya/agent-coding actor", () => {
     expect(modelRequests).toHaveLength(2);
     expect(JSON.stringify(modelRequests)).not.toContain("trap_resolved");
     expect(emitted.some((e) => e.topic === "traps.pending")).toBe(true);
+  });
+
+  it("commits a verified deliverable with its tool result, not with a failed registration", async () => {
+    const committed: Array<Parameters<HarnessConnection["commit"]>[0]> = [];
+    let turn = 0;
+    let message: ChannelMessage | null = makeMsg(1, {
+      kind: "user_msg", content: [{ type: "text", text: "Deliver the saved precipitation report." }],
+    });
+    const kernel = {
+      actorId: "actor_coding_1",
+      actors: { async capabilities() { return [testGrant]; } },
+      abortSignal: new AbortController().signal,
+      async bootstrap() {
+        return emptyBoot({ workspace: {
+          environment_id: "local:default", environment_kind: "local", cwd: "/project",
+          roots: [{ path: "/project", mode: "read_write" }], alias: "/workspace", profile: "workspace", network: "allow",
+        } });
+      },
+      async listResources() { return []; },
+      async pollSteer() { return []; },
+      async receive() { const next = message; message = null; return next; },
+      async invoke(resource: string, action: string, args: Record<string, unknown>) {
+        if (resource === "/fs" && action === "stat") {
+          expect(args.path).toMatch(/^\/workspace\/(?:report|missing)\.md$/u);
+          const exists = args.path === "/workspace/report.md";
+          return { call_id: "stat", effect_status: "confirmed", output: { exists, kind: exists ? "file" : null } };
+        }
+        expect([resource, action]).toEqual(["/models/default", "complete"]);
+        const first = ++turn === 1;
+        return { call_id: `model_${turn}`, effect_status: "confirmed", output: {
+          content: first ? [
+            { type: "tool_use", id: "good", name: "deliver_file", input: { path: "report.md" } },
+            { type: "tool_use", id: "bad", name: "deliver_file", input: { path: "missing.md" } },
+          ] : [{ type: "text", text: "The report is ready." }],
+          stopReason: first ? "tool_use" : "end_turn", usage: { inputTokens: 10, outputTokens: 5 }, model: "test",
+        } };
+      },
+      async commit(input: Parameters<HarnessConnection["commit"]>[0]) {
+        committed.push(input);
+        return { cp_seq: committed.length, journal_seq: committed.length };
+      },
+      async park() { return { parked: true, cp_seq: committed.length + 1 }; },
+      async close() {},
+    } as unknown as HarnessConnection;
+    await runHarnessShell(kernel, createCodingActor({ runtimeNotices: false }), { idleTimeoutMs: 5 });
+    const delivery = committed.find(commit => commit.appendEntries?.some(entry => entry.kind === "artifacts.item"));
+    expect(delivery?.appendEntries).toEqual(expect.arrayContaining([
+      expect.objectContaining({ kind: "conversation.tool_result", data: expect.objectContaining({ toolCallId: "good", ok: true }) }),
+      expect.objectContaining({ kind: "artifacts.item", data: expect.objectContaining({ path: "report.md" }) }),
+      expect.objectContaining({ kind: "conversation.tool_result", data: expect.objectContaining({ toolCallId: "bad", ok: false }) }),
+    ]));
+    expect(committed.flatMap(commit => commit.appendEntries ?? []).filter(entry => entry.kind === "artifacts.item")).toHaveLength(1);
   });
 
   it("revokes zombie traps via cancelTraps when preempted by a new user message", async () => {
@@ -1369,4 +1421,205 @@ it.each(["stable", "unavailable", "revoked", "revoked_before_dispatch", "scope_c
   }
   if (scenario === "many_bindings") expect(startupCalls).toBeGreaterThan(1);
   else expect(startupCalls).toBe(scenario === "unavailable" ? 2 : ["no_generation", "no_binding"].includes(scenario) ? 0 : 1);
+});
+
+describe("Harness-side 3-tier permissions and remembered rules", () => {
+  it("handles mode switching, ask/auto/full-pass bash evaluation, allow_once, allow_session, and deny", async () => {
+    const commits: Array<{ controlState?: Record<string, unknown>; appendEntries?: Array<{ kind: string; data: unknown }> }> = [];
+    const processCalls: string[] = [];
+    let turn = 0;
+
+    const messages: ChannelMessage[] = [
+      // Non-client mode change must be ignored
+      { seq: 1, priority: "normal", sender: { kind: "actor", id: "peer" }, payload: { kind: "coding_set_permission_mode", mode: "full-pass" } } as unknown as ChannelMessage,
+      // Client sets ask mode
+      { seq: 2, priority: "normal", sender: { kind: "client", id: "ui" }, payload: { kind: "coding_set_permission_mode", mode: "ask" } } as unknown as ChannelMessage,
+      // Turn 1: read-only command auto-allows in ask mode, workspace_dev command suspends with coding.permission_approval
+      { seq: 3, priority: "normal", sender: { kind: "client", id: "ui" }, payload: { kind: "user_msg", content: [{ type: "text", text: "run tests" }] } } as unknown as ChannelMessage,
+      // Allow once for first cargo test
+      { seq: 4, priority: "normal", sender: { kind: "client", id: "ui" }, payload: { kind: "interaction_response", id: "perm_tc_2", value: { decision: "allow_once" } } } as unknown as ChannelMessage,
+      // Turn 2: cargo test again asks (allow_once did not persist), user chooses allow_session
+      { seq: 5, priority: "normal", sender: { kind: "client", id: "ui" }, payload: { kind: "user_msg", content: [{ type: "text", text: "run tests again" }] } } as unknown as ChannelMessage,
+      { seq: 6, priority: "normal", sender: { kind: "client", id: "ui" }, payload: { kind: "interaction_response", id: "perm_tc_3", value: { decision: "allow_session" } } } as unknown as ChannelMessage,
+      // Turn 3: cargo test third time runs without asking; rm -rf asks and is denied
+      { seq: 7, priority: "normal", sender: { kind: "client", id: "ui" }, payload: { kind: "user_msg", content: [{ type: "text", text: "run again and clean" }] } } as unknown as ChannelMessage,
+      { seq: 8, priority: "normal", sender: { kind: "client", id: "ui" }, payload: { kind: "interaction_response", id: "perm_tc_5", value: { decision: "deny" } } } as unknown as ChannelMessage,
+    ];
+
+    const kernel = {
+      actorId: "actor_perm",
+      abortSignal: new AbortController().signal,
+      actors: {
+        async capabilities() {
+          return [{
+            grant_id: "g_proc",
+            actor_id: "actor_perm",
+            resource_pattern: "/process",
+            actions: ["run"],
+            policy: "allow" as const,
+            constraints: {
+              path_prefixes: null, allowed_hosts: null, allowed_methods: null, allowed_programs: null,
+              allowed_harnesses: null, max_timeout_ms: null, max_bytes: null, allowed_secrets: null, extra: null,
+            },
+            expires_at_ms: null,
+            revoked_at_ms: null,
+            created_at_ms: 0,
+          }];
+        },
+      },
+      async listResources() { return []; },
+      async bootstrap() { return emptyBoot(); },
+      async pollSteer() { return []; },
+      async receive() { return messages.shift() ?? null; },
+      async invoke(resource: string, _action: string, args: Record<string, unknown>) {
+        if (resource === "/fs") throw new Error("missing");
+        if (resource === "/process") {
+          const cmd = Array.isArray(args.args) ? String(args.args[1] ?? "") : "";
+          processCalls.push(cmd);
+          return { call_id: `proc_${processCalls.length}`, effect_status: "confirmed", output: { exit_code: 0, stdout: "ok", stderr: "", timed_out: false, sandboxed: true, duration_ms: 1 } };
+        }
+        turn++;
+        if (turn === 1) {
+          return {
+            call_id: "m1", effect_status: "confirmed",
+            output: {
+              content: [
+                { type: "tool_use", id: "tc_1", name: "bash", input: { command: "git status" } },
+                { type: "tool_use", id: "tc_2", name: "bash", input: { command: "cargo test --lib" } },
+              ],
+              stopReason: "tool_use", usage: { inputTokens: 10, outputTokens: 10 }, model: "test",
+            },
+          };
+        }
+        if (turn === 2 || turn === 4) {
+          return {
+            call_id: `m${turn}`, effect_status: "confirmed",
+            output: { content: [{ type: "text", text: "done" }], stopReason: "end_turn", usage: { inputTokens: 10, outputTokens: 5 }, model: "test" },
+          };
+        }
+        if (turn === 3) {
+          return {
+            call_id: "m3", effect_status: "confirmed",
+            output: { content: [{ type: "tool_use", id: "tc_3", name: "bash", input: { command: "cargo test --doc" } }], stopReason: "tool_use", usage: { inputTokens: 10, outputTokens: 10 }, model: "test" },
+          };
+        }
+        if (turn === 5) {
+          return {
+            call_id: "m5", effect_status: "confirmed",
+            output: {
+              content: [
+                { type: "tool_use", id: "tc_4", name: "bash", input: { command: "cargo test --all" } },
+                { type: "tool_use", id: "tc_5", name: "bash", input: { command: "rm -rf dist" } },
+              ],
+              stopReason: "tool_use", usage: { inputTokens: 10, outputTokens: 10 }, model: "test",
+            },
+          };
+        }
+        return {
+          call_id: `m${turn}`, effect_status: "confirmed",
+          output: { content: [{ type: "text", text: "finished" }], stopReason: "end_turn", usage: { inputTokens: 10, outputTokens: 5 }, model: "test" },
+        };
+      },
+      async commit(input: typeof commits[number]) {
+        commits.push(input);
+        return { cp_seq: commits.length, journal_seq: commits.length };
+      },
+      async park(input: typeof commits[number]) {
+        commits.push(input);
+        const next = messages.shift();
+        if (next) return { parked: false, cp_seq: commits.length, next_messages: [next] };
+        return { parked: true, cp_seq: commits.length };
+      },
+      async close() {},
+    } as unknown as HarnessConnection;
+
+    await runHarnessShell(kernel, createCodingActor({ runtimeNotices: false }), { idleTimeoutMs: 5 });
+
+    expect(processCalls).toEqual(["git status", "cargo test --lib", "cargo test --doc", "cargo test --all"]);
+    const entries = commits.flatMap((c) => c.appendEntries ?? []);
+    const approvals = entries.filter((e) => e.kind === "interaction.requested").map((e) => e.data as Record<string, unknown>);
+    expect(approvals.map((a) => a.toolCallId)).toEqual(["tc_2", "tc_3", "tc_5"]);
+    expect(approvals[0]?.uiKind).toBe("coding.permission_approval");
+    const deniedResult = entries.find((e) => e.kind === "conversation.tool_result" && (e.data as Record<string, unknown>).toolCallId === "tc_5");
+    expect(deniedResult?.data).toMatchObject({ ok: false, error: "Permission denied by user" });
+    const permStates = entries.filter((e) => e.kind === "coding.permission_state").map((e) => (e.data as { state: { mode: string; sessionRules: unknown[] } }).state);
+    expect(permStates[0]?.mode).toBe("ask");
+    expect(permStates.at(-1)?.sessionRules).toHaveLength(1);
+  });
+
+  it("fails fast instead of suspending when a delegated subagent encounters an ask decision", async () => {
+    const commits: Array<{ appendEntries?: Array<{ kind: string; data: unknown }> }> = [];
+    let turn = 0;
+    const messages: ChannelMessage[] = [{
+      seq: 1,
+      priority: "normal",
+      idempotency_key: "init:1",
+      causation_ref: "parent:1",
+      sender: { kind: "actor", id: "parent" },
+      payload: {
+        kind: "user_msg",
+        content: [{ type: "text", text: "clean dist" }],
+        delegation: {
+          task_id: "t1",
+          mode: "one_shot",
+          permissions: { mode: "auto", sessionRules: [], persistedRules: [] },
+        },
+      },
+    } as unknown as ChannelMessage];
+
+    const kernel = {
+      actorId: "actor_child",
+      abortSignal: new AbortController().signal,
+      actors: {
+        async capabilities() {
+          return [{
+            grant_id: "g_proc",
+            actor_id: "actor_child",
+            resource_pattern: "/process",
+            actions: ["run"],
+            policy: "allow" as const,
+            constraints: {
+              path_prefixes: null, allowed_hosts: null, allowed_methods: null, allowed_programs: null,
+              allowed_harnesses: null, max_timeout_ms: null, max_bytes: null, allowed_secrets: null, extra: null,
+            },
+            expires_at_ms: null,
+            revoked_at_ms: null,
+            created_at_ms: 0,
+          }];
+        },
+        async send() { return { seq: 1 }; },
+      },
+      async listResources() { return []; },
+      async bootstrap() { return emptyBoot(); },
+      async pollSteer() { return []; },
+      async receive() { return messages.shift() ?? null; },
+      async invoke(resource: string) {
+        if (resource === "/fs") throw new Error("missing");
+        turn++;
+        if (turn === 1) {
+          return {
+            call_id: "m1", effect_status: "confirmed",
+            output: { content: [{ type: "tool_use", id: "tc_sub", name: "bash", input: { command: "rm -rf dist" } }], stopReason: "tool_use", usage: { inputTokens: 5, outputTokens: 5 }, model: "test" },
+          };
+        }
+        return {
+          call_id: "m2", effect_status: "confirmed",
+          output: { content: [{ type: "text", text: "cannot delete" }], stopReason: "end_turn", usage: { inputTokens: 5, outputTokens: 5 }, model: "test" },
+        };
+      },
+      async commit(input: typeof commits[number]) {
+        commits.push(input);
+        return { cp_seq: commits.length, journal_seq: commits.length };
+      },
+      async exit() { return { cp_seq: commits.length + 1 }; },
+      async park() { return { parked: true, cp_seq: commits.length + 1 }; },
+      async close() {},
+    } as unknown as HarnessConnection;
+
+    await runHarnessShell(kernel, createCodingActor({ runtimeNotices: false }), { idleTimeoutMs: 5 });
+    const entries = commits.flatMap((c) => c.appendEntries ?? []);
+    expect(entries.some((e) => e.kind === "interaction.requested")).toBe(false);
+    const result = entries.find((e) => e.kind === "conversation.tool_result" && (e.data as Record<string, unknown>).toolCallId === "tc_sub");
+    expect(result?.data).toMatchObject({ ok: false, error: expect.stringContaining("requires user approval in the main session") });
+  });
 });

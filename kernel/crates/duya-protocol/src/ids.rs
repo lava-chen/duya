@@ -39,6 +39,7 @@ pub mod event_types {
 
     pub const MSG_ADMITTED: &str = "MSG_ADMITTED";
     pub const CHECKPOINT_COMMITTED: &str = "CHECKPOINT_COMMITTED";
+    pub const CHECKPOINT_REWOUND: &str = "CHECKPOINT_REWOUND";
 
     pub const EFFECT_INTENT: &str = "EFFECT_INTENT";
     pub const EFFECT_SETTLED: &str = "EFFECT_SETTLED";

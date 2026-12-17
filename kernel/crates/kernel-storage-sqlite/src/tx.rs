@@ -13,24 +13,25 @@ use kernel_core::{
     AUTO_WORKSPACE_APPLY_TRAP_KIND, AcceptHelloOutcome, AcceptHelloParams, AdmitMessageOutcome,
     AdmitMessageParams, AutoWorkspaceApplyApproval, BeginEffectOutcome, BeginEffectParams,
     BootstrapSnapshot, CancelAlarmParams, CancelTrapsParams, ClaimLeaseOutcome, ClaimLeaseParams,
-    CommitOutcome, CommitParams, CreateActorParams, ForkActorParams, GrantRevocationOutcome, HandleCrashOutcome,
-    HandleCrashParams, LeaseFence, PARK_WAKE_ALARM_KEY, ParkOutcome, ParkParams,
-    ReconcileEffectParams, ResolveTrapOutcome, ResolveTrapParams, ScheduleAlarmParams,
-    SettleEffectKind, SettleEffectParams, SignalActorOutcome, SignalActorParams, SpawnChildParams,
-    attenuate_spawn_depth, compute_crash_backoff_ms, compute_initial_fire_ms, compute_next_fire_ms,
-    compute_request_hash, evaluate_capability, validate_child_budget, validate_child_grants,
+    CommitOutcome, CommitParams, CreateActorParams, ForkActorParams, GrantRevocationOutcome,
+    HandleCrashOutcome, HandleCrashParams, LeaseFence, PARK_WAKE_ALARM_KEY, ParkOutcome,
+    ParkParams, ReconcileEffectParams, ResolveTrapOutcome, ResolveTrapParams, RewindActorOutcome,
+    RewindActorParams, ScheduleAlarmParams, SettleEffectKind, SettleEffectParams,
+    SignalActorOutcome, SignalActorParams, SpawnChildParams, attenuate_spawn_depth,
+    compute_crash_backoff_ms, compute_initial_fire_ms, compute_next_fire_ms, compute_request_hash,
+    evaluate_capability, sha256_hex, validate_child_budget, validate_child_grants,
 };
 
 use duya_protocol::{
-    ActorId, ActorRecord, ActorStatus, ActorWaitBarrier, ActorWaitMode, AlarmRecord, AlarmTrigger,
-    CapabilityGrant, ChannelMessage, ChannelSeq, CheckpointRecord, CheckpointSeq, ChildActorInfo,
-    ClientControlSignal, ClientListActorEntriesReply, ClientListActorEntriesRequest,
-    EffectFailureEvent, EffectIntentRecord, EffectResolution, EffectStatus, EntryId, ForkSource,
-    GrantConstraints, GrantId, GrantPolicy, GrantSpec, JournalEvent, JournalSeq, JsonValue,
-    KernelError, KernelErrorCode, LeaseEpoch, MessagePriority, MessageStage, SenderIdentity,
-    SenderKind, StateEntryDraft, StateEntryRecord, SyscallSendRequest, SyscallSpawnReply,
-    TimestampMs, TrapBarrierMode, TrapDecision, TrapId, TrapRecord, TrapStatus, UsageTotals,
-    WaitTrapsBarrier, event_types,
+    ActorId, ActorRecord, ActorRewindReply, ActorStatus, ActorWaitBarrier, ActorWaitMode,
+    AlarmRecord, AlarmTrigger, CapabilityGrant, ChannelMessage, ChannelSeq, CheckpointRecord,
+    CheckpointSeq, ChildActorInfo, ClientControlSignal, ClientListActorEntriesReply,
+    ClientListActorEntriesRequest, EffectFailureEvent, EffectIntentRecord, EffectResolution,
+    EffectStatus, EntryId, ForkSource, GrantConstraints, GrantId, GrantPolicy, GrantSpec,
+    JournalEvent, JournalSeq, JsonValue, KernelError, KernelErrorCode, LeaseEpoch, MessagePriority,
+    MessageStage, SenderIdentity, SenderKind, StateEntryDraft, StateEntryRecord, SyscallSendRequest,
+    SyscallSpawnReply, TimestampMs, TrapBarrierMode, TrapDecision, TrapId, TrapRecord, TrapStatus,
+    UsageTotals, WaitTrapsBarrier, event_types,
 };
 
 use crate::codec::{decode_json_blob, encode_json_blob};
@@ -52,6 +53,7 @@ struct FencedActor {
     actor: ActorRecord,
     committed_in_epoch: bool,
     lease_connection_id: Option<String>,
+    timeline_gen: u64,
 }
 
 fn load_actor_internal(
@@ -59,7 +61,7 @@ fn load_actor_internal(
     actor_id: &str,
 ) -> Result<Option<FencedActor>, KernelError> {
     let mut stmt = conn
-        .prepare(
+        .prepare_cached(
             "SELECT actor_id, parent_actor_id, fork_source_actor_id, fork_source_cp_seq,
                     fork_source_entry_id, root_correlation_id, status, harness_spec_json,
                     mounts_json, supervision_json, metadata_json, lease_epoch,
@@ -67,7 +69,8 @@ fn load_actor_internal(
                     max_consecutive_failures, committed_in_epoch, last_channel_seq,
                     last_journal_seq, latest_cp_seq, wake_at_ms, pause_requested,
                     kill_requested, cancel_gen, budget_json, usage_json,
-                    reserved_usage_json, created_at_ms, updated_at_ms, environment_json
+                    reserved_usage_json, created_at_ms, updated_at_ms, environment_json,
+                    timeline_gen
              FROM actors WHERE actor_id = ?1",
         )
         .map_err(db_err)?;
@@ -101,6 +104,7 @@ fn load_actor_internal(
             let created_at: i64 = r.get(27)?;
             let updated_at: i64 = r.get(28)?;
             let environment_json: Option<String> = r.get(29)?;
+            let timeline_gen: i64 = r.get(30)?;
 
             Ok((
                 r.get::<_, String>(0)?,
@@ -133,6 +137,7 @@ fn load_actor_internal(
                 created_at,
                 updated_at,
                 environment_json,
+                timeline_gen,
             ))
         })
         .optional()
@@ -156,6 +161,7 @@ fn load_actor_internal(
         }),
         _ => None,
     };
+    let timeline_gen = t.30.max(0) as u64;
 
     let actor = ActorRecord {
         actor_id: t.0,
@@ -179,6 +185,7 @@ fn load_actor_internal(
         last_channel_seq: t.17 as ChannelSeq,
         last_journal_seq: t.18 as JournalSeq,
         latest_cp_seq: t.19 as CheckpointSeq,
+        timeline_gen: if timeline_gen > 0 { Some(timeline_gen) } else { None },
         wake_at_ms: t.20,
         pause_requested: t.21 != 0,
         kill_requested: t.22 != 0,
@@ -194,6 +201,7 @@ fn load_actor_internal(
         actor,
         committed_in_epoch: t.16 != 0,
         lease_connection_id: t.12,
+        timeline_gen,
     }))
 }
 
@@ -268,31 +276,35 @@ fn append_journal(
     payload: &JsonValue,
     now_ms: TimestampMs,
 ) -> Result<JournalSeq, KernelError> {
-    let next_seq: i64 = conn
-        .query_row(
-            "UPDATE actors SET last_journal_seq = last_journal_seq + 1, updated_at_ms = ?2
-             WHERE actor_id = ?1 RETURNING last_journal_seq",
-            params![actor_id, now_ms],
-            |r| r.get(0),
-        )
-        .map_err(db_err)?;
+    let next_seq: i64 = {
+        let mut stmt = conn
+            .prepare_cached(
+                "UPDATE actors SET last_journal_seq = last_journal_seq + 1, updated_at_ms = ?2
+                 WHERE actor_id = ?1 RETURNING last_journal_seq",
+            )
+            .map_err(db_err)?;
+        stmt.query_row(params![actor_id, now_ms], |r| r.get(0))
+            .map_err(db_err)?
+    };
 
     let payload_json = to_json_str("journal payload", payload)?;
-    conn.execute(
-        "INSERT INTO journal_events
-            (actor_id, seq, epoch, event_type, correlation_id, causation_ref, payload_json, created_at_ms)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
-        params![
-            actor_id,
-            next_seq,
-            epoch as i64,
-            event_type,
-            correlation_id,
-            causation_ref,
-            payload_json,
-            now_ms
-        ],
-    )
+    let mut stmt = conn
+        .prepare_cached(
+            "INSERT INTO journal_events
+                (actor_id, seq, epoch, event_type, correlation_id, causation_ref, payload_json, created_at_ms)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+        )
+        .map_err(db_err)?;
+    stmt.execute(params![
+        actor_id,
+        next_seq,
+        epoch as i64,
+        event_type,
+        correlation_id,
+        causation_ref,
+        payload_json,
+        now_ms
+    ])
     .map_err(db_err)?;
 
     Ok(next_seq as JournalSeq)
@@ -752,6 +764,311 @@ pub fn fork_actor(conn: &Connection, p: ForkActorParams) -> Result<ActorRecord, 
     })
 }
 
+/// Transaction G2: durable in-place actor rewind appending a checkpoint copying `to_cp_seq`
+/// and advancing `timeline_gen` so `effect_intents` from the discarded timeline stay isolated.
+pub fn rewind_actor(
+    conn: &Connection,
+    p: RewindActorParams,
+) -> Result<RewindActorOutcome, KernelError> {
+    let req_payload = to_json_str(
+        "rewind request",
+        &json!({
+            "to_cp_seq": p.to_cp_seq,
+            "expected_checkpoint_seq": p.expected_checkpoint_seq,
+        }),
+    )?;
+    let req_hash = sha256_hex(req_payload.as_bytes());
+
+    if let Some((saved_hash, new_cp, rewound_to, head_entry_id, base_entry_id, jseq)) = conn
+        .query_row(
+            "SELECT request_hash, new_cp_seq, rewound_to_cp_seq, head_entry_id, base_entry_id, journal_seq
+             FROM actor_rewinds WHERE actor_id = ?1 AND idempotency_key = ?2",
+            params![p.actor_id, p.idempotency_key],
+            |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, i64>(1)?,
+                    r.get::<_, i64>(2)?,
+                    r.get::<_, Option<String>>(3)?,
+                    r.get::<_, Option<String>>(4)?,
+                    r.get::<_, i64>(5)?,
+                ))
+            },
+        )
+        .optional()
+        .map_err(db_err)?
+    {
+        if saved_hash != req_hash {
+            return Err(KernelError::new(
+                KernelErrorCode::EffectConflict,
+                "rewind idempotency_key reused with different parameters",
+            ));
+        }
+        let status = get_actor(conn, &p.actor_id)?
+            .map(|a| a.status)
+            .unwrap_or(ActorStatus::Parked);
+        return Ok(RewindActorOutcome {
+            reply: ActorRewindReply {
+                actor_id: p.actor_id,
+                status,
+                cp_seq: new_cp as CheckpointSeq,
+                rewound_to_cp_seq: rewound_to as CheckpointSeq,
+                head_entry_id,
+                base_entry_id,
+                journal_seq: jseq as JournalSeq,
+            },
+            deduplicated: true,
+            evicted_active_lease: false,
+        });
+    }
+
+    let fenced = load_actor_internal(conn, &p.actor_id)?.ok_or_else(|| {
+        KernelError::new(
+            KernelErrorCode::ActorNotFound,
+            format!("actor not found: {}", p.actor_id),
+        )
+    })?;
+    let actor = &fenced.actor;
+
+    if actor.kill_requested || actor.status.is_terminal() || actor.status == ActorStatus::Stopping {
+        return Err(KernelError::new(
+            KernelErrorCode::ActorTerminated,
+            format!("actor {} is terminal or stopping", p.actor_id),
+        ));
+    }
+    if actor.status == ActorStatus::Starting {
+        return Err(KernelError::new(
+            KernelErrorCode::InvalidArgument,
+            "cannot rewind while actor is starting",
+        ));
+    }
+    if let Some(expected) = p.expected_checkpoint_seq
+        && actor.latest_cp_seq != expected
+    {
+        return Err(KernelError::new(
+            KernelErrorCode::CheckpointConflict,
+            format!(
+                "expected checkpoint {}, got {}",
+                expected, actor.latest_cp_seq
+            ),
+        ));
+    }
+    if p.to_cp_seq > actor.latest_cp_seq {
+        return Err(KernelError::new(
+            KernelErrorCode::InvalidArgument,
+            format!(
+                "target checkpoint {} exceeds latest checkpoint {}",
+                p.to_cp_seq, actor.latest_cp_seq
+            ),
+        ));
+    }
+
+    let unknown_count: i64 = conn
+        .query_row(
+            "SELECT COUNT(1) FROM effect_intents
+             WHERE actor_id = ?1 AND timeline_gen = ?2 AND status = 'UNKNOWN'",
+            params![p.actor_id, fenced.timeline_gen as i64],
+            |r| r.get(0),
+        )
+        .map_err(db_err)?;
+    if unknown_count > 0 {
+        return Err(KernelError::new(
+            KernelErrorCode::EffectUnknown,
+            "cannot rewind actor with unresolved UNKNOWN effects",
+        ));
+    }
+
+    let inflight_count: i64 = conn
+        .query_row(
+            "SELECT COUNT(1) FROM effect_intents
+             WHERE actor_id = ?1 AND timeline_gen = ?2 AND status IN ('INTENT', 'AWAITING_TRAP')",
+            params![p.actor_id, fenced.timeline_gen as i64],
+            |r| r.get(0),
+        )
+        .map_err(db_err)?;
+    if inflight_count > 0 {
+        return Err(KernelError::new(
+            KernelErrorCode::EffectConflict,
+            "cannot rewind actor with in-flight effects; cancel the current turn first",
+        ));
+    }
+
+    let open_traps: i64 = conn
+        .query_row(
+            "SELECT COUNT(1) FROM traps
+             WHERE actor_id = ?1 AND status = 'OPEN' AND kind != ?2",
+            params![p.actor_id, AUTO_WORKSPACE_APPLY_TRAP_KIND],
+            |r| r.get(0),
+        )
+        .map_err(db_err)?;
+    if open_traps > 0 {
+        return Err(KernelError::new(
+            KernelErrorCode::EffectConflict,
+            "cannot rewind actor with open traps",
+        ));
+    }
+
+    let (head_entry_id, base_entry_id, encoding, control_state_bytes): (
+        Option<String>,
+        Option<String>,
+        String,
+        Vec<u8>,
+    ) = if p.to_cp_seq == 0 {
+        (None, None, "raw".to_string(), b"{}".to_vec())
+    } else {
+        conn.query_row(
+            "SELECT head_entry_id, base_entry_id, encoding, control_state_bytes
+             FROM checkpoints WHERE actor_id = ?1 AND cp_seq = ?2",
+            params![p.actor_id, p.to_cp_seq as i64],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+        )
+        .optional()
+        .map_err(db_err)?
+        .ok_or_else(|| {
+            KernelError::new(
+                KernelErrorCode::InvalidArgument,
+                format!(
+                    "checkpoint {} not found on actor {}",
+                    p.to_cp_seq, p.actor_id
+                ),
+            )
+        })?
+    };
+
+    let new_cp_seq = actor.latest_cp_seq + 1;
+    let parent_cp_seq = if p.to_cp_seq > 0 {
+        Some(p.to_cp_seq as i64)
+    } else {
+        None
+    };
+
+    conn.execute(
+        "INSERT INTO checkpoints
+            (actor_id, cp_seq, parent_cp_seq, head_entry_id, base_entry_id, encoding, control_state_bytes, created_at_ms)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+        params![
+            p.actor_id,
+            new_cp_seq as i64,
+            parent_cp_seq,
+            head_entry_id,
+            base_entry_id,
+            encoding,
+            control_state_bytes,
+            p.now_ms
+        ],
+    )
+    .map_err(db_err)?;
+
+    // Reject unacked channel messages, cancel unconsumed approved traps, and clear alarms from the discarded timeline.
+    conn.execute(
+        "UPDATE channel_messages SET stage = 'rejected'
+         WHERE actor_id = ?1 AND stage IN ('persisted', 'delivered')",
+        params![p.actor_id],
+    )
+    .map_err(db_err)?;
+    conn.execute(
+        "UPDATE traps SET status = 'CANCELLED', resolved_at_ms = ?2, resolved_by = 'kernel:rewind'
+         WHERE actor_id = ?1 AND status = 'APPROVED' AND consumed_at_ms IS NULL AND kind != ?3",
+        params![p.actor_id, p.now_ms, AUTO_WORKSPACE_APPLY_TRAP_KIND],
+    )
+    .map_err(db_err)?;
+    conn.execute(
+        "DELETE FROM actor_alarms WHERE actor_id = ?1",
+        params![p.actor_id],
+    )
+    .map_err(db_err)?;
+
+    let evicted_active_lease = actor.status == ActorStatus::Active;
+    let next_epoch = if evicted_active_lease {
+        actor.lease_epoch + 1
+    } else {
+        actor.lease_epoch
+    };
+    let next_timeline_gen = fenced.timeline_gen + 1;
+    let next_status = if actor.status == ActorStatus::Created && p.to_cp_seq == 0 {
+        ActorStatus::Created
+    } else {
+        ActorStatus::Parked
+    };
+
+    conn.execute(
+        "UPDATE actors
+         SET status = ?2,
+             lease_epoch = ?3,
+             lease_token_hash = NULL,
+             lease_connection_id = NULL,
+             lease_expires_at_ms = NULL,
+             consecutive_failures = 0,
+             committed_in_epoch = 0,
+             latest_cp_seq = ?4,
+             timeline_gen = ?5,
+             wake_at_ms = NULL,
+             pause_requested = 0,
+             wait_traps_json = NULL,
+             wait_actors_json = NULL,
+             updated_at_ms = ?6
+         WHERE actor_id = ?1",
+        params![
+            p.actor_id,
+            next_status.as_str(),
+            next_epoch as i64,
+            new_cp_seq as i64,
+            next_timeline_gen as i64,
+            p.now_ms
+        ],
+    )
+    .map_err(db_err)?;
+
+    let jseq = append_journal(
+        conn,
+        &p.actor_id,
+        next_epoch,
+        event_types::CHECKPOINT_REWOUND,
+        Some(&actor.root_correlation_id),
+        None,
+        &json!({
+            "cp_seq": new_cp_seq,
+            "rewound_to_cp_seq": p.to_cp_seq,
+            "head_entry_id": head_entry_id,
+            "base_entry_id": base_entry_id,
+            "timeline_gen": next_timeline_gen,
+        }),
+        p.now_ms,
+    )?;
+
+    conn.execute(
+        "INSERT INTO actor_rewinds
+            (actor_id, idempotency_key, request_hash, new_cp_seq, rewound_to_cp_seq, head_entry_id, base_entry_id, journal_seq, created_at_ms)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+        params![
+            p.actor_id,
+            p.idempotency_key,
+            req_hash,
+            new_cp_seq as i64,
+            p.to_cp_seq as i64,
+            head_entry_id,
+            base_entry_id,
+            jseq as i64,
+            p.now_ms
+        ],
+    )
+    .map_err(db_err)?;
+
+    Ok(RewindActorOutcome {
+        reply: ActorRewindReply {
+            actor_id: p.actor_id,
+            status: next_status,
+            cp_seq: new_cp_seq,
+            rewound_to_cp_seq: p.to_cp_seq,
+            head_entry_id,
+            base_entry_id,
+            journal_seq: jseq,
+        },
+        deduplicated: false,
+        evicted_active_lease,
+    })
+}
+
 /// Transaction A1: claim lease (ignores AWAITING_TRAP; converts dangling INTENT).
 pub fn claim_lease(
     conn: &Connection,
@@ -798,11 +1115,11 @@ pub fn claim_lease(
         .prepare(
             "SELECT idempotency_key, side_effect, reserved_json
              FROM effect_intents
-             WHERE actor_id = ?1 AND status = 'INTENT'",
+             WHERE actor_id = ?1 AND timeline_gen = ?2 AND status = 'INTENT'",
         )
         .map_err(db_err)?;
     let dangling: Vec<(String, i64, String)> = stmt
-        .query_map(params![p.actor_id], |r| {
+        .query_map(params![p.actor_id, fenced.timeline_gen as i64], |r| {
             Ok((r.get(0)?, r.get(1)?, r.get(2)?))
         })
         .map_err(db_err)?
@@ -815,8 +1132,8 @@ pub fn claim_lease(
         if side_effect != 0 {
             conn.execute(
                 "UPDATE effect_intents SET status = 'UNKNOWN', retryable = 0
-                 WHERE actor_id = ?1 AND idempotency_key = ?2",
-                params![p.actor_id, key],
+                 WHERE actor_id = ?1 AND timeline_gen = ?2 AND idempotency_key = ?3",
+                params![p.actor_id, fenced.timeline_gen as i64, key],
             )
             .map_err(db_err)?;
             append_journal(
@@ -835,9 +1152,9 @@ pub fn claim_lease(
             let zero_json = to_json_str("zero", &UsageTotals::default())?;
             conn.execute(
                 "UPDATE effect_intents
-                 SET status = 'INTERRUPTED_RETRYABLE', retryable = 1, reserved_json = ?3
-                 WHERE actor_id = ?1 AND idempotency_key = ?2",
-                params![p.actor_id, key, zero_json],
+                 SET status = 'INTERRUPTED_RETRYABLE', retryable = 1, reserved_json = ?4
+                 WHERE actor_id = ?1 AND timeline_gen = ?2 AND idempotency_key = ?3",
+                params![p.actor_id, fenced.timeline_gen as i64, key, zero_json],
             )
             .map_err(db_err)?;
         }
@@ -977,9 +1294,14 @@ pub fn accept_hello(
         p.now_ms,
     )?;
 
+    let has_read_byte_budget = budget_ancestors(conn, &p.actor_id)?
+        .into_iter()
+        .any(|actor| actor.budget.max_read_bytes.is_some());
+
     Ok(AcceptHelloOutcome {
         epoch,
         lease_expires_at_ms: expires_at,
+        has_read_byte_budget,
     })
 }
 
@@ -1113,11 +1435,12 @@ fn subtree_usage(
     conn: &Connection,
     root: &str,
 ) -> Result<(UsageTotals, UsageTotals, u64), KernelError> {
-    let mut stmt = conn.prepare(
-        "WITH RECURSIVE tree(actor_id) AS (
+    let mut stmt = conn
+        .prepare_cached(
+            "WITH RECURSIVE tree(actor_id) AS (
            SELECT ?1 UNION ALL SELECT a.actor_id FROM actors a JOIN tree t ON a.parent_actor_id = t.actor_id
          ) SELECT usage_json, reserved_usage_json,
-             MAX(0, latest_cp_seq - (fork_source_actor_id IS NOT NULL))
+             MAX(0, latest_cp_seq - (fork_source_actor_id IS NOT NULL) - timeline_gen)
            FROM tree JOIN actors USING (actor_id)",
     ).map_err(db_err)?;
     let rows = stmt
@@ -1237,6 +1560,22 @@ fn enforce_actor_budgets(
         }
     }
     Ok(())
+}
+
+pub fn has_reapable_actors(conn: &Connection, now_ms: TimestampMs) -> Result<bool, KernelError> {
+    let mut stmt = conn
+        .prepare_cached(
+            "SELECT EXISTS(
+                SELECT 1 FROM actors
+                WHERE status NOT IN ('TERMINATED', 'FAILED')
+                  AND (kill_requested OR (
+                      json_extract(budget_json, '$.max_wall_time_ms') IS NOT NULL
+                      AND ?1 - created_at_ms >= json_extract(budget_json, '$.max_wall_time_ms')
+                  ))
+            ) OR EXISTS(SELECT 1 FROM actor_cleanup)",
+        )
+        .map_err(db_err)?;
+    stmt.query_row([now_ms], |r| r.get(0)).map_err(db_err)
 }
 
 pub fn reap_actors(conn: &Connection, now_ms: TimestampMs) -> Result<Vec<ActorId>, KernelError> {
@@ -1869,44 +2208,95 @@ fn row_to_channel_message(r: &rusqlite::Row<'_>) -> rusqlite::Result<ChannelMess
     })
 }
 
+pub fn has_pending_deliverable_message(
+    conn: &Connection,
+    fence: &LeaseFence,
+) -> Result<bool, KernelError> {
+    verify_lease_fence(conn, fence)?;
+    let mut stmt = conn
+        .prepare_cached(
+            "SELECT EXISTS(
+                SELECT 1 FROM channel_messages
+                WHERE actor_id = ?1
+                  AND priority IN ('control', 'normal')
+                  AND (stage = 'persisted' OR (stage = 'delivered' AND COALESCE(delivered_epoch, 0) < ?2))
+            )",
+        )
+        .map_err(db_err)?;
+    stmt.query_row(params![fence.actor_id, fence.epoch as i64], |r| r.get(0))
+        .map_err(db_err)
+}
+
 pub fn deliver_next_message(
     conn: &Connection,
     fence: &LeaseFence,
 ) -> Result<Option<ChannelMessage>, KernelError> {
     verify_lease_fence(conn, fence)?;
 
-    let msg = conn
-        .query_row(
-            "SELECT actor_id, seq, idempotency_key, priority, sender_kind, sender_id,
-                    correlation_id, causation_ref, payload_json, stage, delivered_epoch,
-                    created_at_ms, acked_at_ms
-             FROM channel_messages
-             WHERE actor_id = ?1
-               AND priority IN ('control', 'normal')
-               AND (stage = 'persisted' OR (stage = 'delivered' AND COALESCE(delivered_epoch, 0) < ?2))
-             ORDER BY CASE priority WHEN 'control' THEN 0 ELSE 1 END ASC, seq ASC
-             LIMIT 1",
+    let msg = {
+        let mut stmt = conn
+            .prepare_cached(
+                "SELECT actor_id, seq, idempotency_key, priority, sender_kind, sender_id,
+                        correlation_id, causation_ref, payload_json, stage, delivered_epoch,
+                        created_at_ms, acked_at_ms
+                 FROM channel_messages
+                 WHERE actor_id = ?1
+                   AND priority IN ('control', 'normal')
+                   AND (stage = 'persisted' OR (stage = 'delivered' AND COALESCE(delivered_epoch, 0) < ?2))
+                 ORDER BY CASE priority WHEN 'control' THEN 0 ELSE 1 END ASC, seq ASC
+                 LIMIT 1",
+            )
+            .map_err(db_err)?;
+        stmt.query_row(
             params![fence.actor_id, fence.epoch as i64],
             row_to_channel_message,
         )
         .optional()
-        .map_err(db_err)?;
+        .map_err(db_err)?
+    };
 
     let Some(mut msg) = msg else {
         return Ok(None);
     };
 
-    conn.execute(
-        "UPDATE channel_messages
-         SET stage = 'delivered', delivered_epoch = ?3
-         WHERE actor_id = ?1 AND seq = ?2",
-        params![fence.actor_id, msg.seq as i64, fence.epoch as i64],
-    )
-    .map_err(db_err)?;
+    {
+        let mut stmt = conn
+            .prepare_cached(
+                "UPDATE channel_messages
+                 SET stage = 'delivered', delivered_epoch = ?3
+                 WHERE actor_id = ?1 AND seq = ?2",
+            )
+            .map_err(db_err)?;
+        stmt.execute(params![fence.actor_id, msg.seq as i64, fence.epoch as i64])
+            .map_err(db_err)?;
+    }
 
     msg.stage = MessageStage::Delivered;
     msg.delivered_epoch = Some(fence.epoch);
     Ok(Some(msg))
+}
+
+pub fn has_pending_steer_messages(
+    conn: &Connection,
+    fence: &LeaseFence,
+    limit: u32,
+) -> Result<bool, KernelError> {
+    verify_lease_fence(conn, fence)?;
+    if limit == 0 {
+        return Ok(false);
+    }
+    let mut stmt = conn
+        .prepare_cached(
+            "SELECT EXISTS(
+                SELECT 1 FROM channel_messages
+                WHERE actor_id = ?1
+                  AND priority = 'steer'
+                  AND (stage = 'persisted' OR (stage = 'delivered' AND COALESCE(delivered_epoch, 0) < ?2))
+            )",
+        )
+        .map_err(db_err)?;
+    stmt.query_row(params![fence.actor_id, fence.epoch as i64], |r| r.get(0))
+        .map_err(db_err)
 }
 
 pub fn poll_steer(
@@ -1916,40 +2306,44 @@ pub fn poll_steer(
 ) -> Result<Vec<ChannelMessage>, KernelError> {
     verify_lease_fence(conn, fence)?;
 
-    let mut stmt = conn
-        .prepare(
-            "SELECT actor_id, seq, idempotency_key, priority, sender_kind, sender_id,
-                    correlation_id, causation_ref, payload_json, stage, delivered_epoch,
-                    created_at_ms, acked_at_ms
-             FROM channel_messages
-             WHERE actor_id = ?1
-               AND priority = 'steer'
-               AND (stage = 'persisted' OR (stage = 'delivered' AND COALESCE(delivered_epoch, 0) < ?2))
-             ORDER BY seq ASC
-             LIMIT ?3",
-        )
-        .map_err(db_err)?;
-
-    let mut msgs: Vec<ChannelMessage> = stmt
-        .query_map(
+    let mut msgs: Vec<ChannelMessage> = {
+        let mut stmt = conn
+            .prepare_cached(
+                "SELECT actor_id, seq, idempotency_key, priority, sender_kind, sender_id,
+                        correlation_id, causation_ref, payload_json, stage, delivered_epoch,
+                        created_at_ms, acked_at_ms
+                 FROM channel_messages
+                 WHERE actor_id = ?1
+                   AND priority = 'steer'
+                   AND (stage = 'persisted' OR (stage = 'delivered' AND COALESCE(delivered_epoch, 0) < ?2))
+                 ORDER BY seq ASC
+                 LIMIT ?3",
+            )
+            .map_err(db_err)?;
+        stmt.query_map(
             params![fence.actor_id, fence.epoch as i64, limit as i64],
             row_to_channel_message,
         )
         .map_err(db_err)?
         .collect::<Result<_, _>>()
-        .map_err(db_err)?;
-    drop(stmt);
+        .map_err(db_err)?
+    };
 
-    for m in &mut msgs {
-        conn.execute(
-            "UPDATE channel_messages
-             SET stage = 'delivered', delivered_epoch = ?3
-             WHERE actor_id = ?1 AND seq = ?2",
-            params![fence.actor_id, m.seq as i64, fence.epoch as i64],
-        )
-        .map_err(db_err)?;
-        m.stage = MessageStage::Delivered;
-        m.delivered_epoch = Some(fence.epoch);
+    if !msgs.is_empty() {
+        let mut update_stmt = conn
+            .prepare_cached(
+                "UPDATE channel_messages
+                 SET stage = 'delivered', delivered_epoch = ?3
+                 WHERE actor_id = ?1 AND seq = ?2",
+            )
+            .map_err(db_err)?;
+        for m in &mut msgs {
+            update_stmt
+                .execute(params![fence.actor_id, m.seq as i64, fence.epoch as i64])
+                .map_err(db_err)?;
+            m.stage = MessageStage::Delivered;
+            m.delivered_epoch = Some(fence.epoch);
+        }
     }
 
     Ok(msgs)
@@ -1958,16 +2352,21 @@ pub fn poll_steer(
 fn load_effect(
     conn: &Connection,
     actor_id: &str,
+    timeline_gen: u64,
     idempotency_key: &str,
 ) -> Result<Option<EffectIntentRecord>, KernelError> {
-    let row = conn
-        .query_row(
-            "SELECT actor_id, idempotency_key, intent_epoch, attempt_count, resource, action,
-                    side_effect, request_hash, status, retryable, reserved_json,
-                    result_encoding, result_bytes, error_json, usage_json, reconciled_by,
-                    created_at_ms, settled_at_ms, reconciled_at_ms
-             FROM effect_intents WHERE actor_id = ?1 AND idempotency_key = ?2",
-            params![actor_id, idempotency_key],
+    let row = {
+        let mut stmt = conn
+            .prepare_cached(
+                "SELECT actor_id, idempotency_key, intent_epoch, attempt_count, resource, action,
+                        side_effect, request_hash, status, retryable, reserved_json,
+                        result_encoding, result_bytes, error_json, usage_json, reconciled_by,
+                        created_at_ms, settled_at_ms, reconciled_at_ms
+                 FROM effect_intents WHERE actor_id = ?1 AND timeline_gen = ?2 AND idempotency_key = ?3",
+            )
+            .map_err(db_err)?;
+        stmt.query_row(
+            params![actor_id, timeline_gen as i64, idempotency_key],
             |r| {
                 Ok((
                     r.get::<_, String>(0)?,
@@ -1993,7 +2392,8 @@ fn load_effect(
             },
         )
         .optional()
-        .map_err(db_err)?;
+        .map_err(db_err)?
+    };
 
     let Some(t) = row else {
         return Ok(None);
@@ -2163,19 +2563,33 @@ fn check_and_add_budget_reserve(
 }
 
 /// Transaction C1: two-phase effect begin, budget reservation, and `AwaitingTrap` one-time burn.
+#[allow(dead_code)]
 pub fn begin_effect(
     conn: &Connection,
     p: BeginEffectParams,
 ) -> Result<BeginEffectOutcome, KernelError> {
-    let fenced = verify_lease_fence(conn, &p.fence)?;
     let req_hash = compute_request_hash(&p.resource, &p.action, &p.args);
+    begin_effect_with_hash(conn, p, &req_hash)
+}
+
+pub fn begin_effect_with_hash(
+    conn: &Connection,
+    p: BeginEffectParams,
+    req_hash: &str,
+) -> Result<BeginEffectOutcome, KernelError> {
+    let fenced = verify_lease_fence(conn, &p.fence)?;
 
     let mut estimate = p.budget_estimate.clone();
     if estimate.invocations == 0 {
         estimate.invocations = 1;
     }
 
-    if let Some(existing) = load_effect(conn, &p.fence.actor_id, &p.idempotency_key)? {
+    if let Some(existing) = load_effect(
+        conn,
+        &p.fence.actor_id,
+        fenced.timeline_gen,
+        &p.idempotency_key,
+    )? {
         if existing.request_hash != req_hash {
             return Err(KernelError::new(
                 KernelErrorCode::EffectConflict,
@@ -2263,9 +2677,14 @@ pub fn begin_effect(
                         .map_err(db_err)?;
                         conn.execute(
                             "UPDATE effect_intents
-                             SET status = 'INTENT', intent_epoch = ?3
-                             WHERE actor_id = ?1 AND idempotency_key = ?2",
-                            params![p.fence.actor_id, p.idempotency_key, p.fence.epoch as i64],
+                             SET status = 'INTENT', intent_epoch = ?4
+                             WHERE actor_id = ?1 AND timeline_gen = ?2 AND idempotency_key = ?3",
+                            params![
+                                p.fence.actor_id,
+                                fenced.timeline_gen as i64,
+                                p.idempotency_key,
+                                p.fence.epoch as i64
+                            ],
                         )
                         .map_err(db_err)?;
                         if existing.side_effect {
@@ -2286,7 +2705,7 @@ pub fn begin_effect(
                             )?;
                         }
                         return Ok(BeginEffectOutcome::Execute {
-                            request_hash: req_hash,
+                            request_hash: req_hash.to_string(),
                             attempt_count: existing.attempt_count,
                             reserved: existing.reserved,
                         });
@@ -2308,14 +2727,15 @@ pub fn begin_effect(
                 conn.execute(
                     "UPDATE effect_intents
                      SET status = 'INTENT',
-                         intent_epoch = ?3,
-                         attempt_count = ?4,
+                         intent_epoch = ?4,
+                         attempt_count = ?5,
                          retryable = 0,
-                         reserved_json = ?5,
+                         reserved_json = ?6,
                          error_json = NULL
-                     WHERE actor_id = ?1 AND idempotency_key = ?2",
+                     WHERE actor_id = ?1 AND timeline_gen = ?2 AND idempotency_key = ?3",
                     params![
                         p.fence.actor_id,
+                        fenced.timeline_gen as i64,
                         p.idempotency_key,
                         p.fence.epoch as i64,
                         next_attempt as i64,
@@ -2342,7 +2762,7 @@ pub fn begin_effect(
                     )?;
                 }
                 return Ok(BeginEffectOutcome::Execute {
-                    request_hash: req_hash,
+                    request_hash: req_hash.to_string(),
                     attempt_count: next_attempt,
                     reserved: estimate,
                 });
@@ -2365,13 +2785,18 @@ pub fn begin_effect(
         EffectStatus::Intent
     };
 
-    conn.execute(
-        "INSERT INTO effect_intents (
-            actor_id, idempotency_key, intent_epoch, attempt_count, resource, action,
-            side_effect, request_hash, status, retryable, reserved_json, created_at_ms
-         ) VALUES (?1, ?2, ?3, 1, ?4, ?5, ?6, ?7, ?8, 0, ?9, ?10)",
-        params![
+    let mut insert_stmt = conn
+        .prepare_cached(
+            "INSERT INTO effect_intents (
+                actor_id, timeline_gen, idempotency_key, intent_epoch, attempt_count, resource, action,
+                side_effect, request_hash, status, retryable, reserved_json, created_at_ms
+             ) VALUES (?1, ?2, ?3, ?4, 1, ?5, ?6, ?7, ?8, ?9, 0, ?10, ?11)",
+        )
+        .map_err(db_err)?;
+    insert_stmt
+        .execute(params![
             p.fence.actor_id,
+            fenced.timeline_gen as i64,
             p.idempotency_key,
             p.fence.epoch as i64,
             p.resource,
@@ -2381,9 +2806,9 @@ pub fn begin_effect(
             initial_status.as_str(),
             res_json,
             p.fence.now_ms
-        ],
-    )
-    .map_err(db_err)?;
+        ])
+        .map_err(db_err)?;
+    drop(insert_stmt);
 
     if p.ask_trap {
         let trap_id = Ulid::new().to_string();
@@ -2477,7 +2902,7 @@ pub fn begin_effect(
     }
 
     Ok(BeginEffectOutcome::Execute {
-        request_hash: req_hash,
+        request_hash: req_hash.to_string(),
         attempt_count: 1,
         reserved: estimate,
     })
@@ -2488,8 +2913,22 @@ pub fn settle_effect(
     conn: &Connection,
     p: SettleEffectParams,
 ) -> Result<EffectIntentRecord, KernelError> {
+    settle_effect_with_encoded(conn, p, None)
+}
+
+pub fn settle_effect_with_encoded(
+    conn: &Connection,
+    p: SettleEffectParams,
+    pre_encoded: Option<(&'static str, Vec<u8>)>,
+) -> Result<EffectIntentRecord, KernelError> {
     let fenced = verify_lease_fence(conn, &p.fence)?;
-    let existing = load_effect(conn, &p.fence.actor_id, &p.idempotency_key)?.ok_or_else(|| {
+    let existing = load_effect(
+        conn,
+        &p.fence.actor_id,
+        fenced.timeline_gen,
+        &p.idempotency_key,
+    )?
+    .ok_or_else(|| {
         KernelError::new(
             KernelErrorCode::InvalidArgument,
             format!("effect not found: {}", p.idempotency_key),
@@ -2507,65 +2946,86 @@ pub fn settle_effect(
     let mut reserved = fenced.actor.reserved_usage.clone();
     let zero_json = to_json_str("zero", &UsageTotals::default())?;
 
-    let (status, retryable, keep_reserve, enc, res_bytes, err_json, event_type, event_payload) =
-        match p.outcome {
-            SettleEffectKind::Settled { result } => {
-                let (enc, bytes) = encode_json_blob(&result)?;
-                (
-                    EffectStatus::Settled,
-                    false,
-                    false,
-                    enc,
-                    Some(bytes),
-                    None,
-                    event_types::EFFECT_SETTLED,
-                    json!({ "idempotency_key": p.idempotency_key, "usage": p.actual_usage }),
-                )
-            }
-            SettleEffectKind::Failed { error, retryable } => {
-                let err_s = to_json_str("effect error", &error)?;
-                (
-                    EffectStatus::Failed,
-                    retryable,
-                    false,
-                    "raw",
-                    None,
-                    Some(err_s),
-                    event_types::EFFECT_FAILED,
-                    serde_json::to_value(EffectFailureEvent {
-                        call_id: p.call_id.clone(),
-                        idempotency_key: p.idempotency_key.clone(),
-                        retryable,
-                    })
-                    .map_err(|error| json_err("effect failure event", error))?,
-                )
-            }
-            SettleEffectKind::Cancelled { retryable } => (
-                EffectStatus::Cancelled,
+    let (
+        status,
+        retryable,
+        keep_reserve,
+        enc,
+        res_bytes,
+        err_json,
+        settled_result,
+        settled_error,
+        event_type,
+        event_payload,
+    ) = match p.outcome {
+        SettleEffectKind::Settled { result } => {
+            let (enc, bytes) = match pre_encoded {
+                Some(pair) => pair,
+                None => encode_json_blob(&result)?,
+            };
+            (
+                EffectStatus::Settled,
+                false,
+                false,
+                enc,
+                Some(bytes),
+                None,
+                Some(result),
+                None,
+                event_types::EFFECT_SETTLED,
+                json!({ "idempotency_key": p.idempotency_key, "usage": p.actual_usage }),
+            )
+        }
+        SettleEffectKind::Failed { error, retryable } => {
+            let err_s = to_json_str("effect error", &error)?;
+            (
+                EffectStatus::Failed,
                 retryable,
                 false,
                 "raw",
                 None,
+                Some(err_s),
                 None,
-                event_types::EFFECT_CANCELLED,
+                Some(error),
+                event_types::EFFECT_FAILED,
                 serde_json::to_value(EffectFailureEvent {
                     call_id: p.call_id.clone(),
                     idempotency_key: p.idempotency_key.clone(),
                     retryable,
                 })
                 .map_err(|error| json_err("effect failure event", error))?,
-            ),
-            SettleEffectKind::Unknown { reason } => (
-                EffectStatus::Unknown,
-                false,
-                true,
-                "raw",
-                None,
-                None,
-                event_types::EFFECT_UNKNOWN,
-                json!({ "call_id": p.call_id, "idempotency_key": p.idempotency_key, "reason": reason }),
-            ),
-        };
+            )
+        }
+        SettleEffectKind::Cancelled { retryable } => (
+            EffectStatus::Cancelled,
+            retryable,
+            false,
+            "raw",
+            None,
+            None,
+            None,
+            None,
+            event_types::EFFECT_CANCELLED,
+            serde_json::to_value(EffectFailureEvent {
+                call_id: p.call_id.clone(),
+                idempotency_key: p.idempotency_key.clone(),
+                retryable,
+            })
+            .map_err(|error| json_err("effect failure event", error))?,
+        ),
+        SettleEffectKind::Unknown { reason } => (
+            EffectStatus::Unknown,
+            false,
+            true,
+            "raw",
+            None,
+            None,
+            None,
+            None,
+            event_types::EFFECT_UNKNOWN,
+            json!({ "call_id": p.call_id, "idempotency_key": p.idempotency_key, "reason": reason }),
+        ),
+    };
 
     let next_effect_reserved_json = if keep_reserve {
         to_json_str("reserved", &existing.reserved)?
@@ -2579,25 +3039,39 @@ pub fn settle_effect(
     let reserved_json = to_json_str("reserved_usage", &reserved)?;
     let actual_usage_json = to_json_str("actual_usage", &p.actual_usage)?;
 
-    conn.execute(
-        "UPDATE actors SET usage_json = ?2, reserved_usage_json = ?3, updated_at_ms = ?4 WHERE actor_id = ?1",
-        params![p.fence.actor_id, usage_json, reserved_json, p.fence.now_ms],
-    )
-    .map_err(db_err)?;
-
-    conn.execute(
-        "UPDATE effect_intents
-         SET status = ?3,
-             retryable = ?4,
-             reserved_json = ?5,
-             result_encoding = ?6,
-             result_bytes = ?7,
-             error_json = ?8,
-             usage_json = ?9,
-             settled_at_ms = ?10
-         WHERE actor_id = ?1 AND idempotency_key = ?2",
-        params![
+    {
+        let mut stmt = conn
+            .prepare_cached(
+                "UPDATE actors SET usage_json = ?2, reserved_usage_json = ?3, updated_at_ms = ?4 WHERE actor_id = ?1",
+            )
+            .map_err(db_err)?;
+        stmt.execute(params![
             p.fence.actor_id,
+            usage_json,
+            reserved_json,
+            p.fence.now_ms
+        ])
+        .map_err(db_err)?;
+    }
+
+    {
+        let mut stmt = conn
+            .prepare_cached(
+                "UPDATE effect_intents
+                 SET status = ?4,
+                     retryable = ?5,
+                     reserved_json = ?6,
+                     result_encoding = ?7,
+                     result_bytes = ?8,
+                     error_json = ?9,
+                     usage_json = ?10,
+                     settled_at_ms = ?11
+                 WHERE actor_id = ?1 AND timeline_gen = ?2 AND idempotency_key = ?3",
+            )
+            .map_err(db_err)?;
+        stmt.execute(params![
+            p.fence.actor_id,
+            fenced.timeline_gen as i64,
             p.idempotency_key,
             status.as_str(),
             if retryable { 1_i64 } else { 0_i64 },
@@ -2607,9 +3081,9 @@ pub fn settle_effect(
             err_json,
             actual_usage_json,
             p.fence.now_ms
-        ],
-    )
-    .map_err(db_err)?;
+        ])
+        .map_err(db_err)?;
+    }
 
     append_journal(
         conn,
@@ -2623,8 +3097,29 @@ pub fn settle_effect(
     )?;
 
     enforce_actor_budgets(conn, &p.fence.actor_id, p.fence.now_ms)?;
-    load_effect(conn, &p.fence.actor_id, &p.idempotency_key)?.ok_or_else(|| {
-        KernelError::new(KernelErrorCode::InternalError, "settled effect disappeared")
+    Ok(EffectIntentRecord {
+        actor_id: existing.actor_id,
+        idempotency_key: existing.idempotency_key,
+        intent_epoch: existing.intent_epoch,
+        attempt_count: existing.attempt_count,
+        resource: existing.resource,
+        action: existing.action,
+        side_effect: existing.side_effect,
+        request_hash: existing.request_hash,
+        status,
+        retryable,
+        reserved: if keep_reserve {
+            existing.reserved
+        } else {
+            UsageTotals::default()
+        },
+        result: settled_result,
+        error: settled_error,
+        usage: Some(p.actual_usage),
+        reconciled_by: existing.reconciled_by,
+        created_at_ms: existing.created_at_ms,
+        settled_at_ms: Some(p.fence.now_ms),
+        reconciled_at_ms: existing.reconciled_at_ms,
     })
 }
 
@@ -2633,23 +3128,25 @@ pub fn reconcile_effect(
     conn: &Connection,
     p: ReconcileEffectParams,
 ) -> Result<EffectIntentRecord, KernelError> {
-    let actor = if let Some(fence) = &p.fence {
-        verify_lease_fence(conn, fence)?.actor
+    let fenced = if let Some(fence) = &p.fence {
+        verify_lease_fence(conn, fence)?
     } else {
-        get_actor(conn, &p.actor_id)?.ok_or_else(|| {
+        load_actor_internal(conn, &p.actor_id)?.ok_or_else(|| {
             KernelError::new(
                 KernelErrorCode::ActorNotFound,
                 format!("actor not found: {}", p.actor_id),
             )
         })?
     };
+    let actor = fenced.actor;
 
-    let existing = load_effect(conn, &p.actor_id, &p.idempotency_key)?.ok_or_else(|| {
-        KernelError::new(
-            KernelErrorCode::InvalidArgument,
-            format!("effect not found: {}", p.idempotency_key),
-        )
-    })?;
+    let existing = load_effect(conn, &p.actor_id, fenced.timeline_gen, &p.idempotency_key)?
+        .ok_or_else(|| {
+            KernelError::new(
+                KernelErrorCode::InvalidArgument,
+                format!("effect not found: {}", p.idempotency_key),
+            )
+        })?;
 
     if existing.status != EffectStatus::Unknown {
         return Err(KernelError::new(
@@ -2704,18 +3201,19 @@ pub fn reconcile_effect(
 
     conn.execute(
         "UPDATE effect_intents
-         SET status = ?3,
-             retryable = ?4,
-             reserved_json = ?5,
-             result_encoding = ?6,
-             result_bytes = ?7,
-             error_json = ?8,
-             usage_json = ?9,
-             reconciled_by = ?10,
-             reconciled_at_ms = ?11
-         WHERE actor_id = ?1 AND idempotency_key = ?2",
+         SET status = ?4,
+             retryable = ?5,
+             reserved_json = ?6,
+             result_encoding = ?7,
+             result_bytes = ?8,
+             error_json = ?9,
+             usage_json = ?10,
+             reconciled_by = ?11,
+             reconciled_at_ms = ?12
+         WHERE actor_id = ?1 AND timeline_gen = ?2 AND idempotency_key = ?3",
         params![
             p.actor_id,
+            fenced.timeline_gen as i64,
             p.idempotency_key,
             new_status.as_str(),
             if retryable { 1_i64 } else { 0_i64 },
@@ -2747,7 +3245,7 @@ pub fn reconcile_effect(
     )?;
 
     enforce_actor_budgets(conn, &p.actor_id, p.now_ms)?;
-    load_effect(conn, &p.actor_id, &p.idempotency_key)?.ok_or_else(|| {
+    load_effect(conn, &p.actor_id, fenced.timeline_gen, &p.idempotency_key)?.ok_or_else(|| {
         KernelError::new(
             KernelErrorCode::InternalError,
             "reconciled effect disappeared",
@@ -2934,12 +3432,13 @@ pub fn resolve_trap(
         ));
     }
 
-    let actor = get_actor(conn, &trap.actor_id)?.ok_or_else(|| {
+    let fenced_actor = load_actor_internal(conn, &trap.actor_id)?.ok_or_else(|| {
         KernelError::new(
             KernelErrorCode::ActorNotFound,
             format!("actor not found: {}", trap.actor_id),
         )
     })?;
+    let actor = fenced_actor.actor;
 
     let new_status = match p.decision {
         TrapDecision::Approve => TrapStatus::Approved,
@@ -3004,7 +3503,12 @@ pub fn resolve_trap(
 
     // On Deny, settle linked AWAITING_TRAP effect immediately and release budget reserve.
     if new_status == TrapStatus::Denied
-        && let Some(effect) = load_effect(conn, &trap.actor_id, &trap.effect_key)?
+        && let Some(effect) = load_effect(
+            conn,
+            &trap.actor_id,
+            fenced_actor.timeline_gen,
+            &trap.effect_key,
+        )?
         && effect.status == EffectStatus::AwaitingTrap
     {
         let released = actor.reserved_usage.saturating_sub(&effect.reserved);
@@ -3021,9 +3525,16 @@ pub fn resolve_trap(
         .map_err(db_err)?;
         conn.execute(
             "UPDATE effect_intents
-             SET status = 'FAILED', retryable = 0, reserved_json = ?3, error_json = ?4, settled_at_ms = ?5
-             WHERE actor_id = ?1 AND idempotency_key = ?2",
-            params![trap.actor_id, trap.effect_key, zero_json, err_json, p.now_ms],
+             SET status = 'FAILED', retryable = 0, reserved_json = ?4, error_json = ?5, settled_at_ms = ?6
+             WHERE actor_id = ?1 AND timeline_gen = ?2 AND idempotency_key = ?3",
+            params![
+                trap.actor_id,
+                fenced_actor.timeline_gen as i64,
+                trap.effect_key,
+                zero_json,
+                err_json,
+                p.now_ms
+            ],
         )
         .map_err(db_err)?;
     }
@@ -3129,27 +3640,29 @@ fn load_checkpoint(
     actor_id: &str,
     cp_seq: CheckpointSeq,
 ) -> Result<Option<CheckpointRecord>, KernelError> {
-    let row = conn
-        .query_row(
-            "SELECT actor_id, cp_seq, parent_cp_seq, head_entry_id, base_entry_id,
-                    encoding, control_state_bytes, created_at_ms
-             FROM checkpoints WHERE actor_id = ?1 AND cp_seq = ?2",
-            params![actor_id, cp_seq as i64],
-            |r| {
-                Ok((
-                    r.get::<_, String>(0)?,
-                    r.get::<_, i64>(1)?,
-                    r.get::<_, Option<i64>>(2)?,
-                    r.get::<_, Option<String>>(3)?,
-                    r.get::<_, Option<String>>(4)?,
-                    r.get::<_, String>(5)?,
-                    r.get::<_, Vec<u8>>(6)?,
-                    r.get::<_, i64>(7)?,
-                ))
-            },
-        )
+    let row = {
+        let mut stmt = conn
+            .prepare_cached(
+                "SELECT actor_id, cp_seq, parent_cp_seq, head_entry_id, base_entry_id,
+                        encoding, control_state_bytes, created_at_ms
+                 FROM checkpoints WHERE actor_id = ?1 AND cp_seq = ?2",
+            )
+            .map_err(db_err)?;
+        stmt.query_row(params![actor_id, cp_seq as i64], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, i64>(1)?,
+                r.get::<_, Option<i64>>(2)?,
+                r.get::<_, Option<String>>(3)?,
+                r.get::<_, Option<String>>(4)?,
+                r.get::<_, String>(5)?,
+                r.get::<_, Vec<u8>>(6)?,
+                r.get::<_, i64>(7)?,
+            ))
+        })
         .optional()
-        .map_err(db_err)?;
+        .map_err(db_err)?
+    };
 
     let Some(t) = row else {
         return Ok(None);
@@ -3167,12 +3680,11 @@ fn load_checkpoint(
 }
 
 fn entry_exists(conn: &Connection, entry_id: &str) -> Result<bool, KernelError> {
-    let found: Option<i64> = conn
-        .query_row(
-            "SELECT 1 FROM state_entries WHERE entry_id = ?1",
-            params![entry_id],
-            |r| r.get(0),
-        )
+    let mut stmt = conn
+        .prepare_cached("SELECT 1 FROM state_entries WHERE entry_id = ?1")
+        .map_err(db_err)?;
+    let found: Option<i64> = stmt
+        .query_row(params![entry_id], |r| r.get(0))
         .optional()
         .map_err(db_err)?;
     Ok(found.is_some())
@@ -3226,18 +3738,24 @@ fn apply_commit_core(
                 format!("parent entry_id not found: {pid}"),
             ));
         }
-        let next_entry_seq: i64 = conn
-            .query_row(
-                "UPDATE actors SET last_entry_seq = last_entry_seq + 1 WHERE actor_id = ?1 RETURNING last_entry_seq",
-                params![fenced.actor.actor_id],
-                |r| r.get(0),
-            )
-            .map_err(db_err)?;
+        let next_entry_seq: i64 = {
+            let mut stmt = conn
+                .prepare_cached(
+                    "UPDATE actors SET last_entry_seq = last_entry_seq + 1 WHERE actor_id = ?1 RETURNING last_entry_seq",
+                )
+                .map_err(db_err)?;
+            stmt.query_row(params![fenced.actor.actor_id], |r| r.get(0))
+                .map_err(db_err)?
+        };
         let (enc, bytes) = encode_json_blob(&entry.data)?;
-        conn.execute(
-            "INSERT INTO state_entries (entry_id, actor_id, entry_seq, parent_id, kind, encoding, data_bytes, created_at_ms)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
-            params![
+        {
+            let mut stmt = conn
+                .prepare_cached(
+                    "INSERT INTO state_entries (entry_id, actor_id, entry_seq, parent_id, kind, encoding, data_bytes, created_at_ms)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+                )
+                .map_err(db_err)?;
+            stmt.execute(params![
                 entry.entry_id,
                 fenced.actor.actor_id,
                 next_entry_seq,
@@ -3246,9 +3764,9 @@ fn apply_commit_core(
                 enc,
                 bytes,
                 now_ms
-            ],
-        )
-        .map_err(db_err)?;
+            ])
+            .map_err(db_err)?;
+        }
         batch_ids.push(&entry.entry_id);
     }
 
@@ -3281,11 +3799,15 @@ fn apply_commit_core(
     };
 
     let (cp_enc, cp_bytes) = encode_json_blob(&next_control)?;
-    conn.execute(
-        "INSERT INTO checkpoints
-            (actor_id, cp_seq, parent_cp_seq, head_entry_id, base_entry_id, encoding, control_state_bytes, created_at_ms)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
-        params![
+    {
+        let mut stmt = conn
+            .prepare_cached(
+                "INSERT INTO checkpoints
+                    (actor_id, cp_seq, parent_cp_seq, head_entry_id, base_entry_id, encoding, control_state_bytes, created_at_ms)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+            )
+            .map_err(db_err)?;
+        stmt.execute(params![
             fenced.actor.actor_id,
             next_cp_seq as i64,
             parent_cp_seq,
@@ -3294,19 +3816,24 @@ fn apply_commit_core(
             cp_enc,
             cp_bytes,
             now_ms
-        ],
-    )
-    .map_err(db_err)?;
+        ])
+        .map_err(db_err)?;
+    }
 
     // Explicitly ack ONLY `seq IN acked_seqs` (never scalar <= high-watermark).
-    for seq in acked_seqs {
-        conn.execute(
-            "UPDATE channel_messages
-             SET stage = 'acked', acked_at_ms = ?3
-             WHERE actor_id = ?1 AND seq = ?2 AND stage != 'acked'",
-            params![fenced.actor.actor_id, *seq as i64, now_ms],
-        )
-        .map_err(db_err)?;
+    if !acked_seqs.is_empty() {
+        let mut ack_stmt = conn
+            .prepare_cached(
+                "UPDATE channel_messages
+                 SET stage = 'acked', acked_at_ms = ?3
+                 WHERE actor_id = ?1 AND seq = ?2 AND stage != 'acked'",
+            )
+            .map_err(db_err)?;
+        for seq in acked_seqs {
+            ack_stmt
+                .execute(params![fenced.actor.actor_id, *seq as i64, now_ms])
+                .map_err(db_err)?;
+        }
     }
 
     // Flush fast-path read_bytes and clear consecutive_failures on first commit of this epoch.
@@ -3319,23 +3846,27 @@ fn apply_commit_core(
         fenced.actor.consecutive_failures as i64
     };
 
-    conn.execute(
-        "UPDATE actors
-         SET latest_cp_seq = ?2,
-             committed_in_epoch = 1,
-             consecutive_failures = ?3,
-             usage_json = ?4,
-             updated_at_ms = ?5
-         WHERE actor_id = ?1",
-        params![
+    {
+        let mut stmt = conn
+            .prepare_cached(
+                "UPDATE actors
+                 SET latest_cp_seq = ?2,
+                     committed_in_epoch = 1,
+                     consecutive_failures = ?3,
+                     usage_json = ?4,
+                     updated_at_ms = ?5
+                 WHERE actor_id = ?1",
+            )
+            .map_err(db_err)?;
+        stmt.execute(params![
             fenced.actor.actor_id,
             next_cp_seq as i64,
             next_failures,
             usage_json,
             now_ms
-        ],
-    )
-    .map_err(db_err)?;
+        ])
+        .map_err(db_err)?;
+    }
 
     Ok(next_cp_seq)
 }
@@ -3349,6 +3880,7 @@ pub fn exit_actor(
     conn: &Connection,
     fence: LeaseFence,
     request: duya_protocol::ActorExitRequest,
+    flush_read_bytes: u64,
 ) -> Result<CommitOutcome, KernelError> {
     commit_with_exit_reason(
         conn,
@@ -3360,7 +3892,7 @@ pub fn exit_actor(
             head_entry_id: None,
             base_entry_id: None,
             acked_seqs: vec![],
-            flush_read_bytes: 0,
+            flush_read_bytes,
             events: vec![duya_protocol::UserJournalEventDraft {
                 event_type: "actor.exit".into(),
                 payload: json!({ "reason": request.reason }),
@@ -4021,34 +4553,55 @@ fn walk_branch_entries(
     head_entry_id: &str,
     base_entry_id: Option<&str>,
 ) -> Result<Vec<StateEntryRecord>, KernelError> {
-    let mut entries = Vec::new();
-    let mut cursor = Some(head_entry_id.to_string());
-    while let Some(eid) = cursor {
-        let row = conn
-            .query_row(
-                "SELECT entry_id, actor_id, entry_seq, parent_id, kind, encoding, data_bytes, created_at_ms
-                 FROM state_entries WHERE entry_id = ?1",
-                params![eid],
-                |r| {
-                    Ok((
-                        r.get::<_, String>(0)?,
-                        r.get::<_, String>(1)?,
-                        r.get::<_, i64>(2)?,
-                        r.get::<_, Option<String>>(3)?,
-                        r.get::<_, String>(4)?,
-                        r.get::<_, String>(5)?,
-                        r.get::<_, Vec<u8>>(6)?,
-                        r.get::<_, i64>(7)?,
-                    ))
-                },
+    walk_branch_page(conn, head_entry_id, base_entry_id, 100001)
+}
+
+fn walk_branch_page(
+    conn: &Connection,
+    head_entry_id: &str,
+    base_entry_id: Option<&str>,
+    limit: i64,
+) -> Result<Vec<StateEntryRecord>, KernelError> {
+    let mut stmt = conn
+        .prepare_cached(
+            "WITH RECURSIVE branch(entry_id, actor_id, entry_seq, parent_id, kind, encoding, data_bytes, created_at_ms, depth, visited) AS (
+                SELECT entry_id, actor_id, entry_seq, parent_id, kind, encoding, data_bytes, created_at_ms,
+                       0, char(30) || entry_id || char(30)
+                FROM state_entries
+                WHERE entry_id = ?1
+                UNION ALL
+                SELECT p.entry_id, p.actor_id, p.entry_seq, p.parent_id, p.kind, p.encoding, p.data_bytes, p.created_at_ms,
+                       b.depth + 1, b.visited || p.entry_id || char(30)
+                FROM state_entries p
+                JOIN branch b ON p.entry_id = b.parent_id
+                WHERE (?2 IS NULL OR b.entry_id != ?2)
+                  AND instr(b.visited, char(30) || p.entry_id || char(30)) = 0
+                  AND b.depth + 1 < ?3
             )
-            .optional()
-            .map_err(db_err)?;
-        let Some(t) = row else {
-            break;
-        };
-        let stop_here = base_entry_id == Some(t.0.as_str());
-        let parent = t.3.clone();
+            SELECT entry_id, actor_id, entry_seq, parent_id, kind, encoding, data_bytes, created_at_ms
+            FROM branch
+            ORDER BY depth DESC",
+        )
+        .map_err(db_err)?;
+
+    let rows = stmt
+        .query_map(params![head_entry_id, base_entry_id, limit], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, i64>(2)?,
+                r.get::<_, Option<String>>(3)?,
+                r.get::<_, String>(4)?,
+                r.get::<_, String>(5)?,
+                r.get::<_, Vec<u8>>(6)?,
+                r.get::<_, i64>(7)?,
+            ))
+        })
+        .map_err(db_err)?;
+
+    let mut entries = Vec::new();
+    for row in rows {
+        let t = row.map_err(db_err)?;
         entries.push(StateEntryRecord {
             entry_id: t.0,
             actor_id: t.1,
@@ -4058,12 +4611,7 @@ fn walk_branch_entries(
             data: decode_json_blob(&t.5, &t.6)?,
             created_at_ms: t.7,
         });
-        if stop_here {
-            break;
-        }
-        cursor = parent;
     }
-    entries.reverse();
     Ok(entries)
 }
 
@@ -4228,25 +4776,20 @@ pub fn list_actor_entries(
         .or_else(|| checkpoint.as_ref().and_then(|c| c.head_entry_id.clone()));
     let base_entry_id = checkpoint.as_ref().and_then(|c| c.base_entry_id.clone());
 
-    let mut entries = if let Some(head) = &resolved_head {
-        walk_branch_entries(conn, head, base_entry_id.as_deref())?
-    } else {
-        Vec::new()
-    };
-
-    if let Some(after_seq) = req.after_seq {
-        entries.retain(|e| e.actor_id == req.actor_id && e.entry_seq > after_seq);
-    }
-
-    let limit = req.limit.unwrap_or(500).clamp(1, 2000) as usize;
-    if entries.len() > limit {
-        if req.after_seq.is_some() {
-            entries.truncate(limit);
-        } else {
-            let drain_count = entries.len() - limit;
-            entries.drain(0..drain_count);
+    let limit = req.limit.unwrap_or(500).clamp(1, 2000);
+    let entries = match (&resolved_head, req.after_seq) {
+        (None, _) => Vec::new(),
+        // Incremental pages start at the oldest unseen entry, including across forks.
+        (Some(head), Some(after_seq)) => {
+            let mut entries = walk_branch_entries(conn, head, base_entry_id.as_deref())?;
+            entries.retain(|e| e.actor_id == req.actor_id && e.entry_seq > after_seq);
+            entries.truncate(limit as usize);
+            entries
         }
-    }
+        (Some(head), None) => {
+            walk_branch_page(conn, head, base_entry_id.as_deref(), i64::from(limit))?
+        }
+    };
 
     Ok(ClientListActorEntriesReply {
         actor_id: actor.actor_id,
@@ -4288,18 +4831,19 @@ pub fn bootstrap(conn: &Connection, fence: &LeaseFence) -> Result<BootstrapSnaps
 
     let mut eff_stmt = conn
         .prepare(
-            "SELECT idempotency_key FROM effect_intents WHERE actor_id = ?1 AND status = 'UNKNOWN'",
+            "SELECT idempotency_key FROM effect_intents
+             WHERE actor_id = ?1 AND timeline_gen = ?2 AND status = 'UNKNOWN'",
         )
         .map_err(db_err)?;
     let eff_keys: Vec<String> = eff_stmt
-        .query_map(params![fence.actor_id], |r| r.get(0))
+        .query_map(params![fence.actor_id, fenced.timeline_gen as i64], |r| r.get(0))
         .map_err(db_err)?
         .collect::<Result<_, _>>()
         .map_err(db_err)?;
     drop(eff_stmt);
     let mut unresolved_effects = Vec::with_capacity(eff_keys.len());
     for k in eff_keys {
-        if let Some(eff) = load_effect(conn, &fence.actor_id, &k)? {
+        if let Some(eff) = load_effect(conn, &fence.actor_id, fenced.timeline_gen, &k)? {
             unresolved_effects.push(eff);
         }
     }
@@ -4435,6 +4979,7 @@ pub fn revoke_grant(
                  ON t.actor_id = e.actor_id AND t.effect_key = e.idempotency_key
              WHERE t.actor_id = ?1 AND t.kind = 'permission_approval'
                  AND t.status IN ('OPEN', 'APPROVED') AND t.consumed_at_ms IS NULL
+                 AND e.timeline_gen = (SELECT timeline_gen FROM actors WHERE actor_id = t.actor_id)
                  AND e.status = 'AWAITING_TRAP'",
         ).map_err(db_err)?;
         let ids = stmt.query_map([id], |row| row.get::<_, TrapId>(0))
@@ -4647,16 +5192,19 @@ pub fn list_effects(
     actor_id: &str,
     status: Option<EffectStatus>,
 ) -> Result<Vec<EffectIntentRecord>, KernelError> {
+    let Some(fenced) = load_actor_internal(conn, actor_id)? else {
+        return Ok(Vec::new());
+    };
     let status_s = status.map(|s| s.as_str().to_string());
     let mut stmt = conn
         .prepare(
             "SELECT idempotency_key FROM effect_intents
-             WHERE actor_id = ?1 AND (?2 IS NULL OR status = ?2)
+             WHERE actor_id = ?1 AND timeline_gen = ?2 AND (?3 IS NULL OR status = ?3)
              ORDER BY created_at_ms ASC",
         )
         .map_err(db_err)?;
     let keys: Vec<String> = stmt
-        .query_map(params![actor_id, status_s], |r| r.get(0))
+        .query_map(params![actor_id, fenced.timeline_gen as i64, status_s], |r| r.get(0))
         .map_err(db_err)?
         .collect::<Result<_, _>>()
         .map_err(db_err)?;
@@ -4664,7 +5212,7 @@ pub fn list_effects(
 
     let mut out = Vec::with_capacity(keys.len());
     for k in keys {
-        if let Some(e) = load_effect(conn, actor_id, &k)? {
+        if let Some(e) = load_effect(conn, actor_id, fenced.timeline_gen, &k)? {
             out.push(e);
         }
     }
@@ -4789,16 +5337,27 @@ pub fn cancel_traps(conn: &Connection, p: CancelTrapsParams) -> Result<Vec<TrapI
         )
         .map_err(db_err)?;
 
-        if let Some(effect) = load_effect(conn, &trap.actor_id, &trap.effect_key)?
+        if let Some(effect) = load_effect(
+            conn,
+            &trap.actor_id,
+            fenced.timeline_gen,
+            &trap.effect_key,
+        )?
             && effect.status == EffectStatus::AwaitingTrap
         {
             current_reserved = current_reserved.saturating_sub(&effect.reserved);
             let zero_json = to_json_str("zero", &UsageTotals::default())?;
             conn.execute(
                 "UPDATE effect_intents
-                 SET status = 'CANCELLED', retryable = 0, reserved_json = ?3, settled_at_ms = ?4
-                 WHERE actor_id = ?1 AND idempotency_key = ?2",
-                params![trap.actor_id, trap.effect_key, zero_json, p.fence.now_ms],
+                 SET status = 'CANCELLED', retryable = 0, reserved_json = ?4, settled_at_ms = ?5
+                 WHERE actor_id = ?1 AND timeline_gen = ?2 AND idempotency_key = ?3",
+                params![
+                    trap.actor_id,
+                    fenced.timeline_gen as i64,
+                    trap.effect_key,
+                    zero_json,
+                    p.fence.now_ms
+                ],
             )
             .map_err(db_err)?;
         }
@@ -4951,6 +5510,23 @@ pub fn list_alarms(conn: &Connection, fence: &LeaseFence) -> Result<Vec<AlarmRec
         });
     }
     Ok(out)
+}
+
+pub fn has_due_alarms(conn: &Connection, now_ms: TimestampMs) -> Result<bool, KernelError> {
+    let mut stmt = conn
+        .prepare_cached(
+            "SELECT EXISTS(
+                SELECT 1
+                FROM actor_alarms a
+                JOIN actors act ON act.actor_id = a.actor_id
+                WHERE a.next_fire_at_ms <= ?1
+                  AND act.status NOT IN ('TERMINATED', 'FAILED')
+                  AND act.kill_requested = 0
+            )",
+        )
+        .map_err(db_err)?;
+    stmt.query_row(params![now_ms], |r| r.get(0))
+        .map_err(db_err)
 }
 
 /// Atomically fires all due alarms across `actor_alarms` (including unified `__park_wake__`),
@@ -5118,7 +5694,7 @@ pub fn read_journal(
 
     if !include_children {
         let mut stmt = conn
-            .prepare(
+            .prepare_cached(
                 "SELECT actor_id, seq, epoch, event_type, correlation_id, causation_ref, payload_json, created_at_ms
                  FROM journal_events
                  WHERE actor_id = ?1 AND seq > ?2
@@ -5133,7 +5709,7 @@ pub fn read_journal(
         }
     } else {
         let mut stmt = conn
-            .prepare(
+            .prepare_cached(
                 "WITH RECURSIVE tree(actor_id, is_root) AS (
                     SELECT actor_id, 1 FROM actors WHERE actor_id = ?1
                     UNION ALL
@@ -5157,4 +5733,121 @@ pub fn read_journal(
     }
 
     Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::schema::migrate;
+    use duya_protocol::{BudgetSpec, HarnessSpec, SupervisionPolicy};
+
+    fn setup_actor(conn: &Connection, actor_id: &str) {
+        let now = 1_000_i64;
+        create_actor(
+            conn,
+            CreateActorParams {
+                actor_id: actor_id.into(),
+                parent_actor_id: None,
+                root_correlation_id: "corr-walk".into(),
+                harness_spec: HarnessSpec::Template {
+                    name: "test".into(),
+                },
+                mounts: vec![],
+                environment: None,
+                grants: vec![],
+                budget: BudgetSpec::default(),
+                supervision: SupervisionPolicy::default(),
+                metadata: json!({}),
+                max_consecutive_failures: 3,
+                now_ms: now,
+            },
+        )
+        .unwrap();
+    }
+
+    fn insert_entry(
+        conn: &Connection,
+        actor_id: &str,
+        entry_id: &str,
+        seq: i64,
+        parent_id: Option<&str>,
+    ) {
+        let (enc, bytes) = encode_json_blob(&json!({ "id": entry_id })).unwrap();
+        conn.execute(
+            "INSERT INTO state_entries (entry_id, actor_id, entry_seq, parent_id, kind, encoding, data_bytes, created_at_ms)
+             VALUES (?1, ?2, ?3, ?4, 'msg', ?5, ?6, 1000)",
+            params![entry_id, actor_id, seq, parent_id, enc, bytes],
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn walk_branch_entries_handles_missing_base_inclusive_and_cycles() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch("PRAGMA foreign_keys = OFF;").unwrap();
+        migrate(&conn).unwrap();
+        setup_actor(&conn, "act-walk");
+
+        assert!(walk_branch_entries(&conn, "missing", None).unwrap().is_empty());
+
+        insert_entry(&conn, "act-walk", "e1", 1, None);
+        insert_entry(&conn, "act-walk", "e2", 2, Some("e1"));
+        insert_entry(&conn, "act-walk", "e3", 3, Some("e2"));
+        insert_entry(&conn, "act-walk", "e4", 4, Some("e3"));
+
+        let page = walk_branch_page(&conn, "e4", None, 2).unwrap();
+        assert_eq!(page.len(), 2);
+        assert_eq!(page[0].entry_id, "e3");
+        assert_eq!(page[1].entry_id, "e4");
+        assert_eq!(walk_branch_page(&conn, "e4", Some("e4"), 2).unwrap().len(), 1);
+
+        let full: Vec<_> = walk_branch_entries(&conn, "e4", None)
+            .unwrap()
+            .into_iter()
+            .map(|e| e.entry_id)
+            .collect();
+        assert_eq!(full, vec!["e1", "e2", "e3", "e4"]);
+
+        let bounded: Vec<_> = walk_branch_entries(&conn, "e4", Some("e2"))
+            .unwrap()
+            .into_iter()
+            .map(|e| e.entry_id)
+            .collect();
+        assert_eq!(bounded, vec!["e2", "e3", "e4"]);
+
+        let single: Vec<_> = walk_branch_entries(&conn, "e4", Some("e4"))
+            .unwrap()
+            .into_iter()
+            .map(|e| e.entry_id)
+            .collect();
+        assert_eq!(single, vec!["e4"]);
+
+        let off_branch: Vec<_> = walk_branch_entries(&conn, "e4", Some("not-on-branch"))
+            .unwrap()
+            .into_iter()
+            .map(|e| e.entry_id)
+            .collect();
+        assert_eq!(off_branch, vec!["e1", "e2", "e3", "e4"]);
+
+        // Missing intermediate parent stops cleanly.
+        insert_entry(&conn, "act-walk", "e5", 5, Some("missing-parent"));
+        insert_entry(&conn, "act-walk", "e6", 6, Some("e5"));
+        let partial: Vec<_> = walk_branch_entries(&conn, "e6", None)
+            .unwrap()
+            .into_iter()
+            .map(|e| e.entry_id)
+            .collect();
+        assert_eq!(partial, vec!["e5", "e6"]);
+
+        // Cycle guard terminates without looping infinitely.
+        conn.execute_batch("PRAGMA foreign_keys = OFF;").unwrap();
+        insert_entry(&conn, "act-walk", "c1", 7, Some("c2"));
+        insert_entry(&conn, "act-walk", "c2", 8, Some("c1"));
+        let cycled: Vec<_> = walk_branch_entries(&conn, "c2", None)
+            .unwrap()
+            .into_iter()
+            .map(|e| e.entry_id)
+            .collect();
+        assert_eq!(cycled, vec!["c1", "c2"]);
+    }
 }

@@ -71,6 +71,7 @@ async fn invoke(
         call_id: request.call_id,
         mounts: Vec::new(),
         stream: request.stream,
+        side_effect: false,
         timeout_ms: request.timeout_ms,
         cancel,
         delta_tx: request.stream.then_some(deltas),

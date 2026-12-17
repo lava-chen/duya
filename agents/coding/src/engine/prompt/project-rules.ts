@@ -34,18 +34,17 @@ export async function loadProjectRuleSnapshots(
   fs: VirtualFsClient,
   paths: ReadonlyArray<string> = DEFAULT_PROJECT_RULE_PATHS,
 ): Promise<CodingProjectRuleSnapshot[]> {
+  const contents = await Promise.all(
+    paths.map((filePath) => fs.readText(filePath).catch(() => undefined)),
+  );
   const snapshots: CodingProjectRuleSnapshot[] = [];
-  for (const filePath of paths) {
-    try {
-      const content = await fs.readText(filePath);
-      if (content && content.trim().length > 0) {
-        snapshots.push({
-          path: filePath,
-          content: content.trim(),
-        });
-      }
-    } catch {
-      // Best-effort: skip missing or unmounted project rule files.
+  for (let i = 0; i < paths.length; i++) {
+    const content = contents[i];
+    if (content && content.trim().length > 0) {
+      snapshots.push({
+        path: paths[i]!,
+        content: content.trim(),
+      });
     }
   }
   return snapshots;

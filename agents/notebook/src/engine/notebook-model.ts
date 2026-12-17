@@ -2,7 +2,7 @@ import type { HarnessConnection } from "@duya-ai/harness-sdk";
 import type { GrantSpec, JsonValue } from "@duya-ai/protocol";
 import { z } from "zod";
 import { NotebookModelProfileIdSchema } from "../protocol.js";
-import { FAST_MODEL_TIMEOUT_MS } from "./review-policy.js";
+import { FAST_MODEL_TIMEOUT_MS, SLOW_MODEL_TIMEOUT_MS } from "./review-policy.js";
 
 export const NOTEBOOK_MODELS = { fast: "notebook-fast", slow: "notebook-slow" } as const;
 export type NotebookTrack = keyof typeof NOTEBOOK_MODELS;
@@ -40,9 +40,9 @@ export async function requestNotebookReview(
     ] }],
     tools: [{ name: "submit_review", description: "Return the review as structured data; does not write to the document.", inputSchema: input.schema }],
     toolChoice: { name: "submit_review" }, parallelToolCalls: false,
-    maxTokens: track === "fast" ? 420 : 2200,
+    maxTokens: track === "fast" ? 640 : 3200,
   } as JsonValue, { stream: false, sideEffect: false, idempotencyKey: `notebook-audit:${requestId}`,
-    timeoutMs: track === "fast" ? FAST_MODEL_TIMEOUT_MS : 15_000, signal });
+    timeoutMs: track === "fast" ? FAST_MODEL_TIMEOUT_MS : SLOW_MODEL_TIMEOUT_MS, signal });
   const content = response.parse(reply.output).content;
   const calls = content.filter(block => block && typeof block === "object" && "type" in block && block.type === "tool_use");
   if (calls.length !== 1) throw new Error("Expected one Notebook review result");

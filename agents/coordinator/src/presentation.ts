@@ -3,6 +3,10 @@ import type {
   SessionPresentation,
   SessionProjection,
 } from "@duya/plugin/session";
+import { parseArtifactEvidence, type ArtifactEvidence } from "./artifact-evidence.js";
+import { parseSuggestedThread, suggestionLimits, type SuggestedThread } from "./suggested-thread.js";
+import { parseProjectBrief, type ProjectBrief } from "./project-brief.js";
+import { applyMemoryChange, emptyProjectMemory, projectMemoryIndex, type ProjectMemoryView } from "./project-memory.js";
 import type { ActorStatus, JournalEvent } from "@duya-ai/protocol";
 
 export interface CoordinatorTaskView {
@@ -23,6 +27,8 @@ export interface CoordinatorTaskView {
 }
 
 export interface CoordinatorReplyItem {
+  /** Actor-local inbox seq; distinct from this bubble's journal seq. */
+  readonly sourceMessageSeq?: number;
   readonly seq: number;
   readonly message: string;
 }
@@ -33,6 +39,27 @@ export interface CoordinatorQuestionItem {
   readonly options: readonly string[];
 }
 
+/** Worker claims are informational, never permission to open a file.
+ * "verified" means the receipt was inspected; only "closed" is acceptance. */
+export interface CoordinatorJobView {
+  readonly sourceMessageSeq?: number;
+  readonly jobId: string;
+  readonly goal: string;
+  readonly status: "running" | "reported" | "verified" | "closed" | "failed" | "cancelled";
+  readonly updatedAtMs: number;
+  readonly doneWhen: readonly string[];
+  readonly changedFiles: readonly string[];
+  readonly verification: readonly string[];
+  readonly artifacts: readonly string[];
+  readonly artifactEvidence?: ArtifactEvidence;
+  readonly openQuestions: readonly string[];
+  readonly summary?: string;
+  readonly failureCode?: string;
+  readonly closeNote?: string;
+  readonly reviewAgentId?: string;
+  readonly reviewJobId?: string;
+}
+
 export interface CoordinatorAgentView {
   readonly id: string;
   readonly label: string;
@@ -41,7 +68,32 @@ export interface CoordinatorAgentView {
   readonly worktree?: string;
   readonly modelProfile?: string;
   readonly status: string;
+  readonly worktreeApplied?: boolean;
+  readonly worktreeCleaned?: boolean;
+  readonly archived?: boolean;
+  readonly stallReason?: string;
+  readonly jobs?: readonly CoordinatorJobView[];
+  readonly activeJobsCount?: number;
+  readonly unverifiedJobsCount?: number;
+  readonly changedFiles?: readonly string[];
+  readonly lastDiffStat?: string;
 }
+
+export interface CoordinatorConstraintView {
+  readonly key: string;
+  readonly scope: string;
+  readonly text: string;
+  readonly expiresAt: number;
+  readonly revision: number;
+}
+
+export interface CoordinatorWorktreeDiffView {
+  readonly changedFiles: readonly string[];
+  readonly diffStat: string;
+  readonly patch: string;
+  readonly worktreePath?: string;
+}
+
 export interface CoordinatorWorkerNotice {
   readonly seq: number;
   readonly actorId: string;
@@ -57,6 +109,13 @@ export interface CoordinatorSessionProjection extends SessionProjection {
   readonly userMessages: readonly CoordinatorReplyItem[];
   readonly agents: Readonly<Record<string, CoordinatorAgentView>>;
   readonly documents: Readonly<Record<string, string>>;
+  readonly userDocuments?: readonly string[];
+  readonly brief?: ProjectBrief;
+  readonly projectMemory?: ProjectMemoryView;
+  readonly suggestedThreads?: readonly SuggestedThread[];
+  readonly constraints: readonly CoordinatorConstraintView[];
+  readonly defaultWorkerModelProfile?: string;
+  readonly worktreeDiffs: Readonly<Record<string, CoordinatorWorktreeDiffView>>;
   readonly workerNotices: readonly CoordinatorWorkerNotice[];
   readonly replies: readonly CoordinatorReplyItem[];
   readonly notice?: CoordinatorReplyItem;
@@ -86,12 +145,61 @@ export function parseTrackedTask(value: unknown): CoordinatorTaskView | null {
   };
 }
 
+function messageOrigin(seq: unknown) {
+  return typeof seq === "number" && Number.isSafeInteger(seq) && seq > 0 ? { sourceMessageSeq: seq } : {};
+}
+
+function parseJobs(value: unknown, actorId: string, root: string | undefined): CoordinatorJobView[] {
+  const jobs: CoordinatorJobView[] = [];
+  for (const [jobId, record] of Object.entries(asObj(value))) {
+    const job = asObj(record);
+    const { status, goal, updatedAtMs } = job;
+    if (!jobId || job.jobId !== jobId || typeof goal !== "string" ||
+        typeof updatedAtMs !== "number" || !Number.isFinite(updatedAtMs) ||
+        (status !== "running" && status !== "reported" && status !== "verified" &&
+         status !== "closed" && status !== "failed" && status !== "cancelled")) continue;
+    const artifactEvidence = status === "verified" || status === "closed"
+      ? parseArtifactEvidence(job.artifactEvidence, actorId, jobId, root) : undefined;
+    jobs.push({
+      ...(artifactEvidence && { artifactEvidence }),
+      jobId, goal, status, updatedAtMs, ...messageOrigin(job.sourceMessageSeq),
+      doneWhen: stringList(job.doneWhen), changedFiles: stringList(job.changedFiles),
+      verification: stringList(job.verification), artifacts: stringList(job.artifacts),
+      openQuestions: stringList(job.openQuestions),
+      ...(typeof job.summary === "string" && { summary: job.summary }),
+      ...(typeof job.failureCode === "string" && { failureCode: job.failureCode }),
+      ...(typeof job.closeNote === "string" && { closeNote: job.closeNote }),
+      ...(typeof job.reviewAgentId === "string" && { reviewAgentId: job.reviewAgentId }),
+      ...(typeof job.reviewJobId === "string" && { reviewJobId: job.reviewJobId }),
+    });
+  }
+  return jobs.sort((a, b) => b.updatedAtMs - a.updatedAtMs);
+}
+
 export function parseProjectAgent(value: unknown): CoordinatorAgentView | null {
-  const { id, label, harness, mode, status, worktree, modelProfile } = asObj(value);
+  const raw = asObj(value);
+  const { id, label, harness, mode, status, worktree, modelProfile } = raw;
   if (typeof id !== "string" || typeof label !== "string" || typeof harness !== "string" ||
       typeof mode !== "string" || typeof status !== "string") return null;
-  return { id, label, harness, mode, status, ...(typeof worktree === "string" && { worktree }),
-    ...(typeof modelProfile === "string" && { modelProfile }) };
+  const activeJobsCount = Array.isArray(raw.activeJobIds) ? raw.activeJobIds.length : undefined;
+  const mappedRoot = worktree ?? raw.workspaceScope;
+  const jobs = parseJobs(raw.jobs, id, raw.worktreeCleaned === true ? undefined :
+    typeof mappedRoot === "string" ? mappedRoot : "");
+  const unverifiedJobsCount = jobs.filter(job => job.status === "reported").length;
+  const changedFiles = stringList(raw.changedFiles);
+  return {
+    id, label, harness, mode, status,
+    ...(typeof worktree === "string" && { worktree }),
+    ...(typeof modelProfile === "string" && { modelProfile }),
+    ...(typeof raw.worktreeApplied === "boolean" && { worktreeApplied: raw.worktreeApplied }),
+    ...(typeof raw.worktreeCleaned === "boolean" && { worktreeCleaned: raw.worktreeCleaned }),
+    ...(typeof raw.archived === "boolean" && { archived: raw.archived }),
+    ...(typeof raw.stallReason === "string" && { stallReason: raw.stallReason }),
+    ...(activeJobsCount !== undefined && { activeJobsCount }),
+    ...(jobs.length > 0 && { jobs, unverifiedJobsCount }),
+    ...(changedFiles.length > 0 && { changedFiles }),
+    ...(typeof raw.lastDiffStat === "string" && { lastDiffStat: raw.lastDiffStat }),
+  };
 }
 
 function reduceJournalEvent(
@@ -114,7 +222,7 @@ function reduceJournalEvent(
     case "coordinator.user_message": {
       const message = typeof p.message === "string" ? p.message : "";
       return { ...state, lastJournalSeq, notice: undefined, userMessages: message
-        ? [...state.userMessages, { seq: event.seq, message }] : state.userMessages };
+        ? [...state.userMessages, { seq: event.seq, message, ...messageOrigin(p.source_message_seq) }] : state.userMessages };
     }
     case "coordinator.task.updated": {
       const task = parseTrackedTask(p.task);
@@ -129,16 +237,77 @@ function reduceJournalEvent(
       const agent = parseProjectAgent(p.agent);
       return { ...state, lastJournalSeq, native: true, agents: agent ? { ...state.agents, [agent.id]: agent } : state.agents };
     }
-    case "coordinator.document.updated":
-      return { ...state, lastJournalSeq, native: true,
-        documents: typeof p.path === "string" && typeof p.content === "string"
-          ? { ...state.documents, [p.path]: p.content } : state.documents };
+    case "coordinator.document.updated": {
+      if (typeof p.path !== "string" || typeof p.content !== "string") return { ...state, lastJournalSeq };
+      const userDocuments = (state.userDocuments ?? []).filter(path => path !== p.path);
+      if (p.origin === "user") userDocuments.push(p.path);
+      return { ...state, lastJournalSeq, native: true, userDocuments,
+        documents: { ...state.documents, [p.path]: p.content } };
+    }
+    case "coordinator.suggestions.updated": {
+      if (!Array.isArray(p.items)) return { ...state, lastJournalSeq };
+      const suggestedThreads = p.items.slice(0, suggestionLimits.pending).map(parseSuggestedThread).filter(item => item !== null);
+      return { ...state, lastJournalSeq, native: true, suggestedThreads };
+    }
+    case "coordinator.memory.changed": {
+      const prior = state.projectMemory ?? emptyProjectMemory;
+      const next = applyMemoryChange(prior, event.payload);
+      return next === prior ? { ...state, lastJournalSeq }
+        : { ...state, lastJournalSeq, native: true, projectMemory: { ...next, index: projectMemoryIndex(next) } };
+    }
+    case "coordinator.brief.updated": {
+      const brief = parseProjectBrief(p);
+      return brief && brief.revision > (state.brief?.revision ?? 0)
+        ? { ...state, lastJournalSeq, native: true, brief } : { ...state, lastJournalSeq };
+    }
+    case "coordinator.constraints.synced": {
+      const entries = Array.isArray(p.entries)
+        ? p.entries.map(asObj).flatMap((row) =>
+            typeof row.key === "string" && typeof row.scope === "string" && typeof row.text === "string"
+              && typeof row.expiresAt === "number" && typeof row.revision === "number"
+              ? [{ key: row.key, scope: row.scope, text: row.text, expiresAt: row.expiresAt, revision: row.revision }]
+              : [],
+          )
+        : state.constraints;
+      return { ...state, lastJournalSeq, native: true, constraints: entries };
+    }
+    case "coordinator.agent.worktree_diff": {
+      if (typeof p.actor_id !== "string") return { ...state, lastJournalSeq };
+      return {
+        ...state,
+        lastJournalSeq,
+        native: true,
+        worktreeDiffs: {
+          ...state.worktreeDiffs,
+          [p.actor_id]: {
+            changedFiles: stringList(p.changed_files),
+            diffStat: typeof p.diff_stat === "string" ? p.diff_stat : "",
+            patch: typeof p.patch === "string" ? p.patch : "",
+            ...(typeof p.worktree_path === "string" ? { worktreePath: p.worktree_path } : {}),
+          },
+        },
+      };
+    }
+    case "coordinator.config.updated":
+      return {
+        ...state,
+        lastJournalSeq,
+        native: true,
+        defaultWorkerModelProfile: typeof p.default_worker_model_profile === "string"
+          ? p.default_worker_model_profile
+          : undefined,
+      };
     case "coordinator.worker.message": {
       if (typeof p.actor_id !== "string" || typeof p.status !== "string" || typeof p.message !== "string") return { ...state, lastJournalSeq };
       return { ...state, lastJournalSeq, native: true, workerNotices: [...state.workerNotices, {
         seq: event.seq, actorId: p.actor_id, status: p.status, message: p.message,
       }] };
     }
+    case "conversation.turn_failed":
+      return state.native ? {
+        ...state, lastJournalSeq, phase: "idle",
+        notice: { seq: event.seq, message: "The turn failed. Check the project model or retry your message." },
+      } : { ...state, lastJournalSeq };
     case "coordinator.notice":
       return { ...state, lastJournalSeq, notice: typeof p.message === "string" && p.message
         ? { seq: event.seq, message: p.message } : state.notice };
@@ -157,7 +326,7 @@ function reduceJournalEvent(
       return {
         ...state,
         projectId,
-        replies: [...state.replies, { seq: event.seq, message }],
+        replies: [...state.replies, { seq: event.seq, message, ...messageOrigin(p.source_message_seq) }],
         notice: undefined,
         lastJournalSeq: Math.max(state.lastJournalSeq, event.seq),
       };
@@ -273,6 +442,8 @@ export const coordinatorPresentation: SessionPresentation<CoordinatorSessionProj
       userMessages: [],
       agents: {},
       documents: {},
+      constraints: [],
+      worktreeDiffs: {},
       workerNotices: [],
       replies: [],
       questions: [],

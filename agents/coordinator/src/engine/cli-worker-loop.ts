@@ -1,3 +1,6 @@
+/**
+ * @deprecated Retired wave-scheduler CLI worker loop kept only for legacy tests.
+ */
 import {
   connectHarness,
   createTrapBarrier,

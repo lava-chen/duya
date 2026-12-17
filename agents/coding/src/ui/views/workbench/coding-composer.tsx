@@ -44,6 +44,7 @@ export interface CodingComposerProps {
   /** A single row of session controls or draft launch-context selectors. */
   footer?: ReactNode;
   disabled?: boolean;
+  submitDisabled?: boolean;
 }
 
 /**
@@ -52,7 +53,7 @@ export interface CodingComposerProps {
  */
 export function CodingComposer({
   cardRef, value, onChange, onSubmit, structured, contextMenu, onStop, label, submitLabel, stopLabel, placeholder,
-  expanded = false, leading, trailing, context, footer, disabled, attachments, hasAttachments, onAttachFiles,
+  expanded = false, leading, trailing, context, footer, disabled, submitDisabled, attachments, hasAttachments, onAttachFiles,
 }: CodingComposerProps) {
   const textarea = useRef<HTMLTextAreaElement>(null);
   const [caret,setCaret] = useState(0);
@@ -177,7 +178,7 @@ export function CodingComposer({
   }, [expanded, value]);
   const canSend = Boolean(value.trim()) || Boolean(hasAttachments);
   const submit = () => {
-    if (disabled || !canSend || composing) return;
+    if (disabled || submitDisabled || !canSend || composing) return;
     if (structured) {
       structured.onSubmit(trimMentionDraft(draft));
       history.current={undo:[],redo:[]};
@@ -299,7 +300,7 @@ export function CodingComposer({
               <span className={styles.stopGlyph} aria-hidden="true" />
             </button>
           )}
-          <button type="submit" className={styles.send} aria-label={submitLabel} disabled={disabled || !canSend}>
+          <button type="submit" className={styles.send} aria-label={submitLabel} disabled={disabled || submitDisabled || !canSend}>
             <Icon name="send" />
           </button>
         </>

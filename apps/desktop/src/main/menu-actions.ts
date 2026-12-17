@@ -4,7 +4,7 @@ import type { DesktopMenuAction } from "../shared/ipc-contract";
 function isMenuAction(value: unknown): value is DesktopMenuAction {
   return typeof value === "string" && [
     "undo", "redo", "cut", "copy", "paste", "selectAll",
-    "zoomIn", "zoomOut", "resetZoom", "closeWindow", "about",
+    "zoomIn", "zoomOut", "resetZoom", "closeWindow", "live", "about",
   ].includes(value);
 }
 
@@ -22,6 +22,7 @@ export async function runDesktopMenuAction(window: BrowserWindow, value: unknown
     case "zoomOut": contents.setZoomFactor(Math.max(0.65, contents.getZoomFactor() / 1.1)); break;
     case "resetZoom": contents.setZoomFactor(1); break;
     case "closeWindow": window.close(); break;
+    case "live": require("../../live/workbench.cjs").openLive(); break;
     case "about":
       await dialog.showMessageBox(window, { type: "info", title: "Duya", message: "Duya", detail: app.getVersion() });
       break;

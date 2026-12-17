@@ -336,6 +336,7 @@ export function createSubagentExtension<
         const taskId = `task_${createHash("sha256").update(ctx.idempotencyKey).digest("hex")}`;
         const name = taskLabel(input.name, 48);
         const taskBrief = taskLabel(input.taskBrief, 140) ?? taskLabel(prompt, 140) ?? role;
+        const parentPermissions = (ctx.controlState as { permissions?: unknown } | undefined)?.permissions;
         const { actorId } = await ctx.spawnAttenuated({
           harnessTemplate,
           ...(requestedSlot ? { slot: requestedSlot } : {}),
@@ -358,11 +359,16 @@ export function createSubagentExtension<
             task_id: taskId,
             protocol: CODING_PROTOCOL_ID,
             traits: [...CODING_TRAITS],
+            ...(parentPermissions !== undefined ? { duya_coding_permissions: parentPermissions } : {}),
           },
           initialMessage: {
             kind: "user_msg",
             content: [{ type: "text", text: delegatedPrompt(prompt, context) }],
-            delegation: { task_id: taskId, mode },
+            delegation: {
+              task_id: taskId,
+              mode,
+              ...(parentPermissions !== undefined ? { permissions: parentPermissions } : {}),
+            },
           },
           idempotencyKey: ctx.idempotencyKey,
         });

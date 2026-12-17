@@ -1,0 +1,14 @@
+# Live visual pipeline
+
+Capture, frame geometry, transport encoding, model input conversion, and desktop input authorization are distinct. The user selects and can revoke the source; the active provider interface determines what can be forwarded to the model. No model chooses a larger capture scope.
+
+| Boundary | This iteration | Not claimed |
+| --- | --- | --- |
+| Linux capture | Optional `native-pipewire` feature uses Portal-granted PipeWire FD + selected node, bounded native frame copy, format/stride checks, and exact frame/stream cursor metadata. Set `DUYA_LIVE_LINUX_CAPTURE=gstreamer` to choose the old fallback explicitly. | No real GNOME portal screen accepted in this run, no DMA-BUF-only path or multi-monitor portal session. |
+| Geometry | A frame is matched by display ID, not primary display. Metadata includes compositor origin, logical extent, capture pixel extent and encoded pixel extent. Scope checks reject unknown/ambiguous display matches; fractional per-axis mapping and negative origins have fixtures. Unknown/out-of-bounds cursor is absent, never fabricated. Old frame history must match display and resolution. | This is multi-display mapping and selection semantics, not simultaneous native GNOME multi-stream capture. |
+| Local transport | Optional accepted codecs/display ID on the authorized perception socket; legacy clients receive JPEG. Bounded RGBA8 explicitly negotiated for local consumers. Slow consumers cannot build an unbounded observation queue. Queued visual messages are checked against the live lease again before writing. | Unsent frames can be fenced; bytes already written to another process cannot be recalled. The native desktop portal's source teardown still needs separate acceptance. |
+| H.264 | Offline local GStreamer/openh264 synthetic encode/decode demonstrated; See `scripts/live-visual/`. The current Live handshake rejects a request for H.264 alone rather than substituting JPEG. | No vendor H.264 ingestion or production encoder has been enabled. |
+| Example UI | `scripts/realtime-desktop/observe.cjs` with an expressly selected synthetic test source. Continuous video, explicit permission, stop/revoke/refresh lifecycle verified on isolated Electron/Xvfb. | Does not demonstrate a real Wayland Portal capture, cloud model or OS control. |
+| Windows | Native provider MSVC target cross-check; unsupported backend claims no live capabilities, not fake capture. Windows machine verified synthetic private named-pipe substrate. | Physical Windows capture/input, Windows SDK build and kernel-to-provider persistent IPC remain pending. |
+
+Suggested live smoke order: synthetic Generation→Dexter prediction, then actual Portal consent to a single synthetic test window, then physical input only with independent, verified human preemption. None of the perception payloads is an executable input grant.

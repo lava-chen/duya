@@ -2,6 +2,8 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { createCodingTuiExtension } from "@duya/agent-coding/tui-extension";
+import { TuiExtensionRegistry } from "../tui/runtime/registry.js";
 import { bindCliMcpInstallInteraction, runMcpCommand } from "./mcp.js";
 
 let root: string;
@@ -91,9 +93,11 @@ it("installs the exact active proposal only after the terminal user enters INSTA
     id: "mcp_1", uiKind: "coding.mcp.install", toolCallId: "1", toolName: "request_mcp_install", assistantEntryId: "a",
     payload: { id: "docs", transport: { kind: "http", url: "https://example.invalid/mcp" } },
   } as const;
-  const session = { store: { getSnapshot: () => ({ pendingInteraction: pending, protocol: "duya.coding/v1" }) } };
+  const session = { protocol: "duya.coding/v1", store: { pendingInteractions: () => [pending] } };
   const refreshUserMcp = vi.fn().mockResolvedValue(true);
-  const bind = bindCliMcpInstallInteraction({ dataDir: root, refreshUserMcp });
+  const registry = new TuiExtensionRegistry();
+  registry.registerExtension(createCodingTuiExtension());
+  const bind = bindCliMcpInstallInteraction({ dataDir: root, refreshUserMcp }, registry);
   const handle = session as unknown as Parameters<typeof bind>[0];
   await expect(bind(handle, pending, "yes")).rejects.toThrow("Type INSTALL");
   expect((await bind(handle, pending, "SKIP"))?.cancelled).toBe(true);

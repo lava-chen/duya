@@ -1,0 +1,79 @@
+@layer duya.plugin {
+  .dialog:global(.duya-dialog) { overflow: auto; }
+  .picker { max-inline-size: calc(100vw - 2 * (var(--project-inset) + var(--duya-overlay-gutter))); }
+  .layout {
+    margin: 0;
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    gap: var(--duya-space-4);
+    padding-block-start: var(--duya-space-4);
+    font-size: var(--duya-type-control-size);
+    line-height: var(--duya-type-control-leading);
+  }
+  .field {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    gap: var(--duya-space-2);
+    padding-inline: var(--project-inset);
+  }
+  .field > :is(label, span) { font-weight: var(--duya-weight-emphasis); }
+  .name, .workspace {
+    box-sizing: border-box;
+    min-block-size: calc(var(--duya-field-height) + var(--duya-space-2));
+    border: 1px solid var(--duya-border-subtle);
+    border-radius: var(--duya-radius-item);
+    background: var(--duya-bg-surface);
+  }
+  .name {
+    position: relative;
+    display: grid;
+    align-items: center;
+  }
+  .name input {
+    inline-size: 100%;
+    min-inline-size: 0;
+    block-size: 100%;
+    padding-inline: calc(var(--duya-btn-icon-size) + var(--duya-space-3)) var(--duya-space-2);
+    text-align: start;
+    background: transparent;
+    border: 0;
+  }
+  .name input::placeholder, .workspace [data-placeholder], .path { color: var(--duya-text-secondary); }
+  .appearance {
+    position: absolute;
+    inset-inline-start: var(--duya-space-1);
+    display: grid;
+    place-items: center;
+    inline-size: var(--duya-btn-icon-size);
+    block-size: var(--duya-btn-icon-size);
+    padding: 0;
+    background: transparent;
+    border: 0;
+    border-radius: var(--duya-radius-control);
+    cursor: pointer;
+  }
+  .workspace {
+    display: flex;
+    align-items: center;
+    gap: var(--duya-space-3);
+    padding-inline: var(--duya-space-2);
+    cursor: pointer;
+    font: inherit;
+    color: inherit;
+    text-align: start;
+    min-inline-size: 0;
+  }
+  .workspace > span { flex: 1; }
+  .workspace > span, .path { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .path { font-size: var(--duya-type-meta-size); line-height: var(--duya-type-meta-leading); }
+  :is(.appearance, .workspace):is(:hover, [aria-expanded="true"]) { background: var(--duya-bg-selected); }
+  :is(.appearance, .workspace):focus-visible, .name:has(input:focus-visible) {
+    outline: 2px solid var(--duya-focus);
+    outline-offset: 1px;
+  }
+  .name input:focus-visible { outline: none; }
+  .layout > details { padding-block-end: 0; }
+  .layout > details select { min-inline-size: 0; max-inline-size: 58%; }
+  .layout > footer { margin: 0; padding: var(--duya-space-3) var(--project-inset); }
+  .layout > footer button { min-block-size: var(--duya-field-height); padding-inline: var(--duya-space-3); }
+}

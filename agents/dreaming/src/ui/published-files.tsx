@@ -1,19 +1,20 @@
 import React, { useEffect, useState } from "react";
 import { createPortal } from "react-dom";
 import { MarkdownView, type HostContext } from "@duya/ui";
-import { Button } from "@duya/ui/primitives";
+import { Button, ListItemLabel, ListRow, ListSectionHeader } from "@duya/ui/primitives";
 import styles from "./published-files.module.css";
 
 type Port = NonNullable<HostContext["pluginService"]>;
 type Index = { version: number; epoch: number; entries: number; paths: string[]; nextOffset: number | null };
 
-export function PublishedMemoryFiles({ port, scopeId, revision, zh, sidebarMount }: {
+export function PublishedMemoryFiles({ port, scopeId, revision, zh, sidebarMount, overview, initialPath, onOpenFile }: {
   port: Port; scopeId: string; revision: number; zh: boolean; sidebarMount?: HTMLElement;
+  overview?: React.ReactNode; initialPath?: string; onOpenFile?: (path: string) => void;
 }) {
   const t = (cn: string, en: string) => zh ? cn : en;
   const [refresh, setRefresh] = useState(0);
   const [index, setIndex] = useState<Index>();
-  const [selected, setSelected] = useState("summary.md");
+  const [selected, setSelected] = useState(initialPath ?? "summary.md");
   const [raw, setRaw] = useState(false);
   const [file, setFile] = useState<{ path: string; content: string }>();
   const [error, setError] = useState<"index" | "file" | "unsupported">();
@@ -28,15 +29,15 @@ export function PublishedMemoryFiles({ port, scopeId, revision, zh, sidebarMount
       if (!live) return;
       const next = result as Index;
       setIndex(next);
-      setSelected(name => next.paths.includes(name) ? name : (next.paths[0] ?? ""));
+      setSelected(name => initialPath ?? (next.paths.includes(name) ? name : (next.paths[0] ?? "")));
     }, (cause: unknown) => { if (live) setError(cause instanceof Error && cause.message.includes("Unknown memory operation") ? "unsupported" : "index"); });
     return () => { live = false; };
-  }, [port, scopeId, revision, refresh]);
+  }, [port, scopeId, revision, refresh, initialPath]);
 
   const version = index?.version;
   const epoch = index?.epoch;
   useEffect(() => {
-    if (version === undefined || epoch === undefined || !selected) return;
+    if (version === undefined || epoch === undefined || !selected || overview) return;
     let live = true;
     setFile(undefined);
     setError(undefined);
@@ -44,7 +45,7 @@ export function PublishedMemoryFiles({ port, scopeId, revision, zh, sidebarMount
       if (live) setFile(result as NonNullable<typeof file>);
     }, () => { if (live) setError("file"); });
     return () => { live = false; };
-  }, [port, scopeId, selected, version, epoch, revision, refresh]);
+  }, [port, scopeId, selected, version, epoch, revision, refresh, Boolean(overview)]);
 
   async function more() {
     if (!index || index.nextOffset === null || loadingMore) return;
@@ -74,19 +75,28 @@ export function PublishedMemoryFiles({ port, scopeId, revision, zh, sidebarMount
         {groups.map(({ title, description, match }) => {
           const paths=index.paths.filter(match);
           return <section key={title} className={styles.layer} aria-label={title}>
-            <h3>{title}</h3>
-            {paths.length ? <ul>{paths.map(path => <li key={path}><Button title={path} className={styles.file}
-              aria-pressed={selected === path} onClick={() => { setSelected(path); setRaw(false); }}>
-              {path.split("/").at(-1)}</Button></li>)}</ul> : <p className={styles.meta}>{index.nextOffset === null
+            <ListSectionHeader><span title={description}>{title}</span></ListSectionHeader>
+            {paths.length ? <ul>{paths.map(path => <li key={path}><ListRow selected={!overview && selected === path}>
+              <button type="button" title={path} className={styles.railButton}
+                aria-pressed={!overview && selected === path} onClick={() => {
+                  if (overview) onOpenFile?.(path);
+                  else { setSelected(path); setRaw(false); }
+                }}>
+                <ListItemLabel icon={path.endsWith(".md") ? "files" : "file"}>{path.split("/").at(-1)}</ListItemLabel>
+              </button>
+            </ListRow></li>)}</ul> : <p className={styles.empty}>{index.nextOffset === null
               ? t("暂无文件", "No files yet") : t("已加载列表中暂无文件", "No files in the loaded list")}</p>}
-            <span className={styles.layerDescription}>{description}</span>
           </section>;
         })}
         {index.nextOffset !== null && <Button disabled={loadingMore} onClick={() => void more()}>{t("加载更多", "Load more")}</Button>}
   </nav>;
-  return <section className={styles.browser} aria-label={t("生成文件", "Generated files")}>
+  if (overview) return <>
+    {sidebarMount && navigation ? createPortal(navigation, sidebarMount) : null}
+    {overview}
+  </>;
+  return <section className={styles.browser} data-hosted={!!sidebarMount} aria-label={t("生成文件", "Generated files")}>
     <header className={styles.toolbar}>
-      <div><strong>{t("已发布文件", "Published files")}</strong>
+      <div><h1>{t("已发布文件", "Published files")}</h1>
         <div className={styles.meta}>{index
           ? t(`版本 ${index.version} · ${index.entries} 条已批准记忆`, `Version ${index.version} · ${index.entries} approved entries`)
           : t("只读视图", "Read-only view")}</div>

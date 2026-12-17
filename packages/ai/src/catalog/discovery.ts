@@ -1,7 +1,7 @@
 import { getGitHubCopilotBaseUrl, GITHUB_COPILOT_HEADERS } from "../auth/github-copilot.js";
 import { extractCodexAccountId } from "../auth/openai-codex.js";
-import { fetchResponse, responseError } from "../errors.js";
-import type { ModelInputModality, ModelPricing, ModelSpec } from "../schema.js";
+import { fetchResponse, responseError } from "../core/errors.js";
+import type { ModelInputModality, ModelPricing, ModelSpec } from "../core/schema.js";
 
 export interface DiscoverModelsContext {
   /** Present for account-scoped discovery; omitted for public provider-global discovery. */

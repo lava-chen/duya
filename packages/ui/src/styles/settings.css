@@ -6,8 +6,12 @@
     padding: 28px 24px;
   }
   .duya-settings-page > h1 { margin: 0 0 var(--duya-space-4); font-size: 22px; line-height: 1.25; }
-  .duya-settings-section + .duya-settings-section { margin-block-start: var(--duya-space-4); }
+  .duya-settings-section + .duya-settings-section,
+  .duya-settings-page > :not(h1) + :is(.duya-settings-section, .duya-settings-contributed) {
+    margin-block-start: var(--duya-space-4);
+  }
   .duya-settings-section > h2 { margin: 0 0 var(--duya-space-2); font-size: .9em; font-weight: 500; color: var(--duya-text-secondary, GrayText); }
+  .duya-settings-section > p.duya-settings-description { margin: 0 0 var(--duya-space-2); }
   .duya-settings-group {
     padding-inline: var(--duya-space-4, 16px);
     border: 1px solid var(--duya-border-subtle, GrayText);
@@ -32,7 +36,6 @@
   .duya-settings-fields { gap: 12px; }
   .duya-settings-fields :where(input, select) { min-inline-size: 0; }
   .duya-settings-value { overflow-wrap: anywhere; text-align: end; }
-  .duya-settings-contributed { margin-block-start: var(--duya-space-4); }
   .duya-settings-actions { display: flex; justify-content: flex-end; gap: 8px; }
 }
 

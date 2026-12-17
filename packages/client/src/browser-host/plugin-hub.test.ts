@@ -26,13 +26,43 @@ it("reads only workspace skill entries and never returns the full body", async (
   const readWorkspaceFile = vi.fn(async () => "---\r\nname: test skill\r\ndescription: Read me\r\n---\r\nprivate instruction body");
   const inventory = workspaceSkillInventory({
     listSessions: vi.fn(async () => []),
-    listWorkspaceFiles: vi.fn(async () => ({ entries: [
-      { name: "sample", kind: "dir" as const }, { name: "../outside", kind: "dir" as const },
-      { name: "link", kind: "other" as const },
-    ], next_cursor: null })),
+    listWorkspaceFiles: vi.fn(async (_actor: string, path: string) => ({
+      entries: path === ".duya/skills" ? [
+        { name: "sample", kind: "dir" as const }, { name: "../outside", kind: "dir" as const },
+        { name: "link", kind: "other" as const },
+      ] : [],
+      next_cursor: null,
+    })),
     readWorkspaceFile,
   });
   expect(await inventory.list("actor")).toEqual([{ id: ".duya/skills/sample/SKILL.md", name: "test skill", description: "Read me" }]);
-  expect(readWorkspaceFile).toHaveBeenCalledTimes(1);
+  expect(readWorkspaceFile).toHaveBeenCalledExactlyOnceWith("actor", ".duya/skills/sample/SKILL.md");
   expect(skillMetadata("# Title\nA short summary", "fallback")).toEqual({ name: "fallback", description: "A short summary" });
+});
+
+
+it("deduplicates skill display names across both roots, preferring .duya metadata", async () => {
+  const readWorkspaceFile = vi.fn(async (_actor: string, path: string) => {
+    const description = path.startsWith(".duya/") ? "Local skill" : "Portable skill";
+    return `---\nname: shared skill\ndescription: ${description}\n---\nprivate body`;
+  });
+  const listWorkspaceFiles = vi.fn(async (_actor: string, path: string) => ({
+    entries: [{ name: path === ".duya/skills" ? "local" : "portable", kind: "dir" as const }],
+    next_cursor: null,
+  }));
+  const inventory = workspaceSkillInventory({
+    listSessions: vi.fn(async () => []),
+    listWorkspaceFiles,
+    readWorkspaceFile,
+  });
+  expect(await inventory.list("actor")).toEqual([{
+    id: ".duya/skills/local/SKILL.md",
+    name: "shared skill",
+    description: "Local skill",
+  }]);
+  expect(listWorkspaceFiles.mock.calls.map(call => call[1])).toEqual([".duya/skills", ".agents/skills"]);
+  expect(readWorkspaceFile.mock.calls).toEqual([
+    ["actor", ".duya/skills/local/SKILL.md"],
+    ["actor", ".agents/skills/portable/SKILL.md"],
+  ]);
 });

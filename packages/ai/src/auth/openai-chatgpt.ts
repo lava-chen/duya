@@ -1,4 +1,4 @@
-import { AIError, fetchResponse, responseError } from "../errors.js";
+import { AIError, fetchResponse, responseError } from "../core/errors.js";
 import {
   generatePkcePair,
   randomToken,

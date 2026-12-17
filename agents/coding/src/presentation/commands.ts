@@ -23,7 +23,9 @@ export async function sendAgentCommand(session: Pick<OpenSessionHandle, "store" 
 
 
 /** Read the last confirmed effort from the same durable result in every client. */
-export function getReasoningEffort(projection: Pick<SessionProjection, "entries">): string {
+export function getReasoningEffort(
+  projection: Pick<SessionProjection, "entries"> & { actor?: { metadata?: unknown } | null },
+): string {
   for (let i = projection.entries.length - 1; i >= 0; i--) {
     const entry = projection.entries[i];
     if (!entry?.data || typeof entry.data !== "object" || Array.isArray(entry.data)) continue;
@@ -34,15 +36,31 @@ export function getReasoningEffort(projection: Pick<SessionProjection, "entries"
     const match = /^Reasoning effort:\s*(default|low|medium|high|xhigh)\b/i.exec(text);
     if (match) return match[1]!.toLowerCase();
   }
+  const meta = projection.actor?.metadata;
+  if (meta && typeof meta === "object" && !Array.isArray(meta)) {
+    const effort = (meta as Record<string, unknown>).reasoningEffort;
+    if (typeof effort === "string" && /^(low|medium|high|xhigh)$/i.test(effort)) {
+      return effort.toLowerCase();
+    }
+  }
   return "default";
 }
 
-export function getSessionModelProfile(projection: Pick<SessionProjection, "entries">): string | undefined {
+export function getSessionModelProfile(
+  projection: Pick<SessionProjection, "entries"> & { actor?: { metadata?: unknown } | null },
+): string | undefined {
   for (let i = projection.entries.length - 1; i >= 0; i--) {
     const entry = projection.entries[i];
     if (!entry?.data || typeof entry.data !== "object" || Array.isArray(entry.data)) continue;
     if (entry.kind === CODING_MODEL_PROFILE_ENTRY && typeof entry.data.profileId === "string") return entry.data.profileId;
     if (entry.kind === "conversation.assistant_turn" && typeof entry.data.modelProfile === "string") return entry.data.modelProfile;
+  }
+  const meta = projection.actor?.metadata;
+  if (meta && typeof meta === "object" && !Array.isArray(meta)) {
+    const profile = (meta as Record<string, unknown>).modelProfile;
+    if (typeof profile === "string" && profile.trim().length > 0) {
+      return profile;
+    }
   }
   return undefined;
 }

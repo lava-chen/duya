@@ -1,4 +1,4 @@
-import type { ModelSpec } from "../schema.js";
+import type { ModelSpec } from "../core/schema.js";
 
 export interface CachedCatalogSnapshot {
   scopeKey: string;

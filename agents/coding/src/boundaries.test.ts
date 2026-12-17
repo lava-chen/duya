@@ -31,7 +31,7 @@ describe("@duya/agent-coding architecture boundaries", () => {
     for (const spec of specs) {
       expect(spec.startsWith("node:"), `protocol.ts imports ${spec}`).toBe(false);
       expect(
-        spec.startsWith("./wire/"),
+        spec.startsWith("./wire/") || spec === "./permissions/types.js",
         `protocol.ts imports disallowed specifier: ${spec}`,
       ).toBe(true);
     }
@@ -63,7 +63,7 @@ describe("@duya/agent-coding architecture boundaries", () => {
     expect(codingAgentManifest.protocol.traits).toEqual([...CODING_TRAITS]);
     expect(codingAgentManifest.requires?.models).toEqual(["*"]);
     expect(codingAgentManifest.requires?.resources?.map((r) => r.resource)).toEqual(["/fs", "/process", "/ext/mcp/*"]);
-    expect(codingAgentManifest.requires?.resources?.find(r => r.resource === "/ext/mcp/*")?.policy).toBe("ask");
+    expect(codingAgentManifest.requires?.resources?.find(r => r.resource === "/ext/mcp/*")?.policy).toBe("allow"); // Session policy separately gates side effects.
     const { plugins, diagnostics } = discoverPluginsInDir(PKG_DIR, "bundled");
     expect(diagnostics).toEqual([]);
     expect(plugins).toHaveLength(1);

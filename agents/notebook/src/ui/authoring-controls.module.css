@@ -20,7 +20,7 @@
     background: radial-gradient(circle, currentColor 1px, transparent 1.25px) top left / 4px 4px;
   }
   .dropLine {
-    position: fixed; block-size: 2px; background: var(--duya-text-accent, #4b80db);
+    position: fixed; block-size: 2px; background: var(--duya-accent);
     pointer-events: none; z-index: 10;
   }
   .menu { padding: 4px; inline-size: min(15rem, calc(100vw - 24px)); }
@@ -37,8 +37,10 @@
   }
   .menu kbd { margin-inline-start: auto; color: var(--duya-text-secondary); font-size: .78em; }
   .marker { inline-size: 23px; color: var(--duya-text-secondary); flex: none; text-align: center; }
-  .formatBar { display: flex; gap: 2px; padding: 3px; }
+  .formatBar { display: flex; align-items: center; gap: 2px; padding: 3px; }
   .formatBar button { min-inline-size: 27px; padding: 4px; font-weight: 600; }
+  .formatSep { inline-size: 1px; block-size: 16px; margin-inline: 2px; background: var(--duya-border-subtle); }
+  .formatBar .formatAiBtn { padding: 4px 7px; font-size: var(--duya-type-meta-size); font-weight: 500; color: var(--duya-accent); }
 }
 
 /* CodeMirror injects an unlayered base theme; only override its chrome here. */
@@ -49,6 +51,7 @@
   border-radius: var(--duya-radius-control); box-shadow: var(--duya-menu-shadow);
 }
 
-.authoring :global(.cm-line).blockSelected { background: color-mix(in srgb, var(--duya-text-accent, #4b80db) 18%, transparent); }
+.authoring :global(.cm-line).blockSelected { background: color-mix(in srgb, var(--duya-accent) 18%, transparent); }
+.authoring :global(.cm-placeholder) { color: var(--duya-text-secondary); opacity: 0.65; }
 /* Keep native copy/replace behavior, but paint one selection instead of two. */
 .selecting :global(.cm-content) ::selection { background: transparent; }

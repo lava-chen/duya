@@ -226,6 +226,8 @@ function FilePreview({ port, workspace, path, actorId, wrap, request }: {
       if (!active) return;
       const source = text.replace(/\r\n?/g, "\n");
       setContent(source);
+      setError(false);
+      setSyntax(null);
       // Plain text remains usable while the syntax bundle loads or for larger files.
       if (source.length <= 100_000) void import("./syntax").then(({ highlightSource }) => {
         if (active) setSyntax(highlightSource(path, source));

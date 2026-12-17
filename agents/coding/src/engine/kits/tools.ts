@@ -4,6 +4,7 @@ import type { EffectIntentRecord, JsonValue } from "@duya-ai/protocol";
 import type {
   RuntimeHandle,
   ToolDefinition,
+  ToolExecOutcome,
   ToolExecResult,
 } from "../extensions/types.js";
 import type { CommonControlState, CommonPendingTrapRef } from "../../protocol.js";
@@ -75,6 +76,7 @@ export interface ExecuteToolBatchOptions {
    */
   readonly collectMultipleTraps?: boolean;
   readonly endAfterTool?: (toolCallId: string) => boolean;
+  readonly beforeExecute?: (call: ToolBatchCall, tool: ToolDefinition) => ToolExecOutcome | undefined;
   readonly onCallStart?: (callId: string, call: ToolBatchCall) => void;
   readonly onToolComplete?: (result: ToolExecResult) => void | Promise<void>;
 }
@@ -164,6 +166,39 @@ export async function executeToolBatch<TControl extends CommonControlState>(
       return { kind: "result", result };
     }
 
+    const resolvedTool = registry.get(call.toolName);
+    if (resolvedTool && options.beforeExecute) {
+      const gated = options.beforeExecute(call, resolvedTool);
+      if (gated) {
+        if (gated.kind === "suspend") {
+          return {
+            kind: "suspend",
+            suspend: {
+              id: gated.id ?? `int_${call.toolCallId}`,
+              uiKind: gated.uiKind,
+              assistantEntryId: options.assistantEntryId,
+              toolCallId: call.toolCallId,
+              toolName: call.toolName,
+              reason: gated.reason,
+              ...(gated.background ? { background: true } : {}),
+              payload: gated.payload,
+            },
+          };
+        }
+        if (gated.kind === "done") {
+          const result: ToolExecResult = {
+            toolCallId: call.toolCallId,
+            toolName: call.toolName,
+            ok: gated.ok,
+            output: gated.output,
+            ...(gated.error ? { error: gated.error } : {}),
+          };
+          await options.onToolComplete?.(result);
+          return { kind: "result", result };
+        }
+      }
+    }
+
     const outcome = await invoker.invoke(call.toolName, call.input, {
       idempotencyKey: key, toolCallId: call.toolCallId, assistantEntryId: options.assistantEntryId,
       onStart: (callId) => options.onCallStart?.(callId, call),
@@ -216,6 +251,7 @@ export async function executeToolBatch<TControl extends CommonControlState>(
       toolCallId: call.toolCallId,
       toolName: call.toolName,
       ...(outcome.callId ? { callId: outcome.callId } : {}),
+      ...(outcome.mcpTarget ? { mcpTarget: outcome.mcpTarget } : {}),
       ok: outcome.ok,
       output: outcome.output,
       ...(outcome.error ? { error: outcome.error } : {}),

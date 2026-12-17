@@ -129,8 +129,4 @@
   }
   .source { padding-inline: var(--duya-space-2); white-space: pre; tab-size: 4; }
   .code[data-wrap="true"] .source { white-space: pre-wrap; overflow-wrap: anywhere; }
-  .source :global(.hljs-comment) { color: var(--duya-text-secondary); }
-  .source :global(:is(.hljs-keyword, .hljs-variable, .hljs-built_in, .hljs-type)) { color: var(--duya-violet); }
-  .source :global(:is(.hljs-string, .hljs-regexp, .hljs-meta)) { color: var(--duya-success); }
-  .source :global(:is(.hljs-number, .hljs-literal, .hljs-title, .hljs-attr)) { color: var(--duya-warning); }
 }

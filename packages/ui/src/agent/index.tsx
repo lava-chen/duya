@@ -4,3 +4,5 @@ export {
   ToolTimelineGroup, ToolTimelineItem,
 } from "./blocks";
 export { MarkdownView, type MarkdownViewProps } from "./markdown";
+
+export { TaskChecklist, type TaskChecklistItem, type TaskChecklistStatus } from "./task-checklist";

@@ -1,7 +1,7 @@
 export type { ContractBindingPlan } from "./resolve-contracts.js";
 
 import type {
-  ActorRecord, ActorStatus, BudgetSpec, ClientListActorEntriesReply, EnvironmentBinding,
+  ActorRecord, ActorRewindReply, ActorStatus, BudgetSpec, ClientListActorEntriesReply, EnvironmentBinding,
   CapabilityGrant, GrantPolicy, GrantSpec, HarnessSpec, JournalEvent, JsonValue, MountSpec, PolicyOverrides,
   SecurityProfile, StateEntryRecord, SupervisionPolicy, TrapRecord, TrapStatus, UsageTotals, WireFrame,
 } from "@duya-ai/protocol";
@@ -92,7 +92,7 @@ export type ProjectionAction =
   | { type: "actor_synced"; actor: ActorRecord }
   | { type: "delta"; push: KernelDeltaPush }
   | { type: "ephemeral"; push: KernelEphemeralPush }
-  | { type: "entries_synced"; reply: ClientListActorEntriesReply }
+  | { type: "entries_synced"; reply: ClientListActorEntriesReply; replace?: boolean }
   | { type: "older_entries_synced"; entries: StateEntryRecord[]; hasOlderEntries: boolean }
   | { type: "journal_event"; event: JournalEvent }
   | { type: "traps_synced"; traps: TrapRecord[] }
@@ -199,6 +199,9 @@ export function isSessionOnlyModelGrant(grant: Pick<CapabilityGrant, "constraint
   return extra !== null && typeof extra === "object" && !Array.isArray(extra) && extra.mainSessionModel === true;
 }
 
+export type SessionMcpTarget = Readonly<{ server: string; tool: string }>;
+export type ReadMcpCallTargets = (effectKeys: readonly string[]) => Promise<Readonly<Record<string, SessionMcpTarget>>>;
+
 export interface OpenSessionHandle<S extends SessionProjection = SessionProjection> {
   readonly actorId: string;
   readonly protocol: string | null;
@@ -206,6 +209,8 @@ export interface OpenSessionHandle<S extends SessionProjection = SessionProjecti
   readonly store: SnapshotStore<S>;
   readonly environment?: EnvironmentBinding | null;
   readonly processJobs?: SessionProcessJobs;
+  /** Read names for legacy MCP calls from this session only. Never returns arguments or results. */
+  readonly readMcpCallTargets?: ReadMcpCallTargets;
   send(payload: JsonValue, idempotencyKey?: string): Promise<{ seq: number; actor_woken: boolean }>;
   steer(payload: JsonValue, idempotencyKey?: string): Promise<{ seq: number; actor_woken: boolean }>;
   respondInteraction(
@@ -227,6 +232,11 @@ export interface OpenSessionHandle<S extends SessionProjection = SessionProjecti
     status: ActorStatus;
     cp_seq: number;
   }>;
+  rewind?(opts: {
+    toCpSeq: number;
+    expectedCheckpointSeq?: number;
+    idempotencyKey?: string;
+  }): Promise<ActorRewindReply>;
   resync(): Promise<void>;
   syncEntries(): Promise<void>;
   loadOlderEntries?(): Promise<void>;
@@ -259,6 +269,7 @@ export interface SessionPort<S extends SessionProjection = SessionProjection> {
     next_cursor: string | null;
   }>;
   readWorkspaceFile(actorId: string, path: string): Promise<string>;
+  readWorkspaceArtifact?(actorId: string, entryId: string, signal?: AbortSignal): Promise<Uint8Array>;
   listWorkspaceReview?(actorId: string, query?: WorkspaceReviewQuery): Promise<WorkspaceReviewList>;
   readWorkspaceReview?(actorId: string, path: string, query?: WorkspaceReviewQuery): Promise<WorkspaceReviewPatch>;
 }

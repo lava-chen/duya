@@ -10,29 +10,38 @@
  *   node apps/desktop/scripts/verify-packaged-parity.mjs --platform mac     # force macOS
  *   node apps/desktop/scripts/verify-packaged-parity.mjs --platform mac --arch arm64
  *   node apps/desktop/scripts/verify-packaged-parity.mjs --platform linux   # force Linux
+ *   node apps/desktop/scripts/verify-packaged-parity.mjs --resources /absolute/path/to/resources
  *   node apps/desktop/scripts/verify-packaged-parity.mjs --list             # list all expected files
  */
 
 import fs from 'fs';
 import path from 'path';
 import os from 'os';
-import { execSync } from 'child_process';
+import { execFileSync } from 'node:child_process';
+import { gunzipSync } from 'node:zlib';
+import { extractFile } from '@electron/asar';
 import { fileURLToPath } from 'url';
+import { parseArgs } from 'node:util';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
-const PROJECT_ROOT = path.resolve(__dirname, '..');
-
-const args = process.argv.slice(2);
-const forcePlatform = args.includes('--platform')
-  ? args[args.indexOf('--platform') + 1]
-  : null;
-const forceArch = args.includes('--arch')
-  ? args[args.indexOf('--arch') + 1]
-  : null;
-const listOnly = args.includes('--list');
-const platform = forcePlatform || os.platform();
-
+const { values } = parseArgs({
+  options: {
+    'project-root': { type: 'string' },
+    resources: { type: 'string' },
+    platform: { type: 'string' },
+    arch: { type: 'string' },
+    list: { type: 'boolean' },
+  },
+});
+const PROJECT_ROOT = path.resolve(values['project-root'] ?? path.join(__dirname, '..'));
+const { platform = os.platform(), arch: forceArch, list: listOnly, resources } = values;
+if (resources !== undefined && !path.isAbsolute(resources)) {
+  throw new Error('--resources must be an absolute path to the packaged resources directory.');
+}
+if (!['linux', 'win', 'win32', 'mac', 'darwin'].includes(platform)) {
+  throw new Error(`Unsupported platform: ${platform}`);
+}
 if (forceArch && forceArch !== 'arm64' && forceArch !== 'x64') {
   throw new Error(`Unsupported architecture: ${forceArch}. Expected arm64 or x64.`);
 }
@@ -46,7 +55,7 @@ const targetArch = forceArch || (os.arch() === 'arm64' ? 'arm64' : 'x64');
 function getBinaryArch(filePath) {
   if (platform !== 'darwin' && platform !== 'mac') return 'unknown';
   try {
-    const output = execSync(`file -b "${filePath}"`, { encoding: 'utf-8', stdio: ['pipe', 'pipe', 'pipe'] });
+    const output = execFileSync('file', ['-b', filePath], { encoding: 'utf-8', stdio: ['pipe', 'pipe', 'pipe'] });
     if (output.includes('arm64') || output.includes('aarch64')) return 'arm64';
     if (output.includes('x86_64') || output.includes('x86-64')) return 'x64';
     return 'unknown';
@@ -56,6 +65,7 @@ function getBinaryArch(filePath) {
 }
 
 function getReleaseDir() {
+  if (resources) return path.dirname(resources);
   const base = path.join(PROJECT_ROOT, 'release');
 
   if (platform === 'win32' || platform === 'win') {
@@ -65,10 +75,7 @@ function getReleaseDir() {
     const outputDir = targetArch === 'arm64' ? 'mac-arm64' : 'mac';
     return path.join(base, outputDir, 'DUYA.app', 'Contents');
   }
-  if (platform === 'linux') {
-    return path.join(base, 'linux-unpacked');
-  }
-  return path.join(base, 'win-unpacked');
+  return path.join(base, 'linux-unpacked');
 }
 
 function getResourcesPath() {
@@ -80,7 +87,40 @@ function getResourcesPath() {
   return path.join(releaseDir, 'resources');
 }
 
-const RESOURCES = getResourcesPath();
+const RESOURCES = resources ?? getResourcesPath();
+
+// electron-builder rewrites package.json, but the shell and both isolated
+// programs must be byte-for-byte identical to the files staged by the build.
+const payload = [
+  'package.json',
+  'dist/index.html',
+  'dist-electron/main.cjs',
+  'dist-electron/preload.cjs',
+  'dist-electron/coding-isolated.gz',
+  'dist-electron/reflect-worker.mjs',
+];
+
+function checkPayload(archive, entry) {
+  try {
+    const content = extractFile(archive, entry, false);
+    if (!content.length) throw new Error('empty file');
+    if (entry === 'package.json') {
+      if (JSON.parse(content.toString('utf8')).main !== 'dist-electron/main.cjs') {
+        throw new Error('unexpected Desktop main entry');
+      }
+    } else {
+      if (!content.equals(fs.readFileSync(path.join(PROJECT_ROOT, entry)))) {
+        throw new Error('does not match staged build');
+      }
+      if (entry === 'dist-electron/coding-isolated.gz' && !gunzipSync(content).length) {
+        throw new Error('empty Coding program');
+      }
+    }
+    return { status: 'OK' };
+  } catch (err) {
+    return { status: 'ERROR', detail: err.message };
+  }
+}
 
 const CHECKS = {
   'Release directory': [getReleaseDir(), true],
@@ -88,6 +128,9 @@ const CHECKS = {
 
   // app.asar payload
   'app.asar': [path.join(RESOURCES, 'app.asar'), false],
+  ...Object.fromEntries(payload.map(entry => [
+    `app.asar/${entry}`, [path.join(RESOURCES, 'app.asar'), false, entry],
+  ])),
 };
 
 const results = [];
@@ -131,7 +174,7 @@ console.log(`  Release Dir: ${getReleaseDir()}`);
 console.log(`  Resources: ${RESOURCES}`);
 console.log('='.repeat(80) + '\n');
 
-if (!fs.existsSync(RESOURCES)) {
+if (!listOnly && !fs.existsSync(RESOURCES)) {
   console.error(`  ERROR: Resources directory not found at:\n  ${RESOURCES}\n`);
   console.error('  Run npm run electron:pack or npm run electron:pack:win first.\n');
   process.exit(1);
@@ -139,7 +182,7 @@ if (!fs.existsSync(RESOURCES)) {
 
 let currentCategory = '';
 
-for (const [label, [filePath, isDir]] of Object.entries(CHECKS)) {
+for (const [label, [filePath, isDir, entry]] of Object.entries(CHECKS)) {
   totalChecks++;
 
   // Extract category for grouping
@@ -156,11 +199,11 @@ for (const [label, [filePath, isDir]] of Object.entries(CHECKS)) {
     continue;
   }
 
-  const result = checkExists(filePath, isDir);
+  const result = entry ? checkPayload(filePath, entry) : checkExists(filePath, isDir);
   results.push({ label, ...result });
 
   const icon = result.status === 'OK' ? '✓' : result.status === 'MISSING' ? '✗' : '⚠';
-  console.log(`    ${icon} ${path.basename(label) ? label : label}`);
+  console.log(`    ${icon} ${label}`);
 
   if (result.status === 'OK') {
     passed++;
@@ -169,6 +212,7 @@ for (const [label, [filePath, isDir]] of Object.entries(CHECKS)) {
     console.error(`      → Expected at: ${filePath}`);
   } else {
     failed++;
+    console.error(`      → ${result.detail}`);
   }
 }
 

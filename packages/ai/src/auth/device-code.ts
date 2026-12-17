@@ -1,4 +1,4 @@
-import { AIError } from "../errors.js";
+import { AIError } from "../core/errors.js";
 
 export type DeviceCodePollResult<T> =
   | { status: "pending" }

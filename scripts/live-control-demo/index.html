@@ -1,0 +1,12 @@
+<!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src data:">
+<title>Duya Live · 桌面操作验收</title><script src="ui.js" defer></script>
+<style>
+*{box-sizing:border-box}body{margin:26px;font:16px system-ui;background:#fafbfc;color:#182333}
+h1{font-size:24px;margin:0 0 8px}p{line-height:1.5;margin:8px 0 18px}img{width:100%;border:1px solid #c0c8d1;border-radius:8px}
+form{display:flex;gap:8px;margin-top:12px}input,button{font:inherit;padding:9px;border:1px solid #bbc6d1;border-radius:6px}input{flex:1}
+#status{min-height:26px}
+</style>
+<h1>Duya Live · 桌面操作验收</h1><p>真实 GPT-6 Luna 看下方独立测试窗口，并用真实鼠标和键盘事件操作它。不访问你的 GNOME 日常桌面。</p>
+<img id="preview" alt="独立测试桌面截图" hidden>
+<form><input id="prompt" aria-label="指令" placeholder="在搜索框输入 hello" maxlength="120" disabled><button id="go" disabled>授权并执行一次</button><button id="stop" type="button">停止</button></form>
+<p id="status" role="status">正在启动独立测试桌面…</p></html>

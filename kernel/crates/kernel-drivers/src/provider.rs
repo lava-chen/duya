@@ -280,6 +280,20 @@ impl ProviderRegistry {
     }
 }
 
+/// After the request may have reached a side-effecting provider, transport failure is
+/// not proof that the operation failed. Leave the durable intent unresolved.
+fn missing_provider_receipt(
+    ctx: &DispatchContext,
+    code: KernelErrorCode,
+    message: String,
+) -> KernelError {
+    if ctx.side_effect {
+        KernelError::new(KernelErrorCode::EffectUnknown, "provider execution has no valid receipt")
+    } else {
+        KernelError::new(code, message)
+    }
+}
+
 async fn invoke_uds_provider(
     socket_path: &str,
     resource: &str,
@@ -322,12 +336,19 @@ async fn invoke_uds_provider(
     })?;
     line.push('\n');
     write_half.write_all(line.as_bytes()).await.map_err(|e| {
-        KernelError::new(
+        missing_provider_receipt(
+            &ctx,
             KernelErrorCode::DriverError,
             format!("write provider call: {e}"),
         )
     })?;
-    write_half.flush().await.ok();
+    write_half.flush().await.map_err(|e| {
+        missing_provider_receipt(
+            &ctx,
+            KernelErrorCode::DriverError,
+            format!("flush provider call: {e}"),
+        )
+    })?;
 
     let mut reader = BufReader::new(read_half);
     let mut buf = Vec::new();
@@ -366,26 +387,30 @@ async fn invoke_uds_provider(
         };
 
         let n = read_res.map_err(|e| {
-            KernelError::new(
+            missing_provider_receipt(
+                &ctx,
                 KernelErrorCode::DriverError,
                 format!("read provider frame: {e}"),
             )
         })?;
         if n == 0 {
-            return Err(KernelError::new(
+            return Err(missing_provider_receipt(
+                &ctx,
                 KernelErrorCode::DriverError,
-                "provider closed connection before replying",
+                "provider closed connection before replying".into(),
             ));
         }
         if buf.len() > MAX_FRAME_BYTES {
-            return Err(KernelError::new(
+            return Err(missing_provider_receipt(
+                &ctx,
                 KernelErrorCode::FrameTooLarge,
-                "provider frame exceeded 4 MiB limit",
+                "provider frame exceeded 4 MiB limit".into(),
             ));
         }
 
         let frame: WireFrame = serde_json::from_slice(&buf).map_err(|e| {
-            KernelError::new(
+            missing_provider_receipt(
+                &ctx,
                 KernelErrorCode::InvalidFrame,
                 format!("invalid provider frame: {e}"),
             )
@@ -410,7 +435,11 @@ async fn invoke_uds_provider(
             } if id == ctx.call_id => {
                 if !ok {
                     return Err(error.unwrap_or_else(|| {
-                        KernelError::new(KernelErrorCode::DriverError, "provider returned error")
+                        missing_provider_receipt(
+                            &ctx,
+                            KernelErrorCode::DriverError,
+                            "provider returned error without a receipt".into(),
+                        )
                     }));
                 }
                 if let Some(load) = cold.take() {

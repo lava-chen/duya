@@ -6,6 +6,8 @@ import path from "node:path";
 import { promisify } from "node:util";
 import { expect, it } from "vitest";
 import { ensureLocalHost, resolveKerneldBinary, type LocalHostHandle } from "@duya/client/host";
+import { createLocalWorkspaceBinding } from "@duya/client";
+import { resolveCliDistribution } from "../../distribution.js";
 import { setTimeout as delay } from "node:timers/promises";
 
 const cli = path.resolve(import.meta.dirname, "../../../dist/index.js");
@@ -215,7 +217,24 @@ ${failure.stderr ?? ""}`);
       }
       ids.push(spawned);
     }
-    const foreign = actorId((await coding(unrelated, quote)).stdout);
+    // The production idle timer is five minutes. Give just this fixture a shorter
+    // lifecycle rather than depending on developer settings or timeouts.
+    const dist = await resolveCliDistribution();
+    const foreignHarness = dist.harnesses.find(h => h.name === dist.defaultHarnessName)!;
+    await host.client.harnesses.register(foreignHarness.name,
+      { ...foreignHarness.spec, args: [...foreignHarness.spec.args, "--idle-ms", "1500"] });
+    const foreignActor = await host.sessions.createSession({
+      harnessSpec: { type: "template", name: foreignHarness.name },
+      protocol: dist.defaultProtocol,
+      traits: [...dist.defaultTraits],
+      environment: createLocalWorkspaceBinding(unrelated),
+      grants: dist.grants,
+    });
+    const foreign = foreignActor.actor_id;
+    await host.client.channels.send({ actor_id: foreign, priority: "normal", idempotency_key: "foreign-fixture",
+      payload: { kind: "user_msg", content: [{ type: "text", text: quote }] } });
+    await expect.poll(async () => (await host!.client.actors.get(foreign)).actor.status,
+      { timeout: 8000, interval: 75 }).toBe("PARKED");
     await expect(preview([foreign])).rejects.toThrow("outside the authorized Coding project workspace");
     const manifest = await preview(ids);
     expect(manifest).toMatchObject({ session_count: 3, window_count: 3, redaction_count: 3 });
@@ -292,14 +311,10 @@ ${failure.stderr ?? ""}`);
     await beta("init");
     expect(await beta("auto", "status")).toMatchObject({ enabled: false });
     expect(await beta("auto", "run")).toEqual({ decision: "skip", reason: "disabled" });
-    const deadline = Date.now() + 35_000;
-    while (Date.now() < deadline) {
-      const [active, starting] = await Promise.all([
-        host.client.actors.list({ status: "ACTIVE" }),
-        host.client.actors.list({ status: "STARTING" }),
-      ]);
-      if (active.actors.length === 0 && starting.actors.length === 0) break;
-      await delay(100);
+    // No other completed foreground fixture should block the Beta check.
+    const active = await host.client.actors.list({ status: "ACTIVE" });
+    for (const actor of active.actors) {
+      if (actor.actor_id !== foreign) await host.client.actors.kill(actor.actor_id, "finished CLI fixture");
     }
     const parked = (await host.client.actors.get(foreign)).actor;
     expect(parked.status).toBe("PARKED");

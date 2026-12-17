@@ -2,15 +2,14 @@
 import { runCodingAgent } from "./index.js";
 
 interface CliArgs {
-  model: string;
-  idleMs: number;
+  model?: string;
+  idleMs?: number;
   enableMcpInstall: boolean;
 }
 
 function parseCliArgs(argv: string[]): CliArgs {
   const args: CliArgs = {
-    model: process.env.DUYA_MODEL_PROFILE ?? "default",
-    idleMs: Number(process.env.DUYA_HARNESS_IDLE_MS ?? 30_000),
+    idleMs: process.env.DUYA_HARNESS_IDLE_MS !== undefined ? Number(process.env.DUYA_HARNESS_IDLE_MS) : undefined,
     enableMcpInstall: false,
   };
 
@@ -30,9 +29,9 @@ function parseCliArgs(argv: string[]): CliArgs {
 async function main(): Promise<void> {
   const opts = parseCliArgs(process.argv.slice(2));
   await runCodingAgent({
-    modelProfile: opts.model,
+    ...(opts.model ? { modelProfile: opts.model } : {}),
     enableMcpInstall: opts.enableMcpInstall,
-    idleParkMs: opts.idleMs,
+    ...(opts.idleMs !== undefined && Number.isFinite(opts.idleMs) ? { idleParkMs: opts.idleMs } : {}),
   });
 }
 

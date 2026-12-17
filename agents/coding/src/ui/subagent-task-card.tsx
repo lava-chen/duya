@@ -13,6 +13,8 @@ const zh: Record<SubagentTaskState, string> = {
   cancelled: "已取消", budget_exhausted: "预算耗尽", ended: "已结束",
 };
 
+export const subagentStatusLabel = (state: SubagentTaskState, chinese: boolean) => (chinese ? zh : en)[state];
+
 export function SubagentTaskCard({ task, chinese, openSession, legacySummary, inConversation, incoming }: {
   task: SubagentTaskView; chinese: boolean; inConversation?: boolean; incoming?: boolean; openSession?: (actorId: string) => void | Promise<void>; legacySummary?: string;
 }) {
@@ -50,7 +52,7 @@ export function SubagentTaskCard({ task, chinese, openSession, legacySummary, in
       <strong title={name}>{incoming ? (chinese ? "来自 " : "From ") : null}{openSession
         ? <SubagentNameLink name={name} chinese={chinese} open={() => void open()} />
         : name}</strong>
-      <span className={styles.status} data-state={task.state}>{(chinese ? zh : en)[task.state]}</span>
+      <span className={styles.status} data-state={task.state}>{subagentStatusLabel(task.state, chinese)}</span>
     </div>
     <details ref={detailsRef} className={styles.report} onToggle={event => setDetailsOpen(event.currentTarget.open)}>
       <summary>

@@ -1,3 +1,6 @@
+/**
+ * @deprecated Retired wave-scheduler reconciliation module kept only for legacy tests.
+ */
 import {
   queryUnresolvedEffects,
   recoverEffect,

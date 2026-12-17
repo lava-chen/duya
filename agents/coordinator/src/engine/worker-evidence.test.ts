@@ -55,3 +55,23 @@ it("preserves a text-only result; missing mapping and failed receipts do not cau
     .toMatchObject({worker_status:"failed",artifact_checks:[{state:"not_checked"}]});
   expect(stat).not.toHaveBeenCalled();
 });
+
+it("records only the bounded set of regular files and never reinterprets a cleaned worktree", async () => {
+  const agent: ProjectAgent = { ...worker, workspaceScope: "/workspace", jobs: {
+    [job]: { jobId:job, status:"reported", startedAtMs:1, updatedAtMs:2, goal:"report" },
+  } };
+  const entries = [start, result(job, ["ok.md", "missing", "dir", "denied", "../invalid", "/workspace/ok.md", "a", "b", "c"])];
+  const stat = vi.fn(async (path: string) => path.endsWith("/missing") ? { exists: false }
+    : path.endsWith("/denied") ? null : { exists: true, kind: path.endsWith("/dir") ? "dir" : "file" });
+  await readWorkerEvidence(fixture(entries), agent, job, stat);
+  const evidence = agent.jobs![job]!.artifactEvidence;
+  expect(evidence).toEqual({ jobId: job, actorId:"w", receiptEntryId:"result", root:worker.worktree,
+    paths:["ok.md","a","b"].map(name => worker.worktree + "/" + name) });
+  const cleaned = { ...structuredClone(agent), worktreeCleaned: true, worktree: undefined };
+  stat.mockClear();
+  await readWorkerEvidence(fixture(entries), cleaned, job, stat);
+  expect(stat).not.toHaveBeenCalled();
+  expect(cleaned.jobs![job]!.artifactEvidence).toEqual(evidence);
+  await readWorkerEvidence(fixture(entries), agent, job, async () => ({ exists:false }));
+  expect(agent.jobs![job]!.artifactEvidence).toBeUndefined();
+});

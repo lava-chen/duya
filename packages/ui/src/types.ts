@@ -7,7 +7,7 @@ export type UiThemeMode = "light" | "dark";
 
 export type HostMenuAction =
   | "undo" | "redo" | "cut" | "copy" | "paste" | "selectAll"
-  | "zoomIn" | "zoomOut" | "resetZoom" | "closeWindow" | "about";
+  | "zoomIn" | "zoomOut" | "resetZoom" | "closeWindow" | "live" | "about";
 
 export interface HostBridge {
   readonly menu?: { readonly platform: string; run(action: HostMenuAction): Promise<void> };
@@ -143,6 +143,8 @@ export interface HostContext {
   readonly notify: (text: string) => void;
   readonly openPluginCenter?: (section:"plugins"|"mcp"|"skills") => void;
   readonly config?: HostConfigPort;
+  /** A trusted Host send may have restarted the local Kernel; refresh only if the endpoint changed. */
+  readonly refreshLocalConnection?: (address: string) => void;
   /** The Host binds this port to the currently selected trusted plugin. */
   readonly pluginSettings?: HostPluginSettingsPort;
   readonly pluginService?: (operation: string, payload?: unknown) => Promise<unknown>;

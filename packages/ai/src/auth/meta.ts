@@ -1,4 +1,4 @@
-import { AIError, fetchResponse, responseError } from "../errors.js";
+import { AIError, fetchResponse, responseError } from "../core/errors.js";
 import { pollDeviceCodeFlow, trustedHttpsUrl } from "./device-code.js";
 import type { AuthCredential, OAuthStrategy } from "./types.js";
 

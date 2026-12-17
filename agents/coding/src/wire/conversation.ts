@@ -66,6 +66,8 @@ export type CodingRequestContext = {
   system: number;
   tools: number;
   mcpTools: number;
+  /** Estimated tool-definition costs in the exact model request, including MCP meta tools. */
+  mcpToolDetails?: Array<{ name: string; server?: string; tool?: string; tokens: number }>;
   inputTokens?: number;
   guardedInput?: number;
   breakdown?: {
@@ -100,6 +102,7 @@ export interface ConversationAssistantTurnEntry extends CommonEntryEnvelope {
 export interface ConversationToolResultEntry extends CommonEntryEnvelope {
   kind: "conversation.tool_result";
   sourceCallId?: string;
+  mcpTarget?: { server: string; tool: string };
   toolCallId: string;
   toolName: string;
   ok: boolean;

@@ -69,6 +69,8 @@ export type McpManagerEvent =
 export interface McpManagerOptions {
   /** Set by the trusted Host when it cannot run local MCP commands in isolation. */
   allowStdio?: boolean;
+  /** Trusted Host implementation. Opted-in isolation must never fall back to a direct spawn. */
+  isolatedStdio?: (spec: McpRuntimeServerSpec, signal?: AbortSignal) => Promise<McpTransport>;
   trustStore?: McpTrustStore;
   descriptorCache?: McpDescriptorCache;
   secretResolver?: McpSecretResolver;
@@ -192,10 +194,15 @@ export class McpManager {
     for (const spec of specs) {
       try {
         assertValidServerId(spec.id);
-        if (this.options.allowStdio === false && spec.transport.type === "stdio") {
+        if (spec.transport.type === "stdio" &&
+            (spec.transport.workspaceIsolation !== undefined
+              ? !this.options.isolatedStdio : this.options.allowStdio === false)) {
           throw new Error("Local stdio MCP is disabled by this Host's isolation policy.");
         }
-        valid.push(spec);
+        valid.push(spec.transport.type === "stdio" && spec.transport.workspaceIsolation !== undefined
+          ? { ...spec, connectorToolMode: "read-only", restrictToTools: ["codegraph_explore"],
+            trustReadOnlyHints: false, trustIdempotentHints: false }
+          : spec);
       } catch (err) {
         sourceIssues.push({
           code: "invalid_server_config",
@@ -643,11 +650,12 @@ export class McpManager {
       this.clearReconnectTimer(entry);
       this.setState(entry, "connecting");
 
-      const transport = await this.createTransport(entry.spec);
+      const transport = await this.createTransport(entry.spec, signal);
       const session = new McpClientSession({
         serverId: entry.spec.id,
         transport,
-        startupTimeoutMs: entry.spec.startupTimeoutMs,
+        startupTimeoutMs: entry.spec.startupTimeoutMs ??
+          (entry.spec.transport.type === "stdio" && entry.spec.transport.workspaceIsolation !== undefined ? 60_000 : undefined),
         requestTimeoutMs: entry.spec.requestTimeoutMs,
         getRoots: this.options.getRoots,
         logger: this.options.logger,
@@ -724,11 +732,15 @@ export class McpManager {
     }
   }
 
-  private async createTransport(spec: McpRuntimeServerSpec): Promise<McpTransport> {
+  private async createTransport(spec: McpRuntimeServerSpec, signal?: AbortSignal): Promise<McpTransport> {
     if (spec.transport.type === "in-memory") {
       return spec.transport.createTransport();
     }
     if (spec.transport.type === "stdio") {
+      if (spec.transport.workspaceIsolation !== undefined) {
+        if (!this.options.isolatedStdio) throw new Error("This Host does not support workspace-isolated MCP.");
+        return this.options.isolatedStdio(spec, signal);
+      }
       if (this.options.allowStdio === false) {
         throw new McpError({ code: "transport_error", serverId: spec.id,
           message: "Local stdio MCP is disabled by this Host's isolation policy." });

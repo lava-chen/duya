@@ -52,10 +52,11 @@ function fixture() {
       resolveEffect: recoverEffect,
       async pollSteer() { return []; },
       async receive() { const next = msg; msg = null; return next; },
-      async invoke(_resource: string, _action: string, request: ModelCompleteRequest, params: { idempotencyKey: string; sideEffect: boolean }) {
+      async invoke(_resource: string, _action: string, request: ModelCompleteRequest, params: { idempotencyKey: string; sideEffect: boolean; onStart?: (callId: string) => void }) {
         expect(params.sideEffect).toBe(true);
         const key = currentActor + params.idempotencyKey;
         calls.push({ key: params.idempotencyKey, request });
+        params.onStart?.("call-" + key);
         expect(entries.at(-1)?.kind === MODEL_REQUEST || ledger.has(key) || options.unknown).toBe(true);
         if (options.crash === "before_provider" && (options.crashAtCall === undefined || calls.length === options.crashAtCall)) { crashed = true; throw new Error("lease lost"); }
         if (options.unknown) throw Object.assign(new Error("provider outcome unknown"), { code: "EFFECT_UNKNOWN" });
@@ -137,6 +138,29 @@ describe("Coding output-length recovery", () => {
     expect(JSON.stringify(turns)).not.toMatch(/partial prose|discarded/);
     expect(f.entries().some(e => e.kind === "coding.model_response" &&
       JSON.stringify(e.data).includes("MODEL_OUTPUT_TRUNCATED"))).toBe(true);
+  });
+
+  it("keeps completed tools and lets the next user message continue after a model timeout", async () => {
+    const f = fixture();
+    const execute = vi.fn(async () => ({ kind: "done" as const, ok: true, output: "confirmed write" }));
+    const tools: ToolDefinition[] = [{ execute, readOnly: false,
+      definition: { name: "fixture_write", description: "Test only", inputSchema: { type: "object" } } }];
+    f.provider.mockReturnValueOnce(output("tool_use", call("confirmed")))
+      .mockImplementationOnce(() => { throw Object.assign(new Error("provider invoke timed out"), { code: "DRIVER_TIMEOUT", retryable: true }); })
+      .mockReturnValueOnce(output("end_turn", { type: "text", text: "continued" }));
+    await f.run({input:"Write", tools});
+    expect(f.calls).toHaveLength(2);
+    expect(execute).toHaveBeenCalledOnce();
+    expect(f.entries().findLast(e => e.kind === "coding.model_response")?.data).toMatchObject({
+      status: "failed", code: "DRIVER_TIMEOUT", sourceCallId: "call-" + actorId + f.calls[1]!.key,
+    });
+    expect(f.entries().at(-1)?.data).toMatchObject({detail:{code:"DRIVER_TIMEOUT",stage:"model"}});
+    await f.run({input:"Continue from the saved write", tools});
+    expect(f.calls).toHaveLength(3);
+    expect(f.calls[2]!.key).not.toBe(f.calls[1]!.key);
+    expect(JSON.stringify(f.calls[2]!.request.messages)).toContain("confirmed write");
+    expect(execute).toHaveBeenCalledOnce();
+    expect(f.save().checkpoint?.control_state).toMatchObject({turnStatus:"completed"});
   });
 
   it.each([1, 5])("reports terminal length failure under step budget %s", async maxSteps => {

@@ -14,5 +14,6 @@ export type {
 export type { HostSidebar, HostSidebarNavigation } from "./types";
 
 export * from "./composer-palette";
+export * from "./composer-card";
 
 export { activateCatalogModel, catalogModelOptions, modelRouteKey, type CatalogModelOption } from "./model-catalog";

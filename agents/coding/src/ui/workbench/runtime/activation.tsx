@@ -1,3 +1,4 @@
+import { subscribeStreamFrames } from "./stream-frames";
 import { SessionBranchProvider } from "./session-branch";
 import { isCodingModelContextEntryKind } from "../../../protocol.js";
 import { readSubagentReportView, subagentTimelineEntries } from "../../../presentation/subagents.js";
@@ -5,21 +6,25 @@ import { SubagentTaskCard } from "../../subagent-task-card";
 import { setCodingRawConversation, useCodingRawConversation } from "../../coding-settings";
 import type { MentionBinding } from "@duya/plugin/session";
 import { CodingAttachments, uploadCodingAttachments, type CodingAttachmentDraft } from "../../coding-attachments";
-import type { HostSidebar } from "@duya/ui";
+import { ComposerCard, type HostSidebar } from "@duya/ui";
 import { encodeCodingInput, selectSessionModelProfile, sendAgentCommand, setSessionReasoningEffort } from "../../../presentation/index.js";
 import { MessageList } from "@duya/ui/agent";
 import { CODING_PROTOCOL_ID } from "../../../protocol.js";
+import { ArtifactReferenceItem, ArtifactReader } from "../../artifact-reference";
+import { artifactReference, isArtifactEntry, parseArtifactReference } from "../../../protocol.js";
 import { markdownWorkspaceFile } from "../workspace-file-path";
-import { appendStreamingTools, CodingToolGroup, groupCodingTools } from "./tool-groups";
+import { appendStreamingTools, applyMcpEffectTargets, CodingToolGroup, groupCodingTools, unresolvedMcpEffects } from "./tool-groups";
 import React, {
   createContext,
   Fragment,
   useContext,
+  useEffect,
   useMemo,
+  useState,
   useSyncExternalStore,
   type ReactNode,
 } from "react";
-import type { CreateSessionInput, SessionSummary } from "@duya/plugin/session";
+import type { CreateSessionInput, ReadMcpCallTargets, SessionMcpTarget, SessionSummary } from "@duya/plugin/session";
 import { codingSessionActivity, type SessionProjection } from "../../../presentation/projection";
 import type { JsonValue, StateEntryRecord } from "@duya-ai/protocol";
 import { createBuiltinUiExtensions } from "../../views/index";
@@ -81,7 +86,31 @@ export function UiExtensionProvider({ activated, locale = "en", children }: {
   );
 }
 
+function renderPendingInteraction(active: ActivatedUi, interaction: SessionProjection["pendingInteraction"], ctx: ReturnType<ActivatedUi["registry"]["createContext"]>, docked = false) {
+  if (!interaction) return null;
+  const node = active.registry.resolveInteractionNode(interaction, ctx);
+  if (node == null) return null;
+  const Wrapper = docked ? ComposerCard : "div";
+  return <Wrapper key={interaction.id} data-duya-pending-target={`question:${interaction.id}`} tabIndex={-1}>{node}</Wrapper>;
+}
+
+export function UiComposerInteractions({ projection, activated: propActivated, theme = "dark", rawMode = false, respondInteraction }:
+  Pick<UiSessionTimelineProps, "projection" | "activated" | "theme" | "rawMode" | "respondInteraction">) {
+  const ctxActivated = useUiExtensionContext();
+  const active = useMemo(() => propActivated ?? ctxActivated ?? activateUi({}), [propActivated, ctxActivated]);
+  const ctx = useMemo(() => active.registry.createContext({
+    theme, rawMode, protocol: projection.protocol, traits: projection.traits, markdown: active.markdown, respondInteraction,
+  }), [active, theme, rawMode, projection.protocol, projection.traits, respondInteraction]);
+  return <>
+    {renderPendingInteraction(active, projection.pendingInteraction, ctx, true)}
+    {projection.backgroundInteraction?.id !== projection.pendingInteraction?.id &&
+      renderPendingInteraction(active, projection.backgroundInteraction, ctx, true)}
+  </>;
+}
+
 export interface UiSessionTimelineProps {
+  readonly readMcpCallTargets?: ReadMcpCallTargets;
+  readonly interactionsInComposer?: boolean;
   readonly workspace?: string | null;
   readonly openFile?: (path: string, line?: number) => void;
   readonly openSubagent?: (actorId: string) => void;
@@ -110,6 +139,8 @@ export function UiSessionTimeline({
   workspace,
   openFile,
   openSubagent,
+  interactionsInComposer = false,
+  readMcpCallTargets,
 }: UiSessionTimelineProps) {
   const ctxActivated = useUiExtensionContext();
   const fallbackActivated = useMemo(
@@ -119,6 +150,17 @@ export function UiSessionTimeline({
   const active = propActivated ?? ctxActivated ?? fallbackActivated!;
   const zh = useUiLocale().toLowerCase().startsWith("zh");
 
+  const reader = useContext(ArtifactReader);
+  const artifactEntries = useMemo(() => {
+    const items = new Map<string, string>();
+    for (const entry of projection.entries) {
+      if (entry.actor_id !== projection.actorId || entry.kind !== "artifacts.item" || !isArtifactEntry(entry.data)) continue;
+      if (entry.data.artifactKind !== "file" || !entry.data.path || entry.data.artifactId !== "file:" + entry.data.path) continue;
+      const reference = artifactReference(entry.data.path);
+      if (parseArtifactReference(reference)) items.set(reference, entry.entry_id);
+    }
+    return items;
+  }, [projection.actorId, projection.entries]);
   const renderCtx = useMemo(
     () =>
       active.registry.createContext({
@@ -130,6 +172,12 @@ export function UiSessionTimeline({
           ...active.markdown,
           render: props => active.markdown.render({
             ...props,
+            renderArtifact: props.allowArtifacts && !props.streaming ? (href, label, inlineImage, standalone) => {
+              const path = parseArtifactReference(href);
+              const entryId = artifactEntries.get(href);
+              if (!path || !entryId || !reader) return <span title={zh ? "没有可访问的会话产物" : "No accessible session artifact"}>{label || (zh ? "产物不可用" : "Artifact unavailable")}</span>;
+              return <ArtifactReferenceItem standalone={standalone} localWorkspace={projection.actor?.environment?.environment.kind === "local" && !projection.actor.parent_actor_id} key={projection.actorId + ":" + entryId} actorId={projection.actorId} entryId={entryId} path={path} label={label} inlineImage={inlineImage} zh={zh} read={reader} />;
+            } : undefined,
             resolveFileLink(href) {
               const file = markdownWorkspaceFile(href, workspace ?? "");
               if (file === undefined) return undefined;
@@ -140,7 +188,7 @@ export function UiSessionTimeline({
         },
         respondInteraction,
       }),
-    [active, theme, rawMode, projection.protocol, projection.traits, respondInteraction, workspace, openFile],
+    [active, theme, rawMode, projection.protocol, projection.traits, respondInteraction, workspace, openFile, artifactEntries, reader, zh, projection.actorId, projection.actor],
   );
 
   const groupedCoding = !rawMode && projection.protocol === CODING_PROTOCOL_ID;
@@ -149,17 +197,42 @@ export function UiSessionTimeline({
     [projection.entries, groupedCoding],
   );
 
+  const missingMcpKey = durable && readMcpCallTargets ? JSON.stringify(unresolvedMcpEffects(durable)) : "[]";
+  const [resolvedMcp, setResolvedMcp] = useState<{ actorId: string; targets: Readonly<Record<string, SessionMcpTarget>> }>();
+  useEffect(() => {
+    if (!readMcpCallTargets || missingMcpKey === "[]") return;
+    let stale = false;
+    void readMcpCallTargets(JSON.parse(missingMcpKey) as string[]).then(targets => {
+      if (!stale) setResolvedMcp({ actorId: projection.actorId, targets });
+    }).catch(() => { /* Legacy rows remain unnamed when their effect metadata is unavailable. */ });
+    return () => { stale = true; };
+  }, [projection.actorId, missingMcpKey, readMcpCallTargets]);
+  const displayed = durable && resolvedMcp?.actorId === projection.actorId
+    ? applyMcpEffectTargets(durable, resolvedMcp.targets) : durable;
   const ephemeral = Object.values(projection.ephemeralByCallId);
-  const segments = durable ? appendStreamingTools(durable, ephemeral.filter(call => call.kind === "model"))
+  const segments = displayed ? appendStreamingTools(displayed, ephemeral.filter(call => call.kind === "model"))
     : projection.entries.filter(entry => !isCodingModelContextEntryKind(entry.kind))
       .map(entry => ({ kind: "entry" as const, entry, key: entry.entry_id }));
 
+  // Place the current checklist before the operation group that produced it.
+  // Old snapshots without a matching write retain their normal widget placement.
+  let todoGroup: string | undefined;
+  if (groupedCoding) {
+    for (const segment of segments) {
+      if (segment.kind === "entry" && segment.entry.kind === "conversation.user_msg") todoGroup = undefined;
+      if (segment.kind === "tools" && segment.rows.some(row => row.name === "todo_write" && row.result?.ok)) {
+        todoGroup = segment.key;
+      }
+    }
+  }
+  let inlineTodo: ReactNode = null;
   const aboveWidgets: ReactNode[] = [];
   const belowWidgets: ReactNode[] = [];
   for (const [key, payload] of Object.entries(projection.widgetsByKey ?? {})) {
     const node = active.registry.resolveWidgetNode(key, payload, renderCtx);
     if (node === null || node === undefined) continue;
-    if (payload.placement === "belowEditor") belowWidgets.push(node);
+    if (key === "todo" && todoGroup) inlineTodo = node;
+    else if (payload.placement === "belowEditor") belowWidgets.push(node);
     else aboveWidgets.push(node);
   }
 
@@ -178,17 +251,17 @@ export function UiSessionTimeline({
       {segments.map(segment => segment.kind === "entry"
         ? <Fragment key={segment.key}>{renderEntry(segment.entry)}</Fragment>
         : segment.kind === "model" ? <Fragment key={segment.key}>{active.registry.resolveEphemeralNode(segment.stream, renderCtx)}</Fragment>
-        : <CodingToolGroup key={segment.key} rows={segment.rows} zh={zh} ctx={renderCtx} workspace={workspace} openFile={openFile} openSubagent={openSubagent} />)}
+        : <Fragment key={segment.key}>
+          {segment.key === todoGroup && inlineTodo}
+          <CodingToolGroup rows={segment.rows} zh={zh} ctx={renderCtx} workspace={workspace} openFile={openFile} openSubagent={openSubagent} />
+        </Fragment>)}
       {ephemeral.filter(eph => !groupedCoding || eph.kind !== "model").map((eph) =>
         active.registry.resolveEphemeralNode(eph, renderCtx),
       )}
       {aboveWidgets}
-      {projection.pendingInteraction
-        ? <Fragment key={projection.pendingInteraction.id}>{active.registry.resolveInteractionNode(projection.pendingInteraction, renderCtx)}</Fragment>
-        : null}
-      {projection.backgroundInteraction
-        ? <Fragment key={projection.backgroundInteraction.id}>{active.registry.resolveInteractionNode(projection.backgroundInteraction, renderCtx)}</Fragment>
-        : null}
+      {!interactionsInComposer && renderPendingInteraction(active, projection.pendingInteraction, renderCtx)}
+      {!interactionsInComposer && projection.backgroundInteraction?.id !== projection.pendingInteraction?.id &&
+        renderPendingInteraction(active, projection.backgroundInteraction, renderCtx)}
       {belowWidgets}
     </MessageList>
   );
@@ -258,8 +331,10 @@ export function UiShellHost({
   const localRawMode = useCodingRawConversation();
   const rawMode = propRawMode ?? localRawMode;
 
+  const subscribe = useMemo(() => (notify: () => void) =>
+    hub ? subscribeStreamFrames(hub, notify) : () => {}, [hub]);
   const hubSnapshot = useSyncExternalStore(
-    hub ? hub.subscribe : () => () => {},
+    subscribe,
     hub ? hub.getSnapshot : () => EMPTY_HUB_SNAPSHOT,
     () => EMPTY_HUB_SNAPSHOT,
   );
