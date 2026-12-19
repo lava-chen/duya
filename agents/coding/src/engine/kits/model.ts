@@ -4,6 +4,7 @@ import { invokeModelWithRetry } from "@duya/ai/model-call";
 import type { RuntimeHandle } from "../extensions/types.js";
 import { requirePinnedModelGrant } from "../subagents/model-profile.js";
 import type { CodingControlState, CommonControlState } from "../../protocol.js";
+import { LLMReplyLoopGuard, ReplyLoopError, type LLMReplyLoopTrip } from "./reply-loop-guard.js";
 
 const DELTA_COALESCE_MS = 16;
 
@@ -53,6 +54,8 @@ export interface InvokeModelOptions {
   onDelta?: (data: JsonValue, chunkIndex: number) => void;
   /** Emit ephemeral `model.delta` events to `rt.emit()` while streaming. Default: true. */
   emitDeltas?: boolean;
+  /** Abort streaming replies that collapse into repetitive loops. Default: true when streaming. */
+  detectReplyLoop?: boolean;
   /** Provider billing may have occurred before the Kernel observed a disconnect. */
   requireReconciliation?: boolean;
 }
@@ -91,6 +94,15 @@ export async function invokeModel<TControl extends CommonControlState & Pick<Cod
     let hasEmittedFirst = false;
     let pending: CoalescableDelta | null = null;
     let flushTimer: ReturnType<typeof setTimeout> | undefined;
+    const stream = options.stream ?? true;
+    const detectReplyLoop = options.detectReplyLoop ?? stream;
+    const loopGuard = detectReplyLoop ? new LLMReplyLoopGuard() : undefined;
+    const loopController = detectReplyLoop ? new AbortController() : undefined;
+    let loopTrip: LLMReplyLoopTrip | undefined;
+    const signals: AbortSignal[] = [rt.abortSignal];
+    if (options.signal) signals.push(options.signal);
+    if (loopController) signals.push(loopController.signal);
+    const combinedSignal = signals.length === 1 ? signals[0]! : AbortSignal.any(signals);
 
     const emitRaw = (payload: JsonValue) => {
       // Best-effort ephemeral telemetry; never crash the actor on emit rejection.
@@ -122,14 +134,22 @@ export async function invokeModel<TControl extends CommonControlState & Pick<Cod
         {
           idempotencyKey: options.idempotencyKey ?? null,
           sideEffect: options.requireReconciliation ?? null,
-          stream: options.stream ?? true,
+          stream,
           timeoutMs: options.timeoutMs ?? null,
-          signal: options.signal ? AbortSignal.any([rt.abortSignal, options.signal]) : rt.abortSignal,
+          signal: combinedSignal,
           onStart: (callId) => {
             currentCallId = callId;
             options.onStart?.(callId);
           },
           onDelta: (data, chunkIndex) => {
+            if (loopGuard && isModelStreamDelta(data)) {
+              const trip = loopGuard.feed(data);
+              if (trip && !loopTrip) {
+                loopTrip = trip;
+                loopController?.abort(new ReplyLoopError(trip));
+                return;
+              }
+            }
             options.onDelta?.(data, chunkIndex);
             if (!emitDeltas) return;
             // Emit the very first delta immediately so TTFT is unaffected.
@@ -156,10 +176,14 @@ export async function invokeModel<TControl extends CommonControlState & Pick<Cod
           },
         },
       );
+      if (loopTrip) throw new ReplyLoopError(loopTrip);
       return {
         callId: reply.call_id,
         response: reply.output as unknown as ModelCompleteResponse,
       };
+    } catch (err) {
+      if (loopTrip) throw new ReplyLoopError(loopTrip);
+      throw err;
     } finally {
       flushPending();
     }

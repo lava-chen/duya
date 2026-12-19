@@ -18,6 +18,7 @@ import {
 import {
   discardStagedCompaction, maybeStageCompaction, tryInstallReadyStagedCompaction, tryInstallStagedCompaction,
 } from "./staged-compaction.js";
+import { hasThinkingPrefixBinding, stripUnverifiedThinking } from "./prefix-binding.js";
 import { estimatePromptDensity } from "./budget.js";
 import { projectCodingMessages, renderSnapshotText } from "./projector.js";
 import { SKILL_CATALOG_WINDOW } from "./skill-catalog-window.js";
@@ -735,5 +736,65 @@ describe("provider-calibrated reassembly", () => {
     const chosen = chooseCompactionFit(mock.getState(), entries, { cutIndex: 1, policy: customPolicy, projection, fit });
     await runEpochCompaction(mock.rt, entries, chosen!);
     expect(capturedSystem).toEqual([{ text: customPrompt }]);
+  });
+
+  it("reuses main prefix for shared-prefix compaction and falls back on tool_use", async () => {
+    const sharedPrefix = {
+      system: [{ text: "Main system prompt." }],
+      tools: [{ name: "read", description: "Read a file", inputSchema: { type: "object" } }],
+      messages: [{ role: "user" as const, content: [{ type: "text" as const, text: "Hello" }] }],
+    };
+    const calls: Array<Record<string, unknown>> = [];
+    const mock = createMockRuntime(baseState(), {
+      onInvoke: async (_resource, _action, args) => {
+        calls.push(args as Record<string, unknown>);
+        return { call_id: "summary-sp", output: { content: [{ type: "text", text: "Goal: shared prefix summary." }], stopReason: "end_turn" } };
+      },
+    });
+    const chosen = chooseCompactionFit(mock.getState(), entries, { cutIndex: 1, policy, projection, fit, sharedPrefix });
+    await runEpochCompaction(mock.rt, entries, chosen!);
+    expect(calls).toHaveLength(1);
+    expect(calls[0]!.system).toEqual(sharedPrefix.system);
+    expect(calls[0]!.tools).toEqual(sharedPrefix.tools);
+    expect((calls[0]!.messages as unknown[]).length).toBe(2);
+
+    const fallbackCalls: Array<Record<string, unknown>> = [];
+    const fallbackMock = createMockRuntime(baseState(), {
+      onInvoke: async (_resource, _action, args) => {
+        fallbackCalls.push(args as Record<string, unknown>);
+        if (fallbackCalls.length === 1) {
+          return {
+            call_id: "summary-sp-tool",
+            output: { content: [{ type: "tool_use", id: "t1", name: "read", input: {} }], stopReason: "tool_use" },
+          };
+        }
+        return { call_id: "summary-iso", output: { content: [{ type: "text", text: "Goal: isolated fallback." }], stopReason: "end_turn" } };
+      },
+    });
+    const fallbackChosen = chooseCompactionFit(fallbackMock.getState(), entries, { cutIndex: 1, policy, projection, fit, sharedPrefix });
+    const installedId = await runEpochCompaction(fallbackMock.rt, entries, fallbackChosen!);
+    expect(installedId).toBeTruthy();
+    expect(fallbackCalls).toHaveLength(2);
+    expect(fallbackCalls[0]!.tools).toEqual(sharedPrefix.tools);
+    expect(fallbackCalls[1]!.tools).toBeUndefined();
+  });
+
+  it("detects thinking prefix binding and strips unverified thinking blocks", () => {
+    expect(hasThinkingPrefixBinding("claude-sonnet-4")).toBe(true);
+    expect(hasThinkingPrefixBinding("default", "anthropic/claude-opus")).toBe(true);
+    expect(hasThinkingPrefixBinding("gpt-5")).toBe(false);
+    const messages = [
+      { role: "user" as const, content: [{ type: "text" as const, text: "hi" }] },
+      {
+        role: "assistant" as const,
+        content: [
+          { type: "thinking" as const, text: "secret", signature: "sig123" },
+          { type: "text" as const, text: "hello" },
+        ],
+      },
+    ];
+    const stripped = stripUnverifiedThinking(messages);
+    expect(stripped[0]).toBe(messages[0]);
+    expect(stripped[1]!.content).toEqual([{ type: "text", text: "hello" }]);
   });
 });

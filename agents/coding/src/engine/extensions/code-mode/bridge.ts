@@ -6,7 +6,6 @@ import type { CodeModeFailure, CodeModeRun } from "./types.js";
 
 const CALL_REFS = new Set(["builtin:read", "builtin:glob", "builtin:grep"]);
 const MAX_DISCOVERY_CALLS = 32;
-const MAX_RPC_OUTPUT_BYTES = 128 * 1024;
 
 const refText = (value: unknown) => typeof value === "string" ? value.slice(0, 100) : undefined;
 const messageText = (error: unknown) => error instanceof Error ? error.message.slice(0, 500) : "Tool invocation failed.";
@@ -91,6 +90,7 @@ export function createCodeModeBridge({ host, limits }: CodeModeRun, journal: Ret
     const idempotencyKey = `tool:${host.assistantEntryId}:${toolCallId}`;
     const task = (async () => {
       let ok = false;
+      let callErrorCode: string | undefined;
       try {
         await journal.record("codemode.invocation.requested", { seq, tool_ref: ref });
         callSignal.throwIfAborted();
@@ -107,11 +107,18 @@ export function createCodeModeBridge({ host, limits }: CodeModeRun, journal: Ret
         const serialized = JSON.stringify(output);
         if (serialized === undefined)
           throw stop("invalid_tool_output", "The selected tool did not return JSON.", ref);
-        if (Buffer.byteLength(serialized) > MAX_RPC_OUTPUT_BYTES)
-          throw stop("tool_output_too_large", "Reduce the selected tool's page size.", ref);
+        const outputBytes = Buffer.byteLength(serialized);
+        if (outputBytes > limits.maxRpcOutputBytes) {
+          // Recoverable per-call failure: let the script catch and retry with narrower arguments.
+          callErrorCode = "tool_output_too_large";
+          throw new Error(
+            `TOOL_OUTPUT_TOO_LARGE: Tool output is ${outputBytes} bytes, exceeding the ${limits.maxRpcOutputBytes}-byte per-call limit. Narrow the arguments (e.g. smaller line range or glob) and retry.`,
+          );
+        }
         ok = true;
         return output;
       } catch (error) {
+        if (callErrorCode === "tool_output_too_large") throw error;
         if (approvalException(error)) {
           const { trapId, trap_id } = error as Record<string, unknown>;
           const id = trapId ?? trap_id;
@@ -122,7 +129,7 @@ export function createCodeModeBridge({ host, limits }: CodeModeRun, journal: Ret
       } finally {
         if (!ok) {
           await journal.record("codemode.invocation.completed", {
-            seq, tool_ref: ref, ok, code: failure?.tool_ref === ref ? failure.code : "cancelled",
+            seq, tool_ref: ref, ok, code: callErrorCode ?? (failure?.tool_ref === ref ? failure.code : "cancelled"),
           });
         } else {
           await journal.record("codemode.invocation.completed", { seq, tool_ref: ref, ok });

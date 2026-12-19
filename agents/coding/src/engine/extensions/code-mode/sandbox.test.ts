@@ -27,11 +27,46 @@ describe("Code Mode Worker / QuickJS probe", () => {
     const before = performance.now();
     let ticked = false;
     const tick = setTimeout(() => { ticked = true; }, 25);
-    expect(await run("while (true) {}", { timeoutMs: 400 })).toMatchObject({ ok: false, code: "timeout" });
+    expect(await run("while (true) {}", { timeoutMs: 400, maxComputeMs: 500 })).toMatchObject({ ok: false, code: "timeout" });
     clearTimeout(tick);
     expect(ticked).toBe(true);
     expect(performance.now() - before).toBeLessThan(1_500);
     expect(await run("return 42")).toMatchObject({ ok: true, value: 42 });
+  });
+
+  it("enforces separate CPU compute and wall-clock budgets", async () => {
+    expect(await run("while (true) {}", { timeoutMs: 2_000, maxComputeMs: 120 })).toMatchObject({
+      ok: false,
+      code: "compute_limit",
+    });
+    const slowAsync = await run('return await tools.call("read", { path: "slow" });', {
+      timeoutMs: 2_000,
+      maxComputeMs: 80,
+      call: async () => {
+        await delay(180);
+        return "done";
+      },
+    });
+    expect(slowAsync).toMatchObject({ ok: true, value: "done" });
+  });
+
+  it("spills oversized results when spillResult is provided", async () => {
+    let saved = "";
+    const result = await run("return 'x'.repeat(200)", {
+      maxResultBytes: 32,
+      spillResult: async (json) => {
+        saved = json;
+        return "/workspace/.duya/artifacts/actor/cm_result.log";
+      },
+    });
+    expect(result).toMatchObject({
+      ok: true,
+      value: {
+        spilled: true,
+        path: "/workspace/.duya/artifacts/actor/cm_result.log",
+      },
+    });
+    expect(saved.length).toBeGreaterThan(200);
   });
 
   it("recovers after hitting the real WASM heap limit", async () => {

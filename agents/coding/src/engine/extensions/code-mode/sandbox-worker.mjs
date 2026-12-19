@@ -6,7 +6,7 @@ const MAX_RPC_REQUESTS = 1024;
 const MAX_RPC_PENDING = 64;
 const LOG_BYTES = 4096;
 const LOG_ENTRIES = 20;
-const { code, deadline, memoryLimitBytes, maxResultBytes, rpcBytes } = workerData;
+const { code, deadline, maxComputeMs = 5_000, memoryLimitBytes, maxResultBytes, maxSpillBytes = maxResultBytes, rpcBytes } = workerData;
 
 const PROGRAM = `(function(runRpc, sendLog, sendDone, sendFailure, code) {
   const stringify = JSON.stringify;
@@ -58,6 +58,7 @@ async function main() {
   const vm = rt.newContext();
   const inflight = new Map();
   let nextID = 0, result, replyHandler, logBytes = 0;
+  let computeMs = 0, sliceStart = null, interruptReason = null;
   const logs = [];
   let wake;
   const done = new Promise(resolve => { wake = resolve; });
@@ -70,8 +71,14 @@ async function main() {
     // Dynamic Function inserts a line for its wrapper before the user's body (three lines in the QuickJS stack).
     const match = /<input>:(\d+)(?::\d+)?/u.exec(stack);
     const line = match && Math.max(1, Number(match[1]) - 3);
-    if (Date.now() >= deadline || /interrupted/i.test(message)) code = "timeout";
-    else if (/out of memory/i.test(message)) code = "memory_limit";
+    if (interruptReason === "compute_limit") {
+      code = "compute_limit";
+      message = "Code Mode exceeded its CPU compute limit.";
+    } else if (interruptReason === "timeout" || Date.now() >= deadline || /interrupted/i.test(message)) {
+      code = "timeout";
+    } else if (/out of memory/i.test(message)) {
+      code = "memory_limit";
+    }
     settle({ kind: "fail", code, message: message.slice(0, 512), ...(line ? { line } : {}) });
   };
   // Bound Node-side copies of data for the single isolated Worker before IPC.
@@ -86,7 +93,32 @@ async function main() {
   try {
     rt.setMemoryLimit(memoryLimitBytes);
     rt.setMaxStackSize(512 * 1024);
-    rt.setInterruptHandler(() => Date.now() >= deadline);
+    rt.setInterruptHandler(() => {
+      const elapsed = computeMs + (sliceStart !== null ? performance.now() - sliceStart : 0);
+      if (elapsed >= maxComputeMs) {
+        interruptReason = "compute_limit";
+        return true;
+      }
+      if (Date.now() >= deadline) {
+        interruptReason = "timeout";
+        return true;
+      }
+      return false;
+    });
+    const measureCompute = fn => {
+      sliceStart = performance.now();
+      try {
+        return fn();
+      } finally {
+        computeMs += performance.now() - sliceStart;
+        sliceStart = null;
+        if (interruptReason && result === undefined) {
+          fail(interruptReason, interruptReason === "compute_limit"
+            ? "Code Mode exceeded its CPU compute limit."
+            : "Code Mode execution timed out.");
+        }
+      }
+    };
     const getEngineFailure = error => {
       let text = "QuickJS execution failed.";
       try { const data = vm.dump(error); text = data?.message ?? text; } finally { error.dispose(); }
@@ -94,7 +126,7 @@ async function main() {
     };
     const runJobs = () => {
       if (result !== undefined) return;
-      const jobs = rt.executePendingJobs(64);
+      const jobs = measureCompute(() => rt.executePendingJobs(64));
       if (jobs.error) { getEngineFailure(jobs.error); return; }
       if (jobs.value === 64 && result === undefined) setImmediate(runJobs);
     };
@@ -122,7 +154,7 @@ async function main() {
       } catch { /* logs are best effort */ }
     }));
     const sendDone = use(vm.newFunction("sendDone", handle => {
-      try { settle({ kind: "done", json: string(handle, maxResultBytes) }); }
+      try { settle({ kind: "done", json: string(handle, Math.max(maxResultBytes, maxSpillBytes)) }); }
       catch { fail("result_too_large", "Return a smaller JSON result."); }
     }));
     const sendFailure = use(vm.newFunction("sendFailure", (code, message, stack) => {
@@ -149,7 +181,7 @@ async function main() {
         finally { deferred.dispose(); }
       };
       port.on("message", replyHandler);
-      const invoked = vm.callFunction(fn, vm.undefined, runRpc, sendLog, sendDone, sendFailure, use(vm.newString(code)));
+      const invoked = measureCompute(() => vm.callFunction(fn, vm.undefined, runRpc, sendLog, sendDone, sendFailure, use(vm.newString(code))));
       if (invoked.error) getEngineFailure(invoked.error);
       else invoked.value.dispose();
       runJobs();

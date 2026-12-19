@@ -23,7 +23,9 @@ export async function runCodeMode(
       runtimeFailure = { code: "script_too_large", message: "Use a smaller Code Mode script." };
     } else {
       sandbox = await runCodeSandbox(code, {
-        timeoutMs: limits.timeoutMs, memoryLimitBytes: limits.memoryLimitBytes, maxResultBytes: limits.maxResultBytes,
+        timeoutMs: limits.timeoutMs, maxComputeMs: limits.maxComputeMs,
+        memoryLimitBytes: limits.memoryLimitBytes, maxResultBytes: limits.maxResultBytes,
+        maxRpcOutputBytes: limits.maxRpcOutputBytes, spillResult: host.spillResult,
         signal: bridge.signal, call: bridge.call,
       });
     }

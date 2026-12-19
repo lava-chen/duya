@@ -26,6 +26,8 @@ import {
   ToolRegistry,
   validateSteerTurn,
 } from "../kits/index.js";
+import { isReplyLoopError, llmReplyLoopMessage } from "../kits/reply-loop-guard.js";
+import { invokeModelWithMediaRetry } from "../context/rejected-media-retry.js";
 import { CONVERSATION_EVENTS } from "../../protocol.js";
 import type { CapabilityGrant, ChannelMessage, EffectIntentRecord, JsonValue, ResourceDescriptor, StateEntryRecord } from "@duya-ai/protocol";
 import { buildCodingCapabilitySections } from "../prompt/sections.js";
@@ -927,7 +929,13 @@ export function createCodingActor(
           let draft = await assemble();
           const conversationTokens = estimateMessagesTokens(draft.messages);
           fixedTokens = Math.max(0, estimateRequestTokens(draft) - conversationTokens);
-          const compactionView = { entries: activeEntries, fixedTokens, policy, projection: projectionOptions };
+          const compactionView = {
+            entries: activeEntries,
+            fixedTokens,
+            policy,
+            projection: projectionOptions,
+            sharedPrefix: { system: draft.system, tools: draft.tools, messages: draft.messages },
+          };
           const decision = planCodingCompaction({
             ...compactionView, state: stagedState, nowMs: Date.now(), modelProfile: profile,
           });
@@ -971,6 +979,7 @@ export function createCodingActor(
               cutIndex: decision.cutIndex, policy, projection: projectionOptions, reason: "auto", blockingStartedAt: performance.now(),
               fit: { fixedTokens, currentMask: rt.state.observationMaskBeforeEntryId,
                 density: estimatePromptDensity(activeEntries, profile) },
+              sharedPrefix: { system: draft.system, tools: draft.tools, messages: draft.messages },
             });
             const installed = fold && (await tryInstallStagedCompaction(rt, compactionView, fold) ||
               await runEpochCompaction(rt, activeEntries, fold));
@@ -1099,7 +1108,13 @@ export function createCodingActor(
             } },
           }));
         }
-        const compactionView = { entries: activeEntries, fixedTokens, policy, projection: projectionOptions };
+        const compactionView = {
+          entries: activeEntries,
+          fixedTokens,
+          policy,
+          projection: projectionOptions,
+          sharedPrefix: { system: request.system, tools: request.tools, messages: request.messages },
+        };
         // Admission and dispatch are separate commits/syscalls; revoke access
         // if it changed while hooks, budgeting or persistence were running.
         const [freshAccess, freshModelResources] = await Promise.all([
@@ -1112,13 +1127,65 @@ export function createCodingActor(
         ]);
         requireModelRequestAccess(record, freshAccess, await modelBinding(rt, profile, freshModelResources));
         activeCallId = undefined;
-        const { callId, response } = await invokeModel(rt, profile, request, {
-          idempotencyKey: record.idempotencyKey,
-          requireReconciliation: true,
-          stream: record.stream,
-          emitDeltas: options.adapter?.emitModelDeltas,
-          onStart: (id) => { activeCallId = id; },
-        });
+        let callId: string;
+        let response: Awaited<ReturnType<typeof invokeModel>>["response"];
+        try {
+          ({ callId, response } = await invokeModelWithMediaRetry(
+            (outboundRequest, attempt) =>
+              invokeModel(rt, profile, outboundRequest, {
+                idempotencyKey: attempt === 0 ? record.idempotencyKey : `${record.idempotencyKey}:mr:${attempt}`,
+                requireReconciliation: true,
+                stream: record.stream,
+                emitDeltas: options.adapter?.emitModelDeltas,
+                onStart: (id) => { activeCallId = id; },
+              }),
+            profile,
+            request,
+          ));
+        } catch (err) {
+          if (!isReplyLoopError(err)) throw err;
+          const turnId = rt.state.activeTurnId;
+          const message = llmReplyLoopMessage(err.trip);
+          const code = "MODEL_REPLY_LOOP";
+          const transition = turnId ? turnTransition(rt.state, turnId, "failed") : null;
+          await rt.commit({
+            controlState: {
+              ...(transition?.controlState ?? rt.state),
+              phase: "idle",
+              turnCount: rt.state.turnCount + 1,
+              activeTurnId: null,
+              activeTurnSteps: 0,
+              activeAssistantEntryId: null,
+              pendingToolCalls: [],
+              pendingTrap: null,
+              pendingTraps: [],
+              pendingModelRequest: null,
+              lastModelCallAtMs: Date.now(),
+            },
+            appendEntries: [
+              ...(transition ? [transition.entry] : []),
+              {
+                kind: MODEL_RESPONSE,
+                data: {
+                  requestId: record.requestId,
+                  ...(activeCallId ? { sourceCallId: activeCallId, callId: activeCallId } : {}),
+                  status: "discarded",
+                  code,
+                },
+              },
+              {
+                kind: "common.system_note",
+                data: { kind: "common.system_note", reason: "error", detail: { code, message, ...(turnId ? { turnId } : {}) } },
+              },
+            ],
+            events: [{
+              event_type: CONVERSATION_EVENTS.TURN_FAILED,
+              payload: { code, message, ...(turnId ? { turn_id: turnId } : {}) },
+            }],
+          });
+          await finishDelegatedTask(rt);
+          return;
+        }
         if (response.stopReason === "max_tokens") {
           // Provider adapters may surface usable-looking blocks even when the
           // turn stopped in the middle of a parallel tool batch. None is admitted.

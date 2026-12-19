@@ -12,6 +12,7 @@ import { groundSnapshotSummary } from "./snapshot-grounding.js";
 import { labelRecallSources, mergeRecallHints, parseRecallHints } from "./recall-hints.js";
 import { carrySkillCatalogThroughDegradedCompaction } from "./skill-catalog-window.js";
 import { renderToolResultText, shouldMaskToolResult } from "./observation-mask.js";
+import { buildSharedPrefixCompactionRequest, type SharedCompactionPrefix } from "./prefix-binding.js";
 import {
   estimateMessagesTokens,
   estimatePromptDensity,
@@ -72,6 +73,8 @@ export interface CodingCompactionPolicy extends WorkingBudgetConfig {
   pinnedUserMessageTokens?: number;
   /** Optional custom system prompt for the epoch compaction summarizer. */
   snapshotSystemPrompt?: string;
+  /** Attempt to reuse the main turn's prompt prefix for prompt-cache hits before falling back. Default true. */
+  sharedPrefix?: boolean;
   /** @deprecated Character thresholds are replaced by token budgets; ignored by the planner. */
   maxWindowChars?: number;
   /** @deprecated Ignored by the planner; the safe-boundary search decides what can be folded. */
@@ -123,6 +126,7 @@ export function resolveCompactionPolicy(policy: CodingCompactionPolicy = {}): Re
     summaryMaxTokens: Math.min(policy.summaryMaxTokens ?? DEFAULTS.summaryMaxTokens, context.outputReserve),
     summaryChunkRatio: policy.summaryChunkRatio ?? DEFAULTS.summaryChunkRatio,
     pinnedUserMessageTokens: policy.pinnedUserMessageTokens ?? DEFAULTS.pinnedUserMessageTokens,
+    sharedPrefix: policy.sharedPrefix ?? true,
     ...(policy.snapshotSystemPrompt?.trim() ? { snapshotSystemPrompt: policy.snapshotSystemPrompt.trim() } : {}),
     budget: context.budget,
   };
@@ -354,6 +358,8 @@ export interface RunEpochCompactionOptions {
   readonly fit?: CompactionFitOptions;
   readonly maskRetained?: boolean;
   readonly summaryTokenLimit?: number;
+  /** Main turn prefix for cache-reusing shared-prefix compaction. */
+  readonly sharedPrefix?: SharedCompactionPrefix;
 }
 
 export interface CompactionFitOptions {
@@ -385,6 +391,7 @@ interface EpochPreparation {
   profile: string;
   policy: ResolvedPolicy;
   summaryInputLimit: number;
+  sharedPrefix?: SharedCompactionPrefix;
 }
 
 export function prepareEpochCompaction(
@@ -412,7 +419,8 @@ export function prepareEpochCompaction(
     previousActorId: entries[snapshotIndex]?.actor_id, epoch: (state.compactionEpoch ?? 0) + 1, profile: state.modelProfile,
     tailStartEntryId: cutIndex === undefined ? null : (entries[cutIndex]?.entry_id ?? null),
     lastFoldedId: folded[folded.length - 1]!.entry_id,
-    pinnedUserMessages: mergePinnedUserMessages(previous?.pinnedUserMessages ?? [], folded, policy.pinnedUserMessageTokens) };
+    pinnedUserMessages: mergePinnedUserMessages(previous?.pinnedUserMessages ?? [], folded, policy.pinnedUserMessageTokens),
+    ...(options.sharedPrefix ? { sharedPrefix: options.sharedPrefix } : {}) };
 }
 
 export function estimateInstalledCompaction(
@@ -528,44 +536,79 @@ export async function generateEpochCompaction(
       }],
       maxTokens: policy.summaryMaxTokens,
     };
-    if (estimateRequestTokens(request) > summaryInputLimit) {
-      degradedReason = "snapshot input budget exceeded";
-      break;
-    }
-    try {
+    const invokeCandidate = async (candidate: ModelCompleteRequest, slotSuffix = "") => {
       const profileBinding = await modelBinding(rt, profile);
       const accessFingerprint = await modelAccessFingerprint(rt);
-      const slot = signal ? undefined : `compact:${epoch}:${profile}:${lastFoldedId}:${index}`;
+      const slot = signal ? undefined : `compact:${epoch}:${profile}:${lastFoldedId}:${index}${slotSuffix}`;
       const saved = slot ? findCompactionRequest(rt, slot) : undefined;
-      const prepared = saved
+      const preparedReq = saved
         ? { record: saved, request: resumeModelRequest(rt, saved, accessFingerprint, profileBinding) }
-        : await persistModelRequest(rt, request, {
+        : await persistModelRequest(rt, candidate, {
           profile, accessFingerprint, modelBinding: profileBinding, slot, stream: false,
           purpose: signal ? "staged_compaction" : "compaction",
           sourceEntries: folded.map(entry => entry.entry_id),
-          estimates: captureRequestContext(request, resolveContextBudget(), estimateRequestTokens(request),
-            request.maxTokens, () => false),
+          estimates: captureRequestContext(candidate, resolveContextBudget(), estimateRequestTokens(candidate),
+            candidate.maxTokens, () => false),
         });
-      requireModelRequestAccess(prepared.record, await modelAccessFingerprint(rt), await modelBinding(rt, prepared.record.profile));
-      staged?.admitted(prepared.record);
+      requireModelRequestAccess(preparedReq.record, await modelAccessFingerprint(rt), await modelBinding(rt, preparedReq.record.profile));
+      staged?.admitted(preparedReq.record);
       const { callId, response } = await invokeModel(
-        rt, prepared.record.profile, prepared.request, {
-          idempotencyKey: prepared.record.idempotencyKey,
+        rt, preparedReq.record.profile, preparedReq.request, {
+          idempotencyKey: preparedReq.record.idempotencyKey,
           requireReconciliation: true,
           ...(signal ? { signal, timeoutMs: 18_000, maxAttempts: 1 } : {}),
           stream: false,
           emitDeltas: false,
         },
       );
-      const entry = modelResponseEntry(prepared.record, callId, response);
+      const entry = modelResponseEntry(preparedReq.record, callId, response);
       if (staged) staged.responded(entry);
       else if (!rt.entries.some(item => item.kind === entry.kind &&
-        (item.data as { requestId?: string } | null)?.requestId === prepared.record.requestId)) {
+        (item.data as { requestId?: string } | null)?.requestId === preparedReq.record.requestId)) {
         await rt.commit({ appendEntries: [entry] });
       }
       const usage = response.usage;
       if (usage) onUsage?.((usage.inputTokens ?? 0) + (usage.cacheReadTokens ?? 0) +
         (usage.cacheWriteTokens ?? 0) + (usage.outputTokens ?? 0));
+      return response;
+    };
+
+    let response: Awaited<ReturnType<typeof invokeCandidate>> | undefined;
+    if (policy.sharedPrefix && prepared.sharedPrefix && chunks.length === 1) {
+      const controlPrompt = [
+        snapshotSystemPrompt,
+        "Do NOT call any tools. Produce only the structured snapshot summary text for the conversation above.",
+        buildSnapshotUserPrompt(summary, chunks[index]!, { index: 0, total: 1 }),
+      ].join("\n\n");
+      const sharedRequest = buildSharedPrefixCompactionRequest(
+        prepared.sharedPrefix,
+        controlPrompt,
+        policy.summaryMaxTokens,
+      );
+      if (estimateRequestTokens(sharedRequest) <= summaryInputLimit) {
+        try {
+          const sharedResponse = await invokeCandidate(sharedRequest, ":sp");
+          const sharedText = extractText(sharedResponse.content);
+          if (
+            sharedText &&
+            sharedResponse.stopReason !== "tool_use" &&
+            sharedResponse.stopReason !== "max_tokens"
+          ) {
+            response = sharedResponse;
+          }
+        } catch (err) {
+          if (isCancelledError(err)) throw err;
+          // Fall back to the isolated request below on any shared-prefix failure.
+        }
+      }
+    }
+
+    if (!response && estimateRequestTokens(request) > summaryInputLimit) {
+      degradedReason = "snapshot input budget exceeded";
+      break;
+    }
+    try {
+      response ??= await invokeCandidate(request);
       const text = extractText(response.content);
       if (!text || response.stopReason === "max_tokens" || response.stopReason === "tool_use") {
         degradedReason = !text ? "empty summary" : `incomplete summary (${response.stopReason})`;

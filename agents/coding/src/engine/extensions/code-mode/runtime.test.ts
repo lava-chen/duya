@@ -37,8 +37,9 @@ describe("Code Mode bridge/runtime", () => {
   it("applies hard ceilings and rejects invalid settings, including any nesting depth", async () => {
     const { host } = fixture();
     expect(resolveCodeModeLimits()).toEqual({
-      timeoutMs: 60_000, memoryLimitBytes: 64 * 1024 * 1024, maxToolCalls: 100,
-      maxConcurrentCalls: 8, maxScriptBytes: 32 * 1024, maxResultBytes: 32 * 1024, maxNestingDepth: 0,
+      timeoutMs: 60_000, maxComputeMs: 5_000, memoryLimitBytes: 64 * 1024 * 1024, maxToolCalls: 100,
+      maxConcurrentCalls: 8, maxScriptBytes: 32 * 1024, maxResultBytes: 32 * 1024,
+      maxRpcOutputBytes: 512 * 1024, maxNestingDepth: 0,
     });
     for (const key of Object.keys(DEFAULT_CODE_MODE_LIMITS) as Array<keyof typeof DEFAULT_CODE_MODE_LIMITS>) {
       expect(resolveCodeModeLimits({ [key]: Infinity })).toBeUndefined();
@@ -212,5 +213,31 @@ describe("Code Mode bridge/runtime", () => {
       "codemode.started", "codemode.invocation.requested", "codemode.invocation.completed", "codemode.completed",
     ]);
     expect(JSON.stringify({ result, records: records(), emitted: host.emit.mock.calls })).not.toContain("RAW INNER FIXTURE");
+  });
+
+  it("rejects oversized child tool output per-call so the script can catch and retry", async () => {
+    const { host, records } = fixture(async (_ref, args) => {
+      if ((args as { path?: string }).path === "/big") return done("x".repeat(4096));
+      return done("small-ok");
+    });
+    const result = await runCodeMode(
+      `let caught = "";
+       try { await ${scriptCall("builtin:read", "/big")}; }
+       catch (e) { caught = String(e?.message ?? e); }
+       const ok = await ${scriptCall("builtin:read", "/small")};
+       return { caught, ok };`,
+      host,
+      { maxRpcOutputBytes: 512 },
+    );
+    expect(result).toMatchObject({
+      ok: true,
+      completed_calls: 1,
+      value: {
+        caught: expect.stringContaining("TOOL_OUTPUT_TOO_LARGE"),
+        ok: "small-ok",
+      },
+    });
+    expect(records().some(row => row.kind === "codemode.invocation.completed" &&
+      (row.data as { code?: string }).code === "tool_output_too_large")).toBe(true);
   });
 });
