@@ -50,6 +50,7 @@ async function verify(t, {
   kernel = 'present',
   kernelArch,
   bridge = 'present',
+  providerWorker = 'present',
 } = {}) {
   const root = await mkdtemp(path.join(tmpdir(), 'duya-verify-package-'));
   t.after(() => rm(root, { recursive: true, force: true }));
@@ -82,6 +83,14 @@ async function verify(t, {
       await writeFile(packagedKernel, kernelBytes);
     }
     if (!isWin) await chmod(packagedKernel, kernel === 'non-executable' ? 0o644 : 0o755);
+  }
+  if (!isWin) {
+    const stage = path.join(root, 'dist-electron', 'posix-provider');
+    await mkdir(stage, { recursive: true });
+    await mkdir(path.join(resourcesDir, 'bin'), { recursive: true });
+    await writeFile(path.join(stage, 'provider-worker.cjs'), '/* bundled worker fixture */');
+    if (providerWorker !== 'missing') await writeFile(path.join(resourcesDir, 'bin', 'provider-worker.cjs'),
+      providerWorker === 'present' ? '/* bundled worker fixture */' : '/* stale bytes */');
   }
   if (isWin && (!kernelArch || kernelArch === arch)) {
     const staged = path.join(root, 'dist-electron', 'bin');
@@ -222,4 +231,13 @@ test('a relative resources override fails rather than falling back to another bu
   const result = spawnSync(process.execPath, [verifier, '--resources', 'resources', '--list'], { encoding: 'utf8' });
   assert.equal(result.status, 1);
   assert.match(result.stderr, /--resources must be an absolute path/);
+});
+
+
+test('rejects missing or stale native POSIX provider worker', async t => {
+  for (const state of ['missing', 'stale']) {
+    const result = await verify(t, { platform: 'darwin', providerWorker: state });
+    assert.notEqual(result.status, 0, result.log);
+    assert.match(result.log, /POSIX model provider worker/);
+  }
 });

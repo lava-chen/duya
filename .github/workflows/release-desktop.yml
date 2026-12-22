@@ -104,7 +104,8 @@ jobs:
           asset="duya-cli-$v-$QA_PLATFORM-$QA_ARCH.tar.gz"
           tar -czf "$output/$asset" -C "$output" duya-cli
           node scripts/check-release-version.mjs --phase artifact --component cli --platform "$QA_PLATFORM" --arch "$QA_ARCH" --version "$v" --artifact "$output/$asset"
-      - name: Pin and exercise exact staged macOS artifacts
+      - name: Pin exact staged macOS artifacts
+        id: mac_pin
         if: matrix.platform == 'darwin'
         run: |
           set -euo pipefail
@@ -121,9 +122,34 @@ jobs:
           args=(--dir "$stage" --commit "$GITHUB_SHA" --version "$version" --platform darwin --arch "$QA_ARCH" --client both)
           pinned=$(node scripts/release-receipt.mjs create "${args[@]}" | node -pe 'JSON.parse(require("node:fs").readFileSync(0,"utf8")).receiptSha256')
           echo "Mac artifact receipt SHA-256: $pinned" >> "$GITHUB_STEP_SUMMARY"
-          bash apps/desktop/scripts/check-macos-dmg.sh "$stage/$dmg" "$QA_ARCH" --coding-recovery
+          echo "pinned=$pinned" >> "$GITHUB_OUTPUT"
+
+      - name: Exercise mounted macOS Desktop
+        if: matrix.platform == 'darwin' && steps.mac_pin.outcome == 'success'
+        run: |
+          set -euo pipefail
+          version=$(node -p 'require("./apps/desktop/package.json").version')
+          stage="$RUNNER_TEMP/duya-macos-stage-$QA_ARCH"
+          bash apps/desktop/scripts/check-macos-dmg.sh "$stage/DUYA-$version-$QA_ARCH.dmg" "$QA_ARCH" --coding-recovery
+
+      - name: Exercise packaged macOS CLI independently
+        if: "!cancelled() && matrix.platform == 'darwin' && steps.mac_pin.outcome == 'success'"
+        run: |
+          set -euo pipefail
+          version=$(node -p 'require("./apps/desktop/package.json").version')
+          stage="$RUNNER_TEMP/duya-macos-stage-$QA_ARCH"
+          cli="duya-cli-$version-darwin-$QA_ARCH.tar.gz"
           python3 apps/cli/scripts/check-release.py "$stage/$cli" "$cli"
-          node scripts/release-receipt.mjs verify "${args[@]}" --receipt-sha256 "$pinned"
+
+      - name: Recheck candidate macOS bytes after both client tests
+        if: matrix.platform == 'darwin'
+        env:
+          PINNED_RECEIPT: ${{ steps.mac_pin.outputs.pinned }}
+        run: |
+          set -euo pipefail
+          version=$(node -p 'require("./apps/desktop/package.json").version')
+          stage="$RUNNER_TEMP/duya-macos-stage-$QA_ARCH"
+          node scripts/release-receipt.mjs verify --dir "$stage" --commit "$GITHUB_SHA" --version "$version"             --platform darwin --arch "$QA_ARCH" --client both --receipt-sha256 "$PINNED_RECEIPT"
 
       - name: Stage exact Linux installer and CLI bytes for native smoke
         if: matrix.platform == 'linux'

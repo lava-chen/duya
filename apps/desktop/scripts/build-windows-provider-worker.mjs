@@ -8,11 +8,11 @@ import { WINDOWS_DESKTOP_WORKER } from "../../../scripts/windows-provider-packag
 const APP_ROOT = path.resolve(fileURLToPath(new URL("..", import.meta.url)));
 const REPO_ROOT = path.resolve(APP_ROOT, "../..");
 
-export async function buildWindowsProviderWorker(outputDirectory) {
+export async function buildStandaloneProviderWorker(outputPath) {
   await build({
     absWorkingDir: REPO_ROOT,
     entryPoints: ["packages/client/src/host/provider-worker.ts"],
-    outfile: path.resolve(outputDirectory, WINDOWS_DESKTOP_WORKER),
+    outfile: path.resolve(outputPath),
     platform: "node",
     format: "cjs",
     target: "node22",
@@ -22,6 +22,10 @@ export async function buildWindowsProviderWorker(outputDirectory) {
     plugins: [workspacePublicSources(REPO_ROOT)],
     logOverride: { "empty-import-meta": "error" },
   });
+}
+
+export function buildWindowsProviderWorker(outputDirectory) {
+  return buildStandaloneProviderWorker(path.join(outputDirectory, WINDOWS_DESKTOP_WORKER));
 }
 
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {

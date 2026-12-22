@@ -74,6 +74,8 @@ export async function smokeInstalledCoding({ executable, root, platformLabel, pr
     await new Promise((ok, fail) => { model.once("error", fail); model.listen(0, "127.0.0.1", ok); });
     env.DUYA_MODEL_BASE_URL = `http://127.0.0.1:${model.address().port}/v1`;
     const page = await launch();
+    let rendererErrors = 0;
+    page.on("pageerror", () => { rendererErrors++; });
     // The native picker returns the disposable folder. No host or model path is mocked.
     await app.evaluate(({ dialog }, dir) => { dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [dir] }); }, workspace);
     await page.getByRole("button", { name: "New chat", exact: true }).click();
@@ -86,7 +88,24 @@ export async function smokeInstalledCoding({ executable, root, platformLabel, pr
     await page.getByRole("textbox", { name: "Message input" }).fill(prompt);
     await page.getByRole("button", { name: "Send", exact: true }).click();
     if (await trust.waitFor({ state: "visible", timeout: 2000 }).then(() => true, () => false)) await trust.click();
-    await expect(page.getByText(marker, { exact: true })).toBeVisible({ timeout: 45_000 });
+    try {
+      await expect(page.getByText(marker, { exact: true })).toBeVisible({ timeout: 45_000 });
+    } catch (error) {
+      // This is a disposable test: log only classifications, never raw journal or credentials.
+      const diagnostics = await Promise.race([
+        (async () => {
+          const [resources, actors] = await Promise.all([client.resources.list("/models/"), client.actors.list({ limit: 10 })]);
+          const coding = actors.actors.filter(row => row.metadata?.protocol === "duya.coding/v1");
+          const entries = await Promise.all(coding.map(actor => client.actors.entries({ actor_id: actor.id ?? actor.actor_id, after_seq: 0, limit: 30 })));
+          return { completeRoutes: resources.resources.filter(row => row.action === "complete").length,
+            codingActors: coding.length, journalKinds: entries.flatMap(row => row.entries.map(entry => entry.kind)) };
+        })().catch(() => ({ probe: "unavailable" })),
+        new Promise(resolve => { const timer = setTimeout(() => resolve({ probe: "timeout" }), 3000); timer.unref(); }),
+      ]);
+      console.error("Installed Coding evidence:", JSON.stringify({ ...diagnostics, rendererErrors,
+        fixtureRequests: calls.length, matchedFixtureRequests: calls.filter(row => row.matching).length }));
+      throw error;
+    }
 
     let actorId;
     const hasFirstTurn = async id => (await client.actors.entries({ actor_id: id, after_seq: 0, limit: 100 }))

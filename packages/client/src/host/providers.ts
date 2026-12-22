@@ -26,6 +26,8 @@ export interface EnsureModelProvidersOptions {
   prefix?: string;
   ephemeral?: boolean;
   fetchImpl?: typeof fetch;
+  /** Trusted packaged Host override. Generic CLI keeps the normal Node module worker. */
+  workerLaunch?: { readonly program: string; readonly entrypoint: string; readonly env: NodeJS.ProcessEnv };
 }
 
 export interface ModelProvidersHandle {
@@ -212,7 +214,7 @@ export async function ensureModelProviders(
   const rawPrefix = options.prefix ?? "/models/";
   const prefix = rawPrefix.endsWith("/") ? rawPrefix : `${rawPrefix}/`;
   const useLocal = Boolean(options.ephemeral || options.fetchImpl || options.runtime);
-  const workerPath = path.resolve(
+  const workerPath = options.workerLaunch?.entrypoint ?? path.resolve(
     path.dirname(fileURLToPath(import.meta.url)),
     "provider-worker.js",
   );
@@ -259,11 +261,15 @@ export async function ensureModelProviders(
     });
     stopLocal = () => server.close();
   } else {
-    const child = spawn(process.execPath, [workerPath], {
+    if (options.workerLaunch && (!path.isAbsolute(workerPath) || !fs.lstatSync(workerPath).isFile())) {
+      throw new Error("Packaged model Provider worker is not a regular file");
+    }
+    const child = spawn(options.workerLaunch?.program ?? process.execPath, [workerPath], {
       detached: true,
       stdio: "ignore",
       env: {
         ...process.env,
+        ...options.workerLaunch?.env,
         DUYA_PROVIDER_CONFIG_JSON: JSON.stringify({
           dataDir: options.dataDir,
           socketPath,
@@ -273,8 +279,13 @@ export async function ensureModelProviders(
         }),
       },
     });
+    const ready = waitForFile(socketPath);
+    const failed = new Promise<never>((_, reject) => {
+      child.once("error", error => reject(Object.assign(new Error("Model Provider process failed to start"), { cause: error })));
+      child.once("exit", () => reject(new Error("Model Provider process exited before readiness")));
+    });
     child.unref();
-    await waitForFile(socketPath);
+    await Promise.race([ready, failed]);
   }
 
   try {

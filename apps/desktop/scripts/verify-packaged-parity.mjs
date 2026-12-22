@@ -198,7 +198,23 @@ const CHECKS = {
     'Windows model provider runtime': [
       path.join(RESOURCES, 'bin', WINDOWS_RUNTIME_MANIFEST), false, undefined, checkWindowsProviderRuntime,
     ],
-  } : {}),
+  } : {
+    'POSIX model provider worker': [
+      path.join(RESOURCES, 'bin', 'provider-worker.cjs'), false, undefined, () => {
+        try {
+          const actual = path.join(RESOURCES, 'bin', 'provider-worker.cjs');
+          const staged = path.join(PROJECT_ROOT, 'dist-electron', 'posix-provider', 'provider-worker.cjs');
+          if (!fs.lstatSync(actual).isFile() || !fs.lstatSync(staged).isFile() ||
+              fs.statSync(actual).size === 0 || !fs.readFileSync(actual).equals(fs.readFileSync(staged))) {
+            throw new Error('packaged model provider worker does not match staged build');
+          }
+          return { status: 'OK' };
+        } catch (err) {
+          return { status: 'ERROR', detail: err.message };
+        }
+      },
+    ],
+  }),
 
   // app.asar payload
   'app.asar': [path.join(RESOURCES, 'app.asar'), false],

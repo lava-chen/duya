@@ -1,6 +1,6 @@
 import { copyFile, mkdir } from "node:fs/promises";
 import { build } from "esbuild";
-import { buildWindowsProviderWorker } from "./build-windows-provider-worker.mjs";
+import { buildStandaloneProviderWorker, buildWindowsProviderWorker } from "./build-windows-provider-worker.mjs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { workspacePublicSources } from "../../../scripts/workspace-public-sources.mjs";
@@ -35,6 +35,8 @@ await build({
 await build({ ...config, entryPoints: { preload: "src/preload/index.ts" } });
 if (process.platform === "win32") {
   await buildWindowsProviderWorker(path.join(outdir, "bin"));
+} else {
+  await buildStandaloneProviderWorker(path.join(outdir, "posix-provider", "provider-worker.cjs"));
 }
 
 await copyFile(path.resolve(appRoot, "../../agents/coding/dist/engine/isolated.bundle.gz"), path.join(outdir, "coding-isolated.gz"));

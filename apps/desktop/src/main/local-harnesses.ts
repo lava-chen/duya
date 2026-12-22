@@ -94,6 +94,9 @@ export function desktopLocalHarnesses(
     ]),
   ];
   const runtime = resolveDesktopNodeRuntime({ isPackaged, execPath, env });
+  const workerLaunch = isPackaged && resourcesPath && process.platform !== "win32"
+    ? { program: runtime.program, entrypoint: join(resourcesPath, "bin", "provider-worker.cjs"), env: runtime.env }
+    : undefined;
 
   const registeredTemplates = new Set<string>();
   let bootstrappedSocket: string | undefined;
@@ -178,7 +181,7 @@ export function desktopLocalHarnesses(
           const profiles = readProfiles(dataDir);
           if (profiles.length > 0) {
             // Non-ephemeral provider mounts over UDS so it survives client.close().
-            await mountProviders({ client, dataDir, profiles });
+            await mountProviders({ client, dataDir, profiles, ...(workerLaunch ? { workerLaunch } : {}) });
           }
         } catch {
           // Missing or unconfigured model profiles must not block local harness bootstrap.
