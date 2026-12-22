@@ -119,7 +119,9 @@ function assertChecksums(text, artifacts) {
   const values = new Map();
   const expected = new Map(artifacts.map(row => [row.name, row.sha256]));
   for (const line of text.trimEnd().split(/\r?\n/)) {
-    const match = /^([a-f0-9]{64}) [ *]([A-Za-z0-9][A-Za-z0-9.-]*)$/.exec(line);
+    // The basename parser permits the x86_64 separator; exact membership
+    // in the scoped receipt inventory still controls the accepted names.
+    const match = /^([a-f0-9]{64}) [ *]([A-Za-z0-9][A-Za-z0-9._-]*)$/.exec(line);
     require(match && expected.has(match[2]) && !values.has(match[2]), "Invalid or duplicate SHA256SUMS row");
     const [, digest, name] = match;
     require(digest === expected.get(name), "SHA256SUMS and receipt disagree: " + name);
@@ -167,9 +169,13 @@ function normalizeReceipt(document, s, legacy) {
   }
   require(Array.isArray(document.artifacts) && document.artifacts.length > 0 && document.artifacts.length <= 4,
     "Invalid release receipt inventory length");
+  // Use the same exact scoped allowlist as directory inventory, including the
+  // package tools' x86_64 spelling for Linux x64 RPM and AppImage.
+  const allowedNames = new Set(s.targets.flatMap(
+    target => acceptedAssetNames(target, s.platform, s.architecture, s.version)));
   return document.artifacts.map(item => {
     require(item && (legacy || exactKeys(item, ["client", "name", "sha256", "size"])) &&
-      typeof item.name === "string" && /^[A-Za-z0-9][A-Za-z0-9.-]*$/.test(item.name) &&
+      allowedNames.has(item.name) &&
       Number.isSafeInteger(item.size) && item.size > 0 && typeof item.sha256 === "string" &&
       item.sha256.length === 64 && sha256.test(item.sha256), "Invalid artifact receipt row");
     let client = item.client;

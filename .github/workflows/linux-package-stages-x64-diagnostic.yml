@@ -48,6 +48,7 @@ jobs:
           node apps/desktop/scripts/check-shell.mjs
           bash -n apps/desktop/scripts/check-linux-install.sh
           python3 -B apps/desktop/scripts/test-linux-smoke-stage.py -v
+          python3 -B scripts/verify_linux_release_test.py -v
 
       - name: Build exact-commit Desktop shell and native Kernel
         run: |
