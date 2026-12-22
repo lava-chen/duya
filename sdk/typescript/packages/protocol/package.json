@@ -34,7 +34,7 @@
     "./schema.json": "./schema.json"
   },
   "scripts": {
-    "build": "tsc --allowJs --module NodeNext --target ES2022 --outDir dist *.mjs && node --input-type=module -e \"import { readFileSync, writeFileSync } from 'node:fs'; writeFileSync('dist/schema.json', readFileSync('schema.json'))\"",
-    "typecheck": "tsc --noEmit --strict --module NodeNext --target ES2022 *.d.ts"
+    "build": "tsc --project tsconfig.build.json && node --input-type=module -e \"import { readFileSync, writeFileSync } from 'node:fs'; writeFileSync('dist/schema.json', readFileSync('schema.json'))\"",
+    "typecheck": "tsc --project tsconfig.json"
   }
 }

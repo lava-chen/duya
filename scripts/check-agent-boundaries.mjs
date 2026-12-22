@@ -91,6 +91,7 @@ const pythonDistributionMentions = new Map([
   ["sdk/python/README.md", /^(?:# duya\-sdk$|pip install duya\-sdk==0\.1\.0$|`duya\-sdk` uses only the Python standard library|\| `duya\-sdk` \| `duya\-kerneld` protocol \| Python \| Runtime dependencies \|$)/],
   ["CONTRIBUTING.md", /^- Python SDK: .*publishes `duya\-sdk` to PyPI/],
   ["docs/compatibility.md", /^(?:\| \*\*Beta\*\* \| .*`duya\-sdk` Python parity methods|\| `duya\-sdk` \(Python: `duya_harness_sdk`\) \| `0\.1\.0` \| `"1"` \|$|  - `python\/v<version>` .*`duya\-sdk` on PyPI|- Python SDK \(`duya\-sdk` \/ `duya_harness_sdk`\)$)/],
+  ["docs/release-history.md", /^\| PyPI \| `python\/v\*` \| \[`duya\-sdk`\]\(https:\/\/pypi\.org\/project\/duya\-sdk\/\) \|$/],
   ["kernel/docs/spec.md", /^- \*\*`sdk\/python\/`\*\*: Zero\-dependency Python SDK \(`duya\-sdk`, import$/],
   ["kernel/docs/harness-implementation-notes.md", /^- \*\*Python \(`duya_harness_sdk` \/ `duya\-sdk`\)\*\*:/],
   ["scripts/verify-packages-standalone.mjs", /^  run\(python, .*importlib\.metadata.*import duya_harness_sdk; print\('duya\-sdk', version\('duya\-sdk'\)/],

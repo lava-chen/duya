@@ -1,0 +1,9 @@
+{
+  "compilerOptions": {
+    "allowJs": true,
+    "module": "NodeNext",
+    "target": "ES2022",
+    "outDir": "dist"
+  },
+  "include": ["*.mjs"]
+}

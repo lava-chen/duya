@@ -51,6 +51,7 @@ jobs:
           node --test scripts/windows-pe.test.mjs apps/desktop/scripts/check-embedded-kernel.test.mjs apps/desktop/scripts/stage-kernel-binary.test.mjs apps/desktop/scripts/verify-packaged-parity.test.mjs
       - name: Build Desktop renderer and Electron main
         id: desktop
+        if: '!cancelled()'
         run: |
           node node_modules/electron/install.js
           npm run -w @duya/desktop build
