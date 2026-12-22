@@ -103,6 +103,37 @@ it("selects local workspace in the draft without spawning until the first messag
   expect(hub.getActive()?.actorId).toBe("new");
 });
 
+it("allows a normal first turn when optional workspace tooling is unavailable, without granting tool trust", async () => {
+  const send = vi.fn(async () => ({ seq: 1, actor_woken: true }));
+  const hub = fixtureSessionHub(actorId => ({ actorId, store: fixtureSessionStore(actorId, "duya.coding/v1"), send }), []);
+  const createSession = vi.fn(async (_input: CreateSessionInput) => ({ actor_id: "new" }));
+  const folder = "/workspace/no-codegraph";
+  const pluginService = vi.fn(async (op: string, _payload?: unknown) => op === "workspace-trust-status" ? "unavailable" : undefined);
+  const host = {
+    canCreateLocalSessions: true, theme: "dark", locale: "en", notify: vi.fn(), pluginService,
+    bridge: { chooseDirectory: async () => folder },
+    sessions: { withPresentation: () => ({ createSession, openSession: vi.fn() }), createHub: () => hub,
+      workspaceBinding: (cwd: string) => ({
+        environment: { kind: "local", id: "local:default" },
+        workspace: { roots: [{ path: cwd, mode: "read_write" }], cwd, alias: "/workspace" },
+        profile: "workspace",
+        overrides: { network: null, read_roots: [], write_roots: [], deny_read: [], env: null, caches: null, env_vars: {} },
+      }),
+    },
+  } as unknown as HostContext;
+  render(<codingUi.View host={host} />);
+  fireEvent.click(await screen.findByRole("button", { name: "Workspace", exact: true }));
+  fireEvent.click(await screen.findByRole("menuitem", { name: "Open folder…" }));
+  await waitFor(() => expect(pluginService).toHaveBeenCalledWith("workspace-trust-status", folder));
+  expect(screen.queryByRole("dialog", { name: "Trust this folder?" })).toBeNull();
+  fireEvent.change(screen.getByRole("textbox", { name: "Message input" }), { target: { value: "First prompt" } });
+  fireEvent.click(screen.getByRole("button", { name: "Send", exact: true }));
+  await waitFor(() => expect(send).toHaveBeenCalledOnce());
+  expect(createSession).toHaveBeenCalledOnce();
+  expect(pluginService.mock.calls.map(([op]) => op)).not.toContain("prepare-workspace-tools");
+  expect(pluginService.mock.calls.map(([op]) => op)).not.toContain("workspace-trust-decide");
+});
+
 it("binds all preset roots and variables only when sending the first prompt", async () => {
   const send = vi.fn(async () => ({ seq: 1, actor_woken: true }));
   const hub = fixtureSessionHub(actorId => ({ actorId, store: fixtureSessionStore(actorId, "duya.coding/v1"), send }), []);

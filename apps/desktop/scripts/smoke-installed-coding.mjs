@@ -83,7 +83,7 @@ export async function smokeInstalledCoding({ executable, root, platformLabel, pr
     begin("installed-launch");
     const page = await launch();
     pass();
-    begin("trust-persisted");
+    begin("workspace-tool-trust-policy");
     let rendererErrors = 0;
     page.on("pageerror", () => { rendererErrors++; });
     // The native picker returns the disposable folder. No host or model path is mocked.
@@ -92,20 +92,29 @@ export async function smokeInstalledCoding({ executable, root, platformLabel, pr
     await page.getByRole("button", { name: "Workspace", exact: true }).click();
     await page.getByRole("menuitem", { name: /Open folder/ }).click();
     await expect(page.getByRole("button", { name: "Workspace", exact: true })).toHaveText("workspace");
-    // Require a positive trust observation before sending, including when trust
-    // has already been resolved by the host. A hidden modal alone proves nothing.
+    // The real Host status is CodeGraph-specific. A clean profile without
+    // that tool returns unavailable and has nothing to authorize; never
+    // infer authorization from a missing dialog or a rejected IPC request.
     const trust = page.getByRole("dialog", { name: "Trust this folder?" });
-    const workspaceMenu = page.getByRole("button", { name: "Workspace", exact: true });
-    const revoke = page.getByRole("menuitem", { name: "Revoke folder trust", exact: true });
-    if (!await trust.isVisible()) await workspaceMenu.click();
-    await expect(trust.or(revoke).first()).toBeVisible({ timeout: 15_000 });
-    if (await trust.isVisible()) {
+    const status = async () => {
+      const value = await page.evaluate(
+        path => window.duyaHost.pluginService("builtin:duya-coding", "workspace-trust-status", path),
+        workspace,
+      ).catch(() => "bridge-error");
+      return ["ask", "trusted", "restricted", "unavailable", "bridge-error"].includes(value) ? value : "unknown";
+    };
+    const before = await status();
+    console.log(`Installed workspace tool status: ${before}`);
+    if (before === "ask") {
+      await expect(trust).toBeVisible();
       await trust.getByRole("button", { name: "Trust this folder", exact: true }).click();
+      await expect.poll(status).toBe("trusted");
       await expect(trust).toBeHidden();
-      if (!await revoke.isVisible()) await workspaceMenu.click();
+    } else if (before === "unavailable") {
+      await expect(trust).toBeHidden();
+    } else {
+      assert.equal(before, "trusted", "Unexpected Host-reported workspace-tool trust state");
     }
-    await expect(revoke).toBeVisible();
-    await page.keyboard.press("Escape");
     pass();
     const send = async (text, targetPage = page) => {
       await targetPage.getByRole("textbox", { name: "Message input" }).fill(text);
