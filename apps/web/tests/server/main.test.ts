@@ -111,3 +111,39 @@ it("serves only verified skill documents through the read-only preview route", a
     await rm(dir, { recursive: true, force: true });
   }
 });
+
+
+it("reads the official v4 catalog first and falls back only on 404", async () => {
+  const directory = await mkdtemp(join(tmpdir(), "duya-web-catalog-v4-"));
+  const catalog = { schemaVersion: 1, id: "duya-official", name: "Duya Official", plugins: [] };
+  const requested: string[] = [];
+  const realFetch = globalThis.fetch;
+  const savedFile = process.env.DUYA_MARKETPLACE_CATALOG_FILE;
+  delete process.env.DUYA_MARKETPLACE_CATALOG_FILE;
+  globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = String(input);
+    if (url.includes("raw.githubusercontent.com")) {
+      requested.push(url);
+      if (url.endsWith("marketplace-v4.json")) return new Response("missing", { status: 404 });
+      return Response.json(catalog);
+    }
+    return realFetch(input, init);
+  }) as typeof fetch;
+  const server = createWebServer(directory);
+  try {
+    await writeFile(join(directory, "index.html"), "<title>Duya</title>");
+    server.listen(0, "127.0.0.1");
+    await once(server, "listening");
+    const address = server.address();
+    if (!address || typeof address === "string") throw new Error("Server did not bind");
+    const result = await realFetch(`http://127.0.0.1:${address.port}/api/marketplace/catalog`);
+    expect(result.ok).toBe(true);
+    expect(await result.json()).toEqual(catalog);
+    expect(requested.map(url => url.split("/").pop())).toEqual(["marketplace-v4.json", "marketplace-v3.json"]);
+  } finally {
+    globalThis.fetch = realFetch;
+    if (savedFile !== undefined) process.env.DUYA_MARKETPLACE_CATALOG_FILE = savedFile;
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+    await rm(directory, { recursive: true, force: true });
+  }
+});
