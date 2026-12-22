@@ -36,6 +36,153 @@ export function normalizeBashReply(output: unknown): { ok: boolean; output: unkn
   return { ok: false, output: result, error: out.timed_out ? "command timed out" : `exit code ${String(out.exit_code ?? "unknown")}` };
 }
 
+export const MAX_BASH_WAIT_MS = 60_000;
+const DEFAULT_SOFT_YIELD_MS = 60_000;
+const INITIAL_POLL_MS = 250;
+const MAX_POLL_MS = 1_000;
+
+export type ManagedProcessStatus = "running" | "succeeded" | "failed" | "timed_out" | "cancelled";
+
+export type ManagedProcessSnapshot<TOutput = unknown> =
+  | { status: "running" }
+  | { status: Exclude<ManagedProcessStatus, "running">; output?: TOutput; error?: string };
+
+export interface ManagedProcessSpawnHandle {
+  jobId: string;
+  startedAt: number;
+}
+
+export interface ManagedForegroundBashOptions<TOutput = unknown> {
+  command: string;
+  spawn: (
+    command: string,
+    opts: { cwd?: string; timeoutMs?: number; signal?: AbortSignal },
+  ) => Promise<ManagedProcessSpawnHandle>;
+  poll: (jobId: string) => Promise<ManagedProcessSnapshot<TOutput>>;
+  stop: (jobId: string) => Promise<void>;
+  markDelivered: (jobId: string) => void | Promise<void>;
+  cwd?: string;
+  timeoutMs?: number;
+  softYieldMs?: number;
+  signal?: AbortSignal;
+  initialPollMs?: number;
+  maxPollMs?: number;
+  now?: () => number;
+  wait?: (ms: number, signal?: AbortSignal) => Promise<void>;
+}
+
+export type ManagedForegroundBashResult<TOutput = unknown> =
+  | {
+      ok: true;
+      autoPromoted: true;
+      jobId: string;
+      startedAt: number;
+      status: "running";
+    }
+  | {
+      ok: boolean;
+      autoPromoted: false;
+      jobId: string;
+      startedAt: number;
+      status: Exclude<ManagedProcessStatus, "running">;
+      output?: TOutput;
+      error?: string;
+    };
+
+async function defaultWait(ms: number, signal?: AbortSignal): Promise<void> {
+  await sleep(ms, undefined, signal ? { signal } : undefined);
+}
+
+/**
+ * Run a managed shell command in the foreground up to `softYieldMs`, promoting
+ * the still-running process in place without restarting it or resetting timers.
+ */
+export async function runManagedForegroundBash<TOutput = unknown>(
+  opts: ManagedForegroundBashOptions<TOutput>,
+): Promise<ManagedForegroundBashResult<TOutput>> {
+  const {
+    command,
+    spawn,
+    poll,
+    stop,
+    markDelivered,
+    cwd,
+    timeoutMs,
+    softYieldMs = DEFAULT_SOFT_YIELD_MS,
+    signal,
+    initialPollMs = INITIAL_POLL_MS,
+    maxPollMs = MAX_POLL_MS,
+    now = () => Date.now(),
+    wait = defaultWait,
+  } = opts;
+
+  signal?.throwIfAborted();
+  const handle = await spawn(command, {
+    ...(cwd !== undefined ? { cwd } : {}),
+    ...(timeoutMs !== undefined ? { timeoutMs } : {}),
+    ...(signal !== undefined ? { signal } : {}),
+  });
+
+  const abortAndCleanup = async (err: unknown): Promise<never> => {
+    try {
+      await stop(handle.jobId);
+    } finally {
+      // Suppress background completion reminders for cancelled foreground runs.
+      await markDelivered(handle.jobId);
+    }
+    throw err;
+  };
+
+  if (signal?.aborted) {
+    return abortAndCleanup(signal.reason);
+  }
+
+  const deadline = now() + softYieldMs;
+  let pollDelay = initialPollMs;
+
+  try {
+    while (true) {
+      signal?.throwIfAborted();
+      const snapshot = await poll(handle.jobId);
+      signal?.throwIfAborted();
+
+      if (snapshot.status !== "running") {
+        // Mark delivered before returning inline so no duplicate background reminder fires.
+        await markDelivered(handle.jobId);
+        return {
+          ok: snapshot.status === "succeeded",
+          autoPromoted: false,
+          jobId: handle.jobId,
+          startedAt: handle.startedAt,
+          status: snapshot.status,
+          ...(snapshot.output !== undefined ? { output: snapshot.output } : {}),
+          ...(snapshot.error !== undefined ? { error: snapshot.error } : {}),
+        };
+      }
+
+      const remaining = deadline - now();
+      if (remaining <= 0) {
+        return {
+          ok: true,
+          autoPromoted: true,
+          jobId: handle.jobId,
+          startedAt: handle.startedAt,
+          status: "running",
+        };
+      }
+
+      await wait(Math.min(pollDelay, remaining), signal);
+      pollDelay = Math.min(pollDelay * 2, maxPollMs);
+    }
+  } catch (err) {
+    if (signal?.aborted || isCancelledError(err)) {
+      const abortError = signal?.aborted && signal.reason !== undefined ? signal.reason : err;
+      return abortAndCleanup(abortError);
+    }
+    throw err;
+  }
+}
+
 export function createBashTool(defaultCwd = "/workspace"): ToolDefinition {
   return {
     capability: { kind: "process", mode: "shell" },
@@ -51,7 +198,7 @@ export function createBashTool(defaultCwd = "/workspace"): ToolDefinition {
           command: { type: "string", minLength: 1, description: "Command passed to /bin/sh -c" },
           cwd: { type: "string", description: "Absolute directory path in the authorized workspace (e.g. /workspace/src). Omit to use the session’s default working directory." },
           timeoutMs: { type: "integer", minimum: 1, maximum: 3_600_000, description: "Maximum execution time in ms (default 60000)" },
-          waitMs: { type: "integer", minimum: 0, maximum: 10_000, description: "Time to wait before yielding a managed job ID (default 1500 ms, 0–10000). Does not stop the process." },
+          waitMs: { type: "integer", minimum: 0, maximum: MAX_BASH_WAIT_MS, description: "Time to wait before yielding a managed job ID (default 1500 ms, 0–60000). Does not stop the process." },
           background: { type: "boolean", description: "Return a managed job ID immediately instead of waiting" },
         } satisfies Record<keyof CodingBashInput, { type: string; description: string; minimum?: number; maximum?: number; minLength?: number }>,
         required: ["command"] satisfies Array<keyof CodingBashInput>,
@@ -72,14 +219,15 @@ export function createBashTool(defaultCwd = "/workspace"): ToolDefinition {
         return { kind: "done", ok: false, output: null, error: "timeoutMs must be an integer from 1 to 3600000" };
       }
       if (input.waitMs !== undefined &&
-          (typeof input.waitMs !== "number" || !Number.isSafeInteger(input.waitMs) || input.waitMs < 0 || input.waitMs > 10000)) {
-        return { kind: "done", ok: false, output: null, error: "waitMs must be an integer from 0 to 10000" };
+          (typeof input.waitMs !== "number" || !Number.isSafeInteger(input.waitMs) || input.waitMs < 0 || input.waitMs > MAX_BASH_WAIT_MS)) {
+        return { kind: "done", ok: false, output: null, error: `waitMs must be an integer from 0 to ${MAX_BASH_WAIT_MS}` };
       }
       const args: Record<string, unknown> = {
         program: "/bin/sh",
         args: ["-c", command],
         cwd,
         timeout_ms: timeoutMs,
+        ...(input.waitMs !== undefined ? { wait_ms: input.waitMs } : {}),
         ...(background ? { background: true } : { detachable: true }),
       };
       let activeCallId: string | undefined;

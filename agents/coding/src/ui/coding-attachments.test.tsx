@@ -1,11 +1,11 @@
 /** @vitest-environment jsdom */
 import React, { useContext } from "react";
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 import { appendAttachments, AttachableSelection, CodingAttachmentDraftProvider, CodingAttachmentDrafts,
-  CodingAttachments, ConversationQuoteTarget, DraftAttachments, uploadCodingAttachments } from "./coding-attachments";
+  CodingAttachments, ConversationAttachments, ConversationQuoteTarget, DraftAttachments, uploadCodingAttachments } from "./coding-attachments";
 
-afterEach(cleanup);
+afterEach(() => { cleanup(); vi.restoreAllMocks(); });
 
 it("retains a source tag and uploads a snapshot without putting bytes in the message", async () => {
   const file = new File(["abc"], "notes.txt", { type: "text/plain" });
@@ -99,4 +99,36 @@ it("adds only the selected excerpt to the current branch draft and lets the user
   fireEvent.click(screen.getByRole("button", { name: "Delete this quote" }));
   expect(screen.queryByRole("button", { name: "1 quote" })).toBeNull();
   expect(put).not.toHaveBeenCalled();
+});
+
+it("shows a hover preview for conversation image attachments and hides it when the dialog opens", async () => {
+  vi.spyOn(document.documentElement, "clientWidth", "get").mockReturnValue(1024);
+  vi.spyOn(document.documentElement, "clientHeight", "get").mockReturnValue(768);
+  vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockReturnValue(new DOMRect(40, 200, 40, 40));
+  if (!HTMLDialogElement.prototype.showModal) {
+    HTMLDialogElement.prototype.showModal = function () { this.setAttribute("open", ""); };
+    HTMLDialogElement.prototype.close = function () { this.removeAttribute("open"); };
+  }
+  const base64 = "iVBORw0KGgoAAAANSUhEUgAAAAIAAAADCAIAAAA2iEnWAAAAFElEQVR4nGNk0PjAwMDAxMDAgKAAFCwBHofLL1MAAAAASUVORK5CYII=";
+  const bytes = atob(base64).length;
+  const id = "c".repeat(64);
+  const get = vi.fn(async () => ({ id, mimeType: "image/png", bytes, base64 }));
+  render(
+    <div data-duya-shell>
+      <CodingAttachments.Provider value={{ put: vi.fn(), get }}>
+        <ConversationAttachments actorId="actor" hasText={false} attachments={[{
+          type: "blob_ref", uri: "duya-attachment:" + id, sha256: id, name: "diagram.png", mimeType: "image/png", bytes,
+        }]} />
+      </CodingAttachments.Provider>
+    </div>,
+  );
+  const tile = screen.getByRole("button", { name: "Preview diagram.png" });
+  await waitFor(() => expect(tile.querySelector("img")).not.toBeNull());
+  fireEvent.focus(tile);
+  const tip = await screen.findByRole("tooltip");
+  expect(within(tip).getByText("diagram.png")).toBeTruthy();
+  expect(within(tip).getByRole("img", { name: "diagram.png" })).toBeTruthy();
+  fireEvent.click(tile);
+  expect(await screen.findByRole("dialog", { name: "diagram.png" })).toBeTruthy();
+  await waitFor(() => expect(screen.queryByRole("tooltip")).toBeNull());
 });

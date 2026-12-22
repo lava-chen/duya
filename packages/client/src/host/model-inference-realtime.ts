@@ -1,11 +1,10 @@
 import { performance } from "node:perf_hooks";
-import type { ModelProfile, ModelRuntime } from "@duya/ai";
+import { builtinInferenceEndpoint, type ModelProfile, type ModelRuntime } from "@duya/ai";
 import {
   awaitLease, Decision, Realtime, type CapabilityRegistry, type DecisionRequest, type DecisionResult,
   type InferenceOptions, type LeaseGuard, type ProviderRoute, type RealtimeInferenceSession, type UsageMeasurement,
 } from "@duya/ai/inference";
 import {
-  GEMINI_LIVE_WEBSOCKET_ENDPOINT, OPENAI_REALTIME_WEBSOCKET_ENDPOINT,
   type RealtimeEvent, type RealtimeInput, type RealtimeOpenOptions, type RealtimeSession,
   type RealtimeToolDeclaration, type RealtimeToolResponse, type RealtimeUsageObservation,
 } from "@duya/ai/realtime";
@@ -24,17 +23,8 @@ type RealtimeRequest = Omit<RealtimeOpenOptions, "modelId" | "signal">;
 type FirstPartyIdentity = Pick<ModelProfile, "providerId" | "modelId">;
 
 export function firstPartyInferenceEndpoint(capabilityId: ProviderRoute["capabilityId"], model: FirstPartyIdentity): string {
-  // Reviewed HTTPS equivalent of the fixed WSS path (authentication and routing
-  // query parameters remain private to the adapter). Not the chat-completions base URL.
-  if (capabilityId === Realtime.id && model.providerId === "google" && model.modelId === "gemini-4-live") {
-    return GEMINI_LIVE_WEBSOCKET_ENDPOINT.replace(/^wss:/, "https:");
-  }
-  if (capabilityId === Realtime.id && model.providerId === "openai" && model.modelId === "gpt-realtime-2.1") {
-    return OPENAI_REALTIME_WEBSOCKET_ENDPOINT.replace(/^wss:/, "https:");
-  }
-  if (capabilityId === Decision.id && model.providerId === "openai" && model.modelId === "gpt-6-luna") {
-    return "https://api.openai.com/v1/decisions";
-  }
+  const endpoint = builtinInferenceEndpoint(capabilityId, model);
+  if (endpoint) return endpoint;
   throw new Error("Unsupported first-party model inference route");
 }
 

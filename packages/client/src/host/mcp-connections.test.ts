@@ -257,6 +257,13 @@ it.each(["legacy", "modern", "repository"])("checks %s accounts with a real read
     expect(await host.list()).not.toHaveProperty("sealedToken");
     if (observation) {
       expect(await lookupTool(work!.id, "read_item")).toBeDefined();
+      if (expanded) {
+        const paths = await host.toolResources();
+        expect(paths).toContain((await lookupTool(work!.id, "read_item"))!.resource);
+        expect(paths).toContain((await lookupTool(personal!.id, "read_item"))!.resource);
+        expect(paths.every(path => /^\/ext\/mcp\/duya-connection-[a-f0-9]{24}\/tools\/[^/]+\/[a-f0-9]{64}$/.test(path))).toBe(true);
+        expect((await lookupTool(work!.id, "read_item"))?.description).toMatch(/^\[App: Fixture provider\] /);
+      }
       expect(await lookupTool(personal!.id, "read_item")).toBeDefined();
       expect((await observation.resources.list("/ext/mcp/")).resources.some(row => row.resource.endsWith("/unapproved"))).toBe(false);
       await registerFixture();

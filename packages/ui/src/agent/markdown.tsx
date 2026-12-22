@@ -1,7 +1,7 @@
 import { CodeBlock } from "./blocks";
 import { Check, Copy, WrapText } from "lucide-react";
 import { common, createLowlight } from "lowlight";
-import React, { useCallback, useMemo, useRef, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import ReactMarkdown, { defaultUrlTransform, type Components } from "react-markdown";
 import rehypeKatex from "rehype-katex";
 import remarkCjkFriendly from "remark-cjk-friendly/parseOnly";
@@ -133,6 +133,55 @@ function MarkdownCodeBlock({ code, lang }: { code: string; lang: string }) {
   );
 }
 
+function MarkdownImage({ src, alt, ...props }: React.ImgHTMLAttributes<HTMLImageElement>) {
+  const [menu, setMenu] = useState<{ x: number; y: number }>();
+  const close = useCallback(() => setMenu(undefined), []);
+  useEffect(() => {
+    if (!menu) return;
+    const onPointerDown = () => close();
+    const onKeyDown = (event: KeyboardEvent) => { if (event.key === "Escape") close(); };
+    window.addEventListener("pointerdown", onPointerDown);
+    window.addEventListener("keydown", onKeyDown);
+    return () => {
+      window.removeEventListener("pointerdown", onPointerDown);
+      window.removeEventListener("keydown", onKeyDown);
+    };
+  }, [menu, close]);
+
+  async function copyImage() {
+    if (!src) return;
+    try {
+      const response = await fetch(src);
+      if (!response.ok) throw new Error("Image request failed");
+      const blob = await response.blob();
+      await navigator.clipboard.write([new ClipboardItem({ [blob.type]: blob })]);
+    } catch {
+      // Keep the browser context menu available when clipboard access is denied.
+    } finally { close(); }
+  }
+
+  function saveImage() {
+    if (!src) return;
+    const link = document.createElement("a");
+    link.href = src;
+    link.download = src.split("/").at(-1)?.split(/[?#]/)[0] || "image";
+    link.rel = "noopener";
+    link.click();
+    close();
+  }
+
+  return <>
+    <img {...props} alt={alt} src={src} onContextMenu={event => {
+      event.preventDefault();
+      setMenu({ x: Math.min(event.clientX, window.innerWidth - 170), y: Math.min(event.clientY, window.innerHeight - 100) });
+    }} />
+    {menu && <div className="duya-image-context-menu" role="menu" style={{ left: menu.x, top: menu.y }} onPointerDown={event => event.stopPropagation()}>
+      <button type="button" role="menuitem" onClick={() => void copyImage()}>Copy image</button>
+      <button type="button" role="menuitem" onClick={saveImage}>Save image</button>
+    </div>}
+  </>;
+}
+
 const MarkdownBlock = React.memo(function MarkdownBlock({
   source,
   inert,
@@ -166,7 +215,7 @@ const MarkdownBlock = React.memo(function MarkdownBlock({
       img({ alt, src, node: _node, ...props }) {
         if (inert) return <span>{alt || "[Image]"}</span>;
         if (typeof src === "string" && src.startsWith("artifact:")) return renderArtifact?.(src, alt ?? "", true) ?? <span>{alt || "[Image]"}</span>;
-        return src ? <img {...props} alt={alt} src={src} /> : <span>{alt || "[Image]"}</span>;
+        return src ? <MarkdownImage {...props} alt={alt} src={src} /> : <span>{alt || "[Image]"}</span>;
       },
       p({ node, children }) {
         if (!inert && renderArtifact && node) {

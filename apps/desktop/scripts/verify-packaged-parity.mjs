@@ -15,6 +15,7 @@
  */
 
 import fs from 'fs';
+import { requireWindowsExecutableArch } from '../../../scripts/windows-pe.mjs';
 import path from 'path';
 import os from 'os';
 import { execFileSync } from 'node:child_process';
@@ -69,13 +70,13 @@ function getReleaseDir() {
   const base = path.join(PROJECT_ROOT, 'release');
 
   if (platform === 'win32' || platform === 'win') {
-    return path.join(base, 'win-unpacked');
+    return path.join(base, targetArch === 'arm64' ? 'win-arm64-unpacked' : 'win-unpacked');
   }
   if (platform === 'darwin' || platform === 'mac') {
     const outputDir = targetArch === 'arm64' ? 'mac-arm64' : 'mac';
     return path.join(base, outputDir, 'DUYA.app', 'Contents');
   }
-  return path.join(base, 'linux-unpacked');
+  return path.join(base, targetArch === 'arm64' ? 'linux-arm64-unpacked' : 'linux-unpacked');
 }
 
 function getResourcesPath() {
@@ -99,6 +100,44 @@ const payload = [
   'dist-electron/coding-isolated.gz',
   'dist-electron/reflect-worker.mjs',
 ];
+
+const isWindows = platform === 'win' || platform === 'win32';
+const kernelBinaryName = isWindows ? 'duya-kerneld.exe' : 'duya-kerneld';
+const kernelBinaryPath = path.join(RESOURCES, 'bin', kernelBinaryName);
+const stagedKernelBinaryPath = path.join(PROJECT_ROOT, 'dist-electron', 'bin', kernelBinaryName);
+const kernelBinaryLabel = `Kernel binary (bin/${kernelBinaryName})`;
+
+function checkKernelBinary(filePath, stagedPath) {
+  if (!fs.existsSync(filePath)) {
+    return { status: 'MISSING', detail: 'not found' };
+  }
+  try {
+    const stat = fs.statSync(filePath);
+    if (!stat.isFile()) {
+      return { status: 'WRONG_TYPE', detail: 'expected file, got directory' };
+    }
+    if (stat.size === 0) {
+      return { status: 'ERROR', detail: 'empty file' };
+    }
+    if (isWindows) requireWindowsExecutableArch(filePath, targetArch);
+    if (!isWindows && (stat.mode & 0o111) === 0) {
+      return { status: 'ERROR', detail: 'binary is not executable' };
+    }
+    // Verify byte-for-byte parity when a staged binary is present so stale
+    // binaries left inside release/ cannot pass verification silently.
+    if (fs.existsSync(stagedPath)) {
+      const packagedBytes = fs.readFileSync(filePath);
+      const stagedBytes = fs.readFileSync(stagedPath);
+      if (!packagedBytes.equals(stagedBytes)) {
+        return { status: 'ERROR', detail: 'does not match staged build' };
+      }
+    }
+    const sizeKB = (stat.size / 1024).toFixed(1);
+    return { status: 'OK', detail: `${sizeKB} KB` };
+  } catch (err) {
+    return { status: 'ERROR', detail: `check failed: ${err.message}` };
+  }
+}
 
 function checkPayload(archive, entry) {
   try {
@@ -125,6 +164,7 @@ function checkPayload(archive, entry) {
 const CHECKS = {
   'Release directory': [getReleaseDir(), true],
   'Resources directory': [RESOURCES, true],
+  [kernelBinaryLabel]: [kernelBinaryPath, false, undefined, () => checkKernelBinary(kernelBinaryPath, stagedKernelBinaryPath)],
 
   // app.asar payload
   'app.asar': [path.join(RESOURCES, 'app.asar'), false],
@@ -182,11 +222,11 @@ if (!listOnly && !fs.existsSync(RESOURCES)) {
 
 let currentCategory = '';
 
-for (const [label, [filePath, isDir, entry]] of Object.entries(CHECKS)) {
+for (const [label, [filePath, isDir, entry, customCheck]] of Object.entries(CHECKS)) {
   totalChecks++;
 
   // Extract category for grouping
-  const parent = label.includes('/') ? label.split('/')[0] : 'root';
+  const parent = label.startsWith('app.asar/') ? 'app.asar' : 'root';
 
   if (currentCategory !== parent) {
     currentCategory = parent;
@@ -199,7 +239,9 @@ for (const [label, [filePath, isDir, entry]] of Object.entries(CHECKS)) {
     continue;
   }
 
-  const result = entry ? checkPayload(filePath, entry) : checkExists(filePath, isDir);
+  const result = customCheck
+    ? customCheck()
+    : entry ? checkPayload(filePath, entry) : checkExists(filePath, isDir);
   results.push({ label, ...result });
 
   const icon = result.status === 'OK' ? '✓' : result.status === 'MISSING' ? '✗' : '⚠';
@@ -223,6 +265,11 @@ for (const [label, [filePath, isDir, entry]] of Object.entries(CHECKS)) {
 if (!listOnly && (platform === 'darwin' || platform === 'mac')) {
   console.log('\n  ▸ Native module architecture');
   const nativeModules = [
+    {
+      name: kernelBinaryName,
+      path: kernelBinaryPath,
+      critical: true,
+    },
     {
       name: 'better-sqlite3',
       path: path.join(RESOURCES, 'better-sqlite3', 'build', 'Release', 'better_sqlite3.node'),

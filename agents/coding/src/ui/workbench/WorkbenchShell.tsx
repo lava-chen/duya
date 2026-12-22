@@ -31,6 +31,7 @@ import { CommandPalette, type PaletteItem } from "./command-palette";
 import { BACKGROUND_TASKS_PANEL } from "../extensions/panel-ids";
 import { inboxItems, processJobId } from "./runtime/inbox-items";
 import { jobRequest, requestJobAction } from "./runtime/process-job-actions";
+import { isSessionRunning } from "../../presentation/index.js";
 import { WorkbenchStore } from "./workbench-store";
 
 class PanelCardErrorBoundary extends Component<
@@ -84,6 +85,8 @@ export function WorkbenchShell(props: WorkbenchShellProps) {
     markdown,
     onSelectSession,
     onCreateSession,
+    onSend,
+    onSteer,
     onToggleRawMode,
     onChooseWorkspace,
     hostActions,
@@ -104,13 +107,13 @@ export function WorkbenchShell(props: WorkbenchShellProps) {
   const drawerId = useId();
   const shellBody = useRef<HTMLDivElement>(null);
   const stageRoot = useRef<HTMLElement>(null);
-  function focusPending(key: string) {
+  const focusPending = useCallback((key: string) => {
     const target = Array.from(stageRoot.current?.querySelectorAll<HTMLElement>("[data-duya-pending-target]") ?? [])
       .find(node => node.dataset.duyaPendingTarget === key);
     if (!target) return;
     target.focus({ preventScroll: true });
     target.scrollIntoView?.({ block: "nearest" });
-  }
+  }, []);
   const clampDrawer = (width: number) => setDrawerWidth(Math.min(900, Math.max(240, Math.round(width))));
   const [shortcutNotice, setShortcutNotice] = useState<{ actorId: string; text: string; error?: boolean }>();
   const shortcutScope = useRef(processJobSession);
@@ -188,6 +191,7 @@ export function WorkbenchShell(props: WorkbenchShellProps) {
       closePanel: () => store.closeDrawer(),
       selectSession: onSelectSession,
       createSession: onCreateSession,
+      sendMessage: onSend || onSteer ? (text: string) => (projection && isSessionRunning(projection) && onSteer ? onSteer(text) : onSend?.(text)) : undefined,
       toggleRawMode: onToggleRawMode,
       chooseWorkspace: onChooseWorkspace,
     }),
@@ -203,6 +207,8 @@ export function WorkbenchShell(props: WorkbenchShellProps) {
       store,
       onSelectSession,
       onCreateSession,
+      onSend,
+      onSteer,
       onToggleRawMode,
       onChooseWorkspace,
       locale,
@@ -283,6 +289,40 @@ export function WorkbenchShell(props: WorkbenchShellProps) {
   const panelPages = registry.getPanelPages();
   const commands = registry.getCommands();
   const hasInbox = panelPages.some(page => page.id === BACKGROUND_TASKS_PANEL);
+  const hasFilesPanel = panelPages.some(page => page.id === "builtin.files");
+  const hasCodeReviewPanel = panelPages.some(page => page.id === "builtin.code-review");
+  const hasReadSession = Boolean(readSession);
+  const hasRunAgentCommand = Boolean(props.onRunAgentCommand);
+  const runAgentCommandRef = useRef(props.onRunAgentCommand);
+  runAgentCommandRef.current = props.onRunAgentCommand;
+  // Stabilize SessionRail callbacks through refs so streaming projection updates do not defeat React.memo.
+  const handleRunAgentCommand = useCallback(
+    (name: string, argument: string) => {
+      const run = runAgentCommandRef.current;
+      return run ? run(name, argument) : Promise.resolve();
+    },
+    [],
+  );
+  const openChildAction = useCallback((actorId: string) => {
+    ctxRef.current.openPanel(BACKGROUND_TASKS_PANEL, undefined, { actorId });
+  }, []);
+  const openJobAction = useCallback((jobId?: string) => {
+    ctxRef.current.openPanel(BACKGROUND_TASKS_PANEL, undefined, jobId ? { jobId } : undefined);
+  }, []);
+  const openWorkspaceFilesAction = useCallback(() => {
+    ctxRef.current.openPanel("builtin.files");
+  }, []);
+  const openFile = useCallback((path: string) => {
+    ctxRef.current.openPanel("builtin.files", undefined, { path });
+  }, []);
+  const openChangesAction = useCallback(() => {
+    ctxRef.current.openPanel("builtin.code-review");
+  }, []);
+  const railOnRun = hasRunAgentCommand ? handleRunAgentCommand : undefined;
+  const openChild = hasInbox && hasReadSession ? openChildAction : undefined;
+  const openJob = hasInbox ? openJobAction : undefined;
+  const openWorkspaceFiles = hasFilesPanel ? openWorkspaceFilesAction : undefined;
+  const openChanges = hasCodeReviewPanel ? openChangesAction : undefined;
   const railPageIds = new Set(railActions.map((action) => action.pageId).filter(Boolean));
   const railVisible = !props.newChat && state.railOpen && (hostedToolbar ? Boolean(projection) : railActions.length > 0);
   const overviewVisible = hostedToolbar && railVisible && !state.drawer;
@@ -555,12 +595,12 @@ export function WorkbenchShell(props: WorkbenchShellProps) {
             ) : overviewVisible && projection ? (
               <div className={styles.drawerBody}>
                 <SessionRail key={projection.actorId} projection={projection} workspace={workspace} branch={branch}
-                  locale={locale} onRun={props.onRunAgentCommand} focusPending={focusPending} canFocusApproval={Boolean(props.permissionSession)} processJobSession={processJobSession}
-                  openChild={hasInbox && readSession ? actorId => workbenchCtx.openPanel(BACKGROUND_TASKS_PANEL, undefined, { actorId }) : undefined}
-                  openJob={hasInbox ? jobId => workbenchCtx.openPanel(BACKGROUND_TASKS_PANEL, undefined, jobId ? { jobId } : undefined) : undefined}
-                  openWorkspaceFiles={panelPages.some(page => page.id === "builtin.files") ? () => workbenchCtx.openPanel("builtin.files") : undefined}
-                  openFile={path => workbenchCtx.openPanel("builtin.files", undefined, { path })}
-                  openChanges={panelPages.some(page => page.id === "builtin.code-review") ? () => workbenchCtx.openPanel("builtin.code-review") : undefined} />
+                  locale={locale} onRun={railOnRun} focusPending={focusPending} canFocusApproval={Boolean(props.permissionSession)} processJobSession={processJobSession}
+                  openChild={openChild}
+                  openJob={openJob}
+                  openWorkspaceFiles={openWorkspaceFiles}
+                  openFile={openFile}
+                  openChanges={openChanges} />
               </div>
             ) : (
               <>

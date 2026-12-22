@@ -63,7 +63,7 @@ export interface McpHarnessExtension<
   readonly hybrid: boolean;
   prepareWindow(anchor: string | null, previous?: McpDisclosureWindow): McpDisclosureWindow | undefined;
   catalogNotice(): string | undefined;
-  refresh(grants?: readonly CapabilityGrant[]): Promise<void>;
+  refresh(grants?: readonly CapabilityGrant[], disabled?: readonly string[]): Promise<void>;
 }
 
 function buildMcpToolDefinition(
@@ -327,6 +327,7 @@ interface DiscoveredMcpToolEntry {
   readonly tool: ToolDefinition;
   readonly resource: string;
   readonly binding?: string;
+  readonly signature: string;
 }
 
 interface InternalMcpDiscovery {
@@ -336,11 +337,17 @@ interface InternalMcpDiscovery {
   readonly servers: McpDiscoveredServerSummary[];
 }
 
+interface DiscoveryMemo {
+  key: string;
+  discovery: InternalMcpDiscovery;
+}
+
 async function discoverMcpInternal(
   resources: ResourceDiscoveryClient,
   options: DiscoverMcpOptions = {},
   requireDiscovery = false,
   grants?: readonly CapabilityGrant[],
+  memo?: { current: DiscoveryMemo | undefined },
 ): Promise<InternalMcpDiscovery> {
   const prefix = options.prefix ?? MCP_KERNEL_ROOT_PREFIX;
   const allowSet = options.allowServers ? new Set(options.allowServers) : null;
@@ -352,6 +359,15 @@ async function discoverMcpInternal(
   } catch (error) {
     if (isCancelledError(error) || requireDiscovery) throw error;
     return { toolEntries: [], metaTools: [], tools: [], servers: [] };
+  }
+
+  // Reuse built tool entries and precomputed signatures when raw grants, exclusions, and descriptors are unchanged.
+  let memoKey: string | undefined;
+  if (memo) {
+    memoKey = JSON.stringify([grants ?? null, options.excludeServers ?? null, descriptors]);
+    if (memo.current?.key === memoKey) {
+      return memo.current.discovery;
+    }
   }
 
   const rawEntries: Array<{ serverId: string; toolName: string; desc: ResourceDescriptor }> = [];
@@ -391,12 +407,14 @@ async function discoverMcpInternal(
     const schema = sanitizeToolInputSchema(entry.desc.args_schema);
     const value = schema[MCP_BINDING_SCHEMA_KEY];
     const binding = typeof value === "string" && /^[a-f0-9]{64}$/.test(value) ? value : undefined;
+    const tool = buildMcpToolDefinition(llmName, entry.desc, binding);
     return {
       serverId: entry.serverId,
       toolName: entry.toolName,
       resource: entry.desc.resource,
       binding,
-      tool: buildMcpToolDefinition(llmName, entry.desc, binding),
+      tool,
+      signature: definitionSignature(tool),
     };
   });
 
@@ -425,7 +443,11 @@ async function discoverMcpInternal(
       hasPrompts: promptListServers.has(serverId) || promptGetServers.has(serverId),
     }));
 
-  return { toolEntries, metaTools, tools, servers };
+  const discovery: InternalMcpDiscovery = { toolEntries, metaTools, tools, servers };
+  if (memo && memoKey !== undefined) {
+    memo.current = { key: memoKey, discovery };
+  }
+  return discovery;
 }
 
 /**
@@ -467,6 +489,25 @@ const definitionSignature = (tool: ToolDefinition) =>
   createHash("sha256").update(JSON.stringify(tool.definition)).digest("hex");
 const emptyDiscovery = (): InternalMcpDiscovery => ({ toolEntries: [], metaTools: [], tools: [], servers: [] });
 
+function awaitWithSignal<T>(promise: Promise<T>, signal?: AbortSignal): Promise<T> {
+  if (!signal) return promise;
+  signal.throwIfAborted();
+  return new Promise<T>((resolve, reject) => {
+    const onAbort = () => reject(signal.reason ?? new DOMException("Aborted", "AbortError"));
+    signal.addEventListener("abort", onAbort, { once: true });
+    promise.then(
+      (value) => {
+        signal.removeEventListener("abort", onAbort);
+        resolve(value);
+      },
+      (err) => {
+        signal.removeEventListener("abort", onAbort);
+        reject(err);
+      },
+    );
+  });
+}
+
 const invalid = (error: string): ToolExecOutcome => ({ kind: "done", ok: false, output: null, error });
 
 type AjvDialect = "draft7" | "draft2019" | "draft2020";
@@ -502,9 +543,15 @@ export async function createMcpExtension<
   resources: ResourceDiscoveryClient,
   options: McpExtensionOptions = {},
 ): Promise<McpHarnessExtension<TControl>> {
+  const discoveryMemo: { current: DiscoveryMemo | undefined } = { current: undefined };
   let current = options.deferInitialDiscovery
     ? emptyDiscovery()
-    : await discoverMcpInternal(resources, options);
+    : await discoverMcpInternal(resources, options, false, undefined, discoveryMemo);
+  function appName(id: string, description?: string) {
+    return /^duya-connection-[a-f0-9]{24}$/.test(id) ? /^\[App: ([\p{L}\p{N} ._-]{1,64})\] /u.exec(description ?? "")?.[1] : undefined;
+  }
+  let disabledServers: readonly string[] = [];
+  let disabledVersion = 0;
   let grantSnapshot: readonly CapabilityGrant[] | undefined;
   let discoveryReady = false;
   const hybrid = options.disclosure === "hybrid";
@@ -512,11 +559,17 @@ export async function createMcpExtension<
   let inlineResources = new Set<string>();
   const issued = new Map<string, { resource: string; binding: string; signature: string }>();
   const compiledValidators = new Map<string, { validator: AjvLike; validate: ValidateFunction }>();
+  const inflightLookups = new WeakMap<
+    object,
+    { version: number; promise: Promise<InternalMcpDiscovery | null> }
+  >();
 
   async function refresh(grants = grantSnapshot, publish = true): Promise<InternalMcpDiscovery | null> {
     // Do not route using old grants, even if discovery is temporarily unavailable.
     try {
-      const next = await discoverMcpInternal(resources, options, true, grants);
+      const next = await discoverMcpInternal(resources, {
+        ...options, excludeServers: [...(options.excludeServers ?? []), ...disabledServers],
+      }, true, grants, discoveryMemo);
       if (publish) {
         current = next;
         discoveryReady = true;
@@ -525,6 +578,7 @@ export async function createMcpExtension<
     } catch (error) {
       if (isCancelledError(error)) throw error;
       if (publish) {
+        discoveryMemo.current = undefined;
         current = emptyDiscovery();
         discoveryReady = false;
       }
@@ -535,11 +589,26 @@ export async function createMcpExtension<
   async function currentForCall(ctx: ToolInvokeContext) {
     try {
       ctx.abortSignal?.throwIfAborted();
-      const grants = await ctx.kernel.actors.capabilities();
-      ctx.abortSignal?.throwIfAborted();
-      // Concurrent lookups must not replace the inventory used to plan the next model request.
-      const live = await refresh(grants, false);
+      // Coalesce concurrent in-flight lookups per kernel without sharing caller abort signals.
+      const kernelKey = ctx.kernel as object;
+      const version = disabledVersion;
+      let inflight = inflightLookups.get(kernelKey);
+      if (!inflight || inflight.version !== version) {
+        const lookup = (async () => {
+          const grants = await ctx.kernel.actors.capabilities();
+          // Concurrent lookups must not replace the inventory used to plan the next model request.
+          return await refresh(grants, false);
+        })();
+        const tracked = lookup.finally(() => {
+          if (inflightLookups.get(kernelKey)?.promise === tracked) {
+            inflightLookups.delete(kernelKey);
+          }
+        });
+        inflight = { version, promise: tracked };
+        inflightLookups.set(kernelKey, inflight);
+      }
       // Resource discovery cannot take a signal. Discard cancelled lookups before issuing refs or invoking meta tools.
+      const live = await awaitWithSignal(inflight.promise, ctx.abortSignal);
       ctx.abortSignal?.throwIfAborted();
       return live;
     } catch (error) {
@@ -550,7 +619,7 @@ export async function createMcpExtension<
 
   function sameTarget(entry: DiscoveredMcpToolEntry, target: { resource: string; binding: string; signature: string }) {
     return entry.resource === target.resource && entry.binding === target.binding &&
-      definitionSignature(entry.tool) === target.signature;
+      entry.signature === target.signature;
   }
 
   async function validateAndInvoke(
@@ -632,7 +701,7 @@ export async function createMcpExtension<
         const namespaces = live.servers.flatMap((s) => {
           const count = counts.get(s.serverId) ?? 0;
           return count || s.hasResources || s.hasPrompts
-            ? [{ namespace: s.serverId, toolCount: count, resources: s.hasResources, prompts: s.hasPrompts }]
+            ? [{ namespace: s.serverId, app: appName(s.serverId, live.toolEntries.find(entry => entry.serverId === s.serverId)?.tool.definition.description), toolCount: count, resources: s.hasResources, prompts: s.hasPrompts }]
             : [];
         });
         return {
@@ -671,7 +740,7 @@ export async function createMcpExtension<
         const bytes = Buffer.byteLength(JSON.stringify(match)) + 1;
         if (bytes + usedBytes > MAX_SEARCH_BYTES) { skipped++; continue; }
         usedBytes += bytes;
-        issued.set(toolRef, { resource: entry.resource, binding: entry.binding, signature: definitionSignature(entry.tool) });
+        issued.set(toolRef, { resource: entry.resource, binding: entry.binding, signature: entry.signature });
         if (issued.size > MAX_ISSUED_REFERENCES) {
           const oldest = issued.keys().next();
           if (!oldest.done) issued.delete(oldest.value);
@@ -759,7 +828,7 @@ export async function createMcpExtension<
         inline: candidates.length <= MAX_INLINE_TOOLS &&
           Buffer.byteLength(JSON.stringify(candidates.map(entry => entry.tool.definition))) <= MAX_INLINE_BYTES
           ? candidates.map(entry => ({ name: entry.tool.definition.name, resource: entry.resource,
-              binding: entry.binding, signature: definitionSignature(entry.tool) }))
+              binding: entry.binding, signature: entry.signature }))
           : [],
       };
       for (const pinned of selection.inline) {
@@ -780,10 +849,10 @@ export async function createMcpExtension<
     },
     catalogNotice() {
       if (!hybrid || !discoveryReady) return undefined;
-      const groups = new Map<string, { count: number; examples: string[] }>();
+      const groups = new Map<string, { app?: string; count: number; examples: string[] }>();
       for (const entry of [...current.toolEntries].sort((a, b) => stableOrder(a.resource, b.resource))) {
         if (!entry.binding || inlineResources.has(entry.resource)) continue;
-        const group = groups.get(entry.serverId) ?? { count: 0, examples: [] };
+        const group = groups.get(entry.serverId) ?? { app: appName(entry.serverId, entry.tool.definition.description), count: 0, examples: [] };
         group.count++;
         if (group.examples.length < 2) group.examples.push(entry.toolName.replace(/[\u0000-\u001f\u007f]/g, " ").slice(0, 64));
         groups.set(entry.serverId, group);
@@ -805,7 +874,11 @@ export async function createMcpExtension<
     get servers() { return current.servers; },
     hasToolSearch: true,
     get deferredCount() { return current.toolEntries.filter(item => item.binding && !inlineResources.has(item.resource)).length; },
-    async refresh(grants) {
+    async refresh(grants, disabled) {
+      if (disabled) {
+        disabledServers = disabled;
+        disabledVersion++;
+      }
       if (grants) grantSnapshot = grants;
       await refresh();
     },

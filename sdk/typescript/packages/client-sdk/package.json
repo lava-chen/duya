@@ -24,6 +24,8 @@
     "tree.mjs",
     "ws.mjs",
     "ws.d.ts",
+    "models.mjs",
+    "models.d.ts",
     "README.md"
   ],
   "exports": {
@@ -31,6 +33,7 @@
       "types": "./index.d.ts",
       "import": "./index.mjs"
     },
+    "./models": { "types": "./models.d.ts", "import": "./models.mjs" },
     "./ws": {
       "types": "./ws.d.ts",
       "import": "./ws.mjs"

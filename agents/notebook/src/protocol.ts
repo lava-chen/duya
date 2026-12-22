@@ -130,9 +130,35 @@ export const NeuralAuditResultSchema = z.object({
 });
 export type NeuralAuditResult = z.infer<typeof NeuralAuditResultSchema>;
 
+export const SelectionEditEventSchema = z.object({
+  type: z.literal("editor.selection_edit"),
+  request_id: z.string().uuid(),
+  model_profile: NotebookModelProfileIdSchema.optional(),
+  doc_id: z.string().min(1).max(256),
+  rev: z.number().int().nonnegative(),
+  title: z.string().max(240),
+  selected_text: z.string().min(1).max(16_000),
+  instruction: z.string().min(1).max(1_000),
+  context_before: z.string().max(1_500).optional(),
+  context_after: z.string().max(1_500).optional(),
+  protected_terms: z.array(z.string().max(160)).max(120),
+});
+export type SelectionEditEvent = z.infer<typeof SelectionEditEventSchema>;
+
+export const SelectionEditResultSchema = z.object({
+  request_id: z.string().uuid(),
+  replacement: z.string().max(24_000).optional(),
+  summary: z.string().max(240).optional(),
+  unavailable: z.boolean().optional(),
+  error: z.string().max(240).optional(),
+});
+export type SelectionEditResult = z.infer<typeof SelectionEditResultSchema>;
+
 export const EditorEventSchema = z.discriminatedUnion("type", [
   NeuralAuditEventSchema,
   z.object({ type: z.literal("editor.cancel_audit"), request_id: z.string().uuid() }),
+  SelectionEditEventSchema,
+  z.object({ type: z.literal("editor.cancel_selection_edit"), request_id: z.string().uuid() }),
   EditorBlockSettledEventSchema,
   EditorDocIdleEventSchema,
   EditorPatchRevertedEventSchema,

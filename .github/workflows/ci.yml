@@ -134,6 +134,7 @@ jobs:
       - run: cargo clippy --workspace --all-targets -- -D warnings
       - run: cargo test --workspace
       - run: node ../scripts/kernel-codegen.mjs --check
+      - run: node ../scripts/check-protocol-compat.mjs
       - run: cargo build -p kerneld --bin duya-kerneld
       - name: Install workspace dependencies for conformance
         working-directory: .
@@ -179,9 +180,11 @@ jobs:
           npm run sdk:check-boundaries
           npm run -w @duya-ai/harness-sdk test
           npm run -w @duya-ai/client-sdk test
+          node --test scripts/check-protocol-compat.test.mjs scripts/dev-harness.test.mjs
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
+      - run: python3 -m unittest discover -s sdk/python/tests -v
       - run: python -m pip install build
       - run: npm run verify:packages
 

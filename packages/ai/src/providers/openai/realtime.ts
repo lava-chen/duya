@@ -6,6 +6,11 @@ const capabilities: RealtimeCapabilities = Object.freeze({
   audioInputHz: 24000, audioOutputHz: 24000, maxFrameRate: 1, frameMode: "image-item",
   textInput: true, serverInterruption: false, manualInterruption: false, resumption: false, tools: false,
 });
+export const OPENAI_REALTIME_MODEL = "gpt-realtime-2.1";
+export const openAIRealtimeCatalog = {
+  kind: "realtime", id: "duya.realtime@1", protocol: "openai-realtime",
+  transport: "websocket", audioEncoding: "pcm16le", ...capabilities, frameMode: "image-item",
+} as const;
 const MAX_FRAME = 512 * 1024;
 const MAX_WIRE = 1024 * 1024;
 const MAX_QUEUE = 64;

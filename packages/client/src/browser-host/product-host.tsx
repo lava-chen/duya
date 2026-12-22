@@ -5,7 +5,8 @@ import React, { Component, Suspense, useCallback, useEffect, useMemo, useRef, us
 import { AppMenu } from "./app-menu";
 import { createPortal } from "react-dom";
 import type { AgentUiPlugin, HostBridge, HostContext, HostPluginSettingsPort, HostSidebarNavigation, Theme } from "@duya/ui";
-import { configuration, pluginIconSrc, type Connected, type LocalModelCatalog, type PluginItem, type PluginSkill, type SandboxView } from "./configuration";
+import { configuration, pluginIconSrc, type Connected, type LocalHarnessPort, type LocalModelCatalog, type PluginItem, type PluginSkill, type SandboxView } from "./configuration";
+import { GenericHarnessWorkbench } from "./generic-harness-workbench";
 import { PluginHub, type SkillReference, isLaunchablePlugin as isLaunchable } from "./plugin-hub";
 import { resolveWorkbenchExtensions, useWorkbenchExtensions } from "./workbench-extensions";
 import { workspaceSkillInventory } from "./workspace-skills";
@@ -13,6 +14,27 @@ import { Settings, settingsSections, type SettingsSection } from "./settings";
 import { SandboxPluginFrame, type SandboxSessionAdapter } from "./sandbox/frame";
 import { createSessionHost } from "./session-host";
 import { RawSessionView } from "./raw-session-view";
+import { ContextualTourOverlay } from "./setup-guide/ContextualTourOverlay";
+import {
+  contextualTourSelector,
+  decideStartupContextualTour,
+  getContextualTour,
+  requestContextualTourWhenReady,
+  type ContextualTourId,
+} from "./setup-guide/contextual-tours";
+import { SetupGuideModal } from "./setup-guide/SetupGuideModal";
+import { SetupGuideSettingsView } from "./setup-guide/SetupGuideSettingsView";
+import { SetupGuideSidebarEntry } from "./setup-guide/SetupGuideSidebarEntry";
+import type { SetupGuideActions } from "./setup-guide/SetupGuideChecklist";
+import type { SetupGuideInteractionId, SetupGuideStepId } from "./setup-guide/setup-guide-steps";
+import {
+  markContextualTourSeen,
+  readSetupGuideState,
+  recordSetupGuideInteraction,
+  writeSetupGuideState,
+  type SetupGuidePersistedState,
+} from "./setup-guide/setup-guide-storage";
+import { useSetupGuideProgress } from "./setup-guide/use-setup-guide-progress";
 import { DuyaSessionClient, UiSessionHub } from "../core/index.js";
 import { resolveContractBindings, type ContractBindingPlan, type MarketplacePort, type PluginManifest } from "@duya/plugin";
 import { Button, Icon, IconButton } from "@duya/ui/primitives";
@@ -37,7 +59,7 @@ class PluginBoundary extends Component<{ children: ReactNode; message: string },
 }
 
 type Visit = { id: string | null; sessionId?: string };
-type View = { id: string; builtin: AgentUiPlugin } | { id: string; sandbox: SandboxView };
+type View = { id: string; builtin: AgentUiPlugin } | { id: string; sandbox: SandboxView } | { id: string; genericHarness: PluginItem };
 const rawRoute = "host:sessions";
 const lastHarnessPreference = "duya.lastHarness";
 const isWorkbenchHarness = (item: PluginItem) => Boolean(item.harness) && isLaunchable(item);
@@ -56,9 +78,9 @@ function DeclaredPluginAccess({ manifest, zh }: { manifest?: PluginManifest; zh:
     </SettingsDetailSection> : null;
 }
 
-function SelectedPluginSettings({ bundled, host, zh, settingsFor, providers }: {
+function SelectedPluginSettings({ bundled, host, zh, settingsFor, providers, openProvider }: {
   bundled: BundledUiPlugin; host: HostContext; zh: boolean; settingsFor?: (id: string) => HostPluginSettingsPort;
-  providers: readonly PluginManifest[];
+  providers: readonly PluginManifest[]; openProvider: (id: string) => void;
 }) {
   const settings = useMemo(() => settingsFor?.(bundled.manifest.id), [settingsFor, bundled.manifest.id]);
   const [view, setView] = useState<{ plugin?: AgentUiPlugin; failed?: true }>();
@@ -79,7 +101,7 @@ function SelectedPluginSettings({ bundled, host, zh, settingsFor, providers }: {
       </PluginBoundary>
     </div>}
     {settings && bundled.contractManifest && <HarnessMemorySettings manifest={bundled.contractManifest}
-      providers={providers} settings={settings} locale={host.locale} chooseDirectory={host.bridge.chooseDirectory} service={host.pluginService} />}
+      providers={providers} openProvider={openProvider} settings={settings} locale={host.locale} chooseDirectory={host.bridge.chooseDirectory} service={host.pluginService} />}
   </>;
 }
 
@@ -91,11 +113,11 @@ type LocalSkillManager = {
   uninstallPersonal?(id: string): Promise<void>;
 };
 
-export function ProductHost({ connect, bridge, modelCatalog, skillManager, remoteMcp, bundledPlugins = noBundledPlugins, sandboxSessions = noSandboxSessions, marketplace, marketplaceSkillMounts, protectedSession, pluginService, target }: {
+export function ProductHost({ connect, bridge, modelCatalog, skillManager, remoteMcp, bundledPlugins = noBundledPlugins, sandboxSessions = noSandboxSessions, marketplace, marketplaceSkillMounts, protectedSession, pluginService, localHarnesses, target }: {
   connect: ConnectHost; bridge: HostBridge; remoteMcp?: RemoteMcpPort; skillManager?: LocalSkillManager; modelCatalog?: LocalModelCatalog; bundledPlugins?: readonly BundledUiPlugin[];
   sandboxSessions?: Readonly<Record<string, SandboxSessionAdapter>>; marketplace?: MarketplacePort;
   marketplaceSkillMounts?: Parameters<typeof createSessionHost>[1]; protectedSession?: Parameters<typeof createSessionHost>[3];
-  pluginService?: (id: string, operation: string, payload?: unknown) => Promise<unknown>; target: "desktop" | "web";
+  pluginService?: (id: string, operation: string, payload?: unknown) => Promise<unknown>; localHarnesses?: LocalHarnessPort; target: "desktop" | "web";
 }) {
   const builtins = useMemo(() => new Map(bundledPlugins.map(plugin => [plugin.manifest.id, plugin])), [bundledPlugins]);
   const [bundledDisabled, setBundledDisabled] = useState<string[]>([]);
@@ -113,10 +135,69 @@ export function ProductHost({ connect, bridge, modelCatalog, skillManager, remot
   const [startDraft, setStartDraft] = useState<{ id: string; plugin: string; text: string }>();
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [settingsSection, setSettingsSection] = useState<SettingsSection>("models");
+  const [setupGuideState, setSetupGuideState] = useState<SetupGuidePersistedState>(() => readSetupGuideState());
+  const [setupGuideModal, setSetupGuideModal] = useState<{ open: boolean; stepId?: SetupGuideStepId }>({ open: false });
+  const [activeTour, setActiveTour] = useState<{
+    id: ContextualTourId;
+    stepIndex: number;
+    trackCompletion: boolean;
+  } | null>(null);
+  const promptedThisSessionRef = useRef(false);
+  const tourCancelRef = useRef<(() => void) | null>(null);
+  const stepDoneRef = useRef<Partial<Record<SetupGuideStepId, boolean>>>({});
+  const initialWorkbenchRef = useRef<string | undefined>(undefined);
+  useEffect(() => () => {
+    tourCancelRef.current?.();
+    tourCancelRef.current = null;
+  }, []);
+  const updateSetupGuideState = useCallback((updater: (current: SetupGuidePersistedState) => SetupGuidePersistedState) => {
+    setSetupGuideState(current => {
+      const next = updater(current);
+      if (next !== current) writeSetupGuideState(next);
+      return next;
+    });
+  }, []);
+  const markGuideInteraction = useCallback((id: SetupGuideInteractionId) => {
+    updateSetupGuideState(current => recordSetupGuideInteraction(current, id));
+  }, [updateSetupGuideState]);
+  const markTourSeen = useCallback((tourId: ContextualTourId) => {
+    updateSetupGuideState(current => markContextualTourSeen(current, tourId));
+  }, [updateSetupGuideState]);
+  const finishTour = useCallback((tourId: ContextualTourId) => {
+    tourCancelRef.current?.();
+    tourCancelRef.current = null;
+    setActiveTour(current => (current?.id === tourId ? null : current));
+    markTourSeen(tourId);
+  }, [markTourSeen]);
+  const launchTour = useCallback((tourId: ContextualTourId) => {
+    const tour = getContextualTour(tourId);
+    const firstStep = tour.steps[0];
+    if (!firstStep) return;
+    tourCancelRef.current?.();
+    tourCancelRef.current = requestContextualTourWhenReady({
+      targetSelector: contextualTourSelector(firstStep.target),
+      onReady: () => {
+        tourCancelRef.current = null;
+        const trackCompletion = tour.linkedStepId ? !stepDoneRef.current[tour.linkedStepId] : false;
+        setActiveTour({ id: tourId, stepIndex: 0, trackCompletion });
+      },
+      onTimeout: () => {
+        tourCancelRef.current = null;
+      },
+    });
+  }, []);
+  const setSetupGuideDismissed = useCallback((sidebarDismissed: boolean) => {
+    updateSetupGuideState(current => current.sidebarDismissed === sidebarDismissed ? current : { ...current, sidebarDismissed });
+  }, [updateSetupGuideState]);
+  const openGuideModal = useCallback((stepId?: SetupGuideStepId) => {
+    setSetupGuideModal({ open: true, stepId });
+  }, []);
+  const closeGuideModal = useCallback(() => {
+    setSetupGuideModal({ open: false });
+  }, []);
   const [view, setView] = useState<View>();
   const [failedView, setFailedView] = useState("");
-  const active = view && view.id === route && "builtin" in view ? view.builtin : undefined;
-  const sandbox = view && view.id === route && "sandbox" in view ? view.sandbox : undefined;
+  const loadedBuiltinsRef = useRef(new Map<string, AgentUiPlugin>());
   const [notice, setNotice] = useState("");
   const [error, setError] = useState("");
   const [connection, setConnection] = useState<Awaited<ReturnType<ConnectHost>>>();
@@ -135,6 +216,14 @@ export function ProductHost({ connect, bridge, modelCatalog, skillManager, remot
     })),
     ...discovered.filter(plugin => !builtins.has(plugin.id) && plugin.id !== rawRoute),
   ];
+  const pluginId = plugins.find(item => item.id === route && isLaunchable(item))?.id;
+  const sandbox = view && view.id === route && "sandbox" in view ? view.sandbox : undefined;
+  const genericHarness = view && view.id === route && "genericHarness" in view ? view.genericHarness : undefined;
+  const active = route && !sandbox && !genericHarness
+    ? (view && view.id === route && "builtin" in view
+      ? view.builtin
+      : (pluginId === route && builtins.has(route) ? loadedBuiltinsRef.current.get(route) : undefined))
+    : undefined;
   const [palette, setPalette] = useState(() => persisted("duya.palette", ""));
   const [theme, setThemeState] = useState<Theme>(() => persisted("duya.theme", "system") as Theme);
   const [systemDark, setSystemDark] = useState(() => matchMedia("(prefers-color-scheme: dark)").matches);
@@ -169,7 +258,13 @@ export function ProductHost({ connect, bridge, modelCatalog, skillManager, remot
   const config = useMemo(() => connection ? configuration(connection.kernel, target,
     request.external || connection.canManageLocalPlugins === false ? undefined : modelCatalog) : undefined, [connection, target, request.external, modelCatalog]);
   const [modelRevision, setModelRevision] = useState(0);
+  const workspaceToolHealth = useMemo(() => target === "desktop" && !request.external && pluginService
+    ? (retry: boolean) => pluginService("builtin:duya-coding", "workspace-tool-health", retry ? "retry" : "status")
+    : undefined, [target, request.external, pluginService]);
   const modelConfig = useMemo(() => config?.agentModels && ({ ...config.agentModels }), [config, modelRevision]);
+  useEffect(() => {
+    if (config) void config.models().catch(() => {});
+  }, [config]);
   const [inventorySource, setInventorySource] = useState<typeof config>();
   const inventoryReady = !connecting && inventorySource === config;
   useEffect(() => {
@@ -209,17 +304,37 @@ export function ProductHost({ connect, bridge, modelCatalog, skillManager, remot
   const skillHarnesses = useMemo(() => bundledPlugins.filter(plugin => plugin.contractManifest?.agent?.usesLocalSkills
     && !bundledDisabled.includes(plugin.manifest.id)), [bundledPlugins, bundledDisabled]);
   const skillHarnessId = (skillHarnesses.find(plugin => plugin.manifest.id === route) ?? skillHarnesses[0])?.manifest.id;
+  useEffect(() => {
+    if (!pluginId) return;
+    if (initialWorkbenchRef.current === undefined) {
+      initialWorkbenchRef.current = pluginId;
+    } else if (initialWorkbenchRef.current !== pluginId) {
+      markGuideInteraction("switched-harness");
+    }
+  }, [pluginId, markGuideInteraction]);
   const skillControls = (reference: SkillReference) => {
-    if (reference.kind === "workspace") return skillInventory && { readMarkdown: () => skillInventory.read(reference.workspaceId, reference.id) };
+    if (reference.kind === "workspace") return skillInventory && {
+      readMarkdown: () => {
+        markGuideInteraction("used-skill");
+        return skillInventory.read(reference.workspaceId, reference.id);
+      },
+    };
     if (!localSkills || !reference.managed) return;
     return {
-      readMarkdown: () => localSkills.read(reference.id),
+      readMarkdown: () => {
+        markGuideInteraction("used-skill");
+        return localSkills.read(reference.id);
+      },
       open: () => localSkills.open(reference.id),
       reveal: () => localSkills.open(reference.id, true),
-      setEnabled: (enabled: boolean) => localSkills.setEnabled(reference.id, enabled),
+      setEnabled: (enabled: boolean) => {
+        markGuideInteraction("used-skill");
+        return localSkills.setEnabled(reference.id, enabled);
+      },
       uninstall: reference.id.startsWith("personal/") && localSkills.uninstallPersonal
         ? () => localSkills.uninstallPersonal!(reference.id) : undefined,
       trySkill: reference.name && skillHarnessId && connection?.canCreateLocalSessions ? () => {
+        markGuideInteraction("used-skill");
         const name = JSON.stringify(reference.name);
         setStartDraft({ id: crypto.randomUUID(), plugin: skillHarnessId, text: zh ? `试用 ${name} 技能：` : `Try the ${name} skill: ` });
         navigate(skillHarnessId);
@@ -256,9 +371,15 @@ export function ProductHost({ connect, bridge, modelCatalog, skillManager, remot
     }
     setReported(current => navigation ? { id: route, navigation } : current?.id === route ? undefined : current);
   }, [route]);
-  const sidebarHost = useMemo(() => sidebarMount && route && active ? {
+  const activeLocalHarnesses = target === "desktop" && !request.external && connection?.canManageLocalPlugins !== false ? localHarnesses : undefined;
+  const genericPlugin = useMemo(() =>
+    pluginId && !builtins.has(pluginId)
+      ? discovered.find(item => item.id === pluginId && item.enabled && item.harness && !item.view)
+      : undefined,
+  [pluginId, builtins, discovered]);
+  const sidebarHost = useMemo(() => sidebarMount && route && (active || genericHarness) ? {
     mount: sidebarMount, titleActionsMount: titleActionsMount ?? undefined, initialSessionId: lastSession.current.get(route), reportNavigation,
-  } : undefined, [sidebarMount, titleActionsMount, route, active, reportNavigation]);
+  } : undefined, [sidebarMount, titleActionsMount, route, active, genericHarness, reportNavigation]);
   const contractPlan = useMemo(() => {
     if (connection?.contractPlan) return connection.contractPlan;
     if (!inventoryReady) return undefined;
@@ -290,7 +411,6 @@ export function ProductHost({ connect, bridge, modelCatalog, skillManager, remot
     pluginService: !request.external && route && pluginService ? (operation, payload) => pluginService(route, operation, payload) : undefined,
   } : undefined, [connection, sessionHost, locale, resolvedTheme, bridge, modelConfig, sidebarHost, contractPlan, workbench.views, startDraft, route, request.external, pluginService, target]);
 
-  const pluginId = plugins.find(item => item.id === route && isLaunchable(item))?.id;
   const currentHarness = plugins.find(item => item.id === route && isWorkbenchHarness(item))?.id;
   const lastHarness = persisted(lastHarnessPreference, "");
   const availableHarness = (plugins.find(item => item.id === lastHarness && isWorkbenchHarness(item))
@@ -313,16 +433,35 @@ export function ProductHost({ connect, bridge, modelCatalog, skillManager, remot
   }, [inventoryReady, currentHarness]);
   useEffect(() => {
     let live = true;
-    setView(undefined); setFailedView("");
+    setFailedView("");
     if (pluginId && config) {
       const load = builtins.get(pluginId)?.load;
-      const loading: Promise<View> = load
-        ? load().then(builtin => ({ id: pluginId, builtin }))
-        : config.open(pluginId).then(sandbox => ({ id: pluginId, sandbox }));
-      void loading.then(result => { if (live) setView(result); }, () => { if (live) setFailedView(pluginId); });
+      if (load) {
+        const cached = loadedBuiltinsRef.current.get(pluginId);
+        if (cached) {
+          setView({ id: pluginId, builtin: cached });
+          return () => { live = false; };
+        }
+        setView(undefined);
+        void load().then(builtin => {
+          loadedBuiltinsRef.current.set(pluginId, builtin);
+          if (live) setView({ id: pluginId, builtin });
+        }, () => { if (live) setFailedView(pluginId); });
+        return () => { live = false; };
+      }
+      if (genericPlugin) {
+        setView({ id: pluginId, genericHarness: genericPlugin });
+        return () => { live = false; };
+      }
+      setView(undefined);
+      void config.open(pluginId).then(sandbox => {
+        if (live) setView({ id: pluginId, sandbox });
+      }, () => { if (live) setFailedView(pluginId); });
+    } else {
+      setView(undefined);
     }
     return () => { live = false; };
-  }, [pluginId, config, builtins]);
+  }, [pluginId, config, builtins, genericPlugin]);
 
   function navigate(id: string | null) {
     setSettingsOpen(false);
@@ -336,12 +475,17 @@ export function ProductHost({ connect, bridge, modelCatalog, skillManager, remot
   const toggle = useCallback(async (id: string, enabled: boolean) => {
     if (!config) return;
     const bundled = builtins.has(id);
-    setDiscovered(await config.toggle(id, enabled, bundled));
+    if (!bundled && activeLocalHarnesses && discovered.some(item => item.id === id && Boolean(item.harness))) {
+      await activeLocalHarnesses.setEnabled(id, enabled);
+      setDiscovered(await config.plugins());
+    } else {
+      setDiscovered(await config.toggle(id, enabled, bundled));
+    }
     if (bundled) setBundledDisabled(await config.bundledDisabled());
     if (!enabled) {
       setRoute(current => current === id ? null : current);
     }
-  }, [config, builtins]);
+  }, [config, builtins, activeLocalHarnesses, discovered]);
 
   const themed = !settingsOpen && !safeUi ? active : undefined;
   const chosenPalette = workbench.presets.find(preset => preset.id === palette);
@@ -378,6 +522,113 @@ export function ProductHost({ connect, bridge, modelCatalog, skillManager, remot
     else setSettingsOpen(false);
   };
   const toggleSidebar = () => setSidebarCollapsed(value => !value);
+  const activeRemoteMcp = connection && !request.external && connection.canManageLocalPlugins !== false &&
+    (connection.canManageLocalConnectors ?? connection.mode === "embedded") ? remoteMcp : undefined;
+  const activeGuideSurfaceOpen = setupGuideModal.open || (settingsOpen && settingsSection === "guide");
+  const setupGuide = useSetupGuideProgress({
+    connection,
+    connecting,
+    config,
+    remoteMcp: activeRemoteMcp,
+    loadSkillInventory,
+    plugins,
+    discovered,
+    activeSessionId: reported?.navigation?.sessionId,
+    route,
+    modelRevision,
+    refreshPlugins,
+    settingsOpen,
+    activeSurfaceOpen: activeGuideSurfaceOpen,
+    sidebarDismissed: setupGuideState.sidebarDismissed,
+    interactions: setupGuideState.interactions,
+  });
+  stepDoneRef.current = setupGuide.progress.stepDone;
+  useEffect(() => {
+    if (promptedThisSessionRef.current) return;
+    const decision = decideStartupContextualTour({
+      progress: setupGuide.progress,
+      sidebarDismissed: setupGuideState.sidebarDismissed,
+      seenTours: setupGuideState.seenTours ?? [],
+      promptedThisSession: promptedThisSessionRef.current,
+      activeTourId: activeTour?.id ?? null,
+      modalOpen: setupGuideModal.open,
+      settingsOpen,
+    });
+    if (decision.kind === "open") {
+      promptedThisSessionRef.current = true;
+      launchTour(decision.tourId);
+    }
+  }, [
+    setupGuide.progress,
+    setupGuideState.sidebarDismissed,
+    setupGuideState.seenTours,
+    activeTour,
+    setupGuideModal.open,
+    settingsOpen,
+    launchTour,
+  ]);
+  useEffect(() => {
+    if (!activeTour) return;
+    const definition = getContextualTour(activeTour.id);
+    if (
+      activeTour.trackCompletion &&
+      definition.linkedStepId &&
+      setupGuide.progress.stepDone[definition.linkedStepId]
+    ) {
+      finishTour(definition.id);
+      return;
+    }
+    if (
+      definition.passiveStartup &&
+      (setupGuideModal.open || settingsOpen || setupGuideState.sidebarDismissed || setupGuide.progress.complete)
+    ) {
+      finishTour(definition.id);
+    }
+  }, [
+    activeTour,
+    setupGuide.progress,
+    setupGuideModal.open,
+    settingsOpen,
+    setupGuideState.sidebarDismissed,
+    finishTour,
+  ]);
+  const launchableOptions = plugins.filter(item => isWorkbenchHarness(item) || (item.builtin && isLaunchable(item)));
+  const defaultGuideWorkbenchId = (plugins.find(item => item.id === currentHarness) ?? plugins.find(isWorkbenchHarness) ?? launchableOptions[0])?.id;
+  const setupGuideActions: SetupGuideActions = {
+    openSettings: (section) => {
+      openSettings(section);
+      if (section === "models") launchTour("models-setup");
+      else if (section === "kernel") launchTour("kernel-overview");
+    },
+    openPluginCenter: (category) => {
+      setPluginInitialCategory(category);
+      setSettingsSection("plugins");
+      setSidebarCollapsed(false);
+      setSettingsOpen(true);
+      if (category === "mcp") launchTour("mcp-tools");
+      else if (category === "skills") launchTour("skills-explore");
+    },
+    openDiagnostics: connection ? () => {
+      setSidebarCollapsed(false);
+      navigate(rawRoute);
+    } : undefined,
+    startGuidedPrompt: connection?.canCreateLocalSessions && defaultGuideWorkbenchId ? () => {
+      setStartDraft({
+        id: crypto.randomUUID(),
+        plugin: defaultGuideWorkbenchId,
+        text: zh ? "请简要梳理当前工作区的目录结构和核心模块。" : "Give me a brief overview of this workspace's layout and main modules.",
+      });
+      navigate(defaultGuideWorkbenchId);
+    } : undefined,
+    openWorkbench: (id) => {
+      navigate(id);
+      launchTour("harness-switch");
+    },
+    alternateWorkbenches: launchableOptions
+      .filter(item => item.id !== pluginId)
+      .map(item => ({ id: item.id, name: item.name })),
+    defaultWorkbenchId: defaultGuideWorkbenchId,
+  };
   const titleBar = <WorkbenchTitleBar
     actions={<div ref={setTitleActionsMount} className="duya-window-actions" data-duya-workbench="title-actions" hidden={settingsOpen || !active}
       data-duya-plugin={settingsOpen ? undefined : active?.id} />}
@@ -388,28 +639,44 @@ export function ProductHost({ connect, bridge, modelCatalog, skillManager, remot
     back={{ label: t("Back", "后退"), onClick: back }}
     forward={{ label: t("Forward", "前进"), onClick: forward }}
     menu={<AppMenu bridge={bridge} zh={zh} collapsed={sidebarCollapsed} toggleSidebar={toggleSidebar}
-      settings={() => openSettings()} home={() => openSettings("plugins")} back={back} forward={forward} onError={showError} />} />;
+      settings={() => openSettings()} home={() => openSettings("plugins")} openGuide={() => openGuideModal()} back={back} forward={forward} onError={showError} />} />;
   const rail = <ActivityRail label={t("Workbench navigation", "工作台导航")}>
     <div className="duya-sidebar-body" onScroll={event => setSidebarScrolled(event.currentTarget.scrollTop > 0.5)}>
       {settingsOpen && <SettingsNavigation<SettingsSection>
         label={t("Settings categories", "设置分类")} active={settingsSection} onSelect={setSettingsSection}
         backLabel={t("Back", "返回")} onBack={closeSettings}
         searchLabel={t("Search settings", "搜索设置")} emptyLabel={t("No matching settings", "未找到匹配的设置")}
-        items={settingsSections.map(([id, en, cn]) => ({ id, label: t(en, cn), icon: <Icon name={id === "plugins" ? "plugin" : id} /> }))} />}
+        items={settingsSections.map(([id, en, cn]) => ({ id, label: t(en, cn), icon: <Icon name={id === "plugins" ? "plugin" : id === "guide" ? "backgroundTasks" : id} /> }))} />}
       {viewingRaw && <div ref={setDiagnosticsSidebar} />}
-      <div hidden={settingsOpen || viewingRaw} data-duya-plugin={active?.id}>
+      <div hidden={settingsOpen || viewingRaw} data-duya-plugin={active?.id ?? genericHarness?.id}>
         <div ref={setSidebarMount} data-duya-workbench="sidebar-slot" />
       </div>
     </div>
-    <footer className="duya-sidebar-footer">
-      <HarnessSwitcher current={pluginId} label={t("Switch Harness", "切换 Harness")} fallback={t("Harnesses", "Harness")}
-        hub={{ label: t("Plugin Hub", "插件中心"), open: () => openSettings("plugins") }}
-        configureLabel={t("Configure a new Harness…", "配置新 Harness…")} onConfigure={() => openSettings("plugins")}
-        options={plugins.filter(item => isWorkbenchHarness(item) || (item.builtin && isLaunchable(item))).map(item => ({
-          id: item.id, label: item.name, icon: "plugin", iconSrc: pluginIconSrc(item.iconData),
-        }))} onSelect={navigate} />
-      <IconButton icon="settings" label={t("Settings", "设置")} onClick={() => openSettings()} />
-    </footer>
+    <div className="duya-sidebar-bottom">
+      {!settingsOpen && !viewingRaw && (
+        <SetupGuideSidebarEntry
+          progress={setupGuide.progress}
+          dismissed={setupGuideState.sidebarDismissed}
+          active={setupGuideModal.open}
+          zh={zh}
+          onOpen={stepId => openGuideModal(stepId)}
+          onHide={() => setSetupGuideDismissed(true)}
+        />
+      )}
+      <footer className="duya-sidebar-footer">
+        <span data-contextual-tour-target="harness-switcher" style={{ display: "inline-flex", justifySelf: "start", maxInlineSize: "100%", minInlineSize: 0 }}>
+          <HarnessSwitcher current={pluginId} label={t("Switch Harness", "切换 Harness")} fallback={t("Harnesses", "Harness")}
+            hub={{ label: t("Plugin Hub", "插件中心"), open: () => openSettings("plugins") }}
+            configureLabel={t("Configure a new Harness…", "配置新 Harness…")} onConfigure={() => openSettings("plugins")}
+            options={launchableOptions.map(item => ({
+              id: item.id, label: item.name, icon: "plugin", iconSrc: pluginIconSrc(item.iconData),
+            }))} onSelect={navigate} />
+        </span>
+        <span data-contextual-tour-target="settings-button" style={{ display: "inline-flex" }}>
+          <IconButton icon="settings" label={t("Settings", "设置")} onClick={() => openSettings()} />
+        </span>
+      </footer>
+    </div>
   </ActivityRail>;
 
   return <ShellFrame theme={resolvedTheme} activePlugin={pluginId} settings={settingsOpen} rail={rail}
@@ -423,14 +690,15 @@ export function ProductHost({ connect, bridge, modelCatalog, skillManager, remot
       {settingsOpen && settingsSection === "plugins" && <>
         <PluginHub initialCategory={needsHarness && pluginInitialCategory==="plugins" ? "harnesses" : pluginInitialCategory} zh={zh} connected={Boolean(connection)} connecting={connecting} refreshing={pluginsLoading}
           plugins={plugins} open={navigate} connect={() => openSettings("kernel")}
-          refresh={() => setRefreshPlugins(value => value + 1)} toggle={toggle} loadMcp={config?.mcp}
+          refresh={() => setRefreshPlugins(value => value + 1)} toggle={toggle} loadMcp={config?.mcp} workspaceToolHealth={workspaceToolHealth}
           remoteMcpNeedsConnection={target === "desktop" && Boolean(remoteMcp) && !request.external && !connection}
-          remoteMcp={connection && !request.external && connection.canManageLocalPlugins !== false &&
-            (connection.canManageLocalConnectors ?? connection.mode === "embedded") ? remoteMcp : undefined}
+          remoteMcp={activeRemoteMcp}
+          localHarnesses={activeLocalHarnesses}
+          chooseDirectory={bridge.chooseDirectory}
           skills={skillInventory} loadPluginSkills={loadSkillInventory} skillControls={skillControls} marketplace={marketplace}
           marketplaceCanInstall={target === "desktop" && Boolean(connection) && !request.external && !connecting && connection?.canManageLocalPlugins !== false} renderPluginSettings={item => {
             const bundled = builtins.get(item.id);
-            return bundled && agentHost ? <SelectedPluginSettings key={item.id} bundled={bundled} host={{
+            return bundled && agentHost ? <SelectedPluginSettings openProvider={navigate} key={item.id} bundled={bundled} host={{
               ...agentHost, pluginService: !request.external && pluginService ?
                 (operation, payload) => pluginService(item.id, operation, payload) : undefined,
             }} zh={zh}
@@ -442,7 +710,15 @@ export function ProductHost({ connect, bridge, modelCatalog, skillManager, remot
       {viewingRaw && (rawHub
         ? <RawSessionView hub={rawHub} zh={zh} sidebar={diagnosticsSidebar} onBack={() => { navigate(null); openSettings("kernel"); }} />
         : <ShellBanner role="status">{t("Kernel offline", "Kernel 未连接")}</ShellBanner>)}
-      {settingsOpen && settingsSection !== "plugins" && <Settings section={settingsSection} zh={zh}
+      {settingsOpen && settingsSection === "guide" && <SetupGuideSettingsView
+        progress={setupGuide.progress}
+        interactions={setupGuideState.interactions}
+        sidebarDismissed={setupGuideState.sidebarDismissed}
+        zh={zh}
+        onRestoreSidebar={() => setSetupGuideDismissed(false)}
+        onRefresh={setupGuide.refresh}
+        actions={setupGuideActions} />}
+      {settingsOpen && settingsSection !== "plugins" && settingsSection !== "guide" && <Settings section={settingsSection} zh={zh}
         safeUi={safeUi} setSafeUi={value=>{localStorage.setItem("duya.safeUi", String(value));setSafeUi(value);}} theme={theme} setTheme={value=>{localStorage.setItem("duya.theme",value);setThemeState(value);}}
         locale={lang} setLocale={value=>{localStorage.setItem("duya.locale",value);setLocaleState(value);}}
         address={connection?.address} connecting={connecting} embedded={connection?.mode === "embedded"} reconnect={restart=>setRequest(previous=>({restart, external: previous.external}))}
@@ -450,17 +726,34 @@ export function ProductHost({ connect, bridge, modelCatalog, skillManager, remot
         palette={chosenPalette?.id ?? ""} palettes={workbench.presets}
         setPalette={value => { localStorage.setItem("duya.palette", value); setPalette(value); }}
         openDiagnostics={connection ? () => { setSidebarCollapsed(false); navigate(rawRoute); } : undefined}
-        loadModels={config?.models} saveModel={config?.saveModel} connectModelProvider={config?.connectModelProvider}
+        loadModels={config?.models} listModelCapabilities={config?.modelCapabilities} saveModel={config?.saveModel} connectModelProvider={config?.connectModelProvider}
         setModelEnabled={config?.setModelEnabled} onModelsChanged={() => setModelRevision(value => value + 1)}
         saveModelWithApiKey={config?.saveModelWithApiKey} testModelApiKey={config?.testModelApiKey} />}
       {pluginId && <PluginViewport id={pluginId} hidden={settingsOpen}>
       {agentHost && <PluginBoundary key={pluginId} message={t("The plug-in view failed to load.", "插件界面加载失败。")}>
-        <Suspense fallback={<p>{t("Loading plug-in…", "正在加载插件…")}</p>}>{active?.View ? <active.View host={agentHost} /> : sandbox && connection && <SandboxPluginFrame view={sandbox} kernel={connection.kernel}
+        <Suspense fallback={<p>{t("Loading plug-in…", "正在加载插件…")}</p>}>{active?.View ? <active.View host={agentHost} /> : genericHarness ? <GenericHarnessWorkbench plugin={genericHarness} host={agentHost} /> : sandbox && connection && <SandboxPluginFrame view={sandbox} kernel={connection.kernel}
           endpoint={connection.address} adapter={Object.hasOwn(sandboxSessions, pluginId) ? sandboxSessions[pluginId] : undefined} />}</Suspense>
       </PluginBoundary>}
       {failedView === pluginId && <ShellBanner role="alert">{t("The plug-in view failed to load.", "插件界面加载失败。")}</ShellBanner>}
-      {failedView !== pluginId && (!agentHost || (!active && !sandbox)) &&
+      {failedView !== pluginId && (!agentHost || (!active && !sandbox && !genericHarness)) &&
         <ShellBanner role="status">{connecting || connection ? t("Loading plug-in…", "正在加载插件…") : t("Kernel offline", "Kernel 未连接")}</ShellBanner>}
       </PluginViewport>}
+      {setupGuideModal.open && <SetupGuideModal
+        requestedStepId={setupGuideModal.stepId}
+        progress={setupGuide.progress}
+        interactions={setupGuideState.interactions}
+        sidebarDismissed={setupGuideState.sidebarDismissed}
+        zh={zh}
+        onClose={closeGuideModal}
+        onHideFromSidebar={() => setSetupGuideDismissed(true)}
+        onRefresh={setupGuide.refresh}
+        actions={setupGuideActions} />}
+      {activeTour && <ContextualTourOverlay
+        tour={getContextualTour(activeTour.id)}
+        stepIndex={activeTour.stepIndex}
+        zh={zh}
+        onStepChange={nextIndex => setActiveTour(current => (current ? { ...current, stepIndex: nextIndex } : null))}
+        onFinish={() => finishTour(activeTour.id)}
+        onDismiss={() => finishTour(activeTour.id)} />}
   </ShellFrame>;
 }

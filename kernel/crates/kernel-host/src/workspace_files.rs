@@ -171,7 +171,7 @@ async fn read_request(
             };
             policy.policy.write_roots.clear();
             policy.alias = None;
-            (root, Some(policy))
+            (root, Some(std::sync::Arc::new(policy)))
         }
     } else {
         let mount = actor

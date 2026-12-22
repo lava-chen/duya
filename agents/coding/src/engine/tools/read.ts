@@ -7,6 +7,7 @@ import {
   type ToolInvokeContext,
 } from "../shared.js";
 import { readCapability } from "./filesystem.js";
+import { assertReadablePath } from "./read-guards.js";
 import { loadDisabledSkillPaths, SKILL_PREFERENCES_MOUNT } from "../kits/skills.js";
 
 export const DEFAULT_READ_PAGE_LINES = 400;
@@ -68,6 +69,7 @@ export async function readTextPage(
 ): Promise<{ callId: string; output: JsonValue }> {
   const path = input.path;
   if (typeof path !== "string" || !path.startsWith("/")) throw new Error("path must be an absolute workspace file path");
+  assertReadablePath(path);
   const startLine = integer(input.startLine, 1, Number.MAX_SAFE_INTEGER, "startLine");
   const endLine = integer(input.endLine, 1, Number.MAX_SAFE_INTEGER, "endLine");
   const offset = integer(input.offset, 0, Number.MAX_SAFE_INTEGER, "offset");

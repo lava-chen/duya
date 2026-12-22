@@ -4,6 +4,8 @@ import { spawnSync } from "node:child_process";
 import path from "node:path";
 import { parseArgs } from "node:util";
 import { readWorkspaces, repoRoot } from "../../../scripts/workspaces.mjs";
+import { requireWindowsExecutableArch } from "../../../scripts/windows-pe.mjs";
+import { cliPackageLayout, findNodeLicense } from "./package-layout.mjs";
 
 const { values: { output, kernel, "without-harnesses": withoutHarnesses } } = parseArgs({ options: {
   output: { type: "string" },
@@ -11,15 +13,17 @@ const { values: { output, kernel, "without-harnesses": withoutHarnesses } } = pa
   "without-harnesses": { type: "boolean" },
 } });
 if (!output) throw new Error("Usage: npm run -w @duya/cli package -- --output <new-directory> [--kernel <binary>]");
-if (!["linux", "darwin"].includes(process.platform)) {
-  throw new Error("This Kernel-native CLI packager supports Unix targets (Linux/macOS).");
-}
+const layout = cliPackageLayout(process.platform, process.arch);
 
 const destination = path.resolve(process.env.INIT_CWD ?? process.cwd(), output);
 const daemon = kernel
   ? path.resolve(process.env.INIT_CWD ?? process.cwd(), kernel)
-  : path.join(repoRoot, "kernel/target/release/duya-kerneld");
-await access(daemon, constants.X_OK);
+  : path.join(repoRoot, "kernel/target/release", layout.daemon);
+await access(daemon, process.platform === "win32" ? constants.R_OK : constants.X_OK);
+if (process.platform === "win32") {
+  requireWindowsExecutableArch(process.execPath, layout.arch);
+  requireWindowsExecutableArch(daemon, layout.arch);
+}
 await mkdir(path.dirname(destination), { recursive: true });
 const staging = await mkdtemp(path.join(path.dirname(destination), ".duya-cli-"));
 const workspaces = readWorkspaces();
@@ -41,14 +45,14 @@ try {
   const runtime = path.join(staging, "runtime");
   await mkdir(app);
   await mkdir(runtime);
-  const nodeLicense = path.resolve(path.dirname(process.execPath), "../LICENSE");
-  await copyFile(process.execPath, path.join(runtime, "node"));
+  const nodeLicense = findNodeLicense(process.execPath, process.platform);
+  await copyFile(process.execPath, path.join(runtime, layout.node));
   await copyFile(nodeLicense, path.join(runtime, "NODE-LICENSE"));
   const kernelProbe = spawnSync(daemon, ["--version"], { encoding: "utf8" });
   if (kernelProbe.status !== 0 || !kernelProbe.stdout?.startsWith("duya-kerneld ")) {
     throw new Error(`Invalid Kernel binary: ${kernelProbe.error ?? kernelProbe.stderr ?? daemon}`);
   }
-  await copyFile(daemon, path.join(runtime, "duya-kerneld"));
+  await copyFile(daemon, path.join(runtime, layout.daemon));
   for (const file of ["package.json", "package-lock.json", "LICENSE"]) {
     await copyFile(path.join(repoRoot, file), path.join(app, file));
   }
@@ -93,16 +97,16 @@ try {
   }
 
   await writeFile(path.join(staging, "VERSION"), `${cli.manifest.version}\n`);
-  await copyFile(path.join(repoRoot, cli.directory, "install.sh"), path.join(staging, "install.sh"));
+  await copyFile(path.join(repoRoot, cli.directory, layout.installer), path.join(staging, layout.installer));
   // The existing installer shim uses cli.cjs. Keep the shim stable while loading the ESM distribution.
   await writeFile(path.join(app, "cli.cjs"), `const { resolve } = require("node:path");
-process.env.DUYA_KERNELD_BIN ||= resolve(__dirname, "../runtime/duya-kerneld");
+process.env.DUYA_KERNELD_BIN ||= resolve(__dirname, ${JSON.stringify("../runtime/" + layout.daemon)});
 import("./apps/cli/dist/index.js").catch(error => {
   process.stderr.write(\`Duya could not load: \${error.message}\\n\`);
   process.exitCode = 1;
 });
 `);
-  const probe = spawnSync(path.join(runtime, "node"), [path.join(app, "cli.cjs"), "--version"], {
+  const probe = spawnSync(path.join(runtime, layout.node), [path.join(app, "cli.cjs"), "--version"], {
     cwd: staging, encoding: "utf8",
   });
   if (probe.status !== 0 || probe.stdout?.trim() !== `Duya ${cli.manifest.version}`) {

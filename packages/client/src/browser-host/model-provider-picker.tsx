@@ -1,5 +1,5 @@
 import React, { useState } from "react";
-import { Button, Icon, Input } from "@duya/ui/primitives";
+import { PluginHubGroup, PluginHubItem, PluginHubSearch } from "@duya/ui/shell";
 import type { Models } from "./configuration";
 import { ModelProviderIcon } from "./model-provider-icons";
 
@@ -53,30 +53,27 @@ export function ProviderPicker({ providers, catalog, zh, onSelect, onCustom }: {
     ["catalog", t("Catalog only", "未配置"), matched.filter(provider => !provider.ready)],
   ] as const;
   const results = scopes.find(([key]) => key === scope)?.[2] ?? [];
-  return <div className="duya-model-browser">
-    <div className="duya-model-browser-search">
-      <Icon name="search" />
-      <Input type="search" data-duya-dialog-focus aria-label={searchLabel} placeholder={searchLabel} value={search} onChange={event => setSearch(event.target.value)} />
+  return <div className="duya-model-picker">
+    <PluginHubSearch label={searchLabel} value={search} onChange={setSearch} dialogFocus />
+    <div className="duya-hub-filter-group" role="group" aria-label={t("Provider categories", "提供商分类")}>
+      {scopes.map(([key, label]) => <button type="button" className="duya-hub-chip" key={key}
+        aria-pressed={scope === key} onClick={() => setScope(key)}>{label}</button>)}
     </div>
-    <div className="duya-model-browser-body">
-      <nav className="duya-model-browser-nav" aria-label={t("Provider categories", "提供商分类")}>
-        {scopes.map(([key, label, list]) => <Button key={key} aria-pressed={scope === key} onClick={() => setScope(key)}>
-          <span>{label}</span><small aria-hidden="true">{list.length + (key === "all" && customMatches ? 1 : 0)}</small>
-        </Button>)}
-      </nav>
-      <div className="duya-model-browser-results">
-        {showCustom && <Button className="duya-model-provider-card" onClick={onCustom}>
-          <ModelProviderIcon />
-          <span className="duya-model-provider-meta"><strong>{customTitle}</strong><small>{customDescription}</small></span>
-        </Button>}
-        {results.length ? results.map(provider => <Button key={provider.id} className="duya-model-provider-card" onClick={() => onSelect(provider.id)}>
-          <ModelProviderIcon providerId={provider.id} />
-          <span className="duya-model-provider-meta"><strong>{providerName(provider.id)}</strong><small>
-            {provider.ready ? t(`${provider.accountCount} account(s)`, `${provider.accountCount} 个账户`) : t("No connected account", "未连接账户")}
-            {provider.modelCount > 0 && ` · ${t(`${provider.modelCount} model(s)`, `${provider.modelCount} 个模型`)}`}
-          </small></span>
-        </Button>) : !showCustom && <p role="status">{t("No matching providers.", "没有匹配的提供商。")}</p>}
-      </div>
-    </div>
+    {(results.length > 0 || !showCustom) && <div className="duya-model-picker-results">
+      {results.length > 0 && <PluginHubGroup title={t("Providers", "提供商")} count={results.length}>
+        {results.map(provider => {
+          const title = providerName(provider.id);
+          const description = (provider.ready ? t(`${provider.accountCount} ${provider.accountCount === 1 ? "account" : "accounts"}`, `${provider.accountCount} 个账户`) : t("No connected account", "未连接账户"))
+            + (provider.modelCount > 0 ? ` · ${t(`${provider.modelCount} ${provider.modelCount === 1 ? "model" : "models"}`, `${provider.modelCount} 个模型`)}` : "");
+          return <PluginHubItem key={provider.id} title={title} description={description} label={title}
+            mark={<ModelProviderIcon providerId={provider.id} />} onDetails={() => onSelect(provider.id)} />;
+        })}
+      </PluginHubGroup>}
+      {!results.length && !showCustom && <p className="duya-settings-description" role="status">{t("No matching providers.", "没有匹配的提供商。")}</p>}
+    </div>}
+    {showCustom && onCustom && <div className="duya-hub-list duya-model-picker-custom">
+      <PluginHubItem title={customTitle} description={customDescription} label={customTitle}
+        mark={<ModelProviderIcon />} onDetails={onCustom} />
+    </div>}
   </div>;
 }

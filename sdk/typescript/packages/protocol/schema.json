@@ -2121,6 +2121,18 @@
           "type": "integer",
           "format": "int64"
         },
+        "negotiated_features": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "protocol_version": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "server_version": {
           "type": "string"
         }
@@ -2142,6 +2154,12 @@
         },
         "protocol_version": {
           "type": "string"
+        },
+        "supported_features": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
         }
       }
     },
@@ -2368,6 +2386,18 @@
         },
         "protocol_version": {
           "type": "string"
+        },
+        "sandbox_backend": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "sandbox_mode": {
+          "type": [
+            "string",
+            "null"
+          ]
         },
         "uptime_ms": {
           "type": "integer",

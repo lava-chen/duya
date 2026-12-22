@@ -17,10 +17,11 @@ const limits: DecisionFeatures = Object.freeze({
   questionKinds: Object.freeze(["choice", "predicate", "score"] as const),
   maxQuestions: 16, maxChoices: 16, maxScoreLevels: 10,
 });
-const catalog = new Map<string, DecisionFeatures>([
-  ["typesafe/jev-1.14", limits],
-  ["liquid/d1.2", limits],
-]);
+export const openRouterDecisionModels = Object.freeze([
+  { modelId: "typesafe/jev-1.14", displayName: "Jev 1.14" },
+  { modelId: "liquid/d1.2", displayName: "Liquid D1.2" },
+] as const);
+const catalog = new Map<string, DecisionFeatures>(openRouterDecisionModels.map(({ modelId }) => [modelId, limits]));
 export function openRouterDecisionFeatures(modelId: string): DecisionFeatures | undefined {
   return catalog.get(modelId);
 }

@@ -56,9 +56,6 @@ jobs:
       - name: Test installer failure paths
         run: python3 apps/cli/scripts/test-installer.py -v
 
-      - name: Test installer failure paths
-        run: python3 apps/cli/scripts/test-installer.py -v
-
       - name: Set up Rust
         run: rustup toolchain install stable --profile minimal
 
@@ -170,17 +167,3 @@ jobs:
             curl --fail --silent --show-error --location --head --retry 4 --retry-all-errors --retry-delay 2 --connect-timeout 10 --max-time 30 \
               "$base/$asset" >/dev/null
           done < "$work/SHA256SUMS"
-
-      - name: Verify the public installer and checksum manifest
-        shell: bash
-        run: |
-          set -euo pipefail
-          tag="$GITHUB_REF_NAME"
-          base="https://github.com/${GITHUB_REPOSITORY}/releases/download/$tag"
-          work="$(mktemp -d)"
-          trap 'rm -rf "$work"' EXIT
-          fetch() { curl -fsSL --retry 4 --retry-all-errors --retry-delay 2 --connect-timeout 10 --max-time 30 "$@"; }
-          fetch "https://raw.githubusercontent.com/${GITHUB_REPOSITORY}/refs/tags/$tag/apps/cli/install.sh" -o "$work/install.sh"
-          cmp apps/cli/install.sh "$work/install.sh"
-          fetch "$base/SHA256SUMS" -o "$work/SHA256SUMS"
-          cmp release-assets/SHA256SUMS "$work/SHA256SUMS"

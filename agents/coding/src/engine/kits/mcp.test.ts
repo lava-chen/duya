@@ -118,6 +118,25 @@ describe("Coding MCP namespace dispatch", () => {
 });
 
 
+it("withdraws bound app tools and issued references when access is switched off", async () => {
+  const server = "duya-connection-" + "b".repeat(24);
+  const entry = descriptor(server, "a", "get_me");
+  entry.resource += "/" + "a".repeat(64);
+  entry.description = "[App: GitHub] Current user";
+  const h = await setup([entry]);
+  const grants = [{ ...broadGrant, resource_pattern: entry.resource }];
+  h.setGrants(grants);
+  await h.extension.refresh(grants);
+  expect(output(await h.search({})).namespaces).toMatchObject([{ namespace: server, app: "GitHub" }]);
+  const ref = output(await h.search({ query: "GitHub" })).matched[0]!.tool_ref;
+  await h.extension.refresh(grants, [server]);
+  expect(output(await h.search({})).namespaces).toEqual([]);
+  expect(await h.dispatch(ref, { id: "ISSUE-1" })).toMatchObject({ ok: false });
+  expect(h.invoke).not.toHaveBeenCalled();
+  await h.extension.refresh(grants, []);
+  expect(output(await h.search({ query: "get_me" })).matched).toHaveLength(1);
+});
+
 it("keeps the dispatcher but filters search and calls by the newest path grant", async () => {
   const entry = descriptor("work", "d");
   entry.args_schema = {
@@ -270,5 +289,35 @@ describe("hybrid disclosure", () => {
     expect(inlineTools(h)).toEqual([]);
     await h.extension.refresh([broadGrant]);
     expect(h.extension.prepareWindow(null)?.inline).toHaveLength(1);
+  });
+
+  it("coalesces concurrent live lookups per kernel without cancelling sibling callers", async () => {
+    const item = descriptor("work", "a");
+    const h = await setup([item], "hybrid");
+    const capabilities = vi.spyOn(h.ctx.kernel.actors, "capabilities");
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => { release = resolve; });
+    h.list.mockClear();
+    capabilities.mockClear();
+    h.list.mockImplementationOnce(async () => {
+      await gate;
+      return [item];
+    });
+    const controller = new AbortController();
+    const abortedCall = h.tools[0]!.execute({ namespace: "work" }, { ...h.ctx, abortSignal: controller.signal });
+    const liveCall = h.tools[0]!.execute({ namespace: "work" }, h.ctx);
+    controller.abort();
+    await expect(abortedCall).rejects.toMatchObject({ name: "AbortError" });
+    release();
+    expect(output(await liveCall).matched).toHaveLength(1);
+    expect(capabilities).toHaveBeenCalledTimes(1);
+    expect(h.list).toHaveBeenCalledTimes(1);
+
+    // After settling, a subsequent call performs a fresh live check and catches re-binding immediately.
+    h.setLive([descriptor("work", "b")]);
+    const ref = output(await liveCall).matched[0]!.tool_ref;
+    expect(await h.dispatch(ref)).toMatchObject({ ok: false });
+    expect(capabilities).toHaveBeenCalledTimes(2);
+    expect(h.list).toHaveBeenCalledTimes(2);
   });
 });

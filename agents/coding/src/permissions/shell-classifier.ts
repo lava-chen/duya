@@ -1,4 +1,15 @@
+import {
+  CANONICAL_BASH_SCRIPT_PREFIX,
+  CANONICAL_POWERSHELL_SCRIPT_PREFIX,
+  canonicalizeCommandForApproval,
+} from "./command-canonicalization.js";
 import { createPermissionRule, type ProposedPermissionRule } from "./types.js";
+
+export {
+  CANONICAL_BASH_SCRIPT_PREFIX,
+  CANONICAL_POWERSHELL_SCRIPT_PREFIX,
+  canonicalizeCommandForApproval,
+};
 
 export type ShellRiskLevel = "read_only" | "workspace_dev" | "destructive";
 
@@ -401,8 +412,35 @@ function classifyGitSegment(words: readonly string[]): { risk: ShellRiskLevel; r
   return { risk: "workspace_dev", reason: `Workspace git ${sub}` };
 }
 
+function canonicalizeSegment(words: readonly string[]): {
+  words: readonly string[];
+  opaque: boolean;
+  reason?: string;
+} {
+  const canonical = canonicalizeCommandForApproval(words);
+  if (canonical[0] === CANONICAL_BASH_SCRIPT_PREFIX) {
+    return {
+      words: canonical,
+      opaque: true,
+      reason: "Complex wrapped shell script requires approval",
+    };
+  }
+  if (canonical[0] === CANONICAL_POWERSHELL_SCRIPT_PREFIX) {
+    return {
+      words: canonical,
+      opaque: true,
+      reason: "Wrapped PowerShell script requires approval",
+    };
+  }
+  return { words: canonical, opaque: false };
+}
+
 function classifySegment(words: readonly string[]): { risk: ShellRiskLevel; opaque: boolean; reason: string } {
-  const peeled = peelWrappers(words);
+  const canonical = canonicalizeSegment(words);
+  if (canonical.opaque) {
+    return { risk: "destructive", opaque: true, reason: canonical.reason ?? "Complex wrapper requires approval" };
+  }
+  const peeled = peelWrappers(canonical.words);
   if (peeled.opaque) {
     return { risk: "destructive", opaque: true, reason: peeled.reason ?? "Complex wrapper requires approval" };
   }
@@ -570,7 +608,9 @@ export function matchesShellPrefix(command: string, prefix: readonly string[]): 
   }
   let matchedAny = false;
   for (const seg of tokenized.segments) {
-    const peeled = peelWrappers(seg);
+    const canonical = canonicalizeSegment(seg);
+    if (canonical.opaque) return false;
+    const peeled = peelWrappers(canonical.words);
     if (peeled.opaque || peeled.words.length === 0) return false;
     const startsWithPrefix =
       peeled.words.length >= prefix.length &&

@@ -14,14 +14,25 @@ import { canExecuteLocalPlugin, discoverLocalPlugins, resolvePluginEntryPath, ty
 export function resolveLocalHarnesses(options: DiscoverLocalPluginsOptions & {
   readonly defaultHarness?: string;
   readonly enableOptionalArgs?: readonly string[];
+  readonly nodeProgram?: string;
+  readonly nodeEnv?: Readonly<Record<string, string>>;
 }) {
   const { plugins, config, diagnostics } = discoverLocalPlugins(options);
   const resolution = resolveContractBindings({
     plugins, config, resolveEntryPath: resolvePluginEntryPath,
     isExecutionAuthorized: plugin => canExecuteLocalPlugin(plugin, config),
   });
-  const agents = resolveActiveHarnessRegistrations({ plugins, resolution, enableOptionalArgs: options.enableOptionalArgs });
-  const { workers, diagnostics: workerDiagnostics } = resolveWorkerHarnesses(plugins, agents);
+  const agents = resolveActiveHarnessRegistrations({
+    plugins,
+    resolution,
+    enableOptionalArgs: options.enableOptionalArgs,
+    nodeProgram: options.nodeProgram,
+    nodeEnv: options.nodeEnv,
+  });
+  const { workers, diagnostics: workerDiagnostics } = resolveWorkerHarnesses(plugins, agents, {
+    nodeProgram: options.nodeProgram,
+    nodeEnv: options.nodeEnv,
+  });
   const defaultHarnessName = [config.defaultHarness, options.defaultHarness]
     .find(candidate => agents.some(agent => agent.name === candidate)) ?? agents[0]?.name ?? null;
   return {
@@ -50,6 +61,7 @@ export interface ResolvedHarnessRegistration {
 export interface BuildPluginHarnessCommandOptions {
   readonly harnessName?: string;
   readonly nodeProgram?: string;
+  readonly nodeEnv?: Readonly<Record<string, string>>;
   readonly extraArgs?: readonly string[];
   readonly env?: Readonly<Record<string, string>>;
   /**
@@ -99,7 +111,8 @@ export function buildPluginHarnessCommand(
       program: entry.program === "node" ? (options.nodeProgram ?? process.execPath) : entry.program,
       args,
       cwd: null,
-      env: { ...(options.env ?? {}) },
+      // Apply nodeEnv only for Node entrypoints and let explicit options.env override it.
+      env: { ...(entry.program === "node" ? options.nodeEnv : undefined), ...(options.env ?? {}) },
     },
   };
 }
@@ -148,6 +161,7 @@ export interface ResolveActiveHarnessRegistrationsParams {
    */
   readonly baseRegistrations?: Readonly<Record<string, Omit<ResolvedHarnessRegistration, "pluginId">>>;
   readonly nodeProgram?: string;
+  readonly nodeEnv?: Readonly<Record<string, string>>;
   readonly enableOptionalArgs?: readonly string[];
 }
 
@@ -190,6 +204,7 @@ export function resolveActiveHarnessRegistrations(
     const command = buildPluginHarnessCommand(plugin.pluginDir, plugin.manifest, {
       harnessName: candidate.harnessName,
       nodeProgram: params.nodeProgram,
+      nodeEnv: params.nodeEnv,
       enableOptionalArgs: params.enableOptionalArgs,
     });
     if (!command) continue;
@@ -200,6 +215,11 @@ export function resolveActiveHarnessRegistrations(
   }
 
   return registered;
+}
+
+export interface ResolveWorkerHarnessesOptions {
+  readonly nodeProgram?: string;
+  readonly nodeEnv?: Readonly<Record<string, string>>;
 }
 
 export interface ResolveWorkerHarnessesResult {
@@ -219,6 +239,7 @@ export interface ResolveWorkerHarnessesResult {
 export function resolveWorkerHarnesses(
   plugins: readonly DiscoveredPlugin[],
   active: readonly Pick<ResolvedHarnessRegistration, "pluginId" | "name">[],
+  options: ResolveWorkerHarnessesOptions = {},
 ): ResolveWorkerHarnessesResult {
   const activeIds = new Set(active.map(registration => registration.pluginId));
   const names = new Set(active.map(registration => registration.name));
@@ -273,7 +294,13 @@ export function resolveWorkerHarnesses(
       workers.push({
         pluginId: manifest.id,
         name: worker.name,
-        spec: { type: "command", program: process.execPath, args: [entry], cwd: null, env: {} },
+        spec: {
+          type: "command",
+          program: options.nodeProgram ?? process.execPath,
+          args: [entry],
+          cwd: null,
+          env: { ...(options.nodeEnv ?? {}) },
+        },
       });
     }
   }

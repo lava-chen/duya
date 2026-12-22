@@ -21,9 +21,9 @@
     "README.md"
   ],
   "bin": {
-    "duya-agent-coordinator": "./dist/engine/coordinator-cli.js",
-    "duya-agent-coordinator-worker": "./dist/engine/worker-cli.js",
-    "duya-agent-cli-worker": "./dist/engine/cli-worker-cli.js"
+    "duya-agent-coordinator": "./dist/engine/coordinator-cli.cjs",
+    "duya-agent-coordinator-worker": "./dist/engine/worker-cli.cjs",
+    "duya-agent-cli-worker": "./dist/engine/cli-worker-cli.cjs"
   },
   "exports": {
     "./ui": "./src/ui/index.tsx",
@@ -51,7 +51,7 @@
     }
   },
   "scripts": {
-    "build": "tsc -b",
+    "build": "tsc -b && node scripts/build-cli.mjs",
     "typecheck": "tsc --noEmit",
     "test": "vitest run"
   },

@@ -3,9 +3,10 @@
 
 use std::collections::HashMap;
 use std::future::Future;
+use std::io::ErrorKind;
 use std::pin::Pin;
-use std::sync::Arc;
-use std::time::Duration;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant as StdInstant};
 
 use serde_json::json;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
@@ -42,9 +43,60 @@ struct MountedProvider {
     descriptors: Vec<ResourceDescriptor>,
 }
 
+const UDS_POOL_MAX_IDLE_PER_PATH: usize = 4;
+const UDS_POOL_IDLE_TTL: Duration = Duration::from_secs(60);
+
+#[derive(Default)]
+struct UdsConnPool {
+    idle: Mutex<HashMap<String, Vec<(UnixStream, StdInstant)>>>,
+}
+
+impl UdsConnPool {
+    fn pop_healthy(&self, socket_path: &str) -> Option<UnixStream> {
+        loop {
+            let candidate = {
+                let mut map = self.idle.lock().unwrap_or_else(|e| e.into_inner());
+                let list = map.get_mut(socket_path)?;
+                let item = list.pop();
+                if list.is_empty() {
+                    map.remove(socket_path);
+                }
+                item?
+            };
+            let (stream, idle_since) = candidate;
+            if idle_since.elapsed() > UDS_POOL_IDLE_TTL {
+                continue;
+            }
+            // A healthy idle stream has no unread bytes and is not at EOF.
+            let mut probe = [0u8; 1];
+            match stream.try_read(&mut probe) {
+                Err(e) if e.kind() == ErrorKind::WouldBlock => return Some(stream),
+                _ => continue,
+            }
+        }
+    }
+
+    fn return_idle(&self, socket_path: &str, stream: UnixStream) {
+        let now = StdInstant::now();
+        let mut map = self.idle.lock().unwrap_or_else(|e| e.into_inner());
+        let list = map.entry(socket_path.to_string()).or_default();
+        list.retain(|(_, since)| now.duration_since(*since) <= UDS_POOL_IDLE_TTL);
+        while list.len() >= UDS_POOL_MAX_IDLE_PER_PATH {
+            list.remove(0);
+        }
+        list.push((stream, now));
+    }
+
+    fn clear_path(&self, socket_path: &str) {
+        let mut map = self.idle.lock().unwrap_or_else(|e| e.into_inner());
+        map.remove(socket_path);
+    }
+}
+
 #[derive(Default)]
 pub struct ProviderRegistry {
     providers: RwLock<HashMap<String, MountedProvider>>,
+    uds_pool: UdsConnPool,
     pub model_services: ModelServiceRoutes,
 }
 
@@ -140,7 +192,21 @@ impl ProviderRegistry {
 
     pub async fn unregister(&self, prefix: &str) -> Result<bool, KernelError> {
         let norm = normalize_prefix(prefix)?;
-        Ok(self.providers.write().await.remove(&norm).is_some())
+        let mut map = self.providers.write().await;
+        let removed = map.remove(&norm);
+        if let Some(MountedProvider {
+            endpoint: ProviderEndpoint::UnixSocket { path },
+            ..
+        }) = &removed
+        {
+            let still_used = map.values().any(|p| {
+                matches!(&p.endpoint, ProviderEndpoint::UnixSocket { path: other } if other == path)
+            });
+            if !still_used {
+                self.uds_pool.clear_path(path);
+            }
+        }
+        Ok(removed.is_some())
     }
 
     /// Unmounts connection-scoped providers owned by a disconnected client.
@@ -151,8 +217,23 @@ impl ProviderRegistry {
             .filter(|(_, p)| p.owner_connection_id.as_deref() == Some(connection_id))
             .map(|(k, _)| k.clone())
             .collect();
+        let mut removed_paths = Vec::new();
         for k in &to_remove {
-            map.remove(k);
+            if let Some(MountedProvider {
+                endpoint: ProviderEndpoint::UnixSocket { path },
+                ..
+            }) = map.remove(k)
+            {
+                removed_paths.push(path);
+            }
+        }
+        for path in removed_paths {
+            let still_used = map.values().any(|p| {
+                matches!(&p.endpoint, ProviderEndpoint::UnixSocket { path: other } if other == &path)
+            });
+            if !still_used {
+                self.uds_pool.clear_path(&path);
+            }
         }
         to_remove
     }
@@ -244,6 +325,7 @@ impl ProviderRegistry {
                     .as_millis() as u64;
                 ctx.timeout_ms = Some(remaining.max(1));
                 invoke_uds_provider(
+                    &self.uds_pool,
                     path,
                     resource,
                     action,
@@ -265,7 +347,8 @@ impl ProviderRegistry {
 
         match &provider.endpoint {
             ProviderEndpoint::UnixSocket { path } => {
-                invoke_uds_provider(path, resource, action, args, ctx, None, None).await
+                invoke_uds_provider(&self.uds_pool, path, resource, action, args, ctx, None, None)
+                    .await
             }
             ProviderEndpoint::CurrentConnection => {
                 let f = provider.reverse_invoke.ok_or_else(|| {
@@ -294,7 +377,9 @@ fn missing_provider_receipt(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn invoke_uds_provider(
+    uds_pool: &UdsConnPool,
     socket_path: &str,
     resource: &str,
     action: &str,
@@ -303,13 +388,16 @@ async fn invoke_uds_provider(
     required_endpoint: Option<(&str, u64)>,
     mut cold: Option<ColdLoad>,
 ) -> Result<DriverOutcome, KernelError> {
-    let stream = UnixStream::connect(socket_path).await.map_err(|e| {
-        KernelError::new(
-            KernelErrorCode::DriverError,
-            format!("failed to connect to provider socket {socket_path}: {e}"),
-        )
-        .retryable(true)
-    })?;
+    let stream = match uds_pool.pop_healthy(socket_path) {
+        Some(pooled) => pooled,
+        None => UnixStream::connect(socket_path).await.map_err(|e| {
+            KernelError::new(
+                KernelErrorCode::DriverError,
+                format!("failed to connect to provider socket {socket_path}: {e}"),
+            )
+            .retryable(true)
+        })?,
+    };
 
     let (read_half, mut write_half) = stream.into_split();
     let mut payload = json!({
@@ -433,6 +521,13 @@ async fn invoke_uds_provider(
                 result,
                 error,
             } if id == ctx.call_id => {
+                // Only reuse the socket when framing ended cleanly with no buffered tail bytes.
+                let can_reuse = reader.buffer().is_empty() && (ok || error.is_some());
+                if can_reuse
+                    && let Ok(stream) = reader.into_inner().reunite(write_half)
+                {
+                    uds_pool.return_idle(socket_path, stream);
+                }
                 if !ok {
                     return Err(error.unwrap_or_else(|| {
                         missing_provider_receipt(
@@ -519,6 +614,100 @@ mod tests {
         assert!(!registry.has_provider_for("/ext/first/project").await);
         assert!(registry.has_provider_for("/ext/second/project").await);
         assert!(registry.has_provider_for("/ext/shared/project").await);
+    }
+
+    #[tokio::test]
+    async fn uds_provider_pool_reuses_idle_connection() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use tokio::net::UnixListener;
+        use tokio_util::sync::CancellationToken;
+
+        let dir = tempfile::tempdir().unwrap();
+        let sock_path = dir.path().join("provider.sock");
+        let sock_str = sock_path.to_string_lossy().into_owned();
+        let listener = UnixListener::bind(&sock_path).unwrap();
+        let accepted = Arc::new(AtomicUsize::new(0));
+        let accepted_server = Arc::clone(&accepted);
+
+        let server = tokio::spawn(async move {
+            while let Ok((stream, _)) = listener.accept().await {
+                accepted_server.fetch_add(1, Ordering::SeqCst);
+                tokio::spawn(async move {
+                    let (read_half, mut write_half) = stream.into_split();
+                    let mut reader = BufReader::new(read_half);
+                    let mut buf = Vec::new();
+                    loop {
+                        buf.clear();
+                        match reader.read_until(b'\n', &mut buf).await {
+                            Ok(0) | Err(_) => break,
+                            Ok(_) => {
+                                let frame: WireFrame = serde_json::from_slice(&buf).unwrap();
+                                if let WireFrame::Call { id, .. } = frame {
+                                    let reply = WireFrame::Reply {
+                                        id,
+                                        ok: true,
+                                        result: Some(json!({ "output": { "ok": true } })),
+                                        error: None,
+                                    };
+                                    let mut line = serde_json::to_string(&reply).unwrap();
+                                    line.push('\n');
+                                    if write_half.write_all(line.as_bytes()).await.is_err() {
+                                        break;
+                                    }
+                                    let _ = write_half.flush().await;
+                                }
+                            }
+                        }
+                    }
+                });
+            }
+        });
+
+        let registry = ProviderRegistry::new();
+        registry
+            .register(
+                "/ext/pool/".into(),
+                ProviderEndpoint::UnixSocket { path: sock_str },
+                vec![ResourceDescriptor {
+                    resource: "/ext/pool/echo".into(),
+                    action: "call".into(),
+                    description: None,
+                    args_schema: json!({}),
+                    result_schema: None,
+                    side_effect: false,
+                    fast_path: false,
+                }],
+                None,
+                None,
+            )
+            .await
+            .unwrap();
+
+        for i in 0..2 {
+            let ctx = DispatchContext {
+                actor_id: "act_pool".into(),
+                call_id: format!("call_{i}"),
+                mounts: vec![],
+                stream: false,
+                side_effect: false,
+                timeout_ms: Some(5_000),
+                cancel: CancellationToken::new(),
+                delta_tx: None,
+                allow_private_ips: false,
+                max_response_bytes: None,
+                process_env_allowlist: None,
+                environment: None,
+                effective_policy: None,
+            };
+            let outcome = registry
+                .invoke("/ext/pool/echo", "call", json!({ "n": i }), ctx)
+                .await
+                .unwrap();
+            assert_eq!(outcome.output, json!({ "ok": true }));
+        }
+
+        assert_eq!(accepted.load(Ordering::SeqCst), 1);
+        server.abort();
     }
 }
 

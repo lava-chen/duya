@@ -6,7 +6,9 @@ use std::sync::Arc;
 use dashmap::DashMap;
 use futures_util::{SinkExt, StreamExt};
 use serde_json::json;
-use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+use tokio::io::{
+    AsyncBufRead, AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader,
+};
 use tokio::net::{TcpListener, TcpStream, UnixListener, UnixStream};
 use tokio::sync::mpsc;
 use tokio_tungstenite::tungstenite::Message as WsMessage;
@@ -23,7 +25,7 @@ use duya_protocol::{
     ParkRequest, PushEvent, RegisterProviderRequest, ResolveEffectRequest, ResolveTrapRequest,
     ScheduleAlarmRequest, SetSecretRequest, SyscallCancelActorRequest, SyscallListActorsRequest,
     SyscallSendRequest, SyscallSpawnRequest, SyscallWaitActorsRequest, TrapStatus, UsageTotals,
-    WatchJournalReply, WatchJournalRequest, WireFrame,
+    WatchJournalReply, WatchJournalRequest, WireFrame, is_supported_protocol_version,
 };
 use kernel_core::{AutoWorkspaceApplyApproval, ReconcileEffectParams};
 
@@ -87,7 +89,7 @@ pub async fn run_uds_server_with_ready(
                     Ok((stream, _)) => {
                         let h = Arc::clone(&host);
                         let sd = shutdown.clone();
-                        tokio::spawn(async move { handle_connection(h, stream, sd, true).await; });
+                        tokio::spawn(async move { handle_uds_connection(h, stream, sd, true).await; });
                     }
                     Err(e) => warn!(error = %e, "Harness UDS accept error"),
                 }
@@ -98,7 +100,7 @@ pub async fn run_uds_server_with_ready(
                         let h = Arc::clone(&host);
                         let sd = shutdown.clone();
                         tokio::spawn(async move {
-                            handle_connection(h, stream, sd, false).await;
+                            handle_uds_connection(h, stream, sd, false).await;
                         });
                     }
                     Err(e) => {
@@ -109,6 +111,7 @@ pub async fn run_uds_server_with_ready(
         }
     }
 
+    host.shutdown_warm_pool().await;
     host.stop_background_processes().await;
     let _ = std::fs::remove_file(&host.config.socket_path);
     let _ = std::fs::remove_file(&harness_path);
@@ -494,6 +497,18 @@ async fn handle_ws_connection(
     let _ = writer_task.await;
 }
 
+// Read at most one byte beyond the accepted size. Reject an overlong
+// peer frame immediately rather than waiting for a newline.
+async fn read_local_frame(
+    reader: &mut (impl AsyncBufRead + Unpin),
+    frame: &mut Vec<u8>,
+) -> std::io::Result<usize> {
+    (&mut *reader)
+        .take((MAX_FRAME_BYTES + 1) as u64)
+        .read_until(b'\n', frame)
+        .await
+}
+
 #[derive(Clone)]
 enum ConnRole {
     Unbound,
@@ -501,20 +516,45 @@ enum ConnRole {
     Client,
 }
 
-async fn handle_connection(
+#[derive(Clone, Copy)]
+enum LocalPeer {
+    Harness,
+    Client { job_control: bool },
+}
+
+async fn handle_uds_connection(
     host: Arc<KernelHost>,
     stream: UnixStream,
     shutdown: CancellationToken,
     harness_only: bool,
 ) {
-    let conn_id = format!("conn_{}", Ulid::new());
     // Job logs and controls are local to the daemon's OS identity, or to
     // the protected loopback transport.
-    let jobs_authorized = !harness_only
-        && stream
-            .peer_cred()
-            .is_ok_and(|peer| peer.uid() == unsafe { libc::geteuid() });
-    let (read_half, mut write_half) = stream.into_split();
+    let peer = if harness_only {
+        LocalPeer::Harness
+    } else {
+        LocalPeer::Client {
+            job_control: stream
+                .peer_cred()
+                .is_ok_and(|peer| peer.uid() == unsafe { libc::geteuid() }),
+        }
+    };
+    let (read_half, write_half) = stream.into_split();
+    handle_local_connection(host, read_half, write_half, shutdown, peer).await;
+}
+
+// Transport implementations determine peer authority before entering the
+// protocol dispatcher. Nothing on the wire can opt into local job access.
+async fn handle_local_connection(
+    host: Arc<KernelHost>,
+    read_half: impl AsyncRead + Unpin + Send + 'static,
+    mut write_half: impl AsyncWrite + Unpin + Send + 'static,
+    shutdown: CancellationToken,
+    peer: LocalPeer,
+) {
+    let conn_id = format!("conn_{}", Ulid::new());
+    let harness_only = matches!(peer, LocalPeer::Harness);
+    let jobs_authorized = matches!(peer, LocalPeer::Client { job_control: true });
     let (out_tx, mut out_rx) = mpsc::unbounded_channel::<WireFrame>();
 
     let writer_task = tokio::spawn(async move {
@@ -539,7 +579,7 @@ async fn handle_connection(
         line_buf.clear();
         let n = tokio::select! {
             _ = shutdown.cancelled() => break,
-            r = reader.read_until(b'\n', &mut line_buf) => match r {
+            r = read_local_frame(&mut reader, &mut line_buf) => match r {
                 Ok(n) => n,
                 Err(e) => {
                     debug!(%conn_id, error = %e, "connection read error");
@@ -657,6 +697,80 @@ async fn handle_connection(
                     }
                 }
                 continue;
+            } else if op == "warm.ready" {
+                #[derive(serde::Deserialize)]
+                struct WarmReadyRequest {
+                    template: String,
+                    warm_token: String,
+                    protocol_version: String,
+                }
+                let req: WarmReadyRequest = match parse(payload) {
+                    Ok(req) => req,
+                    Err(err) => {
+                        send_err(&out_tx, id, err);
+                        break;
+                    }
+                };
+                if !is_supported_protocol_version(&req.protocol_version) {
+                    send_err(
+                        &out_tx,
+                        id,
+                        KernelError::new(
+                            KernelErrorCode::InvalidArgument,
+                            format!("unsupported protocol_version {}", req.protocol_version),
+                        ),
+                    );
+                    break;
+                }
+                let (assign_rx, stop_token) = match host
+                    .register_warm_ready(&req.template, &req.warm_token)
+                    .await
+                {
+                    Ok(reg) => reg,
+                    Err(err) => {
+                        send_err(&out_tx, id, err);
+                        break;
+                    }
+                };
+                struct WarmWaitGuard {
+                    stop_token: CancellationToken,
+                    armed: bool,
+                }
+                impl Drop for WarmWaitGuard {
+                    fn drop(&mut self) {
+                        if self.armed {
+                            self.stop_token.cancel();
+                        }
+                    }
+                }
+                let mut guard = WarmWaitGuard {
+                    stop_token,
+                    armed: true,
+                };
+                line_buf.clear();
+                let assigned = tokio::select! {
+                    res = assign_rx => res,
+                    _ = shutdown.cancelled() => break,
+                    read_res = reader.read_until(b'\n', &mut line_buf) => {
+                        debug!(%conn_id, template = %req.template, ?read_res, "warm standby connection closed while idle");
+                        break;
+                    }
+                };
+                match assigned {
+                    Ok((actor_id, lease_token)) => {
+                        guard.armed = false;
+                        send_ok(
+                            &out_tx,
+                            id,
+                            json!({
+                                "actor_id": actor_id,
+                                "lease_token": lease_token,
+                            }),
+                        );
+                        continue;
+                    }
+                    Err(_) => break,
+                }
             } else if !harness_only && is_client_op(&op) {
                 role = ConnRole::Client;
             } else {
@@ -1105,8 +1219,7 @@ async fn dispatch_client_op(
                 Some(value) if !value.is_null() => parse(value.clone())?,
                 _ => std::collections::BTreeMap::new(),
             };
-            host.templates
-                .register_with_slots(name.clone(), spec, contract_slots)
+            host.handle_client_register_harness(name.clone(), spec, contract_slots)
                 .await;
             Ok(json!({ "registered": true, "name": name }))
         }
@@ -1117,7 +1230,7 @@ async fn dispatch_client_op(
                 .ok_or_else(|| {
                     KernelError::new(KernelErrorCode::InvalidArgument, "missing name")
                 })?;
-            let removed = host.templates.unregister(name).await;
+            let removed = host.handle_client_unregister_harness(name).await;
             Ok(json!({ "unregistered": removed }))
         }
         "actors.spawn" => {
@@ -1561,5 +1674,45 @@ async fn dispatch_client_op(
             KernelErrorCode::InvalidArgument,
             format!("unknown client operation: {other}"),
         )),
+    }
+}
+
+#[cfg(test)]
+mod local_ingress_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn bounded_local_frames_preserve_record_boundaries() {
+        let mut reader = BufReader::new(&b"one\ntwo\n"[..]);
+        let mut line = Vec::new();
+        assert_eq!(read_local_frame(&mut reader, &mut line).await.unwrap(), 4);
+        assert_eq!(line, b"one\n");
+        line.clear();
+        assert_eq!(read_local_frame(&mut reader, &mut line).await.unwrap(), 4);
+        assert_eq!(line, b"two\n");
+        line.clear();
+        assert_eq!(read_local_frame(&mut reader, &mut line).await.unwrap(), 0);
+    }
+
+    #[tokio::test]
+    async fn oversized_local_frame_does_not_need_a_delimiter_or_eof() {
+        let (mut writer, stream) = tokio::io::duplex(64 * 1024);
+        let endless = tokio::spawn(async move {
+            let data = [b'x'; 8192];
+            while writer.write_all(&data).await.is_ok() {}
+        });
+        let mut reader = BufReader::new(stream);
+        let mut line = Vec::new();
+        let bytes = tokio::time::timeout(
+            std::time::Duration::from_secs(10),
+            read_local_frame(&mut reader, &mut line),
+        )
+        .await
+        .expect("overlong frame should be rejected without a delimiter")
+        .unwrap();
+        assert_eq!(bytes, MAX_FRAME_BYTES + 1);
+        assert_eq!(line.len(), MAX_FRAME_BYTES + 1);
+        drop(reader);
+        endless.await.unwrap();
     }
 }

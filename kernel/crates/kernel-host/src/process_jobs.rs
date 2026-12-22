@@ -371,7 +371,7 @@ fn job_status(state: &ProcessJobState) -> &str {
 struct ProcessExecution {
     environment: Arc<dyn Environment>,
     request: ProcessRequest,
-    policy: EffectivePolicy,
+    policy: Arc<EffectivePolicy>,
     actor_id: ActorId,
     call_id: String,
     cancel: CancellationToken,
@@ -585,7 +585,7 @@ impl KernelHost {
                     "background processes require a local execution environment",
                 )
             })?;
-        let policy = compile_effective_policy(binding, Some(grant), &self.compile_opts)?;
+        let policy = self.resolve_effective_policy(&handle, binding, Some(grant))?;
         if policy.policy.sandbox != SandboxRequirement::Required {
             return Err(KernelError::new(
                 KernelErrorCode::CapabilityDenied,

@@ -81,8 +81,11 @@ Required invariants:
     registered harness templates and virtual sub-paths of their own mounts.
 13. **Zero idle RAM**: `PARKED`/`TERMINATED`/`FAILED` actors hold zero entries
     in `ActiveActorRegistry`.
-14. **Honest sandbox boundary**: P0 targets a trusted local test environment;
-    OS-enforced isolation driven by `MountSpec` is mandatory in P1 (section 8.8).
+14. **Honest sandbox boundary**: Linux `bwrap` and macOS Seatbelt
+    (`sandbox-exec`) OS-enforced isolation driven by `MountSpec` are implemented
+    with `Enforce` / `BestEffort` / `Disabled` modes reported via `kernel.health`
+    (`sandbox_mode`, `sandbox_backend`); Windows OS sandboxing is not yet
+    implemented (`Enforce` fails closed) (section 8.8).
 15. **Kernel minimalism**: no config file, no built-in LLM vendor adapter, no
     MCP protocol, no Plugin concept, and no agent loops inside `duya-kerneld`.
 
@@ -495,7 +498,7 @@ the 4-tuple lease fence (invariant 2).
 
 | `op` | Request | Reply | Rule |
 | :--- | :--- | :--- | :--- |
-| `hello` | `{ actor_id, lease_token, protocol_version: "1" }` | `{ epoch, connection_id, lease_ttl_ms, heartbeat_interval_ms, server_version }` | Must be first frame; burns `lease_token_hash`, binds `lease_connection_id`, sets `ACTIVE` |
+| `hello` | `{ actor_id, lease_token, protocol_version: "1", supported_features?: string[] }` | `{ epoch, connection_id, lease_ttl_ms, heartbeat_interval_ms, server_version, protocol_version, negotiated_features: string[] }` | Must be first frame; accepts `"1"` or `"1.<minor>"`; negotiates optional capabilities via `supported_features`/`negotiated_features`; burns `lease_token_hash`, binds `lease_connection_id`, sets `ACTIVE` |
 | `heartbeat` | `{}` | `{ lease_expires_at_ms }` | Extends lease by `lease_ttl_ms` (default 15s; heartbeat 5s) |
 | `bootstrap` | `{}` | `{ checkpoint, entries[], unacked_count, unresolved_effects[], pending_traps[], mounts: VisibleMount[], grants[], budget, usage, contract_slots? }` | Loads `HEAD` checkpoint, walks `[base_entry_id .. head_entry_id]` across `fork_source`, hides `host_path`, returns `UNKNOWN` effects and open/approved traps |
 | `resources.list` | `{ prefix? }` | `{ resources: ResourceDescriptor[] }` | Returns built-in + mounted providers filtered by caller's active grants; harness freely decides prompt injection |
@@ -562,7 +565,7 @@ package and trust domain from `@duya-ai/harness-sdk`).
 - `secrets.set({ name, value, allowed_targets[] })` / `secrets.delete({ name })` — injects or zeroizes **in-memory ephemeral** secret bindings for built-in `/net` (never persisted to `kernel.db`, never logged, never readable).
 - `effects.list` / `effects.resolve`.
 - `traps.list` / `traps.resolve` (updates trap + unconditionally writes `control` message `trap_resolved:<trap_id>`).
-- `kernel.health` -> `{ version, durability_mode, active_actors, mounted_providers, db_wal_pages, uptime_ms }`.
+- `kernel.health` -> `{ version, protocol_version, capabilities[], durability_mode, sandbox_mode, sandbox_backend, active_actors, mounted_providers, uptime_ms }`.
 
 Client watch projection tracks `lastCommittedSeq[actorId]` for gap-free
 reconnect and discards ephemeral `Delta` buffers for a `call_id` once its
@@ -788,7 +791,7 @@ pub enum WritePrecondition {
 #### 8.6.2 `/process`, `/net`, `/secrets`
 
 - **`/process`**: `process.run({ program, args?, cwd, env?, stdin?, timeout_ms?, stream? })` -> `{ exit_code, stdout, stderr, timed_out, duration_ms }`. `cwd` is a virtual path validated against `MountSpec`; executes `env_clear()` + allowlist; streams `Push(Delta)`; respects `CANCEL`. Interactive `spawn/stdin/wait` deferred to P1.
-- **`/net` (P1)**: `net.http({ method, url, headers?, body?, encoding?, timeout_ms?, stream? })`. Enforces `allowed_hosts`/`allowed_methods`, default private-IP SSRF deny, and out-of-band `secret://<name>` substitution only when `url` matches the secret's `allowed_targets`.
+- **`/net`**: `net.http({ method, url, headers?, body?, encoding?, timeout_ms?, stream? })`. Implemented with `allowed_hosts`/`allowed_methods` enforcement, default private-IP SSRF deny, and out-of-band `secret://<name>` substitution only when `url` matches the secret's `allowed_targets`.
 - **`/secrets`**: in-memory ephemeral store populated solely by control-plane `secrets.set` / `secrets.delete` (zeroized on delete/shutdown; never written to `kernel.db`). Strictly NO `read`/`get`. Exposes only fast-path `secrets.list_refs({})` -> `{ refs: [{ name, configured, allowed_targets[] }] }`. Built-in `/net` resolves `secret://<name>` out-of-band only when both actor grant and `allowed_targets` match; user-space providers (`/models/*`, `/ext/*`) manage their own credentials directly in user space.
 
 ### 8.7 Dynamic Resource Providers (FUSE model: `/models/*`, `/ext/*`)
@@ -822,13 +825,23 @@ protocols (including MCP). User-space providers mount subtrees via
 5. `resources.unregister_provider(prefix)` unmounts the subtree (new calls fail
    `ResourceNotFound`; in-flight calls cancel/drain).
 
-### 8.8 Sandbox boundary (P0 vs. P1)
+### 8.8 Sandbox boundary (Platform & Mode Matrix)
 
-- **P0**: trusted local test environment only (`env_clear()` + `cap-std` +
-  virtual `cwd` are hygiene and VFS guards, not an adversarial sandbox).
-- **P1**: mandatory OS-enforced isolation generated directly from `MountSpec`
-  and `/net` grants (`bwrap` + Landlock/seccomp on Linux, Seatbelt on macOS,
-  Job Objects/AppContainer on Windows).
+OS-enforced process isolation generated from `MountSpec` and `/net` grants runs
+in three modes (`--sandbox enforce | best_effort | disabled`), with both
+`sandbox_mode` and `sandbox_backend` reported by `kernel.health`:
+
+- **Linux (`bwrap`)**: Implemented via Bubblewrap (`--ro-bind` / `--bind` per
+  `MountSpec` with isolated mount, PID, IPC, UTS, and network namespaces).
+  `Enforce` fails closed with `SANDBOX_UNAVAILABLE` if `bwrap` is absent;
+  `BestEffort` falls back to `env_clear()` + virtual `cwd` confinement.
+- **macOS (Seatbelt)**: Implemented via `sandbox-exec` profile generation from
+  `MountSpec`. `Enforce` fails closed if unavailable; `BestEffort` falls back to
+  `env_clear()` + virtual `cwd` confinement.
+- **Windows**: OS sandbox not yet implemented. `Enforce` fails closed with
+  `SANDBOX_UNAVAILABLE`; `BestEffort` falls back to `env_clear()` + virtual
+  `cwd` confinement.
+- **`Disabled`**: Explicit opt-out for trusted local tests only.
 
 ## 9. Storage contract and SQLite backend
 
@@ -1074,41 +1087,66 @@ Commit and synchronously update/invalidate `ActiveActorHandle` post-`COMMIT`:
 
 ## 10. Workspace layout, crate graph, and code generation
 
-### 10.1 Dual-repository boundary
+### 10.1 Monorepo layout and package boundary
 
-- **`duya-kernel`** (`/home/lavachen/Projects/duya-kernel`): Rust microkernel,
-  protocol schema, official TS/Python/Rust SDKs, P0 examples. Zero dependency on
-  `duya`.
-- **`duya`** (`/home/lavachen/Projects/duya`): product monorepo owning user
-  config (`~/.duya/`, `.duya/`), Plugin Manager, Model/MCP Provider bridges,
-  Desktop, TUI, and Web; consumes versioned SDKs and the `duya-kerneld` binary.
+`duya` is a unified monorepo separating the Rust microkernel and language-neutral
+SDKs from product apps and agents:
+
+- **`kernel/`**: Rust microkernel workspace, protocol schema (`kernel/protocol/v1/`),
+  `duya-protocol`, `duya-harness-sdk`, `duya-kerneld`, and conformance examples.
+  Zero dependency on product apps or agents.
+- **`sdk/typescript/packages/`**: Official TypeScript SDKs (`@duya-ai/protocol`,
+  `@duya-ai/harness-sdk`, `@duya-ai/client-sdk`).
+- **`sdk/python/`**: Zero-dependency Python SDK (`duya-sdk`, import
+  `duya_harness_sdk`).
+- **`apps/`**, **`packages/`**, **`agents/`**: Product control planes (Desktop,
+  CLI/TUI, Web), user config (`~/.duya/`, `.duya/`), Plugin Manager, Model/MCP
+  Provider bridges, and agent plugins consuming the versioned SDKs and
+  `duya-kerneld`.
 
 ### 10.2 Layout and crate DAG
 
 ```text
-duya-kernel/
-├── Cargo.toml / justfile / docs/spec.md
-├── protocol/v1/{schema.json, wire-spec.md}
-├── crates/
-│   ├── duya-protocol/          # serde + ts-rs + schemars only
-│   ├── kernel-core/            # pure state machines, JCS hash, capability matcher, traits (zero I/O)
-│   ├── kernel-storage-sqlite/  # WAL Group Commit (FULL) + read pool + inline zstd
-│   ├── kernel-drivers/         # built-in /fs (cap-std), /process, /net, /secrets (RAM), provider proxy, mocks
-│   ├── kernel-host/            # tokio scheduler, lease mgr, supervisor, UDS/WS, lineage watch
-│   └── kerneld/                # duya-kerneld CLI (serve / inspect / doctor; flags only, no config file)
-└── examples/{pi-minimal-ts, mock-actor-py, mock-provider-ts}/
+duya/
+├── kernel/
+│   ├── Cargo.toml
+│   ├── docs/spec.md
+│   ├── protocol/v1/{schema.json, schema.baseline.json}
+│   ├── crates/
+│   │   ├── duya-protocol/          # serde + ts-rs + schemars only
+│   │   ├── duya-harness-sdk/       # Rust Harness SDK (Beta)
+│   │   ├── kernel-core/            # pure state machines, JCS hash, capability matcher, traits (zero I/O)
+│   │   ├── kernel-environment/     # environment provider & sandbox compiler traits
+│   │   ├── kernel-env-local/       # local environment + bwrap / Seatbelt sandbox backends
+│   │   ├── kernel-storage-sqlite/  # WAL Group Commit (FULL) + read pool + inline zstd
+│   │   ├── kernel-drivers/         # built-in /fs (cap-std), /process, /net, /secrets (RAM), provider proxy
+│   │   ├── kernel-host/            # tokio scheduler, lease mgr, supervisor, UDS/WS, lineage watch
+│   │   └── kerneld/                # duya-kerneld CLI (serve / inspect / doctor; flags only, no config file)
+│   └── examples/
+├── sdk/
+│   ├── typescript/packages/{protocol, harness-sdk, client-sdk}/
+│   └── python/duya_harness_sdk/
+├── apps/{desktop, cli, web}/
+├── packages/
+└── agents/
 ```
-
-The TypeScript and Python SDKs live under `../sdk/`.
 
 Acyclic crate DAG:
 `duya-protocol <- kernel-core <- {kernel-storage-sqlite, kernel-drivers} <- kernel-host <- kerneld`;
+`duya-protocol <- duya-harness-sdk`.
 
-### 10.3 Codegen
+### 10.3 Codegen & compatibility gates
 
-`crates/duya-protocol` is the sole handwritten protocol source. `just codegen`
-generates TS types (`ts-rs`), `protocol/v1/schema.json` (`schemars`), and Python
-Pydantic models; CI gates on `just codegen --check`.
+`kernel/crates/duya-protocol` is the sole handwritten protocol source:
+
+- `npm run kernel:codegen` regenerates `kernel/protocol/v1/schema.json`
+  (`schemars`) and TypeScript bindings (`ts-rs`) under
+  `sdk/typescript/packages/protocol/`.
+- `npm run kernel:codegen:check` fails CI on any drift between Rust types and
+  checked-in schema/TypeScript artifacts.
+- `npm run protocol:compat:check` diffs the current schema against
+  `kernel/protocol/v1/schema.baseline.json` to block backwards-incompatible v1
+  changes. See [docs/compatibility.md](../../docs/compatibility.md).
 
 ## 11. Verification and conformance gates
 
@@ -1161,17 +1199,28 @@ Pydantic models; CI gates on `just codegen --check`.
     `journal.watch(parent, include_children = true)` captures child `seq = 1`
     with intact `correlation_id` and `causation_ref`.
 
-### 11.2 Post-P0 milestones
+### 11.2 Implementation status & remaining 1.0 milestones
 
-- **P1**: OS-enforced sandboxing (`bwrap`/Landlock/seccomp, Seatbelt,
-  AppContainer) from `MountSpec`; production `/net`, interactive `/process`,
-  WebSocket transport; external `> 64 KiB` CAS blob spillover + `blob_refs` +
-  24h Mark-and-Sweep GC + hot/cold `.jsonl.zst` archival; Duya's official
-  user-space Model Provider (`/models/*`, e.g. `@duya/ai`) and MCP Provider
-  (`/ext/mcp/*`) plugins.
-- **P2**: Cut over `duya` (`packages/cli` -> `apps/web` + Bot/Coordinator
-  plugins -> `apps/desktop` sidecar) and delete legacy `router.ts`,
-  `http-server.ts`, `db-bridge.ts`, `packages/agent`, and parallel inboxes.
+**Implemented on `master`**:
+- Linux `bwrap` OS sandboxing and macOS Seatbelt (`sandbox-exec`) profile
+  backend driven by `MountSpec` (`Enforce` / `BestEffort` / `Disabled` modes
+  exposed via `kernel.health`).
+- Production `/net` driver with host/method allowlists, private-IP SSRF deny,
+  and out-of-band `secret://<name>` substitution.
+- WebSocket transport (`@duya-ai/client-sdk/ws`) alongside Unix domain socket
+  control plane.
+- Official user-space Model Provider (`/models/*`) and MCP Provider (`/ext/mcp/*`)
+  bridges.
+- P2 cutover completed: Desktop, CLI/TUI, and Web run against `duya-kerneld`;
+  legacy TypeScript Host `router.ts`, `http-server.ts`, `db-bridge.ts`, and
+  `packages/agent` have been removed.
+
+**Remaining for 1.0**:
+- Interactive `/process` PTY / streaming `stdin` sessions.
+- Windows AppContainer / Job Object OS sandbox backend (`Enforce` currently
+  fails closed on Windows).
+- Cold `.jsonl.zst` archival and automated mark-and-sweep GC for external CAS
+  blobs.
 
 ## 12. API footguns
 
@@ -1200,12 +1249,19 @@ Pydantic models; CI gates on `just codegen --check`.
   `handle_crash` and burns `consecutive_failures`; abort the turn and stay alive.
 - **Ignoring `STALE_EPOCH`/`LEASE_EXPIRED`**: exit immediately; another
   incarnation owns the actor.
-- **Running untrusted code in P0**: wait for P1 OS sandboxing.
+- **Running untrusted code without verifying sandbox status**: always inspect
+  `kernel.health` (`sandbox_mode` and `sandbox_backend`) at runtime. Use
+  `--sandbox enforce` for untrusted workloads; `BestEffort` falls back to
+  `env_clear()` + `cwd` confinement when `bwrap` (Linux) or `sandbox-exec`
+  (macOS) is unavailable, and Windows OS sandboxing is not yet implemented
+  (`Enforce` fails closed).
 - **Opting into `--durability normal` in production**: sacrifices power-loss
   safety; keep default Group Commit `FULL`.
 - **Writing logs to protocol socket or protocol to `stdout`**: local harnesses
   speak strictly on `DUYA_KERNEL_SOCKET`; `stdout`/`stderr` are logs.
-- **Hand-editing generated SDK types**: always regenerate via `just codegen`.
+- **Hand-editing generated SDK types**: always regenerate via
+  `npm run kernel:codegen` and verify with `npm run kernel:codegen:check` and
+  `npm run protocol:compat:check`.
 
 ## 13. Non-goals
 

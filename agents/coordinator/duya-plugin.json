@@ -22,7 +22,7 @@
     "entrypoint": {
       "program": "node",
       "args": [
-        "./dist/engine/coordinator-cli.js"
+        "./dist/engine/coordinator-cli.cjs"
       ]
     },
     "protocol": {
@@ -102,8 +102,8 @@
   },
   "contributes": {
     "workerHarnesses": [
-      { "name": "duya-coordinator-worker", "entry": "./dist/engine/worker-cli.js" },
-      { "name": "duya-cli-worker", "entry": "./dist/engine/cli-worker-cli.js" }
+      { "name": "duya-coordinator-worker", "entry": "./dist/engine/worker-cli.cjs" },
+      { "name": "duya-cli-worker", "entry": "./dist/engine/cli-worker-cli.cjs" }
     ],
     "ui": {
       "entry": "./src/ui/index.tsx",

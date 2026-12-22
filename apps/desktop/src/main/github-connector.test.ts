@@ -1,5 +1,5 @@
 import { expect, test, vi } from "vitest";
-import { inspectGithubLoopbackCallback } from "./github-connector";
+import { githubAccess, inspectGithubLoopbackCallback } from "./github-connector";
 import { connectorBrokerFetch } from "./connector-registry";
 const officialClientId = "fixture-public-app-id";
 
@@ -90,4 +90,17 @@ test("loads three installed auth profiles from the official catalog without a ho
   } finally {
     await rm(dataDir, { recursive: true, force: true });
   }
+});
+
+test("GitHub routes first sign-in to installation and keeps consent separate from repository access", async () => {
+  const signal = new AbortController().signal;
+  const check = (installations: unknown[]) => githubAccess(async (url) => {
+    expect(url).toBe("https://api.github.com/user/installations?per_page=100");
+    return { installations };
+  }, signal);
+  expect(await check([])).toBe("choose");
+  expect(await check([{ id: 1, app_id: 42 }, { id: 2, app_id: 6126908, suspended_at: "pending" }])).toBe("choose");
+  expect(await check([{ id: 3, app_id: 6126908, suspended_at: null }])).toBe("installed");
+  expect(await githubAccess(async () => ({}), signal)).toBe("unknown");
+  expect(await githubAccess(async () => { throw Error("offline"); }, signal)).toBe("unknown");
 });

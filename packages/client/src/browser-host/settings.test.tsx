@@ -38,7 +38,7 @@ it("tests a named provider key before saving and invalidates the result when the
     saveModelWithApiKey={save} testModelApiKey={testKey} />);
   await waitFor(() => expect(screen.getByRole("button", { name: "Add model" })).not.toBeDisabled());
   fireEvent.click(screen.getByRole("button", { name: "Add model" }));
-  fireEvent.click(screen.getByRole("button", { name: /^OpenAI No connected account/ }));
+  fireEvent.click(screen.getByRole("button", { name: "OpenAI", exact: true }));
   const key = screen.getByLabelText("API key");
   const testButton = screen.getByRole("button", { name: "Test connection" });
   const saveButton = screen.getByRole("button", { name: "Save profile" });
@@ -84,15 +84,15 @@ it("puts connected and custom models in one searchable card with independent con
   expect(setModelEnabled).toHaveBeenCalledWith(modelAvailabilityKey(first), false);
   expect(list.getByRole("switch", { name: "Enable model-b" })).toBeChecked();
   fireEvent.click(list.getByRole("button", { name: "Quick model" }));
-  const dialog = within(screen.getByRole("dialog", { name: "Quick model" }));
-  expect(dialog.getByText(/account access unverified/i)).toBeTruthy();
-  expect(dialog.getByText("Local account")).toBeTruthy();
-  expect(dialog.getByRole("switch")).not.toBeChecked();
-  fireEvent.keyDown(screen.getByRole("dialog"), { key: "Escape" });
-  fireEvent.change(hub.getByRole("searchbox", { name: "Search models" }), { target: { value: "Quick" } });
-  expect(list.queryByRole("switch", { name: "Enable model-b" })).toBeNull();
-  expect(list.getByRole("switch", { name: "Enable model-a" })).toBeTruthy();
-  fireEvent.click(hub.getByRole("button", { name: "Refresh models" }));
+  expect(screen.getByText(/account access unverified/i)).toBeTruthy();
+  expect(screen.getByText("Local account")).toBeTruthy();
+  expect(screen.getByRole("switch")).not.toBeChecked();
+  fireEvent.click(screen.getByRole("button", { name: "Back to models" }));
+  const restoredHub = within(screen.getByRole("region", { name: "Models", exact: true }));
+  fireEvent.change(restoredHub.getByRole("searchbox", { name: "Search models" }), { target: { value: "Quick" } });
+  expect(restoredHub.queryByRole("switch", { name: "Enable model-b" })).toBeNull();
+  expect(restoredHub.getByRole("switch", { name: "Enable model-a" })).toBeTruthy();
+  fireEvent.click(restoredHub.getByRole("button", { name: "Refresh models" }));
   await waitFor(() => expect(loadModels).toHaveBeenCalledWith(true));
   expect(saveModel).not.toHaveBeenCalled();
 });
@@ -106,10 +106,54 @@ it("lists unconnected providers in Add model even when the connected catalog is 
     testModelApiKey={vi.fn()} saveModelWithApiKey={vi.fn()} />);
   await screen.findByRole("button", { name: "Connected model", exact: true });
   fireEvent.click(screen.getByRole("button", { name: "Add model" }));
-  const dialog = within(screen.getByRole("dialog", { name: "Add model" }));
-  expect(await dialog.findByRole("button", { name: /^OpenAI Codex 1 account/ })).toBeTruthy();
+  const panel = screen.getByRole("dialog", { name: "Add model" });
+  const dialog = within(panel);
+  expect(panel).toHaveClass("duya-settings-dialog--compact");
+  expect(await dialog.findByRole("button", { name: "OpenAI Codex", exact: true })).toBeTruthy();
   const search = dialog.getByRole("searchbox");
+  expect(search).toHaveFocus();
+  const filters = within(dialog.getByRole("group", { name: "Provider categories" }));
+  fireEvent.click(filters.getByRole("button", { name: "Configured" }));
+  expect(dialog.queryByRole("button", { name: "Anthropic" })).toBeNull();
+  fireEvent.click(filters.getByRole("button", { name: "Catalog only" }));
+  expect(dialog.queryByRole("button", { name: "OpenAI Codex" })).toBeNull();
   fireEvent.change(search, { target: { value: "anthropic" } });
-  fireEvent.click(await dialog.findByRole("button", { name: /^Anthropic No connected account/ }));
+  fireEvent.click(await dialog.findByRole("button", { name: "Anthropic", exact: true }));
+  expect(screen.getByRole("dialog", { name: "Anthropic" })).toBe(panel);
   expect(dialog.getByLabelText("API key")).toBeTruthy();
+  fireEvent.click(dialog.getByRole("button", { name: "Back to providers" }));
+  expect(screen.getByRole("dialog", { name: "Add model" })).toBe(panel);
+  expect(dialog.getByRole("button", { name: "Custom configuration" })).toBeTruthy();
+});
+
+it("queries a specialized interface on demand without mixing it into Generation pickers", async () => {
+  const listModelCapabilities = vi.fn(async () => [{
+    providerId: "dexter", modelId: "dexter-local", displayName: "Dexter (local)", source: "builtin" as const,
+    interfaces: [{ kind: "action", id: "duya.action@1", protocol: "dexter-msgpack-v106", observation: ["jpeg"],
+      output: "pointer-action-chunk", maxSteps: 128, episodeReset: true, predictionOnly: true }] as const,
+    connections: [],
+  }]);
+  const loadModels = vi.fn(async () => ({
+    accounts: [{ providerId: "openai", accountId: "ready", label: "Ready" }],
+    catalog: [{ providerId: "openai", accountId: "ready", modelId: "generation-only" }], profiles: [],
+  }));
+  render(<Settings {...props()} section="models" loadModels={loadModels} listModelCapabilities={listModelCapabilities} />);
+  await screen.findByRole("button", { name: "generation-only" });
+  expect(listModelCapabilities).not.toHaveBeenCalled();
+  const filters = within(screen.getByRole("group", { name: "Model type" }));
+  expect(filters.getByRole("button", { name: "Generation" })).toHaveAttribute("aria-pressed", "true");
+  fireEvent.click(filters.getByRole("button", { name: "Action" }));
+  expect(filters.getByRole("button", { name: "Action" })).toHaveAttribute("aria-pressed", "true");
+  await screen.findByRole("button", { name: "Dexter (local)" });
+  fireEvent.change(screen.getByRole("searchbox", { name: "Search models" }), { target: { value: "Dexter" } });
+  fireEvent.click(screen.getByRole("button", { name: "Dexter (local)" }));
+  expect(listModelCapabilities).toHaveBeenCalledWith({ interface: "action" });
+  expect(screen.queryByRole("button", { name: "generation-only" })).toBeNull();
+  expect(screen.queryByRole("dialog")).toBeNull();
+  expect(screen.getByText(/Prediction only/)).toBeTruthy();
+  expect(screen.getByText(/discovery only/)).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", { name: "Back to models" }));
+  expect(screen.getByRole("button", { name: "Action" })).toHaveAttribute("aria-pressed", "true");
+  expect(screen.getByRole("searchbox", { name: "Search models" })).toHaveValue("Dexter");
+  expect(screen.getByRole("button", { name: "Dexter (local)" })).toBeTruthy();
 });

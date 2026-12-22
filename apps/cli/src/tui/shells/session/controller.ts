@@ -1,7 +1,7 @@
 import type { MarketplacePort } from "@duya/plugin";
 import { MarketplaceBrowser } from "./views/marketplace.js";
 import type {TuiExtensionCommand} from "@duya/tui";
-import { adaptMentionEdit, detectComposerTrigger, insertMention, trimMentionDraft,
+import { hasSessionCallGrant, adaptMentionEdit, detectComposerTrigger, insertMention, trimMentionDraft,
   type ComposerInputContribution, type MentionBinding, type MentionCandidate, type MentionDraft } from "@duya/plugin/session";
 import { safeReviewText, type TuiAutoReview, type TuiAutoReviewResult } from "../../auto-review.js";
 import path from "node:path";
@@ -680,6 +680,21 @@ export class TuiController {
     await session.send(buildAgentCommandMessage(commands, name, argument));
   }
 
+  private sessionResources(session: OpenSessionHandle, includeDisabled = false) {
+    const list = this.listComposerResources;
+    if (!list) return undefined;
+    return async (prefix: string) => {
+      if (prefix !== "/ext/mcp/") return list(prefix);
+      const [rows, snapshot] = await Promise.all([list(prefix), session.readGrantPolicies?.()]);
+      const access = this.resolveSessionCapability?.(session.protocol, "app-access");
+      const blocked = new Set<string>(includeDisabled ? [] : JSON.parse(access?.read?.(session.store.getSnapshot()) ?? "[]"));
+      return rows.filter(({ resource }) => {
+        if (blocked.has(resource.split("/")[3] ?? "")) return false;
+        return !snapshot || hasSessionCallGrant(snapshot.grants, resource);
+      });
+    };
+  }
+
   private searchMentions() {
     this.mentionSearch?.abort.abort();
     this.mentionSearch=undefined;
@@ -691,7 +706,7 @@ export class TuiController {
     const search={actorId,key:JSON.stringify(trigger),items:[] as readonly MentionCandidate[],abort:new AbortController()};
     this.mentionSearch=search;
     const sources=extension.sources({actorId,workspace:this.mentionClient,
-      listResources:this.listComposerResources,
+      listResources:this.sessionResources(active),
     });
     void Promise.allSettled(sources.map(source=>Promise.resolve().then(()=>source.search(trigger.query,search.abort.signal)))).then(results=>{
       if(search.abort.signal.aborted||this.hub.getActive()?.actorId!==actorId) return;
@@ -875,6 +890,32 @@ export class TuiController {
     }
     if (command === "marketplace") {
       await this.openMarketplace(slash?.argument);
+      return;
+    }
+    if (command === "apps") {
+      const capability = this.resolveSessionCapability?.(session.protocol, "app-access");
+      const extension = this.resolveComposerInput?.(session.protocol);
+      const source = extension?.sources({ actorId: session.actorId, workspace: this.mentionClient,
+        listResources: this.sessionResources(session, true) }).find(row => row.id === "coding.mcp");
+      if (!source || !capability?.run) { this.showNotice("App access is unavailable in this session."); return; }
+      try {
+        const items = await source.search("", new AbortController().signal);
+        const blocked = new Set<string>(JSON.parse(capability.read?.(session.store.getSnapshot()) ?? "[]"));
+        const arg = slash?.argument?.trim();
+        if (!arg) {
+          this.showNotice(items.map(row => row.label + (blocked.has(row.target.id) ? " (off)" : " (on)")).join(", ")
+            || "No apps mounted. Connect an account in Desktop on this Kernel.");
+          return;
+        }
+        const match = /^(.+)\s+(on|off)$/i.exec(arg);
+        const name = match?.[1]?.toLowerCase();
+        const matches = items.filter(row => name && [row.label, row.label.split(" · ")[0], row.target.id, row.target.id.slice(-6)]
+          .some(value => value?.toLowerCase() === name));
+        if (!match || matches.length !== 1) { this.showNotice("Use /apps <name or account suffix> on|off. List accounts with /apps."); return; }
+        const item = matches[0]!;
+        await capability.run(session, item.target.id + " " + match[2]!.toLowerCase());
+        this.showNotice("Requested " + match[2] + " for " + item.label);
+      } catch { this.showNotice("Unable to read or change app access."); }
       return;
     }
     if (command === "jobs") {

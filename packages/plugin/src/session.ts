@@ -199,6 +199,20 @@ export function isSessionOnlyModelGrant(grant: Pick<CapabilityGrant, "constraint
   return extra !== null && typeof extra === "object" && !Array.isArray(extra) && extra.mainSessionModel === true;
 }
 
+/** Inventory hint only. The Kernel checks constraints and approval again at invocation. */
+export function hasSessionCallGrant(grants: readonly CapabilityGrant[], resource: string, now = Date.now()): boolean {
+  let found = false;
+  for (const grant of grants) {
+    if (grant.revoked_at_ms != null || (grant.expires_at_ms != null && grant.expires_at_ms <= now)) continue;
+    if (!grant.actions.includes("call") && !grant.actions.includes("*")) continue;
+    const pattern = grant.resource_pattern;
+    if (pattern.endsWith("*") ? !resource.startsWith(pattern.slice(0, -1)) : pattern !== resource) continue;
+    if (grant.policy === "deny") return false;
+    found = true;
+  }
+  return found;
+}
+
 export type SessionMcpTarget = Readonly<{ server: string; tool: string }>;
 export type ReadMcpCallTargets = (effectKeys: readonly string[]) => Promise<Readonly<Record<string, SessionMcpTarget>>>;
 
@@ -264,6 +278,7 @@ export interface SessionPort<S extends SessionProjection = SessionProjection> {
   createSession(input: CreateSessionInput): Promise<{ actor_id: string; status: ActorStatus; cp_seq: number }>;
   listSessionSummaries(opts?: { status?: ActorStatus; parentActorId?: string; limit?: number }): Promise<SessionSummary[]>;
   openSession(actorId: string): Promise<OpenSessionHandle<S>>;
+  listEntries?(actorId: string, opts?: { afterSeq?: number; limit?: number }): Promise<StateEntryRecord[]>;
   listWorkspaceFiles(actorId: string, path: string, cursor?: string): Promise<{
     entries: { name: string; kind: "file" | "dir" | "other" }[];
     next_cursor: string | null;

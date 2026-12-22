@@ -22,6 +22,8 @@
     "fs.mjs",
     "mechanisms.mjs",
     "retry.mjs",
+    "safety.mjs",
+    "safety.d.ts",
     "index.d.ts",
     "memory-contract.mjs",
     "memory-contract.d.ts",

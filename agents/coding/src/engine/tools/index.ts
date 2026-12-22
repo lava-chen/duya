@@ -3,7 +3,6 @@ import { createBashStatusTool, createBashStopTool, createBashTool, createBashWai
 import { createProcessTool } from "./shell.js";
 import { createDeliverFileTool } from "./deliver-file.js";
 import { createEditTool } from "./edit.js";
-import { createGitReviewTools } from "./git-review.js";
 import { createGlobTool } from "./glob.js";
 import { createGrepTool } from "./grep.js";
 import { createReadTool } from "./read.js";
@@ -35,7 +34,6 @@ export function createCodingTools(options: CodingToolsOptions = {}): ToolDefinit
     createBashStopTool(),
     createBashWaitTool(),
     createProcessTool(defaultCwd),
-    ...createGitReviewTools(defaultCwd),
     createDeliverFileTool(),
   ];
   return tools;

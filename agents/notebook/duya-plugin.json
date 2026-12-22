@@ -13,7 +13,7 @@
     "entrypoint": {
       "program": "node",
       "args": [
-        "./dist/engine/notebook-cli.js"
+        "./dist/engine/notebook-cli.cjs"
       ]
     },
     "protocol": {

@@ -56,12 +56,12 @@ jobs:
             npm publish -w "@duya-ai/$package" --access public --provenance --tag latest
           done
 
-  crates:
+  kernel-crates:
     name: crates.io
     if: startsWith(github.ref, 'refs/tags/kernel/v')
     runs-on: ubuntu-22.04
     permissions:
-      contents: write
+      contents: read
       id-token: write
     defaults:
       run:
@@ -83,16 +83,98 @@ jobs:
           CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}
         run: cargo publish -p duya-protocol --locked
 
-      - name: Build the Linux x64 daemon
-        run: cargo build --locked --release -p kerneld --bin duya-kerneld
+  kernel-binaries:
+    name: Kernel binary (${{ matrix.platform }}-${{ matrix.arch }})
+    if: startsWith(github.ref, 'refs/tags/kernel/v')
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-22.04
+            platform: linux
+            arch: x64
+          - os: ubuntu-22.04-arm
+            platform: linux
+            arch: arm64
+          - os: macos-15
+            platform: darwin
+            arch: arm64
+          - os: macos-15-intel
+            platform: darwin
+            arch: x64
+    runs-on: ${{ matrix.os }}
+    permissions:
+      contents: read
+    defaults:
+      run:
+        working-directory: kernel
+    steps:
+      - uses: actions/checkout@v4
 
-      - name: Publish the Linux x64 daemon
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: kernel -> target
+
+      - name: Verify version
+        shell: bash
+        run: |
+          version="$(cargo metadata --locked --no-deps --format-version 1 | jq -er '.packages[] | select(.name == "duya-protocol") | .version')"
+          test "${GITHUB_REF_NAME#kernel/v}" = "$version"
+
+      - name: Build and archive duya-kerneld
+        shell: bash
+        run: |
+          version="${GITHUB_REF_NAME#kernel/v}"
+          cargo build --locked --release -p kerneld --bin duya-kerneld
+          asset="duya-kerneld-${version}-${{ matrix.platform }}-${{ matrix.arch }}.tar.gz"
+          tar -czf "$RUNNER_TEMP/$asset" -C target/release duya-kerneld
+          echo "ASSET_PATH=$RUNNER_TEMP/$asset" >> "$GITHUB_ENV"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: kernel-${{ matrix.platform }}-${{ matrix.arch }}
+          path: ${{ env.ASSET_PATH }}
+          if-no-files-found: error
+          retention-days: 1
+
+  kernel-release:
+    name: Kernel GitHub Release
+    if: startsWith(github.ref, 'refs/tags/kernel/v')
+    needs: [kernel-crates, kernel-binaries]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: kernel-*
+          path: release-assets
+          merge-multiple: true
+
+      - name: Generate checksums and publish GitHub Release
         env:
           GH_TOKEN: ${{ github.token }}
+        shell: bash
         run: |
-          asset="duya-kerneld-${GITHUB_REF_NAME#kernel/v}-linux-x64.tar.gz"
-          tar -czf "$RUNNER_TEMP/$asset" -C target/release duya-kerneld
-          gh release create "$GITHUB_REF_NAME" --generate-notes --latest=false "$RUNNER_TEMP/$asset"
+          set -euo pipefail
+          cd release-assets
+          version="${GITHUB_REF_NAME#kernel/v}"
+          expected=()
+          for platform in linux darwin; do
+            for arch in x64 arm64; do
+              asset="duya-kerneld-${version}-${platform}-${arch}.tar.gz"
+              test -s "$asset"
+              expected+=("$asset")
+            done
+          done
+          sha256sum "${expected[@]}" > SHA256SUMS
+          gh release create "$GITHUB_REF_NAME" \
+            --generate-notes \
+            --latest=false \
+            "${expected[@]}" \
+            SHA256SUMS
 
   pypi:
     name: PyPI

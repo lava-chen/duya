@@ -1,7 +1,10 @@
 import fs from "node:fs";
 import { fileURLToPath } from "node:url";
+import manifest from "../duya-plugin.json" with { type: "json" };
 
 export const DEFAULT_NOTEBOOK_HARNESS_NAME = "duya-notebook" as const;
+
+const [notebookEntry, ...notebookEntryArgs] = manifest.agent.entrypoint.args;
 
 export interface NotebookHarnessRegistration {
   readonly name: string;
@@ -26,13 +29,15 @@ function resolveBuiltBin(relativePath: string, label: string): string {
 export function resolveNotebookHarness(
   options: { name?: string; program?: string; env?: Record<string, string> } = {},
 ): NotebookHarnessRegistration {
-  const bin = resolveBuiltBin("./dist/engine/notebook-cli.js", "Notebook harness");
+  const bin = resolveBuiltBin(notebookEntry, "Notebook harness");
   return {
     name: options.name ?? DEFAULT_NOTEBOOK_HARNESS_NAME,
     spec: {
       type: "command",
-      program: options.program ?? process.execPath,
-      args: [bin],
+      program: options.program ?? (manifest.agent.entrypoint.program === "node"
+        ? process.execPath
+        : manifest.agent.entrypoint.program),
+      args: [bin, ...notebookEntryArgs],
       cwd: null,
       env: { ...(options.env ?? {}) },
     },

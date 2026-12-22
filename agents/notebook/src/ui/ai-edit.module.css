@@ -1,0 +1,364 @@
+@layer duya.plugin {
+  /* Persistent subtle highlight on the selected range while AI edit prompt/loading is active */
+  .aiEditTarget {
+    background: color-mix(in srgb, var(--duya-text-primary) 7%, transparent);
+    border-radius: 2px;
+    box-decoration-break: clone;
+    -webkit-box-decoration-break: clone;
+  }
+  .aiEditTargetLine {
+    background: color-mix(in srgb, var(--duya-text-primary) 6%, transparent);
+  }
+
+  /* Shared rounded floating bar for prompt input, loading state, and diff review confirmation */
+  .aiBar {
+    box-sizing: border-box;
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    inline-size: 100%;
+    min-block-size: 46px;
+    padding: 7px 9px 7px 14px;
+    margin-block: 8px;
+    background: var(--duya-bg-elevated);
+    border: 1px solid var(--duya-border-subtle);
+    border-radius: 14px;
+    box-shadow:
+      0 2px 10px color-mix(in srgb, var(--duya-text-primary) 6%, transparent),
+      0 1px 2px color-mix(in srgb, var(--duya-text-primary) 4%, transparent);
+    font-family: var(--duya-font-sans);
+    font-size: 14px;
+    line-height: 1.45;
+    color: var(--duya-text-primary);
+    user-select: none;
+  }
+
+  .aiReviewBar {
+    margin-block: 2px 10px;
+  }
+
+  .aiBarIcon {
+    flex: none;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    inline-size: 20px;
+    block-size: 20px;
+    color: var(--duya-text-primary);
+  }
+
+  .aiBarIconMuted {
+    color: var(--duya-text-secondary);
+  }
+
+  .aiSpinner {
+    flex: none;
+    inline-size: 16px;
+    block-size: 16px;
+    border: 1.75px solid color-mix(in srgb, var(--duya-text-secondary) 28%, transparent);
+    border-top-color: var(--duya-text-secondary);
+    border-radius: 999px;
+    animation: duyaAiSpin 0.8s linear infinite;
+  }
+
+  .aiBarInput {
+    flex: 1 1 auto;
+    min-inline-size: 0;
+    border: 0;
+    outline: none;
+    background: transparent;
+    color: var(--duya-text-primary);
+    font-family: inherit;
+    font-size: 14px;
+    line-height: 1.45;
+    padding: 4px 0;
+    user-select: text;
+  }
+
+  .aiBarInput::placeholder {
+    color: var(--duya-text-secondary);
+    opacity: 0.72;
+  }
+
+  .aiBarText {
+    flex: 1 1 auto;
+    min-inline-size: 0;
+    font-size: 14px;
+    color: var(--duya-text-primary);
+    overflow-wrap: anywhere;
+  }
+
+  .aiBarTextMuted {
+    color: var(--duya-text-secondary);
+  }
+
+  .aiBarError {
+    color: var(--duya-danger);
+  }
+
+  .aiBarDeleteTag {
+    flex: none;
+    padding: 2px 7px;
+    border-radius: 999px;
+    font-size: 12px;
+    color: var(--duya-danger);
+    background: color-mix(in srgb, var(--duya-danger) 10%, transparent);
+  }
+
+  .aiBarExtraBtn {
+    flex: none;
+    padding: 4px 9px;
+    border: 1px solid var(--duya-border-subtle);
+    border-radius: 999px;
+    background: transparent;
+    color: var(--duya-text-secondary);
+    font-family: inherit;
+    font-size: 12px;
+    line-height: 1.2;
+    cursor: pointer;
+    transition: background-color 120ms ease, color 120ms ease, border-color 120ms ease;
+  }
+
+  .aiBarExtraBtn:hover,
+  .aiBarExtraBtn:focus-visible {
+    background: var(--duya-bg-surface);
+    color: var(--duya-text-primary);
+    border-color: color-mix(in srgb, var(--duya-text-secondary) 40%, var(--duya-border-subtle));
+    outline: none;
+  }
+
+  .aiBarActions {
+    flex: none;
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+  }
+
+  .aiActionWrap {
+    position: relative;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+  }
+
+  /* Circular icon buttons matching the submit (↑), reject (↩), and accept (✓) controls */
+  .aiCircleBtn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    inline-size: 28px;
+    block-size: 28px;
+    padding: 0;
+    border: 0;
+    border-radius: 999px;
+    cursor: pointer;
+    transition: background-color 120ms ease, color 120ms ease, opacity 120ms ease, transform 80ms ease;
+  }
+
+  .aiCircleBtn:active:not(:disabled) {
+    transform: scale(0.95);
+  }
+
+  .aiCircleBtn:focus-visible {
+    outline: 1.5px solid color-mix(in srgb, var(--duya-accent) 45%, transparent);
+    outline-offset: 1px;
+  }
+
+  .aiCircleSubmit {
+    background: var(--duya-accent);
+    color: var(--duya-on-accent);
+  }
+
+  .aiCircleSubmit:hover:not(:disabled) {
+    filter: brightness(1.08);
+  }
+
+  .aiCircleSubmit:disabled {
+    background: color-mix(in srgb, var(--duya-text-primary) 12%, transparent);
+    color: var(--duya-text-secondary);
+    cursor: default;
+    opacity: 0.7;
+  }
+
+  .aiCircleReject {
+    background: color-mix(in srgb, var(--duya-text-primary) 6%, transparent);
+    color: var(--duya-text-secondary);
+  }
+
+  .aiCircleReject:hover,
+  .aiCircleReject:focus-visible {
+    background: color-mix(in srgb, var(--duya-text-primary) 12%, transparent);
+    color: var(--duya-text-primary);
+  }
+
+  .aiCircleAccept {
+    background: color-mix(in srgb, var(--duya-accent) 14%, transparent);
+    color: var(--duya-accent);
+  }
+
+  .aiCircleAccept:hover,
+  .aiCircleAccept:focus-visible {
+    background: color-mix(in srgb, var(--duya-accent) 24%, transparent);
+  }
+
+  /* Dark floating tooltip pill above Accept / Reject circle buttons */
+  .aiTooltip {
+    position: absolute;
+    inset-block-end: calc(100% + 7px);
+    inset-inline-start: 50%;
+    transform: translateX(-50%) translateY(2px);
+    padding: 3px 8px;
+    border-radius: 6px;
+    background: var(--duya-text-primary);
+    color: var(--duya-bg-elevated);
+    font-size: 12px;
+    font-weight: 500;
+    line-height: 1.35;
+    white-space: nowrap;
+    box-shadow: 0 3px 10px color-mix(in srgb, #000 22%, transparent);
+    pointer-events: none;
+    opacity: 0;
+    transition: opacity 120ms ease, transform 120ms ease;
+    z-index: 20;
+  }
+
+  .aiActionWrap:hover > .aiTooltip,
+  .aiActionWrap:focus-within > .aiTooltip,
+  .aiTooltipVisible {
+    opacity: 1;
+    transform: translateX(-50%) translateY(0);
+  }
+
+  /* Inline diff preview rendered directly in the document column */
+  .diffBlock {
+    font-family: var(--duya-font-sans);
+    font-size: 15.5px;
+    line-height: 1.75;
+    color: var(--duya-text-primary);
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+    user-select: text;
+    padding-block: 2px;
+  }
+
+  .diffLine {
+    min-block-size: 1.75em;
+  }
+
+  .diffLineHeading {
+    font-weight: 700;
+    font-size: 1.12em;
+  }
+
+  .diffLineQuote {
+    padding-inline-start: 12px;
+    border-inline-start: 3px solid var(--duya-border-subtle);
+    color: var(--duya-text-secondary);
+  }
+
+  .diffLineList {
+    padding-inline-start: 1.3em;
+    text-indent: -1.1em;
+  }
+
+  .diffDel {
+    color: color-mix(in srgb, var(--duya-text-secondary) 72%, transparent);
+    text-decoration: line-through;
+    text-decoration-color: color-mix(in srgb, var(--duya-text-secondary) 70%, transparent);
+    text-decoration-thickness: 1.25px;
+  }
+
+  .diffIns {
+    color: var(--duya-accent);
+    background: color-mix(in srgb, var(--duya-accent) 12%, transparent);
+    text-decoration: none;
+    border-radius: 3px;
+    padding: 0 2px;
+    box-decoration-break: clone;
+    -webkit-box-decoration-break: clone;
+  }
+
+  .diffMath {
+    display: inline-block;
+    vertical-align: baseline;
+    line-height: 1.35;
+    padding: 0 2px;
+  }
+
+  .diffMathDisplay {
+    display: inline-block;
+    margin-block: 2px;
+    padding: 2px 6px;
+    border-radius: 4px;
+  }
+
+  .diffMathIns {
+    color: var(--duya-accent);
+    background: color-mix(in srgb, var(--duya-accent) 13%, transparent);
+    border-radius: 4px;
+  }
+
+  .diffMathInvalid {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    padding: 1px 7px;
+    border-radius: 4px;
+    font-size: 0.88em;
+    font-style: italic;
+    color: var(--duya-accent);
+    background: color-mix(in srgb, var(--duya-accent) 13%, transparent);
+  }
+
+  .diffInlineCode {
+    font-family: var(--duya-font-mono);
+    font-size: 0.88em;
+    padding: 1px 5px;
+    border-radius: 4px;
+    background: var(--duya-bg-surface);
+    color: var(--duya-danger);
+  }
+
+  .diffInlineCodeIns {
+    background: color-mix(in srgb, var(--duya-accent) 14%, transparent);
+    color: var(--duya-accent);
+  }
+
+  .diffInlineWrap {
+    display: inline;
+  }
+}
+
+/* Dark theme adjustments for readable blue diff ink */
+:global([data-theme="dark"]) .diffIns,
+:global([data-theme="dark"]) .diffMathIns,
+:global([data-theme="dark"]) .diffMathInvalid,
+:global([data-theme="dark"]) .diffInlineCodeIns,
+:global([data-theme="dark"]) .aiCircleAccept {
+  color: var(--duya-link, #6bb6ff);
+}
+
+:global([data-theme="dark"]) .diffIns,
+:global([data-theme="dark"]) .diffMathIns,
+:global([data-theme="dark"]) .diffMathInvalid {
+  background: color-mix(in srgb, var(--duya-link, #6bb6ff) 19%, transparent);
+}
+
+:global([data-theme="dark"]) .aiCircleAccept {
+  background: color-mix(in srgb, var(--duya-link, #6bb6ff) 20%, transparent);
+}
+
+:global([data-theme="dark"]) .aiCircleAccept:hover,
+:global([data-theme="dark"]) .aiCircleAccept:focus-visible {
+  background: color-mix(in srgb, var(--duya-link, #6bb6ff) 30%, transparent);
+}
+
+:global([data-theme="dark"]) .aiEditTarget,
+:global([data-theme="dark"]) .aiEditTargetLine {
+  background: color-mix(in srgb, #fff 8%, transparent);
+}
+
+@keyframes duyaAiSpin {
+  from { transform: rotate(0deg); }
+  to { transform: rotate(360deg); }
+}

@@ -1,6 +1,6 @@
 import React, { createContext, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { activateCatalogModel, catalogModelOptions, modelRouteKey } from "@duya/ui";
-import type { HostContext, HostModelInput, HostModels } from "@duya/ui";
+import type { HostConfigPort, HostContext, HostModelInput, HostModels } from "@duya/ui";
 
 const STORAGE = "duya.coding.recent-model.v1";
 const ALL_EFFORTS = ["low", "medium", "high", "xhigh"] as const;
@@ -77,21 +77,34 @@ const EMPTY: ModelCatalog = {
 const ModelCatalogContext = createContext<ModelCatalog>(EMPTY);
 export const useModelCatalog = () => useContext(ModelCatalogContext);
 
+// Keyed by config instance so remounts stay instant without leaking across unrelated hosts/tests.
+const lastModelsByConfig = new WeakMap<HostConfigPort, HostModels>();
+
 export function ModelCatalogProvider({ host, children }: { host: HostContext; children: ReactNode }) {
   const config = host.config;
-  const [models, setModels] = useState<HostModels>();
-  const current = useRef<HostModels>();
+  const [models, setModels] = useState<HostModels | undefined>(() =>
+    config?.peekModels?.() ?? (config ? lastModelsByConfig.get(config) : undefined),
+  );
+  const current = useRef<HostModels | undefined>(models);
   const [error, setError] = useState("");
-  const [loading, setLoading] = useState(Boolean(config));
+  const [loading, setLoading] = useState(() => Boolean(config && !models));
   const [revision, setRevision] = useState(0);
   const [recent, setRecent] = useState(() => readRecentSelection());
 
   useEffect(() => {
     if (!config) return;
     let live = true;
-    setLoading(true);
+    // Keep existing models visible and only block with loading when nothing is cached yet.
+    if (!current.current) setLoading(true);
     void config.models().then(
-      result => { if (live) { current.current = result; setModels(result); setError(""); setLoading(false); } },
+      result => {
+        if (!live) return;
+        lastModelsByConfig.set(config, result);
+        current.current = result;
+        setModels(result);
+        setError("");
+        setLoading(false);
+      },
       cause => { if (live) { setError(cause instanceof Error ? cause.message : String(cause)); setLoading(false); } },
     );
     return () => { live = false; };
@@ -115,6 +128,7 @@ export function ModelCatalogProvider({ host, children }: { host: HostContext; ch
       if (!config?.activateModel || !candidate) throw new Error("This account or model is not available. Refresh the model picker.");
       const { id, models: result } = await activateCatalogModel(config, candidate);
       if (result) {
+        lastModelsByConfig.set(config, result);
         current.current = result;
         setModels(result);
       }

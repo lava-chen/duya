@@ -35,10 +35,11 @@ function localEndpoint(root: string, socket: string): KernelEndpoint | undefined
   try {
     fd = openSync(join(root, "kernel-endpoint.json"), constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
     const stat = fstatSync(fd);
-    if (!stat.isFile() || stat.uid !== process.getuid?.() || (stat.mode & 0o077) !== 0 || stat.size > 4096) return;
+    if (!stat.isFile() || stat.size > 4096) return;
+    if (process.getuid && (stat.uid !== process.getuid() || (stat.mode & 0o077) !== 0)) return;
     const info = JSON.parse(readFileSync(fd, "utf8"));
     const socketStat = lstatSync(socket, { bigint: true });
-    if (!socketStat.isSocket() || socketStat.uid !== BigInt(stat.uid) ||
+    if (!socketStat.isSocket() || (process.getuid && socketStat.uid !== BigInt(stat.uid)) ||
         info.version !== 1 || info.socketDevice !== String(socketStat.dev) || info.socketInode !== String(socketStat.ino) ||
         typeof info.wsUrl !== "string" || typeof info.token !== "string" || !/^[0-9a-f]{64}$/i.test(info.token)) return;
     const url = new URL(info.wsUrl);
@@ -110,7 +111,8 @@ export function createKernelHost(executable: string) {
       let output = "";
       const timeout = setTimeout(() => {
         reject(new Error("Kernel did not announce its protected endpoint."));
-        running.kill("SIGINT");
+        if (process.platform === "win32") running.kill();
+        else running.kill("SIGINT");
       }, 20_000);
       const onData = (chunk: Buffer) => {
         output = (output + chunk.toString()).slice(-4096);
@@ -137,9 +139,13 @@ export function createKernelHost(executable: string) {
     const running = child;
     if (!running) return Promise.resolve();
     stopTask = new Promise<void>(resolve => {
-      const timeout = setTimeout(() => running.kill("SIGKILL"), 3000);
+      const timeout = setTimeout(() => {
+        if (process.platform === "win32") running.kill();
+        else running.kill("SIGKILL");
+      }, 3000);
       running.once("close", () => { clearTimeout(timeout); stopTask = undefined; resolve(); });
-      running.kill("SIGINT");
+      if (process.platform === "win32") running.kill();
+      else running.kill("SIGINT");
     });
     return stopTask;
   }

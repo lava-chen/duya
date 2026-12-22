@@ -2,6 +2,7 @@ import path from "node:path";
 import { realpath, stat } from "node:fs/promises";
 import { openIsolatedCodegraph, scopedCodegraphRoot } from "./isolated-codegraph.js";
 import type { KernelClient } from "@duya-ai/client-sdk";
+import type { ActorRecord } from "@duya-ai/protocol";
 import {
   McpManager,
   type McpDescriptorCache,
@@ -59,6 +60,9 @@ export async function ensureMcpProviders(
 ): Promise<McpHostHandle> {
   const socketPath = options.socketPath ?? path.join(options.dataDir, "mcp-provider.sock");
   const scopedWorkspaces = new WeakMap<McpRuntimeServerSpec, { path: string; identity: string }>();
+  // Actor environment bindings are immutable after creation; bound the cache to avoid unbounded growth.
+  const MAX_ACTOR_ENV_CACHE = 128;
+  const actorEnvCache = new Map<string, NonNullable<ActorRecord["environment"]>>();
   const identity = async (folder: string) => {
     const info = await stat(folder, { bigint: true });
     return `${info.dev}:${info.ino}`;
@@ -92,14 +96,36 @@ export async function ensureMcpProviders(
       if (spec?.transport.type !== "stdio" || spec.transport.workspaceIsolation === undefined) return;
       return (async () => {
         const expected = scopedWorkspaces.get(spec);
-        const binding = actorId && (await options.client.actors.get(actorId)).actor.environment;
+        let binding: ActorRecord["environment"];
+        if (actorId) {
+          const cached = actorEnvCache.get(actorId);
+          if (cached) {
+            actorEnvCache.delete(actorId);
+            actorEnvCache.set(actorId, cached);
+            binding = cached;
+          } else {
+            const fetched = (await options.client.actors.get(actorId)).actor.environment;
+            if (fetched) {
+              if (actorEnvCache.size >= MAX_ACTOR_ENV_CACHE) {
+                const oldest = actorEnvCache.keys().next();
+                if (!oldest.done) actorEnvCache.delete(oldest.value);
+              }
+              actorEnvCache.set(actorId, fetched);
+              binding = fetched;
+            }
+          }
+        }
         const tolerated = new Set(["**/.env", "**/.env.*", options.dataDir, path.join(options.dataDir, "dm")]);
         if (expected && binding && binding.environment.kind === "local" &&
             (binding.profile === "workspace" || binding.profile === "read_only") &&
             binding.workspace.roots.length === 1 && binding.workspace.roots[0]?.path === expected.path &&
-            binding.workspace.cwd && binding.overrides.deny_read.every(rule => tolerated.has(rule)) &&
-            await realpath(binding.workspace.cwd).catch(() => "") === expected.path &&
-            await identity(expected.path).catch(() => "") === expected.identity) return;
+            binding.workspace.cwd && binding.overrides.deny_read.every(rule => tolerated.has(rule))) {
+          const [resolvedCwd, currentIdentity] = await Promise.all([
+            realpath(binding.workspace.cwd).catch(() => ""),
+            identity(expected.path).catch(() => ""),
+          ]);
+          if (resolvedCwd === expected.path && currentIdentity === expected.identity) return;
+        }
         throw new McpError({ code: "invalid_config", serverId, message: "This MCP server is available only to its authorized workspace." });
       })();
     },

@@ -13,10 +13,12 @@ export function PluginHubList({ title, toolbar, filters, children, empty, contro
   </section>;
 }
 
-export function PluginHubSearch({ label, value, onChange }: { label: string; value: string; onChange(value: string): void }) {
+export function PluginHubSearch({ label, value, onChange, dialogFocus }: {
+  label: string; value: string; onChange(value: string): void; dialogFocus?: boolean;
+}) {
   return <div className="duya-hub-search">
     <Icon name="search" />
-    <Input type="search" aria-label={label} placeholder={label} value={value} onChange={event => onChange(event.target.value)} />
+    <Input type="search" autoFocus={dialogFocus} data-duya-dialog-focus={dialogFocus ? "" : undefined} aria-label={label} placeholder={label} value={value} onChange={event => onChange(event.target.value)} />
   </div>;
 }
 

@@ -192,6 +192,21 @@ describe("TuiController", () => {
     }
   });
 
+  it("lists apps by provider and routes per-account access changes to Coding", async () => {
+    const fake = makeFakeSessionClient();
+    const account = "duya-connection-" + "a".repeat(24);
+    const controller = createController({ sessions: fake.client, harnessName: "coding", cwd: "/tmp/ws", grants: [],
+      listComposerResources: async () => [{ resource: "/ext/mcp/" + account + "/tools/get_me/" + "b".repeat(64),
+        description: "[App: GitHub] Current user" }] });
+    try {
+      await controller.init();
+      await controller.handleInputLine("/apps");
+      expect(controller.getUiState().notice).toContain("GitHub · aaaaaa");
+      await controller.handleInputLine("/apps github off");
+      expect(fake.calls).toContain("send:actor_main:" + JSON.stringify({ kind: "coding_set_mcp_access", server: account, enabled: false }));
+    } finally { await controller.dispose(); }
+  });
+
   it("creates a blank session on a single Enter and preserves the active workspace and isolation", async () => {
     const fake = makeFakeSessionClient();
     const inherited = createLocalWorkspaceBinding("/tmp/current", "read_only", ["/tmp/reference"]);

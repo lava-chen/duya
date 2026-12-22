@@ -4,6 +4,7 @@ import { StateField, type EditorState, type Text } from "@codemirror/state";
 import { Decoration, EditorView, WidgetType } from "@codemirror/view";
 import { syntaxTree } from "@codemirror/language";
 import { GFM, parser } from "@lezer/markdown";
+import { aiEditField, isRangeInAiEdit } from "./ai-edit-widget.js";
 import { NotebookMarkdown } from "./notebook-markdown.js";
 import styles from "./notebook.module.css";
 
@@ -40,7 +41,8 @@ export function notebookRichBlocks(state: EditorState): RichBlock[] {
 
 export function inactiveNotebookBlocks(state: EditorState): RichBlock[] {
   return notebookRichBlocks(state).filter(block =>
-    !state.selection.ranges.some(range => range.from <= block.to && range.to >= block.from));
+    !state.selection.ranges.some(range => range.from <= block.to && range.to >= block.from) &&
+    !isRangeInAiEdit(state, block.from, block.to));
 }
 
 function LiveMarkdownContent({
@@ -147,7 +149,13 @@ export function richLivePreview(theme: "light" | "dark", zh: boolean, resolveLin
     Decoration.replace({ block: true, widget: new MarkdownBlockWidget(state.doc.sliceString(from, to), theme, zh, resolveLink) }).range(from, to)), true);
   return StateField.define({
     create: build,
-    update: (value, tr) => tr.docChanged || tr.selection || syntaxTree(tr.startState) !== syntaxTree(tr.state) ? build(tr.state) : value,
+    update: (value, tr) =>
+      tr.docChanged ||
+      tr.selection ||
+      syntaxTree(tr.startState) !== syntaxTree(tr.state) ||
+      tr.startState.field(aiEditField, false) !== tr.state.field(aiEditField, false)
+        ? build(tr.state)
+        : value,
     provide: field => EditorView.decorations.from(field),
   });
 }
