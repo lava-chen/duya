@@ -1,0 +1,34 @@
+# Windows provider activation gate
+
+The installed daemon can now verify its own provider payload using the
+read-only `windows-provider-package-self-test` command. It derives the fixed
+Desktop or CLI layout from its running executable, checks the expected tuple
+(source commit baked at build time, architecture, schema), validates the three
+PEs, and hashes the five fixed files. Manifest fields cannot supply paths.
+The expected commit is not read from the running process environment. Staged
+Windows diagnostics build with that commit and invoke this command after the
+isolated installer validates package parity. The command performs no model
+work, creates no state or listener, and does not change `Serve`/ `Health`.
+
+This is byte and build-provenance verification, not a signature or a secure
+installation-directory capability. Authenticode must be verified separately.
+If signed executables are byte-modified after staging, create the final
+receipt against the post-signing binaries and retain reproducible provenance.
+
+## What a real activation requires
+
+| Gate | Existing source | Required before enabling Windows Serve |
+| --- | --- | --- |
+| Trusted roots | `kernel-environment/src/trusted_config/windows.rs` checks an opened file's owner/DACL and rejects leaf reparse points, assuming its parent is already trusted. `kerneld/src/instance_lock.rs` only locks an instance. | Establish a Windows application-private state-root object using opened directory handles. Reject remote/reparse traversal, unauthorized owner or write/delete/ACL rights; protect directory identity and ancestor rename, including during process launch. Accept the documented Windows administrator/system layout only when its policy is actually verified. Never mint trust from an environment switch, ACL-free path checks, or the receipt. |
+| Packaged executables | `kernel-local-ipc/src/windows_provider_package.rs` checks files at fixed installed locations; `kernel-host/src/windows_model_bridge.rs` takes a trusted native command. | Resolve fixed paths in the verified package root, lock validated objects against replacement through spawn or use an equally race-safe native mechanism. Check approved publisher/installer provenance in addition to digest, then construct the native command internally; no profile-supplied or PATH-resolved executable. Use the retained Child and owner handles at every process boundary. |
+| Config and exact descriptor | `kernel-drivers/src/model_service_routes.rs` bounds and parses `model-services.toml`, maps one exact `/models/<profile>` to each configured route, then `provider/trusted_model.rs` restricts bridge mounts. `packages/client/src/host/{config,account-store,provider-worker}.ts` still read profiles/accounts using ordinary path reads. | Under the retained trusted state root, resolve the exact profile and endpoint from the existing authorized route. Build the `complete` descriptor from checked profile metadata, never from request or worker declarations. Deliver only selected, minimal worker inputs over an inherited private channel after both process identities match. Do not turn environment configuration or a Node reread of mutable profile/account paths into authority. Preserve endpoint checking and reject missing, ambiguous, fallback, or unsupported bindings. |
+| Control and actor ingress | Rust `kernel-local-ipc` checks process ownership for private one-shot transport. `kerneld/src/main.rs` deliberately rejects Windows product Serve/Health. JS `packages/client/src/host/daemon.ts` still opens Unix sockets. | Connect an owned protected Windows client ingress to the real `KernelHost` with normal client/actor authorization, credential bootstrap, revocation and lifetime cleanup. Keep Harness impersonation and unrestricted TCP out. Use the actual Desktop/CLI installed clients; `windows-ipc-self-test` and the package check are diagnostic-only. |
+| Streaming | Coding defaults to streaming; `provider/trusted_model.rs`, `kernel-local-ipc/src/model_bridge_wire.rs`, and private Node transport currently support nonstreaming only. | Extend the private protocol version with a bounded, ordered stream of delta frames correlated to the admitted call and one terminal receipt, not a second independent workflow. Use bounded frame/aggregate sizes and backpressure across the native bridge and Node worker. Reject wrong call IDs, sequence gaps and duplicate terminals. Termination/revocation must stop admission and late delta publication, close the worker channel or send a correlated stop within the same deadline, and preserve not-sent versus result-unknown across any attempted write. Do not force nonstreaming in a smoke test to report product Coding success. |
+
+Native acceptance on both x64 and ARM64 requires: installed binaries verified,
+private state root/ancestor denial and package path replacement tests, actual
+authorized invocation through the installed Desktop and CLI with defaults,
+unauthorized and wrong-process rejection, bounded streaming and revocation,
+and daemon/worker kill/restart without replay. No product startup is enabled by
+the package self-test. No package receipt should be interpreted as release
+approval.

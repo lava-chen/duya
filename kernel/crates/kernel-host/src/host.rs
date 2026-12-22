@@ -55,6 +55,17 @@ use duya_protocol::{
 
 use crate::state::{ActiveActorHandle, HarnessTemplateRegistry, WatchBroadcaster};
 
+struct ManagedModelCall<'a> {
+    handle: &'a ActiveActorHandle,
+    call_id: CallId,
+}
+
+impl Drop for ManagedModelCall<'_> {
+    fn drop(&mut self) {
+        self.handle.managed_model_calls.remove(&self.call_id);
+    }
+}
+
 #[path = "process_jobs.rs"]
 mod process_jobs;
 use process_jobs::{BackgroundLaunch, BackgroundProcess, FinishedJobLogs};
@@ -1172,6 +1183,7 @@ impl KernelHost {
             receive_notify: Arc::new(Notify::new()),
             shutdown: CancellationToken::new(),
             in_flight_calls: DashMap::new(),
+            managed_model_calls: DashMap::new(),
             trap_waiters: DashMap::new(),
         });
         self.active.insert(req.actor_id.clone(), handle);
@@ -1493,6 +1505,26 @@ impl KernelHost {
         ))
     }
 
+    /// Register only route-configured local model calls. Caller holds grant_updates
+    /// read lock and has revalidated the matched grant before registration.
+    fn track_managed_model_call<'a>(
+        handle: &'a ActiveActorHandle,
+        call_id: &CallId,
+        grant_id: &GrantId,
+        cancel: &CancellationToken,
+    ) -> Result<ManagedModelCall<'a>, KernelError> {
+        match handle.managed_model_calls.entry(call_id.clone()) {
+            dashmap::mapref::entry::Entry::Vacant(entry) => {
+                entry.insert((grant_id.clone(), cancel.clone()));
+                Ok(ManagedModelCall { handle, call_id: call_id.clone() })
+            }
+            dashmap::mapref::entry::Entry::Occupied(_) => Err(KernelError::new(
+                KernelErrorCode::InvalidArgument,
+                "managed model call ID already in flight",
+            )),
+        }
+    }
+
     pub async fn handle_invoke(
         self: &Arc<Self>,
         actor_id: &str,
@@ -1515,6 +1547,7 @@ impl KernelHost {
         // Caller may escalate side_effect false -> true, never downgrade driver's true.
         let side_effect = driver_side_effect || req.side_effect.unwrap_or(false);
         let fast_path = driver_fast_path && !side_effect;
+        let managed_model = self.drivers.providers.is_managed_model_operation(&req.resource, &req.action);
 
         let grants = handle.grants.read().await.clone();
         let mounts = handle.mounts.read().await.clone();
@@ -1673,6 +1706,11 @@ impl KernelHost {
         // Pure reads skip the effect ledger. Bytes still count against the durable subtree budget.
         if fast_path && !ask_trap {
             let cancel = handle.shutdown.child_token();
+            let _managed_call = if managed_model {
+                Some(Self::track_managed_model_call(&handle, &call_id, &matched_grant_id, &cancel)?)
+            } else {
+                None
+            };
             handle
                 .in_flight_calls
                 .insert(call_id.clone(), cancel.clone());
@@ -1704,8 +1742,15 @@ impl KernelHost {
                 )
                 .await;
             handle.in_flight_calls.remove(&call_id);
-            let outcome = outcome?;
+            let _result_fence = if managed_model {
+                let guard = self.grant_updates.read().await;
+                Self::ensure_invoke_grant_current(&handle, matched_grant).await?;
+                Some(guard)
+            } else {
+                None
+            };
 
+            let outcome = outcome?;
             if outcome.read_bytes > 0 {
                 if !handle.has_read_byte_budget {
                     handle
@@ -1862,9 +1907,25 @@ impl KernelHost {
             BeginEffectOutcome::Execute { .. } => drop(grant_update),
         }
 
+        // After possible trap approval, re-enter the same grant linearization
+        // before dispatch. A revoke between durable intent and registration
+        // settles the intent as failed without sending any provider bytes.
+        let cancel = handle.shutdown.child_token();
+        let managed_call = if managed_model {
+            let _guard = self.grant_updates.read().await;
+            match Self::ensure_invoke_grant_current(&handle, matched_grant).await {
+                Ok(()) => Self::track_managed_model_call(&handle, &call_id, &matched_grant_id, &cancel).map(Some),
+                Err(err) => Err(err),
+            }
+        } else {
+            Ok(None)
+        };
+
         // A background launch commits its owner marker and idempotent reply
         // before scheduling the command. Other invokes retain their wait semantics.
-        let dispatch_res = if let Some(timeout_ms) = background {
+        let dispatch_res = if let Err(err) = &managed_call {
+            Err(err.clone())
+        } else if let Some(timeout_ms) = background {
             match self
                 .start_background_process(BackgroundLaunch {
                     fence: Self::make_fence(actor_id, epoch, conn_id),
@@ -1883,7 +1944,6 @@ impl KernelHost {
             }
         } else {
             // Phase 2: off-DB driver dispatch with Delta streaming & Cancel support.
-            let cancel = handle.shutdown.child_token();
             handle
                 .in_flight_calls
                 .insert(call_id.clone(), cancel.clone());
@@ -1894,9 +1954,25 @@ impl KernelHost {
                 let broadcaster = Arc::clone(&self.broadcaster);
                 let aid = actor_id.to_string();
                 let cid = call_id.clone();
+                let stream_grant = managed_model.then(|| {
+                    (
+                        Arc::clone(self),
+                        Arc::clone(&handle),
+                        matched_grant.cloned(),
+                    )
+                });
                 let jh = tokio::spawn(async move {
                     let mut chunk_index = 0_u64;
                     while let Some(data) = rx.recv().await {
+                        let _delta_fence = if let Some((host, grant_owner, grant)) = &stream_grant {
+                            let lock = host.grant_updates.read().await;
+                            if Self::ensure_invoke_grant_current(grant_owner, grant.as_ref()).await.is_err() {
+                                break;
+                            }
+                            Some(lock)
+                        } else {
+                            None
+                        };
                         let frame = WireFrame::Push {
                             event: PushEvent::Delta {
                                 actor_id: aid.clone(),
@@ -1946,6 +2022,37 @@ impl KernelHost {
                 let _ = jh.await;
             }
 
+            dispatch_res
+        };
+
+        // A response that raced revocation must not settle or escape as a
+        // success. Hold the read fence through settlement so the outcome and
+        // concurrent revocation have a consistent order.
+        let result_fence = if matches!(&managed_call, Ok(Some(_))) {
+            Some(self.grant_updates.read().await)
+        } else {
+            None
+        };
+        let dispatch_res = if result_fence.is_some() {
+            match Self::ensure_invoke_grant_current(&handle, matched_grant).await {
+                Ok(()) => dispatch_res,
+                Err(err) => {
+                    let uncertain = match &dispatch_res {
+                        Ok(_) => true,
+                        Err(error) => matches!(error.code,
+                            KernelErrorCode::EffectUnknown | KernelErrorCode::DriverTimeout),
+                    };
+                    if side_effect && uncertain {
+                        Err(KernelError::new(
+                            KernelErrorCode::EffectUnknown,
+                            "managed model result became unauthorized after dispatch",
+                        ))
+                    } else {
+                        Err(err)
+                    }
+                }
+            }
+        } else {
             dispatch_res
         };
 
@@ -3011,6 +3118,12 @@ impl KernelHost {
                     grant.revoked_at_ms = Some(now);
                 }
                 handle.policy_cache.clear();
+                for entry in &handle.managed_model_calls {
+                    let (grant_id, cancel) = entry.value();
+                    if grant_ids.contains(grant_id) {
+                        cancel.cancel();
+                    }
+                }
             }
             for id in grant_ids {
                 self.cancel_background_processes(affected_actor_id, Some(id));
@@ -3373,6 +3486,7 @@ mod policy_cache_tests {
             receive_notify: Arc::new(Notify::new()),
             shutdown: CancellationToken::new(),
             in_flight_calls: DashMap::new(),
+            managed_model_calls: DashMap::new(),
             trap_waiters: DashMap::new(),
         })
     }
@@ -3459,12 +3573,46 @@ mod policy_cache_tests {
         assert_eq!(parent.policy_cache.len(), 1);
         assert_eq!(child.policy_cache.len(), 1);
 
+        let parent_call_id = "managed-parent".to_owned();
+        let child_call_id = "managed-child".to_owned();
+        let unrelated_id = "unrelated-call".to_owned();
+        let unbound_id = "ordinary-provider".to_owned();
+        let revoked_parent = CancellationToken::new();
+        let revoked_child = CancellationToken::new();
+        let unrelated = CancellationToken::new();
+        let unbound = CancellationToken::new();
+        let track_parent = KernelHost::track_managed_model_call(
+            &parent, &parent_call_id, &parent_grant.grant_id, &revoked_parent,
+        ).unwrap();
+        let track_child = KernelHost::track_managed_model_call(
+            &child, &child_call_id, &child_grant.grant_id, &revoked_child,
+        ).unwrap();
+        let track_unrelated = KernelHost::track_managed_model_call(
+            &parent, &unrelated_id, &"another-grant".into(), &unrelated,
+        ).unwrap();
+        assert!(KernelHost::track_managed_model_call(
+            &parent, &parent_call_id, &"another-grant".into(), &unrelated,
+        ).is_err());
+        parent.in_flight_calls.insert(unbound_id, unbound.clone());
+
         // revoke_grant clears policy_cache for every affected active actor (parent and child).
         host.handle_client_revoke_grant("parent", "g_parent")
             .await
             .unwrap();
         assert!(parent.policy_cache.is_empty());
         assert!(child.policy_cache.is_empty());
+        assert!(revoked_parent.is_cancelled());
+        assert!(revoked_child.is_cancelled());
+        assert!(!unrelated.is_cancelled());
+        assert!(!unbound.is_cancelled());
+        assert_eq!(
+            KernelHost::ensure_invoke_grant_current(&parent, Some(&parent_grant))
+                .await.unwrap_err().code,
+            duya_protocol::KernelErrorCode::CapabilityDenied,
+        );
+        drop((track_parent, track_child, track_unrelated));
+        assert!(parent.managed_model_calls.is_empty());
+        assert!(child.managed_model_calls.is_empty());
 
         let p4 = host
             .resolve_effective_policy(&parent, &binding, Some(&parent_grant))

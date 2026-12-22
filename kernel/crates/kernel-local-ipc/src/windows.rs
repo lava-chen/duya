@@ -7,17 +7,21 @@ use std::{
     ffi::c_void,
     io,
     mem::size_of,
-    os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle},
+    os::windows::io::{AsRawHandle, BorrowedHandle, FromRawHandle, OwnedHandle},
     process::Child,
     ptr::{NonNull, null_mut},
     slice,
+    time::Duration,
 };
 
 use tokio::net::windows::named_pipe::{
     ClientOptions, NamedPipeClient, NamedPipeServer, PipeMode, ServerOptions,
 };
 use windows_sys::Win32::{
-    Foundation::{ERROR_INSUFFICIENT_BUFFER, LocalFree},
+    Foundation::{
+        ERROR_INSUFFICIENT_BUFFER, ERROR_PIPE_BUSY, LocalFree, WAIT_FAILED, WAIT_OBJECT_0,
+        WAIT_TIMEOUT,
+    },
     Security::{
         Authorization::{
             ConvertSidToStringSidW, ConvertStringSecurityDescriptorToSecurityDescriptorW,
@@ -27,12 +31,14 @@ use windows_sys::Win32::{
     },
     Storage::FileSystem::SECURITY_IDENTIFICATION,
     System::{
-        Pipes::GetNamedPipeServerProcessId,
-        Threading::{GetCurrentProcess, OpenProcessToken},
+        Pipes::{GetNamedPipeClientProcessId, GetNamedPipeServerProcessId},
+        Threading::{GetCurrentProcess, GetProcessId, OpenProcessToken, WaitForSingleObject},
     },
 };
 
-use crate::windows_pipe_name;
+use crate::{exchange, windows_pipe_name};
+pub use exchange::LocalRequestError;
+use tokio::time::{Instant, sleep, timeout_at};
 
 struct LocalAllocation(NonNull<c_void>);
 
@@ -161,6 +167,44 @@ pub fn bind_current_logon(suffix: &str) -> io::Result<NamedPipeServer> {
     }
 }
 
+/// Validate a connected peer before reading request bytes. The expected process
+/// handle must come from a trusted launcher (not from a PID in the request),
+/// and carry SYNCHRONIZE and PROCESS_QUERY_LIMITED_INFORMATION access.
+/// On failure the caller must drop or disconnect this instance without reading.
+/// This checks process identity, not permission to call any particular operation.
+pub fn verify_connected_client(
+    server: &NamedPipeServer,
+    expected_process: BorrowedHandle<'_>,
+) -> io::Result<()> {
+    let handle = expected_process.as_raw_handle();
+    // SAFETY: The borrowed handle remains live for the duration of this call.
+    let expected_pid = unsafe { GetProcessId(handle) };
+    if expected_pid == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    let mut peer_pid = 0;
+    // SAFETY: Tokio owns the server handle, and the out pointer is writable.
+    if unsafe { GetNamedPipeClientProcessId(server.as_raw_handle(), &mut peer_pid) } == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    if peer_pid != expected_pid {
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            "named-pipe client is not the expected owner process",
+        ));
+    }
+    // SAFETY: GetProcessId confirmed the handle is a process. Zero means no wait.
+    match unsafe { WaitForSingleObject(handle, 0) } {
+        WAIT_TIMEOUT => Ok(()),
+        WAIT_FAILED => Err(io::Error::last_os_error()),
+        WAIT_OBJECT_0 => Err(io::Error::new(
+            io::ErrorKind::ConnectionAborted,
+            "named-pipe owner process exited",
+        )),
+        _ => Err(io::Error::other("unexpected Windows process wait result")),
+    }
+}
+
 /// Connect only to the live daemon child owned by the caller. No protocol
 /// bytes or actor credentials can be sent until Windows verifies the peer.
 pub fn connect_to_child(suffix: &str, child: &mut Child) -> io::Result<NamedPipeClient> {
@@ -186,6 +230,72 @@ pub fn connect_to_child(suffix: &str, child: &mut Child) -> io::Result<NamedPipe
     Ok(pipe)
 }
 
+/// Open only the caller-owned child's pipe by an absolute deadline. Retrying is
+/// limited to a child that has not published the endpoint yet or a busy instance.
+pub async fn connect_to_child_until(
+    suffix: &str,
+    child: &mut Child,
+    deadline: Instant,
+) -> io::Result<NamedPipeClient> {
+    if Instant::now() >= deadline {
+        return Err(exchange::deadline_elapsed());
+    }
+    timeout_at(deadline, async {
+        loop {
+            match connect_to_child(suffix, child) {
+                Ok(pipe) => return Ok(pipe),
+                Err(error)
+                    if error.kind() == io::ErrorKind::NotFound
+                        || error.raw_os_error() == Some(ERROR_PIPE_BUSY as i32) =>
+                {
+                    sleep(Duration::from_millis(15)).await;
+                }
+                Err(error) => return Err(error),
+            }
+        }
+    })
+    .await
+    .map_err(|_| exchange::deadline_elapsed())?
+}
+
+/// Exchange one bounded newline-delimited frame. No data is sent before
+/// validation of the expected child's process identity. The connection is
+/// dropped after either success or failure, never silently retried.
+pub async fn request_from_child(
+    suffix: &str,
+    child: &mut Child,
+    request: &[u8],
+    deadline: Instant,
+) -> Result<Vec<u8>, LocalRequestError> {
+    exchange::validate_request(request).map_err(LocalRequestError::NotSent)?;
+    let stream = connect_to_child_until(suffix, child, deadline)
+        .await
+        .map_err(LocalRequestError::NotSent)?;
+    exchange::one_reply(stream, request, deadline).await
+}
+
+/// Send one typed call, close the stream after the exchange, and expose only a
+/// correlated protocol reply. Actor or route authorization remains a host duty.
+pub async fn request_frame_from_child(
+    suffix: &str,
+    child: &mut Child,
+    call: &duya_protocol::WireFrame,
+    deadline: Instant,
+) -> Result<duya_protocol::WireFrame, LocalRequestError> {
+    use duya_protocol::WireFrame;
+    let WireFrame::Call { id, .. } = call else {
+        return Err(LocalRequestError::NotSent(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "expected a local call frame",
+        )));
+    };
+    let raw = serde_json::to_vec(call).map_err(|error| {
+        LocalRequestError::NotSent(io::Error::new(io::ErrorKind::InvalidInput, error))
+    })?;
+    let reply = request_from_child(suffix, child, &raw, deadline).await?;
+    exchange::correlated_reply(id, &reply)
+}
+
 fn ensure_child_is_live(child: &mut Child) -> io::Result<()> {
     if child.try_wait()?.is_some() {
         return Err(io::Error::new(
@@ -199,7 +309,10 @@ fn ensure_child_is_live(child: &mut Child) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::process::{Command, Stdio};
+    use std::{
+        os::windows::io::AsHandle,
+        process::{Command, Stdio},
+    };
     use tokio::io::{AsyncBufReadExt, BufReader};
 
     const TEST_PIPE_ENV: &str = "DUYA_NATIVE_PIPE_TEST_SUFFIX";
@@ -237,15 +350,18 @@ mod tests {
         let result = tokio::time::timeout(std::time::Duration::from_secs(7), async {
             let wrong = connect_to_child(&wrong_suffix, &mut child).unwrap_err();
             assert_eq!(wrong.kind(), io::ErrorKind::PermissionDenied);
-            let mut pipe = loop {
-                match connect_to_child(&suffix, &mut child) {
-                    Ok(pipe) => break pipe,
-                    Err(err) if err.kind() == io::ErrorKind::NotFound => {
-                        tokio::time::sleep(std::time::Duration::from_millis(15)).await;
-                    }
-                    Err(err) => panic!("connecting to child: {err}"),
-                }
-            };
+            let reverse_suffix = format!("{:032x}", (u128::from(std::process::id()) << 16) | 3);
+            let reverse_listener = bind_current_logon(&reverse_suffix).unwrap();
+            let _reverse_client = ClientOptions::new()
+                .open(windows_pipe_name(&reverse_suffix).unwrap()).unwrap();
+            reverse_listener.connect().await.unwrap();
+            assert_eq!(
+                verify_connected_client(&reverse_listener, child.as_handle()).unwrap_err().kind(),
+                io::ErrorKind::PermissionDenied,
+            );
+            let mut pipe = connect_to_child_until(
+                &suffix, &mut child, Instant::now() + Duration::from_secs(5),
+            ).await.unwrap();
             pipe.write_all(b"{\"frame\":\"call\",\"id\":\"boot\",\"epoch\":null,\"op\":\"kernel.health\",\"payload\":{}}\n").await.unwrap();
             let mut response = String::new();
             BufReader::new(&mut pipe).read_line(&mut response).await.unwrap();
@@ -276,6 +392,9 @@ mod tests {
 
         tokio::time::timeout(std::time::Duration::from_secs(5), async {
             server.connect().await.unwrap();
+            // SAFETY: The process pseudo-handle is valid in this process.
+            let self_process = unsafe { BorrowedHandle::borrow_raw(GetCurrentProcess()) };
+            verify_connected_client(&server, self_process).unwrap();
             client.write_all(b"ping").await.unwrap();
             let mut bytes = [0; 4];
             server.read_exact(&mut bytes).await.unwrap();

@@ -2,6 +2,7 @@ import { requireModelEndpoint } from "../../transport/required-model-endpoint.js
 import { createHash } from "node:crypto";
 import fs from "node:fs";
 import net from "node:net";
+import type { Duplex } from "node:stream";
 import type { JsonValue, ResourceDescriptor, UsageTotals, WireFrame } from "@duya-ai/protocol";
 import { anthropicAdapter } from "../../providers/anthropic/messages.js";
 import { openAiAdapter } from "../../providers/openai/chat-completions.js";
@@ -34,7 +35,7 @@ export interface ModelProviderServerHandle {
   close(): Promise<void>;
 }
 
-function writeFrame(sock: net.Socket, frame: WireFrame): void {
+function writeFrame(sock: Duplex, frame: WireFrame): void {
   if (!sock.destroyed && sock.writable) {
     sock.write(`${JSON.stringify(frame)}\n`, () => {});
   }
@@ -82,26 +83,21 @@ function parseCompleteRequest(args: unknown): ModelCompleteRequest {
   return parseCompleteRequest({ ...obj, messages: [{ role: "user", content: [{ type: "text", text: prompt }] }] });
 }
 
+const PRIVATE_FRAME_LIMIT = 4 * 1024 * 1024; // duya_protocol::MAX_FRAME_BYTES
+
 /**
- * Starts a Kernel-compatible UDS NDJSON ResourceProvider server exposing `/models/<profile>`.
- * This is the only file in `@duya/ai` that imports `@duya-ai/protocol` and Node networking.
+ * Shared model dispatch for the Unix socket and the trusted parent's stdio.
+ * privateStdio must only wrap an inherited, owned child channel, not a listener.
  */
-export async function startModelProviderServer(
-  options: StartModelProviderOptions,
-): Promise<ModelProviderServerHandle> {
+export function createModelProviderStreamHandler(
+  options: Omit<StartModelProviderOptions, "socketPath">,
+  mode: "unix" | "private-stdio",
+): (stream: Duplex) => void {
   const prefix = normalizePrefix(options.prefix);
-  const profileMap = new Map<string, ModelProfileConfig | ModelProfile>();
-  for (const p of options.profiles) {
-    profileMap.set(p.id, p);
-  }
+  const profileMap = new Map(options.profiles.map((p) => [p.id, p]));
+  const privateStdio = mode === "private-stdio";
 
-  try {
-    fs.unlinkSync(options.socketPath);
-  } catch {
-    // Ignore when socket does not yet exist
-  }
-
-  const server = net.createServer((sock) => {
+  return (sock) => {
     sock.setEncoding("utf8");
     let buf = "";
     const inflight = new Map<string, AbortController>();
@@ -117,17 +113,37 @@ export async function startModelProviderServer(
       while ((nl = buf.indexOf("\n")) !== -1) {
         const line = buf.slice(0, nl);
         buf = buf.slice(nl + 1);
+        if (privateStdio && Buffer.byteLength(line) > PRIVATE_FRAME_LIMIT) {
+          sock.destroy();
+          return;
+        }
         if (!line.trim()) continue;
 
         let frame: WireFrame;
         try {
           frame = JSON.parse(line) as WireFrame;
         } catch {
+          if (privateStdio) { sock.destroy(); return; }
           continue;
         }
-        if (frame.frame !== "call") continue;
+        if (!frame || frame.frame !== "call" || (privateStdio && (typeof frame.id !== "string" || !frame.id))) {
+          if (privateStdio) { sock.destroy(); return; }
+          continue;
+        }
+        if (privateStdio && inflight.size > 0) {
+          // The bridge owns a sequential, one-response channel.
+          sock.destroy();
+          return;
+        }
+        if (privateStdio && frame.op === "provider.bridge.health") {
+          writeFrame(sock, {
+            frame: "reply", id: frame.id, ok: true,
+            result: { protocol_version: 1 }, error: null,
+          });
+          continue;
+        }
 
-        if (frame.op === "provider.cancel") {
+        if (frame.op === "provider.cancel" && !privateStdio) {
           const payload = (frame.payload ?? {}) as { target_call_id?: string };
           if (payload.target_call_id) {
             inflight.get(payload.target_call_id)?.abort();
@@ -135,7 +151,10 @@ export async function startModelProviderServer(
           continue;
         }
 
-        if (frame.op !== "provider.invoke") continue;
+        if (frame.op !== "provider.invoke") {
+          if (privateStdio) { sock.destroy(); return; }
+          continue;
+        }
 
         const payload = (frame.payload ?? {}) as {
           actor_id?: string;
@@ -145,6 +164,16 @@ export async function startModelProviderServer(
           required_model_endpoint?: unknown;
           stream?: boolean;
         };
+        if (privateStdio && (payload.stream !== false
+            || typeof payload.actor_id !== "string" || !payload.actor_id
+            || typeof payload.resource !== "string" || !payload.resource.startsWith(prefix)
+            || typeof payload.required_model_endpoint !== "string" || !payload.required_model_endpoint)) {
+          writeFrame(sock, {
+            frame: "reply", id: frame.id, ok: false, result: null,
+            error: { code: "INVALID_ARGUMENT", message: "Invalid private model dispatch", retryable: false, details: null },
+          });
+          continue;
+        }
         const resource = String(payload.resource ?? "");
         const action = String(payload.action ?? "");
 
@@ -261,14 +290,30 @@ export async function startModelProviderServer(
             });
           });
       }
+      if (privateStdio && Buffer.byteLength(buf) > PRIVATE_FRAME_LIMIT) sock.destroy();
     });
 
-    sock.on("close", () => {
+    const abortAll = () => {
       for (const ac of inflight.values()) ac.abort();
       inflight.clear();
-    });
-  });
+    };
+    sock.on("close", abortAll);
+    if (privateStdio) sock.on("end", abortAll);
+  };
+}
 
+/** Starts a Kernel-compatible UDS NDJSON ResourceProvider server. */
+export async function startModelProviderServer(
+  options: StartModelProviderOptions,
+): Promise<ModelProviderServerHandle> {
+  const prefix = normalizePrefix(options.prefix);
+  try {
+    fs.unlinkSync(options.socketPath);
+  } catch {
+    // Ignore when socket does not yet exist
+  }
+
+  const server = net.createServer(createModelProviderStreamHandler(options, "unix"));
   await new Promise<void>((resolve, reject) => {
     server.once("error", reject);
     server.listen(options.socketPath, () => {

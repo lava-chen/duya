@@ -1,13 +1,13 @@
-name: macOS native diagnostic
+name: Desktop and CLI platform preflight
 on:
   push:
-    branches: [test/desktop-cli-macos-20261222]
+    branches: [test/desktop-cli-platform-20261222]
   workflow_dispatch:
 permissions:
   contents: read
 jobs:
   native:
-    if: github.ref == 'refs/heads/test/desktop-cli-macos-20261222'
+    if: github.ref == 'refs/heads/test/desktop-cli-platform-20261222'
     name: ${{ matrix.platform }}-${{ matrix.arch }}
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 35
@@ -15,8 +15,12 @@ jobs:
       fail-fast: false
       matrix:
         include:
+          - {runner: ubuntu-22.04, platform: linux, arch: x64}
+          - {runner: ubuntu-22.04-arm, platform: linux, arch: arm64}
           - {runner: macos-15-intel, platform: darwin, arch: x64}
           - {runner: macos-15, platform: darwin, arch: arm64}
+          - {runner: windows-2025, platform: win32, arch: x64}
+          - {runner: windows-11-arm, platform: win32, arch: arm64}
     env:
       CSC_IDENTITY_AUTO_DISCOVERY: 'false'
       QA_PLATFORM: ${{ matrix.platform }}
@@ -48,7 +52,7 @@ jobs:
           npm run check
           npm run protocol:compat:check
           node apps/desktop/scripts/check-shell.mjs
-          node --test scripts/windows-pe.test.mjs apps/desktop/scripts/check-embedded-kernel.test.mjs apps/desktop/scripts/stage-kernel-binary.test.mjs apps/desktop/scripts/verify-packaged-parity.test.mjs
+          node --test scripts/windows-pe.test.mjs scripts/windows-provider-package.test.mjs apps/desktop/scripts/check-embedded-kernel.test.mjs apps/desktop/scripts/stage-kernel-binary.test.mjs apps/desktop/scripts/verify-packaged-parity.test.mjs
       - name: Build Desktop renderer and Electron main
         id: desktop
         if: '!cancelled()'
@@ -85,15 +89,32 @@ jobs:
           esac
           if [[ -n "$triple" ]]; then
             rustup target add --toolchain stable "$triple"
-            cargo +stable build --manifest-path kernel/Cargo.toml --locked --release --target "$triple" -p kerneld --bin duya-kerneld
-            echo "path=kernel/target/$triple/release/duya-kerneld.exe" >> "$GITHUB_OUTPUT"
+            test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+            git diff --quiet
+            git diff --cached --quiet
+            build_dir="$RUNNER_TEMP/duya-native-provider-$QA_ARCH"
+            test ! -e "$build_dir"
+            DUYA_BUILD_SOURCE_COMMIT="$GITHUB_SHA" cargo +stable build --manifest-path kernel/Cargo.toml --locked --release --target "$triple" --target-dir "$build_dir" -p kerneld --bin duya-kerneld -p kernel-local-ipc --bin duya-model-provider-bridge
+            native_dir="$build_dir/$triple/release"
+            node scripts/windows-provider-package.mjs --native-dir "$native_dir" --arch "$QA_ARCH" --commit "$GITHUB_SHA"
+            echo "path=$native_dir/duya-kerneld.exe" >> "$GITHUB_OUTPUT"
           else
             cargo +stable build --manifest-path kernel/Cargo.toml --locked --release -p kerneld --bin duya-kerneld
             echo "path=kernel/target/release/duya-kerneld" >> "$GITHUB_OUTPUT"
           fi
-      - name: Exercise native local IPC framing
-        if: '!cancelled() && steps.kernel.outcome == ''success'''
+      - name: Exercise native POSIX local IPC framing
+        if: '!cancelled() && matrix.platform != ''win32'' && steps.kernel.outcome == ''success'''
         run: cargo +stable test --manifest-path kernel/Cargo.toml --locked -p kernel-host --lib local_ingress_tests
+      - name: Exercise real Windows daemon diagnostic without product Serve
+        if: '!cancelled() && matrix.platform == ''win32'' && steps.kernel.outcome == ''success'''
+        run: |
+          set -euo pipefail
+          case "$QA_ARCH" in
+            x64) triple=x86_64-pc-windows-msvc ;;
+            arm64) triple=aarch64-pc-windows-msvc ;;
+            *) exit 1 ;;
+          esac
+          cargo +stable test --manifest-path kernel/Cargo.toml --locked --target "$triple" -p kerneld --test windows_daemon_preflight
       - name: Package Desktop without publication
         id: desktop_package
         if: '!cancelled() && steps.desktop.outcome == ''success'' && steps.kernel.outcome == ''success'''
@@ -127,9 +148,10 @@ jobs:
               bash apps/desktop/scripts/check-macos-dmg.sh "apps/desktop/release/DUYA-$version-$QA_ARCH.dmg" "$QA_ARCH"
               ;;
             win32)
-              exe=$(find apps/desktop/release -iname 'DUYA.exe' -type f -print -quit)
-              test -n "$exe"
-              node apps/desktop/scripts/smoke-release-preflight.mjs "$exe"
+              version=$(node -p 'require("./apps/desktop/package.json").version')
+              installer="apps/desktop/release/DUYA.Setup.$version.$QA_ARCH.exe"
+              test -f "$installer"
+              pwsh -NoProfile -NonInteractive -File apps/desktop/scripts/check-windows-nsis.ps1 -Installer "$installer" -Architecture "$QA_ARCH"
               ;;
           esac
       - name: Package, install and exercise CLI first turn and restart
@@ -147,6 +169,7 @@ jobs:
           out="$RUNNER_TEMP/duya-cli"
           npm run -w @duya/cli package -- --kernel "${{ steps.kernel.outputs.path }}" --output "$out"
           test -f "$out/install.ps1" && test -f "$out/runtime/duya-kerneld.exe"
+          test -f "$out/runtime/duya-model-provider-bridge.exe" && test -f "$out/runtime/provider-runtime.json"
           "$out/runtime/node.exe" "$out/app/cli.cjs" --version
           v=$(node -p 'require("./apps/cli/package.json").version')
           archive="$RUNNER_TEMP/duya-cli-$v-win-$QA_ARCH.tar.gz"

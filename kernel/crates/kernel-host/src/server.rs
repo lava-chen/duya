@@ -9,7 +9,9 @@ use serde_json::json;
 use tokio::io::{
     AsyncBufRead, AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader,
 };
-use tokio::net::{TcpListener, TcpStream, UnixListener, UnixStream};
+use tokio::net::{TcpListener, TcpStream};
+#[cfg(unix)]
+use tokio::net::{UnixListener, UnixStream};
 use tokio::sync::mpsc;
 use tokio_tungstenite::tungstenite::Message as WsMessage;
 use tokio_util::sync::CancellationToken;
@@ -34,6 +36,7 @@ use crate::inference_reverse::{self, ReverseInference};
 use crate::state::LiveBroadcastItem;
 
 /// Runs the UDS server until `shutdown` is cancelled.
+#[cfg(unix)]
 pub async fn run_uds_server(
     host: Arc<KernelHost>,
     shutdown: CancellationToken,
@@ -42,6 +45,7 @@ pub async fn run_uds_server(
 }
 
 /// Optionally signal when the UDS is bound and will answer requests.
+#[cfg(unix)]
 pub async fn run_uds_server_with_ready(
     host: Arc<KernelHost>,
     shutdown: CancellationToken,
@@ -118,6 +122,7 @@ pub async fn run_uds_server_with_ready(
     Ok(())
 }
 
+#[cfg(unix)]
 async fn bind_uds_listener(path: &std::path::Path) -> Result<UnixListener, KernelError> {
     use std::os::unix::fs::{FileTypeExt, MetadataExt};
     let socket_error = |e| {
@@ -522,6 +527,7 @@ enum LocalPeer {
     Client { job_control: bool },
 }
 
+#[cfg(unix)]
 async fn handle_uds_connection(
     host: Arc<KernelHost>,
     stream: UnixStream,

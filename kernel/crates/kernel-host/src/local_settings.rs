@@ -2,7 +2,9 @@
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use duya_protocol::{KernelError, KernelErrorCode};
 use serde_json::{Value, json};
+#[cfg(unix)]
 use std::os::unix::fs::OpenOptionsExt;
+use kernel_environment::trusted_config::{create_private_host_file, replace_private_host_file};
 use std::{
     fs,
     io::Write,
@@ -135,17 +137,38 @@ fn read(path: &Path, fallback: Value) -> Result<Value, KernelError> {
     serde_json::from_str(&body).map_err(|_| invalid("Configuration is invalid and was not changed"))
 }
 
+fn read_private(path: &Path, fallback: Value) -> Result<Value, KernelError> {
+    #[cfg(windows)]
+    {
+        use std::io::Read;
+        const MAX_BYTES: u64 = 4_194_304;
+        let file = match kernel_environment::trusted_config::open_private_host_file(path) {
+            Ok(file) => file,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(fallback),
+            Err(_) => return Err(invalid("Configuration could not be read securely")),
+        };
+        let mut body = Vec::new();
+        file.take(MAX_BYTES + 1)
+            .read_to_end(&mut body)
+            .map_err(|_| invalid("Configuration could not be read"))?;
+        if body.len() as u64 > MAX_BYTES {
+            return Err(invalid("Configuration file is too large"));
+        }
+        serde_json::from_slice(&body).map_err(|_| invalid("Configuration is invalid and was not changed"))
+    }
+    #[cfg(not(windows))]
+    read(path, fallback)
+}
+
 fn write(path: &Path, value: &Value) -> Result<(), KernelError> {
     let tmp = path.with_extension(format!("{}.tmp", ulid::Ulid::new()));
+    let mut file = create_private_host_file(&tmp)
+        .map_err(|_| invalid("Configuration could not be saved securely"))?;
     let res = (|| -> std::io::Result<()> {
-        let mut f = fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .mode(0o600)
-            .open(&tmp)?;
-        f.write_all(serde_json::to_string_pretty(value)?.as_bytes())?;
-        f.sync_all()?;
-        fs::rename(&tmp, path)
+        file.write_all(serde_json::to_string_pretty(value)?.as_bytes())?;
+        file.sync_all()?;
+        drop(file);
+        replace_private_host_file(&tmp, path)
     })();
     if res.is_err() {
         let _ = fs::remove_file(tmp);
@@ -237,11 +260,16 @@ fn plugin_icon(root: &Path, name: &str) -> Option<String> {
         return None;
     }
     let resolved = plugin_asset_path(&root.canonicalize().ok()?, name).ok()?;
+    #[cfg(unix)]
     let file = fs::OpenOptions::new()
         .read(true)
         .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
         .open(resolved)
         .ok()?;
+    #[cfg(windows)]
+    let file = kernel_environment::trusted_config::open_regular_windows_asset(&resolved).ok()?;
+    #[cfg(not(any(unix, windows)))]
+    let file: fs::File = return None;
     let meta = file.metadata().ok()?;
     if !meta.is_file() || meta.len() < 24 || meta.len() > MAX_PLUGIN_ICON_BYTES {
         return None;
@@ -268,6 +296,7 @@ impl LocalSettings {
             writes: Mutex::new(()),
         }
     }
+    #[cfg(unix)]
     pub(crate) fn write_endpoint(
         &self,
         socket: &Path,
@@ -288,6 +317,17 @@ impl LocalSettings {
             }),
         )?;
         Ok(file)
+    }
+
+    #[cfg(not(unix))]
+    pub(crate) fn write_endpoint(
+        &self,
+        _socket: &Path,
+        _addr: std::net::SocketAddr,
+    ) -> Result<PathBuf, KernelError> {
+        // Do not publish a legacy UDS identity descriptor with an unbound token
+        // on a platform that has no UDS device/inode identity.
+        Err(invalid("Legacy Unix endpoint publication is unsupported on this platform"))
     }
 
     pub(crate) fn accepts(&self, offered: Option<&str>) -> bool {
@@ -312,6 +352,9 @@ impl LocalSettings {
     }
 
     pub(crate) fn dispatch(&self, op: &str, payload: Value) -> Result<Value, KernelError> {
+        if !cfg!(unix) {
+            return Err(invalid("Private local settings require a verified state root on this platform"));
+        }
         let _guard = self
             .writes
             .lock()
@@ -340,7 +383,7 @@ impl LocalSettings {
     }
 
     fn accounts(&self) -> Result<Vec<Value>, KernelError> {
-        let raw = read(&self.root.join("accounts.json"), json!({}))?;
+        let raw = read_private(&self.root.join("accounts.json"), json!({}))?;
         Ok(raw.as_object().into_iter().flat_map(|o| o.values()).filter_map(|entry| {
             let meta = entry.get("meta")?;
             if entry.get("credential").is_none_or(Value::is_null) || meta["status"] == "needs_reauth" { return None; }
@@ -421,7 +464,7 @@ impl LocalSettings {
             let base = base.ok_or_else(|| invalid("A custom model requires a base URL"))?;
             let custom = custom_model_url(base)?;
             if !creating_custom {
-                let accounts = read(&self.root.join("accounts.json"), json!({}))?;
+                let accounts = read_private(&self.root.join("accounts.json"), json!({}))?;
                 let origin = accounts[account]["meta"]["endpointOrigin"].as_str();
                 if origin != Some(custom.origin().ascii_serialization().as_str()) {
                     return Err(invalid("Use a new custom configuration to change the endpoint origin"));
@@ -488,7 +531,7 @@ impl LocalSettings {
             (Some(id), Some(profiles))
         };
         let account_path = self.root.join("accounts.json");
-        let mut accounts = read(&account_path, json!({}))?;
+        let mut accounts = read_private(&account_path, json!({}))?;
         let map = accounts.as_object_mut().ok_or_else(|| invalid("Invalid provider accounts"))?;
         if map.contains_key(&account_id) {
             return Err(invalid("A provider account already exists; reopen settings and select it"));
@@ -513,7 +556,7 @@ impl LocalSettings {
         if let Some(preferences) = preferences
             && let Err(error) = write(&self.root.join("models.json"), &preferences) {
             // Remove only the newly created account. Do not replace unrelated account edits.
-            if let Ok(mut latest) = read(&account_path, json!({}))
+            if let Ok(mut latest) = read_private(&account_path, json!({}))
                 && let Some(map) = latest.as_object_mut()
             {
                 map.remove(&account_id);
@@ -638,7 +681,7 @@ impl LocalSettings {
 
     // Only project safe identifiers and enabled state. Transports, commands and credentials stay private.
     fn mcp_preferences(&self) -> Result<Value, KernelError> {
-        let config = read(&self.root.join("mcp.json"), json!([]))?;
+        let config = read_private(&self.root.join("mcp.json"), json!([]))?;
         let servers = config
             .as_array()
             .or_else(|| config.get("servers").and_then(Value::as_array))
@@ -867,7 +910,7 @@ impl LocalSettings {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod plugin_icon_tests {
     #[test]
     fn plugin_settings_use_revision_checks_and_preserve_other_namespaces() {
@@ -973,10 +1016,10 @@ mod plugin_icon_tests {
     #[test]
     fn mcp_inventory_does_not_expose_connection_settings() {
         let dir = tempfile::tempdir().unwrap();
-        fs::write(dir.path().join("mcp.json"), json!({ "servers": [
+        write(&dir.path().join("mcp.json"), &json!({ "servers": [
             {"id": "remote", "url": "https://example.invalid", "headers": {"Authorization": "secret"}},
             {"id": "local", "enabled": false, "command": "command"}
-        ] }).to_string()).unwrap();
+        ] })).unwrap();
         let settings = LocalSettings::new(String::new(), dir.path().to_path_buf());
         assert_eq!(settings.dispatch("config.mcp.list", json!({})).unwrap(), json!([
             {"id": "local", "enabled": false}, {"id": "remote", "enabled": true}
@@ -991,6 +1034,7 @@ mod plugin_icon_tests {
         let png = STANDARD.decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aY4sAAAAASUVORK5CYII=").unwrap();
         fs::write(root.join("mark.png"), &png).unwrap();
         fs::write(dir.path().join("outside.png"), &png).unwrap();
+        #[cfg(unix)]
         std::os::unix::fs::symlink(dir.path().join("outside.png"), root.join("escape.png")).unwrap();
         fs::write(root.join("oversized.png"), vec![0u8; MAX_PLUGIN_ICON_BYTES as usize + 1]).unwrap();
         fs::write(root.join("fake.png"), b"not png").unwrap();
@@ -1049,5 +1093,34 @@ mod plugin_icon_tests {
         .unwrap();
         let list = settings.dispatch("config.plugins.list", json!({})).unwrap();
         assert_eq!(list[0]["enabled"], false);
+    }
+}
+
+
+#[cfg(all(test, not(unix)))]
+mod platform_gate_tests {
+    use super::*;
+
+    #[test]
+    fn rejects_local_configuration_before_touching_an_unverified_root() {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path().join("never-create");
+        let settings = LocalSettings::new(String::new(), root.clone());
+        for op in [
+            "config.models.list",
+            "config.models.save_with_api_key",
+            "config.mcp.list",
+            "config.attachments.put",
+            "config.attachments.get",
+            "config.plugins.list",
+        ] {
+            let error = settings.dispatch(op, json!({})).unwrap_err();
+            assert!(error.message.contains("verified state root"));
+        }
+        for operation in [attachments::put, attachments::get] {
+            let error = operation(&root, &json!({})).unwrap_err();
+            assert!(error.message.contains("verified state root"));
+        }
+        assert!(!root.exists());
     }
 }

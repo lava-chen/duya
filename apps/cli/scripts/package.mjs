@@ -6,6 +6,10 @@ import { parseArgs } from "node:util";
 import { readWorkspaces, repoRoot } from "../../../scripts/workspaces.mjs";
 import { requireWindowsExecutableArch } from "../../../scripts/windows-pe.mjs";
 import { cliPackageLayout, findNodeLicense } from "./package-layout.mjs";
+import {
+  WINDOWS_BRIDGE, WINDOWS_RUNTIME_MANIFEST, checkedSourceCommit,
+  verifyWindowsNativeBuild, writeWindowsProviderRuntimeManifest,
+} from "../../../scripts/windows-provider-package.mjs";
 
 const { values: { output, kernel, "without-harnesses": withoutHarnesses } } = parseArgs({ options: {
   output: { type: "string" },
@@ -20,9 +24,12 @@ const daemon = kernel
   ? path.resolve(process.env.INIT_CWD ?? process.cwd(), kernel)
   : path.join(repoRoot, "kernel/target/release", layout.daemon);
 await access(daemon, process.platform === "win32" ? constants.R_OK : constants.X_OK);
+const architecture = layout.arch;
+const commit = process.platform === "win32" ? checkedSourceCommit(repoRoot) : null;
+let nativeBuild;
 if (process.platform === "win32") {
-  requireWindowsExecutableArch(process.execPath, layout.arch);
-  requireWindowsExecutableArch(daemon, layout.arch);
+  requireWindowsExecutableArch(process.execPath, architecture);
+  nativeBuild = verifyWindowsNativeBuild(daemon, { architecture, commit });
 }
 await mkdir(path.dirname(destination), { recursive: true });
 const staging = await mkdtemp(path.join(path.dirname(destination), ".duya-cli-"));
@@ -53,6 +60,7 @@ try {
     throw new Error(`Invalid Kernel binary: ${kernelProbe.error ?? kernelProbe.stderr ?? daemon}`);
   }
   await copyFile(daemon, path.join(runtime, layout.daemon));
+  if (nativeBuild) await copyFile(nativeBuild.bridge, path.join(runtime, WINDOWS_BRIDGE));
   for (const file of ["package.json", "package-lock.json", "LICENSE"]) {
     await copyFile(path.join(repoRoot, file), path.join(app, file));
   }
@@ -73,6 +81,21 @@ try {
       await mkdir(path.dirname(file), { recursive: true });
       await cp(path.join(source, relative), file, { recursive: true });
     }
+  }
+
+  if (nativeBuild) {
+    const workerDirectory = workspaces.get("@duya/client").directory;
+    const worker = path.join(app, workerDirectory, "dist", "host", "provider-worker.js");
+    writeWindowsProviderRuntimeManifest(path.join(runtime, WINDOWS_RUNTIME_MANIFEST), {
+      architecture, commit, nativeManifest: nativeBuild.manifest,
+      files: {
+        daemon: path.join(runtime, layout.daemon),
+        bridge: path.join(runtime, WINDOWS_BRIDGE),
+        node: path.join(runtime, layout.node),
+        nodeLicense: path.join(runtime, "NODE-LICENSE"),
+        worker,
+      },
+    });
   }
 
   const npm = process.env.npm_execpath;

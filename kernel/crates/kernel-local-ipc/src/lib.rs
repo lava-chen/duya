@@ -2,8 +2,30 @@
 
 use std::io;
 
+// Test-only until the private streaming adapter is wired and verified.
+#[cfg(test)]
+mod correlated_stream;
+
+#[cfg(any(windows, test))]
+mod daemon_probe_wire;
+
+#[cfg(any(windows, test))]
+mod exchange;
+
+#[cfg(any(windows, test))]
+mod model_bridge_wire;
+
 #[cfg(windows)]
 pub mod windows;
+#[cfg(windows)]
+pub mod windows_bootstrap;
+#[cfg(windows)]
+pub mod windows_daemon_probe;
+#[cfg(windows)]
+pub mod windows_model_provider_bridge;
+
+#[cfg(any(windows, test))]
+pub mod windows_provider_package;
 
 const PREFIX: &str = r"\\.\pipe\duya-kernel-";
 

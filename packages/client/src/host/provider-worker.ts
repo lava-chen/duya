@@ -1,7 +1,8 @@
 import { attachmentResolver } from "./attachment-store.js";
 import fs from "node:fs";
 import path from "node:path";
-import { createPromptCacheDiagnostics, startModelProviderServer } from "@duya/ai/provider";
+import { Duplex } from "node:stream";
+import { createModelProviderStreamHandler, createPromptCacheDiagnostics, startModelProviderServer } from "@duya/ai/provider";
 import { resolvePersistedModelProfile, type RegisteredModelProfile } from "./config.js";
 import { createHostModelRuntime } from "./providers.js";
 
@@ -36,10 +37,15 @@ async function main(): Promise<void> {
     // Fall back to Node's default fetch dispatcher when undici is unavailable.
   }
 
-  const cfg = JSON.parse(raw) as WorkerConfig;
+  let cfg: WorkerConfig;
+  try {
+    cfg = JSON.parse(raw) as WorkerConfig;
+  } catch {
+    throw new Error("Invalid model provider worker configuration");
+  }
   const runtime = cfg.dataDir ? createHostModelRuntime(cfg.dataDir) : undefined;
   const diagnosticsPath = cfg.dataDir ? path.join(cfg.dataDir, "prompt-cache-diagnostics") : undefined;
-  const handle = await startModelProviderServer({
+  const options = {
     promptCacheDiagnostics: diagnosticsPath ? createPromptCacheDiagnostics(diagnosticsPath + ".jsonl",
       () => fs.existsSync(diagnosticsPath + ".enabled")) : undefined,
     socketPath: cfg.socketPath,
@@ -47,11 +53,33 @@ async function main(): Promise<void> {
     profiles: cfg.profiles,
     runtime,
     resolveAttachment: cfg.dataDir ? attachmentResolver(cfg.dataDir) : undefined,
-    resolveProfile: (id) =>
+    resolveProfile: (id: string) =>
       (cfg.dataDir ? resolvePersistedModelProfile(cfg.dataDir, id) : undefined) ??
       cfg.profiles.find((p) => p.id === id),
-  });
+  };
+  if (process.argv[2] === "--kernel-private-stdio") {
+    if (process.stdin.isTTY || process.stdout.isTTY) {
+      throw new Error("Private model worker requires a parent-owned stdin/stdout channel");
+    }
+    const stream = Duplex.from({ readable: process.stdin, writable: process.stdout });
+    createModelProviderStreamHandler(options, "private-stdio")(stream);
+    // If the native bridge is force-killed, its private pipe handles close.
+    // Do not keep an orphan Node worker alive on idle HTTP keepalive sockets.
+    let closing = false;
+    const shutdown = () => {
+      if (closing) return;
+      closing = true;
+      const forced = setTimeout(() => process.exit(0), 1_000);
+      void (dispatcher?.close() ?? Promise.resolve())
+        .catch(() => {})
+        .finally(() => { clearTimeout(forced); process.exit(0); });
+    };
+    stream.once("end", shutdown);
+    stream.once("close", shutdown);
+    return;
+  }
 
+  const handle = await startModelProviderServer(options);
   const metaPath = cfg.dataDir ? path.join(cfg.dataDir, "model-provider.json") : null;
   if (metaPath && cfg.dataDir) {
     fs.mkdirSync(cfg.dataDir, { recursive: true });

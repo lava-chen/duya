@@ -33,11 +33,19 @@ archive supplies Node.js, `duya-kerneld`, and the Coding Harness. It does not
 require npm, Cargo, or a source checkout at runtime. Configure a model with
 `/login` and `/model`; model credentials are not part of the package.
 
-To verify a candidate without publishing, run the **Release CLI** workflow
-manually or on a pull request. It installs the candidate using its checksum,
-runs one TUI turn against a local fixture, then checks that the committed turn
-survives a daemon restart. Only a version-matched `cli/v*` tag can publish.
-The CLI release workflow builds Linux and macOS for x64 and arm64. Windows is not supported by the production workflow until native validation is complete.
+Run **Stage CLI release candidate** manually or on a pull request to verify a
+candidate without publishing. For x64 and arm64 on Linux and macOS, it runs the
+public install script with local candidate bytes and their checksum, completes
+one TUI turn using a local fixture model, and verifies recovery after a forced
+Kernel restart. The workflow stages each tested archive with a checksum and
+source/run manifest, then verifies that all four candidates came from the same
+commit and workflow attempt. Rerun the whole workflow rather than combining
+successful jobs from different attempts.
+
+GitHub Actions artifacts are temporary test evidence, not public downloads.
+Pushing a `cli/v*` tag does not create a Release in this workflow. The public
+installer still requires an independently approved stable release with matching
+assets and checksums. Windows is not covered by this release staging workflow.
 
 ### Commands
 

@@ -4,20 +4,31 @@
 
 mod environment_worker;
 mod execution_config;
+mod instance_lock;
 
 use std::path::PathBuf;
+#[cfg(unix)]
 use std::sync::Arc;
 
 use clap::{Parser, Subcommand, ValueEnum};
+#[cfg(unix)]
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+#[cfg(unix)]
 use tokio::net::UnixStream;
+#[cfg(unix)]
 use tokio_util::sync::CancellationToken;
+#[cfg(unix)]
 use tracing::info;
+#[cfg(unix)]
 use tracing_subscriber::EnvFilter;
 
+#[cfg(unix)]
 use kernel_drivers::{DriverDispatcher, SandboxMode};
+#[cfg(unix)]
 use kernel_host::{KernelHost, KernelHostConfig, run_uds_server_with_ready, run_ws_server, run_ws_server_authenticated};
+#[cfg(unix)]
 use duya_protocol::WireFrame;
+#[cfg(unix)]
 use kernel_storage_sqlite::{DurabilityMode, SqliteStorage, SqliteStorageConfig};
 
 #[derive(Parser)]
@@ -77,6 +88,15 @@ enum Command {
         #[arg(long, default_value = "info")]
         log_level: String,
     },
+    #[cfg(windows)]
+    #[command(hide = true)]
+    WindowsIpcSelfTest,
+    #[cfg(windows)]
+    #[command(hide = true)]
+    WindowsIpcSelfTestChild,
+    #[cfg(windows)]
+    #[command(hide = true)]
+    WindowsProviderPackageSelfTest,
     /// Query `kernel.health` on a running `duya-kerneld` socket.
     Health {
         #[arg(long)]
@@ -84,18 +104,17 @@ enum Command {
     },
 }
 
-fn lock_data_dir(root: &std::path::Path) -> std::io::Result<std::fs::File> {
-    use std::os::{fd::AsRawFd, unix::fs::OpenOptionsExt};
-    std::fs::create_dir_all(root)?;
-    let file = std::fs::OpenOptions::new()
-        .read(true).write(true).create(true).truncate(false).mode(0o600)
-        .custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC)
-        .open(root.join(".kernel.lock"))?;
-    // Keep the file and lock alive for the daemon's lifetime; the OS releases it on exit.
-    if unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } != 0 {
-        return Err(std::io::Error::last_os_error());
+#[cfg(unix)]
+async fn wait_for_shutdown_signal() {
+    #[cfg(unix)]
+    {
+        use tokio::signal::unix::{SignalKind, signal};
+        if let Ok(mut term) = signal(SignalKind::terminate()) {
+            tokio::select! { _ = tokio::signal::ctrl_c() => {}, _ = term.recv() => {} }
+            return;
+        }
     }
-    Ok(file)
+    let _ = tokio::signal::ctrl_c().await;
 }
 
 #[tokio::main]
@@ -116,6 +135,7 @@ async fn main() {
                 std::process::exit(1);
             }
         }
+        #[cfg(unix)]
         Command::Serve {
             data_dir,
             socket,
@@ -135,7 +155,7 @@ async fn main() {
                 .init();
 
             let socket_path = socket.unwrap_or_else(|| data_dir.join("kernel.sock"));
-            let _instance = lock_data_dir(&data_dir).unwrap_or_else(|error| {
+            let _instance = instance_lock::acquire(&data_dir).unwrap_or_else(|error| {
                 eprintln!("Kernel data directory is occupied or cannot be locked: {error}");
                 std::process::exit(1);
             });
@@ -195,12 +215,7 @@ async fn main() {
             let shutdown = CancellationToken::new();
             let sd = shutdown.clone();
             tokio::spawn(async move {
-                use tokio::signal::unix::{SignalKind, signal};
-                if let Ok(mut term) = signal(SignalKind::terminate()) {
-                    tokio::select! { _ = tokio::signal::ctrl_c() => {}, _ = term.recv() => {} }
-                } else {
-                    let _ = tokio::signal::ctrl_c().await;
-                }
+                wait_for_shutdown_signal().await;
                 info!("received shutdown signal, shutting down duya-kerneld");
                 sd.cancel();
             });
@@ -243,6 +258,43 @@ async fn main() {
                 let _ = t.await;
             }
         }
+        #[cfg(windows)]
+        Command::WindowsIpcSelfTest => {
+            if let Err(err) = kernel_local_ipc::windows_daemon_probe::run_parent(env!("CARGO_PKG_VERSION")).await {
+                eprintln!("Windows IPC diagnostic failed: {err}");
+                std::process::exit(1);
+            }
+            println!("PASS authenticated Windows daemon IPC diagnostic (product Serve remains disabled)");
+        }
+        #[cfg(windows)]
+        Command::WindowsIpcSelfTestChild => {
+            if let Err(err) = kernel_local_ipc::windows_daemon_probe::run_child(env!("CARGO_PKG_VERSION")).await {
+                eprintln!("Windows IPC diagnostic child failed: {err}");
+                std::process::exit(1);
+            }
+        }
+        #[cfg(windows)]
+        Command::WindowsProviderPackageSelfTest => {
+            let commit = option_env!("DUYA_BUILD_SOURCE_COMMIT");
+            match kernel_local_ipc::windows_provider_package::verify_current_executable(commit) {
+                Ok(layout) => println!(
+                    "PASS Windows {:?} provider package bytes match the running build (no daemon startup)",
+                    layout
+                ),
+                Err(_) => {
+                    eprintln!("Windows provider package does not match the running build");
+                    std::process::exit(1);
+                }
+            }
+        }
+        #[cfg(not(unix))]
+        Command::Serve { .. } | Command::Health { .. } => {
+            // Do not open a database, create an endpoint or bind even loopback
+            // TCP until trusted root and actor transport are available.
+            eprintln!("Product Kernel Serve/Health requires a protected platform transport and state root");
+            std::process::exit(1);
+        }
+        #[cfg(unix)]
         Command::Health { socket } => {
             let stream = UnixStream::connect(&socket)
                 .await

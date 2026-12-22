@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # Exercise a mounted-and-copied installer, not electron-builder's unpacked tree.
 set -euo pipefail
-if [[ $# -lt 2 || $# -gt 3 ]]; then
-  echo 'Usage: check-macos-dmg.sh <DMG> <x64|arm64> [--require-notarized]' >&2
+if [[ $# -lt 2 || $# -gt 4 ]]; then
+  echo 'Usage: check-macos-dmg.sh <DMG> <x64|arm64> [--require-notarized] [--coding-recovery]' >&2
   exit 2
 fi
 case "$2" in
@@ -10,17 +10,30 @@ case "$2" in
   arm64) native=arm64 ;;
   *) echo "Unsupported architecture: $2" >&2; exit 2 ;;
 esac
-case "${3:-}" in
-  ''|--require-notarized) ;;
-  *) echo 'Unknown verification option' >&2; exit 2 ;;
-esac
+dmg=$1
+arch=$2
+shift 2
+notarized=false
+coding_recovery=false
+for option in "$@"; do
+  case "$option" in
+    --require-notarized) notarized=true ;;
+    --coding-recovery) coding_recovery=true ;;
+    *) echo "Unknown verification option: $option" >&2; exit 2 ;;
+  esac
+done
 if [[ "$(uname -s)" != Darwin || "$(uname -m)" != "$native" ]]; then
-  echo "This test requires native macOS $2." >&2
+  echo "This test requires native macOS $arch." >&2
+  exit 1
+fi
+
+# Rosetta can report x86_64 on ARM hardware; don't count emulated execution.
+if [[ "$(sysctl -in sysctl.proc_translated)" == 1 ]]; then
+  echo 'This test cannot run through Rosetta.' >&2
   exit 1
 fi
 
 script_dir=$(cd "$(dirname "$0")" && pwd)
-dmg=$1
 [[ -f "$dmg" ]] || { echo "Missing DMG artifact: $dmg" >&2; exit 1; }
 # Use an isolated location, including a space, and leave /Applications untouched.
 sandbox=$(mktemp -d "${TMPDIR:-/tmp}/duya-dmg-preflight.XXXXXX")
@@ -56,9 +69,11 @@ for binary in "$main" "$kernel"; do
     exit 1
   }
 done
-node "$script_dir/verify-packaged-parity.mjs" --platform darwin --arch "$2" --resources "$resources"
+node "$script_dir/verify-packaged-parity.mjs" --platform darwin --arch "$arch" --resources "$resources"
+version=$(node -p 'require(process.argv[1]).version' "$script_dir/../package.json")
+node "$script_dir/../../../scripts/check-release-version.mjs" --phase artifact --component desktop   --platform darwin --arch "$arch" --version "$version" --artifact "$dmg" --resources "$resources"
 
-if [[ "${3:-}" == "--require-notarized" ]]; then
+if $notarized; then
   codesign --verify --deep --strict --verbose=2 "$app"
   spctl --assess --type execute --verbose=4 "$app"
   xcrun stapler validate "$app"
@@ -66,3 +81,6 @@ else
   echo 'Diagnostic build only: Developer ID and notarization are not asserted.'
 fi
 node "$script_dir/smoke-release-preflight.mjs" "$main"
+if $coding_recovery; then
+  node "$script_dir/smoke-macos-coding.mjs" "$main" "$arch"
+fi

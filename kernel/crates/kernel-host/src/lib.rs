@@ -10,6 +10,10 @@ mod workspace_files;
 mod workspace_review;
 pub mod server;
 pub mod state;
+#[cfg(windows)]
+pub mod windows_model_bridge;
 
 pub use host::{KernelHost, KernelHostConfig};
-pub use server::{run_uds_server, run_uds_server_with_ready, run_ws_server, run_ws_server_authenticated};
+#[cfg(unix)]
+pub use server::{run_uds_server, run_uds_server_with_ready};
+pub use server::{run_ws_server, run_ws_server_authenticated};

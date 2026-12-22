@@ -27,3 +27,6 @@ tokio.workspace = true
 tokio-util.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+kernel-local-ipc = { path = "../kernel-local-ipc" }

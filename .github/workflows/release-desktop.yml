@@ -1,133 +1,186 @@
-name: Release Desktop
+name: Stage Desktop release candidate
 
 on:
   push:
-    tags:
-      - 'desktop/v*'
+    branches: [test/release-native-posix-20261222]
 
+# A passing staging run is not publication. Do not give build jobs permission
+# to create Releases; the release decision must happen after native acceptance.
 permissions:
-  contents: write
+  contents: read
 
 jobs:
   build:
+    name: ${{ matrix.platform }}-${{ matrix.arch }}
+    timeout-minutes: 45
     strategy:
       fail-fast: false
       matrix:
-        # Windows packaging is deferred until Windows OS sandbox and IPC parity
-        # land (aligned with docs/compatibility.md).
         include:
-          - os: macos-latest
-            platform: mac
-          - os: ubuntu-latest
-            platform: linux
-
-    runs-on: ${{ matrix.os }}
+          - { runner: macos-15-intel, platform: darwin, arch: x64 }
+          - { runner: macos-15, platform: darwin, arch: arm64 }
+          - { runner: ubuntu-22.04, platform: linux, arch: x64 }
+          - { runner: ubuntu-22.04-arm, platform: linux, arch: arm64 }
+    runs-on: ${{ matrix.runner }}
+    env:
+      QA_PLATFORM: ${{ matrix.platform }}
+      QA_ARCH: ${{ matrix.arch }}
+    defaults:
+      run:
+        shell: bash
 
     steps:
       - uses: actions/checkout@v4
-
-      - name: Verify Desktop release version
-        shell: bash
-        run: |
-          version="${GITHUB_REF_NAME#desktop/v}"
-          node -e 'const fs=require("node:fs"); const expected=process.argv[1]; const desktop=JSON.parse(fs.readFileSync("apps/desktop/package.json","utf8")).version; if (desktop !== expected) { console.error(`Release tag ${expected} must match apps/desktop/package.json (${desktop}) versions`); process.exit(1); }' "$version"
-
+        with:
+          persist-credentials: false
       - uses: actions/setup-node@v4
         with:
           node-version: 22
-          cache: 'npm'
-
-      - name: Setup Python (macOS native modules)
-        if: matrix.os == 'macos-latest'
-        uses: actions/setup-python@v5
+          architecture: ${{ matrix.arch }}
+          cache: npm
+      - uses: actions/setup-python@v5
         with:
           python-version: '3.11'
 
-      - name: Install Linux sandbox dependency (bubblewrap)
+      - name: Confirm native runner and candidate version
+        run: |
+          set -euo pipefail
+          node -e 'if (process.platform !== process.env.QA_PLATFORM || process.arch !== process.env.QA_ARCH) throw new Error("Runner does not match package platform and architecture")'
+          version=$(node -p 'require("./apps/desktop/package.json").version')
+          args=(--phase source --version "$version")
+          if [[ "$GITHUB_REF" == refs/tags/* ]]; then
+            args+=(--component desktop --tag "$GITHUB_REF_NAME")
+          fi
+          node scripts/check-release-version.mjs "${args[@]}"
+
+      - name: Install Linux packaging and smoke dependencies
         if: matrix.platform == 'linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y bubblewrap
+          sudo apt-get install -y bubblewrap xvfb xauth rpm cpio squashfs-tools
 
-      - name: Install dependencies
-        run: npm ci
-
-      - name: Download Electron binary
-        # Electron 44+ ships its npm package without a postinstall hook, so a
-        # clean checkout has no node_modules/electron/dist. Download it
-        # explicitly: ensure-sqlite-abi.mjs (preelectron:build hook) probes
-        # the real Electron binary to verify the better-sqlite3 ABI, and
-        # exits 1 when the binary is missing.
-        run: node node_modules/electron/install.js
-
-      - name: Stage published Kernel daemon (Linux)
-        if: matrix.platform == 'linux'
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        shell: bash
-        run: node apps/desktop/scripts/stage-kernel-binary.mjs --from-release --platform linux --arch x64
-
-      - name: Build and verify the native shell
-        shell: bash
+      - run: npm ci --ignore-scripts
+      - name: Verify release contracts
         run: |
-          npm run -w @duya/desktop build
+          npm run check
+          npm run protocol:compat:check
           node apps/desktop/scripts/check-shell.mjs
-          test -f apps/desktop/dist-electron/main.cjs
-          test -f apps/desktop/dist-electron/preload.cjs
 
-      - name: Build and Release
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          # macOS code signing + notarization. When these secrets are absent
-          # the build produces an unsigned (ad-hoc) app; when present,
-          # after-sign.js notarizes the app automatically. Add these as
-          # repository secrets to enable signed macOS releases.
-          CSC_LINK: ${{ secrets.CSC_LINK }}
-          CSC_KEY_PASSWORD: ${{ secrets.CSC_KEY_PASSWORD }}
-          APPLE_ID: ${{ secrets.APPLE_ID }}
-          APPLE_APP_SPECIFIC_PASSWORD: ${{ secrets.APPLE_APP_SPECIFIC_PASSWORD }}
-          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
-        shell: bash
-        # Empty CSC_LINK (secret not set) makes electron-builder treat the
-        # empty string as a certificate file path, failing with "not a file".
-        # Unset empty signing vars and disable auto-discovery so the build
-        # proceeds unsigned instead of crashing. On macOS, stage and package
-        # each architecture separately so every .app bundle ships the exact
-        # matching native Mach-O duya-kerneld binary (verified while staged).
+      - name: Build Desktop and exact-commit native Kernel
         run: |
-          if [ -z "$CSC_LINK" ]; then
-            unset CSC_LINK CSC_KEY_PASSWORD
-            export CSC_IDENTITY_AUTO_DISCOVERY=false
-          fi
-          [ -z "$APPLE_ID" ] && unset APPLE_ID || true
-          [ -z "$APPLE_APP_SPECIFIC_PASSWORD" ] && unset APPLE_APP_SPECIFIC_PASSWORD || true
-          [ -z "$APPLE_TEAM_ID" ] && unset APPLE_TEAM_ID || true
-          if [ "${{ matrix.platform }}" = "mac" ]; then
-            node apps/desktop/scripts/stage-kernel-binary.mjs --from-release --platform darwin --arch arm64
-            npm run -w @duya/desktop package:built -- --mac --arm64 --publish always
-            node apps/desktop/scripts/verify-packaged-parity.mjs --platform mac --arch arm64
+          set -euo pipefail
+          node node_modules/electron/install.js
+          npm run -w @duya/desktop build
+          npm run -w @duya/desktop typecheck:source
+          rustup toolchain install stable --profile minimal
+          cargo +stable build --locked --manifest-path kernel/Cargo.toml --release -p kerneld --bin duya-kerneld
+          node apps/desktop/scripts/stage-kernel-binary.mjs --source kernel/target/release/duya-kerneld --platform "$QA_PLATFORM" --arch "$QA_ARCH"
 
-            node apps/desktop/scripts/stage-kernel-binary.mjs --from-release --platform darwin --arch x64
-            npm run -w @duya/desktop package:built -- --mac --x64 --publish always
-            node apps/desktop/scripts/verify-packaged-parity.mjs --platform mac --arch x64
+      - name: Test macOS native local IPC framing
+        if: matrix.platform == 'darwin'
+        run: cargo +stable test --manifest-path kernel/Cargo.toml --locked -p kernel-host --lib local_ingress_tests
+
+      - name: Package without creating or updating a GitHub Release
+        env:
+          CSC_IDENTITY_AUTO_DISCOVERY: 'false'
+        run: |
+          set -euo pipefail
+          if [[ "$QA_PLATFORM" == darwin ]]; then
+            npm run -w @duya/desktop package:built -- --mac dmg zip "--$QA_ARCH" --publish never
           else
-            npm run -w @duya/desktop package:built -- --publish always
+            npm run -w @duya/desktop package:built -- --linux AppImage deb rpm "--$QA_ARCH" --publish never
           fi
 
-      - name: Verify packaged artifacts (Linux)
-        # Runs after the build to confirm critical files landed inside the
-        # packaged app. macOS architectures are verified inline right after
-        # each arch's staging + packaging pass so byte-for-byte parity checks
-        # match the exact staged binary.
-        if: (success() || failure()) && matrix.platform == 'linux'
-        shell: bash
-        run: node apps/desktop/scripts/verify-packaged-parity.mjs
+      - name: Build the native CLI archive
+        run: |
+          set -euo pipefail
+          python3 apps/cli/scripts/test-installer.py -v
+          npm run -w @duya/cli build
+          node apps/cli/dist/index.js --version
+          output="$RUNNER_TEMP/duya-native-cli-candidate"
+          mkdir "$output"
+          npm run -w @duya/cli package -- --kernel kernel/target/release/duya-kerneld --output "$output/duya-cli"
+          v=$(node -p 'require("./apps/cli/package.json").version')
+          asset="duya-cli-$v-$QA_PLATFORM-$QA_ARCH.tar.gz"
+          tar -czf "$output/$asset" -C "$output" duya-cli
+          node scripts/check-release-version.mjs --phase artifact --component cli --platform "$QA_PLATFORM" --arch "$QA_ARCH" --version "$v" --artifact "$output/$asset"
+      - name: Pin and exercise exact staged macOS artifacts
+        if: matrix.platform == 'darwin'
+        run: |
+          set -euo pipefail
+          version=$(node -p 'require("./apps/desktop/package.json").version')
+          stage="$RUNNER_TEMP/duya-macos-stage-$QA_ARCH"
+          cli="duya-cli-$version-darwin-$QA_ARCH.tar.gz"
+          dmg="DUYA-$version-$QA_ARCH.dmg"
+          zip="DUYA-$version-$QA_ARCH.zip"
+          mkdir "$stage"
+          for file in "apps/desktop/release/$dmg" "apps/desktop/release/$zip" "$RUNNER_TEMP/duya-native-cli-candidate/$cli"; do
+            test -s "$file" && test ! -L "$file" || exit 1
+            cp -- "$file" "$stage/"
+          done
+          args=(--dir "$stage" --commit "$GITHUB_SHA" --version "$version" --platform darwin --arch "$QA_ARCH" --client both)
+          pinned=$(node scripts/release-receipt.mjs create "${args[@]}" | node -pe 'JSON.parse(require("node:fs").readFileSync(0,"utf8")).receiptSha256')
+          echo "Mac artifact receipt SHA-256: $pinned" >> "$GITHUB_STEP_SUMMARY"
+          bash apps/desktop/scripts/check-macos-dmg.sh "$stage/$dmg" "$QA_ARCH" --coding-recovery
+          python3 apps/cli/scripts/check-release.py "$stage/$cli" "$cli"
+          node scripts/release-receipt.mjs verify "${args[@]}" --receipt-sha256 "$pinned"
 
-      - name: Upload artifacts (fallback)
-        if: failure()
+      - name: Stage exact Linux installer and CLI bytes for native smoke
+        if: matrix.platform == 'linux'
+        run: |
+          set -euo pipefail
+          version=$(node -p 'require("./apps/desktop/package.json").version')
+          case "$QA_ARCH" in
+            x64) electron=apps/desktop/release/linux-unpacked/duya ;;
+            arm64) electron=apps/desktop/release/linux-arm64-unpacked/duya ;;
+            *) exit 1 ;;
+          esac
+          staging="$RUNNER_TEMP/duya-linux-stage-$QA_ARCH"
+          python3 scripts/verify-linux-release.py stage \
+            --arch "$QA_ARCH" --version "$version" --commit "$GITHUB_SHA" \
+            --desktop-dir apps/desktop/release --cli-dir "$RUNNER_TEMP/duya-native-cli-candidate" \
+            --kernel kernel/target/release/duya-kerneld --electron "$electron" \
+            --node "$(node -p process.execPath)" --out "$staging"
+
+      - name: Exercise the exact staged Linux Desktop and CLI assets
+        if: matrix.platform == 'linux'
+        run: |
+          set -euo pipefail
+          version=$(node -p 'require("./apps/desktop/package.json").version')
+          staging="$RUNNER_TEMP/duya-linux-stage-$QA_ARCH"
+          manifest="$staging/linux-$QA_ARCH-manifest.json"
+          pinned="$(sha256sum "$manifest" | cut -d ' ' -f 1)"
+          echo "Linux artifact receipt SHA-256: $pinned" >> "$GITHUB_STEP_SUMMARY"
+          bash apps/desktop/scripts/check-linux-install.sh "$QA_ARCH" "$version" "$GITHUB_SHA" "$manifest"
+          node scripts/release-receipt.mjs verify --linux-manifest --dir "$staging" \
+            --commit "$GITHUB_SHA" --version "$version" --platform linux --arch "$QA_ARCH" --client both --receipt-sha256 "$pinned"
+
+      - name: Stage exact tested macOS Desktop and CLI assets for review
+        if: matrix.platform == 'darwin'
         uses: actions/upload-artifact@v4
         with:
-          name: build-artifacts-${{ matrix.platform }}
-          path: |
-            apps/desktop/release/
-            apps/desktop/dist/
+          name: macos-candidate-${{ matrix.arch }}
+          if-no-files-found: error
+          path: ${{ runner.temp }}/duya-macos-stage-${{ matrix.arch }}/
+
+      - name: Stage exact tested Linux Desktop and CLI assets for review
+        if: matrix.platform == 'linux'
+        uses: actions/upload-artifact@v4
+        with:
+          name: linux-candidate-${{ matrix.arch }}
+          if-no-files-found: error
+          path: ${{ runner.temp }}/duya-linux-stage-${{ matrix.arch }}/
+
+  stage-result:
+    needs: build
+    runs-on: ubuntu-22.04
+    steps:
+      - name: State the release boundary
+        run: |
+          {
+            echo 'All four macOS/Linux staging jobs passed. No Release was published.'
+            echo 'macOS x64/arm64: Desktop DMG install, launch, authenticated Kernel health and Coding page smoke; CLI install, fixture-model first turn and Kernel restart.'
+            echo 'macOS x64/arm64 Desktop: Coding first turn and durable history after force-killing the authenticated fixture Kernel, with no model replay.'
+            echo 'Linux x64/arm64: .deb clean apt install and Desktop Coding/recovery; RPM extracted payload and AppImage extract-and-run startup; CLI clean install, fixture first turn and Kernel restart.'
+            echo 'Mac ZIP runtime, RPM package-manager installation, AppImage FUSE mount, Windows, formal signing/notarization, and update verification remain separate.'
+          } >> "$GITHUB_STEP_SUMMARY"

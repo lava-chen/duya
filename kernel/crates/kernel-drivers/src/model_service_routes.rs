@@ -2,9 +2,7 @@
 //! The dynamic Provider remains responsible for credentials and wire protocols.
 use std::{
     collections::{BTreeMap, HashMap},
-    fs::OpenOptions,
     io::{ErrorKind, Read},
-    os::unix::fs::{MetadataExt, OpenOptionsExt},
     path::Path,
     sync::{
         Arc,
@@ -13,6 +11,7 @@ use std::{
 };
 
 use duya_protocol::{KernelError, KernelErrorCode};
+use kernel_environment::trusted_config::open_host_config;
 use serde::{Deserialize, Serialize};
 use tokio::sync::{Mutex, OwnedMutexGuard, OwnedSemaphorePermit};
 use tokio_util::sync::CancellationToken;
@@ -119,21 +118,11 @@ fn valid_profile(value: &str) -> bool {
 
 impl ModelServiceRoutes {
     pub fn load(data_dir: &Path) -> Result<Self, String> {
-        let file = match OpenOptions::new()
-            .read(true)
-            .custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC | libc::O_NONBLOCK)
-            .open(data_dir.join(CONFIG_NAME))
-        {
+        let file = match open_host_config(&data_dir.join(CONFIG_NAME)) {
             Ok(file) => file,
             Err(error) if error.kind() == ErrorKind::NotFound => return Ok(Self::default()),
             Err(error) => return Err(format!("cannot open {CONFIG_NAME}: {error}")),
         };
-        let stat = file.metadata().map_err(|e| format!("{CONFIG_NAME}: {e}"))?;
-        if !stat.is_file() || stat.uid() != unsafe { libc::geteuid() } || stat.mode() & 0o022 != 0 {
-            return Err(format!(
-                "{CONFIG_NAME} must be a regular file owned by the Kernel user and not group/world writable"
-            ));
-        }
         const LIMIT: u64 = 128 * 1024;
         let mut text = String::new();
         file.take(LIMIT + 1)
@@ -276,7 +265,8 @@ impl ModelServiceRoutes {
             provider.mode != ServiceMode::External
                 && provider.service.max_concurrency() == 1
                 && provider.profiles.contains_key(profile)
-                && provider.service.endpoint().trim_end_matches('/') == endpoint.trim_end_matches('/')
+                && provider.service.endpoint().trim_end_matches('/')
+                    == endpoint.trim_end_matches('/')
         })
     }
 
@@ -316,6 +306,11 @@ impl ModelServiceRoutes {
                 }
             })
             .collect()
+    }
+
+    #[cfg(any(windows, test))]
+    pub(crate) fn shutdown_signal(&self) -> &CancellationToken {
+        &self.closing
     }
 
     pub async fn shutdown(&self) {
@@ -385,6 +380,7 @@ mod tests {
         assert!(ModelServiceRoutes::parse(&format!("{CONFIG}{duplicate_alias}")).is_err());
     }
 
+    #[cfg(unix)]
     #[test]
     fn configuration_requires_a_safe_owner_written_file() {
         use std::os::unix::fs::{PermissionsExt, symlink};
@@ -404,6 +400,14 @@ mod tests {
         );
         std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o666)).unwrap();
         assert!(ModelServiceRoutes::load(dir.path()).is_err());
+        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o600)).unwrap();
+        std::fs::write(&file, " ".repeat(128 * 1024 + 1)).unwrap();
+        assert!(
+            ModelServiceRoutes::load(dir.path())
+                .err()
+                .unwrap()
+                .contains("exceeds size limit")
+        );
         let backing = dir.path().join("backing");
         std::fs::rename(&file, &backing).unwrap();
         symlink(&backing, &file).unwrap();

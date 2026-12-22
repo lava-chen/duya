@@ -16,6 +16,10 @@
 
 import fs from 'fs';
 import { requireWindowsExecutableArch } from '../../../scripts/windows-pe.mjs';
+import {
+  WINDOWS_BRIDGE, WINDOWS_DAEMON, WINDOWS_DESKTOP_WORKER, WINDOWS_RUNTIME_MANIFEST,
+  verifyWindowsProviderRuntimeParity,
+} from '../../../scripts/windows-provider-package.mjs';
 import path from 'path';
 import os from 'os';
 import { execFileSync } from 'node:child_process';
@@ -139,6 +143,30 @@ function checkKernelBinary(filePath, stagedPath) {
   }
 }
 
+function checkWindowsProviderRuntime() {
+  const filesAt = directory => ({
+    daemon: path.join(directory, WINDOWS_DAEMON),
+    bridge: path.join(directory, WINDOWS_BRIDGE),
+    node: path.join(directory, 'node.exe'),
+    nodeLicense: path.join(directory, 'NODE-LICENSE'),
+    worker: path.join(directory, WINDOWS_DESKTOP_WORKER),
+  });
+  const stagedDirectory = path.join(PROJECT_ROOT, 'dist-electron', 'bin');
+  const packagedDirectory = path.join(RESOURCES, 'bin');
+  try {
+    const { commit } = verifyWindowsProviderRuntimeParity({
+      architecture: targetArch,
+      stagedManifest: path.join(stagedDirectory, WINDOWS_RUNTIME_MANIFEST),
+      packagedManifest: path.join(packagedDirectory, WINDOWS_RUNTIME_MANIFEST),
+      stagedFiles: filesAt(stagedDirectory),
+      packagedFiles: filesAt(packagedDirectory),
+    });
+    return { status: 'OK', detail: `Windows provider files match staged commit ${commit.slice(0, 12)}` };
+  } catch (err) {
+    return { status: 'ERROR', detail: err.message };
+  }
+}
+
 function checkPayload(archive, entry) {
   try {
     const content = extractFile(archive, entry, false);
@@ -165,6 +193,12 @@ const CHECKS = {
   'Release directory': [getReleaseDir(), true],
   'Resources directory': [RESOURCES, true],
   [kernelBinaryLabel]: [kernelBinaryPath, false, undefined, () => checkKernelBinary(kernelBinaryPath, stagedKernelBinaryPath)],
+
+  ...(isWindows ? {
+    'Windows model provider runtime': [
+      path.join(RESOURCES, 'bin', WINDOWS_RUNTIME_MANIFEST), false, undefined, checkWindowsProviderRuntime,
+    ],
+  } : {}),
 
   // app.asar payload
   'app.asar': [path.join(RESOURCES, 'app.asar'), false],

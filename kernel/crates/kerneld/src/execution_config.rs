@@ -1,9 +1,8 @@
 //! Owner-controlled daemon execution settings. Never read from a workspace.
 use kernel_drivers::egress::EgressUpstream;
+use kernel_environment::trusted_config::open_host_config;
 use serde::Deserialize;
-use std::fs::OpenOptions;
 use std::io::{ErrorKind, Read};
-use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::Path;
 
 const MAX_CONFIG_BYTES: u64 = 64 * 1024;
@@ -30,19 +29,12 @@ pub struct ExecutionConfig {
 
 impl ExecutionConfig {
     pub fn load(data_dir: &Path) -> Result<Self, String> {
-        let file = match OpenOptions::new()
-            .read(true)
-            .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
-            .open(data_dir.join("execution.json"))
-        {
+        let file = match open_host_config(&data_dir.join("execution.json")) {
             Ok(file) => file,
             Err(err) if err.kind() == ErrorKind::NotFound => return Ok(Self::default()),
             Err(err) => return Err(format!("Cannot open execution.json: {err}")),
         };
         let meta = file.metadata().map_err(|err| err.to_string())?;
-        if !meta.is_file() || meta.uid() != unsafe { libc::geteuid() } || meta.mode() & 0o022 != 0 {
-            return Err("execution.json must be a regular file owned by the current user and not writable by others".into());
-        }
         if meta.len() > MAX_CONFIG_BYTES {
             return Err("execution.json exceeds 64 KiB".into());
         }
@@ -115,6 +107,70 @@ impl ExecutionConfig {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn reads_only_bounded_owner_controlled_execution_configuration() {
+        use std::{
+            fs,
+            os::unix::fs::{PermissionsExt, symlink},
+        };
+
+        let root = std::env::temp_dir().join(format!(
+            "duya-execution-config-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        fs::create_dir(&root).unwrap();
+        struct Cleanup(std::path::PathBuf);
+        impl Drop for Cleanup {
+            fn drop(&mut self) {
+                let _ = fs::remove_dir_all(&self.0);
+            }
+        }
+        let _cleanup = Cleanup(root.clone());
+        let path = root.join("execution.json");
+
+        assert!(ExecutionConfig::load(&root).is_ok());
+        fs::write(&path, b"{}").unwrap();
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
+        assert!(ExecutionConfig::load(&root).is_ok());
+
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o664)).unwrap();
+        assert!(
+            ExecutionConfig::load(&root)
+                .err()
+                .unwrap()
+                .starts_with("Cannot open")
+        );
+
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
+        fs::OpenOptions::new()
+            .write(true)
+            .open(&path)
+            .unwrap()
+            .set_len(MAX_CONFIG_BYTES + 1)
+            .unwrap();
+        assert_eq!(
+            ExecutionConfig::load(&root).err().unwrap(),
+            "execution.json exceeds 64 KiB"
+        );
+
+        let other = root.join("other.json");
+        fs::write(&other, b"{}").unwrap();
+        fs::set_permissions(&other, fs::Permissions::from_mode(0o600)).unwrap();
+        fs::remove_file(&path).unwrap();
+        symlink(&other, &path).unwrap();
+        assert!(
+            ExecutionConfig::load(&root)
+                .err()
+                .unwrap()
+                .starts_with("Cannot open")
+        );
+    }
 
     #[test]
     fn execution_values_allow_explicit_overrides() {

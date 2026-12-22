@@ -15,6 +15,11 @@
 
 import crypto from 'node:crypto';
 import { requireWindowsExecutableArch } from '../../../scripts/windows-pe.mjs';
+import {
+  WINDOWS_BRIDGE, WINDOWS_DAEMON, WINDOWS_DESKTOP_WORKER, WINDOWS_RUNTIME_MANIFEST,
+  checkedSourceCommit, verifyWindowsNativeBuild, writeWindowsProviderRuntimeManifest,
+} from '../../../scripts/windows-provider-package.mjs';
+import { findNodeLicense } from '../../cli/scripts/package-layout.mjs';
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -191,6 +196,47 @@ export function stageKernelBinary({
   return { source: resolvedSource, destination, size: stat.size, platform: normalized };
 }
 
+/** Stage only bytes from the exact native Windows build checked by its receipt. */
+export function stageWindowsDesktopProviderRuntime({
+  source, outDir = DEFAULT_OUT_DIR, arch = process.arch, repoRoot = DEFAULT_REPO_ROOT,
+  worker = path.join(DEFAULT_OUT_DIR, WINDOWS_DESKTOP_WORKER),
+  node = process.execPath, nodeLicense = findNodeLicense(node, 'win32'),
+  commit = checkedSourceCommit(repoRoot),
+} = {}) {
+  const architecture = normalizeArch(arch);
+  const daemon = resolveKernelBinarySource({ source, platform: 'win32', repoRoot });
+  const { bridge, manifest: nativeManifest } = verifyWindowsNativeBuild(daemon, { architecture, commit });
+  requireWindowsExecutableArch(node, architecture);
+  const output = path.resolve(outDir);
+  const sources = { daemon, bridge, node, nodeLicense, worker };
+  const destinations = {
+    daemon: path.join(output, WINDOWS_DAEMON),
+    bridge: path.join(output, WINDOWS_BRIDGE),
+    node: path.join(output, 'node.exe'),
+    nodeLicense: path.join(output, 'NODE-LICENSE'),
+    worker: path.join(output, WINDOWS_DESKTOP_WORKER),
+  };
+  for (const file of Object.values(sources)) {
+    const stat = fs.lstatSync(file);
+    if (!stat.isFile() || stat.size === 0) throw new Error(`Missing Windows Desktop runtime file: ${file}`);
+  }
+  fs.mkdirSync(output, { recursive: true });
+  for (const [role, destination] of Object.entries(destinations)) {
+    if (path.resolve(sources[role]) === destination) continue;
+    const temporary = `${destination}.${crypto.randomUUID()}.tmp`;
+    try {
+      fs.copyFileSync(sources[role], temporary, fs.constants.COPYFILE_EXCL);
+      fs.renameSync(temporary, destination);
+    } finally {
+      fs.rmSync(temporary, { force: true });
+    }
+  }
+  writeWindowsProviderRuntimeManifest(path.join(output, WINDOWS_RUNTIME_MANIFEST), {
+    architecture, commit, files: destinations, nativeManifest,
+  });
+  return destinations;
+}
+
 /**
  * Download a pinned kernel/v<version> release tarball, verify its SHA-256
  * against SHA256SUMS, extract duya-kerneld, and stage it into outDir.
@@ -320,12 +366,16 @@ async function runCli() {
     return;
   }
 
-  stageKernelBinary({
-    source: values.source,
-    outDir: values['out-dir'],
-    platform: values.platform,
-    arch: values.arch,
-  });
+  if (normalizePlatform(values.platform) === 'win32') {
+    stageWindowsDesktopProviderRuntime({ source: values.source, outDir: values['out-dir'], arch: values.arch });
+  } else {
+    stageKernelBinary({
+      source: values.source,
+      outDir: values['out-dir'],
+      platform: values.platform,
+      arch: values.arch,
+    });
+  }
 }
 
 if (process.argv[1] && path.resolve(process.argv[1]) === __filename) {

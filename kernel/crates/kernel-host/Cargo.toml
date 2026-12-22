@@ -29,6 +29,9 @@ ulid.workspace = true
 url.workspace = true
 git2 = { version = "0.20.4", default-features = false, features = ["vendored-libgit2"] }
 
+[target.'cfg(windows)'.dependencies]
+kernel-local-ipc = { path = "../kernel-local-ipc" }
+
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
 

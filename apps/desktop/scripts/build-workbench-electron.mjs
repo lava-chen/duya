@@ -1,5 +1,6 @@
 import { copyFile, mkdir } from "node:fs/promises";
 import { build } from "esbuild";
+import { buildWindowsProviderWorker } from "./build-windows-provider-worker.mjs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { workspacePublicSources } from "../../../scripts/workspace-public-sources.mjs";
@@ -32,6 +33,9 @@ await build({
 });
 // Sandbox preloads cannot import node:url. Keep Node shims out of this entry.
 await build({ ...config, entryPoints: { preload: "src/preload/index.ts" } });
+if (process.platform === "win32") {
+  await buildWindowsProviderWorker(path.join(outdir, "bin"));
+}
 
 await copyFile(path.resolve(appRoot, "../../agents/coding/dist/engine/isolated.bundle.gz"), path.join(outdir, "coding-isolated.gz"));
 await copyFile(path.resolve(appRoot, "../../agents/dreaming/dist/reflect-worker.bundle.mjs"), path.join(outdir, "reflect-worker.mjs"));

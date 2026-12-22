@@ -1,13 +1,23 @@
 //! Immutable, actor-scoped attachment snapshots for the authenticated local product.
+#[cfg(unix)]
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use duya_protocol::KernelError;
+#[cfg(not(unix))]
+use {serde_json::Value, std::path::Path};
+#[cfg(unix)]
 use serde_json::{Value, json};
+#[cfg(unix)]
 use sha2::{Digest, Sha256};
+#[cfg(unix)]
 use std::{fs, os::unix::fs::DirBuilderExt, path::Path};
 
+#[cfg(unix)]
 const BINARY_LIMIT: usize = 1_048_576;
+#[cfg(unix)]
 const TEXT_LIMIT: usize = 65_536;
+#[cfg(unix)]
 const ACTOR_QUOTA: u64 = 64 * 1_048_576;
+#[cfg(unix)]
 const MAX_ENCODED: usize = BINARY_LIMIT.div_ceil(3) * 4;
 
 pub(crate) fn is_actor_id(actor: &str) -> bool {
@@ -16,6 +26,7 @@ pub(crate) fn is_actor_id(actor: &str) -> bool {
         .is_some_and(|suffix| suffix.parse::<ulid::Ulid>().is_ok())
 }
 
+#[cfg(unix)]
 fn actor_dir(root: &Path, actor: &str) -> Result<std::path::PathBuf, KernelError> {
     if !is_actor_id(actor) {
         return Err(super::invalid("Invalid attachment session"));
@@ -23,6 +34,7 @@ fn actor_dir(root: &Path, actor: &str) -> Result<std::path::PathBuf, KernelError
     Ok(root.join("attachments-v1").join(actor))
 }
 
+#[cfg(unix)]
 fn prepare_dir(directory: &Path) -> Result<(), KernelError> {
     let mut builder = fs::DirBuilder::new();
     builder.mode(0o700).recursive(true);
@@ -42,6 +54,7 @@ fn prepare_dir(directory: &Path) -> Result<(), KernelError> {
     Ok(())
 }
 
+#[cfg(unix)]
 pub(super) fn put(root: &Path, input: &Value) -> Result<Value, KernelError> {
     let directory = actor_dir(root, super::field(input, "actorId")?)?;
     let mime = super::field(input, "mimeType")?;
@@ -96,6 +109,7 @@ pub(super) fn put(root: &Path, input: &Value) -> Result<Value, KernelError> {
     Ok(json!({"id":id,"mimeType":mime,"bytes":bytes.len()}))
 }
 
+#[cfg(unix)]
 pub(super) fn get(root: &Path, input: &Value) -> Result<Value, KernelError> {
     let directory = actor_dir(root, super::field(input, "actorId")?)?;
     let id = super::field(input, "id")?;
@@ -125,7 +139,17 @@ pub(super) fn get(root: &Path, input: &Value) -> Result<Value, KernelError> {
     super::read(&file, Value::Null)
 }
 
-#[cfg(test)]
+#[cfg(not(unix))]
+pub(super) fn put(_root: &Path, _input: &Value) -> Result<Value, KernelError> {
+    Err(super::invalid("Private attachments require a verified state root"))
+}
+
+#[cfg(not(unix))]
+pub(super) fn get(_root: &Path, _input: &Value) -> Result<Value, KernelError> {
+    Err(super::invalid("Private attachments require a verified state root"))
+}
+
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
     const ACTOR: &str = "act_01ARZ3NDEKTSV4RRFFQ69G5FAV";

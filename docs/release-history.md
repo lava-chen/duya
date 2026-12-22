@@ -17,7 +17,11 @@ Use the [source quickstart](quickstart.md) to try the current workbench.
 The [December master audit](master-changes-2026-12-07.md) records the
 newer execution, packaging, delegation, cache and Dreaming changes and
 links to the source milestones.
-Desktop, CLI and Web release workflows use `desktop/v*`, `cli/v*` and `web/v*`.
+The `desktop/v*` workflow stages macOS and Linux Desktop candidates for review;
+it does not create or update a public Release. The separate CLI workflow
+also only stages tested candidates, via pull request or manual dispatch; a
+`cli/v*` tag by itself does not publish an installer. Web retains its own
+`web/v*` release workflow.
 A build workflow and a previously published installer are not evidence that a new
 release exists. Verify the new installation on a clean machine with a compatible
 Kernel before replacing any default download link.

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { chmod, mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { chmod, copyFile, mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
@@ -9,6 +9,10 @@ import { gzipSync } from 'node:zlib';
 import { createPackage } from '@electron/asar';
 import { Arch } from 'electron-builder';
 import afterPack from './after-pack.cjs';
+import {
+  WINDOWS_BRIDGE, WINDOWS_DAEMON, WINDOWS_DESKTOP_WORKER, WINDOWS_RUNTIME_MANIFEST,
+  stampWindowsNativeBuild, writeWindowsProviderRuntimeManifest,
+} from '../../../scripts/windows-provider-package.mjs';
 
 const verifier = fileURLToPath(new URL('./verify-packaged-parity.mjs', import.meta.url));
 const coding = 'dist-electron/coding-isolated.gz';
@@ -45,6 +49,7 @@ async function verify(t, {
   hook,
   kernel = 'present',
   kernelArch,
+  bridge = 'present',
 } = {}) {
   const root = await mkdtemp(path.join(tmpdir(), 'duya-verify-package-'));
   t.after(() => rm(root, { recursive: true, force: true }));
@@ -77,6 +82,29 @@ async function verify(t, {
       await writeFile(packagedKernel, kernelBytes);
     }
     if (!isWin) await chmod(packagedKernel, kernel === 'non-executable' ? 0o644 : 0o755);
+  }
+  if (isWin && (!kernelArch || kernelArch === arch)) {
+    const staged = path.join(root, 'dist-electron', 'bin');
+    const out = path.join(resourcesDir, 'bin');
+    const roles = {
+      daemon: WINDOWS_DAEMON, bridge: WINDOWS_BRIDGE, node: 'node.exe',
+      nodeLicense: 'NODE-LICENSE', worker: WINDOWS_DESKTOP_WORKER,
+    };
+    for (const [role, filename] of Object.entries(roles)) {
+      if (role === 'daemon') continue;
+      const bytes = role === 'bridge' || role === 'node' ? makePe(arch) : Buffer.from(role);
+      await writeFile(path.join(staged, filename), bytes);
+      if (role !== 'bridge' || bridge !== 'missing') {
+        await writeFile(path.join(out, filename), role === 'bridge' && bridge === 'stale' ? makePe(arch === 'arm64' ? 'x64' : 'arm64') : bytes);
+      }
+    }
+    const commit = 'a'.repeat(40);
+    const nativeManifest = stampWindowsNativeBuild(staged, { architecture: arch, commit });
+    writeWindowsProviderRuntimeManifest(path.join(staged, WINDOWS_RUNTIME_MANIFEST), {
+      architecture: arch, commit, nativeManifest,
+      files: Object.fromEntries(Object.entries(roles).map(([role, file]) => [role, path.join(staged, file)])),
+    });
+    await copyFile(path.join(staged, WINDOWS_RUNTIME_MANIFEST), path.join(out, WINDOWS_RUNTIME_MANIFEST));
   }
   if (empty) {
     await writeFile(archive, '');
@@ -120,6 +148,14 @@ for (const [platform, arch] of [['linux', 'x64'], ['linux', 'arm64'], ['win', 'x
     assert.equal(result.status, 0, result.log);
   });
 }
+
+test('rejects missing or wrong-architecture Windows provider bridge after packaging', async t => {
+  for (const bridge of ['missing', 'stale']) {
+    const result = await verify(t, { platform: 'win', arch: 'arm64', bridge });
+    assert.equal(result.status, 1, result.log);
+    assert.match(result.log, /\[ERROR\] Windows model provider runtime/);
+  }
+});
 
 test("rejects the wrong Windows Kernel architecture even when staged bytes match", async t => {
   const result = await verify(t, { platform: 'win', arch: 'arm64', kernelArch: 'x64' });

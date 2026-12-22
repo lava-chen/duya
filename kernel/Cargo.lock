@@ -884,10 +884,13 @@ version = "0.1.0"
 dependencies = [
  "duya-protocol",
  "kernel-core",
+ "libc",
  "serde",
  "serde_json",
+ "tempfile",
  "tokio",
  "tokio-util",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -903,6 +906,7 @@ dependencies = [
  "kernel-drivers",
  "kernel-env-local",
  "kernel-environment",
+ "kernel-local-ipc",
  "libc",
  "reqwest",
  "serde",
@@ -921,6 +925,11 @@ dependencies = [
 name = "kernel-local-ipc"
 version = "0.1.0"
 dependencies = [
+ "duya-protocol",
+ "serde",
+ "serde_json",
+ "sha2",
+ "tempfile",
  "tokio",
  "windows-sys 0.61.2",
 ]
@@ -949,6 +958,7 @@ dependencies = [
  "kernel-env-local",
  "kernel-environment",
  "kernel-host",
+ "kernel-local-ipc",
  "kernel-storage-sqlite",
  "libc",
  "serde",

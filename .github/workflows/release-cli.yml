@@ -1,10 +1,6 @@
-name: Release CLI
+name: Stage CLI release candidate
 
 on:
-  push:
-    tags:
-      - 'cli/v*'
-
   pull_request:
     paths:
       - .github/workflows/release-cli.yml
@@ -17,6 +13,8 @@ on:
       - package*.json
   workflow_dispatch:
 
+# Staging must be read-only. Public release approval and download promotion
+# are separate and deliberately not available from this workflow.
 permissions:
   contents: read
 
@@ -41,30 +39,48 @@ jobs:
             arch: arm64
 
     runs-on: ${{ matrix.os }}
+    env:
+      PACKAGE_PLATFORM: ${{ matrix.platform }}
+      PACKAGE_ARCH: ${{ matrix.arch }}
+    defaults:
+      run:
+        shell: bash
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
 
       - uses: actions/setup-node@v4
         with:
           node-version: 22
+          architecture: ${{ matrix.arch }}
           cache: npm
 
       - uses: actions/setup-python@v5
         with:
           python-version: '3.11'
 
-      - name: Test installer failure paths
-        run: python3 apps/cli/scripts/test-installer.py -v
+      - name: Confirm native runner, source commit, and CLI version
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          node -e 'if (process.platform !== process.env.PACKAGE_PLATFORM || process.arch !== process.env.PACKAGE_ARCH) throw new Error("Runner does not match the CLI target")'
+          version="$(node -p 'require("./apps/cli/package.json").version')"
+          args=(--phase source --version "$version")
+          if [[ "$GITHUB_REF" == refs/tags/* ]]; then
+            args+=(--component cli --tag "$GITHUB_REF_NAME")
+          fi
+          node scripts/check-release-version.mjs "${args[@]}"
+          echo "CLI_VERSION=$version" >> "$GITHUB_ENV"
+
+      - name: Test installer failure paths and staging contracts
+        run: |
+          set -euo pipefail
+          python3 apps/cli/scripts/test-installer.py -v
+          PYTHONDONTWRITEBYTECODE=1 python3 scripts/stage_cli_candidate_test.py
 
       - name: Set up Rust
         run: rustup toolchain install stable --profile minimal
-
-      - name: Verify CLI release version
-        if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/cli/v')
-        shell: bash
-        run: |
-          version="${GITHUB_REF_NAME#cli/v}"
-          node -e 'const fs=require("node:fs"); const expected=process.argv[1]; const actual=JSON.parse(fs.readFileSync("apps/cli/package.json","utf8")).version; if (actual !== expected) { console.error(`Release tag ${expected} must match apps/cli/package.json (${actual})`); process.exit(1); }' "$version"
 
       - name: Install dependencies
         run: npm ci --ignore-scripts
@@ -75,95 +91,61 @@ jobs:
       - name: Build the Kernel
         run: cargo +stable build --manifest-path kernel/Cargo.toml --release --locked -p kerneld --bin duya-kerneld
 
-      - name: Package CLI runtime
-        shell: bash
-        env:
-          PACKAGE_PLATFORM: ${{ matrix.platform }}
-          PACKAGE_ARCH: ${{ matrix.arch }}
+      - name: Package exact-commit native CLI runtime
         run: |
-          version="$(node -p 'require("./apps/cli/package.json").version')"
-          npm run -w @duya/cli package -- --output "$RUNNER_TEMP/duya-cli"
-          actual_platform="$(node -p 'process.platform')"
-          if [ "$actual_platform" != "$PACKAGE_PLATFORM" ] || [ "$(node -p 'process.arch')" != "$PACKAGE_ARCH" ]; then
-            echo "::error::Runner architecture does not match the release matrix entry"
-            exit 1
-          fi
-          asset="duya-cli-${version}-${PACKAGE_PLATFORM}-${PACKAGE_ARCH}.tar.gz"
+          set -euo pipefail
+          kernel="$GITHUB_WORKSPACE/kernel/target/release/duya-kerneld"
+          npm run -w @duya/cli package -- --output "$RUNNER_TEMP/duya-cli" --kernel "$kernel"
+          asset="duya-cli-${CLI_VERSION}-${PACKAGE_PLATFORM}-${PACKAGE_ARCH}.tar.gz"
           tar -czf "$RUNNER_TEMP/$asset" -C "$RUNNER_TEMP" duya-cli
+          node scripts/check-release-version.mjs --phase artifact --component cli             --platform "$PACKAGE_PLATFORM" --arch "$PACKAGE_ARCH" --version "$CLI_VERSION" --artifact "$RUNNER_TEMP/$asset"
           echo "ASSET_PATH=$RUNNER_TEMP/$asset" >> "$GITHUB_ENV"
           echo "ASSET_NAME=$asset" >> "$GITHUB_ENV"
 
-      - name: Smoke-test installer, first turn and restart
-        run: python3 apps/cli/scripts/check-release.py "$ASSET_PATH" "$ASSET_NAME"
+      - name: Smoke-test installer, first turn and restart before staging
+        run: |
+          set -euo pipefail
+          before="$(python3 scripts/stage-cli-candidate.py digest "$ASSET_PATH")"
+          python3 apps/cli/scripts/check-release.py "$ASSET_PATH" "$ASSET_NAME"
+          python3 scripts/stage-cli-candidate.py stage \
+            --archive "$ASSET_PATH" --pre-smoke-sha256 "$before" \
+            --version "$CLI_VERSION" --commit "$GITHUB_SHA" \
+            --run-id "$GITHUB_RUN_ID" --attempt "$GITHUB_RUN_ATTEMPT" --event "$GITHUB_EVENT_NAME" \
+            --platform "$PACKAGE_PLATFORM" --arch "$PACKAGE_ARCH" \
+            --kernel "$GITHUB_WORKSPACE/kernel/target/release/duya-kerneld" \
+            --node "$(node -p 'process.execPath')" --out "$RUNNER_TEMP/cli-stage"
 
       - uses: actions/upload-artifact@v4
         with:
-          name: cli-${{ matrix.platform }}-${{ matrix.arch }}
-          path: ${{ env.ASSET_PATH }}
+          name: cli-candidate-${{ matrix.platform }}-${{ matrix.arch }}-attempt-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/cli-stage/
           if-no-files-found: error
-          retention-days: 1
+          retention-days: 3
 
-  publish:
-    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/cli/v')
-    permissions:
-      contents: write
+  stage-result:
     needs: build
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-22.04
     steps:
       - uses: actions/checkout@v4
-
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
       - uses: actions/download-artifact@v4
         with:
-          pattern: cli-*
-          path: release-assets
-          merge-multiple: true
-
-      - name: Create checksums and GitHub Release
-        env:
-          GH_TOKEN: ${{ github.token }}
-        shell: bash
+          pattern: cli-candidate-*-attempt-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/cli-candidates
+          merge-multiple: false
+      - name: Verify the complete same-commit candidate set
         run: |
           set -euo pipefail
-          cd release-assets
-          version="${GITHUB_REF_NAME#cli/v}"
-          expected=()
-          for platform in linux darwin; do
-            for arch in x64 arm64; do
-              asset="duya-cli-${version}-${platform}-${arch}.tar.gz"
-              test -s "$asset"
-              expected+=("$asset")
-            done
-          done
-          sha256sum "${expected[@]}" > SHA256SUMS
-          release_flags=(--latest=false)
-          if [ -f "../docs/release-notes/cli-v${version}.md" ]; then
-            release_flags+=(--notes-file "../docs/release-notes/cli-v${version}.md")
-          else
-            release_flags+=(--generate-notes)
-          fi
-          if [[ "$version" == *-* ]]; then
-            release_flags+=(--prerelease)
-          fi
-          gh release create "$GITHUB_REF_NAME" \
-            --title "Duya CLI $version" \
-            "${release_flags[@]}" \
-            "${expected[@]}" SHA256SUMS
-
-      - name: Verify the public installation links
-        shell: bash
-        run: |
-          set -euo pipefail
-          tag="$GITHUB_REF_NAME"
-          base="https://github.com/${GITHUB_REPOSITORY}/releases/download/$tag"
-          work="$(mktemp -d)"
-          trap 'rm -rf "$work"' EXIT
-          curl --fail --silent --show-error --location --retry 4 --retry-all-errors --retry-delay 2 --connect-timeout 10 --max-time 30 \
-            "https://raw.githubusercontent.com/${GITHUB_REPOSITORY}/refs/tags/$tag/apps/cli/install.sh" -o "$work/install.sh"
-          cmp apps/cli/install.sh "$work/install.sh"
-          curl --fail --silent --show-error --location --retry 4 --retry-all-errors --retry-delay 2 --connect-timeout 10 --max-time 30 \
-            "$base/SHA256SUMS" -o "$work/SHA256SUMS"
-          cmp release-assets/SHA256SUMS "$work/SHA256SUMS"
-          while read -r _ asset; do
-            curl --fail --silent --show-error --location --head --retry 4 --retry-all-errors --retry-delay 2 --connect-timeout 10 --max-time 30 \
-              "$base/$asset" >/dev/null
-          done < "$work/SHA256SUMS"
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          version="$(node -p 'require("./apps/cli/package.json").version')"
+          python3 scripts/stage-cli-candidate.py verify-set "$RUNNER_TEMP/cli-candidates" \
+            --version "$version" --commit "$GITHUB_SHA" \
+            --run-id "$GITHUB_RUN_ID" --attempt "$GITHUB_RUN_ATTEMPT" --event "$GITHUB_EVENT_NAME"
+          echo 'Four native Linux/macOS CLI candidates validated. No Release created or updated.' >> "$GITHUB_STEP_SUMMARY"
