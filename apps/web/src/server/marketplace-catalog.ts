@@ -25,7 +25,13 @@ async function readCatalog(file?: string) {
   }
 
   const options = { redirect: "error", signal: AbortSignal.timeout(10_000) } as const;
-  let response = await fetch(OFFICIAL_MARKETPLACE_URL, options);
+  // Match the in-app catalog: v4 is current (eight official packages);
+  // older indexes are only a 404 fallback, never the primary source.
+  let response = await fetch(new URL("marketplace-v4.json", OFFICIAL_MARKETPLACE_URL), options);
+  if (response.status === 404) {
+    await response.body?.cancel();
+    response = await fetch(OFFICIAL_MARKETPLACE_URL, options);
+  }
   if (response.status === 404) {
     await response.body?.cancel();
     response = await fetch(new URL("marketplace-v1.json", OFFICIAL_MARKETPLACE_URL), options);
@@ -53,7 +59,10 @@ async function readCatalog(file?: string) {
 export function createMarketplaceCatalogHandler(file = process.env.DUYA_MARKETPLACE_CATALOG_FILE?.trim()) {
   let pending: Promise<Buffer> | undefined;
   // Only preview methods are exposed here; the installation service is never invoked by Web.
-  const preview = createMarketplaceService({ dataDir: process.cwd(), ...(file ? { catalogFile: file } : {}), catalogUrl: OFFICIAL_MARKETPLACE_URL });
+  // Pin the preview service to the official v4 index (with the service's
+  // own 404 fallback chain) so Web previews match the in-app catalog.
+  const preview = createMarketplaceService({ dataDir: process.cwd(), ...(file ? { catalogFile: file } : {}),
+    catalogUrl: new URL("marketplace-v4.json", OFFICIAL_MARKETPLACE_URL).href });
   const previews = new Map<string, Promise<Buffer>>();
   return async (request: IncomingMessage, response: ServerResponse): Promise<boolean> => {
     const skills = request.url?.split("?", 1)[0] === MARKETPLACE_SKILLS_PATH;
@@ -118,3 +127,4 @@ export function createMarketplaceCatalogHandler(file = process.env.DUYA_MARKETPL
     return true;
   };
 }
+
