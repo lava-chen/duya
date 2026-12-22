@@ -1,0 +1,115 @@
+name: Diagnose installed Linux x64 package stages
+
+on:
+  push:
+    branches: [test/linux-package-stages-x64-20261222]
+
+permissions:
+  contents: read
+
+jobs:
+  linux-x64:
+    name: Linux x64 package stages (diagnostic only)
+    runs-on: ubuntu-22.04
+    timeout-minutes: 45
+    env:
+      QA_ARCH: x64
+    defaults:
+      run:
+        shell: bash
+
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          architecture: x64
+          cache: npm
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Confirm native host and install fixture dependencies
+        run: |
+          set -euo pipefail
+          test "$(uname -s)/$(uname -m)/$(dpkg --print-architecture)" = Linux/x86_64/amd64
+          node -e 'if (process.platform !== "linux" || process.arch !== "x64") throw Error("Expected Linux x64 Node")'
+          sudo apt-get update
+          sudo apt-get install -y bubblewrap xvfb xauth rpm cpio squashfs-tools
+
+      - name: Check source and bounded stage helper
+        run: |
+          set -euo pipefail
+          npm ci --ignore-scripts
+          version=$(node -p 'require("./apps/desktop/package.json").version')
+          node scripts/check-release-version.mjs --phase source --version "$version"
+          node apps/desktop/scripts/check-shell.mjs
+          bash -n apps/desktop/scripts/check-linux-install.sh
+          python3 -B apps/desktop/scripts/test-linux-smoke-stage.py -v
+
+      - name: Build exact-commit Desktop shell and native Kernel
+        run: |
+          set -euo pipefail
+          node node_modules/electron/install.js
+          npm run -w @duya/desktop build
+          npm run -w @duya/desktop typecheck:source
+          rustup toolchain install stable --profile minimal
+          cargo +stable build --locked --manifest-path kernel/Cargo.toml --release -p kerneld --bin duya-kerneld
+          node apps/desktop/scripts/stage-kernel-binary.mjs --source kernel/target/release/duya-kerneld --platform linux --arch "$QA_ARCH"
+
+      - name: Build local-only Desktop and CLI candidates
+        env:
+          CSC_IDENTITY_AUTO_DISCOVERY: 'false'
+        run: |
+          set -euo pipefail
+          npm run -w @duya/desktop package:built -- --linux AppImage deb rpm --x64 --publish never
+          python3 apps/cli/scripts/test-installer.py -v
+          npm run -w @duya/cli build
+          node apps/cli/dist/index.js --version
+          output="$RUNNER_TEMP/duya-native-cli-candidate"
+          mkdir "$output"
+          npm run -w @duya/cli package -- --kernel kernel/target/release/duya-kerneld --output "$output/duya-cli"
+          version=$(node -p 'require("./apps/cli/package.json").version')
+          asset="duya-cli-$version-linux-$QA_ARCH.tar.gz"
+          tar -czf "$output/$asset" -C "$output" duya-cli
+          node scripts/check-release-version.mjs --phase artifact --component cli --platform linux --arch "$QA_ARCH" --version "$version" --artifact "$output/$asset"
+
+      - name: Pin exact Linux x64 candidate files before smoke
+        id: linux_pin
+        run: |
+          set -euo pipefail
+          version=$(node -p 'require("./apps/desktop/package.json").version')
+          staging="$RUNNER_TEMP/duya-linux-stage-$QA_ARCH"
+          python3 scripts/verify-linux-release.py stage \
+            --arch "$QA_ARCH" --version "$version" --commit "$GITHUB_SHA" \
+            --desktop-dir apps/desktop/release --cli-dir "$RUNNER_TEMP/duya-native-cli-candidate" \
+            --kernel kernel/target/release/duya-kerneld --electron apps/desktop/release/linux-unpacked/duya \
+            --node "$(node -p process.execPath)" --out "$staging"
+          manifest="$staging/linux-$QA_ARCH-manifest.json"
+          pinned="$(sha256sum "$manifest" | cut -d ' ' -f 1)"
+          node scripts/release-receipt.mjs verify --linux-manifest --dir "$staging" \
+            --commit "$GITHUB_SHA" --version "$version" --platform linux --arch "$QA_ARCH" --client both --receipt-sha256 "$pinned"
+          echo "pinned=$pinned" >> "$GITHUB_OUTPUT"
+          echo "Linux x64 staged receipt SHA-256: $pinned" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Exercise CLI, RPM, AppImage and .deb as separate bounded stages
+        timeout-minutes: 18
+        run: |
+          set -euo pipefail
+          version=$(node -p 'require("./apps/desktop/package.json").version')
+          staging="$RUNNER_TEMP/duya-linux-stage-$QA_ARCH"
+          bash apps/desktop/scripts/check-linux-install.sh "$QA_ARCH" "$version" "$GITHUB_SHA" "$staging/linux-$QA_ARCH-manifest.json"
+
+      - name: Recheck staged bytes even after a smoke failure
+        if: "!cancelled() && steps.linux_pin.outcome == 'success'"
+        env:
+          PINNED_RECEIPT: ${{ steps.linux_pin.outputs.pinned }}
+        run: |
+          set -euo pipefail
+          version=$(node -p 'require("./apps/desktop/package.json").version')
+          staging="$RUNNER_TEMP/duya-linux-stage-$QA_ARCH"
+          node scripts/release-receipt.mjs verify --linux-manifest --dir "$staging" \
+            --commit "$GITHUB_SHA" --version "$version" --platform linux --arch "$QA_ARCH" --client both --receipt-sha256 "$PINNED_RECEIPT"
+          echo 'Diagnostics only. No artifacts uploaded, no Release published. RPM is extracted startup, AppImage is extract-and-run, and .deb recovery checks prior durable history.' >> "$GITHUB_STEP_SUMMARY"
