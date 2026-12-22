@@ -113,7 +113,7 @@ it("serves only verified skill documents through the read-only preview route", a
 });
 
 
-it("reads the official v4 catalog first and falls back only on 404", async () => {
+it("reads the official v4 catalog first and falls back v3, v2, v1 only on 404", async () => {
   const directory = await mkdtemp(join(tmpdir(), "duya-web-catalog-v4-"));
   const catalog = { schemaVersion: 1, id: "duya-official", name: "Duya Official", plugins: [] };
   const requested: string[] = [];
@@ -124,7 +124,7 @@ it("reads the official v4 catalog first and falls back only on 404", async () =>
     const url = String(input);
     if (url.includes("raw.githubusercontent.com")) {
       requested.push(url);
-      if (url.endsWith("marketplace-v4.json")) return new Response("missing", { status: 404 });
+      if (!url.endsWith("marketplace-v1.json")) return new Response("missing", { status: 404 });
       return Response.json(catalog);
     }
     return realFetch(input, init);
@@ -139,7 +139,7 @@ it("reads the official v4 catalog first and falls back only on 404", async () =>
     const result = await realFetch(`http://127.0.0.1:${address.port}/api/marketplace/catalog`);
     expect(result.ok).toBe(true);
     expect(await result.json()).toEqual(catalog);
-    expect(requested.map(url => url.split("/").pop())).toEqual(["marketplace-v4.json", "marketplace-v3.json"]);
+    expect(requested.map(url => url.split("/").pop())).toEqual(["marketplace-v4.json", "marketplace-v3.json", "marketplace-v2.json", "marketplace-v1.json"]);
   } finally {
     globalThis.fetch = realFetch;
     if (savedFile !== undefined) process.env.DUYA_MARKETPLACE_CATALOG_FILE = savedFile;

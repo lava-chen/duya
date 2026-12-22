@@ -25,17 +25,15 @@ async function readCatalog(file?: string) {
   }
 
   const options = { redirect: "error", signal: AbortSignal.timeout(10_000) } as const;
-  // Match the in-app catalog: v4 is current (eight official packages);
-  // older indexes are only a 404 fallback, never the primary source.
-  let response = await fetch(new URL("marketplace-v4.json", OFFICIAL_MARKETPLACE_URL), options);
-  if (response.status === 404) {
+  // Match the in-app/preview catalog chain exactly: v4 is current (eight
+  // official packages); v3, v2, then v1 are only 404 fallbacks, in order.
+  let response: Response | undefined;
+  for (const name of ["marketplace-v4.json", "marketplace-v3.json", "marketplace-v2.json", "marketplace-v1.json"]) {
+    response = await fetch(new URL(name, OFFICIAL_MARKETPLACE_URL), options);
+    if (response.status !== 404) break;
     await response.body?.cancel();
-    response = await fetch(OFFICIAL_MARKETPLACE_URL, options);
   }
-  if (response.status === 404) {
-    await response.body?.cancel();
-    response = await fetch(new URL("marketplace-v1.json", OFFICIAL_MARKETPLACE_URL), options);
-  }
+  if (!response) throw new Error("Catalog unavailable");
   const length = response.headers.get("content-length");
   if (!response.ok || !response.body || (length && Number(length) > MAX_MARKETPLACE_INDEX)) {
     await response.body?.cancel();
