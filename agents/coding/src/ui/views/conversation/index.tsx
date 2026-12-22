@@ -41,7 +41,7 @@ function MessageActions({ entry, text, user = false }: { entry: StateEntryRecord
       try { await navigator.clipboard.writeText(text); setCopyStatus("copied"); }
       catch { setCopyStatus("failed"); }
     })()} />;
-  const forkButton = fork && <IconButton icon="branch" label={zh ? "从此处创建分支" : "Fork from here"}
+  const forkButton = fork && <IconButton icon="fork" label={zh ? "从此处创建分支" : "Fork from here"}
     onClick={() => actions?.forkFrom(entry)} />;
   const timestamp = entry.created_at_ms > 0 && Number.isFinite(entry.created_at_ms) ? new Date(entry.created_at_ms) : null;
   const validTime = timestamp && Number.isFinite(timestamp.getTime()) ? timestamp : null;

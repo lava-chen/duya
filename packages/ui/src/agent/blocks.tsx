@@ -35,11 +35,11 @@ export function ToolTimelineItem({ icon, label, summary, status, statusLabel, me
 }
 
 /** Collapsible run of tool-call rows, collapsed to a one-line digest by default. */
-export function ToolTimelineGroup({ summary, meta, children, defaultOpen = false }: {
-  summary: string; meta?: ReactNode; children: ReactNode; defaultOpen?: boolean;
+export function ToolTimelineGroup({ summary, meta, trailing, children, defaultOpen = false }: {
+  summary: string; meta?: ReactNode; trailing?: ReactNode; children: ReactNode; defaultOpen?: boolean;
 }) {
   return <details className="duya-tool-group" open={defaultOpen || undefined}>
-    <summary>{summary && <span>{summary}</span>}{meta}<Icon name="chevronDown" size="sm" /></summary>
+    <summary>{summary && <span>{summary}</span>}{meta}<Icon name="chevronDown" size="sm" className="duya-tool-group-chevron" />{trailing}</summary>
     <div className="duya-tool-group-body">{children}</div>
   </details>;
 }

@@ -22,17 +22,37 @@ A build workflow and a previously published installer are not evidence that a ne
 release exists. Verify the new installation on a clean machine with a compatible
 Kernel before replacing any default download link.
 
-## Kernel-native CLI preview
+## Retired Kernel-native CLI preview
 
-- [CLI 0.1.0-rc.1](https://github.com/lava-chen/duya/releases/tag/cli%2Fv0.1.0-rc.1) is an opt-in prerelease
-  for Linux and macOS (x64 and arm64), with bundled Node.js, Kernel, and Coding runtime.
-  It does not replace the default stable download or publish Desktop, Web, or SDK packages.
-  See [isolated preview installation](clients.md#release-packages).
+CLI 0.1.0-rc.1 was an opt-in Linux and macOS preview for x64 and arm64.
+It was retired from GitHub ahead of the first stable Kernel-native release.
+Build from source using the [quickstart](quickstart.md) in the meantime.
+
+## Kernel SDKs have separate release tracks
+
+| Channel | Source tag | Package or artifact |
+| --- | --- | --- |
+| npm | `packages/v*` | `@duya-ai/protocol`, `@duya-ai/client-sdk`, `@duya-ai/harness-sdk` |
+| crates.io | `kernel/v*` | `duya-protocol`; the same workflow separately produces Kernel binary archives for GitHub |
+| PyPI | `python/v*` | [`duya-sdk`](https://pypi.org/project/duya-sdk/) |
+
+A registry package version records a published SDK, not a released Desktop or
+CLI build. Internal workspaces like `@duya/ai` and `@duya/desktop` are not
+these registry packages. Confirm availability in the registry before advertising
+an SDK version; a version in source or a workflow alone is not proof of publication.
 
 ## Legacy archive: unscoped v0.x downloads
 
-The [previous GitHub releases](https://github.com/lava-chen/duya/releases)
-(including [v0.8.1](https://github.com/lava-chen/duya/releases/tag/v0.8.1))
-predate the Kernel workbench. They remain available for existing installs and
-historical reference. Don't use them to evaluate the current source or assume
-that their configurations, data, or plug-in APIs can be upgraded in place.
+The unscoped legacy releases predated the Kernel workbench and are no longer
+available on GitHub. Their configurations, data, and plug-in APIs cannot
+be assumed to migrate in place.
+
+## Retiring old references
+
+Use explicit component tags for current downloads; the repository-wide
+`releases/latest` URL can still point to a legacy Desktop release. Keep archived
+stable versions and any tag linked by current install instructions. A test-only
+tag with no custom release attachments is a cleanup candidate only after checking
+inbound references and preserving its exact ref, commit, and any release notes.
+A tag, its GitHub Release entry, and a package-registry version are separate
+objects; removing one is not a safe substitute for retiring all three.

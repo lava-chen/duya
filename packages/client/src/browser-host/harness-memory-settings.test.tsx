@@ -62,3 +62,34 @@ it("restores the last persisted settings when autosave fails", async () => {
   expect(master).not.toBeChecked();
   expect(master).toBeEnabled();
 });
+
+it("starts per-project reflection from a read-only personal setup without selecting folders", async () => {
+  const capability = "duya.memory.read/v1";
+  const manifest = { agent: {}, contracts: { consumes: [{ capability }] } } as unknown as PluginManifest;
+  const providers = [{ id: "dream", contracts: { provides: [
+    { kind: "resource", id: capability, trustTier: "kernel-provider" },
+  ] } }] as unknown as PluginManifest[];
+  const save = vi.fn(async (revision: number, value) => ({ revision: revision + 1, value }));
+  const memory = { enabled: true, providerId: "dream", readPersonal: true };
+  const service = vi.fn(async (op: string) => op === "status"
+    ? { sessionEvidence: true, projectProvider: "dream" }
+    : ["first", "second"].map(profile => ({ profile, provider: "test", model: profile, endpoint: "https://" + profile,
+      local: false, approval: "approval-" + profile })));
+  render(<HarnessMemorySettings manifest={manifest} providers={providers} locale="en" service={service}
+    settings={{ load: async () => ({ revision: 1, value: { memory } }), save }} />);
+  const generate = await screen.findByRole("switch", { name: "Generate memories automatically" });
+  expect(generate).not.toBeChecked();
+  expect(screen.getAllByRole("switch")).toHaveLength(2);
+  expect(screen.queryByText("Workspace permissions")).toBeNull();
+  fireEvent.change(await screen.findByRole("combobox", { name: "Reflection model" }), { target: { value: "second" } });
+  expect(screen.getByText(/https:\/\/second/)).toBeTruthy();
+  expect(save).not.toHaveBeenCalled();
+  fireEvent.click(generate);
+  await waitFor(() => expect(generate).toBeEnabled());
+  expect(save).toHaveBeenCalledWith(1, { memory: expect.objectContaining({ ...memory, readProjects: true, workspace: "",
+    projectAutomation: { profile: "second", approval: "approval-second", id: expect.any(String) } }) });
+  fireEvent.click(screen.getByRole("switch", { name: "Use long-term memory" }));
+  await waitFor(() => expect(generate).toBeDisabled());
+  expect(generate).not.toBeChecked();
+  expect(save).toHaveBeenLastCalledWith(2, { memory: expect.objectContaining({ enabled: false, projectAutomation: null }) });
+});

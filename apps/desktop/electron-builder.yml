@@ -29,6 +29,12 @@ files:
   - dist/**/*
   - "!node_modules"
   - "!dist/node_modules"
+extraResources:
+  - from: dist-electron/bin
+    to: bin
+    filter:
+      - duya-kerneld
+      - duya-kerneld.exe
 afterPack: scripts/after-pack.cjs
 afterSign: scripts/after-sign.js
 
@@ -65,7 +71,7 @@ win:
   icon: assets/windows/icon.ico
   target:
     - target: nsis
-      arch: [x64]
+      arch: [x64, arm64]
 
 nsis:
   oneClick: false
@@ -74,18 +80,19 @@ nsis:
   createDesktopShortcut: true
   createStartMenuShortcut: true
   deleteAppDataOnUninstall: false
-  artifactName: "${productName}.Setup.${version}.${ext}"
+  artifactName: "${productName}.Setup.${version}.${arch}.${ext}"
   installerIcon: assets/windows/icon.ico
 
 linux:
+  executableName: duya
   maintainer: DUYA Team <opensource@duya.dev>
   icon: assets/linux/icons/512x512.png
   category: Development
   artifactName: "${productName}-${version}-${arch}.${ext}"
   desktop:
     entry:
-      Name: DUYA Beta
-      Comment: AI Agent Desktop Client (Beta)
+      Name: DUYA
+      Comment: Local-first AI Agent Workbench
       Categories: Development;IDE;
       StartupWMClass: duya
   target:

@@ -7,7 +7,12 @@ import { Switch } from "../primitives/switch";
 
 import { Icon } from "../primitives/icon";
 
-export { Dialog as SettingsDialog };
+export function SettingsDialog({ density, className, ...props }: React.ComponentProps<typeof Dialog> & {
+  density?: "compact";
+}) {
+  const classes = [density === "compact" ? "duya-settings-dialog--compact" : undefined, className].filter(Boolean).join(" ");
+  return <Dialog {...props} className={classes || undefined} />;
+}
 
 export function SettingsLayout({ title, children }: { title: string; children: ReactNode }) {
   return <div className="duya-settings-page" data-duya-slot="settings">

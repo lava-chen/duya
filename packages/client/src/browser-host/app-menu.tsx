@@ -2,9 +2,9 @@ import React, { useEffect, useRef, useState } from "react";
 import type { HostBridge, HostMenuAction } from "@duya/ui";
 import { Button, Dialog, Menu, MenuItem, MenuSeparator, MenuSubmenu } from "@duya/ui/primitives";
 
-export function AppMenu({ bridge, zh, collapsed, toggleSidebar, settings, home, back, forward, onError }: {
+export function AppMenu({ bridge, zh, collapsed, toggleSidebar, settings, home, openGuide, back, forward, onError }: {
   bridge: HostBridge; zh: boolean; collapsed: boolean;
-  toggleSidebar(): void; settings(): void; home(): void;
+  toggleSidebar(): void; settings(): void; home(): void; openGuide?: () => void;
   back?: () => void; forward?: () => void; onError(error: unknown): void;
 }) {
   const [showShortcuts, setShowShortcuts] = useState(false);
@@ -64,6 +64,7 @@ export function AppMenu({ bridge, zh, collapsed, toggleSidebar, settings, home, 
       </MenuSubmenu>
       <MenuSubmenu label={t("Help", "帮助")}>
         <MenuItem onClick={openDocs}>{t("Duya Documentation", "Duya 文档")}</MenuItem>
+        {openGuide && <MenuItem onClick={openGuide}>{t("Getting started", "新手引导")}</MenuItem>}
         {bridge.menu && <>
           <MenuItem onClick={() => setShowShortcuts(true)}>{t("Keyboard Shortcuts", "键盘快捷键")}</MenuItem>
           <MenuSeparator />

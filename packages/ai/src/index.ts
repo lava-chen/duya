@@ -13,3 +13,6 @@ export { anthropicAdapter } from "./providers/anthropic/messages.js";
 export * from "./core/errors.js";
 export * from "./runtime/model-runtime.js";
 export * from "./runtime/model-call.js";
+export * from "./runtime/stream-timeout.js";
+export * from "./catalog/capabilities.js";
+export { builtinInferenceEndpoint } from "./providers/builtins.js";

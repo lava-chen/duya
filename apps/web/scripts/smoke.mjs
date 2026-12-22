@@ -61,7 +61,8 @@ try {
     protocol: manifest.agent.protocol.id,
     traits: manifest.agent.protocol.traits,
     mounts: [{ virtual_path: "/workspace", host_path: workspace, mode: "read_only" }],
-    environment: createLocalWorkspaceBinding(workspace),
+    environment: createLocalWorkspaceBinding(workspace, "read_only"),
+    grants: [{ resource_pattern: "/fs", actions: ["read", "readdir", "stat"], policy: "allow", constraints: {}, expires_at_ms: null }],
   });
   await assert.rejects(session.readWorkspaceFile(actor.actor_id, "../outside.txt"));
   await assert.rejects(session.readWorkspaceFile(actor.actor_id, "outside-link.txt"));
@@ -99,18 +100,20 @@ try {
   await search.fill("web fixture");
   assert.equal(await hub.getByRole("button", { name: "Details for Coding" }).count(), 0);
   await hub.getByRole("button", { name: "Details for web fixture" }).click();
-  const details = page.getByRole("dialog", { name: "web fixture" });
+  const details = page.getByRole("main").filter({ has: page.getByRole("heading", { name: "web fixture", exact: true }) });
   await details.getByRole("switch", { name: "Enable plug-in" }).click();
   await details.getByText("Disabled", { exact: true }).waitFor();
   await details.getByRole("switch", { name: "Enable plug-in" }).click();
   await details.getByText("Enabled", { exact: true }).waitFor();
-  await page.keyboard.press("Escape");
+  await details.getByRole("button", { name: "Back to plug-ins" }).click();
   await details.waitFor({ state: "hidden" });
   await search.clear();
   await hub.getByRole("button", { name: "View options", exact: true }).click();
   await page.getByRole("menuitem", { name: "Group by" }).press("ArrowRight");
   await page.getByRole("menuitemcheckbox", { name: "No grouping" }).click();
   await hub.getByRole("heading", { name: /^Available plug-ins/ }).waitFor();
+  const morePlugins = hub.getByRole("button", { name: /^Show \d+ more$/ });
+  if (await morePlugins.isVisible()) await morePlugins.click();
   await hub.getByRole("button", { name: "Details for web fixture" }).waitFor();
   await hub.getByRole("button", { name: "Details for Coding" }).waitFor();
   await hub.getByRole("button", { name: "Agent Harness", exact: true }).click();
@@ -139,33 +142,46 @@ try {
   if (process.env.DUYA_HUB_MCP_SCREENSHOT) await page.screenshot({ path: process.env.DUYA_HUB_MCP_SCREENSHOT });
   await hub.getByRole("button", { name: "Details for docs" }).click();
   const mcpDetails = page.getByRole("dialog", { name: "docs" });
-  await mcpDetails.getByRole("list", { name: "Tools" }).getByText("search").waitFor();
+  await mcpDetails.getByRole("group", { name: "MCP tools" }).getByText("search").waitFor();
   await page.keyboard.press("Escape");
   assert.equal(await hub.getByText("fixture-secret-never-render").count(), 0);
   await hub.getByRole("button", { name: "Refresh", exact: true }).click();
   await hub.getByText("Configured · not mounted", { exact: true }).waitFor();
   await hub.getByRole("button", { name: "Skills", exact: true }).click();
+  const account = "duya-connection-" + "a".repeat(24);
+  await kernel.resources.registerProvider({
+    prefix: "/ext/mcp/" + account + "/",
+    endpoint: { type: "unix_socket", path: join(root, "unused-app-fixture.sock") },
+    descriptors: [{ resource: "/ext/mcp/" + account + "/tools/get_me/" + "b".repeat(64), action: "call",
+      description: "[App: GitHub] Get user", args_schema: null, result_schema: null, side_effect: false, fast_path: false }],
+  });
+  await hub.getByRole("button", { name: "Apps", exact: true }).click();
+  await hub.getByRole("button", { name: "Tools for GitHub · aaaaaa" }).click();
+  await page.getByRole("dialog", { name: "GitHub · aaaaaa" }).getByText("get_me", { exact: true }).waitFor();
+  await page.keyboard.press("Escape");
+  await hub.getByRole("button", { name: "Skills", exact: true }).click();
   await hub.getByRole("button", { name: "Details for Packaged skill" }).waitFor();
+  await source.click();
+  await page.getByRole("menuitemcheckbox", { name: "Workspace", exact: true }).click();
   await hub.getByLabel("Workspace").selectOption(actor.actor_id);
   const workspaceSkill = hub.getByRole("button", { name: "Details for Review checklist" });
   await workspaceSkill.waitFor();
   if (process.env.DUYA_HUB_SKILLS_SCREENSHOT) await page.screenshot({ path: process.env.DUYA_HUB_SKILLS_SCREENSHOT });
-  await source.click();
-  await page.getByRole("menuitemcheckbox", { name: "Workspace skills" }).click();
+  await hub.getByRole("heading", { name: /^Workspace skills/ }).waitFor();
   assert.equal(await hub.getByRole("button", { name: "Details for Packaged skill" }).count(), 0);
   await workspaceSkill.waitFor();
   await source.click();
-  await page.getByRole("menuitemcheckbox", { name: "Plug-in skills" }).click();
+  await page.getByRole("menuitemcheckbox", { name: "Plug-ins", exact: true }).click();
   assert.equal(await hub.getByLabel("Workspace").count(), 0);
   await hub.getByRole("button", { name: "Details for Packaged skill" }).waitFor();
   await source.click();
-  await page.getByRole("menuitemcheckbox", { name: "All sources" }).click();
+  await page.getByRole("menuitemcheckbox", { name: "Workspace", exact: true }).click();
   await workspaceSkill.click();
   await page.getByRole("dialog", { name: "Review checklist" }).getByText("Review workspace changes").waitFor();
   await page.keyboard.press("Escape");
   await hub.getByRole("button", { name: "Plug-ins", exact: true }).click();
-  await hub.getByRole("button", { name: "Add plug-in" }).click();
-  await page.getByRole("dialog", { name: "Add a local plug-in" }).getByRole("button", { name: "Refresh plug-ins" }).click();
+  await search.fill("web fixture");
+  await hub.getByRole("button", { name: "Details for web fixture" }).waitFor();
   await hub.getByRole("button", { name: "Open web fixture" }).waitFor();
   await page.setViewportSize({ width: 720, height: 720 });
   assert.equal(await hub.evaluate(el => el.scrollWidth <= el.clientWidth), true);

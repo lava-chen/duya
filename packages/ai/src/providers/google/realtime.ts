@@ -14,7 +14,12 @@ const MAX_PENDING_CALLS = 64;
 const MAX_SEEN_CALLS = 4096;
 const MAX_TOOL_BYTES = 32 * 1024;
 const toolName = /^[A-Za-z_][A-Za-z0-9_-]{0,63}$/;
-const concurrentToolModels = new Set(["gemini-4-live"]);
+export const GEMINI_LIVE_MODEL = "gemini-4-live";
+const concurrentToolModels = new Set<string>([GEMINI_LIVE_MODEL]);
+export const geminiLiveCatalog = {
+  kind: "realtime", id: "duya.realtime@1", protocol: "gemini-live", transport: "websocket", audioEncoding: "pcm16le",
+  ...capabilities, frameMode: "sampled-video", tools: true, toolExecution: "concurrent",
+} as const;
 const deliveryWire = { silent: "SILENT", "when-idle": "WHEN_IDLE", interrupt: "INTERRUPT" } as const;
 const callId = /^[A-Za-z0-9_.:-]{1,128}$/;
 

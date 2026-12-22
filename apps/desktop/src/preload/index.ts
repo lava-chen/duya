@@ -7,11 +7,13 @@ const api: DuyaHostApi = {
   protectedSession: input => ipcRenderer.invoke(ipc.protectedSession, input),
   modelCatalog: {
     list: force => ipcRenderer.invoke(ipc.modelCatalog, force),
+    listCapabilities: query => ipcRenderer.invoke(ipc.modelCapabilities, query),
     setEnabled: (key, enabled) => ipcRenderer.invoke(ipc.modelEnabled, key, enabled),
     activate: id => ipcRenderer.invoke(ipc.modelActivate, id),
   },
   marketplaceSkillMounts: () => ipcRenderer.invoke(ipc.marketplaceSkillMounts),
   remoteMcp: {
+    manageRepositories: () => ipcRenderer.invoke(ipc.openExternal, "https://github.com/apps/duya-github-connector/installations/new"),
     list: refreshPreset => ipcRenderer.invoke(ipc.remoteMcpList, refreshPreset),
     connect: input => ipcRenderer.invoke(ipc.remoteMcpConnect, input),
     reconnect: (id, token) => ipcRenderer.invoke(ipc.remoteMcpReconnect, id, token),
@@ -22,6 +24,13 @@ const api: DuyaHostApi = {
     listSkills: (id, version, offset) => ipcRenderer.invoke(ipc.marketplaceListSkills, id, version, offset),
     readSkill: (id, version, skill) => ipcRenderer.invoke(ipc.marketplaceReadSkill, id, version, skill),
     install: (id, version) => ipcRenderer.invoke(ipc.marketplaceInstall, id, version) },
+  localHarnesses: {
+    inspect: sourceDir => ipcRenderer.invoke(ipc.harnessesInspect, sourceDir),
+    install: sourceDir => ipcRenderer.invoke(ipc.harnessesInstall, sourceDir),
+    uninstall: id => ipcRenderer.invoke(ipc.harnessesUninstall, id),
+    setEnabled: (id, enabled) => ipcRenderer.invoke(ipc.harnessesSetEnabled, id, enabled),
+    sync: () => ipcRenderer.invoke(ipc.harnessesSync),
+  },
   skills: {
     list: () => ipcRenderer.invoke(ipc.skillsList),
     read: id => ipcRenderer.invoke(ipc.skillsRead, id),

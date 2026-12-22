@@ -4,13 +4,16 @@ import type { CodingCompactionEntry, CodingCompactionStage, CodingControlState }
 import type { DraftEntryInput, RuntimeHandle } from "../extensions/types.js";
 import { modelAccessFingerprint, modelBinding, type DurableModelRequest } from "./durable-request.js";
 import { estimatePromptDensity, resolveContextBudget } from "./budget.js";
+import type { SharedCompactionPrefix } from "./prefix-binding.js";
 import {
   chooseCompactionFit, compactionInstallTarget, estimateInstalledCompaction, estimateViewTokens, generateEpochCompaction, installEpochCompaction, planCodingCompaction,
   prepareEpochCompaction, resolveCompactionPolicy, type PlanCodingCompactionInput, type RunEpochCompactionOptions,
 } from "./compaction.js";
 
 type Runtime = RuntimeHandle<CodingControlState>;
-type View = Omit<PlanCodingCompactionInput, "state" | "nowMs" | "modelProfile">;
+type View = Omit<PlanCodingCompactionInput, "state" | "nowMs" | "modelProfile"> & {
+  sharedPrefix?: SharedCompactionPrefix;
+};
 type Flight = {
   meta: CodingCompactionStage;
   controller: AbortController;
@@ -76,6 +79,7 @@ export async function maybeStageCompaction(rt: Runtime, view: View, expectedGrow
   if (sameAttemptScope && preview.projectedTokens < previous.triggerTokens! + Math.max(1_500, Math.round(policy.budget * 0.10))) return;
   const options = chooseCompactionFit(rt.state, view.entries, {
     cutIndex: preview.cutIndex, policy: view.policy, projection: view.projection, fit: createFit(rt, view),
+    ...(view.sharedPrefix ? { sharedPrefix: view.sharedPrefix } : {}),
   });
   if (!options) return;
   const prepared = prepareEpochCompaction(rt.state, view.entries, options);

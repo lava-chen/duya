@@ -2,8 +2,9 @@ import { codeModeReadScope } from "../extensions/code-mode/policy.js";
 import type { CodeModeHost } from "../extensions/code-mode/types.js";
 import type { Ajv, ValidateFunction } from "ajv";
 import type { JsonValue } from "@duya-ai/protocol";
-import { UI_EVENTS, type CommonControlState } from "../../protocol.js";
+import { UI_EVENTS, type CodingControlState, type CommonControlState } from "../../protocol.js";
 import { isCodingConversationHistoryTool } from "../tools/conversation-history.js";
+import { DEFAULT_ARTIFACT_DIR, writeToolArtifact } from "../tools/output-limit.js";
 import type { RuntimeHandle, ToolDefinition, ToolExecOutcome, ToolInvokeContext, ToolUiContext } from "../extensions/types.js";
 import type { ToolBatchCall, ToolLookup } from "./tools.js";
 
@@ -148,6 +149,15 @@ export function createToolInvoker<TControl extends CommonControlState>(
         commit: async entries => { await rt.commit({ appendEntries: entries }); },
         emit: event => rt.emit(event),
         cancelTraps: ids => rt.cancelTraps(ids),
+        spillResult: async (json) => {
+          const path = await writeToolArtifact(
+            rt as unknown as RuntimeHandle<CodingControlState>,
+            DEFAULT_ARTIFACT_DIR,
+            `${context.toolCallId}_result`,
+            json,
+          );
+          return path ?? null;
+        },
       } : undefined;
       return executeTool(rt, tool, { toolCallId: context.toolCallId, toolName: tool.definition.name, input: args }, { ...context, codeMode });
     },

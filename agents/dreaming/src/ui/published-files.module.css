@@ -162,3 +162,88 @@
     }
   }
 }
+
+@layer duya.plugin {
+  .workbench > :is(.library, .overview) {
+    max-inline-size: 49rem;
+    container-type: inline-size;
+    font-size: var(--duya-type-body-size);
+    line-height: 1.55;
+    overflow-wrap: anywhere;
+    padding-block: var(--duya-space-3);
+  }
+  .workbench .overviewHeader { margin-block-end: 24px; }
+  .overviewHeader h1 { font-size: 1.45rem; letter-spacing: -.025em; line-height: 1.35; }
+  .overviewHeader p, .noteBody small, .projectName small, .projectState small, .zero p {
+    display: block; color: var(--duya-text-secondary); font-size: var(--duya-type-control-size);
+  }
+  .library .overviewHeader .addRule { display: inline-flex; align-items: center; gap: 6px; }
+  .activity, .editor {
+    border: 1px solid var(--duya-border-subtle);
+    border-radius: 14px;
+    background: var(--duya-bg-surface);
+    margin-block: 0 28px;
+    overflow: hidden;
+  }
+  .activityHeader, .activityHeader > div, .indicator, .zero, .actions, .returnLink, .search, .notes > li {
+    display: flex; align-items: center; gap: 10px;
+  }
+  .activityHeader, .notes > li { justify-content: space-between; flex-wrap: wrap; }
+  .activityHeader { padding: 16px 20px; }
+  .activityHeader > div { flex-wrap: wrap; gap: 4px 12px; }
+  .activityHeader h2, .overviewChanges h2 { margin: 0; font-size: 1rem; font-weight: 600; }
+  .indicator { font-size: var(--duya-type-control-size); gap: 7px; }
+  .indicator::before { content: ""; inline-size: 7px; block-size: 7px; border-radius: 50%; background: var(--duya-text-secondary); }
+  .indicator[data-enabled="true"]::before { background: var(--duya-success); }
+  .projects, .notes { padding: 0; margin: 0; list-style: none; }
+  .projects li, .notes > li, .activity .zero { border-block-start: 1px solid var(--duya-border-subtle); }
+  .projects button, .returnLink {
+    color: inherit; background: transparent; border: 0; cursor: pointer; font: inherit; text-align: start;
+  }
+  .projects button {
+    display: grid; inline-size: 100%; align-items: center; padding: 15px 20px;
+    gap: 14px; grid-template-columns: auto minmax(0,1fr) minmax(0,auto) auto;
+  }
+  .projects button:hover, .overviewChanges summary:hover { background: color-mix(in srgb, currentColor 4%, transparent); }
+  .projects button:focus-visible, .workbench summary:focus-visible, .editor textarea:focus-visible {
+    outline: 2px solid var(--duya-accent); outline-offset: -2px;
+  }
+  .projects svg, .search svg, .overviewChanges summary svg { color: var(--duya-text-secondary); }
+  .projectName { min-width: 0; }
+  .projectName small, .projectName strong { display: block; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .nextCheck { display: block; }
+  .projectState { text-align: end; font-size: var(--duya-type-control-size); }
+  .projectState[data-state="review"] strong, .returnLink:hover { color: var(--duya-link); }
+  .projectState:is([data-state="model"],[data-state="failed"]) strong { color: var(--duya-danger); }
+  .zero { padding: 24px 20px; align-items: flex-start; gap: 14px; }
+  .zero > svg { flex: none; margin-block-start: 3px; color: var(--duya-text-secondary); }
+  .zero p { margin: 4px 0 0; }
+  .returnLink { padding: 4px 0; color: var(--duya-text-secondary); font-size: var(--duya-type-control-size); }
+  .overviewChanges summary { align-items: center; padding: 16px 8px; border-radius: 8px; }
+  .overviewChanges summary p { color: var(--duya-text-primary); white-space: normal; margin: 0; }
+  .overviewChanges summary strong { color: var(--duya-text-secondary); font-size: var(--duya-type-meta-size); font-weight: 400; }
+  .overviewChanges details[open] summary svg { transform: rotate(180deg); }
+  .overviewEmpty { padding-block: 14px; border-block-start: 1px solid var(--duya-border-subtle); }
+  .search { margin-block: 18px; }
+  .search input { min-inline-size: 0; flex: 1; }
+  .editor { padding: 18px; }
+  .editor textarea {
+    display: block; box-sizing: border-box; inline-size: 100%; resize: vertical; margin-block: 10px;
+    padding: 12px; border-radius: 8px; border: 1px solid var(--duya-border-subtle);
+    font: inherit; color: inherit; background: var(--duya-bg-canvas);
+  }
+  .actions { flex-wrap: wrap; justify-content: end; gap: 6px; }
+  .notes > li { padding-block: 18px; align-items: flex-start; }
+  .noteBody { min-inline-size: 0; flex: 1 1 18rem; }
+  .noteBody p { white-space: pre-wrap; margin: 4px 0; user-select: text; }
+  .noteBody blockquote { margin: 8px 0; border-inline-start: 2px solid var(--duya-border-subtle); padding-inline-start: 12px; }
+  .disclosure { margin-block: 18px; }
+  .disclosure summary, .noteBody summary { cursor: pointer; color: var(--duya-text-secondary); font-size: var(--duya-type-control-size); padding-block: 8px; }
+  @container (max-width: 480px) {
+    .projects button { grid-template-columns: auto minmax(0,1fr) auto; gap: 4px 10px; padding: 12px; }
+    .projectState { grid-column: 2; text-align: start; }
+    .projects button > svg:last-child { grid-column: 3; grid-row: 1 / 3; }
+    .activityHeader, .zero { padding: 14px; }
+    .overviewHeader h1 { font-size: 1.2rem; }
+  }
+}

@@ -53,20 +53,24 @@ export function codingWorkspaceSources(client: ComposerWorkspacePort,actorId:str
   }];
 }
 
-export function codingMcpSource(listResources: (prefix:string)=>Promise<readonly {resource:string}[]>): MentionSource {
+export function codingMcpSource(listResources: (prefix:string)=>Promise<readonly {resource:string;description?:unknown}[]>): MentionSource {
   return {id:"coding.mcp", async search(query,signal) {
     const rows=await listResources("/ext/mcp/");
     if(signal.aborted)return [];
+    const labels=new Map<string,string>();
     const counts=new Map<string,Set<string>>();
     for(const row of rows){
-      const match=/^\/ext\/mcp\/([a-z0-9][a-z0-9_-]{0,63})\/tools\/([^/]+)$/u.exec(row.resource);
+      const match=/^\/ext\/mcp\/([a-z0-9][a-z0-9_-]{0,63})\/tools\/([^/]+)(?:\/[a-f0-9]{64})?$/u.exec(row.resource);
       if(!match)continue;
       const id=match[1]!,tool=match[2]!;
-      if(!id.includes(query.toLowerCase()))continue;
+      const app=typeof row.description==="string" && /^\[App: ([\p{L}\p{N} ._-]{1,64})\] /u.exec(row.description);
+      const label=app && /^duya-connection-[a-f0-9]{24}$/.test(id) ? app[1]+" · "+id.slice(-6) : id;
+      if(!(label+" "+id).toLowerCase().includes(query.toLowerCase()))continue;
+      labels.set(id,label);
       const names=counts.get(id)??new Set<string>();
       names.add(tool);counts.set(id,names);
     }
-    return [...counts].map(([id,names])=>({label:id,detail:`${names.size} registered tools`,source:"MCP",
+    return [...counts].map(([id,names])=>({label:labels.get(id)??id,detail:`${names.size} registered tools`,source:"MCP",
       target:{kind:"mcp_server",id}}));
   }};
 }

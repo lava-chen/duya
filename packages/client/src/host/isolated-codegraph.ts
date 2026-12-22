@@ -134,7 +134,8 @@ export async function openIsolatedCodegraph(
       "--ro-bind-try", "/usr/lib64", "/usr/lib64", "--symlink", "usr/lib", "/lib", "--symlink", "usr/lib64", "/lib64",
       "--symlink", "usr/bin", "/bin", "--dev", "/dev", "--proc", "/proc", "--size", "33554432", "--tmpfs", "/tmp",
       "--ro-bind", bundle, "/codegraph", "--ro-bind", root, project,
-      "--size", "134217728", "--tmpfs", join(project, ".codegraph"), "--chdir", project,
+      // SQLite needs space for the index, WAL and transient pages during the initial scan.
+      "--size", "536870912", "--tmpfs", join(project, ".codegraph"), "--chdir", project,
       "--setenv", "PATH", "/usr/bin:/bin", "--setenv", "HOME", "/tmp",
       "--setenv", "CODEGRAPH_NO_DAEMON", "1", "--setenv", "CODEGRAPH_NO_DOWNLOAD", "1",
       "--", "/bin/sh", "-c",
@@ -145,7 +146,8 @@ export async function openIsolatedCodegraph(
       type: "stdio",
       start: (handlers, abort) => transport.start({
         ...handlers,
-        onClose: reason => { void clean().catch(() => {}); handlers.onClose(reason); },
+        onClose: reason => { void clean().catch(() => {}); handlers.onClose(/database or disk is full/i.test(transport.getStderrTail() ?? "")
+          ? "CodeGraph index exceeded the 512 MiB workspace limit." : reason); },
       }, abort),
       send: (message, abort) => transport.send(message, abort),
       close: async () => { try { await transport.close(); } finally { await clean(); } },

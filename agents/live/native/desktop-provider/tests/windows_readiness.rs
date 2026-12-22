@@ -65,6 +65,8 @@ async fn local_pipe_rejects_unknown_session_before_perception() {
             max_edge_px: None,
             encodings: None,
             display_id: None,
+            stitch_monitors: None,
+            include_ui_tree_diff: None,
         })
         .unwrap();
         bytes.push(b'\n');

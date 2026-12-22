@@ -6,7 +6,7 @@ import type { ToolDefinition } from "../shared.js";
 import { createCodingActor } from "../loop/actor.js";
 import { runHarnessShell } from "../runtime/shell.js";
 import { SKILL_CATALOG_WINDOW } from "./skill-catalog-window.js";
-import { CONTEXT_CONTENT, CONTEXT_VERSION, MODEL_REQUEST, rebuildModelRequest, type DurableModelRequest } from "./durable-request.js";
+import { CONTEXT_CONTENT, CONTEXT_VERSION, MODEL_REQUEST, hashText, normalizeJsonValue, persistModelRequest, rebuildModelRequest, type DurableModelRequest } from "./durable-request.js";
 
 type Checkpoint = NonNullable<BootstrapReply["checkpoint"]>;
 const actorId = "actor-durable";
@@ -332,5 +332,235 @@ describe("durable Coding model context", () => {
     expect(f.entries().filter(entry => entry.kind === CONTEXT_CONTENT &&
       (entry.data as { hash?: string })?.hash === global)).toHaveLength(1);
     expect(f.calls.at(-1)?.request.system?.[0]).toMatchObject({ cacheHint: "prefix_boundary" });
+  });
+});
+
+describe("durable request normalization and hash parity", () => {
+  function referenceOrdered(value: unknown): unknown {
+    if (Array.isArray(value)) return value.map(referenceOrdered);
+    if (value && typeof value === "object") {
+      return Object.fromEntries(Object.keys(value).sort().map(key => [key, referenceOrdered((value as Record<string, unknown>)[key])]));
+    }
+    return value;
+  }
+
+  it("matches ordered(JSON.parse(JSON.stringify(x))) bit-for-bit on edge cases", () => {
+    const shared = { z: 1, a: 2 };
+    const sparse = new Array(3);
+    sparse[1] = "mid";
+    const sample = {
+      zKey: "last",
+      aKey: "first",
+      undef: undefined,
+      fn: () => "ignored",
+      sym: Symbol("ignored"),
+      nan: Number.NaN,
+      inf: Number.POSITIVE_INFINITY,
+      negInf: Number.NEGATIVE_INFINITY,
+      negZero: -0,
+      boxedNum: new Number(-0),
+      boxedNaN: new Number(Number.NaN),
+      boxedStr: new String("hello"),
+      boxedBool: new Boolean(false),
+      date: new Date("2026-01-02T03:04:05.678Z"),
+      customToJson: {
+        toJSON(key: string) {
+          return { key, b: 1, a: undefined, c: -0, inner: { toJSON: () => "not-unwrapped-twice" } };
+        },
+      },
+      arr: [1, undefined, () => {}, Symbol("x"), Number.NaN, Number.POSITIVE_INFINITY, -0, { d: 4, b: 2 }],
+      sparse,
+      sharedA: shared,
+      sharedB: shared,
+      ["__proto__"]: { b: 2, a: 1 },
+    };
+    const expected = referenceOrdered(JSON.parse(JSON.stringify(sample)));
+    const actual = normalizeJsonValue(sample);
+    expect(JSON.stringify(actual)).toBe(JSON.stringify(expected));
+    expect(Object.keys(actual as Record<string, unknown>)).toEqual(Object.keys(expected as Record<string, unknown>));
+    expect(Object.hasOwn(actual as Record<string, unknown>, "__proto__")).toBe(true);
+    expect(Object.is((actual as Record<string, unknown>).negZero, 0)).toBe(true);
+
+    const cyclic: Record<string, unknown> = {};
+    cyclic.self = cyclic;
+    expect(() => normalizeJsonValue(cyclic)).toThrow(TypeError);
+  });
+
+  it("produces bit-for-bit identical request hashes without double-stringifying parts", async () => {
+    const entries: StateEntryRecord[] = [];
+    const rt = {
+      actorId: "actor-hash-parity",
+      headEntryId: null as string | null,
+      entries,
+      state: {
+        protocol: "duya.coding/v1",
+        activeTurnId: "turn-1",
+        modelContextVersion: null,
+        pendingModelRequest: null,
+        compactionAnchorId: null,
+        observationMaskBeforeEntryId: null,
+      },
+      async commit(patch: { appendEntries?: Array<{ entryId?: string; kind: string; data: unknown }> }) {
+        for (const draft of patch.appendEntries ?? []) {
+          const entry = {
+            entry_id: draft.entryId ?? `e_${entries.length + 1}`,
+            actor_id: "actor-hash-parity",
+            parent_id: rt.headEntryId,
+            entry_seq: entries.length + 1,
+            created_at_ms: 0,
+            kind: draft.kind,
+            data: draft.data,
+          } as StateEntryRecord;
+          entries.push(entry);
+          rt.headEntryId = entry.entry_id;
+        }
+      },
+    } as unknown as Parameters<typeof persistModelRequest>[0];
+
+    const messages: ModelCompleteRequest["messages"] = Array.from({ length: 20 }, (_, i) => ({
+      role: i % 2 === 0 ? "user" : "assistant",
+      content: [{ type: "text", text: `msg ${i}`, extra: undefined } as unknown as ModelCompleteRequest["messages"][number]["content"][number]],
+    }));
+
+    const cases: ModelCompleteRequest[] = [
+      { messages: [{ role: "user", content: [{ type: "text", text: "minimal" }] }] },
+      {
+        temperature: 0.2,
+        maxTokens: 128,
+        system: "plain system prompt",
+        messages,
+      },
+      {
+        maxTokens: 256,
+        system: [{ text: "part A", cacheHint: "prefix_boundary" }, { text: "part B" }],
+        messages,
+        tools: [
+          { name: "read", description: "Read file", inputSchema: { type: "object", properties: { z: { type: "string" }, a: { type: "number" } } } },
+          { name: "write", description: "Write file", inputSchema: { type: "object" } },
+        ],
+      },
+    ];
+
+    for (const input of cases) {
+      const { record, request } = await persistModelRequest(rt, input, {
+        profile: "default",
+        accessFingerprint: "fp",
+        stream: true,
+        purpose: "turn",
+        estimates: { totalTokens: 10 } as unknown as Parameters<typeof persistModelRequest>[2]["estimates"],
+      });
+      expect(record.hash).toBe(hashText(JSON.stringify(request)));
+      expect(rebuildModelRequest(entries, record)).toEqual(request);
+    }
+  });
+});
+
+describe("Coding multi-step workspace source cache", () => {
+  const toolReply = (toolName: string, callId: string): ModelCompleteResponse => ({
+    stopReason: "tool_use",
+    content: [{ type: "tool_use", id: callId, name: toolName, input: {} }],
+    model: "fixture",
+    usage: { inputTokens: 10, outputTokens: 5 },
+  });
+
+  async function runWithLoadCounters(tools: ToolDefinition[], sequence: ModelCompleteResponse[]) {
+    let checkpoint: Checkpoint | null = null;
+    const entries: StateEntryRecord[] = [];
+    let msg: ChannelMessage | null = {
+      seq: 1,
+      sender: { kind: "client", id: "test" },
+      priority: "normal",
+      payload: { kind: "user_msg", content: [{ type: "text", text: "go" }] },
+    } as ChannelMessage;
+    const loadPromptSkills = vi.fn(async () => [{ name: "s", description: "d", location: "/workspace/s/SKILL.md" }]);
+    const loadProjectRules = vi.fn(async () => ({ text: "rules", paths: ["/workspace/AGENTS.md"] }));
+    let step = 0;
+    const kernel = {
+      actorId: "actor-cache",
+      abortSignal: new AbortController().signal,
+      actors: { async capabilities() { return [{ grant_id: "g", resource_pattern: "*", actions: ["*"], policy: "allow" }]; } },
+      async listResources() { return []; },
+      async bootstrap() {
+        return { checkpoint, entries, mounts: [{ virtual_path: "/workspace", mode: "read_write" }], unresolved_effects: [] };
+      },
+      async pollSteer() { return []; },
+      async receive() { const next = msg; msg = null; return next; },
+      async invoke() {
+        const output = sequence[step++]!;
+        return { call_id: `call-${step}`, output };
+      },
+      async commit(patch: Parameters<HarnessConnection["commit"]>[0]) {
+        for (const draft of patch.appendEntries ?? []) {
+          entries.push({ ...draft, actor_id: "actor-cache", created_at_ms: 0, entry_seq: entries.length + 1 });
+        }
+        const next = (checkpoint?.cp_seq ?? 0) + 1;
+        checkpoint = {
+          actor_id: "actor-cache", cp_seq: next, parent_cp_seq: checkpoint?.cp_seq ?? null,
+          head_entry_id: patch.headEntryId === undefined ? checkpoint?.head_entry_id ?? null : patch.headEntryId,
+          base_entry_id: null, control_state: patch.controlState ?? checkpoint!.control_state, created_at_ms: 0,
+        };
+        return { cp_seq: next, journal_seq: next };
+      },
+      async park() { return { parked: true, cp_seq: (checkpoint?.cp_seq ?? 0) + 1 }; },
+      async close() {},
+    } as unknown as HarnessConnection;
+
+    await runHarnessShell(kernel, createCodingActor({
+      prompt: { environment: { surface: "cli" } },
+      loadProjectRules,
+      loadPromptSkills,
+      runtimeNotices: false,
+      tools,
+    }));
+    return { loadPromptSkills, loadProjectRules };
+  }
+
+  it("loads skills and rules once across read-only tool steps", async () => {
+    const readTool: ToolDefinition = {
+      readOnly: true,
+      execute: async () => ({ kind: "done", ok: true, output: "ok" }),
+      definition: { name: "fixture_read", description: "Read", inputSchema: { type: "object" } },
+    };
+    const { loadPromptSkills, loadProjectRules } = await runWithLoadCounters(
+      [readTool],
+      [
+        toolReply("fixture_read", "r1"),
+        toolReply("fixture_read", "r2"),
+        toolReply("fixture_read", "r3"),
+        { stopReason: "end_turn", content: [{ type: "text", text: "done" }], model: "fixture", usage: { inputTokens: 10, outputTokens: 5 } },
+      ],
+    );
+    expect(loadPromptSkills).toHaveBeenCalledTimes(1);
+    expect(loadProjectRules).toHaveBeenCalledTimes(1);
+  });
+
+  it("reloads skills and rules on the step after a non-readOnly or unknown-readOnly tool runs", async () => {
+    const readTool: ToolDefinition = {
+      readOnly: true,
+      execute: async () => ({ kind: "done", ok: true, output: "ok" }),
+      definition: { name: "fixture_read", description: "Read", inputSchema: { type: "object" } },
+    };
+    const writeTool: ToolDefinition = {
+      readOnly: false,
+      execute: async () => ({ kind: "done", ok: true, output: "wrote" }),
+      definition: { name: "fixture_write", description: "Write", inputSchema: { type: "object" } },
+    };
+    const unknownTool: ToolDefinition = {
+      execute: async () => ({ kind: "done", ok: true, output: "ran" }),
+      definition: { name: "fixture_unknown", description: "Unknown", inputSchema: { type: "object" } },
+    };
+    const { loadPromptSkills, loadProjectRules } = await runWithLoadCounters(
+      [readTool, writeTool, unknownTool],
+      [
+        toolReply("fixture_read", "r1"),
+        toolReply("fixture_write", "w1"),
+        toolReply("fixture_read", "r2"),
+        toolReply("fixture_unknown", "u1"),
+        { stopReason: "end_turn", content: [{ type: "text", text: "done" }], model: "fixture", usage: { inputTokens: 10, outputTokens: 5 } },
+      ],
+    );
+    // Step 1 (initial load) + Step 3 (after writeTool) + Step 5 (after unknownTool).
+    expect(loadPromptSkills).toHaveBeenCalledTimes(3);
+    expect(loadProjectRules).toHaveBeenCalledTimes(3);
   });
 });

@@ -69,7 +69,7 @@ function createPrivateDirectory(path: string) {
   requirePrivate(path, true);
 }
 
-export function desktopPluginServices(kernel: ReturnType<typeof createKernelHost>) {
+export function desktopPluginServices(kernel: ReturnType<typeof createKernelHost>, connectors?: { toolResources(): Promise<string[]> }) {
   const providerManifest = parsePluginManifest(manifest);
   const consumer = parsePluginManifest(codingManifest);
   // The composition root supplies only trusted isolated executables it knows how to start.
@@ -81,6 +81,8 @@ export function desktopPluginServices(kernel: ReturnType<typeof createKernelHost
   let running: Awaited<ReturnType<typeof startMemoryHostService>> | undefined;
   const openStores = new Map<string, MemoryStore>();
   const ownedTemplates = new Set<string>();
+  // Only the Host that created or verified a protected session may attach new accounts.
+  const connectorSessions = new Map<string, string>();
   const recoveredProviders = new Map<string, Awaited<ReturnType<typeof startMemoryHostService>>>();
   const recoveredTemplates = new Set<string>();
   let restoringSession = false;
@@ -135,6 +137,24 @@ export function desktopPluginServices(kernel: ReturnType<typeof createKernelHost
   const active = () => !disabled(config()).includes(providerManifest.id);
   const projection = new Map([[consumer.id, codingEvidenceProjection]]);
   const admissionDirectory = () => join(root(), "sessions");
+  // Park contributing actors before the evidence quiet period. Active actors block local inference.
+  const codingSpec = (contributing: boolean) => isolatedCodingSpec(readFileSync(join(__dirname, "coding-isolated.gz")), {
+    program: nodeExecutable(), args: contributing ? ["--idle-ms", "15000"] : [],
+  });
+  const allProjects = "coding-new-isolated-projects/v1";
+  function projectAutomation(prefs = config()) {
+    const auth = memoryAuth(prefs, consumer.id), grant = record(auth.projectAutomation);
+    if (auth.enabled !== true || auth.providerId !== providerManifest.id || auth.readProjects !== true ||
+        disabled(prefs).includes(consumer.id) || typeof grant.id !== "string" || !/^[a-f0-9-]{36}$/.test(grant.id) ||
+        typeof grant.profile !== "string" || !/^[a-zA-Z0-9][a-zA-Z0-9_.:-]{0,127}$/.test(grant.profile) ||
+        typeof grant.approval !== "string" || !/^[a-f0-9]{64}$/.test(grant.approval)) return;
+    return { id: grant.id, profile: grant.profile, approval: grant.approval };
+  }
+  function automatic() {
+    const prefs = config(), auth = memoryAuth(prefs, consumer.id);
+    return !!projectAutomation(prefs) || (auth.enabled === true && auth.contribute === true &&
+      auth.providerId === providerManifest.id && reflection(prefs).automatic === true);
+  }
   function evidence() {
     createPrivateDirectory(root());
     createPrivateDirectory(admissionDirectory());
@@ -142,6 +162,10 @@ export function desktopPluginServices(kernel: ReturnType<typeof createKernelHost
       const prefs = config(), selection = memoryAuth(prefs, row.harness);
       let canonical: string;
       try { canonical = realpathSync(row.workspace); } catch { return false; }
+      if (row.projectGrant !== undefined) {
+        return row.harness === consumer.id && canonical === row.workspace && !disabled(prefs).includes(providerManifest.id) &&
+          projectAutomation(prefs)?.id === row.projectGrant;
+      }
       return !disabled(prefs).some(id => id === providerManifest.id || id === row.harness) &&
         settings(prefs, row.harness).revision === row.revision && selection.enabled === true &&
         selection.providerId === providerManifest.id && selection.contribute === true && selection.workspace === row.workspace &&
@@ -151,10 +175,15 @@ export function desktopPluginServices(kernel: ReturnType<typeof createKernelHost
   const reflection = (prefs = config()) => record(record(settings(prefs, providerManifest.id).value).reflection);
   function policy(scopeId: string, prefs = config()) {
     const opts = reflection(prefs), source = memoryAuth(prefs, consumer.id);
+    const projects = projectAutomation(prefs);
+    if (projects) return parseAutoDreamPolicy({
+      enabled: true, model_profile: projects.profile, min_idle_hours: 45 / 3600, min_new_sessions: 1,
+      min_interval_hours: opts.intervalHours ?? 1, egress_policy: "approved_destination",
+    });
     const setupComplete = typeof source.homeSourceReceipt !== "string" || source.homeSourceReceipt === opts.homeSourceReceipt;
     return parseAutoDreamPolicy({
       enabled: opts.automatic === true && setupComplete, model_profile: opts.modelProfile || undefined,
-      min_idle_hours: 1 / 60, min_new_sessions: 1, min_interval_hours: opts.intervalHours ?? 24,
+      min_idle_hours: 45 / 3600, min_new_sessions: 1, min_interval_hours: opts.intervalHours ?? 24,
       egress_policy: "approved_destination", destination_approval: record(opts.destinations)[scopeId],
     });
   }
@@ -177,6 +206,27 @@ export function desktopPluginServices(kernel: ReturnType<typeof createKernelHost
     const prefs = config(), opts = reflection(prefs), auth = memoryAuth(prefs, consumer.id);
     if (process.platform !== "linux" || disabled(prefs).includes(providerManifest.id) || disabled(prefs).includes(consumer.id)) {
       return { state: "error", reason: "unavailable" };
+    }
+    const automation = projectAutomation(prefs);
+    if (automation || (auth.enabled === true && auth.readProjects === true &&
+        auth.providerId === providerManifest.id && auth.contribute !== true)) {
+      const profile = loadRegisteredProfiles(data()).find(item => item?.id === automation?.profile);
+      const now = Date.now();
+      const contributing = automation ? evidence().workspaces() : new Set<string>();
+      const projects = [...operatorScopes()].flatMap(([id, { path, scope }]) => {
+        if (!path) return [];
+        const current = store(scope);
+        const job = current.autoDream.status(now, policy(current.projectId, prefs));
+        const state = job.pending_candidate_id ? "review" : !contributing.has(path) || !job.enabled ? "paused"
+          : job.running ? "running" : ["model_unavailable", "egress_not_approved"].includes(job.last_decision ?? "") ? "model"
+          : job.last_decision === "foreground_busy" ? "busy" : job.retry_at_ms ? "failed"
+          : job.last_success_ms ? "done" : "waiting";
+        return [{ id, path, state, entries: current.show().entries.length, lastSuccess: job.last_success_ms,
+          nextCheck: contributing.has(path) && job.enabled && !job.running && !job.pending_candidate_id &&
+            job.next_check_ms > now ? job.next_check_ms : null }];
+      });
+      return { state: "projects", enabled: !!automation, projects, failed: !!latestError,
+        modelLabel: profile && ("accountId" in profile ? profile.modelId : profile.upstreamModel) };
     }
     if (auth.enabled !== true || auth.providerId !== providerManifest.id || auth.contribute !== true || typeof auth.workspace !== "string") {
       return { state: "unconfigured" };
@@ -239,6 +289,7 @@ export function desktopPluginServices(kernel: ReturnType<typeof createKernelHost
       const endpoint = await kernel.getEndpoint();
       if (!endpoint.localConnectorHost) throw new Error("Connect to the verified local Kernel first.");
       const writer = settingsClient = await connectWsClient(endpoint.wsUrl, { token: endpoint.token });
+      if (projectAutomation()) throw new Error("Manage automatic project memory in Coding settings.");
       if (operation === "onboarding-start") {
         const setup = await previewOnboarding(next, args.workspace);
         if (args.approval !== setup.approval || typeof args.autoPublish !== "boolean") {
@@ -328,19 +379,28 @@ export function desktopPluginServices(kernel: ReturnType<typeof createKernelHost
     const current = store(scope);
     const prefs = config();
     const selected = policy(current.projectId, prefs);
+    const projects = projectAutomation(prefs);
     const used = new Set<Admission>();
     const hostPolicy = () => active() && !autoStop.signal.aborted &&
       settings(config(), providerManifest.id).revision === settings(prefs, providerManifest.id).revision &&
+      settings(config(), consumer.id).revision === settings(prefs, consumer.id).revision &&
       [...used].every(row => source.current(row));
-    if (!source.sources(path).length) return;
     if (!explicit && (!selected.enabled || Date.now() < current.autoDream.status(Date.now(), selected).next_check_ms)) return;
+    if (!source.sources(path).length) return;
     const health = await next.client.health();
     let route: Awaited<ReturnType<typeof resolveDreamModel>>;
+    // Bind the opt-in to the exact destination before deriving a scope-specific approval.
+    if (projects) {
+      route = await resolveDreamModel(next.client, data(), projects.profile);
+      if (route && destinationApproval(allProjects, route.destination) === projects.approval) {
+        selected.approval = destinationApproval(current.projectId, route.destination);
+      } else route = undefined;
+    }
     const result = await checkAutoDream(current, selected, {
       client: next.client, socket: kernel.localSocketPath(), policyCurrent: hostPolicy,
       async model(id) {
         if (!health.capabilities?.includes("connection-scoped-providers-v1")) return;
-        route = await resolveDreamModel(next.client, data(), id);
+        if (!projects) route = await resolveDreamModel(next.client, data(), id);
         return route;
       },
       async foregroundBusy() {
@@ -366,7 +426,7 @@ export function desktopPluginServices(kernel: ReturnType<typeof createKernelHost
       program: nodeExecutable(), retryWaitingMs: 30_000,
     }, { run: true, explicit, signal: autoStop.signal });
     if (result.decision === "completed" && result.candidate_id &&
-        record(reflection(prefs).autoPublish)[current.projectId] === true && hostPolicy() && route?.current()) {
+        (projects || record(reflection(prefs).autoPublish)[current.projectId] === true) && hostPolicy() && route?.current()) {
       const candidate = current.review(result.candidate_id);
       if (eligibleForAutomaticPublish(candidate.changes) && candidate.changes.every(change =>
         change.entry.input_refs.length > 0 && change.entry.input_refs.every(ref => source.canReview(ref.session_id, path)))) {
@@ -378,7 +438,7 @@ export function desktopPluginServices(kernel: ReturnType<typeof createKernelHost
   function runBackground() {
     if (autoJob) return;
     autoJob = (async () => {
-      if (!active() || reflection().automatic !== true || autoStop.signal.aborted) return;
+      if (!active() || !automatic() || autoStop.signal.aborted) return;
       const scopes = [...operatorScopes(true).values()].filter(scope => scope.path);
       if (!scopes.length) return;
       const { host: next } = await ensure();
@@ -415,7 +475,7 @@ export function desktopPluginServices(kernel: ReturnType<typeof createKernelHost
             await closeRecoveredProviders();
             await previous?.close().catch(() => {});
             await next.dispose().catch(() => {});
-            ownedTemplates.clear(); launches.clear();
+            ownedTemplates.clear(); connectorSessions.clear(); launches.clear();
             if (host === next) {
               host = undefined; pendingHost = undefined; running = undefined; infrastructure = undefined;
             }
@@ -479,7 +539,7 @@ export function desktopPluginServices(kernel: ReturnType<typeof createKernelHost
     if (auth.enabled !== true || typeof auth.providerId !== "string" ||
         disabled(preferences).some(plugin => plugin === auth.providerId || plugin === id)) return null;
     if (auth.providerId !== providerManifest.id) throw new Error("The selected memory provider is not available in this Host.");
-    return auth.readPersonal === true || auth.readWorkspace === true || auth.contribute === true ? { auth, preferences } : null;
+    return auth.readProjects === true || auth.readPersonal === true || auth.readWorkspace === true || auth.contribute === true ? { auth, preferences } : null;
   }
 
   async function createSession(input: CreateSessionInput) {
@@ -516,8 +576,9 @@ export function desktopPluginServices(kernel: ReturnType<typeof createKernelHost
     if (inside(workspace, dataRoot) || inside(dataRoot, workspace) || !lstatSync(workspace).isDirectory()) {
       throw new Error("The workspace must not overlap the Host's private data.");
     }
-    const boundWorkspace = auth.readWorkspace === true && typeof auth.workspace === "string" && auth.workspace === workspace;
-    const contribute = auth.contribute === true && auth.workspace === workspace && projection.has(adapter.id);
+    const projects = projectAutomation(preferences);
+    const boundWorkspace = auth.readProjects === true || auth.readWorkspace === true && typeof auth.workspace === "string" && auth.workspace === workspace;
+    const contribute = (!!projects || auth.contribute === true && auth.workspace === workspace) && projection.has(adapter.id);
     if (!boundWorkspace && auth.readPersonal !== true && !contribute) return null;
     const revision = settings(preferences, adapter.id).revision;
     const activeGeneration = firstAuthorizedRevision;
@@ -545,7 +606,7 @@ export function desktopPluginServices(kernel: ReturnType<typeof createKernelHost
         bindingId: id, scopeId: scope.kind === "workspace" ? scope.workspace : "personal",
         scope, store: store(scope), actions, isAuthorized: authorized,
       }));
-      const isolated = isolatedCodingSpec(readFileSync(join(__dirname, "coding-isolated.gz")), { program: nodeExecutable() });
+      const isolated = codingSpec(contribute);
       // Keep the Harness's declared /process policy, even on the protected path.
       // Its command execution is still bounded by the protected workspace and Coding approval.
       const grants = buildAgentSessionGrants(adapter, granted).filter(grant =>
@@ -555,11 +616,16 @@ export function desktopPluginServices(kernel: ReturnType<typeof createKernelHost
         grant.resource_pattern === "/fs" && mountMode === "read_only"
           ? { ...grant, actions: ["read", "stat", "readdir"] }
           : grant);
-      // A protected Harness receives one exact workspace-scoped tool grant, never a blanket MCP grant.
+      // Protected sessions only receive bound capabilities from the local owners.
       const mcpGrant = buildAgentSessionGrants(adapter, granted).find(grant => grant.resource_pattern === "/ext/mcp/*");
       if (mcpGrant && denied.every(rule => rule === "**/.env" || rule === "**/.env.*")) {
         const resource = await workspaceTools.prepare(workspace).catch(() => undefined);
         if (resource) grants.push({ ...mcpGrant, resource_pattern: resource, actions: ["call"], policy: "allow" });
+      }
+      if (mcpGrant && connectors) {
+        for (const resource of await connectors.toolResources().catch(() => [])) {
+          grants.push({ ...mcpGrant, resource_pattern: resource, actions: ["call"] });
+        }
       }
       const spawn = (name: string, authorizedGrants: typeof grants, receipt?: unknown) => {
         if (!authorized()) throw new Error("Memory authorization changed before spawn.");
@@ -590,7 +656,7 @@ export function desktopPluginServices(kernel: ReturnType<typeof createKernelHost
         try {
           if (!Number.isSafeInteger(revision) || !authorized()) throw new Error("Invalid contribution authorization revision.");
           evidence().admission({ actor: session.actor.actor_id, template: session.template, workspace,
-            profile: environmentProfile, harness: adapter.id, revision: revision as number });
+            profile: environmentProfile, harness: adapter.id, revision: revision as number, ...(projects && { projectGrant: projects.id }) });
         } catch (error) {
           await host.client.actors.kill(session.actor.actor_id).catch(() => {});
           await host.client.harnesses.unregister(session.template).catch(() => {});
@@ -598,6 +664,7 @@ export function desktopPluginServices(kernel: ReturnType<typeof createKernelHost
         }
       }
       ownedTemplates.add(session.template);
+      if (mcpGrant) connectorSessions.set(session.actor.actor_id, session.template);
       return session.actor;
     })();
     launches.set(launchKey, task);
@@ -662,7 +729,7 @@ export function desktopPluginServices(kernel: ReturnType<typeof createKernelHost
       if (!authorized()) throw new Error("Memory authorization changed.");
       const proposed = [
         ...(auth.readPersonal === true ? [{ id: "personal", scope: userScope() }] : []),
-        ...(auth.readWorkspace === true && auth.workspace === workspace ? [{ id: "workspace", scope: workspaceScope(workspace) }] : []),
+        ...(auth.readProjects === true || auth.readWorkspace === true && auth.workspace === workspace ? [{ id: "workspace", scope: workspaceScope(workspace) }] : []),
       ];
       const bindings = proposed.filter(({ id, scope }) => receipt.bindings.some(row =>
         row.bindingId === id && row.scopeKey === scopedStoreId(scope))).map(({ id, scope }) => ({
@@ -675,7 +742,7 @@ export function desktopPluginServices(kernel: ReturnType<typeof createKernelHost
       })) }).plan;
       const selection = { providerPluginId: providerManifest.id, slots: toKernelContractSlots(resolved, consumer.id) };
       const current = memoryContractPlan(receipt.resource, bindings, {}, selection);
-      const spec = isolatedCodingSpec(readFileSync(join(__dirname, "coding-isolated.gz")), { program: nodeExecutable() });
+      const spec = codingSpec(evidence().canReview(actor.actor_id, workspace));
       const { host: next } = await ensure();
       if (!authorized()) throw new Error("Memory authorization changed during recovery.");
       let provider = recoveredProviders.get(receipt.resource);
@@ -706,6 +773,7 @@ export function desktopPluginServices(kernel: ReturnType<typeof createKernelHost
           },
         });
         ownedTemplates.add(template);
+        connectorSessions.set(actor.actor_id, template);
         recoveredTemplates.add(template);
         recoveredProviders.set(receipt.resource, provider);
         return { recovered: true };
@@ -824,6 +892,17 @@ export function desktopPluginServices(kernel: ReturnType<typeof createKernelHost
   function operatorScopes(contributorsOnly = false) {
     const prefs = config();
     const scopes = new Map<string, { path?: string; scope: MemoryScope }>([["personal", { scope: userScope() }]]);
+    const coding = memoryAuth(prefs, consumer.id);
+    const readable = !contributorsOnly && coding.enabled === true && coding.readProjects === true &&
+      coding.providerId === providerManifest.id && !disabled(prefs).includes(consumer.id);
+    if (readable || projectAutomation(prefs)) {
+      const paths = readable ? evidence().knownProjects(consumer.id) : evidence().workspaces();
+      for (const path of paths) {
+        try {
+          if (workspacePath(path) === path) scopes.set(workspaceId(path), { path, scope: workspaceScope(path) });
+        } catch { /* A moved or deleted folder cannot authorize a scope. */ }
+      }
+    }
     for (const adapter of adapters.values()) {
       const auth = memoryAuth(prefs, adapter.id);
       if (auth.enabled !== true || auth.providerId !== providerManifest.id || (contributorsOnly ? auth.contribute !== true : auth.readWorkspace !== true && auth.contribute !== true) ||
@@ -848,12 +927,66 @@ export function desktopPluginServices(kernel: ReturnType<typeof createKernelHost
       runBackground();
     },
     keepRunning() {
-      try { return active() && reflection().automatic === true; } catch { return false; }
+      try { return active() && automatic(); } catch { return false; }
     },
     createSession,
     async operation(id: unknown, operation: unknown, payload: unknown) {
       if (typeof id === "string" && operation === "status" && projection.has(id)) {
-        return { sessionEvidence: process.platform === "linux" };
+        return { sessionEvidence: process.platform === "linux", projectProvider: providerManifest.id };
+      }
+      if (id === consumer.id && operation === "attach-app") {
+        const { actorId, server } = record(payload);
+        if (typeof actorId !== "string" || typeof server !== "string" || !/^duya-connection-[a-f0-9]{24}$/.test(server) ||
+            !connectors || !host || !(await kernel.getEndpoint()).localConnectorHost) throw new Error("Invalid app request.");
+        const template = connectorSessions.get(actorId);
+        const { client } = host;
+        const { actor } = await client.actors.get(actorId);
+        if (!template || !ownedTemplates.has(template) || actor.harness_spec.type !== "template" ||
+            actor.harness_spec.name !== template || actor.parent_actor_id || actor.fork_source ||
+            actor.environment?.environment.kind !== "local" || actor.kill_requested) throw new Error("Unavailable session.");
+        const plan = resolveContractBindings({ plugins: [consumer, providerManifest].map(manifest => ({
+          manifest, pluginDir: "", source: "bundled" as const,
+        })) }).plan;
+        const base = buildAgentSessionGrants(consumer, plan).find(item => item.resource_pattern === "/ext/mcp/*");
+        const paths = (await connectors.toolResources()).filter(path => path.startsWith("/ext/mcp/" + server + "/tools/"));
+        if (!base || base.policy === "deny" || !paths.length) throw new Error("Unavailable app.");
+        const { grants } = await client.resources.grants(actorId);
+        for (const resource of paths) {
+          // A change of session policy or a revoked grant must never be undone by a reconnect.
+          if (grants.some(grant => grant.resource_pattern === resource)) continue;
+          if (!ownedTemplates.has(template)) throw new Error("Session changed.");
+          await client.resources.grant(actorId, { ...base, actions: ["call"], resource_pattern: resource });
+        }
+        return;
+      }
+      if (id === consumer.id && operation === "memory-progress") {
+        if (!active() || !projectAutomation()) return "off";
+        const jobs = [...operatorScopes(true).values()].flatMap(({ scope, path }) => {
+          if (!path) return [];
+          const current = store(scope);
+          return [current.autoDream.status(Date.now(), policy(current.projectId))];
+        });
+        if (jobs.some(job => job.running)) return "running";
+        if (jobs.some(job => job.pending_candidate_id)) return "review";
+        if (latestError || jobs.some(job => ["model_unavailable", "failed", "backoff", "egress_not_approved"]
+          .includes(job.last_decision ?? ""))) return "error";
+        if (jobs.some(job => job.last_success_ms)) return "completed";
+        return jobs.length ? "waiting" : "new";
+      }
+      if (id === consumer.id && operation === "memory-options") {
+        const { host: next } = await ensure();
+        const profiles = loadRegisteredProfiles(data());
+        const preferred = projectAutomation()?.profile ?? reflection().modelProfile ?? "default";
+        const options = [];
+        for (const profile of profiles) {
+          if (!profile || !/^[a-zA-Z0-9][a-zA-Z0-9_.:-]{0,127}$/.test(profile.id)) continue;
+          const route = await resolveDreamModel(next.client, data(), profile.id).catch(() => undefined);
+          if (!route?.available || !route.current()) continue;
+          const { model, endpoint, localService, provider } = route.destination;
+          options.push({ profile: profile.id, model, endpoint, provider, local: !!localService,
+            approval: destinationApproval(allProjects, route.destination) });
+        }
+        return options.sort((a, b) => Number(b.profile === preferred) - Number(a.profile === preferred));
       }
       if (id === consumer.id && operation === "session-launch-blocker") {
         if (process.platform !== "linux" || !selectedMemory(consumer.id)) return null;
@@ -883,9 +1016,13 @@ export function desktopPluginServices(kernel: ReturnType<typeof createKernelHost
           endpoint.localConnectorHost ? workspaceTools.prepare(args.path as string) : undefined).catch(() => {});
         return decision;
       }
+      if (id === consumer.id && operation === "workspace-tool-health") {
+        if ((await kernel.getEndpoint()).localConnectorHost) return workspaceTools.lastStatus(payload === "retry");
+        return;
+      }
       if (id === consumer.id && operation === "prepare-workspace-tools" && typeof payload === "string") {
         const endpoint = await kernel.getEndpoint();
-        if (endpoint.localConnectorHost) await workspaceTools.prepare(payload);
+        if (endpoint.localConnectorHost) return (await workspaceTools.prepare(payload))?.split("/")[3];
         return;
       }
       if (id === consumer.id && operation === "open-local-mcp-config") {
@@ -907,12 +1044,12 @@ export function desktopPluginServices(kernel: ReturnType<typeof createKernelHost
       }
       if (operation === "status") {
         const enabled = active();
-        const jobs = enabled && reflection().automatic === true ? [...operatorScopes().values()].filter(scope => scope.path).map(({ path, scope }) => {
+        const jobs = enabled && automatic() ? [...operatorScopes(true).values()].filter(scope => scope.path).map(({ path, scope }) => {
           const current = store(scope);
           const status = current.autoDream.status(Date.now(), policy(current.projectId));
           return { path, running: !!status.running, decision: status.last_decision, lastSuccess: status.last_success_ms };
         }) : [];
-        return { enabled, registered: !!running && enabled, automaticSupported: process.platform === "linux", jobs, error: latestError };
+        return { enabled, projectMode: !!projectAutomation(), registered: !!running && enabled, automaticSupported: process.platform === "linux", jobs, error: latestError };
       }
       if (operation === "preview-destinations") {
         const opts = record(payload);
@@ -1029,7 +1166,7 @@ export function desktopPluginServices(kernel: ReturnType<typeof createKernelHost
       await closeRecoveredProviders();
       await infrastructure?.close();
       for (const name of ownedTemplates) await host?.client.harnesses.unregister(name).catch(() => {});
-      ownedTemplates.clear(); launches.clear(); releaseStores();
+      ownedTemplates.clear(); connectorSessions.clear(); launches.clear(); releaseStores();
       clearProtectedWsClient();
       try { await workspaceTools.stop(); } finally { await host?.dispose(); }
       host = undefined; pendingHost = undefined; running = undefined; infrastructure = undefined;

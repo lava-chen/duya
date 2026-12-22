@@ -4,8 +4,10 @@ import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 
 const rendererFile = join(__dirname, "../dist/index.html");
+const devPort = /^[1-9]\d{0,4}$/.test(process.env.DUYA_DEV_PORT ?? "") && Number(process.env.DUYA_DEV_PORT) <= 65535
+  ? Number(process.env.DUYA_DEV_PORT) : 3000;
 export const rendererUrl = process.env.DUYA_WORKBENCH_DEV === "1"
-  ? "http://127.0.0.1:3000/"
+  ? `http://127.0.0.1:${devPort}/`
   : pathToFileURL(rendererFile).href;
 
 export function openWindow(): BrowserWindow {

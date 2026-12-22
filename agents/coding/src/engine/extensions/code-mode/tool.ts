@@ -11,7 +11,7 @@ export function createCodeModeTool(reads: readonly ToolDefinition[], limits?: Pa
       name: "code_mode",
       description: [
         "Run a JavaScript async body in an isolated Worker to compose Coding's available built-in read-only tools. Use an explicit return with JSON data.",
-        "Await tools.search(query, namespace?) for tool_ref values; await tools.describe(tool_ref) for the schema signature; await tools.call(tool_ref, args) for the original tool's JSON output. Promise.all can run independent calls concurrently. Use built-in refs exactly as shown. Permissions and mode restrictions still apply. No writes, shell, network, MCP, recursive code mode or approval waits.",
+        "Await tools.search(query, namespace?) for tool_ref values; await tools.describe(tool_ref) for the schema signature; await tools.call(tool_ref, args) for the original tool's JSON output; when a session store is available, await tools.store.get(key), tools.store.set(key, value, desc?), or tools.store.list() to persist JSON across calls. Promise.all can run independent calls concurrently. Use built-in refs exactly as shown. Permissions and mode restrictions still apply. No writes, shell, network, MCP, recursive code mode or approval waits.",
         inlineSignatures(reads),
       ].join("\n"),
       inputSchema: { type: "object", additionalProperties: false, required: ["code"],

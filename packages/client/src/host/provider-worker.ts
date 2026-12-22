@@ -18,6 +18,24 @@ async function main(): Promise<void> {
   if (!raw) {
     throw new Error("Missing DUYA_PROVIDER_CONFIG_JSON");
   }
+  let dispatcher: { close(): Promise<void> } | undefined;
+  try {
+    const mod = await import("undici") as {
+      Agent?: new (opts: { keepAliveTimeout: number; keepAliveMaxTimeout: number; connections: number }) => { close(): Promise<void> };
+      setGlobalDispatcher?: (agent: unknown) => void;
+    };
+    if (mod.Agent && mod.setGlobalDispatcher) {
+      dispatcher = new mod.Agent({
+        keepAliveTimeout: 60_000,
+        keepAliveMaxTimeout: 300_000,
+        connections: 32,
+      });
+      mod.setGlobalDispatcher(dispatcher);
+    }
+  } catch {
+    // Fall back to Node's default fetch dispatcher when undici is unavailable.
+  }
+
   const cfg = JSON.parse(raw) as WorkerConfig;
   const runtime = cfg.dataDir ? createHostModelRuntime(cfg.dataDir) : undefined;
   const diagnosticsPath = cfg.dataDir ? path.join(cfg.dataDir, "prompt-cache-diagnostics") : undefined;
@@ -49,6 +67,7 @@ async function main(): Promise<void> {
       fs.rmSync(metaPath, { force: true });
     }
     await handle.close();
+    await dispatcher?.close().catch(() => {});
     process.exit(0);
   };
   process.on("SIGTERM", shutdown);

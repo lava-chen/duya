@@ -1,10 +1,12 @@
 import net from "node:net";
 import crypto from "node:crypto";
 import { retryProtocolOperation } from "./retry.mjs";
+import { isLeaseLostError } from "./safety.mjs";
 
 export { createResourceDiscoveryClient, createVirtualFsClient } from "./fs.mjs";
 export { classifyError, retryProtocolOperation } from "./retry.mjs";
 export { createTrapBarrier, filterGrantedTools, parkForTraps, queryUnresolvedEffects, recoverEffect } from "./mechanisms.mjs";
+export { createDeterministicIdempotencyKey, createTurnTracker, isLeaseLostError, reconcileOnBootstrap } from "./safety.mjs";
 
 /**
  * Connect to `duya-kerneld` using the 3 kernel-injected env vars:
@@ -14,6 +16,13 @@ export async function connectHarness(overrides = {}) {
   const socketPath = overrides.socketPath ?? process.env.DUYA_KERNEL_SOCKET;
   const actorId = overrides.actorId ?? process.env.DUYA_ACTOR_ID;
   const leaseToken = overrides.leaseToken ?? process.env.DUYA_LEASE_TOKEN;
+  const warmToken = process.env.DUYA_WARM_TOKEN;
+  if (socketPath && warmToken && !actorId && !leaseToken) {
+    const template = process.env.DUYA_WARM_TEMPLATE ?? "";
+    const conn = new HarnessConnection(socketPath, "");
+    await conn._connectWarmAndHello(warmToken, template);
+    return conn;
+  }
   if (!socketPath || !actorId || !leaseToken) {
     throw new Error("Missing DUYA_KERNEL_SOCKET, DUYA_ACTOR_ID, or DUYA_LEASE_TOKEN");
   }
@@ -29,6 +38,11 @@ class HarnessConnection {
     this.actorId = actorId;
     this.epoch = 0;
     this.connectionId = "";
+    this.protocolVersion = "1";
+    this.serverVersion = "";
+    this.negotiatedFeatures = [];
+    this._leaseLost = false;
+    this._leaseLostListeners = new Set();
     this._callSeq = 0;
     this._pending = new Map();
     this._deltaHandlers = new Map();
@@ -48,6 +62,10 @@ class HarnessConnection {
     return this._abortController.signal;
   }
 
+  get leaseLost() {
+    return this._leaseLost;
+  }
+
   resetAbortSignal() {
     this._abortController = new AbortController();
   }
@@ -57,7 +75,25 @@ class HarnessConnection {
     return () => this._signalListeners.delete(listener);
   }
 
-  async _connectAndHello(leaseToken) {
+  onLeaseLost(listener) {
+    this._leaseLostListeners.add(listener);
+    return () => this._leaseLostListeners.delete(listener);
+  }
+
+  _markLeaseLost(err) {
+    if (this._leaseLost) return;
+    this._leaseLost = true;
+    if (this._hbTimer) {
+      clearInterval(this._hbTimer);
+      this._hbTimer = null;
+    }
+    this._abortController.abort(err);
+    for (const listener of this._leaseLostListeners) {
+      listener(err);
+    }
+  }
+
+  async _openSocket() {
     await new Promise((resolve, reject) => {
       const sock = net.createConnection(this._socketPath, () => resolve());
       sock.once("error", reject);
@@ -73,20 +109,50 @@ class HarnessConnection {
       }
       this._pending.clear();
     });
+  }
 
+  async _helloAndStartHeartbeat(leaseToken) {
     const hello = await this._rawCall("hello", null, {
       actor_id: this.actorId,
       lease_token: leaseToken,
       protocol_version: "1",
+      supported_features: ["capability-negotiation-v1"],
     });
     this.epoch = hello.epoch;
     this.connectionId = hello.connection_id;
+    this.protocolVersion = hello.protocol_version ?? "1";
+    this.serverVersion = hello.server_version ?? "";
+    this.negotiatedFeatures = Array.isArray(hello.negotiated_features) ? hello.negotiated_features : [];
 
     const interval = Math.max(1000, hello.heartbeat_interval_ms ?? 5000);
     this._hbTimer = setInterval(() => {
-      this._call("heartbeat", {}).catch(() => {});
+      this._call("heartbeat", {}).catch((err) => {
+        if (isLeaseLostError(err)) this._markLeaseLost(err);
+      });
     }, interval);
     this._hbTimer.unref?.();
+  }
+
+  async _connectAndHello(leaseToken) {
+    await this._openSocket();
+    await this._helloAndStartHeartbeat(leaseToken);
+  }
+
+  async _connectWarmAndHello(warmToken, template) {
+    await this._openSocket();
+    const assigned = await this._rawCall("warm.ready", null, {
+      template,
+      warm_token: warmToken,
+      protocol_version: "1",
+    });
+    // Strip warm credentials once claimed so child processes cannot inherit them.
+    delete process.env.DUYA_WARM_TOKEN;
+    delete process.env.DUYA_WARM_TEMPLATE;
+    if (!assigned?.actor_id || !assigned?.lease_token) {
+      throw new Error("warm.ready reply missing actor_id or lease_token");
+    }
+    this.actorId = assigned.actor_id;
+    await this._helloAndStartHeartbeat(assigned.lease_token);
   }
 
   _onData(chunk) {
@@ -114,6 +180,7 @@ class HarnessConnection {
             err.code = frame.error?.code;
             err.retryable = frame.error?.retryable;
             err.details = frame.error?.details;
+            if (isLeaseLostError(err)) this._markLeaseLost(err);
             pending.reject(err);
           }
         }
@@ -455,7 +522,10 @@ class HarnessConnection {
   }
 
   async close() {
-    if (this._hbTimer) clearInterval(this._hbTimer);
+    if (this._hbTimer) {
+      clearInterval(this._hbTimer);
+      this._hbTimer = null;
+    }
     this._socket?.end();
   }
 }

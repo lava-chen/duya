@@ -1,0 +1,172 @@
+name: macOS native diagnostic
+on:
+  push:
+    branches: [test/desktop-cli-macos-20261222]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  native:
+    if: github.ref == 'refs/heads/test/desktop-cli-macos-20261222'
+    name: ${{ matrix.platform }}-${{ matrix.arch }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 35
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {runner: macos-15-intel, platform: darwin, arch: x64}
+          - {runner: macos-15, platform: darwin, arch: arm64}
+    env:
+      CSC_IDENTITY_AUTO_DISCOVERY: 'false'
+      QA_PLATFORM: ${{ matrix.platform }}
+      QA_ARCH: ${{ matrix.arch }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          architecture: ${{ matrix.arch }}
+          cache: npm
+      - uses: actions/setup-python@v5
+        with: {python-version: '3.11'}
+      - name: Confirm native runner
+        run: node -e 'if (process.platform !== process.env.QA_PLATFORM || process.arch !== process.env.QA_ARCH) process.exit(1)'
+      - name: Install Linux smoke-test requirements
+        if: matrix.platform == 'linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y bubblewrap xvfb xauth rpm
+      - run: npm ci --ignore-scripts
+      - name: Validate boundaries and release contracts
+        run: |
+          npm run check
+          npm run protocol:compat:check
+          node apps/desktop/scripts/check-shell.mjs
+          node --test scripts/windows-pe.test.mjs apps/desktop/scripts/check-embedded-kernel.test.mjs apps/desktop/scripts/stage-kernel-binary.test.mjs apps/desktop/scripts/verify-packaged-parity.test.mjs
+      - name: Build Desktop renderer and Electron main
+        id: desktop
+        run: |
+          node node_modules/electron/install.js
+          npm run -w @duya/desktop build
+          npm run -w @duya/desktop typecheck:source
+      - name: Build CLI and TUI
+        id: cli
+        if: '!cancelled()'
+        run: |
+          npm run -w @duya/cli build
+          node apps/cli/dist/index.js --version
+      - name: Test the protected named-pipe primitive on Windows
+        if: "!cancelled() && matrix.platform == 'win32'"
+        run: |
+          rustup toolchain install stable --profile minimal
+          case "$QA_ARCH" in
+            x64) triple=x86_64-pc-windows-msvc ;;
+            arm64) triple=aarch64-pc-windows-msvc ;;
+            *) exit 1 ;;
+          esac
+          rustup target add --toolchain stable "$triple"
+          cargo +stable test --manifest-path kernel/Cargo.toml --locked --target "$triple" -p kernel-local-ipc
+      - name: Build native Kernel from this exact commit
+        id: kernel
+        if: '!cancelled()'
+        run: |
+          rustup toolchain install stable --profile minimal
+          case "$QA_PLATFORM-$QA_ARCH" in
+            win32-x64) triple=x86_64-pc-windows-msvc ;;
+            win32-arm64) triple=aarch64-pc-windows-msvc ;;
+            *) triple= ;;
+          esac
+          if [[ -n "$triple" ]]; then
+            rustup target add --toolchain stable "$triple"
+            cargo +stable build --manifest-path kernel/Cargo.toml --locked --release --target "$triple" -p kerneld --bin duya-kerneld
+            echo "path=kernel/target/$triple/release/duya-kerneld.exe" >> "$GITHUB_OUTPUT"
+          else
+            cargo +stable build --manifest-path kernel/Cargo.toml --locked --release -p kerneld --bin duya-kerneld
+            echo "path=kernel/target/release/duya-kerneld" >> "$GITHUB_OUTPUT"
+          fi
+      - name: Exercise native local IPC framing
+        if: '!cancelled() && steps.kernel.outcome == ''success'''
+        run: cargo +stable test --manifest-path kernel/Cargo.toml --locked -p kernel-host --lib local_ingress_tests
+      - name: Package Desktop without publication
+        id: desktop_package
+        if: '!cancelled() && steps.desktop.outcome == ''success'' && steps.kernel.outcome == ''success'''
+        run: |
+          case "$QA_PLATFORM" in
+            linux) target=--linux ;;
+            darwin) target=--mac ;;
+            win32) target=--win ;;
+          esac
+          node apps/desktop/scripts/stage-kernel-binary.mjs --source "${{ steps.kernel.outputs.path }}" --platform "$QA_PLATFORM" --arch "$QA_ARCH"
+          case "$QA_PLATFORM" in
+            linux) npm run -w @duya/desktop package:built -- "$target" AppImage deb rpm "--$QA_ARCH" --publish never ;;
+            darwin) npm run -w @duya/desktop package:built -- "$target" dmg zip "--$QA_ARCH" --publish never ;;
+            win32) npm run -w @duya/desktop package:built -- "$target" nsis "--$QA_ARCH" --publish never ;;
+          esac
+      - name: Verify Desktop artifacts match the staged release payload
+        if: '!cancelled() && steps.desktop_package.outcome == ''success'''
+        id: desktop_parity
+        run: node apps/desktop/scripts/verify-packaged-parity.mjs --platform "$QA_PLATFORM" --arch "$QA_ARCH"
+      - name: Launch packaged Desktop and embedded Kernel
+        if: '!cancelled() && steps.desktop_parity.outcome == ''success'''
+        run: |
+          case "$QA_PLATFORM" in
+            linux)
+              exe=apps/desktop/release/linux-unpacked/duya
+              if [[ ! -f "$exe" ]]; then exe=apps/desktop/release/linux-arm64-unpacked/duya; fi
+              xvfb-run -a node apps/desktop/scripts/smoke-release-preflight.mjs "$exe"
+              ;;
+            darwin)
+              version=$(node -p 'require("./apps/desktop/package.json").version')
+              bash apps/desktop/scripts/check-macos-dmg.sh "apps/desktop/release/DUYA-$version-$QA_ARCH.dmg" "$QA_ARCH"
+              ;;
+            win32)
+              exe=$(find apps/desktop/release -iname 'DUYA.exe' -type f -print -quit)
+              test -n "$exe"
+              node apps/desktop/scripts/smoke-release-preflight.mjs "$exe"
+              ;;
+          esac
+      - name: Package, install and exercise CLI first turn and restart
+        if: '!cancelled() && steps.cli.outcome == ''success'' && steps.kernel.outcome == ''success'' && matrix.platform != ''win32'''
+        run: |
+          python3 apps/cli/scripts/test-installer.py -v
+          npm run -w @duya/cli package -- --kernel "${{ steps.kernel.outputs.path }}" --output "$RUNNER_TEMP/duya-cli"
+          v=$(node -p 'require("./apps/cli/package.json").version')
+          asset="duya-cli-$v-$QA_PLATFORM-$QA_ARCH.tar.gz"
+          tar -czf "$RUNNER_TEMP/$asset" -C "$RUNNER_TEMP" duya-cli
+          python3 apps/cli/scripts/check-release.py "$RUNNER_TEMP/$asset" "$asset"
+      - name: Install and verify native Windows CLI archive
+        if: "!cancelled() && steps.cli.outcome == 'success' && steps.kernel.outcome == 'success' && matrix.platform == 'win32'"
+        run: |
+          out="$RUNNER_TEMP/duya-cli"
+          npm run -w @duya/cli package -- --kernel "${{ steps.kernel.outputs.path }}" --output "$out"
+          test -f "$out/install.ps1" && test -f "$out/runtime/duya-kerneld.exe"
+          "$out/runtime/node.exe" "$out/app/cli.cjs" --version
+          v=$(node -p 'require("./apps/cli/package.json").version')
+          archive="$RUNNER_TEMP/duya-cli-$v-win-$QA_ARCH.tar.gz"
+          tar -czf "$archive" -C "$RUNNER_TEMP" duya-cli
+          pwsh -NoProfile -NonInteractive -File apps/cli/scripts/check-release-windows.ps1 -Archive "$archive" -Version "$v" -Architecture "$QA_ARCH"
+      - name: Report missing Windows release support
+        if: '!cancelled() && matrix.platform == ''win32'''
+        run: |
+          echo 'Windows production startup, native Kernel IPC, and sandbox parity are not verified. A packaged --version result is not a release pass.' | tee -a "$GITHUB_STEP_SUMMARY"
+          exit 1
+      - uses: actions/upload-artifact@v4
+        if: '!cancelled()'
+        with:
+          name: preflight-${{ matrix.platform }}-${{ matrix.arch }}
+          path: |
+            apps/desktop/release/*.AppImage
+            apps/desktop/release/*.deb
+            apps/desktop/release/*.rpm
+            apps/desktop/release/*.dmg
+            apps/desktop/release/*.zip
+            apps/desktop/release/*.exe
+            ${{ runner.temp }}/duya-cli-*.tar.gz
+          if-no-files-found: ignore
+          retention-days: 3

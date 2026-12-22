@@ -141,11 +141,13 @@ describe.skipIf(!kerneldExists)("Full Coding Agent <-> duya-kerneld <-> @duya/mc
     fs.rmSync(tmpDir, { recursive: true, force: true });
   });
 
-  it("discovers MCP tool in @duya/agent-coding, pauses on Kernel Trap, approves, and completes turn", async () => {
+  it.each(["server", "bound-app"])("discovers %s tool in Coding, pauses on Kernel Trap, approves, and completes turn", async kind => {
+    seenToolDefinitions.length = 0;
+    const bound = kind === "bound-app";
     const calledTools: Array<{ name: string; args: Record<string, unknown> }> = [];
 
     const host = await ensureLocalHost({
-      dataDir,
+      dataDir: path.join(dataDir, kind),
       sandbox: "disabled",
       durability: "normal",
       ephemeral: true,
@@ -162,6 +164,7 @@ describe.skipIf(!kerneldExists)("Full Coding Agent <-> duya-kerneld <-> @duya/mc
       mcpServers: [
         {
           id: "tracker",
+          ...(bound ? { connectorToolMode: "read-write" as const } : {}),
           origin: { kind: "plugin", pluginId: "linear", pluginVersion: "1.0.0" },
           enabled: true,
           transport: {
@@ -216,7 +219,10 @@ describe.skipIf(!kerneldExists)("Full Coding Agent <-> duya-kerneld <-> @duya/mc
       expect(host.mcp).not.toBeNull();
       expect(host.mcp?.listServers().map((s) => s.id)).toEqual(["tracker"]);
 
-      // Spawn a real @duya/agent-coding actor with `/ext/mcp/*` governed by Kernel Trap (`ask`).
+      const target = "/ext/mcp/tracker/tools/issue%2Ecreate";
+      const binding = host.mcp!.manager.getToolBinding("tracker", "issue.create");
+      if (bound) expect(binding).toMatch(/^[a-f0-9]{64}$/);
+      const resource = bound ? target + "/" + binding : target;
       const spawned = await host.sessions.createSession({
         harnessSpec: { type: "template", name: host.defaultHarnessName! },
         protocol: CODING_PROTOCOL_ID,
@@ -225,12 +231,23 @@ describe.skipIf(!kerneldExists)("Full Coding Agent <-> duya-kerneld <-> @duya/mc
         grants: [
           makeGrant("/models/*", "allow"),
           makeGrant("/fs", "allow"),
-          makeGrant("/ext/mcp/*", "ask"),
+          makeGrant(bound ? resource : "/ext/mcp/*", "ask"),
         ],
       });
 
       const session = await host.sessions.openSession(spawned.actor_id);
       try {
+        if (bound) {
+          for (const enabled of [false, true]) {
+            const before = session.store.getSnapshot().entries.length;
+            await session.send({ kind: "coding_set_mcp_access", server: "tracker", enabled });
+            const entry = await waitFor(() => session.store.getSnapshot().entries.slice(before)
+              .find(item => item.kind === "coding.permission_state"), "session app policy");
+            const data = entry.data as { state: { sessionRules: Array<{ action: string; matcher: { server?: string } }> } };
+            expect(data.state.sessionRules.some(rule => rule.action === "deny" && rule.matcher.server === "tracker")).toBe(!enabled);
+          }
+          expect(seenToolDefinitions).toHaveLength(0);
+        }
         await session.send({ text: "Create an issue for login bug" });
 
         // 1. Wait for Kernel Trap to be raised on `/ext/mcp/tracker/tools/issue%2Ecreate`.
@@ -238,7 +255,7 @@ describe.skipIf(!kerneldExists)("Full Coding Agent <-> duya-kerneld <-> @duya/mc
           () => session.store.getSnapshot().pendingTraps[0],
           "MCP Trap raised",
         );
-        expect(trap.resource).toBe("/ext/mcp/tracker/tools/issue%2Ecreate");
+        expect(trap.resource).toBe(resource);
         expect(trap.action).toBe("call");
         expect(seenToolDefinitions).toHaveLength(2);
         expect(seenToolDefinitions[0]).toContain("call_capability");

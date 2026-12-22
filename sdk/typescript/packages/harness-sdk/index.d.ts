@@ -237,9 +237,14 @@ export interface HarnessConnection {
   readonly actorId: string;
   readonly epoch: number;
   readonly connectionId: string;
+  readonly protocolVersion: string;
+  readonly serverVersion: string;
+  readonly negotiatedFeatures: readonly string[];
+  readonly leaseLost: boolean;
   readonly abortSignal: AbortSignal;
   resetAbortSignal(): void;
   onSignal(listener: (frame: SignalPushFrame) => void): () => void;
+  onLeaseLost(listener: (err: HarnessError) => void): () => void;
   bootstrap(): Promise<BootstrapReply>;
   listResources(prefix?: string): Promise<ResourceDescriptor[]>;
   receive(options?: { timeoutMs?: number }): Promise<ChannelMessage | null>;
@@ -381,3 +386,12 @@ export function filterGrantedTools<T extends ToolCapabilityDeclaration>(
   grants: readonly CapabilityGrant[],
   nowMs?: number,
 ): T[];
+
+export {
+  createDeterministicIdempotencyKey,
+  createTurnTracker,
+  isLeaseLostError,
+  reconcileOnBootstrap,
+  type ReconcileBootstrapResult,
+  type TurnTracker,
+} from "./safety.js";

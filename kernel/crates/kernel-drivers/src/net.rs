@@ -13,6 +13,7 @@ use std::time::Duration;
 use base64::{Engine as _, engine::general_purpose::STANDARD as BASE64};
 use futures_util::StreamExt;
 use reqwest::Method;
+use reqwest::header::{HeaderMap, HeaderName, HeaderValue};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use url::Url;
@@ -21,6 +22,7 @@ use duya_protocol::{
     FileEncoding, JsonValue, KernelError, KernelErrorCode, ResourceDescriptor, UsageTotals,
 };
 
+use crate::egress::secret_guard::headers_support_secret_substitution;
 use crate::egress::{EgressPolicy, audit_denied};
 pub use crate::egress::is_blocked_ssrf_ip;
 use crate::secrets::SecretStore;
@@ -112,7 +114,7 @@ impl NetDriver {
                 format!("invalid outbound HTTP URL: {e}"),
             )
         })?;
-        let policy = EgressPolicy::structured(ctx.effective_policy.as_ref(), ctx.allow_private_ips);
+        let policy = EgressPolicy::structured(ctx.effective_policy.as_deref(), ctx.allow_private_ips);
         let addrs = policy.resolve(&parsed_url).await.inspect_err(|error| {
             if error.code == KernelErrorCode::CapabilityDenied {
                 audit_denied(&ctx.actor_id, &ctx.call_id, parsed_url.host_str().unwrap_or_default(), &error.message);
@@ -138,6 +140,39 @@ impl NetDriver {
             .build()
             .map_err(|e| KernelError::new(KernelErrorCode::DriverError, e.to_string()))?;
         let mut builder = client.request(method, parsed_url.clone());
+
+        // Fail closed before resolving or sending secrets if any header transforms
+        // the wire representation or binds the request to a pre-computed digest.
+        let has_header_secret_refs = req.headers.values().any(|raw_v| {
+            let mut names = Vec::new();
+            collect_secret_names(raw_v, &mut names);
+            !names.is_empty()
+        });
+        let has_body_secret_refs = req.body.as_deref().is_some_and(|raw_body| {
+            let mut names = Vec::new();
+            collect_secret_names(raw_body, &mut names);
+            !names.is_empty()
+        });
+        if has_header_secret_refs || has_body_secret_refs {
+            let mut header_map = HeaderMap::with_capacity(req.headers.len());
+            for (k, v) in &req.headers {
+                let name = HeaderName::from_bytes(k.as_bytes()).map_err(|e| {
+                    KernelError::new(
+                        KernelErrorCode::InvalidArgument,
+                        format!("invalid HTTP header name: {e}"),
+                    )
+                })?;
+                let value = HeaderValue::from_str(v).map_err(|e| {
+                    KernelError::new(
+                        KernelErrorCode::InvalidArgument,
+                        format!("invalid HTTP header value for {name}: {e}"),
+                    )
+                })?;
+                header_map.append(name, value);
+            }
+            headers_support_secret_substitution(&header_map)
+                .map_err(|e| KernelError::new(KernelErrorCode::InvalidArgument, e.to_string()))?;
+        }
 
         // Resolve out-of-band `secret://<name>` references in headers with anti-exfiltration domain binding.
         for (k, raw_v) in &req.headers {
@@ -379,11 +414,11 @@ mod tests {
         ] {
             binding.overrides.network = network;
             binding.overrides.network_hosts = hosts;
-            bound.effective_policy = Some(kernel_environment::compile_effective_policy(
+            bound.effective_policy = Some(Arc::new(kernel_environment::compile_effective_policy(
                 &binding,
                 None,
                 &kernel_environment::CompileOptions::default(),
-            ).unwrap());
+            ).unwrap()));
             let denied = driver.invoke(
                 "http",
                 json!({"method": "GET", "url": format!("http://127.0.0.1:{}/allowed/v1", addr.port())}),
@@ -393,7 +428,7 @@ mod tests {
         }
 
         // Even a malformed or legacy compiled Proxy policy with no hosts must fail closed.
-        let mut missing_hosts = bound.effective_policy.unwrap();
+        let mut missing_hosts = (*bound.effective_policy.unwrap()).clone();
         missing_hosts.policy.network = duya_protocol::NetworkAccess::Proxy;
         missing_hosts.network_hosts = None;
         assert_eq!(
@@ -417,5 +452,94 @@ mod tests {
             .await
             .unwrap_err();
         assert_eq!(exfil.code, KernelErrorCode::CapabilityDenied);
+    }
+
+    #[tokio::test]
+    async fn secret_substitution_rejects_integrity_and_encoding_headers() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+
+        tokio::spawn(async move {
+            while let Ok((mut sock, _)) = listener.accept().await {
+                let mut buf = [0u8; 2048];
+                let n = sock.read(&mut buf).await.unwrap_or(0);
+                let req_str = String::from_utf8_lossy(&buf[..n]).to_string();
+                let body = format!("echo:{req_str}");
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    body.len(),
+                    body
+                );
+                let _ = sock.write_all(resp.as_bytes()).await;
+            }
+        });
+
+        let secrets = Arc::new(SecretStore::new());
+        secrets.set(
+            "api_key".into(),
+            "sk-live-secret".into(),
+            vec![format!("http://127.0.0.1:{}/allowed*", addr.port())],
+        );
+        let driver = NetDriver::new(secrets);
+        let ctx = DispatchContext {
+            actor_id: "a1".into(),
+            call_id: "c1".into(),
+            mounts: vec![],
+            stream: false,
+            side_effect: false,
+            timeout_ms: Some(5000),
+            cancel: CancellationToken::new(),
+            delta_tx: None,
+            allow_private_ips: true,
+            max_response_bytes: None,
+            process_env_allowlist: None,
+            environment: None,
+            effective_policy: None,
+        };
+        let url = format!("http://127.0.0.1:{}/allowed/v1", addr.port());
+
+        for (header_name, header_val) in [
+            ("Content-MD5", "Q2hlY2sgSW50ZWdyaXR5IQ=="),
+            ("Content-Encoding", "gzip"),
+        ] {
+            let err = driver
+                .invoke(
+                    "http",
+                    json!({
+                        "method": "POST",
+                        "url": url,
+                        "headers": {
+                            "Authorization": "Bearer {{secret://api_key}}",
+                            header_name: header_val
+                        },
+                        "body": "payload"
+                    }),
+                    &ctx,
+                )
+                .await
+                .unwrap_err();
+            assert_eq!(err.code, KernelErrorCode::InvalidArgument, "expected InvalidArgument for {header_name}: {header_val}");
+        }
+
+        // Normal Authorization substitution without integrity/encoding headers succeeds.
+        let ok = driver
+            .invoke(
+                "http",
+                json!({
+                    "method": "GET",
+                    "url": url,
+                    "headers": { "Authorization": "Bearer {{secret://api_key}}" }
+                }),
+                &ctx,
+            )
+            .await
+            .unwrap();
+        assert_eq!(ok.output["status"], 200);
+        assert!(
+            ok.output["body"]
+                .as_str()
+                .unwrap()
+                .contains("Bearer sk-live-secret")
+        );
     }
 }

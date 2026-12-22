@@ -1,5 +1,15 @@
 import { NotebookSettings, shouldRestoreLastNote } from "./notebook-settings.js";
 import { inlineRewritesField, isInlineCard, isInlineRewrite, showInlineRewrites } from "./inline-rewrites.js";
+import {
+  acceptAiEdit,
+  aiEditExtension,
+  closeAiEdit,
+  getAiEditSession,
+  openAiEdit,
+  setAiEditNotice,
+  setAiEditReview,
+  startAiEditLoading,
+} from "./ai-edit-widget.js";
 import { notebookAuthoringControls, refreshAuthoringControls } from "./authoring-controls.js";
 import { notebookParagraphKeys, writingBlockAt } from "./writing-blocks.js";
 import { moveReviewCheckpoints, reviewChange } from "./review-checkpoint.js";
@@ -26,7 +36,7 @@ import {
   type GardenerTrackStatus,
   type NotebookSessionProjection,
 } from "../presentation.js";
-import type { AuditMode, MarginSuggestion, NeuralAuditEvent, NotebookNote, WritingMemory } from "../protocol.js";
+import type { AuditMode, MarginSuggestion, NeuralAuditEvent, NotebookNote, SelectionEditEvent, WritingMemory } from "../protocol.js";
 import { resolveNotebookAiModels, useNotebookAiSettings } from "./model-selection.js";
 import { notebookModelGrants, type NotebookModelSelection } from "../engine/notebook-model.js";
 import { FAST_AUDIT_TIMEOUT_MS, FAST_DEBOUNCE_MS, SLOW_AUDIT_TIMEOUT_MS, canReviewWholeNote } from "../engine/review-policy.js";
@@ -181,7 +191,10 @@ export function NotebookView({ host }: { host: HostContext }) {
   const editorContainerRef = useRef<HTMLDivElement | null>(null);
   const viewRef = useRef<EditorView | null>(null);
   const themeLocaleCompartment = useRef(new Compartment());
-  const selectionAiRef = useRef<(mode: "polish" | "tighten", from: number, to: number) => void>(() => {});
+  const selectionAiRef = useRef<(mode: "polish" | "tighten" | "proofread" | "clarify", from: number, to: number) => void>(() => {});
+  const selectionEditSubmitRef = useRef<(from: number, to: number, selectedText: string, instruction: string) => void>(() => {});
+  const selectionEditCancelRef = useRef<(requestId: string) => void>(() => {});
+  const pendingSelectionEditRef = useRef<{ event: SelectionEditEvent; timeout: ReturnType<typeof setTimeout> } | null>(null);
   const hoverHideTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const revHistoryRef = useRef<RevisionRecord[]>([]);
   const pendingAudits = useRef(new Map<NeuralAuditEvent["tier"], { event: NeuralAuditEvent; timeout: ReturnType<typeof setTimeout> }>());
@@ -272,6 +285,13 @@ export function NotebookView({ host }: { host: HostContext }) {
     }
     if (!tier || tier === "slow") setDraftingDirective(false);
     setTrackStatus(pendingAudits.current.has("slow") ? "slow_track" : pendingAudits.current.has("fast") ? "fast_track" : "idle");
+    if (!tier && pendingSelectionEditRef.current) {
+      const pending = pendingSelectionEditRef.current;
+      clearTimeout(pending.timeout);
+      pendingSelectionEditRef.current = null;
+      void handleRef.current?.send({ type: "editor.cancel_selection_edit", request_id: pending.event.request_id }).catch(() => {});
+      if (viewRef.current) closeAiEdit(viewRef.current, false);
+    }
     if (tier === "fast") flushFastQueue.current();
   }, []);
 
@@ -362,7 +382,39 @@ export function NotebookView({ host }: { host: HostContext }) {
       close = () => handle.close();
       setModelState("ready");
       unsubscribe = handle.store.subscribe(() => {
-        for (const result of handle.store.getSnapshot().auditResults) {
+        const snapshot = handle.store.getSnapshot();
+        for (const result of snapshot.selectionEditResults ?? []) {
+          const pending = pendingSelectionEditRef.current;
+          if (!pending || pending.event.request_id !== result.request_id) continue;
+          clearTimeout(pending.timeout);
+          pendingSelectionEditRef.current = null;
+          const view = viewRef.current;
+          if (!view || pending.event.doc_id !== noteId) continue;
+          if (result.unavailable || result.error || result.replacement === undefined) {
+            if (result.unavailable) setModelState("unavailable");
+            setAiEditNotice(
+              view,
+              result.request_id,
+              result.error || (zh ? "AI 编辑暂时不可用，请重试。" : "AI edit is temporarily unavailable. Please try again."),
+              true,
+            );
+          } else if (result.replacement === pending.event.selected_text) {
+            setAiEditNotice(
+              view,
+              result.request_id,
+              result.summary || (zh ? "选中内容无需修改。" : "No changes needed."),
+              false,
+            );
+          } else {
+            setAiEditReview(
+              view,
+              result.request_id,
+              result.replacement,
+              result.summary || (zh ? "已完成 AI 编辑。" : "AI edit ready."),
+            );
+          }
+        }
+        for (const result of snapshot.auditResults) {
           const entry = [...pendingAudits.current.values()].find(item => item.event.request_id === result.request_id);
           if (!entry) continue;
           const { event, timeout } = entry;
@@ -660,10 +712,19 @@ export function NotebookView({ host }: { host: HostContext }) {
         livePreviewPlugin,
         themeLocaleCompartment.current.of([
           richLivePreview(host.theme, zh, href => resolveLinkRef.current(href)),
+          aiEditExtension({
+            zh,
+            onSubmit: (from, to, selectedText, instruction) => selectionEditSubmitRef.current(from, to, selectedText, instruction),
+            onCancelLoading: requestId => selectionEditCancelRef.current(requestId),
+          }),
           notebookAuthoringControls(zh, {
             ai: {
               ready: () => modelStateRef.current === "ready" && Boolean(handleRef.current),
               run: (mode, from, to) => selectionAiRef.current(mode, from, to),
+              openEdit: (from, to) => {
+                const current = viewRef.current;
+                if (current) openAiEdit(current, from, to);
+              },
             },
           }),
         ]),
@@ -745,10 +806,19 @@ export function NotebookView({ host }: { host: HostContext }) {
     view.dispatch({
       effects: themeLocaleCompartment.current.reconfigure([
         richLivePreview(host.theme, zh, href => resolveLinkRef.current(href)),
+        aiEditExtension({
+          zh,
+          onSubmit: (from, to, selectedText, instruction) => selectionEditSubmitRef.current(from, to, selectedText, instruction),
+          onCancelLoading: requestId => selectionEditCancelRef.current(requestId),
+        }),
         notebookAuthoringControls(zh, {
           ai: {
             ready: () => modelStateRef.current === "ready" && Boolean(handleRef.current),
             run: (mode, from, to) => selectionAiRef.current(mode, from, to),
+            openEdit: (from, to) => {
+              const current = viewRef.current;
+              if (current) openAiEdit(current, from, to);
+            },
           },
         }),
       ]),
@@ -1487,11 +1557,81 @@ export function NotebookView({ host }: { host: HostContext }) {
     const lastLine = block?.lastLine ?? view.state.doc.lineAt(to).number;
     const blockFrom = block?.from ?? view.state.doc.line(firstLine).from;
     const blockTo = block?.to ?? view.state.doc.line(lastLine).to;
-    if (from < blockFrom || to > blockTo || from >= to) return;
+    if (from < blockFrom || to > blockTo || from >= to) {
+      const instructions: Record<typeof mode, string> = {
+        polish: zh ? "润色并提升选中内容的表达质量，保持原意与格式结构。" : "Polish the selected text while preserving meaning and structure.",
+        proofread: zh ? "校对选中内容中的错别字、语法与格式问题，仅做必要修正。" : "Proofread the selected text for typos, grammar, and formatting.",
+        tighten: zh ? "精简选中内容，去除冗余表达，保留所有关键事实与术语。" : "Tighten the selected text by removing redundancy while keeping facts and terms.",
+        clarify: zh ? "让选中内容的表述更清晰易懂，不增加未经证实的信息。" : "Clarify the selected text without inventing facts.",
+      };
+      selectionEditSubmitRef.current(from, to, view.state.sliceDoc(from, to), instructions[mode]);
+      return;
+    }
     requestAudit("fast", noteId, firstLine, lastLine, {
       mode,
       selection: { from: from - blockFrom, to: to - blockFrom },
     });
+  };
+
+  selectionEditCancelRef.current = requestId => {
+    const pending = pendingSelectionEditRef.current;
+    if (pending?.event.request_id === requestId) {
+      clearTimeout(pending.timeout);
+      pendingSelectionEditRef.current = null;
+    }
+    void handleRef.current?.send({ type: "editor.cancel_selection_edit", request_id: requestId }).catch(() => {});
+  };
+
+  selectionEditSubmitRef.current = (from, to, selectedText, instruction) => {
+    const view = viewRef.current;
+    const handle = handleRef.current;
+    if (!view || !handle || !noteId || !crypto.randomUUID || view.composing || view.compositionStarted) return;
+    if (selectedText.length > 16_000) {
+      const dummyId = crypto.randomUUID();
+      startAiEditLoading(view, from, to, selectedText, instruction, dummyId);
+      setAiEditNotice(view, dummyId, zh ? "选中内容过长，请缩小范围后再试。" : "Selection is too long. Select a smaller section.", true);
+      return;
+    }
+    if (pendingSelectionEditRef.current) {
+      clearTimeout(pendingSelectionEditRef.current.timeout);
+      void handle.send({ type: "editor.cancel_selection_edit", request_id: pendingSelectionEditRef.current.event.request_id }).catch(() => {});
+      pendingSelectionEditRef.current = null;
+    }
+    const requestId = crypto.randomUUID();
+    const docText = view.state.doc.toString();
+    const contextBefore = docText.slice(Math.max(0, from - 1500), from);
+    const contextAfter = docText.slice(to, Math.min(docText.length, to + 1500));
+    const event: SelectionEditEvent = {
+      type: "editor.selection_edit",
+      request_id: requestId,
+      ...(activeModelRoutes.current && { model_profile: activeModelRoutes.current.slow }),
+      doc_id: noteId,
+      rev: revision.current,
+      title: noteTitle.current.slice(0, 240),
+      selected_text: selectedText,
+      instruction,
+      ...(contextBefore && { context_before: contextBefore }),
+      ...(contextAfter && { context_after: contextAfter }),
+      protected_terms: memoryRef.current.protected_terms.filter(term => term.length <= 160 && selectedText.includes(term)).slice(-120),
+    };
+    const fail = () => {
+      if (pendingSelectionEditRef.current?.event !== event) return;
+      clearTimeout(pendingSelectionEditRef.current.timeout);
+      pendingSelectionEditRef.current = null;
+      void handle.send({ type: "editor.cancel_selection_edit", request_id: requestId }).catch(() => {});
+      const currentView = viewRef.current;
+      if (currentView) {
+        setAiEditNotice(
+          currentView,
+          requestId,
+          zh ? "AI 编辑请求失败或超时，请重试。" : "AI edit failed or timed out. Please try again.",
+          true,
+        );
+      }
+    };
+    startAiEditLoading(view, from, to, selectedText, instruction, requestId);
+    pendingSelectionEditRef.current = { event, timeout: setTimeout(fail, SLOW_AUDIT_TIMEOUT_MS) };
+    void handle.send(event as unknown as JsonValue).catch(fail);
   };
 
   const polishCurrentParagraph = () => {
@@ -1830,6 +1970,11 @@ export function NotebookView({ host }: { host: HostContext }) {
         if (!event.nativeEvent.isComposing && event.altKey && !event.ctrlKey && !event.metaKey && !event.shiftKey && event.key === "Enter") {
           const view = viewRef.current;
           if (view && !reading && modelEnabled) {
+            if (getAiEditSession(view.state)?.phase === "review") {
+              event.preventDefault();
+              acceptAiEdit(view);
+              return;
+            }
             const candidates = marginSuggestions.filter(item =>
               item.doc_id === noteId && item.base_rev === revision.current && isInlineCard(item));
             if (candidates.length) {

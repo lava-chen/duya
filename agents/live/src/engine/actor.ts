@@ -8,17 +8,21 @@ import type {
   JsonValue,
 } from "@duya-ai/protocol";
 import {
+  DisplaySwitchResultSchema,
   MotorExecutionResultSchema,
   SessionLeaseViewSchema,
   WorldStateSnapshotSchema,
+  type ActionNackEvent,
   type ExecutionFence,
   type FrameDeltaEvent,
   type HudUpdateArgs,
   type PreemptionEvent,
   type SessionLeaseView,
   type SessionScope,
+  type UiTreeDiff,
   type WorldStateSnapshot,
 } from "../protocol/index.js";
+import { UiTreeState } from "../execution/ui-tree-state.js";
 import { AudioCaptureController } from "./audio/index.js";
 import { DataChannelClient } from "./data-channel-client.js";
 import {
@@ -219,6 +223,8 @@ export interface LiveSessionCoordinatorOptions {
     sessionId: string;
     streamToken: string;
     onFrameDelta: (delta: FrameDeltaEvent) => void;
+    onUiTreeDelta?: (diff: UiTreeDiff) => void;
+    onActionNack?: (event: ActionNackEvent) => void;
     onPreemption: (event: PreemptionEvent) => void;
   }) => DataChannelClient;
   readonly telemetry?: LiveTelemetryLogger;
@@ -255,6 +261,8 @@ export class LiveSessionCoordinator {
   private dataChannel: DataChannelClient | null = null;
   private lease: SessionLeaseView | null = null;
   private latestSnapshot: WorldStateSnapshot | undefined;
+  private uiTreeState = new UiTreeState();
+  private displayGen = 1;
   private inkBuffer = "";
   private active = false;
   private ready = false;
@@ -283,6 +291,14 @@ export class LiveSessionCoordinator {
 
   get currentGoalVersion(): number {
     return this.toolQueue.goalVersion;
+  }
+
+  get currentDisplayGen(): number {
+    return this.displayGen;
+  }
+
+  get currentUiTreeState(): UiTreeState {
+    return this.uiTreeState;
   }
 
   async start(): Promise<void> {
@@ -368,6 +384,7 @@ export class LiveSessionCoordinator {
           return;
         }
         this.lease = lease;
+        this.displayGen = lease.display_gen;
       }
 
       if (lease?.perception_socket_path) {
@@ -377,6 +394,9 @@ export class LiveSessionCoordinator {
           streamToken: lease.stream_token,
           onFrameDelta: (delta: FrameDeltaEvent) => {
             if (!current() || !this.active) return;
+            if (delta.display_gen !== undefined) {
+              this.displayGen = delta.display_gen;
+            }
             this.telemetry.record({
               event: "frame_delta",
               session_id: this.lease?.session_id,
@@ -385,7 +405,7 @@ export class LiveSessionCoordinator {
             this.latestSnapshot = {
               frame_seq: delta.frame_seq,
               captured_at_us: delta.captured_at_us,
-              ui_epoch: 0,
+              ui_epoch: this.uiTreeState.epoch,
               displays: [
                 {
                   display_id: delta.geometry?.display_id ?? "primary",
@@ -398,18 +418,56 @@ export class LiveSessionCoordinator {
               ],
               capabilities: {
                 can_capture_screen: true,
-                can_read_ui_tree: false,
+                can_read_ui_tree: this.uiTreeState.nodes.length > 0,
                 can_read_global_cursor: Boolean(delta.cursor_logical_xy),
                 can_monitor_physical_input: true,
                 can_position_overlay: true,
                 coordinate_space: "stream_relative",
               },
-              active_app_id: delta.active_app_id,
+              active_app_id: delta.active_app_id ?? this.uiTreeState.appId,
+              active_window_title: this.uiTreeState.windowTitle,
               cursor_logical_xy: delta.cursor_logical_xy,
               frame_diff_hash: 0,
-              elements: [],
+              elements: [...this.uiTreeState.nodes],
+              display_gen: this.displayGen,
+              ...(delta.stitch_layout ? { stitch_layout: delta.stitch_layout } : {}),
             };
             this.realtime?.sendVideoFrame(delta.jpeg_base64);
+          },
+          onUiTreeDelta: (diff: UiTreeDiff) => {
+            if (!current() || !this.active) return;
+            const applied = this.uiTreeState.applyDiff(diff);
+            if (!applied) {
+              this.telemetry.record({
+                event: "ui_tree_resync_required",
+                session_id: this.lease?.session_id,
+                detail: `base=${diff.base_ui_epoch},local=${this.uiTreeState.epoch}`,
+              });
+              return;
+            }
+            if (this.latestSnapshot) {
+              this.latestSnapshot = {
+                ...this.latestSnapshot,
+                ui_epoch: this.uiTreeState.epoch,
+                active_app_id: this.uiTreeState.appId ?? this.latestSnapshot.active_app_id,
+                active_window_title:
+                  this.uiTreeState.windowTitle ?? this.latestSnapshot.active_window_title,
+                capabilities: {
+                  ...this.latestSnapshot.capabilities,
+                  can_read_ui_tree: true,
+                },
+                elements: [...this.uiTreeState.nodes],
+              };
+            }
+          },
+          onActionNack: (ev: ActionNackEvent) => {
+            if (!current() || !this.active) return;
+            this.telemetry.record({
+              event: "action_nack",
+              session_id: ev.session_id,
+              detail: `${ev.reason} (abort_gen=${ev.abort_gen}, display_gen=${ev.display_gen}, discarded=${ev.discarded_stream_ids.length})`,
+            });
+            void this.requestControlStop(`nack:${ev.reason}`);
           },
           onPreemption: (ev: PreemptionEvent) => {
             if (!current() || !this.active) return;
@@ -470,6 +528,11 @@ export class LiveSessionCoordinator {
     const fence: ExecutionFence = {
       session_id: lease.session_id,
       expected_control_gen: lease.control_gen,
+      expected_display_gen: this.displayGen,
+      ...(this.latestSnapshot
+        ? { source_frame_captured_at_us: Math.round(this.latestSnapshot.captured_at_us) }
+        : {}),
+      model_dispatched_at_us: Date.now() * 1000,
       advisory_goal_version: goalVersion,
     };
 
@@ -511,7 +574,25 @@ export class LiveSessionCoordinator {
           t_kernel_ipc_ms: Date.now() - t0,
         });
 
+        if (mapped.resource === "/ext/desktop/display" && mapped.action === "switch") {
+          const parsedSwitch = DisplaySwitchResultSchema.safeParse(reply.output);
+          if (parsedSwitch.success) {
+            this.displayGen = parsedSwitch.data.display_gen;
+          }
+        }
+
         const parsedMotor = MotorExecutionResultSchema.safeParse(reply.output);
+        if (parsedMotor.success && parsedMotor.data.telemetry) {
+          const timing = parsedMotor.data.telemetry;
+          this.telemetry.record({
+            event: "motor_timing_breakdown",
+            session_id: lease.session_id,
+            goal_version: goalVersion,
+            t_capture_us: timing.source_frame_captured_at_us,
+            t_eis_emit_ms: timing.input_emit_us / 1000,
+            detail: `total_us=${timing.total_us},fence_us=${timing.fence_check_us},safety_us=${timing.safety_eval_us},motion_us=${timing.motion_plan_us},emit_us=${timing.input_emit_us},verify_us=${timing.predicate_verify_us}`,
+          });
+        }
         if (
           parsedMotor.success &&
           parsedMotor.data.outcome === "escalate_sensitive_required"
@@ -523,6 +604,26 @@ export class LiveSessionCoordinator {
               response: {
                 status: "escalated_sensitive",
                 reason: parsedMotor.data.reason ?? "Requires desktop_sensitive_action",
+              },
+              scheduling: "INTERRUPT",
+            },
+          ]);
+          return;
+        }
+        if (
+          parsedMotor.success &&
+          parsedMotor.data.outcome === "stale_display_fence"
+        ) {
+          this.realtime?.sendToolResponse([
+            {
+              id: call.id,
+              name: call.name,
+              response: {
+                ok: false,
+                status: "stale_display_fence",
+                reason:
+                  parsedMotor.data.reason ??
+                  "Display geometry or active monitor changed. Re-observe the current frame before issuing coordinates; do not retry stale coordinates.",
               },
               scheduling: "INTERRUPT",
             },
@@ -689,6 +790,8 @@ export class LiveSessionCoordinator {
     this.dataChannel = null;
     this.realtime = null;
     this.latestSnapshot = undefined;
+    this.uiTreeState = new UiTreeState();
+    this.displayGen = 1;
     await Promise.allSettled([
       lease && this.releaseLease(lease),
       this.audio?.stop(),

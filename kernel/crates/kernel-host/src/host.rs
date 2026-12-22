@@ -1,18 +1,18 @@
 //! Core Tokio runtime orchestration for `duya-kerneld`:
 //! scheduler, process supervisor, fast-path Resource Gateway, and API handlers.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::path::PathBuf;
 use std::process::Stdio;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicI64, AtomicU64, Ordering};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use dashmap::DashMap;
+use dashmap::{DashMap, DashSet};
 use serde_json::json;
 use tokio::io::{AsyncBufReadExt, BufReader};
 use tokio::process::Command;
-use tokio::sync::{Notify, RwLock, mpsc};
+use tokio::sync::{Notify, RwLock, mpsc, oneshot};
 use tokio_util::sync::CancellationToken;
 use tracing::{debug, info, warn};
 use ulid::Ulid;
@@ -29,8 +29,8 @@ use kernel_core::{
 use kernel_drivers::{DispatchContext, DriverDispatcher, ReverseInvokeFn};
 use kernel_env_local::LocalEnvironmentProvider;
 use kernel_environment::{
-    CompileOptions, EnvironmentProvider, EnvironmentRegistry, attenuate_child_binding,
-    compile_effective_policy, validate_binding, visible_workspace,
+    CompileOptions, EffectivePolicy, EnvironmentProvider, EnvironmentRegistry,
+    attenuate_child_binding, compile_effective_policy, validate_binding, visible_workspace,
 };
 
 use duya_protocol::{
@@ -38,19 +38,19 @@ use duya_protocol::{
     BootstrapReply, CallId, CapabilityGrant, CancelAlarmRequest, CancelTrapsReply,
     CancelTrapsRequest, ChildActorInfo, ClientControlSignal, ClientForkActorRequest,
     ClientRewindActorRequest, ClientSendChannelRequest, ClientSignalActorRequest,
-    ClientSpawnActorRequest, CommitReply, CommitRequest, ConnectionId,
+    ClientSpawnActorRequest, CommitReply, CommitRequest, ConnectionId, ContractSlotBindingRecord,
     DEFAULT_HEARTBEAT_INTERVAL_MS, DEFAULT_LEASE_TTL_MS, DEFAULT_MAX_CONSECUTIVE_FAILURES,
     EffectIntentRecord, EmitRequest, GrantId, GrantPolicy, GrantSpec, HarnessSpec, HeartbeatReply,
     HelloReply, HelloRequest, InvokeEffectStatus, InvokeReply, InvokeRequest, JournalEvent,
-    JournalSeq, JsonValue, KernelError, KernelErrorCode, KernelHealthReply, LeaseEpoch,
-    ListAlarmsReply, MountMode, OnTrapMode, OutOfBandSignal, PROTOCOL_VERSION, ParkReply,
-    ParkRequest, PushEvent, RegisterProviderRequest, ResolveEffectRequest, ResolveTrapReply,
-    ResolveTrapRequest, ResourceDescriptor, ScheduleAlarmRequest, SendChannelReply,
-    SenderIdentity, SenderKind, SetSecretRequest, SyscallCancelActorReply,
-    SyscallCancelActorRequest, SyscallCapabilitiesReply, SyscallListActorsReply,
-    SyscallListActorsRequest, SyscallSendRequest, SyscallSpawnReply, SyscallSpawnRequest,
-    SyscallWaitActorsReply, SyscallWaitActorsRequest, TimestampMs, TrapDecision, UsageTotals,
-    VisibleMount, WireFrame,
+    JournalSeq, JsonValue, KernelError, KernelErrorCode, KernelHealthReply,
+    KERNEL_PROTOCOL_FEATURES, LeaseEpoch, ListAlarmsReply, MountMode, OnTrapMode,
+    OutOfBandSignal, PROTOCOL_VERSION, ParkReply, ParkRequest, PushEvent,
+    RegisterProviderRequest, ResolveEffectRequest, ResolveTrapReply, ResolveTrapRequest,
+    ResourceDescriptor, ScheduleAlarmRequest, SendChannelReply, SenderIdentity, SenderKind,
+    SetSecretRequest, SyscallCancelActorReply, SyscallCancelActorRequest, SyscallCapabilitiesReply,
+    SyscallListActorsReply, SyscallListActorsRequest, SyscallSendRequest, SyscallSpawnReply,
+    SyscallSpawnRequest, SyscallWaitActorsReply, SyscallWaitActorsRequest, TimestampMs,
+    TrapDecision, UsageTotals, VisibleMount, WireFrame, is_supported_protocol_version,
 };
 
 use crate::state::{ActiveActorHandle, HarnessTemplateRegistry, WatchBroadcaster};
@@ -84,6 +84,67 @@ impl KernelHostConfig {
     }
 }
 
+const WARM_POOL_MAX_READY_PER_TEMPLATE: usize = 1;
+const WARM_POOL_READY_TTL: Duration = Duration::from_secs(600);
+
+const KERNEL_CAPABILITIES: &[&str] = &[
+    "process-jobs-v1",
+    "connection-scoped-providers-v1",
+    "environment-first-v1",
+    "grant-policy-update-v1",
+    "network-policy-v1",
+    "workspace-review-v1",
+    "attachments-v1",
+    "remote-environment-v1",
+    "harness-sandbox-v1",
+    "actor-rewind-v1",
+    "capability-negotiation-v1",
+    "sandbox-status-v1",
+];
+
+fn negotiate_features(requested: &[String]) -> Vec<String> {
+    if requested.is_empty() {
+        return Vec::new();
+    }
+    let mut negotiated = Vec::new();
+    for feat in requested {
+        let supported = KERNEL_PROTOCOL_FEATURES.contains(&feat.as_str())
+            || KERNEL_CAPABILITIES.contains(&feat.as_str());
+        if supported && !negotiated.contains(feat) {
+            negotiated.push(feat.clone());
+        }
+    }
+    negotiated
+}
+
+type AssignedActorSlot = Arc<tokio::sync::Mutex<Option<(ActorId, LeaseEpoch)>>>;
+
+struct WarmPending {
+    template_name: String,
+    pid: u32,
+    stop_token: CancellationToken,
+    assigned_actor: AssignedActorSlot,
+}
+
+struct WarmReadyWorker {
+    assign_tx: oneshot::Sender<(ActorId, String)>,
+    pid: u32,
+    stop_token: CancellationToken,
+    ready_at: Instant,
+    assigned_actor: AssignedActorSlot,
+}
+
+fn is_warm_pool_opted_in(spec: &HarnessSpec) -> bool {
+    if std::env::var("DUYA_WARM_HARNESS_POOL").ok().as_deref() == Some("0") {
+        return false;
+    }
+    matches!(
+        spec,
+        HarnessSpec::Command { env, .. }
+            if env.get("DUYA_HARNESS_WARM_POOL").map(String::as_str) == Some("1")
+    )
+}
+
 pub struct KernelHost {
     pub config: KernelHostConfig,
     pub storage: Arc<dyn KernelStorage>,
@@ -97,6 +158,10 @@ pub struct KernelHost {
     finished_process_logs: FinishedJobLogs,
     terminating: DashMap<ActorId, Arc<ActiveActorHandle>>,
     pub templates: HarnessTemplateRegistry,
+    warm_pending: DashMap<String, WarmPending>,
+    warm_ready: tokio::sync::Mutex<HashMap<String, VecDeque<WarmReadyWorker>>>,
+    warm_spawning: DashSet<String>,
+    warm_unsupported: DashSet<String>,
     pub broadcaster: Arc<WatchBroadcaster>,
     pub start_time: Instant,
     /// Serializes policy changes with initializing active actor handles.
@@ -133,6 +198,10 @@ impl KernelHost {
             finished_process_logs: FinishedJobLogs::default(),
             terminating: DashMap::new(),
             templates: HarnessTemplateRegistry::default(),
+            warm_pending: DashMap::new(),
+            warm_ready: tokio::sync::Mutex::new(HashMap::new()),
+            warm_spawning: DashSet::new(),
+            warm_unsupported: DashSet::new(),
             broadcaster: Arc::new(WatchBroadcaster::new()),
             start_time: Instant::now(),
             grant_updates: RwLock::new(()),
@@ -147,26 +216,522 @@ impl KernelHost {
             .unwrap_or(0)
     }
 
+    /// Runs blocking storage operations on Tokio's blocking pool so async workers stay responsive.
+    async fn run_db<T: Send + 'static>(
+        &self,
+        f: impl FnOnce(Arc<dyn KernelStorage>) -> T + Send + 'static,
+    ) -> Result<T, KernelError> {
+        let storage = Arc::clone(&self.storage);
+        tokio::task::spawn_blocking(move || f(storage))
+            .await
+            .map_err(|e| {
+                KernelError::new(
+                    KernelErrorCode::InternalError,
+                    format!("db blocking task failed: {e}"),
+                )
+            })
+    }
+
     /// Publishes any newly committed SQLite journal events for `actor_id` to live watchers.
+    /// Drains the writer's in-memory post-COMMIT buffer first to avoid redundant SELECTs.
     pub fn publish_new_journal_events(&self, actor_id: &str) {
         let from_seq = self
             .last_published_seq
             .get(actor_id)
             .map(|r| *r.value())
             .unwrap_or(0);
-        if let Ok(events) = self.storage.read_journal(actor_id, from_seq, false) {
-            let mut max_seq = from_seq;
-            for ev in events {
-                if ev.seq > max_seq {
-                    max_seq = ev.seq;
-                }
-                self.broadcaster.publish_journal(ev);
+        let events = match self.storage.drain_committed_journal(actor_id) {
+            Some(events) => events,
+            None => match self.storage.read_journal(actor_id, from_seq, false) {
+                Ok(events) => events,
+                Err(_) => return,
+            },
+        };
+        let mut max_seq = from_seq;
+        for ev in events {
+            if ev.seq <= from_seq {
+                continue;
             }
-            if max_seq > from_seq {
-                self.last_published_seq
-                    .insert(actor_id.to_string(), max_seq);
+            if ev.seq > max_seq {
+                max_seq = ev.seq;
+            }
+            self.broadcaster.publish_journal(ev);
+        }
+        if max_seq > from_seq {
+            self.last_published_seq
+                .insert(actor_id.to_string(), max_seq);
+        }
+    }
+
+    // --- Generic Warm Harness Pool ---
+
+    pub async fn handle_client_register_harness(
+        self: &Arc<Self>,
+        name: String,
+        spec: HarnessSpec,
+        contract_slots: BTreeMap<String, ContractSlotBindingRecord>,
+    ) {
+        self.warm_unsupported.remove(&name);
+        self.drain_warm_template(&name).await;
+        let should_warm = is_warm_pool_opted_in(&spec);
+        self.templates
+            .register_with_slots(name.clone(), spec, contract_slots)
+            .await;
+        if should_warm {
+            let host = Arc::clone(self);
+            tokio::spawn(async move {
+                host.ensure_warm_worker(name).await;
+            });
+        }
+    }
+
+    pub async fn handle_client_unregister_harness(&self, name: &str) -> bool {
+        let removed = self.templates.unregister(name).await;
+        self.warm_unsupported.remove(name);
+        self.drain_warm_template(name).await;
+        removed
+    }
+
+    async fn drain_warm_template(&self, name: &str) {
+        let mut to_cancel = Vec::new();
+        {
+            let mut ready = self.warm_ready.lock().await;
+            if let Some(queue) = ready.remove(name) {
+                for worker in queue {
+                    to_cancel.push(worker.stop_token);
+                }
             }
         }
+        let pending_keys: Vec<String> = self
+            .warm_pending
+            .iter()
+            .filter(|entry| entry.value().template_name == name)
+            .map(|entry| entry.key().clone())
+            .collect();
+        for key in pending_keys {
+            if let Some((_, pending)) = self.warm_pending.remove(&key) {
+                to_cancel.push(pending.stop_token);
+            }
+        }
+        for tok in to_cancel {
+            tok.cancel();
+        }
+    }
+
+    pub async fn shutdown_warm_pool(&self) {
+        let mut to_cancel = Vec::new();
+        {
+            let mut ready = self.warm_ready.lock().await;
+            for (_, queue) in ready.drain() {
+                for worker in queue {
+                    to_cancel.push(worker.stop_token);
+                }
+            }
+        }
+        let pending_keys: Vec<String> = self
+            .warm_pending
+            .iter()
+            .map(|entry| entry.key().clone())
+            .collect();
+        for key in pending_keys {
+            if let Some((_, pending)) = self.warm_pending.remove(&key) {
+                to_cancel.push(pending.stop_token);
+            }
+        }
+        for tok in to_cancel {
+            tok.cancel();
+        }
+    }
+
+    async fn prune_expired_warm_workers(&self) {
+        let mut to_cancel = Vec::new();
+        {
+            let mut ready = self.warm_ready.lock().await;
+            ready.retain(|_, queue| {
+                let mut keep = VecDeque::with_capacity(queue.len());
+                while let Some(worker) = queue.pop_front() {
+                    if worker.ready_at.elapsed() > WARM_POOL_READY_TTL
+                        || worker.assign_tx.is_closed()
+                        || worker.stop_token.is_cancelled()
+                    {
+                        to_cancel.push(worker.stop_token);
+                    } else {
+                        keep.push_back(worker);
+                    }
+                }
+                *queue = keep;
+                !queue.is_empty()
+            });
+        }
+        for tok in to_cancel {
+            tok.cancel();
+        }
+    }
+
+    pub async fn register_warm_ready(
+        &self,
+        template: &str,
+        warm_token: &str,
+    ) -> Result<(oneshot::Receiver<(ActorId, String)>, CancellationToken), KernelError> {
+        let token_hash = sha256_hex(warm_token.as_bytes());
+        let Some((_, pending)) = self.warm_pending.remove(&token_hash) else {
+            return Err(KernelError::new(
+                KernelErrorCode::Unauthorized,
+                "invalid or expired warm harness token",
+            ));
+        };
+        if pending.template_name != template {
+            pending.stop_token.cancel();
+            return Err(KernelError::new(
+                KernelErrorCode::Unauthorized,
+                "warm harness template mismatch",
+            ));
+        }
+        if pending.stop_token.is_cancelled() {
+            return Err(KernelError::new(
+                KernelErrorCode::Cancelled,
+                "warm harness standby was cancelled",
+            ));
+        }
+        let (assign_tx, assign_rx) = oneshot::channel();
+        let stop_token = pending.stop_token.clone();
+        let mut evicted = Vec::new();
+        {
+            let mut ready = self.warm_ready.lock().await;
+            let queue = ready.entry(template.to_string()).or_default();
+            let mut keep = VecDeque::with_capacity(queue.len());
+            while let Some(worker) = queue.pop_front() {
+                if worker.ready_at.elapsed() > WARM_POOL_READY_TTL
+                    || worker.assign_tx.is_closed()
+                    || worker.stop_token.is_cancelled()
+                {
+                    evicted.push(worker.stop_token);
+                } else {
+                    keep.push_back(worker);
+                }
+            }
+            while keep.len() >= WARM_POOL_MAX_READY_PER_TEMPLATE {
+                if let Some(old) = keep.pop_front() {
+                    evicted.push(old.stop_token);
+                }
+            }
+            keep.push_back(WarmReadyWorker {
+                assign_tx,
+                pid: pending.pid,
+                stop_token: pending.stop_token,
+                ready_at: Instant::now(),
+                assigned_actor: pending.assigned_actor,
+            });
+            *queue = keep;
+        }
+        for tok in evicted {
+            tok.cancel();
+        }
+        debug!(%template, pid = pending.pid, "warm harness standby ready");
+        Ok((assign_rx, stop_token))
+    }
+
+    async fn ensure_warm_worker(self: &Arc<Self>, name: String) {
+        if std::env::var("DUYA_WARM_HARNESS_POOL").ok().as_deref() == Some("0") {
+            return;
+        }
+        if self.warm_unsupported.contains(&name) {
+            return;
+        }
+        if !self.warm_spawning.insert(name.clone()) {
+            return;
+        }
+        struct SpawningGuard {
+            host: Arc<KernelHost>,
+            name: String,
+        }
+        impl Drop for SpawningGuard {
+            fn drop(&mut self) {
+                self.host.warm_spawning.remove(&self.name);
+            }
+        }
+        let _guard = SpawningGuard {
+            host: Arc::clone(self),
+            name: name.clone(),
+        };
+
+        let Some(spec) = self.templates.resolve(&name).await else {
+            return;
+        };
+        let HarnessSpec::Command {
+            program,
+            args,
+            cwd,
+            env,
+        } = spec
+        else {
+            return;
+        };
+        if env.get("DUYA_HARNESS_WARM_POOL").map(String::as_str) != Some("1") {
+            return;
+        }
+        // Skip if a healthy ready worker or pending spawn already exists for this template.
+        let mut stale = Vec::new();
+        let has_ready = {
+            let mut ready = self.warm_ready.lock().await;
+            if let Some(queue) = ready.get_mut(&name) {
+                let mut keep = VecDeque::with_capacity(queue.len());
+                while let Some(worker) = queue.pop_front() {
+                    if worker.ready_at.elapsed() > WARM_POOL_READY_TTL
+                        || worker.assign_tx.is_closed()
+                        || worker.stop_token.is_cancelled()
+                    {
+                        stale.push(worker.stop_token);
+                    } else {
+                        keep.push_back(worker);
+                    }
+                }
+                let ok = !keep.is_empty();
+                if ok {
+                    *queue = keep;
+                } else {
+                    ready.remove(&name);
+                }
+                ok
+            } else {
+                false
+            }
+        };
+        for tok in stale {
+            tok.cancel();
+        }
+        if has_ready {
+            return;
+        }
+        if self
+            .warm_pending
+            .iter()
+            .any(|entry| entry.value().template_name == name && !entry.value().stop_token.is_cancelled())
+        {
+            return;
+        }
+
+        self.spawn_warm_worker(name, program, args, cwd, env);
+    }
+
+    fn spawn_warm_worker(
+        self: &Arc<Self>,
+        template_name: String,
+        program: String,
+        args: Vec<String>,
+        cwd: Option<String>,
+        env: BTreeMap<String, String>,
+    ) {
+        let warm_token = format!("wt_{}_{}", Ulid::new(), Ulid::new());
+        let token_hash = sha256_hex(warm_token.as_bytes());
+        let mut cmd = Command::new(&program);
+        cmd.args(&args)
+            .env("DUYA_KERNEL_SOCKET", &self.config.socket_path)
+            .env("DUYA_WARM_TEMPLATE", &template_name)
+            .env("DUYA_WARM_TOKEN", &warm_token)
+            .env_remove("DUYA_ACTOR_ID")
+            .env_remove("DUYA_LEASE_TOKEN")
+            .env_remove("DUYA_KERNEL_WS_TOKEN")
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .kill_on_drop(true);
+        #[cfg(unix)]
+        cmd.process_group(0);
+        #[cfg(target_os = "linux")]
+        {
+            let daemon_pid = std::process::id();
+            // Keep standby workers tied to the daemon lifetime.
+            unsafe {
+                cmd.pre_exec(move || {
+                    if libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL) == -1 {
+                        return Err(std::io::Error::last_os_error());
+                    }
+                    if libc::getppid() as u32 != daemon_pid {
+                        return Err(std::io::Error::from(std::io::ErrorKind::Interrupted));
+                    }
+                    Ok(())
+                });
+            }
+        }
+        if let Some(dir) = cwd {
+            cmd.current_dir(dir);
+        }
+        for (key, value) in env {
+            if !key.starts_with("DUYA_") {
+                cmd.env(key, value);
+            }
+        }
+
+        let mut child = match cmd.spawn() {
+            Ok(child) => child,
+            Err(err) => {
+                warn!(template = %template_name, %program, error = %err, "failed to spawn warm harness standby");
+                return;
+            }
+        };
+        let pid = child.id().unwrap_or(0);
+        let stop_token = CancellationToken::new();
+        let assigned_actor: AssignedActorSlot = Arc::new(tokio::sync::Mutex::new(None));
+        self.warm_pending.insert(
+            token_hash.clone(),
+            WarmPending {
+                template_name: template_name.clone(),
+                pid,
+                stop_token: stop_token.clone(),
+                assigned_actor: Arc::clone(&assigned_actor),
+            },
+        );
+        info!(template = %template_name, pid, %program, "spawned warm harness standby");
+
+        if let Some(stdout) = child.stdout.take() {
+            let tpl = template_name.clone();
+            tokio::spawn(async move {
+                let mut lines = BufReader::new(stdout).lines();
+                while let Ok(Some(line)) = lines.next_line().await {
+                    debug!(warm_template = %tpl, stream = "stdout", "{line}");
+                }
+            });
+        }
+        if let Some(stderr) = child.stderr.take() {
+            let tpl = template_name.clone();
+            tokio::spawn(async move {
+                let mut lines = BufReader::new(stderr).lines();
+                while let Ok(Some(line)) = lines.next_line().await {
+                    debug!(warm_template = %tpl, stream = "stderr", "{line}");
+                }
+            });
+        }
+
+        let host = Arc::clone(self);
+        tokio::spawn(async move {
+            let status = tokio::select! {
+                biased;
+                () = stop_token.cancelled() => {
+                    #[cfg(unix)]
+                    if pid > 0 {
+                        // The standby is the leader of its own process group.
+                        unsafe { libc::killpg(pid as libc::pid_t, libc::SIGKILL) };
+                    }
+                    let _ = child.start_kill();
+                    child.wait().await
+                }
+                status = child.wait() => status,
+            };
+
+            let assigned = assigned_actor.lock().await.clone();
+            if let Some((aid, epoch)) = assigned {
+                if let Some((_, handle)) = host
+                    .active
+                    .remove_if(&aid, |_, handle| handle.epoch == epoch)
+                {
+                    handle.shutdown.cancel();
+                    handle.cancel_all_in_flight();
+                    if !handle.in_flight_calls.is_empty() {
+                        host.terminating.insert(aid.clone(), handle);
+                    }
+                }
+                host.actor_processes
+                    .remove_if(&aid, |_, (ep, _)| *ep == epoch);
+                let reason = match status {
+                    Ok(s) => format!("process exited ({s})"),
+                    Err(e) => format!("process wait error: {e}"),
+                };
+                let aid_db = aid.clone();
+                let _ = host
+                    .run_db(move |s| {
+                        s.handle_crash(HandleCrashParams {
+                            actor_id: aid_db,
+                            expected_epoch: epoch,
+                            reason,
+                            now_ms: Self::now_ms(),
+                        })
+                    })
+                    .await;
+                host.publish_new_journal_events(&aid);
+            } else {
+                let exited_before_ready = host.warm_pending.remove(&token_hash).is_some();
+                if exited_before_ready && !stop_token.is_cancelled() {
+                    warn!(template = %template_name, pid, "warm harness standby exited before warm.ready; disabling warm pool for template");
+                    host.warm_unsupported.insert(template_name.clone());
+                }
+                let mut ready = host.warm_ready.lock().await;
+                if let Some(queue) = ready.get_mut(&template_name) {
+                    queue.retain(|w| !Arc::ptr_eq(&w.assigned_actor, &assigned_actor));
+                    if queue.is_empty() {
+                        ready.remove(&template_name);
+                    }
+                }
+            }
+        });
+    }
+
+    async fn take_warm_worker(
+        &self,
+        template: &str,
+        actor_id: &str,
+        epoch: LeaseEpoch,
+        raw_token: &str,
+        process_stop: &CancellationToken,
+    ) -> bool {
+        let mut discarded = Vec::new();
+        let claimed = loop {
+            let candidate = {
+                let mut ready = self.warm_ready.lock().await;
+                let Some(queue) = ready.get_mut(template) else {
+                    break None;
+                };
+                let item = queue.pop_front();
+                if queue.is_empty() {
+                    ready.remove(template);
+                }
+                item
+            };
+            let Some(worker) = candidate else {
+                break None;
+            };
+            if worker.ready_at.elapsed() > WARM_POOL_READY_TTL
+                || worker.assign_tx.is_closed()
+                || worker.stop_token.is_cancelled()
+            {
+                discarded.push(worker.stop_token);
+                continue;
+            }
+            if process_stop.is_cancelled() {
+                // Actor was stopped before assignment; return worker to pool? Better cancel if stale.
+                let mut ready = self.warm_ready.lock().await;
+                ready.entry(template.to_string()).or_default().push_front(worker);
+                break None;
+            }
+            // Hold assigned_actor across the send so the exit monitor cannot observe None
+            // after the worker receives its lease token.
+            let mut slot = worker.assigned_actor.lock().await;
+            if worker.stop_token.is_cancelled() || worker.assign_tx.is_closed() {
+                drop(slot);
+                discarded.push(worker.stop_token);
+                continue;
+            }
+            *slot = Some((actor_id.to_string(), epoch));
+            self.actor_processes
+                .insert(actor_id.to_string(), (epoch, worker.stop_token.clone()));
+            if worker
+                .assign_tx
+                .send((actor_id.to_string(), raw_token.to_string()))
+                .is_ok()
+            {
+                info!(%actor_id, epoch, pid = worker.pid, %template, "assigned warm harness worker");
+                break Some(());
+            }
+            // Roll back on send failure and try the next entry if any.
+            *slot = None;
+            self.actor_processes
+                .insert(actor_id.to_string(), (epoch, process_stop.clone()));
+            discarded.push(worker.stop_token);
+        };
+        for tok in discarded {
+            tok.cancel();
+        }
+        claimed.is_some()
     }
 
     /// Spawns background scheduler tick loop for wake_at timers and expired leases.
@@ -188,7 +753,10 @@ impl KernelHost {
             let mut ticker = tokio::time::interval(Duration::from_millis(150));
             loop {
                 tokio::select! {
-                    _ = shutdown.cancelled() => break,
+                    _ = shutdown.cancelled() => {
+                        host.shutdown_warm_pool().await;
+                        break;
+                    }
                     _ = ticker.tick() => {
                         host.scheduler_tick().await;
                     }
@@ -199,16 +767,19 @@ impl KernelHost {
 
     async fn scheduler_tick(self: &Arc<Self>) {
         let now = Self::now_ms();
+        self.prune_expired_warm_workers().await;
         self.terminating
             .retain(|_, handle| !handle.in_flight_calls.is_empty());
         // Finish persisted termination work before waking any more actors.
-        match self.storage.has_reapable_actors(now) {
-            Ok(true) => match self.storage.reap_actors(now) {
-                Ok(actors) => {
+        match self.run_db(move |s| s.has_reapable_actors(now)).await {
+            Ok(Ok(true)) => match self.run_db(move |s| s.reap_actors(now)).await {
+                Ok(Ok(actors)) => {
                     for actor_id in actors {
                         self.notify_killed_actor(&actor_id);
                         self.publish_new_journal_events(&actor_id);
-                        if let Ok(Some(actor)) = self.storage.get_actor(&actor_id)
+                        let aid_get = actor_id.clone();
+                        if let Ok(Ok(Some(actor))) =
+                            self.run_db(move |s| s.get_actor(&aid_get)).await
                             && let Some(parent) = actor.parent_actor_id
                         {
                             self.publish_new_journal_events(&parent);
@@ -229,35 +800,47 @@ impl KernelHost {
                                 warn!(%actor_id, %error, "could not remove actor scratch");
                                 continue;
                             }
-                            if let Err(error) = self.storage.complete_actor_cleanup(&actor_id) {
-                                warn!(%actor_id, %error, "could not commit actor cleanup");
+                            let aid_clean = actor_id.clone();
+                            match self
+                                .run_db(move |s| s.complete_actor_cleanup(&aid_clean))
+                                .await
+                            {
+                                Ok(Ok(())) => {}
+                                Ok(Err(error)) | Err(error) => {
+                                    warn!(%actor_id, %error, "could not commit actor cleanup");
+                                }
                             }
                         }
                     }
                 }
-                Err(error) => warn!(%error, "could not reap actors"),
+                Ok(Err(error)) | Err(error) => warn!(%error, "could not reap actors"),
             },
-            Ok(false) => {}
-            Err(error) => warn!(%error, "could not check reapable actors"),
+            Ok(Ok(false)) => {}
+            Ok(Err(error)) | Err(error) => warn!(%error, "could not check reapable actors"),
         }
         // 1. Reclaim expired leases.
-        if let Ok(expired) = self.storage.find_expired_lease_actors(now) {
+        if let Ok(Ok(expired)) = self.run_db(move |s| s.find_expired_lease_actors(now)).await {
             for (actor_id, epoch) in expired {
                 warn!(%actor_id, epoch, "reclaiming expired lease");
                 // The worker lease can be reclaimed without terminating its owning Actor.
                 self.stop_actor_harness(&actor_id);
-                let _ = self.storage.handle_crash(HandleCrashParams {
-                    actor_id: actor_id.clone(),
-                    expected_epoch: epoch,
-                    reason: "lease_expired".into(),
-                    now_ms: now,
-                });
+                let aid_crash = actor_id.clone();
+                let _ = self
+                    .run_db(move |s| {
+                        s.handle_crash(HandleCrashParams {
+                            actor_id: aid_crash,
+                            expected_epoch: epoch,
+                            reason: "lease_expired".into(),
+                            now_ms: now,
+                        })
+                    })
+                    .await;
                 self.publish_new_journal_events(&actor_id);
             }
         }
         // 2. Fire due persistent alarms (unified clock including `__park_wake__`).
-        if matches!(self.storage.has_due_alarms(now), Ok(true))
-            && let Ok(alarm_actors) = self.storage.fire_due_alarms(now)
+        if matches!(self.run_db(move |s| s.has_due_alarms(now)).await, Ok(Ok(true)))
+            && let Ok(Ok(alarm_actors)) = self.run_db(move |s| s.fire_due_alarms(now)).await
         {
             for actor_id in alarm_actors {
                 self.publish_new_journal_events(&actor_id);
@@ -269,7 +852,7 @@ impl KernelHost {
             }
         }
         // 3. Wake due CREATED/PARKED actors.
-        if let Ok(due) = self.storage.find_due_wake_actors(now) {
+        if let Ok(Ok(due)) = self.run_db(move |s| s.find_due_wake_actors(now)).await {
             for actor_id in due {
                 self.try_wake_actor(&actor_id).await;
             }
@@ -281,7 +864,8 @@ impl KernelHost {
         if self.active.contains_key(actor_id) || self.actor_processes.contains_key(actor_id) {
             return;
         }
-        let Ok(Some(actor)) = self.storage.get_actor(actor_id) else {
+        let aid_get = actor_id.to_string();
+        let Ok(Ok(Some(actor))) = self.run_db(move |s| s.get_actor(&aid_get)).await else {
             return;
         };
         if !matches!(actor.status, ActorStatus::Created | ActorStatus::Parked)
@@ -291,12 +875,12 @@ impl KernelHost {
             return;
         }
 
-        let resolved_spec = match &actor.harness_spec {
+        let (template_name, resolved_spec) = match &actor.harness_spec {
             HarnessSpec::Command { .. } | HarnessSpec::IsolatedCommand { .. } => {
-                actor.harness_spec.clone()
+                (None, actor.harness_spec.clone())
             }
             HarnessSpec::Template { name } => match self.templates.resolve(name).await {
-                Some(spec) => spec,
+                Some(spec) => (Some(name.clone()), spec),
                 None => {
                     warn!(%actor_id, template = %name, "harness template not registered; skipping wake");
                     return;
@@ -304,6 +888,8 @@ impl KernelHost {
             },
             HarnessSpec::RemoteWorker { .. } => return,
         };
+
+        let should_warm = template_name.is_some() && is_warm_pool_opted_in(&resolved_spec);
 
         let (program, args, cwd, env, isolated) = match resolved_spec {
             HarnessSpec::Command {
@@ -321,12 +907,19 @@ impl KernelHost {
         let raw_token = format!("lt_{}_{}", Ulid::new(), Ulid::new());
         let token_hash = sha256_hex(raw_token.as_bytes());
         let now = Self::now_ms();
-        let Ok(claim) = self.storage.claim_lease(ClaimLeaseParams {
-            actor_id: actor_id.to_string(),
-            lease_token_hash: token_hash,
-            ttl_ms: self.config.lease_ttl_ms,
-            now_ms: now,
-        }) else {
+        let aid_claim = actor_id.to_string();
+        let ttl_ms = self.config.lease_ttl_ms;
+        let Ok(Ok(claim)) = self
+            .run_db(move |s| {
+                s.claim_lease(ClaimLeaseParams {
+                    actor_id: aid_claim,
+                    lease_token_hash: token_hash,
+                    ttl_ms,
+                    now_ms: now,
+                })
+            })
+            .await
+        else {
             return;
         };
         self.publish_new_journal_events(actor_id);
@@ -334,13 +927,36 @@ impl KernelHost {
         let process_stop = CancellationToken::new();
         self.actor_processes
             .insert(actor_id.to_string(), (claim.epoch, process_stop.clone()));
-        if !self.storage.get_actor(actor_id).is_ok_and(|actor| {
-            actor.is_some_and(|actor| {
-                actor.status == ActorStatus::Starting && actor.lease_epoch == claim.epoch
+        let aid_check = actor_id.to_string();
+        if !self
+            .run_db(move |s| s.get_actor(&aid_check))
+            .await
+            .is_ok_and(|res| {
+                res.is_ok_and(|actor| {
+                    actor.is_some_and(|actor| {
+                        actor.status == ActorStatus::Starting && actor.lease_epoch == claim.epoch
+                    })
+                })
             })
-        }) {
+        {
             self.actor_processes
                 .remove_if(actor_id, |_, (ep, _)| *ep == claim.epoch);
+            return;
+        }
+
+        if !isolated
+            && let Some(ref tpl_name) = template_name
+            && self
+                .take_warm_worker(tpl_name, actor_id, claim.epoch, &raw_token, &process_stop)
+                .await
+        {
+            if should_warm {
+                let host = Arc::clone(self);
+                let tpl = tpl_name.clone();
+                tokio::spawn(async move {
+                    host.ensure_warm_worker(tpl).await;
+                });
+            }
             return;
         }
 
@@ -455,25 +1071,44 @@ impl KernelHost {
                         Err(e) => format!("process wait error: {e}"),
                     };
                     // `handle_crash` is a no-op if actor already cleanly parked or terminated.
-                    let _ = host.storage.handle_crash(HandleCrashParams {
-                        actor_id: aid.clone(),
-                        expected_epoch: epoch,
-                        reason,
-                        now_ms: Self::now_ms(),
-                    });
+                    let aid_db = aid.clone();
+                    let _ = host
+                        .run_db(move |s| {
+                            s.handle_crash(HandleCrashParams {
+                                actor_id: aid_db,
+                                expected_epoch: epoch,
+                                reason,
+                                now_ms: Self::now_ms(),
+                            })
+                        })
+                        .await;
                     host.publish_new_journal_events(&aid);
                 });
+
+                if should_warm && let Some(tpl) = template_name {
+                    let host = Arc::clone(self);
+                    tokio::spawn(async move {
+                        host.ensure_warm_worker(tpl).await;
+                    });
+                }
             }
             Err(err) => {
                 self.actor_processes
                     .remove_if(actor_id, |_, (ep, _)| *ep == claim.epoch);
                 warn!(%actor_id, %program, error = %err, "failed to spawn harness");
-                let _ = self.storage.handle_crash(HandleCrashParams {
-                    actor_id: actor_id.to_string(),
-                    expected_epoch: claim.epoch,
-                    reason: format!("spawn failed: {err}"),
-                    now_ms: Self::now_ms(),
-                });
+                let aid_db = actor_id.to_string();
+                let reason = format!("spawn failed: {err}");
+                let epoch = claim.epoch;
+                let _ = self
+                    .run_db(move |s| {
+                        s.handle_crash(HandleCrashParams {
+                            actor_id: aid_db,
+                            expected_epoch: epoch,
+                            reason,
+                            now_ms: Self::now_ms(),
+                        })
+                    })
+                    .await;
                 self.publish_new_journal_events(actor_id);
             }
         }
@@ -487,42 +1122,52 @@ impl KernelHost {
         connection_id: ConnectionId,
         push_tx: mpsc::UnboundedSender<WireFrame>,
     ) -> Result<HelloReply, KernelError> {
-        if req.protocol_version != PROTOCOL_VERSION {
+        if !is_supported_protocol_version(&req.protocol_version) {
             return Err(KernelError::new(
                 KernelErrorCode::InvalidArgument,
                 format!("unsupported protocol_version {}", req.protocol_version),
             ));
         }
+        let negotiated_features = negotiate_features(&req.supported_features);
         let token_hash = sha256_hex(req.lease_token.as_bytes());
         // Loading the initial grants and publishing the handle must see the same policy.
         let _grant_update = self.grant_updates.read().await;
         let now = Self::now_ms();
-        let accepted = self.storage.accept_hello(AcceptHelloParams {
-            actor_id: req.actor_id.clone(),
-            lease_token_hash: token_hash,
-            connection_id: connection_id.clone(),
-            ttl_ms: self.config.lease_ttl_ms,
-            now_ms: now,
-        })?;
-
-        let actor = self.storage.get_actor(&req.actor_id)?.ok_or_else(|| {
-            KernelError::new(
-                KernelErrorCode::ActorNotFound,
-                "actor disappeared after hello",
-            )
-        })?;
-        let grants = self.storage.list_grants(&req.actor_id)?;
+        let aid_db = req.actor_id.clone();
+        let conn_db = connection_id.clone();
+        let ttl_ms = self.config.lease_ttl_ms;
+        let (accepted, actor, grants) = self
+            .run_db(move |s| -> Result<_, KernelError> {
+                let accepted = s.accept_hello(AcceptHelloParams {
+                    actor_id: aid_db.clone(),
+                    lease_token_hash: token_hash,
+                    connection_id: conn_db,
+                    ttl_ms,
+                    now_ms: now,
+                })?;
+                let actor = s.get_actor(&aid_db)?.ok_or_else(|| {
+                    KernelError::new(
+                        KernelErrorCode::ActorNotFound,
+                        "actor disappeared after hello",
+                    )
+                })?;
+                let grants = s.list_grants(&aid_db)?;
+                Ok((accepted, actor, grants))
+            })
+            .await??;
 
         let handle = Arc::new(ActiveActorHandle {
             actor_id: req.actor_id.clone(),
             epoch: accepted.epoch,
             connection_id: connection_id.clone(),
             lease_expires_at_ms: AtomicI64::new(accepted.lease_expires_at_ms),
+            persisted_lease_expires_at_ms: AtomicI64::new(accepted.lease_expires_at_ms),
             pending_read_bytes: AtomicU64::new(0),
             has_read_byte_budget: accepted.has_read_byte_budget,
             mounts: RwLock::new(actor.mounts),
             environment: RwLock::new(actor.environment),
             grants: RwLock::new(grants),
+            policy_cache: DashMap::new(),
             push_tx,
             receive_notify: Arc::new(Notify::new()),
             shutdown: CancellationToken::new(),
@@ -538,6 +1183,8 @@ impl KernelHost {
             lease_ttl_ms: self.config.lease_ttl_ms,
             heartbeat_interval_ms: self.config.heartbeat_interval_ms,
             server_version: env!("CARGO_PKG_VERSION").to_string(),
+            protocol_version: Some(PROTOCOL_VERSION.to_string()),
+            negotiated_features,
         })
     }
 
@@ -557,12 +1204,17 @@ impl KernelHost {
         {
             process.value().1.cancel();
         }
-        let _ = self.storage.handle_crash(HandleCrashParams {
-            actor_id: actor_id.to_string(),
-            expected_epoch: epoch,
-            reason: "harness_socket_disconnected".into(),
-            now_ms: Self::now_ms(),
-        });
+        let aid_db = actor_id.to_string();
+        let _ = self
+            .run_db(move |s| {
+                s.handle_crash(HandleCrashParams {
+                    actor_id: aid_db,
+                    expected_epoch: epoch,
+                    reason: "harness_socket_disconnected".into(),
+                    now_ms: Self::now_ms(),
+                })
+            })
+            .await;
         self.publish_new_journal_events(actor_id);
     }
 
@@ -581,9 +1233,25 @@ impl KernelHost {
         epoch: LeaseEpoch,
         conn_id: &str,
     ) -> Result<HeartbeatReply, KernelError> {
+        // Skip durable SQLite heartbeat writes while more than half the lease TTL remains.
+        if let Ok(h) = self.verify_fast_path_handle(actor_id, epoch, conn_id) {
+            let now = Self::now_ms();
+            let persisted_exp = h.persisted_lease_expires_at_ms.load(Ordering::Acquire);
+            if persisted_exp.saturating_sub(now) > self.config.lease_ttl_ms / 2 {
+                return Ok(HeartbeatReply {
+                    lease_expires_at_ms: persisted_exp,
+                });
+            }
+        }
         let fence = Self::make_fence(actor_id, epoch, conn_id);
-        let new_exp = self.storage.heartbeat(&fence, self.config.lease_ttl_ms)?;
-        if let Some(h) = self.active.get(actor_id) {
+        let ttl_ms = self.config.lease_ttl_ms;
+        let new_exp = self.run_db(move |s| s.heartbeat(&fence, ttl_ms)).await??;
+        if let Some(h) = self.active.get(actor_id)
+            && h.epoch == epoch
+            && h.connection_id == conn_id
+        {
+            h.persisted_lease_expires_at_ms
+                .store(new_exp, Ordering::Release);
             h.lease_expires_at_ms.store(new_exp, Ordering::Release);
         }
         Ok(HeartbeatReply {
@@ -598,7 +1266,7 @@ impl KernelHost {
         conn_id: &str,
     ) -> Result<BootstrapReply, KernelError> {
         let fence = Self::make_fence(actor_id, epoch, conn_id);
-        let snap = self.storage.bootstrap(&fence)?;
+        let snap = self.run_db(move |s| s.bootstrap(&fence)).await??;
         let visible_mounts: Vec<VisibleMount> =
             snap.actor.mounts.iter().map(VisibleMount::from).collect();
         let workspace = snap
@@ -673,7 +1341,10 @@ impl KernelHost {
 
         let notified = handle.receive_notify.notified();
         let fence = Self::make_fence(actor_id, epoch, conn_id);
-        if let Some(msg) = self.storage.deliver_next_message(&fence)? {
+        if let Some(msg) = self
+            .run_db(move |s| s.deliver_next_message(&fence))
+            .await??
+        {
             return Ok(json!({ "message": msg, "woke_by": "message" }));
         }
         if tokio::time::Instant::now() >= deadline {
@@ -682,7 +1353,7 @@ impl KernelHost {
         tokio::select! {
             _ = notified => {
                 let fence2 = Self::make_fence(actor_id, epoch, conn_id);
-                if let Some(msg) = self.storage.deliver_next_message(&fence2)? {
+                if let Some(msg) = self.run_db(move |s| s.deliver_next_message(&fence2)).await?? {
                     Ok(json!({ "message": msg, "woke_by": "message" }))
                 } else {
                     Ok(json!({ "message": null, "woke_by": "cancel" }))
@@ -702,7 +1373,7 @@ impl KernelHost {
         limit: u32,
     ) -> Result<JsonValue, KernelError> {
         let fence = Self::make_fence(actor_id, epoch, conn_id);
-        let msgs = self.storage.poll_steer(&fence, limit)?;
+        let msgs = self.run_db(move |s| s.poll_steer(&fence, limit)).await??;
         Ok(json!({ "messages": msgs }))
     }
 
@@ -783,6 +1454,26 @@ impl KernelHost {
             None
         };
         self.drivers.dispatch(resource, action, args, ctx).await
+    }
+
+    /// Caller must hold `self.grant_updates.read()` so cache fills linearize with invalidation.
+    fn resolve_effective_policy(
+        &self,
+        handle: &ActiveActorHandle,
+        binding: &duya_protocol::EnvironmentBinding,
+        matched_grant: Option<&CapabilityGrant>,
+    ) -> Result<Arc<EffectivePolicy>, KernelError> {
+        let key = matched_grant.map(|g| g.grant_id.clone());
+        if let Some(cached) = handle.policy_cache.get(&key) {
+            return Ok(Arc::clone(cached.value()));
+        }
+        let compiled = Arc::new(compile_effective_policy(
+            binding,
+            matched_grant,
+            &self.compile_opts,
+        )?);
+        handle.policy_cache.insert(key, Arc::clone(&compiled));
+        Ok(compiled)
     }
 
     async fn ensure_invoke_grant_current(
@@ -936,17 +1627,26 @@ impl KernelHost {
                 "/net requires a worker network driver for remote environments",
             ));
         }
-        let (resolved_env, effective_policy) = match &env_binding {
+        let resolved_env = match &env_binding {
             Some(binding) if remote_binding.is_none() => {
                 #[cfg(target_os = "linux")]
                 if matches!(binding.environment, duya_protocol::EnvironmentSpec::ManagedContainer { .. }) {
                     kernel_env_local::managed_container::validate_workspace(&binding.workspace.roots[0].path)?;
                 }
-                let eff = compile_effective_policy(binding, matched_grant, &self.compile_opts)?;
-                let env = self.environments.resolve(&binding.environment).await?;
-                (Some(env), Some(eff))
+                Some(self.environments.resolve(&binding.environment).await?)
             }
-            _ => (None, None),
+            _ => None,
+        };
+
+        // Grant mutations and admissions share a linearization point. A stale
+        // policy snapshot cannot start a new effect or populate policy_cache after revoke returns.
+        let grant_update = self.grant_updates.read().await;
+        Self::ensure_invoke_grant_current(&handle, matched_grant).await?;
+        let effective_policy = match &env_binding {
+            Some(binding) if remote_binding.is_none() => {
+                Some(self.resolve_effective_policy(&handle, binding, matched_grant)?)
+            }
+            _ => None,
         };
 
         if background.is_some()
@@ -969,11 +1669,6 @@ impl KernelHost {
         if let Some(timeout_ms) = background {
             req.args["timeout_ms"] = json!(timeout_ms);
         }
-
-        // Grant mutations and admissions share a linearization point. A stale
-        // policy snapshot cannot start a new effect after revoke has returned.
-        let grant_update = self.grant_updates.read().await;
-        Self::ensure_invoke_grant_current(&handle, matched_grant).await?;
 
         // Pure reads skip the effect ledger. Bytes still count against the durable subtree budget.
         if fast_path && !ask_trap {
@@ -1018,7 +1713,10 @@ impl KernelHost {
                         .fetch_add(outcome.read_bytes, Ordering::Relaxed);
                 } else {
                     let fence = Self::make_fence(actor_id, epoch, conn_id);
-                    let allowed = self.storage.charge_read_bytes(&fence, outcome.read_bytes)?;
+                    let bytes = outcome.read_bytes;
+                    let allowed = self
+                        .run_db(move |s| s.charge_read_bytes(&fence, bytes))
+                        .await??;
                     self.publish_new_journal_events(actor_id);
                     if !allowed {
                         return Err(KernelError::new(
@@ -1052,7 +1750,7 @@ impl KernelHost {
 
         // Phase 1: ACID begin_effect.
         let fence1 = Self::make_fence(actor_id, epoch, conn_id);
-        let begin = self.storage.begin_effect(BeginEffectParams {
+        let begin_params = BeginEffectParams {
             fence: fence1,
             idempotency_key: idempotency_key.clone(),
             resource: req.resource.clone(),
@@ -1070,7 +1768,8 @@ impl KernelHost {
                 "resource": req.resource, "action": req.action, "args": req.args,
                 "grant_id": matched_grant_id,
             })),
-        })?;
+        };
+        let begin = self.run_db(move |s| s.begin_effect(begin_params)).await??;
         self.publish_new_journal_events(actor_id);
 
         match begin {
@@ -1113,7 +1812,7 @@ impl KernelHost {
                         Self::ensure_invoke_grant_current(&handle, matched_grant).await?;
                         // Re-enter Phase 1 to atomically burn `consumed_at_ms` & move AWAITING_TRAP -> INTENT.
                         let fence_r = Self::make_fence(actor_id, epoch, conn_id);
-                        match self.storage.begin_effect(BeginEffectParams {
+                        let retry_params = BeginEffectParams {
                             fence: fence_r,
                             idempotency_key: idempotency_key.clone(),
                             resource: req.resource.clone(),
@@ -1124,7 +1823,8 @@ impl KernelHost {
                             ask_trap: true,
                             trap_kind: None,
                             trap_prompt: Some(json!({ "grant_id": matched_grant_id })),
-                        })? {
+                        };
+                        match self.run_db(move |s| s.begin_effect(retry_params)).await?? {
                             BeginEffectOutcome::Execute { .. } => {}
                             BeginEffectOutcome::CachedResult { result, usage } => {
                                 return Ok(InvokeReply {
@@ -1254,7 +1954,7 @@ impl KernelHost {
         match dispatch_res {
             Ok(mut outcome) => {
                 outcome.usage.invocations = outcome.usage.invocations.max(1);
-                self.storage.settle_effect(SettleEffectParams {
+                let settle_params = SettleEffectParams {
                     fence: fence2,
                     call_id: call_id.clone(),
                     idempotency_key,
@@ -1262,7 +1962,8 @@ impl KernelHost {
                         result: outcome.output.clone(),
                     },
                     actual_usage: outcome.usage.clone(),
-                })?;
+                };
+                self.run_db(move |s| s.settle_effect(settle_params)).await??;
                 self.publish_new_journal_events(actor_id);
                 Ok(InvokeReply {
                     effect_status: InvokeEffectStatus::Settled,
@@ -1299,7 +2000,7 @@ impl KernelHost {
                         retryable: err.retryable && !side_effect,
                     }
                 };
-                let _ = self.storage.settle_effect(SettleEffectParams {
+                let settle_params = SettleEffectParams {
                     fence: fence2,
                     call_id: call_id.clone(),
                     idempotency_key,
@@ -1308,7 +2009,8 @@ impl KernelHost {
                         invocations: 1,
                         ..Default::default()
                     },
-                });
+                };
+                let _ = self.run_db(move |s| s.settle_effect(settle_params)).await;
                 self.publish_new_journal_events(actor_id);
                 Err(err)
             }
@@ -1368,7 +2070,7 @@ impl KernelHost {
             .get(actor_id)
             .map(|h| h.pending_read_bytes.swap(0, Ordering::AcqRel))
             .unwrap_or(0);
-        let out = match self.storage.commit(CommitParams {
+        let commit_params = CommitParams {
             fence,
             expected_checkpoint_seq: req.expected_checkpoint_seq,
             control_state: req.control_state,
@@ -1380,9 +2082,10 @@ impl KernelHost {
             events: req.events,
             terminal: req.terminal,
             terminal_result: req.terminal_result,
-        }) {
-            Ok(out) => out,
-            Err(err) => {
+        };
+        let out = match self.run_db(move |s| s.commit(commit_params)).await {
+            Ok(Ok(out)) => out,
+            Ok(Err(err)) | Err(err) => {
                 if pending > 0
                     && let Some(h) = self.active.get(actor_id)
                 {
@@ -1458,7 +2161,7 @@ impl KernelHost {
             .get(actor_id)
             .map(|h| h.pending_read_bytes.swap(0, Ordering::AcqRel))
             .unwrap_or(0);
-        let out = match self.storage.try_park(ParkParams {
+        let park_params = ParkParams {
             fence,
             expected_checkpoint_seq: req.expected_checkpoint_seq,
             control_state: req.control_state,
@@ -1471,9 +2174,10 @@ impl KernelHost {
             wait_traps: req.wait_traps,
             wait_actors,
             reason: req.reason,
-        }) {
-            Ok(out) => out,
-            Err(err) => {
+        };
+        let out = match self.run_db(move |s| s.try_park(park_params)).await {
+            Ok(Ok(out)) => out,
+            Ok(Err(err)) | Err(err) => {
                 if pending > 0
                     && let Some(h) = self.active.get(actor_id)
                 {
@@ -2028,7 +2732,7 @@ impl KernelHost {
         let corr = req
             .correlation_id
             .unwrap_or_else(|| format!("corr_{}", Ulid::new()));
-        let created = self.storage.create_actor(CreateActorParams {
+        let create_params = CreateActorParams {
             actor_id: actor_id.clone(),
             parent_actor_id: None,
             root_correlation_id: corr,
@@ -2041,7 +2745,8 @@ impl KernelHost {
             metadata: req.metadata,
             max_consecutive_failures: DEFAULT_MAX_CONSECUTIVE_FAILURES,
             now_ms: Self::now_ms(),
-        })?;
+        };
+        let created = self.run_db(move |s| s.create_actor(create_params)).await??;
         self.publish_new_journal_events(&actor_id);
         Ok(ActorSpawnReply {
             actor_id: created.actor_id,
@@ -2106,7 +2811,7 @@ impl KernelHost {
         client_id: &str,
         req: ClientSendChannelRequest,
     ) -> Result<SendChannelReply, KernelError> {
-        let out = self.storage.admit_message(AdmitMessageParams {
+        let admit_params = AdmitMessageParams {
             actor_id: req.actor_id.clone(),
             idempotency_key: req.idempotency_key,
             priority: req.priority,
@@ -2118,7 +2823,8 @@ impl KernelHost {
             causation_ref: None,
             payload: req.payload,
             now_ms: Self::now_ms(),
-        })?;
+        };
+        let out = self.run_db(move |s| s.admit_message(admit_params)).await??;
         self.publish_new_journal_events(&req.actor_id);
         self.post_admit_notify(&req.actor_id, out.should_wake, out.is_steer)
             .await;
@@ -2278,6 +2984,7 @@ impl KernelHost {
         // Synchronously update in-memory fast-path handle (spec Invariant 5).
         if let Some(h) = self.active.get(actor_id) {
             h.grants.write().await.push(rec.clone());
+            h.policy_cache.clear();
         }
         self.publish_new_journal_events(actor_id);
         Ok(json!({ "grant_id": rec.grant_id }))
@@ -2303,6 +3010,7 @@ impl KernelHost {
                 for grant in grants.iter_mut().filter(|grant| grant_ids.contains(&grant.grant_id)) {
                     grant.revoked_at_ms = Some(now);
                 }
+                handle.policy_cache.clear();
             }
             for id in grant_ids {
                 self.cancel_background_processes(affected_actor_id, Some(id));
@@ -2340,6 +3048,9 @@ impl KernelHost {
         }
         if let Some(active_grants) = &mut active_grants {
             **active_grants = grants;
+        }
+        if let Some(handle) = &handle {
+            handle.policy_cache.clear();
         }
         self.publish_new_journal_events(actor_id);
         Ok(json!({ "updated": true }))
@@ -2414,25 +3125,22 @@ impl KernelHost {
     }
 
     pub async fn handle_health(&self) -> KernelHealthReply {
+        let sandbox_mode = self.drivers.process.sandbox_mode();
         KernelHealthReply {
             version: env!("CARGO_PKG_VERSION").to_string(),
             protocol_version: PROTOCOL_VERSION.to_string(),
-            capabilities: vec![
-                "process-jobs-v1".into(),
-                "connection-scoped-providers-v1".into(),
-                "environment-first-v1".into(),
-                "grant-policy-update-v1".into(),
-                "network-policy-v1".into(),
-                "workspace-review-v1".into(),
-                "attachments-v1".into(),
-                "remote-environment-v1".into(),
-                "harness-sandbox-v1".into(),
-                "actor-rewind-v1".into(),
-            ],
+            capabilities: KERNEL_CAPABILITIES
+                .iter()
+                .map(|cap| (*cap).to_string())
+                .collect(),
             durability_mode: self.config.durability_mode.clone(),
             active_actors: self.active.len() as u64,
             mounted_providers: self.drivers.providers.count().await as u64,
             uptime_ms: self.start_time.elapsed().as_millis() as u64,
+            sandbox_mode: Some(sandbox_mode.as_str().to_string()),
+            sandbox_backend: Some(
+                kernel_drivers::sandbox::active_backend_name(sandbox_mode).to_string(),
+            ),
         }
     }
 
@@ -2492,5 +3200,493 @@ mod host_profile_tests {
         }
         assert!(!requires_host_effect_approval(SecurityProfile::Host, "/fs", false));
         assert!(!requires_host_effect_approval(SecurityProfile::Host, "/models/default", true));
+    }
+}
+
+#[cfg(test)]
+mod policy_cache_tests {
+    use std::collections::BTreeMap;
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicI64, AtomicU64};
+
+    use dashmap::DashMap;
+    use tokio::sync::{Notify, RwLock, mpsc};
+    use tokio_util::sync::CancellationToken;
+
+    use duya_protocol::{
+        ActorId, ActorRecord, ActorStatus, CapabilityGrant, ClientListActorEntriesReply,
+        ClientListActorEntriesRequest, EffectIntentRecord, EnvironmentBinding, EnvironmentSpec,
+        GrantConstraints, GrantId, GrantPolicy, GrantSpec, JournalEvent, JournalSeq, JsonValue,
+        KernelError, LeaseEpoch, MountMode, PolicyOverrides, SecurityProfile, TimestampMs,
+        TrapRecord, WorkspaceRoot, WorkspaceSpec,
+    };
+    use kernel_core::{
+        AcceptHelloOutcome, AcceptHelloParams, AdmitMessageOutcome, AdmitMessageParams,
+        AutoWorkspaceApplyApproval, BeginEffectOutcome, BeginEffectParams, CancelAlarmParams,
+        CancelTrapsParams, ClaimLeaseOutcome, ClaimLeaseParams, CommitOutcome, CommitParams,
+        CreateActorParams, ForkActorParams, GrantRevocationOutcome, HandleCrashOutcome,
+        HandleCrashParams, KernelStorage, LeaseFence, ParkOutcome, ParkParams, ProcessJobState,
+        ReconcileEffectParams, ResolveTrapOutcome, ResolveTrapParams, RewindActorOutcome,
+        RewindActorParams, ScheduleAlarmParams, SettleEffectParams, SignalActorOutcome,
+        SignalActorParams, SpawnChildParams,
+    };
+    use kernel_drivers::DriverDispatcher;
+
+    use super::{ActiveActorHandle, KernelHost, KernelHostConfig};
+
+    struct StubGrantStorage;
+
+    impl KernelStorage for StubGrantStorage {
+        fn add_grant(
+            &self,
+            actor_id: &str,
+            grant: GrantSpec,
+            now_ms: TimestampMs,
+        ) -> Result<CapabilityGrant, KernelError> {
+            Ok(CapabilityGrant {
+                grant_id: "g_added".into(),
+                actor_id: actor_id.to_string(),
+                resource_pattern: grant.resource_pattern,
+                actions: grant.actions,
+                policy: grant.policy,
+                constraints: grant.constraints,
+                created_at_ms: now_ms,
+                expires_at_ms: grant.expires_at_ms,
+                revoked_at_ms: None,
+            })
+        }
+
+        fn revoke_grant(
+            &self,
+            actor_id: &str,
+            grant_id: &GrantId,
+            _now_ms: TimestampMs,
+        ) -> Result<GrantRevocationOutcome, KernelError> {
+            let mut grants = BTreeMap::new();
+            grants.insert(actor_id.to_string(), vec![grant_id.clone()]);
+            grants.insert("child".to_string(), vec!["g_child".into()]);
+            Ok(GrantRevocationOutcome {
+                grants,
+                denied_traps: Vec::new(),
+            })
+        }
+
+        fn set_grant_policies(
+            &self,
+            actor_id: &str,
+            policies: BTreeMap<GrantId, GrantPolicy>,
+            now_ms: TimestampMs,
+        ) -> Result<Vec<CapabilityGrant>, KernelError> {
+            Ok(policies
+                .into_iter()
+                .map(|(grant_id, policy)| CapabilityGrant {
+                    grant_id,
+                    actor_id: actor_id.to_string(),
+                    resource_pattern: "/fs".into(),
+                    actions: vec!["read".into()],
+                    policy,
+                    constraints: GrantConstraints::default(),
+                    created_at_ms: now_ms,
+                    expires_at_ms: None,
+                    revoked_at_ms: None,
+                })
+                .collect())
+        }
+
+        fn read_journal(
+            &self,
+            _actor_id: &str,
+            _from_seq: JournalSeq,
+            _include_children: bool,
+        ) -> Result<Vec<JournalEvent>, KernelError> {
+            Ok(Vec::new())
+        }
+
+        fn create_actor(&self, _params: CreateActorParams) -> Result<ActorRecord, KernelError> { unimplemented!() }
+        fn spawn_child(&self, _params: SpawnChildParams) -> Result<duya_protocol::SyscallSpawnReply, KernelError> { unimplemented!() }
+        fn child_spawn_reply(&self, _fence: &LeaseFence, _key: &str, _hash: &str) -> Result<Option<duya_protocol::SyscallSpawnReply>, KernelError> { unimplemented!() }
+        fn fork_actor(&self, _params: ForkActorParams) -> Result<ActorRecord, KernelError> { unimplemented!() }
+        fn rewind_actor(&self, _params: RewindActorParams) -> Result<RewindActorOutcome, KernelError> { unimplemented!() }
+        fn get_actor(&self, _actor_id: &str) -> Result<Option<ActorRecord>, KernelError> { unimplemented!() }
+        fn claim_lease(&self, _params: ClaimLeaseParams) -> Result<ClaimLeaseOutcome, KernelError> { unimplemented!() }
+        fn accept_hello(&self, _params: AcceptHelloParams) -> Result<AcceptHelloOutcome, KernelError> { unimplemented!() }
+        fn heartbeat(&self, _fence: &LeaseFence, _ttl_ms: i64) -> Result<TimestampMs, KernelError> { unimplemented!() }
+        fn handle_crash(&self, _params: HandleCrashParams) -> Result<HandleCrashOutcome, KernelError> { unimplemented!() }
+        fn bootstrap(&self, _fence: &LeaseFence) -> Result<kernel_core::BootstrapSnapshot, KernelError> { unimplemented!() }
+        fn actor_grants(&self, _fence: &LeaseFence) -> Result<Vec<CapabilityGrant>, KernelError> { unimplemented!() }
+        fn send_actor_message(&self, _fence: &LeaseFence, _request: duya_protocol::SyscallSendRequest) -> Result<AdmitMessageOutcome, KernelError> { unimplemented!() }
+        fn admit_message(&self, _params: AdmitMessageParams) -> Result<AdmitMessageOutcome, KernelError> { unimplemented!() }
+        fn start_process_job(&self, _job_id: String, _detached: bool, _launch: SettleEffectParams) -> Result<(), KernelError> { unimplemented!() }
+        fn process_job(&self, _actor_id: &str, _job_id: &str) -> Result<Option<ProcessJobState>, KernelError> { unimplemented!() }
+        fn detach_process_job(&self, _actor_id: &str, _job_id: &str) -> Result<Option<ProcessJobState>, KernelError> { unimplemented!() }
+        fn finish_process_job(&self, _job_id: &str, _outcome: JsonValue, _now_ms: TimestampMs) -> Result<Option<(ActorId, AdmitMessageOutcome)>, KernelError> { unimplemented!() }
+        fn recover_process_jobs(&self, _now_ms: TimestampMs) -> Result<(), KernelError> { unimplemented!() }
+        fn deliver_next_message(&self, _fence: &LeaseFence) -> Result<Option<duya_protocol::ChannelMessage>, KernelError> { unimplemented!() }
+        fn poll_steer(&self, _fence: &LeaseFence, _limit: u32) -> Result<Vec<duya_protocol::ChannelMessage>, KernelError> { unimplemented!() }
+        fn charge_read_bytes(&self, _fence: &LeaseFence, _bytes: u64) -> Result<bool, KernelError> { unimplemented!() }
+        fn begin_effect(&self, _params: BeginEffectParams) -> Result<BeginEffectOutcome, KernelError> { unimplemented!() }
+        fn settle_effect(&self, _params: SettleEffectParams) -> Result<EffectIntentRecord, KernelError> { unimplemented!() }
+        fn reconcile_effect(&self, _params: ReconcileEffectParams) -> Result<EffectIntentRecord, KernelError> { unimplemented!() }
+        fn prepare_auto_workspace_apply(&self, _actor_id: ActorId, _approval: AutoWorkspaceApplyApproval) -> Result<duya_protocol::TrapId, KernelError> { unimplemented!() }
+        fn consume_auto_workspace_apply(&self, _trap_id: duya_protocol::TrapId, _approval: AutoWorkspaceApplyApproval) -> Result<ActorId, KernelError> { unimplemented!() }
+        fn resolve_trap(&self, _params: ResolveTrapParams) -> Result<ResolveTrapOutcome, KernelError> { unimplemented!() }
+        fn cancel_traps(&self, _params: CancelTrapsParams) -> Result<Vec<duya_protocol::TrapId>, KernelError> { unimplemented!() }
+        fn schedule_alarm(&self, _params: ScheduleAlarmParams) -> Result<duya_protocol::AlarmRecord, KernelError> { unimplemented!() }
+        fn cancel_alarm(&self, _params: CancelAlarmParams) -> Result<bool, KernelError> { unimplemented!() }
+        fn list_alarms(&self, _fence: &LeaseFence) -> Result<Vec<duya_protocol::AlarmRecord>, KernelError> { unimplemented!() }
+        fn has_due_alarms(&self, _now_ms: TimestampMs) -> Result<bool, KernelError> { unimplemented!() }
+        fn fire_due_alarms(&self, _now_ms: TimestampMs) -> Result<Vec<ActorId>, KernelError> { unimplemented!() }
+        fn actor_spawn_depth(&self, _actor_id: &str) -> Result<u32, KernelError> { unimplemented!() }
+        fn commit(&self, _params: CommitParams) -> Result<CommitOutcome, KernelError> { unimplemented!() }
+        fn exit_actor(&self, _fence: LeaseFence, _request: duya_protocol::ActorExitRequest, _flush_read_bytes: u64) -> Result<CommitOutcome, KernelError> { unimplemented!() }
+        fn try_park(&self, _params: ParkParams) -> Result<ParkOutcome, KernelError> { unimplemented!() }
+        fn signal_child(&self, _fence: &LeaseFence, _child_id: ActorId, _reason: Option<String>, _force: bool) -> Result<SignalActorOutcome, KernelError> { unimplemented!() }
+        fn signal_actor(&self, _params: SignalActorParams) -> Result<SignalActorOutcome, KernelError> { unimplemented!() }
+        fn list_grants(&self, _actor_id: &str) -> Result<Vec<CapabilityGrant>, KernelError> { unimplemented!() }
+        fn list_actors(&self, _status: Option<ActorStatus>, _parent_actor_id: Option<&str>, _limit: u32, _before: Option<(i64, &str)>) -> Result<Vec<ActorRecord>, KernelError> { unimplemented!() }
+        fn list_actor_entries(&self, _req: &ClientListActorEntriesRequest) -> Result<ClientListActorEntriesReply, KernelError> { unimplemented!() }
+        fn list_child_entries(&self, _fence: &LeaseFence, _req: &ClientListActorEntriesRequest) -> Result<ClientListActorEntriesReply, KernelError> { unimplemented!() }
+        fn list_effects(&self, _actor_id: &str, _status: Option<duya_protocol::EffectStatus>) -> Result<Vec<EffectIntentRecord>, KernelError> { unimplemented!() }
+        fn list_traps(&self, _actor_id: Option<&str>, _status: Option<duya_protocol::TrapStatus>) -> Result<Vec<TrapRecord>, KernelError> { unimplemented!() }
+        fn has_reapable_actors(&self, _now_ms: TimestampMs) -> Result<bool, KernelError> { unimplemented!() }
+        fn reap_actors(&self, _now_ms: TimestampMs) -> Result<Vec<ActorId>, KernelError> { unimplemented!() }
+        fn complete_actor_cleanup(&self, _actor_id: &str) -> Result<(), KernelError> { unimplemented!() }
+        fn find_due_wake_actors(&self, _now_ms: TimestampMs) -> Result<Vec<ActorId>, KernelError> { unimplemented!() }
+        fn find_expired_lease_actors(&self, _now_ms: TimestampMs) -> Result<Vec<(ActorId, LeaseEpoch)>, KernelError> { unimplemented!() }
+    }
+
+    fn make_handle(actor_id: &str, binding: EnvironmentBinding, grant: CapabilityGrant) -> Arc<ActiveActorHandle> {
+        let (push_tx, _push_rx) = mpsc::unbounded_channel();
+        Arc::new(ActiveActorHandle {
+            actor_id: actor_id.to_string(),
+            epoch: 1,
+            connection_id: "conn_1".into(),
+            lease_expires_at_ms: AtomicI64::new(i64::MAX),
+            persisted_lease_expires_at_ms: AtomicI64::new(i64::MAX),
+            pending_read_bytes: AtomicU64::new(0),
+            has_read_byte_budget: false,
+            mounts: RwLock::new(Vec::new()),
+            environment: RwLock::new(Some(binding)),
+            grants: RwLock::new(vec![grant]),
+            policy_cache: DashMap::new(),
+            push_tx,
+            receive_notify: Arc::new(Notify::new()),
+            shutdown: CancellationToken::new(),
+            in_flight_calls: DashMap::new(),
+            trap_waiters: DashMap::new(),
+        })
+    }
+
+    #[tokio::test]
+    async fn policy_cache_reuses_arc_and_invalidates_on_grant_mutations() {
+        let dir = tempfile::tempdir().unwrap();
+        let binding = EnvironmentBinding {
+            environment: EnvironmentSpec::local(),
+            workspace: WorkspaceSpec {
+                roots: vec![WorkspaceRoot {
+                    path: dir.path().to_string_lossy().into_owned(),
+                    mode: MountMode::ReadWrite,
+                }],
+                cwd: None,
+                alias: Some("/workspace".into()),
+            },
+            profile: SecurityProfile::Workspace,
+            overrides: PolicyOverrides::default(),
+        };
+        let parent_grant = CapabilityGrant {
+            grant_id: "g_parent".into(),
+            actor_id: "parent".into(),
+            resource_pattern: "/fs".into(),
+            actions: vec!["read".into()],
+            policy: GrantPolicy::Allow,
+            constraints: GrantConstraints::default(),
+            created_at_ms: 1,
+            expires_at_ms: None,
+            revoked_at_ms: None,
+        };
+        let child_grant = CapabilityGrant {
+            grant_id: "g_child".into(),
+            actor_id: "child".into(),
+            ..parent_grant.clone()
+        };
+
+        let host = KernelHost::new(
+            KernelHostConfig::new(dir.path().join("kernel.sock"), "full"),
+            Arc::new(StubGrantStorage),
+            Arc::new(DriverDispatcher::new()),
+        );
+        let parent = make_handle("parent", binding.clone(), parent_grant.clone());
+        let child = make_handle("child", binding.clone(), child_grant.clone());
+        host.active.insert("parent".into(), Arc::clone(&parent));
+        host.active.insert("child".into(), Arc::clone(&child));
+
+        // Repeated lookups reuse the exact cached Arc<EffectivePolicy>.
+        let p1 = host
+            .resolve_effective_policy(&parent, &binding, Some(&parent_grant))
+            .unwrap();
+        let p2 = host
+            .resolve_effective_policy(&parent, &binding, Some(&parent_grant))
+            .unwrap();
+        assert!(Arc::ptr_eq(&p1, &p2));
+        let p_none = host
+            .resolve_effective_policy(&parent, &binding, None)
+            .unwrap();
+        assert!(!Arc::ptr_eq(&p1, &p_none));
+        assert_eq!(parent.policy_cache.len(), 2);
+
+        // add_grant clears parent policy_cache synchronously.
+        host.handle_client_add_grant(
+            "parent",
+            GrantSpec {
+                resource_pattern: "/fs".into(),
+                actions: vec!["write".into()],
+                policy: GrantPolicy::Allow,
+                constraints: GrantConstraints::default(),
+                expires_at_ms: None,
+            },
+        )
+        .await
+        .unwrap();
+        assert!(parent.policy_cache.is_empty());
+
+        let p3 = host
+            .resolve_effective_policy(&parent, &binding, Some(&parent_grant))
+            .unwrap();
+        assert!(!Arc::ptr_eq(&p1, &p3));
+        let c1 = host
+            .resolve_effective_policy(&child, &binding, Some(&child_grant))
+            .unwrap();
+        assert_eq!(parent.policy_cache.len(), 1);
+        assert_eq!(child.policy_cache.len(), 1);
+
+        // revoke_grant clears policy_cache for every affected active actor (parent and child).
+        host.handle_client_revoke_grant("parent", "g_parent")
+            .await
+            .unwrap();
+        assert!(parent.policy_cache.is_empty());
+        assert!(child.policy_cache.is_empty());
+
+        let p4 = host
+            .resolve_effective_policy(&parent, &binding, Some(&parent_grant))
+            .unwrap();
+        let c2 = host
+            .resolve_effective_policy(&child, &binding, Some(&child_grant))
+            .unwrap();
+        assert!(!Arc::ptr_eq(&p3, &p4));
+        assert!(!Arc::ptr_eq(&c1, &c2));
+
+        // set_grant_policies clears policy_cache immediately.
+        let mut policies = BTreeMap::new();
+        policies.insert("g_parent".into(), GrantPolicy::Ask);
+        host.handle_client_set_grant_policies("parent", policies)
+            .await
+            .unwrap();
+        assert!(parent.policy_cache.is_empty());
+
+        let p5 = host
+            .resolve_effective_policy(&parent, &binding, Some(&parent_grant))
+            .unwrap();
+        assert!(!Arc::ptr_eq(&p4, &p5));
+    }
+
+    struct StubHelloStorage;
+
+    impl KernelStorage for StubHelloStorage {
+        fn accept_hello(&self, params: AcceptHelloParams) -> Result<AcceptHelloOutcome, KernelError> {
+            Ok(AcceptHelloOutcome {
+                epoch: 1,
+                lease_expires_at_ms: params.now_ms + params.ttl_ms,
+                has_read_byte_budget: false,
+            })
+        }
+
+        fn get_actor(&self, actor_id: &str) -> Result<Option<ActorRecord>, KernelError> {
+            Ok(Some(ActorRecord {
+                actor_id: actor_id.to_string(),
+                parent_actor_id: None,
+                fork_source: None,
+                root_correlation_id: "corr_1".into(),
+                status: ActorStatus::Active,
+                harness_spec: duya_protocol::HarnessSpec::Command {
+                    program: "true".into(),
+                    args: Vec::new(),
+                    cwd: None,
+                    env: BTreeMap::new(),
+                },
+                mounts: Vec::new(),
+                environment: None,
+                supervision: duya_protocol::SupervisionPolicy::default(),
+                metadata: JsonValue::Null,
+                lease_epoch: 1,
+                lease_expires_at_ms: Some(i64::MAX),
+                consecutive_failures: 0,
+                max_consecutive_failures: 5,
+                last_channel_seq: 0,
+                last_journal_seq: 0,
+                latest_cp_seq: 0,
+                timeline_gen: None,
+                wake_at_ms: None,
+                pause_requested: false,
+                kill_requested: false,
+                cancel_gen: 0,
+                budget: duya_protocol::BudgetSpec::default(),
+                usage: duya_protocol::UsageTotals::default(),
+                reserved_usage: duya_protocol::UsageTotals::default(),
+                created_at_ms: 1,
+                updated_at_ms: 1,
+            }))
+        }
+
+        fn list_grants(&self, _actor_id: &str) -> Result<Vec<CapabilityGrant>, KernelError> {
+            Ok(Vec::new())
+        }
+
+        fn read_journal(
+            &self,
+            _actor_id: &str,
+            _from_seq: JournalSeq,
+            _include_children: bool,
+        ) -> Result<Vec<JournalEvent>, KernelError> {
+            Ok(Vec::new())
+        }
+
+        fn create_actor(&self, _params: CreateActorParams) -> Result<ActorRecord, KernelError> { unimplemented!() }
+        fn spawn_child(&self, _params: SpawnChildParams) -> Result<duya_protocol::SyscallSpawnReply, KernelError> { unimplemented!() }
+        fn child_spawn_reply(&self, _fence: &LeaseFence, _key: &str, _hash: &str) -> Result<Option<duya_protocol::SyscallSpawnReply>, KernelError> { unimplemented!() }
+        fn fork_actor(&self, _params: ForkActorParams) -> Result<ActorRecord, KernelError> { unimplemented!() }
+        fn rewind_actor(&self, _params: RewindActorParams) -> Result<RewindActorOutcome, KernelError> { unimplemented!() }
+        fn claim_lease(&self, _params: ClaimLeaseParams) -> Result<ClaimLeaseOutcome, KernelError> { unimplemented!() }
+        fn heartbeat(&self, _fence: &LeaseFence, _ttl_ms: i64) -> Result<TimestampMs, KernelError> { unimplemented!() }
+        fn handle_crash(&self, _params: HandleCrashParams) -> Result<HandleCrashOutcome, KernelError> { unimplemented!() }
+        fn bootstrap(&self, _fence: &LeaseFence) -> Result<kernel_core::BootstrapSnapshot, KernelError> { unimplemented!() }
+        fn actor_grants(&self, _fence: &LeaseFence) -> Result<Vec<CapabilityGrant>, KernelError> { unimplemented!() }
+        fn send_actor_message(&self, _fence: &LeaseFence, _request: duya_protocol::SyscallSendRequest) -> Result<AdmitMessageOutcome, KernelError> { unimplemented!() }
+        fn admit_message(&self, _params: AdmitMessageParams) -> Result<AdmitMessageOutcome, KernelError> { unimplemented!() }
+        fn start_process_job(&self, _job_id: String, _detached: bool, _launch: SettleEffectParams) -> Result<(), KernelError> { unimplemented!() }
+        fn process_job(&self, _actor_id: &str, _job_id: &str) -> Result<Option<ProcessJobState>, KernelError> { unimplemented!() }
+        fn detach_process_job(&self, _actor_id: &str, _job_id: &str) -> Result<Option<ProcessJobState>, KernelError> { unimplemented!() }
+        fn finish_process_job(&self, _job_id: &str, _outcome: JsonValue, _now_ms: TimestampMs) -> Result<Option<(ActorId, AdmitMessageOutcome)>, KernelError> { unimplemented!() }
+        fn recover_process_jobs(&self, _now_ms: TimestampMs) -> Result<(), KernelError> { unimplemented!() }
+        fn deliver_next_message(&self, _fence: &LeaseFence) -> Result<Option<duya_protocol::ChannelMessage>, KernelError> { unimplemented!() }
+        fn poll_steer(&self, _fence: &LeaseFence, _limit: u32) -> Result<Vec<duya_protocol::ChannelMessage>, KernelError> { unimplemented!() }
+        fn charge_read_bytes(&self, _fence: &LeaseFence, _bytes: u64) -> Result<bool, KernelError> { unimplemented!() }
+        fn begin_effect(&self, _params: BeginEffectParams) -> Result<BeginEffectOutcome, KernelError> { unimplemented!() }
+        fn settle_effect(&self, _params: SettleEffectParams) -> Result<EffectIntentRecord, KernelError> { unimplemented!() }
+        fn reconcile_effect(&self, _params: ReconcileEffectParams) -> Result<EffectIntentRecord, KernelError> { unimplemented!() }
+        fn prepare_auto_workspace_apply(&self, _actor_id: ActorId, _approval: AutoWorkspaceApplyApproval) -> Result<duya_protocol::TrapId, KernelError> { unimplemented!() }
+        fn consume_auto_workspace_apply(&self, _trap_id: duya_protocol::TrapId, _approval: AutoWorkspaceApplyApproval) -> Result<ActorId, KernelError> { unimplemented!() }
+        fn resolve_trap(&self, _params: ResolveTrapParams) -> Result<ResolveTrapOutcome, KernelError> { unimplemented!() }
+        fn cancel_traps(&self, _params: CancelTrapsParams) -> Result<Vec<duya_protocol::TrapId>, KernelError> { unimplemented!() }
+        fn schedule_alarm(&self, _params: ScheduleAlarmParams) -> Result<duya_protocol::AlarmRecord, KernelError> { unimplemented!() }
+        fn cancel_alarm(&self, _params: CancelAlarmParams) -> Result<bool, KernelError> { unimplemented!() }
+        fn list_alarms(&self, _fence: &LeaseFence) -> Result<Vec<duya_protocol::AlarmRecord>, KernelError> { unimplemented!() }
+        fn has_due_alarms(&self, _now_ms: TimestampMs) -> Result<bool, KernelError> { unimplemented!() }
+        fn fire_due_alarms(&self, _now_ms: TimestampMs) -> Result<Vec<ActorId>, KernelError> { unimplemented!() }
+        fn actor_spawn_depth(&self, _actor_id: &str) -> Result<u32, KernelError> { unimplemented!() }
+        fn commit(&self, _params: CommitParams) -> Result<CommitOutcome, KernelError> { unimplemented!() }
+        fn exit_actor(&self, _fence: LeaseFence, _request: duya_protocol::ActorExitRequest, _flush_read_bytes: u64) -> Result<CommitOutcome, KernelError> { unimplemented!() }
+        fn try_park(&self, _params: ParkParams) -> Result<ParkOutcome, KernelError> { unimplemented!() }
+        fn signal_child(&self, _fence: &LeaseFence, _child_id: ActorId, _reason: Option<String>, _force: bool) -> Result<SignalActorOutcome, KernelError> { unimplemented!() }
+        fn signal_actor(&self, _params: SignalActorParams) -> Result<SignalActorOutcome, KernelError> { unimplemented!() }
+        fn add_grant(&self, _actor_id: &str, _grant: GrantSpec, _now_ms: TimestampMs) -> Result<CapabilityGrant, KernelError> { unimplemented!() }
+        fn revoke_grant(&self, _actor_id: &str, _grant_id: &GrantId, _now_ms: TimestampMs) -> Result<GrantRevocationOutcome, KernelError> { unimplemented!() }
+        fn set_grant_policies(&self, _actor_id: &str, _policies: BTreeMap<GrantId, GrantPolicy>, _now_ms: TimestampMs) -> Result<Vec<CapabilityGrant>, KernelError> { unimplemented!() }
+        fn list_actors(&self, _status: Option<ActorStatus>, _parent_actor_id: Option<&str>, _limit: u32, _before: Option<(i64, &str)>) -> Result<Vec<ActorRecord>, KernelError> { unimplemented!() }
+        fn list_actor_entries(&self, _req: &ClientListActorEntriesRequest) -> Result<ClientListActorEntriesReply, KernelError> { unimplemented!() }
+        fn list_child_entries(&self, _fence: &LeaseFence, _req: &ClientListActorEntriesRequest) -> Result<ClientListActorEntriesReply, KernelError> { unimplemented!() }
+        fn list_effects(&self, _actor_id: &str, _status: Option<duya_protocol::EffectStatus>) -> Result<Vec<EffectIntentRecord>, KernelError> { unimplemented!() }
+        fn list_traps(&self, _actor_id: Option<&str>, _status: Option<duya_protocol::TrapStatus>) -> Result<Vec<TrapRecord>, KernelError> { unimplemented!() }
+        fn has_reapable_actors(&self, _now_ms: TimestampMs) -> Result<bool, KernelError> { unimplemented!() }
+        fn reap_actors(&self, _now_ms: TimestampMs) -> Result<Vec<ActorId>, KernelError> { unimplemented!() }
+        fn complete_actor_cleanup(&self, _actor_id: &str) -> Result<(), KernelError> { unimplemented!() }
+        fn find_due_wake_actors(&self, _now_ms: TimestampMs) -> Result<Vec<ActorId>, KernelError> { unimplemented!() }
+        fn find_expired_lease_actors(&self, _now_ms: TimestampMs) -> Result<Vec<(ActorId, LeaseEpoch)>, KernelError> { unimplemented!() }
+    }
+
+    #[tokio::test]
+    async fn handle_hello_negotiates_version_and_features() {
+        let dir = tempfile::tempdir().unwrap();
+        let host = KernelHost::new(
+            KernelHostConfig::new(dir.path().join("kernel.sock"), "full"),
+            Arc::new(StubHelloStorage),
+            Arc::new(DriverDispatcher::new()),
+        );
+        let (tx, _rx) = mpsc::unbounded_channel();
+
+        // Empty supported_features yields empty negotiated_features.
+        let reply = host
+            .handle_hello(
+                duya_protocol::HelloRequest {
+                    actor_id: "act_1".into(),
+                    lease_token: "tok".into(),
+                    protocol_version: "1".into(),
+                    supported_features: Vec::new(),
+                },
+                "conn_1".into(),
+                tx.clone(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(reply.protocol_version.as_deref(), Some("1"));
+        assert!(reply.negotiated_features.is_empty());
+
+        // Minor version "1.1" is accepted and features are intersected + deduplicated in order.
+        let reply = host
+            .handle_hello(
+                duya_protocol::HelloRequest {
+                    actor_id: "act_1".into(),
+                    lease_token: "tok".into(),
+                    protocol_version: "1.1".into(),
+                    supported_features: vec![
+                        "warm-pool-v1".into(),
+                        "unknown-feature-v9".into(),
+                        "process-jobs-v1".into(),
+                        "warm-pool-v1".into(),
+                        "capability-negotiation-v1".into(),
+                    ],
+                },
+                "conn_2".into(),
+                tx.clone(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(reply.protocol_version.as_deref(), Some("1"));
+        assert_eq!(
+            reply.negotiated_features,
+            vec!["warm-pool-v1", "process-jobs-v1", "capability-negotiation-v1"]
+        );
+
+        // Incompatible major version "2" is rejected.
+        let err = host
+            .handle_hello(
+                duya_protocol::HelloRequest {
+                    actor_id: "act_1".into(),
+                    lease_token: "tok".into(),
+                    protocol_version: "2".into(),
+                    supported_features: Vec::new(),
+                },
+                "conn_3".into(),
+                tx,
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(err.code, duya_protocol::KernelErrorCode::InvalidArgument);
+    }
+
+    #[tokio::test]
+    async fn handle_health_reports_sandbox_status_and_capabilities() {
+        let dir = tempfile::tempdir().unwrap();
+        let host = KernelHost::new(
+            KernelHostConfig::new(dir.path().join("kernel.sock"), "full"),
+            Arc::new(StubHelloStorage),
+            Arc::new(DriverDispatcher::with_sandbox_mode(
+                kernel_drivers::SandboxMode::Disabled,
+            )),
+        );
+        let health = host.handle_health().await;
+        assert_eq!(health.sandbox_mode.as_deref(), Some("disabled"));
+        assert_eq!(health.sandbox_backend.as_deref(), Some("none"));
+        assert!(health.capabilities.iter().any(|c| c == "capability-negotiation-v1"));
+        assert!(health.capabilities.iter().any(|c| c == "sandbox-status-v1"));
     }
 }

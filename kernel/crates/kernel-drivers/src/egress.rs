@@ -197,3 +197,10 @@ pub fn is_blocked_ssrf_ip(ip: IpAddr) -> bool {
 mod proxy;
 #[cfg(unix)]
 pub use proxy::EgressProxy;
+
+pub mod secret_guard;
+pub use secret_guard::{
+    DEFAULT_MAX_SECRET_SUBSTITUTION_BYTES, SecretSubstitutionGuardError,
+    headers_support_secret_substitution, substitute_secrets_bounded,
+    substitute_secrets_for_headers,
+};

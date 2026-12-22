@@ -60,6 +60,21 @@ export type PermissionDecision =
 
 export const CODING_APPROVAL_UI_KIND = "coding.permission_approval" as const;
 export const CODING_PERMISSION_STATE_ENTRY = "coding.permission_state" as const;
+export const CODING_SET_MCP_ACCESS = "coding_set_mcp_access" as const;
+
+export function blockedMcpServers(state?: CodingPermissionState): string[] {
+  return [...(state?.persistedRules ?? []), ...(state?.sessionRules ?? [])].flatMap(rule =>
+    rule.action === "deny" && rule.matcher.kind === "mcp_server" ? [rule.matcher.server] : []);
+}
+
+export function setMcpAccess(state: CodingPermissionState, server: unknown, enabled: unknown): CodingPermissionState {
+  if (typeof server !== "string" || !/^[a-z0-9][a-z0-9_-]{0,63}$/.test(server) || typeof enabled !== "boolean") return state;
+  const id = "session-toggle:" + server;
+  const rules = state.sessionRules.filter(rule => rule.id !== id);
+  if (!enabled) rules.unshift({ ...createPermissionRule("deny", { kind: "mcp_server", server }, "session", server), id });
+  return { ...state, sessionRules: rules };
+}
+
 export const CODING_SET_PERMISSION_MODE_MESSAGE = "coding_set_permission_mode" as const;
 export const CODING_SYNC_PERMISSIONS_MESSAGE = "coding_sync_permissions" as const;
 

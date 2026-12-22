@@ -1,3 +1,4 @@
+import type { ModelCatalogPort } from "@duya-ai/client-sdk/models";
 import type { CreateSessionInput, SessionPort } from "@duya/plugin/session";
 import type { RemoteMcpPort } from "@duya/client/host";
 import type { MarketplacePort, MarketplaceSkillsPort } from "@duya/plugin";
@@ -7,6 +8,44 @@ export type KernelEndpoint = { wsUrl: string; token: string; mode: "embedded" | 
 export type DesktopMenuAction = HostMenuAction;
 export type Theme = "system" | "light" | "dark";
 
+export interface LocalHarnessInspection {
+  readonly id: string;
+  readonly name: string;
+  readonly version: string;
+  readonly description?: string;
+  readonly harnessName: string;
+  readonly protocolId: string;
+  readonly trustTier: string;
+  readonly entrypoint: { readonly program: string; readonly args: readonly string[] };
+  readonly requires?: {
+    readonly models?: readonly string[];
+    readonly resources?: ReadonlyArray<{ readonly resource: string; readonly actions: readonly string[]; readonly reason?: string }>;
+  };
+  readonly workerCount: number;
+  readonly integrity: string;
+  readonly approval: string;
+  readonly sourceDir: string;
+}
+
+export interface LocalHarnessMutationResult {
+  readonly id: string;
+  readonly message: string;
+  readonly registered: readonly string[];
+  readonly unregistered: readonly string[];
+  readonly version?: string;
+  readonly harnessName?: string;
+  readonly integrity?: string;
+  readonly enabled?: boolean;
+}
+
+export interface LocalHarnessPort {
+  inspect(sourceDir: string): Promise<LocalHarnessInspection>;
+  install(sourceDir: string): Promise<LocalHarnessMutationResult>;
+  uninstall(id: string): Promise<LocalHarnessMutationResult>;
+  setEnabled(id: string, enabled: boolean): Promise<LocalHarnessMutationResult>;
+  sync(): Promise<{ registered: string[]; unregistered: string[]; defaultHarnessName: string | null }>;
+}
+
 export interface DuyaHostApi {
   kernel: {
     getEndpoint(): Promise<KernelEndpoint>;
@@ -15,8 +54,9 @@ export interface DuyaHostApi {
   pluginService(id: string, operation: string, payload?: unknown): Promise<unknown>;
   protectedSession(input: CreateSessionInput): Promise<Awaited<ReturnType<SessionPort["createSession"]>> | null>;
   marketplace: MarketplacePort & MarketplaceSkillsPort;
+  localHarnesses: LocalHarnessPort;
   remoteMcp: RemoteMcpPort;
-  modelCatalog: {
+  modelCatalog: ModelCatalogPort & {
     list(force?: boolean): Promise<{ catalog: HostCatalogModel[]; disabledModels: string[] }>;
     setEnabled(key: string, enabled: boolean): Promise<void>;
     activate(id: string): Promise<void>;
@@ -32,7 +72,7 @@ export interface DuyaHostApi {
   dialog: { pickDirectory(): Promise<string | null> };
   shell: { openExternal(url: string): Promise<void> };
   app: {
-    getMeta(): Promise<{ version: string; platform: string; isDev: boolean; localHarnessDev: boolean; localMarketplace: boolean }>;
+    getMeta(): Promise<{ version: string; platform: string; isDev: boolean; localHarnessDev: boolean; localHarnessSupport: boolean; localMarketplace: boolean }>;
     setThemeSource(source: Theme): Promise<void>;
     runMenuAction(action: DesktopMenuAction): Promise<void>;
   };
@@ -43,8 +83,10 @@ export const ipc = {
   remoteMcpReconnect: "remote-mcp:reconnect", remoteMcpDisconnect: "remote-mcp:disconnect",
   pluginService: "plugins:service", protectedSession: "sessions:protectedCreate",
   endpoint: "kernel:getEndpoint", restart: "kernel:restart",
-  modelCatalog: "models:catalog", modelEnabled: "models:enabled", modelActivate: "models:activate",
+  modelCatalog: "models:catalog", modelCapabilities: "models:capabilities", modelEnabled: "models:enabled", modelActivate: "models:activate",
   marketplaceSkillMounts: "marketplace:skillMounts",
+  harnessesInspect: "harnesses:inspect", harnessesInstall: "harnesses:install",
+  harnessesUninstall: "harnesses:uninstall", harnessesSetEnabled: "harnesses:setEnabled", harnessesSync: "harnesses:sync",
   skillsUninstallPersonal: "skills:uninstallPersonal",
   skillsList: "skills:list", skillsRead: "skills:read", skillsOpen: "skills:open", skillsSetEnabled: "skills:setEnabled",
   marketplaceList: "marketplace:list", marketplaceListSkills: "marketplace:listSkills", marketplaceReadSkill: "marketplace:readSkill", marketplaceInstall: "marketplace:install",

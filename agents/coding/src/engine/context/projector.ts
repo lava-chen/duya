@@ -1,5 +1,5 @@
 import { CONTEXT_CONTENT, CONTEXT_VERSION, MODEL_REQUEST, MODEL_RESPONSE } from "./durable-request.js";
-import type { ContentBlock, ModelMessage } from "@duya/ai/schema";
+import type { ContentBlock, ModelCompleteRequest, ModelMessage } from "@duya/ai/schema";
 import { MAX_VIEW_IMAGES_PER_REQUEST, VIEW_IMAGE_TOOL, viewImageReceipt } from "../../wire/view-image.js";
 import type { StateEntryRecord } from "@duya-ai/protocol";
 import {
@@ -8,6 +8,7 @@ import {
   type CodingRuntimeContextEntry,
   type CodingStateEntryData,
 } from "../../protocol.js";
+import { dropTrailingMediaUnit } from "./media-range.js";
 import {
   artifactPathFor,
   DEFAULT_MIN_MASK_TOKENS,
@@ -130,6 +131,29 @@ export function layoutActiveWindow(entries: ReadonlyArray<StateEntryRecord>): Ac
     conversationIndices.push(i);
   }
   return { snapshotIndex, conversationIndices };
+}
+
+/**
+ * Non-mutating helper that removes a trailing media unit (plus paired wrapper
+ * labels) from the last message in a projected request, omitting that message
+ * only if dropping the unit left it empty.
+ */
+export function trimTrailingMediaFromMessages(
+  messages: ModelCompleteRequest["messages"],
+): ModelCompleteRequest["messages"] {
+  if (messages.length === 0) return [];
+  const lastIndex = messages.length - 1;
+  const last = messages[lastIndex]!;
+  const trimmedContent = dropTrailingMediaUnit(last.content);
+  if (trimmedContent.length === last.content.length) {
+    return messages.slice();
+  }
+  if (trimmedContent.length === 0) {
+    return messages.slice(0, lastIndex);
+  }
+  const updated = messages.slice();
+  updated[lastIndex] = { ...last, content: trimmedContent };
+  return updated;
 }
 
 /**

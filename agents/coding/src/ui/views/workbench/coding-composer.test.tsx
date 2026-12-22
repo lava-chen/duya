@@ -25,3 +25,23 @@ it("moves multiline drafts above the controls without remounting the editor", ()
   fireEvent.keyDown(field, { key: "Enter" });
   expect(onSubmit).toHaveBeenCalledExactlyOnceWith("first");
 });
+
+it("distinguishes account grants from the per-chat app switch", () => {
+  const refresh = vi.fn(), toggle = vi.fn(), attach = vi.fn();
+  const app = { mounted: true, toolNames: ["get_me"] };
+  render(<CodingComposer value="" onChange={vi.fn()} onSubmit={vi.fn()} label="Draft" submitLabel="Send"
+    structured={{ draft: { text: "", mentions: [] }, onChange: vi.fn(), onSubmit: vi.fn(),
+      sources: [], commands: [], selectCommand: vi.fn(), zh: false }}
+    contextMenu={{ mcp: { refresh, toggle, attach, services: [
+      { ...app, id: "duya-connection-a", displayName: "GitHub A", sessionDisabled: true },
+      { ...app, id: "duya-connection-b", displayName: "GitHub B", unavailable: true },
+    ] } }} />);
+  fireEvent.click(screen.getByRole("button", { name: "Add context" }));
+  fireEvent.click(screen.getByText("Apps and MCP"));
+  expect(refresh).toHaveBeenCalledOnce();
+  fireEvent.click(screen.getByRole("switch", { name: "Use in this chat GitHub A" }));
+  expect(toggle).toHaveBeenCalledExactlyOnceWith("duya-connection-a", true);
+  expect(screen.getAllByRole("switch")).toHaveLength(1);
+  fireEvent.click(screen.getByText("Add to this chat"));
+  expect(attach).toHaveBeenCalledExactlyOnceWith("duya-connection-b");
+});

@@ -88,7 +88,11 @@ const auditFiles = globSync("**/*.{ts,tsx,js,mjs,cjs,json,toml,yml,yaml,md,py,rs
 const pythonDistributionMentions = new Map([
   ["README.md", /^\| A Python Harness \| `python -m pip install duya\-sdk==0\.1\.0` \|$/],
   ["sdk/python/pyproject.toml", /^name = "duya\-sdk"$/],
+  ["sdk/python/README.md", /^(?:# duya\-sdk$|pip install duya\-sdk==0\.1\.0$|`duya\-sdk` uses only the Python standard library|\| `duya\-sdk` \| `duya\-kerneld` protocol \| Python \| Runtime dependencies \|$)/],
   ["CONTRIBUTING.md", /^- Python SDK: .*publishes `duya\-sdk` to PyPI/],
+  ["docs/compatibility.md", /^(?:\| \*\*Beta\*\* \| .*`duya\-sdk` Python parity methods|\| `duya\-sdk` \(Python: `duya_harness_sdk`\) \| `0\.1\.0` \| `"1"` \|$|  - `python\/v<version>` .*`duya\-sdk` on PyPI|- Python SDK \(`duya\-sdk` \/ `duya_harness_sdk`\)$)/],
+  ["kernel/docs/spec.md", /^- \*\*`sdk\/python\/`\*\*: Zero\-dependency Python SDK \(`duya\-sdk`, import$/],
+  ["kernel/docs/harness-implementation-notes.md", /^- \*\*Python \(`duya_harness_sdk` \/ `duya\-sdk`\)\*\*:/],
   ["scripts/verify-packages-standalone.mjs", /^  run\(python, .*importlib\.metadata.*import duya_harness_sdk; print\('duya\-sdk', version\('duya\-sdk'\)/],
 ]);
 for (const file of auditFiles) {

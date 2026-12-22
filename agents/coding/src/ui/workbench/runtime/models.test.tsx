@@ -6,7 +6,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import type { HostCatalogModel, HostContext, HostModelInput, HostModels } from "@duya/ui";
 import { createInitialProjection } from "../../../presentation/projection";
 import { activateUi, UiShellHost } from "./activation";
-import { buildModelOptions, ModelCatalogProvider, readRecentSelection } from "./models";
+import { buildModelOptions, ModelCatalogProvider, readRecentSelection, useModelCatalog } from "./models";
 
 afterEach(() => {
   cleanup();
@@ -78,5 +78,76 @@ describe("Coding model picker", () => {
       catalog: [model, { ...other, modelId: "incorrect", contextWindow: -50 }, { ...other, modelId: "not-tools", supportsTools: false }],
     });
     expect(options.map(row => [row.modelId, row.contextWindow])).toEqual([[model.modelId, 272_000], ["incorrect", undefined]]);
+  });
+
+  it("initializes with loading false immediately when peekModels returns cached models", async () => {
+    const snapshots: Array<{ loading: boolean; count: number }> = [];
+    let resolveRefresh!: (models: HostModels) => void;
+    const refresh = new Promise<HostModels>(resolve => { resolveRefresh = resolve; });
+    const config = {
+      peekModels: () => state,
+      models: vi.fn(() => refresh),
+      saveModel: vi.fn(),
+      activateModel: vi.fn(),
+    };
+    const host = { config } as unknown as HostContext;
+
+    function Observer() {
+      const catalog = useModelCatalog();
+      snapshots.push({ loading: catalog.loading, count: catalog.options.length });
+      return <div data-testid="state">{catalog.loading ? "loading" : `ready:${catalog.options.length}`}</div>;
+    }
+
+    render(
+      <ModelCatalogProvider host={host}>
+        <Observer />
+      </ModelCatalogProvider>,
+    );
+
+    expect(snapshots[0]).toEqual({ loading: false, count: 2 });
+    expect(screen.getByTestId("state")).toHaveTextContent("ready:2");
+    expect(snapshots.every(s => !s.loading)).toBe(true);
+    expect(config.models).toHaveBeenCalledTimes(1);
+
+    resolveRefresh({ ...state, catalog: [model] });
+    await waitFor(() => expect(screen.getByTestId("state")).toHaveTextContent("ready:1"));
+    expect(snapshots.every(s => !s.loading)).toBe(true);
+  });
+
+  it("reuses cached models across remounts with the same config when peekModels is absent", async () => {
+    const config = {
+      models: vi.fn(async () => state),
+      saveModel: vi.fn(),
+      activateModel: vi.fn(),
+    };
+    const host = { config } as unknown as HostContext;
+
+    function Observer() {
+      const catalog = useModelCatalog();
+      return <div data-testid="state">{catalog.loading ? "loading" : `ready:${catalog.options.length}`}</div>;
+    }
+
+    const first = render(
+      <ModelCatalogProvider host={host}>
+        <Observer />
+      </ModelCatalogProvider>,
+    );
+    await waitFor(() => expect(screen.getByTestId("state")).toHaveTextContent("ready:2"));
+    first.unmount();
+
+    let firstLoading: boolean | undefined;
+    function SecondObserver() {
+      const catalog = useModelCatalog();
+      if (firstLoading === undefined) firstLoading = catalog.loading;
+      return <div data-testid="state">{catalog.loading ? "loading" : `ready:${catalog.options.length}`}</div>;
+    }
+
+    render(
+      <ModelCatalogProvider host={host}>
+        <SecondObserver />
+      </ModelCatalogProvider>,
+    );
+    expect(firstLoading).toBe(false);
+    expect(screen.getByTestId("state")).toHaveTextContent("ready:2");
   });
 });

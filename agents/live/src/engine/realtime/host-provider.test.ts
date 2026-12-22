@@ -78,7 +78,13 @@ describe("trusted Host realtime provider -> Live coordinator", () => {
       expect(invoke.mock.calls.filter(([, action]) => action === "execute")).toEqual([[
         "/ext/desktop/semantic", "execute",
         expect.objectContaining({
-          fence: { session_id: "lease", expected_control_gen: 1, advisory_goal_version: 0 },
+          fence: expect.objectContaining({
+            session_id: "lease",
+            expected_control_gen: 1,
+            expected_display_gen: 1,
+            advisory_goal_version: 0,
+            model_dispatched_at_us: expect.any(Number),
+          }),
           target_point: [12, 24],
         }),
         expect.objectContaining({ sideEffect: true, onTrap: "wait" }),

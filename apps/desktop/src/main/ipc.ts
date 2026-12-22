@@ -1,3 +1,4 @@
+import { parseModelCatalogQuery } from "@duya-ai/client-sdk/models";
 import type { desktopPluginServices } from "./memory-service";
 import type { CreateSessionInput } from "@duya/plugin/session";
 import { desktopModelCatalog, mountPersistedModelProfile } from "@duya/client/host";
@@ -9,6 +10,7 @@ import { dirname, join } from "node:path";
 import { app, BrowserWindow, dialog, ipcMain, nativeTheme, shell, type IpcMainInvokeEvent } from "electron";
 import { ipc, type Theme } from "../shared/ipc-contract";
 import type { createKernelHost } from "./kernel-host";
+import type { desktopLocalHarnesses } from "./local-harnesses";
 import type { desktopRemoteMcp } from "./remote-mcp";
 import { runDesktopMenuAction } from "./menu-actions";
 import { desktopSkills } from "./skills";
@@ -21,7 +23,13 @@ import { desktopCoordinatorGit } from "./coordinator-thread-git";
 import coordinatorManifest from "@duya/agent-coordinator/duya-plugin.json";
 import codingManifest from "@duya/agent-coding/duya-plugin.json";
 
-export function registerHostIpc(current: () => BrowserWindow | undefined, kernel: ReturnType<typeof createKernelHost>, remote: ReturnType<typeof desktopRemoteMcp>, services: ReturnType<typeof desktopPluginServices>): void {
+export function registerHostIpc(
+  current: () => BrowserWindow | undefined,
+  kernel: ReturnType<typeof createKernelHost>,
+  remote: ReturnType<typeof desktopRemoteMcp>,
+  services: ReturnType<typeof desktopPluginServices>,
+  localHarnesses?: ReturnType<typeof desktopLocalHarnesses>,
+): void {
   const handle = (channel: string, run: (...args: unknown[]) => unknown) => {
     ipcMain.handle(channel, (event: IpcMainInvokeEvent, ...args: unknown[]) => {
       const win = current();
@@ -106,6 +114,7 @@ export function registerHostIpc(current: () => BrowserWindow | undefined, kernel
     return services.operation(id, operation, payload);
   });
   handle(ipc.modelCatalog, force => localCatalog().list(force === true));
+  handle(ipc.modelCapabilities, query => localCatalog().listCapabilities(parseModelCatalogQuery(query)));
   handle(ipc.modelEnabled, (key, enabled) => {
     if (typeof key !== "string" || typeof enabled !== "boolean") throw new Error("Invalid model preference");
     mountedProfiles.clear();
@@ -162,6 +171,26 @@ export function registerHostIpc(current: () => BrowserWindow | undefined, kernel
     if (typeof id !== "string" || typeof version !== "string") throw new Error("Invalid marketplace selection");
     return localMarketplace().install(id, version);
   });
+  const requireLocalHarnesses = () => {
+    if (!localHarnesses) throw new Error("Local Harness management is unavailable.");
+    return localHarnesses;
+  };
+  const harnessSourceDir = (value: unknown) => {
+    if (typeof value !== "string" || value.length === 0 || value.length > 4096) throw new Error("Invalid Harness directory.");
+    return value;
+  };
+  const harnessId = (value: unknown) => {
+    if (typeof value !== "string" || value.length === 0 || value.length > 256) throw new Error("Invalid Harness ID.");
+    return value;
+  };
+  handle(ipc.harnessesInspect, sourceDir => requireLocalHarnesses().inspect(harnessSourceDir(sourceDir)));
+  handle(ipc.harnessesInstall, sourceDir => requireLocalHarnesses().install(harnessSourceDir(sourceDir)));
+  handle(ipc.harnessesUninstall, id => requireLocalHarnesses().uninstall(harnessId(id)));
+  handle(ipc.harnessesSetEnabled, (id, enabled) => {
+    if (typeof enabled !== "boolean") throw new Error("Invalid Harness preference.");
+    return requireLocalHarnesses().setEnabled(harnessId(id), enabled);
+  });
+  handle(ipc.harnessesSync, () => requireLocalHarnesses().sync());
   handle(ipc.remoteMcpList, preset => remote.list(typeof preset === "string" ? preset : undefined));
   handle(ipc.remoteMcpConnect, (value) => {
     const input = value as Record<string, unknown> | null;
@@ -184,15 +213,28 @@ export function registerHostIpc(current: () => BrowserWindow | undefined, kernel
   handle(ipc.remoteMcpDisconnect, id => remote.disconnect(connectionId(id)));
   handle(ipc.endpoint, async () => {
     const endpoint = await kernel.getEndpoint();
-    if (endpoint.localConnectorHost) remote.restore();
+    if (endpoint.localConnectorHost) {
+      remote.restore();
+      await localHarnesses?.bootstrap();
+    }
     return endpoint;
   });
   handle(ipc.restart, async () => {
     mountedProfiles.clear();
+    localHarnesses?.reset();
     await services.stop();
     await remote.shutdown();
-    try { return await kernel.restart(); }
-    finally { remote.restore(); services.start(); }
+    try {
+      const endpoint = await kernel.restart();
+      remote.restore();
+      services.start();
+      if (endpoint.localConnectorHost) await localHarnesses?.bootstrap();
+      return endpoint;
+    } catch (error) {
+      remote.restore();
+      services.start();
+      throw error;
+    }
   });
   handle(ipc.pickDirectory, async () => {
     const owner = current();
@@ -208,6 +250,7 @@ export function registerHostIpc(current: () => BrowserWindow | undefined, kernel
   });
   handle(ipc.meta, () => ({ version: app.getVersion(), platform: process.platform, isDev: !app.isPackaged,
     localHarnessDev: !app.isPackaged && process.env.DUYA_DEV_LOCAL_HARNESSES === "1" && !process.env.DUYA_KERNEL_WS_URL,
+    localHarnessSupport: !process.env.DUYA_KERNEL_WS_URL,
     localMarketplace: !process.env.DUYA_KERNEL_WS_URL }));
   handle(ipc.menuAction, (action) => {
     const owner = current();

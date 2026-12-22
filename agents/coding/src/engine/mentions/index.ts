@@ -1,3 +1,4 @@
+import { blockedMcpServers } from "../../permissions/types.js";
 import { parseMentionBindings, type MentionBinding, type MentionTarget } from "@duya/plugin/session";
 import type { ContentBlock } from "@duya/ai/schema";
 import type { ModelCompleteRequest } from "@duya/ai/schema";
@@ -42,6 +43,7 @@ export function codingMentionResolvers(skills: readonly SkillSummary[] | ((rt: C
   }, ...(enableMcp ? [{
     kind:"mcp_server",
     async resolve({id}:MentionTarget,rt:CodingRuntime,grants: readonly CapabilityGrant[]) {
+      if (blockedMcpServers(rt.state?.permissions).includes(id)) return null;
       const {servers} = await discoverMcpCapabilities(rt.resources,mcpOptions,grants);
       return servers.some(server=>server.serverId===id)
         ? {kind:"mcp_server",id,guidance:"If useful, discover tools through tool_search using this namespace, then use call_capability. Selection itself does not call or authorize a tool."}

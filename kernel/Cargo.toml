@@ -2,19 +2,21 @@
 resolver = "2"
 members = [
     "crates/duya-protocol",
+    "crates/duya-harness-sdk",
     "crates/kernel-core",
     "crates/kernel-environment",
     "crates/kernel-env-local",
     "crates/kernel-storage-sqlite",
     "crates/kernel-drivers",
     "crates/kernel-host",
+    "crates/kernel-local-ipc",
     "crates/kerneld",
 ]
 
 [workspace.package]
 version = "0.1.0"
 edition = "2024"
-license = "Apache-2.0"
+license = "MIT"
 rust-version = "1.85"
 repository = "https://github.com/lava-chen/duya"
 homepage = "https://github.com/lava-chen/duya"
@@ -45,6 +47,7 @@ url = "2"
 zstd = "0.13"
 
 duya-protocol = { path = "crates/duya-protocol", version = "0.1.0" }
+duya-harness-sdk = { path = "crates/duya-harness-sdk", version = "0.1.0" }
 kernel-core = { path = "crates/kernel-core", version = "0.1.0" }
 kernel-environment = { path = "crates/kernel-environment", version = "0.1.0" }
 kernel-env-local = { path = "crates/kernel-env-local", version = "0.1.0" }

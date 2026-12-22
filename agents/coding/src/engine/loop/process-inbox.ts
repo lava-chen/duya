@@ -107,6 +107,7 @@ export async function resolveCodingProcessResult(
   const waitMs = typeof requestedWait === "number" && Number.isSafeInteger(requestedWait)
     ? Math.max(0, Math.min(requestedWait, 10_000)) : 1500;
   const deadline = performance.now() + waitMs;
+  let pollDelayMs = 10;
   for (;;) {
     if (signal.aborted) throw Object.assign(new Error("Shell wait cancelled"), { code: "CANCELLED", callId: result.callId });
     const snapshot = await readJob.call(rt.kernel, job.jobId, cursor);
@@ -137,10 +138,11 @@ export async function resolveCodingProcessResult(
     }
     cursor = snapshot.next_seq;
     try {
-      await wait(Math.min(100, remaining), undefined, { signal });
+      await wait(Math.min(pollDelayMs, remaining), undefined, { signal });
     } catch (error) {
       if (!signal.aborted) throw error;
       throw Object.assign(new Error("Shell wait cancelled"), { code: "CANCELLED", callId: result.callId });
     }
+    pollDelayMs = Math.min(100, pollDelayMs * 2);
   }
 }

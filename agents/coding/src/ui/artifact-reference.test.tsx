@@ -77,3 +77,33 @@ it("keeps the delivered file records out of chat while grouping the visible deli
   expect(screen.getByRole("menuitem",{name:"Download copy"})).toBeTruthy();
   expect(screen.queryByRole("menuitem",{name:"Open in default app"})).toBeNull();
 });
+
+it("renders inline artifact images with a lightbox dialog and no duplicate zoom overlay", async () => {
+  if (!HTMLDialogElement.prototype.showModal) {
+    HTMLDialogElement.prototype.showModal = function () { this.setAttribute("open", ""); };
+    HTMLDialogElement.prototype.close = function () { this.removeAttribute("open"); };
+  }
+  const base = createInitialProjection("actor", "duya.coding/v1", "ACTIVE", ["duya.conversation/v1", "duya.artifacts/v1"]);
+  const entries: StateEntryRecord[] = [
+    { actor_id: "actor", entry_id: "img-art", entry_seq: 1, parent_id: null, kind: "artifacts.item", created_at_ms: 0,
+      data: { kind: "artifacts.item", artifactKind: "file", artifactId: "file:plot.svg", path: "plot.svg" } },
+    { actor_id: "actor", entry_id: "turn", entry_seq: 2, parent_id: null, kind: "conversation.assistant_turn", created_at_ms: 0,
+      data: { kind: "conversation.assistant_turn", sourceCallId: "c", modelProfile: "fixture", stopReason: "end_turn",
+        content: [{ type: "text", text: "![Station map](artifact://file/plot.svg)" }] } },
+  ];
+  const svg = new TextEncoder().encode('<svg xmlns="http://www.w3.org/2000/svg" width="40" height="24"><rect width="40" height="24" fill="teal"/></svg>');
+  const read = vi.fn(async () => svg);
+  const { container } = render(
+    <ArtifactReader.Provider value={read}>
+      <UiSessionTimeline projection={{ ...base, entries }} />
+    </ArtifactReader.Provider>,
+  );
+  const img = await screen.findByRole("img", { name: "Station map" });
+  expect(container.querySelectorAll("img")).toHaveLength(1);
+  expect(container.querySelector('[data-duya-artifact="image"]')).not.toBeNull();
+  fireEvent.click(img);
+  const dialog = await screen.findByRole("dialog", { name: "Station map" });
+  expect(dialog.querySelector("img")).not.toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "Close preview" }));
+  expect(screen.queryByRole("dialog")).toBeNull();
+});

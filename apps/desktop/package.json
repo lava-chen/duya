@@ -1,6 +1,6 @@
 {
   "name": "@duya/desktop",
-  "version": "0.8.1",
+  "version": "0.1.0",
   "private": true,
   "description": "Duya Desktop: a thin native host for Kernel-connected UI plug-ins",
   "homepage": "https://duya.dev",
@@ -11,13 +11,15 @@
     "build:renderer": "vite build --config vite.config.ts",
     "build:electron": "node scripts/build-workbench-electron.mjs",
     "build:workbench-electron": "npm run build:electron",
-    "dev": "npm run build:deps && npm run build:electron && concurrently -k \"npm run dev:renderer -- --host 127.0.0.1 --port 3000 --strictPort\" \"wait-on http://127.0.0.1:3000 && node scripts/launch-workbench-electron.mjs\"",
+    "dev": "node scripts/dev-workbench.mjs",
     "dev:renderer": "vite --config vite.config.ts",
     "typecheck": "npm run build:deps && npm run typecheck:source",
     "typecheck:source": "tsc -p tsconfig.main.json && tsc -p tsconfig.preload.json && tsc -p tsconfig.renderer.json",
     "test": "npm run build:deps && npm run test:source",
     "test:source": "node scripts/check-shell.mjs",
-    "package": "npm run build && npm run package:built -- --publish never",
+    "stage:kernel": "node scripts/stage-kernel-binary.mjs",
+    "stage:kernel:release": "node scripts/stage-kernel-binary.mjs --from-release",
+    "package": "npm run build && npm run stage:kernel && npm run package:built -- --publish never",
     "package:built": "electron-builder --config electron-builder.yml",
     "test:e2e": "npm run build && node scripts/smoke-shell.mjs"
   },
@@ -50,6 +52,8 @@
     "wait-on": "^9.0.4"
   },
   "duya": {
+    "kernelVersion": "0.1.0",
+    "kernelReleaseRepo": "lava-chen/duya",
     "bundledPlugins": [
       "@duya/agent-coding",
       "@duya/agent-dreaming",

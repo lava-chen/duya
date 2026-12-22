@@ -2,7 +2,7 @@ import { createHash, randomBytes } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import type { KernelClient } from "@duya-ai/client-sdk";
-import type { McpRuntimeServerSpec } from "@duya/mcp";
+import { buildMcpToolResource, type McpRuntimeServerSpec } from "@duya/mcp";
 import { McpOAuthCoordinator, type McpAuthInteractionDriver, type McpOAuthClientConfig, type McpTokenRecord } from "@duya/mcp/auth";
 import { ensureMcpProviders, type McpHostHandle } from "./mcp.js";
 import type { RemoteMcpAccount, RemoteMcpPort, RemoteMcpWriteMode } from "../browser-host/mcp-connection-port.js";
@@ -41,7 +41,10 @@ type Options = {
   client(): Promise<KernelClient>;
   seal(plaintext: string): string;
   unseal(ciphertext: string): string;
-  authorize<T>(operation: (driver: McpAuthInteractionDriver, signal: AbortSignal) => Promise<T>): Promise<T>;
+  authorize<T>(operation: (driver: McpAuthInteractionDriver, signal: AbortSignal) => Promise<T>, account: {
+    id: string; preset: RemoteMcpPreset;
+    get(url: string, signal: AbortSignal): Promise<unknown>;
+  }): Promise<T>;
   fetchImpl?: typeof fetch;
   confirmWriteMode?(provider: string, account: string): Promise<boolean>;
   confirmSensitiveWrite?(provider: string, account: string, review: RemoteMcpToolReview, signal?: AbortSignal): Promise<boolean>;
@@ -53,7 +56,7 @@ const maxConnections = 32;
 const maxBytes = 1024 * 1024;
 const isValidToken = (token: string | undefined): token is string => Boolean(token && token.length <= 4096 && /^[\x21-\x7e]+$/u.test(token));
 
-export function createRemoteMcpConnections(options: Options): RemoteMcpPort & { shutdown(): Promise<void> } {
+export function createRemoteMcpConnections(options: Options): RemoteMcpPort & { toolResources(): Promise<string[]>; shutdown(): Promise<void> } {
   const storeFile = path.join(options.dataDir, "remote-mcp-connections.json");
   let host: { client: KernelClient; handle: McpHostHandle } | undefined;
   let queue: Promise<unknown> = Promise.resolve();
@@ -67,6 +70,23 @@ export function createRemoteMcpConnections(options: Options): RemoteMcpPort & { 
   };
   const oauth = new Map<string, { coordinator: McpOAuthCoordinator; config: McpOAuthClientConfig; mode: RemoteMcpWriteMode }>();
   let tokenWrites: Promise<unknown> = Promise.resolve();
+  // Coalesce concurrent in-flight loadPresets calls without caching stale results across ticks.
+  let inflightPresets: Promise<readonly RemoteMcpPreset[]> | undefined;
+  const loadPresetsNow = (): Promise<readonly RemoteMcpPreset[]> => {
+    if (!inflightPresets) {
+      let pending: Promise<readonly RemoteMcpPreset[]>;
+      try {
+        pending = options.loadPresets!();
+      } catch (error) {
+        return Promise.reject(error);
+      }
+      const tracked = pending.finally(() => {
+        if (inflightPresets === tracked) inflightPresets = undefined;
+      });
+      inflightPresets = tracked;
+    }
+    return inflightPresets;
+  };
 
   function load() {
     if (loaded) return;
@@ -175,7 +195,7 @@ export function createRemoteMcpConnections(options: Options): RemoteMcpPort & { 
       if (closed) throw new Error("Connection manager has stopped.");
       load();
       if (options.loadPresets) {
-        const available = await options.loadPresets();
+        const available = await loadPresetsNow();
         const next = new Map(available.map(preset => [preset.id, preset]));
         for (const row of accounts.values()) {
           if (presets.get(row.preset)?.fingerprint !== next.get(row.preset)?.fingerprint || !next.has(row.preset)) {
@@ -206,7 +226,7 @@ export function createRemoteMcpConnections(options: Options): RemoteMcpPort & { 
             throw new Error("Connector account is not available.");
           }
           const stillInstalled = async () => !options.loadPresets ||
-            (await options.loadPresets()).some(candidate => candidate.id === row.preset && candidate.fingerprint === row.fingerprint);
+            (await loadPresetsNow()).some(candidate => candidate.id === row.preset && candidate.fingerprint === row.fingerprint);
           if (!await stillInstalled()) throw new Error("Connector definition changed or was disabled.");
           const binding = oauth.get(serverId);
           if (!binding || binding.mode !== modeOf(row)) throw new Error("Connector permissions changed; search again.");
@@ -303,6 +323,24 @@ export function createRemoteMcpConnections(options: Options): RemoteMcpPort & { 
       await changeToken(row.id, async () => newToken, {
         id: row.id, preset: row.preset, label: row.label, auth: row.auth, fingerprint: preset.fingerprint,
       }, committed);
+      // Only complete browser sign-in once the service accepts the new credential.
+      await verifiedMount(row.id);
+    }, {
+      id: row.id, preset,
+      async get(url, signal) {
+        const current = accounts.get(row.id);
+        if (!current || current.fingerprint !== preset.fingerprint || presets.get(row.preset)?.fingerprint !== preset.fingerprint ||
+            new URL(url).protocol !== "https:") throw new Error("Connection changed during setup.");
+        const token = getToken(row.id);
+        if (!token) throw new Error("Account unavailable.");
+        const response = await safeFetch(preset)(url, { method: "GET", signal, cache: "no-store",
+          headers: { Authorization: "Bearer " + token.accessToken, Accept: "application/json" } });
+        if (!response.ok) {
+          await response.body?.cancel();
+          throw new Error("Account setup check failed.");
+        }
+        return response.json();
+      },
     });
   }
 
@@ -313,6 +351,21 @@ export function createRemoteMcpConnections(options: Options): RemoteMcpPort & { 
   }
 
   return {
+    // Only grant the exact bindings owned by this Host. Names from the shared Kernel are not proof of ownership.
+    toolResources: () => run(async () => {
+      for (const row of accounts.values()) await restoreAccount(row).catch(() => {});
+      const handle = host?.handle;
+      if (!handle) return [];
+      const mounted = handle.mountController.getMountedPrefixes();
+      return [...accounts.values()].flatMap(row => {
+        if (!mounted.has(row.id) || row.pendingRefresh || !presets.get(row.preset)?.fingerprint ||
+            presets.get(row.preset)?.fingerprint !== row.fingerprint) return [];
+        return (handle.manager.getCatalog(row.id)?.tools ?? []).flatMap(tool => {
+          const binding = handle.manager.getToolBinding(row.id, tool.name);
+          return binding ? [buildMcpToolResource(row.id, tool.name, binding)] : [];
+        });
+      });
+    }),
     list: (refreshPreset) => run(async () => {
       // First read after Desktop startup restores only accounts explicitly connected before.
       for (const row of accounts.values()) await restoreAccount(row).catch(() => {});
@@ -347,9 +400,10 @@ export function createRemoteMcpConnections(options: Options): RemoteMcpPort & { 
       const row = { id: "duya-connection-" + randomBytes(12).toString("hex"), preset: preset.id, label,
         auth: token ? "pat" as const : "oauth" as const, fingerprint: preset.fingerprint };
       try {
-        if (token) await changeToken(row.id, async () => ({ accessToken: token }), row);
-        else await login(row, preset);
-        await verifiedMount(row.id);
+        if (token) {
+          await changeToken(row.id, async () => ({ accessToken: token }), row);
+          await verifiedMount(row.id);
+        } else await login(row, preset);
       } catch (error) {
         await remove(row.id);
         throw error;
@@ -370,8 +424,10 @@ export function createRemoteMcpConnections(options: Options): RemoteMcpPort & { 
       };
       try {
         if (row.auth === "oauth") await login(row, preset, committed);
-        else if (token) await changeToken(id, async () => ({ accessToken: token }), undefined, committed);
-        await verifiedMount(id);
+        else {
+          if (token) await changeToken(id, async () => ({ accessToken: token }), undefined, committed);
+          await verifiedMount(id);
+        }
       } catch (error) {
         await host?.handle.removeSource(id);
         const restore = tokenWrites.then(() => {

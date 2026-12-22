@@ -2,7 +2,7 @@ import React, { useEffect, useRef, useState, type ReactNode } from "react";
 import { Button, Dialog, Icon, IconButton, Menu, MenuItem, MenuSubmenu, Select, Switch } from "@duya/ui/primitives";
 import { SettingsGroup, SettingsLayout, SettingsRow, SettingsSection } from "@duya/ui/settings";
 import { PluginHubEmpty, PluginHubGroup, PluginHubItem, PluginHubList, PluginHubSearch } from "@duya/ui/shell";
-import { pluginIconSrc, type McpInventory, type PluginItem, type PluginSkill } from "./configuration";
+import { pluginIconSrc, type LocalHarnessInspection, type LocalHarnessPort, type McpInventory, type PluginItem, type PluginSkill } from "./configuration";
 import { hostConnectorForPlugin, type MarketplacePort } from "@duya/plugin";
 import { officialMarketplaceIcon } from "./marketplace-icons";
 import { RemoteMcpSettings } from "./remote-mcp-settings";
@@ -13,9 +13,9 @@ import { SkillDetails, SkillRow, type SkillControls, type SkillPresentation, typ
 export type { SkillControls, SkillReference } from "./skill-hub";
 import type { WorkspaceSkill, workspaceSkillInventory } from "./workspace-skills";
 
-export const isLaunchablePlugin = (item: PluginItem) => item.enabled && Boolean(item.view);
+export const isLaunchablePlugin = (item: PluginItem) => item.enabled && (Boolean(item.view) || Boolean(item.harness));
 const previewLimit = 5;
-type Category = "plugins" | "harnesses" | "mcp" | "skills" | "marketplace";
+type Category = "apps" | "plugins" | "harnesses" | "mcp" | "skills" | "marketplace";
 type Scope = "all" | "builtin" | "installed";
 type McpScope = "all" | "configured" | "mounted";
 type SkillsScope = "all" | "personal" | "plugin" | "workspace";
@@ -39,15 +39,18 @@ interface HubProps {
   connect(): void;
   refresh(): void;
   toggle(id: string, enabled: boolean): Promise<void>;
+  workspaceToolHealth?: (retry: boolean) => Promise<unknown>;
   loadMcp?: () => Promise<McpInventory[]>;
   remoteMcp?: RemoteMcpPort;
   remoteMcpNeedsConnection?: boolean;
   loadPluginSkills?: () => Promise<PluginSkill[]>;
   skillControls?: (reference: SkillReference) => SkillControls | undefined;
   skills?: ReturnType<typeof workspaceSkillInventory>;
+  localHarnesses?: LocalHarnessPort;
+  chooseDirectory?: () => Promise<string | null>;
 }
 
-export function PluginHub({ zh, connected, connecting, refreshing, plugins, open, renderPluginSettings, renderPluginAccess, connect, refresh, toggle, loadMcp, remoteMcp, remoteMcpNeedsConnection, skills, loadPluginSkills, skillControls, marketplace, marketplaceCanInstall = false, initialCategory = "plugins" }: HubProps) {
+export function PluginHub({ zh, connected, connecting, refreshing, plugins, open, renderPluginSettings, renderPluginAccess, connect, refresh, toggle, loadMcp, workspaceToolHealth, remoteMcp, remoteMcpNeedsConnection, skills, loadPluginSkills, skillControls, marketplace, marketplaceCanInstall = false, localHarnesses, chooseDirectory, initialCategory = "plugins" }: HubProps) {
   const [category, setCategory] = useState<Category>(initialCategory);
   useEffect(() => {
     setCategory(initialCategory);
@@ -69,9 +72,15 @@ export function PluginHub({ zh, connected, connecting, refreshing, plugins, open
   const [mcp, setMcp] = useState<McpInventory[]>();
   const [mcpAccounts, setMcpAccounts] = useState<ReadonlyMap<string, RemoteMcpAccount>>(() => new Map());
   const [mcpPresets, setMcpPresets] = useState<Awaited<ReturnType<RemoteMcpPort["list"]>>["presets"]>([]);
+  const [health, setHealth] = useState<unknown>();
   const [mcpError, setMcpError] = useState(false);
   const [mcpRevision, setMcpRevision] = useState(0);
   const refreshMcp = () => setMcpRevision(value => value + 1);
+  useEffect(() => {
+    if (category !== "mcp" || health !== "starting" || !connected) return;
+    const timer = setTimeout(refreshMcp, 2000);
+    return () => clearTimeout(timer);
+  }, [category, health, connected, mcpRevision]);
   const [pluginSkills, setPluginSkills] = useState<PluginSkill[]>();
   const [pluginSkillError, setPluginSkillError] = useState(false);
   const [workspaces, setWorkspaces] = useState<Awaited<ReturnType<NonNullable<HubProps["skills"]>["workspaces"]>>>();
@@ -86,19 +95,30 @@ export function PluginHub({ zh, connected, connecting, refreshing, plugins, open
   const [marketFilters, setMarketFilters] = useState<HTMLDivElement | null>(null);
   const [marketDetail, setMarketDetail] = useState(false);
   const [marketRevision, setMarketRevision] = useState(0);
+  const [harnessInspection, setHarnessInspection] = useState<LocalHarnessInspection>();
+  const [harnessInspecting, setHarnessInspecting] = useState(false);
+  const [harnessInstalling, setHarnessInstalling] = useState(false);
+  const [harnessError, setHarnessError] = useState("");
+  const [uninstallConfirmId, setUninstallConfirmId] = useState<string>();
+  const [uninstallingId, setUninstallingId] = useState<string>();
   useEffect(() => { if (!marketplace && category === "marketplace") setCategory("plugins"); }, [marketplace, category]);
   const pluginCategory = category === "plugins" || category === "harnesses";
   const t = (en: string, cn: string) => zh ? cn : en;
 
   useEffect(() => {
-    if (category !== "mcp" || !connected) return;
+    if ((category !== "mcp" && category !== "apps") || !connected) return;
     let alive = true;
     setMcp(undefined);
     setMcpError(false);
     setMcpAccounts(new Map());
     // Account metadata adds display names only; the Kernel inventory determines which services are mounted.
     void (async () => {
-      const inventory = await remoteMcp?.list().catch(() => undefined);
+      if (category === "mcp" && workspaceToolHealth) {
+        const status = await workspaceToolHealth(false).catch(() => undefined);
+        if (!alive) return;
+        setHealth(status);
+      }
+      const inventory = await remoteMcp?.list().catch(() => { if (alive) setMcpError(true); return undefined; });
       if (!alive) return;
       setMcpAccounts(new Map(inventory?.accounts.map(account => [account.id, account])));
       setMcpPresets(inventory?.presets ?? []);
@@ -106,7 +126,7 @@ export function PluginHub({ zh, connected, connecting, refreshing, plugins, open
       if (alive) setMcp(items);
     })().catch(() => { if (alive) setMcpError(true); });
     return () => { alive = false; };
-  }, [category, connected, loadMcp, remoteMcp, mcpRevision]);
+  }, [category, connected, loadMcp, remoteMcp, mcpRevision, workspaceToolHealth]);
 
   useEffect(() => {
     if (category !== "skills" || !skills) return;
@@ -167,10 +187,10 @@ export function PluginHub({ zh, connected, connecting, refreshing, plugins, open
     && (status === "all" || item.enabled === (status === "enabled"))).sort((a, b) => compare(a.name, b.name));
   const mcpName = (item: McpInventory) => {
     const account = mcpAccounts.get(item.id);
-    return account ? `${account.preset === "github" ? "GitHub" : account.preset} · ${account.label}` : item.id;
+    return account ? `${account.preset === "github" ? "GitHub" : account.preset} · ${account.label}` : item.displayName ?? item.id;
   };
   const visibleMcp = (connected ? mcp ?? [] : []).filter(item => matches(item.id, mcpName(item))
-    && (mcpScope === "all" || (mcpScope === "configured" ? item.enabled !== undefined : item.mounted))).sort((a, b) => compare(mcpName(a), mcpName(b)));
+    && (category === "apps" || mcpScope === "all" || (mcpScope === "configured" ? item.enabled !== undefined : item.mounted))).sort((a, b) => compare(mcpName(a), mcpName(b)));
   const visibleSkills = (workspaceSkills ?? []).filter(item => matches(item.name, item.description)).sort((a, b) => compare(a.name, b.name));
   const selectedSkill = detail?.type === "skills" ? workspaceSkills?.find(item => item.id === detail.id) : undefined;
   const selectedPluginSkill = detail?.type === "plugin-skill" ? pluginSkills?.find(item => item.id === detail.id) : undefined;
@@ -202,7 +222,7 @@ export function PluginHub({ zh, connected, connecting, refreshing, plugins, open
   const selectedMcp = detail?.type === "mcp" ? mcp?.find(item => item.id === detail.id) : undefined;
   const selectedMcpAccount = selectedMcp && mcpAccounts.get(selectedMcp.id);
   const selectedConnector = detail?.type === "connector" && mcpPresets.find(item => item.id === detail.id);
-  const visibleConnectors = remoteMcp && mcpScope === "all" ? mcpPresets.filter(item => matches(item.id, item.name)) : [];
+  const visibleConnectors = remoteMcp && (category === "apps" || mcpScope === "all") ? mcpPresets.filter(item => matches(item.id, item.name)) : [];
   const connectorStatus = (preset: string) => {
     const accounts = [...mcpAccounts.values()].filter(account => account.preset === preset);
     const count = accounts.filter(account => account.state === "connected").length;
@@ -212,7 +232,64 @@ export function PluginHub({ zh, connected, connecting, refreshing, plugins, open
   };
   const liveTools = new Map(selectedMcpAccount?.tools?.map(tool => [tool.name, tool]));
   const mcpStatus = (item: McpInventory) => item.mounted ? t("Mounted", "已挂载") : item.enabled === false ? t("Disabled", "已停用") : t("Configured · not mounted", "已配置 · 未挂载");
-  const close = () => { setDetail(undefined); setError(""); setPluginError(undefined); };
+  const close = () => {
+    setDetail(undefined);
+    setError("");
+    setPluginError(undefined);
+    setUninstallConfirmId(undefined);
+  };
+  const closeHarnessDialog = () => {
+    if (harnessInstalling) return;
+    setHarnessInspection(undefined);
+    setHarnessError("");
+  };
+  const inspectLocalHarness = async () => {
+    if (!localHarnesses || !chooseDirectory || harnessInspecting) return;
+    setHarnessError("");
+    setHarnessInspecting(true);
+    try {
+      const dir = await chooseDirectory();
+      if (!dir) return;
+      const inspection = await localHarnesses.inspect(dir);
+      setHarnessInspection(inspection);
+    } catch (cause) {
+      setHarnessError(cause instanceof Error ? cause.message : String(cause));
+    } finally {
+      setHarnessInspecting(false);
+    }
+  };
+  const confirmInstallLocalHarness = async () => {
+    if (!localHarnesses || !harnessInspection || harnessInstalling) return;
+    setHarnessError("");
+    setHarnessInstalling(true);
+    try {
+      await localHarnesses.install(harnessInspection.sourceDir);
+      setHarnessInspection(undefined);
+      refresh();
+    } catch (cause) {
+      setHarnessError(cause instanceof Error ? cause.message : String(cause));
+    } finally {
+      setHarnessInstalling(false);
+    }
+  };
+  const confirmUninstallLocalHarness = async (item: PluginItem) => {
+    if (!localHarnesses || uninstallingId) return;
+    setPluginError(undefined);
+    setUninstallingId(item.id);
+    try {
+      await localHarnesses.uninstall(item.id);
+      setUninstallConfirmId(undefined);
+      close();
+      refresh();
+    } catch (cause) {
+      setPluginError({
+        id: item.id,
+        message: cause instanceof Error ? cause.message : t("Couldn’t uninstall the Harness. Try again.", "未能卸载 Harness，请重试。"),
+      });
+    } finally {
+      setUninstallingId(undefined);
+    }
+  };
   const changeEnabled = async (item: PluginItem) => {
     setPluginError(undefined);
     setPending(item.id);
@@ -306,6 +383,9 @@ export function PluginHub({ zh, connected, connecting, refreshing, plugins, open
 
   if (selectedPlugin) {
     const showPlugin = () => open(selectedPlugin.id);
+    const isLocalHarness = !selectedPlugin.builtin && Boolean(selectedPlugin.harness);
+    const confirmingUninstall = uninstallConfirmId === selectedPlugin.id;
+    const busy = !connected || refreshing || pending !== undefined || uninstallingId !== undefined;
     return <SettingsLayout title={selectedPlugin.name}>
       <Button className="duya-settings-nav-button duya-settings-back" onClick={close}>
         <Icon name="back" />{t("Back to plug-ins", "返回插件列表")}
@@ -318,6 +398,7 @@ export function PluginHub({ zh, connected, connecting, refreshing, plugins, open
           {selectedPlugin.version && <SettingsRow title={t("Version", "版本")} control={<span className="duya-settings-value">{selectedPlugin.version}</span>} />}
           <SettingsRow title={t("Source", "来源")} control={sourceLabel(selectedPlugin.builtin ? "builtin" : "installed")} />
           {selectedPlugin.harness && <SettingsRow title="Harness" control={<span className="duya-settings-value">{selectedPlugin.harness}</span>} />}
+          {isLocalHarness && selectedPlugin.protocol && <SettingsRow title={t("Protocol", "协议")} control={<span className="duya-settings-value">{selectedPlugin.protocol}</span>} />}
           <SettingsRow title={t("Status", "状态")} control={stateLabel(selectedPlugin.enabled ? "enabled" : "disabled")} />
         </SettingsGroup>
       </SettingsSection>
@@ -325,11 +406,25 @@ export function PluginHub({ zh, connected, connecting, refreshing, plugins, open
         <SettingsGroup>
           <SettingsRow title={<label htmlFor="duya-hub-enable">{t("Enable plug-in", "启用插件")}</label>}
             control={<Switch id="duya-hub-enable" checked={selectedPlugin.enabled}
-              disabled={!connected || refreshing || pending !== undefined}
+              disabled={busy}
               onChange={() => { void changeEnabled(selectedPlugin); }} />} />
-          {selectedPlugin.view && <SettingsRow title={t("Workbench", "工作台")}
-            control={<Button disabled={!connected || refreshing || pending !== undefined || !isLaunchablePlugin(selectedPlugin)}
-              onClick={showPlugin}>{t("Open plug-in", "打开插件")}</Button>} />}
+          {(selectedPlugin.view || isLocalHarness) && <SettingsRow title={t("Workbench", "工作台")}
+            control={<Button disabled={busy || !isLaunchablePlugin(selectedPlugin)}
+              onClick={showPlugin}>{isLocalHarness ? t("Open workbench", "打开工作台") : t("Open plug-in", "打开插件")}</Button>} />}
+          {isLocalHarness && localHarnesses && <SettingsRow title={t("Remove", "移除")}
+            control={confirmingUninstall ? <div className="duya-hub-dialog-actions">
+              <Button disabled={uninstallingId !== undefined}
+                onClick={() => { void confirmUninstallLocalHarness(selectedPlugin); }}>
+                {t("Confirm uninstall", "确认卸载")}
+              </Button>
+              <Button disabled={uninstallingId !== undefined}
+                onClick={() => setUninstallConfirmId(undefined)}>
+                {t("Cancel", "取消")}
+              </Button>
+            </div> : <Button disabled={busy}
+              onClick={() => setUninstallConfirmId(selectedPlugin.id)}>
+              {t("Uninstall", "卸载")}
+            </Button>} />}
         </SettingsGroup>
         {pluginError?.id === selectedPlugin.id && <p role="alert">{pluginError.message}</p>}
       </SettingsSection>
@@ -341,10 +436,10 @@ export function PluginHub({ zh, connected, connecting, refreshing, plugins, open
     </SettingsLayout>;
   }
 
-  if (category === "mcp" && selectedConnector && remoteMcp) return (
+  if ((category === "apps" || category === "mcp") && selectedConnector && remoteMcp) return (
     <SettingsLayout title={selectedConnector.name ?? selectedConnector.id}>
       <Button className="duya-settings-nav-button duya-settings-back" onClick={close}>
-        <Icon name="back" />{t("Back to MCP", "返回 MCP")}
+        <Icon name="back" />{category === "apps" ? t("Back to apps", "返回应用") : t("Back to MCP", "返回 MCP")}
       </Button>
       <SettingsSection title={t("App connector", "应用连接器")}>
         <RemoteMcpSettings onlyPreset={selectedConnector.id} port={remoteMcp} zh={zh} revision={mcpRevision} onChanged={refreshMcp} />
@@ -356,9 +451,13 @@ export function PluginHub({ zh, connected, connecting, refreshing, plugins, open
     <PluginHubSearch label={category === "marketplace" ? t("Search the marketplace", "搜索插件市场") : category === "skills" ? t("Search skills", "搜索技能") : t("Search plug-ins, harnesses, MCP, skills…", "搜索插件、Harness、MCP、技能…")} value={query} onChange={setQuery} />
     {category === "marketplace" ? <Button className="duya-hub-primary" onClick={() => setMarketRevision(value => value + 1)}>
       <Icon name="refresh" size="sm" />{t("Refresh", "刷新")}</Button>
-    : category === "mcp" ? <Button className="duya-hub-primary" disabled={!connected || (category === "mcp" && !mcp && !mcpError)}
+    : category === "mcp" || category === "apps" ? <Button className="duya-hub-primary" disabled={!connected || (category === "mcp" && !mcp && !mcpError)}
           onClick={() => setMcpRevision(value => value + 1)}>
         <Icon name="refresh" size="sm" />{t("Refresh", "刷新")}
+      </Button> : localHarnesses && chooseDirectory && pluginCategory ? <Button className="duya-hub-primary"
+        disabled={!connected || harnessInspecting}
+        onClick={() => { void inspectLocalHarness(); }}>
+        <Icon name="plus" size="sm" />{t("Install local Harness…", "安装本地 Harness…")}
       </Button> : null}
     {marketplace && <Button className="duya-hub-primary"
       onClick={() => setCategory(category === "marketplace" ? "plugins" : "marketplace")}>
@@ -366,13 +465,15 @@ export function PluginHub({ zh, connected, connecting, refreshing, plugins, open
     </Button>}
   </>} filters={<>
     {category === "marketplace" ? <div ref={setMarketFilters} /> : <div className="duya-hub-filter-group" role="group" aria-label={t("Category", "分类")}>
-      <Menu placement="bottom-start" label={t("Filter by source", "按来源筛选")}
+      {category !== "apps" && <Menu placement="bottom-start" label={t("Filter by source", "按来源筛选")}
         triggerClassName="duya-hub-chip duya-hub-source" trigger={<><Icon name="computer" size="sm" />{selectedSource}<Icon name="chevronDown" size="sm" /></>}>
         {sourceOptions.map(({ key, label, selected, select }) => <MenuItem key={key} checked={selected} onClick={select}>{label}</MenuItem>)}
-      </Menu>
+      </Menu>}
       {([
-        ["plugins", t("Plug-ins", "插件")], ["harnesses", "Agent Harness"], ["mcp", "MCP"], ["skills", t("Skills", "技能")],
-      ] as const).map(([key, label]) => <Button key={key} className="duya-hub-chip" aria-pressed={category === key} onClick={() => setCategory(key)}>{label}</Button>)}
+        ["plugins", t("Plug-ins", "插件")], ["harnesses", "Agent Harness"], ["apps", t("Apps", "应用")], ["mcp", "MCP"], ["skills", t("Skills", "技能")],
+      ] as const).map(([key, label]) => <Button key={key} className="duya-hub-chip"
+        data-contextual-tour-target={key === "mcp" ? "plugin-hub-mcp" : key === "skills" ? "plugin-hub-skills" : undefined}
+        aria-pressed={category === key} onClick={() => setCategory(key)}>{label}</Button>)}
     </div>}
     <Menu label={activeFilters ? t("View options (filtered)", "视图选项（已筛选）") : t("View options", "视图选项")} icon="listFilter" placement="bottom-end">
       {pluginCategory && <>
@@ -409,6 +510,7 @@ export function PluginHub({ zh, connected, connecting, refreshing, plugins, open
       revision={marketRevision} canInstall={marketplaceCanInstall} onInstalled={refresh} onDetail={setMarketDetail}
       remoteMcp={connected ? remoteMcp : undefined} mcpNeedsConnection={remoteMcpNeedsConnection} mcpRevision={mcpRevision} onMcpChanged={refreshMcp} />}
     {pluginCategory && <>
+      {harnessError && !harnessInspection && <p className="duya-hub-empty" role="alert">{harnessError}</p>}
       {grouping === "source"
         ? [group("builtin", sourceLabel("builtin"), visiblePlugins.filter(item => item.builtin), pluginRow),
           group("installed", sourceLabel("installed"), visiblePlugins.filter(item => !item.builtin), pluginRow)]
@@ -420,11 +522,33 @@ export function PluginHub({ zh, connected, connecting, refreshing, plugins, open
               : t("Browse the Marketplace for workbench extensions.", "可在插件市场查找工作台扩展。")}>
           </PluginHubEmpty>)}
     </>}
-    {category === "mcp" && connected && group("apps", t("App connectors", "应用连接器"), visibleConnectors, item =>
+    {category === "apps" && connected && (mcpError
+      ? <p role="alert">{t("Could not load apps. Try Refresh.", "无法加载应用，请刷新重试。")}</p>
+      : !mcp ? noResults(t("Loading apps…", "正在加载应用…"))
+      : !visibleConnectors.length && !visibleMcp.some(item => item.id.startsWith("duya-connection-"))
+        ? noResults(remoteMcp ? t("Find apps in the Marketplace.", "在市场中查找应用。")
+          : t("Connect an account in Desktop on this Kernel.", "请在连接此 Kernel 的桌面端连接账号。")) : null)}
+    {category === "apps" && connected && group("accounts", t("Connected accounts", "已连接账号"),
+      visibleMcp.filter(item => item.id.startsWith("duya-connection-") && item.mounted), item =>
+        <PluginHubItem key={item.id} title={mcpName(item)} icon="plugin"
+          status={t("Connected", "已连接")} label={t("Tools for ", "查看工具 ") + mcpName(item)}
+          onDetails={() => setDetail({ type: "mcp", id: item.id })} />)}
+    {(category === "mcp" || category === "apps") && connected && group("apps", t("App connectors", "应用连接器"), visibleConnectors, item =>
       <PluginHubItem key={item.id} title={item.name ?? item.id} status={connectorStatus(item.id)}
         image={officialMarketplaceIcon(`duya-official.${item.id}`)}
         label={t(`Manage ${item.name ?? item.id} connector`, `管理 ${item.name ?? item.id} 连接器`)}
         onDetails={() => setDetail({ type: "connector", id: item.id })} />)}
+    {category === "mcp" && connected && (health === "failed" || health === "full" || health === "starting") &&
+      <div className="duya-menu-section" role="status">
+        {health === "starting" ? t("Starting CodeGraph…", "正在启动 CodeGraph…")
+          : health === "full" ? t("CodeGraph index exceeds 512 MiB.", "CodeGraph 索引超过 512 MiB。")
+            : t("CodeGraph failed to start. Check the runtime, bubblewrap and workspace size.",
+              "CodeGraph 启动失败，请检查运行环境、bubblewrap 和项目大小。")}
+        {health !== "starting" && <Button onClick={() => {
+          setHealth("starting");
+          void workspaceToolHealth?.(true).then(refreshMcp, () => setHealth("failed"));
+        }}>{t("Retry", "重试")}</Button>}
+      </div>}
     {category === "mcp" && connected && (mcpError
       ? <p className="duya-hub-empty" role="alert">{t("Couldn’t load mounted MCP servers. Try Refresh.", "无法读取已挂载的 MCP 服务器，请刷新重试。")}</p>
       : !mcp ? noResults(t("Loading mounted servers…", "正在读取已挂载的服务器…"))
@@ -493,10 +617,36 @@ export function PluginHub({ zh, connected, connecting, refreshing, plugins, open
       </span>}
       trailing={<IconButton icon="close" label={t("Close", "关闭")} onClick={close} />}>
       <p className="duya-connector-tool-status duya-settings-description">{mcpStatus(selectedMcp)}</p>
+      {selectedMcp.id === "codegraph" && !selectedMcp.mounted && selectedMcp.enabled &&
+        <p className="duya-settings-description">{t("Start a new Coding chat in a trusted folder. CodeGraph starts separately for each workspace.",
+          "在受信任文件夹中新建 Coding 会话。CodeGraph 按工作区独立启动。")}</p>}
       {selectedMcp.toolNames.length > 0
         ? <McpToolList tools={selectedMcp.toolNames.map(name => liveTools.get(name) ?? { name })}
-            github={selectedMcpAccount?.preset === "github"} readOnly={selectedMcpAccount?.preset === "github"} zh={zh} />
+            github={selectedMcpAccount?.preset === "github"} readOnly={selectedMcpAccount?.preset === "github" && selectedMcpAccount.writeMode !== "read-write"} zh={zh} />
         : <p className="duya-settings-description">{t("No tools are currently available.", "当前没有可用工具。")}</p>}
+    </Dialog>}
+    {harnessInspection && <Dialog title={t("Trust & install local Harness", "信任并安装本地 Harness")}
+      onClose={closeHarnessDialog} closeDisabled={harnessInstalling}>
+      {harnessInspection.description && <p className="duya-settings-description">{harnessInspection.description}</p>}
+      <SettingsGroup>
+        <SettingsRow title={t("Name", "名称")} control={<span className="duya-settings-value">{harnessInspection.name}</span>} />
+        <SettingsRow title={t("Identifier", "标识符")} control={<span className="duya-settings-value">{harnessInspection.id}</span>} />
+        <SettingsRow title={t("Version", "版本")} control={<span className="duya-settings-value">{harnessInspection.version}</span>} />
+        <SettingsRow title="Harness" control={<span className="duya-settings-value">{harnessInspection.harnessName}</span>} />
+        <SettingsRow title={t("Protocol", "协议")} control={<span className="duya-settings-value">{harnessInspection.protocolId}</span>} />
+        <SettingsRow title={t("Entrypoint", "入口")} control={<code className="duya-settings-value">{[harnessInspection.entrypoint.program, ...harnessInspection.entrypoint.args].join(" ")}</code>} />
+        <SettingsRow title="SHA-256" control={<code className="duya-settings-value">{harnessInspection.integrity}</code>} />
+        {harnessInspection.workerCount > 0 && <SettingsRow title={t("Workers", "Worker 数量")} control={<span className="duya-settings-value">{harnessInspection.workerCount}</span>} />}
+        {harnessInspection.requires?.models && harnessInspection.requires.models.length > 0 && <SettingsRow title={t("Model profiles", "模型配置")} control={<span className="duya-settings-value">{harnessInspection.requires.models.join(", ")}</span>} />}
+        {harnessInspection.requires?.resources?.map(req => <SettingsRow key={req.resource} title={req.resource} description={req.reason} control={<span className="duya-settings-value">{req.actions.join(", ")}</span>} />)}
+      </SettingsGroup>
+      {harnessError && <p role="alert">{harnessError}</p>}
+      <div className="duya-hub-dialog-actions">
+        <Button disabled={harnessInstalling} onClick={closeHarnessDialog}>{t("Cancel", "取消")}</Button>
+        <Button tone="primary" disabled={harnessInstalling} onClick={() => { void confirmInstallLocalHarness(); }}>
+          {harnessInstalling ? t("Installing…", "正在安装…") : t("Trust & Install", "信任并安装")}
+        </Button>
+      </div>
     </Dialog>}
   </PluginHubList>;
 }

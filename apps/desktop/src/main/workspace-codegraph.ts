@@ -11,24 +11,51 @@ export function desktopWorkspaceCodegraph(data: () => string, socket: () => stri
   let provider: ReturnType<typeof startProvider> | undefined;
   let queue = Promise.resolve();
   let stopped = false;
+  let lastAttempt: { path: string; status: "starting" | "failed" | "full" | "ready" } | undefined;
   const mounted = new Map<string, string>();
   const file = () => join(data(), "workspace-tool-trust.json");
+  let decisionsCache: {
+    filePath: string;
+    dev: number;
+    ino: number;
+    mtimeMs: number;
+    size: number;
+    store: Record<string, boolean>;
+  } | undefined;
   const decisions = (): Record<string, boolean> => {
+    const filePath = file();
     let fd: number;
-    try { fd = openSync(file(), constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK); }
-    catch (error) { if ((error as NodeJS.ErrnoException).code === "ENOENT") return {}; throw error; }
+    try { fd = openSync(filePath, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK); }
+    catch (error) {
+      if ((error as NodeJS.ErrnoException).code === "ENOENT") {
+        decisionsCache = undefined;
+        return {};
+      }
+      throw error;
+    }
     try {
       const meta = fstatSync(fd);
       if (!meta.isFile() || meta.nlink !== 1 || meta.size > 128 * 1024 ||
           (process.getuid && (meta.uid !== process.getuid() || (meta.mode & 0o077) !== 0))) {
+        decisionsCache = undefined;
         throw new Error("Invalid workspace trust file.");
       }
+      if (decisionsCache &&
+          decisionsCache.filePath === filePath &&
+          decisionsCache.dev === meta.dev &&
+          decisionsCache.ino === meta.ino &&
+          decisionsCache.mtimeMs === meta.mtimeMs &&
+          decisionsCache.size === meta.size) {
+        return { ...decisionsCache.store };
+      }
+      decisionsCache = undefined;
       const store = JSON.parse(readFileSync(fd, "utf8"));
       if (!store || typeof store !== "object" || Array.isArray(store) ||
           Object.entries(store).some(([id, value]) => !/^[a-f0-9]{64}$/u.test(id) || typeof value !== "boolean")) {
         throw new Error("Invalid workspace trust file.");
       }
-      return store;
+      decisionsCache = { filePath, dev: meta.dev, ino: meta.ino, mtimeMs: meta.mtimeMs, size: meta.size, store };
+      return { ...store };
     } finally { closeSync(fd); }
   };
   async function selection(input: string) {
@@ -67,6 +94,20 @@ export function desktopWorkspaceCodegraph(data: () => string, socket: () => stri
     } catch (error) { client.close(); throw error; }
   }
   async function prepare(path: string): Promise<string | undefined> {
+    const selected = await selection(path);
+    if (selected?.trust !== "trusted") return;
+    const attempt: NonNullable<typeof lastAttempt> = { path, status: "starting" };
+    lastAttempt = attempt;
+    try {
+      const resource = await mount(path);
+      attempt.status = resource ? "ready" : "failed";
+      return resource;
+    } catch (error) {
+      attempt.status = String(error).includes("512 MiB") ? "full" : "failed";
+      throw error;
+    }
+  }
+  async function mount(path: string): Promise<string | undefined> {
     const operation = queue.then(async () => {
       const selected = await selection(path);
       if (!selected || selected.trust !== "trusted" || stopped) return;
@@ -74,10 +115,19 @@ export function desktopWorkspaceCodegraph(data: () => string, socket: () => stri
       const { host } = await provider;
       const { spec } = selected;
       // Replacing a source is serialized; each trusted workspace has an independent tool binding.
-      if (!mounted.has(spec.id)) {
-        if (mounted.size >= 24) return;
-        await host.replaceSource(spec.id, [spec]);
-        if (host.mountController.getMountedPrefixes().has(spec.id)) mounted.set(spec.id, selected.root);
+      if (!host.mountController.getMountedPrefixes().has(spec.id)) {
+        mounted.delete(spec.id);
+        if (mounted.size >= 24) throw new Error("Workspace tool limit reached.");
+        if (host.manager.getServerSpec(spec.id)) {
+          await host.manager.reconnect(spec.id);
+          await host.mountController.flush();
+        } else await host.replaceSource(spec.id, [spec]);
+        if (!host.mountController.getMountedPrefixes().has(spec.id)) {
+          const failure = host.listServers().find(row => row.id === spec.id)?.lastError ?? "";
+          throw new Error(/512 MiB/.test(failure) ? "CodeGraph index exceeded 512 MiB."
+            : "CodeGraph startup failed. Check the Linux npm runtime, bubblewrap and workspace size.");
+        }
+        mounted.set(spec.id, selected.root);
       }
       const current = await selection(path);
       const binding = host.manager.getToolBinding(spec.id, "codegraph_explore");
@@ -98,12 +148,15 @@ export function desktopWorkspaceCodegraph(data: () => string, socket: () => stri
       try {
         writeFileSync(temp, JSON.stringify(next) + "\n", { flag: "wx", mode: 0o600, flush: true });
         renameSync(temp, file());
+        decisionsCache = undefined;
       } finally { rmSync(temp, { force: true }); }
       if (!trust) {
         const id = selected.spec.id;
         const operation = queue.then(async () => {
           const started = await provider;
-          if (started && mounted.delete(id)) await started.host.removeSource(id);
+          mounted.delete(id);
+          if (lastAttempt?.path === path) lastAttempt = undefined;
+          if (started?.host.manager.getServerSpec(id)) await started.host.removeSource(id);
         });
         queue = operation.then(() => {}, () => {});
         await operation;
@@ -111,6 +164,12 @@ export function desktopWorkspaceCodegraph(data: () => string, socket: () => stri
       return trust ? "trusted" : "restricted";
     },
     prepare,
+    async lastStatus(retry: boolean) {
+      const last = lastAttempt;
+      if (!last || (await selection(last.path))?.trust !== "trusted") return;
+      if (retry && (last.status === "failed" || last.status === "full")) await prepare(last.path).catch(() => {});
+      return lastAttempt?.status;
+    },
     async stop() { stopped = true; await queue; await (await provider?.catch(() => undefined))?.stop(); },
   };
 }

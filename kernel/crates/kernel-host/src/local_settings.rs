@@ -764,6 +764,19 @@ impl LocalSettings {
                     "harness": m["agent"]["harnessName"].as_str().filter(|s| !s.trim().is_empty() && s.len() <= 256),
                     "enabled": !disabled.iter().any(|p| p == id) && (enabled.is_empty() || enabled.iter().any(|p| p == id)),
                 });
+                // Emit optional version/protocol only when valid so existing payloads stay backward-compatible.
+                if let Some(version) = m["version"]
+                    .as_str()
+                    .filter(|s| !s.trim().is_empty() && s.len() <= 64)
+                {
+                    item["version"] = json!(version);
+                }
+                if let Some(protocol) = m["agent"]["protocol"]["id"]
+                    .as_str()
+                    .filter(|s| !s.trim().is_empty() && s.len() <= 256)
+                {
+                    item["protocol"] = json!(protocol);
+                }
                 if has_view && icon_budget > 0
                     && let Some(src) = m["contributes"]["ui"]["icon"].as_str()
                         .and_then(|name| plugin_icon(&path, name))
@@ -997,5 +1010,44 @@ mod plugin_icon_tests {
             }
             assert!(settings.plugins("web").unwrap()[0]["iconData"].is_null());
         }
+    }
+
+    #[test]
+    fn headless_harness_plugin_reports_metadata_and_respects_disabled_list() {
+        let dir = tempfile::tempdir().unwrap();
+        let plugin_dir = dir.path().join("plugins").join("codex-harness");
+        fs::create_dir_all(&plugin_dir).unwrap();
+        fs::write(
+            plugin_dir.join("duya-plugin.json"),
+            json!({
+                "id": "fixture:codex-harness",
+                "name": "Codex Harness",
+                "version": "1.2.3",
+                "agent": {
+                    "harnessName": "codex",
+                    "protocol": { "id": "duya.agent.codex.v1" }
+                }
+            })
+            .to_string(),
+        )
+        .unwrap();
+
+        let settings = LocalSettings::new(String::new(), dir.path().to_path_buf());
+        let list = settings.dispatch("config.plugins.list", json!({})).unwrap();
+        assert_eq!(list.as_array().unwrap().len(), 1);
+        assert_eq!(list[0]["id"], "fixture:codex-harness");
+        assert_eq!(list[0]["harness"], "codex");
+        assert_eq!(list[0]["protocol"], "duya.agent.codex.v1");
+        assert_eq!(list[0]["version"], "1.2.3");
+        assert_eq!(list[0]["view"], false);
+        assert_eq!(list[0]["enabled"], true);
+
+        fs::write(
+            dir.path().join("plugins.json"),
+            json!({ "disabled": ["fixture:codex-harness"] }).to_string(),
+        )
+        .unwrap();
+        let list = settings.dispatch("config.plugins.list", json!({})).unwrap();
+        assert_eq!(list[0]["enabled"], false);
     }
 }

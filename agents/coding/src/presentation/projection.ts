@@ -12,6 +12,7 @@ import {
   parseCodingPermissionState,
   UI_EVENTS,
   type CodingPermissionState,
+  type CodingTurnStateEntry,
   type PendingInteraction,
   type UiNotifyPayload,
   type UiWidgetPayload,
@@ -183,18 +184,70 @@ function applyDelta(
   };
 }
 
+interface EntryIdChain {
+  ids: Map<string, number>;
+  tip: readonly StateEntryRecord[];
+}
+
+// Track append-only entry IDs and highest seen turn_state seq per projection chain
+// so incremental syncs stay O(delta) without mutating snapshots on divergent branches.
+const entryIdIndex = new WeakMap<readonly StateEntryRecord[], EntryIdChain>();
+const turnEntrySeqIndex = new WeakMap<readonly StateEntryRecord[], number>();
+
 function applyEntriesSynced(
   state: SessionProjection,
   reply: ClientListActorEntriesReply,
   replace = false,
 ): SessionProjection {
-  const seen = replace ? new Set<string>() : new Set(state.entries.map((e) => e.entry_id));
-  const merged = replace ? [] : [...state.entries];
-  for (const entry of reply.entries) {
-    if (!seen.has(entry.entry_id)) {
-      seen.add(entry.entry_id);
-      merged.push(entry);
+  if (
+    !replace &&
+    reply.entries.length === 0 &&
+    reply.cp_seq <= state.cpSeq &&
+    reply.actor_last_entry_seq <= state.actorLastEntrySeq &&
+    (reply.head_entry_id ?? state.headEntryId) === state.headEntryId
+  ) {
+    return state;
+  }
+
+  let chain: EntryIdChain;
+  let newEntries: StateEntryRecord[];
+  if (replace) {
+    const ids = new Map<string, number>();
+    newEntries = [];
+    for (const entry of reply.entries) {
+      if (!ids.has(entry.entry_id)) {
+        ids.set(entry.entry_id, newEntries.length);
+        newEntries.push(entry);
+      }
     }
+    chain = { ids, tip: newEntries };
+  } else {
+    const existing = entryIdIndex.get(state.entries);
+    if (existing && existing.tip === state.entries) {
+      chain = existing;
+    } else {
+      const ids = new Map<string, number>();
+      for (let i = 0; i < state.entries.length; i++) {
+        ids.set(state.entries[i]!.entry_id, i);
+      }
+      chain = { ids, tip: state.entries };
+      entryIdIndex.set(state.entries, chain);
+    }
+    newEntries = [];
+    for (const entry of reply.entries) {
+      if (!chain.ids.has(entry.entry_id)) {
+        chain.ids.set(entry.entry_id, state.entries.length + newEntries.length);
+        newEntries.push(entry);
+      }
+    }
+  }
+
+  const merged = replace
+    ? newEntries
+    : (newEntries.length > 0 ? [...state.entries, ...newEntries] : state.entries);
+  if (replace || newEntries.length > 0) {
+    chain.tip = merged;
+    entryIdIndex.set(merged, chain);
   }
 
   let nextEphemeral = replace ? {} : state.ephemeralByCallId;
@@ -212,17 +265,56 @@ function applyEntriesSynced(
     }
   }
 
+  let prevTurnSeq = -Infinity;
+  if (!replace) {
+    const cachedTurnSeq = turnEntrySeqIndex.get(state.entries);
+    if (cachedTurnSeq !== undefined) {
+      prevTurnSeq = cachedTurnSeq;
+    } else if (state.entries.length > 0) {
+      for (const entry of state.entries) {
+        if (entry.actor_id === state.actorId && entry.kind === "coding.turn_state" && isCodingTurnState(entry.data)) {
+          if (entry.entry_seq > prevTurnSeq) prevTurnSeq = entry.entry_seq;
+        }
+      }
+    }
+  }
+
+  let nextTurnSeq = prevTurnSeq;
+  let turn: CodingTurnStateEntry | undefined;
+  const deltaEntries = replace ? merged : newEntries;
+  for (const entry of deltaEntries) {
+    if (
+      entry.actor_id === state.actorId &&
+      entry.kind === "coding.turn_state" &&
+      isCodingTurnState(entry.data) &&
+      entry.entry_seq >= nextTurnSeq
+    ) {
+      nextTurnSeq = entry.entry_seq;
+      turn = entry.data;
+    }
+  }
+  if (replace || merged !== state.entries || !turnEntrySeqIndex.has(merged)) {
+    turnEntrySeqIndex.set(merged, nextTurnSeq);
+  }
+
   let nextInteraction = replace ? null : state.pendingInteraction;
-  const turnEntry = merged.filter(entry => entry.actor_id === state.actorId).sort((a, b) => b.entry_seq - a.entry_seq)
-    .find(entry => entry.kind === "coding.turn_state" && isCodingTurnState(entry.data));
-  const turn = turnEntry && isCodingTurnState(turnEntry.data) ? turnEntry.data : undefined;
-  for (const entry of (replace ? merged : reply.entries)) {
+  for (const entry of deltaEntries) {
     if (isInteractionRequestedEntry(entry.data) && entry.data.background !== true) {
+      let assistantEntryId = entry.data.assistantEntryId;
+      if (assistantEntryId === undefined) {
+        assistantEntryId = "";
+        for (let i = merged.length - 1; i >= 0; i--) {
+          const item = merged[i]!;
+          if (item.entry_seq < entry.entry_seq && item.kind === "conversation.assistant_turn") {
+            assistantEntryId = item.entry_id;
+            break;
+          }
+        }
+      }
       nextInteraction = {
         id: entry.data.id,
         uiKind: entry.data.uiKind,
-        assistantEntryId: entry.data.assistantEntryId ??
-          merged.slice().reverse().find(item => item.entry_seq < entry.entry_seq && item.kind === "conversation.assistant_turn")?.entry_id ?? "",
+        assistantEntryId,
         toolCallId: entry.data.toolCallId,
         toolName: entry.data.toolName,
         payload: entry.data.payload,
@@ -240,21 +332,21 @@ function applyEntriesSynced(
   }
 
   let backgroundInteraction = replace ? null : (state.backgroundInteraction ?? null);
-  const latestBackground = [...merged].reverse().find(({ actor_id, data }) => {
-    if (actor_id !== state.actorId || !data || typeof data !== "object" || Array.isArray(data)) return false;
-    return data.background === true && (data.kind === "interaction.requested" || data.kind === "interaction.resolved");
-  });
-  if (latestBackground) {
-    const data = latestBackground.data;
-    backgroundInteraction = isInteractionRequestedEntry(data) ? {
-      id: data.id, uiKind: data.uiKind, assistantEntryId: data.assistantEntryId ?? "",
-      toolCallId: data.toolCallId, toolName: data.toolName, payload: data.payload, background: true,
-    } : null;
+  for (let i = deltaEntries.length - 1; i >= 0; i--) {
+    const { actor_id, data } = deltaEntries[i]!;
+    if (actor_id !== state.actorId || !data || typeof data !== "object" || Array.isArray(data)) continue;
+    if (data.background === true && (data.kind === "interaction.requested" || data.kind === "interaction.resolved")) {
+      backgroundInteraction = isInteractionRequestedEntry(data) ? {
+        id: data.id, uiKind: data.uiKind, assistantEntryId: data.assistantEntryId ?? "",
+        toolCallId: data.toolCallId, toolName: data.toolName, payload: data.payload, background: true,
+      } : null;
+      break;
+    }
   }
 
   let permissionState = replace ? undefined : state.permissionState;
-  for (let i = merged.length - 1; i >= 0; i--) {
-    const entry = merged[i]!;
+  for (let i = deltaEntries.length - 1; i >= 0; i--) {
+    const entry = deltaEntries[i]!;
     if (entry.actor_id === state.actorId && entry.kind === CODING_PERMISSION_STATE_ENTRY &&
         entry.data && typeof entry.data === "object" && !Array.isArray(entry.data)) {
       const parsed = parseCodingPermissionState((entry.data as Record<string, unknown>).state);
@@ -265,7 +357,14 @@ function applyEntriesSynced(
     }
   }
 
-  const context = latestRequestContext(merged);
+  const context = replace
+    ? latestRequestContext(merged)
+    : (newEntries.length > 0 ? latestRequestContext(newEntries) : null);
+  const requestContext = context !== null
+    ? (context.input === undefined ? undefined : {
+      inputTokens: context.input, windowTokens: context.window, estimated: context.reportedInput === undefined,
+    })
+    : (replace ? undefined : state.requestContext);
   const base = replace || reply.cp_seq >= state.cpSeq ? reply.base_entry_id : state.baseEntryId;
   const first = merged[0];
   return {
@@ -277,9 +376,7 @@ function applyEntriesSynced(
     hasOlderEntries: Boolean(first?.parent_id && first.entry_id !== base),
     actorLastEntrySeq: Math.max(state.actorLastEntrySeq, reply.actor_last_entry_seq),
     entries: merged,
-    requestContext: context?.input === undefined ? undefined : {
-      inputTokens: context.input, windowTokens: context.window, estimated: context.reportedInput === undefined,
-    },
+    requestContext,
     ephemeralByCallId: nextEphemeral,
     pendingInteraction: nextInteraction,
     backgroundInteraction,

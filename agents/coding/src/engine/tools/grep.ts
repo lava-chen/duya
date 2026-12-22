@@ -5,6 +5,7 @@ import { grepCapability } from "./filesystem.js";
 import { createWorkspaceScan, rethrowWorkspaceControl, validateWorkspaceSearchPath, walkWorkspaceFiles,
   SEARCH_PATH_DESCRIPTION, WorkspaceScanBudget, workspaceErrorCode, type WalkReason, type WorkspaceKernel, type WorkspaceWalkOptions } from "./workspace-walk.js";
 import { createSearchProgress, type SearchProgress } from "./search-progress.js";
+import { globTargetsExtension, isBroadNonTextArtifact } from "./scan-policy.js";
 import { compileWorkspaceGlob, MAX_WORKSPACE_GLOB, normalizeWorkspaceGlob } from "./workspace-glob.js";
 
 const MAX_MATCHES = 100;
@@ -96,6 +97,7 @@ export async function searchWorkspace(kernel: WorkspaceKernel, input: Record<str
   const root = validateWorkspaceSearchPath(input.path, opts.defaultRoot);
   const glob = input.glob === undefined ? undefined : normalizeWorkspaceGlob(input.glob,"glob");
   const matcher = glob === undefined ? undefined : compileWorkspaceGlob(glob);
+  const skipBroadArtifacts = !globTargetsExtension(glob);
   if ((isRegex !== undefined && typeof isRegex !== "boolean") || typeof caseSensitive !== "boolean") {
     throw new Error("isRegex and caseSensitive must be booleans");
   }
@@ -327,7 +329,10 @@ export async function searchWorkspace(kernel: WorkspaceKernel, input: Record<str
   try {
     await walkWorkspaceFiles(root, invoke, {
       signal, canDescend: matcher?.canDescend, shouldStop: () => stop,
-      visit: (path, _relative, name, parent) => !matcher || matcher.matches(name,parent) ? enqueueFile(path) : undefined,
+      visit: (path, _relative, name, parent) => {
+        if (skipBroadArtifacts && isBroadNonTextArtifact(name)) return undefined;
+        return !matcher || matcher.matches(name, parent) ? enqueueFile(path) : undefined;
+      },
       onPartial: reason => { reasons.add(reason); },
       onRootError: async error => {
         if (matcher && !matcher.matches(root.slice(root.lastIndexOf("/") + 1), "")) {

@@ -1,5 +1,5 @@
 import React, { createContext, useCallback, useContext, useEffect, useId, useRef, useState, type ReactNode } from "react";
-import { Button, Dialog, Icon, IconButton } from "@duya/ui/primitives";
+import { Button, Icon, IconButton, ImageHoverPreview, ImageLightbox } from "@duya/ui/primitives";
 import type { HostAttachmentPort } from "@duya/ui";
 import type { AttachmentOrigin, ContentBlock } from "../protocol.js";
 import { useUiLocale } from "./workbench/runtime/locale";
@@ -211,7 +211,11 @@ function Preview({ file, name }: { file: File; name: string }) {
     setUrl(objectUrl);
     return () => URL.revokeObjectURL(objectUrl);
   }, [file]);
-  return url ? <img className={styles.thumb} src={url} alt={name} draggable={false} /> : <Icon name="file" />;
+  return url ? (
+    <ImageHoverPreview src={url} alt={name} label={name} placement="top-start">
+      {descriptionId => <img className={styles.thumb} src={url} alt={name} aria-describedby={descriptionId} draggable={false} />}
+    </ImageHoverPreview>
+  ) : <Icon name="file" />;
 }
 
 function DraftQuotes({ quotes, remove, replaceText, disabled, zh }: {
@@ -375,20 +379,29 @@ function ConversationImage({ actorId, reference }: { actorId: string; reference:
   }, [actorId, attempt, port, reference.uri, reference.mimeType]);
 
   return <>
-    <button ref={tile} type="button" className={styles.imageTile}
-      aria-label={zh ? `预览 ${name}` : `Preview ${name}`}
-      title={failed ? (zh ? `${name} · 预览加载失败，点击重试` : `${name} · Preview unavailable, click to retry`) : name}
-      aria-busy={Boolean(port && attempt && !src && !failed)} disabled={!port}
-      onClick={() => { setOpen(true); if (failed || !attempt) setAttempt(value => value + 1); }}>
-      {src && !failed ? <img src={src} alt="" draggable={false} decoding="async" onError={() => {
-        setFailed(true);
-        setOpen(false);
-      }} /> : <Icon name="file" />}
-    </button>
-    {open && src && !failed && <Dialog title={name} onClose={() => setOpen(false)} className={styles.imageDialog}
-      closeLabel={zh ? "关闭预览" : "Close preview"}>
-      <img src={src} alt={name} draggable={false} />
-    </Dialog>}
+    <ImageHoverPreview src={src} alt={name} label={name} disabled={open || failed || !src} placement="top-end">
+      {descriptionId => (
+        <button ref={tile} type="button" className={styles.imageTile}
+          aria-label={zh ? `预览 ${name}` : `Preview ${name}`}
+          aria-describedby={descriptionId}
+          title={failed ? (zh ? `${name} · 预览加载失败，点击重试` : `${name} · Preview unavailable, click to retry`) : name}
+          aria-busy={Boolean(port && attempt && !src && !failed)} disabled={!port}
+          onClick={() => { setOpen(true); if (failed || !attempt) setAttempt(value => value + 1); }}>
+          {src && !failed ? <img src={src} alt="" draggable={false} decoding="async" onError={() => {
+            setFailed(true);
+            setOpen(false);
+          }} /> : <Icon name="file" />}
+        </button>
+      )}
+    </ImageHoverPreview>
+    {open && src && !failed && (
+      <ImageLightbox
+        src={src}
+        alt={name}
+        onClose={() => setOpen(false)}
+        closeLabel={zh ? "关闭预览" : "Close preview"}
+      />
+    )}
   </>;
 }
 

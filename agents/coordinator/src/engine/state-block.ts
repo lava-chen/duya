@@ -1,8 +1,11 @@
 import { projectBriefNotice } from "../project-brief.js";
 import { projectMemoryNotice } from "../project-memory.js";
 import type { Project, ProjectAgent } from "./project-store.js";
+import { formatTaskProgressLines, summarizeProjectTasks } from "./task-progress.js";
 
 const DEFAULT_STALL_THRESHOLD_MS = 5 * 60_000;
+const DEFAULT_MAX_CONCURRENT_AGENTS = 20;
+const DEFAULT_MAX_EXPANDED_IDLE_AGENTS = 6;
 const CONSTRAINT_SECTION_MAX_BYTES = 1_600;
 
 function formatElapsed(ms: number): string {
@@ -52,6 +55,25 @@ function unclosedReportedJobs(agent: ProjectAgent): string[] {
     .map((job) => `${agent.id}/${job.jobId}`);
 }
 
+function isHotAgent(agent: ProjectAgent): boolean {
+  if (agent.status === "ACTIVE" || agent.status === "FAILED") return true;
+  if (Boolean(agent.stallReason)) return true;
+  return unclosedReportedJobs(agent).length > 0;
+}
+
+function formatAgentLine(agent: ProjectAgent, nowMs: number): string {
+  const refTime = agent.lastActivityAtMs ?? agent.startedAtMs;
+  const age = refTime !== undefined ? ` age=${formatElapsed(Math.max(0, nowMs - refTime))}` : "";
+  const model = agent.modelProfile ? ` model=${agent.modelProfile}` : "";
+  const wt = agent.worktree ? ` wt=${agent.worktree}${agent.worktreeApplied ? "(applied)" : ""}` : "";
+  const jobs = agent.activeJobIds?.length
+    ? ` jobs=${agent.activeJobIds.join(",")}`
+    : agent.lastJobId
+      ? ` last=${agent.lastJobId}`
+      : "";
+  return `- ${agent.id} (${agent.label}) [${agent.mode}/${agent.status}]${model}${age}${wt}${jobs}`;
+}
+
 /**
  * Build priority-ordered `<coordinator-state>` notices for the start of a Coordinator turn.
  * Keeps empty sections omitted so token footprint stays minimal when nothing is active.
@@ -63,6 +85,11 @@ export function buildCoordinatorStateBlock(
     pendingToolChanges?: readonly string[];
     nowMs?: number;
     roundReminder?: string;
+    budgetNotice?: string;
+    progressNudge?: string;
+    taskReminder?: string;
+    auditNotice?: string;
+    maxExpandedIdleAgents?: number;
   } = {},
 ): string[] {
   const nowMs = options.nowMs ?? Date.now();
@@ -94,6 +121,14 @@ export function buildCoordinatorStateBlock(
   if (blockers.length > 0) {
     lines.push(`[attention] ${blockers.join(" | ")}`);
   }
+  const budgetNotice = options.budgetNotice?.trim();
+  if (budgetNotice) {
+    lines.push(`[budget] ${budgetNotice}`);
+  }
+  const auditNotice = options.auditNotice?.trim();
+  if (auditNotice) {
+    lines.push(`[recovery_audit] ${auditNotice}`);
+  }
 
   if (project.brief) lines.push(projectBriefNotice(project.brief));
   const memoryNotice = projectMemoryNotice(project.memory);
@@ -120,36 +155,58 @@ export function buildCoordinatorStateBlock(
     }
   }
 
-  // 3. Active & queued agents summary
-  const agentLines = activeAgents.map((agent) => {
-    const refTime = agent.lastActivityAtMs ?? agent.startedAtMs;
-    const age = refTime !== undefined ? ` age=${formatElapsed(Math.max(0, nowMs - refTime))}` : "";
-    const model = agent.modelProfile ? ` model=${agent.modelProfile}` : "";
-    const wt = agent.worktree ? ` wt=${agent.worktree}${agent.worktreeApplied ? "(applied)" : ""}` : "";
-    const jobs = agent.activeJobIds?.length
-      ? ` jobs=${agent.activeJobIds.join(",")}`
-      : agent.lastJobId
-        ? ` last=${agent.lastJobId}`
-        : "";
-    return `- ${agent.id} (${agent.label}) [${agent.mode}/${agent.status}]${model}${age}${wt}${jobs}`;
-  });
+  // 3. Task progress projection (omitted when empty or all terminal)
+  if (project.tasks.length > 0) {
+    lines.push(...formatTaskProgressLines(summarizeProjectTasks(project)));
+  }
+
+  // 4. Active & queued agents summary with hot/cold folding for excess idle agents
   const queueLen = project.pendingQueue?.length ?? 0;
-  if (agentLines.length > 0 || queueLen > 0 || project.defaultWorkerModelProfile) {
+  if (activeAgents.length > 0 || queueLen > 0 || project.defaultWorkerModelProfile) {
+    const maxConcurrent = project.maxConcurrentAgents ?? DEFAULT_MAX_CONCURRENT_AGENTS;
+    const activeRunning = activeAgents.filter((a) => a.status === "ACTIVE").length;
     const headerParts = [
       `active_agents=${activeAgents.length}`,
+      ...(activeAgents.length > 0 || queueLen > 0
+        ? [`slots=${activeRunning}/${maxConcurrent}`, `available=${Math.max(0, maxConcurrent - activeRunning)}`]
+        : []),
       ...(queueLen > 0 ? [`queued=${queueLen}`] : []),
       ...(project.defaultWorkerModelProfile ? [`default_worker_model=${project.defaultWorkerModelProfile}`] : []),
     ];
     lines.push(`[agents] ${headerParts.join(" ")}`);
-    lines.push(...agentLines);
+
+    // Hot agents (active, failed, stalled, or holding unclosed reports) always stay expanded.
+    const hotAgents = activeAgents.filter(isHotAgent);
+    const idleAgents = activeAgents.filter((a) => !isHotAgent(a));
+    const maxExpandedIdle = Math.max(0, options.maxExpandedIdleAgents ?? DEFAULT_MAX_EXPANDED_IDLE_AGENTS);
+    const idleToExpand = idleAgents.length > maxExpandedIdle
+      ? [...idleAgents]
+          .sort((a, b) => (b.lastActivityAtMs ?? b.startedAtMs ?? 0) - (a.lastActivityAtMs ?? a.startedAtMs ?? 0))
+          .slice(0, maxExpandedIdle)
+      : idleAgents;
+    const foldedIdleCount = idleAgents.length - idleToExpand.length;
+
+    lines.push(...hotAgents.map((agent) => formatAgentLine(agent, nowMs)));
+    lines.push(...idleToExpand.map((agent) => formatAgentLine(agent, nowMs)));
+    if (foldedIdleCount > 0) {
+      lines.push(`- ... (+${foldedIdleCount} idle agents folded; use list_agents to inspect)`);
+    }
   }
 
-  // 4. Runtime notices & delegation budget reminder
+  // 5. Runtime notices & guard reminders
   if (options.pendingToolChanges?.length) {
     lines.push(`[tool_updates] ${options.pendingToolChanges.join("; ")}`);
   }
   if (options.roundReminder) {
     lines.push(`[dispatch_budget] ${options.roundReminder}`);
+  }
+  const progressNudge = options.progressNudge?.trim();
+  if (progressNudge) {
+    lines.push(`[progress_guard] ${progressNudge}`);
+  }
+  const taskReminder = options.taskReminder?.trim();
+  if (taskReminder) {
+    lines.push(`[task_audit] ${taskReminder}`);
   }
 
   if (lines.length === 0) return [];

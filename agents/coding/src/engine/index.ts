@@ -8,6 +8,7 @@ import type { ConsumerBindingPlan } from "@duya/plugin";
 import { discardStagedCompaction } from "./context/staged-compaction.js";
 import { createGoalExtension } from "./extensions/goal.js";
 import { createPlanExtension } from "./extensions/plan.js";
+import { createRunawayGuardExtension } from "./extensions/runaway-guard.js";
 import { createMcpInstallExtension } from "./extensions/mcp-install.js";
 import {
   runAgent,
@@ -139,6 +140,8 @@ export interface CodingAgentOptions extends CodingActorOptions {
   /** Built-in read-only Code Mode is enabled for standard Coding sessions by default. */
   enableCodeMode?: boolean;
   codeModeLimits?: Partial<CodeModeLimits>;
+  /** Mount turn-local runaway guard extension for standard Coding sessions. Default true. */
+  enableRunawayGuard?: boolean;
   enableMcpInstall?: boolean;
   mcpOptions?: McpExtensionOptions;
   /** Mount `todo` extension (`todo_write`). Default true. */
@@ -275,6 +278,7 @@ export async function createCodingAgentDefinition(
   const extensions: HarnessExtension<CodingControlState>[] = [
     ...(codeModeTools ? [createCodeModeExtension(codeModeTools, options.codeModeLimits)] : []),
     ...(!options.adapter ? [createPlanExtension(), createGoalExtension()] : []),
+    ...(!options.adapter && options.enableRunawayGuard !== false ? [createRunawayGuardExtension()] : []),
     ...(enableTodo ? [createTodoExtension<CodingControlState>(options.todoOptions)] : []),
     ...(enableQuestion ? [createQuestionExtension<CodingControlState>(options.questionOptions)] : []),
     ...(enableSubagents ? [createSubagentExtension<CodingControlState>(mergedSubagentOptions)] : []),

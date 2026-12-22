@@ -111,12 +111,10 @@ export async function mountPersistedModelProfile(
   });
 }
 
-async function inspectMountedProfiles(
-  client: KernelClient,
-  prefix: string,
+function inspectMountedProfiles(
+  resources: ReadonlyArray<ResourceDescriptor>,
   expected: ResourceDescriptor[],
-): Promise<{ hasAny: boolean; matches: boolean }> {
-  const { resources } = await client.resources.list(prefix);
+): { hasAny: boolean; matches: boolean } {
   const byResource = new Map(resources.map((r) => [r.resource, r]));
   const matches = expected.every((desc) => {
     const existing = byResource.get(desc.resource);
@@ -191,10 +189,15 @@ function providerSocketResponds(socketPath: string): Promise<boolean> {
 
 async function waitForFile(filePath: string, timeoutMs = 5000): Promise<void> {
   const deadline = Date.now() + timeoutMs;
+  let pollMs = 5;
   while (Date.now() < deadline) {
     if (fs.existsSync(filePath)) return;
-    await new Promise((r) => setTimeout(r, 30));
+    const remaining = deadline - Date.now();
+    if (remaining <= 0) break;
+    await new Promise((r) => setTimeout(r, Math.min(pollMs, remaining)));
+    pollMs = Math.min(pollMs * 2, 30);
   }
+  if (fs.existsSync(filePath)) return;
   throw new Error(`Timed out waiting for provider socket: ${filePath}`);
 }
 
@@ -215,11 +218,16 @@ export async function ensureModelProviders(
   );
 
   const runtime = options.runtime ?? createHostModelRuntime(options.dataDir);
-  const descriptors = await buildDescriptors(prefix, options.profiles, runtime);
-  const mounted = await inspectMountedProfiles(options.client, prefix, descriptors);
-  const workerCurrent = useLocal || isDetachedWorkerCurrent(options.dataDir, workerPath);
   const socketPath = path.join(options.dataDir, "model-provider.sock");
-  if (mounted.matches && workerCurrent && await providerSocketResponds(socketPath)) {
+  // Overlap descriptor resolution, Kernel listing, and socket probe so warm reuse takes one round-trip.
+  const [descriptors, { resources }, socketReady] = await Promise.all([
+    buildDescriptors(prefix, options.profiles, runtime),
+    options.client.resources.list(prefix),
+    providerSocketResponds(socketPath),
+  ]);
+  const mounted = inspectMountedProfiles(resources, descriptors);
+  const workerCurrent = useLocal || isDetachedWorkerCurrent(options.dataDir, workerPath);
+  if (mounted.matches && workerCurrent && socketReady) {
     return {
       prefix,
       socketPath: null,
@@ -279,8 +287,12 @@ export async function ensureModelProviders(
     const code = (err as { code?: unknown })?.code;
     if (code === "PROVIDER_CONFLICT" || String(err).includes("PROVIDER_CONFLICT")) {
       if (stopLocal) await stopLocal().catch(() => {});
-      const retryMounted = await inspectMountedProfiles(options.client, prefix, descriptors);
-      if (retryMounted.matches && await providerSocketResponds(socketPath)) {
+      const [{ resources: retryResources }, retrySocketReady] = await Promise.all([
+        options.client.resources.list(prefix),
+        providerSocketResponds(socketPath),
+      ]);
+      const retryMounted = inspectMountedProfiles(retryResources, descriptors);
+      if (retryMounted.matches && retrySocketReady) {
         return {
           prefix,
           socketPath: null,

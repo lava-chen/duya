@@ -1,6 +1,6 @@
 import { ArtifactReader, LocalArtifactActions } from "./artifact-reference";
 import { CodingSettings } from "./coding-settings";
-import { CodingTitles } from "./workbench/session-title";
+import { CodingTitles, titleFromEntries } from "./workbench/session-title";
 import { SessionGitProvider } from "./workbench/session-git";
 import {CodingMcpServices,CodingMentionSources, codingWorkspaceSources} from "./workbench/mention-sources";
 import type { MentionBinding } from "@duya/plugin/session";
@@ -42,17 +42,33 @@ function parseLaunchBlocker(value: unknown): LaunchBlocker | null {
     ? info.servers.filter((id): id is string => typeof id === "string").slice(0, 4) : [] };
 }
 
+// Keep SessionHub instances warm across Harness switches within the same Kernel
+// connection so returning to Coding avoids re-hydrating summaries and transcripts.
+const retainedCodingHubs = new WeakMap<HostContext["sessions"], SessionHubPort<SessionProjection>>();
+
 function CodingView({ host }: { host: HostContext }) {
   const [titleRevision, setTitleRevision] = useState(0);
   const refreshTitles = useCallback(() => setTitleRevision(value => value + 1), []);
-  const titleService = useMemo(() => host.pluginService
-    ? { request: host.pluginService, revision: titleRevision, changed: refreshTitles }
-    : undefined, [host.pluginService, titleRevision, refreshTitles]);
   const client = useMemo(() => host.sessions.withPresentation(codingPresentation), [host.sessions]);
+  const titleService = useMemo(() => host.pluginService
+    ? {
+        request: host.pluginService,
+        revision: titleRevision,
+        changed: refreshTitles,
+        previewTitle: client.listEntries
+          ? async (actorId: string) => {
+              const entries = await client.listEntries!(actorId, { afterSeq: 0, limit: 16 });
+              return titleFromEntries(entries);
+            }
+          : undefined,
+      }
+    : undefined, [host.pluginService, titleRevision, refreshTitles, client]);
   const mentionSources = useCallback((actorId:string|null)=>actorId?codingWorkspaceSources(client,actorId):[],[client]);
   const mcpServices=useMemo(()=>({list:host.config?.listMcpServices,
+    prepare:host.pluginService ? (path:string)=>host.pluginService!("prepare-workspace-tools",path) : undefined,
+    attach:host.pluginService ? (actorId:string,server:string)=>host.pluginService!("attach-app",{actorId,server}) : undefined,
     manage:host.openPluginCenter?()=>host.openPluginCenter?.("mcp"):undefined,
-  }),[host.config?.listMcpServices,host.openPluginCenter]);
+  }),[host.config?.listMcpServices,host.openPluginCenter,host.pluginService]);
   const readArtifact = useMemo(() => client.readWorkspaceArtifact?.bind(client), [client]);
   const readSession = useMemo(() => client.openSession.bind(client), [client]);
   const activated = useMemo(() => activateUi({
@@ -92,7 +108,8 @@ function CodingView({ host }: { host: HostContext }) {
     }), createCodingUiExtension(), workbenchViewExtension(host.workbenchViews)],
   }), [client, host.sessions, host.locale, host.workbenchViews]);
   const chooseDirectory = host.bridge.chooseDirectory;
-  const [hub, setHub] = useState<SessionHubPort<SessionProjection>>();
+  const [hub, setHub] = useState<SessionHubPort<SessionProjection> | undefined>(() => retainedCodingHubs.get(host.sessions));
+  const [openingInitial, setOpeningInitial] = useState(false);
   const [remembered] = useState(() => host.canCreateLocalSessions ? readLastWorkspace() : undefined);
   const [workspace, setWorkspace] = useState(() => remembered?.path ?? "");
   const environmentPort = host.config?.localEnvironments;
@@ -119,6 +136,7 @@ function CodingView({ host }: { host: HostContext }) {
   const [configFile, setConfigFile] = useState("");
   const [loadingConfig, setLoadingConfig] = useState(false);
   const [error, setError] = useState("");
+  const [toolFailure, setToolFailure] = useState<{ path: string; full: boolean }>();
   const [workspaceTrust, setWorkspaceTrust] = useState<{ path: string; state: "ask" | "restricted" | "trusted" }>();
   const [trustBusy, setTrustBusy] = useState(false);
   const [launchBlocker, setLaunchBlocker] = useState<LaunchBlocker | null>(null);
@@ -127,7 +145,15 @@ function CodingView({ host }: { host: HostContext }) {
     ? (actorId: string, entryId: string, action: "open" | "reveal") => pluginService("coding-artifact-local-action", { actorId, entryId, action })
     : undefined, [pluginService, host.bridge.menu]);
   const protectedSend = useRef<{ actorId: string; message: string; key: string }>();
-  const drafting = Boolean(host.canCreateLocalSessions && hub && (newChatOpen || !hub.getActive()));
+  const drafting = Boolean(host.canCreateLocalSessions && hub && (newChatOpen || (!hub.getActive() && !openingInitial)));
+  const prepareTools = useCallback(async (path: string) => {
+    try {
+      await pluginService?.("prepare-workspace-tools", path);
+      setToolFailure(previous => previous?.path === path ? undefined : previous);
+    } catch (error) {
+      setToolFailure({ path, full: String(error).includes("512 MiB") });
+    }
+  }, [pluginService]);
   const checkLaunch = useCallback(async () =>
     parseLaunchBlocker(await pluginService?.("session-launch-blocker")), [pluginService]);
   useEffect(() => {
@@ -155,31 +181,62 @@ function CodingView({ host }: { host: HostContext }) {
     void pluginService("workspace-trust-status", workspace).then(state => {
       if (!live) return;
       // Warm the trusted binding during composition. Submit still rechecks trust and readiness.
-      if (state === "trusted") void pluginService("prepare-workspace-tools", workspace).catch(() => {});
+      if (state === "trusted") void prepareTools(workspace);
       setWorkspaceTrust(state === "ask" || state === "restricted" || state === "trusted" ? { path: workspace, state } : undefined);
     }, () => {});
     return () => { live = false; };
-  }, [drafting, workspace, pluginService]);
+  }, [drafting, workspace, pluginService, prepareTools]);
   const [isolationOpen, setIsolationOpen] = useState(false);
   const zh = host.locale.toLowerCase().startsWith("zh");
 
   useEffect(() => {
     let active = true;
-    setHub(undefined); setError("");
+    setError("");
+    if (attempt === 0) {
+      const cached = retainedCodingHubs.get(host.sessions);
+      if (cached) {
+        setHub(cached);
+        setOpeningInitial(false);
+        void cached.refreshSummaries().catch(() => {});
+        const requested = host.sidebar?.initialSessionId;
+        if (requested && cached.getActive()?.actorId !== requested) {
+          void cached.openOrFocus(requested).catch(() => {});
+        }
+        return () => { active = false; };
+      }
+    } else {
+      const previous = retainedCodingHubs.get(host.sessions);
+      if (previous) {
+        retainedCodingHubs.delete(host.sessions);
+        void previous.dispose().catch(() => {});
+      }
+    }
+    setHub(undefined); setOpeningInitial(false);
     const next = host.sessions.createHub(codingPresentation, {
       includeSession: s => s.protocol === CODING_PROTOCOL_ID,
     });
-    void next.refreshSummaries().then(async sessions => {
+    void next.refreshSummaries().then(sessions => {
       if (!active) return;
+      retainedCodingHubs.set(host.sessions, next);
       const target = sessions.find(session => session.actorId === host.sidebar?.initialSessionId)
         ?? sessions.find(session => !session.parentActorId) ?? sessions[0];
-      if (target) await next.openOrFocus(target.actorId);
-      if (!active) { await next.dispose(); return; }
+      // Show the shell and sidebar immediately instead of blocking on initial session hydration.
+      setOpeningInitial(Boolean(target));
       setHub(next);
+      if (target) {
+        void next.openOrFocus(target.actorId)
+          .catch(() => {})
+          .finally(() => { if (active) setOpeningInitial(false); });
+      }
     }).catch(() => {
       if (active) setError(zh ? "无法读取 Coding 会话。" : "Could not read Coding sessions.");
     });
-    return () => { active = false; void next.dispose().catch(() => {}); };
+    return () => {
+      active = false;
+      if (retainedCodingHubs.get(host.sessions) !== next) {
+        void next.dispose().catch(() => {});
+      }
+    };
   }, [host.sessions, attempt, zh]);
 
   useEffect(() => {
@@ -255,7 +312,7 @@ function CodingView({ host }: { host: HostContext }) {
         // Start preparing workspace tools as soon as trust is confirmed so it overlaps
         // with permissions loading, attachment preparation, and session startup.
         toolsPromise = trustPromise?.then(state =>
-          state === "trusted" ? pluginService?.("prepare-workspace-tools", directory).catch(() => undefined) : undefined,
+          state === "trusted" ? prepareTools(directory!) : undefined,
         );
         const [launchConflict, trustState, perms, preparedMap, hasNetCap] = await Promise.all([
           checkLaunch().catch(() => null),
@@ -276,7 +333,7 @@ function CodingView({ host }: { host: HostContext }) {
         if (!directory) return false;
         const trustPromise = pluginService?.("workspace-trust-status", directory).catch(() => undefined);
         toolsPromise = trustPromise?.then(state =>
-          state === "trusted" ? pluginService?.("prepare-workspace-tools", directory).catch(() => undefined) : undefined,
+          state === "trusted" ? prepareTools(directory!) : undefined,
         );
         const [trustState, perms, preparedMap, hasNetCap] = await Promise.all([
           trustPromise,
@@ -436,6 +493,7 @@ function CodingView({ host }: { host: HostContext }) {
     setTrustBusy(true);
     try {
       await pluginService("workspace-trust-decide", { path: trust.path, trust: trusted });
+      if (trusted) void prepareTools(trust.path);
       setWorkspaceTrust({ path: trust.path, state: trusted ? "trusted" : "restricted" });
       setError("");
     } catch {
@@ -444,8 +502,9 @@ function CodingView({ host }: { host: HostContext }) {
   }
 
   return <WorkbenchSurface className={styles.surface} theme={host.theme} aria-label={zh ? "Coding 工作台" : "Coding workspace"}>
+    <ModelCatalogProvider host={host}>
     {error && <p role="alert" className={styles.error}>{error}</p>}
-    {hub && <ArtifactReader.Provider value={readArtifact}><LocalArtifactActions.Provider value={nativeArtifact}><CodingAttachments.Provider value={attachmentPort}><CodingAttachmentDraftProvider locale={host.locale}><ModelCatalogProvider host={host}>
+    {hub && <ArtifactReader.Provider value={readArtifact}><LocalArtifactActions.Provider value={nativeArtifact}><CodingAttachments.Provider value={attachmentPort}><CodingAttachmentDraftProvider locale={host.locale}>
       <CodingMcpServices.Provider value={mcpServices}><CodingMentionSources.Provider value={mentionSources}><McpInventoryContext.Provider value={host.config?.registeredMcpTools}><UiExtensionProvider activated={activated} locale={host.locale}>
         <SessionGitProvider host={host}><CodingTitles.Provider value={titleService}><CodingPermissionHostContext.Provider value={{ pluginService, workspace }}><UiShellHost theme={host.theme} hub={hub} readSession={readSession} hostActions={hostActions} sidebarHost={host.sidebar}
           projection={drafting ? null : undefined} onSelectSession={selectSession}
@@ -503,7 +562,11 @@ function CodingView({ host }: { host: HostContext }) {
                 }); }}>{zh ? "打开 MCP 配置" : "Open MCP configuration"}</Button>
                 : host.openPluginCenter && <Button onClick={() => host.openPluginCenter?.("mcp")}>
                   {zh ? "查看 MCP" : "View MCP"}</Button>}
-            </div> || (trust?.state === "restricted" && <div role="status" className={styles.launchNotice}>
+            </div> || (trust?.state === "trusted" && toolFailure?.path === trust.path && <div role="alert" className={styles.launchNotice}>
+              <div>{toolFailure.full ? (zh ? "CodeGraph 索引超过 512 MiB 限制。" : "CodeGraph index exceeds 512 MiB.")
+                : (zh ? "CodeGraph 启动失败，请检查运行环境、bubblewrap 和项目大小。" : "CodeGraph failed to start. Check the runtime, bubblewrap and project size.")}</div>
+              <Button onClick={() => void prepareTools(trust.path)}>{zh ? "重试" : "Retry"}</Button>
+            </div>) || (trust?.state === "restricted" && <div role="status" className={styles.launchNotice}>
               <div>{zh ? "此文件夹下的本地项目工具未启用。" : "Local project tools are off for this folder."}</div>
               <Button onClick={() => setWorkspaceTrust({ path: trust.path, state: "ask" })}>
                 {zh ? "信任此文件夹" : "Trust this folder"}</Button>
@@ -523,7 +586,7 @@ function CodingView({ host }: { host: HostContext }) {
           onChooseWorkspace={chooseDirectory ? chooseWorkspace : undefined}
           onCreateSession={host.canCreateLocalSessions ? openNew : undefined} /></CodingPermissionHostContext.Provider></CodingTitles.Provider></SessionGitProvider>
       </UiExtensionProvider></McpInventoryContext.Provider></CodingMentionSources.Provider></CodingMcpServices.Provider>
-    </ModelCatalogProvider></CodingAttachmentDraftProvider></CodingAttachments.Provider></LocalArtifactActions.Provider></ArtifactReader.Provider>}
+    </CodingAttachmentDraftProvider></CodingAttachments.Provider></LocalArtifactActions.Provider></ArtifactReader.Provider>}
     {drafting && trust?.state === "ask" && <Dialog title={zh ? "信任此文件夹？" : "Trust this folder?"}
       onClose={() => { if (!trustBusy) void decideWorkspace(false); }}>
       <div className={styles.isolationOptions}>
@@ -571,6 +634,7 @@ function CodingView({ host }: { host: HostContext }) {
         /></label>
       </div>
     </Dialog>}
+    </ModelCatalogProvider>
   </WorkbenchSurface>;
 }
 

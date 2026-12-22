@@ -82,6 +82,10 @@ export interface HostAttachmentPort {
 }
 
 export interface HostMcpService {
+  displayName?: string;
+  unavailable?: boolean;
+  sessionDisabled?: boolean;
+  resources?: readonly string[];
   id:string;
   mounted:boolean;
   enabled?:boolean;
@@ -89,6 +93,7 @@ export interface HostMcpService {
 }
 export interface HostConfigPort {
   models(): Promise<HostModels>;
+  peekModels?(): HostModels | undefined;
   saveModel(input: HostModelInput): Promise<HostModels>;
   activateModel?(input: HostModelInput): Promise<HostModels>;
   localEnvironments?: HostLocalEnvironmentPort;

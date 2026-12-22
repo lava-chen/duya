@@ -6,7 +6,7 @@ import { CODING_PROTOCOL_ID, CODING_TRAITS, type CodingControlState } from "../.
 export const spawnCapability: ToolCapability = { kind: "actor", action: "spawn" };
 
 const TASK_RESULT_INSTRUCTIONS =
-  "When reviewing repository changes, prefer git_status and git_diff if available; do not substitute an unapproved shell. When finished, return a JSON object with summary, changed_files, verification, artifacts, and open_questions. The last four fields are arrays of strings.";
+  "When reviewing repository changes, use read-only Git commands through bash under the normal permission checks. When finished, return a JSON object with summary, changed_files, verification, artifacts, and open_questions. The last four fields are arrays of strings.";
 
 function taskLabel(value: unknown, limit: number): string | undefined {
   if (typeof value !== "string") return undefined;

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { chmod, mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
@@ -14,17 +14,70 @@ const verifier = fileURLToPath(new URL('./verify-packaged-parity.mjs', import.me
 const coding = 'dist-electron/coding-isolated.gz';
 const dreaming = 'dist-electron/reflect-worker.mjs';
 
-async function verify(t, { platform = 'linux', arch = 'x64', empty = false, omit, stale, invalid, hook } = {}) {
+function makeMachO(arch) {
+  const buf = Buffer.alloc(32);
+  buf.writeUInt32LE(0xfeedfacf, 0); // MH_MAGIC_64
+  buf.writeUInt32LE(arch === 'arm64' ? 0x0100000c : 0x01000007, 4); // cputype
+  buf.writeUInt32LE(0, 8); // cpusubtype
+  buf.writeUInt32LE(2, 12); // MH_EXECUTE
+  return buf;
+}
+
+function makePe(arch) {
+  const bytes = Buffer.alloc(512);
+  bytes.writeUInt16LE(0x5a4d, 0);
+  bytes.writeUInt32LE(128, 0x3c);
+  bytes.writeUInt32LE(0x4550, 128);
+  bytes.writeUInt16LE(arch === "arm64" ? 0xaa64 : 0x8664, 132);
+  bytes.writeUInt16LE(240, 148);
+  bytes.writeUInt16LE(2, 150);
+  bytes.writeUInt16LE(0x20b, 152);
+  return bytes;
+}
+
+async function verify(t, {
+  platform = 'linux',
+  arch = 'x64',
+  empty = false,
+  omit,
+  stale,
+  invalid,
+  hook,
+  kernel = 'present',
+  kernelArch,
+} = {}) {
   const root = await mkdtemp(path.join(tmpdir(), 'duya-verify-package-'));
   t.after(() => rm(root, { recursive: true, force: true }));
-  const resources = platform === 'mac'
+  const isWin = platform === 'win' || platform === 'win32';
+  const isMac = platform === 'mac' || platform === 'darwin';
+  const resources = isMac
     ? (arch === 'arm64' ? 'mac-arm64' : 'mac') + '/DUYA.app/Contents/Resources'
-    : platform + '-unpacked/resources';
+    : (isWin ? 'win' : 'linux') + (arch === 'arm64' ? '-arm64' : '') + '-unpacked/resources';
   const appOutDir = path.join(root, 'custom output');
-  const archive = hook
-    ? path.join(appOutDir, platform === 'mac' ? 'Test Name.app/Contents/Resources' : 'resources', 'app.asar')
-    : path.join(root, 'release', resources, 'app.asar');
+  const resourcesDir = hook
+    ? path.join(appOutDir, isMac ? 'Test Name.app/Contents/Resources' : 'resources')
+    : path.join(root, 'release', resources);
+  const archive = path.join(resourcesDir, 'app.asar');
   await mkdir(path.dirname(archive), { recursive: true });
+  const kernelBinName = isWin ? 'duya-kerneld.exe' : 'duya-kerneld';
+  const kernelBytes = isMac ? makeMachO(kernelArch ?? arch) : isWin ? makePe(kernelArch ?? arch) : Buffer.from('duya-kerneld-fixture');
+  const stagedKernel = path.join(root, 'dist-electron', 'bin', kernelBinName);
+  await mkdir(path.dirname(stagedKernel), { recursive: true });
+  await writeFile(stagedKernel, kernelBytes);
+  if (!isWin) await chmod(stagedKernel, 0o755);
+  if (kernel !== 'missing') {
+    const packagedKernel = path.join(resourcesDir, 'bin', kernelBinName);
+    await mkdir(path.dirname(packagedKernel), { recursive: true });
+    if (kernel === 'empty') {
+      await writeFile(packagedKernel, '');
+    } else if (kernel === 'stale') {
+      const staleBytes = Buffer.from('stale-kernel-binary');
+      await writeFile(packagedKernel, staleBytes);
+    } else {
+      await writeFile(packagedKernel, kernelBytes);
+    }
+    if (!isWin) await chmod(packagedKernel, kernel === 'non-executable' ? 0o644 : 0o755);
+  }
   if (empty) {
     await writeFile(archive, '');
   } else {
@@ -61,12 +114,18 @@ async function verify(t, { platform = 'linux', arch = 'x64', empty = false, omit
   return { status: result.status, log: result.stdout + result.stderr };
 }
 
-for (const [platform, arch] of [['linux', 'x64'], ['win', 'x64'], ['mac', 'x64'], ['mac', 'arm64']]) {
+for (const [platform, arch] of [['linux', 'x64'], ['linux', 'arm64'], ['win', 'x64'], ['win', 'arm64'], ['mac', 'x64'], ['mac', 'arm64']]) {
   test(`accepts matching ${platform} ${arch} ASAR layout`, async t => {
     const result = await verify(t, { platform, arch });
     assert.equal(result.status, 0, result.log);
   });
 }
+
+test("rejects the wrong Windows Kernel architecture even when staged bytes match", async t => {
+  const result = await verify(t, { platform: 'win', arch: 'arm64', kernelArch: 'x64' });
+  assert.notEqual(result.status, 0, result.log);
+  assert.match(result.log, /expected arm64/);
+});
 
 for (const [name, options, entry] of [
   ['empty archive', { empty: true }, 'package.json'],
@@ -81,6 +140,39 @@ for (const [name, options, entry] of [
     assert.ok(result.log.includes('[ERROR] app.asar/' + entry), result.log);
   });
 }
+
+test('rejects missing bin/duya-kerneld', async t => {
+  const result = await verify(t, { kernel: 'missing' });
+  assert.equal(result.status, 1, result.log);
+  assert.ok(result.log.includes('[MISSING] Kernel binary (bin/duya-kerneld)'), result.log);
+});
+
+test('rejects empty bin/duya-kerneld', async t => {
+  const result = await verify(t, { kernel: 'empty' });
+  assert.equal(result.status, 1, result.log);
+  assert.ok(result.log.includes('[ERROR] Kernel binary (bin/duya-kerneld)'), result.log);
+  assert.match(result.log, /empty file/);
+});
+
+test('rejects non-executable bin/duya-kerneld on Linux', async t => {
+  const result = await verify(t, { platform: 'linux', kernel: 'non-executable' });
+  assert.equal(result.status, 1, result.log);
+  assert.ok(result.log.includes('[ERROR] Kernel binary (bin/duya-kerneld)'), result.log);
+  assert.match(result.log, /not executable/);
+});
+
+test('rejects stale bin/duya-kerneld mismatching staged binary', async t => {
+  const result = await verify(t, { kernel: 'stale' });
+  assert.equal(result.status, 1, result.log);
+  assert.ok(result.log.includes('[ERROR] Kernel binary (bin/duya-kerneld)'), result.log);
+  assert.match(result.log, /does not match staged build/);
+});
+
+test('rejects wrong-architecture macOS bin/duya-kerneld', async t => {
+  const result = await verify(t, { platform: 'mac', arch: 'arm64', kernelArch: 'x64' });
+  assert.equal(result.status, 1, result.log);
+  assert.match(result.log, /FATAL: duya-kerneld binary is x64 but target is arm64/);
+});
 
 test('afterPack checks the actual custom macOS bundle path and target architecture', async t => {
   await verify(t, { hook: true, platform: 'mac', arch: 'arm64' });

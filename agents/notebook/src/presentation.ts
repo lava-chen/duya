@@ -8,7 +8,9 @@ import {
   GardenerPatchSchema,
   MarginSuggestionSchema,
   NeuralAuditResultSchema,
+  SelectionEditResultSchema,
   type NeuralAuditResult,
+  type SelectionEditResult,
   type GardenerPatch,
   type MarginSuggestion,
   type WritingMemory,
@@ -21,6 +23,7 @@ export interface NotebookSessionProjection extends SessionProjection {
   readonly vaultSaves: readonly { id: string; ok: boolean; reason?: string }[];
   readonly vaultFiles: readonly { id: string; ok: boolean; reason?: string }[];
   readonly auditResults: readonly NeuralAuditResult[];
+  readonly selectionEditResults: readonly SelectionEditResult[];
   readonly patches: readonly GardenerPatch[];
   readonly marginSuggestions: readonly MarginSuggestion[];
   readonly memory: WritingMemory;
@@ -52,6 +55,15 @@ function reduceJournalEvent(
       return {
         ...state,
         auditResults: [...state.auditResults.filter(entry => entry.request_id !== result.data.request_id).slice(-31), result.data],
+        lastJournalSeq: Math.max(state.lastJournalSeq, event.seq),
+      };
+    }
+    case "notebook.selection_edit.completed": {
+      const result = SelectionEditResultSchema.safeParse(p);
+      if (!result.success) return state;
+      return {
+        ...state,
+        selectionEditResults: [...state.selectionEditResults.filter(entry => entry.request_id !== result.data.request_id).slice(-15), result.data],
         lastJournalSeq: Math.max(state.lastJournalSeq, event.seq),
       };
     }
@@ -135,6 +147,7 @@ export const notebookPresentation: SessionPresentation<NotebookSessionProjection
       statusesByKey: {},
       trackStatus: "idle",
       auditResults: [],
+      selectionEditResults: [],
       vaultSaves: [],
       vaultFiles: [],
       patches: [],

@@ -23,19 +23,9 @@ When Desktop launches a Kernel, it owns that process; quitting the app can stop 
 
 ### Release packages
 
-The Kernel-native CLI release workflow builds Linux x64 and arm64 archives.
-The [CLI preview, 0.1.0-rc.1](https://github.com/lava-chen/duya/releases/tag/cli%2Fv0.1.0-rc.1) must be selected
-explicitly. It is not installed by the default stable installer. To preserve
-an existing installation and session data, use separate installation,
-command, and data directories:
-
-```sh
-preview="$HOME/.duya-preview"
-curl -fsSLo install-duya.sh https://raw.githubusercontent.com/lava-chen/duya/refs/tags/cli/v0.1.0-rc.1/apps/cli/install.sh
-sh install-duya.sh --version 0.1.0-rc.1 --install-dir "$preview/install" --bin-dir "$preview/bin"
-"$preview/bin/duya" --version
-DUYA_DATA_DIR="$preview/data" "$preview/bin/duya" tui
-```
+The previous CLI preview has been retired; its installer and download links
+no longer resolve. Until the first stable Kernel-native CLI release is
+available, follow the [source quickstart](quickstart.md).
 
 Once a stable `cli/v*` release is available, run the [CLI installer](../apps/cli/install.sh)
 from that release's checkout, then run `duya` from your project directory. The
@@ -47,7 +37,7 @@ To verify a candidate without publishing, run the **Release CLI** workflow
 manually or on a pull request. It installs the candidate using its checksum,
 runs one TUI turn against a local fixture, then checks that the committed turn
 survives a daemon restart. Only a version-matched `cli/v*` tag can publish.
-macOS and Windows are not built by this Kernel-native release workflow.
+The CLI release workflow builds Linux and macOS for x64 and arm64. Windows is not supported by the production workflow until native validation is complete.
 
 ### Commands
 

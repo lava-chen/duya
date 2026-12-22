@@ -30,3 +30,21 @@ test("a local admission is workspace-specific, survives restart and cannot be re
     expect(reopen().canReview("actor-1", "/example")).toBeFalsy();
   } finally { rmSync(directory, { recursive: true, force: true }); }
 });
+
+test("discovers each authorized project once and ignores revoked or excluded sources", () => {
+  const directory = mkdtempSync(join(tmpdir(), "duya-projects-test-"));
+  try {
+    const evidence = memoryEvidence(directory, item => item.projectGrant === "active", projections);
+    evidence.admission({ ...row, projectGrant: "active" });
+    evidence.admission({ ...row, actor: "actor-2", projectGrant: "active" });
+    evidence.admission({ ...row, actor: "actor-3", workspace: "/other", projectGrant: "active" });
+    evidence.admission({ ...row, actor: "actor-4", workspace: "/previous", projectGrant: "revoked" });
+    expect(evidence.knownProjects(row.harness)).toEqual(new Set(["/example", "/other", "/previous"]));
+    expect(evidence.knownProjects("unrelated")).toEqual(new Set());
+    expect(evidence.sources("/previous")).toEqual([]);
+    expect(evidence.workspaces()).toEqual(new Set(["/example", "/other"]));
+    expect(evidence.sources("/other")).toEqual([{ actor: "actor-3", harness: row.harness }]);
+    evidence.exclude("actor-3", "/other");
+    expect(evidence.workspaces()).toEqual(new Set(["/example"]));
+  } finally { rmSync(directory, { recursive: true, force: true }); }
+});

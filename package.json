@@ -42,6 +42,8 @@
     "test:write": "npm run test:edit",
     "eval:grep-filter": "npm run kernel:build && node scripts/build-packages.mjs --target @duya/agent-coding && node scripts/coding/run-grep-filter-eval.mjs",
     "kernel:codegen:check": "node scripts/kernel-codegen.mjs --check",
+    "protocol:compat:check": "node scripts/check-protocol-compat.mjs",
+    "dev:harness": "node scripts/dev-harness.mjs",
     "check": "npm run architecture:check && npm run sdk:check-boundaries"
   },
   "devDependencies": {

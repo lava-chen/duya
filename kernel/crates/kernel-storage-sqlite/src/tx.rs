@@ -3,7 +3,33 @@
 //! Every function here runs inside an active SQLite transaction / SAVEPOINT on
 //! the dedicated writer thread (or on a read-only connection for pure queries).
 
+use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, VecDeque};
+
+thread_local! {
+    static CAPTURE_JOURNAL: Cell<bool> = const { Cell::new(false) };
+    static PENDING_JOURNAL: RefCell<Vec<JournalEvent>> = const { RefCell::new(Vec::new()) };
+}
+
+pub(crate) fn set_journal_capture(enabled: bool) {
+    CAPTURE_JOURNAL.with(|flag| flag.set(enabled));
+}
+
+pub(crate) fn pending_journal_len() -> usize {
+    PENDING_JOURNAL.with(|buf| buf.borrow().len())
+}
+
+pub(crate) fn truncate_pending_journal(len: usize) {
+    PENDING_JOURNAL.with(|buf| buf.borrow_mut().truncate(len));
+}
+
+pub(crate) fn take_pending_journal() -> Vec<JournalEvent> {
+    PENDING_JOURNAL.with(|buf| std::mem::take(&mut *buf.borrow_mut()))
+}
+
+pub(crate) fn clear_pending_journal() {
+    PENDING_JOURNAL.with(|buf| buf.borrow_mut().clear());
+}
 
 use rusqlite::{Connection, OptionalExtension, params};
 use serde_json::json;
@@ -306,6 +332,21 @@ fn append_journal(
         now_ms
     ])
     .map_err(db_err)?;
+
+    if CAPTURE_JOURNAL.with(|flag| flag.get()) {
+        PENDING_JOURNAL.with(|buf| {
+            buf.borrow_mut().push(JournalEvent {
+                actor_id: actor_id.to_string(),
+                seq: next_seq as JournalSeq,
+                epoch,
+                event_type: event_type.to_string(),
+                correlation_id: correlation_id.map(str::to_owned),
+                causation_ref: causation_ref.map(str::to_owned),
+                payload: payload.clone(),
+                created_at_ms: now_ms,
+            });
+        });
+    }
 
     Ok(next_seq as JournalSeq)
 }

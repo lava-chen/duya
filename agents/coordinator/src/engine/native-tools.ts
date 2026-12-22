@@ -16,6 +16,15 @@ import { projectBriefNotice } from "../project-brief.js";
 import { memoryPath, memoryProposalDraft, proposeProjectMemory, readProjectMemory } from "./project-memory.js";
 import { projectConstraintPrefix } from "./project-constraints.js";
 import { readWorkerEvidence } from "./worker-evidence.js";
+import { createPendingSpawnGuard } from "./spawn-guard.js";
+import { evaluateWorkerEvictionSafety } from "./worker-residency.js";
+import { auditProjectCompletion } from "./completion-audit.js";
+import {
+  buildContextDocHandoff,
+  detectWorktreePathOverlaps,
+  findReusableIdleWorkers,
+  normalizeOwnedPath,
+} from "./delegation-policy.js";
 import { j, object, spec, taskFields, type Project, type ProjectAgent, type ProjectJobRecord, type QueuedAgentRequest, type Task } from "./project-store.js";
 
 export class PendingApproval extends Error {
@@ -168,13 +177,15 @@ export async function spawnDelegatedAgent(
     goal?: string;
     done_when?: string[];
     user_words?: string;
+    owned_paths?: string[];
+    context_doc_paths?: string[];
     supersede_agent_id?: string;
     bypassQueue?: boolean;
     sourceMessageSeq?: number;
   },
   ctx: Pick<Context, "conn" | "project" | "key" | "events" | "environmentId" | "checkpoint">,
 ) {
-  const { name, mode, prompt, scope, slot, model_profile, environment_id, workspace_scope, goal, done_when, user_words, supersede_agent_id, bypassQueue } = args;
+  const { name, mode, prompt, scope, slot, model_profile, environment_id, workspace_scope, goal, done_when, user_words, owned_paths, context_doc_paths, supersede_agent_id, bypassQueue } = args;
   const { conn, project, key, events, environmentId, checkpoint } = ctx;
   assertInheritedEnvironment(environment_id, environmentId);
   if (supersede_agent_id) {
@@ -220,6 +231,8 @@ export async function spawnDelegatedAgent(
       ...(goal ? { goal } : {}),
       ...(done_when?.length ? { doneWhen: done_when } : {}),
       ...(user_words ? { userWords: user_words } : {}),
+      ...(owned_paths?.length ? { ownedPaths: owned_paths.map(normalizeOwnedPath) } : {}),
+      ...(context_doc_paths?.length ? { contextDocPaths: [...context_doc_paths] } : {}),
       ...(args.sourceMessageSeq && { sourceMessageSeq: args.sourceMessageSeq }),
       enqueuedAtMs: Date.now(),
     };
@@ -243,53 +256,81 @@ export async function spawnDelegatedAgent(
   if (workspace_scope && workspace_scope !== "/workspace" && (await fs.stat(workspace_scope)).kind !== "dir") {
     throw new Error("The requested workspace scope is not an authorized directory");
   }
-  const worktree = scope === "worktree" ? await ensureTaskWorktree({
-    async invoke(resource, action, invokeArgs, options) {
-      const reply = await conn.invoke(resource, action, invokeArgs, { ...options, onTrap: "return_pending", signal: conn.abortSignal });
-      if (reply.effect_status === "trap_pending" && reply.trap_id) {
-        if (!options?.idempotencyKey) throw new Error("Worktree approval requires an effect key");
-        throw new PendingApproval(reply.trap_id, reply.call_id, resource, action, object(invokeArgs), options.idempotencyKey);
-      }
-      return reply;
-    },
-  }, fs, project.projectId, `${conn.actorId}:${key}`, 1, { updateGitExclude: false }) : undefined;
-  const job = `job:${key}`;
-  const grants: GrantSpec[] = parentGrants.flatMap(g => {
-    if (isSessionOnlyModelGrant(g)) return [];
-    if (g.policy === "deny" || g.revoked_at_ms !== null || (g.expires_at_ms !== null && g.expires_at_ms <= Date.now())) return [];
-    const resource = g.resource_pattern;
-    if (selectedModel && resource.startsWith("/models/")) return [];
-    if (resource !== "/fs" && !(worktree && resource === "/process") && !resource.startsWith("/models/")) return [];
-    const ceiling = resource === "/fs" && !worktree ? ["read", "stat", "readdir"] : null;
-    const actions = ceiling ? g.actions.includes("*") ? ceiling : g.actions.filter(a => ceiling.includes(a)) : g.actions;
-    if (!actions.length) return [];
-    return [{ resource_pattern: resource, actions, policy: g.policy, constraints: g.constraints, expires_at_ms: g.expires_at_ms }];
-  });
-  if (selectedModel) grants.push(selectedModel);
-  grants.push({
-    resource_pattern: `/actors/${conn.actorId}`, actions: ["send"], policy: "allow", constraints: {
-      path_prefixes: null, allowed_hosts: null, allowed_methods: null, allowed_programs: null, allowed_harnesses: null, max_timeout_ms: null,
-      max_bytes: null, allowed_secrets: null, extra: null,
-    }, expires_at_ms: null,
-  });
-  const workspaceScope = workspace_scope ?? "/workspace";
-  const body = formatStructuredAssignment(prompt, { goal, doneWhen: done_when, userWords: user_words });
-  const assignment = await constraintPrefix(project, key, workspaceScope, checkpoint) + body;
-  const spawned = await conn.actors.delegate(boundSlot, {
-    idempotencyKey: key, initialMessage: j(messagePayload(assignment, job, mode, effectiveModelProfile)), readOnlyWorkspace: !worktree, grants,
-    mounts: [{ virtual_path: "/workspace", from_parent_path: worktree ?? workspace_scope ?? "/workspace", mode: worktree ? "read_write" : "read_only" }],
-    metadata: { title: name, coordinator_project: project.projectId, coordinator_mode: mode, ...(effectiveModelProfile && { coordinator_model_profile: effectiveModelProfile }) },
-  });
-  const nowMs = Date.now();
-  const row: ProjectAgent = {
-    id: spawned.child_actor_id, label: name, harness: spawned.harness_template, mode, status: "ACTIVE",
-    ...(worktree && { worktree }), ...(effectiveModelProfile && { modelProfile: effectiveModelProfile }),
-    lastJobId: job, workspaceScope, startedAtMs: nowMs, lastActivityAtMs: nowMs,
-  };
-  ensureJobRecord(row, job, goal ?? prompt.slice(0, 2000), nowMs, { doneWhen: done_when, userWords: user_words, sourceMessageSeq: args.sourceMessageSeq });
-  if (!project.agents.some(a => a.id === row.id)) project.agents.push(row);
-  events.push(event("coordinator.agent.updated", { agent: row }));
-  return { ...row, actor_id: row.id };
+  const guard = createPendingSpawnGuard();
+  try {
+    const worktree = scope === "worktree" ? await ensureTaskWorktree({
+      async invoke(resource, action, invokeArgs, options) {
+        const reply = await conn.invoke(resource, action, invokeArgs, { ...options, onTrap: "return_pending", signal: conn.abortSignal });
+        if (reply.effect_status === "trap_pending" && reply.trap_id) {
+          if (!options?.idempotencyKey) throw new Error("Worktree approval requires an effect key");
+          throw new PendingApproval(reply.trap_id, reply.call_id, resource, action, object(invokeArgs), options.idempotencyKey);
+        }
+        return reply;
+      },
+    }, fs, project.projectId, `${conn.actorId}:${key}`, 1, { updateGitExclude: false }) : undefined;
+    const job = `job:${key}`;
+    const grants: GrantSpec[] = parentGrants.flatMap(g => {
+      if (isSessionOnlyModelGrant(g)) return [];
+      if (g.policy === "deny" || g.revoked_at_ms !== null || (g.expires_at_ms !== null && g.expires_at_ms <= Date.now())) return [];
+      const resource = g.resource_pattern;
+      if (selectedModel && resource.startsWith("/models/")) return [];
+      if (resource !== "/fs" && !(worktree && resource === "/process") && !resource.startsWith("/models/")) return [];
+      const ceiling = resource === "/fs" && !worktree ? ["read", "stat", "readdir"] : null;
+      const actions = ceiling ? g.actions.includes("*") ? ceiling : g.actions.filter(a => ceiling.includes(a)) : g.actions;
+      if (!actions.length) return [];
+      return [{ resource_pattern: resource, actions, policy: g.policy, constraints: g.constraints, expires_at_ms: g.expires_at_ms }];
+    });
+    if (selectedModel) grants.push(selectedModel);
+    grants.push({
+      resource_pattern: `/actors/${conn.actorId}`, actions: ["send"], policy: "allow", constraints: {
+        path_prefixes: null, allowed_hosts: null, allowed_methods: null, allowed_programs: null, allowed_harnesses: null, max_timeout_ms: null,
+        max_bytes: null, allowed_secrets: null, extra: null,
+      }, expires_at_ms: null,
+    });
+    const workspaceScope = workspace_scope ?? "/workspace";
+    const normalizedOwnedPaths = owned_paths?.length ? [...new Set(owned_paths.map(normalizeOwnedPath))] : undefined;
+    const ownershipWarnings = normalizedOwnedPaths?.length
+      ? detectWorktreePathOverlaps(project.agents, normalizedOwnedPaths)
+      : [];
+    const reusableWorkers = !supersede_agent_id && mode === "worker"
+      ? findReusableIdleWorkers(project.agents, { scope, workspaceScope })
+      : [];
+    const docHandoff = context_doc_paths?.length
+      ? buildContextDocHandoff(project, context_doc_paths)
+      : undefined;
+    const bodyWithHandoff = docHandoff?.block ? `${prompt}\n\n${docHandoff.block}` : prompt;
+    const body = formatStructuredAssignment(bodyWithHandoff, { goal, doneWhen: done_when, userWords: user_words });
+    const assignment = await constraintPrefix(project, key, workspaceScope, checkpoint) + body;
+    const spawned = await conn.actors.delegate(boundSlot, {
+      idempotencyKey: key, initialMessage: j(messagePayload(assignment, job, mode, effectiveModelProfile)), readOnlyWorkspace: !worktree, grants,
+      mounts: [{ virtual_path: "/workspace", from_parent_path: worktree ?? workspace_scope ?? "/workspace", mode: worktree ? "read_write" : "read_only" }],
+      metadata: { title: name, coordinator_project: project.projectId, coordinator_mode: mode, ...(effectiveModelProfile && { coordinator_model_profile: effectiveModelProfile }) },
+    });
+    guard.track(`cancel_child:${spawned.child_actor_id}`, async () => {
+      await conn.actors.cancel({ child_actor_id: spawned.child_actor_id, force: false });
+    });
+    const nowMs = Date.now();
+    const row: ProjectAgent = {
+      id: spawned.child_actor_id, label: name, harness: spawned.harness_template, mode, status: "ACTIVE",
+      ...(worktree && { worktree }), ...(effectiveModelProfile && { modelProfile: effectiveModelProfile }),
+      ...(normalizedOwnedPaths && { ownedPaths: normalizedOwnedPaths }),
+      lastJobId: job, workspaceScope, startedAtMs: nowMs, lastActivityAtMs: nowMs,
+    };
+    ensureJobRecord(row, job, goal ?? prompt.slice(0, 2000), nowMs, { doneWhen: done_when, userWords: user_words, sourceMessageSeq: args.sourceMessageSeq });
+    if (!project.agents.some(a => a.id === row.id)) project.agents.push(row);
+    guard.disarm();
+    events.push(event("coordinator.agent.updated", { agent: row }));
+    return {
+      ...row,
+      actor_id: row.id,
+      ...(ownershipWarnings.length ? { ownership_warnings: ownershipWarnings } : {}),
+      ...(reusableWorkers.length ? { reusable_workers: reusableWorkers } : {}),
+      ...(docHandoff?.missingPaths.length ? { missing_context_docs: docHandoff.missingPaths } : {}),
+    };
+  } catch (err) {
+    if (guard.isArmed()) await guard.rollback();
+    throw err;
+  }
 }
 
 export async function stopOwnedAgent(
@@ -536,6 +577,7 @@ const actions = [
       : [];
     return { constraints: entries };
   }),
+  tool("audit_project_completion","Inspect open tasks, unclosed jobs, and unapplied worktrees before concluding a project.",z.object({}),(_,{project})=>auditProjectCompletion(project)),
   tool("suggest_thread", "Propose an optional read-only follow-up grounded in the project. Show its complete assignment in prompt. This does not start work; leave it to the user to start or dismiss in Threads. Do not delegate it yourself.", suggestionDraft,
     (draft, { project, key, events }) => {
       const item = proposeThread(project, key, draft);
@@ -549,6 +591,8 @@ const actions = [
     goal:z.string().trim().min(1).max(2000).optional(),
     done_when:z.array(z.string().trim().min(1).max(400)).max(12).optional(),
     user_words:z.string().trim().min(1).max(4000).optional(),
+    owned_paths:z.array(z.string().trim().min(1).max(512)).max(24).optional(),
+    context_doc_paths:z.array(docPath).max(8).optional(),
     supersede_agent_id:spec.agent.optional(),
   }),(args, ctx)=>spawnDelegatedAgent({ ...args, sourceMessageSeq: ctx.project.sourceMessageSeq }, ctx)),
   tool("send_to_agent","Send follow-up work or a live steer directive to a reusable project worker without waiting for it.",z.object({
@@ -566,6 +610,7 @@ const actions = [
     agent_id:spec.agent, cleanup_worktree:z.boolean().optional(),
   }),async ({agent_id,cleanup_worktree},{conn,project,events})=>{
     const target=agent(project,agent_id);
+    const evictionSafety=evaluateWorkerEvictionSafety(target,{policy:"preserve_session_state"});
     if(target.status==="ACTIVE") await conn.actors.cancel({child_actor_id:agent_id,force:false}).catch(()=>{});
     if(cleanup_worktree && target.worktree){
       await cleanupTaskWorktree(conn,project.projectId,target.id,1);
@@ -576,7 +621,12 @@ const actions = [
     target.status="TERMINATED";
     delete target.stallReason;
     events.push(event("coordinator.agent.updated",{agent:target}));
-    return {archived:true,actor_id:agent_id,worktree_cleaned:Boolean(target.worktreeCleaned)};
+    return {
+      archived:true,
+      actor_id:agent_id,
+      worktree_cleaned:Boolean(target.worktreeCleaned),
+      ...(evictionSafety.reasons.length ? {eviction_warnings:evictionSafety.reasons} : {}),
+    };
   }),
   tool("inspect_agent_worktree","Review the changed files and diff summary in an isolated project agent's worktree. Never merge automatically.",z.object({agent_id:spec.agent}),async ({agent_id},{conn,project,events})=>{
     const worker=agent(project,agent_id);
@@ -665,6 +715,7 @@ const actions = [
       `Reported changed files: ${JSON.stringify(evidence.reported_changed_files ?? [])}`,
       `Claimed verification: ${JSON.stringify(evidence.claimed_verification ?? [])}`,
       `Artifact checks: ${JSON.stringify(evidence.artifact_checks ?? [])}`,
+      ...(evidence.evidence_brief ? [`Objective worker session evidence (provenance=worker_session): ${JSON.stringify(evidence.evidence_brief)}`] : []),
       ...(diff ? [`Worktree (${diff.worktree_path}) diff stat: ${diff.diff_stat}\nChanged files: ${JSON.stringify(diff.changed_files)}\nDiff preview:\n${diff.diff_summary}`] : []),
       "Inspect the actual files in /workspace read-only and report a clear pass/fail verdict against each criterion, listing any gaps or unverified claims.",
     ];

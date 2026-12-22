@@ -1,9 +1,10 @@
 //! Linux `bubblewrap` (`bwrap`) sandbox backend and host-mode command builder (RFC 0001 §5).
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
-
-use tokio::process::Command;
+use std::process::Command;
+use std::sync::{Mutex, OnceLock};
+use std::time::{Duration, Instant, SystemTime};
 
 use duya_protocol::{
     CacheMode, EnvPolicy, KernelError, KernelErrorCode, NetworkAccess, ReadScope,
@@ -18,6 +19,12 @@ use crate::scratch::ActorScratch;
 const DEFAULT_SAFE_PATH: &str = "/usr/local/bin:/usr/bin:/bin";
 const MAX_GLOB_WALK_DEPTH: usize = 6;
 const MAX_GLOB_MASK_ENTRIES: usize = 512;
+const GLOB_CACHE_TTL: Duration = Duration::from_secs(2);
+const GLOB_CACHE_MAX_ENTRIES: usize = 64;
+
+type GlobCacheKey = (PathBuf, Vec<String>);
+type GlobCacheEntry = (Instant, Option<SystemTime>, Vec<PathBuf>);
+static GLOB_DENY_CACHE: OnceLock<Mutex<HashMap<GlobCacheKey, GlobCacheEntry>>> = OnceLock::new();
 
 /// Directories skipped during bounded workspace glob scans (e.g. `**/.env`).
 const GLOB_SKIP_DIRS: &[&str] = &[
@@ -156,7 +163,9 @@ impl SandboxBackend for BwrapBackend {
     }
 }
 
-/// Builds the `tokio::process::Command` for a local execution under `policy`.
+/// Builds the `std::process::Command` for a local execution under `policy`.
+/// Callers in async contexts should invoke this via `spawn_blocking` and convert
+/// into `tokio::process::Command::from(cmd)`.
 /// Returns `(command, backend_name, sandboxed)`.
 pub fn build_local_command(
     backend: &BwrapBackend,
@@ -405,16 +414,21 @@ fn apply_deny_masks(
     }
 
     if !glob_patterns.is_empty() {
-        let glob_strings: Vec<String> = glob_patterns.iter().map(|s| (*s).to_string()).collect();
+        let mut glob_strings: Vec<String> = glob_patterns.iter().map(|s| (*s).to_string()).collect();
+        glob_strings.sort();
         let mut found = 0usize;
         for root in &policy.workspace_roots {
-            walk_glob_denies(
-                Path::new(&root.path),
-                &glob_strings,
-                0,
-                &mut found,
-                &mut targets,
-            );
+            if found >= MAX_GLOB_MASK_ENTRIES {
+                break;
+            }
+            for path in cached_walk_glob_denies(Path::new(&root.path), &glob_strings) {
+                if found >= MAX_GLOB_MASK_ENTRIES {
+                    break;
+                }
+                if targets.insert(path) {
+                    found += 1;
+                }
+            }
         }
     }
 
@@ -473,6 +487,41 @@ fn path_inside_any_root(target: &Path, policy: &EffectivePolicy) -> bool {
                 .strip_prefix(r.as_str())
                 .is_some_and(|rest| rest.starts_with('/'))
     })
+}
+
+fn cached_walk_glob_denies(root: &Path, sorted_globs: &[String]) -> Vec<PathBuf> {
+    let cache = GLOB_DENY_CACHE.get_or_init(|| Mutex::new(HashMap::new()));
+    let root_mtime = std::fs::metadata(root).and_then(|m| m.modified()).ok();
+    let key = (root.to_path_buf(), sorted_globs.to_vec());
+    {
+        let guard = cache.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some((inserted_at, cached_mtime, paths)) = guard.get(&key)
+            && inserted_at.elapsed() < GLOB_CACHE_TTL
+            && *cached_mtime == root_mtime
+        {
+            return paths.clone();
+        }
+    }
+
+    let mut found = 0usize;
+    let mut found_set = BTreeSet::new();
+    walk_glob_denies(root, sorted_globs, 0, &mut found, &mut found_set);
+    let results: Vec<PathBuf> = found_set.into_iter().collect();
+
+    let now = Instant::now();
+    let mut guard = cache.lock().unwrap_or_else(|e| e.into_inner());
+    guard.retain(|_, (inserted_at, _, _)| now.duration_since(*inserted_at) < GLOB_CACHE_TTL);
+    if guard.len() >= GLOB_CACHE_MAX_ENTRIES
+        && !guard.contains_key(&key)
+        && let Some(oldest_key) = guard
+            .iter()
+            .min_by_key(|(_, (inserted_at, _, _))| *inserted_at)
+            .map(|(k, _)| k.clone())
+    {
+        guard.remove(&oldest_key);
+    }
+    guard.insert(key, (now, root_mtime, results.clone()));
+    results
 }
 
 fn walk_glob_denies(

@@ -312,6 +312,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "duya-harness-sdk"
+version = "0.1.0"
+dependencies = [
+ "duya-protocol",
+ "hex",
+ "serde",
+ "serde_json",
+ "sha2",
+ "thiserror",
+ "tokio",
+ "tokio-util",
+]
+
+[[package]]
 name = "duya-protocol"
 version = "0.1.0"
 dependencies = [
@@ -901,6 +915,14 @@ dependencies = [
  "tracing",
  "ulid",
  "url",
+]
+
+[[package]]
+name = "kernel-local-ipc"
+version = "0.1.0"
+dependencies = [
+ "tokio",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

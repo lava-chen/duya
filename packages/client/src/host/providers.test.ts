@@ -3,7 +3,7 @@ import net from "node:net";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
-import { readModelContextLimits } from "@duya/ai/catalog";
+import { MODEL_CONTEXT_SCHEMA_KEY, readModelContextLimits, resolvePromptCacheTtlMs } from "@duya/ai/catalog";
 import { startModelProviderServer } from "@duya/ai/provider";
 import { FileAccountStore } from "./account-store.js";
 import {
@@ -330,5 +330,88 @@ describe("Host account-backed model profiles & provider runtime wiring", () => {
     expect(readModelContextLimits(currentResources[0]?.args_schema)).toMatchObject({
       cacheTtlMs: 6 * 60 * 60 * 1000,
     });
+  });
+
+  it("overlaps descriptor resolution and resources.list on warm reuse without duplicate list RPCs", async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "duya-host-overlap-"));
+    tempDirs.push(dir);
+    const socketPath = path.join(dir, "model-provider.sock");
+    const server = net.createServer((sock) => sock.end());
+    await new Promise<void>((resolve) => server.listen(socketPath, resolve));
+    cleanups.push(() => new Promise<void>((resolve) => server.close(() => resolve())));
+
+    const events: string[] = [];
+    let releaseResolve!: () => void;
+    let releaseList!: () => void;
+    const resolveGate = new Promise<void>((r) => { releaseResolve = r; });
+    const listGate = new Promise<void>((r) => { releaseList = r; });
+    let listCalls = 0;
+    let unregisterCalls = 0;
+    let registerCalls = 0;
+
+    const fakeRuntime = {
+      async resolveModelSpec() {
+        events.push("start:resolve");
+        await resolveGate;
+        events.push("end:resolve");
+        return {
+          capabilities: { contextWindow: 128_000, maxOutputTokens: 16_000 },
+        };
+      },
+    } as unknown as ReturnType<typeof createHostModelRuntime>;
+
+    const expectedCacheTtlMs = resolvePromptCacheTtlMs("openai", undefined);
+    const mockClient = {
+      resources: {
+        async list() {
+          listCalls++;
+          events.push("start:list");
+          await listGate;
+          events.push("end:list");
+          return {
+            resources: [
+              {
+                resource: "/models/default",
+                description: "openai model completion (gpt-4o)",
+                args_schema: {
+                  type: "object",
+                  [MODEL_CONTEXT_SCHEMA_KEY]: {
+                    contextWindow: 128_000,
+                    maxOutputTokens: 16_000,
+                    ...(expectedCacheTtlMs !== undefined ? { cacheTtlMs: expectedCacheTtlMs } : {}),
+                  },
+                },
+              },
+            ],
+          };
+        },
+        async unregisterProvider() {
+          unregisterCalls++;
+        },
+        async registerProvider() {
+          registerCalls++;
+        },
+      },
+    } as unknown as KernelClient;
+
+    const ensurePromise = ensureModelProviders({
+      client: mockClient,
+      dataDir: dir,
+      ephemeral: true,
+      runtime: fakeRuntime,
+      profiles: [{ id: "default", providerId: "openai", protocol: "openai", upstreamModel: "gpt-4o" }],
+    });
+
+    await new Promise((r) => setTimeout(r, 10));
+    expect(events).toEqual(["start:resolve", "start:list"]);
+    releaseList();
+    releaseResolve();
+
+    const handle = await ensurePromise;
+    cleanups.push(() => handle.stop());
+    expect(handle.socketPath).toBeNull();
+    expect(listCalls).toBe(1);
+    expect(unregisterCalls).toBe(0);
+    expect(registerCalls).toBe(0);
   });
 });
