@@ -15,6 +15,8 @@ export async function smokeInstalledCoding({ executable, root, platformLabel, pr
   const modelId = "release-test";
   const prompt = "Reply with the Desktop release smoke marker.";
   const marker = "DUYA_INSTALLED_DESKTOP_CODING_OK";
+  const restartPrompt = "Reply with the post-restart Desktop release smoke marker.";
+  const restartMarker = "DUYA_INSTALLED_DESKTOP_RECOVERY_OK";
   const env = Object.fromEntries(Object.entries(process.env)
     .filter(([key]) => !/^(DUYA_|OPENAI_|ANTHROPIC_)/i.test(key)));
   Object.assign(env, { DUYA_DATA_ROOT: data, DUYA_MODEL_NAME: modelId, DUYA_MODEL_PROTOCOL: "openai",
@@ -29,12 +31,13 @@ export async function smokeInstalledCoding({ executable, root, platformLabel, pr
         body.push(chunk);
       }
       const input = JSON.parse(Buffer.concat(body).toString("utf8"));
+      const turn = [prompt, restartPrompt].findIndex(text => JSON.stringify(input.messages?.at(-1))?.includes(text));
       const matching = req.method === "POST" && req.url === "/v1/chat/completions" &&
-        input.model === modelId && JSON.stringify(input.messages.at(-1)).includes(prompt);
-      calls.push({ method: req.method, route: req.url, model: input.model, matching });
+        input.model === modelId && turn >= 0;
+      calls.push({ method: req.method, route: req.url, model: input.model, matching, turn });
       if (!matching) { res.writeHead(400).end(); return; }
       res.writeHead(200, { "Content-Type": "text/event-stream" });
-      for (const [delta, finish_reason] of [[{ role: "assistant", content: marker }, null], [{}, "stop"]]) {
+      for (const [delta, finish_reason] of [[{ role: "assistant", content: turn === 0 ? marker : restartMarker }, null], [{}, "stop"]]) {
         const event = { id: "desktop-release-qa", object: "chat.completion.chunk", model: modelId,
           choices: [{ index: 0, delta, finish_reason }] };
         res.write("data: " + JSON.stringify(event) + "\n\n");
@@ -60,7 +63,11 @@ export async function smokeInstalledCoding({ executable, root, platformLabel, pr
     client = await connectWsClient(endpoint.wsUrl, { token: endpoint.token });
     return page;
   }
-  const expectedCalls = [{ method: "POST", route: "/v1/chat/completions", model: modelId, matching: true }];
+  const expectedCall = turn => ({ method: "POST", route: "/v1/chat/completions", model: modelId, matching: true, turn });
+  const expectedCalls = [expectedCall(0)];
+  let stage = "setup";
+  const begin = name => { stage = name; console.log(`START: ${platformLabel} Desktop ${name}`); };
+  const pass = () => console.log(`PASS: ${platformLabel} Desktop ${stage}`);
 
   try {
     await mkdir(data);
@@ -73,7 +80,10 @@ export async function smokeInstalledCoding({ executable, root, platformLabel, pr
     }
     await new Promise((ok, fail) => { model.once("error", fail); model.listen(0, "127.0.0.1", ok); });
     env.DUYA_MODEL_BASE_URL = `http://127.0.0.1:${model.address().port}/v1`;
+    begin("installed-launch");
     const page = await launch();
+    pass();
+    begin("trust-persisted");
     let rendererErrors = 0;
     page.on("pageerror", () => { rendererErrors++; });
     // The native picker returns the disposable folder. No host or model path is mocked.
@@ -82,14 +92,48 @@ export async function smokeInstalledCoding({ executable, root, platformLabel, pr
     await page.getByRole("button", { name: "Workspace", exact: true }).click();
     await page.getByRole("menuitem", { name: /Open folder/ }).click();
     await expect(page.getByRole("button", { name: "Workspace", exact: true })).toHaveText("workspace");
-    const trust = page.getByRole("dialog", { name: "Trust this folder?" })
-      .getByRole("button", { name: "Trust this folder", exact: true });
-    if (await trust.waitFor({ state: "visible", timeout: 2000 }).then(() => true, () => false)) await trust.click();
-    await page.getByRole("textbox", { name: "Message input" }).fill(prompt);
-    await page.getByRole("button", { name: "Send", exact: true }).click();
-    if (await trust.waitFor({ state: "visible", timeout: 2000 }).then(() => true, () => false)) await trust.click();
+    // Require a positive trust observation before sending, including when trust
+    // has already been resolved by the host. A hidden modal alone proves nothing.
+    const trust = page.getByRole("dialog", { name: "Trust this folder?" });
+    const workspaceMenu = page.getByRole("button", { name: "Workspace", exact: true });
+    const revoke = page.getByRole("menuitem", { name: "Revoke folder trust", exact: true });
+    if (!await trust.isVisible()) await workspaceMenu.click();
+    await expect(trust.or(revoke).first()).toBeVisible({ timeout: 15_000 });
+    if (await trust.isVisible()) {
+      await trust.getByRole("button", { name: "Trust this folder", exact: true }).click();
+      await expect(trust).toBeHidden();
+      if (!await revoke.isVisible()) await workspaceMenu.click();
+    }
+    await expect(revoke).toBeVisible();
+    await page.keyboard.press("Escape");
+    pass();
+    const send = async (text, targetPage = page) => {
+      await targetPage.getByRole("textbox", { name: "Message input" }).fill(text);
+      await targetPage.getByRole("button", { name: "Send", exact: true }).click();
+    };
+    let actorId;
+    const findCoding = async () => {
+      const rows = (await client.actors.list({ limit: 100 })).actors;
+      const coding = rows.filter(row => row.metadata?.protocol === "duya.coding/v1");
+      assert.ok(coding.length <= 1, "Fresh smoke workspace should have at most one Coding actor");
+      return coding[0]?.id ?? coding[0]?.actor_id;
+    };
+    const hasTurn = async (id, text) => (await client.actors.entries({ actor_id: id, after_seq: 0, limit: 100 }))
+      .entries.some(row => row.kind === "conversation.assistant_turn" && JSON.stringify(row.data).includes(text));
     try {
-      await expect(page.getByText(marker, { exact: true })).toBeVisible({ timeout: 45_000 });
+      begin("actor-created");
+      await send(prompt);
+      await expect.poll(async () => !!(actorId = await findCoding()), { timeout: 15_000 }).toBe(true);
+      pass();
+      begin("first-request-observed");
+      await expect.poll(() => calls.length, { timeout: 30_000 }).toBeGreaterThan(0);
+      assert.deepEqual(calls, expectedCalls);
+      pass();
+      begin("first-reply-rendered-and-recorded");
+      await expect(page.getByText(marker, { exact: true })).toBeVisible({ timeout: 15_000 });
+      await expect.poll(() => hasTurn(actorId, marker), { timeout: 15_000 }).toBe(true);
+      assert.deepEqual(calls, expectedCalls);
+      pass();
     } catch (error) {
       // This is a disposable test: log only classifications, never raw journal or credentials.
       const diagnostics = await Promise.race([
@@ -102,23 +146,15 @@ export async function smokeInstalledCoding({ executable, root, platformLabel, pr
         })().catch(() => ({ probe: "unavailable" })),
         new Promise(resolve => { const timer = setTimeout(() => resolve({ probe: "timeout" }), 3000); timer.unref(); }),
       ]);
+      const visibleAlertCount = await page.getByRole("alert").filter({ visible: true }).count().catch(() => -1);
+      const trustPromptVisible = await trust.isVisible().catch(() => null);
       console.error("Installed Coding evidence:", JSON.stringify({ ...diagnostics, rendererErrors,
+        visibleAlertCount, trustPromptVisible,
         fixtureRequests: calls.length, matchedFixtureRequests: calls.filter(row => row.matching).length }));
       throw error;
     }
 
-    let actorId;
-    const hasFirstTurn = async id => (await client.actors.entries({ actor_id: id, after_seq: 0, limit: 100 }))
-      .entries.some(row => row.kind === "conversation.assistant_turn" && JSON.stringify(row.data).includes(marker));
-    await expect.poll(async () => {
-      const rows = (await client.actors.list({ limit: 100 })).actors;
-      const actor = rows.find(row => row.metadata?.protocol === "duya.coding/v1");
-      actorId = actor?.id ?? actor?.actor_id;
-      return !!actorId && await hasFirstTurn(actorId);
-    }, { timeout: 15_000 }).toBe(true);
-    assert.deepEqual(calls, expectedCalls);
-    console.log(`PASS: installed ${platformLabel} Desktop rendered and durably recorded the fixture Coding response`);
-
+    begin("force-kill-and-reopen");
     const original = await processId();
     assert.ok(original, "Could not identify the app's installed Kernel");
     assert.equal(await processId(true), original);
@@ -128,12 +164,28 @@ export async function smokeInstalledCoding({ executable, root, platformLabel, pr
     app = undefined;
     assert.equal(await processId(), null, "Original Desktop instance did not release its Kernel");
 
-    await launch();
+    const reopened = await launch();
     const restarted = await processId();
     assert.ok(restarted && restarted !== original, "Desktop did not start a replacement Kernel");
-    assert.ok(await hasFirstTurn(actorId), "Recorded response unavailable to Desktop after force-kill restart");
+    assert.ok(await hasTurn(actorId, marker), "Recorded response unavailable to Desktop after force-kill restart");
     assert.deepEqual(calls, expectedCalls, "Restoring completed history replayed the model request");
-    console.log(`PASS: installed ${platformLabel} Desktop recovered the same Coding actor after force-kill without replay`);
+    await expect(reopened.getByText(marker, { exact: true })).toBeVisible({ timeout: 15_000 });
+    assert.deepEqual(calls, expectedCalls, "Loading completed history replayed the model request");
+    pass();
+    begin("second-request-after-restart");
+    await send(restartPrompt, reopened);
+    await expect.poll(() => calls.length, { timeout: 30_000 }).toBeGreaterThan(1);
+    assert.deepEqual(calls, [...expectedCalls, expectedCall(1)]);
+    pass();
+    begin("second-reply-on-same-actor");
+    await expect(reopened.getByText(restartMarker, { exact: true })).toBeVisible({ timeout: 15_000 });
+    await expect.poll(() => hasTurn(actorId, restartMarker), { timeout: 15_000 }).toBe(true);
+    assert.equal(await findCoding(), actorId);
+    assert.deepEqual(calls, [...expectedCalls, expectedCall(1)]);
+    pass();
+  } catch (error) {
+    console.error(`FAIL: ${platformLabel} Desktop ${stage}`);
+    throw error;
   } finally {
     client?.close();
     try { await app?.close(); } finally {

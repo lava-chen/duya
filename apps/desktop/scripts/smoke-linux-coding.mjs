@@ -21,6 +21,7 @@ try {
     executable,
     root,
     platformLabel: "Linux .deb",
+    isolateUnixHome: true,
     async processProbe({ data, ownerPid, kill }) {
       const { stdout } = await promisify(execFile)("python3", [probe,
         "--owned-data", data, "--owner-pid", String(ownerPid),

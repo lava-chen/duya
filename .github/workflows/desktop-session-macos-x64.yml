@@ -1,0 +1,61 @@
+name: Intel Mac installed Desktop session diagnostic
+
+on:
+  push:
+    branches: [test/desktop-session-macos-x64-20261222]
+
+permissions:
+  contents: read
+
+jobs:
+  installed-desktop:
+    if: github.ref == 'refs/heads/test/desktop-session-macos-x64-20261222'
+    runs-on: macos-15-intel
+    timeout-minutes: 35
+    env:
+      CSC_IDENTITY_AUTO_DISCOVERY: 'false'
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          architecture: x64
+      - name: Confirm pinned checkout and native Intel runner
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test -z "$(git status --porcelain)"
+          test "$(uname -m)" = x86_64
+          node -e 'if (process.platform !== "darwin" || process.arch !== "x64") process.exit(1)'
+          test "$(/usr/sbin/sysctl -in sysctl.proc_translated)" != 1
+      - name: Install locked dependencies and test Coding new-chat behavior
+        run: |
+          set -euo pipefail
+          npm ci --ignore-scripts
+          npm exec --offline -- vitest run agents/coding/src/ui/new-chat.test.tsx
+      - name: Build Electron Desktop
+        run: |
+          set -euo pipefail
+          node node_modules/electron/install.js
+          npm run -w @duya/desktop build
+      - name: Build and stage native Kernel
+        run: |
+          set -euo pipefail
+          rustup toolchain install stable --profile minimal
+          cargo +stable build --locked --manifest-path kernel/Cargo.toml --release -p kerneld --bin duya-kerneld
+          node apps/desktop/scripts/stage-kernel-binary.mjs --source kernel/target/release/duya-kerneld --platform darwin --arch x64
+      - name: Build local diagnostic DMG and verify staged payload
+        run: |
+          set -euo pipefail
+          npm run -w @duya/desktop package:built -- --mac dmg --x64 --publish never
+          node apps/desktop/scripts/verify-packaged-parity.mjs --platform darwin --arch x64
+      - name: Verify installed Desktop trust, actor, first reply and second turn after forced restart
+        run: |
+          set -euo pipefail
+          version=$(node -p 'require("./apps/desktop/package.json").version')
+          bash apps/desktop/scripts/check-macos-dmg.sh "apps/desktop/release/DUYA-$version-x64.dmg" x64 --coding-recovery
